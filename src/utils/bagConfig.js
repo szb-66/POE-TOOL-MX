@@ -5,6 +5,16 @@ export { INVENTORY_LAYOUT }
 
 export const BAG_BLACKLIST_FIELDS = Object.freeze(['name', 'baseName', 'category'])
 export const BAG_BLACKLIST_MATCH_MODES = Object.freeze(['contains', 'exact'])
+export const BAG_SPEED_MODES = Object.freeze(['adaptive', 'fixed'])
+
+export const BAG_SPEED_MODE_LABELS = Object.freeze({
+  adaptive: '自适应极限',
+  fixed: '固定时序'
+})
+
+export function normalizeBagSpeedMode(value) {
+  return value === 'fixed' ? 'fixed' : 'adaptive'
+}
 
 export const BAG_BLACKLIST_FIELD_LABELS = Object.freeze({
   name: '物品名称',
@@ -72,6 +82,7 @@ export function createDefaultBagSettings() {
     moduleEnabled: false,
     allflameReceiverEnabled: false,
     forceUniqueStash: false,
+    speedMode: 'adaptive',
     templates: {
       stashTitle: '',
       inventoryTitle: '',
@@ -132,6 +143,7 @@ export function normalizeBagSettings(raw = {}) {
     moduleEnabled: Boolean(raw.moduleEnabled),
     allflameReceiverEnabled: Boolean(raw.allflameReceiverEnabled),
     forceUniqueStash: Boolean(raw.forceUniqueStash),
+    speedMode: normalizeBagSpeedMode(raw.speedMode),
     templates: {
       stashTitle: String(raw.templates?.stashTitle || ''),
       inventoryTitle: String(raw.templates?.inventoryTitle || ''),
@@ -195,6 +207,7 @@ export function buildBagRuntimeConfig(bagSettings, settings) {
     moduleEnabled: bag.moduleEnabled,
     allflameReceiverEnabled: bag.allflameReceiverEnabled,
     forceUniqueStash: bag.forceUniqueStash,
+    speedMode: bag.speedMode,
     templates: bag.templates,
     matchThreshold: bag.matchThreshold,
     blacklist: bag.blacklist,

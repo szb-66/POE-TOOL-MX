@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { ATLAS_MAP_CLASS_ALIASES, canonicalAtlasMapClass } from '../../../shared/mapItemClasses.js'
-import { parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
+import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
 import { createItemStructureResolver } from './itemStructure.js'
 import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, statNumber, statVariantApplies } from './statVariants.js'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
@@ -56,7 +56,9 @@ for (const [canonical, aliases] of Object.entries({
   'Item Tier': ['物品阶级', '物品階級'],
   'Atlas Drops': ['异界掉落', '異界掉落'], 'More Threads': ['更多丝线', '更多絲線'],
   'More Maps': ['更多地图', '更多地圖'], 'More Scarabs': ['更多圣甲虫', '更多聖甲蟲'],
-  'More Currency': ['更多通货', '更多通貨'],
+  'More Currency': ['更多通货', '更多通貨'], 'More Divination Cards': ['更多命运卡', '更多命運卡'],
+  'Gold Found': ['获得黄金', '已找到金幣'], 'Map Drop Chance': ['地图掉落几率', '地圖掉落機率'],
+  'Corrupted Item Chance': ['腐化物品几率', '已汙染物品機率'],
   'Alert Level Reduction': ['警报等级衰减', '警報等級衰減', '警戒等级降低', '警戒等級降低'],
   'Time before Lockdown': ['封锁前的时间', '封鎖前的時間'],
   'Maximum Alive Reinforcements': ['最大存活援军', '最大存活援軍'],
@@ -223,6 +225,11 @@ export function createLocalizationDictionary(entries = []) {
   const supportGem = createSupportGemResolver(validated)
   const visceraNames = visceraNameTemplates(validated)
   const itemNamePrefixes = itemNamePrefixTemplates(validated)
+  const alternateQualityLabels = new Set(validated
+    .filter(entry => entry.kind === 'dat' && /^alternatequalitytypes(?:\.datc?64)?$/i.test(entry.table) &&
+      entry.field === 'Description' && entry.sourceHash)
+    .map(entry => visibleText(entry.en))
+    .filter(value => /^Quality \(.+\)$/.test(value)))
   const divergentPrefixes = validated
     .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
       entry.id === 'DivergentItem' && entry.field === 'Text' && entry.en === 'Vestigial {0}' &&
@@ -260,6 +267,16 @@ export function createLocalizationDictionary(entries = []) {
   const usageDescriptions = new Set(validated.filter(entry => entry.kind === 'dat' && entry.table.toLowerCase() === 'clientstrings' &&
     /^ItemDescription/.test(entry.id) && !['ItemDescriptionGemQualityStatDivider', 'ItemDescriptionIncursionAccessibleRooms', 'ItemDescriptionIncursionInaccessibleRooms'].includes(entry.id))
     .flatMap(entry => [entry.en, entry.cn, entry.tw]).filter(Boolean).map(value => compact(displayText(value))))
+  const itemNoteLabels = new Set()
+  for (const entry of validated) {
+    if (entry.kind !== 'dat' || !/^clientstrings(?:\.datc?64)?$/i.test(entry.table) ||
+      entry.id !== 'ItemDisplayStringNote' || entry.field !== 'Text' || entry.en !== 'Note' ||
+      entry.sourceHash !== createHash('sha256').update('Note').digest('hex')) continue
+    for (const value of [entry.en, entry.cn, entry.tw]) {
+      const label = visibleText(value).replace(/\s+/g, '').toLocaleLowerCase('en-US')
+      if (label) itemNoteLabels.add(label)
+    }
+  }
   const normalizeClipboardNote = value => compact(displayText(value)).replace(/^（/, '(').replace(/）$/, ')')
   const clipboardNotes = new Set()
   for (const entry of validated) {
@@ -586,13 +603,17 @@ export function createLocalizationDictionary(entries = []) {
               projected[start + offset] = ''
               return ''
             })
-            if (catalog && usageDescriptions.has(compact(block.join('\n')))) projected.fill('', start, index)
+            const nonEmpty = block.filter(Boolean)
+            if ((nonEmpty.length === 1 && isItemNoteLine(nonEmpty[0], itemNoteLabels)) ||
+                (catalog && usageDescriptions.has(compact(block.join('\n'))))) {
+              projected.fill('', start, index)
+            }
           }
           start = index + 1
         }
       }
       const canonical = value => normalizeStatSigns ? tradeStatText(stripFixedValueAnnotation(value), catalog, statType) : value
-      const localized=cjk.test(original)
+      const localized = cjk.test(projected.join('\n'))
       const heistClasses = ['Contracts', 'Blueprints', 'Heist Tools', 'Heist Cloaks', 'Heist Brooches', 'Heist Gear']
       const heistMetadata=original.split(/\r?\n/).some(line=>{
         const field=line.match(/^([^:：]+)[:：]\s*(.*)$/)
@@ -759,13 +780,22 @@ export function createLocalizationDictionary(entries = []) {
         if (label) {
           const staticName = labels.get(label[1].replace(/\s+/g, ''))
           const structureName = structure.label(label[1])
-          let name = staticName || structureName
+          const alternateQualityName = !staticName && !structureName && alternateQualityLabels.size
+            ? (() => {
+                try {
+                  const candidate = translate(label[1], ['alternatequalitytypes'], null, null, entry => entry.sourceHash)
+                  return alternateQualityLabels.has(candidate) ? candidate : null
+                } catch { return null }
+              })()
+            : null
+          let name = staticName || structureName || alternateQualityName
           if (!name) {
             try { name = translate(label[1]) } catch { name = label[1] }
           }
           if (structure.isCanonical(name) && !staticName && !structureName) throw failure('LOCALIZATION_UNRESOLVED','物品结构标签未匹配当前有效ClientStrings',[line])
-          if (knownLabels.has(name) || ['Rarity', 'Item Class'].includes(name)) {
-            const normalizedValue = knownLabels.has(name)
+          const isKnownLabel = knownLabels.has(name) || Boolean(alternateQualityName)
+          if (isKnownLabel || ['Rarity', 'Item Class'].includes(name)) {
+            const normalizedValue = isKnownLabel
               ? label[2].replace(/\s*[（(](augmented|unmet|gem|jewel|增幅|未满足|未滿足|宝石|寶石|珠宝|珠寶)[）)]/gi,
                   (_, token) => ` (${suffixAliases[token] || token.toLowerCase()})`)
               : label[2]

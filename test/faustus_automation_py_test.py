@@ -985,6 +985,314 @@ class FaustusAutomationTests(unittest.TestCase):
         finally:
             self.mod.require_game_foreground = original_gate
 
+    def test_script_loads_occupancy_classifier_under_isolated_sys_path(self):
+        import subprocess
+        import sys
+        import tempfile
+
+        weights_path = ROOT / "src" / "assets" / "models" / "slot-highlight" / "weights.npz"
+        probe = (
+            "import importlib.util, numpy as np, pathlib; "
+            f"spec = importlib.util.spec_from_file_location('faustus_iso', {str(SCRIPT)!r}); "
+            "mod = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(mod); "
+            f"clf = mod.load_occupancy_model({{'weights_path': {str(weights_path)!r}}}); "
+            "assert clf is not None; "
+            "from slot_highlight_classifier import classify_empty_slots; "
+            "probs, _ = classify_empty_slots(np.zeros((240, 240, 3), dtype=np.uint8), 12, 12, clf, order='row-major'); "
+            "assert probs.shape == (144, 3); "
+            "print('OK')"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", probe],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(result.stdout.strip(), "OK")
+
+    def test_page_candidates_clamps_header_region_to_monitor_bounds(self):
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.config = {
+            "gridCalibration": {
+                "left": 30, "top": 359, "right": 1223, "bottom": 1554,
+                "displayId": "1693291493", "scaleFactor": 1.75,
+            }
+        }
+        adapter.grid = self.mod._grid_region(adapter.config["gridCalibration"])
+        adapter._monitor = lambda: {"left": 0, "top": 0, "width": 3840, "height": 2160}
+        captured = []
+        adapter.capture_ocr = lambda region: (captured.append(region) or [])
+        adapter.page_candidates()
+        self.assertEqual(captured, [{"left": 30, "top": 0, "width": 1193, "height": 359}])
+
+    def test_ocr_engine_uses_max_det_limit_and_bounded_threads(self):
+        captured_params = {}
+
+        class StubRapidOCR:
+            def __init__(self, params=None):
+                captured_params.update(params or {})
+
+        fake_rapidocr = types.SimpleNamespace(
+            __file__=str(ROOT / "fake_rapidocr" / "__init__.py"),
+            RapidOCR=StubRapidOCR,
+        )
+        original_engine = self.mod._OCR_ENGINE
+        try:
+            self.mod._OCR_ENGINE = None
+            with patch.dict("sys.modules", {"rapidocr": fake_rapidocr}):
+                self.mod._ocr_engine()
+        finally:
+            self.mod._OCR_ENGINE = original_engine
+
+        self.assertEqual(captured_params.get("Det.limit_type"), "max")
+        self.assertEqual(captured_params.get("Global.use_cls"), False)
+        self.assertEqual(captured_params.get("EngineConfig.onnxruntime.inter_op_num_threads"), 1)
+        threads = captured_params.get("EngineConfig.onnxruntime.intra_op_num_threads")
+        self.assertIsInstance(threads, int)
+        self.assertGreaterEqual(threads, 1)
+        self.assertLessEqual(threads, 4)
+
+    def test_ocr_downscale_restores_coordinates_and_falls_back_to_native_resolution(self):
+        import numpy as np
+
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.config = {
+            "gridCalibration": {
+                "left": 0, "top": 0, "right": 1200, "bottom": 1200, "scaleFactor": 1.75,
+            }
+        }
+        adapter._price_context = None
+        adapter._price_window_open_observation = None
+        adapter._price_layout = None
+        adapter._price_open_started = None
+        adapter._force_native_ocr = False
+        adapter._last_ocr_was_downscaled = False
+        adapter._popup_region = lambda: {"left": 100, "top": 200, "width": 2000, "height": 1200}
+        adapter.capture = lambda region: np.zeros((region["height"], region["width"], 3), dtype=np.uint8)
+
+        calls = []
+
+        def fake_ocr_image(image, offset=(0, 0), scale=1.0):
+            calls.append(scale)
+            if scale < 0.999:
+                # 模拟下采样未识别出完整锚点，触发原图回退。
+                return []
+            return self.price_candidates("混沌石")
+
+        with patch.object(self.mod, "ocr_image", fake_ocr_image):
+            ctx = adapter.price_context()
+
+        self.assertEqual(len(calls), 2)
+        self.assertLess(calls[0], 0.95)
+        self.assertEqual(calls[1], 1.0)
+        self.assertEqual(ctx["currencyCode"], "chaos")
+
+        # 验证 _unpack_ocr 按缩放比精确还原坐标。
+        fake_output = types.SimpleNamespace(
+            boxes=[[[50.0, 25.0], [100.0, 25.0], [100.0, 40.0], [50.0, 40.0]]],
+            txts=["混沌石"],
+            scores=[0.99],
+        )
+        unpacked = self.mod._unpack_ocr(fake_output, offset=(10, 20), scale_xy=(0.5, 0.5))
+        self.assertEqual(unpacked[0]["box"], [[110.0, 70.0], [210.0, 70.0], [210.0, 100.0], [110.0, 100.0]])
+
+    def test_move_skips_redundant_sleep_when_already_at_target(self):
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.mouse = types.SimpleNamespace(position=(300, 400))
+        sleeps = []
+        adapter.sleep = lambda seconds=0.05: sleeps.append(seconds)
+        with patch.object(self.mod, "require_game_foreground", lambda: None):
+            adapter.move((301, 399))
+        self.assertEqual(sleeps, [])
+
+    def test_open_price_at_exits_early_on_dark_background_text_change(self):
+        import numpy as np
+
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.np = np
+        adapter.cv2 = object()
+        adapter.mss = object()
+        adapter.grid = {"left": 0, "top": 0, "width": 1200, "height": 1200}
+        adapter.Button = types.SimpleNamespace(left="left", right="right")
+        adapter._price_context = None
+        adapter._price_window_open_observation = None
+        adapter._price_layout = None
+        adapter._price_open_started = None
+        adapter._popup_region = lambda: {"left": 0, "top": 0, "width": 1000, "height": 800}
+
+        dark_before = np.full((60, 200, 3), 20, dtype=np.uint8)
+        dark_after = dark_before.copy()
+        # 仅 3% 像素变亮（模拟暗底色弹出标题文字），全图平均差不足 6.0，但显著变化占比 >= 1.5%。
+        dark_after[20:26, 40:100, :] = 180
+        frames = iter([dark_before, dark_after])
+        adapter.capture = lambda _region: next(frames)
+        sleeps = []
+        adapter.sleep = lambda seconds=0.05: sleeps.append(seconds)
+        adapter.click = lambda _point, button=None, count=1: None
+        adapter.price_context = lambda: {"ok": True}
+
+        adapter.open_price_at(0, 0)
+        self.assertEqual(sleeps, [0.01])
+
+    def test_diagonal_fast_path_probes_only_two_cells_for_multicell_item(self):
+        occupied = {
+            (column, row): GridRunAdapter.ITEM_TEXT
+            for row in range(4, 8) for column in range(4, 6)
+        }
+        adapter = ProbeGridRunAdapter(list(occupied.keys()), occupied)
+        # 将其他 136 格标记为视觉高置信空格，验证 2x4 仅复制左上 (4,4) 与右下 (5,7) 共 2 格。
+        adapter._high_confidence_empty_slots = {
+            (c, r) for r in range(12) for c in range(12) if (c, r) not in occupied
+        }
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(io.StringIO()):
+            self.mod.run_repricing(self.repricing_config(width=2, height=4), adapter, preflight_done=True)
+        copies = [action for action in adapter.actions if action.startswith("copy:")]
+        self.assertEqual(copies, ["copy:4,4", "copy:5,7"])
+        self.assertEqual(adapter.actions.count("click_submit"), 1)
+
+    def test_diagonal_fast_path_falls_back_on_visual_false_empty_and_keeps_ambiguity_safe(self):
+        # 场景 A：视觉高置信空格误判了 2x2 左上角 (0,0)，扫描从 (1,0) 开始时自动回退完整探测并救回。
+        occupied = {
+            (column, row): GridRunAdapter.ITEM_TEXT
+            for row in range(2) for column in range(2)
+        }
+        adapter = ProbeGridRunAdapter([(1, 0), (0, 1), (1, 1)], occupied)
+        adapter._high_confidence_empty_slots = {
+            (c, r) for r in range(12) for c in range(12) if (c, r) not in {(1, 0), (0, 1), (1, 1)}
+        }
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(io.StringIO()):
+            self.mod.run_repricing(self.repricing_config(width=2, height=2), adapter, preflight_done=True)
+        self.assertEqual(adapter.actions.count("click_submit"), 1)
+        self.assertEqual(sum(action.startswith("open:") for action in adapter.actions), 1)
+
+        # 场景 B：紧邻未处理同文本 2x1 物品（从中间格 (1,0) 进入）时，仍保持安全歧义跳过。
+        ambiguous_occupied = {(c, 0): GridRunAdapter.ITEM_TEXT for c in range(3)}
+        ambiguous_adapter = ProbeGridRunAdapter([(1, 0)], ambiguous_occupied)
+        ambiguous_adapter._high_confidence_empty_slots = {
+            (c, r) for r in range(12) for c in range(12) if (c, r) not in ambiguous_occupied
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(self.repricing_config(width=2, height=1), ambiguous_adapter, preflight_done=True)
+        self.assertFalse(any(action.startswith("open:") for action in ambiguous_adapter.actions))
+        self.assertIn('"reasonCode": "item_footprint_ambiguous"', output.getvalue())
+
+    def test_input_point_stays_inside_price_box_when_currency_box_includes_icon(self):
+        # 复现真实游戏截图：196 输入框在 [391, 421]，混沌石检测框包含左侧图标导致 left 左偏且高度膨胀。
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        def box(left, top, right, bottom):
+            return [[left, top], [right, top], [right, bottom], [left, bottom]]
+
+        context = {
+            "title": {"text": "设置物品价格", "score": 1.0, "box": box(476, 196, 548, 217)},
+            "currency": {"text": "混沌石", "score": 0.993, "box": box(425, 313, 477, 337)},
+            "submit": {"text": "上架物品", "score": 1.0, "box": box(571, 317, 616, 334)},
+        }
+        x, y = adapter._input_point(context)
+        self.assertGreaterEqual(x, 391)
+        self.assertLessEqual(x, 421)
+        self.assertGreaterEqual(y, 317)
+        self.assertLessEqual(y, 334)
+
+    def test_price_context_ignores_background_sales_history_currency_text(self):
+        # 复现开着“销售历史”面板时，弹窗外部出现额外“混沌石”文本不应干扰价格弹窗识别。
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        def box(left, top, right, bottom):
+            return [[left, top], [right, top], [right, bottom], [left, bottom]]
+
+        candidates = [
+            {"text": "混沌石", "score": 0.99, "box": box(340, 120, 390, 140)},  # 销售历史上方干扰
+            {"text": "混沌石", "score": 0.99, "box": box(340, 380, 390, 400)},  # 销售历史下方干扰
+            {"text": "设置物品价格", "score": 1.0, "box": box(476, 196, 548, 217)},
+            {"text": "混沌石", "score": 0.993, "box": box(425, 313, 477, 337)},  # 真实弹窗通货
+            {"text": "上架物品", "score": 1.0, "box": box(571, 317, 616, 334)},
+        ]
+        ctx = adapter._price_context_from_candidates(candidates)
+        self.assertEqual(ctx["currencyCode"], "chaos")
+        self.assertEqual(self.mod._box_rect(ctx["currency"]["box"])["left"], 425.0)
+
+    def test_candidate_cells_clears_hover_when_mouse_starts_inside_grid(self):
+        import numpy as np
+
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.config = {"weights_path": str(ROOT / "src" / "assets" / "models" / "slot-highlight" / "weights.npz")}
+        adapter.grid = {"left": 100, "top": 100, "width": 360, "height": 360}
+        adapter.mouse = types.SimpleNamespace(position=(180, 200))
+        events = []
+        adapter.clear_grid_hover = lambda: events.append("clear_grid_hover")
+        adapter.sleep = lambda seconds=0.05: events.append(("sleep", seconds))
+        adapter.capture = lambda region: (events.append("capture") or np.zeros((360, 360, 3), dtype=np.uint8))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            adapter.candidate_cells()
+
+        self.assertIn("clear_grid_hover", events)
+        self.assertLess(events.index("clear_grid_hover"), events.index("capture"))
+
+    def test_choose_currency_supports_upward_opening_dropdown_for_tall_items(self):
+        def box(left, top, right, bottom):
+            return [[left, top], [right, top], [right, bottom], [left, bottom]]
+
+        tall_context_candidates = [
+            {"text": "设置物品价格", "score": 1.0, "box": box(476, 175, 548, 196)},
+            {"text": "神圣石", "score": 0.998, "box": box(437, 341, 477, 362)},
+            {"text": "上架物品", "score": 1.0, "box": box(572, 344, 614, 362)},
+        ]
+        upward_dropdown_candidates = [
+            {"text": "混沌石", "score": 0.961, "box": box(429, 160, 477, 180)},
+            {"text": "神圣石", "score": 0.998, "box": box(428, 174, 477, 195)},
+            {"text": "神圣石", "score": 0.998, "box": box(437, 341, 477, 362)},  # 选择器本体
+        ]
+        adapter = self.make_counting_game_adapter([
+            tall_context_candidates,
+            upward_dropdown_candidates,
+        ], [])
+        adapter.open_price_at(0, 0)
+        dropdown_region = adapter._currency_dropdown_region(adapter._price_context)
+        self.assertLessEqual(dropdown_region["top"], 160)
+        self.assertGreaterEqual(dropdown_region["top"] + dropdown_region["height"], 362)
+
+        adapter.choose_currency("chaos")
+        clicks = [action for action in adapter.actions if action[0] == "click"]
+        self.assertEqual(clicks[-1][1], (453, 170))
+
+    def test_price_window_open_falls_back_to_native_resolution_when_downscaled_misses_title(self):
+        import numpy as np
+
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.config = {
+            "gridCalibration": {
+                "left": 0, "top": 0, "right": 1200, "bottom": 1200, "scaleFactor": 1.75,
+            }
+        }
+        adapter._price_context = None
+        adapter._price_window_open_observation = None
+        adapter._price_layout = None
+        adapter._price_open_started = None
+        adapter._force_native_ocr = False
+        adapter._last_ocr_was_downscaled = False
+        adapter._popup_region = lambda: {"left": 100, "top": 200, "width": 2000, "height": 1200}
+        adapter.capture = lambda region: np.zeros((region["height"], region["width"], 3), dtype=np.uint8)
+
+        scales = []
+
+        def fake_ocr_image(image, offset=(0, 0), scale=1.0):
+            scales.append(scale)
+            if scale < 0.999:
+                return []
+            return self.price_candidates("混沌石")
+
+        with patch.object(self.mod, "ocr_image", fake_ocr_image):
+            self.assertTrue(adapter.price_window_open())
+
+        self.assertEqual(len(scales), 2)
+        self.assertLess(scales[0], 0.95)
+        self.assertEqual(scales[1], 1.0)
+        self.assertIsNotNone(adapter._price_context)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -411,6 +411,9 @@
       </template>
     </el-dialog>
       </el-tab-pane>
+      <el-tab-pane label="S30 海图制作" name="s30-chart-rolling">
+        <ChartRollingTab />
+      </el-tab-pane>
       <el-tab-pane label="S30 永火接收舱" name="s30-allflame">
         <AllflameReceiverTab />
       </el-tab-pane>
@@ -429,6 +432,7 @@ import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import PuzzleGlyph from './PuzzleGlyph.vue'
 import PuzzleCalibrationWizard from './PuzzleCalibrationWizard.vue'
+import ChartRollingTab from './ChartRollingTab.vue'
 import AllflameReceiverTab from './AllflameReceiverTab.vue'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { VOYAGE_REWARD_MODE_OPTIONS } from './voyageRewards.js'
@@ -446,7 +450,7 @@ const store = usePuzzleStore()
 const settingsStore = useSettingsStore()
 const helpTopics = moduleHelpTopicsById('puzzle')
 const LEGACY_TAB_STORAGE_KEY = 'legacySeason.activeTab'
-const LEGACY_TABS = ['s30-chart', 's30-allflame']
+const LEGACY_TABS = ['s30-chart', 's30-chart-rolling', 's30-allflame']
 const activeLegacyTab = ref(readPersistentTab(LEGACY_TAB_STORAGE_KEY, LEGACY_TABS, 's30-chart'))
 function handleLegacyTabChange(tab) {
   activeLegacyTab.value = writePersistentTab(LEGACY_TAB_STORAGE_KEY, tab, LEGACY_TABS, 's30-chart')

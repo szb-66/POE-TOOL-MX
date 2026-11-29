@@ -64,16 +64,22 @@ function importOptions(sectionId) {
     case 'preset.map': return {
       normalizeData: value => {
         const cleaned = cleanMigratedMapConfig(value)
-        cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'atlas', currentServer.language)
-        cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'atlas', currentServer.language)
+        if (currentServer.language === 'zh-CN') {
+          cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'atlas', 'zh-CN')
+          cleaned.match.requiredMods = translateMapAffixList(cleaned.match.requiredMods, 'atlas', 'zh-CN')
+          cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'atlas', 'zh-CN')
+        }
         return cleaned
       }
     }
     case 'preset.heist': return {
       normalizeData: value => {
         const cleaned = cleanMigratedHeistConfig(value)
-        cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'heist', currentServer.language)
-        cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'heist', currentServer.language)
+        if (currentServer.language === 'zh-CN') {
+          cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'heist', 'zh-CN')
+          cleaned.match.requiredMods = translateMapAffixList(cleaned.match.requiredMods, 'heist', 'zh-CN')
+          cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'heist', 'zh-CN')
+        }
         return cleaned
       }
     }

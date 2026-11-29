@@ -47,6 +47,7 @@ function currentConfig(overrides = {}) {
   const { inventory, operationDelayMs, fixedTiming, ...bagOverrides } = overrides
   return buildBagRuntimeConfig({
     forceUniqueStash: bagStore.forceUniqueStash,
+    speedMode: bagStore.speedMode,
     templates: bagStore.templates,
     matchThreshold: bagStore.matchThreshold,
     blacklist: bagStore.blacklist,
@@ -76,6 +77,7 @@ export function updateBagRuntimeConfig(patch = {}) {
     if ('blacklist' in patch) bagStore.setBlacklist(patch.blacklist)
     if ('inventoryLayout' in patch) bagStore.setInventoryLayout(patch.inventoryLayout)
     if ('forceUniqueStash' in patch) bagStore.setForceUniqueStash(patch.forceUniqueStash)
+    if ('speedMode' in patch) bagStore.setSpeedMode(patch.speedMode)
     if ('moduleEnabled' in patch) bagStore.setModuleEnabled(patch.moduleEnabled)
     if ('allflameReceiverEnabled' in patch) bagStore.setAllflameReceiverEnabled(patch.allflameReceiverEnabled)
     const settingsStore = useSettingsStore()
@@ -285,6 +287,31 @@ export async function stopBagStash() {
   return result
 }
 
+export async function refreshBagSpeedProfile() {
+  try {
+    const result = await electronApi.bag.getSpeedProfile?.()
+    if (result?.success) {
+      useBagStore().setSpeedProfile(result.profile || null)
+      return result
+    }
+    return result || { success: false }
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+}
+
+export async function resetBagSpeedProfile() {
+  try {
+    const result = await electronApi.bag.resetSpeedProfile?.()
+    if (result?.success) {
+      useBagStore().setSpeedProfile(null)
+    }
+    return result || { success: false }
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+}
+
 export function ensureBagAutomationListeners() {
   if (initialized) return
   initialized = true
@@ -304,6 +331,7 @@ export function ensureBagAutomationListeners() {
     }),
     electronApi.events.onBagStashCompleted((data) => {
       bagStore.setStashingStatus(false, data)
+      if ('speedProfile' in (data || {})) bagStore.setSpeedProfile(data.speedProfile)
       bagStore.setStopReason('')
       if (data.statisticsError) ElMessage.warning('入库已完成，统计保存失败')
       else ElMessage.success(`自动入库完成：入库 ${data.stashedSlots || 0} 格，黑名单保留 ${data.blacklistedSlots || 0} 格`)
@@ -338,6 +366,7 @@ export async function initBagAutomation({ restoreEnabled = true } = {}) {
       }),
       electronApi.events.onBagStashCompleted((data) => {
         bagStore.setStashingStatus(false, data)
+        if ('speedProfile' in (data || {})) bagStore.setSpeedProfile(data.speedProfile)
         bagStore.setStopReason('')
         if (data.statisticsError) ElMessage.warning('入库已完成，统计保存失败')
         else ElMessage.success(`自动入库完成：入库 ${data.stashedSlots || 0} 格，黑名单保留 ${data.blacklistedSlots || 0} 格`)

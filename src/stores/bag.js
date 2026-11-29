@@ -5,6 +5,7 @@ import {
   createDefaultBagSettings,
   normalizeBagBlacklist,
   normalizeBagSettings,
+  normalizeBagSpeedMode,
   normalizeInventoryLayout
 } from '@/utils/bagConfig'
 import { useInterfaceDetectionStore } from './interfaceDetection.js'
@@ -28,6 +29,8 @@ export const useBagStore = defineStore('bag', () => {
   const moduleEnabled = ref(defaults.moduleEnabled)
   const allflameReceiverEnabled = ref(defaults.allflameReceiverEnabled)
   const forceUniqueStash = ref(defaults.forceUniqueStash)
+  const speedMode = ref(defaults.speedMode)
+  const speedProfile = ref(null)
   const templates = computed(() => interfaceDetectionStore.templates)
   const matchThreshold = computed(() => interfaceDetectionStore.matchThreshold)
   const blacklist = ref(defaults.blacklist)
@@ -48,6 +51,7 @@ export const useBagStore = defineStore('bag', () => {
         moduleEnabled: moduleEnabled.value,
         allflameReceiverEnabled: allflameReceiverEnabled.value,
         forceUniqueStash: forceUniqueStash.value,
+        speedMode: speedMode.value,
         blacklist: blacklist.value,
         inventoryLayout: inventoryLayout.value
       }))
@@ -61,6 +65,7 @@ export const useBagStore = defineStore('bag', () => {
     moduleEnabled.value = normalized.moduleEnabled
     allflameReceiverEnabled.value = normalized.allflameReceiverEnabled
     forceUniqueStash.value = normalized.forceUniqueStash
+    speedMode.value = normalized.speedMode
     blacklist.value = normalized.blacklist
     inventoryLayout.value = normalized.inventoryLayout
   }
@@ -85,6 +90,8 @@ export const useBagStore = defineStore('bag', () => {
   function setModuleEnabled(enabled) { moduleEnabled.value = Boolean(enabled); saveSettings() }
   function setAllflameReceiverEnabled(enabled) { allflameReceiverEnabled.value = Boolean(enabled); saveSettings() }
   function setForceUniqueStash(enabled) { forceUniqueStash.value = Boolean(enabled); saveSettings() }
+  function setSpeedMode(mode) { speedMode.value = normalizeBagSpeedMode(mode); saveSettings() }
+  function setSpeedProfile(profile) { speedProfile.value = profile && typeof profile === 'object' ? { ...profile } : null }
   function clearCaptureMetadata(type) { interfaceDetectionStore.clearCaptureMetadata(type) }
   function setTemplateRegion(type, region) {
     interfaceDetectionStore.setTemplateRegion(type, region)
@@ -156,9 +163,9 @@ export const useBagStore = defineStore('bag', () => {
   saveSettings()
 
   return {
-    moduleEnabled, allflameReceiverEnabled, forceUniqueStash, templates, matchThreshold, blacklist, inventoryLayout,
+    moduleEnabled, allflameReceiverEnabled, forceUniqueStash, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,
     isDetecting, isMatched, isStashMatched, isAllflameReceiverMatched, isStashing, stashProgress, stashStats, lastStopReason, lastFailure,
-    setModuleEnabled, setAllflameReceiverEnabled, setForceUniqueStash,
+    setModuleEnabled, setAllflameReceiverEnabled, setForceUniqueStash, setSpeedMode, setSpeedProfile,
     setTemplateRegion, applyTemplateCapture, clearCaptureMetadata, setMatchThreshold, setBlacklist, setInventoryLayout,
     setDetectionStatus, setMatchedStatus, setStashingStatus, setStopReason,
     resetRunStats, resetStates, saveSettings, loadSettings, resetSettings

@@ -27,7 +27,8 @@ export function registerFaustusHandlers(manager, window, getMainWindow) {
       title: '框选完整的 12×12 浮士德市集网格',
       hint: '贴近浮士德市集网格外边框，从左上角拖到右下角，包含全部 144 格，按 Esc 取消',
       grid: { columns: 12, rows: 12 },
-      minimumSize: { width: 240, height: 240 }
+      minimumSize: { width: 240, height: 240 },
+      captureImage: false
     })
     if (result?.canceled) return result
     if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })

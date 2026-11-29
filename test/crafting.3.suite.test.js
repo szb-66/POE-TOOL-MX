@@ -944,7 +944,11 @@ test('联想选择值在真实蓝图文本上触发白名单和黑名单', () =>
       const config = { ...createDefaultHeistConfig(), targetKind: 'heist' }
       config.match.whitelist = [suggestion.value]
       assert.equal(matchMapRequirements(item, config).isMatch, true, query)
+      config.match.whitelist = []
       config.match.blacklist = [suggestion.value]
+      assert.equal(matchMapRequirements(item, config).reason, 'blacklist', query)
+      config.match.whitelist = [suggestion.value]
+      config.match.listPriority = 'blacklist'
       assert.equal(matchMapRequirements(item, config).reason, 'blacklist', query)
     }
   }

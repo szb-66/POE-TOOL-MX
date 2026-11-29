@@ -26,6 +26,7 @@ import {
   waitForDetectionStartup
 } from '../electron/modules/bag/orchestrator.js'
 import { detectPythonPathWithModules } from '../electron/modules/python/detector.js'
+import { isLegacySharedTemplatePath } from '../electron/modules/bag/templateCapture.js'
 import { pythonPath as runtimePython, runPython } from './helpers/python.js'
 
 const scriptUrl = new URL('../src/assets/scripts/bag_auto_stash_template.py', import.meta.url)
@@ -1194,7 +1195,7 @@ test('协调器记录检测进程意外退出并透传 exitCode 到诊断事件'
 
 test('协调器将退出证据持久化到结构化启动日志', () => {
   const coordinator = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
-  assert.match(coordinator, /constructor\(\{ python, fileWatcher, logger = console \} = \{\}\)/)
+  assert.match(coordinator, /constructor\(\{ python, fileWatcher, logger = console, titleRegistryPath = '' \} = \{\}\)/)
   assert.match(coordinator, /this\.logger = logger/)
   assert.match(coordinator, /phase: 'interface-detection-exit'/)
   assert.match(coordinator, /reasonCode: Number\.isFinite\(code\) \? `exit_code_\$\{code\}` : 'exit_code_unknown'/)
@@ -1741,7 +1742,7 @@ test('完整背包运行时配置热更新检测并保留当前入库进程快�
   assert.match(handler, /latestConfig = candidate/)
   assert.match(handler, /bagConfigRevision \+= 1/)
   assert.doesNotMatch(handler, /stopChild\(stashProcess\)|stashProcess = null/)
-  assert.match(ipcSource, /const frozenConfig = structuredClone\(latestConfig\)/)
+  assert.match(ipcSource, /const frozenConfig = (?:structuredClone|buildStashRunSnapshot)\(latestConfig/)
   assert.match(preloadSource, /updateBagRuntimeConfig/)
   assert.match(apiSource, /updateRuntimeConfig/)
   assert.doesNotMatch(bagView, /:disabled="bagStore\.moduleEnabled"/)
@@ -2024,4 +2025,161 @@ print(json.dumps({"bounds": bounds, "dpiArgtypesMatched": fake_user32.GetDpiForW
     left: 100, top: 50, right: 2020, bottom: 1130, width: 1920, height: 1080, dpi: 96
   })
   assert.equal(result.dpiArgtypesMatched, true)
+})
+
+
+test('双服模板目录与圣所公共标题按服隔离，并识别国际服残留旧版共享模板路径', () => {
+  const sharedDir = 'C:\\Users\\A\\AppData\\Roaming\\流放助手\\templates'
+  const intlDir = 'C:\\Users\\A\\AppData\\Roaming\\流放助手\\servers\\international\\templates'
+
+  assert.equal(
+    isLegacySharedTemplatePath('c:\\users\\a\\appdata\\roaming\\流放助手\\templates\\stash_title.png', intlDir, sharedDir, 'win32'),
+    true
+  )
+  assert.equal(
+    isLegacySharedTemplatePath(`${intlDir}\\stash_title.png`, intlDir, sharedDir, 'win32'),
+    false
+  )
+  assert.equal(
+    isLegacySharedTemplatePath(`${sharedDir}\\stash_title.png`, sharedDir, sharedDir, 'win32'),
+    false
+  )
+  assert.equal(
+    isLegacySharedTemplatePath('', intlDir, sharedDir, 'win32'),
+    false
+  )
+
+  const mainSource = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  assert.match(mainSource, /new InterfaceDetectionCoordinator\(\{[\s\S]*titleRegistryPath:\s*serverMode\.dataPath\('interface-titles\.json'\)/)
+  assert.match(mainSource, /templateDir:\s*serverMode\.dataPath\('templates'\)/)
+
+  const coordinatorSource = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
+  assert.match(coordinatorSource, /new InterfaceTitleRegistry\(titleRegistryPath \|\| path\.join\(app\.getPath\('userData'\), 'interface-titles\.json'\)\)/)
+
+  const bagIpcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  assert.match(bagIpcSource, /isLegacySharedTemplatePath\(templatePath, activeTemplateDir, sharedTemplateDir\)/)
+  assert.match(bagIpcSource, /仍指向旧版共享模板且尺寸与采集记录不一致（可能已被另一服务器覆盖），请重新框选/)
+  assert.match(bagIpcSource, /仍指向旧版共享模板目录，建议重新框选以隔离双服模板/)
+
+  const windowManagerSource = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  assert.match(windowManagerSource, /const actualSize = template\.getSize\(\)[\s\S]*?const size = actualSize\.width > 0 && actualSize\.height > 0 \? actualSize : crop\.targetSize/)
+})
+
+test('传奇强入覆盖药剂与繁体传奇物品，且自适应模式下剪贴板延迟响应时仍先尝试正常入库再强入', () => {
+  const code = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.ensure_input_dependencies()
+
+flask_cn = "物品类别: 功能药剂\\n稀 有 度: 传奇\\n瓶中信仰\\n硫磺药剂\\n--------\\n品质: +20% (augmented)"
+flask_tw = "物品種類：功能藥劑\\n稀有度：傳奇\\n瓶中信仰\\n硫磺藥劑\\n--------"
+jewel_cn = "物品类别: 珠宝\\n稀 有 度: 传奇\\n纯才\\n翠绿珠宝\\n--------"
+
+parsed = [
+    module.parse_item_header(flask_cn),
+    module.parse_item_header(flask_tw),
+    module.parse_item_header(jewel_cn),
+]
+
+def run_adaptive_case(item_text, stays_in_slot, copy_delay_polls=3):
+    now = [0.0]
+    events = []
+    clipboard = {"text": "old", "sequence": 1, "pending_polls": 0, "pending_text": ""}
+    module.is_running = True
+    module.runtime_stop_reason = ""
+    module.is_game_foreground = lambda: True
+    module.is_ctrl_pressed = lambda: True
+    module.time.monotonic = lambda: now[0]
+    def fake_sleep(seconds):
+        now[0] += float(seconds)
+    module.time.sleep = fake_sleep
+    def fake_seq():
+        if clipboard["pending_polls"] > 0:
+            clipboard["pending_polls"] -= 1
+            if clipboard["pending_polls"] == 0 and clipboard["pending_text"]:
+                clipboard["text"] = clipboard["pending_text"]
+                clipboard["sequence"] += 1
+        return clipboard["sequence"]
+    module.clipboard_sequence_number = fake_seq
+
+    class Clipboard:
+        def copy(self, value):
+            clipboard["text"] = value
+            clipboard["sequence"] += 1
+        def paste(self):
+            return clipboard["text"]
+
+    class Keyboard:
+        def press(self, key):
+            events.append(("key-down", str(key)))
+            if key == "c" and stays_in_slot:
+                clipboard["pending_text"] = item_text
+                clipboard["pending_polls"] = copy_delay_polls
+        def release(self, key):
+            events.append(("key-up", str(key)))
+
+    class Mouse:
+        def press(self, button):
+            events.append(("mouse-down", str(button)))
+        def release(self, button):
+            events.append(("mouse-up", str(button)))
+
+    module.pyperclip = Clipboard()
+    controller = module.InputController.__new__(module.InputController)
+    controller.keyboard = Keyboard()
+    controller.mouse = Mouse()
+    controller.clipboard_delay = 0.01
+    controller.release_settle = module.RELEASE_SETTLE_SECONDS
+    controller.ctrl_release_delay = module.MODIFIER_SETTLE_SECONDS
+    controller.pressed_keys = {module.Key.ctrl}
+    controller.pressed_buttons = set()
+    controller.ctrl_session_held = True
+    controller.adaptive_controller = module.AdaptiveSpeedController(operation_delay_ms=40, clipboard_confirm_ms=10)
+    controller.rate_limiter = None
+    controller._native_input = None
+
+    item = module.parse_item_header(item_text)
+    result = module.transfer_stash_item(controller, item, True)
+    shift_downs = sum(1 for kind, key in events if kind == "key-down" and key == "Key.shift")
+    clicks = sum(1 for kind, btn in events if kind == "mouse-down" and btn == "Button.left")
+    copies = sum(1 for kind, key in events if kind == "key-down" and key == "c")
+    return {"result": result, "clicks": clicks, "copies": copies, "shiftDowns": shift_downs, "ctrlStillHeld": controller.ctrl_session_held}
+
+print(json.dumps({
+    "parsed": parsed,
+    "uniqueFlags": [module.is_unique_item(item) for item in parsed],
+    "flaskStays": run_adaptive_case(flask_cn, True, copy_delay_polls=3),
+    "flaskMovedNormally": run_adaptive_case(flask_cn, False, copy_delay_polls=3),
+    "flaskTwStays": run_adaptive_case(flask_tw, True, copy_delay_polls=2),
+}, ensure_ascii=False))
+`
+  const result = runPython(code)
+  assert.deepEqual(result.uniqueFlags, [true, true, true])
+  assert.equal(result.parsed[0].rarity, 'unique')
+  assert.equal(result.parsed[1].rarity, 'unique')
+  assert.equal(result.parsed[1].category, '功能藥劑')
+  assert.equal(result.parsed[2].rarity, 'unique')
+
+  // 传奇药剂正常点击后仍留在背包 -> 经 4 次确认后追加 1 次 Ctrl+Shift+左键强入（总计 2 次点击）
+  assert.deepEqual(result.flaskStays.result, [true, ''])
+  assert.equal(result.flaskStays.clicks, 2)
+  assert.equal(result.flaskStays.copies, 4)
+  assert.equal(result.flaskStays.shiftDowns, 1)
+  assert.equal(result.flaskStays.ctrlStillHeld, true)
+
+  // 传奇药剂首次正常入库即成功 -> 只点 1 次普通 Ctrl+左键，不触发 Shift 强入
+  assert.deepEqual(result.flaskMovedNormally.result, [true, ''])
+  assert.equal(result.flaskMovedNormally.clicks, 1)
+  assert.equal(result.flaskMovedNormally.copies, 1)
+  assert.equal(result.flaskMovedNormally.shiftDowns, 0)
+  assert.equal(result.flaskMovedNormally.ctrlStillHeld, true)
+
+  // 繁体传奇药剂同样先正常入库一次，入不了再强入
+  assert.deepEqual(result.flaskTwStays.result, [true, ''])
+  assert.equal(result.flaskTwStays.clicks, 2)
+  assert.equal(result.flaskTwStays.copies, 4)
+  assert.equal(result.flaskTwStays.shiftDowns, 1)
 })

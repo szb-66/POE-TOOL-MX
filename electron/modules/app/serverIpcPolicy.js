@@ -31,7 +31,7 @@ export function serverShortcutAllowed(context, key, switching = false) {
 
 function channelFeature(channel, args) {
   if (channel === 'generate-and-execute-script') return { items: 'items', map: 'map' }[args[0]?.mode]
-  if (/^(?:start-bag-|bag-stash-overlay-)/.test(channel)) return 'bag'
+  if (/^(?:start-bag-|bag-stash-overlay-|bag-speed-profile-)/.test(channel)) return 'bag'
   if (/^(?:batch-crafting-|crafting-batch-|crafting-overlay-)/.test(channel)) return 'items'
   if (/^stash-pickup-/.test(channel)) return 'stash-pickup'
   if (/^junfeng-/.test(channel)) return 'junfeng'

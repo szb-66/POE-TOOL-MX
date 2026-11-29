@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 
 import {
@@ -537,4 +538,20 @@ test('shouldUseElevatedHost 短时缓存 standard 探测并合并并发探测，
   nextLevel = 'elevated'
   assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
   assert.equal(probeCalls, 4)
+
+  // markStandardGameElevation 刷新缓存后，TTL 内直接判定为普通权限
+  broker.markStandardGameElevation()
+  assert.equal(broker.hasStandardGameElevationCache(), true)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 4)
+})
+
+test('activate_game_window 启用 use_last_error 并在未知/高权限时返回 24，仅确认普通权限才缓存', () => {
+  const activateScript = readFileSync(new URL('../src/assets/elevated-automation-host/activate_game_window.py', import.meta.url), 'utf8')
+  const activationModule = readFileSync(new URL('../electron/modules/window/activation.js', import.meta.url), 'utf8')
+  assert.match(activateScript, /ctypes\.WinDLL\("advapi32",\s*use_last_error=True\)/)
+  assert.match(activateScript, /ctypes\.WinDLL\("kernel32",\s*use_last_error=True\)/)
+  assert.match(activateScript, /if current_elevated is False and fg_elevated is not False:\s*\n\s*return 24/)
+  assert.match(activateScript, /if current_elevated is False and selected_elevated is not False:\s*\n\s*return 24/)
+  assert.match(activationModule, /localResult\.target\?\.elevated === false[\s\S]*?broker\.markStandardGameElevation\?\.\(\)/)
 })

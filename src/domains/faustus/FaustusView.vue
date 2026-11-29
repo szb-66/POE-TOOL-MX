@@ -151,6 +151,14 @@
                 <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
                 <span class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total || 0 }}</span>
               </div>
+              <el-alert
+                v-if="lastRunFailureNotice"
+                class="validation-alert"
+                :type="store.state.status === 'failed' ? 'error' : 'warning'"
+                :closable="false"
+                show-icon
+                :title="lastRunFailureNotice"
+              />
             </el-card>
           </el-col>
 
@@ -198,6 +206,13 @@ const startBlockedReason = computed(() => {
   if (!store.validation.valid) return validationSummary.value || '请先修正价格配置'
   if (!store.config.gridCalibration) return '请先选择市集网格区域'
   return ''
+})
+const lastRunFailureNotice = computed(() => {
+  if (store.running) return ''
+  const { status, reasonCode } = store.state || {}
+  if (!['stopped', 'failed'].includes(status) || !reasonCode) return ''
+  if (['user', 'shortcut', 'completed', 'application_exit'].includes(reasonCode)) return ''
+  return `${status === 'failed' ? '上次运行失败' : '上次运行已中止'}：${formatFaustusReasonCode(reasonCode)}`
 })
 const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts.end)
 const selectedDcRateLeague = computed(() => store.config.dcRateLeague || store.dcRate.league || '')

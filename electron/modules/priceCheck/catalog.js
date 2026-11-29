@@ -667,14 +667,46 @@ export function matcherToRegExp(matcher, signedPlus = false) {
   return new RegExp(`^${escaped}$`)
 }
 
+const CLASS_STARTING_MATCHER_SPECS = [
+  {
+    prefix: "While your Passive Skill Tree connects to a class' starting location, you gain:",
+    classPattern: /\b(Marauder|Duelist|Ranger|Shadow|Witch|Templar|Scion):/g,
+    format: (className, effect) => `While your Passive Skill Tree connects to the ${className}'s starting location, you gain: ${effect}`
+  },
+  {
+    prefix: '你在天赋树上连接到一个职业的出发位置时，你获得：',
+    classPattern: /(野蛮人|决斗者|游侠|暗影|女巫|圣堂武僧|贵族)[：:]/g,
+    format: (className, effect) => `你在天赋树上连接到${className}的出发位置时，你获得： ${effect}`
+  }
+]
+
+function expandCombinedClassStartingMatchers(matcher) {
+  const normalized = compact(matcher)
+  const derived = []
+  for (const spec of CLASS_STARTING_MATCHER_SPECS) {
+    if (!normalized.startsWith(spec.prefix)) continue
+    const body = normalized.slice(spec.prefix.length).trim()
+    const headers = [...body.matchAll(spec.classPattern)]
+    if (headers.length < 2) continue
+    for (let index = 0; index < headers.length; index++) {
+      const className = headers[index][1]
+      const start = headers[index].index + headers[index][0].length
+      const end = index + 1 < headers.length ? headers[index + 1].index : body.length
+      const effect = body.slice(start, end).trim()
+      if (effect) derived.push(spec.format(className, effect))
+    }
+  }
+  return derived
+}
+
 function buildMatcherIndex(catalog) {
   let index = catalogMatcherIndexes.get(catalog)
   if (index) return index
   index = new Map()
-  const add = (entry, matcher, shieldBlockAlias = false) => {
+  const add = (entry, matcher, { shieldBlockAlias = false, valueless = false } = {}) => {
     const key = matcherIndexKey(matcher)
     const candidates = index.get(key) || []
-    candidates.push({ entry, matcher, shieldBlockAlias })
+    candidates.push({ entry, matcher, shieldBlockAlias, valueless })
     index.set(key, candidates)
   }
   for (const entry of catalog.stats || []) {
@@ -682,7 +714,12 @@ function buildMatcherIndex(catalog) {
       add(entry, matcher)
       // The game omits the official shield qualifier in the local block description.
       if (catalog.locale === 'en' && matcher === SHIELD_BLOCK_MATCHER) {
-        add(entry, '+#% Chance to Block', true)
+        add(entry, '+#% Chance to Block', { shieldBlockAlias: true })
+      }
+      // Split-per-class unique jewels (e.g. Pure Talent) copy as 7 separate two-line modifiers,
+      // while the official trade API still indexes them under one combined presence stat.
+      for (const expanded of expandCombinedClassStartingMatchers(matcher)) {
+        add(entry, expanded, { valueless: true })
       }
     }
   }
@@ -724,9 +761,10 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
   const signedCandidates = []
   const category = compact(context.category)
   const isShield = SHIELD_CATEGORY_PATTERN.test(category)
+  const primaryArityByCandidate = new WeakMap()
   const mayHaveSignedPlus = catalog.locale === 'en' && /-\d/.test(normalized)
   let textMatchedOtherType = false
-  for (const { entry, matcher, shieldBlockAlias } of index.get(key) || []) {
+  for (const { entry, matcher, shieldBlockAlias, valueless } of index.get(key) || []) {
     if (shieldBlockAlias && !isShield) continue
     const direct = normalized.match(matcherToRegExp(matcher))
     const match = direct || (mayHaveSignedPlus && matcher.includes('+#')
@@ -739,12 +777,15 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
     }
     if (!matchesResolver(entry, normalized, context)) continue
     const multiplier = entry.negatedMatchers?.includes(matcher) ? -1 : 1
-    const values = match.slice(1).map(Number).filter(Number.isFinite).map((value) => value * multiplier)
+    const values = valueless
+      ? []
+      : match.slice(1).map(Number).filter(Number.isFinite).map((value) => value * multiplier)
+    const primaryArity = placeholderSignature(entry.matchers?.[0])
     for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
       if (shieldBlockAlias && id !== type + '.' + SHIELD_BLOCK_STAT) continue
       if (!isCatalogStatQueryable(catalog, id)) continue
       const matches = direct ? candidates : signedCandidates
-      matches.push({
+      const candidate = {
         key: entry.key,
         label: candidateLabel(entry, id),
         id,
@@ -757,7 +798,9 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
         categories: [...(entry.categories || [])],
         merge: entry.merge || null,
         local: shieldBlockAlias || Boolean(entry.local)
-      })
+      }
+      primaryArityByCandidate.set(candidate, primaryArity)
+      matches.push(candidate)
     }
   }
   // The English trade catalog uses +# for values that can display with a minus sign.
@@ -784,6 +827,30 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
       .map((candidate) => candidate.id))
     const signExact = resolved.filter((candidate) => exactIds.has(candidate.id))
     if (signExact.length === 1) resolved = signExact
+  }
+  if (
+    resolved.length > 1 &&
+    resolved.every((candidate) => candidate.valueMultiplier === resolved[0].valueMultiplier)
+  ) {
+    // A 0-arity official stat (e.g. "暴击时获得 1 点充能" / "免疫晕眩") cannot represent
+    // a numeric "#%" matcher (e.g. "暴击时有 32% 的几率获得 1 充能"), whereas a numeric
+    // stat can legitimately render as a 0-arity phrase at 100% (e.g. "立即回复" / "免疫晕眩").
+    // Drop candidates that only matched via a numeric matcher whose arity disagrees with
+    // their official primary matcher whenever arity-compatible candidates exist.
+    const compatibleById = new Map()
+    for (const candidate of matched) {
+      const matchedArity = placeholderSignature(candidate.matcher)
+      const numericMismatch = matchedArity > 0 && primaryArityByCandidate.get(candidate) !== matchedArity
+      if (!numericMismatch && !compatibleById.has(candidate.id)) {
+        compatibleById.set(candidate.id, candidate)
+      }
+    }
+    const arityCompatible = resolved
+      .filter((candidate) => compatibleById.has(candidate.id))
+      .map((candidate) => compatibleById.get(candidate.id))
+    if (arityCompatible.length > 0 && arityCompatible.length < resolved.length) {
+      resolved = arityCompatible
+    }
   }
   let match = resolved.length === 1 ? resolved[0] : null
   if (!match && resolved.length > 1) {

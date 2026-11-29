@@ -23,6 +23,7 @@ export function parseItemInfo(clipboardText) {
     name: '',               // 物品名称
     baseName: '',           // 基底名称
     quality: 0,             // 品质
+    alternateQuality: null,
     level: 0,               // 物品等级
     sockets: '',            // 插槽信息
     socketsCount: 0,        // 插槽数量
@@ -44,6 +45,7 @@ export function parseItemInfo(clipboardText) {
     moreMaps: 0,
     moreScarabs: 0,
     moreCurrency: 0,
+    moreDivinationCards: 0,
     isCorrupted: false,     // 是否已腐化
     isUnidentified: false,  // 是否未鉴定
     implicitMods: [],      // 固有词缀
@@ -87,6 +89,10 @@ export function parseItemInfo(clipboardText) {
     '更多丝线:',
     '异界掉落:',
     '更多通货:',
+    '更多命运卡:',
+    '获得黄金:',
+    '地图掉落几率:',
+    '腐化物品几率:',
     '怪物等级:',
     '品质:',
     '护甲:',
@@ -203,6 +209,17 @@ export function parseItemInfo(clipboardText) {
       itemInfo.baseName = line
       baseNameFound = true
     }
+    // 特殊品质
+    else if (/^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(line)) {
+      const match = line.match(/^((?:Quality|品质|品質)\s*[（(]([^（）()]+)[）)])\s*[:：]\s*\+?(\d+)%/u)
+      if (match) {
+        itemInfo.alternateQuality = {
+          label: match[1].trim(),
+          qualifier: match[2].trim(),
+          value: parseInt(match[3], 10)
+        }
+      }
+    }
     // 品质
     else if (line.includes('品质:')) {
       const qualityMatch = line.match(/品质:\s*\+?(\d+)%/)
@@ -238,8 +255,8 @@ export function parseItemInfo(clipboardText) {
       const match = line.match(/亡者硫磺:\s*\+?(\d+)%/)
       if (match) itemInfo.deadmanSulphur = parseInt(match[1])
     }
-    else if (/^(?:异界掉落|更多丝线|更多地图|更多圣甲虫|更多通货):/.test(line)) {
-      const keys = { '异界掉落': 'atlasDrops', '更多丝线': 'moreThreads', '更多地图': 'moreMaps', '更多圣甲虫': 'moreScarabs', '更多通货': 'moreCurrency' }
+    else if (/^(?:异界掉落|更多丝线|更多地图|更多圣甲虫|更多通货|更多命运卡):/.test(line)) {
+      const keys = { '异界掉落': 'atlasDrops', '更多丝线': 'moreThreads', '更多地图': 'moreMaps', '更多圣甲虫': 'moreScarabs', '更多通货': 'moreCurrency', '更多命运卡': 'moreDivinationCards' }
       const match = line.match(/^([^:]+):\s*\+?(\d+)%/)
       if (match) itemInfo[keys[match[1]]] = parseInt(match[2])
     }

@@ -30,10 +30,26 @@ export function applyOriginalModifierText(model, lineMappings = []) {
   const display = text => {
     const key = modifierKey(text)
     const choices = originals.get(key)
-    if (!choices?.length) return text
-    const index = occurrences.get(key) || 0
-    occurrences.set(key, index + 1)
-    return choices[Math.min(index, choices.length - 1)] || text
+    if (choices?.length) {
+      const index = occurrences.get(key) || 0
+      occurrences.set(key, index + 1)
+      return choices[Math.min(index, choices.length - 1)] || text
+    }
+    if (String(text || '').includes('\n')) {
+      const parts = String(text).split(/\r?\n/)
+      let changed = false
+      const mapped = parts.map(part => {
+        const partKey = modifierKey(part)
+        const partChoices = originals.get(partKey)
+        if (!partChoices?.length) return part
+        const index = occurrences.get(partKey) || 0
+        occurrences.set(partKey, index + 1)
+        changed = true
+        return partChoices[Math.min(index, partChoices.length - 1)] || part
+      })
+      if (changed) return mapped.join('\n')
+    }
+    return text
   }
   for (const stat of [...(model.stats || []), ...(model.unknownStats || [])]) {
     const sources = stat.sources || []

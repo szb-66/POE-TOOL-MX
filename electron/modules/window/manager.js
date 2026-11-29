@@ -1,4 +1,3 @@
-import { normalizePickerPresentation } from './coordinates.js'
 /**
  * Purpose: 窗口管理模块，负责创建和管理主窗口和覆盖层窗口
  * Inputs: 无（通过函数调用）
@@ -12,6 +11,7 @@ import { BrowserWindow, screen, nativeImage, desktopCapturer } from 'electron'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { loadWindowState, saveWindowState } from './state.js'
+import { normalizePickerPresentation } from './coordinates.js'
 import {
   DEFAULT_STORY_DIVIDER_RATIO,
   getStoryDividerGripBounds,
@@ -797,6 +797,27 @@ function screenPickerFailure(error, fallbackCode = 'SCREEN_CAPTURE_FAILED') {
   }
 }
 
+const PICKER_HTML_PATH = path.join(__dirname, 'picker/screenPicker.html')
+const PICKER_PRELOAD_PATH = path.join(__dirname, 'picker/pickerPreload.cjs')
+const PICKER_HIDE_SETTLE_MS = 50
+
+function encodePickerContextArg(context) {
+  const payload = {
+    mode: context.mode,
+    purpose: context.purpose || '',
+    grid: context.grid,
+    title: context.title,
+    hint: context.hint,
+    scaleFactor: context.scaleFactor,
+    minimumSize: context.minimumSize
+  }
+  return `--screen-picker-context=${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`
+}
+
+function waitMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 function settleScreenPicker(result) {
   const session = screenPickerSession
   if (!session || session.settled) return
@@ -830,6 +851,11 @@ async function captureDisplays(displays) {
   return screenshots
 }
 
+async function captureSingleDisplay(display) {
+  const screenshots = await captureDisplays([display])
+  return screenshots.get(String(display.id)) || null
+}
+
 function createScreenPickerSession(mode, screenshots = new Map(), options = {}) {
   if (screenPickerSession) {
     return mode === screenPickerSession.mode
@@ -848,8 +874,11 @@ function createScreenPickerSession(mode, screenshots = new Map(), options = {}) 
     resolve: resolveSession,
     windows: [],
     contexts: new Map(),
+    displays: new Map(),
     screenshots,
     options,
+    captureImage: options.captureImage !== false,
+    capturing: false,
     settled: false,
     revealed: false,
     readyWindows: new Set()
@@ -863,14 +892,24 @@ function openScreenPickerWindows(mode, displays) {
   if (!session || session.mode !== mode) return
 
   try {
-    const devServerUrl = process.env.VITE_DEV_SERVER_URL
-
     displays.forEach(display => {
+      const physicalBounds = physicalDisplayBounds(display)
+      const displayId = String(display.id)
+      const context = {
+        mode,
+        purpose: session.options?.purpose || '',
+        grid: session.options?.grid, title: session.options?.title, hint: session.options?.hint,
+        displayId,
+        scaleFactor: display.scaleFactor,
+        displayDipBounds: display.bounds,
+        displayPhysicalBounds: physicalBounds,
+        minimumSize: session.options?.minimumSize || { width: 20, height: 10 }
+      }
       const pickerWindow = new BrowserWindow({
         ...display.bounds,
         frame: false,
         transparent: true,
-        backgroundColor: '#22000000',
+        backgroundColor: '#00000000',
         alwaysOnTop: true,
         skipTaskbar: true,
         focusable: true,
@@ -879,25 +918,17 @@ function openScreenPickerWindows(mode, displays) {
         fullscreenable: false,
         show: false,
         webPreferences: {
-          preload: path.join(__dirname, '../../preload.cjs'),
+          preload: PICKER_PRELOAD_PATH,
+          additionalArguments: [encodePickerContextArg(context)],
           nodeIntegration: false,
           contextIsolation: true,
-          webSecurity: false
+          webSecurity: true
         }
       })
 
       session.windows.push(pickerWindow)
-      const physicalBounds = physicalDisplayBounds(display)
-      session.contexts.set(pickerWindow.webContents.id, {
-        mode,
-        purpose: session.options?.purpose || '',
-        grid: session.options?.grid, title: session.options?.title, hint: session.options?.hint,
-        displayId: String(display.id),
-        scaleFactor: display.scaleFactor,
-        displayDipBounds: display.bounds,
-        displayPhysicalBounds: physicalBounds,
-        minimumSize: session.options?.minimumSize || { width: 20, height: 10 }
-      })
+      session.displays.set(displayId, display)
+      session.contexts.set(pickerWindow.webContents.id, context)
       pickerWindow.setAlwaysOnTop(true, 'screen-saver')
       pickerWindow.once('ready-to-show', () => {
         if (pickerWindow.isDestroyed()) return
@@ -912,12 +943,7 @@ function openScreenPickerWindows(mode, displays) {
         )))
       })
       pickerWindow.on('closed', () => settleScreenPicker({ canceled: true }))
-
-      if (process.env.NODE_ENV === 'development' && devServerUrl) {
-        pickerWindow.loadURL(`${devServerUrl}#/coordinate-picker`)
-      } else {
-        pickerWindow.loadFile(path.join(__dirname, '../../../dist/index.html'), { hash: '/coordinate-picker' })
-      }
+      pickerWindow.loadFile(PICKER_HTML_PATH)
     })
   } catch (error) {
     settleScreenPicker(screenPickerFailure(error, 'PICKER_LOAD_FAILED'))
@@ -926,7 +952,7 @@ function openScreenPickerWindows(mode, displays) {
 
 function revealPickerWindows() {
   const session = screenPickerSession
-  if (!session || session.settled || !session.revealed) return
+  if (!session || session.settled || !session.revealed || session.capturing) return
   session.readyWindows.forEach(win => {
     if (!win.isDestroyed()) win.show()
   })
@@ -943,12 +969,6 @@ async function runScreenPicker(mode, options = {}) {
     openScreenPickerWindows(mode, displays)
     try {
       await preparePickerSession()
-      if (mode === 'region') {
-        await options.beforeCapture?.()
-        const screenshots = await captureDisplays(displays)
-        await options.afterCapture?.()
-        screenshots.forEach((image, displayId) => screenPickerSession?.screenshots.set(displayId, image))
-      }
     } catch (error) {
       settleScreenPicker(screenPickerFailure(error))
       return await promise
@@ -996,9 +1016,9 @@ export function submitCoordinatePickerPoint(sender, clientPoint) {
   return true
 }
 
-export function submitScreenPickerRegion(sender, clientRectangle) {
+export async function submitScreenPickerRegion(sender, clientRectangle) {
   const session = screenPickerSession
-  if (!session || session.mode !== 'region') return false
+  if (!session || session.settled || session.capturing || session.mode !== 'region') return false
   const pickerWindow = BrowserWindow.fromWebContents(sender)
   const context = session.contexts.get(sender.id)
   if (!pickerWindow || !context || !session.windows.includes(pickerWindow)) return false
@@ -1007,8 +1027,41 @@ export function submitScreenPickerRegion(sender, clientRectangle) {
   const selectedSize = getRectangleSize(selectedRegion)
   const minimumSize = context.minimumSize || { width: 20, height: 10 }
   if (!isRegionLargeEnough(selectedRegion) || selectedSize.width < minimumSize.width || selectedSize.height < minimumSize.height) return false
-  const screenshot = session.screenshots.get(context.displayId)
+
+  if (!session.captureImage) {
+    settleScreenPicker({
+      success: true,
+      canceled: false,
+      displayId: context.displayId,
+      scaleFactor: context.scaleFactor,
+      displayPhysicalBounds: context.displayPhysicalBounds,
+      selectedRegion
+    })
+    return true
+  }
+
+  session.capturing = true
   try {
+    let screenshot = session.screenshots.get(context.displayId)
+    if (!screenshot || screenshot.isEmpty()) {
+      session.windows.forEach(win => {
+        if (!win.isDestroyed()) win.hide()
+      })
+      await waitMs(PICKER_HIDE_SETTLE_MS)
+      if (session.settled) return false
+      await session.options?.beforeCapture?.()
+      try {
+        if (session.settled) return false
+        const targetDisplay = session.displays.get(context.displayId)
+        if (!targetDisplay) throw new Error('选区所在显示器不可用')
+        screenshot = await captureSingleDisplay(targetDisplay)
+        if (session.settled) return false
+        if (screenshot) session.screenshots.set(context.displayId, screenshot)
+      } finally {
+        await session.options?.afterCapture?.()
+      }
+      if (session.settled) return false
+    }
     if (!screenshot || screenshot.isEmpty()) throw new Error('选区截图不可用')
     const imageSize = screenshot.getSize()
     const crop = physicalRectangleToImageCrop(selectedRegion, context.displayPhysicalBounds, imageSize)
@@ -1018,7 +1071,8 @@ export function submitScreenPickerRegion(sender, clientRectangle) {
       template = template.resize({ ...crop.targetSize, quality: 'best' })
     }
     if (!hasUsefulPixelVariance(template.toBitmap())) throw new Error('选区图像信息过少，请框选包含清晰文字的区域')
-    const size = selectedSize
+    const actualSize = template.getSize()
+    const size = actualSize.width > 0 && actualSize.height > 0 ? actualSize : crop.targetSize
     settleScreenPicker({
       success: true,
       canceled: false,
@@ -1030,12 +1084,16 @@ export function submitScreenPickerRegion(sender, clientRectangle) {
       png: template.toPNG()
     })
   } catch (error) {
-    settleScreenPicker(screenPickerFailure(error))
+    if (!session.settled) settleScreenPicker(screenPickerFailure(error))
   }
   return true
 }
 
-export function cancelCoordinatePicker() {
+export function cancelCoordinatePicker(sender = null) {
+  if (sender) {
+    const session = screenPickerSession
+    if (!session || session.settled || !session.contexts.has(sender.id)) return
+  }
   settleScreenPicker({ canceled: true })
 }
 

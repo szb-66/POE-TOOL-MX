@@ -190,10 +190,10 @@
     <div v-else-if="issue.editorId === 'preset.map'" class="preset-editor">
       <div class="configuration-issue-editor__row">
         <el-radio-group v-model="mapKind">
-          <el-radio-button label="atlas">异界地图</el-radio-button>
-          <el-radio-button label="chart">航海海图</el-radio-button>
+          <el-radio-button value="atlas">异界地图</el-radio-button>
+          <el-radio-button value="heist">契约蓝图</el-radio-button>
         </el-radio-group>
-        <PresetSelector :type="mapKind === 'chart' ? 'chart' : 'map'" />
+        <PresetSelector :type="mapKind === 'heist' ? 'heist' : 'map'" />
         <el-select v-model="activeMapProfile.method" class="map-method">
           <el-option label="点金石" value="alchemy" />
           <el-option label="混沌石" value="chaos" />
@@ -202,8 +202,9 @@
       <MapRollingProfilePanel
         :profile="activeMapProfile"
         :stat-keys="activeMapStatKeys"
-        :title="mapKind === 'chart' ? '航海海图奖励' : '地图基底'"
-        :tooltip="mapKind === 'chart' ? '配置当前海图目标' : '配置当前地图目标'"
+        :target-kind="mapKind"
+        :title="mapKind === 'heist' ? '契约蓝图属性' : '地图基底'"
+        :tooltip="mapKind === 'heist' ? '配置当前契约蓝图目标' : '配置当前地图目标'"
       />
     </div>
 
@@ -238,7 +239,7 @@ import { useMapTrackerStore } from '@/stores/mapTracker'
 import { CURRENCY_NAMES } from '@/utils/constants'
 import { deriveInventoryGridFromRegion } from '@/utils/inventorySettings'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
-import { CHART_BASE_STATS, MAP_BASE_STATS, createDefaultChartConfig, createDefaultMapConfig } from '@/utils/mapPresetMigration'
+import { HEIST_BASE_STATS, MAP_BASE_STATS, createDefaultHeistConfig, createDefaultMapConfig } from '@/utils/mapPresetMigration'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import InventoryGridConfigurationField from '@/components/configuration/InventoryGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
@@ -291,7 +292,7 @@ const visibleStashCalibrations = computed(() => {
 })
 const puzzlePage = computed(() => Number(props.issue.editorId.split('.').at(-1)))
 const mapKind = computed({
-  get: () => presets.mapRollingKind,
+  get: () => presets.mapRollingKind === 'heist' ? 'heist' : 'atlas',
   set: value => presets.setMapRollingKind(value)
 })
 const mapConfig = computed(() => {
@@ -299,13 +300,13 @@ const mapConfig = computed(() => {
   if (!preset.map) preset.map = createDefaultMapConfig()
   return preset.map
 })
-const chartConfig = computed(() => {
-  const preset = presets.currentChartPreset
-  if (!preset.chart) preset.chart = createDefaultChartConfig()
-  return preset.chart
+const heistConfig = computed(() => {
+  const preset = presets.currentHeistPreset
+  if (!preset.heist) preset.heist = createDefaultHeistConfig()
+  return preset.heist
 })
-const activeMapProfile = computed(() => mapKind.value === 'chart' ? chartConfig.value : mapConfig.value)
-const activeMapStatKeys = computed(() => mapKind.value === 'chart' ? CHART_BASE_STATS : MAP_BASE_STATS)
+const activeMapProfile = computed(() => mapKind.value === 'heist' ? heistConfig.value : mapConfig.value)
+const activeMapStatKeys = computed(() => mapKind.value === 'heist' ? HEIST_BASE_STATS : MAP_BASE_STATS)
 const batchCategories = computed(() => batchCrafting.categories)
 const selectedBatchCategoryIds = computed(() => presets.currentItemPreset?.batchCrafting?.categoryIds || [])
 
@@ -354,7 +355,8 @@ async function pickInventoryGrid() {
   try {
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
-      minimumSize: { width: 240, height: 100 }
+      minimumSize: { width: 240, height: 100 },
+      captureImage: false
     })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '框选背包网格失败')

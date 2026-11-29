@@ -28,7 +28,9 @@ const labels = Object.freeze({
   'Critical Strike Chance': '攻击暴击率', 'Attacks per Second': '每秒攻击次数', 'Chance to Block': '格挡几率',
   'Block Chance': '格挡几率', 'Stack Size': '堆叠数量', Requirements: '需求', Level: '等级',
   Str: '力量', Dex: '敏捷', Int: '智慧', 'More Maps': '更多地图', 'More Scarabs': '更多圣甲虫',
-  'More Threads': '更多丝线', 'More Currency': '更多通货', 'Atlas Drops': '异界掉落',
+  'More Threads': '更多丝线', 'More Currency': '更多通货', 'More Divination Cards': '更多命运卡',
+  'Atlas Drops': '异界掉落', 'Gold Found': '获得黄金', 'Map Drop Chance': '地图掉落几率',
+  'Corrupted Item Chance': '腐化物品几率',
   "Dead Man's Sulphur": '亡者硫磺', "Dead Man's Sulphur found in adjacent Areas": '亡者硫磺',
   'Rarity of Items found in adjacent Areas': '物品稀有度', 'Pack Size in adjacent Areas': '怪物群大小',
   'Chart Shape': '海图形状', 'Map Region': '地图区域', 'Map Area': '地图区域',
@@ -48,8 +50,17 @@ const states = Object.freeze({ Corrupted: '已腐化', 'Twice Corrupted': '二�
 const UNIDENTIFIED_STATE_RE = /^(?:未鉴定|未鑑定|Unidentified)$/i
 const UNIDENTIFIED_TIER_RE = /^(?:未鉴定|未鑑定|Unidentified)\s*[（(]\s*(?:(?:Tier|阶级|階級|等阶|等階|位阶|位階|階層|T)\s*[:：]?\s*([1-9]\d{0,2})|([1-9]\d{0,2})\s*[阶階])\s*[）)]$/i
 const FOIL_UNIQUE_VARIANT_RE = /^(?:Foil Unique|烫金传奇|貼模傳奇)\s*[（(].+[）)]$/u
+const ITEM_NOTE_LABELS = new Set(['note', '说明', '說明', '備註', '备注'])
 
 const stripStateMarker = line => String(line || '').trim().replace(/^##\s+/, '')
+
+export function isItemNoteLine(line, extraLabels = null) {
+  const text = stripStateMarker(line)
+  const match = text.match(/^([^:：]+)\s*[:：]/u)
+  if (!match) return false
+  const label = match[1].replace(/\s+/g, '').toLocaleLowerCase('en-US')
+  return ITEM_NOTE_LABELS.has(label) || Boolean(extraLabels?.has(label))
+}
 
 export function parseUnidentifiedTier(line) {
   const match = UNIDENTIFIED_TIER_RE.exec(stripStateMarker(line))

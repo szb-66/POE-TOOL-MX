@@ -75,7 +75,7 @@ function stableConfig(config = {}) {
 }
 
 export class InterfaceDetectionCoordinator {
-  constructor({ python, fileWatcher, logger = console } = {}) {
+  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '' } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.logger = logger
@@ -84,7 +84,7 @@ export class InterfaceDetectionCoordinator {
     this.consumers = new Set()
     this.consumerConfigs = new Map()
     this.listeners = new Set()
-    this.titleRegistry = new InterfaceTitleRegistry(path.join(app.getPath('userData'), 'interface-titles.json'))
+    this.titleRegistry = new InterfaceTitleRegistry(titleRegistryPath || path.join(app.getPath('userData'), 'interface-titles.json'))
     this.config = null
     this.configFingerprint = ''
     this.lifecycle = Promise.resolve()

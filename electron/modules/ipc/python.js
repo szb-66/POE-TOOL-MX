@@ -44,6 +44,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
   const currencyUsageLedger = new CraftingCurrencyUsageLedger()
   let activeCraftingKind = null
   let activeBatchMode = null
+  let startingScriptLaunch = false
 
   const sendScriptStatus = (payload) => {
     const mainWindow = getMainWindow()
@@ -264,15 +265,23 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
     try {
       trusted = prepareTrustedScriptRequest({ event, config, mainWindow: getMainWindow(), overlayWindow: getOverlayWindow(), filePaths: fileWatcher.getFilePaths(), server,
         localizationSnapshot: localizationRuntime?.snapshot() })
-      // Environment validation must not interrupt a task that is already running.
-      pythonPath = await resolveCraftingPythonAsync(python, trusted.requireStashTabOcr)
-      if (!pythonPath) return { success: false, error: trusted.requireStashTabOcr
-        ? '未找到同时具备 pynput、pyperclip、rapidocr、onnxruntime、cv2、mss、numpy 的 Python 3'
-        : '未找到同时具备 pynput 和 pyperclip 的 Python 3，请先安装制作脚本依赖' }
     } catch (error) {
       return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
     }
+    if (startingScriptLaunch) {
+      return { success: false, error: '制作脚本正在启动中，请勿重复触发', code: 'SCRIPT_START_IN_PROGRESS' }
+    }
+    startingScriptLaunch = true
     try {
+      try {
+        // Environment validation must not interrupt a task that is already running.
+        pythonPath = await resolveCraftingPythonAsync(python, trusted.requireStashTabOcr)
+        if (!pythonPath) return { success: false, error: trusted.requireStashTabOcr
+          ? '未找到同时具备 pynput、pyperclip、rapidocr、onnxruntime、cv2、mss、numpy 的 Python 3'
+          : '未找到同时具备 pynput 和 pyperclip 的 Python 3，请先安装制作脚本依赖' }
+      } catch (error) {
+        return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
+      }
       const filePaths = fileWatcher.getFilePaths()
       const mainWindow = getMainWindow()
       const { mode, craftingKind, scriptContent, scriptPath, requireStashTabOcr } = trusted
@@ -722,6 +731,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       fileWatcher.stopFileWatcher()
       clearCurrentScriptProcess()
       return { success: false, error: error.message }
+    } finally {
+      startingScriptLaunch = false
     }
   }
 

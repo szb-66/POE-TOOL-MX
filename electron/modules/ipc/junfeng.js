@@ -52,7 +52,8 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection } 
       title: '框选完整的 12×11 君锋镇奖励网格',
       hint: '贴近君锋镇奖励网格外边框，从左上角拖到右下角，包含全部 132 格，按 Esc 取消',
       grid: { columns: 12, rows: 11 },
-      minimumSize: { width: 200, height: 200 }
+      minimumSize: { width: 200, height: 200 },
+      captureImage: false
     })
     if (result?.canceled) return result
     if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })

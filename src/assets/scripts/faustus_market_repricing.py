@@ -21,6 +21,11 @@ import sys
 import time
 import unicodedata
 
+# 内置 Python 使用隔离的 sys.path，不会自动加入脚本所在目录。
+SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIRECTORY not in sys.path:
+    sys.path.insert(0, SCRIPT_DIRECTORY)
+
 
 CURRENCY_TEXT = {"混沌石": "chaos", "神圣石": "divine"}
 CURRENCY_NAME = {value: key for key, value in CURRENCY_TEXT.items()}
@@ -133,14 +138,18 @@ def _ocr_engine():
         import rapidocr
         from rapidocr import RapidOCR
         model_root = str(Path(rapidocr.__file__).resolve().parent / "models")
+        threads = min(4, max(1, os.cpu_count() or 1))
         _OCR_ENGINE = RapidOCR(params={
             "Global.model_root_dir": model_root,
             "Global.use_cls": False,
+            "Det.limit_type": "max",
+            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
         })
     return _OCR_ENGINE
 
 
-def _unpack_ocr(output, offset=(0, 0)):
+def _unpack_ocr(output, offset=(0, 0), scale_xy=(1.0, 1.0)):
     if output is None:
         return []
     boxes = getattr(output, "boxes", None)
@@ -150,15 +159,29 @@ def _unpack_ocr(output, offset=(0, 0)):
         return []
     score_values = [1.0] * len(texts) if scores is None else scores
     ox, oy = offset
+    sx, sy = scale_xy
+    inv_x = 1.0 / sx if sx and sx > 0 else 1.0
+    inv_y = 1.0 / sy if sy and sy > 0 else 1.0
     candidates = []
     for box, text, score in zip(boxes, texts, score_values):
-        shifted = [[float(point[0]) + ox, float(point[1]) + oy] for point in box]
+        shifted = [[float(point[0]) * inv_x + ox, float(point[1]) * inv_y + oy] for point in box]
         candidates.append({"text": normalize_text(text), "score": float(score), "box": shifted})
     return candidates
 
 
-def ocr_image(image_or_path, offset=(0, 0)):
-    return _unpack_ocr(_ocr_engine()(str(image_or_path) if isinstance(image_or_path, Path) else image_or_path), offset)
+def ocr_image(image_or_path, offset=(0, 0), scale=1.0):
+    target = str(image_or_path) if isinstance(image_or_path, Path) else image_or_path
+    scale_xy = (1.0, 1.0)
+    if (not isinstance(target, str) and hasattr(target, "shape")
+            and len(target.shape) >= 2 and 0 < float(scale) < 0.999):
+        import cv2
+        height, width = int(target.shape[0]), int(target.shape[1])
+        resized_w = max(1, int(round(width * float(scale))))
+        resized_h = max(1, int(round(height * float(scale))))
+        if resized_w < width or resized_h < height:
+            target = cv2.resize(target, (resized_w, resized_h), interpolation=cv2.INTER_AREA)
+            scale_xy = (resized_w / float(width), resized_h / float(height))
+    return _unpack_ocr(_ocr_engine()(target), offset, scale_xy)
 
 
 def _unique_exact(candidates, expected, reason_code, min_score=MIN_OCR_SCORE):
@@ -406,17 +429,7 @@ def probe_item_identity(adapter, cell, probe_cache, text_cache=None):
     return identity
 
 
-def resolve_probed_footprint_slots(
-    adapter, target, footprint, resolved_slots, probe_cache, copied_text,
-    text_cache=None, excluded_slots=None
-):
-    identity = normalize_item_identity(copied_text)
-    if not identity:
-        return set()
-    probe_cache[target] = identity
-    rectangles = candidate_footprint_rectangles(target, footprint, resolved_slots, excluded_slots)
-    if not rectangles:
-        return set()
+def _probe_rectangles_full(adapter, target, rectangles, identity, probe_cache, text_cache):
     # 按行主序扫描时 target 通常为左上角，优先检验已缓存格以快速剪枝不匹配矩形。
     rectangles.sort(key=lambda rect: (
         min(cell[1] for cell in rect) != target[1] or min(cell[0] for cell in rect) != target[0],
@@ -437,6 +450,60 @@ def resolve_probed_footprint_slots(
         if all(probe_item_identity(adapter, cell, probe_cache, text_cache) == identity for cell in ordered_cells):
             matches.append(rectangle)
     return matches[0] if len(matches) == 1 else set()
+
+
+def _has_unresolved_left_or_top_neighbor(target, blocked_slots):
+    column, row = target
+    for neighbor in ((column - 1, row), (column, row - 1)):
+        nx, ny = neighbor
+        if 0 <= nx < GRID_COLUMNS and 0 <= ny < GRID_ROWS and neighbor not in blocked_slots:
+            return True
+    return False
+
+
+def resolve_probed_footprint_slots(
+    adapter, target, footprint, resolved_slots, probe_cache, copied_text,
+    text_cache=None, excluded_slots=None, visual_empty_slots=None
+):
+    identity = normalize_item_identity(copied_text)
+    if not identity:
+        return set()
+    probe_cache[target] = identity
+    base_excluded = set(excluded_slots or ())
+    visual_empty = set(visual_empty_slots or ()) - set(resolved_slots or ())
+    visual_empty.discard(target)
+    pruned_excluded = base_excluded | visual_empty
+    pruned_rectangles = candidate_footprint_rectangles(target, footprint, resolved_slots, pruned_excluded)
+
+    # 快路径：视觉高置信空格剪枝后仅剩以当前格为左上角的唯一矩形，且左/上邻格无未处理非空格时，
+    # 多格物品仅额外核验右下角 1 格即可唯一锁定实心矩形；异常时回退完整消歧。
+    if len(pruned_rectangles) == 1:
+        candidate = pruned_rectangles[0]
+        if len(candidate) == 1:
+            return candidate
+        min_x = min(cell[0] for cell in candidate)
+        min_y = min(cell[1] for cell in candidate)
+        max_x = max(cell[0] for cell in candidate)
+        max_y = max(cell[1] for cell in candidate)
+        blocked = set(resolved_slots or ()) | pruned_excluded
+        has_cached_conflict = any(cell in probe_cache and probe_cache[cell] != identity for cell in candidate)
+        if ((min_x, min_y) == target
+                and not has_cached_conflict
+                and not _has_unresolved_left_or_top_neighbor(target, blocked)):
+            diagonal = (max_x, max_y)
+            if probe_item_identity(adapter, diagonal, probe_cache, text_cache) == identity:
+                return candidate
+
+    if pruned_rectangles:
+        resolved = _probe_rectangles_full(adapter, target, pruned_rectangles, identity, probe_cache, text_cache)
+        if resolved:
+            return resolved
+
+    if visual_empty:
+        fallback_rectangles = candidate_footprint_rectangles(target, footprint, resolved_slots, base_excluded)
+        if len(fallback_rectangles) != len(pruned_rectangles):
+            return _probe_rectangles_full(adapter, target, fallback_rectangles, identity, probe_cache, text_cache)
+    return set()
 
 
 def _decimal(value, reason_code):
@@ -695,6 +762,9 @@ class GameAdapter:
         self._last_submit_title_region = None
         self._last_submit_title_frame = None
         self._expect_clipboard_copy = False
+        self._high_confidence_empty_slots = set()
+        self._force_native_ocr = False
+        self._last_ocr_was_downscaled = False
         if config is not None:
             self.reset_run(config)
 
@@ -711,6 +781,9 @@ class GameAdapter:
         self._last_submit_title_region = None
         self._last_submit_title_frame = None
         self._expect_clipboard_copy = False
+        self._high_confidence_empty_slots = set()
+        self._force_native_ocr = False
+        self._last_ocr_was_downscaled = False
 
     def close(self):
         screen = getattr(self, "_screen", None)
@@ -776,26 +849,86 @@ class GameAdapter:
             return float("inf")
         return float(self.np.mean(self.np.abs(after.astype(self.np.int16) - before.astype(self.np.int16))))
 
+    def _frame_changed(self, before, after, mean_threshold=4.5, high_diff_threshold=24, high_ratio_threshold=0.015):
+        if before is None or after is None or getattr(before, "shape", None) != getattr(after, "shape", None):
+            return True
+        diff = self.np.abs(after.astype(self.np.int16) - before.astype(self.np.int16))
+        if float(self.np.mean(diff)) >= mean_threshold:
+            return True
+        pixel_diff = self.np.max(diff, axis=2) if getattr(diff, "ndim", 0) == 3 else diff
+        return float(self.np.mean(pixel_diff >= high_diff_threshold)) >= high_ratio_threshold
+
+    def _ocr_downscale_factor(self, image):
+        if getattr(self, "_force_native_ocr", False):
+            return 1.0
+        if not hasattr(image, "shape") or len(image.shape) < 2:
+            return 1.0
+        height, width = int(image.shape[0]), int(image.shape[1])
+        max_dim = max(height, width)
+        # 仅对大区域（如整弹窗/顶栏）按长边上限 960 下采样；局部小图保持原分辨率，避免通货图标与文字粘连。
+        if max_dim > 960:
+            scale = 960.0 / max_dim
+            return scale if scale < 0.95 else 1.0
+        return 1.0
+
+    def _capture_ocr_native(self, region):
+        previous = getattr(self, "_force_native_ocr", False)
+        self._force_native_ocr = True
+        try:
+            return self.capture_ocr(region)
+        finally:
+            self._force_native_ocr = previous
+
     def capture_ocr(self, region):
         started = time.perf_counter()
+        scale = 1.0
+        self._last_ocr_was_downscaled = False
         try:
-            return ocr_image(self.capture(region), (region["left"], region["top"]))
+            image = self.capture(region)
+            scale = self._ocr_downscale_factor(image)
+            self._last_ocr_was_downscaled = scale < 0.999
+            return ocr_image(image, (region["left"], region["top"]), scale=scale)
         finally:
-            self.trace_timing("ocr", started, pixels=region["width"] * region["height"])
+            self.trace_timing("ocr", started, pixels=region["width"] * region["height"], scale=round(scale, 3))
 
     def page_candidates(self):
         height = self.grid["height"]
         top_extension = max(int(height * 0.30), int(220 * float(self.config["gridCalibration"]["scaleFactor"])))
+        left = self.grid["left"]
+        top = self.grid["top"] - top_extension
+        right = left + self.grid["width"]
+        bottom = self.grid["top"]
+        try:
+            monitor = self._monitor()
+            monitor_left = int(monitor["left"])
+            monitor_top = int(monitor["top"])
+            monitor_right = monitor_left + int(monitor["width"])
+            monitor_bottom = monitor_top + int(monitor["height"])
+            left = max(monitor_left, left)
+            top = max(monitor_top, top)
+            right = min(monitor_right, right)
+            bottom = min(monitor_bottom, bottom)
+        except Exception:
+            pass
+        if right <= left or bottom <= top:
+            raise PageAbort("grid_invalid")
         region = {
-            "left": self.grid["left"],
-            "top": self.grid["top"] - top_extension,
-            "width": self.grid["width"],
-            "height": top_extension,
+            "left": left,
+            "top": top,
+            "width": right - left,
+            "height": bottom - top,
         }
         return self.capture_ocr(region)
 
     def validate_page(self):
         ok, reason = validate_page_anchors(self.page_candidates(), self.language())
+        if not ok and getattr(self, "_last_ocr_was_downscaled", False):
+            previous = getattr(self, "_force_native_ocr", False)
+            self._force_native_ocr = True
+            try:
+                ok, reason = validate_page_anchors(self.page_candidates(), self.language())
+            finally:
+                self._force_native_ocr = previous
         if not ok:
             raise PageAbort(reason)
 
@@ -829,6 +962,17 @@ class GameAdapter:
             raise PageAbort("occupancy_model_validation_failed") from exc
         if classifier is None:
             raise PageAbort("occupancy_model_validation_failed")
+        # 若开局时鼠标落在市集网格内，可能弹出物品提示层遮挡下方空格，先移出网格再拍整页分类图。
+        try:
+            mouse = getattr(self, "mouse", None)
+            pos = getattr(mouse, "position", None)
+            if (pos is not None and self.grid is not None
+                    and self.grid["left"] - 8 <= pos[0] <= self.grid["left"] + self.grid["width"] + 8
+                    and self.grid["top"] - 8 <= pos[1] <= self.grid["top"] + self.grid["height"] + 8):
+                self.clear_grid_hover()
+                self.sleep(0.05)
+        except Exception:
+            pass
         try:
             image = self.capture(self.grid)
         except Exception as exc:
@@ -846,6 +990,12 @@ class GameAdapter:
         except Exception as exc:
             raise PageAbort("occupancy_model_inference_failed") from exc
         cells, skipped_empty = select_market_candidate_cells(probabilities)
+        empty_index = OCCUPANCY_LABELS.index("empty")
+        self._high_confidence_empty_slots = {
+            (index % GRID_COLUMNS, index // GRID_COLUMNS)
+            for index, values in enumerate(probabilities)
+            if float(values[empty_index]) >= EMPTY_SLOT_CONFIDENCE
+        }
         emit("scan-plan", total=len(cells), skippedEmpty=skipped_empty, modelReady=True)
         return cells
 
@@ -860,12 +1010,29 @@ class GameAdapter:
 
     def _price_context_from_candidates(self, candidates):
         title = _unique_exact(candidates, self.anchor("priceTitle"), "price_window_anchor_missing", 0.75)
-        currency_candidates = [candidate for candidate in candidates
-                               if normalize_text(candidate.get("text")) in currency_text_map(self.language())]
+        submit = _unique_exact(candidates, self.anchor("submit"), "submit_anchor_missing", 0.75)
+        all_currency_candidates = [candidate for candidate in candidates
+                                   if normalize_text(candidate.get("text")) in currency_text_map(self.language())]
+        title_rect = _box_rect(title["box"])
+        submit_rect = _box_rect(submit["box"])
+        submit_h = max(1.0, submit_rect["bottom"] - submit_rect["top"])
+        submit_cy = (submit_rect["top"] + submit_rect["bottom"]) / 2.0
+        title_cx = (title_rect["left"] + title_rect["right"]) / 2.0
+        submit_cx = (submit_rect["left"] + submit_rect["right"]) / 2.0
+        dialog_left = title_cx - max(submit_cx - title_cx, submit_h * 4.0) * 1.55
+        row_currency_candidates = []
+        for candidate in all_currency_candidates:
+            rect = _box_rect(candidate["box"])
+            cy = (rect["top"] + rect["bottom"]) / 2.0
+            cx = (rect["left"] + rect["right"]) / 2.0
+            if (rect["top"] >= title_rect["bottom"]
+                    and abs(cy - submit_cy) <= max(submit_h * 1.5, 24.0)
+                    and dialog_left <= cx < submit_rect["left"]):
+                row_currency_candidates.append(candidate)
+        currency_candidates = row_currency_candidates or all_currency_candidates
         currency = select_unique_currency(currency_candidates, language=self.language())
         currency_text = self.currency_aliases(currency)
         currency_candidate = _unique_exact(currency_candidates, currency_text, "currency_ocr_uncertain")
-        submit = _unique_exact(candidates, self.anchor("submit"), "submit_anchor_missing", 0.75)
         context = {
             "candidates": candidates,
             "title": title,
@@ -912,15 +1079,31 @@ class GameAdapter:
     def _currency_dropdown_region(self, context):
         rect = _box_rect(context["currency"]["box"])
         width = max(1, rect["right"] - rect["left"])
-        height = max(1, rect["bottom"] - rect["top"])
-        return self._bounded_region(rect, width * 0.75, height * 0.25)
+        popup = self._popup_region()
+        # 物品较高时下拉列表会向上展开，垂直方向覆盖整段弹窗高度，水平仍紧贴选择器列。
+        return self._bounded_region(
+            rect,
+            width * 0.75,
+            max(0, rect["top"] - popup["top"]),
+            popup["top"] + popup["height"],
+        )
 
     def _layout_anchor_matches(self, current, previous, currency=False):
         rect, old = _box_rect(current["box"]), _box_rect(previous["box"])
         height = max(1, old["bottom"] - old["top"])
         tolerance = max(2, height * 0.20)
-        edges = ("left", "top", "bottom") if currency else ("left", "top", "right", "bottom")
-        return all(abs(rect[edge] - old[edge]) <= tolerance for edge in edges)
+        if currency:
+            cy = (rect["top"] + rect["bottom"]) / 2.0
+            old_cy = (old["top"] + old["bottom"]) / 2.0
+            cur_height = max(1, rect["bottom"] - rect["top"])
+            if abs(cy - old_cy) > max(3.0, height * 0.35):
+                return False
+            if abs(cur_height - height) > max(4.0, height * 0.55):
+                return False
+            # 左侧通货图标偶尔会与文字粘连导致 left 左偏，允许同宽水平误差或右缘稳定。
+            return (abs(rect["left"] - old["left"]) <= max(tolerance, height * 1.6)
+                    or abs(rect["right"] - old["right"]) <= max(tolerance, 4.0))
+        return all(abs(rect[edge] - old[edge]) <= tolerance for edge in ("left", "top", "right", "bottom"))
 
     def _local_price_context(self, layout):
         region = self._local_context_region(layout)
@@ -957,7 +1140,13 @@ class GameAdapter:
             recognition_path = "full"
             self._price_layout = None
             candidates = self.capture_ocr(popup)
-            context = self._price_context_from_candidates(candidates)
+            try:
+                context = self._price_context_from_candidates(candidates)
+            except ItemSkip:
+                if not getattr(self, "_last_ocr_was_downscaled", False):
+                    raise
+                candidates = self._capture_ocr_native(popup)
+                context = self._price_context_from_candidates(candidates)
             # 独立拷贝几何，不把当前通货代码或物品状态带到下一件。
             self._price_layout = {key: {"box": [list(point) for point in context[key]["box"]]}
                                   for key in ("title", "currency", "submit")}
@@ -971,12 +1160,21 @@ class GameAdapter:
     def price_window_open(self):
         if self._price_window_open_observation is not None:
             return self._price_window_open_observation
-        candidates = self.capture_ocr(self._popup_region())
+        popup = self._popup_region()
+        candidates = self.capture_ocr(popup)
         try:
             _unique_exact(candidates, self.anchor("priceTitle"), "price_window_anchor_missing", 0.75)
             is_open = True
         except ItemSkip:
-            is_open = False
+            if getattr(self, "_last_ocr_was_downscaled", False):
+                candidates = self._capture_ocr_native(popup)
+                try:
+                    _unique_exact(candidates, self.anchor("priceTitle"), "price_window_anchor_missing", 0.75)
+                    is_open = True
+                except ItemSkip:
+                    is_open = False
+            else:
+                is_open = False
         self._price_window_open_observation = is_open
         if not is_open:
             self._price_context = None
@@ -988,16 +1186,47 @@ class GameAdapter:
         return is_open
 
     def _input_point(self, context):
-        rect = _box_rect(context["currency"]["box"])
-        height = max(1, rect["bottom"] - rect["top"])
-        return (int(round(rect["left"] - height * 2.35)), int(round((rect["top"] + rect["bottom"]) / 2)))
+        currency_rect = _box_rect(context["currency"]["box"])
+        submit_rect = _box_rect(context["submit"]["box"]) if context.get("submit") else None
+        title_rect = _box_rect(context["title"]["box"]) if context.get("title") else None
+        ref_height = max(
+            1.0,
+            (submit_rect["bottom"] - submit_rect["top"]) if submit_rect else (currency_rect["bottom"] - currency_rect["top"]),
+        )
+        center_y = (
+            (submit_rect["top"] + submit_rect["bottom"]) / 2.0
+            if submit_rect
+            else (currency_rect["top"] + currency_rect["bottom"]) / 2.0
+        )
+        # 优先使用“设置物品价格”居中标题与“上架物品”右侧按钮的刚性对称几何，彻底免疫通货图标粘连导致的框体偏移。
+        if title_rect and submit_rect:
+            title_cx = (title_rect["left"] + title_rect["right"]) / 2.0
+            submit_cx = (submit_rect["left"] + submit_rect["right"]) / 2.0
+            currency_cx = (currency_rect["left"] + currency_rect["right"]) / 2.0
+            if title_cx < submit_cx and currency_cx < submit_cx:
+                sym_x = title_cx - (submit_cx - title_cx) * 1.25
+                gap_to_currency = currency_rect["left"] - sym_x
+                if ref_height * 0.45 <= gap_to_currency <= ref_height * 4.5:
+                    return (int(round(sym_x)), int(round(center_y)))
+        return (int(round(currency_rect["left"] - ref_height * 2.15)), int(round(center_y)))
 
     def move(self, point):
         require_game_foreground()
         target = (int(round(point[0])), int(round(point[1])))
+        try:
+            current = self.mouse.position
+            if abs(int(current[0]) - target[0]) <= 2 and abs(int(current[1]) - target[1]) <= 2:
+                return
+        except Exception:
+            pass
         if sys.platform == "win32":
             if not ctypes.windll.user32.SetCursorPos(target[0], target[1]):
                 raise PageAbort("input_privilege_mismatch")
+            try:
+                # 补发零位移 MOUSEEVENTF_MOVE，促使 PoE DirectX UI 立即刷新按钮悬停命中。
+                ctypes.windll.user32.mouse_event(0x0001, 0, 0, 0, 0)
+            except Exception:
+                pass
         else:
             self.mouse.position = target
         self.sleep(0.03)
@@ -1011,9 +1240,17 @@ class GameAdapter:
     def click(self, point, button=None, count=1):
         require_game_foreground()
         self.move(point)
-        if button == self.Button.right:
+        resolved_button = button or self.Button.left
+        if resolved_button == self.Button.right:
             self._price_open_started = time.perf_counter()
-        self.mouse.click(button or self.Button.left, count)
+        if count == 1 and hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
+            self.mouse.press(resolved_button)
+            try:
+                self.sleep(0.015)
+            finally:
+                self.mouse.release(resolved_button)
+        else:
+            self.mouse.click(resolved_button, count)
         self.sleep(0.04)
 
     def double_click_price(self):
@@ -1083,21 +1320,39 @@ class GameAdapter:
             self._price_window_open_observation = True
         return context["currencyCode"]
 
+    def _match_dropdown_options(self, candidates, selector_rect, expected):
+        selector_width = max(1.0, selector_rect["right"] - selector_rect["left"])
+        selector_height = max(1.0, selector_rect["bottom"] - selector_rect["top"])
+        selector_cy = (selector_rect["top"] + selector_rect["bottom"]) / 2.0
+        dropdown = []
+        for candidate in candidates:
+            if normalize_text(candidate.get("text")) not in expected or float(candidate.get("score", 0)) < MIN_OCR_SCORE:
+                continue
+            rect = _box_rect(candidate["box"])
+            cy = (rect["top"] + rect["bottom"]) / 2.0
+            # 排除选择器本体，同时支持向下展开与（高物品时）向上展开的下拉列表。
+            outside_selector = (rect["top"] >= selector_rect["bottom"] - 2.0
+                                or rect["bottom"] <= selector_rect["top"] + 2.0)
+            if not outside_selector or abs(cy - selector_cy) < selector_height * 0.75:
+                continue
+            if (rect["left"] >= selector_rect["left"] - selector_width * 0.85
+                    and rect["left"] < selector_rect["right"] + selector_width):
+                dropdown.append(candidate)
+        return dropdown
+
     def choose_currency(self, currency):
         if currency not in CURRENCY_NAME:
             raise ItemSkip("currency_unsupported")
         context = self.price_context()
         selector_rect = _box_rect(context["currency"]["box"])
         self.click(_box_center(context["currency"]["box"]))
-        candidates = self.capture_ocr(self._currency_dropdown_region(context))
+        dropdown_region = self._currency_dropdown_region(context)
+        candidates = self.capture_ocr(dropdown_region)
         expected = {normalize_text(value) for value in self.currency_aliases(currency)}
-        dropdown = []
-        for candidate in candidates:
-            if normalize_text(candidate.get("text")) not in expected or float(candidate.get("score", 0)) < MIN_OCR_SCORE:
-                continue
-            rect = _box_rect(candidate["box"])
-            if rect["top"] > selector_rect["bottom"] and rect["left"] < selector_rect["right"] + (selector_rect["right"] - selector_rect["left"]):
-                dropdown.append(candidate)
+        dropdown = self._match_dropdown_options(candidates, selector_rect, expected)
+        if len(dropdown) != 1 and getattr(self, "_last_ocr_was_downscaled", False):
+            candidates = self._capture_ocr_native(dropdown_region)
+            dropdown = self._match_dropdown_options(candidates, selector_rect, expected)
         if len(dropdown) != 1:
             raise ItemSkip("currency_option_uncertain")
         self.click(_box_center(dropdown[0]["box"]))
@@ -1117,7 +1372,7 @@ class GameAdapter:
         self._last_submit_title_region = title_region
         self._last_submit_title_frame = title_frame
         self.click(_box_center(context["submit"]["box"]))
-        self.sleep(0.05)
+        self.sleep(0.03)
         self._price_context = None
         self._price_window_open_observation = None
 
@@ -1190,34 +1445,44 @@ class GameAdapter:
                 pass
         return self._wait_clipboard(timeout=0.11, interval=0.015)
 
+    def _popup_probe_region(self):
+        popup = self._popup_region()
+        return {
+            "left": popup["left"] + int(popup["width"] * 0.25),
+            "top": popup["top"] + int(popup["height"] * 0.25),
+            "width": max(1, int(popup["width"] * 0.50)),
+            "height": max(1, int(popup["height"] * 0.45)),
+        }
+
     def open_price_at(self, column, row):
         self._price_context = None
         self._price_window_open_observation = None
-        before_title = None
-        title_region = None
+        before_frame = None
+        probe_region = None
         layout = getattr(self, "_price_layout", None)
         can_capture = hasattr(self, "capture") and hasattr(self, "np") and hasattr(self, "cv2") and hasattr(self, "mss")
-        if layout is not None and can_capture:
+        if can_capture:
             try:
-                title_region = self._title_region(layout)
-                before_title = self.capture(title_region)
+                probe_region = self._title_region(layout) if layout is not None else self._popup_probe_region()
+                before_frame = self.capture(probe_region)
             except Exception:
-                before_title = None
+                before_frame = None
         self.click(self.grid_center(column, row), self.Button.right)
-        if before_title is not None and title_region is not None:
-            deadline = time.perf_counter() + 0.22
-            for _ in range(9):
-                self.sleep(0.025)
+        if before_frame is not None and probe_region is not None:
+            wait_limit = 0.18 if layout is not None else 0.12
+            deadline = time.perf_counter() + wait_limit
+            for _ in range(13):
                 try:
-                    if self._frame_diff(before_title, self.capture(title_region)) >= 6.0:
-                        self.sleep(0.015)
+                    if self._frame_changed(before_frame, self.capture(probe_region)):
+                        self.sleep(0.01)
                         break
                 except Exception:
                     break
                 if time.perf_counter() >= deadline:
                     break
+                self.sleep(0.015)
         else:
-            self.sleep(0.11)
+            self.sleep(0.08)
         self.price_context()
 
     def _title_present(self, candidates):
@@ -1239,14 +1504,14 @@ class GameAdapter:
             if before_frame is not None and can_capture:
                 deadline = started + 0.45
                 last_ocr_at = -1.0
-                for step in range(13):
+                for step in range(18):
                     elapsed = time.perf_counter() - started
-                    diff = float("inf")
+                    changed = True
                     try:
-                        diff = self._frame_diff(before_frame, self.capture(title_region))
+                        changed = self._frame_changed(before_frame, self.capture(title_region))
                     except Exception:
                         pass
-                    should_ocr = (diff >= 6.0) or (elapsed >= 0.12 and (last_ocr_at < 0 or elapsed - last_ocr_at >= 0.08)) or step == 12
+                    should_ocr = changed or (elapsed >= 0.10 and (last_ocr_at < 0 or elapsed - last_ocr_at >= 0.08)) or step == 17
                     if should_ocr:
                         last_ocr_at = elapsed
                         if not self._title_present(self.capture_ocr(title_region)):
@@ -1257,7 +1522,7 @@ class GameAdapter:
                             return "repriced"
                     if time.perf_counter() >= deadline:
                         break
-                    self.sleep(0.035)
+                    self.sleep(0.025)
             else:
                 if not self._title_present(self.capture_ocr(title_region)):
                     self._price_window_open_observation = False
@@ -1266,14 +1531,20 @@ class GameAdapter:
                     self.trace_timing("open_to_submission_result", self._price_open_started, path="fast_close")
                     return "repriced"
 
-        candidates = self.capture_ocr(self._popup_region())
-        self.trace_timing("submission_ocr", started, path="full_fallback")
-        self.trace_timing("open_to_submission_result", self._price_open_started, path="full_fallback")
+        popup_region = self._popup_region()
+        candidates = self.capture_ocr(popup_region)
         warning_words = ("冷却", "频繁", "警告", "错误", "无法", "冷卻", "頻繁", "錯誤", "無法",
                          "cooldown", "toooften", "warning", "error", "cannot", "unable", "ratelimit")
         has_warning = any(any(word in normalize_text(candidate.get("text")) for word in warning_words)
                           and float(candidate.get("score", 0)) >= 0.70 for candidate in candidates)
         window_open = self._title_present(candidates)
+        if not has_warning and not window_open and getattr(self, "_last_ocr_was_downscaled", False):
+            candidates = self._capture_ocr_native(popup_region)
+            has_warning = any(any(word in normalize_text(candidate.get("text")) for word in warning_words)
+                              and float(candidate.get("score", 0)) >= 0.70 for candidate in candidates)
+            window_open = self._title_present(candidates)
+        self.trace_timing("submission_ocr", started, path="full_fallback")
+        self.trace_timing("open_to_submission_result", self._price_open_started, path="full_fallback")
         self._price_window_open_observation = window_open
         self._price_context = None
         if window_open:
@@ -1344,6 +1615,7 @@ def run_repricing(config, adapter, preflight_done=False):
     resolved_slots = set()
     attempted_slots = set()
     empty_slots = set()
+    visual_empty_slots = set(getattr(adapter, "_high_confidence_empty_slots", ()) or ())
     probe_cache = {}
     text_cache = {}
     previous_submit_started = None
@@ -1391,7 +1663,7 @@ def run_repricing(config, adapter, preflight_done=False):
             continue
         footprint_slots = resolve_probed_footprint_slots(
             adapter, candidate_key, footprint, resolved_slots, probe_cache, copied,
-            text_cache, excluded_slots=empty_slots)
+            text_cache, excluded_slots=empty_slots, visual_empty_slots=visual_empty_slots)
         trace_run_timing("footprint_probe", probe_started, cached=cached)
         if not footprint_slots:
             attempted_slots.add(candidate_key)
@@ -1462,7 +1734,10 @@ def _execute_single_run(mode, config_path, adapter=None):
         else:
             adapter.reset_run(config)
         trace_run_timing("adapter_load", started)
-        previous_clipboard = adapter.read_clipboard()
+        try:
+            previous_clipboard = adapter.read_clipboard()
+        except Exception:
+            previous_clipboard = None
         emit("stage", stage="preflight")
         started = time.perf_counter()
         perform_readonly_preflight(config, adapter)

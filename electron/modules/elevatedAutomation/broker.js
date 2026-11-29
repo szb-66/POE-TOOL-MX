@@ -117,6 +117,21 @@ export class ElevatedAutomationBroker {
     return usable(this.connection)
   }
 
+  hasStandardGameElevationCache() {
+    return this.platform === 'win32'
+      && !usable(this.connection)
+      && this.standardElevationCacheTtlMs > 0
+      && this.now() < this.standardGameElevationExpiresAt
+  }
+
+  markStandardGameElevation() {
+    if (this.platform !== 'win32') return
+    if (usable(this.connection)) return
+    if (this.standardElevationCacheTtlMs > 0) {
+      this.standardGameElevationExpiresAt = this.now() + this.standardElevationCacheTtlMs
+    }
+  }
+
   async isCurrentProcessElevated(pythonPath = '') {
     if (this.platform !== 'win32') return false
     if (this.currentElevatedCache !== null) return this.currentElevatedCache

@@ -125,12 +125,12 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     window.submitCoordinatePickerPoint(event.sender, point)
   })
 
-  ipcMain.on('screen-picker-region-select', (event, rectangle) => {
-    window.submitScreenPickerRegion(event.sender, rectangle)
+  ipcMain.handle('screen-picker-region-select', (event, rectangle) => {
+    return window.submitScreenPickerRegion(event.sender, rectangle)
   })
 
-  ipcMain.on('coordinate-picker-cancel', () => {
-    window.cancelCoordinatePicker()
+  ipcMain.on('coordinate-picker-cancel', (event) => {
+    window.cancelCoordinatePicker(event.sender)
   })
 
   // 移动窗口

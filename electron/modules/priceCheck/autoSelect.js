@@ -20,8 +20,12 @@ const CLASSIC_INFLUENCE_STAT_IDS = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map(({
 const MAP_REWARD_STAT_IDS = new Set([
   'pseudo.pseudo_map_more_map_drops',
   'pseudo.pseudo_map_more_scarab_drops',
-  'pseudo.pseudo_map_more_currency_drops'
+  'pseudo.pseudo_map_more_thread_drops',
+  'pseudo.pseudo_map_more_currency_drops',
+  'pseudo.pseudo_map_more_card_drops'
 ])
+const isAlternateQualityStat = (stat) => stat?.type === 'pseudo' &&
+  /^pseudo\.pseudo_(?:map_quality_|jewellery_[a-z0-9_]+_quality$)/.test(String(stat.id || ''))
 const RARE_EQUIPMENT_CATEGORY_PREFIXES = ['armour.', 'weapon.', 'accessory.']
 const RARE_JEWEL_CATEGORIES = new Set(['jewel', 'jewel.abyss'])
 
@@ -405,6 +409,11 @@ export function applyAutoSelection(model, options = {}) {
         setAutoMeta(stat, false, '地图额外奖励默认不勾选')
         continue
       }
+      if (isAlternateQualityStat(stat)) {
+        stat.enabled = false
+        setAutoMeta(stat, false, '特殊品质默认不勾选')
+        continue
+      }
       stat.enabled = true
       setAutoMeta(stat, true, '当前策略为勾选全部词缀')
     }
@@ -442,6 +451,10 @@ export function applyAutoSelection(model, options = {}) {
   for (const stat of pseudoStats) {
     if (MAP_REWARD_STAT_IDS.has(stat.id)) {
       setAutoMeta(stat, false, '地图额外奖励默认不勾选')
+      continue
+    }
+    if (isAlternateQualityStat(stat)) {
+      setAutoMeta(stat, false, '特殊品质默认不勾选')
       continue
     }
     if (isLogbookStat(stat)) {

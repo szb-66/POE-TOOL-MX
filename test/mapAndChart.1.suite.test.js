@@ -33,7 +33,7 @@ import { createFeasibilityRunner as _m6_createFeasibilityRunner } from '../src/d
 import { parseModsView as _m6_parseModsView, joinChartRows as _m6_joinChartRows } from '../scripts/generateMapFeasibilityData.js'
 import _m7_test from 'node:test'
 import _m7_assert from 'node:assert/strict'
-import { cleanMigratedChartConfig as _m7_cleanMigratedChartConfig, cleanMigratedMapConfig as _m7_cleanMigratedMapConfig, createDefaultChartConfig as _m7_createDefaultChartConfig, createDefaultMapConfig as _m7_createDefaultMapConfig, getActiveMapRollingConfig as _m7_getActiveMapRollingConfig } from '../src/utils/mapPresetMigration.js'
+import { cleanMigratedChartConfig as _m7_cleanMigratedChartConfig, cleanMigratedHeistConfig as _m7_cleanMigratedHeistConfig, cleanMigratedMapConfig as _m7_cleanMigratedMapConfig, createDefaultChartConfig as _m7_createDefaultChartConfig, createDefaultMapConfig as _m7_createDefaultMapConfig, getActiveMapRollingConfig as _m7_getActiveMapRollingConfig, HEIST_BASE_STATS as _m7_HEIST_BASE_STATS, INTERNATIONAL_HEIST_BASE_STATS as _m7_INTERNATIONAL_HEIST_BASE_STATS } from '../src/utils/mapPresetMigration.js'
 import _m8_test from 'node:test'
 import _m8_assert from 'node:assert/strict'
 import { expressionMatches as _m8_expressionMatches, hasMinimumHanFragment as _m8_hasMinimumHanFragment } from '../src/domains/regex/compactExpression.js'
@@ -528,37 +528,54 @@ test('JavaScript 航海海图匹配器隔离类别并匹配四项数值', () => 
   assert.equal(matchMapRequirements(chart, { ...config, targetKind: 'atlas' }).reason, 'category')
 })
 
-test('航海海图黑名单优先于白名单且基底始终需要满足', () => {
+test('航海海图支持黑白名单优先级切换，白名单命中无视基底与必出词缀', () => {
   const chart = parseItemInfo(samples['chart-identified'])
   const base = {
     targetKind: 'chart',
     match: {
       blacklist: ['中毒'], whitelist: ['闪电伤害'],
-      mandatoryStats: { deadmanSulphur: stat(true, 30) }, optionalStats: {}
+      mandatoryStats: { deadmanSulphur: stat(true, 31) }, optionalStats: {}
     }
   }
-  assert.equal(matchMapRequirements(chart, base).reason, 'blacklist')
+  // 默认白名单优先：命中白名单时无视黑名单和基底直接通过
+  assert.equal(matchMapRequirements(chart, base).reason, 'whitelist')
+  // 黑名单优先：同时命中黑名单与白名单时黑名单拦截
   assert.equal(matchMapRequirements(chart, {
     ...base,
-    match: { ...base.match, blacklist: [], mandatoryStats: { deadmanSulphur: stat(true, 31) } }
+    match: { ...base.match, listPriority: 'blacklist' }
+  }).reason, 'blacklist')
+  // 黑名单优先且未命中黑名单时，命中白名单仍无视基底直接通过
+  assert.equal(matchMapRequirements(chart, {
+    ...base,
+    match: { ...base.match, listPriority: 'blacklist', blacklist: [] }
+  }).reason, 'whitelist')
+  // 未命中白名单时基底与必出词缀均须满足
+  assert.equal(matchMapRequirements(chart, {
+    ...base,
+    match: { ...base.match, blacklist: [], whitelist: [] }
   }).reason, 'mandatory')
 })
 
-test('地图页面提供独立内部 Tab 且不新增侧栏入口', () => {
+test('地图页面仅保留异界地图与契约蓝图 Tab，航海海图迁入过期赛季统一管理', () => {
   const view = readFileSync(new URL('../src/domains/map/MapView.vue', import.meta.url), 'utf8')
+  const puzzleView = readFileSync(new URL('../src/domains/puzzle/PuzzleView.vue', import.meta.url), 'utf8')
+  const chartTab = readFileSync(new URL('../src/domains/puzzle/ChartRollingTab.vue', import.meta.url), 'utf8')
   const catalog = readFileSync(new URL('../src/features/featureCatalog.js', import.meta.url), 'utf8')
   const dashboard = readFileSync(new URL('../src/domains/dashboard/useDashboard.js', import.meta.url), 'utf8')
   const presetStore = readFileSync(new URL('../src/stores/preset.js', import.meta.url), 'utf8')
   const scriptService = readFileSync(new URL('../src/utils/scriptService.js', import.meta.url), 'utf8')
   assert.match(view, /label="异界地图" name="atlas"/)
-  assert.match(view, /label="航海海图" name="chart"/)
+  assert.doesNotMatch(view, /label="航海海图" name="chart"/)
+  assert.match(view, /MapRollingHeader/)
   assert.match(view, /MapRollingProfilePanel/)
   assert.match(view, /label="契约蓝图" name="heist"/)
-  assert.match(view, /:type="activeKind === 'atlas' \? 'map' : activeKind"/)
+  assert.match(puzzleView, /label="S30 海图制作" name="s30-chart-rolling"/)
+  assert.match(chartTab, /target-kind="chart"/)
+  assert.match(chartTab, /startMapRolling\(\{ targetKind: 'chart' \}\)/)
   assert.equal((catalog.match(/label: '过期赛季'/g) || []).length, 1)
-  assert.match(dashboard, /航海海图/)
+  assert.match(dashboard, /契约蓝图/)
   assert.match(dashboard, /activeMapConfig/)
-  assert.match(dashboard, /presetStore\.chartPresets/)
+  assert.match(dashboard, /presetStore\.heistPresets/)
   assert.match(presetStore, /const chartPresets = ref/)
   assert.match(presetStore, /const currentChartPresetId = ref/)
   assert.match(presetStore, /const mapRollingKind = ref/)
@@ -598,7 +615,7 @@ const text=(locale,kind='Contracts',{targetName=locale==='tw'?'黃金麥塔爾�
     '--------',`${language.level}: 83`,'--------','{ Prefix Modifier "Healthy" (Tier: 1) }',locale==='en'?'Monsters have 30% more Life':locale==='cn'?'怪物生命总增 30%':'怪物有 30% 更多生命',
     '--------',field(kind==='Contracts'?'ItemDescriptionHeistContract':'ItemDescriptionHeistBlueprint',locale)].join('\n')
 }
-const mapConfig={targetKind:'heist',match:{mandatoryStats:{quantity:{enabled:true,value:80},timeBeforeLockdown:{enabled:true,value:40}},whitelist:['Monsters have #% more Life'],blacklist:[]}}
+const mapConfig={targetKind:'heist',match:{mandatoryStats:{quantity:{enabled:true,value:80},timeBeforeLockdown:{enabled:true,value:40}},requiredMods:['Monsters have #% more Life'],requiredMode:'all',whitelist:[],blacklist:[]}}
 
 test('完整契约/蓝图的实际英文简繁结构和English参数统一，不把目标/要求/揭露信息混入词缀',()=>{
   for(const kind of ['Contracts','Blueprints'])for(const locale of ['en','cn','tw']){
@@ -715,13 +732,18 @@ test('optional N and duplicate mandatory/optional match runtime', () => {
   assert.deepEqual(conditions.optional, [{ key: 'rarity', value: 5 }])
   assert.equal(run([mod('q', 'prefix', { quantity: 10, rarity: 5 }), ...filler()], { optionalStats: { quantity: { enabled: true, value: 10 }, rarity: { enabled: true, value: 5 } }, selectedCount: 2 }).status, 'possible')
 })
-test('whitelist is mandatory only in heist; blacklist always wins', () => {
+test('requiredMods is enforced across all kinds while whitelist never hides regular conflicts', () => {
   for (const kind of ['atlas', 'chart', 'heist']) {
-    const result = analyzeMapFeasibility({ kind, profile: { match: { whitelist: ['absent'] } }, catalog: catalog([pool(filler(), kind)]) })
-    assert.equal(result.status, kind === 'heist' ? 'conditions-impossible' : 'possible')
+    const missing = analyzeMapFeasibility({ kind, profile: { match: { requiredMods: ['absent'] } }, catalog: catalog([pool(filler(), kind)]) })
+    assert.equal(missing.status, 'conditions-impossible')
+    const whitelistOnly = analyzeMapFeasibility({ kind, profile: { match: { whitelist: ['absent'] } }, catalog: catalog([pool(filler(), kind)]) })
+    assert.equal(whitelistOnly.status, 'possible')
   }
-  const data = catalog([pool([mod('needle', 'prefix'), ...filler()], 'heist')])
-  assert.equal(analyzeMapFeasibility({ kind: 'heist', profile: { match: { blacklist: ['needle'], whitelist: ['needle'] } }, catalog: data }).status, 'blacklist-impossible')
+  const data = catalog([pool([mod('needle', 'prefix'), mod('second', 'suffix'), ...filler()], 'atlas')])
+  assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: { blacklist: ['needle'], requiredMods: ['needle'] } }, catalog: data }).status, 'blacklist-impossible')
+  assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: { requiredMods: ['needle', 'absent'], requiredMode: 'all' } }, catalog: data }).status, 'conditions-impossible')
+  assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: { requiredMods: ['needle', 'absent'], requiredMode: 'atLeast', requiredCount: 1 } }, catalog: data }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ kind: 'atlas', profile: { match: { requiredMods: ['needle', 'second'], requiredMode: 'all' } }, catalog: data }).status, 'possible')
 })
 test('blank whitelist and nonempty whitespace blacklist preserve runtime semantics', () => {
   assert.deepEqual(normalizeConditions('heist', { whitelist: [' ', ''], blacklist: [' ', ''] }).whitelist, [])
@@ -749,10 +771,13 @@ test('unknown pool does not erase a witness in another pool', () => {
   const data = catalog([{ ...pool([], 'atlas', 'unknown'), complete: false }, pool(filler())], false)
   assert.equal(run([], {}, { catalog: data }).status, 'possible')
 })
-test('exalted requires six and vaal cannot rescue pre-vaal failure', () => {
+test('exalted afterMatch does not alter feasibility; only beforeBase requires six', () => {
   const mods = filler().slice(0, 4)
   assert.equal(run(mods, {}).status, 'possible')
-  assert.equal(run(mods, {}, { profile: { exalted: { enabled: true }, vaal: { enabled: true } } }).status, 'conditions-impossible')
+  // 默认达标后补满（afterMatch）不参与可行性与概率计算
+  assert.equal(run(mods, {}, { profile: { exalted: { enabled: true, timing: 'afterMatch' }, vaal: { enabled: true } } }).status, 'possible')
+  // 补满冲基底（beforeBase）要求 6 词，且瓦尔不能挽救瓦尔前失败
+  assert.equal(run(mods, {}, { profile: { exalted: { enabled: true, timing: 'beforeBase' }, vaal: { enabled: true } } }).status, 'conditions-impossible')
 })
 test('level filtering and multiple mutual exclusion groups', () => {
   const m = { ...mod('high', 'prefix', { quantity: 10 }), level: 101 }
@@ -826,6 +851,176 @@ test('inert added tags permit witnesses; consumed tags remain unresolved', () =>
   const dependent = { ...mod('dependent', 'suffix'), spawnWeights: [{ tag: 'dependency', weight: 1 }] }
   assert.equal(run([tagged, dependent, ...filler()], need('quantity', 20)).status, 'unknown')
 })
+
+test('international 3.30 live snapshot supports atlasDrops, moreThreads, heist bounds and rejects CN 3.29 catalog', () => {
+  const intl = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url)))
+  const cn = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url)))
+  assert.equal(intl.server, 'international')
+  assert.equal(intl.gameVersion, '3.30')
+  assert.equal(intl.pools.length, 6)
+  assert.equal(intl.coverage.heist.complete, true)
+  assert.ok(intl.coverage.atlas.conditionalAffixes.length > 0)
+  for (const p of intl.pools) {
+    assert.ok(p.mods.length > 40)
+    assert.equal(new Set(p.mods.map(m => m.id)).size, p.mods.length)
+    assert.ok(p.mods.every(m => m.groups.length && m.stats.length && m.lines.length))
+  }
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('atlasDrops', 60) }, catalog: intl }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('moreThreads', 100) }, catalog: intl }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('moreMaps', 80) }, catalog: intl }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('moreCurrency', 100) }, catalog: intl }).status, 'possible')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('atlasDrops', 100000) }, catalog: intl }).status, 'unknown')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'chart', profile: { match: {} }, catalog: intl }).status, 'unknown')
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'heist', profile: { match: need('rarity', 80) }, catalog: intl }).status, 'possible')
+  const impossibleHeist = analyzeMapFeasibility({ serverId: 'international', kind: 'heist', profile: { match: need('rarity', 1000) }, catalog: intl })
+  assert.equal(impossibleHeist.status, 'conditions-impossible')
+  assert.ok(impossibleHeist.upperBounds.rarity > 0 && impossibleHeist.upperBounds.rarity < 1000)
+  // 国际服 3.30 契约蓝图已移除物品数量，跨服共享预设里残留的物品数量条件不触发 0% 上界误报，其余 3.30 属性仍正常校验
+  const sharedQtyAndAlert = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'heist',
+    profile: { match: { mandatoryStats: { quantity: { enabled: true, value: 50 }, alertLevelReduction: { enabled: true, value: 30 } } } },
+    catalog: intl
+  })
+  assert.equal(sharedQtyAndAlert.status, 'possible')
+  const impossibleAlert = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'heist',
+    profile: { match: { mandatoryStats: { quantity: { enabled: true, value: 50 }, alertLevelReduction: { enabled: true, value: 50 } } } },
+    catalog: intl
+  })
+  assert.equal(impossibleAlert.status, 'conditions-impossible')
+  assert.equal(impossibleAlert.upperBounds.quantity, undefined)
+  assert.ok(impossibleAlert.upperBounds.alertLevelReduction > 0 && impossibleAlert.upperBounds.alertLevelReduction < 50)
+  assert.equal(analyzeMapFeasibility({ serverId: 'international', kind: 'atlas', profile: { match: need('atlasDrops', 10) }, catalog: cn }).status, 'unknown')
+})
+
+test('international feasibility matches # templates and cross-server CN/EN blacklist terms', () => {
+  const intl = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url)))
+  assert.equal(
+    analyzeMapFeasibility({
+      serverId: 'international',
+      kind: 'heist',
+      profile: { match: { blacklist: ['Monsters have #% increased Area of Effect'], requiredMods: ['Monsters have #% increased Area of Effect'] } },
+      catalog: intl
+    }).status,
+    'blacklist-impossible'
+  )
+  assert.equal(
+    analyzeMapFeasibility({
+      serverId: 'international',
+      kind: 'heist',
+      profile: { match: { blacklist: ['玩家无法再生生命、魔力和能量护盾'], requiredMods: ['Players cannot Regenerate Life, Mana or Energy Shield'] } },
+      catalog: intl
+    }).status,
+    'blacklist-impossible'
+  )
+  const noticeSource = readFileSync(new URL('../src/domains/map/components/MapFeasibilityNotice.vue', import.meta.url), 'utf8')
+  assert.equal(noticeSource.includes('internationalUnknown'), false)
+  assert.equal(noticeSource.includes('国际服地图条件以实际识别结果为准'), false)
+})
+test('基底数值概率分布提供绿黄红分段与精确上限，默认崇高石达标后补满不参与概率计算', () => {
+  const cn = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url), 'utf8'))
+  const intl = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), 'utf8'))
+
+  const topNoExalt = analyzeMapFeasibility({ kind: 'atlas', serverId: 'cn', catalog: cn, referenceTier: 'top', profile: { match: {}, exalted: { enabled: false } } })
+  const topAfterMatch = analyzeMapFeasibility({ kind: 'atlas', serverId: 'cn', catalog: cn, referenceTier: 'top', profile: { match: {}, exalted: { enabled: true, timing: 'afterMatch' } } })
+  const topBeforeBase = analyzeMapFeasibility({ kind: 'atlas', serverId: 'cn', catalog: cn, referenceTier: 'top', profile: { match: {}, exalted: { enabled: true, timing: 'beforeBase' } } })
+
+  assert.equal(topNoExalt.distributions.poolId, 'Maps_top_tier')
+  assert.deepEqual(topAfterMatch.distributions.stats, topNoExalt.distributions.stats)
+  assert.equal(topBeforeBase.distributions.forceSix, true)
+  const dropsNoExalt = topNoExalt.distributions.stats.find(s => s.key === 'atlasDrops')
+  const dropsBeforeBase = topBeforeBase.distributions.stats.find(s => s.key === 'atlasDrops')
+  assert.ok(dropsNoExalt.available && dropsNoExalt.max > 0)
+  assert.ok(dropsNoExalt.greenUntil <= dropsNoExalt.yellowUntil && dropsNoExalt.yellowUntil <= dropsNoExalt.max)
+  assert.ok(dropsBeforeBase.greenUntil >= dropsNoExalt.greenUntil)
+  // 常规红图下 T17 专属属性标为 uberOnly
+  const moreMapsTop = topNoExalt.distributions.stats.find(s => s.key === 'moreMaps')
+  assert.equal(moreMapsTop.available, false)
+  assert.equal(moreMapsTop.uberOnly, true)
+
+  // 切到 T17 灾厄图后更多地图/丝线/通货均有有效上限与绿黄红分布
+  const uberIntl = analyzeMapFeasibility({ kind: 'atlas', serverId: 'international', catalog: intl, referenceTier: 'uber', profile: { match: {} } })
+  assert.equal(uberIntl.distributions.poolId, 'Maps_uber_tier')
+  for (const key of ['atlasDrops', 'rarity', 'packSize', 'moreMaps', 'moreThreads', 'moreCurrency']) {
+    const stat = uberIntl.distributions.stats.find(s => s.key === key)
+    assert.ok(stat && stat.available && stat.max > 0, key)
+    assert.ok(stat.greenUntil >= 0 && stat.greenUntil <= stat.yellowUntil && stat.yellowUntil <= stat.max, key)
+  }
+})
+
+test('配置必出词缀（含红图 top_tier_map 词缀、国际服汉化别名、T17 专属与未收录词缀）时概率与上限正确计算不误报无解', () => {
+  const cn = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url), 'utf8'))
+  const intl = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url), 'utf8'))
+
+  // 1. 红图 top_tier_map 词缀权重不再被误读为 0，且不会因搜索超时把基底上限清零
+  const topAura = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'top',
+    profile: { match: { requiredMods: ['Players have #% reduced effect of Non-Curse Auras from Skills'], mandatoryStats: { rarity: { enabled: true, value: 10 } } } }
+  })
+  assert.equal(topAura.status, 'possible')
+  assert.equal(topAura.distributions.possibleInReferenceTier, true)
+  assert.deepEqual(topAura.distributions.unmatchedRequiredMods, [])
+  assert.ok(topAura.distributions.overall.passProbability > 0)
+  assert.ok(topAura.distributions.stats.find(s => s.key === 'rarity').max > 30)
+
+  // 2. 国服红图必出词缀正确计算上限和概率
+  const cnNoRegen = analyzeMapFeasibility({
+    serverId: 'cn',
+    kind: 'atlas',
+    catalog: cn,
+    referenceTier: 'top',
+    profile: { match: { requiredMods: ['玩家无法再生生命、魔力和能量护盾'], mandatoryStats: { rarity: { enabled: true, value: 10 } } } }
+  })
+  assert.equal(cnNoRegen.status, 'possible')
+  assert.ok(cnNoRegen.distributions.overall.passProbability > 0)
+  assert.ok(cnNoRegen.distributions.stats.find(s => s.key === 'atlasDrops').max > 50)
+
+  // 3. 国际服实时汉化词缀通过 termAliases 正确匹配 T17 专属词缀；在常规图下标出 requiredOnlyInUber 且基底参考不归零
+  const fractureTerm = '稀有怪物被击杀时有 #% 的几率分裂'
+  const aliases = { [fractureTerm]: ['#% chance for Rare Monsters to Fracture on death'] }
+  const topFracture = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'top',
+    termAliases: aliases,
+    profile: { match: { requiredMods: [fractureTerm], mandatoryStats: { rarity: { enabled: true, value: 10 } } } }
+  })
+  assert.equal(topFracture.status, 'possible')
+  assert.equal(topFracture.distributions.requiredOnlyInUber, true)
+  assert.ok(topFracture.distributions.stats.find(s => s.key === 'rarity').max > 30)
+
+  const uberFracture = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    termAliases: aliases,
+    profile: { match: { requiredMods: [fractureTerm], mandatoryStats: { rarity: { enabled: true, value: 10 } } } }
+  })
+  assert.equal(uberFracture.status, 'possible')
+  assert.equal(uberFracture.distributions.requiredOnlyInUber, false)
+  assert.deepEqual(uberFracture.distributions.unmatchedRequiredMods, [])
+  assert.ok(uberFracture.distributions.overall.passProbability > 0)
+  assert.ok(uberFracture.distributions.stats.find(s => s.key === 'rarity').max > 100)
+
+  // 4. 自定义未收录词缀不会让基底参考条全部坍塌为无此属性
+  const custom = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'top',
+    profile: { match: { requiredMods: ['自定义未收录词缀'], mandatoryStats: { rarity: { enabled: true, value: 10 } } } }
+  })
+  assert.deepEqual(custom.distributions.unmatchedRequiredMods, ['自定义未收录词缀'])
+  assert.ok(custom.distributions.stats.find(s => s.key === 'rarity').max > 30)
+})
+
 })()
 
 // === Merged from mapPresetMigration.test.js ===
@@ -889,7 +1084,7 @@ test('地图配置迁移可重复执行且默认包含3.30六项基底', () => {
   assert.deepEqual(Object.keys(once.match.mandatoryStats), [
     'rarity', 'packSize', 'moreMaps', 'moreThreads', 'atlasDrops', 'moreCurrency'
   ])
-  assert.deepEqual(once.exalted, { enabled: false })
+  assert.deepEqual(once.exalted, { enabled: false, timing: 'afterMatch' })
 })
 
 test('地图与航海海图配置独立迁移且运行时按目标选择', () => {
@@ -941,10 +1136,30 @@ test('地图与海图迁移只补齐缺失的可选动作并保留显式开关',
   })
 
   for (const config of [map, chart]) {
-    assert.deepEqual(config.exalted, { enabled: true })
+    assert.deepEqual(config.exalted, { enabled: true, timing: 'afterMatch' })
     assert.deepEqual(config.vaal, { enabled: true, checkAfter: true })
     assert.equal(config.autoStash, true)
   }
+
+  // 旧契约蓝图预设的白名单自动幂等迁移至 requiredMods (atLeast 1) 并清空原白名单
+  const legacyHeist = _m7_cleanMigratedHeistConfig({
+    match: {
+      blacklist: ['反射'],
+      whitelist: ['区域内有更多宝箱', '额外怪物群']
+    }
+  })
+  assert.equal(legacyHeist.match.affixRulesVersion, 2)
+  assert.deepEqual(legacyHeist.match.requiredMods, ['区域内有更多宝箱', '额外怪物群'])
+  assert.equal(legacyHeist.match.requiredMode, 'atLeast')
+  assert.equal(legacyHeist.match.requiredCount, 1)
+  assert.deepEqual(legacyHeist.match.whitelist, [])
+  // 再次迁移幂等，不会覆盖用户在新版重新填写的白名单
+  const v2Heist = _m7_cleanMigratedHeistConfig({
+    ...legacyHeist,
+    match: { ...legacyHeist.match, whitelist: ['极品白名单'] }
+  })
+  assert.deepEqual(v2Heist.match.whitelist, ['极品白名单'])
+  assert.deepEqual(v2Heist.match.requiredMods, ['区域内有更多宝箱', '额外怪物群'])
 
   const partiallySaved = cleanMigratedMapConfig({
     exalted: { enabled: true },
@@ -954,6 +1169,48 @@ test('地图与海图迁移只补齐缺失的可选动作并保留显式开关',
   assert.equal(partiallySaved.vaal.enabled, false)
   assert.equal(partiallySaved.vaal.checkAfter, true)
   assert.equal(partiallySaved.autoStash, false)
+})
+
+test('国际服 3.30 契约蓝图隐藏并忽略物品数量，同时保留跨服共享预设中的国服 3.29 配置', () => {
+  assert.equal(Object.values(_m7_HEIST_BASE_STATS).includes('quantity'), true)
+  assert.equal(Object.values(_m7_INTERNATIONAL_HEIST_BASE_STATS).includes('quantity'), false)
+  assert.deepEqual(Object.values(_m7_INTERNATIONAL_HEIST_BASE_STATS), [
+    'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements'
+  ])
+
+  const stored = _m7_cleanMigratedHeistConfig({
+    match: {
+      selectedCount: 5,
+      mandatoryStats: {
+        quantity: { enabled: true, value: 50 },
+        alertLevelReduction: { enabled: true, value: 30 }
+      }
+    }
+  })
+  assert.deepEqual(stored.match.mandatoryStats.quantity, { enabled: true, value: 50 })
+
+  const cnRuntime = getActiveMapRollingConfig(stored, null, 'heist', 'cn')
+  assert.deepEqual(cnRuntime.match.mandatoryStats.quantity, { enabled: true, value: 50 })
+
+  const intlRuntime = getActiveMapRollingConfig(stored, null, 'heist', 'international')
+  assert.equal(intlRuntime.serverId, 'international')
+  assert.equal(intlRuntime.match.mandatoryStats.quantity, undefined)
+  assert.deepEqual(intlRuntime.match.mandatoryStats.alertLevelReduction, { enabled: true, value: 30 })
+  assert.equal(intlRuntime.match.selectedCount, 4)
+
+  const intlContract330 = {
+    category: '契约',
+    isQuestItem: false,
+    explicitMods: [],
+    heistStats: { quantity: null, rarity: 45, alertLevelReduction: 32, timeBeforeLockdown: 20, maximumAliveReinforcements: 15 }
+  }
+  assert.equal(_m4_matchMapRequirements(intlContract330, { ...stored, targetKind: 'heist', serverId: 'international' }).isMatch, true)
+  assert.equal(_m4_matchMapRequirements(intlContract330, { ...stored, targetKind: 'heist', serverId: 'cn' }).reason, 'unreadable-stat')
+
+  const mapViewSource = _m6_readFileSync(new URL('../src/domains/map/MapView.vue', import.meta.url), 'utf8')
+  assert.match(mapViewSource, /INTERNATIONAL_HEIST_BASE_STATS/)
+  const pyTemplate = _m6_readFileSync(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url), 'utf8')
+  assert.match(pyTemplate, /def heist_valid_stat_keys\(\):/)
 })
 })()
 
@@ -1473,5 +1730,25 @@ test('磁盘历史及活动记录在筛选统计导出前更新名称且不改�
   await repository.exportCsv({}, output)
   assert.match(await readFile(output, 'utf8'), /致命岩滩/)
   assert.equal(await readFile(shard, 'utf8'), original)
+})
+
+test('v1 旧版含黑名单异界图与海图预设升级后保留黑名单优先，新建预设默认白名单优先', () => {
+  const legacyAtlas = _m7_cleanMigratedMapConfig({
+    match: {
+      blacklist: ['元素反射'],
+      whitelist: ['额外宝箱']
+    }
+  })
+  assert.equal(legacyAtlas.match.listPriority, 'blacklist')
+
+  const legacyChart = _m7_cleanMigratedChartConfig({
+    match: {
+      blacklist: ['无法回复']
+    }
+  })
+  assert.equal(legacyChart.match.listPriority, 'blacklist')
+
+  const freshAtlas = _m7_createDefaultMapConfig()
+  assert.equal(freshAtlas.match.listPriority, 'whitelist')
 })
 })()

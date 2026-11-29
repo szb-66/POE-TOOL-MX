@@ -21,7 +21,10 @@ const terms = [
   ['Item Quantity', '物品数量', '物品數量'], ['Item Rarity', '物品稀有度', '物品稀有度'],
   ['Monster Pack Size', '怪群', '怪物群大小', 'ItemDisplayMapPackSizeIncrease'], ['Memory Strands', '回忆束丝', '記憶絲縷', 'ZanaInfluencedItem'],
   ["Dead Man's Sulphur", '亡者硫磺', '亡者硫磺'], ['Chart Shape', '海图形状', '海圖形狀'],
-  ['More Maps', '更多地图', '更多地圖'], ['More Scarabs', '更多圣甲虫', '更多聖甲蟲'], ['More Currency', '更多通货', '更多通貨'],
+  ['More Maps', '更多地图', '更多地圖'], ['More Scarabs', '更多圣甲虫', '更多聖甲蟲'],
+  ['More Threads', '更多丝线', '更多綢帶', 'ItemDisplayMapScarabDropBonus'],
+  ['More Currency', '更多通货', '更多通貨'],
+  ['More Divination Cards', '更多命运卡', '更多命運卡', 'ItemDisplayMapDivinationCardDropBonus'],
   ['Identified', '已鉴定', '已鑑定'], ['Unidentified', '未鉴定', '未鑑定'],
   ['Corrupted', '腐化', '已汙染', 'ItemPopupCorrupted'], ['Mirrored', '复制', '已複製', 'ItemPopupMirrored'],
   ['Fractured Item', '分裂之物', '破裂之物', 'ItemPopupFracturedItem'],
@@ -113,14 +116,14 @@ export function applyGameTextPresentation(model, { source = '', lineMappings = [
     remember(candidate.baseType, ['baseitemtypes'])
   }
   for (const property of [...(model.properties || []), ...(model.information || [])]) {
-    if (!Object.hasOwn(texts, property.label)) remember(property.label)
+    if (!Object.hasOwn(texts, property.label)) remember(property.label, ['alternatequalitytypes', ...structureTables])
     remember(property.displayValue)
     for (const option of property.options || []) remember(option.label)
   }
   for (const stat of [...(model.stats || []), ...(model.unknownStats || [])]) {
     remember(stat.text)
     if (stat.displayText) texts[stat.text] = stat.displayText
-    remember(stat.label)
+    if (!Object.hasOwn(texts, stat.label)) remember(stat.label, ['alternatequalitytypes', ...structureTables])
     // Aggregate rows are generated from English Awakened PoE Trade references;
     // present them in the same cn/tw/en language as the copied item text.
     if (stat.type === 'pseudo') {
@@ -129,6 +132,13 @@ export function applyGameTextPresentation(model, { source = '', lineMappings = [
         stat.displayText = localized
         texts[stat.text] = localized
         if (stat.label) texts[stat.label] = localized
+      } else if ((!stat.displayText || stat.displayText === stat.text) && stat.label && stat.text?.startsWith(`${stat.label}:`)) {
+        const displayLabel = texts[stat.label] || translate(stat.label, ['alternatequalitytypes', ...structureTables])
+        if (displayLabel && displayLabel !== stat.label) {
+          const formatted = `${displayLabel}${stat.text.slice(stat.label.length)}`
+          stat.displayText = formatted
+          texts[stat.text] = formatted
+        }
       }
     }
     for (const source of stat.sources || []) {

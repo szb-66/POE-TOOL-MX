@@ -524,6 +524,7 @@ async function startGeneralCrafting({
  * 开始地图洗练
  */
 export async function startMapRolling({
+  targetKind: requestedTargetKind = null,
   recovery = null,
   usageSessionId = null,
   continueCurrencyUsage = false,
@@ -547,8 +548,13 @@ export async function startMapRolling({
     return { success: false, error }
   }
 
-  // 获取当前预设和配置
-  const targetKind = presetStore.mapRollingKind
+  // 获取当前预设和配置（优先使用显式传入或恢复点携带的目标类型，避免与地图页 tab 互相覆盖）
+  const explicitTargetKind = ['atlas', 'chart', 'heist'].includes(requestedTargetKind)
+    ? requestedTargetKind
+    : ['atlas', 'chart', 'heist'].includes(recovery?.targetKind)
+      ? recovery.targetKind
+      : null
+  const targetKind = explicitTargetKind || presetStore.mapRollingKind
   if (currentServer.id === 'international' && targetKind === 'chart') {
     const error = '国际服本赛季不适配海图制作，请选择异界地图或契约蓝图；已有预设保留'
     ElMessage.warning(error)
@@ -565,14 +571,15 @@ export async function startMapRolling({
     ? getActiveMapRollingConfig(
       targetKind === 'chart' ? {} : storedMapConfig,
       targetKind === 'chart' ? storedMapConfig : null,
-      targetKind
+      targetKind,
+      currentServer.id
     )
     : null
 
   const collectConfiguration = () => {
     const latestPresets = usePresetStore()
     const latestSettings = useSettingsStore()
-    const latestKind = latestPresets.mapRollingKind
+    const latestKind = explicitTargetKind || latestPresets.mapRollingKind
     const latestPreset = latestKind === 'heist' ? latestPresets.currentHeistPreset : latestKind === 'chart'
       ? latestPresets.currentChartPreset
       : latestPresets.currentMapPreset
@@ -581,7 +588,8 @@ export async function startMapRolling({
       ? getActiveMapRollingConfig(
         latestKind === 'chart' ? {} : latestStored,
         latestKind === 'chart' ? latestStored : null,
-        latestKind
+        latestKind,
+        currentServer.id
       )
       : null
     return collectMapConfigurationIssues({
@@ -600,6 +608,7 @@ export async function startMapRolling({
       actionLabel: '开始制作',
       collect: collectConfiguration,
       execute: () => startMapRolling({
+        targetKind: explicitTargetKind,
         recovery,
         usageSessionId,
         continueCurrencyUsage,

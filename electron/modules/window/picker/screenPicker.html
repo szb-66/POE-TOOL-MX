@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>屏幕选取</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Segoe UI Variable', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+    }
+    .coordinate-picker {
+      width: 100vw;
+      height: 100vh;
+      display: grid;
+      place-items: center;
+      cursor: crosshair;
+      user-select: none;
+      background: rgba(15, 23, 42, 0.18);
+    }
+    .coordinate-picker__tip {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 14px 20px;
+      border: 1px solid rgba(255, 255, 255, 0.4);
+      border-radius: 8px;
+      background: rgba(17, 24, 39, 0.88);
+      color: #fff;
+      text-align: center;
+      pointer-events: none;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+      z-index: 2;
+    }
+    .coordinate-picker__tip strong {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .coordinate-picker__tip span {
+      color: #d1d5db;
+      font-size: 13px;
+    }
+    .coordinate-picker__tip button {
+      align-self: center;
+      padding: 6px 18px;
+      border: 0;
+      border-radius: 5px;
+      background: #e5e7eb;
+      color: #111827;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    .coordinate-picker__tip button:disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+    }
+    .coordinate-picker__selection {
+      position: fixed;
+      display: none;
+      box-sizing: border-box;
+      border: 2px solid #22d3ee;
+      background-color: rgba(34, 211, 238, 0.12);
+      pointer-events: none;
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.2);
+      z-index: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="picker" class="coordinate-picker">
+    <div id="selection" class="coordinate-picker__selection"></div>
+    <div class="coordinate-picker__tip">
+      <strong id="title">点击选取坐标</strong>
+      <span id="hint">移动到目标点后单击确认，按 Esc 取消</span>
+      <button id="confirm" type="button" hidden disabled>确认选区</button>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const api = window.screenPickerAPI
+      if (!api) return
+
+      const REGION_GRIDS = {
+        'puzzle-inventory': { columns: 6, rows: 10 },
+        'puzzle-atlas': { columns: 3, rows: 3 },
+        'bag-inventory': { columns: 12, rows: 5 },
+        'faustus-grid': { columns: 12, rows: 12 },
+        'junfeng-grid': { columns: 12, rows: 11 }
+      }
+
+      const PURPOSE_TITLES = {
+        'puzzle-inventory': '框选完整的 6×10 碎片仓库',
+        'puzzle-atlas': '框选完整的 3×3 海图区',
+        'bag-inventory': '框选完整的 12×5 背包',
+        'faustus-grid': '框选完整的 12×12 浮士德市集网格',
+        'junfeng-grid': '框选完整的 12×11 君锋镇奖励网格'
+      }
+
+      const PURPOSE_HINTS = {
+        'puzzle-inventory': '贴近仓库网格外边框，从左上角拖到右下角，包含全部 60 格',
+        'puzzle-atlas': '贴近海图网格外边框，从左上角拖到右下角，包含完整九格',
+        'bag-inventory': '贴近背包网格外边框，从左上角拖到右下角，包含全部 60 格',
+        'faustus-grid': '贴近浮士德市集网格外边框，从左上角拖到右下角，包含全部 144 格，按 Esc 取消',
+        'junfeng-grid': '贴近君锋镇奖励网格外边框，从左上角拖到右下角，包含全部 132 格，按 Esc 取消'
+      }
+
+      const pickerEl = document.getElementById('picker')
+      const selectionEl = document.getElementById('selection')
+      const titleEl = document.getElementById('title')
+      const hintEl = document.getElementById('hint')
+      const confirmBtn = document.getElementById('confirm')
+
+      const context = {
+        mode: 'point',
+        purpose: '',
+        minimumSize: { width: 20, height: 10 },
+        scaleFactor: 1
+      }
+
+      let dragStart = null
+      let selection = null
+      let submitting = false
+
+      function getNormalizedSelection() {
+        if (!selection) return null
+        return {
+          left: Math.min(selection.start.x, selection.end.x),
+          top: Math.min(selection.start.y, selection.end.y),
+          right: Math.max(selection.start.x, selection.end.x),
+          bottom: Math.max(selection.start.y, selection.end.y)
+        }
+      }
+
+      function getPhysicalSize(region) {
+        if (!region) return { width: 0, height: 0 }
+        const scale = Number(context.scaleFactor) || 1
+        return {
+          width: Math.round((region.right - region.left) * scale),
+          height: Math.round((region.bottom - region.top) * scale)
+        }
+      }
+
+      function isSelectionValid(region) {
+        const size = getPhysicalSize(region)
+        const min = context.minimumSize || { width: 20, height: 10 }
+        return size.width >= min.width && size.height >= min.height
+      }
+
+      function getDefaultHint() {
+        if (context.mode !== 'region') return '移动到目标点后单击确认，按 Esc 取消'
+        return context.hint || PURPOSE_HINTS[context.purpose] || '拖动框选目标区域，按 Esc 取消'
+      }
+
+      function renderStatic() {
+        if (context.mode !== 'region') {
+          titleEl.textContent = '点击选取坐标'
+          confirmBtn.hidden = true
+        } else {
+          titleEl.textContent = context.title || PURPOSE_TITLES[context.purpose] || '拖动框选目标区域'
+          confirmBtn.hidden = false
+        }
+        renderSelection()
+      }
+
+      function renderSelection() {
+        const region = getNormalizedSelection()
+        if (!region) {
+          selectionEl.style.display = 'none'
+          hintEl.textContent = getDefaultHint()
+          confirmBtn.disabled = true
+          return
+        }
+        const size = getPhysicalSize(region)
+        const valid = isSelectionValid(region)
+        const min = context.minimumSize || { width: 20, height: 10 }
+        const grid = context.grid || REGION_GRIDS[context.purpose] || null
+
+        selectionEl.style.display = 'block'
+        selectionEl.style.left = region.left + 'px'
+        selectionEl.style.top = region.top + 'px'
+        selectionEl.style.width = (region.right - region.left) + 'px'
+        selectionEl.style.height = (region.bottom - region.top) + 'px'
+        if (grid) {
+          selectionEl.style.backgroundSize = (100 / grid.columns) + '% ' + (100 / grid.rows) + '%'
+          selectionEl.style.backgroundImage = 'linear-gradient(to right, rgba(34,211,238,.8) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,.8) 1px, transparent 1px)'
+        } else {
+          selectionEl.style.backgroundSize = ''
+          selectionEl.style.backgroundImage = ''
+        }
+        hintEl.textContent = size.width + ' × ' + size.height + ' 物理像素' + (valid ? '，按 Enter 或点击确认' : '，最小 ' + min.width + ' × ' + min.height)
+        confirmBtn.disabled = !valid || submitting
+      }
+
+      function clampPoint(event) {
+        return {
+          x: Math.max(0, Math.min(window.innerWidth, event.clientX)),
+          y: Math.max(0, Math.min(window.innerHeight, event.clientY))
+        }
+      }
+
+      let cancelSent = false
+
+      async function confirmRegion() {
+        if (submitting || context.mode !== 'region') return
+        const region = getNormalizedSelection()
+        if (!isSelectionValid(region)) return
+        submitting = true
+        confirmBtn.disabled = true
+        try {
+          const accepted = await api.submitRegion(region)
+          if (accepted === false) {
+            submitting = false
+            confirmBtn.disabled = false
+          }
+        } catch {
+          submitting = false
+          confirmBtn.disabled = false
+        }
+      }
+
+      pickerEl.addEventListener('click', (event) => {
+        if (submitting || context.mode !== 'point') return
+        submitting = true
+        api.submitPoint({ x: event.clientX, y: event.clientY })
+      })
+
+      pickerEl.addEventListener('pointerdown', (event) => {
+        if (submitting || context.mode !== 'region' || event.button !== 0) return
+        pickerEl.setPointerCapture(event.pointerId)
+        dragStart = clampPoint(event)
+        selection = { start: dragStart, end: dragStart }
+        renderSelection()
+      })
+
+      pickerEl.addEventListener('pointermove', (event) => {
+        if (!dragStart) return
+        selection = { start: dragStart, end: clampPoint(event) }
+        renderSelection()
+      })
+
+      pickerEl.addEventListener('pointerup', (event) => {
+        if (!dragStart) return
+        selection = { start: dragStart, end: clampPoint(event) }
+        dragStart = null
+        renderSelection()
+      })
+
+      confirmBtn.addEventListener('pointerdown', (event) => event.stopPropagation())
+      confirmBtn.addEventListener('pointerup', (event) => event.stopPropagation())
+      confirmBtn.addEventListener('click', (event) => {
+        event.stopPropagation()
+        confirmRegion()
+      })
+
+      window.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+          if (cancelSent) return
+          cancelSent = true
+          submitting = true
+          api.cancel()
+        } else if (event.key === 'Enter' && context.mode === 'region') {
+          confirmRegion()
+        }
+      })
+
+      if (api.initialContext) {
+        Object.assign(context, api.initialContext)
+        renderStatic()
+      } else {
+        renderStatic()
+        Promise.resolve(api.getContext()).then((remoteContext) => {
+          if (remoteContext && typeof remoteContext === 'object') {
+            Object.assign(context, remoteContext)
+            renderStatic()
+          }
+        }).catch(() => {})
+      }
+    })()
+  </script>
+</body>
+</html>

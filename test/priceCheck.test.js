@@ -233,6 +233,65 @@ test('代表性官方重复词缀自动收敛为一条逻辑 stat', async () => 
   }
 })
 
+test('桥接别名占位数量不同的候选不干扰官方精确匹配与等价组收敛（外科医生翠玉药剂）', async () => {
+  const { catalog } = await loadTradeCatalog(catalogPath)
+  const item = parseItemInfo(`物品类别: 功能药剂
+稀 有 度: 魔法
+外科医生的犰狳之翠玉药剂
+--------
+持续 6 秒
+每次使用会从 60 充能次数中消耗 30 次
+目前有 0 充能次数
++1500 点闪避值
+--------
+需求:
+等级: 67
+--------
+物品等级: 85
+--------
+{ 前缀属性 "外科医生的" (等阶：1) — 暴击 }
+暴击时有 32(31-35)% 的几率获得 1 充能
+{ 后缀属性 "犰狳之" (等阶：1) — 防御, 护甲 }
+生效期间，护甲提高 60(56-60)%
+--------
+点击右键以喝下药剂。只有装备于腰带上时才会充能。击败怪物时会回复充能次数。
+--------
+出售获得通货:非绑定`)
+
+  const model = createPriceCheckModel(item, catalog, { initialSelection: 'auto' })
+  assert.deepEqual(model.unknownStats, [])
+  const critCharge = model.stats.find((stat) => stat.text.includes('暴击时有 32% 的几率获得 1 充能'))
+  assert.ok(critCharge, '外科医生词缀应收敛为可查询逻辑词缀')
+  assert.equal(critCharge.enabled, true)
+  assert.equal(critCharge.min, 32)
+  assert.deepEqual(
+    critCharge.queryVariants?.map((variant) => variant.id),
+    ['explicit.stat_2858921304', 'explicit.stat_3738001379']
+  )
+
+  const sanitized = sanitizePriceCheckModel(model, catalog, model.facts, model.item.category, model)
+  const body = buildOfficialTradeQuery(sanitized)
+  const countGroup = body.query.stats.find((group) => group.type === 'count')
+  assert.deepEqual(countGroup, {
+    type: 'count',
+    value: { min: 1 },
+    filters: [
+      { id: 'explicit.stat_2858921304', value: { min: 32, max: undefined, option: undefined }, disabled: false },
+      { id: 'explicit.stat_3738001379', value: { min: 32, max: undefined, option: undefined }, disabled: false }
+    ]
+  })
+
+  const avoidStun = resolveCatalogStat(catalog, '35% 几率避免被晕眩', 'explicit')
+  assert.equal(avoidStun.match?.id, 'explicit.stat_4262448838')
+  assert.deepEqual(avoidStun.match?.values, [35])
+
+  // 反向 0 占位文案（如 100% 满值可渲染为固定短语）仍保留真实候选供人工选择
+  const fixedCrit = resolveCatalogStat(catalog, '暴击时获得 1 点充能', 'explicit')
+  assert.equal(fixedCrit.match, null)
+  assert.equal(fixedCrit.reason, 'ambiguous')
+  assert.ok(fixedCrit.candidates.some((candidate) => candidate.id === 'explicit.stat_1546046884'))
+})
+
 test('正负等价词缀合并后的首次查询与重查使用相同的合计数值方向', async () => {
   const { catalog } = await loadTradeCatalog(catalogPath)
   for (const values of [[17, -5], [-5, 17], [-17, 5], [5, -17], [17, -17], [-17, 17], [17, -5, -20], [-20, -5, 17], [-17, 17, 5]]) {

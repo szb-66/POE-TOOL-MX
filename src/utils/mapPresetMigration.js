@@ -39,6 +39,13 @@ export const HEIST_BASE_STATS = {
   '最大存活援军': 'maximumAliveReinforcements'
 }
 
+export const INTERNATIONAL_HEIST_BASE_STATS = Object.freeze({
+  '物品稀有度': 'rarity',
+  '警报等级衰减': 'alertLevelReduction',
+  '封锁前的时间': 'timeBeforeLockdown',
+  '最大存活援军': 'maximumAliveReinforcements'
+})
+
 const COMMON_MIGRATIONS = {
   quantity: ['quantity', 'quantityNormal', 'quantityT17'],
   rarity: ['rarity', 'rarityNormal', 'rarityT17'],
@@ -86,15 +93,37 @@ function migrateStats(stats = {}, keys = Object.values(MAP_BASE_STATS)) {
   return migrated
 }
 
+export const EXALTED_TIMINGS = Object.freeze(['afterMatch', 'beforeBase'])
+export const LIST_PRIORITIES = Object.freeze(['whitelist', 'blacklist'])
+export const REQUIRED_MOD_MODES = Object.freeze(['all', 'atLeast'])
+export const AFFIX_RULES_VERSION = 2
+
+function normalizeExaltedTiming(value) {
+  return EXALTED_TIMINGS.includes(value) ? value : 'afterMatch'
+}
+
+function normalizeListPriority(value) {
+  return LIST_PRIORITIES.includes(value) ? value : 'whitelist'
+}
+
+function normalizeRequiredMode(value) {
+  return REQUIRED_MOD_MODES.includes(value) ? value : 'all'
+}
+
 function createRollingProfile(statKeys) {
   return {
     method: 'alchemy',
     binding: { enabled: false },
-    exalted: { enabled: false },
+    exalted: { enabled: false, timing: 'afterMatch' },
     vaal: { enabled: false, checkAfter: false },
     autoStash: false,
     match: {
+      affixRulesVersion: AFFIX_RULES_VERSION,
+      listPriority: 'whitelist',
       blacklist: [],
+      requiredMods: [],
+      requiredMode: 'all',
+      requiredCount: 1,
       whitelist: [],
       selectedCount: 1,
       mandatoryStats: migrateStats({}, statKeys),
@@ -103,20 +132,53 @@ function createRollingProfile(statKeys) {
   }
 }
 
-function migrateRollingProfile(rawProfile = {}, statKeys) {
+function migrateRollingProfile(rawProfile = {}, statKeys, { migrateLegacyHeistWhitelist = false } = {}) {
   const defaults = createRollingProfile(statKeys)
   const match = rawProfile.match || {}
+  const rawBlacklist = Array.isArray(match.blacklist) ? [...match.blacklist] : []
+  let whitelist = Array.isArray(match.whitelist) ? [...match.whitelist] : []
+  let requiredMods = Array.isArray(match.requiredMods) ? [...match.requiredMods] : []
+  let requiredMode = normalizeRequiredMode(match.requiredMode)
+  let requiredCount = Math.max(1, Number(match.requiredCount) || 1)
+  const rawVersion = Number(match.affixRulesVersion) || 1
+  const preserveLegacyBlacklistPriority = (
+    rawVersion < AFFIX_RULES_VERSION
+    && !match.listPriority
+    && rawBlacklist.some(term => typeof term === 'string' && term.trim())
+  )
+
+  if (
+    migrateLegacyHeistWhitelist
+    && rawVersion < AFFIX_RULES_VERSION
+    && requiredMods.length === 0
+    && whitelist.some(term => typeof term === 'string' && term.trim())
+  ) {
+    requiredMods = whitelist.filter(term => typeof term === 'string' && term.trim())
+    requiredMode = 'atLeast'
+    requiredCount = 1
+    whitelist = []
+  }
+
   return {
     ...defaults,
     ...rawProfile,
     binding: { ...defaults.binding, ...(rawProfile.binding || {}) },
-    exalted: { ...defaults.exalted, ...(rawProfile.exalted || {}) },
+    exalted: {
+      ...defaults.exalted,
+      ...(rawProfile.exalted || {}),
+      timing: normalizeExaltedTiming(rawProfile.exalted?.timing)
+    },
     vaal: { ...defaults.vaal, ...(rawProfile.vaal || {}) },
     match: {
       ...defaults.match,
       ...match,
-      blacklist: Array.isArray(match.blacklist) ? match.blacklist : [],
-      whitelist: Array.isArray(match.whitelist) ? match.whitelist : [],
+      affixRulesVersion: AFFIX_RULES_VERSION,
+      listPriority: preserveLegacyBlacklistPriority ? 'blacklist' : normalizeListPriority(match.listPriority),
+      blacklist: rawBlacklist,
+      requiredMods,
+      requiredMode,
+      requiredCount,
+      whitelist,
       selectedCount: Math.max(1, Number(match.selectedCount) || 1),
       mandatoryStats: migrateStats(match.mandatoryStats, statKeys),
       optionalStats: migrateStats(match.optionalStats, statKeys)
@@ -129,8 +191,8 @@ export function createDefaultHeistConfig() {
 }
 
 export function cleanMigratedHeistConfig(raw = {}) {
-  const profile = migrateRollingProfile(raw, Object.values(HEIST_BASE_STATS))
-  return { ...profile, binding: { enabled: false }, exalted: { enabled: false }, vaal: { enabled: false, checkAfter: false }, grid: { ...DEFAULT_GRID, ...(raw.grid || {}) } }
+  const profile = migrateRollingProfile(raw, Object.values(HEIST_BASE_STATS), { migrateLegacyHeistWhitelist: true })
+  return { ...profile, binding: { enabled: false }, exalted: { enabled: false, timing: 'afterMatch' }, vaal: { enabled: false, checkAfter: false }, grid: { ...DEFAULT_GRID, ...(raw.grid || {}) } }
 }
 
 export function createDefaultChartConfig() {
@@ -191,8 +253,25 @@ export function cleanMigratedChartConfig(rawChart = {}, fallbackGrid = {}) {
   return migrateChartConfig(rawChart, fallbackGrid)
 }
 
-export function getActiveMapRollingConfig(rawMap = {}, rawChart = null, requestedKind = null) {
-  if (requestedKind === 'heist' || rawMap.targetKind === 'heist') return { ...cleanMigratedHeistConfig(rawMap), targetKind: 'heist' }
+export function getActiveMapRollingConfig(rawMap = {}, rawChart = null, requestedKind = null, serverId = 'cn') {
+  if (requestedKind === 'heist' || rawMap.targetKind === 'heist') {
+    const cleaned = cleanMigratedHeistConfig(rawMap)
+    if (serverId === 'international') {
+      const intlKeys = Object.values(INTERNATIONAL_HEIST_BASE_STATS)
+      return {
+        ...cleaned,
+        match: {
+          ...cleaned.match,
+          selectedCount: Math.min(cleaned.match.selectedCount, intlKeys.length),
+          mandatoryStats: migrateStats(cleaned.match.mandatoryStats, intlKeys),
+          optionalStats: migrateStats(cleaned.match.optionalStats, intlKeys)
+        },
+        serverId: 'international',
+        targetKind: 'heist'
+      }
+    }
+    return { ...cleaned, targetKind: 'heist' }
+  }
   if (rawMap.targetKind === 'chart' || rawMap.targetKind === 'atlas') return rawMap
   const targetKind = requestedKind || rawMap.activeKind
   if (targetKind === 'chart') {

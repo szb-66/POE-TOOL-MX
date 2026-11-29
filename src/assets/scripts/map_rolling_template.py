@@ -305,6 +305,10 @@ STASH_SETTLE_SECONDS = float({{STASH_SETTLE_MS}}) / 1000.0
 
 # 复制成功（有序列号证据）但文本未变化的哨兵：区别于"没有复制到内容"
 CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
+POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
+POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
+_post_currency_settle_seconds = None
 FILE_SYNC_POLL_INTERVAL_SECONDS = 0.01
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
@@ -316,6 +320,8 @@ required_currency_types = {{REQUIRED_CURRENCY_TYPES}}  # type: ignore
 localization_snapshot = json.loads({{LOCALIZATION_SNAPSHOT_JSON}})
 currency_expected_names = {{CURRENCY_EXPECTED_NAMES}}  # type: ignore
 verified_currency_types = set()
+currency_remaining_counts = {}
+last_currency_error = None
 fatal_error_reason = None
 foreground_failure_emitted = False
 crafting_operation_session_id = f"map-{os.getpid()}-{time.time_ns()}"
@@ -359,12 +365,25 @@ def move_mouse(x, y):
             return False
         x, y = int(x), int(y)
         if use_windows_api:
+            # 光标已在目标格（误差 <= 2px）时免除冗余移动与悬停空等，避免每步重复白等 mouse_move_delay。
+            current_pos = get_cursor_pos_windows_api()
+            if current_pos and abs(current_pos[0] - x) <= 2 and abs(current_pos[1] - y) <= 2:
+                return True
             success = set_cursor_pos_windows_api(x, y)
             if not success:
                 mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         else:
             mouse_controller.position = (int(x / dpi_scale_factor), int(y / dpi_scale_factor))
         time.sleep(mouse_move_delay)
+        if use_windows_api:
+            actual_pos = get_cursor_pos_windows_api()
+            if actual_pos and (abs(actual_pos[0] - x) > 5 or abs(actual_pos[1] - y) > 5):
+                return False
+        else:
+            actual_pos_raw = mouse_controller.position
+            actual_pos = (int(actual_pos_raw[0] * dpi_scale_factor), int(actual_pos_raw[1] * dpi_scale_factor))
+            if abs(actual_pos[0] - x) > 10 or abs(actual_pos[1] - y) > 10:
+                return False
         return True
     except Exception:
         return False
@@ -397,6 +416,113 @@ def release_shift_if_held():
     is_shift_held = False
     time.sleep(RELEASE_SETTLE_SECONDS)
 
+def parse_currency_stack_size(clipboard_text, _stack_re_cache={}):
+    if not clipboard_text:
+        return None
+    if not _stack_re_cache:
+        import re
+        _stack_re_cache["re"] = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
+    match = _stack_re_cache["re"].search(str(clipboard_text))
+    if not match:
+        return None
+    try:
+        return max(0, int(match.group(1).replace(",", "")))
+    except Exception:
+        return None
+
+def record_currency_stack_size(currency, clipboard_text):
+    if not currency:
+        return None
+    count = parse_currency_stack_size(clipboard_text)
+    if count is not None:
+        currency_remaining_counts[currency] = count
+    return count
+
+def verify_currency_available(currency):
+    """按需实时核验通货坐标下是否仍有可用目标通货；有剩余时同步刷新库存计数。"""
+    if not currency or GetClipboardSequenceNumber is None:
+        return {"available": True, "depleted": False, "uncertain": True}
+    pos = currency_positions.get(currency)
+    if not pos or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not move_mouse(int(pos["x"]), int(pos["y"])):
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        sequence_before = GetClipboardSequenceNumber()
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        before_text = str(pyperclip.paste() or "")
+    except Exception:
+        before_text = ""
+    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    if not is_running:
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not clipboard_text:
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    try:
+        if GetClipboardSequenceNumber() == sequence_before:
+            currency_remaining_counts[currency] = 0
+            return {"available": False, "depleted": True, "remaining": 0}
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    actual = detected_item_name(copied_item_header(clipboard_text))
+    if not currency_identity_matches(currency, actual):
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
+    remaining = parse_currency_stack_size(clipboard_text)
+    if remaining is not None:
+        currency_remaining_counts[currency] = remaining
+        if remaining <= 0:
+            return {"available": False, "depleted": True, "remaining": 0}
+    return {"available": True, "depleted": False, "remaining": remaining}
+
+def ensure_currency_available(currency):
+    """第一层拦截：仅在内存追踪库存归零时实时复核通货格，正常有库存时 O(1) 零开销放行。"""
+    global last_currency_error
+    counts = globals().get("currency_remaining_counts")
+    if not isinstance(counts, dict) or currency not in counts:
+        return True
+    remaining = counts.get(currency)
+    if remaining is None or remaining > 0:
+        return True
+    verifier = globals().get("verify_currency_available")
+    if not callable(verifier):
+        return True
+    status = verifier(currency)
+    if isinstance(status, dict) and status.get("depleted"):
+        cname = CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else currency
+        reason = f"{cname}已用完，已自动停止地图制作"
+        last_currency_error = {"code": "CURRENCY_DEPLETED", "reason": reason, "currency": currency}
+        emit_fn = globals().get("emit_crafting_operation")
+        if callable(emit_fn):
+            emit_fn("input", currency, "failed", "CURRENCY_DEPLETED", reason)
+        print(f"  > [停止] {reason}")
+        return False
+    return True
+
+def detect_depleted_currency(currencies):
+    """第二层兜底：当通货使用后物品无变化时，按顺序实时核验涉及的通货格是否已耗尽。"""
+    global last_currency_error
+    verifier = globals().get("verify_currency_available")
+    if not callable(verifier):
+        return None
+    for currency in currencies:
+        if not currency:
+            continue
+        status = verifier(currency)
+        if isinstance(status, dict) and status.get("depleted"):
+            cname = CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else currency
+            reason = f"{cname}已用完，已自动停止地图制作"
+            last_currency_error = {"code": "CURRENCY_DEPLETED", "reason": reason, "currency": currency}
+            emit_fn = globals().get("emit_crafting_operation")
+            if callable(emit_fn):
+                emit_fn("input", currency, "failed", "CURRENCY_DEPLETED", reason)
+            print(f"  > [停止] {reason}")
+            return {"error": reason, "errorCode": "CURRENCY_DEPLETED", "currency": currency}
+    return None
+
 def _quick_probe_currency_at_position(currency):
     if not currency or GetClipboardSequenceNumber is None:
         return False
@@ -424,6 +550,9 @@ def _quick_probe_currency_at_position(currency):
     actual = detected_item_name(copied_item_header(clipboard_text))
     if currency_identity_matches(currency, actual):
         verified_currency_types.add(currency)
+        recorder = globals().get("record_currency_stack_size")
+        if callable(recorder):
+            recorder(currency, clipboard_text)
         return True
     return False
 
@@ -692,7 +821,12 @@ def preflight_required_currencies():
                 failure_code="CURRENCY_TYPE_MISMATCH"
             )
         verified_currency_types.add(currency)
-        print(f"[预检] {expected}验证通过")
+        recorder = globals().get("record_currency_stack_size")
+        remaining = recorder(currency, clipboard_text) if callable(recorder) else None
+        if remaining is not None:
+            print(f"[预检] {expected}验证通过（库存 {remaining}）")
+        else:
+            print(f"[预检] {expected}验证通过")
 
     print("EVENT " + json.dumps({
         "event": "currency-preflight-succeeded",
@@ -745,8 +879,47 @@ def right_click_currency(currency):
         
     return click_mouse("right")
 
-def apply_currency(currency_type, target_x, target_y):
+def current_post_currency_settle_seconds():
+    """返回本次洗图会话的通货生效等待时长（单调不降，避免运行中节拍突然加快）。"""
+    global _post_currency_settle_seconds
+    base = max(
+        float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08)),
+        float(globals().get("mouse_move_delay", 0.04) or 0.0)
+    )
+    current = globals().get("_post_currency_settle_seconds")
+    if current is None or current < base:
+        _post_currency_settle_seconds = base
+        return base
+    return float(current)
+
+def wait_after_currency_apply():
+    """通货点击后留出服务端回包与客户端 tooltip 刷新窗口，保持每步频率稳定。"""
+    delay = current_post_currency_settle_seconds()
+    if delay > 0:
+        time.sleep(delay)
+
+def record_stale_copy_recheck_update():
+    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并保持恒定。"""
+    global _post_currency_settle_seconds
+    current = current_post_currency_settle_seconds()
+    cap = max(
+        float(globals().get("POST_CURRENCY_SETTLE_MAX_SECONDS", 0.20)),
+        float(globals().get("mouse_move_delay", 0.04) or 0.0)
+    )
+    step = float(globals().get("POST_CURRENCY_SETTLE_STEP_SECONDS", 0.03))
+    updated = min(cap, round(current + step, 3))
+    if updated > current:
+        _post_currency_settle_seconds = updated
+        print(f"[节拍] 检测到通货刷新慢于当前等待，已将生效等待稳定调整至 {int(round(updated * 1000))}ms")
+    return _post_currency_settle_seconds
+
+def apply_currency(currency_type, target_x, target_y, wait_after_apply=True):
+    global last_currency_error
+    last_currency_error = None
     currency_name = CURRENCY_NAMES.get(currency_type, currency_type)
+    ensure_fn = globals().get("ensure_currency_available")
+    if callable(ensure_fn) and not ensure_fn(currency_type):
+        return False
     emit_crafting_operation("input", currency_type, "started", summary=f"准备使用{currency_name}")
     try:
         if globals().get("is_shift_held"):
@@ -761,6 +934,13 @@ def apply_currency(currency_type, target_x, target_y):
             emit_crafting_operation("input", currency_type, "failed", "ITEM_CLICK_FAILED", f"{currency_name}目标点击失败")
             return False
         record_currency_usage(currency_type)
+        counts = globals().get("currency_remaining_counts")
+        if isinstance(counts, dict) and counts.get(currency_type) is not None:
+            counts[currency_type] = max(0, int(counts[currency_type]) - 1)
+        if wait_after_apply:
+            wait_fn = globals().get("wait_after_currency_apply")
+            if wait_fn:
+                wait_fn()
         return True
     except Exception as e:
         print(f"[错误] 应用通货失败: {e}")
@@ -770,10 +950,12 @@ def apply_currency(currency_type, target_x, target_y):
 
 def send_copy_command(before_seq=None, before_text="", result_timeout=None, allow_unchanged_text=False):
     # 返回本次复制确认过的文本；False=超时未变化，None=复制指令执行失败。
+    ctrl_pressed = False
     try:
         if not require_game_foreground():
             return None
         keyboard_controller.press(Key.ctrl)
+        ctrl_pressed = True
         time.sleep(MODIFIER_SETTLE_SECONDS)
         if not require_game_foreground():
             return None
@@ -782,12 +964,19 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
         keyboard_controller.release('c')
         time.sleep(RELEASE_SETTLE_SECONDS)
         keyboard_controller.release(Key.ctrl)
+        ctrl_pressed = False
         time.sleep(RELEASE_SETTLE_SECONDS)
         if result_timeout is not None:
             return wait_for_clipboard_change(before_seq, before_text, result_timeout, allow_unchanged_text)
         return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
     except:
         return None
+    finally:
+        if ctrl_pressed:
+            try:
+                keyboard_controller.release(Key.ctrl)
+            except:
+                pass
 
 def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
     # 返回同一次轮询中确认过的文本，避免确认后再次读取剪贴板产生竞态。
@@ -832,6 +1021,9 @@ def read_clipboard_to_file(allow_unchanged_text=False, verify_freshness=False):
             recheck_text = capture_clipboard_text(False)
             if recheck_text and recheck_text != CLIPBOARD_TEXT_UNCHANGED and recheck_text != clipboard_text:
                 print("[验证] 复核取得较新文本，丢弃首次结果")
+                bump = globals().get("record_stale_copy_recheck_update")
+                if bump:
+                    bump()
                 clipboard_text = recheck_text
         if clipboard_text == CLIPBOARD_TEXT_UNCHANGED: return "unchanged"
 
@@ -946,22 +1138,43 @@ def get_slot_position(col, row):
     return int(x), int(y)
 
 def stash_item(x, y):
-    # Ctrl+Click 存仓
+    # Ctrl+Click 存仓，并结合生效等待与一次迟到复核确认格子已清空
     try:
-        if not move_mouse(x, y): return False
-        if not require_game_foreground(): return False
-        keyboard_controller.press(Key.ctrl)
-        time.sleep(MODIFIER_SETTLE_SECONDS)
-        click_mouse("left")
-        time.sleep(RELEASE_SETTLE_SECONDS)
-        keyboard_controller.release(Key.ctrl)
-        time.sleep(RELEASE_SETTLE_SECONDS)
-        before_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
-        before_text = str(pyperclip.paste() or "")
-        item_still_present = send_copy_command(before_seq, before_text, STASH_SETTLE_SECONDS)
-        if item_still_present is None:
-            return False
-        return not item_still_present
+        settle_fn = globals().get("current_post_currency_settle_seconds")
+        confirm_timeout = max(STASH_SETTLE_SECONDS, settle_fn() if settle_fn else 0.08)
+        backoff_seconds = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
+        for attempt in range(2):
+            if not move_mouse(x, y): return False
+            if not require_game_foreground(): return False
+            keyboard_controller.press(Key.ctrl)
+            time.sleep(MODIFIER_SETTLE_SECONDS)
+            click_mouse("left")
+            time.sleep(RELEASE_SETTLE_SECONDS)
+            keyboard_controller.release(Key.ctrl)
+            time.sleep(RELEASE_SETTLE_SECONDS)
+            before_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
+            before_text = str(pyperclip.paste() or "")
+            item_still_present = send_copy_command(before_seq, before_text, confirm_timeout, allow_unchanged_text=True)
+            if item_still_present is None:
+                return False
+            if not item_still_present:
+                return True
+            if not is_running:
+                return False
+            # 服务端延迟可能导致存仓刚生效，退避复核一次再决定是否重发 Ctrl+Click
+            time.sleep(backoff_seconds)
+            if not is_running:
+                return False
+            recheck_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
+            recheck_text = str(pyperclip.paste() or "")
+            still_there = send_copy_command(recheck_seq, recheck_text, STASH_SETTLE_SECONDS, allow_unchanged_text=True)
+            if still_there is None:
+                return False
+            if not still_there:
+                return True
+            if attempt == 0:
+                print("  > [重试] 存仓后该格仍有物品，重试 Ctrl+点击存仓")
+        return False
     except:
         keyboard_controller.release(Key.ctrl)
         return False
@@ -1136,6 +1349,9 @@ def update_map_recovery_checkpoint(current_col, current_row, processed_count, qu
 
 def apply_currency_and_read(currency_type, x, y):
     if not apply_currency(currency_type, x, y):
+        err = globals().get("last_currency_error")
+        if isinstance(err, dict) and err.get("reason"):
+            return {"error": err["reason"], "errorCode": err.get("code") or "MAP_CURRENCY_FAILED"}
         return {"error": f"使用{CURRENCY_NAMES.get(currency_type, currency_type)}失败"}
     return read_current_rolling_target(x, y)
 
@@ -1146,10 +1362,14 @@ def start_map_rolling():
     Preconditions: 游戏窗口前置且坐标正确；前端文件监听正常；pynput 可用。
     Edge cases: 剪贴板序列号不可用时拒绝同文本补读；快捷键注册失败仅告警；读取/解析三次失败后安全停止。
     """
-    global is_running, fatal_error_reason
+    global is_running, fatal_error_reason, _post_currency_settle_seconds, last_currency_error
     is_running = True
+    _post_currency_settle_seconds = None
+    last_currency_error = None
     if "verified_currency_types" in globals():
         verified_currency_types.clear()
+    if "currency_remaining_counts" in globals():
+        currency_remaining_counts.clear()
     target_kind = map_config.get("targetKind")
     target_label = "契约蓝图" if target_kind == "heist" else "航海海图" if target_kind == "chart" else "地图"
 
@@ -1324,8 +1544,20 @@ def _explicit_affix_count(result):
     if not isinstance(result, dict) or result.get("affixFormatUnsupported"):
         return None
     detailed = result.get("detailedMods")
+    modifiers = result.get("modifiers")
+    extra_slotted = 0
+    if isinstance(modifiers, list) and modifiers:
+        extra_slotted = sum(
+            1 for modifier in modifiers
+            if isinstance(modifier, dict)
+            and modifier.get("type") not in ("prefix", "suffix", "explicit", "implicit", "base", "enchant", "unique")
+            and modifier.get("affixType") in ("prefix", "suffix")
+        )
     if isinstance(detailed, list) and detailed:
-        return sum(1 for modifier in detailed if isinstance(modifier, dict) and modifier.get("type") in ("prefix", "suffix"))
+        base_count = sum(1 for modifier in detailed if isinstance(modifier, dict) and modifier.get("type") in ("prefix", "suffix", "explicit"))
+        return base_count + extra_slotted
+    if extra_slotted > 0:
+        return extra_slotted
     explicit = result.get("explicitMods")
     if isinstance(explicit, list) and len(explicit) == 0:
         return 0
@@ -1346,9 +1578,37 @@ def fill_rare_map_affixes(result, slot_x, slot_y):
         next_result = apply_currency_and_read("exalted", slot_x, slot_y)
         if not isinstance(next_result, dict):
             return {"ok": False, "reason": "崇高石使用后未返回可确认的物品结果", "code": "MAP_EXALTED_READ_FAILED"}
+        if next_result.get("unchanged"):
+            # 客户端/服务端回包偏慢时可能返回 unchanged（无 rarity 字段），退避复读一次确认真实状态，避免误报稀有度变化。
+            reader = globals().get("read_current_rolling_target")
+            if reader:
+                backoff = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
+                if backoff > 0 and "time" in globals():
+                    time.sleep(backoff)
+                bump = globals().get("record_stale_copy_recheck_update")
+                if bump:
+                    bump()
+                rechecked = reader(
+                    slot_x, slot_y, attempts=2,
+                    allow_unchanged_text=True, verify_freshness=False
+                )
+                if isinstance(rechecked, dict) and not rechecked.get("unchanged"):
+                    next_result = rechecked
+            if isinstance(next_result, dict) and next_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                depleted = detector(["exalted"]) if callable(detector) else None
+                if isinstance(depleted, dict):
+                    return {"ok": False, "reason": depleted["error"], "code": depleted.get("errorCode", "CURRENCY_DEPLETED")}
+                return {
+                    "ok": False,
+                    "reason": "崇高石使用后物品未变化，请确认崇高石是否足够或当前地图词缀已达上限",
+                    "code": "MAP_EXALTED_AFFIX_COUNT_NOT_INCREASED"
+                }
         if next_result.get("error"):
             return {"ok": False, "reason": next_result.get("error"), "code": next_result.get("errorCode") or next_result.get("code", "MAP_EXALTED_READ_FAILED")}
-        if str(next_result.get("rarity", "")).replace(" ", "") != "稀有":
+        actual_rarity = str(next_result.get("rarity", "")).replace(" ", "")
+        if actual_rarity != "稀有":
+            print(f"  > [错误] 崇高石使用后稀有度异常: actual_rarity={actual_rarity!r}, keys={list(next_result.keys())}")
             return {"ok": False, "reason": "崇高石使用后物品不再是稀有品质", "code": "MAP_EXALTED_RARITY_CHANGED"}
         next_count = _explicit_affix_count(next_result)
         if next_count is None:
@@ -1356,6 +1616,10 @@ def fill_rare_map_affixes(result, slot_x, slot_y):
         if next_count < 0 or next_count > 6:
             return {"ok": False, "reason": "崇高石使用后的显式词缀数量超出合法范围", "code": "MAP_EXALTED_AFFIX_COUNT_INVALID"}
         if next_count <= count:
+            detector = globals().get("detect_depleted_currency")
+            depleted = detector(["exalted"]) if callable(detector) else None
+            if isinstance(depleted, dict):
+                return {"ok": False, "reason": depleted["error"], "code": depleted.get("errorCode", "CURRENCY_DEPLETED")}
             return {"ok": False, "reason": "崇高石使用后显式词缀数量未增加", "code": "MAP_EXALTED_AFFIX_COUNT_NOT_INCREASED"}
         current = next_result
     return {"ok": False, "reason": fatal_error_reason or "崇高石补满已停止", "code": "MAP_RUNTIME_STOPPED"}
@@ -1386,6 +1650,88 @@ def process_single_map(initial_result, slot_x, slot_y):
         else "alchemy"
     )
     alchemy_currency_name = "高阶点金石" if alchemy_currency == "binding" else "点金石"
+    unchanged_streak = 0
+
+    def evaluate_item(candidate):
+        evaluator = globals().get("evaluate_map_requirements")
+        if evaluator:
+            return evaluator(candidate)
+        passed = bool(check_map_base(candidate) and check_map_mods(candidate))
+        return {"passed": passed, "viaWhitelist": False, "reason": "all" if passed else "unmatched"}
+
+    def _finalize_transition(res, currency_label, used_currencies=(), default_error_code="MAP_REREAD_FAILED"):
+        nonlocal unchanged_streak
+        if not isinstance(res, dict):
+            return {"error": f"使用{currency_label}后未返回可确认的物品结果", "errorCode": default_error_code}
+        if res.get("unchanged"):
+            reader = globals().get("read_current_rolling_target")
+            if reader:
+                backoff = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
+                if backoff > 0 and "time" in globals():
+                    time.sleep(backoff)
+                bump = globals().get("record_stale_copy_recheck_update")
+                if bump:
+                    bump()
+                rechecked = reader(slot_x, slot_y, attempts=2, allow_unchanged_text=True, verify_freshness=False)
+                if isinstance(rechecked, dict) and not rechecked.get("unchanged") and not rechecked.get("error"):
+                    unchanged_streak = 0
+                    return rechecked
+            # 第二层智能检测：复读仍无变化时立即核验本次涉及的通货格，确认已用完则第一时间停止。
+            detector = globals().get("detect_depleted_currency")
+            depleted = detector(used_currencies) if (callable(detector) and used_currencies) else None
+            if isinstance(depleted, dict):
+                return depleted
+            unchanged_streak += 1
+            if unchanged_streak >= 3:
+                return {"error": f"{currency_label}连续使用后物品未变化，请检查通货数量或坐标", "errorCode": "MAP_CURRENCY_NO_EFFECT"}
+            print(f"  > [重试] 通货使用后物品文本未变化 ({unchanged_streak}/3)，保留当前状态重试")
+            return current_result
+        unchanged_streak = 0
+        return res
+
+    def _currency_failure_payload(fallback_reason, default_error_code="MAP_REREAD_FAILED"):
+        err = globals().get("last_currency_error")
+        if isinstance(err, dict) and err.get("reason"):
+            return {"error": err["reason"], "errorCode": err.get("code") or default_error_code}
+        return {"error": fallback_reason, "errorCode": default_error_code}
+
+    def transition_currency(currency_type, default_error_code="MAP_REREAD_FAILED"):
+        cname = CURRENCY_NAMES.get(currency_type, currency_type) if "CURRENCY_NAMES" in globals() else currency_type
+        return _finalize_transition(apply_currency_and_read(currency_type, slot_x, slot_y), cname, (currency_type,), default_error_code)
+
+    def transition_scour_and_alchemy(target_alchemy_currency):
+        # 流水线：重铸后跳过无意义的普通白图 Ctrl+C 与解析，将重铸生效窗口与前往拿点金石的鼠标行程重叠，点金后再统一读取一次。
+        apply_fn = globals().get("apply_currency")
+        reader_fn = globals().get("read_current_rolling_target")
+        if not (callable(apply_fn) and callable(reader_fn)):
+            return transition_currency("scouring")
+        # 若点金石或重铸石库存已归零，提前核验并拦截，避免点金石用完时先把稀有图洗成白图。
+        ensure_fn = globals().get("ensure_currency_available")
+        if callable(ensure_fn):
+            if not ensure_fn("scouring"):
+                return _currency_failure_payload("重铸石已用完，已自动停止地图制作", "CURRENCY_DEPLETED")
+            if not ensure_fn(target_alchemy_currency):
+                cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
+                return _currency_failure_payload(f"{cname}已用完，已自动停止地图制作", "CURRENCY_DEPLETED")
+        if not apply_fn("scouring", slot_x, slot_y, wait_after_apply=False):
+            return _currency_failure_payload("使用重铸石失败", "MAP_REREAD_FAILED")
+        settle_fn = globals().get("current_post_currency_settle_seconds")
+        needed_settle = float(settle_fn()) if callable(settle_fn) else float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08))
+        # 下一步点金石会经历：移向点金石 + 右键点击 + 移回地图格，天然覆盖绝大部分服务端重铸回包时间。
+        travel_overlap = (
+            2.0 * float(globals().get("mouse_move_delay", 0.04) or 0.0)
+            + float(globals().get("BUTTON_HOLD_SECONDS", 0.015) or 0.0)
+            + float(globals().get("RELEASE_SETTLE_SECONDS", 0.01) or 0.0)
+        )
+        extra_wait = max(0.0, needed_settle - travel_overlap)
+        if extra_wait > 0 and "time" in globals():
+            time.sleep(extra_wait)
+        if not apply_fn(target_alchemy_currency, slot_x, slot_y, wait_after_apply=True):
+            cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
+            return _currency_failure_payload(f"使用{cname}失败", "MAP_REREAD_FAILED")
+        cname = CURRENCY_NAMES.get(target_alchemy_currency, target_alchemy_currency) if "CURRENCY_NAMES" in globals() else target_alchemy_currency
+        return _finalize_transition(reader_fn(slot_x, slot_y), f"重铸+{cname}", ("scouring", target_alchemy_currency), "MAP_REREAD_FAILED")
+
     iteration = 0
     max_iterations = 2147483647 # 解除单张地图制作次数限制
     
@@ -1428,12 +1774,13 @@ def process_single_map(initial_result, slot_x, slot_y):
         # 0.2 检查是否已腐化且不满足要求 (无法修改)
         # 如果是瓦尔后检查阶段，这个逻辑会在后面处理
         if is_corrupted:
-            # 检查基底和词缀是否满足（先检查基底，再检查词缀）
             auto_stash = map_config.get('autoStash', True)  # 默认启用
-            if check_map_base(current_result) and check_map_mods(current_result):
+            corrupted_eval = evaluate_item(current_result)
+            if corrupted_eval["passed"]:
                 if auto_stash:
                     print("  > [成功] 已腐化但满足条件，存仓")
-                    stash_item(slot_x, slot_y)
+                    if stash_item(slot_x, slot_y) is False:
+                        return failed_map_result(f"当前{rolling_target_label()}自动存仓未确认完成，请检查仓库空间或切页状态", "MAP_STASH_FAILED")
                 else:
                     print("  > [成功] 已腐化且满足条件，但未启用自动存仓，跳过")
                 return completed_map_result(True)
@@ -1441,14 +1788,10 @@ def process_single_map(initial_result, slot_x, slot_y):
                 print("  > [跳过] 已腐化且不满足条件")
                 return completed_map_result()
 
-        if rarity == '稀有':
-            filled = fill_rare_map_affixes(current_result, slot_x, slot_y)
-            if not filled.get("ok"):
-                return failed_map_result(filled.get("reason"), filled.get("code", "MAP_EXALTED_READ_FAILED"))
-            current_result = filled["result"]
-            rarity = current_result.get("rarity", "普通").replace(" ", "")
-
         method = map_config['method'] # alchemy or chaos
+        exalted_cfg = map_config.get("exalted") or {}
+        exalted_enabled = bool(exalted_cfg.get("enabled"))
+        exalted_timing = "beforeBase" if exalted_cfg.get("timing") == "beforeBase" else "afterMatch"
         
         # 打印当前地图状态（用于调试）
         print(f"  > [{rolling_target_label()}状态] {rolling_item_level_label(current_result)}, 稀有度: {rarity}, 品质: {quality}%, 腐化: {is_corrupted}, 方法: {method}")
@@ -1457,7 +1800,7 @@ def process_single_map(initial_result, slot_x, slot_y):
         is_unidentified = current_result.get("isUnidentified", False)
         if is_unidentified:
             print("  > [未鉴定] 检测到未鉴定地图，使用知识卷轴鉴定")
-            current_result = apply_currency_and_read("wisdom", slot_x, slot_y)
+            current_result = transition_currency("wisdom", "MAP_IDENTIFY_READ_FAILED")
             if current_result.get("error"):
                 return failed_map_result(
                     f"鉴定后读取失败：{current_result.get('error')}",
@@ -1469,179 +1812,143 @@ def process_single_map(initial_result, slot_x, slot_y):
             is_corrupted = current_result.get("isCorrupted", False)
             print(f"  > [鉴定完成] 鉴定后状态: {rolling_item_level_label(current_result)} {rarity} 品质:{quality}% 腐化:{is_corrupted}")
 
+            # 若鉴定后仍处于未鉴定状态（例如网络抖动返回 unchanged），严禁跌落至条件判定或洗练分支。
+            if current_result.get("isUnidentified", False):
+                continue
+
             if map_config.get('targetKind') == 'heist':
                 continue
 
-        # 1. 预处理 (Scouring)
-        # 点金模式：魔法或稀有 -> 重铸
-        if method == 'alchemy':
-            if rarity in ['魔法', '稀有']:
-                 # 如果是稀有且满足条件，则无需重铸 (但在点金模式下，通常假设还没洗好，或者用户希望重新洗)
-                 # 但为了防止误洗已经好的图，先检查一下？
-                 # 用户指示："点金模式先对地图进行预处理... 混沌模式预处理要把地图预处理成稀有品质"
-                 # 如果在点金模式下，遇到一个稀有图，可能是之前洗坏的，也可能是本来就有的。
-                 # 如果满足条件，直接存仓？
-                 # 逻辑：
-                 #   如果当前状态满足条件 -> 瓦尔 -> 存仓
-                 #   如果不满足 -> 重铸
-                 # 注意：预处理阶段只检查是否满足，如果满足会跳过预处理，进入后续流程
-                 if check_map_base(current_result) and check_map_mods(current_result):
-                     pass # 这种情况会在后面 Step 6 处理
-                 else:
-                     print(f"  > [预处理] 状态{rarity}且不满足条件，使用重铸石")
-                     current_result = apply_currency_and_read("scouring", slot_x, slot_y)
-                     if current_result.get("error"):
-                         return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                     continue
-
-        # 混沌模式：魔法 -> 重铸 (因为要变成稀有，魔法不能直接变稀有，除了用富豪，但这里逻辑是重铸再点金)
-        if method == 'chaos':
-             if rarity == '魔法':
-                 print(f"  > [预处理] 魔法物品，使用重铸石")
-                 current_result = apply_currency_and_read("scouring", slot_x, slot_y)
-                 if current_result.get("error"):
-                     return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                 continue
-        
-        # 更新状态
-        rarity = current_result.get("rarity", "普通").replace(" ", "")
-        quality = int(current_result.get("quality", 0))
-
-        # 2. 制作/洗练 (Rolling)
-        
-        if method == 'alchemy':
-            # 此时应该是普通品质 (或已满足条件的稀有，但已在上面check过，如果到这里说明不满足)
-            # 如果是普通 -> 点金
-            if rarity == '普通':
+        # 1. 预处理与洗练前检查：
+        # 1.1 普通物品先点金变成稀有
+        if rarity == '普通':
+            if method == 'alchemy':
                 print(f"  > [操作] 使用{alchemy_currency_name}")
-                current_result = apply_currency_and_read(alchemy_currency, slot_x, slot_y)
-                if current_result.get("error"):
-                    return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                # 更新状态
-                rarity = current_result.get("rarity", "普通").replace(" ", "")
-                continue
-            # 如果是稀有且不满足(理论上在Step 1会被重铸，除非是刚点金变成稀有的)
-            # 如果刚点金变成稀有，下一次循环会检查基底和词缀。
-            # 如果检查不满足，Step 1 会重铸。
-        
-        elif method == 'chaos':
-            # 普通 -> 点金
-            if rarity == '普通':
+                current_result = transition_currency(alchemy_currency)
+            else:
                 print("  > [操作] 使用点金石")
-                current_result = apply_currency_and_read("alchemy", slot_x, slot_y)
+                current_result = transition_currency("alchemy")
+            if current_result.get("error"):
+                return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
+            continue
+
+        # 1.2 混沌模式下的魔法物品先重铸再点金变稀有（流水线一步完成，省去中间白图读取）
+        if method == 'chaos' and rarity == '魔法':
+            print("  > [预处理] 魔法物品，重铸并点金")
+            current_result = transition_scour_and_alchemy("alchemy")
+            if current_result.get("error"):
+                return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
+            continue
+
+        # 1.3 崇高石「补满冲基底」模式：绝不对黑名单图或必出词缀未达标的图消耗崇高石
+        if rarity == '稀有' and exalted_enabled and exalted_timing == 'beforeBase':
+            before_base_fn = globals().get("should_fill_exalted_before_base")
+            if before_base_fn is None or before_base_fn(current_result):
+                filled = fill_rare_map_affixes(current_result, slot_x, slot_y)
+                if not filled.get("ok"):
+                    return failed_map_result(filled.get("reason"), filled.get("code", "MAP_EXALTED_READ_FAILED"))
+                current_result = filled["result"]
+                rarity = current_result.get("rarity", "普通").replace(" ", "")
+
+        # 2. 统一条件判定（按 listPriority 决定的黑白名单优先级 + 基底 + 必出词缀）
+        eval_result = evaluate_item(current_result)
+        if not eval_result["passed"]:
+            reason = eval_result.get("reason", "unmatched")
+            print(f"  > [检查] 条件未满足 ({reason})，继续洗练")
+            if method == 'alchemy':
+                if rarity in ['魔法', '稀有']:
+                    print(f"  > [操作] 状态{rarity}且不满足条件，重铸并{alchemy_currency_name}")
+                    current_result = transition_scour_and_alchemy(alchemy_currency)
+                    if current_result.get("error"):
+                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
+                    continue
+            elif method == 'chaos':
+                if rarity == '稀有':
+                    print("  > [操作] 条件不满足，使用混沌石")
+                    current_result = transition_currency("chaos")
+                    if current_result.get("error"):
+                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
+                    continue
+            return failed_map_result(f"当前物品稀有度不支持继续洗练：{rarity or '未知'}", "MAP_RARITY_UNSUPPORTED")
+
+        # 3. 崇高石「达标后补满（默认）」模式：词缀与基底达标（或白名单放行）后再补满 6 词
+        if rarity == '稀有' and exalted_enabled and exalted_timing == 'afterMatch':
+            filled = fill_rare_map_affixes(current_result, slot_x, slot_y)
+            if not filled.get("ok"):
+                return failed_map_result(filled.get("reason"), filled.get("code", "MAP_EXALTED_READ_FAILED"))
+            current_result = filled["result"]
+            rarity = current_result.get("rarity", "普通").replace(" ", "")
+            # 补满后复检：若补出的新词缀触发有效黑名单则重新洗练
+            eval_result = evaluate_item(current_result)
+            if not eval_result["passed"]:
+                print(f"  > [检查] 崇高石补满后条件不再满足 ({eval_result.get('reason')})，继续洗练")
+                if method == 'alchemy':
+                    current_result = transition_scour_and_alchemy(alchemy_currency)
+                else:
+                    current_result = transition_currency("chaos")
                 if current_result.get("error"):
                     return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                # 更新状态
-                rarity = current_result.get("rarity", "普通").replace(" ", "")
                 continue
-            
-            # 稀有 -> 混沌
-            if rarity == '稀有':
-                # 先检查基底，如果基底不满足，继续洗
-                if not check_map_base(current_result):
-                    print("  > [操作] 基底不满足，使用混沌石")
-                    current_result = apply_currency_and_read("chaos", slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-                # 如果基底满足，继续检查词缀（在下面Step 4处理）
-
-        # 4. 检查基底是否满足（必须先检查基底）
-        if not check_map_base(current_result):
-            print("  > [检查] 地图基底不满足要求，继续洗练")
-            # 根据模式继续洗
-            if method == 'alchemy':
-                # 点金模式：如果是稀有，重铸后继续；如果是普通，先点金
-                if rarity == '稀有':
-                    print("  > [操作] 基底不满足，使用重铸石")
-                    current_result = apply_currency_and_read("scouring", slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-                elif rarity == '普通':
-                    # 普通品质，先点金变成稀有，然后下一次循环会检查基底
-                    print(f"  > [操作] 基底不满足，使用{alchemy_currency_name}")
-                    current_result = apply_currency_and_read(alchemy_currency, slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-            elif method == 'chaos':
-                # 混沌模式：使用混沌石继续洗
-                if rarity == '稀有':
-                    print("  > [操作] 基底不满足，使用混沌石")
-                    current_result = apply_currency_and_read("chaos", slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-            continue
-
-        # 5. 检查外延词缀是否满足（基底满足后才检查词缀）
-        if not check_map_mods(current_result):
-            print("  > [检查] 地图词缀不满足要求，继续洗练")
-            # 根据模式继续洗
-            if method == 'alchemy':
-                # 点金模式：如果是稀有，重铸后继续；如果是普通，先点金
-                if rarity == '稀有':
-                    print("  > [操作] 词缀不满足，使用重铸石")
-                    current_result = apply_currency_and_read("scouring", slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-                elif rarity == '普通':
-                    # 普通品质，先点金变成稀有，然后下一次循环会检查词缀
-                    print(f"  > [操作] 词缀不满足，使用{alchemy_currency_name}")
-                    current_result = apply_currency_and_read(alchemy_currency, slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-            elif method == 'chaos':
-                # 混沌模式：使用混沌石继续洗
-                if rarity == '稀有':
-                    print("  > [操作] 词缀不满足，使用混沌石")
-                    current_result = apply_currency_and_read("chaos", slot_x, slot_y)
-                    if current_result.get("error"):
-                        return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
-                    continue
-            continue
 
         # 6. 基底和词缀都满足，进行后续处理
-        print("  > [满足] 地图基底和词缀都符合要求")
+        via_whitelist = bool(eval_result.get("viaWhitelist"))
+        if via_whitelist:
+            print("  > [满足] 命中白名单词缀直接通过")
+        else:
+            print("  > [满足] 地图基底和词缀都符合要求")
         
         # 检查是否启用自动存仓
         auto_stash = map_config.get('autoStash', True)  # 默认启用
         
-        # 7. 瓦尔宝珠逻辑
-        if map_config['vaal']['enabled']:
+        # 7. 瓦尔宝珠逻辑（白名单直接放行时跳过瓦尔宝珠，避免瓦坏稀有词缀）
+        if map_config['vaal']['enabled'] and not via_whitelist:
             print("  > [操作] 使用瓦尔宝珠")
             current_result = apply_currency_and_read("vaal", slot_x, slot_y)
-            if current_result.get("error"):
-                return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_VAAL_READ_FAILED")
+            if not isinstance(current_result, dict) or current_result.get("error"):
+                return failed_map_result(
+                    current_result.get("error") if isinstance(current_result, dict) else "瓦尔后读取结果无效",
+                    (current_result.get("errorCode") if isinstance(current_result, dict) else None) or "MAP_VAAL_READ_FAILED"
+                )
+            if current_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                depleted = detector(["vaal"]) if callable(detector) else None
+                if isinstance(depleted, dict):
+                    return failed_map_result(depleted["error"], depleted.get("errorCode", "CURRENCY_DEPLETED"))
+                return failed_map_result(
+                    f"瓦尔后未能确认当前{rolling_target_label()}状态，已安全停止避免误判",
+                    "MAP_VAAL_READ_FAILED"
+                )
+            if not item_matches_rolling_target(current_result):
+                return failed_map_result(
+                    f"瓦尔后未能确认当前{rolling_target_label()}状态，已安全停止避免误判",
+                    "MAP_VAAL_READ_FAILED"
+                )
             if invalid_affix_count(current_result):
                 return failed_map_result("瓦尔后地图词缀无法可靠识别或超过九条", "MAP_AFFIX_COUNT_INVALID")
             
-            # 瓦尔后检查是否符合条件（先检查基底，再检查词缀）
-            vaal_base_ok = check_map_base(current_result)
-            vaal_mods_ok = check_map_mods(current_result)
+            # 瓦尔后按同一套规则复检是否符合条件
+            vaal_eval = evaluate_item(current_result)
             
-            if vaal_base_ok and vaal_mods_ok:
+            if vaal_eval["passed"]:
                 print("  > [检查] 瓦尔后仍满足条件")
                 if auto_stash:
                     print("  > [成功] 存仓")
-                    stash_item(slot_x, slot_y)
+                    if stash_item(slot_x, slot_y) is False:
+                        return failed_map_result(f"当前{rolling_target_label()}自动存仓未确认完成，请检查仓库空间或切页状态", "MAP_STASH_FAILED")
                 else:
                     print("  > [完成] 未启用自动存仓，不存仓")
                 return completed_map_result(True)
             else:
-                if not vaal_base_ok:
-                    print("  > [检查] 瓦尔后基底不满足条件，跳过")
-                else:
-                    print("  > [检查] 瓦尔后词缀不满足条件，跳过")
+                print(f"  > [检查] 瓦尔后不满足条件 ({vaal_eval.get('reason')})，跳过")
                 return completed_map_result()
         else:
+            if map_config['vaal']['enabled'] and via_whitelist:
+                print("  > [白名单] 命中白名单词缀，跳过瓦尔宝珠直接保留")
             # 不瓦尔，直接存仓（如果启用自动存仓）
             if auto_stash:
                 print("  > [成功] 制作完成，存仓")
-                stash_item(slot_x, slot_y)
+                if stash_item(slot_x, slot_y) is False:
+                    return failed_map_result(f"当前{rolling_target_label()}自动存仓未确认完成，请检查仓库空间或切页状态", "MAP_STASH_FAILED")
             else:
                 print("  > [成功] 制作完成，但未启用自动存仓，跳过")
             return completed_map_result(True)
@@ -1667,7 +1974,7 @@ def check_map_base(item_data):
     if map_config.get('targetKind') == 'heist' and heist_unreadable_stats(item_data):
         return False
     valid_keys = (
-        ('quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
+        heist_valid_stat_keys()
         if map_config.get('targetKind') == 'heist' else
         ('quantity', 'rarity', 'packSize', 'deadmanSulphur')
         if map_config.get('targetKind') == 'chart'
@@ -1728,54 +2035,150 @@ def check_map_base(item_data):
             
     return True
 
-def map_term_matches(mod, term, aliases=None):
+def map_term_matches(mod, term, aliases=None, _regex_cache={}):
     if aliases:
         return any(map_term_matches(value, term) for value in [mod] + list(aliases))
     if not term:
         return False
     if '#' not in term:
         return term in mod
-    import re
+    if not _regex_cache:
+        import re
+        _regex_cache["range"] = re.compile(r'(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\)')
+        _regex_cache["num"] = re.compile(r'\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?')
+    range_re = _regex_cache["range"]
+    num_re = _regex_cache["num"]
     def shape(value):
         value = ' '.join(str(value).split())
-        value = re.sub(r'(\d+(?:\.\d+)?)\(\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\)', r'\1', value)
-        return re.sub(r'\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?', '#', value)
+        value = range_re.sub(r'\1', value)
+        return num_re.sub('#', value)
     return shape(mod) == shape(term)
 
-def check_map_mods(item_data):
-    """Purpose: 基于黑白名单校验地图词缀。
-    Inputs: item_data.explicitMods；map_config.match.blacklist / whitelist。
-    Outputs: bool -> 是否通过；命中白名单时提前通过。
-    Edge cases: 黑名单命中立即失败；白名单为空则默认通过；日志仅保留必要输出。
-    """
-    match_config = map_config['match']
+def expanded_map_terms(term):
+    if not term:
+        return []
+    expansions = (map_config.get('match') or {}).get('termExpansions') or {}
+    candidates = expansions.get(term)
+    if isinstance(candidates, list) and candidates:
+        return [item for item in candidates if item]
+    return [term]
+
+def map_rule_matches(mod, term, aliases=None):
+    return any(map_term_matches(mod, candidate, aliases) for candidate in expanded_map_terms(term))
+
+def _map_term_matches_any(item_data, raw_term):
+    if not isinstance(raw_term, str) or not raw_term.strip():
+        return False
     explicit_mods = item_data.get('explicitMods', [])
-    
-    # 1. 检查黑名单 (Blacklist)
-    blacklist = match_config.get('blacklist', [])
+    aliases_map = item_data.get('modTextAliases') or {}
     for mod in explicit_mods:
-        for black_term in blacklist:
-            if black_term and map_term_matches(mod, black_term, item_data.get('modTextAliases', {}).get(mod)):
-                # print(f"  > [匹配] 发现黑名单词缀: {mod}")
-                return False
-                
-    # 2. 检查白名单 (Whitelist) - 优先级最高
-    whitelist = match_config.get('whitelist', [])
-    if map_config.get('targetKind') == 'heist':
-        terms = [term for term in whitelist if term and term.strip()]
-        return not terms or any(map_term_matches(mod, term, item_data.get('modTextAliases', {}).get(mod)) for term in terms for mod in explicit_mods)
-    if whitelist:
-        for mod in explicit_mods:
-            for white_term in whitelist:
-                if white_term and map_term_matches(mod, white_term, item_data.get('modTextAliases', {}).get(mod)):
-                    print(f"  > [匹配] 命中白名单词缀: {mod}")
-                    return True
-                    
-    return True
+        if map_rule_matches(mod, raw_term, aliases_map.get(mod)):
+            return True
+    return False
+
+def has_map_whitelist_match(item_data):
+    match_config = map_config.get('match') or {}
+    whitelist = match_config.get('whitelist') or []
+    return any(_map_term_matches_any(item_data, term) for term in whitelist)
+
+def has_map_blacklist_match(item_data):
+    match_config = map_config.get('match') or {}
+    blacklist = match_config.get('blacklist') or []
+    return any(_map_term_matches_any(item_data, term) for term in blacklist)
+
+def check_map_required_mods(item_data):
+    match_config = map_config.get('match') or {}
+    raw_required = match_config.get('requiredMods') or []
+    seen = []
+    for term in raw_required:
+        if isinstance(term, str) and term.strip() and term not in seen:
+            seen.append(term)
+    if not seen:
+        return True
+    mode = 'atLeast' if match_config.get('requiredMode') == 'atLeast' else 'all'
+    matched = sum(1 for term in seen if _map_term_matches_any(item_data, term))
+    if mode == 'atLeast':
+        try:
+            count = int(match_config.get('requiredCount') or 1)
+        except Exception:
+            count = 1
+        needed = min(max(1, count), len(seen))
+    else:
+        needed = len(seen)
+    return matched >= needed
+
+def should_fill_exalted_before_base(item_data):
+    """Purpose: 崇高石「补满冲基底」模式下的前置保护：
+    绝不对有效黑名单图或必出词缀未达标的图消耗崇高石；命中有效白名单或（无黑名单且必出词缀已出）时允许补满。
+    """
+    match_config = map_config.get('match') or {}
+    list_priority = 'blacklist' if match_config.get('listPriority') == 'blacklist' else 'whitelist'
+    wl = has_map_whitelist_match(item_data)
+    bl = has_map_blacklist_match(item_data)
+    if list_priority == 'blacklist':
+        if bl:
+            return False
+        if wl:
+            return True
+    else:
+        if wl:
+            return True
+        if bl:
+            return False
+    return check_map_required_mods(item_data)
+
+def check_map_mods(item_data):
+    """Purpose: 按 listPriority 校验黑白名单与必出词缀。
+    Inputs: item_data.explicitMods；map_config.match.listPriority / blacklist / whitelist / requiredMods。
+    Outputs: bool -> 词缀侧是否通过。
+    """
+    match_config = map_config.get('match') or {}
+    list_priority = 'blacklist' if match_config.get('listPriority') == 'blacklist' else 'whitelist'
+    wl = has_map_whitelist_match(item_data)
+    bl = has_map_blacklist_match(item_data)
+
+    if list_priority == 'blacklist':
+        if bl:
+            return False
+        if wl:
+            print("  > [匹配] 命中白名单词缀")
+            return True
+    else:
+        if wl:
+            print("  > [匹配] 命中白名单词缀")
+            return True
+        if bl:
+            return False
+
+    return check_map_required_mods(item_data)
+
+def evaluate_map_requirements(item_data):
+    """Purpose: 统一评估地图/契约蓝图/海图是否满足要求，区分白名单放行与常规达标。"""
+    match_config = map_config.get('match') or {}
+    list_priority = 'blacklist' if match_config.get('listPriority') == 'blacklist' else 'whitelist'
+    wl = has_map_whitelist_match(item_data)
+    bl = has_map_blacklist_match(item_data)
+
+    if list_priority == 'blacklist':
+        if bl:
+            return {"passed": False, "viaWhitelist": False, "reason": "blacklist"}
+        if wl:
+            return {"passed": True, "viaWhitelist": True, "reason": "whitelist"}
+    else:
+        if wl:
+            return {"passed": True, "viaWhitelist": True, "reason": "whitelist"}
+        if bl:
+            return {"passed": False, "viaWhitelist": False, "reason": "blacklist"}
+
+    if not check_map_base(item_data):
+        return {"passed": False, "viaWhitelist": False, "reason": "base"}
+    if not check_map_mods(item_data):
+        return {"passed": False, "viaWhitelist": False, "reason": "mods"}
+    return {"passed": True, "viaWhitelist": False, "reason": "all"}
 
 def count_affix_stats(item_data):
     # 统计黑白名单词缀出现次数
-    match_config = map_config['match']
+    match_config = map_config.get('match') or {}
     explicit_mods = item_data.get('explicitMods', [])
     
     blacklist_stats = {}
@@ -1785,7 +2188,7 @@ def count_affix_stats(item_data):
     blacklist = match_config.get('blacklist', [])
     for mod in explicit_mods:
         for black_term in blacklist:
-            if black_term and map_term_matches(mod, black_term, item_data.get('modTextAliases', {}).get(mod)):
+            if black_term and map_rule_matches(mod, black_term, item_data.get('modTextAliases', {}).get(mod)):
                 blacklist_stats[black_term] = blacklist_stats.get(black_term, 0) + 1
                 break  # 每个词缀只统计一次
     
@@ -1794,23 +2197,22 @@ def count_affix_stats(item_data):
     if whitelist:
         for mod in explicit_mods:
             for white_term in whitelist:
-                if white_term and map_term_matches(mod, white_term, item_data.get('modTextAliases', {}).get(mod)):
+                if white_term and map_rule_matches(mod, white_term, item_data.get('modTextAliases', {}).get(mod)):
                     whitelist_stats[white_term] = whitelist_stats.get(white_term, 0) + 1
                     break  # 每个词缀只统计一次
     
     return blacklist_stats, whitelist_stats
 
 def check_map_requirements(item_data):
-    # 检查地图是否满足配置要求
-    # 先检查基底，再检查词缀
-    if not check_map_base(item_data):
-        return False
-    if not check_map_mods(item_data):
-        return False
-    return True
+    return evaluate_map_requirements(item_data)["passed"]
+
+def heist_valid_stat_keys():
+    if map_config.get('serverId') == 'international':
+        return ('rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
+    return ('quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
 
 def heist_unreadable_stats(item_data):
-    keys = ('quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements')
+    keys = heist_valid_stat_keys()
     stats = item_data.get('heistStats') or {}
     match = map_config.get('match', {})
     return [key for key in keys if any(match.get(group, {}).get(key, {}).get('enabled') for group in ('mandatoryStats', 'optionalStats')) and (not isinstance(stats.get(key), (int, float)) or isinstance(stats.get(key), bool))]
@@ -1839,63 +2241,35 @@ def get_stat_value(item_data, key):
     elif key == 'deadmanSulphur':
         val = int(item_data.get('deadmanSulphur', 0))
     elif key == 'moreMaps':
-        # 优先从顶层属性获取（解析器已解析）
         val = int(item_data.get('moreMaps', 0))
-        print(f"  > [属性提取] moreMaps: 从item_data获取={val}")
-        # 如果顶层没有，尝试从词缀中提取（备用方案）
         if val == 0:
-            mods = item_data.get('implicitMods', []) + item_data.get('explicitMods', [])
-            print(f"  > [属性提取] moreMaps: 尝试从词缀提取，词缀数量={len(mods)}")
-            for mod in mods:
+            for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
                 if '地图' in mod and '掉落' in mod:
-                    extracted = extract_number(mod)
-                    val = max(val, extracted)
-                    print(f"  > [属性提取] moreMaps: 从词缀'{mod}'提取={extracted}")
-        print(f"  > [属性提取] moreMaps: 最终值={val}")
+                    val = max(val, extract_number(mod))
     elif key == 'moreScarabs':
         val = int(item_data.get('moreScarabs', 0))
-        print(f"  > [属性提取] moreScarabs: 从item_data获取={val}")
         if val == 0:
-            mods = item_data.get('implicitMods', []) + item_data.get('explicitMods', [])
-            for mod in mods:
+            for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
                 if '圣甲虫' in mod:
-                    extracted = extract_number(mod)
-                    val = max(val, extracted)
-                    if extracted > 0:
-                        print(f"  > [属性提取] moreScarabs: 从词缀'{mod}'提取={extracted}")
-        print(f"  > [属性提取] moreScarabs: 最终值={val}")
+                    val = max(val, extract_number(mod))
     elif key == 'moreThreads':
         val = int(item_data.get('moreThreads', 0))
-        print(f"  > [属性提取] moreThreads: 从item_data获取={val}")
         if val == 0:
-            mods = item_data.get('implicitMods', []) + item_data.get('explicitMods', [])
-            for mod in mods:
+            for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
                 if '丝线' in mod:
-                    extracted = extract_number(mod)
-                    val = max(val, extracted)
-        print(f"  > [属性提取] moreThreads: 最终值={val}")
+                    val = max(val, extract_number(mod))
     elif key == 'atlasDrops':
         val = int(item_data.get('atlasDrops', 0))
-        print(f"  > [属性提取] atlasDrops: 从item_data获取={val}")
         if val == 0:
-            mods = item_data.get('implicitMods', []) + item_data.get('explicitMods', [])
-            for mod in mods:
+            for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
                 if '异界掉落' in mod or '异界图鉴掉落' in mod:
-                    extracted = extract_number(mod)
-                    val = max(val, extracted)
-        print(f"  > [属性提取] atlasDrops: 最终值={val}")
+                    val = max(val, extract_number(mod))
     elif key == 'moreCurrency':
         val = int(item_data.get('moreCurrency', 0))
-        print(f"  > [属性提取] moreCurrency: 从item_data获取={val}")
         if val == 0:
-            mods = item_data.get('implicitMods', []) + item_data.get('explicitMods', [])
-            for mod in mods:
+            for mod in item_data.get('implicitMods', []) + item_data.get('explicitMods', []):
                 if '通货' in mod:
-                    extracted = extract_number(mod)
-                    val = max(val, extracted)
-                    if extracted > 0:
-                        print(f"  > [属性提取] moreCurrency: 从词缀'{mod}'提取={extracted}")
-        print(f"  > [属性提取] moreCurrency: 最终值={val}")
+                    val = max(val, extract_number(mod))
                 
     return val
 

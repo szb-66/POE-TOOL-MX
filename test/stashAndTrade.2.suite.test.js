@@ -654,6 +654,9 @@ test('浮士德配置校验与运行原因显示明确中文提示', () => {
   assert.equal(formatFaustusReasonCode('item_footprint_unknown'), '无法确定物品占位，已安全跳过')
   assert.equal(formatFaustusReasonCode('item_footprint_ambiguous'), '物品占位与视觉格子不一致，已安全跳过')
   assert.equal(formatFaustusReasonCode('price_window_anchor_missing'), '价格窗口未打开，物品可能处于锁定期，已跳过')
+  assert.equal(formatFaustusReasonCode('page_anchor_missing'), '未检测到浮士德市集页面，请确认游戏已打开商人商店页并重新校准网格')
+  assert.equal(formatFaustusReasonCode('occupancy_model_validation_failed'), '格子识别模型加载失败，请检查应用运行环境')
+  assert.equal(formatFaustusReasonCode('input_privilege_mismatch'), '游戏以管理员权限运行，无法发送输入，请批准管理员授权后重试')
 })
 
 test('浮士德配置拒绝非法比例、折扣、零边界和不支持单位', () => {

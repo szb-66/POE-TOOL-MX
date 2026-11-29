@@ -15,6 +15,8 @@ import signal
 import sys
 import time
 import traceback
+import queue
+import threading
 import unicodedata
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -141,8 +143,25 @@ STASH_SETTLE_SECONDS = 0.01
 UNIQUE_TRANSFER_INITIAL_SETTLE_SECONDS = 0.08
 UNIQUE_TRANSFER_CONFIRM_POLL_SECONDS = 0.06
 UNIQUE_TRANSFER_CONFIRM_ATTEMPTS = 4
+UNIQUE_TRANSFER_COPY_TIMEOUT_SECONDS = 0.055
+VK_SHIFT = 0x10
 VK_CONTROL = 0x11
+VK_C = 0x43
 EXTRA_INVENTORY_MAX_COLUMNS = 6
+ADAPTIVE_MIN_MOVE_DELAY_MS = 6.0
+ADAPTIVE_DEFAULT_START_MOVE_DELAY_MS = 24.0
+ADAPTIVE_STABLE_STREAK_STEP = 8
+ADAPTIVE_DIRECT_STABLE_STREAK_STEP = 10
+ADAPTIVE_ADDITIVE_DECREASE_MS = 2.0
+ADAPTIVE_DIRECT_ADDITIVE_DECREASE_MS = 1.5
+ADAPTIVE_BACKOFF_FACTOR = 1.35
+ADAPTIVE_BACKOFF_OFFSET_MS = 4.0
+CLIPBOARD_POLL_INTERVAL_SECONDS = 0.0015
+RATE_LIMIT_MIN_INTERVAL_MS = 28.0
+RATE_LIMIT_BURST_CAPACITY = 18.0
+RATE_LIMIT_REFILL_PER_SEC = 26.0
+DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS = 0.055
+CURSOR_PARK_SETTLE_SECONDS = 0.02
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
 
@@ -288,10 +307,16 @@ def window_matches_game(hwnd):
     return matched
 is_running = True
 runtime_stop_reason = ""
+_current_run_id = ""
+_emit_lock = threading.Lock()
 
 
 def emit(event, **payload):
-    print("EVENT " + json.dumps({"event": event, **payload}, ensure_ascii=False), flush=True)
+    body = {"event": event, **payload}
+    if _current_run_id and "runId" not in body:
+        body["runId"] = _current_run_id
+    with _emit_lock:
+        print("EVENT " + json.dumps(body, ensure_ascii=False), flush=True)
 
 
 def error_event(mode):
@@ -471,17 +496,20 @@ def parse_item_header(text):
             return None
         original_header = {**original_fields, "name": raw_names[0] if raw_names else "", "baseName": raw_names[-1] if len(raw_names) > 1 else ""}
         lines = converted
-    category_index = next((i for i, line in enumerate(lines)
-                           if line.startswith("物品类别:") or line.startswith("Item Class:")), -1)
-    rarity_index = next((i for i, line in enumerate(lines)
-                         if line.startswith("稀 有 度:") or line.startswith("稀有度:")
-                         or line.startswith("Rarity:")), -1)
-    if category_index < 0 or rarity_index < 0:
+    category_pattern = re.compile(r"^(?:物品类别|物品种类|物品種類|物品類別|Item Class)\s*[:：]\s*(.*)$")
+    rarity_pattern = re.compile(r"^(?:稀\s*有\s*度|Rarity)\s*[:：]\s*(.*)$")
+    category_match = next(((i, m) for i, line in enumerate(lines)
+                           if (m := category_pattern.match(line))), None)
+    rarity_match = next(((i, m) for i, line in enumerate(lines)
+                         if (m := rarity_pattern.match(line))), None)
+    if category_match is None or rarity_match is None:
         return None
-    category = lines[category_index].split(":", 1)[1].strip()
-    rarity_value = lines[rarity_index].split(":", 1)[1].strip()
+    category_index, category_re = category_match
+    rarity_index, rarity_re = rarity_match
+    category = category_re.group(1).strip()
+    rarity_value = rarity_re.group(1).strip()
     rarity_key = "".join(rarity_value.split()).casefold()
-    rarity = "unique" if rarity_key in ("传奇", "unique") else rarity_value
+    rarity = "unique" if rarity_key in ("传奇", "傳奇", "unique") else rarity_value
     header = canonical_names if original_header is not None else []
     if original_header is None:
         for line in lines[rarity_index + 1:]:
@@ -988,6 +1016,261 @@ class InterfaceMatcher:
         return expected_ok and inventory_ok
 
 
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("union", _INPUT_UNION),
+    ]
+
+
+class _Win32NativeInput:
+    """Windows 原生 SendInput 封装，降低键鼠模拟开销并触发悬停命中刷新。"""
+
+    INPUT_MOUSE = 0
+    INPUT_KEYBOARD = 1
+    MOUSEEVENTF_MOVE = 0x0001
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    KEYEVENTF_KEYUP = 0x0002
+
+    def __init__(self):
+        self.user32 = ctypes.windll.user32
+        self.user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+        self.user32.SendInput.restype = wintypes.UINT
+        self.user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        self.user32.MapVirtualKeyW.restype = wintypes.UINT
+        self.user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        self.user32.GetCursorPos.restype = wintypes.BOOL
+
+    def _send(self, event):
+        return self.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(_INPUT)) == 1
+
+    def resolve_vk(self, key):
+        if Key is not None:
+            if key == Key.ctrl:
+                return VK_CONTROL
+            if key == Key.shift:
+                return VK_SHIFT
+        if isinstance(key, str) and len(key) == 1 and key.lower() == "c":
+            return VK_C
+        return None
+
+    def send_key(self, key, down=True):
+        vk = self.resolve_vk(key)
+        if vk is None:
+            return False
+        scan = int(self.user32.MapVirtualKeyW(vk, 0))
+        flags = 0 if down else self.KEYEVENTF_KEYUP
+        event = _INPUT(type=self.INPUT_KEYBOARD)
+        event.union.ki = _KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+        return self._send(event)
+
+    def send_mouse_button(self, button, down=True):
+        if Button is not None and button != Button.left:
+            return False
+        flags = self.MOUSEEVENTF_LEFTDOWN if down else self.MOUSEEVENTF_LEFTUP
+        event = _INPUT(type=self.INPUT_MOUSE)
+        event.union.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+        return self._send(event)
+
+    def nudge_mouse_hover(self):
+        event = _INPUT(type=self.INPUT_MOUSE)
+        event.union.mi = _MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=self.MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)
+        return self._send(event)
+
+    def get_cursor_pos(self):
+        point = wintypes.POINT()
+        if not self.user32.GetCursorPos(ctypes.byref(point)):
+            return None
+        return int(point.x), int(point.y)
+
+
+def _create_native_input_if_real():
+    if sys.platform != "win32" or os.environ.get("POE_DISABLE_NATIVE_SENDINPUT") == "1":
+        return None
+    if not (getattr(keyboard, "__name__", "").startswith("pynput") and getattr(mouse, "__name__", "").startswith("pynput")):
+        return None
+    try:
+        return _Win32NativeInput()
+    except Exception:
+        return None
+
+
+def _clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+class AdaptiveSpeedController:
+    """背包入库专用 AIMD 机型自适应调速控制器。"""
+
+    def __init__(self, operation_delay_ms=OPERATION_DELAY_DEFAULT_MS, clipboard_confirm_ms=10.0, adaptive_profile=None):
+        op_delay = max(0.0, float(operation_delay_ms))
+        self.min_move_delay_ms = min(ADAPTIVE_MIN_MOVE_DELAY_MS, op_delay) if op_delay < ADAPTIVE_MIN_MOVE_DELAY_MS else ADAPTIVE_MIN_MOVE_DELAY_MS
+        self.max_move_delay_ms = max(op_delay, 80.0)
+        self.clipboard_confirm_ms = max(1.0, float(clipboard_confirm_ms))
+        profile = adaptive_profile if isinstance(adaptive_profile, dict) else {}
+        profile_move = profile.get("stableMoveDelayMs")
+        profile_copy = profile.get("emaCopyMs")
+        if isinstance(profile_move, (int, float)) and math.isfinite(profile_move):
+            start_move = _clamp(float(profile_move) * 1.15, self.min_move_delay_ms, self.max_move_delay_ms)
+        else:
+            start_move = _clamp(min(op_delay, ADAPTIVE_DEFAULT_START_MOVE_DELAY_MS), self.min_move_delay_ms, self.max_move_delay_ms)
+        self.move_delay_ms = float(start_move)
+        if isinstance(profile_copy, (int, float)) and math.isfinite(profile_copy) and profile_copy > 0:
+            self.ema_copy_ms = float(_clamp(profile_copy, 2.0, 150.0))
+        else:
+            self.ema_copy_ms = 12.0
+        self.success_streak = 0
+        self.copy_samples = []
+        self.anomaly_count = 0
+
+    def move_delay_seconds(self):
+        return max(0.0, self.move_delay_ms / 1000.0)
+
+    def clipboard_timeout_seconds(self, slot_expected_non_empty=False):
+        upper = max(120.0, self.clipboard_confirm_ms * 4.0)
+        floor = 55.0 if slot_expected_non_empty else 40.0
+        dynamic = _clamp(self.ema_copy_ms * 3.0 + 30.0, floor, upper)
+        return dynamic / 1000.0
+
+    def key_hold_seconds(self):
+        return min(KEY_HOLD_SECONDS, 0.008)
+
+    def button_hold_seconds(self):
+        return min(BUTTON_HOLD_SECONDS, 0.008)
+
+    def release_settle_seconds(self):
+        return min(RELEASE_SETTLE_SECONDS, 0.005)
+
+    def record_copy_success(self, copy_latency_ms, had_retry=False):
+        latency = max(0.5, float(copy_latency_ms))
+        self.copy_samples.append(latency)
+        self.ema_copy_ms = self.ema_copy_ms * 0.75 + latency * 0.25
+        if had_retry or latency > 25.0:
+            self.success_streak = 0
+            return
+        self.success_streak += 1
+        if self.success_streak >= ADAPTIVE_STABLE_STREAK_STEP:
+            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - ADAPTIVE_ADDITIVE_DECREASE_MS)
+            self.success_streak = 0
+
+    def record_direct_click_success(self):
+        self.success_streak += 1
+        if self.success_streak >= ADAPTIVE_DIRECT_STABLE_STREAK_STEP:
+            self.move_delay_ms = max(self.min_move_delay_ms, self.move_delay_ms - ADAPTIVE_DIRECT_ADDITIVE_DECREASE_MS)
+            self.success_streak = 0
+
+    def record_anomaly(self, _reason=""):
+        self.anomaly_count += 1
+        self.success_streak = 0
+        self.move_delay_ms = min(
+            self.max_move_delay_ms,
+            self.move_delay_ms * ADAPTIVE_BACKOFF_FACTOR + ADAPTIVE_BACKOFF_OFFSET_MS,
+        )
+        return self.move_delay_ms
+
+    def summary(self, environment_key="default", slot_count=0, direct_click_used=False, tail_retries=0):
+        p95_copy_ms = None
+        if self.copy_samples:
+            ordered = sorted(self.copy_samples)
+            idx = min(len(ordered) - 1, int(math.ceil(len(ordered) * 0.95)) - 1)
+            p95_copy_ms = round(float(ordered[idx]), 1)
+        return {
+            "environmentKey": str(environment_key or "default"),
+            "convergedMoveDelayMs": round(float(self.move_delay_ms), 1),
+            "p95CopyMs": p95_copy_ms,
+            "directClickUsed": bool(direct_click_used),
+            "tailRetries": int(tail_retries),
+            "slotCount": int(slot_count),
+            "anomalyCount": int(self.anomaly_count),
+        }
+
+
+class TransferRateLimiter:
+    """PoE 服务端防踢线速率保护：最小点击间隔 + 滑动窗口令牌桶。"""
+
+    def __init__(
+        self,
+        min_interval_ms=RATE_LIMIT_MIN_INTERVAL_MS,
+        burst_capacity=RATE_LIMIT_BURST_CAPACITY,
+        refill_per_sec=RATE_LIMIT_REFILL_PER_SEC,
+        clock=None,
+        sleeper=None,
+    ):
+        self.min_interval_s = max(0.0, float(min_interval_ms) / 1000.0)
+        self.capacity = max(1.0, float(burst_capacity))
+        self.refill_per_sec = max(1.0, float(refill_per_sec))
+        self._clock = clock or time.monotonic
+        self._sleep = sleeper or time.sleep
+        self.tokens = self.capacity
+        self.last_refill_at = None
+        self.last_click_at = None
+
+    def _refill(self, now):
+        if self.last_refill_at is None:
+            self.last_refill_at = now
+            return
+        elapsed = max(0.0, now - self.last_refill_at)
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)
+        self.last_refill_at = now
+
+    def acquire(self, is_running_fn=None, is_foreground_fn=None):
+        while True:
+            if is_running_fn is not None and not is_running_fn():
+                return False
+            if is_foreground_fn is not None and not is_foreground_fn():
+                return False
+            now = self._clock()
+            self._refill(now)
+            wait_interval = 0.0
+            if self.last_click_at is not None:
+                wait_interval = max(0.0, (self.last_click_at + self.min_interval_s) - now)
+            wait_token = 0.0 if self.tokens >= 1.0 else (1.0 - self.tokens) / self.refill_per_sec
+            wait_needed = max(wait_interval, wait_token)
+            if wait_needed <= 0.0005:
+                self.tokens = max(0.0, self.tokens - 1.0)
+                self.last_click_at = now
+                return True
+            self._sleep(min(wait_needed, 0.01))
+
+
 class InputController:
     def __init__(self, config):
         ensure_input_dependencies()
@@ -1001,34 +1284,48 @@ class InputController:
         self.ctrl_release_delay = self.release_settle
         self.pressed_keys = set()
         self.pressed_buttons = set()
+        self._initialized = True
+        self.ctrl_session_held = False
+        self.adaptive_controller = None
+        self.rate_limiter = None
+        self._native_input = _create_native_input_if_real()
 
     def press_key(self, key):
-        self.keyboard.press(key)
+        native = getattr(self, "_native_input", None)
+        if native is None or not native.send_key(key, down=True):
+            self.keyboard.press(key)
         self.pressed_keys.add(key)
 
     def release_key(self, key):
         if key not in self.pressed_keys:
             return
         try:
-            self.keyboard.release(key)
+            native = getattr(self, "_native_input", None)
+            if native is None or not native.send_key(key, down=False):
+                self.keyboard.release(key)
         finally:
             self.pressed_keys.discard(key)
 
     def press_button(self, button):
-        self.mouse.press(button)
+        native = getattr(self, "_native_input", None)
+        if native is None or not native.send_mouse_button(button, down=True):
+            self.mouse.press(button)
         self.pressed_buttons.add(button)
 
     def release_button(self, button):
         if button not in self.pressed_buttons:
             return
         try:
-            self.mouse.release(button)
+            native = getattr(self, "_native_input", None)
+            if native is None or not native.send_mouse_button(button, down=False):
+                self.mouse.release(button)
         finally:
             self.pressed_buttons.discard(button)
 
     def release_all(self):
         if Key is None or Button is None:
             ensure_input_dependencies()
+        self.ctrl_session_held = False
         released = False
         for button in tuple(self.pressed_buttons):
             try:
@@ -1053,6 +1350,16 @@ class InputController:
         if released:
             time.sleep(self.release_settle)
 
+    def hold_ctrl_session(self):
+        if not self.begin_ctrl():
+            return False
+        self.ctrl_session_held = True
+        return True
+
+    def release_ctrl_session(self):
+        self.ctrl_session_held = False
+        self.release_all()
+
     def begin_ctrl(self):
         if Key is None or Button is None:
             ensure_input_dependencies()
@@ -1065,6 +1372,14 @@ class InputController:
             if not is_game_foreground():
                 return stop_for_foreground_loss(self)
             if not is_ctrl_pressed():
+                if getattr(self, "ctrl_session_held", False):
+                    self.pressed_keys.discard(Key.ctrl)
+                    self.press_key(Key.ctrl)
+                    time.sleep(MODIFIER_SETTLE_SECONDS)
+                    if not is_game_foreground():
+                        return stop_for_foreground_loss(self)
+                    if is_ctrl_pressed():
+                        return True
                 self.release_all()
                 return False
             return True
@@ -1078,20 +1393,42 @@ class InputController:
         if sys.platform == "win32":
             if not ctypes.windll.user32.SetCursorPos(int(x), int(y)):
                 return False
+            native = getattr(self, "_native_input", None)
+            if native is not None:
+                native.nudge_mouse_hover()
         else:
             self.mouse.position = (int(x), int(y))
-        time.sleep(self.mouse_move_delay)
+        override = getattr(self, "_next_move_delay_seconds", None)
+        if override is not None:
+            self._next_move_delay_seconds = None
+            wait = max(0.0, float(override))
+        else:
+            adaptive = getattr(self, "adaptive_controller", None)
+            wait = adaptive.move_delay_seconds() if adaptive is not None else self.mouse_move_delay
+        if wait > 0:
+            time.sleep(wait)
         return True
+
+    def move_with_delay(self, x, y, delay_seconds):
+        self._next_move_delay_seconds = max(0.0, float(delay_seconds))
+        try:
+            return self.move(x, y)
+        finally:
+            self._next_move_delay_seconds = None
 
     def _send_copy(self, ctrl_held=False):
         try:
             if not self.begin_ctrl():
                 return False
+            adaptive = getattr(self, "adaptive_controller", None)
+            key_hold = adaptive.key_hold_seconds() if adaptive is not None else KEY_HOLD_SECONDS
+            rel_settle = adaptive.release_settle_seconds() if adaptive is not None else RELEASE_SETTLE_SECONDS
             self.press_key("c")
-            time.sleep(KEY_HOLD_SECONDS)
+            time.sleep(key_hold)
             self.release_key("c")
-            time.sleep(RELEASE_SETTLE_SECONDS)
-            if not ctrl_held:
+            time.sleep(rel_settle)
+            keep_ctrl = bool(ctrl_held) or bool(getattr(self, "ctrl_session_held", False))
+            if not keep_ctrl:
                 self.release_key(Key.ctrl)
                 time.sleep(RELEASE_SETTLE_SECONDS)
             return True
@@ -1099,7 +1436,7 @@ class InputController:
             self.release_all()
             return False
 
-    def _copy_item_text_once(self, ctrl_held=False, clear_first=False):
+    def _copy_item_text_once(self, ctrl_held=False, clear_first=False, slot_expected_non_empty=False, had_retry=False):
         try:
             if not is_game_foreground():
                 stop_for_foreground_loss(self)
@@ -1109,8 +1446,39 @@ class InputController:
                     pyperclip.copy("")
                 except Exception:
                     return "unreadable", ""
+            adaptive = getattr(self, "adaptive_controller", None)
+            if adaptive is not None:
+                before_seq = clipboard_sequence_number()
+                if before_seq is not None:
+                    effective_ctrl_held = bool(ctrl_held) or bool(getattr(self, "ctrl_session_held", False))
+                    sent_at = time.monotonic()
+                    if not self._send_copy(effective_ctrl_held):
+                        return "unreadable", ""
+                    timeout_s = adaptive.clipboard_timeout_seconds(slot_expected_non_empty=slot_expected_non_empty)
+                    deadline = sent_at + timeout_s
+                    while True:
+                        if not is_running:
+                            return "no-response", ""
+                        if not is_game_foreground():
+                            stop_for_foreground_loss(self)
+                            return "unreadable", ""
+                        current_seq = clipboard_sequence_number()
+                        if current_seq is not None and current_seq != before_seq:
+                            elapsed_ms = (time.monotonic() - sent_at) * 1000.0
+                            current_text = str(pyperclip.paste() or "")
+                            if current_text.strip():
+                                if not clear_first:
+                                    adaptive.record_copy_success(elapsed_ms, had_retry=had_retry)
+                                return "copied", current_text
+                            return "empty", ""
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return "no-response", ""
+                        time.sleep(min(CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
+
             before_seq = clipboard_sequence_number()
             before_text = str(pyperclip.paste() or "")
+            sent_at = time.monotonic()
             if not self._send_copy(ctrl_held):
                 return "unreadable", ""
             time.sleep(self.clipboard_delay)
@@ -1118,6 +1486,23 @@ class InputController:
                 return "no-response", ""
             current_seq = clipboard_sequence_number()
             current_text = str(pyperclip.paste() or "")
+            if (clear_first and slot_expected_non_empty and not current_text.strip()
+                    and before_seq is not None and current_seq == before_seq):
+                deadline = sent_at + max(float(self.clipboard_delay), UNIQUE_TRANSFER_COPY_TIMEOUT_SECONDS)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(CLIPBOARD_POLL_INTERVAL_SECONDS, remaining))
+                    if not is_running:
+                        return "no-response", ""
+                    if not is_game_foreground():
+                        stop_for_foreground_loss(self)
+                        return "unreadable", ""
+                    current_seq = clipboard_sequence_number()
+                    if current_seq is not None and current_seq != before_seq:
+                        current_text = str(pyperclip.paste() or "")
+                        break
             if current_text.strip():
                 if clear_first or current_text != before_text:
                     return "copied", current_text
@@ -1135,10 +1520,17 @@ class InputController:
             self.release_all()
             return "unreadable", ""
 
-    def copy_item_text(self, ctrl_held=False, empty_on_no_response=True, clear_first=False):
+    def copy_item_text(self, ctrl_held=False, empty_on_no_response=True, clear_first=False, slot_expected_non_empty=False, had_retry=False):
         """复制物品文本；剪贴板无响应一次即判空格，不重复确认以提升空格扫描速度。"""
         for _attempt in range(COPY_ATTEMPTS):
-            status, text = self._copy_item_text_once(ctrl_held, clear_first)
+            if slot_expected_non_empty or had_retry:
+                status, text = self._copy_item_text_once(
+                    ctrl_held, clear_first,
+                    slot_expected_non_empty=slot_expected_non_empty,
+                    had_retry=had_retry,
+                )
+            else:
+                status, text = self._copy_item_text_once(ctrl_held, clear_first)
             if status != "no-response":
                 return status, text
         return ("empty", "") if empty_on_no_response else ("no-response", "")
@@ -1147,12 +1539,21 @@ class InputController:
         if Key is None or Button is None:
             ensure_input_dependencies()
         try:
+            limiter = getattr(self, "rate_limiter", None)
+            if limiter is not None:
+                if not limiter.acquire(lambda: is_running, is_game_foreground):
+                    if is_running and not is_game_foreground():
+                        stop_for_foreground_loss(self)
+                    return False
             if not self.begin_ctrl():
                 return False
+            adaptive = getattr(self, "adaptive_controller", None)
+            btn_hold = adaptive.button_hold_seconds() if adaptive is not None else BUTTON_HOLD_SECONDS
+            rel_delay = adaptive.release_settle_seconds() if adaptive is not None else self.ctrl_release_delay
             self.press_button(Button.left)
-            time.sleep(BUTTON_HOLD_SECONDS)
+            time.sleep(btn_hold)
             self.release_button(Button.left)
-            time.sleep(self.ctrl_release_delay)
+            time.sleep(rel_delay)
             return True
         except Exception:
             self.release_all()
@@ -1169,10 +1570,16 @@ class InputController:
             self.release_all()
             return False
 
-    def ctrl_shift_click(self):
+    def ctrl_shift_click(self, keep_ctrl=False):
         if Key is None or Button is None:
             ensure_input_dependencies()
         try:
+            limiter = getattr(self, "rate_limiter", None)
+            if limiter is not None:
+                if not limiter.acquire(lambda: is_running, is_game_foreground):
+                    if is_running and not is_game_foreground():
+                        stop_for_foreground_loss(self)
+                    return False
             if not self.begin_ctrl():
                 return False
             self.press_key(Key.shift)
@@ -1184,7 +1591,8 @@ class InputController:
             self.release_button(Button.left)
             time.sleep(self.ctrl_release_delay)
             self.release_key(Key.shift)
-            self.release_key(Key.ctrl)
+            if not keep_ctrl:
+                self.release_key(Key.ctrl)
             time.sleep(self.release_settle)
             return True
         except Exception:
@@ -1205,15 +1613,27 @@ def transfer_item_once(controller):
         controller.release_all()
 
 
+def is_unique_item(item):
+    """判定是否为任意类别的传奇品质物品（包括装备、药剂、珠宝、地图等）。"""
+    if not isinstance(item, dict):
+        return False
+    rarity = "".join(str(item.get("rarity") or "").split()).casefold()
+    return rarity in ("unique", "传奇", "傳奇")
+
+
 def transfer_stash_item(controller, item, force_unique_stash=False):
-    """普通入库单击一次；可选传奇在等待正常入库并确认仍存在后，才追加一次 Ctrl+Shift+左键。"""
+    """普通入库单击一次；开启传奇强入时，所有传奇品质物品先正常入库并确认仍存在后，才追加一次 Ctrl+Shift+左键。"""
+    keep_ctrl = bool(getattr(controller, "ctrl_session_held", False)) and hasattr(controller, "click_with_ctrl")
+    succeeded = False
     try:
-        force_unique = force_unique_stash and item.get("rarity") == "unique"
-        click = controller.click_with_ctrl if force_unique else controller.ctrl_click
+        force_unique = force_unique_stash and is_unique_item(item)
+        click = controller.click_with_ctrl if (force_unique or keep_ctrl) else controller.ctrl_click
         if not click():
             return False, runtime_stop_reason or "transfer-unconfirmed"
         if not force_unique:
-            time.sleep(STASH_SETTLE_SECONDS)
+            if getattr(controller, "adaptive_controller", None) is None:
+                time.sleep(STASH_SETTLE_SECONDS)
+            succeeded = True
             return True, ""
         # 传奇正常入库需要等待游戏服务端完成转移（含仓库亲和性），避免过早判仍在原格而直接触发 Shift 强入。
         time.sleep(max(STASH_SETTLE_SECONDS, UNIQUE_TRANSFER_INITIAL_SETTLE_SECONDS))
@@ -1222,11 +1642,16 @@ def transfer_stash_item(controller, item, force_unique_stash=False):
         for attempt in range(attempts):
             if not is_running:
                 return False, runtime_stop_reason or "user-stopped"
-            copy_status, copied_text = controller.copy_item_text(
-                ctrl_held=True, clear_first=True)
+            try:
+                copy_status, copied_text = controller.copy_item_text(
+                    ctrl_held=True, clear_first=True, slot_expected_non_empty=True)
+            except TypeError:
+                copy_status, copied_text = controller.copy_item_text(
+                    ctrl_held=True, clear_first=True)
             if not is_running:
                 return False, runtime_stop_reason or "user-stopped"
             if copy_status == "empty":
+                succeeded = True
                 return True, ""
             if copy_status != "copied":
                 return False, runtime_stop_reason or "transfer-unconfirmed"
@@ -1234,16 +1659,26 @@ def transfer_stash_item(controller, item, force_unique_stash=False):
             if copied_item is None:
                 return False, runtime_stop_reason or "transfer-unconfirmed"
             if any(copied_item.get(field) != item.get(field) for field in identity_fields):
+                succeeded = True
                 return True, ""
             if attempt + 1 < attempts:
                 time.sleep(UNIQUE_TRANSFER_CONFIRM_POLL_SECONDS)
-        if not controller.ctrl_shift_click():
+        if keep_ctrl:
+            try:
+                forced = controller.ctrl_shift_click(keep_ctrl=True)
+            except TypeError:
+                forced = controller.ctrl_shift_click()
+        else:
+            forced = controller.ctrl_shift_click()
+        if not forced:
             return False, runtime_stop_reason or "transfer-unconfirmed"
+        succeeded = True
         return True, ""
     except Exception:
         return False, runtime_stop_reason or "transfer-unconfirmed"
     finally:
-        controller.release_all()
+        if not (keep_ctrl and succeeded):
+            controller.release_all()
 
 
 def transfer_pickup_item(controller):
@@ -1413,6 +1848,201 @@ def abort(reason, stats):
     return 1
 
 
+def _has_enabled_blacklist_rules(rules):
+    return any(rule["enabled"] for rule in normalize_blacklist(rules))
+
+
+def can_use_direct_click(config, pre_screen_summary):
+    if not isinstance(config, dict) or not isinstance(pre_screen_summary, dict):
+        return False
+    if config.get("speed_mode") != "adaptive":
+        return False
+    if pre_screen_summary.get("mode") != "model":
+        return False
+    if bool(config.get("force_unique_stash", False)):
+        return False
+    if bool(config.get("statistics_collection_active", False)):
+        return False
+    if _has_enabled_blacklist_rules(config.get("blacklist", [])):
+        return False
+    return True
+
+
+def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=None):
+    if width <= 0 or height <= 0:
+        return False
+    left = int(round(start_x - width / 2.0))
+    top = int(round(start_y - height / 2.0))
+    right = int(round(left + width * 12))
+    bottom = int(round(top + height * 5))
+    margin = max(12, width // 2)
+    current = None
+    native = getattr(controller, "_native_input", None)
+    if native is not None:
+        current = native.get_cursor_pos()
+    elif sys.platform == "win32":
+        try:
+            pt = wintypes.POINT()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                current = (int(pt.x), int(pt.y))
+        except Exception:
+            current = None
+    if current is not None:
+        cx, cy = current
+        inside = (left - margin) <= cx <= (right + margin) and (top - margin) <= cy <= (bottom + margin)
+        if not inside:
+            return False
+    if left < 0 or left >= max(32, width):
+        park_x = left - max(24, width)
+        park_y = top
+    else:
+        park_x = max(8, left)
+        park_y = top - max(24, height) if (top < 0 or top >= max(32, height)) else 8
+    if sys.platform == "win32":
+        if not is_game_foreground():
+            return False
+        ctypes.windll.user32.SetCursorPos(int(park_x), int(park_y))
+        if native is not None:
+            native.nudge_mouse_hover()
+    elif controller is not None and hasattr(controller, "move"):
+        try:
+            controller.move(park_x, park_y, delay_seconds=0.0)
+        except TypeError:
+            controller.move(park_x, park_y)
+    time.sleep(CURSOR_PARK_SETTLE_SECONDS)
+    return True
+
+
+def _is_unique_fingerprint_suspicious(previous_text, current_text, item):
+    if not previous_text or previous_text != current_text or not isinstance(item, dict):
+        return False
+    # 可堆叠通货/地图碎片/圣甲虫等允许相邻两格文本完全相同；不可堆叠装备重复高度疑似悬停未刷新。
+    if re.search(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]", current_text):
+        return False
+    rarity = str(item.get("rarity") or "").casefold()
+    return rarity in ("rare", "稀有", "unique", "传奇", "傳奇")
+
+
+def _move_slot(controller, x, y, delay_seconds=None):
+    if delay_seconds is not None and hasattr(controller, "move_with_delay"):
+        return controller.move_with_delay(x, y, delay_seconds)
+    return controller.move(x, y)
+
+
+def _copy_slot(controller, ctrl_held=False, slot_expected_non_empty=False, had_retry=False):
+    if ctrl_held or slot_expected_non_empty or had_retry:
+        try:
+            return controller.copy_item_text(
+                ctrl_held=ctrl_held,
+                slot_expected_non_empty=slot_expected_non_empty,
+                had_retry=had_retry,
+            )
+        except TypeError:
+            return controller.copy_item_text()
+    return controller.copy_item_text()
+
+
+def _run_direct_click_native_phase(
+    config,
+    controller,
+    phase,
+    start_x,
+    start_y,
+    width,
+    height,
+    empty_slots,
+    empty_slot_threshold,
+    total_slots,
+    stats,
+    adaptive,
+):
+    clicked_slots = []
+    consecutive_empty_slots = 0
+    early_stopped = False
+    tail_retries = 0
+    for target in phase:
+        if target["excluded"]:
+            stats["emptySlots"] += consecutive_empty_slots
+            consecutive_empty_slots = 0
+            continue
+        if not is_running:
+            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+        if not is_game_foreground():
+            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
+        column, row = target["column"], target["row"]
+        if (column, row) in empty_slots:
+            consecutive_empty_slots += 1
+            stats["scannedSlots"] += 1
+            if consecutive_empty_slots >= empty_slot_threshold:
+                stats["emptySlots"] += consecutive_empty_slots
+                consecutive_empty_slots = 0
+                early_stopped = True
+                emit_progress(stats, total_slots)
+                break
+            emit_progress(stats, total_slots)
+            continue
+        stats["emptySlots"] += consecutive_empty_slots
+        consecutive_empty_slots = 0
+        x = start_x + column * width
+        y = start_y + row * height
+        if not _move_slot(controller, x, y):
+            if not is_running:
+                return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+            stats["unreadableSlots"] += 1
+            stats["scannedSlots"] += 1
+            emit_progress(stats, total_slots)
+            continue
+        click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
+        if not click_fn():
+            stats["scannedSlots"] += 1
+            emit_progress(stats, total_slots)
+            return False, runtime_stop_reason or "transfer-unconfirmed", early_stopped, tail_retries, consecutive_empty_slots
+        clicked_slots.append((column, row))
+        stats["stashedSlots"] += 1
+        stats["scannedSlots"] += 1
+        if adaptive is not None:
+            adaptive.record_direct_click_success()
+        emit_progress(stats, total_slots)
+
+    # 尾帧截屏复核：如发现此前应被点走的格子仍有残留，触发 AIMD 退避并至多补点 1 轮。
+    if clicked_slots:
+        if not is_running:
+            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+        if not is_game_foreground():
+            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
+        _park_cursor_outside_inventory(start_x, start_y, width, height, controller)
+        time.sleep(max(DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS, STASH_SETTLE_SECONDS * 3.0))
+        if not is_running:
+            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+        if not is_game_foreground():
+            return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
+        tail_empty, tail_summary = classify_inventory_empty_slots(config)
+        if tail_summary.get("mode") == "model":
+            residual = [slot for slot in clicked_slots if slot not in tail_empty]
+            if residual:
+                if adaptive is not None:
+                    adaptive.record_anomaly("tail-residual")
+                retry_delay = adaptive.move_delay_seconds() if adaptive is not None else None
+                tail_retries = len(residual)
+                for column, row in residual:
+                    if not is_running:
+                        return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+                    if not is_game_foreground():
+                        return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
+                    x = start_x + column * width
+                    y = start_y + row * height
+                    if not _move_slot(controller, x, y, delay_seconds=retry_delay):
+                        if not is_running:
+                            return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
+                        continue
+                    click_fn = controller.click_with_ctrl if (getattr(controller, "ctrl_session_held", False) and hasattr(controller, "click_with_ctrl")) else controller.ctrl_click
+                    if not click_fn():
+                        return False, runtime_stop_reason or "transfer-unconfirmed", early_stopped, tail_retries, consecutive_empty_slots
+    stats["emptySlots"] += consecutive_empty_slots
+    consecutive_empty_slots = 0
+    return True, "", early_stopped, tail_retries, consecutive_empty_slots
+
+
 def run_stash(config):
     global localization_snapshot
     localization_snapshot = config.get("localizationSnapshot") or {}
@@ -1423,6 +2053,16 @@ def run_stash(config):
     if not is_game_foreground():
         return abort("game-not-foreground", stats)
     controller = InputController(config)
+    speed_mode = "adaptive" if config.get("speed_mode") == "adaptive" else "fixed"
+    adaptive = None
+    if speed_mode == "adaptive" and getattr(controller, "_initialized", False):
+        adaptive = AdaptiveSpeedController(
+            operation_delay_ms=normalize_operation_delay(config.get("operation_delay_ms")),
+            clipboard_confirm_ms=CLIPBOARD_RESPONSE_MIN_SECONDS * 1000.0,
+            adaptive_profile=config.get("adaptive_profile"),
+        )
+        controller.adaptive_controller = adaptive
+        controller.rate_limiter = TransferRateLimiter()
     inventory = config.get("inventory", {})
     start = inventory.get("startPos", {})
     slot = inventory.get("slotSize", {})
@@ -1435,19 +2075,65 @@ def run_stash(config):
     total_slots = sum(1 for phase in scan_phases for target in phase if not target["excluded"])
     empty_slot_threshold = max(1, min(60, int(inventory.get("emptySlotThreshold", 3))))
     consecutive_empty_slots = 0
+    direct_click_used = False
+    tail_retries = 0
+    model_empty_slots = set()
+    pre_screen_summary = {"mode": "fallback"}
     try:
+        weights_path = str((config.get("emptySlotModel") or {}).get("weightsPath") or "")
+        if speed_mode == "adaptive" and weights_path and width > 0 and height > 0:
+            _park_cursor_outside_inventory(start_x, start_y, width, height, controller)
+            if not is_running:
+                return abort(runtime_stop_reason or "user-stopped", stats)
+            if not is_game_foreground():
+                return abort("game-not-foreground", stats)
+            model_empty_slots, pre_screen_summary = classify_inventory_empty_slots(config)
+
+        # 整轮持续持有 Ctrl（仅对真实初始化的 InputController 生效，保持旧单测 mock 兼容）
+        if getattr(controller, "_initialized", False) and hasattr(controller, "hold_ctrl_session"):
+            if not controller.hold_ctrl_session():
+                return abort(runtime_stop_reason or "transfer-unconfirmed", stats)
+
+        use_direct_click = can_use_direct_click(config, pre_screen_summary)
+        last_copied_text = ""
+
+        prescreened_empty_streak = 0
+        copy_empty_streak = 0
+
+        def _flush_interrupted_empty_streak():
+            nonlocal consecutive_empty_slots, prescreened_empty_streak, copy_empty_streak
+            if prescreened_empty_streak > 0:
+                stats["emptySlots"] += prescreened_empty_streak
+            if copy_empty_streak > 0:
+                stats["unreadableSlots"] += copy_empty_streak
+            prescreened_empty_streak = 0
+            copy_empty_streak = 0
+            consecutive_empty_slots = 0
+
         for phase_index, phase in enumerate(scan_phases):
+            if phase_index == 0 and use_direct_click:
+                direct_click_used = True
+                ok, reason, early_stopped, tail_retries, consecutive_empty_slots = _run_direct_click_native_phase(
+                    config, controller, phase, start_x, start_y, width, height,
+                    model_empty_slots, empty_slot_threshold, total_slots, stats, adaptive,
+                )
+                if not ok:
+                    return abort(reason, stats)
+                if early_stopped:
+                    extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=True, tail_retries=tail_retries)} if adaptive is not None else {}
+                    emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
+                    return 0
+                continue
+
             resolved_slots = set()
             ambiguous_slots = {
                 (entry["column"], entry["row"]) for entry in phase if entry["excluded"]
             }
             if phase_index > 0:
-                stats["unreadableSlots"] += consecutive_empty_slots
-                consecutive_empty_slots = 0
+                _flush_interrupted_empty_streak()
             for target in phase:
                 if target["excluded"]:
-                    stats["unreadableSlots"] += consecutive_empty_slots
-                    consecutive_empty_slots = 0
+                    _flush_interrupted_empty_streak()
                     continue
                 if not is_running:
                     return abort(runtime_stop_reason or "user-stopped", stats)
@@ -1455,21 +2141,53 @@ def run_stash(config):
                     return abort("game-not-foreground", stats)
                 column, row = target["column"], target["row"]
                 if (column, row) in resolved_slots:
-                    stats["unreadableSlots"] += consecutive_empty_slots
-                    consecutive_empty_slots = 0
+                    _flush_interrupted_empty_streak()
                     stats["skippedOccupiedSlots"] += 1
                     stats["scannedSlots"] += 1
                     emit_progress(stats, total_slots)
                     continue
+                if phase_index == 0 and pre_screen_summary.get("mode") == "model" and (column, row) in model_empty_slots:
+                    prescreened_empty_streak += 1
+                    consecutive_empty_slots = prescreened_empty_streak + copy_empty_streak
+                    stats["scannedSlots"] += 1
+                    if consecutive_empty_slots >= empty_slot_threshold:
+                        stats["emptySlots"] += consecutive_empty_slots
+                        prescreened_empty_streak = 0
+                        copy_empty_streak = 0
+                        consecutive_empty_slots = 0
+                        emit_progress(stats, total_slots)
+                        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+                        emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
+                        return 0
+                    emit_progress(stats, total_slots)
+                    continue
+
                 x = start_x + column * width
                 y = start_y + row * height
                 copy_status = "unreadable"
                 handled_item = None
-                if not controller.move(x, y):
+                slot_expected_non_empty = (phase_index == 0 and pre_screen_summary.get("mode") == "model" and (column, row) not in model_empty_slots)
+                ctrl_held = bool(getattr(controller, "ctrl_session_held", False))
+                if not _move_slot(controller, x, y):
                     stats["unreadableSlots"] += 1
                     ambiguous_slots.add((column, row))
                 else:
-                    copy_status, text = controller.copy_item_text()
+                    copy_status, text = _copy_slot(
+                        controller,
+                        ctrl_held=ctrl_held,
+                        slot_expected_non_empty=slot_expected_non_empty,
+                    )
+                    if adaptive is not None and slot_expected_non_empty and copy_status == "empty":
+                        # 预筛非空格首次复制无响应：判定当前悬停等待过快，触发 AIMD 退避并重试一次。
+                        adaptive.record_anomaly("prescreened-copy-miss")
+                        if is_running and is_game_foreground():
+                            if _move_slot(controller, x, y, delay_seconds=adaptive.move_delay_seconds()):
+                                copy_status, text = _copy_slot(
+                                    controller,
+                                    ctrl_held=ctrl_held,
+                                    slot_expected_non_empty=True,
+                                    had_retry=True,
+                                )
                     if copy_status == "empty":
                         pass
                     elif copy_status != "copied":
@@ -1477,13 +2195,42 @@ def run_stash(config):
                         ambiguous_slots.add((column, row))
                     else:
                         item = parse_item_header(text)
-                        if item is None:
+                        if adaptive is not None and item is not None and _is_unique_fingerprint_suspicious(last_copied_text, text, item):
+                            adaptive.record_anomaly("stale-hover-duplicate")
+                            if not is_running:
+                                return abort(runtime_stop_reason or "user-stopped", stats)
+                            if not is_game_foreground():
+                                return abort("game-not-foreground", stats)
+                            if _move_slot(controller, x, y, delay_seconds=adaptive.move_delay_seconds()):
+                                retry_status, retry_text = _copy_slot(
+                                    controller,
+                                    ctrl_held=ctrl_held,
+                                    slot_expected_non_empty=True,
+                                    had_retry=True,
+                                )
+                                if retry_status == "copied":
+                                    text = retry_text
+                                    item = parse_item_header(text)
+                                elif retry_status == "empty":
+                                    copy_status = "empty"
+                                    item = None
+                                else:
+                                    copy_status = "unreadable"
+                                    item = None
+                            else:
+                                copy_status = "unreadable"
+                                item = None
+                        if copy_status == "empty":
+                            pass
+                        elif item is None:
                             stats["unreadableSlots"] += 1
                             ambiguous_slots.add((column, row))
                         elif find_blacklist_match(item, rules):
                             stats["blacklistedSlots"] += 1
+                            last_copied_text = text
                             handled_item = item
                         else:
+                            last_copied_text = text
                             transferred, reason = transfer_stash_item(
                                 controller, item, force_unique_stash)
                             if not transferred:
@@ -1503,27 +2250,35 @@ def run_stash(config):
                     resolved_slots.update(resolved_footprint_slots(
                         target, footprint, phase, ambiguous_slots))
                 if copy_status == "empty":
-                    consecutive_empty_slots = advance_empty_streak(consecutive_empty_slots, copy_status)
+                    copy_empty_streak += 1
+                    consecutive_empty_slots = prescreened_empty_streak + copy_empty_streak
                 else:
-                    stats["unreadableSlots"] += consecutive_empty_slots
-                    consecutive_empty_slots = 0
+                    _flush_interrupted_empty_streak()
                 stats["scannedSlots"] += 1
                 if consecutive_empty_slots >= empty_slot_threshold:
                     stats["emptySlots"] += consecutive_empty_slots
+                    prescreened_empty_streak = 0
+                    copy_empty_streak = 0
+                    consecutive_empty_slots = 0
                     emit_progress(stats, total_slots)
-                    emit("stash-completed", reason="consecutive-empty-threshold", **stats)
+                    extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+                    emit("stash-completed", reason="consecutive-empty-threshold", **stats, **extra)
                     return 0
                 emit_progress(stats, total_slots)
         stats["emptySlots"] += consecutive_empty_slots
         stats["progress"] = 100
-        emit("stash-completed", **stats)
+        extra = {"speedProfileSummary": adaptive.summary(config.get("environment_key"), stats["scannedSlots"], direct_click_used=direct_click_used, tail_retries=tail_retries)} if adaptive is not None else {}
+        emit("stash-completed", **stats, **extra)
         return 0
     except Exception as exc:
         emit("stash-error", reason=str(exc), **stats)
         print(traceback.format_exc(), file=sys.stderr, flush=True)
         return 2
     finally:
-        controller.release_all()
+        if hasattr(controller, "release_ctrl_session"):
+            controller.release_ctrl_session()
+        else:
+            controller.release_all()
 
 
 def _scan_item(target, parsed, fingerprint, catalog, footprint=None, selectable=True, issue_code="", issue=""):
@@ -1826,11 +2581,125 @@ def load_config(path):
         return json.load(file)
 
 
+def run_worker(preload_weights_path=""):
+    """常驻预热入库 Worker：预加载输入与空格模型，通过 stdin NDJSON 接收每轮入库任务。"""
+    global is_running, runtime_stop_reason, _current_run_id
+    ensure_input_dependencies()
+    model_preloaded = False
+    try:
+        if ensure_scan_vision_dependencies():
+            from slot_highlight_classifier import default_weights_path, load_classifier
+            weights = str(preload_weights_path or default_weights_path())
+            if weights and os.path.isfile(weights):
+                load_classifier(weights)
+                model_preloaded = True
+    except Exception:
+        model_preloaded = False
+
+    commands = queue.Queue()
+    state_lock = threading.Lock()
+    cancelled_run_ids = {}
+    shutting_down = False
+
+    def _read_stdin():
+        nonlocal shutting_down
+        global is_running, runtime_stop_reason
+        try:
+            for raw_line in sys.stdin:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                cmd = msg.get("cmd")
+                if cmd == "cancel":
+                    target_id = str(msg.get("runId") or "")
+                    reason = str(msg.get("reason") or "user-stopped")
+                    with state_lock:
+                        if target_id:
+                            cancelled_run_ids[target_id] = reason
+                        if not target_id or target_id == _current_run_id:
+                            runtime_stop_reason = reason
+                            is_running = False
+                    continue
+                if cmd == "shutdown":
+                    with state_lock:
+                        shutting_down = True
+                        runtime_stop_reason = "shutdown"
+                        is_running = False
+                    commands.put(msg)
+                    break
+                commands.put(msg)
+        finally:
+            with state_lock:
+                shutting_down = True
+                runtime_stop_reason = runtime_stop_reason or "shutdown"
+                is_running = False
+            commands.put({"cmd": "shutdown"})
+
+    reader = threading.Thread(target=_read_stdin, daemon=True)
+    reader.start()
+    emit("worker-ready", modelPreloaded=model_preloaded)
+
+    while True:
+        msg = commands.get()
+        cmd = msg.get("cmd")
+        if cmd == "shutdown":
+            break
+        if cmd == "ping":
+            emit("worker-pong")
+            continue
+        if cmd == "run-stash":
+            run_id = str(msg.get("runId") or "")
+            config = msg.get("config")
+            config_path = msg.get("configPath")
+            with state_lock:
+                pre_cancel_reason = cancelled_run_ids.pop(run_id, None) if run_id else None
+                if shutting_down or pre_cancel_reason is not None:
+                    _current_run_id = run_id
+                    emit("stash-aborted", reason=pre_cancel_reason or "shutdown", **empty_stats())
+                    _current_run_id = ""
+                    continue
+                _current_run_id = run_id
+                is_running = True
+                runtime_stop_reason = ""
+            try:
+                if config is None and config_path:
+                    config = load_config(config_path)
+                if not isinstance(config, dict):
+                    emit("stash-error", reason="缺少有效的入库配置")
+                else:
+                    run_stash(config)
+            except Exception as exc:
+                print(traceback.format_exc(), file=sys.stderr, flush=True)
+                emit("stash-error", reason=str(exc))
+            finally:
+                with state_lock:
+                    _current_run_id = ""
+                    if not shutting_down:
+                        is_running = True
+                        runtime_stop_reason = ""
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="背包安全入库")
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--mode", choices=("detect", "stash", "scan"), required=True)
+    parser.add_argument("--config", default="")
+    parser.add_argument("--weights", default="")
+    parser.add_argument("--mode", choices=("detect", "stash", "scan", "worker"), required=True)
     args = parser.parse_args()
+    if args.mode == "worker":
+        if not ensure_input_dependencies() or DEPENDENCY_ERROR:
+            emit("worker-error", reason=f"Python 依赖缺失: {DEPENDENCY_ERROR}")
+            return 2
+        return run_worker(args.weights)
+    if not args.config:
+        emit(error_event(args.mode), reason="缺少 --config 参数")
+        return 2
     deps_ok = (
         ensure_vision_dependencies() if args.mode == "detect"
         else ensure_input_dependencies() if args.mode == "stash"

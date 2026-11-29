@@ -8,9 +8,7 @@
 
 ### Requirement: 所有制作目标只使用当前请求的解析结果
 
-系统 MUST 对装备、插槽、古灵、地图和航海海图使用同一带 requestId 的解析请求/响应协议，在发出新请求前使上一份结果失效，并 MUST 只接受可确认属于当前目标、当前请求的完整解析结果。文件解析请求 SHALL 支持可选的 `publish` 字段；字段缺省时按 `true` 处理以保持兼容。确认事务用于动作验证的解析请求 MUST 指定 `publish: false`，其候选解析结果 MUST 携带 `publish: false`，主进程即时解析路径和结果文件监听路径均不得用候选结果更新面板。
-
-Python 确认候选属于当前目标且满足动作后置条件后，SHALL 以同一 requestId 将同一结构化结果提交为 `publish: true`。发布入口 MUST 再次验证 requestId 仍为当前有效请求，并保证同一 requestId 至多发布一次；陈旧、候选或不完整结果 MUST 被忽略。发布确认的交付 MUST 独立于全局 `operationDelayMs`，不得以提高自动操作等待下限掩盖文件事件丢失或合并。外部 UI、持久化设置与公开 Electron API 保持不变。
+系统 MUST 对装备、插槽、古灵、地图和海图使用统一带 `requestId` 与可选 `publish`（缺省为 `true`）字段的解析协议。确认事务发出的候选请求 MUST 指定 `publish: false` 且不更新面板；Python 验证通过后再以同一 `requestId` 提交为 `publish: true`，发布入口 MUST 校验其仍为当前请求且至多发布一次，提交确认 MUST 独立于全局 `operationDelayMs`。
 
 #### Scenario: 当前候选结果不提前显示
 

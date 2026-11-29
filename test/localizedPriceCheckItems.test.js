@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createLocalizationDictionary, createLocalizationTextResolver } from '../electron/modules/localization/text.js'
 import { resolveCatalogStat } from '../electron/modules/priceCheck/catalog.js'
+import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { localizedDagger } from './fixtures/priceCheckLocalizedDagger.js'
 import { MAP_PRICE_CHECK_FIXTURES } from './fixtures/mapChartItems.js'
@@ -868,5 +869,244 @@ Items and Gems have 6(10-5)% reduced Attribute Requirements
   await assert.rejects(
     cnFixture.service.check({ text: dragonfangCn.replace('所有 幻化武器(...) 宝石等级 +3', '赋予 20 级 幻化武器(...)'), league: 'Covens' }),
     { code: 'LOCALIZATION_UNRESOLVED' }
+  )
+})
+
+test('放入商城或公开仓库页带标价说明/备注与冷却提示的物品可正常查价', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const row = (table, id, field, en, cn, tw = cn, extra = {}) => ({
+    kind: table === 'stat' ? 'stat' : 'dat',
+    table: table === 'stat' ? 'metadata/statdescriptions/stat_descriptions.csd' : table,
+    id,
+    field,
+    en,
+    cn,
+    tw,
+    sourceHash: hash(en),
+    ...extra
+  })
+  const flaskEntries = [
+    row('baseitemtypes', 'Metadata/Items/Flasks/FlaskUtility6', 'Name', 'Quicksilver Flask', '水银药剂', '水銀藥劑'),
+    row('mods', 'FlaskMaximumChargesIncrease1', 'Name', 'Ample', '充足的', '充足的'),
+    row('mods', 'FlaskResistances1', 'Name', 'of the Rainbow', '彩虹之', '彩虹之'),
+    row('clientstrings', 'ItemDisplayStringNote', 'Text', 'Note', '说明', '備註'),
+    row('clientstrings', 'ItemDisplayFlaskBuffDurationNSeconds', 'Text', 'Lasts {0} Seconds', '持续 {0} 秒', '持續 {0} 秒'),
+    row('clientstrings', 'ItemDisplayChargesConsumptionOnUseNCharges', 'Text', 'Consumes {0} of {1} Charges on use', '每次使用会从 {1} 充能次数中消耗 {0} 次', '每次使用會消耗 {0}/{1} 充能次數'),
+    row('clientstrings', 'ItemDisplayChargesNCharges', 'Text', 'Currently has {0} Charges', '目前有 {0} 充能次数', '目前有 {0} 充能次數'),
+    row('clientstrings', 'ItemDescriptionFlask', 'Text', 'Right click to drink. Can only hold charges while in belt. Refills as you kill monsters.', '点击右键以喝下药剂。只有装备于腰带上时才会充能。击败怪物时会回复充能次数。', '點擊右鍵以喝下藥劑。只有裝備於腰帶上時才會充能。擊敗怪物時會回復充能次數。'),
+    row('clientstrings', 'ItemDescriptionInAsyncTradeLockout', 'Text', 'You assigned a price to this item recently,\nand cannot modify or remove the item yet.', '你近期为此物品指派过价格，\n暂时无法变更或移除该物品。', '你最近剛為此物品設定過價格，\n暫時無法修改或移除該物品。'),
+    row('stat', 'base_movement_velocity_+%', 'variant:0', '{0}% increased Movement Speed', '移动速度加快 {0}%', '增加 {0}% 移動速度'),
+    row('stat', 'local_flask_charges_max_+', 'variant:0', '{0:+} to Maximum Charges', '最大充能 {0:+}', '{0:+} 最大充能'),
+    row('stat', 'base_resist_all_elements_%', 'variant:0', '{0}% additional Elemental Resistances during Effect', '生效期间，元素抗性额外提高 {0}%', '藥劑效果期間額外 {0}% 全部元素抗性')
+  ]
+  const baseFlaskCn = `物品类别: 功能药剂
+稀 有 度: 魔法
+充足的彩虹之水银药剂
+--------
+持续 6 秒
+每次使用会从 94 (augmented) 充能次数中消耗 30 次
+目前有 0 充能次数
+移动速度加快 40%
+--------
+需求:
+等级: 65
+--------
+物品等级: 84
+--------
+{ 前缀属性 "充足的" (等阶：1) }
+最大充能 +34(32-35)
+{ 后缀属性 "彩虹之" (等阶：1)— 元素,抗性 }
+生效期间，元素抗性额外提高 20(18-20)%
+--------
+点击右键以喝下药剂。只有装备于腰带上时才会充能。击败怪物时会回复充能次数。`
+
+  const listedFlaskCn = `${baseFlaskCn}
+--------
+说明: ~b/o 320 chaos`
+  const listedFlaskWithLockoutCn = `${baseFlaskCn}
+--------
+你近期为此物品指派过价格，
+暂时无法变更或移除该物品。
+--------
+说明: ~price 2 divine`
+  const listedFlaskTw = `${baseFlaskCn}
+--------
+備註: 幫朋友留的`
+  const listedFlaskEn = `Item Class: Utility Flasks
+Rarity: Magic
+Ample Quicksilver Flask of the Rainbow
+--------
+Lasts 6 Seconds
+Consumes 30 of 94 (augmented) Charges on use
+Currently has 0 Charges
+40% increased Movement Speed
+--------
+Requirements:
+Level: 65
+--------
+Item Level: 84
+--------
+{ Prefix Modifier "Ample" (Tier: 1) }
++34(32-35) to Maximum Charges
+{ Suffix Modifier "of the Rainbow" (Tier: 1) — Elemental, Resistance }
+20(18-20)% additional Elemental Resistances during Effect
+--------
+Right click to drink. Can only hold charges while in belt. Refills as you kill monsters.
+--------
+Note: ~b/o 320 chaos`
+
+  const expectedStats = [
+    ['explicit.stat_1437957544', [34]],
+    ['explicit.stat_962725504', [20]]
+  ]
+
+  for (const [label, text] of [
+    ['简体标价说明', listedFlaskCn],
+    ['简体标价说明含锁定提示', listedFlaskWithLockoutCn],
+    ['繁体中文自定义备注', listedFlaskTw],
+    ['英文标价 Note', listedFlaskEn],
+    ['英文物品含中文自定义 Note', listedFlaskEn.replace('~b/o 320 chaos', '自用暂不出')]
+  ]) {
+    const { service, requests } = createIntlFixture(flaskEntries, catalog, 'listed-flask')
+    const { model } = await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+    assert.equal(model.identity.type, 'Quicksilver Flask', label)
+    assert.deepEqual(model.unknownStats, [], label)
+    assert.deepEqual(model.stats.map(stat => [stat.id, stat.values]), expectedStats, label)
+    assert.equal(requests.length, 1, label)
+  }
+
+  // 国服/直接解析路径也必须忽略标价说明与刚标价锁定提示，不能污染显式词缀
+  const parsedCn = parseItemInfo(listedFlaskWithLockoutCn)
+  assert.deepEqual(parsedCn.explicitMods, ['最大充能 +34', '生效期间，元素抗性额外提高 20%'])
+  const parsedEn = parseItemInfo(listedFlaskEn)
+  assert.deepEqual(parsedEn.explicitMods, ['+34 to Maximum Charges', '20% additional Elemental Resistances during Effect'])
+
+  // 未知的冒号行不能被误当成备注放行
+  const { service: strictService } = createIntlFixture(flaskEntries, catalog, 'listed-flask-strict')
+  await assert.rejects(
+    strictService.check({ text: `${baseFlaskCn}\n--------\n未知说明字段: ~b/o 320 chaos`, league: 'Covens' }),
+    { code: 'LOCALIZATION_UNRESOLVED' }
+  )
+})
+
+test('纯才多行职业连接传奇词缀归并匹配官方合体过滤项，且未知条件多行块不得拆行误配普通词缀', async () => {
+  const entry = (table, id, field, en, cn, kind = 'dat') => ({
+    kind, table, id, field, en, cn,
+    sourceHash: createHash('sha256').update(en).digest('hex')
+  })
+  const pureTalentEntries = [
+    entry('words', 'pure_talent', 'Text', 'Pure Talent', '纯才'),
+    entry('baseitemtypes', 'viridian_jewel', 'Name', 'Viridian Jewel', '翠绿珠宝'),
+    entry('remindertext', 'leech', 'Text',
+      '(Leeched Life is recovered over time. Multiple Leeches can occur simultaneously, up to a maximum rate)',
+      '(吸取的生命会随时间逐渐回复。多个吸取效果可以同时发生, 但有一个上限)'),
+    entry('remindertext', 'attributes', 'Text',
+      '(Attributes are Strength, Dexterity, and Intelligence)',
+      '(属性分为力量，敏捷和智慧三种)'),
+    entry('clientstrings', 'ItemDescriptionJewel', 'Text',
+      'Place into an allocated Jewel Socket on the Passive Skill Tree. Right click to remove from the Socket.',
+      '放置到一个天赋树的珠宝插槽中以产生效果。右键点击以移出插槽。'),
+    entry('flavortext', 'pure_talent_flavor', 'Text',
+      'The skilled know how to learn.\nThe talented know who to learn from.',
+      '经验丰富的人知道学习的方式。\n天资聪颖的人知道学习的对象。'),
+    entry('stat_descriptions', 'pt_duelist', 'text',
+      "While your Passive Skill Tree connects to the Duelist's starting location, you gain:\n{0}% of Attack Damage Leeched as Life",
+      '你在天赋树上连接到决斗者的出发位置时，你获得：\n{0}% 的攻击伤害转化为生命偷取', 'stat'),
+    entry('stat_descriptions', 'pt_shadow', 'text',
+      "While your Passive Skill Tree connects to the Shadow's starting location, you gain:\n{0:+}% to Critical Strike Chance",
+      '你在天赋树上连接到暗影的出发位置时，你获得：\n暴击率 {0:+}%', 'stat'),
+    entry('stat_descriptions', 'pt_witch', 'text',
+      "While your Passive Skill Tree connects to the Witch's starting location, you gain:\n{0}% of Mana Regenerated per second",
+      '你在天赋树上连接到女巫的出发位置时，你获得：\n每秒再生 {0}% 的魔力', 'stat'),
+    entry('stat_descriptions', 'pt_templar', 'text',
+      "While your Passive Skill Tree connects to the Templar's starting location, you gain:\nDamage Penetrates {0}% Elemental Resistances",
+      '你在天赋树上连接到圣堂武僧的出发位置时，你获得：\n伤害穿透 {0}% 元素抗性', 'stat'),
+    entry('stat_descriptions', 'pt_scion', 'text',
+      "While your Passive Skill Tree connects to the Scion's starting location, you gain:\n{0:+} to All Attributes",
+      '你在天赋树上连接到贵族的出发位置时，你获得：\n全属性 {0:+}', 'stat'),
+    entry('stat_descriptions', 'pt_marauder', 'text',
+      "While your Passive Skill Tree connects to the Marauder's starting location, you gain:\nMelee Skills have {0}% increased Area of Effect",
+      '你在天赋树上连接到野蛮人的出发位置时，你获得：\n近战技能的效果区域扩大 {0}%', 'stat'),
+    entry('stat_descriptions', 'pt_ranger', 'text',
+      "While your Passive Skill Tree connects to the Ranger's starting location, you gain:\n{0}% increased Movement Speed",
+      '你在天赋树上连接到游侠的出发位置时，你获得：\n移动速度加快 {0}%', 'stat')
+  ]
+  const pureTalentText = `物品类别: 珠宝
+稀 有 度: 传奇
+纯才
+翠绿珠宝
+--------
+仅限: 1
+--------
+物品等级: 85
+--------
+{ 传奇属性— 生命,攻擊 }
+你在天赋树上连接到决斗者的出发位置时，你获得：
+1% 的攻击伤害转化为生命偷取
+(吸取的生命会随时间逐渐回复。多个吸取效果可以同时发生, 但有一个上限)
+{ 传奇属性— 暴擊 }
+你在天赋树上连接到暗影的出发位置时，你获得：
+暴击率 +0.5%
+{ 传奇属性— 魔力 }
+你在天赋树上连接到女巫的出发位置时，你获得：
+每秒再生 0.5% 的魔力
+{ 传奇属性— 傷害,元素 }
+你在天赋树上连接到圣堂武僧的出发位置时，你获得：
+伤害穿透 5% 元素抗性
+{ 传奇属性— 能力 }
+你在天赋树上连接到贵族的出发位置时，你获得：
+全属性 +25
+(属性分为力量，敏捷和智慧三种)
+{ 传奇属性— 攻擊 }
+你在天赋树上连接到野蛮人的出发位置时，你获得：
+近战技能的效果区域扩大 25%
+{ 传奇属性— 速度 }
+你在天赋树上连接到游侠的出发位置时，你获得：
+移动速度加快 7%
+--------
+经验丰富的人知道学习的方式。
+天资聪颖的人知道学习的对象。
+--------
+放置到一个天赋树的珠宝插槽中以产生效果。右键点击以移出插槽。`
+
+  const { service, requests } = createIntlFixture(pureTalentEntries, catalog, 'pure-talent')
+  const { model } = await service.check({ text: pureTalentText, league: 'Covens' })
+  assert.equal(model.identity.name, 'Pure Talent')
+  assert.equal(model.identity.type, 'Viridian Jewel')
+  assert.deepEqual(model.unknownStats, [])
+  assert.equal(model.stats.length, 1)
+  assert.equal(model.stats[0].id, 'explicit.stat_769192511')
+  assert.deepEqual(model.stats[0].values, [])
+  assert.equal(model.stats[0].min, undefined)
+  assert.equal(model.stats[0].max, undefined)
+  assert.equal(model.stats[0].enabled, false)
+  assert.equal(model.stats[0].sources.length, 7)
+  assert.equal(
+    model.stats[0].sources[0].displayText,
+    '你在天赋树上连接到决斗者的出发位置时，你获得：\n1% 的攻击伤害转化为生命偷取'
+  )
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].query.query.name, 'Pure Talent')
+  assert.equal(requests[0].query.query.type, 'Viridian Jewel')
+  assert.deepEqual(requests[0].query.query.stats[0].filters, [])
+
+  // 冒号引导的条件多行词缀若不在官方目录中，不得拆行将第二行误配为普通显式词缀
+  const invalidConditionalEn = `Item Class: Jewels
+Rarity: Unique
+Pure Talent
+Viridian Jewel
+--------
+Item Level: 85
+--------
+{ Unique Modifier }
+While your Passive Skill Tree connects to the Duelist's starting location, you gain:
+7% increased Movement Speed`
+  const parsedInvalid = service.parse(invalidConditionalEn)
+  assert.deepEqual(parsedInvalid.stats, [])
+  assert.equal(parsedInvalid.unknownStats.length, 1)
+  assert.match(parsedInvalid.unknownStats[0].text, /Duelist's starting location[\s\S]*7% increased Movement Speed/)
+  await assert.rejects(
+    service.check({ text: invalidConditionalEn, league: 'Covens' }),
+    { code: 'LOCALIZATION_STATS_UNRESOLVED' }
   )
 })

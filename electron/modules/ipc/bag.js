@@ -5,15 +5,18 @@ import path from 'path'
 import fs from 'fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'child_process'
-import { spawnOperationProcess } from '../elevatedAutomation/index.js'
+import { spawnOperationProcess, getElevatedAutomation } from '../elevatedAutomation/index.js'
 import { app } from 'electron'
 import { fileURLToPath } from 'node:url'
 import {
   BagSessionController,
+  buildStashRunSnapshot,
   createEventLineParser
 } from '../bag/orchestrator.js'
+import { BagStashWorkerManager } from '../bag/stashWorker.js'
+import { BagSpeedProfileStore, buildBagEnvironmentKey } from '../bag/speedProfileStore.js'
 import { createBagOverlaySnapshot } from '../bag/overlayState.js'
-import { savePngAtomically, assertBagTemplateTarget } from '../bag/templateCapture.js'
+import { savePngAtomically, assertBagTemplateTarget, isLegacySharedTemplatePath } from '../bag/templateCapture.js'
 import { expandSearchRegion, getDisplayPhysicalBounds } from '../window/coordinates.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { getBagOverlayDragBounds } from '../window/bagOverlay.js'
@@ -29,6 +32,10 @@ import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWei
 import { createStashStatisticsBatch } from '../bag/stashStatistics.js'
 
 let stashProcess = null
+let stashWorker = null
+let stashWorkerRunActive = false
+let stashRunToken = 0
+let speedProfileStore = null
 let batchScanProcess = null
 let batchScanPreparationToken = null
 const batchScanStopRequests = new WeakMap()
@@ -40,6 +47,7 @@ let automationLock = null
 let loadingFeedback = null
 let mapTracker = null
 let localizationRuntime = null
+let activeTemplateDir = ''
 let disposeDetectionState = null
 let moduleRunning = false
 let bagConfigRevision = 0
@@ -82,10 +90,60 @@ function syncBagOverlay() {
   bagWindowApi.updateBagStashOverlay(currentOverlaySnapshot())
 }
 
+function getSpeedProfileStore() {
+  if (!speedProfileStore) {
+    let profilePath = ''
+    try {
+      profilePath = path.join(app.getPath('userData'), 'bag-speed-profiles.json')
+    } catch {
+      profilePath = ''
+    }
+    speedProfileStore = new BagSpeedProfileStore({ filePath: profilePath })
+  }
+  return speedProfileStore
+}
+
+function resolveCurrentEnvironmentKey() {
+  let displays = []
+  try { displays = currentDisplays() } catch { displays = [] }
+  const startPos = latestConfig?.inventory?.startPos
+  let matchedDisplay = null
+  if (startPos && Number.isFinite(Number(startPos.x)) && Number.isFinite(Number(startPos.y))) {
+    matchedDisplay = displays.find((d) => {
+      const b = d.physicalBounds
+      return b && startPos.x >= b.x && startPos.x < b.x + b.width && startPos.y >= b.y && startPos.y < b.y + b.height
+    }) || null
+  }
+  const display = matchedDisplay || displays[0] || null
+  return buildBagEnvironmentKey({ display, gameBounds: latestDetectionState?.gameBounds || null })
+}
+
+function canWarmupStashWorkerSilently() {
+  if (process.platform !== 'win32') return true
+  const broker = getElevatedAutomation?.()
+  if (!broker) return true
+  if (broker.currentElevatedCache === true) return true
+  if (broker.hasActiveConnection?.()) return true
+  if (broker.hasStandardGameElevationCache?.()) return true
+  return false
+}
+
+function disposeStashWorker({ gracefulMs = 0 } = {}) {
+  stashWorkerRunActive = false
+  if (stashWorker) {
+    stashWorker.dispose({ gracefulMs })
+    stashWorker = null
+  }
+}
+
 export function stopBagStashAutomation(reason = 'user') {
+  stashRunToken += 1
   const child = stashProcess
-  const stopped = Boolean(child)
+  const workerActive = Boolean(stashWorker?.hasActiveRun?.() || stashWorkerRunActive)
+  const stopped = Boolean(child || workerActive)
   stashProcess = null
+  stashWorkerRunActive = false
+  if (workerActive) stashWorker?.cancelRun(reason)
   stopChild(child)
   session.finishStash()
   automationLock?.release('自动入库')
@@ -117,6 +175,7 @@ function runtimeConfig(config = {}) {
     allflame_receiver_enabled: Boolean(config.allflameReceiverEnabled),
     active_targets: bagActiveTargets(config),
     force_unique_stash: Boolean(config.forceUniqueStash),
+    speed_mode: config.speedMode === 'fixed' ? 'fixed' : 'adaptive',
     templates: {
       stash_title: String(config.templates?.stashTitle || ''),
       inventory_title: String(config.templates?.inventoryTitle || ''),
@@ -233,8 +292,12 @@ function validateCaptureConfig(config) {
   if (allflameReceiverEnabled) {
     definitions.unshift(['永火接收舱标题', 'allflameReceiverTitle', 'allflameReceiverRegion', 'allflameReceiverCapture', 'template.allflame-receiver-title'])
   }
+  let sharedTemplateDir = ''
+  try { sharedTemplateDir = path.join(app.getPath('userData'), 'templates') } catch { sharedTemplateDir = '' }
   const issues = []
   for (const [label, pathKey, regionKey, captureKey, configurationIssueId] of definitions) {
+    const templatePath = String(config.templates?.[pathKey] || '')
+    const legacyShared = isLegacySharedTemplatePath(templatePath, activeTemplateDir, sharedTemplateDir)
     const result = validateTemplateCaptureEnvironment(label, config.templates?.[pathKey], config.templates?.[regionKey], config.templates?.[captureKey], displays)
     if (result.error) {
       issues.push({ failureCode: 'TEMPLATE_INVALID', configurationIssueId, message: result.error })
@@ -243,14 +306,20 @@ function validateCaptureConfig(config) {
     if (result.warning) warnings.push(result.warning)
     const metadata = config.templates?.[captureKey]
     if (metadata) {
-      const size = readCachedTemplateSize(String(config.templates[pathKey] || ''))
+      const size = readCachedTemplateSize(templatePath)
       if (!size || size.width !== metadata.templateSize.width || size.height !== metadata.templateSize.height) {
         issues.push({
           failureCode: 'TEMPLATE_INVALID',
           configurationIssueId,
-          message: `${label}的模板尺寸与采集记录不一致，请重新框选`
+          message: legacyShared
+            ? `${label}仍指向旧版共享模板且尺寸与采集记录不一致（可能已被另一服务器覆盖），请重新框选`
+            : `${label}的模板尺寸与采集记录不一致，请重新框选`
         })
+        continue
       }
+    }
+    if (legacyShared) {
+      warnings.push(`${label}仍指向旧版共享模板目录，建议重新框选以隔离双服模板`)
     }
   }
   if (issues.length > 0) {
@@ -332,22 +401,36 @@ async function resolveBagPythonPath(python, modules) {
 async function spawnPython(python, mode, configPath) {
   const requiredModules = mode === 'stash'
     ? ['pyperclip', 'pynput']
-    : mode === 'scan'
+    : (mode === 'scan' || mode === 'worker')
       ? ['mss', 'numpy', 'pyperclip', 'pynput']
       : ['cv2', 'mss', 'numpy', 'pyperclip', 'pynput']
   const pythonPath = (await resolveBagPythonPath(python, requiredModules)) ||
     python.detectPythonPath?.()
   if (!pythonPath) throw new Error('未找到Python可执行文件')
   const scriptPath = resolveBagScriptPath()
+  const args = mode === 'worker'
+    ? ['--mode', 'worker', ...(configPath ? ['--weights', configPath] : [])]
+    : ['--mode', mode, '--config', configPath]
   return spawnOperationProcess({
     operationId: 'bag.auto-stash',
     pythonPath,
     scriptPath,
-    args: ['--mode', mode, '--config', configPath],
+    args,
     env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    stdin: 'ignore',
+    stdin: mode === 'worker' ? 'pipe' : 'ignore',
     fallbackSpawn: spawn
   })
+}
+
+function ensureStashWorker(python) {
+  if (!stashWorker) {
+    stashWorker = new BagStashWorkerManager({
+      spawnWorker: () => spawnPython(python, 'worker', resolveEmptySlotWeightsPath()),
+      onLog: (line) => console.log('[自动入库]', line),
+      onStderr: (data) => console.error('[自动入库]', String(data).trim())
+    })
+  }
+  return stashWorker
 }
 
 function bindCommonProcessLogging(child, label) {
@@ -388,31 +471,33 @@ async function startStashProcess(python, fileWatcher) {
     return { success: false, error: bagWindowApi.describeGameActivationFailure(activation.code), errorCode: activation.code }
   }
 
-  let child
-  try {
-    const frozenConfig = structuredClone(latestConfig)
-    frozenConfig.localizationSnapshot = localizationRuntime?.snapshot()
-    frozenConfig.inventory.itemFootprints = itemFootprintRegistry.snapshot()
-    const configPath = writeConfig(fileWatcher, 'bag_stash_config.json', frozenConfig)
-    child = await spawnPython(python, 'stash', configPath)
-    stashProcess = child
-    syncBagOverlay()
-  } catch (error_) {
-    session.finishStash()
-    automationLock?.release('自动入库')
-    return { success: false, error: error_.message }
-  }
+  const environmentKey = resolveCurrentEnvironmentKey()
+  const profileStore = getSpeedProfileStore()
+  const frozenConfig = buildStashRunSnapshot(latestConfig, {
+    localizationSnapshot: localizationRuntime?.snapshot(),
+    emptySlotWeightsPath: resolveEmptySlotWeightsPath(),
+    statisticsCollectionActive: Boolean(mapTracker?.isStashCollectionActive?.()),
+    environmentKey,
+    adaptiveProfile: profileStore.get(environmentKey)
+  })
+  frozenConfig.inventory.itemFootprints = itemFootprintRegistry.snapshot()
 
+  const runToken = ++stashRunToken
+  const isRunCurrent = () => runToken === stashRunToken
   let terminalEventSent = false
   const statistics = createStashStatisticsBatch(
     (item, id) => mapTracker?.recordStashedItem(item, id),
     error => mapTracker?.report(error)
   )
   const sendTerminal = (channel, event) => {
-    void statistics.finish().then(result => send(channel, { ...event, ...result })).catch(error => mapTracker?.report(error))
+    const payload = { ...event }
+    if (channel === 'bag-stash-completed' && event?.speedProfileSummary) {
+      payload.speedProfile = profileStore.record(environmentKey, event.speedProfileSummary)
+    }
+    void statistics.finish().then(result => send(channel, { ...payload, ...result })).catch(error => mapTracker?.report(error))
   }
-  child.stdout.setEncoding('utf8')
-  child.stdout.on('data', createEventLineParser((event) => {
+  const handleStashEvent = (event) => {
+    if (!isRunCurrent()) return
     if (event.event === 'stash-item-transferred') {
       statistics.record(event.item)
     } else if (event.event === 'stash-progress') send('bag-stash-progress', event)
@@ -423,12 +508,77 @@ async function startStashProcess(python, fileWatcher) {
       terminalEventSent = true
       sendTerminal('bag-stash-stopped', event)
     }
-  }, (line) => console.log('[自动入库]', line)))
+  }
+
+  // 若游戏重启并切换了提权状态（例如高权限 Host 新建连接但现有 Worker 仍是普通权限），先重建 Worker。
+  const broker = getElevatedAutomation?.()
+  if (stashWorker && stashWorker.isAlive() && broker?.hasActiveConnection?.() && stashWorker.isElevated === false) {
+    disposeStashWorker()
+  }
+
+  // 优先使用按需常驻预热 Worker，消除解释器与空格模型冷启动；失败时无缝降级为一次性子进程。
+  try {
+    const worker = ensureStashWorker(python)
+    stashWorkerRunActive = true
+    syncBagOverlay()
+    send('bag-stash-progress', {
+      event: 'stash-progress', scannedSlots: 0, stashedSlots: 0,
+      skippedOccupiedSlots: 0, blacklistedSlots: 0, emptySlots: 0, unreadableSlots: 0, progress: 0
+    })
+    const started = await worker.startRun({
+      config: frozenConfig,
+      onEvent: handleStashEvent,
+      onClose: ({ code, unexpected } = {}) => {
+        void statistics.finish().then(() => {
+          const wasCurrent = stashWorkerRunActive && isRunCurrent()
+          if (wasCurrent) {
+            stashWorkerRunActive = false
+            session.finishStash()
+            automationLock?.release('自动入库')
+            syncBagOverlay()
+            if (!terminalEventSent) {
+              sendTerminal('bag-stash-stopped', {
+                reason: unexpected ? 'process-exited' : 'process-ended',
+                code
+              })
+            }
+          }
+        }).catch(error => mapTracker?.report(error))
+      }
+    })
+    if (!isRunCurrent()) {
+      worker.cancelRun('user-stopped')
+      return { success: false, canceled: true, error: '自动入库已取消' }
+    }
+    return { success: true, processId: started.pid, worker: true }
+  } catch {
+    if (isRunCurrent()) stashWorkerRunActive = false
+    if (!isRunCurrent() || !moduleRunning) {
+      return { success: false, canceled: true, error: '自动入库已取消' }
+    }
+  }
+
+  let child
+  try {
+    const configPath = writeConfig(fileWatcher, 'bag_stash_config.json', frozenConfig)
+    child = await spawnPython(python, 'stash', configPath)
+    if (!isRunCurrent() || !moduleRunning) {
+      stopChild(child)
+      return { success: false, canceled: true, error: '自动入库已取消' }
+    }
+    stashProcess = child
+    syncBagOverlay()
+  } catch (error_) {
+    if (isRunCurrent()) {
+      session.finishStash()
+      automationLock?.release('自动入库')
+    }
+    return { success: false, error: error_.message }
+  }
+
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', createEventLineParser(handleStashEvent, (line) => console.log('[自动入库]', line)))
   bindCommonProcessLogging(child, '自动入库')
-  send('bag-stash-progress', {
-    event: 'stash-progress', scannedSlots: 0, stashedSlots: 0,
-    skippedOccupiedSlots: 0, blacklistedSlots: 0, emptySlots: 0, unreadableSlots: 0, progress: 0
-  })
   child.on('close', (code) => {
     void statistics.finish().then(() => {
       const wasCurrent = stashProcess === child
@@ -576,6 +726,7 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
   loadingFeedback = shared.loadingFeedback
   mapTracker = shared.mapTracker
   localizationRuntime = shared.localizationRuntime || null
+  activeTemplateDir = shared.templateDir || ''
   disposeDetectionState?.()
   disposeDetectionState = interfaceDetection?.subscribe((state) => {
     if (!moduleRunning) return
@@ -609,6 +760,9 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
       }
       moduleRunning = true
       applyDetectionState(state)
+      if (canWarmupStashWorkerSilently()) {
+        void ensureStashWorker(python).warmup().catch(() => {})
+      }
       return { success: true, shared: true, warnings: captureValidation.warnings }
     } catch (error) {
       latestConfig = previousConfig
@@ -630,11 +784,14 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
   })
 
   ipcMain.handle('stop-bag-detection', async () => {
+    stashRunToken += 1
     const stashing = stashProcess
+    const workerBusy = Boolean(stashWorkerRunActive || stashWorker?.hasActiveRun?.())
     stashProcess = null
     moduleRunning = false
     latestDetectionState = { ready: false, stashReady: false, allflameReceiverReady: false, foreground: false }
     interfaceDetection?.unregisterConsumer('bag')
+    disposeStashWorker({ gracefulMs: workerBusy ? 600 : 0 })
     stopChild(stashing)
     automationLock?.release('自动入库')
     session.reset()
@@ -757,9 +914,30 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
 
   ipcMain.handle('stop-bag-stash', async () => stopBagStashAutomation())
 
+  ipcMain.handle('bag-speed-profile-get', async () => {
+    const environmentKey = resolveCurrentEnvironmentKey()
+    return {
+      success: true,
+      environmentKey,
+      profile: getSpeedProfileStore().get(environmentKey)
+    }
+  })
+
+  ipcMain.handle('bag-speed-profile-reset', async () => {
+    const environmentKey = resolveCurrentEnvironmentKey()
+    getSpeedProfileStore().reset()
+    return {
+      success: true,
+      environmentKey,
+      profile: null
+    }
+  })
+
   ipcMain.handle('capture-bag-template', async (_event, type) => {
     try {
-      if (stashProcess) throw new Error('入库进行中，暂时不能替换模板')
+      if (stashProcess || stashWorkerRunActive || stashWorker?.hasActiveRun?.()) {
+        throw new Error('入库进行中，暂时不能替换模板')
+      }
       assertBagTemplateTarget(type)
       const templateLabels = {
         stashTitle: '仓库标题模板',
@@ -818,6 +996,7 @@ export async function cleanupBagProcesses() {
   moduleRunning = false
   latestDetectionState = { ready: false, stashReady: false, allflameReceiverReady: false, foreground: false }
   interfaceDetection?.unregisterConsumer('bag')
+  disposeStashWorker()
   stopChild(stashing)
   stopChild(scanning)
   automationLock?.release('自动入库')

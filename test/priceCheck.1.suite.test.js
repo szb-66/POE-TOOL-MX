@@ -1358,7 +1358,8 @@ test('地图奖励支持独立及组合范围查询，清理和刷新保留选�
   const rewards = [
     ['更多地图', 'pseudo.pseudo_map_more_map_drops', 105],
     ['更多圣甲虫', 'pseudo.pseudo_map_more_scarab_drops', 70],
-    ['更多通货', 'pseudo.pseudo_map_more_currency_drops', 45]
+    ['更多通货', 'pseudo.pseudo_map_more_currency_drops', 45],
+    ['更多命运卡', 'pseudo.pseudo_map_more_card_drops', 65]
   ]
   for (const selected of [[], ...rewards.map((reward) => [reward]), rewards]) {
     const text = `物品类别: 地图\n稀 有 度: 稀有\n幽暗雕刻\n地图（16阶）\n-------\n${selected.map(([label, , value]) => `${label}: +${value}% (augmented)`).join('\n')}\n-------\n物品等级: 84`
@@ -1389,6 +1390,55 @@ test('奖励目录缺失时回退只读信息', async () => {
   const model = createPriceCheckModel(parseItemInfo(fixture.text), withoutRewards)
   assert.deepEqual(model.information, [{ id: 'moreMaps', label: '更多地图', value: 75, suffix: '%' }])
   assert.ok(!model.stats.some(({ id }) => id.includes('pseudo_map_more_')))
+})
+
+test('地图与首饰特殊品质按目录映射可选伪词缀，无官方字段时回退只读信息且不污染常规品质', async () => {
+  const catalog = await catalogPromise
+  const currencyMap = createPriceCheckModel(parseItemInfo(
+    '物品类别: 地图\n稀 有 度: 稀有\n测试地图\n地图（16阶）\n--------\n品质（通货物品）: +20% (augmented)\n--------\n物品等级: 84'
+  ), catalog)
+  assert.equal(currencyMap.item.quality, 0)
+  assert.ok(!currencyMap.properties.some(({ id }) => id === 'misc.quality'))
+  const mapQual = currencyMap.stats.find(({ id }) => id === 'pseudo.pseudo_map_quality_currency')
+  assert.ok(mapQual)
+  assert.equal(mapQual.enabled, false)
+  assert.equal(mapQual.min, 20)
+  assert.deepEqual(currencyMap.information, [])
+  mapQual.enabled = true
+  mapQual.max = 25
+  const cleanMap = sanitizePriceCheckModel(currencyMap, catalog, currencyMap.facts, currencyMap.item.category, currencyMap)
+  refreshPseudoStats(cleanMap, catalog)
+  assert.deepEqual(
+    buildOfficialTradeQuery(cleanMap).query.stats.flatMap((group) => group.filters).find(({ id }) => id === mapQual.id).value,
+    { min: 20, max: 25, option: undefined }
+  )
+
+  const threadsMap = createPriceCheckModel(parseItemInfo(
+    '物品类别: 地图\n稀 有 度: 稀有\n混沌 挑战\n地图（16阶）\n--------\n更多丝线: +86% (augmented)\n品质（丝线）: +20% (augmented)\n--------\n物品等级: 84'
+  ), catalog)
+  assert.equal(threadsMap.item.quality, 0)
+  assert.deepEqual(threadsMap.information, [
+    { id: 'moreThreads', label: '更多丝线', value: 86, suffix: '%' },
+    { id: 'alternateQuality', label: '品质（丝线）', value: 20, suffix: '%' }
+  ])
+  const cleanThreads = sanitizePriceCheckModel(threadsMap, catalog, threadsMap.facts, threadsMap.item.category, threadsMap)
+  assert.deepEqual(cleanThreads.information, threadsMap.information)
+
+  const catalystRing = createPriceCheckModel(parseItemInfo(
+    '物品类别: 戒指\n稀 有 度: 稀有\n测试指环\n紫晶戒指\n--------\n品质（元素伤害词缀）: +20% (augmented)\n--------\n物品等级: 85'
+  ), catalog)
+  assert.equal(catalystRing.item.quality, 0)
+  const ringQual = catalystRing.stats.find(({ id }) => id === 'pseudo.pseudo_jewellery_elemental_quality')
+  assert.ok(ringQual)
+  assert.equal(ringQual.enabled, false)
+  assert.equal(ringQual.min, 20)
+  ringQual.enabled = true
+  const cleanRing = sanitizePriceCheckModel(catalystRing, catalog, catalystRing.facts, catalystRing.item.category, catalystRing)
+  refreshPseudoStats(cleanRing, catalog)
+  assert.equal(
+    buildOfficialTradeQuery(cleanRing).query.stats.flatMap((group) => group.filters).find(({ id }) => id === ringQual.id).value.min,
+    20
+  )
 })
 
 test('完整 T16 反馈样本以更多地图 105 为最低值查询', async () => {

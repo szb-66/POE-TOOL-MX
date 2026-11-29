@@ -83,3 +83,48 @@ export const waitForDetectionStartup = (child, { timeoutMs = 5000, getFailureRea
     child.once('close', handleClose)
   })
 }
+
+
+export const hasEnabledBlacklistRules = (blacklist = []) => {
+  if (!Array.isArray(blacklist)) return false
+  return blacklist.some((rule) => rule && rule.enabled !== false && String(rule.keyword || '').trim().length > 0)
+}
+
+export const canUseDirectClickStash = ({
+  speedMode = 'adaptive',
+  forceUniqueStash = false,
+  blacklist = [],
+  statisticsCollectionActive = false,
+  emptySlotModelAvailable = false
+} = {}) => (
+  speedMode === 'adaptive' &&
+  Boolean(emptySlotModelAvailable) &&
+  !forceUniqueStash &&
+  !statisticsCollectionActive &&
+  !hasEnabledBlacklistRules(blacklist)
+)
+
+export const buildStashRunSnapshot = (latestConfig = {}, {
+  localizationSnapshot = null,
+  itemFootprints = {},
+  emptySlotWeightsPath = '',
+  statisticsCollectionActive = false,
+  environmentKey = 'default',
+  adaptiveProfile = null
+} = {}) => {
+  const frozen = structuredClone(latestConfig || {})
+  const speedMode = frozen.speed_mode === 'fixed' ? 'fixed' : 'adaptive'
+  frozen.speed_mode = speedMode
+  frozen.statistics_collection_active = Boolean(statisticsCollectionActive)
+  frozen.environment_key = String(environmentKey || 'default')
+  frozen.adaptive_profile = adaptiveProfile && typeof adaptiveProfile === 'object' ? structuredClone(adaptiveProfile) : null
+  frozen.localizationSnapshot = localizationSnapshot
+  frozen.inventory = {
+    ...(frozen.inventory || {}),
+    itemFootprints
+  }
+  frozen.emptySlotModel = emptySlotWeightsPath
+    ? { weightsPath: String(emptySlotWeightsPath), threshold: 0.98 }
+    : { weightsPath: '', threshold: 0.98 }
+  return frozen
+}

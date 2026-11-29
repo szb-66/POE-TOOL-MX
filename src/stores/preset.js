@@ -28,8 +28,6 @@ import {
   normalizeItemCraftingKind,
   normalizeSpecializedPreset
 } from '../utils/specializedCraftingPreset.js'
-import { currentServer } from '../utils/serverContext.js'
-import { translateMapAffixList } from '../utils/crossServerMapAffix.js'
 
 let specializedPresetIdSequence = 0
 
@@ -292,7 +290,7 @@ export const usePresetStore = defineStore('preset', () => {
   }
 
   function setMapRollingKind(kind) {
-    mapRollingKind.value = ['chart', 'heist'].includes(kind) ? kind : 'atlas'
+    mapRollingKind.value = kind === 'heist' ? 'heist' : 'atlas'
     savePresets()
   }
 
@@ -438,10 +436,8 @@ export const usePresetStore = defineStore('preset', () => {
         const loaded = loadedMapPresets.map(preset => {
           const rawMap = preset.map || {}
           if (rawMap.chisel) delete rawMap.chisel
-          const cleaned = cleanMigratedMapConfig(rawMap)
-          cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'atlas', currentServer.language)
-          cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'atlas', currentServer.language)
-          return { ...preset, map: cleaned }
+          // 保留用户实际保存的黑白名单原文，不在加载时按服务器默认语言自动改写（避免国际服下中文词缀被自动转成英文）。
+          return { ...preset, map: cleanMigratedMapConfig(rawMap) }
         })
         mapPresets.value = loaded
       }
@@ -473,25 +469,21 @@ export const usePresetStore = defineStore('preset', () => {
       }
       const savedHeist = localStorage.getItem('heistPresets')
       const loadedHeist = savedHeist ? JSON.parse(savedHeist) : []
-      heistPresets.value = Array.isArray(loadedHeist) ? loadedHeist.map(p => {
-        const cleaned = cleanMigratedHeistConfig(p.heist)
-        cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'heist', currentServer.language)
-        cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'heist', currentServer.language)
-        return { ...p, heist: cleaned }
-      }) : []
+      heistPresets.value = Array.isArray(loadedHeist) ? loadedHeist.map(p => ({
+        ...p,
+        heist: cleanMigratedHeistConfig(p.heist)
+      })) : []
       if (!heistPresets.value.some(p => p.id === 'default')) heistPresets.value.unshift({ id: 'default', name: '默认预设', heist: createDefaultHeistConfig() })
       const savedHeistId = localStorage.getItem('currentHeistPresetId')
       currentHeistPresetId.value = heistPresets.value.some(p => p.id === savedHeistId) ? savedHeistId : 'default'
-      const legacyActiveKind = loadedMapPresets
-        ?.find(preset => preset.id === currentMapPresetId.value)?.map?.activeKind
-      mapRollingKind.value = savedMapRollingKind === 'heist' ? 'heist' : savedMapRollingKind === 'chart' || (!savedMapRollingKind && legacyActiveKind === 'chart')
-        ? 'chart'
-        : 'atlas'
+      const heistMigrated = Array.isArray(loadedHeist) && loadedHeist.some(p => Number(p?.heist?.match?.affixRulesVersion || 1) < 2)
+      // 航海海图制作已迁入“过期赛季”独立管理；地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。
+      mapRollingKind.value = savedMapRollingKind === 'heist' ? 'heist' : 'atlas'
 
       if (!mapPresets.value.some(preset => preset.id === currentMapPresetId.value)) currentMapPresetId.value = 'default'
       if (!chartPresets.value.some(preset => preset.id === currentChartPresetId.value)) currentChartPresetId.value = 'default'
 
-      if (!savedHeist || !savedChartPresets || !savedEssencePresets || !savedHarvestPresets || !savedInitialChecks || loadedMapPresets?.some(preset => preset.map?.chart || preset.map?.activeKind)) {
+      if (!savedHeist || heistMigrated || savedMapRollingKind === 'chart' || !savedChartPresets || !savedEssencePresets || !savedHarvestPresets || !savedInitialChecks || loadedMapPresets?.some(preset => preset.map?.chart || preset.map?.activeKind)) {
         savePresets()
       }
     } catch (error) {

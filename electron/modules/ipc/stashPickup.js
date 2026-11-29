@@ -51,7 +51,8 @@ export function registerStashPickupHandlers(manager, window, { interfaceDetectio
       purpose: 'stash-pickup-grid',
       title: '框选完整的仓库取件网格区域',
       hint: '贴近目标仓库网格外边框，从左上角拖到右下角，包含全部格子，按 Esc 取消',
-      minimumSize: { width: 200, height: 200 }
+      minimumSize: { width: 200, height: 200 },
+      captureImage: false
     })
     if (result?.canceled) return result
     if (result?.success === false) throw Object.assign(new Error(result.error?.message || '框选失败'), { code: result.error?.code })

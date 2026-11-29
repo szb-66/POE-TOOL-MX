@@ -190,8 +190,11 @@ export class MapTrackerService {
     await this.persistCurrentTransition(); return this.publish()
   }
   setForeground(value) { this.foreground = value === true; this.machine?.setForeground(this.foreground, this.now()); return this.publish() }
+  isStashCollectionActive() {
+    return Boolean(!this.stopping && this.settings?.enabled && !this.settings?.paused && this.settings?.enhancements?.loot)
+  }
   recordStashedItem(item, eventId) {
-    if (this.stopping || !this.settings.enabled || this.settings.paused || !this.settings.enhancements.loot) return Promise.resolve(false)
+    if (!this.isStashCollectionActive()) return Promise.resolve(false)
     if (this.stashEvents.some(entry => entry.id === eventId)) return Promise.resolve(true)
     if (this.pendingStashEvents.has(eventId)) return this.pendingStashEvents.get(eventId)
     const event = { ...sanitizeTrackedItem(item), id: eventId, recordedAt: new Date(this.now()).toISOString() }

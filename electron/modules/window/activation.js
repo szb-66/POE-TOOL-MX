@@ -170,6 +170,47 @@ print(json.dumps({"title": actual_title, "processName": actual_process}, ensure_
  * Outputs: 始终 resolve 结构化结果；不抛出子进程错误。
  * Edge cases: Python 缺失、权限不匹配、目标变化、超时均失败关闭。
  */
+function runLocalWindowsGameActivation({ pythonPath, scriptPath, args, execFileImpl }) {
+  return new Promise(resolve => {
+    const finish = (result) => resolve(result)
+    try {
+      execFileImpl(
+        pythonPath,
+        [scriptPath, ...args],
+        {
+          windowsHide: true,
+          timeout: WINDOWS_GAME_ACTIVATION_TIMEOUT_MS,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PYTHONIOENCODING: 'utf-8',
+            PYTHONUTF8: '1'
+          }
+        },
+        (error, stdout = '') => {
+          if (error) {
+            return finish({
+              success: false,
+              code: WINDOWS_EXIT_CODE_MAP[Number(error.code)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
+            })
+          }
+          let target
+          try { target = JSON.parse(String(stdout).trim() || '{}') } catch {}
+          finish({ success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target })
+        }
+      )
+    } catch {
+      finish({ success: false, code: WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR })
+    }
+  })
+}
+
+/**
+ * Purpose: 通过内置脚本查找并激活 Windows 下的游戏窗口，必要时自动回退至提权自动化宿主。
+ * Inputs: { pythonPath, titles, processNames, execFileImpl }
+ * Outputs: Promise<{ success, code, target? }>
+ * Edge cases: 普通权限面对管理员游戏返回退出码 24 时，立即通过提权宿主重试而不缓存普通权限。
+ */
 export async function activateWindowsGameWindow({
   pythonPath,
   titles,
@@ -179,7 +220,8 @@ export async function activateWindowsGameWindow({
   if (!pythonPath || typeof execFileImpl !== 'function') {
     return { success: false, code: WINDOW_ACTIVATION_CODES.PYTHON_UNAVAILABLE }
   }
-  if (execFileImpl === execFile && getElevatedAutomation()) {
+  const broker = execFileImpl === execFile ? getElevatedAutomation() : null
+  if (broker) {
     const scriptPath = resolveBundledScriptPath('activate_game_window.py', {
       isPackaged: Boolean(process.resourcesPath && !process.defaultApp),
       resourcesPath: process.resourcesPath
@@ -212,14 +254,29 @@ export async function activateWindowsGameWindow({
         return { success: false, code: WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR }
       }
     }
-    const first = await runViaBroker(false)
-    if (first) {
-      if (!first.success && first.code === WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH) {
-        const retried = await runViaBroker(true)
-        if (retried) return retried
-      }
-      return first
+    // 高权限 Host 已连接时直接复用命名管道；否则优先本地执行一次 activate_game_window.py
+    // （脚本内部自带权限校验并返回退出码 24），避免额外冷启动权限探测 Python 子进程。
+    if (broker.hasActiveConnection?.()) {
+      const elevated = await runViaBroker(false)
+      if (elevated) return elevated
     }
+    const localResult = await runLocalWindowsGameActivation({
+      pythonPath,
+      scriptPath,
+      args,
+      execFileImpl
+    })
+    if (localResult.success) {
+      if (localResult.target?.elevated === false) {
+        broker.markStandardGameElevation?.()
+      }
+      return localResult
+    }
+    if (localResult.code === WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH) {
+      const retried = await runViaBroker(true)
+      if (retried) return retried
+    }
+    return localResult
   }
   return new Promise(resolve => {
     const finish = (result) => resolve(result)

@@ -1374,8 +1374,9 @@ test('国际服使用回退词库时地图联想保存并匹配用户看到的�
 test('地图黑白名单界面使用可自由编辑的分类自动完成', () => {
   const panel = readFileSync(new URL('../src/domains/map/components/MapRollingProfilePanel.vue', import.meta.url), 'utf8')
   const view = readFileSync(new URL('../src/domains/map/MapView.vue', import.meta.url), 'utf8')
-  assert.equal((panel.match(/<el-autocomplete/g) || []).length, 2)
+  assert.equal((panel.match(/<el-autocomplete/g) || []).length, 3)
   assert.match(panel, /v-model="profile\.match\.blacklist\[index\]"/)
+  assert.match(panel, /v-model="requiredModsList\[index\]"/)
   assert.match(panel, /v-model="profile\.match\.whitelist\[index\]"/)
   assert.match(panel, /:fetch-suggestions="fetchSuggestions"/)
   assert.match(panel, /:trigger-on-focus="false"/)

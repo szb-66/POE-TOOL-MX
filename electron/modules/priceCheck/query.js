@@ -27,9 +27,40 @@ const CLASSIC_INFLUENCE_STAT_IDS = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map(({
 const MAP_REWARD_STATS = [
   ['moreMaps', '更多地图', 'pseudo.pseudo_map_more_map_drops'],
   ['moreScarabs', '更多圣甲虫', 'pseudo.pseudo_map_more_scarab_drops'],
-  ['moreCurrency', '更多通货', 'pseudo.pseudo_map_more_currency_drops']
+  ['moreThreads', '更多丝线', 'pseudo.pseudo_map_more_thread_drops'],
+  ['moreCurrency', '更多通货', 'pseudo.pseudo_map_more_currency_drops'],
+  ['moreDivinationCards', '更多命运卡', 'pseudo.pseudo_map_more_card_drops']
 ]
 const MAP_REWARD_STAT_IDS = new Set(MAP_REWARD_STATS.map(([, , id]) => id))
+const INFORMATION_IDS = new Set([...MAP_REWARD_STATS.map(([field]) => field), 'alternateQuality'])
+const JEWELLERY_CATEGORIES = new Set(['accessory.ring', 'accessory.amulet', 'accessory.belt'])
+const ALTERNATE_QUALITY_DEFINITIONS = Object.freeze([
+  { id: 'pseudo.pseudo_map_quality_rarity', scope: 'map', cn: '品质（稀有度）', en: 'Quality (Rarity)', qualifiers: ['Rarity', '稀有度'] },
+  { id: 'pseudo.pseudo_map_quality_pack_size', scope: 'map', cn: '品质（怪物群规模）', en: 'Quality (Pack Size)', qualifiers: ['Pack Size', '怪物群规模', '规模', '怪物群大小'] },
+  { id: 'pseudo.pseudo_map_quality_cards', scope: 'map', cn: '品质（命运卡）', en: 'Quality (Divination Cards)', qualifiers: ['Divination Cards', '命运卡', '命運卡'] },
+  { id: 'pseudo.pseudo_map_quality_scarabs', scope: 'map', cn: '品质（圣甲虫）', en: 'Quality (Scarabs)', qualifiers: ['Scarabs', '圣甲虫', '聖甲蟲'] },
+  { id: 'pseudo.pseudo_map_quality_currency', scope: 'map', cn: '品质（通货）', en: 'Quality (Currency)', qualifiers: ['Currency', '通货', '通货物品', '通貨', '通貨物品'] },
+  { id: 'pseudo.pseudo_jewellery_elemental_quality', scope: 'jewellery', cn: '品质（元素伤害词缀）', en: 'Quality (Elemental Damage Modifiers)', qualifiers: ['Elemental Damage Modifiers', '元素伤害词缀', '元素傷害詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_caster_quality', scope: 'jewellery', cn: '品质（施法词缀）', en: 'Quality (Caster Modifiers)', qualifiers: ['Caster Modifiers', '施法词缀', '法术词缀', '法術詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_attack_quality', scope: 'jewellery', cn: '品质（攻击词缀）', en: 'Quality (Attack Modifiers)', qualifiers: ['Attack Modifiers', '攻击词缀', '攻擊詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_defense_quality', scope: 'jewellery', cn: '品质（防御词缀）', en: 'Quality (Defence Modifiers)', qualifiers: ['Defence Modifiers', 'Defense Modifiers', '防御词缀', '防禦詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_resource_quality', scope: 'jewellery', cn: '品质（生命和魔力词缀）', en: 'Quality (Life and Mana Modifiers)', qualifiers: ['Life and Mana Modifiers', '生命和魔力词缀', '生命和魔力詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_resistance_quality', scope: 'jewellery', cn: '品质（抗性词缀）', en: 'Quality (Resistance Modifiers)', qualifiers: ['Resistance Modifiers', '抗性词缀', '抗性詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_attribute_quality', scope: 'jewellery', cn: '品质（属性词缀）', en: 'Quality (Attribute Modifiers)', qualifiers: ['Attribute Modifiers', '属性词缀', '能力值词缀', '能力值詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_physical_chaos_quality', scope: 'jewellery', cn: '品质（物理伤害和混沌伤害词缀）', en: 'Quality (Physical and Chaos Damage Modifiers)', qualifiers: ['Physical and Chaos Damage Modifiers', '物理伤害和混沌伤害词缀', '物理和混沌伤害词缀', '物理和混沌傷害詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_speed_quality', scope: 'jewellery', cn: '品质（速度词缀）', en: 'Quality (Speed Modifiers)', qualifiers: ['Speed Modifiers', '速度词缀', '速度詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_critical_quality', scope: 'jewellery', cn: '品质（暴击词缀）', en: 'Quality (Critical Modifiers)', qualifiers: ['Critical Modifiers', '暴击词缀', '暴擊詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_prefix_quality', scope: 'jewellery', cn: '品质（前缀）', en: 'Quality (Prefix Modifiers)', qualifiers: ['Prefix Modifiers', '前缀', '前缀词缀', '前綴', '前綴詞綴'] },
+  { id: 'pseudo.pseudo_jewellery_suffix_quality', scope: 'jewellery', cn: '品质（后缀）', en: 'Quality (Suffix Modifiers)', qualifiers: ['Suffix Modifiers', '后缀', '后缀词缀', '後綴', '後綴詞綴'] }
+])
+const ALTERNATE_QUALITY_STAT_IDS = new Set(ALTERNATE_QUALITY_DEFINITIONS.map((entry) => entry.id))
+const ALTERNATE_QUALITY_BY_QUALIFIER = new Map(
+  ALTERNATE_QUALITY_DEFINITIONS.flatMap((entry) => entry.qualifiers.map((q) => [q.toLowerCase(), entry]))
+)
+const isAlternateQualityStat = (stat) => stat?.type === 'pseudo' && (
+  ALTERNATE_QUALITY_STAT_IDS.has(stat.id) ||
+  /^pseudo\.pseudo_(?:map_quality_|jewellery_[a-z0-9_]+_quality$)/.test(String(stat.id || ''))
+)
 const catalogStatRefIndexes = new WeakMap()
 
 const safeText = (value, max = 180) => String(value || '').trim().slice(0, max)
@@ -343,6 +374,7 @@ export function refreshPseudoStats(model, catalog, options = {}) {
   const rawStats = (model.stats || []).filter((stat) => stat.type !== 'pseudo')
   const influenceStats = (model.stats || []).filter((stat) => CLASSIC_INFLUENCE_STAT_IDS.has(stat.id))
   const rewardStats = (model.stats || []).filter((stat) => MAP_REWARD_STAT_IDS.has(stat.id))
+  const alternateQualityStats = (model.stats || []).filter(isAlternateQualityStat)
   const logbookStats = (model.stats || []).filter(isLogbookStat)
   const previous = new Map((model.stats || []).filter((stat) => stat.type === 'pseudo').map((stat) => [stat.id, stat]))
   const protectedKeys = new Set(rawStats
@@ -366,7 +398,7 @@ export function refreshPseudoStats(model, catalog, options = {}) {
   for (const stat of rawStats) {
     if (absorbedKeys.has(stat.key) && !protectedKeys.has(stat.key)) stat.enabled = false
   }
-  model.stats = [...generated.stats, ...rewardStats, ...influenceStats, ...rawStats, ...logbookStats]
+  model.stats = [...generated.stats, ...rewardStats, ...alternateQualityStats, ...influenceStats, ...rawStats, ...logbookStats]
   return model
 }
 
@@ -437,7 +469,10 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     // (for example “艾尔雷恩的影匿”), not by the placeholder line “影匿前缀”.
     const resolutionText = type === 'veiled' && modifier.name ? modifier.name : text
     const combinedResolution = resolveCatalogStat(catalog, tradeStatText(resolutionText), type, context)
-    const effects = combinedResolution.match || combinedResolution.candidates.length
+    // A multi-line block whose lead line ends with a colon introduces conditional sub-effects;
+    // never split it into standalone lines or the effect line will mis-match an unconditional stat.
+    const isConditionalMultiline = lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
+    const effects = combinedResolution.match || combinedResolution.candidates.length || isConditionalMultiline
       ? [{ text, resolution: combinedResolution }]
       : (lines.length > 1 ? lines : [text]).map((effectText) => ({
           text: effectText,
@@ -679,6 +714,55 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       tier: null, tags: [], enabled: false, values: [value],
       valueMultiplier: 1, min: value, max: undefined, sources: []
     })
+  }
+  const alternateQualityValue = Number(item.alternateQuality?.value)
+  if (Number.isFinite(alternateQualityValue) && alternateQualityValue > 0) {
+    const rawLabel = safeText(item.alternateQuality?.label, 80)
+    const qualifier = safeText(item.alternateQuality?.qualifier, 60)
+    const definition = ALTERNATE_QUALITY_BY_QUALIFIER.get(qualifier.toLowerCase()) || null
+    const categoryScope = officialCategory?.category === 'map'
+      ? 'map'
+      : (JEWELLERY_CATEGORIES.has(officialCategory?.category) ? 'jewellery' : '')
+    let matchedId = definition && definition.scope === categoryScope && catalog && catalogHasStat(catalog, definition.id, 'pseudo')
+      ? definition.id
+      : ''
+    if (!matchedId && categoryScope && catalog && rawLabel) {
+      const dynamic = resolveCatalogStat(catalog, `${rawLabel}: ${alternateQualityValue}%`, 'pseudo').match
+      const expectedPrefix = categoryScope === 'map' ? 'pseudo.pseudo_map_quality_' : 'pseudo.pseudo_jewellery_'
+      if (dynamic?.id?.startsWith(expectedPrefix) && catalogHasStat(catalog, dynamic.id, 'pseudo')) {
+        matchedId = dynamic.id
+      }
+    }
+    const displayLabel = definition
+      ? (catalog?.locale === 'en' ? definition.en : definition.cn)
+      : (rawLabel || (qualifier ? `品质（${qualifier}）` : '品质'))
+    if (matchedId) {
+      const refs = catalogRefsForStat(catalog, matchedId, 'pseudo') || []
+      model.stats.push({
+        key: `alternate-quality:${matchedId}`,
+        id: matchedId,
+        label: displayLabel,
+        text: `${displayLabel}: +${alternateQualityValue}%`,
+        type: 'pseudo',
+        refs,
+        ref: refs.length === 1 ? refs[0] : null,
+        tier: null,
+        tags: [],
+        enabled: false,
+        values: [alternateQualityValue],
+        valueMultiplier: 1,
+        min: alternateQualityValue,
+        max: undefined,
+        sources: []
+      })
+    } else {
+      model.information.push({
+        id: 'alternateQuality',
+        label: rawLabel || displayLabel,
+        value: alternateQualityValue,
+        suffix: '%'
+      })
+    }
   }
   refreshPseudoStats(model, catalog, options)
   if (isLogbook) addLogbookStats(model, item.logbookRegions, catalog, options.initialSelection !== 'none')
@@ -1148,7 +1232,7 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       label: safeText(entry.label, 80),
       value: safeNumber(entry.value) || 0,
       suffix: safeText(entry.suffix, 8)
-    })).filter((entry) => ['moreMaps', 'moreScarabs', 'moreCurrency'].includes(entry.id)) : [],
+    })).filter((entry) => INFORMATION_IDS.has(entry.id)) : [],
     stats,
     unknownStats: Array.isArray(value.unknownStats) ? value.unknownStats.slice(0, 24).map((unknown) => {
       const type = safeText(unknown.type, 24)

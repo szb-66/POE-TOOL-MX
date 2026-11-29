@@ -719,7 +719,8 @@ async function startApplication() {
   interfaceDetection = new InterfaceDetectionCoordinator({
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,
-    logger: startupLog
+    logger: startupLog,
+    titleRegistryPath: serverMode.dataPath('interface-titles.json')
   })
   const chaosAuth = new PoeCnAuthService({
     session: poeCnSession, server: serverMode.server,

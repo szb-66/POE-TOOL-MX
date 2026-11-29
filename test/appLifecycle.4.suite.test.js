@@ -278,7 +278,7 @@ test('国际服可信生成只接收主进程汉化版本，保留海图预设�
   }
 })
 
-function handlerHarness(t, { active = false, pythonAvailable = true } = {}) {
+function handlerHarness(t, { active = false, pythonAvailable = true, activateGameWindow = null } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'trusted-script-ipc-'))
   t.after(() => {
     assert.equal(path.dirname(directory), path.resolve(os.tmpdir()))
@@ -322,7 +322,14 @@ function handlerHarness(t, { active = false, pythonAvailable = true } = {}) {
     killPythonProcessTree: async () => { effects.kills += 1; return true },
     getCurrentScriptProcess: () => current, getCurrentScriptMode: () => 'items',
     setCurrentScriptProcess: child => { current = child }, clearCurrentScriptProcess: () => { effects.clears += 1; current = null }
-  }, { getMainWindow: () => window, getOverlayWindow: () => overlay, activateGameWindow: async () => { effects.activations += 1; return { success: true } } }, {
+  }, {
+    getMainWindow: () => window,
+    getOverlayWindow: () => overlay,
+    activateGameWindow: async () => {
+      effects.activations += 1
+      return activateGameWindow ? activateGameWindow() : { success: true }
+    }
+  }, {
     getFilePaths: () => files,
     startFileWatcher: preset => effects.watcherPresets.push(preset),
     stopFileWatcher: () => { effects.watcherStops += 1 }
@@ -456,6 +463,38 @@ test('缺少新任务所需的Python依赖时保留已有制作进程和文件�
   assert.equal(harness.effects.clears, 0)
   assert.equal(harness.effects.watcherStops, 0)
   assert.deepEqual(harness.effects.launches, [])
+})
+
+test('并发重复触发制作启动时拒绝重叠启动，完成后可恢复再次启动', async t => {
+  let releaseActivation
+  let gateCount = 0
+  const harness = handlerHarness(t, {
+    activateGameWindow: () => {
+      gateCount += 1
+      if (gateCount === 1) {
+        return new Promise(resolve => {
+          releaseActivation = () => resolve({ success: true })
+        })
+      }
+      return { success: true }
+    }
+  })
+  const handler = harness.handlers.get('generate-and-execute-script')
+  const firstPromise = handler({ sender: harness.window.webContents }, request())
+  while (!releaseActivation) await new Promise(resolve => setImmediate(resolve))
+  const second = await handler({ sender: harness.window.webContents }, request())
+  assert.equal(second.success, false)
+  assert.equal(second.code, 'SCRIPT_START_IN_PROGRESS')
+  assert.equal(harness.effects.launches.length, 0)
+
+  releaseActivation()
+  const first = await firstPromise
+  assert.equal(first.success, true, first.error)
+  assert.equal(harness.effects.launches.length, 1)
+
+  const third = await handler({ sender: harness.window.webContents }, request())
+  assert.equal(third.success, true, third.error)
+  assert.equal(harness.effects.launches.length, 2)
 })
 
 test('生成脚本及直接依赖被列入应用资源', () => {

@@ -230,6 +230,12 @@ STASH_SETTLE_SECONDS = float({{STASH_SETTLE_MS}}) / 1000.0
 
 # 复制成功（有序列号证据）但文本未变化的哨兵：区别于"没有复制到内容"
 CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
+POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
+POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
+ACTION_RETRY_BACKOFF_SECONDS = 0.12
+MAX_CONSECUTIVE_ACTION_FAILURES = 5
+_post_currency_settle_seconds = None
 FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
 SELECTOR_PROCESS_POLL_INTERVAL_SECONDS = 0.05
@@ -240,6 +246,12 @@ required_currency_types = {{REQUIRED_CURRENCY_TYPES}}
 localization_snapshot = json.loads({{LOCALIZATION_SNAPSHOT_JSON}})
 currency_expected_names = {{CURRENCY_EXPECTED_NAMES}}
 verified_currency_types = set()
+currency_remaining_counts = {}
+last_currency_error = None
+_last_accepted_item_text = None
+_consecutive_identical_item_reads = 0
+specialized_essence_remaining = None
+specialized_essence_name = ""
 fatal_error_reason = None
 foreground_failure_emitted = False
 crafting_operation_session_id = f"items-{os.getpid()}-{time.time_ns()}"
@@ -673,11 +685,17 @@ def prepare_batch_target_just_in_time(target, eldritch_enabled=False):
             return None, "skipped"
         print(f"[准备] {prefix} 未鉴定，使用知识卷轴")
         if not apply_currency("wisdom"):
+            if not is_running or globals().get("last_currency_error"):
+                return None, "fatal"
             fail_item_runtime("使用知识卷轴鉴定物品失败", "ITEM_IDENTIFY_FAILED")
             return None, "fatal"
         result = read_current_item()
         if not is_running:
             return None, "fatal"
+        if isinstance(result, dict) and (result.get("unchanged") or result.get("isUnidentified", False)):
+            detector = globals().get("detect_depleted_currency")
+            if callable(detector) and detector(["wisdom"]):
+                return None, "fatal"
         if not isinstance(result, dict) or result.get("error"):
             if is_fatal_item_error(result):
                 fail_item_runtime(f"{prefix} 鉴定后解析失败：{result.get('error')}", result.get("errorCode"))
@@ -779,10 +797,16 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
                     record_batch_skip(target, f"{prefix} 未鉴定，古灵隐式制作已跳过", "ITEM_UNIDENTIFIED")
                     continue
                 if not apply_currency("wisdom"):
+                    if not is_running or globals().get("last_currency_error"):
+                        return False
                     return fail_item_runtime("使用知识卷轴鉴定物品失败", "ITEM_IDENTIFY_FAILED")
                 result = read_current_item()
                 if not is_running:
                     return False
+                if isinstance(result, dict) and (result.get("unchanged") or result.get("isUnidentified", False)):
+                    detector = globals().get("detect_depleted_currency")
+                    if callable(detector) and detector(["wisdom"]):
+                        return False
                 if is_fatal_item_error(result):
                     return fail_item_runtime(f"{prefix} 鉴定后解析失败：{result.get('error')}", result.get("errorCode"))
                 if not isinstance(result, dict) or result.get("error") or result.get("isUnidentified", False):
@@ -818,10 +842,18 @@ def preflight_batch_targets():
 # 主函数
 def start_crafting():
     # 开始制作
-    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info
+    global is_running, fatal_error_reason, item_position, batch_current_target, last_item_skip_info, _post_currency_settle_seconds, last_currency_error, _last_accepted_item_text, _consecutive_identical_item_reads, specialized_essence_remaining, specialized_essence_name
     is_running = True
+    _post_currency_settle_seconds = None
+    last_currency_error = None
+    _last_accepted_item_text = None
+    _consecutive_identical_item_reads = 0
+    specialized_essence_remaining = None
+    specialized_essence_name = ""
     if "verified_currency_types" in globals():
         verified_currency_types.clear()
+    if "currency_remaining_counts" in globals():
+        currency_remaining_counts.clear()
     
     # 注册停止快捷键监听
     try:
@@ -1060,6 +1092,198 @@ def release_shift_if_held():
     is_shift_held = False
     time.sleep(RELEASE_SETTLE_SECONDS)
 
+def parse_currency_stack_size(clipboard_text, _stack_re_cache={}):
+    """从剪贴板通货文本中解析当前堆叠数量（支持简中/繁中/英文及千分位逗号）。"""
+    if not clipboard_text:
+        return None
+    if not _stack_re_cache:
+        import re
+        _stack_re_cache["re"] = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
+    match = _stack_re_cache["re"].search(str(clipboard_text))
+    if not match:
+        return None
+    try:
+        return max(0, int(match.group(1).replace(",", "")))
+    except Exception:
+        return None
+
+def record_currency_stack_size(currency, clipboard_text):
+    if not currency:
+        return None
+    count = parse_currency_stack_size(clipboard_text)
+    if count is not None:
+        currency_remaining_counts[currency] = count
+    return count
+
+def reset_identical_read_counter():
+    global _consecutive_identical_item_reads
+    _consecutive_identical_item_reads = 0
+
+def fail_currency_depleted(currency, custom_label=None):
+    global is_running, fatal_error_reason, last_currency_error
+    cname = custom_label or (CURRENCY_NAMES.get(currency, currency) if "CURRENCY_NAMES" in globals() else str(currency or "通货"))
+    reason = f"{cname}已用完，已自动停止制作"
+    last_currency_error = {"code": "CURRENCY_DEPLETED", "reason": reason, "currency": currency or "essence"}
+    emit_fn = globals().get("emit_crafting_operation")
+    if callable(emit_fn):
+        emit_fn("input", currency or "essence", "failed", "CURRENCY_DEPLETED", reason)
+    fail_fn = globals().get("fail_item_runtime")
+    if callable(fail_fn):
+        return fail_fn(reason, "CURRENCY_DEPLETED")
+    fatal_error_reason = reason
+    is_running = False
+    print(f"[停止] {reason}")
+    return False
+
+def verify_currency_available(currency):
+    """按需实时核验通货坐标下是否仍有可用目标通货；有剩余时同步刷新库存计数。"""
+    if not currency or GetClipboardSequenceNumber is None:
+        return {"available": True, "depleted": False, "uncertain": True}
+    pos = currency_positions.get(currency)
+    if not pos or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not move_mouse(int(pos["x"]), int(pos["y"])):
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        sequence_before = GetClipboardSequenceNumber()
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        before_text = str(pyperclip.paste() or "")
+    except Exception:
+        before_text = ""
+    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    if not is_running:
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not clipboard_text:
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    try:
+        if GetClipboardSequenceNumber() == sequence_before:
+            currency_remaining_counts[currency] = 0
+            return {"available": False, "depleted": True, "remaining": 0}
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    actual = detected_item_name(copied_item_header(clipboard_text))
+    if not currency_identity_matches(currency, actual):
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
+    remaining = parse_currency_stack_size(clipboard_text)
+    if remaining is not None:
+        currency_remaining_counts[currency] = remaining
+        if remaining <= 0:
+            return {"available": False, "depleted": True, "remaining": 0}
+    return {"available": True, "depleted": False, "remaining": remaining}
+
+def ensure_currency_available(currency):
+    """第一层拦截：仅在内存追踪库存归零时实时复核通货格，正常有库存时 O(1) 零开销放行。"""
+    counts = globals().get("currency_remaining_counts")
+    if not isinstance(counts, dict) or currency not in counts:
+        return True
+    remaining = counts.get(currency)
+    if remaining is None or remaining > 0:
+        return True
+    verifier = globals().get("verify_currency_available")
+    if not callable(verifier):
+        return True
+    status = verifier(currency)
+    if isinstance(status, dict) and status.get("depleted"):
+        fail_currency_depleted(currency)
+        return False
+    return True
+
+def detect_depleted_currency(currencies):
+    """第二层兜底：当通货使用后物品无变化时，按顺序实时核验涉及的通货格是否已耗尽。"""
+    verifier = globals().get("verify_currency_available")
+    if not callable(verifier):
+        return None
+    for currency in currencies:
+        if not currency:
+            continue
+        status = verifier(currency)
+        if isinstance(status, dict) and status.get("depleted"):
+            fail_currency_depleted(currency)
+            return dict(globals().get("last_currency_error") or {"errorCode": "CURRENCY_DEPLETED", "currency": currency})
+    return None
+
+def check_identical_read_depletion(currency, threshold=3):
+    """插槽/古灵等允许同文本的流程：连续多次读取到完全相同物品文本时反查通货格，真耗尽则停机，仅随机撞同则刷新库存继续。"""
+    global _consecutive_identical_item_reads
+    if _consecutive_identical_item_reads < max(1, int(threshold)):
+        return False
+    _consecutive_identical_item_reads = 0
+    return bool(detect_depleted_currency([currency]))
+
+def verify_specialized_essence_available():
+    """按需实时核验精华制作的目标精华格是否仍有剩余精华。"""
+    global specialized_essence_remaining
+    if GetClipboardSequenceNumber is None:
+        return {"available": True, "depleted": False, "uncertain": True}
+    pos = globals().get("action_position") or {}
+    if not pos or (int(pos.get("x", 0)) == 0 and int(pos.get("y", 0)) == 0):
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not move_mouse(int(pos["x"]), int(pos["y"])):
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        sequence_before = GetClipboardSequenceNumber()
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    try:
+        before_text = str(pyperclip.paste() or "")
+    except Exception:
+        before_text = ""
+    clipboard_text = send_copy_command(sequence_before, before_text, allow_unchanged_text=True)
+    if not is_running:
+        return {"available": True, "depleted": False, "uncertain": True}
+    if not clipboard_text:
+        specialized_essence_remaining = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    try:
+        if GetClipboardSequenceNumber() == sequence_before:
+            specialized_essence_remaining = 0
+            return {"available": False, "depleted": True, "remaining": 0}
+    except Exception:
+        return {"available": True, "depleted": False, "uncertain": True}
+    actual = normalized_copied_item_name(detected_item_name(copied_item_header(clipboard_text)))
+    expected_name = str(globals().get("specialized_essence_name") or "").strip()
+    if expected_name and actual != expected_name:
+        specialized_essence_remaining = 0
+        return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
+    remaining = parse_currency_stack_size(clipboard_text)
+    if remaining is not None:
+        specialized_essence_remaining = remaining
+        if remaining <= 0:
+            return {"available": False, "depleted": True, "remaining": 0}
+    return {"available": True, "depleted": False, "remaining": remaining}
+
+def record_specialized_essence_usage():
+    global specialized_essence_remaining
+    if specialized_essence_remaining is not None:
+        specialized_essence_remaining = max(0, int(specialized_essence_remaining) - 1)
+
+def ensure_specialized_essence_available():
+    remaining = globals().get("specialized_essence_remaining")
+    if remaining is None or remaining > 0:
+        return True
+    verifier = globals().get("verify_specialized_essence_available")
+    if not callable(verifier):
+        return True
+    status = verifier()
+    if isinstance(status, dict) and status.get("depleted"):
+        fail_currency_depleted("essence", custom_label=str(globals().get("specialized_essence_name") or "目标精华"))
+        return False
+    return True
+
+def detect_depleted_specialized_essence():
+    verifier = globals().get("verify_specialized_essence_available")
+    if not callable(verifier):
+        return False
+    status = verifier()
+    if isinstance(status, dict) and status.get("depleted"):
+        fail_currency_depleted("essence", custom_label=str(globals().get("specialized_essence_name") or "目标精华"))
+        return True
+    return False
+
 def _quick_probe_currency_at_position(currency):
     """快速探测单个通货坐标是否已处于通货页；命中返回 True 并记录已验，不触发失败事件。"""
     if not currency or GetClipboardSequenceNumber is None:
@@ -1088,6 +1312,9 @@ def _quick_probe_currency_at_position(currency):
     actual = detected_item_name(copied_item_header(clipboard_text))
     if currency_identity_matches(currency, actual):
         verified_currency_types.add(currency)
+        recorder = globals().get("record_currency_stack_size")
+        if callable(recorder):
+            recorder(currency, clipboard_text)
         return True
     return False
 
@@ -1224,6 +1451,9 @@ def emit_crafting_operation(phase, action, outcome, code="", summary=""):
 def record_currency_usage(currency):
     if currency not in CURRENCY_NAMES:
         return False
+    counts = globals().get("currency_remaining_counts")
+    if isinstance(counts, dict) and currency in counts and counts[currency] is not None:
+        counts[currency] = max(0, int(counts[currency]) - 1)
     print("EVENT " + json.dumps({
         "event": "crafting-currency-used",
         "mode": "items",
@@ -1370,6 +1600,9 @@ def preflight_required_currencies():
                 failure_code="CURRENCY_TYPE_MISMATCH"
             )
         verified_currency_types.add(currency)
+        recorder = globals().get("record_currency_stack_size")
+        if callable(recorder):
+            recorder(currency, clipboard_text)
         print(f"[预检] {expected}验证通过")
 
     print("EVENT " + json.dumps({
@@ -1380,6 +1613,49 @@ def preflight_required_currencies():
     }, ensure_ascii=False), flush=True)
     print("[预检] 固定通货全部验证通过，开始正式制作")
     return True
+
+def current_post_currency_settle_seconds():
+    """返回本次制作会话的通货生效等待时长（单调不降，避免运行中节拍突然加快）。"""
+    global _post_currency_settle_seconds
+    base = max(
+        float(globals().get("POST_CURRENCY_SETTLE_MIN_SECONDS", 0.08)),
+        float(globals().get("mouse_move_delay", 0.04) or 0.0)
+    )
+    current = globals().get("_post_currency_settle_seconds")
+    if current is None or current < base:
+        _post_currency_settle_seconds = base
+        return base
+    return float(current)
+
+def wait_after_currency_apply():
+    """通货点击后留出服务端回包与客户端 tooltip 刷新窗口，保持每步频率稳定。"""
+    delay = current_post_currency_settle_seconds()
+    if delay > 0:
+        time.sleep(delay)
+
+def record_stale_copy_recheck_update():
+    """复核确认首次复制早于游戏刷新时，单调上调本会话的通货生效等待并保持恒定。"""
+    global _post_currency_settle_seconds
+    current = current_post_currency_settle_seconds()
+    cap = max(
+        float(globals().get("POST_CURRENCY_SETTLE_MAX_SECONDS", 0.20)),
+        float(globals().get("mouse_move_delay", 0.04) or 0.0)
+    )
+    step = float(globals().get("POST_CURRENCY_SETTLE_STEP_SECONDS", 0.03))
+    updated = min(cap, round(current + step, 3))
+    if updated > current:
+        _post_currency_settle_seconds = updated
+        print(f"[节拍] 检测到通货刷新慢于当前等待，已将生效等待稳定调整至 {int(round(updated * 1000))}ms")
+    return _post_currency_settle_seconds
+
+def wait_before_action_retry():
+    """鼠标移动或点击失败重试前做短退避，避免 0 等待空转狂飙。"""
+    delay = max(
+        float(globals().get("ACTION_RETRY_BACKOFF_SECONDS", 0.12)),
+        current_post_currency_settle_seconds()
+    )
+    if delay > 0:
+        time.sleep(delay)
 
 def apply_currency(currency_type):
     # 应用通货到物品上（每次重新获取通货，不使用Shift）
@@ -1399,7 +1675,8 @@ def apply_currency(currency_type):
         # 1. 移动到通货位置并右键点击 (Pick)
         # print(f"[操作] 获取通货: {currency_type}")
         if not right_click_currency(currency_type):
-            emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
+            if not globals().get("last_currency_error"):
+                emit_crafting_operation("input", currency_type, "failed", "CURRENCY_PICK_FAILED", f"未能取得{currency_name}")
             return False
             
         # 2. 移动到物品位置
@@ -1417,6 +1694,9 @@ def apply_currency(currency_type):
             emit_crafting_operation("input", currency_type, "failed", "ITEM_CLICK_FAILED", f"{currency_name}目标点击失败")
             return False
         record_currency_usage(currency_type)
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
         return True
         
     except Exception as e:
@@ -1519,6 +1799,10 @@ def right_click_currency(currency):
             currency,
             f"{currency_name}未经过本次启动预检，已在点击前停止制作"
         )
+
+    ensure_fn = globals().get("ensure_currency_available")
+    if callable(ensure_fn) and not ensure_fn(currency):
+        return False
     
     if currency not in currency_positions:
         print(f"[错误] 未配置通货坐标: {currency}")
@@ -1574,10 +1858,12 @@ def left_click_item():
 
 def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=False):
     # 发送 Ctrl+C 并返回本次复制确认过的文本；固定与自适应模式都不得按等待时间猜测成功。
+    ctrl_pressed = False
     try:
         if not require_game_foreground():
             return False
         keyboard_controller.press(Key.ctrl)
+        ctrl_pressed = True
         time.sleep(MODIFIER_SETTLE_SECONDS)
         if not require_game_foreground():
             return False
@@ -1586,16 +1872,18 @@ def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=Fals
         keyboard_controller.release('c')
         time.sleep(RELEASE_SETTLE_SECONDS)
         keyboard_controller.release(Key.ctrl)
+        ctrl_pressed = False
         time.sleep(RELEASE_SETTLE_SECONDS)
         return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
     except Exception as e:
         print(f"[错误] 发送复制命令失败: {e}")
-        # 发生错误时也要确保释放
-        try:
-            keyboard_controller.release(Key.ctrl)
-        except:
-            pass
         return False
+    finally:
+        if ctrl_pressed:
+            try:
+                keyboard_controller.release(Key.ctrl)
+            except:
+                pass
 
 def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
     # 返回同一次轮询中确认过的文本，避免确认后再次读取剪贴板产生竞态。
@@ -1642,6 +1930,9 @@ def read_clipboard_to_file(allow_unchanged_text=False, verify_freshness=False):
             recheck_text = capture_clipboard_text(False)
             if recheck_text and recheck_text != CLIPBOARD_TEXT_UNCHANGED and recheck_text != clipboard_text:
                 print("[验证] 复核取得较新文本，丢弃首次结果")
+                bump = globals().get("record_stale_copy_recheck_update")
+                if bump:
+                    bump()
                 clipboard_text = recheck_text
         if clipboard_text == CLIPBOARD_TEXT_UNCHANGED:
             return "unchanged"
@@ -1653,7 +1944,12 @@ def read_clipboard_to_file(allow_unchanged_text=False, verify_freshness=False):
 
 
 def _dispatch_clipboard_parse(clipboard_text):
-    global parse_request_sequence, pending_parse_request_id
+    global parse_request_sequence, pending_parse_request_id, _last_accepted_item_text, _consecutive_identical_item_reads
+    if clipboard_text == globals().get("_last_accepted_item_text"):
+        _consecutive_identical_item_reads = int(globals().get("_consecutive_identical_item_reads", 0)) + 1
+    else:
+        _last_accepted_item_text = clipboard_text
+        _consecutive_identical_item_reads = 0
     parse_request_sequence += 1
     pending_parse_request_id = parse_request_sequence
     payload = {
@@ -1911,9 +2207,15 @@ def prepare_item_for_crafting(identify_unidentified=True):
 
     print("[准备] 检测到未鉴定物品，使用知识卷轴")
     if not apply_currency("wisdom"):
+        if not is_running or globals().get("last_currency_error"):
+            return None
         return fail_item_preparation("使用知识卷轴鉴定物品失败", "ITEM_IDENTIFY_FAILED")
 
     result = read_current_item()
+    if isinstance(result, dict) and (result.get("unchanged") or result.get("isUnidentified", False)):
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector) and detector(["wisdom"]):
+            return None
     if result.get("error"):
         return fail_item_preparation(
             f"鉴定后无法重新读取物品：{result.get('error')}",

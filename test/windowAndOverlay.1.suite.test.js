@@ -1698,6 +1698,43 @@ test('手工区域修改仍清除对应采集元数据', () => {
   const store = readFileSync(new URL('../src/stores/interfaceDetection.js', import.meta.url), 'utf8')
   assert.match(store, /function setTemplateRegion\([\s\S]*inventoryCapture[\s\S]*save\(\)/)
 })
+
+test('框选窗口使用独立极简静态入口与轻量 preload，按需且后置截屏', () => {
+  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const pickerHtml = readFileSync(new URL('../electron/modules/window/picker/screenPicker.html', import.meta.url), 'utf8')
+  const pickerPreload = readFileSync(new URL('../electron/modules/window/picker/pickerPreload.cjs', import.meta.url), 'utf8')
+
+  assert.match(manager, /picker\/screenPicker\.html/)
+  assert.match(manager, /picker\/pickerPreload\.cjs/)
+  assert.match(manager, /--screen-picker-context=/)
+  assert.match(manager, /captureImage: options\.captureImage !== false/)
+  assert.match(manager, /if \(!session\.captureImage\)/)
+  assert.match(manager, /win\.hide\(\)/)
+  assert.match(manager, /captureSingleDisplay\(targetDisplay\)/)
+  assert.doesNotMatch(
+    manager.slice(manager.indexOf('async function runScreenPicker'), manager.indexOf('export function pickScreenCoordinate')),
+    /captureDisplays\(/
+  )
+
+  assert.match(pickerPreload, /--screen-picker-context=/)
+  assert.match(pickerPreload, /exposeInMainWorld\('screenPickerAPI'/)
+  assert.match(pickerHtml, /window\.screenPickerAPI/)
+  assert.match(pickerHtml, /confirmBtn\.addEventListener\('pointerdown',[\s\S]*stopPropagation/)
+  assert.match(pickerHtml, /'faustus-grid': \{ columns: 12, rows: 12 \}/)
+
+  for (const relative of [
+    '../electron/modules/ipc/faustus.js',
+    '../electron/modules/ipc/junfeng.js',
+    '../electron/modules/ipc/stashTabs.js',
+    '../electron/modules/ipc/stashPickup.js',
+    '../electron/modules/ipc/chaosRecipe.js',
+    '../src/domains/settings/SettingsView.vue',
+    '../src/domains/configurationGuide/ConfigurationIssueEditor.vue'
+  ]) {
+    const content = readFileSync(new URL(relative, import.meta.url), 'utf8')
+    assert.match(content, /pickScreenRegion\(\{[\s\S]*captureImage: false/, relative)
+  }
+})
 })()
 
 // === Merged from singleInstance.test.js ===

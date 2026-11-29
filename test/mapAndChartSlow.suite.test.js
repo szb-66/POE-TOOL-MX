@@ -106,8 +106,12 @@ test('类别、黑白名单及缺失属性在两端一致，邀请等级不显�
     [{ ...rare, isQuestItem: true }, config, false],
     [rare, { ...config, targetKind: 'chart' }, false],
     [rare, { ...config, targetKind: 'heist' }, false],
-    [rare, { ...config, match: { blacklist: ['脆弱'], whitelist: ['脆弱'] } }, false],
+    [rare, { ...config, match: { listPriority: 'whitelist', blacklist: ['脆弱'], whitelist: ['脆弱'] } }, true],
+    [rare, { ...config, match: { listPriority: 'blacklist', blacklist: ['脆弱'], whitelist: ['脆弱'] } }, false],
     [rare, { ...config, match: { blacklist: ['无限饥饿'], whitelist: ['脆弱'] } }, true],
+    [rare, { ...config, match: { requiredMods: ['脆弱'], requiredMode: 'all' } }, true],
+    [rare, { ...config, match: { requiredMods: ['脆弱', '不存在词缀'], requiredMode: 'all' } }, false],
+    [rare, { ...config, match: { requiredMods: ['脆弱', '不存在词缀'], requiredMode: 'atLeast', requiredCount: 1 } }, true],
     [rare, { ...config, match: { mandatoryStats: { quantity: { enabled: true, value: 68 }, rarity: { enabled: true, value: 41 } } } }, true],
     [rare, { ...config, match: { mandatoryStats: { packSize: { enabled: true, value: 1 } } } }, false]
   ]
@@ -290,21 +294,32 @@ test('五项固定大于等于，相等通过，未知指标拒绝', () => {
   }
 })
 
-test('契约蓝图必选挑选和黑白名单保持独立语义', () => {
+test('契约蓝图与异界地图统一必出词缀和黑白名单优先级语义', () => {
   const item = parseItemInfo(clipboard())
   const c = enable(enable(config(), 'quantity', 40), 'rarity', 20, 'optionalStats')
   assert.equal(matchMapRequirements(item, c).isMatch, true)
   c.match.selectedCount = 2
   assert.equal(matchMapRequirements(item, c).isMatch, false)
   c.match.selectedCount = 1
-  c.match.whitelist = ['冰霜']
-  assert.equal(matchMapRequirements(item, c).reason, 'whitelist')
-  c.match.whitelist = ['火焰']
+  // 必出词缀全部/至少N条均需与基底同时满足
+  c.match.requiredMods = ['冰霜']
+  assert.equal(matchMapRequirements(item, c).reason, 'required')
+  c.match.requiredMods = ['火焰']
   assert.equal(matchMapRequirements(item, c).isMatch, true)
+  c.match.requiredMods = ['火焰', '冰霜']
+  c.match.requiredMode = 'all'
+  assert.equal(matchMapRequirements(item, c).reason, 'required')
+  c.match.requiredMode = 'atLeast'
+  c.match.requiredCount = 1
+  assert.equal(matchMapRequirements(item, c).isMatch, true)
+  // 白名单优先时无视黑名单、基底与必出词缀直接放行
   c.match.blacklist = ['火焰']
+  c.match.whitelist = ['火焰']
+  c.match.listPriority = 'whitelist'
+  assert.equal(matchMapRequirements(item, c).reason, 'whitelist')
+  // 黑名单优先时同时命中黑名单与白名单由黑名单拦截
+  c.match.listPriority = 'blacklist'
   assert.equal(matchMapRequirements(item, c).reason, 'blacklist')
-  const legacy = { targetKind: 'atlas', match: { whitelist: ['冰霜'] } }
-  assert.equal(matchMapRequirements({ ...item, category: '地图' }, legacy).isMatch, true)
 })
 
 test('独立预设默认值、规范化和恢复隔离', () => {
@@ -492,7 +507,7 @@ ns={'json':json}
 for node in tree.body:
     if isinstance(node,ast.Assign) and any(isinstance(target,ast.Name) and target.id in ('localization_snapshot','map_config','currency_expected_names','CURRENCY_NAMES','currency_positions','required_currency_types') for target in node.targets):
         exec(compile(ast.Module(body=[node],type_ignores=[]),'generated.py','exec'),ns)
-    if isinstance(node,ast.FunctionDef) and node.name in ('rolling_target_label','item_matches_rolling_target','rolling_item_level_label','completed_map_result','failed_map_result','_explicit_affix_count','fill_rare_map_affixes','process_single_map','read_current_rolling_target','copied_item_header','detected_item_name','normalized_copied_item_name','currency_identity_matches','currency_expected_label','preflight_required_currencies'):
+    if isinstance(node,ast.FunctionDef) and node.name in ('rolling_target_label','item_matches_rolling_target','rolling_item_level_label','completed_map_result','failed_map_result','_explicit_affix_count','fill_rare_map_affixes','process_single_map','read_current_rolling_target','copied_item_header','detected_item_name','normalized_copied_item_name','currency_identity_matches','currency_expected_label','preflight_required_currencies','map_term_matches','expanded_map_terms','map_rule_matches','_map_term_matches_any','has_map_whitelist_match','has_map_blacklist_match','check_map_required_mods','should_fill_exalted_before_base','evaluate_map_requirements'):
         exec(compile(ast.Module(body=[node],type_ignores=[]),'generated.py','exec'),ns)
 results=[]
 for case in json.loads(${JSON.stringify(JSON.stringify(cases))}):
@@ -582,6 +597,107 @@ test('无汉化快照四类英文也可制作，统一类别不按地图阶级�
   const values=replay('alchemy',cases,{}).results
   assert.ok(values.every(value=>value.outcome.qualified && value.batchAccepted))
   values.forEach(value=>assert.deepEqual(value.events,['alchemy','stash']))
+})
+
+test('国际服加载与导入地图及契约预设时保留中文黑白名单词缀，不自动转为英文', () => {
+  const probe = `
+    import assert from 'node:assert/strict'
+    import { createPinia, setActivePinia } from 'pinia'
+    import { serverContext } from './shared/serverMode.js'
+    const storageMap = new Map()
+    globalThis.localStorage = {
+      getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+      setItem: (key, value) => { storageMap.set(key, String(value)) },
+      removeItem: key => { storageMap.delete(key) }
+    }
+    globalThis.window = { electronAPI: { serverContext: serverContext('international') } }
+    const { createDefaultMapConfig, createDefaultHeistConfig } = await import('./src/utils/mapPresetMigration.js')
+    const { usePresetStore } = await import('./src/stores/preset.js')
+    const { planPresetImport } = await import('./src/domains/settings/configTransfer/presets.js')
+
+    const mapCfg = createDefaultMapConfig()
+    mapCfg.match.blacklist = ['稀有怪物有无常之核', '避免元素异常状态']
+    mapCfg.match.whitelist = ['被怪物击中时中毒']
+    const heistCfg = createDefaultHeistConfig()
+    heistCfg.match.blacklist = ['被怪物击中时中毒']
+    heistCfg.match.whitelist = ['避免元素异常状态']
+    localStorage.setItem('mapPresets', JSON.stringify([{ id: 'default', name: '默认预设', map: mapCfg }]))
+    localStorage.setItem('heistPresets', JSON.stringify([{ id: 'default', name: '默认预设', heist: heistCfg }]))
+
+    setActivePinia(createPinia())
+    const store = usePresetStore()
+    assert.deepEqual(store.currentMapPreset.map.match.blacklist, ['稀有怪物有无常之核', '避免元素异常状态'])
+    assert.deepEqual(store.currentMapPreset.map.match.whitelist, ['被怪物击中时中毒'])
+    assert.deepEqual(store.currentHeistPreset.heist.match.blacklist, ['被怪物击中时中毒'])
+    assert.deepEqual(store.currentHeistPreset.heist.match.whitelist, ['避免元素异常状态'])
+
+    store.loadPresets()
+    assert.deepEqual(store.currentMapPreset.map.match.blacklist, ['稀有怪物有无常之核', '避免元素异常状态'])
+    assert.deepEqual(store.currentMapPreset.map.match.whitelist, ['被怪物击中时中毒'])
+    assert.deepEqual(store.currentHeistPreset.heist.match.blacklist, ['被怪物击中时中毒'])
+    assert.deepEqual(store.currentHeistPreset.heist.match.whitelist, ['避免元素异常状态'])
+
+    const importedMap = planPresetImport('preset.map', { items: [{ recordKey: 'm1', name: '中文地图预设', data: mapCfg }] }, [])
+    assert.deepEqual(importedMap.imported[0].map.match.blacklist, ['稀有怪物有无常之核', '避免元素异常状态'])
+    assert.deepEqual(importedMap.imported[0].map.match.whitelist, ['被怪物击中时中毒'])
+    const importedHeist = planPresetImport('preset.heist', { items: [{ recordKey: 'h1', name: '中文蓝图预设', data: heistCfg }] }, [])
+    assert.deepEqual(importedHeist.imported[0].heist.match.blacklist, ['被怪物击中时中毒'])
+    assert.deepEqual(importedHeist.imported[0].heist.match.whitelist, ['避免元素异常状态'])
+  `
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8'
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+})
+
+test('国际服保留中文黑白名单时 Python 地图制作脚本可匹配英文词缀并保留中文统计键名', () => {
+  const script = generateMapRollingScript({
+    serverId: 'international',
+    localizationSnapshot: {},
+    globalShortcuts: { end: 'F12' },
+    currencyPositions: { wisdom: { x: 1, y: 1 }, scouring: { x: 2, y: 2 }, alchemy: { x: 3, y: 3 }, chaos: { x: 4, y: 4 } },
+    filePaths: {},
+    mapConfig: {
+      targetKind: 'atlas',
+      method: 'alchemy',
+      autoStash: true,
+      vaal: { enabled: false },
+      exalted: { enabled: false },
+      match: {
+        blacklist: ['稀有怪物有无常之核'],
+        whitelist: ['避免元素异常状态'],
+        mandatoryStats: {},
+        optionalStats: {}
+      }
+    }
+  }, template)
+  const code = `import ast, json
+tree = ast.parse(${JSON.stringify(script)})
+ns = {'json': json}
+for node in tree.body:
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'map_config' for t in node.targets):
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'generated.py', 'exec'), ns)
+    if isinstance(node, ast.FunctionDef) and node.name in ('map_term_matches', 'expanded_map_terms', 'map_rule_matches', '_map_term_matches_any', 'has_map_whitelist_match', 'has_map_blacklist_match', 'check_map_required_mods', 'check_map_mods', 'count_affix_stats'):
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'generated.py', 'exec'), ns)
+black_item = {'explicitMods': ['Rare Monsters have Volatile Cores']}
+white_item = {'explicitMods': ['Monsters have 50% chance to Avoid Elemental Ailments']}
+black_ok = ns['check_map_mods'](black_item)
+white_ok = ns['check_map_mods'](white_item)
+black_stats, _ = ns['count_affix_stats'](black_item)
+_, white_stats = ns['count_affix_stats'](white_item)
+print(json.dumps({'black_ok': black_ok, 'white_ok': white_ok, 'black_stats': black_stats, 'white_stats': white_stats}, ensure_ascii=False))`
+  const result = spawnSync(pythonPath, ['-'], {
+    input: code,
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' }
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const parsed = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.black_ok, false)
+  assert.equal(parsed.white_ok, true)
+  assert.deepEqual(parsed.black_stats, { '稀有怪物有无常之核': 1 })
+  assert.deepEqual(parsed.white_stats, { '避免元素异常状态': 1 })
 })
 })()
 
@@ -687,11 +803,12 @@ function block(start, end) {
 }
 
 function runPython(source) {
-  const result = spawnSync(pythonPath, ['-c', source], {
+  const result = spawnSync(pythonPath, ['-'], {
+    input: source,
     encoding: 'utf8',
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
   })
-  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.status, 0, result.stderr || String(result.error || ''))
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
 }
 
@@ -708,12 +825,18 @@ def _explicit_affix_count(result):
     return None
 `
 
-test('崇高石选项位于瓦尔宝珠左侧并复用现有图标', () => {
-  const exalted = view.indexOf('v-model="activeProfile.exalted.enabled"')
-  const vaal = view.indexOf('v-model="activeProfile.vaal.enabled"')
-  const stash = view.indexOf('v-model="activeProfile.autoStash"')
+test('顶部配置栏崇高石位于瓦尔左侧、带问号说明与双模式，并提供黑白名单优先级切换', () => {
+  const header = readFileSync(new URL('../src/domains/map/components/MapRollingHeader.vue', import.meta.url), 'utf8')
+  const exalted = header.indexOf('v-model="profile.exalted.enabled"')
+  const vaal = header.indexOf('v-model="profile.vaal.enabled"')
+  const stash = header.indexOf('v-model="profile.autoStash"')
   assert.ok(exalted >= 0 && exalted < vaal && vaal < stash)
-  assert.match(view, /crafting-currency\/exalted\.png/)
+  assert.match(header, /crafting-currency\/exalted\.png/)
+  assert.match(header, /达标后补满/)
+  assert.match(header, /补满冲基底/)
+  assert.match(header, /黑白名单优先级/)
+  assert.match(header, /白名单优先/)
+  assert.match(header, /黑名单优先/)
 })
 
 test('六词缀门禁覆盖 4→5→6、5→6、已有六词缀和安全失败', () => {
@@ -837,63 +960,373 @@ print(json.dumps({
   assert.equal(result.invalidStart.outcome.code, 'MAP_EXALTED_AFFIX_COUNT_INVALID')
 })
 
-test('补满发生在条件判断和瓦尔之前，确认后才存仓', () => {
+test('崇高石返回 unchanged 时先退避复读恢复，仍未变化报词缀未增加而非误报稀有度变化，且破碎占槽词缀不重复点崇高', () => {
+  const helper = block('def _explicit_affix_count(', 'def process_single_map(')
+  const result = runPython(`
+import json
+${helper}
+is_running = True
+map_config = {"exalted": {"enabled": True}}
+STALE_COPY_BACKOFF_SECONDS = 0
+bumped = []
+def record_stale_copy_recheck_update(): bumped.append(True)
+
+def item(count, extra_fractured=False):
+    mods = [{"type": "prefix" if i % 2 == 0 else "suffix", "affixType": "prefix" if i % 2 == 0 else "suffix"} for i in range(count)]
+    if extra_fractured:
+        mods.append({"type": "fractured", "affixType": "suffix"})
+    return {
+        "rarity": "稀有",
+        "explicitMods": [f"词缀{i}" for i in range(len(mods))],
+        "detailedMods": [m for m in mods if m["type"] in ("prefix", "suffix")],
+        "modifiers": mods
+    }
+
+# 1. 5 条普通 + 1 条破碎 = 已满 6 词，绝不点崇高
+calls = []
+def apply_currency_and_read(currency, _x, _y):
+    calls.append(currency)
+    return {"unchanged": True}
+fractured_six = fill_rare_map_affixes(item(5, extra_fractured=True), 10, 20)
+fractured_calls = list(calls)
+
+# 2. 崇高返回 unchanged，但复读确认已经变成 6 词 → 无缝成功
+calls = []
+recheck_target = [item(6)]
+def read_current_rolling_target(_x, _y, **kwargs):
+    return recheck_target[0]
+recovered = fill_rare_map_affixes(item(5), 10, 20)
+
+# 3. 崇高返回 unchanged 且复读依然 unchanged → 报 MAP_EXALTED_AFFIX_COUNT_NOT_INCREASED 而非 MAP_EXALTED_RARITY_CHANGED
+recheck_target[0] = {"unchanged": True}
+still_unchanged = fill_rare_map_affixes(item(5), 10, 20)
+
+print(json.dumps({
+    "fracturedSix": fractured_six,
+    "fracturedCalls": fractured_calls,
+    "recovered": recovered,
+    "stillUnchanged": still_unchanged,
+    "bumpedCount": len(bumped)
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.fracturedSix.ok, true)
+  assert.deepEqual(result.fracturedCalls, [])
+  assert.equal(result.recovered.ok, true)
+  assert.equal(result.recovered.result.detailedMods.length, 6)
+  assert.equal(result.stillUnchanged.ok, false)
+  assert.equal(result.stillUnchanged.code, 'MAP_EXALTED_AFFIX_COUNT_NOT_INCREASED')
+  assert.ok(result.bumpedCount >= 2)
+})
+
+test('洗图速度优化：光标已在目标格时跳过冗余移动空等，点金重铸流水线跳过中间白图读取并重叠等待', () => {
+  const moveBlock = block('def move_mouse(', 'def click_mouse(')
+  const processBlock = block('def _explicit_affix_count(', 'def read_and_parse(')
+  const modHelpers = block('def map_term_matches(', 'def count_affix_stats(')
+  const result = runPython(`
+import json, types
+sleeps = []
+time = types.SimpleNamespace(sleep=lambda s: sleeps.append(round(float(s), 4)))
+use_windows_api = True
+dpi_scale_factor = 1.0
+mouse_move_delay = 0.04
+BUTTON_HOLD_SECONDS = 0.015
+RELEASE_SETTLE_SECONDS = 0.01
+POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
+cursor = [100, 200]
+set_calls = []
+def require_game_foreground(): return True
+def get_cursor_pos_windows_api(): return tuple(cursor)
+def set_cursor_pos_windows_api(x, y):
+    set_calls.append((x, y))
+    cursor[0], cursor[1] = x, y
+    return True
+${moveBlock}
+# 1. 已在目标 2px 内跳过移动与 sleep；偏离目标正常移动并等待
+ok_same = move_mouse(101, 199)
+same_sleeps = list(sleeps)
+same_sets = list(set_calls)
+ok_far = move_mouse(300, 400)
+far_sleeps = list(sleeps)
+far_sets = list(set_calls)
+
+# 2. 点金模式重铸+点金流水线：仅触发一次 read_current_rolling_target，且 40ms 行程重叠使重铸零额外等待
+${processBlock}
+${modHelpers}
+is_running = True
+events = []
+sleeps.clear()
+map_config = {"targetKind": "atlas", "method": "alchemy", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": False}, "match": {}}
+state = [{"category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16, "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False, "explicitMods": [], "good": False}]
+def item_matches_rolling_target(_i): return True
+def rolling_target_label(): return "地图"
+def rolling_item_level_label(_i): return "T16"
+def completed_map_result(qualified=False): return {"status": "completed", "qualified": bool(qualified)}
+def failed_map_result(reason, code="ERR"): return {"status": "failed", "reason": reason, "code": code}
+def check_map_base(c): return bool(c.get("good"))
+def stash_item(_x, _y): events.append(("stash",)); return True
+def apply_currency(currency, _x, _y, wait_after_apply=True):
+    events.append(("apply", currency, bool(wait_after_apply)))
+    if currency == "scouring": state[0] = {**state[0], "rarity": "普通", "good": False}
+    elif currency == "alchemy": state[0] = {**state[0], "rarity": "稀有", "good": True}
+    return True
+def read_current_rolling_target(_x, _y, **kwargs):
+    events.append(("read", state[0]["rarity"]))
+    return dict(state[0])
+def apply_currency_and_read(currency, x, y):
+    apply_currency(currency, x, y, True)
+    return read_current_rolling_target(x, y)
+
+outcome_default_delay = process_single_map(dict(state[0]), 10, 20)
+events_default = list(events)
+sleeps_default = list(sleeps)
+
+# 3. 当 mouse_move_delay=0 时，流水线自动补足重铸生效差额，不丢服务端等待保护
+events.clear()
+sleeps.clear()
+mouse_move_delay = 0.0
+state[0]["good"] = False
+outcome_zero_delay = process_single_map(dict(state[0]), 10, 20)
+sleeps_zero = list(sleeps)
+
+print(json.dumps({
+    "okSame": ok_same, "sameSleeps": same_sleeps, "sameSets": same_sets,
+    "okFar": ok_far, "farSleeps": far_sleeps, "farSets": far_sets,
+    "outcomeDefault": outcome_default_delay, "eventsDefault": events_default, "sleepsDefault": sleeps_default,
+    "outcomeZero": outcome_zero_delay, "sleepsZero": sleeps_zero
+}, ensure_ascii=False))
+`)
+
+  assert.equal(result.okSame, true)
+  assert.deepEqual(result.sameSleeps, [])
+  assert.deepEqual(result.sameSets, [])
+  assert.equal(result.okFar, true)
+  assert.deepEqual(result.farSleeps, [0.04])
+  assert.deepEqual(result.farSets, [[300, 400]])
+
+  assert.equal(result.outcomeDefault.qualified, true)
+  assert.deepEqual(result.eventsDefault, [
+    ['apply', 'scouring', false],
+    ['apply', 'alchemy', true],
+    ['read', '稀有'],
+    ['stash']
+  ])
+  assert.deepEqual(result.sleepsDefault, [])
+  assert.equal(result.outcomeZero.qualified, true)
+  assert.ok(result.sleepsZero.length === 1 && result.sleepsZero[0] > 0.04)
+})
+
+test('通货耗尽智能停止：库存归零前置核验、点金耗尽防误重铸、unchanged 实时反查耗尽立即停机', () => {
+  const depletionBlock = block('def parse_currency_stack_size(', 'def _quick_probe_currency_at_position(')
+  const processBlock = block('def _explicit_affix_count(', 'def read_and_parse(')
+  const modHelpers = block('def map_term_matches(', 'def count_affix_stats(')
+  const result = runPython(`
+import json, re, types
+time = types.SimpleNamespace(sleep=lambda _s: None)
+CURRENCY_NAMES = {"scouring": "重铸石", "alchemy": "点金石", "chaos": "混沌石", "exalted": "崇高石", "vaal": "瓦尔宝珠"}
+currency_positions = {"scouring": {"x": 10, "y": 10}, "alchemy": {"x": 20, "y": 20}, "chaos": {"x": 30, "y": 30}, "exalted": {"x": 40, "y": 40}, "vaal": {"x": 50, "y": 50}}
+currency_remaining_counts = {}
+last_currency_error = None
+STALE_COPY_BACKOFF_SECONDS = 0
+${depletionBlock}
+${processBlock}
+${modHelpers}
+
+# 1. 堆叠数量解析覆盖简/繁/英文与千分位
+parsed_stacks = [
+    parse_currency_stack_size("物品类别: 可堆叠通货\\n堆叠数量: 1,234/5,000"),
+    parse_currency_stack_size("堆疊數量：42/20"),
+    parse_currency_stack_size("Stack Size: 1/20"),
+    parse_currency_stack_size("无堆叠行")
+]
+
+is_running = True
+def item_matches_rolling_target(_i): return True
+def rolling_target_label(): return "地图"
+def rolling_item_level_label(_i): return "T16"
+def completed_map_result(qualified=False): return {"status": "completed", "qualified": bool(qualified)}
+def failed_map_result(reason, code="ERR"): return {"status": "failed", "reason": reason, "code": code}
+def check_map_base(c): return bool(c.get("good"))
+def stash_item(_x, _y): return True
+
+# 2. 点金流水线：点金石库存归零且核验已用完时，在重铸前拦截，绝不消耗重铸石把稀有图变白图
+real_stock = {"scouring": 5, "alchemy": 0, "chaos": 0, "exalted": 0, "vaal": 0}
+currency_remaining_counts.clear()
+currency_remaining_counts.update({"scouring": 5, "alchemy": 0})
+applied = []
+def verify_currency_available(currency):
+    if real_stock.get(currency, 0) <= 0:
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    currency_remaining_counts[currency] = real_stock[currency]
+    return {"available": True, "depleted": False, "remaining": real_stock[currency]}
+def apply_currency(currency, _x, _y, wait_after_apply=True):
+    applied.append(currency)
+    return True
+def read_current_rolling_target(_x, _y, **kwargs):
+    return {"unchanged": True}
+def apply_currency_and_read(currency, x, y):
+    applied.append(currency)
+    return {"unchanged": True}
+
+map_config = {"targetKind": "atlas", "method": "alchemy", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": False}, "match": {}}
+rare_bad = {"category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16, "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False, "explicitMods": [], "good": False}
+alch_depleted_outcome = process_single_map(dict(rare_bad), 100, 100)
+alch_depleted_applied = list(applied)
+
+# 3. 内存归零但实际仓库补了新库存（real_stock["alchemy"] = 10）→ 自动刷新计数不误停
+real_stock["alchemy"] = 10
+currency_remaining_counts["alchemy"] = 0
+refreshed_ok = ensure_currency_available("alchemy")
+refreshed_count = currency_remaining_counts["alchemy"]
+
+# 4. 混沌模式中途被手工拿走（内存仍有库存，点击返回 unchanged）→ 实时反查立刻报 CURRENCY_DEPLETED，不等 3 次重试
+applied.clear()
+real_stock["chaos"] = 0
+currency_remaining_counts["chaos"] = 50
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": False}, "match": {}}
+chaos_depleted_outcome = process_single_map(dict(rare_bad), 100, 100)
+chaos_depleted_applied = list(applied)
+
+# 5. 崇高石中途用完返回 unchanged → 实时反查报 CURRENCY_DEPLETED
+applied.clear()
+real_stock["exalted"] = 0
+currency_remaining_counts["exalted"] = 10
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": True, "timing": "afterMatch"}, "vaal": {"enabled": False}, "match": {}}
+rare_good_5 = {**rare_bad, "good": True, "detailedMods": [{"type": "prefix"} for _ in range(5)], "explicitMods": [f"m{i}" for i in range(5)]}
+exalt_depleted_outcome = process_single_map(dict(rare_good_5), 100, 100)
+
+# 6. 瓦尔宝珠用完返回 unchanged → 实时反查报 CURRENCY_DEPLETED
+real_stock["vaal"] = 0
+currency_remaining_counts["vaal"] = 10
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": True}, "match": {}}
+vaal_depleted_outcome = process_single_map(dict({**rare_bad, "good": True}), 100, 100)
+
+print(json.dumps({
+    "parsedStacks": parsed_stacks,
+    "alchDepleted": {"outcome": alch_depleted_outcome, "applied": alch_depleted_applied},
+    "refreshed": {"ok": refreshed_ok, "count": refreshed_count},
+    "chaosDepleted": {"outcome": chaos_depleted_outcome, "applied": chaos_depleted_applied},
+    "exaltDepleted": exalt_depleted_outcome,
+    "vaalDepleted": vaal_depleted_outcome
+}, ensure_ascii=False))
+`)
+
+  assert.deepEqual(result.parsedStacks, [1234, 42, 1, null])
+  assert.equal(result.alchDepleted.outcome.code, 'CURRENCY_DEPLETED')
+  assert.match(result.alchDepleted.outcome.reason, /点金石已用完/)
+  assert.deepEqual(result.alchDepleted.applied, [])
+  assert.equal(result.refreshed.ok, true)
+  assert.equal(result.refreshed.count, 10)
+  assert.equal(result.chaosDepleted.outcome.code, 'CURRENCY_DEPLETED')
+  assert.match(result.chaosDepleted.outcome.reason, /混沌石已用完/)
+  assert.deepEqual(result.chaosDepleted.applied, ['chaos'])
+  assert.equal(result.exaltDepleted.code, 'CURRENCY_DEPLETED')
+  assert.match(result.exaltDepleted.reason, /崇高石已用完/)
+  assert.equal(result.vaalDepleted.code, 'CURRENCY_DEPLETED')
+  assert.match(result.vaalDepleted.reason, /瓦尔宝珠已用完/)
+})
+
+test('崇高石双模式与白名单跳瓦尔：达标后补满省通货，补满冲基底先拦黑名单与必出词缀', () => {
   const process = block('def fill_rare_map_affixes(', 'def check_map_base(')
+  const modHelpers = block('def map_term_matches(', 'def count_affix_stats(')
   const result = runPython(`
 import json
 ${affixCounter}
 ${process}
+${modHelpers}
 is_running = True
-map_config = {"targetKind": "atlas", "method": "alchemy", "autoStash": True, "exalted": {"enabled": True}, "vaal": {"enabled": True}}
 events = []
+state = [None]
 
-def item(count, **extra):
+def item(count, mods=None, base_ok=True, **extra):
+    actual_mods = list(mods) if mods is not None else [f"词缀{i}" for i in range(count)]
     return {
-        "category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16,
+        "category": "地图", "rarity": "稀有", "quality": 0, "mapTier": 16, "base_ok": base_ok,
         "isCorrupted": False, "isUnmodifiable": False, "isLegendary": False,
-        "explicitMods": [f"词缀{i}" for i in range(count)],
+        "explicitMods": actual_mods,
         "detailedMods": [{"type": "prefix" if i % 2 == 0 else "suffix"} for i in range(count)],
         **extra
     }
-
-state = [item(4)]
 
 def item_matches_rolling_target(_item): return True
 def rolling_target_label(): return "地图"
 def rolling_item_level_label(_item): return "T16"
 def completed_map_result(qualified=False): return {"status": "completed", "qualified": bool(qualified)}
 def failed_map_result(reason, code="MAP_PROCESSING_FAILED"): return {"status": "failed", "reason": reason, "code": code}
-def check_map_base(candidate): events.append(["base", _explicit_affix_count(candidate)]); return True
-def check_map_mods(candidate): events.append(["mods", _explicit_affix_count(candidate)]); return True
+def check_map_base(candidate): events.append(["base", _explicit_affix_count(candidate)]); return bool(candidate.get("base_ok", True))
 def stash_item(_x, _y): events.append(["stash"]); return True
+
+# 场景 1: 默认 afterMatch（达标后补满）+ 未达标绝不上崇高 + 达标后再补满并瓦尔
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": True, "timing": "afterMatch"}, "vaal": {"enabled": True}, "match": {"blacklist": ["反伤"], "requiredMods": ["额外宝箱"], "whitelist": []}}
+state[0] = item(4, ["普通词缀"], base_ok=False)
 def apply_currency_and_read(currency, _x, _y):
     before = state[0]
     events.append(["currency", currency, _explicit_affix_count(before)])
+    if currency == "chaos":
+        state[0] = item(4, ["额外宝箱"], base_ok=True)
+        return state[0]
     if currency == "vaal":
         state[0] = {**before, "isCorrupted": True}
         return state[0]
     count = _explicit_affix_count(before)
-    state[0] = {**before, "explicitMods": before["explicitMods"] + [f"词缀{count}"], "detailedMods": before["detailedMods"] + [{"type": "suffix"}]}
+    state[0] = {**before, "explicitMods": before["explicitMods"] + [f"补满{count}"], "detailedMods": before["detailedMods"] + [{"type": "suffix"}]}
     return state[0]
+after_match_outcome = process_single_map(state[0], 10, 20)
+after_match_events = list(events)
 
-outcome = process_single_map(state[0], 10, 20)
-print(json.dumps({"outcome": outcome, "events": events}, ensure_ascii=False))
+# 场景 2: 命中白名单时（默认白名单优先无视黑名单和基底），先补满崇高石，再跳过瓦尔宝珠直接存仓
+events = []
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": True, "timing": "afterMatch"}, "vaal": {"enabled": True}, "match": {"listPriority": "whitelist", "blacklist": ["反伤"], "requiredMods": ["额外宝箱"], "whitelist": ["极品白名单"]}}
+state[0] = item(4, ["反伤", "极品白名单"], base_ok=False)
+whitelist_outcome = process_single_map(state[0], 10, 20)
+whitelist_events = list(events)
+
+# 场景 3: 补满冲基底（beforeBase）在命中黑名单时不消耗崇高石，重洗无黑名单且出必出词缀后才补满 6 词并检验基底
+events = []
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": True, "timing": "beforeBase"}, "vaal": {"enabled": False}, "match": {"listPriority": "blacklist", "blacklist": ["反伤"], "requiredMods": ["额外宝箱"], "whitelist": ["极品白名单"]}}
+state[0] = item(4, ["反伤", "极品白名单"], base_ok=False)
+before_base_outcome = process_single_map(state[0], 10, 20)
+before_base_events = list(events)
+
+print(json.dumps({
+    "afterMatch": {"outcome": after_match_outcome, "events": after_match_events},
+    "whitelistSkipVaal": {"outcome": whitelist_outcome, "events": whitelist_events},
+    "beforeBase": {"outcome": before_base_outcome, "events": before_base_events}
+}, ensure_ascii=False))
 `)
 
-  const actions = result.events.filter(([kind]) => kind === 'currency')
-  assert.deepEqual(actions.map(([, currency]) => currency), ['exalted', 'exalted', 'vaal'])
-  const firstCheck = result.events.findIndex(([kind]) => kind === 'base' || kind === 'mods')
-  assert.ok(firstCheck > result.events.findLastIndex(([kind, currency]) => kind === 'currency' && currency === 'exalted'))
-  assert.equal(result.events.at(-1)[0], 'stash')
-  assert.deepEqual(result.outcome, { status: 'completed', qualified: true })
+  assert.deepEqual(
+    result.afterMatch.events.filter(([k]) => k === 'currency').map(([, c, n]) => [c, n]),
+    [['chaos', 4], ['exalted', 4], ['exalted', 5], ['vaal', 6]]
+  )
+  assert.equal(result.afterMatch.events.at(-1)[0], 'stash')
+
+  // 白名单放行：补满 6 词，但不执行 vaal，直接存仓
+  assert.deepEqual(
+    result.whitelistSkipVaal.events.filter(([k]) => k === 'currency').map(([, c, n]) => [c, n]),
+    [['exalted', 4], ['exalted', 5]]
+  )
+  assert.equal(result.whitelistSkipVaal.events.at(-1)[0], 'stash')
+  assert.equal(result.whitelistSkipVaal.outcome.qualified, true)
+
+  // beforeBase + 黑名单优先：首张命中黑名单不消耗崇高直接混沌，次张无黑名单且出必出词缀后补满 6 词并存仓
+  assert.deepEqual(
+    result.beforeBase.events.filter(([k]) => k === 'currency').map(([, c, n]) => [c, n]),
+    [['chaos', 4], ['exalted', 4], ['exalted', 5]]
+  )
+  assert.equal(result.beforeBase.events.at(-1)[0], 'stash')
+  assert.equal(result.beforeBase.outcome.qualified, true)
 })
 
-test('点金与混沌重洗后的下一份稀有候选仍先补满再判断', () => {
+test('点金与混沌在 beforeBase 模式下重洗后的无黑名单候选仍先补满再判断', () => {
   const process = block('def fill_rare_map_affixes(', 'def check_map_base(')
+  const modHelpers = block('def map_term_matches(', 'def count_affix_stats(')
   const result = runPython(`
 import json
 ${affixCounter}
 ${process}
+${modHelpers}
 is_running = True
 events = []
 state = [None]
@@ -912,7 +1345,6 @@ def rolling_item_level_label(_item): return "区域等级 83"
 def completed_map_result(qualified=False): return {"status": "completed", "qualified": bool(qualified)}
 def failed_map_result(reason, code="MAP_PROCESSING_FAILED"): return {"status": "failed", "reason": reason, "code": code}
 def check_map_base(candidate): events.append(["check", _explicit_affix_count(candidate), candidate.get("match")]); return candidate.get("match")
-def check_map_mods(_candidate): return True
 def stash_item(_x, _y): events.append(["stash"]); return True
 def apply_currency_and_read(currency, _x, _y):
     before = state[0]
@@ -928,7 +1360,7 @@ def run(method, count):
     global map_config, events, is_running
     is_running = True
     events = []
-    map_config = {"targetKind": "chart", "method": method, "autoStash": True, "exalted": {"enabled": True}, "vaal": {"enabled": False}}
+    map_config = {"targetKind": "chart", "method": method, "autoStash": True, "exalted": {"enabled": True, "timing": "beforeBase"}, "vaal": {"enabled": False}, "match": {}}
     state[0] = item(count, False)
     outcome = process_single_map(state[0], 10, 20)
     return {"outcome": outcome, "events": list(events)}
@@ -1175,5 +1607,7 @@ test('地图运行模板按活动目标隔离物品类别并使用区域等级�
   assert.match(template, /区域等级/)
   assert.match(template, /apply_currency_and_read\("vaal"/)
   assert.match(template, /MAP_VAAL_READ_FAILED/)
+  assert.match(template, /if current_result\.get\("isUnidentified", False\):\s*\n\s*continue/)
+  assert.match(template, /MAP_RARITY_UNSUPPORTED/)
 })
 })()

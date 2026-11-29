@@ -137,11 +137,13 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     }
     return { ...base, isValid: errors.length === 0, errors }
   })
-  const activeMapConfig = computed(() => getActiveMapRollingConfig(
-    presetStore.currentMapPreset?.map || {},
-    presetStore.currentChartPreset?.chart || {},
-    presetStore.mapRollingKind
-  ))
+  const activeMapConfig = computed(() => {
+    const kind = presetStore.mapRollingKind === 'heist' ? 'heist' : 'atlas'
+    const stored = kind === 'heist'
+      ? (presetStore.currentHeistPreset?.heist || {})
+      : (presetStore.currentMapPreset?.map || {})
+    return getActiveMapRollingConfig(stored, null, kind, currentServer.id)
+  })
   const mapValidation = computed(() => validateMapRollingConfig({
     inventory: settingsStore.inventory,
     currencyPositions: settingsStore.currencyPositions,
@@ -184,7 +186,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       }),
       evaluateMapStatus({
         validation: mapValidation.value,
-        targetLabel: activeMapConfig.value.targetKind === 'chart' ? '航海海图' : '异界地图',
+        targetLabel: activeMapConfig.value.targetKind === 'heist' ? '契约蓝图' : '异界地图',
         scriptRunning: scriptStore.isRunning,
         scriptMode: scriptStore.mode,
         lastError: scriptStore.lastError,
@@ -451,17 +453,17 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     }
     if (module.id === 'map') {
       const disabled = modulePending || (scriptStore.isRunning && scriptStore.mode === 'map')
-      const isChart = presetStore.mapRollingKind === 'chart'
+      const isHeist = presetStore.mapRollingKind === 'heist'
       return [
         {
           id: 'map-preset',
           type: 'select',
-          label: isChart ? '海图预设' : '地图预设',
-          value: isChart ? presetStore.currentChartPresetId : presetStore.currentMapPresetId,
+          label: isHeist ? '契约蓝图预设' : '地图预设',
+          value: isHeist ? presetStore.currentHeistPresetId : presetStore.currentMapPresetId,
           disabled,
-          options: selectOptions(isChart ? presetStore.chartPresets : presetStore.mapPresets),
-          run: value => isChart
-            ? presetStore.switchChartPreset(value)
+          options: selectOptions(isHeist ? presetStore.heistPresets : presetStore.mapPresets),
+          run: value => isHeist
+            ? presetStore.switchHeistPreset(value)
             : presetStore.switchMapPreset(value)
         },
         {
@@ -472,9 +474,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           disabled,
           options: MAP_ROLLING_METHOD_OPTIONS,
           run: value => {
-            if (isChart) {
-              return presetStore.updateCurrentChartPreset({
-                chart: { ...presetStore.currentChartPreset.chart, method: value }
+            if (isHeist) {
+              return presetStore.updateCurrentHeistPreset({
+                heist: { ...presetStore.currentHeistPreset.heist, method: value }
               })
             }
             return presetStore.updateCurrentMapPreset({

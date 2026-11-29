@@ -503,35 +503,35 @@ export function matchMapRequirements(itemInfo, mapConfig) {
 
   const matchConfig = mapConfig.match || {}
   const explicitMods = itemInfo.explicitMods || []
+  const listPriority = matchConfig.listPriority === 'blacklist' ? 'blacklist' : 'whitelist'
 
-  // 1. 检查黑名单 (Blacklist)
-  const blacklist = matchConfig.blacklist || []
-  for (const mod of explicitMods) {
-    const modTexts = [mod, ...(itemInfo.modTextAliases?.[mod] || [])]
-    for (const blackTerm of blacklist) {
-      if (!blackTerm) continue
-      const expandedTerms = expandMapAffixTermForMatching(blackTerm, targetKind)
-      if (expandedTerms.some(term => modTexts.some(value => matchMapTerm(value, term)))) {
-        return { isMatch: false, reason: 'blacklist' }
-      }
-    }
-  }
-
-  // 白名单沿用既有“任一命中即通过词缀检查”语义；基底条件仍必须满足。
-  const whitelist = matchConfig.whitelist || []
-  const whitelistMatched = whitelist.some(rawTerm => {
-    if (!rawTerm) return false
+  const termMatchesAnyMod = rawTerm => {
+    if (typeof rawTerm !== 'string' || !rawTerm.trim()) return false
     const expandedTerms = expandMapAffixTermForMatching(rawTerm, targetKind)
     return explicitMods.some(mod => {
       const modTexts = [mod, ...(itemInfo.modTextAliases?.[mod] || [])]
       return expandedTerms.some(term => modTexts.some(value => matchMapTerm(value, term)))
     })
-  })
+  }
 
-  if (targetKind === 'heist' && whitelist.some(term => term?.trim()) && !whitelistMatched) return { isMatch: false, reason: 'whitelist' }
+  const blacklist = matchConfig.blacklist || []
+  const whitelist = matchConfig.whitelist || []
+  const blacklistMatched = blacklist.some(termMatchesAnyMod)
+  const whitelistMatched = whitelist.some(termMatchesAnyMod)
+
+  // 按配置决定黑白名单优先级：白名单命中时直接无视基底与必出词缀通过。
+  if (listPriority === 'blacklist') {
+    if (blacklistMatched) return { isMatch: false, reason: 'blacklist' }
+    if (whitelistMatched) return { isMatch: true, reason: 'whitelist' }
+  } else {
+    if (whitelistMatched) return { isMatch: true, reason: 'whitelist' }
+    if (blacklistMatched) return { isMatch: false, reason: 'blacklist' }
+  }
 
   const validKeys = targetKind === 'heist'
-    ? ['quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements']
+    ? (mapConfig.serverId === 'international'
+      ? ['rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements']
+      : ['quantity', 'rarity', 'alertLevelReduction', 'timeBeforeLockdown', 'maximumAliveReinforcements'])
     : targetKind === 'chart'
     ? ['quantity', 'rarity', 'packSize', 'deadmanSulphur']
     : ['quantity', 'rarity', 'packSize', 'atlasDrops', 'moreMaps', 'moreScarabs', 'moreThreads', 'moreCurrency']
@@ -587,7 +587,20 @@ export function matchMapRequirements(itemInfo, mapConfig) {
     }
   }
 
-  return { isMatch: true, reason: whitelistMatched ? 'whitelist' : 'all' }
+  // 5. 检查必出词缀（全部命中 / 至少命中 N 条）
+  const activeRequired = [...new Set((matchConfig.requiredMods || []).filter(term => typeof term === 'string' && term.trim()))]
+  if (activeRequired.length > 0) {
+    const requiredMode = matchConfig.requiredMode === 'atLeast' ? 'atLeast' : 'all'
+    const matchedRequiredCount = activeRequired.filter(termMatchesAnyMod).length
+    const neededRequiredCount = requiredMode === 'atLeast'
+      ? Math.min(Math.max(1, Number(matchConfig.requiredCount) || 1), activeRequired.length)
+      : activeRequired.length
+    if (matchedRequiredCount < neededRequiredCount) {
+      return { isMatch: false, reason: 'required', matched: matchedRequiredCount, required: neededRequiredCount }
+    }
+  }
+
+  return { isMatch: true, reason: 'all' }
 }
 
 // 获取地图属性值

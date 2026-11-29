@@ -20,6 +20,20 @@ export function assertBagTemplateTarget(type, isPackaged = true) {
   return resolveTemplateFileName(fileName, isPackaged)
 }
 
+export function isLegacySharedTemplatePath(templatePath, activeTemplateDir, sharedTemplateDir, platform = process.platform) {
+  if (!templatePath || !activeTemplateDir || !sharedTemplateDir) return false
+  const normalize = (value) => {
+    const resolved = path.resolve(String(value))
+    return platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  const active = normalize(activeTemplateDir)
+  const shared = normalize(sharedTemplateDir)
+  if (active === shared) return false
+  const target = normalize(templatePath)
+  const relative = path.relative(shared, target)
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
 export function savePngAtomically(templateDirectory, type, png, fileSystem = fs, isPackaged = true) {
   const fileName = assertBagTemplateTarget(type, isPackaged)
   if (!Buffer.isBuffer(png) || png.length === 0) throw new Error('模板 PNG 数据为空')

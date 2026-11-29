@@ -41,7 +41,7 @@ function isMapProfileBlank(profile) {
   if (profile.method && profile.method !== 'alchemy') return false
   if (profile.binding?.enabled || profile.exalted?.enabled || profile.vaal?.enabled || profile.autoStash) return false
   const match = profile.match || {}
-  if ((match.blacklist || []).some(Boolean) || (match.whitelist || []).some(Boolean)) return false
+  if ((match.blacklist || []).some(Boolean) || (match.requiredMods || []).some(Boolean) || (match.whitelist || []).some(Boolean)) return false
   const anyStat = [...Object.values(match.mandatoryStats || {}), ...Object.values(match.optionalStats || {})].some(s => s?.enabled)
   return !anyStat
 }

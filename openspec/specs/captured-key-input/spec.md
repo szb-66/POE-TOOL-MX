@@ -43,7 +43,7 @@ The system SHALL validate shortcuts after normalization across every feature, in
 - **THEN** the system stores and registers the corresponding valid Electron accelerator
 
 ### Requirement: Register and dispatch shortcuts centrally
-The system SHALL register every non-empty shortcut in the supported application shortcut collection and SHALL dispatch each trigger by its feature identifier through one renderer listener. Empty optional shortcuts SHALL remain stored but MUST NOT be registered or dispatched. The supported collection SHALL include item start, map start, global emergency stop, portal, story previous/next, and price check; it MUST NOT include automatic-potion start/stop, chart analysis, or chaos-recipe start/pause/stop.
+The system SHALL register every non-empty supported global shortcut and dispatch triggers centrally through one renderer listener. Empty optional shortcuts SHALL remain stored without being registered or dispatched; deprecated shortcut fields MUST NOT be registered.
 
 #### Scenario: Register shortcuts on startup
 - **WHEN** the application main renderer is ready

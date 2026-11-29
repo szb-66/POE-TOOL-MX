@@ -102,8 +102,10 @@ test('高阶点金石配置默认关闭并保留显式选择', () => {
 test('页面只在点金石模式显示高阶点金石选项', () => {
   const itemView = source('../src/domains/items/components/ModuleTwo.vue')
   const mapView = source('../src/domains/map/MapView.vue')
+  const mapHeader = source('../src/domains/map/components/MapRollingHeader.vue')
   assert.match(itemView, /v-if="form\.mode === 'alchemy'"[\s\S]*?v-model="form\.enableBinding"[\s\S]*?使用高阶点金石/)
-  assert.match(mapView, /v-if="activeKind !== 'heist' && activeProfile\.method === 'alchemy'"[\s\S]*?v-model="activeProfile\.binding\.enabled"[\s\S]*?使用高阶点金石/)
+  assert.match(mapView, /:show-currency-options="activeKind !== 'heist'"/)
+  assert.match(mapHeader, /v-if="showCurrencyOptions && profile\.method === 'alchemy'"[\s\S]*?v-model="profile\.binding\.enabled"[\s\S]*?使用高阶点金石/)
 })
 
 test('高阶点金石拥有独立坐标和中文名称', () => {
@@ -191,8 +193,8 @@ test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy'
       mapConfig: { ...createDefaultMapConfig(), method: 'alchemy', binding: { enabled: true } }
     })
     assert.deepEqual(requiredCurrencies(mapScript), ['wisdom', 'scouring', 'binding'])
-    assert.equal((mapScript.match(/apply_currency_and_read\(alchemy_currency/g) || []).length, 3)
-    assert.equal((mapScript.match(/apply_currency_and_read\("alchemy"/g) || []).length, 1)
+    assert.equal((mapScript.match(/transition_(?:currency|scour_and_alchemy)\(alchemy_currency\)/g) || []).length, 3)
+    assert.equal((mapScript.match(/transition_(?:currency|scour_and_alchemy)\("alchemy"\)/g) || []).length, 2)
   } finally {
     await server.close()
   }
@@ -1087,7 +1089,7 @@ test('扫描 IPC 受自动化互斥、主窗口权限和临时配置清理保护
   assert.match(source, /if \(!isMainWindowSender\(event\)\)/)
   assert.match(source, /itemFootprintRegistry\.snapshot\(\)/)
   assert.match(source, /pythonAutomationTiming\(config\)/)
-  assert.match(source, /mode === 'scan'\s*\?\s*\['mss', 'numpy', 'pyperclip', 'pynput'\]/)
+  assert.match(source, /\(mode === 'scan' \|\| mode === 'worker'\)\s*\?\s*\['mss', 'numpy', 'pyperclip', 'pynput'\]/)
   assert.match(source, /resolveEmptySlotWeightsPath\(\)/)
   assert.match(source, /fs\.rmSync\(configPath, \{ force: true \}\)/)
   assert.match(source, /automationLock\?\.release\('批量背包扫描'\)/)

@@ -896,6 +896,33 @@ test('别名缓存不暴露内部数组，不同词库实例和大量自由查�
   for (let index = 0; index < 10001; index++) dictionary.aliasesFor(`User text ${index}`)
   assert.deepEqual(dictionary.aliasesFor('Atlas Drops'), ['Atlas Drops', '輿圖掉落物'])
 })
+
+test('可信 AlternateQualityTypes 特殊品质与地图新增属性标签按简繁英解析，篡改 hash 仍拒绝', () => {
+  const qualityEntries = [
+    ...entries,
+    { table: 'alternatequalitytypes', id: 'MapScarabQuality', field: 'Description', kind: 'dat', en: 'Quality ([Thread|Threads])', cn: '品质（[Thread|丝线]）', tw: '品質([Thread|綢帶])' },
+    { table: 'alternatequalitytypes', id: 'MapDivinationCardQuality', field: 'Description', kind: 'dat', en: 'Quality (Divination Cards)', cn: '品质（命运卡）', tw: '品質(命運卡)' },
+    { table: 'alternatequalitytypes', id: 'JewelleryElementalQuality', field: 'Description', kind: 'dat', en: 'Quality (Elemental Damage Modifiers)', cn: '品质（元素伤害词缀）', tw: '品質 (元素傷害詞綴)' }
+  ].map(entry => ({ ...entry, sourceHash: entry.sourceHash || createHash('sha256').update(entry.en).digest('hex') }))
+  const dictionary = createLocalizationDictionary(qualityEntries)
+  for (const [line, expected] of [
+    ['品质（丝线）: +20% (augmented)', 'Quality (Threads): +20% (augmented)'],
+    ['品質(綢帶): +20%（增幅）', 'Quality (Threads): +20% (augmented)'],
+    ['品质（命运卡）: +20% (augmented)', 'Quality (Divination Cards): +20% (augmented)'],
+    ['品质（元素伤害词缀）: +20% (augmented)', 'Quality (Elemental Damage Modifiers): +20% (augmented)'],
+    ['更多命运卡: +65% (augmented)', 'More Divination Cards: +65% (augmented)'],
+    ['更多命運卡: +65% (augmented)', 'More Divination Cards: +65% (augmented)'],
+    ['获得黄金: +40% (augmented)', 'Gold Found: +40% (augmented)'],
+    ['地图掉落几率: +30% (augmented)', 'Map Drop Chance: +30% (augmented)'],
+    ['腐化物品几率: +15% (augmented)', 'Corrupted Item Chance: +15% (augmented)']
+  ]) {
+    const resolved = dictionary.resolve(base + line + body + '承受来自致盲敌人的伤害提高 20%')
+    assert.ok(resolved.text.includes(expected), `${line} => ${resolved.text}`)
+  }
+  const badHash = qualityEntries.map(entry => entry.table === 'alternatequalitytypes' ? { ...entry, sourceHash: '0'.repeat(64) } : entry)
+  assert.throws(() => createLocalizationDictionary(badHash).resolve(base + '品质（丝线）: +20% (augmented)' + body + '承受来自致盲敌人的伤害提高 20%'), /未匹配当前汉化资源/)
+  assert.throws(() => createLocalizationDictionary(entries).resolve(base + '品质（丝线）: +20% (augmented)' + body + '承受来自致盲敌人的伤害提高 20%'), /未匹配当前汉化资源/)
+})
 })()
 
 // === Merged from localizationDistribution.test.js ===

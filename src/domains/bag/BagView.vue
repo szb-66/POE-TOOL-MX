@@ -24,12 +24,40 @@
                   <template #label>
                     <span class="label-with-help">
                       传奇强入
-                      <el-tooltip content="仅当传奇物品无法正常转移时，才会追加 Shift 强制转移到当前目标界面" placement="top">
+                      <el-tooltip content="开启后，所有传奇品质物品（含装备、药剂等）会先正常尝试入库一次，仅当无法正常转移时才追加 Shift 强制转移到当前目标界面" placement="top">
                         <el-icon class="help-icon" tabindex="0" aria-label="传奇强入说明"><QuestionFilled /></el-icon>
                       </el-tooltip>
                     </span>
                   </template>
                   <el-switch :model-value="bagStore.forceUniqueStash" @change="setForceUniqueStash" />
+                </el-form-item>
+                <el-form-item class="module-summary-item">
+                  <template #label>
+                    <span class="label-with-help">
+                      入库速度
+                      <el-tooltip content="自适应极限模式按当前机型帧率与剪贴板响应自动调速并启用空格预筛与防踢线限流；切回固定时序则严格按全局操作延迟执行" placement="top">
+                        <el-icon class="help-icon" tabindex="0" aria-label="入库速度模式说明"><QuestionFilled /></el-icon>
+                      </el-tooltip>
+                    </span>
+                  </template>
+                  <el-radio-group :model-value="bagStore.speedMode" size="small" @change="setSpeedMode">
+                    <el-radio-button v-for="mode in BAG_SPEED_MODES" :key="mode" :value="mode">
+                      {{ BAG_SPEED_MODE_LABELS[mode] }}
+                    </el-radio-button>
+                  </el-radio-group>
+                </el-form-item>
+                <el-form-item v-if="bagStore.speedMode === 'adaptive'" label="本机画像" class="module-summary-detail">
+                  <div class="speed-profile-row">
+                    <span class="speed-profile-text">{{ speedProfileSummaryText }}</span>
+                    <el-button
+                      size="small"
+                      plain
+                      :disabled="!bagStore.speedProfile"
+                      @click="handleResetSpeedProfile"
+                    >
+                      重置测速画像
+                    </el-button>
+                  </div>
                 </el-form-item>
                 <el-form-item v-if="bagStore.isStashing" label="扫描进度" class="module-summary-detail">
                   <el-progress :percentage="bagStore.stashProgress" :text-inside="true" :stroke-width="20" />
@@ -352,7 +380,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { QuestionFilled, VideoPause } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
@@ -366,6 +394,8 @@ import StashGridConfigurationField from '@/components/configuration/StashGridCon
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
 import {
   formatBagStopReason,
+  refreshBagSpeedProfile,
+  resetBagSpeedProfile,
   setBagModuleEnabled,
   retryBagDetectionAfterTemplateChange,
   stopBagStash,
@@ -377,6 +407,8 @@ import {
   BAG_BLACKLIST_FIELD_LABELS,
   BAG_BLACKLIST_MATCH_MODES,
   BAG_BLACKLIST_MATCH_MODE_LABELS,
+  BAG_SPEED_MODES,
+  BAG_SPEED_MODE_LABELS,
   INVENTORY_LAYOUT
 } from '@/utils/bagConfig'
 import {
@@ -511,6 +543,14 @@ const detectionStatus = computed(() => {
   return bagStore.isDetecting ? { type: 'warning', text: '等待仓库与背包同时打开' } : { type: 'danger', text: '检测已停止' }
 })
 const hasRunStats = computed(() => bagStore.stashStats.scannedSlots > 0)
+const speedProfileSummaryText = computed(() => {
+  const profile = bagStore.speedProfile
+  if (!profile) return '尚未校准，首次自动入库后将自动学习本机安全极限速度'
+  const parts = [`悬停基线 ${profile.stableMoveDelayMs}ms`]
+  if (Number.isFinite(Number(profile.emaCopyMs))) parts.push(`剪贴板 ${profile.emaCopyMs}ms`)
+  parts.push(`已校准 ${profile.sampleRuns} 轮`)
+  return parts.join(' · ')
+})
 const stashPickupStatus = computed(() => {
   const status = stashPickupStore.state.status
   if (status === 'running') return { type: 'warning', text: '正在取件' }
@@ -629,6 +669,24 @@ function setForceUniqueStash(forceUniqueStash) {
   return applyBagRuntimePatch({ forceUniqueStash })
 }
 
+function setSpeedMode(speedMode) {
+  return applyBagRuntimePatch({ speedMode })
+}
+
+async function handleResetSpeedProfile() {
+  const result = await resetBagSpeedProfile()
+  if (result?.success) ElMessage.success('已重置本机入库测速画像')
+  else ElMessage.error(result?.error || '重置测速画像失败')
+}
+
+onMounted(() => {
+  void refreshBagSpeedProfile()
+})
+
+watch(() => bagStore.isMatched, (matched) => {
+  if (matched) void refreshBagSpeedProfile()
+})
+
 function setExtraInventoryColumns(extraColumns) {
   return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, extraColumns } })
 }
@@ -695,6 +753,8 @@ async function handleStopStash() {
 .label-with-help { display: inline-flex; align-items: center; gap: 6px; }
 .help-icon { color: var(--text-secondary); cursor: help; }
 .stats-row, .rule-editor { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.speed-profile-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.speed-profile-text { color: var(--text-secondary); font-size: 13px; }
 .rule-editor { margin-top: 0; }
 .rule-editor .el-input { flex: 1; min-width: 220px; }
 .rule-table { margin-top: 16px; }

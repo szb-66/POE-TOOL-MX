@@ -13,6 +13,14 @@ import { eldritchCurrencyType } from '../domains/items/eldritchConfig.js'
 import { enabledAffixGroupItemLevelRequirements } from '../domains/items/affixConfig.js'
 import { getServer } from '../../shared/serverMode.js'
 import { CRAFTING_CURRENCY_BY_KEY } from '../../shared/craftingCurrencyCatalog.js'
+import { expandMapAffixTermForMatching } from '../../shared/crossServerMapAffix.js'
+
+function buildMapTermExpansions(mapConfig = {}) {
+  const targetKind = ['chart', 'heist'].includes(mapConfig.targetKind) ? mapConfig.targetKind : 'atlas'
+  const match = mapConfig.match || {}
+  const terms = [...new Set([...(match.blacklist || []), ...(match.requiredMods || []), ...(match.whitelist || [])].filter(term => typeof term === 'string' && term))]
+  return Object.fromEntries(terms.map(term => [term, expandMapAffixTermForMatching(term, targetKind)]))
+}
 
 // 国际服客户端可能已安装汉化但助手侧词库未激活（或由其他工具汉化），复制文本仍是中文。
 // 因此通货身份始终接受助手内置的中文名，再叠加目标服规范名与当前词库别名。
@@ -271,6 +279,9 @@ def augment_single_affix_if_needed(result):
         fail_item_runtime(f"增幅后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
         return False, result
     if refreshed_result.get("unchanged"):
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector) and detector(["augmentation"]):
+            return False, result
         # 增幅效果尚未反映在文本中：沿用增幅前结果，下一轮循环会重新判定
         print("[提示] 增幅后文本未变化，沿用增幅前读取结果")
         return True, result
@@ -302,6 +313,9 @@ def regal_magic_item_if_needed(result):
         fail_item_runtime(f"富豪后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
         return False, result
     if refreshed_result.get("unchanged"):
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector) and detector(["regal"]):
+            return False, result
         print("[提示] 富豪后文本未变化，沿用富豪前读取结果")
         return True, result
     return True, refreshed_result
@@ -436,7 +450,13 @@ def craft_affixes(initial_result=None):
             elif action_needed == "scouring":
                 if not ensure_scouring_preprocessable(result):
                     return False
-                print(f"[预处理] {rarity}物品 -> 使用重铸石")
+                ${mode === 'alchemy' ? `ensure_fn = globals().get("ensure_currency_available")
+                if callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn("${alchemyCurrency}")):
+                    return False
+                ` : mode === 'chaos' ? `ensure_fn = globals().get("ensure_currency_available")
+                if callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn("alchemy")):
+                    return False
+                ` : ''}print(f"[预处理] {rarity}物品 -> 使用重铸石")
                 if not apply_currency("scouring"):
                     print("[错误] 使用重铸石失败")
                     return False
@@ -450,6 +470,9 @@ def craft_affixes(initial_result=None):
                 error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                 return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
             if read_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                if callable(detector) and detector([action_needed]):
+                    return False
                 # 文本未变化说明状态未推进：沿用上次结果，仅消耗一次预处理尝试
                 print("[预处理] 物品文本未变化，沿用上次读取结果")
             else:
@@ -475,6 +498,24 @@ def craft_affixes(initial_result=None):
         # 开始制作循环
         max_iterations = 1000
         iteration = 0
+        consecutive_action_failures = 0
+
+        def handle_action_failure(message):
+            nonlocal consecutive_action_failures
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
+            print(message)
+            limit = int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5))
+            if consecutive_action_failures >= limit:
+                return fail_item_runtime(
+                    f"连续 {consecutive_action_failures} 次执行通货操作失败，请检查鼠标移动或游戏窗口状态",
+                    "ACTION_RETRY_LIMIT_EXCEEDED"
+                )
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            return True
         
         print(f"[开始] 制作循环 (最大 {max_iterations} 次)")
         # print("[调试] 进入循环，is_running =", is_running)
@@ -506,8 +547,10 @@ def craft_affixes(initial_result=None):
                 # 使用改造石
                 print(f"[操作] 第 {iteration} 次 - 使用改造石")
                 if not apply_currency("alteration"):
-                    print("[错误] 使用改造石失败，重试...")
+                    if not handle_action_failure("[错误] 使用改造石失败，重试..."):
+                        return False
                     continue
+                consecutive_action_failures = 0
                 read_result = read_current_item()
                 if not isinstance(read_result, dict) or read_result.get("error"):
                     error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
@@ -515,6 +558,9 @@ def craft_affixes(initial_result=None):
                     error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                     return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                 if read_result.get("unchanged"):
+                    detector = globals().get("detect_depleted_currency")
+                    if callable(detector) and detector(["alteration"]):
+                        return False
                     if iteration % 10 == 0:
                         print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                     continue
@@ -526,14 +572,19 @@ def craft_affixes(initial_result=None):
                         return False
                     print(f"[操作] 第 {iteration} 次 - 物品为{current_rarity}，使用重铸石")
                     if not apply_currency("scouring"):
-                        print("[错误] 使用重铸石失败，跳过本次循环")
+                        if not handle_action_failure("[错误] 使用重铸石失败，跳过本次循环"):
+                            return False
                         continue
+                    consecutive_action_failures = 0
                     read_result = read_current_item()
                     if not isinstance(read_result, dict) or read_result.get("error"):
                         error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
                         error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                         return fail_item_runtime(f"重铸后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                     if read_result.get("unchanged"):
+                        detector = globals().get("detect_depleted_currency")
+                        if callable(detector) and detector(["scouring"]):
+                            return False
                         print(f"[检查] 第 {iteration} 次 - 重铸后文本未变化，继续...")
                         continue
                     result = read_result
@@ -552,14 +603,19 @@ def craft_affixes(initial_result=None):
                 if current_rarity == "普通":
                     print(f"[操作] 第 {iteration} 次 - 使用蜕变石")
                     if not apply_currency("transmutation"):
-                        print("[错误] 使用蜕变石失败，跳过本次循环")
+                        if not handle_action_failure("[错误] 使用蜕变石失败，跳过本次循环"):
+                            return False
                         continue
+                    consecutive_action_failures = 0
                     read_result = read_current_item()
                     if not isinstance(read_result, dict) or read_result.get("error"):
                         error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
                         error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                         return fail_item_runtime(f"蜕变后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                     if read_result.get("unchanged"):
+                        detector = globals().get("detect_depleted_currency")
+                        if callable(detector) and detector(["transmutation"]):
+                            return False
                         print(f"[检查] 第 {iteration} 次 - 蜕变后文本未变化，继续...")
                         continue
                     result = read_result
@@ -569,8 +625,10 @@ def craft_affixes(initial_result=None):
             # 使用混沌石
             print(f"[操作] 第 {iteration} 次 - 使用混沌石")
             if not apply_currency("chaos"):
-                print("[错误] 使用混沌石失败，跳过本次循环")
+                if not handle_action_failure("[错误] 使用混沌石失败，跳过本次循环"):
+                    return False
                 continue
+            consecutive_action_failures = 0
             read_result = read_current_item()
             if not isinstance(read_result, dict) or read_result.get("error"):
                 error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
@@ -578,6 +636,9 @@ def craft_affixes(initial_result=None):
                 error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                 return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
             if read_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                if callable(detector) and detector(["chaos"]):
+                    return False
                 if iteration % 10 == 0:
                     print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                 continue
@@ -588,19 +649,29 @@ def craft_affixes(initial_result=None):
             # 点金石模式循环：检查是否需要重铸
             # 如果物品不是普通品质（例如已经是稀有），先重铸
             current_rarity = result.get("rarity", "").replace(" ", "")
+            used_scouring = False
             if current_rarity != "普通":
                 if not ensure_scouring_preprocessable(result):
                     return False
+                ensure_fn = globals().get("ensure_currency_available")
+                if callable(ensure_fn):
+                    if not ensure_fn("scouring") or not ensure_fn("${alchemyCurrency}"):
+                        return False
                 print(f"[操作] 第 {iteration} 次 - 物品非普通 ({current_rarity})，使用重铸石")
                 if not apply_currency("scouring"):
-                    print("[错误] 使用重铸石失败，跳过")
+                    if not handle_action_failure("[错误] 使用重铸石失败，跳过"):
+                        return False
                     continue
+                used_scouring = True
+                consecutive_action_failures = 0
             
             # 使用当前点金通货
             print(f"[操作] 第 {iteration} 次 - 使用${alchemyCurrency === 'binding' ? '高阶点金石' : '点金石'}")
             if not apply_currency("${alchemyCurrency}"):
-                print("[错误] 使用${alchemyCurrency === 'binding' ? '高阶点金石' : '点金石'}失败，跳过本次循环")
+                if not handle_action_failure("[错误] 使用${alchemyCurrency === 'binding' ? '高阶点金石' : '点金石'}失败，跳过本次循环"):
+                    return False
                 continue
+            consecutive_action_failures = 0
             read_result = read_current_item()
             if not isinstance(read_result, dict) or read_result.get("error"):
                 error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
@@ -608,6 +679,10 @@ def craft_affixes(initial_result=None):
                 error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
                 return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
             if read_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                checked_currencies = ["scouring", "${alchemyCurrency}"] if used_scouring else ["${alchemyCurrency}"]
+                if callable(detector) and detector(checked_currencies):
+                    return False
                 if iteration % 10 == 0:
                     print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
                 continue
@@ -669,10 +744,16 @@ def craft_affixes(initial_result=None):
     const isEssence = craftingKind === 'essence'
     const label = isEssence ? '精华制作' : '花园工艺'
     const action = isEssence
-      ? `if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("right"):
+      ? `ensure_essence = globals().get("ensure_specialized_essence_available")
+        if callable(ensure_essence) and not ensure_essence():
+            return False
+        if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("right"):
             return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
         if not move_mouse(int(item_position["x"]), int(item_position["y"])) or not click_mouse("left"):
-            return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")`
+            return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
+        record_essence = globals().get("record_specialized_essence_usage")
+        if callable(record_essence):
+            record_essence()`
       : `if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("left"):
             return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
         if not move_mouse(int(item_position["x"]), int(item_position["y"])):
@@ -692,6 +773,10 @@ def craft_affixes(initial_result=None):
     canonical_names = {str(name).strip().casefold() for name in snapshot.get("canonicalEssenceNames", [])}
     if not (${language === 'en' ? 'True' : 'False'} and (actual.casefold() in canonical_names or actual in snapshot.get("essenceNames", [])) or ${language === 'en' ? 'False' : 'True'} and "精华" in actual):
         return fail_item_runtime(f"目标位置不是精华：{actual or '未识别'}", "ESSENCE_TYPE_MISMATCH")
+    globals()["specialized_essence_name"] = actual or "目标精华"
+    stack_parser = globals().get("parse_currency_stack_size")
+    if callable(stack_parser):
+        globals()["specialized_essence_remaining"] = stack_parser(clipboard_text)
     print(f"[预检] 目标精华验证通过：{actual}")
     return True
 ` : `def preflight_specialized_action():
@@ -714,13 +799,19 @@ def craft_specialized(initial_result=None):
             return False
         print(f"[操作] ${label}第 {iteration} 次")
         ${action}
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
         read_result = read_current_item(verify_freshness=True)
         if not isinstance(read_result, dict) or read_result.get("error"):
             reason = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
             error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
             return fail_item_runtime(f"${label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
         if read_result.get("unchanged"):
-            return fail_item_runtime("${isEssence ? '使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量' : '点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性'}", "SPECIALIZED_ITEM_UNCHANGED")
+            ${isEssence ? `detect_essence = globals().get("detect_depleted_specialized_essence")
+            if callable(detect_essence) and detect_essence():
+                return False
+            ` : ''}return fail_item_runtime("${isEssence ? '使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量' : '点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性'}", "SPECIALIZED_ITEM_UNCHANGED")
         result = read_result
         if result.get("affixMatch", False):
             group_name = result.get("matchedGroupName") or "目标组合"
@@ -794,8 +885,12 @@ def craft_specialized(initial_result=None):
 def craft_socket_count(target_count):
     # 开孔流程
     print(f"[开始] 开孔流程 (目标: {target_count} 孔)")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
     max_iterations = 1000
     iteration = 0
+    consecutive_action_failures = 0
     
     while is_running:
         iteration += 1
@@ -812,15 +907,33 @@ def craft_socket_count(target_count):
         # 使用工匠石
         print(f"[操作] 第 {iteration} 次 - 使用工匠石")
         if not right_click_currency("jewellers"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
             print("[错误] 右键点击工匠石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用工匠石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
         if not left_click_item():
+            consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
+        consecutive_action_failures = 0
         record_currency_usage("jewellers")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
         
-        # 复制物品并读取；补读不重复使用工匠石
-        result = read_current_item(allow_unchanged_text=True)
+        # 复制物品并读取；补读不重复使用工匠石，启用新鲜度复核防止旧状态误判
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"开孔后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
         
@@ -828,14 +941,21 @@ def craft_socket_count(target_count):
         if current_count >= target_count:
             print(f"[成功] 插槽数量达到目标 ({current_count}/{target_count})")
             return True
-        elif iteration % 20 == 0:
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("jewellers"):
+            return False
+        if iteration % 20 == 0:
             print(f"[进度] 第 {iteration} 次 - 当前 {current_count}/{target_count} 孔")
 
 def craft_links(target_links):
     # 链接流程
     print(f"[开始] 链接流程 (目标: {target_links} 连)")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
     max_iterations = 1000
     iteration = 0
+    consecutive_action_failures = 0
     
     while is_running:
         iteration += 1
@@ -852,15 +972,33 @@ def craft_links(target_links):
         # 使用链结石
         print(f"[操作] 第 {iteration} 次 - 使用链结石")
         if not right_click_currency("fusing"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
             print("[错误] 右键点击链结石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用链结石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
         if not left_click_item():
+            consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
+        consecutive_action_failures = 0
         record_currency_usage("fusing")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
         
-        # 复制物品并读取；补读不重复使用链结石
-        result = read_current_item(allow_unchanged_text=True)
+        # 复制物品并读取；补读不重复使用链结石，启用新鲜度复核防止 4L/5L 洗过头
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"链接后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
         
@@ -868,14 +1006,21 @@ def craft_links(target_links):
         if current_links >= target_links:
             print(f"[成功] 链接数量达到目标 ({current_links}/{target_links})")
             return True
-        elif iteration % 20 == 0:
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("fusing"):
+            return False
+        if iteration % 20 == 0:
             print(f"[进度] 第 {iteration} 次 - 当前 {current_links}/{target_links} 连")
 
 def craft_colors(target_red, target_green, target_blue):
     # 颜色流程
     print(f"[开始] 颜色流程 (目标: 红{target_red} 绿{target_green} 蓝{target_blue})")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
     max_iterations = 1000
     iteration = 0
+    consecutive_action_failures = 0
     
     while is_running:
         iteration += 1
@@ -892,15 +1037,33 @@ def craft_colors(target_red, target_green, target_blue):
         # 使用幻色石
         print(f"[操作] 第 {iteration} 次 - 使用幻色石")
         if not right_click_currency("chromic"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
             print("[错误] 右键点击幻色石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用幻色石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
         if not left_click_item():
+            consecutive_action_failures += 1
             print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
             continue
+        consecutive_action_failures = 0
         record_currency_usage("chromic")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
         
-        # 复制物品并读取；补读不重复使用幻色石
-        result = read_current_item(allow_unchanged_text=True)
+        # 复制物品并读取；补读不重复使用幻色石，启用新鲜度复核防止洗掉目标颜色
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
         if result.get("error"):
             return fail_item_runtime(f"染色后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
         
@@ -914,7 +1077,10 @@ def craft_colors(target_red, target_green, target_blue):
             current_blue >= target_blue):
             print(f"[成功] 颜色达到目标 (红{current_red} 绿{current_green} 蓝{current_blue})")
             return True
-        elif iteration % 20 == 0:
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("chromic"):
+            return False
+        if iteration % 20 == 0:
             print(f"[进度] 第 {iteration} 次 - 当前 红{current_red}/{target_red} 绿{current_green}/{target_green} 蓝{current_blue}/{target_blue}")
 `
 
@@ -934,6 +1100,7 @@ def craft_colors(target_red, target_green, target_blue):
     release_all_keys()
     print("EVENT " + json.dumps({
         "event": "crafting-runtime-stopped", "mode": "items",
+        "craftingKind": globals().get("crafting_kind", "general"),
         "termination": "abnormal", "code": code, "reason": reason
     }, ensure_ascii=False), flush=True)
     print(f"[停止] {reason}")
@@ -963,6 +1130,9 @@ def craft_eldritch_implicits(initial_result=None):
             print(f"[完成] 当前装备已经命中：{target}，未消耗通货")
             return True
 
+        reset_identical = globals().get("reset_identical_read_counter")
+        if callable(reset_identical):
+            reset_identical()
         max_iterations = 1000
         for iteration in range(1, max_iterations + 1):
             if not is_running:
@@ -970,14 +1140,19 @@ def craft_eldritch_implicits(initial_result=None):
 
             print(f"[操作] 第 {iteration} 次 - 使用 ${currency}")
             if not apply_currency("${currency}"):
+                if not is_running or globals().get("last_currency_error"):
+                    return False
                 return fail_eldritch_crafting("使用古灵通货失败", "ELDRITCH_CURRENCY_FAILED")
-            result = read_current_item(allow_unchanged_text=True)
+            result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
             if result.get("error"):
                 return fail_eldritch_crafting(f"使用通货后无法读取装备：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
             if result.get("eldritchImplicitMatch"):
                 target = result.get("matchedEldritchTargetName") or "目标隐式"
                 print(f"[成功] 古灵隐式命中：{target}（第 {iteration} 次）")
                 return True
+            identical_check = globals().get("check_identical_read_depletion")
+            if callable(identical_check) and identical_check("${currency}"):
+                return False
 
         return fail_eldritch_crafting("达到最大循环次数 (1000)，仍未命中目标古灵隐式", "ELDRITCH_MAX_ITERATIONS", skippable=True)
     except Exception as error:
@@ -1200,6 +1375,15 @@ export function generateMapRollingScript(config, mapRollingTemplate) {
     return `json.loads(${JSON.stringify(jsonStr)})`
   }
 
+  const runtimeMapConfig = {
+    ...mapConfig,
+    serverId,
+    match: {
+      ...(mapConfig.match || {}),
+      termExpansions: buildMapTermExpansions(mapConfig)
+    }
+  }
+
   const replacements = {
     '{{GEN_DATE}}': new Date().toLocaleString(),
     '{{ITEM_INFO_FILE}}': escapePath(itemInfoFile),
@@ -1218,7 +1402,7 @@ export function generateMapRollingScript(config, mapRollingTemplate) {
     '{{LOCALIZATION_SNAPSHOT_JSON}}': JSON.stringify(JSON.stringify(config.localizationSnapshot || {})),
     '{{STASH_TAB_SELECTION_JSON}}': JSON.stringify(JSON.stringify(normalizedStashTabSelection)),
     '{{GRID_CONFIG}}': jsonToPython(JSON.stringify(finalGridConfig)),
-    '{{MAP_CONFIG}}': jsonToPython(JSON.stringify({ ...mapConfig, serverId })),
+    '{{MAP_CONFIG}}': jsonToPython(JSON.stringify(runtimeMapConfig)),
     '{{RECOVERY_CONFIG}}': jsonToPython(JSON.stringify(recovery || {})),
     '{{DPI_SCALE_FACTOR}}': String(Math.min(3, Math.max(1, Number(dpiScale) || 1))),
     '{{STOP_SHORTCUT}}': stopShortcut,

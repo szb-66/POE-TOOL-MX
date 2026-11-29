@@ -887,7 +887,8 @@ async function handlePickBagGrid() {
   try {
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
-      minimumSize: { width: 240, height: 100 }
+      minimumSize: { width: 240, height: 100 },
+      captureImage: false
     })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '框选背包网格失败')

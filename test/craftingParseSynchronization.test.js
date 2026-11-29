@@ -12,7 +12,7 @@ function block(source, start, end) {
 }
 
 function runPython(source) {
-  const result = spawnSync(pythonPath, ['-c', source], {
+  const result = spawnSync(pythonPath, ['-'], { input: source,
     encoding: 'utf8',
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
   })
@@ -1075,4 +1075,643 @@ test('混沌模式在地图未达标时继续当前格直至达标', () => {
   assert.deepEqual(outcome.currencies, ['chaos'])
   assert.equal(outcome.copies.length, 1)
   assert.equal(outcome.result.status, 'completed-qualified')
+})
+
+
+test('装备与地图模板通货点击后稳定等待，并在复核取得新文本时单调上调生效等待', () => {
+  for (const [label, template, applyEnd, applyCall] of [
+    ['items', craftingTemplate, 'def move_mouse(', 'apply_currency("alteration")'],
+    ['map', mapTemplate, 'def send_copy_command(', 'apply_currency("alteration", 10, 20)']
+  ]) {
+    const settleBlock = block(template, 'def current_post_currency_settle_seconds(', applyEnd)
+    const readBlock = block(template, 'def read_clipboard_to_file(', 'def wait_for_parse_result(')
+    const result = runPython(`
+import json, os, tempfile, types
+POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
+POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
+POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
+ACTION_RETRY_BACKOFF_SECONDS = 0.12
+_post_currency_settle_seconds = None
+CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+mouse_move_delay = 0.04
+is_running = True
+parse_request_sequence = 0
+pending_parse_request_id = None
+item_position = {"x": 10, "y": 20}
+CURRENCY_NAMES = {"alteration": "改造石"}
+sleeps = []
+time = types.SimpleNamespace(sleep=lambda s: sleeps.append(round(float(s), 4)))
+def emit_crafting_operation(*_a, **_kw): pass
+def record_currency_usage(_c): return True
+def release_shift_if_held(): pass
+def right_click_currency(_c): return True
+def move_mouse(_x, _y): return True
+def click_mouse(_b): return True
+${settleBlock}
+${readBlock}
+STALE_COPY_BACKOFF_SECONDS = 0.2
+seen_item_texts = {"旧状态": True}
+GetClipboardSequenceNumber = lambda: 9
+pyperclip = types.SimpleNamespace(paste=lambda: "旧状态")
+copies = []
+def send_copy_command(_before_seq=None, _before_text="", allow_unchanged_text=False):
+    copies.append(allow_unchanged_text)
+    return "旧状态" if len(copies) == 1 else "新状态"
+with tempfile.TemporaryDirectory() as directory:
+    item_info_file = os.path.join(directory, "item.json")
+    item_info_result_file = os.path.join(directory, "result.json")
+    initial_settle = current_post_currency_settle_seconds()
+    ok = ${applyCall}
+    first_apply_sleeps = list(sleeps)
+    req_id = read_clipboard_to_file(allow_unchanged_text=True, verify_freshness=True)
+    with open(item_info_file, "r", encoding="utf-8") as handle:
+        dispatched = json.load(handle)
+    bumped_settle = current_post_currency_settle_seconds()
+    for _ in range(10):
+        record_stale_copy_recheck_update()
+    capped_settle = current_post_currency_settle_seconds()
+    print(json.dumps({
+        "ok": ok,
+        "initialSettle": initial_settle,
+        "firstApplySleeps": first_apply_sleeps,
+        "reqId": req_id,
+        "clipboard": dispatched["clipboard"],
+        "bumpedSettle": bumped_settle,
+        "cappedSettle": capped_settle
+    }, ensure_ascii=False))
+`)
+    assert.equal(result.ok, true, label)
+    assert.equal(result.initialSettle, 0.08, label)
+    assert.deepEqual(result.firstApplySleeps, [0.08], label)
+    assert.equal(result.reqId, 1, label)
+    assert.equal(result.clipboard, '新状态', `${label} 命中历史旧文本复核后应采用较新文本`)
+    assert.equal(result.bumpedSettle, 0.11, label)
+    assert.equal(result.cappedSettle, 0.2, label)
+  }
+})
+
+test('插槽与古灵制作允许合法同文本但仍执行新鲜度复核，且操作连续失败会退避并安全停止', async () => {
+  const { generatePythonScript } = await import('../src/utils/pythonScriptGenerator.js')
+  const generated = generatePythonScript({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {
+      alteration: { x: 1, y: 1 },
+      transmutation: { x: 2, y: 2 },
+      scouring: { x: 3, y: 3 },
+      jewellers: { x: 4, y: 4 },
+      fusing: { x: 5, y: 5 },
+      chromic: { x: 6, y: 6 },
+      'lesser-eldritch-ember': { x: 7, y: 7 }
+    },
+    operationDelayMs: 40,
+    fixedTiming: {},
+    itemPosition: { x: 100, y: 100 },
+    preset: {
+      checkInitialItem: false,
+      moduleTwo: {
+        enabled: true,
+        mode: 'alteration',
+        affixGroups: [{ id: 'g1', name: 'G1', enabled: true, requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 0 }]
+      },
+      moduleThree: {
+        enabled: true,
+        socket: { enabled: true, count: 6 },
+        link: { enabled: true, count: 5 },
+        color: { enabled: true, red: 2, green: 2, blue: 1 }
+      },
+      moduleEldritch: {
+        enabled: true,
+        currency: 'lesser-eldritch-ember',
+        targets: [{ id: 'e1', name: 'T1', text: '测试' }]
+      }
+    },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
+  }, craftingTemplate)
+
+  assert.match(generated, /def craft_socket_count[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(generated, /def craft_links[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(generated, /def craft_colors[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(generated, /def craft_eldritch_implicits[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+
+  const affixStart = generated.indexOf('def has_fractured_affix(')
+  const affixEnd = generated.indexOf('def craft_specialized(', affixStart)
+  const affixFailureRun = runPython(`
+import json
+${generated.slice(affixStart, affixEnd)}
+is_running = True
+MAX_CONSECUTIVE_ACTION_FAILURES = 5
+retries = []
+failures = []
+def wait_before_action_retry(): retries.append(1)
+def apply_currency(_c): return False
+def fail_item_runtime(reason, code="ERR"):
+    global is_running
+    failures.append({"reason": reason, "code": code})
+    is_running = False
+    return False
+ok = craft_affixes({"rarity": "魔法", "affixMatch": False})
+print(json.dumps({"ok": ok, "retries": len(retries), "failures": failures}, ensure_ascii=False))
+`)
+  assert.equal(affixFailureRun.ok, false)
+  assert.equal(affixFailureRun.retries, 4)
+  assert.equal(affixFailureRun.failures.length, 1)
+  assert.equal(affixFailureRun.failures[0].code, 'ACTION_RETRY_LIMIT_EXCEEDED')
+
+  const socketStart = generated.indexOf('def craft_sockets(')
+  const socketEnd = generated.indexOf('# 辅助函数', socketStart)
+  const socketFailureRun = runPython(`
+import json
+${generated.slice(socketStart, socketEnd)}
+is_running = True
+MAX_CONSECUTIVE_ACTION_FAILURES = 5
+retries = []
+failures = []
+def wait_before_action_retry(): retries.append(1)
+def right_click_currency(_c): return False
+def left_click_item(): return True
+def fail_item_runtime(reason, code="ERR"):
+    global is_running
+    failures.append({"reason": reason, "code": code})
+    is_running = False
+    return False
+ok = craft_colors(2, 2, 1)
+print(json.dumps({"ok": ok, "retries": len(retries), "failures": failures}, ensure_ascii=False))
+`)
+  assert.equal(socketFailureRun.ok, false)
+  assert.equal(socketFailureRun.retries, 4)
+  assert.equal(socketFailureRun.failures.length, 1)
+  assert.equal(socketFailureRun.failures[0].code, 'ACTION_RETRY_LIMIT_EXCEEDED')
+})
+
+
+test('地图制作加固：瓦尔后未变化停止、存仓失败退避重试并拦截、鼠标落点偏差校验', () => {
+  const helperBlock = block(mapTemplate, 'def rolling_target_label(', 'def read_current_rolling_target(')
+  const processBlock = block(mapTemplate, 'def _explicit_affix_count(', 'def read_and_parse(')
+  const vaalAndStashResult = runPython(`
+import json
+${helperBlock}
+${processBlock}
+is_running = True
+fatal_error_reason = ""
+def check_map_base(_item): return True
+def check_map_mods(_item): return True
+
+# 1. 瓦尔后 unchanged 必须安全停止，不能落入合格存仓
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": True}}
+stashed = []
+def stash_item(_x, _y): stashed.append(1); return True
+def apply_currency_and_read(currency, _x, _y):
+    assert currency == "vaal"
+    return {"unchanged": True}
+vaal_unchanged = process_single_map({"category": "地图", "rarity": "稀有"}, 10, 20)
+
+# 2. 自动存仓明确返回 False 时停在当前格
+map_config = {"targetKind": "atlas", "method": "chaos", "autoStash": True, "exalted": {"enabled": False}, "vaal": {"enabled": False}}
+def stash_item(_x, _y): return False
+stash_failed = process_single_map({"category": "地图", "rarity": "稀有"}, 10, 20)
+
+print(json.dumps({
+    "vaalUnchanged": vaal_unchanged,
+    "stashedOnVaalUnchanged": len(stashed),
+    "stashFailed": stash_failed
+}, ensure_ascii=False))
+`)
+  assert.equal(vaalAndStashResult.vaalUnchanged.status, 'failed')
+  assert.equal(vaalAndStashResult.vaalUnchanged.code, 'MAP_VAAL_READ_FAILED')
+  assert.equal(vaalAndStashResult.stashedOnVaalUnchanged, 0)
+  assert.equal(vaalAndStashResult.stashFailed.status, 'failed')
+  assert.equal(vaalAndStashResult.stashFailed.code, 'MAP_STASH_FAILED')
+
+  const stashBlock = block(mapTemplate, 'def stash_item(x, y):', 'def update_map_stats(')
+  const stashRetryResult = runPython(`
+import json, types
+${stashBlock}
+is_running = True
+STASH_SETTLE_SECONDS = 0.01
+MODIFIER_SETTLE_SECONDS = 0.01
+RELEASE_SETTLE_SECONDS = 0.01
+STALE_COPY_BACKOFF_SECONDS = 0.2
+Key = types.SimpleNamespace(ctrl="ctrl")
+class Keyboard:
+    def press(self, _k): pass
+    def release(self, _k): pass
+keyboard_controller = Keyboard()
+GetClipboardSequenceNumber = lambda: 1
+pyperclip = types.SimpleNamespace(paste=lambda: "")
+def move_mouse(_x, _y): return True
+def require_game_foreground(): return True
+clicks = []
+def click_mouse(btn): clicks.append(btn); return True
+sleeps = []
+time = types.SimpleNamespace(sleep=lambda s: sleeps.append(round(float(s), 4)))
+# 首次检查仍存在 -> 退避复核仍存在 -> 第 2 次 Ctrl+Click 后格子变空
+copy_outcomes = ["地图文本", "地图文本", False]
+def send_copy_command(*_args, **_kwargs): return copy_outcomes.pop(0)
+ok_retry = stash_item(10, 20)
+
+# 两次都存不进去 -> 返回 False
+clicks_fail = []
+def click_mouse(btn): clicks_fail.append(btn); return True
+def send_copy_command(*_args, **_kwargs): return "地图文本"
+ok_fail = stash_item(10, 20)
+print(json.dumps({"okRetry": ok_retry, "retryClicks": len(clicks), "okFail": ok_fail, "failClicks": len(clicks_fail)}, ensure_ascii=False))
+`)
+  assert.equal(stashRetryResult.okRetry, true)
+  assert.equal(stashRetryResult.retryClicks, 2)
+  assert.equal(stashRetryResult.okFail, false)
+  assert.equal(stashRetryResult.failClicks, 2)
+
+  const moveBlock = block(mapTemplate, 'def move_mouse(x, y):', 'def click_mouse(')
+  const moveCheckResult = runPython(`
+import json, types
+${moveBlock}
+use_windows_api = True
+dpi_scale_factor = 1.0
+mouse_move_delay = 0.0
+time = types.SimpleNamespace(sleep=lambda _s: None)
+def require_game_foreground(): return True
+def set_cursor_pos_windows_api(_x, _y): return True
+actual = [(100, 200), (120, 200)]
+def get_cursor_pos_windows_api(): return actual.pop(0)
+ok_aligned = move_mouse(100, 200)
+ok_drifted = move_mouse(100, 200)
+print(json.dumps({"aligned": ok_aligned, "drifted": ok_drifted}))
+`)
+  assert.equal(moveCheckResult.aligned, true)
+  assert.equal(moveCheckResult.drifted, false)
+})
+
+test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插槽孔连色、古灵隐式、精华制作与鉴定卷轴', async () => {
+  const { generatePythonScript } = await import('../src/utils/pythonScriptGenerator.js')
+  const common = {
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {
+      wisdom: { x: 1, y: 1 },
+      alteration: { x: 2, y: 2 },
+      augmentation: { x: 3, y: 3 },
+      regal: { x: 4, y: 4 },
+      scouring: { x: 5, y: 5 },
+      transmutation: { x: 6, y: 6 },
+      alchemy: { x: 7, y: 7 },
+      binding: { x: 8, y: 8 },
+      chaos: { x: 9, y: 9 },
+      jewellers: { x: 10, y: 10 },
+      fusing: { x: 11, y: 11 },
+      chromic: { x: 12, y: 12 },
+      'lesser-eldritch-ember': { x: 13, y: 13 }
+    },
+    operationDelayMs: 40,
+    fixedTiming: {},
+    itemPosition: { x: 100, y: 100 },
+    actionPosition: { x: 200, y: 200 },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
+  }
+  const gen = (preset, craftingKind = 'general') => generatePythonScript({ ...common, craftingKind, preset }, craftingTemplate)
+
+  const altScript = gen({
+    checkInitialItem: false,
+    moduleTwo: { enabled: true, mode: 'alteration', enableAugmentation: true, enableRegal: true, affixGroups: [] },
+    moduleThree: { enabled: true, socket: { enabled: true, count: 6 }, link: { enabled: true, count: 6 }, color: { enabled: true, red: 3, green: 2, blue: 1 } },
+    moduleEldritch: { enabled: true, currency: 'lesser-eldritch-ember', targets: [{ id: 'e1', name: 'T1', text: '测试' }] }
+  })
+  const alchScript = gen({
+    checkInitialItem: false,
+    moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true, affixGroups: [] },
+    moduleThree: { enabled: false },
+    moduleEldritch: { enabled: false }
+  })
+  const chaosScript = gen({
+    checkInitialItem: false,
+    moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] },
+    moduleThree: { enabled: false },
+    moduleEldritch: { enabled: false }
+  })
+  const essenceScript = gen({
+    checkInitialItem: false,
+    moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] },
+    moduleThree: { enabled: false },
+    moduleEldritch: { enabled: false }
+  }, 'essence')
+
+  const depletionHelpers = block(craftingTemplate, 'def parse_currency_stack_size(', 'def _quick_probe_currency_at_position(')
+  const currencyNamesBlock = block(craftingTemplate, 'CURRENCY_NAMES = {', 'def emit_crafting_operation(')
+  const extractFunc = (src, startMarker, endMarker) => {
+    const from = src.indexOf(startMarker)
+    const to = src.indexOf(endMarker, from)
+    return src.slice(from, to)
+  }
+
+  // 1. 改造/增幅 + 点金防误重铸 + 混沌 unchanged 反查
+  const affixRun = runPython(`
+import json
+${currencyNamesBlock}
+${depletionHelpers}
+${extractFunc(altScript, 'def has_fractured_affix(', 'def craft_specialized(')}
+
+is_running = True
+fatal_error_reason = None
+currency_remaining_counts = {}
+last_currency_error = None
+_last_accepted_item_text = None
+_consecutive_identical_item_reads = 0
+failures = []
+retries = []
+applied = []
+real_stock = {}
+
+def wait_before_action_retry(): retries.append(1)
+def fail_item_runtime(reason, code="ERR"):
+    global is_running, fatal_error_reason
+    fatal_error_reason = reason
+    is_running = False
+    failures.append({"reason": reason, "code": code})
+    return False
+def verify_currency_available(currency):
+    if real_stock.get(currency, 0) <= 0:
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    currency_remaining_counts[currency] = real_stock[currency]
+    return {"available": True, "depleted": False, "remaining": real_stock[currency]}
+def apply_currency(currency):
+    if not ensure_currency_available(currency):
+        return False
+    applied.append(currency)
+    if currency in currency_remaining_counts and currency_remaining_counts[currency] is not None:
+        currency_remaining_counts[currency] = max(0, currency_remaining_counts[currency] - 1)
+    return True
+def read_current_item(**_kwargs):
+    return {"unchanged": True}
+
+# 1a. 改造石库存归零 -> 前置核验立即停止，不重试 5 次
+real_stock["alteration"] = 0
+currency_remaining_counts["alteration"] = 0
+ok_alt_pre = craft_affixes({"rarity": "魔法", "affixMatch": False})
+alt_pre_res = {"ok": ok_alt_pre, "retries": len(retries), "applied": list(applied), "failure": failures[-1] if failures else None}
+
+# 1b. 增幅石中途被拿走 -> unchanged 实时反查立即停机
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+real_stock["augmentation"] = 0
+currency_remaining_counts["augmentation"] = 5
+ok_aug_unchanged, _ = augment_single_affix_if_needed({
+    "rarity": "魔法", "affixMatch": False,
+    "alterationPlan": {"shouldAugment": True},
+    "explicitMods": ["m1"], "detailedMods": [{"type": "prefix"}]
+})
+aug_res = {"ok": ok_aug_unchanged, "failure": failures[-1] if failures else None}
+
+# 1c. 高阶点金模式：高阶点金耗尽时在重铸前拦截，不消耗重铸石
+exec(${JSON.stringify(extractFunc(alchScript, 'def has_fractured_affix(', 'def craft_specialized('))}, globals())
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+real_stock.update({"scouring": 10, "binding": 0})
+currency_remaining_counts.update({"scouring": 10, "binding": 0})
+ok_alch = craft_affixes({"rarity": "稀有", "affixMatch": False})
+alch_res = {"ok": ok_alch, "applied": list(applied), "failure": failures[-1] if failures else None}
+
+# 1d. 混沌模式：混沌石中途空了返回 unchanged -> 实时反查立即停机
+exec(${JSON.stringify(extractFunc(chaosScript, 'def has_fractured_affix(', 'def craft_specialized('))}, globals())
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+real_stock["chaos"] = 0
+currency_remaining_counts["chaos"] = 20
+ok_chaos = craft_affixes({"rarity": "稀有", "affixMatch": False})
+chaos_res = {"ok": ok_chaos, "applied": list(applied), "failure": failures[-1] if failures else None}
+
+print(json.dumps({"altPre": alt_pre_res, "augUnchanged": aug_res, "alchPre": alch_res, "chaosUnchanged": chaos_res}, ensure_ascii=False))
+`)
+  assert.equal(affixRun.altPre.ok, false)
+  assert.equal(affixRun.altPre.retries, 0)
+  assert.deepEqual(affixRun.altPre.applied, [])
+  assert.equal(affixRun.altPre.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(affixRun.altPre.failure.reason, /改造石已用完/)
+
+  assert.equal(affixRun.augUnchanged.ok, false)
+  assert.equal(affixRun.augUnchanged.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(affixRun.augUnchanged.failure.reason, /增幅石已用完/)
+
+  assert.equal(affixRun.alchPre.ok, false)
+  assert.deepEqual(affixRun.alchPre.applied, [])
+  assert.equal(affixRun.alchPre.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(affixRun.alchPre.failure.reason, /高阶点金石已用完/)
+
+  assert.equal(affixRun.chaosUnchanged.ok, false)
+  assert.deepEqual(affixRun.chaosUnchanged.applied, ['chaos'])
+  assert.equal(affixRun.chaosUnchanged.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(affixRun.chaosUnchanged.failure.reason, /混沌石已用完/)
+
+  // 2. 插槽制作（链结石归零前置拦截 + 连续 3 次同文本：纯随机不误停、真耗尽立刻停）& 古灵隐式制作
+  const socketAndEldritchRun = runPython(`
+import json
+${currencyNamesBlock}
+${depletionHelpers}
+${extractFunc(altScript, 'def fail_eldritch_crafting(', 'def craft_sockets(')}
+${extractFunc(altScript, 'def craft_sockets(', '# 辅助函数')}
+
+is_running = True
+fatal_error_reason = None
+currency_remaining_counts = {}
+last_currency_error = None
+_last_accepted_item_text = None
+_consecutive_identical_item_reads = 0
+failures = []
+retries = []
+clicks = []
+real_stock = {}
+
+def release_all_keys(): pass
+def play_error_sound(): pass
+def wait_before_action_retry(): retries.append(1)
+def wait_after_currency_apply(): pass
+def fail_item_runtime(reason, code="ERR"):
+    global is_running, fatal_error_reason
+    fatal_error_reason = reason
+    is_running = False
+    failures.append({"reason": reason, "code": code})
+    return False
+def verify_currency_available(currency):
+    if real_stock.get(currency, 0) <= 0:
+        currency_remaining_counts[currency] = 0
+        return {"available": False, "depleted": True, "remaining": 0}
+    currency_remaining_counts[currency] = real_stock[currency]
+    return {"available": True, "depleted": False, "remaining": real_stock[currency]}
+def right_click_currency(currency):
+    if not ensure_currency_available(currency):
+        return False
+    clicks.append(currency)
+    return True
+def left_click_item(): return True
+def record_currency_usage(currency):
+    if currency in currency_remaining_counts and currency_remaining_counts[currency] is not None:
+        currency_remaining_counts[currency] = max(0, currency_remaining_counts[currency] - 1)
+def apply_currency(currency):
+    if not right_click_currency(currency):
+        return False
+    record_currency_usage(currency)
+    return True
+
+# 2a. 链结石库存归零 -> 前置立即停机，不触发 5 次重试
+real_stock["fusing"] = 0
+currency_remaining_counts["fusing"] = 0
+def read_current_item(**_k): return {"links": 2}
+ok_fusing_pre = craft_links(6)
+fusing_pre_res = {"ok": ok_fusing_pre, "retries": len(retries), "clicks": len(clicks), "failure": failures[-1] if failures else None}
+
+# 2b. 链结石连续 3 次撞同文本：首次反查仍有余量(不误停，第 4 次成 6L 过关)
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+real_stock["fusing"] = 50
+currency_remaining_counts["fusing"] = 50
+step = [0]
+def read_current_item(**_k):
+    global _consecutive_identical_item_reads
+    step[0] += 1
+    if step[0] <= 3:
+        _consecutive_identical_item_reads += 1
+        return {"links": 4}
+    _consecutive_identical_item_reads = 0
+    return {"links": 6}
+ok_fusing_rng = craft_links(6)
+fusing_rng_res = {"ok": ok_fusing_rng, "clicks": len(clicks), "failures": list(failures)}
+
+# 2c. 链结石中途被拿走（内存仍有库存）-> 连续 3 次同文本触发反查并立即以 CURRENCY_DEPLETED 停机
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+real_stock["fusing"] = 0
+currency_remaining_counts["fusing"] = 50
+def read_current_item(**_k):
+    global _consecutive_identical_item_reads
+    _consecutive_identical_item_reads += 1
+    return {"links": 4}
+ok_fusing_empty = craft_links(6)
+fusing_empty_res = {"ok": ok_fusing_empty, "clicks": len(clicks), "failure": failures[-1] if failures else None}
+
+# 2d. 古灵隐式制作：次级古灵余烬用完保留 CURRENCY_DEPLETED，不覆写为 ELDRITCH_CURRENCY_FAILED
+is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+real_stock["lesser-eldritch-ember"] = 0
+currency_remaining_counts["lesser-eldritch-ember"] = 0
+ok_eldritch = craft_eldritch_implicits({"category": "胸甲", "eldritchImplicitMatch": False})
+eldritch_res = {"ok": ok_eldritch, "failure": failures[-1] if failures else None}
+
+print(json.dumps({
+    "fusingPre": fusing_pre_res,
+    "fusingRng": fusing_rng_res,
+    "fusingEmpty": fusing_empty_res,
+    "eldritchPre": eldritch_res
+}, ensure_ascii=False))
+`)
+  assert.equal(socketAndEldritchRun.fusingPre.ok, false)
+  assert.equal(socketAndEldritchRun.fusingPre.retries, 0)
+  assert.equal(socketAndEldritchRun.fusingPre.clicks, 0)
+  assert.equal(socketAndEldritchRun.fusingPre.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(socketAndEldritchRun.fusingPre.failure.reason, /链结石已用完/)
+
+  assert.equal(socketAndEldritchRun.fusingRng.ok, true)
+  assert.equal(socketAndEldritchRun.fusingRng.clicks, 4)
+  assert.equal(socketAndEldritchRun.fusingRng.failures.length, 0)
+
+  assert.equal(socketAndEldritchRun.fusingEmpty.ok, false)
+  assert.equal(socketAndEldritchRun.fusingEmpty.clicks, 3)
+  assert.equal(socketAndEldritchRun.fusingEmpty.failure.code, 'CURRENCY_DEPLETED')
+
+  assert.equal(socketAndEldritchRun.eldritchPre.ok, false)
+  assert.equal(socketAndEldritchRun.eldritchPre.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(socketAndEldritchRun.eldritchPre.failure.reason, /次级古灵余烬已用完/)
+
+  // 3. 精华制作：预检记录堆叠 1，用完后第 2 次前置拦截；中途被拿走 unchanged 反查报 CURRENCY_DEPLETED
+  const essenceRun = runPython(`
+import json, types
+${currencyNamesBlock}
+${depletionHelpers}
+${extractFunc(essenceScript, 'def preflight_specialized_action(', 'def craft_eldritch_implicits(')}
+
+is_running = True
+fatal_error_reason = None
+last_currency_error = None
+specialized_essence_remaining = None
+specialized_essence_name = ""
+action_position = {"x": 200, "y": 200}
+item_position = {"x": 100, "y": 100}
+failures = []
+clicks = []
+seq = [1]
+GetClipboardSequenceNumber = lambda: seq[0]
+pyperclip = types.SimpleNamespace(paste=lambda: "")
+def move_mouse(_x, _y): return True
+def click_mouse(btn): clicks.append(btn); return True
+def wait_after_currency_apply(): pass
+def copied_item_header(text): return [l.strip() for l in str(text).split("\\n") if l.strip()]
+def detected_item_name(lines): return next((l for l in reversed(lines) if ":" not in l and "：" not in l), "")
+def normalized_copied_item_name(actual): return str(actual).strip()
+def fail_item_runtime(reason, code="ERR"):
+    global is_running, fatal_error_reason
+    fatal_error_reason = reason
+    is_running = False
+    failures.append({"reason": reason, "code": code})
+    return False
+
+# 3a. 初始 1 个贪婪的咆哮精华 -> 用完 1 次未命中 -> 第 2 次前置复核发现槽空立即停机
+copy_replies = ["物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 1/9", False]
+def send_copy_command(*_a, **_k):
+    res = copy_replies.pop(0)
+    if res:
+        seq[0] += 1
+    return res
+def read_current_item(**_k): return {"rarity": "稀有", "affixMatch": False}
+ok_ess_pre = craft_specialized({"rarity": "稀有", "affixMatch": False})
+ess_pre_res = {"ok": ok_ess_pre, "rightClicks": clicks.count("right"), "failure": failures[-1] if failures else None}
+
+# 3b. 初始 5 个但中途被拿走 -> 第 1 次点击后物品 unchanged -> 反查报 CURRENCY_DEPLETED
+is_running = True; last_currency_error = None; failures.clear(); clicks.clear()
+copy_replies = ["物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 5/9", False]
+def read_current_item(**_k): return {"unchanged": True}
+ok_ess_unchanged = craft_specialized({"rarity": "稀有", "affixMatch": False})
+ess_unchanged_res = {"ok": ok_ess_unchanged, "failure": failures[-1] if failures else None}
+
+print(json.dumps({"essencePre": ess_pre_res, "essenceUnchanged": ess_unchanged_res}, ensure_ascii=False))
+`)
+  assert.equal(essenceRun.essencePre.ok, false)
+  assert.equal(essenceRun.essencePre.rightClicks, 1)
+  assert.equal(essenceRun.essencePre.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(essenceRun.essencePre.failure.reason, /贪婪的咆哮精华已用完/)
+
+  assert.equal(essenceRun.essenceUnchanged.ok, false)
+  assert.equal(essenceRun.essenceUnchanged.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(essenceRun.essenceUnchanged.failure.reason, /贪婪的咆哮精华已用完/)
+
+  // 4. 批量鉴定遇到知识卷轴用完 -> 触发全局 CURRENCY_DEPLETED 停机，不误跳过该件装备
+  const batchWisdomBlock = block(craftingTemplate, 'def prepare_batch_target_just_in_time(', 'def run_auto_scan_batch(')
+  const wisdomRun = runPython(`
+import json
+${currencyNamesBlock}
+${depletionHelpers}
+${batchWisdomBlock}
+
+is_running = True
+fatal_error_reason = None
+currency_remaining_counts = {"wisdom": 1}
+last_currency_error = None
+failures = []
+skips = []
+
+def read_batch_preflight_target(_t, _p): return {"rarity": "稀有", "isUnidentified": True}, None
+def is_fatal_item_error(_r): return False
+def affix_item_level_issue(_r, _p): return None
+def record_batch_skip(_t, reason, code): skips.append({"reason": reason, "code": code})
+def fail_item_runtime(reason, code="ERR"):
+    global is_running, fatal_error_reason
+    fatal_error_reason = reason
+    is_running = False
+    failures.append({"reason": reason, "code": code})
+    return False
+def verify_currency_available(currency):
+    currency_remaining_counts[currency] = 0
+    return {"available": False, "depleted": True, "remaining": 0}
+def apply_currency(currency):
+    return ensure_currency_available(currency)
+def read_current_item(**_k):
+    return {"rarity": "稀有", "isUnidentified": True}
+
+res, status = prepare_batch_target_just_in_time({"id": "t1", "x": 0, "y": 0})
+print(json.dumps({"status": status, "skips": skips, "failure": failures[-1] if failures else None}, ensure_ascii=False))
+`)
+  assert.equal(wisdomRun.status, 'fatal')
+  assert.equal(wisdomRun.skips.length, 0)
+  assert.equal(wisdomRun.failure.code, 'CURRENCY_DEPLETED')
+  assert.match(wisdomRun.failure.reason, /知识卷轴已用完/)
 })

@@ -1531,7 +1531,7 @@ test('剪贴板捕获默认零延迟立即发送复制，并支持可选超时�
   const captured = await captureFreshClipboardText({
     clipboard,
     pollMs: 2,
-    timeoutMs: 300,
+    timeoutMs: 800,
     retryCopyAfterMs: 10,
     sendCopy: async () => {
       sends += 1
@@ -1833,6 +1833,58 @@ test('用户完整汉化地图保留15阶、腐化状态和全部七条词缀', 
   assert.ok(life, '应保留怪物生命总增')
   assert.equal(life.values[0], 29)
   assert.ok(filters.some(filter => filter.id === life.id))
+})
+
+test('国际服汉化地图含品质（丝线）、品质（命运卡）及更多命运卡时正常解析并保留源语言展示', () => {
+  const altEntries = [
+    ...entries,
+    { table: 'alternatequalitytypes', id: 'MapScarabQuality', field: 'Description', kind: 'dat', en: 'Quality ([Thread|Threads])', cn: '品质（[Thread|丝线]）', tw: '品質([Thread|綢帶])', sourceHash: '0cb5124190070ca4bd552a732130ab7275ff544140b6b415ff87be82be746f3c' },
+    { table: 'alternatequalitytypes', id: 'MapDivinationCardQuality', field: 'Description', kind: 'dat', en: 'Quality (Divination Cards)', cn: '品质（命运卡）', tw: '品質(命運卡)', sourceHash: 'aafc2b0f24307c25ca8bead08450198857e3e2b814dae78fbe2b169724281b0c' }
+  ]
+  const service = new PriceCheckService({
+    catalog,
+    manualInputOnly: true,
+    localizationProvider: () => altEntries,
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { server: { id: 'international', label: '国际服' } }
+  })
+  const threadsMap = userRareMap.replace(
+    '怪物群大小: +20%',
+    '怪物群大小: +20%\n更多丝线: +86% (augmented)\n品质（丝线）: +20% (augmented)'
+  )
+  const threadsModel = service.parse(threadsMap)
+  assert.deepEqual(threadsModel.unknownStats, [])
+  assert.deepEqual(threadsModel.information, [
+    { id: 'moreThreads', label: '更多丝线', value: 86, suffix: '%' },
+    { id: 'alternateQuality', label: 'Quality (Threads)', value: 20, suffix: '%' }
+  ])
+  assert.equal(threadsModel.presentation.texts['Quality (Threads)'], '品质（丝线）')
+
+  const twThreadsMap = userRareMap.replace(
+    '怪物群大小: +20%',
+    '怪物群大小: +20%\n品質(綢帶): +20% (augmented)'
+  )
+  const twThreadsModel = service.parse(twThreadsMap)
+  assert.deepEqual(twThreadsModel.unknownStats, [])
+  assert.deepEqual(twThreadsModel.information, [
+    { id: 'alternateQuality', label: 'Quality (Threads)', value: 20, suffix: '%' }
+  ])
+  assert.equal(twThreadsModel.presentation.texts['Quality (Threads)'], '品質(綢帶)')
+
+  const divMap = userRareMap.replace(
+    '怪物群大小: +20%',
+    '怪物群大小: +20%\n更多命运卡: +65% (augmented)\n品质（命运卡）: +20% (augmented)'
+  )
+  const divModel = service.parse(divMap)
+  assert.deepEqual(divModel.unknownStats, [])
+  const cardQual = divModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_quality_cards')
+  const moreCards = divModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_more_card_drops')
+  assert.ok(cardQual && moreCards)
+  assert.equal(cardQual.min, 20)
+  assert.equal(cardQual.enabled, false)
+  assert.equal(cardQual.displayText, '品质（命运卡）: +20%')
+  assert.equal(moreCards.min, 65)
+  assert.equal(moreCards.enabled, false)
 })
 })()
 

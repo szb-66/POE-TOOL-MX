@@ -1,4 +1,4 @@
-import { isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
+import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
@@ -64,7 +64,7 @@ function parseMercenaryVoucher(lines) {
   const skills = []
   for (const section of sections.slice(buildAt + 1)) {
     const texts = section.map(({ text }) => text)
-    if (texts.some(text => /^(?:右键点击此物品查看佣兵详情|右鍵點擊此物品以查看傭兵細節|Right[- ]click (?:this (?:item|warrant)|to view))|个人地图装置|個人的地圖裝置|personal Map Device/i.test(text))) break
+    if (texts.some(text => isItemNoteLine(text) || /^(?:右键点击此物品查看佣兵详情|右鍵點擊此物品以查看傭兵細節|Right[- ]click (?:this (?:item|warrant)|to view))|个人地图装置|個人的地圖裝置|personal Map Device/i.test(text))) break
     const [name, ...supportLines] = texts
     if (!name) continue
     const supports = supportLines.map((text) => {
@@ -120,6 +120,7 @@ export function parseItemInfo(clipboardText) {
     name: '',
     baseName: '',
     quality: 0,
+    alternateQuality: null,
     level: 0,
     gemLevel: 0,
     gemVariant: false,
@@ -157,6 +158,7 @@ export function parseItemInfo(clipboardText) {
     moreThreads: 0,
     atlasDrops: 0,
     moreCurrency: 0,
+    moreDivinationCards: 0,
     memoryLevel: null,
     mercenary: mercenaryVoucher?.value || null,
     isCorrupted: false,
@@ -277,6 +279,10 @@ export function parseItemInfo(clipboardText) {
     '更多丝线:',
     '异界掉落:',
     '更多通货:', // 地图额外收益属性（已专门解析，保留过滤以免解析失败时误作词缀）
+    '更多命运卡:',
+    '获得黄金:',
+    '地图掉落几率:',
+    '腐化物品几率:',
     '怪物等级:', // 地图属性
     '品质:',
     '护甲:',
@@ -316,6 +322,12 @@ export function parseItemInfo(clipboardText) {
     '堆叠数量:',
     '堆疊數量:',
     'Stack Size:',
+    '你近期为此物品指派过价格',
+    '暂时无法变更或移除该物品',
+    '你最近剛為此物品設定過價格',
+    '暫時無法修改或移除該物品',
+    'You assigned a price to this item recently',
+    'and cannot modify or remove the item yet',
     '--------'
   ];
   const isClusterJewel = () => /^(?:(?:大型|中型|小型)星团珠宝|(?:Large|Medium|Small) Cluster Jewel)$/.test(itemInfo.baseName || itemInfo.name)
@@ -323,7 +335,9 @@ export function parseItemInfo(clipboardText) {
     (/^放入天赋树上配置好的.+珠宝槽。增加的天赋跟珠宝范围无关。可以右键点击从插槽中移除。$/.test(text) ||
       /^Place into an allocated .+ jewel socket on the Passive Skill Tree\./.test(text))
   const isIgnoredTextLine = (text) => ignorePatterns.some(pattern => text.includes(pattern)) ||
+    isItemNoteLine(text) ||
     isClusterJewelDescriptionLine(text) ||
+    /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(text) ||
     /^(?:仅能使用|僅能使用)/.test(text) ||
     /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|You can only have|This item can be used)/.test(text)
   const isExplanationLine = (text) => /^[（(].*[）)]$/.test(text)
@@ -582,6 +596,17 @@ export function parseItemInfo(clipboardText) {
     else if (identityHeaderOpen && itemInfo.name && !itemInfo.baseName && line && !isIgnoredTextLine(line)) {
       itemInfo.baseName = line
     }
+    else if (/^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(line)) {
+      const match = line.match(/^((?:Quality|品质|品質)\s*[（(]([^（）()]+)[）)])\s*[:：]\s*\+?(\d+)%/u)
+      if (match) {
+        itemInfo.alternateQuality = {
+          label: match[1].trim(),
+          qualifier: match[2].trim(),
+          value: parseInt(match[3], 10)
+        }
+      }
+      continue
+    }
     else if (line.includes('品质:')) {
       const qualityMatch = line.match(/品质:\s*\+?(\d+)%/)
       if (qualityMatch) {
@@ -659,6 +684,13 @@ export function parseItemInfo(clipboardText) {
       const match = line.match(/更多通货:\s*\+?(\d+)%/)
       if (match) {
         itemInfo.moreCurrency = parseInt(match[1])
+      }
+      continue // 解析后跳过，避免被其他逻辑处理
+    }
+    else if (line.includes('更多命运卡:')) {
+      const match = line.match(/更多命运卡:\s*\+?(\d+)%/)
+      if (match) {
+        itemInfo.moreDivinationCards = parseInt(match[1])
       }
       continue // 解析后跳过，避免被其他逻辑处理
     }

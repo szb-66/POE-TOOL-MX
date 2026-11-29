@@ -289,6 +289,8 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
     chart: { ...store.currentChartPreset.chart, method: 'chaos' }
   })
   store.setMapRollingKind('chart')
+  assert.equal(store.mapRollingKind, 'atlas')
+  store.setMapRollingKind('heist')
 
   assert.equal(store.currentItemPreset.moduleTwo.mode, 'alchemy')
   assert.equal(store.itemPresets.find(preset => preset.id === 'default').moduleTwo.mode, 'alteration')
@@ -296,7 +298,7 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   assert.equal(store.mapPresets.find(preset => preset.id === 'default').map.method, 'alchemy')
   assert.equal(store.currentChartPreset.chart.method, 'chaos')
   assert.equal(store.chartPresets.find(preset => preset.id === 'default').chart.method, 'alchemy')
-  assert.equal(store.mapRollingKind, 'chart')
+  assert.equal(store.mapRollingKind, 'heist')
   assert.equal(store.mapPresets.some(preset => preset.id === chartPreset.id), false)
   assert.equal(store.chartPresets.some(preset => preset.id === mapPreset.id), false)
 
@@ -308,7 +310,7 @@ test('首页切换物品、地图和航海海图配置只修改各自当前预�
   assert.equal(restored.currentMapPreset.map.method, 'chaos')
   assert.equal(restored.currentChartPresetId, chartPreset.id)
   assert.equal(restored.currentChartPreset.chart.method, 'chaos')
-  assert.equal(restored.mapRollingKind, 'chart')
+  assert.equal(restored.mapRollingKind, 'heist')
 })
 
 test('过渡版本嵌套海图配置拆分为独立预设并清理地图预设', t => {
@@ -334,7 +336,7 @@ test('过渡版本嵌套海图配置拆分为独立预设并清理地图预设',
   setActivePinia(createPinia())
   const store = usePresetStore()
 
-  assert.equal(store.mapRollingKind, 'chart')
+  assert.equal(store.mapRollingKind, 'atlas')
   assert.equal(store.currentChartPreset.name, '旧默认')
   assert.equal(store.currentChartPreset.chart.method, 'chaos')
   assert.deepEqual(store.currentChartPreset.chart.match.blacklist, ['中毒'])
@@ -680,15 +682,18 @@ test('物品制作页顶部提供被制作物品坐标并复用持久化取点�
 
 test('地图制作详情页复用地图启动服务并阻止重复或并行启动', () => {
   const view = source('../src/domains/map/MapView.vue')
+  const header = source('../src/domains/map/components/MapRollingHeader.vue')
 
   assert.match(view, /import \{ commitGlobalShortcut, startMapRolling \} from ['"]@\/utils\/scriptService['"]/)
   assert.match(view, /const starting = ref\(false\)/)
   assert.match(view, /const isCurrentModeRunning = computed\(\(\) => scriptStore\.isRunning && scriptStore\.mode === 'map'\)/)
-  assert.match(view, /:loading="starting"/)
-  assert.match(view, /:disabled="starting \|\| scriptStore\.isRunning \|\| !canUseGameInput\('map'\) \|\| \(currentServer\.id === 'international' && activeKind === 'chart'\)"/)
+  assert.match(view, /:starting="starting"/)
+  assert.match(view, /:start-disabled="starting \|\| scriptStore\.isRunning \|\| !canUseGameInput\('map'\)"/)
   assert.match(view, /import \{ currentServer, canUseGameInput \} from ['"]@\/utils\/serverContext\.js['"]/)
-  assert.match(view, /\{\{ isCurrentModeRunning \? '运行中' : '启动' \}\}/)
-  assert.match(view, /async function handleStart\(\)[\s\S]*starting\.value = true[\s\S]*await startMapRolling\(\)[\s\S]*starting\.value = false/)
+  assert.match(header, /:loading="starting"/)
+  assert.match(header, /:disabled="startDisabled"/)
+  assert.match(header, /\{\{ isCurrentModeRunning \? '运行中' : '启动' \}\}/)
+  assert.match(view, /async function handleStart\(\)[\s\S]*starting\.value = true[\s\S]*await startMapRolling\(\{ targetKind: activeKind\.value \}\)[\s\S]*starting\.value = false/)
 })
 })()
 

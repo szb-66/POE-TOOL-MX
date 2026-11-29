@@ -16,9 +16,9 @@ def main():
     if len(sys.argv) < 3:
         return 1
 
-    u = ctypes.windll.user32
-    k = ctypes.windll.kernel32
-    a = ctypes.windll.advapi32
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    a = ctypes.WinDLL("advapi32", use_last_error=True)
     titles = tuple(str(v).strip() for v in json.loads(sys.argv[1]) if str(v).strip())
     process_names = tuple(os.path.basename(str(v).strip()).casefold() for v in json.loads(sys.argv[2]) if str(v).strip())
 
@@ -60,11 +60,15 @@ def main():
     token_elevation = 20
 
     def is_elevated(pid):
+        ctypes.set_last_error(0)
         process = k.OpenProcess(0x1000, False, pid)
         if not process:
+            if ctypes.get_last_error() == 5:
+                return True
             return None
         token = wintypes.HANDLE()
         try:
+            ctypes.set_last_error(0)
             if not a.OpenProcessToken(process, 0x0008, ctypes.byref(token)):
                 # 普通权限进程访问高权限进程令牌会返回 ERROR_ACCESS_DENIED (5)
                 if ctypes.get_last_error() == 5:
@@ -84,9 +88,10 @@ def main():
     if foreground and u.IsWindowVisible(foreground) and not u.IsIconic(foreground):
         fg_title, fg_process, fg_pid = identity(foreground)
         if title_priority(fg_title) < len(titles) and fg_process.casefold() in process_names:
-            if is_elevated(fg_pid) is True and current_elevated is False:
+            fg_elevated = is_elevated(fg_pid)
+            if current_elevated is False and fg_elevated is not False:
                 return 24
-            print(json.dumps({"title": fg_title, "processName": fg_process}, ensure_ascii=False))
+            print(json.dumps({"title": fg_title, "processName": fg_process, "elevated": fg_elevated}, ensure_ascii=False))
             return 0
 
     candidates = []
@@ -111,7 +116,8 @@ def main():
     candidates.sort(key=lambda item: item[:5])
     _, _, _, _, hwnd_value, selected_title, selected_process, selected_pid = candidates[0]
     hwnd = wintypes.HWND(hwnd_value)
-    if is_elevated(selected_pid) is True and current_elevated is False:
+    selected_elevated = is_elevated(selected_pid)
+    if current_elevated is False and selected_elevated is not False:
         return 24
 
     current_thread = k.GetCurrentThreadId()
@@ -139,7 +145,7 @@ def main():
     actual_title, actual_process, _ = identity(hwnd)
     if title_priority(actual_title) >= len(titles) or actual_process.casefold() not in process_names:
         return 26
-    print(json.dumps({"title": actual_title or selected_title, "processName": actual_process or selected_process}, ensure_ascii=False))
+    print(json.dumps({"title": actual_title or selected_title, "processName": actual_process or selected_process, "elevated": selected_elevated}, ensure_ascii=False))
     return 0
 
 
