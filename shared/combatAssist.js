@@ -1,13 +1,23 @@
 import { classifyArea } from './mapTrackerAreaCatalog.js'
 
+export const COMBAT_POTION_RESPONSE_VERSION = 2
+
+const LEGACY_POTION_DEFAULTS = Object.freeze({
+  scanIntervalMs: 100,
+  maxTriggersPerSecond: 5,
+  protectionCooldownMs: 1000,
+  healthRecoveryCooldownMs: 500,
+  instantIntervalMs: 100
+})
+
 const DEFAULT_RESOURCE = {
   enabled: false,
   point: { x: 0, y: 0 },
   threshold: 60,
   keys: [],
   recoveryMode: 'duration',
-  recoveryCooldownMs: 500,
-  instantIntervalMs: 100
+  recoveryCooldownMs: 300,
+  instantIntervalMs: 50
 }
 
 const COMBAT_OVERRIDE_AREA_IDS = new Set(['Menagerie'])
@@ -15,11 +25,12 @@ const SAFE_ZONE_AREA_IDS = new Set(['SanctumFoyer'])
 
 export function createDefaultCombatAssist() {
   return {
+    potionResponseVersion: COMBAT_POTION_RESPONSE_VERSION,
     autoPauseInSafeZone: true,
     potion: {
-      scanIntervalMs: 100,
-      maxTriggersPerSecond: 5,
-      protectionCooldownMs: 1000,
+      scanIntervalMs: 20,
+      maxTriggersPerSecond: 10,
+      protectionCooldownMs: 300,
       health: {
         ...DEFAULT_RESOURCE,
         point: { x: 0, y: 0 },
@@ -78,7 +89,11 @@ function normalizeResource(raw, defaults) {
 
 export function normalizeCombatAssist(raw = {}) {
   const defaults = createDefaultCombatAssist()
+  const rawVersion = Number(raw?.potionResponseVersion)
   return {
+    potionResponseVersion: Number.isInteger(rawVersion) && rawVersion > 0
+      ? rawVersion
+      : defaults.potionResponseVersion,
     autoPauseInSafeZone: raw?.autoPauseInSafeZone === undefined
       ? defaults.autoPauseInSafeZone
       : Boolean(raw.autoPauseInSafeZone),
@@ -115,6 +130,7 @@ export function normalizeCombatAssist(raw = {}) {
 
 export function migrateLegacyCombatAssist(raw) {
   const normalized = normalizeCombatAssist(raw)
+  const defaults = createDefaultCombatAssist()
   // 旧版本生命/魔力默认开启；升级到统一启停后，仅关闭从未配置过坐标与按键的默认开启项，避免阻塞仅使用循环按键的用户。
   if (raw && typeof raw === 'object' && !Object.hasOwn(raw, 'autoPauseInSafeZone')) {
     for (const key of ['health', 'mana']) {
@@ -123,6 +139,27 @@ export function migrateLegacyCombatAssist(raw) {
         resource.enabled = false
       }
     }
+  }
+  // 平滑升级旧版本较慢的默认喝药响应参数，仅替换仍等于旧默认值的项，保留用户自定义配置。
+  if (raw && typeof raw === 'object' && Number(raw.potionResponseVersion) !== COMBAT_POTION_RESPONSE_VERSION) {
+    if (normalized.potion.scanIntervalMs === LEGACY_POTION_DEFAULTS.scanIntervalMs) {
+      normalized.potion.scanIntervalMs = defaults.potion.scanIntervalMs
+    }
+    if (normalized.potion.maxTriggersPerSecond === LEGACY_POTION_DEFAULTS.maxTriggersPerSecond) {
+      normalized.potion.maxTriggersPerSecond = defaults.potion.maxTriggersPerSecond
+    }
+    if (normalized.potion.protectionCooldownMs === LEGACY_POTION_DEFAULTS.protectionCooldownMs) {
+      normalized.potion.protectionCooldownMs = defaults.potion.protectionCooldownMs
+    }
+    if (normalized.potion.health.recoveryCooldownMs === LEGACY_POTION_DEFAULTS.healthRecoveryCooldownMs) {
+      normalized.potion.health.recoveryCooldownMs = defaults.potion.health.recoveryCooldownMs
+    }
+    for (const key of ['health', 'mana']) {
+      if (normalized.potion[key].instantIntervalMs === LEGACY_POTION_DEFAULTS.instantIntervalMs) {
+        normalized.potion[key].instantIntervalMs = defaults.potion[key].instantIntervalMs
+      }
+    }
+    normalized.potionResponseVersion = COMBAT_POTION_RESPONSE_VERSION
   }
   return normalized
 }

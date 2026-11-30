@@ -314,7 +314,7 @@ export class ClientEventsService {
       // Keep this promise for the entire first recovery/poll even after it resolves.
       const processes = this.probeProcesses(true)
       let starting = true
-      const tailer = new this.Tailer({ filePath: logPath, intervalMs: 500,
+      const tailer = new this.Tailer({ filePath: logPath, intervalMs: 150,
         onLine: (line, metadata) => { if (generation === this.generation) this.acceptLine(line, metadata) },
         onRecovery: entries => {
           if (generation !== this.generation) return

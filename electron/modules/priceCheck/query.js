@@ -287,6 +287,7 @@ const PROPERTY_DEFINITIONS = Object.freeze([
   ['links', '连接数', 'socket.links'],
   ['gemLevel', '宝石等级', 'misc.gemLevel'],
   ['mapTier', '地图阶级', 'map.tier'],
+  ['atlasDrops', '异界掉落', 'map.bonus'],
   ['itemQuantity', '物品数量', 'map.iiq'],
   ['itemRarity', '物品稀有度', 'map.iir'],
   ['monsterPackSize', '怪群', 'map.packSize'],
@@ -573,7 +574,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     }
   }
   const categoryPropertyIds = isMap
-    ? new Set(['map.tier', 'map.iiq', 'map.iir', 'map.packSize', 'misc.itemLevel'])
+    ? new Set(['map.tier', 'map.bonus', 'map.iiq', 'map.iir', 'map.packSize', 'misc.quality', 'misc.itemLevel'])
     : (isChart
         ? new Set(['map.iiq', 'map.iir', 'map.packSize', 'map.areaLevel', 'map.sulphur', 'misc.itemLevel'])
         : null)
@@ -655,6 +656,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       quality: Number(item.quality) || 0,
       links: Number(item.links) || 0,
       mapTier: Number(item.mapTier) || 0,
+      atlasDrops: Number(item.atlasDrops) || 0,
       itemQuantity: Number(item.itemQuantity) || 0,
       itemRarity: Number(item.itemRarity) || 0,
       monsterPackSize: Number(item.monsterPackSize) || 0,

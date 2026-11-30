@@ -3,7 +3,7 @@ import { ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { ATLAS_MAP_CLASS_ALIASES, canonicalAtlasMapClass } from '../../../shared/mapItemClasses.js'
 import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
 import { createItemStructureResolver } from './itemStructure.js'
-import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, statNumber, statVariantApplies } from './statVariants.js'
+import { sameGuaranteedChanceFamily, sameStatPluralFamily, sameStatPresenceFamily, signedVariantMultiplier, statNumber, statVariantApplies } from './statVariants.js'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { createUniqueNameResolver } from './uniqueName.js'
 import { createSupportGemResolver } from './supportGem.js'
@@ -451,14 +451,13 @@ export function createLocalizationDictionary(entries = []) {
           if (!literal.sourceHash) continue
           for (const sibling of statGroups.get(`${literal.table}\0${literal.id}`) || []) {
             if (sibling.sourceHash && matchers.has(abstractTemplate(sibling.en)) && sameGuaranteedChanceFamily(literal, sibling)) {
-              candidates.add(render(sibling.en, new Map([[0, '100']])))
+              candidates.add(compact(render(sibling.en, new Map([[0, '100']]))))
             }
           }
         }
       }
       for (const pattern of englishPatterns.get(patternKey(bodyText)) || []) {
         const entry = pattern.entry
-        const variant = entry.stats?.variants?.[Number(String(entry.field).split(':')[1])]
         if (entry.kind !== 'stat' || !entry.sourceHash || (matchers && matchers.has(abstractTemplate(entry.en)))) continue
         const match = bodyText.match(pattern.expression)
         const values = match && numberValues(match, pattern.tokens)
@@ -470,19 +469,19 @@ export function createLocalizationDictionary(entries = []) {
             presenceCandidates.add(compact(sibling.en))
           }
         }
-        const negated = /^negate 1(?: reminderstring \S+)?$/.test(variant?.handlers || '')
-        if (!hasStatIdentifiers(entry) ||
-            (!negated && (!matchers || !/^(?:reminderstring \S+)?$/.test(variant?.handlers || ''))) ||
-            pattern.tokens.length !== 1 || pattern.tokens[0].key !== 0) continue
-        for (const positive of statGroups.get(`${entry.table}\0${entry.id}`) || []) {
-          if (positive.kind !== 'stat' || !positive.sourceHash || !sameStatIdentifiers(entry, positive)) continue
-          const own = positive.stats?.variants?.[Number(String(positive.field).split(':')[1])]
-          const target = template(positive.en)
-          const opposite = negated ? /^(?:reminderstring \S+)?$/ : /^negate 1(?: reminderstring \S+)?$/
-          if (!own || !opposite.test(own.handlers || '') ||
-              (matchers && !matchers.has(abstractTemplate(positive.en))) ||
+        if (!hasStatIdentifiers(entry) || pattern.tokens.length !== 1 || pattern.tokens[0].key !== 0) continue
+        for (const sibling of statGroups.get(`${entry.table}\0${entry.id}`) || []) {
+          if (sibling === entry || sibling.kind !== 'stat' || !sibling.sourceHash || !sameStatIdentifiers(entry, sibling)) continue
+          const target = template(sibling.en)
+          const multiplier = signedVariantMultiplier(entry, sibling, {
+            allowSameSign: Boolean(matchers),
+            requireNegatedSource: !matchers
+          })
+          if (multiplier == null ||
+              (matchers && !matchers.has(abstractTemplate(sibling.en))) ||
               !target || target.tokens.length !== 1 || target.tokens[0].key !== 0) continue
-          candidates.add(render(positive.en, new Map([[0, String(-statNumber(values.get(0)))]])))
+          const converted = statNumber(values.get(0)) * multiplier
+          candidates.add(compact(render(sibling.en, new Map([[0, String(converted || 0)]]))))
         }
       }
       const resolved = candidates.size ? candidates : presenceCandidates

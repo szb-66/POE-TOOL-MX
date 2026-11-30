@@ -313,8 +313,17 @@ test('地图和海图浮窗展示区域身份、形状选项与仅供参考字�
   assert.match(view, /v-model="property\.value"/)
   assert.match(view, /v-if="state\.model\.information\?\.length"/)
   assert.match(view, /官方过滤目录没有对应字段，不会写入查询/)
-  for (const label of ['地图阶级', '物品数量', '物品稀有度', '怪群', '区域等级', '亡者硫磺', '海图形状']) {
+  for (const label of ['地图阶级', '异界掉落', '物品数量', '物品稀有度', '怪群', '区域等级', '亡者硫磺', '海图形状']) {
     assert.match(query, new RegExp(`'${label}'`), label)
+  }
+  for (const rewardId of [
+    'pseudo.pseudo_map_more_map_drops',
+    'pseudo.pseudo_map_more_scarab_drops',
+    'pseudo.pseudo_map_more_thread_drops',
+    'pseudo.pseudo_map_more_currency_drops',
+    'pseudo.pseudo_map_more_card_drops'
+  ]) {
+    assert.match(view, new RegExp(rewardId.replace(/\./g, '\\.')), rewardId)
   }
 })
 
@@ -1812,6 +1821,13 @@ test('用户完整汉化地图保留15阶、腐化状态和全部七条词缀', 
   const query = searches[0].query
   assert.deepEqual(query.type, { discriminator: 'map', option: 'Map' })
   assert.deepEqual(query.filters.map_filters.filters.map_tier, { min: 15, max: 15 })
+  const atlasDropsProp = model.properties.find(prop => prop.id === 'map.bonus')
+  assert.ok(atlasDropsProp, '应解析出异界掉落属性')
+  assert.equal(atlasDropsProp.value, 52)
+  assert.equal(atlasDropsProp.min, 52)
+  assert.equal(atlasDropsProp.enabled, false)
+  assert.equal(model.presentation.texts['异界掉落'], '輿圖掉落物')
+  assert.equal(query.filters.map_filters.filters.map_bonus, undefined)
   assert.equal(query.filters.misc_filters.filters.corrupted.option, 'true')
   assert.deepEqual(model.unknownStats, [])
   const expected = [

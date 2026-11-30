@@ -7,5 +7,6 @@ export const FAUSTUS_STAGE_LABELS = Object.freeze({
   probing: '正在确认物品占格',
   opening: '正在打开物品价格窗口',
   pricing: '正在读取并修改价格',
+  withdrawing: '正在取出低价物品',
   submitting: '正在确认提交结果'
 })

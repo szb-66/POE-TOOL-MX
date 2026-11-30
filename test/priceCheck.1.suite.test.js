@@ -1383,6 +1383,53 @@ test('地图奖励支持独立及组合范围查询，清理和刷新保留选�
   }
 })
 
+test('地图异界掉落和常规品质作为可选基础属性查询，清理保留且不污染异质品质', async () => {
+  const catalog = await catalogPromise
+  const cases = [
+    ['简体异界掉落', '物品类别: 地图\n稀 有 度: 稀有\n测试地图\n地图（16阶）\n--------\n品质: +20% (augmented)\n异界掉落: +112% (augmented)\n物品稀有度: +45% (augmented)\n怪物群大小: +28% (augmented)\n--------\n物品等级: 84', 112, 20],
+    ['繁体輿圖掉落物', '物品类别: 地图\n稀 有 度: 稀有\n测试地图\n地图（16阶）\n--------\n輿圖掉落物: +64% (augmented)\n物品稀有度: +31%\n怪物群大小: +20%\n--------\n物品等级: 83', 64, 0],
+    ['英文Atlas Drops', 'Item Class: Maps\nRarity: Rare\nDoom Domain\nMap (Tier 16)\n--------\nQuality: +20% (augmented)\nAtlas Drops: +95% (augmented)\nItem Rarity: +40% (augmented)\nMonster Pack Size: +24% (augmented)\n--------\nItem Level: 84', 95, 20]
+  ]
+  for (const [label, text, expectedBonus, expectedQuality] of cases) {
+    const item = parseItemInfo(text)
+    assert.equal(item.atlasDrops, expectedBonus, label)
+    const model = createPriceCheckModel(item, catalog)
+    assert.equal(model.item.atlasDrops, expectedBonus, label)
+    const bonus = model.properties.find(({ id }) => id === 'map.bonus')
+    assert.ok(bonus, label)
+    assert.equal(bonus.label, '异界掉落', label)
+    assert.equal(bonus.value, expectedBonus, label)
+    assert.equal(bonus.min, expectedBonus, label)
+    assert.equal(bonus.max, undefined, label)
+    assert.equal(bonus.enabled, false, label)
+    const quality = model.properties.find(({ id }) => id === 'misc.quality')
+    if (expectedQuality > 0) {
+      assert.ok(quality, label)
+      assert.equal(quality.value, expectedQuality, label)
+      assert.equal(quality.min, expectedQuality, label)
+      assert.equal(quality.enabled, false, label)
+    } else {
+      assert.equal(quality, undefined, label)
+    }
+    const defaultQuery = buildOfficialTradeQuery(model).query
+    assert.equal(defaultQuery.filters.map_filters.filters.map_bonus, undefined, label)
+    assert.equal(defaultQuery.filters.misc_filters?.filters?.quality, undefined, label)
+
+    bonus.enabled = true
+    bonus.max = expectedBonus + 30
+    if (quality) {
+      quality.enabled = true
+      quality.max = 20
+    }
+    const clean = sanitizePriceCheckModel(model, catalog, model.facts, model.item.category, model)
+    const query = buildOfficialTradeQuery(clean).query
+    assert.deepEqual(query.filters.map_filters.filters.map_bonus, { min: expectedBonus, max: expectedBonus + 30 }, label)
+    if (expectedQuality > 0) {
+      assert.deepEqual(query.filters.misc_filters.filters.quality, { min: expectedQuality, max: 20 }, label)
+    }
+  }
+})
+
 test('奖励目录缺失时回退只读信息', async () => {
   const catalog = await catalogPromise
   const withoutRewards = { ...catalog, stats: catalog.stats.filter((entry) => !String(entry.ids?.pseudo).includes('pseudo_map_more_')) }

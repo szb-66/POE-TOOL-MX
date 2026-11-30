@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createLocalizationDictionary, createLocalizationTextResolver } from '../electron/modules/localization/text.js'
+import { sameGuaranteedChanceFamily, signedVariantMultiplier } from '../electron/modules/localization/statVariants.js'
 import { resolveCatalogStat } from '../electron/modules/priceCheck/catalog.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
@@ -1108,5 +1109,346 @@ While your Passive Skill Tree connects to the Duelist's starting location, you g
   await assert.rejects(
     service.check({ text: invalidConditionalEn, league: 'Covens' }),
     { code: 'LOCALIZATION_STATS_UNRESOLVED' }
+  )
+})
+
+test('同源 100% 保证触发地图词缀（含地形连锁与展示 handler）能桥接到官方百分比过滤项，且保留防误配护栏', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (id, variants, index, en, cn) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    cn,
+    sourceHash: hash(en),
+    stats: { ids: [id], variants }
+  })
+  const datEntry = (table, id, field, en, cn) => ({
+    kind: 'dat', table, id, field, en, cn, sourceHash: hash(en)
+  })
+  const chainVariants = [
+    { condition: '1|99', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: '', placeholders: [] }
+  ]
+  const maimVariants = [
+    { condition: '1|99', handlers: 'reminderstring ReminderTextMaim', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: 'reminderstring ReminderTextMaim', placeholders: [] }
+  ]
+  const entries = [
+    datEntry('clientstrings', 'ItemDescriptionMap', 'Text',
+      'Travel to this Map by using it in a personal Map Device. Maps can only be used once.',
+      '在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。'),
+    datEntry('remindertext', 'ReminderTextSuppress', 'Text',
+      '(40% of Damage from Suppressed Hits and Ailments they inflict is prevented)',
+      '（被压制的击中和异常状态，其施加的伤害会被阻挡 40%）'),
+    statEntry('map_influenced_by_originator', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      "Area is Influenced by the Originator's Memories", '区域被起源者回忆影响'),
+    statEntry('map_monsters_chain_count', [{ condition: '#', handlers: '', placeholders: ['{0}'] }], 0,
+      "Monsters' skills Chain {0} additional times", '怪物的技能附加 {0} 次连锁弹射'),
+    statEntry('map_monster_projectile_chain_from_terrain_chance_%', chainVariants, 0,
+      "Monsters' Projectiles have {0}% chance to be able to Chain when colliding with Terrain",
+      '怪物的投射物击中地形时有 {0}% 的几率产生连锁'),
+    statEntry('map_monster_projectile_chain_from_terrain_chance_%', chainVariants, 1,
+      "Monsters' Projectiles can Chain when colliding with Terrain",
+      '怪物的投射物击中地形时产生连锁'),
+    statEntry('map_monsters_maim_on_hit_%_chance', maimVariants, 0,
+      'Monsters have {0}% chance to Maim on Hit with Attacks',
+      '怪物攻击击中时有 {0}% 的几率施加瘫痪'),
+    statEntry('map_monsters_maim_on_hit_%_chance', maimVariants, 1,
+      'Monsters Maim on Hit with Attacks',
+      '怪物攻击击中时施加瘫痪'),
+    statEntry('map_boss_is_possessed', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'Unique Bosses are Possessed', '传奇首领被附身'),
+    statEntry('map_monsters_spell_suppression', [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }], 0,
+      'Monsters have {0:+d}% chance to Suppress Spell Damage', '怪物有 {0:+d}% 的几率压制法术伤害'),
+    statEntry('map_unique_monsters_have_shrine', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'Unique Monsters have a random Shrine Buff', '传奇怪物拥有一个随机神龛增益'),
+    statEntry('map_contains_mirage', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'Area contains a Mirage', '区域内有一个沙海幻境'),
+    statEntry('map_monsters_steal_charges', chainVariants, 0,
+      'Monsters have {0}% chance to steal Power, Frenzy and Endurance charges on Hit',
+      '怪物击中时有 {0}% 的几率偷取暴击球，狂暴球，耐力球'),
+    statEntry('map_monsters_steal_charges', chainVariants, 1,
+      'Monsters steal Power, Frenzy and Endurance charges on Hit',
+      '怪物击中时有几率偷取暴击球，狂暴球，耐力球')
+  ]
+  const reportedTerrainChainMap = `物品类别: 地图
+稀 有 度: 稀有
+淡隐抚慰
+地图（16阶）
+--------
+异界掉落: +81% (augmented)
+物品稀有度: +142% (augmented)
+怪物群大小: +31% (augmented)
+更多地图: +70% (augmented)
+--------
+物品等级: 84
+--------
+怪物等级: 83
+--------
+{ 基底属性 }
+区域被起源者回忆影响 — 数值不可调整
+--------
+{ 前缀属性 "连锁的" (等阶：1) }
+怪物的技能附加 3 次连锁弹射
+怪物的投射物击中地形时产生连锁
+{ 前缀属性 "奴役的" (等阶：1) }
+传奇首领被附身
+{ 前缀属性 "压制的" (等阶：1) }
+怪物有 +100% 的几率压制法术伤害
+（被压制的击中和异常状态，其施加的伤害会被阻挡 40%）
+{ 后缀属性 "支配之" (等阶：1) }
+传奇怪物拥有一个随机神龛增益
+{ 稀有限定 }
+区域内有一个沙海幻境
+{ 后缀属性 "衰脱之" }
+怪物击中时有几率偷取暴击球，狂暴球，耐力球
+{ 后缀属性 "瘫痪之" }
+怪物攻击击中时施加瘫痪
+--------
+在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。`
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'terrain-chain-map')
+  const { model } = await service.check({ text: reportedTerrainChainMap, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(model.unknownStats, [])
+  const terrainChain = model.stats.find((stat) => stat.id === 'explicit.stat_2753403220')
+  assert.ok(terrainChain)
+  assert.deepEqual(terrainChain.values, [100])
+  assert.equal(terrainChain.displayText, '怪物的投射物击中地形时产生连锁')
+  const maim = model.stats.find((stat) => stat.id === 'explicit.stat_4164174520')
+  assert.ok(maim)
+  assert.deepEqual(maim.values, [100])
+  assert.equal(maim.displayText, '怪物攻击击中时施加瘫痪')
+  const filters = requests[0].query.query.stats.flatMap((group) => group.filters)
+  assert.equal(filters.find((filter) => filter.id === 'explicit.stat_2753403220')?.value.min, 100)
+  assert.equal(filters.find((filter) => filter.id === 'explicit.stat_4164174520')?.value.min, 100)
+
+  // 签名损坏时继续阻止省略条件查询
+  const tampered = entries.map((item) => item.id === 'map_monster_projectile_chain_from_terrain_chance_%' && item.field === 'variant:0'
+    ? { ...item, sourceHash: '0'.repeat(64) }
+    : item)
+  const { service: strictService, requests: strictRequests } = createIntlFixture(tampered, catalog, 'terrain-chain-tampered')
+  await assert.rejects(strictService.check({ text: reportedTerrainChainMap, league: 'Covens' }), { code: 'LOCALIZATION_STATS_UNRESOLVED' })
+  assert.deepEqual(strictRequests, [])
+})
+
+test('sameGuaranteedChanceFamily 拒绝数值变换 handler、更高档位 100 变体和负数条件', () => {
+  const make = (id, variants, index, en) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    stats: { ids: [id], variants }
+  })
+  const negatedVariants = [
+    { condition: '1|99', handlers: 'reminderstring ReminderTextSapped', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: 'negate 1 reminderstring ReminderTextSapped', placeholders: [] }
+  ]
+  assert.equal(
+    sameGuaranteedChanceFamily(
+      make('chance_to_sap', negatedVariants, 1, 'Always Sap Enemies'),
+      make('chance_to_sap', negatedVariants, 0, '{0}% chance to Sap Enemies')
+    ),
+    false
+  )
+  const multiTierVariants = [
+    { condition: '1|99', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100', handlers: '', placeholders: [] },
+    { condition: '200', handlers: '', placeholders: [] }
+  ]
+  assert.equal(
+    sameGuaranteedChanceFamily(
+      make('tiered_stat', multiTierVariants, 1, 'Trigger Level 1 Effect'),
+      make('tiered_stat', multiTierVariants, 0, '{0}% chance to Trigger Effect')
+    ),
+    false
+  )
+  const negativeVariants = [
+    { condition: '#|-1', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100|#', handlers: '', placeholders: [] }
+  ]
+  assert.equal(
+    sameGuaranteedChanceFamily(
+      make('crush_stat', negativeVariants, 1, 'Crush on Hit'),
+      make('crush_stat', negativeVariants, 0, '{0}% chance to Crush on Hit')
+    ),
+    false
+  )
+})
+
+test('同号异分支负值地图词缀（压制法术伤害阻挡量 -20%）桥接到官方正向过滤项并保留负值边界', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (id, variants, index, en, cn) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    cn,
+    sourceHash: hash(en),
+    stats: { ids: [id], variants }
+  })
+  const datEntry = (table, id, field, en, cn) => ({
+    kind: 'dat', table, id, field, en, cn, sourceHash: hash(en)
+  })
+  const suppressPreventVariants = [
+    { condition: '1|#', handlers: 'reminderstring ReminderTextSuppression', placeholders: ['%', '{0:+d}'] },
+    { condition: '#|-1', handlers: 'reminderstring ReminderTextSuppression', placeholders: ['%', '{0:+d}'] }
+  ]
+  const curseEffectVariants = [
+    { condition: '1|#', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '#|-1', handlers: 'negate 1 canonical_line', placeholders: ['%', '{0}'] }
+  ]
+  const entries = [
+    datEntry('clientstrings', 'ItemDescriptionMap', 'Text',
+      'Travel to this Map by using it in a personal Map Device. Maps can only be used once.',
+      '在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。'),
+    datEntry('remindertext', 'ReminderTextSuppression', 'Text',
+      '(40% of Damage from Suppressed Hits and Ailments they inflict is prevented)',
+      '（被压制的击中和异常状态，其施加的伤害会被阻挡 40%）'),
+    statEntry('map_influenced_by_originator', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      "Area is Influenced by the Originator's Memories", '区域被起源者回忆影响'),
+    statEntry('map_monsters_life_+%_final', [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '{0}% more Monster Life', '怪物生命总增 {0}%'),
+    statEntry('map_monsters_damage_+%', [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '{0}% increased Monster Damage', '怪物伤害提高 {0}%'),
+    statEntry('map_players_assaulted_by_sawblades', [{ condition: '#', handlers: '', placeholders: [] }], 0,
+      'Players are assaulted by Bloodstained Sawblades', '玩家会受到血痕锯刃魔的袭击'),
+    statEntry('map_rare_monsters_fracture_chance_%', [{ condition: '#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      '{0}% chance for Rare Monsters to Fracture on death', '稀有怪物被击败时有 {0}% 的几率分裂'),
+    statEntry('map_monsters_accuracy_rating_+%', [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      'Monsters have {0}% increased Accuracy Rating', '怪物的命中值提高 {0}%'),
+    statEntry('map_players_spell_damage_%_suppressed', suppressPreventVariants, 0,
+      'Players Prevent {0:+d}% of Suppressed Spell Damage', '玩家阻挡被压制的法术伤害 {0:+d}%'),
+    statEntry('map_players_spell_damage_%_suppressed', suppressPreventVariants, 1,
+      'Players have {0:+d}% to amount of Suppressed Spell Damage Prevented', '玩家阻挡被压制的法术伤害量 {0:+d}%'),
+    statEntry('map_monsters_critical_strike_chance_+%', [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }], 0,
+      'Monsters have {0}% increased Critical Strike Chance', '怪物暴击率提高 {0}%'),
+    statEntry('map_monsters_critical_strike_multiplier_+', [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }], 0,
+      '{0:+d}% to Monster Critical Strike Multiplier', '{0:+d}% 怪物暴击伤害加成'),
+    statEntry('map_monsters_curse_effect_+%', curseEffectVariants, 0,
+      'Curses have {0}% increased effect on Monsters', '诅咒对怪物的效果提高 {0}%'),
+    statEntry('map_monsters_curse_effect_+%', curseEffectVariants, 1,
+      'Curses have {0}% reduced effect on Monsters', '诅咒对怪物的效果降低 {0}%')
+  ]
+  const reportedSuppressedMap = `物品类别: 地图
+稀 有 度: 稀有
+淡隐航路
+地图（16阶）
+--------
+异界掉落: +93% (augmented)
+物品稀有度: +97% (augmented)
+怪物群大小: +33% (augmented)
+更多通货: +94% (augmented)
+--------
+物品等级: 84
+--------
+怪物等级: 83
+--------
+{ 基底属性 }
+区域被起源者回忆影响 — 数值不可调整
+--------
+{ 前缀属性 "丰饶的" (等阶：1) }
+怪物生命总增 92(90-100)%
+{ 前缀属性 "残暴的" (等阶：1) }
+怪物伤害提高 34(30-40)%
+{ 前缀属性 "终极的" (等阶：1) }
+玩家会受到血痕锯刃魔的袭击
+{ 后缀属性 "裂片之" (等阶：1) }
+稀有怪物被击败时有 25% 的几率分裂
+{ 后缀属性 "迟钝之"— 攻擊 }
+怪物的命中值提高 50%
+玩家阻挡被压制的法术伤害量 -20%
+（被压制的击中和异常状态，其施加的伤害会被阻挡 40%）
+{ 后缀属性 "夺命之"— 傷害,暴擊 }
+怪物暴击率提高 387(360-400)%
++42(41-45)% 怪物暴击伤害加成
+{ 后缀属性 "咒印之" }
+诅咒对怪物的效果提高 30%
+--------
+在私人地图装置中使用该物品，前往该等阶或更低等阶的地图。只能被使用一次。`
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'suppressed-prevent-map')
+  const { model } = await service.check({ text: reportedSuppressedMap, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(model.unknownStats, [])
+  const suppressed = model.stats.find((stat) => stat.id === 'explicit.stat_286947568')
+  assert.ok(suppressed)
+  assert.deepEqual(suppressed.values, [-20])
+  assert.equal(suppressed.displayText, '玩家阻挡被压制的法术伤害量 -20%')
+  const curseEffect = model.stats.find((stat) => stat.id === 'explicit.stat_2999796964')
+  assert.ok(curseEffect)
+  assert.deepEqual(curseEffect.values, [-30])
+  assert.equal(curseEffect.displayText, '诅咒对怪物的效果提高 30%')
+  const filters = requests[0].query.query.stats.flatMap((group) => group.filters)
+  const suppressedFilter = filters.find((filter) => filter.id === 'explicit.stat_286947568')
+  assert.equal(suppressedFilter?.value.min, -20)
+  assert.equal(suppressedFilter?.value.max, undefined)
+  const curseFilter = filters.find((filter) => filter.id === 'explicit.stat_2999796964')
+  assert.equal(curseFilter?.value.min, -30)
+  assert.equal(curseFilter?.value.max, undefined)
+
+  // 签名损坏时仍阻止查询
+  const tampered = entries.map((item) => item.id === 'map_players_spell_damage_%_suppressed' && item.field === 'variant:0'
+    ? { ...item, sourceHash: '0'.repeat(64) }
+    : item)
+  const { service: strictService, requests: strictRequests } = createIntlFixture(tampered, catalog, 'suppressed-prevent-tampered')
+  await assert.rejects(strictService.check({ text: reportedSuppressedMap, league: 'Covens' }), { code: 'LOCALIZATION_STATS_UNRESOLVED' })
+  assert.deepEqual(strictRequests, [])
+})
+
+test('signedVariantMultiplier 正确处理复合 handler 并拒绝额外条件不同或缩放不等的变体', () => {
+  const make = (id, ids, variants, index, en) => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: `variant:${index}`,
+    en,
+    stats: { ids, variants }
+  })
+  const doubleVariants = [
+    { condition: '1|#', handlers: 'double 1', placeholders: ['%', '{0}'] },
+    { condition: '#|-1', handlers: 'negate_and_double 1 canonical_line', placeholders: ['%', '{0}'] }
+  ]
+  assert.equal(
+    signedVariantMultiplier(
+      make('mre', ['mre'], doubleVariants, 0, '{0}% reduced Mana Reservation Efficiency'),
+      make('mre', ['mre'], doubleVariants, 1, '{0}% increased Mana Reservation Efficiency')
+    ),
+    -1
+  )
+  // 无 catalog 时仅允许已取反的源端转向正向，不允许同号或正向反翻
+  assert.equal(
+    signedVariantMultiplier(
+      make('mre', ['mre'], doubleVariants, 0, '{0}% reduced Mana Reservation Efficiency'),
+      make('mre', ['mre'], doubleVariants, 1, '{0}% increased Mana Reservation Efficiency'),
+      { allowSameSign: false, requireNegatedSource: true }
+    ),
+    null
+  )
+  // 多 stat 块的附加条件不同（!0 vs 0）不得桥接
+  const flaskVariants = [
+    { condition: '# 0', handlers: '', placeholders: ['{0:+d}'] },
+    { condition: '# !0', handlers: '', placeholders: ['{0:+d}'] }
+  ]
+  assert.equal(
+    signedVariantMultiplier(
+      make('flask_charges', ['a', 'b'], flaskVariants, 1, '{0:+d} to Maximum Charges. -1 to this value when used'),
+      make('flask_charges', ['a', 'b'], flaskVariants, 0, '{0:+d} to Maximum Charges')
+    ),
+    null
+  )
+  // 缩放 handler 不一致不得桥接
+  const mismatchedScale = [
+    { condition: '1|#', handlers: 'double 1', placeholders: ['%', '{0}'] },
+    { condition: '#|-1', handlers: 'negate 1', placeholders: ['%', '{0}'] }
+  ]
+  assert.equal(
+    signedVariantMultiplier(
+      make('scale_mismatch', ['s'], mismatchedScale, 1, '{0}% reduced X'),
+      make('scale_mismatch', ['s'], mismatchedScale, 0, '{0}% increased X')
+    ),
+    null
   )
 })

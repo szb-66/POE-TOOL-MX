@@ -278,6 +278,9 @@ export function parseItemInfo(clipboardText) {
     '更多圣甲虫:', // 地图额外收益属性（已专门解析，保留过滤以免解析失败时误作词缀）
     '更多丝线:',
     '异界掉落:',
+    '異界掉落:',
+    '輿圖掉落物:',
+    '輿圖掉落:',
     '更多通货:', // 地图额外收益属性（已专门解析，保留过滤以免解析失败时误作词缀）
     '更多命运卡:',
     '获得黄金:',
@@ -676,8 +679,8 @@ export function parseItemInfo(clipboardText) {
       const match = line.match(/更多丝线:\s*\+?(\d+)%/)
       if (match) itemInfo.moreThreads = parseInt(match[1])
     }
-    else if (line.startsWith('异界掉落:')) {
-      const match = line.match(/异界掉落:\s*\+?(\d+)%/)
+    else if (/^(?:异界掉落|異界掉落|輿圖掉落物|輿圖掉落)\s*[:：]/.test(line)) {
+      const match = line.match(/(?:异界掉落|異界掉落|輿圖掉落物|輿圖掉落)\s*[:：]\s*\+?(\d+)%/)
       if (match) itemInfo.atlasDrops = parseInt(match[1])
     }
     else if (line.includes('更多通货:')) {

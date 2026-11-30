@@ -354,7 +354,9 @@ const gameText = value => state.value?.model?.presentation?.texts?.[value] || va
 const mapRewardIds = new Set([
   'pseudo.pseudo_map_more_map_drops',
   'pseudo.pseudo_map_more_scarab_drops',
-  'pseudo.pseudo_map_more_currency_drops'
+  'pseudo.pseudo_map_more_thread_drops',
+  'pseudo.pseudo_map_more_currency_drops',
+  'pseudo.pseudo_map_more_card_drops'
 ])
 // 奖励沿用官方 pseudo 查询模型，界面归入物品属性；保留原对象以同步编辑。
 const propertyRows = computed(() => [

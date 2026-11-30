@@ -125,16 +125,101 @@ export function sameStatPresenceFamily(source, literal, amount) {
   return ['a', 'an', '1'].some(one => wording.replace('{0}', one) === target)
 }
 
-// The clipboard guarantees the effect. The trade filter can express that threshold as min 100.
+function hasOnlyDisplayHandlers(handlers) {
+  const tokens = String(handlers || '').split(/\s+/).filter(Boolean)
+  for (let index = 0; index < tokens.length; index++) {
+    if (tokens[index] === 'reminderstring') {
+      if (++index >= tokens.length) return false
+      continue
+    }
+    if (['canonical_line', 'markup'].includes(tokens[index])) continue
+    return false
+  }
+  return true
+}
+
+function hasVariantAbove(variants, threshold) {
+  return variants.some((variant) => {
+    const token = String(variant?.condition || '').trim()
+    if (!token || token.startsWith('!')) return false
+    const lower = Number(token.split('|')[0])
+    return Number.isFinite(lower) && lower > threshold
+  })
+}
+
+const GUARANTEED_NUMERIC_CONDITIONS = new Set(['1|99', '0|99', '#|99', '1|#', '#'])
+
+function numericTransformSignature(handlers) {
+  const tokens = String(handlers || '').split(/\s+/).filter(Boolean)
+  let sign = 1
+  const scale = []
+  for (let index = 0; index < tokens.length; index++) {
+    const handler = tokens[index]
+    if (handler === 'reminderstring') {
+      if (++index >= tokens.length) return null
+      continue
+    }
+    if (['canonical_line', 'markup'].includes(handler)) continue
+    const position = Number(tokens[++index])
+    if (position !== 1) return null
+    if (handler === 'negate') sign *= -1
+    else if (handler === 'double') scale.push('double')
+    else if (handler === 'negate_and_double') { sign *= -1; scale.push('double') }
+    else if (/^(?:divide_by_one_hundred(?:_|$)|divide_by_ten(?:_|$)|divide_by_two_0dp$|divide_by_twelve$|milliseconds_to_seconds(?:_|$)|per_minute_to_per_second$|locations_to_metres$)/.test(handler)) {
+      scale.push(handler)
+    } else return null
+  }
+  return { sign, scale: scale.join(' ') }
+}
+
+function conditionSign(token) {
+  if (!token || token.startsWith('!') || token === '#') return 0
+  const parts = token.split('|')
+  const lower = parts[0] === '#' ? -Infinity : Number(parts[0])
+  const upper = parts.length === 1 ? lower : (parts[1] === '#' ? Infinity : Number(parts[1]))
+  if (Number.isNaN(lower) || Number.isNaN(upper)) return 0
+  if (lower > 0) return 1
+  if (upper < 0) return -1
+  return 0
+}
+
+// Bridge single-parameter variants of the same stat across opposite sign branches:
+// returns -1 when one variant negates parameter 1 relative to the other (e.g. reduced <-> increased),
+// or 1 when both share the same numeric transform across opposite sign ranges (e.g. #|-1 <-> 1|# with {0:+d}).
+export function signedVariantMultiplier(source, target, { allowSameSign = true, requireNegatedSource = false } = {}) {
+  const a = metadata(source), b = metadata(target)
+  if (!a || !b || source.fragmentOf || target.fragmentOf || source.table !== target.table || source.id !== target.id ||
+      a.ids.length === 0 || a.ids.length !== b.ids.length || a.ids.some((id, index) => id !== b.ids[index])) return null
+  const from = a.variants[a.index]
+  const to = b.variants[b.index]
+  const fromTokens = conditionTokens(from.condition, a.ids.length)
+  const toTokens = conditionTokens(to.condition, b.ids.length)
+  if (!fromTokens || !toTokens || fromTokens.slice(1).some((token, index) => token !== toTokens[index + 1])) return null
+  const fromTransform = numericTransformSignature(from.handlers)
+  const toTransform = numericTransformSignature(to.handlers)
+  if (!fromTransform || !toTransform || fromTransform.scale !== toTransform.scale) return null
+  const multiplier = fromTransform.sign * toTransform.sign
+  if (multiplier === -1) return !requireNegatedSource || fromTransform.sign === -1 ? -1 : null
+  if (!allowSameSign || requireNegatedSource) return null
+  const fromSign = conditionSign(fromTokens[0])
+  const toSign = conditionSign(toTokens[0])
+  return fromSign !== 0 && toSign !== 0 && fromSign === -toSign ? 1 : null
+}
+
+// The clipboard guarantees a 100% stat variant (0 placeholders, condition 100|# or ceiling 100).
+// The trade filter exposes the sibling percentage variant, which can express that threshold as min 100.
 export function sameGuaranteedChanceFamily(literal, numeric) {
   const a = metadata(literal), b = metadata(numeric)
   if (!a || !b || literal.fragmentOf || numeric.fragmentOf || literal.table !== numeric.table || literal.id !== numeric.id ||
       a.ids.length !== 1 || b.ids.length !== 1 || a.ids[0] !== b.ids[0]) return false
   const source = a.variants[a.index]
   const target = b.variants[b.index]
-  if (source.condition !== '100|#' || target.condition !== '1|99' || source.handlers || target.handlers ||
-      source.placeholders?.length !== 0 || target.placeholders?.length !== 2 ||
-      !target.placeholders.includes('%') || !target.placeholders.includes('{0}')) return false
-  const wording = numeric.en.match(/^(.+) have \{0\}% chance to (.+)$/)
-  return Boolean(wording && `${wording[1]} ${wording[2]}` === literal.en)
+  if (!['100|#', '100'].includes(source.condition) ||
+      (source.condition === '100' && hasVariantAbove(a.variants, 100)) ||
+      !GUARANTEED_NUMERIC_CONDITIONS.has(target.condition) ||
+      !hasOnlyDisplayHandlers(source.handlers) || !hasOnlyDisplayHandlers(target.handlers) ||
+      source.placeholders?.length !== 0 || /[{}#]/.test(literal.en)) return false
+  const paramMatches = [...String(numeric.en || '').matchAll(/\{(\d+)(?::([^}]+))?\}/g)]
+  if (paramMatches.length !== 1 || paramMatches[0][1] !== '0') return false
+  return Boolean(target.placeholders?.includes('%') && String(numeric.en).includes(`${paramMatches[0][0]}%`))
 }

@@ -15,13 +15,13 @@ export function createFaustusConfigRepository(storage = localStorage) {
     load() {
       try {
         const raw = storage?.getItem?.(FAUSTUS_CONFIG_STORAGE_KEY)
-        return raw ? normalizeFaustusConfig(JSON.parse(raw)) : createDefaultFaustusConfig()
+        return raw ? normalizeFaustusConfig(JSON.parse(raw), { sortBands: true }) : createDefaultFaustusConfig()
       } catch {
         return createDefaultFaustusConfig()
       }
     },
-    save(value) {
-      const normalized = normalizeFaustusConfig(value)
+    save(value, options = {}) {
+      const normalized = normalizeFaustusConfig(value, options)
       storage?.setItem?.(FAUSTUS_CONFIG_STORAGE_KEY, JSON.stringify(normalized))
       return normalized
     }
@@ -33,6 +33,13 @@ export function createFaustusRunSnapshot(value) {
   if (!validation.valid) {
     throw Object.assign(new Error('浮士德改价配置无效'), { code: 'INVALID_FAUSTUS_CONFIG', errors: validation.errors })
   }
-  const { version, chaosPerDivine, bands, gridCalibration } = validation.config
-  return deepFreeze(JSON.parse(JSON.stringify({ version, chaosPerDivine, bands, gridCalibration })))
+  const { version, chaosPerDivine, autoWithdraw, maxPrice, bands, gridCalibration } = validation.config
+  return deepFreeze(JSON.parse(JSON.stringify({
+    version,
+    chaosPerDivine,
+    autoWithdraw,
+    maxPrice,
+    bands,
+    gridCalibration
+  })))
 }

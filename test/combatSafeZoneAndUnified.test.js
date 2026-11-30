@@ -485,3 +485,158 @@ test('CombatView 与 useDashboard 已整合为单一启停按钮并包含安全�
   assert.match(dashboard, /stopCombatAssist/)
   assert.doesNotMatch(dashboard, /启动被动|启动循环|停止被动|停止循环/)
 })
+
+test('低延迟喝药默认参数与老配置平滑迁移仅升级旧默认值，保留用户自定义值', () => {
+  const defaults = createDefaultCombatAssist()
+  assert.equal(defaults.potion.scanIntervalMs, 20)
+  assert.equal(defaults.potion.maxTriggersPerSecond, 10)
+  assert.equal(defaults.potion.protectionCooldownMs, 300)
+  assert.equal(defaults.potion.health.recoveryCooldownMs, 300)
+  assert.equal(defaults.potion.health.instantIntervalMs, 50)
+  assert.equal(defaults.potion.mana.instantIntervalMs, 50)
+
+  // 旧配置（沿用旧默认值）平滑升级到新默认值
+  const upgraded = migrateLegacyCombatAssist({
+    autoPauseInSafeZone: true,
+    potion: {
+      scanIntervalMs: 100,
+      maxTriggersPerSecond: 5,
+      protectionCooldownMs: 1000,
+      health: { enabled: true, point: { x: 100, y: 900 }, threshold: 80, keys: ['1'], recoveryMode: 'duration', recoveryCooldownMs: 500, instantIntervalMs: 100 },
+      mana: { enabled: true, point: { x: 1800, y: 900 }, threshold: 80, keys: ['2'], recoveryMode: 'instant', recoveryCooldownMs: 2000, instantIntervalMs: 100 }
+    }
+  })
+  assert.equal(upgraded.potion.scanIntervalMs, 20)
+  assert.equal(upgraded.potion.maxTriggersPerSecond, 10)
+  assert.equal(upgraded.potion.protectionCooldownMs, 300)
+  assert.equal(upgraded.potion.health.recoveryCooldownMs, 300)
+  assert.equal(upgraded.potion.health.instantIntervalMs, 50)
+  assert.equal(upgraded.potion.mana.instantIntervalMs, 50)
+
+  // 用户自定义过的值绝不覆盖
+  const customized = migrateLegacyCombatAssist({
+    autoPauseInSafeZone: true,
+    potion: {
+      scanIntervalMs: 80,
+      maxTriggersPerSecond: 3,
+      protectionCooldownMs: 1500,
+      health: { enabled: true, point: { x: 100, y: 900 }, threshold: 90, keys: ['1'], recoveryMode: 'duration', recoveryCooldownMs: 1200, instantIntervalMs: 120 },
+      mana: { enabled: false, point: { x: 0, y: 0 }, threshold: 80, keys: [], recoveryMode: 'duration', recoveryCooldownMs: 2000, instantIntervalMs: 90 }
+    }
+  })
+  assert.equal(customized.potion.scanIntervalMs, 80)
+  assert.equal(customized.potion.maxTriggersPerSecond, 3)
+  assert.equal(customized.potion.protectionCooldownMs, 1500)
+  assert.equal(customized.potion.health.recoveryCooldownMs, 1200)
+  assert.equal(customized.potion.health.instantIntervalMs, 120)
+  assert.equal(customized.potion.mana.instantIntervalMs, 90)
+
+  // 已升级过版本的配置，用户手动改回 100ms 不再被覆写
+  const manualRevert = migrateLegacyCombatAssist({
+    potionResponseVersion: defaults.potionResponseVersion,
+    autoPauseInSafeZone: true,
+    potion: {
+      scanIntervalMs: 100,
+      maxTriggersPerSecond: 5,
+      protectionCooldownMs: 1000
+    }
+  })
+  assert.equal(manualRevert.potion.scanIntervalMs, 100)
+  assert.equal(manualRevert.potion.maxTriggersPerSecond, 5)
+  assert.equal(manualRevert.potion.protectionCooldownMs, 1000)
+})
+
+test('Python 自动喝药支持血蓝独立限流、未发键不扣配额、硬件扫描码与 deadline 精准调度', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'combat-potion-fast-'))
+  const potionPath = path.join(tempDir, 'potion.json')
+  try {
+    const pythonCheck = `
+import importlib.util, json, sys, threading, time
+spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# 1. RateLimiter 两阶段 check/record：仅 record 计入配额，未实际发键不触发保护
+limiter = mod.RateLimiter(2, 500)
+assert limiter.check(1000) == (True, "ok")
+assert limiter.check(1010) == (True, "ok")
+assert limiter.check(1020) == (True, "ok")  # 未 record 不消耗配额
+limiter.record(1020)
+limiter.record(1030)
+assert limiter.check(1040) == (False, "limit")
+assert limiter.check(1200) == (False, "protected")
+assert limiter.check(1600) == (True, "ok")
+
+# 2. 蓝药触发频率保护时，血药独立限流不受影响，仍可立即喝药
+mod.signal.signal = lambda *a, **k: None
+mod.is_game_foreground = lambda: True
+mod.is_blocking_modifier_pressed = lambda reader=None: False
+events = []
+sent = []
+health_drop = {"low": False}
+def fake_read_pixel(pt):
+    if pt.get("x") == 100:  # health
+        return {"r": 10 if health_drop["low"] else 200, "g": 20, "b": 20}
+    return {"r": 20, "g": 20, "b": 10}  # mana 持续低于阈值
+
+def fake_send(keys, **kwargs):
+    sent.extend(keys)
+    return len(keys)
+
+mod.read_pixel = fake_read_pixel
+orig_send_sequence = mod.send_sequence
+mod.send_sequence = fake_send
+mod.emit = lambda event, **payload: events.append((event, payload))
+
+cfg = {
+    "paused_by_area": False,
+    "potion": {
+        "scanIntervalMs": 10,
+        "maxTriggersPerSecond": 2,
+        "protectionCooldownMs": 800,
+        "health": {"enabled": True, "point": {"x": 100, "y": 900}, "threshold": 60, "keys": ["1"], "recoveryMode": "instant", "recoveryCooldownMs": 300, "instantIntervalMs": 10},
+        "mana": {"enabled": True, "point": {"x": 1800, "y": 900}, "threshold": 80, "keys": ["2"], "recoveryMode": "instant", "recoveryCooldownMs": 300, "instantIntervalMs": 10}
+    }
+}
+with open(r"${potionPath}", "w", encoding="utf-8") as f:
+    json.dump(cfg, f)
+
+t = threading.Thread(target=mod.run_potion, args=(cfg, r"${potionPath}"), daemon=True)
+t.start()
+time.sleep(0.08)
+assert any(e == "protected" and p.get("resource") == "mana" for e, p in events), f"蓝药应先进入频率保护: {events}"
+health_drop["low"] = True
+time.sleep(0.08)
+mod.stop_running()
+t.join(timeout=2)
+assert "1" in sent, f"蓝药进入频率保护期间，血药必须依然立即触发: sent={sent}, events={events}"
+
+# 3. send_sequence 在 Windows 下附带硬件扫描码发送 press/release
+mod.send_sequence = orig_send_sequence
+captured = []
+mod.KEY_HOLD_SECONDS = 0.0
+mod.RELEASE_SETTLE_SECONDS = 0.0
+count = mod.send_sequence(
+    ["1"],
+    foreground_check=lambda: True,
+    key_event_sender=lambda vk, scan, flags, extra: captured.append((vk, scan, flags, extra)),
+    modifier_check=lambda: False
+)
+assert count == 1 and len(captured) == 2, f"应完整发送按下与释放: {captured}"
+assert captured[0][2] == 0 and captured[1][2] == 0x0002
+if sys.platform == "win32":
+    assert captured[0][1] > 0 and captured[1][1] == captured[0][1], f"Windows 应携带非零硬件扫描码: {captured}"
+
+# 4. _sleep_remaining 在本轮已超时时不叠加额外等待
+t0 = time.monotonic()
+mod._sleep_remaining(t0 - 0.1, 20)
+elapsed_ms = (time.monotonic() - t0) * 1000
+assert elapsed_ms < 15, f"超时轮次不应再额外 sleep: {elapsed_ms:.2f}ms"
+print("OK")
+`
+    const output = execFileSync('python', ['-c', pythonCheck], { encoding: 'utf8', timeout: 10000 })
+    assert.equal(output.trim(), 'OK')
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})

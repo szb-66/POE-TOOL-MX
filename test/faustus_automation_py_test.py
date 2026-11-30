@@ -1293,6 +1293,250 @@ class FaustusAutomationTests(unittest.TestCase):
         self.assertEqual(scales[1], 1.0)
         self.assertIsNotNone(adapter._price_context)
 
+    def test_v2_continuous_bands_retain_percent_and_max_price(self):
+        cfg = {
+            "version": 2,
+            "chaosPerDivine": "187",
+            "autoWithdraw": {"enabled": False, "threshold": "", "currency": "chaos"},
+            "maxPrice": {"value": "20", "currency": "divine"},
+            "bands": [
+                {"id": "high", "start": "5", "rangeCurrency": "divine", "retainPercent": "90", "outputCurrency": "divine"},
+                {"id": "low", "start": "10", "rangeCurrency": "chaos", "retainPercent": "80", "outputCurrency": "chaos"},
+                {"id": "mid", "start": "1", "rangeCurrency": "divine", "retainPercent": "85", "outputCurrency": "chaos"},
+            ],
+        }
+        plan_low = self.mod.build_price_plan(cfg, 186, "chaos")
+        self.assertEqual(plan_low["action"], "reprice")
+        self.assertEqual(plan_low["newPrice"], 148)
+        self.assertEqual(plan_low["newCurrency"], "chaos")
+
+        plan_mid = self.mod.build_price_plan(cfg, 187, "chaos")
+        self.assertEqual(plan_mid["newPrice"], 158)
+        self.assertEqual(plan_mid["newCurrency"], "chaos")
+
+        with self.assertRaises(self.mod.ItemSkip) as capped:
+            self.mod.build_price_plan(cfg, 20, "divine")
+        self.assertEqual(capped.exception.reason_code, "no_matching_band")
+
+        dup_cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "bands": [
+                {"id": "c", "start": "200", "rangeCurrency": "chaos", "retainPercent": "90", "outputCurrency": "chaos"},
+                {"id": "d", "start": "1", "rangeCurrency": "divine", "retainPercent": "80", "outputCurrency": "divine"},
+            ],
+        }
+        with self.assertRaises(self.mod.ItemSkip) as dup:
+            self.mod.validate_pricing_config(dup_cfg)
+        self.assertEqual(dup.exception.reason_code, "duplicate_band_start")
+
+    def test_low_price_withdraw_closes_window_and_prioritizes_over_bands(self):
+        ring_low = "物品类别: 戒指\n稀有度: 稀有\n低价戒指\n珊瑚戒指\n--------\n生命: 20"
+        ring_mid = "物品类别: 戒指\n稀有度: 稀有\n改价戒指\n珊瑚戒指\n--------\n生命: 40"
+
+        class WithdrawRunAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__(
+                    [(0, 0), (1, 0)],
+                    {(0, 0): ring_low, (1, 0): ring_mid},
+                )
+                self.cell_prices = {(0, 0): 10, (1, 0): 12}
+                self.withdrawn_calls = []
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                self.withdrawn_calls.append((column, row))
+                self.actions.append(f"withdraw:{column},{row}")
+                return True
+
+        adapter = WithdrawRunAdapter()
+        cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {"enabled": True, "threshold": "10", "currency": "chaos"},
+            "maxPrice": {"value": "", "currency": "divine"},
+            "bands": [
+                {"id": "low", "start": "10", "rangeCurrency": "chaos", "retainPercent": "75", "outputCurrency": "chaos"},
+            ],
+            "item_footprints": {
+                "schemaVersion": 1,
+                "items": {},
+                "categories": {"戒指": {"width": 1, "height": 1}},
+            },
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(cfg, adapter, preflight_done=True)
+
+        events = [json.loads(line[6:]) for line in output.getvalue().splitlines() if line.startswith("EVENT ")]
+        items = [event for event in events if event.get("event") == "item"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["reasonCode"], "withdrawn")
+        self.assertEqual(items[0]["oldPrice"], 10)
+        self.assertIsNone(items[0]["newPrice"])
+        self.assertEqual(items[1]["reasonCode"], "repriced")
+        self.assertEqual(items[1]["oldPrice"], 12)
+        self.assertEqual(items[1]["newPrice"], 9)
+        # 取出前必须先按 Escape 关闭价格窗口，再执行取出，且不对低价物品提交改价
+        esc_index = adapter.actions.index("press_escape")
+        withdraw_index = adapter.actions.index("withdraw:0,0")
+        self.assertLess(esc_index, withdraw_index)
+        self.assertEqual(adapter.withdrawn_calls, [(0, 0)])
+
+    def test_inventory_full_prunes_larger_footprints_but_continues_smaller_and_repricing(self):
+        armour_2x3 = "物品类别: 胸甲\n稀有度: 稀有\n低价胸甲\n术士长袍\n--------\n护甲: 100"
+        weapon_2x4 = "物品类别: 双手剑\n稀有度: 稀有\n低价大剑\n巨剑\n--------\n物理伤害: 100"
+        ring_1x1 = "物品类别: 戒指\n稀有度: 稀有\n低价戒指\n珊瑚戒指\n--------\n生命: 20"
+        high_ring = "物品类别: 戒指\n稀有度: 稀有\n高价戒指\n珊瑚戒指\n--------\n生命: 90"
+
+        item_map = {}
+        for x in range(0, 2):
+            for y in range(0, 3):
+                item_map[(x, y)] = armour_2x3
+        for x in range(2, 4):
+            for y in range(0, 4):
+                item_map[(x, y)] = weapon_2x4
+        item_map[(4, 0)] = ring_1x1
+        item_map[(5, 0)] = high_ring
+
+        class PruneAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__(list(item_map.keys()), item_map)
+                self.cell_prices = {
+                    **{cell: 5 for cell in item_map},
+                    (5, 0): 100,
+                }
+                self.withdraw_attempts = []
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                self.withdraw_attempts.append((column, row))
+                # 2x3 胸甲放不下，1x1 戒指放得下
+                return (column, row) == (4, 0)
+
+        adapter = PruneAdapter()
+        cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {"enabled": True, "threshold": "10", "currency": "chaos"},
+            "maxPrice": {"value": "", "currency": "divine"},
+            "bands": [
+                {"id": "high", "start": "50", "rangeCurrency": "chaos", "retainPercent": "90", "outputCurrency": "chaos"},
+            ],
+            "item_footprints": {
+                "schemaVersion": 1,
+                "items": {},
+                "categories": {
+                    "胸甲": {"width": 2, "height": 3},
+                    "双手剑": {"width": 2, "height": 4},
+                    "戒指": {"width": 1, "height": 1},
+                },
+            },
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(cfg, adapter, preflight_done=True)
+
+        events = [json.loads(line[6:]) for line in output.getvalue().splitlines() if line.startswith("EVENT ")]
+        items = [event for event in events if event.get("event") == "item"]
+        self.assertEqual([item["reasonCode"] for item in items], [
+            "withdraw_inventory_full",
+            "withdraw_inventory_full",
+            "withdrawn",
+            "repriced",
+        ])
+        # 2x4 双手剑 (2,0) 已被 2x3 失败记录剪枝，不再调用 withdraw_item_at；1x1 戒指 (4,0) 仍尝试取出
+        self.assertEqual(adapter.withdraw_attempts, [(0, 0), (4, 0)])
+        self.assertEqual(items[-1]["newPrice"], 90)
+
+    def test_withdraw_only_mode_stops_early_when_1x1_cannot_fit(self):
+        ring_a = "物品类别: 戒指\n稀有度: 稀有\n低价戒指A\n珊瑚戒指\n--------\n生命: 10"
+        ring_b = "物品类别: 戒指\n稀有度: 稀有\n低价戒指B\n珊瑚戒指\n--------\n生命: 20"
+
+        class FullBagAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__([(0, 0), (1, 0)], {(0, 0): ring_a, (1, 0): ring_b})
+                self.cell_prices = {(0, 0): 5, (1, 0): 5}
+                self.opened = []
+
+            def open_price_at(self, column, row):
+                self.opened.append((column, row))
+                super().open_price_at(column, row)
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                return False
+
+        adapter = FullBagAdapter()
+        cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {"enabled": True, "threshold": "10", "currency": "chaos"},
+            "maxPrice": {"value": "", "currency": "divine"},
+            "bands": [],
+            "item_footprints": {
+                "schemaVersion": 1,
+                "items": {},
+                "categories": {"戒指": {"width": 1, "height": 1}},
+            },
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(cfg, adapter, preflight_done=True)
+
+        events = [json.loads(line[6:]) for line in output.getvalue().splitlines() if line.startswith("EVENT ")]
+        items = [event for event in events if event.get("event") == "item"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["reasonCode"], "withdraw_inventory_full")
+        self.assertEqual(adapter.opened, [(0, 0)])
+        self.assertTrue(any(event.get("event") == "completed" for event in events))
+
+    def test_game_adapter_withdraw_item_verifies_removal_and_ctrl_state(self):
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.grid = {"left": 0, "top": 0, "width": 1200, "height": 1200}
+        adapter.sleep = lambda _s=0: None
+        adapter.Key = types.SimpleNamespace(ctrl="CTRL")
+        adapter.Button = types.SimpleNamespace(left="LEFT")
+        events = []
+
+        class FakeKeyboard:
+            def press(self, key):
+                events.append(("key_down", key))
+
+            def release(self, key):
+                events.append(("key_up", key))
+
+        class FakeMouse:
+            def press(self, button):
+                events.append(("mouse_down", button))
+
+            def release(self, button):
+                events.append(("mouse_up", button))
+
+        adapter.keyboard = FakeKeyboard()
+        adapter.mouse = FakeMouse()
+        adapter.move = lambda point: events.append(("move", point))
+
+        # 场景 1：Ctrl 未确认按下时安全中止且绝不发送左键
+        with patch.object(self.mod, "require_game_foreground", lambda: None), \
+                patch.object(self.mod, "is_ctrl_pressed", lambda: False):
+            with self.assertRaises(self.mod.PageAbort) as abort:
+                adapter.ctrl_left_click((50, 50))
+            self.assertEqual(abort.exception.reason_code, "input_privilege_mismatch")
+        self.assertFalse(any(kind == "mouse_down" for kind, _ in events))
+        self.assertIn(("key_up", "CTRL"), events)
+
+        # 场景 2：第 2 次点击后原地复制为空，确认成功移出
+        copies = iter(["物品A", ""])
+        adapter.copy_item_at = lambda _c, _r: next(copies)
+        clicks = []
+        adapter.ctrl_left_click = lambda point: clicks.append(point)
+        self.assertTrue(adapter.withdraw_item_at(0, 0, "物品A", max_attempts=3))
+        self.assertEqual(len(clicks), 2)
+
+        # 场景 3：3 次点击后原地仍为同一物品，返回 False（背包满）
+        adapter.copy_item_at = lambda _c, _r: "物品A"
+        clicks.clear()
+        self.assertFalse(adapter.withdraw_item_at(0, 0, "物品A", max_attempts=3))
+        self.assertEqual(len(clicks), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

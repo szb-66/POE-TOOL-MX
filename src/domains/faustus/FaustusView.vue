@@ -5,7 +5,7 @@
         <div class="page-heading">
           <div>
             <h1>浮士德市集分段改价</h1>
-            <p>只处理游戏内当前已打开的市集页；逐件读取完整旧价后立即改价。</p>
+            <p>只处理游戏内当前已打开的市集页；逐件读取完整旧价后按规则自动取出或立即改价。</p>
           </div>
           <el-tag :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
         </div>
@@ -18,7 +18,7 @@
               <template #header>
                 <div class="config-card-title">
                   <strong>基础配置</strong>
-                  <span>按顺序完成 2 项</span>
+                  <span>2 项必填 · 1 项可选</span>
                 </div>
               </template>
               <div class="config-flow">
@@ -32,7 +32,7 @@
                       </div>
                       <span class="config-step__required">必填</span>
                     </div>
-                    <p class="muted">用于换算分段边界与最终售价。</p>
+                    <p class="muted">用于统一换算低价取出阈值、跨单位分段边界与最终售价。</p>
                     <el-form class="exchange-form" label-position="top">
                       <el-form-item :error="fieldError('chaosPerDivine')">
                         <el-input v-model="store.config.chaosPerDivine" aria-label="神圣石兑混沌石" :disabled="store.running" placeholder="例如 200" @change="commitChaosPerDivine">
@@ -93,6 +93,49 @@
                     </div>
                   </div>
                 </section>
+
+                <section class="config-step">
+                  <div class="config-step__index">03</div>
+                  <div class="config-step__body">
+                    <div class="config-step__heading">
+                      <div>
+                        <span class="config-step__eyebrow">低价清仓 · 可选</span>
+                        <h3>低价自动取出到背包</h3>
+                      </div>
+                      <el-switch
+                        v-model="store.config.autoWithdraw.enabled"
+                        aria-label="开启低价自动取出到背包"
+                        :disabled="store.running"
+                        @change="commitAutoWithdraw"
+                      />
+                    </div>
+                    <p class="muted">当前旧价小于等于设定阈值时，先关闭价格窗口再 Ctrl + 左键取出到背包；优先级高于价格分段，背包满时跳过继续完成其余改价。</p>
+                    <el-form class="withdraw-form" label-position="top">
+                      <el-form-item :error="withdrawFieldError">
+                        <div class="withdraw-inputs">
+                          <el-input
+                            v-model="store.config.autoWithdraw.threshold"
+                            aria-label="低价自动取出阈值"
+                            :disabled="store.running || !store.config.autoWithdraw.enabled"
+                            placeholder="例如 10"
+                            @change="commitAutoWithdraw"
+                          >
+                            <template #prepend>旧价 ≤</template>
+                          </el-input>
+                          <el-select
+                            v-model="store.config.autoWithdraw.currency"
+                            class="withdraw-currency"
+                            aria-label="低价自动取出单位"
+                            :disabled="store.running || !store.config.autoWithdraw.enabled"
+                            @change="commitAutoWithdraw"
+                          >
+                            <el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                          </el-select>
+                        </div>
+                      </el-form-item>
+                    </el-form>
+                  </div>
+                </section>
               </div>
             </el-card>
           </el-col>
@@ -100,39 +143,107 @@
           <el-col :xs="24" :lg="15">
             <el-card shadow="never">
               <template #header>
-                <div class="card-header"><strong>价格分段</strong><el-button :disabled="store.running" :icon="Plus" @click="store.addBand">添加分段</el-button></div>
+                <div class="card-header">
+                  <div>
+                    <strong>价格分段</strong>
+                    <span class="card-header__sub">连续无缝衔接 · 编辑后按起始价自动排序</span>
+                  </div>
+                  <el-button :disabled="store.running" :icon="Plus" @click="store.addBand">添加分段</el-button>
+                </div>
               </template>
-              <el-empty v-if="!store.config.bands.length" description="至少添加一个价格分段" />
+
+              <p class="band-guide">中间各段上限会自动衔接下一段起始价（无需手算混沌石/神圣石换算）；“按原价 %”为保留比例，例如填 <strong>80%</strong> 表示打 8 折（100 → 80）。</p>
+
+              <el-alert
+                v-if="store.withdrawOverlapHint"
+                class="overlap-alert"
+                type="info"
+                :closable="false"
+                show-icon
+                :title="store.withdrawOverlapHint"
+              />
+
+              <el-empty v-if="!store.config.bands.length" :description="emptyBandsDescription" />
               <div v-else class="band-list">
                 <div
                   v-for="(band, index) in store.config.bands"
                   :key="band.id"
                   class="band-row"
-                  :class="{ 'is-dragging': draggedBandId === band.id }"
                   :data-band-id="band.id"
-                  @dragenter.prevent="store.previewBandReorder(band.id)"
-                  @dragover.prevent
-                  @drop.prevent="finishBandDrag"
                 >
-                  <button
-                    type="button"
-                    class="band-drag-handle"
-                    :disabled="store.running"
-                    :draggable="!store.running"
-                    :aria-label="`拖动第 ${index + 1} 个价格分段`"
-                    title="拖动排序；也可使用上下方向键"
-                    @dragstart="startBandDrag($event, band.id)"
-                    @dragend="cancelBandDrag"
-                    @keydown.up.prevent="store.moveBand(index, -1)"
-                    @keydown.down.prevent="store.moveBand(index, 1)"
-                  ><el-icon><Rank /></el-icon></button>
                   <div class="band-order">{{ index + 1 }}</div>
-                  <el-input v-model="band.start" class="band-start" :disabled="store.running" placeholder="起始价" @change="commitConfig" />
+
+                  <div class="band-start-group">
+                    <el-input
+                      v-model="band.start"
+                      class="band-start"
+                      aria-label="分段起始价"
+                      :disabled="store.running"
+                      placeholder="起始价"
+                      @change="commitBands"
+                    />
+                    <el-select
+                      v-model="band.rangeCurrency"
+                      class="band-unit"
+                      aria-label="分段起始单位"
+                      :disabled="store.running"
+                      @change="commitBands"
+                    >
+                      <el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                    </el-select>
+                  </div>
+
                   <span class="band-range-relation">≤ 旧价 &lt;</span>
-                  <el-input v-model="band.end" class="band-end" :disabled="store.running" placeholder="最后一段可留空" @change="commitConfig" />
-                  <el-select v-model="band.rangeCurrency" class="band-range-currency" :disabled="store.running" @change="commitConfig"><el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select>
-                  <el-input v-model="band.discountPercent" class="band-discount" aria-label="降价百分比" :disabled="store.running" @change="commitConfig"><template #prepend>降价</template><template #append>%</template></el-input>
-                  <el-select v-model="band.outputCurrency" class="band-output-currency" :disabled="store.running" @change="commitConfig"><el-option v-for="item in currencyOptions" :key="item.value" :label="`输出 ${item.label}`" :value="item.value" /></el-select>
+
+                  <div v-if="index < store.config.bands.length - 1" class="band-auto-end" :title="nextBandBoundText(index)">
+                    <span class="band-auto-end__badge">自动衔接</span>
+                    <span class="band-auto-end__value">{{ nextBandBoundText(index) }}</span>
+                  </div>
+                  <div v-else class="band-max-group">
+                    <el-input
+                      v-model="store.config.maxPrice.value"
+                      class="band-end"
+                      aria-label="最高封顶价"
+                      :disabled="store.running"
+                      placeholder="封顶可留空(无上限)"
+                      @change="commitMaxPrice"
+                    />
+                    <el-select
+                      v-model="store.config.maxPrice.currency"
+                      class="band-unit"
+                      aria-label="最高封顶单位"
+                      :disabled="store.running"
+                      @change="commitMaxPrice"
+                    >
+                      <el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                    </el-select>
+                  </div>
+
+                  <div class="band-retain-group">
+                    <el-input
+                      v-model="band.retainPercent"
+                      class="band-retain"
+                      aria-label="按原价保留百分比"
+                      :disabled="store.running"
+                      placeholder="如 80"
+                      @change="commitBands"
+                    >
+                      <template #prepend>按原价</template>
+                      <template #append>%</template>
+                    </el-input>
+                    <span v-if="retainHint(band.retainPercent)" class="band-retain-hint">{{ retainHint(band.retainPercent) }}</span>
+                  </div>
+
+                  <el-select
+                    v-model="band.outputCurrency"
+                    class="band-output-currency"
+                    aria-label="输出单位"
+                    :disabled="store.running"
+                    @change="commitBands"
+                  >
+                    <el-option v-for="item in currencyOptions" :key="item.value" :label="`输出 ${item.label}`" :value="item.value" />
+                  </el-select>
+
                   <div class="band-actions">
                     <el-button text type="danger" :disabled="store.running" @click="store.removeBand(index)">删除</el-button>
                   </div>
@@ -146,7 +257,7 @@
             <el-card shadow="never">
               <template #header><strong>运行控制</strong></template>
               <div class="run-controls">
-                <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" :title="startBlockedReason" @click="runAction(store.start)">开始改价</el-button>
+                <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" :title="startBlockedReason" @click="runAction(store.start)">开始执行</el-button>
                 <span v-if="startBlockedReason" class="start-blocked-reason">{{ startBlockedReason }}</span>
                 <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
                 <span class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total || 0 }}</span>
@@ -169,7 +280,13 @@
                 <el-table-column prop="itemName" label="物品" min-width="140" />
                 <el-table-column prop="grid" label="格子" width="90" />
                 <el-table-column label="旧价" min-width="120"><template #default="{ row }">{{ priceText(row.oldPrice, row.oldCurrency) }}</template></el-table-column>
-                <el-table-column label="新价" min-width="120"><template #default="{ row }">{{ priceText(row.newPrice, row.newCurrency) }}</template></el-table-column>
+                <el-table-column label="处理结果" min-width="130">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.reasonCode === 'withdrawn'" type="success" size="small">已取出到背包</el-tag>
+                    <el-tag v-else-if="row.reasonCode === 'withdraw_inventory_full'" type="warning" size="small">背包满未取出</el-tag>
+                    <span v-else>{{ priceText(row.newPrice, row.newCurrency) }}</span>
+                  </template>
+                </el-table-column>
                 <el-table-column label="结果原因" min-width="220"><template #default="{ row }">{{ reasonLabel(row.reasonCode) }}</template></el-table-column>
               </el-table>
             </el-card>
@@ -181,8 +298,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Plus, Rank } from '@element-plus/icons-vue'
+import { computed, onMounted, onUnmounted } from 'vue'
+import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useFaustusStore } from './faustusStore.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
@@ -190,12 +307,12 @@ import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import {
   FAUSTUS_CURRENCY_LABELS,
   formatFaustusReasonCode,
+  formatFaustusRetainHint,
   formatFaustusValidationError
 } from '@/utils/faustusPricing.js'
 
 const store = useFaustusStore()
 const settingsStore = useSettingsStore()
-const draggedBandId = ref('')
 const currencyOptions = Object.entries(FAUSTUS_CURRENCY_LABELS).map(([value, label]) => ({ value, label }))
 const statusLabel = computed(() => FAUSTUS_STAGE_LABELS[store.state.stage] || ({ idle: '空闲', preparing: '正在准备改价', running: '运行中', stopping: '停止中', stopped: '已停止', completed: '已完成', failed: '失败' }[store.state.status] || store.state.status))
 const validationSummary = computed(() => store.validation.errors
@@ -213,6 +330,15 @@ const lastRunFailureNotice = computed(() => {
   if (!['stopped', 'failed'].includes(status) || !reasonCode) return ''
   if (['user', 'shortcut', 'completed', 'application_exit'].includes(reasonCode)) return ''
   return `${status === 'failed' ? '上次运行失败' : '上次运行已中止'}：${formatFaustusReasonCode(reasonCode)}`
+})
+const emptyBandsDescription = computed(() => (
+  store.config.autoWithdraw?.enabled
+    ? '当前为纯清仓模式：仅自动取出低价物品，如需改价请点击“添加分段”'
+    : '请至少添加一个价格分段，或在左侧开启“低价自动取出”'
+))
+const withdrawFieldError = computed(() => {
+  const err = store.validation.errors.find(item => item.field?.startsWith('autoWithdraw.'))
+  return err ? formatFaustusValidationError(err, store.config) : ''
 })
 const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts.end)
 const selectedDcRateLeague = computed(() => store.config.dcRateLeague || store.dcRate.league || '')
@@ -236,30 +362,19 @@ const dcRateUpdatedText = computed(() => {
 function currencyLabel(value) { return FAUSTUS_CURRENCY_LABELS[value] || value || '—' }
 function priceText(value, currency) { return value ? `${value} ${currencyLabel(currency)}` : '—' }
 function reasonLabel(code) { return formatFaustusReasonCode(code) }
+function retainHint(value) { return formatFaustusRetainHint(value) }
+function nextBandBoundText(index) {
+  const next = store.config.bands[index + 1]
+  if (!next || !String(next.start || '').trim()) return '待下一段填写起始价'
+  return `${next.start} ${currencyLabel(next.rangeCurrency)}`
+}
 function fieldError(field) { return store.validation.errors.find(item => item.field === field) ? '请输入有效的正数比例' : '' }
-function commitConfig() { store.updateConfig(store.config) }
+function commitBands() { store.updateConfig({ bands: store.config.bands }, { sortBands: true }) }
+function commitAutoWithdraw() { store.updateAutoWithdraw(store.config.autoWithdraw) }
+function commitMaxPrice() { store.updateMaxPrice(store.config.maxPrice) }
 function commitChaosPerDivine() { store.updateManualChaosPerDivine(store.config.chaosPerDivine) }
 function onSelectDcRateLeague(league) { void store.selectDcRateLeague(league) }
 function refreshDcRate() { void store.syncInternationalDcRate({ force: true }) }
-function startBandDrag(event, bandId) {
-  if (!store.beginBandReorder(bandId)) {
-    event.preventDefault()
-    return
-  }
-  draggedBandId.value = bandId
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', bandId)
-  const row = event.currentTarget.closest('.band-row')
-  if (row) event.dataTransfer.setDragImage(row, 18, Math.round(row.offsetHeight / 2))
-}
-function finishBandDrag() {
-  store.commitBandReorder()
-  draggedBandId.value = ''
-}
-function cancelBandDrag() {
-  store.cancelBandReorder()
-  draggedBandId.value = ''
-}
 async function runAction(action) {
   try { await action() } catch (error) { ElMessage.error(error?.message || '操作失败') }
 }
@@ -269,7 +384,6 @@ onMounted(() => {
   if (store.isInternational) void store.syncInternationalDcRate()
 })
 onUnmounted(() => {
-  cancelBandDrag()
   store.disconnect()
 })
 </script>
@@ -281,6 +395,7 @@ h1 { margin: 0 0 6px; font-size: 25px; }
 .page-heading p, .muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .content-grid { margin-top: 16px; }
 .card-header, .config-card-title, .config-step__heading { justify-content: space-between; gap: 12px; }
+.card-header__sub { margin-left: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .config-card-title span { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .config-flow { display: flex; flex-direction: column; }
 .config-step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 2px 0 22px; }
@@ -293,9 +408,11 @@ h1 { margin: 0 0 6px; font-size: 25px; }
 .config-step h3 { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.35; }
 .config-step__required { margin-top: 17px; color: var(--el-color-warning); font-size: 11px; }
 .config-step .muted { margin-top: 7px; line-height: 1.55; }
-.exchange-form { margin-top: 14px; }
-.exchange-form :deep(.el-form-item) { margin-bottom: 0; }
-.exchange-form :deep(.el-form-item__error) { position: static; padding-top: 7px; }
+.exchange-form, .withdraw-form { margin-top: 14px; }
+.exchange-form :deep(.el-form-item), .withdraw-form :deep(.el-form-item) { margin-bottom: 0; }
+.exchange-form :deep(.el-form-item__error), .withdraw-form :deep(.el-form-item__error) { position: static; padding-top: 7px; }
+.withdraw-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 8px; width: 100%; }
+.withdraw-currency { width: 100%; }
 .dc-rate-auto { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .dc-rate-auto__controls { display: flex; align-items: center; gap: 8px; }
 .dc-rate-auto__league { flex: 1; min-width: 0; }
@@ -303,26 +420,28 @@ h1 { margin: 0 0 6px; font-size: 25px; }
 .dc-rate-auto__meta--error { color: var(--el-color-warning); }
 .calibration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .calibration-actions .el-button { margin-left: 0; }
+.band-guide { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.band-guide strong { color: var(--text-primary); font-weight: 600; }
+.overlap-alert { margin-bottom: 12px; }
 .band-list { overflow-x: auto; }
-.band-row { display: grid; grid-template-columns: 28px 28px minmax(88px, 1fr) max-content minmax(116px, 1.2fr) 110px auto; grid-template-rows: auto auto; align-items: center; gap: 8px; min-width: 600px; padding: 12px 0; border-bottom: 1px solid var(--border-base); transition: background-color .15s ease, opacity .15s ease; }
-.band-row.is-dragging { background: color-mix(in srgb, var(--brand-color) 9%, transparent); opacity: .72; }
-.band-drag-handle { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); cursor: grab; }
-.band-drag-handle:hover, .band-drag-handle:focus-visible { background: color-mix(in srgb, var(--brand-color) 12%, transparent); color: var(--brand-color); outline: none; }
-.band-drag-handle:active { cursor: grabbing; }
-.band-drag-handle:disabled { opacity: .4; cursor: not-allowed; }
-.band-drag-handle, .band-order { grid-row: 1 / 3; }
-.band-order { color: var(--text-secondary); text-align: center; }
-.band-start { grid-column: 3; }
-.band-range-relation { white-space: nowrap; }
-.band-end { grid-column: 5; }
-.band-range-currency { grid-column: 6; }
-.band-discount { grid-column: 3 / 5; grid-row: 2; }
-.band-output-currency { grid-column: 5 / 7; grid-row: 2; }
-.band-actions { grid-column: 7; grid-row: 1 / 3; display: flex; white-space: nowrap; }
+.band-row { display: grid; grid-template-columns: 28px minmax(175px, 1.05fr) max-content minmax(195px, 1.15fr) auto; grid-template-rows: auto auto; align-items: center; gap: 8px 10px; min-width: 580px; padding: 12px 0; border-bottom: 1px solid var(--border-base); }
+.band-order { grid-column: 1; grid-row: 1 / 3; color: var(--text-secondary); text-align: center; font-weight: 600; }
+.band-start-group, .band-max-group { display: grid; grid-template-columns: minmax(76px, 1fr) 92px; gap: 6px; min-width: 0; }
+.band-start-group { grid-column: 2; grid-row: 1; }
+.band-range-relation { grid-column: 3; grid-row: 1; white-space: nowrap; color: var(--text-secondary); font-size: 13px; }
+.band-auto-end, .band-max-group { grid-column: 4; grid-row: 1; }
+.band-auto-end { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border: 1px dashed var(--border-base); border-radius: 6px; background: color-mix(in srgb, var(--bg-secondary) 70%, transparent); font-size: 12px; overflow: hidden; }
+.band-auto-end__badge { flex-shrink: 0; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--brand-color) 14%, transparent); color: var(--brand-color); font-size: 11px; }
+.band-auto-end__value { color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.band-retain-group { grid-column: 2 / 4; grid-row: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.band-retain { width: 196px; max-width: 100%; }
+.band-retain-hint { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.band-output-currency { grid-column: 4; grid-row: 2; width: 100%; }
+.band-actions { grid-column: 5; grid-row: 1 / 3; display: flex; white-space: nowrap; }
 .validation-alert { margin-top: 14px; }
 .run-controls { flex-wrap: wrap; gap: 10px; }
 .start-blocked-reason { color: var(--el-color-warning); font-size: 13px; }
 .emergency-stop-hint { color: var(--text-secondary); font-size: 13px; }
 .emergency-stop-hint kbd { margin-left: 4px; padding: 2px 7px; border: 1px solid var(--border-base); border-bottom-width: 2px; border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
-@media (max-width: 520px) { .config-step { grid-template-columns: 1fr; } .config-step__index { margin-bottom: -2px; } .calibration-actions { flex-direction: column; } .calibration-actions .el-button { width: 100%; } }
+@media (max-width: 520px) { .config-step { grid-template-columns: 1fr; } .config-step__index { margin-bottom: -2px; } .calibration-actions { flex-direction: column; } .calibration-actions .el-button { width: 100%; } .withdraw-inputs { grid-template-columns: 1fr; } }
 </style>

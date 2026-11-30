@@ -1021,6 +1021,147 @@ test('配置必出词缀（含红图 top_tier_map 词缀、国际服汉化别名
   assert.ok(custom.distributions.stats.find(s => s.key === 'rarity').max > 30)
 })
 
+test('T17 灾厄图按固定 6 词与条件词缀池估算概率，并正确计入黑名单、必出与白名单优先级', () => {
+  const cn = JSON.parse(readFileSync(new URL('../src/data/mapFeasibilityData.json', import.meta.url)))
+  const intl = JSON.parse(readFileSync(new URL('../src/data/internationalMapFeasibilityData.json', import.meta.url)))
+
+  // 1. T17 灾厄图固定 6 词，异界掉落 >= 90% 概率不再因 4/5 词抽样被压低到 ~4%
+  const t17Base = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    profile: {
+      match: {
+        mandatoryStats: {
+          atlasDrops: { enabled: true, value: 90 },
+          rarity: { enabled: true, value: 20 },
+          packSize: { enabled: true, value: 30 }
+        }
+      }
+    }
+  })
+  assert.equal(t17Base.distributions.forceSix, true)
+  const dropsStat = t17Base.distributions.stats.find(s => s.key === 'atlasDrops')
+  assert.ok(dropsStat.greenUntil >= 80, `expected greenUntil >= 80, got ${dropsStat.greenUntil}`)
+  assert.ok(dropsStat.currentProbability >= 0.18 && dropsStat.currentProbability <= 0.35, `unexpected P(atlasDrops>=90): ${dropsStat.currentProbability}`)
+  assert.ok(t17Base.distributions.overall.passProbability >= 0.18, `unexpected overall: ${t17Base.distributions.overall.passProbability}`)
+
+  // 2. T17 条件词缀（MapUberWeak*）黑名单在国际服与国服均生效，不再漏算为 0%
+  const t17WithBlacklist = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    termAliases: {
+      '玩家的格挡几率降低 #%': ['Players have #% reduced Chance to Block'],
+      '玩家的生命和能量护盾回复速度降低 #%': ['Players have #% less Recovery Rate of Life and Energy Shield']
+    },
+    profile: {
+      match: {
+        listPriority: 'blacklist',
+        mandatoryStats: {
+          atlasDrops: { enabled: true, value: 90 },
+          rarity: { enabled: true, value: 20 },
+          packSize: { enabled: true, value: 30 }
+        },
+        blacklist: [
+          '玩家无法再生生命、魔力和能量护盾',
+          '玩家的格挡几率降低 #%',
+          '玩家的生命和能量护盾回复速度降低 #%'
+        ]
+      }
+    }
+  })
+  assert.ok(t17WithBlacklist.distributions.overall.affixPassRate < 0.94, `expected weak blacklist to reduce affixPassRate, got ${t17WithBlacklist.distributions.overall.affixPassRate}`)
+  assert.ok(t17WithBlacklist.distributions.overall.passProbability < t17Base.distributions.overall.passProbability)
+
+  const cnT17Blacklist = analyzeMapFeasibility({
+    serverId: 'cn',
+    kind: 'atlas',
+    catalog: cn,
+    referenceTier: 'uber',
+    profile: { match: { blacklist: ['玩家无法再生生命、魔力和能量护盾'] } }
+  })
+  assert.equal(cnT17Blacklist.distributions.forceSix, true)
+  assert.ok(cnT17Blacklist.distributions.overall.affixPassRate < 0.99)
+
+  // 3. T17 必出 MapUberWeak* 条件词缀可正常匹配；若 3 个后缀全被条件词缀占满则按规则判定为无解
+  const t17RequiredMirage = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    profile: { match: { requiredMods: ['区域内有一个沙海幻境'] } }
+  })
+  assert.deepEqual(t17RequiredMirage.distributions.unmatchedRequiredMods, [])
+  assert.equal(t17RequiredMirage.distributions.possibleInReferenceTier, true)
+  assert.ok(t17RequiredMirage.distributions.overall.passProbability > 0)
+
+  const t17ThreeWeakSuffixes = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    profile: {
+      match: {
+        requiredMods: [
+          'Area contains a Mirage',
+          'Players cannot Regenerate Life, Mana or Energy Shield',
+          'Area has patches of Burning Ground'
+        ]
+      }
+    }
+  })
+  assert.equal(t17ThreeWeakSuffixes.distributions.possibleInReferenceTier, false)
+
+  // 4. 白名单放行与黑白名单优先级（blacklist vs whitelist）均正确体现在综合单次概率中
+  const t17WithWhitelist = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'uber',
+    termAliases: {
+      '玩家的格挡几率降低 #%': ['Players have #% reduced Chance to Block'],
+      '玩家的生命和能量护盾回复速度降低 #%': ['Players have #% less Recovery Rate of Life and Energy Shield']
+    },
+    profile: {
+      match: {
+        listPriority: 'blacklist',
+        mandatoryStats: {
+          atlasDrops: { enabled: true, value: 90 },
+          rarity: { enabled: true, value: 20 },
+          packSize: { enabled: true, value: 30 }
+        },
+        blacklist: [
+          '玩家无法再生生命、魔力和能量护盾',
+          '玩家的格挡几率降低 #%',
+          '玩家的生命和能量护盾回复速度降低 #%'
+        ],
+        whitelist: ['区域内有一个沙海幻境']
+      }
+    }
+  })
+  assert.ok(t17WithWhitelist.distributions.overall.passProbability > t17WithBlacklist.distributions.overall.passProbability)
+
+  const overlapTerm = 'Players cannot Regenerate Life, Mana or Energy Shield'
+  const blFirst = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'top',
+    profile: { match: { listPriority: 'blacklist', mandatoryStats: { atlasDrops: { enabled: true, value: 108 } }, blacklist: [overlapTerm], whitelist: [overlapTerm] } }
+  })
+  const wlFirst = analyzeMapFeasibility({
+    serverId: 'international',
+    kind: 'atlas',
+    catalog: intl,
+    referenceTier: 'top',
+    profile: { match: { listPriority: 'whitelist', mandatoryStats: { atlasDrops: { enabled: true, value: 108 } }, blacklist: [overlapTerm], whitelist: [overlapTerm] } }
+  })
+  assert.ok(wlFirst.distributions.overall.passProbability > blFirst.distributions.overall.passProbability)
+})
+
 })()
 
 // === Merged from mapPresetMigration.test.js ===

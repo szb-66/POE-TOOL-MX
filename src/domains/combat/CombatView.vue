@@ -6,7 +6,7 @@
         <div class="module-header">
           <div class="module-title">
             <strong>战斗辅助配置</strong>
-            <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护。" placement="top">
+            <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
               <el-icon class="module-help" tabindex="0" aria-label="查看战斗辅助配置说明"><QuestionFilled /></el-icon>
             </el-tooltip>
             <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
@@ -109,6 +109,7 @@
                   <el-radio-button label="duration">持续回复</el-radio-button>
                   <el-radio-button label="instant">立即回复</el-radio-button>
                 </el-radio-group>
+                <span class="hint">瞬回药剂建议选立即回复</span>
               </el-form-item>
               <el-form-item
                 :label="config.potion[resource.key].recoveryMode === 'instant' ? '重复间隔' : '恢复冷却'"
@@ -117,22 +118,33 @@
                   v-if="config.potion[resource.key].recoveryMode === 'instant'"
                   v-model="config.potion[resource.key].instantIntervalMs"
                   :min="10"
-                  :step="50"
+                  :step="10"
                 />
                 <el-input-number
                   v-else
                   v-model="config.potion[resource.key].recoveryCooldownMs"
                   :min="1"
-                  :step="100"
+                  :step="50"
                 />
                 <span class="unit">毫秒</span>
               </el-form-item>
               <el-form-item v-if="samples[resource.key]" label="采样结果">
-                <el-tag :type="samples[resource.key].triggered ? 'danger' : 'success'">
-                  RGB({{ samples[resource.key].color.r }}, {{ samples[resource.key].color.g }}, {{ samples[resource.key].color.b }}) ·
-                  {{ resource.channelLabel }}={{ samples[resource.key].value }} ·
-                  {{ samples[resource.key].triggered ? '会触发' : '不会触发' }}
-                </el-tag>
+                <div class="sample-result-row">
+                  <el-tag :type="samples[resource.key].triggered ? 'danger' : 'success'">
+                    RGB({{ samples[resource.key].color.r }}, {{ samples[resource.key].color.g }}, {{ samples[resource.key].color.b }}) ·
+                    {{ resource.channelLabel }}={{ samples[resource.key].value }} ·
+                    {{ samples[resource.key].triggered ? '会触发' : '不会触发' }}
+                  </el-tag>
+                  <el-button
+                    v-if="suggestedSampleThreshold(resource.key) !== null"
+                    size="small"
+                    link
+                    type="primary"
+                    @click="applySuggestedThreshold(resource.key)"
+                  >
+                    采用建议阈值 {{ suggestedSampleThreshold(resource.key) }}
+                  </el-button>
+                </div>
               </el-form-item>
             </el-form>
           </el-card>
@@ -424,6 +436,23 @@ async function samplePixel(resource) {
   }
 }
 
+function suggestedSampleThreshold(resourceKey) {
+  const sample = samples[resourceKey]
+  if (!sample || sample.value < 100) return null
+  const suggested = Math.min(240, Math.max(60, Math.round(sample.value * 0.65)))
+  const current = Number(config.potion[resourceKey]?.threshold)
+  return Math.abs(suggested - current) >= 15 ? suggested : null
+}
+
+function applySuggestedThreshold(resourceKey) {
+  const suggested = suggestedSampleThreshold(resourceKey)
+  if (suggested === null) return
+  config.potion[resourceKey].threshold = suggested
+  if (samples[resourceKey]) {
+    samples[resourceKey].triggered = samples[resourceKey].value < suggested
+  }
+}
+
 function addLoopItem() {
   config.loop.items.push({
     id: `loop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -496,6 +525,7 @@ async function saveShortcut(key, value) {
 
 .module-help:hover, .module-help:focus-visible { color: var(--brand-color); }
 .position-row { gap: 8px; flex-wrap: wrap; }
+.sample-result-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .combat-coordinate-field { width: auto; }
 .card-title { justify-content: space-between; width: 100%; }
 .resource-grid { margin: 0; }

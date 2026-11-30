@@ -1,4 +1,5 @@
 export {
+  COMBAT_POTION_RESPONSE_VERSION,
   createDefaultCombatAreaGate,
   createDefaultCombatAssist,
   evaluateCombatAreaGate,

@@ -134,7 +134,8 @@ export function normalizeConditions(kind, match = {}, serverId = 'cn') {
     requiredMode,
     requiredCount,
     // 白名单作为最高优先级快捷放行通道，不屏蔽常规条件可行性检查。
-    whitelist: terms(match.whitelist)
+    whitelist: terms(match.whitelist),
+    listPriority: match.listPriority === 'blacklist' ? 'blacklist' : 'whitelist'
   }
 }
 
@@ -320,25 +321,98 @@ export function searchPool(pool, conditions, budget, forceSix = false, statIds =
   }
 }
 
-function resolvePoolModWeight(pool, mod) {
-  const weights = Array.isArray(mod.spawnWeights) ? mod.spawnWeights : []
+const REWARD_STAT_ID_RE = /^(?:map_item_drop_quantity_\+%|map_drop_scaling_\+%|map_item_drop_rarity_\+%|map_pack_size_\+%|map_.*_final_from_uber_mod)$/
+const UBER_PREFIX_TAG = 'has_uber_map_prefix '
+const UBER_SUFFIX_TAG = 'has_uber_map_suffix'
+
+function basePoolTagsFor(pool) {
+  if (pool?.id === 'Maps_uber_tier') return new Set(['uber_tier_map', 'default'])
+  if (pool?.id === 'Maps_top_tier') return new Set(['top_tier_map', 'default'])
+  if (pool?.id === 'Maps_mid_tier') return new Set(['mid_tier_map', 'default'])
+  if (pool?.id === 'Maps_low_tier') return new Set(['low_tier_map', 'default'])
+  if (pool?.kind === 'chart') return new Set(['chart', 'default'])
+  return new Set(['default'])
+}
+
+function resolveModWeightForTags(mod, activeTags) {
+  const weights = Array.isArray(mod?.spawnWeights) ? mod.spawnWeights : []
   if (!weights.length) return 0
-  const poolTags = pool.id === 'Maps_uber_tier'
-    ? new Set(['uber_tier_map', 'default'])
-    : pool.id === 'Maps_top_tier'
-      ? new Set(['top_tier_map', 'default'])
-      : pool.id === 'Maps_mid_tier'
-        ? new Set(['mid_tier_map', 'default'])
-        : pool.id === 'Maps_low_tier'
-          ? new Set(['low_tier_map', 'default'])
-          : pool.kind === 'chart'
-            ? new Set(['chart', 'default'])
-            : new Set(['default'])
   // PoE 按 spawnWeights 顺序取第一个匹配物品标签的权重（包含 0 权重屏蔽）
   for (const entry of weights) {
-    if (poolTags.has(entry.tag)) return Math.max(0, Number(entry.weight) || 0)
+    if (activeTags.has(entry.tag)) return Math.max(0, Number(entry.weight) || 0)
   }
   return 0
+}
+
+function resolvePoolModWeight(pool, mod, extraTags = null) {
+  const tags = basePoolTagsFor(pool)
+  if (extraTags) {
+    for (const tag of extraTags) tags.add(tag)
+  }
+  return resolveModWeightForTags(mod, tags)
+}
+
+function modNonRewardStatSignature(mod) {
+  return (mod?.stats || [])
+    .map(s => s?.id)
+    .filter(id => id && !REWARD_STAT_ID_RE.test(id))
+    .sort()
+    .join('|')
+}
+
+function normalizedMapModStem(id) {
+  return String(id || '')
+    .replace(/^MapUberWeak/, 'Map')
+    .replace(/\d*(?:Map)?Worlds_*$/, '')
+    .toLowerCase()
+}
+
+function hydrateConditionalUberMods(pool, catalog) {
+  if (pool?.id !== 'Maps_uber_tier') return []
+  const rawConditional = catalog?.coverage?.atlas?.conditionalAffixes
+  if (!Array.isArray(rawConditional) || !rawConditional.length) return []
+  const existingIds = new Set((pool.mods || []).map(m => m.id))
+  const topPool = (catalog?.pools || []).find(p => p.kind === 'atlas' && p.id === 'Maps_top_tier')
+  const topByGroup = new Map()
+  for (const m of topPool?.mods || []) {
+    if (!m.side || !m.groups?.length || !m.lines?.length) continue
+    const key = `${m.side}:${[...m.groups].sort().join(',')}`
+    if (!topByGroup.has(key)) topByGroup.set(key, [])
+    topByGroup.get(key).push(m)
+  }
+
+  const hydrated = []
+  for (const mod of rawConditional) {
+    if (!mod?.id || existingIds.has(mod.id) || !['prefix', 'suffix'].includes(mod.side) || !mod.groups?.length) continue
+    let lines = Array.isArray(mod.lines) && mod.lines.length ? mod.lines : null
+    if (!lines) {
+      const groupKey = `${mod.side}:${[...mod.groups].sort().join(',')}`
+      const sameGroup = topByGroup.get(groupKey) || []
+      let matched = sameGroup.length === 1 ? sameGroup[0] : null
+      if (!matched && sameGroup.length > 1) {
+        const sig = modNonRewardStatSignature(mod)
+        const bySig = sameGroup.filter(candidate => modNonRewardStatSignature(candidate) === sig)
+        if (bySig.length === 1) {
+          matched = bySig[0]
+        } else {
+          const stem = normalizedMapModStem(mod.id)
+          const poolForStem = bySig.length ? bySig : sameGroup
+          const byStem = poolForStem.filter(candidate => normalizedMapModStem(candidate.id) === stem)
+          if (byStem.length === 1) matched = byStem[0]
+        }
+      }
+      if (matched?.lines?.length) lines = matched.lines
+    }
+    if (!lines?.length) continue
+    hydrated.push({ ...mod, lines })
+  }
+  return hydrated
+}
+
+function resolveDistributionPoolMods(pool, catalog) {
+  const baseMods = Array.isArray(pool?.mods) ? pool.mods : []
+  const conditionalMods = hydrateConditionalUberMods(pool, catalog)
+  return conditionalMods.length ? [...baseMods, ...conditionalMods] : baseMods
 }
 
 function mulberry32(seed) {
@@ -355,16 +429,18 @@ function mulberry32(seed) {
 function sampleRareAffixCount(rand, forceSix) {
   if (forceSix) return 6
   const r = rand()
-  if (r < 0.66) return 4
-  if (r < 0.91) return 5
+  // PoE 常规稀有地图 4/5/6 词概率为 8/12 : 3/12 : 1/12
+  if (r < 8 / 12) return 4
+  if (r < 11 / 12) return 5
   return 6
 }
 
-function pickWeightedMod(items, rand, usedGroups, usedIds, prefixUsed, suffixUsed, limits) {
+function pickWeightedMod(items, rand, usedGroups, usedIds, prefixUsed, suffixUsed, limits, activeTags = null) {
   let totalWeight = 0
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
     if ((item.side === 'prefix' ? prefixUsed >= limits.prefix : suffixUsed >= limits.suffix)) continue
+    if (item.requiresTag && (!activeTags || !activeTags.has(item.requiresTag))) continue
     if (usedIds.has(item.id)) continue
     let conflict = false
     for (let g = 0; g < item.groups.length; g++) {
@@ -378,6 +454,7 @@ function pickWeightedMod(items, rand, usedGroups, usedIds, prefixUsed, suffixUse
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
     if ((item.side === 'prefix' ? prefixUsed >= limits.prefix : suffixUsed >= limits.suffix)) continue
+    if (item.requiresTag && (!activeTags || !activeTags.has(item.requiresTag))) continue
     if (usedIds.has(item.id)) continue
     let conflict = false
     for (let g = 0; g < item.groups.length; g++) {
@@ -390,43 +467,46 @@ function pickWeightedMod(items, rand, usedGroups, usedIds, prefixUsed, suffixUse
   return null
 }
 
-function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termAliases = null) {
+function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termAliases = null, resolvedMods = null, requireBasePerSide = false) {
   const blacklist = expandMatchTerms(conditions.blacklist || [], pool.kind, termAliases)
   const requiredMods = conditions.requiredMods || []
   const requiredGroups = expandRequiredGroups(requiredMods, pool.kind, termAliases)
   const allRequiredMask = requiredGroups.length ? ((1n << BigInt(requiredGroups.length)) - 1n) : 0n
   const limits = { prefix: pool.prefixLimit ?? 3, suffix: pool.suffixLimit ?? 3 }
   const counts = forceSix ? [6] : (pool.counts?.length ? pool.counts : [4, 5, 6])
-  const minCount = Math.min(...counts)
   const maxCount = Math.max(...counts)
   const baseValue = Number(pool.baseStats?.[statKey] || 0)
+  const extraTags = requireBasePerSide ? [UBER_PREFIX_TAG, UBER_SUFFIX_TAG] : null
 
   const candidates = []
   const seen = new Set()
-  for (const mod of pool.mods || []) {
+  for (const mod of resolvedMods || pool.mods || []) {
     if (!['prefix', 'suffix'].includes(mod.side) || !mod.id || !mod.groups?.length || !mod.lines?.length) continue
     if (Number.isFinite(pool.maxLevel) && mod.level > pool.maxLevel) continue
-    if (resolvePoolModWeight(pool, mod) <= 0) continue
+    const baseWeight = resolvePoolModWeight(pool, mod)
+    const activeWeight = baseWeight > 0 ? baseWeight : (extraTags ? resolvePoolModWeight(pool, mod, extraTags) : 0)
+    if (activeWeight <= 0) continue
+    const conditional = baseWeight <= 0
     const matchesBlacklist = mod.lines.some(line => blacklist.some(term => matchMapLine(line, term)))
     if (matchesBlacklist) continue
     const { stats } = statsOf(mod, statIds)
     const val = Math.max(0, Number(stats[statKey] || 0))
     const reqMask = requiredMaskForLines(mod.lines, requiredGroups)
-    const dedupKey = JSON.stringify([mod.side, [...mod.groups].sort(), val, reqMask.toString()])
+    const dedupKey = JSON.stringify([mod.side, conditional ? 1 : 0, [...mod.groups].sort(), val, reqMask.toString()])
     if (seen.has(dedupKey)) continue
     seen.add(dedupKey)
-    candidates.push({ id: mod.id, side: mod.side, groups: mod.groups, val, reqMask, reqPop: popcountBigInt(reqMask) })
+    candidates.push({ id: mod.id, side: mod.side, conditional, groups: mod.groups, val, reqMask, reqPop: popcountBigInt(reqMask) })
   }
 
   const byVal = [...candidates].sort((a, b) => b.val - a.val || a.id.localeCompare(b.id))
   const byValPrefix = byVal.filter(c => c.side === 'prefix')
   const byValSuffix = byVal.filter(c => c.side === 'suffix')
 
-  // 给定已选中的必出词缀占位，在剩余前缀/后缀槽位里快速精确求出能补出的最大单属性值（考虑互斥组与合法总词缀数）。
-  function fillBestRemaining(baseGroups, pUsed, sUsed, startVal) {
-    const pickBestForTarget = (list, need, usedGroups, startIdx, acc, state) => {
+  // 给定已选中的必出词缀占位，在剩余前缀/后缀槽位里快速精确求出能补出的最大单属性值（考虑互斥组、合法总词缀数与 T17 首词约束）。
+  function fillBestRemaining(baseGroups, pUsed, sUsed, startVal, hasBaseP, hasBaseS) {
+    const pickBestForTarget = (list, need, usedGroups, startIdx, acc, state, needBase) => {
       if (need === 0) {
-        if (acc > state.best) state.best = acc
+        if (!needBase && acc > state.best) state.best = acc
         return
       }
       let optimistic = acc
@@ -438,13 +518,14 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
       if (rem > 0 || optimistic <= state.best) return
       for (let i = startIdx; i < list.length; i++) {
         const m = list[i]
+        if (need === 1 && needBase && m.conditional) continue
         let conflict = false
         for (let g = 0; g < m.groups.length; g++) {
           if (usedGroups.has(m.groups[g])) { conflict = true; break }
         }
         if (conflict) continue
         for (let g = 0; g < m.groups.length; g++) usedGroups.add(m.groups[g])
-        pickBestForTarget(list, need - 1, usedGroups, i + 1, acc + m.val, state)
+        pickBestForTarget(list, need - 1, usedGroups, i + 1, acc + m.val, state, needBase && m.conditional)
         for (let g = 0; g < m.groups.length; g++) usedGroups.delete(m.groups[g])
         if (--state.nodes < 0) return
       }
@@ -458,12 +539,15 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
       for (let addS = maxS; addS >= 0; addS--) {
         const total = pUsed + sUsed + addP + addS
         if (!counts.includes(total)) continue
+        const needBaseP = requireBasePerSide && !hasBaseP
+        const needBaseS = requireBasePerSide && !hasBaseS
+        if ((needBaseP && addP === 0) || (needBaseS && addS === 0)) continue
         const pState = { best: -1, nodes: 2000 }
-        pickBestForTarget(byValPrefix, addP, new Set(baseGroups), 0, 0, pState)
+        pickBestForTarget(byValPrefix, addP, new Set(baseGroups), 0, 0, pState, needBaseP)
         if (pState.best < 0) continue
         // 绝大多数前后缀互斥组不相交，再补后缀（如果恰好跨前后缀互斥，下方组合检查会在同组时跳过）
         const sState = { best: -1, nodes: 2000 }
-        pickBestForTarget(byValSuffix, addS, new Set(baseGroups), 0, 0, sState)
+        pickBestForTarget(byValSuffix, addS, new Set(baseGroups), 0, 0, sState, needBaseS)
         if (sState.best < 0) continue
         const candidateSum = startVal + pState.best + sState.best
         if (candidateSum > bestTotal) bestTotal = candidateSum
@@ -473,7 +557,7 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
   }
 
   if (!requiredGroups.length) {
-    const total = fillBestRemaining(new Set(), 0, 0, baseValue)
+    const total = fillBestRemaining(new Set(), 0, 0, baseValue, false, false)
     return total < 0 ? null : Math.round(total)
   }
 
@@ -487,10 +571,10 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
 
   let best = -1
   let nodes = 20000
-  function dfsRequired(start, pUsed, sUsed, groups, currentVal, reqMask) {
+  function dfsRequired(start, pUsed, sUsed, groups, currentVal, reqMask, hasBaseP, hasBaseS) {
     if (--nodes < 0) return
     if (meetsRequiredMask(reqMask, conditions, allRequiredMask)) {
-      const filled = fillBestRemaining(groups, pUsed, sUsed, currentVal)
+      const filled = fillBestRemaining(groups, pUsed, sUsed, currentVal, hasBaseP, hasBaseS)
       if (filled > best) best = filled
       return
     }
@@ -513,14 +597,16 @@ function computeExactStatMax(pool, statKey, conditions, forceSix, statIds, termA
         sUsed + (m.side === 'suffix' ? 1 : 0),
         groups,
         currentVal + m.val,
-        reqMask | m.reqMask
+        reqMask | m.reqMask,
+        hasBaseP || (m.side === 'prefix' && !m.conditional),
+        hasBaseS || (m.side === 'suffix' && !m.conditional)
       )
       for (let g = 0; g < m.groups.length; g++) groups.delete(m.groups[g])
       if (nodes < 0) return
     }
   }
 
-  dfsRequired(0, 0, 0, new Set(), baseValue, 0n)
+  dfsRequired(0, 0, 0, new Set(), baseValue, 0n, false, false)
   return best < 0 ? null : Math.round(best)
 }
 
@@ -571,7 +657,7 @@ function probabilityAtLeast(sortedDescValues, target) {
   return lo / sortedDescValues.length
 }
 
-function sampleConditionedOnRequired(safeItems, requiredGroups, conditions, allRequiredMask, limits, forceSix, rand, count) {
+function sampleConditionedOnRequired(safeItems, requiredGroups, conditions, allRequiredMask, limits, forceSix, rand, count, poolBaseTags = null, hasDynamicTags = false) {
   const samples = []
   const reqCount = requiredGroups.length
   if (!reqCount) return samples
@@ -583,14 +669,31 @@ function sampleConditionedOnRequired(safeItems, requiredGroups, conditions, allR
   if (conditions.requiredMode === 'all' && buckets.some(b => !b.length)) return samples
   if (conditions.requiredMode === 'atLeast' && buckets.filter(b => b.length > 0).length < conditions.requiredCount) return samples
 
+  const allPossibleTags = hasDynamicTags ? new Set([...poolBaseTags, UBER_PREFIX_TAG, UBER_SUFFIX_TAG]) : null
+  const safeBasePrefixes = hasDynamicTags ? safeItems.filter(item => item.side === 'prefix' && !item.requiresTag) : []
+  const safeBaseSuffixes = hasDynamicTags ? safeItems.filter(item => item.side === 'suffix' && !item.requiresTag) : []
+
   const maxAttempts = count * 4
   for (let attempt = 0; attempt < maxAttempts && samples.length < count; attempt++) {
     const targetCount = sampleRareAffixCount(rand, forceSix)
     const usedGroups = new Set()
     const usedIds = new Set()
+    const activeTags = hasDynamicTags ? new Set(poolBaseTags) : null
     let pUsed = 0, sUsed = 0, reqMask = 0n
     const picked = []
     let failed = false
+
+    const applyPicked = item => {
+      picked.push(item)
+      usedIds.add(item.id)
+      item.groups.forEach(g => usedGroups.add(g))
+      if (item.side === 'prefix') pUsed += 1
+      else sUsed += 1
+      reqMask |= item.reqMask
+      if (activeTags && item.addsTags?.length) {
+        for (const tag of item.addsTags) activeTags.add(tag)
+      }
+    }
 
     const ruleIndexes = Array.from({ length: reqCount }, (_, i) => i)
     if (conditions.requiredMode === 'atLeast') {
@@ -605,29 +708,35 @@ function sampleConditionedOnRequired(safeItems, requiredGroups, conditions, allR
       if (meetsRequiredMask(reqMask, conditions, allRequiredMask)) break
       const bit = 1n << BigInt(ruleIdx)
       if ((reqMask & bit) !== 0n) continue
-      const candidate = pickWeightedMod(buckets[ruleIdx], rand, usedGroups, usedIds, pUsed, sUsed, limits)
+      const candidate = pickWeightedMod(buckets[ruleIdx], rand, usedGroups, usedIds, pUsed, sUsed, limits, allPossibleTags)
       if (!candidate) {
         if (conditions.requiredMode === 'all') { failed = true; break }
         continue
       }
-      picked.push(candidate)
-      usedIds.add(candidate.id)
-      candidate.groups.forEach(g => usedGroups.add(g))
-      if (candidate.side === 'prefix') pUsed += 1
-      else sUsed += 1
-      reqMask |= candidate.reqMask
+      applyPicked(candidate)
     }
 
     if (failed || !meetsRequiredMask(reqMask, conditions, allRequiredMask) || picked.length > targetCount) continue
 
+    // T17 灾厄图至少需包含 1 条专属前缀与 1 条专属后缀以激活条件词缀标签
+    if (hasDynamicTags) {
+      if (!activeTags.has(UBER_PREFIX_TAG)) {
+        const basePrefix = pickWeightedMod(safeBasePrefixes, rand, usedGroups, usedIds, pUsed, sUsed, limits, activeTags)
+        if (!basePrefix) continue
+        applyPicked(basePrefix)
+      }
+      if (!activeTags.has(UBER_SUFFIX_TAG)) {
+        const baseSuffix = pickWeightedMod(safeBaseSuffixes, rand, usedGroups, usedIds, pUsed, sUsed, limits, activeTags)
+        if (!baseSuffix) continue
+        applyPicked(baseSuffix)
+      }
+      if (picked.length > targetCount) continue
+    }
+
     while (picked.length < targetCount) {
-      const next = pickWeightedMod(safeItems, rand, usedGroups, usedIds, pUsed, sUsed, limits)
+      const next = pickWeightedMod(safeItems, rand, usedGroups, usedIds, pUsed, sUsed, limits, activeTags)
       if (!next) break
-      picked.push(next)
-      usedIds.add(next.id)
-      next.groups.forEach(g => usedGroups.add(g))
-      if (next.side === 'prefix') pUsed += 1
-      else sUsed += 1
+      applyPicked(next)
     }
     if (picked.length === targetCount) samples.push(picked)
   }
@@ -642,21 +751,27 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
   }
 
   const conditions = normalizeConditions(kind, profile.match, serverId)
-  const forceSix = kind !== 'heist' && Boolean(profile.exalted?.enabled) && profile.exalted?.timing === 'beforeBase'
+  const isUberPool = pool.id === 'Maps_uber_tier'
+  // T17 灾厄图用混沌石洗图必定出满 6 词（3 前 + 3 后）；常规图仅在开启“补满冲基底（beforeBase）”时按 6 词计算。
+  const forceSix = isUberPool || (kind !== 'heist' && Boolean(profile.exalted?.enabled) && profile.exalted?.timing === 'beforeBase')
   const statIds = statIdsFor(serverId, catalog, kind)
   const blacklist = expandMatchTerms(conditions.blacklist || [], kind, termAliases)
+  const whitelist = expandMatchTerms(conditions.whitelist || [], kind, termAliases)
   const rawRequiredMods = conditions.requiredMods || []
   const rawRequiredGroups = expandRequiredGroups(rawRequiredMods, kind, termAliases)
   const limits = { prefix: pool.prefixLimit ?? 3, suffix: pool.suffixLimit ?? 3 }
+  const baseTags = basePoolTagsFor(pool)
+  const uberExtraTags = isUberPool ? [UBER_PREFIX_TAG, UBER_SUFFIX_TAG] : null
+  const candidatePoolMods = resolveDistributionPoolMods(pool, catalog)
 
-  const poolMods = (pool.mods || []).filter(mod => (
-    ['prefix', 'suffix'].includes(mod.side)
-    && mod.id
-    && mod.groups?.length
-    && mod.lines?.length
-    && (!Number.isFinite(pool.maxLevel) || mod.level <= pool.maxLevel)
-    && resolvePoolModWeight(pool, mod) > 0
-  ))
+  const poolMods = candidatePoolMods.filter(mod => {
+    if (!['prefix', 'suffix'].includes(mod.side) || !mod.id || !mod.groups?.length || !mod.lines?.length) return false
+    if (Number.isFinite(pool.maxLevel) && mod.level > pool.maxLevel) return false
+    const baseWeight = resolvePoolModWeight(pool, mod)
+    if (baseWeight > 0) return true
+    return Boolean(uberExtraTags && resolvePoolModWeight(pool, mod, uberExtraTags) > 0)
+  })
+  const hasDynamicTags = isUberPool && poolMods.some(mod => resolvePoolModWeight(pool, mod) <= 0)
 
   // 检测每条必出词缀是否在当前参考池存在（区分“黑名单冲突”与“离线词缀池未收录 / 仅 T17 可出”）
   const unmatchedRequiredMods = []
@@ -705,17 +820,53 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
   const safeItems = []
   for (const mod of poolMods) {
     const isBlack = mod.lines.some(line => blacklist.some(term => matchMapLine(line, term)))
+    const isWhite = whitelist.length > 0 && mod.lines.some(line => whitelist.some(term => matchMapLine(line, term)))
     const reqMask = requiredMaskForLines(mod.lines, requiredGroups)
     const stats = avgStatsOf(mod, statIds)
-    const item = { id: mod.id, side: mod.side, groups: mod.groups, weight: resolvePoolModWeight(pool, mod), isBlack, reqMask, stats }
+    const baseWeight = resolvePoolModWeight(pool, mod)
+    let requiresTag = null
+    let weight = baseWeight
+    if (baseWeight <= 0 && uberExtraTags) {
+      const unlockEntry = (mod.spawnWeights || []).find(entry => uberExtraTags.includes(entry.tag) && Number(entry.weight) > 0)
+      requiresTag = unlockEntry?.tag || null
+      weight = Math.max(0, Number(unlockEntry?.weight) || 0)
+    }
+    const addsTags = Array.isArray(mod.addsTags) ? mod.addsTags : []
+    const item = { id: mod.id, side: mod.side, groups: mod.groups, weight, requiresTag, addsTags, isBlack, isWhite, reqMask, stats }
     allItems.push(item)
     if (!isBlack) safeItems.push(item)
   }
 
-  // 在当前参考池下先用确定性搜索检查常规条件是否可达
-  const poolBudget = { remaining: 50000, deadline: performance.now() + 800 }
-  const poolCheck = searchPool(pool, effectiveConditions, poolBudget, forceSix, statIds, termAliases)
-  const possibleInPool = poolCheck.state !== 'impossible'
+  const exactMaxByKey = new Map()
+  const statKeysToBound = new Set([
+    ...displayKeys,
+    ...effectiveConditions.mandatory.map(c => c.key),
+    ...effectiveConditions.optional.map(c => c.key)
+  ])
+  for (const key of statKeysToBound) {
+    exactMaxByKey.set(key, computeExactStatMax(pool, key, effectiveConditions, forceSix, statIds, termAliases, poolMods, hasDynamicTags))
+  }
+
+  // 在当前参考池下检查常规条件是否可达
+  let possibleInPool
+  if (hasDynamicTags) {
+    const hasValidCombo = [...exactMaxByKey.values()].some(v => v !== null)
+    const mandatoryReachable = effectiveConditions.mandatory.every(c => {
+      const bound = exactMaxByKey.get(c.key)
+      return bound !== null && bound >= c.value
+    })
+    const optionalReachable = !effectiveConditions.optional.length || (
+      effectiveConditions.optional.filter(c => {
+        const bound = exactMaxByKey.get(c.key)
+        return bound !== null && bound >= c.value
+      }).length >= effectiveConditions.selectedCount
+    )
+    possibleInPool = hasValidCombo && mandatoryReachable && optionalReachable
+  } else {
+    const poolBudget = { remaining: 50000, deadline: performance.now() + 800 }
+    const poolCheck = searchPool(pool, effectiveConditions, poolBudget, forceSix, statIds, termAliases)
+    possibleInPool = poolCheck.state !== 'impossible'
+  }
 
   const rand = mulberry32(0x9E3779B9 ^ (samples << 3) ^ (forceSix ? 1 : 0))
   const validRollStatRecords = []
@@ -726,28 +877,39 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
     const targetCount = sampleRareAffixCount(rand, forceSix)
     const usedGroups = new Set()
     const usedIds = new Set()
-    let pUsed = 0, sUsed = 0, hitBlack = false, reqMask = 0n
+    const activeTags = hasDynamicTags ? new Set(baseTags) : null
+    let pUsed = 0, sUsed = 0, hitBlack = false, hitWhite = false, reqMask = 0n
     const totals = { ...(pool.baseStats || {}) }
 
     for (let slot = 0; slot < targetCount; slot++) {
-      const picked = pickWeightedMod(allItems, rand, usedGroups, usedIds, pUsed, sUsed, limits)
+      const picked = pickWeightedMod(allItems, rand, usedGroups, usedIds, pUsed, sUsed, limits, activeTags)
       if (!picked) break
       usedIds.add(picked.id)
       picked.groups.forEach(g => usedGroups.add(g))
       if (picked.side === 'prefix') pUsed += 1
       else sUsed += 1
       if (picked.isBlack) hitBlack = true
+      if (picked.isWhite) hitWhite = true
       reqMask |= picked.reqMask
+      if (activeTags && picked.addsTags.length) {
+        for (const tag of picked.addsTags) activeTags.add(tag)
+      }
       for (const [k, v] of Object.entries(picked.stats)) {
         totals[k] = (totals[k] ?? 0) + v
       }
     }
 
-    if (!hitBlack && meetsRequiredMask(reqMask, effectiveConditions, allRequiredMask)) {
+    const meetsRequired = meetsRequiredMask(reqMask, effectiveConditions, allRequiredMask)
+    if (!hitBlack && meetsRequired) {
       validAffixRollCount += 1
       validRollStatRecords.push(totals)
-      if (meets(totals, effectiveConditions)) fullMatchRollCount += 1
     }
+
+    const meetsNormal = !hitBlack && meetsRequired && meets(totals, effectiveConditions)
+    const passed = conditions.listPriority === 'blacklist'
+      ? (!hitBlack && (hitWhite || meetsNormal))
+      : (hitWhite || meetsNormal)
+    if (passed) fullMatchRollCount += 1
   }
 
   // 当必出词缀较稀有导致朴素抽样命中样本偏少时，补充条件抽样保证单属性绿→黄→红进度条平滑准确
@@ -761,7 +923,9 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
       limits,
       forceSix,
       mulberry32(0x51F3A12B ^ (forceSix ? 1 : 0)),
-      Math.min(2500, samples)
+      Math.min(2500, samples),
+      baseTags,
+      hasDynamicTags
     )
     if (conditioned.length > validRollStatRecords.length) {
       distributionRecords = conditioned.map(pickedList => {
@@ -778,7 +942,7 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
 
   const affixPassRate = samples > 0 ? validAffixRollCount / samples : 0
   const statsSummary = displayKeys.map(key => {
-    const exactMax = computeExactStatMax(pool, key, effectiveConditions, forceSix, statIds, termAliases)
+    const exactMax = exactMaxByKey.get(key) ?? null
     const mandatoryCond = conditions.mandatory.find(c => c.key === key)
     const optionalCond = conditions.optional.find(c => c.key === key)
     const currentValue = mandatoryCond
@@ -840,6 +1004,7 @@ export function analyzeMapStatDistributions({ kind, profile = {}, catalog, serve
     conditions.mandatory.length > 0
     || conditions.optional.length > 0
     || conditions.blacklist.length > 0
+    || conditions.whitelist.length > 0
     || effectiveConditions.requiredMods.length > 0
   )
 

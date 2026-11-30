@@ -4,8 +4,12 @@ import { electronApi } from '@/api/electron.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { createFaustusConfigRepository, createFaustusRunSnapshot } from '@/utils/faustusConfig.js'
-import { createFaustusBandReorderTransaction, moveFaustusBand } from '@/utils/faustusBandReorder.js'
-import { FAUSTUS_CURRENCY, normalizeFaustusConfig, validateFaustusConfig } from '@/utils/faustusPricing.js'
+import {
+  FAUSTUS_CURRENCY,
+  getFaustusWithdrawOverlapHint,
+  normalizeFaustusConfig,
+  validateFaustusConfig
+} from '@/utils/faustusPricing.js'
 
 function unwrap(response, fallback = '浮士德操作失败') {
   if (response?.success) return response.data
@@ -18,8 +22,11 @@ function bandId() {
 
 function newBand() {
   return {
-    id: bandId(), start: '', end: '', rangeCurrency: FAUSTUS_CURRENCY.chaos,
-    discountPercent: '10', outputCurrency: FAUSTUS_CURRENCY.chaos
+    id: bandId(),
+    start: '',
+    rangeCurrency: FAUSTUS_CURRENCY.chaos,
+    retainPercent: '90',
+    outputCurrency: FAUSTUS_CURRENCY.chaos
   }
 }
 
@@ -44,6 +51,7 @@ export const useFaustusStore = defineStore('faustus', () => {
   let unsubscribe = null
 
   const validation = computed(() => validateFaustusConfig(config.value))
+  const withdrawOverlapHint = computed(() => getFaustusWithdrawOverlapHint(config.value))
   const running = computed(() => ['preparing', 'running', 'stopping'].includes(state.value.status))
   const hasPendingAutoDcRate = computed(() => {
     if (!isInternational.value) return false
@@ -53,19 +61,12 @@ export const useFaustusStore = defineStore('faustus', () => {
       && String(config.value.chaosPerDivine || '').trim() !== String(latest)
   })
 
-  const bandReorder = createFaustusBandReorderTransaction({
-    getBands: () => config.value.bands,
-    preview: bands => { config.value = { ...config.value, bands } },
-    commit: bands => updateConfig({ bands }),
-    locked: () => running.value
-  })
-
-  function persist(value = config.value) {
-    config.value = repository.save(value)
+  function persist(value = config.value, options = {}) {
+    config.value = repository.save(value, options)
   }
 
-  function updateConfig(patch) {
-    persist(normalizeFaustusConfig({ ...config.value, ...patch }))
+  function updateConfig(patch, { sortBands = true } = {}) {
+    persist(normalizeFaustusConfig({ ...config.value, ...patch }, { sortBands }), { sortBands })
   }
 
   function updateManualChaosPerDivine(value = config.value.chaosPerDivine) {
@@ -73,7 +74,19 @@ export const useFaustusStore = defineStore('faustus', () => {
     updateConfig({
       chaosPerDivine: trimmed,
       chaosPerDivineSource: trimmed ? 'manual' : 'auto'
-    })
+    }, { sortBands: true })
+  }
+
+  function updateAutoWithdraw(patch) {
+    updateConfig({
+      autoWithdraw: { ...config.value.autoWithdraw, ...patch }
+    }, { sortBands: false })
+  }
+
+  function updateMaxPrice(patch) {
+    updateConfig({
+      maxPrice: { ...config.value.maxPrice, ...patch }
+    }, { sortBands: false })
   }
 
   function resolvePreferredInternationalLeague(explicitLeague = '') {
@@ -117,7 +130,7 @@ export const useFaustusStore = defineStore('faustus', () => {
         updateConfig({
           chaosPerDivine: String(rounded),
           chaosPerDivineSource: 'auto'
-        })
+        }, { sortBands: true })
       }
       return data
     } catch (error) {
@@ -136,54 +149,40 @@ export const useFaustusStore = defineStore('faustus', () => {
     updateConfig({
       chaosPerDivine: String(dcRate.value.latestValue),
       chaosPerDivineSource: 'auto'
-    })
+    }, { sortBands: true })
     return true
   }
 
   async function selectDcRateLeague(league) {
     if (!isInternational.value) return null
     const normalized = String(league || '').trim()
-    updateConfig({ dcRateLeague: normalized })
+    updateConfig({ dcRateLeague: normalized }, { sortBands: false })
     return syncInternationalDcRate({ league: normalized, force: false })
   }
 
-  function updateBand(index, patch) {
+  function updateBand(index, patch, { sortBands = true } = {}) {
     const bands = config.value.bands.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item)
-    updateConfig({ bands })
+    updateConfig({ bands }, { sortBands })
   }
 
   function addBand() {
-    updateConfig({ bands: [...config.value.bands, newBand()] })
+    updateConfig({ bands: [...config.value.bands, newBand()] }, { sortBands: false })
   }
 
   function removeBand(index) {
-    updateConfig({ bands: config.value.bands.filter((_item, itemIndex) => itemIndex !== index) })
+    updateConfig({ bands: config.value.bands.filter((_item, itemIndex) => itemIndex !== index) }, { sortBands: true })
   }
-
-  function moveBand(index, offset) {
-    if (running.value) return false
-    const bands = moveFaustusBand(config.value.bands, index, offset)
-    if (!bands) return false
-    updateConfig({ bands })
-    return true
-  }
-
-  function beginBandReorder(bandId) { return bandReorder.begin(bandId) }
-  function previewBandReorder(bandId) { return bandReorder.preview(bandId) }
-  function commitBandReorder() { return bandReorder.commit() }
-  function cancelBandReorder() { return bandReorder.cancel() }
 
   async function calibrateGrid() {
     busy.value = true
     try {
       const result = unwrap(await electronApi.faustus.pickGridRegion(), '市集网格校准失败')
-      if (!result?.canceled) updateConfig({ gridCalibration: result })
+      if (!result?.canceled) updateConfig({ gridCalibration: result }, { sortBands: false })
       return result
     } finally { busy.value = false }
   }
 
   async function start() {
-    cancelBandReorder()
     const snapshot = createFaustusRunSnapshot(config.value)
     if (!snapshot.gridCalibration) throw Object.assign(new Error('请先校准市集网格'), { code: 'MISSING_GRID_CALIBRATION' })
     busy.value = true
@@ -222,11 +221,11 @@ export const useFaustusStore = defineStore('faustus', () => {
   }
 
   return {
-    config, state, logs, busy, validation, running,
+    config, state, logs, busy, validation, withdrawOverlapHint, running,
     isInternational, dcRate, hasPendingAutoDcRate,
-    updateConfig, updateManualChaosPerDivine, syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
-    updateBand, addBand, removeBand, moveBand,
-    beginBandReorder, previewBandReorder, commitBandReorder, cancelBandReorder,
+    updateConfig, updateManualChaosPerDivine, updateAutoWithdraw, updateMaxPrice,
+    syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
+    updateBand, addBand, removeBand,
     calibrateGrid, start, stop, connect, disconnect
   }
 })

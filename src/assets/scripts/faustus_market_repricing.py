@@ -520,57 +520,144 @@ def validate_pricing_config(config):
     ratio = _decimal(config.get("chaosPerDivine"), "invalid_ratio")
     if ratio <= 0:
         raise ItemSkip("invalid_ratio")
+
+    raw_withdraw = config.get("autoWithdraw")
+    withdraw_enabled = False
+    withdraw_threshold_chaos = None
+    if isinstance(raw_withdraw, dict) and bool(raw_withdraw.get("enabled")):
+        withdraw_enabled = True
+        withdraw_currency = raw_withdraw.get("currency") or "chaos"
+        if withdraw_currency not in CURRENCY_NAME:
+            raise ItemSkip("invalid_currency")
+        threshold = _decimal(raw_withdraw.get("threshold"), "invalid_withdraw")
+        if threshold <= 0:
+            raise ItemSkip("invalid_withdraw")
+        withdraw_threshold_chaos = threshold * (ratio if withdraw_currency == "divine" else Decimal(1))
+
     bands = config.get("bands")
-    if not isinstance(bands, list) or not bands:
+    if bands is None:
+        bands = []
+    if not isinstance(bands, list):
         raise ItemSkip("invalid_bands")
+    if not bands and not withdraw_enabled:
+        raise ItemSkip("invalid_bands")
+
+    version = config.get("version")
+    is_v2 = (
+        (isinstance(version, int) and version >= 2)
+        or "maxPrice" in config
+        or any(isinstance(band, dict) and "retainPercent" in band for band in bands)
+    )
+
     normalized = []
     for index, band in enumerate(bands):
+        if not isinstance(band, dict):
+            raise ItemSkip("invalid_band")
         range_currency = band.get("rangeCurrency")
         output_currency = band.get("outputCurrency")
         if range_currency not in CURRENCY_NAME or output_currency not in CURRENCY_NAME:
             raise ItemSkip("invalid_currency")
         start = _decimal(band.get("start"), "invalid_band")
-        end_value = band.get("end")
-        end = None if end_value in (None, "") else _decimal(end_value, "invalid_band")
-        discount = _decimal(band.get("discountPercent"), "invalid_discount")
-        if start <= 0 or (end is not None and end <= start) or discount <= 0 or discount >= 100:
+        if start <= 0:
             raise ItemSkip("invalid_band")
-        if end is None and index != len(bands) - 1:
-            raise ItemSkip("invalid_band")
+
+        if "retainPercent" in band and band.get("retainPercent") is not None:
+            retain = _decimal(band.get("retainPercent"), "invalid_retain_percent")
+            if retain <= 0 or retain >= 100:
+                raise ItemSkip("invalid_retain_percent")
+        else:
+            discount = _decimal(band.get("discountPercent"), "invalid_discount")
+            if discount <= 0 or discount >= 100:
+                raise ItemSkip("invalid_discount")
+            retain = Decimal(100) - discount
+
         factor = ratio if range_currency == "divine" else Decimal(1)
-        normalized.append({
+        entry = {
             "startChaos": start * factor,
-            "endChaos": None if end is None else end * factor,
-            "discount": discount,
+            "endChaos": None,
+            "retainPercent": retain,
             "outputCurrency": output_currency,
-        })
+        }
+        if not is_v2:
+            end_value = band.get("end")
+            end = None if end_value in (None, "") else _decimal(end_value, "invalid_band")
+            if end is not None and end <= start:
+                raise ItemSkip("invalid_band")
+            if end is None and index != len(bands) - 1:
+                raise ItemSkip("invalid_band")
+            entry["endChaos"] = None if end is None else end * factor
+        normalized.append(entry)
+
     ordered = sorted(normalized, key=lambda band: band["startChaos"])
-    for previous, current in zip(ordered, ordered[1:]):
-        if previous["endChaos"] is None or previous["endChaos"] > current["startChaos"]:
-            raise ItemSkip("overlapping_bands")
-    return ratio, ordered
+    if is_v2:
+        for previous, current in zip(ordered, ordered[1:]):
+            if previous["startChaos"] == current["startChaos"]:
+                raise ItemSkip("duplicate_band_start")
+        max_price_chaos = None
+        raw_max = config.get("maxPrice")
+        if ordered and isinstance(raw_max, dict):
+            max_value_raw = raw_max.get("value")
+            if max_value_raw not in (None, ""):
+                max_currency = raw_max.get("currency") or "divine"
+                if max_currency not in CURRENCY_NAME:
+                    raise ItemSkip("invalid_currency")
+                max_value = _decimal(max_value_raw, "invalid_max_price")
+                if max_value <= 0:
+                    raise ItemSkip("invalid_max_price")
+                max_price_chaos = max_value * (ratio if max_currency == "divine" else Decimal(1))
+                if max_price_chaos <= ordered[-1]["startChaos"]:
+                    raise ItemSkip("invalid_max_price")
+        for index, current in enumerate(ordered):
+            if index < len(ordered) - 1:
+                current["endChaos"] = ordered[index + 1]["startChaos"]
+            else:
+                current["endChaos"] = max_price_chaos
+    else:
+        for previous, current in zip(ordered, ordered[1:]):
+            if previous["endChaos"] is None or previous["endChaos"] > current["startChaos"]:
+                raise ItemSkip("overlapping_bands")
+
+    return {
+        "ratio": ratio,
+        "bands": ordered,
+        "withdrawEnabled": withdraw_enabled,
+        "withdrawThresholdChaos": withdraw_threshold_chaos,
+    }
 
 
 def build_price_plan(config, old_price, old_currency, parsed_config=None):
     if old_currency not in CURRENCY_NAME:
         raise ItemSkip("currency_unsupported")
-    ratio, bands = parsed_config if parsed_config is not None else validate_pricing_config(config)
+    parsed = parsed_config if parsed_config is not None else validate_pricing_config(config)
+    ratio = parsed["ratio"]
+    bands = parsed["bands"]
     old_price = parse_positive_price(str(old_price))
     old_chaos = Decimal(old_price) * (ratio if old_currency == "divine" else Decimal(1))
+    if (parsed.get("withdrawEnabled")
+            and parsed.get("withdrawThresholdChaos") is not None
+            and old_chaos <= parsed["withdrawThresholdChaos"]):
+        return {
+            "action": "withdraw",
+            "oldPrice": old_price,
+            "oldCurrency": old_currency,
+            "newPrice": None,
+            "newCurrency": "",
+        }
     band = next((entry for entry in bands
                  if old_chaos >= entry["startChaos"]
                  and (entry["endChaos"] is None or old_chaos < entry["endChaos"])), None)
     if band is None:
         raise ItemSkip("no_matching_band")
-    discounted_chaos = old_chaos * (Decimal(100) - band["discount"]) / Decimal(100)
+    retained_chaos = old_chaos * band["retainPercent"] / Decimal(100)
     divisor = ratio if band["outputCurrency"] == "divine" else Decimal(1)
-    new_price = int((discounted_chaos / divisor).to_integral_value(rounding=ROUND_FLOOR))
+    new_price = int((retained_chaos / divisor).to_integral_value(rounding=ROUND_FLOOR))
     if new_price < 1:
         raise ItemSkip("result_below_one")
     new_chaos = Decimal(new_price) * divisor
     if new_chaos >= old_chaos:
         raise ItemSkip("not_lower")
     return {
+        "action": "reprice",
         "oldPrice": old_price,
         "oldCurrency": old_currency,
         "newPrice": new_price,
@@ -712,6 +799,18 @@ def is_game_foreground():
         ctypes.windll.user32.GetForegroundWindow.restype = ctypes.c_void_p
         hwnd = ctypes.windll.user32.GetForegroundWindow()
         return window_matches_game(hwnd)
+    except Exception:
+        return False
+
+
+VK_CONTROL = 0x11
+
+
+def is_ctrl_pressed():
+    if sys.platform != "win32":
+        return True
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
     except Exception:
         return False
 
@@ -1421,6 +1520,54 @@ class GameAdapter:
             raise PageAbort("grid_invalid")
         self.move(point)
 
+    def ctrl_left_click(self, point):
+        require_game_foreground()
+        self.move(point)
+        require_game_foreground()
+        ctrl_pressed = False
+        button_pressed = False
+        try:
+            self.keyboard.press(self.Key.ctrl)
+            ctrl_pressed = True
+            self.sleep(0.02)
+            if not is_ctrl_pressed():
+                raise PageAbort("input_privilege_mismatch")
+            require_game_foreground()
+            if hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
+                self.mouse.press(self.Button.left)
+                button_pressed = True
+                self.sleep(0.015)
+                self.mouse.release(self.Button.left)
+                button_pressed = False
+            else:
+                self.mouse.click(self.Button.left, 1)
+            self.sleep(0.02)
+        finally:
+            if button_pressed:
+                try:
+                    self.mouse.release(self.Button.left)
+                except Exception:
+                    pass
+            if ctrl_pressed:
+                try:
+                    self.keyboard.release(self.Key.ctrl)
+                except Exception:
+                    pass
+        self.sleep(0.03)
+
+    def withdraw_item_at(self, column, row, original_identity="", max_attempts=3):
+        point = self.grid_center(column, row)
+        expected_identity = normalize_item_identity(original_identity)
+        for _attempt in range(max(1, int(max_attempts))):
+            self.ctrl_left_click(point)
+            self.sleep(0.05)
+            current_identity = normalize_item_identity(self.copy_item_at(column, row))
+            if not current_identity:
+                return True
+            if expected_identity and current_identity != expected_identity:
+                return True
+        return False
+
     def copy_item_at(self, column, row):
         point = self.grid_center(column, row)
         self.move(point)
@@ -1618,6 +1765,7 @@ def run_repricing(config, adapter, preflight_done=False):
     visual_empty_slots = set(getattr(adapter, "_high_confidence_empty_slots", ()) or ())
     probe_cache = {}
     text_cache = {}
+    failed_withdraw_footprints = set()
     previous_submit_started = None
     item_footprints = config.get("item_footprints", {})
     total = len(cells)
@@ -1655,6 +1803,7 @@ def run_repricing(config, adapter, preflight_done=False):
             continue
         parsed_item = parse_item_header(copied, (config.get("runtime_language") or {}).get("itemBaseAliases"))
         item_name = best_effort_item_name(copied)
+        original_identity = normalize_item_identity(copied)
         footprint = resolve_item_footprint(parsed_item, item_footprints)
         if not footprint:
             attempted_slots.add(candidate_key)
@@ -1675,6 +1824,7 @@ def run_repricing(config, adapter, preflight_done=False):
         old_currency = ""
         plan = None
         window_opened = False
+        stop_withdraw_only_full = False
         try:
             emit("stage", stage="opening")
             open_started = time.perf_counter()
@@ -1687,17 +1837,33 @@ def run_repricing(config, adapter, preflight_done=False):
             old_price = read_full_price(adapter)
             old_currency = adapter.recognize_current_currency()
             plan = build_price_plan(config, old_price, old_currency, parsed_config=parsed_config)
-            execute_price_transaction(adapter, plan)
-            emit("stage", stage="submitting")
-            previous_submit_started = time.perf_counter()
-            result = adapter.submission_result()
-            trace_run_timing("submission_check", previous_submit_started)
-            if result != "repriced":
-                if adapter.price_window_open():
-                    safe_close_price_window(adapter)
-                _item_event(item_name, grid_label, result, plan, old_price, old_currency)
+            if plan.get("action") == "withdraw":
+                emit("stage", stage="withdrawing")
+                safe_close_price_window(adapter)
+                window_opened = False
+                fp_size = (int(footprint["width"]), int(footprint["height"]))
+                pruned_full = any(fw <= fp_size[0] and fh <= fp_size[1] for fw, fh in failed_withdraw_footprints)
+                if pruned_full:
+                    _item_event(item_name, grid_label, "withdraw_inventory_full", None, old_price, old_currency)
+                elif adapter.withdraw_item_at(column, row, original_identity):
+                    _item_event(item_name, grid_label, "withdrawn", None, old_price, old_currency)
+                else:
+                    failed_withdraw_footprints.add(fp_size)
+                    _item_event(item_name, grid_label, "withdraw_inventory_full", None, old_price, old_currency)
+                    if fp_size == (1, 1) and not parsed_config["bands"]:
+                        stop_withdraw_only_full = True
             else:
-                _item_event(item_name, grid_label, "repriced", plan, old_price, old_currency)
+                execute_price_transaction(adapter, plan)
+                emit("stage", stage="submitting")
+                previous_submit_started = time.perf_counter()
+                result = adapter.submission_result()
+                trace_run_timing("submission_check", previous_submit_started)
+                if result != "repriced":
+                    if adapter.price_window_open():
+                        safe_close_price_window(adapter)
+                    _item_event(item_name, grid_label, result, plan, old_price, old_currency)
+                else:
+                    _item_event(item_name, grid_label, "repriced", plan, old_price, old_currency)
         except ItemSkip as exc:
             if not window_opened:
                 window_opened = adapter.price_window_open()
@@ -1705,6 +1871,8 @@ def run_repricing(config, adapter, preflight_done=False):
                 safe_close_price_window(adapter)
             _item_event(item_name, grid_label, exc.reason_code, plan, old_price, old_currency)
         emit("progress", processed=processed, total=total)
+        if stop_withdraw_only_full:
+            break
     emit("completed", processed=processed, total=total)
 
 

@@ -3,7 +3,7 @@ import { serverStorage as localStorage } from '../../utils/serverStorage.js'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
-import { createDefaultCombatAssist, migrateLegacyCombatAssist, normalizeCombatAssist } from '@/utils/combatConfig'
+import { COMBAT_POTION_RESPONSE_VERSION, createDefaultCombatAssist, migrateLegacyCombatAssist, normalizeCombatAssist } from '@/utils/combatConfig'
 import {
   DEFAULT_GLOBAL_SHORTCUTS,
   mergeGlobalShortcutSettings,
@@ -548,7 +548,10 @@ export const useSettingsStore = defineStore('settings', () => {
         storyTimerOverlayEnabled.value = data.storyTimerOverlayEnabled === true
         storyTimerPauseInBackground.value = data.storyTimerPauseInBackground !== false
         const combatAssistMigrated = Boolean(
-          data.combatAssist && typeof data.combatAssist === 'object' && !Object.hasOwn(data.combatAssist, 'autoPauseInSafeZone')
+          data.combatAssist && typeof data.combatAssist === 'object' && (
+            !Object.hasOwn(data.combatAssist, 'autoPauseInSafeZone') ||
+            Number(data.combatAssist.potionResponseVersion) !== COMBAT_POTION_RESPONSE_VERSION
+          )
         )
         combatAssist.value = migrateLegacyCombatAssist(data.combatAssist)
         stashTabSelection.value = normalizeStashTabSelection(data.stashTabSelection)

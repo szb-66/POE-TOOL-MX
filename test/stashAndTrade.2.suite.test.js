@@ -8,7 +8,7 @@ import { normalizeFaustusDcRateRequest as _m0_normalizeFaustusDcRateRequest, nor
 import { createFaustusRunSnapshot as _m0_createFaustusRunSnapshot } from '../src/utils/faustusConfig.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
-import { FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusValidationError as _m1_formatFaustusValidationError, isFaustusPriceLower as _m1_isFaustusPriceLower, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, validateFaustusConfig as _m1_validateFaustusConfig } from '../src/utils/faustusPricing.js'
+import { FAUSTUS_CONFIG_VERSION as _m1_FAUSTUS_CONFIG_VERSION, FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusRetainHint as _m1_formatFaustusRetainHint, formatFaustusValidationError as _m1_formatFaustusValidationError, getFaustusWithdrawOverlapHint as _m1_getFaustusWithdrawOverlapHint, isFaustusPriceLower as _m1_isFaustusPriceLower, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, sortFaustusBands as _m1_sortFaustusBands, validateFaustusConfig as _m1_validateFaustusConfig } from '../src/utils/faustusPricing.js'
 import { FAUSTUS_CONFIG_STORAGE_KEY as _m1_FAUSTUS_CONFIG_STORAGE_KEY, createFaustusConfigRepository as _m1_createFaustusConfigRepository, createFaustusRunSnapshot as _m1_createFaustusRunSnapshot } from '../src/utils/faustusConfig.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
@@ -439,6 +439,8 @@ test('manager 对脚本成功、跳过与终止事件只转发稳定原因码和
   assert.equal(Object.keys(sanitized).sort().join(','), 'grid,itemName,newCurrency,newPrice,oldCurrency,oldPrice,reasonCode')
   assert.doesNotMatch(JSON.stringify(sanitized), /Bearer-secret|Users|完整物品|sha256|cookie/i)
   assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'Authorization' }).reasonCode, 'unknown')
+  assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'withdrawn', oldPrice: 10, oldCurrency: 'chaos' }).reasonCode, 'withdrawn')
+  assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'withdraw_inventory_full', oldPrice: 10, oldCurrency: 'chaos' }).reasonCode, 'withdraw_inventory_full')
 
   const sent = []
   const removed = []
@@ -583,13 +585,17 @@ test('国际服 poe.ninja D/C 比例服务支持新旧响应格式、缓存与�
 await (async () => {
   const test = _m1_test
   const assert = _m1_assert
+  const FAUSTUS_CONFIG_VERSION = _m1_FAUSTUS_CONFIG_VERSION
   const FAUSTUS_CURRENCY = _m1_FAUSTUS_CURRENCY
   const createDefaultFaustusConfig = _m1_createDefaultFaustusConfig
   const formatFaustusReasonCode = _m1_formatFaustusReasonCode
+  const formatFaustusRetainHint = _m1_formatFaustusRetainHint
   const formatFaustusValidationError = _m1_formatFaustusValidationError
+  const getFaustusWithdrawOverlapHint = _m1_getFaustusWithdrawOverlapHint
   const isFaustusPriceLower = _m1_isFaustusPriceLower
   const normalizeFaustusConfig = _m1_normalizeFaustusConfig
   const planFaustusReprice = _m1_planFaustusReprice
+  const sortFaustusBands = _m1_sortFaustusBands
   const validateFaustusConfig = _m1_validateFaustusConfig
   const FAUSTUS_CONFIG_STORAGE_KEY = _m1_FAUSTUS_CONFIG_STORAGE_KEY
   const createFaustusConfigRepository = _m1_createFaustusConfigRepository
@@ -597,59 +603,101 @@ await (async () => {
 const band = (overrides = {}) => ({
   id: 'band-1',
   start: '1',
-  end: '100',
   rangeCurrency: FAUSTUS_CURRENCY.chaos,
-  discountPercent: '10',
+  retainPercent: '90',
   outputCurrency: FAUSTUS_CURRENCY.chaos,
   ...overrides
 })
 
 const config = (overrides = {}) => ({
-  version: 1,
+  version: FAUSTUS_CONFIG_VERSION,
   chaosPerDivine: '200',
+  autoWithdraw: { enabled: false, threshold: '', currency: FAUSTUS_CURRENCY.chaos },
+  maxPrice: { value: '', currency: FAUSTUS_CURRENCY.divine },
   bands: [band()],
   gridCalibration: null,
   ...overrides
 })
 
-test('浮士德分段下限包含、上限不包含且最后一段可无上限', () => {
+test('浮士德连续分段跨单位自动无缝衔接、下限包含上限不包含且末段支持封顶', () => {
   const value = config({
+    chaosPerDivine: '187',
     bands: [
-      band({ id: 'low', start: '1', end: '100' }),
-      band({ id: 'high', start: '100', end: '', discountPercent: '20' })
-    ]
+      band({ id: 'mid', start: '1', rangeCurrency: 'divine', retainPercent: '85', outputCurrency: 'divine' }),
+      band({ id: 'low', start: '10', rangeCurrency: 'chaos', retainPercent: '80', outputCurrency: 'chaos' }),
+      band({ id: 'high', start: '5', rangeCurrency: 'divine', retainPercent: '90', outputCurrency: 'divine' })
+    ],
+    maxPrice: { value: '20', currency: 'divine' }
   })
-  assert.equal(validateFaustusConfig(value).valid, true)
-  assert.equal(planFaustusReprice({ oldPrice: 99, oldCurrency: 'chaos', config: value }).bandId, 'low')
-  assert.equal(planFaustusReprice({ oldPrice: 100, oldCurrency: 'chaos', config: value }).bandId, 'high')
-  assert.equal(planFaustusReprice({ oldPrice: 10000, oldCurrency: 'chaos', config: value }).bandId, 'high')
+  const checked = validateFaustusConfig(value)
+  assert.equal(checked.valid, true)
+  assert.deepEqual(checked.config.bands.map(item => item.id), ['low', 'mid', 'high'])
+  assert.equal(planFaustusReprice({ oldPrice: 186, oldCurrency: 'chaos', config: value }).bandId, 'low')
+  assert.equal(planFaustusReprice({ oldPrice: 187, oldCurrency: 'chaos', config: value }).bandId, 'mid')
+  assert.equal(planFaustusReprice({ oldPrice: 1, oldCurrency: 'divine', config: value }).bandId, 'mid')
+  assert.equal(planFaustusReprice({ oldPrice: 5, oldCurrency: 'divine', config: value }).bandId, 'high')
+  assert.equal(planFaustusReprice({ oldPrice: 20, oldCurrency: 'divine', config: value }).reasonCode, 'no_matching_band')
+
+  // D:C 比例波动到 205 时仍自动无缝衔接，不报错不空洞
+  const shifted = { ...value, chaosPerDivine: '205' }
+  assert.equal(validateFaustusConfig(shifted).valid, true)
+  assert.equal(planFaustusReprice({ oldPrice: 204, oldCurrency: 'chaos', config: shifted }).bandId, 'low')
+  assert.equal(planFaustusReprice({ oldPrice: 205, oldCurrency: 'chaos', config: shifted }).bandId, 'mid')
 })
 
-test('浮士德分段按比例换算后拒绝重叠、倒置和非末段无上限', () => {
-  const overlap = config({
+test('浮士德低价自动取出采用旧价小于等于阈值、优先于分段并支持纯清仓模式', () => {
+  const mixed = config({
+    chaosPerDivine: '200',
+    autoWithdraw: { enabled: true, threshold: '10', currency: 'chaos' },
+    bands: [band({ id: 'low', start: '10', rangeCurrency: 'chaos', retainPercent: '75', outputCurrency: 'chaos' })]
+  })
+  assert.equal(validateFaustusConfig(mixed).valid, true)
+  assert.match(getFaustusWithdrawOverlapHint(mixed), /优先于价格分段/)
+  // 旧价 == 10C 优先取出
+  const equalPlan = planFaustusReprice({ oldPrice: 10, oldCurrency: 'chaos', config: mixed })
+  assert.deepEqual({ action: equalPlan.action, reasonCode: equalPlan.reasonCode }, { action: 'withdraw', reasonCode: 'withdrawn' })
+  // 旧价 == 12C > 10C，即便折后 9C < 10C，本轮仍按旧价规则先改价
+  const abovePlan = planFaustusReprice({ oldPrice: 12, oldCurrency: 'chaos', config: mixed })
+  assert.deepEqual({ action: abovePlan.action, newPrice: abovePlan.newPrice, reasonCode: abovePlan.reasonCode }, { action: 'reprice', newPrice: 9, reasonCode: 'repriced' })
+
+  // 跨单位阈值（0.5 神圣石 = 100 混沌石）且支持空分段纯清仓
+  const withdrawOnly = config({
+    chaosPerDivine: '200',
+    autoWithdraw: { enabled: true, threshold: '0.5', currency: 'divine' },
+    bands: []
+  })
+  assert.equal(validateFaustusConfig(withdrawOnly).valid, true)
+  assert.equal(planFaustusReprice({ oldPrice: 100, oldCurrency: 'chaos', config: withdrawOnly }).action, 'withdraw')
+  assert.equal(planFaustusReprice({ oldPrice: 101, oldCurrency: 'chaos', config: withdrawOnly }).reasonCode, 'no_matching_band')
+})
+
+test('浮士德分段校验拒绝重复起始价、非法封顶、空规则与非法取出阈值', () => {
+  const duplicate = config({
     bands: [
-      band({ id: 'chaos', start: '1', end: '250' }),
-      band({ id: 'divine', start: '1', end: '2', rangeCurrency: 'divine' })
+      band({ id: 'chaos', start: '200', rangeCurrency: 'chaos' }),
+      band({ id: 'divine', start: '1', rangeCurrency: 'divine' })
     ]
   })
-  assert.equal(validateFaustusConfig(overlap).valid, false)
-  assert.ok(validateFaustusConfig(overlap).errors.some(item => item.code === 'overlapping_bands'))
-  assert.ok(validateFaustusConfig(config({ bands: [band({ start: '10', end: '10' })] })).errors.some(item => item.code === 'invalid_band_range'))
-  assert.ok(validateFaustusConfig(config({ bands: [band({ end: '' }), band({ id: 'second', start: '100', end: '' })] })).errors.some(item => item.code === 'open_band_not_last'))
+  const dupResult = validateFaustusConfig(duplicate)
+  assert.equal(dupResult.valid, false)
+  const dupErr = dupResult.errors.find(item => item.code === 'duplicate_band_start')
+  assert.ok(dupErr)
+  assert.equal(formatFaustusValidationError(dupErr, duplicate), '第 1 段与第 2 段换算后的起始价相同，请调整其中一个起始价')
+
+  const badMaxRange = config({
+    bands: [band({ id: 'last', start: '5', rangeCurrency: 'divine' })],
+    maxPrice: { value: '5', currency: 'divine' }
+  })
+  assert.ok(validateFaustusConfig(badMaxRange).errors.some(item => item.code === 'invalid_max_price_range'))
+  assert.ok(validateFaustusConfig(config({ maxPrice: { value: '0', currency: 'divine' } })).errors.some(item => item.code === 'invalid_max_price'))
+  assert.ok(validateFaustusConfig(config({ bands: [] })).errors.some(item => item.code === 'missing_rules'))
+  assert.ok(validateFaustusConfig(config({ autoWithdraw: { enabled: true, threshold: '0', currency: 'chaos' } })).errors.some(item => item.code === 'invalid_withdraw_threshold'))
+  assert.ok(validateFaustusConfig(config({ autoWithdraw: { enabled: true, threshold: '10', currency: 'exalted' } })).errors.some(item => item.code === 'unsupported_withdraw_currency'))
 })
 
 test('浮士德配置校验与运行原因显示明确中文提示', () => {
-  const value = config({
-    bands: [
-      band({ id: 'first', end: '' }),
-      band({ id: 'second', start: '50', end: '' })
-    ]
-  })
-  const errors = validateFaustusConfig(value).errors
-  const openEnded = errors.find(item => item.code === 'open_band_not_last')
-  const overlap = errors.find(item => item.code === 'overlapping_bands')
-  assert.equal(formatFaustusValidationError(openEnded, value), '第 1 段未设置结束价；只有最后一段可以不设上限')
-  assert.equal(formatFaustusValidationError(overlap, value), '第 1 段与第 2 段的价格区间重叠，请调整起始价或结束价')
+  assert.equal(formatFaustusReasonCode('withdrawn'), '低价已取出到背包')
+  assert.equal(formatFaustusReasonCode('withdraw_inventory_full'), '背包空间不足，未取出')
   assert.equal(formatFaustusReasonCode('no_matching_band'), '当前价格没有匹配的价格分段')
   assert.equal(formatFaustusReasonCode('item_footprint_unknown'), '无法确定物品占位，已安全跳过')
   assert.equal(formatFaustusReasonCode('item_footprint_ambiguous'), '物品占位与视觉格子不一致，已安全跳过')
@@ -657,57 +705,79 @@ test('浮士德配置校验与运行原因显示明确中文提示', () => {
   assert.equal(formatFaustusReasonCode('page_anchor_missing'), '未检测到浮士德市集页面，请确认游戏已打开商人商店页并重新校准网格')
   assert.equal(formatFaustusReasonCode('occupancy_model_validation_failed'), '格子识别模型加载失败，请检查应用运行环境')
   assert.equal(formatFaustusReasonCode('input_privilege_mismatch'), '游戏以管理员权限运行，无法发送输入，请批准管理员授权后重试')
+  assert.equal(formatFaustusRetainHint('80'), '打 8 折，例：100 → 80')
+  assert.equal(formatFaustusRetainHint('85'), '打 8.5 折，例：100 → 85')
+  assert.equal(formatFaustusRetainHint('100'), '')
 })
 
-test('浮士德配置拒绝非法比例、折扣、零边界和不支持单位', () => {
+test('浮士德配置拒绝非法比例、保留比例、零边界和不支持单位', () => {
   assert.ok(validateFaustusConfig(config({ chaosPerDivine: '0' })).errors.some(item => item.code === 'invalid_ratio'))
-  assert.ok(validateFaustusConfig(config({ bands: [band({ discountPercent: '0' })] })).errors.some(item => item.code === 'invalid_discount'))
-  assert.ok(validateFaustusConfig(config({ bands: [band({ discountPercent: '100' })] })).errors.some(item => item.code === 'invalid_discount'))
+  assert.ok(validateFaustusConfig(config({ bands: [band({ retainPercent: '0' })] })).errors.some(item => item.code === 'invalid_retain_percent'))
+  assert.ok(validateFaustusConfig(config({ bands: [band({ retainPercent: '100' })] })).errors.some(item => item.code === 'invalid_retain_percent'))
   assert.ok(validateFaustusConfig(config({ bands: [band({ start: '0' })] })).errors.some(item => item.code === 'invalid_band_start'))
   assert.ok(validateFaustusConfig(config({ bands: [band({ outputCurrency: 'exalted' })] })).errors.some(item => item.code === 'unsupported_currency'))
 })
 
-test('同单位和跨单位折扣使用精确换算并向下取整', () => {
-  const same = planFaustusReprice({ oldPrice: 101, oldCurrency: 'chaos', config: config({ bands: [band({ end: '200' })] }) })
+test('同单位和跨单位按原价保留比例精确换算并向下取整', () => {
+  const same = planFaustusReprice({ oldPrice: 101, oldCurrency: 'chaos', config: config({ bands: [band({ retainPercent: '90' })] }) })
   assert.deepEqual({ price: same.newPrice, currency: same.newCurrency, reason: same.reasonCode }, { price: 90, currency: 'chaos', reason: 'repriced' })
 
   const cross = planFaustusReprice({
     oldPrice: 2,
     oldCurrency: 'divine',
-    config: config({ bands: [band({ start: '1', end: '', rangeCurrency: 'divine', outputCurrency: 'chaos' })] })
+    config: config({ bands: [band({ start: '1', rangeCurrency: 'divine', retainPercent: '90', outputCurrency: 'chaos' })] })
   })
   assert.deepEqual({ price: cross.newPrice, currency: cross.newCurrency }, { price: 360, currency: 'chaos' })
 })
 
 test('无匹配、零价、结果不足 1 和折后未真正降低均跳过', () => {
-  const value = config({ bands: [band({ start: '10', end: '20' })] })
+  const value = config({ bands: [band({ start: '10' })], maxPrice: { value: '20', currency: 'chaos' } })
   assert.equal(planFaustusReprice({ oldPrice: 5, oldCurrency: 'chaos', config: value }).reasonCode, 'no_matching_band')
+  assert.equal(planFaustusReprice({ oldPrice: 20, oldCurrency: 'chaos', config: value }).reasonCode, 'no_matching_band')
   assert.equal(planFaustusReprice({ oldPrice: 0, oldCurrency: 'chaos', config: value }).reasonCode, 'invalid_old_price')
 
-  const belowOne = config({ bands: [band({ start: '1', end: '', outputCurrency: 'divine', discountPercent: '10' })] })
+  const belowOne = config({ bands: [band({ start: '1', outputCurrency: 'divine', retainPercent: '90' })] })
   assert.equal(planFaustusReprice({ oldPrice: 100, oldCurrency: 'chaos', config: belowOne }).reasonCode, 'result_below_one')
 
   assert.equal(isFaustusPriceLower({ oldPrice: 1, oldCurrency: 'divine', newPrice: 100, newCurrency: 'chaos', chaosPerDivine: 100 }), false)
   assert.equal(isFaustusPriceLower({ oldPrice: 1, oldCurrency: 'divine', newPrice: 99, newCurrency: 'chaos', chaosPerDivine: 100 }), true)
 })
 
-test('配置归一化产生独立安全默认值并清理损坏校准', () => {
+test('旧版 v1 配置无损幂等迁移至 v2 且配置归一化安全清理损坏校准', () => {
   const first = createDefaultFaustusConfig()
   const second = createDefaultFaustusConfig()
   first.bands.push(band())
   assert.equal(second.bands.length, 0)
 
-  const normalized = normalizeFaustusConfig({
-    version: 99,
+  const legacyV1 = {
+    version: 1,
     chaosPerDivine: 200,
-    bands: [band({ id: '', start: 1, end: null })],
+    bands: [
+      { id: 'low', start: '10', end: '200', rangeCurrency: 'chaos', discountPercent: '20', outputCurrency: 'chaos' },
+      { id: 'high', start: '1', end: '15', rangeCurrency: 'divine', discountPercent: '12.5', outputCurrency: 'divine' }
+    ],
     gridCalibration: { left: 10, top: 20, right: 10, bottom: 40 }
-  })
-  assert.equal(normalized.version, 1)
-  assert.equal(normalized.chaosPerDivine, '200')
-  assert.equal(normalized.bands[0].end, '')
-  assert.ok(normalized.bands[0].id)
-  assert.equal(normalized.gridCalibration, null)
+  }
+  const migratedOnce = normalizeFaustusConfig(legacyV1, { sortBands: true })
+  assert.equal(migratedOnce.version, FAUSTUS_CONFIG_VERSION)
+  assert.equal(migratedOnce.chaosPerDivine, '200')
+  assert.equal(migratedOnce.autoWithdraw.enabled, false)
+  assert.equal(migratedOnce.bands[0].retainPercent, '80')
+  assert.equal(migratedOnce.bands[1].retainPercent, '87.5')
+  assert.deepEqual(migratedOnce.maxPrice, { value: '15', currency: 'divine' })
+  assert.equal(migratedOnce.gridCalibration, null)
+
+  // 重复归一化保持幂等，不会再次反向计算 100 - 80
+  const migratedTwice = normalizeFaustusConfig(migratedOnce, { sortBands: true })
+  assert.deepEqual(migratedTwice, migratedOnce)
+
+  // 未填起始价的新增空白段排在末尾，不干扰已填有效分段升序
+  const sorted = sortFaustusBands([
+    band({ id: 'b', start: '1', rangeCurrency: 'divine' }),
+    band({ id: 'empty', start: '', rangeCurrency: 'chaos' }),
+    band({ id: 'a', start: '50', rangeCurrency: 'chaos' })
+  ], '200')
+  assert.deepEqual(sorted.map(item => item.id), ['a', 'b', 'empty'])
 })
 
 test('浮士德配置独立持久化且运行快照不受后续编辑影响', () => {
@@ -717,16 +787,22 @@ test('浮士德配置独立持久化且运行快照不受后续编辑影响', ()
     setItem: (key, value) => values.set(key, value)
   }
   const repository = createFaustusConfigRepository(storage)
-  const current = config({ gridCalibration: { left: 10, top: 20, right: 1210, bottom: 1220, displayId: '1', scaleFactor: 1.5 } })
+  const current = config({
+    autoWithdraw: { enabled: true, threshold: '10', currency: 'chaos' },
+    gridCalibration: { left: 10, top: 20, right: 1210, bottom: 1220, displayId: '1', scaleFactor: 1.5 }
+  })
   repository.save(current)
   assert.ok(values.has(FAUSTUS_CONFIG_STORAGE_KEY))
-  assert.deepEqual(repository.load(), normalizeFaustusConfig(current))
+  assert.deepEqual(repository.load(), normalizeFaustusConfig(current, { sortBands: true }))
 
   const snapshot = createFaustusRunSnapshot(current)
-  current.bands[0].discountPercent = '50'
-  assert.equal(snapshot.bands[0].discountPercent, '10')
+  current.bands[0].retainPercent = '50'
+  current.autoWithdraw.threshold = '99'
+  assert.equal(snapshot.bands[0].retainPercent, '90')
+  assert.equal(snapshot.autoWithdraw.threshold, '10')
   assert.equal(Object.isFrozen(snapshot), true)
   assert.equal(Object.isFrozen(snapshot.bands[0]), true)
+  assert.equal(Object.isFrozen(snapshot.autoWithdraw), true)
   assert.equal(Object.hasOwn(snapshot, 'chaosPerDivineSource'), false)
   assert.equal(Object.hasOwn(snapshot, 'dcRateLeague'), false)
 

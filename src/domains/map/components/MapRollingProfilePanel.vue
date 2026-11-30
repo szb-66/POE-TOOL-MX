@@ -318,6 +318,7 @@ function buildTermAliases(match = {}, catalog = new Map()) {
   if (!catalog || catalog.size === 0) return {}
   const activeTerms = [...new Set([
     ...(Array.isArray(match.blacklist) ? match.blacklist : []),
+    ...(Array.isArray(match.whitelist) ? match.whitelist : []),
     ...(Array.isArray(match.requiredMods) ? match.requiredMods : [])
   ].filter(term => typeof term === 'string' && term.trim()))]
   if (!activeTerms.length) return {}

@@ -18,6 +18,7 @@ const terms = [
   ['Critical Strike Chance', '暴击率', '暴擊率'], ['Attacks per Second', '攻击速度', '每秒攻擊次數'],
   ['Physical DPS', '物理 DPS', '物理 DPS'], ['Elemental DPS', '元素 DPS', '元素 DPS'], ['Total DPS', '总 DPS', '總 DPS'],
   ['Base Defence Percentile', '虚化', '虛化'], ['Linked Sockets', '连接数', '連結數'],
+  ['Atlas Drops', '异界掉落', '輿圖掉落物', 'ItemDisplayMapDropScalingBonus'],
   ['Item Quantity', '物品数量', '物品數量'], ['Item Rarity', '物品稀有度', '物品稀有度'],
   ['Monster Pack Size', '怪群', '怪物群大小', 'ItemDisplayMapPackSizeIncrease'], ['Memory Strands', '回忆束丝', '記憶絲縷', 'ZanaInfluencedItem'],
   ["Dead Man's Sulphur", '亡者硫磺', '亡者硫磺'], ['Chart Shape', '海图形状', '海圖形狀'],

@@ -102,6 +102,7 @@ export function createAwakenedTradeRequest(filters, stats, mercenarySkillGroups 
   range('misc_filters.filters.memory_level', filters.misc?.memoryLevel)
   range('socket_filters.filters.links', filters.socket?.links)
   range('map_filters.filters.map_tier', filters.map?.tier)
+  range('map_filters.filters.map_bonus', filters.map?.bonus)
   range('map_filters.filters.map_iiq', filters.map?.iiq)
   range('map_filters.filters.map_iir', filters.map?.iir)
   range('map_filters.filters.map_packsize', filters.map?.packSize)
