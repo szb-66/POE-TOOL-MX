@@ -1,42 +1,435 @@
 <template>
-  <el-drawer :model-value="modelValue" title="刷图设置" size="min(480px, 92vw)" @update:model-value="$emit('update:modelValue', $event)" @open="load">
+  <el-drawer
+    :model-value="modelValue"
+    title="刷图设置"
+    size="min(520px, 94vw)"
+    @update:model-value="$emit('update:modelValue', $event)"
+    @open="load"
+  >
     <div class="settings">
-      <section>
-        <h3>游戏日志</h3>
-        <p>{{ logState }}</p>
-        <p class="path">{{ store.clientStatus.logPath || '尚未定位 Client.txt' }}</p>
-        <el-alert v-if="store.clientStatus.error" :title="store.clientStatus.error" type="error" :closable="false" />
-        <div class="actions"><el-button :loading="logBusy" @click="prepareLog">自动检测</el-button><el-button :disabled="logBusy" @click="selectLog">选择日志文件</el-button></div>
+      <!-- 1. 游戏日志 -->
+      <section class="setting-block">
+        <header>
+          <h3>游戏日志</h3>
+          <el-tag :type="logTagType" size="small" effect="plain">{{ logState }}</el-tag>
+        </header>
+        <p class="path mono-num">{{ store.clientStatus.logPath || '尚未定位 Client.txt' }}</p>
+        <el-alert
+          v-if="store.clientStatus.error"
+          :title="store.clientStatus.error"
+          type="error"
+          :closable="false"
+        />
+        <div class="actions">
+          <el-button size="small" :loading="logBusy" @click="prepareLog">自动检测</el-button>
+          <el-button size="small" :disabled="logBusy" @click="selectLog">选择日志文件</el-button>
+        </div>
       </section>
-      <section>
-        <h3>游戏内浮窗</h3>
-        <el-switch :model-value="store.snapshot.settings.overlay?.enabled === true" :disabled="store.busy" active-text="启用游戏内浮窗" @change="value => act(() => store.commitSettings({ overlay: { enabled: value } }))" />
-        <p>游戏前台显示，拖动顶部抓手调整位置。</p>
-        <el-button @click="act(() => electronApi.mapTracker.controlOverlay('reset'))">恢复默认位置</el-button>
+
+      <!-- 2. 入库收益采集与单图成本 -->
+      <section class="setting-block">
+        <header>
+          <h3>入库归属与单图成本</h3>
+        </header>
+        <el-switch
+          :model-value="Boolean(store.snapshot.settings?.enhancements?.loot)"
+          :disabled="store.busy"
+          active-text="自动记录入库物品并归属到当前/上一张图"
+          @change="value => act(() => store.setEnhancement('loot', value))"
+        />
+        <p>
+          开启地图追踪后默认联动记录。刷图中途回城或打完图 15 分钟内一键自动入库，物品会自动归属到对应地图并实时计算收益。
+        </p>
+
+        <div class="form-row">
+          <label>单图默认成本（C）</label>
+          <div class="row-control">
+            <el-input-number
+              v-model="defaultCostInput"
+              :min="0"
+              :max="100000"
+              :precision="1"
+              :step="5"
+              size="small"
+              controls-position="right"
+            />
+            <el-button size="small" :disabled="store.busy" @click="saveDefaultCost">应用</el-button>
+          </div>
+        </div>
+        <p>每新进一张图自动带入此成本（如圣甲虫+地图费用），填写后看板将同步展示毛收益与净收益；设为 0 则只看毛收益。</p>
+
+        <div class="form-row">
+          <label>当前轮次起点</label>
+          <div class="row-control">
+            <span class="mono-num muted">{{ formatDateTime(store.snapshot.summary?.sessionStartedAt) }}</span>
+            <el-button size="small" :disabled="store.busy" @click="resetSession">重新开始本轮</el-button>
+          </div>
+        </div>
       </section>
-      <section>
-        <h3>入库记录</h3>
-        <el-switch :model-value="Boolean(store.snapshot.settings.enhancements?.loot)" :disabled="store.busy" active-text="记录入库物品" @change="value => act(() => store.setEnhancement('loot', value))" />
-        <p>地图追踪开启且未暂停时，统计所有自动入库成功的物品，按堆叠数量累计，无需关联地图。</p>
+
+      <!-- 3. 行情与估价设置 -->
+      <section class="setting-block">
+        <header>
+          <h3>行情与估价</h3>
+          <el-tag :type="store.isInternational ? 'success' : 'info'" size="small" effect="plain">
+            {{ store.isInternational ? 'poe.ninja 国际服' : '国服预留接口' }}
+          </el-tag>
+        </header>
+
+        <template v-if="store.isInternational">
+          <div class="form-row">
+            <label>行情赛季</label>
+            <div class="row-control">
+              <el-select
+                v-model="leagueInput"
+                size="small"
+                filterable
+                allow-create
+                default-first-option
+                placeholder="选择或输入赛季"
+                class="league-select"
+                @change="onLeagueChange"
+              >
+                <el-option
+                  v-for="item in store.leagues"
+                  :key="item.id"
+                  :label="item.name"
+                  :value="item.id"
+                />
+              </el-select>
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :loading="store.refreshingPrices"
+                @click="refreshPrices"
+              >
+                刷新行情
+              </el-button>
+            </div>
+          </div>
+          <p v-if="store.priceStatus.updatedAt" class="mono-num">
+            已加载 {{ store.priceStatus.itemCount }} 条行情 · 1 D ≈ {{ Math.round(store.priceStatus.chaosPerDivine || 0) }} C · 更新于 {{ formatDateTime(store.priceStatus.updatedAt) }}
+          </p>
+          <p v-else>选择当前赛季后点击「刷新行情」，无需登录官网账号即可拉取 poe.ninja 实时物价（与仓库资产共用缓存）。</p>
+        </template>
+
+        <template v-else>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="国服行情源接口已预留"
+            description="国服暂未接入全量公开行情 API。你可以设置下方 D:C 汇率并在物品列表中为常用通货/掉落手动改价，系统仍会自动按单图累计毛/净收益与时薪。"
+          />
+          <div class="form-row">
+            <label>手动 D:C 汇率</label>
+            <div class="row-control">
+              <el-input-number
+                v-model="manualRateInput"
+                :min="0"
+                :max="100000"
+                :precision="1"
+                :step="10"
+                size="small"
+                controls-position="right"
+              />
+              <el-button size="small" :disabled="store.busy" @click="saveManualRate">保存</el-button>
+            </div>
+          </div>
+        </template>
+
+        <div class="form-row">
+          <label>默认显示单位</label>
+          <el-radio-group
+            :model-value="store.displayUnit"
+            size="small"
+            @change="value => act(() => store.setDisplayUnit(value))"
+          >
+            <el-radio-button value="divine">按神圣石 (D)</el-radio-button>
+            <el-radio-button value="chaos">按混沌石 (C)</el-radio-button>
+          </el-radio-group>
+        </div>
+
+        <div class="form-row">
+          <label>忽略低价粉尘（低于 C）</label>
+          <div class="row-control">
+            <el-input-number
+              v-model="minUnitChaosInput"
+              :min="0"
+              :max="10000"
+              :precision="1"
+              :step="1"
+              size="small"
+              controls-position="right"
+            />
+            <el-button size="small" :disabled="store.busy" @click="saveMinUnitChaos">应用</el-button>
+          </div>
+        </div>
+
+        <div v-if="overrideCount > 0 || excludedCount > 0" class="override-summary">
+          <span>已自定义单价 {{ overrideCount }} 项 · 已排除计价 {{ excludedCount }} 项</span>
+          <el-button link type="danger" size="small" @click="clearCustomValuation">清空自定义规则</el-button>
+        </div>
       </section>
-      <el-alert v-if="store.error || store.snapshot.errors?.length" :title="store.error || store.snapshot.errors.join('；')" type="error" :closable="false" />
+
+      <!-- 4. 游戏内浮窗 -->
+      <section class="setting-block">
+        <header>
+          <h3>游戏内浮窗</h3>
+        </header>
+        <el-switch
+          :model-value="store.snapshot.settings?.overlay?.enabled === true"
+          :disabled="store.busy"
+          active-text="启用极简游戏内浮窗"
+          @change="value => act(() => store.commitSettings({ overlay: { enabled: value } }))"
+        />
+        <p>仅游戏前台显示极简双行（计时 + 地图名/传送门），内容鼠标穿透，拖动顶部抓手调整位置。</p>
+        <div>
+          <el-button size="small" @click="act(() => electronApi.mapTracker.controlOverlay('reset'))">
+            恢复默认位置
+          </el-button>
+        </div>
+      </section>
+
+      <el-alert
+        v-if="store.error || store.snapshot.errors?.length"
+        :title="store.error || store.snapshot.errors.join('；')"
+        type="error"
+        :closable="false"
+      />
     </div>
   </el-drawer>
 </template>
+
 <script setup>
-import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import { useMapTrackerStore } from '@/stores/mapTracker.js'
-defineProps({ modelValue: Boolean }); defineEmits(['update:modelValue'])
+import { formatDateTime } from './formatters.js'
+
+defineProps({ modelValue: Boolean })
+defineEmits(['update:modelValue'])
+
 const store = useMapTrackerStore()
 const logBusy = ref(false)
-const logState = computed(() => ({ started: '日志监听中', resyncing: '日志重同步中', waiting: '等待日志文件', error: '日志读取失败', stopped: '日志监听未开启' }[store.clientStatus.state] || '等待日志'))
-async function act(operation) { try { const result = await operation(); if (result?.success === false) throw new Error(result.error?.message || '操作失败') } catch (error) { ElMessage.error(error.message) } }
-async function load() { await act(() => Promise.all([store.refresh(), store.refreshClient()])) }
-async function prepareLog() { logBusy.value = true; try { await act(async () => { const result = await electronApi.clientEvents.updateSettings({ enabled: true, logPath: '' }); if (result?.success === false) throw new Error(result.error?.message); await store.refreshClient() }) } finally { logBusy.value = false } }
-async function selectLog() { logBusy.value = true; try { await act(async () => { const result = await electronApi.clientEvents.selectLogFile(); if (result?.success === false) throw new Error(result.error?.message); await store.refreshClient() }) } finally { logBusy.value = false } }
+const leagueInput = ref('')
+const defaultCostInput = ref(0)
+const minUnitChaosInput = ref(0)
+const manualRateInput = ref(0)
+
+const logState = computed(() => ({
+  started: '监听中',
+  resyncing: '重同步中',
+  waiting: '等待文件',
+  error: '读取失败',
+  stopped: '未开启'
+}[store.clientStatus.state] || '等待日志'))
+
+const logTagType = computed(() => ({
+  started: 'success',
+  resyncing: 'warning',
+  error: 'danger'
+}[store.clientStatus.state] || 'info'))
+
+const overrideCount = computed(() => Object.keys(store.valuation.overrides || {}).length)
+const excludedCount = computed(() => (store.valuation.excludedKeys || []).length)
+
+function syncLocalInputs() {
+  leagueInput.value = store.valuation.league || ''
+  defaultCostInput.value = Number(store.valuation.defaultMapCostChaos) || 0
+  minUnitChaosInput.value = Number(store.valuation.minUnitChaos) || 0
+  manualRateInput.value = Number(store.valuation.manualChaosPerDivine) || 0
+}
+
+watch(() => store.valuation, syncLocalInputs, { immediate: true, deep: true })
+
+async function act(operation, successText = '') {
+  try {
+    const result = await operation()
+    if (result?.success === false) throw new Error(result.error?.message || '操作失败')
+    if (successText) ElMessage.success(successText)
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
+
+async function load() {
+  await act(() => Promise.all([
+    store.refresh(),
+    store.refreshClient(),
+    store.isInternational ? store.loadLeagues() : Promise.resolve()
+  ]))
+  syncLocalInputs()
+}
+
+async function prepareLog() {
+  logBusy.value = true
+  try {
+    await act(async () => {
+      const result = await electronApi.clientEvents.updateSettings({ enabled: true, logPath: '' })
+      if (result?.success === false) throw new Error(result.error?.message)
+      await store.refreshClient()
+    }, '已完成日志检测')
+  } finally {
+    logBusy.value = false
+  }
+}
+
+async function selectLog() {
+  logBusy.value = true
+  try {
+    await act(async () => {
+      const result = await electronApi.clientEvents.selectLogFile()
+      if (result?.success === false) throw new Error(result.error?.message)
+      await store.refreshClient()
+    })
+  } finally {
+    logBusy.value = false
+  }
+}
+
+async function onLeagueChange(league) {
+  await act(() => store.updateValuation({ league: String(league || '').trim() }))
+}
+
+async function refreshPrices() {
+  const league = String(leagueInput.value || '').trim()
+  if (!league) {
+    ElMessage.warning('请先选择或输入国际服赛季名称')
+    return
+  }
+  await act(() => store.refreshPrices({ league, force: true }), '已更新 poe.ninja 行情')
+}
+
+async function saveDefaultCost() {
+  await act(
+    () => store.updateValuation({ defaultMapCostChaos: Number(defaultCostInput.value) || 0 }),
+    '已保存单图默认成本'
+  )
+}
+
+async function saveMinUnitChaos() {
+  await act(
+    () => store.updateValuation({ minUnitChaos: Number(minUnitChaosInput.value) || 0 }),
+    '已更新低价过滤阈值'
+  )
+}
+
+async function saveManualRate() {
+  await act(
+    () => store.updateValuation({ manualChaosPerDivine: Number(manualRateInput.value) || 0 }),
+    '已保存 D:C 汇率'
+  )
+}
+
+async function resetSession() {
+  await act(() => store.startNewSession(), '已重新开始本轮统计')
+}
+
+async function clearCustomValuation() {
+  try {
+    await ElMessageBox.confirm('确定清空全部自定义单价和排除物品列表？', '清空自定义规则', { type: 'warning' })
+    await store.updateValuation({ overrides: {}, excludedKeys: [] })
+    ElMessage.success('已恢复全部默认计价规则')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || '操作失败')
+  }
+}
 </script>
+
 <style scoped lang="less">
-.settings{display:grid;gap:22px}section{border-top:1px solid var(--border-base);padding-top:10px}h3{font-size:15px}p{color:var(--text-secondary);font-size:12px;line-height:1.6}.path{overflow-wrap:anywhere}.actions{display:flex;gap:8px;margin-top:10px}
+.settings {
+  display: grid;
+  gap: 18px;
+}
+
+.setting-block {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-base);
+
+  &:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+}
+
+.path {
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-2, var(--el-fill-color-lighter));
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+
+  label {
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+}
+
+.row-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.league-select {
+  width: 170px;
+}
+
+.override-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-2, var(--el-fill-color-lighter));
+}
+
+.mono-num {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
 </style>

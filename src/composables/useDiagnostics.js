@@ -8,6 +8,7 @@ export function useDiagnostics() {
   const diagnosticCapture = ref(null)
   const diagnosticCaptureLoading = ref(false)
   let captureTimeout = null
+  let unmounted = false
 
   const captureStatusText = computed(() => {
     if (!diagnosticCapture.value) return ''
@@ -30,14 +31,16 @@ export function useDiagnostics() {
   function scheduleCaptureRefresh(capture) {
     if (captureTimeout) clearTimeout(captureTimeout)
     captureTimeout = null
-    if (capture?.status !== 'active' || !capture.expiresAt) return
-    const delay = Math.max(0, Date.parse(capture.expiresAt) - Date.now()) + 100
-    captureTimeout = setTimeout(loadDiagnosticCaptureStatus, delay)
+    if (unmounted || capture?.status !== 'active' || !capture.expiresAt) return
+    const expiresMs = Date.parse(capture.expiresAt)
+    if (!Number.isFinite(expiresMs)) return
+    const delay = Math.max(0, expiresMs - Date.now()) + 100
+    captureTimeout = setTimeout(() => { void loadDiagnosticCaptureStatus() }, delay)
   }
 
   async function loadDiagnosticCaptureStatus() {
     const result = await electronApi.system.getDiagnosticCaptureStatus()
-    if (!result?.success) return false
+    if (unmounted || !result?.success) return false
     diagnosticCapture.value = result.activeCapture || result.lastCapture || null
     scheduleCaptureRefresh(diagnosticCapture.value)
     return true
@@ -135,7 +138,9 @@ export function useDiagnostics() {
 
   onMounted(() => { void loadDiagnosticCaptureStatus() })
   onBeforeUnmount(() => {
+    unmounted = true
     if (captureTimeout) clearTimeout(captureTimeout)
+    captureTimeout = null
   })
 
   return {

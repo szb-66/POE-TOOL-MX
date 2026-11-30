@@ -12,7 +12,7 @@ import {
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { canUseGameInput } from './serverContext.js'
-import { serverStorage } from './serverStorage.js'
+import { serverStorage } from '../../shared/serverStorage.js'
 import {
   collectCombatConfigurationIssues,
   CONFIGURATION_ACTIONS,

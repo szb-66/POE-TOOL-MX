@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
@@ -7,7 +7,7 @@ import {
   normalizeBagSettings,
   normalizeBagSpeedMode,
   normalizeInventoryLayout
-} from '@/utils/bagConfig'
+} from '../../shared/bagConfig.js'
 import { useInterfaceDetectionStore } from './interfaceDetection.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '@/utils/diagnostics.js'
 
@@ -160,7 +160,6 @@ export const useBagStore = defineStore('bag', () => {
   function resetSettings() { applySettings(defaults); resetStates(); saveSettings() }
 
   loadSettings()
-  saveSettings()
 
   return {
     moduleEnabled, allflameReceiverEnabled, forceUniqueStash, speedMode, speedProfile, templates, matchThreshold, blacklist, inventoryLayout,

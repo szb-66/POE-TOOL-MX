@@ -30,7 +30,7 @@ export class CraftingTaskManager {
     const task = this.tasks.get(taskId)
     if (!task) return false
     this.tasks.delete(taskId)
-    task.worker.terminate().catch(() => {})
+    task.worker.terminate().catch(() => { /* 终止已退出或异常 worker 时的清理错误可忽略 */ })
     return true
   }
 

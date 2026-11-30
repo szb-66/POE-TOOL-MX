@@ -1,4 +1,4 @@
-import { createDefaultAffixGroup, normalizeAffixGroup } from '../domains/items/affixConfig.js'
+import { createDefaultAffixGroup, normalizeAffixGroup } from '../../shared/affixConfig.js'
 
 export const ITEM_CRAFTING_KINDS = Object.freeze(['general', 'essence', 'harvest'])
 

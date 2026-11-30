@@ -40,20 +40,26 @@ export class PriceCheckOverlaySizeController {
     save = () => {},
     schedule = (callback, delay) => setTimeout(callback, delay),
     cancel = (timer) => clearTimeout(timer),
-    delay = PRICE_CHECK_OVERLAY_RESIZE_SAVE_DELAY_MS
+    delay = PRICE_CHECK_OVERLAY_RESIZE_SAVE_DELAY_MS,
+    logger = console
   } = {}) {
     this.load = load
     this.save = save
     this.schedule = schedule
     this.cancel = cancel
     this.delay = delay
+    this.logger = logger
     this.pendingSize = null
     this.timer = null
   }
 
   resolve(workArea) {
     let preferredSize = null
-    try { preferredSize = this.load() } catch {}
+    try {
+      preferredSize = this.load()
+    } catch (error) {
+      this.logger?.warn?.('[priceCheck/overlaySize] 读取浮窗尺寸配置失败，已回退默认尺寸:', error?.message || error)
+    }
     return resolvePriceCheckOverlaySize(preferredSize, workArea)
   }
 
@@ -73,7 +79,11 @@ export class PriceCheckOverlaySizeController {
     if (!this.pendingSize) return false
     const size = this.pendingSize
     this.pendingSize = null
-    try { this.save(size) } catch {}
+    try {
+      this.save(size)
+    } catch (error) {
+      this.logger?.warn?.('[priceCheck/overlaySize] 保存浮窗尺寸配置失败:', error?.message || error)
+    }
     return true
   }
 

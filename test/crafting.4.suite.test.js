@@ -1,7 +1,7 @@
 import _m0_test from 'node:test'
 import _m0_assert from 'node:assert/strict'
 import { matchAffixes as _m0_matchAffixes } from '../electron/modules/item/matcher.js'
-import { affixConditionItemLevelRequirement as _m0_affixConditionItemLevelRequirement, affixGroupItemLevelRequirement as _m0_affixGroupItemLevelRequirement, cloneAffixGroup as _m0_cloneAffixGroup, enabledAffixGroupItemLevelRequirements as _m0_enabledAffixGroupItemLevelRequirements, hasEffectiveAffixGroups as _m0_hasEffectiveAffixGroups, normalizeModuleTwo as _m0_normalizeModuleTwo } from '../src/domains/items/affixConfig.js'
+import { affixConditionItemLevelRequirement as _m0_affixConditionItemLevelRequirement, affixGroupItemLevelRequirement as _m0_affixGroupItemLevelRequirement, cloneAffixGroup as _m0_cloneAffixGroup, enabledAffixGroupItemLevelRequirements as _m0_enabledAffixGroupItemLevelRequirements, hasEffectiveAffixGroups as _m0_hasEffectiveAffixGroups, normalizeModuleTwo as _m0_normalizeModuleTwo } from '../shared/affixConfig.js'
 import { validateCraftingConfig as _m0_validateCraftingConfig } from '../src/utils/validation.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
@@ -9,7 +9,7 @@ import { CraftingDataRepository as _m1_CraftingDataRepository } from '../electro
 import { LocalizationRuntime as _m1_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { getServer as _m1_getServer } from '../shared/serverMode.js'
 import { matchAffixes as _m1_matchAffixes } from '../electron/modules/item/matcher.js'
-import { normalizeAffixCondition as _m1_normalizeAffixCondition, normalizeModuleTwo as _m1_normalizeModuleTwo, affixConditionItemLevelRequirement as _m1_affixConditionItemLevelRequirement } from '../src/domains/items/affixConfig.js'
+import { normalizeAffixCondition as _m1_normalizeAffixCondition, normalizeModuleTwo as _m1_normalizeModuleTwo, affixConditionItemLevelRequirement as _m1_affixConditionItemLevelRequirement } from '../shared/affixConfig.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
 import { readFileSync as _m2_readFileSync } from 'node:fs'
@@ -26,7 +26,7 @@ import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readFileSync as _m5_readFileSync } from 'node:fs'
 import { ATLAS_MAP_AFFIX_CATALOG_META as _m5_ATLAS_MAP_AFFIX_CATALOG_META, ATLAS_MAP_AFFIX_SUGGESTIONS as _m5_ATLAS_MAP_AFFIX_SUGGESTIONS } from '../src/data/mapAffixSuggestionsData.js'
-import { FRAGMENT_CHART_MODS as _m5_FRAGMENT_CHART_MODS } from '../src/data/chartModsData.js'
+import { FRAGMENT_CHART_MODS as _m5_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 import { matchMapRequirements as _m5_matchMapRequirements } from '../electron/modules/item/matcher.js'
 import { CHART_AFFIX_SUGGESTIONS as _m5_CHART_AFFIX_SUGGESTIONS, affixSuggestionsForKind as _m5_affixSuggestionsForKind, buildChartAffixSuggestions as _m5_buildChartAffixSuggestions, searchMapAffixSuggestions as _m5_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
 import _m6_test from 'node:test'
@@ -542,7 +542,11 @@ test('物品制作完成浮窗提供重新开始按钮且地图完成态不受�
 })
 
 test('运行中的物品和地图制作隐藏关闭按钮，停止与等待状态仍保留关闭入口', () => {
-  const content = source('../src/domains/overlay/components/OverlayContent.vue')
+  const content = [
+    source('../src/domains/overlay/components/OverlayContent.vue'),
+    source('../src/domains/overlay/components/OverlayFailureBanner.vue'),
+    source('../src/domains/overlay/components/OverlayMapStats.vue')
+  ].join('\n')
 
   const stoppedCloseMatches = content.match(/v-if="isStopped && !isCompleted && !stopReason"/g) || []
   assert.equal(stoppedCloseMatches.length, 2)
@@ -698,7 +702,10 @@ test('单件异常重试仅在本次运行副本中关闭最新预设的批量�
 
 test('批量异常优先读取主进程检查点续作，同时保留主动重新扫描入口', () => {
   const overlay = source('../src/domains/overlay/OverlayView.vue')
-  const content = source('../src/domains/overlay/components/OverlayContent.vue')
+  const content = [
+    source('../src/domains/overlay/components/OverlayContent.vue'),
+    source('../src/domains/overlay/components/OverlayFailureBanner.vue')
+  ].join('\n')
   const runtime = source('../src/features/installFeatureRuntime.js')
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
@@ -1375,17 +1382,17 @@ test('地图黑白名单界面使用可自由编辑的分类自动完成', () =>
   const panel = readFileSync(new URL('../src/domains/map/components/MapRollingProfilePanel.vue', import.meta.url), 'utf8')
   const view = readFileSync(new URL('../src/domains/map/MapView.vue', import.meta.url), 'utf8')
   assert.equal((panel.match(/<el-autocomplete/g) || []).length, 3)
-  assert.match(panel, /v-model="profile\.match\.blacklist\[index\]"/)
-  assert.match(panel, /v-model="requiredModsList\[index\]"/)
-  assert.match(panel, /v-model="profile\.match\.whitelist\[index\]"/)
+  assert.match(panel, /@update:model-value="updateModifier\('blacklist', index, \$event\)"/)
+  assert.match(panel, /@update:model-value="updateModifier\('requiredMods', index, \$event\)"/)
+  assert.match(panel, /@update:model-value="updateModifier\('whitelist', index, \$event\)"/)
   assert.match(panel, /:fetch-suggestions="fetchSuggestions"/)
   assert.match(panel, /:trigger-on-focus="false"/)
-  assert.match(panel, /searchMapAffixSuggestions\(props\.targetKind, query, 50, undefined, suggestionCatalog\(\)\)/)
+  assert.match(panel, /searchMapAffixSuggestions\(props\.targetKind, query, 50, undefined, mergedSuggestionCatalog\.value\)/)
   assert.match(panel, /electronApi\.crafting\.searchAffixAliases/)
-  assert.match(panel, /item\.displayText \|\| item\.value/)
+  assert.match(panel, /suggestion\.displayText \|\| suggestion\.value/)
   assert.match(panel, /map-affix-suggestion-popper/)
-  assert.match(panel, /item\.value/)
-  assert.match(panel, /item\.example/)
+  assert.match(panel, /suggestion\.value/)
+  assert.match(panel, /suggestion\.example/)
   assert.match(view, /:target-kind="activeKind"/)
 })
 })()

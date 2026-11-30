@@ -4,9 +4,10 @@ import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { OPERATION_DELAY, pythonAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from './slotHighlightWeights.js'
+import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OWNER = '仓库自动取件'
@@ -23,26 +24,14 @@ function eventError(event, fallback) {
   })
 }
 
-function parseEvents(onEvent, onLog) {
-  let buffer = ''
-  return chunk => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) {
-        if (line.trim()) onLog(line)
-        continue
-      }
-      try { onEvent(JSON.parse(line.slice(6))) } catch { onLog(line) }
-    }
+function terminate(child, pendingStops = null) {
+  if (!child || child.killed) return Promise.resolve(true)
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
   }
-}
-
-function terminate(child) {
-  if (!child || child.killed) return
-  child.kill('SIGTERM')
-  setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL') }, 1200)
+  return promise
 }
 
 export class StashPickupManager {
@@ -57,6 +46,7 @@ export class StashPickupManager {
     this.onStatusChange = onStatusChange
     this.runtime = { enabled: false, calibration: {}, operationDelayMs: OPERATION_DELAY.default }
     this.child = null
+    this.pendingStops = new Set()
     this.preparationToken = null
     this.allowingFocusTransition = false
     this.status = {
@@ -150,7 +140,7 @@ export class StashPickupManager {
         })
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', parseEvents(onEvent, line => console.log('[仓库自动取件]', line)))
+    child.stdout.on('data', createEventLineParser(onEvent, line => console.log('[仓库自动取件]', line)))
     child.stderr.on('data', line => console.error('[仓库自动取件]', String(line).trim()))
     return child
   }
@@ -272,7 +262,7 @@ export class StashPickupManager {
   stop(reason = 'user') {
     this.finishPreparation()
     this.allowingFocusTransition = false
-    terminate(this.child)
+    terminate(this.child, this.pendingStops)
     this.child = null
     this.status = { ...this.status, status: 'stopped', reason, failureCode: '', configurationIssueId: '' }
     this.automationLock?.release(OWNER)
@@ -283,7 +273,7 @@ export class StashPickupManager {
   fail(reason, failure = {}) {
     this.finishPreparation()
     this.allowingFocusTransition = false
-    terminate(this.child)
+    terminate(this.child, this.pendingStops)
     this.child = null
     this.status = {
       ...this.status,
@@ -305,10 +295,13 @@ export class StashPickupManager {
     this.preparationToken = null
   }
 
-  cleanup() {
+  async cleanup() {
     this.finishPreparation()
     if (this.child || this.status.status === 'running') this.stop('application-exit')
     else this.automationLock?.release(OWNER)
     this.disposeDetection?.()
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
   }
 }

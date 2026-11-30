@@ -372,7 +372,7 @@ function source(path) {
 }
 
 test('剧情浮窗使用独立窗口、路由和 IPC，不复用制作浮窗', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = `${source('../electron/modules/window/manager.js')}\n${source('../electron/modules/window/craftingOverlay.js')}\n${source('../electron/modules/window/storyOverlay.js')}`
   const router = source('../src/router/index.js')
   const ipc = source('../electron/modules/ipc/window.js')
   assert.match(manager, /let overlayWindow = null/)
@@ -389,7 +389,7 @@ test('覆盖层渲染进程不会重复初始化全局快捷键服务', () => {
 })
 
 test('剧情浮窗保存位置、恢复屏幕可见性并限制内容高度', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   assert.match(manager, /storyOverlayBounds/)
   assert.match(manager, /screen\.getAllDisplays/)
   assert.match(manager, /display\.workArea\.height \* 0\.7/)
@@ -398,7 +398,7 @@ test('剧情浮窗保存位置、恢复屏幕可见性并限制内容高度', ()
 })
 
 test('剧情浮窗使用统一指针拖动抓手且其余内容保持穿透', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const overlay = source('../src/domains/story/StoryOverlayView.vue')
   assert.doesNotMatch(manager, /storyOverlayGripWindow|createStoryGripWindow/)
   assert.match(manager, /storyOverlayWindow\.setIgnoreMouseEvents\(true, \{ forward: true \}\)/)
@@ -427,17 +427,17 @@ test('主进程按屏幕坐标稳定命中位置抓手热区', () => {
 })
 
 test('位置抓手复用自动入库的固定起点拖动且始终恢复规范尺寸', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const preload = source('../electron/preload.cjs')
   const ipc = source('../electron/modules/ipc/window.js')
-  const storyWindow = manager.slice(manager.indexOf('export function createStoryOverlayWindow'), manager.indexOf('export function resizeStoryOverlay'))
+  const storyWindow = manager.slice(manager.indexOf('function createStoryOverlayWindow'), manager.indexOf('function setStoryOverlayDragging'))
   assert.match(manager, /let storyOverlaySize = \{ width: 460, height: 220 \}/)
   assert.doesNotMatch(storyWindow, /setPosition|window-move|getStoryOverlayPositionFromGrip/)
   assert.doesNotMatch(manager, /storyOverlayGripWindow/)
-  assert.match(manager, /requestedHeight == null \? storyOverlaySize\.height/)
+  assert.match(manager, /requestedHeight == null\s*\?\s*storyOverlaySize\.height/)
   assert.match(manager, /desiredWidth = getStoryOverlayRequestedWidth\(storyOverlaySnapshot, storyOverlayContentWidth\)/)
-  assert.match(manager, /export function setStoryOverlayDragging[\s\S]*storyOverlayDragPassthrough\.setDragging\(dragging\)/)
-  assert.match(manager, /export function moveStoryOverlayTo[\s\S]*getFixedOverlayDragBounds\(point, display\.workArea, storyOverlaySize\)/)
+  assert.match(manager, /function setStoryOverlayDragging[\s\S]*storyOverlayDragPassthrough\.setDragging\(dragging\)/)
+  assert.match(manager, /function moveStoryOverlayTo[\s\S]*getFixedOverlayDragBounds\(point, display\.workArea, storyOverlaySize\)/)
   assert.match(ipc, /const storyOverlayDrag = new OverlayDragSession\(\)/)
   assert.match(ipc, /storyOverlayDrag\.begin/)
   assert.match(ipc, /window\.moveStoryOverlayTo\(requested\)/)
@@ -471,10 +471,10 @@ test('剧情浮窗仅在原生边界实际改变时需要更新', () => {
 })
 
 test('剧情浮窗布局上报不会回显分栏比例', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const handler = manager.slice(
-    manager.indexOf('export function updateStoryOverlayLayout'),
-    manager.indexOf('export function updateStoryOverlay(snapshot)')
+    manager.indexOf('function updateStoryOverlayLayout'),
+    manager.indexOf('function updateStoryOverlay(snapshot)')
   )
   assert.match(handler, /storyOverlayLayout\.width === nextLayout\.width/)
   assert.doesNotMatch(handler, /publishStoryDividerRatio/)
@@ -561,7 +561,7 @@ test('浏览章节与步骤进度选择器解耦且快照使用进度技能', ()
 })
 
 test('剧情浮窗使用紧凑默认尺寸和共享紧凑正文字号', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const overlay = source('../src/domains/story/StoryOverlayView.vue')
   const view = source('../src/domains/story/StoryView.vue')
   assert.match(manager, /Math\.max\(320, Math\.min\(1200/)
@@ -624,7 +624,7 @@ test('原生分割抓手按规范布局计算比例并限制边界', () => {
 })
 
 test('分栏抓手与位置抓手共用剧情浮窗的指针拖动链路', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = `${source('../electron/modules/window/manager.js')}\n${source('../electron/modules/window/storyOverlay.js')}`
   const ipc = source('../electron/modules/ipc/window.js')
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
@@ -632,8 +632,8 @@ test('分栏抓手与位置抓手共用剧情浮窗的指针拖动链路', () =>
   const mockStoryApi = api.slice(api.indexOf('storyOverlay: {'), api.indexOf('crafting: {', api.indexOf('storyOverlay: {')))
   assert.doesNotMatch(manager, /storyOverlayDividerWindow|createStoryDividerWindow|syncStoryDividerToOverlay/)
   assert.match(manager, /isPointInStoryDividerGrip\(point, bounds, storyOverlayLayout, storyOverlayDividerRatio\)/)
-  assert.match(manager, /export function getStoryOverlayDividerBounds/)
-  assert.match(manager, /export function moveStoryOverlayDividerTo/)
+  assert.match(manager, /function getStoryOverlayDividerBounds/)
+  assert.match(manager, /function moveStoryOverlayDividerTo/)
   assert.match(ipc, /const storyOverlayDividerDrag = new OverlayDragSession\(\)/)
   assert.match(ipc, /ipcMain\.on\('story-overlay-divider-drag'/)
   assert.match(ipc, /window\.setStoryOverlayDividerDragging\(true\)/)
@@ -642,7 +642,7 @@ test('分栏抓手与位置抓手共用剧情浮窗的指针拖动链路', () =>
   assert.match(api, /moveDivider: \(drag\) => window\.electronAPI\.moveStoryOverlayDivider/)
   assert.match(preload, /getStoryOverlayDividerRatio: \(\) => ipcRenderer\.invoke\('get-story-overlay-divider-ratio'\)/)
   assert.match(ipc, /ipcMain\.handle\('get-story-overlay-divider-ratio', \(\) => window\.getStoryOverlayDividerRatio\(\)\)/)
-  assert.match(manager, /export function getStoryOverlayDividerRatio\(\) \{\s*return storyOverlayDividerRatio\s*\}/)
+  assert.match(manager, /function getStoryOverlayDividerRatio\(\) \{\s*return storyOverlayDividerRatio\s*\}/)
   assert.match(api, /getDividerRatio: \(\) => window\.electronAPI\.getStoryOverlayDividerRatio/)
   assert.match(mockStoryApi, /getDividerRatio: \(\) => Promise\.resolve\(0\.64\)/)
   assert.match(overlay, /electronApi\.storyOverlay\.getDividerRatio\?\.\(\)/)
@@ -651,7 +651,7 @@ test('分栏抓手与位置抓手共用剧情浮窗的指针拖动链路', () =>
 })
 
 test('内联分割抓手显示左右光标并在分割线两侧保留对称间距', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const preload = source('../electron/preload.cjs')
   const overlay = source('../src/domains/story/StoryOverlayView.vue')
   assert.match(overlay, /\.overlay-body \{[^}]*gap: 0;/)
@@ -667,24 +667,24 @@ test('内联分割抓手显示左右光标并在分割线两侧保留对称间�
 })
 
 test('剧情浮窗关闭会原子销毁全部窗口且旧实例回调不会污染新窗口', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   const closeHandler = manager.slice(
-    manager.indexOf('export function closeStoryOverlayWindow()'),
-    manager.indexOf('export function getStoryOverlayWindow()')
+    manager.indexOf('function closeStoryOverlayWindow()'),
+    manager.indexOf('function getStoryOverlayWindow()')
   )
   assert.match(manager, /const overlayWindow = storyOverlayWindow/)
   assert.match(manager, /storyOverlayWindow !== overlayWindow/)
   assert.doesNotMatch(manager, /storyOverlayDividerWindow|storyOverlayGripWindow|gripWindow/)
   assert.match(closeHandler, /const overlayWindow = storyOverlayWindow/)
-  assert.ok(closeHandler.indexOf('storyOverlayWindow = null') < closeHandler.indexOf('destroyWindow\(overlayWindow\)'))
-  assert.match(closeHandler, /destroyWindow\(overlayWindow\)/)
+  assert.ok(closeHandler.indexOf('storyOverlayWindow = null') < closeHandler.indexOf('destroyWindowIfAlive(overlayWindow)'))
+  assert.match(closeHandler, /destroyWindowIfAlive\(overlayWindow\)/)
   assert.doesNotMatch(closeHandler, /\.close\(\)/)
 })
 
 test('浮层透明度以 0 到 100 数值持久化并实时同步', () => {
   const view = source('../src/domains/story/StoryView.vue')
   const settings = source('../src/domains/settings/settingsStore.js')
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/storyOverlay.js')
   assert.match(view, /透明度/)
   assert.match(view, /:min="0"/)
   assert.match(view, /:max="100"/)
@@ -705,7 +705,10 @@ test('组合键捕获期间挂起全局快捷键并在提交前恢复', () => {
 
 test('快捷键捕获提供显式清空并允许紧急停止禁用清空', () => {
   const capture = source('../src/components/common/KeyCaptureInput.vue')
-  const settings = source('../src/domains/settings/SettingsView.vue')
+  const settings = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/GeneralSettingsPanel.vue')
+  ].join('\n')
   const map = source('../src/domains/map/MapView.vue')
   const mapHeader = source('../src/domains/map/components/MapRollingHeader.vue')
   assert.match(capture, /allowEmpty: \{ type: Boolean, default: true \}/)

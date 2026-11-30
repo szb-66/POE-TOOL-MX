@@ -1,3 +1,7 @@
+import { createEventLineParser } from '../python/pythonEventProcess.js'
+
+export { createEventLineParser }
+
 export class BagSessionController {
   constructor() {
     this.ready = false
@@ -26,26 +30,6 @@ export class BagSessionController {
     this.ready = false
     this.foreground = false
     this.stashing = false
-  }
-}
-
-export const createEventLineParser = (onEvent, onLog = () => {}) => {
-  let buffer = ''
-  return (chunk) => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) {
-        if (line.trim()) onLog(line)
-        continue
-      }
-      try {
-        onEvent(JSON.parse(line.slice(6)))
-      } catch {
-        onLog(line)
-      }
-    }
   }
 }
 

@@ -98,7 +98,7 @@ export class BagSpeedProfileStore {
       this.fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), 'utf8')
       this.fs.renameSync(tempPath, this.filePath)
     } catch (error) {
-      try { this.fs.unlinkSync(tempPath) } catch {}
+      try { this.fs.unlinkSync(tempPath) } catch { /* 临时文件可能尚未写入或已被移除 */ }
       throw error
     }
   }

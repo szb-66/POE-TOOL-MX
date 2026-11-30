@@ -1,0 +1,205 @@
+import { resolveCatalogStat } from '../catalog.js'
+import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
+import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshot.js'
+import { MERCENARY_WARRANT_DISCRIMINATOR, safeText } from './constants.js'
+
+export function resolveNonUniqueBaseType(item, catalog) {
+  const fallback = safeText(item.baseName || item.name)
+  if (item.baseName || item.category === '通货' || item.rarity?.replace(/\s/g, '') === '传奇') return fallback
+
+  const fullName = safeText(item.name)
+  if (!fullName) return fallback
+  if (catalog?.locale === 'en' && item.rarity?.replace(/\s/g, '') === '魔法') {
+    const family = resolvePriceCheckCategory(item.category)?.category.split('.')[0]
+    const normalized = fullName.replace(/\s+/g, ' ').toLowerCase()
+    const word = value => /[\p{Script=Latin}\p{N}_]/u.test(value || '')
+    const matches = []
+    for (const entry of catalog.items || []) {
+      if (entry.unique || (family && entry.category !== family)) continue
+      const baseType = safeText(entry.baseType || entry.type)
+      const needle = baseType.replace(/\s+/g, ' ').toLowerCase()
+      if (!needle) continue
+      for (let start = normalized.indexOf(needle); start >= 0; start = normalized.indexOf(needle, start + 1)) {
+        const end = start + needle.length
+        if (word(normalized[start - 1]) || word(normalized[end])) continue
+        matches.push({ start, end, baseType })
+      }
+    }
+    const maximal = matches.filter(match => !matches.some(other => other.start <= match.start && other.end >= match.end && other.end - other.start > match.end - match.start))
+    const identities = new Set(maximal.map(match => match.baseType))
+    if (identities.size > 1) throw new Error('魔法物品名称含多个底材候选，已阻止查询')
+    return identities.size === 1 ? identities.values().next().value : fallback
+  }
+  const candidates = new Set()
+  for (const entry of catalog?.items || []) {
+    if (entry?.unique === true) continue
+    const baseType = safeText(entry?.baseType || entry?.type)
+    if (baseType && fullName.endsWith(baseType)) candidates.add(baseType)
+  }
+  if (!candidates.size) return fallback
+
+  const longestLength = Math.max(...[...candidates].map((baseType) => baseType.length))
+  const longest = [...candidates].filter((baseType) => baseType.length === longestLength)
+  return longest.length === 1 ? longest[0] : fallback
+}
+
+export function resolveDirectMapBaseType(item, catalog) {
+  const candidateBase = resolveNonUniqueBaseType(item, catalog)
+  if (!candidateBase || candidateBase === 'Map' || candidateBase === '地图') return ''
+  const isUnique = item.rarity?.replace(/\s/g, '') === '传奇'
+  const match = (catalog?.items || []).find((entry) => (
+    entry?.category === 'map' &&
+    !entry.discriminator &&
+    safeText(entry.baseType || entry.type) === candidateBase &&
+    (isUnique || entry.unique !== true)
+  ))
+  return match ? safeText(match.baseType || match.type) : ''
+}
+
+export function resolveMercenaryWarrantIdentity(item, catalog, resolver) {
+  if (!item?.mercenary || item.category !== '地图碎片' || !/^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/.test(item.name)) return null
+  const build = safeText(item.mercenary.build)
+  const displayText = item.name === 'Mercenary Warrant'
+    ? `Mercenary Warrant (${build})` : `${item.name}（${build}）`
+  const matches = resolver ? resolver.build(catalog, build) : (catalog?.items || [])
+    .filter(entry => entry?.discriminator === MERCENARY_WARRANT_DISCRIMINATOR && safeText(entry.text) === displayText)
+    .map(entry => safeText(entry.baseType || entry.type)).filter(Boolean)
+  const server = catalog?.locale === 'en' ? '国际服' : '国服'
+  if (matches.length !== 1) {
+    throw new Error(matches.length
+      ? `${server}交易目录中的佣兵构建“${build || '未知'}”存在歧义`
+      : `${server}交易目录中没有佣兵构建“${build || '未知'}”`)
+  }
+  return {
+    build,
+    displayText,
+    type: matches[0]
+  }
+}
+
+export function createMercenarySkillGroups(item, catalog, resolver) {
+  const server = catalog?.locale === 'en' ? '国际服' : '国服'
+  const resolveId = (name, lookupText, type, tier = null) => {
+    const ids = resolver ? resolver.stat(catalog, name, type, tier) :
+      [resolveCatalogStat(catalog, lookupText, 'mercenary').match?.id].filter(id => id?.startsWith(`mercenary.${type}_`))
+    return ids.length === 1 ? ids[0] : null
+  }
+  return (item?.mercenary?.skills || []).map((group, groupIndex) => {
+    const skillText = safeText(group.name)
+    const skillId = resolveId(skillText, skillText, 'skill')
+    if (!skillId) {
+      throw new Error(`${server}交易目录无法识别佣兵主动技能“${skillText || '未知'}”`)
+    }
+    const key = `mercenary-group:${groupIndex}:${skillId}`
+    const supports = (group.supports || []).map((support, supportIndex) => {
+      const name = safeText(support.name || support.text)
+      const tier = Number.isInteger(Number(support.tier)) && Number(support.tier) > 0 ? Number(support.tier) : null
+      const lookupText = tier ? `${name} （等阶 ${tier}）` : name
+      const supportId = resolveId(name, lookupText, 'support', tier)
+      if (!supportId) {
+        throw new Error(`${server}交易目录无法识别佣兵辅助技能“${safeText(support.text) || lookupText || '未知'}”`)
+      }
+      return {
+        key: `${key}:support:${supportIndex}:${supportId}`,
+        id: supportId,
+        type: 'mercenary',
+        text: safeText(support.text) || lookupText,
+        name,
+        tier,
+        enabled: false
+      }
+    })
+    return {
+      key,
+      enabled: false,
+      skill: {
+        key: `${key}:skill`,
+        id: skillId,
+        type: 'mercenary',
+        text: skillText,
+        name: skillText
+      },
+      supports
+    }
+  })
+}
+
+export function resolveFoulbornUniqueName(item, catalog, baseType) {
+  const name = safeText(item.name)
+  if (item.isUnidentified || item.rarity?.replace(/\s/g, '') !== '传奇' || !item.isMutated) return name
+  const find = (candidate) => (catalog?.items || []).filter((entry) => (
+    entry.unique === true && safeText(entry.name) === candidate &&
+    safeText(entry.baseType || entry.type) === safeText(baseType)
+  ))
+  const exact = find(name)
+  if (exact.length === 1) return name
+  if (!exact.length && /^(?:秽生|Foulborn\s+)/.test(name)) {
+    const originalName = name.replace(/^(?:秽生\s*|Foulborn\s+)/, '')
+    if (find(originalName).length === 1) return originalName
+  }
+  throw new Error(`无法识别秽生传奇“${name}”的官方查询身份`)
+}
+
+export function resolveUniqueModifierSnapshot(item, catalog, baseType, identityName = item.name) {
+  if (item?.isUnidentified || item?.rarity?.replace(/\s/g, '') !== '传奇') return null
+  const name = safeText(identityName)
+  const type = safeText(baseType)
+  if (!name || !type) return null
+  const snapshot = (catalog?.items || []).find((entry) => (
+    entry?.unique === true &&
+    entry?.uniqueSnapshotCovered === true &&
+    safeText(entry.name) === name &&
+    safeText(entry.baseType || entry.type) === type &&
+    Array.isArray(entry.uniqueModifierMatchers)
+  ))
+  return snapshot ? { matchers: snapshot.uniqueModifierMatchers } : null
+}
+
+export function resolveUnidentifiedUnique(model, catalog) {
+  if (model?.item?.rarity !== '传奇' || !model.item.unidentified) return model
+  if (model.identity?.category === 'map' && model.identity?.discriminator === 'map') {
+    const baseType = catalog?.locale === 'en' ? 'Map' : '地图'
+    model.identity = { ...model.identity, name: '', type: baseType, discriminator: 'map', nameEnabled: true }
+    model.identityResolution = { required: false, baseType, candidates: [] }
+    return model
+  }
+  const baseType = safeText(model.identity?.type || model.item.baseType)
+  const candidates = []
+  const seen = new Set()
+  for (const entry of catalog?.items || []) {
+    const entryBase = safeText(entry.baseType || entry.type)
+    const name = safeText(entry.name)
+    if (entry.unique !== true || entryBase !== baseType || !name) continue
+    const key = `${name}\u0000${entryBase}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const imageId = safeUniqueItemImageId(entry.imageId)
+    candidates.push({
+      key,
+      name,
+      baseType: entryBase,
+      legacy: entry.legacy === true,
+      imageId,
+      imageUrl: uniqueItemImageUrl(imageId)
+    })
+  }
+  candidates.sort((a, b) => Number(a.legacy) - Number(b.legacy) || a.name.localeCompare(b.name, 'zh-CN'))
+  if (candidates.length === 1) {
+    model.identity = {
+      ...model.identity,
+      name: candidates[0].name,
+      type: candidates[0].baseType,
+      nameEnabled: true
+    }
+    model.identityResolution = { required: false, baseType, candidates }
+  } else {
+    model.identity = { ...model.identity, name: '', type: baseType, nameEnabled: true }
+    model.identityResolution = {
+      required: true,
+      baseType,
+      candidates,
+      message: candidates.length ? '请选择这件未鉴定传奇的实际名称' : '官方交易目录中没有找到该底材的传奇候选'
+    }
+  }
+  return model
+}

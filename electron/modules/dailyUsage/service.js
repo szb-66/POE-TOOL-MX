@@ -1,11 +1,28 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { feedbackApiUrl, FEEDBACK_SERVICE_ID, isDailyUsageConfigured } from '../feedback/config.js'
+import {
+  FEEDBACK_CONFIG,
+  FEEDBACK_SERVICE_ID,
+  feedbackApiUrl,
+  feedbackBaseUrl,
+  isDailyUsageConfigured
+} from '../feedback/config.js'
 
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([15 * 60_000, 60 * 60_000, 6 * 60 * 60_000])
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+function dailyUsageOriginHash(config = FEEDBACK_CONFIG) {
+  let source = ''
+  try {
+    source = feedbackBaseUrl(config)
+  } catch {
+    source = String(config?.baseUrl || '').trim()
+  }
+  return createHash('sha256').update(source).digest('hex').slice(0, 16)
+}
 
 export function beijingDate(now = Date.now()) {
   return new Date(now + BEIJING_OFFSET_MS).toISOString().slice(0, 10)
@@ -24,9 +41,10 @@ export function millisecondsUntilNextBeijingReport(now = Date.now()) {
 }
 
 export class DailyUsageDateStore {
-  constructor({ userDataPath, fs = { mkdir, readFile, rename, writeFile } }) {
+  constructor({ userDataPath, config = FEEDBACK_CONFIG, fs = { mkdir, readFile, rename, writeFile, rm } }) {
     this.directory = path.join(userDataPath, 'feedback')
-    this.filePath = path.join(this.directory, `daily-usage-date-${FEEDBACK_SERVICE_ID}`)
+    const originHash = dailyUsageOriginHash(config)
+    this.filePath = path.join(this.directory, `daily-usage-date-${FEEDBACK_SERVICE_ID}-${originHash}`)
     this.fs = fs
   }
 
@@ -42,9 +60,14 @@ export class DailyUsageDateStore {
   async write(value) {
     if (!DATE_PATTERN.test(value)) throw new TypeError('Invalid daily usage date')
     await this.fs.mkdir(this.directory, { recursive: true })
-    const temporaryPath = `${this.filePath}.tmp-${process.pid}`
-    await this.fs.writeFile(temporaryPath, `${value}\n`, { encoding: 'utf8', mode: 0o600 })
-    await this.fs.rename(temporaryPath, this.filePath)
+    const temporaryPath = `${this.filePath}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      await this.fs.writeFile(temporaryPath, `${value}\n`, { encoding: 'utf8', mode: 0o600 })
+      await this.fs.rename(temporaryPath, this.filePath)
+    } catch (error) {
+      await this.fs.rm?.(temporaryPath, { force: true }).catch(() => { /* 清理临时文件失败不影响写入错误传播 */ })
+      throw error
+    }
   }
 }
 
@@ -54,6 +77,17 @@ async function safeResponseCode(response) {
     return String(payload?.code || payload?.error || `HTTP_${response.status}`)
   } catch {
     return `HTTP_${response.status}`
+  }
+}
+
+async function extractServerDate(response) {
+  try {
+    const payload = await response.json()
+    return typeof payload?.serverDate === 'string' && DATE_PATTERN.test(payload.serverDate)
+      ? payload.serverDate
+      : null
+  } catch {
+    return null
   }
 }
 
@@ -73,7 +107,7 @@ export class DailyUsageService {
     appVersion,
     runtimeMode,
     userDataPath,
-    dateStore = new DailyUsageDateStore({ userDataPath }),
+    dateStore = new DailyUsageDateStore({ userDataPath, config }),
     platform = process.platform,
     arch = process.arch,
     fetchImpl = globalThis.fetch,
@@ -123,8 +157,8 @@ export class DailyUsageService {
     const storedDate = await this.dateStore.read()
     if (!this.started) return
     const today = beijingDate(this.now())
-    if (storedDate === today) {
-      this.successfulDate = today
+    if (storedDate && storedDate >= today) {
+      this.successfulDate = storedDate
       return
     }
     this.runScheduledReport()
@@ -157,11 +191,19 @@ export class DailyUsageService {
   runScheduledReport() {
     if (!this.started) return
     const reportDate = beijingDate(this.now())
-    void this.report().catch(() => this.scheduleRetry(reportDate))
+    void this.report().then(
+      () => {
+        // 客户端时钟快于服务端午夜时，服务端落盘日期为前一天；需要继续按重试策略补报当天。
+        if (this.started && (!this.successfulDate || this.successfulDate < reportDate)) {
+          this.scheduleRetry(reportDate)
+        }
+      },
+      () => this.scheduleRetry(reportDate)
+    )
   }
 
   scheduleRetry(reportDate) {
-    if (!this.started || this.successfulDate === reportDate) return
+    if (!this.started || (this.successfulDate && this.successfulDate >= reportDate)) return
     const currentDate = beijingDate(this.now())
     if (this.retryDate !== currentDate) {
       this.retryDate = currentDate
@@ -180,16 +222,19 @@ export class DailyUsageService {
   report() {
     if (this.runtimeMode !== 'packaged' || !isDailyUsageConfigured(this.config)) return Promise.resolve(false)
     const reportDate = beijingDate(this.now())
-    if (this.successfulDate === reportDate) return Promise.resolve(false)
+    if (this.successfulDate && this.successfulDate >= reportDate) return Promise.resolve(false)
     if (this.inFlight) return this.inFlight
-    this.inFlight = this.performReport().then(async result => {
-      this.successfulDate = reportDate
-      this.retryDate = reportDate
-      this.retryIndex = 0
-      if (this.retryTimer !== null) this.scheduler.clearTimeout(this.retryTimer)
-      this.retryTimer = null
-      try { await this.dateStore.write(reportDate) } catch { /* remote success is authoritative */ }
-      return result
+    this.inFlight = this.performReport().then(async ({ serverDate }) => {
+      const authoritativeDate = serverDate || reportDate
+      this.successfulDate = authoritativeDate
+      if (authoritativeDate >= reportDate) {
+        this.retryDate = authoritativeDate
+        this.retryIndex = 0
+        if (this.retryTimer !== null) this.scheduler.clearTimeout(this.retryTimer)
+        this.retryTimer = null
+      }
+      try { await this.dateStore.write(authoritativeDate) } catch { /* remote success is authoritative */ }
+      return true
     }).finally(() => {
       this.inFlight = null
     })
@@ -214,17 +259,28 @@ export class DailyUsageService {
   }
 
   async performReportAttempt(signal) {
-    let session = await this.auth.getSession()
+    let session
+    try {
+      session = await this.auth.getSession({ signal })
+    } catch (error) {
+      if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
+      throw error
+    }
     if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
     let response = await this.send(session, signal)
     if (response.status === 401) {
       this.auth.invalidate()
-      session = await this.auth.getSession({ force: true })
+      try {
+        session = await this.auth.getSession({ force: true, signal })
+      } catch (error) {
+        if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
+        throw error
+      }
       if (signal.aborted) throw new DailyUsageError('DAILY_USAGE_TIMEOUT')
       response = await this.send(session, signal)
     }
     if (!response.ok) throw new DailyUsageError(await safeResponseCode(response), response.status)
-    return true
+    return { serverDate: await extractServerDate(response) }
   }
 
   send(session, signal) {

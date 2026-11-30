@@ -1,5 +1,4 @@
-import cnSkillCatalog from './skillCatalog.json' with { type: 'json' }
-import internationalSkillCatalog from './skillCatalog.international.json' with { type: 'json' }
+import { ref } from 'vue'
 
 export const SKILL_KIND_LABELS = Object.freeze({
   active: '主动',
@@ -21,26 +20,63 @@ const cnGemBySlug = new Map()
 const enGemBySlug = new Map()
 const slugByGemId = new Map()
 const slugByGemName = new Map()
+const loadedCatalogs = new Map()
+const catalogPromises = new Map()
 
-for (const skill of cnSkillCatalog.skills || []) {
-  const slug = gemSlugFromSourcePath(skill.sourcePath)
-  if (!slug) continue
-  cnGemBySlug.set(slug, skill)
-  if (skill.id) slugByGemId.set(skill.id, slug)
-  if (skill.name) slugByGemName.set(skill.name, slug)
+// 响应式版本号：异步按需加载词库完成后递增，驱动依赖 resolveSkillForServer 的 computed 自动刷新
+export const skillCatalogVersion = ref(0)
+
+function indexCatalog(serverId, data) {
+  const targetMap = serverId === 'international' ? enGemBySlug : cnGemBySlug
+  for (const skill of data?.skills || []) {
+    const slug = gemSlugFromSourcePath(skill.sourcePath)
+    if (!slug) continue
+    targetMap.set(slug, skill)
+    if (skill.id) slugByGemId.set(skill.id, slug)
+    if (skill.name) slugByGemName.set(skill.name, slug)
+  }
 }
-for (const skill of internationalSkillCatalog.skills || []) {
-  const slug = gemSlugFromSourcePath(skill.sourcePath)
-  if (!slug) continue
-  enGemBySlug.set(slug, skill)
-  if (skill.id) slugByGemId.set(skill.id, slug)
-  if (skill.name) slugByGemName.set(skill.name, slug)
+
+export async function loadSkillCatalog(serverId = 'cn') {
+  const normalized = serverId === 'international' ? 'international' : 'cn'
+  if (loadedCatalogs.has(normalized)) return loadedCatalogs.get(normalized)
+  if (!catalogPromises.has(normalized)) {
+    const task = (normalized === 'international'
+      ? import('./skillCatalog.international.json', { with: { type: 'json' } })
+      : import('./skillCatalog.json', { with: { type: 'json' } })
+    ).then(module => {
+      const data = module?.default || module || { skills: [] }
+      indexCatalog(normalized, data)
+      loadedCatalogs.set(normalized, data)
+      skillCatalogVersion.value += 1
+      return data
+    }).catch(error => {
+      catalogPromises.delete(normalized)
+      throw error
+    })
+    catalogPromises.set(normalized, task)
+  }
+  return catalogPromises.get(normalized)
+}
+
+export async function ensureSkillCatalogsLoaded(serverId = null) {
+  if (serverId === 'cn' || serverId === 'international') {
+    return loadSkillCatalog(serverId)
+  }
+  await Promise.all([loadSkillCatalog('cn'), loadSkillCatalog('international')])
+}
+
+export function getLoadedSkillCatalog(serverId = 'cn') {
+  const normalized = serverId === 'international' ? 'international' : 'cn'
+  return loadedCatalogs.get(normalized) || null
 }
 
 export function resolveSkillSlug(skill) {
+  void skillCatalogVersion.value
   if (!skill || typeof skill !== 'object') return ''
-  if (typeof skill.gemSlug === 'string' && skill.gemSlug && (cnGemBySlug.has(skill.gemSlug) || enGemBySlug.has(skill.gemSlug))) {
-    return skill.gemSlug
+  if (typeof skill.gemSlug === 'string' && skill.gemSlug) {
+    if (cnGemBySlug.size === 0 && enGemBySlug.size === 0) return skill.gemSlug
+    if (cnGemBySlug.has(skill.gemSlug) || enGemBySlug.has(skill.gemSlug)) return skill.gemSlug
   }
   if (skill.gemId && slugByGemId.has(skill.gemId)) {
     return slugByGemId.get(skill.gemId)
@@ -52,11 +88,24 @@ export function resolveSkillSlug(skill) {
 }
 
 export function resolveSkillForServer(skill, serverId = 'cn', aliases = null) {
+  void skillCatalogVersion.value
   if (!skill || typeof skill !== 'object') return skill
+  const normalized = serverId === 'international' ? 'international' : 'cn'
+  if ((skill.gemId || skill.gemSlug) && !loadedCatalogs.has(normalized)) {
+    void loadSkillCatalog(normalized).catch(() => {})
+  }
   const slug = resolveSkillSlug(skill)
-  if (!slug) return { ...skill, displayName: skill.name || '' }
-  const targetGem = serverId === 'international' ? enGemBySlug.get(slug) : cnGemBySlug.get(slug)
-  if (!targetGem) return { ...skill, gemSlug: slug, displayName: skill.name || '' }
+  if (!slug) {
+    if (skill.gemId && (!loadedCatalogs.has('cn') || !loadedCatalogs.has('international'))) {
+      void ensureSkillCatalogsLoaded().catch(() => {})
+    }
+    return { ...skill, displayName: skill.name || '' }
+  }
+  const targetGem = normalized === 'international' ? enGemBySlug.get(slug) : cnGemBySlug.get(slug)
+  if (!targetGem) {
+    if (!loadedCatalogs.has(normalized)) void loadSkillCatalog(normalized).catch(() => {})
+    return { ...skill, gemSlug: slug, displayName: skill.name || '' }
+  }
   const displayName = aliases?.get?.(targetGem.name)?.displayText || targetGem.name
   return {
     ...skill,

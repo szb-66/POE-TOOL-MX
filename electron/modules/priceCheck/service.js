@@ -323,7 +323,7 @@ export class PriceCheckService {
     } catch (error) {
       promise = Promise.reject(error)
     }
-    promise.catch(() => {})
+    promise.catch(() => { /* 预挂拒绝处理避免未捕获异常，实际错误交由 consumePendingHotkeyCapture/capture 消费 */ })
     this.pendingHotkeyCapture = { id, promise, createdAt: this.now() }
     return true
   }

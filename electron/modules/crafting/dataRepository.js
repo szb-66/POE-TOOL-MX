@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeCraftingDataset } from './model.js'
 import { craftedOptionMatchesBase, modifierMatchesBase, validateBaseVariant } from './variantRules.js'
 import { MANUAL_SOURCE_GROUPS } from './manualCrafting.js'
 import { getServer } from '../../../shared/serverMode.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
+import { getCachedTradeCatalog, loadSharedTradeCatalog } from '../priceCheck/catalog.js'
 import {
   canonicalAffixPattern,
   expandAffixPatternsForMatching,
@@ -18,6 +19,8 @@ import {
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_BUILTIN_ROOT = path.resolve(dirname, '../../assets/crafting-data')
+export const DEFAULT_INTERNATIONAL_BUILTIN_ROOT = path.resolve(`${DEFAULT_BUILTIN_ROOT}-international`)
+const CLUSTER_NOTABLES_PATH = path.resolve(dirname, '../../assets/cluster-notables.json')
 
 const ITEM_CLASS_LABELS = {
   Claw: '爪', Dagger: '匕首', RuneDagger: '符文匕首', Wand: '法杖',
@@ -87,10 +90,59 @@ function localizationFragments(value) {
 const AFFIX_ALIAS_PATTERN = /[\u3400-\u9fff]/u
 const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
-const requireModule = createRequire(import.meta.url)
+const ITEM_STAT_TOKENS = /\{(\d+)(?::([^}]+))?\}|#/g
 let affixLanguageAliasCache = null
 let clusterNotableCatalogCache = null
-let traditionalConverter = null
+let clusterNotableMetadataCache = null
+let clusterNotableMetadataPending = null
+const sharedDatasetCache = new Map()
+const sharedDatasetPending = new Map()
+let sharedInternationalItemStatPatterns = null
+
+export function shapeItemStatPattern(text) {
+  return String(text)
+    .replace(ITEM_STAT_TOKENS, '#')
+    .replace(/\(?[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\)?/g, '#')
+    .replace(/[+\-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/[+\-]#/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+export function extractItemStatPatterns(dataset) {
+  const patterns = new Set()
+  for (const family of dataset?.modifierFamilies ?? []) {
+    for (const entry of family?.entries ?? []) {
+      if (entry?.effectKey) patterns.add(shapeItemStatPattern(entry.effectKey))
+      for (const tier of entry?.tiers ?? []) {
+        if (tier?.text) patterns.add(shapeItemStatPattern(tier.text))
+      }
+    }
+  }
+  for (const family of [...(dataset?.eldritchImplicitFamilies ?? []), ...(dataset?.corruptedImplicitFamilies ?? [])]) {
+    if (family?.effectKey) patterns.add(shapeItemStatPattern(family.effectKey))
+    for (const tier of family?.tiers ?? []) {
+      if (tier?.text) patterns.add(shapeItemStatPattern(tier.text))
+    }
+  }
+  return patterns
+}
+
+export function registerInternationalItemStatPatterns(dataset) {
+  if (!dataset || typeof dataset !== 'object') return null
+  sharedInternationalItemStatPatterns = extractItemStatPatterns(dataset)
+  return sharedInternationalItemStatPatterns
+}
+
+export function getSharedInternationalItemStatPatterns() {
+  return sharedInternationalItemStatPatterns
+}
+
+export function getLoadedCraftingDataset(root = DEFAULT_BUILTIN_ROOT) {
+  const resolvedFile = path.join(path.resolve(root), 'dataset.json')
+  return sharedDatasetCache.get(resolvedFile)?.dataset || null
+}
 
 function affixAliasKey(value = '') {
   return String(value)
@@ -103,78 +155,89 @@ function affixAliasKey(value = '') {
 }
 
 function simplifyChinese(value) {
-  if (!AFFIX_ALIAS_PATTERN.test(value)) return value
-  try {
-    if (!traditionalConverter) traditionalConverter = requireModule('opencc-js').Converter({ from: 'tw', to: 'cn' })
-    return traditionalConverter(String(value))
-  } catch {
-    return String(value)
-  }
+  return toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
+}
+
+async function loadClusterNotableMetadata() {
+  if (clusterNotableMetadataCache) return clusterNotableMetadataCache
+  if (clusterNotableMetadataPending) return clusterNotableMetadataPending
+  clusterNotableMetadataPending = readFile(CLUSTER_NOTABLES_PATH, 'utf8')
+    .then((text) => {
+      clusterNotableMetadataCache = JSON.parse(text)
+      return clusterNotableMetadataCache
+    })
+    .catch(() => {
+      // 元数据不可用时退化为无等级与无前后缀限制。
+      clusterNotableMetadataCache = {}
+      return clusterNotableMetadataCache
+    })
+    .finally(() => {
+      clusterNotableMetadataPending = null
+    })
+  return clusterNotableMetadataPending
+}
+
+async function preloadCraftingReferenceData() {
+  await Promise.allSettled([
+    loadSharedTradeCatalog(),
+    loadClusterNotableMetadata()
+  ])
 }
 
 // 国际服的词缀目录是英文的。价格查询目录同时保存了同一效果的英文与简繁中文写法，
 // 用它建立只读的搜索别名，词缀联想不再依赖当前是否成功应用了受管汉化。
 function internationalAffixAliases() {
-  if (affixLanguageAliasCache) return affixLanguageAliasCache
+  const catalog = getCachedTradeCatalog()
+  if (!catalog) return new Map()
+  if (affixLanguageAliasCache?.catalog === catalog) return affixLanguageAliasCache.aliases
   const aliases = new Map()
-  try {
-    const catalog = JSON.parse(readFileSync(path.resolve(dirname, '../priceCheck/catalog.json'), 'utf8'))
-    for (const stat of catalog.stats ?? []) {
-      const texts = [stat.label, ...(Array.isArray(stat.matchers) ? stat.matchers : [])]
-        .filter(value => typeof value === 'string' && value.trim())
-      const localized = texts.filter(value => AFFIX_ALIAS_PATTERN.test(value))
-      const canonical = texts.filter(value => !AFFIX_ALIAS_PATTERN.test(value))
-      if (!localized.length || !canonical.length) continue
-      for (const english of canonical) {
-        const key = affixAliasKey(english)
-        if (!key) continue
-        const bucket = aliases.get(key) ?? new Set()
-        localized.forEach(value => bucket.add(value.replace(/\s+/g, ' ').trim()))
-        aliases.set(key, bucket)
-      }
+  for (const stat of catalog.stats ?? []) {
+    const texts = [stat.label, ...(Array.isArray(stat.matchers) ? stat.matchers : [])]
+      .filter(value => typeof value === 'string' && value.trim())
+    const localized = texts.filter(value => AFFIX_ALIAS_PATTERN.test(value))
+    const canonical = texts.filter(value => !AFFIX_ALIAS_PATTERN.test(value))
+    if (!localized.length || !canonical.length) continue
+    for (const english of canonical) {
+      const key = affixAliasKey(english)
+      if (!key) continue
+      const bucket = aliases.get(key) ?? new Set()
+      localized.forEach(value => bucket.add(value.replace(/\s+/g, ' ').trim()))
+      aliases.set(key, bucket)
     }
-  } catch {
-    // 目录不可用时仍保留英文与当前汉化词库的搜索结果。
   }
-  affixLanguageAliasCache = aliases
+  affixLanguageAliasCache = { catalog, aliases }
   return aliases
 }
 
 function clusterNotableCatalogEntries() {
-  if (clusterNotableCatalogCache) return clusterNotableCatalogCache
+  const catalog = getCachedTradeCatalog()
+  if (!catalog) return []
+  const metadata = clusterNotableMetadataCache || {}
+  if (clusterNotableCatalogCache?.catalog === catalog && clusterNotableCatalogCache.metadata === metadata) {
+    return clusterNotableCatalogCache.entries
+  }
   const entries = []
   const seen = new Set()
-  let metadata = {}
-  try {
-    metadata = JSON.parse(readFileSync(path.resolve(dirname, '../../assets/cluster-notables.json'), 'utf8'))
-  } catch {
-    // 元数据不可用时退化为无等级与无前后缀限制。
+  for (const stat of catalog.stats ?? []) {
+    const id = stat?.ids?.explicit
+    const cn = typeof stat?.label === 'string' ? stat.label.replace(/\s+/g, ' ').trim() : ''
+    if (!id || !CLUSTER_NOTABLE_CN_PATTERN.test(cn)) continue
+    const matchers = (Array.isArray(stat.matchers) ? stat.matchers : [])
+      .filter(value => typeof value === 'string' && value.trim())
+      .map(value => value.replace(/\s+/g, ' ').trim())
+    const refs = Array.isArray(stat.refs) ? stat.refs : []
+    const en = (refs.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || '')))
+      || matchers.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(value))
+      || '').replace(/\s+/g, ' ').trim()
+    if (!en || seen.has(en)) continue
+    seen.add(en)
+    const aliases = [...new Set([cn, en, ...matchers])]
+    const meta = metadata[en] || {}
+    const requiredLevel = Number.isInteger(meta.requiredLevel) && meta.requiredLevel > 0 ? meta.requiredLevel : null
+    const affixType = meta.affixType === 'prefix' || meta.affixType === 'suffix' ? meta.affixType : ''
+    entries.push({ id, cn, en, aliases, requiredLevel, affixType })
   }
-  try {
-    const catalog = JSON.parse(readFileSync(path.resolve(dirname, '../priceCheck/catalog.json'), 'utf8'))
-    for (const stat of catalog.stats ?? []) {
-      const id = stat?.ids?.explicit
-      const cn = typeof stat?.label === 'string' ? stat.label.replace(/\s+/g, ' ').trim() : ''
-      if (!id || !CLUSTER_NOTABLE_CN_PATTERN.test(cn)) continue
-      const matchers = (Array.isArray(stat.matchers) ? stat.matchers : [])
-        .filter(value => typeof value === 'string' && value.trim())
-        .map(value => value.replace(/\s+/g, ' ').trim())
-      const refs = Array.isArray(stat.refs) ? stat.refs : []
-      const en = (refs.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(String(value || '')))
-        || matchers.find(value => CLUSTER_NOTABLE_EN_PATTERN.test(value))
-        || '').replace(/\s+/g, ' ').trim()
-      if (!en || seen.has(en)) continue
-      seen.add(en)
-      const aliases = [...new Set([cn, en, ...matchers])]
-      const meta = metadata[en] || {}
-      const requiredLevel = Number.isInteger(meta.requiredLevel) && meta.requiredLevel > 0 ? meta.requiredLevel : null
-      const affixType = meta.affixType === 'prefix' || meta.affixType === 'suffix' ? meta.affixType : ''
-      entries.push({ id, cn, en, aliases, requiredLevel, affixType })
-    }
-  } catch {
-    // 目录不可用时忽略星团核心天赋补充。
-  }
-  clusterNotableCatalogCache = entries
+  clusterNotableCatalogCache = { catalog, metadata, entries }
   return entries
 }
 
@@ -214,17 +277,108 @@ async function exists(target) {
   try { await access(target); return true } catch { return false }
 }
 
-function verifyChecksum(raw) {
-  if (!raw.manifest?.checksum || ['development', 'test'].includes(raw.manifest.checksum)) return true
-  const input = JSON.stringify({ ...raw, manifest: { ...raw.manifest, checksum: '' } })
-  return createHash('sha256').update(input).digest('hex') === raw.manifest.checksum
+/**
+ * 流式对 dataset.json 原始字节执行无空白规范化 SHA-256 校验，
+ * 与生成器中 `JSON.stringify({ ...dataset, manifest: { ...manifest, checksum: '' } })` 等价，
+ * 避免对 70+ MB 对象树再次 JSON.stringify 造成的内存翻倍与主线程阻塞。
+ */
+export async function verifyDatasetFileChecksum(filePath, expectedChecksum) {
+  if (!expectedChecksum || ['development', 'test'].includes(expectedChecksum)) return true
+  if (typeof expectedChecksum !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedChecksum)) return false
+  const normalizedExpected = expectedChecksum.toLowerCase()
+  const hash = createHash('sha256')
+  const needle = Buffer.from(`"checksum":"${expectedChecksum}"`, 'utf8')
+  const replacement = Buffer.from('"checksum":""', 'utf8')
+  const scratch = Buffer.allocUnsafe(1024 * 1024)
+  let inString = false
+  let escaped = false
+  let pending = Buffer.alloc(0)
+  let replaced = false
+  let firstChunk = true
+
+  for await (const chunk of createReadStream(filePath, { highWaterMark: scratch.length })) {
+    let start = 0
+    if (firstChunk) {
+      firstChunk = false
+      if (chunk.length >= 3 && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf) {
+        start = 3
+      }
+    }
+    const target = chunk.length <= scratch.length ? scratch : Buffer.allocUnsafe(chunk.length)
+    let written = 0
+    for (let index = start; index < chunk.length; index += 1) {
+      const byte = chunk[index]
+      if (inString) {
+        target[written] = byte
+        written += 1
+        if (escaped) escaped = false
+        else if (byte === 0x5c) escaped = true
+        else if (byte === 0x22) inString = false
+      } else {
+        if (byte === 0x20 || byte === 0x0a || byte === 0x0d || byte === 0x09) continue
+        if (byte === 0x22) inString = true
+        target[written] = byte
+        written += 1
+      }
+    }
+    const part = target.subarray(0, written)
+    if (replaced) {
+      hash.update(part)
+    } else {
+      const combined = pending.length ? Buffer.concat([pending, part]) : part
+      const matchIndex = combined.indexOf(needle)
+      if (matchIndex >= 0) {
+        hash.update(combined.subarray(0, matchIndex))
+        hash.update(replacement)
+        hash.update(combined.subarray(matchIndex + needle.length))
+        pending = Buffer.alloc(0)
+        replaced = true
+      } else {
+        const keep = Math.min(combined.length, needle.length - 1)
+        if (combined.length > keep) hash.update(combined.subarray(0, combined.length - keep))
+        pending = Buffer.from(combined.subarray(combined.length - keep))
+      }
+    }
+  }
+  if (pending.length) hash.update(pending)
+  return replaced && hash.digest('hex') === normalizedExpected
+}
+
+export async function loadSharedCraftingDataset(root) {
+  const resolvedRoot = path.resolve(root)
+  const file = path.join(resolvedRoot, 'dataset.json')
+  const fileStat = await stat(file)
+  const signature = `${fileStat.size}:${fileStat.mtimeMs}:${fileStat.ctimeMs}`
+  const cached = sharedDatasetCache.get(file)
+  if (cached && cached.signature === signature) {
+    if (cached.dataset.manifest?.server === 'international' || cached.dataset.manifest?.locale === 'en') {
+      if (!sharedInternationalItemStatPatterns) registerInternationalItemStatPatterns(cached.dataset)
+    }
+    return { root: resolvedRoot, dataset: cached.dataset }
+  }
+  const pendingKey = `${file}\u0000${signature}`
+  const existingPending = sharedDatasetPending.get(pendingKey)
+  if (existingPending) return existingPending
+  const task = (async () => {
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    if (!(await verifyDatasetFileChecksum(file, raw.manifest?.checksum))) {
+      throw new Error('数据快照 checksum 不匹配')
+    }
+    const dataset = normalizeCraftingDataset(raw)
+    sharedDatasetCache.set(file, { signature, dataset })
+    if (dataset.manifest?.server === 'international' || dataset.manifest?.locale === 'en') {
+      registerInternationalItemStatPatterns(dataset)
+    }
+    return { root: resolvedRoot, dataset }
+  })().finally(() => {
+    if (sharedDatasetPending.get(pendingKey) === task) sharedDatasetPending.delete(pendingKey)
+  })
+  sharedDatasetPending.set(pendingKey, task)
+  return task
 }
 
 async function loadDatasetRoot(root) {
-  const file = path.join(root, 'dataset.json')
-  const raw = JSON.parse(await readFile(file, 'utf8'))
-  if (!verifyChecksum(raw)) throw new Error('数据快照 checksum 不匹配')
-  return { root, dataset: normalizeCraftingDataset(raw) }
+  return loadSharedCraftingDataset(root)
 }
 
 export class CraftingDataRepository {
@@ -246,19 +400,24 @@ export class CraftingDataRepository {
   }
 
   async initialize() {
-    if (this.userDataRoot) {
-      try {
-        const pointer = JSON.parse(await readFile(path.join(this.userDataRoot, 'active.json'), 'utf8'))
-        const candidate = path.resolve(this.userDataRoot, pointer.directory)
-        if (!candidate.startsWith(`${this.userDataRoot}${path.sep}`)) throw new Error('活动数据目录越界')
-        this.active = await this.load(candidate)
-        return this.getStatus()
-      } catch (error) {
-        this.lastError = error.code === 'ENOENT' ? null : error.message
+    const referencePreload = preloadCraftingReferenceData()
+    try {
+      if (this.userDataRoot) {
+        try {
+          const pointer = JSON.parse(await readFile(path.join(this.userDataRoot, 'active.json'), 'utf8'))
+          const candidate = path.resolve(this.userDataRoot, pointer.directory)
+          if (!candidate.startsWith(`${this.userDataRoot}${path.sep}`)) throw new Error('活动数据目录越界')
+          this.active = await this.load(candidate)
+          return this.getStatus()
+        } catch (error) {
+          this.lastError = error.code === 'ENOENT' ? null : error.message
+        }
       }
+      this.active = await this.load(this.builtinRoot)
+      return this.getStatus()
+    } finally {
+      await referencePreload
     }
-    this.active = await this.load(this.builtinRoot)
-    return this.getStatus()
   }
 
   ensureReady() {

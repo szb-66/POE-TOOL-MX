@@ -1,11 +1,11 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '../api/electron.js'
 import { useInterfaceDetectionStore } from './interfaceDetection.js'
 import { usePoeAccountStore } from './poeAccount.js'
 import { useFeatureModulesStore } from './featureModules.js'
-import { normalizeAutomationTiming } from '../utils/operationDelay.js'
+import { normalizeAutomationTiming } from '../../shared/operationDelay.js'
 import {
   CHAOS_GRID_LAYOUT_LABELS,
   missingCalibrationKeys,
@@ -16,7 +16,7 @@ import {
   SINGLE_RECIPE_IDS,
   VENDOR_RECIPE_IDS
 } from '../../electron/modules/chaosRecipe/engine.js'
-import { normalizeStashGridRegion } from '../utils/stashGridCalibration.js'
+import { normalizeStashGridRegion } from '../../shared/stashGridCalibration.js'
 import { normalizeControlOffset } from '../../electron/modules/chaosRecipe/controlOverlayPosition.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../utils/diagnostics.js'
 import { runWithConfigurationGuide } from '../domains/configurationGuide/configurationGuideStore.js'
@@ -397,38 +397,104 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
   }
 
   function setSelectedItemIds(recipeId, itemIds) {
-    if (!SINGLE_RECIPE_IDS.includes(String(recipeId))) return
+    if (!SINGLE_RECIPE_IDS.includes(String(recipeId))) return Promise.resolve({ success: false })
     const available = new Set((snapshot.value?.recipes?.[recipeId]?.candidates || []).map((item) => String(item.id)))
     singleSelections.value = {
       ...singleSelections.value,
       [recipeId]: [...new Set((Array.isArray(itemIds) ? itemIds : []).map(String))]
         .filter((id) => available.has(id))
     }
-    if (settings.value.activeRecipeId === recipeId && settings.value.enabled) {
-      void syncRuntime().catch(setError)
+    const commit = async () => {
+      try {
+        if (settings.value.activeRecipeId === recipeId && settings.value.enabled) {
+          await syncRuntime()
+        }
+        runtimeRevision += 1
+        setError(null)
+        return { success: true, revision: runtimeRevision }
+      } catch (reason) {
+        setError(reason)
+        return { success: false, error: reason.message || String(reason), revision: runtimeRevision }
+      }
     }
+    runtimeCommitQueue = runtimeCommitQueue.then(commit, commit)
+    return runtimeCommitQueue
   }
 
   function updateTabFolderState(tabId, inFolder) {
     const activeLeague = league.value
-    if (!activeLeague || !tabId) return
-    const leagueStates = settings.value.tabFolderStates[activeLeague] || {}
-    settings.value.tabFolderStates = {
-      ...settings.value.tabFolderStates,
-      [activeLeague]: {
-        ...leagueStates,
-        [tabId]: Boolean(inFolder)
+    if (!activeLeague || !tabId) return Promise.resolve({ success: false })
+    const commit = async () => {
+      try {
+        const leagueStates = settings.value.tabFolderStates[activeLeague] || {}
+        settings.value.tabFolderStates = {
+          ...settings.value.tabFolderStates,
+          [activeLeague]: {
+            ...leagueStates,
+            [tabId]: Boolean(inFolder)
+          }
+        }
+        save()
+        if (settings.value.selectedTabIds.includes(String(tabId))) {
+          await refresh()
+        } else if (settings.value.enabled) {
+          await syncRuntime()
+        }
+        runtimeRevision += 1
+        setError(null)
+        return { success: true, revision: runtimeRevision }
+      } catch (reason) {
+        setError(reason)
+        return { success: false, error: reason.message || String(reason), revision: runtimeRevision }
       }
     }
-    save()
-    if (settings.value.selectedTabIds.includes(String(tabId))) {
-      void refresh().catch(setError)
-    } else if (settings.value.enabled) {
-      void syncRuntime().catch(setError)
+    runtimeCommitQueue = runtimeCommitQueue.then(commit, commit)
+    return runtimeCommitQueue
+  }
+
+  let disposeAccountLeagueListener = null
+  let disposeAccountStatusListener = null
+  let wasAccountAuthenticated = auth.value.authenticated
+
+  function bindAccountListeners() {
+    if (!disposeAccountLeagueListener) {
+      disposeAccountLeagueListener = accountStore.onLeagueChanged(async () => {
+        if (settings.value.enabled) await setEnabled(false)
+        settings.value.selectedTabIds = []
+        tabs.value = []
+        snapshot.value = null
+        resetSingleSelections(null)
+        save()
+        if (accountStore.status.authenticated && league.value) await loadTabs()
+      })
+    }
+    if (!disposeAccountStatusListener) {
+      wasAccountAuthenticated = auth.value.authenticated
+      disposeAccountStatusListener = accountStore.onStatusChanged(async (nextStatus) => {
+        const becameAuthenticated = !wasAccountAuthenticated && nextStatus.authenticated
+        wasAccountAuthenticated = nextStatus.authenticated
+        if (becameAuthenticated && league.value) await loadTabs()
+        if (nextStatus.authenticated) return
+        if (settings.value.enabled) await setEnabled(false)
+        tabs.value = []
+        snapshot.value = null
+        resetSingleSelections(null)
+      })
     }
   }
 
+  function disposeAccountListeners() {
+    disposeAccountLeagueListener?.()
+    disposeAccountLeagueListener = null
+    disposeAccountStatusListener?.()
+    disposeAccountStatusListener = null
+  }
+
+  let disposeAutomationListeners = null
+
   function listenAutomation() {
+    if (disposeAutomationListeners) return disposeAutomationListeners
+    bindAccountListeners()
     const disposeAutomation = electronApi.chaosRecipe.onAutomationEvent((event) => {
       automation.value = {
         ...automation.value,
@@ -452,34 +518,23 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
     const disposeActiveRecipe = electronApi.chaosRecipe.onControlRecipeSelected((recipeId) =>
       settings.value.activeRecipeId === recipeId ? Promise.resolve() : setActiveRecipe(recipeId)
     )
-    return () => {
+    disposeAutomationListeners = () => {
       disposeAutomation?.()
       disposeOffset?.()
       disposeSnapshot?.()
       disposeActiveRecipe?.()
+      disposeAccountListeners()
+      disposeAutomationListeners = null
     }
+    return disposeAutomationListeners
   }
 
-  accountStore.onLeagueChanged(async () => {
-    if (settings.value.enabled) await setEnabled(false)
-    settings.value.selectedTabIds = []
-    tabs.value = []
-    snapshot.value = null
-    resetSingleSelections(null)
-    save()
-    if (accountStore.status.authenticated && league.value) await loadTabs()
-  })
-  let wasAccountAuthenticated = auth.value.authenticated
-  accountStore.onStatusChanged(async (nextStatus) => {
-    const becameAuthenticated = !wasAccountAuthenticated && nextStatus.authenticated
-    wasAccountAuthenticated = nextStatus.authenticated
-    if (becameAuthenticated && league.value) await loadTabs()
-    if (nextStatus.authenticated) return
-    if (settings.value.enabled) await setEnabled(false)
-    tabs.value = []
-    snapshot.value = null
-    resetSingleSelections(null)
-  })
+  function dispose() {
+    disposeAutomationListeners?.()
+    disposeAccountListeners()
+  }
+
+  bindAccountListeners()
 
   return {
     auth, leagues, league, tabs, supportedTabs, selectedTabs, requiredCalibrations, missingCalibrations,
@@ -488,6 +543,6 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
     save, setError, loadTabs, refresh, calibrate, previewOverlay,
     startAutomation, pauseAutomation, resumeAutomation, stopAutomation,
     updateSetting, setActiveRecipe, setSelectedItemIds, updateTabFolderState,
-    listenAutomation, setEnabled, syncRuntime, initializeRuntime, resetControlOverlayOffset, collectConfiguration
+    listenAutomation, dispose, setEnabled, syncRuntime, initializeRuntime, resetControlOverlayOffset, collectConfiguration
   }
 })

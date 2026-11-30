@@ -10,6 +10,10 @@ SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+
+ensure_utf8_stdio()
+
 from stash_pickup_template import (
     apply_fixed_timing,
     capture,

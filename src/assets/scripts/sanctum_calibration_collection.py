@@ -10,8 +10,15 @@ from sanctum_recognition import room_candidates
 
 
 def reference_image(number):
-    path = Path(__file__).resolve().parent.parent / 'images' / 'sanctum-calibration' / f'example-{number}.png'
+    base_dir = Path(__file__).resolve().parent.parent / 'images' / 'sanctum-calibration'
+    path = base_dir / f'example-{number}.webp'
+    if not path.is_file():
+        path = base_dir / f'example-{number}.png'
     image = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise FileNotFoundError(f'无法读取圣所校准参考图：{path}')
+    if image.shape[1] == 2048:
+        return image
     return cv2.resize(image, (2048, round(image.shape[0] * 2048 / image.shape[1])))
 
 

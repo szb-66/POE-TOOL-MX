@@ -53,17 +53,19 @@ export function savePngAtomically(templateDirectory, type, png, fileSystem = fs,
     fileSystem.renameSync(temporaryPath, targetPath)
     replaced = true
     if (backedUp) {
-      try { fileSystem.unlinkSync(backupPath) } catch {}
+      try { fileSystem.unlinkSync(backupPath) } catch { /* 备份文件清理失败可忽略 */ }
     }
     return targetPath
   } catch (error) {
-    try { if (fileSystem.existsSync(temporaryPath)) fileSystem.unlinkSync(temporaryPath) } catch {}
+    try { if (fileSystem.existsSync(temporaryPath)) fileSystem.unlinkSync(temporaryPath) } catch { /* 临时文件清理失败可忽略 */ }
     try {
       if (replaced && backedUp && fileSystem.existsSync(backupPath)) {
         fileSystem.copyFileSync(backupPath, targetPath)
       }
       if (fileSystem.existsSync(backupPath)) fileSystem.unlinkSync(backupPath)
-    } catch {}
+    } catch (restoreError) {
+      console.warn('[template-capture] 回滚旧模板备份失败:', restoreError?.message || restoreError)
+    }
     throw error
   }
 }

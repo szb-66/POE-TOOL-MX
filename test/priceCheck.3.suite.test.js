@@ -108,7 +108,7 @@ test('查价 IPC、preload 和渲染层 API 使用同一组具名通道', async 
 })
 
 test('主进程复用国服认证与 Session，并在退出时销毁查价覆盖层', async () => {
-  const main = await source('electron/main.js')
+  const main = (await Promise.all([source('electron/bootstrap/createServices.js'), source('electron/bootstrap/lifecycle.js')])).join('\n')
   assert.match(main, /const priceCheckClient = new PoeCnTradeClient\(\{ session: poeCnSession, server: serverMode.server \}\)[\s\S]*new PriceCheckService\(\{[\s\S]*auth: chaosAuth[\s\S]*client: priceCheckClient/)
   assert.equal((main.match(/session\.fromPartition\(serverMode.server.partition\)/g) || []).length, 1)
   assert.match(main, /priceCheckService\?\.destroyOverlay\(\)/)
@@ -116,18 +116,21 @@ test('主进程复用国服认证与 Session，并在退出时销毁查价覆盖
 })
 
 test('查价复制使用动态游戏窗口名称执行原子前台门禁', async () => {
-  const [main, capture] = await Promise.all([
-    source('electron/main.js'),
-    source('electron/modules/priceCheck/clipboardCapture.js')
+  const [main, capture, helperPy, commonPy] = await Promise.all([
+    source('electron/bootstrap/createServices.js'),
+    source('electron/modules/priceCheck/clipboardCapture.js'),
+    source('src/assets/scripts/price_copy_helper.py'),
+    source('src/assets/scripts/poe_runtime_common.py')
   ])
   assert.match(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
-  assert.match(capture, /POE_GAME_WINDOW_TITLES_FILE/)
-  assert.match(capture, /GetForegroundWindow/)
+  assert.match(capture, /price_copy_helper\.py/)
   assert.match(capture, /GAME_NOT_FOREGROUND/)
-  assert.match(capture, /TokenElevation/)
-  assert.match(capture, /sys\.exit\(24\)/)
   assert.match(capture, /游戏以管理员权限运行，请批准管理员授权后再执行查价/)
-  assert.ok(capture.indexOf('...gameForegroundGuardLines()') < capture.indexOf('u.keybd_event(0x11'))
+  assert.match(commonPy, /POE_GAME_WINDOW_TITLES_FILE/)
+  assert.match(helperPy, /GetForegroundWindow/)
+  assert.match(helperPy, /is_process_elevated/)
+  assert.match(helperPy, /return 24/)
+  assert.ok(helperPy.indexOf('code = check_foreground()') < helperPy.indexOf('user32.keybd_event(0x11'))
 })
 
 test('查价覆盖层保持单实例、安全隔离并支持状态推送', async () => {
@@ -147,7 +150,7 @@ test('查价覆盖层保持单实例、安全隔离并支持状态推送', async
 
 test('查价浮窗按关闭原因选择性归还游戏焦点', async () => {
   const [main, ipc, service, overlay] = await Promise.all([
-    source('electron/main.js'),
+    source('electron/bootstrap/createServices.js'),
     source('electron/modules/ipc/priceCheck.js'),
     source('electron/modules/priceCheck/service.js'),
     source('electron/modules/priceCheck/overlay.js')
@@ -159,7 +162,7 @@ test('查价浮窗按关闭原因选择性归还游戏焦点', async () => {
   assert.match(overlay, /preserveForExternalAction\(\)[\s\S]*this\.focusSession\.preserveForExternalAction\(\)/)
   const closeBody = overlay.match(/close\(reason[\s\S]*?\n  \}/)?.[0] || ''
   assert.ok(closeBody.indexOf('this.presentation?.park()') < closeBody.indexOf('this.restoreGameFocus()'))
-  assert.match(main, /restoreGameFocus:\s*async \(\) => \(await windowActivation\.activateGame/)
+  assert.match(main, /restoreGameFocus:\s*async \(\) => \(await container\.windowActivation\.activateGame/)
 })
 
 test('查价浮窗靠近鼠标定位、边缘翻转并支持负坐标显示器', () => {
@@ -307,7 +310,11 @@ test('佣兵凭证浮窗按组显示技能并支持严格的父子选择交互',
 
 test('地图和海图浮窗展示区域身份、形状选项与仅供参考字段', async () => {
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
-  const query = await source('electron/modules/priceCheck/query.js')
+  const query = [
+    await source('electron/modules/priceCheck/query.js'),
+    await source('electron/modules/priceCheck/query/constants.js'),
+    await source('electron/modules/priceCheck/query/modelBuilder.js')
+  ].join('\n')
   assert.match(view, /identity\?\.displayName \|\| state\.model\.item\.name/)
   assert.match(view, /v-if="property\.options\?\.length"/)
   assert.match(view, /v-model="property\.value"/)
@@ -457,7 +464,7 @@ test('查价浮窗启用后后台预热、普通关闭停放且禁用或退出�
   const [overlay, service, main] = await Promise.all([
     source('electron/modules/priceCheck/overlay.js'),
     source('electron/modules/priceCheck/service.js'),
-    source('electron/main.js')
+    source('electron/bootstrap/lifecycle.js')
   ])
   assert.match(service, /if \(enabled\) \{[\s\S]*this\.overlay\?\.prepare\?\.\(\)/)
   assert.match(overlay, /prepare\(\)[\s\S]*ensureWindow/)
@@ -549,14 +556,16 @@ test('真实查价浮窗从主进程快照读取最新快捷键', async () => {
 })
 
 test('统一国服账号通道替代商城与查价重复认证入口', async () => {
-  const [accountIpc, preload, settings, accountField, shop, price] = await Promise.all([
+  const [accountIpc, preload, settingsMain, settingsGeneral, accountField, shop, price] = await Promise.all([
     source('electron/modules/ipc/poeCnAccount.js'),
     source('electron/preload.cjs'),
     source('src/domains/settings/SettingsView.vue'),
+    source('src/domains/settings/panels/GeneralSettingsPanel.vue'),
     source('src/components/configuration/AccountLeagueConfigurationField.vue'),
     source('src/domains/shop/ChaosRecipePanel.vue'),
     source('src/domains/priceCheck/PriceCheckView.vue')
   ])
+  const settings = `${settingsMain}\n${settingsGeneral}`
   for (const channel of ['status', 'restore', 'open-web', 'complete-web', 'token', 'logout', 'list-leagues', 'set-league']) {
     assert.match(accountIpc, new RegExp(`poe-cn-account-${channel}`))
     assert.match(preload, new RegExp(`poe-account-${channel}`))
@@ -570,14 +579,16 @@ test('统一国服账号通道替代商城与查价重复认证入口', async ()
 })
 
 test('查价快捷键字段默认未设置并进入设置页与统一动作派发', async () => {
-  const [config, settings, service] = await Promise.all([
+  const [config, settingsMain, settingsGeneral, service] = await Promise.all([
     source('src/utils/shortcutConfig.js'),
     source('src/domains/settings/SettingsView.vue'),
+    source('src/domains/settings/panels/GeneralSettingsPanel.vue'),
     source('src/utils/scriptService.js')
   ])
+  const settings = `${settingsMain}\n${settingsGeneral}`
   assert.match(config, /priceCheck: ''/)
   assert.match(settings, /\{ key: 'priceCheck', label: `\$\{currentServer.label\}查价` \}/)
-  assert.match(settings, /:model-value="shortcuts\[field\.key\]"[\s\S]*handleShortcutsChange\(field\.key, \$event\)/)
+  assert.match(settings, /:model-value="(?:settingsStore\.globalShortcuts|shortcuts)\[field\.key\]"[\s\S]*handleShortcutsChange\(field\.key, \$event\)/)
   assert.match(service, /priceCheck:\s*startPriceCheck/)
   assert.match(service, /checkHoveredItem\(\)/)
 })
@@ -780,9 +791,9 @@ test('星团珠宝小天赋附魔存在多个国际服英文候选时，结合�
 })
 
 test('查价服务使用回退词库而不是仅活动映射', () => {
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
-  assert.match(main, /localizationProvider: \(\) => localization\.getPriceCheckEntries\(\)/)
-  assert.match(main, /localizationRevisionProvider: \(\) => localization\.getPriceCheckRevision\(\)/)
+  const main = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(main, /localizationProvider: \(\) => container\.localization\.getPriceCheckEntries\(\)/)
+  assert.match(main, /localizationRevisionProvider: \(\) => container\.localization\.getPriceCheckRevision\(\)/)
 })
 })()
 

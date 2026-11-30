@@ -10,7 +10,7 @@ import {
   createDefaultBagSettings,
   normalizeBagSettings,
   normalizeBagSpeedMode
-} from '../src/utils/bagConfig.js'
+} from '../shared/bagConfig.js'
 import {
   buildStashRunSnapshot,
   canUseDirectClickStash,
@@ -696,7 +696,7 @@ print(json.dumps({
   assert.equal(result.prescreenUnreadable, 0, '预筛高置信空格不得混入 unreadableSlots')
   assert.ok(result.parked && result.parked[0] < -1200, '左侧副屏停靠光标应留在背包左侧负坐标内')
 
-  const bagIpc = fs.readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
-  assert.match(bagIpc, /startPos\.x >= b\.x && startPos\.x < b\.x \+ b\.width && startPos\.y >= b\.y && startPos\.y < b\.y \+ b\.height/)
-  assert.match(bagIpc, /if \(stashProcess \|\| stashWorkerRunActive \|\| stashWorker\?\.hasActiveRun\?\.\(\)\)/)
+  const bagController = fs.readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
+  assert.match(bagController, /startPos\.x >= b\.x && startPos\.x < b\.x \+ b\.width && startPos\.y >= b\.y && startPos\.y < b\.y \+ b\.height/)
+  assert.match(bagController, /if \(this\.stashProcess \|\| this\.stashWorkerRunActive \|\| this\.stashWorker\?\.hasActiveRun\?\.\(\)\)/)
 })

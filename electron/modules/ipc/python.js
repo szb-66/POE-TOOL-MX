@@ -8,19 +8,25 @@
  */
 
 import { ipcMain } from 'electron'
-import { spawn } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { createPythonProcess, resolveCraftingPythonAsync } from '../python/launcher.js'
 import { stopPythonProcess } from '../python/process.js'
 import { parseScriptEventLine, waitForScriptStartup } from '../python/scriptEvents.js'
 import { CraftingCurrencyUsageLedger } from '../python/currencyUsageLedger.js'
-import { resolveStashTabSelectorPath } from '../stashTabs/service.js'
 import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 import { createOverlayDispatcher } from '../window/craftingOverlayLifecycle.js'
 import { prepareTrustedScriptRequest } from '../python/trustedScript.js'
 import { handlePipeParseRequest, normalizeMapStatsSnapshot } from '../python/parsePipe.js'
 import { getElevatedAutomation } from '../elevatedAutomation/index.js'
+
+const MAX_OUTPUT_TAIL_CHARS = 64 * 1024
+const MAX_STDOUT_LINE_BUFFER_CHARS = 1024 * 1024
+
+function appendBoundedTail(current, chunk, maxChars = MAX_OUTPUT_TAIL_CHARS) {
+  const next = current + chunk
+  return next.length > maxChars ? next.slice(next.length - maxChars) : next
+}
 
 let stopScriptHandler = null
 
@@ -51,53 +57,6 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
     if (!mainWindow || mainWindow.isDestroyed()) return
     mainWindow.webContents.send('script-status-changed', payload)
   }
-
-  // IPC: 执行Python脚本
-  ipcMain.handle('execute-python', async (event, scriptPath, args) => {
-    return new Promise((resolve, reject) => {
-      const pythonPath = detectPythonPath()
-      
-      if (!pythonPath) {
-        reject(new Error('未找到Python可执行文件，请确保已安装Python 3'))
-        return
-      }
-
-      const pythonProcess = spawn(pythonPath, [scriptPath, ...args], {
-        shell: true,
-        env: {
-          ...process.env,
-          PYTHONIOENCODING: 'utf-8'
-        }
-      })
-
-      setCurrentScriptProcess(pythonProcess)
-
-      let output = ''
-      let error = ''
-
-      pythonProcess.stdout.on('data', (data) => {
-        output += data.toString('utf8')
-      })
-
-      pythonProcess.stderr.on('data', (data) => {
-        error += data.toString('utf8')
-      })
-
-      pythonProcess.on('close', (code) => {
-        clearCurrentScriptProcess()
-        if (code === 0) {
-          resolve(output)
-        } else {
-          reject(new Error(error || `进程退出，代码：${code}`))
-        }
-      })
-
-      pythonProcess.on('error', (err) => {
-        clearCurrentScriptProcess()
-        reject(err)
-      })
-    })
-  })
 
   // 停止脚本执行
   const stopScript = async () => {
@@ -253,6 +212,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
 
   // 检测Python路径
   ipcMain.handle('detect-python-path', async () => {
+    if (typeof python?.resolvePythonRuntimeAsync === 'function') return python.resolvePythonRuntimeAsync()
     if (typeof resolvePythonRuntime === 'function') return resolvePythonRuntime()
     const pythonPath = detectPythonPath()
     return { ready: pythonPath !== null, found: pythonPath !== null, source: 'system', path: pythonPath, version: null, modules: [], error: null }
@@ -284,7 +244,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       }
       const filePaths = fileWatcher.getFilePaths()
       const mainWindow = getMainWindow()
-      const { mode, craftingKind, scriptContent, scriptPath, requireStashTabOcr } = trusted
+      const { mode, craftingKind, templateId, templatePath, runtimeConfig, configPath } = trusted
       const batchMode = mode === 'items' && trusted.generationConfig?.batchConfig?.enabled
         ? (trusted.generationConfig.batchConfig.mode === 'auto-scan' ? 'auto-scan' : 'snapshot')
         : null
@@ -340,12 +300,6 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         continueCurrencyUsage: config?.continueCurrencyUsage
       })
 
-      // 保存脚本到文件
-      fs.writeFileSync(scriptPath, scriptContent, 'utf8')
-      if (requireStashTabOcr) {
-        fs.copyFileSync(resolveStashTabSelectorPath(), path.join(path.dirname(scriptPath), 'stash_tab_selector.py'))
-      }
-
       // 保持文件监听配置上下文（同时兼容非管道回退与停止时的地图统计读取）
       fileWatcher.startFileWatcher(trusted.preset)
 
@@ -368,16 +322,22 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       let latestMapStats = null
       let scriptTermination = null
       let manualStopNotified = false
+      let localConfigPathToCleanup = null
+      const cleanupLocalConfig = () => {
+        if (!localConfigPathToCleanup) return
+        const target = localConfigPathToCleanup
+        localConfigPathToCleanup = null
+        void fs.promises.unlink(target).catch(() => {})
+      }
       const broker = getElevatedAutomation()
       const useElevatedHost = broker ? await broker.shouldUseElevatedHost({ pythonPath }) : false
       let launch
       if (useElevatedHost) {
         const remoteChild = broker.spawnElevated({
-          operationId: mode === 'items' ? 'crafting.items' : 'crafting.maps',
+          operationId: templateId,
           stdin: 'pipe',
           env: { ...process.env, POE_PARSE_TRANSPORT: 'pipe' },
-          scriptContent,
-          copyStashTabSelector: requireStashTabOcr
+          config: runtimeConfig
         })
         const started = new Promise((resolve, reject) => {
           const onSpawn = () => {
@@ -393,7 +353,15 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         })
         launch = { process: remoteChild, started }
       } else {
-        launch = createPythonProcess({ pythonPath, scriptPath, enableParsePipe: true })
+        await fs.promises.mkdir(path.dirname(configPath), { recursive: true })
+        await fs.promises.writeFile(configPath, JSON.stringify(runtimeConfig), 'utf8')
+        localConfigPathToCleanup = configPath
+        launch = createPythonProcess({
+          pythonPath,
+          scriptPath: templatePath,
+          args: ['--config', configPath],
+          enableParsePipe: true
+        })
       }
       const pythonProcess = launch.process
       const startupPromise = waitForScriptStartup(pythonProcess, {
@@ -409,8 +377,11 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       // 确保输出事件在进程创建后立即绑定
       pythonProcess.stdout.on('data', (data) => {
         const output = data.toString('utf8')
-        stdout += output
+        stdout = appendBoundedTail(stdout, output)
         stdoutLineBuffer += output
+        if (stdoutLineBuffer.length > MAX_STDOUT_LINE_BUFFER_CHARS) {
+          stdoutLineBuffer = stdoutLineBuffer.slice(stdoutLineBuffer.length - MAX_STDOUT_LINE_BUFFER_CHARS)
+        }
         const completeLines = stdoutLineBuffer.split(/\r?\n/)
         stdoutLineBuffer = completeLines.pop() || ''
         const forwardLines = []
@@ -530,7 +501,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
 
       pythonProcess.stderr.on('data', (data) => {
         const output = data.toString('utf8')
-        stderr += output
+        stderr = appendBoundedTail(stderr, output)
         
         // 发送到渲染进程控制台（重要：确保错误信息也能看到）
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -543,8 +514,9 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       
       // 监听进程错误事件
       pythonProcess.on('error', (err) => {
+        cleanupLocalConfig()
         const errorMsg = `[错误] Python进程启动失败: ${err.message}`
-        stderr += errorMsg
+        stderr = appendBoundedTail(stderr, errorMsg)
         const wasCurrent = getCurrentScriptProcess() === pythonProcess
         if (wasCurrent) {
           clearCurrentScriptProcess()
@@ -571,6 +543,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       })
 
       pythonProcess.on('close', (code) => {
+        cleanupLocalConfig()
         const wasCurrent = getCurrentScriptProcess() === pythonProcess
         const wasIntentionallyStopped = intentionallyStopped.has(pythonProcess) || scriptTermination === 'manual'
         const termination = scriptTermination === 'completed' && code === 0 ? 'completed' : 'abnormal'
@@ -682,6 +655,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       try {
         await Promise.all([launch.started, startupPromise, overlayDispatcher.readyPromise])
       } catch (error) {
+        cleanupLocalConfig()
         const startupError = error?.message || '制作脚本启动失败'
         if (mode === 'items') batchRecoveryStore.markAbnormal({ reason: startupError, code: 'SCRIPT_START_FAILED' })
         if (getCurrentScriptProcess() === pythonProcess) {
@@ -689,7 +663,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           try {
             await killPythonProcessTree(pythonProcess.pid)
           } catch {
-            try { pythonProcess.kill('SIGKILL') } catch {}
+            try { pythonProcess.kill('SIGKILL') } catch { /* 进程可能已先一步退出 */ }
           }
           clearCurrentScriptProcess()
         }

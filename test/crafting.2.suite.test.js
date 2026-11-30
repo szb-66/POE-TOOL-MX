@@ -451,27 +451,32 @@ test('操作日志只接受安全规范字段且界面提供底部日志模块',
     'action', 'code', 'mode', 'outcome', 'phase', 'sessionId', 'summary', 'timestamp'
   ])
 
-  const [view, content] = await Promise.all([
+  const [view, contentMain, contentLog] = await Promise.all([
     readFile(new URL('../src/domains/overlay/OverlayView.vue', import.meta.url), 'utf8'),
-    readFile(new URL('../src/domains/overlay/components/OverlayContent.vue', import.meta.url), 'utf8')
+    readFile(new URL('../src/domains/overlay/components/OverlayContent.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/domains/overlay/components/OverlayOperationLog.vue', import.meta.url), 'utf8')
   ])
+  const content = `${contentMain}\n${contentLog}`
   assert.match(view, /visibleCraftingOperations/)
   assert.match(content, /操作日志/)
   assert.match(content, /operation-log/)
 })
 
 test('操作日志默认收起且按需展开，新会话和重置会恢复收起状态', async () => {
-  const [view, content] = await Promise.all([
+  const [view, contentMain, contentLog] = await Promise.all([
     readFile(new URL('../src/domains/overlay/OverlayView.vue', import.meta.url), 'utf8'),
-    readFile(new URL('../src/domains/overlay/components/OverlayContent.vue', import.meta.url), 'utf8')
+    readFile(new URL('../src/domains/overlay/components/OverlayContent.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/domains/overlay/components/OverlayOperationLog.vue', import.meta.url), 'utf8')
   ])
+  const content = `${contentMain}\n${contentLog}`
   assert.match(view, /const operationLogExpanded = ref\(false\)/)
   assert.match(view, /:operation-log-expanded="operationLogExpanded"/)
   assert.match(view, /@toggle-operation-log="operationLogExpanded = !operationLogExpanded"/)
   assert.match(view, /function resetOverlayState[\s\S]*operationLogExpanded\.value = false/)
   assert.match(view, /event\.phase === 'session'[\s\S]*operationLogExpanded\.value = false/)
-  assert.match(content, /v-if="operationLogExpanded"[\s\S]*class="operation-log-list"/)
-  assert.match(content, /operationLogExpanded \? '收起' : '展开'/)
+  assert.match(content, /:expanded="operationLogExpanded"/)
+  assert.match(content, /v-if="expanded"[\s\S]*class="operation-log-list"/)
+  assert.match(content, /expanded \? '收起' : '展开'/)
   assert.match(content, /\.overlay-content \{[\s\S]*padding-bottom: 38px/)
   assert.match(content, /\.operation-log-expanded \.overlay-content \{[\s\S]*padding-bottom: 170px/)
 })
@@ -540,7 +545,7 @@ async function harness(t) {
     }
   }
   const state = scope.run(() => vm.runInNewContext(`${body}\n;({isCompleted,isStopped,batchProgress,canResumeBatch,handleBatchResume})`, {
-    computed, ref, watch, onMounted: callback => { mounted = callback },
+    computed, ref, watch, onMounted: callback => { mounted = callback }, onBeforeUnmount: () => {},
     electronApi: api, useSettingsStore: () => ({ overlaySettings: {} }), usePresetStore: () => ({}),
     normalizeCurrencyUsage: value => value, isCorrectableConfigurationFailure: () => false,
     ...operationLog,
@@ -754,7 +759,7 @@ test('新建制作浮窗等待页面加载后再发送状态并显示', async ()
 })
 
 test('制作浮窗管理器拒绝复用销毁实例且旧关闭回调不污染新实例', () => {
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const manager = readFileSync(new URL('../electron/modules/window/craftingOverlay.js', import.meta.url), 'utf8')
 
   assert.match(manager, /if \(overlayWindow && !overlayWindow\.isDestroyed\(\)\) return overlayWindow\s+overlayWindow = null/)
   assert.match(manager, /const craftingWindow = overlayWindow\s+if \(!craftingWindow\) return\s+overlayWindow = null[\s\S]*if \(!craftingWindow\.isDestroyed\(\)\) craftingWindow\.close\(\)/)
@@ -861,7 +866,7 @@ test('制作悬浮窗缺少显示器信息时使用安全默认工作区', () =>
 })
 
 test('制作悬浮窗创建时恢复位置、移动后防抖保存并在关闭前刷新', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = source('../electron/modules/window/craftingOverlay.js')
   assert.match(manager, /getCraftingOverlayBounds\(\s*loadWindowState\(\)\.craftingOverlayBounds,\s*displays,\s*CRAFTING_OVERLAY_SIZE\s*\)/)
   assert.match(manager, /craftingWindow\.on\('move',[\s\S]*setTimeout\(savePosition, 250\)/)
   assert.match(manager, /craftingWindow\.on\('close', savePosition\)/)
@@ -1639,7 +1644,7 @@ test('恢复检查点目标不匹配、越界或统计无效时拒绝启动', ()
 
 test('地图启动在 DPI 刷新和脚本输入前校验恢复检查点并注入脚本', () => {
   const service = source('../src/utils/scriptService.js')
-  const generator = source('../src/utils/pythonScriptGenerator.js')
+  const configBuilder = source('../shared/craftingRuntimeConfig.js')
   const validation = service.indexOf('const recoveryValidation = validateMapRecovery(recovery')
   const dpiRefresh = service.indexOf('await refreshDpiForAutomation(settingsStore)', validation)
   const config = service.indexOf('const generationConfig = {', validation)
@@ -1647,7 +1652,7 @@ test('地图启动在 DPI 刷新和脚本输入前校验恢复检查点并注入
   assert.ok(validation >= 0 && dpiRefresh > validation && config > dpiRefresh && execute > config)
   assert.match(service.slice(config, execute), /recovery: recoveryValidation\.value/)
   assert.match(service.slice(execute), /generationConfig: JSON\.parse\(JSON\.stringify\(generationConfig\)\)/)
-  assert.match(generator, /'\{\{RECOVERY_CONFIG\}\}': jsonToPython\(JSON\.stringify\(recovery \|\| \{\}\)\)/)
+  assert.match(configBuilder, /recoveryConfig: recovery && typeof recovery === 'object' \? recovery : \{\}/)
 })
 })()
 

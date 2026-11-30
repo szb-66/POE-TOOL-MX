@@ -1,100 +1,82 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Purpose: 自动合成/制作流程脚本，驱动鼠标键盘按配置执行，输出中间日志。
-# Inputs: 前端模板填充的坐标/延迟/策略配置，游戏窗口坐标；pynput、winsound 等依赖。
-# Outputs: 控制鼠标键盘完成制作步骤，写入结果文件（如有），打印日志；可播放提示音。
-# Preconditions: 前端已生成配置并传入模板；游戏窗口在预期位置；依赖已安装且具备权限。
-# Edge cases: Windows API 不可用时回退到 pynput；依赖缺失会提前退出；部分 I/O/操作失败当前策略仅告警。
-# 生成时间: {{GEN_DATE}}
+# Purpose: 自动合成/制作流程脚本，读取结构化 JSON 配置驱动鼠标键盘执行，输出结构化 EVENT 与日志。
+# Inputs: --config <json-file> 结构化运行配置；游戏窗口坐标；pynput、pyperclip 等依赖。
+# Outputs: 控制鼠标键盘完成制作步骤，通过管道或文件交互解析物品，打印日志与 EVENT 行。
 
-# 立即输出启动信息（在任何导入之前）
-print("=" * 60)
-print("[启动] Python脚本开始执行")
-print("=" * 60)
-
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
 import sys
-import io
+import time
+import unicodedata
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-{{DPI_AWARENESS}}
+from poe_runtime_common import (  # noqa: E402
+    CLIPBOARD_TEXT_UNCHANGED,
+    CURRENCY_NAMES,
+    GAME_WINDOW_PROCESS_NAMES,
+    GAME_WINDOW_TITLES,
+    ParentWatchdog,
+    PipeParseReader,
+    check_clipboard_changed,
+    copied_item_header,
+    currency_expected_label as _common_currency_expected_label,
+    currency_identity_matches as _common_currency_identity_matches,
+    detected_item_name,
+    enable_per_monitor_dpi_awareness,
+    ensure_utf8_stdio,
+    game_window_process_names,
+    game_window_title_priority,
+    game_window_titles,
+    get_clipboard_sequence_number,
+    get_cursor_pos,
+    get_win32_api,
+    is_game_foreground,
+    normalized_copied_item_name,
+    parse_currency_stack_size,
+    play_windows_beep,
+    resolve_sibling_script,
+    run_stash_tab_selector_subprocess,
+    set_cursor_pos,
+    wait_for_pipe_parse_result,
+    window_matches_game,
+    window_process_name,
+)
 
-# 设置标准输出为UTF-8编码，避免Windows GBK编码问题
-# 强制所有平台使用UTF-8，确保一致性
-try:
-    if sys.version_info >= (3, 7):
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    elif sys.platform == 'win32':
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
-except Exception as e:
-    # 如果设置失败，打印警告但不中断执行
-    print(f"[警告] 设置UTF-8编码失败: {e}")
-
-# 立即刷新输出
-sys.stdout.flush()
-sys.stderr.flush()
-
-print("[启动] 正在导入依赖包...")
-
-# 尝试导入必要的包
-try:
-    import time
-    import json
-    import os
-    import signal
-    import unicodedata
-    print("[启动] 基础模块导入成功")
-except ImportError as e:
-    print(f"[错误] 基础模块导入失败: {e}")
-    sys.exit(1)
+ensure_utf8_stdio()
+enable_per_monitor_dpi_awareness()
 
 try:
     from pynput import mouse, keyboard
     from pynput.mouse import Button
     from pynput.keyboard import Key
-    print("[启动] pynput模块导入成功")
-except ImportError as e:
-    print(f"[错误] pynput模块导入失败: {e}")
-    print("[提示] 请运行: pip install pynput")
-    sys.exit(1)
+except ImportError:
+    mouse = None
+    keyboard = None
+    Button = None
+    Key = None
 
 try:
     import pyperclip
-    print("[启动] pyperclip模块导入成功")
-except ImportError as e:
-    print(f"[错误] pyperclip模块导入失败: {e}")
-    print("[提示] 请运行: pip install pyperclip")
-    sys.exit(1)
-
-# 导入winsound模块用于播放提示音（仅限Windows）
-try:
-    if sys.platform == 'win32':
-        import winsound
-        print("[启动] winsound模块导入成功")
 except ImportError:
-    print("[警告] 无法导入winsound模块，提示音功能将不可用")
+    pyperclip = None
 
-print("[启动] 所有依赖包导入成功")
-sys.stdout.flush()
-
-# 全局变量
+# 全局运行状态
 is_running = False
-
-# 播放提示音函数
-def play_success_sound():
-    """播放制作完成提示音"""
-    try:
-        if sys.platform == 'win32' and 'winsound' in sys.modules:
-            # 播放系统默认提示音
-            winsound.MessageBeep(winsound.MB_OK)
-            # 或者播放指定频率的声音（如果系统声音不可用）
-            # winsound.Beep(1000, 200) # 1000Hz, 200ms
-            print("[提示] 播放完成提示音")
-    except Exception as e:
-        print(f"[警告] 播放提示音失败: {e}")
-
 error_sound_played = False
+
+
+def play_success_sound():
+    """播放制作完成提示音。"""
+    if play_windows_beep("ok"):
+        print("[提示] 播放完成提示音")
+
 
 def play_error_sound():
     """预检失败时只播放一次系统警告音。"""
@@ -102,134 +84,55 @@ def play_error_sound():
     if error_sound_played:
         return
     error_sound_played = True
-    try:
-        if sys.platform == 'win32' and 'winsound' in sys.modules:
-            winsound.MessageBeep(winsound.MB_ICONHAND)
-    except Exception as e:
-        print(f"[警告] 播放错误提示音失败: {e}")
+    play_windows_beep("error")
 
-# Windows API鼠标控制（用于解决DPI缩放问题）
-use_windows_api = False
-dpi_scale_factor = {{DPI_SCALE_FACTOR}}
-GetClipboardSequenceNumber = None
-try:
-    if sys.platform == 'win32':
-        import ctypes
-        from ctypes import wintypes
-        
-        # Windows API函数
-        user32 = ctypes.windll.user32
-        SetCursorPos = user32.SetCursorPos
-        SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        SetCursorPos.restype = wintypes.BOOL
-        
-        GetCursorPos = user32.GetCursorPos
-        # 使用wintypes.POINT避免与pynput内部的POINT类冲突
-        # 如果wintypes没有POINT，则创建自定义结构
-        try:
-            WinCursorPoint = wintypes.POINT
-        except AttributeError:
-            class WinCursorPoint(ctypes.Structure):
-                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-        GetCursorPos.argtypes = [ctypes.POINTER(WinCursorPoint)]
-        GetCursorPos.restype = wintypes.BOOL
 
-        try:
-            GetClipboardSequenceNumber = user32.GetClipboardSequenceNumber
-            GetClipboardSequenceNumber.restype = ctypes.c_uint
-            GetClipboardSequenceNumber.argtypes = []
-            print("[Windows API] 已启用GetClipboardSequenceNumber")
-        except Exception as e:
-            print(f"[警告] 无法初始化GetClipboardSequenceNumber: {e}")
-            GetClipboardSequenceNumber = None
-        
-        # Windows API 主路径使用物理像素；该倍率仅供 pynput 回退路径换算。
-        try:
-            print(f"[DPI] 当前有效缩放: {dpi_scale_factor * 100:.0f}%")
-            
-            use_windows_api = True
-            print("[Windows API] 已启用Windows API鼠标控制")
-        except Exception as e:
-            print(f"[警告] 无法初始化Windows API: {e}")
-            print("[Windows API] 将使用pynput进行鼠标控制")
-            use_windows_api = False
-    else:
-        print("[Windows API] 非Windows系统，使用pynput进行鼠标控制")
-except Exception as e:
-    print(f"[警告] Windows API初始化失败: {e}")
-    print("[Windows API] 将使用pynput进行鼠标控制")
-    use_windows_api = False
+# Windows API 鼠标与剪贴板控制（物理像素坐标主路径；pynput 回退路径使用 dpi_scale_factor）
+use_windows_api = sys.platform == "win32" and get_win32_api() is not None
+dpi_scale_factor = 1.0
+GetClipboardSequenceNumber = get_clipboard_sequence_number if use_windows_api else None
 
-# 信号处理函数，用于优雅退出
+
 def signal_handler(signum, frame):
     global is_running
     print("\n[停止] 收到终止信号，正在停止脚本...")
     is_running = False
+    release_all_keys()
     sys.exit(0)
 
-# 注册信号处理器（Windows 上可能不支持，但尝试注册）
+
 try:
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
-except:
-    # Windows 上可能不支持某些信号
+except Exception:
     pass
 
-item_info_file = r"{{ITEM_INFO_FILE}}"
-item_info_result_file = r"{{ITEM_INFO_RESULT_FILE}}"
+
+item_info_file = "temp/item_info.txt"
+item_info_result_file = "temp/item_info_result.json"
 parse_request_sequence = 0
 pending_parse_request_id = None
-_pipe_response_queue = None
-_pipe_reader_started = False
+_pipe_reader = PipeParseReader()
 
 
 def _ensure_pipe_reader():
-    global _pipe_response_queue, _pipe_reader_started
-    if _pipe_reader_started:
-        return _pipe_response_queue
-    import queue
-    import threading
-    _pipe_response_queue = queue.Queue()
-    _pipe_reader_started = True
-
-    def _reader():
-        try:
-            while True:
-                line = sys.stdin.readline()
-                if not line:
-                    _pipe_response_queue.put({"__eof__": True})
-                    break
-                text = line.strip()
-                if text.startswith("PARSE_RES "):
-                    try:
-                        _pipe_response_queue.put(json.loads(text[10:]))
-                    except Exception as exc:
-                        _pipe_response_queue.put({"error": f"管道 JSON 解析失败: {exc}"})
-        except Exception as exc:
-            _pipe_response_queue.put({"__eof__": True, "error": str(exc)})
-
-    thread = threading.Thread(target=_reader, daemon=True)
-    thread.start()
-    return _pipe_response_queue
+    return _pipe_reader.ensure_started()
 
 
 def _use_pipe_parse():
     return os.environ.get("POE_PARSE_TRANSPORT") == "pipe"
 
-# 自动操作等待（生成脚本时已将毫秒转换为秒）
-mouse_move_delay = {{DELAY_MOUSE_MOVE}}
 
-# 固定时序（生成脚本时填充）
-MODIFIER_SETTLE_SECONDS = float({{MODIFIER_SETTLE_MS}}) / 1000.0
-KEY_HOLD_SECONDS = float({{KEY_HOLD_MS}}) / 1000.0
-BUTTON_HOLD_SECONDS = float({{BUTTON_HOLD_MS}}) / 1000.0
-RELEASE_SETTLE_SECONDS = float({{RELEASE_SETTLE_MS}}) / 1000.0
-CLIPBOARD_RESPONSE_MIN_SECONDS = float({{CLIPBOARD_CONFIRM_MS}}) / 1000.0
-STASH_TAB_SETTLE_SECONDS = float({{STASH_TAB_SETTLE_MS}}) / 1000.0
-STASH_SETTLE_SECONDS = float({{STASH_SETTLE_MS}}) / 1000.0
+# 自动操作等待与固定时序（由 apply_runtime_config 注入）
+mouse_move_delay = 0.04
+MODIFIER_SETTLE_SECONDS = 0.02
+KEY_HOLD_SECONDS = 0.015
+BUTTON_HOLD_SECONDS = 0.015
+RELEASE_SETTLE_SECONDS = 0.01
+CLIPBOARD_RESPONSE_MIN_SECONDS = 0.12
+STASH_TAB_SETTLE_SECONDS = 0.15
+STASH_SETTLE_SECONDS = 0.08
 
-# 复制成功（有序列号证据）但文本未变化的哨兵：区别于"没有复制到内容"
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
 POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
 POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
@@ -240,11 +143,15 @@ FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
 SELECTOR_PROCESS_POLL_INTERVAL_SECONDS = 0.05
 
-# 通货坐标（确保坐标值为整数）
-currency_positions = {{CURRENCY_POSITIONS}}
-required_currency_types = {{REQUIRED_CURRENCY_TYPES}}
-localization_snapshot = json.loads({{LOCALIZATION_SNAPSHOT_JSON}})
-currency_expected_names = {{CURRENCY_EXPECTED_NAMES}}
+# 运行配置状态（由 apply_runtime_config 注入）
+server_id = "cn"
+item_language = "zh-CN"
+stop_shortcut = "F4"
+pynput_stop_shortcut = "<f4>"
+currency_positions = {}
+required_currency_types = []
+localization_snapshot = {}
+currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
 last_currency_error = None
@@ -255,140 +162,130 @@ specialized_essence_name = ""
 fatal_error_reason = None
 foreground_failure_emitted = False
 crafting_operation_session_id = f"items-{os.getpid()}-{time.time_ns()}"
-stash_tab_selection = json.loads({{STASH_TAB_SELECTION_JSON}})
-batch_config = json.loads({{BATCH_CONFIG_JSON}})
-affix_item_level_requirements = list(batch_config.get("affixItemLevelRequirements") or [])
-batch_completed_ids = list(dict.fromkeys(batch_config.get("completedIds") or []))
-batch_skipped_ids = list(dict.fromkeys(batch_config.get("skippedIds") or []))
+stash_tab_selection = {"enabled": False}
+batch_config = {"enabled": False, "mode": "snapshot", "targets": []}
+affix_item_level_requirements = []
+batch_completed_ids = []
+batch_skipped_ids = []
 batch_skipped_items = []
 batch_auto_scan_total = 0
 batch_current_target = None
 last_item_skip_info = None
-stash_tab_selector_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stash_tab_selector.py")
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
-_game_window_titles_cache = GAME_WINDOW_TITLES
-_game_window_titles_mtime_ns = None
-GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")
-_game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-_game_window_process_names_mtime_ns = None
+stash_tab_selector_path = resolve_sibling_script(__file__, "stash_tab_selector.py")
+
+item_position = {"x": 0, "y": 0}
+action_position = {"x": 0, "y": 0}
+crafting_kind = "general"
+crafting_options = {
+    "checkInitialItem": True,
+    "affix": {"enabled": False, "mode": "alteration", "enableAugmentation": False, "enableRegal": False, "enableExalted": False, "enableBinding": False},
+    "socket": {"enabled": False, "socket": {"enabled": False, "count": 0}, "link": {"enabled": False, "count": 0}, "color": {"enabled": False, "red": 0, "green": 0, "blue": 0}},
+    "eldritch": {"enabled": False, "currency": ""},
+}
+
+mouse_controller = mouse.Controller() if mouse is not None else None
+keyboard_controller = keyboard.Controller() if keyboard is not None else None
 
 
-def game_window_titles():
-    global _game_window_titles_cache, _game_window_titles_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_TITLES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_titles_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("titles") if isinstance(payload, dict) else payload
-            titles = tuple(str(value).strip() for value in values) if isinstance(values, list) else ()
-            if not titles or any(not title for title in titles) or len({title.casefold() for title in titles}) != len(titles):
-                raise ValueError("invalid game window titles")
-            _game_window_titles_cache = titles
-            _game_window_titles_mtime_ns = mtime_ns
-        return _game_window_titles_cache
-    except Exception:
-        _game_window_titles_cache = GAME_WINDOW_TITLES
-        _game_window_titles_mtime_ns = None
-        return GAME_WINDOW_TITLES
+def apply_runtime_config(config):
+    """根据结构化 JSON 配置初始化全部运行参数。"""
+    global server_id, item_language, dpi_scale_factor, item_info_file, item_info_result_file
+    global mouse_move_delay, MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS
+    global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_TAB_SETTLE_SECONDS, STASH_SETTLE_SECONDS
+    global stop_shortcut, pynput_stop_shortcut
+    global currency_positions, required_currency_types, localization_snapshot, currency_expected_names
+    global stash_tab_selection, batch_config, affix_item_level_requirements, batch_completed_ids, batch_skipped_ids
+    global item_position, action_position, crafting_kind, crafting_options
+
+    cfg = config if isinstance(config, dict) else {}
+    server_id = str(cfg.get("serverId") or "cn")
+    item_language = str(cfg.get("language") or "zh-CN")
+    crafting_kind = str(cfg.get("craftingKind") or "general")
+    dpi_scale_factor = min(3.0, max(1.0, float(cfg.get("dpiScaleFactor") or 1.0)))
+
+    file_paths = cfg.get("filePaths") or {}
+    item_info_file = str(file_paths.get("itemInfoFile") or "temp/item_info.txt")
+    item_info_result_file = str(file_paths.get("itemInfoResultFile") or "temp/item_info_result.json")
+
+    timing = cfg.get("timing") or {}
+    fixed = timing.get("fixedTiming") or {}
+    mouse_move_delay = max(0.0, float(timing.get("operationDelayMs", 40))) / 1000.0
+    MODIFIER_SETTLE_SECONDS = float(fixed.get("modifierSettleMs", 20)) / 1000.0
+    KEY_HOLD_SECONDS = float(fixed.get("keyHoldMs", 15)) / 1000.0
+    BUTTON_HOLD_SECONDS = float(fixed.get("buttonHoldMs", 15)) / 1000.0
+    RELEASE_SETTLE_SECONDS = float(fixed.get("releaseSettleMs", 10)) / 1000.0
+    CLIPBOARD_RESPONSE_MIN_SECONDS = float(fixed.get("clipboardConfirmMs", 120)) / 1000.0
+    STASH_TAB_SETTLE_SECONDS = float(fixed.get("stashTabSettleMs", 150)) / 1000.0
+    STASH_SETTLE_SECONDS = float(fixed.get("stashSettleMs", 80)) / 1000.0
+
+    shortcuts = cfg.get("shortcuts") or {}
+    stop_shortcut = str(shortcuts.get("stop") or "F4")
+    pynput_stop_shortcut = str(shortcuts.get("pynputStop") or "<f4>")
+
+    positions = cfg.get("positions") or {}
+    currency_positions = dict(positions.get("currencies") or {})
+    item_position = dict(positions.get("item") or {"x": 0, "y": 0})
+    action_position = dict(positions.get("action") or {"x": 0, "y": 0})
+
+    required_currency_types = list(cfg.get("requiredCurrencyTypes") or [])
+    currency_expected_names = dict(cfg.get("currencyExpectedNames") or {})
+    localization_snapshot = dict(cfg.get("localizationSnapshot") or {})
+    stash_tab_selection = dict(cfg.get("stashTabSelection") or {"enabled": False})
+
+    batch_config = dict(cfg.get("batchConfig") or {"enabled": False, "mode": "snapshot", "targets": []})
+    affix_item_level_requirements = list(batch_config.get("affixItemLevelRequirements") or [])
+    batch_completed_ids = list(dict.fromkeys(batch_config.get("completedIds") or []))
+    batch_skipped_ids = list(dict.fromkeys(batch_config.get("skippedIds") or []))
+
+    raw_crafting = cfg.get("crafting") or {}
+    raw_affix = raw_crafting.get("affix") or {}
+    raw_socket = raw_crafting.get("socket") or {}
+    raw_eldritch = raw_crafting.get("eldritch") or {}
+    crafting_options = {
+        "checkInitialItem": raw_crafting.get("checkInitialItem", True) is not False,
+        "affix": {
+            "enabled": bool(raw_affix.get("enabled", False)),
+            "mode": str(raw_affix.get("mode") or "alteration"),
+            "enableAugmentation": bool(raw_affix.get("enableAugmentation", False)),
+            "enableRegal": bool(raw_affix.get("enableRegal", False)),
+            "enableExalted": bool(raw_affix.get("enableExalted", False)),
+            "enableBinding": bool(raw_affix.get("enableBinding", False)),
+        },
+        "socket": {
+            "enabled": bool(raw_socket.get("enabled", False)),
+            "socket": {
+                "enabled": bool((raw_socket.get("socket") or {}).get("enabled", False)),
+                "count": int((raw_socket.get("socket") or {}).get("count", 0)),
+            },
+            "link": {
+                "enabled": bool((raw_socket.get("link") or {}).get("enabled", False)),
+                "count": int((raw_socket.get("link") or {}).get("count", 0)),
+            },
+            "color": {
+                "enabled": bool((raw_socket.get("color") or {}).get("enabled", False)),
+                "red": int((raw_socket.get("color") or {}).get("red", 0)),
+                "green": int((raw_socket.get("color") or {}).get("green", 0)),
+                "blue": int((raw_socket.get("color") or {}).get("blue", 0)),
+            },
+        },
+        "eldritch": {
+            "enabled": bool(raw_eldritch.get("enabled", False)),
+            "currency": str(raw_eldritch.get("currency") or ""),
+        },
+    }
 
 
-def game_window_title_priority(title):
-    folded = str(title or "").casefold()
-    return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
+def _affix_enabled():
+    return bool(crafting_options.get("affix", {}).get("enabled", False))
 
 
-def game_window_process_names():
-    global _game_window_process_names_cache, _game_window_process_names_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_PROCESS_NAMES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_process_names_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("processNames") if isinstance(payload, dict) else None
-            process_names = tuple(str(value).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for value in values) if isinstance(values, list) else ()
-            if not process_names or any(not name for name in process_names) or len({name.casefold() for name in process_names}) != len(process_names):
-                raise ValueError("invalid game window process names")
-            _game_window_process_names_cache = process_names
-            _game_window_process_names_mtime_ns = mtime_ns
-        return _game_window_process_names_cache
-    except Exception:
-        _game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-        _game_window_process_names_mtime_ns = None
-        return GAME_WINDOW_PROCESS_NAMES
+def _socket_enabled():
+    return bool(crafting_options.get("socket", {}).get("enabled", False))
 
 
-def window_process_name(hwnd):
-    if sys.platform != "win32" or not hwnd:
-        return ""
-    try:
-        user32 = ctypes.windll.user32
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
-            return ""
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, pid.value)
-        if not handle:
-            return ""
-        try:
-            size = wintypes.DWORD(32768)
-            buffer = ctypes.create_unicode_buffer(size.value)
-            kernel32.QueryFullProcessImageNameW.argtypes = [
-                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-            if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-                return buffer.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
-        finally:
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return ""
-    return ""
+def _eldritch_enabled():
+    return bool(crafting_options.get("eldritch", {}).get("enabled", False))
 
-
-def window_matches_game(hwnd):
-    if not hwnd:
-        return False
-    user32 = ctypes.windll.user32
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    length = user32.GetWindowTextLengthW(hwnd)
-    buffer = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buffer, length + 1)
-    title = buffer.value.strip()
-    if game_window_title_priority(title) < 0:
-        return False
-    return window_process_name(hwnd) in {name.casefold() for name in game_window_process_names()}
-
-# 物品位置坐标（确保坐标值为整数）
-item_position = {{ITEM_POSITION}}
-action_position = {{ACTION_POSITION}}
-crafting_kind = "{{CRAFTING_KIND}}"
-
-# 创建鼠标和键盘控制器
-mouse_controller = mouse.Controller()
-keyboard_controller = keyboard.Controller()
-
-def is_game_foreground():
-    if sys.platform != "win32":
-        return False
-    try:
-        return window_matches_game(user32.GetForegroundWindow())
-    except Exception:
-        return False
 
 def require_game_foreground():
     global is_running, fatal_error_reason, foreground_failure_emitted
@@ -860,7 +757,7 @@ def start_crafting():
         # 停止快捷键回调
         def on_stop_hotkey():
             global is_running
-            print("\n[快捷键] 监测到停止快捷键 ({{STOP_SHORTCUT}})")
+            print(f"\n[快捷键] 监测到停止快捷键 ({stop_shortcut})")
             print("EVENT " + json.dumps({
                 "event": "crafting-manual-stopped", "mode": "items",
                 "craftingKind": globals().get("crafting_kind", "general"),
@@ -869,13 +766,13 @@ def start_crafting():
             is_running = False
             # 强制释放所有键
             release_all_keys()
-            
+
         # 启动监听 (后台线程)
         hotkey_listener = keyboard.GlobalHotKeys({
-            '{{PYNPUT_STOP_SHORTCUT}}': on_stop_hotkey
+            pynput_stop_shortcut: on_stop_hotkey
         })
         hotkey_listener.start()
-        print(f"[启动] 停止快捷键监听已启动: {{STOP_SHORTCUT}}")
+        print(f"[启动] 停止快捷键监听已启动: {stop_shortcut}")
     except Exception as e:
         print(f"[警告] 无法注册停止快捷键监听: {e}")
 
@@ -886,7 +783,7 @@ def start_crafting():
     # print(f"[启动] Python版本: {sys.version}")
     print(f"[启动] 当前时间: {time.strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 50)
-    
+
     print("[开始] 制作流程")
     if "emit_crafting_operation" in globals():
         emit_crafting_operation("session", "start", "started", summary="装备制作会话开始")
@@ -902,21 +799,21 @@ def start_crafting():
         }, ensure_ascii=False), flush=True)
         print(f"[停止] {fatal_error_reason}")
         return False
-    
+
     # 检查物品位置是否配置（批量模式下由各格坐标决定）
     if not batch_config.get("enabled") and item_position['x'] == 0 and item_position['y'] == 0:
         print("[错误] 物品位置未配置，请先在设置中配置物品位置坐标")
         is_running = False
         return
-    
+
     if not batch_config.get("enabled") and (item_position['x'] > 5000 or item_position['y'] > 5000):
         print(f"[警告] 物品位置坐标异常: ({item_position['x']}, {item_position['y']})")
         print("[提示] 请检查坐标配置是否正确")
-    
+
     # 检查是否有启用的模块
-    affix_enabled = {{ENABLE_AFFIX}}
-    socket_enabled = {{ENABLE_SOCKET}}
-    eldritch_enabled = {{ENABLE_ELDRITCH}}
+    affix_enabled = _affix_enabled()
+    socket_enabled = _socket_enabled()
+    eldritch_enabled = _eldritch_enabled()
     
     print(f"[配置] 词缀匹配模块: {'启用' if affix_enabled else '禁用'}")
     print(f"[配置] 插槽制作模块: {'启用' if socket_enabled else '禁用'}")
@@ -1013,77 +910,939 @@ def craft_one_item(initial_item_result, affix_enabled, socket_enabled, eldritch_
         return False
     return True
 
-{{AFFIX_CRAFTING_FUNC}}
+# --- 结构化配置驱动的词缀 / 精华 / 花园 / 古灵 / 插槽制作逻辑 ---
 
-{{SPECIALIZED_CRAFTING_FUNC}}
 
-{{ELDRITCH_CRAFTING_FUNC}}
+def has_fractured_affix(result):
+    if not isinstance(result, dict):
+        return False
+    if result.get("isFractured", False):
+        return True
+    return fractured_affix_count(result) > 0
 
-{{SOCKET_CRAFTING_FUNC}}
+
+def fractured_affix_count(result):
+    if not isinstance(result, dict):
+        return 0
+    modifiers = result.get("modifiers", [])
+    if isinstance(modifiers, list):
+        return sum(
+            1 for modifier in modifiers
+            if isinstance(modifier, dict) and modifier.get("type") == "fractured"
+        )
+    return 0
+
+
+def ensure_scouring_preprocessable(result):
+    if not has_fractured_affix(result):
+        return True
+    affix_mode = str(crafting_options.get("affix", {}).get("mode") or "alteration")
+    if affix_mode == "alteration" and fractured_affix_count(result) == 1 and result.get("rarity", "").replace(" ", "") == "稀有":
+        return True
+    if "fail_or_skip_item" in globals():
+        return fail_or_skip_item(
+            "检测到破碎词缀，破碎物品无法通过重铸石预处理为普通物品",
+            "FRACTURED_ITEM_PREPARATION_UNSUPPORTED",
+            skippable=True
+        )
+    return fail_item_runtime(
+        "检测到破碎词缀，破碎物品无法通过重铸石预处理为普通物品，已停止制作",
+        "FRACTURED_ITEM_PREPARATION_UNSUPPORTED"
+    )
+
+
+def explicit_affix_count(result):
+    modifiers = result.get("modifiers", []) if isinstance(result, dict) else []
+    if isinstance(modifiers, list) and modifiers:
+        counted_types = {"prefix", "suffix", "fractured", "crafted"}
+        structured = [
+            modifier for modifier in modifiers
+            if isinstance(modifier, dict) and modifier.get("type") in counted_types
+        ]
+        if structured:
+            return len(structured)
+
+    detailed_mods = result.get("detailedMods", []) if isinstance(result, dict) else []
+    if isinstance(detailed_mods, list) and detailed_mods:
+        return len(detailed_mods)
+
+    explicit_mods = result.get("explicitMods", []) if isinstance(result, dict) else []
+    if isinstance(explicit_mods, list) and len(explicit_mods) == 1:
+        return 1
+    return None
+
+
+def augment_single_affix_if_needed(result):
+    affix_cfg = crafting_options.get("affix", {})
+    if not (affix_cfg.get("mode") == "alteration" and affix_cfg.get("enableAugmentation")):
+        return True, result
+    if not isinstance(result, dict) or result.get("rarity", "").replace(" ", "") != "魔法":
+        return True, result
+    if result.get("affixMatch", False):
+        return True, result
+    alteration_plan = result.get("alterationPlan")
+    if isinstance(alteration_plan, dict) and "shouldAugment" in alteration_plan:
+        plan_decision = alteration_plan.get("shouldAugment")
+        if plan_decision is False:
+            if explicit_affix_count(result) == 1:
+                skip_reason = alteration_plan.get("skipAugmentReason") or "当前词缀经增幅后无法达标，跳过增幅"
+                print(f"[跳过增幅] {skip_reason}")
+            return True, result
+        if plan_decision is None:
+            print("[错误] 无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石")
+            return False, result
+    else:
+        affix_count = explicit_affix_count(result)
+        if affix_count is None:
+            print("[错误] 无法从结构化解析结果确认显式词缀数量，已停止以避免错误跳过增幅石")
+            return False, result
+        if affix_count != 1:
+            return True, result
+
+    print(f"[提示] 检测到单词缀且存在达标可能，先使用增幅石（explicitMods: {len(result.get('explicitMods') or [])}, detailedMods: {len(result.get('detailedMods') or [])}）...")
+    if not apply_currency("augmentation"):
+        print("[错误] 使用增幅石失败")
+        return False, result
+
+    refreshed_result = read_current_item()
+    if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+        error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
+        error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
+        fail_item_runtime(f"增幅后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+        return False, result
+    if refreshed_result.get("unchanged"):
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector) and detector(["augmentation"]):
+            return False, result
+        print("[提示] 增幅后文本未变化，沿用增幅前读取结果")
+        return True, result
+    return True, refreshed_result
+
+
+def regal_magic_item_if_needed(result):
+    affix_cfg = crafting_options.get("affix", {})
+    if not (affix_cfg.get("mode") == "alteration" and affix_cfg.get("enableRegal")):
+        return True, result
+    if not isinstance(result, dict) or result.get("rarity", "").replace(" ", "") != "魔法":
+        return True, result
+    if result.get("affixMatch", False):
+        return True, result
+    alteration_plan = result.get("alterationPlan")
+    if not isinstance(alteration_plan, dict) or not alteration_plan.get("shouldRegal"):
+        skip_reason = alteration_plan.get("skipRegalReason") if isinstance(alteration_plan, dict) else ""
+        if skip_reason:
+            print(f"[跳过富豪] {skip_reason}")
+        return True, result
+
+    print("[提示] 当前魔法物品距离达标仅差 1 条词缀，使用富豪石尝试达标...")
+    if not apply_currency("regal"):
+        print("[错误] 使用富豪石失败")
+        return False, result
+
+    refreshed_result = read_current_item()
+    if not isinstance(refreshed_result, dict) or refreshed_result.get("error"):
+        error_msg = refreshed_result.get("error") if isinstance(refreshed_result, dict) else "无效结果"
+        error_code = refreshed_result.get("errorCode") if isinstance(refreshed_result, dict) else None
+        fail_item_runtime(f"富豪后读取物品信息失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+        return False, result
+    if refreshed_result.get("unchanged"):
+        detector = globals().get("detect_depleted_currency")
+        if callable(detector) and detector(["regal"]):
+            return False, result
+        print("[提示] 富豪后文本未变化，沿用富豪前读取结果")
+        return True, result
+    return True, refreshed_result
+
+
+def advance_magic_affix_state(result):
+    if not isinstance(result, dict):
+        return False, result
+    if result.get("affixMatch", False):
+        return True, result
+    augment_success, result = augment_single_affix_if_needed(result)
+    if not augment_success:
+        return False, result
+    if result.get("affixMatch", False):
+        return True, result
+    regal_success, result = regal_magic_item_if_needed(result)
+    if not regal_success:
+        return False, result
+    return True, result
+
+
+def finish_affix_match(result, iteration=0):
+    affix_cfg = crafting_options.get("affix", {})
+    matched_group_name = result.get("matchedGroupName", "")
+    group_suffix = f" · {matched_group_name}" if matched_group_name else ""
+    stage = "首次识别" if iteration == 0 else f"第 {iteration} 次"
+    print(f"[成功] 词缀匹配成功{group_suffix}！（{stage}）")
+    if affix_cfg.get("mode") == "chaos" and affix_cfg.get("enableExalted"):
+        print("[操作] 使用崇高石")
+        if not apply_currency("exalted"):
+            print("[错误] 使用崇高石失败")
+            return False
+    print("[完成] 词缀制作完成！")
+    return True
+
+
+def craft_affixes(initial_result=None):
+    if crafting_kind != "general" or not _affix_enabled():
+        return True
+    affix_cfg = crafting_options.get("affix", {})
+    mode = str(affix_cfg.get("mode") or "alteration")
+    alchemy_currency = "binding" if (mode == "alchemy" and affix_cfg.get("enableBinding")) else "alchemy"
+    alchemy_label = "高阶点金石" if alchemy_currency == "binding" else "点金石"
+    check_initial = crafting_options.get("checkInitialItem", True) is not False
+
+    try:
+        print("[开始] 词缀匹配流程")
+        if not isinstance(initial_result, dict):
+            print("[错误] 缺少制作前物品读取结果")
+            return False
+        result = initial_result
+
+        if result.get("isLegendary", False):
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item("检测到传奇物品，无法制作", "ITEM_LEGENDARY", skippable=True)
+            print("[停止] 检测到传奇物品，无法制作")
+            return False
+        if result.get("isCorrupted", False):
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item("检测到已腐化物品，无法制作", "ITEM_CORRUPTED", skippable=True)
+            print("[停止] 检测到已腐化物品，无法制作")
+            return False
+        if result.get("isMirrored", False) or result.get("isUnmodifiable", False):
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item("检测到镜像或不可修改物品，无法制作", "ITEM_UNMODIFIABLE", skippable=True)
+            print("[停止] 检测到镜像或不可修改物品，无法制作")
+            return False
+
+        if check_initial:
+            advance_success, result = advance_magic_affix_state(result)
+            if not advance_success:
+                return False
+            if result.get("affixMatch", False):
+                return finish_affix_match(result, 0)
+
+        preprocess_limit = 10
+        preprocess_count = 0
+        while preprocess_count < preprocess_limit:
+            rarity = result.get("rarity", "").replace(" ", "")
+            is_ready = False
+            action_needed = None
+            if mode == "alteration":
+                if rarity == "魔法":
+                    is_ready = True
+                elif rarity == "普通":
+                    action_needed = "transmutation"
+                else:
+                    action_needed = "scouring"
+            elif mode == "chaos":
+                if rarity == "稀有":
+                    is_ready = True
+                elif rarity == "普通":
+                    action_needed = "alchemy"
+                else:
+                    action_needed = "scouring"
+            elif mode == "alchemy":
+                if rarity == "普通":
+                    is_ready = True
+                else:
+                    action_needed = "scouring"
+
+            if is_ready:
+                break
+
+            print(f"[预处理] 当前状态: {rarity}，执行操作: {action_needed}")
+            if action_needed == "transmutation":
+                print("[预处理] 普通物品 -> 使用蜕变石")
+                if not apply_currency("transmutation"):
+                    print("[错误] 使用蜕变石失败")
+                    return False
+            elif action_needed == "alchemy":
+                print("[预处理] 普通物品 -> 使用点金石")
+                if not apply_currency("alchemy"):
+                    print("[错误] 使用点金石失败")
+                    return False
+            elif action_needed == "scouring":
+                if not ensure_scouring_preprocessable(result):
+                    return False
+                ensure_fn = globals().get("ensure_currency_available")
+                if mode == "alchemy" and callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn(alchemy_currency)):
+                    return False
+                if mode == "chaos" and callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn("alchemy")):
+                    return False
+                print(f"[预处理] {rarity}物品 -> 使用重铸石")
+                if not apply_currency("scouring"):
+                    print("[错误] 使用重铸石失败")
+                    return False
+
+            read_result = read_current_item()
+            if not isinstance(read_result, dict) or read_result.get("error"):
+                error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                print(f"[错误] 读取物品信息失败: {error_msg}")
+                error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+            if read_result.get("unchanged"):
+                detector = globals().get("detect_depleted_currency")
+                if callable(detector) and detector([action_needed]):
+                    return False
+                print("[预处理] 物品文本未变化，沿用上次读取结果")
+            else:
+                result = read_result
+            preprocess_count += 1
+
+        if preprocess_count >= preprocess_limit:
+            print("[警告] 预处理超时，尝试直接开始...")
+
+        if mode == "alteration" and preprocess_count > 0 and result.get("rarity", "").replace(" ", "") == "魔法":
+            advance_success, result = advance_magic_affix_state(result)
+            if not advance_success:
+                return False
+            if result.get("affixMatch", False):
+                return finish_affix_match(result, 0)
+
+        max_iterations = 1000
+        iteration = 0
+        consecutive_action_failures = 0
+
+        def handle_action_failure(message):
+            nonlocal consecutive_action_failures
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
+            print(message)
+            limit = int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5))
+            if consecutive_action_failures >= limit:
+                return fail_item_runtime(
+                    f"连续 {consecutive_action_failures} 次执行通货操作失败，请检查鼠标移动或游戏窗口状态",
+                    "ACTION_RETRY_LIMIT_EXCEEDED"
+                )
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            return True
+
+        print(f"[开始] 制作循环 (最大 {max_iterations} 次)")
+        while is_running:
+            iteration += 1
+            if iteration % 10 == 0 or iteration == 1:
+                print(f"[进度] 第 {iteration} 次")
+            if not is_running:
+                print("[停止] 收到停止信号")
+                return False
+            if iteration > max_iterations:
+                if "fail_or_skip_item" in globals():
+                    return fail_or_skip_item(f"达到最大循环次数 ({max_iterations})，仍未命中目标词缀", "CRAFT_MAX_ITERATIONS", skippable=True)
+                print(f"[停止] 达到最大循环次数 ({max_iterations})，停止制作")
+                return False
+
+            if mode == "alteration":
+                current_rarity = result.get("rarity", "").replace(" ", "")
+                if current_rarity == "魔法":
+                    print(f"[操作] 第 {iteration} 次 - 使用改造石")
+                    if not apply_currency("alteration"):
+                        if not handle_action_failure("[错误] 使用改造石失败，重试..."):
+                            return False
+                        continue
+                    consecutive_action_failures = 0
+                    read_result = read_current_item()
+                    if not isinstance(read_result, dict) or read_result.get("error"):
+                        error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                        print(f"[错误] 读取当前物品失败: {error_msg}")
+                        error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                        return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+                    if read_result.get("unchanged"):
+                        detector = globals().get("detect_depleted_currency")
+                        if callable(detector) and detector(["alteration"]):
+                            return False
+                        if iteration % 10 == 0:
+                            print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
+                        continue
+                    result = read_result
+                else:
+                    if current_rarity != "普通":
+                        if not ensure_scouring_preprocessable(result):
+                            return False
+                        print(f"[操作] 第 {iteration} 次 - 物品为{current_rarity}，使用重铸石")
+                        if not apply_currency("scouring"):
+                            if not handle_action_failure("[错误] 使用重铸石失败，跳过本次循环"):
+                                return False
+                            continue
+                        consecutive_action_failures = 0
+                        read_result = read_current_item()
+                        if not isinstance(read_result, dict) or read_result.get("error"):
+                            error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                            error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                            return fail_item_runtime(f"重铸后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+                        if read_result.get("unchanged"):
+                            detector = globals().get("detect_depleted_currency")
+                            if callable(detector) and detector(["scouring"]):
+                                return False
+                            print(f"[检查] 第 {iteration} 次 - 重铸后文本未变化，继续...")
+                            continue
+                        result = read_result
+                        current_rarity = result.get("rarity", "").replace(" ", "")
+                        if current_rarity == "稀有":
+                            if "fail_or_skip_item" in globals():
+                                return fail_or_skip_item(
+                                    "重铸后物品仍为稀有（可能包含多条破碎词缀），无法回到魔法品质继续改造",
+                                    "FRACTURED_ITEM_PREPARATION_UNSUPPORTED",
+                                    skippable=True
+                                )
+                            return fail_item_runtime(
+                                "重铸后物品仍为稀有（可能包含多条破碎词缀），无法回到魔法品质继续改造，已停止制作",
+                                "FRACTURED_ITEM_PREPARATION_UNSUPPORTED"
+                            )
+                    if current_rarity == "普通":
+                        print(f"[操作] 第 {iteration} 次 - 使用蜕变石")
+                        if not apply_currency("transmutation"):
+                            if not handle_action_failure("[错误] 使用蜕变石失败，跳过本次循环"):
+                                return False
+                            continue
+                        consecutive_action_failures = 0
+                        read_result = read_current_item()
+                        if not isinstance(read_result, dict) or read_result.get("error"):
+                            error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                            error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                            return fail_item_runtime(f"蜕变后读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+                        if read_result.get("unchanged"):
+                            detector = globals().get("detect_depleted_currency")
+                            if callable(detector) and detector(["transmutation"]):
+                                return False
+                            print(f"[检查] 第 {iteration} 次 - 蜕变后文本未变化，继续...")
+                            continue
+                        result = read_result
+            elif mode == "chaos":
+                print(f"[操作] 第 {iteration} 次 - 使用混沌石")
+                if not apply_currency("chaos"):
+                    if not handle_action_failure("[错误] 使用混沌石失败，跳过本次循环"):
+                        return False
+                    continue
+                consecutive_action_failures = 0
+                read_result = read_current_item()
+                if not isinstance(read_result, dict) or read_result.get("error"):
+                    error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                    print(f"[错误] 读取当前物品失败: {error_msg}")
+                    error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                    return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+                if read_result.get("unchanged"):
+                    detector = globals().get("detect_depleted_currency")
+                    if callable(detector) and detector(["chaos"]):
+                        return False
+                    if iteration % 10 == 0:
+                        print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
+                    continue
+                result = read_result
+            elif mode == "alchemy":
+                current_rarity = result.get("rarity", "").replace(" ", "")
+                used_scouring = False
+                if current_rarity != "普通":
+                    if not ensure_scouring_preprocessable(result):
+                        return False
+                    ensure_fn = globals().get("ensure_currency_available")
+                    if callable(ensure_fn):
+                        if not ensure_fn("scouring") or not ensure_fn(alchemy_currency):
+                            return False
+                    print(f"[操作] 第 {iteration} 次 - 物品非普通 ({current_rarity})，使用重铸石")
+                    if not apply_currency("scouring"):
+                        if not handle_action_failure("[错误] 使用重铸石失败，跳过"):
+                            return False
+                        continue
+                    used_scouring = True
+                    consecutive_action_failures = 0
+
+                print(f"[操作] 第 {iteration} 次 - 使用{alchemy_label}")
+                if not apply_currency(alchemy_currency):
+                    if not handle_action_failure(f"[错误] 使用{alchemy_label}失败，跳过本次循环"):
+                        return False
+                    continue
+                consecutive_action_failures = 0
+                read_result = read_current_item()
+                if not isinstance(read_result, dict) or read_result.get("error"):
+                    error_msg = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+                    print(f"[错误] 读取当前物品失败: {error_msg}")
+                    error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+                    return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
+                if read_result.get("unchanged"):
+                    detector = globals().get("detect_depleted_currency")
+                    checked_currencies = ["scouring", alchemy_currency] if used_scouring else [alchemy_currency]
+                    if callable(detector) and detector(checked_currencies):
+                        return False
+                    if iteration % 10 == 0:
+                        print(f"[检查] 第 {iteration} 次 - 文本未变化，继续...")
+                    continue
+                result = read_result
+
+            if result.get("isLegendary", False):
+                if "fail_or_skip_item" in globals():
+                    return fail_or_skip_item("检测到传奇物品，无法制作", "ITEM_LEGENDARY", skippable=True)
+                print("[停止] 检测到传奇物品，停止制作")
+                return False
+
+            advance_success, result = advance_magic_affix_state(result)
+            if not advance_success:
+                return False
+
+            affix_match = result.get("affixMatch", False)
+            required_all_matched = result.get("requiredAllMatched", False)
+            matched_selected_count = result.get("matchedSelectedCount", 0)
+            matched_group_name = result.get("matchedGroupName", "")
+            explicit_mods = result.get("explicitMods", [])
+            detailed_mods = result.get("detailedMods", [])
+            print(f"[调试] 第 {iteration} 次 - 词缀匹配检查:")
+            print(f"  - affixMatch: {affix_match}")
+            print(f"  - requiredAllMatched: {required_all_matched}")
+            print(f"  - matchedSelectedCount: {matched_selected_count}")
+            if matched_group_name:
+                print(f"  - 命中组合: {matched_group_name}")
+            print(f"  - explicitMods数量: {len(explicit_mods) if explicit_mods else 0}")
+            if explicit_mods:
+                print(f"  - explicitMods: {explicit_mods[:3]}...")
+            if detailed_mods:
+                print(f"  - detailedMods数量: {len(detailed_mods)}")
+            if affix_match:
+                return finish_affix_match(result, iteration)
+
+            if iteration % 10 == 0:
+                print(f"[检查] 第 {iteration} 次 - 未匹配，继续...")
+            continue
+    except Exception as e:
+        print(f"词缀制作过程出错: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def preflight_specialized_action():
+    if crafting_kind != "essence":
+        return True
+    if GetClipboardSequenceNumber is None:
+        return fail_item_runtime("无法验证目标精华位置", "CLIPBOARD_UNAVAILABLE")
+    if not move_mouse(int(action_position["x"]), int(action_position["y"])):
+        return fail_item_runtime("无法移动到目标精华位置", "ESSENCE_POSITION_FAILED")
+    before_seq = GetClipboardSequenceNumber()
+    before_text = str(pyperclip.paste() or "")
+    clipboard_text = send_copy_command(before_seq, before_text, allow_unchanged_text=True)
+    if not clipboard_text or GetClipboardSequenceNumber() == before_seq:
+        return fail_item_runtime("目标精华位置没有可复制物品", "ESSENCE_NOT_FOUND")
+    actual = normalized_copied_item_name(detected_item_name(copied_item_header(clipboard_text)))
+    snapshot = globals().get("localization_snapshot", {})
+    canonical_names = {str(name).strip().casefold() for name in snapshot.get("canonicalEssenceNames", [])}
+    is_en = item_language == "en"
+    if not ((is_en and (actual.casefold() in canonical_names or actual in snapshot.get("essenceNames", []))) or (not is_en and "精华" in actual)):
+        return fail_item_runtime(f"目标位置不是精华：{actual or '未识别'}", "ESSENCE_TYPE_MISMATCH")
+    globals()["specialized_essence_name"] = actual or "目标精华"
+    stack_parser = globals().get("parse_currency_stack_size")
+    if callable(stack_parser):
+        globals()["specialized_essence_remaining"] = stack_parser(clipboard_text)
+    print(f"[预检] 目标精华验证通过：{actual}")
+    return True
+
+
+def craft_specialized(initial_result=None):
+    if crafting_kind == "general":
+        return True
+    is_essence = crafting_kind == "essence"
+    label = "精华制作" if is_essence else "花园工艺"
+    check_initial = crafting_options.get("checkInitialItem", True) is not False
+
+    if not isinstance(initial_result, dict) or initial_result.get("error"):
+        return fail_item_runtime("缺少有效的制作前物品结果", "ITEM_READ_FAILED")
+    result = initial_result
+    if result.get("isLegendary", False):
+        return fail_item_runtime(f"传奇物品无法进行{label}", "ITEM_UNMODIFIABLE")
+    if not preflight_specialized_action():
+        return False
+    if check_initial and result.get("affixMatch", False):
+        print(f"[完成] 首次识别已满足词缀目标，未执行{label}")
+        return True
+    for iteration in range(1, 1001):
+        if not is_running:
+            return False
+        print(f"[操作] {label}第 {iteration} 次")
+        if is_essence:
+            ensure_essence = globals().get("ensure_specialized_essence_available")
+            if callable(ensure_essence) and not ensure_essence():
+                return False
+            if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("right"):
+                return fail_item_runtime("无法取得目标精华", "SPECIALIZED_ACTION_FAILED")
+            if not move_mouse(int(item_position["x"]), int(item_position["y"])) or not click_mouse("left"):
+                return fail_item_runtime("无法将精华用于目标物品", "SPECIALIZED_ACTION_FAILED")
+            record_essence = globals().get("record_specialized_essence_usage")
+            if callable(record_essence):
+                record_essence()
+        else:
+            if not move_mouse(int(action_position["x"]), int(action_position["y"])) or not click_mouse("left"):
+                return fail_item_runtime("无法点击花园工艺按钮", "SPECIALIZED_ACTION_FAILED")
+            if not move_mouse(int(item_position["x"]), int(item_position["y"])):
+                return fail_item_runtime("无法移动到花园工艺物品", "ITEM_POSITION_FAILED")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
+        read_result = read_current_item(verify_freshness=True)
+        if not isinstance(read_result, dict) or read_result.get("error"):
+            reason = read_result.get("error") if isinstance(read_result, dict) else "无效解析结果"
+            error_code = read_result.get("errorCode") if isinstance(read_result, dict) else None
+            return fail_item_runtime(f"{label}后无法读取物品：{reason}", error_code or "ITEM_READ_FAILED")
+        if read_result.get("unchanged"):
+            if is_essence:
+                detect_essence = globals().get("detect_depleted_specialized_essence")
+                if callable(detect_essence) and detect_essence():
+                    return False
+                return fail_item_runtime("使用精华后物品文本未变化，请检查物品/精华坐标与精华堆叠数量", "SPECIALIZED_ITEM_UNCHANGED")
+            return fail_item_runtime("点击工艺按钮后物品文本未变化，请检查物品/按钮坐标与工艺可用性", "SPECIALIZED_ITEM_UNCHANGED")
+        result = read_result
+        if result.get("affixMatch", False):
+            group_name = result.get("matchedGroupName") or "目标组合"
+            print(f"[完成] {label}命中：{group_name}（第 {iteration} 次）")
+            return True
+    return fail_item_runtime("达到最大循环次数 (1000)，仍未命中目标词缀", "SPECIALIZED_MAX_ITERATIONS")
+
+
+def fail_eldritch_crafting(reason, code="ELDRITCH_CRAFTING_FAILED", skippable=False):
+    if skippable and "fail_or_skip_item" in globals() and globals().get("batch_config", {}).get("enabled"):
+        return fail_or_skip_item(reason, code, skippable=True)
+    global is_running, fatal_error_reason
+    fatal_error_reason = reason
+    is_running = False
+    release_all_keys()
+    print("EVENT " + json.dumps({
+        "event": "crafting-runtime-stopped", "mode": "items",
+        "craftingKind": globals().get("crafting_kind", "general"),
+        "termination": "abnormal", "code": code, "reason": reason
+    }, ensure_ascii=False), flush=True)
+    print(f"[停止] {reason}")
+    play_error_sound()
+    return False
+
+
+def craft_eldritch_implicits(initial_result=None):
+    eldritch_cfg = crafting_options.get("eldritch", {})
+    if not eldritch_cfg.get("enabled"):
+        return True
+    currency = str(eldritch_cfg.get("currency") or "")
+    check_initial = crafting_options.get("checkInitialItem", True) is not False
+    try:
+        if not isinstance(initial_result, dict):
+            return fail_eldritch_crafting("缺少制作前物品读取结果", "ITEM_PREPARATION_MISSING")
+        result = initial_result
+
+        category = str(result.get("category") or "").replace(" ", "")
+        if result.get("isLegendary"):
+            return fail_eldritch_crafting("传奇物品不能使用古灵直接通货", "ELDRITCH_UNSUPPORTED_RARITY", skippable=True)
+        if result.get("isCorrupted"):
+            return fail_eldritch_crafting("已腐化物品不能使用古灵直接通货", "ELDRITCH_CORRUPTED", skippable=True)
+        if result.get("isMirrored") or result.get("isUnmodifiable"):
+            return fail_eldritch_crafting("不可改变或镜像物品不能进行古灵制作", "ELDRITCH_UNMODIFIABLE", skippable=True)
+        if category not in {"头部", "头盔", "手套", "鞋子", "胸甲", "身体护甲"}:
+            return fail_eldritch_crafting("古灵直接通货只能用于头盔、手套、鞋子或胸甲", "ELDRITCH_UNSUPPORTED_BASE", skippable=True)
+        if result.get("influences"):
+            return fail_eldritch_crafting("势力或忆境物品不能使用古灵直接通货", "ELDRITCH_INFLUENCED", skippable=True)
+
+        if check_initial and result.get("eldritchImplicitMatch"):
+            target = result.get("matchedEldritchTargetName") or "目标隐式"
+            print(f"[完成] 当前装备已经命中：{target}，未消耗通货")
+            return True
+
+        reset_identical = globals().get("reset_identical_read_counter")
+        if callable(reset_identical):
+            reset_identical()
+        max_iterations = 1000
+        for iteration in range(1, max_iterations + 1):
+            if not is_running:
+                return False
+
+            print(f"[操作] 第 {iteration} 次 - 使用 {currency}")
+            if not apply_currency(currency):
+                if not is_running or globals().get("last_currency_error"):
+                    return False
+                return fail_eldritch_crafting("使用古灵通货失败", "ELDRITCH_CURRENCY_FAILED")
+            result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
+            if result.get("error"):
+                return fail_eldritch_crafting(f"使用通货后无法读取装备：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+            if result.get("eldritchImplicitMatch"):
+                target = result.get("matchedEldritchTargetName") or "目标隐式"
+                print(f"[成功] 古灵隐式命中：{target}（第 {iteration} 次）")
+                return True
+            identical_check = globals().get("check_identical_read_depletion")
+            if callable(identical_check) and identical_check(currency):
+                return False
+
+        return fail_eldritch_crafting("达到最大循环次数 (1000)，仍未命中目标古灵隐式", "ELDRITCH_MAX_ITERATIONS", skippable=True)
+    except Exception as error:
+        return fail_eldritch_crafting(f"古灵隐式制作异常：{type(error).__name__}: {error}")
+
+
+def craft_sockets(initial_result=None):
+    socket_cfg = crafting_options.get("socket", {})
+    if not socket_cfg.get("enabled"):
+        return True
+    check_initial = crafting_options.get("checkInitialItem", True) is not False
+    if check_initial and isinstance(initial_result, dict) and initial_result.get("socketMatch", False):
+        print("[完成] 当前物品插槽、连接和颜色已经满足全部目标，未消耗通货")
+        return True
+
+    sock = socket_cfg.get("socket") or {}
+    link = socket_cfg.get("link") or {}
+    color = socket_cfg.get("color") or {}
+
+    if sock.get("enabled") and int(sock.get("count", 0)) > 0:
+        if not craft_socket_count(int(sock["count"])):
+            return False
+
+    if link.get("enabled") and int(link.get("count", 0)) > 0:
+        if not craft_links(int(link["count"])):
+            return False
+
+    red = int(color.get("red", 0))
+    green = int(color.get("green", 0))
+    blue = int(color.get("blue", 0))
+    if color.get("enabled") and (red > 0 or green > 0 or blue > 0):
+        if not craft_colors(red, green, blue):
+            return False
+
+    print("[完成] 插槽制作完成！")
+    return True
+
+
+def craft_socket_count(target_count):
+    print(f"[开始] 开孔流程 (目标: {target_count} 孔)")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
+    max_iterations = 1000
+    iteration = 0
+    consecutive_action_failures = 0
+
+    while is_running:
+        iteration += 1
+        if not is_running:
+            print("[停止] 收到停止信号")
+            return False
+        if iteration > max_iterations:
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item(f"开孔达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
+            print(f"[停止] 开孔达到最大循环次数 ({max_iterations})")
+            return False
+
+        print(f"[操作] 第 {iteration} 次 - 使用工匠石")
+        if not right_click_currency("jewellers"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
+            print("[错误] 右键点击工匠石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用工匠石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        if not left_click_item():
+            consecutive_action_failures += 1
+            print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        consecutive_action_failures = 0
+        record_currency_usage("jewellers")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
+
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
+        if result.get("error"):
+            return fail_item_runtime(f"开孔后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+
+        current_count = result.get("socketsCount", 0)
+        if current_count >= target_count:
+            print(f"[成功] 插槽数量达到目标 ({current_count}/{target_count})")
+            return True
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("jewellers"):
+            return False
+        if iteration % 20 == 0:
+            print(f"[进度] 第 {iteration} 次 - 当前 {current_count}/{target_count} 孔")
+    return False
+
+
+def craft_links(target_links):
+    print(f"[开始] 链接流程 (目标: {target_links} 连)")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
+    max_iterations = 1000
+    iteration = 0
+    consecutive_action_failures = 0
+
+    while is_running:
+        iteration += 1
+        if not is_running:
+            print("[停止] 收到停止信号")
+            return False
+        if iteration > max_iterations:
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item(f"链接达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
+            print(f"[停止] 链接达到最大循环次数 ({max_iterations})")
+            return False
+
+        print(f"[操作] 第 {iteration} 次 - 使用链结石")
+        if not right_click_currency("fusing"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
+            print("[错误] 右键点击链结石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用链结石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        if not left_click_item():
+            consecutive_action_failures += 1
+            print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        consecutive_action_failures = 0
+        record_currency_usage("fusing")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
+
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
+        if result.get("error"):
+            return fail_item_runtime(f"链接后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+
+        current_links = result.get("links", 0)
+        if current_links >= target_links:
+            print(f"[成功] 链接数量达到目标 ({current_links}/{target_links})")
+            return True
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("fusing"):
+            return False
+        if iteration % 20 == 0:
+            print(f"[进度] 第 {iteration} 次 - 当前 {current_links}/{target_links} 连")
+    return False
+
+
+def craft_colors(target_red, target_green, target_blue):
+    print(f"[开始] 颜色流程 (目标: 红{target_red} 绿{target_green} 蓝{target_blue})")
+    reset_identical = globals().get("reset_identical_read_counter")
+    if callable(reset_identical):
+        reset_identical()
+    max_iterations = 1000
+    iteration = 0
+    consecutive_action_failures = 0
+
+    while is_running:
+        iteration += 1
+        if not is_running:
+            print("[停止] 收到停止信号")
+            return False
+        if iteration > max_iterations:
+            if "fail_or_skip_item" in globals():
+                return fail_or_skip_item(f"颜色达到最大循环次数 ({max_iterations})", "CRAFT_MAX_ITERATIONS", skippable=True)
+            print(f"[停止] 颜色达到最大循环次数 ({max_iterations})")
+            return False
+
+        print(f"[操作] 第 {iteration} 次 - 使用幻色石")
+        if not right_click_currency("chromic"):
+            if not is_running or globals().get("last_currency_error"):
+                return False
+            consecutive_action_failures += 1
+            print("[错误] 右键点击幻色石失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次使用幻色石失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        if not left_click_item():
+            consecutive_action_failures += 1
+            print("[错误] 左键点击物品失败，重试...")
+            if consecutive_action_failures >= int(globals().get("MAX_CONSECUTIVE_ACTION_FAILURES", 5)):
+                return fail_item_runtime(f"连续 {consecutive_action_failures} 次点击物品失败，请检查鼠标移动或游戏窗口状态", "ACTION_RETRY_LIMIT_EXCEEDED")
+            retry_wait = globals().get("wait_before_action_retry")
+            if retry_wait:
+                retry_wait()
+            continue
+        consecutive_action_failures = 0
+        record_currency_usage("chromic")
+        wait_fn = globals().get("wait_after_currency_apply")
+        if wait_fn:
+            wait_fn()
+
+        result = read_current_item(allow_unchanged_text=True, verify_freshness=True)
+        if result.get("error"):
+            return fail_item_runtime(f"染色后读取当前物品失败：{result.get('error')}", result.get("errorCode") or "ITEM_READ_FAILED")
+
+        colors = result.get("socketsColors", {})
+        current_red = colors.get("red", 0)
+        current_green = colors.get("green", 0)
+        current_blue = colors.get("blue", 0)
+
+        if current_red >= target_red and current_green >= target_green and current_blue >= target_blue:
+            print(f"[成功] 颜色达到目标 (红{current_red} 绿{current_green} 蓝{current_blue})")
+            return True
+        identical_check = globals().get("check_identical_read_depletion")
+        if callable(identical_check) and identical_check("chromic"):
+            return False
+        if iteration % 20 == 0:
+            print(f"[进度] 第 {iteration} 次 - 当前 红{current_red}/{target_red} 绿{current_green}/{target_green} 蓝{current_blue}/{target_blue}")
+    return False
+
 
 # 辅助函数
 def get_cursor_pos_windows_api():
-    # 使用Windows API获取鼠标位置
     global use_windows_api
     try:
         if not use_windows_api:
             return None
-        # 检查必要变量是否定义
-        if 'WinCursorPoint' not in globals() or 'GetCursorPos' not in globals():
-            return None
-        
-        point = WinCursorPoint()
-        result = GetCursorPos(ctypes.byref(point))
-        
-        if result:
-            return (point.x, point.y)
-        
-        return None
+        return get_cursor_pos()
     except Exception as e:
-        # 如果Windows API失败，禁用Windows API并回退到pynput
         print(f"[警告] Windows API获取鼠标位置失败: {e}")
-        print("[Windows API] 将禁用Windows API，回退到pynput")
         use_windows_api = False
         return None
 
+
 def set_cursor_pos_windows_api(x, y):
-    # 使用Windows API设置鼠标位置
     global use_windows_api
     try:
         if not use_windows_api:
             return False
-        # 检查必要变量是否定义
-        if 'SetCursorPos' not in globals():
-            return False
-            
-        result = SetCursorPos(int(x), int(y))
-        return bool(result)
+        return set_cursor_pos(int(x), int(y))
     except Exception as e:
-        # 如果Windows API失败，禁用Windows API并回退到pynput
         print(f"[警告] Windows API设置鼠标位置失败: {e}")
-        print("[Windows API] 将禁用Windows API，回退到pynput")
         use_windows_api = False
         return False
+
 
 # 当前持有的通货类型
 current_currency_type = None
 # Shift键状态
 is_shift_held = False
 
+
 def release_all_keys():
     # 释放所有可能的修饰键
-    try:
-        keyboard_controller.release(Key.shift)
-        keyboard_controller.release(Key.ctrl)
-        keyboard_controller.release(Key.alt)
-        keyboard_controller.release(Key.shift_l)
-        keyboard_controller.release(Key.shift_r)
-        keyboard_controller.release(Key.ctrl_l)
-        keyboard_controller.release(Key.ctrl_r)
-        keyboard_controller.release(Key.alt_l)
-        keyboard_controller.release(Key.alt_r)
-    except:
-        pass
+    if keyboard_controller is None or Key is None:
+        return
+    for key in (
+        Key.shift, Key.ctrl, Key.alt,
+        Key.shift_l, Key.shift_r, Key.ctrl_l, Key.ctrl_r, Key.alt_l, Key.alt_r,
+    ):
+        try:
+            keyboard_controller.release(key)
+        except Exception:
+            pass
+
 
 def release_shift_if_held():
     # 如果Shift被按下，则释放
@@ -1092,20 +1851,6 @@ def release_shift_if_held():
     is_shift_held = False
     time.sleep(RELEASE_SETTLE_SECONDS)
 
-def parse_currency_stack_size(clipboard_text, _stack_re_cache={}):
-    """从剪贴板通货文本中解析当前堆叠数量（支持简中/繁中/英文及千分位逗号）。"""
-    if not clipboard_text:
-        return None
-    if not _stack_re_cache:
-        import re
-        _stack_re_cache["re"] = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
-    match = _stack_re_cache["re"].search(str(clipboard_text))
-    if not match:
-        return None
-    try:
-        return max(0, int(match.group(1).replace(",", "")))
-    except Exception:
-        return None
 
 def record_currency_stack_size(currency, clipboard_text):
     if not currency:
@@ -1334,55 +2079,18 @@ def select_currency_stash_tab(mode):
             "skippedOcr": True
         }, ensure_ascii=False), flush=True)
         return True
-    process = None
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"stash_tab_selector_{mode}.json")
-    selector_output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"stash_tab_selector_{mode}.log")
     selector_timeout_seconds = 120.0 if stash_tab_selection.get("hasScrollbar") else 30.0
-    try:
-        import subprocess
-        config = dict(stash_tab_selection)
-        config["targetName"] = str((config.get("names") or {}).get("currency") or "")
-        with open(config_path, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, ensure_ascii=False)
-        timed_out = False
-        with open(selector_output_path, "w+", encoding="utf-8", errors="replace") as selector_output:
-            process = subprocess.Popen(
-                [sys.executable, stash_tab_selector_path, "--mode", "select", "--config", config_path],
-                stdout=selector_output, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-            deadline = time.monotonic() + selector_timeout_seconds
-            while is_running and process.poll() is None:
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    break
-                time.sleep(SELECTOR_PROCESS_POLL_INTERVAL_SECONDS)
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=1)
-                except Exception:
-                    process.kill()
-                    process.wait(timeout=1)
-            selector_output.flush()
-            selector_output.seek(0)
-            selector_output_text = selector_output.read()
-        if timed_out:
-            response = {
-                "success": False, "code": "selector-timeout",
-                "reason": f"仓库页识别超过 {selector_timeout_seconds:.0f} 秒，已停止；请检查框选区域和滚动条设置"
-            }
-        else:
-            line = next((line for line in reversed(selector_output_text.splitlines()) if line.startswith("RESULT ")), "")
-            diagnostic = "\n".join(selector_output_text.splitlines()[-8:]).strip()
-            response = json.loads(line[7:]) if line else {
-                "success": False, "reason": diagnostic or "识别器没有返回结果"
-            }
-        if not is_running and not timed_out:
-            release_all_keys()
-            return False
-    except Exception as error:
-        response = {"success": False, "reason": f"仓库页识别器启动失败：{error}", "code": "selector-startup-failed"}
+    response = run_stash_tab_selector_subprocess(
+        mode=mode,
+        stash_tab_selection=stash_tab_selection,
+        selector_script_path=stash_tab_selector_path,
+        is_running_fn=lambda: is_running,
+        poll_interval_seconds=SELECTOR_PROCESS_POLL_INTERVAL_SECONDS,
+        timeout_seconds=selector_timeout_seconds,
+    )
+    if not is_running and not response.get("timedOut"):
+        release_all_keys()
+        return False
     if not response.get("success"):
         fatal_error_reason = response.get("reason") or "仓库页自动选择失败"
         is_running = False
@@ -1403,30 +2111,6 @@ def select_currency_stash_tab(mode):
     }, ensure_ascii=False), flush=True)
     return True
 
-CURRENCY_NAMES = {
-    "alteration": "改造石",
-    "augmentation": "增幅石",
-    "regal": "富豪石",
-    "chaos": "混沌石",
-    "exalted": "崇高石",
-    "alchemy": "点金石",
-    "binding": "高阶点金石",
-    "scouring": "重铸石",
-    "transmutation": "蜕变石",
-    "jewellers": "工匠石",
-    "fusing": "链结石",
-    "chromic": "幻色石",
-    "vaal": "瓦尔宝珠",
-    "wisdom": "知识卷轴",
-    "lesser-eldritch-ember": "次级古灵余烬",
-    "greater-eldritch-ember": "高级古灵余烬",
-    "grand-eldritch-ember": "上级古灵余烬",
-    "exceptional-eldritch-ember": "卓越古灵余烬",
-    "lesser-eldritch-ichor": "次级古灵溶液",
-    "greater-eldritch-ichor": "高级古灵溶液",
-    "grand-eldritch-ichor": "上级古灵溶液",
-    "exceptional-eldritch-ichor": "卓越古灵溶液"
-}
 
 def emit_crafting_operation(phase, action, outcome, code="", summary=""):
     """Purpose: publish one sanitized equipment-operation event.
@@ -1467,39 +2151,12 @@ def record_currency_usage(currency):
     )
     return True
 
-def copied_item_header(text):
-    lines = []
-    for raw_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = raw_line.strip()
-        if len(line) >= 4 and set(line) == {"-"}:
-            break
-        if line:
-            lines.append(line)
-    return lines
-
-def detected_item_name(header_lines):
-    candidates = [
-        line for line in header_lines
-        if ":" not in line and "：" not in line
-    ]
-    return candidates[-1] if candidates else "未检测到物品"
-
-def normalized_copied_item_name(actual):
-    import re
-    return re.sub(r'(?:\s*(?:\[[^\]]*\]|\([^()]*★[^()]*\)))+\s*$', '', str(actual)).strip()
-
-
 def currency_identity_matches(currency, actual):
-    expected = globals().get("currency_expected_names", {}).get(currency, CURRENCY_NAMES.get(currency))
-    name = normalized_copied_item_name(actual)
-    return bool(expected) and name in (expected if isinstance(expected, list) else [expected])
+    return _common_currency_identity_matches(currency, actual, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
+
 
 def currency_expected_label(currency):
-    primary = CURRENCY_NAMES.get(currency, currency)
-    names = globals().get("currency_expected_names", {}).get(currency)
-    names = names if isinstance(names, (list, tuple)) else [names]
-    alternatives = [str(name) for name in names if name and str(name) != primary][:3]
-    return f"{primary}（{' / '.join(alternatives)}）" if alternatives else primary
+    return _common_currency_expected_label(currency, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
 
 def fail_currency_preflight(currency, reason, actual="未检测到物品", failure_code="CONFIGURATION_MISSING"):
     global is_running, fatal_error_reason
@@ -1882,30 +2539,18 @@ def send_copy_command(before_seq=None, before_text="", allow_unchanged_text=Fals
         if ctrl_pressed:
             try:
                 keyboard_controller.release(Key.ctrl)
-            except:
+            except Exception:
                 pass
 
+
 def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
-    # 返回同一次轮询中确认过的文本，避免确认后再次读取剪贴板产生竞态。
-    # 重试允许同文本，但必须有剪贴板序列号变化作为本次 Ctrl+C 的证据。
-    seq_changed = False
-    if GetClipboardSequenceNumber is not None and before_seq is not None:
-        try:
-            if GetClipboardSequenceNumber() == before_seq:
-                return None
-            seq_changed = True
-        except Exception:
-            pass
-    current_text = str(pyperclip.paste() or "")
-    if not current_text.strip():
-        return None
-    if allow_unchanged_text and seq_changed:
-        return current_text
-    if current_text != before_text:
-        return current_text
-    if seq_changed:
-        return CLIPBOARD_TEXT_UNCHANGED
-    return None
+    return check_clipboard_changed(
+        before_seq,
+        before_text,
+        pyperclip,
+        get_seq_fn=GetClipboardSequenceNumber,
+        allow_unchanged_text=allow_unchanged_text,
+    )
 
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
@@ -1999,27 +2644,17 @@ def wait_for_parse_result(request_id=None):
     # 等待解析结果：优先走 stdin/stdout 管道（事件驱动 <2ms），否则回退到结果文件轮询
     expected_request_id = pending_parse_request_id if request_id is None else request_id
     if os.environ.get("POE_PARSE_TRANSPORT") == "pipe":
-        import queue
         response_queue = _ensure_pipe_reader()
-        deadline = time.monotonic() + 10.0
-        while is_running:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return {"error": "等待超时，未收到解析结果"}
-            try:
-                result = response_queue.get(timeout=min(0.05, remaining))
-            except queue.Empty:
-                continue
-            if not isinstance(result, dict):
-                continue
-            if result.get("__eof__"):
-                return {"error": "解析管道已断开"}
-            if expected_request_id is not None and result.get("requestId") != expected_request_id:
-                continue
-            if result.get("error"):
-                print(f"[错误] 解析错误: {result.get('error')}")
-            return result
-        return {"error": "循环已停止"}
+        result = wait_for_pipe_parse_result(
+            response_queue,
+            expected_request_id,
+            lambda: is_running,
+            timeout_seconds=10.0,
+            timeout_error="等待超时，未收到解析结果",
+        )
+        if isinstance(result, dict) and result.get("error"):
+            print(f"[错误] 解析错误: {result.get('error')}")
+        return result
 
     parse_result_poll_interval_seconds = 0.02
     max_wait = 100  # 增加到10秒
@@ -2129,14 +2764,14 @@ def read_current_item(attempts=3, allow_unchanged_text=False, verify_freshness=N
                 rarity = "".join(str(result.get("rarity") or "").split())
                 socket_count = result.get("socketsCount")
                 socket_only_result = (
-                    not ({{ENABLE_AFFIX}} or {{ENABLE_ELDRITCH}})
+                    not (_affix_enabled() or _eldritch_enabled())
                     and isinstance(socket_count, int) and not isinstance(socket_count, bool)
                     and 1 <= socket_count <= 6
                 )
                 if rarity not in ("普通", "魔法", "稀有", "传奇") and not socket_only_result:
                     result = {"error": "解析结果缺少有效物品品质", "errorCode": "ITEM_PARSE_INCOMPLETE"}
             if isinstance(result, dict) and not result.get("error"):
-                if ({{ENABLE_AFFIX}} or {{ENABLE_ELDRITCH}}) and result.get("affixFormatUnsupported"):
+                if (_affix_enabled() or _eldritch_enabled()) and result.get("affixFormatUnsupported"):
                     fail_item_runtime(
                         "检测到未适配的词缀补丁格式，无法识别词缀，已停止制作。请更新软件或反馈适配",
                         "AFFIX_PATCH_UNSUPPORTED"
@@ -2227,35 +2862,54 @@ def prepare_item_for_crafting(identify_unidentified=True):
     print("[准备] 物品鉴定完成")
     return result
 
-# 自动启动制作
-if __name__ == "__main__":
+def main(argv=None):
+    global is_running
+    parser = argparse.ArgumentParser(description="流放助手装备制作自动化脚本")
+    parser.add_argument("--config", required=True, help="结构化 JSON 运行配置文件路径")
+    args = parser.parse_args(argv)
+
+    print("=" * 60)
+    print("[启动] Python脚本开始执行")
+    print("=" * 60)
+    if mouse is None or keyboard is None:
+        print("[错误] pynput模块导入失败，请安装 pynput")
+        return 1
+    if pyperclip is None:
+        print("[错误] pyperclip模块导入失败，请安装 pyperclip")
+        return 1
+
+    with open(args.config, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+    apply_runtime_config(config)
+
+    def _on_parent_exit(_reason=None):
+        global is_running
+        is_running = False
+        release_all_keys()
+
+    watchdog = ParentWatchdog(on_exit=_on_parent_exit, watch_parent_pid=True, watch_stdin=False).start()
     try:
-        # 立即刷新输出，确保启动信息显示
         sys.stdout.flush()
         sys.stderr.flush()
-        
         print("[启动] 准备调用start_crafting()函数...")
         start_crafting()
-        
-        # 脚本结束时，确保释放所有按键
-        release_shift_if_held()
-        
         if fatal_error_reason:
-            sys.exit(2)
+            return 2
         print("[系统] start_crafting()函数执行结束")
+        return 0
     except KeyboardInterrupt:
         print("\n[停止] 收到中断信号，正在退出...")
         is_running = False
-        release_shift_if_held()
-        sys.exit(0)
-    except ImportError as e:
-        print(f"\n[错误] 模块导入错误: {e}")
-        print("[错误] 请检查是否安装了所有必要的依赖包")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+        return 0
     except Exception as e:
         print(f"\n[错误] 脚本执行出错: {type(e).__name__}: {e}")
         import traceback
         traceback.print_exc()
-        sys.exit(1)
+        return 1
+    finally:
+        watchdog.stop()
+        release_shift_if_held()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

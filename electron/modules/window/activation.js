@@ -195,7 +195,7 @@ function runLocalWindowsGameActivation({ pythonPath, scriptPath, args, execFileI
             })
           }
           let target
-          try { target = JSON.parse(String(stdout).trim() || '{}') } catch {}
+          try { target = JSON.parse(String(stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
           finish({ success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target })
         }
       )
@@ -245,7 +245,7 @@ export async function activateWindowsGameWindow({
           }
         }
         let target
-        try { target = JSON.parse(String(result.stdout).trim() || '{}') } catch {}
+        try { target = JSON.parse(String(result.stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
         return { success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target }
       } catch (error) {
         if (error?.code === 'ELEVATION_CANCELLED') {
@@ -293,7 +293,7 @@ export async function activateWindowsGameWindow({
             })
           }
           let target
-          try { target = JSON.parse(String(stdout).trim() || '{}') } catch {}
+          try { target = JSON.parse(String(stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
           finish({ success: true, code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED, target })
         }
       )

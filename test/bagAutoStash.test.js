@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
@@ -12,13 +12,13 @@ import {
   normalizeBagSettings,
   parseBagItemHeader,
   validateBagRuntimeConfig
-} from '../src/utils/bagConfig.js'
+} from '../shared/bagConfig.js'
 import {
   OPERATION_DELAY,
   OPERATION_TIMING_VERSION,
   migrateOperationDelay,
   normalizeOperationDelay
-} from '../src/utils/operationDelay.js'
+} from '../shared/operationDelay.js'
 import {
   BagSessionController,
   createEventLineParser,
@@ -1110,7 +1110,7 @@ print(json.dumps(Controller.moves))
 })
 
 test('Electron 运行配置显式透传背包布局', () => {
-  const source = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   assert.match(source, /inventory:[\s\S]*layout: config\.inventory\?\.layout \|\| \{\}/)
 })
 
@@ -1186,7 +1186,7 @@ test('协调器记录检测进程意外退出并透传 exitCode 到诊断事件'
   const coordinator = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
   assert.match(coordinator, /检测进程意外退出 code=\$\{code\}/)
   assert.match(coordinator, /exitCode: Number\.isFinite\(code\) \? code : null/)
-  const bagIpc = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const bagIpc = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   assert.match(bagIpc, /exitCode: Number\.isFinite\(state\.exitCode\) \? state\.exitCode : null/)
   const store = readFileSync(new URL('../src/stores/bag.js', import.meta.url), 'utf8')
   assert.match(store, /const metadata = Number\.isFinite\(exitCode\) \? \{ exitCode \} : null/)
@@ -1202,7 +1202,7 @@ test('协调器将退出证据持久化到结构化启动日志', () => {
   assert.match(coordinator, /message: `code=\$\{code\} reason=\$\{reason\} stderr=\$\{stderr\.slice\(-3500\)\.trim\(\)\}`/)
   assert.match(coordinator, /phase: 'interface-detection-error'/)
   assert.match(coordinator, /message: `failureCode=\$\{event\.failureCode \|\| ''\} \$\{terminalReason\}`/)
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const main = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
   assert.match(main, /new InterfaceDetectionCoordinator\(\{[\s\S]*logger: startupLog[\s\S]*\}\)/)
 })
 
@@ -1721,9 +1721,11 @@ print(json.dumps({"moves": Controller.moves, "clicks": Controller.clicks}))
 
 test('全局操作等待同步接口只更新下一轮运行配置，不重启检测器或重置会话', () => {
   const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const controllerSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const preloadSource = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
   const apiSource = readFileSync(new URL('../src/api/electron.js', import.meta.url), 'utf8')
-  const handler = ipcSource.match(/ipcMain\.handle\('update-bag-operation-delay'[\s\S]*?\n  \}\)/)?.[0] || ''
+  assert.match(ipcSource, /ipcMain\.handle\('update-bag-operation-delay'[^\n]*updateOperationDelay\(value\)/)
+  const handler = controllerSource.match(/updateOperationDelay\(value\) \{[\s\S]*?\n  \}/)?.[0] || ''
   assert.match(handler, /normalizeOperationDelay\(value\)/)
   assert.match(handler, /updateBagAutomationTiming\(\{/)
   assert.doesNotMatch(handler, /startDetectionProcess|reloadDetection|session\.reset/)
@@ -1733,16 +1735,18 @@ test('全局操作等待同步接口只更新下一轮运行配置，不重启�
 
 test('完整背包运行时配置热更新检测并保留当前入库进程快照', () => {
   const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const controllerSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const preloadSource = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
   const apiSource = readFileSync(new URL('../src/api/electron.js', import.meta.url), 'utf8')
   const bagView = readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
-  const handler = ipcSource.match(/ipcMain\.handle\('update-bag-runtime-config'[\s\S]*?\n  \}\)/)?.[0] || ''
+  assert.match(ipcSource, /ipcMain\.handle\('update-bag-runtime-config'[^\n]*updateRuntimeConfig\(config\)/)
+  const handler = controllerSource.match(/async updateRuntimeConfig\(config = \{\}\) \{[\s\S]*?\n  \}/)?.[0] || ''
   assert.match(handler, /interfaceDetection\.updateConfig\(candidate, 'bag'\)/)
   assert.match(handler, /detectionChanged/)
   assert.match(handler, /latestConfig = candidate/)
   assert.match(handler, /bagConfigRevision \+= 1/)
-  assert.doesNotMatch(handler, /stopChild\(stashProcess\)|stashProcess = null/)
-  assert.match(ipcSource, /const frozenConfig = (?:structuredClone|buildStashRunSnapshot)\(latestConfig/)
+  assert.doesNotMatch(handler, /stopChild\(this\.stashProcess\)|this\.stashProcess = null/)
+  assert.match(controllerSource, /const frozenConfig = (?:structuredClone|buildStashRunSnapshot)\(this\.latestConfig/)
   assert.match(preloadSource, /updateBagRuntimeConfig/)
   assert.match(apiSource, /updateRuntimeConfig/)
   assert.doesNotMatch(bagView, /:disabled="bagStore\.moduleEnabled"/)
@@ -1874,11 +1878,12 @@ test('扫描控制只聚焦和读取既有页面，不发送背包快捷键或�
 
 test('普通入库与永火接收舱共用单一检测消费者和执行接口并由各自模块托管启停', () => {
   const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const controllerSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   const serviceSource = readFileSync(new URL('../src/utils/bagService.js', import.meta.url), 'utf8')
   const action = readFileSync(scriptUrl, 'utf8').slice(readFileSync(scriptUrl, 'utf8').indexOf('def run_stash'))
-  assert.match(ipcSource, /config\?\.module_enabled && \(state\?\.stashReady \?\? state\?\.ready\)/)
-  assert.match(ipcSource, /config\?\.allflame_receiver_enabled && state\?\.allflameReceiverReady/)
-  assert.match(ipcSource, /applyDetectionState\(state\)/)
+  assert.match(controllerSource, /config\?\.module_enabled && \(state\?\.stashReady \?\? state\?\.ready\)/)
+  assert.match(controllerSource, /config\?\.allflame_receiver_enabled && state\?\.allflameReceiverReady/)
+  assert.match(controllerSource, /applyDetectionState\(state\)/)
   assert.match(serviceSource, /suspendNormalBagRuntime/)
   assert.match(serviceSource, /suspendAllflameReceiverRuntime/)
   assert.match(serviceSource, /currentConfig\(\{ moduleEnabled: false \}\)/)
@@ -1890,15 +1895,16 @@ test('普通入库与永火接收舱共用单一检测消费者和执行接口�
 test('正式包携带背包脚本并从稳定路径解析', () => {
   const packageConfig = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.ok(packageConfig.build.extraResources.some((entry) => entry.to === 'bag_auto_stash_template.py'))
+  assert.ok(packageConfig.build.files.includes('shared/**/*'), '正式包缺少 shared/**/* 共享目录')
   for (const sharedModule of [
-    'src/utils/bagConfig.js',
-    'src/utils/electronAccelerator.js',
-    'src/utils/inventorySettings.js',
-    'src/utils/operationDelay.js'
+    'shared/bagConfig.js',
+    'shared/electronAccelerator.js',
+    'shared/inventorySettings.js',
+    'shared/operationDelay.js'
   ]) {
-    assert.ok(packageConfig.build.files.includes(sharedModule), `正式包缺少主进程依赖：${sharedModule}`)
+    assert.ok(existsSync(new URL(`../${sharedModule}`, import.meta.url)), `共享主进程依赖不存在：${sharedModule}`)
   }
-  const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const ipcSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   assert.match(ipcSource, /process\.resourcesPath/)
   assert.match(ipcSource, /path\.resolve\(moduleDir, '\.\.\/\.\.\/\.\.\/src\/assets\/scripts\/bag_auto_stash_template\.py'\)/)
   assert.match(ipcSource, /candidates\.find\(\(candidate\) => fs\.existsSync\(candidate\)\)/)
@@ -1918,13 +1924,13 @@ test('制作进度穿透浮窗使用统一指针抓手拖动', () => {
 })
 
 test('模板替换允许运行态更新并重载检测器', () => {
-  const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const ipcSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   const settingsSource = readFileSync(new URL('../src/domains/settings/InterfaceDetectionSettings.vue', import.meta.url), 'utf8')
   const fieldSource = readFileSync(new URL('../src/components/configuration/TemplateCaptureConfigurationField.vue', import.meta.url), 'utf8')
   const coordinatorSource = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
   assert.match(ipcSource, /reloadDetectionForTemplateChange/)
   assert.match(ipcSource, /updateRuntimeTemplate\(type, targetPath/)
-  assert.match(ipcSource, /interfaceDetection\.updateConfig\(latestConfig, 'bag'\)/)
+  assert.match(ipcSource, /interfaceDetection\.updateConfig\(this\.latestConfig, 'bag'\)/)
   assert.match(coordinatorSource, /async restart\(\)[\s\S]*stopChild\(previous\)[\s\S]*return this\.start\(\)/)
   assert.match(coordinatorSource, /if \(this\.child !== child\) return/)
   assert.match(ipcSource, /reloadError/)
@@ -2049,19 +2055,22 @@ test('双服模板目录与圣所公共标题按服隔离，并识别国际服�
     false
   )
 
-  const mainSource = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const mainSource = [
+    readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
+  ].join('\n')
   assert.match(mainSource, /new InterfaceDetectionCoordinator\(\{[\s\S]*titleRegistryPath:\s*serverMode\.dataPath\('interface-titles\.json'\)/)
   assert.match(mainSource, /templateDir:\s*serverMode\.dataPath\('templates'\)/)
 
   const coordinatorSource = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
   assert.match(coordinatorSource, /new InterfaceTitleRegistry\(titleRegistryPath \|\| path\.join\(app\.getPath\('userData'\), 'interface-titles\.json'\)\)/)
 
-  const bagIpcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
-  assert.match(bagIpcSource, /isLegacySharedTemplatePath\(templatePath, activeTemplateDir, sharedTemplateDir\)/)
+  const bagIpcSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
+  assert.match(bagIpcSource, /isLegacySharedTemplatePath\(templatePath, this\.activeTemplateDir, sharedTemplateDir\)/)
   assert.match(bagIpcSource, /仍指向旧版共享模板且尺寸与采集记录不一致（可能已被另一服务器覆盖），请重新框选/)
   assert.match(bagIpcSource, /仍指向旧版共享模板目录，建议重新框选以隔离双服模板/)
 
-  const windowManagerSource = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const windowManagerSource = readFileSync(new URL('../electron/modules/window/screenPicker.js', import.meta.url), 'utf8')
   assert.match(windowManagerSource, /const actualSize = template\.getSize\(\)[\s\S]*?const size = actualSize\.width > 0 && actualSize\.height > 0 \? actualSize : crop\.targetSize/)
 })
 

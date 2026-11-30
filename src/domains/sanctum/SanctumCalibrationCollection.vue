@@ -68,8 +68,8 @@ import { ElImageViewer } from 'element-plus'
 import 'element-plus/es/components/image-viewer/style/css'
 import { useSanctumStore } from './sanctumStore.js'
 import { COLLECTION_ELEMENTS } from '../../../shared/sanctumCalibrationCollection.js'
-import exampleOne from '../../assets/images/sanctum-calibration/example-1.png'
-import exampleTwo from '../../assets/images/sanctum-calibration/example-2.png'
+import exampleOne from '../../assets/images/sanctum-calibration/example-1.webp'
+import exampleTwo from '../../assets/images/sanctum-calibration/example-2.webp'
 const store = useSanctumStore(), elements = COLLECTION_ELEMENTS
 const disabled = computed(() => store.busy || store.readOnly)
 const sources = [

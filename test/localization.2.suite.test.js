@@ -677,28 +677,29 @@ test('助手重启恢复开关，游戏连续两次启动均自动翻译，关�
   assert.equal(f.timers.size, 0)
 })
 
-test('助手窗口出现后直接启动游戏，慢启动检测不会把新游戏当作已有会话', async t => {
+test('助手窗口出现后异步初始化市集翻译，慢启动检测不会把新游戏当作已有会话', async t => {
   const f = fixture(t)
   fs.writeFileSync(f.settingsPath, JSON.stringify({ autoEnabled: true }))
   let finishProbe
+  let probeStarted
+  const probeEntered = new Promise(resolve => { probeStarted = resolve })
   const probeReady = new Promise(resolve => { finishProbe = resolve })
   const restored = new MarketLocalizationService({ ...f.options, processProbe: async () => {
+    probeStarted()
     await probeReady
     return f.options.processProbe()
   } })
   t.after(() => restored.shutdown())
   const main = fs.readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const postWindow = fs.readFileSync(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
   const startup = main.slice(main.indexOf('async function startApplication()'))
-  const initialization = startup.match(/(?:void|await) marketLocalization\.initialize\(\)/)
-  assert.ok(initialization)
-  assert.ok(initialization.index < startup.indexOf('createApplicationWindow()'))
-  // Use the actual startup call site, with the window callback starting the game immediately.
-  const start = new Function('marketLocalization', 'createApplicationWindow', `return (async () => { ${initialization[0]}; createApplicationWindow() })()`)
-  const pending = start(restored, () => { f.processes = [42] })
-  await flush()
+  assert.ok(startup.indexOf('schedulePostWindowServices(') > startup.indexOf('createApplicationWindow()'), '主窗口创建后才调度后台初始化')
+  assert.ok(postWindow.indexOf('marketLocalization.initialize()') >= 0, 'registerAllIpc.js 应在窗口后异步调用 marketLocalization.initialize()')
+  const pending = restored.initialize()
+  await probeEntered
   finishProbe()
   await pending
-  await restored.enabling
+  f.processes = [42]
   const timer = [...f.timers][0]
   assert.ok(timer)
   f.timers.delete(timer); timer.callback(); await restored.pollTask
@@ -792,13 +793,16 @@ test('已有翻译会话若目录不同则明确失败，不对相同PID反复�
 test('退出与切服准备等待正在启用的组件回到透传，之后拒绝新启用', async t => {
   const f = fixture(t)
   let finish
+  let hostEntered
+  const requestStarted = new Promise(resolve => { hostEntered = resolve })
   f.host.request = async operation => {
     f.calls.push([operation])
+    hostEntered()
     return new Promise(resolve => { finish = resolve })
   }
   await f.service.enable(); f.processes = [42]
   const tick = f.pulse()
-  await flush()
+  await requestStarted
   const stopped = f.service.shutdown()
   assert.equal(f.service.shutdown(), stopped)
   assert.deepEqual(f.calls.map(call => call[0]), ['enable'])

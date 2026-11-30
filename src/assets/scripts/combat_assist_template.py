@@ -6,9 +6,34 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+from pathlib import Path
 import signal
 import sys
 import time
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from poe_runtime_common import (  # noqa: E402
+    GAME_WINDOW_PROCESS_NAMES,
+    GAME_WINDOW_TITLES,
+    ParentWatchdog,
+    emit,
+    enable_per_monitor_dpi_awareness,
+    ensure_utf8_stdio,
+    game_window_process_names,
+    game_window_title_priority,
+    game_window_titles,
+    get_win32_api,
+    is_game_foreground,
+    vk_key_scan,
+    window_matches_game,
+    window_process_name,
+)
+
+ensure_utf8_stdio()
+enable_per_monitor_dpi_awareness()
 
 OPERATION_DELAY_SECONDS = 0.04
 KEY_HOLD_SECONDS = 0.015
@@ -135,151 +160,7 @@ def apply_input_timing(config):
     RELEASE_SETTLE_SECONDS = max(0.0, float(timing.get("release_settle_ms", 10))) / 1000.0
 
 
-def enable_per_monitor_dpi_awareness():
-    """让 Windows API 坐标始终按虚拟桌面的物理像素解释。"""
-    if sys.platform != "win32":
-        return False
-    user32 = ctypes.windll.user32
-    try:
-        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        user32.SetProcessDpiAwarenessContext.restype = ctypes.c_bool
-        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            return True
-    except Exception:
-        pass
-    try:
-        return ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0
-    except Exception:
-        try:
-            return bool(user32.SetProcessDPIAware())
-        except Exception:
-            return False
-
-
-enable_per_monitor_dpi_awareness()
-
-
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
-_game_window_titles_cache = GAME_WINDOW_TITLES
-_game_window_titles_mtime_ns = None
-GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")
-_game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-_game_window_process_names_mtime_ns = None
 running = True
-
-
-def game_window_titles():
-    global _game_window_titles_cache, _game_window_titles_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_TITLES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_titles_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("titles") if isinstance(payload, dict) else payload
-            titles = tuple(str(value).strip() for value in values) if isinstance(values, list) else ()
-            if not titles or any(not title for title in titles) or len({title.casefold() for title in titles}) != len(titles):
-                raise ValueError("invalid game window titles")
-            _game_window_titles_cache = titles
-            _game_window_titles_mtime_ns = mtime_ns
-        return _game_window_titles_cache
-    except Exception:
-        _game_window_titles_cache = GAME_WINDOW_TITLES
-        _game_window_titles_mtime_ns = None
-        return GAME_WINDOW_TITLES
-
-
-def game_window_title_priority(title):
-    folded = str(title or "").casefold()
-    return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
-
-
-def game_window_process_names():
-    global _game_window_process_names_cache, _game_window_process_names_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_PROCESS_NAMES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_process_names_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("processNames") if isinstance(payload, dict) else None
-            process_names = tuple(str(value).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for value in values) if isinstance(values, list) else ()
-            if not process_names or any(not name for name in process_names) or len({name.casefold() for name in process_names}) != len(process_names):
-                raise ValueError("invalid game window process names")
-            _game_window_process_names_cache = process_names
-            _game_window_process_names_mtime_ns = mtime_ns
-        return _game_window_process_names_cache
-    except Exception:
-        _game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-        _game_window_process_names_mtime_ns = None
-        return GAME_WINDOW_PROCESS_NAMES
-
-
-def window_process_name(hwnd):
-    if sys.platform != "win32" or not hwnd:
-        return ""
-    try:
-        user32 = ctypes.windll.user32
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
-            return ""
-        cache_key = (int(hwnd), int(pid.value))
-        cached = _process_name_cache.get(cache_key)
-        if cached:
-            return cached
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, pid.value)
-        if not handle:
-            return ""
-        try:
-            size = wintypes.DWORD(32768)
-            buffer = ctypes.create_unicode_buffer(size.value)
-            kernel32.QueryFullProcessImageNameW.argtypes = [
-                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-            if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-                name = buffer.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
-                if name:
-                    if len(_process_name_cache) >= _PROCESS_NAME_CACHE_LIMIT:
-                        _process_name_cache.clear()
-                    _process_name_cache[cache_key] = name
-                return name
-        finally:
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return ""
-    return ""
-
-
-def window_matches_game(hwnd):
-    if not hwnd:
-        return False
-    user32 = ctypes.windll.user32
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    length = user32.GetWindowTextLengthW(hwnd)
-    buffer = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buffer, length + 1)
-    title = buffer.value.strip()
-    if game_window_title_priority(title) < 0:
-        return False
-    return window_process_name(hwnd) in {name.casefold() for name in game_window_process_names()}
-
-
-def emit(event, **payload):
-    print("EVENT " + json.dumps({"event": event, **payload}, ensure_ascii=False), flush=True)
 
 
 def should_trigger(value, threshold, now_ms, last_trigger_ms, mode, recovery_ms, instant_ms):
@@ -319,14 +200,6 @@ class RateLimiter:
         if allowed:
             self.record(now_ms)
         return allowed, reason
-
-
-def is_game_foreground():
-    if sys.platform != "win32":
-        return False
-    user32 = ctypes.windll.user32
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    return window_matches_game(user32.GetForegroundWindow())
 
 
 def _configure_gdi_signatures():
@@ -518,7 +391,7 @@ def key_to_virtual_code(name):
         if 0 <= number <= 9:
             return 0x60 + number
     if len(value) == 1:
-        virtual_code = ctypes.windll.user32.VkKeyScanW(ord(value))
+        virtual_code = vk_key_scan(value)
         if virtual_code != -1:
             return virtual_code & 0xFF
     raise ValueError(f"不支持的按键: {name}")
@@ -673,6 +546,7 @@ def run_potion(config, config_path=None):
     running = True
     signal.signal(signal.SIGTERM, stop_running)
     signal.signal(signal.SIGINT, stop_running)
+    watchdog = ParentWatchdog(on_exit=lambda _reason=None: stop_running(), watch_parent_pid=True, watch_stdin=False).start()
 
     runtime_config = RuntimeConfig(config_path, config)
     potion = runtime_config.load().get("potion", {})
@@ -782,6 +656,7 @@ def run_potion(config, config_path=None):
 
                 _sleep_remaining(loop_started, scan_interval)
     finally:
+        watchdog.stop()
         if pixel_reader is not None:
             pixel_reader.close()
 
@@ -794,6 +669,7 @@ def run_loop(config, config_path=None):
     running = True
     signal.signal(signal.SIGTERM, stop_running)
     signal.signal(signal.SIGINT, stop_running)
+    watchdog = ParentWatchdog(on_exit=lambda _reason=None: stop_running(), watch_parent_pid=True, watch_stdin=False).start()
 
     runtime_config = RuntimeConfig(config_path, config)
     last_press = {}
@@ -801,62 +677,65 @@ def run_loop(config, config_path=None):
     last_area_paused = None
     emit("started")
 
-    with _high_resolution_timer():
-        while running:
-            loop_started = time.monotonic()
-            config = runtime_config.load()
-            apply_input_timing(config)
-            loop_config = config.get("loop", {})
-            tick_ms = max(10, int(loop_config.get("tickMs", 50)))
-            paused_by_area = bool(config.get("paused_by_area", False))
-            if paused_by_area != last_area_paused:
-                emit("area_pause", paused=paused_by_area)
-                last_area_paused = paused_by_area
-            focused = is_game_foreground()
-            if focused != last_focus:
-                emit("focus", active=focused)
-                last_focus = focused
-            if paused_by_area or not focused:
-                _sleep_remaining(loop_started, min(tick_ms, 50))
-                continue
-            if is_blocking_modifier_pressed():
-                _sleep_remaining(loop_started, min(tick_ms, 15))
-                continue
-
-            for item in loop_config.get("items", []):
-                if not item.get("enabled", False):
-                    continue
-                key = str(item.get("key", "")).strip()
-                if not key:
-                    continue
-                item_id = str(item.get("id") or key)
-                interval_ms = max(1, int(item.get("intervalMs", 1000)))
-                now_ms = int(time.monotonic() * 1000)
-                if last_press.get(item_id, 0) > 0 and now_ms - last_press[item_id] < interval_ms:
+    try:
+        with _high_resolution_timer():
+            while running:
+                loop_started = time.monotonic()
+                config = runtime_config.load()
+                apply_input_timing(config)
+                loop_config = config.get("loop", {})
+                tick_ms = max(10, int(loop_config.get("tickMs", 50)))
+                paused_by_area = bool(config.get("paused_by_area", False))
+                if paused_by_area != last_area_paused:
+                    emit("area_pause", paused=paused_by_area)
+                    last_area_paused = paused_by_area
+                focused = is_game_foreground()
+                if focused != last_focus:
+                    emit("focus", active=focused)
+                    last_focus = focused
+                if paused_by_area or not focused:
+                    _sleep_remaining(loop_started, min(tick_ms, 50))
                     continue
                 if is_blocking_modifier_pressed():
-                    break
-                if not is_game_foreground():
-                    if last_focus is not False:
-                        emit("focus", active=False)
-                        last_focus = False
-                    break
-                abort_state = {}
-                if send_sequence([key], abort_state=abort_state) != 1:
-                    if abort_state.get("reason") == "modifier" or is_blocking_modifier_pressed():
-                        break
-                    if is_game_foreground():
-                        emit("error", error="循环按键无法发送", failureCode="KEY_SEQUENCE_INVALID",
-                             configurationIssueId="combat.loop.items")
-                        return 2
-                    if last_focus is not False:
-                        emit("focus", active=False)
-                        last_focus = False
-                    break
-                last_press[item_id] = int(time.monotonic() * 1000)
-                emit("triggered", resource="loop", key=key, intervalMs=interval_ms)
+                    _sleep_remaining(loop_started, min(tick_ms, 15))
+                    continue
 
-            _sleep_remaining(loop_started, tick_ms)
+                for item in loop_config.get("items", []):
+                    if not item.get("enabled", False):
+                        continue
+                    key = str(item.get("key", "")).strip()
+                    if not key:
+                        continue
+                    item_id = str(item.get("id") or key)
+                    interval_ms = max(1, int(item.get("intervalMs", 1000)))
+                    now_ms = int(time.monotonic() * 1000)
+                    if last_press.get(item_id, 0) > 0 and now_ms - last_press[item_id] < interval_ms:
+                        continue
+                    if is_blocking_modifier_pressed():
+                        break
+                    if not is_game_foreground():
+                        if last_focus is not False:
+                            emit("focus", active=False)
+                            last_focus = False
+                        break
+                    abort_state = {}
+                    if send_sequence([key], abort_state=abort_state) != 1:
+                        if abort_state.get("reason") == "modifier" or is_blocking_modifier_pressed():
+                            break
+                        if is_game_foreground():
+                            emit("error", error="循环按键无法发送", failureCode="KEY_SEQUENCE_INVALID",
+                                 configurationIssueId="combat.loop.items")
+                            return 2
+                        if last_focus is not False:
+                            emit("focus", active=False)
+                            last_focus = False
+                        break
+                    last_press[item_id] = int(time.monotonic() * 1000)
+                    emit("triggered", resource="loop", key=key, intervalMs=interval_ms)
+
+                _sleep_remaining(loop_started, tick_ms)
+    finally:
+        watchdog.stop()
 
     emit("stopped")
     return 0

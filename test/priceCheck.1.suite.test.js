@@ -45,7 +45,7 @@ import { enrichTradeCatalogChartRegions as _m6_enrichTradeCatalogChartRegions, l
 import { CHART_REGION_ALIASES as _m6_CHART_REGION_ALIASES, CHART_SHAPES as _m6_CHART_SHAPES } from '../electron/modules/priceCheck/chartRegions.js'
 import { enrichOfficialItemsWithImages as _m6_enrichOfficialItemsWithImages, loadUniqueItemCatalog as _m6_loadUniqueItemCatalog } from '../electron/modules/priceCheck/uniqueItemSnapshot.js'
 import { buildOfficialTradeQuery as _m6_buildOfficialTradeQuery, createPriceCheckModel as _m6_createPriceCheckModel, refreshPseudoStats as _m6_refreshPseudoStats, sanitizePriceCheckModel as _m6_sanitizePriceCheckModel } from '../electron/modules/priceCheck/query.js'
-import { CHART_FORMAT_EXAMPLES as _m6_CHART_FORMAT_EXAMPLES } from '../src/utils/supportedItemFormats.js'
+import { CHART_FORMAT_EXAMPLES as _m6_CHART_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import { CHART_SHAPE_PRICE_CHECK_FIXTURES as _m6_CHART_SHAPE_PRICE_CHECK_FIXTURES, MAP_PRICE_CHECK_FIXTURES as _m6_MAP_PRICE_CHECK_FIXTURES } from './fixtures/mapChartItems.js'
 
 // === Merged from affixPatchBase.test.js ===

@@ -151,14 +151,22 @@ export function evaluateMapTrackerStatus(input = {}) {
   const summary = input.snapshot?.summary || {}
   const issues = []
   if (!input.clientReady) issues.push('Client.txt 日志监听尚未就绪')
+  const todayChaos = Number(summary.todayNetChaos ?? summary.todayGrossChaos) || 0
+  const todayDivine = Number(summary.todayNetDivine ?? summary.todayGrossDivine) || 0
+  const displayUnit = settings.valuation?.displayUnit === 'chaos' ? 'chaos' : 'divine'
+  const rate = Number(summary.chaosPerDivine) || 0
+  const todayProfitLabel = todayChaos === 0
+    ? '0 C'
+    : (displayUnit === 'divine' && rate > 0 ? `${todayDivine.toFixed(2)} D` : `${Math.round(todayChaos)} C`)
   return createModuleStatus({
-    id: 'mapTracker', title: '地图跟踪器', route: '/', description: '记录地图实例、有效时长、死亡、传送门及用户启用的增强统计。',
+    id: 'mapTracker', title: '地图跟踪器', route: '/', description: '记录每张地图有效用时、自动入库归属与刷图收益效率。',
     error: input.snapshot?.errors?.[0] || input.error || '', running: Boolean(settings.enabled && !settings.paused), issues: settings.enabled ? issues : [],
     readyText: settings.enabled ? '地图跟踪已暂停' : '默认关闭，启用后开始记录',
     runningText: active ? `${active.areaName || active.areaId} · T${active.mapTier ?? '—'}` : '等待进入地图',
     metrics: [
       { label: '当前计时', value: formatMapTrackerDuration(active?.activeDurationMs || 0) },
       { label: '今日地图', value: Number(summary.todayCount) || 0 },
+      { label: '今日收益', value: todayProfitLabel },
       { label: '平均耗时', value: formatMapTrackerDuration(summary.averageDurationMs || 0) }
     ]
   })

@@ -21,9 +21,18 @@
           </div>
           <div class="conditions-list">
             <div v-for="(key, label) in statKeys" :key="key" class="condition-row">
-              <el-checkbox v-model="mandatoryStat(key).enabled">{{ label }}</el-checkbox>
+              <el-checkbox
+                :model-value="readStat('mandatoryStats', key).enabled"
+                @update:model-value="updateStat('mandatoryStats', key, { enabled: Boolean($event) })"
+              >{{ label }}</el-checkbox>
               <span class="separator">&gt;=</span>
-              <el-input-number v-model="mandatoryStat(key).value" :min="0" controls-position="right" class="number-input" />
+              <el-input-number
+                :model-value="readStat('mandatoryStats', key).value"
+                :min="0"
+                controls-position="right"
+                class="number-input"
+                @update:model-value="updateStat('mandatoryStats', key, { value: Number($event) || 0 })"
+              />
             </div>
           </div>
         </div>
@@ -36,14 +45,30 @@
             </el-tooltip>
             <div class="count-select">
               <span>包含数</span>
-              <el-input-number v-model="profile.match.selectedCount" :min="1" :max="statCount" controls-position="right" size="small" />
+              <el-input-number
+                :model-value="selectedCount"
+                :min="1"
+                :max="statCount"
+                controls-position="right"
+                size="small"
+                @update:model-value="updateSelectedCount"
+              />
             </div>
           </div>
           <div class="conditions-list">
             <div v-for="(key, label) in statKeys" :key="key" class="condition-row">
-              <el-checkbox v-model="optionalStat(key).enabled">{{ label }}</el-checkbox>
+              <el-checkbox
+                :model-value="readStat('optionalStats', key).enabled"
+                @update:model-value="updateStat('optionalStats', key, { enabled: Boolean($event) })"
+              >{{ label }}</el-checkbox>
               <span class="separator">&gt;=</span>
-              <el-input-number v-model="optionalStat(key).value" :min="0" controls-position="right" class="number-input" />
+              <el-input-number
+                :model-value="readStat('optionalStats', key).value"
+                :min="0"
+                controls-position="right"
+                class="number-input"
+                @update:model-value="updateStat('optionalStats', key, { value: Number($event) || 0 })"
+              />
             </div>
           </div>
         </div>
@@ -68,22 +93,23 @@
           </div>
         </template>
         <div class="modifier-list">
-          <div v-for="(_, index) in profile.match.blacklist" :key="index" class="modifier-item">
+          <div v-for="(item, index) in blacklistList" :key="modifierRowKey('blacklist', index)" class="modifier-item">
             <el-autocomplete
-              v-model="profile.match.blacklist[index]"
+              :model-value="item"
               :fetch-suggestions="fetchSuggestions"
               :trigger-on-focus="false"
               clearable
               placeholder="搜索或输入词缀"
               popper-class="map-affix-suggestion-popper"
+              @update:model-value="updateModifier('blacklist', index, $event)"
             >
-              <template #default="{ item }">
+              <template #default="{ item: suggestion }">
                 <div class="affix-suggestion">
                   <div class="suggestion-heading">
-                    <strong>{{ item.displayText || item.value }}</strong>
-                    <el-tag size="small" type="info">{{ affixTypeLabel(item.affixType) }}</el-tag>
+                    <strong>{{ suggestion.displayText || suggestion.value }}</strong>
+                    <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ item.example }}</span>
+                  <span class="suggestion-example">{{ suggestion.example }}</span>
                 </div>
               </template>
             </el-autocomplete>
@@ -103,18 +129,19 @@
               </el-tooltip>
             </div>
             <div class="required-mode-controls">
-              <el-select v-model="requiredMode" size="small" class="required-mode-select">
+              <el-select :model-value="requiredMode" size="small" class="required-mode-select" @update:model-value="updateRequiredMode">
                 <el-option label="全部命中" value="all" />
                 <el-option label="至少命中" value="atLeast" />
               </el-select>
               <template v-if="requiredMode === 'atLeast'">
                 <el-input-number
-                  v-model="requiredCount"
+                  :model-value="requiredCount"
                   :min="1"
                   :max="requiredMaxCount"
                   controls-position="right"
                   size="small"
                   class="required-count-input"
+                  @update:model-value="updateRequiredCount"
                 />
                 <span class="unit-label">条</span>
               </template>
@@ -122,22 +149,23 @@
           </div>
         </template>
         <div class="modifier-list">
-          <div v-for="(_, index) in requiredModsList" :key="index" class="modifier-item">
+          <div v-for="(item, index) in requiredModsList" :key="modifierRowKey('requiredMods', index)" class="modifier-item">
             <el-autocomplete
-              v-model="requiredModsList[index]"
+              :model-value="item"
               :fetch-suggestions="fetchSuggestions"
               :trigger-on-focus="false"
               clearable
               placeholder="搜索或输入必须洗出的词缀"
               popper-class="map-affix-suggestion-popper"
+              @update:model-value="updateModifier('requiredMods', index, $event)"
             >
-              <template #default="{ item }">
+              <template #default="{ item: suggestion }">
                 <div class="affix-suggestion">
                   <div class="suggestion-heading">
-                    <strong>{{ item.displayText || item.value }}</strong>
-                    <el-tag size="small" type="info">{{ affixTypeLabel(item.affixType) }}</el-tag>
+                    <strong>{{ suggestion.displayText || suggestion.value }}</strong>
+                    <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ item.example }}</span>
+                  <span class="suggestion-example">{{ suggestion.example }}</span>
                 </div>
               </template>
             </el-autocomplete>
@@ -157,22 +185,23 @@
           </div>
         </template>
         <div class="modifier-list">
-          <div v-for="(_, index) in profile.match.whitelist" :key="index" class="modifier-item">
+          <div v-for="(item, index) in whitelistList" :key="modifierRowKey('whitelist', index)" class="modifier-item">
             <el-autocomplete
-              v-model="profile.match.whitelist[index]"
+              :model-value="item"
               :fetch-suggestions="fetchSuggestions"
               :trigger-on-focus="false"
               clearable
               placeholder="搜索或输入词缀"
               popper-class="map-affix-suggestion-popper"
+              @update:model-value="updateModifier('whitelist', index, $event)"
             >
-              <template #default="{ item }">
+              <template #default="{ item: suggestion }">
                 <div class="affix-suggestion">
                   <div class="suggestion-heading">
-                    <strong>{{ item.displayText || item.value }}</strong>
-                    <el-tag size="small" type="info">{{ affixTypeLabel(item.affixType) }}</el-tag>
+                    <strong>{{ suggestion.displayText || suggestion.value }}</strong>
+                    <el-tag size="small" type="info">{{ affixTypeLabel(suggestion.affixType) }}</el-tag>
                   </div>
-                  <span class="suggestion-example">{{ item.example }}</span>
+                  <span class="suggestion-example">{{ suggestion.example }}</span>
                 </div>
               </template>
             </el-autocomplete>
@@ -205,36 +234,57 @@ const props = defineProps({
   targetKind: { type: String, required: true, validator: value => ['atlas', 'chart', 'heist'].includes(value) }
 })
 
+const emit = defineEmits(['update:profile'])
+
 const statCount = computed(() => Object.keys(props.statKeys).length)
 const suggestionTexts = ['atlas', 'chart', 'heist'].flatMap(kind => affixSuggestionsForKind(kind, 'en')
   .flatMap(entry => [entry.value, entry.pattern, entry.example, ...(entry.variants || [])]).filter(Boolean))
 const localizedCatalog = useLocalizedCatalog([...new Set(suggestionTexts)])
 const fallbackCatalog = ref(new Map())
+const mergedSuggestionCatalog = computed(() => new Map([
+  ...fallbackCatalog.value,
+  ...localizedCatalog.aliases.value
+]))
 
 const analysisResult = ref(null)
 const manualTierSelected = ref(false)
 const referenceTier = ref(defaultReferenceTierFor(props.targetKind, props.profile) || 'top')
+let unmounted = false
 
-const requiredModsList = computed(() => {
-  if (!Array.isArray(props.profile.match.requiredMods)) props.profile.match.requiredMods = []
-  return props.profile.match.requiredMods
-})
+// 为可增删字符串列表维护稳定行 key，避免列表删除中间项时复用错误输入框实例
+let nextModifierKeySeq = 1
+const modifierRowKeys = {
+  blacklist: [],
+  requiredMods: [],
+  whitelist: []
+}
 
+function syncModifierKeys(type, length) {
+  const keys = modifierRowKeys[type]
+  while (keys.length < length) keys.push(`${type}_${nextModifierKeySeq++}`)
+  if (keys.length > length) keys.length = length
+}
+
+function modifierRowKey(type, index) {
+  const keys = modifierRowKeys[type]
+  while (keys.length <= index) keys.push(`${type}_${nextModifierKeySeq++}`)
+  return keys[index]
+}
+
+const blacklistList = computed(() => (
+  Array.isArray(props.profile.match?.blacklist) ? props.profile.match.blacklist : []
+))
+const requiredModsList = computed(() => (
+  Array.isArray(props.profile.match?.requiredMods) ? props.profile.match.requiredMods : []
+))
+const whitelistList = computed(() => (
+  Array.isArray(props.profile.match?.whitelist) ? props.profile.match.whitelist : []
+))
+
+const selectedCount = computed(() => Math.max(1, Number(props.profile.match?.selectedCount) || 1))
 const requiredMaxCount = computed(() => Math.max(1, requiredModsList.value.filter(item => typeof item === 'string' && item.trim()).length || requiredModsList.value.length || 1))
-
-const requiredMode = computed({
-  get: () => props.profile.match.requiredMode === 'atLeast' ? 'atLeast' : 'all',
-  set: value => {
-    props.profile.match.requiredMode = value === 'atLeast' ? 'atLeast' : 'all'
-  }
-})
-
-const requiredCount = computed({
-  get: () => Math.max(1, Number(props.profile.match.requiredCount) || 1),
-  set: value => {
-    props.profile.match.requiredCount = Math.max(1, Number(value) || 1)
-  }
-})
+const requiredMode = computed(() => props.profile.match?.requiredMode === 'atLeast' ? 'atLeast' : 'all')
+const requiredCount = computed(() => Math.max(1, Number(props.profile.match?.requiredCount) || 1))
 
 const isBlacklistFirst = computed(() => props.profile.match?.listPriority === 'blacklist')
 
@@ -249,6 +299,65 @@ const whitelistTooltip = computed(() => (
     ? '当前为黑名单优先：未命中黑名单时，命中任一白名单词缀即无视基底与必出词缀直接通过，并跳过瓦尔宝珠'
     : '当前为白名单优先（最高优先级）：命中任一词缀即无视黑名单、基底与必出词缀直接通过，并跳过瓦尔宝珠（崇高石补满照常执行）'
 ))
+
+function emitMatchPatch(matchPatch) {
+  emit('update:profile', {
+    ...props.profile,
+    match: {
+      ...(props.profile.match || {}),
+      ...matchPatch
+    }
+  })
+}
+
+function readStat(group, key) {
+  const entry = props.profile.match?.[group]?.[key]
+  return entry ? { enabled: Boolean(entry.enabled), value: Number(entry.value) || 0 } : { enabled: false, value: 0 }
+}
+
+function updateStat(group, key, patch) {
+  const existingGroup = props.profile.match?.[group] || {}
+  const current = readStat(group, key)
+  emitMatchPatch({
+    [group]: {
+      ...existingGroup,
+      [key]: { ...current, ...patch }
+    }
+  })
+}
+
+function updateSelectedCount(value) {
+  emitMatchPatch({ selectedCount: Math.max(1, Number(value) || 1) })
+}
+
+function updateRequiredMode(value) {
+  emitMatchPatch({ requiredMode: value === 'atLeast' ? 'atLeast' : 'all' })
+}
+
+function updateRequiredCount(value) {
+  emitMatchPatch({ requiredCount: Math.max(1, Number(value) || 1) })
+}
+
+function addModifier(type) {
+  const current = Array.isArray(props.profile.match?.[type]) ? props.profile.match[type] : []
+  syncModifierKeys(type, current.length)
+  modifierRowKeys[type].push(`${type}_${nextModifierKeySeq++}`)
+  emitMatchPatch({ [type]: [...current, ''] })
+}
+
+function updateModifier(type, index, value) {
+  const current = Array.isArray(props.profile.match?.[type]) ? props.profile.match[type] : []
+  const next = [...current]
+  next[index] = value
+  emitMatchPatch({ [type]: next })
+}
+
+function removeModifier(type, index) {
+  const current = Array.isArray(props.profile.match?.[type]) ? props.profile.match[type] : []
+  if (index < 0 || index >= current.length) return
+  modifierRowKeys[type].splice(index, 1)
+  emitMatchPatch({ [type]: current.filter((_, itemIndex) => itemIndex !== index) })
+}
 
 function handleTierChange(value) {
   manualTierSelected.value = true
@@ -274,10 +383,16 @@ watch(
 
 watch(
   () => props.profile,
-  profile => {
-    manualTierSelected.value = false
-    referenceTier.value = defaultReferenceTierFor(props.targetKind, profile) || 'top'
-  }
+  (profile, previous) => {
+    syncModifierKeys('blacklist', Array.isArray(profile?.match?.blacklist) ? profile.match.blacklist.length : 0)
+    syncModifierKeys('requiredMods', Array.isArray(profile?.match?.requiredMods) ? profile.match.requiredMods.length : 0)
+    syncModifierKeys('whitelist', Array.isArray(profile?.match?.whitelist) ? profile.match.whitelist.length : 0)
+    if (previous == null) {
+      manualTierSelected.value = false
+      referenceTier.value = defaultReferenceTierFor(props.targetKind, profile) || 'top'
+    }
+  },
+  { immediate: true }
 )
 
 watch(hasUberOnlyStatEnabled, enabled => {
@@ -314,12 +429,12 @@ function shapeForLookup(value) {
     .replace(/\(?\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?\)?/g, '#')
 }
 
-function buildTermAliases(match = {}, catalog = new Map()) {
+function buildTermAliases(blacklist, whitelist, requiredMods, catalog = new Map()) {
   if (!catalog || catalog.size === 0) return {}
   const activeTerms = [...new Set([
-    ...(Array.isArray(match.blacklist) ? match.blacklist : []),
-    ...(Array.isArray(match.whitelist) ? match.whitelist : []),
-    ...(Array.isArray(match.requiredMods) ? match.requiredMods : [])
+    ...blacklist,
+    ...whitelist,
+    ...requiredMods
   ].filter(term => typeof term === 'string' && term.trim()))]
   if (!activeTerms.length) return {}
 
@@ -352,58 +467,47 @@ function buildTermAliases(match = {}, catalog = new Map()) {
   return aliases
 }
 
+const activeTermAliases = computed(() => buildTermAliases(
+  blacklistList.value,
+  whitelistList.value,
+  requiredModsList.value,
+  mergedSuggestionCatalog.value
+))
+
 watch(
   () => ({
     kind: props.targetKind,
     serverId: currentServer.id,
     referenceTier: props.targetKind === 'atlas' ? referenceTier.value : null,
-    termAliases: buildTermAliases(props.profile.match, suggestionCatalog()),
+    termAliases: activeTermAliases.value,
     profile: { match: props.profile.match, exalted: props.profile.exalted }
   }),
   input => runner.update(input),
   { deep: true, immediate: true }
 )
 
-onBeforeUnmount(() => runner.dispose())
+onBeforeUnmount(() => {
+  unmounted = true
+  runner.dispose()
+})
 
 onMounted(async () => {
   if (currentServer.id !== 'international') return
   try {
     const result = await electronApi.crafting.searchAffixAliases({ texts: [...new Set(suggestionTexts)] })
+    if (unmounted) return
     const catalog = new Map()
     for (const item of result?.items ?? []) {
       if (item.displayText && item.displayText !== item.text) catalog.set(item.text, { displayText: item.displayText, aliases: item.aliases || [] })
     }
     fallbackCatalog.value = catalog
   } catch {
-    fallbackCatalog.value = new Map()
+    if (!unmounted) fallbackCatalog.value = new Map()
   }
 })
 
-function suggestionCatalog() {
-  return new Map([...fallbackCatalog.value, ...localizedCatalog.aliases.value])
-}
-
-function ensureStat(group, key) {
-  if (!props.profile.match[group][key]) props.profile.match[group][key] = { enabled: false, value: 0 }
-  return props.profile.match[group][key]
-}
-
-const mandatoryStat = key => ensureStat('mandatoryStats', key)
-const optionalStat = key => ensureStat('optionalStats', key)
-
-function addModifier(type) {
-  if (!Array.isArray(props.profile.match[type])) props.profile.match[type] = []
-  props.profile.match[type].push('')
-}
-
-function removeModifier(type, index) {
-  if (!Array.isArray(props.profile.match[type])) return
-  props.profile.match[type].splice(index, 1)
-}
-
 function fetchSuggestions(query, callback) {
-  callback(searchMapAffixSuggestions(props.targetKind, query, 50, undefined, suggestionCatalog()))
+  callback(searchMapAffixSuggestions(props.targetKind, query, 50, undefined, mergedSuggestionCatalog.value))
 }
 
 function affixTypeLabel(type) {

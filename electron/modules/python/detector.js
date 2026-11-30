@@ -119,6 +119,44 @@ async function probeRuntimeAsync(candidate, modules) {
   return info
 }
 
+async function commonPythonPathsAsync() {
+  const paths = [
+    'C:\\Python3\\python.exe',
+    'C:\\Python39\\python.exe',
+    'C:\\Python310\\python.exe',
+    'C:\\Python311\\python.exe',
+    'C:\\Python312\\python.exe',
+    'C:\\Python313\\python.exe',
+    'C:\\Python314\\python.exe',
+    'C:\\Program Files\\Python3\\python.exe',
+    'C:\\Program Files (x86)\\Python3\\python.exe'
+  ]
+  const userRoot = path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python')
+  try {
+    const entries = await fs.promises.readdir(userRoot, { withFileTypes: true })
+    paths.push(...entries
+      .filter((entry) => entry.isDirectory() && /^Python\d+$/i.test(entry.name))
+      .sort((left, right) => right.name.localeCompare(left.name, undefined, { numeric: true }))
+      .map((entry) => path.join(userRoot, entry.name, 'python.exe')))
+  } catch { /* 用户目录中没有独立 Python */ }
+  return [...new Set(paths)]
+}
+
+async function normalizeOverrideAsync(value) {
+  const input = String(value || '').trim()
+  if (!input) return null
+  try {
+    if ((await fs.promises.stat(input)).isDirectory()) return path.join(input, 'python.exe')
+  } catch { /* 允许命令名或尚不可访问的显式路径进入统一探测 */ }
+  return input
+}
+
+function dedupeCandidates(candidates) {
+  return candidates.filter((entry, index, all) => (
+    all.findIndex((candidate) => candidate.path.toLowerCase() === entry.path.toLowerCase()) === index
+  ))
+}
+
 function candidateList() {
   const bundled = path.join(runtimeContext.resourcesPath || '', 'python-runtime', 'python.exe')
   if (runtimeContext.isPackaged) return [{ path: bundled, source: 'bundled' }]
@@ -131,9 +169,25 @@ function candidateList() {
     { path: 'python', source: 'system' },
     ...commonPythonPaths().map((pythonPath) => ({ path: pythonPath, source: 'system' }))
   ].filter(Boolean)
-  return candidates.filter((entry, index, all) => (
-    all.findIndex((candidate) => candidate.path.toLowerCase() === entry.path.toLowerCase()) === index
-  ))
+  return dedupeCandidates(candidates)
+}
+
+async function candidateListAsync() {
+  const bundled = path.join(runtimeContext.resourcesPath || '', 'python-runtime', 'python.exe')
+  if (runtimeContext.isPackaged) return [{ path: bundled, source: 'bundled' }]
+
+  const [override, commonPaths] = await Promise.all([
+    normalizeOverrideAsync(runtimeContext.env?.POE_PYTHON_RUNTIME),
+    commonPythonPathsAsync()
+  ])
+  const candidates = [
+    override && { path: override, source: 'override' },
+    { path: preparedRuntimePath, source: 'prepared' },
+    { path: 'python3', source: 'system' },
+    { path: 'python', source: 'system' },
+    ...commonPaths.map((pythonPath) => ({ path: pythonPath, source: 'system' }))
+  ].filter(Boolean)
+  return dedupeCandidates(candidates)
 }
 
 export function resolvePythonRuntime(requiredModules = []) {
@@ -185,7 +239,7 @@ export function resolvePythonRuntimeAsync(requiredModules = []) {
 
   const pending = (async () => {
     const failures = []
-    for (const candidate of candidateList()) {
+    for (const candidate of await candidateListAsync()) {
       try {
         const info = await probeRuntimeAsync(candidate.path, modules)
         const result = {

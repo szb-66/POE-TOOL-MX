@@ -1,4 +1,5 @@
 node_modules
+nm/
 dist/
 dist-electron/
 dist-electron-*/

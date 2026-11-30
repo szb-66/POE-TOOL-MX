@@ -149,11 +149,12 @@ export function estimateResources(resources, prices, overrides = {}) {
 }
 
 export class CraftingPriceService {
-  constructor({ storageRoot, fetchImpl = fetch, now = () => Date.now(), getRequiredResources = () => [] }) {
+  constructor({ storageRoot, fetchImpl = fetch, now = () => Date.now(), getRequiredResources = () => [], logger = console }) {
     this.storageRoot = storageRoot
     this.fetchImpl = fetchImpl
     this.now = now
     this.getRequiredResources = getRequiredResources
+    this.logger = logger
     this.records = []
     this.fetchedAt = 0
     this.overrides = {}
@@ -172,8 +173,18 @@ export class CraftingPriceService {
       const cached = JSON.parse(await readFile(this.cacheFile, 'utf8'))
       this.records = cached.records.map((record, index) => ({ ...normalizePriceRecord(record, index), source: record.source, validationError: record.validationError || '', warning: record.warning || '' }))
       this.fetchedAt = Number(cached.fetchedAt) || 0
-    } catch {}
-    try { this.overrides = JSON.parse(await readFile(this.overrideFile, 'utf8')) } catch {}
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        this.logger?.warn?.('[crafting/priceService] 读取本地价格缓存失败，已回退为空缓存:', error?.message || error)
+      }
+    }
+    try {
+      this.overrides = JSON.parse(await readFile(this.overrideFile, 'utf8'))
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        this.logger?.warn?.('[crafting/priceService] 读取本地价格覆盖配置失败，已回退为空覆盖:', error?.message || error)
+      }
+    }
     return this.getSnapshot()
   }
 

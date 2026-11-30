@@ -27,7 +27,7 @@ export function parseHeistAffixes(html) {
 
 async function main() {
   const sources = await Promise.all(SOURCE_URLS.map(async url => {
-    const response = await fetch(url)
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
     if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
     const mods = parseHeistAffixes(await response.text())
     if (!mods.length) throw new Error(`${url}: 可洗词缀为空`)

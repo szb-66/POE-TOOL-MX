@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../../shared/serverStorage.js'
 export const TOOL_SITES_STORAGE_KEY = 'toolSiteDirectory'
 export const TOOL_SITES_STORAGE_VERSION = 1
 

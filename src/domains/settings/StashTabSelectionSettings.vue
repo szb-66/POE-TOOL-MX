@@ -81,7 +81,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
-import { STASH_TAB_TYPES, normalizeStashTabSelection } from '@/utils/stashTabSelection'
+import { STASH_TAB_TYPES, normalizeStashTabSelection } from '../../../shared/stashTabSelection.js'
 import { useSettingsStore } from './settingsStore'
 
 const emit = defineEmits(['configured'])

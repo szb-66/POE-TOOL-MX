@@ -52,7 +52,7 @@ import _m8_path from 'node:path'
 import { getServer as _m8_getServer, serverContext as _m8_serverContext, serverStorageKey as _m8_serverStorageKey } from '../shared/serverMode.js'
 import { ServerModeController as _m8_ServerModeController } from '../electron/modules/app/serverMode.js'
 import { serverChannelFailure as _m8_serverChannelFailure, installServerIpcPolicy as _m8_installServerIpcPolicy, serverShortcutAllowed as _m8_serverShortcutAllowed } from '../electron/modules/app/serverIpcPolicy.js'
-import { createServerStorage as _m8_createServerStorage } from '../src/utils/serverStorage.js'
+import { createServerStorage as _m8_createServerStorage } from '../shared/serverStorage.js'
 import { parseItemInfo as _m8_parseItemInfo } from '../electron/modules/item/parser.js'
 import { normalizeItemTextLanguage as _m8_normalizeItemTextLanguage } from '../shared/itemTextLanguage.js'
 import { PoeCnTradeClient as _m8_PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
@@ -107,8 +107,8 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
     const bagStore = { ...JSON.parse(disk.get('bag')), saveSettings: () => { writes++; disk.set('bag', JSON.stringify(bagStore)) } }
     const api = { events: new Proxy({}, { get: () => () => () => {} }) }
     const bagText = source('src/utils/bagService.js')
-    const bagStart = bagText.indexOf('export async function initBagAutomation(')
-    const bagDeclaration = bagText.slice(bagStart, bagText.indexOf('\nexport function disposeBagAutomation', bagStart)).replace('export ', '')
+    const bagStart = bagText.indexOf('export function ensureBagAutomationListeners(')
+    const bagDeclaration = bagText.slice(bagStart, bagText.indexOf('\nexport function disposeBagAutomation', bagStart)).replaceAll('export ', '')
     const initBagAutomation = new Function('useBagStore', 'electronApi', 'startBagDetection', `let initialized = false; let disposers = []; ${bagDeclaration}; return initBagAutomation`)(
       () => bagStore, api, async () => { starts++ })
     const stores = {}
@@ -248,8 +248,8 @@ test('战斗辅助被动喝药与主动循环的开关状态在重启时保持�
 
 test('国际服启动监听背包状态但不恢复入库检测或写入持久配置', async () => {
   const text = source('src/utils/bagService.js')
-  const start = text.indexOf('export async function initBagAutomation(')
-  const declaration = text.slice(start, text.indexOf('\nexport function disposeBagAutomation', start)).replace('export ', '')
+  const start = text.indexOf('export function ensureBagAutomationListeners(')
+  const declaration = text.slice(start, text.indexOf('\nexport function disposeBagAutomation', start)).replaceAll('export ', '')
   let starts = 0, saves = 0
   const store = { moduleEnabled: true, allflameReceiverEnabled: true, saveSettings: () => saves++ }
   const api = { events: new Proxy({}, { get: () => () => () => {} }) }
@@ -881,6 +881,7 @@ test('国际服脚本与通信文件单独保存，国服默认路径兼容', t 
     fs.rmSync(root, { recursive: true, force: true })
   })
   const original = watcher.getFilePaths()
+  watcher.ensureDirectory()
   fs.writeFileSync(original.itemInfoFile, 'cn-content')
   watcher.configureDirectory(path.join(root, 'servers/international/automation'))
   const international = watcher.getFilePaths()
@@ -1616,7 +1617,7 @@ await (async () => {
   const runInNewContext = _m13_runInNewContext
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const managerSource = readFileSync(
-  new URL('../electron/modules/window/manager.js', import.meta.url),
+  new URL('../electron/modules/window/mainWindow.js', import.meta.url),
   'utf8'
 )
 

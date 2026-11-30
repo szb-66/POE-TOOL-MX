@@ -1,11 +1,26 @@
 import { feedbackApiUrl, feedbackAttachmentUrl } from './config.js'
 import { responsePayload, safeCloudError } from './auth.js'
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
+const DEFAULT_UPLOAD_TIMEOUT_MS = 60_000
+
 export class FeedbackCloudClient {
-  constructor({ config, auth, fetchImpl = globalThis.fetch }) {
+  constructor({
+    config,
+    auth,
+    fetchImpl = globalThis.fetch,
+    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    uploadTimeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS
+  }) {
     this.config = config
     this.auth = auth
     this.fetch = fetchImpl
+    this.requestTimeoutMs = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+      ? requestTimeoutMs
+      : DEFAULT_REQUEST_TIMEOUT_MS
+    this.uploadTimeoutMs = Number.isFinite(uploadTimeoutMs) && uploadTimeoutMs > 0
+      ? uploadTimeoutMs
+      : DEFAULT_UPLOAD_TIMEOUT_MS
   }
 
   async authenticatedRequest(makeRequest) {
@@ -19,10 +34,11 @@ export class FeedbackCloudClient {
     return { response, session }
   }
 
-  async request(pathname, { method = 'GET', body, allowNotFound = false } = {}) {
+  async request(pathname, { method = 'GET', body, allowNotFound = false, timeoutMs = this.requestTimeoutMs } = {}) {
     const { response } = await this.authenticatedRequest(session => this.fetch(feedbackApiUrl(this.config, pathname), {
       method,
       redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
       headers: { Authorization: `Bearer ${session.accessToken}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     }))
@@ -37,8 +53,11 @@ export class FeedbackCloudClient {
     try {
       const uploadUrl = feedbackAttachmentUrl(this.config, signed.uploadUrl)
       const uploaded = await this.fetch(uploadUrl, {
-        method: 'PUT', redirect: 'error',
-        headers: { 'Content-Type': mimeType, 'Content-Length': String(body.length) }, body
+        method: 'PUT',
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.uploadTimeoutMs),
+        headers: { 'Content-Type': mimeType, 'Content-Length': String(body.length) },
+        body
       })
       if (!uploaded.ok) throw safeCloudError(await responsePayload(uploaded), uploaded.status)
     } catch (error) {

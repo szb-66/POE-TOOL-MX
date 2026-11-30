@@ -208,7 +208,11 @@ test('外部严格清理完成后 before-quit 不重复执行清理', () => {
 })
 
 test('主进程接入统一退出控制且不会扫描终止系统中的其他 Python', () => {
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const main = [
+    readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  ].join('\n')
   const pythonProcess = readFileSync(new URL('../electron/modules/python/process.js', import.meta.url), 'utf8')
 
   assert.match(main, /createShutdownController/)
@@ -342,8 +346,8 @@ test('页面缓存失效失败时不拉起新实例，也不清除或伪造原�
 })
 
 test('主进程只清理主窗口页面缓存并接入正式版与开发版重启路径', () => {
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const main = readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8')
+  const manager = readFileSync(new URL('../electron/modules/window/mainWindow.js', import.meta.url), 'utf8')
 
   assert.match(main, /createApplicationRestartController/)
   assert.match(main, /webContents\.session\.clearCache\(\)/)
@@ -1004,7 +1008,10 @@ test('设置默认手动更新与 CNB 来源并持久化、重置和同步到主
 test('三处入口统一安全 Markdown 发布说明并保留更新进度', () => {
   const main = source('../src/main.js')
   const runtime = source('../src/startup/mainRuntime.js')
-  const view = source('../src/domains/settings/SettingsView.vue')
+  const view = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/SystemSettingsPanel.vue')
+  ].join('\n')
   const titleBar = source('../src/components/Layout/TitleBar.vue')
   const releaseNotes = source('../src/components/common/ReleaseNotesContent.vue')
   assert.match(main, /element-plus\/es\/components\/message-box\/style\/css/)
@@ -1260,11 +1267,13 @@ test('地图订阅建立后关闭，迟到日志就绪不能恢复区域或草�
 
 test('主窗口创建之前不等待日志与地图初始化，前端保留后台就绪等待', async () => {
   const main = await readFile(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const postWindow = await readFile(new URL('../electron/bootstrap/registerAllIpc.js', import.meta.url), 'utf8')
   const readyBody = main.slice(main.indexOf('async function startApplication()'))
   const windowIndex = readyBody.indexOf('createApplicationWindow()')
   assert.ok(windowIndex >= 0)
-  assert.ok(readyBody.indexOf('clientEventsService.initialize()') > windowIndex)
-  assert.ok(readyBody.indexOf('mapTrackerService.initialize()') > windowIndex)
+  assert.ok(readyBody.indexOf('schedulePostWindowServices(') > windowIndex)
+  assert.ok(postWindow.indexOf('clientEventsService.initialize()') >= 0)
+  assert.ok(postWindow.indexOf('mapTrackerService.initialize()') >= 0)
   const runtime = await readFile(new URL('../src/startup/mainRuntime.js', import.meta.url), 'utf8')
   assert.match(runtime, /getStatus\(\{ waitForReady: true \}\)/)
   assert.ok(runtime.indexOf('await backgroundReady') < runtime.indexOf('markMainRuntimeSettled(warnings)'))

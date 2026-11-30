@@ -27,11 +27,11 @@ import _m4_path from 'node:path'
 import { parseItemInfo as _m4_parseItemInfo } from '../electron/modules/item/parser.js'
 import { loadTradeCatalog as _m4_loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
 import { createPriceCheckModel as _m4_createPriceCheckModel } from '../electron/modules/priceCheck/query.js'
-import { ITEM_FORMAT_EXAMPLES as _m4_ITEM_FORMAT_EXAMPLES, CHART_FORMAT_EXAMPLES as _m4_CHART_FORMAT_EXAMPLES, MAP_FORMAT_EXAMPLES as _m4_MAP_FORMAT_EXAMPLES, SUPPORTED_FORMAT_EXAMPLES as _m4_SUPPORTED_FORMAT_EXAMPLES } from '../src/utils/supportedItemFormats.js'
+import { ITEM_FORMAT_EXAMPLES as _m4_ITEM_FORMAT_EXAMPLES, CHART_FORMAT_EXAMPLES as _m4_CHART_FORMAT_EXAMPLES, MAP_FORMAT_EXAMPLES as _m4_MAP_FORMAT_EXAMPLES, SUPPORTED_FORMAT_EXAMPLES as _m4_SUPPORTED_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import { toGlobalDipPoint as _m4_toGlobalDipPoint } from '../electron/modules/window/coordinates.js'
 import { validateCraftingConfig as _m4_validateCraftingConfig } from '../src/utils/validation.js'
 import { validateShortcuts as _m4_validateShortcuts } from '../src/utils/shortcutValidator.js'
-import { toElectronAccelerator as _m4_toElectronAccelerator } from '../src/utils/electronAccelerator.js'
+import { toElectronAccelerator as _m4_toElectronAccelerator } from '../shared/electronAccelerator.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readPersistentTab as _m5_readPersistentTab, readPersistentTabMap as _m5_readPersistentTabMap, writePersistentTab as _m5_writePersistentTab, writePersistentTabMap as _m5_writePersistentTabMap } from '../src/utils/tabPersistence.js'
@@ -683,12 +683,12 @@ test('取件快照广播处理不再回推控制浮窗运行时', () => {
 })
 
 test('主进程在取件完成或停止时广播取件后快照', () => {
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
-  const start = main.indexOf('new ChaosRecipeAutomationManager')
-  const segment = main.slice(start, main.indexOf('chaosRecipeService = new ChaosRecipeService'))
+  const services = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  const start = services.indexOf('new ChaosRecipeAutomationManager')
+  const segment = services.slice(start, services.indexOf('container.chaosRecipeService = new ChaosRecipeService'))
   assert.match(segment, /onStatusChange:\s*\(payload\)\s*=>/)
   assert.match(segment, /payload\?\.event\s*!==\s*'completed'\s*&&\s*payload\?\.event\s*!==\s*'stopped'/)
-  assert.match(segment, /webContents\.send\('chaos-recipe-snapshot-updated',\s*chaosRecipeService\?\.snapshot\)/)
+  assert.match(segment, /webContents\.send\('chaos-recipe-snapshot-updated',\s*container\.chaosRecipeService\?\.snapshot\)/)
 })
 
 test('取件完成后不再自动请求网络刷新仓库', async () => {

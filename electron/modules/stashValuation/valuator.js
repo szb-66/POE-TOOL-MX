@@ -1,0 +1,486 @@
+import { normalizeNameKey, resolveIconUrl } from './priceProvider.js'
+
+const CLUSTER_BASES = new Set([
+  'small cluster jewel',
+  'medium cluster jewel',
+  'large cluster jewel'
+])
+
+function readPropertyNumber(properties, targetName) {
+  if (!Array.isArray(properties)) return null
+  const target = targetName.toLowerCase()
+  for (const prop of properties) {
+    if (String(prop?.name || '').trim().toLowerCase() !== target) continue
+    const raw = String(prop?.values?.[0] || '')
+    const match = raw.match(/-?\d+/)
+    if (match) return Number(match[0])
+  }
+  return null
+}
+
+function linkBucket(links) {
+  const count = Number(links) || 0
+  if (count >= 6) return 6
+  if (count === 5) return 5
+  return 0
+}
+
+function pickConservativeCandidate(candidates) {
+  if (!candidates.length) return null
+  const reliable = candidates.filter((entry) => !entry.lowConfidence)
+  const pool = reliable.length > 0 ? reliable : candidates
+  const plain = pool.filter((entry) => !entry.variant)
+  if (plain.length > 0) {
+    plain.sort((a, b) => (b.listingCount || 0) - (a.listingCount || 0))
+    return plain[0]
+  }
+  // 全部候选均含变体时，取可靠池中的保守下限价，防止特殊变体高价误导总资产
+  const sorted = [...pool].sort((a, b) => a.chaosValue - b.chaosValue)
+  return sorted[0]
+}
+
+function matchUniqueItem(item, catalog) {
+  if (!item.identified) {
+    return {
+      matched: false,
+      category: 'unique',
+      valuationKey: `unpriced:unid-unique:${normalizeNameKey(item.baseType || item.typeLine)}`,
+      displayName: item.baseType || item.typeLine || 'Unidentified Unique',
+      displayVariant: '未鉴定暗金',
+      unpricedReason: '未鉴定暗金，无法确认具体条目'
+    }
+  }
+
+  const nameKey = normalizeNameKey(item.name)
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+  const isMap = baseKey.includes('map') || readPropertyNumber(item.properties, 'Map Tier') !== null
+
+  if (isMap) {
+    const mapCandidates = catalog.indexes.uniqueMaps?.[nameKey] || []
+    if (mapCandidates.length > 0) {
+      const picked = pickConservativeCandidate(mapCandidates)
+      if (picked) {
+        return {
+          matched: true,
+          entry: picked,
+          category: 'map',
+          confidence: 'estimated',
+          valuationKey: `unique-map:${nameKey}`,
+          displayName: item.name || picked.name,
+          displayVariant: item.baseType || ''
+        }
+      }
+    }
+  }
+
+  const rawCandidates = catalog.indexes.uniques?.[`${nameKey}::${baseKey}`]
+    || catalog.indexes.uniques?.[nameKey]
+    || []
+
+  if (!rawCandidates.length) {
+    return {
+      matched: false,
+      category: 'unique',
+      valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
+      displayName: item.name || item.baseType,
+      displayVariant: item.baseType && item.name && item.baseType !== item.name ? item.baseType : '',
+      unpricedReason: 'poe.ninja 暂无该暗金报价'
+    }
+  }
+
+  const links = linkBucket(item.maxLinks)
+  const linkMatched = rawCandidates.filter((entry) => linkBucket(entry.links) === links)
+  const effectivePool = linkMatched.length > 0
+    ? linkMatched
+    : rawCandidates.filter((entry) => linkBucket(entry.links) === 0)
+  const picked = pickConservativeCandidate(effectivePool.length > 0 ? effectivePool : rawCandidates)
+
+  if (!picked) {
+    return {
+      matched: false,
+      category: 'unique',
+      valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
+      displayName: item.name || item.baseType,
+      displayVariant: '',
+      unpricedReason: 'poe.ninja 暂无该暗金报价'
+    }
+  }
+
+  const linkLabel = links >= 5 ? `${links}L` : ''
+  const variantParts = [
+    item.baseType && item.baseType !== item.name ? item.baseType : '',
+    linkLabel,
+    item.isRelic ? '烫金' : ''
+  ].filter(Boolean)
+
+  return {
+    matched: true,
+    entry: picked,
+    category: 'unique',
+    confidence: 'estimated',
+    valuationKey: `unique:${nameKey}:${baseKey}:${links}l`,
+    displayName: item.name || picked.name,
+    displayVariant: variantParts.join(' · ')
+  }
+}
+
+function matchSkillGem(item, catalog) {
+  const gemName = item.baseType || item.typeLine || item.name
+  const nameKey = normalizeNameKey(gemName)
+  const level = readPropertyNumber(item.properties, 'Level') ?? 1
+  const quality = readPropertyNumber(item.properties, 'Quality') ?? 0
+  const corrupted = Boolean(item.corrupted)
+  const variantLabel = `${level}/${quality}${corrupted ? 'c' : ''}`
+
+  const candidates = catalog.indexes.gems?.[nameKey] || []
+  if (!candidates.length) {
+    return {
+      matched: false,
+      category: 'gem',
+      valuationKey: `unpriced:gem:${nameKey}:${variantLabel}`,
+      displayName: gemName,
+      displayVariant: variantLabel,
+      unpricedReason: 'poe.ninja 暂无该技能宝石报价'
+    }
+  }
+
+  const reliable = candidates.filter((entry) => !entry.lowConfidence)
+  const pool = reliable.length > 0 ? reliable : candidates
+
+  // 优先精确匹配腐化状态，再按最接近且不超过当前等级/品质的档位匹配
+  const sameCorrupt = pool.filter((entry) => Boolean(entry.corrupted) === corrupted)
+  const corruptPool = sameCorrupt.length > 0 ? sameCorrupt : pool.filter((entry) => !entry.corrupted)
+  const searchPool = corruptPool.length > 0 ? corruptPool : pool
+
+  const exact = searchPool.find(
+    (entry) => (entry.gemLevel || 1) === level && (entry.gemQuality || 0) === quality
+  )
+  let picked = exact || null
+
+  if (!picked) {
+    const eligible = searchPool.filter(
+      (entry) => (entry.gemLevel || 1) <= level && (entry.gemQuality || 0) <= quality
+    )
+    if (eligible.length > 0) {
+      eligible.sort((a, b) => {
+        const lvlDiff = (b.gemLevel || 1) - (a.gemLevel || 1)
+        if (lvlDiff !== 0) return lvlDiff
+        const qualDiff = (b.gemQuality || 0) - (a.gemQuality || 0)
+        if (qualDiff !== 0) return qualDiff
+        return (b.listingCount || 0) - (a.listingCount || 0)
+      })
+      picked = eligible[0]
+    }
+  }
+
+  if (!picked) {
+    // 仍无更低档位时（例如 1 级无品质宝石），仅当存在低价基础档（<= 1级或 <= 20级最低价）才取最低档
+    const sorted = [...searchPool].sort((a, b) => {
+      const distA = Math.abs((a.gemLevel || 1) - level) * 10 + Math.abs((a.gemQuality || 0) - quality)
+      const distB = Math.abs((b.gemLevel || 1) - level) * 10 + Math.abs((b.gemQuality || 0) - quality)
+      if (distA !== distB) return distA - distB
+      return a.chaosValue - b.chaosValue
+    })
+    picked = sorted[0]
+  }
+
+  return {
+    matched: Boolean(picked),
+    entry: picked,
+    category: 'gem',
+    confidence: 'estimated',
+    valuationKey: `gem:${nameKey}:${level}:${quality}:${corrupted ? 1 : 0}`,
+    displayName: gemName,
+    displayVariant: variantLabel
+  }
+}
+
+function matchMapItem(item, catalog) {
+  const tier = readPropertyNumber(item.properties, 'Map Tier')
+  if (tier === null) return null
+
+  const typeText = `${item.typeLine || ''} ${item.baseType || ''}`.trim()
+  const lowered = typeText.toLowerCase()
+  const isBlightRavaged = lowered.includes('blight-ravaged')
+  const isBlighted = !isBlightRavaged && lowered.includes('blighted')
+
+  if (isBlightRavaged) {
+    const entry = catalog.indexes.blightedRavagedMaps?.[String(tier)]
+    if (entry) {
+      return {
+        matched: true,
+        entry,
+        category: 'map',
+        confidence: 'estimated',
+        valuationKey: `map:blight-ravaged:t${tier}`,
+        displayName: `Blight-ravaged Map (T${tier})`,
+        displayVariant: item.baseType || ''
+      }
+    }
+  }
+
+  if (isBlighted) {
+    const entry = catalog.indexes.blightedMaps?.[String(tier)]
+    if (entry) {
+      return {
+        matched: true,
+        entry,
+        category: 'map',
+        confidence: 'estimated',
+        valuationKey: `map:blighted:t${tier}`,
+        displayName: `Blighted Map (T${tier})`,
+        displayVariant: item.baseType || ''
+      }
+    }
+  }
+
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+  const candidates = catalog.indexes.maps?.[baseKey] || []
+  if (candidates.length > 0) {
+    const tierFiltered = candidates.filter((entry) => entry.mapTier == null || entry.mapTier === tier)
+    const picked = pickConservativeCandidate(tierFiltered.length > 0 ? tierFiltered : candidates)
+    if (picked) {
+      return {
+        matched: true,
+        entry: picked,
+        category: 'map',
+        confidence: 'estimated',
+        valuationKey: `map:${baseKey}:t${tier}`,
+        displayName: item.baseType || item.typeLine,
+        displayVariant: `T${tier}`
+      }
+    }
+  }
+
+  return {
+    matched: false,
+    category: 'map',
+    valuationKey: `unpriced:map:${baseKey}:t${tier}`,
+    displayName: item.baseType || item.typeLine,
+    displayVariant: `T${tier}`,
+    unpricedReason: '普通异界地图在 poe.ninja 无独立底价'
+  }
+}
+
+function matchClusterJewel(item, catalog) {
+  const baseKey = normalizeNameKey(item.baseType || item.typeLine)
+  if (!CLUSTER_BASES.has(baseKey)) return null
+
+  const enchants = Array.isArray(item.enchantMods) ? item.enchantMods : []
+  let passiveCount = null
+  let grantText = ''
+  for (const line of enchants) {
+    const passivesMatch = line.match(/Adds\s+(\d+)\s+Passive Skills/i)
+    if (passivesMatch) passiveCount = Number(passivesMatch[1])
+    const grantMatch = line.match(/Added Small Passive Skills grant:\s*(.+)$/i)
+    if (grantMatch) grantText = grantMatch[1].trim()
+  }
+
+  if (!grantText) return null
+  const clusterKey = `${baseKey}::${normalizeNameKey(grantText)}`
+  const candidates = catalog.indexes.clusters?.[clusterKey] || []
+  if (!candidates.length) {
+    return {
+      matched: false,
+      category: 'cluster',
+      valuationKey: `unpriced:cluster:${baseKey}:${normalizeNameKey(grantText)}:${passiveCount || 0}`,
+      displayName: item.baseType || item.typeLine,
+      displayVariant: `${passiveCount ? `${passiveCount}天赋 · ` : ''}ilvl ${item.ilvl || '?'} · ${grantText}`,
+      unpricedReason: 'poe.ninja 暂无该星团组合报价'
+    }
+  }
+
+  const passiveMatched = passiveCount
+    ? candidates.filter((entry) => {
+        const m = String(entry.variant || '').match(/(\d+)/)
+        return m && Number(m[1]) === passiveCount
+      })
+    : candidates
+  const pool = passiveMatched.length > 0 ? passiveMatched : candidates
+  const ilvlEligible = pool.filter((entry) => (entry.levelRequired || 1) <= (item.ilvl || 1))
+  const finalPool = ilvlEligible.length > 0 ? ilvlEligible : pool
+  finalPool.sort((a, b) => (b.levelRequired || 0) - (a.levelRequired || 0))
+  const picked = finalPool[0]
+
+  return {
+    matched: Boolean(picked),
+    entry: picked,
+    category: 'cluster',
+    confidence: 'estimated',
+    valuationKey: `cluster:${baseKey}:${normalizeNameKey(grantText)}:${passiveCount || 0}:ilvl${picked?.levelRequired || 1}`,
+    displayName: `${item.baseType || item.typeLine} (${grantText})`,
+    displayVariant: `${passiveCount ? `${passiveCount}天赋 · ` : ''}ilvl ${item.ilvl || '?'}`
+  }
+}
+
+export function matchSingleItem(item, catalog) {
+  const exactMap = catalog.indexes?.exactByName || {}
+
+  // 1. 优先尝试精确标准化物品（通货/精华/碎片/圣甲虫/命运卡/化石/圣油/雾玉/纹身/预兆/邀请/野兽等）
+  const nameCandidates = [item.baseType, item.typeLine, item.name].filter(Boolean)
+  if (item.frameType !== 3 && item.frameType !== 4 && item.frameType !== 9) {
+    for (const candidate of nameCandidates) {
+      const exact = exactMap[normalizeNameKey(candidate)]
+      if (exact) {
+        return {
+          matched: true,
+          entry: exact,
+          category: exact.category,
+          confidence: 'exact',
+          valuationKey: `exact:${normalizeNameKey(exact.name)}`,
+          displayName: exact.name,
+          displayVariant: ''
+        }
+      }
+    }
+  }
+
+  // 2. 暗金装备 / 烫金暗金
+  if (item.frameType === 3 || item.frameType === 9) {
+    return matchUniqueItem(item, catalog)
+  }
+
+  // 3. 技能宝石
+  if (item.frameType === 4) {
+    return matchSkillGem(item, catalog)
+  }
+
+  // 4. 异界地图（含菌潮图 / 菌潮毁灭图）
+  const mapResult = matchMapItem(item, catalog)
+  if (mapResult) return mapResult
+
+  // 5. 星团珠宝
+  const clusterResult = matchClusterJewel(item, catalog)
+  if (clusterResult) return clusterResult
+
+  // 6. 未命中物品（如稀有自制装、魔法装备、特殊任务品等）
+  const fallbackName = item.name || item.baseType || item.typeLine || 'Unknown Item'
+  const reason = (item.frameType === 1 || item.frameType === 2)
+    ? '魔法/稀有装备受词缀影响大，不自动估价'
+    : 'poe.ninja 暂无该物品公开报价'
+
+  return {
+    matched: false,
+    category: 'unpriced',
+    valuationKey: `unpriced:${normalizeNameKey(fallbackName)}:${normalizeNameKey(item.baseType)}`,
+    displayName: fallbackName,
+    displayVariant: item.baseType && item.baseType !== fallbackName ? item.baseType : '',
+    unpricedReason: reason
+  }
+}
+
+/**
+ * 基于 LocalizationService 的 active entries 构建 EN -> ZH 物品名称映射表。
+ */
+export function buildEnToZhNameMap(entries = []) {
+  const map = new Map()
+  if (!Array.isArray(entries)) return map
+  for (const entry of entries) {
+    if (!entry || entry.kind !== 'dat') continue
+    const en = String(entry.en || '').trim()
+    const zh = String(entry.cn || entry.tw || '').trim()
+    if (!en || !zh || en === zh) continue
+    if (/^\[DO NOT USE\]/i.test(en)) continue
+    const table = String(entry.table || '').toLowerCase()
+    const field = String(entry.field || '').toLowerCase()
+    if (field !== 'name' && field !== 'text' && field !== 'text2') continue
+    const priority = table.includes('baseitemtypes')
+      ? 3
+      : (table.includes('words') || table.includes('unique') || table.includes('skillgems'))
+        ? 2
+        : 1
+    const key = normalizeNameKey(en)
+    const prev = map.get(key)
+    if (!prev || priority > prev.priority) {
+      map.set(key, { zh, priority })
+    }
+  }
+  const resolved = new Map()
+  for (const [key, value] of map.entries()) resolved.set(key, value.zh)
+  return resolved
+}
+
+/**
+ * 将多个仓库页的原始物品匹配价格、按 valuationKey 跨页聚合，并附加中文译名。
+ */
+export function valuateStashItems({
+  tabResults = [],
+  priceCatalog,
+  enToZhMap = null
+} = {}) {
+  const catalog = priceCatalog || { chaosPerDivine: 0, indexes: { exactByName: {} } }
+  const chaosPerDivine = Number(catalog.chaosPerDivine) || 0
+  const aggregated = new Map()
+
+  const lookupZh = (name, baseType) => {
+    if (!(enToZhMap instanceof Map) || enToZhMap.size === 0) return ''
+    return enToZhMap.get(normalizeNameKey(name))
+      || (baseType ? enToZhMap.get(normalizeNameKey(baseType)) : '')
+      || ''
+  }
+
+  for (const result of Array.isArray(tabResults) ? tabResults : []) {
+    const tab = result?.tab || {}
+    const items = Array.isArray(result?.items) ? result.items : []
+    for (const rawItem of items) {
+      const matched = matchSingleItem(rawItem, catalog)
+      const key = matched.valuationKey
+      const stackSize = Math.max(1, Number(rawItem.stackSize) || 1)
+      const unitChaos = matched.matched && matched.entry ? Number(matched.entry.chaosValue) || 0 : 0
+      const existing = aggregated.get(key)
+
+      if (!existing) {
+        const displayName = matched.displayName || rawItem.name || rawItem.baseType || rawItem.typeLine
+        const zhName = lookupZh(displayName, rawItem.baseType)
+        aggregated.set(key, {
+          valuationKey: key,
+          name: displayName,
+          zhName,
+          baseType: rawItem.baseType || rawItem.typeLine || '',
+          displayVariant: matched.displayVariant || '',
+          category: matched.category || 'unpriced',
+          confidence: matched.matched ? (matched.confidence || 'exact') : 'unpriced',
+          lowConfidence: Boolean(matched.entry?.lowConfidence),
+          listingCount: matched.entry?.listingCount ?? null,
+          unpricedReason: matched.matched ? '' : (matched.unpricedReason || '暂无报价'),
+          icon: resolveIconUrl(matched.entry?.icon || rawItem.icon || ''),
+          detailsId: matched.entry?.detailsId || '',
+          exchangeType: matched.entry?.exchangeType || '',
+          unitChaos: Number(unitChaos.toFixed(4)),
+          unitDivine: chaosPerDivine > 0 && unitChaos > 0 ? Number((unitChaos / chaosPerDivine).toFixed(4)) : 0,
+          change7d: matched.entry?.change7d ?? null,
+          stackSize,
+          totalChaos: Number((unitChaos * stackSize).toFixed(4)),
+          source: matched.entry?.source || '',
+          tabBreakdown: [
+            {
+              tabId: String(tab.id || rawItem.tabId || ''),
+              tabName: String(tab.name || rawItem.tabName || ''),
+              stackSize
+            }
+          ]
+        })
+      } else {
+        existing.stackSize += stackSize
+        existing.totalChaos = Number((existing.unitChaos * existing.stackSize).toFixed(4))
+        const tabId = String(tab.id || rawItem.tabId || '')
+        const tabEntry = existing.tabBreakdown.find((entry) => entry.tabId === tabId)
+        if (tabEntry) {
+          tabEntry.stackSize += stackSize
+        } else {
+          existing.tabBreakdown.push({
+            tabId,
+            tabName: String(tab.name || rawItem.tabName || ''),
+            stackSize
+          })
+        }
+      }
+    }
+  }
+
+  const items = [...aggregated.values()].sort((a, b) => b.totalChaos - a.totalChaos)
+  return {
+    chaosPerDivine,
+    items
+  }
+}

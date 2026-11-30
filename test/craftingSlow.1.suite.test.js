@@ -1,12 +1,15 @@
 import _m0_test from 'node:test'
 import _m0_assert from 'node:assert/strict'
 import { readFileSync as _m0_readFileSync } from 'node:fs'
+import { fileURLToPath as _shared_fileURLToPath } from 'node:url'
 import { createServer as _m0_createServer } from 'vite'
-import { normalizeModuleTwo as _m0_normalizeModuleTwo } from '../src/domains/items/affixConfig.js'
+import { buildCraftingRuntimeConfig as _shared_buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig as _shared_buildMapRollingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
+const _SHARED_SCRIPTS_DIR = _shared_fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
+import { normalizeModuleTwo as _m0_normalizeModuleTwo } from '../shared/affixConfig.js'
 import { cleanMigratedChartConfig as _m0_cleanMigratedChartConfig, cleanMigratedMapConfig as _m0_cleanMigratedMapConfig, createDefaultChartConfig as _m0_createDefaultChartConfig, createDefaultMapConfig as _m0_createDefaultMapConfig } from '../src/utils/mapPresetMigration.js'
 import { CURRENCY_NAMES as _m0_CURRENCY_NAMES } from '../src/utils/constants.js'
 import { CURRENCY_POSITION_KEYS as _m0_CURRENCY_POSITION_KEYS, createEmptyCurrencyPositions as _m0_createEmptyCurrencyPositions } from '../src/utils/environmentDefaults.js'
-import { buildCraftingCurrencyPreflight as _m0_buildCraftingCurrencyPreflight, buildMapCurrencyPreflight as _m0_buildMapCurrencyPreflight } from '../src/utils/currencyPreflight.js'
+import { buildCraftingCurrencyPreflight as _m0_buildCraftingCurrencyPreflight, buildMapCurrencyPreflight as _m0_buildMapCurrencyPreflight } from '../shared/currencyPreflight.js'
 import { collectCraftingConfigurationIssues as _m0_collectCraftingConfigurationIssues, collectMapConfigurationIssues as _m0_collectMapConfigurationIssues } from '../src/domains/configurationGuide/configurationIssues.js'
 import { CraftingCurrencyUsageLedger as _m0_CraftingCurrencyUsageLedger } from '../electron/modules/python/currencyUsageLedger.js'
 import _m1_test from 'node:test'
@@ -105,7 +108,7 @@ test('页面只在点金石模式显示高阶点金石选项', () => {
   const mapHeader = source('../src/domains/map/components/MapRollingHeader.vue')
   assert.match(itemView, /v-if="form\.mode === 'alchemy'"[\s\S]*?v-model="form\.enableBinding"[\s\S]*?使用高阶点金石/)
   assert.match(mapView, /:show-currency-options="activeKind !== 'heist'"/)
-  assert.match(mapHeader, /v-if="showCurrencyOptions && profile\.method === 'alchemy'"[\s\S]*?v-model="profile\.binding\.enabled"[\s\S]*?使用高阶点金石/)
+  assert.match(mapHeader, /v-if="showCurrencyOptions && profile\.method === 'alchemy'"[\s\S]*?:model-value="Boolean\(profile\.binding\?\.enabled\)"[\s\S]*?@update:model-value="updateBindingEnabled"[\s\S]*?使用高阶点金石/)
 })
 
 test('高阶点金石拥有独立坐标和中文名称', () => {
@@ -162,42 +165,41 @@ test('高阶点金石坐标缺失时使用结构化配置问题阻止启动', ()
   assert.equal(mapIssues.some(issue => issue.id === 'currency.alchemy'), false)
 })
 
-test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript, generateMapRollingScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const common = {
-      globalShortcuts: { end: 'Alt+3' },
-      currencyPositions: { wisdom: { x: 1, y: 1 }, scouring: { x: 2, y: 2 }, alchemy: { x: 3, y: 3 }, binding: { x: 4, y: 4 } },
-      operationDelayMs: 50,
-      fixedTiming: {},
-      filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
-      stashTabSelection: { enabled: false }
-    }
-    const itemScript = generatePythonScript({
-      ...common,
-      itemPosition: { x: 30, y: 40 },
-      preset: {
-        checkInitialItem: false,
-        moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true, affixGroups: [] },
-        moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
-      }
-    })
-    const requiredCurrencies = script => JSON.parse(JSON.parse(script.match(/^required_currency_types = json\.loads\((.+)\)/m)[1]))
-    assert.deepEqual(requiredCurrencies(itemScript), ['wisdom', 'scouring', 'binding'])
-    assert.match(itemScript, /apply_currency\("binding"\)/)
-
-    const mapScript = generateMapRollingScript({
-      ...common,
-      inventory: { startPos: { x: 10, y: 20 }, slotSize: { w: 40, h: 40 } },
-      mapConfig: { ...createDefaultMapConfig(), method: 'alchemy', binding: { enabled: true } }
-    })
-    assert.deepEqual(requiredCurrencies(mapScript), ['wisdom', 'scouring', 'binding'])
-    assert.equal((mapScript.match(/transition_(?:currency|scour_and_alchemy)\(alchemy_currency\)/g) || []).length, 3)
-    assert.equal((mapScript.match(/transition_(?:currency|scour_and_alchemy)\("alchemy"\)/g) || []).length, 2)
-  } finally {
-    await server.close()
+test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy', () => {
+  const common = {
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: { wisdom: { x: 1, y: 1 }, scouring: { x: 2, y: 2 }, alchemy: { x: 3, y: 3 }, binding: { x: 4, y: 4 } },
+    operationDelayMs: 50,
+    fixedTiming: {},
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
+    stashTabSelection: { enabled: false }
   }
+  const itemConfig = _shared_buildCraftingRuntimeConfig({
+    ...common,
+    itemPosition: { x: 30, y: 40 },
+    preset: {
+      checkInitialItem: false,
+      moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true, affixGroups: [] },
+      moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
+    }
+  })
+  const itemTemplate = source('../src/assets/scripts/crafting_template.py')
+  assert.deepEqual(itemConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'binding'])
+  assert.equal(itemConfig.crafting.affix.mode, 'alchemy')
+  assert.equal(itemConfig.crafting.affix.enableBinding, true)
+  assert.match(itemTemplate, /alchemy_currency = "binding" if \(mode == "alchemy" and affix_cfg\.get\("enableBinding"\)\) else "alchemy"/)
+  assert.match(itemTemplate, /apply_currency\(alchemy_currency\)/)
+
+  const mapConfig = _shared_buildMapRollingRuntimeConfig({
+    ...common,
+    inventory: { startPos: { x: 10, y: 20 }, slotSize: { w: 40, h: 40 } },
+    mapConfig: { ...createDefaultMapConfig(), method: 'alchemy', binding: { enabled: true } }
+  })
+  const mapTemplate = source('../src/assets/scripts/map_rolling_template.py')
+  assert.deepEqual(mapConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'binding'])
+  assert.equal(mapConfig.mapConfig.binding.enabled, true)
+  assert.equal((mapTemplate.match(/transition_(?:currency|scour_and_alchemy)\(alchemy_currency\)/g) || []).length, 3)
+  assert.equal((mapTemplate.match(/transition_(?:currency|scour_and_alchemy)\("alchemy"\)/g) || []).length, 2)
 })
 
 test('消耗账本接受并累计高阶点金石', () => {
@@ -258,116 +260,109 @@ function config(craftingKind = 'general') {
   }
 }
 
-test('普通制作停用词缀后不受旧组合物等限制，重新启用和专用制作仍拦截', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    for (const batchEnabled of [false, true]) {
-      for (const module of ['moduleThree', 'moduleEldritch']) {
-        const input = config()
-        input.batchConfig.enabled = batchEnabled
-        input.preset.moduleTwo.enabled = false
-        input.preset[module].enabled = true
-        for (const kind of ['general', 'essence', 'harvest']) {
-          input.craftingKind = kind
-          for (const enabled of [false, true]) {
-            input.preset.moduleTwo.enabled = enabled
-            const generated = generatePythonScript(input)
-            const helperStart = generated.indexOf('def affix_item_level_issue(')
-            const helperEnd = generated.indexOf('def batch_category_matches(', helperStart)
-            const script = `import json
-${generated.match(/^batch_config = .*$/m)[0]}
-${generated.match(/^affix_item_level_requirements = .*$/m)[0]}
-${generated.slice(helperStart, helperEnd)}
-print(json.dumps(affix_item_level_issue({"level": 75})))`
-            const result = spawnSync(pythonPath, ['-c', script], {
-              encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }
-            })
-            assert.equal(result.status, 0, result.stderr)
-            const issue = JSON.parse(result.stdout.trim())
-            const context = `${kind}/${module}/batch=${batchEnabled}/affix=${enabled}`
-            if (kind === 'general' && !enabled) assert.equal(issue, null, context)
-            else assert.match(issue, /物品等级 75 不足/, context)
-          }
+test('普通制作停用词缀后不受旧组合物等限制，重新启用和专用制作仍拦截', () => {
+  const cases = []
+  for (const batchEnabled of [false, true]) {
+    for (const module of ['moduleThree', 'moduleEldritch']) {
+      for (const kind of ['general', 'essence', 'harvest']) {
+        for (const enabled of [false, true]) {
+          const input = config(kind)
+          input.batchConfig.enabled = batchEnabled
+          input.preset[module].enabled = true
+          input.preset.moduleTwo.enabled = enabled
+          cases.push({
+            context: `${kind}/${module}/batch=${batchEnabled}/affix=${enabled}`,
+            expectNull: kind === 'general' && !enabled,
+            runtimeConfig: _shared_buildCraftingRuntimeConfig(input)
+          })
         }
       }
     }
-  } finally { await server.close() }
-})
-
-test('词缀物等要求嵌入所有制作脚本并位于制作操作之前', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    for (const kind of ['general', 'essence', 'harvest']) {
-      const generated = generatePythonScript(config(kind))
-      assert.match(generated, /AFFIX_ITEM_LEVEL_INSUFFICIENT/)
-      assert.match(generated, /值钱/)
-      assert.match(generated, /组合 2/)
-      assert.doesNotMatch(generated, /停用高阶|仅未知/)
-
-      const prepareStart = generated.indexOf('def prepare_item_for_crafting(')
-      const prepareGuard = generated.indexOf('validate_affix_item_level(result)', prepareStart)
-      const identify = generated.indexOf('apply_currency("wisdom")', prepareStart)
-      assert.ok(prepareGuard > prepareStart && identify > prepareGuard, `${kind} 应在鉴定前校验物等`)
-    }
-
-    const generated = generatePythonScript(config('general'))
-    const jitStart = generated.indexOf('def prepare_batch_target_just_in_time(')
-    const jitGuard = generated.indexOf('affix_item_level_issue(result, prefix)', jitStart)
-    const jitIdentify = generated.indexOf('apply_currency("wisdom")', jitStart)
-    const currencyPreflight = generated.indexOf('if not preflight_required_currencies():')
-    assert.ok(jitGuard > jitStart && jitIdentify > jitGuard)
-    assert.ok(currencyPreflight > generated.indexOf('if not preflight_batch_targets():'))
-  } finally {
-    await server.close()
+  }
+  const script = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import crafting_template as mod
+cases = json.loads(sys.stdin.read())
+out = []
+for entry in cases:
+    mod.apply_runtime_config(entry["runtimeConfig"])
+    out.append({"context": entry["context"], "expectNull": entry["expectNull"], "issue": mod.affix_item_level_issue({"level": 75})})
+print(json.dumps(out, ensure_ascii=False))
+`
+  const result = spawnSync(pythonPath, ['-c', script], {
+    input: JSON.stringify(cases),
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const issues = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
+  for (const entry of issues) {
+    if (entry.expectNull) assert.equal(entry.issue, null, entry.context)
+    else assert.match(entry.issue, /物品等级 75 不足/, entry.context)
   }
 })
 
-test('物等不足报告全部失败组合，边界物等正常通过且不产生制作操作', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const generated = generatePythonScript(config())
-    const batchConfig = generated.match(/^batch_config = .*$/m)?.[0]
-    const requirements = generated.match(/^affix_item_level_requirements = .*$/m)?.[0]
-    const helperStart = generated.indexOf('def affix_item_level_issue(')
-    const helperEnd = generated.indexOf('def batch_category_matches(', helperStart)
-    assert.ok(batchConfig && requirements && helperStart >= 0 && helperEnd > helperStart)
-    const helpers = generated.slice(helperStart, helperEnd)
-    const script = `
-import json
-${batchConfig}
-${requirements}
+test('词缀物等要求嵌入所有制作脚本并位于制作操作之前', () => {
+  const template = _m0_readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
+  for (const kind of ['general', 'essence', 'harvest']) {
+    const runtimeConfig = _shared_buildCraftingRuntimeConfig(config(kind))
+    const serialized = JSON.stringify(runtimeConfig.batchConfig.affixItemLevelRequirements)
+    assert.match(template, /AFFIX_ITEM_LEVEL_INSUFFICIENT/)
+    assert.match(serialized, /值钱/)
+    assert.match(serialized, /组合 2/)
+    assert.doesNotMatch(serialized, /停用高阶|仅未知/)
+
+    const prepareStart = template.indexOf('def prepare_item_for_crafting(')
+    const prepareGuard = template.indexOf('validate_affix_item_level(result)', prepareStart)
+    const identify = template.indexOf('apply_currency("wisdom")', prepareStart)
+    assert.ok(prepareGuard > prepareStart && identify > prepareGuard, `${kind} 应在鉴定前校验物等`)
+  }
+
+  const jitStart = template.indexOf('def prepare_batch_target_just_in_time(')
+  const jitGuard = template.indexOf('affix_item_level_issue(result, prefix)', jitStart)
+  const jitIdentify = template.indexOf('apply_currency("wisdom")', jitStart)
+  const currencyPreflight = template.indexOf('if not preflight_required_currencies():')
+  assert.ok(jitGuard > jitStart && jitIdentify > jitGuard)
+  assert.ok(currencyPreflight > template.indexOf('if not preflight_batch_targets():'))
+})
+
+test('物等不足报告全部失败组合，边界物等正常通过且不产生制作操作', () => {
+  const singleConfig = config()
+  singleConfig.batchConfig = { enabled: false }
+  const runtimeConfig = _shared_buildCraftingRuntimeConfig(singleConfig)
+  const script = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(sys.stdin.read()))
 failures = []
 operations = []
-def fail_item_runtime(reason, code):
+def fake_fail(reason, code=None, **_kwargs):
     failures.append({"reason": reason, "code": code})
     return False
-${helpers}
-low = validate_affix_item_level({"level": 75})
-boundary = validate_affix_item_level({"level": 84})
-middle_issue = affix_item_level_issue({"level": 82})
-unknown_level = validate_affix_item_level({})
+mod.fail_item_runtime = fake_fail
+low = mod.validate_affix_item_level({"level": 75})
+boundary = mod.validate_affix_item_level({"level": 84})
+middle_issue = mod.affix_item_level_issue({"level": 82})
+unknown_level = mod.validate_affix_item_level({})
 print(json.dumps({"low": low, "boundary": boundary, "middleIssue": middle_issue, "unknownLevel": unknown_level, "failures": failures, "operations": operations}, ensure_ascii=False))
 `
-    const result = spawnSync(pythonPath, ['-c', script], {
-      encoding: 'utf8',
-      env: { ...process.env, PYTHONUTF8: '1' }
-    })
-    assert.equal(result.status, 0, result.stderr)
-    const output = JSON.parse(result.stdout.trim())
-    assert.equal(output.low, false)
-    assert.equal(output.boundary, true)
-    assert.equal(output.unknownLevel, true)
-    assert.match(output.failures[0].reason, /物品等级 75 不足：值钱 需要 84、组合 2 需要 82，已停止制作/)
-    assert.match(output.middleIssue, /值钱 需要 84/)
-    assert.doesNotMatch(output.middleIssue, /组合 2 需要 82/)
-    assert.equal(output.failures[0].code, 'AFFIX_ITEM_LEVEL_INSUFFICIENT')
-    assert.deepEqual(output.operations, [])
-  } finally {
-    await server.close()
-  }
+  const result = spawnSync(pythonPath, ['-c', script], {
+    input: JSON.stringify(runtimeConfig),
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const output = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
+  assert.equal(output.low, false)
+  assert.equal(output.boundary, true)
+  assert.equal(output.unknownLevel, true)
+  assert.match(output.failures[0].reason, /物品等级 75 不足：值钱 需要 84、组合 2 需要 82，已停止制作/)
+  assert.match(output.middleIssue, /值钱 需要 84/)
+  assert.doesNotMatch(output.middleIssue, /组合 2 需要 82/)
+  assert.equal(output.failures[0].code, 'AFFIX_ITEM_LEVEL_INSUFFICIENT')
+  assert.deepEqual(output.operations, [])
 })
 })()
 
@@ -426,56 +421,46 @@ function parsedFracturedMagicModifier() {
   ].join('\n')))
 }
 
-test('改造模式区分汉化错误与瞬态解析失败，补读不重复使用通货且保留停止码', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const generated = generatePythonScript({
-      globalShortcuts: { end: 'Alt+3' },
-      currencyPositions: {
-        wisdom: { x: 1, y: 1 },
-        alteration: { x: 2, y: 2 },
-        augmentation: { x: 3, y: 3 },
-        transmutation: { x: 4, y: 4 },
-        scouring: { x: 5, y: 5 }
+test('改造模式区分汉化错误与瞬态解析失败，补读不重复使用通货且保留停止码', () => {
+  const runtimeConfig = _shared_buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {
+      wisdom: { x: 1, y: 1 },
+      alteration: { x: 2, y: 2 },
+      augmentation: { x: 3, y: 3 },
+      transmutation: { x: 4, y: 4 },
+      scouring: { x: 5, y: 5 }
+    },
+    operationDelayMs: 50,
+    adaptiveTiming: true,
+    fixedTiming: {},
+    itemPosition: { x: 30, y: 40 },
+    preset: {
+      checkInitialItem: false,
+      moduleTwo: {
+        enabled: true,
+        mode: 'alteration',
+        enableAugmentation: true,
+        affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
       },
-      operationDelayMs: 50,
-      adaptiveTiming: true,
-      fixedTiming: {},
-      itemPosition: { x: 30, y: 40 },
-      preset: {
-        checkInitialItem: false,
-        moduleTwo: {
-          enabled: true,
-          mode: 'alteration',
-          enableAugmentation: true,
-          affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
-        },
-        moduleThree: { enabled: false },
-        moduleEldritch: { enabled: false }
-      },
-      filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
-      stashTabSelection: { enabled: false }
-    })
+      moduleThree: { enabled: false },
+      moduleEldritch: { enabled: false }
+    },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
+    stashTabSelection: { enabled: false }
+  })
 
-    const helperStart = generated.indexOf('def fail_item_runtime(')
-    const helperEnd = generated.indexOf('def fail_item_preparation(', helperStart)
-    const start = generated.indexOf('def explicit_affix_count(')
-    const end = generated.indexOf('def craft_eldritch_implicits(', start)
-    assert.ok(helperStart >= 0 && helperEnd > helperStart && start >= 0 && end > start)
-    assert.ok(generated.indexOf('def read_current_item(', helperStart) > helperStart)
-
-    const runReadRetry = (scenarios) => runPython(`
-import json, os, time
-${generated.slice(helperStart, helperEnd)}
-${generated.slice(start, end)}
-item_info_result_file = os.devnull
-time.sleep = lambda _seconds: None
+  const runReadRetry = (scenarios) => runPython(`
+import json, os, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
+mod.item_info_result_file = os.devnull
+mod.time.sleep = lambda _seconds: None
 
 def run(initial, queue):
-    global is_running, fatal_error_reason
-    is_running = True
-    fatal_error_reason = None
+    mod.is_running = True
+    mod.fatal_error_reason = None
     applied = []
     pending = list(queue)
     reads = 0
@@ -490,126 +475,114 @@ def run(initial, queue):
         return True
     def wait(_request_id=None):
         return pending.pop(0)
-    def fail(reason, code="ITEM_READ_FAILED"):
-        global is_running, fatal_error_reason
-        fatal_error_reason = reason
-        is_running = False
+    def fail(reason, code="ITEM_READ_FAILED", **_kwargs):
+        mod.fatal_error_reason = reason
+        mod.is_running = False
         stopped.append(reason)
         stopped_codes.append(code)
         return None
-    globals()["apply_currency"] = apply
-    globals()["read_clipboard_to_file"] = read
-    globals()["wait_for_parse_result"] = wait
-    globals()["fail_item_runtime"] = fail
-    success = craft_affixes(initial)
+    mod.apply_currency = apply
+    mod.read_clipboard_to_file = read
+    mod.wait_for_parse_result = wait
+    mod.fail_item_runtime = fail
+    success = mod.craft_affixes(initial)
     return {"success": bool(success), "applied": applied, "reads": reads, "stopped": stopped, "stoppedCodes": stopped_codes}
 
 scenarios = json.loads(${JSON.stringify(JSON.stringify(scenarios))})
 print(json.dumps([run(entry["initial"], entry["queue"]) for entry in scenarios], ensure_ascii=False))
 `)
 
-    const plainSingle = {
-      rarity: '魔法',
-      affixMatch: false,
-      matchedGroupName: '',
-      modifiers: [],
-      detailedMods: [],
-      explicitMods: ['+80 最大生命']
-    }
-    const matched = {
-      rarity: '魔法',
-      affixMatch: true,
-      matchedGroupName: '目标',
-      modifiers: [],
-      detailedMods: [],
-      explicitMods: ['+80 最大生命']
-    }
-
-    const recovered = runReadRetry([{
-      initial: plainSingle,
-      queue: [
-        { error: '等待超时' },
-        { ...plainSingle },
-        matched
-      ]
-    }])
-    assert.deepEqual(recovered, [
-      { success: true, applied: ['alteration', 'augmentation'], reads: 3, stopped: [], stoppedCodes: [] }
-    ])
-
-    const failed = runReadRetry([{
-      initial: plainSingle,
-      queue: [
-        { error: '等待超时' },
-        { error: '等待超时' },
-        { error: '等待超时' }
-      ]
-    }])
-    assert.deepEqual(failed, [
-      { success: false, applied: ['alteration'], reads: 3, stopped: ['读取当前物品失败：等待超时'], stoppedCodes: ['ITEM_READ_FAILED'] }
-    ])
-    const localizedFailure = runReadRetry([{
-      initial: plainSingle,
-      queue: [{ error: '词缀效果无法唯一确定', errorCode: 'LOCALIZATION_AMBIGUOUS' }]
-    }])[0]
-    assert.equal(localizedFailure.success, false)
-    assert.equal(localizedFailure.reads, 1)
-    assert.deepEqual(localizedFailure.applied, ['alteration'])
-    assert.deepEqual(localizedFailure.stoppedCodes, ['LOCALIZATION_AMBIGUOUS'])
-    assert.match(localizedFailure.stopped[0], /当前物品汉化解析失败/)
-  } finally {
-    await server.close()
+  const plainSingle = {
+    rarity: '魔法',
+    affixMatch: false,
+    matchedGroupName: '',
+    modifiers: [],
+    detailedMods: [],
+    explicitMods: ['+80 最大生命']
   }
+  const matched = {
+    rarity: '魔法',
+    affixMatch: true,
+    matchedGroupName: '目标',
+    modifiers: [],
+    detailedMods: [],
+    explicitMods: ['+80 最大生命']
+  }
+
+  const recovered = runReadRetry([{
+    initial: plainSingle,
+    queue: [
+      { error: '等待超时' },
+      { ...plainSingle },
+      matched
+    ]
+  }])
+  assert.deepEqual(recovered, [
+    { success: true, applied: ['alteration', 'augmentation'], reads: 3, stopped: [], stoppedCodes: [] }
+  ])
+
+  const failed = runReadRetry([{
+    initial: plainSingle,
+    queue: [
+      { error: '等待超时' },
+      { error: '等待超时' },
+      { error: '等待超时' }
+    ]
+  }])
+  assert.deepEqual(failed, [
+    { success: false, applied: ['alteration'], reads: 3, stopped: ['读取当前物品失败：等待超时'], stoppedCodes: ['ITEM_READ_FAILED'] }
+  ])
+  const localizedFailure = runReadRetry([{
+    initial: plainSingle,
+    queue: [{ error: '词缀效果无法唯一确定', errorCode: 'LOCALIZATION_AMBIGUOUS' }]
+  }])[0]
+  assert.equal(localizedFailure.success, false)
+  assert.equal(localizedFailure.reads, 1)
+  assert.deepEqual(localizedFailure.applied, ['alteration'])
+  assert.deepEqual(localizedFailure.stoppedCodes, ['LOCALIZATION_AMBIGUOUS'])
+  assert.match(localizedFailure.stopped[0], /当前物品汉化解析失败/)
 })
 
-test('改造模式按结构化词缀数在判断前只增幅一次并重新解析', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const generate = (enableAugmentation, checkInitialItem) => generatePythonScript({
-      globalShortcuts: { end: 'Alt+3' },
-      currencyPositions: {
-        wisdom: { x: 1, y: 1 },
-        alteration: { x: 2, y: 2 },
-        augmentation: { x: 3, y: 3 },
-        transmutation: { x: 4, y: 4 },
-        scouring: { x: 5, y: 5 }
+test('改造模式按结构化词缀数在判断前只增幅一次并重新解析', () => {
+  const makeCfg = (enableAugmentation, checkInitialItem) => _shared_buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {
+      wisdom: { x: 1, y: 1 },
+      alteration: { x: 2, y: 2 },
+      augmentation: { x: 3, y: 3 },
+      transmutation: { x: 4, y: 4 },
+      scouring: { x: 5, y: 5 }
+    },
+    operationDelayMs: 50,
+    adaptiveTiming: true,
+    fixedTiming: {},
+    itemPosition: { x: 30, y: 40 },
+    preset: {
+      checkInitialItem,
+      moduleTwo: {
+        enabled: true,
+        mode: 'alteration',
+        enableAugmentation,
+        affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
       },
-      operationDelayMs: 50,
-      adaptiveTiming: true,
-      fixedTiming: {},
-      itemPosition: { x: 30, y: 40 },
-      preset: {
-        checkInitialItem,
-        moduleTwo: {
-          enabled: true,
-          mode: 'alteration',
-          enableAugmentation,
-          affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
-        },
-        moduleThree: { enabled: false },
-        moduleEldritch: { enabled: false }
-      },
-      filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
-      stashTabSelection: { enabled: false }
-    })
+      moduleThree: { enabled: false },
+      moduleEldritch: { enabled: false }
+    },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
+    stashTabSelection: { enabled: false }
+  })
 
-    const runAffixes = (generated, scenarios) => {
-      const helperStart = generated.indexOf('def fail_item_runtime(')
-      const helperEnd = generated.indexOf('def fail_item_preparation(', helperStart)
-      const start = generated.indexOf('def explicit_affix_count(')
-      const end = generated.indexOf('def craft_eldritch_implicits(', start)
-      assert.ok(helperStart >= 0 && helperEnd > helperStart && start >= 0 && end > start)
-      return runPython(`
-import json, os, time
-${generated.slice(helperStart, helperEnd)}
-${generated.slice(start, end)}
-item_info_result_file = os.devnull
-time.sleep = lambda _seconds: None
+  const runAffixes = (runtimeConfig, scenarios) => runPython(`
+import json, os, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
+mod.item_info_result_file = os.devnull
+mod.time.sleep = lambda _seconds: None
 
 def run(initial, parsed_results):
-    global is_running
-    is_running = True
+    mod.is_running = True
+    mod.fatal_error_reason = None
     applied = []
     queue = list(parsed_results)
     reads = 0
@@ -622,93 +595,89 @@ def run(initial, parsed_results):
         return True
     def wait(_request_id=None):
         return queue.pop(0)
-    globals()["apply_currency"] = apply
-    globals()["read_clipboard_to_file"] = read
-    globals()["wait_for_parse_result"] = wait
-    success = craft_affixes(initial)
+    mod.apply_currency = apply
+    mod.read_clipboard_to_file = read
+    mod.wait_for_parse_result = wait
+    success = mod.craft_affixes(initial)
     return {"success": bool(success), "applied": applied, "reads": reads, "remaining": len(queue)}
 
 scenarios = json.loads(${JSON.stringify(JSON.stringify(scenarios))})
 print(json.dumps([run(entry["initial"], entry["queue"]) for entry in scenarios], ensure_ascii=False))
 `)
-    }
 
-    const multilineSingleMatched = {
-      ...parsedMagicModifier(['物理伤害提高 120%', '+25 最大生命']),
-      affixMatch: true,
-      matchedGroupName: '目标'
-    }
-    const multilineSingleUnmatched = {
-      ...multilineSingleMatched,
-      affixMatch: false,
-      matchedGroupName: ''
-    }
-    assert.equal(multilineSingleUnmatched.detailedMods.length, 1)
-    assert.equal(multilineSingleUnmatched.explicitMods.length, 2)
-    const plainSingle = {
-      rarity: '魔法',
-      affixMatch: false,
-      matchedGroupName: '',
-      modifiers: [],
-      detailedMods: [],
-      explicitMods: ['+80 最大生命']
-    }
-    const ambiguousPlainMultiline = {
-      ...plainSingle,
-      explicitMods: ['物理伤害提高 120%', '+25 最大生命']
-    }
-    const doubleAffix = {
-      rarity: '魔法',
-      affixMatch: true,
-      matchedGroupName: '目标',
-      modifiers: [
-        { type: 'prefix', lines: ['+80 最大生命'] },
-        { type: 'suffix', lines: ['+35% 火焰抗性'] }
-      ],
-      detailedMods: [
-        { type: 'prefix', lines: ['+80 最大生命'] },
-        { type: 'suffix', lines: ['+35% 火焰抗性'] }
-      ],
-      explicitMods: ['+80 最大生命', '+35% 火焰抗性']
-    }
-    const fracturedDoubleAffix = {
-      ...parsedFracturedMagicModifier(),
-      affixMatch: true,
-      matchedGroupName: '目标'
-    }
-
-    const enabledInitial = runAffixes(generate(true, true), [
-      { initial: multilineSingleUnmatched, queue: [doubleAffix] },
-      { initial: multilineSingleMatched, queue: [] },
-      { initial: plainSingle, queue: [doubleAffix] },
-      { initial: ambiguousPlainMultiline, queue: [] },
-      { initial: doubleAffix, queue: [] },
-      { initial: fracturedDoubleAffix, queue: [doubleAffix] },
-      { initial: multilineSingleUnmatched, queue: [{ error: '增幅后解析失败' }, { error: '增幅后解析失败' }, { error: '增幅后解析失败' }] }
-    ])
-    assert.deepEqual(enabledInitial, [
-      { success: true, applied: ['augmentation'], reads: 1, remaining: 0 },
-      { success: true, applied: [], reads: 0, remaining: 0 },
-      { success: true, applied: ['augmentation'], reads: 1, remaining: 0 },
-      { success: false, applied: [], reads: 0, remaining: 0 },
-      { success: true, applied: [], reads: 0, remaining: 0 },
-      { success: true, applied: [], reads: 0, remaining: 1 },
-      { success: false, applied: ['augmentation'], reads: 3, remaining: 0 }
-    ])
-
-    assert.deepEqual(runAffixes(generate(true, false), [{
-      initial: { ...multilineSingleUnmatched },
-      queue: [multilineSingleUnmatched, doubleAffix]
-    }]), [
-      { success: true, applied: ['alteration', 'augmentation'], reads: 2, remaining: 0 }
-    ])
-
-    assert.deepEqual(runAffixes(generate(false, true), [{ initial: multilineSingleMatched, queue: [] }]), [
-      { success: true, applied: [], reads: 0, remaining: 0 }
-    ])
-  } finally {
-    await server.close()
+  const multilineSingleMatched = {
+    ...parsedMagicModifier(['物理伤害提高 120%', '+25 最大生命']),
+    affixMatch: true,
+    matchedGroupName: '目标'
   }
+  const multilineSingleUnmatched = {
+    ...multilineSingleMatched,
+    affixMatch: false,
+    matchedGroupName: ''
+  }
+  assert.equal(multilineSingleUnmatched.detailedMods.length, 1)
+  assert.equal(multilineSingleUnmatched.explicitMods.length, 2)
+  const plainSingle = {
+    rarity: '魔法',
+    affixMatch: false,
+    matchedGroupName: '',
+    modifiers: [],
+    detailedMods: [],
+    explicitMods: ['+80 最大生命']
+  }
+  const ambiguousPlainMultiline = {
+    ...plainSingle,
+    explicitMods: ['物理伤害提高 120%', '+25 最大生命']
+  }
+  const doubleAffix = {
+    rarity: '魔法',
+    affixMatch: true,
+    matchedGroupName: '目标',
+    modifiers: [
+      { type: 'prefix', lines: ['+80 最大生命'] },
+      { type: 'suffix', lines: ['+35% 火焰抗性'] }
+    ],
+    detailedMods: [
+      { type: 'prefix', lines: ['+80 最大生命'] },
+      { type: 'suffix', lines: ['+35% 火焰抗性'] }
+    ],
+    explicitMods: ['+80 最大生命', '+35% 火焰抗性']
+  }
+  const fracturedDoubleAffix = {
+    ...parsedFracturedMagicModifier(),
+    affixMatch: true,
+    matchedGroupName: '目标'
+  }
+
+  const enabledInitial = runAffixes(makeCfg(true, true), [
+    { initial: multilineSingleUnmatched, queue: [doubleAffix] },
+    { initial: multilineSingleMatched, queue: [] },
+    { initial: plainSingle, queue: [doubleAffix] },
+    { initial: ambiguousPlainMultiline, queue: [] },
+    { initial: doubleAffix, queue: [] },
+    { initial: fracturedDoubleAffix, queue: [doubleAffix] },
+    { initial: multilineSingleUnmatched, queue: [{ error: '增幅后解析失败' }, { error: '增幅后解析失败' }, { error: '增幅后解析失败' }] }
+  ])
+  assert.deepEqual(enabledInitial, [
+    { success: true, applied: ['augmentation'], reads: 1, remaining: 0 },
+    { success: true, applied: [], reads: 0, remaining: 0 },
+    { success: true, applied: ['augmentation'], reads: 1, remaining: 0 },
+    { success: false, applied: [], reads: 0, remaining: 0 },
+    { success: true, applied: [], reads: 0, remaining: 0 },
+    { success: true, applied: [], reads: 0, remaining: 1 },
+    { success: false, applied: ['augmentation'], reads: 3, remaining: 0 }
+  ])
+
+  assert.deepEqual(runAffixes(makeCfg(true, false), [{
+    initial: { ...multilineSingleUnmatched },
+    queue: [multilineSingleUnmatched, doubleAffix]
+  }]), [
+    { success: true, applied: ['alteration', 'augmentation'], reads: 2, remaining: 0 }
+  ])
+
+  assert.deepEqual(runAffixes(makeCfg(false, true), [{ initial: multilineSingleMatched, queue: [] }]), [
+    { success: true, applied: [], reads: 0, remaining: 0 }
+  ])
 })
 })()
 
@@ -976,33 +945,29 @@ test('批量预检保留类别、尺寸和无法读取的结构化错误码', ()
   }
 })
 
-test('生成脚本冻结扫描批次并保证候选预检早于选页、通货预检和输入', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const batchConfig = freezeBatchConfiguration({
-      snapshot, categoryIds: ['helmet'], preset, inventory, batchId: 'batch-1'
-    }).config
-    const generated = generatePythonScript({
-      globalShortcuts: { end: 'Alt+3' }, currencyPositions: { alteration: { x: 10, y: 20 } },
-      operationDelayMs: 50, itemPosition: batchConfig.targets[0].position, preset: {
-        checkInitialItem: true,
-        moduleTwo: { enabled: true, mode: 'alteration', affixGroups: [{ requiredAffixes: ['生命'] }] },
-        moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
-      }, batchConfig, filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
-    })
-    assert.match(generated, /\\"scanId\\":\\"scan-1\\"/)
-    assert.doesNotMatch(generated, /memberIds|characterName/)
-    assert.match(generated, /\\"completedIds\\":\[\]/)
-    const start = generated.slice(generated.indexOf('def start_crafting():'), generated.indexOf('def craft_one_item('))
-    assert.ok(start.indexOf('preflight_batch_targets()') < start.indexOf('select_currency_stash_tab("items")'))
-    assert.ok(start.indexOf('select_currency_stash_tab("items")') < start.indexOf('preflight_required_currencies()'))
-    assert.ok(start.indexOf('preflight_required_currencies()') < start.indexOf('prepare_item_for_crafting('))
-    const preflight = generated.slice(generated.indexOf('def preflight_batch_targets():'), generated.indexOf('# 主函数'))
-    assert.doesNotMatch(preflight, /apply_currency\(/)
-  } finally {
-    await server.close()
-  }
+test('生成脚本冻结扫描批次并保证候选预检早于选页、通货预检和输入', () => {
+  const batchConfig = freezeBatchConfiguration({
+    snapshot, categoryIds: ['helmet'], preset, inventory, batchId: 'batch-1'
+  }).config
+  const runtimeConfig = _shared_buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' }, currencyPositions: { alteration: { x: 10, y: 20 } },
+    operationDelayMs: 50, itemPosition: batchConfig.targets[0].position, preset: {
+      checkInitialItem: true,
+      moduleTwo: { enabled: true, mode: 'alteration', affixGroups: [{ requiredAffixes: ['生命'] }] },
+      moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
+    }, batchConfig, filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
+  })
+  const serialized = JSON.stringify(runtimeConfig.batchConfig)
+  assert.match(serialized, /"scanId":"scan-1"/)
+  assert.doesNotMatch(serialized, /memberIds|characterName/)
+  assert.match(serialized, /"completedIds":\[\]/)
+  const template = readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
+  const start = template.slice(template.indexOf('def start_crafting():'), template.indexOf('def craft_one_item('))
+  assert.ok(start.indexOf('preflight_batch_targets()') < start.indexOf('select_currency_stash_tab("items")'))
+  assert.ok(start.indexOf('select_currency_stash_tab("items")') < start.indexOf('preflight_required_currencies()'))
+  assert.ok(start.indexOf('preflight_required_currencies()') < start.indexOf('prepare_item_for_crafting('))
+  const preflight = template.slice(template.indexOf('def preflight_batch_targets():'), template.indexOf('# 主函数'))
+  assert.doesNotMatch(preflight, /apply_currency\(/)
 })
 
 test('批量恢复固定原成员并按最新背包网格重算位置', () => {
@@ -1034,35 +999,30 @@ test('批量恢复固定原成员并按最新背包网格重算位置', () => {
   }).valid, false)
 })
 
-test('恢复脚本只预检和制作未完成目标并保留原总进度', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const batchConfig = freezeBatchConfiguration({
-      snapshot, categoryIds: ['helmet', 'ring'], preset, inventory, batchId: 'batch-resume'
-    }).config
-    batchConfig.recovering = true
-    batchConfig.completedIds = [batchConfig.targets[0].id]
-    const generated = generatePythonScript({
-      globalShortcuts: { end: 'Alt+3' }, currencyPositions: { alteration: { x: 10, y: 20 } },
-      operationDelayMs: 50, itemPosition: batchConfig.targets[1].position,
-      preset: {
-        checkInitialItem: true,
-        moduleTwo: { enabled: true, mode: 'alteration', affixGroups: [{ requiredAffixes: ['生命'] }] },
-        moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
-      }, batchConfig, filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
-    })
-    assert.match(generated, /batch_completed_ids = list\(dict\.fromkeys\(batch_config\.get\("completedIds"\)/)
-    assert.match(generated, /handled = set\(batch_completed_ids\) \| set\(batch_skipped_ids\)/)
-    assert.match(generated, /pending_targets = \[target for target in list\(batch_config\.get\("targets"\) or \[\]\) if target\.get\("id"\) not in handled\]/)
-    assert.match(generated, /\\"completedIds\\":\[\\"[^\"]+\\"\]/)
-    const startCrafting = generated.slice(generated.indexOf('def start_crafting():'), generated.indexOf('def craft_one_item('))
-    assert.ok(startCrafting.indexOf('preflight_batch_targets()') < startCrafting.indexOf('preflight_required_currencies()'))
-    const preflight = generated.slice(generated.indexOf('def preflight_batch_targets():'), generated.indexOf('# 主函数'))
-    assert.doesNotMatch(preflight, /apply_currency\(/)
-  } finally {
-    await server.close()
-  }
+test('恢复脚本只预检和制作未完成目标并保留原总进度', () => {
+  const batchConfig = freezeBatchConfiguration({
+    snapshot, categoryIds: ['helmet', 'ring'], preset, inventory, batchId: 'batch-resume'
+  }).config
+  batchConfig.recovering = true
+  batchConfig.completedIds = [batchConfig.targets[0].id]
+  const runtimeConfig = _shared_buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' }, currencyPositions: { alteration: { x: 10, y: 20 } },
+    operationDelayMs: 50, itemPosition: batchConfig.targets[1].position,
+    preset: {
+      checkInitialItem: true,
+      moduleTwo: { enabled: true, mode: 'alteration', affixGroups: [{ requiredAffixes: ['生命'] }] },
+      moduleThree: { enabled: false }, moduleEldritch: { enabled: false }
+    }, batchConfig, filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
+  })
+  const template = readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
+  assert.match(template, /batch_completed_ids = list\(dict\.fromkeys\(batch_config\.get\("completedIds"\)/)
+  assert.match(template, /handled = set\(batch_completed_ids\) \| set\(batch_skipped_ids\)/)
+  assert.match(template, /pending_targets = \[target for target in list\(batch_config\.get\("targets"\) or \[\]\) if target\.get\("id"\) not in handled\]/)
+  assert.match(JSON.stringify(runtimeConfig.batchConfig), /"completedIds":\["[^"]+"\]/)
+  const startCrafting = template.slice(template.indexOf('def start_crafting():'), template.indexOf('def craft_one_item('))
+  assert.ok(startCrafting.indexOf('preflight_batch_targets()') < startCrafting.indexOf('preflight_required_currencies()'))
+  const preflight = template.slice(template.indexOf('def preflight_batch_targets():'), template.indexOf('# 主函数'))
+  assert.doesNotMatch(preflight, /apply_currency\(/)
 })
 
 test('制作页提示用户自行打开页面并以跨格矩形展示扫描结果', () => {
@@ -1084,9 +1044,9 @@ test('制作页提示用户自行打开页面并以跨格矩形展示扫描结�
 })
 
 test('扫描 IPC 受自动化互斥、主窗口权限和临时配置清理保护', () => {
-  const source = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const source = `${readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')}\n${readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')}`
   assert.match(source, /automationLock\?\.acquire\('批量背包扫描'\)/)
-  assert.match(source, /if \(!isMainWindowSender\(event\)\)/)
+  assert.match(source, /if \(!controller\.isMainWindowSender\(event\)\)/)
   assert.match(source, /itemFootprintRegistry\.snapshot\(\)/)
   assert.match(source, /pythonAutomationTiming\(config\)/)
   assert.match(source, /\(mode === 'scan' \|\| mode === 'worker'\)\s*\?\s*\['mss', 'numpy', 'pyperclip', 'pynput'\]/)
@@ -1096,12 +1056,12 @@ test('扫描 IPC 受自动化互斥、主窗口权限和临时配置清理保护
 })
 
 test('用户停止扫描只在子进程关闭时生成一次取消终态', () => {
-  const source = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
-  const stopBody = source.slice(source.indexOf('export function stopBatchInventoryScan'), source.indexOf('function effectiveDetectionReady'))
-  const closeBody = source.slice(source.indexOf("child.on('close', async code => {", source.indexOf('async function startBatchInventoryScan')), source.indexOf('const TEMPLATE_RUNTIME_KEYS'))
+  const source = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
+  const stopBody = source.slice(source.indexOf('stopBatchInventoryScan(reason ='), source.indexOf('async startStashProcess('))
+  const closeBody = source.slice(source.indexOf("child.on('close', async code => {", source.indexOf('async startBatchInventoryScan(')), source.indexOf('async startDetection('))
   assert.match(stopBody, /batchScanStopRequests\.set\(child/)
   assert.doesNotMatch(stopBody, /batch-crafting-scan-stopped|automationLock\?\.release/)
-  assert.match(closeBody, /const stopRequest = batchScanStopRequests\.get\(child\)/)
+  assert.match(closeBody, /const stopRequest = this\.batchScanStopRequests\.get\(child\)/)
   assert.match(closeBody, /cancelled: true[\s\S]*?errorCode: 'USER_STOPPED'/)
   assert.ok(closeBody.indexOf('const result = stopRequest') < closeBody.indexOf(': terminal ||'))
 
@@ -1112,20 +1072,20 @@ test('用户停止扫描只在子进程关闭时生成一次取消终态', () =>
 })
 
 test('背包扫描复用取点的主窗口最小化与恢复生命周期', () => {
-  const ipcSource = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
-  const scanBody = ipcSource.slice(ipcSource.indexOf('async function startBatchInventoryScan'), ipcSource.indexOf('const TEMPLATE_RUNTIME_KEYS'))
-  assert.ok(scanBody.indexOf('await bagWindowApi.minimizeMainWindowForAutomation()') < scanBody.indexOf("spawnPython(python, 'scan', configPath)"))
+  const ipcSource = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
+  const scanBody = ipcSource.slice(ipcSource.indexOf('async startBatchInventoryScan('), ipcSource.indexOf('async startDetection('))
+  assert.ok(scanBody.indexOf('await this.bagWindowApi.minimizeMainWindowForAutomation()') < scanBody.indexOf("this.spawnPython(python, 'scan', configPath)"))
   const closeHandler = ipcSource.slice(
-    ipcSource.indexOf("child.on('close', async code => {", ipcSource.indexOf('function startBatchInventoryScan')),
-    ipcSource.indexOf('const TEMPLATE_RUNTIME_KEYS')
+    ipcSource.indexOf("child.on('close', async code => {", ipcSource.indexOf('async startBatchInventoryScan(')),
+    ipcSource.indexOf('async startDetection(')
   )
-  assert.match(closeHandler, /await bagWindowApi\.restoreMainWindowToForeground\(\)/)
-  assert.ok(closeHandler.indexOf("automationLock?.release('批量背包扫描')") < closeHandler.indexOf('await bagWindowApi.restoreMainWindowToForeground()'))
-  assert.ok(closeHandler.indexOf('await bagWindowApi.restoreMainWindowToForeground()') < closeHandler.indexOf('resolve(result)'))
+  assert.match(closeHandler, /await this\.bagWindowApi\.restoreMainWindowToForeground\(\)/)
+  assert.ok(closeHandler.indexOf("automationLock?.release('批量背包扫描')") < closeHandler.indexOf('await this.bagWindowApi.restoreMainWindowToForeground()'))
+  assert.ok(closeHandler.indexOf('await this.bagWindowApi.restoreMainWindowToForeground()') < closeHandler.indexOf('resolve(result)'))
   assert.doesNotMatch(ipcSource, /batch-crafting-focus-after-scan/)
 
-  const windowManager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
-  assert.match(windowManager, /export function minimizeMainWindowForAutomation\(\)/)
+  const windowManager = `${readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')}\n${readFileSync(new URL('../electron/modules/window/mainWindow.js', import.meta.url), 'utf8')}\n${readFileSync(new URL('../electron/modules/window/screenPicker.js', import.meta.url), 'utf8')}`
+  assert.match(windowManager, /function minimizeMainWindowForAutomation\(\)/)
   assert.match(windowManager, /function preparePickerSession\(\)[\s\S]*?minimizeMainWindowForAutomation\(\)/)
 })
 
@@ -1196,26 +1156,24 @@ function block(text, start, end) {
   return text.slice(from, to)
 }
 
-function currencyNames(template) {
-  const namesBlock = block(template, 'CURRENCY_NAMES = {', '}\n\n')
+function currencyNames(commonSource) {
+  const namesBlock = block(commonSource, 'CURRENCY_NAMES = {', '}\n')
   return [...namesBlock.matchAll(/^\s*"([^"]+)":/gm)].map(match => match[1])
 }
 
-function runApplyCurrency(template, mode, failureStage = null) {
-  const definitions = mode === 'items'
-    ? `${block(template, 'CURRENCY_NAMES = {', 'def copied_item_header(')}\n${block(template, 'def apply_currency(', 'def move_mouse(')}`
-    : `${block(template, 'CURRENCY_NAMES = {', 'def copied_item_header(')}\n${block(template, 'def apply_currency(', 'def send_copy_command(')}`
-  const call = mode === 'items' ? 'apply_currency("alteration")' : 'apply_currency("alteration", 30, 40)'
+function runApplyCurrency(modName, mode, failureStage = null) {
+  const call = mode === 'items' ? 'mod.apply_currency("alteration")' : 'mod.apply_currency("alteration", 30, 40)'
   const script = `
-import json
-import time
-${definitions}
-crafting_operation_session_id = "test-session"
-item_position = {"x": 30, "y": 40}
-def release_shift_if_held(): pass
-def right_click_currency(currency): return ${failureStage === 'right' ? 'False' : 'True'}
-def move_mouse(x, y): return ${failureStage === 'move' ? 'False' : 'True'}
-def click_mouse(button): return ${failureStage === 'click' ? 'False' : 'True'}
+import json, sys
+sys.path.insert(0, ${JSON.stringify(_SHARED_SCRIPTS_DIR)})
+import ${modName} as mod
+mod.crafting_operation_session_id = "test-session"
+mod.item_position = {"x": 30, "y": 40}
+mod.crafting_kind = "general"
+mod.release_shift_if_held = lambda: None
+mod.right_click_currency = lambda currency: ${failureStage === 'right' ? 'False' : 'True'}
+mod.move_mouse = lambda x, y: ${failureStage === 'move' ? 'False' : 'True'}
+mod.click_mouse = lambda button: ${failureStage === 'click' ? 'False' : 'True'}
 result = ${call}
 print("RESULT " + json.dumps({"result": result}))
 `
@@ -1232,14 +1190,16 @@ print("RESULT " + json.dumps({"result": result}))
 }
 
 test('固定目录覆盖物品和地图模板的全部通货且图标完整', async () => {
-  const [itemTemplate, mapTemplate, iconModule] = await Promise.all([
+  const [commonRuntime, itemTemplate, mapTemplate, iconModule] = await Promise.all([
+    source('src/assets/scripts/poe_runtime_common.py'),
     source('src/assets/scripts/crafting_template.py'),
     source('src/assets/scripts/map_rolling_template.py'),
     source('src/domains/overlay/craftingCurrencyIcons.js')
   ])
   const catalogKeys = CRAFTING_CURRENCY_CATALOG.map(currency => currency.key)
-  assert.deepEqual(new Set(currencyNames(itemTemplate)), new Set(catalogKeys))
-  assert.ok(currencyNames(mapTemplate).every(key => catalogKeys.includes(key)))
+  assert.deepEqual(new Set(currencyNames(commonRuntime)), new Set(catalogKeys))
+  assert.match(itemTemplate, /from poe_runtime_common import[\s\S]*CURRENCY_NAMES/)
+  assert.match(mapTemplate, /from poe_runtime_common import[\s\S]*CURRENCY_NAMES/)
   assert.equal(new Set(catalogKeys).size, catalogKeys.length)
   assert.equal(new Set(CRAFTING_CURRENCY_CATALOG.map(currency => currency.name)).size, catalogKeys.length)
 
@@ -1250,14 +1210,13 @@ test('固定目录覆盖物品和地图模板的全部通货且图标完整', as
   }
 })
 
-for (const [label, file, mode] of [
-  ['物品', 'src/assets/scripts/crafting_template.py', 'items'],
-  ['地图/海图', 'src/assets/scripts/map_rolling_template.py', 'map']
+for (const [label, modName, mode] of [
+  ['物品', 'crafting_template', 'items'],
+  ['地图/海图', 'map_rolling_template', 'map']
 ]) {
-  test(`${label}只在目标点击成功后记一次通货`, async () => {
-    const template = await source(file)
+  test(`${label}只在目标点击成功后记一次通货`, () => {
     for (const stage of ['right', 'move', 'click']) {
-      const failed = runApplyCurrency(template, mode, stage)
+      const failed = runApplyCurrency(modName, mode, stage)
       assert.equal(failed.result, false)
       assert.deepEqual(failed.events.filter(event => event.event === 'crafting-currency-used'), [])
       assert.deepEqual(
@@ -1265,7 +1224,7 @@ for (const [label, file, mode] of [
         ['started', 'failed']
       )
     }
-    const succeeded = runApplyCurrency(template, mode)
+    const succeeded = runApplyCurrency(modName, mode)
     assert.equal(succeeded.result, true)
     assert.deepEqual(succeeded.events.filter(event => event.event === 'crafting-currency-used'), [{
       event: 'crafting-currency-used', mode,
@@ -1289,24 +1248,23 @@ for (const [label, file, mode] of [
 }
 
 test('孔连颜色在左键成功后计数，点击后解析失败与三次补读不会重计', async () => {
-  const generator = await source('src/utils/pythonScriptGenerator.js')
+  const itemTemplate = await source('src/assets/scripts/crafting_template.py')
   for (const [functionName, currency] of [
     ['craft_socket_count', 'jewellers'],
     ['craft_links', 'fusing'],
     ['craft_colors', 'chromic']
   ]) {
-    const start = generator.indexOf(`def ${functionName}(`)
+    const start = itemTemplate.indexOf(`def ${functionName}(`)
     const end = functionName === 'craft_socket_count'
-      ? generator.indexOf('def craft_links(', start)
+      ? itemTemplate.indexOf('def craft_links(', start)
       : functionName === 'craft_links'
-        ? generator.indexOf('def craft_colors(', start)
-        : generator.indexOf('\n`', start)
+        ? itemTemplate.indexOf('def craft_colors(', start)
+        : itemTemplate.indexOf('# 辅助函数', start)
     assert.ok(start >= 0 && end > start)
-    const body = generator.slice(start, end)
+    const body = itemTemplate.slice(start, end)
     assert.match(body, new RegExp(`if not left_click_item\\(\\):[\\s\\S]*record_currency_usage\\("${currency}"\\)[\\s\\S]*read_current_item`))
     assert.equal((body.match(/record_currency_usage\(/g) || []).length, 1)
   }
-  const itemTemplate = await source('src/assets/scripts/crafting_template.py')
   const readBlock = block(itemTemplate, 'def read_current_item(', 'def prepare_item_for_crafting(')
   assert.doesNotMatch(readBlock, /record_currency_usage/)
   assert.match(block(itemTemplate, 'def apply_currency(', 'def move_mouse('), /record_currency_usage\(currency_type\)[\s\S]*return True/)
@@ -1342,15 +1300,18 @@ test('主进程账本校验事件并按逻辑会话续算或清零', () => {
 })
 
 test('浮窗实时与终态快照都携带账本，旧跳数通道已移除', async () => {
-  const [ipc, view, content, generator, fileIpc, itemView, restart] = await Promise.all([
+  const [ipc, view, contentMain, contentCurrency, runtimeConfigSource, itemTemplate, fileIpc, itemView, restart] = await Promise.all([
     source('electron/modules/ipc/python.js'),
     source('src/domains/overlay/OverlayView.vue'),
     source('src/domains/overlay/components/OverlayContent.vue'),
-    source('src/utils/pythonScriptGenerator.js'),
+    source('src/domains/overlay/components/OverlayCurrencyAndBatch.vue'),
+    source('shared/craftingRuntimeConfig.js'),
+    source('src/assets/scripts/crafting_template.py'),
     source('electron/modules/ipc/file.js'),
     source('src/domains/items/ItemsView.vue'),
     source('src/utils/craftingRestart.js')
   ])
+  const content = `${contentMain}\n${contentCurrency}`
   assert.match(ipc, /crafting-currency-used[\s\S]*send\('update-overlay', updatedUsage\)/)
   assert.ok((ipc.match(/\.\.\.currencyUsageLedger\.snapshot\(\)/g) || []).length >= 4)
   assert.match(view, /applyCurrencyUsageSnapshot\(data\)/)
@@ -1359,11 +1320,11 @@ test('浮窗实时与终态快照都携带账本，旧跳数通道已移除', as
   assert.match(content, />本次消耗</)
   assert.match(content, /本次未消耗通货/)
   assert.match(content, /aria-label="`\$\{entry\.name\} \$\{entry\.amount\} 次`"/)
-  for (const text of [view, content, generator, fileIpc, itemView]) {
+  for (const text of [view, content, runtimeConfigSource, itemTemplate, fileIpc, itemView]) {
     assert.doesNotMatch(text, /已循环次数|scriptIteration|iteration-fixed|currentIteration|existingData\.iteration/)
   }
   assert.doesNotMatch(view, /\[进度\][\s\S]*match/)
-  assert.doesNotMatch(generator, /current_result\[['"]iteration['"]\]/)
+  assert.doesNotMatch(itemTemplate, /current_result\[['"]iteration['"]\]/)
 })
 
 test('旧 iteration 快速覆盖回放只能观察到最终快照', async () => {

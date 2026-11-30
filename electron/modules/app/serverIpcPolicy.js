@@ -50,6 +50,11 @@ export function serverChannelFailure(context, channel, switching = false, args =
     if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受汉化操作' }
     return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '游戏汉化仅适用于国际服 Steam 客户端' }
   }
+  if (channel.startsWith('stash-valuation:')) {
+    if (channel === 'stash-valuation:cancel-scan' || channel === 'stash-valuation:cancel-sell-comparison') return null
+    if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受仓库资产操作' }
+    return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '仓库资产统计仅支持国际服' }
+  }
   if (STOP.test(channel)) return null
   if (['sanctum:stop', 'sanctum:cancelCalibrationCollection'].includes(channel)) return null
   if (['sanctum:setEnabled', 'sanctum:setModuleEnabled'].includes(channel) && args[0] === false) return null

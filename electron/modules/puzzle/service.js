@@ -6,16 +6,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDisplayPhysicalBounds } from '../window/coordinates.js'
-import { OPERATION_DELAY, pythonAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import {
   gridCellCenter,
   normalizePuzzleRegionMetadata,
   normalizePuzzleTabPoints,
   validatePuzzleRegionEnvironment,
   validatePuzzleTabPoint
-} from '../../../src/utils/puzzleConfig.js'
-import { computeBorderEdgeTargets } from '../../../src/utils/chartEdgeGeometry.js'
-import { matchBorderMods, matchFragmentMods } from '../../../src/utils/chartModMatcher.js'
+} from '../../../shared/puzzleConfig.js'
+import { computeBorderEdgeTargets } from '../../../shared/chartEdgeGeometry.js'
+import { matchBorderMods, matchFragmentMods } from '../../../shared/chartModMatcher.js'
 import { chartFragmentCopyProtocol } from '../priceCheck/chartRegions.js'
 import {
   borderRecognitionResult,
@@ -24,32 +24,21 @@ import {
 } from './recognitionFeedback.js'
 import { PuzzleFailureEvidenceSession } from './failureEvidenceSession.js'
 import { finalizeInventoryAnalysisResult, resolveFragmentCopy } from './fragmentRecognition.js'
+import { createEventLineParser, createTailBuffer, stopManagedChild } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTOMATION_OWNER = '海图自动放置'
 const MOD_PROBE_OWNER = '海图词缀探测'
 const MOD_PROBE_MODULES = Object.freeze(['cv2', 'mss', 'numpy', 'pynput', 'pyperclip', 'rapidocr', 'onnxruntime'])
 
-function parseEvents(onEvent, onLog) {
-  let buffer = ''
-  return chunk => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) {
-        if (line.trim()) onLog(line)
-        continue
-      }
-      try { onEvent(JSON.parse(line.slice(6))) } catch { onLog(line) }
-    }
+function terminate(child, pendingStops = null) {
+  if (!child || child.killed) return Promise.resolve(true)
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
   }
-}
-
-function terminate(child) {
-  if (!child || child.killed) return
-  child.kill('SIGTERM')
-  setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL') }, 1200)
+  return promise
 }
 
 function codedError(code, message) {
@@ -107,6 +96,7 @@ export class PuzzleAnalysisService {
     this.child = null
     this.automationChild = null
     this.modProbeChild = null
+    this.pendingStops = new Set()
     this.automationClipboardSnapshots = new WeakMap()
     this.busy = false
     this.stopGeneration = 0
@@ -462,12 +452,12 @@ export class PuzzleAnalysisService {
       this.automationChild = child
       this.execution = { status: 'validating', currentIndex: -1, total: 9, completed: 0, source: null, target: null, turns: 0, reason: '', error: null }
       this.overlay?.create?.({ ...this.execution, inventoryRegion: inventory.selectedRegion, atlasRegion: atlas.selectedRegion, targets })
-      let stderr = ''
+      const stderr = createTailBuffer()
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
-      child.stdout.on('data', parseEvents(event => this.handleAutomationEvent(child, event), line => console.log('[海图自动放置]', line)))
+      child.stdout.on('data', createEventLineParser(event => this.handleAutomationEvent(child, event), line => console.log('[海图自动放置]', line)))
       child.stderr.on('data', chunk => {
-        stderr = `${stderr}${String(chunk)}`.slice(-4000)
+        stderr.append(chunk)
         console.error('[海图自动放置]', String(chunk).trim())
       })
       child.once('error', error => this.failAutoPlacement(error.message, 'PROCESS_START_FAILED'))
@@ -476,7 +466,7 @@ export class PuzzleAnalysisService {
         if (this.automationChild !== child) return
         this.automationChild = null
         if (['validating', 'running'].includes(this.execution.status)) {
-          const detail = stderr.trim()
+          const detail = stderr.toString().trim()
           this.failAutoPlacement(detail || `海图自动放置进程异常退出（${code}）`, 'PROCESS_EXITED')
         }
       })
@@ -485,7 +475,7 @@ export class PuzzleAnalysisService {
       const child = this.automationChild
       this.automationChild = null
       if (child) {
-        terminate(child)
+        terminate(child, this.pendingStops)
         this.restoreAutomationClipboard(child)
       } else {
         this.restoreClipboardSnapshot(pendingClipboardSnapshot)
@@ -500,7 +490,7 @@ export class PuzzleAnalysisService {
   failAutoPlacement(reason, code = 'AUTO_PLACEMENT_FAILED') {
     const child = this.automationChild
     this.automationChild = null
-    terminate(child)
+    terminate(child, this.pendingStops)
     this.restoreAutomationClipboard(child)
     const error = { code, message: reason }
     this.setExecution({ status: 'error', reason, error }, { event: 'error', code, reason })
@@ -512,7 +502,7 @@ export class PuzzleAnalysisService {
   stopAutoPlacement(reason = 'user') {
     const child = this.automationChild
     this.automationChild = null
-    terminate(child)
+    terminate(child, this.pendingStops)
     this.restoreAutomationClipboard(child)
     this.setExecution({ status: 'stopped', reason: String(reason || 'user'), error: null }, { event: 'stopped', reason })
     this.overlay?.close?.()
@@ -525,8 +515,8 @@ export class PuzzleAnalysisService {
     this.stopGeneration += 1
     if (this.child || (this.busy && !this.modProbeChild)) stopped.push({ id: 'puzzle-analysis', label: '海图识别' })
     if (this.modProbeChild) stopped.push({ id: 'puzzle-probe', label: '海图词缀探测' })
-    terminate(this.child)
-    terminate(this.modProbeChild)
+    terminate(this.child, this.pendingStops)
+    terminate(this.modProbeChild, this.pendingStops)
     if (this.automationChild || ['validating', 'running'].includes(this.execution.status)) {
       this.stopAutoPlacement(reason)
       stopped.push({ id: 'puzzle-placement', label: '海图自动放入' })
@@ -555,19 +545,32 @@ export class PuzzleAnalysisService {
       })
       this.child = child
       onStarted?.()
-      let stdout = ''
-      let stderr = ''
+      let resultLine = ''
+      const stderr = createTailBuffer()
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
-      child.stdout.on('data', chunk => { stdout += chunk })
-      child.stderr.on('data', chunk => { stderr += chunk })
+      const parseStdout = createEventLineParser(
+        () => {},
+        () => {},
+        {
+          onLine: line => {
+            if (!resultLine && line.startsWith('RESULT ')) {
+              resultLine = line
+              return true
+            }
+            return false
+          }
+        }
+      )
+      child.stdout.on('data', parseStdout)
+      child.stderr.on('data', chunk => stderr.append(chunk))
       child.once('error', reject)
       child.once('close', code => {
         if (this.child === child) this.child = null
         try { fs.unlinkSync(configPath) } catch {}
-        const resultLine = stdout.split(/\r?\n/).find(line => line.startsWith('RESULT '))
+        parseStdout.flush()
         if (!resultLine) {
-          reject(codedError('ANALYZER_OUTPUT_INVALID', stderr.trim() || `识别进程异常退出（${code}）`))
+          reject(codedError('ANALYZER_OUTPUT_INVALID', stderr.toString().trim() || `识别进程异常退出（${code}）`))
           return
         }
         try {
@@ -632,19 +635,13 @@ export class PuzzleAnalysisService {
       })
       this.modProbeChild = child
       onStarted?.()
-      let buffer = ''
       let resultLine = ''
-      let stderr = ''
+      const stderr = createTailBuffer()
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
-      const consumeLine = line => {
-        if (line.startsWith('RESULT ')) {
-          resultLine = line
-          return
-        }
-        if (!line.startsWith('EVENT ')) return
-        try {
-          const progress = this.mapProbeEvent(JSON.parse(line.slice(6)))
+      const parseProbe = createEventLineParser(
+        event => {
+          const progress = this.mapProbeEvent(event)
           if (progress) {
             this.sendProgress(progress)
             this.feedbackOverlay?.updateProgress?.(feedbackSessionId, {
@@ -653,24 +650,27 @@ export class PuzzleAnalysisService {
               total: progress.total
             })
           }
-        } catch {
-          // 单条进度事件解析失败不影响识别流程
+        },
+        () => {},
+        {
+          onLine: line => {
+            if (line.startsWith('RESULT ')) {
+              resultLine = line
+              return true
+            }
+            return false
+          }
         }
-      }
-      child.stdout.on('data', chunk => {
-        buffer += chunk
-        const lines = buffer.split(/\r?\n/)
-        buffer = lines.pop() || ''
-        for (const line of lines) consumeLine(line)
-      })
-      child.stderr.on('data', chunk => { stderr += chunk })
+      )
+      child.stdout.on('data', parseProbe)
+      child.stderr.on('data', chunk => stderr.append(chunk))
       child.once('error', reject)
       child.once('close', code => {
         if (this.modProbeChild === child) this.modProbeChild = null
         try { fs.unlinkSync(configPath) } catch {}
-        if (!resultLine && buffer.trim()) consumeLine(buffer.trim())
+        parseProbe.flush()
         if (!resultLine) {
-          const detail = String(stderr || '').trim().slice(-2000)
+          const detail = stderr.toString().trim().slice(-2000)
           reject(codedError('MOD_PROBE_OUTPUT_INVALID', detail || `词缀探测进程异常退出（${code}）`))
           return
         }
@@ -1038,15 +1038,20 @@ export class PuzzleAnalysisService {
     }
   }
 
-  cleanup() {
-    if (this.child && !this.child.killed) this.child.kill('SIGTERM')
+  async cleanup() {
+    const child = this.child
     this.child = null
-    if (this.modProbeChild && !this.modProbeChild.killed) this.modProbeChild.kill('SIGTERM')
+    const probe = this.modProbeChild
     this.modProbeChild = null
     this.busy = false
+    if (child) terminate(child, this.pendingStops)
+    if (probe) terminate(probe, this.pendingStops)
     if (this.automationChild) this.stopAutoPlacement('application-exit')
     else this.releaseAutomation()
     this.overlay?.close?.()
     this.feedbackOverlay?.close?.()
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
   }
 }

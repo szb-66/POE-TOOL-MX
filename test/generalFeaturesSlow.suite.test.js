@@ -18,7 +18,7 @@ import { createPinia as _m0__m1_createPinia } from 'pinia'
 import { createServer as _m0__m1_createServer } from 'vite'
 import { CURRENCY_POSITION_KEYS as _m0__m1_CURRENCY_POSITION_KEYS, createDefaultInventorySettings as _m0__m1_createDefaultInventorySettings, createEmptyCurrencyPositions as _m0__m1_createEmptyCurrencyPositions, createEmptyItemPosition as _m0__m1_createEmptyItemPosition } from '../src/utils/environmentDefaults.js'
 import { DEFAULT_GLOBAL_SHORTCUTS as _m0__m1_DEFAULT_GLOBAL_SHORTCUTS } from '../src/utils/shortcutConfig.js'
-import { FIXED_TIMING as _m0__m1_FIXED_TIMING, OPERATION_DELAY as _m0__m1_OPERATION_DELAY, OPERATION_TIMING_VERSION as _m0__m1_OPERATION_TIMING_VERSION } from '../src/utils/operationDelay.js'
+import { FIXED_TIMING as _m0__m1_FIXED_TIMING, OPERATION_DELAY as _m0__m1_OPERATION_DELAY, OPERATION_TIMING_VERSION as _m0__m1_OPERATION_TIMING_VERSION } from '../shared/operationDelay.js'
 import { normalizeChaosRecipeSettings as _m0__m1_normalizeChaosRecipeSettings } from '../src/stores/chaosRecipe.js'
 import { validateCraftingConfig as _m0__m1_validateCraftingConfig, validateMapRollingConfig as _m0__m1_validateMapRollingConfig } from '../src/utils/validation.js'
 import { createDefaultMapConfig as _m0__m1_createDefaultMapConfig } from '../src/utils/mapPresetMigration.js'
@@ -27,7 +27,7 @@ import _m0__m2_test from 'node:test'
 import _m0__m2_assert from 'node:assert/strict'
 import { readFileSync as _m0__m2_readFileSync } from 'node:fs'
 import { spawnSync as _m0__m2_spawnSync } from 'node:child_process'
-import { generatePythonScript as _m0__m2_generatePythonScript, generateMapRollingScript as _m0__m2_generateMapRollingScript } from '../src/utils/pythonScriptGenerator.js'
+import { buildCraftingRuntimeConfig as _m0__m2_buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig as _m0__m2_buildMapRollingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 import { pythonPath as _m0__m2_pythonPath } from './helpers/python.js'
 import _m0__m3_test from 'node:test'
 import _m0__m3_assert from 'node:assert/strict'
@@ -42,7 +42,7 @@ import _m1__m0_assert from 'node:assert/strict'
 import { readFileSync as _m1__m0_readFileSync } from 'node:fs'
 import { fileURLToPath as _m1__m0_fileURLToPath } from 'node:url'
 import { runPython as _m1__m0_runPython } from './helpers/python.js'
-import { FIXED_TIMING as _m1__m0_FIXED_TIMING, OPERATION_DELAY as _m1__m0_OPERATION_DELAY, normalizeAutomationTiming as _m1__m0_normalizeAutomationTiming, normalizeFixedTiming as _m1__m0_normalizeFixedTiming, pythonAutomationTiming as _m1__m0_pythonAutomationTiming, pythonFixedTiming as _m1__m0_pythonFixedTiming } from '../src/utils/operationDelay.js'
+import { FIXED_TIMING as _m1__m0_FIXED_TIMING, OPERATION_DELAY as _m1__m0_OPERATION_DELAY, normalizeAutomationTiming as _m1__m0_normalizeAutomationTiming, normalizeFixedTiming as _m1__m0_normalizeFixedTiming, pythonAutomationTiming as _m1__m0_pythonAutomationTiming, pythonFixedTiming as _m1__m0_pythonFixedTiming } from '../shared/operationDelay.js'
 import _m1__m1_test from 'node:test'
 import _m1__m1_assert from 'node:assert/strict'
 import { existsSync as _m1__m1_existsSync, readFileSync as _m1__m1_readFileSync, readdirSync as _m1__m1_readdirSync, statSync as _m1__m1_statSync } from 'node:fs'
@@ -105,8 +105,8 @@ await (async () => {
   const _m2_assert = _m0__m2_assert
   const _m2_readFileSync = _m0__m2_readFileSync
   const _m2_spawnSync = _m0__m2_spawnSync
-  const _m2_generatePythonScript = _m0__m2_generatePythonScript
-  const _m2_generateMapRollingScript = _m0__m2_generateMapRollingScript
+  const _m2_buildCraftingRuntimeConfig = _m0__m2_buildCraftingRuntimeConfig
+  const _m2_buildMapRollingRuntimeConfig = _m0__m2_buildMapRollingRuntimeConfig
   const _m2_pythonPath = _m0__m2_pythonPath
   const _m3_test = _m0__m3_test
   const _m3_assert = _m0__m3_assert
@@ -509,44 +509,50 @@ await (async () => {
   const assert = _m2_assert
   const readFileSync = _m2_readFileSync
   const spawnSync = _m2_spawnSync
-  const generatePythonScript = _m2_generatePythonScript
-  const generateMapRollingScript = _m2_generateMapRollingScript
+  const buildCraftingRuntimeConfig = _m2_buildCraftingRuntimeConfig
+  const buildMapRollingRuntimeConfig = _m2_buildMapRollingRuntimeConfig
   const pythonPath = _m2_pythonPath
+  const fileURLToPath = _m0__m3_fileURLToPath
 const craftingTemplate = readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
 const mapTemplate = readFileSync(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url), 'utf8')
+const mapTemplatePath = fileURLToPath(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url))
 const base = {
   globalShortcuts: { end: 'F12' }, itemPosition: { x: 1, y: 2 }, currencyPositions: {},
   preset: { moduleTwo: { enabled: false }, moduleThree: { enabled: false }, moduleEldritch: { enabled: false } },
   inventory: {}, mapConfig: { method: 'alchemy', match: { blacklist: [] } }
 }
 
-test('共享生成器可在无window和Vite的Node环境生成，两种语言可显式覆盖服务器默认值', () => {
+test('共享配置生成器可在无window和Vite的Node环境运行，两种语言可显式覆盖服务器默认值', () => {
   assert.equal(globalThis.window, undefined)
-  const english = generatePythonScript({ ...base, serverId: 'cn', language: 'en' }, craftingTemplate)
-  const chinese = generatePythonScript({ ...base, serverId: 'international', language: 'zh-CN' }, craftingTemplate)
-  assert.match(english, /"alteration":\s*\["Orb of Alteration","改造石"\]/)
-  assert.match(chinese, /currency_expected_names = \{\}/)
-  assert.match(generateMapRollingScript({ ...base, language: 'en' }, mapTemplate), /Orb of Alteration/)
-  assert.throws(() => generateMapRollingScript({ ...base, language: 'unknown' }, mapTemplate), /语言/)
-  assert.throws(() => generatePythonScript({ ...base, craftingKind: '\";print(1)#' }, craftingTemplate), /制作类型/)
+  const english = buildCraftingRuntimeConfig({ ...base, serverId: 'cn', language: 'en' })
+  const chinese = buildCraftingRuntimeConfig({ ...base, serverId: 'international', language: 'zh-CN' })
+  assert.deepEqual(english.currencyExpectedNames.alteration, ['Orb of Alteration', '改造石'])
+  assert.deepEqual(chinese.currencyExpectedNames, {})
+  assert.ok(buildMapRollingRuntimeConfig({ ...base, language: 'en' }).currencyExpectedNames.alteration.includes('Orb of Alteration'))
+  assert.throws(() => buildMapRollingRuntimeConfig({ ...base, language: 'unknown' }), /语言/)
+  assert.throws(() => buildCraftingRuntimeConfig({ ...base, craftingKind: '\";print(1)#' }), /制作类型/)
 })
 
-test('生成器拒绝源码位置的快捷键、路径及插槽数字注入', () => {
-  for (const [generate, template] of [[generatePythonScript, craftingTemplate], [generateMapRollingScript, mapTemplate]]) {
-    assert.throws(() => generate({ ...base, globalShortcuts: { end: 'F1\");print(1)#' } }, template), /快捷键格式/)
-    assert.throws(() => generate({ ...base, filePaths: { itemInfoFile: 'x"\nprint(1)#' } }, template), /通信路径/)
+test('配置生成器拒绝快捷键、路径及插槽数字注入', () => {
+  for (const buildConfig of [buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig]) {
+    assert.throws(() => buildConfig({ ...base, globalShortcuts: { end: 'F1\");print(1)#' } }), /快捷键格式/)
+    assert.throws(() => buildConfig({ ...base, filePaths: { itemInfoFile: 'x"\nprint(1)#' } }), /通信路径/)
   }
-  assert.throws(() => generatePythonScript({ ...base, preset: { ...base.preset, moduleThree: { enabled: true, color: { enabled: true, red: '0);print(1)#', green: 1, blue: 0 } } } }, craftingTemplate), /插槽数量/)
+  assert.throws(() => buildCraftingRuntimeConfig({ ...base, preset: { ...base.preset, moduleThree: { enabled: true, color: { enabled: true, red: '0);print(1)#', green: 1, blue: 0 } } } }), /插槽数量/)
 })
 
-test('JSON字符串保留布尔词和模板标记，数据不得二次展开成Python源码', () => {
+test('JSON配置保留布尔词和模板标记，固定Python模板不含占位符且数据不得二次展开', () => {
+  assert.doesNotMatch(craftingTemplate, /\{\{[A-Z0-9_]+\}\}/)
+  assert.doesNotMatch(mapTemplate, /\{\{[A-Z0-9_]+\}\}/)
   const hostile = 'true false null {{DPI_AWARENESS}} ");print("injected")#'
-  const script = generateMapRollingScript({ ...base, mapConfig: { ...base.mapConfig, match: { blacklist: [hostile], whitelist: ['safe'] } } }, mapTemplate)
-  const result = spawnSync(pythonPath, ['-c', `import ast,json,sys
-tree=ast.parse(sys.stdin.read())
-node=next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='map_config' for t in n.targets))
-assert isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=='loads'
-print(json.dumps(json.loads(ast.literal_eval(node.args[0]))['match']['blacklist']))`], { input: script, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
+  const runtimeConfig = buildMapRollingRuntimeConfig({ ...base, mapConfig: { ...base.mapConfig, match: { blacklist: [hostile], whitelist: ['safe'] } } })
+  const result = spawnSync(pythonPath, ['-c', `import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('map_tpl', ${JSON.stringify(mapTemplatePath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.apply_runtime_config(json.loads(sys.stdin.read()))
+print(json.dumps(mod.map_config['match']['blacklist']))`], { input: JSON.stringify(runtimeConfig), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), [hostile])
 })
@@ -749,7 +755,7 @@ test('设置与运行时协议不再持久化或传递自适应字段', () => {
     const content = source(relativePath)
     assert.doesNotMatch(content, /adaptiveTiming|adaptiveTimeoutMs/, relativePath)
   }
-  const operationDelay = source('../src/utils/operationDelay.js')
+  const operationDelay = source('../shared/operationDelay.js')
   assert.doesNotMatch(operationDelay, /ADAPTIVE_TIMING|timing_mode|adaptive_timeout_ms/)
 })
 
@@ -775,7 +781,10 @@ print(json.dumps([bag.InputController(config).clipboard_delay, chaos.InputContro
 })
 
 test('设置页始终显示固定结果等待并为九项延迟提供问号说明', () => {
-  const view = source('../src/domains/settings/SettingsView.vue')
+  const view = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/AutomationSettingsPanel.vue')
+  ].join('\n')
   assert.doesNotMatch(view, /自适应等待|adaptiveTiming|adaptiveTimeoutMs/)
   assert.doesNotMatch(view, /v-if="!adaptiveTiming"/)
   assert.match(view, />固定结果等待</)
@@ -815,13 +824,13 @@ function runPython(code) {
 
 test('所有游戏输入链路把完整协议送到实际 Python 脚本', () => {
   const consumers = [
-    ['electron/modules/ipc/bag.js', /pythonAutomationTiming\(config\)/],
+    ['electron/modules/bag/sessionController.js', /pythonAutomationTiming\(config\)/],
     ['electron/modules/stashPickup/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/junfeng/manager.js', /pythonAutomationTiming\(this\.runtime\)/],
     ['electron/modules/chaosRecipe/automation.js', /pythonAutomationTiming\(this\.config\)/],
     ['electron/modules/puzzle/service.js', /pythonAutomationTiming\(\{ operationDelayMs, fixedTiming \}\)/],
     ['electron/modules/ipc/combat.js', /pythonAutomationTiming\(payload\.automationTiming\)/],
-    ['src/utils/pythonScriptGenerator.js', /pythonAutomationTiming\(normalizedTiming\)/]
+    ['shared/craftingRuntimeConfig.js', /pythonAutomationTiming\(normalizedTiming\)/]
   ]
   for (const [file, pattern] of consumers) assert.match(source(file), pattern, file)
 
@@ -867,7 +876,7 @@ test('动作边界禁止重新引入裸数字等待或旧字段', () => {
     ['src/assets/scripts/stash_tab_selector.py', [/SCROLL_DELAY_SECONDS/, /mouse\.click\(/]],
     ['src/assets/scripts/map_rolling_template.py', [/TIMING_MODE/, /ADAPTIVE_TIMEOUT/, /clipboard_read_delay/]],
     ['src/assets/scripts/crafting_template.py', [/clipboard_read_delay/]],
-    ['src/utils/pythonScriptGenerator.js', [/time\.sleep\(0\.05\)/, /DELAY_CLIPBOARD/]]
+    ['shared/craftingRuntimeConfig.js', [/time\.sleep\(0\.05\)/, /DELAY_CLIPBOARD/]]
   ])
   for (const [file, patterns] of forbiddenByFile) {
     const content = source(file)
@@ -1132,7 +1141,7 @@ test('启动尚未就绪时停止，不复活旧状态，重新注册等待旧�
 })
 
 test('背包窗口重复同步无原生显隐，截图隐藏后可恢复', () => {
-  const source = read('../electron/modules/window/manager.js').match(/export function updateBagStashOverlay\(snapshot\) \{[\s\S]*?\n\}/)[0].replace('export ', '')
+  const source = read('../electron/modules/window/bagOverlay.js').match(/function updateBagStashOverlay\(snapshot\) \{[\s\S]*?\n  \}/)[0]
   let visible = false, shows = 0, hides = 0, sends = 0
   const window = { webContents: { isLoadingMainFrame: () => false }, isVisible: () => visible, isDestroyed: () => false,
     showInactive() { shows++; visible = true }, hide() { hides++; visible = false } }
@@ -1155,8 +1164,8 @@ await (async () => {
 test('制作与地图脚本生成拒绝空紧急停止且不再隐式回退', async () => {
   const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
   try {
-    const { generatePythonScript, generateMapRollingScript } = await server.ssrLoadModule('/src/utils/python.js')
-    assert.throws(() => generatePythonScript({
+    const { buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig } = await server.ssrLoadModule('/shared/craftingRuntimeConfig.js')
+    assert.throws(() => buildCraftingRuntimeConfig({
       globalShortcuts: { end: ' ' },
       currencyPositions: {},
       itemPosition: {},
@@ -1167,7 +1176,7 @@ test('制作与地图脚本生成拒绝空紧急停止且不再隐式回退', as
       },
       filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
     }), /全局紧急停止快捷键不能为空/)
-    assert.throws(() => generateMapRollingScript({
+    assert.throws(() => buildMapRollingRuntimeConfig({
       globalShortcuts: { end: '' },
       currencyPositions: {},
       inventory: {},

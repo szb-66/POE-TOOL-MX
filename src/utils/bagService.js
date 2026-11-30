@@ -5,7 +5,7 @@ import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics
 import { useBagStore } from '@/stores/bag'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
-import { buildBagRuntimeConfig, validateBagRuntimeConfig } from './bagConfig.js'
+import { buildBagRuntimeConfig, validateBagRuntimeConfig } from '../../shared/bagConfig.js'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import {
@@ -349,38 +349,7 @@ export function ensureBagAutomationListeners() {
 
 export async function initBagAutomation({ restoreEnabled = true } = {}) {
   const bagStore = useBagStore()
-  if (!initialized) {
-    initialized = true
-    disposers = [
-      electronApi.events.onBagDetectionMatch((data) => {
-        bagStore.setMatchedStatus(Boolean(data.matched), data)
-      }),
-      electronApi.events.onBagDetectionStopped((data) => {
-        bagStore.setDetectionStatus(false)
-        bagStore.setMatchedStatus(false)
-        if (data?.reason && data.reason !== 'process-ended') bagStore.setStopReason(data.reason, data)
-      }),
-      electronApi.events.onBagStashProgress((data) => {
-        if (data.progress === 0) bagStore.resetRunStats()
-        bagStore.setStashingStatus(true, data)
-      }),
-      electronApi.events.onBagStashCompleted((data) => {
-        bagStore.setStashingStatus(false, data)
-        if ('speedProfile' in (data || {})) bagStore.setSpeedProfile(data.speedProfile)
-        bagStore.setStopReason('')
-        if (data.statisticsError) ElMessage.warning('入库已完成，统计保存失败')
-        else ElMessage.success(`自动入库完成：入库 ${data.stashedSlots || 0} 格，黑名单保留 ${data.blacklistedSlots || 0} 格`)
-      }),
-      electronApi.events.onBagStashStopped((data) => {
-        if (data.statisticsError) ElMessage.warning('入库已停止，统计保存失败')
-        bagStore.setStashingStatus(false, data)
-        bagStore.setStopReason(data?.reason || '未知原因', data)
-        if (data?.reason && data.reason !== 'user-stopped' && data.reason !== 'process-ended') {
-          ElMessage.warning(`入库已停止：${formatBagStopReason(data.reason)}`)
-        }
-      })
-    ].filter(Boolean)
-  }
+  ensureBagAutomationListeners()
   if (!restoreEnabled) {
     // 国际服每次启动须由用户手动启用；不重写保存的配置。
     bagStore.moduleEnabled = false

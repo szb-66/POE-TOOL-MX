@@ -73,7 +73,7 @@ test('所有创建自动化进程的主入口先调用公共游戏激活', () =>
   const expectations = new Map([
     ['electron/modules/ipc/python.js', 'activateGameWindow'],
     ['electron/modules/ipc/combat.js', 'activateGameWindow'],
-    ['electron/modules/ipc/bag.js', 'activateGameWindow'],
+    ['electron/modules/bag/sessionController.js', 'activateGameWindow'],
     ['electron/modules/chaosRecipe/automation.js', 'windowActivation?.activateGame'],
     ['electron/modules/stashPickup/manager.js', 'windowActivation?.activateGame'],
     ['electron/modules/junfeng/manager.js', 'windowActivation?.activateGame'],
@@ -83,9 +83,9 @@ test('所有创建自动化进程的主入口先调用公共游戏激活', () =>
   for (const [file, token] of expectations) assert.ok(source(file).includes(token), file)
 
   const ordered = [
-    ['electron/modules/ipc/python.js', /activateGameWindow\('generated-automation'\)[\s\S]*fs\.writeFileSync\(scriptPath/],
+    ['electron/modules/ipc/python.js', /activateGameWindow\('generated-automation'\)[\s\S]*fs\.promises\.writeFile\(configPath/],
     ['electron/modules/ipc/combat.js', /activateGameWindow\('combat-portal'\)[\s\S]*runOnce/],
-    ['electron/modules/ipc/bag.js', /activateGameWindow\('bag-auto-stash'\)[\s\S]*writeConfig\(fileWatcher, 'bag_stash_config\.json'/],
+    ['electron/modules/bag/sessionController.js', /activateGameWindow\('bag-auto-stash'\)[\s\S]*writeConfig\(fileWatcher, 'bag_stash_config\.json'/],
     ['electron/modules/chaosRecipe/automation.js', /activateGame\(\{ source: 'chaos-recipe-pickup' \}\)[\s\S]*this\.plan =/],
     ['electron/modules/stashPickup/manager.js', /activateGame\(\{ source: 'stash-pickup-start' \}\)[\s\S]*this\.writeConfig\(\)/],
     ['electron/modules/junfeng/manager.js', /activateGame\(\{ source: 'junfeng-pickup-start' \}\)[\s\S]*this\.writeConfig\(\)/],
@@ -238,7 +238,10 @@ test('托盘左键和菜单恢复主窗口，菜单退出调用统一应用退�
 
 test('设置、IPC 与启动流程接通关闭行为', () => {
   const store = readFileSync(new URL('../src/domains/settings/settingsStore.js', import.meta.url), 'utf8')
-  const view = readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8')
+  const view = [
+    readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/domains/settings/panels/SystemSettingsPanel.vue', import.meta.url), 'utf8')
+  ].join('\n')
   const preload = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
   const ipc = readFileSync(new URL('../electron/modules/ipc/window.js', import.meta.url), 'utf8')
   const runtime = readFileSync(new URL('../src/startup/mainRuntime.js', import.meta.url), 'utf8')

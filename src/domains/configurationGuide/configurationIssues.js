@@ -1,9 +1,9 @@
-import { buildCraftingCurrencyPreflight, buildMapCurrencyPreflight } from '../../utils/currencyPreflight.js'
+import { buildCraftingCurrencyPreflight, buildMapCurrencyPreflight } from '../../../shared/currencyPreflight.js'
 import { CURRENCY_NAMES } from '../../utils/constants.js'
-import { hasEffectiveAffixGroups } from '../items/affixConfig.js'
-import { hasEffectiveEldritchTargets, normalizeEldritchModule } from '../items/eldritchConfig.js'
-import { validateStashTabSelection } from '../../utils/stashTabSelection.js'
-import { normalizePuzzleRegionMetadata, validatePuzzleTabPoint } from '../../utils/puzzleConfig.js'
+import { hasEffectiveAffixGroups } from '../../../shared/affixConfig.js'
+import { hasEffectiveEldritchTargets, normalizeEldritchModule } from '../../../shared/eldritchConfig.js'
+import { validateStashTabSelection } from '../../../shared/stashTabSelection.js'
+import { normalizePuzzleRegionMetadata, validatePuzzleTabPoint } from '../../../shared/puzzleConfig.js'
 import { currentServer } from '../../utils/serverContext.js'
 
 export const CONFIGURATION_MODULES = Object.freeze({

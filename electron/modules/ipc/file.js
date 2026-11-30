@@ -36,26 +36,6 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
     }
   }
 
-  // IPC: 保存文件
-  ipcMain.handle('save-file', async (event, filePath, content) => {
-    try {
-      fs.writeFileSync(filePath, content, 'utf8')
-      return { success: true }
-    } catch (error) {
-      return { success: false, error: error.message }
-    }
-  })
-
-  // IPC: 读取文件
-  ipcMain.handle('read-file', async (event, filePath) => {
-    try {
-      const content = fs.readFileSync(filePath, 'utf8')
-      return { success: true, content }
-    } catch (error) {
-      return { success: false, error: error.message }
-    }
-  })
-
   // IPC: 启动文件监听
   ipcMain.handle('start-file-watcher', async (event, config) => {
     fileWatcher.startFileWatcher(config)
@@ -245,7 +225,6 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         mapMatch: mapMatchResult.isMatch,
         ...buildCraftingAffixPayload(itemInfo),
         socketMatch,
-        isLegendary,
         rollingTarget: rollingTarget(config),
         mapStats: isRollingCategory(itemInfo.category) ? {
           processedCount: scriptProcessedCount !== null && scriptProcessedCount !== undefined 
@@ -349,9 +328,10 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
           : result.whitelist_stats
       }
       
+      fileWatcher.ensureDirectory?.()
       fs.writeFileSync(filePaths.itemInfoResultFile, JSON.stringify(mergedResult), 'utf8')
     } catch (error) {
-      // 写入解析结果失败
+      console.error('[file-ipc] 写入解析结果失败:', error)
     }
   }
 }

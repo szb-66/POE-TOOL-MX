@@ -7,7 +7,7 @@
  * Errors: 验证失败返回错误信息，不抛出异常
 */
 
-import { toElectronAccelerator } from './electronAccelerator.js'
+import { toElectronAccelerator } from '../../shared/electronAccelerator.js'
 
 const ITEM_COPY_ACCELERATORS = new Set(['ctrl+c', 'control+c', 'commandorcontrol+c', 'cmdorctrl+c'])
 

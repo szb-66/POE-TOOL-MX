@@ -1,13 +1,8 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { resolveCatalogStat } from './catalog.js'
+import { toSimplifiedChinese } from '../localization/opencc.js'
 
-const require = createRequire(import.meta.url)
-let simplifyConverter = null
-const simplify = value => {
-  if (!simplifyConverter) simplifyConverter = require('opencc-js').Converter({ from: 't', to: 'cn' })
-  return simplifyConverter(value)
-}
+const simplify = value => toSimplifiedChinese(value, { from: 't', to: 'cn' })
 const normalize = value => simplify(String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim())
 const localized = /[\u3400-\u9fff]/u
 const warrant = 'mercenary_warrant'

@@ -39,11 +39,11 @@ import _m5_internationalMapData from '../src/data/internationalMapData.js'
 import { cleanMapRegexConfig as _m5_cleanMapRegexConfig, createDefaultMapRegexConfig as _m5_createDefaultMapRegexConfig, filterMapRegexAffixes as _m5_filterMapRegexAffixes, generateMapRegex as _m5_generateMapRegex, mapRegexCatalog as _m5_mapRegexCatalog } from '../src/domains/regex/mapRegex.js'
 import { useRegexPresetStore as _m5_useRegexPresetStore } from '../src/domains/regex/regexPresetStore.js'
 import { moduleHelpTopicsById as _m5_moduleHelpTopicsById } from '../src/domains/help/helpContent.js'
-import { MAP_FORMAT_EXAMPLES as _m5_MAP_FORMAT_EXAMPLES } from '../src/utils/supportedItemFormats.js'
+import { MAP_FORMAT_EXAMPLES as _m5_MAP_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { VOYAGE_REWARD_MODE_OPTIONS as _m6_VOYAGE_REWARD_MODE_OPTIONS, VOYAGE_REWARD_STRATEGIES as _m6_VOYAGE_REWARD_STRATEGIES, normalizeVoyageRewardMode as _m6_normalizeVoyageRewardMode, scoreVoyageMod as _m6_scoreVoyageMod } from '../src/domains/puzzle/voyageRewards.js'
-import { BORDER_CHART_MODS as _m6_BORDER_CHART_MODS, FRAGMENT_CHART_MODS as _m6_FRAGMENT_CHART_MODS } from '../src/data/chartModsData.js'
+import { BORDER_CHART_MODS as _m6_BORDER_CHART_MODS, FRAGMENT_CHART_MODS as _m6_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 
 // === Merged from mapTrackerOverlay.test.js ===
 await (async () => {
@@ -247,7 +247,7 @@ await (async () => {
 class Events { constructor(){ this.listener = null } onEvent(listener){ this.listener = listener; return () => { this.listener = null } } emit(event){ this.listener?.(event) } }
 const setup = async ({ commandSender = async () => {} } = {}) => {
   let now = 10000; const events = new Events(); const repository = new MapTrackerRepository(await mkdtemp(path.join(os.tmpdir(), 'map-service-')))
-  const service = new MapTrackerService({ repository, clientEvents: events, commandSender, now: () => now, idleProvider: () => 0 })
+  const service = new MapTrackerService({ repository, clientEvents: events, commandSender, now: () => now, idleProvider: () => 0, activePersistIntervalMs: 0 })
   await service.initialize(); await service.updateSettings({ enabled: true, enhancements: { loot: true } }); service.setForeground(true)
   await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsCemetery', seed: '1', areaLevel: 83, mapTier: 16 })
   return { service, repository, events, setNow: (value) => { now = value } }
@@ -327,13 +327,13 @@ test('独立入库只保存最小白名单并按数量累计，切换地图不�
   t.after(() => service.shutdown({ normal: false }))
   await service.recordStashedItem(item, 'batch:1')
   const event = (await repository.getStashEvents(10000)).events[0]
-  assert.deepEqual(Object.keys(event).sort(), ['baseType', 'id', 'name', 'quantity', 'rarity', 'recordedAt'])
+  assert.deepEqual(Object.keys(event).sort(), ['baseType', 'category', 'id', 'name', 'quantity', 'rarity', 'recordedAt', 'runId'])
   assert.equal(service.snapshot().summary.todayLoot, 2)
   assert.equal(Object.hasOwn(await repository.getActiveRun(), 'loot'), false)
   await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsMuseum', seed: '2', areaLevel: 82 })
   await service.recordStashedItem({ name: '混沌石', quantity: 23 }, 'batch:2')
   assert.equal(service.snapshot().summary.todayLoot, 25)
-  assert.deepEqual(sanitizeTrackedItem(item), { name: '墓地地图', baseType: '墓地地图', rarity: '稀有', quantity: 2 })
+  assert.deepEqual(sanitizeTrackedItem(item), { name: '墓地地图', baseType: '墓地地图', category: '', rarity: '稀有', quantity: 2 })
 })
 
 test('旧经验配置不恢复采样，地图结算保留计时和死亡', async t => {

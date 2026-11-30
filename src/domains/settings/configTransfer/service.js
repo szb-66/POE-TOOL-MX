@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../../../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../../../shared/serverStorage.js'
 import { currentServer } from '../../../utils/serverContext.js'
 import { createConfigFileName } from '../../../../shared/configTransfer.js'
 import {

@@ -36,6 +36,7 @@ import { registerLoadingFeedbackHandlers } from './loadingFeedback.js'
 import { registerClientEventsHandlers } from './clientEvents.js'
 import { registerMapTrackerHandlers } from './mapTracker.js'
 import { registerSanctumHandlers } from './sanctum.js'
+import { registerStashValuationHandlers } from './stashValuation.js'
 
 export function registerIpcHandlers(dependencies) {
   const {
@@ -86,5 +87,6 @@ export function registerIpcHandlers(dependencies) {
   if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection })
   if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection })
   if (puzzle) registerPuzzleHandlers(puzzle)
+  if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow })
   return { system }
 }

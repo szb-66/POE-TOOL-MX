@@ -20,7 +20,7 @@ import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { inventoryItemPosition, validateBatchInventoryLayout, validateBatchCategoryCompatibility } from '@/domains/items/batchCrafting'
 import { validateCraftingConfig, validateMapRollingConfig, validateSpecializedCraftingConfig } from '@/utils/validation'
 import { getActiveMapRollingConfig } from '@/utils/mapPresetMigration'
-import { buildBagRuntimeConfig, validateBagRuntimeConfig } from '@/utils/bagConfig'
+import { buildBagRuntimeConfig, validateBagRuntimeConfig } from '../../../shared/bagConfig.js'
 import { validateCombatAssist, validatePotionAssist } from '@/utils/combatConfig'
 import { startCrafting, startMapRolling, stopCrafting } from '@/utils/scriptService'
 import { setBagModuleEnabled } from '@/utils/bagService'
@@ -316,8 +316,14 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   )
 
   watch(
-    () => healthItems.value.find(item => item.id === 'shortcuts'),
-    item => {
+    () => {
+      const item = healthItems.value.find(entry => entry.id === 'shortcuts')
+      if (!item) return ''
+      return `${item.status}|${item.reason || ''}`
+    },
+    (signature) => {
+      if (!signature) return
+      const item = healthItems.value.find(entry => entry.id === 'shortcuts')
       if (!item || item.status === 'pending' || item.status === 'attention') return
       void electronApi.system.recordDiagnosticEvent({
         area: 'shortcuts',
@@ -326,7 +332,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         reasonCode: healthDiagnosticReason(item)
       })
     },
-    { immediate: true, deep: true }
+    { immediate: true }
   )
 
   function sharedScriptOccupied(moduleId) {

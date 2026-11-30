@@ -34,7 +34,7 @@
 import { computed, ref, watch } from 'vue'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import { usePresetStore } from '../../../stores/preset.js'
-import { normalizeModuleTwo } from '../affixConfig.js'
+import { normalizeModuleTwo } from '../../../../shared/affixConfig.js'
 import AffixGoalEditor from './AffixGoalEditor.vue'
 
 const presetStore = usePresetStore()

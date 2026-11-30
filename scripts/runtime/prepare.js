@@ -18,21 +18,23 @@ async function downloadVerified(asset) {
   const destination = path.join(cacheRoot, asset.filename)
   if (existsSync(destination) && await sha256(destination) === asset.sha256) return destination
 
-  const response = await fetch(asset.url, { redirect: 'follow' })
+  const response = await fetch(asset.url, { redirect: 'follow', signal: AbortSignal.timeout(120000) })
   if (!response.ok || !response.body) {
     throw new Error(`下载失败 (${response.status}): ${asset.url}`)
   }
   const temporary = `${destination}.download`
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary))
-  const digest = await sha256(temporary)
-  if (digest !== asset.sha256) {
-    await rm(temporary, { force: true })
-    throw new Error(`${asset.filename} SHA-256 不匹配: ${digest}`)
+  try {
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary))
+    const digest = await sha256(temporary)
+    if (digest !== asset.sha256) {
+      throw new Error(`${asset.filename} SHA-256 不匹配: ${digest}`)
+    }
+    await rm(destination, { force: true })
+    await copyFile(temporary, destination)
+    return destination
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
   }
-  await rm(destination, { force: true })
-  await copyFile(temporary, destination)
-  await rm(temporary, { force: true })
-  return destination
 }
 
 async function enableSitePackages(root) {

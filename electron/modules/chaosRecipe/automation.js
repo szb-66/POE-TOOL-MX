@@ -6,30 +6,19 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 import { resolveStashGridLayout } from './layout.js'
-import { pythonAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
-function parseEvents(onEvent, onLog) {
-  let buffer = ''
-  return (chunk) => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) {
-        if (line.trim()) onLog(line)
-        continue
-      }
-      try { onEvent(JSON.parse(line.slice(6))) } catch { onLog(line) }
-    }
+function stopChild(child, pendingStops = null) {
+  if (!child || child.killed) return Promise.resolve(true)
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1500, forceTimeoutMs: 500 })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
   }
-}
-
-function stopChild(child) {
-  if (!child || child.killed) return
-  child.kill('SIGTERM')
-  setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL') }, 1500)
+  return promise
 }
 
 export class ChaosRecipeAutomationManager {
@@ -46,6 +35,7 @@ export class ChaosRecipeAutomationManager {
     this.windowActivation = windowActivation
     this.onStatusChange = onStatusChange
     this.child = null
+    this.pendingStops = new Set()
     this.plan = null
     this.config = null
     this.tabIndex = 0
@@ -181,7 +171,7 @@ export class ChaosRecipeAutomationManager {
     this.intentionalStop = false
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', parseEvents(
+    child.stdout.on('data', createEventLineParser(
       (event) => this.handleEvent(child, event),
       (line) => console.log('[混沌配方取件]', line)
     ))
@@ -223,7 +213,7 @@ export class ChaosRecipeAutomationManager {
     this.reason = event.reason || '背包空间不足，请清空背包后继续'
     this.intentionalStop = true
     this.child = null
-    stopChild(child)
+    stopChild(child, this.pendingStops)
     this.overlayCurrent(this.reason)
     this.send({ event: 'paused', code: this.code, reason: this.reason })
   }
@@ -234,7 +224,7 @@ export class ChaosRecipeAutomationManager {
     this.reason = event.reason || '游戏窗口运行中失去前台，请返回游戏后继续'
     this.intentionalStop = true
     this.child = null
-    stopChild(child)
+    stopChild(child, this.pendingStops)
     this.overlayCurrent(this.reason)
     this.send({ event: 'paused', code: this.code, reason: this.reason })
   }
@@ -273,7 +263,7 @@ export class ChaosRecipeAutomationManager {
     this.code = ''
     this.reason = 'user'
     this.intentionalStop = true
-    stopChild(this.child)
+    stopChild(this.child, this.pendingStops)
     this.child = null
     this.overlayCurrent('已暂停')
     this.send({ event: 'paused', reason: 'user' })
@@ -303,7 +293,7 @@ export class ChaosRecipeAutomationManager {
     this.intentionalStop = true
     const child = this.child
     this.child = null
-    stopChild(child)
+    stopChild(child, this.pendingStops)
     this.overlay.close()
     this.automationLock?.release('混沌配方取件')
     this.clearCheckpoint()
@@ -318,7 +308,7 @@ export class ChaosRecipeAutomationManager {
     this.intentionalStop = true
     const child = this.child
     this.child = null
-    stopChild(child)
+    stopChild(child, this.pendingStops)
     this.overlay.close()
     this.automationLock?.release('混沌配方取件')
     this.clearCheckpoint()
@@ -344,8 +334,11 @@ export class ChaosRecipeAutomationManager {
     }
   }
 
-  cleanup() {
+  async cleanup() {
     this.reset('application-exit')
     this.overlay.close()
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
   }
 }

@@ -1,0 +1,495 @@
+import { resolveCatalogStat, resolveChartRegion } from '../catalog.js'
+import { CHART_SHAPES, resolveChartShape } from '../chartRegions.js'
+import { applyAutoSelection } from '../autoSelect.js'
+import { createPseudoStats } from '../pseudo.js'
+import { DEFAULT_VISCERA_NAME_TEMPLATES, splitVisceraName } from '../../localization/viscera.js'
+import { addLogbookStats, isLogbookStat, resolveSpecialItemIdentity } from '../specialItems.js'
+import {
+  PRICE_CHECK_CLASSIC_INFLUENCES,
+  createPriceCheckStateFilters,
+  resolvePriceCheckCategory
+} from '../../../../shared/priceCheckMetadata.js'
+import { matchesUniqueModifier } from '../uniqueItemSnapshot.js'
+import {
+  ALTERNATE_QUALITY_BY_QUALIFIER,
+  CLASSIC_INFLUENCE_STAT_IDS,
+  JEWELLERY_CATEGORIES,
+  MAP_REWARD_STATS,
+  MAP_REWARD_STAT_IDS,
+  MERCENARY_WARRANT_DISCRIMINATOR,
+  PROPERTY_DEFINITIONS,
+  VALID_SOURCE_SUBTYPES,
+  catalogHasStat,
+  catalogRefsForStat,
+  createClassicInfluenceStats,
+  discriminatorForCategory,
+  isAlternateQualityStat,
+  multiplierForMergedValues,
+  normalizeValueMultiplier,
+  originalValueBounds,
+  safeText,
+  statQueryMetadata,
+  tradeStatText,
+  tradeStatType
+} from './constants.js'
+import {
+  createMercenarySkillGroups,
+  resolveDirectMapBaseType,
+  resolveFoulbornUniqueName,
+  resolveMercenaryWarrantIdentity,
+  resolveNonUniqueBaseType,
+  resolveUnidentifiedUnique,
+  resolveUniqueModifierSnapshot
+} from './identity.js'
+
+export function mergeStatIntoList(stats, stat) {
+  const identity = (value) => value.equivalenceGroup
+    ? `equivalence\u0000${value.equivalenceGroup}`
+    : `${value.type}\u0000${value.id}`
+  const existing = stats.find((entry) => identity(entry) === identity(stat))
+  if (!existing) {
+    stats.push({ ...stat, key: `${stat.type}:${stat.id}`, valueMultiplier: multiplierForMergedValues(stat.values, stat.valueMultiplier) })
+    return stats.at(-1)
+  }
+  existing.sources.push(...(stat.sources || []))
+  existing.refs = [...new Set([...(existing.refs || []), ...(stat.refs || [])])]
+  existing.ref = existing.refs.length === 1 ? existing.refs[0] : null
+  const mergeValue = existing.merge === 'max'
+    ? (left, right) => Math.max(left ?? -Infinity, right ?? -Infinity)
+    : (left, right) => (left || 0) + (right || 0)
+  existing.values = Array.from(
+    { length: Math.max(existing.values.length, stat.values.length) },
+    (_, index) => mergeValue(existing.values[index], stat.values[index])
+  )
+  const previousMultiplier = normalizeValueMultiplier(existing.valueMultiplier)
+  const nextMultiplier = multiplierForMergedValues(existing.values)
+  if (existing.equivalenceGroup && stat.equivalenceGroup === existing.equivalenceGroup) {
+    // Each source's variants use its own display direction; align them with the merged values.
+    const variants = source => (source.queryVariants || []).map(variant => ({
+      ...variant,
+      valueMultiplier: normalizeValueMultiplier(variant.valueMultiplier) * normalizeValueMultiplier(source.valueMultiplier) * nextMultiplier
+    }))
+    existing.queryVariants = [...new Map([
+      ...variants(existing), ...variants(stat)
+    ].map(variant => [variant.id, variant])).values()]
+      .sort((a, b) => a.id.localeCompare(b.id, 'en'))
+  }
+  if (nextMultiplier !== previousMultiplier && normalizeValueMultiplier(stat.valueMultiplier) === nextMultiplier) {
+    existing.label = stat.label
+    existing.text = stat.text
+    existing.tier = stat.tier
+    existing.tags = stat.tags
+  }
+  existing.valueMultiplier = nextMultiplier
+  if (stat.sourceSubtype === 'foulborn') existing.sourceSubtype = 'foulborn'
+  else if (!existing.sourceSubtype && VALID_SOURCE_SUBTYPES.has(stat.sourceSubtype)) existing.sourceSubtype = stat.sourceSubtype
+  Object.assign(existing, originalValueBounds(existing.values))
+  existing.enabled ||= stat.enabled
+  return existing
+}
+
+export function refreshPseudoStats(model, catalog, options = {}) {
+  const rawStats = (model.stats || []).filter((stat) => stat.type !== 'pseudo')
+  const influenceStats = (model.stats || []).filter((stat) => CLASSIC_INFLUENCE_STAT_IDS.has(stat.id))
+  const rewardStats = (model.stats || []).filter((stat) => MAP_REWARD_STAT_IDS.has(stat.id))
+  const alternateQualityStats = (model.stats || []).filter(isAlternateQualityStat)
+  const logbookStats = (model.stats || []).filter(isLogbookStat)
+  const previous = new Map((model.stats || []).filter((stat) => stat.type === 'pseudo').map((stat) => [stat.id, stat]))
+  const protectedKeys = new Set(rawStats
+    .filter((stat) => stat.sourceSubtype === 'foulborn' || stat.type === 'fractured')
+    .map((stat) => stat.key))
+  const generated = createPseudoStats(rawStats, catalog, options, originalValueBounds)
+  for (const stat of generated.stats) {
+    const existing = previous.get(stat.id)
+    // Keep variant-defining Foulborn and fractured modifiers as direct filters by default.
+    if (!existing && (options.initialSelection || 'auto') === 'auto' &&
+        stat.sources.some((source) => protectedKeys.has(source.key))) stat.enabled = false
+    if (!existing) continue
+    stat.enabled = existing.enabled
+    stat.min = existing.min
+    stat.max = existing.max
+    if (existing.autoSelection) stat.autoSelection = existing.autoSelection
+  }
+  const absorbedKeys = new Set(generated.stats
+    .filter((stat) => stat.enabled)
+    .flatMap((stat) => stat.sources.map(({ key }) => key)))
+  for (const stat of rawStats) {
+    if (absorbedKeys.has(stat.key) && !protectedKeys.has(stat.key)) stat.enabled = false
+  }
+  model.stats = [...generated.stats, ...rewardStats, ...alternateQualityStats, ...influenceStats, ...rawStats, ...logbookStats]
+  return model
+}
+
+export function createPriceCheckModel(item, catalog, options = {}, mercenaryResolver = null) {
+  const rarity = safeText(item?.rarity).replace(/\s/g, '')
+  const category = safeText(item?.category)
+  const officialCategory = resolvePriceCheckCategory(category)
+  const isViscera = officialCategory?.category === 'viscera'
+  if ((!rarity && !isViscera) || (!item.name && !item.baseName)) throw new Error('剪贴板中没有可识别的物品')
+  const mercenaryWarrant = resolveMercenaryWarrantIdentity(item, catalog, mercenaryResolver)
+  const specialIdentity = resolveSpecialItemIdentity(item, catalog)
+  const isLogbook = officialCategory?.category === 'logbook'
+  const isMap = officialCategory?.category === 'map'
+  const directMapBaseType = isMap && !specialIdentity ? resolveDirectMapBaseType(item, catalog) : ''
+  const identityDiscriminator = specialIdentity?.discriminator || (mercenaryWarrant?.type
+    ? MERCENARY_WARRANT_DISCRIMINATOR
+    : (directMapBaseType ? undefined : discriminatorForCategory(officialCategory)))
+  const isChart = officialCategory?.category === 'chart'
+  const chartRegion = isChart ? resolveChartRegion(catalog, item.areaName) : null
+  if (isChart && !chartRegion) {
+    throw new Error(`无法识别海图区域“${safeText(item.areaName) || '未知'}”，已阻止按物理底材误查`)
+  }
+  let visceraBaseType = ''
+  if (isViscera) {
+    const copiedName = safeText(item.baseName || item.name)
+    const visceraItems = (catalog?.items || []).filter(entry => entry.category === 'viscera')
+    const locale = catalog?.locale === 'en' ? 'en' : 'cn'
+    const graded = splitVisceraName(copiedName, DEFAULT_VISCERA_NAME_TEMPLATES, [locale])
+    visceraBaseType = (visceraItems.find(entry => entry.baseType === copiedName) ||
+      visceraItems.find(entry => entry.baseType === graded?.baseName))?.baseType || ''
+    if (!visceraBaseType) throw new Error(`官方交易目录中没有内脏底材“${copiedName}”，请更新交易目录后重试`)
+  }
+  const baseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || (isChart
+    ? chartRegion.type
+    : (isMap ? (directMapBaseType || (catalog?.locale === 'en' ? 'Map' : '地图')) : resolveNonUniqueBaseType(item, catalog)))
+  const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
+  const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified)
+    ? resolveFoulbornUniqueName(item, catalog, baseType) : ''
+  const uniqueModifierSnapshot = resolveUniqueModifierSnapshot(item, catalog, baseType, fixedIdentity)
+  const stats = []
+  const unknownStats = []
+  const modifiers = [...(item.modifiers || [])]
+  const detailedLines = new Set(modifiers.flatMap((modifier) => modifier.lines || [modifier.text]).filter(Boolean))
+  const addStandalone = (values, type) => {
+    for (const text of values || []) {
+      if (text && !detailedLines.has(text)) modifiers.push({ type, text })
+    }
+  }
+  addStandalone(item.implicitMods, 'implicit')
+  addStandalone(item.explicitMods, 'explicit')
+  addStandalone(item.craftedMods, 'crafted')
+  for (const modifier of modifiers) {
+    const type = tradeStatType(modifier.type)
+    const lines = Array.isArray(modifier.lines) ? modifier.lines.filter(Boolean) : []
+    const text = modifier.text || lines.join('\n') || ''
+    const context = {
+      category,
+      name: modifier.name,
+      tags: modifier.tags,
+      affixType: modifier.affixType || modifier.type,
+      localItem: Boolean(
+        Number(item.attacksPerSecond) || Number(item.armour) || Number(item.evasion) ||
+        Number(item.energyShield) || Number(item.ward) || Number(item.block) ||
+        /(?:弓|剑|斧|锤|权杖|法杖|匕首|爪|长杖|战杖|钓竿|胸甲|头盔|手套|鞋子|盾|药剂)/.test(category)
+      )
+    }
+    // The official veiled namespace is keyed by the hidden modifier name
+    // (for example “艾尔雷恩的影匿”), not by the placeholder line “影匿前缀”.
+    const resolutionText = type === 'veiled' && modifier.name ? modifier.name : text
+    const combinedResolution = resolveCatalogStat(catalog, tradeStatText(resolutionText), type, context)
+    // A multi-line block whose lead line ends with a colon introduces conditional sub-effects;
+    // never split it into standalone lines or the effect line will mis-match an unconditional stat.
+    const isConditionalMultiline = lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
+    const effects = combinedResolution.match || combinedResolution.candidates.length || isConditionalMultiline
+      ? [{ text, resolution: combinedResolution }]
+      : (lines.length > 1 ? lines : [text]).map((effectText) => ({
+          text: effectText,
+          resolution: resolveCatalogStat(catalog, tradeStatText(effectText), type, context)
+        }))
+    const isUniquePropertyLine = modifier.type === 'unique' || (
+      rarity === '传奇' && modifier.type === 'explicit'
+    )
+    for (const effect of effects) {
+      const match = effect.resolution.match
+      if (!match) {
+        if (
+          isUniquePropertyLine &&
+          modifier.sourceSubtype !== 'foulborn' &&
+          effect.resolution.reason === 'not-found' &&
+          effect.resolution.candidates.length === 0 &&
+          uniqueModifierSnapshot &&
+          !matchesUniqueModifier(tradeStatText(effect.text), uniqueModifierSnapshot.matchers)
+        ) continue
+        if (effect.resolution.candidates.length === 0 && /^Has \d+ Abyssal Sockets?$|^拥有\s*\d+\s*个深渊插槽/.test(safeText(effect.text).trim())) continue // 深渊插槽属于插槽信息，非交易词缀
+        if (effect.text) unknownStats.push({
+          key: `${type}:${unknownStats.length}:${effect.text}`,
+          text: effect.text,
+          type,
+          tier: Number(modifier.tier) || null,
+          tags: Array.isArray(modifier.tags) ? modifier.tags.map((tag) => safeText(tag, 40)).filter(Boolean) : [],
+          reason: ({
+            ambiguous: '存在多个官方候选，请选择正确词缀',
+            'type-mismatch': '官方目录只有其他词缀类型，已阻止错查',
+            'not-found': '官方交易目录没有对应过滤项'
+          })[effect.resolution.reason] || '当前交易目录无法唯一映射',
+          candidates: effect.resolution.candidates.map((candidate) => ({
+            id: candidate.id,
+            label: candidate.label,
+            matcher: candidate.matcher,
+            type: candidate.type,
+            refs: [...(candidate.refs || [])],
+            ref: candidate.ref,
+            categories: candidate.categories,
+            values: candidate.values,
+            valueMultiplier: candidate.valueMultiplier,
+            merge: candidate.merge,
+            ...originalValueBounds(candidate.values)
+          }))
+        })
+        continue
+      }
+      stats.push({
+        key: `${match.id}:${stats.length}`,
+        id: match.id,
+        label: modifier.name || match.label || effect.text,
+        text: effect.text,
+        type,
+        refs: [...(match.refs || [])],
+        ...(VALID_SOURCE_SUBTYPES.has(modifier.sourceSubtype) ? { sourceSubtype: modifier.sourceSubtype } : {}),
+        ref: match.ref,
+        tier: Number(modifier.tier) || null,
+        tags: Array.isArray(modifier.tags) ? modifier.tags.map((tag) => safeText(tag, 40)).filter(Boolean) : [],
+        values: match.values,
+        ...statQueryMetadata(match),
+        merge: match.merge,
+        sources: [{
+          key: `${match.id}:${stats.length}`,
+          id: match.id,
+          type,
+          text: modifier.sourceContext
+            ? `${modifier.sourceContext}：${(modifier.originalLines || [effect.text]).join('\n')}`
+            : effect.text,
+          name: modifier.sourceContext || modifier.name || '',
+          values: match.values,
+          valueMultiplier: multiplierForMergedValues(match.values, match.valueMultiplier),
+          refs: [...(match.refs || [])],
+          ref: match.ref
+        }],
+        enabled: options.initialSelection === 'all' || (
+          (options.initialSelection || 'auto') === 'auto' &&
+          (modifier.sourceSubtype === 'foulborn' || isLogbook || ((isMap || isChart || isViscera)
+            ? ['base', 'implicit'].includes(modifier.type)
+            : ((isClusterJewel && modifier.type === 'enchant') || modifier.type === 'fractured' || (
+            ['prefix', 'suffix'].includes(modifier.type) &&
+            Number(modifier.tier) > 0 &&
+            Number(modifier.tier) <= 2
+          ))))
+        ),
+        ...originalValueBounds(match.values)
+      })
+    }
+  }
+  const mergedStats = []
+  for (const stat of stats) mergeStatIntoList(mergedStats, stat)
+  if (isLogbook) {
+    for (const stat of mergedStats) {
+      const match = resolveCatalogStat(catalog, tradeStatText(stat.text), stat.type).match
+      if (match) {
+        let index = 0
+        stat.text = match.matcher.replace(/#/g, () => String(Math.abs(stat.values[index++] ?? 0)))
+      }
+    }
+  }
+  const categoryPropertyIds = isMap
+    ? new Set(['map.tier', 'map.bonus', 'map.iiq', 'map.iir', 'map.packSize', 'misc.quality', 'misc.itemLevel'])
+    : (isChart
+        ? new Set(['map.iiq', 'map.iir', 'map.packSize', 'map.areaLevel', 'map.sulphur', 'misc.itemLevel'])
+        : null)
+  const defaultPropertyIds = isMap
+    ? new Set(['map.tier'])
+    : (isChart ? new Set(['map.areaLevel', 'map.sulphur', 'misc.itemLevel']) : new Set())
+  const properties = PROPERTY_DEFINITIONS.map(([field, label, id]) => {
+    if (categoryPropertyIds && !categoryPropertyIds.has(id)) return null
+    if ((isMap || isChart) && id === 'misc.itemLevel') label = '物等'
+    const rawValue = Number(item[field])
+    const isMemoryLevel = id === 'misc.memoryLevel'
+    const hasValue = isMemoryLevel
+      ? item[field] != null && item[field] !== '' && Number.isFinite(rawValue) && rawValue >= 0
+      : rawValue > 0
+    const value = Number.isFinite(rawValue) ? rawValue : 0
+    return hasValue
+      ? {
+          id,
+          label,
+          value,
+          enabled: isMemoryLevel || defaultPropertyIds.has(id) || (isLogbook && id === 'misc.itemLevel' && options.initialSelection !== 'none'),
+          min: value,
+          max: defaultPropertyIds.has(id) ? value : undefined
+        }
+      : null
+  }).filter(Boolean)
+  if (isChart && item.chartShape) {
+    const shape = resolveChartShape(item.chartShape)
+    if (!shape) throw new Error(`无法识别海图形状“${safeText(item.chartShape)}”`)
+    properties.push({
+      id: 'map.shape',
+      label: '海图形状',
+      value: shape.id,
+      displayValue: shape.label,
+      options: CHART_SHAPES.map(({ id, label }) => ({ id, label })),
+      enabled: false
+    })
+  }
+  if (mercenaryWarrant && Number(item.mercenary.level) > 0) {
+    const level = Number(item.mercenary.level)
+    properties.push({
+      id: 'misc.itemLevel',
+      label: '佣兵等级',
+      value: level,
+      enabled: false,
+      min: level,
+      max: undefined
+    })
+  }
+  const mercenarySkillGroups = mercenaryWarrant ? createMercenarySkillGroups(item, catalog, mercenaryResolver) : []
+  const facts = {
+    identified: !item.isUnidentified,
+    corrupted: Boolean(item.isCorrupted),
+    mirrored: Boolean(item.isMirrored),
+    fractured: Boolean(item.isFractured),
+    split: Boolean(item.isSplit),
+    mutated: Boolean(item.isMutated),
+    synthesised: item.influences?.includes('synthesised') === true,
+    searing: item.influences?.includes('searing-exarch') === true,
+    tangled: item.influences?.includes('eater-of-worlds') === true,
+    crafted: modifiers.some((modifier) => modifier.type === 'crafted'),
+    veiled: modifiers.some((modifier) => modifier.type === 'veiled')
+  }
+  const hasCorruptedImplicit = modifiers.some((modifier) => modifier.sourceSubtype === 'corrupted')
+  const stateContext = {
+    rarity,
+    category: officialCategory?.category || '',
+    hasCorruptedImplicit
+  }
+  const model = {
+    item: {
+      category,
+      rarity,
+      name: safeText(item.name),
+      baseType: safeText(mercenaryWarrant ? item.name : (isChart ? item.baseName : baseType)),
+      mercenaryBuild: mercenaryWarrant?.build || '',
+      itemLevel: Number(item.level) || 0,
+      gemLevel: Number(item.gemLevel) || 0,
+      quality: Number(item.quality) || 0,
+      links: Number(item.links) || 0,
+      mapTier: Number(item.mapTier) || 0,
+      atlasDrops: Number(item.atlasDrops) || 0,
+      itemQuantity: Number(item.itemQuantity) || 0,
+      itemRarity: Number(item.itemRarity) || 0,
+      monsterPackSize: Number(item.monsterPackSize) || 0,
+      areaLevel: Number(item.areaLevel) || 0,
+      areaName: safeText(item.areaName),
+      blightType: safeText(item.blightType),
+      chartShape: safeText(item.chartShape),
+      deadmanSulphur: Number(item.deadmanSulphur) || 0,
+      memoryLevel: item.memoryLevel == null ? null : Math.max(0, Number(item.memoryLevel) || 0),
+      influences: PRICE_CHECK_CLASSIC_INFLUENCES
+        .filter(({ key }) => item.influences?.includes(key))
+        .map(({ key }) => key),
+      corrupted: Boolean(item.isCorrupted),
+      unidentified: Boolean(item.isUnidentified),
+      mirrored: Boolean(item.isMirrored),
+      split: Boolean(item.isSplit),
+      fractured: Boolean(item.isFractured)
+    },
+    identity: {
+      name: fixedIdentity,
+      type: baseType,
+      ...(specialIdentity ? { displayName: specialIdentity.displayName } : mercenaryWarrant
+        ? { displayName: mercenaryWarrant.displayText }
+        : (isChart ? { displayName: chartRegion.displayName }
+          : (fixedIdentity && fixedIdentity !== safeText(item.name) ? { displayName: safeText(item.name) } : {}))),
+      ...(identityDiscriminator ? { discriminator: identityDiscriminator } : {}),
+      category: officialCategory?.category || '',
+      categoryLabel: officialCategory?.categoryLabel || category,
+      nameEnabled: true
+    },
+    flags: {
+      corrupted: Boolean(item.isCorrupted),
+      unidentified: Boolean(item.isUnidentified),
+      mirrored: Boolean(item.isMirrored),
+      split: Boolean(item.isSplit),
+      fractured: Boolean(item.isFractured)
+    },
+    facts,
+    stateFilters: createPriceCheckStateFilters(facts, stateContext),
+    properties,
+    mercenarySkillGroups,
+    stats: mergedStats,
+    unknownStats
+  }
+  model.information = []
+  for (const [field, label, id] of MAP_REWARD_STATS) {
+    const value = Number(item[field])
+    if (!Number.isFinite(value) || value <= 0) continue
+    if (officialCategory?.category !== 'map' || !catalog || !catalogHasStat(catalog, id, 'pseudo')) {
+      model.information.push({ id: field, label, value, suffix: '%' })
+      continue
+    }
+    const refs = catalogRefsForStat(catalog, id, 'pseudo') || []
+    model.stats.push({
+      key: `map-reward:${field}`, id, label, text: `${label}: +${value}%`,
+      type: 'pseudo', refs, ref: refs.length === 1 ? refs[0] : null,
+      tier: null, tags: [], enabled: false, values: [value],
+      valueMultiplier: 1, min: value, max: undefined, sources: []
+    })
+  }
+  const alternateQualityValue = Number(item.alternateQuality?.value)
+  if (Number.isFinite(alternateQualityValue) && alternateQualityValue > 0) {
+    const rawLabel = safeText(item.alternateQuality?.label, 80)
+    const qualifier = safeText(item.alternateQuality?.qualifier, 60)
+    const definition = ALTERNATE_QUALITY_BY_QUALIFIER.get(qualifier.toLowerCase()) || null
+    const categoryScope = officialCategory?.category === 'map'
+      ? 'map'
+      : (JEWELLERY_CATEGORIES.has(officialCategory?.category) ? 'jewellery' : '')
+    let matchedId = definition && definition.scope === categoryScope && catalog && catalogHasStat(catalog, definition.id, 'pseudo')
+      ? definition.id
+      : ''
+    if (!matchedId && categoryScope && catalog && rawLabel) {
+      const dynamic = resolveCatalogStat(catalog, `${rawLabel}: ${alternateQualityValue}%`, 'pseudo').match
+      const expectedPrefix = categoryScope === 'map' ? 'pseudo.pseudo_map_quality_' : 'pseudo.pseudo_jewellery_'
+      if (dynamic?.id?.startsWith(expectedPrefix) && catalogHasStat(catalog, dynamic.id, 'pseudo')) {
+        matchedId = dynamic.id
+      }
+    }
+    const displayLabel = definition
+      ? (catalog?.locale === 'en' ? definition.en : definition.cn)
+      : (rawLabel || (qualifier ? `品质（${qualifier}）` : '品质'))
+    if (matchedId) {
+      const refs = catalogRefsForStat(catalog, matchedId, 'pseudo') || []
+      model.stats.push({
+        key: `alternate-quality:${matchedId}`,
+        id: matchedId,
+        label: displayLabel,
+        text: `${displayLabel}: +${alternateQualityValue}%`,
+        type: 'pseudo',
+        refs,
+        ref: refs.length === 1 ? refs[0] : null,
+        tier: null,
+        tags: [],
+        enabled: false,
+        values: [alternateQualityValue],
+        valueMultiplier: 1,
+        min: alternateQualityValue,
+        max: undefined,
+        sources: []
+      })
+    } else {
+      model.information.push({
+        id: 'alternateQuality',
+        label: rawLabel || displayLabel,
+        value: alternateQualityValue,
+        suffix: '%'
+      })
+    }
+  }
+  refreshPseudoStats(model, catalog, options)
+  if (isLogbook) addLogbookStats(model, item.logbookRegions, catalog, options.initialSelection !== 'none')
+  model.stats.push(...createClassicInfluenceStats(item.influences, catalog))
+  applyAutoSelection(model, options)
+  if (rarity === '传奇' && /^(?:退化|殘存\s*|Vestigial\s+)/.test(baseType)) {
+    model.identityPrecision = { requiresConsent: true, allowNameOnly: false,
+      message: '当前无法精准区分退化版本。仅按传奇名称查询可能包含普通版本。' }
+  }
+  return resolveUnidentifiedUnique(model, catalog)
+}

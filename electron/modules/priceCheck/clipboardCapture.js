@@ -10,65 +10,6 @@ import {
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
-function gameForegroundGuardLines() {
-  return [
-    'import ctypes, json, os, sys, time',
-    'from ctypes import wintypes',
-    'u = ctypes.windll.user32',
-    'h = u.GetForegroundWindow()',
-    'n = u.GetWindowTextLengthW(h)',
-    'b = ctypes.create_unicode_buffer(n + 1)',
-    'u.GetWindowTextW(h, b, n + 1)',
-    'titles = ("流放之路", "Path of Exile")',
-    'process_names = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")',
-    'p = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")',
-    'try:',
-    ' data = json.load(open(p, "r", encoding="utf-8")) if p else {}',
-    ' values = data.get("titles") if isinstance(data, dict) else data',
-    ' titles = tuple(str(v).strip() for v in values) if isinstance(values, list) and values else titles',
-    ' pvalues = data.get("processNames") if isinstance(data, dict) else None',
-    ' process_names = tuple(str(v).strip().rsplit("\\\\", 1)[-1].rsplit("/", 1)[-1] for v in pvalues) if isinstance(pvalues, list) and pvalues else process_names',
-    'except Exception: pass',
-    'u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]',
-    'u.GetWindowThreadProcessId.restype = wintypes.DWORD',
-    'pid = wintypes.DWORD()',
-    'u.GetWindowThreadProcessId(h, ctypes.byref(pid))',
-    'proc_name = ""',
-    'if pid.value:',
-    ' k = ctypes.windll.kernel32',
-    ' k.OpenProcess.restype = wintypes.HANDLE',
-    ' hproc = k.OpenProcess(0x1000, False, pid.value)',
-    ' if hproc:',
-    '  size = wintypes.DWORD(32768)',
-    '  buf = ctypes.create_unicode_buffer(size.value)',
-    '  k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]',
-    '  k.QueryFullProcessImageNameW.restype = wintypes.BOOL',
-    '  if k.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):',
-    '   proc_name = os.path.basename(buf.value).casefold()',
-    '  k.CloseHandle.argtypes = [wintypes.HANDLE]',
-    '  k.CloseHandle(hproc)',
-    'ok = any(t.casefold() in b.value.casefold() for t in titles if t) and proc_name in tuple(n.casefold() for n in process_names)',
-    'sys.exit(23) if not ok else None',
-    'TokenElevation = 20',
-    'def is_elevated(process_id):',
-    ' hproc = k.OpenProcess(0x1000, False, process_id)',
-    ' if not hproc: return None',
-    ' token = wintypes.HANDLE()',
-    ' a = ctypes.WinDLL("advapi32", use_last_error=True)',
-    ' if not a.OpenProcessToken(hproc, 0x0008, ctypes.byref(token)):',
-    '  err = ctypes.get_last_error()',
-    '  k.CloseHandle(hproc); return True if err == 5 else None',
-    ' elevated = wintypes.DWORD()',
-    ' needed = wintypes.DWORD()',
-    ' ok = a.GetTokenInformation(token, TokenElevation, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(needed))',
-    ' k.CloseHandle(token); k.CloseHandle(hproc)',
-    ' return bool(elevated.value) if ok else None',
-    'target_elevated = is_elevated(pid.value)',
-    'current_elevated = is_elevated(os.getpid())',
-    'sys.exit(24) if target_elevated is True and current_elevated is False else None'
-  ]
-}
-
 function mapGuardExitCode(code, message = '') {
   const numericCode = Number(code)
   if (numericCode === 23) {
@@ -82,154 +23,30 @@ function mapGuardExitCode(code, message = '') {
   })
 }
 
-function runWindowsInputScript(pythonPath, lines) {
+export function priceCopyScriptPath() {
+  return resolveBundledScriptPath('price_copy_helper.py', {
+    isPackaged: Boolean(process.resourcesPath && !process.defaultApp),
+    resourcesPath: process.resourcesPath
+  })
+}
+
+function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScriptPath, execFileImpl = execFile } = {}) {
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
   return new Promise((resolve, reject) => {
-    execFile(pythonPath, ['-c', lines.join('\n')], { windowsHide: true, timeout: 3000 }, (error) => {
+    execFileImpl(pythonPath, [scriptPath(), action], { windowsHide: true, timeout: 3000 }, (error) => {
       if (!error) return resolve()
       reject(mapGuardExitCode(error.code, error.message))
     })
   })
 }
 
-function buildOneShotWindowsCopyScript() {
-  return [
-    ...gameForegroundGuardLines(),
-    'u.keybd_event(0x11, 0, 0, 0)',
-    'u.keybd_event(0x43, 0, 0, 0)',
-    'time.sleep(0.02)',
-    'u.keybd_event(0x43, 0, 2, 0)',
-    'u.keybd_event(0x11, 0, 2, 0)'
-  ]
-}
-
-function residentWindowsInputScript() {
-  return [
-    'import ctypes, json, os, sys, time',
-    'from ctypes import wintypes',
-    'u = ctypes.windll.user32',
-    'k = ctypes.windll.kernel32',
-    'a = ctypes.WinDLL("advapi32", use_last_error=True)',
-    'u.GetForegroundWindow.restype = wintypes.HWND',
-    'u.GetWindowTextLengthW.argtypes = [wintypes.HWND]',
-    'u.GetWindowTextLengthW.restype = ctypes.c_int',
-    'u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]',
-    'u.GetWindowTextW.restype = ctypes.c_int',
-    'u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]',
-    'u.GetWindowThreadProcessId.restype = wintypes.DWORD',
-    'u.GetAsyncKeyState.argtypes = [ctypes.c_int]',
-    'u.GetAsyncKeyState.restype = ctypes.c_short',
-    'k.OpenProcess.restype = wintypes.HANDLE',
-    'k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]',
-    'k.QueryFullProcessImageNameW.restype = wintypes.BOOL',
-    'k.CloseHandle.argtypes = [wintypes.HANDLE]',
-    'DEFAULT_TITLES = ("流放之路", "Path of Exile")',
-    'DEFAULT_PROCESS_NAMES = ("pathofexile.exe", "pathofexile_x64.exe", "pathofexilesteam.exe", "pathofexile_x64steam.exe", "pathofexileegs.exe", "pathofexile_x64egs.exe")',
-    'cache_key = None',
-    'cached_titles = DEFAULT_TITLES',
-    'cached_process_names = DEFAULT_PROCESS_NAMES',
-    'TokenElevation = 20',
-    'def load_targets():',
-    ' global cache_key, cached_titles, cached_process_names',
-    ' p = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")',
-    ' if not p: return DEFAULT_TITLES, DEFAULT_PROCESS_NAMES',
-    ' try:',
-    '  mtime_ns = os.stat(p).st_mtime_ns',
-    '  key = (p, mtime_ns)',
-    '  if key != cache_key:',
-    '   with open(p, "r", encoding="utf-8") as stream:',
-    '    data = json.load(stream)',
-    '   values = data.get("titles") if isinstance(data, dict) else data',
-    '   titles = tuple(str(v).strip() for v in values if str(v).strip()) if isinstance(values, list) else ()',
-    '   pvalues = data.get("processNames") if isinstance(data, dict) else None',
-    '   pnames = tuple(str(v).strip().rsplit("\\\\", 1)[-1].rsplit("/", 1)[-1].casefold() for v in pvalues if str(v).strip()) if isinstance(pvalues, list) else ()',
-    '   cached_titles = titles or DEFAULT_TITLES',
-    '   cached_process_names = pnames or DEFAULT_PROCESS_NAMES',
-    '   cache_key = key',
-    '  return cached_titles, cached_process_names',
-    ' except Exception:',
-    '  return DEFAULT_TITLES, DEFAULT_PROCESS_NAMES',
-    'def is_elevated(process_id):',
-    ' if not process_id: return None',
-    ' hproc = k.OpenProcess(0x1000, False, process_id)',
-    ' if not hproc: return None',
-    ' token = wintypes.HANDLE()',
-    ' try:',
-    '  if not a.OpenProcessToken(hproc, 0x0008, ctypes.byref(token)):',
-    '   return True if ctypes.get_last_error() == 5 else None',
-    '  elevated = wintypes.DWORD()',
-    '  needed = wintypes.DWORD()',
-    '  ok = a.GetTokenInformation(token, TokenElevation, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(needed))',
-    '  return bool(elevated.value) if ok else None',
-    ' finally:',
-    '  if token: k.CloseHandle(token)',
-    '  k.CloseHandle(hproc)',
-    'current_elevated = is_elevated(os.getpid())',
-    'def check_foreground():',
-    ' h = u.GetForegroundWindow()',
-    ' if not h: return 23',
-    ' n = u.GetWindowTextLengthW(h)',
-    ' b = ctypes.create_unicode_buffer(n + 1)',
-    ' u.GetWindowTextW(h, b, n + 1)',
-    ' titles, process_names = load_targets()',
-    ' title_folded = b.value.casefold()',
-    ' if not any(t.casefold() in title_folded for t in titles if t): return 23',
-    ' pid = wintypes.DWORD()',
-    ' u.GetWindowThreadProcessId(h, ctypes.byref(pid))',
-    ' proc_name = ""',
-    ' if pid.value:',
-    '  hproc = k.OpenProcess(0x1000, False, pid.value)',
-    '  if hproc:',
-    '   try:',
-    '    size = wintypes.DWORD(32768)',
-    '    buf = ctypes.create_unicode_buffer(size.value)',
-    '    if k.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):',
-    '     proc_name = os.path.basename(buf.value).casefold()',
-    '   finally:',
-    '    k.CloseHandle(hproc)',
-    ' if proc_name not in process_names: return 23',
-    ' if is_elevated(pid.value) is True and current_elevated is False: return 24',
-    ' return 0',
-    'def release_conflicting_modifiers():',
-    ' for vk in (0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C):',
-    '  if u.GetAsyncKeyState(vk) & 0x8000:',
-    '   u.keybd_event(vk, 0, 2, 0)',
-    'def send_copy():',
-    ' code = check_foreground()',
-    ' if code: return code',
-    ' release_conflicting_modifiers()',
-    ' u.keybd_event(0x11, 0, 0, 0)',
-    ' u.keybd_event(0x43, 0, 0, 0)',
-    ' time.sleep(0.01)',
-    ' u.keybd_event(0x43, 0, 2, 0)',
-    ' u.keybd_event(0x11, 0, 2, 0)',
-    ' return 0',
-    'for raw in sys.stdin:',
-    ' raw = raw.strip()',
-    ' if not raw: continue',
-    ' try:',
-    '  req = json.loads(raw)',
-    ' except Exception:',
-    '  continue',
-    ' action = req.get("action")',
-    ' if action == "quit": break',
-    ' req_id = req.get("id")',
-    ' try:',
-    '  code = check_foreground() if action == "check" else (send_copy() if action == "copy" else 1)',
-    '  reply = {"id": req_id, "ok": code == 0, "code": code}',
-    ' except Exception as exc:',
-    '  reply = {"id": req_id, "ok": False, "code": 1, "message": str(exc)}',
-    ' sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\\n")',
-    ' sys.stdout.flush()'
-  ].join('\n')
-}
-
 export class WindowsClipboardInputHelper {
-  constructor({ spawnImpl = spawn, platform = process.platform } = {}) {
+  constructor({ spawnImpl = spawn, platform = process.platform, scriptPath = priceCopyScriptPath } = {}) {
     this.spawnImpl = spawnImpl
     this.platform = platform
+    this.scriptPath = scriptPath
     this.child = null
     this.pythonPath = ''
     this.buffer = ''
@@ -246,7 +63,7 @@ export class WindowsClipboardInputHelper {
     if (this.isRunningFor(pythonPath)) return true
     this.dispose()
     try {
-      const child = this.spawnImpl(pythonPath, ['-u', '-c', residentWindowsInputScript()], {
+      const child = this.spawnImpl(pythonPath, ['-u', this.scriptPath(), 'resident'], {
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'ignore']
       })
@@ -346,23 +163,16 @@ export class WindowsClipboardInputHelper {
         child.stdin.write('{"action":"quit"}\n')
         child.stdin.end()
       }
-    } catch { /* ignore */ }
+    } catch { /* 关闭子进程标准输入流失败时继续强杀子进程 */ }
     try {
       if (!child.killed) child.kill()
-    } catch { /* ignore */ }
+    } catch { /* 子进程可能已退出，忽略重复结束错误 */ }
   }
 }
 
 const sharedWindowsHelper = new WindowsClipboardInputHelper()
 let sharedElevatedHelper = null
 let sharedElevatedBroker = null
-
-function priceCopyScriptPath() {
-  return resolveBundledScriptPath('price_copy_helper.py', {
-    isPackaged: Boolean(process.resourcesPath && !process.defaultApp),
-    resourcesPath: process.resourcesPath
-  })
-}
 
 function isElevationRequiredError(error) {
   return error instanceof ChaosRecipeError && Number(error?.details?.exitCode) === 24
@@ -428,7 +238,7 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
   }
 }
 
-async function requestWindowsClipboardAction(pythonPath, action, oneShotLines, fallbackMessage) {
+async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage) {
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
@@ -444,7 +254,7 @@ async function requestWindowsClipboardAction(pythonPath, action, oneShotLines, f
     }
     if (error instanceof ChaosRecipeError) throw error
     try {
-      return await runWindowsInputScript(pythonPath, oneShotLines)
+      return await runWindowsInputScript(pythonPath, action)
     } catch (fallbackError) {
       if (broker && isElevationRequiredError(fallbackError)) {
         return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage)
@@ -470,11 +280,11 @@ export function disposeWindowsClipboardHelper() {
 }
 
 export async function assertWindowsGameForeground(pythonPath) {
-  return requestWindowsClipboardAction(pythonPath, 'check', gameForegroundGuardLines(), '无法检测游戏前景窗口')
+  return requestWindowsClipboardAction(pythonPath, 'check', '无法检测游戏前景窗口')
 }
 
 export async function sendWindowsCopy(pythonPath) {
-  return requestWindowsClipboardAction(pythonPath, 'copy', buildOneShotWindowsCopyScript(), '无法向游戏发送复制按键')
+  return requestWindowsClipboardAction(pythonPath, 'copy', '无法向游戏发送复制按键')
 }
 
 export async function captureFreshClipboardText({

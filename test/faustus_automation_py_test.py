@@ -1537,6 +1537,95 @@ class FaustusAutomationTests(unittest.TestCase):
         self.assertFalse(adapter.withdraw_item_at(0, 0, "物品A", max_attempts=3))
         self.assertEqual(len(clicks), 3)
 
+    def test_map_footprint_resolves_for_international_and_localized_maps(self):
+        intl_catalog = {
+            "schemaVersion": 1,
+            "strictKnownItems": True,
+            "items": {"*\x1fmap": {"width": 1, "height": 1}},
+            "categories": {},
+        }
+        aliases = {"map": "map", "地图": "map"}
+        samples = [
+            "Item Class: Maps\nRarity: Rare\nDoom Domain\nMap (Tier 16)\n--------\nMap Tier: 16",
+            "Item Class: Maps\nRarity: Rare\nDoom Domain\nFortress Map\n--------\nMap Tier: 17",
+            "物品类别: 地图\n稀 有 度: 稀有\n昏暗坚定\n地图（16阶）\n--------\n物品等级: 85",
+            "物品类别: 地图\n稀 有 度: 普通\n菌潮灭绝 地图（16阶）\n------------\n物品等级: 83",
+            "物品種類：地圖\n稀有度：稀有\n災厄之域\n地圖（16階）\n--------\n物品等級: 85",
+            "物品类别: 异界地图\n稀 有 度: 普通\n精良的 地图（16 阶）\n--------\n地图阶级: 16",
+        ]
+        for text in samples:
+            with self.subTest(sample=text.splitlines()[0] + "/" + text.splitlines()[2]):
+                parsed = self.mod.parse_item_header(text, aliases)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(self.mod.resolve_item_footprint(parsed, intl_catalog), {"width": 1, "height": 1})
+
+        # 空目录仍安全拒绝；非地图未知物品仍严格拒绝。
+        empty_catalog = {"schemaVersion": 1, "items": {}, "categories": {}}
+        parsed_map = self.mod.parse_item_header(samples[0], aliases)
+        self.assertIsNone(self.mod.resolve_item_footprint(parsed_map, empty_catalog))
+        unknown_gear = self.mod.parse_item_header("Item Class: Body Armours\nRarity: Rare\nX\nUnknown Plate\n--------", aliases)
+        self.assertIsNone(self.mod.resolve_item_footprint(unknown_gear, intl_catalog))
+
+    def test_ctrl_left_click_uses_ctrl_l_safe_timing_and_copy_does_not_double_release(self):
+        adapter = self.mod.GameAdapter.__new__(self.mod.GameAdapter)
+        adapter.grid = {"left": 0, "top": 0, "width": 1200, "height": 1200}
+        adapter.Key = types.SimpleNamespace(ctrl="CTRL", ctrl_l="CTRL_L")
+        adapter.Button = types.SimpleNamespace(left="LEFT")
+        events = []
+
+        class RecordingKeyboard:
+            def press(self, key):
+                events.append(("key_down", key))
+
+            def release(self, key):
+                events.append(("key_up", key))
+
+        class RecordingMouse:
+            def press(self, button):
+                events.append(("mouse_down", button))
+
+            def release(self, button):
+                events.append(("mouse_up", button))
+
+        adapter.keyboard = RecordingKeyboard()
+        adapter.mouse = RecordingMouse()
+        adapter.move = lambda point: events.append(("move", point))
+        adapter.sleep = lambda seconds=0.05: events.append(("sleep", seconds))
+        adapter.pyperclip = types.SimpleNamespace(copy=lambda _v: None, paste=lambda: "物品A")
+        adapter._wait_clipboard = lambda timeout=0.11, interval=0.015: "物品A"
+
+        with patch.object(self.mod, "require_game_foreground", lambda: None), \
+                patch.object(self.mod, "is_ctrl_pressed", lambda: True):
+            adapter.ctrl_left_click((50, 50))
+
+        key_down_idx = events.index(("key_down", "CTRL_L"))
+        mouse_down_idx = events.index(("mouse_down", "LEFT"))
+        mouse_up_idx = events.index(("mouse_up", "LEFT"))
+        key_up_idx = events.index(("key_up", "CTRL_L"))
+        self.assertLess(key_down_idx, mouse_down_idx)
+        self.assertLess(mouse_down_idx, mouse_up_idx)
+        self.assertLess(mouse_up_idx, key_up_idx)
+        pre_click_sleep = sum(v for kind, v in events[key_down_idx:mouse_down_idx] if kind == "sleep")
+        post_click_sleep = sum(v for kind, v in events[mouse_up_idx:key_up_idx] if kind == "sleep")
+        self.assertGreaterEqual(pre_click_sleep, 0.04)
+        self.assertGreaterEqual(post_click_sleep, 0.035)
+        self.assertEqual(events.count(("key_up", "CTRL_L")), 1)
+
+        # copy_item_at 不应重复释放 Ctrl 或 c。
+        events.clear()
+        with patch.object(self.mod, "require_game_foreground", lambda: None):
+            self.assertEqual(adapter.copy_item_at(0, 0), "物品A")
+        self.assertEqual(sum(1 for kind, key in events if kind == "key_up" and key in ("CTRL", "CTRL_L")), 1)
+        self.assertEqual(events.count(("key_up", "c")), 1)
+
+        # withdraw_item_at 点击后应等待足够服务端回包时间再复制核验。
+        sleeps = []
+        adapter.sleep = lambda seconds=0.05: sleeps.append(seconds)
+        adapter.ctrl_left_click = lambda _point: None
+        adapter.copy_item_at = lambda _c, _r: ""
+        self.assertTrue(adapter.withdraw_item_at(0, 0, "物品A", max_attempts=3))
+        self.assertTrue(any(delay >= 0.12 for delay in sleeps))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import {
   FEATURE_MODULE_STORAGE_KEY,
   FEATURE_MODULE_STORAGE_VERSION,

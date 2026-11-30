@@ -1,0 +1,245 @@
+/**
+ * Purpose: 主进程 IPC 聚合注册、前台监视器编排与窗口显示后的后台初始化调度。
+ * Inputs: Electron APIs、lifecycle 控制器与 services 服务容器。
+ * Outputs: IPC 句柄集合，以及前台监视和后台初始化启动函数。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { getMainWindow } from '../modules/window/manager.js'
+import * as windowManager from '../modules/window/manager.js'
+import * as pythonManager from '../modules/python/process.js'
+import * as pythonDetector from '../modules/python/detector.js'
+import { fileWatcher } from '../modules/watcher/fileWatcher.js'
+import * as itemParser from '../modules/item/parser.js'
+import * as itemMatcher from '../modules/item/matcher.js'
+import * as shortcutManager from '../modules/shortcuts/manager.js'
+import { registerIpcHandlers } from '../modules/ipc/index.js'
+import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
+import { registerMarketLocalizationHandlers } from '../modules/marketLocalization/ipc.js'
+import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
+import { startForegroundWatcher } from '../modules/system/foregroundWatcher.js'
+import { registerUniqueItemImageProtocol } from '../modules/priceCheck/uniqueItemSnapshot.js'
+
+const bootstrapDir = path.dirname(fileURLToPath(import.meta.url))
+
+function resolveForegroundWatcherScriptPath(app) {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'foreground_watcher.py')]
+    : [
+        path.resolve(bootstrapDir, '../../src/assets/scripts/foreground_watcher.py'),
+        path.join(app.getAppPath(), 'src/assets/scripts/foreground_watcher.py'),
+        path.resolve(app.getAppPath(), '../src/assets/scripts/foreground_watcher.py')
+      ]
+  return candidates.find((candidate) => fs.existsSync(candidate)) || ''
+}
+
+export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) {
+  const { serverMode, startupLog, startupDiagnostics, exitDiagnostics } = lifecycle
+
+  registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime)
+  registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
+
+  let localizationRevision = services.localization.getActiveRevision()
+  const localizationStop = createEmergencyStopCoordinator({
+    chaosRecipe: services.chaosRecipeService,
+    stashPickup: services.stashPickup,
+    junfeng: services.junfengHighlight,
+    faustus: services.faustusManager,
+    puzzle: services.puzzleService,
+    mapTracker: services.mapTrackerService,
+    sanctum: services.sanctumService
+  })
+  const synchronizeLocalization = () => {
+    if (localizationRevision === services.localization.getActiveRevision()) return
+    localizationRevision = services.localization.getActiveRevision()
+    services.priceCheckService.clear()
+    void localizationStop.stopAll('localization-changed')
+      .catch(error => startupLog.warn('localization', '汉化变更后停止任务失败', error))
+    for (const window of BrowserWindow.getAllWindows()) {
+      try {
+        if (!window.isDestroyed()) {
+          window.webContents.send('price-check-catalog-updated', services.priceCheckService.getStatus().catalog)
+          window.webContents.send('localization:state-changed', services.localization.getStatus())
+        }
+      } catch {
+        /* 窗口退出不影响已提交的汉化事务 */
+      }
+    }
+  }
+  services.localization.on('state', synchronizeLocalization)
+
+  return registerIpcHandlers({
+    server: serverMode.server,
+    templateDir: serverMode.dataPath('templates'),
+    localizationRuntime: services.localizationRuntime,
+    stashValuation: services.stashValuationService,
+    window: windowManager,
+    python: { ...pythonManager, ...pythonDetector },
+    fileWatcher,
+    itemParser,
+    itemMatcher,
+    shortcut: shortcutManager,
+    crafting: services.craftingService,
+    chaosRecipe: services.chaosRecipeService,
+    priceCheck: services.priceCheckService,
+    clientEvents: services.clientEventsService,
+    mapTracker: services.mapTrackerService,
+    mapTrackerOverlay: services.mapTrackerOverlay,
+    sanctum: services.sanctumService,
+    poeCnAccount: {
+      auth: services.chaosAuth,
+      listLeagues: () => services.chaosStashClient.listLeagues()
+    },
+    pobExport: services.pobExport,
+    pobLauncher: services.pobLauncher,
+    stashPickup: services.stashPickup,
+    junfeng: services.junfengHighlight,
+    faustus: services.faustusManager,
+    interfaceDetection: services.interfaceDetection,
+    automationLock: services.automationLock,
+    puzzle: services.puzzleService,
+    gameWindowTitles: services.gameWindowTitles,
+    diagnostics: services.diagnosticEvents,
+    startupDiagnostics,
+    applicationUpdate: services.applicationUpdate,
+    feedback: services.feedbackService,
+    failureEvidence: services.puzzleFailureEvidence,
+    windowActivation: services.windowActivation,
+    windowClose: services.applicationTray,
+    exitDiagnostics,
+    loadingFeedback: services.loadingFeedback,
+    getMainWindow
+  })
+}
+
+export function schedulePostWindowServices({
+  app,
+  BrowserWindow,
+  protocol,
+  net,
+  lifecycle,
+  services,
+  ipcHandles
+}) {
+  const { serverMode, startupTrace, startupLog, isShuttingDown } = lifecycle
+
+  // Register IPC before loading the window, then restore business services in the background.
+  setImmediate(() => {
+    if (isShuttingDown()) return
+    void startupTrace.measure('market-localization', () => services.marketLocalization.initialize())
+      .catch(error => startupLog.warn('market-localization', '市集汉化服务初始化失败', error))
+    void startupTrace.measure('client-events', () => services.clientEventsService.initialize())
+      .then(() => { if (!isShuttingDown()) return services.mapTrackerService.initialize() })
+      .catch(error => startupLog.warn('background-services', '后台服务初始化失败', error))
+  })
+
+  setImmediate(() => {
+    if (isShuttingDown()) return
+    void startupTrace.measure('evidence-cleanup', () => services.puzzleFailureEvidence.cleanup()).catch(error => {
+      startupLog.warn('evidence-cleanup', '历史诊断文件清理失败', error)
+    })
+  })
+
+  // 启动游戏前台监视器：门禁开启时仅在游戏窗口位于前台注册用户全局快捷键。
+  // 放到窗口创建后的下一个事件循环，避免同步探测 Python 阻塞窗口显示。
+  let lastMismatchProbeAt = 0
+  setImmediate(() => {
+    services.foregroundWatcher = startForegroundWatcher({
+      pythonPath: services.startupPythonPath,
+      scriptPath: resolveForegroundWatcherScriptPath(app),
+      onStateChange: ({ game, title, reason, processName, bounds }) => {
+        services.lastGameWindowBounds = game ? bounds : null
+        const result = shortcutManager.setScopeActive(game, { title, reason, processName })
+        services.mapTrackerService?.setForeground(game)
+        services.sanctumService?.setForeground(game)
+        services.syncLoadingFeedbackForeground()
+        const normalizedTitle = String(title || '').toLocaleLowerCase()
+        if (normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
+          const now = Date.now()
+          if (now - lastMismatchProbeAt >= 2000) {
+            lastMismatchProbeAt = now
+            void ipcHandles?.system?.refreshGameDpi?.({ force: true }).catch(() => {})
+          }
+        }
+        const mainWindow = getMainWindow()
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('shortcut-scope-changed', {
+            ...shortcutManager.getScopeState()
+          })
+        }
+        if (!result.success) {
+          void services.diagnosticEvents?.record({
+            area: 'shortcuts',
+            operation: 'shortcut_scope',
+            outcome: 'failed',
+            reasonCode: 'shortcut_registration_failed',
+            metadata: { failed: result.failed }
+          })
+        }
+      },
+      onFailure: (error) => {
+        services.lastGameWindowBounds = null
+        shortcutManager.setScopeAvailable(false)
+        services.mapTrackerService?.setForeground(false)
+        services.sanctumService?.setForeground(false)
+        services.syncLoadingFeedbackForeground({ available: false })
+        const mainWindow = getMainWindow()
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('shortcut-scope-changed', {
+            ...shortcutManager.getScopeState()
+          })
+        }
+        void services.diagnosticEvents?.record({
+          area: 'shortcuts',
+          operation: 'shortcut_scope',
+          outcome: 'failed',
+          reasonCode: 'foreground_watcher_failed',
+          metadata: { error: String(error?.message || error) }
+        })
+      }
+    })
+  })
+
+  // 等待窗口加载完成后再通知渲染进程初始化快捷键，避免渲染端尚未准备好
+  const mainWindow = getMainWindow()
+  if (mainWindow) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+      mainWindow.webContents.send('init-shortcuts')
+    })
+  }
+
+  // 耗时初始化移到窗口显示之后后台执行：登录恢复、官方交易目录刷新。
+  // 做装数据仅在首次使用相关 IPC 或图片协议时加载，避免启动阶段阻塞系统响应。
+  void (async () => {
+    await services.chaosRecipeService.restoreAuth()
+    registerUniqueItemImageProtocol({ protocol, net, repository: services.uniqueItemImages })
+    try {
+      await services.priceCheckService.refreshCatalog()
+    } catch (error) {
+      startupLog.record({
+        phase: 'price-check-catalog',
+        outcome: 'failed',
+        reasonCode: 'official_catalog_unavailable',
+        error
+      })
+    }
+    if (services.uniqueImageWarning && serverMode.mode === 'cn') {
+      services.priceCheckService.catalogStatus.warning = [
+        services.priceCheckService.catalogStatus.warning,
+        services.uniqueImageWarning
+      ].filter(Boolean).join('；')
+    }
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated')
+    }
+  })().catch((error) => {
+    startupLog.record({
+      phase: 'background-initialization',
+      outcome: 'failed',
+      reasonCode: 'background_initialization_failed',
+      error
+    })
+  })
+}

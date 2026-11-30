@@ -20,7 +20,7 @@ import { validateShortcuts } from './shortcutValidator.js'
 import { dispatchShortcutAction, normalizeGlobalShortcutSettings } from './shortcutConfig.js'
 import { isSuccessfulScriptStart } from './scriptStartResult.js'
 import { usePriceCheckStore } from '../stores/priceCheck'
-import { validateStashTabSelection } from './stashTabSelection.js'
+import { validateStashTabSelection } from '../../shared/stashTabSelection.js'
 import { usePuzzleStore } from '../stores/puzzle.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
 import { getActiveMapRollingConfig } from './mapPresetMigration.js'
@@ -41,13 +41,23 @@ import {
   CONFIGURATION_MODULES
 } from '../domains/configurationGuide/configurationIssues.js'
 
-// 监听器注册标志
-let shortcutListenerRegistered = false
-let shortcutScopeListenerRegistered = false
-let pythonOutputListenerRegistered = false
-let scriptStatusListenerRegistered = false
-let itemResultListenerRegistered = false
+// 监听器清理句柄
+let disposeShortcutListener = null
+let disposeShortcutScopeListener = null
+let disposeScriptStatusListener = null
+let disposeItemResultListener = null
 let emergencyStopPromise = null
+
+export function disposeShortcuts() {
+  disposeShortcutListener?.()
+  disposeShortcutListener = null
+  disposeShortcutScopeListener?.()
+  disposeShortcutScopeListener = null
+  disposeScriptStatusListener?.()
+  disposeScriptStatusListener = null
+  disposeItemResultListener?.()
+  disposeItemResultListener = null
+}
 
 function formatShortcutError(result) {
   return result?.failed?.map(item => item.accelerator).join('、') || '未知快捷键'
@@ -79,14 +89,13 @@ export async function initShortcuts() {
   } catch {
     // 门禁状态同步失败不阻断快捷键初始化
   }
-  if (!shortcutScopeListenerRegistered) {
-    electronApi.shortcut.onScopeChanged((state) => {
+  if (!disposeShortcutScopeListener) {
+    disposeShortcutScopeListener = electronApi.shortcut.onScopeChanged((state) => {
       if (!state) return
       settingsStore.applyShortcutScopeState(state)
       // 前台/窗口 bounds 变化（含游戏内切换显示模式）时同步刷新游戏显示模式
       void settingsStore.refreshGameDisplayMode()
-    })
-    shortcutScopeListenerRegistered = true
+    }) || (() => {})
   }
   void settingsStore.refreshGameDisplayMode()
 
@@ -118,8 +127,8 @@ export async function initShortcuts() {
   }
 
   // 监听快捷键触发事件
-  if (!shortcutListenerRegistered) {
-    electronApi.shortcut.onTriggered((accelerator) => {
+  if (!disposeShortcutListener) {
+    disposeShortcutListener = electronApi.shortcut.onTriggered((accelerator) => {
       const featureId = shortcutFeatureId(accelerator)
       if (featureId && (!useFeatureModulesStore().isEnabled(featureId) || !canUseGameInput(featureId))) return
       dispatchShortcutAction(accelerator, {
@@ -137,30 +146,15 @@ export async function initShortcuts() {
         },
         priceCheck: startPriceCheck,
       })
-    })
-    shortcutListenerRegistered = true
+    }) || (() => {})
   }
 
-  // 初始化 Python 脚本输出监听器
-  if (!pythonOutputListenerRegistered) {
-    electronApi.events.onPythonOutput((data) => {
-      // 将 Python 脚本的输出显示在控制台
-      const output = data.data.trim()
-      if (output) {
-        // Python脚本输出已通过IPC传递
-      }
-    })
-    pythonOutputListenerRegistered = true
+  if (!disposeScriptStatusListener) {
+    disposeScriptStatusListener = electronApi.script.onStatusChanged((status) => useScriptStore().applyStatus(status)) || (() => {})
   }
 
-  if (!scriptStatusListenerRegistered) {
-    electronApi.script.onStatusChanged((status) => useScriptStore().applyStatus(status))
-    scriptStatusListenerRegistered = true
-  }
-
-  if (!itemResultListenerRegistered) {
-    electronApi.events.onUpdateOverlay((result) => useScriptStore().applyItemResult(result))
-    itemResultListenerRegistered = true
+  if (!disposeItemResultListener) {
+    disposeItemResultListener = electronApi.events.onUpdateOverlay((result) => useScriptStore().applyItemResult(result)) || (() => {})
   }
 
   const currentStatus = await electronApi.script.getStatus()

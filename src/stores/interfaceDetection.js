@@ -1,13 +1,13 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { electronApi } from '../api/electron.js'
-import { createDefaultBagSettings, normalizeBagSettings } from '../utils/bagConfig.js'
+import { createDefaultBagSettings, normalizeBagSettings } from '../../shared/bagConfig.js'
 import {
   migrateStashGridCalibration,
   normalizeStashGridCalibration,
   normalizeStashGridRegion
-} from '../utils/stashGridCalibration.js'
+} from '../../shared/stashGridCalibration.js'
 
 const STORAGE_KEY = 'interfaceDetectionSettings'
 

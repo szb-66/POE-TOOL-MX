@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { electronApi } from '../src/api/electron.js'
 import { usePuzzleStore } from '../src/stores/puzzle.js'
-import { BORDER_CHART_MODS } from '../src/data/chartModsData.js'
+import { BORDER_CHART_MODS } from '../shared/chartModsData.js'
 
 function memoryStorage(initial = null) {
   let value = initial

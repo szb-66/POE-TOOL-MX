@@ -1,7 +1,9 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { feedbackApiUrl, feedbackBaseUrl } from './config.js'
+
+const DEFAULT_AUTH_TIMEOUT_MS = 15_000
 
 export class FeedbackCloudError extends Error {
   constructor(code, message, status = 0) {
@@ -34,10 +36,18 @@ function validIdentity(value) {
     typeof value.accessToken === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(value.accessToken)
 }
 
+function createAbortError(reason) {
+  if (reason instanceof Error) return reason
+  return Object.assign(new Error('反馈身份请求已取消'), { name: 'AbortError' })
+}
+
 export class FeedbackAuthClient {
-  constructor({ config, userDataPath, fetchImpl = globalThis.fetch }) {
+  constructor({ config, userDataPath, fetchImpl = globalThis.fetch, requestTimeoutMs = DEFAULT_AUTH_TIMEOUT_MS }) {
     this.config = config
     this.fetch = fetchImpl
+    this.requestTimeoutMs = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+      ? requestTimeoutMs
+      : DEFAULT_AUTH_TIMEOUT_MS
     const originHash = createHash('sha256').update(feedbackBaseUrl(config)).digest('hex').slice(0, 16)
     this.directory = path.join(userDataPath, 'feedback')
     this.filePath = path.join(this.directory, `identity-aliyun-v1-${originHash}.json`)
@@ -47,14 +57,66 @@ export class FeedbackAuthClient {
 
   invalidate() { this.session = null }
 
-  getSession({ force = false } = {}) {
-    if (!force && this.session) return Promise.resolve(this.session)
-    if (this.pending) return this.pending
-    this.pending = this.loadSession().finally(() => { this.pending = null })
-    return this.pending
+  createRequestSignal(signal) {
+    const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs)
+    if (!signal) return timeoutSignal
+    if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeoutSignal])
+    const controller = new AbortController()
+    const forward = (source) => {
+      if (!controller.signal.aborted) controller.abort(source.reason)
+    }
+    if (signal.aborted) forward(signal)
+    else if (timeoutSignal.aborted) forward(timeoutSignal)
+    else {
+      signal.addEventListener('abort', () => forward(signal), { once: true })
+      timeoutSignal.addEventListener('abort', () => forward(timeoutSignal), { once: true })
+    }
+    return controller.signal
   }
 
-  async loadSession() {
+  getSession({ force = false, signal } = {}) {
+    if (signal?.aborted) return Promise.reject(createAbortError(signal.reason))
+    if (!force && this.session) return Promise.resolve(this.session)
+    if (!this.pending) {
+      const controller = new AbortController()
+      const waiters = new Set()
+      const entry = { controller, waiters, promise: null }
+      entry.promise = this.loadSession(controller.signal).finally(() => {
+        if (this.pending === entry) this.pending = null
+      })
+      // Prevent unhandled rejection when all external waiters abort before the underlying fetch settles.
+      entry.promise.catch(() => { /* 预挂拒绝处理避免未捕获异常，由等待方独立处理取消/失败 */ })
+      this.pending = entry
+    }
+    const current = this.pending
+    const waiter = Symbol('auth-waiter')
+    current.waiters.add(waiter)
+    if (!signal) {
+      return current.promise.finally(() => {
+        current.waiters.delete(waiter)
+      })
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        current.waiters.delete(waiter)
+        signal.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        cleanup()
+        if (current.waiters.size === 0 && !current.controller.signal.aborted) {
+          current.controller.abort(signal.reason)
+        }
+        reject(createAbortError(signal.reason))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      current.promise.then(
+        (value) => { cleanup(); resolve(value) },
+        (error) => { cleanup(); reject(error) }
+      )
+    })
+  }
+
+  async loadSession(signal) {
     let identity
     try {
       identity = JSON.parse(await readFile(this.filePath, 'utf8'))
@@ -64,18 +126,24 @@ export class FeedbackAuthClient {
     }
     if (identity) {
       const response = await this.fetch(feedbackApiUrl(this.config, '/session'), {
-        headers: { Authorization: `Bearer ${identity.accessToken}` }, redirect: 'error'
+        headers: { Authorization: `Bearer ${identity.accessToken}` },
+        redirect: 'error',
+        signal: this.createRequestSignal(signal)
       })
       const payload = await responsePayload(response)
       if (!response.ok) throw safeCloudError(payload, response.status)
       if (payload.uid !== identity.uid) throw safeCloudError({ code: 'IDENTITY_INVALID' }, 401)
     } else {
-      const response = await this.fetch(feedbackApiUrl(this.config, '/identity'), { method: 'POST', redirect: 'error' })
+      const response = await this.fetch(feedbackApiUrl(this.config, '/identity'), {
+        method: 'POST',
+        redirect: 'error',
+        signal: this.createRequestSignal(signal)
+      })
       const payload = await responsePayload(response)
       if (!response.ok) throw safeCloudError(payload, response.status)
       if (!validIdentity(payload)) throw safeCloudError({ code: 'IDENTITY_INVALID' }, 500)
       identity = { uid: payload.uid, accessToken: payload.accessToken }
-      const temporary = `${this.filePath}.tmp-${process.pid}`
+      const temporary = `${this.filePath}.tmp-${process.pid}-${randomUUID()}`
       try {
         await mkdir(this.directory, { recursive: true })
         await writeFile(temporary, `${JSON.stringify(identity)}\n`, { encoding: 'utf8', mode: 0o600 })

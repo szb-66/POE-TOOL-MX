@@ -2,10 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer } from 'vite'
+import { buildCraftingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 import { usePresetStore } from '../src/stores/preset.js'
 import { validateSpecializedCraftingConfig } from '../src/utils/validation.js'
+import { pythonPath } from './helpers/python.js'
+
+const SCRIPTS_DIR = fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
 
 function memoryStorage(initial = {}) {
   const values = new Map(Object.entries(initial))
@@ -132,65 +137,70 @@ test('制作页公开三个可记忆 Tab，精华坐标随预设而花园按钮�
 })
 
 test('精华与花园脚本动作顺序、安全停止、首次识别和 1000 次上限正确', async () => {
-  const server = await createServer({
-    server: { middlewareMode: true },
-    appType: 'custom',
-    logLevel: 'silent',
-    ssr: { noExternal: ['element-plus'] }
+  const buildConfig = (craftingKind, checkInitialItem = true) => buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'F12' },
+    currencyPositions: {},
+    operationDelayMs: 100,
+    itemPosition: { x: 100, y: 200 },
+    actionPosition: { x: 300, y: 400 },
+    craftingKind,
+    preset: {
+      checkInitialItem,
+      moduleTwo: { enabled: true, affixGroups: [effectiveGroup('最大生命')] },
+      moduleThree: { enabled: false },
+      moduleEldritch: { enabled: false }
+    },
+    filePaths: {}
   })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const generate = (craftingKind, checkInitialItem = true) => generatePythonScript({
-      globalShortcuts: { end: 'F12' },
-      currencyPositions: {},
-      operationDelayMs: 100,
-      itemPosition: { x: 100, y: 200 },
-      actionPosition: { x: 300, y: 400 },
-      craftingKind,
-      preset: {
-        checkInitialItem,
-        moduleTwo: { enabled: true, affixGroups: [effectiveGroup('最大生命')] },
-        moduleThree: { enabled: false },
-        moduleEldritch: { enabled: false }
-      },
-      filePaths: {}
-    })
-    const essence = generate('essence')
-    const harvest = generate('harvest')
+  const essenceCfg = buildConfig('essence', true)
+  const harvestCfg = buildConfig('harvest', true)
+  const harvestSkipInitialCfg = buildConfig('harvest', false)
+  assert.equal(essenceCfg.craftingKind, 'essence')
+  assert.equal(essenceCfg.crafting.checkInitialItem, true)
+  assert.equal(harvestCfg.craftingKind, 'harvest')
+  assert.equal(harvestSkipInitialCfg.crafting.checkInitialItem, false)
 
-    const essencePreflight = essence.indexOf('if not preflight_specialized_action():')
-    const essenceInitialMatch = essence.indexOf('and result.get("affixMatch", False):', essencePreflight)
-    const essenceRight = essence.indexOf('click_mouse("right")', essenceInitialMatch)
-    const essenceLeft = essence.indexOf('click_mouse("left")', essenceRight)
-    const essenceRead = essence.indexOf('read_current_item(verify_freshness=True)', essenceLeft)
-    assert.ok(essencePreflight >= 0 && essenceInitialMatch > essencePreflight)
-    assert.ok(essenceRight > essenceInitialMatch && essenceLeft > essenceRight && essenceRead > essenceLeft)
-    assert.match(essence, /目标位置不是精华/)
-    assert.match(essence, /精华堆叠数量/)
+  const template = await readFile(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
+  const preflight = template.indexOf('if not preflight_specialized_action():')
+  const initialMatch = template.indexOf('if check_initial and result.get("affixMatch", False):', preflight)
+  const essenceRight = template.indexOf('click_mouse("right")', initialMatch)
+  const essenceLeft = template.indexOf('click_mouse("left")', essenceRight)
+  const harvestLeft = template.indexOf('click_mouse("left")', essenceLeft + 1)
+  const harvestMoveItem = template.indexOf('move_mouse(int(item_position["x"])', harvestLeft)
+  const readAfter = template.indexOf('read_current_item(verify_freshness=True)', harvestMoveItem)
+  assert.ok(preflight >= 0 && initialMatch > preflight)
+  assert.ok(essenceRight > initialMatch && essenceLeft > essenceRight)
+  assert.ok(harvestLeft > essenceLeft && harvestMoveItem > harvestLeft && readAfter > harvestMoveItem)
+  assert.match(template, /目标位置不是精华/)
+  assert.match(template, /精华堆叠数量/)
+  assert.match(template, /工艺可用性/)
+  assert.match(template, /if read_result\.get\("unchanged"\):/)
+  assert.match(template, /SPECIALIZED_ITEM_UNCHANGED/)
+  assert.match(template, /for iteration in range\(1, 1001\):/)
+  assert.match(template, /if not is_running:/)
+  assert.match(template, /"event": "crafting-runtime-stopped", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)
+  assert.match(template, /"event": "crafting-startup-failed", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)
 
-    const harvestInitialMatch = harvest.indexOf('and result.get("affixMatch", False):')
-    const harvestClick = harvest.indexOf('click_mouse("left")', harvestInitialMatch)
-    const harvestMoveItem = harvest.indexOf('move_mouse\(int\(item_position\["x"\]\)', harvestClick)
-    const harvestRead = harvest.indexOf('read_current_item(verify_freshness=True)', harvestMoveItem)
-    assert.ok(harvestClick > harvestInitialMatch && harvestMoveItem > harvestClick && harvestRead > harvestMoveItem)
-    assert.match(harvest, /工艺可用性/)
-
-    for (const script of [essence, harvest]) {
-      assert.match(script, /if read_result\.get\("unchanged"\):/)
-      assert.match(script, /SPECIALIZED_ITEM_UNCHANGED/)
-      assert.match(script, /for iteration in range\(1, 1001\):/)
-      assert.match(script, /if not is_running:/)
-      assert.match(script, /"event": "crafting-runtime-stopped", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)
-      assert.match(script, /"event": "crafting-startup-failed", "mode": "items",\s*"craftingKind": globals\(\)\.get\("crafting_kind", "general"\)/)
-      const compiled = spawnSync('python', ['-c', 'import sys; compile(sys.stdin.read(), "generated.py", "exec")'], {
-        input: script,
-        encoding: 'utf8',
-        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
-      })
-      assert.equal(compiled.status, 0, compiled.stderr)
-    }
-    assert.match(generate('harvest', false), /if False and result\.get\("affixMatch", False\):/)
-  } finally {
-    await server.close()
-  }
+  // 运行时验证 apply_runtime_config 对精华/花园及 checkInitialItem=false 生效
+  const check = spawnSync(pythonPath, ['-c', `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+actions = []
+mod.apply_runtime_config(json.loads(r'''${JSON.stringify(harvestSkipInitialCfg)}'''))
+mod.is_running = True
+mod.move_mouse = lambda x, y: (actions.append(("move", x, y)) or True)
+mod.click_mouse = lambda btn: (actions.append(("click", btn)) or True)
+mod.wait_after_currency_apply = lambda: None
+mod.read_current_item = lambda verify_freshness=True: {"affixMatch": True, "matchedGroupName": "最大生命"}
+ok = mod.craft_specialized({"affixMatch": True, "isLegendary": False})
+print(json.dumps({"ok": ok, "actions": actions}, ensure_ascii=False))
+`], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+  })
+  assert.equal(check.status, 0, check.stderr)
+  const parsed = JSON.parse(check.stdout.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.deepEqual(parsed.actions, [['move', 300, 400], ['click', 'left'], ['move', 100, 200]])
 })

@@ -10,7 +10,17 @@ import time
 from ctypes import wintypes
 
 
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main():
+    _configure_stdio()
     if sys.platform != "win32":
         return 0
     if len(sys.argv) < 3:
@@ -22,13 +32,50 @@ def main():
     titles = tuple(str(v).strip() for v in json.loads(sys.argv[1]) if str(v).strip())
     process_names = tuple(os.path.basename(str(v).strip()).casefold() for v in json.loads(sys.argv[2]) if str(v).strip())
 
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    u.GetForegroundWindow.argtypes = []
     u.GetForegroundWindow.restype = wintypes.HWND
+    u.IsWindow.argtypes = [wintypes.HWND]
+    u.IsWindow.restype = wintypes.BOOL
+    u.IsWindowVisible.argtypes = [wintypes.HWND]
+    u.IsWindowVisible.restype = wintypes.BOOL
+    u.IsIconic.argtypes = [wintypes.HWND]
+    u.IsIconic.restype = wintypes.BOOL
+    u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    u.GetWindowTextLengthW.restype = ctypes.c_int
+    u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u.GetWindowTextW.restype = ctypes.c_int
     u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     u.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u.GetWindowRect.restype = wintypes.BOOL
+    u.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    u.EnumWindows.restype = wintypes.BOOL
+    u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    u.AttachThreadInput.restype = wintypes.BOOL
+    u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.ShowWindow.restype = wintypes.BOOL
+    u.BringWindowToTop.argtypes = [wintypes.HWND]
+    u.BringWindowToTop.restype = wintypes.BOOL
+    u.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u.SetForegroundWindow.restype = wintypes.BOOL
+    u.SetFocus.argtypes = [wintypes.HWND]
+    u.SetFocus.restype = wintypes.HWND
+
+    k.GetCurrentThreadId.argtypes = []
+    k.GetCurrentThreadId.restype = wintypes.DWORD
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     k.OpenProcess.restype = wintypes.HANDLE
     k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     k.QueryFullProcessImageNameW.restype = wintypes.BOOL
     k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.CloseHandle.restype = wintypes.BOOL
+
+    a.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    a.OpenProcessToken.restype = wintypes.BOOL
+    a.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    a.GetTokenInformation.restype = wintypes.BOOL
 
     def identity(hwnd):
         if not hwnd or not u.IsWindow(hwnd):
@@ -60,6 +107,8 @@ def main():
     token_elevation = 20
 
     def is_elevated(pid):
+        if not pid:
+            return None
         ctypes.set_last_error(0)
         process = k.OpenProcess(0x1000, False, pid)
         if not process:
@@ -79,7 +128,7 @@ def main():
             ok = a.GetTokenInformation(token, token_elevation, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(needed))
             return bool(elevated.value) if ok else None
         finally:
-            if token:
+            if token and token.value:
                 k.CloseHandle(token)
             k.CloseHandle(process)
 
@@ -95,7 +144,6 @@ def main():
             return 0
 
     candidates = []
-    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def visit(hwnd, _lparam):
         if not u.IsWindowVisible(hwnd):

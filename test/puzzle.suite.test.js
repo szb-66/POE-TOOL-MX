@@ -12,7 +12,7 @@ import _m1_path from 'node:path'
 import { PuzzleCalibrationRepository as _m1_PuzzleCalibrationRepository, PUZZLE_CALIBRATION_FEATURE_LENGTH as _m1_PUZZLE_CALIBRATION_FEATURE_LENGTH, PUZZLE_CALIBRATION_FEATURE_VERSION as _m1_PUZZLE_CALIBRATION_FEATURE_VERSION, PUZZLE_CALIBRATION_SCHEMA_VERSION as _m1_PUZZLE_CALIBRATION_SCHEMA_VERSION } from '../electron/modules/puzzle/calibrationRepository.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
-import { counterClockwiseTurns as _m2_counterClockwiseTurns, gridCellCenter as _m2_gridCellCenter, normalizePuzzleTabPoints as _m2_normalizePuzzleTabPoints, normalizePuzzleOrientation as _m2_normalizePuzzleOrientation, normalizePuzzleSettings as _m2_normalizePuzzleSettings, validatePuzzleTabPoint as _m2_validatePuzzleTabPoint, validatePuzzleRegionEnvironment as _m2_validatePuzzleRegionEnvironment } from '../src/utils/puzzleConfig.js'
+import { counterClockwiseTurns as _m2_counterClockwiseTurns, gridCellCenter as _m2_gridCellCenter, normalizePuzzleTabPoints as _m2_normalizePuzzleTabPoints, normalizePuzzleOrientation as _m2_normalizePuzzleOrientation, normalizePuzzleSettings as _m2_normalizePuzzleSettings, validatePuzzleTabPoint as _m2_validatePuzzleTabPoint, validatePuzzleRegionEnvironment as _m2_validatePuzzleRegionEnvironment } from '../shared/puzzleConfig.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import { createHash as _m3_createHash, randomUUID as _m3_randomUUID } from 'node:crypto'
@@ -728,14 +728,19 @@ test('未知边缘 rawTexts 通过 borderMods 保留，重新识别后替换且�
 
 test('页面、IPC 与执行负载携带双页及页签协议', () => {
   const store = source('src/stores/puzzle.js')
-  const view = source('src/domains/puzzle/PuzzleView.vue')
+  const view = [
+    source('src/domains/puzzle/PuzzleView.vue'),
+    source('src/domains/puzzle/components/PuzzleRegionPanel.vue'),
+    source('src/domains/puzzle/components/PuzzleInventoryCard.vue'),
+    source('src/domains/puzzle/components/PuzzleSolutionCard.vue')
+  ].join('\n')
   const service = source('electron/modules/puzzle/service.js')
   assert.match(store, /inventoryPages = ref\(loaded\.inventoryPages\)/)
   assert.match(store, /async function analyze\(\{ page = null, configurationGuideBypass = false \}/)
   assert.match(store, /inventoryTabPoints: inventoryTabPoints\.value/)
   assert.match(store, /applyAnalysisBatch/)
   assert.match(view, /第1页[\s\S]*第2页/)
-  assert.match(view, /@click="clearAllInventoryPages">清空两页结果/)
+  assert.match(view, /@click="clearAllInventoryPages">\s*清空两页结果/)
   assert.match(view, /第 \{\{ page \}\} 页页签/)
   assert.ok(view.indexOf('<el-radio-group') > view.indexOf('class="inventory-card"'))
   assert.match(view, /class="inventory-card-heading"[\s\S]*<strong>碎片仓库<\/strong>[\s\S]*查看碎片仓库操作说明[\s\S]*清空两页结果[\s\S]*class="inventory-card-toolbar"/)
@@ -761,7 +766,7 @@ await (async () => {
 const source = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
 
 test('识别反馈窗口不在启动时预热、注入服务并随服务退出销毁', () => {
-  const main = source('../electron/main.js')
+  const main = source('../electron/bootstrap/createServices.js')
   const service = source('../electron/modules/puzzle/service.js')
   assert.match(main, /new RecognitionFeedbackOverlayManager\(\{ BrowserWindowClass: BrowserWindow, screenApi: screen \}\)/)
   assert.doesNotMatch(main, /recognitionFeedbackOverlay\.prime\(\)/)

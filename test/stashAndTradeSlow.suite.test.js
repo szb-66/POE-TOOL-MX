@@ -30,23 +30,25 @@ import _m4_assert from 'node:assert/strict'
 import { readFileSync as _m4_readFileSync } from 'node:fs'
 import { spawnSync as _m4_spawnSync } from 'node:child_process'
 import { pythonPath as _m4_pythonPath } from './helpers/python.js'
-import { EMPTY_SLOT_THRESHOLD as _m4_EMPTY_SLOT_THRESHOLD, normalizeEmptySlotThreshold as _m4_normalizeEmptySlotThreshold } from '../src/utils/inventorySettings.js'
-import { buildBagRuntimeConfig as _m4_buildBagRuntimeConfig } from '../src/utils/bagConfig.js'
+import { EMPTY_SLOT_THRESHOLD as _m4_EMPTY_SLOT_THRESHOLD, normalizeEmptySlotThreshold as _m4_normalizeEmptySlotThreshold } from '../shared/inventorySettings.js'
+import { buildBagRuntimeConfig as _m4_buildBagRuntimeConfig } from '../shared/bagConfig.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readFileSync as _m5_readFileSync } from 'node:fs'
 import { fileURLToPath as _m5_fileURLToPath } from 'node:url'
 import { runPython as _m5_runPython } from './helpers/python.js'
-import { normalizeStashPickupProfile as _m5_normalizeStashPickupProfile, normalizeStashPickupSettings as _m5_normalizeStashPickupSettings } from '../src/utils/stashPickupConfig.js'
-import { migrateStashGridCalibration as _m5_migrateStashGridCalibration, normalizeStashGridRegion as _m5_normalizeStashGridRegion } from '../src/utils/stashGridCalibration.js'
+import { normalizeStashPickupProfile as _m5_normalizeStashPickupProfile, normalizeStashPickupSettings as _m5_normalizeStashPickupSettings } from '../shared/stashPickupConfig.js'
+import { migrateStashGridCalibration as _m5_migrateStashGridCalibration, normalizeStashGridRegion as _m5_normalizeStashGridRegion } from '../shared/stashGridCalibration.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { existsSync as _m6_existsSync, readFileSync as _m6_readFileSync } from 'node:fs'
 import { spawnSync as _m6_spawnSync } from 'node:child_process'
 import _m6_path from 'node:path'
 import { fileURLToPath as _m6_fileURLToPath } from 'node:url'
-import { DEFAULT_STASH_TAB_NAMES as _m6_DEFAULT_STASH_TAB_NAMES, STASH_TAB_TYPES as _m6_STASH_TAB_TYPES, createDefaultStashTabSelection as _m6_createDefaultStashTabSelection, normalizeStashTabSelection as _m6_normalizeStashTabSelection, validateStashTabSelection as _m6_validateStashTabSelection } from '../src/utils/stashTabSelection.js'
+import { DEFAULT_STASH_TAB_NAMES as _m6_DEFAULT_STASH_TAB_NAMES, STASH_TAB_TYPES as _m6_STASH_TAB_TYPES, createDefaultStashTabSelection as _m6_createDefaultStashTabSelection, normalizeStashTabSelection as _m6_normalizeStashTabSelection, validateStashTabSelection as _m6_validateStashTabSelection } from '../shared/stashTabSelection.js'
 import { resolveCraftingPython as _m6_resolveCraftingPython } from '../electron/modules/python/launcher.js'
+import { createEventLineParser as _m0_createEventLineParser } from '../electron/modules/python/pythonEventProcess.js'
+import { buildCraftingRuntimeConfig as _m6_buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig as _m6_buildMapRollingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 
 // === Merged from chaosRecipeAutomation.test.js ===
 await (async () => {
@@ -74,13 +76,18 @@ test('取件脚本只用复制结果确认原位是否还有物品，不做屏�
 function loadAutomationManager() {
   const source = readFileSync(new URL('../electron/modules/chaosRecipe/automation.js', import.meta.url), 'utf8')
   const executable = source
-    .slice(source.indexOf('function parseEvents'))
+    .slice(source.indexOf('function stopChild'))
     .replace('export class ChaosRecipeAutomationManager', 'class ChaosRecipeAutomationManager') +
     '\nglobalThis.AutomationManager = ChaosRecipeAutomationManager'
   const sandbox = {
     console,
     setTimeout,
     structuredClone,
+    createEventLineParser: _m0_createEventLineParser,
+    stopManagedChild(child) {
+      if (child && typeof child.kill === 'function') child.kill()
+      return Promise.resolve(true)
+    },
     app: { isPackaged: false },
     spawn() { throw new Error('测试不应启动子进程') },
     fs: {},
@@ -523,7 +530,10 @@ print(json.dumps([Controller.moves[0], Controller.moves[1], Controller.moves[5],
 })
 
 test('设置页通过框选换算首格中心坐标', () => {
-  const view = readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8')
+  const view = [
+    readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/domains/settings/panels/AutomationSettingsPanel.vue', import.meta.url), 'utf8')
+  ].join('\n')
   assert.match(view, /deriveInventoryGridFromRegion/)
 })
 })()
@@ -594,11 +604,14 @@ test('连续空格阈值使用默认值、取整并限制在 1–60', () => {
 })
 
 test('设置页持久化共享阈值并支持旧值补全和重置', () => {
-  const view = source('../src/domains/settings/SettingsView.vue')
+  const view = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/AutomationSettingsPanel.vue')
+  ].join('\n')
   const store = source('../src/domains/settings/settingsStore.js')
   const defaults = source('../src/utils/environmentDefaults.js')
   assert.match(view, /连续空格判空/)
-  assert.match(view, /v-model="inventory\.emptySlotThreshold"/)
+  assert.match(view, /(?::model-value="settingsStore\.inventory\.emptySlotThreshold"|v-model="inventory\.emptySlotThreshold")/)
   assert.match(view, /:min="EMPTY_SLOT_THRESHOLD\.min"/)
   assert.match(view, /:max="EMPTY_SLOT_THRESHOLD\.max"/)
   assert.match(defaults, /emptySlotThreshold: EMPTY_SLOT_THRESHOLD\.default/)
@@ -617,7 +630,7 @@ test('地图和自动入库运行配置使用规范化后的共享阈值', () =>
   })
   assert.equal(config.inventory.emptySlotThreshold, 7)
 
-  const generator = source('../src/utils/pythonScriptGenerator.js')
+  const generator = source('../shared/craftingRuntimeConfig.js')
   assert.match(generator, /emptySlotThreshold: normalizeEmptySlotThreshold\(inventory\?\.emptySlotThreshold\)/)
 })
 
@@ -633,9 +646,11 @@ test('地图扫描按阈值结束，成功复制会打断零散空格计数', ()
 
 test('连续空格阈值运行时同步只更新下一轮配置', () => {
   const ipc = source('../electron/modules/ipc/bag.js')
+  const controller = source('../electron/modules/bag/sessionController.js')
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
-  const handler = ipc.match(/ipcMain\.handle\('update-bag-empty-slot-threshold'[\s\S]*?\n  \}\)/)?.[0] || ''
+  assert.match(ipc, /ipcMain\.handle\('update-bag-empty-slot-threshold'[^\n]*updateEmptySlotThreshold\(value\)/)
+  const handler = controller.match(/updateEmptySlotThreshold\(value\) \{[\s\S]*?\n  \}/)?.[0] || ''
   assert.match(handler, /normalizeEmptySlotThreshold\(value\)/)
   assert.match(handler, /latestConfig\.inventory\.emptySlotThreshold = emptySlotThreshold/)
   assert.doesNotMatch(handler, /startDetectionProcess|session\.reset/)
@@ -938,57 +953,62 @@ test('仓库页选择器在截图、滚动和点击前重复验证游戏前台',
 })
 
 test('制作模板持续排空 OCR 输出并对仓库选择设置硬超时', () => {
+  const commonSource = readFileSync(path.join(projectRoot, 'src/assets/scripts/poe_runtime_common.py'), 'utf8')
+  const commonStart = commonSource.indexOf('def run_stash_tab_selector_subprocess(')
+  const commonEnd = commonSource.indexOf('def resolve_sibling_script(', commonStart)
+  const commonSelector = commonSource.slice(commonStart, commonEnd)
+  assert.ok(commonStart > 0 && commonEnd > commonStart, 'poe_runtime_common.py 缺少 run_stash_tab_selector_subprocess')
+  assert.doesNotMatch(
+    commonSelector,
+    /stdout=subprocess\.PIPE,\s*stderr=subprocess\.PIPE/,
+    'poe_runtime_common.py 不得在轮询退出时让 OCR 日志堵塞匿名管道'
+  )
+  assert.match(commonSelector, /selector_output_path/, 'poe_runtime_common.py 应将本次 OCR 输出持续写入诊断文件')
+  assert.match(commonSelector, /timeout_seconds/, 'poe_runtime_common.py 应为选择器设置硬超时')
+
   for (const filename of ['crafting_template.py', 'map_rolling_template.py']) {
     const source = readFileSync(path.join(projectRoot, 'src/assets/scripts', filename), 'utf8')
     const start = source.indexOf('def select_currency_stash_tab(mode):')
-    const end = source.indexOf('CURRENCY_NAMES =', start)
+    const end = source.indexOf('def emit_crafting_operation(', start)
     const selectorCall = source.slice(start, end)
-
     assert.ok(start > 0 && end > start, `${filename} 缺少仓库选择器调用`)
-    assert.doesNotMatch(
-      selectorCall,
-      /stdout=subprocess\.PIPE,\s*stderr=subprocess\.PIPE/,
-      `${filename} 不得在轮询退出时让 OCR 日志堵塞匿名管道`
-    )
-    assert.match(selectorCall, /selector_output_path/, `${filename} 应将本次 OCR 输出持续写入诊断文件`)
+    assert.match(selectorCall, /run_stash_tab_selector_subprocess\(/, `${filename} 应委托共享仓库页选择器执行器`)
     assert.match(selectorCall, /selector_timeout_seconds/, `${filename} 应为选择器设置硬超时`)
   }
 })
 
 function runSelectorParent(filename, childSource, timeoutOverride = null) {
-  const source = readFileSync(path.join(projectRoot, 'src/assets/scripts', filename), 'utf8')
-  const start = source.indexOf('def select_currency_stash_tab(mode):')
-  const end = source.indexOf('CURRENCY_NAMES =', start)
-  let selectorCall = source.slice(start, end)
-  if (timeoutOverride !== null) {
-    selectorCall = selectorCall.replace(
-      /selector_timeout_seconds = .*$/m,
-      `selector_timeout_seconds = ${timeoutOverride}`
-    )
-  }
+  const templatePath = path.join(projectRoot, 'src/assets/scripts', filename)
   const code = `
-import json, os, sys, tempfile, time
-TIMING_MODE = "fixed"
-STASH_TAB_SETTLE_SECONDS = 0.25
-SELECTOR_PROCESS_POLL_INTERVAL_SECONDS = 0.05
-${selectorCall}
-is_running = True
-fatal_error_reason = None
-required_currency_types = []
-stash_tab_selection = {
+import importlib.util, json, os, sys, tempfile
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("tpl", ${JSON.stringify(templatePath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.required_currency_types = []
+mod.stash_tab_selection = {
     "enabled": True, "hasScrollbar": False,
     "names": {"currency": "通货"}
 }
 events = []
-def release_all_keys(): events.append("release")
-def play_error_sound(): events.append("sound")
+mod.release_all_keys = lambda: events.append("release")
+mod.play_error_sound = lambda: events.append("sound")
+timeout_override = ${timeoutOverride === null ? 'None' : String(timeoutOverride)}
+if timeout_override is not None:
+    orig_runner = mod.run_stash_tab_selector_subprocess
+    def wrapped_runner(*args, **kwargs):
+        kwargs["timeout_seconds"] = timeout_override
+        return orig_runner(*args, **kwargs)
+    mod.run_stash_tab_selector_subprocess = wrapped_runner
 with tempfile.TemporaryDirectory(prefix="stash-selector-parent-") as root:
-    __file__ = os.path.join(root, "crafting.py")
-    stash_tab_selector_path = os.path.join(root, "noisy_selector.py")
-    with open(stash_tab_selector_path, "w", encoding="utf-8") as handle:
+    selector_path = os.path.join(root, "noisy_selector.py")
+    with open(selector_path, "w", encoding="utf-8") as handle:
         handle.write(${JSON.stringify(childSource)})
-    selected = select_currency_stash_tab("items")
-    print(json.dumps({"selected": bool(selected), "fatal": fatal_error_reason, "events": events}, ensure_ascii=False))
+    mod.stash_tab_selector_path = selector_path
+    selected = mod.select_currency_stash_tab("items")
+    print(json.dumps({"selected": bool(selected), "fatal": mod.fatal_error_reason, "events": events}, ensure_ascii=False))
 `
   const pythonPath = path.join(projectRoot, '.runtime', 'python-runtime', 'python.exe')
   const result = spawnSync(existsSync(pythonPath) ? pythonPath : 'python', ['-c', code], {
@@ -1023,41 +1043,37 @@ test('OCR 子进程不返回时在硬超时后失败关闭', () => {
 test('仓库页配置注入后的两类 Python 模板保持可解析且关闭路径直接放行', () => {
   const pythonPath = path.join(projectRoot, '.runtime', 'python-runtime', 'python.exe')
   if (!existsSync(pythonPath)) return
-  const common = {
-    GEN_DATE: 'test', DPI_AWARENESS: '', ITEM_INFO_FILE: 'item.txt', ITEM_INFO_RESULT_FILE: 'result.json',
-    DELAY_MOUSE_MOVE: '0.08', DELAY_CLIPBOARD: '80',
-    TIMING_MODE: 'adaptive',
-    MODIFIER_SETTLE_MS: '50', KEY_HOLD_MS: '20', BUTTON_HOLD_MS: '20', RELEASE_SETTLE_MS: '20',
-    ADAPTIVE_TIMEOUT_MS: '1000',
-    CLIPBOARD_CONFIRM_MS: '250', STASH_TAB_SETTLE_MS: '250', STASH_SETTLE_MS: '200',
-    CURRENCY_POSITIONS: '{}', REQUIRED_CURRENCY_TYPES: '[]', CURRENCY_EXPECTED_NAMES: '{}', LOCALIZATION_SNAPSHOT_JSON: '"{}"', DPI_SCALE_FACTOR: '1',
-    STOP_SHORTCUT: 'Alt+3', PYNPUT_STOP_SHORTCUT: '<alt>+3',
-    BATCH_CONFIG_JSON: JSON.stringify(JSON.stringify({ enabled: false, targets: [], completedIds: [], memberIds: [] })),
-    STASH_TAB_SELECTION_JSON: JSON.stringify(JSON.stringify({ enabled: false, names: { currency: '通货' } }))
+  const baseConfig = {
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {},
+    itemPosition: { x: 1, y: 1 },
+    actionPosition: { x: 0, y: 0 },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
+    stashTabSelection: { enabled: false, names: { currency: '通货' } },
+    preset: { moduleTwo: { enabled: false }, moduleThree: { enabled: false }, moduleEldritch: { enabled: false } },
+    inventory: { startPos: { x: 1, y: 1 }, slotSize: { w: 1, h: 1 } },
+    mapConfig: { method: 'alchemy', match: {} }
   }
   const variants = [
-    ['crafting_template.py', {
-      ...common,
-      ITEM_POSITION: "{'x': 1, 'y': 1}",
-      ACTION_POSITION: "{'x': 0, 'y': 0}",
-      CRAFTING_KIND: 'general',
-      ENABLE_AFFIX: 'False',
-      ENABLE_ELDRITCH: 'False',
-      ENABLE_SOCKET: 'False',
-      AFFIX_CRAFTING_FUNC: 'def craft_affixes():\n    return True',
-      SPECIALIZED_CRAFTING_FUNC: 'def craft_specialized():\n    return True',
-      ELDRITCH_CRAFTING_FUNC: 'def craft_eldritch_implicits():\n    return True',
-      SOCKET_CRAFTING_FUNC: 'def craft_sockets():\n    return True'
-    }],
-    ['map_rolling_template.py', { ...common, GRID_CONFIG: "{'rows': 5, 'cols': 12, 'startX': 1, 'startY': 1, 'offsetX': 1, 'offsetY': 1}", MAP_CONFIG: '{}', RECOVERY_CONFIG: '{}' }]
+    ['crafting_template.py', _m6_buildCraftingRuntimeConfig(baseConfig), 'items'],
+    ['map_rolling_template.py', _m6_buildMapRollingRuntimeConfig(baseConfig), 'map']
   ]
-  for (const [filename, replacements] of variants) {
-    let generated = readFileSync(path.join(projectRoot, 'src/assets/scripts', filename), 'utf8')
-    for (const [key, value] of Object.entries(replacements)) generated = generated.split(`{{${key}}}`).join(value)
-    assert.doesNotMatch(generated, /\{\{[A-Z0-9_]+\}\}/)
-    assert.match(generated, /if not stash_tab_selection\.get\("enabled"\):\s+return True/)
-    const parsed = spawnSync(pythonPath, ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], {
-      input: generated, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }
+  for (const [filename, runtimeConfig, mode] of variants) {
+    const templatePath = path.join(projectRoot, 'src/assets/scripts', filename)
+    const raw = readFileSync(templatePath, 'utf8')
+    assert.doesNotMatch(raw, /\{\{[A-Z0-9_]+\}\}/)
+    assert.match(raw, /if not stash_tab_selection\.get\("enabled"\):\s+return True/)
+    const parsed = spawnSync(pythonPath, ['-c', `import ast, importlib.util, json, sys
+sys.dont_write_bytecode = True
+with open(${JSON.stringify(templatePath)}, encoding='utf-8') as f:
+    ast.parse(f.read(), ${JSON.stringify(filename)})
+spec = importlib.util.spec_from_file_location('tpl', ${JSON.stringify(templatePath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.apply_runtime_config(json.loads(sys.stdin.read()))
+assert mod.select_currency_stash_tab(${JSON.stringify(mode)}) is True
+`], {
+      input: JSON.stringify(runtimeConfig), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }
     })
     assert.equal(parsed.status, 0, `${filename}: ${parsed.stderr}`)
   }

@@ -340,15 +340,18 @@ test('正式传奇目录可加载哨兵图片且主进程和浮层接入本地�
   assert.notEqual(currentItem.imageId, 'placeholder')
   assert.equal(legacyItem.legacy, true)
   assert.equal(legacyItem.imageId, 'placeholder')
-  const [main, overlay, settings, accountField, indexHtml] = await Promise.all([
+  const [mainEntry, servicesSrc, registerIpcSrc, overlay, settings, accountField, indexHtml] = await Promise.all([
     readFile(path.join(dirname, '..', 'electron', 'main.js'), 'utf8'),
+    readFile(path.join(dirname, '..', 'electron', 'bootstrap', 'createServices.js'), 'utf8'),
+    readFile(path.join(dirname, '..', 'electron', 'bootstrap', 'registerAllIpc.js'), 'utf8'),
     readFile(path.join(dirname, '..', 'src', 'domains', 'priceCheck', 'PriceCheckOverlayView.vue'), 'utf8'),
-    readFile(path.join(dirname, '..', 'src', 'domains', 'settings', 'SettingsView.vue'), 'utf8'),
+    readFile(path.join(dirname, '..', 'src', 'domains', 'settings', 'panels', 'GeneralSettingsPanel.vue'), 'utf8'),
     readFile(path.join(dirname, '..', 'src', 'components', 'configuration', 'AccountLeagueConfigurationField.vue'), 'utf8'),
     readFile(path.join(dirname, '..', 'index.html'), 'utf8')
   ])
+  const main = `${mainEntry}\n${servicesSrc}\n${registerIpcSrc}`
   assert.match(main, /registerUniqueItemImageProtocol/)
-  assert.ok(main.indexOf('await uniqueItemImages.load()') < main.indexOf('new PriceCheckService({'))
+  assert.ok(servicesSrc.indexOf('uniqueItemImages.load()') >= 0 && servicesSrc.indexOf('uniqueItemImages.load()') < servicesSrc.indexOf('new PriceCheckService({'))
   assert.match(main, /tradeCatalogBundle\.catalog\.items = enrichOfficialItemsWithImages/)
   assert.match(main, /scheme: 'price-check-image'/)
   assert.match(indexHtml, /img-src[^;]*price-check-image:/)

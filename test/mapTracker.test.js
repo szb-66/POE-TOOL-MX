@@ -1,11 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { readFileSync } from 'node:fs'
 import { classifyArea } from '../electron/modules/mapTracker/areaCatalog.js'
 import { sanitizeMapTrackerPatch, sanitizeMapTrackerQuery } from '../electron/modules/ipc/mapTrackerValidation.js'
-import { LootClickObserver } from '../electron/modules/mapTracker/lootClickObserver.js'
 import { createMapRun, normalizeMapTrackerSettings } from '../electron/modules/mapTracker/model.js'
+import { MapTrackerRepository, runsToCsv } from '../electron/modules/mapTracker/repository.js'
+import { MapTrackerService } from '../electron/modules/mapTracker/service.js'
+import {
+  CnPlaceholderPriceAdapter,
+  InternationalPoeNinjaPriceAdapter
+} from '../electron/modules/mapTracker/priceAdapter.js'
+import { buildDashboardSummary } from '../shared/mapTrackerDashboard.js'
+import { localDateRangeToIso } from '../src/domains/mapTracker/formatters.js'
 
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
 
@@ -26,7 +35,8 @@ test('地图跟踪设置默认关闭且增强项独立归一化', () => {
     calibratedMechanics: ['迷雾'],
     league: '赛季 A',
     characterName: '角色',
-    buildName: 'BD'
+    buildName: 'BD',
+    valuation: { league: 'Standard', defaultMapCostChaos: 25, displayUnit: 'chaos' }
   })
   assert.equal(settings.enabled, true)
   assert.equal('kills' in settings.enhancements, false)
@@ -37,11 +47,16 @@ test('地图跟踪设置默认关闭且增强项独立归一化', () => {
   assert.equal('calibratedMechanics' in settings, false)
   assert.equal('mechanicCalibrations' in settings, false)
   assert.equal(settings.shortcuts, undefined)
+  assert.equal(settings.valuation.league, 'Standard')
+  assert.equal(settings.valuation.defaultMapCostChaos, 25)
+  assert.equal(settings.valuation.displayUnit, 'chaos')
 })
 
-test('地图记录固定字段且计数不为负数', () => {
-  const run = createMapRun({ areaId: 'MapWorldsCemetery', instanceKey: 'MapWorldsCemetery:1', deaths: -2, league: '赛季 A' })
+test('地图记录固定字段且计数与成本不为负数', () => {
+  const run = createMapRun({ areaId: 'MapWorldsCemetery', instanceKey: 'MapWorldsCemetery:1', deaths: -2, costChaos: -15, league: '赛季 A' })
   assert.equal(run.deaths, 0)
+  assert.equal(run.costChaos, 0)
+  assert.deepEqual(run.manualAdjustments, [])
   assert.equal(Object.hasOwn(run, 'experienceEfficiency'), false)
   assert.equal(Object.hasOwn(run, 'loot'), false)
   assert.equal('league' in run, false)
@@ -65,7 +80,8 @@ test('地图跟踪设置 IPC 丢弃未知字段、废弃设置键和任意快捷
     characterName: '角色',
     enhancements: { kills: true, modifiers: true, mechanics: true, notes: true, arbitrary: true },
     shortcuts: { captureMap: 'Ctrl+Alt+Delete' },
-    command: '/exit'
+    command: '/exit',
+    valuation: { defaultMapCostChaos: 18, minUnitChaos: 2, unknownKey: 'x' }
   })
   assert.equal(value.enabled, false)
   assert.equal('buildName' in value, false)
@@ -74,40 +90,283 @@ test('地图跟踪设置 IPC 丢弃未知字段、废弃设置键和任意快捷
   assert.deepEqual(value.enhancements, {})
   assert.equal('shortcuts' in value, false)
   assert.equal('command' in value, false)
+  assert.deepEqual(value.valuation, { defaultMapCostChaos: 18, minUnitChaos: 2 })
 })
 
-test('掉落点击观察器按事件 ID 只重放一次并可立即停止', async () => {
-  const child = new EventEmitter()
-  child.stdout = new EventEmitter()
-  child.stdout.setEncoding = () => {}
-  child.stdin = { values: [], write(value) { this.values.push(value) } }
-  child.kill = () => { child.killed = true }
-  const observer = new LootClickObserver({
-    pythonPath: 'python',
-    scriptPath: 'loot.py',
-    spawnImpl: (_file, args, options) => {
-      assert.deepEqual(args, ['loot.py'])
-      assert.equal(options.shell, false)
-      return child
+test('看板平均用时按完成张数加权计算，而非各图均值再求均值', () => {
+  const now = new Date(2026, 8, 7, 14, 0, 0).getTime()
+  const iso = (ms) => new Date(ms).toISOString()
+  // 4 张 60s 地图 + 1 张 360s 地图 => 真实均值 (240 + 360) / 5 = 120s (120000ms)，旧算法会错算为 (60 + 360) / 2 = 210s
+  const runs = [
+    ...Array.from({ length: 4 }, (_, i) => ({
+      id: `fast-${i}`, areaName: '致命岩滩', mapTier: 16,
+      startedAt: iso(now - (i + 2) * 600_000), endedAt: iso(now - (i + 1) * 600_000), activeDurationMs: 60_000
+    })),
+    {
+      id: 'boss-1', areaName: '堡垒', mapTier: 17,
+      startedAt: iso(now - 900_000), endedAt: iso(now - 300_000), activeDurationMs: 360_000
     }
+  ]
+  const summary = buildDashboardSummary({ runs, now })
+  assert.equal(summary.todayCount, 5)
+  assert.equal(summary.averageDurationMs, 120_000)
+  assert.equal(summary.windows.today.averageDurationMs, 120_000)
+  assert.equal(summary.windows.today.mapsPerHour, 30)
+})
+
+test('同实例重返合并用时与掉落归属且不重复扣除开图成本', () => {
+  const now = new Date(2026, 8, 7, 15, 0, 0).getTime()
+  const iso = (ms) => new Date(ms).toISOString()
+  const runs = [
+    {
+      id: 'run-a', sessionKey: 's1', instanceKey: 'MapWorldsStrand:777', areaId: 'MapWorldsStrand',
+      areaName: '致命岩滩', mapTier: 16, costChaos: 20,
+      startedAt: iso(now - 400_000), endedAt: iso(now - 250_000), activeDurationMs: 90_000, portalsUsed: 1
+    },
+    {
+      id: 'run-b', sessionKey: 's1', instanceKey: 'MapWorldsStrand:777', areaId: 'MapWorldsStrand',
+      areaName: '致命岩滩', mapTier: 16, costChaos: 20,
+      startedAt: iso(now - 200_000), endedAt: iso(now - 50_000), activeDurationMs: 90_000, portalsUsed: 2
+    }
+  ]
+  const stashEvents = [
+    { id: 'e1', runId: 'run-a', name: 'Divine Orb', unitChaos: 150, quantity: 1, recordedAt: iso(now - 240_000) },
+    { id: 'e2', runId: 'run-b', name: 'Chaos Orb', unitChaos: 1, quantity: 30, recordedAt: iso(now - 40_000) }
+  ]
+  const summary = buildDashboardSummary({
+    runs,
+    stashEvents,
+    priceStatus: { chaosPerDivine: 150 },
+    now
   })
-  const stop = observer.start(async (event) => {
-    await event.replay()
-    await event.replay()
+  const today = summary.windows.today
+  assert.equal(today.count, 1)
+  assert.equal(today.runs[0].activeDurationMs, 180_000)
+  assert.equal(today.runs[0].costChaos, 20)
+  assert.equal(today.runs[0].grossChaos, 180)
+  assert.equal(today.runs[0].netChaos, 160)
+  assert.equal(today.runs[0].lootCount, 31)
+  assert.equal(today.avgNetChaos, 160)
+})
+
+test('国际服 poe.ninja 适配器估价与国服预留适配器自定义单价均正常工作', () => {
+  const catalog = {
+    league: 'TestLeague',
+    updatedAt: '2026-09-07T10:00:00.000Z',
+    chaosPerDivine: 160,
+    stats: { totalEntries: 2 },
+    indexes: {
+      exactByName: {
+        'divine orb': { name: 'Divine Orb', category: 'currency', chaosValue: 160, icon: '/div.png' },
+        'polished breach scarab': { name: 'Polished Breach Scarab', category: 'scarab', chaosValue: 8, icon: '/scarab.png' }
+      }
+    }
+  }
+  const intlAdapter = new InternationalPoeNinjaPriceAdapter({
+    priceProvider: { loadCachedCatalog: async () => catalog }
   })
-  child.stdout.emit('data', '{"event":"ctrl-click","id":7}\n')
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(child.stdin.values.length, 1)
-  assert.match(child.stdin.values[0], /"id":7/)
-  stop()
-  assert.equal(child.killed, true)
+  intlAdapter.catalog = catalog
+  const decorated = intlAdapter.decorateEvent({
+    id: 'i1', name: 'Divine Orb', baseType: 'Divine Orb', rarity: 'Currency', quantity: 2, recordedAt: '2026-09-07T10:01:00.000Z'
+  })
+  assert.equal(decorated.unitChaos, 160)
+  assert.equal(decorated.confidence, 'exact')
+
+  // 国服预留接口：默认 unpriced，但配置 overrides + manualChaosPerDivine 后可完整计价
+  const cnAdapter = new CnPlaceholderPriceAdapter()
+  assert.equal(cnAdapter.getStatus().available, false)
+  assert.equal(cnAdapter.getStatus().provider, 'cn-placeholder')
+  const cnEvent = cnAdapter.decorateEvent({
+    id: 'c1', runId: 'r1', name: '神圣石', baseType: '神圣石', quantity: 2, recordedAt: '2026-09-07T10:02:00.000Z'
+  })
+  const summary = buildDashboardSummary({
+    runs: [{ id: 'r1', areaName: '致命岩滩', mapTier: 16, startedAt: '2026-09-07T10:00:00.000Z', endedAt: '2026-09-07T10:02:00.000Z', activeDurationMs: 120_000 }],
+    stashEvents: [cnEvent],
+    valuation: {
+      manualChaosPerDivine: 200,
+      overrides: { [cnEvent.valuationKey]: { chaosValue: 200 } }
+    },
+    now: Date.parse('2026-09-07T10:05:00.000Z')
+  })
+  assert.equal(summary.windows.today.grossChaos, 400)
+  assert.equal(summary.windows.today.grossDivine, 2)
+})
+
+test('服务支持自动归属、首次开启联动入库、单图成本、手动补记、新轮次与写盘节流', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-opt-'))
+  let now = Date.parse('2026-09-07T10:00:00.000Z')
+  const repository = new MapTrackerRepository(root)
+  const service = new MapTrackerService({
+    repository,
+    now: () => now,
+    activePersistIntervalMs: 10_000
+  })
+  t.after(async () => {
+    await service.shutdown({ normal: false })
+    await rm(root, { recursive: true, force: true })
+  })
+  await service.initialize()
+
+  // 首次启用自动联动开启入库统计，并应用默认成本
+  await service.updateSettings({ enabled: true, valuation: { defaultMapCostChaos: 15, manualChaosPerDivine: 150 } })
+  assert.equal(service.snapshot().settings.enhancements.loot, true)
+  service.setForeground(true)
+
+  // 进入地图 + 节流写盘验证
+  let saveActiveCalls = 0
+  const origSaveActive = repository.saveActiveRun.bind(repository)
+  repository.saveActiveRun = async (run) => { saveActiveCalls += 1; return origSaveActive(run) }
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: '99', areaLevel: 83, mapTier: 16 })
+  assert.equal(saveActiveCalls, 1)
+  now += 1000
+  await service.tick()
+  now += 1000
+  await service.tick()
+  assert.equal(saveActiveCalls, 1, '10 秒内纯时长 tick 不应重复写盘')
+  now += 10_000
+  await service.tick()
+  assert.equal(saveActiveCalls, 2, '达到节流间隔后应持久化活动草稿')
+
+  // 回藏身处结算后 2 分钟内入库 -> 自动归属刚结束的那张图
+  now += 1000
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h1', areaLevel: 68 })
+  const finishedId = service.snapshot().summary.windows.today.runs[0].id
+  now += 120_000
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 40 }, 'stash:1')
+  assert.equal(service.snapshot().summary.windows.today.runs[0].grossChaos, 40)
+  assert.equal(service.snapshot().summary.windows.today.runs[0].costChaos, 15)
+  assert.equal(service.snapshot().summary.windows.today.runs[0].netChaos, 25)
+
+  // 手动补记 + 修改单局成本
+  await service.addManualLoot(finishedId, { label: '神圣石', chaosValue: 150, quantity: 1 })
+  assert.equal(service.snapshot().summary.windows.today.runs[0].grossChaos, 190)
+  await service.editRun(finishedId, { costChaos: 20 })
+  assert.equal(service.snapshot().summary.windows.today.runs[0].netChaos, 170)
+
+  // 超过 15 分钟后入库 -> 记为未归属，不混入旧图
+  now += 16 * 60_000
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 10 }, 'stash:2')
+  assert.equal(service.snapshot().summary.windows.today.runs[0].grossChaos, 190)
+  assert.equal(service.snapshot().summary.windows.today.unassignedChaos, 10)
+
+  // 开始新轮次：session 窗口归零，但 today 历史保持不变
+  now += 5000
+  await service.startNewSession()
+  assert.equal(service.snapshot().summary.windows.session.count, 0)
+  assert.equal(service.snapshot().summary.windows.today.count, 1)
+
+  // 历史查询返回筛选汇总与 CSV 收益列
+  const history = await service.query({})
+  assert.equal(history.summary.count, 1)
+  assert.equal(history.summary.netChaos, 170)
+  const csv = runsToCsv(history.items)
+  assert.match(csv, /grossChaos,costChaos,netChaos,grossDivine,netDivine/)
+})
+
+test('掉线重连回城与藏身处后一键入库仍归属掉线前的地图（含异常断线、藏身处断线、进程重启与同图续刷）', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-tracker-disconnect-'))
+  let now = Date.parse('2026-09-07T10:00:00.000Z')
+  const repository = new MapTrackerRepository(root)
+  const service = new MapTrackerService({
+    repository,
+    now: () => now,
+    activePersistIntervalMs: 0
+  })
+  t.after(async () => {
+    await service.shutdown({ normal: false })
+    await rm(root, { recursive: true, force: true })
+  })
+  await service.initialize()
+  await service.updateSettings({ enabled: true, valuation: { defaultMapCostChaos: 15, manualChaosPerDivine: 150 } })
+  service.setForeground(true)
+
+  // 场景 1：刷图途中异常断线 -> 重连回城镇与藏身处 -> 一键入库 -> 收益计入断线前地图
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: '101', areaLevel: 83, mapTier: 16, sessionKey: 'proc-1' })
+  now += 45_000
+  await service.tick()
+  await service.handleEvent({ type: 'game-state', state: 'disconnected', reason: 'disconnect', sessionKey: 'proc-1' })
+  now += 20_000
+  await service.handleEvent({ type: 'area-entered', areaId: '2_11_endgame_town', seed: 't1', areaLevel: 68, sessionKey: 'proc-1' })
+  now += 5_000
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h1', areaLevel: 68, sessionKey: 'proc-1' })
+  assert.equal(service.snapshot().summary.recentRunSummary.acceptingLoot, true)
+  now += 10_000
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 40 }, 'dc-stash:1')
+  let today = service.snapshot().summary.windows.today
+  assert.equal(today.count, 1)
+  assert.equal(today.runs[0].grossChaos, 40)
+  assert.equal(today.runs[0].netChaos, 25)
+  assert.equal(today.unassignedChaos, 0)
+
+  // 同进程重返同一张地图继续刷完 -> 再次回藏身处入库 -> 合并到同一张图不重复扣成本
+  now += 10_000
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsStrand', seed: '101', areaLevel: 83, mapTier: 16, sessionKey: 'proc-1' })
+  now += 30_000
+  await service.tick()
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h1', areaLevel: 68, sessionKey: 'proc-1' })
+  // 场景 2：已回藏身处但未及入库时断线 -> 重连回藏身处后入库仍归属刚打完的图
+  now += 5_000
+  await service.handleEvent({ type: 'game-state', state: 'disconnected', reason: 'disconnect', sessionKey: 'proc-1' })
+  now += 15_000
+  await service.handleEvent({ type: 'area-entered', areaId: '2_11_endgame_town', seed: 't2', areaLevel: 68, sessionKey: 'proc-1' })
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h2', areaLevel: 68, sessionKey: 'proc-1' })
+  now += 5_000
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 60 }, 'dc-stash:2')
+  today = service.snapshot().summary.windows.today
+  assert.equal(today.count, 1)
+  assert.equal(today.runs[0].activeDurationMs, 75_000)
+  assert.equal(today.runs[0].portalsUsed, 2)
+  assert.equal(today.runs[0].costChaos, 15)
+  assert.equal(today.runs[0].grossChaos, 100)
+  assert.equal(today.runs[0].netChaos, 85)
+  assert.equal(today.unassignedChaos, 0)
+
+  // 场景 3：图内客户端崩溃重启（process-exit + 新 sessionKey）-> 15 分钟内回藏身处一键入库仍归属崩溃前地图
+  now += 30_000
+  await service.handleEvent({ type: 'area-entered', areaId: 'MapWorldsCemetery', seed: '202', areaLevel: 83, mapTier: 16, sessionKey: 'proc-1' })
+  now += 60_000
+  await service.tick()
+  await service.handleEvent({ type: 'game-state', state: 'disconnected', reason: 'process-exit' })
+  now += 40_000
+  await service.handleEvent({ type: 'area-entered', areaId: '2_11_endgame_town', seed: 't3', areaLevel: 68, sessionKey: 'proc-2' })
+  await service.handleEvent({ type: 'area-entered', areaId: 'HideoutLush', seed: 'h3', areaLevel: 68, sessionKey: 'proc-2' })
+  now += 10_000
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 55 }, 'dc-stash:3')
+  today = service.snapshot().summary.windows.today
+  assert.equal(today.count, 2)
+  assert.equal(today.runs[0].areaId, 'MapWorldsCemetery')
+  assert.equal(today.runs[0].grossChaos, 55)
+  assert.equal(today.runs[0].netChaos, 40)
+  assert.equal(today.unassignedChaos, 0)
+
+  // 进入非城镇/非藏身处的其他区域后不再归属旧图，且摘要 acceptingLoot 同步为 false
+  now += 10_000
+  await service.handleEvent({ type: 'area-entered', areaId: '1_1_2', seed: 'o1', areaLevel: 2, sessionKey: 'proc-2' })
+  assert.equal(service.snapshot().summary.recentRunSummary.acceptingLoot, false)
+  await service.recordStashedItem({ name: 'Chaos Orb', baseType: 'Chaos Orb', quantity: 12 }, 'dc-stash:4')
+  today = service.snapshot().summary.windows.today
+  assert.equal(today.runs[0].grossChaos, 55)
+  assert.equal(today.unassignedChaos, 12)
+})
+
+test('本地日期筛选范围按本地零点与末点生成 ISO，不产生东八区偏移', () => {
+  const { from, to } = localDateRangeToIso(['2026-09-07', '2026-09-07'])
+  const start = new Date(from)
+  const end = new Date(to)
+  assert.equal(start.getFullYear(), 2026)
+  assert.equal(start.getMonth(), 8)
+  assert.equal(start.getDate(), 7)
+  assert.equal(start.getHours(), 0)
+  assert.equal(start.getMinutes(), 0)
+  assert.equal(end.getHours(), 23)
+  assert.equal(end.getMinutes(), 59)
 })
 
 test('地图跟踪启用复用配置引导并在继续前重检 Client.txt', () => {
   const store = source('src/stores/mapTracker.js')
   assert.match(store, /runWithConfigurationGuide/)
   assert.match(store, /configurationGuideBypass/)
-  assert.match(store, /await refreshClient\(\); if \(!clientCheck\(\)\.ok\)/)
+  assert.match(store, /await refreshClient\(\)\s+if \(!clientCheck\(\)\.ok\)/)
   assert.match(store, /return setEnabled\(true, \{ configurationGuideBypass: true \}\)/)
 })
 
@@ -119,11 +378,13 @@ test('模块移除暂停采集、隐藏浮窗并保留草稿', () => {
   assert.doesNotMatch(adapter, /discard|deleteRun/)
 })
 
-test('紧急停止暂停跟踪器且不再启动旧的鼠标掉落监听', () => {
+test('紧急停止暂停跟踪器且已彻底清理旧的鼠标掉落监听死代码', () => {
   const emergency = source('electron/modules/ipc/emergencyStop.js')
   const main = source('electron/main.js')
+  const broker = source('electron/modules/elevatedAutomation/broker.js')
   assert.match(emergency, /map-tracker.*地图跟踪增强采集/)
   assert.match(emergency, /mapTracker\?\.emergencyStop/)
   assert.doesNotMatch(main, /new LootCaptureController|new LootClickObserver/)
+  assert.doesNotMatch(broker, /map-tracker\.loot-click/)
   assert.doesNotMatch(main, /MapTrackerHold|mapTrackerHold|map_tracker_hold/)
 })

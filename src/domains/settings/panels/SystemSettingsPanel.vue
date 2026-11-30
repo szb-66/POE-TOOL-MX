@@ -1,0 +1,425 @@
+<template>
+  <div class="settings-tab-panel settings-panel settings-panel--system">
+    <!-- 应用更新 -->
+    <div class="section-header">
+      <h3 class="section-title">应用更新</h3>
+    </div>
+    <el-card class="section-card">
+      <el-form label-width="120px" label-position="left">
+        <el-form-item label="下载源">
+          <div class="update-settings">
+            <el-radio-group :model-value="settingsStore.updateSource" :disabled="updateBusy" @change="handleUpdateSourceChange">
+              <el-radio-button value="cnb">CNB（国内推荐）</el-radio-button>
+              <el-radio-button value="github">GitHub</el-radio-button>
+            </el-radio-group>
+            <span class="hint-text">当前来源：{{ settingsStore.updateSource === 'cnb' ? 'CNB 国内镜像' : 'GitHub Release' }}；失败后可手动切换并重试。</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="更新模式">
+          <div class="update-settings">
+            <el-radio-group :model-value="settingsStore.updateMode" @change="handleUpdateModeChange">
+              <el-radio-button value="manual">手动更新</el-radio-button>
+              <el-radio-button value="automatic">自动检查与下载</el-radio-button>
+            </el-radio-group>
+            <span class="hint-text">每次启动都会立即后台检查；自动模式还会每 6 小时检查并自动下载。</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="版本状态">
+          <div class="update-settings">
+            <div class="update-version-row">
+              <el-tag>当前 v{{ updateState.currentVersion || '未知' }}</el-tag>
+              <el-tag v-if="updateState.availableVersion" type="success">可用 v{{ updateState.availableVersion }}</el-tag>
+              <span>{{ updateStatusText }}</span>
+            </div>
+            <span v-if="updateState.releaseDate" class="hint-text">发布时间：{{ formatUpdateDate(updateState.releaseDate) }}</span>
+            <el-alert
+              v-if="!updateState.supported"
+              title="开发版不连接真实更新源，请使用模拟 updater 运行测试。"
+              type="info"
+              :closable="false"
+              show-icon
+            />
+            <el-alert
+              v-if="updateState.error"
+              :title="updateState.error"
+              type="error"
+              :closable="false"
+              show-icon
+            />
+            <el-progress
+              v-if="updateState.status === 'downloading' || updateState.status === 'downloaded'"
+              :percentage="Math.round(updateState.progress?.percent || 0)"
+              :status="updateState.status === 'downloaded' ? 'success' : undefined"
+            />
+            <span v-if="updateState.status === 'downloading'" class="hint-text">
+              {{ formatUpdateBytes(updateState.progress?.transferred) }} / {{ formatUpdateBytes(updateState.progress?.total) }}
+            </span>
+            <div class="update-actions">
+              <el-button
+                :loading="updateState.status === 'checking'"
+                :disabled="!updateState.supported || updateBusy"
+                @click="handleCheckUpdate"
+              >立即检查</el-button>
+              <el-button
+                v-if="updateState.status === 'available'"
+                type="primary"
+                @click="handleDownloadUpdate"
+              >下载更新</el-button>
+              <el-button
+                v-if="updateState.status === 'downloaded'"
+                type="success"
+                @click="handleInstallUpdate"
+              >立即安装</el-button>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-if="updateState.releaseNotes" label="发布说明">
+          <ReleaseNotesContent class="update-release-notes" :source="updateState.releaseNotes" />
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <div class="section-header">
+      <h3 class="section-title">Client.txt 事件中心</h3>
+    </div>
+    <el-card class="section-card">
+      <el-form label-width="120px" label-position="left">
+        <el-form-item label="启用读取">
+          <el-switch :model-value="clientEvents.enabled" @change="handleClientEventsEnabled" />
+          <span class="hint-text">默认关闭；开启后只读取新增日志并在内存中保留最近 50 条脱敏事件。</span>
+        </el-form-item>
+        <el-form-item label="日志文件">
+          <div class="update-settings">
+            <span class="hint-text" :title="clientEvents.logPath">{{ clientEvents.logPath || '尚未检测到 Client.txt' }}</span>
+            <el-button @click="handleSelectClientLog">选择 Client.txt</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="连接状态">
+          <el-tag :type="clientEvents.state === 'started' ? 'success' : clientEvents.state === 'error' ? 'danger' : 'info'">{{ clientEventStateText }}</el-tag>
+          <el-tag>{{ clientGameStateText }}</el-tag>
+          <span v-if="clientEvents.error" class="hint-text">{{ clientEvents.error }}</span>
+        </el-form-item>
+        <el-form-item label="最近事件">
+          <el-table :data="clientEvents.events" max-height="240" empty-text="尚无新增事件" style="width:100%">
+            <el-table-column prop="sequence" label="#" width="60" />
+            <el-table-column prop="receivedAt" label="接收时间" width="190" />
+            <el-table-column label="事件">
+              <template #default="scope">{{ formatClientEvent(scope.row) }}</template>
+            </el-table-column>
+          </el-table>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- 系统设置 -->
+    <div class="section-header">
+      <h3 class="section-title">系统设置</h3>
+    </div>
+    <el-card class="section-card">
+      <el-form label-width="120px" label-position="left">
+        <el-form-item label="关闭主窗口时">
+          <div class="update-settings">
+            <el-radio-group :model-value="settingsStore.windowCloseBehavior" @change="handleWindowCloseBehaviorChange">
+              <el-radio-button value="exit">彻底退出</el-radio-button>
+              <el-radio-button value="tray">最小化到系统托盘</el-radio-button>
+            </el-radio-group>
+            <span class="hint-text">最小化到托盘后，后台快捷键、自动化和游戏浮窗会继续运行；单击托盘图标可恢复主窗口。</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="游戏窗口名称">
+          <GameWindowTitleSettings />
+        </el-form-item>
+        <el-form-item label="屏幕DPI缩放">
+          <div class="dpi-settings">
+            <el-radio-group :model-value="settingsStore.dpiMode" @change="handleDpiModeChange">
+              <el-radio-button value="auto">自动识别</el-radio-button>
+              <el-radio-button value="manual">手动设置</el-radio-button>
+            </el-radio-group>
+            <div v-if="settingsStore.dpiMode === 'auto'" class="dpi-input">
+              <el-tag :type="settingsStore.dpiDetectionStatus === 'success' ? 'success' : 'info'">
+                {{ Math.round(settingsStore.dpiScale * 100) }}% · {{ getDpiSourceText() }}
+              </el-tag>
+              <el-button
+                :icon="Refresh"
+                :loading="settingsStore.dpiDetectionStatus === 'detecting'"
+                @click="handleRefreshDpi"
+              >重新识别</el-button>
+            </div>
+            <div v-else class="dpi-input">
+              <el-input-number
+                :model-value="settingsStore.manualDpiScale || 1.0"
+                :min="1.0"
+                :max="3.0"
+                :step="0.25"
+                :precision="2"
+                controls-position="right"
+                style="width: 120px"
+                @change="handleDpiScaleChange"
+              />
+              <span class="hint-text">例如 Windows 150% 缩放填写 1.5</span>
+            </div>
+            <span v-if="settingsStore.dpiMode === 'auto'" class="hint-text">
+              {{ getDpiStatusText() }}
+            </span>
+          </div>
+        </el-form-item>
+        <el-form-item label="调试模式">
+          <div class="dpi-input">
+            <el-switch
+              :model-value="settingsStore.debugMode"
+              active-text="显示控制台"
+              inactive-text="关闭"
+              @change="handleDebugModeChange"
+            />
+            <span class="hint-text">显示应用的 Chromium DevTools Console 调试面板</span>
+          </div>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <div class="section-header">
+      <h3 class="section-title">配置迁移</h3>
+    </div>
+    <el-card class="section-card config-transfer-section-card">
+      <ConfigTransferCard />
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { storeToRefs } from 'pinia'
+import { Refresh } from '@element-plus/icons-vue'
+import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
+import GameWindowTitleSettings from '../GameWindowTitleSettings.vue'
+import ConfigTransferCard from '../configTransfer/ConfigTransferCard.vue'
+import { useSettingsStore } from '../settingsStore'
+import { useApplicationUpdateStore } from '@/stores/applicationUpdate'
+import { electronApi } from '@/api/electron'
+import { mapLabel } from '../../../../shared/mapTrackerLabels.js'
+import { classifyArea } from '../../../../shared/mapTrackerAreaCatalog.js'
+
+const settingsStore = useSettingsStore()
+const applicationUpdate = useApplicationUpdateStore()
+const { state: updateState, busy: updateBusy } = storeToRefs(applicationUpdate)
+
+const clientEvents = ref({ enabled: false, logPath: '', state: 'stopped', error: '', events: [] })
+let disposeClientEvents = null
+let unmounted = false
+
+const clientEventStateText = computed(() => ({
+  started: '监听中',
+  waiting: '等待文件',
+  resyncing: '正在重新同步',
+  stopped: '已停止',
+  error: '读取错误'
+})[clientEvents.value.state] || '未知')
+
+const clientGameStateText = computed(() => ({
+  'in-game': '游戏已进入区域',
+  loading: '游戏加载中',
+  disconnected: '游戏已断开',
+  unknown: '游戏状态未知'
+})[clientEvents.value.gameState] || '游戏状态未知')
+
+const updateStatusText = computed(() => ({
+  idle: '等待检查',
+  checking: '正在检查更新…',
+  available: '发现新版本',
+  'not-available': '当前已是最新版本',
+  downloading: '正在下载更新…',
+  downloaded: '更新已就绪，等待安装',
+  installing: '正在准备静默安装…',
+  error: '更新操作失败'
+})[updateState.value.status] || '等待检查')
+
+onMounted(async () => {
+  disposeClientEvents = electronApi.clientEvents.onSnapshot((snapshot) => {
+    if (!unmounted) clientEvents.value = snapshot
+  })
+  const response = await electronApi.clientEvents.getStatus()
+  if (!unmounted && response?.success) clientEvents.value = response.data
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  disposeClientEvents?.()
+  disposeClientEvents = null
+})
+
+async function handleClientEventsEnabled(enabled) {
+  const result = await electronApi.clientEvents.updateSettings({ enabled })
+  if (result?.success) clientEvents.value = result.data
+  else ElMessage.error(result?.error?.message || '事件中心设置失败')
+}
+
+async function handleSelectClientLog() {
+  const result = await electronApi.clientEvents.selectLogFile()
+  if (result?.success) clientEvents.value = result.data
+  else ElMessage.error(result?.error?.message || '选择 Client.txt 失败')
+}
+
+function formatClientEvent(event) {
+  if (event.type === 'game-state') {
+    return ({ 'in-game': '游戏已进入区域', loading: '游戏加载中', disconnected: '游戏已断开', unknown: '游戏状态未知' })[event.state] || '游戏状态未知'
+  }
+  if (event.type === 'area-entered') {
+    return `进入 ${mapLabel(event.areaId)} · 区域等级 ${event.areaLevel}${event.mapTier && classifyArea(event.areaId).type === 'map' ? ` · 地图 T${event.mapTier}` : ''}`
+  }
+  if (event.type === 'character-level') return `角色升至 ${event.level} 级`
+  return `客户端：${({ started: '监听中', waiting: '等待', resyncing: '重新同步', stopped: '停止', error: '错误' })[event.state] || event.state}`
+}
+
+function handleDpiScaleChange(value) {
+  settingsStore.updateManualDpiScale(value)
+}
+
+async function handleDpiModeChange(mode) {
+  settingsStore.updateDpiMode(mode)
+  if (mode === 'auto') await handleRefreshDpi()
+}
+
+function getDpiSourceText() {
+  return {
+    game: '游戏窗口',
+    history: '上次识别值',
+    primary: '主屏倍率',
+    manual: '手动设置'
+  }[settingsStore.dpiSource] || '等待识别'
+}
+
+function getDpiStatusText() {
+  if (settingsStore.dpiDetectionStatus === 'detecting') return '正在识别《流放之路》窗口所在显示器…'
+  if (settingsStore.dpiDetectionStatus === 'success') {
+    return settingsStore.dpiWindowTitle ? `已从“${settingsStore.dpiWindowTitle}”识别` : '已识别游戏窗口 DPI'
+  }
+  if (settingsStore.dpiDetectionStatus === 'error') {
+    return `${settingsStore.dpiDetectionError}，当前使用${getDpiSourceText()}`
+  }
+  return `当前使用${getDpiSourceText()}，应用启动后会自动识别`
+}
+
+async function handleRefreshDpi() {
+  const result = await settingsStore.refreshDpiScale()
+  if (result.success) ElMessage.success(`已识别游戏 DPI：${Math.round(result.scaleFactor * 100)}%`)
+  else ElMessage.warning(`${result.error}，继续使用${getDpiSourceText()} ${result.scaleFactor}`)
+}
+
+async function handleDebugModeChange(enabled) {
+  const previous = settingsStore.debugMode
+  settingsStore.updateDebugMode(enabled)
+  try {
+    const result = await electronApi.window.setDevToolsVisible(enabled)
+    if (result && typeof result.visible === 'boolean') {
+      settingsStore.updateDebugMode(result.visible)
+    }
+  } catch (error) {
+    settingsStore.updateDebugMode(previous)
+    ElMessage.error(error?.message || '切换调试模式失败')
+  }
+}
+
+async function handleUpdateModeChange(mode) {
+  const result = await settingsStore.updateApplicationUpdateMode(mode)
+  if (!result.success) ElMessage.error(result.error)
+  else applicationUpdate.applyState({ ...(result.state || {}), mode: settingsStore.updateMode })
+}
+
+async function handleUpdateSourceChange(source) {
+  const result = await settingsStore.updateApplicationUpdateSource(source)
+  if (!result.success) ElMessage.error(result.error)
+  else applicationUpdate.applyState({ ...(result.state || {}), source: settingsStore.updateSource })
+}
+
+async function handleCheckUpdate() {
+  const result = await applicationUpdate.check()
+  if (result?.busy) ElMessage.info('更新操作正在进行')
+}
+
+async function handleDownloadUpdate() {
+  const result = await applicationUpdate.download()
+  if (result?.busy) ElMessage.info('更新操作正在进行')
+}
+
+async function handleInstallUpdate() {
+  try {
+    const result = await applicationUpdate.install()
+    if (!result?.success) {
+      const fallback = {
+        'install-in-progress': '更新安装正在进行',
+        'update-not-downloaded': '更新尚未下载完成',
+        'update-record-failed': '更新内容保存失败，未开始安装',
+        'cleanup-timeout': '安装前清理超时，应用将安全退出',
+        'cleanup-failed': '安装前清理失败，应用将安全退出'
+      }[result?.reason] || '更新安装失败'
+      ElMessage.error(result?.reason ? fallback : (result?.state?.error || fallback))
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '更新安装失败')
+  }
+}
+
+function formatUpdateDate(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? String(value || '') : date.toLocaleString('zh-CN')
+}
+
+function formatUpdateBytes(value) {
+  const bytes = Number(value) || 0
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+async function handleWindowCloseBehaviorChange(behavior) {
+  const result = await settingsStore.updateWindowCloseBehavior(behavior)
+  if (!result.success) ElMessage.error(result.error)
+}
+</script>
+
+<style scoped lang="less">
+.dpi-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.dpi-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-settings {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.update-version-row,
+.update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.update-release-notes {
+  width: 100%;
+  max-height: 240px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+}
+</style>

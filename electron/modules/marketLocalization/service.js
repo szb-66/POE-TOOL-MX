@@ -1,18 +1,37 @@
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { probeGameProcesses } from '../localization/steam.js'
-import { writeJsonAtomic } from '../localization/downloader.js'
+import { writeJsonAtomicAsync } from '../localization/downloader.js'
 import { validateMarketCatalogSource, validateMarketStructureProfile } from '../../../shared/marketCompatibilityProfile.js'
 
 const unavailable = message => Object.assign(new Error(message), { code: 'MARKET_UNAVAILABLE' })
-const hashFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-const fileIdentity = file => {
-  const stat = fs.statSync(file, { bigint: true })
+const REQUIRED_RUNTIME_FILES = ['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json']
+
+async function hashFileAsync(file) {
+  const hash = createHash('sha256')
+  for await (const chunk of fs.createReadStream(file)) {
+    hash.update(chunk)
+  }
+  return hash.digest('hex')
+}
+
+async function fileIdentityAsync(file) {
+  const stat = await fsp.stat(file, { bigint: true })
   if (!stat.isFile()) throw unavailable('市集组件或词库不是有效文件')
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+}
+
+async function pathExistsAsync(target) {
+  try {
+    await fsp.access(target)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // The market host keeps stdin open for the whole game session. Resource-file
@@ -126,12 +145,8 @@ export class MarketLocalizationService extends EventEmitter {
     super()
     Object.assign(this, { executable, catalogPath, storageRoot, localization, serverId, platform, processProbe, hostFactory, setTimeoutFn, clearTimeoutFn, pollMs })
     this.settingsPath = path.join(storageRoot, 'market-settings.json')
-    let autoEnabled = false
-    try {
-      if (serverId === 'international' && platform === 'win32' && fs.statSync(this.settingsPath).size <= 4096)
-        autoEnabled = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')).autoEnabled === true
-    } catch { /* 首次使用默认关闭。 */ }
-    this.state = { state: 'disabled', autoEnabled, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
+    this.state = { state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
+    this.helperAvailable = null
     this.blockedPids = new Set()
     this.resumePids = new Set()
     this.generation = 0
@@ -140,14 +155,32 @@ export class MarketLocalizationService extends EventEmitter {
     this.pollTask = null
     this.stopping = null
     this.enabling = null
+    this.initializing = null
   }
   requireInternational() {
     if (this.serverId !== 'international' || this.platform !== 'win32') throw unavailable('市集翻译仅支持 Windows Steam 国际服')
   }
+  async checkHelperAvailable() {
+    if (!this.executable || !this.catalogPath) {
+      this.helperAvailable = false
+      return false
+    }
+    const root = path.dirname(this.executable)
+    const checks = [
+      this.executable,
+      this.catalogPath,
+      ...REQUIRED_RUNTIME_FILES.map(name => path.join(root, name))
+    ]
+    const results = await Promise.all(checks.map(pathExistsAsync))
+    this.helperAvailable = results.every(Boolean)
+    return this.helperAvailable
+  }
   getStatus() {
-    return structuredClone({ ...this.state, supported: this.serverId === 'international' && this.platform === 'win32',
-      helperAvailable: Boolean(this.executable && this.catalogPath && fs.existsSync(this.executable)
-        && ['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json'].every(name => fs.existsSync(path.join(path.dirname(this.executable), name))) && fs.existsSync(this.catalogPath)) })
+    return structuredClone({
+      ...this.state,
+      supported: this.serverId === 'international' && this.platform === 'win32',
+      helperAvailable: this.helperAvailable === true
+    })
   }
   publish(patch) {
     Object.assign(this.state, patch)
@@ -162,42 +195,75 @@ export class MarketLocalizationService extends EventEmitter {
       || !state.gameDirectory || !path.isAbsolute(state.gameDirectory)) throw unavailable('请先完成简体或繁体游戏汉化，再启用市集翻译')
     return { gameDirectory: state.gameDirectory, mode: state.mode, resourceVersion: state.resourceVersion || '' }
   }
-  fileIdentities() {
-    return [this.catalogPath, ...['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json'].map(name => path.join(path.dirname(this.executable), name))]
-      .map(file => fileIdentity(file)).join('|')
+  async fileIdentities() {
+    const root = path.dirname(this.executable)
+    const files = [this.catalogPath, ...REQUIRED_RUNTIME_FILES.map(name => path.join(root, name))]
+    return (await Promise.all(files.map(fileIdentityAsync))).join('|')
   }
-  verifyRuntime() {
+  async verifyRuntime() {
     try {
       const root = path.dirname(this.executable)
       const metadataPath = path.join(root, 'market-dependencies.json')
       const profilePath = path.join(root, 'market-compatibility.json')
-      if (fs.statSync(metadataPath).size > 65536 || fs.statSync(profilePath).size > 256 * 1024) throw new Error('size')
-      const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'))
-      const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'))
-      if (metadata.protocolVersion !== 1 || !/^[a-f0-9]{64}$/.test(metadata.dllSha256 || '') || !/^[a-f0-9]{64}$/.test(metadata.profileSha256 || '')
-        || hashFile(path.join(root, 'MarketLocalizationHook.dll')) !== metadata.dllSha256 || hashFile(profilePath) !== metadata.profileSha256) throw new Error('identity')
+      const [metadataStat, profileStat] = await Promise.all([fsp.stat(metadataPath), fsp.stat(profilePath)])
+      if (metadataStat.size > 65536 || profileStat.size > 256 * 1024) throw new Error('size')
+      const [metadataRaw, profileRaw] = await Promise.all([
+        fsp.readFile(metadataPath, 'utf8'),
+        fsp.readFile(profilePath, 'utf8')
+      ])
+      const metadata = JSON.parse(metadataRaw)
+      const profile = JSON.parse(profileRaw)
+      if (metadata.protocolVersion !== 1 || !/^[a-f0-9]{64}$/.test(metadata.dllSha256 || '') || !/^[a-f0-9]{64}$/.test(metadata.profileSha256 || '')) {
+        throw new Error('identity')
+      }
+      const [dllHash, profileHash] = await Promise.all([
+        hashFileAsync(path.join(root, 'MarketLocalizationHook.dll')),
+        hashFileAsync(profilePath)
+      ])
+      if (dllHash !== metadata.dllSha256 || profileHash !== metadata.profileSha256) throw new Error('identity')
       return validateMarketStructureProfile(profile)
     } catch { throw unavailable('市集组件或兼容资料校验失败，请重新构建或安装完整桌面版') }
   }
   initialize() {
-    return this.state.autoEnabled ? this.enable({ persist: false }).catch(() => this.getStatus()) : Promise.resolve(this.getStatus())
+    if (this.initializing) return this.initializing
+    this.initializing = (async () => {
+      await this.checkHelperAvailable()
+      if (this.serverId === 'international' && this.platform === 'win32') {
+        let autoEnabled = false
+        try {
+          const settingsStat = await fsp.stat(this.settingsPath)
+          if (settingsStat.size <= 4096) {
+            autoEnabled = JSON.parse(await fsp.readFile(this.settingsPath, 'utf8')).autoEnabled === true
+          }
+        } catch { /* 首次使用默认关闭。 */ }
+        this.state.autoEnabled = autoEnabled
+        if (autoEnabled && !this.state.closing && !this.stopping) {
+          return this.enable({ persist: false }).catch(() => this.getStatus())
+        }
+      }
+      return this.getStatus()
+    })().finally(() => {
+      this.initializing = null
+    })
+    return this.initializing
   }
-  prepareConfiguration() {
+  async prepareConfiguration() {
     const managed = this.managedState()
-    if (!this.getStatus().helperAvailable) throw unavailable('市集翻译组件或词库尚未安装，请先完成组件构建')
-    const identity = this.fileIdentities()
+    if (!(await this.checkHelperAvailable())) throw unavailable('市集翻译组件或词库尚未安装，请先完成组件构建')
+    const identity = await this.fileIdentities()
     if (this.rules && identity === this.identities && JSON.stringify(managed) === JSON.stringify(this.managed)) return
     if (this.host) throw unavailable('游戏汉化模式、组件或词库已变化，重启游戏后自动使用新设置')
-    const profile = this.verifyRuntime()
-    if (fs.statSync(this.catalogPath).size > 16 * 1024 * 1024) throw unavailable('市集翻译词库过大')
+    const profile = await this.verifyRuntime()
+    const catalogStat = await fsp.stat(this.catalogPath)
+    if (catalogStat.size > 16 * 1024 * 1024) throw unavailable('市集翻译词库过大')
     let catalog
-    try { catalog = JSON.parse(fs.readFileSync(this.catalogPath, 'utf8')) }
+    try { catalog = JSON.parse(await fsp.readFile(this.catalogPath, 'utf8')) }
     catch { throw unavailable('市集翻译词库读取失败，请重新安装完整词库') }
     // Build and release identify the verified sources. The host verifies the running game's structure,
     // and the DLL requires each dynamic rule's exact source before displaying or reversing its text.
     try { validateMarketCatalogSource(catalog, profile) }
     catch (error) { throw unavailable(error.message) }
-    if (identity !== this.fileIdentities()) throw unavailable('校验期间市集组件或词库发生变化，请重新启用')
+    if (identity !== (await this.fileIdentities())) throw unavailable('校验期间市集组件或词库发生变化，请重新启用')
     this.rules = catalog.rules
     this.identities = identity
     this.managed = managed
@@ -218,8 +284,9 @@ export class MarketLocalizationService extends EventEmitter {
         this.blockedPids = new Set(processes)
         this.resumePids = new Set(processes)
         this.baselinePending = false
-        this.prepareConfiguration()
-        if (persist) writeJsonAtomic(this.settingsPath, { autoEnabled: true })
+        await this.prepareConfiguration()
+        if (generation !== this.generation) return this.getStatus()
+        if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: true })
         this.publish({ state: 'waiting', autoEnabled: true, enabled: true, busy: false, mode: this.managed.mode, pid: null,
           restartRequired: processes.length > 0, reason: processes.length ? '重启游戏后生效' : '' })
       } catch (error) {
@@ -254,7 +321,8 @@ export class MarketLocalizationService extends EventEmitter {
         this.blockedPids = new Set(processes.filter(pid => this.blockedPids.has(pid)))
         this.resumePids = new Set(processes.filter(pid => this.resumePids.has(pid)))
       }
-      this.prepareConfiguration()
+      await this.prepareConfiguration()
+      if (!this.state.autoEnabled || generation !== this.generation) return
       let snapshot
       if (!this.host) {
         const resuming = processes.length === 1 && this.resumePids.has(processes[0])
@@ -291,7 +359,6 @@ export class MarketLocalizationService extends EventEmitter {
   disable({ persist = true } = {}) {
     if (this.stopping) return this.stopping
     if (persist) {
-      writeJsonAtomic(this.settingsPath, { autoEnabled: false })
       this.state.autoEnabled = false
     }
     ++this.generation
@@ -299,6 +366,8 @@ export class MarketLocalizationService extends EventEmitter {
     this.timer = null
     this.publish({ enabled: false, busy: true })
     this.stopping = (async () => {
+      if (persist) await writeJsonAtomicAsync(this.settingsPath, { autoEnabled: false })
+      await this.initializing?.catch(() => {})
       await this.enabling?.catch(() => {})
       await this.pollTask?.catch(() => {})
       if (this.host) { await this.host.close(); this.host = null }

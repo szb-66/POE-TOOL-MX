@@ -39,14 +39,14 @@ import { CONFIGURATION_ACTIONS as _m8_CONFIGURATION_ACTIONS, collectAllflameRece
 import _m9_test from 'node:test'
 import _m9_assert from 'node:assert/strict'
 import { SHARED_PRESET_STORAGE_KEYS as _m9_SHARED_PRESET_STORAGE_KEYS, SHARED_SETTINGS_FIELDS as _m9_SHARED_SETTINGS_FIELDS, serverStorageKey as _m9_serverStorageKey } from '../shared/serverMode.js'
-import { createServerStorage as _m9_createServerStorage } from '../src/utils/serverStorage.js'
+import { createServerStorage as _m9_createServerStorage } from '../shared/serverStorage.js'
 import { CROSS_SERVER_MIGRATION_FLAG_KEY as _m9_CROSS_SERVER_MIGRATION_FLAG_KEY, STORY_CONTEXT_STORAGE_KEY as _m9_STORY_CONTEXT_STORAGE_KEY, migrateCrossServerPresets as _m9_migrateCrossServerPresets } from '../src/utils/crossServerPresetMigration.js'
 import { MAP_BASE_STATS as _m9_MAP_BASE_STATS, INTERNATIONAL_MAP_BASE_STATS as _m9_INTERNATIONAL_MAP_BASE_STATS, cleanMigratedMapConfig as _m9_cleanMigratedMapConfig, createDefaultMapConfig as _m9_createDefaultMapConfig } from '../src/utils/mapPresetMigration.js'
 import { resolveMapAffixTermForLanguage as _m9_resolveMapAffixTermForLanguage, translateMapAffixList as _m9_translateMapAffixList } from '../src/utils/crossServerMapAffix.js'
 import { cleanMapRegexConfig as _m9_cleanMapRegexConfig, generateMapRegex as _m9_generateMapRegex, mapRegexCatalog as _m9_mapRegexCatalog, normalizeMapRegexAffixId as _m9_normalizeMapRegexAffixId } from '../src/domains/regex/mapRegex.js'
 import { beastRegexOptions as _m9_beastRegexOptions, cleanBeastRegexConfig as _m9_cleanBeastRegexConfig, generateBeastRegex as _m9_generateBeastRegex, normalizeBeastRegexId as _m9_normalizeBeastRegexId } from '../src/domains/regex/beastRegex.js'
 import { buildStorySnapshot as _m9_buildStorySnapshot, createEmptyStoryData as _m9_createEmptyStoryData, readStoryData as _m9_readStoryData, writeStoryData as _m9_writeStoryData } from '../src/utils/storyGuide.js'
-import { resolveSkillForServer as _m9_resolveSkillForServer } from '../src/domains/story/skillCatalog.js'
+import { ensureSkillCatalogsLoaded as _m9_ensureSkillCatalogsLoaded, resolveSkillForServer as _m9_resolveSkillForServer } from '../src/domains/story/skillCatalog.js'
 import { matchAffixes as _m9_matchAffixes, matchEldritchImplicits as _m9_matchEldritchImplicits, matchMapRequirements as _m9_matchMapRequirements } from '../electron/modules/item/matcher.js'
 import { loadCraftingCrossServerMap as _m9_loadCraftingCrossServerMap, translateAffixPattern as _m9_translateAffixPattern, translateEldritchTarget as _m9_translateEldritchTarget } from '../electron/modules/crafting/crossServerMap.js'
 import { createConfigBundle as _m9_createConfigBundle } from '../src/domains/settings/configTransfer/core.js'
@@ -1411,7 +1411,8 @@ test('地图正则与野兽正则统一规范 ID，兼容老国服 ID 迁移且�
   assert.equal(enBeastRegex.regex.includes('undefined'), false)
 })
 
-test('剧情技能宝石跨服自动映射且双服阅读进度各自独立', () => {
+test('剧情技能宝石跨服自动映射且双服阅读进度各自独立', async () => {
+  await _m9_ensureSkillCatalogsLoaded()
   const cnSkill = { id: 'sk1', name: '刺客印记', color: 'blue', gemId: 'gem:77922994df622b4b', requiredLevel: 16, kind: 'active' }
   const resolvedEn = resolveSkillForServer(cnSkill, 'international')
   assert.equal(resolvedEn.name, "Assassin's Mark")

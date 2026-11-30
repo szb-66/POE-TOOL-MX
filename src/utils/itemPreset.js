@@ -1,5 +1,5 @@
-import { createDefaultModuleTwo, normalizeModuleTwo } from '../domains/items/affixConfig.js'
-import { createDefaultEldritchModule, normalizeEldritchModule } from '../domains/items/eldritchConfig.js'
+import { createDefaultModuleTwo, normalizeModuleTwo } from '../../shared/affixConfig.js'
+import { createDefaultEldritchModule, normalizeEldritchModule } from '../../shared/eldritchConfig.js'
 
 export const BATCH_CRAFTING_CATEGORY_IDS = Object.freeze([
   'helmet', 'bodyArmour', 'gloves', 'boots', 'shield', 'oneHandWeapon', 'twoHandWeapon',

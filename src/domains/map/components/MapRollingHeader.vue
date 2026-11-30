@@ -8,7 +8,7 @@
         </div>
         <div class="form-item">
           <label class="form-label">洗图方法</label>
-          <el-select v-model="profile.method" class="form-select">
+          <el-select :model-value="profile.method" class="form-select" @update:model-value="updateMethod">
             <el-option label="点金石" value="alchemy" />
             <el-option label="混沌石" value="chaos" />
           </el-select>
@@ -49,14 +49,19 @@
       <div class="options-group">
         <el-checkbox
           v-if="showCurrencyOptions && profile.method === 'alchemy'"
-          v-model="profile.binding.enabled"
+          :model-value="Boolean(profile.binding?.enabled)"
           size="default"
+          @update:model-value="updateBindingEnabled"
         >
           <span class="checkbox-label">使用高阶点金石</span>
         </el-checkbox>
 
         <div v-if="showCurrencyOptions" class="exalted-control">
-          <el-checkbox v-model="profile.exalted.enabled" size="default">
+          <el-checkbox
+            :model-value="Boolean(profile.exalted?.enabled)"
+            size="default"
+            @update:model-value="updateExaltedEnabled"
+          >
             <span class="checkbox-label">
               <img :src="exaltedIcon" alt="崇高石" class="icon-image" />
               崇高石
@@ -69,24 +74,34 @@
             </span>
           </el-checkbox>
           <el-select
-            v-if="profile.exalted.enabled"
-            v-model="exaltedTiming"
+            v-if="profile.exalted?.enabled"
+            :model-value="exaltedTiming"
             size="small"
             class="exalted-timing-select"
+            @update:model-value="updateExaltedTiming"
           >
             <el-option label="达标后补满" value="afterMatch" />
             <el-option label="补满冲基底" value="beforeBase" />
           </el-select>
         </div>
 
-        <el-checkbox v-if="showCurrencyOptions" v-model="profile.vaal.enabled" size="default">
+        <el-checkbox
+          v-if="showCurrencyOptions"
+          :model-value="Boolean(profile.vaal?.enabled)"
+          size="default"
+          @update:model-value="updateVaalEnabled"
+        >
           <span class="checkbox-label">
             <img :src="vaalIcon" alt="瓦尔宝珠" class="icon-image" />
             瓦尔宝珠
           </span>
         </el-checkbox>
 
-        <el-checkbox v-model="profile.autoStash" size="default">
+        <el-checkbox
+          :model-value="Boolean(profile.autoStash)"
+          size="default"
+          @update:model-value="updateAutoStash"
+        >
           <span class="checkbox-label">
             符合条件存仓
             <el-tooltip content="满足当前目标条件后自动存入仓库" placement="top">
@@ -108,7 +123,7 @@
             <el-icon class="help-icon"><QuestionFilled /></el-icon>
           </el-tooltip>
         </span>
-        <el-radio-group v-model="listPriority" size="small">
+        <el-radio-group :model-value="listPriority" size="small" @update:model-value="updateListPriority">
           <el-radio-button value="whitelist">白名单优先</el-radio-button>
           <el-radio-button value="blacklist">黑名单优先</el-radio-button>
         </el-radio-group>
@@ -135,23 +150,64 @@ const props = defineProps({
   isCurrentModeRunning: { type: Boolean, default: false }
 })
 
-defineEmits(['start', 'save-shortcut'])
+const emit = defineEmits(['start', 'save-shortcut', 'update:profile'])
 
-const exaltedTiming = computed({
-  get: () => props.profile.exalted?.timing === 'beforeBase' ? 'beforeBase' : 'afterMatch',
-  set: value => {
-    if (!props.profile.exalted) props.profile.exalted = { enabled: false, timing: 'afterMatch' }
-    props.profile.exalted.timing = value === 'beforeBase' ? 'beforeBase' : 'afterMatch'
-  }
-})
+function emitProfile(patch) {
+  emit('update:profile', { ...props.profile, ...patch })
+}
 
-const listPriority = computed({
-  get: () => props.profile.match?.listPriority === 'blacklist' ? 'blacklist' : 'whitelist',
-  set: value => {
-    if (!props.profile.match) props.profile.match = {}
-    props.profile.match.listPriority = value === 'blacklist' ? 'blacklist' : 'whitelist'
-  }
-})
+function updateMethod(value) {
+  emitProfile({ method: value })
+}
+
+function updateBindingEnabled(value) {
+  emitProfile({ binding: { ...(props.profile.binding || {}), enabled: Boolean(value) } })
+}
+
+function updateExaltedEnabled(value) {
+  emitProfile({
+    exalted: {
+      timing: 'afterMatch',
+      ...(props.profile.exalted || {}),
+      enabled: Boolean(value)
+    }
+  })
+}
+
+function updateExaltedTiming(value) {
+  emitProfile({
+    exalted: {
+      enabled: false,
+      ...(props.profile.exalted || {}),
+      timing: value === 'beforeBase' ? 'beforeBase' : 'afterMatch'
+    }
+  })
+}
+
+function updateVaalEnabled(value) {
+  emitProfile({ vaal: { ...(props.profile.vaal || {}), enabled: Boolean(value) } })
+}
+
+function updateAutoStash(value) {
+  emitProfile({ autoStash: Boolean(value) })
+}
+
+function updateListPriority(value) {
+  emitProfile({
+    match: {
+      ...(props.profile.match || {}),
+      listPriority: value === 'blacklist' ? 'blacklist' : 'whitelist'
+    }
+  })
+}
+
+const exaltedTiming = computed(() => (
+  props.profile.exalted?.timing === 'beforeBase' ? 'beforeBase' : 'afterMatch'
+))
+
+const listPriority = computed(() => (
+  props.profile.match?.listPriority === 'blacklist' ? 'blacklist' : 'whitelist'
+))
 </script>
 
 <style scoped lang="less">

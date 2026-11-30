@@ -416,6 +416,31 @@ def resolve_prefixed_item_name(name, templates, resolve_inner, used=None):
     return next(iter(results)) if len(results) == 1 else None
 
 
+RARITY_VALUE_ALIASES = {
+    "普通": "Normal",
+    "魔法": "Magic",
+    "稀有": "Rare",
+    "传奇": "Unique",
+    "傳奇": "Unique",
+    "通货": "Currency",
+    "通貨": "Currency",
+    "宝石": "Gem",
+    "寶石": "Gem",
+    "命运卡": "Divination Card",
+    "命運卡": "Divination Card",
+    "任务": "Quest",
+    "任務": "Quest",
+    "使命": "Quest",
+}
+
+INTERNATIONAL_CURRENCY_FALLBACK_ALIASES = {
+    "開創者的崇高石": "Originator's Exalted Orb",
+    "起源者的崇高石": "Originator's Exalted Orb",
+    "遠古崇高石": "Primordial Exalted Orb",
+    "远古崇高石": "Primordial Exalted Orb",
+}
+
+
 def parse_item_header(text):
     runtime = globals().get("localization_snapshot", {})
     lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
@@ -425,6 +450,7 @@ def parse_item_header(text):
         if viscera:
             return parse_viscera_header(lines, viscera.group(1), runtime)
     original_header = None
+    unresolved_localized_name = False
     if runtime.get("serverId") == "international":
         structure = runtime.get("structureAliases", {})
         names = runtime.get("nameAliases", {})
@@ -444,13 +470,16 @@ def parse_item_header(text):
             raw_label = field.group(1).strip() if field else ""
             label = structure.get(raw_label.replace(" ", ""), raw_label)
             if field and (not in_header or label in ("Item Class", "Rarity")):
-                value = structure.get(field.group(2), field.group(2))
+                raw_value = field.group(2)
                 if in_header and label == "Rarity":
+                    value = RARITY_VALUE_ALIASES.get(raw_value, structure.get(raw_value, raw_value))
                     rarity = value
-                    original_fields["rarity"] = field.group(2)
-                if in_header and label == "Item Class":
-                    category = value
-                    original_fields["category"] = field.group(2)
+                    original_fields["rarity"] = raw_value
+                else:
+                    value = structure.get(raw_value, raw_value)
+                    if in_header and label == "Item Class":
+                        category = value
+                        original_fields["category"] = raw_value
                 line = label + ": " + value
             elif in_header and rarity:
                 clean_name = re.sub(r"\[[^\[\]]*\]", "", line).strip()
@@ -462,6 +491,8 @@ def parse_item_header(text):
                         continue
                 raw_names.append(line)
                 canonical = names.get(clean_name, clean_name)
+                if canonical == clean_name and category == "Stackable Currency" and rarity == "Currency":
+                    canonical = INTERNATIONAL_CURRENCY_FALLBACK_ALIASES.get(clean_name, canonical)
                 def resolve_tiered_map(candidate):
                     if category != "Maps":
                         return None
@@ -491,9 +522,13 @@ def parse_item_header(text):
                 line = canonical
                 canonical_names.append(canonical)
             converted.append(line)
-        # A rare random name may remain Chinese; a base identity may not.
+        # A rare random name may remain Chinese; a base identity may not,
+        # except uncataloged stackable currency which is checked against blacklist risk before stashing.
         if canonical_names and re.search(r"[\u3400-\u9fff]", canonical_names[-1]):
-            return None
+            if category == "Stackable Currency" and rarity == "Currency" and len(canonical_names) == 1:
+                unresolved_localized_name = True
+            else:
+                return None
         original_header = {**original_fields, "name": raw_names[0] if raw_names else "", "baseName": raw_names[-1] if len(raw_names) > 1 else ""}
         lines = converted
     category_pattern = re.compile(r"^(?:物品类别|物品种类|物品種類|物品類別|Item Class)\s*[:：]\s*(.*)$")
@@ -550,6 +585,7 @@ def parse_item_header(text):
         "name": header[0],
         "baseName": header[1] if len(header) > 1 else "",
         **({"originalHeader": original_header} if original_header else {}),
+        **({"unresolvedLocalizedName": True} if unresolved_localized_name else {}),
         "itemLevel": item_level,
         **({"isCorrupted": True} if is_corrupted else {}),
         **({"isMirrored": True} if is_mirrored else {}),
@@ -728,6 +764,15 @@ def find_blacklist_match(item, rules):
         if matched:
             return rule
     return None
+
+
+def has_unresolved_name_blacklist_risk(rules):
+    for rule in normalize_blacklist(rules):
+        if not rule["enabled"]:
+            continue
+        if rule["field"] in ("name", "baseName") and not re.search(r"[\u3400-\u9fff]", rule["keyword"]):
+            return True
+    return False
 
 
 def advance_detection_state(ready, matched_count, missed_count, matched):
@@ -2229,6 +2274,9 @@ def run_stash(config):
                             stats["blacklistedSlots"] += 1
                             last_copied_text = text
                             handled_item = item
+                        elif item.get("unresolvedLocalizedName") and has_unresolved_name_blacklist_risk(rules):
+                            stats["unreadableSlots"] += 1
+                            ambiguous_slots.add((column, row))
                         else:
                             last_copied_text = text
                             transferred, reason = transfer_stash_item(
@@ -2240,7 +2288,24 @@ def run_stash(config):
                             stats["stashedSlots"] += 1
                             quantity_match = re.search(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)", text)
                             tracked_item = dict(item)
+                            tracked_item.pop("unresolvedLocalizedName", None)
                             tracked_item["quantity"] = int(quantity_match.group(1).replace(",", "")) if quantity_match else 1
+                            map_tier_match = re.search(r"(?:地图阶级|地圖階級|Map Tier)\s*[:：]\s*(\d+)", text)
+                            if map_tier_match:
+                                tracked_item["mapTier"] = int(map_tier_match.group(1))
+                            gem_level_match = re.search(r"(?:^|\n)\s*(?:等级|等級|Level)\s*[:：]\s*(\d+)", text)
+                            if gem_level_match and ("Gem" in str(item.get("category") or "") or "宝石" in str(item.get("category") or "") or "寶石" in str(item.get("category") or "")):
+                                tracked_item["gemLevel"] = int(gem_level_match.group(1))
+                            quality_match = re.search(r"(?:^|\n)\s*(?:品质|品質|Quality)\s*[:：]\s*\+?(\d+)%", text)
+                            if quality_match:
+                                tracked_item["gemQuality"] = int(quality_match.group(1))
+                            sockets_match = re.search(r"(?:^|\n)\s*(?:插槽|Sockets)\s*[:：]\s*([^\r\n]+)", text)
+                            if sockets_match:
+                                link_groups = [len(group.split("-")) for group in sockets_match.group(1).strip().split() if group]
+                                if link_groups:
+                                    tracked_item["maxLinks"] = max(link_groups)
+                            if isinstance(item.get("originalHeader"), dict) and item["originalHeader"].get("name"):
+                                tracked_item["zhName"] = item["originalHeader"]["name"]
                             emit("stash-item-transferred", item=tracked_item)
                             handled_item = item
                 if not is_running:

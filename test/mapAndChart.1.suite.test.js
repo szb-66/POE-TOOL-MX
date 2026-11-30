@@ -1,23 +1,23 @@
 import _m0_test from 'node:test'
 import _m0_assert from 'node:assert/strict'
-import { BORDER_EDGE_IDS as _m0_BORDER_EDGE_IDS, DEFAULT_EDGE_OFFSET_RATIO as _m0_DEFAULT_EDGE_OFFSET_RATIO, computeBorderEdgeTargets as _m0_computeBorderEdgeTargets } from '../src/utils/chartEdgeGeometry.js'
+import { BORDER_EDGE_IDS as _m0_BORDER_EDGE_IDS, DEFAULT_EDGE_OFFSET_RATIO as _m0_DEFAULT_EDGE_OFFSET_RATIO, computeBorderEdgeTargets as _m0_computeBorderEdgeTargets } from '../shared/chartEdgeGeometry.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
-import { BORDER_CHART_MODS as _m1_BORDER_CHART_MODS } from '../src/data/chartModsData.js'
+import { BORDER_CHART_MODS as _m1_BORDER_CHART_MODS } from '../shared/chartModsData.js'
 import { parseCopiedChartFragment as _m1_parseCopiedChartFragment } from '../electron/modules/priceCheck/chartRegions.js'
-import { UNVEILED_TEXT as _m1_UNVEILED_TEXT, catalogLineKey as _m1_catalogLineKey, matchBorderMods as _m1_matchBorderMods, matchFragmentMods as _m1_matchFragmentMods, normalizeChartModText as _m1_normalizeChartModText, textSimilarity as _m1_textSimilarity } from '../src/utils/chartModMatcher.js'
+import { UNVEILED_TEXT as _m1_UNVEILED_TEXT, catalogLineKey as _m1_catalogLineKey, matchBorderMods as _m1_matchBorderMods, matchFragmentMods as _m1_matchFragmentMods, normalizeChartModText as _m1_normalizeChartModText, textSimilarity as _m1_textSimilarity } from '../shared/chartModMatcher.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
 import { fragmentModTooltipLines as _m2_fragmentModTooltipLines, formatBorderProbeFeedback as _m2_formatBorderProbeFeedback } from '../src/utils/chartModPresentation.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
-import { BORDER_CHART_MODS as _m3_BORDER_CHART_MODS, FRAGMENT_CHART_MODS as _m3_FRAGMENT_CHART_MODS } from '../src/data/chartModsData.js'
+import { BORDER_CHART_MODS as _m3_BORDER_CHART_MODS, FRAGMENT_CHART_MODS as _m3_FRAGMENT_CHART_MODS } from '../shared/chartModsData.js'
 import _m4_test from 'node:test'
 import _m4_assert from 'node:assert/strict'
 import { readFileSync as _m4_readFileSync } from 'node:fs'
 import { parseItemInfo as _m4_parseItemInfo } from '../electron/modules/item/parser.js'
 import { matchMapRequirements as _m4_matchMapRequirements } from '../electron/modules/item/matcher.js'
-import { CHART_FORMAT_EXAMPLES as _m4_CHART_FORMAT_EXAMPLES } from '../src/utils/supportedItemFormats.js'
+import { CHART_FORMAT_EXAMPLES as _m4_CHART_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readFileSync as _m5_readFileSync } from 'node:fs'
@@ -1698,12 +1698,45 @@ await (async () => {
   const mapLabel = _m11_mapLabel
   const buildDashboardSummary = _m11_buildDashboardSummary
 function mountDashboard(store) {
-  const source = readFileSync(new URL('../src/domains/mapTracker/MapTrackerDashboard.vue', import.meta.url), 'utf8')
-  const { descriptor } = parse(source)
-  const compiled = compileScript(descriptor, { id: 'dashboard-test', inlineTemplate: true, genDefaultAs: 'component' }).content
-    .replace(/import \{([^}]+)\} from ["']vue["'];?/g, (_, names) => `const {${names.replace(/\s+as\s+/g, ':')}} = Vue;`)
-    .replace(/^import .*$/gm, '')
-  const component = new Function('Vue', 'useMapTrackerStore', 'electronApi', 'ElMessage', 'mapLabel', `${compiled}; return component`)(Vue, () => store, { mapTracker: { characterBridgeStatus: () => 'ready' } }, { error() {} }, mapLabel)
+  const formatters = {
+    formatClockTime: value => value == null ? '' : new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    formatDateTime: value => value ? new Date(value).toISOString().slice(5, 16) : '—',
+    formatDuration: value => { const s = Math.floor((Number(value) || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` },
+    formatMoney: (chaos, opts = {}) => `${Number(chaos) || 0} ${opts.unit === 'divine' && opts.chaosPerDivine > 0 ? 'D' : 'C'}`,
+    formatRatePerHour: (chaos, opts = {}) => `${Number(chaos) || 0} ${opts.unit === 'divine' && opts.chaosPerDivine > 0 ? 'D' : 'C'}/h`,
+    formatRelativeAge: () => '刚刚',
+    formatTotalDuration: value => `${Math.floor((Number(value) || 0) / 60000)}m`,
+    itemDisplayName: item => item?.zhName || item?.name || '',
+    itemSubLabel: item => item?.baseType || ''
+  }
+  const StubLoot = { setup: () => () => Vue.h('div', { class: 'run-loot-stub' }) }
+  const compileSfc = (relativePath, id, extraScope = {}) => {
+    const source = readFileSync(new URL(relativePath, import.meta.url), 'utf8')
+    const { descriptor } = parse(source)
+    const compiled = compileScript(descriptor, { id, inlineTemplate: true, genDefaultAs: 'component' }).content
+      .replace(/import \{([^}]+)\} from ["']vue["'];?/g, (_, names) => `const {${names.replace(/\s+as\s+/g, ':')}} = Vue;`)
+      .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, '')
+    const scope = {
+      Vue,
+      useMapTrackerStore: () => store,
+      ElMessage: { error() {}, success() {}, warning() {} },
+      ElMessageBox: { confirm: async () => {}, prompt: async () => ({ value: '' }) },
+      Refresh: {},
+      mapLabel,
+      MapTrackerRunLootList: StubLoot,
+      ...formatters,
+      ...extraScope
+    }
+    return new Function(...Object.keys(scope), `${compiled}; return component`)(...Object.values(scope))
+  }
+  const MapTrackerLiveStrip = compileSfc('../src/domains/mapTracker/components/MapTrackerLiveStrip.vue', 'dashboard-live-strip')
+  const MapTrackerRunsTable = compileSfc('../src/domains/mapTracker/components/MapTrackerRunsTable.vue', 'dashboard-runs-table')
+  const MapTrackerLootTrendPanel = compileSfc('../src/domains/mapTracker/components/MapTrackerLootTrendPanel.vue', 'dashboard-loot-trend')
+  const component = compileSfc('../src/domains/mapTracker/MapTrackerDashboard.vue', 'dashboard-test', {
+    MapTrackerLiveStrip,
+    MapTrackerRunsTable,
+    MapTrackerLootTrendPanel
+  })
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
   const renderer = Vue.createRenderer({
     createElement: type => node(type), createText: text => node('text', text), createComment: text => node('comment', text),
@@ -1719,7 +1752,7 @@ function mountDashboard(store) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column']) {
+  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column', 'el-tag', 'el-radio-group', 'el-radio-button', 'el-input', 'el-checkbox']) {
     app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h('div', attrs, name === 'el-table-column' ? [] : slots.default?.()) })
   }
   app.mount(root)
@@ -1728,44 +1761,52 @@ function mountDashboard(store) {
   return { app, root, text, find: predicate => flatten(root).find(predicate), buttons: () => flatten(root).filter(target => target.type === 'button') }
 }
 
-test('实际 Vue 组件三指标和三时段切换，今日数字固定且跨指标保留时间选择', async (t) => {
+test('实际 Vue 组件支持统一五维范围、四核心指标与三页签切换', async (t) => {
   const now = new Date(2026, 8, 7, 12).getTime()
   const iso = value => new Date(value).toISOString()
-  const runs = [1, 2].map(id => ({ id: String(id), areaName: '墓地', mapTier: 16, startedAt: iso(now - id * 3600000), endedAt: iso(now - id * 1800000), activeDurationMs: 60000 * id, loot: [{ name: '混沌石', quantity: id * 10, recordedAt: iso(now - id * 1800000) }] }))
-  const store = Vue.reactive({ snapshot: { settings: {}, summary: { ...buildDashboardSummary({ runs, stashEvents: runs.flatMap(run => run.loot), now }) } }, enabled: true, activeRun: null })
+  const runs = [1, 2].map(id => ({ id: String(id), areaName: '墓地', mapTier: 16, startedAt: iso(now - id * 3600000), endedAt: iso(now - id * 1800000), activeDurationMs: 60000 * id, costChaos: 10 }))
+  const stashEvents = [
+    { id: 'e1', runId: '1', name: 'Chaos Orb', unitChaos: 1, quantity: 10, recordedAt: iso(now - 1800000) },
+    { id: 'e2', runId: '2', name: 'Chaos Orb', unitChaos: 1, quantity: 20, recordedAt: iso(now - 3600000) }
+  ]
+  const store = Vue.reactive({
+    snapshot: { settings: { enabled: true, enhancements: { loot: true } }, summary: buildDashboardSummary({ runs, stashEvents, now }) },
+    enabled: true, paused: false, busy: false, activeRun: null,
+    isInternational: true, refreshingPrices: false, displayUnit: 'chaos', chaosPerDivine: 150,
+    valuation: { league: 'Standard', defaultMapCostChaos: 0 },
+    priceStatus: { updatedAt: iso(now), reason: '' }, error: ''
+  })
   const view = mountDashboard(store); t.after(() => view.app.unmount())
-  const button = label => view.buttons().find(target => view.text(target).startsWith(label))
+  const button = label => view.buttons().find(target => view.text(target).trim().startsWith(label))
   const click = async label => { button(label).props.onClick(); await Vue.nextTick() }
-  const currentPanel = () => view.find(target => target.props.id === 'mapping-metric-content')
   assert.equal(button('今日经验'), undefined)
-  assert.equal(button('今日完成').props['aria-pressed'], true)
-  assert.equal(button('24 小时').props['aria-pressed'], true)
-  const initialNumbers = ['今日完成', '今日入库', '平均用时'].map(label => view.text(button(label)))
-  for (const hours of [6, 1, 24]) {
-    await click(`${hours} 小时`)
-    for (const [label, title] of [['今日入库', '入库物品记录'], ['平均用时', '各地图平均用时'], ['今日完成', '完成地图趋势']]) {
-      await click(label)
-      assert.equal(currentPanel().props['aria-label'], title)
-      assert.equal(button(`${hours} 小时`).props['aria-pressed'], true)
-      assert.deepEqual(['今日完成', '今日入库', '平均用时'].map(name => view.text(button(name))), initialNumbers)
-    }
-  }
-  await click('今日入库')
-  assert.equal(view.find(target => target.props['aria-label'] === '入库物品明细').props.data[0].quantity, 30)
-  store.snapshot.summary = { ...buildDashboardSummary({ now }) }
+  assert.equal(button('今日').props['aria-pressed'], true)
+  assert.equal(button('每张图明细').props['aria-selected'], true)
+  assert.equal(view.find(target => target.props['aria-label'] === '每张图刷图明细').props.data.length, 2)
+  await click('按地图汇总')
+  assert.equal(view.find(target => target.props['aria-label'] === '按地图统计对比').props.data[0].count, 2)
+  await click('掉落与趋势')
+  assert.equal(view.find(target => target.props['aria-label'] === '汇总掉落物品价值榜').props.data[0].quantity, 30)
+  await click('1h')
+  assert.equal(button('1h').props['aria-pressed'], true)
+  store.snapshot.summary = buildDashboardSummary({ now })
   await Vue.nextTick()
-  assert.match(view.text(currentPanel()), /所选时段暂无入库记录/)
+  assert.match(view.text(view.root), /所选时段暂无已计价收益数据/)
 })
 
 test('关闭追踪收起统计并保留设置和历史入口，重开恢复统计', async t => {
-  const store = Vue.reactive({ snapshot: { settings: {}, summary: {} }, enabled: true, busy: false, activeRun: null })
+  const store = Vue.reactive({
+    snapshot: { settings: {}, summary: {} }, enabled: true, paused: false, busy: false, activeRun: null,
+    isInternational: false, refreshingPrices: false, displayUnit: 'chaos', chaosPerDivine: 0,
+    valuation: { league: '', defaultMapCostChaos: 0 }, priceStatus: { reason: '' }, error: ''
+  })
   const view = mountDashboard(store); t.after(() => view.app.unmount())
-  assert.ok(view.find(target => target.props.id === 'mapping-metric-content'))
+  assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
   store.enabled = false; await Vue.nextTick()
-  assert.equal(view.find(target => target.props.id === 'mapping-metric-content'), undefined)
+  assert.equal(view.find(target => target.props['aria-label'] === '核心刷图指标'), undefined)
   assert.match(view.text(view.root), /刷图设置/); assert.match(view.text(view.root), /历史战绩/)
   store.enabled = true; await Vue.nextTick()
-  assert.ok(view.find(target => target.props.id === 'mapping-metric-content'))
+  assert.ok(view.find(target => target.props['aria-label'] === '核心刷图指标'))
 })
 })()
 
@@ -1782,7 +1823,10 @@ test('最近事件与刷图界面共用区域名称转换', () => {
   assert.equal(mapLabel('MapWorldsMuseum'), '古博物馆')
   assert.equal(mapLabel('墓地'), '墓地')
   assert.equal(mapLabel(''), '')
-  const settings = readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8')
+  const settings = [
+    readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/domains/settings/panels/SystemSettingsPanel.vue', import.meta.url), 'utf8')
+  ].join('\n')
   assert.ok(settings.includes('进入 ${mapLabel(event.areaId)}'))
 })
 

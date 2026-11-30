@@ -16,7 +16,8 @@ export const SERVER_FEATURES = Object.freeze({
   account: '账号与赛季', 'price-check': '官方挂单查价', recipe: '仓库配方', 'pob-export': '角色导出',
   items: '物品制作', map: '地图制作', bag: '背包仓库', combat: '战斗辅助', story: '剧情辅助',
   regex: '搜索正则', 'craft-planner': '做装模拟', sanctum: '圣所', faustus: '浮士德市集',
-  puzzle: '过期赛季', 'map-tracker': '地图跟踪', 'stash-pickup': '仓库取件', junfeng: '君锋镇'
+  puzzle: '过期赛季', 'map-tracker': '地图跟踪', 'stash-pickup': '仓库取件', junfeng: '君锋镇',
+  'stash-valuation': '仓库资产'
 })
 
 export const INTERNATIONAL_AUTOMATION_FEATURES = Object.freeze(['items', 'map', 'bag', 'stash-pickup', 'junfeng', 'combat', 'story', 'price-check', 'recipe', 'map-tracker', 'sanctum', 'faustus'])
@@ -33,6 +34,11 @@ export function internationalVerificationFeatures(args = [], { isPackaged = true
 export function featureAvailability(serverId, feature) {
   requireServerId(serverId)
   if (!Object.hasOwn(SERVER_FEATURES, feature)) return { available: false, reason: '未知功能' }
+  if (feature === 'stash-valuation') {
+    return serverId === 'international'
+      ? { available: true, gameInputAvailable: false, state: 'ready', reason: '支持读取国际服仓库并基于 poe.ninja 估价' }
+      : { available: false, gameInputAvailable: false, state: 'unsupported', reason: '国服暂未接入全量公开行情源，仅国际服可用' }
+  }
   if (serverId === 'cn') return { available: true, gameInputAvailable: true, state: 'verified', reason: '' }
   const readOnlyReasons = {
     account: '支持独立网页登录和赛季选择',

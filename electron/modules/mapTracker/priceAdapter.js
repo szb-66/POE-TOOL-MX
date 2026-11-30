@@ -1,0 +1,326 @@
+import { getServer } from '../../../shared/serverMode.js'
+import { normalizeNameKey, resolveIconUrl } from '../stashValuation/priceProvider.js'
+import { buildEnToZhNameMap, matchSingleItem } from '../stashValuation/valuator.js'
+
+const LEAGUE_LIST_URL = 'https://www.pathofexile.com/api/leagues?type=main&realm=pc'
+const LEAGUE_REQUEST_TIMEOUT_MS = 10_000
+const USER_AGENT = 'PoeHelper/2.1 (Map Tracker)'
+
+function positiveFinite(value) {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function inferFrameType(event = {}) {
+  const rarity = normalizeNameKey(event.rarity)
+  const category = normalizeNameKey(event.category)
+  if (rarity === 'unique' || rarity === '传奇' || rarity === '傳奇') return 3
+  if (rarity === 'gem' || rarity === '宝石' || rarity === '寶石' || category.includes('gem') || category.includes('宝石') || category.includes('寶石')) return 4
+  if (rarity === 'currency' || rarity === '通货' || rarity === '通貨') return 5
+  if (rarity === 'divination card' || rarity === '命运卡' || rarity === '命運卡' || category.includes('divination')) return 6
+  if (rarity === 'rare' || rarity === '稀有') return 2
+  if (rarity === 'magic' || rarity === '魔法') return 1
+  return 0
+}
+
+/**
+ * 将自动入库记录转换为 valuator.js 可识别的标准化物品结构。
+ */
+export function trackedStashEventToValuationItem(event = {}) {
+  const name = String(event.name || '').trim()
+  const baseType = String(event.baseType || event.baseName || '').trim() || name
+  const frameType = inferFrameType(event)
+  const properties = []
+  if (Number.isInteger(event.mapTier) && event.mapTier > 0) {
+    properties.push({ name: 'Map Tier', values: [String(event.mapTier)] })
+  }
+  if (Number.isInteger(event.gemLevel) && event.gemLevel > 0) {
+    properties.push({ name: 'Level', values: [String(event.gemLevel)] })
+  }
+  if (Number.isInteger(event.gemQuality) && event.gemQuality > 0) {
+    properties.push({ name: 'Quality', values: [`+${event.gemQuality}%`] })
+  }
+  return {
+    name: frameType === 3 ? name : (name !== baseType ? name : ''),
+    baseType,
+    typeLine: baseType || name,
+    frameType,
+    identified: event.isUnidentified !== true,
+    corrupted: event.isCorrupted === true,
+    maxLinks: Number.isInteger(event.maxLinks) ? event.maxLinks : 0,
+    ilvl: Number.isInteger(event.itemLevel) ? event.itemLevel : 0,
+    stackSize: Math.max(1, Number(event.quantity) || 1),
+    properties,
+    explicitMods: []
+  }
+}
+
+export function buildFallbackValuationKey(event = {}) {
+  const nameKey = normalizeNameKey(event.name || event.baseType || 'unknown')
+  const baseKey = normalizeNameKey(event.baseType || '')
+  return baseKey && baseKey !== nameKey ? `item:${nameKey}:${baseKey}` : `item:${nameKey}`
+}
+
+/**
+ * 使用指定价格目录为单条入库事件解析基础估价元信息（不处理用户覆盖，覆盖由聚合层统一应用）。
+ */
+export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, enToZhMap = null } = {}) {
+  const rawName = String(event.name || event.baseType || '未知物品').trim()
+  const rawBase = String(event.baseType || '').trim()
+  const rawZhName = String(event.zhName || '').trim()
+  const nameKey = normalizeNameKey(rawName)
+  const baseKey = normalizeNameKey(rawBase)
+
+  // 混沌石 / 神圣石兜底（确保即使行情缓存尚未拉取完也能识别混沌石本位）
+  if (nameKey === 'chaos orb' || baseKey === 'chaos orb' || rawName === '混沌石') {
+    return {
+      valuationKey: 'exact:chaos orb',
+      displayName: 'Chaos Orb',
+      zhName: rawZhName || '混沌石',
+      displayVariant: '',
+      category: 'currency',
+      confidence: 'exact',
+      lowConfidence: false,
+      unitChaos: 1,
+      icon: catalog?.indexes?.exactByName?.['chaos orb']?.icon
+        ? resolveIconUrl(catalog.indexes.exactByName['chaos orb'].icon)
+        : '',
+      unpricedReason: ''
+    }
+  }
+
+  if (catalog && catalog.indexes) {
+    const item = trackedStashEventToValuationItem(event)
+    const matched = matchSingleItem(item, catalog)
+    const lookupZh = (candidateName, candidateBase) => {
+      if (rawZhName) return rawZhName
+      if (!(enToZhMap instanceof Map) || enToZhMap.size === 0) return ''
+      return enToZhMap.get(normalizeNameKey(candidateName))
+        || (candidateBase ? enToZhMap.get(normalizeNameKey(candidateBase)) : '')
+        || ''
+    }
+    const displayName = matched.displayName || rawName
+    const unitChaos = matched.matched && matched.entry ? (positiveFinite(matched.entry.chaosValue) || 0) : 0
+    return {
+      valuationKey: matched.valuationKey || buildFallbackValuationKey(event),
+      displayName,
+      zhName: lookupZh(displayName, rawBase),
+      displayVariant: matched.displayVariant || '',
+      category: matched.category || 'unpriced',
+      confidence: matched.matched && unitChaos > 0 ? (matched.confidence || 'exact') : 'unpriced',
+      lowConfidence: Boolean(matched.entry?.lowConfidence),
+      unitChaos: unitChaos > 0 ? Number(unitChaos.toFixed(4)) : 0,
+      icon: resolveIconUrl(matched.entry?.icon || ''),
+      unpricedReason: matched.matched && unitChaos > 0 ? '' : (matched.unpricedReason || '暂无报价')
+    }
+  }
+
+  // 国服预留或尚未拉取行情时的稳定标识（仍支持用户手动覆盖单价）
+  return {
+    valuationKey: buildFallbackValuationKey(event),
+    displayName: rawName,
+    zhName: rawZhName,
+    displayVariant: rawBase && rawBase !== rawName ? rawBase : '',
+    category: 'unpriced',
+    confidence: 'unpriced',
+    lowConfidence: false,
+    unitChaos: 0,
+    icon: '',
+    unpricedReason: ''
+  }
+}
+
+/**
+ * 国际服价格适配器：直接复用 poe.ninja 行情提供器与共享缓存。
+ */
+export class InternationalPoeNinjaPriceAdapter {
+  constructor({
+    priceProvider,
+    localizationEntriesProvider = () => [],
+    localizationRevisionProvider = () => '',
+    fetchImpl = globalThis.fetch
+  } = {}) {
+    this.serverId = 'international'
+    this.provider = 'poe.ninja'
+    this.priceProvider = priceProvider
+    this.localizationEntriesProvider = localizationEntriesProvider
+    this.localizationRevisionProvider = localizationRevisionProvider
+    this.fetchImpl = fetchImpl
+    this.league = ''
+    this.catalog = null
+    this.refreshing = false
+    this.lastError = ''
+    this.cachedZhRevision = null
+    this.cachedZhMap = new Map()
+    this.cachedLeagues = []
+  }
+
+  getEnToZhMap() {
+    const revision = String(this.localizationRevisionProvider?.() || '')
+    if (this.cachedZhRevision !== revision) {
+      this.cachedZhRevision = revision
+      this.cachedZhMap = revision
+        ? buildEnToZhNameMap(this.localizationEntriesProvider?.() || [])
+        : new Map()
+    }
+    return this.cachedZhMap
+  }
+
+  getStatus() {
+    return {
+      serverId: this.serverId,
+      provider: this.provider,
+      available: true,
+      reason: '',
+      league: this.league || this.catalog?.league || '',
+      updatedAt: this.catalog?.updatedAt || null,
+      chaosPerDivine: positiveFinite(this.catalog?.chaosPerDivine) || 0,
+      itemCount: Number(this.catalog?.stats?.totalEntries || 0),
+      warnings: Array.isArray(this.catalog?.warnings) ? [...this.catalog.warnings] : [],
+      refreshing: this.refreshing,
+      lastError: this.lastError
+    }
+  }
+
+  async loadCached(league = '') {
+    const targetLeague = String(league || this.league || '').trim()
+    if (!targetLeague || !this.priceProvider) return null
+    this.league = targetLeague
+    const cached = await this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null)
+    if (cached) {
+      this.catalog = cached
+      this.lastError = ''
+    }
+    return cached
+  }
+
+  async refreshPrices({ league = '', force = false } = {}) {
+    const targetLeague = String(league || this.league || '').trim()
+    if (!targetLeague) {
+      throw new Error('请先在刷图设置中选择国际服赛季，再刷新 poe.ninja 行情')
+    }
+    if (!this.priceProvider) {
+      throw new Error('国际服行情服务未初始化')
+    }
+    this.league = targetLeague
+    this.refreshing = true
+    this.lastError = ''
+    try {
+      const catalog = await this.priceProvider.fetchLeaguePrices({ league: targetLeague, force })
+      this.catalog = catalog
+      return this.getStatus()
+    } catch (error) {
+      this.lastError = String(error?.message || '拉取 poe.ninja 行情失败')
+      throw error
+    } finally {
+      this.refreshing = false
+    }
+  }
+
+  async listLeagues() {
+    if (typeof this.fetchImpl !== 'function') return this.cachedLeagues
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('请求超时')), LEAGUE_REQUEST_TIMEOUT_MS)
+    timer.unref?.()
+    try {
+      const response = await this.fetchImpl(LEAGUE_LIST_URL, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
+        signal: controller.signal
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const payload = await response.json()
+      const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.leagues) ? payload.leagues : [])
+      const leagues = list
+        .map((entry) => ({
+          id: String(entry?.id || entry?.name || '').trim(),
+          name: String(entry?.id || entry?.name || '').trim()
+        }))
+        .filter((entry) => entry.id && !/ssf|ruthless/i.test(entry.id))
+      if (leagues.length > 0) this.cachedLeagues = leagues
+      return this.cachedLeagues
+    } catch {
+      return this.cachedLeagues.length > 0
+        ? this.cachedLeagues
+        : [{ id: 'Standard', name: 'Standard' }, { id: 'Hardcore', name: 'Hardcore' }]
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  decorateEvent(event = {}) {
+    const valuation = resolveTrackedItemBaseValuation(event, {
+      catalog: this.catalog,
+      enToZhMap: this.getEnToZhMap()
+    })
+    return { ...event, ...valuation }
+  }
+}
+
+/**
+ * 国服价格适配器预留位：保持与国际服一致的契约接口，当前支持本地自定义单价与汇率，
+ * 后续接入国服行情数据源时只需替换此类实现即可。
+ */
+export class CnPlaceholderPriceAdapter {
+  constructor() {
+    this.serverId = 'cn'
+    this.provider = 'cn-placeholder'
+    this.league = ''
+  }
+
+  getStatus() {
+    return {
+      serverId: this.serverId,
+      provider: this.provider,
+      available: false,
+      reason: '国服行情源接口已预留，当前可手动设置物品单价与 D:C 汇率以统计收益',
+      league: this.league,
+      updatedAt: null,
+      chaosPerDivine: 0,
+      itemCount: 0,
+      warnings: [],
+      refreshing: false,
+      lastError: ''
+    }
+  }
+
+  async loadCached() {
+    return null
+  }
+
+  async refreshPrices() {
+    return this.getStatus()
+  }
+
+  async listLeagues() {
+    return []
+  }
+
+  decorateEvent(event = {}) {
+    const valuation = resolveTrackedItemBaseValuation(event, { catalog: null, enToZhMap: null })
+    return {
+      ...event,
+      ...valuation,
+      unpricedReason: valuation.unitChaos > 0 ? '' : '国服行情接口预留中，可手动设置单价'
+    }
+  }
+}
+
+export function createMapTrackerPriceAdapter({
+  server = getServer('cn'),
+  priceProvider = null,
+  localizationEntriesProvider = () => [],
+  localizationRevisionProvider = () => '',
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const resolved = getServer(server?.id || server || 'cn')
+  if (resolved.id === 'international') {
+    return new InternationalPoeNinjaPriceAdapter({
+      priceProvider,
+      localizationEntriesProvider,
+      localizationRevisionProvider,
+      fetchImpl
+    })
+  }
+  return new CnPlaceholderPriceAdapter()
+}

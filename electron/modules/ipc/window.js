@@ -9,7 +9,7 @@
 
 import { ipcMain, BrowserWindow, dialog, app } from 'electron'
 import { saveWindowState } from '../window/state.js'
-import { importOverlayBackground } from '../window/backgroundImport.js'
+import { importOverlayBackgroundAsync } from '../window/backgroundImport.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { batchRecoveryStore } from '../crafting/batchRecovery.js'
 
@@ -22,12 +22,12 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
   // 窗口控制 IPC
   ipcMain.handle('window-minimize', () => {
     const mainWindow = getMainWindow()
-    if (mainWindow) mainWindow.minimize()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize()
   })
 
   ipcMain.handle('window-maximize', () => {
     const mainWindow = getMainWindow()
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMaximized()) {
         mainWindow.unmaximize()
       } else {
@@ -38,7 +38,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('window-close', () => {
     const mainWindow = getMainWindow()
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (exitDiagnostics) exitDiagnostics.withWindowCloseSource(mainWindow, () => mainWindow.close())
       else mainWindow.close()
     }
@@ -85,7 +85,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('window-toggle-always-on-top', () => {
     const mainWindow = getMainWindow()
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       const isAlwaysOnTop = mainWindow.isAlwaysOnTop()
       const newState = !isAlwaysOnTop
       mainWindow.setAlwaysOnTop(newState)
@@ -97,7 +97,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('window-is-always-on-top', () => {
     const mainWindow = getMainWindow()
-    if (mainWindow) return mainWindow.isAlwaysOnTop()
+    if (mainWindow && !mainWindow.isDestroyed()) return mainWindow.isAlwaysOnTop()
     return false
   })
 
@@ -134,18 +134,22 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
   })
 
   // 移动窗口
-  ipcMain.on('window-move', (event, { x, y }) => {
+  ipcMain.on('window-move', (event, payload) => {
+    if (!payload || typeof payload !== 'object') return
+    const x = Number(payload.x)
+    const y = Number(payload.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
     const win = BrowserWindow.fromWebContents(event.sender)
-    if (win) {
+    if (win && !win.isDestroyed()) {
       // 使用 setBounds 并显式保留当前宽高，防止在 Windows 上拖动时改变窗口大小
       const { width, height } = win.getBounds()
       win.setBounds({ x: Math.round(x), y: Math.round(y), width, height })
     }
   })
 
-  const importBackground = (sourcePath) => {
+  const importBackground = async (sourcePath) => {
     try {
-      return importOverlayBackground(sourcePath, { userDataPath: app.getPath('userData') })
+      return await importOverlayBackgroundAsync(sourcePath, { userDataPath: app.getPath('userData') })
     } catch (error) {
       return {
         success: false,
@@ -156,7 +160,8 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('select-overlay-background', async () => {
     const mainWindow = getMainWindow()
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const result = await dialog.showOpenDialog(parent, {
       properties: ['openFile'],
       filters: [
         { name: 'Images/Videos', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'ogg', 'mov'] },
@@ -165,7 +170,7 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     })
 
     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true }
-    return { ...importBackground(result.filePaths[0]), canceled: false }
+    return { ...(await importBackground(result.filePaths[0])), canceled: false }
   })
 
   ipcMain.on('crafting-overlay-move', (event, point = {}) => {

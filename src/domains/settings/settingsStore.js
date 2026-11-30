@@ -1,5 +1,5 @@
 import { currentServer } from '../../utils/serverContext.js'
-import { serverStorage as localStorage } from '../../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../../shared/serverStorage.js'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
@@ -18,14 +18,14 @@ import {
   normalizeAutomationTiming,
   normalizeFixedTiming,
   normalizeOperationDelay
-} from '@/utils/operationDelay'
-import { normalizeEmptySlotThreshold } from '@/utils/inventorySettings'
+} from '../../../shared/operationDelay.js'
+import { normalizeEmptySlotThreshold } from '../../../shared/inventorySettings.js'
 import {
   createDefaultInventorySettings,
   createEmptyCurrencyPositions,
   createEmptyItemPosition
 } from '@/utils/environmentDefaults'
-import { createDefaultStashTabSelection, normalizeStashTabSelection } from '@/utils/stashTabSelection'
+import { createDefaultStashTabSelection, normalizeStashTabSelection } from '../../../shared/stashTabSelection.js'
 import { addOverlayBackgroundHistory, normalizeOverlaySettings } from '../../../shared/overlayBackground.js'
 import {
   DEFAULT_STORY_OVERLAY_WIDTH,
@@ -162,7 +162,9 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     saveSettings()
     if ('emptySlotThreshold' in (settings || {})) {
-      electronApi.bag.updateEmptySlotThreshold(inventory.value.emptySlotThreshold)?.catch(() => {})
+      electronApi.bag.updateEmptySlotThreshold(inventory.value.emptySlotThreshold)?.catch(error => {
+        console.warn('[settingsStore] 同步空格阈值失败:', error)
+      })
     }
     return inventory.value
   }
@@ -246,7 +248,9 @@ export const useSettingsStore = defineStore('settings', () => {
         if (!potionResult?.success) throw new Error(potionResult?.error?.message || potionResult?.error || '战斗辅助配置同步失败')
         const loopResult = await electronApi.combat.updateLoopConfig(candidate)
         if (!loopResult?.success) {
-          await electronApi.combat.updatePotionConfig(combatAssist.value)?.catch(() => {})
+          await electronApi.combat.updatePotionConfig(combatAssist.value)?.catch(rollbackError => {
+            console.warn('[settingsStore] 回滚战斗药剂配置失败:', rollbackError)
+          })
           throw new Error(loopResult?.error?.message || loopResult?.error || '主动循环配置同步失败')
         }
         const revision = Number(potionResult.revision) || 0
@@ -372,7 +376,9 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       const result = await electronApi.system.detectGameDpi()
       applyGameDisplayMode(result)
-    } catch {
+    } catch (error) {
+      // 游戏未运行或检测不可用时重置显示模式状态
+      console.warn('[settingsStore] 刷新游戏显示模式失败:', error)
       applyGameDisplayMode(null)
     }
   }
@@ -465,7 +471,7 @@ export const useSettingsStore = defineStore('settings', () => {
         stashTabSelection: stashTabSelection.value
       }))
     } catch (error) {
-      // 保存设置失败
+      console.warn('[settingsStore] 保存设置失败:', error)
     }
   }
 
@@ -558,7 +564,7 @@ export const useSettingsStore = defineStore('settings', () => {
         if (operationTimingMigrated || storyOverlayLayout.migrated || shortcutSettingsMigrated || combatAssistMigrated) saveSettings()
       }
     } catch (error) {
-      // 加载设置失败
+      console.warn('[settingsStore] 加载设置失败:', error)
     }
   }
 
@@ -652,28 +658,31 @@ export const useSettingsStore = defineStore('settings', () => {
     featureStore.reset()
     const featureRecovery = Promise.all(disabledFeatureIds.map(id => enableFeatureModule(id, { store: featureStore })))
     saveSettings()
+    const warnResetSync = (label) => (error) => {
+      console.warn(`[settingsStore] 重置后同步${label}失败:`, error)
+    }
     electronApi.automationTiming.update(normalizeAutomationTiming({
       operationDelayMs: operationDelayMs.value,
       fixedTiming: fixedTiming.value
-    }))?.catch(() => {})
-    electronApi.bag.updateEmptySlotThreshold(inventory.value.emptySlotThreshold)?.catch(() => {})
-    electronApi.system.updateGameWindowTitles(gameWindowTitles.value)?.catch(() => {})
-    electronApi.system.updateGameWindowProcessNames(gameWindowProcessNames.value)?.catch(() => {})
+    }))?.catch(warnResetSync('自动化时序'))
+    electronApi.bag.updateEmptySlotThreshold(inventory.value.emptySlotThreshold)?.catch(warnResetSync('空格阈值'))
+    electronApi.system.updateGameWindowTitles(gameWindowTitles.value)?.catch(warnResetSync('游戏窗口名称'))
+    electronApi.system.updateGameWindowProcessNames(gameWindowProcessNames.value)?.catch(warnResetSync('游戏进程名称'))
     // 重置后把门禁开关同步回主进程，避免渲染端与主进程状态分叉
     electronApi.shortcut.setScopeEnabled(true)
       .then((state) => { if (state) applyShortcutScopeState(state) })
-      .catch(() => {})
+      .catch(warnResetSync('快捷键作用域'))
     // 同步重置后的设置
     if (electronApi && electronApi.overlay && electronApi.overlay.updateSettings) {
       // 使用 JSON.parse(JSON.stringify()) 去除 Proxy 包装，确保 IPC 通信正常
       electronApi.overlay.updateSettings(JSON.parse(JSON.stringify(overlaySettings.value)))
     }
     electronApi.window.setDevToolsVisible(false)
-    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value }).catch(() => {})
+    electronApi.update.configure({ mode: updateMode.value, source: updateSource.value }).catch(warnResetSync('更新配置'))
     electronApi.window.setCloseBehavior({
       behavior: windowCloseBehavior.value,
       promptSuppressed: windowClosePromptSuppressed.value
-    })?.catch(() => {})
+    })?.catch(warnResetSync('关闭行为'))
     return featureRecovery.then(results => ({
       warnings: results.flatMap((result, index) => (result?.warnings || []).map(message => ({
         id: `feature:${disabledFeatureIds[index]}`,

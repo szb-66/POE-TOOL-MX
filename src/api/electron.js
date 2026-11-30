@@ -22,6 +22,24 @@ const mockApi = {
     disable: () => Promise.resolve({ success: true, data: { supported: false, enabled: false, state: 'disabled' } }),
     onState: () => () => {}
   },
+  stashValuation: {
+    getState: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    listTabs: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    refreshPrices: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    scan: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    cancelScan: () => Promise.resolve({ success: true, data: { cancelled: false } }),
+    savePreferences: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    setOverride: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    removeOverride: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    setExcluded: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    listSnapshots: () => Promise.resolve({ success: true, data: [] }),
+    getSnapshot: () => Promise.resolve({ success: true, data: null }),
+    deleteSnapshot: () => Promise.resolve({ success: true, data: { deleted: false, snapshots: [] } }),
+    renameSnapshot: () => Promise.resolve({ success: true, data: { snapshot: null, snapshots: [] } }),
+    fetchSellComparison: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
+    cancelSellComparison: () => Promise.resolve({ success: true, data: { cancelled: false } }),
+    onProgress: () => () => {}
+  },
   localization: {
     catalog: () => Promise.resolve({ success: true, data: { revision: '', aliases: [] } }),
     status: () => Promise.resolve({ success: true, data: { supported: false, busy: false, helperAvailable: false } }),
@@ -104,7 +122,6 @@ const mockApi = {
     onStateChanged: () => () => {}
   },
   script: {
-    executePython: () => Promise.reject(new Error('非 Electron 环境')),
     generateAndExecute: () => Promise.reject(new Error('非 Electron 环境')),
     stop: () => Promise.resolve({ success: true }),
     getStatus: () => Promise.resolve({ isRunning: false }),
@@ -112,8 +129,6 @@ const mockApi = {
     detectPythonPath: () => Promise.resolve(null),
   },
   file: {
-    save: () => Promise.resolve(true),
-    read: () => Promise.resolve(''),
     getPaths: () => Promise.resolve({}),
     watcher: {
       start: () => Promise.resolve(true),
@@ -139,8 +154,8 @@ const mockApi = {
       failed: [],
       partialFailure: false
     }),
-    onTriggered: () => { },
-    onInit: () => { },
+    onTriggered: () => () => { },
+    onInit: () => () => { },
     onScopeChanged: () => () => { },
   },
   window: {
@@ -153,7 +168,7 @@ const mockApi = {
     onCloseChoiceRequested: () => () => {},
     toggleAlwaysOnTop: () => Promise.resolve(false),
     isAlwaysOnTop: () => Promise.resolve(false),
-    onMaximized: () => { },
+    onMaximized: () => () => { },
     openDebugOverlay: () => Promise.resolve({ success: true }),
     closeDebugOverlay: () => Promise.resolve({ success: true }),
     updateDebugOverlay: () => Promise.resolve({ success: true }),
@@ -162,10 +177,6 @@ const mockApi = {
     onDevToolsVisibilityChanged: () => () => { },
     pickScreenCoordinate: () => Promise.resolve({ canceled: true }),
     pickScreenRegion: () => Promise.resolve({ canceled: true }),
-    getScreenPickerContext: () => Promise.resolve({ mode: 'point' }),
-    submitScreenCoordinate: () => { },
-    submitScreenRegion: () => { },
-    cancelScreenCoordinatePicker: () => { },
     moveOverlay: () => { },
   },
   puzzle: {
@@ -192,16 +203,16 @@ const mockApi = {
     onAutoPlacementUpdated: () => () => {}
   },
   events: {
-    onPythonOutput: () => { },
-    onUpdateOverlay: () => { },
-    onUpdateOverlaySettings: () => { },
-    onScriptStopped: () => { },
+    onPythonOutput: () => () => { },
+    onUpdateOverlay: () => () => { },
+    onUpdateOverlaySettings: () => () => { },
+    onScriptStopped: () => () => { },
     onBagDetectionMatch: () => () => { },
     onBagStashProgress: () => () => { },
     onBagStashCompleted: () => () => { },
     onBagStashStopped: () => () => { },
     onBagDetectionStopped: () => () => { },
-    onUpdateDebugOverlay: () => { },
+    onUpdateDebugOverlay: () => () => { },
   },
   overlay: {
     updateSettings: () => Promise.resolve({ success: true }),
@@ -503,7 +514,6 @@ export const electronApi = isElectron ? {
     onStateChanged: (callback) => window.electronAPI.onApplicationUpdateStateChanged?.(callback) || (() => {})
   },
   script: {
-    executePython: (path, args) => window.electronAPI.executePython(path, args),
     generateAndExecute: (config) => window.electronAPI.generateAndExecuteScript(config),
     stop: () => window.electronAPI.stopScript(),
     getStatus: () => window.electronAPI.getScriptStatus(),
@@ -512,8 +522,6 @@ export const electronApi = isElectron ? {
   },
 
   file: {
-    save: (path, content) => window.electronAPI.saveFile(path, content),
-    read: (path) => window.electronAPI.readFile(path),
     getPaths: () => window.electronAPI.getFilePaths(),
     watcher: {
       start: (config) => window.electronAPI.startFileWatcher(config),
@@ -535,8 +543,8 @@ export const electronApi = isElectron ? {
     endCapture: () => window.electronAPI.endShortcutCapture?.(),
     setScopeEnabled: (enabled) => window.electronAPI.setShortcutScopeEnabled?.(Boolean(enabled)),
     getScopeState: () => window.electronAPI.getShortcutScopeState?.(),
-    onTriggered: (callback) => window.electronAPI.onShortcutTriggered(callback),
-    onInit: (callback) => window.electronAPI.onInitShortcuts(callback),
+    onTriggered: (callback) => window.electronAPI.onShortcutTriggered?.(callback) || (() => {}),
+    onInit: (callback) => window.electronAPI.onInitShortcuts?.(callback) || (() => {}),
     onScopeChanged: (callback) => window.electronAPI.onShortcutScopeChanged?.(callback) || (() => {}),
   },
 
@@ -553,20 +561,16 @@ export const electronApi = isElectron ? {
     disarmOverlayOutsideClickClose: () => window.electronAPI.disarmOverlayOutsideClickClose?.(),
     toggleAlwaysOnTop: () => window.electronAPI.toggleAlwaysOnTop(),
     isAlwaysOnTop: () => window.electronAPI.isAlwaysOnTop(),
-    onMaximized: (callback) => window.electronAPI.onWindowMaximized(callback),
+    onMaximized: (callback) => window.electronAPI.onWindowMaximized?.(callback) || (() => {}),
     move: (x, y) => window.electronAPI.moveWindow(x, y),
     openDebugOverlay: () => window.electronAPI.openDebugOverlay?.(),
     closeDebugOverlay: () => window.electronAPI.closeDebugOverlay?.(),
     updateDebugOverlay: (data) => window.electronAPI.updateDebugOverlay?.(data),
     setDevToolsVisible: (visible) => window.electronAPI.setDevToolsVisible?.(visible),
     getDevToolsVisible: () => window.electronAPI.getDevToolsVisible?.(),
-    onDevToolsVisibilityChanged: (callback) => window.electronAPI.onDevToolsVisibilityChanged?.(callback),
+    onDevToolsVisibilityChanged: (callback) => window.electronAPI.onDevToolsVisibilityChanged?.(callback) || (() => {}),
     pickScreenCoordinate: () => window.electronAPI.pickScreenCoordinate?.(),
     pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(options),
-    getScreenPickerContext: () => window.electronAPI.getScreenPickerContext?.(),
-    submitScreenCoordinate: (point) => window.electronAPI.submitScreenCoordinate?.(point),
-    submitScreenRegion: (rectangle) => window.electronAPI.submitScreenRegion?.(rectangle),
-    cancelScreenCoordinatePicker: () => window.electronAPI.cancelScreenCoordinatePicker?.(),
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag))
   },
   puzzle: {
@@ -593,16 +597,16 @@ export const electronApi = isElectron ? {
   setIgnoreMouseEvents: (ignore, options) => window.electronAPI.setIgnoreMouseEvents(ignore, options),
 
   events: {
-    onPythonOutput: (callback) => window.electronAPI.onPythonScriptOutput(callback),
-    onUpdateOverlay: (callback) => window.electronAPI.onUpdateOverlay(callback),
-    onUpdateOverlaySettings: (callback) => window.electronAPI.onUpdateOverlaySettings(callback),
-    onScriptStopped: (callback) => window.electronAPI.onScriptStopped(callback),
-    onBagDetectionMatch: (callback) => window.electronAPI.onBagDetectionMatch?.(callback),
-    onBagStashProgress: (callback) => window.electronAPI.onBagStashProgress?.(callback),
-    onBagStashCompleted: (callback) => window.electronAPI.onBagStashCompleted?.(callback),
-    onBagStashStopped: (callback) => window.electronAPI.onBagStashStopped?.(callback),
-    onBagDetectionStopped: (callback) => window.electronAPI.onBagDetectionStopped?.(callback),
-    onUpdateDebugOverlay: (callback) => window.electronAPI.onUpdateDebugOverlay?.(callback),
+    onPythonOutput: (callback) => window.electronAPI.onPythonScriptOutput?.(callback) || (() => {}),
+    onUpdateOverlay: (callback) => window.electronAPI.onUpdateOverlay?.(callback) || (() => {}),
+    onUpdateOverlaySettings: (callback) => window.electronAPI.onUpdateOverlaySettings?.(callback) || (() => {}),
+    onScriptStopped: (callback) => window.electronAPI.onScriptStopped?.(callback) || (() => {}),
+    onBagDetectionMatch: (callback) => window.electronAPI.onBagDetectionMatch?.(callback) || (() => {}),
+    onBagStashProgress: (callback) => window.electronAPI.onBagStashProgress?.(callback) || (() => {}),
+    onBagStashCompleted: (callback) => window.electronAPI.onBagStashCompleted?.(callback) || (() => {}),
+    onBagStashStopped: (callback) => window.electronAPI.onBagStashStopped?.(callback) || (() => {}),
+    onBagDetectionStopped: (callback) => window.electronAPI.onBagDetectionStopped?.(callback) || (() => {}),
+    onUpdateDebugOverlay: (callback) => window.electronAPI.onUpdateDebugOverlay?.(callback) || (() => {}),
   },
 
   overlay: {
@@ -744,6 +748,13 @@ export const electronApi = isElectron ? {
     edit: (id, input) => window.electronAPI.editMapTrackerRun?.(String(id || ''), craftingIpcPayload(input)),
     remove: (id, confirmed = false) => window.electronAPI.deleteMapTrackerRun?.(String(id || ''), confirmed === true),
     exportCsv: (input) => window.electronAPI.exportMapTrackerRuns?.(craftingIpcPayload(input)),
+    startSession: () => window.electronAPI.startMapTrackerSession?.(),
+    refreshPrices: (payload) => window.electronAPI.refreshMapTrackerPrices?.(craftingIpcPayload(payload)),
+    listLeagues: () => window.electronAPI.listMapTrackerLeagues?.(),
+    setOverride: (payload) => window.electronAPI.setMapTrackerOverride?.(craftingIpcPayload(payload)),
+    setExcluded: (payload) => window.electronAPI.setMapTrackerExcluded?.(craftingIpcPayload(payload)),
+    addManualLoot: (runId, entry) => window.electronAPI.addMapTrackerManualLoot?.(String(runId || ''), craftingIpcPayload(entry)),
+    removeManualLoot: (runId, entryId) => window.electronAPI.removeMapTrackerManualLoot?.(String(runId || ''), String(entryId || '')),
     controlOverlay: (action) => window.electronAPI.controlMapTrackerOverlay?.(String(action || '')),
     moveOverlay: (drag) => window.electronAPI.moveMapTrackerOverlay?.(craftingIpcPayload(drag)),
     onSnapshot: (callback) => window.electronAPI.onMapTrackerSnapshot?.(callback) || (() => {})
@@ -826,6 +837,25 @@ export const electronApi = isElectron ? {
     cancelPlan: (taskId) => window.electronAPI.cancelCraftingPlan?.(taskId),
     onUpdateProgress: (callback) => window.electronAPI.onCraftingUpdateProgress?.(callback) || (() => {}),
     onPlanEvent: (callback) => window.electronAPI.onCraftingPlanEvent?.(callback) || (() => {})
+  },
+
+  stashValuation: {
+    getState: (payload) => window.electronAPI.stashValuation?.getState?.(craftingIpcPayload(payload)),
+    listTabs: (payload) => window.electronAPI.stashValuation?.listTabs?.(craftingIpcPayload(payload)),
+    refreshPrices: (payload) => window.electronAPI.stashValuation?.refreshPrices?.(craftingIpcPayload(payload)),
+    scan: (payload) => window.electronAPI.stashValuation?.scan?.(craftingIpcPayload(payload)),
+    cancelScan: () => window.electronAPI.stashValuation?.cancelScan?.(),
+    savePreferences: (payload) => window.electronAPI.stashValuation?.savePreferences?.(craftingIpcPayload(payload)),
+    setOverride: (payload) => window.electronAPI.stashValuation?.setOverride?.(craftingIpcPayload(payload)),
+    removeOverride: (payload) => window.electronAPI.stashValuation?.removeOverride?.(craftingIpcPayload(payload)),
+    setExcluded: (payload) => window.electronAPI.stashValuation?.setExcluded?.(craftingIpcPayload(payload)),
+    listSnapshots: (payload) => window.electronAPI.stashValuation?.listSnapshots?.(craftingIpcPayload(payload)),
+    getSnapshot: (payload) => window.electronAPI.stashValuation?.getSnapshot?.(craftingIpcPayload(payload)),
+    deleteSnapshot: (payload) => window.electronAPI.stashValuation?.deleteSnapshot?.(craftingIpcPayload(payload)),
+    renameSnapshot: (payload) => window.electronAPI.stashValuation?.renameSnapshot?.(craftingIpcPayload(payload)),
+    fetchSellComparison: (payload) => window.electronAPI.stashValuation?.fetchSellComparison?.(craftingIpcPayload(payload)),
+    cancelSellComparison: () => window.electronAPI.stashValuation?.cancelSellComparison?.(),
+    onProgress: (callback) => window.electronAPI.onStashValuationProgress?.(callback) || (() => {})
   }
 } : mockApi
 

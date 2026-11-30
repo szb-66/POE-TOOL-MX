@@ -27,7 +27,7 @@ import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import { readFileSync as _m3_readFileSync } from 'node:fs'
 import { spawnSync as _m3_spawnSync } from 'node:child_process'
-import { generateMapRollingScript as _m3_generateMapRollingScript } from '../src/utils/pythonScriptGenerator.js'
+import { buildMapRollingRuntimeConfig as _m3_buildMapRollingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 import { LocalizationRuntime as _m3_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { pythonPath as _m3_pythonPath } from './helpers/python.js'
 import _m4_test from 'node:test'
@@ -489,26 +489,25 @@ await (async () => {
   const assert = _m3_assert
   const readFileSync = _m3_readFileSync
   const spawnSync = _m3_spawnSync
-  const generateMapRollingScript = _m3_generateMapRollingScript
+  const buildMapRollingRuntimeConfig = _m3_buildMapRollingRuntimeConfig
   const LocalizationRuntime = _m3_LocalizationRuntime
   const pythonPath = _m3_pythonPath
-const template=readFileSync(new URL('../src/assets/scripts/map_rolling_template.py',import.meta.url),'utf8')
+  const fileURLToPath = _m1_fileURLToPath
+const templatePath=fileURLToPath(new URL('../src/assets/scripts/map_rolling_template.py',import.meta.url))
 const snapshot=()=>new LocalizationRuntime({serverId:'international'}).snapshot()
 const categories=['Maps (Low)','Maps (Mid)','Maps (Top)','Maps (Uber)']
 const item=(category,extra={})=>({category,mapTier:17,quality:20,rarity:'普通',good:false,explicitMods:[],...extra})
 
-// Only compile production functions and data. Every input boundary is replaced
-// in memory, so the generated module never creates an OS controller.
+// Load the fixed production template and apply JSON runtime config in memory.
+// Every input boundary is replaced in memory, so the module never creates an OS controller.
 function replay(method,cases,localizationSnapshot=snapshot()) {
-  const script=generateMapRollingScript({serverId:'international',localizationSnapshot,globalShortcuts:{end:'F12'},currencyPositions:{wisdom:{x:1,y:1},scouring:{x:2,y:2},alchemy:{x:3,y:3},chaos:{x:4,y:4}},filePaths:{},mapConfig:{targetKind:'atlas',method,autoStash:true,vaal:{enabled:false},exalted:{enabled:false},match:{mandatoryStats:{},optionalStats:{}}}},template)
-  const code=`import ast,json,types
-tree=ast.parse(${JSON.stringify(script)})
-ns={'json':json}
-for node in tree.body:
-    if isinstance(node,ast.Assign) and any(isinstance(target,ast.Name) and target.id in ('localization_snapshot','map_config','currency_expected_names','CURRENCY_NAMES','currency_positions','required_currency_types') for target in node.targets):
-        exec(compile(ast.Module(body=[node],type_ignores=[]),'generated.py','exec'),ns)
-    if isinstance(node,ast.FunctionDef) and node.name in ('rolling_target_label','item_matches_rolling_target','rolling_item_level_label','completed_map_result','failed_map_result','_explicit_affix_count','fill_rare_map_affixes','process_single_map','read_current_rolling_target','copied_item_header','detected_item_name','normalized_copied_item_name','currency_identity_matches','currency_expected_label','preflight_required_currencies','map_term_matches','expanded_map_terms','map_rule_matches','_map_term_matches_any','has_map_whitelist_match','has_map_blacklist_match','check_map_required_mods','should_fill_exalted_before_base','evaluate_map_requirements'):
-        exec(compile(ast.Module(body=[node],type_ignores=[]),'generated.py','exec'),ns)
+  const runtimeConfig=buildMapRollingRuntimeConfig({serverId:'international',localizationSnapshot,globalShortcuts:{end:'F12'},currencyPositions:{wisdom:{x:1,y:1},scouring:{x:2,y:2},alchemy:{x:3,y:3},chaos:{x:4,y:4}},filePaths:{},mapConfig:{targetKind:'atlas',method,autoStash:true,vaal:{enabled:false},exalted:{enabled:false},match:{mandatoryStats:{},optionalStats:{}}}})
+  const code=`import importlib.util,json,sys,types
+sys.dont_write_bytecode=True
+spec=importlib.util.spec_from_file_location('map_tpl',${JSON.stringify(templatePath)})
+mod=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
 results=[]
 for case in json.loads(${JSON.stringify(JSON.stringify(cases))}):
     events=[]
@@ -520,32 +519,44 @@ for case in json.loads(${JSON.stringify(JSON.stringify(cases))}):
         elif currency=='scouring': state.update(rarity='普通',good=False)
         else: state.update(rarity='稀有',good=True)
         return dict(state)
-    ns.update(is_running=True,fatal_error_reason='',apply_currency_and_read=apply,stash_item=lambda x,y:events.append('stash'),check_map_base=lambda value:value.get('good',False),check_map_mods=lambda value:value.get('good',False))
-    outcome=ns['process_single_map'](dict(state),10,20)
-    ns.update(read_and_parse=lambda *args,**kwargs:'request',wait_for_parse_result=lambda request:dict(state))
-    batch=ns['read_current_rolling_target'](10,20,attempts=1)
-    header=ns['copied_item_header']('物品種類: '+str(state['category'])+'\\n稀有度: 稀有\\nKnown Map\\n--------')
-    results.append({'outcome':outcome,'events':events,'batchAccepted':not bool(batch.get('error')),'copiedName':ns['detected_item_name'](header)})
+    mod.is_running=True
+    mod.fatal_error_reason=''
+    mod.apply_currency=None
+    mod.apply_currency_and_read=apply
+    mod.stash_item=lambda x,y:events.append('stash')
+    mod.check_map_base=lambda value:value.get('good',False)
+    mod.check_map_mods=lambda value:value.get('good',False)
+    outcome=mod.process_single_map(dict(state),10,20)
+    mod.read_and_parse=lambda *args,**kwargs:'request'
+    mod.wait_for_parse_result=lambda request:dict(state)
+    batch=mod.read_current_rolling_target(10,20,attempts=1)
+    header=mod.copied_item_header('物品種類: '+str(state['category'])+'\\n稀有度: 稀有\\nKnown Map\\n--------')
+    results.append({'outcome':outcome,'events':events,'batchAccepted':not bool(batch.get('error')),'copiedName':mod.detected_item_name(header)})
 clipboard={'sequence':1,'currency':None,'failure':None}
 def move(x,y):
-    clipboard['currency']=next(currency for currency,position in ns['currency_positions'].items() if position=={'x':x,'y':y})
+    clipboard['currency']=next(currency for currency,position in mod.currency_positions.items() if position=={'x':x,'y':y})
     return True
 def copy(*args,**kwargs):
     clipboard['sequence']+=1
-    name=ns['currency_expected_names'][clipboard['currency']]
+    name=mod.currency_expected_names[clipboard['currency']]
     if isinstance(name,list): name=name[0]
     return '物品種類: 可堆疊通貨\\n稀有度: 通貨\\n'+name+'[1c]\\n--------'
 def fail(currency,reason,actual='',failure_code='CONFIGURATION_MISSING'):
     clipboard['failure']=failure_code
     return False
-ns.update(verified_currency_types=set(),GetClipboardSequenceNumber=lambda:clipboard['sequence'],move_mouse=move,pyperclip=types.SimpleNamespace(paste=lambda:''),send_copy_command=copy,fail_currency_preflight=fail)
-preflight=ns['preflight_required_currencies']()
+mod.verified_currency_types=set()
+mod.GetClipboardSequenceNumber=lambda:clipboard['sequence']
+mod.move_mouse=move
+mod.pyperclip=types.SimpleNamespace(paste=lambda:'')
+mod.send_copy_command=copy
+mod.fail_currency_preflight=fail
+preflight=mod.preflight_required_currencies()
 def wrong_copy(*args,**kwargs):
     clipboard['sequence']+=1
     return 'Item Class: Maps (Uber)\\nRarity: Normal\\nKnown Map\\n--------'
-ns['send_copy_command']=wrong_copy
-wrong_preflight=ns['preflight_required_currencies']()
-print(json.dumps({'results':results,'requiredCurrencies':ns['required_currency_types'],'preflight':preflight,'wrongPreflight':wrong_preflight,'wrongCode':clipboard['failure']},ensure_ascii=False))`
+mod.send_copy_command=wrong_copy
+wrong_preflight=mod.preflight_required_currencies()
+print(json.dumps({'results':results,'requiredCurrencies':mod.required_currency_types,'preflight':preflight,'wrongPreflight':wrong_preflight,'wrongCode':clipboard['failure']},ensure_ascii=False))`
   const result=spawnSync(pythonPath,['-'],{input:code,encoding:'utf8',env:{...process.env,PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',PYTHONDONTWRITEBYTECODE:'1'}})
   assert.equal(result.status,0,result.stderr)
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
@@ -652,7 +663,7 @@ test('国际服加载与导入地图及契约预设时保留中文黑白名单�
 })
 
 test('国际服保留中文黑白名单时 Python 地图制作脚本可匹配英文词缀并保留中文统计键名', () => {
-  const script = generateMapRollingScript({
+  const runtimeConfig = buildMapRollingRuntimeConfig({
     serverId: 'international',
     localizationSnapshot: {},
     globalShortcuts: { end: 'F12' },
@@ -671,21 +682,19 @@ test('国际服保留中文黑白名单时 Python 地图制作脚本可匹配英
         optionalStats: {}
       }
     }
-  }, template)
-  const code = `import ast, json
-tree = ast.parse(${JSON.stringify(script)})
-ns = {'json': json}
-for node in tree.body:
-    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'map_config' for t in node.targets):
-        exec(compile(ast.Module(body=[node], type_ignores=[]), 'generated.py', 'exec'), ns)
-    if isinstance(node, ast.FunctionDef) and node.name in ('map_term_matches', 'expanded_map_terms', 'map_rule_matches', '_map_term_matches_any', 'has_map_whitelist_match', 'has_map_blacklist_match', 'check_map_required_mods', 'check_map_mods', 'count_affix_stats'):
-        exec(compile(ast.Module(body=[node], type_ignores=[]), 'generated.py', 'exec'), ns)
+  })
+  const code = `import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('map_tpl', ${JSON.stringify(templatePath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
 black_item = {'explicitMods': ['Rare Monsters have Volatile Cores']}
 white_item = {'explicitMods': ['Monsters have 50% chance to Avoid Elemental Ailments']}
-black_ok = ns['check_map_mods'](black_item)
-white_ok = ns['check_map_mods'](white_item)
-black_stats, _ = ns['count_affix_stats'](black_item)
-_, white_stats = ns['count_affix_stats'](white_item)
+black_ok = mod.check_map_mods(black_item)
+white_ok = mod.check_map_mods(white_item)
+black_stats, _ = mod.count_affix_stats(black_item)
+_, white_stats = mod.count_affix_stats(white_item)
 print(json.dumps({'black_ok': black_ok, 'white_ok': white_ok, 'black_stats': black_stats, 'white_stats': white_stats}, ensure_ascii=False))`
   const result = spawnSync(pythonPath, ['-'], {
     input: code,
@@ -827,9 +836,9 @@ def _explicit_affix_count(result):
 
 test('顶部配置栏崇高石位于瓦尔左侧、带问号说明与双模式，并提供黑白名单优先级切换', () => {
   const header = readFileSync(new URL('../src/domains/map/components/MapRollingHeader.vue', import.meta.url), 'utf8')
-  const exalted = header.indexOf('v-model="profile.exalted.enabled"')
-  const vaal = header.indexOf('v-model="profile.vaal.enabled"')
-  const stash = header.indexOf('v-model="profile.autoStash"')
+  const exalted = header.indexOf('profile.exalted?.enabled')
+  const vaal = header.indexOf('profile.vaal?.enabled')
+  const stash = header.indexOf('profile.autoStash')
   assert.ok(exalted >= 0 && exalted < vaal && vaal < stash)
   assert.match(header, /crafting-currency\/exalted\.png/)
   assert.match(header, /达标后补满/)
@@ -1117,7 +1126,14 @@ print(json.dumps({
 })
 
 test('通货耗尽智能停止：库存归零前置核验、点金耗尽防误重铸、unchanged 实时反查耗尽立即停机', () => {
-  const depletionBlock = block('def parse_currency_stack_size(', 'def _quick_probe_currency_at_position(')
+  const commonSource = readFileSync(new URL('../src/assets/scripts/poe_runtime_common.py', import.meta.url), 'utf8')
+  const stackStart = commonSource.indexOf('def parse_currency_stack_size(')
+  const stackEnd = commonSource.indexOf('def copied_item_header(', stackStart)
+  assert.ok(stackStart > 0 && stackEnd > stackStart, 'poe_runtime_common.py 缺少 parse_currency_stack_size')
+  const stackRegexLine = commonSource.match(/^_STACK_SIZE_RE\s*=.*$/m)?.[0]
+  assert.ok(stackRegexLine, 'poe_runtime_common.py 缺少 _STACK_SIZE_RE')
+  const parseStackBlock = `${stackRegexLine}\n${commonSource.slice(stackStart, stackEnd)}`
+  const depletionBlock = block('def record_currency_stack_size(', 'def _quick_probe_currency_at_position(')
   const processBlock = block('def _explicit_affix_count(', 'def read_and_parse(')
   const modHelpers = block('def map_term_matches(', 'def count_affix_stats(')
   const result = runPython(`
@@ -1128,6 +1144,7 @@ currency_positions = {"scouring": {"x": 10, "y": 10}, "alchemy": {"x": 20, "y": 
 currency_remaining_counts = {}
 last_currency_error = None
 STALE_COPY_BACKOFF_SECONDS = 0
+${parseStackBlock}
 ${depletionBlock}
 ${processBlock}
 ${modHelpers}
@@ -1478,8 +1495,10 @@ test('地图洗练启动时只校验游戏前台，再执行鼠标与复制操�
 })
 
 test('地图洗练不再自行枚举和激活窗口，只保留标题与进程双重前台门禁', () => {
-  assert.match(mapTemplate, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile"\)/)
-  assert.match(mapTemplate, /def window_matches_game\([\s\S]*window_process_name/)
+  const commonTemplate = readFileSync(new URL('../src/assets/scripts/poe_runtime_common.py', import.meta.url), 'utf8')
+  assert.match(commonTemplate, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile"\)/)
+  assert.match(commonTemplate, /def inspect_window_match\([\s\S]*window_process_name[\s\S]*def window_matches_game\(hwnd\):[\s\S]*inspect_window_match\(hwnd\)/)
+  assert.match(mapTemplate, /from poe_runtime_common import[\s\S]*GAME_WINDOW_TITLES[\s\S]*window_matches_game/)
   assert.doesNotMatch(mapTemplate, /def (?:find_game_window|focus_game_window)|SetForegroundWindow/)
 
   const start = mapTemplate.indexOf('def start_map_rolling():')

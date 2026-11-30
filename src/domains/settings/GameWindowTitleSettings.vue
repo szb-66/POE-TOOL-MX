@@ -3,8 +3,8 @@
     <h4 class="section-subtitle">游戏窗口名称</h4>
     <div class="title-list">
       <div
-        v-for="(title, index) in drafts"
-        :key="index"
+        v-for="(item, index) in drafts"
+        :key="item.id"
         class="title-row"
         @dragover.prevent
         @drop="dropTitle(index)"
@@ -18,7 +18,7 @@
         >⋮⋮</span>
         <span class="priority">{{ index + 1 }}</span>
         <el-input
-          v-model="drafts[index]"
+          v-model="item.value"
           maxlength="120"
           :disabled="saving"
           @blur="commitEdit"
@@ -46,10 +46,10 @@
 
     <h4 class="section-subtitle process-title">客户端进程名</h4>
     <div class="title-list">
-      <div v-for="(processName, index) in processDrafts" :key="index" class="process-row">
+      <div v-for="(item, index) in processDrafts" :key="item.id" class="process-row">
         <span class="priority">{{ index + 1 }}</span>
         <el-input
-          v-model="processDrafts[index]"
+          v-model="item.value"
           maxlength="120"
           :disabled="saving"
           @blur="commitProcessEdit"
@@ -81,26 +81,38 @@
 import { ref, watch } from 'vue'
 import { useSettingsStore } from './settingsStore'
 
+let nextDraftRowId = 1
+function createDraftRows(values = [], prefix = 'row') {
+  return values.map(value => ({ id: `${prefix}_${nextDraftRowId++}`, value }))
+}
+
+function syncDraftRows(currentRows, nextValues, prefix) {
+  if (currentRows.length === nextValues.length && currentRows.every((row, index) => row.value === nextValues[index])) {
+    return currentRows
+  }
+  return createDraftRows(nextValues, prefix)
+}
+
 const settingsStore = useSettingsStore()
-const drafts = ref([...settingsStore.gameWindowTitles])
-const processDrafts = ref([...settingsStore.gameWindowProcessNames])
+const drafts = ref(createDraftRows(settingsStore.gameWindowTitles, 'title'))
+const processDrafts = ref(createDraftRows(settingsStore.gameWindowProcessNames, 'proc'))
 const newTitle = ref('')
 const newProcessName = ref('')
 const dragIndex = ref(-1)
 const saving = ref(false)
 
 watch(() => settingsStore.gameWindowTitles, value => {
-  if (!saving.value) drafts.value = [...value]
+  if (!saving.value) drafts.value = syncDraftRows(drafts.value, value, 'title')
 }, { deep: true })
 
 watch(() => settingsStore.gameWindowProcessNames, value => {
-  if (!saving.value) processDrafts.value = [...value]
+  if (!saving.value) processDrafts.value = syncDraftRows(processDrafts.value, value, 'proc')
 }, { deep: true })
 
 async function commit(titles) {
   if (saving.value) return false
   saving.value = true
-  const previous = [...settingsStore.gameWindowTitles]
+  const previous = createDraftRows(settingsStore.gameWindowTitles, 'title')
   try {
     const result = await settingsStore.updateGameWindowTitles(titles)
     if (!result.success) {
@@ -108,7 +120,7 @@ async function commit(titles) {
       ElMessage.error(result.error)
       return false
     }
-    drafts.value = [...result.titles]
+    drafts.value = syncDraftRows(drafts.value, result.titles, 'title')
     return true
   } finally {
     saving.value = false
@@ -116,8 +128,9 @@ async function commit(titles) {
 }
 
 function commitEdit() {
-  if (drafts.value.every((title, index) => title === settingsStore.gameWindowTitles[index])) return
-  void commit(drafts.value)
+  const values = drafts.value.map(item => item.value)
+  if (values.length === settingsStore.gameWindowTitles.length && values.every((title, index) => title === settingsStore.gameWindowTitles[index])) return
+  void commit(values)
 }
 
 async function addTitle() {
@@ -139,17 +152,18 @@ function startDrag(index) {
 
 function dropTitle(index) {
   if (dragIndex.value < 0 || dragIndex.value === index || saving.value) return
-  const titles = [...settingsStore.gameWindowTitles]
-  const [moved] = titles.splice(dragIndex.value, 1)
-  titles.splice(index, 0, moved)
+  const rows = [...drafts.value]
+  const [moved] = rows.splice(dragIndex.value, 1)
+  rows.splice(index, 0, moved)
+  drafts.value = rows
   dragIndex.value = -1
-  void commit(titles)
+  void commit(rows.map(item => item.value))
 }
 
 async function commitProcessNames(processNames) {
   if (saving.value) return false
   saving.value = true
-  const previous = [...settingsStore.gameWindowProcessNames]
+  const previous = createDraftRows(settingsStore.gameWindowProcessNames, 'proc')
   try {
     const result = await settingsStore.updateGameWindowProcessNames(processNames)
     if (!result.success) {
@@ -157,7 +171,7 @@ async function commitProcessNames(processNames) {
       ElMessage.error(result.error)
       return false
     }
-    processDrafts.value = [...result.processNames]
+    processDrafts.value = syncDraftRows(processDrafts.value, result.processNames, 'proc')
     return true
   } finally {
     saving.value = false
@@ -165,8 +179,9 @@ async function commitProcessNames(processNames) {
 }
 
 function commitProcessEdit() {
-  if (processDrafts.value.every((processName, index) => processName === settingsStore.gameWindowProcessNames[index])) return
-  void commitProcessNames(processDrafts.value)
+  const values = processDrafts.value.map(item => item.value)
+  if (values.length === settingsStore.gameWindowProcessNames.length && values.every((processName, index) => processName === settingsStore.gameWindowProcessNames[index])) return
+  void commitProcessNames(values)
 }
 
 async function addProcessName() {

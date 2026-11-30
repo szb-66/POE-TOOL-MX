@@ -76,15 +76,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('configuration-guide:requested', listener)
   },
   reportStartupEvent: (event) => ipcRenderer.send('startup-report', event),
-  executePython: (scriptPath, args) => {
-    return ipcRenderer.invoke('execute-python', scriptPath, args)
-  },
-  saveFile: (filePath, content) => {
-    return ipcRenderer.invoke('save-file', filePath, content)
-  },
-  readFile: (filePath) => {
-    return ipcRenderer.invoke('read-file', filePath)
-  },
   stopScript: () => {
     return ipcRenderer.invoke('stop-script')
   },
@@ -178,37 +169,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickStashTabRootRegion: () => ipcRenderer.invoke('stash-tabs-pick-root-region'),
   previewStashTabs: (config) => ipcRenderer.invoke('stash-tabs-preview', config),
   onShortcutTriggered: (callback) => {
-    ipcRenderer.on('shortcut-triggered', (event, accelerator) => {
-      callback(accelerator)
-    })
+    const listener = (_event, accelerator) => callback(accelerator)
+    ipcRenderer.on('shortcut-triggered', listener)
+    return () => ipcRenderer.removeListener('shortcut-triggered', listener)
   },
   initShortcutsFromSettings: (shortcuts, options = {}) => {
     return ipcRenderer.invoke('init-shortcuts-from-settings', shortcuts, options)
   },
   onInitShortcuts: (callback) => {
-    ipcRenderer.on('init-shortcuts', () => {
-      callback()
-    })
+    const listener = () => callback()
+    ipcRenderer.on('init-shortcuts', listener)
+    return () => ipcRenderer.removeListener('init-shortcuts', listener)
   },
   onPythonScriptOutput: (callback) => {
-    ipcRenderer.on('python-script-output', (event, data) => {
-      callback(data)
-    })
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('python-script-output', listener)
+    return () => ipcRenderer.removeListener('python-script-output', listener)
   },
   onUpdateOverlay: (callback) => {
-    ipcRenderer.on('update-overlay', (event, data) => {
-      callback(data)
-    })
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('update-overlay', listener)
+    return () => ipcRenderer.removeListener('update-overlay', listener)
   },
   onUpdateOverlaySettings: (callback) => {
-    ipcRenderer.on('update-overlay-settings', (event, settings) => {
-      callback(settings)
-    })
+    const listener = (_event, settings) => callback(settings)
+    ipcRenderer.on('update-overlay-settings', listener)
+    return () => ipcRenderer.removeListener('update-overlay-settings', listener)
   },
   onScriptStopped: (callback) => {
-    ipcRenderer.on('script-stopped', (event, data) => {
-      callback(data)
-    })
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('script-stopped', listener)
+    return () => ipcRenderer.removeListener('script-stopped', listener)
   },
   selectOverlayBackground: () => ipcRenderer.invoke('select-overlay-background'),
   importOverlayBackground: (sourcePath) => ipcRenderer.invoke('import-overlay-background', sourcePath),
@@ -241,10 +232,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   pickScreenCoordinate: () => ipcRenderer.invoke('pick-screen-coordinate'),
   pickScreenRegion: (options) => ipcRenderer.invoke('screen-picker-region', options),
-  getScreenPickerContext: () => ipcRenderer.invoke('screen-picker-context'),
-  submitScreenCoordinate: (point) => ipcRenderer.send('coordinate-picker-select', point),
-  submitScreenRegion: (rectangle) => ipcRenderer.send('screen-picker-region-select', rectangle),
-  cancelScreenCoordinatePicker: () => ipcRenderer.send('coordinate-picker-cancel'),
   pickPuzzleInventoryRegion: () => ipcRenderer.invoke('puzzle-pick-inventory-region'),
   pickPuzzleAtlasRegion: () => ipcRenderer.invoke('puzzle-pick-atlas-region'),
   pickPuzzleInventoryTabPoint: (page) => ipcRenderer.invoke('puzzle-pick-inventory-tab-point', page),
@@ -280,18 +267,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   moveCraftingOverlay: (drag) => ipcRenderer.send('crafting-overlay-move', drag),
   moveWindow: (x, y) => ipcRenderer.send('window-move', { x, y }),
   onWindowMaximized: (callback) => {
-    ipcRenderer.on('window-maximized', (event, isMaximized) => {
-      callback(isMaximized)
-    })
+    const listener = (_event, isMaximized) => callback(isMaximized)
+    ipcRenderer.on('window-maximized', listener)
+    return () => ipcRenderer.removeListener('window-maximized', listener)
   },
   // 调试覆盖层
   openDebugOverlay: () => ipcRenderer.invoke('open-debug-overlay'),
   closeDebugOverlay: () => ipcRenderer.invoke('close-debug-overlay'),
   updateDebugOverlay: (data) => ipcRenderer.invoke('update-debug-overlay', data),
   onUpdateDebugOverlay: (callback) => {
-    ipcRenderer.on('update-debug-overlay', (event, data) => {
-      callback(data)
-    })
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('update-debug-overlay', listener)
+    return () => ipcRenderer.removeListener('update-debug-overlay', listener)
   },
   // 背包自动入库
   startBagDetection: (config) => ipcRenderer.invoke('start-bag-detection', config),
@@ -428,6 +415,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('faustus-event', listener)
     return () => ipcRenderer.removeListener('faustus-event', listener)
   },
+  // 国际服仓库资产统计
+  stashValuation: Object.fromEntries([
+    ['getState', 'stash-valuation:get-state'],
+    ['listTabs', 'stash-valuation:list-tabs'],
+    ['refreshPrices', 'stash-valuation:refresh-prices'],
+    ['scan', 'stash-valuation:scan'],
+    ['cancelScan', 'stash-valuation:cancel-scan'],
+    ['savePreferences', 'stash-valuation:save-preferences'],
+    ['setOverride', 'stash-valuation:set-override'],
+    ['removeOverride', 'stash-valuation:remove-override'],
+    ['setExcluded', 'stash-valuation:set-excluded'],
+    ['listSnapshots', 'stash-valuation:list-snapshots'],
+    ['getSnapshot', 'stash-valuation:get-snapshot'],
+    ['deleteSnapshot', 'stash-valuation:delete-snapshot'],
+    ['renameSnapshot', 'stash-valuation:rename-snapshot'],
+    ['fetchSellComparison', 'stash-valuation:fetch-sell-comparison'],
+    ['cancelSellComparison', 'stash-valuation:cancel-sell-comparison']
+  ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+  onStashValuationProgress: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('stash-valuation:progress', listener)
+    return () => ipcRenderer.removeListener('stash-valuation:progress', listener)
+  },
   updateJunfengRuntime: (runtime) => ipcRenderer.invoke('junfeng-runtime-update', runtime),
   previewJunfeng: () => ipcRenderer.invoke('junfeng-preview'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),
@@ -495,6 +505,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   editMapTrackerRun: (id, input) => ipcRenderer.invoke('map-tracker:edit', id, input),
   deleteMapTrackerRun: (id, confirmed) => ipcRenderer.invoke('map-tracker:delete', id, confirmed),
   exportMapTrackerRuns: (input) => ipcRenderer.invoke('map-tracker:export', input),
+  startMapTrackerSession: () => ipcRenderer.invoke('map-tracker:start-session'),
+  refreshMapTrackerPrices: (payload) => ipcRenderer.invoke('map-tracker:refresh-prices', payload),
+  listMapTrackerLeagues: () => ipcRenderer.invoke('map-tracker:list-leagues'),
+  setMapTrackerOverride: (payload) => ipcRenderer.invoke('map-tracker:set-override', payload),
+  setMapTrackerExcluded: (payload) => ipcRenderer.invoke('map-tracker:set-excluded', payload),
+  addMapTrackerManualLoot: (runId, entry) => ipcRenderer.invoke('map-tracker:manual-loot-add', runId, entry),
+  removeMapTrackerManualLoot: (runId, entryId) => ipcRenderer.invoke('map-tracker:manual-loot-remove', runId, entryId),
   controlMapTrackerOverlay: (action) => ipcRenderer.invoke('map-tracker:overlay', action),
   moveMapTrackerOverlay: (point) => ipcRenderer.send('map-tracker:overlay-move', point),
   onMapTrackerSnapshot: (callback) => {

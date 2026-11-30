@@ -57,7 +57,7 @@
 <script setup>
 import { computed } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
-import { affixTierItemLevelLabel } from '../affixConfig.js'
+import { affixTierItemLevelLabel } from '../../../../shared/affixConfig.js'
 
 const props = defineProps({
   condition: { type: Object, required: true },
@@ -65,7 +65,7 @@ const props = defineProps({
   fetchSuggestions: { type: Function, required: true }
 })
 
-const emit = defineEmits(['select', 'change', 'remove'])
+const emit = defineEmits(['update:condition', 'select', 'change', 'remove'])
 
 const isCatalog = computed(() => props.condition.kind === 'catalog')
 const isClusterNotable = computed(() => props.condition.source === 'clusterNotable')
@@ -75,28 +75,32 @@ const tierOptions = computed(() => !isCatalog.value || isClusterNotable.value ? 
 
 function updateKeyword(value) {
   const changedCatalogText = props.condition.kind === 'catalog' && value !== props.condition.keyword
-  props.condition.keyword = value
-  props.condition.displayName = value
-  if (changedCatalogText) {
-    props.condition.kind = 'keyword'
-    props.condition.effectPattern = ''
-    props.condition.affixType = ''
-    props.condition.source = ''
-    props.condition.sourceLabel = ''
-    props.condition.profileId = ''
-    props.condition.applicableLabel = ''
-    props.condition.minTier = null
-    props.condition.tiers = []
+  const next = {
+    ...props.condition,
+    keyword: value,
+    displayName: value
   }
+  if (changedCatalogText) {
+    next.kind = 'keyword'
+    next.effectPattern = ''
+    next.affixType = ''
+    next.source = ''
+    next.sourceLabel = ''
+    next.profileId = ''
+    next.applicableLabel = ''
+    next.minTier = null
+    next.tiers = []
+  }
+  emit('update:condition', next)
 }
 
 function updateEnabled(value) {
-  props.condition.enabled = value
+  emit('update:condition', { ...props.condition, enabled: value })
   emit('change')
 }
 
 function updateMinTier(value) {
-  props.condition.minTier = value
+  emit('update:condition', { ...props.condition, minTier: value })
 }
 
 function suggestionSummary(item) {

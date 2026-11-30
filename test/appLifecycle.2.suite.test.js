@@ -21,9 +21,11 @@ import _m2_path from 'node:path'
 import _m2_vm from 'node:vm'
 import { EventEmitter as _m2_EventEmitter } from 'node:events'
 import * as _m2_combatConfig from '../shared/combatAssist.js'
-import { normalizeAutomationTiming as _m2_normalizeAutomationTiming, pythonAutomationTiming as _m2_pythonAutomationTiming } from '../src/utils/operationDelay.js'
+import { normalizeAutomationTiming as _m2_normalizeAutomationTiming, pythonAutomationTiming as _m2_pythonAutomationTiming } from '../shared/operationDelay.js'
 import { serverContext as _m2_serverContext } from '../shared/serverMode.js'
 import { installServerIpcPolicy as _m2_installServerIpcPolicy } from '../electron/modules/app/serverIpcPolicy.js'
+import { fileURLToPath as _m2_fileURLToPath } from 'node:url'
+import { createEventLineParser as _m2_createEventLineParser, createTailBuffer as _m2_createTailBuffer } from '../electron/modules/python/pythonEventProcess.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import { createSectionDescriptorRegistry as _m3_createSectionDescriptorRegistry } from '../src/domains/settings/configTransfer/descriptors.js'
@@ -298,7 +300,11 @@ function createHarness(t, controller = null, options = {}) {
   const killedPids = []
   const trustedTemplate = fs.readFileSync(templateUrl, 'utf8')
   const sandbox = {
-    fs, path, URL, structuredClone, process, console,
+    fs, path, URL, Buffer, setTimeout, clearTimeout, structuredClone, process, console,
+    app: { isPackaged: false },
+    fileURLToPath: _m2_fileURLToPath,
+    createEventLineParser: _m2_createEventLineParser,
+    createTailBuffer: _m2_createTailBuffer,
     ...combatConfig, normalizeAutomationTiming, pythonAutomationTiming,
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
     spawnOperationProcess: ({ pythonPath, scriptPath, args = [], fallbackSpawn }) => fallbackSpawn(pythonPath, [scriptPath, ...args]),
@@ -452,7 +458,8 @@ test('采样及三种战斗操作忽略注入的Python正文和脚本路径，�
   assert.deepEqual(harness.activations, ['combat-sample-pixel', 'combat-portal'])
   assert.deepEqual(harness.launches[0].config, { point: { x: -20, y: 30 } })
   assert.equal(fs.existsSync(untrustedPath), false)
-  assert.equal(fs.readFileSync(path.join(harness.directory, 'combat_assist.py'), 'utf8'), harness.trustedTemplate)
+  assert.equal(fs.existsSync(path.join(harness.directory, 'combat_assist.py')), false)
+  assert.ok(harness.launches.every(launch => launch.args[0].endsWith('combat_assist_template.py')))
 })
 
 test('自动战斗被动喝药与主动循环开启和关闭不触发前台窗口激活', async t => {
@@ -496,7 +503,7 @@ test('非法采样坐标在激活窗口、写脚本和启动进程前拒绝', as
 
 test('内置战斗模板随应用资源一起分发', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.ok(manifest.build.files.includes('src/assets/scripts/combat_assist_template.py'))
+  assert.ok(manifest.build.extraResources.some(item => item.from === 'src/assets/scripts/combat_assist_template.py'))
 })
 })()
 
@@ -817,24 +824,28 @@ await (async () => {
   const readFileSync = _m7_readFileSync
   const test = _m7_test
 const managerSource = readFileSync(
-  new URL('../electron/modules/window/manager.js', import.meta.url),
+  new URL('../electron/modules/window/mainWindow.js', import.meta.url),
+  'utf8'
+)
+const createAppWindowSource = readFileSync(
+  new URL('../electron/modules/window/createAppWindow.js', import.meta.url),
   'utf8'
 )
 
 test('开发环境启动不会无条件展开 DevTools', () => {
-  const startupBranch = managerSource.match(
-    /if \(process\.env\.NODE_ENV === 'development' && devServerUrl\) \{([\s\S]*?)\n  \} else \{/
+  const startupBranch = createAppWindowSource.match(
+    /if \(process\.env\.NODE_ENV === 'development' && devServerUrl\) \{([\s\S]*?)\n  \}/
   )
 
   assert.ok(startupBranch, '应保留开发服务器加载分支')
-  assert.match(startupBranch[1], /mainWindow\.loadURL\(devServerUrl\)/)
+  assert.match(startupBranch[1], /window\.loadURL/)
   assert.doesNotMatch(startupBranch[1], /openDevTools/)
 })
 
 test('仍可通过显式调试模式操作打开 DevTools', () => {
   assert.match(
     managerSource,
-    /export function setDevToolsVisible\(visible\)[\s\S]*?openDevTools\(\{ mode: 'right', activate: true \}\)/
+    /function setDevToolsVisible\(visible\)[\s\S]*?openDevTools\(\{ mode: 'right', activate: true \}\)/
   )
 })
 })()

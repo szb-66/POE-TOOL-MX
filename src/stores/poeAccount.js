@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '../api/electron.js'
@@ -24,16 +24,21 @@ export function migratePoeCnAccountSettings(storage = localStorage) {
   const price = read(PRICE_STORAGE_KEY)
   const league = String(shared.league || chaos.league || price.league || '')
 
+  let migratedFromLegacy = false
   if ('league' in chaos) {
     delete chaos.league
     storage.setItem(CHAOS_STORAGE_KEY, JSON.stringify(chaos))
+    migratedFromLegacy = true
   }
   if ('league' in price) {
     delete price.league
     storage.setItem(PRICE_STORAGE_KEY, JSON.stringify(price))
+    migratedFromLegacy = true
   }
   const migrated = { league }
-  storage.setItem(STORAGE_KEY, JSON.stringify(migrated))
+  if (migratedFromLegacy) {
+    storage.setItem(STORAGE_KEY, JSON.stringify(migrated))
+  }
   return migrated
 }
 
@@ -74,7 +79,13 @@ export const usePoeAccountStore = defineStore('poeAccount', () => {
     unwrap(await electronApi.poeAccount.setLeague(league))
     settings.value.league = league
     saveSettings()
-    for (const listener of leagueChangeListeners) await listener(league)
+    for (const listener of [...leagueChangeListeners]) {
+      try {
+        await listener(league)
+      } catch (caught) {
+        console.warn('[poeAccount] 赛季变更监听回调执行异常:', caught)
+      }
+    }
     return league
   }
 

@@ -17,9 +17,12 @@ import numpy as np
 # The bundled Windows runtime uses an isolated _pth and does not implicitly
 # add the script directory, unlike the development system Python.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
 from sanctum_tooltip import icon_candidates
 from sanctum_frames import FramePool, open_mapping, frame_view
 from interface_titles import match_titles, unique_title
+
+ensure_utf8_stdio()
 
 
 class NativeError(Exception):

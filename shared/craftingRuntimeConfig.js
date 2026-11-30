@@ -1,0 +1,391 @@
+import {
+  normalizeAutomationTiming,
+  pythonAutomationTiming
+} from './operationDelay.js'
+import { normalizeEmptySlotThreshold } from './inventorySettings.js'
+import {
+  buildCraftingCurrencyPreflight,
+  buildMapCurrencyPreflight,
+  currencyExpectedNames
+} from './currencyPreflight.js'
+import { eldritchCurrencyType } from './eldritchConfig.js'
+import { enabledAffixGroupItemLevelRequirements } from './affixConfig.js'
+import { getServer } from './serverMode.js'
+import { CRAFTING_CURRENCY_BY_KEY } from './craftingCurrencyCatalog.js'
+import { expandMapAffixTermForMatching } from './crossServerMapAffix.js'
+
+const STOP_SHORTCUT_PATTERN = /^(?:(?:ctrl|control|alt|shift|commandorcontrol|cmdorctrl|meta|super)\+)*(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|num(?:pad)?[0-9]|space|enter|return|esc|escape|tab|up|down|left|right|pageup|pagedown|home|end|insert)$/i
+
+function buildMapTermExpansions(mapConfig = {}) {
+  const targetKind = ['chart', 'heist'].includes(mapConfig.targetKind) ? mapConfig.targetKind : 'atlas'
+  const match = mapConfig.match || {}
+  const terms = [...new Set([
+    ...(match.blacklist || []),
+    ...(match.requiredMods || []),
+    ...(match.whitelist || [])
+  ].filter(term => typeof term === 'string' && term))]
+  return Object.fromEntries(terms.map(term => [term, expandMapAffixTermForMatching(term, targetKind)]))
+}
+
+// 国际服客户端可能已安装汉化但助手侧词库未激活（或由其他工具汉化），复制文本仍是中文。
+// 因此通货身份始终接受助手内置的中文名，再叠加目标服规范名与当前词库别名。
+export function runtimeCurrencyNames(serverId, snapshot) {
+  return Object.fromEntries(Object.entries(currencyExpectedNames(serverId)).map(([id, name]) => {
+    const aliases = Object.entries(snapshot?.nameAliases || {})
+      .filter(([, canonical]) => canonical === name)
+      .map(([alias]) => alias)
+    return [id, [...new Set([name, CRAFTING_CURRENCY_BY_KEY.get(id)?.name, ...aliases].filter(Boolean))]]
+  }))
+}
+
+function validateFilePath(value) {
+  if (typeof value !== 'string' || !value || /["\r\n\0]/.test(value)) {
+    throw new Error('脚本通信路径无效')
+  }
+  return value
+}
+
+function normalizeSocketCount(value = 0) {
+  const count = Number(value)
+  if (!Number.isInteger(count) || count < 0 || count > 6) {
+    throw new Error('插槽数量必须是 0 至 6 的整数')
+  }
+  return count
+}
+
+export function toPynputHotkey(shortcut) {
+  if (!shortcut) return null
+  const parts = String(shortcut).split('+').map(p => p.trim())
+  return parts.map(part => {
+    const lower = part.toLowerCase()
+    switch (lower) {
+      case 'commandorcontrol':
+      case 'cmdorctrl':
+      case 'control':
+      case 'ctrl':
+        return '<ctrl>'
+      case 'alt':
+        return '<alt>'
+      case 'shift':
+        return '<shift>'
+      case 'meta':
+      case 'super':
+      case 'cmd':
+        return '<cmd>'
+      case 'space':
+        return '<space>'
+      case 'enter':
+      case 'return':
+        return '<enter>'
+      case 'esc':
+      case 'escape':
+        return '<esc>'
+      case 'tab':
+        return '<tab>'
+      case 'up':
+        return '<up>'
+      case 'down':
+        return '<down>'
+      case 'left':
+        return '<left>'
+      case 'right':
+        return '<right>'
+      default:
+        if (/^f\d+$/.test(lower)) return `<${lower}>`
+        return lower
+    }
+  }).join('+')
+}
+
+export function normalizeStopShortcut(globalShortcuts) {
+  const stopShortcut = String(globalShortcuts?.end || '').trim()
+  if (!stopShortcut) throw new Error('全局紧急停止快捷键不能为空')
+  if (!STOP_SHORTCUT_PATTERN.test(stopShortcut)) {
+    throw new Error('全局紧急停止快捷键格式无效')
+  }
+  return {
+    stop: stopShortcut,
+    pynputStop: toPynputHotkey(stopShortcut)
+  }
+}
+
+function normalizeCurrencyPositions(currencyPositions) {
+  const safeCurrencyPositions = {}
+  if (currencyPositions && typeof currencyPositions === 'object') {
+    for (const [key, val] of Object.entries(currencyPositions)) {
+      if (val && typeof val === 'object') {
+        safeCurrencyPositions[key] = {
+          x: Math.floor(Number(val.x) || 0),
+          y: Math.floor(Number(val.y) || 0)
+        }
+      }
+    }
+  }
+  return safeCurrencyPositions
+}
+
+function normalizeDpiScaleFactor(dpiScale) {
+  return Math.min(3, Math.max(1, Number(dpiScale) || 1))
+}
+
+function normalizeBatchConfig(batchConfig, affixItemLevelRequirements) {
+  const safeBatchConfig = batchConfig?.enabled ? (
+    batchConfig.mode === 'auto-scan'
+      ? {
+          enabled: true,
+          mode: 'auto-scan',
+          batchId: String(batchConfig.batchId || ''),
+          categoryIds: [...new Set((batchConfig.categoryIds || []).map(String).filter(Boolean))],
+          completedIds: [],
+          skippedIds: [],
+          targets: [],
+          inventory: {
+            startPos: {
+              x: Math.floor(Number(batchConfig.inventory?.startPos?.x) || 0),
+              y: Math.floor(Number(batchConfig.inventory?.startPos?.y) || 0)
+            },
+            slotSize: {
+              w: Math.floor(Number(batchConfig.inventory?.slotSize?.w) || 0),
+              h: Math.floor(Number(batchConfig.inventory?.slotSize?.h) || 0)
+            }
+          }
+        }
+      : {
+          enabled: true,
+          mode: 'snapshot',
+          batchId: String(batchConfig.batchId || ''),
+          scanId: String(batchConfig.scanId || ''),
+          snapshotFingerprint: String(batchConfig.snapshotFingerprint || ''),
+          recovering: Boolean(batchConfig.recovering),
+          completedIds: (batchConfig.completedIds || []).map(String),
+          skippedIds: (batchConfig.skippedIds || []).map(String),
+          targets: (batchConfig.targets || []).map((target) => ({
+            id: String(target.id || ''),
+            categoryId: String(target.categoryId || ''),
+            baseType: String(target.baseType || ''),
+            displayName: String(target.displayName || target.baseType || ''),
+            x: Number(target.x),
+            y: Number(target.y),
+            width: Number(target.width),
+            height: Number(target.height),
+            footprintSource: String(target.footprintSource || ''),
+            position: {
+              x: Math.floor(Number(target.position?.x) || 0),
+              y: Math.floor(Number(target.position?.y) || 0)
+            }
+          }))
+        }
+  ) : { enabled: false, mode: 'snapshot', targets: [] }
+
+  safeBatchConfig.affixItemLevelRequirements = affixItemLevelRequirements
+  return safeBatchConfig
+}
+
+/**
+ * 构建物品制作固定 Python 模板的结构化 JSON 运行配置。
+ */
+export function buildCraftingRuntimeConfig(config = {}) {
+  const {
+    serverId = 'cn',
+    language = getServer(serverId).language,
+    globalShortcuts,
+    currencyPositions,
+    operationDelayMs,
+    fixedTiming = {},
+    itemPosition,
+    actionPosition = { x: 0, y: 0 },
+    craftingKind = 'general',
+    preset = {},
+    batchConfig = null,
+    filePaths,
+    stashTabSelection = { enabled: false },
+    dpiScale = 1.0,
+    localizationSnapshot = null
+  } = config
+
+  getServer(serverId)
+  if (!['en', 'zh-CN'].includes(language)) throw new Error('不支持的物品文本语言')
+  if (!['general', 'essence', 'harvest'].includes(craftingKind)) throw new Error('无效的物品制作类型')
+
+  const itemInfoFile = validateFilePath(filePaths?.itemInfoFile || 'temp/item_info.txt')
+  const itemInfoResultFile = validateFilePath(filePaths?.itemInfoResultFile || 'temp/item_info_result.json')
+  const normalizedTiming = normalizeAutomationTiming({ operationDelayMs, fixedTiming })
+  const normalizedStashTabSelection = {
+    ...stashTabSelection,
+    ...pythonAutomationTiming(normalizedTiming)
+  }
+  const shortcuts = normalizeStopShortcut(globalShortcuts)
+  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
+  const safeItemPosition = {
+    x: Math.floor(Number(itemPosition?.x) || 0),
+    y: Math.floor(Number(itemPosition?.y) || 0)
+  }
+  const safeActionPosition = {
+    x: Math.floor(Number(actionPosition?.x) || 0),
+    y: Math.floor(Number(actionPosition?.y) || 0)
+  }
+
+  const moduleTwo = preset?.moduleTwo || {}
+  const affixMode = ['alteration', 'chaos', 'alchemy'].includes(moduleTwo.mode) ? moduleTwo.mode : 'alteration'
+  const affixEnabled = Boolean(moduleTwo.enabled)
+
+  const moduleThree = preset?.moduleThree || {}
+  const socketEnabled = Boolean(moduleThree.enabled)
+  const socketCfg = socketEnabled
+    ? {
+        enabled: true,
+        socket: {
+          enabled: Boolean(moduleThree.socket?.enabled),
+          count: normalizeSocketCount(moduleThree.socket?.count)
+        },
+        link: {
+          enabled: Boolean(moduleThree.link?.enabled),
+          count: normalizeSocketCount(moduleThree.link?.count)
+        },
+        color: {
+          enabled: Boolean(moduleThree.color?.enabled),
+          red: normalizeSocketCount(moduleThree.color?.red),
+          green: normalizeSocketCount(moduleThree.color?.green),
+          blue: normalizeSocketCount(moduleThree.color?.blue)
+        }
+      }
+    : {
+        enabled: false,
+        socket: { enabled: false, count: 0 },
+        link: { enabled: false, count: 0 },
+        color: { enabled: false, red: 0, green: 0, blue: 0 }
+      }
+
+  const moduleEldritch = preset?.moduleEldritch || {}
+  const eldritchEnabled = Boolean(moduleEldritch.enabled)
+  const eldritchCfg = {
+    enabled: eldritchEnabled,
+    currency: eldritchEnabled ? eldritchCurrencyType(moduleEldritch) : ''
+  }
+
+  const affixItemLevelRequirements = craftingKind !== 'general' || affixEnabled
+    ? enabledAffixGroupItemLevelRequirements(moduleTwo.affixGroups)
+    : []
+
+  return {
+    schemaVersion: 1,
+    mode: 'items',
+    serverId,
+    language,
+    dpiScaleFactor: normalizeDpiScaleFactor(dpiScale),
+    filePaths: {
+      itemInfoFile,
+      itemInfoResultFile
+    },
+    timing: {
+      operationDelayMs: normalizedTiming.operationDelayMs,
+      fixedTiming: { ...normalizedTiming.fixedTiming }
+    },
+    shortcuts,
+    positions: {
+      currencies: safeCurrencyPositions,
+      item: safeItemPosition,
+      action: safeActionPosition
+    },
+    requiredCurrencyTypes: buildCraftingCurrencyPreflight(preset),
+    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot),
+    localizationSnapshot: localizationSnapshot && typeof localizationSnapshot === 'object' ? localizationSnapshot : {},
+    stashTabSelection: normalizedStashTabSelection,
+    craftingKind,
+    batchConfig: normalizeBatchConfig(batchConfig, affixItemLevelRequirements),
+    crafting: {
+      checkInitialItem: preset?.checkInitialItem !== false,
+      affix: {
+        enabled: affixEnabled,
+        mode: affixMode,
+        enableAugmentation: Boolean(moduleTwo.enableAugmentation),
+        enableRegal: Boolean(moduleTwo.enableRegal),
+        enableExalted: Boolean(moduleTwo.enableExalted),
+        enableBinding: Boolean(moduleTwo.enableBinding)
+      },
+      socket: socketCfg,
+      eldritch: eldritchCfg
+    }
+  }
+}
+
+/**
+ * 构建洗图固定 Python 模板的结构化 JSON 运行配置。
+ */
+export function buildMapRollingRuntimeConfig(config = {}) {
+  const {
+    serverId = 'cn',
+    language = getServer(serverId).language,
+    globalShortcuts,
+    currencyPositions,
+    inventory,
+    operationDelayMs,
+    fixedTiming = {},
+    mapConfig = {},
+    recovery = null,
+    filePaths,
+    stashTabSelection = { enabled: false },
+    dpiScale = 1.0,
+    localizationSnapshot = null
+  } = config
+
+  getServer(serverId)
+  if (!['en', 'zh-CN'].includes(language)) throw new Error('不支持的物品文本语言')
+
+  const itemInfoFile = validateFilePath(filePaths?.itemInfoFile || 'temp/item_info.txt')
+  const itemInfoResultFile = validateFilePath(filePaths?.itemInfoResultFile || 'temp/item_info_result.json')
+  const normalizedTiming = normalizeAutomationTiming({ operationDelayMs, fixedTiming })
+  const normalizedStashTabSelection = {
+    ...stashTabSelection,
+    ...pythonAutomationTiming(normalizedTiming)
+  }
+  const shortcuts = normalizeStopShortcut(globalShortcuts)
+  const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
+
+  const grid = mapConfig.grid || {}
+  const finalGridConfig = {
+    rows: grid.rows || 5,
+    cols: grid.cols || 12,
+    startX: inventory?.startPos?.x || 0,
+    startY: inventory?.startPos?.y || 0,
+    offsetX: inventory?.slotSize?.w || 0,
+    offsetY: inventory?.slotSize?.h || 0,
+    emptySlotThreshold: normalizeEmptySlotThreshold(inventory?.emptySlotThreshold)
+  }
+
+  const runtimeMapConfig = {
+    ...mapConfig,
+    serverId,
+    match: {
+      ...(mapConfig.match || {}),
+      termExpansions: buildMapTermExpansions(mapConfig)
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    mode: 'map',
+    serverId,
+    language,
+    dpiScaleFactor: normalizeDpiScaleFactor(dpiScale),
+    filePaths: {
+      itemInfoFile,
+      itemInfoResultFile
+    },
+    timing: {
+      operationDelayMs: normalizedTiming.operationDelayMs,
+      fixedTiming: { ...normalizedTiming.fixedTiming }
+    },
+    shortcuts,
+    positions: {
+      currencies: safeCurrencyPositions
+    },
+    requiredCurrencyTypes: buildMapCurrencyPreflight(mapConfig),
+    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot),
+    localizationSnapshot: localizationSnapshot && typeof localizationSnapshot === 'object' ? localizationSnapshot : {},
+    stashTabSelection: normalizedStashTabSelection,
+    gridConfig: finalGridConfig,
+    mapConfig: runtimeMapConfig,
+    recoveryConfig: recovery && typeof recovery === 'object' ? recovery : {}
+  }
+}

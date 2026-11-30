@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext'
+import { ensureSkillCatalogsLoaded } from '@/domains/story/skillCatalog'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useStoryTimerStore } from '@/stores/storyTimer'
 import {
@@ -346,6 +347,9 @@ export const useStoryStore = defineStore('story', () => {
 
   async function showOverlay(width = settings.storyOverlayWidth, opacity = settings.storyOverlayOpacity) {
     if (!hasOverlayModule.value) return { success: false, error: '请至少开启一个浮窗模块' }
+    if (settings.storyOverlaySkillsEnabled) {
+      await ensureSkillCatalogsLoaded().catch(() => {})
+    }
     const result = await electronApi.storyOverlay.open(
       JSON.parse(JSON.stringify(snapshot.value)),
       { width, opacity }

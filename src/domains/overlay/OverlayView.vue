@@ -31,7 +31,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, onMounted } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePresetStore } from '@/stores/preset'
@@ -490,10 +490,18 @@ function handleClose() {
   electronApi.window.closeOverlay()
 }
 
+let overlayUnmounted = false
+const overlayDisposers = []
+
+function registerOverlayListener(disposer) {
+  if (typeof disposer === 'function') overlayDisposers.push(disposer)
+}
+
 onMounted(async () => {
-  await refreshBatchRecovery()
-  // 监听主进程发来的物品更新事件
-  electronApi.events.onUpdateOverlay((data) => {
+  overlayUnmounted = false
+  // 监听主进程发来的物品更新事件（先同步绑定再 await，防止初始化期间丢失事件及卸载竞态）
+  registerOverlayListener(electronApi.events.onUpdateOverlay((data) => {
+    if (overlayUnmounted) return
     if (data.reset) {
       resetOverlayState()
       if (Object.prototype.hasOwnProperty.call(data, 'batchMode')) {
@@ -537,13 +545,15 @@ onMounted(async () => {
       }
     }
 
-  })
+  }))
 
   // 监听脚本停止事件（用于获取最终的地图统计信息）
   if (electronApi.events.onScriptStopped) {
-    electronApi.events.onScriptStopped(async (data) => {
+    registerOverlayListener(electronApi.events.onScriptStopped(async (data) => {
+      if (overlayUnmounted) return
       applyCurrencyUsageSnapshot(data)
       await refreshBatchRecovery()
+      if (overlayUnmounted) return
       // 判断是否是地图制作模式
       const isMapMode = data.mode === 'map' || mapStats.value !== null || isMapCategory(itemInfo.value?.category) || data.mapStats != null
       
@@ -596,19 +606,32 @@ onMounted(async () => {
         isStopped.value = true
         isCompleted.value = false
       }
-    })
+    }))
   }
 
   // 监听设置更新
   if (electronApi.events.onUpdateOverlaySettings) {
-    electronApi.events.onUpdateOverlaySettings((newSettings) => {
+    registerOverlayListener(electronApi.events.onUpdateOverlaySettings((newSettings) => {
+      if (overlayUnmounted) return
       settings.value = { ...settings.value, ...newSettings }
-    })
+    }))
   }
 
   // 监听脚本输出
   if (electronApi.events.onPythonOutput) {
-    electronApi.events.onPythonOutput(handleScriptOutput)
+    registerOverlayListener(electronApi.events.onPythonOutput((data) => {
+      if (overlayUnmounted) return
+      handleScriptOutput(data)
+    }))
+  }
+
+  await refreshBatchRecovery()
+})
+
+onBeforeUnmount(() => {
+  overlayUnmounted = true
+  while (overlayDisposers.length) {
+    try { overlayDisposers.pop()?.() } catch {}
   }
 })
 </script>

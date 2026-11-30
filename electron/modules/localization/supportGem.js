@@ -1,15 +1,10 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { statNumber } from './statVariants.js'
 import { isTradeStatId, resolveCatalogStat } from '../priceCheck/catalog.js'
+import { toSimplifiedChinese } from './opencc.js'
 
-const require = createRequire(import.meta.url)
-let simplifyConverter = null
-const simplify = value => {
-  if (!simplifyConverter) simplifyConverter = require('opencc-js').Converter({ from: 'tw', to: 'cn' })
-  return simplifyConverter(value)
-}
+const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
 const clean = value => String(value || '').replace(/\\r\\n|\\n/g, '\n').replace(/[\u200b-\u200d\ufeff]/gu, '')
   .split(/\r?\n/).map(line => line.replace(/\s+/g, ' ').trim()).join('\n').trim()
 const compact = value => clean(value).replace(/\s+/g, ' ').trim()

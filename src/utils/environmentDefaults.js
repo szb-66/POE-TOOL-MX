@@ -1,4 +1,4 @@
-import { EMPTY_SLOT_THRESHOLD } from './inventorySettings.js'
+import { EMPTY_SLOT_THRESHOLD } from '../../shared/inventorySettings.js'
 
 export const CURRENCY_POSITION_KEYS = Object.freeze([
   'alteration', 'augmentation', 'regal', 'chaos', 'exalted', 'alchemy', 'binding', 'scouring',

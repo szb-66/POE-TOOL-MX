@@ -1,0 +1,273 @@
+/**
+ * Purpose: 剧情浮窗（StoryOverlay）窗口管理、拖拽穿透、分隔条比例与透明度控制。
+ */
+import {
+  OVERLAY_PRELOAD_PATH,
+  createBaseWebPreferences,
+  destroyWindowIfAlive,
+  loadAppRoute
+} from './createAppWindow.js'
+import {
+  DEFAULT_STORY_DIVIDER_RATIO,
+  getStoryDividerGripBounds,
+  getStoryDividerRatioFromGrip,
+  isPointInStoryDividerGrip,
+  normalizeStoryDividerRatio,
+  storyOverlayBoundsEqual
+} from './storyGrip.js'
+import { STORY_TIMER_ONLY_WIDTH, getStoryOverlayRequestedWidth } from './storyOverlayWidth.js'
+import {
+  OverlayDragPassthroughController,
+  STORY_OVERLAY_DRAG_HIT_TOP,
+  getFixedOverlayDragBounds,
+  isPointInCenteredOverlayDragHandle
+} from './overlayDrag.js'
+
+export function createStoryOverlayController({
+  BrowserWindow,
+  screen,
+  loadWindowState,
+  saveWindowState,
+  installExternalLinkPolicy
+}) {
+  let storyOverlayWindow = null
+  let storyOverlaySnapshot = null
+  let storyOverlaySize = { width: 460, height: 220 }
+  let storyOverlayContentWidth = 460
+  let storyOverlayLayout = null
+  let storyOverlayDividerRatio = DEFAULT_STORY_DIVIDER_RATIO
+  let storyOverlayOpacity = 100
+
+  const storyOverlayDragPassthrough = new OverlayDragPassthroughController({
+    getWindow: () => storyOverlayWindow,
+    getCursorPoint: () => screen.getCursorScreenPoint(),
+    isPointInHandle: (point, bounds) => storyOverlayOpacity > 0 && storyOverlayWindow?.isVisible() &&
+      (isPointInCenteredOverlayDragHandle(point, bounds, STORY_OVERLAY_DRAG_HIT_TOP) ||
+        isPointInStoryDividerGrip(point, bounds, storyOverlayLayout, storyOverlayDividerRatio))
+  })
+
+  function getStoryOverlayBounds(width, height) {
+    const saved = loadWindowState().storyOverlayBounds
+    const displays = screen.getAllDisplays()
+    if (saved && displays.some(display => {
+      const bounds = display.workArea
+      return saved.x + 80 >= bounds.x && saved.x < bounds.x + bounds.width &&
+        saved.y + 40 >= bounds.y && saved.y < bounds.y + bounds.height
+    })) {
+      return { x: Math.round(saved.x), y: Math.round(saved.y), width, height }
+    }
+    const primary = screen.getPrimaryDisplay().workArea
+    return {
+      x: Math.round(primary.x + (primary.width - width) / 2),
+      y: primary.y + 20,
+      width,
+      height
+    }
+  }
+
+  function publishStoryDividerRatio() {
+    if (!storyOverlayWindow || storyOverlayWindow.isDestroyed()) return
+    storyOverlayWindow.webContents.send('story-overlay-divider-ratio', storyOverlayDividerRatio)
+  }
+
+  function setStoryOverlayOpacity(opacity) {
+    const number = Number(opacity)
+    storyOverlayOpacity = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 100
+    const nativeOpacity = storyOverlayOpacity / 100
+    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) storyOverlayWindow.setOpacity(nativeOpacity)
+    storyOverlayDragPassthrough.sync()
+    return true
+  }
+
+  function resizeStoryOverlay(size) {
+    if (!storyOverlayWindow || storyOverlayWindow.isDestroyed()) return false
+    const display = screen.getDisplayMatching(storyOverlayWindow.getBounds())
+    const maxHeight = Math.max(180, Math.floor(display.workArea.height * 0.7))
+    const bounds = storyOverlayWindow.getBounds()
+    const requestedHeight = typeof size === 'object' ? size?.height : size
+    const requestedWidth = typeof size === 'object' ? size?.width : null
+    const nextHeight = requestedHeight == null
+      ? storyOverlaySize.height
+      : Math.max(150, Math.min(maxHeight, Math.round(Number(requestedHeight) || 220)))
+    if (requestedWidth != null) {
+      storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(requestedWidth) || 460)))
+    }
+    const maxWidth = Math.max(STORY_TIMER_ONLY_WIDTH, display.workArea.width)
+    const desiredWidth = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth)
+    const nextWidth = Math.max(STORY_TIMER_ONLY_WIDTH, Math.min(maxWidth, desiredWidth))
+    storyOverlaySize = { width: nextWidth, height: nextHeight }
+    const maxX = display.workArea.x + display.workArea.width - nextWidth
+    const nextX = Math.max(display.workArea.x, Math.min(maxX, bounds.x))
+    const nextBounds = { ...bounds, x: nextX, width: nextWidth, height: nextHeight }
+    if (storyOverlayBoundsEqual(bounds, nextBounds)) return true
+    storyOverlayWindow.setBounds(nextBounds)
+    storyOverlayDragPassthrough.sync()
+    return true
+  }
+
+  function createStoryOverlayWindow(initialSnapshot = null, options = {}) {
+    const configuredWidth = typeof options === 'object' ? options?.width : options
+    const requestedOpacity = typeof options === 'object' ? options?.opacity : storyOverlayOpacity
+    if (requestedOpacity != null) {
+      const number = Number(requestedOpacity)
+      storyOverlayOpacity = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 100
+    }
+    storyOverlayDividerRatio = normalizeStoryDividerRatio(loadWindowState().storyOverlayDividerRatio)
+    storyOverlayContentWidth = Math.max(320, Math.min(1200, Math.round(Number(configuredWidth) || storyOverlayContentWidth || 460)))
+    if (initialSnapshot) storyOverlaySnapshot = initialSnapshot
+    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
+      resizeStoryOverlay({ width: configuredWidth })
+      setStoryOverlayOpacity(storyOverlayOpacity)
+      storyOverlayWindow.showInactive()
+      storyOverlayDragPassthrough.start()
+      if (initialSnapshot) storyOverlayWindow.webContents.send('story-overlay-state', initialSnapshot)
+      publishStoryDividerRatio()
+      return storyOverlayWindow
+    }
+
+    const width = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth)
+    const height = 220
+    storyOverlaySize = { width, height }
+    storyOverlayWindow = new BrowserWindow({
+      ...getStoryOverlayBounds(width, height),
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      show: false,
+      webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
+    })
+    installExternalLinkPolicy(storyOverlayWindow.webContents, () => {})
+    storyOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
+    loadAppRoute(storyOverlayWindow, { hash: '/story-overlay' })
+
+    storyOverlayWindow.setIgnoreMouseEvents(true, { forward: true })
+    storyOverlayWindow.setOpacity(storyOverlayOpacity / 100)
+    const overlayWindow = storyOverlayWindow
+    overlayWindow.webContents.once('did-finish-load', () => {
+      if (storyOverlayWindow !== overlayWindow || overlayWindow.isDestroyed()) return
+      if (initialSnapshot) overlayWindow.webContents.send('story-overlay-state', initialSnapshot)
+      overlayWindow.showInactive()
+      storyOverlayDragPassthrough.start()
+      publishStoryDividerRatio()
+    })
+
+    let saveTimer
+    overlayWindow.on('move', () => {
+      clearTimeout(saveTimer)
+      saveTimer = setTimeout(() => {
+        if (storyOverlayWindow !== overlayWindow || overlayWindow.isDestroyed()) return
+        const { x, y } = overlayWindow.getBounds()
+        saveWindowState({ storyOverlayBounds: { x, y } })
+      }, 250)
+    })
+    overlayWindow.on('closed', () => {
+      clearTimeout(saveTimer)
+      if (storyOverlayWindow !== overlayWindow) return
+      storyOverlayWindow = null
+      storyOverlayDragPassthrough.stop()
+    })
+    return storyOverlayWindow
+  }
+
+  function setStoryOverlayDragging(dragging) {
+    storyOverlayDragPassthrough.setDragging(dragging)
+  }
+
+  function getStoryOverlayDividerBounds() {
+    if (!storyOverlayWindow || storyOverlayWindow.isDestroyed()) return null
+    return getStoryDividerGripBounds(storyOverlayWindow.getBounds(), storyOverlayLayout, storyOverlayDividerRatio)
+  }
+
+  function setStoryOverlayDividerDragging(dragging) {
+    storyOverlayDragPassthrough.setDragging(dragging)
+    if (!dragging) saveWindowState({ storyOverlayDividerRatio })
+  }
+
+  function moveStoryOverlayDividerTo(point) {
+    if (!storyOverlayWindow || storyOverlayWindow.isDestroyed()) return false
+    const currentBounds = getStoryOverlayDividerBounds()
+    const x = Number(point?.x)
+    if (!currentBounds || !Number.isFinite(x)) return false
+    storyOverlayDividerRatio = getStoryDividerRatioFromGrip(
+      { ...currentBounds, x },
+      storyOverlayWindow.getBounds(),
+      storyOverlayLayout
+    )
+    publishStoryDividerRatio()
+    return true
+  }
+
+  function moveStoryOverlayTo(point) {
+    if (!storyOverlayWindow || storyOverlayWindow.isDestroyed()) return false
+    const display = screen.getDisplayNearestPoint(point)
+    const nextBounds = getFixedOverlayDragBounds(point, display.workArea, storyOverlaySize)
+    storyOverlayWindow.setBounds(nextBounds, false)
+    return true
+  }
+
+  function updateStoryOverlayLayout(layout) {
+    const numeric = key => Math.max(0, Number(layout?.[key]) || 0)
+    const nextLayout = {
+      stacked: Boolean(layout?.stacked),
+      left: numeric('left'),
+      top: numeric('top'),
+      width: numeric('width'),
+      height: numeric('height')
+    }
+    if (storyOverlayLayout && storyOverlayLayout.stacked === nextLayout.stacked &&
+      storyOverlayLayout.left === nextLayout.left && storyOverlayLayout.top === nextLayout.top &&
+      storyOverlayLayout.width === nextLayout.width && storyOverlayLayout.height === nextLayout.height) return true
+    storyOverlayLayout = nextLayout
+    storyOverlayDragPassthrough.sync()
+    return true
+  }
+
+  function updateStoryOverlay(snapshot) {
+    storyOverlaySnapshot = snapshot || null
+    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
+      resizeStoryOverlay({})
+      storyOverlayWindow.webContents.send('story-overlay-state', storyOverlaySnapshot)
+    }
+    return true
+  }
+
+  function getStoryOverlaySnapshot() {
+    return storyOverlaySnapshot
+  }
+
+  function getStoryOverlayDividerRatio() {
+    return storyOverlayDividerRatio
+  }
+
+  function closeStoryOverlayWindow() {
+    const overlayWindow = storyOverlayWindow
+    storyOverlayWindow = null
+    storyOverlayDragPassthrough.stop()
+    destroyWindowIfAlive(overlayWindow)
+  }
+
+  function getStoryOverlayWindow() {
+    return storyOverlayWindow
+  }
+
+  return {
+    createStoryOverlayWindow,
+    resizeStoryOverlay,
+    setStoryOverlayDragging,
+    getStoryOverlayDividerBounds,
+    setStoryOverlayDividerDragging,
+    moveStoryOverlayDividerTo,
+    moveStoryOverlayTo,
+    setStoryOverlayOpacity,
+    updateStoryOverlayLayout,
+    updateStoryOverlay,
+    getStoryOverlaySnapshot,
+    getStoryOverlayDividerRatio,
+    closeStoryOverlayWindow,
+    getStoryOverlayWindow
+  }
+}

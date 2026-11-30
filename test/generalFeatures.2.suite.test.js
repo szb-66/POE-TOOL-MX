@@ -56,9 +56,6 @@ import { readFileSync as _m10_readFileSync } from 'node:fs'
 import _m10_test from 'node:test'
 import { ITEM_FOOTPRINT_SCHEMA_VERSION as _m10_ITEM_FOOTPRINT_SCHEMA_VERSION, ItemFootprintRegistry as _m10_ItemFootprintRegistry, createFootprintKey as _m10_createFootprintKey, loadBundledFootprintCatalog as _m10_loadBundledFootprintCatalog, normalizeFootprintText as _m10_normalizeFootprintText } from '../electron/modules/items/footprintRegistry.js'
 import { normalizeStashItem as _m10_normalizeStashItem } from '../electron/modules/chaosRecipe/normalizer.js'
-import _m11_test from 'node:test'
-import _m11_assert from 'node:assert/strict'
-import { paginateList as _m11_paginateList } from '../src/utils/listPagination.js'
 import _m12_test from 'node:test'
 import _m12_assert from 'node:assert/strict'
 import { readFileSync as _m12_readFileSync } from 'node:fs'
@@ -728,7 +725,7 @@ test('功能目录保持正式顺序且开发与正式版均不保留模型训�
   assert.equal(development.some(item => item.id === 'highlight-model-training'), false)
   assert.deepEqual(production.map(item => item.route), [
     '/items', '/bag', '/map', null, '/combat', '/story', '/regex', '/recipe',
-    '/craft-planner', '/price-check', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
+    '/craft-planner', '/price-check', '/stash-valuation', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
   ])
   assert.equal(production.find(item => item.id === 'map-tracker')?.navigation, false)
   assert.equal(availableNavigationFeatureCatalog().some(item => item.id === 'map-tracker'), false)
@@ -807,7 +804,7 @@ test('国际服未适配模块仅出现在未适配列表，不能启用或恢�
 
   Object.assign(currentServer, serverContext('cn'))
   const cnStore = useFeatureModulesStore(createPinia())
-  assert.deepEqual(cnStore.unsupportedFeatures, [])
+  assert.deepEqual(cnStore.unsupportedFeatures.map(item => item.id), ['stash-valuation'])
   for (const id of ['craft-planner', 'puzzle']) assert.equal(cnStore.isEnabled(id), true)
 })
 })()
@@ -1506,35 +1503,14 @@ test('仓库 API 同尺寸合并、异尺寸禁用内置物品身份', () => {
 })
 
 test('自动入库注入冻结目录并由安装包携带目录资源', () => {
-  const ipc = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const controller = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   const packageConfig = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.match(ipc, /structuredClone\(latestConfig\)/)
-  assert.match(ipc, /inventory\.itemFootprints = itemFootprintRegistry\.snapshot\(\)/)
-  assert.ok(packageConfig.build.files.includes('electron/assets/item-footprints.json'))
-})
-})()
-
-// === Merged from listPagination.test.js ===
-await (async () => {
-  const test = _m11_test
-  const assert = _m11_assert
-  const paginateList = _m11_paginateList
-test('列表分页固定切片并将页码收敛到合法范围', () => {
-  const items = Array.from({ length: 26 }, (_, index) => index + 1)
-  assert.deepEqual(paginateList(items, 1, 10), {
-    items: items.slice(0, 10), page: 1, pageSize: 10, totalPages: 3
-  })
-  assert.deepEqual(paginateList(items, 3, 10), {
-    items: items.slice(20), page: 3, pageSize: 10, totalPages: 3
-  })
-  assert.deepEqual(paginateList(items.slice(0, 20), 3, 10), {
-    items: items.slice(10, 20), page: 2, pageSize: 10, totalPages: 2
-  })
-})
-
-test('空列表和非法分页参数安全回退', () => {
-  assert.deepEqual(paginateList([], 99, 10), { items: [], page: 1, pageSize: 10, totalPages: 1 })
-  assert.deepEqual(paginateList([1, 2], 0, 0), { items: [1, 2], page: 1, pageSize: 10, totalPages: 1 })
+  assert.match(controller, /buildStashRunSnapshot\(this\.latestConfig/)
+  assert.match(controller, /inventory\.itemFootprints = itemFootprintRegistry\.snapshot\(\)/)
+  assert.ok(readFileSync(new URL('../electron/assets/item-footprints.json', import.meta.url), 'utf8').length > 0)
+  const files = packageConfig.build.files
+  assert.ok(files.includes('electron/**/*') || files.includes('electron/assets/item-footprints.json'))
+  assert.ok(!files.includes('!electron/assets/item-footprints.json') && !files.includes('!electron/assets/**/*'))
 })
 })()
 

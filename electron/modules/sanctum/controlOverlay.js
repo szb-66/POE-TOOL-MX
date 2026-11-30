@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getBagOverlayBounds, getBagOverlayDragBounds } from '../window/bagOverlay.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
+import { installExternalLinkPolicy } from '../window/externalLinks.js'
 import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
 import { captureButton } from '../../../shared/sanctumPresentation.js'
 import { setWindowVisibilityImmediately } from '../window/transitions.js'
@@ -11,15 +12,19 @@ const size = { width: 260, height: 56 }
 export function sanctumControlState(service, detection, lock, now = Date.now()) {
   const observed = service.observation
   const active = service.running && observed?.foreground && observed?.interfaceMatched
-    && Number.isFinite(observed.receivedAt) && now-observed.receivedAt >= 0 && now-observed.receivedAt <= 1500
+    && Number.isFinite(observed.receivedAt) && now - observed.receivedAt >= 0 && now - observed.receivedAt <= 1500
   const visible = service.enabled && (active || detection.running && detection.foreground && !detection.reloading
     && Number.isFinite(detection.receivedAt) && now >= detection.receivedAt && now - detection.receivedAt <= 1500
     && detection.interfaces?.['sanctum-map']?.matched === true)
   const busy = service.running || service.captureDraining
   const reason = !service.liveCalibration ? '请先在圣所页面完成实时校准'
     : lock?.locked && !busy ? '另一项自动化正在运行' : ''
-  return { visible: Boolean(visible), running:service.running, ...captureButton(service, { locked: lock?.locked }),
-    reason: reason || service.reason || sanctumProgressText(service.progress) || '' }
+  return {
+    visible: Boolean(visible),
+    running: service.running,
+    ...captureButton(service, { locked: lock?.locked }),
+    reason: reason || service.reason || sanctumProgressText(service.progress) || ''
+  }
 }
 
 export class SanctumControlOverlay {
@@ -28,6 +33,7 @@ export class SanctumControlOverlay {
     this.drag = new OverlayDragSession()
     this.hidden = 0
     this.registered = false
+    this.timer = null
     this.unsubscribe = service.subscribe(() => this.sync())
     this.unsubscribeDetection = detection.subscribe(state => {
       const issues = JSON.stringify(state.titleIssues || {})
@@ -38,20 +44,51 @@ export class SanctumControlOverlay {
       this.sync()
     })
     this.unsubscribeLock = automationLock.subscribe(() => this.sync())
-    this.timer = setInterval(() => this.sync(), 250)
-    this.timer.unref?.()
     this.sync()
   }
+
+  updatePollingTimer(shouldPoll) {
+    if (shouldPoll && !this.closed) {
+      if (!this.timer) {
+        this.timer = setInterval(() => this.sync(), 250)
+        this.timer.unref?.()
+      }
+      return
+    }
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  }
+
   getState() { return sanctumControlState(this.service.getState(), this.detection.getState(), this.automationLock.getState()) }
   owns(sender) { return Boolean(this.window && !this.window.isDestroyed() && sender === this.window.webContents) }
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
     const displays = this.screenApi.getAllDisplays().map(d => ({ ...d, primary: d.id === this.screenApi.getPrimaryDisplay().id }))
     const bounds = getBagOverlayBounds(this.service.state.controlOverlayBounds, displays, size)
-    const window = new this.BrowserWindowClass({ ...bounds, show: false, frame: false, thickFrame: false, transparent: true,
-      focusable: false, resizable: false, movable: false, skipTaskbar: true, hasShadow: false,
-      webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), contextIsolation: true, nodeIntegration: false } })
+    const window = new this.BrowserWindowClass({
+      ...bounds,
+      show: false,
+      frame: false,
+      thickFrame: false,
+      transparent: true,
+      focusable: false,
+      resizable: false,
+      movable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      webPreferences: {
+        preload: path.resolve(moduleDir, '../../preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true
+      }
+    })
     this.window = window
+    if (typeof window.webContents?.setWindowOpenHandler === 'function') {
+      installExternalLinkPolicy(window.webContents, () => {})
+    }
     window.setAlwaysOnTop(true, 'screen-saver')
     window.setContentProtection(true)
     window.webContents.on('did-finish-load', () => this.sync())
@@ -64,8 +101,10 @@ export class SanctumControlOverlay {
   }
   sync() {
     if (this.closed) return
-    if (this.registered !== this.service.enabled) {
-      this.registered = this.service.enabled
+    const enabled = Boolean(this.service.enabled)
+    this.updatePollingTimer(enabled)
+    if (this.registered !== enabled) {
+      this.registered = enabled
       if (this.registered) Promise.resolve(this.detection.registerConsumer('sanctum-control')).catch(error => {
         this.service.state.reason = `圣所入口检测启动失败：${error.message}`; this.service.publish()
       })
@@ -108,7 +147,7 @@ export class SanctumControlOverlay {
   }
   destroy() {
     this.closed = true
-    clearInterval(this.timer)
+    this.updatePollingTimer(false)
     this.unsubscribe(); this.unsubscribeDetection(); this.unsubscribeLock()
     this.detection.unregisterConsumer('sanctum-control')
     this.window?.destroy(); this.window = null

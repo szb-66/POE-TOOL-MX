@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { emptySanctumState } from '../../../shared/sanctum.js'
 
@@ -6,6 +6,21 @@ export const useSanctumStore = defineStore('sanctum', () => {
   const state = ref(emptySanctumState()), error = ref('')
   const toggling = ref(false)
   let unsubscribe = null
+  const strategyDraft = ref(null), strategySaveStatus = ref('idle'), strategySaveError = ref('')
+  let strategyDirty = false, strategyVersion = 0, strategySaving = false, strategySaveTask = null
+  const clone = value => JSON.parse(JSON.stringify(value))
+  function syncStrategy(value) {
+    if (!value) return
+    strategyDraft.value = { ...clone(value), layoutPreference: { miniboss: 0, ...value.layoutPreference },
+      toleratedAfflictions: [...(value.toleratedAfflictions || [])], bannedAfflictions: [...(value.bannedAfflictions || [])] }
+  }
+  function applyState(next) {
+    state.value = next
+    // stop() publishes the old strategy before saveStrategy applies the new one.
+    if (next?.strategy && !strategyDirty && !strategySaving) syncStrategy(next.strategy)
+  }
+  syncStrategy(state.value.strategy)
+
   async function call(name, ...args) {
     const api = globalThis.window?.electronAPI?.sanctum
     if (!api) { error.value = '请在流放助手中打开圣所'; throw new Error(error.value) }
@@ -19,10 +34,10 @@ export const useSanctumStore = defineStore('sanctum', () => {
       throw failure
     }
   }
-  async function action(name, ...args) { const next = await call(name, ...args); state.value = next; return next }
+  async function action(name, ...args) { const next = await call(name, ...args); applyState(next); return next }
   async function refresh() { return action('getState') }
   async function initialize() {
-    if (!unsubscribe) unsubscribe = globalThis.window?.electronAPI?.onSanctumState(next => { state.value = next })
+    if (!unsubscribe) unsubscribe = globalThis.window?.electronAPI?.onSanctumState(next => { applyState(next) })
     await action('setModuleEnabled', true)
   }
   function disconnect() { unsubscribe?.(); unsubscribe = null }
@@ -39,17 +54,6 @@ export const useSanctumStore = defineStore('sanctum', () => {
   }
   const busy = computed(() => state.value.running || state.value.captureDraining)
   const readOnly = computed(() => !state.value.enabled || toggling.value)
-  const strategyDraft = ref(null), strategySaveStatus = ref('idle'), strategySaveError = ref('')
-  let strategyDirty = false, strategyVersion = 0, strategySaving = false, strategySaveTask = null
-  const clone = value => JSON.parse(JSON.stringify(value))
-  function syncStrategy(value) {
-    strategyDraft.value = { ...clone(value), layoutPreference: { miniboss: 0, ...value.layoutPreference },
-      toleratedAfflictions: [...(value.toleratedAfflictions || [])], bannedAfflictions: [...(value.bannedAfflictions || [])] }
-  }
-  watch(() => JSON.stringify(state.value.strategy), serialized => {
-    // stop() publishes the old strategy before saveStrategy applies the new one.
-    if (serialized && !strategyDirty && !strategySaving) syncStrategy(JSON.parse(serialized))
-  }, { immediate: true, flush: 'sync' })
 
   async function drainStrategySaves() {
     strategySaving = true

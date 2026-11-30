@@ -55,7 +55,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { electronApi } from '../../../api/electron.js'
 import { usePresetStore } from '../../../stores/preset.js'
-import { normalizeEldritchModule } from '../eldritchConfig.js'
+import { normalizeEldritchModule } from '../../../../shared/eldritchConfig.js'
 
 const presetStore = usePresetStore()
 const moduleEldritch = computed(() => presetStore.currentItemPreset.moduleEldritch)

@@ -19,20 +19,13 @@ import {
   freezeBatchConfiguration
 } from '../src/domains/items/batchCrafting.js'
 import { collectCraftingConfigurationIssues } from '../src/domains/configurationGuide/configurationIssues.js'
-import { generatePythonScript } from '../src/utils/pythonScriptGenerator.js'
+import { buildCraftingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 import { retryAutomationWithLatestConfig } from '../src/utils/craftingRestart.js'
 import { evaluateItemsStatus } from '../src/domains/dashboard/dashboardStatus.js'
 import { normalizeItemTextLanguage } from '../shared/itemTextLanguage.js'
 
+const SCRIPTS_DIR = fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
 const craftingTemplate = readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
-const mapTemplate = readFileSync(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url), 'utf8')
-
-function block(source, start, end) {
-  const from = source.indexOf(start)
-  const to = end ? source.indexOf(end, from) : source.length
-  assert.ok(from >= 0 && to > from, `无法截取代码块 ${start} .. ${end}`)
-  return source.slice(from, to)
-}
 
 function runPython(source, env = {}) {
   const result = spawnSync(pythonPath, ['-c', source], {
@@ -83,21 +76,18 @@ test('管道解析桥接支持即时解析并写回 PARSE_RES，畸形请求返�
 })
 
 test('Python 模板通过 stdin/stdout 管道完成零磁盘往返解析', async () => {
-  const pipeSetup = block(craftingTemplate, 'item_info_file = r"', '# 自动操作等待')
-    .replace('{{ITEM_INFO_FILE}}', 'unused_in.json')
-    .replace('{{ITEM_INFO_RESULT_FILE}}', 'unused_out.json')
-  const readBlock = block(craftingTemplate, 'def read_clipboard_to_file(', 'def fail_item_runtime(')
   const script = `
-import json, os, sys, time, types
-${pipeSetup}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-GetClipboardSequenceNumber = lambda: 1
-pyperclip = types.SimpleNamespace(paste=lambda: "")
-def send_copy_command(*_args, **_kwargs): return "ITEM_SAMPLE"
-${readBlock}
-req_id = read_clipboard_to_file()
-res = wait_for_parse_result(req_id)
+import json, sys, types
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.item_info_file = "unused_in.json"
+mod.item_info_result_file = "unused_out.json"
+mod.is_running = True
+mod.GetClipboardSequenceNumber = lambda: 1
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "")
+mod.send_copy_command = lambda *_args, **_kwargs: "ITEM_SAMPLE"
+req_id = mod.read_clipboard_to_file()
+res = mod.wait_for_parse_result(req_id)
 print("FINAL " + json.dumps({"reqId": req_id, "res": res}, ensure_ascii=False), flush=True)
 `
   const child = spawn(pythonPath, ['-u', '-c', script], {
@@ -133,48 +123,44 @@ print("FINAL " + json.dumps({"reqId": req_id, "res": res}, ensure_ascii=False), 
 })
 
 test('装备与地图脚本已在通货页时首通货命中直接 0ms 跳过 OCR 并免二次校验', () => {
-  for (const [label, template, mode] of [
-    ['items', craftingTemplate, 'items'],
-    ['map', mapTemplate, 'map']
+  for (const [label, moduleName, mode] of [
+    ['items', 'crafting_template', 'items'],
+    ['map', 'map_rolling_template', 'map']
   ]) {
-    const selectorBlock = block(template, 'def _quick_probe_currency_at_position(', 'CURRENCY_NAMES = {')
-    const preflightBlock = block(template, 'def preflight_required_currencies(', label === 'items' ? 'def apply_currency(' : 'def is_game_foreground(')
     const result = runPython(`
-import json, builtins
-CURRENCY_NAMES = {"alteration": "改造石", "augmentation": "增幅石"}
-currency_expected_names = {"alteration": ["改造石"], "augmentation": ["增幅石"]}
-currency_positions = {"alteration": {"x": 100, "y": 100}, "augmentation": {"x": 200, "y": 100}}
-required_currency_types = ["alteration", "augmentation"]
-stash_tab_selection = {"enabled": True, "names": {"currency": "通货"}}
-verified_currency_types = set()
-is_running = True
-fatal_error_reason = None
+import json, sys, builtins
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import ${moduleName} as mod
+mod.currency_expected_names = {"alteration": ["改造石"], "augmentation": ["增幅石"]}
+mod.currency_positions = {"alteration": {"x": 100, "y": 100}, "augmentation": {"x": 200, "y": 100}}
+mod.required_currency_types = ["alteration", "augmentation"]
+mod.stash_tab_selection = {"enabled": True, "names": {"currency": "通货"}}
+mod.verified_currency_types = set()
+mod.is_running = True
+mod.fatal_error_reason = None
 moves = []
 events = []
 seq = {"n": 10}
-def print(msg="", **_kw):
+orig_print = builtins.print
+def capture_print(msg="", **_kw):
     if str(msg).startswith("EVENT "): events.append(json.loads(msg[6:]))
-def move_mouse(x, y): moves.append((x, y)); return True
-def GetClipboardSequenceNumber(): return seq["n"]
+mod.print = capture_print
+mod.move_mouse = lambda x, y: (moves.append((x, y)) or True)
+mod.GetClipboardSequenceNumber = lambda: seq["n"]
 class FakeClip:
     @staticmethod
     def paste(): return ""
-pyperclip = FakeClip
-def send_copy_command(*_a, **_kw):
+mod.pyperclip = FakeClip
+def fake_copy(*_a, **_kw):
     seq["n"] += 1
     return "物品类别: 通货\\n稀 有 度: 通货\\n改造石\\n--------" if moves[-1] == (100, 100) else "物品类别: 通货\\n稀 有 度: 通货\\n增幅石\\n--------"
-def copied_item_header(text): return [l for l in text.splitlines() if l and set(l) != {"-"}]
-def detected_item_name(lines): return lines[-1]
-def currency_identity_matches(c, actual): return actual in currency_expected_names[c]
-def currency_expected_label(c): return CURRENCY_NAMES[c]
-def fail_currency_preflight(*args, **kwargs): raise AssertionError(f"unexpected failure: {args}")
-def release_all_keys(): pass
-def play_error_sound(): pass
-${selectorBlock}
-${preflightBlock}
-ok_select = select_currency_stash_tab("${mode}")
-ok_preflight = preflight_required_currencies()
-builtins.print(json.dumps({"okSelect": ok_select, "okPreflight": ok_preflight, "moves": moves, "events": events}, ensure_ascii=False))
+mod.send_copy_command = fake_copy
+mod.fail_currency_preflight = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError(f"unexpected failure: {args}"))
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+ok_select = mod.select_currency_stash_tab("${mode}")
+ok_preflight = mod.preflight_required_currencies()
+orig_print(json.dumps({"okSelect": ok_select, "okPreflight": ok_preflight, "moves": moves, "events": events}, ensure_ascii=False))
 `)
     assert.equal(result.okSelect, true)
     assert.equal(result.okPreflight, true)
@@ -185,59 +171,50 @@ builtins.print(json.dumps({"okSelect": ok_select, "okPreflight": ok_preflight, "
 })
 
 test('批量快照模式按件即时核对：单件空位或低物等自动跳过并继续完成后续物品', () => {
-  const batchBlock = block(craftingTemplate, 'BATCH_CATEGORY_NAMES = {', 'def craft_one_item(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'True')
-    .replaceAll('{{ENABLE_SOCKET}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
-    .replaceAll('{{STOP_SHORTCUT}}', 'F10')
-    .replaceAll('{{PYNPUT_STOP_SHORTCUT}}', '<f10>')
   const result = runPython(`
-import json, unicodedata, builtins, types
-is_running = True
-fatal_error_reason = None
-crafting_kind = "general"
-item_position = {"x": 100, "y": 100}
-affix_item_level_requirements = [{"name": "T1生命", "level": 84}]
-batch_config = {
-    "enabled": True, "mode": "snapshot", "batchId": "b1",
-    "targets": [
-        {"id": "i1", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "空位戒指", "x": 0, "y": 0, "width": 1, "height": 1, "position": {"x": 10, "y": 10}},
-        {"id": "i2", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "低物等戒指", "x": 1, "y": 0, "width": 1, "height": 1, "position": {"x": 20, "y": 10}},
-        {"id": "i3", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "达标戒指", "x": 2, "y": 0, "width": 1, "height": 1, "position": {"x": 30, "y": 10}},
-    ]
-}
-batch_completed_ids = []
-batch_skipped_ids = []
-batch_skipped_items = []
-batch_auto_scan_total = 0
-batch_current_target = None
-last_item_skip_info = None
-verified_currency_types = set()
+import json, sys, builtins, types
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config({
+    "mode": "items",
+    "craftingKind": "general",
+    "shortcuts": {"stop": "F10", "pynputStop": "<f10>"},
+    "positions": {"item": {"x": 100, "y": 100}, "currencies": {}},
+    "crafting": {"affix": {"enabled": True}, "socket": {"enabled": False}, "eldritch": {"enabled": False}},
+    "batchConfig": {
+        "enabled": True, "mode": "snapshot", "batchId": "b1",
+        "affixItemLevelRequirements": [{"name": "T1生命", "level": 84}],
+        "targets": [
+            {"id": "i1", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "空位戒指", "x": 0, "y": 0, "width": 1, "height": 1, "position": {"x": 10, "y": 10}},
+            {"id": "i2", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "低物等戒指", "x": 1, "y": 0, "width": 1, "height": 1, "position": {"x": 20, "y": 10}},
+            {"id": "i3", "categoryId": "ring", "baseType": "海灵戒指", "displayName": "达标戒指", "x": 2, "y": 0, "width": 1, "height": 1, "position": {"x": 30, "y": 10}},
+        ]
+    }
+})
 events = []
 crafted = []
-time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01")
-keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
-pyperclip = types.SimpleNamespace(copy=lambda _s: None)
-def print(msg="", **_kw):
-    if str(msg).startswith("EVENT "): events.append(json.loads(msg[6:]))
-def is_game_foreground(): return True
-def release_all_keys(): pass
-def play_error_sound(): pass
-def play_success_sound(): pass
-def move_mouse(x, y): return True
-def select_currency_stash_tab(_m): return True
-def preflight_required_currencies(): return True
-def fail_item_runtime(reason, code="ERR"): raise AssertionError(f"不应触发全局停止: {code} {reason}")
+orig_print = builtins.print
+mod.print = lambda msg="", **_kw: events.append(json.loads(msg[6:])) if str(msg).startswith("EVENT ") else None
+mod.time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01", time_ns=lambda: 1, monotonic=lambda: 1.0)
+mod.keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
+mod.pyperclip = types.SimpleNamespace(copy=lambda _s: None)
+mod.is_game_foreground = lambda: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.play_success_sound = lambda: None
+mod.move_mouse = lambda x, y: True
+mod.select_currency_stash_tab = lambda _m: True
+mod.preflight_required_currencies = lambda: True
+mod.fail_item_runtime = lambda reason, code="ERR", skippable=False: (_ for _ in ()).throw(AssertionError(f"不应触发全局停止: {code} {reason}"))
 reads = {
     10: {"error": "未复制到物品"},
     20: {"category": "戒指", "baseName": "海灵戒指", "name": "低物等戒指", "level": 75, "footprint": {"width": 1, "height": 1}},
     30: {"category": "戒指", "baseName": "海灵戒指", "name": "达标戒指", "level": 86, "footprint": {"width": 1, "height": 1}}
 }
-def read_current_item(**_kw): return reads[item_position["x"]]
-def craft_one_item(initial, *_a): crafted.append(initial["name"]); return True
-${batchBlock}
-ok = start_crafting()
-builtins.print(json.dumps({"ok": ok, "crafted": crafted, "completed": batch_completed_ids, "skipped": batch_skipped_ids, "skippedItems": batch_skipped_items, "events": [e["event"] for e in events]}, ensure_ascii=False))
+mod.read_current_item = lambda **_kw: reads[mod.item_position["x"]]
+mod.craft_one_item = lambda initial, *_a: (crafted.append(initial["name"]) or True)
+ok = mod.start_crafting()
+orig_print(json.dumps({"ok": ok, "crafted": crafted, "completed": mod.batch_completed_ids, "skipped": mod.batch_skipped_ids, "skippedItems": mod.batch_skipped_items, "events": [e["event"] for e in events]}, ensure_ascii=False))
 `)
   assert.equal(result.ok, true)
   assert.deepEqual(result.crafted, ['达标戒指'])
@@ -250,49 +227,39 @@ builtins.print(json.dumps({"ok": ok, "crafted": crafted, "completed": batch_comp
 })
 
 test('免切回 auto-scan 模式按列边扫边做、跳过空槽与多格占格并汇总跳过项', () => {
-  const batchBlock = block(craftingTemplate, 'BATCH_CATEGORY_NAMES = {', 'def craft_one_item(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'True')
-    .replaceAll('{{ENABLE_SOCKET}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
-    .replaceAll('{{STOP_SHORTCUT}}', 'F10')
-    .replaceAll('{{PYNPUT_STOP_SHORTCUT}}', '<f10>')
   const result = runPython(`
-import json, unicodedata, builtins, types
-is_running = True
-fatal_error_reason = None
-crafting_kind = "general"
-item_position = {"x": 0, "y": 0}
-affix_item_level_requirements = [{"name": "T1", "level": 84}]
-batch_config = {
-    "enabled": True, "mode": "auto-scan", "batchId": "auto-1",
-    "categoryIds": ["helmet", "ring"],
-    "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
-}
-batch_completed_ids = []
-batch_skipped_ids = []
-batch_skipped_items = []
-batch_auto_scan_total = 0
-batch_current_target = None
-last_item_skip_info = None
-verified_currency_types = set()
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+import json, sys, builtins, types
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config({
+    "mode": "items",
+    "craftingKind": "general",
+    "shortcuts": {"stop": "F10", "pynputStop": "<f10>"},
+    "positions": {"item": {"x": 0, "y": 0}, "currencies": {}},
+    "crafting": {"affix": {"enabled": True}, "socket": {"enabled": False}, "eldritch": {"enabled": False}},
+    "batchConfig": {
+        "enabled": True, "mode": "auto-scan", "batchId": "auto-1",
+        "affixItemLevelRequirements": [{"name": "T1", "level": 84}],
+        "categoryIds": ["helmet", "ring"],
+        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
+    }
+})
 events = []
 crafted = []
 parsed_calls = []
-time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01")
-keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
-pyperclip = types.SimpleNamespace(copy=lambda _s: None)
-def print(msg="", **_kw):
-    if str(msg).startswith("EVENT "): events.append(json.loads(msg[6:]))
-def is_game_foreground(): return True
-def release_all_keys(): pass
-def play_error_sound(): pass
-def play_success_sound(): pass
-def move_mouse(x, y): return True
-def select_currency_stash_tab(_m): return True
-def preflight_required_currencies(): return True
-def fail_item_runtime(reason, code="ERR"): raise AssertionError(f"不应全局停止: {code} {reason}")
-# (0,0) 是 2x2 头盔（应跳过 (0,1)(1,0)(1,1)）；(2,0) 是低物等戒指；(2,1) 是非目标腰带
+orig_print = builtins.print
+mod.print = lambda msg="", **_kw: events.append(json.loads(msg[6:])) if str(msg).startswith("EVENT ") else None
+mod.time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01", time_ns=lambda: 1, monotonic=lambda: 1.0)
+mod.keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
+mod.pyperclip = types.SimpleNamespace(copy=lambda _s: None)
+mod.is_game_foreground = lambda: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.play_success_sound = lambda: None
+mod.move_mouse = lambda x, y: True
+mod.select_currency_stash_tab = lambda _m: True
+mod.preflight_required_currencies = lambda: True
+mod.fail_item_runtime = lambda reason, code="ERR", skippable=False: (_ for _ in ()).throw(AssertionError(f"不应全局停止: {code} {reason}"))
 grid_texts = {
     (100, 100): "HELM_2X2",
     (200, 100): "LOW_RING",
@@ -304,18 +271,16 @@ grid_parsed = {
     "BELT_OTHER": {"category": "腰带", "baseName": "重革腰带", "name": "重革腰带", "level": 86, "footprint": {"width": 2, "height": 1}}
 }
 last_text = {"v": ""}
-def capture_clipboard_text(allow_unchanged_text=False):
-    text = grid_texts.get((item_position["x"], item_position["y"]), "")
-    return text or False
-def _dispatch_clipboard_parse(text):
+mod.capture_clipboard_text = lambda allow_unchanged_text=False: grid_texts.get((mod.item_position["x"], mod.item_position["y"]), "") or False
+def fake_dispatch(text):
     parsed_calls.append(text)
     last_text["v"] = text
     return len(parsed_calls)
-def wait_for_parse_result(_req_id=None): return grid_parsed[last_text["v"]]
-def craft_one_item(initial, *_a): crafted.append(initial["name"]); return True
-${batchBlock}
-ok = start_crafting()
-builtins.print(json.dumps({"ok": ok, "crafted": crafted, "parsedCalls": parsed_calls, "completed": batch_completed_ids, "skipped": batch_skipped_ids}, ensure_ascii=False))
+mod._dispatch_clipboard_parse = fake_dispatch
+mod.wait_for_parse_result = lambda _req_id=None: grid_parsed[last_text["v"]]
+mod.craft_one_item = lambda initial, *_a: (crafted.append(initial["name"]) or True)
+ok = mod.start_crafting()
+orig_print(json.dumps({"ok": ok, "crafted": crafted, "parsedCalls": parsed_calls, "completed": mod.batch_completed_ids, "skipped": mod.batch_skipped_ids}, ensure_ascii=False))
 `)
   assert.equal(result.ok, true)
   assert.deepEqual(result.crafted, ['皇家坚盔'])
@@ -394,16 +359,17 @@ test('批量配置支持单件排除、免扫描直跑配置校验与跳过断�
   assert.equal(abnormal.recoverable, true)
   assert.deepEqual(abnormal.skippedIds, ['r1'])
 
-  // 生成的脚本不包含词缀/插槽完成后的硬编码 time.sleep(2)
-  const generated = generatePythonScript({
+  // 内置模板不包含词缀/插槽完成后的硬编码 time.sleep(2)，且配置构造正常
+  const runtimeCfg = buildCraftingRuntimeConfig({
     globalShortcuts: { end: 'F10' },
     currencyPositions,
     itemPosition: { x: 100, y: 100 },
     preset,
     batchConfig: autoCfg.config,
     filePaths: { itemInfoFile: 'a.txt', itemInfoResultFile: 'b.json' }
-  }, craftingTemplate)
-  assert.doesNotMatch(generated, /词缀制作完成！"\)\n\s+time\.sleep\(2\)/)
+  })
+  assert.equal(runtimeCfg.batchConfig.mode, 'auto-scan')
+  assert.doesNotMatch(craftingTemplate, /词缀制作完成！"\)\n\s+time\.sleep\(2\)/)
 })
 
 test('createOverlayDispatcher 在浮窗就绪前缓冲消息并在加载完成后按序重放', async () => {
@@ -477,16 +443,15 @@ test('自动扫包与语言归一支持暴击药剂（宝钻药剂）和星团�
   const normalizedCluster = normalizeItemTextLanguage('Item Class: Cluster Jewels\nRarity: Rare\nLarge Cluster Jewel\n--------')
   assert.match(normalizedCluster, /物品类别: 星团珠宝/)
 
-  const categoryBlock = block(craftingTemplate, 'BATCH_CATEGORY_NAMES = {', 'def batch_target_identity_issue(')
   const resolved = runPython(`
-import json, unicodedata, builtins
-batch_config = {"enabled": True, "mode": "auto-scan"}
-${categoryBlock}
+import json, sys, builtins
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
 builtins.print(json.dumps({
-    "diamond": resolve_batch_category_id("暴击药剂"),
-    "hybrid": resolve_batch_category_id("混合药剂"),
-    "cluster": resolve_batch_category_id("星团珠宝"),
-    "clusterEn": resolve_batch_category_id("Cluster Jewels")
+    "diamond": mod.resolve_batch_category_id("暴击药剂"),
+    "hybrid": mod.resolve_batch_category_id("混合药剂"),
+    "cluster": mod.resolve_batch_category_id("星团珠宝"),
+    "clusterEn": mod.resolve_batch_category_id("Cluster Jewels")
 }, ensure_ascii=False))
 `)
   assert.deepEqual(resolved, { diamond: 'flask', hybrid: 'flask', cluster: 'jewel', clusterEn: 'jewel' })
@@ -516,52 +481,42 @@ builtins.print(json.dumps({
 })
 
 test('auto-scan 遇到非目标类别解析异常时自动跳过，目标类别或汉化变更仍立即停止', () => {
-  const batchBlock = block(craftingTemplate, 'BATCH_CATEGORY_NAMES = {', 'def craft_one_item(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'True')
-    .replaceAll('{{ENABLE_SOCKET}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
-    .replaceAll('{{STOP_SHORTCUT}}', 'F10')
-    .replaceAll('{{PYNPUT_STOP_SHORTCUT}}', '<f10>')
-
   const skipNonTarget = runPython(`
-import json, unicodedata, builtins, types
-is_running = True
-fatal_error_reason = None
-crafting_kind = "general"
-item_position = {"x": 0, "y": 0}
-affix_item_level_requirements = []
-batch_config = {
-    "enabled": True, "mode": "auto-scan", "batchId": "auto-non-target",
-    "categoryIds": ["ring"],
-    "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
-}
-batch_completed_ids = []
-batch_skipped_ids = []
-batch_skipped_items = []
-batch_auto_scan_total = 0
-batch_current_target = None
-last_item_skip_info = None
-verified_currency_types = set()
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+import json, sys, builtins, types
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config({
+    "mode": "items",
+    "craftingKind": "general",
+    "shortcuts": {"stop": "F10", "pynputStop": "<f10>"},
+    "positions": {"item": {"x": 0, "y": 0}, "currencies": {}},
+    "crafting": {"affix": {"enabled": True}, "socket": {"enabled": False}, "eldritch": {"enabled": False}},
+    "batchConfig": {
+        "enabled": True, "mode": "auto-scan", "batchId": "auto-non-target",
+        "categoryIds": ["ring"],
+        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
+    }
+})
 crafted = []
 fatal_calls = []
-time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01")
-keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
-pyperclip = types.SimpleNamespace(copy=lambda _s: None)
-def print(*_a, **_kw): pass
-def is_game_foreground(): return True
-def release_all_keys(): pass
-def play_error_sound(): pass
-def play_success_sound(): pass
-def move_mouse(x, y): return True
-def select_currency_stash_tab(_m): return True
-def preflight_required_currencies(): return True
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
+orig_print = builtins.print
+mod.print = lambda *_a, **_kw: None
+mod.time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01", time_ns=lambda: 1, monotonic=lambda: 1.0)
+mod.keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
+mod.pyperclip = types.SimpleNamespace(copy=lambda _s: None)
+mod.is_game_foreground = lambda: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.play_success_sound = lambda: None
+mod.move_mouse = lambda x, y: True
+mod.select_currency_stash_tab = lambda _m: True
+mod.preflight_required_currencies = lambda: True
+def fail_item_runtime(reason, code="ERR", skippable=False):
     fatal_calls.append({"reason": reason, "code": code})
-    fatal_error_reason = reason
-    is_running = False
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     return False
+mod.fail_item_runtime = fail_item_runtime
 grid_texts = {
     (150, 250): "物品类别: 可堆叠通货\\n稀 有 度: 通货\\n重铸石\\n--------\\n堆叠数量: 30 / 30",
     (150, 300): "物品类别: 地图碎片\\n稀 有 度: 普通\\n未知圣甲虫\\n--------\\n未匹配说明",
@@ -573,72 +528,64 @@ grid_parsed = {
     grid_texts[(200, 100)]: {"category": "戒指", "baseName": "海灵戒指", "name": "海灵戒指", "level": 85, "footprint": {"width": 1, "height": 1}}
 }
 last_text = {"v": ""}
-def capture_clipboard_text(allow_unchanged_text=False):
-    text = grid_texts.get((item_position["x"], item_position["y"]), "")
-    return text or False
-def _dispatch_clipboard_parse(text):
+mod.capture_clipboard_text = lambda allow_unchanged_text=False: grid_texts.get((mod.item_position["x"], mod.item_position["y"]), "") or False
+def fake_dispatch(text):
     last_text["v"] = text
     return 1
-def wait_for_parse_result(_req_id=None): return grid_parsed[last_text["v"]]
-def craft_one_item(initial, *_a): crafted.append(initial["name"]); return True
-${batchBlock}
-ok = start_crafting()
-builtins.print(json.dumps({"ok": ok, "crafted": crafted, "fatalCalls": fatal_calls}, ensure_ascii=False))
+mod._dispatch_clipboard_parse = fake_dispatch
+mod.wait_for_parse_result = lambda _req_id=None: grid_parsed[last_text["v"]]
+mod.craft_one_item = lambda initial, *_a: (crafted.append(initial["name"]) or True)
+ok = mod.start_crafting()
+orig_print(json.dumps({"ok": ok, "crafted": crafted, "fatalCalls": fatal_calls}, ensure_ascii=False))
 `)
   assert.equal(skipNonTarget.ok, true)
   assert.deepEqual(skipNonTarget.crafted, ['海灵戒指'])
   assert.deepEqual(skipNonTarget.fatalCalls, [])
 
   const failOnTarget = runPython(`
-import json, unicodedata, builtins, types
-is_running = True
-fatal_error_reason = None
-crafting_kind = "general"
-item_position = {"x": 0, "y": 0}
-affix_item_level_requirements = []
-batch_config = {
-    "enabled": True, "mode": "auto-scan", "batchId": "auto-target-err",
-    "categoryIds": ["ring"],
-    "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
-}
-batch_completed_ids = []
-batch_skipped_ids = []
-batch_skipped_items = []
-batch_auto_scan_total = 0
-batch_current_target = None
-last_item_skip_info = None
-verified_currency_types = set()
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+import json, sys, builtins, types
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config({
+    "mode": "items",
+    "craftingKind": "general",
+    "shortcuts": {"stop": "F10", "pynputStop": "<f10>"},
+    "positions": {"item": {"x": 0, "y": 0}, "currencies": {}},
+    "crafting": {"affix": {"enabled": True}, "socket": {"enabled": False}, "eldritch": {"enabled": False}},
+    "batchConfig": {
+        "enabled": True, "mode": "auto-scan", "batchId": "auto-target-err",
+        "categoryIds": ["ring"],
+        "inventory": {"startPos": {"x": 100, "y": 100}, "slotSize": {"w": 50, "h": 50}}
+    }
+})
 fatal_calls = []
-time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01")
-keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
-pyperclip = types.SimpleNamespace(copy=lambda _s: None)
-def print(*_a, **_kw): pass
-def is_game_foreground(): return True
-def release_all_keys(): pass
-def play_error_sound(): pass
-def play_success_sound(): pass
-def move_mouse(x, y): return True
-def select_currency_stash_tab(_m): return True
-def preflight_required_currencies(): return True
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
+orig_print = builtins.print
+mod.print = lambda *_a, **_kw: None
+mod.time = types.SimpleNamespace(sleep=lambda _s: None, strftime=lambda _f: "2026-01-01", time_ns=lambda: 1, monotonic=lambda: 1.0)
+mod.keyboard = types.SimpleNamespace(GlobalHotKeys=lambda _m: types.SimpleNamespace(start=lambda: None))
+mod.pyperclip = types.SimpleNamespace(copy=lambda _s: None)
+mod.is_game_foreground = lambda: True
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.play_success_sound = lambda: None
+mod.move_mouse = lambda x, y: True
+mod.select_currency_stash_tab = lambda _m: True
+mod.preflight_required_currencies = lambda: True
+def fail_item_runtime(reason, code="ERR", skippable=False):
     fatal_calls.append({"reason": reason, "code": code})
-    fatal_error_reason = reason
-    is_running = False
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     return False
+mod.fail_item_runtime = fail_item_runtime
 grid_texts = {
     (100, 100): "物品类别: 戒指\\n稀 有 度: 稀有\\n测试戒指\\n--------\\n未匹配词缀"
 }
-def capture_clipboard_text(allow_unchanged_text=False):
-    text = grid_texts.get((item_position["x"], item_position["y"]), "")
-    return text or False
-def _dispatch_clipboard_parse(text): return 1
-def wait_for_parse_result(_req_id=None): return {"error": "未匹配词缀", "errorCode": "LOCALIZATION_UNRESOLVED"}
-def craft_one_item(initial, *_a): return True
-${batchBlock}
-ok = start_crafting()
-builtins.print(json.dumps({"ok": ok, "fatalCalls": fatal_calls}, ensure_ascii=False))
+mod.capture_clipboard_text = lambda allow_unchanged_text=False: grid_texts.get((mod.item_position["x"], mod.item_position["y"]), "") or False
+mod._dispatch_clipboard_parse = lambda text: 1
+mod.wait_for_parse_result = lambda _req_id=None: {"error": "未匹配词缀", "errorCode": "LOCALIZATION_UNRESOLVED"}
+mod.craft_one_item = lambda initial, *_a: True
+ok = mod.start_crafting()
+orig_print(json.dumps({"ok": ok, "fatalCalls": fatal_calls}, ensure_ascii=False))
 `)
   assert.equal(failOnTarget.ok, false)
   assert.equal(failOnTarget.fatalCalls.length, 1)

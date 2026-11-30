@@ -95,6 +95,7 @@ let removeStateListener = null
 let removeDividerListener = null
 let observer = null
 let geometryFrame = null
+let unmounted = false
 const reportGeometry = createStoryOverlayGeometryReporter({
   resize: height => electronApi.storyOverlay.resize(height),
   updateLayout: layout => electronApi.storyOverlay.updateLayout(layout)
@@ -159,12 +160,14 @@ function scheduleGeometryReport() {
 }
 
 onMounted(async () => {
+  unmounted = false
   removeStateListener = electronApi.storyOverlay.onState(applyState)
   removeDividerListener = electronApi.storyOverlay.onDividerRatio(applyDividerRatio)
   const [initialState, initialDividerRatio] = await Promise.all([
     electronApi.storyOverlay.getState?.(),
     electronApi.storyOverlay.getDividerRatio?.()
   ])
+  if (unmounted) return
   applyDividerRatio(initialDividerRatio)
   if (initialState) applyState(initialState)
   observer = new ResizeObserver(scheduleGeometryReport)
@@ -174,10 +177,15 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   removeStateListener?.()
+  removeStateListener = null
   removeDividerListener?.()
+  removeDividerListener = null
   observer?.disconnect()
+  observer = null
   if (geometryFrame != null) cancelAnimationFrame(geometryFrame)
+  geometryFrame = null
 })
 </script>
 

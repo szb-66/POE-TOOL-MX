@@ -40,7 +40,7 @@ import {
   enrichOfficialItemsWithImages,
   loadUniqueItemCatalog
 } from '../electron/modules/priceCheck/uniqueItemSnapshot.js'
-import { SUPPORTED_FORMAT_EXAMPLES } from '../src/utils/supportedItemFormats.js'
+import { SUPPORTED_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import { resolvePriceCheckCategory } from '../shared/priceCheckMetadata.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../electron/modules/priceCheck/overlayFocus.js'
 

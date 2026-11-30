@@ -3,12 +3,13 @@ import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createFaustusRunSnapshot } from '../../../src/utils/faustusConfig.js'
+import { createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
+import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -32,31 +33,16 @@ const REASON_CODES = new Set([
   'submit_warning', 'submit_abnormal'
 ])
 
-function terminate(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) return
-  try { child.kill('SIGTERM') } catch {}
-  const timer = setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try { child.kill('SIGKILL') } catch {}
-    }
-  }, 1200)
-  timer.unref?.()
-}
-
-function createLineParser(onEvent, onLog) {
-  let buffer = ''
-  return chunk => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) {
-        if (line.trim()) onLog(line)
-        continue
-      }
-      try { onEvent(JSON.parse(line.slice(6))) } catch { onLog('invalid-event') }
-    }
+function terminate(child, pendingStops = null) {
+  if (!child || child.exitCode !== null || child.signalCode !== null || child.killed) {
+    return Promise.resolve(true)
   }
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
+  }
+  return promise
 }
 
 function finiteInteger(value) {
@@ -136,6 +122,7 @@ export class FaustusManager {
     }))
     this.child = null
     this.worker = null
+    this.pendingStops = new Set()
     this.workerReady = false
     this.workerIdleTimer = null
     this.pendingWorkerConfigPath = ''
@@ -227,9 +214,11 @@ export class FaustusManager {
     const child = this.processFactory({ ...runtime, args, mode, configPath })
     child.stdout?.setEncoding?.('utf8')
     child.stderr?.setEncoding?.('utf8')
-    child.stdout?.on?.('data', createLineParser(onEvent, line => {
-      if (line && line !== 'invalid-event') console.log('[浮士德改价]', line)
-    }))
+    child.stdout?.on?.('data', createEventLineParser(
+      onEvent,
+      line => { if (line) console.log('[浮士德改价]', line) },
+      { onInvalidEvent: () => {} }
+    ))
     child.stderr?.on?.('data', data => {
       const line = safeText(data, 300)
       if (line) console.error('[浮士德改价]', line)
@@ -278,7 +267,7 @@ export class FaustusManager {
         worker.stdin.end?.()
       } catch {}
     }
-    terminate(worker)
+    return terminate(worker, this.pendingStops)
   }
 
   sendWorkerRun(worker, configPath) {
@@ -521,7 +510,7 @@ export class FaustusManager {
       this.scheduleWorkerIdleShutdown()
     } else {
       if (this.worker === child) this.disposeWorker(false)
-      else terminate(child)
+      else terminate(child, this.pendingStops)
     }
     this.stopForegroundMonitor()
     this.releaseLock()
@@ -554,9 +543,10 @@ export class FaustusManager {
     const wasRunning = this.activeRun || Boolean(this.child) || ['running', 'preparing'].includes(this.status.status)
     this.activeRun = false
     const child = this.child
+    const previousWorker = this.worker
     this.child = null
     this.disposeWorker(false)
-    if (child && child !== this.worker) terminate(child)
+    if (child && child !== previousWorker) terminate(child, this.pendingStops)
     this.stopForegroundMonitor()
     this.releaseLock()
     this.removeConfig()
@@ -571,10 +561,13 @@ export class FaustusManager {
     return structuredClone(this.status)
   }
 
-  cleanup() {
+  async cleanup() {
     this.stop('application_exit')
     this.feedbackOverlay?.close?.()
     this.disposeForeground?.()
     this.disposeForeground = null
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
   }
 }

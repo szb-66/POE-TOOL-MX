@@ -221,7 +221,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import { CopyDocument, Delete, Edit, Plus } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
@@ -231,12 +231,11 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import { formatStoryTimerDuration } from '@/utils/storyTimer'
-import cnSkillCatalog from './skillCatalog.json'
-import internationalSkillCatalog from './skillCatalog.international.json'
 import { currentServer, canUseGameInput } from '@/utils/serverContext.js'
 import { catalogDisplayText, useLocalizedCatalog } from '@/utils/localizedCatalog.js'
 import {
   applySkillCatalogSelection,
+  loadSkillCatalog,
   resolveSkillForServer,
   searchSkillCatalog,
   SKILL_COLOR_LABELS,
@@ -246,8 +245,20 @@ import {
 } from './skillCatalog'
 
 const story = useStoryStore()
-const skillCatalog = currentServer.id === 'international' ? internationalSkillCatalog : cnSkillCatalog
-const skillLocalization = useLocalizedCatalog(skillCatalog.skills.map(skill => skill.name))
+const skillCatalog = shallowReactive({ skills: [] })
+const skillLocalization = useLocalizedCatalog(() => skillCatalog.skills.map(skill => skill.name))
+let viewUnmounted = false
+
+onMounted(async () => {
+  try {
+    const loaded = await loadSkillCatalog(currentServer.id)
+    if (viewUnmounted) return
+    skillCatalog.skills = Array.isArray(loaded?.skills) ? loaded.skills : []
+    if (currentServer.id === 'international') void skillLocalization.reload()
+  } catch {
+    // 技能库动态加载失败时仍允许自由文本输入
+  }
+})
 const timer = useStoryTimerStore()
 const settings = useSettingsStore()
 const helpTopics = moduleHelpTopicsById('story')
@@ -441,8 +452,20 @@ async function copySkillsToNext() {
 
 watch([() => story.storyPresets, () => story.skillPresets], () => {
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => story.save(), 180)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    story.save()
+  }, 180)
 }, { deep: true })
+
+onBeforeUnmount(() => {
+  viewUnmounted = true
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    story.save()
+  }
+})
 
 async function toggleOverlay(visible) {
   if (visible && !canUseGameInput('story')) return

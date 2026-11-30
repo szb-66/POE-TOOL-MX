@@ -23,6 +23,10 @@ from puzzle_analyzer import (
     load_json,
 )
 
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+
+ensure_utf8_stdio()
+
 modifier_settle_seconds = 0.02
 key_hold_seconds = 0.015
 button_hold_seconds = 0.015

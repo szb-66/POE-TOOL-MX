@@ -1,310 +1,131 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Purpose: 自动化批量洗图流程，驱动鼠标键盘、读取解析结果、按配置匹配并存仓。
-# Inputs: 前端模板填充的配置项（延迟、坐标、match 条件、通货策略、快捷键）；外部解析结果文件 `item_info_result_file`。
-# Outputs: 统计信息写入 `item_info_result_file`；控制鼠标键盘完成洗图、存仓；打印日志给调用方。
-# Preconditions: 渲染端已生成配置并传入模板；前端监听 `item_info_result_file` 变化；游戏窗口与坐标配置正确。
-# Edge cases: 剪贴板/Windows API 不可用时回退；快捷键注册失败仅告警；部分 I/O 失败当前策略为继续尝试或提前退出。
-# 生成时间: {{GEN_DATE}}
+# Purpose: 自动化批量洗图流程，读取结构化 JSON 配置驱动鼠标键盘、读取解析结果、按配置匹配并存仓。
+# Inputs: --config <json-file> 结构化运行配置；外部解析管道或结果文件。
+# Outputs: 统计信息与结构化 EVENT 行输出；控制鼠标键盘完成洗图、存仓。
 
-print("=" * 60)
-print("[启动] Python洗图脚本开始执行")
-print("=" * 60)
-
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
 import sys
-import io
+import time
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-{{DPI_AWARENESS}}
+from poe_runtime_common import (  # noqa: E402
+    CLIPBOARD_TEXT_UNCHANGED,
+    CURRENCY_NAMES,
+    GAME_WINDOW_PROCESS_NAMES,
+    GAME_WINDOW_TITLES,
+    ParentWatchdog,
+    PipeParseReader,
+    check_clipboard_changed,
+    copied_item_header,
+    currency_expected_label as _common_currency_expected_label,
+    currency_identity_matches as _common_currency_identity_matches,
+    detected_item_name,
+    enable_per_monitor_dpi_awareness,
+    ensure_utf8_stdio,
+    game_window_process_names,
+    game_window_title_priority,
+    game_window_titles,
+    get_clipboard_sequence_number,
+    get_cursor_pos,
+    get_win32_api,
+    is_game_foreground,
+    normalized_copied_item_name,
+    parse_currency_stack_size,
+    play_windows_beep,
+    resolve_sibling_script,
+    run_stash_tab_selector_subprocess,
+    set_cursor_pos,
+    wait_for_pipe_parse_result,
+    window_matches_game,
+    window_process_name,
+)
 
-try:
-    if sys.version_info >= (3, 7):
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    elif sys.platform == 'win32':
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
-except Exception as e:
-    print(f"[警告] 设置UTF-8编码失败: {e}")
-
-sys.stdout.flush()
-sys.stderr.flush()
-
-print("[启动] 正在导入依赖包...")
-
-try:
-    import time
-    import json
-    import os
-    import signal
-    import re
-    print("[启动] 基础模块导入成功")
-except ImportError as e:
-    print(f"[错误] 基础模块导入失败: {e}")
-    sys.exit(1)
+ensure_utf8_stdio()
+enable_per_monitor_dpi_awareness()
 
 try:
     from pynput import mouse, keyboard
     from pynput.mouse import Button
     from pynput.keyboard import Key
-    print("[启动] pynput模块导入成功")
-except ImportError as e:
-    print(f"[错误] pynput模块导入失败: {e}")
-    sys.exit(1)
+except ImportError:
+    mouse = None
+    keyboard = None
+    Button = None
+    Key = None
 
 try:
     import pyperclip
-    print("[启动] pyperclip模块导入成功")
-except ImportError as e:
-    print(f"[错误] pyperclip模块导入失败: {e}")
-    sys.exit(1)
-
-try:
-    if sys.platform == 'win32':
-        import winsound
-        print("[启动] winsound模块导入成功")
 except ImportError:
-    pass
-
-print("[启动] 所有依赖包导入成功")
-sys.stdout.flush()
+    pyperclip = None
 
 # 全局变量
 is_running = False
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
-_game_window_titles_cache = GAME_WINDOW_TITLES
-_game_window_titles_mtime_ns = None
-GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")
-_game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-_game_window_process_names_mtime_ns = None
-
-
-def game_window_titles():
-    global _game_window_titles_cache, _game_window_titles_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_TITLES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_titles_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("titles") if isinstance(payload, dict) else payload
-            titles = tuple(str(value).strip() for value in values) if isinstance(values, list) else ()
-            if not titles or any(not title for title in titles) or len({title.casefold() for title in titles}) != len(titles):
-                raise ValueError("invalid game window titles")
-            _game_window_titles_cache = titles
-            _game_window_titles_mtime_ns = mtime_ns
-        return _game_window_titles_cache
-    except Exception:
-        _game_window_titles_cache = GAME_WINDOW_TITLES
-        _game_window_titles_mtime_ns = None
-        return GAME_WINDOW_TITLES
-
-
-def game_window_title_priority(title):
-    folded = str(title or "").casefold()
-    return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
-
-
-def game_window_process_names():
-    global _game_window_process_names_cache, _game_window_process_names_mtime_ns
-    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
-    if not config_path:
-        return GAME_WINDOW_PROCESS_NAMES
-    try:
-        mtime_ns = os.stat(config_path).st_mtime_ns
-        if mtime_ns != _game_window_process_names_mtime_ns:
-            with open(config_path, "r", encoding="utf-8") as stream:
-                payload = json.load(stream)
-            values = payload.get("processNames") if isinstance(payload, dict) else None
-            process_names = tuple(str(value).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for value in values) if isinstance(values, list) else ()
-            if not process_names or any(not name for name in process_names) or len({name.casefold() for name in process_names}) != len(process_names):
-                raise ValueError("invalid game window process names")
-            _game_window_process_names_cache = process_names
-            _game_window_process_names_mtime_ns = mtime_ns
-        return _game_window_process_names_cache
-    except Exception:
-        _game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
-        _game_window_process_names_mtime_ns = None
-        return GAME_WINDOW_PROCESS_NAMES
-
-
-def window_process_name(hwnd):
-    if sys.platform != "win32" or not hwnd:
-        return ""
-    try:
-        user32 = ctypes.windll.user32
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
-            return ""
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel32.OpenProcess(0x1000, False, pid.value)
-        if not handle:
-            return ""
-        try:
-            size = wintypes.DWORD(32768)
-            buffer = ctypes.create_unicode_buffer(size.value)
-            kernel32.QueryFullProcessImageNameW.argtypes = [
-                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-            if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-                return buffer.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
-        finally:
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle(handle)
-    except Exception:
-        return ""
-    return ""
-
-
-def window_matches_game(hwnd):
-    if not hwnd:
-        return False
-    user32 = ctypes.windll.user32
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    length = user32.GetWindowTextLengthW(hwnd)
-    buffer = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buffer, length + 1)
-    title = buffer.value.strip()
-    if game_window_title_priority(title) < 0:
-        return False
-    return window_process_name(hwnd) in {name.casefold() for name in game_window_process_names()}
-
-# 播放提示音函数
-def play_success_sound():
-    try:
-        if sys.platform == 'win32' and 'winsound' in sys.modules:
-            winsound.MessageBeep(winsound.MB_OK)
-    except Exception:
-        pass
-
 error_sound_played = False
+
+
+def play_success_sound():
+    play_windows_beep("ok")
+
 
 def play_error_sound():
     global error_sound_played
     if error_sound_played:
         return
     error_sound_played = True
-    try:
-        if sys.platform == 'win32' and 'winsound' in sys.modules:
-            winsound.MessageBeep(winsound.MB_ICONHAND)
-    except Exception:
-        pass
+    play_windows_beep("error")
 
-# Windows API鼠标控制
-use_windows_api = False
-dpi_scale_factor = {{DPI_SCALE_FACTOR}}
-GetClipboardSequenceNumber = None
-try:
-    if sys.platform == 'win32':
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        SetCursorPos = user32.SetCursorPos
-        SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-        SetCursorPos.restype = wintypes.BOOL
-        GetCursorPos = user32.GetCursorPos
-        try:
-            WinCursorPoint = wintypes.POINT
-        except AttributeError:
-            class WinCursorPoint(ctypes.Structure):
-                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-        GetCursorPos.argtypes = [ctypes.POINTER(WinCursorPoint)]
-        GetCursorPos.restype = wintypes.BOOL
-        
-        # 获取剪切板序列号函数
-        try:
-            GetClipboardSequenceNumber = user32.GetClipboardSequenceNumber
-            GetClipboardSequenceNumber.restype = ctypes.c_uint
-            GetClipboardSequenceNumber.argtypes = []
-            print("[Windows API] 已启用GetClipboardSequenceNumber")
-        except Exception as e:
-            print(f"[警告] 无法初始化GetClipboardSequenceNumber: {e}")
-            GetClipboardSequenceNumber = None
-        
-        try:
-            # Windows API 主路径使用物理像素；该倍率仅供 pynput 回退路径换算。
-            use_windows_api = True
-            print("[Windows API] 已启用Windows API鼠标控制")
-        except Exception:
-            use_windows_api = False
-    else:
-        print("[Windows API] 非Windows系统，使用pynput进行鼠标控制")
-except Exception:
-    use_windows_api = False
+
+# Windows API 鼠标与剪贴板控制
+use_windows_api = sys.platform == "win32" and get_win32_api() is not None
+dpi_scale_factor = 1.0
+GetClipboardSequenceNumber = get_clipboard_sequence_number if use_windows_api else None
+
 
 def signal_handler(signum, frame):
     global is_running
     print("\n[停止] 收到终止信号，正在停止脚本...")
     is_running = False
+    release_all_keys()
     sys.exit(0)
+
 
 try:
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
-except:
+except Exception:
     pass
 
-item_info_file = r"{{ITEM_INFO_FILE}}"
-item_info_result_file = r"{{ITEM_INFO_RESULT_FILE}}"
+
+item_info_file = "temp/item_info.txt"
+item_info_result_file = "temp/item_info_result.json"
 parse_request_sequence = 0
 pending_parse_request_id = None
-_pipe_response_queue = None
-_pipe_reader_started = False
+_pipe_reader = PipeParseReader()
 
 
 def _ensure_pipe_reader():
-    global _pipe_response_queue, _pipe_reader_started
-    if _pipe_reader_started:
-        return _pipe_response_queue
-    import queue
-    import threading
-    _pipe_response_queue = queue.Queue()
-    _pipe_reader_started = True
+    return _pipe_reader.ensure_started()
 
-    def _reader():
-        try:
-            while True:
-                line = sys.stdin.readline()
-                if not line:
-                    _pipe_response_queue.put({"__eof__": True})
-                    break
-                text = line.strip()
-                if text.startswith("PARSE_RES "):
-                    try:
-                        _pipe_response_queue.put(json.loads(text[10:]))
-                    except Exception as exc:
-                        _pipe_response_queue.put({"error": f"管道 JSON 解析失败: {exc}"})
-        except Exception as exc:
-            _pipe_response_queue.put({"__eof__": True, "error": str(exc)})
 
-    thread = threading.Thread(target=_reader, daemon=True)
-    thread.start()
-    return _pipe_response_queue
+# 延迟与固定时序配置（由 apply_runtime_config 注入）
+mouse_move_delay = 0.04
+MODIFIER_SETTLE_SECONDS = 0.02
+KEY_HOLD_SECONDS = 0.015
+BUTTON_HOLD_SECONDS = 0.015
+RELEASE_SETTLE_SECONDS = 0.01
+CLIPBOARD_RESPONSE_MIN_SECONDS = 0.12
+STASH_TAB_SETTLE_SECONDS = 0.15
+STASH_SETTLE_SECONDS = 0.08
 
-# 延迟配置
-mouse_move_delay = float({{DELAY_MOUSE_MOVE}})  # type: ignore
-
-# 固定时序（生成脚本时填充）
-MODIFIER_SETTLE_SECONDS = float({{MODIFIER_SETTLE_MS}}) / 1000.0
-KEY_HOLD_SECONDS = float({{KEY_HOLD_MS}}) / 1000.0
-BUTTON_HOLD_SECONDS = float({{BUTTON_HOLD_MS}}) / 1000.0
-RELEASE_SETTLE_SECONDS = float({{RELEASE_SETTLE_MS}}) / 1000.0
-CLIPBOARD_RESPONSE_MIN_SECONDS = float({{CLIPBOARD_CONFIRM_MS}}) / 1000.0
-STASH_TAB_SETTLE_SECONDS = float({{STASH_TAB_SETTLE_MS}}) / 1000.0
-STASH_SETTLE_SECONDS = float({{STASH_SETTLE_MS}}) / 1000.0
-
-# 复制成功（有序列号证据）但文本未变化的哨兵：区别于"没有复制到内容"
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
 POST_CURRENCY_SETTLE_MIN_SECONDS = 0.08
 POST_CURRENCY_SETTLE_MAX_SECONDS = 0.20
 POST_CURRENCY_SETTLE_STEP_SECONDS = 0.03
@@ -314,47 +135,97 @@ FOCUS_ACTIVATION_MIN_SECONDS = 0.2
 FOREGROUND_POLL_INTERVAL_SECONDS = 0.05
 SELECTOR_PROCESS_POLL_INTERVAL_SECONDS = 0.05
 
-# 坐标配置
-currency_positions = {{CURRENCY_POSITIONS}}  # type: ignore
-required_currency_types = {{REQUIRED_CURRENCY_TYPES}}  # type: ignore
-localization_snapshot = json.loads({{LOCALIZATION_SNAPSHOT_JSON}})
-currency_expected_names = {{CURRENCY_EXPECTED_NAMES}}  # type: ignore
+# 运行配置状态（由 apply_runtime_config 注入）
+server_id = "cn"
+item_language = "zh-CN"
+stop_shortcut = "F4"
+pynput_stop_shortcut = "<f4>"
+currency_positions = {}
+required_currency_types = []
+localization_snapshot = {}
+currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
 last_currency_error = None
 fatal_error_reason = None
 foreground_failure_emitted = False
 crafting_operation_session_id = f"map-{os.getpid()}-{time.time_ns()}"
-stash_tab_selection = json.loads({{STASH_TAB_SELECTION_JSON}})
-stash_tab_selector_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stash_tab_selector.py")
-grid_config = {{GRID_CONFIG}} # {startX, startY, offsetX, offsetY, rows, cols}  # type: ignore
-map_config = {{MAP_CONFIG}}   # {method, vaal, match}  # type: ignore
-recovery_config = {{RECOVERY_CONFIG}}  # type: ignore
+stash_tab_selection = {"enabled": False}
+stash_tab_selector_path = resolve_sibling_script(__file__, "stash_tab_selector.py")
+grid_config = {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 3}
+map_config = {}
+recovery_config = {}
 current_recovery_checkpoint = None
 
 # 创建控制器
-mouse_controller = mouse.Controller()
-keyboard_controller = keyboard.Controller()
+mouse_controller = mouse.Controller() if mouse is not None else None
+keyboard_controller = keyboard.Controller() if keyboard is not None else None
 current_currency_type = None
 is_shift_held = False
+
+
+def apply_runtime_config(config):
+    """根据结构化 JSON 配置初始化洗图运行参数。"""
+    global server_id, item_language, dpi_scale_factor, item_info_file, item_info_result_file
+    global mouse_move_delay, MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS
+    global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_TAB_SETTLE_SECONDS, STASH_SETTLE_SECONDS
+    global stop_shortcut, pynput_stop_shortcut
+    global currency_positions, required_currency_types, localization_snapshot, currency_expected_names
+    global stash_tab_selection, grid_config, map_config, recovery_config
+
+    cfg = config if isinstance(config, dict) else {}
+    server_id = str(cfg.get("serverId") or "cn")
+    item_language = str(cfg.get("language") or "zh-CN")
+    dpi_scale_factor = min(3.0, max(1.0, float(cfg.get("dpiScaleFactor") or 1.0)))
+
+    file_paths = cfg.get("filePaths") or {}
+    item_info_file = str(file_paths.get("itemInfoFile") or "temp/item_info.txt")
+    item_info_result_file = str(file_paths.get("itemInfoResultFile") or "temp/item_info_result.json")
+
+    timing = cfg.get("timing") or {}
+    fixed = timing.get("fixedTiming") or {}
+    mouse_move_delay = max(0.0, float(timing.get("operationDelayMs", 40))) / 1000.0
+    MODIFIER_SETTLE_SECONDS = float(fixed.get("modifierSettleMs", 20)) / 1000.0
+    KEY_HOLD_SECONDS = float(fixed.get("keyHoldMs", 15)) / 1000.0
+    BUTTON_HOLD_SECONDS = float(fixed.get("buttonHoldMs", 15)) / 1000.0
+    RELEASE_SETTLE_SECONDS = float(fixed.get("releaseSettleMs", 10)) / 1000.0
+    CLIPBOARD_RESPONSE_MIN_SECONDS = float(fixed.get("clipboardConfirmMs", 120)) / 1000.0
+    STASH_TAB_SETTLE_SECONDS = float(fixed.get("stashTabSettleMs", 150)) / 1000.0
+    STASH_SETTLE_SECONDS = float(fixed.get("stashSettleMs", 80)) / 1000.0
+
+    shortcuts = cfg.get("shortcuts") or {}
+    stop_shortcut = str(shortcuts.get("stop") or "F4")
+    pynput_stop_shortcut = str(shortcuts.get("pynputStop") or "<f4>")
+
+    positions = cfg.get("positions") or {}
+    currency_positions = dict(positions.get("currencies") or {})
+    required_currency_types = list(cfg.get("requiredCurrencyTypes") or [])
+    currency_expected_names = dict(cfg.get("currencyExpectedNames") or {})
+    localization_snapshot = dict(cfg.get("localizationSnapshot") or {})
+    stash_tab_selection = dict(cfg.get("stashTabSelection") or {"enabled": False})
+
+    grid_config = dict(cfg.get("gridConfig") or {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 3})
+    map_config = dict(cfg.get("mapConfig") or {})
+    recovery_config = dict(cfg.get("recoveryConfig") or {})
+
 
 def get_cursor_pos_windows_api():
     global use_windows_api
     try:
-        if not use_windows_api: return None
-        point = WinCursorPoint()
-        if GetCursorPos(ctypes.byref(point)):
-            return (point.x, point.y)
-        return None
+        if not use_windows_api:
+            return None
+        return get_cursor_pos()
     except Exception:
         use_windows_api = False
         return None
 
+
 def set_cursor_pos_windows_api(x, y):
     global use_windows_api
     try:
-        if not use_windows_api: return False
-        return bool(SetCursorPos(int(x), int(y)))
+        if not use_windows_api:
+            return False
+        return set_cursor_pos(int(x), int(y))
     except Exception:
         use_windows_api = False
         return False
@@ -403,12 +274,17 @@ def click_mouse(button="left"):
     return True
 
 def release_all_keys():
-    try:
-        keyboard_controller.release(Key.shift)
-        keyboard_controller.release(Key.ctrl)
-        keyboard_controller.release(Key.alt)
-    except:
-        pass
+    if keyboard_controller is None or Key is None:
+        return
+    for key in (
+        Key.shift, Key.ctrl, Key.alt,
+        Key.shift_l, Key.shift_r, Key.ctrl_l, Key.ctrl_r, Key.alt_l, Key.alt_r,
+    ):
+        try:
+            keyboard_controller.release(key)
+        except Exception:
+            pass
+
 
 def release_shift_if_held():
     global is_shift_held
@@ -416,19 +292,6 @@ def release_shift_if_held():
     is_shift_held = False
     time.sleep(RELEASE_SETTLE_SECONDS)
 
-def parse_currency_stack_size(clipboard_text, _stack_re_cache={}):
-    if not clipboard_text:
-        return None
-    if not _stack_re_cache:
-        import re
-        _stack_re_cache["re"] = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
-    match = _stack_re_cache["re"].search(str(clipboard_text))
-    if not match:
-        return None
-    try:
-        return max(0, int(match.group(1).replace(",", "")))
-    except Exception:
-        return None
 
 def record_currency_stack_size(currency, clipboard_text):
     if not currency:
@@ -571,55 +434,18 @@ def select_currency_stash_tab(mode):
             "skippedOcr": True
         }, ensure_ascii=False), flush=True)
         return True
-    process = None
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"stash_tab_selector_{mode}.json")
-    selector_output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"stash_tab_selector_{mode}.log")
     selector_timeout_seconds = 120.0 if stash_tab_selection.get("hasScrollbar") else 30.0
-    try:
-        import subprocess
-        config = dict(stash_tab_selection)
-        config["targetName"] = str((config.get("names") or {}).get("currency") or "")
-        with open(config_path, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, ensure_ascii=False)
-        timed_out = False
-        with open(selector_output_path, "w+", encoding="utf-8", errors="replace") as selector_output:
-            process = subprocess.Popen(
-                [sys.executable, stash_tab_selector_path, "--mode", "select", "--config", config_path],
-                stdout=selector_output, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
-            deadline = time.monotonic() + selector_timeout_seconds
-            while is_running and process.poll() is None:
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    break
-                time.sleep(SELECTOR_PROCESS_POLL_INTERVAL_SECONDS)
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=1)
-                except Exception:
-                    process.kill()
-                    process.wait(timeout=1)
-            selector_output.flush()
-            selector_output.seek(0)
-            selector_output_text = selector_output.read()
-        if timed_out:
-            response = {
-                "success": False, "code": "selector-timeout",
-                "reason": f"仓库页识别超过 {selector_timeout_seconds:.0f} 秒，已停止；请检查框选区域和滚动条设置"
-            }
-        else:
-            line = next((line for line in reversed(selector_output_text.splitlines()) if line.startswith("RESULT ")), "")
-            diagnostic = "\n".join(selector_output_text.splitlines()[-8:]).strip()
-            response = json.loads(line[7:]) if line else {
-                "success": False, "reason": diagnostic or "识别器没有返回结果"
-            }
-        if not is_running and not timed_out:
-            release_all_keys()
-            return False
-    except Exception as error:
-        response = {"success": False, "reason": f"仓库页识别器启动失败：{error}", "code": "selector-startup-failed"}
+    response = run_stash_tab_selector_subprocess(
+        mode=mode,
+        stash_tab_selection=stash_tab_selection,
+        selector_script_path=stash_tab_selector_path,
+        is_running_fn=lambda: is_running,
+        poll_interval_seconds=SELECTOR_PROCESS_POLL_INTERVAL_SECONDS,
+        timeout_seconds=selector_timeout_seconds,
+    )
+    if not is_running and not response.get("timedOut"):
+        release_all_keys()
+        return False
     if not response.get("success"):
         fatal_error_reason = response.get("reason") or "仓库页自动选择失败"
         is_running = False
@@ -638,22 +464,6 @@ def select_currency_stash_tab(mode):
     }, ensure_ascii=False), flush=True)
     return True
 
-CURRENCY_NAMES = {
-    "alteration": "改造石",
-    "augmentation": "增幅石",
-    "regal": "富豪石",
-    "chaos": "混沌石",
-    "exalted": "崇高石",
-    "alchemy": "点金石",
-    "binding": "高阶点金石",
-    "scouring": "重铸石",
-    "transmutation": "蜕变石",
-    "jewellers": "工匠石",
-    "fusing": "链结石",
-    "chromic": "幻色石",
-    "vaal": "瓦尔宝珠",
-    "wisdom": "知识卷轴"
-}
 
 def emit_crafting_operation(phase, action, outcome, code="", summary=""):
     """Purpose: publish one sanitized map-operation event.
@@ -689,39 +499,12 @@ def record_currency_usage(currency):
     )
     return True
 
-def copied_item_header(text):
-    lines = []
-    for raw_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = raw_line.strip()
-        if len(line) >= 4 and set(line) == {"-"}:
-            break
-        if line:
-            lines.append(line)
-    return lines
-
-def detected_item_name(header_lines):
-    candidates = [
-        line for line in header_lines
-        if ":" not in line and "：" not in line
-    ]
-    return candidates[-1] if candidates else "未检测到物品"
-
-def normalized_copied_item_name(actual):
-    import re
-    return re.sub(r'(?:\s*(?:\[[^\]]*\]|\([^()]*★[^()]*\)))+\s*$', '', str(actual)).strip()
-
-
 def currency_identity_matches(currency, actual):
-    expected = globals().get("currency_expected_names", {}).get(currency, CURRENCY_NAMES.get(currency))
-    name = normalized_copied_item_name(actual)
-    return bool(expected) and name in (expected if isinstance(expected, list) else [expected])
+    return _common_currency_identity_matches(currency, actual, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
+
 
 def currency_expected_label(currency):
-    primary = CURRENCY_NAMES.get(currency, currency)
-    names = globals().get("currency_expected_names", {}).get(currency)
-    names = names if isinstance(names, (list, tuple)) else [names]
-    alternatives = [str(name) for name in names if name and str(name) != primary][:3]
-    return f"{primary}（{' / '.join(alternatives)}）" if alternatives else primary
+    return _common_currency_expected_label(currency, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
 
 def fail_currency_preflight(currency, reason, actual="未检测到物品", failure_code="CONFIGURATION_MISSING"):
     global is_running, fatal_error_reason
@@ -835,14 +618,6 @@ def preflight_required_currencies():
     }, ensure_ascii=False), flush=True)
     print("[预检] 固定通货全部验证通过，开始正式地图制作")
     return True
-
-def is_game_foreground():
-    if sys.platform != "win32":
-        return False
-    try:
-        return window_matches_game(user32.GetForegroundWindow())
-    except Exception:
-        return False
 
 def require_game_foreground():
     global is_running, fatal_error_reason, foreground_failure_emitted
@@ -969,36 +744,24 @@ def send_copy_command(before_seq=None, before_text="", result_timeout=None, allo
         if result_timeout is not None:
             return wait_for_clipboard_change(before_seq, before_text, result_timeout, allow_unchanged_text)
         return wait_for_clipboard_change(before_seq, before_text, CLIPBOARD_RESPONSE_MIN_SECONDS, allow_unchanged_text)
-    except:
+    except Exception:
         return None
     finally:
         if ctrl_pressed:
             try:
                 keyboard_controller.release(Key.ctrl)
-            except:
+            except Exception:
                 pass
 
+
 def clipboard_changed(before_seq, before_text, allow_unchanged_text=False):
-    # 返回同一次轮询中确认过的文本，避免确认后再次读取剪贴板产生竞态。
-    # 重试允许同文本，但必须有剪贴板序列号变化作为本次 Ctrl+C 的证据。
-    seq_changed = False
-    if GetClipboardSequenceNumber is not None and before_seq is not None:
-        try:
-            if GetClipboardSequenceNumber() == before_seq:
-                return None
-            seq_changed = True
-        except Exception:
-            pass
-    current_text = str(pyperclip.paste() or "")
-    if not current_text.strip():
-        return None
-    if allow_unchanged_text and seq_changed:
-        return current_text
-    if current_text != before_text:
-        return current_text
-    if seq_changed:
-        return CLIPBOARD_TEXT_UNCHANGED
-    return None
+    return check_clipboard_changed(
+        before_seq,
+        before_text,
+        pyperclip,
+        get_seq_fn=GetClipboardSequenceNumber,
+        allow_unchanged_text=allow_unchanged_text,
+    )
 
 
 def wait_for_clipboard_change(before_seq, before_text, timeout_seconds, allow_unchanged_text=False):
@@ -1077,25 +840,14 @@ def capture_clipboard_text(allow_unchanged_text=False):
 def wait_for_parse_result(request_id=None):
     expected_request_id = pending_parse_request_id if request_id is None else request_id
     if os.environ.get("POE_PARSE_TRANSPORT") == "pipe":
-        import queue
         response_queue = _ensure_pipe_reader()
-        deadline = time.monotonic() + 10.0
-        while is_running:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return {"error": "等待超时"}
-            try:
-                result = response_queue.get(timeout=min(0.05, remaining))
-            except queue.Empty:
-                continue
-            if not isinstance(result, dict):
-                continue
-            if result.get("__eof__"):
-                return {"error": "解析管道已断开"}
-            if expected_request_id is not None and result.get("requestId") != expected_request_id:
-                continue
-            return result
-        return {"error": "循环已停止"}
+        return wait_for_pipe_parse_result(
+            response_queue,
+            expected_request_id,
+            lambda: is_running,
+            timeout_seconds=10.0,
+            timeout_error="等待超时",
+        )
 
     parse_result_poll_interval_seconds = 0.02
     max_wait = 100
@@ -1139,18 +891,23 @@ def get_slot_position(col, row):
 
 def stash_item(x, y):
     # Ctrl+Click 存仓，并结合生效等待与一次迟到复核确认格子已清空
+    ctrl_pressed = False
     try:
         settle_fn = globals().get("current_post_currency_settle_seconds")
         confirm_timeout = max(STASH_SETTLE_SECONDS, settle_fn() if settle_fn else 0.08)
         backoff_seconds = float(globals().get("STALE_COPY_BACKOFF_SECONDS", 0.2))
         for attempt in range(2):
-            if not move_mouse(x, y): return False
-            if not require_game_foreground(): return False
+            if not move_mouse(x, y):
+                return False
+            if not require_game_foreground():
+                return False
             keyboard_controller.press(Key.ctrl)
+            ctrl_pressed = True
             time.sleep(MODIFIER_SETTLE_SECONDS)
             click_mouse("left")
             time.sleep(RELEASE_SETTLE_SECONDS)
             keyboard_controller.release(Key.ctrl)
+            ctrl_pressed = False
             time.sleep(RELEASE_SETTLE_SECONDS)
             before_seq = GetClipboardSequenceNumber() if GetClipboardSequenceNumber is not None else None
             before_text = str(pyperclip.paste() or "")
@@ -1175,9 +932,15 @@ def stash_item(x, y):
             if attempt == 0:
                 print("  > [重试] 存仓后该格仍有物品，重试 Ctrl+点击存仓")
         return False
-    except:
-        keyboard_controller.release(Key.ctrl)
+    except Exception:
         return False
+    finally:
+        if ctrl_pressed:
+            try:
+                keyboard_controller.release(Key.ctrl)
+            except Exception:
+                pass
+
 
 def update_map_stats(processed_count, qualified_count, blacklist_stats, whitelist_stats):
     # 管道模式下直接通过结构化事件推送统计，避免磁盘读/写/fsync/sleep 延迟
@@ -1198,7 +961,7 @@ def update_map_stats(processed_count, qualified_count, blacklist_stats, whitelis
                     content = f.read().strip()
                     if content:
                         current_result = json.loads(content)
-            except:
+            except Exception:
                 pass  # 如果读取失败，使用空字典
         
         # 更新统计信息
@@ -1394,9 +1157,9 @@ def start_map_rolling():
             is_running = False
             release_all_keys()
             
-        listener = keyboard.GlobalHotKeys({'{{PYNPUT_STOP_SHORTCUT}}': on_stop})
+        listener = keyboard.GlobalHotKeys({pynput_stop_shortcut: on_stop})
         listener.start()
-        print(f"[快捷键] 停止快捷键已注册: {{PYNPUT_STOP_SHORTCUT}}")
+        print(f"[快捷键] 停止快捷键已注册: {pynput_stop_shortcut}")
     except Exception as e:
         print(f"[警告] 快捷键注册失败: {e}")
 
@@ -2280,23 +2043,54 @@ def extract_number(text):
         return int(nums[0])
     return 0
 
-if __name__ == "__main__":
+def main(argv=None):
+    global is_running
+    parser = argparse.ArgumentParser(description="流放助手地图/海图/契约洗练自动化脚本")
+    parser.add_argument("--config", required=True, help="结构化 JSON 运行配置文件路径")
+    args = parser.parse_args(argv)
+
+    print("=" * 60)
+    print("[启动] Python洗图脚本开始执行")
+    print("=" * 60)
+    if mouse is None or keyboard is None:
+        print("[错误] pynput模块导入失败，请安装 pynput")
+        return 1
+    if pyperclip is None:
+        print("[错误] pyperclip模块导入失败，请安装 pyperclip")
+        return 1
+
+    with open(args.config, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+    apply_runtime_config(config)
+
+    def _on_parent_exit(_reason=None):
+        global is_running
+        is_running = False
+        release_all_keys()
+
+    watchdog = ParentWatchdog(on_exit=_on_parent_exit, watch_parent_pid=True, watch_stdin=False).start()
     try:
         sys.stdout.flush()
         sys.stderr.flush()
         print("[启动] 准备调用start_map_rolling()...")
         start_map_rolling()
-        release_shift_if_held()
         if fatal_error_reason:
-            sys.exit(2)
+            return 2
         print("[系统] 脚本执行结束")
+        return 0
     except KeyboardInterrupt:
         print("\n[停止] 用户中断")
         is_running = False
-        release_shift_if_held()
-        sys.exit(0)
+        return 0
     except Exception as e:
         print(f"\n[错误] 执行出错: {e}")
         import traceback
         traceback.print_exc()
-        sys.exit(1)
+        return 1
+    finally:
+        watchdog.stop()
+        release_shift_if_held()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

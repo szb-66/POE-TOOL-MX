@@ -11,7 +11,7 @@ import {
   normalizeJunfengSettings,
   validateJunfengGridEnvironment,
   validateJunfengSettings
-} from '../src/utils/junfengConfig.js'
+} from '../shared/junfengConfig.js'
 import { pythonPath, runPython } from './helpers/python.js'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')

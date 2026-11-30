@@ -1,4 +1,4 @@
-import { FRAGMENT_CHART_MODS } from '../data/chartModsData.js'
+import { FRAGMENT_CHART_MODS } from '../../shared/chartModsData.js'
 import { ATLAS_MAP_AFFIX_SUGGESTIONS } from '../data/mapAffixSuggestionsData.js'
 import { HEIST_AFFIX_SUGGESTIONS } from '../data/heistAffixSuggestionsData.js'
 import internationalMapData from '../data/internationalMapData.js'

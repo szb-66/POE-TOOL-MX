@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { enrichOfficialItemsWithImages, enrichInternationalItemsWithImages } from './uniqueItemSnapshot.js'
@@ -22,6 +22,14 @@ export const VERSIONED_UNQUERYABLE_STATS = Object.freeze(
 )
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+export const DEFAULT_TRADE_CATALOG_PATH = path.join(moduleDir, 'catalog.json')
+const sharedCatalogCache = new Map()
+const sharedCatalogPending = new Map()
+
+function resolveCatalogFilePath(file = DEFAULT_TRADE_CATALOG_PATH) {
+  if (file instanceof URL) return path.resolve(fileURLToPath(file))
+  return path.resolve(String(file || DEFAULT_TRADE_CATALOG_PATH))
+}
 
 const compact = (value) => String(value || '').replace(/\s+/g, ' ').trim()
 const isUsableMatcher = (value) => {
@@ -370,9 +378,33 @@ export function officialCurrencyLabels(payload) {
   return Object.fromEntries([...labels].sort(([a], [b]) => a.localeCompare(b, 'en')))
 }
 
-export async function loadTradeCatalog(file = path.join(moduleDir, 'catalog.json'), now = Date.now()) {
-  const catalog = validateTradeCatalog(JSON.parse(await readFile(file, 'utf8')))
-  return { catalog, status: tradeCatalogStatus(catalog, now) }
+export function getCachedTradeCatalog(file = DEFAULT_TRADE_CATALOG_PATH) {
+  return sharedCatalogCache.get(resolveCatalogFilePath(file))?.catalog || null
+}
+
+export async function loadSharedTradeCatalog(file = DEFAULT_TRADE_CATALOG_PATH) {
+  const resolved = resolveCatalogFilePath(file)
+  const fileStat = await stat(resolved)
+  const signature = `${fileStat.size}:${fileStat.mtimeMs}:${fileStat.ctimeMs}`
+  const cached = sharedCatalogCache.get(resolved)
+  if (cached && cached.signature === signature) return cached.catalog
+  const pendingKey = `${resolved}\u0000${signature}`
+  const existingPending = sharedCatalogPending.get(pendingKey)
+  if (existingPending) return existingPending
+  const task = (async () => {
+    const catalog = validateTradeCatalog(JSON.parse(await readFile(resolved, 'utf8')))
+    sharedCatalogCache.set(resolved, { signature, catalog })
+    return catalog
+  })().finally(() => {
+    if (sharedCatalogPending.get(pendingKey) === task) sharedCatalogPending.delete(pendingKey)
+  })
+  sharedCatalogPending.set(pendingKey, task)
+  return task
+}
+
+export async function loadTradeCatalog(file = DEFAULT_TRADE_CATALOG_PATH, now = Date.now()) {
+  const shared = await loadSharedTradeCatalog(file)
+  return { catalog: { ...shared }, status: tradeCatalogStatus(shared, now) }
 }
 
 export async function loadInternationalTradeCatalog({ baseCatalog, cacheFile, bundledFile = path.join(moduleDir, 'catalog.international.json'), uniqueItemCatalog = null, now = Date.now() }) {
@@ -589,7 +621,7 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
   for (const entry of baseCatalog?.stats || []) {
     for (const { type, id } of statIds(entry)) addRefs(`${type}\u0000${id}`, entry.refs)
   }
-  for (const entry of catalog.stats || []) {
+  catalog.stats = (catalog.stats || []).map((entry) => {
     const refs = new Set((entry.refs || []).map(compact).filter(Boolean))
     for (const { type, id } of statIds(entry)) {
       const inherited = refsByIdentity.get(`${type}\u0000${id}`)
@@ -598,8 +630,8 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
     // Official matchers are English trade references; use them only when the
     // CN catalog had no reference for this stat so no localized text leaks.
     if (!refs.size) for (const matcher of entry.matchers || []) refs.add(compact(matcher))
-    if (refs.size) entry.refs = [...refs]
-  }
+    return refs.size ? { ...entry, refs: [...refs] } : entry
+  })
   return catalog
 }
 

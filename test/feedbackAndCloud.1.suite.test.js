@@ -338,7 +338,11 @@ test('401 在同一次尝试内重新认证且只重发一次', async () => {
   assert.equal(await service.report(), true)
   assert.equal(requests, 2)
   assert.equal(invalidated, 1)
-  assert.deepEqual(sessionOptions, [undefined, { force: true }])
+  assert.equal(sessionOptions.length, 2)
+  assert.equal(sessionOptions[0]?.force, undefined)
+  assert.ok(sessionOptions[0]?.signal instanceof AbortSignal)
+  assert.equal(sessionOptions[1]?.force, true)
+  assert.ok(sessionOptions[1]?.signal instanceof AbortSignal)
 })
 
 test('重叠请求合并，超时后释放进行中状态', async () => {
@@ -391,52 +395,13 @@ await (async () => {
   const test = _m2_test
   const assert = _m2_assert
   const readFileSync = _m2_readFileSync
-const migration = readFileSync(
-  new URL('../cloudbase/migrations/20260822140000_replace_presence_with_daily_usage.sql', import.meta.url),
-  'utf8'
-)
 const service = readFileSync(new URL('../electron/modules/dailyUsage/service.js', import.meta.url), 'utf8')
-const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+const main = [
+  readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'),
+  readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8'),
+  readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+].join('\n')
 const preload = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
-
-test('迁移原地重命名在线记录并保留安装级主键数据', () => {
-  assert.match(migration, /ALTER TABLE public\.app_presence RENAME TO app_daily_usage/)
-  assert.match(migration, /RENAME COLUMN first_seen_at TO first_used_at/)
-  assert.match(migration, /RENAME COLUMN last_seen_at TO last_used_at/)
-  assert.doesNotMatch(migration, /DROP TABLE/)
-  assert.match(migration, /Rollback \(emergency only/)
-})
-
-test('每日入口只允许匿名插入且基础表和汇总均不可匿名读取', () => {
-  assert.match(migration, /CREATE VIEW public\.app_daily_usage_report/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage FROM anon/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_report FROM anon/)
-  assert.match(migration, /GRANT INSERT ON public\.app_daily_usage_report TO anon/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_summary FROM anon/)
-  assert.doesNotMatch(migration, /GRANT (SELECT|UPDATE|DELETE).*app_daily_usage_report TO anon/)
-})
-
-test('触发器拒绝开发版并强制认证 UID、服务端时间和 upsert', () => {
-  assert.match(migration, /SECURITY DEFINER/)
-  assert.match(migration, /SET search_path = pg_catalog/)
-  assert.match(migration, /request_uid text := auth\.uid\(\)/)
-  assert.match(migration, /request_uid = 'anon'/)
-  assert.match(migration, /NEW\.runtime_mode <> 'packaged'/)
-  assert.match(migration, /report_time timestamptz := statement_timestamp\(\)/)
-  assert.match(migration, /ON CONFLICT \(installation_uid\) DO UPDATE SET/)
-  assert.doesNotMatch(migration, /NEW\.(installation_uid|first_used_at|last_used_at|schema_version)/)
-})
-
-test('汇总仅统计北京时间当天正式版去重安装', () => {
-  assert.match(migration, /CREATE VIEW public\.app_daily_usage_summary/)
-  assert.match(migration, /AT TIME ZONE 'Asia\/Shanghai'/)
-  assert.match(migration, /WHERE runtime_mode = 'packaged'/)
-  assert.match(migration, /count\(\*\)::bigint AS usage_count/)
-  assert.match(migration, /last_used_at >= date_trunc\('day', statement_timestamp\(\), 'Asia\/Shanghai'\)/)
-  assert.match(migration, /last_used_at < date_trunc\('day', statement_timestamp\(\), 'Asia\/Shanghai'\) \+ interval '1 day'/)
-  assert.doesNotMatch(migration, /\(last_used_at AT TIME ZONE/)
-  assert.doesNotMatch(migration, /interval '3 minutes'/)
-})
 
 test('客户端请求不包含 UID 或时间且开发版由主进程和服务双重短路', () => {
   assert.match(service, /feedbackApiUrl\(this\.config, '\/usage'\)/)
@@ -455,7 +420,7 @@ test('每日服务只接入主进程生命周期且窗口创建不等待网络',
   assert.ok(startIndex >= 0)
   assert.ok(windowIndex > startIndex)
   assert.doesNotMatch(main.slice(startIndex, windowIndex), /await\s+dailyUsageService/)
-  assert.match(main, /\(\) => dailyUsageService\?\.stop\(\)/)
+  assert.match(main, /\(\) => services\?\.dailyUsageService\?\.stop\(\)/)
   assert.doesNotMatch(preload, /daily.?usage|presence|heartbeat/i)
 })
 })()
@@ -616,7 +581,7 @@ test('加载反馈契约保持受控、不可聚焦且不暴露敏感窗口信�
   const preload = source('electron/preload.cjs')
   const component = source('src/components/common/ContextLoadingFeedback.vue')
   const watcher = source('src/assets/scripts/foreground_watcher.py')
-  const main = source('electron/main.js')
+  const main = source('electron/bootstrap/createServices.js')
 
   for (const operationId of [
     'crafting.initialize', 'stash-pickup.preview', 'stash-pickup.start',
@@ -643,7 +608,7 @@ test('游戏准备反馈在确认激活后才开始延迟计时', () => {
     ['electron/modules/junfeng/manager.js', "activateGame({ source: 'junfeng-pickup-start' })", 'junfeng.start'],
     ['electron/modules/puzzle/service.js', "activateGame({ source: 'puzzle-border-probe' })", 'puzzle.border'],
     ['electron/modules/puzzle/service.js', "activateGame({ source: 'puzzle-analysis' })", 'puzzle.analysis'],
-    ['electron/modules/ipc/bag.js', "activateGameWindow('batch-inventory-scan')", 'batch-inventory.scan']
+    ['electron/modules/bag/sessionController.js', "activateGameWindow('batch-inventory-scan')", 'batch-inventory.scan']
   ]
   for (const [file, activationNeedle, operationId] of cases) {
     const content = source(file)
@@ -655,62 +620,7 @@ test('游戏准备反馈在确认激活后才开始延迟计时', () => {
 })
 })()
 
-// === Merged from dailyUsageTrendMigration.test.js ===
-await (async () => {
-  const test = _m4_test
-  const assert = _m4_assert
-  const createHash = _m4_createHash
-  const readFileSync = _m4_readFileSync
-const migration = readFileSync(
-  new URL('../cloudbase/migrations/20260826160000_add_daily_usage_trend.sql', import.meta.url),
-  'utf8'
-).replace(/\r\n?/g, '\n')
-const expectedSha256 = '20cd85bfd555d3802b4c37fb15585523225865e949c5ab89ec0e4cb4ac85ccbd'
-
-test('每日趋势迁移副本使用固定 SHA-256', () => {
-  assert.equal(createHash('sha256').update(migration).digest('hex'), expectedSha256)
-})
-
-test('每日汇总只保存日期、总数和更新时间并从迁移日开始', () => {
-  const table = migration.match(/CREATE TABLE public\.app_daily_usage_totals \(([\s\S]*?)\);/)?.[1] || ''
-  const seed = migration.match(/INSERT INTO public\.app_daily_usage_totals \(usage_date, usage_count, updated_at\)([\s\S]*?);/)?.[1] || ''
-  assert.match(table, /usage_date date PRIMARY KEY/)
-  assert.match(table, /usage_count bigint NOT NULL CHECK \(usage_count >= 0\)/)
-  assert.match(table, /updated_at timestamptz NOT NULL/)
-  assert.doesNotMatch(table, /installation_uid|app_version|platform|arch/)
-  assert.match(seed, /count\(\*\)::bigint/)
-  assert.match(seed, /AT TIME ZONE 'Asia\/Shanghai'/)
-  assert.doesNotMatch(seed, /generate_series|first_used_at/)
-})
-
-test('匿名角色不能读取或直接写入汇总且服务角色只读', () => {
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_totals FROM PUBLIC/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_totals FROM anon/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_totals FROM authenticated/)
-  assert.match(migration, /GRANT SELECT ON public\.app_daily_usage_totals TO service_role/)
-  assert.doesNotMatch(migration, /GRANT (INSERT|UPDATE|DELETE).*app_daily_usage_totals/)
-  assert.match(migration, /REVOKE ALL ON public\.app_daily_usage_summary FROM anon/)
-})
-
-test('上报函数以数据库时间按安装和日期幂等递增', () => {
-  assert.match(migration, /report_time timestamptz := statement_timestamp\(\)/)
-  assert.match(migration, /report_day date := \(report_time AT TIME ZONE 'Asia\/Shanghai'\)::date/)
-  assert.match(migration, /ON CONFLICT \(installation_uid\) DO NOTHING/)
-  assert.match(migration, /last_used_at < day_start OR last_used_at >= day_end/)
-  assert.match(migration, /RETURNING true INTO first_report_for_day/)
-  assert.match(migration, /IF NOT COALESCE\(first_report_for_day, false\)/)
-  assert.match(migration, /ON CONFLICT \(usage_date\) DO UPDATE SET[\s\S]*usage_count = public\.app_daily_usage_totals\.usage_count \+ 1/)
-})
-
-test('历史汇总视图只暴露正式版日期总量且不含安装或版本维度', () => {
-  const view = migration.match(/CREATE VIEW public\.app_daily_usage_summary[\s\S]*?AS([\s\S]*?);/)?.[1] || ''
-  assert.match(view, /usage_date/)
-  assert.match(view, /'packaged'::text AS runtime_mode/)
-  assert.match(view, /usage_count/)
-  assert.match(view, /updated_at AS calculated_at/)
-  assert.doesNotMatch(view, /installation_uid|app_version|platform|arch/)
-})
-})()
+// (CloudBase dailyUsageTrendMigration.test.js removed along with deprecated cloudbase/ directory)
 
 // === Merged from feedbackAuth.test.js ===
 await (async () => {
@@ -978,88 +888,7 @@ test('错误翻译不透传服务端详情', () => {
 })
 })()
 
-// === Merged from feedbackCloudPolicies.test.js ===
-await (async () => {
-  const test = _m8_test
-  const assert = _m8_assert
-  const readFileSync = _m8_readFileSync
-  const readdirSync = _m8_readdirSync
-const migrationsDirectory = new URL('../cloudbase/migrations/', import.meta.url)
-const migrations = readdirSync(migrationsDirectory)
-  .filter(name => name.endsWith('.sql'))
-  .sort()
-  .map(name => readFileSync(new URL(name, migrationsDirectory), 'utf8'))
-  .join('\n')
-const storagePolicies = readFileSync(new URL('../cloudbase/storage/feedback-policies.sql', import.meta.url), 'utf8')
-
-test('反馈状态允许管理端推进但保持固定状态集合', () => {
-  assert.match(migrations, /DROP CONSTRAINT app_feedback_status_check/)
-  assert.match(migrations, /status IN \('new', 'in_progress', 'resolved', 'closed'\)/)
-})
-
-test('匿名反馈和存储在云端具备数量与频率边界', () => {
-  assert.match(migrations, /feedback_submission_allowed/)
-  assert.match(migrations, /created_at >= now\(\) - interval '1 hour'/)
-  assert.match(migrations, /feedback_storage_upload_allowed/)
-  assert.match(storagePolicies, /file_size_limit = 10 \* 1024 \* 1024/)
-  assert.match(storagePolicies, /allowed_mime_types = ARRAY\[/)
-  assert.match(storagePolicies, /feedback_storage_upload_allowed\(auth\.uid\(\), name\)/)
-})
-
-test('反馈表取消标题和内容最低字数约束但保留必填与上限', () => {
-  assert.match(migrations, /DROP CONSTRAINT app_feedback_title_check/)
-  assert.match(migrations, /CHECK \(btrim\(title\) <> '' AND char_length\(title\) <= 80\)/)
-  assert.match(migrations, /CHECK \(btrim\(description\) <> '' AND char_length\(description\) <= 2000\)/)
-})
-})()
-
-// === Merged from feedbackConversationMigration.test.js ===
-await (async () => {
-  const test = _m9_test
-  const assert = _m9_assert
-  const readFileSync = _m9_readFileSync
-const migration = readFileSync(new URL(
-  '../cloudbase/migrations/20260826090000_add_feedback_conversations.sql',
-  import.meta.url
-), 'utf8')
-const storagePathFix = readFileSync(new URL(
-  '../cloudbase/migrations/20260826093000_fix_feedback_reply_storage_paths.sql',
-  import.meta.url
-), 'utf8')
-
-test('反馈会话迁移以父反馈归属和列级授权限制匿名读取', () => {
-  assert.match(migration, /CREATE TABLE public\.app_feedback_messages/)
-  assert.match(migration, /NEW\.submitter_uid := owner_uid/)
-  assert.match(migration, /GRANT SELECT \(id, feedback_id, category, title, description, attachments, created_at\)/)
-  assert.match(migration, /CREATE POLICY app_feedback_select_own[\s\S]*submitter_uid = auth\.uid\(\)/)
-  assert.match(migration, /CREATE POLICY app_feedback_messages_select_own[\s\S]*submitter_uid = auth\.uid\(\)/)
-  assert.doesNotMatch(migration, /GRANT SELECT ON public\.app_feedback TO anon/)
-})
-
-test('匿名用户只能追加本人 user 消息并受频率与会话上限约束', () => {
-  assert.match(migration, /author_role = 'user'/)
-  assert.match(migration, /feedback\.submitter_uid = request_uid/)
-  assert.match(migration, /created_at >= now\(\) - interval '1 hour'[\s\S]*< 20/)
-  assert.match(migration, /message\.feedback_id = request_feedback_id[\s\S]*< 200/)
-  assert.match(migration, /UNIQUE \(feedback_id, client_message_id\)/)
-})
-
-test('回复附件兼容原路径并保留消息与全局存储边界', () => {
-  assert.match(migration, /split_part\(object_name, '\/', 3\) = 'messages'/)
-  assert.match(migration, /split_part\(object_name, '\/', 4\).*\^\[0-9a-f\]/)
-  assert.match(migration, /split_part\(object\.name, '\/', 4\) = split_part\(object_name, '\/', 4\)[\s\S]*< 5/)
-  assert.match(migration, /object\.owner_id = request_uid[\s\S]*< 50/)
-  assert.match(migration, /object\.bucket_id = 'feedback'[\s\S]*< 1000/)
-  assert.match(migration, /jsonb_array_length\(value\) <= 5/)
-  assert.match(migration, /sum\(\(item ->> 'size'\)::bigint\) <= 31457280/)
-})
-
-test('原反馈对象配额容纳双页三次识别证据、清单、诊断和五个手动附件', () => {
-  for (const source of [migration, storagePathFix]) {
-    assert.match(source, /split_part\(object\.name, '\/', 3\) <> 'messages'[\s\S]*< 19/)
-  }
-})
-})()
+// (CloudBase feedbackCloudPolicies.test.js and feedbackConversationMigration.test.js removed along with deprecated cloudbase/ directory)
 
 // === Merged from feedbackConversationService.test.js ===
 await (async () => {

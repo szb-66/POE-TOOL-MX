@@ -18,12 +18,12 @@
       <div v-if="!isGroupCollapsed(group.id)" :id="`affix-group-${group.id}`" class="affix-columns">
         <div class="affix-column">
           <div class="column-header"><span>必选词缀</span><el-tooltip content="本组合中的必选词缀必须全部出现" placement="top"><el-icon><QuestionFilled /></el-icon></el-tooltip></div>
-          <AffixConditionRow v-for="(condition, index) in group.requiredAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入必选词缀" :fetch-suggestions="fetchSuggestions" @select="selectSuggestion(group, 'requiredAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'requiredAffixes', index)" />
+          <AffixConditionRow v-for="(condition, index) in group.requiredAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入必选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'requiredAffixes', index, $event)" @select="selectSuggestion(group, 'requiredAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'requiredAffixes', index)" />
           <el-button text :icon="Plus" @click="addCondition(group, 'requiredAffixes')">添加必选词缀</el-button>
         </div>
         <div class="affix-column">
           <div class="column-header"><span>挑选词缀</span><el-tooltip content="本组合满足其中指定数量即可" placement="top"><el-icon><QuestionFilled /></el-icon></el-tooltip><div class="count-selector"><span>包含数</span><el-input-number v-model="group.selectedCount" :min="1" :max="Math.max(enabledAffixConditionCount(group.selectedAffixes), 1)" :disabled="!enabledAffixConditionCount(group.selectedAffixes)" controls-position="right" size="small" @change="commit" /></div></div>
-          <AffixConditionRow v-for="(condition, index) in group.selectedAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入挑选词缀" :fetch-suggestions="fetchSuggestions" @select="selectSuggestion(group, 'selectedAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'selectedAffixes', index)" />
+          <AffixConditionRow v-for="(condition, index) in group.selectedAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入挑选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'selectedAffixes', index, $event)" @select="selectSuggestion(group, 'selectedAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'selectedAffixes', index)" />
           <el-button text :icon="Plus" @click="addCondition(group, 'selectedAffixes')">添加挑选词缀</el-button>
         </div>
       </div>
@@ -37,7 +37,7 @@ import { onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import { electronApi } from '../../../api/electron.js'
 import AffixConditionRow from './AffixConditionRow.vue'
-import { affixGroupItemLevelRequirement, cloneAffixGroup, createAffixConfigId, createDefaultAffixGroup, enabledAffixConditionCount, normalizeAffixCondition, normalizeAffixGroup } from '../affixConfig.js'
+import { affixGroupItemLevelRequirement, cloneAffixGroup, createAffixConfigId, createDefaultAffixGroup, enabledAffixConditionCount, normalizeAffixCondition, normalizeAffixGroup } from '../../../../shared/affixConfig.js'
 
 const props = defineProps({
   modelValue: { type: Array, required: true }
@@ -124,6 +124,10 @@ function forgetGroupCollapse(id) {
 }
 function blankCondition() { return { id: createAffixConfigId('condition'), enabled: true, kind: 'keyword', keyword: '', displayName: '', effectPattern: '', affixType: '', source: '', sourceLabel: '', profileId: '', applicableLabel: '', minTier: null, tiers: [] } }
 function addCondition(group, key) { group[key].push(blankCondition()) }
+function updateCondition(group, key, index, nextCondition) {
+  if (!group?.[key] || index < 0 || index >= group[key].length) return
+  group[key][index] = nextCondition
+}
 function removeCondition(group, key, index) { group[key].splice(index, 1); if (key === 'selectedAffixes') group.selectedCount = Math.max(1, Math.min(group.selectedCount, group.selectedAffixes.length || 1)); commit() }
 function selectSuggestion(group, key, index, suggestion) { const visiblePattern = suggestion.displayPattern || suggestion.effectPattern; group[key][index] = normalizeAffixCondition({ ...suggestion, enabled: group[key][index]?.enabled !== false, id: group[key][index]?.id || createAffixConfigId('condition'), kind: 'catalog', keyword: suggestion.displayName, effectPattern: visiblePattern, minTier: null }); commit() }
 async function fetchSuggestions(query, callback) { const keyword = String(query || '').trim(); if (!keyword) return callback([]); try { const result = await electronApi.crafting.searchAffixSuggestions({ query: keyword, limit: 50 }); callback((result?.items ?? []).map(item => ({ ...item, value: item.displayName }))) } catch { callback([]) } }

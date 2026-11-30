@@ -47,7 +47,7 @@ import { normalizeGridRegion as _m8_normalizeGridRegion } from '../electron/modu
 import { createLoadAwarePublisher as _m8_createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
 import _m9_test from 'node:test'
 import _m9_assert from 'node:assert/strict'
-import { sortFaustusBands as _m9_sortFaustusBands } from '../src/utils/faustusPricing.js'
+import { sortFaustusBands as _m9_sortFaustusBands } from '../shared/faustusPricing.js'
 
 // === Merged from autoStashStatistics.test.js ===
 await (async () => {
@@ -324,15 +324,16 @@ test('浮层拖到工作区边缘时夹取位置而不改变固定尺寸', () =>
 })
 
 test('专用浮层保持不抢焦点、独立路由、拖动与统一 IPC 状态', () => {
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = `${source('../electron/modules/window/manager.js')}\n${source('../electron/modules/window/bagOverlay.js')}`
   const router = source('../src/router/index.js')
   const view = source('../src/domains/bag/BagStashOverlayView.vue')
-  const ipc = source('../electron/modules/ipc/bag.js')
+  const ipc = `${source('../electron/modules/ipc/bag.js')}\n${source('../electron/modules/bag/sessionController.js')}`
   const shortcuts = source('../src/utils/scriptService.js')
   const bagPage = source('../src/domains/bag/BagView.vue')
+  const moveStart = ipc.indexOf('handleOverlayMove(event, point = {})')
   const moveHandler = ipc.slice(
-    ipc.indexOf("ipcMain.on('bag-stash-overlay-move'"),
-    ipc.indexOf("ipcMain.handle('stop-bag-stash'")
+    moveStart,
+    ipc.indexOf('getSpeedProfile()', moveStart)
   )
   const movePhase = moveHandler.slice(moveHandler.indexOf("if (point.phase !== 'move')"))
 
@@ -340,7 +341,7 @@ test('专用浮层保持不抢焦点、独立路由、拖动与统一 IPC 状态
   assert.match(manager, /focusable: false/)
   assert.match(manager, /showInactive\(\)/)
   assert.match(manager, /bagStashOverlayBounds/)
-  assert.match(manager, /export function getBagStashOverlayWindow\(\)/)
+  assert.match(manager, /getBagStashOverlayWindow/)
   assert.match(router, /path: '\/bag-stash-overlay'/)
   assert.match(view, /createOverlayDrag/)
   assert.match(view, /@pointerdown="drag\.pointerDown"/)
@@ -745,7 +746,10 @@ await (async () => {
   const readFileSync = _m3_readFileSync
   const installExternalLinkPolicy = _m3_installExternalLinkPolicy
 test('国服登录窗口不会继承主应用的系统浏览器外链拦截', () => {
-  const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const main = [
+    readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8')
+  ].join('\n')
   assert.doesNotMatch(
     main,
     /app\.on\(['"]web-contents-created['"]/,
@@ -1452,6 +1456,7 @@ function loadOverlayManager() {
     .replace("import { fileURLToPath } from 'node:url'\n", '')
     .replace("import { normalizeGridRegion } from './coordinates.js'\n", '')
     .replace("import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'\n", '')
+    .replace("import { installExternalLinkPolicy } from '../window/externalLinks.js'\n", '')
     .replace("const moduleDir = path.dirname(fileURLToPath(import.meta.url))", "const moduleDir = ''")
     .replace('export class ChaosRecipeOverlayManager', 'class ChaosRecipeOverlayManager')
   const sandbox = {
@@ -1462,6 +1467,7 @@ function loadOverlayManager() {
     fileURLToPath: () => '',
     normalizeGridRegion,
     createLoadAwarePublisher,
+    installExternalLinkPolicy: () => {},
     structuredClone,
     JSON,
     Math,
@@ -1609,13 +1615,15 @@ function loadAutomationManager() {
   const source = readFileSync(new URL('../electron/modules/chaosRecipe/automation.js', import.meta.url), 'utf8')
     .replace(/\r\n/g, '\n')
   const executable = source
-    .slice(source.indexOf('function parseEvents'))
+    .slice(source.indexOf('function stopChild'))
     .replace('export class ChaosRecipeAutomationManager', 'class ChaosRecipeAutomationManager') +
     '\nglobalThis.AutomationManager = ChaosRecipeAutomationManager'
   const sandbox = {
     console,
     setTimeout,
     structuredClone,
+    createEventLineParser: (onEvent) => () => onEvent && undefined,
+    stopManagedChild: () => Promise.resolve(true),
     app: { isPackaged: false, getAppPath: () => '' },
     spawn() { throw new Error('测试中禁止真实启动取件进程') },
     spawnOperationProcess({ pythonPath, scriptPath, args = [], fallbackSpawn }) { return fallbackSpawn(pythonPath, [scriptPath, ...args]) },

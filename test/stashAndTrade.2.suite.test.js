@@ -5,14 +5,14 @@ import { readFileSync as _m0_readFileSync } from 'node:fs'
 import { FaustusManager as _m0_FaustusManager, sanitizeFaustusItemEvent as _m0_sanitizeFaustusItemEvent } from '../electron/modules/faustus/manager.js'
 import { InternationalDcRateService as _m0_InternationalDcRateService, extractDivineChaosValue as _m0_extractDivineChaosValue, pickDefaultInternationalLeague as _m0_pickDefaultInternationalLeague } from '../electron/modules/faustus/internationalDcRate.js'
 import { normalizeFaustusDcRateRequest as _m0_normalizeFaustusDcRateRequest, normalizeFaustusStartRequest as _m0_normalizeFaustusStartRequest } from '../electron/modules/faustus/schema.js'
-import { createFaustusRunSnapshot as _m0_createFaustusRunSnapshot } from '../src/utils/faustusConfig.js'
+import { createFaustusRunSnapshot as _m0_createFaustusRunSnapshot } from '../shared/faustusConfig.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
-import { FAUSTUS_CONFIG_VERSION as _m1_FAUSTUS_CONFIG_VERSION, FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusRetainHint as _m1_formatFaustusRetainHint, formatFaustusValidationError as _m1_formatFaustusValidationError, getFaustusWithdrawOverlapHint as _m1_getFaustusWithdrawOverlapHint, isFaustusPriceLower as _m1_isFaustusPriceLower, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, sortFaustusBands as _m1_sortFaustusBands, validateFaustusConfig as _m1_validateFaustusConfig } from '../src/utils/faustusPricing.js'
-import { FAUSTUS_CONFIG_STORAGE_KEY as _m1_FAUSTUS_CONFIG_STORAGE_KEY, createFaustusConfigRepository as _m1_createFaustusConfigRepository, createFaustusRunSnapshot as _m1_createFaustusRunSnapshot } from '../src/utils/faustusConfig.js'
+import { FAUSTUS_CONFIG_VERSION as _m1_FAUSTUS_CONFIG_VERSION, FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusRetainHint as _m1_formatFaustusRetainHint, formatFaustusValidationError as _m1_formatFaustusValidationError, getFaustusWithdrawOverlapHint as _m1_getFaustusWithdrawOverlapHint, isFaustusPriceLower as _m1_isFaustusPriceLower, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, sortFaustusBands as _m1_sortFaustusBands, validateFaustusConfig as _m1_validateFaustusConfig } from '../shared/faustusPricing.js'
+import { FAUSTUS_CONFIG_STORAGE_KEY as _m1_FAUSTUS_CONFIG_STORAGE_KEY, createFaustusConfigRepository as _m1_createFaustusConfigRepository, createFaustusRunSnapshot as _m1_createFaustusRunSnapshot } from '../shared/faustusConfig.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
-import { deriveInventoryGridFromRegion as _m2_deriveInventoryGridFromRegion } from '../src/utils/inventorySettings.js'
+import { deriveInventoryGridFromRegion as _m2_deriveInventoryGridFromRegion } from '../shared/inventorySettings.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import { readFileSync as _m3_readFileSync } from 'node:fs'
@@ -224,10 +224,10 @@ test('浮士德 preload 与 IPC 只暴露固定操作且每个处理器校验主
   assert.equal((ipc.match(/ipcMain\.handle\([^\n]+invoke\(getMainWindow/g) || []).length, 5)
   assert.match(index, /registerFaustusHandlers\(faustus, window, getMainWindow\)/)
   assert.doesNotMatch(preload, /faustus.*(?:scriptPath|permission|mouse|keyboard)/i)
-  const main = source('electron/main.js')
+  const main = `${source('electron/bootstrap/createServices.js')}\n${source('electron/bootstrap/registerAllIpc.js')}\n${source('electron/bootstrap/lifecycle.js')}`
   const emergency = source('electron/modules/ipc/emergencyStop.js')
   assert.match(main, /new FaustusManager\(/)
-  assert.match(main, /faustus:\s*faustusManager/)
+  assert.match(main, /faustus:\s*services\.faustusManager/)
   assert.match(main, /faustusManager\?\.cleanup\(\)/)
   assert.match(emergency, /managerAction\('faustus', '浮士德市集改价', faustus, \['preparing', 'running'\]\)/)
 })
@@ -860,7 +860,7 @@ await (async () => {
 const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
 
 test('君锋镇接入独立 manager、IPC、preload、store 和自动化互斥锁', () => {
-  const main = source('electron/main.js')
+  const main = source('electron/bootstrap/createServices.js')
   const ipc = source('electron/modules/ipc/junfeng.js')
   const preload = source('electron/preload.cjs')
   const manager = source('electron/modules/junfeng/manager.js')
@@ -971,7 +971,7 @@ test('君锋镇和仓库只在启动前校验标题，正式取件配置不再�
 
 test('君锋镇可用性校验模板采集环境和网格物理边界', () => {
   const manager = source('electron/modules/junfeng/manager.js')
-  const config = source('src/utils/junfengConfig.js')
+  const config = source('shared/junfengConfig.js')
   assert.match(manager, /validateTemplateCaptureEnvironment/)
   assert.match(manager, /junfengRewardCapture/)
   assert.match(manager, /inventoryCapture/)
@@ -1111,7 +1111,7 @@ await (async () => {
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 
 test('仓库取件接入独立 IPC、preload、运行管理和自动化锁', () => {
-  const main = source('electron/main.js')
+  const main = source('electron/bootstrap/createServices.js')
   const ipc = source('electron/modules/ipc/stashPickup.js')
   const preload = source('electron/preload.cjs')
   const manager = source('electron/modules/stashPickup/manager.js')
@@ -1152,9 +1152,11 @@ test('背包页说明仓库默认按搜索高亮取件且不再展示统计阈�
 test('检测预览由主进程激活游戏，脚本只保留前台校验', () => {
   const manager = source('electron/modules/stashPickup/manager.js')
   const script = source('src/assets/scripts/stash_pickup_template.py')
+  const common = source('src/assets/scripts/poe_runtime_common.py')
   assert.match(manager, /async preview\(\)[\s\S]*windowActivation\?\.activateGame/)
   assert.doesNotMatch(script, /def focus_game_window\(/)
-  assert.match(script, /def require_game_foreground\(\):[\s\S]*raise RuntimeError\("game-not-foreground"\)/)
+  assert.match(script, /from poe_runtime_common import[\s\S]*require_game_foreground/)
+  assert.match(common, /def require_game_foreground\(\):[\s\S]*raise RuntimeError\("game-not-foreground"\)/)
 })
 
 test('仓库与君锋镇共享轻量分类权重和只读网格预览交互', () => {

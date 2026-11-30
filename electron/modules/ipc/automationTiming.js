@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron'
-import { normalizeAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
 import { updateBagAutomationTiming } from './bag.js'
 
 let appliedTiming = normalizeAutomationTiming()
@@ -22,7 +22,11 @@ export function registerAutomationTimingHandlers({ stashPickup, junfeng, chaosRe
       appliedTiming = timing
       return { success: true, timing }
     } catch (error) {
-      try { await apply(previous) } catch {}
+      try {
+        await apply(previous)
+      } catch (rollbackError) {
+        console.warn('[automation-timing] 回滚时序失败:', rollbackError?.message || rollbackError)
+      }
       return { success: false, error: error.message || String(error), timing: previous }
     }
   })

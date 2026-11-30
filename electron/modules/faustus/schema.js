@@ -1,4 +1,4 @@
-import { createFaustusRunSnapshot } from '../../../src/utils/faustusConfig.js'
+import { createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
 
 function assertOnlyKeys(value, allowed) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('浮士德请求必须是对象')

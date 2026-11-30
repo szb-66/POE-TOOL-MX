@@ -84,7 +84,7 @@ export class GameWindowTitleRegistry {
         }
       }
     } catch (error) {
-      try { this.fileSystem.unlinkSync(temporaryPath) } catch {}
+      try { this.fileSystem.unlinkSync(temporaryPath) } catch { /* 临时文件可能尚未创建或已被移除 */ }
       throw error
     }
   }

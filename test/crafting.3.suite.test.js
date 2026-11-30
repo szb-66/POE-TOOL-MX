@@ -28,7 +28,7 @@ import { parsePoedbModifiers as _m4_parsePoedbModifiers } from '../electron/modu
 import { CraftingDataRepository as _m4_CraftingDataRepository } from '../electron/modules/crafting/dataRepository.js'
 import { LocalizationRuntime as _m4_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { getServer as _m4_getServer } from '../shared/serverMode.js'
-import { normalizeAffixCondition as _m4_normalizeAffixCondition } from '../src/domains/items/affixConfig.js'
+import { normalizeAffixCondition as _m4_normalizeAffixCondition } from '../shared/affixConfig.js'
 import { matchAffixes as _m4_matchAffixes } from '../electron/modules/item/matcher.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'

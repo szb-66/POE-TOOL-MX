@@ -36,16 +36,16 @@ ALLOWED_ENV_KEYS = frozenset({
 
 @dataclass(frozen=True)
 class OperationSpec:
-    script: str | None
-    kind: str = "bundled"  # "bundled" or "generated-crafting"
+    script: str
+    kind: str = "bundled"  # "bundled" or "configured-template"
     use_script_dir_cwd: bool = False
 
 
 OPERATION_SPECS = {
     "window.activate-game": OperationSpec("activate_game_window.py"),
     "price.copy-item": OperationSpec("price_copy_helper.py"),
-    "crafting.items": OperationSpec(None, kind="generated-crafting"),
-    "crafting.maps": OperationSpec(None, kind="generated-crafting"),
+    "crafting.items": OperationSpec("crafting_template.py", kind="configured-template", use_script_dir_cwd=True),
+    "crafting.maps": OperationSpec("map_rolling_template.py", kind="configured-template", use_script_dir_cwd=True),
     "combat.assist": OperationSpec("combat_assist_template.py"),
     "bag.auto-stash": OperationSpec("bag_auto_stash_template.py"),
     "chaos-recipe.pickup": OperationSpec("chaos_recipe_pick_template.py"),
@@ -57,7 +57,6 @@ OPERATION_SPECS = {
     "puzzle.auto-place": OperationSpec("puzzle_auto_place.py", use_script_dir_cwd=True),
     "faustus.repricing": OperationSpec("faustus_market_repricing.py"),
     "sanctum.native": OperationSpec("sanctum_native.py"),
-    "map-tracker.loot-click": OperationSpec("map_tracker_loot_click.py"),
 }
 
 
@@ -169,9 +168,10 @@ def resolve_bundled_script(resource_root, filename):
 def validate_spawn_message(message, specs=OPERATION_SPECS):
     if not _plain_object(message) or message.get("type") != "spawn":
         raise HostBoundaryError("INVALID_SPAWN", "启动消息无效")
+    if "scriptContent" in message or "copyStashTabSelector" in message:
+        raise HostBoundaryError("FORBIDDEN_SCRIPT_CONTENT", "高权限 Host 禁止执行任意动态脚本内容")
     allowed_keys = {
-        "type", "requestId", "operationId", "args", "env", "stdin",
-        "scriptContent", "copyStashTabSelector",
+        "type", "requestId", "operationId", "args", "env", "stdin", "config",
     }
     if not set(message).issubset(allowed_keys):
         raise HostBoundaryError("INVALID_SPAWN", "启动消息包含未授权字段")
@@ -197,16 +197,21 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
     stdin_mode = message.get("stdin", "ignore")
     if stdin_mode not in ("ignore", "pipe"):
         raise HostBoundaryError("INVALID_STDIN_MODE", "stdin 模式无效")
-    script_content = message.get("scriptContent")
-    copy_stash_tab = bool(message.get("copyStashTabSelector", False))
-    if spec.kind == "generated-crafting":
-        if type(script_content) is not str or not script_content.strip() or "\0" in script_content:
-            raise HostBoundaryError("INVALID_SCRIPT_CONTENT", "缺少有效制作脚本内容")
+    config = message.get("config")
+    if spec.kind == "configured-template":
+        if not _plain_object(config) or not config:
+            raise HostBoundaryError("INVALID_CONFIG", "缺少有效的结构化制作配置")
+        try:
+            serialized = json.dumps(config, ensure_ascii=False)
+        except (TypeError, ValueError) as error:
+            raise HostBoundaryError("INVALID_CONFIG", "制作配置无法序列化为 JSON") from error
+        if "\0" in serialized or len(serialized.encode("utf-8")) > MAX_MESSAGE_BYTES:
+            raise HostBoundaryError("INVALID_CONFIG", "制作配置内容无效或超限")
         if args:
             raise HostBoundaryError("INVALID_ARGS", "制作操作不允许附带命令行参数")
     else:
-        if script_content is not None or copy_stash_tab:
-            raise HostBoundaryError("FORBIDDEN_SCRIPT_CONTENT", "固定脚本操作禁止传入脚本内容")
+        if config is not None:
+            raise HostBoundaryError("FORBIDDEN_CONFIG", "固定脚本操作禁止传入运行配置")
     return {
         "requestId": request_id,
         "operationId": operation_id,
@@ -214,8 +219,7 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
         "args": list(args),
         "env": filtered_env,
         "stdin": stdin_mode,
-        "scriptContent": script_content,
-        "copyStashTabSelector": copy_stash_tab,
+        "config": config,
     }
 
 
@@ -225,10 +229,14 @@ def _is_current_process_elevated():
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
         advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
         token = wintypes.HANDLE()
         if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
             return False
@@ -244,7 +252,7 @@ def _is_current_process_elevated():
 
 
 def _create_private_temp_dir():
-    """在系统临时目录下创建私有脚本目录；高权限运行时加锁为仅管理员与 SYSTEM 可访问。"""
+    """在系统临时目录下创建私有配置目录；高权限运行时必须成功加锁为仅管理员与 SYSTEM 可访问，否则拒绝执行。"""
     base = tempfile.mkdtemp(prefix="poe-elevated-")
     if os.name == "nt" and _is_current_process_elevated():
         try:
@@ -253,20 +261,33 @@ def _create_private_temp_dir():
             advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
                 wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD),
             ]
+            advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
             advapi32.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+            advapi32.SetFileSecurityW.restype = wintypes.BOOL
             kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
             descriptor = ctypes.c_void_p()
-            # 仅允许内置 Administrators 与 LocalSystem 完全控制，防止普通用户篡改临时脚本
-            if advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            # 仅允许内置 Administrators 与 LocalSystem 完全控制，防止普通用户篡改临时配置文件
+            ctypes.set_last_error(0)
+            if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 "D:P(A;OICI;GA;;;BA)(A;OICI;GA;;;SY)", 1, ctypes.byref(descriptor), None
             ):
-                try:
-                    # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-                    advapi32.SetFileSecurityW(base, 0x00000004 | 0x80000000, descriptor)
-                finally:
-                    kernel32.LocalFree(descriptor)
-        except Exception:
-            pass
+                err = ctypes.get_last_error()
+                raise HostBoundaryError("TEMP_DIR_ACL_FAILED", f"无法构建私有临时目录安全描述符（Win32 {err}）")
+            try:
+                # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+                ctypes.set_last_error(0)
+                if not advapi32.SetFileSecurityW(base, 0x00000004 | 0x80000000, descriptor):
+                    err = ctypes.get_last_error()
+                    raise HostBoundaryError("TEMP_DIR_ACL_FAILED", f"无法锁定私有临时目录 ACL（Win32 {err}）")
+            finally:
+                kernel32.LocalFree(descriptor)
+        except HostBoundaryError:
+            shutil.rmtree(base, ignore_errors=True)
+            raise
+        except Exception as error:
+            shutil.rmtree(base, ignore_errors=True)
+            raise HostBoundaryError("TEMP_DIR_ACL_FAILED", f"无法锁定私有临时目录权限：{error}") from error
     return Path(base)
 
 
@@ -279,11 +300,16 @@ class WindowsJob:
         if os.name != "nt":
             return
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
         kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
 
         class BasicLimit(ctypes.Structure):
             _fields_ = [
@@ -461,17 +487,15 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
     spec = request["spec"]
     temp_dir = None
     cwd = None
-    if spec.kind == "generated-crafting":
+    script_path = resolve_bundled_script(resource_root, spec.script)
+    if spec.kind == "configured-template":
         temp_dir = _create_private_temp_dir()
-        filename = "crafting.py" if request["operationId"] == "crafting.items" else "map_rolling.py"
-        script_path = temp_dir / filename
-        script_path.write_text(request["scriptContent"], encoding="utf-8")
-        if request["copyStashTabSelector"]:
-            selector = resolve_bundled_script(resource_root, "stash_tab_selector.py")
-            shutil.copyfile(selector, temp_dir / "stash_tab_selector.py")
-        cwd = str(temp_dir)
+        config_path = temp_dir / "runtime_config.json"
+        config_path.write_text(json.dumps(request["config"], ensure_ascii=False), encoding="utf-8")
+        spawn_args = ["--config", str(config_path)]
+        cwd = str(script_path.parent)
     else:
-        script_path = resolve_bundled_script(resource_root, spec.script)
+        spawn_args = list(request["args"])
         if spec.use_script_dir_cwd:
             cwd = str(script_path.parent)
 
@@ -483,9 +507,10 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     stdin_pipe = subprocess.PIPE if request["stdin"] == "pipe" else subprocess.DEVNULL
+    process = None
     try:
         process = subprocess.Popen(
-            [sys.executable, str(script_path), *request["args"]],
+            [sys.executable, str(script_path), *spawn_args],
             stdin=stdin_pipe,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -495,6 +520,23 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
         )
         job = WindowsJob(process)
     except Exception:
+        if process is not None:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        process.kill()
+                        process.wait(timeout=1.0)
+                    except Exception:
+                        pass
         if temp_dir is not None:
             shutil.rmtree(temp_dir, ignore_errors=True)
         raise
@@ -513,6 +555,8 @@ class PipeChannel:
         self.closed = False
 
     def receive(self):
+        idle_sleep = 0.005
+        max_idle_sleep = 0.05
         while True:
             newline = self.buffer.find(b"\n")
             if newline >= 0:
@@ -535,10 +579,12 @@ class PipeChannel:
                 raise HostBoundaryError("MESSAGE_TOO_LARGE", "命名管道消息超限")
             chunk = self.api.read_pipe(self.handle, 64 * 1024)
             if chunk is None:
-                time.sleep(0.005)
+                time.sleep(idle_sleep)
+                idle_sleep = min(max_idle_sleep, idle_sleep * 1.5)
                 continue
             if not chunk:
                 return None
+            idle_sleep = 0.005
             self.buffer.extend(chunk)
 
     def send(self, message):
@@ -735,6 +781,7 @@ class WindowsPipeApi:
         self._configure_signatures()
 
     def _configure_signatures(self):
+        self.kernel32.GetCurrentProcess.argtypes = []
         self.kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         self.kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         self.kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -746,40 +793,51 @@ class WindowsPipeApi:
         ]
         self.kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
         self.kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        self.kernel32.ConnectNamedPipe.restype = wintypes.BOOL
         self.kernel32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
+        self.kernel32.DisconnectNamedPipe.restype = wintypes.BOOL
         self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel32.CloseHandle.restype = wintypes.BOOL
         self.kernel32.LocalFree.argtypes = [ctypes.c_void_p]
         self.kernel32.LocalFree.restype = ctypes.c_void_p
         self.kernel32.GetNamedPipeClientProcessId.argtypes = [
             wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG),
         ]
+        self.kernel32.GetNamedPipeClientProcessId.restype = wintypes.BOOL
         self.kernel32.ReadFile.argtypes = [
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
         ]
+        self.kernel32.ReadFile.restype = wintypes.BOOL
         self.kernel32.WriteFile.argtypes = [
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
         ]
+        self.kernel32.WriteFile.restype = wintypes.BOOL
         self.kernel32.PeekNamedPipe.argtypes = [
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
             ctypes.POINTER(wintypes.DWORD),
         ]
+        self.kernel32.PeekNamedPipe.restype = wintypes.BOOL
         self.advapi32.OpenProcessToken.argtypes = [
             wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
         ]
+        self.advapi32.OpenProcessToken.restype = wintypes.BOOL
         self.advapi32.GetTokenInformation.argtypes = [
             wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD),
         ]
+        self.advapi32.GetTokenInformation.restype = wintypes.BOOL
         self.advapi32.ConvertSidToStringSidW.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR),
         ]
+        self.advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
         self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
             ctypes.POINTER(wintypes.DWORD),
         ]
+        self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
     def _raise_last(self, code, message):
         raise HostBoundaryError(code, f"{message}（Win32 {ctypes.get_last_error()}）")
@@ -943,6 +1001,12 @@ def run_host(encoded_descriptor, *, api=None):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) != 2 or arguments[0] != "--descriptor-base64":
         return 2

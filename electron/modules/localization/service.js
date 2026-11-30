@@ -96,7 +96,7 @@ export class LocalizationService extends EventEmitter {
   async shutdown() {
     this.publish({ closing: true })
     // Finish native commit and signed-dictionary activation before closing its pipes.
-    await this.pending?.catch(() => {})
+    await this.pending?.catch(() => { /* 等待前序任务收尾，原异常已由触发方处理 */ })
     await this.helper.waitForIdle?.()
   }
   progress = value => this.publish({ progress: value })

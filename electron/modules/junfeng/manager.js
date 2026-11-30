@@ -4,13 +4,14 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { fileURLToPath } from 'node:url'
-import { OPERATION_DELAY, pythonAutomationTiming } from '../../../src/utils/operationDelay.js'
-import { normalizeJunfengRegion, validateJunfengGridEnvironment } from '../../../src/utils/junfengConfig.js'
-import { validateTemplateCaptureEnvironment } from '../../../src/utils/bagConfig.js'
+import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { normalizeJunfengRegion, validateJunfengGridEnvironment } from '../../../shared/junfengConfig.js'
+import { validateTemplateCaptureEnvironment } from '../../../shared/bagConfig.js'
 import { getDisplayPhysicalBounds } from '../window/coordinates.js'
 import { normalizeJunfengProgress } from './progress.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
+import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OWNER = '君锋镇取出高亮'
@@ -27,23 +28,14 @@ function eventError(event, fallback) {
   })
 }
 
-function stopChild(child) {
-  if (!child || child.killed) return
-  child.kill('SIGTERM')
-  setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL') }, 1200)
-}
-
-function parser(onEvent, onLog) {
-  let buffer = ''
-  return chunk => {
-    buffer += String(chunk)
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) { if (line.trim()) onLog(line); continue }
-      try { onEvent(JSON.parse(line.slice(6))) } catch { onLog(line) }
-    }
+function stopChild(child, pendingStops = null) {
+  if (!child || child.killed) return Promise.resolve(true)
+  const promise = stopManagedChild(child, { gracefulTimeoutMs: 1200, forceTimeoutMs: 500 })
+  if (pendingStops) {
+    pendingStops.add(promise)
+    promise.finally(() => pendingStops.delete(promise))
   }
+  return promise
 }
 
 export class JunfengHighlightManager {
@@ -58,6 +50,7 @@ export class JunfengHighlightManager {
     this.onStatusChange = onStatusChange
     this.runtime = { enabled: false, gridRegion: null, grid: { columns: 12, rows: 11 }, operationDelayMs: OPERATION_DELAY.default }
     this.child = null
+    this.pendingStops = new Set()
     this.preparationToken = null
     this.status = this.initialStatus()
     this.disposeDetection = interfaceDetection?.subscribe(state => {
@@ -237,7 +230,7 @@ export class JunfengHighlightManager {
         })
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', parser(onEvent, line => console.log('[君锋镇高亮取件]', line)))
+    child.stdout.on('data', createEventLineParser(onEvent, line => console.log('[君锋镇高亮取件]', line)))
     child.stderr.on('data', line => console.error('[君锋镇高亮取件]', String(line).trim()))
     return child
   }
@@ -335,7 +328,7 @@ export class JunfengHighlightManager {
 
   stop(reason = 'user') {
     this.finishPreparation()
-    stopChild(this.child)
+    stopChild(this.child, this.pendingStops)
     this.child = null
     this.status = { ...this.status, status: 'stopped', reason, failureCode: '', configurationIssueId: '' }
     this.automationLock?.release(OWNER)
@@ -345,7 +338,7 @@ export class JunfengHighlightManager {
 
   fail(reason, failure = {}) {
     this.finishPreparation()
-    stopChild(this.child)
+    stopChild(this.child, this.pendingStops)
     this.child = null
     this.status = {
       ...this.status,
@@ -372,9 +365,12 @@ export class JunfengHighlightManager {
     this.preparationToken = null
   }
 
-  cleanup() {
+  async cleanup() {
     this.finishPreparation()
     if (this.child) this.stop('application-exit')
     this.disposeDetection?.()
+    if (this.pendingStops.size > 0) {
+      await Promise.allSettled([...this.pendingStops])
+    }
   }
 }

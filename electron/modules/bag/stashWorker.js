@@ -60,10 +60,10 @@ export class BagStashWorkerManager {
 
   _killChild(child) {
     if (!child || child.killed) return
-    try { child.kill('SIGTERM') } catch {}
+    try { child.kill('SIGTERM') } catch { /* Worker 进程可能已先一步退出 */ }
     const timer = setTimeout(() => {
       if (child.exitCode === null) {
-        try { child.kill('SIGKILL') } catch {}
+        try { child.kill('SIGKILL') } catch { /* Worker 进程可能已退出 */ }
       }
     }, 1000)
     timer.unref?.()
@@ -206,7 +206,9 @@ export class BagStashWorkerManager {
     if (child?.stdin && !child.stdin.destroyed) {
       try {
         child.stdin.write(JSON.stringify({ cmd: 'cancel', runId: run.runId, reason }) + '\n')
-      } catch {}
+      } catch {
+        /* stdin 管道已关闭时交由后续超时强杀清理 */
+      }
     }
     this._clearCancelTimer()
     this._cancelTimer = setTimeout(() => {
@@ -242,7 +244,9 @@ export class BagStashWorkerManager {
           child.stdin.write(JSON.stringify({ cmd: 'shutdown' }) + '\n')
           child.stdin.end()
         }
-      } catch {}
+      } catch {
+        /* 关闭握手失败时交由后续 SIGTERM/SIGKILL 兜底终止 */
+      }
       if (waitMs > 0 && child.exitCode === null && !child.killed) {
         // 给持有 Ctrl 的入库子进程留出优雅释放修饰键与退出的窗口，超时后再强杀。
         const timer = setTimeout(() => {

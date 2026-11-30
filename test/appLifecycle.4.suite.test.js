@@ -65,11 +65,11 @@ test('启动基准使用真实开发入口且不会搜索并终止已有开发�
 })
 
 test('只有 renderer-mounted 改变 CrashGuard，首页就绪使用独立退出参数', () => {
-  const main = source('../electron/main.js')
-  const markComplete = main.match(/crashGuard\.markStartupComplete\(\)/g) || []
+  const lifecycle = source('../electron/bootstrap/lifecycle.js')
+  const markComplete = lifecycle.match(/crashGuard\.markStartupComplete\(\)/g) || []
   assert.equal(markComplete.length, 1)
-  assert.match(main, /event\?\.phase === 'renderer'[\s\S]*?crashGuard\.markStartupComplete/)
-  assert.match(main, /event\?\.phase === 'dashboard'[\s\S]*?--diagnostic-exit-after-dashboard-ready/)
+  assert.match(lifecycle, /event\?\.phase === 'renderer'[\s\S]*?crashGuard\.markStartupComplete/)
+  assert.match(lifecycle, /event\?\.phase === 'dashboard'[\s\S]*?--diagnostic-exit-after-dashboard-ready/)
 })
 
 test('根组件动态加载主运行时且浮窗门禁位于导入之前', () => {
@@ -106,11 +106,11 @@ test('首页路由使用轻量外壳并保留失败重试和状态同步门禁',
 })
 
 test('启动与首页状态刷新不预热完整做装数据', () => {
-  const main = source('../electron/main.js')
+  const services = source('../electron/bootstrap/createServices.js')
   const dashboard = source('../src/domains/dashboard/useDashboard.js')
 
-  assert.match(main, /craftingService\.registerImageProtocol\(\)/)
-  assert.doesNotMatch(main, /await craftingService\.initialize\(\)/)
+  assert.match(services, /craftingService\.registerImageProtocol\(\)/)
+  assert.doesNotMatch(services, /await craftingService\.initialize\(\)/)
   assert.doesNotMatch(dashboard, /electronApi\.crafting\.getStatus\(\)/)
   assert.doesNotMatch(dashboard, /craftingStore|useCraftingStore|evaluateCraftingStatus/)
 })
@@ -150,19 +150,22 @@ test('渲染端启动事件只接受固定枚举和长度受限文本', () => {
 
 test('主进程在 ready 前启用本地 Crashpad 和崩溃保护', () => {
   const main = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
+  const lifecycle = readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8')
   const readyIndex = main.indexOf('app.whenReady()')
   assert.ok(readyIndex > 0)
-  assert.ok(main.indexOf("app.setPath('crashDumps'") < readyIndex)
-  assert.ok(main.indexOf('crashReporter.start') < readyIndex)
-  assert.ok(main.indexOf('crashGuard.install()') < readyIndex)
-  assert.match(main, /--startup-safe-mode/)
-  assert.match(main, /--diagnostic-fail-main/)
-  assert.match(main, /--diagnostic-fail-load/)
-  assert.match(main, /--diagnostic-crash-renderer/)
-  assert.match(main, /--diagnostic-crash-main-native/)
-  assert.match(main, /--diagnostic-exit-after-mounted/)
-  assert.match(main, /--diagnostic-exit-after-dashboard-ready/)
-  assert.match(main, /--diagnostic-exit-on-unrecoverable/)
+  assert.ok(main.indexOf('createApplicationLifecycle(') < readyIndex)
+  assert.match(lifecycle, /app\.setPath\('crashDumps'/)
+  assert.match(lifecycle, /crashReporter\.start/)
+  assert.match(lifecycle, /crashGuard\.install\(\)/)
+  const combined = `${main}\n${lifecycle}`
+  assert.match(combined, /--startup-safe-mode/)
+  assert.match(combined, /--diagnostic-fail-main/)
+  assert.match(combined, /--diagnostic-fail-load/)
+  assert.match(combined, /--diagnostic-crash-renderer/)
+  assert.match(combined, /--diagnostic-crash-main-native/)
+  assert.match(combined, /--diagnostic-exit-after-mounted/)
+  assert.match(combined, /--diagnostic-exit-after-dashboard-ready/)
+  assert.match(combined, /--diagnostic-exit-on-unrecoverable/)
 })
 
 test('开发启动器把显式诊断参数传给 Electron', () => {
@@ -185,15 +188,16 @@ test('preload 与 Vue 启动入口完成受限启动握手', () => {
   assert.match(renderer, /renderer-bootstrap-failed/)
   assert.match(ipc, /sanitizeStartupReport/)
   assert.match(ipc, /report, _event\.sender/)
-  assert.match(readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'), /mainWindow\.webContents !== sender/)
-  assert.match(readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8'), /crashGuard\.markStartupComplete\(\)/)
+  assert.match(readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8'), /mainWindow\.webContents !== sender/)
+  assert.match(readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8'), /crashGuard\.markStartupComplete\(\)/)
 })
 
 test('主窗口在开始加载前接入启动观察器，并保留开发故障注入边界', () => {
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
-  assert.match(manager, /beforeLoad\?\.\(mainWindow\)[\s\S]*?mainWindow\.load/)
-  assert.match(manager, /diagnosticFailLoad/)
-  assert.match(manager, /NODE_ENV === 'development'/)
+  const mainWindowSource = readFileSync(new URL('../electron/modules/window/mainWindow.js', import.meta.url), 'utf8')
+  const appWindowSource = readFileSync(new URL('../electron/modules/window/createAppWindow.js', import.meta.url), 'utf8')
+  assert.match(mainWindowSource, /beforeLoad\?\.\(mainWindow\)[\s\S]*?loadAppRoute\(mainWindow/)
+  assert.match(mainWindowSource, /diagnosticFailLoad/)
+  assert.match(appWindowSource, /NODE_ENV === 'development'/)
 })
 })()
 
@@ -232,15 +236,18 @@ test('主进程重新生成内置脚本，覆盖伪造正文、路径、服务�
     Object.assign(config, { scriptContent: 'UNTRUSTED_SCRIPT_MUST_NOT_EXECUTE', scriptPath: path.join(os.tmpdir(), 'untrusted.py'), requiresStashTabOcr: true })
     Object.assign(config.generationConfig, { filePaths: { itemInfoFile: 'UNTRUSTED_COMMUNICATION_PATH' }, preset: { moduleTwo: { enabled: false } }, mapConfig: { method: 'UNTRUSTED_MAP_MODE' } })
     const trusted = prepareTrustedScriptRequest({ event: { sender: window.webContents }, config, mainWindow: window, filePaths: files, server: getServer('international') })
-    assert.equal(trusted.scriptPath, path.join(files.tempDir, mode === 'items' ? 'crafting.py' : 'map_rolling.py'))
+    assert.ok(trusted.templatePath.endsWith(mode === 'items' ? 'crafting_template.py' : 'map_rolling_template.py'))
+    assert.equal(trusted.templateId, mode === 'items' ? 'crafting.items' : 'crafting.maps')
     assert.equal(trusted.generationConfig.serverId, 'international')
     assert.equal(trusted.generationConfig.language, 'en')
     assert.deepEqual(trusted.generationConfig.filePaths, files)
     assert.deepEqual(trusted.preset, { ...config.preset, localizationRevision: '' })
     assert.deepEqual(trusted.generationConfig.preset, { ...config.preset, localizationRevision: '' })
     assert.equal(trusted.requireStashTabOcr, false)
-    assert.doesNotMatch(trusted.scriptContent, /UNTRUSTED_/)
-    assert.match(trusted.scriptContent, /Scroll of Wisdom/)
+    assert.equal(trusted.scriptContent, undefined)
+    const serializedConfig = JSON.stringify(trusted.runtimeConfig)
+    assert.doesNotMatch(serializedConfig, /UNTRUSTED_/)
+    assert.match(serializedConfig, /Scroll of Wisdom/)
     if (mode === 'map') assert.deepEqual(trusted.generationConfig.mapConfig, config.preset.map)
   }
 })
@@ -253,7 +260,9 @@ test('中文生成继续使用国服通货规则，OCR依赖取自实际生成�
   const trusted = prepareTrustedScriptRequest({ event: { sender: window.webContents }, config, mainWindow: window, filePaths: filePathsFor(path.resolve(os.tmpdir(), 'trusted-cn-test-only')), server: getServer('cn') })
   assert.equal(trusted.generationConfig.language, 'zh-CN')
   assert.equal(trusted.requireStashTabOcr, true)
-  assert.match(trusted.scriptContent, /改造石/)
+  assert.deepEqual(trusted.runtimeConfig.currencyExpectedNames, {})
+  assert.ok(trusted.runtimeConfig.requiredCurrencyTypes.includes('alteration'))
+  assert.equal(trusted.runtimeConfig.crafting.affix.mode, 'alteration')
 })
 
 test('国际服可信生成只接收主进程汉化版本，保留海图预设但拒绝启动', () => {
@@ -305,7 +314,11 @@ function handlerHarness(t, { active = false, pythonAvailable = true, activateGam
     waitForScriptStartup: async () => ({ event: 'crafting-startup-succeeded' }),
     parseScriptEventLine: () => null,
     createPythonProcess: options => {
-      effects.launches.push({ ...options, script: fs.readFileSync(options.scriptPath, 'utf8') })
+      const configIndex = Array.isArray(options.args) ? options.args.indexOf('--config') : -1
+      const configText = configIndex >= 0 && options.args[configIndex + 1]
+        ? fs.readFileSync(options.args[configIndex + 1], 'utf8')
+        : ''
+      effects.launches.push({ ...options, script: fs.readFileSync(options.scriptPath, 'utf8'), configText })
       const child = new EventEmitter()
       child.pid = 456
       child.stdout = new EventEmitter()
@@ -355,9 +368,10 @@ for (const [mode, kind] of [['items', 'general'], ['items', 'essence'], ['items'
   assert.equal(result.success, true, result.error)
   assert.equal(harness.effects.launches.length, 1)
   const launch = harness.effects.launches[0]
-  assert.equal(launch.scriptPath, path.join(harness.directory, mode === 'items' ? 'crafting.py' : 'map_rolling.py'))
-  assert.doesNotMatch(launch.script, /UNTRUSTED_OVERLAY_SCRIPT/)
-  assert.match(launch.script, /Scroll of Wisdom/)
+  assert.ok(launch.scriptPath.endsWith(mode === 'items' ? 'crafting_template.py' : 'map_rolling_template.py'))
+  assert.equal(launch.args[0], '--config')
+  assert.doesNotMatch(launch.configText, /UNTRUSTED_OVERLAY_SCRIPT/)
+  assert.match(launch.configText, /Scroll of Wisdom/)
   assert.equal(fs.existsSync(config.scriptPath), false)
 })
 
@@ -447,9 +461,10 @@ test('实际IPC写入和启动的均为主进程内置生成脚本，文件监�
   assert.equal(result.success, true, result.error)
   assert.equal(harness.effects.launches.length, 1)
   const launch = harness.effects.launches[0]
-  assert.equal(launch.scriptPath, path.join(harness.directory, 'map_rolling.py'))
-  assert.doesNotMatch(launch.script, /UNTRUSTED_/)
-  assert.match(launch.script, /Scroll of Wisdom/)
+  assert.ok(launch.scriptPath.endsWith('map_rolling_template.py'))
+  assert.equal(launch.args[0], '--config')
+  assert.doesNotMatch(launch.configText, /UNTRUSTED_/)
+  assert.match(launch.configText, /Scroll of Wisdom/)
   assert.deepEqual(harness.effects.watcherPresets, [{ ...config.preset, localizationRevision: '' }])
   assert.equal(fs.existsSync(config.scriptPath), false)
 })
@@ -498,7 +513,15 @@ test('并发重复触发制作启动时拒绝重叠启动，完成后可恢复�
 })
 
 test('生成脚本及直接依赖被列入应用资源', () => {
-  const files = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).build.files
-  for (const file of ['src/utils/pythonScriptGenerator.js', 'src/utils/currencyPreflight.js', 'src/domains/items/affixConfig.js', 'src/domains/items/eldritchConfig.js', 'src/assets/scripts/crafting_template.py', 'src/assets/scripts/map_rolling_template.py']) assert.ok(files.includes(file), file)
+  const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const files = manifest.build.files
+  const extraResources = manifest.build.extraResources || []
+  assert.ok(files.includes('shared/**/*'), 'shared/**/*')
+  for (const sharedModule of ['shared/craftingRuntimeConfig.js', 'shared/currencyPreflight.js', 'shared/affixConfig.js', 'shared/eldritchConfig.js']) {
+    assert.ok(fs.existsSync(new URL(`../${sharedModule}`, import.meta.url)), sharedModule)
+  }
+  for (const template of ['src/assets/scripts/crafting_template.py', 'src/assets/scripts/map_rolling_template.py']) {
+    assert.ok(extraResources.some(item => item.from === template), template)
+  }
 })
 })()

@@ -26,6 +26,14 @@ import numpy as np
 
 warnings.filterwarnings("ignore")
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+
+ensure_utf8_stdio()
+
 
 GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
 GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")

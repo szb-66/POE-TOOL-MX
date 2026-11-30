@@ -21,8 +21,7 @@ export const ELEVATED_OPERATION_IDS = Object.freeze([
   'puzzle.chart-mods',
   'puzzle.auto-place',
   'faustus.repricing',
-  'sanctum.native',
-  'map-tracker.loot-click'
+  'sanctum.native'
 ])
 
 export const READ_ONLY_OPERATION_IDS = Object.freeze([
@@ -247,14 +246,16 @@ export class ElevatedAutomationBroker {
     args = [],
     env = process.env,
     stdin = 'ignore',
-    scriptContent = undefined,
-    copyStashTabSelector = false
+    config = undefined
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
     }
     if (!this.accepting) {
       throw new ElevatedAutomationError('ELEVATED_BROKER_CLOSED', '高权限自动化通道已关闭')
+    }
+    if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config))) {
+      throw new ElevatedAutomationError('INVALID_CONFIG', '高权限模板配置必须是对象')
     }
     const requestId = this.createRequestId()
     const child = new RemoteElevatedChild({
@@ -294,8 +295,7 @@ export class ElevatedAutomationBroker {
       args: args.map(String),
       env: filterForwardedEnv(env),
       stdin: stdin === 'pipe' ? 'pipe' : 'ignore',
-      ...(scriptContent !== undefined ? { scriptContent } : {}),
-      ...(copyStashTabSelector ? { copyStashTabSelector: true } : {})
+      ...(config !== undefined ? { config } : {})
     }
 
     void this.ensureConnected()
@@ -321,8 +321,7 @@ export class ElevatedAutomationBroker {
     env = process.env,
     cwd = undefined,
     stdin = 'ignore',
-    scriptContent = undefined,
-    copyStashTabSelector = false,
+    config = undefined,
     forceElevated = false
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
@@ -330,7 +329,7 @@ export class ElevatedAutomationBroker {
     }
     const useElevated = await this.shouldUseElevatedHost({ pythonPath, env, forceElevated })
     if (useElevated) {
-      return this.spawnElevated({ operationId, args, env, stdin, scriptContent, copyStashTabSelector })
+      return this.spawnElevated({ operationId, args, env, stdin, config })
     }
     return this.spawnLocal(pythonPath, [localScriptPath, ...args], {
       shell: false,

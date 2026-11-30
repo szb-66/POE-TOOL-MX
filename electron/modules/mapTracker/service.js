@@ -1,23 +1,76 @@
+import { randomUUID } from 'node:crypto'
 import { MapTrackerStateMachine } from './stateMachine.js'
-import { normalizeMapTrackerSettings } from './model.js'
-import { buildDashboardSummary } from '../../../shared/mapTrackerDashboard.js'
+import {
+  normalizeManualAdjustments,
+  normalizeMapTrackerSettings,
+  normalizeTrackedStashEvent
+} from './model.js'
+import { createMapTrackerPriceAdapter } from './priceAdapter.js'
+import {
+  buildDashboardSummary,
+  buildRunValuationDetail,
+  LOOT_ATTRIBUTION_WINDOW_MS,
+  resolveEffectiveChaosPerDivine,
+  resolveTrackedLootEntry
+} from '../../../shared/mapTrackerDashboard.js'
 
+const HOUR = 3_600_000
+const ACTIVE_RUN_PERSIST_INTERVAL_MS = 10_000
 const clean = (value, max = 120) => String(value || '').trim().slice(0, max)
 
 export function sanitizeTrackedItem(item = {}) {
-  const name = clean(item.name || item.baseName, 160)
-  if (!name) throw new Error('无法识别物品名称')
+  const normalized = normalizeTrackedStashEvent(item)
   return {
-    name, baseType: clean(item.baseName || item.baseType, 160), rarity: clean(item.rarity, 40),
-    quantity: Math.max(1, Math.min(50000, Number(item.stackSize || item.quantity) || 1))
+    name: normalized.name,
+    baseType: normalized.baseType,
+    ...(normalized.zhName ? { zhName: normalized.zhName } : {}),
+    category: normalized.category,
+    rarity: normalized.rarity,
+    quantity: normalized.quantity,
+    ...(normalized.mapTier ? { mapTier: normalized.mapTier } : {}),
+    ...(normalized.gemLevel ? { gemLevel: normalized.gemLevel } : {}),
+    ...(normalized.gemQuality ? { gemQuality: normalized.gemQuality } : {}),
+    ...(normalized.maxLinks ? { maxLinks: normalized.maxLinks } : {}),
+    ...(normalized.itemLevel ? { itemLevel: normalized.itemLevel } : {}),
+    ...(normalized.isCorrupted ? { isCorrupted: true } : {}),
+    ...(normalized.isUnidentified ? { isUnidentified: true } : {})
   }
 }
 
+function activeRunStructuralKey(run) {
+  if (!run) return ''
+  return JSON.stringify([
+    run.id,
+    run.areaId,
+    run.areaName,
+    run.deaths,
+    run.portalsUsed,
+    run.costChaos || 0,
+    Array.isArray(run.manualAdjustments) ? run.manualAdjustments.length : 0
+  ])
+}
+
 export class MapTrackerService {
-  constructor({ repository, clientEvents, now = () => Date.now(), trace = null } = {}) {
-    this.repository = repository; this.clientEvents = clientEvents
-    this.now = now; this.settings = normalizeMapTrackerSettings(); this.machine = null
-    this.foreground = false; this.listeners = new Set(); this.unsubscribeEvents = null; this.tickTimer = null
+  constructor({
+    repository,
+    clientEvents,
+    priceAdapter = null,
+    server = null,
+    now = () => Date.now(),
+    trace = null,
+    activePersistIntervalMs = ACTIVE_RUN_PERSIST_INTERVAL_MS
+  } = {}) {
+    this.repository = repository
+    this.clientEvents = clientEvents
+    this.priceAdapter = priceAdapter || createMapTrackerPriceAdapter({ server })
+    this.now = now
+    this.activePersistIntervalMs = Math.max(0, Number(activePersistIntervalMs) || 0)
+    this.settings = normalizeMapTrackerSettings()
+    this.machine = null
+    this.foreground = false
+    this.listeners = new Set()
+    this.unsubscribeEvents = null
+    this.tickTimer = null
     this.errors = []
     this.dashboardRuns = []
     this.stashEvents = []
@@ -32,7 +85,22 @@ export class MapTrackerService {
     this.trace = trace
     this.initializationPromise = null
     this.initializationState = 'pending'
+
+    // 性能优化：active-run 节流写盘 + 看板 summary 脏标记缓存
+    this.lastActivePersistAt = 0
+    this.lastActivePersistKey = ''
+    this.lastActivePersistFailed = false
+    this.summaryRevision = 0
+    this.cachedSummary = null
+    this.cachedSummaryMeta = null
   }
+
+  invalidateSummary() {
+    this.summaryRevision += 1
+    this.cachedSummary = null
+    this.cachedSummaryMeta = null
+  }
+
   initialize() {
     if (!this.initializationPromise) {
       this.initializationState = 'initializing'
@@ -46,8 +114,9 @@ export class MapTrackerService {
       const pending = (this.trace ? this.trace.measure('map-tracker', operation) : operation()).then(() => {
         this.initializationState = this.stopping ? 'stopped' : 'ready'
         return this.publish()
-      }, error => {
-        this.unsubscribeEvents?.(); this.unsubscribeEvents = null
+      }, (error) => {
+        this.unsubscribeEvents?.()
+        this.unsubscribeEvents = null
         this.initializationState = this.stopping ? 'stopped' : 'failed'
         this.report(new Error('地图跟踪初始化失败'))
         if (this.initializationPromise === pending) this.initializationPromise = null
@@ -57,26 +126,40 @@ export class MapTrackerService {
     }
     return this.initializationPromise
   }
+
   async whenReady() {
     if (this.stopping) throw new Error('地图跟踪已停止')
     await this.initialize()
     if (this.stopping) throw new Error('地图跟踪已停止')
   }
+
   async initializeState() {
     this.settings = await this.repository.getSettings()
     if (this.stopping) return
-    try { this.errors.push(...await this.repository.clearLegacyLoot()) } catch { this.errors.push('旧入库数据清理失败，将在下次启动重试') }
+    try {
+      this.errors.push(...await this.repository.clearLegacyLoot())
+    } catch {
+      this.errors.push('旧入库数据清理失败，将在下次启动重试')
+    }
+    if (this.settings.valuation?.league) {
+      await this.priceAdapter.loadCached?.(this.settings.valuation.league).catch(() => {})
+    }
     await this.refreshStashEvents()
     if (this.stopping) return
     this.machine = new MapTrackerStateMachine({ now: this.now })
     this.machine.setForeground(this.foreground, this.now())
-    this.machine.setEnabled(this.settings.enabled); this.machine.setPaused(this.settings.paused)
-    const draft = await this.repository.getActiveRun(); if (draft) this.machine.restore(draft)
+    this.machine.setEnabled(this.settings.enabled)
+    this.machine.setPaused(this.settings.paused)
+    this.machine.setDefaultMapCostChaos(this.settings.valuation?.defaultMapCostChaos || 0)
+    const draft = await this.repository.getActiveRun()
+    if (draft) this.machine.restore(draft)
     if (this.stopping) return
-    this.machine.setCharacter(this.settings.selectedCharacter)
     await this.refreshSummary()
     if (this.stopping) return
-    this.machine.loadHistory(this.dashboardRuns)
+    const historyForResume = this.dashboardRuns.length > 0
+      ? this.dashboardRuns
+      : (await this.repository.all({})).runs
+    this.machine.loadHistory(historyForResume)
     this.unsubscribeEvents = this.clientEvents?.onEvent?.((event) => {
       if (!this.stopping) void this.handleEvent(event).catch((error) => this.report(error))
     }) || null
@@ -84,76 +167,226 @@ export class MapTrackerService {
       try {
         await this.clientEvents?.ensureStarted?.()
         if (!this.stopping) this.restoreClientContext()
-      } catch (error) { if (!this.stopping) this.report(error) }
+      } catch (error) {
+        if (!this.stopping) this.report(error)
+      }
     }
     if (this.stopping) return
-    this.tickTimer = setInterval(() => { void this.runScheduledTick() }, 1000); this.tickTimer.unref?.()
+    this.tickTimer = setInterval(() => { void this.runScheduledTick() }, 1000)
+    this.tickTimer.unref?.()
     return this.publish()
   }
+
   restoreClientContext() {
     const event = this.clientEvents?.currentContext?.()
-    if (!event) { this.machine.setGameState('unknown', this.now()); this.liveGameState = 'unknown'; return }
+    if (!event) {
+      this.machine.setGameState('unknown', this.now())
+      this.liveGameState = 'unknown'
+      return
+    }
     this.liveGameState = event.loading ? 'loading' : 'in-game'
     this.machine.enterArea({ ...event, recovered: true }, this.now())
+    this.invalidateSummary()
   }
-  report(error) { this.errors = [clean(error?.message || error, 200)].filter(Boolean); this.publish() }
+
+  report(error) {
+    this.errors = [clean(error?.message || error, 200)].filter(Boolean)
+    this.publish()
+  }
+
+  computeSummary(active, now) {
+    const minuteBucket = Math.floor(now / 60_000)
+    const activeKey = activeRunStructuralKey(active)
+    const activeReentryDuration = active && this.dashboardRuns.some((run) => run.id === active.id)
+      ? active.activeDurationMs
+      : null
+    const lastSettledId = this.machine?.lastSettledRun?.id || ''
+    const canReuse = this.cachedSummary
+      && this.cachedSummaryMeta?.revision === this.summaryRevision
+      && this.cachedSummaryMeta?.minuteBucket === minuteBucket
+      && this.cachedSummaryMeta?.activeKey === activeKey
+      && this.cachedSummaryMeta?.activeReentryDuration === activeReentryDuration
+      && this.cachedSummaryMeta?.lastSettledId === lastSettledId
+
+    if (canReuse) {
+      // 仅更新进行中局的实时时长，避免每秒遍历全部历史与入库记录
+      if (active && this.cachedSummary.activeRunSummary) {
+        this.cachedSummary.activeRunSummary.activeDurationMs = active.activeDurationMs
+      }
+      return this.cachedSummary
+    }
+
+    const decoratedEvents = this.stashEvents.map((event) => this.priceAdapter.decorateEvent(event))
+    const summary = buildDashboardSummary({
+      runs: this.dashboardRuns,
+      activeRun: active,
+      lastSettledRun: this.machine?.lastSettledRun || null,
+      stashEvents: decoratedEvents,
+      valuation: this.settings.valuation,
+      priceStatus: this.priceAdapter.getStatus(),
+      sessionStartedAt: this.settings.sessionStartedAt,
+      now
+    })
+    this.cachedSummary = summary
+    this.cachedSummaryMeta = {
+      revision: this.summaryRevision,
+      minuteBucket,
+      activeKey,
+      activeReentryDuration,
+      lastSettledId
+    }
+    return summary
+  }
+
   snapshot() {
+    const now = this.now()
     const active = this.machine?.activeRun ? structuredClone(this.machine.activeRun) : null
-    const dashboard = buildDashboardSummary({ runs: this.dashboardRuns, activeRun: active, stashEvents: this.stashEvents, now: this.now() })
-    return structuredClone({ settings: this.settings, initializationState: this.initializationState, activeRun: active, gameState: this.liveGameState, historyRevision: this.historyRevision, foreground: this.foreground, summary: dashboard, errors: this.errors })
+    const dashboard = this.computeSummary(active, now)
+    return structuredClone({
+      settings: this.settings,
+      initializationState: this.initializationState,
+      activeRun: active,
+      gameState: this.liveGameState,
+      historyRevision: this.historyRevision,
+      foreground: this.foreground,
+      priceStatus: this.priceAdapter.getStatus(),
+      summary: dashboard,
+      errors: this.errors
+    })
   }
-  publish() { const value = this.snapshot(); for (const listener of this.listeners) listener(value); return value }
-  onSnapshot(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener) }
+
+  publish() {
+    const value = this.snapshot()
+    for (const listener of this.listeners) listener(value)
+    return value
+  }
+
+  onSnapshot(listener) {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
   trackWork(operation) {
     const pending = Promise.resolve().then(operation)
     this.inFlight.add(pending)
     pending.then(() => this.inFlight.delete(pending), () => this.inFlight.delete(pending))
     return pending
   }
+
   enqueue(operation) {
     const pending = this.workQueue.then(operation)
     this.workQueue = pending.catch(() => {})
     return pending
   }
+
   runScheduledTick() {
     if (this.stopping) return Promise.resolve()
     if (this.tickPending) return this.tickPending
     this.tickPending = this.trackWork(() => this.tick())
-      .catch(error => this.report(error))
+      .catch((error) => this.report(error))
       .finally(() => { this.tickPending = null })
     return this.tickPending
   }
-  persistTransition() { return this.enqueue(() => this.persistCurrentTransition()) }
-  async persistCurrentTransition() {
+
+  persistTransition({ forceActiveWrite = true } = {}) {
+    return this.enqueue(() => this.persistCurrentTransition({ forceActiveWrite }))
+  }
+
+  async persistCurrentTransition({ forceActiveWrite = true } = {}) {
     const completed = this.machine.completed.splice(0)
     for (const run of completed) {
-      try { await this.repository.saveRun(run) } catch (error) {
+      try {
+        await this.repository.saveRun(run)
+      } catch (error) {
         this.machine.completed.unshift(...completed.slice(completed.indexOf(run)))
         throw error
       }
     }
-    if (completed.length) { await this.refreshSummary(); this.historyRevision++ }
-    if (this.machine.activeRun) await this.repository.saveActiveRun(this.machine.activeRun); else await this.repository.clearActiveRun()
+    if (completed.length) {
+      await this.refreshSummary()
+      this.historyRevision += 1
+      this.invalidateSummary()
+    }
+    if (this.machine.activeRun) {
+      const now = this.now()
+      const currentKey = activeRunStructuralKey(this.machine.activeRun)
+      const structuralChanged = currentKey !== this.lastActivePersistKey
+      const intervalElapsed = this.activePersistIntervalMs <= 0
+        || (now - this.lastActivePersistAt) >= this.activePersistIntervalMs
+      if (forceActiveWrite || structuralChanged || intervalElapsed || this.lastActivePersistFailed) {
+        try {
+          await this.repository.saveActiveRun(this.machine.activeRun)
+          this.lastActivePersistAt = now
+          this.lastActivePersistKey = currentKey
+          this.lastActivePersistFailed = false
+        } catch (error) {
+          this.lastActivePersistFailed = true
+          throw error
+        }
+      }
+    } else if (this.lastActivePersistKey || forceActiveWrite) {
+      await this.repository.clearActiveRun()
+      this.lastActivePersistAt = 0
+      this.lastActivePersistKey = ''
+      this.lastActivePersistFailed = false
+    }
   }
+
+  summaryWindowStartMs(now = this.now()) {
+    const todayStart = new Date(now)
+    todayStart.setHours(0, 0, 0, 0)
+    const parsedSession = this.settings.sessionStartedAt ? Date.parse(this.settings.sessionStartedAt) : NaN
+    const candidates = [todayStart.getTime(), now - 24 * HOUR]
+    if (Number.isFinite(parsedSession)) candidates.push(parsedSession)
+    return Math.min(...candidates)
+  }
+
   async refreshSummary() {
-    const start = new Date(this.now()); start.setHours(0, 0, 0, 0)
+    const now = this.now()
+    const start = new Date(now)
+    start.setHours(0, 0, 0, 0)
     this.summaryDate = start.toDateString()
-    const { runs, errors = [] } = await this.repository.all({})
+    const fromMs = this.summaryWindowStartMs(now)
+    const { runs, errors = [] } = await this.repository.recentRuns(fromMs)
     this.dashboardRuns = runs
     if (errors.length) this.errors = errors
+    this.invalidateSummary()
   }
+
   async refreshStashEvents() {
-    const { events, errors } = await this.repository.getStashEvents(this.now())
+    const now = this.now()
+    const fromMs = this.summaryWindowStartMs(now)
+    const { events, errors } = await this.repository.getStashEvents(now, { fromMs })
     this.stashEvents = events
     if (errors.length) this.errors = [...this.errors, ...errors]
+    this.invalidateSummary()
   }
-  tick() { return this.enqueue(() => this.processTick()) }
+
+  tick() {
+    return this.enqueue(() => this.processTick())
+  }
+
   async processTick() {
     if (!this.machine || this.stopping) return
-    this.machine.tick(this.now())
-    if (this.summaryDate !== new Date(this.now()).toDateString()) { await this.refreshSummary(); await this.refreshStashEvents() }
-    await this.persistCurrentTransition(); this.publish()
+    const prevDuration = this.machine.activeRun?.activeDurationMs ?? null
+    const wasRunning = Boolean(this.machine.activeRun)
+    const now = this.now()
+    this.machine.tick(now)
+    let dateRolled = false
+    if (this.summaryDate !== new Date(now).toDateString()) {
+      await this.refreshSummary()
+      await this.refreshStashEvents()
+      dateRolled = true
+    }
+    const hasCompleted = this.machine.completed.length > 0
+    await this.persistCurrentTransition({ forceActiveWrite: hasCompleted })
+    const durationChanged = this.machine.activeRun?.activeDurationMs !== prevDuration
+    const minuteChanged = this.cachedSummaryMeta && this.cachedSummaryMeta.minuteBucket !== Math.floor(now / 60_000)
+    if (durationChanged || hasCompleted || dateRolled || minuteChanged || (wasRunning !== Boolean(this.machine.activeRun))) {
+      this.publish()
+    }
   }
+
   handleEvent(event) {
     if (event.eventId) {
       if (this.seenEvents.has(event.eventId) && !event.recovered) return Promise.resolve()
@@ -162,45 +395,131 @@ export class MapTrackerService {
     }
     const at = this.now()
     if (event.type === 'area-entered' || event.type === 'game-state' || (event.type === 'client-state' && event.state !== 'started')) {
-      this.liveGameState = event.type === 'area-entered' ? (event.loading ? 'loading' : 'in-game') : event.type === 'game-state' ? event.state : 'unknown'
+      this.liveGameState = event.type === 'area-entered'
+        ? (event.loading ? 'loading' : 'in-game')
+        : event.type === 'game-state'
+          ? event.state
+          : 'unknown'
     }
     return this.enqueue(() => this.processEvent(event, at))
   }
+
   async processEvent(event, at) {
     if (!this.machine) return
     this.machine.handleEvent(event, at)
-    await this.persistCurrentTransition()
+    this.invalidateSummary()
+    await this.persistCurrentTransition({ forceActiveWrite: true })
     this.publish()
   }
+
   async updateSettings(patch = {}) {
     await this.whenReady()
     return this.enqueue(() => this.applySettings(patch))
   }
+
   async applySettings(patch = {}) {
     const enabling = patch.enabled === true && !this.settings.enabled
     if (enabling) await this.clientEvents?.ensureStarted?.()
     if (patch.enabled === false) {
       this.machine.finish('disabled', this.now())
-      await this.persistCurrentTransition()
+      await this.persistCurrentTransition({ forceActiveWrite: true })
     }
-    this.settings = await this.repository.saveSettings({ ...this.settings, ...patch, enhancements: { ...this.settings.enhancements, ...(patch.enhancements || {}) }, overlay: { ...this.settings.overlay, ...(patch.overlay || {}) } })
-    this.machine.setCharacter(this.settings.selectedCharacter)
-    this.machine.setEnabled(this.settings.enabled, this.now()); this.machine.setPaused(this.settings.paused, this.now())
+
+    const explicitLoot = patch.enhancements && Object.hasOwn(patch.enhancements, 'loot')
+    const nextEnhancements = {
+      ...this.settings.enhancements,
+      ...(patch.enhancements || {})
+    }
+    let nextLootInitialized = this.settings.lootInitialized || Boolean(explicitLoot)
+    // 首次启用地图追踪且用户从未显式关闭入库统计时，默认联动开启入库收益统计
+    if (enabling && !this.settings.lootInitialized && !explicitLoot) {
+      nextEnhancements.loot = true
+      nextLootInitialized = true
+    }
+
+    const nextValuation = patch.valuation
+      ? {
+          ...this.settings.valuation,
+          ...patch.valuation,
+          overrides: Object.hasOwn(patch.valuation, 'overrides')
+            ? patch.valuation.overrides
+            : this.settings.valuation.overrides,
+          excludedKeys: Object.hasOwn(patch.valuation, 'excludedKeys')
+            ? patch.valuation.excludedKeys
+            : this.settings.valuation.excludedKeys
+        }
+      : this.settings.valuation
+
+    const leagueChanged = nextValuation.league && nextValuation.league !== this.settings.valuation?.league
+
+    this.settings = await this.repository.saveSettings({
+      ...this.settings,
+      ...patch,
+      lootInitialized: nextLootInitialized,
+      enhancements: nextEnhancements,
+      overlay: { ...this.settings.overlay, ...(patch.overlay || {}) },
+      valuation: nextValuation
+    })
+    this.machine.setDefaultMapCostChaos(this.settings.valuation?.defaultMapCostChaos || 0)
+    this.machine.setEnabled(this.settings.enabled, this.now())
+    this.machine.setPaused(this.settings.paused, this.now())
+
+    if (leagueChanged) {
+      await this.priceAdapter.loadCached?.(this.settings.valuation.league).catch(() => {})
+    }
+    if (Object.hasOwn(patch, 'sessionStartedAt')) {
+      await this.refreshSummary()
+      await this.refreshStashEvents()
+    }
     if (enabling) this.restoreClientContext()
-    await this.persistCurrentTransition(); return this.publish()
+    this.invalidateSummary()
+    await this.persistCurrentTransition({ forceActiveWrite: true })
+    return this.publish()
   }
-  setForeground(value) { this.foreground = value === true; this.machine?.setForeground(this.foreground, this.now()); return this.publish() }
+
+  setForeground(value) {
+    this.foreground = value === true
+    this.machine?.setForeground(this.foreground, this.now())
+    return this.publish()
+  }
+
   isStashCollectionActive() {
     return Boolean(!this.stopping && this.settings?.enabled && !this.settings?.paused && this.settings?.enhancements?.loot)
   }
+
+  /**
+   * 决定当前入库事件应归属哪一局地图：
+   * 1. 正在刷图中（中途回城存包）：归属当前 activeRun
+   * 2. 刚打完图回藏身处且在 15 分钟归属窗口内（同会话未开新图）：归属 lastSettledRun
+   * 3. 其余情况（藏身处日常整理仓库）：runId = null（未归属入库）
+   */
+  resolveLootRunId(at = this.now()) {
+    if (this.machine?.activeRun?.id) return this.machine.activeRun.id
+    const recent = this.machine?.lastSettledRun
+    if (recent?.id && recent.endedAt) {
+      const endedMs = Date.parse(recent.endedAt)
+      if (Number.isFinite(endedMs) && at >= endedMs && (at - endedMs) <= LOOT_ATTRIBUTION_WINDOW_MS) {
+        return recent.id
+      }
+    }
+    return null
+  }
+
   recordStashedItem(item, eventId) {
     if (!this.isStashCollectionActive()) return Promise.resolve(false)
-    if (this.stashEvents.some(entry => entry.id === eventId)) return Promise.resolve(true)
+    if (this.stashEvents.some((entry) => entry.id === eventId)) return Promise.resolve(true)
     if (this.pendingStashEvents.has(eventId)) return this.pendingStashEvents.get(eventId)
-    const event = { ...sanitizeTrackedItem(item), id: eventId, recordedAt: new Date(this.now()).toISOString() }
+    const at = this.now()
+    const runId = this.resolveLootRunId(at)
+    const event = normalizeTrackedStashEvent(item, {
+      eventId,
+      runId,
+      recordedAt: new Date(at).toISOString()
+    })
     const pending = this.enqueue(async () => {
       const saved = await this.repository.saveStashEvent(event)
-      if (!this.stashEvents.some(entry => entry.id === saved.id)) this.stashEvents.push(saved)
+      if (!this.stashEvents.some((entry) => entry.id === saved.id)) this.stashEvents.push(saved)
+      this.invalidateSummary()
       this.publish()
       return true
     })
@@ -208,36 +527,278 @@ export class MapTrackerService {
     pending.then(() => this.pendingStashEvents.delete(eventId), () => this.pendingStashEvents.delete(eventId))
     return pending
   }
-  async finish(reason = 'manual') {
-    const run = await this.enqueue(async () => { const run = this.machine.finish(reason, this.now()); await this.persistCurrentTransition(); this.publish(); return run })
-    return run
+
+  async startNewSession() {
+    await this.whenReady()
+    return this.enqueue(async () => {
+      const at = new Date(this.now()).toISOString()
+      this.settings = await this.repository.saveSettings({
+        ...this.settings,
+        sessionStartedAt: at
+      })
+      this.invalidateSummary()
+      return this.publish()
+    })
   }
-  async emergencyStop() { const wasRunning = this.settings.enabled && !this.settings.paused; await this.updateSettings({ paused: true }); return { success: true, stopped: wasRunning } }
-  query(filters) { return this.repository.query(filters) }
-  editRun(id, patch) { return this.enqueue(async () => {
-    const result = await this.repository.editRun(id, patch)
-    this.machine.remember(result)
-    for (const run of [this.machine.activeRun, this.machine.lastSettledRun]) if (run?.id === id) run.areaName = result.areaName
-    await this.refreshSummary(); this.historyRevision++; this.publish(); return result
-  }) }
-  deleteRun(id) { return this.enqueue(async () => {
-    if (this.machine.activeRun?.id === id) throw new Error('请先关闭地图追踪，再删除当前记录')
-    const result = await this.repository.deleteRun(id)
-    for (const [key, run] of this.machine.instances) if (run.id === id) this.machine.instances.delete(key)
-    if (this.machine.lastSettledRun?.id === id) this.machine.lastSettledRun = null
-    await this.refreshSummary(); this.historyRevision++; this.publish(); return result
-  }) }
-  exportCsv(filters, filePath) { return this.repository.exportCsv(filters, filePath) }
+
+  async refreshPrices({ league = '', force = false } = {}) {
+    await this.whenReady()
+    const targetLeague = String(league || this.settings.valuation?.league || '').trim()
+    if (targetLeague && targetLeague !== this.settings.valuation?.league) {
+      await this.updateSettings({ valuation: { league: targetLeague } })
+    }
+    const status = await this.priceAdapter.refreshPrices({ league: targetLeague, force })
+    this.invalidateSummary()
+    this.publish()
+    return status
+  }
+
+  async listLeagues() {
+    return this.priceAdapter.listLeagues()
+  }
+
+  async setValuationOverride(valuationKey, chaosValue) {
+    await this.whenReady()
+    const key = clean(valuationKey, 180)
+    if (!key) throw new Error('无效的物品估价标识')
+    const overrides = { ...(this.settings.valuation?.overrides || {}) }
+    const num = Number(chaosValue)
+    if (!Number.isFinite(num) || num <= 0) {
+      delete overrides[key]
+    } else {
+      overrides[key] = { chaosValue: Number(num.toFixed(4)), updatedAt: new Date(this.now()).toISOString() }
+    }
+    return this.updateSettings({ valuation: { overrides } })
+  }
+
+  async setExcludedItem(valuationKey, excluded) {
+    await this.whenReady()
+    const key = clean(valuationKey, 180)
+    if (!key) throw new Error('无效的物品估价标识')
+    const set = new Set(this.settings.valuation?.excludedKeys || [])
+    if (excluded === true) set.add(key)
+    else set.delete(key)
+    return this.updateSettings({ valuation: { excludedKeys: [...set] } })
+  }
+
+  async addManualLoot(runId, entry = {}) {
+    await this.whenReady()
+    const id = clean(runId, 80)
+    if (!id) throw new Error('缺少地图记录标识')
+    const chaosValue = Number(entry.chaosValue)
+    if (!Number.isFinite(chaosValue) || chaosValue <= 0) throw new Error('补记价值必须大于 0')
+    const adjustment = {
+      id: randomUUID(),
+      label: clean(entry.label, 120) || '手动补记',
+      chaosValue: Number(chaosValue.toFixed(4)),
+      quantity: Math.max(1, Math.min(50_000, Math.floor(Number(entry.quantity) || 1))),
+      recordedAt: new Date(this.now()).toISOString()
+    }
+    return this.enqueue(async () => {
+      if (this.machine?.activeRun?.id === id) {
+        this.machine.activeRun.manualAdjustments = normalizeManualAdjustments([
+          ...(this.machine.activeRun.manualAdjustments || []),
+          adjustment
+        ])
+        await this.persistCurrentTransition({ forceActiveWrite: true })
+        this.invalidateSummary()
+        this.publish()
+        return this.machine.activeRun
+      }
+      const { runs } = await this.repository.all({})
+      const target = runs.find((run) => run.id === id)
+      if (!target) throw new Error('未找到地图记录')
+      const nextList = normalizeManualAdjustments([...(target.manualAdjustments || []), adjustment])
+      const updated = await this.repository.editRun(id, { manualAdjustments: nextList })
+      this.machine.remember(updated)
+      if (this.machine.lastSettledRun?.id === id) this.machine.lastSettledRun = updated
+      await this.refreshSummary()
+      this.historyRevision += 1
+      this.publish()
+      return updated
+    })
+  }
+
+  async removeManualLoot(runId, adjustmentId) {
+    await this.whenReady()
+    const id = clean(runId, 80)
+    const entryId = clean(adjustmentId, 80)
+    if (!id || !entryId) throw new Error('缺少补记条目参数')
+    return this.enqueue(async () => {
+      if (this.machine?.activeRun?.id === id) {
+        this.machine.activeRun.manualAdjustments = (this.machine.activeRun.manualAdjustments || [])
+          .filter((item) => item.id !== entryId)
+        await this.persistCurrentTransition({ forceActiveWrite: true })
+        this.invalidateSummary()
+        this.publish()
+        return this.machine.activeRun
+      }
+      const { runs } = await this.repository.all({})
+      const target = runs.find((run) => run.id === id)
+      if (!target) throw new Error('未找到地图记录')
+      const nextList = (target.manualAdjustments || []).filter((item) => item.id !== entryId)
+      const updated = await this.repository.editRun(id, { manualAdjustments: nextList })
+      this.machine.remember(updated)
+      if (this.machine.lastSettledRun?.id === id) this.machine.lastSettledRun = updated
+      await this.refreshSummary()
+      this.historyRevision += 1
+      this.publish()
+      return updated
+    })
+  }
+
+  async finish(reason = 'manual') {
+    return this.enqueue(async () => {
+      const run = this.machine.finish(reason, this.now())
+      await this.persistCurrentTransition({ forceActiveWrite: true })
+      this.invalidateSummary()
+      this.publish()
+      return run
+    })
+  }
+
+  async emergencyStop() {
+    const wasRunning = this.settings.enabled && !this.settings.paused
+    await this.updateSettings({ paused: true })
+    return { success: true, stopped: wasRunning }
+  }
+
+  async enrichRunsWithValuation(runs = []) {
+    const { events, errors } = await this.repository.getStashEventsForRuns(runs)
+    const chaosPerDivine = resolveEffectiveChaosPerDivine({
+      priceStatus: this.priceAdapter.getStatus(),
+      valuation: this.settings.valuation
+    })
+    const resolveOptions = {
+      overrides: this.settings.valuation?.overrides || {},
+      excludedKeys: this.settings.valuation?.excludedKeys || [],
+      minUnitChaos: this.settings.valuation?.minUnitChaos || 0,
+      chaosPerDivine
+    }
+    const byRun = new Map()
+    for (const raw of events) {
+      const decorated = this.priceAdapter.decorateEvent(raw)
+      const resolved = resolveTrackedLootEntry(decorated, resolveOptions)
+      if (!resolved.runId) continue
+      let list = byRun.get(resolved.runId)
+      if (!list) {
+        list = []
+        byRun.set(resolved.runId, list)
+      }
+      list.push(resolved)
+    }
+    const enriched = runs.map((run) => ({
+      ...run,
+      ...buildRunValuationDetail(run, byRun.get(run.id) || [], chaosPerDivine)
+    }))
+    return { enriched, errors, chaosPerDivine }
+  }
+
+  async query(filters = {}) {
+    const { runs, errors } = await this.repository.all(filters)
+    const { enriched, errors: lootErrors, chaosPerDivine } = await this.enrichRunsWithValuation(runs)
+    const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 25))
+    const page = Math.max(1, Number(filters.page) || 1)
+    const totalCount = enriched.length
+    const totalDurationMs = enriched.reduce((sum, run) => sum + (run.activeDurationMs || 0), 0)
+    const totalGrossChaos = Number(enriched.reduce((sum, run) => sum + (run.grossChaos || 0), 0).toFixed(2))
+    const totalCostChaos = Number(enriched.reduce((sum, run) => sum + (run.costChaos || 0), 0).toFixed(2))
+    const totalNetChaos = Number((totalGrossChaos - totalCostChaos).toFixed(2))
+    const totalLoot = enriched.reduce((sum, run) => sum + (run.lootCount || 0), 0)
+    const durationHours = totalDurationMs > 0 ? totalDurationMs / HOUR : 0
+    const toDivine = (value) => (chaosPerDivine > 0 ? Number((value / chaosPerDivine).toFixed(2)) : 0)
+
+    return {
+      items: enriched.slice((page - 1) * pageSize, page * pageSize),
+      total: totalCount,
+      page,
+      pageSize,
+      errors: [...errors, ...lootErrors],
+      summary: {
+        count: totalCount,
+        totalDurationMs,
+        averageDurationMs: totalCount > 0 ? Math.round(totalDurationMs / totalCount) : 0,
+        totalLoot,
+        grossChaos: totalGrossChaos,
+        costChaos: totalCostChaos,
+        netChaos: totalNetChaos,
+        grossDivine: toDivine(totalGrossChaos),
+        netDivine: toDivine(totalNetChaos),
+        avgGrossChaos: totalCount > 0 ? Number((totalGrossChaos / totalCount).toFixed(2)) : 0,
+        avgNetChaos: totalCount > 0 ? Number((totalNetChaos / totalCount).toFixed(2)) : 0,
+        avgGrossDivine: totalCount > 0 ? toDivine(totalGrossChaos / totalCount) : 0,
+        avgNetDivine: totalCount > 0 ? toDivine(totalNetChaos / totalCount) : 0,
+        chaosPerHour: durationHours > 0 ? Number((totalGrossChaos / durationHours).toFixed(2)) : 0,
+        netChaosPerHour: durationHours > 0 ? Number((totalNetChaos / durationHours).toFixed(2)) : 0,
+        divinePerHour: durationHours > 0 ? toDivine(totalGrossChaos / durationHours) : 0,
+        netDivinePerHour: durationHours > 0 ? toDivine(totalNetChaos / durationHours) : 0,
+        chaosPerDivine
+      }
+    }
+  }
+
+  editRun(id, patch) {
+    return this.enqueue(async () => {
+      if (this.machine?.activeRun?.id === id) {
+        if (Object.hasOwn(patch || {}, 'areaName')) this.machine.activeRun.areaName = clean(patch.areaName, 160)
+        if (Object.hasOwn(patch || {}, 'costChaos')) {
+          const num = Number(patch.costChaos)
+          this.machine.activeRun.costChaos = Number.isFinite(num) && num >= 0 ? Number(num.toFixed(4)) : 0
+        }
+        await this.persistCurrentTransition({ forceActiveWrite: true })
+        this.invalidateSummary()
+        this.publish()
+        return this.machine.activeRun
+      }
+      const result = await this.repository.editRun(id, patch)
+      this.machine.remember(result)
+      for (const run of [this.machine.activeRun, this.machine.lastSettledRun]) {
+        if (run?.id === id) {
+          run.areaName = result.areaName
+          run.costChaos = result.costChaos
+          run.manualAdjustments = result.manualAdjustments
+        }
+      }
+      await this.refreshSummary()
+      this.historyRevision += 1
+      this.publish()
+      return result
+    })
+  }
+
+  deleteRun(id) {
+    return this.enqueue(async () => {
+      if (this.machine.activeRun?.id === id) throw new Error('请先关闭地图追踪，再删除当前记录')
+      const result = await this.repository.deleteRun(id)
+      for (const [key, run] of this.machine.instances) {
+        if (run.id === id) this.machine.instances.delete(key)
+      }
+      if (this.machine.lastSettledRun?.id === id) this.machine.lastSettledRun = null
+      await this.refreshSummary()
+      this.historyRevision += 1
+      this.publish()
+      return result
+    })
+  }
+
+  exportCsv(filters, filePath) {
+    return this.repository.exportCsv(filters, filePath, async (runs) => {
+      const { enriched } = await this.enrichRunsWithValuation(runs)
+      return enriched
+    })
+  }
+
   async shutdown({ normal = true } = {}) {
     this.stopping = true
     this.initializationState = 'stopped'
-    this.unsubscribeEvents?.(); this.unsubscribeEvents = null
+    this.unsubscribeEvents?.()
+    this.unsubscribeEvents = null
     if (this.tickTimer) clearInterval(this.tickTimer)
     this.tickTimer = null
     await this.initializationPromise?.catch(() => {})
     await this.workQueue
     while (this.inFlight.size) await Promise.allSettled([...this.inFlight])
     if (normal && this.machine?.activeRun) this.machine.finish('app-exit', this.now())
-    if (this.machine) await this.persistTransition()
+    if (this.machine) await this.persistTransition({ forceActiveWrite: true })
   }
 }

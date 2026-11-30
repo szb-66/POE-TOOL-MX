@@ -1,0 +1,884 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""流放助手 Python 自动化脚本共享底座。
+
+统一封装：
+- 标准输出/错误 UTF-8 重配置（避免 Windows GBK 编码崩溃）
+- 完整 64 位 argtypes/restype 声明的 Win32 ctypes API 封装
+- Per-Monitor V2 DPI 感知
+- 游戏窗口标题/进程名热更新匹配与前台状态查询（单次轮询不重复读标题）
+- 结构化 EVENT 行输出
+- ParentWatchdog（父进程退出 / 管道 EOF 守护，防止僵尸常驻进程）
+- 安全 mss 截图上下文管理（消除 GDI 句柄泄漏）
+- 做装/洗图共享的剪贴板、通货文本解析、管道解析客户端与仓库页切换助手（自动清理临时文件）
+"""
+
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
+import io
+import json
+import os
+import queue
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - non-Windows
+    msvcrt = None
+
+
+GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
+GAME_WINDOW_PROCESS_NAMES = (
+    "PathOfExile.exe",
+    "PathOfExile_x64.exe",
+    "PathOfExileSteam.exe",
+    "PathOfExile_x64Steam.exe",
+    "PathOfExileEGS.exe",
+    "PathOfExile_x64EGS.exe",
+)
+
+CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+
+CURRENCY_NAMES = {
+    "alteration": "改造石",
+    "augmentation": "增幅石",
+    "regal": "富豪石",
+    "chaos": "混沌石",
+    "exalted": "崇高石",
+    "alchemy": "点金石",
+    "binding": "高阶点金石",
+    "scouring": "重铸石",
+    "transmutation": "蜕变石",
+    "jewellers": "工匠石",
+    "fusing": "链结石",
+    "chromic": "幻色石",
+    "vaal": "瓦尔宝珠",
+    "wisdom": "知识卷轴",
+    "lesser-eldritch-ember": "次级古灵余烬",
+    "greater-eldritch-ember": "高级古灵余烬",
+    "grand-eldritch-ember": "上级古灵余烬",
+    "exceptional-eldritch-ember": "卓越古灵余烬",
+    "lesser-eldritch-ichor": "次级古灵溶液",
+    "greater-eldritch-ichor": "高级古灵溶液",
+    "grand-eldritch-ichor": "上级古灵溶液",
+    "exceptional-eldritch-ichor": "卓越古灵溶液",
+}
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_TOKEN_QUERY = 0x0008
+_TOKEN_ELEVATION = 20
+_ERROR_ACCESS_DENIED = 5
+_ERROR_INVALID_PARAMETER = 87
+_FILE_TYPE_PIPE = 3
+_INFINITE = 0xFFFFFFFF
+
+_STACK_SIZE_RE = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
+_ITEM_NAME_SUFFIX_RE = re.compile(r"(?:\s*(?:\[[^\]]*\]|\([^()]*★[^()]*\)))+\s*$")
+
+
+def ensure_utf8_stdio():
+    """强制将 stdout/stderr 配置为 UTF-8，防止 Windows GBK 控制台编码异常。"""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is None:
+            continue
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            elif sys.platform == "win32" and hasattr(stream, "buffer"):
+                setattr(
+                    sys,
+                    stream_name,
+                    io.TextIOWrapper(stream.buffer, encoding="utf-8", errors="replace"),
+                )
+        except Exception:
+            pass
+
+
+def emit(event, **payload):
+    """输出统一格式的结构化 EVENT 行。"""
+    print("EVENT " + json.dumps({"event": event, **payload}, ensure_ascii=False), flush=True)
+
+
+class _Win32Api:
+    """延迟初始化且完整声明 64 位 argtypes/restype 的 Win32 API 集合。"""
+
+    def __init__(self):
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        try:
+            self.shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        except Exception:
+            self.shcore = None
+        self._configure_signatures()
+
+    def _configure_signatures(self):
+        u = self.user32
+        k = self.kernel32
+        a = self.advapi32
+
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u.GetWindowTextLengthW.restype = ctypes.c_int
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowTextW.restype = ctypes.c_int
+        u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetWindowRect.restype = wintypes.BOOL
+        u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u.GetAsyncKeyState.restype = ctypes.c_short
+        u.VkKeyScanW.argtypes = [wintypes.WCHAR]
+        u.VkKeyScanW.restype = ctypes.c_short
+        u.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        u.MapVirtualKeyW.restype = wintypes.UINT
+        u.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+        u.keybd_event.restype = None
+        u.mouse_event.argtypes = [
+            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t,
+        ]
+        u.mouse_event.restype = None
+        u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        u.SetCursorPos.restype = wintypes.BOOL
+        u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        u.GetCursorPos.restype = wintypes.BOOL
+        u.GetClipboardSequenceNumber.argtypes = []
+        u.GetClipboardSequenceNumber.restype = wintypes.DWORD
+        if hasattr(u, "SetProcessDpiAwarenessContext"):
+            u.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            u.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if hasattr(u, "SetProcessDPIAware"):
+            u.SetProcessDPIAware.argtypes = []
+            u.SetProcessDPIAware.restype = wintypes.BOOL
+
+        k.GetCurrentProcess.argtypes = []
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.GetCurrentThreadId.argtypes = []
+        k.GetCurrentThreadId.restype = wintypes.DWORD
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.CloseHandle.restype = wintypes.BOOL
+        k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.WaitForSingleObject.restype = wintypes.DWORD
+        k.GetFileType.argtypes = [wintypes.HANDLE]
+        k.GetFileType.restype = wintypes.DWORD
+
+        a.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+        ]
+        a.OpenProcessToken.restype = wintypes.BOOL
+        a.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        a.GetTokenInformation.restype = wintypes.BOOL
+
+        if self.shcore is not None and hasattr(self.shcore, "SetProcessDpiAwareness"):
+            self.shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+            self.shcore.SetProcessDpiAwareness.restype = ctypes.c_long
+
+
+_win32_api = None
+
+
+def get_win32_api():
+    """获取已配置 64 位签名的 Win32 API 单例（非 Windows 返回 None）。"""
+    global _win32_api
+    if sys.platform != "win32":
+        return None
+    if _win32_api is None:
+        _win32_api = _Win32Api()
+    return _win32_api
+
+
+def enable_per_monitor_dpi_awareness():
+    """让 Windows API 坐标始终按虚拟桌面的物理像素解释。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    try:
+        if hasattr(api.user32, "SetProcessDpiAwarenessContext"):
+            if api.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return True
+    except Exception:
+        pass
+    try:
+        if api.shcore is not None and api.shcore.SetProcessDpiAwareness(2) == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(api.user32.SetProcessDPIAware())
+    except Exception:
+        return False
+
+
+def is_process_elevated(process_id):
+    """检测指定 PID 是否以管理员提权运行。
+
+    返回：
+    - True：已提权（或普通权限进程访问时返回 ERROR_ACCESS_DENIED=5）
+    - False：确认普通权限
+    - None：无法确认（例如进程已退出或非 Windows）
+    """
+    if sys.platform != "win32" or not process_id:
+        return None
+    api = get_win32_api()
+    if api is None:
+        return None
+    ctypes.set_last_error(0)
+    hproc = api.kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(process_id))
+    if not hproc:
+        if ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+            return True
+        return None
+    token = wintypes.HANDLE()
+    try:
+        ctypes.set_last_error(0)
+        if not api.advapi32.OpenProcessToken(hproc, _TOKEN_QUERY, ctypes.byref(token)):
+            if ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+                return True
+            return None
+        elevated = wintypes.DWORD()
+        needed = wintypes.DWORD()
+        ok = api.advapi32.GetTokenInformation(
+            token,
+            _TOKEN_ELEVATION,
+            ctypes.byref(elevated),
+            ctypes.sizeof(elevated),
+            ctypes.byref(needed),
+        )
+        return bool(elevated.value) if ok else None
+    finally:
+        if token and token.value:
+            api.kernel32.CloseHandle(token)
+        api.kernel32.CloseHandle(hproc)
+
+
+def vk_key_scan(char):
+    """使用显式 c_short 返回值的 VkKeyScanW 将单字符映射为虚拟键码；不可映射返回 -1。"""
+    if sys.platform != "win32" or not isinstance(char, str) or len(char) != 1:
+        return -1
+    api = get_win32_api()
+    if api is None:
+        return -1
+    code = int(api.user32.VkKeyScanW(char))
+    if code == -1:
+        return -1
+    return code
+
+
+def get_clipboard_sequence_number():
+    """读取系统剪贴板序列号；不可用时返回 None。"""
+    api = get_win32_api()
+    if api is None:
+        return None
+    try:
+        return int(api.user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
+
+
+def get_cursor_pos():
+    """通过 Win32 API 获取当前鼠标物理像素坐标。"""
+    api = get_win32_api()
+    if api is None:
+        return None
+    point = wintypes.POINT()
+    if api.user32.GetCursorPos(ctypes.byref(point)):
+        return int(point.x), int(point.y)
+    return None
+
+
+def set_cursor_pos(x, y):
+    """通过 Win32 API 设置鼠标物理像素坐标。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    return bool(api.user32.SetCursorPos(int(x), int(y)))
+
+
+# --- 游戏窗口标题与进程名热更新匹配 ---
+
+_targets_cache_key = None
+_targets_titles_cache = GAME_WINDOW_TITLES
+_targets_process_names_cache = GAME_WINDOW_PROCESS_NAMES
+_process_name_cache = {}
+_PROCESS_NAME_CACHE_LIMIT = 64
+
+
+def load_game_window_targets():
+    """热加载 POE_GAME_WINDOW_TITLES_FILE，单次读取同时返回 (titles, process_names)。"""
+    global _targets_cache_key, _targets_titles_cache, _targets_process_names_cache
+    config_path = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")
+    if not config_path:
+        return GAME_WINDOW_TITLES, GAME_WINDOW_PROCESS_NAMES
+    try:
+        mtime_ns = os.stat(config_path).st_mtime_ns
+        key = (config_path, mtime_ns)
+        if key != _targets_cache_key:
+            with open(config_path, "r", encoding="utf-8") as stream:
+                payload = json.load(stream)
+
+            raw_titles = payload.get("titles") if isinstance(payload, dict) else payload
+            titles = tuple(str(v).strip() for v in raw_titles) if isinstance(raw_titles, list) else ()
+            if not titles or any(not t for t in titles) or len({t.casefold() for t in titles}) != len(titles):
+                titles = GAME_WINDOW_TITLES
+
+            raw_pnames = payload.get("processNames") if isinstance(payload, dict) else None
+            pnames = (
+                tuple(str(v).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for v in raw_pnames)
+                if isinstance(raw_pnames, list)
+                else ()
+            )
+            if not pnames or any(not n for n in pnames) or len({n.casefold() for n in pnames}) != len(pnames):
+                pnames = GAME_WINDOW_PROCESS_NAMES
+
+            _targets_titles_cache = titles
+            _targets_process_names_cache = pnames
+            _targets_cache_key = key
+        return _targets_titles_cache, _targets_process_names_cache
+    except Exception:
+        _targets_titles_cache = GAME_WINDOW_TITLES
+        _targets_process_names_cache = GAME_WINDOW_PROCESS_NAMES
+        _targets_cache_key = None
+        return GAME_WINDOW_TITLES, GAME_WINDOW_PROCESS_NAMES
+
+
+def game_window_titles():
+    return load_game_window_targets()[0]
+
+
+def game_window_process_names():
+    return load_game_window_targets()[1]
+
+
+def game_window_title_priority(title, titles=None):
+    folded = str(title or "").casefold()
+    candidates = game_window_titles() if titles is None else titles
+    return next(
+        (priority for priority, expected in enumerate(candidates) if expected.casefold() in folded),
+        -1,
+    )
+
+
+def window_title(hwnd):
+    """读取窗口标题文本。"""
+    api = get_win32_api()
+    if api is None or not hwnd:
+        return ""
+    try:
+        length = api.user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        api.user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
+def window_process_id(hwnd):
+    """读取窗口所属进程 PID。"""
+    api = get_win32_api()
+    if api is None or not hwnd:
+        return 0
+    try:
+        pid = wintypes.DWORD()
+        api.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def query_process_image_name(pid):
+    """查询指定 PID 的可执行文件基础名（小写），失败返回空字符串。"""
+    api = get_win32_api()
+    if api is None or not pid:
+        return ""
+    try:
+        handle = api.kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if api.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
+        finally:
+            api.kernel32.CloseHandle(handle)
+    except Exception:
+        return ""
+    return ""
+
+
+def window_process_name(hwnd):
+    """获取窗口所属进程名（小写，带小型缓存）。"""
+    if sys.platform != "win32" or not hwnd:
+        return ""
+    pid = window_process_id(hwnd)
+    if not pid:
+        return ""
+    cache_key = (int(hwnd), pid)
+    cached = _process_name_cache.get(cache_key)
+    if cached:
+        return cached
+    name = query_process_image_name(pid)
+    if name:
+        if len(_process_name_cache) >= _PROCESS_NAME_CACHE_LIMIT:
+            _process_name_cache.clear()
+        _process_name_cache[cache_key] = name
+    return name
+
+
+def window_bounds(hwnd):
+    """获取窗口屏幕矩形 bounds，无效返回 None。"""
+    api = get_win32_api()
+    if api is None or not hwnd:
+        return None
+    try:
+        rect = wintypes.RECT()
+        if not api.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        if rect.right <= rect.left or rect.bottom <= rect.top:
+            return None
+        return {
+            "left": int(rect.left),
+            "top": int(rect.top),
+            "right": int(rect.right),
+            "bottom": int(rect.bottom),
+        }
+    except Exception:
+        return None
+
+
+def inspect_window_match(hwnd):
+    """单次读取窗口标题与进程名并返回 (matched, title, reason, process_name, pid)。"""
+    if not hwnd:
+        return False, "", "no-foreground-window", "", 0
+    titles, process_names = load_game_window_targets()
+    title = window_title(hwnd)
+    if game_window_title_priority(title, titles) < 0:
+        return False, title, "window-title-mismatch", "", 0
+    pid = window_process_id(hwnd)
+    process_name = window_process_name(hwnd) if pid else ""
+    if process_name not in {name.casefold() for name in process_names}:
+        return False, title, "process-name-mismatch", process_name, pid
+    return True, title, "game-foreground", process_name, pid
+
+
+def window_matches_game(hwnd):
+    matched, _, _, _, _ = inspect_window_match(hwnd)
+    return matched
+
+
+def foreground_game_state():
+    """读取当前前台游戏状态，单次轮询只读一次窗口标题。"""
+    api = get_win32_api()
+    if api is None:
+        return False, "", "unsupported-platform", "", None
+    hwnd = api.user32.GetForegroundWindow()
+    if not hwnd:
+        return False, "", "no-foreground-window", "", None
+    matched, title, reason, process_name, _ = inspect_window_match(hwnd)
+    return matched, title, reason, process_name, window_bounds(hwnd) if matched else None
+
+
+def is_game_foreground():
+    api = get_win32_api()
+    if api is None:
+        return False
+    hwnd = api.user32.GetForegroundWindow()
+    return window_matches_game(hwnd)
+
+
+def require_game_foreground():
+    if not is_game_foreground():
+        raise RuntimeError("game-not-foreground")
+
+
+# --- 父进程退出 / stdin EOF 守护 ---
+
+
+def _stdin_is_pipe():
+    """判断 sys.stdin 是否连接到真实管道（排除 NUL/DEVNULL、终端和常规文件）。"""
+    stream = sys.stdin
+    if stream is None or getattr(stream, "closed", False):
+        return False
+    try:
+        fd = stream.fileno()
+    except Exception:
+        return False
+    if sys.platform == "win32" and msvcrt is not None:
+        api = get_win32_api()
+        if api is None:
+            return False
+        try:
+            handle = msvcrt.get_osfhandle(fd)
+            return int(api.kernel32.GetFileType(wintypes.HANDLE(handle))) == _FILE_TYPE_PIPE
+        except Exception:
+            return False
+    try:
+        return stat.S_ISFIFO(os.fstat(fd).st_mode)
+    except Exception:
+        return False
+
+
+class ParentWatchdog:
+    """守护常驻脚本生命周期：父进程退出或 stdin 管道 EOF 时立即安全退出。"""
+
+    def __init__(
+        self,
+        *,
+        parent_pid=None,
+        on_exit=None,
+        watch_parent_pid=True,
+        watch_stdin=False,
+        force_exit_code=0,
+        grace_seconds=0.3,
+    ):
+        self.parent_pid = int(parent_pid) if parent_pid else int(os.getppid())
+        self.on_exit = on_exit
+        self.watch_parent_pid = bool(watch_parent_pid)
+        self.watch_stdin = bool(watch_stdin)
+        self.force_exit_code = int(force_exit_code)
+        self.grace_seconds = max(0.0, float(grace_seconds))
+        self._stopped = threading.Event()
+        self._triggered = threading.Event()
+        self._threads = []
+
+    def _trigger(self, reason):
+        if self._stopped.is_set() or self._triggered.is_set():
+            return
+        self._triggered.set()
+        if callable(self.on_exit):
+            try:
+                self.on_exit(reason)
+            except TypeError:
+                try:
+                    self.on_exit()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        if self.grace_seconds > 0:
+            self._stopped.wait(timeout=self.grace_seconds)
+        if not self._stopped.is_set():
+            os._exit(self.force_exit_code)
+
+    def _watch_parent_win32(self):
+        api = get_win32_api()
+        if api is None or self.parent_pid <= 0:
+            return
+        ctypes.set_last_error(0)
+        handle = api.kernel32.OpenProcess(_SYNCHRONIZE, False, self.parent_pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            # ERROR_INVALID_PARAMETER 表示父进程已不存在
+            if err == _ERROR_INVALID_PARAMETER:
+                self._trigger("parent-exited")
+            return
+        try:
+            wait_result = api.kernel32.WaitForSingleObject(handle, _INFINITE)
+            if wait_result == 0:
+                self._trigger("parent-exited")
+        finally:
+            api.kernel32.CloseHandle(handle)
+
+    def _watch_parent_posix(self):
+        initial_ppid = self.parent_pid
+        while not self._stopped.is_set():
+            if os.getppid() != initial_ppid:
+                self._trigger("parent-exited")
+                return
+            self._stopped.wait(timeout=0.5)
+
+    def _watch_stdin_eof(self):
+        stream = getattr(sys.stdin, "buffer", None) or sys.stdin
+        try:
+            while not self._stopped.is_set():
+                chunk = stream.read(1)
+                if not chunk:
+                    self._trigger("stdin-eof")
+                    return
+        except Exception:
+            self._trigger("stdin-eof")
+
+    def start(self):
+        if self.watch_parent_pid and self.parent_pid > 0:
+            target = self._watch_parent_win32 if sys.platform == "win32" else self._watch_parent_posix
+            thread = threading.Thread(target=target, name="poe-parent-watchdog", daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        if self.watch_stdin and _stdin_is_pipe():
+            thread = threading.Thread(target=self._watch_stdin_eof, name="poe-stdin-watchdog", daemon=True)
+            thread.start()
+            self._threads.append(thread)
+        return self
+
+    def stop(self):
+        self._stopped.set()
+
+
+# --- 安全 mss 截图上下文封装 ---
+
+
+@contextmanager
+def mss_capture_context(grabber=None):
+    """安全管理 mss.mss() 生命周期，确保退出时释放 GDI 句柄。"""
+    if grabber is not None:
+        yield grabber
+        return
+    import mss
+    with mss.mss() as source:
+        yield source
+
+
+def capture_region_bgr(rect, grabber=None):
+    """截取指定区域并返回连续 BGR numpy 数组，未传 grabber 时自动 with mss.mss() 释放句柄。"""
+    import numpy as np
+    with mss_capture_context(grabber) as source:
+        shot = source.grab(rect)
+        if hasattr(shot, "bgra") and hasattr(shot, "height") and hasattr(shot, "width"):
+            frame = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+            return np.ascontiguousarray(frame[:, :, :3])
+        return np.ascontiguousarray(np.asarray(shot)[:, :, :3])
+
+
+# --- 做装 / 洗图共享工具：提示音、通货文本、剪贴板、管道解析、仓库页切换 ---
+
+
+def play_windows_beep(kind="ok"):
+    """播放 Windows 系统提示音（静默忽略非 Windows 或缺少 winsound）。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winsound
+        flag = winsound.MB_OK if kind == "ok" else winsound.MB_ICONHAND
+        winsound.MessageBeep(flag)
+        return True
+    except Exception:
+        return False
+
+
+def parse_currency_stack_size(clipboard_text):
+    """解析 POE 通货复制文本中的堆叠数量，未找到返回 None。"""
+    if not clipboard_text:
+        return None
+    match = _STACK_SIZE_RE.search(str(clipboard_text))
+    if not match:
+        return None
+    try:
+        return max(0, int(match.group(1).replace(",", "")))
+    except Exception:
+        return None
+
+
+def copied_item_header(text):
+    """提取 POE 复制物品文本的头部行（第一条分隔线之前）。"""
+    lines = []
+    for raw_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if len(line) >= 4 and set(line) == {"-"}:
+            break
+        if line:
+            lines.append(line)
+    return lines
+
+
+def detected_item_name(header_lines):
+    """从物品头部行中提取物品名（跳过包含冒号的元数据行）。"""
+    candidates = [
+        line for line in header_lines
+        if ":" not in line and "：" not in line
+    ]
+    return candidates[-1] if candidates else "未检测到物品"
+
+
+def normalized_copied_item_name(actual):
+    return _ITEM_NAME_SUFFIX_RE.sub("", str(actual or "")).strip()
+
+
+def currency_identity_matches(currency, actual, currency_expected_names, currency_names=CURRENCY_NAMES):
+    expected = (currency_expected_names or {}).get(currency, currency_names.get(currency))
+    name = normalized_copied_item_name(actual)
+    return bool(expected) and name in (expected if isinstance(expected, (list, tuple)) else [expected])
+
+
+def currency_expected_label(currency, currency_expected_names, currency_names=CURRENCY_NAMES):
+    primary = currency_names.get(currency, currency)
+    names = (currency_expected_names or {}).get(currency)
+    names = names if isinstance(names, (list, tuple)) else [names]
+    alternatives = [str(name) for name in names if name and str(name) != primary][:3]
+    return f"{primary}（{' / '.join(alternatives)}）" if alternatives else primary
+
+
+class PipeParseReader:
+    """共享 stdin PARSE_RES 管道读取器。"""
+
+    def __init__(self):
+        self._queue = None
+        self._started = False
+        self._lock = threading.Lock()
+
+    def ensure_started(self):
+        with self._lock:
+            if self._started:
+                return self._queue
+            self._queue = queue.Queue()
+            self._started = True
+
+            def _reader():
+                try:
+                    while True:
+                        line = sys.stdin.readline()
+                        if not line:
+                            self._queue.put({"__eof__": True})
+                            break
+                        text = line.strip()
+                        if text.startswith("PARSE_RES "):
+                            try:
+                                self._queue.put(json.loads(text[10:]))
+                            except Exception as exc:
+                                self._queue.put({"error": f"管道 JSON 解析失败: {exc}"})
+                except Exception as exc:
+                    self._queue.put({"__eof__": True, "error": str(exc)})
+
+            threading.Thread(target=_reader, name="poe-parse-pipe-reader", daemon=True).start()
+            return self._queue
+
+
+def wait_for_pipe_parse_result(reader_queue, expected_request_id, is_running_fn, timeout_seconds=10.0, timeout_error="等待超时，未收到解析结果"):
+    """从共享管道队列等待指定 requestId 的解析响应。"""
+    deadline = time.monotonic() + float(timeout_seconds)
+    while is_running_fn():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"error": timeout_error}
+        try:
+            result = reader_queue.get(timeout=min(0.05, remaining))
+        except queue.Empty:
+            continue
+        if not isinstance(result, dict):
+            continue
+        if result.get("__eof__"):
+            return {"error": "解析管道已断开"}
+        if expected_request_id is not None and result.get("requestId") != expected_request_id:
+            continue
+        return result
+    return {"error": "循环已停止"}
+
+
+def check_clipboard_changed(before_seq, before_text, pyperclip_module, get_seq_fn=None, allow_unchanged_text=False):
+    """检查剪贴板是否产生新内容（以序列号变化作为同文本重试证据）。"""
+    seq_changed = False
+    if get_seq_fn is not None and before_seq is not None:
+        try:
+            if get_seq_fn() == before_seq:
+                return None
+            seq_changed = True
+        except Exception:
+            pass
+    current_text = str(pyperclip_module.paste() or "")
+    if not current_text.strip():
+        return None
+    if allow_unchanged_text and seq_changed:
+        return current_text
+    if current_text != before_text:
+        return current_text
+    if seq_changed:
+        return CLIPBOARD_TEXT_UNCHANGED
+    return None
+
+
+def run_stash_tab_selector_subprocess(
+    *,
+    mode,
+    stash_tab_selection,
+    selector_script_path,
+    is_running_fn,
+    poll_interval_seconds=0.05,
+    timeout_seconds=None,
+):
+    """受控执行 stash_tab_selector.py，使用临时目录并在退出时自动清理配置与日志。"""
+    if timeout_seconds is None:
+        timeout_seconds = 120.0 if stash_tab_selection.get("hasScrollbar") else 30.0
+    process = None
+    try:
+        with tempfile.TemporaryDirectory(prefix=f"stash_tab_selector_{mode}_") as work_dir:
+            config_path = os.path.join(work_dir, f"stash_tab_selector_{mode}.json")
+            selector_output_path = os.path.join(work_dir, f"stash_tab_selector_{mode}.log")
+            config = dict(stash_tab_selection)
+            config["targetName"] = str((config.get("names") or {}).get("currency") or "")
+            with open(config_path, "w", encoding="utf-8") as handle:
+                json.dump(config, handle, ensure_ascii=False)
+            timed_out = False
+            with open(selector_output_path, "w+", encoding="utf-8", errors="replace") as selector_output:
+                process = subprocess.Popen(
+                    [sys.executable, str(selector_script_path), "--mode", "select", "--config", config_path],
+                    stdout=selector_output,
+                    stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                deadline = time.monotonic() + float(timeout_seconds)
+                while is_running_fn() and process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        break
+                    time.sleep(poll_interval_seconds)
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1)
+                    except Exception:
+                        process.kill()
+                        process.wait(timeout=1)
+                selector_output.flush()
+                selector_output.seek(0)
+                selector_output_text = selector_output.read()
+            if timed_out:
+                return {
+                    "success": False,
+                    "code": "selector-timeout",
+                    "reason": f"仓库页识别超过 {timeout_seconds:.0f} 秒，已停止；请检查框选区域和滚动条设置",
+                    "timedOut": True,
+                }
+            line = next((item for item in reversed(selector_output_text.splitlines()) if item.startswith("RESULT ")), "")
+            diagnostic = "\n".join(selector_output_text.splitlines()[-8:]).strip()
+            if line:
+                response = json.loads(line[7:])
+                response.setdefault("timedOut", False)
+                return response
+            return {
+                "success": False,
+                "reason": diagnostic or "识别器没有返回结果",
+                "timedOut": False,
+            }
+    except Exception as error:
+        return {
+            "success": False,
+            "reason": f"仓库页识别器启动失败：{error}",
+            "code": "selector-startup-failed",
+            "timedOut": False,
+        }
+
+
+def resolve_sibling_script(current_file, filename):
+    """定位与当前脚本同目录下的内置辅助脚本。"""
+    return str(Path(current_file).resolve().parent / filename)

@@ -9,7 +9,7 @@
  */
 
 import { globalShortcut } from 'electron'
-import { toElectronAccelerator } from '../../../src/utils/electronAccelerator.js'
+import { toElectronAccelerator } from '../../../shared/electronAccelerator.js'
 
 let serverInputAllowed = () => true
 export function setServerInputPolicy(policy) { serverInputAllowed = policy }

@@ -309,7 +309,7 @@ import {
   formatFaustusReasonCode,
   formatFaustusRetainHint,
   formatFaustusValidationError
-} from '@/utils/faustusPricing.js'
+} from '../../../shared/faustusPricing.js'
 
 const store = useFaustusStore()
 const settingsStore = useSettingsStore()

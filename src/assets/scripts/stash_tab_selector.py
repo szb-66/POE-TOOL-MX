@@ -20,6 +20,15 @@ import mss
 import numpy as np
 
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+
+ensure_utf8_stdio()
+
+
 MIN_CONFIDENCE = 0.72
 MAX_SCROLL_STEPS = 30
 SCROLL_NOTCHES = 6

@@ -1,12 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createServer } from 'vite'
-import { normalizeAffixCondition } from '../src/domains/items/affixConfig.js'
+import { fileURLToPath } from 'node:url'
+import { buildCraftingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
+import { normalizeAffixCondition } from '../shared/affixConfig.js'
 import { evaluateAlterationPlan, matchAffixes } from '../electron/modules/item/matcher.js'
 import { evaluateClipboardItem } from '../electron/modules/item/evaluateClipboardItem.js'
 import { CraftingDataRepository } from '../electron/modules/crafting/dataRepository.js'
 import { pythonPath } from './helpers/python.js'
+
+const SCRIPTS_DIR = fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
 
 function runPython(script) {
   const executed = spawnSync(pythonPath, ['-c', script], {
@@ -358,67 +361,63 @@ test('evaluateAlterationPlan 组间 OR、单词缀已达标、自定义关键词
   assert.equal(evaluated.result.alterationPlan.openAugSlot, 'suffix')
 })
 
-test('Python 脚本按 alterationPlan 跳过无望增幅、差一条赌富豪并处理普通与单破碎回退', async () => {
-  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
-  try {
-    const { generatePythonScript } = await server.ssrLoadModule('/src/utils/python.js')
-    const generate = ({ enableAugmentation = true, enableRegal = true, checkInitialItem = true } = {}) => generatePythonScript({
-      globalShortcuts: { end: 'Alt+3' },
-      currencyPositions: {
-        wisdom: { x: 1, y: 1 },
-        alteration: { x: 2, y: 2 },
-        augmentation: { x: 3, y: 3 },
-        regal: { x: 6, y: 6 },
-        transmutation: { x: 4, y: 4 },
-        scouring: { x: 5, y: 5 }
+test('Python 脚本按 alterationPlan 跳过无望增幅、差一条赌富豪并处理普通与单破碎回退', () => {
+  const buildConfig = ({ enableAugmentation = true, enableRegal = true, checkInitialItem = true } = {}) => buildCraftingRuntimeConfig({
+    globalShortcuts: { end: 'Alt+3' },
+    currencyPositions: {
+      wisdom: { x: 1, y: 1 },
+      alteration: { x: 2, y: 2 },
+      augmentation: { x: 3, y: 3 },
+      regal: { x: 6, y: 6 },
+      transmutation: { x: 4, y: 4 },
+      scouring: { x: 5, y: 5 }
+    },
+    operationDelayMs: 50,
+    fixedTiming: {},
+    itemPosition: { x: 30, y: 40 },
+    preset: {
+      checkInitialItem,
+      moduleTwo: {
+        enabled: true,
+        mode: 'alteration',
+        enableAugmentation,
+        enableRegal,
+        affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
       },
-      operationDelayMs: 50,
-      fixedTiming: {},
-      itemPosition: { x: 30, y: 40 },
-      preset: {
-        checkInitialItem,
-        moduleTwo: {
-          enabled: true,
-          mode: 'alteration',
-          enableAugmentation,
-          enableRegal,
-          affixGroups: [{ id: 'goal', name: '目标', requiredAffixes: ['生命'], selectedAffixes: [], selectedCount: 1 }]
-        },
-        moduleThree: { enabled: false },
-        moduleEldritch: { enabled: false }
-      },
-      filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
-      stashTabSelection: { enabled: false }
-    })
+      moduleThree: { enabled: false },
+      moduleEldritch: { enabled: false }
+    },
+    filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
+    stashTabSelection: { enabled: false }
+  })
 
-    const runScenario = (generated, initial, queue) => {
-      const helperStart = generated.indexOf('def fail_item_runtime(')
-      const helperEnd = generated.indexOf('def fail_item_preparation(', helperStart)
-      const logicStart = generated.indexOf('def has_fractured_affix(')
-      const logicEnd = generated.indexOf('def craft_eldritch_implicits(', logicStart)
-      assert.ok(helperStart >= 0 && helperEnd > helperStart && logicStart >= 0 && logicEnd > logicStart)
-      return runPython(`
-import json, time
-${generated.slice(helperStart, helperEnd)}
-${generated.slice(logicStart, logicEnd)}
-is_running = True
+  const runScenario = (runtimeConfig, initial, queue) => runPython(`
+import json, sys, time
+sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(r'''${JSON.stringify(runtimeConfig)}'''))
+mod.is_running = True
 applied = []
 fatal = []
 queue = json.loads(r'''${JSON.stringify(queue)}''')
-def fail_item_runtime(reason, code="ITEM_READ_FAILED"):
+def fail_item_runtime(reason, code="ITEM_READ_FAILED", skippable=False):
     fatal.append({"reason": reason, "code": code})
-    globals()["is_running"] = False
+    mod.is_running = False
     return False
 def apply_currency(currency):
     applied.append(currency)
     return True
 def read_current_item(*_args, **_kwargs):
     return queue.pop(0) if queue else {"error": "queue_empty"}
-time.sleep = lambda _seconds: None
-success = craft_affixes(json.loads(r'''${JSON.stringify(initial)}'''))
+mod.fail_item_runtime = fail_item_runtime
+mod.apply_currency = apply_currency
+mod.read_current_item = read_current_item
+mod.time.sleep = lambda _seconds: None
+success = mod.craft_affixes(json.loads(r'''${JSON.stringify(initial)}'''))
 print(json.dumps({"success": bool(success), "applied": applied, "fatal": fatal, "remaining": len(queue)}, ensure_ascii=False))
 `)
-    }
+
+  const generate = buildConfig
 
     // 场景 1：药剂 T3 占坑跳过增幅 -> 直接下一轮改造 -> 命中后不点增幅也不点富豪
     const s1 = runScenario(generate({ enableAugmentation: true, enableRegal: true }), {
@@ -529,7 +528,4 @@ print(json.dumps({"success": bool(success), "applied": applied, "fatal": fatal, 
       fatal: [],
       remaining: 0
     })
-  } finally {
-    await server.close()
-  }
 })

@@ -293,15 +293,15 @@ def parse_item_header(copied_text, aliases=None):
     lines = [line.strip() for line in str(copied_text or "").splitlines() if line.strip()]
     lines = [unicodedata.normalize("NFKC", line) for line in lines]
     category_index = next((index for index, line in enumerate(lines)
-                           if re.match(r"^(?:物品类别|物品種類|物品种类|物品類別|Item Class):", line)), -1)
+                           if re.match(r"^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*:", line)), -1)
     rarity_index = next((index for index, line in enumerate(lines)
-                         if re.match(r"^(?:稀\s*有\s*度|Rarity):", line)), -1)
+                         if re.match(r"^(?:稀\s*有\s*度|Rarity)\s*:", line)), -1)
     if category_index < 0 or rarity_index < 0:
         return None
     category = lines[category_index].split(":", 1)[1].strip()
     header = []
     for line in lines[rarity_index + 1:]:
-        if line == "--------":
+        if re.fullmatch(r"-{3,}", line):
             break
         if ":" not in line:
             header.append(line)
@@ -375,6 +375,16 @@ def valid_footprint(value):
     return {"width": width, "height": height} if 1 <= width <= GRID_COLUMNS and 1 <= height <= GRID_ROWS else None
 
 
+MAP_CATEGORY_NAMES = frozenset({
+    "map",
+    "maps",
+    "地图",
+    "异界地图",
+    "地圖",
+    "異界地圖",
+})
+
+
 def resolve_item_footprint(item, catalog):
     if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
         return None
@@ -388,7 +398,19 @@ def resolve_item_footprint(item, catalog):
             footprint = valid_footprint(items.get(key))
             if footprint:
                 return footprint
-    return valid_footprint(categories.get(normalize_footprint_text(category)))
+    normalized_category = normalize_footprint_text(category)
+    category_footprint = valid_footprint(categories.get(normalized_category))
+    if category_footprint:
+        return category_footprint
+    if normalized_category in MAP_CATEGORY_NAMES:
+        # 仅在目录已确认通用地图基底/类别为 1x1 时复用，兼顾国际服 known-items-only 与空目录安全拒绝。
+        for map_key in (footprint_key("", "map"), footprint_key("", "地图")):
+            if valid_footprint(items.get(map_key)) == {"width": 1, "height": 1}:
+                return {"width": 1, "height": 1}
+        for map_cat in ("map", "地图", "异界地图"):
+            if valid_footprint(categories.get(map_cat)) == {"width": 1, "height": 1}:
+                return {"width": 1, "height": 1}
+    return None
 
 
 def candidate_footprint_rectangles(target, footprint, resolved_slots, excluded_slots=None):
@@ -804,13 +826,16 @@ def is_game_foreground():
 
 
 VK_CONTROL = 0x11
+VK_LCONTROL = 0xA2
 
 
 def is_ctrl_pressed():
     if sys.platform != "win32":
         return True
     try:
-        return bool(ctypes.windll.user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+        user32 = ctypes.windll.user32
+        return bool((user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                    or (user32.GetAsyncKeyState(VK_LCONTROL) & 0x8000))
     except Exception:
         return False
 
@@ -1523,25 +1548,30 @@ class GameAdapter:
     def ctrl_left_click(self, point):
         require_game_foreground()
         self.move(point)
+        # 重试时 move 可能因光标已在原地直接返回，留出短缓冲让前序按键释放落稳。
+        self.sleep(0.02)
         require_game_foreground()
+        ctrl_key = getattr(self.Key, "ctrl_l", self.Key.ctrl)
         ctrl_pressed = False
         button_pressed = False
         try:
-            self.keyboard.press(self.Key.ctrl)
+            self.keyboard.press(ctrl_key)
             ctrl_pressed = True
-            self.sleep(0.02)
+            self.sleep(0.045)
             if not is_ctrl_pressed():
                 raise PageAbort("input_privilege_mismatch")
             require_game_foreground()
+            if not is_ctrl_pressed():
+                raise PageAbort("input_privilege_mismatch")
             if hasattr(self.mouse, "press") and hasattr(self.mouse, "release"):
                 self.mouse.press(self.Button.left)
                 button_pressed = True
-                self.sleep(0.015)
+                self.sleep(0.025)
                 self.mouse.release(self.Button.left)
                 button_pressed = False
             else:
                 self.mouse.click(self.Button.left, 1)
-            self.sleep(0.02)
+            self.sleep(0.04)
         finally:
             if button_pressed:
                 try:
@@ -1550,17 +1580,17 @@ class GameAdapter:
                     pass
             if ctrl_pressed:
                 try:
-                    self.keyboard.release(self.Key.ctrl)
+                    self.keyboard.release(ctrl_key)
                 except Exception:
                     pass
-        self.sleep(0.03)
+        self.sleep(0.04)
 
     def withdraw_item_at(self, column, row, original_identity="", max_attempts=3):
         point = self.grid_center(column, row)
         expected_identity = normalize_item_identity(original_identity)
         for _attempt in range(max(1, int(max_attempts))):
             self.ctrl_left_click(point)
-            self.sleep(0.05)
+            self.sleep(0.14)
             current_identity = normalize_item_identity(self.copy_item_at(column, row))
             if not current_identity:
                 return True
@@ -1576,20 +1606,33 @@ class GameAdapter:
         except Exception as exc:
             raise PageAbort("item_clipboard_invalid") from exc
         require_game_foreground()
+        ctrl_key = getattr(self.Key, "ctrl_l", self.Key.ctrl)
+        ctrl_pressed = False
+        c_pressed = False
         try:
-            self.keyboard.press(self.Key.ctrl)
+            self.keyboard.press(ctrl_key)
+            ctrl_pressed = True
             self.sleep(0.015)
             self.keyboard.press("c")
+            c_pressed = True
             self.sleep(0.015)
             self.keyboard.release("c")
+            c_pressed = False
             self.sleep(0.015)
-            self.keyboard.release(self.Key.ctrl)
+            self.keyboard.release(ctrl_key)
+            ctrl_pressed = False
+            self.sleep(0.015)
         finally:
-            try:
-                self.keyboard.release("c")
-                self.keyboard.release(self.Key.ctrl)
-            except Exception:
-                pass
+            if c_pressed:
+                try:
+                    self.keyboard.release("c")
+                except Exception:
+                    pass
+            if ctrl_pressed:
+                try:
+                    self.keyboard.release(ctrl_key)
+                except Exception:
+                    pass
         return self._wait_clipboard(timeout=0.11, interval=0.015)
 
     def _popup_probe_region(self):

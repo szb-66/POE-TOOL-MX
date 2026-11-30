@@ -19,6 +19,7 @@
       :starting="starting"
       :start-disabled="starting || scriptStore.isRunning || !canUseGameInput('map') || currentServer.id === 'international'"
       :is-current-mode-running="isCurrentModeRunning"
+      @update:profile="updateChartProfile"
       @start="handleStart"
       @save-shortcut="saveShortcut"
     />
@@ -29,12 +30,13 @@
       target-kind="chart"
       title="航海海图奖励"
       tooltip="区域等级不会被普通通货改变，因此不参与筛选"
+      @update:profile="updateChartProfile"
     />
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePresetStore } from '@/stores/preset'
@@ -53,19 +55,44 @@ const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
 const starting = ref(false)
+let saveTimer = null
 
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const isCurrentModeRunning = computed(() => scriptStore.isRunning && scriptStore.mode === 'map')
 
-const chartConfig = computed(() => {
-  const preset = presetStore.currentChartPreset
-  if (!preset.chart) preset.chart = createDefaultChartConfig()
-  return preset.chart
-})
+watch(() => presetStore.currentChartPresetId, () => {
+  if (presetStore.currentChartPreset && !presetStore.currentChartPreset.chart) {
+    presetStore.currentChartPreset.chart = createDefaultChartConfig()
+  }
+}, { immediate: true })
+
+const chartConfig = computed(() => presetStore.currentChartPreset?.chart || createDefaultChartConfig())
 
 const chartStatKeys = computed(() => (
   currentServer.id === 'international' ? INTERNATIONAL_CHART_BASE_STATS : CHART_BASE_STATS
 ))
+
+function scheduleChartSave() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    presetStore.savePresets('chart')
+  }, 300)
+}
+
+function flushChartSave() {
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    presetStore.savePresets('chart')
+  }
+}
+
+function updateChartProfile(nextProfile) {
+  if (!presetStore.currentChartPreset) return
+  presetStore.currentChartPreset.chart = nextProfile
+  scheduleChartSave()
+}
 
 async function saveShortcut(key, value) {
   try { await commitGlobalShortcut(key, value) } catch (error) { ElMessage.error(error.message) }
@@ -73,15 +100,18 @@ async function saveShortcut(key, value) {
 
 async function handleStart() {
   if (starting.value || scriptStore.isRunning) return
+  flushChartSave()
   starting.value = true
   try { await startMapRolling({ targetKind: 'chart' }) } finally { starting.value = false }
 }
 
 watch(
   () => presetStore.currentChartPreset,
-  () => presetStore.savePresets(),
+  scheduleChartSave,
   { deep: true }
 )
+
+onBeforeUnmount(flushChartSave)
 </script>
 
 <style scoped lang="less">

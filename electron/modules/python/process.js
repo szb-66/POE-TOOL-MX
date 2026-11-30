@@ -7,42 +7,51 @@
  * Errors: 终止失败返回 false，不抛出异常
  */
 
-import { spawn, exec } from 'child_process'
-import { promisify } from 'util'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 
-const execAsync = promisify(exec)
+const execFileAsync = promisify(execFile)
 
 let currentScriptProcess = null
 let currentScriptMode = null
 
 /**
- * Purpose: 强制终止Python进程及其所有子进程
+ * Purpose: 强制终止 Python 进程及其所有子进程
  * Inputs: pid (number) - 进程 ID
  * Outputs: Promise<boolean> - 成功返回 true，失败返回 false
- * Preconditions: pid 必须是有效的进程 ID
+ * Preconditions: pid 必须是有效的正整数进程 ID
  * Edge cases: 进程不存在时返回 true（视为已清理）；跨平台使用不同命令
  * Errors: 命令执行失败返回 false，不抛出异常
  */
 export async function killPythonProcessTree(pid) {
+  const numericPid = Number(pid)
+  if (!Number.isSafeInteger(numericPid) || numericPid <= 0) return false
+  const pidText = String(numericPid)
+
   if (process.platform === 'win32') {
     try {
-      // 使用 taskkill 强制终止进程树
-      await execAsync(`taskkill /F /T /PID ${pid}`)
+      await execFileAsync('taskkill', ['/F', '/T', '/PID', pidText], {
+        windowsHide: true,
+        timeout: 10000
+      })
       return true
     } catch (error) {
-      // 如果进程不存在或已终止，这是正常的
-      if (error.code === 128 || error.message.includes('not found')) {
+      const detail = `${error?.message || ''}\n${error?.stderr || ''}\n${error?.stdout || ''}`
+      // 进程不存在或已终止视为已清理
+      if (error?.code === 128 || /not found|没有找到进程/i.test(detail)) {
         return true
       }
       return false
     }
   } else {
-    // Linux/Mac 使用 kill 终止进程树
     try {
-      await execAsync(`pkill -P ${pid}`)
-      await execAsync(`kill -9 ${pid}`)
+      await execFileAsync('pkill', ['-P', pidText], { timeout: 5000 }).catch(() => {})
+      await execFileAsync('kill', ['-9', pidText], { timeout: 5000 })
       return true
     } catch (error) {
+      if (error?.code === 1 || /No such process/i.test(`${error?.message || ''}${error?.stderr || ''}`)) {
+        return true
+      }
       return false
     }
   }
@@ -70,11 +79,14 @@ function waitForProcessExit(child, timeoutMs) {
       settled = true
       clearTimeout(timer)
       child.removeListener?.('exit', onExit)
+      child.removeListener?.('close', onExit)
       resolve(exited)
     }
     const onExit = () => finish(true)
     const timer = setTimeout(() => finish(hasProcessExited(child)), Math.max(0, Number(timeoutMs) || 0))
+    timer.unref?.()
     child.once?.('exit', onExit)
+    child.once?.('close', onExit)
   })
 }
 
@@ -85,7 +97,7 @@ export async function stopPythonProcess(child, {
 } = {}) {
   if (hasProcessExited(child)) return true
   if (child?.isRemoteElevated && typeof child.stop === 'function') {
-    try { await child.stop() } catch {}
+    try { await child.stop() } catch { /* 远程提权句柄可能已断开，继续走后续进程退出等待与兜底清理 */ }
     if (await waitForProcessExit(child, Math.max(gracefulTimeoutMs, 1500))) return true
   }
   if (child?.pid) {
@@ -96,10 +108,10 @@ export async function stopPythonProcess(child, {
     }
   }
 
-  try { child.kill('SIGTERM') } catch {}
+  try { child.kill('SIGTERM') } catch { /* 子进程可能已先一步退出 */ }
   if (await waitForProcessExit(child, gracefulTimeoutMs)) return true
 
-  try { child.kill('SIGKILL') } catch {}
+  try { child.kill('SIGKILL') } catch { /* 子进程可能已先一步退出 */ }
   return waitForProcessExit(child, forceTimeoutMs)
 }
 
@@ -131,9 +143,6 @@ export function clearCurrentScriptProcess() {
  * Purpose: 清理本应用当前跟踪的 Python 进程和资源
  * Inputs: 无
  * Outputs: Promise<void> - 无返回值
- * Preconditions: 无
- * Edge cases: 进程不存在时静默处理
- * Errors: 清理失败时静默处理，不抛出异常
  */
 export async function cleanup() {
   if (!currentScriptProcess) return
@@ -148,4 +157,3 @@ export async function cleanup() {
     clearCurrentScriptProcess()
   }
 }
-

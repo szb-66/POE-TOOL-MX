@@ -1,24 +1,16 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '../api/electron.js'
-import {
-  PUZZLE_TYPES,
-  countsFromSlots,
-  maskForType,
-  solvePuzzle
-} from '../domains/puzzle/solver.js'
+import { PUZZLE_TYPES, countsFromSlots, maskForType } from '../domains/puzzle/solver.js'
 import {
   normalizePuzzleOrientation,
   normalizePuzzleRegionMetadata,
-  normalizePuzzleSettings,
   normalizePuzzleTabPoints,
   validatePuzzleTabPoint
-} from '../utils/puzzleConfig.js'
-import { BORDER_EDGE_IDS } from '../utils/chartEdgeGeometry.js'
-import { BORDER_CHART_MODS } from '../data/chartModsData.js'
+} from '../../shared/puzzleConfig.js'
+import { BORDER_EDGE_IDS } from '../../shared/chartEdgeGeometry.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../utils/diagnostics.js'
-import { OPERATION_DELAY } from '../utils/operationDelay.js'
+import { OPERATION_DELAY } from '../../shared/operationDelay.js'
 import { isEmergencyCancellation } from '../utils/emergencyStopResult.js'
 import { normalizeVoyageRewardMode } from '../domains/puzzle/voyageRewards.js'
 import { runWithConfigurationGuide } from '../domains/configurationGuide/configurationGuideStore.js'
@@ -27,249 +19,28 @@ import {
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from '../domains/configurationGuide/configurationIssues.js'
-
-const STORAGE_KEY = 'puzzleSettings'
-const SLOT_COUNT = 60
-
-function configurationAwarePuzzleError(value, { actionId, page } = {}) {
-  const error = value && typeof value === 'object'
-    ? { ...value }
-    : { code: 'PUZZLE_OPERATION_FAILED', message: String(value || '海图操作失败') }
-  const code = String(error.code || '')
-  const normalizedPage = [1, 2].includes(Number(page ?? error.page)) ? Number(page ?? error.page) : null
-  if (code === 'EMPTY_GRID_UNCERTAIN') {
-    Object.assign(error, { failureCode: 'REGION_GEOMETRY_CHANGED', configurationIssueId: 'puzzle.inventory-region' })
-  } else if (code === 'TAB_SWITCH_FAILED' || code === 'DUPLICATE_INVENTORY_PAGE') {
-    Object.assign(error, {
-      failureCode: 'TAB_SWITCH_FAILED',
-      configurationIssueId: normalizedPage ? `puzzle.tab.${normalizedPage}` : ''
-    })
-  } else if (['TARGET_MISMATCH', 'FINAL_VERIFICATION_FAILED'].includes(code)) {
-    Object.assign(error, { failureCode: code, configurationIssueId: 'puzzle.atlas-region' })
-  } else if (['REGION_INVALID', 'REGION_GEOMETRY_CHANGED'].includes(code)) {
-    Object.assign(error, {
-      failureCode: code,
-      configurationIssueId: actionId === CONFIGURATION_ACTIONS.border ? 'puzzle.atlas-region' : 'puzzle.inventory-region'
-    })
-  }
-  error.configurationActionId = actionId || error.configurationActionId || ''
-  return error
-}
-
-function slotKey(slot) {
-  return `${Number(slot?.page)}:${Number(slot?.row)}:${Number(slot?.column)}`
-}
-
-function normalizeLockedSlots(value) {
-  const unique = new Map()
-  for (const candidate of Array.isArray(value) ? value : []) {
-    const page = Number(candidate?.page)
-    const row = Number(candidate?.row)
-    const column = Number(candidate?.column)
-    if (![page, row, column].every(Number.isInteger)) continue
-    if (![1, 2].includes(page) || row < 0 || row >= 10 || column < 0 || column >= 6) continue
-    unique.set(`${page}:${row}:${column}`, { page, row, column })
-  }
-  return [...unique.values()].sort((left, right) => (
-    left.page - right.page || left.row - right.row || left.column - right.column
-  ))
-}
-
-function emptySlots(page = 1) {
-  return Array.from({ length: SLOT_COUNT }, (_, index) => ({
-    page,
-    row: Math.floor(index / 6),
-    column: index % 6,
-    candidate: false,
-    occupied: false,
-    type: null,
-    typeSource: null,
-    shapeLabel: '',
-    orientation: 0,
-    confidence: 0,
-    directionConfidence: 0,
-    corrected: false,
-    uncertain: false,
-    mods: null
-  }))
-}
-
-function emptyEdges() {
-  return Object.fromEntries(BORDER_EDGE_IDS.map(id => [id, { id, status: 'unknown', mod: null, confidence: 0, rawTexts: [] }]))
-}
-
-function normalizeRecognizedMod(value) {
-  if (!value || !Array.isArray(value.lines)) return null
-  const lines = value.lines.filter(line => typeof line === 'string')
-  if (!lines.length) return null
-  const mod = { lines }
-  if (Number.isFinite(Number(value.tier))) mod.tier = Number(value.tier)
-  if (['prefix', 'suffix', 'legendary'].includes(value.affixType)) mod.affixType = value.affixType
-  if (Array.isArray(value.tags)) mod.tags = value.tags.filter(tag => typeof tag === 'string')
-  return mod
-}
-
-function normalizeSlotMods(value) {
-  if (!value) return null
-  const mod = normalizeRecognizedMod(value.mod)
-  const status = value.status === 'unveiled' ? 'unveiled' : value.status === 'matched' && mod ? 'matched' : 'unknown'
-  return {
-    status,
-    mod,
-    confidence: Math.max(0, Math.min(1, Number(value.confidence) || 0)),
-    rawText: typeof value.rawText === 'string' ? value.rawText.slice(0, 600) : ''
-  }
-}
-
-function normalizeBorderMods(value) {
-  const edges = emptyEdges()
-  if (!value || typeof value !== 'object') return edges
-  for (const id of BORDER_EDGE_IDS) {
-    const entry = value[id]
-    if (!entry) continue
-    const mod = normalizeRecognizedMod(entry.mod)
-    edges[id] = {
-      id,
-      status: entry.status === 'matched' && mod ? 'matched' : 'unknown',
-      mod,
-      confidence: Math.max(0, Math.min(1, Number(entry.confidence) || 0)),
-      rawTexts: Array.isArray(entry.rawTexts)
-        ? entry.rawTexts.filter(line => typeof line === 'string').slice(0, 20).map(line => line.slice(0, 600))
-        : []
-    }
-  }
-  return edges
-}
-
-function emptyInventoryPage(page) {
-  return { page, recognized: false, slots: emptySlots(page), warnings: [], gridConfidence: null }
-}
-
-function slotSignature(slots = []) {
-  return slots.map(slot => slot?.occupied
-    ? `${slot.type}:${Number(slot.orientation || 0)}`
-    : slot?.candidate ? `?:${slot.typeSource || 'unresolved'}` : '-').join('|')
-}
-
-function emptyResult() {
-  return { score: null, rewardScore: null, rewardDataAvailable: false, strategy: 'balanced', effectiveStrategy: null, totalOptimalCount: 0, solutions: [], truncated: false, error: '' }
-}
-
-function waitForNextPaint() {
-  return new Promise(resolve => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => requestAnimationFrame(resolve))
-    } else {
-      setTimeout(resolve, 16)
-    }
-  })
-}
-
-function loadSettings() {
-  if (!localStorage.available()) return {
-    ...normalizePuzzleSettings(),
-    inventoryPages: normalizeInventoryPages(),
-    lockedSlots: [],
-    edges: emptyEdges(),
-    edgesRecognized: false
-  }
-  try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
-    const hasStoredEdges = value?.edges && typeof value.edges === 'object' &&
-      BORDER_EDGE_IDS.every(id => Object.hasOwn(value.edges, id))
-    return {
-      ...normalizePuzzleSettings(value),
-      inventoryPages: normalizeInventoryPages(value?.inventoryPages),
-      lockedSlots: normalizeLockedSlots(value?.lockedSlots),
-      edges: normalizeBorderMods(value?.edges),
-      edgesRecognized: Boolean(value?.edgesRecognized && hasStoredEdges)
-    }
-  } catch {
-    return {
-      ...normalizePuzzleSettings(),
-      inventoryPages: normalizeInventoryPages(),
-      lockedSlots: [],
-      edges: emptyEdges(),
-      edgesRecognized: false
-    }
-  }
-}
-
-function normalizeSlots(value, page = 1) {
-  const byPosition = new Map((Array.isArray(value) ? value : []).map(slot => [`${slot.row}:${slot.column}`, slot]))
-  return emptySlots(page).map(fallback => {
-    const slot = byPosition.get(`${fallback.row}:${fallback.column}`)
-    const rawOccupied = Boolean(slot?.occupied && PUZZLE_TYPES.includes(slot.type))
-    const rawTypeSource = typeof slot?.typeSource === 'string' ? slot.typeSource : null
-    const typeSource = rawTypeSource || (slot?.corrected ? 'manual' : (rawOccupied ? 'legacy-unverified' : null))
-    const occupied = Boolean(rawOccupied && ['copy', 'manual'].includes(typeSource))
-    const candidate = Boolean(slot?.candidate || rawOccupied) && typeSource !== 'calibration-empty'
-    const orientation = occupied ? normalizePuzzleOrientation(slot.type, slot?.orientation) : 0
-    return {
-      page,
-      row: fallback.row,
-      column: fallback.column,
-      candidate,
-      occupied,
-      type: occupied ? slot.type : null,
-      typeSource,
-      shapeLabel: typeof slot?.shapeLabel === 'string' ? slot.shapeLabel.slice(0, 80) : '',
-      orientation,
-      mask: occupied ? maskForType(slot.type, orientation) : 0,
-      confidence: Math.max(0, Math.min(1, Number(slot?.confidence) || 0)),
-      directionConfidence: Math.max(0, Math.min(1, Number(slot?.directionConfidence ?? slot?.orientationConfidence) || 0)),
-      calibrated: Boolean(slot?.calibrated),
-      calibrationSimilarity: Math.max(0, Math.min(1, Number(slot?.calibrationSimilarity) || 0)),
-      corrected: Boolean(slot?.corrected),
-      uncertain: Boolean(slot?.uncertain || (rawOccupied && !occupied)),
-      mods: occupied || candidate ? normalizeSlotMods(slot?.mods) : null
-    }
-  })
-}
-
-const BORDER_MODS_BY_LINES = new Map(BORDER_CHART_MODS
-  .filter(mod => Array.isArray(mod.lines) && mod.lines.length)
-  .map(mod => [JSON.stringify(mod.lines), normalizeRecognizedMod(mod)]))
-
-function normalizeDirectionCandidates(value) {
-  if (!value || typeof value !== 'object') return {}
-  return Object.fromEntries(PUZZLE_TYPES.flatMap(type => {
-    const direction = value[type]
-    if (!direction) return []
-    const orientation = normalizePuzzleOrientation(type, direction.orientation)
-    return [[type, {
-      mask: maskForType(type, orientation),
-      orientation,
-      confidence: Math.max(0, Math.min(1, Number(direction.confidence) || 0)),
-      uncertain: Boolean(direction.uncertain),
-      calibrated: Boolean(direction.calibrated),
-      calibrationSimilarity: Math.max(0, Math.min(1, Number(direction.calibrationSimilarity) || 0))
-    }]]
-  }))
-}
-
-function normalizeInventoryPage(value, page) {
-  if (!value || value.recognized !== true || !Array.isArray(value.slots)) return emptyInventoryPage(page)
-  const gridConfidence = value.gridConfidence == null ? null : Number(value.gridConfidence)
-  return {
-    page,
-    recognized: true,
-    slots: normalizeSlots(value.slots, page),
-    warnings: Array.isArray(value.warnings)
-      ? value.warnings.flatMap(warning => typeof warning === 'string'
-        ? [warning.slice(0, 300)]
-        : typeof warning?.message === 'string' ? [{ message: warning.message.slice(0, 300) }] : []).slice(0, SLOT_COUNT)
-      : [],
-    gridConfidence: Number.isFinite(gridConfidence) ? Math.max(0, Math.min(1, gridConfidence)) : null
-  }
-}
-
-function normalizeInventoryPages(value = {}) {
-  return Object.fromEntries([1, 2].map(page => [page, normalizeInventoryPage(value?.[page] ?? value?.[String(page)], page)]))
-}
+import {
+  BORDER_MODS_BY_LINES,
+  captureCellKey,
+  configurationAwarePuzzleError,
+  emptyEdges,
+  emptyInventoryPage,
+  emptyResult,
+  emptySlots,
+  loadPuzzleSettings,
+  normalizeBorderMods,
+  normalizeLockedSlots,
+  normalizeSlotMods,
+  normalizeSlots,
+  persistPuzzleSettings,
+  slotKey,
+  slotSignature
+} from './puzzle/stateNormalizers.js'
+import { createPuzzleSolverController } from './puzzle/solverController.js'
+import { createPuzzleCalibrationActions } from './puzzle/calibrationActions.js'
 
 export const usePuzzleStore = defineStore('puzzle', () => {
-  const loaded = loadSettings()
+  const loaded = loadPuzzleSettings()
   const inventoryRegionMetadata = ref(loaded.inventoryRegionMetadata)
   const atlasRegionMetadata = ref(loaded.atlasRegionMetadata)
   const regionMetadata = inventoryRegionMetadata
@@ -306,8 +77,6 @@ export const usePuzzleStore = defineStore('puzzle', () => {
   const result = ref(emptyResult())
   const execution = ref({ status: 'idle', currentIndex: -1, total: 9, completed: 0, reason: '', error: null })
   let regionClearGeneration = 0
-  let solveRequestId = 0
-  let activeSolve = null
 
   const counts = computed(() => countsFromSlots(availableSlots.value))
   const currentSolution = computed(() => result.value.solutions[solutionIndex.value] || null)
@@ -347,26 +116,9 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     return ''
   })
   const canAutoPlace = computed(() => !autoPlaceBlockedReason.value)
-  const calibrationQueue = computed(() => [1, 2].flatMap(page => (
-    inventoryPages.value[page].recognized ? inventoryPages.value[page].slots : []
-  )).filter(slot => slot.uncertain || pendingCorrections.value[slotKey(slot)]).map(slot => {
-    const key = slotKey(slot)
-    return {
-      key,
-      page: slot.page,
-      row: slot.row,
-      column: slot.column,
-      slot: { ...slot },
-      capture: captureCells.value[key] || null,
-      manualCorrection: Boolean(pendingCorrections.value[key]),
-      typeLocked: slot.typeSource === 'copy' && PUZZLE_TYPES.includes(slot.type)
-    }
-  }).sort((left, right) => left.page - right.page || left.row - right.row || left.column - right.column))
-  const calibrationQueueCount = computed(() => calibrationQueue.value.length)
 
   function persistRegions() {
-    if (!localStorage.available()) return
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    persistPuzzleSettings({
       regionMetadata: inventoryRegionMetadata.value,
       inventoryRegionMetadata: inventoryRegionMetadata.value,
       atlasRegionMetadata: atlasRegionMetadata.value,
@@ -377,83 +129,42 @@ export const usePuzzleStore = defineStore('puzzle', () => {
       lockedSlots: lockedSlots.value,
       edges: edges.value,
       edgesRecognized: edgesRecognized.value
-    }))
-  }
-  persistRegions()
-  if ([1, 2].some(page => inventoryPages.value[page].recognized)) void recompute()
-
-  function invalidatePendingSolve() {
-    solveRequestId += 1
-    activeSolve?.cancel()
-    activeSolve = null
-    solving.value = false
-  }
-
-  function solveWithWorker(requestId, input) {
-    if (typeof Worker !== 'function') return Promise.resolve(solvePuzzle(input))
-    return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('../domains/puzzle/solverWorker.js', import.meta.url), { type: 'module' })
-      let settled = false
-      const finish = (callback, value) => {
-        if (settled) return
-        settled = true
-        worker.terminate()
-        if (activeSolve?.requestId === requestId) activeSolve = null
-        callback(value)
-      }
-      activeSolve = {
-        requestId,
-        cancel: () => finish(resolve, null)
-      }
-      worker.onmessage = ({ data }) => {
-        if (Number(data?.requestId) !== requestId) return
-        if (data?.error) finish(reject, new Error(data.error))
-        else finish(resolve, data?.result || null)
-      }
-      worker.onerror = event => finish(reject, new Error(event?.message || '海图求解 Worker 运行失败'))
-      try {
-        worker.postMessage({ requestId, input })
-      } catch (caught) {
-        finish(reject, caught)
-      }
     })
   }
 
-  async function recompute() {
-    if (executing.value) {
-      invalidatePendingSolve()
-      return null
-    }
-    const requestId = ++solveRequestId
-    activeSolve?.cancel()
-    activeSolve = null
-    solving.value = true
-    try {
-      // 先绘制 loading，再把可序列化快照交给 Worker；Node 测试环境走同步适配。
-      await waitForNextPaint()
-      if (requestId !== solveRequestId || executing.value) return null
-      const input = JSON.parse(JSON.stringify({
-        counts: counts.value,
-        slots: availableSlots.value,
-        edges: edges.value,
-        strategy: rewardStrategy.value,
-        solutionLimit: 100
-      }))
-      const solved = await solveWithWorker(requestId, input)
-      if (!solved || requestId !== solveRequestId || executing.value) return null
-      result.value = solved
-      if (error.value?.code === 'PUZZLE_SOLVER_FAILED') error.value = null
-      solutionIndex.value = Math.min(solutionIndex.value, Math.max(0, result.value.solutions.length - 1))
-      return solved
-    } catch (caught) {
-      if (requestId !== solveRequestId) return null
-      result.value = emptyResult()
-      error.value = { code: 'PUZZLE_SOLVER_FAILED', message: caught?.message || '海图方案计算失败' }
-      return null
-    } finally {
-      if (requestId === solveRequestId) solving.value = false
-    }
-  }
+  const { invalidatePendingSolve, recompute } = createPuzzleSolverController({
+    executing,
+    solving,
+    result,
+    error,
+    solutionIndex,
+    counts,
+    availableSlots,
+    edges,
+    rewardStrategy
+  })
+
+  const {
+    rememberCaptureCells,
+    buildCalibrationQueue,
+    saveCalibrationItem,
+    removeCalibration,
+    resetCalibration
+  } = createPuzzleCalibrationActions({
+    inventoryPages,
+    calibrationSamples,
+    captureCells,
+    pendingCorrections,
+    solutionIndex,
+    persistRegions,
+    recompute
+  })
+
+  const calibrationQueue = computed(() => buildCalibrationQueue())
+  const calibrationQueueCount = computed(() => calibrationQueue.value.length)
+
+  persistRegions()
+  if ([1, 2].some(page => inventoryPages.value[page].recognized)) void recompute()
 
   async function loadConfiguration() {
     const [response, samples] = await Promise.all([
@@ -526,15 +237,16 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     persistRegions()
     try {
       await electronApi.puzzle.clearRegion?.(type)
-    } catch {
+    } catch (caught) {
       // 预览文件清理失败不影响本地状态
+      console.warn('[puzzle] 清理区域预览文件失败:', caught)
     }
     try {
       await loadConfiguration()
-    } catch {
+    } catch (caught) {
       // 配置刷新失败不影响本地清空结果
+      console.warn('[puzzle] 清空区域后刷新配置失败:', caught)
     }
-    // 即使主进程接口未更新或预览文件清理失败，也不允许旧截图复活
     previews.value[type] = ''
     return { success: true }
   }
@@ -603,16 +315,16 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     }
     const nextPages = Object.fromEntries([1, 2].map(page => {
       const pageResponse = byPage.get(page)
-      const slots = normalizeSlots(pageResponse.slots, page)
+      const normalizedPageSlots = normalizeSlots(pageResponse.slots, page)
       if (response.fragmentMods) {
-        for (const slot of slots) {
+        for (const slot of normalizedPageSlots) {
           slot.mods = normalizeSlotMods(response.fragmentMods[`${page}:${slot.row}:${slot.column}`]) || slot.mods
         }
       }
       return [page, {
         page,
         recognized: true,
-        slots,
+        slots: normalizedPageSlots,
         gridConfidence: Number.isFinite(Number(pageResponse.gridConfidence)) ? Math.max(0, Math.min(1, Number(pageResponse.gridConfidence))) : 1,
         warnings: Array.isArray(pageResponse.warnings) ? pageResponse.warnings : []
       }]
@@ -669,31 +381,6 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     persistRegions()
     await recompute()
     return { success: true, edge: edges.value[exitId] }
-  }
-
-  function captureCellKey(page, row, column) {
-    return `${Number(page)}:${Number(row)}:${Number(column)}`
-  }
-
-  function rememberCaptureCells(page, rawSlots) {
-    const prefix = `${Number(page)}:`
-    const retained = Object.fromEntries(Object.entries(captureCells.value).filter(([key]) => !key.startsWith(prefix)))
-    for (const slot of rawSlots || []) {
-      const key = captureCellKey(page, slot.row, slot.column)
-      retained[key] = {
-        tileDataUrl: typeof slot.tileDataUrl === 'string' ? slot.tileDataUrl : '',
-        featureVector: Array.isArray(slot.calibrationFeature) ? slot.calibrationFeature : [],
-        featureVersion: Number(slot.featureVersion) || 0,
-        directionCandidates: normalizeDirectionCandidates(slot.directionCandidates),
-        emptyCalibration: {
-          matched: Boolean(slot.emptyCalibration?.matched),
-          similarity: Math.max(0, Math.min(1, Number(slot.emptyCalibration?.similarity) || 0))
-        }
-      }
-    }
-    captureCells.value = retained
-    pendingCorrections.value = Object.fromEntries(Object.entries(pendingCorrections.value)
-      .filter(([key]) => !key.startsWith(prefix)))
   }
 
   function resetInventoryAnalysisState() {
@@ -813,8 +500,9 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     await recompute()
     try {
       await electronApi.puzzle.completeChart?.()
-    } catch {
+    } catch (caught) {
       // 主进程执行状态同步失败不影响本地完成结果
+      console.warn('[puzzle] 同步完成海图状态失败:', caught)
     }
     let borderProbe = null
     let borderMods = null
@@ -974,9 +662,15 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     if (!slot?.occupied) return false
     const normalized = normalizePuzzleOrientation(slot.type, orientation)
     inventoryPages.value[selectedInventoryPage.value].slots[index] = {
-      ...slot, orientation: normalized, mask: maskForType(slot.type, normalized),
-      confidence: 1, directionConfidence: 1,
-      calibrated: false, calibrationSimilarity: 0, corrected: true, uncertain: false
+      ...slot,
+      orientation: normalized,
+      mask: maskForType(slot.type, normalized),
+      confidence: 1,
+      directionConfidence: 1,
+      calibrated: false,
+      calibrationSimilarity: 0,
+      corrected: true,
+      uncertain: false
     }
     const correctionKey = captureCellKey(selectedInventoryPage.value, row, column)
     pendingCorrections.value = { ...pendingCorrections.value, [correctionKey]: true }
@@ -1031,8 +725,12 @@ export const usePuzzleStore = defineStore('puzzle', () => {
       inventoryTabPoints: inventoryTabPoints.value,
       sourceSlots,
       targets: currentSolution.value.cells.map(cell => ({
-        index: cell.index, row: cell.row, column: cell.column,
-        type: cell.type, mask: cell.mask, orientation: cell.orientation
+        index: cell.index,
+        row: cell.row,
+        column: cell.column,
+        type: cell.type,
+        mask: cell.mask,
+        orientation: cell.orientation
       })),
       resume: resumeIndex.value > 0
     }
@@ -1075,71 +773,6 @@ export const usePuzzleStore = defineStore('puzzle', () => {
     if (response?.success) void reportDiagnosticRecovery('puzzle', 'auto_placement')
     else void reportDiagnosticFailure('puzzle', 'auto_placement', response?.error, 'automation_failed')
     return response
-  }
-
-  async function saveCalibrationItem(key, correction = {}) {
-    const [page, row, column] = String(key).split(':').map(Number)
-    const slot = inventoryPages.value[page]?.slots[row * 6 + column]
-    const capture = captureCells.value[key]
-    if (!slot || !capture?.tileDataUrl) throw new Error('当前项目缺少截图图块，请重新识别后再校准')
-    const lockedType = slot.typeSource === 'copy' && PUZZLE_TYPES.includes(slot.type) ? slot.type : null
-    const requestedType = PUZZLE_TYPES.includes(correction.type) ? correction.type : null
-    if (lockedType && correction.type != null && requestedType !== lockedType) {
-      throw new Error('复制已确认的碎片类型不能修改')
-    }
-    const type = lockedType || requestedType
-    const suggested = type ? capture.directionCandidates?.[type] : null
-    const orientation = type
-      ? normalizePuzzleOrientation(type, correction.orientation ?? (slot.type === type ? slot.orientation : suggested?.orientation))
-      : 0
-    const labelMask = type ? maskForType(type, orientation) : 0
-    const item = {
-      tileDataUrl: capture.tileDataUrl,
-      featureVector: capture.featureVector,
-      featureVersion: capture.featureVersion,
-      page,
-      row,
-      column,
-      kind: type ? 'fragment' : 'empty',
-      type,
-      labelMask
-    }
-    const samples = await electronApi.puzzle.saveCalibration([item])
-    const nextSlot = {
-      ...slot,
-      candidate: Boolean(type),
-      candidateState: type ? 'confirmed' : 'manual-empty',
-      occupied: Boolean(type),
-      type,
-      typeSource: lockedType ? 'copy' : 'manual',
-      orientation,
-      mask: labelMask,
-      confidence: 1,
-      directionConfidence: 1,
-      calibrated: true,
-      calibrationSimilarity: 1,
-      corrected: true,
-      uncertain: false,
-      mods: type ? slot.mods : null
-    }
-    inventoryPages.value[page].slots[row * 6 + column] = nextSlot
-    calibrationSamples.value = Array.isArray(samples) ? samples : calibrationSamples.value
-    pendingCorrections.value = Object.fromEntries(Object.entries(pendingCorrections.value)
-      .filter(([pendingKey]) => pendingKey !== key))
-    persistRegions()
-    solutionIndex.value = 0
-    await recompute()
-    return { item, slot: nextSlot }
-  }
-
-  async function removeCalibration(id) {
-    calibrationSamples.value = await electronApi.puzzle.removeCalibration(id)
-    return calibrationSamples.value
-  }
-
-  async function resetCalibration() {
-    calibrationSamples.value = await electronApi.puzzle.resetCalibration()
-    return calibrationSamples.value
   }
 
   async function stopAutoPlacement(reason = 'user') {

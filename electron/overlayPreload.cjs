@@ -1,0 +1,71 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+function subscribe(channel, handler) {
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
+// 浮窗最小化 Preload：仅暴露浮窗展示、拖拽、启停与状态同步必需通道
+contextBridge.exposeInMainWorld('electronAPI', {
+  serverContext: ipcRenderer.sendSync?.('server-mode:context'),
+
+  // 制作 / 洗图浮窗
+  generateAndExecuteScript: (config) => ipcRenderer.invoke('generate-and-execute-script', config),
+  stopScript: () => ipcRenderer.invoke('stop-script'),
+  getScriptStatus: () => ipcRenderer.invoke('get-script-status'),
+  detectPythonPath: () => ipcRenderer.invoke('detect-python-path'),
+  startFileWatcher: (config) => ipcRenderer.invoke('start-file-watcher', config),
+  stopFileWatcher: () => ipcRenderer.invoke('stop-file-watcher'),
+  getFilePaths: () => ipcRenderer.invoke('get-file-paths'),
+  beginLoadingFeedback: (operationId) => ipcRenderer.invoke('loading-feedback:begin', operationId),
+  finishLoadingFeedback: (token) => ipcRenderer.invoke('loading-feedback:finish', token),
+  getBatchCraftingRecovery: () => ipcRenderer.invoke('crafting-batch-recovery-get'),
+  clearBatchCraftingRecovery: () => ipcRenderer.invoke('crafting-batch-recovery-clear'),
+  returnToBatchCraftingScan: () => ipcRenderer.invoke('crafting-batch-return-to-scan'),
+  openConfigurationGuideFromOverlay: (request) => ipcRenderer.invoke('configuration-guide:open-from-overlay', request),
+  closeOverlayWindow: () => ipcRenderer.invoke('close-overlay-window'),
+  armOverlayOutsideClickClose: () => ipcRenderer.invoke('arm-overlay-outside-click-close'),
+  disarmOverlayOutsideClickClose: () => ipcRenderer.invoke('disarm-overlay-outside-click-close'),
+  setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('set-ignore-mouse-events', ignore, options),
+  moveCraftingOverlay: (drag) => ipcRenderer.send('crafting-overlay-move', drag),
+  onUpdateOverlay: (callback) => subscribe('update-overlay', (_event, data) => callback(data)),
+  onUpdateOverlaySettings: (callback) => subscribe('update-overlay-settings', (_event, settings) => callback(settings)),
+  onScriptStopped: (callback) => subscribe('script-stopped', (_event, data) => callback(data)),
+  onPythonScriptOutput: (callback) => subscribe('python-script-output', (_event, data) => callback(data)),
+
+  // 调试覆盖层
+  onUpdateDebugOverlay: (callback) => subscribe('update-debug-overlay', (_event, data) => callback(data)),
+
+  // 背包自动入库浮窗
+  startBagStash: () => ipcRenderer.invoke('start-bag-stash'),
+  stopBagStash: () => ipcRenderer.invoke('stop-bag-stash'),
+  getBagStashOverlayState: () => ipcRenderer.invoke('get-bag-stash-overlay-state'),
+  onBagStashOverlayState: (callback) => subscribe('bag-stash-overlay-state', (_event, data) => callback(data)),
+  moveBagStashOverlay: (drag) => ipcRenderer.send('bag-stash-overlay-move', drag),
+
+  // 剧情覆盖层
+  getStoryOverlayState: () => ipcRenderer.invoke('get-story-overlay-state'),
+  getStoryOverlayDividerRatio: () => ipcRenderer.invoke('get-story-overlay-divider-ratio'),
+  resizeStoryOverlay: (size) => ipcRenderer.invoke('resize-story-overlay', size),
+  updateStoryOverlayLayout: (layout) => ipcRenderer.invoke('update-story-overlay-layout', layout),
+  moveStoryOverlay: (drag) => ipcRenderer.send('story-overlay-move', drag),
+  moveStoryOverlayDivider: (drag) => ipcRenderer.send('story-overlay-divider-drag', drag),
+  onStoryOverlayState: (callback) => subscribe('story-overlay-state', (_event, snapshot) => callback(snapshot)),
+  onStoryOverlayDividerRatio: (callback) => subscribe('story-overlay-divider-ratio', (_event, ratio) => callback(ratio)),
+
+  // 混沌配方 / 仓库取件 / 君锋镇控制与高亮浮窗
+  getChaosRecipeOverlayState: () => ipcRenderer.invoke('chaos-recipe-overlay-state'),
+  onChaosRecipeOverlayState: (callback) => subscribe('chaos-recipe-overlay-state', (_event, data) => callback(data)),
+  getChaosRecipeControlState: () => ipcRenderer.invoke('chaos-recipe-control-state'),
+  onChaosRecipeControlState: (callback) => subscribe('chaos-recipe-control-state', (_event, data) => callback(data)),
+  refreshChaosRecipeFromControl: () => ipcRenderer.invoke('chaos-recipe-control-refresh'),
+  selectChaosRecipeFromControl: (recipeId) => ipcRenderer.invoke('chaos-recipe-control-select-recipe', recipeId),
+  previewChaosRecipeFromControl: () => ipcRenderer.invoke('chaos-recipe-control-preview'),
+  runChaosRecipeControlAction: () => ipcRenderer.invoke('chaos-recipe-control-action'),
+  moveChaosRecipeControl: (drag) => ipcRenderer.send('chaos-recipe-control-move', drag),
+  resizeChaosRecipeControl: (size) => ipcRenderer.send('chaos-recipe-control-resize', size),
+  startStashPickup: () => ipcRenderer.invoke('stash-pickup-start'),
+  stopStashPickup: () => ipcRenderer.invoke('stash-pickup-stop'),
+  startJunfeng: () => ipcRenderer.invoke('junfeng-start'),
+  stopJunfeng: () => ipcRenderer.invoke('junfeng-stop')
+})

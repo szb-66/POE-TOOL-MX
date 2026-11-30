@@ -448,7 +448,10 @@ test('逐格验证只重读三次画面且不重放输入', () => {
 test('中断后保留库存和锁定来源并从未完成格继续', () => {
   const script = source('src/assets/scripts/puzzle_auto_place.py')
   const store = source('src/stores/puzzle.js')
-  const view = source('src/domains/puzzle/PuzzleView.vue')
+  const view = [
+    source('src/domains/puzzle/PuzzleView.vue'),
+    source('src/domains/puzzle/components/PuzzleSolutionCard.vue')
+  ].join('\n')
   assert.ok(script.indexOf('initial_atlas = capture_analyze') < script.indexOf('for position, target in enumerate(targets)'))
   assert.match(script, /completed_indices[\s\S]*slot_matches/)
   assert.match(script, /resume_pending[\s\S]*recoveredHeld=True/)
@@ -471,7 +474,7 @@ test('海图服务接入自动化锁、动态状态和遮罩截图显隐', () =>
   assert.match(service, /displayBounds: atlasRegionMetadata\?\.displayPhysicalBounds \|\| null/)
   assert.match(service, /event\.event === 'source-rotation-verification'[\s\S]*slots:/)
   assert.match(service, /stopAutoPlacement\(reason = 'user'\)/)
-  assert.match(service, /stderr = `\$\{stderr\}\$\{String\(chunk\)\}`\.slice\(-4000\)/)
+  assert.match(service, /stderr = createTailBuffer\(\)[\s\S]*stderr\.append\(chunk\)/)
   assert.match(service, /detail \|\| `海图自动放置进程异常退出/)
   const lock = new AutomationLock()
   assert.equal(lock.acquire('制作').success, true)
@@ -479,7 +482,11 @@ test('海图服务接入自动化锁、动态状态和遮罩截图显隐', () =>
 })
 
 test('海图残留错误明确提示未发送放置点击', () => {
-  const view = source('src/domains/puzzle/PuzzleView.vue')
+  const view = [
+    source('src/domains/puzzle/PuzzleView.vue'),
+    source('src/domains/puzzle/components/PuzzleRegionPanel.vue'),
+    source('src/domains/puzzle/components/PuzzleSolutionCard.vue')
+  ].join('\n')
   assert.match(view, /ATLAS_NOT_EMPTY[\s\S]*未发送任何放置点击/)
 })
 

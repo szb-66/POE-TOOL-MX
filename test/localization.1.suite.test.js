@@ -941,23 +941,24 @@ await (async () => {
   const marketRuntimeFixture = _m4_marketRuntimeFixture
   const successfulMarketRun = _m4_successfulMarketRun
 test('开发入口位于electron目录时仍从仓库根目录定位组件与公钥，安装版使用资源目录', () => {
-  const mainUrl = new URL('../electron/main.js', import.meta.url)
-  const source = fs.readFileSync(mainUrl, 'utf8')
-  const initialization = source.match(/localization = new LocalizationService\(\{[\s\S]*?\n  \}\)/)?.[0]
-  assert.ok(initialization)
+  const servicesUrl = new URL('../electron/bootstrap/createServices.js', import.meta.url)
+  const source = fs.readFileSync(servicesUrl, 'utf8')
+  const helperDecl = source.match(/const helperExecutable = [\s\S]*?\n  container\.localization = new LocalizationService\(\{[\s\S]*?\n  \}\)/)?.[0]
+  assert.ok(helperDecl)
   const root = fileURLToPath(new URL('../', import.meta.url))
   for (const isPackaged of [false, true]) {
     const resourcesPath = path.join(root, 'dist-electron', 'win-unpacked', 'resources')
-    const runtimeMainUrl = isPackaged ? pathToFileURL(path.join(resourcesPath, 'app.asar', 'electron', 'main.js')) : mainUrl
+    const runtimeServicesUrl = isPackaged ? pathToFileURL(path.join(resourcesPath, 'app.asar', 'electron', 'bootstrap', 'createServices.js')) : servicesUrl
     const scope = {
+      container: {},
       LocalizationService: class { constructor(options) { Object.assign(this, options) } },
       serverMode: { mode: 'international', dataPath: () => 'unused' },
       app: { isPackaged, getAppPath: () => isPackaged ? path.join(resourcesPath, 'app.asar') : path.join(root, 'electron'), getPath: () => 'unused' },
-      process: { resourcesPath, env: {} }, path, fileURLToPath, URL, mainUrl: runtimeMainUrl.href
+      process: { resourcesPath, env: {} }, path, fileURLToPath, URL, servicesUrl: runtimeServicesUrl.href
     }
-    runInNewContext(initialization.replaceAll('import.meta.url', 'mainUrl'), scope)
-    assert.equal(scope.localization.executable, path.join(isPackaged ? resourcesPath : path.join(root, '.runtime'), 'localization-helper', 'LocalizationHelper.exe'))
-    assert.equal(scope.localization.publicKeyFile, fileURLToPath(new URL('./assets/localization-public-key.pem', runtimeMainUrl)))
+    runInNewContext(helperDecl.replaceAll('import.meta.url', 'servicesUrl'), scope)
+    assert.equal(scope.container.localization.executable, path.join(isPackaged ? resourcesPath : path.join(root, '.runtime'), 'localization-helper', 'LocalizationHelper.exe'))
+    assert.equal(scope.container.localization.publicKeyFile, fileURLToPath(new URL('../assets/localization-public-key.pem', runtimeServicesUrl)))
   }
 })
 
@@ -1143,10 +1144,13 @@ for (const kind of ['quit', 'restart', 'switch', 'install']) {
 }
 
 test('主进程为退出、重启、切服和更新安装接入同一个汉化准备步骤', () => {
-  const source = readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8')
-  assert.match(source, /let localization = null/)
-  assert.equal((source.match(/prepareCleanup: prepareLocalizationShutdown/g) || []).length, 4)
-  assert.match(source, /await Promise\.all\(\[localization\?\.shutdown\(\), marketLocalization\?\.shutdown\(\)\]\)/)
+  const combined = [
+    readFileSync(new URL('../electron/bootstrap/lifecycle.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  ].join('\n')
+  assert.match(combined, /localization: null/)
+  assert.equal((combined.match(/prepareCleanup: prepareLocalizationShutdown/g) || []).length, 4)
+  assert.match(combined, /await Promise\.all\(\[services\?\.localization\?\.shutdown\(\), services\?\.marketLocalization\?\.shutdown\(\)\]\)/)
 })
 })()
 
@@ -1504,7 +1508,7 @@ test('更新对象下载中断时仅回退完整验签的本地词库，不激�
   })
   const result = await service.apply()
   assert.equal(result.resourceVersion, 'previous-version')
-  assert.equal(objectRequests, 1)
+  assert.equal(objectRequests, 3)
   assert.equal(requests.length, 1)
   assert.match(result.resourceWarning, /本地/)
   assert.equal(downloader.loadRevision('next-version'), null)

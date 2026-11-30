@@ -653,9 +653,9 @@ sys.path.insert(0,'src/assets/scripts')
 from sanctum_calibration_collection import analyze_calibration
 out=[]
 for number in (1,2):
-    image=cv2.imdecode(np.fromfile('src/assets/images/sanctum-calibration/example-%d.png'%number,dtype=np.uint8),1)
-    if number==2: image=image[33:]
-    for scale in (1,.5):
+    image=cv2.imdecode(np.fromfile('src/assets/images/sanctum-calibration/example-%d.webp'%number,dtype=np.uint8),1)
+    if number==2: image=image[18:]
+    for scale in (1,1920/2048):
         frame=cv2.resize(image,None,fx=scale,fy=scale)
         out.append(analyze_calibration(frame)['candidates'])
 out.append(analyze_calibration(np.zeros((600,1000,3),dtype=np.uint8),lambda image: ([],None))['candidates'])

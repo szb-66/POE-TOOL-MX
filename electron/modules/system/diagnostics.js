@@ -223,31 +223,21 @@ function safeGpuList(value) {
     .filter(item => item.model || item.driverVersion)
 }
 
-export function collectDeviceInfo({
-  platform = process.platform,
-  release = os.release(),
-  version = os.version(),
-  cpus = os.cpus(),
-  totalMemoryBytes = os.totalmem(),
-  queryGpu = null
-} = {}) {
-  let gpus = []
-  let gpuAvailable = platform !== 'win32'
-  if (platform === 'win32') {
-    try {
-      const result = queryGpu ? queryGpu() : execFileSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-Command',
-        'Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json -Compress'
-      ], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
-      const parsed = typeof result === 'string'
-        ? JSON.parse(String(result).trim().replace(/^\uFEFF/, '') || '[]')
-        : result
-      gpus = safeGpuList(parsed)
-      gpuAvailable = true
-    } catch {
-      gpuAvailable = false
-    }
-  }
+const GPU_PROBE_ARGS = [
+  '-NoProfile', '-NonInteractive', '-Command',
+  'Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | ConvertTo-Json -Compress'
+]
+let cachedWindowsGpuInfo = null
+let pendingWindowsGpuProbe = null
+
+function parseGpuProbeResult(result) {
+  const parsed = typeof result === 'string'
+    ? JSON.parse(String(result).trim().replace(/^\uFEFF/, '') || '[]')
+    : result
+  return safeGpuList(parsed)
+}
+
+function formatDeviceInfo({ platform, release, version, cpus, totalMemoryBytes, gpus, gpuAvailable }) {
   const cpuList = Array.isArray(cpus) ? cpus : []
   const build = String(release || '').split('.').at(-1) || null
   return {
@@ -262,6 +252,79 @@ export function collectDeviceInfo({
       memory: Number.isFinite(Number(totalMemoryBytes)), gpu: gpuAvailable
     }
   }
+}
+
+export function collectDeviceInfo({
+  platform = process.platform,
+  release = os.release(),
+  version = os.version(),
+  cpus = os.cpus(),
+  totalMemoryBytes = os.totalmem(),
+  queryGpu = null
+} = {}) {
+  let gpus = []
+  let gpuAvailable = platform !== 'win32'
+  if (platform === 'win32') {
+    if (!queryGpu && cachedWindowsGpuInfo) {
+      gpus = cachedWindowsGpuInfo.gpus
+      gpuAvailable = cachedWindowsGpuInfo.gpuAvailable
+    } else {
+      try {
+        const result = queryGpu ? queryGpu() : execFileSync('powershell.exe', GPU_PROBE_ARGS, {
+          encoding: 'utf8', windowsHide: true, timeout: 5000
+        })
+        gpus = parseGpuProbeResult(result)
+        gpuAvailable = true
+      } catch {
+        gpuAvailable = false
+      }
+      if (!queryGpu) cachedWindowsGpuInfo = { gpus, gpuAvailable }
+    }
+  }
+  return formatDeviceInfo({ platform, release, version, cpus, totalMemoryBytes, gpus, gpuAvailable })
+}
+
+export async function collectDeviceInfoAsync({
+  platform = process.platform,
+  release = os.release(),
+  version = os.version(),
+  cpus = os.cpus(),
+  totalMemoryBytes = os.totalmem(),
+  queryGpu = null,
+  execFileAsyncFn = execFileAsync
+} = {}) {
+  let gpus = []
+  let gpuAvailable = platform !== 'win32'
+  if (platform === 'win32') {
+    if (queryGpu) {
+      try {
+        gpus = parseGpuProbeResult(await queryGpu())
+        gpuAvailable = true
+      } catch {
+        gpuAvailable = false
+      }
+    } else if (cachedWindowsGpuInfo) {
+      gpus = cachedWindowsGpuInfo.gpus
+      gpuAvailable = cachedWindowsGpuInfo.gpuAvailable
+    } else {
+      if (!pendingWindowsGpuProbe) {
+        pendingWindowsGpuProbe = execFileAsyncFn('powershell.exe', GPU_PROBE_ARGS, {
+          encoding: 'utf8', windowsHide: true, timeout: 5000
+        })
+          .then(({ stdout }) => ({ gpus: parseGpuProbeResult(stdout), gpuAvailable: true }))
+          .catch(() => ({ gpus: [], gpuAvailable: false }))
+          .then(result => {
+            cachedWindowsGpuInfo = result
+            return result
+          })
+          .finally(() => { pendingWindowsGpuProbe = null })
+      }
+      const probed = await pendingWindowsGpuProbe
+      gpus = probed.gpus
+      gpuAvailable = probed.gpuAvailable
+    }
+  }
+  return formatDeviceInfo({ platform, release, version, cpus, totalMemoryBytes, gpus, gpuAvailable })
 }
 
 function createFindings({ context, health, modules, events }) {

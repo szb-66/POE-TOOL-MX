@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from './serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { resolveSkillForServer, resolveSkillSlug } from '../domains/story/skillCatalog.js'
 export const STORY_STORAGE_KEY = 'storyGuide:v1'
 export const STORY_CONTEXT_STORAGE_KEY = 'storyGuide:context:v1'

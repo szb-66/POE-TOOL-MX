@@ -16,7 +16,6 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
     setConfiguredShortcuts,
     setScopeEnabled,
     getScopeState,
-    getRegisteredShortcuts,
     registerGlobalShortcut,
     unregisterGlobalShortcut
   } = shortcut
@@ -34,7 +33,7 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
   }
 
   // IPC: 注册全局快捷键
-  ipcMain.handle('register-global-shortcut', async (event, accelerator, callbackId) => {
+  ipcMain.handle('register-global-shortcut', async (_event, accelerator, callbackId) => {
     const key = callbackId || accelerator
     if (['itemContextMenu', 'mapTrackerKills'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
     const result = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
@@ -42,13 +41,13 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
   })
 
   // IPC: 注销全局快捷键
-  ipcMain.handle('unregister-global-shortcut', async (event, accelerator) => {
+  ipcMain.handle('unregister-global-shortcut', async (_event, accelerator) => {
     const result = unregisterConfiguredShortcut(accelerator)
     return { success: result.success }
   })
 
   // IPC: 初始化快捷键（从设置中读取）
-  ipcMain.handle('init-shortcuts-from-settings', async (event, shortcuts, options = {}) => {
+  ipcMain.handle('init-shortcuts-from-settings', async (_event, shortcuts, options = {}) => {
     const entries = Object.entries(shortcuts || {})
       .filter(([key]) => !['itemContextMenu', 'mapTrackerKills'].includes(key))
       .filter(([, accelerator]) => Boolean(accelerator))
@@ -65,7 +64,7 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
   })
 
   // IPC: 切换“仅在游戏窗口前台生效”开关
-  ipcMain.handle('shortcut-set-scope-enabled', (event, enabled) => {
+  ipcMain.handle('shortcut-set-scope-enabled', (_event, enabled) => {
     const result = setScopeEnabled(enabled)
     return { success: result.success, failed: result.failed, ...getScopeState() }
   })
@@ -84,34 +83,18 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
 
   ipcMain.handle('end-shortcut-capture', () => {
     if (!suspendedShortcuts) return { success: true, failed: [] }
+    const toRestore = suspendedShortcuts
+    suspendedShortcuts = null
+    const scope = getScopeState?.() || {}
+    const shouldRegisterNow = !scope.scopeEnabled || !scope.scopeAvailable || scope.gameForeground
+    if (!shouldRegisterNow) {
+      // 门禁开启且游戏未在前台时，绝不绕过前台门禁强行恢复全局注册
+      return { success: true, failed: [], deferred: [...toRestore.keys()] }
+    }
     const failed = []
-    suspendedShortcuts.forEach((callback, accelerator) => {
+    toRestore.forEach((callback, accelerator) => {
       if (!registerGlobalShortcut(accelerator, callback)) failed.push(accelerator)
     })
-    suspendedShortcuts = null
     return { success: failed.length === 0, failed }
   })
-
-  // 监听快捷键触发事件
-  ipcMain.on('shortcut-triggered', async (event, accelerator) => {
-    const mainWindow = getMainWindow()
-    // 处理快捷键触发
-    if (accelerator === 'itemStart') {
-      // 触发物品制作
-      if (mainWindow) {
-        mainWindow.webContents.send('start-item-crafting')
-      }
-    } else if (accelerator === 'mapStart') {
-      // 触发地图制作
-      if (mainWindow) {
-        mainWindow.webContents.send('start-map-rolling')
-      }
-    } else if (accelerator === 'end') {
-      // 停止脚本 - 这个逻辑在 python.js 中处理
-      if (mainWindow) {
-        mainWindow.webContents.send('stop-script-request')
-      }
-    }
-  })
 }
-

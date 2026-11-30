@@ -1,4 +1,4 @@
-import { textSimilarity } from '../../../src/utils/chartModMatcher.js'
+import { textSimilarity } from '../../../shared/chartModMatcher.js'
 import { isCurrentSanctumEntry, sanctumEntryRules } from './catalog.js'
 import { isRoomProfileTitle } from '../../../shared/sanctumRoomProfiles.js'
 

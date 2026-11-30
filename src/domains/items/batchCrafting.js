@@ -1,4 +1,4 @@
-import { enabledAffixGroupItemLevelRequirements } from './affixConfig.js'
+import { enabledAffixGroupItemLevelRequirements } from '../../../shared/affixConfig.js'
 
 export const BATCH_CRAFTING_CATEGORIES = Object.freeze([
   { id: 'helmet', label: '头盔' },

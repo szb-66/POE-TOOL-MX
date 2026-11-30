@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 /**
  * Purpose: 预设管理 Store，负责物品和地图预设的存储、加载和保存
  * Inputs: 通过函数调用传入预设数据
@@ -102,7 +102,7 @@ export const usePresetStore = defineStore('preset', () => {
     }
     itemPresets.value.push(newPreset)
     currentItemPresetId.value = newPreset.id
-    savePresets()
+    savePresets('item')
     return newPreset
   }
 
@@ -116,7 +116,7 @@ export const usePresetStore = defineStore('preset', () => {
     )
     collection.value.push(newPreset)
     currentId.value = newPreset.id
-    savePresets()
+    savePresets(kind === 'essence' ? 'essence' : 'harvest')
     return newPreset
   }
 
@@ -131,7 +131,7 @@ export const usePresetStore = defineStore('preset', () => {
     }
     mapPresets.value.push(newPreset)
     currentMapPresetId.value = newPreset.id
-    savePresets()
+    savePresets('map')
     return newPreset
   }
 
@@ -143,7 +143,7 @@ export const usePresetStore = defineStore('preset', () => {
     }
     chartPresets.value.push(newPreset)
     currentChartPresetId.value = newPreset.id
-    savePresets()
+    savePresets('chart')
     return newPreset
   }
 
@@ -155,7 +155,7 @@ export const usePresetStore = defineStore('preset', () => {
     }
     heistPresets.value.push(newPreset)
     currentHeistPresetId.value = newPreset.id
-    savePresets()
+    savePresets('heist')
     return newPreset
   }
 
@@ -167,7 +167,7 @@ export const usePresetStore = defineStore('preset', () => {
       if (currentItemPresetId.value === id) {
         currentItemPresetId.value = 'default'
       }
-      savePresets()
+      savePresets('item')
       return true
     }
     return false
@@ -181,7 +181,7 @@ export const usePresetStore = defineStore('preset', () => {
     if (index < 0) return false
     collection.value.splice(index, 1)
     if (currentId.value === id) currentId.value = 'default'
-    savePresets()
+    savePresets(kind === 'essence' ? 'essence' : 'harvest')
     return true
   }
 
@@ -196,7 +196,7 @@ export const usePresetStore = defineStore('preset', () => {
       if (currentMapPresetId.value === id) {
         currentMapPresetId.value = 'default'
       }
-      savePresets()
+      savePresets('map')
       return true
     }
     return false
@@ -208,7 +208,7 @@ export const usePresetStore = defineStore('preset', () => {
     if (index > -1) {
       chartPresets.value.splice(index, 1)
       if (currentChartPresetId.value === id) currentChartPresetId.value = 'default'
-      savePresets()
+      savePresets('chart')
       return true
     }
     return false
@@ -220,7 +220,7 @@ export const usePresetStore = defineStore('preset', () => {
     if (index > -1) {
       heistPresets.value.splice(index, 1)
       if (currentHeistPresetId.value === id) currentHeistPresetId.value = 'default'
-      savePresets()
+      savePresets('heist')
       return true
     }
     return false
@@ -230,7 +230,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = itemPresets.value.find(p => p.id === id)
     if (preset) {
       currentItemPresetId.value = id
-      savePresets()
+      savePresets('item')
       return true
     }
     return false
@@ -241,7 +241,7 @@ export const usePresetStore = defineStore('preset', () => {
     const currentId = kind === 'essence' ? currentEssencePresetId : currentHarvestPresetId
     if (!collection.value.some(preset => preset.id === id)) return false
     currentId.value = id
-    savePresets()
+    savePresets(kind === 'essence' ? 'essence' : 'harvest')
     return true
   }
 
@@ -250,20 +250,20 @@ export const usePresetStore = defineStore('preset', () => {
 
   function setItemCraftingKind(kind) {
     itemCraftingKind.value = normalizeItemCraftingKind(kind)
-    savePresets()
+    savePresets('craftingMeta')
   }
 
   function updateCraftingInitialCheck(kind, value) {
     const normalizedKind = normalizeItemCraftingKind(kind)
     craftingInitialChecks.value = { ...craftingInitialChecks.value, [normalizedKind]: Boolean(value) }
-    savePresets()
+    savePresets('craftingMeta')
   }
 
   function switchMapPreset(id) {
     const preset = mapPresets.value.find(p => p.id === id)
     if (preset) {
       currentMapPresetId.value = id
-      savePresets()
+      savePresets('map')
       return true
     }
     return false
@@ -273,7 +273,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = chartPresets.value.find(p => p.id === id)
     if (preset) {
       currentChartPresetId.value = id
-      savePresets()
+      savePresets('chart')
       return true
     }
     return false
@@ -283,7 +283,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = heistPresets.value.find(p => p.id === id)
     if (preset) {
       currentHeistPresetId.value = id
-      savePresets()
+      savePresets('heist')
       return true
     }
     return false
@@ -291,7 +291,7 @@ export const usePresetStore = defineStore('preset', () => {
 
   function setMapRollingKind(kind) {
     mapRollingKind.value = kind === 'heist' ? 'heist' : 'atlas'
-    savePresets()
+    savePresets('mapRollingKind')
   }
 
   function updateCurrentItemPreset(data) {
@@ -305,7 +305,7 @@ export const usePresetStore = defineStore('preset', () => {
         next.moduleEldritch = { ...next.moduleEldritch, enabled: false }
       }
       Object.assign(preset, normalizeItemPreset(next))
-      savePresets()
+      savePresets('item')
     }
   }
 
@@ -313,7 +313,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = kind === 'essence' ? currentEssencePreset.value : currentHarvestPreset.value
     if (!preset) return
     Object.assign(preset, normalizeSpecializedPreset(kind, { ...preset, ...data }))
-    savePresets()
+    savePresets(kind === 'essence' ? 'essence' : 'harvest')
   }
 
   const updateCurrentEssencePreset = data => updateCurrentSpecializedPreset('essence', data)
@@ -323,7 +323,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = currentMapPreset.value
     if (preset) {
       Object.assign(preset, data)
-      savePresets()
+      savePresets('map')
     }
   }
 
@@ -331,7 +331,7 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = currentChartPreset.value
     if (preset) {
       Object.assign(preset, data)
-      savePresets()
+      savePresets('chart')
     }
   }
 
@@ -339,155 +339,238 @@ export const usePresetStore = defineStore('preset', () => {
     const preset = currentHeistPreset.value
     if (preset) {
       Object.assign(preset, data)
-      savePresets()
+      savePresets('heist')
     }
   }
 
-  function savePresets() {
+  const DOMAIN_WRITERS = {
+    item: () => {
+      safeWriteItem('itemPresets', JSON.stringify(itemPresets.value))
+      safeWriteItem('currentItemPresetId', currentItemPresetId.value)
+    },
+    essence: () => {
+      safeWriteItem('essencePresets', JSON.stringify(essencePresets.value))
+      safeWriteItem('currentEssencePresetId', currentEssencePresetId.value)
+    },
+    harvest: () => {
+      safeWriteItem('harvestPresets', JSON.stringify(harvestPresets.value))
+      safeWriteItem('currentHarvestPresetId', currentHarvestPresetId.value)
+    },
+    craftingMeta: () => {
+      safeWriteItem('itemCraftingKind', itemCraftingKind.value)
+      safeWriteItem('craftingInitialChecks', JSON.stringify(craftingInitialChecks.value))
+    },
+    map: () => {
+      safeWriteItem('mapPresets', JSON.stringify(mapPresets.value))
+      safeWriteItem('currentMapPresetId', currentMapPresetId.value)
+    },
+    chart: () => {
+      safeWriteItem('chartPresets', JSON.stringify(chartPresets.value))
+      safeWriteItem('currentChartPresetId', currentChartPresetId.value)
+    },
+    heist: () => {
+      safeWriteItem('heistPresets', JSON.stringify(heistPresets.value))
+      safeWriteItem('currentHeistPresetId', currentHeistPresetId.value)
+    },
+    mapRollingKind: () => {
+      safeWriteItem('mapRollingKind', mapRollingKind.value)
+    }
+  }
+
+  function safeWriteItem(key, value) {
     try {
-      localStorage.setItem('itemPresets', JSON.stringify(itemPresets.value))
-      localStorage.setItem('currentItemPresetId', currentItemPresetId.value)
-      localStorage.setItem('essencePresets', JSON.stringify(essencePresets.value))
-      localStorage.setItem('currentEssencePresetId', currentEssencePresetId.value)
-      localStorage.setItem('harvestPresets', JSON.stringify(harvestPresets.value))
-      localStorage.setItem('currentHarvestPresetId', currentHarvestPresetId.value)
-      localStorage.setItem('itemCraftingKind', itemCraftingKind.value)
-      localStorage.setItem('craftingInitialChecks', JSON.stringify(craftingInitialChecks.value))
-      localStorage.setItem('mapPresets', JSON.stringify(mapPresets.value))
-      localStorage.setItem('currentMapPresetId', currentMapPresetId.value)
-      localStorage.setItem('chartPresets', JSON.stringify(chartPresets.value))
-      localStorage.setItem('currentChartPresetId', currentChartPresetId.value)
-      localStorage.setItem('heistPresets', JSON.stringify(heistPresets.value))
-      localStorage.setItem('currentHeistPresetId', currentHeistPresetId.value)
-      localStorage.setItem('mapRollingKind', mapRollingKind.value)
+      localStorage.setItem(key, value)
     } catch (error) {
-      // 保存预设失败
+      console.warn(`[preset] 保存存储键 "${key}" 失败:`, error)
+    }
+  }
+
+  function safeReadRaw(key) {
+    try {
+      return localStorage.getItem(key)
+    } catch (error) {
+      console.warn(`[preset] 读取存储键 "${key}" 失败:`, error)
+      return null
+    }
+  }
+
+  function safeReadJson(key, { expectArray = false } = {}) {
+    const raw = safeReadRaw(key)
+    if (raw == null || raw === '') return { present: false, ok: false, value: null }
+    try {
+      const parsed = JSON.parse(raw)
+      if (expectArray && !Array.isArray(parsed)) {
+        console.warn(`[preset] 存储键 "${key}" 期望数组，已降级为默认值`)
+        return { present: true, ok: false, value: null }
+      }
+      if (!expectArray && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+        console.warn(`[preset] 存储键 "${key}" 期望对象，已降级为默认值`)
+        return { present: true, ok: false, value: null }
+      }
+      return { present: true, ok: true, value: parsed }
+    } catch (error) {
+      console.warn(`[preset] 解析存储键 "${key}" 失败，已降级为默认值:`, error)
+      return { present: true, ok: false, value: null }
+    }
+  }
+
+  function savePresets(domains = null) {
+    const targets = domains == null
+      ? Object.keys(DOMAIN_WRITERS)
+      : (Array.isArray(domains) ? domains : [domains])
+    for (const domain of targets) {
+      DOMAIN_WRITERS[domain]?.()
     }
   }
 
   function loadPresets() {
-    try {
-      const savedItemPresets = localStorage.getItem('itemPresets')
-      const savedCurrentItemId = localStorage.getItem('currentItemPresetId')
-      const savedEssencePresets = localStorage.getItem('essencePresets')
-      const savedCurrentEssenceId = localStorage.getItem('currentEssencePresetId')
-      const savedHarvestPresets = localStorage.getItem('harvestPresets')
-      const savedCurrentHarvestId = localStorage.getItem('currentHarvestPresetId')
-      const savedItemCraftingKind = localStorage.getItem('itemCraftingKind')
-      const savedInitialChecks = localStorage.getItem('craftingInitialChecks')
-      const savedMapPresets = localStorage.getItem('mapPresets')
-      const savedCurrentMapId = localStorage.getItem('currentMapPresetId')
-      const savedChartPresets = localStorage.getItem('chartPresets')
-      const savedCurrentChartId = localStorage.getItem('currentChartPresetId')
-      const savedMapRollingKind = localStorage.getItem('mapRollingKind')
-      
-      // 旧数据迁移
-      const oldPresets = localStorage.getItem('presets')
-      const oldCurrentId = localStorage.getItem('currentPresetId')
+    const migratedDomains = new Set()
 
-      if (savedItemPresets) {
-        itemPresets.value = JSON.parse(savedItemPresets)
-      } else if (oldPresets) {
-        // 如果没有新格式的预设但有旧的，迁移旧数据到物品预设
-        const loaded = JSON.parse(oldPresets)
-        // 清理旧数据结构
-        loaded.forEach(preset => {
-          if (preset.map) delete preset.map
-          if (preset.moduleOne) delete preset.moduleOne
-          if (preset.shortcuts) delete preset.shortcuts
-        })
-        itemPresets.value = loaded
-      }
-      if (savedCurrentItemId) {
-        currentItemPresetId.value = savedCurrentItemId
-      } else if (oldCurrentId && itemPresets.value.find(p => p.id === oldCurrentId)) {
-        currentItemPresetId.value = oldCurrentId
-      }
-      const legacyCurrentPreset = itemPresets.value.find(preset => preset.id === currentItemPresetId.value) || itemPresets.value[0]
-      const legacyInitialCheck = typeof legacyCurrentPreset?.checkInitialItem === 'boolean'
-        ? legacyCurrentPreset.checkInitialItem
-        : legacyCurrentPreset?.moduleTwo?.checkInitialAffixes !== false
-      craftingInitialChecks.value = normalizeCraftingInitialChecks(
-        savedInitialChecks ? JSON.parse(savedInitialChecks) : {},
-        legacyInitialCheck
-      )
-      itemPresets.value = itemPresets.value.map(normalizeItemPreset)
-      if (!itemPresets.value.some(preset => preset.id === currentItemPresetId.value)) currentItemPresetId.value = 'default'
+    const savedItemPresets = safeReadJson('itemPresets', { expectArray: true })
+    const savedCurrentItemId = safeReadRaw('currentItemPresetId')
+    const oldPresets = savedItemPresets.present ? { present: false, ok: false, value: null } : safeReadJson('presets', { expectArray: true })
+    const oldCurrentId = savedItemPresets.present ? null : safeReadRaw('currentPresetId')
 
-      essencePresets.value = savedEssencePresets
-        ? JSON.parse(savedEssencePresets).map(preset => normalizeSpecializedPreset('essence', preset))
-        : [createDefaultSpecializedPreset('essence')]
-      harvestPresets.value = savedHarvestPresets
-        ? JSON.parse(savedHarvestPresets).map(preset => normalizeSpecializedPreset('harvest', preset))
-        : [createDefaultSpecializedPreset('harvest')]
-      if (!essencePresets.value.length) essencePresets.value = [createDefaultSpecializedPreset('essence')]
-      if (!harvestPresets.value.length) harvestPresets.value = [createDefaultSpecializedPreset('harvest')]
-      currentEssencePresetId.value = essencePresets.value.some(preset => preset.id === savedCurrentEssenceId)
-        ? savedCurrentEssenceId
-        : essencePresets.value[0].id
-      currentHarvestPresetId.value = harvestPresets.value.some(preset => preset.id === savedCurrentHarvestId)
-        ? savedCurrentHarvestId
-        : harvestPresets.value[0].id
-      itemCraftingKind.value = normalizeItemCraftingKind(savedItemCraftingKind)
+    if (savedItemPresets.ok) {
+      itemPresets.value = savedItemPresets.value
+    } else if (!savedItemPresets.present && oldPresets.ok) {
+      const loaded = oldPresets.value.map(preset => {
+        const copy = preset && typeof preset === 'object' ? { ...preset } : {}
+        delete copy.map
+        delete copy.moduleOne
+        delete copy.shortcuts
+        return copy
+      })
+      itemPresets.value = loaded
+      migratedDomains.add('item')
+    } else {
+      itemPresets.value = [createDefaultItemPreset()]
+    }
 
-      let loadedMapPresets = null
-      if (savedMapPresets) {
-        loadedMapPresets = JSON.parse(savedMapPresets)
-        const loaded = loadedMapPresets.map(preset => {
-          const rawMap = preset.map || {}
-          if (rawMap.chisel) delete rawMap.chisel
-          // 保留用户实际保存的黑白名单原文，不在加载时按服务器默认语言自动改写（避免国际服下中文词缀被自动转成英文）。
-          return { ...preset, map: cleanMigratedMapConfig(rawMap) }
-        })
-        mapPresets.value = loaded
-      }
-      
-      if (savedCurrentMapId) {
-        currentMapPresetId.value = savedCurrentMapId
-      }
+    if (savedCurrentItemId) {
+      currentItemPresetId.value = savedCurrentItemId
+    } else if (oldCurrentId && itemPresets.value.find(p => p?.id === oldCurrentId)) {
+      currentItemPresetId.value = oldCurrentId
+    }
 
-      if (savedChartPresets) {
-        chartPresets.value = JSON.parse(savedChartPresets).map(preset => ({
-          ...preset,
-          chart: cleanMigratedChartConfig(preset.chart || {})
-        }))
-      } else if (loadedMapPresets?.some(preset => preset.map?.chart)) {
-        chartPresets.value = loadedMapPresets.map(preset => ({
-          id: preset.id,
-          name: preset.name,
-          chart: cleanMigratedChartConfig(preset.map?.chart || {}, preset.map?.grid || {})
-        }))
-      }
+    const legacyCurrentPreset = itemPresets.value.find(preset => preset?.id === currentItemPresetId.value) || itemPresets.value[0]
+    const legacyInitialCheck = typeof legacyCurrentPreset?.checkInitialItem === 'boolean'
+      ? legacyCurrentPreset.checkInitialItem
+      : legacyCurrentPreset?.moduleTwo?.checkInitialAffixes !== false
+    const savedInitialChecks = safeReadJson('craftingInitialChecks')
+    craftingInitialChecks.value = normalizeCraftingInitialChecks(
+      savedInitialChecks.ok ? savedInitialChecks.value : {},
+      legacyInitialCheck
+    )
+    if (!savedInitialChecks.present && savedItemPresets.ok && (
+      typeof legacyCurrentPreset?.checkInitialItem === 'boolean' ||
+      typeof legacyCurrentPreset?.moduleTwo?.checkInitialAffixes === 'boolean'
+    )) {
+      migratedDomains.add('craftingMeta')
+    }
 
-      if (!chartPresets.value.length) {
-        chartPresets.value = [{ id: 'default', name: '默认预设', chart: createDefaultChartConfig() }]
-      }
-      if (savedCurrentChartId && chartPresets.value.some(preset => preset.id === savedCurrentChartId)) {
-        currentChartPresetId.value = savedCurrentChartId
-      } else if (!savedChartPresets && chartPresets.value.some(preset => preset.id === currentMapPresetId.value)) {
-        currentChartPresetId.value = currentMapPresetId.value
-      }
-      const savedHeist = localStorage.getItem('heistPresets')
-      const loadedHeist = savedHeist ? JSON.parse(savedHeist) : []
-      heistPresets.value = Array.isArray(loadedHeist) ? loadedHeist.map(p => ({
-        ...p,
-        heist: cleanMigratedHeistConfig(p.heist)
-      })) : []
-      if (!heistPresets.value.some(p => p.id === 'default')) heistPresets.value.unshift({ id: 'default', name: '默认预设', heist: createDefaultHeistConfig() })
-      const savedHeistId = localStorage.getItem('currentHeistPresetId')
-      currentHeistPresetId.value = heistPresets.value.some(p => p.id === savedHeistId) ? savedHeistId : 'default'
-      const heistMigrated = Array.isArray(loadedHeist) && loadedHeist.some(p => Number(p?.heist?.match?.affixRulesVersion || 1) < 2)
-      // 航海海图制作已迁入“过期赛季”独立管理；地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。
-      mapRollingKind.value = savedMapRollingKind === 'heist' ? 'heist' : 'atlas'
+    itemPresets.value = itemPresets.value.map(normalizeItemPreset)
+    if (!itemPresets.value.length) itemPresets.value = [createDefaultItemPreset()]
+    if (!itemPresets.value.some(preset => preset.id === currentItemPresetId.value)) currentItemPresetId.value = itemPresets.value[0].id
 
-      if (!mapPresets.value.some(preset => preset.id === currentMapPresetId.value)) currentMapPresetId.value = 'default'
-      if (!chartPresets.value.some(preset => preset.id === currentChartPresetId.value)) currentChartPresetId.value = 'default'
+    const savedEssencePresets = safeReadJson('essencePresets', { expectArray: true })
+    const savedCurrentEssenceId = safeReadRaw('currentEssencePresetId')
+    essencePresets.value = savedEssencePresets.ok
+      ? savedEssencePresets.value.map(preset => normalizeSpecializedPreset('essence', preset))
+      : [createDefaultSpecializedPreset('essence')]
+    if (!essencePresets.value.length) essencePresets.value = [createDefaultSpecializedPreset('essence')]
+    currentEssencePresetId.value = essencePresets.value.some(preset => preset.id === savedCurrentEssenceId)
+      ? savedCurrentEssenceId
+      : essencePresets.value[0].id
 
-      if (!savedHeist || heistMigrated || savedMapRollingKind === 'chart' || !savedChartPresets || !savedEssencePresets || !savedHarvestPresets || !savedInitialChecks || loadedMapPresets?.some(preset => preset.map?.chart || preset.map?.activeKind)) {
-        savePresets()
+    const savedHarvestPresets = safeReadJson('harvestPresets', { expectArray: true })
+    const savedCurrentHarvestId = safeReadRaw('currentHarvestPresetId')
+    harvestPresets.value = savedHarvestPresets.ok
+      ? savedHarvestPresets.value.map(preset => normalizeSpecializedPreset('harvest', preset))
+      : [createDefaultSpecializedPreset('harvest')]
+    if (!harvestPresets.value.length) harvestPresets.value = [createDefaultSpecializedPreset('harvest')]
+    currentHarvestPresetId.value = harvestPresets.value.some(preset => preset.id === savedCurrentHarvestId)
+      ? savedCurrentHarvestId
+      : harvestPresets.value[0].id
+
+    const savedItemCraftingKind = safeReadRaw('itemCraftingKind')
+    itemCraftingKind.value = normalizeItemCraftingKind(savedItemCraftingKind)
+
+    const savedMapPresets = safeReadJson('mapPresets', { expectArray: true })
+    const savedCurrentMapId = safeReadRaw('currentMapPresetId')
+    let loadedMapPresets = null
+    if (savedMapPresets.ok) {
+      loadedMapPresets = savedMapPresets.value
+      mapPresets.value = loadedMapPresets.map(preset => {
+        const rawMap = preset?.map ? { ...preset.map } : {}
+        if (rawMap.chisel) delete rawMap.chisel
+        // 保留用户实际保存的黑白名单原文，不在加载时按服务器默认语言自动改写（避免国际服下中文词缀被自动转成英文）。
+        return { ...preset, map: cleanMigratedMapConfig(rawMap) }
+      })
+      if (loadedMapPresets.some(preset => preset?.map?.chart || preset?.map?.activeKind)) {
+        migratedDomains.add('map')
       }
-    } catch (error) {
-      // 加载预设失败
+    } else {
+      mapPresets.value = [{ id: 'default', name: '默认预设', map: createDefaultMapConfig() }]
+    }
+    if (!mapPresets.value.length) {
+      mapPresets.value = [{ id: 'default', name: '默认预设', map: createDefaultMapConfig() }]
+    }
+    if (savedCurrentMapId && mapPresets.value.some(preset => preset.id === savedCurrentMapId)) {
+      currentMapPresetId.value = savedCurrentMapId
+    } else {
+      currentMapPresetId.value = mapPresets.value[0].id
+    }
+
+    const savedChartPresets = safeReadJson('chartPresets', { expectArray: true })
+    const savedCurrentChartId = safeReadRaw('currentChartPresetId')
+    if (savedChartPresets.ok) {
+      chartPresets.value = savedChartPresets.value.map(preset => ({
+        ...preset,
+        chart: cleanMigratedChartConfig(preset?.chart || {})
+      }))
+    } else if (!savedChartPresets.present && loadedMapPresets?.some(preset => preset?.map?.chart)) {
+      chartPresets.value = loadedMapPresets.map(preset => ({
+        id: preset.id,
+        name: preset.name,
+        chart: cleanMigratedChartConfig(preset.map?.chart || {}, preset.map?.grid || {})
+      }))
+      migratedDomains.add('chart')
+    } else {
+      chartPresets.value = [{ id: 'default', name: '默认预设', chart: createDefaultChartConfig() }]
+    }
+    if (!chartPresets.value.length) {
+      chartPresets.value = [{ id: 'default', name: '默认预设', chart: createDefaultChartConfig() }]
+    }
+    if (savedCurrentChartId && chartPresets.value.some(preset => preset.id === savedCurrentChartId)) {
+      currentChartPresetId.value = savedCurrentChartId
+    } else if (!savedChartPresets.present && chartPresets.value.some(preset => preset.id === currentMapPresetId.value)) {
+      currentChartPresetId.value = currentMapPresetId.value
+    } else {
+      currentChartPresetId.value = chartPresets.value[0].id
+    }
+
+    const savedHeist = safeReadJson('heistPresets', { expectArray: true })
+    const loadedHeist = savedHeist.ok ? savedHeist.value : []
+    heistPresets.value = loadedHeist.map(p => ({
+      ...p,
+      heist: cleanMigratedHeistConfig(p?.heist)
+    }))
+    if (!heistPresets.value.some(p => p.id === 'default')) {
+      heistPresets.value.unshift({ id: 'default', name: '默认预设', heist: createDefaultHeistConfig() })
+    }
+    const savedHeistId = safeReadRaw('currentHeistPresetId')
+    currentHeistPresetId.value = heistPresets.value.some(p => p.id === savedHeistId) ? savedHeistId : 'default'
+    const heistMigrated = savedHeist.ok && loadedHeist.some(p => Number(p?.heist?.match?.affixRulesVersion || 1) < 2)
+    if (heistMigrated) migratedDomains.add('heist')
+
+    // 航海海图制作已迁入“过期赛季”独立管理；地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。
+    const savedMapRollingKind = safeReadRaw('mapRollingKind')
+    mapRollingKind.value = savedMapRollingKind === 'heist' ? 'heist' : 'atlas'
+    if (savedMapRollingKind === 'chart') migratedDomains.add('mapRollingKind')
+
+    if (migratedDomains.size > 0) {
+      savePresets([...migratedDomains])
     }
   }
 

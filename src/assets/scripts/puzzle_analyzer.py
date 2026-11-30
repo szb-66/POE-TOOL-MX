@@ -17,6 +17,15 @@ import mss
 import numpy as np
 
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+
+ensure_utf8_stdio()
+
+
 ROWS = 10
 COLS = 6
 ATLAS_ROWS = 3

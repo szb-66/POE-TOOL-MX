@@ -170,7 +170,7 @@ test('反馈页在打开会话、提交成功、回复成功时接入未读状�
   assert.match(feedback, /useFeedbackRepliesStore\(\)/)
   assert.match(feedback, /await loadConversation\(id\)[\s\S]*?markSeen\(id, listItem\?\.adminReplyCount, listItem\?\.lastMessageAuthor\)/)
   assert.match(feedback, /successId\.value = result\.feedbackId[\s\S]*?registerSubmitted\(result\.id\)/)
-  assert.match(feedback, /reactivate\(selectedFeedbackId\.value\)/)
+  assert.match(feedback, /reactivate\((?:selectedFeedbackId\.value|targetFeedbackId)\)/)
   const sidebar = readFileSync(new URL('../src/components/Layout/Sidebar.vue', import.meta.url), 'utf8')
   assert.match(sidebar, /feedback-reply-dot/)
   assert.match(sidebar, /feedbackRepliesStore\.unreadCount > 0/)

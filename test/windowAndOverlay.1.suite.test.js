@@ -9,7 +9,7 @@ import * as _m0_layout from '../electron/modules/chaosRecipe/layout.js'
 import * as _m0_engine from '../electron/modules/chaosRecipe/engine.js'
 import { createLoadAwarePublisher as _m0_createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
 import { OverlayDragSession as _m0_OverlayDragSession } from '../electron/modules/window/overlayDrag.js'
-import { normalizeAutomationTiming as _m0_normalizeAutomationTiming } from '../src/utils/operationDelay.js'
+import { normalizeAutomationTiming as _m0_normalizeAutomationTiming } from '../shared/operationDelay.js'
 import { formatJunfengButtonLabel as _m0_formatJunfengButtonLabel } from '../electron/modules/junfeng/progress.js'
 import { createOverlayDrag as _m0_createOverlayDrag } from '../src/utils/useOverlayDrag.js'
 import _m1_test from 'node:test'
@@ -62,7 +62,7 @@ import _m10_path from 'node:path'
 import { readFileSync as _m10_readFileSync } from 'node:fs'
 import { clampRectangle as _m10_clampRectangle, dipRectangleToPhysical as _m10_dipRectangleToPhysical, expandSearchRegion as _m10_expandSearchRegion, getDisplayPhysicalBounds as _m10_getDisplayPhysicalBounds, hasUsefulPixelVariance as _m10_hasUsefulPixelVariance, isRegionLargeEnough as _m10_isRegionLargeEnough, normalizeRectangle as _m10_normalizeRectangle, physicalRectangleToDipBounds as _m10_physicalRectangleToDipBounds, physicalRectangleToImageCrop as _m10_physicalRectangleToImageCrop, resolveCaptureSources as _m10_resolveCaptureSources } from '../electron/modules/window/coordinates.js'
 import { assertBagTemplateTarget as _m10_assertBagTemplateTarget, resolveTemplateFileName as _m10_resolveTemplateFileName, savePngAtomically as _m10_savePngAtomically } from '../electron/modules/bag/templateCapture.js'
-import { normalizeBagSettings as _m10_normalizeBagSettings, resolveCaptureDisplay as _m10_resolveCaptureDisplay, validateTemplateCaptureEnvironment as _m10_validateTemplateCaptureEnvironment } from '../src/utils/bagConfig.js'
+import { normalizeBagSettings as _m10_normalizeBagSettings, resolveCaptureDisplay as _m10_resolveCaptureDisplay, validateTemplateCaptureEnvironment as _m10_validateTemplateCaptureEnvironment } from '../shared/bagConfig.js'
 import _m11_test from 'node:test'
 import _m11_assert from 'node:assert/strict'
 import { readFileSync as _m11_readFileSync } from 'node:fs'
@@ -118,6 +118,7 @@ function setup(scale = 1, left = 0, { loadingOnCreate = false } = {}) {
   }
   const Control = vm.runInNewContext(`${source}\nChaosRecipeControlOverlay`, {
     ...position, ...layout, ...engine, createLoadAwarePublisher, OverlayDragSession,
+    installExternalLinkPolicy: () => {},
     normalizeAutomationTiming, formatJunfengButtonLabel, path, structuredClone, performance,
     console: { debug() {} }, app: { isPackaged: false }, process: { platform: 'win32', env: {} },
     BrowserWindow: Window,
@@ -342,6 +343,7 @@ test('多屏混合 DPI 下控制浮窗通过 screen.screenToDipRect 保持在游
   let rectCalls = 0
   const Control = vm.runInNewContext(`${source}\nChaosRecipeControlOverlay`, {
     ...position, ...layout, ...engine, createLoadAwarePublisher, OverlayDragSession,
+    installExternalLinkPolicy: () => {},
     normalizeAutomationTiming, formatJunfengButtonLabel, path, structuredClone, performance,
     console: { debug() {} }, app: { isPackaged: false }, process: { platform: 'win32', env: {} },
     BrowserWindow: Window,
@@ -562,7 +564,7 @@ test('有效 DPI 按手动、当前游戏、历史和主屏顺序解析', () => 
 test('启动与脚本运行前触发检测，脚本只在 pynput 回退路径使用注入倍率', () => {
   const runtime = source('../src/startup/mainRuntime.js')
   const service = source('../src/utils/scriptService.js')
-  const generator = source('../src/utils/pythonScriptGenerator.js')
+  const configBuilder = source('../shared/craftingRuntimeConfig.js')
   const crafting = source('../src/assets/scripts/crafting_template.py')
   const mapRolling = source('../src/assets/scripts/map_rolling_template.py')
 
@@ -570,11 +572,11 @@ test('启动与脚本运行前触发检测，脚本只在 pynput 回退路径使
   assert.match(runtime, /window\.addEventListener\('focus', refreshGameWindowOnFocus\)/)
   assert.match(runtime, /window\.removeEventListener\('focus', refreshGameWindowOnFocus\)/)
   assert.equal((service.match(/await refreshDpiForAutomation\(settingsStore\)/g) || []).length, 3)
-  assert.equal((generator.match(/'\{\{DPI_SCALE_FACTOR\}\}'/g) || []).length, 2)
+  assert.equal((configBuilder.match(/dpiScaleFactor: normalizeDpiScaleFactor\(dpiScale\)/g) || []).length, 2)
   for (const template of [crafting, mapRolling]) {
-    assert.match(template, /dpi_scale_factor = \{\{DPI_SCALE_FACTOR\}\}/)
+    assert.match(template, /dpi_scale_factor\s*=\s*min\(3\.0,\s*max\(1\.0,\s*float\(cfg\.get\("dpiScaleFactor"\)/)
     assert.doesNotMatch(template, /GetDpiForSystem/)
-    assert.match(template, /SetCursorPos\(int\(x\), int\(y\)\)/)
+    assert.match(template, /set_cursor_pos\(int\(x\), int\(y\)\)/)
     assert.match(template, /mouse_controller\.position = \(int\(x \/ dpi_scale_factor\), int\(y \/ dpi_scale_factor\)\)/)
   }
 })
@@ -731,7 +733,10 @@ test('Windows 短暂占用共享文件时重试原子替换', () => {
 test('设置持久化、启动同步和编辑器覆盖新增编辑删除与拖拽', () => {
   const store = source('../src/domains/settings/settingsStore.js')
   const runtime = source('../src/startup/mainRuntime.js')
-  const view = source('../src/domains/settings/SettingsView.vue')
+  const view = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/SystemSettingsPanel.vue')
+  ].join('\n')
   const editor = source('../src/domains/settings/GameWindowTitleSettings.vue')
   assert.match(store, /gameWindowTitles: gameWindowTitles\.value/)
   assert.match(store, /gameWindowProcessNames: gameWindowProcessNames\.value/)
@@ -780,15 +785,31 @@ test('IPC 与全部 Python 窗口识别脚本接入同一热更新契约', () =>
     'faustus_market_repricing.py'
   ].map(name => source(`../src/assets/scripts/${name}`))
 
+  const common = source('../src/assets/scripts/poe_runtime_common.py')
+  assert.match(common, /POE_GAME_WINDOW_TITLES_FILE/)
+  assert.match(common, /st_mtime_ns/)
+  assert.match(common, /def game_window_title_priority/)
+  assert.match(common, /def game_window_process_names/)
+  assert.match(common, /def window_process_name/)
+  assert.match(common, /def window_matches_game/)
+  assert.match(common, /processNames/)
+  assert.match(common, /_targets_titles_cache = GAME_WINDOW_TITLES/)
+  assert.doesNotMatch(common, /any\([^\n]*GAME_WINDOW_TITLES/)
+
   for (const script of scripts) {
-    assert.match(script, /POE_GAME_WINDOW_TITLES_FILE/)
-    assert.match(script, /st_mtime_ns/)
-    assert.match(script, /def game_window_title_priority/)
-    assert.match(script, /def game_window_process_names/)
-    assert.match(script, /def window_process_name/)
-    assert.match(script, /def window_matches_game/)
-    assert.match(script, /processNames/)
-    assert.match(script, /_game_window_titles_cache = GAME_WINDOW_TITLES/)
+    const usesCommon = /from poe_runtime_common import/.test(script)
+    if (usesCommon) {
+      assert.match(script, /game_window_title_priority|window_matches_game|foreground_game_state|require_game_foreground|is_game_foreground/)
+    } else {
+      assert.match(script, /POE_GAME_WINDOW_TITLES_FILE/)
+      assert.match(script, /st_mtime_ns/)
+      assert.match(script, /def game_window_title_priority/)
+      assert.match(script, /def game_window_process_names/)
+      assert.match(script, /def window_process_name/)
+      assert.match(script, /def window_matches_game/)
+      assert.match(script, /processNames/)
+      assert.match(script, /_game_window_titles_cache = GAME_WINDOW_TITLES/)
+    }
     assert.doesNotMatch(script, /any\([^\n]*GAME_WINDOW_TITLES/)
   }
   for (const script of scripts.slice(0, 7).filter(text => text.includes('def find_game_window') || text.includes('get_game_client_bounds'))) {
@@ -859,8 +880,7 @@ await (async () => {
   const EventEmitter = _m4_EventEmitter
   const vm = _m4_vm
   const path = _m4_path
-const source = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
-const createSource = source.slice(source.indexOf('export function createMainWindow('), source.indexOf('export function createOverlayWindow(')).replace('export function', 'function')
+const { createMainWindowController } = await import('../electron/modules/window/mainWindow.js')
 
 function setup(state, { bounds = { x: 10, y: 10, width: 1200, height: 800 }, minimized = false } = {}) {
   const calls = [], saved = []
@@ -891,15 +911,18 @@ function setup(state, { bounds = { x: 10, y: 10, width: 1200, height: 800 }, min
       this.bounds = { ...this.bounds, width, height }
     }
     loadURL() { calls.push('load') }
+    loadFile() { calls.push('load') }
   }
-  const context = vm.createContext({
-    BrowserWindow: Window, mainWindow: null, path, __dirname: '.',
-    loadWindowState: () => state, saveWindowState: value => saved.push(value),
+  const controller = createMainWindowController({
+    BrowserWindow: Window,
+    screen: { getAllDisplays: () => [] },
     nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
-    process: { env: { NODE_ENV: 'development', VITE_DEV_SERVER_URL: 'http://localhost:3000' } },
-    setTimeout: (fn) => { fn(); return 1 }, clearTimeout: () => {}
+    loadWindowState: () => state,
+    saveWindowState: value => saved.push(value),
+    setTimer: (fn) => { fn(); return 1 },
+    clearTimer: () => {}
   })
-  const window = vm.runInContext(`${createSource}\ncreateMainWindow()`, context)
+  const window = controller.createMainWindow()
   return { window, calls, saved, createdOptions, setSizeCalls }
 }
 
@@ -1193,11 +1216,11 @@ test('可穿透浮窗共享 Pointer Capture 协议，原生标题栏明确显示
 test('制作进度浮窗通过独立会话移动且不再依赖悬停启停拖动', () => {
   const view = source('../src/domains/overlay/components/OverlayContent.vue')
   const ipc = source('../electron/modules/ipc/window.js')
-  const manager = source('../electron/modules/window/manager.js')
+  const manager = `${source('../electron/modules/window/manager.js')}\n${source('../electron/modules/window/craftingOverlay.js')}`
   assert.doesNotMatch(view, /activateDragHandle|deactivateDragHandle/)
   assert.match(ipc, /const craftingOverlayDrag = new OverlayDragSession\(\)/)
   assert.match(ipc, /ipcMain\.on\('crafting-overlay-move'/)
-  assert.match(manager, /export function moveCraftingOverlayTo/)
+  assert.match(manager, /function moveCraftingOverlayTo/)
   assert.match(manager, /getFixedOverlayDragBounds\(point, display\.workArea, CRAFTING_OVERLAY_SIZE\)/)
 })
 
@@ -1471,7 +1494,7 @@ test('截图源优先按显示器 id 匹配且仅在单屏单源时安全回退'
 })
 
 test('标题框选使用当前 nativeImage 位图接口，不触发 getBitmap 弃用警告', () => {
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const manager = readFileSync(new URL('../electron/modules/window/screenPicker.js', import.meta.url), 'utf8')
   assert.doesNotMatch(manager, /\.getBitmap\(\)/)
   assert.match(manager, /hasUsefulPixelVariance\(template\.toBitmap\(\)\)/)
 })
@@ -1669,7 +1692,7 @@ test('非整数缩放产生 1-2px 物理尺寸舍入误差时仍匹配原显示�
 })
 
 test('point/region 共用互斥会话并对关闭、取消、加载失败统一单次结算', () => {
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const manager = readFileSync(new URL('../electron/modules/window/screenPicker.js', import.meta.url), 'utf8')
   assert.match(manager, /let screenPickerSession = null/)
   assert.match(manager, /if \(!session \|\| session\.settled\) return/)
   assert.match(manager, /session\.mode !== 'point'/)
@@ -1684,7 +1707,7 @@ test('区域选框的确认按钮可点击且不会触发拖拽选区，并按�
   const picker = readFileSync(new URL('../src/domains/settings/CoordinatePickerView.vue', import.meta.url), 'utf8')
   const faustusIpc = readFileSync(new URL('../electron/modules/ipc/faustus.js', import.meta.url), 'utf8')
   const junfengIpc = readFileSync(new URL('../electron/modules/ipc/junfeng.js', import.meta.url), 'utf8')
-  const bagIpc = readFileSync(new URL('../electron/modules/ipc/bag.js', import.meta.url), 'utf8')
+  const bagIpc = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   assert.match(picker, /button[\s\S]*@pointerdown\.stop[\s\S]*@pointerup\.stop[\s\S]*@click\.stop="confirmRegion"/)
   assert.match(picker, /\.coordinate-picker__tip button \{[\s\S]*pointer-events: auto;/)
   assert.match(picker, /'faustus-grid': \{ columns: 12, rows: 12 \}/)
@@ -1700,7 +1723,7 @@ test('手工区域修改仍清除对应采集元数据', () => {
 })
 
 test('框选窗口使用独立极简静态入口与轻量 preload，按需且后置截屏', () => {
-  const manager = readFileSync(new URL('../electron/modules/window/manager.js', import.meta.url), 'utf8')
+  const manager = readFileSync(new URL('../electron/modules/window/screenPicker.js', import.meta.url), 'utf8')
   const pickerHtml = readFileSync(new URL('../electron/modules/window/picker/screenPicker.html', import.meta.url), 'utf8')
   const pickerPreload = readFileSync(new URL('../electron/modules/window/picker/pickerPreload.cjs', import.meta.url), 'utf8')
 
@@ -1712,7 +1735,7 @@ test('框选窗口使用独立极简静态入口与轻量 preload，按需且后
   assert.match(manager, /win\.hide\(\)/)
   assert.match(manager, /captureSingleDisplay\(targetDisplay\)/)
   assert.doesNotMatch(
-    manager.slice(manager.indexOf('async function runScreenPicker'), manager.indexOf('export function pickScreenCoordinate')),
+    manager.slice(manager.indexOf('async function runScreenPicker'), manager.indexOf('function pickScreenCoordinate')),
     /captureDisplays\(/
   )
 
@@ -1728,7 +1751,7 @@ test('框选窗口使用独立极简静态入口与轻量 preload，按需且后
     '../electron/modules/ipc/stashTabs.js',
     '../electron/modules/ipc/stashPickup.js',
     '../electron/modules/ipc/chaosRecipe.js',
-    '../src/domains/settings/SettingsView.vue',
+    '../src/domains/settings/panels/AutomationSettingsPanel.vue',
     '../src/domains/configurationGuide/ConfigurationIssueEditor.vue'
   ]) {
     const content = readFileSync(new URL(relative, import.meta.url), 'utf8')
@@ -1751,7 +1774,7 @@ const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 test('应用在创建窗口前获取单实例锁并通过公共服务激活已有主窗口', () => {
   const main = source('../electron/main.js')
   assert.match(main, /app\.requestSingleInstanceLock\(\)/)
-  assert.match(main, /if \(!hasSingleInstanceLock\)\s*\{\s*exitDiagnostics\.request\('single_instance'\);\s*process\.exit\(0\)\s*\}/)
+  assert.match(main, /if \(!hasSingleInstanceLock\)\s*\{\s*lifecycle\.exitDiagnostics\.request\('single_instance'\)[\s\S]*?process\.exit\(0\)\s*\}/)
   assert.match(main, /app\.on\('second-instance'/)
   assert.match(main, /acquireCrossProcessInstanceLock/)
   assert.match(main, /windowActivation\?\.activateMain\(\{ source: 'second-instance' \}\)/)
@@ -1759,9 +1782,9 @@ test('应用在创建窗口前获取单实例锁并通过公共服务激活已�
 })
 
 test('普通开发版和正式版共用固定目录，仅显式内部测试元数据隔离用户数据', () => {
-  const main = source('../electron/main.js')
-  const start = main.indexOf('const applicationMetadata = resolveApplicationMetadata()')
-  const end = main.indexOf('const serverMode =', start)
+  const main = source('../electron/bootstrap/lifecycle.js')
+  const start = main.indexOf('const applicationMetadata = resolveApplicationMetadata(app)')
+  const end = main.indexOf('async function settleCleanupPhase', start)
   assert.ok(start >= 0 && end > start)
   const appData = 'C:\\Users\\A\\AppData\\Roaming'
   for (const metadata of [{}, { feedbackInternalTest: false }, { feedbackInternalTest: 'true' }, { feedbackInternalTest: true }]) {
@@ -1816,7 +1839,10 @@ test('开发版与正式版使用唯一的流放助手数据目录', () => {
     path.join('C:\\Users\\A\\AppData\\Roaming', '流放助手')
   )
   const main = source('../electron/main.js')
-  assert.ok(main.indexOf("app.setPath('userData'") < main.indexOf('app.whenReady()'))
+  const lifecycle = source('../electron/bootstrap/lifecycle.js')
+  const lifecycleIndex = main.indexOf('createApplicationLifecycle(')
+  assert.ok(lifecycleIndex >= 0 && lifecycleIndex < main.indexOf('app.whenReady()'))
+  assert.match(lifecycle, /app\.setPath\(\s*'userData'/)
 })
 
 test('应用不再暴露旧数据迁移或导入入口', () => {

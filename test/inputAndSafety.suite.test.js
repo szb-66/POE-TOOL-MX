@@ -208,8 +208,8 @@ test('全局紧急停止 IPC 只接受主窗口调用', () => {
 test('海图紧急停止同时覆盖识别、词缀探测与自动放入', () => {
   const puzzle = source('electron/modules/puzzle/service.js')
   assert.match(puzzle, /emergencyStop\(reason = 'shortcut'\)/)
-  assert.match(puzzle, /terminate\(this\.child\)/)
-  assert.match(puzzle, /terminate\(this\.modProbeChild\)/)
+  assert.match(puzzle, /terminate\(this\.child, this\.pendingStops\)/)
+  assert.match(puzzle, /terminate\(this\.modProbeChild, this\.pendingStops\)/)
   assert.match(puzzle, /this\.stopAutoPlacement\(reason\)/)
   assert.match(puzzle, /code: canceled \? 'EMERGENCY_STOPPED'/)
 })
@@ -261,7 +261,11 @@ test('紧急取消只由统一停止入口汇总提示', () => {
 
   const scriptService = source('src/utils/scriptService.js')
   const puzzleStore = source('src/stores/puzzle.js')
-  const puzzleView = source('src/domains/puzzle/PuzzleView.vue')
+  const puzzleView = [
+    source('src/domains/puzzle/PuzzleView.vue'),
+    source('src/domains/puzzle/components/PuzzleInventoryCard.vue'),
+    source('src/domains/puzzle/components/PuzzleSolutionCard.vue')
+  ].join('\n')
   assert.match(scriptService, /if \(isEmergencyCancellation\(result\)\) return result/)
   assert.match(puzzleStore, /if \(isEmergencyCancellation\(response\)\) return response/)
   assert.match(puzzleView, /if \(isEmergencyCancellation\(response\)\) return/)
@@ -324,13 +328,13 @@ test('五个自动化脚本定义一致的内部固定时序常量', () => {
   const runtimeKeys = ['bag', 'chaosRecipe', 'stashPickup']
   for (const key of placeholderKeys) {
     const content = source(key)
-    assert.match(content, /MODIFIER_SETTLE_SECONDS = float\({{MODIFIER_SETTLE_MS}}\) \/ 1000\.0/, `${key} 缺少组合键稳定占位符`)
-    assert.match(content, /KEY_HOLD_SECONDS = float\({{KEY_HOLD_MS}}\) \/ 1000\.0/, `${key} 缺少按键保持占位符`)
-    assert.match(content, /BUTTON_HOLD_SECONDS = float\({{BUTTON_HOLD_MS}}\) \/ 1000\.0/, `${key} 缺少鼠标保持占位符`)
-    assert.match(content, /RELEASE_SETTLE_SECONDS = float\({{RELEASE_SETTLE_MS}}\) \/ 1000\.0/, `${key} 缺少释放稳定占位符`)
-    assert.match(content, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\({{CLIPBOARD_CONFIRM_MS}}\) \/ 1000\.0/, `${key} 缺少剪贴板确认占位符`)
-    assert.match(content, /STASH_TAB_SETTLE_SECONDS = float\({{STASH_TAB_SETTLE_MS}}\) \/ 1000\.0/, `${key} 缺少选仓等待占位符`)
-    assert.match(content, /STASH_SETTLE_SECONDS = float\({{STASH_SETTLE_MS}}\) \/ 1000\.0/, `${key} 缺少存仓等待占位符`)
+    assert.match(content, /MODIFIER_SETTLE_SECONDS = float\(fixed\.get\("modifierSettleMs", 20\)\) \/ 1000\.0/, `${key} 缺少组合键稳定配置`)
+    assert.match(content, /KEY_HOLD_SECONDS = float\(fixed\.get\("keyHoldMs", 15\)\) \/ 1000\.0/, `${key} 缺少按键保持配置`)
+    assert.match(content, /BUTTON_HOLD_SECONDS = float\(fixed\.get\("buttonHoldMs", 15\)\) \/ 1000\.0/, `${key} 缺少鼠标保持配置`)
+    assert.match(content, /RELEASE_SETTLE_SECONDS = float\(fixed\.get\("releaseSettleMs", 10\)\) \/ 1000\.0/, `${key} 缺少释放稳定配置`)
+    assert.match(content, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\(fixed\.get\("clipboardConfirmMs", 120\)\) \/ 1000\.0/, `${key} 缺少剪贴板确认配置`)
+    assert.match(content, /STASH_TAB_SETTLE_SECONDS = float\(fixed\.get\("stashTabSettleMs", 150\)\) \/ 1000\.0/, `${key} 缺少选仓等待配置`)
+    assert.match(content, /STASH_SETTLE_SECONDS = float\(fixed\.get\("stashSettleMs", 80\)\) \/ 1000\.0/, `${key} 缺少存仓等待配置`)
   }
   for (const key of runtimeKeys) {
     const content = source(key)
@@ -462,7 +466,10 @@ await (async () => {
 const source = (relativePath) => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
 
 test('设置页展示固定操作时序并移除自适应控件和旧延迟预设', () => {
-  const view = source('../src/domains/settings/SettingsView.vue')
+  const view = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/AutomationSettingsPanel.vue')
+  ].join('\n')
   assert.match(view, />\s*自动操作等待\s*</)
   assert.doesNotMatch(view, /OPERATION_DELAY\.(?:min|max)/)
   assert.match(view, /悬停稳定时间/)
@@ -493,43 +500,42 @@ test('设置持久化输出当前操作时序版本并同步下一轮背包运�
 
 test('完整时序 IPC 统一更新消费者且旧背包接口复用同一更新函数', () => {
   const handler = source('../electron/modules/ipc/automationTiming.js')
-  const bag = source('../electron/modules/ipc/bag.js')
+  const bag = `${source('../electron/modules/ipc/bag.js')}\n${source('../electron/modules/bag/sessionController.js')}`
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
   assert.match(handler, /automation-timing-update/)
   assert.match(handler, /normalizeAutomationTiming\(value\)/)
-  for (const consumer of ['updateBagAutomationTiming\(timing\)', 'stashPickup\?\.setRuntime\(timing\)', 'junfeng\?\.setRuntime\(timing\)']) {
+  for (const consumer of ['updateBagAutomationTiming(timing)', 'stashPickup?.setRuntime(timing)', 'junfeng?.setRuntime(timing)']) {
     assert.match(handler, new RegExp(consumer.replace(/[?.()]/g, '\\$&')))
   }
-  assert.match(bag, /update-bag-operation-delay[\s\S]*updateBagAutomationTiming\(/)
+  assert.match(bag, /update-bag-operation-delay[\s\S]*updateOperationDelay\(value\)/)
+  assert.match(bag, /updateOperationDelay\(value\)[\s\S]*updateBagAutomationTiming\(/)
   assert.match(preload, /updateAutomationTiming/)
   assert.match(api, /automationTiming:[\s\S]*update:/)
 })
 
 test('制作和地图脚本的悬停等待来自同一个真实值，点击与复制使用内部固定时序', () => {
-  const generator = source('../src/utils/pythonScriptGenerator.js')
-  assert.equal((generator.match(/normalizeAutomationTiming\(\{ operationDelayMs, fixedTiming \}\)/g) || []).length, 2)
-  assert.equal((generator.match(/'\{\{DELAY_MOUSE_MOVE\}\}': operationDelaySeconds/g) || []).length, 2)
-  assert.doesNotMatch(generator, /DELAY_CLIPBOARD|clipboard_read_delay/)
-  for (const placeholder of ['MODIFIER_SETTLE_MS', 'KEY_HOLD_MS', 'BUTTON_HOLD_MS', 'RELEASE_SETTLE_MS', 'CLIPBOARD_CONFIRM_MS', 'STASH_TAB_SETTLE_MS', 'STASH_SETTLE_MS']) {
-    assert.equal((generator.match(new RegExp(`'\\{\\{${placeholder}\\}\\}': String\\(normalizedFixedTiming\\.${camelCase(placeholder)}\\)`, 'g')) || []).length, 2, `${placeholder} 注入次数`)
-  }
-  assert.doesNotMatch(generator, /TIMING_MODE|ADAPTIVE_TIMEOUT|normalizedAdaptive/)
-  assert.doesNotMatch(generator, /DELAY_MOUSE_CLICK/)
-  assert.doesNotMatch(generator, /delays\.mouseMove|delays\.action|delays\.clipboardRead|DELAY_KEY_PRESS|\* 0\.05|\* 0\.2/)
+  const configBuilder = source('../shared/craftingRuntimeConfig.js')
+  assert.equal((configBuilder.match(/normalizeAutomationTiming\(\{ operationDelayMs, fixedTiming \}\)/g) || []).length, 2)
+  assert.equal((configBuilder.match(/operationDelayMs: normalizedTiming\.operationDelayMs/g) || []).length, 2)
+  assert.equal((configBuilder.match(/fixedTiming: \{ \.\.\.normalizedTiming\.fixedTiming \}/g) || []).length, 2)
+  assert.doesNotMatch(configBuilder, /DELAY_CLIPBOARD|clipboard_read_delay/)
+  assert.doesNotMatch(configBuilder, /TIMING_MODE|ADAPTIVE_TIMEOUT|normalizedAdaptive/)
+  assert.doesNotMatch(configBuilder, /DELAY_MOUSE_CLICK/)
+  assert.doesNotMatch(configBuilder, /delays\.mouseMove|delays\.action|delays\.clipboardRead|DELAY_KEY_PRESS|\* 0\.05|\* 0\.2/)
 
   for (const template of [
     source('../src/assets/scripts/crafting_template.py'),
     source('../src/assets/scripts/map_rolling_template.py')
   ]) {
     assert.match(template, /time\.sleep\(mouse_move_delay\)/)
-    assert.match(template, /MODIFIER_SETTLE_SECONDS = float\({{MODIFIER_SETTLE_MS}}\) \/ 1000\.0/)
-    assert.match(template, /KEY_HOLD_SECONDS = float\({{KEY_HOLD_MS}}\) \/ 1000\.0/)
-    assert.match(template, /BUTTON_HOLD_SECONDS = float\({{BUTTON_HOLD_MS}}\) \/ 1000\.0/)
-    assert.match(template, /RELEASE_SETTLE_SECONDS = float\({{RELEASE_SETTLE_MS}}\) \/ 1000\.0/)
-    assert.match(template, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\({{CLIPBOARD_CONFIRM_MS}}\) \/ 1000\.0/)
-    assert.match(template, /STASH_TAB_SETTLE_SECONDS = float\({{STASH_TAB_SETTLE_MS}}\) \/ 1000\.0/)
-    assert.match(template, /STASH_SETTLE_SECONDS = float\({{STASH_SETTLE_MS}}\) \/ 1000\.0/)
+    assert.match(template, /MODIFIER_SETTLE_SECONDS = float\(fixed\.get\("modifierSettleMs", 20\)\) \/ 1000\.0/)
+    assert.match(template, /KEY_HOLD_SECONDS = float\(fixed\.get\("keyHoldMs", 15\)\) \/ 1000\.0/)
+    assert.match(template, /BUTTON_HOLD_SECONDS = float\(fixed\.get\("buttonHoldMs", 15\)\) \/ 1000\.0/)
+    assert.match(template, /RELEASE_SETTLE_SECONDS = float\(fixed\.get\("releaseSettleMs", 10\)\) \/ 1000\.0/)
+    assert.match(template, /CLIPBOARD_RESPONSE_MIN_SECONDS = float\(fixed\.get\("clipboardConfirmMs", 120\)\) \/ 1000\.0/)
+    assert.match(template, /STASH_TAB_SETTLE_SECONDS = float\(fixed\.get\("stashTabSettleMs", 150\)\) \/ 1000\.0/)
+    assert.match(template, /STASH_SETTLE_SECONDS = float\(fixed\.get\("stashSettleMs", 80\)\) \/ 1000\.0/)
     assert.match(template, /mouse_controller\.press\(Button\.(left|right)\)\s*time\.sleep\(BUTTON_HOLD_SECONDS\)\s*mouse_controller\.release\(Button\.(left|right)\)/)
     assert.match(template, /def wait_for_clipboard_change\(before_seq, before_text, timeout_seconds, allow_unchanged_text=False\):/)
     assert.match(template, /time\.sleep\(max\(0\.0, timeout_seconds\)\)[\s\S]*clipboard_changed\(before_seq, before_text, allow_unchanged_text\)/)
@@ -721,7 +727,7 @@ test('按钮组浮层按渲染内容调整外窗尺寸', () => {
 
 test('检测进程由公共协调器持有且两个功能只注册消费者', () => {
   const coordinator = source('../electron/modules/interfaceDetection/coordinator.js')
-  const bagIpc = source('../electron/modules/ipc/bag.js')
+  const bagIpc = source('../electron/modules/bag/sessionController.js')
   const chaosIpc = source('../electron/modules/ipc/chaosRecipe.js')
   assert.match(coordinator, /this\.consumers = new Set\(\)/)
   assert.match(coordinator, /registerConsumer\(consumer, config(?: =[^)]*)?\)/)
@@ -947,7 +953,7 @@ function createGlobalShortcutMock(failAccelerators = new Set()) {
 function loadShortcutManager(globalShortcutMock) {
   const transformed = source('../electron/modules/shortcuts/manager.js')
     .replace("import { globalShortcut } from 'electron'\n", '')
-    .replace("import { toElectronAccelerator } from '../../../src/utils/electronAccelerator.js'\n", '')
+    .replace("import { toElectronAccelerator } from '../../../shared/electronAccelerator.js'\n", '')
     .replaceAll('export function ', 'function ')
     .replaceAll('export const ', 'const ')
   const exports = [
@@ -1212,15 +1218,15 @@ function fakeChild() {
 
 function loadForegroundWatcher(spawnImpl, killImpl = () => Promise.resolve(true)) {
   const transformed = source('../electron/modules/system/foregroundWatcher.js')
-    .replace("import { spawn } from 'node:child_process'\n", '')
-    .replace("import { killPythonProcessTree } from '../python/process.js'\n", '')
-    .replace('export function createEventLineParser', 'function createEventLineParser')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/^export\s+\{\s*createEventLineParser\s*\}\r?\n/gm, '')
     .replace('export function startForegroundWatcher', 'function startForegroundWatcher')
   const sandbox = {
     console,
     process,
     spawn: spawnImpl,
-    killPythonProcessTree: killImpl,
+    createEventLineParser,
+    stopPythonProcess: (child) => killImpl(child?.pid),
     queueMicrotask,
     setTimeout,
     clearTimeout
@@ -1366,7 +1372,10 @@ test('IPC、preload 与渲染 API 暴露前台门禁协议', () => {
 })
 
 test('设置页、首页状态与设置存储展示前台门禁', () => {
-  const settingsView = source('../src/domains/settings/SettingsView.vue')
+  const settingsView = [
+    source('../src/domains/settings/SettingsView.vue'),
+    source('../src/domains/settings/panels/GeneralSettingsPanel.vue')
+  ].join('\n')
   const dashboard = source('../src/domains/dashboard/useDashboard.js')
   const dashboardStatus = source('../src/domains/dashboard/dashboardStatus.js')
   const store = source('../src/domains/settings/settingsStore.js')
@@ -1389,14 +1398,16 @@ test('启动同步先比较本地开关，重置与失败路径保持主从状�
   const settingsStore = source('../src/domains/settings/settingsStore.js')
   const dashboard = source('../src/domains/dashboard/useDashboard.js')
   const main = source('../electron/main.js')
+  const postWindow = source('../electron/bootstrap/registerAllIpc.js')
   assert.match(scriptService, /const storedEnabled = settingsStore\.shortcutScopeEnabled/)
   assert.ok(scriptService.indexOf('const storedEnabled') < scriptService.indexOf('applyShortcutScopeState(scopeState)'))
   assert.match(settingsStore, /const previous = shortcutScopeEnabled\.value/)
   assert.match(settingsStore, /setScopeEnabled\(true\)/)
   assert.match(dashboard, /if \(item\?\.status === 'ready'\) return null/)
   assert.match(dashboard, /item\.status === 'pending' \|\| item\.status === 'attention'/)
-  assert.match(main, /createApplicationWindow\(\)[\s\S]*?setImmediate\(\(\) => \{[\s\S]*?startForegroundWatcher/)
-  assert.doesNotMatch(main, /getScopeState\(\),\s*failed: result\.failed/)
+  assert.match(main, /createApplicationWindow\(\)[\s\S]*?schedulePostWindowServices\(/)
+  assert.match(postWindow, /setImmediate\(\(\) => \{[\s\S]*?startForegroundWatcher/)
+  assert.doesNotMatch(postWindow, /getScopeState\(\),\s*failed: result\.failed/)
 })
 
 test('诊断允许集合包含前台门禁事件与回退原因', () => {
@@ -1415,7 +1426,7 @@ test('打包资源与运行时清单包含前台监视脚本', () => {
     entry.from === 'src/assets/scripts/foreground_watcher.py' && entry.to === 'foreground_watcher.py'
   )))
   assert.ok(manifest.requiredScripts.includes('src/assets/scripts/foreground_watcher.py'))
-  const main = source('../electron/main.js')
+  const main = `${source('../electron/bootstrap/registerAllIpc.js')}\n${source('../electron/bootstrap/lifecycle.js')}`
   assert.match(main, /startForegroundWatcher/)
   assert.match(main, /foregroundWatcher\?\.stop\(\)/)
   const watcherScript = source('../src/assets/scripts/foreground_watcher.py')

@@ -205,6 +205,7 @@
         :target-kind="mapKind"
         :title="mapKind === 'heist' ? '契约蓝图属性' : '地图基底'"
         :tooltip="mapKind === 'heist' ? '配置当前契约蓝图目标' : '配置当前地图目标'"
+        @update:profile="updateActiveMapProfile"
       />
     </div>
 
@@ -237,7 +238,7 @@ import { usePresetStore } from '@/stores/preset'
 import { useBatchCraftingStore } from '@/stores/batchCrafting'
 import { useMapTrackerStore } from '@/stores/mapTracker'
 import { CURRENCY_NAMES } from '@/utils/constants'
-import { deriveInventoryGridFromRegion } from '@/utils/inventorySettings'
+import { deriveInventoryGridFromRegion } from '../../../shared/inventorySettings.js'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
 import { HEIST_BASE_STATS, MAP_BASE_STATS, createDefaultHeistConfig, createDefaultMapConfig } from '@/utils/mapPresetMigration'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
@@ -295,18 +296,21 @@ const mapKind = computed({
   get: () => presets.mapRollingKind === 'heist' ? 'heist' : 'atlas',
   set: value => presets.setMapRollingKind(value)
 })
-const mapConfig = computed(() => {
-  const preset = presets.currentMapPreset
-  if (!preset.map) preset.map = createDefaultMapConfig()
-  return preset.map
-})
-const heistConfig = computed(() => {
-  const preset = presets.currentHeistPreset
-  if (!preset.heist) preset.heist = createDefaultHeistConfig()
-  return preset.heist
-})
+watch([() => presets.currentMapPresetId, () => presets.currentHeistPresetId], () => {
+  if (presets.currentMapPreset && !presets.currentMapPreset.map) presets.currentMapPreset.map = createDefaultMapConfig()
+  if (presets.currentHeistPreset && !presets.currentHeistPreset.heist) presets.currentHeistPreset.heist = createDefaultHeistConfig()
+}, { immediate: true })
+const mapConfig = computed(() => presets.currentMapPreset?.map || createDefaultMapConfig())
+const heistConfig = computed(() => presets.currentHeistPreset?.heist || createDefaultHeistConfig())
 const activeMapProfile = computed(() => mapKind.value === 'heist' ? heistConfig.value : mapConfig.value)
 const activeMapStatKeys = computed(() => mapKind.value === 'heist' ? HEIST_BASE_STATS : MAP_BASE_STATS)
+function updateActiveMapProfile(nextProfile) {
+  if (mapKind.value === 'heist') {
+    if (presets.currentHeistPreset) presets.updateCurrentHeistPreset({ heist: nextProfile })
+  } else if (presets.currentMapPreset) {
+    presets.updateCurrentMapPreset({ map: nextProfile })
+  }
+}
 const batchCategories = computed(() => batchCrafting.categories)
 const selectedBatchCategoryIds = computed(() => presets.currentItemPreset?.batchCrafting?.categoryIds || [])
 

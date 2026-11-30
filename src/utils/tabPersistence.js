@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from './serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 function validOptions(options) {
   return new Set(Array.isArray(options) ? options.map(value => String(value)) : [])
 }

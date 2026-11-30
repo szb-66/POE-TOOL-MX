@@ -18,18 +18,24 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { electronApi } from '@/api/electron'
 
 const rectangles = ref([])
+let removeDebugOverlayListener = null
 
 onMounted(() => {
   // 监听更新事件
-  electronApi.window.onUpdateDebugOverlay((data) => {
-    if (data.rectangles) {
+  removeDebugOverlayListener = electronApi.events.onUpdateDebugOverlay((data) => {
+    if (data?.rectangles) {
       rectangles.value = data.rectangles
     }
   })
+})
+
+onBeforeUnmount(() => {
+  removeDebugOverlayListener?.()
+  removeDebugOverlayListener = null
 })
 </script>
 

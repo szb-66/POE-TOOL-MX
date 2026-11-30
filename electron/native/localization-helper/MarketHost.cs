@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -275,13 +276,24 @@ internal sealed partial class MarketHost : IDisposable {
         ValidateManagedGame(gameDirectory, storageRoot, mode);
         throw new UserError("游戏或汉化状态已变化，旧市集翻译已停用，请重新启用");
     }
+    private static readonly string[] SupportedSteamExecutables = ["PathOfExileSteam.exe", "PathOfExile_x64Steam.exe"];
+    private static readonly string[] SupportedSteamProcessNames = ["PathOfExileSteam", "PathOfExile_x64Steam"];
+
+    private static string ResolveGameExecutable(string game) {
+        foreach (string name in SupportedSteamExecutables) {
+            string candidate = Path.Combine(game, name);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return Path.Combine(game, SupportedSteamExecutables[0]);
+    }
+
     private static string ReadManagedIdentity(string game, string storage) {
         storage = GameTransaction.ResolveStorage(game, storage);
         string manifest = Path.Combine(Directory.GetParent(game)!.Parent!.FullName, "appmanifest_238960.acf");
         string journal = Path.Combine(storage, "transaction.json");
         return string.Join('|', new[] {
             FileIdentity(Path.Combine(storage, "transaction-active.json")), FileIdentity(manifest),
-            FileIdentity(Path.Combine(game, "Bundles2", "_.index.bin")), FileIdentity(Path.Combine(game, "PathOfExileSteam.exe")),
+            FileIdentity(Path.Combine(game, "Bundles2", "_.index.bin")), FileIdentity(ResolveGameExecutable(game)),
             File.Exists(journal) ? FileIdentity(journal) : "no-journal"
         });
     }
@@ -347,7 +359,7 @@ internal sealed partial class MarketHost : IDisposable {
         string steamapps = Directory.GetParent(game)?.Parent?.FullName ?? "";
         if (Directory.GetParent(game)?.Name != "common" || Path.GetFileName(steamapps) != "steamapps") throw new UserError("仅支持 Steam 国际服游戏目录");
         if (SamePath(game, storage) || storage.StartsWith(game + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new UserError("汉化缓存不能位于游戏目录内");
-        string manifest = Path.Combine(steamapps, "appmanifest_238960.acf"), executable = Path.Combine(game, "PathOfExileSteam.exe");
+        string manifest = Path.Combine(steamapps, "appmanifest_238960.acf"), executable = ResolveGameExecutable(game);
         OrdinaryPath(manifest); OrdinaryPath(executable);
         string manifestText = ReadSmallText(manifest, 1024 * 1024);
         string build = ValidateManifest(manifestText, Path.GetFileName(game));
@@ -407,7 +419,15 @@ internal sealed partial class MarketHost : IDisposable {
         if (reader.ReadUInt16() != 0x20b) throw new UserError("市集组件或游戏不是 PE32+ 格式");
     }
     private static Process FindUniqueGame(string directory) {
-        var candidates = Process.GetProcessesByName("PathOfExileSteam");
+        var candidates = new List<Process>();
+        var seenPids = new HashSet<int>();
+        foreach (string processName in SupportedSteamProcessNames) {
+            foreach (var proc in Process.GetProcessesByName(processName)) {
+                if (seenPids.Add(proc.Id)) candidates.Add(proc);
+                else proc.Dispose();
+            }
+        }
+        string[] expectedPaths = SupportedSteamExecutables.Select(name => Path.Combine(directory, name)).ToArray();
         Process? selected = null;
         try {
             foreach (var candidate in candidates) {
@@ -415,7 +435,7 @@ internal sealed partial class MarketHost : IDisposable {
                 string path;
                 try { path = candidate.MainModule?.FileName ?? ""; }
                 catch { throw new UserError("无法核实游戏进程路径，请使用相同权限启动助手与游戏"); }
-                if (!SamePath(path, Path.Combine(directory, "PathOfExileSteam.exe"))) continue;
+                if (!expectedPaths.Any(expected => SamePath(path, expected))) continue;
                 if (selected != null) throw new UserError("检测到多个目标游戏进程，请只保留一个");
                 selected = candidate;
             }
@@ -435,12 +455,28 @@ internal sealed partial class MarketHost : IDisposable {
             throw new UserError("检测到其他市集翻译组件，请关闭该程序并重启游戏后重试");
     }
 
+    private static unsafe bool TryQueryFullProcessImageName(SafeProcessHandle handle, out string imagePath) {
+        char[] rented = ArrayPool<char>.Shared.Rent(32768);
+        try {
+            uint length = (uint)rented.Length;
+            fixed (char* buffer = rented) {
+                if (!QueryFullProcessImageNameW(handle, 0, buffer, ref length) || length == 0 || length > rented.Length) {
+                    imagePath = "";
+                    return false;
+                }
+            }
+            imagePath = new string(rented, 0, (int)length);
+            return true;
+        } finally {
+            ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
     private static unsafe void Inject(Process process, string dllPath) {
         using var handle = OpenProcess(0x00100000 | 0x0400 | 0x0002 | 0x0008 | 0x0010 | 0x0020, false, (uint)process.Id);
         if (handle.IsInvalid) throw new UserError("无法打开游戏进程，请使用相同权限启动助手与游戏");
-        char* imagePath = stackalloc char[32768]; uint imagePathLength = 32768;
-        if (!QueryFullProcessImageNameW(handle, 0, imagePath, ref imagePathLength) || imagePathLength > 32768
-            || !SamePath(new string(imagePath, 0, (int)imagePathLength), process.MainModule?.FileName ?? "")
+        if (!TryQueryFullProcessImageName(handle, out string imagePath)
+            || !SamePath(imagePath, process.MainModule?.FileName ?? "")
             || !IsWow64Process2(handle, out ushort processMachine, out ushort nativeMachine) || processMachine != 0 || nativeMachine != 0x8664)
             throw new UserError("游戏进程身份已变化，未加载市集组件");
         byte[] path = Encoding.Unicode.GetBytes(dllPath + '\0');
@@ -468,7 +504,10 @@ internal sealed partial class MarketHost : IDisposable {
                 safeToRelease = false;
                 throw new UserError("市集组件加载超时，未启用翻译；请重启游戏后重试");
             }
-            if (!GetExitCodeThread(thread, out uint result) || result == 0) throw new UserError("游戏未能加载市集组件");
+            // GetExitCodeThread truncates 64-bit HMODULE to DWORD (which can be 0 if aligned on 4GB boundary);
+            // verify actual module load directly in the target process module list.
+            bool loaded = ReadModules(process).Any(module => !string.IsNullOrEmpty(module.FileName) && SamePath(module.FileName, dllPath));
+            if (!loaded) throw new UserError("游戏未能加载市集组件");
         } finally { if (safeToRelease) VirtualFreeEx(handle, memory, UIntPtr.Zero, 0x8000); }
     }
 
@@ -566,12 +605,11 @@ internal sealed partial class MarketHost : IDisposable {
             buildId = reference["buildId"]?.GetValue<string>(), executableSha256 = reference["sha256"]?.GetValue<string>() };
     }
 
-    private static unsafe bool CheckLocalNativeApi() {
+    private static bool CheckLocalNativeApi() {
         using var process = Process.GetCurrentProcess();
-        char* path = stackalloc char[32768]; uint size = 32768;
         return GetProcAddress(GetModuleHandleW("kernel32.dll"), "LoadLibraryW") != IntPtr.Zero
             && IsWow64Process2(process.SafeHandle, out _, out _)
-            && QueryFullProcessImageNameW(process.SafeHandle, 0, path, ref size) && size is > 0 and <= 32768;
+            && TryQueryFullProcessImageName(process.SafeHandle, out var path) && !string.IsNullOrEmpty(path);
     }
 
     private static Process? FindParent() {
@@ -617,7 +655,6 @@ internal sealed partial class MarketHost : IDisposable {
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf8)] private static partial IntPtr GetProcAddress(IntPtr module, string name);
     [LibraryImport("kernel32.dll", SetLastError = true)] private static partial SafeWaitHandle CreateRemoteThread(SafeProcessHandle process, IntPtr attributes, UIntPtr stackSize, IntPtr start, IntPtr parameter, uint flags, out uint threadId);
     [LibraryImport("kernel32.dll", SetLastError = true)] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
-    [LibraryImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetExitCodeThread(SafeWaitHandle thread, out uint exitCode);
     [LibraryImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
     [LibraryImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
 }

@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
@@ -33,8 +33,11 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
   const runningSince = ref(initial.runningSince)
   const activePreset = ref(initial.activePreset)
   const history = ref(initial.history)
+  const PERSIST_INTERVAL_MS = 30000
   const displayNow = ref(Date.now())
   let tickTimer = null
+  let lastPersistedAt = 0
+  let beforeUnloadBound = false
 
   const currentElapsedMs = computed(() => storyTimerElapsed({
     status: status.value,
@@ -69,7 +72,8 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     }
   }
 
-  function persist() {
+  function persist(now = Date.now()) {
+    lastPersistedAt = now
     try { localStorage.setItem(STORY_TIMER_STORAGE_KEY, JSON.stringify(stateData())) } catch {}
   }
 
@@ -78,18 +82,43 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     tickTimer = null
   }
 
-  function checkpoint(now = Date.now()) {
+  function checkpoint(now = Date.now(), { save = true } = {}) {
     if (status.value !== STORY_TIMER_STATUS.running) return
     const next = checkpointStoryTimer(stateData(), now)
     elapsedMs.value = next.elapsedMs
     runningSince.value = next.runningSince
     displayNow.value = now
-    persist()
+    if (save) persist(now)
+  }
+
+  function handleBeforeUnload() {
+    if (status.value === STORY_TIMER_STATUS.running) {
+      checkpoint(Date.now(), { save: true })
+    }
+  }
+
+  function bindBeforeUnload() {
+    if (beforeUnloadBound || typeof globalThis.window?.addEventListener !== 'function') return
+    globalThis.window.addEventListener('beforeunload', handleBeforeUnload)
+    beforeUnloadBound = true
+  }
+
+  function unbindBeforeUnload() {
+    if (!beforeUnloadBound || typeof globalThis.window?.removeEventListener !== 'function') return
+    globalThis.window.removeEventListener('beforeunload', handleBeforeUnload)
+    beforeUnloadBound = false
   }
 
   function startTicker() {
     stopTicker()
-    tickTimer = setInterval(() => checkpoint(Date.now()), 1000)
+    bindBeforeUnload()
+    tickTimer = setInterval(() => {
+      const now = Date.now()
+      displayNow.value = now
+      if (status.value === STORY_TIMER_STATUS.running && now - lastPersistedAt >= PERSIST_INTERVAL_MS) {
+        checkpoint(now, { save: true })
+      }
+    }, 1000)
   }
 
   function canStart() {
@@ -214,8 +243,15 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     }
   }, { immediate: true })
 
+  function dispose() {
+    if (status.value === STORY_TIMER_STATUS.running) {
+      checkpoint(Date.now(), { save: true })
+    }
+    stopTicker()
+    unbindBeforeUnload()
+  }
+
   if (status.value === STORY_TIMER_STATUS.running) startTicker()
-  persist()
 
   return {
     status,
@@ -233,6 +269,7 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     toggle,
     toggleFromPage,
     reset,
-    deleteHistory
+    deleteHistory,
+    dispose
   }
 })

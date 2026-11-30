@@ -1,9 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { normalizePuzzleRegionMetadata, validatePuzzleRegionEnvironment } from '../src/utils/puzzleConfig.js'
+import { normalizePuzzleRegionMetadata, validatePuzzleRegionEnvironment } from '../shared/puzzleConfig.js'
 
-const source = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const rawSource = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const PUZZLE_VIEW_FILES = [
+  '../src/domains/puzzle/PuzzleView.vue',
+  '../src/domains/puzzle/components/PuzzleRegionPanel.vue',
+  '../src/domains/puzzle/components/PuzzleInventoryCard.vue',
+  '../src/domains/puzzle/components/PuzzleSolutionCard.vue',
+  '../src/domains/puzzle/components/PuzzleDialogs.vue'
+]
+const PUZZLE_STORE_FILES = [
+  '../src/stores/puzzle.js',
+  '../src/stores/puzzle/stateNormalizers.js',
+  '../src/stores/puzzle/solverController.js',
+  '../src/stores/puzzle/calibrationActions.js'
+]
+const source = relativePath => {
+  if (relativePath === '../src/domains/puzzle/PuzzleView.vue') return PUZZLE_VIEW_FILES.map(rawSource).join('\n')
+  if (relativePath === '../src/stores/puzzle.js') return PUZZLE_STORE_FILES.map(rawSource).join('\n')
+  return rawSource(relativePath)
+}
 
 const metadata = {
   displayId: 'old-id',
@@ -47,7 +65,7 @@ test('IPC、preload、渲染 API、路由和主进程服务使用同一分析协
   const ipc = source('../electron/modules/ipc/puzzle.js')
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
-  const main = source('../electron/main.js')
+  const main = source('../electron/bootstrap/createServices.js')
   const router = source('../src/router/index.js')
   const runtime = source('../src/features/installFeatureRuntime.js')
 
@@ -75,7 +93,7 @@ test('海图本机校准的仓储、IPC、页面识别和自动放入使用同�
   const ipc = source('../electron/modules/ipc/puzzle.js')
   const preload = source('../electron/preload.cjs')
   const api = source('../src/api/electron.js')
-  const main = source('../electron/main.js')
+  const main = source('../electron/bootstrap/createServices.js')
   const service = source('../electron/modules/puzzle/service.js')
   const auto = source('../src/assets/scripts/puzzle_auto_place.py')
   for (const channel of ['puzzle-calibration-list', 'puzzle-calibration-save', 'puzzle-calibration-remove', 'puzzle-calibration-reset']) {
@@ -113,7 +131,7 @@ test('清空已选区域贯通 IPC、preload、渲染 API、服务与页面', ()
   assert.match(store, /atlasRegionMetadata\.value = null/)
   assert.match(store, /previews\.value\[type\] = ''/)
   assert.match(store, /await loadConfiguration\(\)[\s\S]*previews\.value\[type\] = ''\n    return \{ success: true \}/)
-  assert.match(view, /:disabled="executing \|\| analyzing \|\| probingBorder \|\| !config\.metadata" :title="clearRegionTitle\(config\)" @click="clearRegion\(config\.type\)">清空已选/)
+  assert.match(view, /:disabled="executing \|\| analyzing \|\| probingBorder \|\| !config\.metadata"[\s\S]*?:title="clearRegionTitle\(config\)"[\s\S]*?@click="clearRegion\(config\.type\)"\s*>清空已选/)
   assert.match(view, /function clearRegionTitle\(config\)[\s\S]*尚未框选区域/)
   assert.doesNotMatch(view, /typeof store\.clearRegion/)
 })
@@ -200,7 +218,8 @@ test('单段边缘词缀在状态层原子更新、持久化并触发最新重�
 test('十二个出口打开固定目录词缀弹窗且右键不产生状态交互', () => {
   const view = source('../src/domains/puzzle/PuzzleView.vue')
   assert.equal((view.match(/@contextmenu\.prevent>{{ id }}<\/button>/g) || []).length, 4)
-  assert.equal((view.match(/@click="openBorderModDialog\(id\)"/g) || []).length, 4)
+  assert.equal((view.match(/@click="\$emit\('edit-border-mod', id\)"/g) || []).length, 4)
+  assert.match(view, /@edit-border-mod="handleEditBorderMod"[\s\S]*?openBorderModDialog\(exitId\)/)
   assert.match(view, /v-model="borderModDialogVisible"[\s\S]*v-model="selectedBorderModIndex"[\s\S]*filterable/)
   assert.match(view, /BORDER_CHART_MODS[\s\S]*\.filter\(option => option\.label\)/)
   assert.match(view, /清空词缀[\s\S]*取消[\s\S]*确认/)
@@ -224,7 +243,7 @@ test('九宫格无解状态区分数量和类型组合并提供醒目反馈', ()
   assert.match(store, /result\.value\.error === 'NO_SOLUTION'\) return '现有碎片类型组合无法拼成完整九宫格'/)
   assert.doesNotMatch(view, /出口限制|清空出口状态/)
 
-  assert.match(view, /response\?\.success && solutionFeedback\.value[\s\S]*ElMessage\.warning\(solutionFeedback\.value\.title\)[\s\S]*else if \(response\?\.success\) \{[\s\S]*词缀识别跳过[\s\S]*else ElMessage\.success\('海图碎片识别完成'\)/)
+  assert.match(view, /response\?\.success && (?:props\.solutionFeedback|solutionFeedback\.value)[\s\S]*ElMessage\.warning\((?:props\.solutionFeedback|solutionFeedback\.value)\.title\)[\s\S]*else if \(response\?\.success\) \{[\s\S]*词缀识别跳过[\s\S]*else ElMessage\.success\('海图碎片识别完成'\)/)
 })
 
 test('重算期间仅在最优方案卡片显示 loading，且不人为延长计算', () => {
@@ -244,8 +263,9 @@ test('重算期间仅在最优方案卡片显示 loading，且不人为延长计
 })
 
 test('两个框选入口分别位于对应配置卡而非页面顶部', () => {
+  const rootView = rawSource('../src/domains/puzzle/PuzzleView.vue')
   const view = source('../src/domains/puzzle/PuzzleView.vue')
-  const pageHeading = view.slice(view.indexOf('<div class="page-heading">'), view.indexOf('<el-alert'))
+  const pageHeading = rootView.slice(rootView.indexOf('<div class="page-heading">'), rootView.indexOf('<el-tabs'))
   assert.doesNotMatch(pageHeading, /框选碎片仓库|框选海图区|自动识别两页|自动放入|recognitionStrength/)
   assert.match(view, /class="configuration-actions"[\s\S]*:disabled="executing \|\| analyzing \|\| probingBorder" @click="pickRegion\(config\.type\)"/)
   assert.match(view, /type: 'inventory'[\s\S]*pickLabel: '框选碎片仓库'/)
@@ -256,13 +276,14 @@ test('本机校准控件归入碎片仓库，方案动作按新布局归入最�
   const view = source('../src/domains/puzzle/PuzzleView.vue')
   const inventoryHeader = view.match(/<el-card class="inventory-card"[\s\S]*?<template #header>([\s\S]*?)<\/template>/)?.[1] || ''
   const solutionHeader = view.match(/<el-card class="solution-card"[\s\S]*?<template #header>([\s\S]*?)<\/template>/)?.[1] || ''
-  const solutionCard = view.slice(view.indexOf('<el-card class="solution-card"'), view.indexOf('</el-card></el-col>', view.indexOf('<el-card class="solution-card"')))
-  const chartActions = solutionCard.slice(solutionCard.indexOf('<div class="chart-action-stack">'), solutionCard.indexOf('<p class="total-note">'))
+  const solutionCard = view.slice(view.indexOf('<el-card class="solution-card"'), view.indexOf('</el-card>', view.indexOf('<el-card class="solution-card"')))
+  const chartActions = solutionCard.slice(solutionCard.indexOf('<div class="chart-action-stack">'), solutionCard.indexOf('<p v-if="currentSolution" class="total-note">'))
   const exitTitleRow = solutionCard.slice(solutionCard.indexOf('<div class="exit-title-row">'), solutionCard.indexOf('<p class="exit-help">'))
 
-  assert.match(inventoryHeader, /@click="guidedCalibrationVisible = true"[\s\S]*校准本机素材/)
-  assert.match(inventoryHeader, /@click="calibrationDialogVisible = true"[\s\S]*素材管理/)
-  assert.match(view, /<PuzzleCalibrationWizard v-model="guidedCalibrationVisible"/)
+  assert.match(inventoryHeader, /@click="\$emit\('open-guided-calibration'\)"[\s\S]*校准本机素材/)
+  assert.match(inventoryHeader, /@click="\$emit\('open-calibration-dialog'\)"[\s\S]*素材管理/)
+  assert.match(view, /@open-guided-calibration="guidedCalibrationVisible = true"/)
+  assert.match(view, /<PuzzleCalibrationWizard v-model="guidedVisibleModel"/)
   assert.doesNotMatch(inventoryHeader, /recognitionStrength|敏感|严格/)
   assert.match(inventoryHeader, /@click="startAnalysis"[\s\S]*自动识别两页/)
   assert.doesNotMatch(inventoryHeader, /startAutoPlacement|stopAutoPlacement/)
@@ -347,7 +368,7 @@ test('完成当前海图扣除来源碎片并基于剩余碎片重算', () => {
   assert.match(action, /completeChart\?\.\(\)/)
   assert.match(store, /completeCurrentChart,/)
 
-  assert.match(view, /solution-pager[\s\S]*chart-complete-row[\s\S]*type="warning" :disabled="executing \|\| analyzing \|\| probingBorder \|\| solving \|\| !currentSolution" @click="completeCurrentChart">当前海图已完成<\/el-button>/)
+  assert.match(view, /solution-pager[\s\S]*chart-complete-row[\s\S]*type="warning" :disabled="executing \|\| analyzing \|\| probingBorder \|\| solving \|\| !currentSolution" @click="completeCurrentChart">\s*当前海图已完成\s*<\/el-button>/)
   const headingActions = view.match(/<div class="heading-actions">([\s\S]*?)<\/div>/)?.[1] || ''
   assert.doesNotMatch(headingActions, /completeCurrentChart/)
   const handler = view.match(/async function completeCurrentChart\(\) \{([\s\S]*?)\n\}/)?.[1] || ''
@@ -381,7 +402,7 @@ test('独立边缘词缀识别通道贯通 IPC、preload、API 与服务', () =>
   assert.doesNotMatch(fragmentMods, /runBorderProbe|atlasMetadata/)
   const runProbe = service.match(/runProbe\(config, feedbackSessionId = null, onStarted = null\) \{([\s\S]*?)\n  \}/)?.[1] || ''
   assert.match(runProbe, /if \(line\.startsWith\('RESULT '\)\)[\s\S]*resultLine = line/)
-  assert.match(runProbe, /if \(!resultLine && buffer\.trim\(\)\) consumeLine\(buffer\.trim\(\)\)/)
+  assert.match(runProbe, /parseProbe\.flush\(\)/)
   assert.match(runProbe, /OC_DISABLE_DOT_ACCESS_WARNING/)
   assert.match(runProbe, /slice\(-2000\)/)
 })
@@ -411,7 +432,7 @@ test('边缘词缀识别结束后恢复主窗口前台且早期校验失败不�
 
 test('边缘 OCR 使用 DPI 捕获、固定等待后单帧采样并直接执行共享匹配器', () => {
   const service = source('../electron/modules/puzzle/service.js')
-  const geometry = source('../src/utils/chartEdgeGeometry.js')
+  const geometry = source('../shared/chartEdgeGeometry.js')
   const probe = source('../src/assets/scripts/chart_mods_probe.py')
   const borderProbe = service.match(/async runBorderProbe\(normalizeAtlas, feedbackSessionId = null, onStarted = null\)[\s\S]*?\n  \}/)?.[0] || ''
   const scanBorderTexts = probe.match(/def scan_border_texts\(config: dict\[str, Any\]\) -> dict\[str, Any\]:[\s\S]*?(?=\n\ndef main\(\))/)?.[0] || ''
@@ -463,7 +484,7 @@ test('自动识别只采集碎片词缀并返回兼容的边缘跳过字段', ()
 test('完成后自动识别默认开启、持久化并接入完成流程', () => {
   const store = source('../src/stores/puzzle.js')
   const view = source('../src/domains/puzzle/PuzzleView.vue')
-  const config = source('../src/utils/puzzleConfig.js')
+  const config = source('../shared/puzzleConfig.js')
 
   assert.match(config, /autoProbeBorderMods: value\.autoProbeBorderMods !== false/)
   assert.match(store, /const autoProbeBorderMods = ref\(loaded\.autoProbeBorderMods !== false\)/)
@@ -478,7 +499,7 @@ test('完成后自动识别默认开启、持久化并接入完成流程', () =>
   assert.match(view, /:loading="probingBorder && !borderProbeProgressText"[\s\S]*handleProbeBorderMods[\s\S]*识别边缘词缀/)
   assert.match(view, /borderProbeProgressText = computed/)
   assert.match(view, /<el-checkbox :model-value="autoProbeBorderMods" @change="handleAutoProbeChange">完成后自动识别<\/el-checkbox>/)
-  assert.match(view, /:disabled="executing \|\| analyzing \|\| probingBorder \|\| solving \|\| !currentSolution" @click="completeCurrentChart">当前海图已完成/)
+  assert.match(view, /:disabled="executing \|\| analyzing \|\| probingBorder \|\| solving \|\| !currentSolution" @click="completeCurrentChart">\s*当前海图已完成/)
   assert.match(action, /if \(executing\.value \|\| analyzing\.value \|\| probingBorder\.value \|\| solving\.value\)/)
   assert.match(view, /async function handleProbeBorderMods\(\)[\s\S]*store\.probeBorderMods\(\)/)
   assert.match(view, /function handleAutoProbeChange\(value\)[\s\S]*setAutoProbeBorderMods/)
@@ -504,7 +525,7 @@ test('碎片悬浮使用 Element Plus 浮层并覆盖缺失数据', () => {
 test('最优方案九宫格悬浮展示对应来源碎片词缀', () => {
   const view = source('../src/domains/puzzle/PuzzleView.vue')
   assert.match(view, /<el-tooltip[\s\S]*v-for="cell in displayCells"[\s\S]*solutionCellTooltipLines\(cell\)/)
-  assert.match(view, /function solutionCellSlot\(cellIndex\)[\s\S]*currentSourceSlots\.value\.find\(source => source\.cellIndex === cellIndex\)[\s\S]*inventoryPages\.value\[page\]/)
+  assert.match(view, /function solutionCellSlot\(cellIndex\)[\s\S]*currentSourceSlots\.value\.find\((?:source|item) => (?:source|item)\.cellIndex === cellIndex\)[\s\S]*inventoryPages\.value\[page\]/)
   assert.match(view, /function solutionCellTooltipLines\(cell\)[\s\S]*fragmentModTooltipLines\(slot\.mods\)/)
 })
 
@@ -579,7 +600,7 @@ test('浏览器 Worker 求解不禁用仓库编辑且只允许最新请求更新
   const store = source('../src/stores/puzzle.js')
   const worker = source('../src/domains/puzzle/solverWorker.js')
   const view = source('../src/domains/puzzle/PuzzleView.vue')
-  assert.match(store, /new Worker\(new URL\('\.\.\/domains\/puzzle\/solverWorker\.js', import\.meta\.url\), \{ type: 'module' \}\)/)
+  assert.match(store, /new Worker\(new URL\('\.\.\/\.\.\/domains\/puzzle\/solverWorker\.js', import\.meta\.url\), \{ type: 'module' \}\)/)
   assert.match(store, /const requestId = \+\+solveRequestId[\s\S]*activeSolve\?\.cancel\(\)/)
   assert.match(store, /requestId !== solveRequestId[\s\S]*return null/)
   assert.match(store, /if \(solving\.value\) return '正在按最新仓库状态计算方案'/)

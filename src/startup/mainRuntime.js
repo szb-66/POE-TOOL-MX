@@ -3,7 +3,7 @@ import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import ReleaseNotesContent from '../components/common/ReleaseNotesContent.vue'
 import { electronApi } from '../api/electron'
 import { useSettingsStore } from '../domains/settings/settingsStore'
-import { initShortcuts } from '../utils/scriptService'
+import { disposeShortcuts, initShortcuts } from '../utils/scriptService'
 import { usePoeAccountStore } from '../stores/poeAccount'
 import { useApplicationUpdateStore } from '../stores/applicationUpdate'
 import { useFeedbackRepliesStore } from '../stores/feedbackReplies'
@@ -178,6 +178,7 @@ async function startMainRuntime({ router }) {
       // 快捷键可触发后台操作，必须在持久化功能配置恢复完成后注册。
       await backgroundReady
       await settleSubsystem('feature-modules', async () => { warnings.push(...await featureRuntime.initialize()) }, warnings)
+      addDisposer(() => disposeShortcuts())
       await settleSubsystem('shortcuts', () => initShortcuts(), warnings)
     })(),
     settleSubsystem('devtools', () => electronApi.window.setDevToolsVisible(settingsStore.debugMode), warnings),

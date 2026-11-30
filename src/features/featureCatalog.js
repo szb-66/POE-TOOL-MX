@@ -21,6 +21,7 @@ export const FEATURE_CATALOG = Object.freeze([
   feature({ id: 'recipe', label: '配方', route: '/recipe', icon: 'ShoppingBag', relatedRoutes: Object.freeze(['/recipe', '/shop']) }),
   feature({ id: 'craft-planner', label: '模拟', route: '/craft-planner', icon: 'SetUp', relatedRoutes: Object.freeze(['/craft-planner']) }),
   feature({ id: 'price-check', label: '查价', route: '/price-check', icon: 'Coin', shortcutKeys: Object.freeze(['priceCheck']), relatedRoutes: Object.freeze(['/price-check']) }),
+  feature({ id: 'stash-valuation', label: '资产', route: '/stash-valuation', icon: 'DataAnalysis', relatedRoutes: Object.freeze(['/stash-valuation']) }),
   feature({ id: 'faustus', label: '浮士德', route: '/faustus', icon: 'PriceTag', relatedRoutes: Object.freeze(['/faustus']) }),
   feature({ id: 'puzzle', label: '过期赛季', route: '/puzzle', icon: 'Guide', relatedRoutes: Object.freeze(['/puzzle']) }),
   feature({ id: 'sanctum', label: '圣所', route: '/sanctum', icon: 'Guide', relatedRoutes: Object.freeze(['/sanctum']) }),

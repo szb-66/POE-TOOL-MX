@@ -224,8 +224,8 @@
           <el-alert v-else-if="conversationError" type="error" :closable="false" :title="conversationError" />
           <template v-if="conversationDetail">
             <div class="conversation-timeline">
-              <article class="conversation-message user"><header><strong>我 · 原始问题</strong><time>{{ formatDate(conversationDetail.feedback.createdAt) }}</time></header><h4>{{ conversationDetail.feedback.title }}</h4><p>{{ conversationDetail.feedback.body }}</p><div v-if="conversationDetail.feedback.attachments.length" class="message-attachments"><a v-for="file in conversationDetail.feedback.attachments" :key="file.name" :href="file.downloadUrl || undefined" target="_blank" rel="noopener noreferrer">{{ file.name }}</a></div></article>
-              <article v-for="message in conversationDetail.messages" :key="message.id" class="conversation-message" :class="message.authorRole"><header><strong>{{ message.authorRole === 'admin' ? '管理员' : '我' }}</strong><time>{{ formatDate(message.createdAt) }}</time></header><p>{{ message.body }}</p><div v-if="message.attachments.length" class="message-attachments"><a v-for="file in message.attachments" :key="file.name" :href="file.downloadUrl || undefined" target="_blank" rel="noopener noreferrer">{{ file.name }}</a></div></article>
+              <article class="conversation-message user"><header><strong>我 · 原始问题</strong><time>{{ formatDate(conversationDetail.feedback.createdAt) }}</time></header><h4>{{ conversationDetail.feedback.title }}</h4><p>{{ conversationDetail.feedback.body }}</p><div v-if="conversationDetail.feedback.attachments.length" class="message-attachments"><a v-for="(file, fileIdx) in conversationDetail.feedback.attachments" :key="file.id || file.token || `${file.name}-${fileIdx}`" :href="file.downloadUrl || undefined" target="_blank" rel="noopener noreferrer">{{ file.name }}</a></div></article>
+              <article v-for="message in conversationDetail.messages" :key="message.id" class="conversation-message" :class="message.authorRole"><header><strong>{{ message.authorRole === 'admin' ? '管理员' : '我' }}</strong><time>{{ formatDate(message.createdAt) }}</time></header><p>{{ message.body }}</p><div v-if="message.attachments.length" class="message-attachments"><a v-for="(file, fileIdx) in message.attachments" :key="file.id || file.token || `${file.name}-${fileIdx}`" :href="file.downloadUrl || undefined" target="_blank" rel="noopener noreferrer">{{ file.name }}</a></div></article>
             </div>
             <el-form class="reply-form" label-position="top" @submit.prevent="sendReply">
               <el-form-item label="继续回复"><el-input v-model="replyBody" type="textarea" :rows="5" maxlength="2000" show-word-limit placeholder="输入 1–2000 字回复" /></el-form-item>
@@ -301,6 +301,7 @@ const puzzleEvidenceLoading = ref(false)
 const puzzleEvidenceError = ref('')
 let removeProgressListener = null
 let removeReplyProgressListener = null
+let conversationRequestId = 0
 
 const {
   diagnosticsExporting,
@@ -522,21 +523,31 @@ async function openConversation(id) {
   replyBody.value = ''
   replyAttachments.value = []
   replyClientMessageId.value = ''
+  replyError.value = ''
   await loadConversation(id)
-  if (conversationDetail.value) {
+  if (selectedFeedbackId.value === id && conversationDetail.value) {
     const listItem = conversationItems.value.find(item => item.id === id)
     feedbackRepliesStore.markSeen(id, listItem?.adminReplyCount, listItem?.lastMessageAuthor)
   }
 }
 async function loadConversation(id) {
   if (!id) return
+  const requestId = ++conversationRequestId
   conversationLoading.value = true; conversationError.value = ''
   try {
     const result = await electronApi.feedback.conversation(id)
+    if (requestId !== conversationRequestId || selectedFeedbackId.value !== id) return
     if (!result?.success) throw new Error(result?.error || '会话加载失败')
     conversationDetail.value = result.conversation
-  } catch (error) { conversationError.value = error.message }
-  finally { conversationLoading.value = false }
+  } catch (error) {
+    if (requestId === conversationRequestId && selectedFeedbackId.value === id) {
+      conversationError.value = error.message
+    }
+  } finally {
+    if (requestId === conversationRequestId) {
+      conversationLoading.value = false
+    }
+  }
 }
 async function pickReplyAttachments() {
   replyError.value = ''
@@ -549,17 +560,32 @@ async function pickReplyAttachments() {
 }
 function removeReplyAttachment(token) { replyAttachments.value = replyAttachments.value.filter(item => item.token !== token) }
 async function sendReply() {
-  if (replySending.value || !selectedFeedbackId.value || !replyBody.value.trim()) return
+  const targetFeedbackId = selectedFeedbackId.value
+  if (replySending.value || !targetFeedbackId || !replyBody.value.trim()) return
   replySending.value = true; replyError.value = ''; replyProgress.value = { phase: 'authenticating' }
   if (!replyClientMessageId.value) replyClientMessageId.value = crypto.randomUUID()
+  const body = replyBody.value
+  const attachmentTokens = replyAttachments.value.map(item => item.token)
+  const clientMessageId = replyClientMessageId.value
   try {
-    const result = await electronApi.feedback.reply({ feedbackId: selectedFeedbackId.value, clientMessageId: replyClientMessageId.value, body: replyBody.value, attachmentTokens: replyAttachments.value.map(item => item.token) })
-    if (!result?.success) { replyError.value = result?.error || '回复发送失败'; return }
-    feedbackRepliesStore.reactivate(selectedFeedbackId.value)
-    replyBody.value = ''; replyAttachments.value = []; replyClientMessageId.value = ''
-    await Promise.all([loadConversation(selectedFeedbackId.value), loadConversations()])
-  } catch { replyError.value = '回复发送失败，请检查网络后重试' }
-  finally { replySending.value = false; replyProgress.value = null }
+    const result = await electronApi.feedback.reply({ feedbackId: targetFeedbackId, clientMessageId, body, attachmentTokens })
+    if (!result?.success) {
+      if (selectedFeedbackId.value === targetFeedbackId) replyError.value = result?.error || '回复发送失败'
+      return
+    }
+    feedbackRepliesStore.reactivate(targetFeedbackId)
+    if (selectedFeedbackId.value === targetFeedbackId) {
+      replyBody.value = ''; replyAttachments.value = []; replyClientMessageId.value = ''
+    }
+    await Promise.all([
+      selectedFeedbackId.value === targetFeedbackId ? loadConversation(targetFeedbackId) : Promise.resolve(),
+      loadConversations()
+    ])
+  } catch {
+    if (selectedFeedbackId.value === targetFeedbackId) replyError.value = '回复发送失败，请检查网络后重试'
+  } finally {
+    replySending.value = false; replyProgress.value = null
+  }
 }
 
 watch(diagnosticCapture, capture => {
@@ -582,6 +608,7 @@ onMounted(() => {
 watch(() => route.query.feedbackId, (id) => { void focusFeedbackFromQuery(id) }, { immediate: true })
 
 onBeforeUnmount(() => {
+  conversationRequestId += 1
   removeProgressListener?.()
   removeProgressListener = null
   removeReplyProgressListener?.()

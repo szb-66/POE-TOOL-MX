@@ -27,7 +27,7 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
 import RegexPresetSelector from './RegexPresetSelector.vue'
 import RegexResultCard from './RegexResultCard.vue'
@@ -45,8 +45,22 @@ import { generateVendorRegex } from './vendorRegex.js'
 const store = useRegexPresetStore()
 const vendor = computed(() => store.currentVendorPreset.vendor)
 const result = computed(() => localizedResultState(generateVendorRegex(vendor.value, currentServer.language, localization.revision.value ? localization.aliases.value : null), localization))
-let saveTimer
-watch(vendor, () => { clearTimeout(saveTimer); saveTimer = setTimeout(store.save, 250) }, { deep: true })
+let saveTimer = null
+watch(vendor, () => {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    store.save()
+  }, 250)
+}, { deep: true })
+
+onBeforeUnmount(() => {
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    store.save()
+  }
+})
 
 async function copy() {
   if (!result.value.regex) return

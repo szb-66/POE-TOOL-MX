@@ -26,6 +26,12 @@ const required = [
   path.join(resourcesRoot, 'bag_auto_stash_template.py'),
   path.join(resourcesRoot, 'chaos_recipe_pick_template.py'),
   path.join(resourcesRoot, 'stash_pickup_template.py'),
+  path.join(resourcesRoot, 'poe_runtime_common.py'),
+  path.join(resourcesRoot, 'interface_titles.py'),
+  path.join(resourcesRoot, 'crafting_template.py'),
+  path.join(resourcesRoot, 'map_rolling_template.py'),
+  path.join(resourcesRoot, 'foreground_watcher.py'),
+  path.join(resourcesRoot, 'chart_mods_probe.py'),
   path.join(resourcesRoot, 'combat_assist_template.py'),
   path.join(resourcesRoot, 'price_copy_helper.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'host.py'),
@@ -35,6 +41,7 @@ const required = [
     'src/assets/scripts/interface_titles.py',
     'src/assets/scripts/foreground_watcher.py',
     'src/assets/scripts/chart_mods_probe.py',
+    'src/assets/scripts/poe_runtime_common.py',
     'src/assets/images/sanctum-calibration/**/*',
     'electron/assets/sanctum/currency/**/*'
   ], { cwd: projectRoot }).map(file => path.join(resourcesRoot, 'app.asar.unpacked', file))

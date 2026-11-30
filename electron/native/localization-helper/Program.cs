@@ -84,13 +84,38 @@ public static class Program {
     }
     internal static void Progress(string phase,int completed,int total) => Console.WriteLine(JsonSerializer.Serialize(new{protocolVersion=1,type="progress",phase,completed,total},Json));
     internal static string GameVersion(string game) {
-        string file=Path.Combine(game,"logs","LatestClient.txt"); if(!File.Exists(file))file=Path.Combine(game,"logs","Client.txt");
-        if(File.Exists(file)) return VersionFromLog(File.ReadAllText(file));
+        foreach (string name in new[] { "LatestClient.txt", "Client.txt" }) {
+            string file = Path.Combine(game, "logs", name);
+            if (!File.Exists(file)) continue;
+            string? tail = ReadLogTail(file);
+            if (tail == null) continue;
+            string version = VersionFromLog(tail);
+            if (version != "unverified") return version;
+        }
         return "unverified";
     }
+    internal static string? ReadLogTail(string file, int maxBytes = 2 * 1024 * 1024) {
+        try {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long length = stream.Length;
+            int toRead = (int)Math.Min(length, maxBytes);
+            if (toRead <= 0) return "";
+            if (length > toRead) stream.Seek(-toRead, SeekOrigin.End);
+            byte[] buffer = new byte[toRead];
+            int totalRead = 0;
+            while (totalRead < toRead) {
+                int read = stream.Read(buffer, totalRead, toRead - totalRead);
+                if (read <= 0) break;
+                totalRead += read;
+            }
+            return new UTF8Encoding(false, false).GetString(buffer, 0, totalRead);
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            return null;
+        }
+    }
     internal static string VersionFromLog(string log) {
-        var matches=Regex.Matches(log,@"(?:release|poe1_production2_tc)/tags/([a-zA-Z0-9._-]+)");
-        return matches.Count>0 ? matches[^1].Groups[1].Value : "unverified";
+        var matches = Regex.Matches(log, @"(?:release|poe1_production2_tc)/tags/([a-zA-Z0-9._-]+)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+        return matches.Count > 0 ? matches[^1].Groups[1].Value : "unverified";
     }
     private static GameTransaction Transaction(JsonObject request) => new(request["gameDirectory"]!.GetValue<string>(),request["storageRoot"]!.GetValue<string>(),request["configPath"]?.GetValue<string>(),request["legacyGameDirectory"]?.GetValue<string>());
     private static object Export(JsonObject request) {

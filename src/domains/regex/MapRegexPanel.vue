@@ -94,7 +94,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleClose, CirclePlus, Search } from '@element-plus/icons-vue'
 import { ElButton } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
@@ -130,8 +130,22 @@ const selectedAffixes = computed(() => [
   ...config.value.excludeAffixIds.map(id => ({ ...MAP_REGEX_AFFIXES.find(item => item.id === id), kind: 'exclude' }))
 ].filter(item => item.id))
 
-let saveTimer
-watch(config, () => { clearTimeout(saveTimer); saveTimer = setTimeout(store.save, 250) }, { deep: true })
+let saveTimer = null
+watch(config, () => {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    store.save()
+  }, 250)
+}, { deep: true })
+
+onBeforeUnmount(() => {
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    store.save()
+  }
+})
 
 function toggleAffix(id, kind) {
   const own = kind === 'include' ? config.value.includeAffixIds : config.value.excludeAffixIds

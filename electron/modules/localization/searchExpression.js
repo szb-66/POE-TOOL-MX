@@ -1,5 +1,14 @@
 import { escapeRegexText, shortestSafeExpression, shortestEnglishExpression } from '../../../shared/compactExpression.js'
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import {
+  DEFAULT_INTERNATIONAL_BUILTIN_ROOT,
+  getLoadedCraftingDataset,
+  getSharedInternationalItemStatPatterns,
+  loadSharedCraftingDataset,
+  registerInternationalItemStatPatterns,
+  shapeItemStatPattern
+} from '../crafting/dataRepository.js'
 
 const tokens = /\{(\d+)(?::([^}]+))?\}|#/g
 const han = /[\u3400-\u9fff]/u
@@ -8,17 +17,31 @@ const keys = text => {
   let sequential = 0
   return [...new Set([...String(text).matchAll(tokens)].map(match => match[1] ?? String(sequential++)))].sort().join(',')
 }
-const shape = text => String(text).replace(tokens, '#').replace(/\(?[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\)?/g, '#')
-  .replace(/[+\-]?\d+(?:\.\d+)?/g, '#').replace(/[+\-]#/g, '#').replace(/\s+/g, ' ').trim().toLowerCase()
-let itemPatterns
+const shape = shapeItemStatPattern
+let injectedItemPatterns = null
+
+export function setItemStatPatterns(patterns) {
+  injectedItemPatterns = patterns ? new Set(patterns) : null
+}
+
+export async function warmItemStatPatterns(root = DEFAULT_INTERNATIONAL_BUILTIN_ROOT) {
+  const existing = injectedItemPatterns || getSharedInternationalItemStatPatterns()
+  if (existing) return existing
+  await loadSharedCraftingDataset(root)
+  return getSharedInternationalItemStatPatterns() || new Set()
+}
+
 function itemStatPatterns() {
-  if (itemPatterns) return itemPatterns
-  // Merchant searches operate on the international equipment catalogue, not monster/skill/map descriptions.
-  const dataset = JSON.parse(readFileSync(new URL('../../assets/crafting-data-international/dataset.json', import.meta.url), 'utf8'))
-  const texts = dataset.modifierFamilies.flatMap(family => family.entries.flatMap(entry => [entry.effectKey, ...entry.tiers.map(tier => tier.text)]))
-  for (const family of [...dataset.eldritchImplicitFamilies, ...dataset.corruptedImplicitFamilies]) texts.push(family.effectKey, ...family.tiers.map(tier => tier.text))
-  itemPatterns = new Set(texts.filter(Boolean).map(shape))
-  return itemPatterns
+  if (injectedItemPatterns) return injectedItemPatterns
+  const shared = getSharedInternationalItemStatPatterns()
+  if (shared) return shared
+  const loadedDataset = getLoadedCraftingDataset(DEFAULT_INTERNATIONAL_BUILTIN_ROOT)
+  if (loadedDataset) return registerInternationalItemStatPatterns(loadedDataset)
+  // Standalone cold fallback (e.g. unit tests calling localizedSearchExpression without CraftingDataRepository.initialize()).
+  // Extracts only the lightweight Set<string> of shaped patterns and drops the parsed JSON immediately.
+  const file = path.join(DEFAULT_INTERNATIONAL_BUILTIN_ROOT, 'dataset.json')
+  const parsed = JSON.parse(readFileSync(file, 'utf8'))
+  return registerInternationalItemStatPatterns(parsed)
 }
 
 function render(text, values = new Map(), sample = '987654') {

@@ -1,4 +1,4 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { electronApi } from '../api/electron.js'
@@ -53,6 +53,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   let removeOverlayListener = null
   let removeSettingsListener = null
   let removeCatalogListener = null
+  let disposeOverlayListeners = null
   let settingsRevision = 0
   let settingsCommitQueue = Promise.resolve()
 
@@ -303,7 +304,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   }
 
   function listenOverlay() {
-    if (removeOverlayListener) return removeOverlayListener
+    if (disposeOverlayListeners) return disposeOverlayListeners
     removeOverlayListener = electronApi.priceCheck.onOverlayState((snapshot) => {
       overlayState.value = snapshot
       if (snapshot?.model) model.value = snapshot.model
@@ -323,14 +324,16 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     void electronApi.priceCheck.getOverlayState().then((response) => {
       if (response?.success) overlayState.value = response.data
     })
-    return () => {
+    disposeOverlayListeners = () => {
       removeOverlayListener?.()
       removeOverlayListener = null
       removeSettingsListener?.()
       removeSettingsListener = null
       removeCatalogListener?.()
       removeCatalogListener = null
+      disposeOverlayListeners = null
     }
+    return disposeOverlayListeners
   }
 
   account.onLeagueChanged(async () => {

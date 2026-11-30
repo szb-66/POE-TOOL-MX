@@ -8,7 +8,7 @@ import { readFileSync as _m0_readFileSync } from 'node:fs'
 import { fileURLToPath as _m0_fileURLToPath } from 'node:url'
 import { spawnSync as _m0_spawnSync } from 'node:child_process'
 import { pythonPath as _m0_pythonPath } from './helpers/python.js'
-import { generatePythonScript as _m0_generatePythonScript, generateMapRollingScript as _m0_generateMapRollingScript } from '../src/utils/pythonScriptGenerator.js'
+import { buildCraftingRuntimeConfig as _m0_buildCraftingRuntimeConfig, buildMapRollingRuntimeConfig as _m0_buildMapRollingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 import { CraftingDataRepository as _m0_CraftingDataRepository } from '../electron/modules/crafting/dataRepository.js'
 import { getServer as _m0_getServer } from '../shared/serverMode.js'
 import { searchMapAffixSuggestions as _m0_searchMapAffixSuggestions } from '../src/utils/mapAffixSuggestions.js'
@@ -33,8 +33,8 @@ await (async () => {
   const fileURLToPath = _m0_fileURLToPath
   const spawnSync = _m0_spawnSync
   const pythonPath = _m0_pythonPath
-  const generatePythonScript = _m0_generatePythonScript
-  const generateMapRollingScript = _m0_generateMapRollingScript
+  const buildCraftingRuntimeConfig = _m0_buildCraftingRuntimeConfig
+  const buildMapRollingRuntimeConfig = _m0_buildMapRollingRuntimeConfig
   const CraftingDataRepository = _m0_CraftingDataRepository
   const getServer = _m0_getServer
   const searchMapAffixSuggestions = _m0_searchMapAffixSuggestions
@@ -110,13 +110,21 @@ test('词典搜索别名保持数字参数并排除哈希错误和歧义身份',
 test('可信汉化快照用于两类制作脚本的准确通货预检', () => {
   const runtime = new LocalizationRuntime({ serverId: 'international', entries: () => entries, revision: () => 'r1' })
   const config = { serverId: 'international', localizationSnapshot: runtime.snapshot(), globalShortcuts: { end: 'F12' }, filePaths: {}, currencyPositions: {}, itemPosition: { x: 1, y: 2 }, actionPosition: { x: 3, y: 4 }, preset: { moduleTwo: {}, moduleThree: {}, moduleEldritch: {} }, mapConfig: { method: 'alchemy', match: {} }, inventory: {} }
-  for (const [generate, template] of [[generatePythonScript, source('crafting_template.py')], [generateMapRollingScript, source('map_rolling_template.py')]]) {
-    const script = generate(config, template)
-    const assignment = script.match(/^currency_expected_names = (.+)$/m)[1].replace(/\s+#.*$/, '')
-    const helpers = block(template, 'CURRENCY_NAMES =', 'def fail_currency_preflight(')
-    const result = python(`import json\n${helpers}\ncurrency_expected_names = ${assignment}\nprint(json.dumps([currency_identity_matches('chaos', name) for name in ['Chaos Orb','混沌石','混沌石[0.4c]','神圣石','Fake Chaos Orb']]))`)
+  for (const [buildConfig, filename] of [[buildCraftingRuntimeConfig, 'crafting_template.py'], [buildMapRollingRuntimeConfig, 'map_rolling_template.py']]) {
+    const runtimeConfig = buildConfig(config)
+    const templatePath = fileURLToPath(new URL(`../src/assets/scripts/${filename}`, import.meta.url))
+    const result = python(`import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('tpl', ${JSON.stringify(templatePath)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
+print(json.dumps([mod.currency_identity_matches('chaos', name) for name in ['Chaos Orb','混沌石','混沌石[0.4c]','神圣石','Fake Chaos Orb']]))`)
     assert.deepEqual(result, [true, true, true, false, false])
-    assert.equal(python(`import json\ncompile(${JSON.stringify(script)}, 'generated.py', 'exec')\nprint('true')`), true)
+    assert.equal(python(`import ast
+with open(${JSON.stringify(templatePath)}, encoding='utf-8') as f:
+    ast.parse(f.read(), ${JSON.stringify(filename)})
+print('true')`), true)
   }
 })
 
@@ -195,6 +203,90 @@ print(json.dumps(results))
     ['Contract: Prohibited Library', 1, 0, 0], ['Contract: Prohibited Library', 1, 0, 0],
     ['Expedition Logbook', 1, 0, 0], ['Censer Relic', 1, 0, 0], ['Chaos Orb', 1, 0, 0],
     [null, 0, 1, 0], [null, 0, 1, 0], [null, 0, 0, 1], [null, 0, 0, 1], [null, 0, 0, 1], [null, 0, 0, 1]
+  ])
+})
+
+test('国际服入库支持未进旧词库的新增可堆叠通货（含開創者的崇高石）且保持黑名单安全门禁', () => {
+  const runtime = new LocalizationRuntime({ serverId: 'international', revision: () => 'r1', entries: () => [entry('Chaos Orb', '混沌石')] })
+  const file = fileURLToPath(new URL('../src/assets/scripts/bag_auto_stash_template.py', import.meta.url))
+  const originatorText = [
+    '物品类别: 可堆叠通货',
+    '稀 有 度: 通货',
+    '開創者的崇高石',
+    '--------',
+    '堆叠数量: 1 / 20',
+    '--------',
+    '移除一條隨機的後綴，並為一個稀有地圖物品添加一條隨機的',
+    '稀有限定詞綴',
+    '--------',
+    '右鍵點擊此物品，再左鍵點擊一張地圖來使用。'
+  ].join('\n')
+  const primordialText = '物品类别: 可堆叠通货\n稀 有 度: 通货\n遠古崇高石\n--------\n堆叠数量: 2 / 20'
+  const futureCurrencyText = '物品类别: 可堆叠通货\n稀 有 度: 通货\n未來新通貨\n--------\n堆叠数量: 1 / 20'
+  const cases = [
+    { text: originatorText },
+    { text: originatorText, rules: [{ field: 'name', keyword: 'Portal Scroll', matchMode: 'exact' }] },
+    { text: originatorText, rules: [{ field: 'name', keyword: 'Exalted Orb', matchMode: 'contains' }] },
+    { text: originatorText, rules: [{ field: 'name', keyword: '開創者的崇高石', matchMode: 'exact' }] },
+    { text: originatorText, rules: [{ field: 'category', keyword: '可堆叠通货', matchMode: 'exact' }] },
+    { text: primordialText },
+    { text: futureCurrencyText },
+    { text: futureCurrencyText, rules: [{ field: 'name', keyword: '未來新通貨', matchMode: 'exact' }] },
+    { text: futureCurrencyText, rules: [{ field: 'category', keyword: 'Stackable Currency', matchMode: 'exact' }] },
+    { text: futureCurrencyText, rules: [{ field: 'name', keyword: 'Exalted Orb', matchMode: 'contains' }] },
+    { text: futureCurrencyText, rules: [{ field: 'name', keyword: 'Exalted Orb', matchMode: 'contains', enabled: false }] }
+  ]
+  const input = JSON.stringify({ snapshot: runtime.snapshot(), cases })
+  const result = python(`
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(file)})
+bag = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bag)
+bag.is_game_foreground = lambda: True
+bag.time.sleep = lambda _: None
+class Controller:
+    def __init__(self, config): self.copied = False
+    def move(self, x, y): return True
+    def copy_item_text(self):
+        if self.copied: return "empty", ""
+        self.copied = True
+        return "copied", case["text"]
+    def ctrl_click(self): return True
+    def release_all(self): pass
+bag.InputController = Controller
+data = json.loads(${JSON.stringify(input)})
+results = []
+for case in data["cases"]:
+    events = {}
+    bag.emit = lambda name, **payload: events.update({name: payload})
+    bag.run_stash({"localizationSnapshot": data["snapshot"], "blacklist": case.get("rules", [])})
+    item = events.get("stash-item-transferred", {}).get("item", {})
+    stats = events["stash-completed"]
+    results.append({
+        "name": item.get("name"),
+        "zhName": item.get("zhName"),
+        "rarity": item.get("rarity"),
+        "category": item.get("category"),
+        "hasUnresolvedFlag": "unresolvedLocalizedName" in item,
+        "stashed": stats["stashedSlots"],
+        "blacklisted": stats["blacklistedSlots"],
+        "unreadable": stats["unreadableSlots"]
+    })
+print(json.dumps(results, ensure_ascii=False))
+`)
+  assert.deepEqual(result, [
+    { name: "Originator's Exalted Orb", zhName: '開創者的崇高石', rarity: 'Currency', category: 'Stackable Currency', hasUnresolvedFlag: false, stashed: 1, blacklisted: 0, unreadable: 0 },
+    { name: "Originator's Exalted Orb", zhName: '開創者的崇高石', rarity: 'Currency', category: 'Stackable Currency', hasUnresolvedFlag: false, stashed: 1, blacklisted: 0, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 1, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 1, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 1, unreadable: 0 },
+    { name: "Primordial Exalted Orb", zhName: '遠古崇高石', rarity: 'Currency', category: 'Stackable Currency', hasUnresolvedFlag: false, stashed: 1, blacklisted: 0, unreadable: 0 },
+    { name: '未來新通貨', zhName: '未來新通貨', rarity: 'Currency', category: 'Stackable Currency', hasUnresolvedFlag: false, stashed: 1, blacklisted: 0, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 1, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 1, unreadable: 0 },
+    { name: null, zhName: null, rarity: null, category: null, hasUnresolvedFlag: false, stashed: 0, blacklisted: 0, unreadable: 1 },
+    { name: '未來新通貨', zhName: '未來新通貨', rarity: 'Currency', category: 'Stackable Currency', hasUnresolvedFlag: false, stashed: 1, blacklisted: 0, unreadable: 0 }
   ])
 })
 

@@ -3,13 +3,13 @@ import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import { currentServer } from '@/utils/serverContext.js'
-import { createFaustusConfigRepository, createFaustusRunSnapshot } from '@/utils/faustusConfig.js'
+import { createFaustusConfigRepository, createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
 import {
   FAUSTUS_CURRENCY,
   getFaustusWithdrawOverlapHint,
   normalizeFaustusConfig,
   validateFaustusConfig
-} from '@/utils/faustusPricing.js'
+} from '../../../shared/faustusPricing.js'
 
 function unwrap(response, fallback = '浮士德操作失败') {
   if (response?.success) return response.data

@@ -410,7 +410,7 @@ import {
   BAG_SPEED_MODES,
   BAG_SPEED_MODE_LABELS,
   INVENTORY_LAYOUT
-} from '@/utils/bagConfig'
+} from '../../../shared/bagConfig.js'
 import {
   collectBagConfigurationIssues,
   collectJunfengConfigurationIssues,

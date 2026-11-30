@@ -65,7 +65,7 @@ test('永火接收舱老配置一次性迁移将开关默认关闭并保留模�
 test('启动速度优化：界面检测 store 不在启动时群发 IPC，君锋镇精简启动无训练或校准加载', () => {
   const detectionStore = source('src/stores/interfaceDetection.js')
   const junfengStore = source('src/stores/junfeng.js')
-  const windowManager = source('electron/modules/window/manager.js')
+  const windowManager = source('electron/modules/window/bagOverlay.js')
 
   assert.doesNotMatch(detectionStore, /\n\s*save\(\)\s*\n\s*return \{/)
   assert.doesNotMatch(junfengStore, /loadCorrections|loadTrainingStatus|loadTrainingSessions/)

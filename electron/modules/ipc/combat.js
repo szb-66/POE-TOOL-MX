@@ -1,8 +1,9 @@
 /** 战斗辅助 IPC：管理独立自动喝药进程、像素采样、安全区自动暂停与一键回城。 */
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import { spawn } from 'child_process'
 import fs from 'fs'
 import path from 'path'
+import { fileURLToPath } from 'node:url'
 import {
   createDefaultCombatAreaGate,
   evaluateCombatAreaGate,
@@ -11,16 +12,21 @@ import {
   validatePortalAssist,
   validatePotionAssist
 } from '../../../shared/combatAssist.js'
-import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
+import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
 
-const COMBAT_SCRIPT_TEMPLATE = new URL('../../../src/assets/scripts/combat_assist_template.py', import.meta.url)
+const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTO_PAUSE_START_WAIT_MS = 800
+const RUN_ONCE_TIMEOUT_MS = 15000
 
 let potionProcess = null
 let loopProcess = null
 let portalProcess = null
+let startingPotion = false
+let startingLoop = false
+let startingPortal = false
 let processTools = null
 let clientEventsService = null
 let unsubscribeClientEvents = null
@@ -34,8 +40,27 @@ let latestAutomationTiming = pythonAutomationTiming()
 let autoPauseInSafeZone = true
 let latestAreaGate = createDefaultCombatAreaGate()
 
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
 function isAlive(processRef) {
   return Boolean(processRef && !processRef.killed && processRef.exitCode === null)
+}
+
+function resolveCombatScriptPath() {
+  const candidates = app?.isPackaged
+    ? [
+        path.join(process.resourcesPath || '', 'combat_assist_template.py'),
+        path.join(process.resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'scripts', 'combat_assist_template.py')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/scripts/combat_assist_template.py'),
+        ...(typeof app?.getAppPath === 'function' ? [path.join(app.getAppPath(), 'src/assets/scripts/combat_assist_template.py')] : [])
+      ]
+  const found = candidates.find(candidate => candidate && fs.existsSync(candidate))
+  if (!found) throw new Error('战斗辅助脚本不存在')
+  return found
 }
 
 function sendStatus(window, payload) {
@@ -86,7 +111,7 @@ function writeJsonAtomically(filePath, value) {
     fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2), 'utf8')
     fs.renameSync(temporaryPath, filePath)
   } catch (error) {
-    try { fs.unlinkSync(temporaryPath) } catch {}
+    try { fs.unlinkSync(temporaryPath) } catch { /* 临时文件可能尚未生成或已被移除 */ }
     throw error
   }
 }
@@ -140,25 +165,20 @@ function spawnCombatProcess({ mode, config, suffix, origin, onStatus, onFailed, 
     fallbackSpawn: spawn
   })
   const send = payload => onStatus(origin ? { ...payload, origin } : payload)
-  let outputBuffer = ''
-  child.stdout.on('data', data => {
-    outputBuffer += data.toString('utf8')
-    const lines = outputBuffer.split(/\r?\n/)
-    outputBuffer = lines.pop() || ''
-    for (const line of lines) {
-      if (!line.startsWith('EVENT ')) continue
-      try {
-        send({ running: true, ...JSON.parse(line.slice(6)) })
-      } catch {
-        // 忽略单行格式错误，进程继续运行
-      }
-    }
-  })
-  child.stderr.on('data', data => {
-    send({ running: true, event: 'error', error: data.toString('utf8').trim() })
+  const parseOutput = createEventLineParser(
+    event => send({ running: true, ...event }),
+    () => {}
+  )
+  child.stdout?.on('data', parseOutput)
+  child.stderr?.on('data', data => {
+    const message = String(data).trim()
+    if (message) send({ running: true, event: 'error', error: message })
   })
   child.on('error', error => onFailed(error))
-  child.on('close', code => onClosed(code))
+  child.on('close', code => {
+    parseOutput.flush()
+    onClosed(code)
+  })
   return { child, configPath }
 }
 
@@ -228,7 +248,11 @@ export function updateCombatAutomationTiming(value = {}) {
     return normalized
   } catch (error) {
     for (const [configPath, config] of written) {
-      try { writeJsonAtomically(configPath, combatRuntimeConfig(config, previous, latestAreaGate)) } catch {}
+      try {
+        writeJsonAtomically(configPath, combatRuntimeConfig(config, previous, latestAreaGate))
+      } catch (rollbackError) {
+        console.warn('[combat] 回滚战斗辅助时序配置失败:', rollbackError?.message || rollbackError)
+      }
     }
     throw error
   }
@@ -251,16 +275,14 @@ function normalizeValidLoopConfig(value) {
 
 function prepareFiles(fileWatcher, config, suffix) {
   const filePaths = fileWatcher.getFilePaths()
-  const scriptPath = path.join(filePaths.tempDir, 'combat_assist.py')
+  const scriptPath = resolveCombatScriptPath()
   const configPath = path.join(filePaths.tempDir, `combat_${suffix}_config.json`)
   fs.mkdirSync(filePaths.tempDir, { recursive: true })
-  // Even the read-only sampling IPC must never execute renderer-supplied Python.
-  fs.writeFileSync(scriptPath, fs.readFileSync(COMBAT_SCRIPT_TEMPLATE, 'utf8'), 'utf8')
   writeJsonAtomically(configPath, config)
   return { scriptPath, configPath }
 }
 
-function runOnce(pythonPath, scriptPath, mode, configPath) {
+function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONCE_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     const child = mode === 'portal'
       ? spawnOperationProcess({
@@ -274,25 +296,49 @@ function runOnce(pythonPath, scriptPath, mode, configPath) {
         })
       : spawn(pythonPath, [scriptPath, '--mode', mode, '--config', configPath], {
           shell: false,
+          windowsHide: true,
           env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
           stdio: ['ignore', 'pipe', 'pipe']
         })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', data => { stdout += data.toString('utf8') })
-    child.stderr.on('data', data => { stderr += data.toString('utf8') })
-    child.on('error', error => resolve({ success: false, error: error.message, child }))
+    if (mode === 'portal') portalProcess = child
+
+    const stdout = createTailBuffer()
+    const stderr = createTailBuffer()
+    let settled = false
+    const finish = (payload) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (mode === 'portal' && portalProcess === child) portalProcess = null
+      resolve(payload)
+    }
+
+    const timer = setTimeout(() => {
+      void stopPythonProcess(child, {
+        killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+      })
+      finish({ success: false, error: '操作执行超时，已强制中止进程', child })
+    }, Math.max(1000, Number(timeoutMs) || RUN_ONCE_TIMEOUT_MS))
+    timer.unref?.()
+
+    child.stdout?.on('data', data => stdout.append(data))
+    child.stderr?.on('data', data => stderr.append(data))
+    child.on('error', error => finish({ success: false, error: error.message, child }))
     child.on('close', code => {
-      const lines = stdout.trim().split(/\r?\n/).filter(Boolean)
+      const lines = stdout.toString().trim().split(/\r?\n/).filter(Boolean)
       let result = null
       try {
         result = lines.length ? JSON.parse(lines.at(-1)) : null
       } catch {
         result = null
       }
-      resolve({ ...(result || {}), success: result?.success ?? code === 0, error: result?.error || stderr.trim(), child })
+      finish({
+        ...(result || {}),
+        success: result?.success ?? code === 0,
+        error: result?.error || stderr.toString().trim(),
+        child
+      })
     })
-    if (mode === 'portal') portalProcess = child
   })
 }
 
@@ -306,14 +352,24 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
 
   ipcMain.handle('combat-start-potion', async (_event, payload) => {
+    if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
+      return { success: false, error: '自动喝药配置参数无效' }
+    }
     if (isAlive(potionProcess)) {
       return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
     }
+    if (startingPotion) {
+      return { success: false, busy: true, error: '自动喝药正在启动中，请勿重复触发' }
+    }
+    startingPotion = true
     try {
       const config = normalizeValidPotionConfig(payload.config)
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
       autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
+      if (isAlive(potionProcess)) {
+        return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
+      }
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'potion',
@@ -338,6 +394,8 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     } catch (error) {
       potionProcess = null
       return { success: false, error: error.message }
+    } finally {
+      startingPotion = false
     }
   })
 
@@ -368,7 +426,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       latestPotionConfig = config
       potionConfigRevision += 1
       if (gateChanged && loopConfigPath && latestLoopConfig) {
-        try { writeJsonAtomically(loopConfigPath, combatRuntimeConfig(latestLoopConfig, latestAutomationTiming, areaGate)) } catch {}
+        try {
+          writeJsonAtomically(loopConfigPath, combatRuntimeConfig(latestLoopConfig, latestAutomationTiming, areaGate))
+        } catch (syncError) {
+          console.warn('[combat] 同步循环按键安全区状态失败:', syncError?.message || syncError)
+        }
       }
       if (gateChanged || autoPauseInSafeZone !== previousAutoPause) {
         sendStatus(window, { event: 'area-gate', areaGate })
@@ -386,9 +448,16 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-start-loop', async (_event, payload) => {
+    if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
+      return { success: false, error: '循环按键配置参数无效' }
+    }
     if (isAlive(loopProcess)) {
       return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
     }
+    if (startingLoop) {
+      return { success: false, busy: true, error: '循环按键正在启动中，请勿重复触发' }
+    }
+    startingLoop = true
     try {
       const config = normalizeValidLoopConfig(payload.config)
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
@@ -396,6 +465,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       if (!validation.isValid) throw new Error(validation.errors[0] || '循环按键配置无效')
       autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
+      if (isAlive(loopProcess)) {
+        return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
+      }
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'loop',
@@ -421,6 +493,8 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     } catch (error) {
       loopProcess = null
       return { success: false, error: error.message }
+    } finally {
+      startingLoop = false
     }
   })
 
@@ -451,7 +525,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       latestLoopConfig = config
       loopConfigRevision += 1
       if (gateChanged && potionConfigPath && latestPotionConfig) {
-        try { writeJsonAtomically(potionConfigPath, combatRuntimeConfig(latestPotionConfig, latestAutomationTiming, areaGate)) } catch {}
+        try {
+          writeJsonAtomically(potionConfigPath, combatRuntimeConfig(latestPotionConfig, latestAutomationTiming, areaGate))
+        } catch (syncError) {
+          console.warn('[combat] 同步自动喝药安全区状态失败:', syncError?.message || syncError)
+        }
       }
       if (gateChanged || autoPauseInSafeZone !== previousAutoPause) {
         sendStatus(window, { event: 'area-gate', areaGate })
@@ -469,6 +547,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-sample-pixel', async (_event, payload) => {
+    if (!isPlainObject(payload)) return { success: false, error: '采样参数无效' }
     try {
       const point = { x: Number(payload?.point?.x), y: Number(payload?.point?.y) }
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return { success: false, error: '采样坐标无效' }
@@ -483,8 +562,15 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       return { success: false, error: error.message }
     }
   })
+
   ipcMain.handle('combat-execute-portal', async (_event, payload) => {
-    if (isAlive(portalProcess)) return { success: false, busy: true, error: '回城流程正在执行' }
+    if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
+      return { success: false, error: '回城配置参数无效' }
+    }
+    if (isAlive(portalProcess) || startingPortal) {
+      return { success: false, busy: true, error: '回城流程正在执行' }
+    }
+    startingPortal = true
     try {
       const config = normalizeCombatAssist(payload.config)
       const validation = validatePortalAssist(config)
@@ -501,8 +587,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     } catch (error) {
       portalProcess = null
       return { success: false, error: error.message }
+    } finally {
+      startingPortal = false
     }
   })
+
   ipcMain.handle('combat-stop-portal', async () => stopPortalAutomation())
 }
 

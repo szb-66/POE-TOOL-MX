@@ -18,7 +18,8 @@ import {
 } from './engine.js'
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
-import { normalizeAutomationTiming } from '../../../src/utils/operationDelay.js'
+import { installExternalLinkPolicy } from '../window/externalLinks.js'
+import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
 import { formatJunfengButtonLabel } from '../junfeng/progress.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -294,13 +295,14 @@ export class ChaosRecipeControlOverlay {
       show: false,
       hasShadow: false,
       webPreferences: {
-        preload: path.resolve(moduleDir, '../../preload.cjs'),
+        preload: path.resolve(moduleDir, '../../overlayPreload.cjs'),
         nodeIntegration: false,
         contextIsolation: true,
-        webSecurity: false
+        webSecurity: true
       }
     })
     const createdWindow = this.window
+    installExternalLinkPolicy(createdWindow.webContents, () => {})
     this.windowLoaded = false
     createdWindow.setAlwaysOnTop(true, 'screen-saver')
     createdWindow.on('close', () => this.finishDrag())

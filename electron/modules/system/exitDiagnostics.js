@@ -4,7 +4,7 @@ export function createExitDiagnostics({ app, log, processObject = process } = {}
   const windowSources = new WeakMap()
   const listeners = []
   function record(phase, source = firstSource || 'unknown', outcome = 'info', message = '') {
-    try { log?.record?.({ phase, outcome, reasonCode: source, message: `firstSource=${firstSource || 'unknown'} ${message}` }) } catch {}
+    try { log?.record?.({ phase, outcome, reasonCode: source, message: `firstSource=${firstSource || 'unknown'} ${message}` }) } catch { /* 诊断日志写入失败不得阻塞退出路径 */ }
   }
   function request(source = 'unknown') {
     if (!firstSource) firstSource = source

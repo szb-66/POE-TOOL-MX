@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Python 公共底座与 P0/P1 修复回归测试。"""
+
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest import mock
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = PROJECT_ROOT / "src" / "assets" / "scripts"
+HOST_DIR = PROJECT_ROOT / "src" / "assets" / "elevated-automation-host"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import poe_runtime_common as common  # noqa: E402
+import price_copy_helper  # noqa: E402
+import combat_assist_template  # noqa: E402
+import foreground_watcher  # noqa: E402
+import crafting_template  # noqa: E402
+import map_rolling_template  # noqa: E402
+
+
+def test_win32_ctypes_signatures():
+    if sys.platform != "win32":
+        return
+    api = common.get_win32_api()
+    assert api.user32.GetForegroundWindow.restype is wintypes.HWND
+    assert api.user32.VkKeyScanW.restype is ctypes.c_short
+    assert api.user32.GetAsyncKeyState.restype is ctypes.c_short
+    assert api.kernel32.OpenProcess.restype is wintypes.HANDLE
+    assert api.kernel32.OpenProcess.argtypes == [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    assert api.advapi32.OpenProcessToken.restype is wintypes.BOOL
+    assert api.advapi32.GetTokenInformation.restype is wintypes.BOOL
+    assert api.user32.GetWindowRect.restype is wintypes.BOOL
+
+
+def test_price_copy_helper_access_denied_returns_24():
+    if sys.platform == "win32":
+        # 验证 is_process_elevated 在 OpenProcess 返回 NULL 且 LastError=5 时返回 True
+        api = common.get_win32_api()
+        with mock.patch.object(api.kernel32, "OpenProcess", return_value=0):
+            with mock.patch.object(ctypes, "get_last_error", return_value=5):
+                assert common.is_process_elevated(99999) is True
+            with mock.patch.object(ctypes, "get_last_error", return_value=87):
+                assert common.is_process_elevated(99999) is None
+
+    # 验证 check_foreground_status 在标题匹配且目标提权（即使无法读取进程名）时返回 24
+    code = price_copy_helper.check_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 12345,
+        get_title=lambda _hwnd: "Path of Exile",
+        get_pid=lambda _hwnd: 4321,
+        get_process_name=lambda _pid: "",
+        check_elevated=lambda _pid: True,
+        get_targets=lambda: (("Path of Exile",), ("PathOfExile_x64.exe",)),
+    )
+    assert code == 24, f"expected 24 on elevated target with empty proc_name, got {code}"
+
+    # 进程名非游戏进程时应返回 23
+    code_other = price_copy_helper.check_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 12345,
+        get_title=lambda _hwnd: "Path of Exile Wiki - Chrome",
+        get_pid=lambda _hwnd: 4321,
+        get_process_name=lambda _pid: "chrome.exe",
+        check_elevated=lambda _pid: True,
+        get_targets=lambda: (("Path of Exile",), ("PathOfExile_x64.exe",)),
+    )
+    assert code_other == 23, f"expected 23 for non-game process, got {code_other}"
+
+
+def test_combat_vk_key_scan_rejects_unmappable():
+    if sys.platform != "win32":
+        return
+    assert combat_assist_template.key_to_virtual_code("a") == ord("A")
+    assert combat_assist_template.key_to_virtual_code("1") == ord("1")
+    assert combat_assist_template.key_to_virtual_code("f2") == 0x71
+    try:
+        combat_assist_template.key_to_virtual_code("中")
+        raise AssertionError("expected ValueError for unmappable character")
+    except ValueError:
+        pass
+
+
+def test_foreground_watcher_reads_title_once_per_poll():
+    if sys.platform != "win32":
+        return
+    calls = []
+    api = common.get_win32_api()
+    with mock.patch.object(api.user32, "GetForegroundWindow", return_value=1001):
+        with mock.patch.object(common, "window_title", side_effect=lambda h: (calls.append(h), "流放之路")[1]):
+            with mock.patch.object(common, "window_process_id", return_value=777):
+                with mock.patch.object(common, "window_process_name", return_value="pathofexile_x64.exe"):
+                    with mock.patch.object(common, "window_bounds", return_value={"left": 0, "top": 0, "right": 1920, "bottom": 1080}):
+                        game, title, reason, pname, bounds = foreground_watcher.foreground_game_state()
+    assert game is True and title == "流放之路" and reason == "game-foreground" and pname == "pathofexile_x64.exe"
+    assert len(calls) == 1, f"expected window_title called once, got {len(calls)}"
+
+
+def test_stash_pickup_mss_context_closes():
+    import stash_pickup_template
+    import numpy as np
+
+    events = []
+
+    class FakeMss:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *args):
+            events.append("exit")
+
+        def grab(self, rect):
+            events.append("grab")
+            return np.zeros((4, 4, 4), dtype=np.uint8)
+
+    with mock.patch.object(stash_pickup_template.mss, "mss", return_value=FakeMss()):
+        img = stash_pickup_template.capture({"left": 0, "top": 0, "width": 4, "height": 4})
+    assert img.shape == (4, 4, 3)
+    assert events == ["enter", "grab", "exit"], f"mss context not properly closed: {events}"
+
+
+def test_no_placeholders_or_bare_excepts_and_no_forbidden_tokens():
+    forbidden = re.compile(r"def (?:find_game_window|focus_game_window|activate_game_window)|\b(?:SetForegroundWindow|BringWindowToTop|AttachThreadInput)\b|activateGameWindow")
+    for path in sorted(SCRIPTS_DIR.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        assert not forbidden.search(text), f"forbidden window-activation token in {path.name}"
+        for lineno, line in enumerate(text.splitlines(), 1):
+            assert not re.match(r"^\s*except\s*:", line), f"bare except at {path.name}:{lineno}"
+        if path.name in ("crafting_template.py", "map_rolling_template.py"):
+            assert not re.search(r"\{\{[A-Z0-9_]+\}\}", text), f"remaining placeholder in {path.name}"
+
+
+def test_crafting_and_map_rolling_apply_runtime_config():
+    crafting_template.apply_runtime_config({
+        "schemaVersion": 1,
+        "mode": "items",
+        "serverId": "cn",
+        "language": "zh-CN",
+        "craftingKind": "general",
+        "dpiScaleFactor": 1.5,
+        "filePaths": {"itemInfoFile": "a.txt", "itemInfoResultFile": "b.json"},
+        "timing": {"operationDelayMs": 60, "fixedTiming": {"modifierSettleMs": 30, "keyHoldMs": 20}},
+        "shortcuts": {"stop": "Alt+3", "pynputStop": "<alt>+3"},
+        "positions": {"currencies": {"alteration": {"x": 10, "y": 20}}, "item": {"x": 100, "y": 200}, "action": {"x": 0, "y": 0}},
+        "requiredCurrencyTypes": ["alteration"],
+        "currencyExpectedNames": {"alteration": ["改造石", "Orb of Alteration"]},
+        "localizationSnapshot": {},
+        "stashTabSelection": {"enabled": False},
+        "batchConfig": {"enabled": False, "mode": "snapshot", "targets": [], "affixItemLevelRequirements": []},
+        "crafting": {
+            "checkInitialItem": True,
+            "affix": {"enabled": True, "mode": "alteration", "enableAugmentation": True, "enableRegal": False, "enableExalted": False, "enableBinding": False},
+            "socket": {"enabled": False, "socket": {"enabled": False, "count": 0}, "link": {"enabled": False, "count": 0}, "color": {"enabled": False, "red": 0, "green": 0, "blue": 0}},
+            "eldritch": {"enabled": False, "currency": ""},
+        },
+    })
+    assert crafting_template.dpi_scale_factor == 1.5
+    assert crafting_template.mouse_move_delay == 0.06
+    assert crafting_template.stop_shortcut == "Alt+3"
+    assert crafting_template._affix_enabled() is True
+    assert crafting_template._socket_enabled() is False
+
+    map_rolling_template.apply_runtime_config({
+        "schemaVersion": 1,
+        "mode": "map",
+        "serverId": "international",
+        "language": "en",
+        "dpiScaleFactor": 1.25,
+        "filePaths": {"itemInfoFile": "m.txt", "itemInfoResultFile": "mr.json"},
+        "timing": {"operationDelayMs": 50, "fixedTiming": {"stashSettleMs": 90}},
+        "shortcuts": {"stop": "F4", "pynputStop": "<f4>"},
+        "positions": {"currencies": {"alchemy": {"x": 30, "y": 40}}},
+        "requiredCurrencyTypes": ["alchemy"],
+        "currencyExpectedNames": {"alchemy": ["点金石", "Orb of Alchemy"]},
+        "localizationSnapshot": {},
+        "stashTabSelection": {"enabled": False},
+        "gridConfig": {"rows": 5, "cols": 12, "startX": 1, "startY": 2, "offsetX": 50, "offsetY": 50, "emptySlotThreshold": 5},
+        "mapConfig": {"targetKind": "atlas", "match": {"blacklist": [], "whitelist": [], "termExpansions": {}}},
+        "recoveryConfig": {},
+    })
+    assert map_rolling_template.dpi_scale_factor == 1.25
+    assert map_rolling_template.grid_config["emptySlotThreshold"] == 5
+    assert map_rolling_template.STASH_SETTLE_SECONDS == 0.09
+
+
+def test_stash_tab_selector_temp_cleanup():
+    with tempfile.TemporaryDirectory(prefix="selector-test-") as root:
+        fake_selector = Path(root) / "fake_selector.py"
+        fake_selector.write_text(
+            'import json\nprint("RESULT " + json.dumps({"success": True, "targetName": "通货", "scrollStep": 1}, ensure_ascii=False), flush=True)\n',
+            encoding="utf-8",
+        )
+        before_temp = set(os.listdir(tempfile.gettempdir()))
+        res = common.run_stash_tab_selector_subprocess(
+            mode="items",
+            stash_tab_selection={"enabled": True, "names": {"currency": "通货"}},
+            selector_script_path=str(fake_selector),
+            is_running_fn=lambda: True,
+            timeout_seconds=10.0,
+        )
+        after_temp = set(os.listdir(tempfile.gettempdir()))
+        assert res["success"] is True and res["targetName"] == "通货"
+        leftovers = [name for name in (after_temp - before_temp) if name.startswith("stash_tab_selector_")]
+        assert not leftovers, f"leftover temp selector dirs/files: {leftovers}"
+
+
+def test_parent_watchdog_triggers_on_child_parent_exit():
+    # 启动一个短命中间父进程，由它启动子进程；中间父进程立即退出，验证孙进程在 2 秒内自动退出
+    child_code = (
+        f"import sys, time; sys.path.insert(0, {str(SCRIPTS_DIR)!r}); "
+        "from poe_runtime_common import ParentWatchdog; "
+        "wd = ParentWatchdog(watch_parent_pid=True, watch_stdin=False, grace_seconds=0.05).start(); "
+        "print('READY', flush=True); "
+        "time.sleep(10)"
+    )
+    # 使用独立进程模拟父进程退出
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
+    child = subprocess.Popen(
+        [sys.executable, "-c", (
+            f"import sys, time; sys.path.insert(0, {str(SCRIPTS_DIR)!r}); "
+            "from poe_runtime_common import ParentWatchdog; "
+            f"ParentWatchdog(parent_pid={parent.pid}, watch_parent_pid=True, watch_stdin=False, grace_seconds=0.05).start(); "
+            "time.sleep(10)"
+        )],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    started = time.monotonic()
+    exit_code = child.wait(timeout=3.0)
+    elapsed = time.monotonic() - started
+    parent.wait(timeout=1.0)
+    assert exit_code == 0, f"expected watchdog exit 0, got {exit_code}"
+    assert elapsed < 2.5, f"watchdog took too long: {elapsed:.2f}s"
+
+
+def test_sanctum_calibration_webp():
+    try:
+        import cv2
+        import numpy as np
+        import sanctum_calibration_collection as scc
+    except ImportError:
+        return
+    ref1 = scc.reference_image(1)
+    ref2 = scc.reference_image(2)
+    assert ref1.shape[1] == 2048 and ref2.shape[1] == 2048
+    r1 = scc.analyze_calibration(ref1)["candidates"]
+    r2 = scc.analyze_calibration(ref2[33:])["candidates"]
+    keys = {item["key"] for item in r1 + r2}
+    for expected in ("sanctum-map", "mapRegion", "roomSize", "coinsRegion", "sanctum-map-hud", "mapResourcesRegion", "mapEffectIconsRegion", "sanctum-map-entry"):
+        assert expected in keys, f"missing expected calibration key {expected}, got {sorted(keys)}"
+
+
+def main():
+    test_win32_ctypes_signatures()
+    test_price_copy_helper_access_denied_returns_24()
+    test_combat_vk_key_scan_rejects_unmappable()
+    test_foreground_watcher_reads_title_once_per_poll()
+    test_stash_pickup_mss_context_closes()
+    test_no_placeholders_or_bare_excepts_and_no_forbidden_tokens()
+    test_crafting_and_map_rolling_apply_runtime_config()
+    test_stash_tab_selector_temp_cleanup()
+    test_parent_watchdog_triggers_on_child_parent_exit()
+    test_sanctum_calibration_webp()
+    print("poe_runtime_common_checks: OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

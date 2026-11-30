@@ -66,6 +66,11 @@ const routes = [
     component: pageLoaders['/price-check']
   },
   {
+    path: '/stash-valuation',
+    name: 'StashValuation',
+    component: pageLoaders['/stash-valuation']
+  },
+  {
     path: '/faustus',
     name: 'Faustus',
     component: pageLoaders['/faustus']

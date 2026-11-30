@@ -1,0 +1,689 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+import { featureAvailability, serverContext } from '../shared/serverMode.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import {
+  computeCategoryBreakdown,
+  computeTabBreakdown,
+  computeValuationSummary,
+  diffValuationSnapshots,
+  filterAndSortValuationItems,
+  recommendDefaultTabIds
+} from '../shared/stashValuation.js'
+import {
+  PoeNinjaPriceProvider,
+  buildPriceCatalog,
+  parseExchangeDetails,
+  parseExchangeOverview,
+  parseStashItemOverview
+} from '../electron/modules/stashValuation/priceProvider.js'
+import {
+  buildSellComparisonRows,
+  computeSellComparisonSummary,
+  evaluateSellComparisonItem,
+  formatTradeRatio,
+  inferExchangeTypeForItem,
+  isExchangeSellComparable
+} from '../shared/stashSellComparison.js'
+import {
+  StashValuationClient,
+  computeRateLimitDelayMs,
+  normalizeValuationStashTabs
+} from '../electron/modules/stashValuation/stashClient.js'
+import {
+  buildEnToZhNameMap,
+  valuateStashItems
+} from '../electron/modules/stashValuation/valuator.js'
+import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
+import { StashValuationService } from '../electron/modules/stashValuation/service.js'
+
+test('serverMode 与 IPC 门禁：stash-valuation 仅国际服开放，国服阻断', () => {
+  const intlCap = featureAvailability('international', 'stash-valuation')
+  const cnCap = featureAvailability('cn', 'stash-valuation')
+  assert.equal(intlCap.available, true)
+  assert.equal(cnCap.available, false)
+
+  const intlCtx = serverContext('international')
+  const cnCtx = serverContext('cn')
+  assert.equal(serverChannelFailure(intlCtx, 'stash-valuation:scan', false, []), null)
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:scan', false, [])?.code, 'SERVER_FEATURE_UNAVAILABLE')
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:cancel-scan', false, []), null)
+})
+
+test('poe.ninja exchange 与 stash/item 解析、D:C 汇率提取及核心通货补全', () => {
+  const exchangePayload = {
+    core: {
+      primary: 'chaos',
+      rates: { divine: 0.005 },
+      items: [
+        { id: 'chaos', name: 'Chaos Orb', image: '/gen/image/chaos.png' },
+        { id: 'divine', name: 'Divine Orb', image: '/gen/image/divine.png' }
+      ]
+    },
+    items: [
+      { id: 'accelerating-catalyst', name: 'Accelerating Catalyst', image: '/gen/image/cat.png', category: 'Catalysts' }
+    ],
+    lines: [
+      { id: 'accelerating-catalyst', primaryValue: 2.5, volumePrimaryValue: 500, sparkline: { totalChange: 12.4 } }
+    ]
+  }
+  const parsed = parseExchangeOverview(exchangePayload, 'currency')
+  assert.equal(parsed.chaosPerDivine, 200)
+  const cat = parsed.entries.find((e) => e.name === 'Accelerating Catalyst')
+  assert.equal(cat.category, 'catalyst')
+  assert.equal(cat.chaosValue, 2.5)
+  assert.equal(cat.icon, 'https://web.poecdn.com/gen/image/cat.png')
+  assert.ok(parsed.entries.some((e) => e.name === 'Chaos Orb' && e.chaosValue === 1))
+  assert.ok(parsed.entries.some((e) => e.name === 'Divine Orb' && e.chaosValue === 200))
+
+  const uniqueLines = parseStashItemOverview(
+    {
+      lines: [
+        { name: 'Mageblood', baseType: 'Heavy Belt', chaosValue: 22000, listingCount: 150, sparkLine: { totalChange: 3.2 } },
+        { name: 'Mageblood', baseType: 'Heavy Belt', variant: '5 Flasks', chaosValue: 600000, listingCount: 1 }
+      ]
+    },
+    { type: 'UniqueAccessory', category: 'unique', confidence: 'estimated', kind: 'unique' }
+  )
+  assert.equal(uniqueLines.length, 2)
+  assert.equal(uniqueLines[0].lowConfidence, false)
+  assert.equal(uniqueLines[1].lowConfidence, true)
+})
+
+test('PoeNinjaPriceProvider 缓存命中、冷却与部分分类失败降级', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-val-price-'))
+  try {
+    let calls = 0
+    const mockFetch = async (url) => {
+      calls += 1
+      if (url.includes('type=Currency')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            core: { primary: 'chaos', rates: { divine: 0.005 }, items: [] },
+            items: [{ id: 'exalted', name: 'Exalted Orb', category: 'Currency' }],
+            lines: [{ id: 'exalted', primaryValue: 15, volumePrimaryValue: 1000 }]
+          })
+        }
+      }
+      if (url.includes('type=Essence')) {
+        throw new Error('simulated timeout')
+      }
+      return { ok: true, status: 200, json: async () => ({ lines: [], items: [] }) }
+    }
+
+    let nowMs = 1_700_000_000_000
+    const provider = new PoeNinjaPriceProvider({
+      cacheDir: tmpDir,
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+
+    const first = await provider.fetchLeaguePrices({ league: 'Covens', force: false })
+    assert.equal(first.fromCache, false)
+    assert.equal(first.chaosPerDivine, 200)
+    assert.ok(first.warnings.some((w) => w.includes('Essence')))
+    const callsAfterFirst = calls
+
+    // TTL 内复用缓存
+    nowMs += 60 * 1000
+    const second = await provider.fetchLeaguePrices({ league: 'Covens', force: false })
+    assert.equal(second.fromCache, true)
+    assert.equal(calls, callsAfterFirst)
+
+    // 30 秒冷却内强制刷新也复用
+    const third = await provider.fetchLeaguePrices({ league: 'Covens', force: true })
+    assert.equal(third.fromCache, false)
+    assert.ok(calls > callsAfterFirst)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('限流响应头计算与仓库页归一化 / 智能预选', () => {
+  const mkHeaders = (obj) => ({ get: (k) => obj[k.toLowerCase()] || null })
+  assert.equal(computeRateLimitDelayMs(mkHeaders({})), 350)
+  assert.equal(
+    computeRateLimitDelayMs(mkHeaders({
+      'x-rate-limit-account': '15:60:60',
+      'x-rate-limit-account-state': '14:60:0'
+    })),
+    5000
+  )
+  assert.equal(
+    computeRateLimitDelayMs(mkHeaders({
+      'x-rate-limit-account': '15:60:60',
+      'x-rate-limit-account-state': '16:60:12'
+    })),
+    13000
+  )
+
+  const tabs = normalizeValuationStashTabs({
+    tabs: [
+      { id: 't1', i: 0, n: 'Currency', type: 'CurrencyStash', colour: { r: 200, g: 150, b: 50 } },
+      { id: 't2', i: 1, n: 'Essences', type: 'EssenceStash' },
+      { id: 't3', i: 2, n: 'Maps', type: 'MapStash' },
+      { id: 't4', i: 3, n: 'Dump', type: 'QuadStash' },
+      { id: 't5', i: 4, n: 'Old Currency (Remove-only)', type: 'CurrencyStash' }
+    ]
+  })
+  assert.equal(tabs.find((t) => t.id === 't1').recommended, true)
+  assert.equal(tabs.find((t) => t.id === 't3').supported, false)
+  assert.equal(tabs.find((t) => t.id === 't5').removeOnly, true)
+  assert.deepEqual(recommendDefaultTabIds(tabs), ['t1', 't2'])
+})
+
+test('全量估价匹配引擎：精确物品跨页合并、暗金防变体误估、未鉴定暗金、技能宝石、菌潮图与星团珠宝', () => {
+  const catalog = buildPriceCatalog({
+    league: 'Covens',
+    chaosPerDivine: 200,
+    exchangeEntries: [
+      { name: 'Chaos Orb', category: 'currency', confidence: 'exact', chaosValue: 1, change7d: 0 },
+      { name: 'Divine Orb', category: 'currency', confidence: 'exact', chaosValue: 200, change7d: 5 },
+      { name: 'Deafening Essence of Greed', category: 'essence', confidence: 'exact', chaosValue: 8, change7d: -2 }
+    ],
+    stashEntries: [
+      { kind: 'unique', name: 'Mageblood', baseType: 'Heavy Belt', category: 'unique', confidence: 'estimated', chaosValue: 22000, links: 0, variant: '', listingCount: 120, lowConfidence: false },
+      { kind: 'unique', name: 'Mageblood', baseType: 'Heavy Belt', category: 'unique', confidence: 'estimated', chaosValue: 600000, links: 0, variant: '5 Flasks', listingCount: 1, lowConfidence: true },
+      { kind: 'unique', name: 'Lightning Coil', baseType: 'Desert Brigandine', category: 'unique', confidence: 'estimated', chaosValue: 20, links: 0, listingCount: 90, lowConfidence: false },
+      { kind: 'unique', name: 'Lightning Coil', baseType: 'Desert Brigandine', category: 'unique', confidence: 'estimated', chaosValue: 420, links: 6, listingCount: 30, lowConfidence: false },
+      { kind: 'gem', name: 'Enlighten Support', category: 'gem', confidence: 'estimated', chaosValue: 1800, gemLevel: 3, gemQuality: 0, corrupted: false, listingCount: 60, lowConfidence: false },
+      { kind: 'gem', name: 'Enlighten Support', category: 'gem', confidence: 'estimated', chaosValue: 999999, gemLevel: 3, gemQuality: 0, corrupted: false, listingCount: 1, lowConfidence: true },
+      { kind: 'blightedMap', name: 'Blighted Map (Tier 16)', category: 'map', confidence: 'estimated', chaosValue: 12, listingCount: 500, lowConfidence: false },
+      { kind: 'cluster', name: '6% increased Mana Reservation Efficiency of Skills', baseType: 'Small Cluster Jewel', category: 'cluster', confidence: 'estimated', chaosValue: 2500, levelRequired: 84, variant: '3 passives', listingCount: 100, lowConfidence: false }
+    ]
+  })
+
+  const enToZhMap = buildEnToZhNameMap([
+    { kind: 'dat', table: 'BaseItemTypes.dat64', field: 'Name', en: 'Divine Orb', cn: '神圣石' }
+  ])
+
+  const result = valuateStashItems({
+    priceCatalog: catalog,
+    enToZhMap,
+    tabResults: [
+      {
+        tab: { id: 't1', name: 'Currency' },
+        items: [
+          { baseType: 'Divine Orb', typeLine: 'Divine Orb', stackSize: 3, frameType: 5 },
+          { baseType: 'Deafening Essence of Greed', typeLine: 'Deafening Essence of Greed', stackSize: 10, frameType: 5 }
+        ]
+      },
+      {
+        tab: { id: 't2', name: 'Dump' },
+        items: [
+          { baseType: 'Divine Orb', typeLine: 'Divine Orb', stackSize: 2, frameType: 5 },
+          { name: 'Mageblood', baseType: 'Heavy Belt', stackSize: 1, frameType: 3, identified: true, maxLinks: 0 },
+          { name: '', baseType: 'Heavy Belt', stackSize: 1, frameType: 3, identified: false, maxLinks: 0 },
+          { name: 'Lightning Coil', baseType: 'Desert Brigandine', stackSize: 1, frameType: 3, identified: true, maxLinks: 6 },
+          { baseType: 'Enlighten Support', typeLine: 'Enlighten Support', stackSize: 1, frameType: 4, corrupted: false, properties: [{ name: 'Level', values: ['3'] }] },
+          { baseType: 'Blighted Dunes Map', typeLine: 'Blighted Dunes Map', stackSize: 2, frameType: 0, properties: [{ name: 'Map Tier', values: ['16'] }] },
+          { baseType: 'Small Cluster Jewel', typeLine: 'Small Cluster Jewel', stackSize: 1, frameType: 2, ilvl: 85, enchantMods: ['Adds 3 Passive Skills', 'Added Small Passive Skills grant: 6% increased Mana Reservation Efficiency of Skills'] }
+        ]
+      }
+    ]
+  })
+
+  const divine = result.items.find((i) => i.name === 'Divine Orb')
+  assert.equal(divine.stackSize, 5)
+  assert.equal(divine.totalChaos, 1000)
+  assert.equal(divine.zhName, '神圣石')
+  assert.equal(divine.tabBreakdown.length, 2)
+
+  const mageblood = result.items.find((i) => i.name === 'Mageblood')
+  assert.equal(mageblood.unitChaos, 22000)
+  assert.equal(mageblood.confidence, 'estimated')
+
+  const unidUnique = result.items.find((i) => i.valuationKey.includes('unid-unique'))
+  assert.equal(unidUnique.confidence, 'unpriced')
+
+  const coil = result.items.find((i) => i.name === 'Lightning Coil')
+  assert.equal(coil.unitChaos, 420)
+  assert.ok(coil.displayVariant.includes('6L'))
+
+  const enlighten = result.items.find((i) => i.name === 'Enlighten Support')
+  assert.equal(enlighten.unitChaos, 1800)
+
+  const blighted = result.items.find((i) => i.valuationKey === 'map:blighted:t16')
+  assert.equal(blighted.totalChaos, 24)
+
+  const cluster = result.items.find((i) => i.category === 'cluster')
+  assert.equal(cluster.unitChaos, 2500)
+})
+
+test('汇总口径、手动改价与剔除、单价排序、占比分布与双快照 Diff', () => {
+  const items = [
+    { valuationKey: 'exact:divine orb', name: 'Divine Orb', zhName: '神圣石', category: 'currency', confidence: 'exact', unitChaos: 200, stackSize: 5, change7d: 4, tabBreakdown: [{ tabId: 't1', tabName: 'Currency', stackSize: 5 }] },
+    { valuationKey: 'exact:essence', name: 'Deafening Essence of Greed', zhName: '贪婪精华', category: 'essence', confidence: 'exact', unitChaos: 10, stackSize: 20, change7d: -5, tabBreakdown: [{ tabId: 't2', tabName: 'Essence', stackSize: 20 }] },
+    { valuationKey: 'unique:mageblood', name: 'Mageblood', zhName: '魔血', category: 'unique', confidence: 'estimated', unitChaos: 20000, stackSize: 1, change7d: 1, tabBreakdown: [{ tabId: 't3', tabName: 'Dump', stackSize: 1 }] },
+    { valuationKey: 'exact:dust', name: 'Scroll of Wisdom', zhName: '知识卷轴', category: 'currency', confidence: 'exact', unitChaos: 0.05, stackSize: 10, change7d: 0, tabBreakdown: [{ tabId: 't1', tabName: 'Currency', stackSize: 10 }] }
+  ]
+
+  // 全量汇总 + 低价过滤 (>= 1c)
+  const sumFull = computeValuationSummary(items, { chaosPerDivine: 200, minUnitChaos: 1 })
+  assert.equal(sumFull.exactChaos, 1200)
+  assert.equal(sumFull.estimatedChaos, 20000)
+  assert.equal(sumFull.totalChaos, 21200)
+  assert.equal(sumFull.filteredOutDustCount, 1)
+
+  // 一键排除仅供参考
+  const sumExactOnly = computeValuationSummary(items, { chaosPerDivine: 200, excludeEstimated: true, minUnitChaos: 1 })
+  assert.equal(sumExactOnly.totalChaos, 1200)
+
+  // 手动改价 + 剔除
+  const sumAdjusted = computeValuationSummary(items, {
+    chaosPerDivine: 200,
+    overrides: { 'exact:essence': { chaosValue: 15 } },
+    excludedKeys: ['unique:mageblood'],
+    minUnitChaos: 1
+  })
+  assert.equal(sumAdjusted.totalChaos, 1300) // 1000 + 20*15
+  assert.equal(sumAdjusted.excludedCount, 1)
+  assert.equal(sumAdjusted.overriddenCount, 1)
+
+  // 单价排序
+  const byUnitAsc = filterAndSortValuationItems(items, {
+    chaosPerDivine: 200,
+    sortBy: 'unitChaos',
+    sortOrder: 'asc'
+  })
+  assert.equal(byUnitAsc[0].name, 'Scroll of Wisdom')
+  assert.equal(byUnitAsc.at(-1).name, 'Mageblood')
+
+  // 中英文搜索
+  const searched = filterAndSortValuationItems(items, { search: '神圣' })
+  assert.equal(searched.length, 1)
+  assert.equal(searched[0].name, 'Divine Orb')
+
+  // 分类占比 & 仓库页占比
+  const catBreak = computeCategoryBreakdown(items, { chaosPerDivine: 200, excludeEstimated: true, minUnitChaos: 1 })
+  assert.equal(catBreak[0].category, 'currency')
+  assert.equal(catBreak[0].totalChaos, 1000)
+  const tabBreak = computeTabBreakdown(items, [{ id: 't1', name: 'Currency' }, { id: 't2', name: 'Essence' }], { chaosPerDivine: 200, excludeEstimated: true, minUnitChaos: 1 })
+  assert.equal(tabBreak[0].tabId, 't1')
+
+  // 双快照 Diff
+  const snapA = {
+    id: 's1',
+    createdAt: '2026-11-30T10:00:00.000Z',
+    chaosPerDivine: 200,
+    items: [
+      { valuationKey: 'exact:divine orb', name: 'Divine Orb', category: 'currency', confidence: 'exact', unitChaos: 200, stackSize: 5 }
+    ]
+  }
+  const snapB = {
+    id: 's2',
+    createdAt: '2026-11-30T11:00:00.000Z',
+    chaosPerDivine: 200,
+    items: [
+      { valuationKey: 'exact:divine orb', name: 'Divine Orb', category: 'currency', confidence: 'exact', unitChaos: 200, stackSize: 8 },
+      { valuationKey: 'exact:essence', name: 'Essence', category: 'essence', confidence: 'exact', unitChaos: 10, stackSize: 10 }
+    ]
+  }
+  const diff = diffValuationSnapshots(snapA, snapB)
+  assert.equal(diff.totalDeltaChaos, 700)
+  assert.equal(diff.totalDeltaDivine, 3.5)
+  assert.equal(diff.divinePerHour, 3.5)
+  assert.equal(diff.changes.length, 2)
+})
+
+test('StashValuationService 端到端扫描、持久化、改价与取消', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-val-svc-'))
+  try {
+    const mockSession = {
+      fetch: async (url) => {
+        if (url.includes('tabs=1')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify({
+              tabs: [
+                { id: 'c1', i: 0, n: 'Currency', type: 'CurrencyStash' },
+                { id: 'm1', i: 1, n: 'Maps', type: 'MapStash' }
+              ]
+            })
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: async () => JSON.stringify({
+            items: [
+              { id: 'i1', baseType: 'Divine Orb', typeLine: 'Divine Orb', stackSize: 4, frameType: 5 }
+            ]
+          })
+        }
+      }
+    }
+
+    const fakeProvider = {
+      id: 'poe.ninja',
+      loadCachedCatalog: async () => null,
+      fetchLeaguePrices: async ({ league }) => buildPriceCatalog({
+        league,
+        chaosPerDivine: 200,
+        exchangeEntries: [{ name: 'Divine Orb', category: 'currency', confidence: 'exact', chaosValue: 200 }]
+      })
+    }
+
+    const service = new StashValuationService({
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'ExileTest' }) },
+      stashClient: new StashValuationClient({
+        session: mockSession,
+        getAuthStatus: () => ({ authenticated: true, accountName: 'ExileTest' }),
+        sleepImpl: async () => {}
+      }),
+      priceProvider: fakeProvider,
+      repository: new StashValuationRepository(tmpDir)
+    })
+
+    const res = await service.scan({ league: 'Covens' })
+    assert.equal(res.latestSnapshot.summary.totalChaos, 800)
+    assert.equal(res.latestSnapshot.summary.totalDivine, 4)
+    assert.equal(res.snapshots.length, 1)
+
+    const prefsAfterOverride = await service.setOverride({
+      league: 'Covens',
+      valuationKey: 'exact:divine orb',
+      chaosValue: 250
+    })
+    assert.equal(prefsAfterOverride.overrides['exact:divine orb'].chaosValue, 250)
+
+    const renamed = await service.renameSnapshot({
+      league: 'Covens',
+      snapshotId: res.latestSnapshot.id,
+      label: '刷图前基准'
+    })
+    assert.equal(renamed.snapshot.label, '刷图前基准')
+
+    const deleted = await service.deleteSnapshot({
+      league: 'Covens',
+      snapshotId: res.latestSnapshot.id
+    })
+    assert.equal(deleted.deleted, true)
+    assert.equal(deleted.snapshots.length, 0)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('出售比价 IPC 门禁与 parseExchangeDetails 双经济体解析', () => {
+  const intlCtx = serverContext('international')
+  const cnCtx = serverContext('cn')
+  assert.equal(serverChannelFailure(intlCtx, 'stash-valuation:fetch-sell-comparison', false, []), null)
+  assert.equal(
+    serverChannelFailure(cnCtx, 'stash-valuation:fetch-sell-comparison', false, [])?.code,
+    'SERVER_FEATURE_UNAVAILABLE'
+  )
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:cancel-sell-comparison', false, []), null)
+
+  // primary === 'chaos'
+  const chaosPrimary = parseExchangeDetails(
+    {
+      core: { primary: 'chaos', rates: { divine: 0.00595 } },
+      item: { id: 'awakeners-orb', detailsId: 'awakeners-orb', name: "Awakener's Orb" },
+      pairs: [
+        { id: 'chaos', rate: 341.2, volumePrimaryValue: 65516 },
+        { id: 'divine', rate: 2.4, volumePrimaryValue: 73528 }
+      ]
+    },
+    { exchangeType: 'Currency', detailsId: 'awakeners-orb', fetchedAt: 1000 }
+  )
+  assert.equal(chaosPrimary.exchangeType, 'Currency')
+  assert.equal(chaosPrimary.chaos.rate, 341.2)
+  assert.equal(chaosPrimary.chaos.volumeChaos, 65516)
+  assert.equal(chaosPrimary.divine.rate, 2.4)
+  assert.equal(chaosPrimary.divine.volumeChaos, 73528)
+  assert.ok(Math.abs(chaosPrimary.sourceChaosPerDivine - 168.0672) < 0.01)
+
+  // primary === 'divine'（赛季后期神圣石为主计价单位）
+  const divinePrimary = parseExchangeDetails(
+    {
+      core: { primary: 'divine', rates: { chaos: 200 } },
+      item: { id: 'orb-of-conflict', detailsId: 'orb-of-conflict', name: 'Orb of Conflict' },
+      pairs: [
+        { id: 'chaos', rate: 220, volumePrimaryValue: 50 },
+        { id: 'divine', rate: 1.25, volumePrimaryValue: 80 }
+      ]
+    },
+    { exchangeType: 'Currency', detailsId: 'orb-of-conflict', fetchedAt: 2000 }
+  )
+  assert.equal(divinePrimary.sourceChaosPerDivine, 200)
+  assert.equal(divinePrimary.chaos.volumeChaos, 10000)
+  assert.equal(divinePrimary.divine.volumeChaos, 16000)
+})
+
+test('evaluateSellComparisonItem：卖 D、卖 C、不足 1 D 持仓门槛、严格流动性风控与平价判定', () => {
+  const rate = 168
+
+  // 1. 排除 C/D 自身与暗金
+  assert.equal(isExchangeSellComparable({ name: 'Chaos Orb', source: 'poe.ninja:exchange' }), false)
+  assert.equal(isExchangeSellComparable({ name: 'Divine Orb', source: 'poe.ninja:exchange' }), false)
+  assert.equal(isExchangeSellComparable({ name: 'Mageblood', category: 'unique', valuationKey: 'unique:mageblood' }), false)
+  assert.equal(isExchangeSellComparable({ name: "Awakener's Orb", source: 'poe.ninja:exchange' }), true)
+  assert.equal(inferExchangeTypeForItem({ name: 'Prime Chaotic Resonator', category: 'fossil' }), 'Resonator')
+  assert.equal(formatTradeRatio(2.4, 'D'), '1 个 ≈ 2.4 D')
+  assert.equal(formatTradeRatio(0.25, 'C'), '4 个 ≈ 1 C')
+
+  // 2. 推荐卖 D（持仓 >= 1 D）
+  const sellD = evaluateSellComparisonItem(
+    { valuationKey: "exact:awakener's orb", name: "Awakener's Orb", stackSize: 2, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 341.2, volumeChaos: 65516 }, divine: { rate: 2.4, volumeChaos: 73528 } },
+    { chaosPerDivine: rate }
+  )
+  assert.equal(sellD.status, 'sell_divine')
+  assert.equal(sellD.actionableCurrency, 'divine')
+  assert.equal(sellD.canReachOneDivine, true)
+  assert.ok(sellD.actionableExtraChaos > 120)
+  assert.equal(sellD.expectedReceiveDivine, 4.8)
+
+  // 3. 推荐卖 C
+  const sellC = evaluateSellComparisonItem(
+    { valuationKey: 'exact:fracturing shard', name: 'Fracturing Shard', stackSize: 10, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 60.46, volumeChaos: 21191 }, divine: { rate: 0.3, volumeChaos: 2500 } },
+    { chaosPerDivine: rate }
+  )
+  assert.equal(sellC.status, 'sell_chaos')
+  assert.equal(sellC.actionableCurrency, 'chaos')
+  assert.ok(sellC.actionableExtraChaos > 100)
+
+  // 4. 卖 D 单价更优但持仓不足 1 D -> hold_for_divine，且不计入立即可多赚
+  const holdD = evaluateSellComparisonItem(
+    { valuationKey: 'exact:abrasive catalyst', name: 'Abrasive Catalyst', stackSize: 40, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 0.241, volumeChaos: 5000 }, divine: { rate: 0.01, volumeChaos: 1200 } },
+    { chaosPerDivine: rate }
+  )
+  assert.equal(holdD.status, 'hold_for_divine')
+  assert.equal(holdD.neededForOneDivine, 100)
+  assert.equal(holdD.shortfallForOneDivine, 60)
+  assert.equal(holdD.actionableExtraChaos, 0)
+  assert.ok(holdD.potentialExtraChaos > 50)
+
+  // 5. 低流动性虚高陷阱（Echo of Loneliness：D 侧成交额 140 C < 2 D = 336 C 且 < C 侧 5%）
+  const guarded = evaluateSellComparisonItem(
+    { valuationKey: 'exact:echo of loneliness', name: 'Echo of Loneliness', stackSize: 3, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 57.05, volumeChaos: 5477 }, divine: { rate: 1, volumeChaos: 140.1 } },
+    { chaosPerDivine: rate }
+  )
+  assert.equal(guarded.status, 'sell_chaos_safe')
+  assert.equal(guarded.liquidityGuarded, true)
+  assert.equal(guarded.actionableCurrency, 'chaos')
+  assert.equal(guarded.actionableExtraChaos, 0)
+
+  // 6. 双侧低流动
+  const bothLow = evaluateSellComparisonItem(
+    { valuationKey: 'exact:rare fossil', name: 'Rare Fossil', stackSize: 2, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 20, volumeChaos: 100 }, divine: { rate: 0.2, volumeChaos: 120 } },
+    { chaosPerDivine: rate }
+  )
+  assert.equal(bothLow.status, 'both_low_liquidity')
+  assert.equal(bothLow.actionableCurrency, null)
+
+  // 7. 平价（价差 <= 3%）与自定义汇率翻转
+  const evenRow = evaluateSellComparisonItem(
+    { valuationKey: 'exact:orb of conflict', name: 'Orb of Conflict', stackSize: 2, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 166, volumeChaos: 30000 }, divine: { rate: 1, volumeChaos: 30000 } },
+    { chaosPerDivine: 168 }
+  )
+  assert.equal(evenRow.status, 'even')
+  assert.equal(evenRow.actionableExtraChaos, 0)
+
+  // 汇率微调到 1 D = 180 C 后，1 D = 180 C vs 166 C (+8.4%) 立刻翻转为推荐卖 D
+  const flipped = evaluateSellComparisonItem(
+    { valuationKey: 'exact:orb of conflict', name: 'Orb of Conflict', stackSize: 2, source: 'poe.ninja:exchange' },
+    { chaos: { rate: 166, volumeChaos: 30000 }, divine: { rate: 1, volumeChaos: 30000 } },
+    { chaosPerDivine: 180 }
+  )
+  assert.equal(flipped.status, 'sell_divine')
+  assert.equal(flipped.actionableExtraChaos, 28)
+})
+
+test('buildSellComparisonRows 与 computeSellComparisonSummary 待售清单汇总', () => {
+  const items = [
+    { valuationKey: 'exact:a', name: 'Item A', stackSize: 2, effectiveTotalChaos: 680, source: 'poe.ninja:exchange' },
+    { valuationKey: 'exact:b', name: 'Item B', stackSize: 10, effectiveTotalChaos: 600, source: 'poe.ninja:exchange' },
+    { valuationKey: 'exact:c', name: 'Item C', stackSize: 40, effectiveTotalChaos: 30, source: 'poe.ninja:exchange' },
+    { valuationKey: 'exact:dust', name: 'Dust', stackSize: 5, effectiveTotalChaos: 5, source: 'poe.ninja:exchange' }
+  ]
+  const quotes = {
+    'exact:a': { chaos: { rate: 340, volumeChaos: 50000 }, divine: { rate: 2.4, volumeChaos: 50000 } },
+    'exact:b': { chaos: { rate: 60, volumeChaos: 20000 }, divine: { rate: 0.3, volumeChaos: 5000 } },
+    'exact:c': { chaos: { rate: 0.5, volumeChaos: 5000 }, divine: { rate: 0.01, volumeChaos: 2000 } }
+  }
+
+  const rows = buildSellComparisonRows(items, quotes, { chaosPerDivine: 168, minTotalChaos: 20 })
+  assert.equal(rows.length, 3) // dust 被 20C 门槛过滤
+  assert.equal(rows[0].valuationKey, 'exact:a') // 默认按物品总价降序排列
+  assert.equal(rows[1].valuationKey, 'exact:b')
+  assert.equal(rows[2].valuationKey, 'exact:c')
+
+  // 验证即使高价物品无差价，默认仍按总价排在前面，而切到 extraChaos 才按差价排
+  const sortItems = [
+    { valuationKey: 'exact:high-even', name: 'High Even', stackSize: 5, effectiveTotalChaos: 1000, source: 'poe.ninja:exchange' },
+    { valuationKey: 'exact:mid-gain', name: 'Mid Gain', stackSize: 2, effectiveTotalChaos: 400, source: 'poe.ninja:exchange' }
+  ]
+  const sortQuotes = {
+    'exact:high-even': { chaos: { rate: 200, volumeChaos: 50000 }, divine: { rate: 1.19, volumeChaos: 50000 } },
+    'exact:mid-gain': { chaos: { rate: 200, volumeChaos: 50000 }, divine: { rate: 1.5, volumeChaos: 50000 } }
+  }
+  const byTotal = buildSellComparisonRows(sortItems, sortQuotes, { chaosPerDivine: 168 })
+  assert.equal(byTotal[0].valuationKey, 'exact:high-even')
+  const byExtra = buildSellComparisonRows(sortItems, sortQuotes, { chaosPerDivine: 168, sortBy: 'extraChaos' })
+  assert.equal(byExtra[0].valuationKey, 'exact:mid-gain')
+
+  const summary = computeSellComparisonSummary(rows, {
+    selectedKeys: ['exact:a', 'exact:b'],
+    chaosPerDivine: 168
+  })
+  assert.equal(summary.sellDivineCount, 1)
+  assert.equal(summary.sellChaosCount, 1)
+  assert.equal(summary.holdForDivineCount, 1)
+  assert.equal(summary.selected.count, 2)
+  assert.equal(summary.selected.receiveDivine, 4.8)
+  assert.equal(summary.selected.receiveChaos, 600)
+  assert.ok(summary.selected.extraChaos > 200)
+  // hold_for_divine 不计入 actionableExtraChaos，仅计入 potentialHoldExtraChaos
+  assert.equal(summary.actionableExtraChaos, summary.selected.extraChaos)
+  assert.ok(summary.potentialHoldExtraChaos > 40)
+})
+
+test('PoeNinjaPriceProvider 双价缓存、部分失败降级、取消中断与 StashValuationService 旧快照兼容', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-val-pair-'))
+  try {
+    let fetchCalls = 0
+    const mockFetch = async (url) => {
+      fetchCalls += 1
+      if (url.includes('id=awakeners-orb')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            core: { primary: 'chaos', rates: { divine: 0.005 } },
+            item: { id: 'awakeners-orb', detailsId: 'awakeners-orb', name: "Awakener's Orb" },
+            pairs: [
+              { id: 'chaos', rate: 350, volumePrimaryValue: 50000 },
+              { id: 'divine', rate: 2.2, volumePrimaryValue: 50000 }
+            ]
+          })
+        }
+      }
+      throw new Error('simulated pair failure')
+    }
+
+    let nowMs = 1_700_000_000_000
+    const provider1 = new PoeNinjaPriceProvider({
+      cacheDir: tmpDir,
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+
+    const targets = [
+      { valuationKey: "exact:awakener's orb", detailsId: 'awakeners-orb', exchangeType: 'Currency', name: "Awakener's Orb" },
+      { valuationKey: 'exact:broken-scarab', detailsId: 'broken-scarab', exchangeType: 'Scarab', name: 'Broken Scarab' }
+    ]
+
+    const first = await provider1.fetchExchangePairQuotes({ league: 'Covens', targets })
+    assert.equal(first.fetchedCount, 1)
+    assert.equal(first.failedCount, 1)
+    assert.equal(first.warnings.length, 1)
+    assert.equal(first.quotes["exact:awakener's orb"].divine.rate, 2.2)
+
+    // 新建 Provider 实例验证磁盘缓存命中
+    const provider2 = new PoeNinjaPriceProvider({
+      cacheDir: tmpDir,
+      fetchImpl: mockFetch,
+      now: () => nowMs + 60_000
+    })
+    const cachedOnly = await provider2.fetchExchangePairQuotes({
+      league: 'Covens',
+      targets: [targets[0]]
+    })
+    assert.equal(cachedOnly.cachedCount, 1)
+    assert.equal(cachedOnly.fetchedCount, 0)
+    assert.equal(fetchCalls, 2)
+
+    // 验证旧快照未记录 exchangeType 时，service.fetchSellComparison 自动推断补齐
+    const repo = new StashValuationRepository(path.join(tmpDir, 'repo'))
+    await repo.saveSnapshot('Covens', {
+      id: 'legacy-snap',
+      league: 'Covens',
+      createdAt: new Date(nowMs).toISOString(),
+      chaosPerDivine: 200,
+      selectedTabs: [],
+      items: [
+        {
+          valuationKey: "exact:awakener's orb",
+          name: "Awakener's Orb",
+          category: 'currency',
+          detailsId: 'awakeners-orb',
+          // 刻意不写 exchangeType，模拟历史快照
+          unitChaos: 350,
+          stackSize: 2,
+          totalChaos: 700,
+          source: 'poe.ninja:exchange'
+        }
+      ]
+    })
+
+    const service = new StashValuationService({
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'ExileTest' }) },
+      stashClient: { getCachedTabs: () => [], clearCache: () => {} },
+      priceProvider: provider2,
+      repository: repo
+    })
+
+    const cmpRes = await service.fetchSellComparison({ league: 'Covens', minTotalChaos: 20 })
+    assert.equal(cmpRes.stats.requested, 1)
+    assert.equal(cmpRes.stats.cachedCount, 1)
+    assert.equal(cmpRes.pairQuotes["exact:awakener's orb"].divine.rate, 2.2)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

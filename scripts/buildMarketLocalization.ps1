@@ -24,7 +24,7 @@ $jsonHeader = Join-Path $jsonRoot 'json.hpp'
 if (!(Test-Path -LiteralPath $jsonHeader)) {
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp' -OutFile $jsonHeader
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include/nlohmann/json.hpp' -OutFile $jsonHeader
             break
         } catch {
             if ($attempt -eq 3) { throw }
@@ -37,7 +37,7 @@ $jsonLicense = Join-Path $jsonRoot 'LICENSE.MIT'
 if (!(Test-Path -LiteralPath $jsonLicense)) {
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/nlohmann/json/v3.11.3/LICENSE.MIT' -OutFile $jsonLicense
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://raw.githubusercontent.com/nlohmann/json/v3.11.3/LICENSE.MIT' -OutFile $jsonLicense
             break
         } catch {
             if ($attempt -eq 3) { throw }
@@ -98,7 +98,10 @@ $header.Add('constexpr uintptr_t FilterOptionTextReturn = ' + $filterTexts[1].re
 $header.Add('}')
 [IO.File]::WriteAllLines((Join-Path $buildRoot 'SupportedProfile.h'),$header,[Text.UTF8Encoding]::new($false))
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$visualStudio = (& $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+if (!(Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio C++ Build Tools are required for the market build' }
+$visualStudioRaw = & $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+if ([string]::IsNullOrWhiteSpace($visualStudioRaw)) { throw 'Visual Studio C++ x64 Build Tools not found' }
+$visualStudio = $visualStudioRaw.Trim()
 $vcvars = Join-Path $visualStudio 'VC\Auxiliary\Build\vcvars64.bat'
 if (!(Test-Path -LiteralPath $vcvars)) { throw 'C++ x64 build tools not found' }
 $common = '/nologo /std:c++17 /EHsc /O2 /MT /utf-8 /I"' + (Join-Path $minhook 'include') + '" /I"' + $jsonRoot + '" /I"' + $buildRoot + '" "' + (Join-Path $sourceRoot 'MarketHook.cpp') + '" "' + (Join-Path $minhook 'src\buffer.c') + '" "' + (Join-Path $minhook 'src\hook.c') + '" "' + (Join-Path $minhook 'src\trampoline.c') + '" "' + (Join-Path $minhook 'src\hde\hde64.c') + '"'

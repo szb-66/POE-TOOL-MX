@@ -94,8 +94,7 @@ test('高权限操作与只读操作清单互斥且覆盖全部核心输入能�
     'puzzle.chart-mods',
     'puzzle.auto-place',
     'faustus.repricing',
-    'sanctum.native',
-    'map-tracker.loot-click'
+    'sanctum.native'
   ]) {
     assert.equal(elevated.has(required), true, `缺少高权限操作 ${required}`)
   }

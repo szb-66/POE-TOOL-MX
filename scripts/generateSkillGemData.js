@@ -32,8 +32,10 @@ async function fetchText(url) {
     headers: {
       'user-agent': 'Mozilla/5.0 (compatible; exile-helper-snapshot/1.0)',
       'accept-language': locale === 'en' ? 'en-US,en;q=0.9' : 'zh-CN,zh;q=0.9'
-    }
+    },
+    signal: AbortSignal.timeout(30000)
   })
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
   return { status: response.status, text: await response.text() }
 }
 

@@ -49,13 +49,18 @@ function buildKindIndex(rows) {
   return { byId, lookup }
 }
 
-const INDEXES = Object.freeze({
-  atlas: buildKindIndex(data.atlas),
-  heist: buildKindIndex(data.heist)
-})
+const INDEX_CACHE = Object.create(null)
+
+function getIndex(targetKind) {
+  if (targetKind !== 'atlas' && targetKind !== 'heist') return null
+  if (!INDEX_CACHE[targetKind]) {
+    INDEX_CACHE[targetKind] = buildKindIndex(data[targetKind])
+  }
+  return INDEX_CACHE[targetKind]
+}
 
 export function findCanonicalMapAffixId(term, targetKind = 'atlas', localizedCatalog = null) {
-  const index = INDEXES[targetKind]
+  const index = getIndex(targetKind)
   if (!index) return ''
   const cleaned = normalizeText(term)
   if (!cleaned) return ''
@@ -82,7 +87,7 @@ export function findCanonicalMapAffixId(term, targetKind = 'atlas', localizedCat
 }
 
 export function resolveMapAffixTermForLanguage(term, targetKind = 'atlas', targetLanguage = 'zh-CN', localizedCatalog = null) {
-  const index = INDEXES[targetKind]
+  const index = getIndex(targetKind)
   if (!index || typeof term !== 'string') return term
   const canonicalId = findCanonicalMapAffixId(term, targetKind, localizedCatalog)
   if (!canonicalId) return term
@@ -102,7 +107,7 @@ export function translateMapAffixList(terms, targetKind = 'atlas', targetLanguag
 }
 
 export function expandMapAffixTermForMatching(term, targetKind = 'atlas') {
-  const index = INDEXES[targetKind]
+  const index = getIndex(targetKind)
   if (!index || !term) return term ? [term] : []
   const canonicalId = findCanonicalMapAffixId(term, targetKind)
   if (!canonicalId) return [term]

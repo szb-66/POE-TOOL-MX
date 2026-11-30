@@ -35,15 +35,32 @@ const VERSION_SOURCES = [
   'https://www.poewiki.net/wiki/Version_history'
 ]
 const execFileAsync = promisify(execFile)
-const POWERSHELL_EXE = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+
+async function resolvePowerShellExecutable() {
+  const candidates = process.platform === 'win32'
+    ? ['pwsh.exe', 'pwsh', 'powershell.exe', 'powershell']
+    : ['pwsh']
+  for (const candidate of candidates) {
+    try {
+      await execFileAsync(candidate, ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'], {
+        encoding: 'utf8', timeout: 5000, windowsHide: true
+      })
+      return candidate
+    } catch {
+      // 探测下一个可用的 PowerShell 可执行文件
+    }
+  }
+  throw new Error('未找到可用的 pwsh 或 powershell 可执行文件')
+}
 
 async function pathExists(target) {
   try { await access(target); return true } catch { return false }
 }
 
 async function fetchTextWithSystemClient(url) {
-  const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $ProgressPreference = "SilentlyContinue"; (Invoke-WebRequest -UseBasicParsing -Uri $env:POEDB_FETCH_URL).Content'
-  const { stdout } = await execFileAsync(POWERSHELL_EXE, ['-NoProfile', '-NonInteractive', '-Command', command], {
+  const shellExe = await resolvePowerShellExecutable()
+  const command = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $ProgressPreference = "SilentlyContinue"; (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $env:POEDB_FETCH_URL).Content'
+  const { stdout } = await execFileAsync(shellExe, ['-NoProfile', '-NonInteractive', '-Command', command], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000, windowsHide: true,
     env: { ...process.env, POEDB_FETCH_URL: url }
   })

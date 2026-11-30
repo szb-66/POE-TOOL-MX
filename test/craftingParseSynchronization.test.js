@@ -2,8 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { pythonPath } from './helpers/python.js'
+import { buildCraftingRuntimeConfig } from '../shared/craftingRuntimeConfig.js'
 
+const SCRIPTS_DIR = fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
 const craftingTemplate = readFileSync(new URL('../src/assets/scripts/crafting_template.py', import.meta.url), 'utf8')
 const mapTemplate = readFileSync(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url), 'utf8')
 
@@ -12,38 +15,49 @@ function block(source, start, end) {
 }
 
 function runPython(source) {
-  const result = spawnSync(pythonPath, ['-'], { input: source,
+  const preamble = `import sys\nif ${JSON.stringify(SCRIPTS_DIR)} not in sys.path:\n    sys.path.insert(0, ${JSON.stringify(SCRIPTS_DIR)})\n`
+  const result = spawnSync(pythonPath, ['-'], {
+    input: preamble + source,
     encoding: 'utf8',
-    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8'
+    }
   })
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1))
 }
 
 test('制作汉化解析错误只复制一次、保留停止码且不使用通货', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', '# 自动启动制作')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   for (const code of ['LOCALIZATION_AMBIGUOUS', 'LOCALIZATION_UNRESOLVED', 'LOCALIZATION_CHANGED']) {
     const result = runPython(`
-import json, builtins
-${snippet}
-is_running = True
-fatal_error_reason = None
-item_position = {"x": 1, "y": 2}
+import json, builtins, io, contextlib
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.item_position = {"x": 1, "y": 2}
 copies = []
 currencies = []
 events = []
-def print(message="", **_kwargs):
-    if str(message).startswith("EVENT "): events.append(json.loads(message[6:]))
-def release_all_keys(): pass
-def play_error_sound(): pass
-def move_mouse(_x, _y): return True
-def apply_currency(currency): currencies.append(currency); return True
-def read_clipboard_to_file(**_kwargs): copies.append(1); return len(copies)
-def wait_for_parse_result(_request_id=None): return {"error": "汉化解析失败", "errorCode": "${code}"}
-result = prepare_item_for_crafting()
-builtins.print(json.dumps({"copies": copies, "currencies": currencies, "events": events, "running": is_running, "result": result}, ensure_ascii=False))
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.move_mouse = lambda _x, _y: True
+mod.apply_currency = lambda currency: (currencies.append(currency), True)[1]
+def fake_copy(**_kwargs):
+    copies.append(1)
+    return len(copies)
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: {"error": "汉化解析失败", "errorCode": "${code}"}
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    result = mod.prepare_item_for_crafting()
+for line in buf.getvalue().splitlines():
+    if line.startswith("EVENT "):
+        events.append(json.loads(line[6:]))
+builtins.print(json.dumps({"copies": copies, "currencies": currencies, "events": events, "running": mod.is_running, "result": result}, ensure_ascii=False))
 `)
     assert.equal(result.copies.length, 1)
     assert.deepEqual(result.currencies, [])
@@ -54,20 +68,22 @@ builtins.print(json.dumps({"copies": copies, "currencies": currencies, "events":
 })
 
 test('制作普通带错误码的解析失败仍补读，成功后不会误停止', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
 import json
-${snippet}
-is_running = True
-fatal_error_reason = None
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
 copies = []
 results = [{"error": "结果暂未写完", "errorCode": "ITEM_PARSE_FAILED"}, {"rarity": "魔法"}]
-def read_clipboard_to_file(**_kwargs): copies.append(1); return len(copies)
-def wait_for_parse_result(_request_id=None): return results.pop(0)
-result = read_current_item()
-print(json.dumps({"copies": copies, "result": result, "running": is_running}, ensure_ascii=False))
+def fake_copy(**_kwargs):
+    copies.append(1)
+    return len(copies)
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: results.pop(0)
+result = mod.read_current_item()
+print(json.dumps({"copies": copies, "result": result, "running": mod.is_running}, ensure_ascii=False))
 `)
   assert.equal(result.copies.length, 2)
   assert.equal(result.result.rarity, '魔法')
@@ -75,22 +91,24 @@ print(json.dumps({"copies": copies, "result": result, "running": is_running}, en
 })
 
 test('制作收到不完整物品结果时仅补读，恢复后才允许使用且持续缺失时保留解析错误码', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'True')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
 import json
-${snippet}
-is_running = True
-fatal_error_reason = None
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = True
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
 copies = []
 results = [{}, {"rarity": ""}, {"rarity": "魔法", "affixMatch": True}]
-def read_clipboard_to_file(**_kwargs): copies.append(1); return len(copies)
-def wait_for_parse_result(_request_id=None): return results.pop(0)
-recovered = read_current_item()
+def fake_copy(**_kwargs):
+    copies.append(1)
+    return len(copies)
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: results.pop(0)
+recovered = mod.read_current_item()
 recovered_copies = len(copies)
-results = [{"requestId": 1}, {"requestId": 2}, {"requestId": 3}]
-failed = read_current_item()
+results[:] = [{"requestId": 1}, {"requestId": 2}, {"requestId": 3}]
+failed = mod.read_current_item()
 print(json.dumps({"recovered": recovered, "recoveredCopies": recovered_copies, "failed": failed, "copies": len(copies)}))
 `)
   assert.equal(result.recoveredCopies, 3)
@@ -100,23 +118,28 @@ print(json.dumps({"recovered": recovered, "recoveredCopies": recovered_copies, "
 })
 
 test('词缀阶段结束后插槽阶段重读当前物品，不再沿用高阶点金前的插槽达标状态', () => {
-  const snippet = block(craftingTemplate, 'def craft_one_item(', '{{AFFIX_CRAFTING_FUNC}}')
   const result = runPython(`
 import json
-${snippet}
-crafting_kind = "general"
+import crafting_template as mod
+mod.crafting_kind = "general"
 reads = []
 sockets = []
 failures = []
 latest = {"rarity": "稀有", "socketMatch": False, "socketsCount": 4}
-def craft_affixes(_initial): return True
-def craft_sockets(item): sockets.append(item); return True
-def read_current_item(**kwargs): reads.append(kwargs); return latest
-def fail_item_runtime(reason, code): failures.append({"reason": reason, "code": code}); return False
+mod.craft_affixes = lambda _initial: True
+mod.craft_sockets = lambda item: (sockets.append(item), True)[1]
+def fake_read(**kwargs):
+    reads.append(kwargs)
+    return latest
+def fake_fail(reason, code=None, **_kwargs):
+    failures.append({"reason": reason, "code": code})
+    return False
+mod.read_current_item = fake_read
+mod.fail_item_runtime = fake_fail
 initial = {"rarity": "普通", "socketMatch": True, "socketsCount": 6}
-success = craft_one_item(initial, True, True, False)
+success = mod.craft_one_item(initial, True, True, False)
 latest = {"error": "词库已改变", "errorCode": "LOCALIZATION_CHANGED"}
-failed = craft_one_item(initial, True, True, False)
+failed = mod.craft_one_item(initial, True, True, False)
 print(json.dumps({"success": success, "failed": failed, "reads": reads, "sockets": sockets, "failures": failures}))
 `)
   assert.equal(result.success, true)
@@ -227,22 +250,20 @@ with tempfile.TemporaryDirectory() as directory:
 })
 
 test('装备与地图模板在序列号变化但内容未变时不判定复制成功', () => {
-  for (const template of [craftingTemplate, mapTemplate]) {
-    const snippet = block(template, 'def clipboard_changed(', 'def read_clipboard_to_file(')
+  for (const modName of ['crafting_template', 'map_rolling_template']) {
     const result = runPython(`
-import json, tempfile, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
-is_running = True
-GetClipboardSequenceNumber = lambda: 42
-pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
+import json, types
+import ${modName} as mod
+mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
+mod.is_running = True
+mod.GetClipboardSequenceNumber = lambda: 42
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
 clock = {"now": 0.0}
 def monotonic():
     clock["now"] += 1.0
     return clock["now"]
-time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=monotonic)
-copied = wait_for_clipboard_change(41, "复制前内容", 1.0)
+mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=monotonic)
+copied = mod.wait_for_clipboard_change(41, "复制前内容", 1.0)
 print(json.dumps({"copied": copied, "unchanged": copied == "__CLIPBOARD_TEXT_UNCHANGED__"}, ensure_ascii=False))
 `)
     assert.ok(result.copied !== '复制前内容')
@@ -347,18 +368,16 @@ print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 })
 
 test('装备与地图模板在序列号变化且内容变化时判定复制成功', () => {
-  for (const template of [craftingTemplate, mapTemplate]) {
-    const snippet = block(template, 'def clipboard_changed(', 'def read_clipboard_to_file(')
+  for (const modName of ['crafting_template', 'map_rolling_template']) {
     const result = runPython(`
 import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
-is_running = True
-GetClipboardSequenceNumber = lambda: 42
-pyperclip = types.SimpleNamespace(paste=lambda: "新物品文本")
-time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)
-copied = wait_for_clipboard_change(41, "旧物品文本", 1.0)
+import ${modName} as mod
+mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
+mod.is_running = True
+mod.GetClipboardSequenceNumber = lambda: 42
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "新物品文本")
+mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)
+copied = mod.wait_for_clipboard_change(41, "旧物品文本", 1.0)
 print(json.dumps({"copied": copied}, ensure_ascii=False))
 `)
     assert.equal(result.copied, '新物品文本')
@@ -366,18 +385,16 @@ print(json.dumps({"copied": copied}, ensure_ascii=False))
 })
 
 test('装备与地图模板在重试允许同文本时序列号变化即判复制成功', () => {
-  for (const template of [craftingTemplate, mapTemplate]) {
-    const snippet = block(template, 'def clipboard_changed(', 'def read_clipboard_to_file(')
+  for (const modName of ['crafting_template', 'map_rolling_template']) {
     const result = runPython(`
 import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
-is_running = True
-GetClipboardSequenceNumber = lambda: 42
-pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
-time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)
-copied = wait_for_clipboard_change(41, "复制前内容", 1.0, allow_unchanged_text=True)
+import ${modName} as mod
+mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
+mod.is_running = True
+mod.GetClipboardSequenceNumber = lambda: 42
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
+mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=lambda: 1.0)
+copied = mod.wait_for_clipboard_change(41, "复制前内容", 1.0, allow_unchanged_text=True)
 print(json.dumps({"copied": copied}, ensure_ascii=False))
 `)
     assert.equal(result.copied, '复制前内容')
@@ -385,22 +402,20 @@ print(json.dumps({"copied": copied}, ensure_ascii=False))
 })
 
 test('装备与地图模板在没有序列号证据时拒绝同文本重试', () => {
-  for (const template of [craftingTemplate, mapTemplate]) {
-    const snippet = block(template, 'def clipboard_changed(', 'def read_clipboard_to_file(')
+  for (const modName of ['crafting_template', 'map_rolling_template']) {
     const result = runPython(`
 import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
-is_running = True
-GetClipboardSequenceNumber = None
-pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
+import ${modName} as mod
+mod.CLIPBOARD_POLL_INTERVAL_SECONDS = 0.01
+mod.is_running = True
+mod.GetClipboardSequenceNumber = None
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "复制前内容")
 clock = {"now": 0.0}
 def monotonic():
     clock["now"] += 1.0
     return clock["now"]
-time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=monotonic)
-copied = wait_for_clipboard_change(None, "复制前内容", 1.0, allow_unchanged_text=True)
+mod.time = types.SimpleNamespace(sleep=lambda _value: None, monotonic=monotonic)
+copied = mod.wait_for_clipboard_change(None, "复制前内容", 1.0, allow_unchanged_text=True)
 print(json.dumps({"copied": copied}, ensure_ascii=False))
 `)
     assert.equal(result.copied, false)
@@ -408,25 +423,26 @@ print(json.dumps({"copied": copied}, ensure_ascii=False))
 })
 
 test('装备模板读取在全部尝试均为同文本时返回未变化且不放行', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
-import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-fatal_error_reason = None
-def release_all_keys(): pass
-def play_error_sound(): pass
+import json
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 calls = []
 outcomes = ["unchanged", "unchanged", "unchanged"]
-def read_clipboard_to_file(allow_unchanged_text=False, **_kwargs):
+def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
-def wait_for_parse_result(_request_id=None): raise AssertionError("不应分发解析")
-result = read_current_item()
-print(json.dumps({"result": result, "calls": calls, "fatal": fatal_error_reason}, ensure_ascii=False))
+def fake_wait(_request_id=None):
+    raise AssertionError("不应分发解析")
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = fake_wait
+result = mod.read_current_item()
+print(json.dumps({"result": result, "calls": calls, "fatal": mod.fatal_error_reason}, ensure_ascii=False))
 `)
   assert.deepEqual(result.result, { unchanged: true })
   assert.deepEqual(result.calls, [false, false, false])
@@ -434,25 +450,24 @@ print(json.dumps({"result": result, "calls": calls, "fatal": fatal_error_reason}
 })
 
 test('装备模板读取在未变化后重试拒收同文本直至取得新文本', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
-import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-fatal_error_reason = None
-def release_all_keys(): pass
-def play_error_sound(): pass
+import json
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 calls = []
 outcomes = ["unchanged", 2]
 parsed = [{"rarity": "魔法", "affixMatch": True}]
-def read_clipboard_to_file(allow_unchanged_text=False, **_kwargs):
+def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
-def wait_for_parse_result(_request_id=None): return parsed.pop(0)
-result = read_current_item()
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: parsed.pop(0)
+result = mod.read_current_item()
 print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 `)
   assert.equal(result.result.rarity, '魔法')
@@ -460,25 +475,24 @@ print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 })
 
 test('装备模板读取在解析分发失败后的重试放行同文本重发', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
-import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-fatal_error_reason = None
-def release_all_keys(): pass
-def play_error_sound(): pass
+import json
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 calls = []
 outcomes = [1, 2]
 parsed = [{"error": "等待超时"}, {"rarity": "魔法"}]
-def read_clipboard_to_file(allow_unchanged_text=False, **_kwargs):
+def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
-def wait_for_parse_result(_request_id=None): return parsed.pop(0)
-result = read_current_item()
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: parsed.pop(0)
+result = mod.read_current_item()
 print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 `)
   assert.equal(result.result.rarity, '魔法')
@@ -486,25 +500,24 @@ print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 })
 
 test('装备模板显式同文本放行的首次尝试行为保持不变', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
-import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-fatal_error_reason = None
-def release_all_keys(): pass
-def play_error_sound(): pass
+import json
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 calls = []
 outcomes = [1]
 parsed = [{"rarity": "普通", "socketsCount": 3}]
-def read_clipboard_to_file(allow_unchanged_text=False, **_kwargs):
+def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append(bool(allow_unchanged_text))
     return outcomes.pop(0)
-def wait_for_parse_result(_request_id=None): return parsed.pop(0)
-result = read_current_item(allow_unchanged_text=True)
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: parsed.pop(0)
+result = mod.read_current_item(allow_unchanged_text=True)
 print(json.dumps({"result": result, "calls": calls}, ensure_ascii=False))
 `)
   assert.equal(result.result.socketsCount, 3)
@@ -638,24 +651,23 @@ with tempfile.TemporaryDirectory() as directory:
 })
 
 test('装备读取按调用语义传递新鲜度验证开关', () => {
-  const snippet = block(craftingTemplate, 'def fail_item_runtime(', 'def fail_item_preparation(')
-    .replaceAll('{{ENABLE_AFFIX}}', 'False')
-    .replaceAll('{{ENABLE_ELDRITCH}}', 'False')
   const result = runPython(`
-import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
-is_running = True
-fatal_error_reason = None
-def release_all_keys(): pass
-def play_error_sound(): pass
+import json
+import crafting_template as mod
+mod.crafting_options["affix"]["enabled"] = False
+mod.crafting_options["eldritch"]["enabled"] = False
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
 calls = []
-def read_clipboard_to_file(allow_unchanged_text=False, **_kwargs):
+def fake_copy(allow_unchanged_text=False, **_kwargs):
     calls.append([bool(allow_unchanged_text), _kwargs.get("verify_freshness")])
     return 1
-def wait_for_parse_result(_request_id=None): return {"rarity": "普通"}
-read_current_item()
-read_current_item(allow_unchanged_text=True)
+mod.read_clipboard_to_file = fake_copy
+mod.wait_for_parse_result = lambda _request_id=None: {"rarity": "普通"}
+mod.read_current_item()
+mod.read_current_item(allow_unchanged_text=True)
 print(json.dumps(calls))
 `)
   assert.deepEqual(result, [[false, true], [true, false]])
@@ -770,20 +782,18 @@ with tempfile.TemporaryDirectory() as directory:
 })
 
 test('装备与地图模板等待固定时长后单次确认剪贴板快照', () => {
-  for (const template of [craftingTemplate, mapTemplate]) {
-    const snippet = block(template, 'def send_copy_command(', 'def wait_for_parse_result(')
+  for (const modName of ['crafting_template', 'map_rolling_template']) {
     const result = runPython(`
 import json, types
-${snippet}
-CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
+import ${modName} as mod
 state = {"sequence": 10, "text": "上一轮物品", "sleeps": 0}
-GetClipboardSequenceNumber = lambda: state["sequence"]
-pyperclip = types.SimpleNamespace(paste=lambda: state["text"])
+mod.GetClipboardSequenceNumber = lambda: state["sequence"]
+mod.pyperclip = types.SimpleNamespace(paste=lambda: state["text"])
 class Controller:
     def press(self, _key): pass
     def release(self, _key): pass
-keyboard_controller = Controller()
-Key = types.SimpleNamespace(ctrl="ctrl")
+mod.keyboard_controller = Controller()
+mod.Key = types.SimpleNamespace(ctrl="ctrl")
 def sleep(_value):
     state["sleeps"] += 1
     if state["sleeps"] == 5:
@@ -793,12 +803,14 @@ clock = {"now": 0.0}
 def monotonic():
     clock["now"] += 0.01
     return clock["now"]
-time = types.SimpleNamespace(sleep=sleep, monotonic=monotonic)
-is_running = True
-MODIFIER_SETTLE_SECONDS = KEY_HOLD_SECONDS = RELEASE_SETTLE_SECONDS = 0.0
-CLIPBOARD_RESPONSE_MIN_SECONDS = 1.0
-def require_game_foreground(): return True
-copied = send_copy_command(10, "上一轮物品")
+mod.time = types.SimpleNamespace(sleep=sleep, monotonic=monotonic)
+mod.is_running = True
+mod.MODIFIER_SETTLE_SECONDS = 0.0
+mod.KEY_HOLD_SECONDS = 0.0
+mod.RELEASE_SETTLE_SECONDS = 0.0
+mod.CLIPBOARD_RESPONSE_MIN_SECONDS = 1.0
+mod.require_game_foreground = lambda: True
+copied = mod.send_copy_command(10, "上一轮物品")
 print(json.dumps({"copied": copied, "sequence": state["sequence"]}, ensure_ascii=False))
 `)
     assert.equal(result.copied, '本轮物品')
@@ -1150,9 +1162,8 @@ with tempfile.TemporaryDirectory() as directory:
   }
 })
 
-test('插槽与古灵制作允许合法同文本但仍执行新鲜度复核，且操作连续失败会退避并安全停止', async () => {
-  const { generatePythonScript } = await import('../src/utils/pythonScriptGenerator.js')
-  const generated = generatePythonScript({
+test('插槽与古灵制作允许合法同文本但仍执行新鲜度复核，且操作连续失败会退避并安全停止', () => {
+  const runtimeConfig = buildCraftingRuntimeConfig({
     globalShortcuts: { end: 'Alt+3' },
     currencyPositions: {
       alteration: { x: 1, y: 1 },
@@ -1186,30 +1197,29 @@ test('插槽与古灵制作允许合法同文本但仍执行新鲜度复核，�
       }
     },
     filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
-  }, craftingTemplate)
+  })
 
-  assert.match(generated, /def craft_socket_count[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
-  assert.match(generated, /def craft_links[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
-  assert.match(generated, /def craft_colors[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
-  assert.match(generated, /def craft_eldritch_implicits[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(craftingTemplate, /def craft_socket_count[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(craftingTemplate, /def craft_links[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(craftingTemplate, /def craft_colors[\s\S]*wait_after_currency_apply[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
+  assert.match(craftingTemplate, /def craft_eldritch_implicits[\s\S]*read_current_item\(allow_unchanged_text=True, verify_freshness=True\)/)
 
-  const affixStart = generated.indexOf('def has_fractured_affix(')
-  const affixEnd = generated.indexOf('def craft_specialized(', affixStart)
   const affixFailureRun = runPython(`
 import json
-${generated.slice(affixStart, affixEnd)}
-is_running = True
-MAX_CONSECUTIVE_ACTION_FAILURES = 5
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
+mod.is_running = True
+mod.MAX_CONSECUTIVE_ACTION_FAILURES = 5
 retries = []
 failures = []
-def wait_before_action_retry(): retries.append(1)
-def apply_currency(_c): return False
-def fail_item_runtime(reason, code="ERR"):
-    global is_running
+mod.wait_before_action_retry = lambda: retries.append(1)
+mod.apply_currency = lambda _c: False
+def fake_fail(reason, code="ERR", **_kwargs):
     failures.append({"reason": reason, "code": code})
-    is_running = False
+    mod.is_running = False
     return False
-ok = craft_affixes({"rarity": "魔法", "affixMatch": False})
+mod.fail_item_runtime = fake_fail
+ok = mod.craft_affixes({"rarity": "魔法", "affixMatch": False})
 print(json.dumps({"ok": ok, "retries": len(retries), "failures": failures}, ensure_ascii=False))
 `)
   assert.equal(affixFailureRun.ok, false)
@@ -1217,24 +1227,23 @@ print(json.dumps({"ok": ok, "retries": len(retries), "failures": failures}, ensu
   assert.equal(affixFailureRun.failures.length, 1)
   assert.equal(affixFailureRun.failures[0].code, 'ACTION_RETRY_LIMIT_EXCEEDED')
 
-  const socketStart = generated.indexOf('def craft_sockets(')
-  const socketEnd = generated.indexOf('# 辅助函数', socketStart)
   const socketFailureRun = runPython(`
 import json
-${generated.slice(socketStart, socketEnd)}
-is_running = True
-MAX_CONSECUTIVE_ACTION_FAILURES = 5
+import crafting_template as mod
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(runtimeConfig))}))
+mod.is_running = True
+mod.MAX_CONSECUTIVE_ACTION_FAILURES = 5
 retries = []
 failures = []
-def wait_before_action_retry(): retries.append(1)
-def right_click_currency(_c): return False
-def left_click_item(): return True
-def fail_item_runtime(reason, code="ERR"):
-    global is_running
+mod.wait_before_action_retry = lambda: retries.append(1)
+mod.right_click_currency = lambda _c: False
+mod.left_click_item = lambda: True
+def fake_fail(reason, code="ERR", **_kwargs):
     failures.append({"reason": reason, "code": code})
-    is_running = False
+    mod.is_running = False
     return False
-ok = craft_colors(2, 2, 1)
+mod.fail_item_runtime = fake_fail
+ok = mod.craft_colors(2, 2, 1)
 print(json.dumps({"ok": ok, "retries": len(retries), "failures": failures}, ensure_ascii=False))
 `)
   assert.equal(socketFailureRun.ok, false)
@@ -1341,8 +1350,7 @@ print(json.dumps({"aligned": ok_aligned, "drifted": ok_drifted}))
   assert.equal(moveCheckResult.drifted, false)
 })
 
-test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插槽孔连色、古灵隐式、精华制作与鉴定卷轴', async () => {
-  const { generatePythonScript } = await import('../src/utils/pythonScriptGenerator.js')
+test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插槽孔连色、古灵隐式、精华制作与鉴定卷轴', () => {
   const common = {
     globalShortcuts: { end: 'Alt+3' },
     currencyPositions: {
@@ -1366,93 +1374,89 @@ test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插�
     actionPosition: { x: 200, y: 200 },
     filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' }
   }
-  const gen = (preset, craftingKind = 'general') => generatePythonScript({ ...common, craftingKind, preset }, craftingTemplate)
+  const makeCfg = (preset, craftingKind = 'general') => buildCraftingRuntimeConfig({ ...common, craftingKind, preset })
 
-  const altScript = gen({
+  const altCfg = makeCfg({
     checkInitialItem: false,
     moduleTwo: { enabled: true, mode: 'alteration', enableAugmentation: true, enableRegal: true, affixGroups: [] },
     moduleThree: { enabled: true, socket: { enabled: true, count: 6 }, link: { enabled: true, count: 6 }, color: { enabled: true, red: 3, green: 2, blue: 1 } },
     moduleEldritch: { enabled: true, currency: 'lesser-eldritch-ember', targets: [{ id: 'e1', name: 'T1', text: '测试' }] }
   })
-  const alchScript = gen({
+  const alchCfg = makeCfg({
     checkInitialItem: false,
     moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true, affixGroups: [] },
     moduleThree: { enabled: false },
     moduleEldritch: { enabled: false }
   })
-  const chaosScript = gen({
+  const chaosCfg = makeCfg({
     checkInitialItem: false,
     moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] },
     moduleThree: { enabled: false },
     moduleEldritch: { enabled: false }
   })
-  const essenceScript = gen({
+  const essenceCfg = makeCfg({
     checkInitialItem: false,
     moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] },
     moduleThree: { enabled: false },
     moduleEldritch: { enabled: false }
   }, 'essence')
 
-  const depletionHelpers = block(craftingTemplate, 'def parse_currency_stack_size(', 'def _quick_probe_currency_at_position(')
-  const currencyNamesBlock = block(craftingTemplate, 'CURRENCY_NAMES = {', 'def emit_crafting_operation(')
-  const extractFunc = (src, startMarker, endMarker) => {
-    const from = src.indexOf(startMarker)
-    const to = src.indexOf(endMarker, from)
-    return src.slice(from, to)
-  }
-
   // 1. 改造/增幅 + 点金防误重铸 + 混沌 unchanged 反查
   const affixRun = runPython(`
 import json
-${currencyNamesBlock}
-${depletionHelpers}
-${extractFunc(altScript, 'def has_fractured_affix(', 'def craft_specialized(')}
+import crafting_template as mod
 
-is_running = True
-fatal_error_reason = None
-currency_remaining_counts = {}
-last_currency_error = None
-_last_accepted_item_text = None
-_consecutive_identical_item_reads = 0
+alt_cfg = json.loads(${JSON.stringify(JSON.stringify(altCfg))})
+alch_cfg = json.loads(${JSON.stringify(JSON.stringify(alchCfg))})
+chaos_cfg = json.loads(${JSON.stringify(JSON.stringify(chaosCfg))})
+
+mod.apply_runtime_config(alt_cfg)
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.currency_remaining_counts = {}
+mod.last_currency_error = None
+mod._last_accepted_item_text = None
+mod._consecutive_identical_item_reads = 0
 failures = []
 retries = []
 applied = []
 real_stock = {}
 
-def wait_before_action_retry(): retries.append(1)
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
-    fatal_error_reason = reason
-    is_running = False
+mod.wait_before_action_retry = lambda: retries.append(1)
+def fake_fail(reason, code="ERR", **_kwargs):
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     failures.append({"reason": reason, "code": code})
     return False
-def verify_currency_available(currency):
+def fake_verify(currency):
     if real_stock.get(currency, 0) <= 0:
-        currency_remaining_counts[currency] = 0
+        mod.currency_remaining_counts[currency] = 0
         return {"available": False, "depleted": True, "remaining": 0}
-    currency_remaining_counts[currency] = real_stock[currency]
+    mod.currency_remaining_counts[currency] = real_stock[currency]
     return {"available": True, "depleted": False, "remaining": real_stock[currency]}
-def apply_currency(currency):
-    if not ensure_currency_available(currency):
+def fake_apply(currency):
+    if not mod.ensure_currency_available(currency):
         return False
     applied.append(currency)
-    if currency in currency_remaining_counts and currency_remaining_counts[currency] is not None:
-        currency_remaining_counts[currency] = max(0, currency_remaining_counts[currency] - 1)
+    if currency in mod.currency_remaining_counts and mod.currency_remaining_counts[currency] is not None:
+        mod.currency_remaining_counts[currency] = max(0, mod.currency_remaining_counts[currency] - 1)
     return True
-def read_current_item(**_kwargs):
-    return {"unchanged": True}
+mod.fail_item_runtime = fake_fail
+mod.verify_currency_available = fake_verify
+mod.apply_currency = fake_apply
+mod.read_current_item = lambda **_kwargs: {"unchanged": True}
 
 # 1a. 改造石库存归零 -> 前置核验立即停止，不重试 5 次
 real_stock["alteration"] = 0
-currency_remaining_counts["alteration"] = 0
-ok_alt_pre = craft_affixes({"rarity": "魔法", "affixMatch": False})
+mod.currency_remaining_counts["alteration"] = 0
+ok_alt_pre = mod.craft_affixes({"rarity": "魔法", "affixMatch": False})
 alt_pre_res = {"ok": ok_alt_pre, "retries": len(retries), "applied": list(applied), "failure": failures[-1] if failures else None}
 
 # 1b. 增幅石中途被拿走 -> unchanged 实时反查立即停机
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
 real_stock["augmentation"] = 0
-currency_remaining_counts["augmentation"] = 5
-ok_aug_unchanged, _ = augment_single_affix_if_needed({
+mod.currency_remaining_counts["augmentation"] = 5
+ok_aug_unchanged, _ = mod.augment_single_affix_if_needed({
     "rarity": "魔法", "affixMatch": False,
     "alterationPlan": {"shouldAugment": True},
     "explicitMods": ["m1"], "detailedMods": [{"type": "prefix"}]
@@ -1460,19 +1464,19 @@ ok_aug_unchanged, _ = augment_single_affix_if_needed({
 aug_res = {"ok": ok_aug_unchanged, "failure": failures[-1] if failures else None}
 
 # 1c. 高阶点金模式：高阶点金耗尽时在重铸前拦截，不消耗重铸石
-exec(${JSON.stringify(extractFunc(alchScript, 'def has_fractured_affix(', 'def craft_specialized('))}, globals())
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+mod.apply_runtime_config(alch_cfg)
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
 real_stock.update({"scouring": 10, "binding": 0})
-currency_remaining_counts.update({"scouring": 10, "binding": 0})
-ok_alch = craft_affixes({"rarity": "稀有", "affixMatch": False})
+mod.currency_remaining_counts.update({"scouring": 10, "binding": 0})
+ok_alch = mod.craft_affixes({"rarity": "稀有", "affixMatch": False})
 alch_res = {"ok": ok_alch, "applied": list(applied), "failure": failures[-1] if failures else None}
 
 # 1d. 混沌模式：混沌石中途空了返回 unchanged -> 实时反查立即停机
-exec(${JSON.stringify(extractFunc(chaosScript, 'def has_fractured_affix(', 'def craft_specialized('))}, globals())
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
+mod.apply_runtime_config(chaos_cfg)
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
 real_stock["chaos"] = 0
-currency_remaining_counts["chaos"] = 20
-ok_chaos = craft_affixes({"rarity": "稀有", "affixMatch": False})
+mod.currency_remaining_counts["chaos"] = 20
+ok_chaos = mod.craft_affixes({"rarity": "稀有", "affixMatch": False})
 chaos_res = {"ok": ok_chaos, "applied": list(applied), "failure": failures[-1] if failures else None}
 
 print(json.dumps({"altPre": alt_pre_res, "augUnchanged": aug_res, "alchPre": alch_res, "chaosUnchanged": chaos_res}, ensure_ascii=False))
@@ -1500,92 +1504,94 @@ print(json.dumps({"altPre": alt_pre_res, "augUnchanged": aug_res, "alchPre": alc
   // 2. 插槽制作（链结石归零前置拦截 + 连续 3 次同文本：纯随机不误停、真耗尽立刻停）& 古灵隐式制作
   const socketAndEldritchRun = runPython(`
 import json
-${currencyNamesBlock}
-${depletionHelpers}
-${extractFunc(altScript, 'def fail_eldritch_crafting(', 'def craft_sockets(')}
-${extractFunc(altScript, 'def craft_sockets(', '# 辅助函数')}
+import crafting_template as mod
 
-is_running = True
-fatal_error_reason = None
-currency_remaining_counts = {}
-last_currency_error = None
-_last_accepted_item_text = None
-_consecutive_identical_item_reads = 0
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(altCfg))}))
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.currency_remaining_counts = {}
+mod.last_currency_error = None
+mod._last_accepted_item_text = None
+mod._consecutive_identical_item_reads = 0
 failures = []
 retries = []
 clicks = []
 real_stock = {}
 
-def release_all_keys(): pass
-def play_error_sound(): pass
-def wait_before_action_retry(): retries.append(1)
-def wait_after_currency_apply(): pass
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
-    fatal_error_reason = reason
-    is_running = False
+mod.release_all_keys = lambda: None
+mod.play_error_sound = lambda: None
+mod.wait_before_action_retry = lambda: retries.append(1)
+mod.wait_after_currency_apply = lambda: None
+def fake_fail(reason, code="ERR", **_kwargs):
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     failures.append({"reason": reason, "code": code})
     return False
-def verify_currency_available(currency):
+def fake_verify(currency):
     if real_stock.get(currency, 0) <= 0:
-        currency_remaining_counts[currency] = 0
+        mod.currency_remaining_counts[currency] = 0
         return {"available": False, "depleted": True, "remaining": 0}
-    currency_remaining_counts[currency] = real_stock[currency]
+    mod.currency_remaining_counts[currency] = real_stock[currency]
     return {"available": True, "depleted": False, "remaining": real_stock[currency]}
-def right_click_currency(currency):
-    if not ensure_currency_available(currency):
+def fake_right_click(currency):
+    if not mod.ensure_currency_available(currency):
         return False
     clicks.append(currency)
     return True
-def left_click_item(): return True
-def record_currency_usage(currency):
-    if currency in currency_remaining_counts and currency_remaining_counts[currency] is not None:
-        currency_remaining_counts[currency] = max(0, currency_remaining_counts[currency] - 1)
-def apply_currency(currency):
-    if not right_click_currency(currency):
+def fake_record_usage(currency):
+    if currency in mod.currency_remaining_counts and mod.currency_remaining_counts[currency] is not None:
+        mod.currency_remaining_counts[currency] = max(0, mod.currency_remaining_counts[currency] - 1)
+def fake_apply(currency):
+    if not fake_right_click(currency):
         return False
-    record_currency_usage(currency)
+    fake_record_usage(currency)
     return True
+mod.fail_item_runtime = fake_fail
+mod.verify_currency_available = fake_verify
+mod.right_click_currency = fake_right_click
+mod.left_click_item = lambda: True
+mod.record_currency_usage = fake_record_usage
+mod.apply_currency = fake_apply
 
 # 2a. 链结石库存归零 -> 前置立即停机，不触发 5 次重试
 real_stock["fusing"] = 0
-currency_remaining_counts["fusing"] = 0
-def read_current_item(**_k): return {"links": 2}
-ok_fusing_pre = craft_links(6)
+mod.currency_remaining_counts["fusing"] = 0
+mod.read_current_item = lambda **_k: {"links": 2}
+ok_fusing_pre = mod.craft_links(6)
 fusing_pre_res = {"ok": ok_fusing_pre, "retries": len(retries), "clicks": len(clicks), "failure": failures[-1] if failures else None}
 
 # 2b. 链结石连续 3 次撞同文本：首次反查仍有余量(不误停，第 4 次成 6L 过关)
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
 real_stock["fusing"] = 50
-currency_remaining_counts["fusing"] = 50
+mod.currency_remaining_counts["fusing"] = 50
 step = [0]
-def read_current_item(**_k):
-    global _consecutive_identical_item_reads
+def read_rng(**_k):
     step[0] += 1
     if step[0] <= 3:
-        _consecutive_identical_item_reads += 1
+        mod._consecutive_identical_item_reads += 1
         return {"links": 4}
-    _consecutive_identical_item_reads = 0
+    mod._consecutive_identical_item_reads = 0
     return {"links": 6}
-ok_fusing_rng = craft_links(6)
+mod.read_current_item = read_rng
+ok_fusing_rng = mod.craft_links(6)
 fusing_rng_res = {"ok": ok_fusing_rng, "clicks": len(clicks), "failures": list(failures)}
 
 # 2c. 链结石中途被拿走（内存仍有库存）-> 连续 3 次同文本触发反查并立即以 CURRENCY_DEPLETED 停机
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
 real_stock["fusing"] = 0
-currency_remaining_counts["fusing"] = 50
-def read_current_item(**_k):
-    global _consecutive_identical_item_reads
-    _consecutive_identical_item_reads += 1
+mod.currency_remaining_counts["fusing"] = 50
+def read_empty(**_k):
+    mod._consecutive_identical_item_reads += 1
     return {"links": 4}
-ok_fusing_empty = craft_links(6)
+mod.read_current_item = read_empty
+ok_fusing_empty = mod.craft_links(6)
 fusing_empty_res = {"ok": ok_fusing_empty, "clicks": len(clicks), "failure": failures[-1] if failures else None}
 
 # 2d. 古灵隐式制作：次级古灵余烬用完保留 CURRENCY_DEPLETED，不覆写为 ELDRITCH_CURRENCY_FAILED
-is_running = True; last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); clicks.clear()
 real_stock["lesser-eldritch-ember"] = 0
-currency_remaining_counts["lesser-eldritch-ember"] = 0
-ok_eldritch = craft_eldritch_implicits({"category": "胸甲", "eldritchImplicitMatch": False})
+mod.currency_remaining_counts["lesser-eldritch-ember"] = 0
+ok_eldritch = mod.craft_eldritch_implicits({"category": "胸甲", "eldritchImplicitMatch": False})
 eldritch_res = {"ok": ok_eldritch, "failure": failures[-1] if failures else None}
 
 print(json.dumps({
@@ -1616,51 +1622,48 @@ print(json.dumps({
   // 3. 精华制作：预检记录堆叠 1，用完后第 2 次前置拦截；中途被拿走 unchanged 反查报 CURRENCY_DEPLETED
   const essenceRun = runPython(`
 import json, types
-${currencyNamesBlock}
-${depletionHelpers}
-${extractFunc(essenceScript, 'def preflight_specialized_action(', 'def craft_eldritch_implicits(')}
+import crafting_template as mod
 
-is_running = True
-fatal_error_reason = None
-last_currency_error = None
-specialized_essence_remaining = None
-specialized_essence_name = ""
-action_position = {"x": 200, "y": 200}
-item_position = {"x": 100, "y": 100}
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(essenceCfg))}))
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.last_currency_error = None
+mod.specialized_essence_remaining = None
+mod.specialized_essence_name = ""
+mod.action_position = {"x": 200, "y": 200}
+mod.item_position = {"x": 100, "y": 100}
 failures = []
 clicks = []
 seq = [1]
-GetClipboardSequenceNumber = lambda: seq[0]
-pyperclip = types.SimpleNamespace(paste=lambda: "")
-def move_mouse(_x, _y): return True
-def click_mouse(btn): clicks.append(btn); return True
-def wait_after_currency_apply(): pass
-def copied_item_header(text): return [l.strip() for l in str(text).split("\\n") if l.strip()]
-def detected_item_name(lines): return next((l for l in reversed(lines) if ":" not in l and "：" not in l), "")
-def normalized_copied_item_name(actual): return str(actual).strip()
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
-    fatal_error_reason = reason
-    is_running = False
+mod.GetClipboardSequenceNumber = lambda: seq[0]
+mod.pyperclip = types.SimpleNamespace(paste=lambda: "")
+mod.move_mouse = lambda _x, _y: True
+mod.click_mouse = lambda btn: (clicks.append(btn), True)[1]
+mod.wait_after_currency_apply = lambda: None
+def fake_fail(reason, code="ERR", **_kwargs):
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     failures.append({"reason": reason, "code": code})
     return False
+mod.fail_item_runtime = fake_fail
 
 # 3a. 初始 1 个贪婪的咆哮精华 -> 用完 1 次未命中 -> 第 2 次前置复核发现槽空立即停机
 copy_replies = ["物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 1/9", False]
-def send_copy_command(*_a, **_k):
+def fake_copy(*_a, **_k):
     res = copy_replies.pop(0)
     if res:
         seq[0] += 1
     return res
-def read_current_item(**_k): return {"rarity": "稀有", "affixMatch": False}
-ok_ess_pre = craft_specialized({"rarity": "稀有", "affixMatch": False})
+mod.send_copy_command = fake_copy
+mod.read_current_item = lambda **_k: {"rarity": "稀有", "affixMatch": False}
+ok_ess_pre = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
 ess_pre_res = {"ok": ok_ess_pre, "rightClicks": clicks.count("right"), "failure": failures[-1] if failures else None}
 
 # 3b. 初始 5 个但中途被拿走 -> 第 1 次点击后物品 unchanged -> 反查报 CURRENCY_DEPLETED
-is_running = True; last_currency_error = None; failures.clear(); clicks.clear()
-copy_replies = ["物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 5/9", False]
-def read_current_item(**_k): return {"unchanged": True}
-ok_ess_unchanged = craft_specialized({"rarity": "稀有", "affixMatch": False})
+mod.is_running = True; mod.last_currency_error = None; failures.clear(); clicks.clear()
+copy_replies[:] = ["物品类别: 可堆叠通货\\n贪婪的咆哮精华\\n堆叠数量: 5/9", False]
+mod.read_current_item = lambda **_k: {"unchanged": True}
+ok_ess_unchanged = mod.craft_specialized({"rarity": "稀有", "affixMatch": False})
 ess_unchanged_res = {"ok": ok_ess_unchanged, "failure": failures[-1] if failures else None}
 
 print(json.dumps({"essencePre": ess_pre_res, "essenceUnchanged": ess_unchanged_res}, ensure_ascii=False))
@@ -1675,39 +1678,36 @@ print(json.dumps({"essencePre": ess_pre_res, "essenceUnchanged": ess_unchanged_r
   assert.match(essenceRun.essenceUnchanged.failure.reason, /贪婪的咆哮精华已用完/)
 
   // 4. 批量鉴定遇到知识卷轴用完 -> 触发全局 CURRENCY_DEPLETED 停机，不误跳过该件装备
-  const batchWisdomBlock = block(craftingTemplate, 'def prepare_batch_target_just_in_time(', 'def run_auto_scan_batch(')
   const wisdomRun = runPython(`
 import json
-${currencyNamesBlock}
-${depletionHelpers}
-${batchWisdomBlock}
+import crafting_template as mod
 
-is_running = True
-fatal_error_reason = None
-currency_remaining_counts = {"wisdom": 1}
-last_currency_error = None
+mod.apply_runtime_config(json.loads(${JSON.stringify(JSON.stringify(altCfg))}))
+mod.is_running = True
+mod.fatal_error_reason = None
+mod.currency_remaining_counts = {"wisdom": 1}
+mod.last_currency_error = None
 failures = []
 skips = []
 
-def read_batch_preflight_target(_t, _p): return {"rarity": "稀有", "isUnidentified": True}, None
-def is_fatal_item_error(_r): return False
-def affix_item_level_issue(_r, _p): return None
-def record_batch_skip(_t, reason, code): skips.append({"reason": reason, "code": code})
-def fail_item_runtime(reason, code="ERR"):
-    global is_running, fatal_error_reason
-    fatal_error_reason = reason
-    is_running = False
+mod.read_batch_preflight_target = lambda _t, _p: ({"rarity": "稀有", "isUnidentified": True}, None)
+mod.is_fatal_item_error = lambda _r: False
+mod.affix_item_level_issue = lambda _r, _p: None
+mod.record_batch_skip = lambda _t, reason, code: skips.append({"reason": reason, "code": code})
+def fake_fail(reason, code="ERR", **_kwargs):
+    mod.fatal_error_reason = reason
+    mod.is_running = False
     failures.append({"reason": reason, "code": code})
     return False
-def verify_currency_available(currency):
-    currency_remaining_counts[currency] = 0
+def fake_verify(currency):
+    mod.currency_remaining_counts[currency] = 0
     return {"available": False, "depleted": True, "remaining": 0}
-def apply_currency(currency):
-    return ensure_currency_available(currency)
-def read_current_item(**_k):
-    return {"rarity": "稀有", "isUnidentified": True}
+mod.fail_item_runtime = fake_fail
+mod.verify_currency_available = fake_verify
+mod.apply_currency = lambda currency: mod.ensure_currency_available(currency)
+mod.read_current_item = lambda **_k: {"rarity": "稀有", "isUnidentified": True}
 
-res, status = prepare_batch_target_just_in_time({"id": "t1", "x": 0, "y": 0})
+res, status = mod.prepare_batch_target_just_in_time({"id": "t1", "x": 0, "y": 0})
 print(json.dumps({"status": status, "skips": skips, "failure": failures[-1] if failures else None}, ensure_ascii=False))
 `)
   assert.equal(wisdomRun.status, 'fatal')

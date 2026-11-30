@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeGridRegion } from './coordinates.js'
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
+import { installExternalLinkPolicy } from '../window/externalLinks.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -58,12 +59,13 @@ export class ChaosRecipeOverlayManager {
         hasShadow: false,
         show: false,
         webPreferences: {
-          preload: path.resolve(moduleDir, '../../preload.cjs'),
+          preload: path.resolve(moduleDir, '../../overlayPreload.cjs'),
           nodeIntegration: false,
           contextIsolation: true,
-          webSecurity: false
+          webSecurity: true
         }
       })
+      installExternalLinkPolicy(this.window.webContents, () => {})
       this.window.setAlwaysOnTop(true, 'screen-saver')
       this.window.setIgnoreMouseEvents(true, { forward: true })
       const createdWindow = this.window

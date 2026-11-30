@@ -1,57 +1,322 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron.js'
+import { currentServer } from '@/utils/serverContext.js'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { createConfigurationCheck, createConfigurationIssue } from '@/domains/configurationGuide/configurationIssues.js'
 import { useFeatureModulesStore } from './featureModules.js'
+import { usePoeAccountStore } from './poeAccount.js'
 
-const initial = () => ({ settings: { enabled: false, paused: false, enhancements: {}, overlay: {} }, activeRun: null, foreground: false, errors: [] })
-const unwrap = (result) => { if (result?.success === false) throw new Error(result.error?.message || result.error || '地图跟踪操作失败'); return result?.data ?? result }
+const initial = () => ({
+  settings: {
+    enabled: false,
+    paused: false,
+    lootInitialized: false,
+    enhancements: { loot: false },
+    overlay: { enabled: false, x: null, y: null },
+    valuation: {
+      league: '',
+      displayUnit: 'divine',
+      minUnitChaos: 0,
+      defaultMapCostChaos: 0,
+      manualChaosPerDivine: 0,
+      overrides: {},
+      excludedKeys: []
+    },
+    sessionStartedAt: null
+  },
+  activeRun: null,
+  foreground: false,
+  priceStatus: {
+    serverId: currentServer.id,
+    provider: currentServer.id === 'international' ? 'poe.ninja' : 'cn-placeholder',
+    available: currentServer.id === 'international',
+    reason: '',
+    league: '',
+    updatedAt: null,
+    chaosPerDivine: 0,
+    itemCount: 0,
+    warnings: [],
+    refreshing: false,
+    lastError: ''
+  },
+  summary: {
+    chaosPerDivine: 0,
+    todayCount: 0,
+    todayLoot: 0,
+    averageDurationMs: 0,
+    activeRunSummary: null,
+    recentRunSummary: null,
+    windows: {}
+  },
+  errors: []
+})
+
+const unwrap = (result) => {
+  if (result?.success === false) throw new Error(result.error?.message || result.error || '地图跟踪操作失败')
+  return result?.data ?? result
+}
 
 export const useMapTrackerStore = defineStore('mapTracker', () => {
-  const snapshot = ref(initial()); const history = ref({ items: [], total: 0, page: 1, pageSize: 25, errors: [] })
-  const clientStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' }); const busy = ref(false); const error = ref('')
+  const snapshot = ref(initial())
+  const history = ref({ items: [], total: 0, page: 1, pageSize: 25, errors: [], summary: null })
+  const clientStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' })
+  const leagues = ref([])
+  const busy = ref(false)
+  const refreshingPrices = ref(false)
+  const error = ref('')
+
   let unsubscribe = null
   let unsubscribeClient = null
-  const activeRun = computed(() => snapshot.value.activeRun)
-  const enabled = computed(() => snapshot.value.settings.enabled)
-  const paused = computed(() => snapshot.value.settings.paused)
 
-  function apply(value) { if (value) snapshot.value = value }
-  async function refresh() { try { apply(unwrap(await electronApi.mapTracker.getStatus())); error.value = '' } catch (reason) { error.value = reason.message } return snapshot.value }
-  async function refreshClient() { clientStatus.value = unwrap(await electronApi.clientEvents.getStatus()); return clientStatus.value }
+  const isInternational = computed(() => currentServer.id === 'international')
+  const activeRun = computed(() => snapshot.value.activeRun)
+  const enabled = computed(() => snapshot.value.settings?.enabled === true)
+  const paused = computed(() => snapshot.value.settings?.paused === true)
+  const valuation = computed(() => snapshot.value.settings?.valuation || initial().settings.valuation)
+  const priceStatus = computed(() => snapshot.value.priceStatus || initial().priceStatus)
+  const displayUnit = computed(() => valuation.value.displayUnit === 'chaos' ? 'chaos' : 'divine')
+  const chaosPerDivine = computed(() =>
+    Number(snapshot.value.summary?.chaosPerDivine || valuation.value.manualChaosPerDivine || priceStatus.value.chaosPerDivine || 0)
+  )
+
+  function apply(value) {
+    if (value) snapshot.value = value
+  }
+
+  async function refresh() {
+    try {
+      apply(unwrap(await electronApi.mapTracker.getStatus()))
+      error.value = ''
+    } catch (reason) {
+      error.value = reason.message
+    }
+    return snapshot.value
+  }
+
+  async function refreshClient() {
+    clientStatus.value = unwrap(await electronApi.clientEvents.getStatus())
+    return clientStatus.value
+  }
+
   function listen() {
-    unsubscribe?.(); unsubscribeClient?.()
+    unsubscribe?.()
+    unsubscribeClient?.()
     unsubscribe = electronApi.mapTracker.onSnapshot(apply)
-    unsubscribeClient = electronApi.clientEvents.onSnapshot(value => { clientStatus.value = value })
-    return () => { unsubscribe?.(); unsubscribeClient?.(); unsubscribe = null; unsubscribeClient = null }
+    unsubscribeClient = electronApi.clientEvents.onSnapshot((value) => { clientStatus.value = value })
+    return () => {
+      unsubscribe?.()
+      unsubscribeClient?.()
+      unsubscribe = null
+      unsubscribeClient = null
+    }
   }
-  async function initialize() { listen(); await Promise.all([refresh(), refreshClient()]); return snapshot.value }
+
+  async function syncDefaultInternationalLeague() {
+    if (!isInternational.value) return
+    const currentLeague = valuation.value.league
+    if (currentLeague) return
+    try {
+      const accountStore = usePoeAccountStore()
+      const accountLeague = String(accountStore.settings?.league || '').trim()
+      if (accountLeague) {
+        await commitSettings({ valuation: { league: accountLeague } })
+      }
+    } catch { /* ignore account store fallback */ }
+  }
+
+  async function initialize() {
+    listen()
+    await Promise.all([refresh(), refreshClient()])
+    await syncDefaultInternationalLeague()
+    return snapshot.value
+  }
+
   function clientCheck() {
-    const ready = clientStatus.value.enabled && clientStatus.value.logPath && ['started', 'resyncing'].includes(clientStatus.value.state)
-    return createConfigurationCheck(ready ? [] : [createConfigurationIssue({ id: 'map-tracker.client-log', moduleId: 'map-tracker', actionId: 'enable', kind: 'selection', title: 'Client.txt 日志监听', message: clientStatus.value.error || '请自动检测或选择 Client.txt，并启用监听', editorId: 'map-tracker.client-log' })])
+    const ready = clientStatus.value.enabled
+      && clientStatus.value.logPath
+      && ['started', 'resyncing'].includes(clientStatus.value.state)
+    return createConfigurationCheck(ready ? [] : [
+      createConfigurationIssue({
+        id: 'map-tracker.client-log',
+        moduleId: 'map-tracker',
+        actionId: 'enable',
+        kind: 'selection',
+        title: 'Client.txt 日志监听',
+        message: clientStatus.value.error || '请自动检测或选择 Client.txt，并启用监听',
+        editorId: 'map-tracker.client-log'
+      })
+    ])
   }
-  async function commitSettings(patch) { busy.value = true; try { apply(unwrap(await electronApi.mapTracker.updateSettings(patch))); error.value = ''; return snapshot.value } catch (reason) { error.value = reason.message; throw reason } finally { busy.value = false } }
+
+  async function commitSettings(patch) {
+    busy.value = true
+    try {
+      apply(unwrap(await electronApi.mapTracker.updateSettings(patch)))
+      error.value = ''
+      return snapshot.value
+    } catch (reason) {
+      error.value = reason.message
+      throw reason
+    } finally {
+      busy.value = false
+    }
+  }
+
   async function setEnabled(value, { configurationGuideBypass = false } = {}) {
-    if (value && !useFeatureModulesStore().isEnabled('map-tracker')) throw new Error('地图跟踪功能尚未添加')
+    if (value && !useFeatureModulesStore().isEnabled('map-tracker')) {
+      throw new Error('地图跟踪功能尚未添加')
+    }
     if (value && !configurationGuideBypass) {
       busy.value = true
       try {
         await refreshClient()
         if (!clientCheck().ok) {
-          try { unwrap(await electronApi.clientEvents.updateSettings({ enabled: true })) } catch (reason) { error.value = reason.message }
+          try {
+            unwrap(await electronApi.clientEvents.updateSettings({ enabled: true }))
+          } catch (reason) {
+            error.value = reason.message
+          }
           await refreshClient()
         }
-      } finally { busy.value = false }
+      } finally {
+        busy.value = false
+      }
       const check = clientCheck()
-      if (!check.ok) return runWithConfigurationGuide({ moduleId: 'map-tracker', actionId: 'enable', title: '完成地图跟踪配置', actionLabel: '启用', collect: clientCheck, execute: async () => { await refreshClient(); if (!clientCheck().ok) return { success: false, error: 'Client.txt 尚未就绪' }; return setEnabled(true, { configurationGuideBypass: true }) } })
+      if (!check.ok) {
+        return runWithConfigurationGuide({
+          moduleId: 'map-tracker',
+          actionId: 'enable',
+          title: '完成地图跟踪配置',
+          actionLabel: '启用',
+          collect: clientCheck,
+          execute: async () => {
+            await refreshClient()
+            if (!clientCheck().ok) return { success: false, error: 'Client.txt 尚未就绪' }
+            return setEnabled(true, { configurationGuideBypass: true })
+          }
+        })
+      }
     }
-    return commitSettings({ enabled: value === true, ...(value ? { paused: false } : {}) })
+    const result = await commitSettings({ enabled: value === true, ...(value ? { paused: false } : {}) })
+    if (value && isInternational.value) {
+      await syncDefaultInternationalLeague()
+      const targetLeague = snapshot.value.settings?.valuation?.league
+      if (targetLeague && !snapshot.value.priceStatus?.updatedAt) {
+        void refreshPrices({ league: targetLeague, force: false }).catch(() => {})
+      }
+    }
+    return result
   }
-  const setPaused = value => commitSettings({ paused: value === true })
-  async function setEnhancement(key, value) {
-    return commitSettings({ enhancements: { [key]: value === true } })
+
+  const setPaused = (value) => commitSettings({ paused: value === true })
+  const setEnhancement = (key, value) => commitSettings({ enhancements: { [key]: value === true } })
+  const updateValuation = (patch) => commitSettings({ valuation: patch })
+  const setDisplayUnit = (unit) => updateValuation({ displayUnit: unit === 'chaos' ? 'chaos' : 'divine' })
+
+  async function startNewSession() {
+    busy.value = true
+    try {
+      apply(unwrap(await electronApi.mapTracker.startSession()))
+      error.value = ''
+      return snapshot.value
+    } catch (reason) {
+      error.value = reason.message
+      throw reason
+    } finally {
+      busy.value = false
+    }
   }
-  async function query(filters = {}) { history.value = unwrap(await electronApi.mapTracker.query(filters)); return history.value }
-  return { snapshot, history, clientStatus, busy, error, activeRun, enabled, paused, initialize, listen, refresh, refreshClient, setEnabled, setPaused, setEnhancement, commitSettings, query }
+
+  async function refreshPrices({ league = '', force = false } = {}) {
+    refreshingPrices.value = true
+    try {
+      const targetLeague = String(league || valuation.value.league || '').trim()
+      const result = unwrap(await electronApi.mapTracker.refreshPrices({ league: targetLeague, force }))
+      await refresh()
+      return result
+    } catch (reason) {
+      error.value = reason.message
+      throw reason
+    } finally {
+      refreshingPrices.value = false
+    }
+  }
+
+  async function loadLeagues() {
+    try {
+      const list = unwrap(await electronApi.mapTracker.listLeagues())
+      leagues.value = Array.isArray(list) ? list : []
+      return leagues.value
+    } catch {
+      return leagues.value
+    }
+  }
+
+  async function setOverride(valuationKey, chaosValue) {
+    apply(unwrap(await electronApi.mapTracker.setOverride({ valuationKey, chaosValue })))
+    return snapshot.value
+  }
+
+  async function setExcluded(valuationKey, excluded) {
+    apply(unwrap(await electronApi.mapTracker.setExcluded({ valuationKey, excluded })))
+    return snapshot.value
+  }
+
+  async function updateRunCost(runId, costChaos) {
+    unwrap(await electronApi.mapTracker.edit(runId, { costChaos }))
+    return snapshot.value
+  }
+
+  async function addManualLoot(runId, entry) {
+    unwrap(await electronApi.mapTracker.addManualLoot(runId, entry))
+    return snapshot.value
+  }
+
+  async function removeManualLoot(runId, entryId) {
+    unwrap(await electronApi.mapTracker.removeManualLoot(runId, entryId))
+    return snapshot.value
+  }
+
+  async function query(filters = {}) {
+    history.value = unwrap(await electronApi.mapTracker.query(filters))
+    return history.value
+  }
+
+  return {
+    snapshot,
+    history,
+    clientStatus,
+    leagues,
+    busy,
+    refreshingPrices,
+    error,
+    isInternational,
+    activeRun,
+    enabled,
+    paused,
+    valuation,
+    priceStatus,
+    displayUnit,
+    chaosPerDivine,
+    initialize,
+    listen,
+    refresh,
+    refreshClient,
+    setEnabled,
+    setPaused,
+    setEnhancement,
+    commitSettings,
+    updateValuation,
+    setDisplayUnit,
+    startNewSession,
+    refreshPrices,
+    loadLeagues,
+    setOverride,
+    setExcluded,
+    updateRunCost,
+    addManualLoot,
+    removeManualLoot,
+    query
+  }
 })

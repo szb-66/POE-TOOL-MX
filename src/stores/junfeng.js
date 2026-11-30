@@ -1,11 +1,11 @@
-import { serverStorage as localStorage } from '../utils/serverStorage.js'
+import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from './interfaceDetection'
 import { useFeatureModulesStore } from './featureModules.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
-import { normalizeJunfengSettings } from '@/utils/junfengConfig'
+import { normalizeJunfengSettings } from '../../shared/junfengConfig.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '@/utils/diagnostics.js'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import {
