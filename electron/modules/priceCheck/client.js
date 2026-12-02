@@ -56,6 +56,78 @@ async function parseJsonResponse(response, now, serverLabel = '国服') {
   }
 }
 
+function parseLimitTuples(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return []
+  const tuples = []
+  for (const part of text.split(',')) {
+    const nums = part.trim().split(':').map(v => Number(v.trim()))
+    if (nums.length >= 2 && nums.every(n => Number.isFinite(n) && n >= 0)) {
+      tuples.push({
+        hits: nums[0],
+        periodSec: nums[1],
+        penaltySec: nums[2] ?? 0
+      })
+    }
+  }
+  return tuples
+}
+
+export function parseRateLimitHeaders(headers, now = Date.now()) {
+  if (!headers || typeof headers.get !== 'function') return null
+  const ruleHeader = String(headers.get('x-rate-limit-rules') || '').trim()
+  const ruleNames = new Set(
+    ruleHeader
+      ? ruleHeader.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+      : []
+  )
+  ruleNames.add('account')
+  ruleNames.add('ip')
+
+  const buckets = []
+  let maxActivePenaltySec = 0
+
+  for (const rule of ruleNames) {
+    const rawLimit = headers.get(`x-rate-limit-${rule}`) || headers.get(`x-rate-limit-${rule}-rules`)
+    const rawState = headers.get(`x-rate-limit-${rule}-state`)
+    if (!rawLimit && !rawState) continue
+    const limits = parseLimitTuples(rawLimit)
+    const states = parseLimitTuples(rawState)
+    if (!limits.length && !states.length) continue
+
+    const count = Math.max(limits.length, states.length)
+    for (let i = 0; i < count; i++) {
+      const lim = limits[i] || limits.find(l => states[i] && l.periodSec === states[i].periodSec)
+      const st = states[i] || states.find(s => lim && s.periodSec === lim.periodSec)
+      const maxHits = lim ? lim.hits : 0
+      const currentHits = st ? st.hits : 0
+      const periodSec = (lim?.periodSec || st?.periodSec || 0)
+      const activePenaltySec = st?.penaltySec || 0
+      if (activePenaltySec > maxActivePenaltySec) maxActivePenaltySec = activePenaltySec
+      if (periodSec <= 0 && maxHits <= 0 && activePenaltySec <= 0) continue
+      const remaining = maxHits > 0 ? Math.max(0, maxHits - currentHits) : null
+      const utilization = maxHits > 0 ? currentHits / maxHits : 0
+      buckets.push({
+        rule,
+        maxHits,
+        currentHits,
+        remaining,
+        utilization,
+        periodSec,
+        penaltySec: lim?.penaltySec || 0,
+        activePenaltySec
+      })
+    }
+  }
+
+  if (!buckets.length && maxActivePenaltySec <= 0) return null
+  return {
+    updatedAt: now,
+    maxActivePenaltySec,
+    buckets
+  }
+}
+
 export class PoeCnTradeClient {
   constructor({ session, now = () => Date.now(), server = getServer() }) {
     this.server = server
@@ -64,9 +136,70 @@ export class PoeCnTradeClient {
     this.now = now
     this.cache = new Map()
     this.blockedUntil = new Map()
+    this.rateLimitState = new Map()
   }
 
   clearCache() { this.cache.clear() }
+
+  recordRateLimitHeaders(group, headers, now = this.now()) {
+    const parsed = parseRateLimitHeaders(headers, now)
+    if (!parsed) return
+    this.rateLimitState.set(group, parsed)
+    if (parsed.maxActivePenaltySec > 0) {
+      const penaltyUntil = now + parsed.maxActivePenaltySec * 1000
+      const existing = this.blockedUntil.get(group) || 0
+      if (penaltyUntil > existing) {
+        this.blockedUntil.set(group, penaltyUntil)
+      }
+    }
+  }
+
+  getRateLimitState(group = 'search') {
+    return this.rateLimitState.get(group) || null
+  }
+
+  getRecommendedDelayMs(group = 'search') {
+    const now = this.now()
+    const baseDelay = group === 'fetch' ? 400 : (group === 'search' ? 850 : 300)
+    const blockedAt = this.blockedUntil.get(group) || 0
+    if (blockedAt > now) {
+      return Math.ceil(blockedAt - now)
+    }
+
+    const state = this.rateLimitState.get(group)
+    if (!state || !Array.isArray(state.buckets) || !state.buckets.length) {
+      return baseDelay
+    }
+
+    const elapsedMs = Math.max(0, now - state.updatedAt)
+    let recommended = baseDelay
+
+    for (const bucket of state.buckets) {
+      const windowMs = bucket.periodSec * 1000
+      if (bucket.activePenaltySec > 0) {
+        const remainPenalty = bucket.activePenaltySec * 1000 - elapsedMs
+        if (remainPenalty > recommended) recommended = remainPenalty
+      }
+      // Skip window if enough time has elapsed for it to have cleared
+      if (windowMs > 0 && elapsedMs >= windowMs) continue
+      if (bucket.maxHits <= 0) continue
+
+      const paceMs = windowMs > 0 ? Math.ceil(windowMs / Math.max(1, bucket.maxHits)) : baseDelay
+      if (bucket.remaining !== null && bucket.remaining <= 0) {
+        // Bucket exhausted: wait a safe fraction of the window (capped to avoid UI freeze)
+        const wait = Math.min(Math.max(2500, Math.ceil(paceMs * 1.5)), Math.max(2500, windowMs - elapsedMs), 12000)
+        if (wait > recommended) recommended = wait
+      } else if ((bucket.remaining !== null && bucket.remaining <= 1) || bucket.utilization >= 0.85) {
+        const wait = Math.min(Math.max(baseDelay, Math.ceil(paceMs * 1.25)), 6000)
+        if (wait > recommended) recommended = wait
+      } else if ((bucket.remaining !== null && bucket.remaining <= 2) || bucket.utilization >= 0.65) {
+        const wait = Math.min(Math.max(baseDelay, Math.ceil(paceMs * 0.9)), 3500)
+        if (wait > recommended) recommended = wait
+      }
+    }
+
+    return Math.max(0, Math.round(recommended))
+  }
 
   assertNotRateLimited(group) {
     const retryAt = this.blockedUntil.get(group) || 0
@@ -84,7 +217,13 @@ export class PoeCnTradeClient {
   }
 
   async request(path, { method = 'GET', body, signal } = {}) {
-    const group = path.includes('/fetch/') ? 'fetch' : path.includes('/search/') ? 'search' : 'other'
+    const group = path.includes('/fetch/')
+      ? 'fetch'
+      : path.includes('/search/')
+        ? 'search'
+        : path.includes('/whisper')
+          ? 'whisper'
+          : 'other'
     this.assertNotRateLimited(group)
     let response
     try {
@@ -105,8 +244,10 @@ export class PoeCnTradeClient {
       if (error?.name === 'AbortError') throw error
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${this.server.label}交易接口：${error.message}`)
     }
+    const now = this.now()
+    this.recordRateLimitHeaders(group, response?.headers, now)
     try {
-      return await parseJsonResponse(response, this.now(), this.server.label)
+      return await parseJsonResponse(response, now, this.server.label)
     } catch (error) {
       const retryAt = Number(error?.details?.retryAt)
       if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {
@@ -159,6 +300,18 @@ export class PoeCnTradeClient {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易挂单响应结构不兼容`)
     }
     return value
+  }
+
+  async travelToHideout(token, { signal } = {}) {
+    const safeToken = String(token || '').trim()
+    if (!safeToken) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效的前往藏身处令牌')
+    }
+    return await this.request('/api/trade/whisper', {
+      method: 'POST',
+      body: { token: safeToken },
+      signal
+    })
   }
 }
 

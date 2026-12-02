@@ -29,6 +29,10 @@
   </div>
 </template>
 
+<script>
+let cachedDashboardComponent = null
+</script>
+
 <script setup>
 import { onMounted, shallowRef, ref } from 'vue'
 import { mainRuntimeState } from '../../startup/readiness'
@@ -51,7 +55,7 @@ const dashboardHealthHelpIds = new Set(['faq-runtime', 'faq-dpi', 'faq-config-lo
 const healthHelpTopics = FAQ_TOPICS.filter(topic => dashboardHealthHelpIds.has(topic.id))
 const helpTopics = [...moduleHelpTopicsById('dashboard'), quickStartTopic, ...healthHelpTopics]
 
-const contentComponent = shallowRef(null)
+const contentComponent = shallowRef(cachedDashboardComponent)
 const helpDrawer = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -61,11 +65,12 @@ function openHealthHelp(topicId) {
 }
 
 async function loadContent() {
-  if (loading.value) return
+  if (contentComponent.value || loading.value) return
   loading.value = true
   error.value = ''
   try {
-    contentComponent.value = (await import('./DashboardView.vue')).default
+    cachedDashboardComponent = (await import('./DashboardView.vue')).default
+    contentComponent.value = cachedDashboardComponent
   } catch (reason) {
     error.value = String(reason?.message || reason || '未知错误')
     reportStartupEvent('dashboard-load-failed', reason)

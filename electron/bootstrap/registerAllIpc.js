@@ -93,6 +93,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     },
     pobExport: services.pobExport,
     pobLauncher: services.pobLauncher,
+    pobAdvisor: services.pobAdvisor,
     stashPickup: services.stashPickup,
     junfeng: services.junfengHighlight,
     faustus: services.faustusManager,

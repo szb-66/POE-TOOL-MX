@@ -2,10 +2,216 @@ export const FAUSTUS_CONFIG_VERSION = 2
 export const FAUSTUS_CURRENCY = Object.freeze({ chaos: 'chaos', divine: 'divine' })
 export const FAUSTUS_CURRENCY_LABELS = Object.freeze({ chaos: '混沌石', divine: '神圣石' })
 
+export const FAUSTUS_WITHDRAW_ITEM_TYPES = Object.freeze([
+  Object.freeze({
+    id: 'weapon',
+    label: '武器',
+    hint: '单手/双手/弓/法杖等',
+    aliases: Object.freeze([
+      '武器', '单手剑', '细剑', '单手斧', '单手锤', '权杖', '爪', '匕首', '符文匕首', '符纹匕首',
+      '法杖', '弓', '长杖', '战杖', '征战长杖', '双手剑', '双手斧', '双手锤', '钓竿', '鱼竿',
+      '單手劍', '細劍', '單手斧', '單手錘', '單手鎚', '權杖', '符紋匕首', '長杖', '戰杖', '征戰長杖',
+      '雙手劍', '雙手斧', '雙手錘', '雙手鎚', '釣竿', '魚竿',
+      'weapon', 'weapons', 'claw', 'claws', 'dagger', 'daggers', 'rune dagger', 'rune daggers',
+      'wand', 'wands', 'one hand sword', 'one hand swords', 'thrusting one hand sword', 'thrusting one hand swords',
+      'one hand axe', 'one hand axes', 'one hand mace', 'one hand maces', 'sceptre', 'sceptres',
+      'bow', 'bows', 'staff', 'staves', 'warstaff', 'warstaves',
+      'two hand sword', 'two hand swords', 'two hand axe', 'two hand axes', 'two hand mace', 'two hand maces',
+      'fishing rod', 'fishing rods', 'fishingrod'
+    ])
+  }),
+  Object.freeze({
+    id: 'armour',
+    label: '护甲',
+    hint: '胸甲/头/手/鞋/盾/箭袋',
+    aliases: Object.freeze([
+      '护甲', '胸甲', '头部', '头盔', '手套', '鞋子', '盾', '盾牌', '箭袋',
+      '護甲', '頭部', '頭盔',
+      'armour', 'armours', 'body armour', 'body armours', 'helmet', 'helmets',
+      'gloves', 'boots', 'shield', 'shields', 'quiver', 'quivers'
+    ])
+  }),
+  Object.freeze({
+    id: 'accessory',
+    label: '首饰',
+    hint: '戒指/项链/腰带',
+    aliases: Object.freeze([
+      '戒指', '项链', '护身符', '腰带',
+      '項鍊', '項鏈', '護身符', '腰帶',
+      'ring', 'rings', 'amulet', 'amulets', 'belt', 'belts'
+    ])
+  }),
+  Object.freeze({
+    id: 'jewel',
+    label: '珠宝',
+    hint: '普通/深渊/星团珠宝',
+    aliases: Object.freeze([
+      '珠宝', '深渊珠宝', '星团珠宝',
+      '珠寶', '深淵珠寶', '星團珠寶',
+      'jewel', 'jewels', 'abyss jewel', 'abyss jewels', 'abyssjewel', 'cluster jewel', 'cluster jewels'
+    ])
+  }),
+  Object.freeze({
+    id: 'flask',
+    label: '药剂与酊剂',
+    hint: '生命/魔力/功能药剂/酊剂',
+    aliases: Object.freeze([
+      '药剂', '生命药剂', '魔力药剂', '复合药剂', '功能药剂', '暴击药剂', '酊剂', '萃取物',
+      '藥劑', '生命藥劑', '魔力藥劑', '複合藥劑', '功能藥劑', '暴擊藥劑', '酊劑',
+      'flask', 'flasks', 'life flask', 'life flasks', 'lifeflask',
+      'mana flask', 'mana flasks', 'manaflask', 'hybrid flask', 'hybrid flasks', 'hybridflask',
+      'utility flask', 'utility flasks', 'utilityflask',
+      'critical utility flask', 'critical utility flasks', 'tincture', 'tinctures'
+    ])
+  }),
+  Object.freeze({
+    id: 'gem',
+    label: '技能宝石',
+    hint: '主动/辅助宝石',
+    aliases: Object.freeze([
+      '技能宝石', '辅助宝石', '主动技能宝石',
+      '技能寶石', '輔助寶石', '主動技能寶石',
+      'skill gem', 'skill gems', 'active skill gem', 'active skill gems',
+      'support gem', 'support gems', 'support skill gem', 'support skill gems'
+    ])
+  }),
+  Object.freeze({
+    id: 'map',
+    label: '异界地图',
+    hint: '普通/异界地图',
+    aliases: Object.freeze([
+      '地图', '异界地图', '地圖', '異界地圖', 'map', 'maps', 'map key', 'mapkey'
+    ])
+  }),
+  Object.freeze({
+    id: 'map_fragment',
+    label: '地图碎片',
+    hint: '圣甲虫/裂隙石/邀请/宝库钥匙等',
+    aliases: Object.freeze([
+      '地图碎片', '裂隙石', '裂隙之石', '裂痕石', '迷宫地图', '异界迷宫物品', '一般地图物品', '宝库钥匙', '遗钥', '海图',
+      '地圖碎片', '迷宮地圖', '異界迷宮物品', '一般地圖物品', '寶庫鑰匙', '遺鑰', '海圖',
+      'map fragment', 'map fragments', 'breachstone', 'breachstones',
+      'misc map item', 'misc map items', 'miscmapitem',
+      'labyrinth map item', 'labyrinth map items', 'labyrinthmapitem',
+      'vault key', 'vault keys', 'vaultkey', 'chart', 'charts', 'deepwater chart', 'deepwaterchart'
+    ])
+  }),
+  Object.freeze({
+    id: 'divination_card',
+    label: '命运卡',
+    hint: '命运卡',
+    aliases: Object.freeze([
+      '命运卡', '命運卡', 'divination card', 'divination cards', 'divinationcard'
+    ])
+  }),
+  Object.freeze({
+    id: 'currency',
+    label: '通货',
+    hint: '通货/化石/共振器/孕育石',
+    aliases: Object.freeze([
+      '通货', '可堆叠通货', '地心探索可堆叠可插入通货', '孕育石', '培育器',
+      '通貨', '可堆疊通貨', '地心探索可堆疊可插入通貨',
+      'currency', 'stackable currency', 'delve stackable socketable currency',
+      'incubator', 'incubators', 'incubator stackable', 'incubatorstackable'
+    ])
+  }),
+  Object.freeze({
+    id: 'heist',
+    label: '夺宝物品',
+    hint: '契约/蓝图/饰品/劫盗装备',
+    aliases: Object.freeze([
+      '契约', '契约书', '蓝图', '饰品', '赏金猎人装备', '赏金猎人工具', '赏金猎人披风', '赏金猎人胸针',
+      '劫盗装备', '劫盗工具', '劫盗披风', '劫盗胸针',
+      '契約', '契約書', '藍圖', '飾品', '賞金獵人裝備', '賞金獵人工具', '賞金獵人披風', '賞金獵人胸針',
+      '劫盜裝備', '劫盜工具', '劫盜披風', '劫盜胸針',
+      'contract', 'contracts', 'heist contract', 'heistcontract',
+      'blueprint', 'blueprints', 'heist blueprint', 'heistblueprint',
+      'trinket', 'trinkets', 'heist gear', 'heist tools', 'heist cloaks', 'heist brooches',
+      'heist equipment weapon', 'heist equipment tool', 'heist equipment utility', 'heist equipment reward',
+      'heistequipmentweapon', 'heistequipmenttool', 'heistequipmentutility', 'heistequipmentreward'
+    ])
+  }),
+  Object.freeze({
+    id: 'other',
+    label: '其他',
+    hint: '日志/禁域/遗物/雕像/灵柩等',
+    aliases: Object.freeze([])
+  })
+])
+
+export const FAUSTUS_WITHDRAW_ITEM_TYPE_IDS = Object.freeze(FAUSTUS_WITHDRAW_ITEM_TYPES.map(item => item.id))
+export const FAUSTUS_WITHDRAW_ITEM_TYPE_LABELS = Object.freeze(
+  Object.fromEntries(FAUSTUS_WITHDRAW_ITEM_TYPES.map(item => [item.id, item.label]))
+)
+
+const SUPPORTED_WITHDRAW_ITEM_TYPES = new Set(FAUSTUS_WITHDRAW_ITEM_TYPE_IDS)
+const normalizeCategoryKey = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+const WITHDRAW_CATEGORY_ALIAS_MAP = new Map(
+  FAUSTUS_WITHDRAW_ITEM_TYPES.flatMap(entry => entry.aliases.map(alias => [normalizeCategoryKey(alias), entry.id]))
+)
+const ATLAS_MAP_CATEGORY_PATTERN = /^(?:maps?|地图|异界地图|地圖|異界地圖)(?:\s*[（(][^）)]+[）)]|\s+(?:low|mid|top|uber))?$/i
+
+export function classifyFaustusItemCategory(rawCategory) {
+  const key = normalizeCategoryKey(rawCategory)
+  if (!key) return ''
+  const matched = WITHDRAW_CATEGORY_ALIAS_MAP.get(key)
+  if (matched) return matched
+  if (ATLAS_MAP_CATEGORY_PATTERN.test(key)) return 'map'
+  return 'other'
+}
+
+export function matchesFaustusWithdrawItemTypes(itemCategory, allowedItemTypes = []) {
+  const allowed = Array.isArray(allowedItemTypes) ? allowedItemTypes.filter(Boolean) : []
+  if (allowed.length === 0) return true
+  const classified = classifyFaustusItemCategory(itemCategory)
+  return Boolean(classified && allowed.includes(classified))
+}
+
+export const FAUSTUS_LOG_FILTER_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'all', label: '全部' }),
+  Object.freeze({ value: 'failed', label: '改价失败' }),
+  Object.freeze({ value: 'skipped', label: '已跳过' }),
+  Object.freeze({ value: 'withdrawn', label: '已取出' }),
+  Object.freeze({ value: 'repriced', label: '改价成功' })
+])
+
+const FAUSTUS_SKIPPED_REASON_CODES = new Set([
+  'no_matching_band',
+  'result_below_one',
+  'not_lower',
+  'withdraw_type_unmatched'
+])
+
+export function classifyFaustusLogResult(entryOrReasonCode) {
+  const code = typeof entryOrReasonCode === 'string'
+    ? entryOrReasonCode
+    : String(entryOrReasonCode?.reasonCode || '')
+  if (code === 'repriced') return 'repriced'
+  if (code === 'withdrawn') return 'withdrawn'
+  if (FAUSTUS_SKIPPED_REASON_CODES.has(code)) return 'skipped'
+  return 'failed'
+}
+
+export function filterFaustusLogs(logs = [], filter = 'all') {
+  const items = Array.isArray(logs) ? logs : []
+  if (!filter || filter === 'all') return items
+  return items.filter(item => classifyFaustusLogResult(item) === filter)
+}
+
+export function summarizeFaustusLogs(logs = []) {
+  const summary = { all: 0, failed: 0, skipped: 0, withdrawn: 0, repriced: 0 }
+  for (const item of Array.isArray(logs) ? logs : []) {
+    summary.all += 1
+    summary[classifyFaustusLogResult(item)] += 1
+  }
+  return summary
+}
+
 export const FAUSTUS_REASON_LABELS = Object.freeze({
   repriced: '改价成功',
   withdrawn: '低价已取出到背包',
   withdraw_inventory_full: '背包空间不足，未取出',
+  withdraw_type_unmatched: '物品类型不在低价取出范围内，已跳过',
   completed: '处理完成',
   aborted: '操作已中止',
   user: '用户已停止',
@@ -138,13 +344,60 @@ function normalizeGridCalibration(value) {
   }
 }
 
-function normalizeAutoWithdraw(value = {}) {
+function normalizeWithdrawItemTypes(value) {
+  if (!Array.isArray(value)) return []
+  const result = []
+  const seen = new Set()
+  for (const item of value) {
+    const id = String(item ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    result.push(id)
+  }
+  return result
+}
+
+function normalizeWithdrawRule(value = {}, index = 0) {
   const raw = value && typeof value === 'object' ? value : {}
   return {
-    enabled: Boolean(raw.enabled),
+    id: String(raw.id || `withdraw-${index + 1}`),
     threshold: decimalText(raw.threshold),
-    currency: normalizeCurrencyField(raw.currency, FAUSTUS_CURRENCY.chaos)
+    currency: normalizeCurrencyField(raw.currency, FAUSTUS_CURRENCY.chaos),
+    itemTypes: normalizeWithdrawItemTypes(raw.itemTypes)
   }
+}
+
+export function createFaustusWithdrawRule(overrides = {}) {
+  const id = String(
+    overrides?.id
+    || globalThis.crypto?.randomUUID?.()
+    || `withdraw-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  )
+  return normalizeWithdrawRule({ ...overrides, id }, 0)
+}
+
+function normalizeAutoWithdraw(value = {}) {
+  const raw = value && typeof value === 'object' ? value : {}
+  const enabled = Boolean(raw.enabled)
+  let rules = []
+  if (Array.isArray(raw.rules)) {
+    rules = raw.rules.map((item, index) => normalizeWithdrawRule(item, index))
+  } else {
+    const legacyThreshold = decimalText(raw.threshold)
+    const legacyItemTypes = normalizeWithdrawItemTypes(raw.itemTypes)
+    const legacyCurrency = normalizeCurrencyField(raw.currency, FAUSTUS_CURRENCY.chaos)
+    const hasLegacyRule = enabled || legacyThreshold !== '' || legacyItemTypes.length > 0
+      || (raw.currency !== undefined && raw.currency !== '' && legacyCurrency !== FAUSTUS_CURRENCY.chaos)
+    if (hasLegacyRule) {
+      rules = [normalizeWithdrawRule({
+        id: raw.id || 'withdraw-1',
+        threshold: legacyThreshold,
+        currency: legacyCurrency,
+        itemTypes: legacyItemTypes
+      }, 0)]
+    }
+  }
+  return { enabled, rules }
 }
 
 function normalizeMaxPrice(value, fallbackEnd = '', fallbackCurrency = FAUSTUS_CURRENCY.divine) {
@@ -201,8 +454,7 @@ export function createDefaultFaustusConfig() {
     dcRateLeague: '',
     autoWithdraw: {
       enabled: false,
-      threshold: '',
-      currency: FAUSTUS_CURRENCY.chaos
+      rules: []
     },
     maxPrice: {
       value: '',
@@ -270,17 +522,37 @@ export function formatFaustusRetainHint(retainPercent) {
 
 export function getFaustusWithdrawOverlapHint(input) {
   const config = normalizeFaustusConfig(input, { sortBands: true })
-  if (!config.autoWithdraw.enabled || config.bands.length === 0) return ''
+  if (!config.autoWithdraw.enabled || config.autoWithdraw.rules.length === 0 || config.bands.length === 0) return ''
   const ratio = parseDecimal(config.chaosPerDivine)
-  const threshold = parseDecimal(config.autoWithdraw.threshold)
-  if (!isPositive(ratio) || !isPositive(threshold) || !SUPPORTED_CURRENCIES.has(config.autoWithdraw.currency)) return ''
-  const thresholdChaos = toChaos(threshold, config.autoWithdraw.currency, ratio)
+  if (!isPositive(ratio)) return ''
   const firstBand = config.bands.find(band => isPositive(parseDecimal(band.start)) && SUPPORTED_CURRENCIES.has(band.rangeCurrency))
   if (!firstBand) return ''
   const firstStartChaos = toChaos(parseDecimal(firstBand.start), firstBand.rangeCurrency, ratio)
-  if (compare(thresholdChaos, firstStartChaos) < 0) return ''
-  const unitLabel = FAUSTUS_CURRENCY_LABELS[config.autoWithdraw.currency] || config.autoWithdraw.currency
-  return `低价自动取出（≤ ${config.autoWithdraw.threshold} ${unitLabel}）优先于价格分段生效，≤ ${config.autoWithdraw.threshold} ${unitLabel} 的物品将直接取出到背包`
+
+  const overlapping = config.autoWithdraw.rules.filter(rule => {
+    const threshold = parseDecimal(rule.threshold)
+    if (!isPositive(threshold) || !SUPPORTED_CURRENCIES.has(rule.currency)) return false
+    return compare(toChaos(threshold, rule.currency, ratio), firstStartChaos) >= 0
+  })
+  if (overlapping.length === 0) return ''
+
+  if (overlapping.length === 1) {
+    const rule = overlapping[0]
+    const unitLabel = FAUSTUS_CURRENCY_LABELS[rule.currency] || rule.currency
+    const selectedLabels = rule.itemTypes.map(id => FAUSTUS_WITHDRAW_ITEM_TYPE_LABELS[id]).filter(Boolean)
+    if (selectedLabels.length > 0) {
+      return `低价自动取出（≤ ${rule.threshold} ${unitLabel}，仅限：${selectedLabels.join('、')}）优先于价格分段生效，满足条件的物品将直接取出到背包，其余类型仍按价格分段改价`
+    }
+    return `低价自动取出（≤ ${rule.threshold} ${unitLabel}）优先于价格分段生效，≤ ${rule.threshold} ${unitLabel} 的物品将直接取出到背包`
+  }
+
+  const summaries = overlapping.map(rule => {
+    const unitLabel = FAUSTUS_CURRENCY_LABELS[rule.currency] || rule.currency
+    const selectedLabels = rule.itemTypes.map(id => FAUSTUS_WITHDRAW_ITEM_TYPE_LABELS[id]).filter(Boolean)
+    const scope = selectedLabels.length > 0 ? selectedLabels.join('、') : '全部类型'
+    return `${scope} ≤ ${rule.threshold} ${unitLabel}`
+  })
+  return `低价自动取出（${summaries.join('；')}）优先于价格分段生效，满足任一策略的物品将直接取出到背包，其余物品仍按价格分段改价`
 }
 
 function error(code, field, bandId = '') {
@@ -292,14 +564,24 @@ function bandNumber(config, bandId) {
   return index >= 0 ? `第 ${index + 1} 段` : '价格分段'
 }
 
+function withdrawRuleLabel(config, ruleId) {
+  const rules = config?.autoWithdraw?.rules || []
+  const index = rules.findIndex(item => item.id === ruleId)
+  if (rules.length <= 1) return '“低价自动取出”'
+  return index >= 0 ? `低价取出策略 ${index + 1} ` : '“低价自动取出”'
+}
+
 export function formatFaustusValidationError(item, input) {
   const config = normalizeFaustusConfig(input, { sortBands: true })
   const band = bandNumber(config, item?.bandId)
+  const withdrawRule = withdrawRuleLabel(config, item?.bandId)
   const labels = {
     invalid_ratio: '“神圣石兑混沌石”必须填写大于 0 的数字',
     missing_rules: '请至少添加一个价格分段，或开启“低价自动取出”',
-    invalid_withdraw_threshold: '开启“低价自动取出”后，阈值必须填写大于 0 的数字',
-    unsupported_withdraw_currency: '“低价自动取出”使用了不支持的通货单位',
+    missing_withdraw_rules: '开启“低价自动取出”后，请至少添加一条取出策略',
+    invalid_withdraw_threshold: `${withdrawRule}阈值必须填写大于 0 的数字`,
+    unsupported_withdraw_currency: `${withdrawRule}使用了不支持的通货单位`,
+    unsupported_withdraw_item_type: `${withdrawRule}包含不支持的物品类型`,
     unsupported_currency: `${band}使用了不支持的通货单位`,
     invalid_band_start: `${band}的起始价必须大于 0`,
     invalid_retain_percent: `${band}的按原价保留百分比必须大于 0 且小于 100`,
@@ -328,17 +610,30 @@ export function validateFaustusConfig(input) {
   if (!isPositive(ratio)) errors.push(error('invalid_ratio', 'chaosPerDivine'))
 
   const withdrawEnabled = Boolean(config.autoWithdraw.enabled)
-  let withdrawThresholdChaos = null
-  if (withdrawEnabled) {
-    const threshold = parseDecimal(config.autoWithdraw.threshold)
-    if (!SUPPORTED_CURRENCIES.has(config.autoWithdraw.currency)) {
-      errors.push(error('unsupported_withdraw_currency', 'autoWithdraw.currency'))
+  const normalizedWithdrawRules = config.autoWithdraw.rules.map((rule, index) => {
+    const threshold = parseDecimal(rule.threshold)
+    const currencyValid = SUPPORTED_CURRENCIES.has(rule.currency)
+    const itemTypesValid = rule.itemTypes.every(id => SUPPORTED_WITHDRAW_ITEM_TYPES.has(id))
+    if (withdrawEnabled) {
+      if (!currencyValid) {
+        errors.push(error('unsupported_withdraw_currency', `autoWithdraw.rules.${index}.currency`, rule.id))
+      }
+      if (!itemTypesValid) {
+        errors.push(error('unsupported_withdraw_item_type', `autoWithdraw.rules.${index}.itemTypes`, rule.id))
+      }
+      if (!isPositive(threshold)) {
+        errors.push(error('invalid_withdraw_threshold', `autoWithdraw.rules.${index}.threshold`, rule.id))
+      }
     }
-    if (!isPositive(threshold)) {
-      errors.push(error('invalid_withdraw_threshold', 'autoWithdraw.threshold'))
-    } else if (isPositive(ratio) && SUPPORTED_CURRENCIES.has(config.autoWithdraw.currency)) {
-      withdrawThresholdChaos = toChaos(threshold, config.autoWithdraw.currency, ratio)
+    return {
+      ...rule,
+      thresholdChaos: isPositive(threshold) && isPositive(ratio) && currencyValid
+        ? toChaos(threshold, rule.currency, ratio)
+        : null
     }
+  })
+  if (withdrawEnabled && normalizedWithdrawRules.length === 0) {
+    errors.push(error('missing_withdraw_rules', 'autoWithdraw.rules'))
   }
 
   if (!withdrawEnabled && config.bands.length === 0) {
@@ -410,8 +705,8 @@ export function validateFaustusConfig(input) {
     config,
     ratio,
     autoWithdraw: {
-      ...config.autoWithdraw,
-      thresholdChaos: withdrawThresholdChaos
+      enabled: withdrawEnabled,
+      rules: normalizedWithdrawRules
     },
     maxPrice: {
       ...config.maxPrice,
@@ -434,7 +729,7 @@ function skipped(reasonCode, extra = {}) {
   return { success: false, skipped: true, reasonCode, ...extra }
 }
 
-export function planFaustusReprice({ oldPrice, oldCurrency, config: input }) {
+export function planFaustusReprice({ oldPrice, oldCurrency, itemCategory = '', config: input }) {
   if (!Number.isSafeInteger(Number(oldPrice)) || Number(oldPrice) <= 0 || !SUPPORTED_CURRENCIES.has(oldCurrency)) {
     return skipped('invalid_old_price')
   }
@@ -443,24 +738,36 @@ export function planFaustusReprice({ oldPrice, oldCurrency, config: input }) {
   const oldValue = fraction(BigInt(Number(oldPrice)))
   const oldChaos = toChaos(oldValue, oldCurrency, validation.ratio)
 
-  if (validation.autoWithdraw.enabled && validation.autoWithdraw.thresholdChaos
-      && compare(oldChaos, validation.autoWithdraw.thresholdChaos) <= 0) {
+  const withdrawRules = validation.autoWithdraw.enabled ? validation.autoWithdraw.rules : []
+  const withdrawTypeCovered = withdrawRules.some(rule => matchesFaustusWithdrawItemTypes(itemCategory, rule.itemTypes))
+  const matchedWithdrawRule = withdrawRules.find(rule => (
+    rule.thresholdChaos
+    && compare(oldChaos, rule.thresholdChaos) <= 0
+    && matchesFaustusWithdrawItemTypes(itemCategory, rule.itemTypes)
+  ))
+  if (matchedWithdrawRule) {
     return {
       success: true,
       skipped: false,
       action: 'withdraw',
       reasonCode: 'withdrawn',
+      withdrawRuleId: matchedWithdrawRule.id,
       oldPrice: Number(oldPrice),
       oldCurrency,
       newPrice: null,
       newCurrency: ''
     }
   }
+  if (validation.autoWithdraw.enabled && validation.bands.length === 0 && !withdrawTypeCovered) {
+    return skipped('withdraw_type_unmatched')
+  }
 
   const matched = validation.bands.find(item => (
     item.startChaos && compare(oldChaos, item.startChaos) >= 0 && (!item.endChaos || compare(oldChaos, item.endChaos) < 0)
   ))
-  if (!matched) return skipped('no_matching_band')
+  if (!matched) {
+    return skipped('no_matching_band')
+  }
 
   const retainRatio = divide(matched.retainPercentFraction, fraction(100n))
   const discountedChaos = multiply(oldChaos, retainRatio)

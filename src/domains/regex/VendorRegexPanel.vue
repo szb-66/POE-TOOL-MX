@@ -27,7 +27,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, watch } from 'vue'
 import { electronApi } from '@/api/electron.js'
 import RegexPresetSelector from './RegexPresetSelector.vue'
 import RegexResultCard from './RegexResultCard.vue'
@@ -54,13 +54,16 @@ watch(vendor, () => {
   }, 250)
 }, { deep: true })
 
-onBeforeUnmount(() => {
+function flushVendorSave() {
   if (saveTimer != null) {
     clearTimeout(saveTimer)
     saveTimer = null
     store.save()
   }
-})
+}
+
+onDeactivated(flushVendorSave)
+onBeforeUnmount(flushVendorSave)
 
 async function copy() {
   if (!result.value.regex) return

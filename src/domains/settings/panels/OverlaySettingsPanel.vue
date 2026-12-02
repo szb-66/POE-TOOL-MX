@@ -138,7 +138,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue'
 import { Close, UploadFilled } from '@element-plus/icons-vue'
 import OverlayContent from '@/domains/overlay/components/OverlayContent.vue'
 import PriceCheckOverlayView from '@/domains/priceCheck/PriceCheckOverlayView.vue'
@@ -169,15 +169,26 @@ function preventBackgroundFileNavigation(event) {
   if (Array.from(event.dataTransfer?.types || []).includes('Files')) event.preventDefault()
 }
 
-onMounted(() => {
+let dragListenersAttached = false
+
+function attachDragListeners() {
+  if (dragListenersAttached) return
+  dragListenersAttached = true
   window.addEventListener('dragover', preventBackgroundFileNavigation)
   window.addEventListener('drop', preventBackgroundFileNavigation)
-})
+}
 
-onBeforeUnmount(() => {
+function detachDragListeners() {
+  if (!dragListenersAttached) return
+  dragListenersAttached = false
   window.removeEventListener('dragover', preventBackgroundFileNavigation)
   window.removeEventListener('drop', preventBackgroundFileNavigation)
-})
+}
+
+onMounted(attachDragListeners)
+onActivated(attachDragListeners)
+onDeactivated(detachDragListeners)
+onBeforeUnmount(detachDragListeners)
 
 function isVideo(filePath) {
   if (!filePath) return false

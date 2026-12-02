@@ -103,37 +103,92 @@
                         <h3>低价自动取出到背包</h3>
                       </div>
                       <el-switch
-                        v-model="store.config.autoWithdraw.enabled"
+                        :model-value="store.config.autoWithdraw.enabled"
                         aria-label="开启低价自动取出到背包"
                         :disabled="store.running"
-                        @change="commitAutoWithdraw"
+                        @change="onToggleAutoWithdraw"
                       />
                     </div>
-                    <p class="muted">当前旧价小于等于设定阈值时，先关闭价格窗口再 Ctrl + 左键取出到背包；优先级高于价格分段，背包满时跳过继续完成其余改价。</p>
-                    <el-form class="withdraw-form" label-position="top">
-                      <el-form-item :error="withdrawFieldError">
-                        <div class="withdraw-inputs">
-                          <el-input
-                            v-model="store.config.autoWithdraw.threshold"
-                            aria-label="低价自动取出阈值"
-                            :disabled="store.running || !store.config.autoWithdraw.enabled"
-                            placeholder="例如 10"
-                            @change="commitAutoWithdraw"
-                          >
-                            <template #prepend>旧价 ≤</template>
-                          </el-input>
-                          <el-select
-                            v-model="store.config.autoWithdraw.currency"
-                            class="withdraw-currency"
-                            aria-label="低价自动取出单位"
-                            :disabled="store.running || !store.config.autoWithdraw.enabled"
-                            @change="commitAutoWithdraw"
-                          >
-                            <el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" />
-                          </el-select>
+                    <p class="muted">支持配置多条策略同时生效；满足任一策略（类型命中且旧价 ≤ 阈值）时先关闭价格窗口再 Ctrl + 左键取出，优先级高于价格分段，未命中则继续改价。</p>
+                    <div class="withdraw-rules">
+                      <div
+                        v-for="(rule, index) in store.config.autoWithdraw.rules"
+                        :key="rule.id"
+                        class="withdraw-rule-card"
+                        :class="{ 'is-disabled': !store.config.autoWithdraw.enabled }"
+                        :data-withdraw-rule-id="rule.id"
+                      >
+                        <div class="withdraw-rule-card__header">
+                          <span class="withdraw-rule-card__title">策略 {{ index + 1 }}</span>
+                          <el-button
+                            text
+                            type="danger"
+                            size="small"
+                            :disabled="store.running"
+                            @click="store.removeWithdrawRule(index)"
+                          >删除</el-button>
                         </div>
-                      </el-form-item>
-                    </el-form>
+                        <div class="withdraw-rule-card__body">
+                          <el-select
+                            :model-value="rule.itemTypes"
+                            class="withdraw-item-types"
+                            popper-class="faustus-withdraw-type-popper"
+                            multiple
+                            clearable
+                            collapse-tags
+                            collapse-tags-tooltip
+                            :max-collapse-tags="2"
+                            aria-label="低价自动取出物品类型"
+                            placeholder="全部类型（不限制）"
+                            :disabled="store.running || !store.config.autoWithdraw.enabled"
+                            @update:model-value="value => store.updateWithdrawRule(index, { itemTypes: value })"
+                          >
+                            <el-option
+                              v-for="item in withdrawItemTypeOptions"
+                              :key="item.id"
+                              :label="item.label"
+                              :value="item.id"
+                            >
+                              <div class="withdraw-type-option">
+                                <span>{{ item.label }}</span>
+                                <span v-if="item.hint" class="withdraw-type-option__hint">{{ item.hint }}</span>
+                              </div>
+                            </el-option>
+                          </el-select>
+                          <div class="withdraw-inputs">
+                            <el-input
+                              v-model="rule.threshold"
+                              aria-label="低价自动取出阈值"
+                              :disabled="store.running || !store.config.autoWithdraw.enabled"
+                              placeholder="例如 10"
+                              @change="commitAutoWithdraw"
+                            >
+                              <template #prepend>旧价 ≤</template>
+                            </el-input>
+                            <el-select
+                              :model-value="rule.currency"
+                              class="withdraw-currency"
+                              aria-label="低价自动取出单位"
+                              :disabled="store.running || !store.config.autoWithdraw.enabled"
+                              @update:model-value="value => store.updateWithdrawRule(index, { currency: value })"
+                            >
+                              <el-option v-for="item in currencyOptions" :key="item.value" :label="item.label" :value="item.value" />
+                            </el-select>
+                          </div>
+                        </div>
+                        <p v-if="withdrawRuleError(rule.id)" class="withdraw-rule-error">{{ withdrawRuleError(rule.id) }}</p>
+                      </div>
+                      <p v-if="withdrawGlobalError" class="withdraw-rule-error">{{ withdrawGlobalError }}</p>
+                      <div class="withdraw-rules__footer">
+                        <el-button
+                          size="small"
+                          :icon="Plus"
+                          :disabled="store.running || !store.config.autoWithdraw.enabled"
+                          @click="store.addWithdrawRule()"
+                        >添加取出策略</el-button>
+                        <span class="withdraw-types-hint">留空类型表示全部类型，多条策略同时生效</span>
+                      </div>
+                    </div>
                   </div>
                 </section>
               </div>
@@ -275,15 +330,33 @@
 
           <el-col :span="24">
             <el-card shadow="never">
-              <template #header><strong>逐件结果日志</strong></template>
-              <el-table :data="store.logs" empty-text="本次运行暂无结果">
+              <template #header>
+                <div class="card-header log-header">
+                  <strong>逐件结果日志</strong>
+                  <el-radio-group v-model="logFilter" size="small" class="log-filter-group" aria-label="结果日志筛选">
+                    <el-radio-button
+                      v-for="option in logFilterOptions"
+                      :key="option.value"
+                      :value="option.value"
+                    >
+                      {{ option.label }} ({{ logSummary[option.value] || 0 }})
+                    </el-radio-button>
+                  </el-radio-group>
+                </div>
+              </template>
+              <el-table :data="filteredLogs" :empty-text="logEmptyText">
                 <el-table-column prop="itemName" label="物品" min-width="140" />
                 <el-table-column prop="grid" label="格子" width="90" />
                 <el-table-column label="旧价" min-width="120"><template #default="{ row }">{{ priceText(row.oldPrice, row.oldCurrency) }}</template></el-table-column>
-                <el-table-column label="处理结果" min-width="130">
+                <el-table-column label="处理结果" min-width="160">
                   <template #default="{ row }">
                     <el-tag v-if="row.reasonCode === 'withdrawn'" type="success" size="small">已取出到背包</el-tag>
                     <el-tag v-else-if="row.reasonCode === 'withdraw_inventory_full'" type="warning" size="small">背包满未取出</el-tag>
+                    <div v-else-if="logResultBucket(row) === 'failed'" class="result-cell-group">
+                      <el-tag type="danger" size="small">改价失败</el-tag>
+                      <span v-if="row.newPrice" class="result-plan-price">计划 {{ priceText(row.newPrice, row.newCurrency) }}</span>
+                    </div>
+                    <el-tag v-else-if="logResultBucket(row) === 'skipped'" type="info" size="small">已跳过</el-tag>
                     <span v-else>{{ priceText(row.newPrice, row.newCurrency) }}</span>
                   </template>
                 </el-table-column>
@@ -298,7 +371,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useFaustusStore } from './faustusStore.js'
@@ -306,14 +379,29 @@ import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import {
   FAUSTUS_CURRENCY_LABELS,
+  FAUSTUS_LOG_FILTER_OPTIONS,
+  FAUSTUS_WITHDRAW_ITEM_TYPES,
+  classifyFaustusLogResult,
+  filterFaustusLogs,
   formatFaustusReasonCode,
   formatFaustusRetainHint,
-  formatFaustusValidationError
+  formatFaustusValidationError,
+  summarizeFaustusLogs
 } from '../../../shared/faustusPricing.js'
 
 const store = useFaustusStore()
 const settingsStore = useSettingsStore()
 const currencyOptions = Object.entries(FAUSTUS_CURRENCY_LABELS).map(([value, label]) => ({ value, label }))
+const withdrawItemTypeOptions = FAUSTUS_WITHDRAW_ITEM_TYPES
+const logFilterOptions = FAUSTUS_LOG_FILTER_OPTIONS
+const logFilter = ref('all')
+const logSummary = computed(() => summarizeFaustusLogs(store.logs))
+const filteredLogs = computed(() => filterFaustusLogs(store.logs, logFilter.value))
+const logEmptyText = computed(() => (
+  store.logs.length > 0 && logFilter.value !== 'all'
+    ? '当前筛选条件下暂无结果'
+    : '本次运行暂无结果'
+))
 const statusLabel = computed(() => FAUSTUS_STAGE_LABELS[store.state.stage] || ({ idle: '空闲', preparing: '正在准备改价', running: '运行中', stopping: '停止中', stopped: '已停止', completed: '已完成', failed: '失败' }[store.state.status] || store.state.status))
 const validationSummary = computed(() => store.validation.errors
   .map(item => formatFaustusValidationError(item, store.config))
@@ -336,8 +424,8 @@ const emptyBandsDescription = computed(() => (
     ? '当前为纯清仓模式：仅自动取出低价物品，如需改价请点击“添加分段”'
     : '请至少添加一个价格分段，或在左侧开启“低价自动取出”'
 ))
-const withdrawFieldError = computed(() => {
-  const err = store.validation.errors.find(item => item.field?.startsWith('autoWithdraw.'))
+const withdrawGlobalError = computed(() => {
+  const err = store.validation.errors.find(item => item.field === 'autoWithdraw.rules')
   return err ? formatFaustusValidationError(err, store.config) : ''
 })
 const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts.end)
@@ -362,6 +450,7 @@ const dcRateUpdatedText = computed(() => {
 function currencyLabel(value) { return FAUSTUS_CURRENCY_LABELS[value] || value || '—' }
 function priceText(value, currency) { return value ? `${value} ${currencyLabel(currency)}` : '—' }
 function reasonLabel(code) { return formatFaustusReasonCode(code) }
+function logResultBucket(row) { return classifyFaustusLogResult(row) }
 function retainHint(value) { return formatFaustusRetainHint(value) }
 function nextBandBoundText(index) {
   const next = store.config.bands[index + 1]
@@ -369,6 +458,11 @@ function nextBandBoundText(index) {
   return `${next.start} ${currencyLabel(next.rangeCurrency)}`
 }
 function fieldError(field) { return store.validation.errors.find(item => item.field === field) ? '请输入有效的正数比例' : '' }
+function withdrawRuleError(ruleId) {
+  const err = store.validation.errors.find(item => item.field?.startsWith('autoWithdraw.rules.') && item.bandId === ruleId)
+  return err ? formatFaustusValidationError(err, store.config) : ''
+}
+function onToggleAutoWithdraw(enabled) { store.setAutoWithdrawEnabled(enabled) }
 function commitBands() { store.updateConfig({ bands: store.config.bands }, { sortBands: true }) }
 function commitAutoWithdraw() { store.updateAutoWithdraw(store.config.autoWithdraw) }
 function commitMaxPrice() { store.updateMaxPrice(store.config.maxPrice) }
@@ -408,11 +502,24 @@ h1 { margin: 0 0 6px; font-size: 25px; }
 .config-step h3 { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.35; }
 .config-step__required { margin-top: 17px; color: var(--el-color-warning); font-size: 11px; }
 .config-step .muted { margin-top: 7px; line-height: 1.55; }
-.exchange-form, .withdraw-form { margin-top: 14px; }
-.exchange-form :deep(.el-form-item), .withdraw-form :deep(.el-form-item) { margin-bottom: 0; }
-.exchange-form :deep(.el-form-item__error), .withdraw-form :deep(.el-form-item__error) { position: static; padding-top: 7px; }
+.exchange-form { margin-top: 14px; }
+.exchange-form :deep(.el-form-item) { margin-bottom: 0; }
+.exchange-form :deep(.el-form-item__error) { position: static; padding-top: 7px; }
+.withdraw-rules { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.withdraw-rule-card { padding: 10px; border: 1px solid var(--border-base); border-radius: 8px; background: color-mix(in srgb, var(--bg-secondary) 55%, transparent); display: flex; flex-direction: column; gap: 8px; }
+.withdraw-rule-card.is-disabled { opacity: .72; }
+.withdraw-rule-card__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.withdraw-rule-card__title { color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.withdraw-rule-card__body { display: flex; flex-direction: column; gap: 8px; }
+.withdraw-rule-error { margin: 0; color: var(--el-color-danger); font-size: 12px; line-height: 1.4; }
+.withdraw-rules__footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .withdraw-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 8px; width: 100%; }
-.withdraw-currency { width: 100%; }
+.withdraw-currency, .withdraw-item-types { width: 100%; }
+.withdraw-types-hint { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
+.log-header { flex-wrap: wrap; }
+.log-filter-group { flex-wrap: wrap; }
+.result-cell-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.result-plan-price { color: var(--text-secondary); font-size: 12px; }
 .dc-rate-auto { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .dc-rate-auto__controls { display: flex; align-items: center; gap: 8px; }
 .dc-rate-auto__league { flex: 1; min-width: 0; }
@@ -444,4 +551,21 @@ h1 { margin: 0 0 6px; font-size: 25px; }
 .emergency-stop-hint { color: var(--text-secondary); font-size: 13px; }
 .emergency-stop-hint kbd { margin-left: 4px; padding: 2px 7px; border: 1px solid var(--border-base); border-bottom-width: 2px; border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
 @media (max-width: 520px) { .config-step { grid-template-columns: 1fr; } .config-step__index { margin-bottom: -2px; } .calibration-actions { flex-direction: column; } .calibration-actions .el-button { width: 100%; } .withdraw-inputs { grid-template-columns: 1fr; } }
+</style>
+
+<style lang="less">
+.faustus-withdraw-type-popper {
+  .withdraw-type-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .withdraw-type-option__hint {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+}
 </style>

@@ -221,7 +221,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowReactive, watch } from 'vue'
 import { CopyDocument, Delete, Edit, Plus } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
@@ -458,13 +458,18 @@ watch([() => story.storyPresets, () => story.skillPresets], () => {
   }, 180)
 }, { deep: true })
 
-onBeforeUnmount(() => {
-  viewUnmounted = true
+function flushStorySave() {
   if (saveTimer != null) {
     clearTimeout(saveTimer)
     saveTimer = null
     story.save()
   }
+}
+
+onDeactivated(flushStorySave)
+onBeforeUnmount(() => {
+  viewUnmounted = true
+  flushStorySave()
 })
 
 async function toggleOverlay(visible) {

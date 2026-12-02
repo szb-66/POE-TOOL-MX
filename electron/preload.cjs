@@ -329,6 +329,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPoeCnAccountStatus: () => ipcRenderer.invoke('poe-account-status'),
   listPobExportCharacters: (input) => ipcRenderer.invoke('pob-export-list-characters', input),
   exportPobBuild: (input) => ipcRenderer.invoke('pob-export-build', input),
+  getPobAdvisorStatus: () => ipcRenderer.invoke('pob-advisor:status'),
+  analyzePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:analyze', input),
+  recalculatePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:recalculate', input),
+  cancelPobAdvisorAnalysis: () => ipcRenderer.invoke('pob-advisor:cancel-analyze'),
+  scanPobAdvisorTradeSlot: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-slot', input),
+  scanPobAdvisorTradeTop: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-top', input),
+  cancelPobAdvisorTradeScan: () => ipcRenderer.invoke('pob-advisor:cancel-trade'),
+  simulatePobAdvisorBundle: (input) => ipcRenderer.invoke('pob-advisor:simulate-bundle', input),
+  getPobAdvisorAiConfig: () => ipcRenderer.invoke('pob-advisor:ai-config-get'),
+  savePobAdvisorAiConfig: (input) => ipcRenderer.invoke('pob-advisor:ai-config-save', input),
+  askPobAdvisorAi: (input) => ipcRenderer.invoke('pob-advisor:ai-ask', input),
+  openPobAdvisorTradeUrl: (url) => ipcRenderer.invoke('pob-advisor:open-trade-url', url),
+  travelPobAdvisorToHideout: (input) => ipcRenderer.invoke('pob-advisor:travel-to-hideout', input),
+  onPobAdvisorProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress)
+    ipcRenderer.on('pob-advisor:progress', listener)
+    return () => ipcRenderer.removeListener('pob-advisor:progress', listener)
+  },
   restorePoeCnAccount: () => ipcRenderer.invoke('poe-account-restore'),
   openPoeCnAccountWebLogin: () => ipcRenderer.invoke('poe-account-open-web'),
   completePoeCnAccountWebLogin: () => ipcRenderer.invoke('poe-account-complete-web'),

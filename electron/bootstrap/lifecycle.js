@@ -126,6 +126,7 @@ export function createApplicationLifecycle({
       () => services?.puzzleService?.cleanup(),
       () => services?.interfaceDetection?.cleanup(),
       () => services?.craftingService?.cleanup(),
+      () => services?.pobAdvisor?.dispose(),
       async () => {
         // A timed-out server switch can still occupy the current app until the user retries or exits.
         if (serverMode.restartRequired) return

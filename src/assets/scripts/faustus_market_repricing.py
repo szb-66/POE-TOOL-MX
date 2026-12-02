@@ -384,6 +384,113 @@ MAP_CATEGORY_NAMES = frozenset({
     "異界地圖",
 })
 
+WITHDRAW_ITEM_TYPE_ALIASES = {
+    "weapon": (
+        "武器", "单手剑", "细剑", "单手斧", "单手锤", "权杖", "爪", "匕首", "符文匕首", "符纹匕首",
+        "法杖", "弓", "长杖", "战杖", "征战长杖", "双手剑", "双手斧", "双手锤", "钓竿", "鱼竿",
+        "單手劍", "細劍", "單手斧", "單手錘", "單手鎚", "權杖", "符紋匕首", "長杖", "戰杖", "征戰長杖",
+        "雙手劍", "雙手斧", "雙手錘", "雙手鎚", "釣竿", "魚竿",
+        "weapon", "weapons", "claw", "claws", "dagger", "daggers", "rune dagger", "rune daggers",
+        "wand", "wands", "one hand sword", "one hand swords", "thrusting one hand sword", "thrusting one hand swords",
+        "one hand axe", "one hand axes", "one hand mace", "one hand maces", "sceptre", "sceptres",
+        "bow", "bows", "staff", "staves", "warstaff", "warstaves",
+        "two hand sword", "two hand swords", "two hand axe", "two hand axes", "two hand mace", "two hand maces",
+        "fishing rod", "fishing rods", "fishingrod",
+    ),
+    "armour": (
+        "护甲", "胸甲", "头部", "头盔", "手套", "鞋子", "盾", "盾牌", "箭袋",
+        "護甲", "頭部", "頭盔",
+        "armour", "armours", "body armour", "body armours", "helmet", "helmets",
+        "gloves", "boots", "shield", "shields", "quiver", "quivers",
+    ),
+    "accessory": (
+        "戒指", "项链", "护身符", "腰带",
+        "項鍊", "項鏈", "護身符", "腰帶",
+        "ring", "rings", "amulet", "amulets", "belt", "belts",
+    ),
+    "jewel": (
+        "珠宝", "深渊珠宝", "星团珠宝",
+        "珠寶", "深淵珠寶", "星團珠寶",
+        "jewel", "jewels", "abyss jewel", "abyss jewels", "abyssjewel", "cluster jewel", "cluster jewels",
+    ),
+    "flask": (
+        "药剂", "生命药剂", "魔力药剂", "复合药剂", "功能药剂", "暴击药剂", "酊剂", "萃取物",
+        "藥劑", "生命藥劑", "魔力藥劑", "複合藥劑", "功能藥劑", "暴擊藥劑", "酊劑",
+        "flask", "flasks", "life flask", "life flasks", "lifeflask",
+        "mana flask", "mana flasks", "manaflask", "hybrid flask", "hybrid flasks", "hybridflask",
+        "utility flask", "utility flasks", "utilityflask",
+        "critical utility flask", "critical utility flasks", "tincture", "tinctures",
+    ),
+    "gem": (
+        "技能宝石", "辅助宝石", "主动技能宝石",
+        "技能寶石", "輔助寶石", "主動技能寶石",
+        "skill gem", "skill gems", "active skill gem", "active skill gems",
+        "support gem", "support gems", "support skill gem", "support skill gems",
+    ),
+    "map": (
+        "地图", "异界地图", "地圖", "異界地圖", "map", "maps", "map key", "mapkey",
+    ),
+    "map_fragment": (
+        "地图碎片", "裂隙石", "裂隙之石", "裂痕石", "迷宫地图", "异界迷宫物品", "一般地图物品", "宝库钥匙", "遗钥", "海图",
+        "地圖碎片", "迷宮地圖", "異界迷宮物品", "一般地圖物品", "寶庫鑰匙", "遺鑰", "海圖",
+        "map fragment", "map fragments", "breachstone", "breachstones",
+        "misc map item", "misc map items", "miscmapitem",
+        "labyrinth map item", "labyrinth map items", "labyrinthmapitem",
+        "vault key", "vault keys", "vaultkey", "chart", "charts", "deepwater chart", "deepwaterchart",
+    ),
+    "divination_card": (
+        "命运卡", "命運卡", "divination card", "divination cards", "divinationcard",
+    ),
+    "currency": (
+        "通货", "可堆叠通货", "地心探索可堆叠可插入通货", "孕育石", "培育器",
+        "通貨", "可堆疊通貨", "地心探索可堆疊可插入通貨",
+        "currency", "stackable currency", "delve stackable socketable currency",
+        "incubator", "incubators", "incubator stackable", "incubatorstackable",
+    ),
+    "heist": (
+        "契约", "契约书", "蓝图", "饰品", "赏金猎人装备", "赏金猎人工具", "赏金猎人披风", "赏金猎人胸针",
+        "劫盗装备", "劫盗工具", "劫盗披风", "劫盗胸针",
+        "契約", "契約書", "藍圖", "飾品", "賞金獵人裝備", "賞金獵人工具", "賞金獵人披風", "賞金獵人胸針",
+        "劫盜裝備", "劫盜工具", "劫盜披風", "劫盜胸針",
+        "contract", "contracts", "heist contract", "heistcontract",
+        "blueprint", "blueprints", "heist blueprint", "heistblueprint",
+        "trinket", "trinkets", "heist gear", "heist tools", "heist cloaks", "heist brooches",
+        "heist equipment weapon", "heist equipment tool", "heist equipment utility", "heist equipment reward",
+        "heistequipmentweapon", "heistequipmenttool", "heistequipmentutility", "heistequipmentreward",
+    ),
+    "other": (),
+}
+
+WITHDRAW_ITEM_TYPE_IDS = frozenset(WITHDRAW_ITEM_TYPE_ALIASES.keys())
+WITHDRAW_CATEGORY_ALIAS_MAP = {
+    normalize_footprint_text(alias): type_id
+    for type_id, aliases in WITHDRAW_ITEM_TYPE_ALIASES.items()
+    for alias in aliases
+}
+ATLAS_MAP_CATEGORY_PATTERN = re.compile(
+    r"^(?:maps?|地图|异界地图|地圖|異界地圖)(?:\s*[（(][^）)]+[）)]|\s+(?:low|mid|top|uber))?$",
+    re.IGNORECASE,
+)
+
+
+def classify_item_category(raw_category):
+    key = normalize_footprint_text(raw_category)
+    if not key:
+        return ""
+    matched = WITHDRAW_CATEGORY_ALIAS_MAP.get(key)
+    if matched:
+        return matched
+    if ATLAS_MAP_CATEGORY_PATTERN.fullmatch(key):
+        return "map"
+    return "other"
+
+
+def matches_withdraw_item_types(item_category, allowed_item_types):
+    if not allowed_item_types:
+        return True
+    classified = classify_item_category(item_category)
+    return bool(classified and classified in allowed_item_types)
+
 
 def resolve_item_footprint(item, catalog):
     if not isinstance(item, dict) or not isinstance(catalog, dict) or catalog.get("schemaVersion") != 1:
@@ -538,6 +645,45 @@ def _decimal(value, reason_code):
     return result
 
 
+def _parse_withdraw_rule(raw_rule, ratio):
+    if not isinstance(raw_rule, dict):
+        raise ItemSkip("invalid_withdraw")
+    withdraw_currency = raw_rule.get("currency") or "chaos"
+    if withdraw_currency not in CURRENCY_NAME:
+        raise ItemSkip("invalid_currency")
+    threshold = _decimal(raw_rule.get("threshold"), "invalid_withdraw")
+    if threshold <= 0:
+        raise ItemSkip("invalid_withdraw")
+    raw_item_types = raw_rule.get("itemTypes")
+    withdraw_item_types = ()
+    if raw_item_types is not None:
+        if not isinstance(raw_item_types, list):
+            raise ItemSkip("invalid_withdraw_item_types")
+        deduped = []
+        seen = set()
+        for entry in raw_item_types:
+            type_id = str(entry or "").strip()
+            if not type_id:
+                continue
+            if type_id not in WITHDRAW_ITEM_TYPE_IDS:
+                raise ItemSkip("invalid_withdraw_item_types")
+            if type_id not in seen:
+                seen.add(type_id)
+                deduped.append(type_id)
+        withdraw_item_types = tuple(deduped)
+    return {
+        "id": str(raw_rule.get("id") or ""),
+        "thresholdChaos": threshold * (ratio if withdraw_currency == "divine" else Decimal(1)),
+        "itemTypes": withdraw_item_types,
+    }
+
+
+def matches_any_withdraw_rule_type(item_category, withdraw_rules):
+    if not withdraw_rules:
+        return False
+    return any(matches_withdraw_item_types(item_category, rule.get("itemTypes")) for rule in withdraw_rules)
+
+
 def validate_pricing_config(config):
     ratio = _decimal(config.get("chaosPerDivine"), "invalid_ratio")
     if ratio <= 0:
@@ -545,16 +691,16 @@ def validate_pricing_config(config):
 
     raw_withdraw = config.get("autoWithdraw")
     withdraw_enabled = False
-    withdraw_threshold_chaos = None
+    withdraw_rules = []
     if isinstance(raw_withdraw, dict) and bool(raw_withdraw.get("enabled")):
         withdraw_enabled = True
-        withdraw_currency = raw_withdraw.get("currency") or "chaos"
-        if withdraw_currency not in CURRENCY_NAME:
-            raise ItemSkip("invalid_currency")
-        threshold = _decimal(raw_withdraw.get("threshold"), "invalid_withdraw")
-        if threshold <= 0:
-            raise ItemSkip("invalid_withdraw")
-        withdraw_threshold_chaos = threshold * (ratio if withdraw_currency == "divine" else Decimal(1))
+        if "rules" in raw_withdraw:
+            raw_rules = raw_withdraw.get("rules")
+            if not isinstance(raw_rules, list) or not raw_rules:
+                raise ItemSkip("invalid_withdraw")
+            withdraw_rules = [_parse_withdraw_rule(rule, ratio) for rule in raw_rules]
+        else:
+            withdraw_rules = [_parse_withdraw_rule(raw_withdraw, ratio)]
 
     bands = config.get("bands")
     if bands is None:
@@ -643,11 +789,11 @@ def validate_pricing_config(config):
         "ratio": ratio,
         "bands": ordered,
         "withdrawEnabled": withdraw_enabled,
-        "withdrawThresholdChaos": withdraw_threshold_chaos,
+        "withdrawRules": tuple(withdraw_rules),
     }
 
 
-def build_price_plan(config, old_price, old_currency, parsed_config=None):
+def build_price_plan(config, old_price, old_currency, parsed_config=None, item_category=""):
     if old_currency not in CURRENCY_NAME:
         raise ItemSkip("currency_unsupported")
     parsed = parsed_config if parsed_config is not None else validate_pricing_config(config)
@@ -655,16 +801,20 @@ def build_price_plan(config, old_price, old_currency, parsed_config=None):
     bands = parsed["bands"]
     old_price = parse_positive_price(str(old_price))
     old_chaos = Decimal(old_price) * (ratio if old_currency == "divine" else Decimal(1))
-    if (parsed.get("withdrawEnabled")
-            and parsed.get("withdrawThresholdChaos") is not None
-            and old_chaos <= parsed["withdrawThresholdChaos"]):
-        return {
-            "action": "withdraw",
-            "oldPrice": old_price,
-            "oldCurrency": old_currency,
-            "newPrice": None,
-            "newCurrency": "",
-        }
+    withdraw_rules = parsed.get("withdrawRules", ()) if parsed.get("withdrawEnabled") else ()
+    if withdraw_rules:
+        for rule in withdraw_rules:
+            if (old_chaos <= rule["thresholdChaos"]
+                    and matches_withdraw_item_types(item_category, rule.get("itemTypes"))):
+                return {
+                    "action": "withdraw",
+                    "oldPrice": old_price,
+                    "oldCurrency": old_currency,
+                    "newPrice": None,
+                    "newCurrency": "",
+                }
+        if not bands and not matches_any_withdraw_rule_type(item_category, withdraw_rules):
+            raise ItemSkip("withdraw_type_unmatched")
     band = next((entry for entry in bands
                  if old_chaos >= entry["startChaos"]
                  and (entry["endChaos"] is None or old_chaos < entry["endChaos"])), None)
@@ -1863,6 +2013,13 @@ def run_repricing(config, adapter, preflight_done=False):
             emit("progress", processed=processed, total=total)
             continue
         resolved_slots.update(footprint_slots)
+        item_category = parsed_item.get("category", "") if isinstance(parsed_item, dict) else ""
+        if (parsed_config.get("withdrawEnabled")
+                and not parsed_config["bands"]
+                and not matches_any_withdraw_rule_type(item_category, parsed_config.get("withdrawRules"))):
+            _item_event(item_name, grid_label, "withdraw_type_unmatched")
+            emit("progress", processed=processed, total=total)
+            continue
         old_price = None
         old_currency = ""
         plan = None
@@ -1879,7 +2036,13 @@ def run_repricing(config, adapter, preflight_done=False):
             emit("stage", stage="pricing")
             old_price = read_full_price(adapter)
             old_currency = adapter.recognize_current_currency()
-            plan = build_price_plan(config, old_price, old_currency, parsed_config=parsed_config)
+            plan = build_price_plan(
+                config,
+                old_price,
+                old_currency,
+                parsed_config=parsed_config,
+                item_category=item_category,
+            )
             if plan.get("action") == "withdraw":
                 emit("stage", stage="withdrawing")
                 safe_close_price_window(adapter)

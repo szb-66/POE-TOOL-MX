@@ -18,6 +18,7 @@ import { CraftingService } from '../modules/crafting/service.js'
 import { PoeCnAuthService } from '../modules/chaosRecipe/auth.js'
 import { PobExportService } from '../modules/pobExport/service.js'
 import { PobLauncherService } from '../modules/pobLauncher/service.js'
+import { PobAdvisorService } from '../modules/pobAdvisor/service.js'
 import { PoeCnStashClient } from '../modules/chaosRecipe/stashClient.js'
 import { ChaosRecipeService } from '../modules/chaosRecipe/service.js'
 import { ChaosRecipeOverlayManager } from '../modules/chaosRecipe/overlay.js'
@@ -180,6 +181,7 @@ export async function createServices({
     chaosStashClient: null,
     pobExport: null,
     pobLauncher: null,
+    pobAdvisor: null,
     uniqueItemImages: null,
     uniqueImageWarning: '',
     startupPythonPath: '',
@@ -741,6 +743,15 @@ export async function createServices({
 
   container.pobExport = new PobExportService({ session: poeCnSession, server: serverMode.server, auth: chaosAuth })
   container.pobLauncher = new PobLauncherService({ userData: app.getPath('userData') })
+  container.pobAdvisor = new PobAdvisorService({
+    pobExport: container.pobExport,
+    pobLauncher: container.pobLauncher,
+    tradeClient: priceCheckClient,
+    priceCheckService: container.priceCheckService,
+    auth: chaosAuth,
+    userData: app.getPath('userData'),
+    server: serverMode.server
+  })
 
   startupLog.record({ phase: 'services', outcome: 'succeeded', reasonCode: 'none' })
   return container

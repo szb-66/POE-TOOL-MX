@@ -1,0 +1,52 @@
+import { ipcMain, shell } from 'electron'
+import { serializeAdvisorError } from '../pobAdvisor/runtime.js'
+
+export function registerPobAdvisorHandlers(service, getMainWindow) {
+  const operations = {
+    status: () => service.getStatus(),
+    analyze: input => service.analyze(input),
+    recalculate: input => service.recalculate(input),
+    'cancel-analyze': () => { service.cancelAnalysis(); return { cancelled: true } },
+    'scan-trade-slot': input => service.scanTradeSlot(input),
+    'scan-trade-top': input => service.scanTradeTopSlots(input),
+    'cancel-trade': () => { service.cancelTradeScan(); return { cancelled: true } },
+    'travel-to-hideout': input => service.travelToHideout(input),
+    'simulate-bundle': input => service.simulateBundle(input),
+    'ai-config-get': () => service.getAiConfig(),
+    'ai-config-save': input => service.saveAiConfig(input),
+    'ai-ask': input => service.askAi(input),
+    'open-trade-url': async url => {
+      const text = String(url || '').trim()
+      if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(text)) {
+        throw new Error('仅允许打开官方市集链接')
+      }
+      await shell.openExternal(text)
+      return { opened: true }
+    }
+  }
+
+  for (const [name, operation] of Object.entries(operations)) {
+    ipcMain.handle(`pob-advisor:${name}`, async (event, input) => {
+      const owner = getMainWindow()
+      if (!owner || owner.isDestroyed() || event.sender !== owner.webContents ||
+        event.senderFrame !== owner.webContents.mainFrame) {
+        return { success: false, error: { code: 'ACCESS_DENIED', message: '只允许主窗口调用构筑提升推荐' } }
+      }
+      try {
+        const data = await operation(input)
+        return { success: true, data }
+      } catch (error) {
+        return { success: false, error: serializeAdvisorError(error) }
+      }
+    })
+  }
+
+  service.on('progress', progress => {
+    const owner = getMainWindow()
+    try {
+      if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed?.()) {
+        owner.webContents.send('pob-advisor:progress', progress)
+      }
+    } catch { /* ignore closed window */ }
+  })
+}

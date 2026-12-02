@@ -7,7 +7,7 @@ import { transform } from 'cn-poe-utils/building'
 import { PobExportError } from './errors.js'
 import { resolveItemIdentity, normalizeAndInspect, checkTranslatedGem, preserveExtraMods, inspectBuilding, hasChinese, isEquipment } from './integrity.js'
 import { guardStatTemplates } from './templateSafety.js'
-import { withGemNameVariants, withReferenceFallback, withSupportNameVariants, clientModFallback } from './clientText.js'
+import { withGemNameVariants, withReferenceFallback, withSupportNameVariants, clientModFallback, stripClientReferences } from './clientText.js'
 
 const factory = new TranslatorFactory()
 guardStatTemplates(factory.getBasicTranslator())
@@ -138,6 +138,241 @@ export function convertBuild(input) {
   } finally {
     POB_DATA.tree.classes = originalTree.classes
     POB_DATA.tree.jewelSlots = originalTree.jewelSlots
+    for (const [name, method] of Object.entries(englishMethods)) basic[name] = method
+    console.warn = originalWarn
+  }
+}
+
+const RARITY_BY_FRAME = ['Normal', 'Magic', 'Rare', 'Unique']
+const POB_NAME_FIXUPS = { 'Doppelgänger Guise': 'Doppelganger Guise', Mjölner: 'Mjolner' }
+const POB_BASE_FIXUPS = { 'Maelström Staff': 'Maelstrom Staff' }
+
+function formatTranslatedItemToPobRaw(json) {
+  const rarity = RARITY_BY_FRAME[Number(json?.frameType)] || 'Rare'
+  const name = POB_NAME_FIXUPS[json?.name] || json?.name || ''
+  const baseType = POB_BASE_FIXUPS[json?.baseType] || json?.baseType || ''
+  let typeLine = json?.typeLine || baseType
+  if (!name && typeLine) {
+    for (const [raw, fixed] of Object.entries(POB_BASE_FIXUPS)) {
+      if (typeLine.includes(raw)) typeLine = typeLine.replace(raw, fixed)
+    }
+  }
+  const propMap = new Map()
+  for (const prop of json?.properties || []) {
+    if (prop?.name) propMap.set(prop.name, prop)
+  }
+  const lines = [`Rarity: ${rarity.toUpperCase()}`]
+  if (name) {
+    lines.push(name)
+    lines.push(baseType || typeLine)
+  } else {
+    lines.push(typeLine || baseType)
+  }
+  const propValue = key => propMap.get(key)?.values?.[0]?.[0]
+  const qualityText = propValue('Quality')
+  const quality = qualityText !== undefined ? parseInt(qualityText, 10) : undefined
+  if (propValue('Evasion Rating')) lines.push(`Evasion: ${propValue('Evasion Rating')}`)
+  if (propValue('Energy Shield')) lines.push(`Energy Shield: ${propValue('Energy Shield')}`)
+  if (propValue('Armour')) lines.push(`Armour: ${propValue('Armour')}`)
+  if (propValue('Ward')) lines.push(`Ward: ${propValue('Ward')}`)
+  if (json?.id) lines.push(`Unique ID: ${json.id}`)
+  if (json?.influences?.shaper) lines.push('Shaper Item')
+  if (json?.influences?.elder) lines.push('Elder Item')
+  if (json?.influences?.warlord) lines.push('Warlord Item')
+  if (json?.influences?.hunter) lines.push('Hunter Item')
+  if (json?.influences?.crusader) lines.push('Crusader Item')
+  if (json?.influences?.redeemer) lines.push('Redeemer Item')
+  if (json?.searing) lines.push('Searing Exarch Item')
+  if (json?.tangled) lines.push('Eater of Worlds Item')
+  if (Number.isFinite(Number(json?.ilvl))) lines.push(`Item Level: ${json.ilvl}`)
+  if (Number.isFinite(quality)) lines.push(`Quality: ${quality}`)
+  if (Array.isArray(json?.sockets) && json.sockets.length) {
+    const parts = []
+    for (let i = 0; i < json.sockets.length; i++) {
+      if (i > 0) parts.push(json.sockets[i].group === json.sockets[i - 1].group ? '-' : ' ')
+      parts.push(json.sockets[i].sColour || 'W')
+    }
+    lines.push(`Sockets: ${parts.join('')}`)
+  }
+  const flatten = list => (Array.isArray(list) ? list.flatMap(entry => String(entry).split('\n')).filter(Boolean) : [])
+  const enchants = flatten(json?.enchantMods)
+  const implicits = flatten(json?.implicitMods)
+  const explicits = flatten(json?.explicitMods)
+  const mutated = flatten(json?.mutatedMods)
+  const fractured = flatten(json?.fracturedMods)
+  const crafted = flatten(json?.craftedMods)
+  const crucible = flatten(json?.crucibleMods)
+  lines.push(`Implicits: ${enchants.length + implicits.length}`)
+  for (const mod of enchants) lines.push(`{crafted}${mod}`)
+  for (const mod of implicits) lines.push(mod)
+  for (const mod of fractured) lines.push(`{fractured}${mod}`)
+  for (const mod of explicits) lines.push(mod)
+  for (const mod of mutated) lines.push(`{mutated}${mod}`)
+  for (const mod of crafted) lines.push(`{crafted}${mod}`)
+  for (const mod of crucible) lines.push(`{crucible}${mod}`)
+  if (json?.corrupted) lines.push('Corrupted')
+  return lines.join('\n')
+}
+
+const SLOT_TO_INVENTORY_ID = {
+  'Weapon 1': 'Weapon',
+  'Weapon 2': 'Offhand',
+  'Helmet': 'Helm',
+  'Body Armour': 'BodyArmour',
+  'Gloves': 'Gloves',
+  'Boots': 'Boots',
+  'Amulet': 'Amulet',
+  'Ring 1': 'Ring',
+  'Ring 2': 'Ring2',
+  'Belt': 'Belt'
+}
+
+const IGNORED_TRADE_MOD_FIELDS = new Set(['cosmeticMods', 'pseudoMods', 'veiledMods'])
+
+function normalizeOfficialItemMods(item, issues = []) {
+  if (!item || typeof item !== 'object') return
+  const extraFractured = []
+  const extraCrafted = []
+  const extraMutated = []
+  const extraCrucible = []
+  for (const [field, values] of Object.entries(item)) {
+    if (!field.endsWith('Mods')) continue
+    if (IGNORED_TRADE_MOD_FIELDS.has(field)) {
+      delete item[field]
+      continue
+    }
+    if (!Array.isArray(values)) {
+      issues.push(`词缀数据格式无效：${field}`)
+      item[field] = []
+      continue
+    }
+    item[field] = values.flatMap(mod => {
+      if (typeof mod === 'string') return [mod]
+      if (typeof mod?.description === 'string') {
+        const text = mod.description
+        const flags = mod.flags && typeof mod.flags === 'object' ? mod.flags : mod
+        const domain = String(mod.domain || '').toLowerCase()
+        if (field === 'explicitMods') {
+          if (flags.mutated === true || domain === 'mutated') {
+            extraMutated.push(text)
+            return []
+          }
+          if (flags.fractured === true || domain === 'fractured') {
+            extraFractured.push(text)
+            return []
+          }
+          if (flags.crafted === true || domain === 'crafted') {
+            extraCrafted.push(text)
+            return []
+          }
+          if (flags.crucible === true || domain === 'crucible') {
+            extraCrucible.push(text)
+            return []
+          }
+        }
+        return [text]
+      }
+      issues.push(`词缀数据格式无法识别：${field}`)
+      return []
+    })
+  }
+  if (extraFractured.length) item.fracturedMods = [...(item.fracturedMods || []), ...extraFractured]
+  if (extraCrafted.length) item.craftedMods = [...(item.craftedMods || []), ...extraCrafted]
+  if (extraMutated.length) item.mutatedMods = [...(item.mutatedMods || []), ...extraMutated]
+  if (extraCrucible.length) item.crucibleMods = [...(item.crucibleMods || []), ...extraCrucible]
+  for (const child of item.socketedItems || []) {
+    if (child?.abyssJewel) normalizeOfficialItemMods(child, issues)
+  }
+}
+
+function stripReferencesOnItemMods(item) {
+  if (!item || typeof item !== 'object') return
+  for (const [field, values] of Object.entries(item)) {
+    if (!field.endsWith('Mods') || !Array.isArray(values)) continue
+    item[field] = values.map(line => stripClientReferences(line))
+  }
+  for (const child of item.socketedItems || []) {
+    if (child?.abyssJewel) stripReferencesOnItemMods(child)
+  }
+}
+
+export function translateOfficialItemToPobText(officialItem, { language = 'zh-CN', slotName = '' } = {}) {
+  if (!officialItem || typeof officialItem !== 'object') {
+    return { ok: false, text: '', complete: false, warnings: ['物品数据为空'] }
+  }
+  const item = structuredClone(officialItem)
+  if (slotName && SLOT_TO_INVENTORY_ID[slotName]) {
+    item.inventoryId = SLOT_TO_INVENTORY_ID[slotName]
+  } else if (item.inventoryId && !Object.values(SLOT_TO_INVENTORY_ID).includes(item.inventoryId)) {
+    delete item.inventoryId
+  }
+  const warnings = []
+  const issues = []
+  normalizeOfficialItemMods(item, issues)
+  const translator = factory.getJsonTranslator()
+  const basic = factory.getBasicTranslator()
+  const englishMethods = {}
+  const originalWarn = console.warn
+  const originalTransName = basic.transNameAndBaseType
+  console.warn = (...args) => warnings.push(`未识别词缀：${args.map(String).join(' ')}`)
+  try {
+    if (language === 'en') {
+      for (const name of ['transMod', 'transRequirementName', 'transRequirementSuffix', 'transPropertyName', 'transSkill', 'transSkillProp', 'transBaseType', 'transKeystone', 'transBuiltInSupport']) {
+        if (typeof basic[name] !== 'function') continue
+        englishMethods[name] = basic[name]
+        basic[name] = function(value, ...args) {
+          return typeof value === 'string' && !hasChinese(value) ? value : englishMethods[name].call(this, value, ...args)
+        }
+      }
+    }
+    let identity
+    if (language === 'en') {
+      identity = item.inventoryId
+        ? resolveInternationalItemIdentity(item)
+        : { name: item.name || (item.frameType === 2 ? 'Item' : ''), baseType: item.baseType || '' }
+    } else {
+      identity = resolveItemIdentity(item, basic)
+    }
+    if (identity.error) issues.push(identity.error)
+    basic.transNameAndBaseType = identity.error ? originalTransName : () => identity
+    translator.transItem(item)
+    preserveExtraMods(item, warnings)
+    stripReferencesOnItemMods(item)
+    if (!item.baseType || hasChinese(item.baseType)) {
+      issues.push(`未识别的装备底材：${item.baseType || '缺失'}`)
+    }
+    const text = formatTranslatedItemToPobRaw(item)
+    const untranslatedMods = text.split('\n').filter(line => hasChinese(line))
+    if (untranslatedMods.length) {
+      warnings.push(`包含 ${untranslatedMods.length} 条未翻译词缀`)
+    }
+    const flattenMods = list => (Array.isArray(list) ? list.flatMap(entry => String(entry).split('\n')).filter(Boolean) : [])
+    return {
+      ok: issues.length === 0,
+      text,
+      name: item.name || item.typeLine || item.baseType || '',
+      baseType: item.baseType || '',
+      rarity: RARITY_BY_FRAME[Number(item.frameType)] || 'Rare',
+      mods: {
+        enchant: flattenMods(item.enchantMods),
+        implicit: flattenMods(item.implicitMods),
+        fractured: flattenMods(item.fracturedMods),
+        explicit: flattenMods(item.explicitMods),
+        mutated: flattenMods(item.mutatedMods),
+        crafted: flattenMods(item.craftedMods)
+      },
+      complete: issues.length === 0 && warnings.length === 0 && untranslatedMods.length === 0,
+      warnings: [...new Set([...issues, ...warnings])]
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      text: '',
+      complete: false,
+      warnings: [`装备转换失败：${error?.message || '未知错误'}`]
+    }
+  } finally {
+    basic.transNameAndBaseType = originalTransName
     for (const [name, method] of Object.entries(englishMethods)) basic[name] = method
     console.warn = originalWarn
   }

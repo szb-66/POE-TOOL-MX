@@ -48,75 +48,102 @@
     </template>
 
     <div class="inventory-grid">
-      <el-tooltip
+      <div
         v-for="slot in slots"
         :key="`${slot.row}-${slot.column}`"
-        placement="top"
-        effect="dark"
-        :show-after="200"
-        :disabled="!slot.occupied && !slot.candidate && !slot.calibrated && !isSlotLocked(slot)"
+        class="inventory-slot-shell"
+        @pointerenter="showSlotTooltip(slot, $event)"
+        @pointerleave="hideSlotTooltip(slot)"
+        @focusin="showSlotTooltip(slot, $event)"
+        @focusout="hideSlotTooltip(slot)"
       >
-        <template #content>
+        <button
+          type="button"
+          class="inventory-slot"
+          :class="{
+            empty: !slot.occupied && !slot.candidate,
+            candidate: slot.candidate && !slot.occupied,
+            uncertain: slot.uncertain,
+            corrected: slot.corrected,
+            locked: isSlotLocked(slot),
+            selected: sourceCellBySlot.has(slotKey(slot))
+          }"
+          :disabled="executing"
+          @click="openSlotMenu(slot, $event)"
+          @contextmenu.prevent="rotateSlot(slot)"
+        >
+          <PuzzleGlyph v-if="slot.occupied" :type="slot.type" :orientation="slot.orientation" />
+          <span v-else-if="slot.candidate" class="candidate-mark">?</span>
+          <span v-else class="empty-mark">·</span>
+          <em v-if="slot.occupied && slot.uncertain" class="uncertain-mark">?</em>
+          <em v-if="slot.occupied && slot.mods?.status === 'unknown'" class="mod-unknown-mark" aria-label="词缀未知">词?</em>
+          <em v-if="slot.calibrated" class="calibration-mark">校</em>
+          <em v-if="slot.occupied" class="orientation-badge">{{ slot.orientation }}°</em>
+          <b v-if="sourceCellBySlot.has(slotKey(slot))" class="source-index">
+            {{ sourceCellBySlot.get(slotKey(slot)) + 1 }}
+          </b>
+        </button>
+        <button
+          type="button"
+          class="slot-lock-button"
+          :class="{ active: isSlotLocked(slot) }"
+          :disabled="executing || resumeIndex > 0"
+          :title="lockButtonTitle(slot)"
+          :aria-label="lockButtonTitle(slot)"
+          @click.stop="toggleSlotLock(slot)"
+          @contextmenu.stop.prevent
+        >
+          <el-icon><Lock v-if="isSlotLocked(slot)" /><Unlock v-else /></el-icon>
+        </button>
+      </div>
+    </div>
+
+    <el-tooltip
+      v-model:visible="tooltipVisible"
+      :virtual-ref="tooltipTriggerRef"
+      virtual-triggering
+      placement="top"
+      effect="dark"
+    >
+      <template #content>
+        <template v-for="slot in hoveredSlotList" :key="slotKey(slot)">
           <div v-for="(line, index) in slotTooltipLines(slot)" :key="`${index}-${line}`" class="mod-tooltip-line">{{ line }}</div>
         </template>
-        <div class="inventory-slot-shell">
-          <el-dropdown
-            trigger="click"
-            :disabled="executing"
-            @command="updateSlot(slot, $event)"
-          >
-            <button
-              class="inventory-slot"
-              :class="{
-                empty: !slot.occupied && !slot.candidate,
-                candidate: slot.candidate && !slot.occupied,
-                uncertain: slot.uncertain,
-                corrected: slot.corrected,
-                locked: isSlotLocked(slot),
-                selected: sourceCellBySlot.has(slotKey(slot))
-              }"
-              :disabled="executing"
-              @contextmenu.prevent="rotateSlot(slot)"
-            >
-              <PuzzleGlyph v-if="slot.occupied" :type="slot.type" :orientation="slot.orientation" />
-              <span v-else-if="slot.candidate" class="candidate-mark">?</span>
-              <span v-else class="empty-mark">·</span>
-              <em v-if="slot.occupied && slot.uncertain" class="uncertain-mark">?</em>
-              <em v-if="slot.occupied && slot.mods?.status === 'unknown'" class="mod-unknown-mark" aria-label="词缀未知">词?</em>
-              <em v-if="slot.calibrated" class="calibration-mark">校</em>
-              <em v-if="slot.occupied" class="orientation-badge">{{ slot.orientation }}°</em>
-              <b v-if="sourceCellBySlot.has(slotKey(slot))" class="source-index">
-                {{ sourceCellBySlot.get(slotKey(slot)) + 1 }}
-              </b>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="empty" :disabled="slot.typeSource === 'copy'">空格</el-dropdown-item>
-                <el-dropdown-item
-                  v-for="option in typeOptions"
-                  :key="option.value"
-                  :command="option.value"
-                  :disabled="slot.typeSource === 'copy' && option.value !== slot.type"
-                >
-                  {{ option.label }}
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-          <button
-            class="slot-lock-button"
-            :class="{ active: isSlotLocked(slot) }"
-            :disabled="executing || resumeIndex > 0"
-            :title="lockButtonTitle(slot)"
-            :aria-label="lockButtonTitle(slot)"
-            @click.stop="toggleSlotLock(slot)"
-            @contextmenu.stop.prevent
-          >
-            <el-icon><Lock v-if="isSlotLocked(slot)" /><Unlock v-else /></el-icon>
-          </button>
-        </div>
-      </el-tooltip>
-    </div>
+      </template>
+    </el-tooltip>
+
+    <el-popover
+      v-model:visible="menuVisible"
+      :virtual-ref="menuTriggerRef"
+      virtual-triggering
+      trigger="click"
+      placement="bottom"
+      :width="112"
+      popper-class="inventory-slot-menu-popper"
+    >
+      <div v-if="activeMenuSlot" class="inventory-slot-menu" role="menu">
+        <button
+          type="button"
+          class="inventory-slot-menu-item"
+          role="menuitem"
+          :disabled="activeMenuSlot.typeSource === 'copy'"
+          @click="selectSlotCommand('empty')"
+        >
+          空格
+        </button>
+        <button
+          v-for="option in typeOptions"
+          :key="option.value"
+          type="button"
+          class="inventory-slot-menu-item"
+          role="menuitem"
+          :disabled="activeMenuSlot.typeSource === 'copy' && option.value !== activeMenuSlot.type"
+          @click="selectSlotCommand(option.value)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+    </el-popover>
 
     <div v-if="warnings.length" class="warning-summary">
       <el-icon><Warning /></el-icon>
@@ -127,7 +154,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { Lock, QuestionFilled, Unlock, Warning } from '@element-plus/icons-vue'
@@ -178,6 +205,84 @@ const analysisProgressText = computed(() => {
   }
   return ''
 })
+
+const hoveredSlot = shallowRef(null)
+const hoveredSlotList = computed(() => (hoveredSlot.value ? [hoveredSlot.value] : []))
+const tooltipTriggerRef = shallowRef(null)
+const tooltipVisible = ref(false)
+let tooltipDelayTimer = null
+
+const activeMenuSlot = shallowRef(null)
+const menuTriggerRef = shallowRef(null)
+const menuVisible = ref(false)
+
+function hasSlotTooltip(slot) {
+  return Boolean(slot && (slot.occupied || slot.candidate || slot.calibrated || isSlotLocked(slot)))
+}
+
+function clearTooltipTimer() {
+  if (tooltipDelayTimer !== null) {
+    clearTimeout(tooltipDelayTimer)
+    tooltipDelayTimer = null
+  }
+}
+
+function closeFloatingOverlays() {
+  clearTooltipTimer()
+  tooltipVisible.value = false
+  hoveredSlot.value = null
+  menuVisible.value = false
+  activeMenuSlot.value = null
+}
+
+function showSlotTooltip(slot, event) {
+  clearTooltipTimer()
+  if (menuVisible.value || !hasSlotTooltip(slot)) {
+    tooltipVisible.value = false
+    hoveredSlot.value = null
+    return
+  }
+  hoveredSlot.value = slot
+  tooltipTriggerRef.value = event.currentTarget
+  tooltipDelayTimer = setTimeout(() => {
+    tooltipDelayTimer = null
+    if (!menuVisible.value && hoveredSlot.value === slot && hasSlotTooltip(slot)) {
+      tooltipVisible.value = true
+    }
+  }, 200)
+}
+
+function hideSlotTooltip(slot) {
+  if (hoveredSlot.value && hoveredSlot.value !== slot) return
+  clearTooltipTimer()
+  tooltipVisible.value = false
+  hoveredSlot.value = null
+}
+
+function openSlotMenu(slot, event) {
+  if (executing.value) return
+  clearTooltipTimer()
+  tooltipVisible.value = false
+  if (menuVisible.value && activeMenuSlot.value === slot) {
+    menuVisible.value = false
+    activeMenuSlot.value = null
+    return
+  }
+  activeMenuSlot.value = slot
+  menuTriggerRef.value = event.currentTarget
+  menuVisible.value = true
+}
+
+function selectSlotCommand(command) {
+  const slot = activeMenuSlot.value
+  menuVisible.value = false
+  activeMenuSlot.value = null
+  if (slot) updateSlot(slot, command)
+}
+
+watch([selectedInventoryPage, executing], closeFloatingOverlays)
+onDeactivated(closeFloatingOverlays)
+onBeforeUnmount(closeFloatingOverlays)
 
 function slotKey(slot) {
   return `${Number(slot.page || selectedInventoryPage.value)}:${slot.row}:${slot.column}`
@@ -276,7 +381,21 @@ function slotTooltipLines(slot) {
   margin: 0 auto;
 }
 .inventory-slot-shell { position: relative; min-width: 0; aspect-ratio: 1; }
-.inventory-slot-shell :deep(.el-dropdown) { display: block; width: 100%; height: 100%; }
+.inventory-slot-menu { display: flex; flex-direction: column; gap: 2px; }
+.inventory-slot-menu-item {
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-regular);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.inventory-slot-menu-item:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.inventory-slot-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+:global(.inventory-slot-menu-popper) { padding: 6px !important; min-width: 108px !important; }
 .inventory-slot {
   position: relative;
   box-sizing: border-box;

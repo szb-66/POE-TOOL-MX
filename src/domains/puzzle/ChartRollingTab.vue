@@ -36,7 +36,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePresetStore } from '@/stores/preset'
@@ -111,6 +111,7 @@ watch(
   { deep: true }
 )
 
+onDeactivated(flushChartSave)
 onBeforeUnmount(flushChartSave)
 </script>
 

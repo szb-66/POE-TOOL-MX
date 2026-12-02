@@ -22,13 +22,13 @@
 <script setup>
 import { currentServer } from '../../utils/serverContext.js'
 const international = currentServer.id === 'international'
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence.js'
-import BeastRegexPanel from './BeastRegexPanel.vue'
-import MapRegexPanel from './MapRegexPanel.vue'
-import VendorRegexPanel from './VendorRegexPanel.vue'
+const BeastRegexPanel = defineAsyncComponent(() => import('./BeastRegexPanel.vue'))
+const MapRegexPanel = defineAsyncComponent(() => import('./MapRegexPanel.vue'))
+const VendorRegexPanel = defineAsyncComponent(() => import('./VendorRegexPanel.vue'))
 
 const TABS = ['vendor', 'map', 'beast']
 const activeTab = ref(readPersistentTab('regexActiveTab', TABS, 'vendor'))

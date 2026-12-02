@@ -63,7 +63,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { ElImageViewer } from 'element-plus'
 import 'element-plus/es/components/image-viewer/style/css'
 import { useSanctumStore } from './sanctumStore.js'
@@ -131,6 +131,7 @@ function move(event) {
 function end() { drag = null }
 onMounted(() => run('getCalibrationCollection'))
 watch(() => [store.state.liveCalibration, store.state.publicTitles], () => { if (!draft.value.id && !pending.value) void run('getCalibrationCollection') })
+onDeactivated(() => { if (capturing.value) void cancelCapture() })
 onBeforeUnmount(() => { mounted = false; if (capturing.value) void cancelCapture() })
 </script>
 

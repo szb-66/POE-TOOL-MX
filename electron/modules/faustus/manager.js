@@ -18,7 +18,7 @@ const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 60 * 1000
 const REQUIRED_MODULES = Object.freeze(['rapidocr', 'onnxruntime', 'cv2', 'mss', 'numpy', 'pynput', 'pyperclip'])
 const CURRENCIES = new Set(['chaos', 'divine'])
 const REASON_CODES = new Set([
-  'repriced', 'withdrawn', 'withdraw_inventory_full', 'completed', 'aborted', 'user', 'shortcut', 'application_exit',
+  'repriced', 'withdrawn', 'withdraw_inventory_full', 'withdraw_type_unmatched', 'completed', 'aborted', 'user', 'shortcut', 'application_exit',
   'start_failed', 'process_error', 'process_exited', 'script_error', 'stopped',
   'game_not_foreground', 'game_activation_failed', 'input_privilege_mismatch', 'page_anchor_missing', 'grid_invalid', 'grid_aspect_invalid',
   'grid_structure_invalid', 'occupancy_model_unavailable',
@@ -28,7 +28,7 @@ const REASON_CODES = new Set([
   'price_clipboard_invalid', 'currency_ocr_uncertain', 'currency_option_uncertain',
   'currency_unsupported', 'submit_anchor_missing', 'invalid_ratio', 'invalid_bands',
   'invalid_band', 'invalid_discount', 'invalid_retain_percent', 'invalid_currency', 'overlapping_bands',
-  'duplicate_band_start', 'invalid_withdraw', 'invalid_max_price',
+  'duplicate_band_start', 'invalid_withdraw', 'invalid_withdraw_item_types', 'invalid_max_price',
   'no_matching_band', 'result_below_one', 'not_lower',
   'submit_warning', 'submit_abnormal'
 ])

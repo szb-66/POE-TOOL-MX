@@ -100,6 +100,7 @@ export function createBagOverlayController({
       if (!bagStashOverlayWindow || bagStashOverlayWindow.isDestroyed()) return
       publishBagStashOverlayState()
       if (bagStashOverlaySnapshot?.visible) bagStashOverlayWindow.showInactive()
+      else if (bagStashOverlayWindow.isVisible()) bagStashOverlayWindow.hide()
     })
 
     let saveTimer

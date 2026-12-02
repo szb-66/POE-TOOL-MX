@@ -8,7 +8,7 @@ import { normalizeFaustusDcRateRequest as _m0_normalizeFaustusDcRateRequest, nor
 import { createFaustusRunSnapshot as _m0_createFaustusRunSnapshot } from '../shared/faustusConfig.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
-import { FAUSTUS_CONFIG_VERSION as _m1_FAUSTUS_CONFIG_VERSION, FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusRetainHint as _m1_formatFaustusRetainHint, formatFaustusValidationError as _m1_formatFaustusValidationError, getFaustusWithdrawOverlapHint as _m1_getFaustusWithdrawOverlapHint, isFaustusPriceLower as _m1_isFaustusPriceLower, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, sortFaustusBands as _m1_sortFaustusBands, validateFaustusConfig as _m1_validateFaustusConfig } from '../shared/faustusPricing.js'
+import { FAUSTUS_CONFIG_VERSION as _m1_FAUSTUS_CONFIG_VERSION, FAUSTUS_CURRENCY as _m1_FAUSTUS_CURRENCY, FAUSTUS_LOG_FILTER_OPTIONS as _m1_FAUSTUS_LOG_FILTER_OPTIONS, FAUSTUS_WITHDRAW_ITEM_TYPES as _m1_FAUSTUS_WITHDRAW_ITEM_TYPES, classifyFaustusItemCategory as _m1_classifyFaustusItemCategory, classifyFaustusLogResult as _m1_classifyFaustusLogResult, createDefaultFaustusConfig as _m1_createDefaultFaustusConfig, filterFaustusLogs as _m1_filterFaustusLogs, formatFaustusReasonCode as _m1_formatFaustusReasonCode, formatFaustusRetainHint as _m1_formatFaustusRetainHint, formatFaustusValidationError as _m1_formatFaustusValidationError, getFaustusWithdrawOverlapHint as _m1_getFaustusWithdrawOverlapHint, isFaustusPriceLower as _m1_isFaustusPriceLower, matchesFaustusWithdrawItemTypes as _m1_matchesFaustusWithdrawItemTypes, normalizeFaustusConfig as _m1_normalizeFaustusConfig, planFaustusReprice as _m1_planFaustusReprice, sortFaustusBands as _m1_sortFaustusBands, summarizeFaustusLogs as _m1_summarizeFaustusLogs, validateFaustusConfig as _m1_validateFaustusConfig } from '../shared/faustusPricing.js'
 import { FAUSTUS_CONFIG_STORAGE_KEY as _m1_FAUSTUS_CONFIG_STORAGE_KEY, createFaustusConfigRepository as _m1_createFaustusConfigRepository, createFaustusRunSnapshot as _m1_createFaustusRunSnapshot } from '../shared/faustusConfig.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
@@ -441,6 +441,11 @@ test('manager 对脚本成功、跳过与终止事件只转发稳定原因码和
   assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'Authorization' }).reasonCode, 'unknown')
   assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'withdrawn', oldPrice: 10, oldCurrency: 'chaos' }).reasonCode, 'withdrawn')
   assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'withdraw_inventory_full', oldPrice: 10, oldCurrency: 'chaos' }).reasonCode, 'withdraw_inventory_full')
+  assert.equal(sanitizeFaustusItemEvent({ reasonCode: 'withdraw_type_unmatched' }).reasonCode, 'withdraw_type_unmatched')
+  const viewSource = source('src/domains/faustus/FaustusView.vue')
+  assert.match(viewSource, /低价自动取出物品类型/)
+  assert.match(viewSource, /结果日志筛选/)
+  assert.match(viewSource, /filterFaustusLogs/)
 
   const sent = []
   const removed = []
@@ -587,15 +592,22 @@ await (async () => {
   const assert = _m1_assert
   const FAUSTUS_CONFIG_VERSION = _m1_FAUSTUS_CONFIG_VERSION
   const FAUSTUS_CURRENCY = _m1_FAUSTUS_CURRENCY
+  const FAUSTUS_LOG_FILTER_OPTIONS = _m1_FAUSTUS_LOG_FILTER_OPTIONS
+  const FAUSTUS_WITHDRAW_ITEM_TYPES = _m1_FAUSTUS_WITHDRAW_ITEM_TYPES
+  const classifyFaustusItemCategory = _m1_classifyFaustusItemCategory
+  const classifyFaustusLogResult = _m1_classifyFaustusLogResult
   const createDefaultFaustusConfig = _m1_createDefaultFaustusConfig
+  const filterFaustusLogs = _m1_filterFaustusLogs
   const formatFaustusReasonCode = _m1_formatFaustusReasonCode
   const formatFaustusRetainHint = _m1_formatFaustusRetainHint
   const formatFaustusValidationError = _m1_formatFaustusValidationError
   const getFaustusWithdrawOverlapHint = _m1_getFaustusWithdrawOverlapHint
   const isFaustusPriceLower = _m1_isFaustusPriceLower
+  const matchesFaustusWithdrawItemTypes = _m1_matchesFaustusWithdrawItemTypes
   const normalizeFaustusConfig = _m1_normalizeFaustusConfig
   const planFaustusReprice = _m1_planFaustusReprice
   const sortFaustusBands = _m1_sortFaustusBands
+  const summarizeFaustusLogs = _m1_summarizeFaustusLogs
   const validateFaustusConfig = _m1_validateFaustusConfig
   const FAUSTUS_CONFIG_STORAGE_KEY = _m1_FAUSTUS_CONFIG_STORAGE_KEY
   const createFaustusConfigRepository = _m1_createFaustusConfigRepository
@@ -788,7 +800,10 @@ test('浮士德配置独立持久化且运行快照不受后续编辑影响', ()
   }
   const repository = createFaustusConfigRepository(storage)
   const current = config({
-    autoWithdraw: { enabled: true, threshold: '10', currency: 'chaos' },
+    autoWithdraw: {
+      enabled: true,
+      rules: [{ id: 'w1', threshold: '10', currency: 'chaos', itemTypes: ['armour'] }]
+    },
     gridCalibration: { left: 10, top: 20, right: 1210, bottom: 1220, displayId: '1', scaleFactor: 1.5 }
   })
   repository.save(current)
@@ -797,12 +812,14 @@ test('浮士德配置独立持久化且运行快照不受后续编辑影响', ()
 
   const snapshot = createFaustusRunSnapshot(current)
   current.bands[0].retainPercent = '50'
-  current.autoWithdraw.threshold = '99'
+  current.autoWithdraw.rules[0].threshold = '99'
   assert.equal(snapshot.bands[0].retainPercent, '90')
-  assert.equal(snapshot.autoWithdraw.threshold, '10')
+  assert.equal(snapshot.autoWithdraw.rules[0].threshold, '10')
   assert.equal(Object.isFrozen(snapshot), true)
   assert.equal(Object.isFrozen(snapshot.bands[0]), true)
   assert.equal(Object.isFrozen(snapshot.autoWithdraw), true)
+  assert.equal(Object.isFrozen(snapshot.autoWithdraw.rules), true)
+  assert.equal(Object.isFrozen(snapshot.autoWithdraw.rules[0]), true)
   assert.equal(Object.hasOwn(snapshot, 'chaosPerDivineSource'), false)
   assert.equal(Object.hasOwn(snapshot, 'dcRateLeague'), false)
 
@@ -813,6 +830,159 @@ test('浮士德配置独立持久化且运行快照不受后续编辑影响', ()
 
   values.set(FAUSTUS_CONFIG_STORAGE_KEY, '{bad json')
   assert.deepEqual(repository.load(), createDefaultFaustusConfig())
+})
+
+test('浮士德低价取出支持按物品类型判断并兼容国服国际服类别', () => {
+  assert.ok(FAUSTUS_WITHDRAW_ITEM_TYPES.length >= 10)
+  assert.equal(classifyFaustusItemCategory('双手剑'), 'weapon')
+  assert.equal(classifyFaustusItemCategory('One Hand Swords'), 'weapon')
+  assert.equal(classifyFaustusItemCategory('胸甲'), 'armour')
+  assert.equal(classifyFaustusItemCategory('Body Armours'), 'armour')
+  assert.equal(classifyFaustusItemCategory('戒指'), 'accessory')
+  assert.equal(classifyFaustusItemCategory('Amulets'), 'accessory')
+  assert.equal(classifyFaustusItemCategory('星团珠宝'), 'jewel')
+  assert.equal(classifyFaustusItemCategory('Abyss Jewels'), 'jewel')
+  assert.equal(classifyFaustusItemCategory('功能药剂'), 'flask')
+  assert.equal(classifyFaustusItemCategory('Tinctures'), 'flask')
+  assert.equal(classifyFaustusItemCategory('技能宝石'), 'gem')
+  assert.equal(classifyFaustusItemCategory('Maps (Uber)'), 'map')
+  assert.equal(classifyFaustusItemCategory('地图碎片'), 'map_fragment')
+  assert.equal(classifyFaustusItemCategory('命运卡'), 'divination_card')
+  assert.equal(classifyFaustusItemCategory('可堆叠通货'), 'currency')
+  assert.equal(classifyFaustusItemCategory('饰品'), 'heist')
+  assert.equal(classifyFaustusItemCategory('Trinkets'), 'heist')
+  assert.equal(classifyFaustusItemCategory('先祖秘藏日志'), 'other')
+  assert.equal(classifyFaustusItemCategory(''), '')
+
+  assert.equal(matchesFaustusWithdrawItemTypes('戒指', []), true)
+  assert.equal(matchesFaustusWithdrawItemTypes('胸甲', ['armour', 'weapon']), true)
+  assert.equal(matchesFaustusWithdrawItemTypes('戒指', ['armour', 'weapon']), false)
+  assert.equal(matchesFaustusWithdrawItemTypes('', ['armour']), false)
+
+  // 混合模式：旧单条格式自动兼容迁移，命中类型执行取出，未命中类型继续按价格分段改价
+  const typedMixed = config({
+    chaosPerDivine: '200',
+    autoWithdraw: { enabled: true, threshold: '10', currency: 'chaos', itemTypes: ['armour', 'weapon', 'armour'] },
+    bands: [band({ id: 'low', start: '5', rangeCurrency: 'chaos', retainPercent: '80', outputCurrency: 'chaos' })]
+  })
+  const checked = validateFaustusConfig(typedMixed)
+  assert.equal(checked.valid, true)
+  assert.deepEqual(checked.config.autoWithdraw.rules[0].itemTypes, ['armour', 'weapon'])
+  assert.match(getFaustusWithdrawOverlapHint(typedMixed), /仅限：护甲、武器/)
+  assert.equal(planFaustusReprice({ oldPrice: 10, oldCurrency: 'chaos', itemCategory: 'Body Armours', config: typedMixed }).action, 'withdraw')
+  const ringPlan = planFaustusReprice({ oldPrice: 10, oldCurrency: 'chaos', itemCategory: 'Rings', config: typedMixed })
+  assert.deepEqual({ action: ringPlan.action, newPrice: ringPlan.newPrice, reasonCode: ringPlan.reasonCode }, { action: 'reprice', newPrice: 8, reasonCode: 'repriced' })
+
+  // 多策略同时生效：药剂 ≤ 10C 取出、武器/护甲 ≤ 50C 取出，未命中继续走改价分段
+  const multiRulesMixed = config({
+    chaosPerDivine: '200',
+    autoWithdraw: {
+      enabled: true,
+      rules: [
+        { id: 'r-flask', threshold: '10', currency: 'chaos', itemTypes: ['flask'] },
+        { id: 'r-gear', threshold: '50', currency: 'chaos', itemTypes: ['weapon', 'armour'] }
+      ]
+    },
+    bands: [band({ id: 'low', start: '5', rangeCurrency: 'chaos', retainPercent: '80', outputCurrency: 'chaos' })]
+  })
+  assert.equal(validateFaustusConfig(multiRulesMixed).valid, true)
+  assert.match(getFaustusWithdrawOverlapHint(multiRulesMixed), /药剂与酊剂 ≤ 10 混沌石；武器、护甲 ≤ 50 混沌石/)
+  const flaskWithdraw = planFaustusReprice({ oldPrice: 8, oldCurrency: 'chaos', itemCategory: '功能药剂', config: multiRulesMixed })
+  assert.deepEqual({ action: flaskWithdraw.action, ruleId: flaskWithdraw.withdrawRuleId }, { action: 'withdraw', ruleId: 'r-flask' })
+  const flaskReprice = planFaustusReprice({ oldPrice: 15, oldCurrency: 'chaos', itemCategory: '功能药剂', config: multiRulesMixed })
+  assert.deepEqual({ action: flaskReprice.action, newPrice: flaskReprice.newPrice }, { action: 'reprice', newPrice: 12 })
+  const armourWithdraw = planFaustusReprice({ oldPrice: 40, oldCurrency: 'chaos', itemCategory: '胸甲', config: multiRulesMixed })
+  assert.deepEqual({ action: armourWithdraw.action, ruleId: armourWithdraw.withdrawRuleId }, { action: 'withdraw', ruleId: 'r-gear' })
+  const ringNotWithdrawn = planFaustusReprice({ oldPrice: 40, oldCurrency: 'chaos', itemCategory: '戒指', config: multiRulesMixed })
+  assert.deepEqual({ action: ringNotWithdrawn.action, newPrice: ringNotWithdrawn.newPrice }, { action: 'reprice', newPrice: 32 })
+
+  // 纯清仓多策略模式：未覆盖类型返回 withdraw_type_unmatched，覆盖但超阈值返回 no_matching_band
+  const typedWithdrawOnly = config({
+    chaosPerDivine: '200',
+    autoWithdraw: {
+      enabled: true,
+      rules: [
+        { id: 'r-map', threshold: '10', currency: 'chaos', itemTypes: ['map'] },
+        { id: 'r-flask', threshold: '5', currency: 'chaos', itemTypes: ['flask'] }
+      ]
+    },
+    bands: []
+  })
+  assert.equal(planFaustusReprice({ oldPrice: 8, oldCurrency: 'chaos', itemCategory: '异界地图', config: typedWithdrawOnly }).action, 'withdraw')
+  assert.equal(planFaustusReprice({ oldPrice: 15, oldCurrency: 'chaos', itemCategory: '异界地图', config: typedWithdrawOnly }).reasonCode, 'no_matching_band')
+  assert.equal(planFaustusReprice({ oldPrice: 5, oldCurrency: 'chaos', itemCategory: 'Life Flasks', config: typedWithdrawOnly }).action, 'withdraw')
+  assert.equal(planFaustusReprice({ oldPrice: 4, oldCurrency: 'chaos', itemCategory: '戒指', config: typedWithdrawOnly }).reasonCode, 'withdraw_type_unmatched')
+  assert.equal(formatFaustusReasonCode('withdraw_type_unmatched'), '物品类型不在低价取出范围内，已跳过')
+
+  // 空策略列表与多策略报错提示
+  const emptyRules = config({ autoWithdraw: { enabled: true, rules: [] } })
+  const emptyRulesErr = validateFaustusConfig(emptyRules).errors.find(item => item.code === 'missing_withdraw_rules')
+  assert.ok(emptyRulesErr)
+  assert.match(formatFaustusValidationError(emptyRulesErr, emptyRules), /至少添加一条取出策略/)
+
+  const secondRuleInvalid = config({
+    autoWithdraw: {
+      enabled: true,
+      rules: [
+        { id: 'r1', threshold: '10', currency: 'chaos', itemTypes: ['flask'] },
+        { id: 'r2', threshold: '0', currency: 'chaos', itemTypes: ['armour'] }
+      ]
+    }
+  })
+  const secondErr = validateFaustusConfig(secondRuleInvalid).errors.find(item => item.code === 'invalid_withdraw_threshold')
+  assert.ok(secondErr)
+  assert.match(formatFaustusValidationError(secondErr, secondRuleInvalid), /低价取出策略 2/)
+
+  // 非法类型校验拒绝
+  const invalidType = config({
+    autoWithdraw: { enabled: true, threshold: '10', currency: 'chaos', itemTypes: ['unknown_kind'] }
+  })
+  const invalidResult = validateFaustusConfig(invalidType)
+  assert.equal(invalidResult.valid, false)
+  const err = invalidResult.errors.find(item => item.code === 'unsupported_withdraw_item_type')
+  assert.ok(err)
+  assert.match(formatFaustusValidationError(err, invalidType), /不支持的物品类型/)
+
+  // 运行快照冻结 rules 与 itemTypes
+  const snapshot = createFaustusRunSnapshot(multiRulesMixed)
+  assert.deepEqual(snapshot.autoWithdraw.rules.map(r => r.id), ['r-flask', 'r-gear'])
+  assert.deepEqual(snapshot.autoWithdraw.rules[1].itemTypes, ['weapon', 'armour'])
+  assert.equal(Object.isFrozen(snapshot.autoWithdraw.rules[1].itemTypes), true)
+})
+
+test('浮士德结果日志支持按改价失败、已跳过、已取出与改价成功筛选及统计', () => {
+  assert.ok(FAUSTUS_LOG_FILTER_OPTIONS.some(item => item.value === 'failed' && item.label === '改价失败'))
+  const logs = [
+    { itemName: '甲', grid: '1,1', reasonCode: 'repriced', oldPrice: 100, oldCurrency: 'chaos', newPrice: 90, newCurrency: 'chaos' },
+    { itemName: '乙', grid: '2,1', reasonCode: 'withdrawn', oldPrice: 5, oldCurrency: 'chaos' },
+    { itemName: '丙', grid: '3,1', reasonCode: 'no_matching_band', oldPrice: 500, oldCurrency: 'chaos' },
+    { itemName: '丁', grid: '4,1', reasonCode: 'withdraw_type_unmatched' },
+    { itemName: '戊', grid: '5,1', reasonCode: 'submit_warning', oldPrice: 50, oldCurrency: 'chaos', newPrice: 40, newCurrency: 'chaos' },
+    { itemName: '己', grid: '6,1', reasonCode: 'price_window_anchor_missing' },
+    { itemName: '庚', grid: '7,1', reasonCode: 'withdraw_inventory_full', oldPrice: 3, oldCurrency: 'chaos' },
+    { itemName: '辛', grid: '8,1', reasonCode: 'currency_ocr_uncertain', oldPrice: 20, oldCurrency: '' }
+  ]
+  assert.equal(classifyFaustusLogResult(logs[0]), 'repriced')
+  assert.equal(classifyFaustusLogResult(logs[1]), 'withdrawn')
+  assert.equal(classifyFaustusLogResult(logs[2]), 'skipped')
+  assert.equal(classifyFaustusLogResult(logs[3]), 'skipped')
+  assert.equal(classifyFaustusLogResult(logs[4]), 'failed')
+  assert.equal(classifyFaustusLogResult(logs[5]), 'failed')
+  assert.equal(classifyFaustusLogResult(logs[6]), 'failed')
+  assert.equal(classifyFaustusLogResult(logs[7]), 'failed')
+
+  assert.deepEqual(summarizeFaustusLogs(logs), {
+    all: 8,
+    failed: 4,
+    skipped: 2,
+    withdrawn: 1,
+    repriced: 1
+  })
+  assert.deepEqual(filterFaustusLogs(logs, 'failed').map(item => item.itemName), ['戊', '己', '庚', '辛'])
+  assert.deepEqual(filterFaustusLogs(logs, 'skipped').map(item => item.itemName), ['丙', '丁'])
+  assert.deepEqual(filterFaustusLogs(logs, 'withdrawn').map(item => item.itemName), ['乙'])
+  assert.deepEqual(filterFaustusLogs(logs, 'repriced').map(item => item.itemName), ['甲'])
+  assert.equal(filterFaustusLogs(logs, 'all').length, 8)
 })
 })()
 

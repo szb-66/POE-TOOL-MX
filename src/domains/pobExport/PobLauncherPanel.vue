@@ -50,11 +50,14 @@ const ready = computed(() => state.value.charm.installed && state.value.pob.inst
 const activeOperation = computed(() => state.value.busy && state.value.operation ? state.value.operation : requestedOperation.value)
 const stopping = computed(() => stopPending.value || state.value.stopping)
 const canStop = computed(() => state.value.busy && state.value.cancellable && !stopping.value)
+const formatBytes = value => value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1024 ** 2).toFixed(1)} MB`
 const progressDetail = computed(() => {
   const progress = state.value.progress
   if (!progress || progress.received == null) return ''
-  const format = value => progress.unit === 'files' ? `${value} 个文件` : value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1024 ** 2).toFixed(1)} MB`
-  return progress.total ? `${format(progress.received)} / ${format(progress.total)}` : format(progress.received)
+  const format = value => progress.unit === 'files' ? `${value} 个文件` : formatBytes(value)
+  const base = progress.total ? `${format(progress.received)} / ${format(progress.total)}` : format(progress.received)
+  const speed = progress.unit === 'bytes' && progress.speed > 0 ? ` · ${formatBytes(progress.speed)}/s` : ''
+  return `${base}${speed}`
 })
 const components = [{ key: 'charm', label: 'PoeCharm' }, { key: 'pob', label: 'PoB Portable' }]
 let unsubscribe

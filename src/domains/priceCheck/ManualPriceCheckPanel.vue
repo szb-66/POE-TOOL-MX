@@ -38,7 +38,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, onDeactivated } from 'vue'
 import { ElMessage } from 'element-plus'
 import AccountLeagueConfigurationField from '@/components/configuration/AccountLeagueConfigurationField.vue'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
@@ -109,6 +109,7 @@ async function refreshCatalog() { const next = await run(() => electronApi.price
 async function loadMore() { const next = await run(() => electronApi.priceCheck.loadMore()); if (next) result.value = next }
 async function openOfficial() { await run(() => electronApi.priceCheck.openOfficial()) }
 async function copyWhisper(value) { try { await electronApi.clipboard.writeText(value); ElMessage.success('私聊文本已复制') } catch { ElMessage.error('复制失败') } }
+onDeactivated(() => { void electronApi.priceCheck.closeOverlay().catch(() => {}) })
 onBeforeUnmount(() => { disposed = true; generation++; unsubscribe?.(); void electronApi.priceCheck.closeOverlay().catch(() => {}) })
 </script>
 

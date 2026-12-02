@@ -47,14 +47,14 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import RegexPresetSelector from './RegexPresetSelector.vue'
 import RegexResultCard from './RegexResultCard.vue'
 import { useRegexPresetStore } from './regexPresetStore.js'
-import { MAP_PRICE_CURRENCIES, validateMapPriceRange } from './mapRegex.js'
+import { MAP_PRICE_CURRENCIES, validateMapPriceRange } from './mapRegexConfig.js'
 import { BEAST_REGEX_OPTIONS, createDefaultBeastRegexConfig, generateBeastRegex } from './beastRegex.js'
 import { catalogDisplayText, catalogSearchText, useLocalizedCatalog } from '../../utils/localizedCatalog.js'
 import { currentServer } from '../../utils/serverContext.js'
@@ -75,7 +75,15 @@ const selected = computed(() => [
 ])
 let saveTimer
 watch(config, () => { clearTimeout(saveTimer); saveTimer = setTimeout(store.save, 250) }, { deep: true })
-onBeforeUnmount(() => { clearTimeout(saveTimer); store.save() })
+function flushBeastSave() {
+  if (saveTimer != null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    store.save()
+  }
+}
+onDeactivated(flushBeastSave)
+onBeforeUnmount(flushBeastSave)
 function remove(id) {
   config.value.includeIds = config.value.includeIds.filter(value => value !== id)
   config.value.excludeIds = config.value.excludeIds.filter(value => value !== id)

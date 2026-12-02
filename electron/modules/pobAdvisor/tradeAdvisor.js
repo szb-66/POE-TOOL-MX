@@ -1,0 +1,1472 @@
+import { ADVISOR_ERROR_CODES, normalizeBudget, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
+import { translateOfficialItemToPobText } from '../pobExport/converter.js'
+import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { generateCraftedVariants } from './craftSimulator.js'
+import { pobLocalizer } from './localizer.js'
+import { PobAdvisorError } from './runtime.js'
+import {
+  enrichSlotWeightsWithCurrentMods,
+  extractEldritchImplicitsFromSlot,
+  resolveActiveRetainedMods
+} from './slotMods.js'
+
+const SLOT_COOLDOWN_MS = 2200
+const SEARCH_DELAY_MS = 900
+const FETCH_BATCH_DELAY_MS = 450
+const DEFAULT_MAX_CANDIDATES = 20
+const HIGH_TIER_MAX_CANDIDATES = 16
+const FALLBACK_MAX_CANDIDATES = 18
+const UNIQUE_MAX_CANDIDATES = 5
+
+const ELDRITCH_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots'])
+const SUPPRESSION_CAPABLE_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Weapon 2'])
+
+const PURE_ELE_RES_STAT_IDS = new Set([
+  'pseudo.pseudo_total_elemental_resistance',
+  'pseudo.pseudo_total_fire_resistance',
+  'pseudo.pseudo_total_cold_resistance',
+  'pseudo.pseudo_total_lightning_resistance',
+  'explicit.stat_2901986750',
+  'explicit.stat_3372524247',
+  'explicit.stat_4220027924',
+  'explicit.stat_1671376347'
+])
+
+const VIOLATION_LABELS = {
+  RES_UNCAP: '元素抗性跌破上限',
+  RES_DROP: '元素抗性下降',
+  CHAOS_RES_UNCAP: '混沌抗性跌破满抗',
+  ATTR_DEFICIT: '力量/敏捷/智慧不足',
+  MANA_OVER_RESERVED: '魔力保留爆负',
+  MANA_INSUFFICIENT: '施法魔力不足',
+  HIT_UNCAP: '命中率跌破上限',
+  SUPPRESSION_UNCAP: '法术压制跌破满压',
+  SPECTRE_LIMIT_DROP: '灵体上限下降',
+  LIMIT_REGRESSION: '召唤/诅咒/图腾上限下降',
+  DPS_REGRESSION: '输出下降超出容忍',
+  EHP_REGRESSION: '生存下降超出容忍',
+  HARD_MECHANIC_BROKEN: '核心运转机制破坏',
+  SYNERGY_MECHANIC_GUARD: '协同机制保护拦截'
+}
+
+const ITEM_TYPE_TO_TRADE_CATEGORY = {
+  'Helmet': 'armour.helmet',
+  'Body Armour': 'armour.chest',
+  'Gloves': 'armour.gloves',
+  'Boots': 'armour.boots',
+  'Shield': 'armour.shield',
+  'Quiver': 'armour.quiver',
+  'Amulet': 'accessory.amulet',
+  'Ring': 'accessory.ring',
+  'Belt': 'accessory.belt',
+  'Wand': 'weapon.wand',
+  'Claw': 'weapon.claw',
+  'Dagger': 'weapon.dagger',
+  'Rune Dagger': 'weapon.runedagger',
+  'Sceptre': 'weapon.sceptre',
+  'One Handed Sword': 'weapon.onesword',
+  'Thrusting One Handed Sword': 'weapon.onesword',
+  'One Handed Axe': 'weapon.oneaxe',
+  'One Handed Mace': 'weapon.onemace',
+  'Bow': 'weapon.bow',
+  'Staff': 'weapon.staff',
+  'Warstaff': 'weapon.warstaff',
+  'Two Handed Sword': 'weapon.twosword',
+  'Two Handed Axe': 'weapon.twoaxe',
+  'Two Handed Mace': 'weapon.twomace'
+}
+
+const DEFAULT_SLOT_CATEGORY = {
+  'Helmet': 'armour.helmet',
+  'Body Armour': 'armour.chest',
+  'Gloves': 'armour.gloves',
+  'Boots': 'armour.boots',
+  'Amulet': 'accessory.amulet',
+  'Ring 1': 'accessory.ring',
+  'Ring 2': 'accessory.ring',
+  'Belt': 'accessory.belt',
+  'Weapon 1': 'weapon.one',
+  'Weapon 2': 'armour.shield'
+}
+
+const STATUS_MAP = {
+  instant: 'securable',
+  online: 'online',
+  any: 'any'
+}
+
+function waitMs(ms, signal) {
+  if (!(ms > 0)) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集扫描已取消'))
+    }
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function resolveDynamicDelayMs(tradeClient, group, fallbackMs) {
+  if (typeof tradeClient?.getRecommendedDelayMs === 'function') {
+    const recommended = Number(tradeClient.getRecommendedDelayMs(group))
+    if (Number.isFinite(recommended) && recommended >= 0) {
+      return recommended
+    }
+  }
+  return fallbackMs
+}
+
+export function resolveTradeCategoryForSlot(slotName, itemType) {
+  if (itemType && ITEM_TYPE_TO_TRADE_CATEGORY[itemType]) {
+    return ITEM_TYPE_TO_TRADE_CATEGORY[itemType]
+  }
+  return DEFAULT_SLOT_CATEGORY[slotName] || 'armour'
+}
+
+export function normalizeListingPriceToDivine(price, dcRate = 150) {
+  const amount = Number(price?.amount)
+  const currency = String(price?.currency || '').toLowerCase()
+  if (!Number.isFinite(amount) || amount <= 0 || !currency) return null
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : 150
+  if (currency === 'divine' || currency === 'div') return Number(amount.toFixed(2))
+  if (currency === 'chaos' || currency === 'c') return Number((amount / rate).toFixed(3))
+  if (currency === 'exalted' || currency === 'exa') return Number((amount * 15 / rate).toFixed(3))
+  if (currency === 'alch' || currency === 'alchemy') return Number((amount * 0.2 / rate).toFixed(4))
+  if (currency === 'mirror') return Number((amount * 700).toFixed(1))
+  return null
+}
+
+function buildRetainedStatFilter(id, minValue, valueMultiplier = 1) {
+  const filter = { id }
+  if (minValue != null && Number.isFinite(Number(minValue))) {
+    const n = Number(minValue)
+    filter.value = valueMultiplier === -1 ? { max: -n } : { min: n }
+  }
+  return filter
+}
+
+function parseEldritchCoverages(slotGap, slotInfo, slotName) {
+  const res = { suppression: 0, hasManaReservation: false }
+  if (!ELDRITCH_SLOTS.has(slotName)) return res
+  const lines = [
+    ...(Array.isArray(slotGap?.eldritchImplicits) ? slotGap.eldritchImplicits : []),
+    ...extractEldritchImplicitsFromSlot(slotInfo)
+  ]
+  for (const rawLine of lines) {
+    const text = String(rawLine || '').replace(/^\{[^}]+\}/g, '').trim()
+    const suppMatch = text.match(/\+?(\d+)%\s+chance to Suppress Spell Damage/i)
+    if (suppMatch) {
+      res.suppression = Math.max(res.suppression, Number(suppMatch[1]) || 0)
+    }
+    if (/Mana Reservation Efficiency/i.test(text)) {
+      res.hasManaReservation = true
+    }
+  }
+  return res
+}
+
+function buildGapStatFilters(slotGap, slotWeightEntry, { relaxLevel = 0, existingStatIds = new Set(), slotInfo = null } = {}) {
+  if (!slotGap || typeof slotGap !== 'object' || relaxLevel >= 2) return []
+
+  const slotName = slotWeightEntry?.slotName || ''
+  const itemType = slotWeightEntry?.itemType || ''
+  const eldritchCover = parseEldritchCoverages(slotGap, slotInfo, slotName)
+  const filters = []
+
+  // 1. Merge 3 elemental resistance gaps into a single total elemental resistance lower bound
+  //    (Harvest res swap freely rebalances fire/cold/lightning; 1 bench craft covers ~30% headroom).
+  const rawEleGap = Number(slotGap.totalEleResGap) > 0
+    ? Number(slotGap.totalEleResGap)
+    : ((Number(slotGap.fireResGap) || 0) + (Number(slotGap.coldResGap) || 0) + (Number(slotGap.lightningResGap) || 0))
+  const eleAllowance = relaxLevel === 0 ? 30 : 55
+  const minTotalEle = Math.max(0, Math.floor(rawEleGap - eleAllowance))
+  if (minTotalEle >= 15 && !existingStatIds.has('pseudo.pseudo_total_elemental_resistance')) {
+    filters.push({
+      id: 'pseudo.pseudo_total_elemental_resistance',
+      value: { min: minTotalEle }
+    })
+  }
+
+  // 2. Chaos resistance gap (deducting bench craft ~16% allowance)
+  const rawChaosGap = Number(slotGap.chaosResGap) || 0
+  const chaosAllowance = relaxLevel === 0 ? 16 : 30
+  const minChaos = Math.max(0, Math.floor(rawChaosGap - chaosAllowance))
+  if (minChaos >= 15 && !existingStatIds.has('pseudo.pseudo_total_chaos_resistance')) {
+    filters.push({
+      id: 'pseudo.pseudo_total_chaos_resistance',
+      value: { min: minChaos }
+    })
+  }
+
+  // 3. Attribute gaps (deducting bench craft ~25 allowance)
+  const attrAllowance = relaxLevel === 0 ? 25 : 45
+  const attrDefs = [
+    ['strGap', 'pseudo.pseudo_total_strength'],
+    ['dexGap', 'pseudo.pseudo_total_dexterity'],
+    ['intGap', 'pseudo.pseudo_total_intelligence']
+  ]
+  for (const [gapKey, statId] of attrDefs) {
+    const minAttr = Math.max(0, Math.floor((Number(slotGap[gapKey]) || 0) - attrAllowance))
+    if (minAttr >= 10 && !existingStatIds.has(statId)) {
+      filters.push({ id: statId, value: { min: minAttr } })
+    }
+  }
+
+  // 4. Spell suppression gap (deducting inheritable eldritch implicit suppression)
+  if (relaxLevel === 0 && SUPPRESSION_CAPABLE_SLOTS.has(slotName) && itemType !== 'Quiver') {
+    const remainingSupp = Math.max(0, Math.floor((Number(slotGap.suppressionGap) || 0) - eldritchCover.suppression))
+    if (remainingSupp >= 6 && !existingStatIds.has('explicit.stat_3680664274')) {
+      filters.push({
+        id: 'explicit.stat_3680664274',
+        value: { min: remainingSupp }
+      })
+    }
+  }
+
+  return filters
+}
+
+export function buildWeightedTradeQuery({
+  slotWeightEntry,
+  preferences = {},
+  retainedMods = null,
+  statusOption = 'instant',
+  minPriceDivine = null,
+  maxPriceDivine = undefined,
+  includeGapFilters = true,
+  relaxLevel = 0,
+  excludeResWeights = false,
+  boostResWeight = false,
+  slotInfo = null
+}) {
+  const category = resolveTradeCategoryForSlot(slotWeightEntry.slotName, slotWeightEntry.itemType)
+  const rawWeights = (slotWeightEntry.statWeights || [])
+    .filter(w => w.id && Number(w.weight) > 0)
+
+  let chosenWeights = rawWeights
+  if (excludeResWeights) {
+    const nonRes = rawWeights.filter(w => !PURE_ELE_RES_STAT_IDS.has(w.id))
+    if (nonRes.length > 0) chosenWeights = nonRes
+  }
+  const topWeights = chosenWeights.slice(0, 12).map(w => ({
+    id: w.id,
+    weight: Number(w.weight)
+  }))
+  if (boostResWeight && !topWeights.some(w => w.id === 'pseudo.pseudo_total_elemental_resistance')) {
+    const avgWeight = topWeights.length
+      ? topWeights.reduce((acc, w) => acc + w.weight, 0) / topWeights.length
+      : 0.25
+    topWeights.push({
+      id: 'pseudo.pseudo_total_elemental_resistance',
+      weight: Number(Math.max(0.08, avgWeight * 0.45).toFixed(4))
+    })
+  }
+
+  const activeRetained = Array.isArray(retainedMods)
+    ? retainedMods
+    : resolveActiveRetainedMods(slotWeightEntry, preferences.retainedModsBySlot)
+
+  const budgetDivine = maxPriceDivine !== undefined
+    ? normalizeBudget(maxPriceDivine)
+    : normalizeBudget(preferences.budgetDivine)
+  const tradeFilters = {
+    sale_type: { option: 'priced' }
+  }
+  const priceFilter = {}
+  if (minPriceDivine != null && Number.isFinite(Number(minPriceDivine)) && Number(minPriceDivine) > 0) {
+    priceFilter.min = Number(minPriceDivine)
+  }
+  if (budgetDivine != null) {
+    priceFilter.max = budgetDivine
+  }
+  if (priceFilter.min != null || priceFilter.max != null) {
+    if (priceFilter.min != null && priceFilter.max != null && priceFilter.min >= priceFilter.max) {
+      delete priceFilter.min
+    }
+    tradeFilters.price = { option: 'divine', ...priceFilter }
+  }
+
+  const statGroups = []
+  if (topWeights.length) {
+    statGroups.push({
+      type: 'weight',
+      filters: topWeights.map(w => ({
+        id: w.id,
+        value: { weight: Number(w.weight) }
+      }))
+    })
+  }
+
+  const andFilters = []
+  const countGroups = []
+  const existingStatIds = new Set()
+
+  for (const mod of activeRetained) {
+    const ids = Array.isArray(mod?.queryIds) && mod.queryIds.length
+      ? mod.queryIds
+      : (mod?.statId ? [mod.statId] : [])
+    if (!ids.length) continue
+    for (const id of ids) existingStatIds.add(id)
+    const minVal = mod.min !== undefined ? mod.min : null
+    const mult = mod.valueMultiplier === -1 ? -1 : 1
+    if (ids.length === 1) {
+      andFilters.push(buildRetainedStatFilter(ids[0], minVal, mult))
+    } else {
+      countGroups.push({
+        type: 'count',
+        value: { min: 1 },
+        filters: ids.map(id => buildRetainedStatFilter(id, minVal, mult))
+      })
+    }
+  }
+
+  if (includeGapFilters && slotWeightEntry.slotGap) {
+    const gapFilters = buildGapStatFilters(slotWeightEntry.slotGap, slotWeightEntry, {
+      relaxLevel,
+      existingStatIds,
+      slotInfo
+    })
+    for (const gf of gapFilters) {
+      andFilters.push(gf)
+    }
+  }
+
+  if (andFilters.length) {
+    statGroups.push({ type: 'and', filters: andFilters })
+  }
+  for (const cg of countGroups) {
+    statGroups.push(cg)
+  }
+  if (!statGroups.length) {
+    statGroups.push({ type: 'and', filters: [] })
+  }
+
+  return {
+    query: {
+      status: { option: STATUS_MAP[statusOption] || 'securable' },
+      stats: statGroups,
+      filters: {
+        type_filters: {
+          filters: {
+            category: { option: category },
+            rarity: { option: 'nonunique' }
+          }
+        },
+        trade_filters: {
+          filters: tradeFilters
+        }
+      }
+    },
+    sort: topWeights.length ? { 'statgroup.0': 'desc' } : { price: 'asc' }
+  }
+}
+
+/**
+ * Build adaptive multi-route trade queries (Path A: gap-constrained + marginal weights;
+ * Path B: upper-budget high-tier offensive/defensive query when budget >= 3D).
+ */
+export function buildAdaptiveTradeQueries({
+  slotWeightEntry,
+  preferences = {},
+  retainedMods = null,
+  statusOption = 'instant',
+  slotInfo = null,
+  maxCandidates = DEFAULT_MAX_CANDIDATES
+}) {
+  const budgetDivine = normalizeBudget(preferences.budgetDivine)
+  const queries = []
+
+  // Path A: Gap-aware elastic constraints + marginal stat weights
+  queries.push({
+    key: 'primary',
+    label: '主路：缺口弹性约束 + 边际权重',
+    maxFetch: Math.min(Math.max(1, maxCandidates), 20),
+    payload: buildWeightedTradeQuery({
+      slotWeightEntry,
+      preferences,
+      retainedMods,
+      statusOption,
+      includeGapFilters: true,
+      relaxLevel: 0,
+      excludeResWeights: false,
+      slotInfo
+    })
+  })
+
+  // Path B: Budget upper-tier high-end recall when budget >= 3D
+  if (budgetDivine != null && budgetDivine >= 3) {
+    const minPrice = Math.max(1, Math.floor(budgetDivine * 0.2))
+    if (minPrice < budgetDivine) {
+      queries.push({
+        key: 'high_tier',
+        label: `高配冲顶：${minPrice}D~${budgetDivine}D 核心词缀`,
+        maxFetch: Math.min(HIGH_TIER_MAX_CANDIDATES, Math.max(10, maxCandidates)),
+        payload: buildWeightedTradeQuery({
+          slotWeightEntry,
+          preferences,
+          retainedMods,
+          statusOption,
+          minPriceDivine: minPrice,
+          maxPriceDivine: budgetDivine,
+          includeGapFilters: true,
+          relaxLevel: 0,
+          excludeResWeights: true,
+          slotInfo
+        })
+      })
+    }
+  }
+
+  return queries
+}
+
+/**
+ * Path C: Automatic relaxed fallback query triggered when Path A + Path B produce 0 passed candidates.
+ */
+export function buildRelaxedFallbackQuery({
+  slotWeightEntry,
+  preferences = {},
+  retainedMods = null,
+  statusOption = 'instant',
+  violationCounts = {},
+  slotInfo = null
+}) {
+  const resBlocked = (violationCounts.RES_UNCAP || 0) + (violationCounts.RES_DROP || 0) > 0
+  return {
+    key: 'fallback_relaxed',
+    label: resBlocked ? '兜底路：放宽硬门槛 + 强化总抗权重' : '兜底路：放宽缺口门槛重检',
+    maxFetch: FALLBACK_MAX_CANDIDATES,
+    payload: buildWeightedTradeQuery({
+      slotWeightEntry,
+      preferences,
+      retainedMods,
+      statusOption,
+      includeGapFilters: true,
+      relaxLevel: resBlocked ? 1 : 2,
+      excludeResWeights: !resBlocked,
+      boostResWeight: resBlocked,
+      slotInfo
+    })
+  }
+}
+
+/**
+ * Lightweight official trade query for screening candidate Uniques or same-Unique high-roll/Vaal upgrades.
+ */
+export function buildUniqueTradeQuery({
+  uniqueName,
+  baseName = '',
+  budgetDivine = null,
+  statusOption = 'instant',
+  language = 'en',
+  corrupted = false,
+  sortByPriceDesc = false
+}) {
+  const rawName = String(uniqueName || '').trim()
+  if (!rawName) return null
+  const [cleanEnName, fallbackBase] = rawName.includes(',')
+    ? rawName.split(',').map(s => s.trim())
+    : [rawName, '']
+  const cleanEnBase = String(baseName || fallbackBase || '').trim()
+
+  let queryName = cleanEnName
+  let queryType = cleanEnBase
+  if (language === 'zh-CN') {
+    const zhName = pobLocalizer.itemName(cleanEnName)
+    if (!zhName || !/[\u4e00-\u9fff]/.test(zhName)) {
+      return null
+    }
+    queryName = zhName
+    const zhBase = cleanEnBase ? pobLocalizer.itemName(cleanEnBase) : ''
+    queryType = zhBase && /[\u4e00-\u9fff]/.test(zhBase) ? zhBase : ''
+  }
+
+  const safeBudget = normalizeBudget(budgetDivine)
+  const tradeFilters = { sale_type: { option: 'priced' } }
+  if (safeBudget != null) {
+    tradeFilters.price = { option: 'divine', max: safeBudget }
+  }
+
+  const filters = {
+    type_filters: {
+      filters: {
+        rarity: { option: 'unique' }
+      }
+    },
+    trade_filters: {
+      filters: tradeFilters
+    }
+  }
+
+  if (corrupted) {
+    filters.misc_filters = {
+      filters: {
+        corrupted: { option: 'true' }
+      }
+    }
+  }
+
+  const query = {
+    status: { option: STATUS_MAP[statusOption] || 'securable' },
+    name: queryName,
+    stats: [{ type: 'and', filters: [] }],
+    filters
+  }
+  if (queryType) {
+    query.type = queryType
+  }
+
+  return {
+    query,
+    sort: { price: sortByPriceDesc && safeBudget != null ? 'desc' : 'asc' }
+  }
+}
+
+/**
+ * Strict max-upgrade sorting rule:
+ * 1. completeTranslation first
+ * 2. effectiveScore (real PoB score after any mechanic penalty) descending
+ * 3. Tie-breaker within 0.1 score difference: lower priceDivine first
+ * Note: valuePerDivine is strictly display-only and NEVER used for sorting.
+ */
+export function sortByMaxUpgrade(a, b) {
+  if (Boolean(a.completeTranslation) !== Boolean(b.completeTranslation)) {
+    return Number(Boolean(b.completeTranslation)) - Number(Boolean(a.completeTranslation))
+  }
+  const sa = a.effectiveScore ?? a.score ?? -Infinity
+  const sb = b.effectiveScore ?? b.score ?? -Infinity
+  const scoreDiff = sb - sa
+  if (Math.abs(scoreDiff) > 0.1) return scoreDiff
+
+  const pa = a.priceDivine ?? Number.POSITIVE_INFINITY
+  const pb = b.priceDivine ?? Number.POSITIVE_INFINITY
+  if (pa !== pb) return pa - pb
+
+  return (b.score ?? -Infinity) - (a.score ?? -Infinity)
+}
+
+export function formatPriceLabel(price) {
+  const amount = Number(price?.amount)
+  const currency = String(price?.currency || '')
+  if (!Number.isFinite(amount) || amount <= 0 || !currency) return '未标价'
+  const labelMap = {
+    divine: 'D',
+    chaos: 'C',
+    exalted: 'E',
+    mirror: '镜子',
+    alch: '点金'
+  }
+  return `${amount} ${labelMap[currency] || currency}`
+}
+
+function buildDisplayMods(entry, translated) {
+  const parsedMods = translated?.mods || null
+  const lines = parsedMods
+    ? [
+        ...(parsedMods.enchant || []).map(m => `[附魔] ${pobLocalizer.modLine(m)}`),
+        ...(parsedMods.implicit || []).map(m => pobLocalizer.modLine(m)),
+        ...(parsedMods.fractured || []).map(m => `[分裂] ${pobLocalizer.modLine(m)}`),
+        ...(parsedMods.explicit || []).map(m => pobLocalizer.modLine(m)),
+        ...(parsedMods.mutated || []).map(m => `[变异] ${pobLocalizer.modLine(m)}`),
+        ...(parsedMods.crafted || []).map(m => `[工艺] ${pobLocalizer.modLine(m)}`)
+      ]
+    : [
+        ...(entry?.item?.implicitMods || []).map(m => pobLocalizer.modLine(m)),
+        ...(entry?.item?.fracturedMods || []).map(m => `[分裂] ${pobLocalizer.modLine(m)}`),
+        ...(entry?.item?.explicitMods || []).map(m => pobLocalizer.modLine(m)),
+        ...(entry?.item?.craftedMods || []).map(m => `[工艺] ${pobLocalizer.modLine(m)}`)
+      ]
+  return lines.filter(Boolean)
+}
+
+function buildLuaMinionConfig(session) {
+  if (!session?.minionConfig) return null
+  const agEffects = resolveAnimateGuardianEffects(session.minionConfig?.animateGuardian?.items || {}, {
+    gloveVaalCurse: session.minionConfig?.animateGuardian?.gloveVaalCurse || ''
+  })
+  return {
+    spectres: session.minionConfig.spectres || [],
+    animateGuardian: {
+      enabled: Boolean(session.minionConfig.animateGuardian?.enabled) && Object.keys(agEffects.rawItems).length > 0,
+      rawItems: agEffects.rawItems,
+      allyModLines: agEffects.allyModLines,
+      curseSkills: agEffects.curseSkills,
+      configInputs: agEffects.configInputs
+    }
+  }
+}
+
+function pickBetterVariantOutcome(currentBest, candidate) {
+  if (!currentBest) return candidate
+  // 1. Valid (passed) strictly beats intercepted
+  if (candidate.check.passed !== currentBest.check.passed) {
+    return candidate.check.passed ? candidate : currentBest
+  }
+  const curEff = currentBest.check.effectiveScore ?? currentBest.check.score ?? -Infinity
+  const nextEff = candidate.check.effectiveScore ?? candidate.check.score ?? -Infinity
+  if (candidate.check.passed) {
+    if (Math.abs(nextEff - curEff) > 0.15) {
+      return nextEff > curEff ? candidate : currentBest
+    }
+    // Nearly identical gain: prefer fewer crafting steps (unmodified item wins ties)
+    const curSteps = currentBest.variant.craftingSteps?.length || 0
+    const nextSteps = candidate.variant.craftingSteps?.length || 0
+    if (nextSteps !== curSteps) return nextSteps < curSteps ? candidate : currentBest
+    return nextEff > curEff ? candidate : currentBest
+  }
+  // Both intercepted: fewer violations first, then higher score
+  const curViols = currentBest.check.violations?.length || 0
+  const nextViols = candidate.check.violations?.length || 0
+  if (nextViols !== curViols) return nextViols < curViols ? candidate : currentBest
+  return nextEff > curEff ? candidate : currentBest
+}
+
+export class TradeAdvisor {
+  constructor({ tradeClient, priceCheckService, auth, server }) {
+    this.tradeClient = tradeClient
+    this.priceCheckService = priceCheckService
+    this.auth = auth
+    this.server = server
+  }
+
+  resolveLeague(explicitLeague) {
+    const chosen = String(explicitLeague || '').trim()
+    if (chosen) return chosen
+    const status = this.priceCheckService?.getStatus?.()
+    if (status?.league) return status.league
+    const authStatus = this.auth?.getStatus?.()
+    if (authStatus?.league) return authStatus.league
+    return ''
+  }
+
+  resolveDcRate() {
+    const status = this.priceCheckService?.getStatus?.()
+    const candidate = Number(status?.dcRate || status?.exchangeRate?.chaosPerDivine)
+    return Number.isFinite(candidate) && candidate > 0 ? candidate : 150
+  }
+
+  async executeSearchAndFetch({
+    league,
+    queryPayload,
+    maxFetch,
+    seenListingIds,
+    signal,
+    onProgress,
+    slotName,
+    routeLabel,
+    hasPriorSearch = false
+  }) {
+    if (hasPriorSearch) {
+      await waitMs(resolveDynamicDelayMs(this.tradeClient, 'search', SEARCH_DELAY_MS), signal)
+    }
+
+    let searchResponse
+    try {
+      searchResponse = await this.tradeClient.search(league, queryPayload, { signal })
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === ADVISOR_ERROR_CODES.CANCELLED) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集扫描已取消')
+      }
+      if (error?.code === 'RATE_LIMITED') {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
+      }
+      if (error?.code === 'SESSION_EXPIRED') {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, error.message, error.details)
+      }
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, error?.message || '市集搜索失败', error?.details)
+    }
+
+    const queryId = searchResponse.id
+    const allIds = Array.isArray(searchResponse.result)
+      ? searchResponse.result
+      : Object.keys(searchResponse.result || {})
+    const freshIds = []
+    for (const id of allIds) {
+      const strId = String(id || '')
+      if (!strId || seenListingIds.has(strId)) continue
+      seenListingIds.add(strId)
+      freshIds.push(strId)
+      if (freshIds.length >= maxFetch) break
+    }
+
+    const searchUrl = `${this.tradeClient.origin}/trade/search/${encodeURIComponent(league)}/${encodeURIComponent(queryId)}`
+    const entries = []
+
+    for (let offset = 0; offset < freshIds.length; offset += 10) {
+      if (offset > 0) {
+        await waitMs(resolveDynamicDelayMs(this.tradeClient, 'fetch', FETCH_BATCH_DELAY_MS), signal)
+      }
+      onProgress?.({
+        phase: 'trade-fetch',
+        slotName,
+        message: `正在拉取 ${slotLabel(slotName)} ${routeLabel} (${Math.min(offset + 10, freshIds.length)}/${freshIds.length})…`
+      })
+      const batch = freshIds.slice(offset, offset + 10)
+      try {
+        const fetched = await this.tradeClient.fetch(queryId, batch, { signal })
+        if (Array.isArray(fetched?.result)) entries.push(...fetched.result)
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.code === ADVISOR_ERROR_CODES.CANCELLED) {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集扫描已取消')
+        }
+        if (error?.code === 'RATE_LIMITED') {
+          throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
+        }
+        throw error
+      }
+    }
+
+    return {
+      queryId,
+      searchUrl,
+      totalMatched: Number(searchResponse.total) || allIds.length,
+      fetchedCount: freshIds.length,
+      entries
+    }
+  }
+
+  async evaluateListingBatch({
+    runtime,
+    session,
+    slotName,
+    slotInfo,
+    slotWeightEntry,
+    listingRecords,
+    dcRate,
+    signal,
+    onProgress
+  }) {
+    const candidates = []
+    const variantMetaByCandidateId = new Map()
+    const listingContextById = new Map()
+    let skippedCount = 0
+    const skipReasons = new Set()
+    const recordSkipReason = reason => {
+      const text = String(reason || '').trim()
+      if (text && skipReasons.size < 4) skipReasons.add(text)
+    }
+
+    const objective = session.preferences?.objective || 'balanced'
+    const slotGap = slotWeightEntry?.slotGap || null
+
+    for (const record of listingRecords) {
+      const { entry, sourceKind, routeKey, queryId = '' } = record
+      const listingId = String(entry?.id || '')
+      if (!listingId || !entry?.item) {
+        skippedCount++
+        recordSkipReason('挂单缺少物品详情数据')
+        continue
+      }
+      const translated = translateOfficialItemToPobText(entry.item, {
+        language: this.server.language,
+        slotName
+      })
+      if (!translated.ok || !translated.text) {
+        skippedCount++
+        recordSkipReason(translated.warnings?.[0] || '物品格式无法转换为 PoB 文本')
+        continue
+      }
+
+      const isUniqueItem = sourceKind !== 'rare' || Number(entry.item.frameType) === 3
+      const variants = isUniqueItem
+        ? [{ variantId: 'base', rawText: translated.text, craftingSteps: [] }]
+        : generateCraftedVariants({
+            officialItem: entry.item,
+            translated,
+            slotName,
+            slotInfo,
+            slotGap,
+            statWeights: slotWeightEntry?.statWeights || [],
+            objective
+          })
+
+      listingContextById.set(listingId, { entry, translated, sourceKind, routeKey, queryId: String(queryId || '') })
+
+      for (const variant of variants) {
+        // Keep exact listingId for the unmodified baseline variant to remain 100% compatible with callers/tests
+        const candidateId = variant.variantId === 'base'
+          ? listingId
+          : `${listingId}::craft::${variant.variantId}`
+        candidates.push({ id: candidateId, rawText: variant.rawText })
+        variantMetaByCandidateId.set(candidateId, { listingId, variant })
+      }
+    }
+
+    if (!candidates.length) {
+      return {
+        recommended: [],
+        intercepted: [],
+        skippedCount,
+        skipReasons: [...skipReasons],
+        variantsEvaluated: 0,
+        craftedWins: 0,
+        violationCounts: {},
+        passedByRoute: {}
+      }
+    }
+
+    onProgress?.({
+      phase: 'trade-eval',
+      slotName,
+      message: `正在将 ${listingContextById.size} 件在售装备（含 ${candidates.length} 个改造方案）注入 PoB 批量试算…`
+    })
+
+    const evalResponse = await runtime.call('evaluateCandidateItems', {
+      xml: session.effectiveXml,
+      configOverrides: session.smartConfig.configOverrides,
+      activateUtilityFlasks: session.smartConfig.activateUtilityFlasks,
+      mainSocketGroup: session.snapshot.summary.mainSocketGroup,
+      skillOverrides: session.skillOverrides || [],
+      minionConfig: buildLuaMinionConfig(session),
+      slotName,
+      candidates
+    }, { signal })
+
+    const bestOutcomeByListing = new Map()
+    const failedListings = new Set()
+
+    for (const outcome of evalResponse?.results || []) {
+      const meta = variantMetaByCandidateId.get(outcome.id)
+      if (!meta) continue
+      if (!outcome.ok) {
+        if (outcome?.error) recordSkipReason(`PoB 试算失败：${outcome.error}`)
+        failedListings.add(meta.listingId)
+        continue
+      }
+      const check = evaluateConstraints({
+        before: outcome.before,
+        after: outcome.after,
+        delta: outcome.delta,
+        slotInfo: slotInfo ? { ...slotInfo, hasUniqueMechanic: Boolean(slotWeightEntry?.hasUniqueMechanic || slotInfo?.hasUniqueMechanic) } : null,
+        isTradeUpgrade: true,
+        allowUniqueReplacement: true,
+        preferences: session.preferences
+      })
+      const wrapped = { outcome, check, variant: meta.variant }
+      const prev = bestOutcomeByListing.get(meta.listingId)
+      bestOutcomeByListing.set(meta.listingId, pickBetterVariantOutcome(prev, wrapped))
+    }
+
+    for (const listingId of failedListings) {
+      if (!bestOutcomeByListing.has(listingId)) {
+        skippedCount++
+      }
+    }
+
+    const recommended = []
+    const intercepted = []
+    const violationCounts = {}
+    const passedByRoute = {}
+    let craftedWins = 0
+
+    for (const [listingId, best] of bestOutcomeByListing.entries()) {
+      const ctx = listingContextById.get(listingId)
+      if (!ctx) continue
+      const { entry, translated, sourceKind, routeKey, queryId = '' } = ctx
+      const { outcome, check, variant } = best
+      const price = entry?.listing?.price || {}
+      const priceDivine = normalizeListingPriceToDivine(price, dcRate)
+
+      const warnings = [...(check.warnings || [])]
+      if (!translated.complete) {
+        warnings.push(`含未完全识别词缀（${translated.warnings.join('；')}），结果仅供参考`)
+      }
+
+      const craftingSteps = Array.isArray(variant.craftingSteps) ? variant.craftingSteps : []
+      const rawTitle = [entry.item.name, pobLocalizer.itemName(entry.item.baseType || entry.item.typeLine)]
+        .filter(Boolean)
+        .join(' · ')
+      const effectiveScore = check.effectiveScore ?? check.score
+      const hideoutToken = String(entry?.listing?.hideout_token || '')
+
+      const card = attachValueMetrics({
+        id: `trade:${slotName}:${listingId}`,
+        listingId,
+        queryId: String(queryId || ''),
+        hideoutToken,
+        category: 'trade',
+        sourceKind,
+        recallRoute: routeKey,
+        slotName,
+        slotLabel: slotLabel(slotName),
+        title: rawTitle || pobLocalizer.itemName(translated.baseType),
+        subtitle: `${formatPriceLabel(price)}${entry?.listing?.account?.name ? ` · 卖家 ${entry.listing.account.name}` : ''}`,
+        priceText: formatPriceLabel(price),
+        whisper: String(entry?.listing?.whisper || ''),
+        instantBuyout: Boolean(hideoutToken) || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
+        indexed: String(entry?.listing?.indexed || ''),
+        ilvl: Number(entry?.item?.ilvl) || null,
+        mods: buildDisplayMods(entry, translated),
+        craftingSteps,
+        hasCraftedUpgrade: craftingSteps.length > 0,
+        completeTranslation: translated.complete,
+        delta: outcome.delta,
+        score: check.score,
+        effectiveScore,
+        mechanicPenalty: check.mechanicPenalty || 0,
+        passed: check.passed,
+        violations: check.violations,
+        warnings,
+        patch: {
+          type: 'equipItem',
+          slotName,
+          rawText: variant.rawText
+        }
+      }, priceDivine)
+
+      if (card.passed) {
+        if (card.score > 0.2) {
+          recommended.push(card)
+          passedByRoute[routeKey] = (passedByRoute[routeKey] || 0) + 1
+          if (craftingSteps.length > 0) craftedWins++
+        }
+      } else {
+        for (const v of check.violations || []) {
+          if (v?.code) violationCounts[v.code] = (violationCounts[v.code] || 0) + 1
+        }
+        if (card.score > 0.5) {
+          intercepted.push(card)
+        }
+      }
+    }
+
+    return {
+      recommended,
+      intercepted,
+      skippedCount,
+      skipReasons: [...skipReasons],
+      variantsEvaluated: candidates.length,
+      craftedWins,
+      violationCounts,
+      passedByRoute
+    }
+  }
+
+  async scanSlot({
+    runtime,
+    session,
+    slotName,
+    league,
+    maxCandidates = DEFAULT_MAX_CANDIDATES,
+    signal,
+    onProgress
+  }) {
+    if (!this.tradeClient) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '市集客户端未初始化')
+    }
+    const targetLeague = this.resolveLeague(league)
+    if (!targetLeague) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号并选择当前赛季`)
+    }
+    const slotInfo = (session.snapshot?.slots || []).find(s => s.slotName === slotName)
+    const slotWeightEntry = (session.localOptimizations?.slotWeights || []).find(s => s.slotName === slotName)
+    if (!slotWeightEntry) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, `未找到槽位 ${slotLabel(slotName)} 的权重分析数据`)
+    }
+    if (!Array.isArray(slotWeightEntry.currentMods) && slotInfo?.equipped) {
+      const [enriched] = await enrichSlotWeightsWithCurrentMods([slotWeightEntry], [slotInfo])
+      if (enriched) {
+        slotWeightEntry.currentMods = enriched.currentMods
+      }
+    }
+
+    const activeRetained = resolveActiveRetainedMods(slotWeightEntry, session.preferences?.retainedModsBySlot)
+    const retainedSummary = activeRetained.map(m => ({
+      modKey: m.modKey,
+      textZh: m.textZh,
+      min: m.min
+    }))
+    const budgetDivine = normalizeBudget(session.preferences?.budgetDivine)
+    const statusOption = session.preferences?.tradeOnlineStatus || 'instant'
+    const dcRate = this.resolveDcRate()
+
+    const plannedQueries = buildAdaptiveTradeQueries({
+      slotWeightEntry,
+      preferences: session.preferences,
+      retainedMods: activeRetained,
+      statusOption,
+      slotInfo,
+      maxCandidates
+    })
+
+    const seenListingIds = new Set()
+    const routeStats = []
+    const allRecords = []
+    let officialSearchUrl = ''
+    let primaryTotalMatched = 0
+    let searchCount = 0
+
+    // 1. Path A (Primary gap-aware marginal weight query)
+    const pathA = plannedQueries[0]
+    onProgress?.({ phase: 'trade-search', slotName, message: `正在检索 ${slotLabel(slotName)} 在售装备（${pathA.label}）…` })
+    const resA = await this.executeSearchAndFetch({
+      league: targetLeague,
+      queryPayload: pathA.payload,
+      maxFetch: pathA.maxFetch,
+      seenListingIds,
+      signal,
+      onProgress,
+      slotName,
+      routeLabel: pathA.label,
+      hasPriorSearch: false
+    })
+    searchCount++
+    officialSearchUrl = resA.searchUrl
+    primaryTotalMatched = resA.totalMatched
+    routeStats.push({
+      key: pathA.key,
+      label: pathA.label,
+      totalMatched: resA.totalMatched,
+      fetched: resA.fetchedCount,
+      uniqueAdded: resA.entries.length,
+      passed: 0,
+      searchUrl: resA.searchUrl
+    })
+    for (const entry of resA.entries) {
+      allRecords.push({ entry, sourceKind: 'rare', routeKey: pathA.key, queryId: resA.queryId })
+    }
+
+    // 2. Path B (Upper-budget high-tier query when budget >= 3D and market has more items than Path A fetched)
+    const pathB = plannedQueries[1]
+    const shouldRunPathB = Boolean(
+      pathB &&
+      (resA.totalMatched > resA.fetchedCount || (slotWeightEntry.slotGap && resA.fetchedCount < 10))
+    )
+    if (shouldRunPathB) {
+      onProgress?.({ phase: 'trade-search', slotName, message: `正在检索 ${slotLabel(slotName)} 高配冲顶装备（${pathB.label}）…` })
+      try {
+        const resB = await this.executeSearchAndFetch({
+          league: targetLeague,
+          queryPayload: pathB.payload,
+          maxFetch: pathB.maxFetch,
+          seenListingIds,
+          signal,
+          onProgress,
+          slotName,
+          routeLabel: pathB.label,
+          hasPriorSearch: searchCount > 0
+        })
+        searchCount++
+        routeStats.push({
+          key: pathB.key,
+          label: pathB.label,
+          totalMatched: resB.totalMatched,
+          fetched: resB.fetchedCount,
+          uniqueAdded: resB.entries.length,
+          passed: 0,
+          searchUrl: resB.searchUrl
+        })
+        for (const entry of resB.entries) {
+          allRecords.push({ entry, sourceKind: 'rare', routeKey: pathB.key, queryId: resB.queryId })
+        }
+      } catch (err) {
+        if (err?.code === ADVISOR_ERROR_CODES.CANCELLED || err?.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED) {
+          throw err
+        }
+      }
+    }
+
+    // 3. Unique & Same-Unique High-Roll / Vaal Upgrade Channel
+    let uniqueScreenedCount = 0
+    const uniqueTargets = []
+
+    // 3a. Local PoB unique screening (reuse loaded build; auto-load XML if restored from cache)
+    try {
+      let screened
+      try {
+        screened = await runtime.call('screenSlotUniques', {
+          slotName,
+          objective: session.preferences?.objective || 'balanced',
+          limit: 3
+        }, { signal })
+      } catch (firstErr) {
+        if (/No build loaded/i.test(String(firstErr?.message || '')) && session.effectiveXml) {
+          screened = await runtime.call('screenSlotUniques', {
+            xml: session.effectiveXml,
+            configOverrides: session.smartConfig?.configOverrides,
+            activateUtilityFlasks: session.smartConfig?.activateUtilityFlasks,
+            mainSocketGroup: session.snapshot?.summary?.mainSocketGroup,
+            skillOverrides: session.skillOverrides || [],
+            minionConfig: buildLuaMinionConfig(session),
+            slotName,
+            objective: session.preferences?.objective || 'balanced',
+            limit: 3
+          }, { signal })
+        } else {
+          throw firstErr
+        }
+      }
+      const screenedList = Array.isArray(screened?.candidates) ? screened.candidates : []
+      uniqueScreenedCount = screenedList.length
+      for (const u of screenedList) {
+        if ((Number(u?.score) || 0) <= 0.2 || !u?.uniqueName) continue
+        uniqueTargets.push({
+          uniqueName: u.uniqueName,
+          baseName: u.baseName || '',
+          sourceKind: 'unique',
+          routeKey: `unique:${u.uniqueName}`,
+          label: `暗金替换：${pobLocalizer.itemName(u.uniqueName)}`,
+          corrupted: false,
+          sortByPriceDesc: false
+        })
+      }
+    } catch (err) {
+      if (err?.code === ADVISOR_ERROR_CODES.CANCELLED) throw err
+    }
+
+    // 3b. If currently wearing a Unique, also search same Unique for high-roll / Vaal implicit upgrades
+    if (slotInfo?.isUnique && (slotInfo.name || slotWeightEntry.itemName)) {
+      const curUniqueName = slotInfo.name || slotWeightEntry.itemName
+      uniqueTargets.push({
+        uniqueName: curUniqueName,
+        baseName: slotInfo.baseName || slotWeightEntry.baseName || '',
+        sourceKind: 'unique_upgrade',
+        routeKey: 'unique_upgrade',
+        label: `同款高Roll/瓦尔：${pobLocalizer.itemName(curUniqueName)}`,
+        corrupted: true,
+        sortByPriceDesc: budgetDivine != null && budgetDivine >= 2
+      })
+    }
+
+    for (const target of uniqueTargets.slice(0, 4)) {
+      const uniqueQuery = buildUniqueTradeQuery({
+        uniqueName: target.uniqueName,
+        baseName: target.baseName,
+        budgetDivine,
+        statusOption,
+        language: this.server?.language || 'en',
+        corrupted: target.corrupted,
+        sortByPriceDesc: target.sortByPriceDesc
+      })
+      if (!uniqueQuery) continue
+      onProgress?.({ phase: 'trade-search', slotName, message: `正在检索 ${slotLabel(slotName)} ${target.label}…` })
+      try {
+        const resU = await this.executeSearchAndFetch({
+          league: targetLeague,
+          queryPayload: uniqueQuery,
+          maxFetch: UNIQUE_MAX_CANDIDATES,
+          seenListingIds,
+          signal,
+          onProgress,
+          slotName,
+          routeLabel: target.label,
+          hasPriorSearch: searchCount > 0
+        })
+        searchCount++
+        routeStats.push({
+          key: target.routeKey,
+          label: target.label,
+          totalMatched: resU.totalMatched,
+          fetched: resU.fetchedCount,
+          uniqueAdded: resU.entries.length,
+          passed: 0,
+          searchUrl: resU.searchUrl
+        })
+        for (const entry of resU.entries) {
+          allRecords.push({ entry, sourceKind: target.sourceKind, routeKey: target.routeKey, queryId: resU.queryId })
+        }
+      } catch (err) {
+        if (err?.code === ADVISOR_ERROR_CODES.CANCELLED) throw err
+        if (err?.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED) break
+      }
+    }
+
+    // 4. Batch Craft Simulation + PoB Evaluation on Path A + Path B + Uniques
+    const batch1 = allRecords.length
+      ? await this.evaluateListingBatch({
+          runtime,
+          session,
+          slotName,
+          slotInfo,
+          slotWeightEntry,
+          listingRecords: allRecords,
+          dcRate,
+          signal,
+          onProgress
+        })
+      : {
+          recommended: [],
+          intercepted: [],
+          skippedCount: 0,
+          skipReasons: [],
+          variantsEvaluated: 0,
+          craftedWins: 0,
+          violationCounts: {},
+          passedByRoute: {}
+        }
+
+    const recommended = [...batch1.recommended]
+    const intercepted = [...batch1.intercepted]
+    let skippedCount = batch1.skippedCount
+    const skipReasons = new Set(batch1.skipReasons)
+    let totalVariantsEvaluated = batch1.variantsEvaluated
+    let craftedWins = batch1.craftedWins
+    const violationCounts = { ...batch1.violationCounts }
+    const passedByRoute = { ...batch1.passedByRoute }
+    let fallbackTriggered = false
+
+    // 5. Path C: Automatic relaxed fallback if 0 candidates passed
+    if (recommended.length === 0) {
+      const fallbackQuery = buildRelaxedFallbackQuery({
+        slotWeightEntry,
+        preferences: session.preferences,
+        retainedMods: activeRetained,
+        statusOption,
+        violationCounts,
+        slotInfo
+      })
+      const isDistinctQuery = JSON.stringify(fallbackQuery.payload) !== JSON.stringify(pathA.payload)
+      if (isDistinctQuery) {
+        fallbackTriggered = true
+        onProgress?.({ phase: 'trade-search', slotName, message: `${slotLabel(slotName)} 首批 0 通过，正在自动放宽缺口门槛兜底检索…` })
+        try {
+          const resC = await this.executeSearchAndFetch({
+            league: targetLeague,
+            queryPayload: fallbackQuery.payload,
+            maxFetch: fallbackQuery.maxFetch,
+            seenListingIds,
+            signal,
+            onProgress,
+            slotName,
+            routeLabel: fallbackQuery.label,
+            hasPriorSearch: searchCount > 0
+          })
+          searchCount++
+          routeStats.push({
+            key: fallbackQuery.key,
+            label: fallbackQuery.label,
+            totalMatched: resC.totalMatched,
+            fetched: resC.fetchedCount,
+            uniqueAdded: resC.entries.length,
+            passed: 0,
+            searchUrl: resC.searchUrl
+          })
+          if (resC.entries.length) {
+            const fallbackRecords = resC.entries.map(entry => ({
+              entry,
+              sourceKind: 'rare',
+              routeKey: fallbackQuery.key,
+              queryId: resC.queryId
+            }))
+            const batch2 = await this.evaluateListingBatch({
+              runtime,
+              session,
+              slotName,
+              slotInfo,
+              slotWeightEntry,
+              listingRecords: fallbackRecords,
+              dcRate,
+              signal,
+              onProgress
+            })
+            recommended.push(...batch2.recommended)
+            intercepted.push(...batch2.intercepted)
+            skippedCount += batch2.skippedCount
+            for (const r of batch2.skipReasons) skipReasons.add(r)
+            totalVariantsEvaluated += batch2.variantsEvaluated
+            craftedWins += batch2.craftedWins
+            for (const [k, v] of Object.entries(batch2.violationCounts)) {
+              violationCounts[k] = (violationCounts[k] || 0) + v
+            }
+            for (const [k, v] of Object.entries(batch2.passedByRoute)) {
+              passedByRoute[k] = (passedByRoute[k] || 0) + v
+            }
+          }
+        } catch (err) {
+          if (err?.code === ADVISOR_ERROR_CODES.CANCELLED) throw err
+          // Fallback rate-limit should not discard Path A+B intercepted results
+        }
+      }
+    }
+
+    for (const r of routeStats) {
+      r.passed = passedByRoute[r.key] || 0
+    }
+
+    // Strict max-upgrade sorting (valuePerDivine is display-only)
+    recommended.sort(sortByMaxUpgrade)
+    intercepted.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+
+    const violationSummary = Object.entries(violationCounts)
+      .map(([code, count]) => ({
+        code,
+        label: VIOLATION_LABELS[code] || code,
+        count
+      }))
+      .sort((a, b) => b.count - a.count)
+
+    return {
+      slotName,
+      slotLabel: slotLabel(slotName),
+      league: targetLeague,
+      budgetDivine,
+      retainedMods: retainedSummary,
+      slotGap: slotWeightEntry.slotGap || null,
+      hasUniqueMechanic: Boolean(slotWeightEntry.hasUniqueMechanic || slotInfo?.hasUniqueMechanic),
+      uniqueMechanicReason: slotWeightEntry.uniqueMechanicReason || '',
+      totalMatched: primaryTotalMatched,
+      dcRate,
+      officialSearchUrl,
+      recommended,
+      intercepted,
+      skippedCount,
+      skipReasons: [...skipReasons],
+      diagnostics: {
+        routes: routeStats,
+        totalUniqueListings: seenListingIds.size,
+        totalVariantsEvaluated,
+        craftedWins,
+        passedCount: recommended.length,
+        interceptedCount: intercepted.length,
+        skippedCount,
+        violationCounts,
+        violationSummary,
+        fallbackTriggered,
+        uniqueScreenedCount
+      },
+      scannedAt: new Date().toISOString()
+    }
+  }
+
+  async scanTopSlots({ runtime, session, league, count = 3, signal, onProgress }) {
+    // Allow non-mechanic Uniques (and mechanic Uniques with slight de-prioritization + warning)
+    // to participate in Top-N scanning instead of hard-blocking all Unique slots.
+    const rankedSlots = [...(session.localOptimizations?.slotWeights || [])].sort((a, b) => {
+      const pa = (Number(a.potentialScore) || 0) * (a.hasUniqueMechanic ? 0.75 : 1)
+      const pb = (Number(b.potentialScore) || 0) * (b.hasUniqueMechanic ? 0.75 : 1)
+      return pb - pa
+    })
+    const candidates = rankedSlots.slice(0, count)
+
+    const results = {}
+    for (let i = 0; i < candidates.length; i++) {
+      if (i > 0) {
+        const cooldown = Math.max(
+          SLOT_COOLDOWN_MS,
+          resolveDynamicDelayMs(this.tradeClient, 'search', SLOT_COOLDOWN_MS)
+        )
+        onProgress?.({ phase: 'trade-cooldown', message: `防限流冷却中，即将扫描下一个槽位（${i + 1}/${candidates.length}）…` })
+        await waitMs(cooldown, signal)
+      }
+      const slot = candidates[i]
+      results[slot.slotName] = await this.scanSlot({
+        runtime,
+        session,
+        slotName: slot.slotName,
+        league,
+        signal,
+        onProgress
+      })
+    }
+    return results
+  }
+
+  mapHideoutError(error) {
+    if (error instanceof PobAdvisorError) return error
+    if (error?.name === 'AbortError' || error?.code === ADVISOR_ERROR_CODES.CANCELLED) {
+      return new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '前往藏身处操作已取消')
+    }
+    if (error?.code === 'RATE_LIMITED') {
+      return new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
+    }
+    if (error?.code === 'SESSION_EXPIRED' || error?.code === 'ACCESS_DENIED') {
+      return new PobAdvisorError(
+        ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED,
+        error.message || `请先在设置中登录${this.server?.label || ''}官方账号后再前往藏身处`,
+        error.details
+      )
+    }
+    return new PobAdvisorError(
+      ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+      error?.message || '前往卖家藏身处失败，请确认游戏在线并已登录官方市集',
+      error?.details
+    )
+  }
+
+  async fetchLatestHideoutToken(queryId, listingId, { signal } = {}) {
+    const qId = String(queryId || '').trim()
+    const lId = String(listingId || '').trim()
+    if (!qId || !lId || typeof this.tradeClient?.fetch !== 'function') return ''
+    try {
+      const fetched = await this.tradeClient.fetch(qId, [lId], { signal })
+      const entry = Array.isArray(fetched?.result) ? fetched.result[0] : null
+      return String(entry?.listing?.hideout_token || '').trim()
+    } catch (error) {
+      if (
+        error?.name === 'AbortError' ||
+        error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
+        error?.code === 'RATE_LIMITED' ||
+        error?.code === 'SESSION_EXPIRED' ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw this.mapHideoutError(error)
+      }
+      return ''
+    }
+  }
+
+  async travelToHideout({ hideoutToken = '', queryId = '', listingId = '', signal } = {}) {
+    if (!this.tradeClient || typeof this.tradeClient.travelToHideout !== 'function') {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '市集客户端未初始化')
+    }
+
+    let token = String(hideoutToken || '').trim()
+    let refreshedToken = false
+
+    if (!token) {
+      token = await this.fetchLatestHideoutToken(queryId, listingId, { signal })
+      if (token) {
+        refreshedToken = true
+      } else {
+        throw new PobAdvisorError(
+          ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+          '该挂单已售出或暂不支持直接前往藏身处，请重新试算市集'
+        )
+      }
+    }
+
+    try {
+      await this.tradeClient.travelToHideout(token, { signal })
+      return { travelled: true, refreshedToken }
+    } catch (error) {
+      if (
+        error?.name === 'AbortError' ||
+        error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
+        error?.code === 'RATE_LIMITED' ||
+        error?.code === 'SESSION_EXPIRED' ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw this.mapHideoutError(error)
+      }
+
+      const status = Number(error?.details?.status ?? error?.status)
+      const isTokenRecoverable =
+        error?.code === 'API_INCOMPATIBLE' ||
+        status === 400 ||
+        status === 404
+
+      if (!refreshedToken && isTokenRecoverable && queryId && listingId) {
+        const freshToken = await this.fetchLatestHideoutToken(queryId, listingId, { signal })
+        if (!freshToken) {
+          throw new PobAdvisorError(
+            ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+            '该挂单已售出或暂不支持直接前往藏身处，请重新试算市集'
+          )
+        }
+        try {
+          await this.tradeClient.travelToHideout(freshToken, { signal })
+          return { travelled: true, refreshedToken: true }
+        } catch (retryError) {
+          throw this.mapHideoutError(retryError)
+        }
+      }
+
+      throw this.mapHideoutError(error)
+    }
+  }
+}

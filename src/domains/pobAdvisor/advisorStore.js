@@ -1,0 +1,655 @@
+import { markRaw } from 'vue'
+import { defineStore } from 'pinia'
+import { electronApi } from '@/api/electron.js'
+import { ANIMATE_GUARDIAN_SLOTS, createDefaultAdvisorPreferences, sanitizeRetainedModsBySlot } from '../../../shared/pobAdvisor.js'
+
+function wrapReportReadonlyBranches(report) {
+  if (!report || typeof report !== 'object') return report
+  return {
+    ...report,
+    snapshot: report.snapshot ? markRaw(report.snapshot) : report.snapshot,
+    localOptimizations: report.localOptimizations ? markRaw(report.localOptimizations) : report.localOptimizations,
+    referenceDiff: report.referenceDiff ? markRaw(report.referenceDiff) : report.referenceDiff,
+    diagnostics: report.diagnostics ? markRaw(report.diagnostics) : report.diagnostics,
+    overview: Array.isArray(report.overview) ? markRaw(report.overview) : report.overview
+  }
+}
+
+function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsBySlot = {}, updatedSlotNames = []) {
+  const updatedSet = new Set((updatedSlotNames || []).filter(Boolean))
+  const retained = (Array.isArray(currentOverview) ? currentOverview : []).filter(card => {
+    if (!card) return false
+    if (card.category !== 'trade') return true
+    const cardSlot = card.slotName || card.patch?.slotName || ''
+    return !updatedSet.has(cardSlot)
+  })
+
+  const added = []
+  const seenIds = new Set(retained.map(c => c.id).filter(Boolean))
+  for (const slotName of updatedSet) {
+    const slotResult = nextTradeResultsBySlot?.[slotName]
+    const recs = Array.isArray(slotResult?.recommended) ? slotResult.recommended : []
+    const passedTop = recs.filter(card => card && card.passed !== false).slice(0, 2)
+    for (const card of passedTop) {
+      if (card.id && seenIds.has(card.id)) continue
+      if (card.id) seenIds.add(card.id)
+      added.push(card)
+    }
+  }
+
+  const merged = [...retained, ...added].sort((a, b) => {
+    const sa = Number(a?.effectiveScore ?? a?.score ?? 0)
+    const sb = Number(b?.effectiveScore ?? b?.score ?? 0)
+    if (sb !== sa) return sb - sa
+    return Number(b?.score ?? 0) - Number(a?.score ?? 0)
+  })
+  return markRaw(merged)
+}
+
+function isSupportSetPatch(patch) {
+  return Boolean(
+    patch && (
+      patch.type === 'replaceSupports' ||
+      patch.type === 'replaceSupportSet' ||
+      patch.type === 'replaceMainSupports' ||
+      patch.type === 'replaceSkillSupports'
+    )
+  )
+}
+
+function isSingleGemPatch(patch) {
+  return Boolean(patch && (patch.type === 'upgradeGem' || patch.type === 'replaceGem'))
+}
+
+function extractModifiedNodeIds(patch) {
+  const ids = new Set()
+  if (!patch || patch.type !== 'modifyNodes') return ids
+  for (const id of patch.addNodeIds || []) ids.add(Number(id))
+  for (const id of patch.removeNodeIds || []) ids.add(Number(id))
+  return ids
+}
+
+function createEmptyMinionDraft() {
+  const items = {}
+  for (const slot of ANIMATE_GUARDIAN_SLOTS) {
+    items[slot.slotName] = ''
+  }
+  return {
+    spectres: [],
+    animateGuardian: {
+      enabled: false,
+      items,
+      gloveVaalCurse: ''
+    }
+  }
+}
+
+function normalizeMinionDraftFromConfig(cfg) {
+  const draft = createEmptyMinionDraft()
+  draft.spectres = Array.isArray(cfg?.spectres) ? [...cfg.spectres] : []
+  draft.animateGuardian.enabled = Boolean(cfg?.animateGuardian?.enabled)
+  draft.animateGuardian.gloveVaalCurse = cfg?.animateGuardian?.gloveVaalCurse || ''
+  for (const slot of ANIMATE_GUARDIAN_SLOTS) {
+    draft.animateGuardian.items[slot.slotName] = cfg?.animateGuardian?.items?.[slot.slotName] || ''
+  }
+  return draft
+}
+
+function resolveExpectedSourceLabel(input = {}) {
+  const mode = input?.source || 'self'
+  if (mode === 'localBuild') {
+    return String(input.localBuildPath || '').replace(/\.xml$/i, '')
+  }
+  if (mode === 'code') {
+    const charName = String(input.character || '').trim()
+    const league = String(input.league || '').trim()
+    if (charName) return league ? `${charName} (${league})` : charName
+    return '导入的 PoB 构筑'
+  }
+  const charName = String(input.character || '').trim()
+  const league = String(input.league || '').trim()
+  if (charName && league) return `${charName} (${league})`
+  return charName
+}
+
+export const usePobAdvisorStore = defineStore('pobAdvisor', {
+  state: () => ({
+    status: {
+      loaded: false,
+      pobInstalled: false,
+      pobDir: '',
+      pobVersion: '',
+      pythonReady: false,
+      ready: false,
+      localBuilds: [],
+      aiConfig: { enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hasApiKey: false }
+    },
+    statusError: '',
+    preferences: createDefaultAdvisorPreferences(),
+    analyzing: false,
+    recalculating: false,
+    progressText: '',
+    progressPercent: 0,
+    progressPhase: '',
+    progressStartedAt: 0,
+    error: '',
+    report: null,
+    selectedItems: [],
+    bundleLoading: false,
+    bundleResult: null,
+    bundleError: '',
+    tradeScanningSlot: '',
+    tradeScanningTop: false,
+    tradeError: '',
+    aiDrawerOpen: false,
+    aiLoading: false,
+    aiError: '',
+    aiMessages: [],
+    prefillCode: '',
+    prefillLeague: '',
+    prefillCharacter: '',
+    minionDraft: createEmptyMinionDraft()
+  }),
+  getters: {
+    selectedIds: state => new Set(state.selectedItems.map(item => item.id)),
+    selectedPatches: state => state.selectedItems.map(item => item.patch),
+    isMinionDraftDirty: state => {
+      const saved = state.report?.minionConfig || createEmptyMinionDraft()
+      const draft = state.minionDraft || createEmptyMinionDraft()
+      const savedSpectres = [...(saved.spectres || [])].sort().join(',')
+      const curSpectres = [...(draft.spectres || [])].sort().join(',')
+      if (savedSpectres !== curSpectres) return true
+      const curHasAny = Object.values(draft.animateGuardian?.items || {}).some(Boolean) || Boolean(draft.animateGuardian?.gloveVaalCurse)
+      const curEffectiveAgEnabled = Boolean(draft.animateGuardian?.enabled) && curHasAny
+      if (Boolean(saved.animateGuardian?.enabled) !== curEffectiveAgEnabled) return true
+      if ((saved.animateGuardian?.gloveVaalCurse || '') !== (draft.animateGuardian?.gloveVaalCurse || '')) return true
+      for (const slot of ANIMATE_GUARDIAN_SLOTS) {
+        const a = saved.animateGuardian?.items?.[slot.slotName] || ''
+        const b = draft.animateGuardian?.items?.[slot.slotName] || ''
+        if (a !== b) return true
+      }
+      return false
+    }
+  },
+  actions: {
+    syncMinionDraftFromReport(report = this.report) {
+      this.minionDraft = normalizeMinionDraftFromConfig(report?.minionConfig)
+    },
+
+    buildCleanMinionDraft() {
+      const draft = this.minionDraft || createEmptyMinionDraft()
+      const cleanItems = {}
+      for (const slot of ANIMATE_GUARDIAN_SLOTS) {
+        const val = draft.animateGuardian?.items?.[slot.slotName]
+        if (val) cleanItems[slot.slotName] = val
+      }
+      const gloveVaalCurse = draft.animateGuardian?.gloveVaalCurse || ''
+      const hasAny = Object.keys(cleanItems).length > 0 || Boolean(gloveVaalCurse)
+      return {
+        spectres: [...(draft.spectres || [])],
+        animateGuardian: {
+          enabled: Boolean(draft.animateGuardian?.enabled) && hasAny,
+          items: cleanItems,
+          gloveVaalCurse
+        }
+      }
+    },
+
+    async refreshStatus() {
+      const res = await electronApi.pobAdvisor.getStatus()
+      if (res?.success && res.data) {
+        const { lastReport, ...envStatus } = res.data
+        this.status = { loaded: true, ...envStatus }
+        this.statusError = ''
+        if (!this.report && lastReport) {
+          this.report = wrapReportReadonlyBranches(lastReport)
+          this.preferences = {
+            ...this.preferences,
+            ...(lastReport.preferences || {}),
+            retainedModsBySlot: sanitizeRetainedModsBySlot(lastReport.preferences?.retainedModsBySlot)
+          }
+          this.syncMinionDraftFromReport(lastReport)
+        }
+      } else {
+        this.status.loaded = true
+        this.statusError = res?.error?.message || ''
+      }
+      return res
+    },
+
+    setProgress(progress) {
+      if (progress?.message) this.progressText = progress.message
+      if (progress?.phase) this.progressPhase = progress.phase
+      if (typeof progress?.percent === 'number' && Number.isFinite(progress.percent)) {
+        this.progressPercent = Math.max(0, Math.min(100, Math.round(progress.percent)))
+      }
+    },
+
+    async cancelAnalyze() {
+      if (!this.analyzing && !this.recalculating) return
+      this.progressText = '正在取消计算…'
+      await electronApi.pobAdvisor.cancelAnalyze?.()
+    },
+
+    queueDiagnoseFromExport({ code, league, character }) {
+      this.prefillCode = String(code || '')
+      this.prefillLeague = String(league || '')
+      this.prefillCharacter = String(character || '')
+    },
+
+    async analyze(input) {
+      this.analyzing = true
+      this.error = ''
+      this.tradeError = ''
+      this.bundleResult = null
+      this.bundleError = ''
+      this.selectedItems = []
+      this.aiMessages = []
+      this.progressText = '正在初始化 PoB 引擎…'
+      this.progressPercent = 4
+      this.progressPhase = 'init'
+      this.progressStartedAt = Date.now()
+      try {
+        const payload = {
+          ...input,
+          preferences: this.preferences
+        }
+        // If user edited Spectres / Animate Guardian in the panel and clicked "Re-analyze" directly
+        // without clicking "Apply" first, automatically carry those edits for the same character.
+        const targetLabel = resolveExpectedSourceLabel(input)
+        if (
+          payload.minionConfig === undefined &&
+          this.isMinionDraftDirty &&
+          targetLabel &&
+          targetLabel === this.report?.sourceLabel
+        ) {
+          payload.minionConfig = this.buildCleanMinionDraft()
+        }
+        const res = await electronApi.pobAdvisor.analyze(payload)
+        if (!res?.success) {
+          if (res?.error?.code !== 'CANCELLED') {
+            this.error = res?.error?.message || '构筑分析失败'
+          }
+          return false
+        }
+        this.report = wrapReportReadonlyBranches(res.data)
+        this.preferences = {
+          ...this.preferences,
+          ...(res.data.preferences || {}),
+          retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+        }
+        this.syncMinionDraftFromReport(res.data)
+        return true
+      } catch (err) {
+        if (err?.code !== 'CANCELLED') {
+          this.error = err?.message || '构筑分析发生异常'
+        }
+        return false
+      } finally {
+        this.analyzing = false
+        this.progressText = ''
+        this.progressPercent = 0
+        this.progressPhase = ''
+        this.progressStartedAt = 0
+      }
+    },
+
+    async recalculate(patch = {}) {
+      if (!this.report || this.recalculating || this.analyzing) return false
+      this.recalculating = true
+      this.error = ''
+      this.bundleResult = null
+      this.selectedItems = []
+      this.progressText = '正在按新配置重算 PoB…'
+      this.progressPercent = 8
+      this.progressPhase = 'loading'
+      this.progressStartedAt = Date.now()
+      try {
+        const res = await electronApi.pobAdvisor.recalculate(patch)
+        if (!res?.success) {
+          if (res?.error?.code !== 'CANCELLED') {
+            this.error = res?.error?.message || '重算失败'
+          }
+          return false
+        }
+        this.report = wrapReportReadonlyBranches(res.data)
+        this.preferences = {
+          ...this.preferences,
+          ...(res.data.preferences || {}),
+          retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
+        }
+        this.syncMinionDraftFromReport(res.data)
+        return true
+      } catch (err) {
+        if (err?.code !== 'CANCELLED') {
+          this.error = err?.message || '重算发生异常'
+        }
+        return false
+      } finally {
+        this.recalculating = false
+        this.progressText = ''
+        this.progressPercent = 0
+        this.progressPhase = ''
+        this.progressStartedAt = 0
+      }
+    },
+
+    toggleUnlockUniqueSlot(slotName) {
+      const current = new Set(this.preferences.unlockedUniqueSlots || [])
+      if (current.has(slotName)) current.delete(slotName)
+      else current.add(slotName)
+      this.preferences.unlockedUniqueSlots = [...current]
+      if (this.report) {
+        return this.recalculate({ preferences: { unlockedUniqueSlots: this.preferences.unlockedUniqueSlots } })
+      }
+      return Promise.resolve(true)
+    },
+
+    getEffectiveRetainedMods(slot) {
+      if (!slot?.slotName) return []
+      const map = this.preferences.retainedModsBySlot || {}
+      if (Object.prototype.hasOwnProperty.call(map, slot.slotName) && Array.isArray(map[slot.slotName])) {
+        return map[slot.slotName]
+      }
+      return (slot.currentMods || [])
+        .filter(m => m.queryable && m.recommendedRetain)
+        .map(m => ({
+          modKey: m.modKey,
+          min: m.hasValue && Number.isFinite(Number(m.defaultMin)) ? Number(m.defaultMin) : null
+        }))
+    },
+
+    setSlotRetainedMods(slotName, list) {
+      const next = { ...(this.preferences.retainedModsBySlot || {}) }
+      next[slotName] = list.map(item => ({
+        modKey: item.modKey,
+        min: item.min === '' || item.min === null || item.min === undefined || !Number.isFinite(Number(item.min))
+          ? null
+          : Number(item.min)
+      }))
+      this.preferences.retainedModsBySlot = next
+    },
+
+    toggleRetainedMod(slot, mod) {
+      if (!slot?.slotName || !mod?.modKey || !mod.queryable) return
+      const current = this.getEffectiveRetainedMods(slot).map(item => ({ ...item }))
+      const idx = current.findIndex(item => item.modKey === mod.modKey)
+      if (idx >= 0) {
+        current.splice(idx, 1)
+      } else {
+        current.push({
+          modKey: mod.modKey,
+          min: mod.hasValue && Number.isFinite(Number(mod.defaultMin)) ? Number(mod.defaultMin) : null
+        })
+      }
+      this.setSlotRetainedMods(slot.slotName, current)
+    },
+
+    setRetainedModMin(slot, modKey, value) {
+      if (!slot?.slotName || !modKey) return
+      const current = this.getEffectiveRetainedMods(slot).map(item => ({ ...item }))
+      const target = current.find(item => item.modKey === modKey)
+      if (!target) return
+      const parsed = value === '' || value === null || value === undefined ? null : Number(value)
+      target.min = Number.isFinite(parsed) ? parsed : null
+      this.setSlotRetainedMods(slot.slotName, current)
+    },
+
+    resetRetainedModsToCore(slot) {
+      if (!slot?.slotName) return
+      const next = { ...(this.preferences.retainedModsBySlot || {}) }
+      delete next[slot.slotName]
+      this.preferences.retainedModsBySlot = next
+    },
+
+    clearRetainedMods(slot) {
+      if (!slot?.slotName) return
+      this.setSlotRetainedMods(slot.slotName, [])
+    },
+
+    async scanTradeSlot(slotName, league = '') {
+      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop) return false
+      this.tradeScanningSlot = slotName
+      this.tradeError = ''
+      const slot = (this.report.localOptimizations?.slotWeights || []).find(s => s.slotName === slotName)
+      const effectiveForSlot = slot ? this.getEffectiveRetainedMods(slot) : []
+      const retainedModsBySlot = {
+        ...(this.preferences.retainedModsBySlot || {}),
+        ...(slot ? { [slotName]: effectiveForSlot } : {})
+      }
+      const tradePrefs = {
+        budgetDivine: this.preferences.budgetDivine,
+        objective: this.preferences.objective,
+        tradeOnlineStatus: this.preferences.tradeOnlineStatus,
+        retainedModsBySlot
+      }
+      try {
+        const res = await electronApi.pobAdvisor.scanTradeSlot({
+          slotName,
+          league: league || this.report.league,
+          preferences: tradePrefs
+        })
+        if (!res?.success) {
+          if (res?.error?.code !== 'CANCELLED') {
+            this.tradeError = res?.error?.message || '市集试算失败'
+          }
+          return false
+        }
+        const nextTradeResultsBySlot = {
+          ...(this.report.tradeResultsBySlot || {}),
+          [slotName]: res.data
+        }
+        this.report = {
+          ...this.report,
+          preferences: { ...(this.report.preferences || {}), ...tradePrefs },
+          tradeResultsBySlot: nextTradeResultsBySlot,
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, [slotName])
+        }
+        return true
+      } catch (err) {
+        this.tradeError = err?.message || '市集试算异常'
+        return false
+      } finally {
+        this.tradeScanningSlot = ''
+        this.progressText = ''
+      }
+    },
+
+    async scanTradeTop(league = '', count = 3) {
+      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop) return false
+      this.tradeScanningTop = true
+      this.tradeError = ''
+      const tradePrefs = {
+        budgetDivine: this.preferences.budgetDivine,
+        objective: this.preferences.objective,
+        tradeOnlineStatus: this.preferences.tradeOnlineStatus,
+        retainedModsBySlot: { ...(this.preferences.retainedModsBySlot || {}) }
+      }
+      try {
+        const res = await electronApi.pobAdvisor.scanTradeTop({
+          league: league || this.report.league,
+          count,
+          preferences: tradePrefs
+        })
+        if (!res?.success) {
+          if (res?.error?.code !== 'CANCELLED') {
+            this.tradeError = res?.error?.message || '批量市集试算失败'
+          }
+          return false
+        }
+        const incoming = res.data || {}
+        const updatedSlots = Object.keys(incoming)
+        const nextTradeResultsBySlot = {
+          ...(this.report.tradeResultsBySlot || {}),
+          ...incoming
+        }
+        this.report = {
+          ...this.report,
+          preferences: { ...(this.report.preferences || {}), ...tradePrefs },
+          tradeResultsBySlot: nextTradeResultsBySlot,
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, updatedSlots)
+        }
+        return true
+      } catch (err) {
+        this.tradeError = err?.message || '批量市集试算异常'
+        return false
+      } finally {
+        this.tradeScanningTop = false
+        this.progressText = ''
+      }
+    },
+
+    async cancelTradeScan() {
+      await electronApi.pobAdvisor.cancelTradeScan()
+      this.tradeScanningSlot = ''
+      this.tradeScanningTop = false
+      this.progressText = ''
+    },
+
+    toggleSelectCard(card) {
+      if (!card?.id || !card?.patch) return
+      const existsIdx = this.selectedItems.findIndex(item => item.id === card.id)
+      if (existsIdx >= 0) {
+        this.selectedItems.splice(existsIdx, 1)
+      } else {
+        // Prevent conflicting patches on the same slot, mastery, anoint, gem/support group, or overlapping passive nodes
+        this.selectedItems = this.selectedItems.filter(item => !this.patchesConflict(item.patch, card.patch))
+        this.selectedItems.push({
+          id: card.id,
+          title: card.title,
+          category: card.category,
+          priceText: card.priceText || '',
+          patch: card.patch
+        })
+      }
+      this.bundleResult = null
+      this.bundleError = ''
+    },
+
+    patchesConflict(patchA, patchB) {
+      if (!patchA || !patchB) return false
+      const keyA = this.patchConflictKey(patchA)
+      const keyB = this.patchConflictKey(patchB)
+      if (keyA && keyB && keyA === keyB) return true
+
+      // Full support-set swap conflicts with single gem changes in the same skill group
+      if (
+        (isSupportSetPatch(patchA) && isSingleGemPatch(patchB)) ||
+        (isSingleGemPatch(patchA) && isSupportSetPatch(patchB))
+      ) {
+        if (patchA.groupIndex != null && patchB.groupIndex != null && Number(patchA.groupIndex) === Number(patchB.groupIndex)) {
+          return true
+        }
+      }
+
+      // Multi-node passive patches touching overlapping nodes conflict
+      if (patchA.type === 'modifyNodes' && patchB.type === 'modifyNodes') {
+        const nodesA = extractModifiedNodeIds(patchA)
+        const nodesB = extractModifiedNodeIds(patchB)
+        for (const id of nodesA) {
+          if (nodesB.has(id)) return true
+        }
+      }
+
+      return false
+    },
+
+    patchConflictKey(patch) {
+      if (!patch) return ''
+      if (patch.type === 'equipItem') return `slot:${patch.slotName}`
+      if (patch.type === 'equipFlask') {
+        const flaskSlot = patch.slotName || (patch.flaskIndex != null ? `Flask ${patch.flaskIndex}` : '')
+        return flaskSlot ? `slot:${flaskSlot}` : ''
+      }
+      if (patch.type === 'equipJewel' || patch.type === 'replaceJewel') {
+        const target = patch.nodeId ?? patch.socketNodeId ?? patch.slotName ?? ''
+        return target !== '' ? `jewel:${target}` : ''
+      }
+      if (patch.type === 'setAnoint') return 'anoint'
+      if (patch.type === 'setMastery') return `mastery:${patch.nodeId}`
+      if (isSingleGemPatch(patch)) return `gem:${patch.groupIndex}:${patch.gemIndex}`
+      if (isSupportSetPatch(patch)) return `skillSupports:${patch.groupIndex ?? 'main'}`
+      if (patch.type === 'modifyNodes') {
+        if (patch.targetNodeId != null && patch.targetNodeId !== '') {
+          return `passive:target:${patch.targetNodeId}`
+        }
+        const adds = [...(patch.addNodeIds || [])].sort((a, b) => a - b).join(',')
+        const removes = [...(patch.removeNodeIds || [])].sort((a, b) => a - b).join(',')
+        return adds || removes ? `passive:${removes}->${adds}` : ''
+      }
+      return ''
+    },
+
+    clearSelection() {
+      this.selectedItems = []
+      this.bundleResult = null
+      this.bundleError = ''
+    },
+
+    async simulateBundle() {
+      if (!this.selectedItems.length || this.bundleLoading) return false
+      this.bundleLoading = true
+      this.bundleError = ''
+      try {
+        const res = await electronApi.pobAdvisor.simulateBundle({
+          patches: this.selectedItems.map(i => i.patch),
+          includeCode: true
+        })
+        if (!res?.success) {
+          this.bundleError = res?.error?.message || '组合试算失败'
+          return false
+        }
+        this.bundleResult = res.data
+        return true
+      } catch (err) {
+        this.bundleError = err?.message || '组合试算异常'
+        return false
+      } finally {
+        this.bundleLoading = false
+      }
+    },
+
+    async saveAiConfig(payload) {
+      const res = await electronApi.pobAdvisor.saveAiConfig(payload)
+      if (res?.success && res.data) {
+        this.status.aiConfig = res.data
+      }
+      return res
+    },
+
+    async askAi(userQuestion = '', mode = 'summary') {
+      if (this.aiLoading) return false
+      this.aiLoading = true
+      this.aiError = ''
+      const nextMessages = [...this.aiMessages]
+      if (userQuestion.trim()) {
+        nextMessages.push({ role: 'user', content: userQuestion.trim() })
+        this.aiMessages = [...nextMessages]
+      }
+      try {
+        const res = await electronApi.pobAdvisor.askAi({
+          messages: nextMessages,
+          mode
+        })
+        if (!res?.success) {
+          this.aiError = res?.error?.message || 'AI 解读失败'
+          return false
+        }
+        if (!userQuestion.trim() && mode === 'summary') {
+          this.aiMessages = [
+            { role: 'user', content: '请帮我总结当前角色的短板与最高性价比升级顺序。' },
+            { role: 'assistant', content: res.data.content }
+          ]
+        } else {
+          this.aiMessages = [...nextMessages, { role: 'assistant', content: res.data.content }]
+        }
+        return true
+      } catch (err) {
+        this.aiError = err?.message || 'AI 请求异常'
+        return false
+      } finally {
+        this.aiLoading = false
+      }
+    }
+  }
+})

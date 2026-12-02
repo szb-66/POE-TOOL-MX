@@ -230,7 +230,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Delete, QuestionFilled } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
@@ -373,13 +373,16 @@ watch(config, () => {
   }, 150)
 }, { deep: true, flush: 'sync' })
 
-onBeforeUnmount(() => {
+function flushCombatSave() {
   if (saveTimer != null) {
     clearTimeout(saveTimer)
     saveTimer = null
     void saveCombatConfig()
   }
-})
+}
+
+onDeactivated(flushCombatSave)
+onBeforeUnmount(flushCombatSave)
 
 function validateHotToggleCandidate(candidate) {
   if (hasEnabledPotionResource(candidate)) {

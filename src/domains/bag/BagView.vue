@@ -2,7 +2,7 @@
   <div class="bag-page primary-page primary-page--column">
     <el-row class="bag-content app-grid" :gutter="16"><el-col :span="24">
       <el-tabs v-model="activeTab" class="storage-tabs" @tab-change="handleStorageTabChange">
-          <el-tab-pane label="入库" name="inbound">
+          <el-tab-pane label="入库" name="inbound" lazy>
             <div class="section-header"><h3 class="section-title">背包安全入库</h3></div>
             <el-card class="section-card module-summary-card">
               <el-form label-width="120px" label-position="left" class="module-summary-grid">
@@ -228,7 +228,7 @@
               </section>
             </div>
           </el-tab-pane>
-          <el-tab-pane label="取件" name="pickup">
+          <el-tab-pane label="取件" name="pickup" lazy>
             <el-alert v-if="pickupPending" type="warning" :closable="false" show-icon class="pickup-verification-note"
               title="当前服务器暂未开放仓库取件或君锋镇"
               description="本服标题模板、网格和高亮模型分别保存；请查看设置页的功能可用状态。" />

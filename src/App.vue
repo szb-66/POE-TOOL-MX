@@ -5,7 +5,11 @@
       <TitleBar />
       <div class="main-content-wrapper">
         <MainLayout>
-          <router-view />
+          <router-view v-slot="{ Component, route: currentRoute }">
+            <KeepAlive :max="MAIN_VIEW_KEEP_ALIVE_MAX" :exclude="excludedKeepAliveNames">
+              <component :is="Component" :key="currentRoute.path" />
+            </KeepAlive>
+          </router-view>
         </MainLayout>
       </div>
       <ConfigurationGuideDialog />
@@ -24,6 +28,8 @@ const ContextLoadingFeedback = defineAsyncComponent(() => import('./components/c
 import { reportStartupEvent } from './utils/startupReporter'
 import { markMainRuntimeSettled } from './startup/readiness'
 import { resolveWindowTheme, syncMainWindowTheme } from './theme/mainWindowTheme'
+import { MAIN_VIEW_KEEP_ALIVE_MAX, resolveExcludedKeepAliveNames } from './router/keepAlive'
+import { useFeatureModulesStore } from './stores/featureModules'
 
 const route = useRoute()
 const router = useRouter()
@@ -31,6 +37,8 @@ let runtimeDispose = null
 let runtimeGeneration = 0
 
 const appThemeClass = computed(() => `${resolveWindowTheme(route)}-window`)
+const featureModulesStore = useFeatureModulesStore()
+const excludedKeepAliveNames = computed(() => resolveExcludedKeepAliveNames(featureModulesStore.disabledFeatureIds))
 
 watch(() => route.fullPath, () => syncMainWindowTheme(route), { immediate: true })
 

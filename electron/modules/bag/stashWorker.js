@@ -36,6 +36,9 @@ export class BagStashWorkerManager {
   }
 
   get isElevated() {
+    if (this._child) {
+      return Boolean(this._child.isRemoteElevated || this._child.constructor?.name === 'RemoteElevatedChild')
+    }
     return this._elevated
   }
 
@@ -126,6 +129,7 @@ export class BagStashWorkerManager {
           const parser = createEventLineParser((event) => {
             if (event.event === 'worker-ready') {
               this._ready = true
+              this._elevated = Boolean(child?.isRemoteElevated || child?.constructor?.name === 'RemoteElevatedChild')
               finish(null, { ready: true, pid: child.pid ?? null, modelPreloaded: Boolean(event.modelPreloaded) })
               return
             }
@@ -186,15 +190,21 @@ export class BagStashWorkerManager {
     }
     const runId = randomUUID()
     const run = { runId, onEvent, onClose, settled: false }
+    const child = this._child
     this._activeRun = run
     try {
       const line = JSON.stringify({ cmd: 'run-stash', runId, config }) + '\n'
-      this._child.stdin.write(line)
+      child.stdin.write(line, (writeError) => {
+        if (writeError && this._activeRun === run && this._child === child) {
+          this._killChild(child)
+          this._detachChild(child, { code: 1, error: writeError })
+        }
+      })
       return { runId, pid: this.pid }
     } catch (error) {
       this._activeRun = null
-      this._killChild(this._child)
-      this._detachChild(this._child, { code: 1, error })
+      this._killChild(child)
+      this._detachChild(child, { code: 1, error })
       throw error
     }
   }

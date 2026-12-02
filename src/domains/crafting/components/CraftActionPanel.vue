@@ -49,7 +49,7 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="`精华 (${store.essences.items.length})`" name="essence">
+      <el-tab-pane :label="`精华 (${store.essences.items.length})`" name="essence" lazy>
         <div class="essence-filters">
           <el-input v-model="essenceQuery" clearable placeholder="搜索精华或保证效果" />
           <el-select v-model="essenceTierFilter" placeholder="全部阶级">
@@ -83,7 +83,7 @@
         <el-empty v-else description="没有匹配当前底材的精华" :image-size="48" />
       </el-tab-pane>
 
-      <el-tab-pane :label="`工艺台 (${store.benchCrafts.items.length})`" name="bench">
+      <el-tab-pane :label="`工艺台 (${store.benchCrafts.items.length})`" name="bench" lazy>
         <div class="bench-filters">
           <el-input v-model="benchQuery" clearable placeholder="搜索名称、效果、标签或解锁位置" />
           <el-select v-model="benchAffixFilter">
@@ -132,7 +132,7 @@
         <el-empty v-else description="没有符合筛选条件的工艺" :image-size="48" />
       </el-tab-pane>
 
-      <el-tab-pane :label="`化石 (${store.fossils.items.length})`" name="fossils">
+      <el-tab-pane :label="`化石 (${store.fossils.items.length})`" name="fossils" lazy>
         <p class="section-note">选择 1–4 孔混乱共振器并装满不同化石；共振器只重铸稀有装备，且不受任何元工艺保护。</p>
         <div class="resonator-builder">
           <el-radio-group v-model="resonatorSockets">
@@ -169,7 +169,7 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="`花园 (${store.harvest.total})`" name="harvest">
+      <el-tab-pane :label="`花园 (${store.harvest.total})`" name="harvest" lazy>
         <p class="section-note">当前 POE1 3.29 快照的 74 条花园配方都会列出；3.29 已移除追忆物品工艺。憎恨结晶关联 11 条装备工艺和 1 条宝石转换，不能准确改变装备状态的配方会安全禁用。</p>
         <el-alert
           :title="`当前状态可执行 ${store.harvest.executableCount} / ${store.harvest.total} 条；同类倾向重铸采用可审计的 10 倍 / 0.1 倍权重模型。`"
@@ -209,7 +209,7 @@
         <el-empty v-else description="没有符合筛选条件的花园工艺" :image-size="48" />
       </el-tab-pane>
 
-      <el-tab-pane :label="`古灵 (${store.eldritch.total})`" name="eldritch">
+      <el-tab-pane :label="`古灵 (${store.eldritch.total})`" name="eldritch" lazy>
         <p class="section-note">焊界者高阶时支配前缀，灭界者高阶时支配后缀；同阶无支配。直接隐式通货只替换同侧并清除普通固定词缀。</p>
         <el-alert
           :title="`当前：${store.eldritch.dominance.label}，可执行 ${store.eldritch.executableCount} / ${store.eldritch.total} 种通货。冲突石概率为社区实测估计，非官方公布常数。`"
@@ -258,7 +258,7 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="`加密 (${store.veiled.total})`" name="veiled">
+      <el-tab-pane :label="`加密 (${store.veiled.total})`" name="veiled" lazy>
         <p class="section-note">加密通货先生成一个占用真实词缀位但没有效果的未揭露词缀；当前版本可直接在物品上进行三选一揭露。</p>
         <el-alert
           :title="`当前可执行 ${store.veiled.executableCount} / ${store.veiled.total} 种加密通货。三选一按真实权重生成，并实时应用 ModGroup 阻断。`"
@@ -318,7 +318,7 @@
         </section>
       </el-tab-pane>
 
-      <el-tab-pane :label="`势力 (${store.influence.total})`" name="influence">
+      <el-tab-pane :label="`势力 (${store.influence.total})`" name="influence" lazy>
         <p class="section-note">六种势力崇高石会给无势力稀有装备添加对应势力词缀；统御宝珠处理尊崇升阶；觉醒者之石会永久销毁供体并合并两种不同势力。</p>
         <el-alert
           :title="`当前可执行 ${store.influence.executableCount} / ${store.influence.total} 种势力通货。候选按底材、物品等级、ModGroup、槽位及元属性实时过滤。`"
@@ -392,7 +392,7 @@
         </section>
       </el-tab-pane>
 
-      <el-tab-pane :label="`野兽 (${store.beastcraft.total})`" name="beast">
+      <el-tab-pane :label="`野兽 (${store.beastcraft.total})`" name="beast" lazy>
         <div class="beast-heading">
           <div>
             <p class="section-note">装备相关野兽工艺以 POE1 {{ store.beastcraft.ruleset?.patch || '3.29' }} 为规则基线；3.29 已移除二分 / 三分，新的魔符破裂配方因缺少魔符模型而安全禁用。</p>

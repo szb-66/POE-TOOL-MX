@@ -243,6 +243,22 @@ const mockApi = {
     listCharacters: () => Promise.resolve({ success: false, error: { message: '请在桌面开发版中加载国服角色' } }),
     exportBuild: () => Promise.resolve({ success: false, error: { message: '请在桌面开发版中导出 PoB' } })
   },
+  pobAdvisor: {
+    getStatus: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
+    analyze: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
+    recalculate: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持 PoB 构筑提升推荐' } }),
+    cancelAnalyze: () => Promise.resolve({ success: true, data: { cancelled: true } }),
+    scanTradeSlot: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持市集试算' } }),
+    scanTradeTop: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持市集试算' } }),
+    cancelTradeScan: () => Promise.resolve({ success: true, data: { cancelled: true } }),
+    simulateBundle: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持组合试算' } }),
+    getAiConfig: () => Promise.resolve({ success: true, data: { enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hasApiKey: false } }),
+    saveAiConfig: () => Promise.resolve({ success: false, error: { message: '仅桌面版支持保存 AI 配置' } }),
+    askAi: () => Promise.resolve({ success: false, error: { message: '仅桌面版支持 AI 解读' } }),
+    openTradeUrl: () => Promise.resolve({ success: false }),
+    travelToHideout: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅桌面版支持前往卖家藏身处' } }),
+    onProgress: () => () => {}
+  },
   poeCnAccount: {
     getStatus: () => Promise.resolve({ success: true, data: { authenticated: false, mode: null, accountName: '' } }),
     restore: () => Promise.resolve({ success: true, data: { authenticated: false, mode: null, accountName: '' } }),
@@ -638,6 +654,22 @@ export const electronApi = isElectron ? {
   pobExport: {
     listCharacters: (input) => window.electronAPI.listPobExportCharacters(craftingIpcPayload(input)),
     exportBuild: (input) => window.electronAPI.exportPobBuild(craftingIpcPayload(input))
+  },
+  pobAdvisor: {
+    getStatus: () => window.electronAPI.getPobAdvisorStatus?.(),
+    analyze: (input) => window.electronAPI.analyzePobAdvisor?.(craftingIpcPayload(input)),
+    recalculate: (input) => window.electronAPI.recalculatePobAdvisor?.(craftingIpcPayload(input)),
+    cancelAnalyze: () => window.electronAPI.cancelPobAdvisorAnalysis?.(),
+    scanTradeSlot: (input) => window.electronAPI.scanPobAdvisorTradeSlot?.(craftingIpcPayload(input)),
+    scanTradeTop: (input) => window.electronAPI.scanPobAdvisorTradeTop?.(craftingIpcPayload(input)),
+    cancelTradeScan: () => window.electronAPI.cancelPobAdvisorTradeScan?.(),
+    simulateBundle: (input) => window.electronAPI.simulatePobAdvisorBundle?.(craftingIpcPayload(input)),
+    getAiConfig: () => window.electronAPI.getPobAdvisorAiConfig?.(),
+    saveAiConfig: (input) => window.electronAPI.savePobAdvisorAiConfig?.(craftingIpcPayload(input)),
+    askAi: (input) => window.electronAPI.askPobAdvisorAi?.(craftingIpcPayload(input)),
+    openTradeUrl: (url) => window.electronAPI.openPobAdvisorTradeUrl?.(String(url || '')),
+    travelToHideout: (input) => window.electronAPI.travelPobAdvisorToHideout?.(craftingIpcPayload(input)),
+    onProgress: (callback) => window.electronAPI.onPobAdvisorProgress?.(callback) || (() => {})
   },
   poeCnAccount: {
     getStatus: () => window.electronAPI.getPoeCnAccountStatus?.(),

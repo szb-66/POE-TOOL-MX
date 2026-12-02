@@ -37,10 +37,12 @@ import _m4_assert from 'node:assert/strict'
 import _m4_fs from 'node:fs/promises'
 import _m4_path from 'node:path'
 import _m4_os from 'node:os'
-import { randomUUID as _m4_randomUUID } from 'node:crypto'
+import { randomUUID as _m4_randomUUID, createHash as _m4_createHash } from 'node:crypto'
+import { deflateSync as _m4_deflateSync } from 'node:zlib'
 import { PobLauncherService as _m4_PobLauncherService, PROGRAMS as _m4_PROGRAMS } from '../electron/modules/pobLauncher/service.js'
 import { commitFiles as _m4_commitFiles, recover as _m4_recover, MANAGEMENT as _m4_MANAGEMENT, writeJson as _m4_writeJson, stat as _m4_stat } from '../electron/modules/pobLauncher/files.js'
 import { extractArchive as _m4_extractArchive, resolveRelease as _m4_resolveRelease, download as _m4_download } from '../electron/modules/pobLauncher/download.js'
+import { createZipStreamMeter as _m4_createZipStreamMeter, parseBloblessTreePack as _m4_parseBloblessTreePack, resolveGithubArchiveUncompressedTotal as _m4_resolveGithubArchiveUncompressedTotal } from '../electron/modules/pobLauncher/archiveProgress.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import _m5_fs from 'node:fs/promises'
@@ -678,6 +680,11 @@ await (async () => {
   const extractArchive = _m4_extractArchive
   const resolveRelease = _m4_resolveRelease
   const download = _m4_download
+  const createHash = _m4_createHash
+  const deflateSync = _m4_deflateSync
+  const createZipStreamMeter = _m4_createZipStreamMeter
+  const parseBloblessTreePack = _m4_parseBloblessTreePack
+  const resolveGithubArchiveUncompressedTotal = _m4_resolveGithubArchiveUncompressedTotal
 async function write(root, file, value = 'MZ-test') {
   const target = path.join(root, file)
   await fs.mkdir(path.dirname(target), { recursive: true })
@@ -855,6 +862,105 @@ test('下载未知总量、校验失败与停止均不会提前报告100%', asyn
   assert.ok(invalid.every(value => value.percent !== 100))
   const controller = new AbortController()
   await assert.rejects(download({ url: 'https://example.invalid/test' }, path.join(temp, 'stopped'), () => controller.abort(), { signal: controller.signal }), { name: 'AbortError' })
+})
+
+test('codeload 无 Content-Length 下载按 ZIP 流头部与官方树总量输出真实进度', async t => {
+  const { temp } = await fixture(t)
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  const sha = 'a'.repeat(40)
+  const archive = zipBuffer([
+    { name: 'PoeCharm-test/PoeCharm3.exe', data: 'M'.repeat(4000) },
+    { name: 'PoeCharm-test/Data/font.ttf', data: 'F'.repeat(6000) }
+  ])
+  // Streaming ZIP meter handles 1-byte chunks accurately and gracefully disables on data-descriptor flag.
+  const byteMeter = createZipStreamMeter()
+  for (let i = 0; i < archive.length; i++) byteMeter.feed(archive.subarray(i, i + 1))
+  assert.equal(byteMeter.isUsable(), true)
+  assert.equal(byteMeter.uncompressedDone(), 10000)
+  const flagged = Buffer.from(archive)
+  flagged.writeUInt16LE(0x0008, 6)
+  const flaggedMeter = createZipStreamMeter()
+  flaggedMeter.feed(flagged)
+  assert.equal(flaggedMeter.isUsable(), false)
+  assert.equal(flaggedMeter.uncompressedDone(), null)
+
+  // Tier 1: GitHub git-tree API resolves total uncompressed size immediately.
+  const url = `https://codeload.github.com/Chuanhsing/PoeCharm/zip/${sha}`
+  globalThis.fetch = async requestUrl => {
+    if (requestUrl.includes('api.github.com')) {
+      return new Response(JSON.stringify({ truncated: false, tree: [
+        { path: 'PoeCharm3.exe', type: 'blob', size: 4000 },
+        { path: 'Data', type: 'tree' },
+        { path: 'Data/font.ttf', type: 'blob', size: 6000 }
+      ] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(new ReadableStream({
+      async start(controller) {
+        for (let offset = 0; offset < archive.length; offset += 1500) {
+          controller.enqueue(archive.subarray(offset, Math.min(archive.length, offset + 1500)))
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        controller.close()
+      }
+    }))
+  }
+  const events = []
+  await download({ url }, path.join(temp, 'charm.zip'), value => events.push(value))
+  const midPercents = events.slice(0, -1).map(value => value.percent).filter(value => value != null)
+  assert.ok(midPercents.length >= 2)
+  assert.ok(midPercents.some(value => value > 0 && value < 100))
+  for (let i = 1; i < midPercents.length; i++) assert.ok(midPercents[i] >= midPercents[i - 1])
+  assert.equal(events.at(-1).percent, 100)
+  assert.equal(events.at(-1).received, archive.length)
+
+  // Tier 2: API 403 falls back to git-upload-pack blob:none tree + raw HEAD sizes.
+  const gitObject = (typeNum, typeName, payload) => {
+    const oid = createHash('sha1').update(`${typeName} ${payload.length}\0`).update(payload).digest('hex')
+    const header = []
+    let len = payload.length
+    let first = (typeNum << 4) | (len & 0x0f)
+    len >>>= 4
+    while (len > 0) { header.push(first | 0x80); first = len & 0x7f; len >>>= 7 }
+    header.push(first)
+    return { oid, encoded: Buffer.concat([Buffer.from(header), deflateSync(payload)]) }
+  }
+  const dummyBlob = createHash('sha1').update('blob 0\0').digest()
+  const treeEntry = (mode, name, oidBuf) => Buffer.concat([Buffer.from(`${mode} ${name}\0`), oidBuf])
+  const subTree = gitObject(2, 'tree', treeEntry('100644', 'font.ttf', dummyBlob))
+  const rootTree = gitObject(2, 'tree', Buffer.concat([
+    treeEntry('100644', 'PoeCharm3.exe', dummyBlob),
+    treeEntry('40000', 'Data', Buffer.from(subTree.oid, 'hex'))
+  ]))
+  const commit = gitObject(1, 'commit', Buffer.from(`tree ${rootTree.oid}\nauthor test <t@t> 0 +0000\ncommitter test <t@t> 0 +0000\n\ntest\n`))
+  const packHeader = Buffer.alloc(12)
+  packHeader.write('PACK', 0, 'ascii'); packHeader.writeUInt32BE(2, 4); packHeader.writeUInt32BE(3, 8)
+  const packBody = Buffer.concat([packHeader, commit.encoded, rootTree.encoded, subTree.encoded])
+  const packFull = Buffer.concat([packBody, createHash('sha1').update(packBody).digest()])
+  const pktPayload = Buffer.concat([Buffer.from([1]), packFull])
+  const pktFrame = Buffer.concat([Buffer.from((pktPayload.length + 4).toString(16).padStart(4, '0'), 'ascii'), pktPayload, Buffer.from('0000', 'ascii')])
+  assert.deepEqual(parseBloblessTreePack(pktFrame, commit.oid), ['PoeCharm3.exe', 'Data/font.ttf'])
+
+  const tier2Total = await resolveGithubArchiveUncompressedTotal(
+    { owner: 'Chuanhsing', repo: 'PoeCharm', sha: commit.oid },
+    {
+      fetchImpl: async requestUrl => {
+        if (requestUrl.includes('api.github.com')) return new Response('', { status: 403 })
+        if (requestUrl.includes('git-upload-pack')) return new Response(pktFrame, { status: 200 })
+        if (requestUrl.endsWith('/PoeCharm3.exe')) return new Response(null, { status: 200, headers: { 'content-length': '4000' } })
+        if (requestUrl.endsWith('/Data/font.ttf')) return new Response(null, { status: 200, headers: { 'content-length': '6000' } })
+        return new Response(null, { status: 404 })
+      }
+    }
+  )
+  assert.equal(tier2Total, 10000)
+
+  // Both tiers unavailable degrades cleanly to 0 without failing download.
+  const failedTotal = await resolveGithubArchiveUncompressedTotal(
+    { owner: 'Chuanhsing', repo: 'PoeCharm', sha: commit.oid },
+    { fetchImpl: async () => new Response('', { status: 503 }) }
+  )
+  assert.equal(failedTotal, 0)
 })
 test('首次安装选择路径，安装两个组件，已安装不重复下载', async t => {
   const { service, root, calls } = await fixture(t)
@@ -1147,6 +1253,14 @@ test('真实卡片更新切换停止，其他操作禁用，阶段进度及过�
   assert.equal(button('停止').props.disabled, false)
   for (const label of ['安装', '启动', '选择目录', '清空']) assert.equal(button(label).props.disabled, true)
   assert.match(view.text(view.root), /PoeCharm · 解压.*62 B \/ 100 B/)
+  receive(snapshot({ busy: true, cancellable: true, operation: 'update', operationId: 'one', revision: 4,
+    message: 'PoeCharm · 下载', progress: { percent: 42, received: 15 * 1024 ** 2, total: 0, unit: 'bytes', speed: 2 * 1024 ** 2 } }))
+  await flush()
+  const progressBar = view.find(node => node.props.percentage === 42)
+  assert.ok(progressBar)
+  assert.equal(progressBar.props.indeterminate, false)
+  assert.equal(progressBar.props.showText ?? progressBar.props['show-text'], true)
+  assert.match(view.text(view.root), /PoeCharm · 下载.*15\.0 MB · 2\.0 MB\/s/)
   receive(snapshot({ revision: 2 }))
   await flush()
   assert.ok(button('停止'))
@@ -1154,7 +1268,7 @@ test('真实卡片更新切换停止，其他操作禁用，阶段进度及过�
   await flush()
   assert.equal(stopped, 'one')
   assert.equal(button('正在停止…').props.disabled, true)
-  finish({ success: false, cancelled: true, state: snapshot({ revision: 5, phase: 'cancelled', message: '已停止' }) })
+  finish({ success: false, cancelled: true, state: snapshot({ revision: 6, phase: 'cancelled', message: '已停止' }) })
   await updating; await flush()
   assert.equal(button('更新').props.disabled, false)
   assert.equal(button('安装').props.disabled, true)

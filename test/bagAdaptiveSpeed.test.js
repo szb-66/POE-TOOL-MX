@@ -540,6 +540,119 @@ test('BagStashWorkerManager 支持按需预热、多轮复用、取消强杀回�
   assert.equal(manager.isAlive(), false)
 })
 
+test('BagStashWorkerManager 在 stdin 异步写入失败时及时清理并触发 onClose', async () => {
+  const manager = new BagStashWorkerManager({
+    readyTimeoutMs: 1000,
+    spawnWorker: () => {
+      const child = createFakeWorkerChild(3001)
+      child.stdin.write = (_chunk, cb) => {
+        if (typeof cb === 'function') setImmediate(() => cb(new Error('EPIPE')))
+        return false
+      }
+      setImmediate(() => {
+        child.stdout.write('EVENT {"event":"worker-ready","modelPreloaded":true}\n')
+      })
+      return child
+    }
+  })
+
+  let closed = null
+  await manager.startRun({
+    config: { speed_mode: 'adaptive' },
+    onClose: (info) => { closed = info }
+  })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(closed?.unexpected, true)
+  assert.equal(manager.hasActiveRun(), false)
+  assert.equal(manager.isAlive(), false)
+})
+
+test('BagRuntimeController 在入库中关闭仓库时立即隐藏浮层，且入库结束不被慢统计阻塞', async () => {
+  const { BagRuntimeController } = await import('../electron/modules/bag/sessionController.js')
+  const overlaySnapshots = []
+  let releaseStats
+  const statsPending = new Promise((resolve) => { releaseStats = resolve })
+  const releasedLocks = []
+
+  const controller = new BagRuntimeController({
+    app: { isPackaged: false, getPath: () => '', getAppPath: () => process.cwd() },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+    screen: { getAllDisplays: () => [] }
+  })
+  controller.bindDependencies({
+    window: {
+      getMainWindow: () => null,
+      activateGameWindow: async () => ({ success: true }),
+      describeGameActivationFailure: (code) => String(code || ''),
+      updateBagStashOverlay: (snapshot) => { overlaySnapshots.push(snapshot) },
+      closeBagStashOverlayWindow: () => {}
+    },
+    shared: {
+      automationLock: {
+        acquire: () => ({ success: true }),
+        release: (owner) => { releasedLocks.push(owner) }
+      },
+      mapTracker: {
+        isStashCollectionActive: () => true,
+        recordStashedItem: () => statsPending,
+        report: () => {}
+      }
+    }
+  })
+  controller.moduleRunning = true
+  controller.latestConfig = {
+    module_enabled: true,
+    allflame_receiver_enabled: false,
+    templates: { stash_title: 's.png', inventory_title: 'i.png' },
+    inventory: { startPos: { x: 100, y: 100 }, slotSize: { w: 40, h: 40 } }
+  }
+  controller.applyDetectionState({ ready: true, stashReady: true, foreground: true })
+  assert.equal(overlaySnapshots.at(-1).visible, true)
+  assert.equal(overlaySnapshots.at(-1).label, '自动入库')
+
+  let workerCallbacks = null
+  controller.stashWorker = {
+    isAlive: () => true,
+    isElevated: true,
+    hasActiveRun: () => Boolean(workerCallbacks),
+    startRun: async ({ onEvent, onClose }) => {
+      workerCallbacks = { onEvent, onClose }
+      return { runId: 'r1', pid: 4321 }
+    },
+    cancelRun: () => {},
+    dispose: () => {}
+  }
+
+  const started = await controller.startStashProcess({}, {})
+  assert.equal(started.success, true)
+  assert.equal(overlaySnapshots.at(-1).visible, true)
+  assert.equal(overlaySnapshots.at(-1).stashing, true)
+  assert.equal(overlaySnapshots.at(-1).label, '入库中')
+
+  // 入库过程中关闭仓库 -> 浮层应立即隐藏
+  controller.applyDetectionState({ ready: false, stashReady: false, foreground: true })
+  assert.equal(overlaySnapshots.at(-1).visible, false)
+  assert.equal(overlaySnapshots.at(-1).stashing, true)
+
+  // 入库完成但统计仍在写入 -> session.stashing 与锁应立即释放，不卡在入库中
+  workerCallbacks.onEvent({ event: 'stash-item-transferred', item: { name: 'Chaos Orb' } })
+  workerCallbacks.onEvent({ event: 'stash-completed', stashedSlots: 1, progress: 100 })
+  workerCallbacks.onClose({ code: 0, unexpected: false, terminal: true })
+  assert.equal(controller.session.stashing, false)
+  assert.deepEqual(releasedLocks, ['自动入库'])
+  assert.equal(overlaySnapshots.at(-1).visible, false)
+  assert.equal(overlaySnapshots.at(-1).stashing, false)
+
+  // 重新打开仓库后按钮恢复为可点击的“自动入库”
+  controller.applyDetectionState({ ready: true, stashReady: true, foreground: true })
+  assert.equal(overlaySnapshots.at(-1).visible, true)
+  assert.equal(overlaySnapshots.at(-1).disabled, false)
+  assert.equal(overlaySnapshots.at(-1).label, '自动入库')
+
+  releaseStats(true)
+  await statsPending
+})
+
 test('Python --mode worker 协议支持预热就绪、心跳与优雅关闭', async () => {
   const child = spawn(runtimePython, [bagScriptPath, '--mode', 'worker'], {
     stdio: ['pipe', 'pipe', 'pipe'],

@@ -21,6 +21,7 @@ import { registerPriceCheckHandlers } from './priceCheck.js'
 import { registerPoeCnAccountHandlers } from './poeCnAccount.js'
 import { registerPobExportHandlers } from './pobExport.js'
 import { registerPobLauncherHandlers } from './pobLauncher.js'
+import { registerPobAdvisorHandlers } from './pobAdvisor.js'
 import { registerStashPickupHandlers } from './stashPickup.js'
 import { registerStashTabHandlers } from './stashTabs.js'
 import { registerPuzzleHandlers } from './puzzle.js'
@@ -84,6 +85,7 @@ export function registerIpcHandlers(dependencies) {
   if (poeCnAccount) registerPoeCnAccountHandlers(poeCnAccount, window)
   if (dependencies.pobExport) registerPobExportHandlers(dependencies.pobExport)
   if (dependencies.pobLauncher) registerPobLauncherHandlers(dependencies.pobLauncher, getMainWindow)
+  if (dependencies.pobAdvisor) registerPobAdvisorHandlers(dependencies.pobAdvisor, getMainWindow)
   if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection })
   if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection })
   if (puzzle) registerPuzzleHandlers(puzzle)

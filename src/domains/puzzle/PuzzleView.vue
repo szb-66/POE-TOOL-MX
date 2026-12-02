@@ -7,7 +7,7 @@
     </div>
 
     <el-tabs v-model="activeLegacyTab" class="legacy-season-tabs" @tab-change="handleLegacyTabChange">
-      <el-tab-pane label="S30 海图" name="s30-chart">
+      <el-tab-pane label="S30 海图" name="s30-chart" lazy>
         <PuzzleRegionPanel :type-options="typeOptions" />
 
         <el-row class="workspace app-grid" :gutter="16">
@@ -35,10 +35,10 @@
           v-model:calibration-dialog-visible="calibrationDialogVisible"
         />
       </el-tab-pane>
-      <el-tab-pane label="S30 海图制作" name="s30-chart-rolling">
+      <el-tab-pane label="S30 海图制作" name="s30-chart-rolling" lazy>
         <ChartRollingTab />
       </el-tab-pane>
-      <el-tab-pane label="S30 永火接收舱" name="s30-allflame">
+      <el-tab-pane label="S30 永火接收舱" name="s30-allflame" lazy>
         <AllflameReceiverTab />
       </el-tab-pane>
     </el-tabs>
@@ -48,13 +48,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
-import ChartRollingTab from './ChartRollingTab.vue'
-import AllflameReceiverTab from './AllflameReceiverTab.vue'
+const ChartRollingTab = defineAsyncComponent(() => import('./ChartRollingTab.vue'))
+const AllflameReceiverTab = defineAsyncComponent(() => import('./AllflameReceiverTab.vue'))
 import PuzzleRegionPanel from './components/PuzzleRegionPanel.vue'
 import PuzzleInventoryCard from './components/PuzzleInventoryCard.vue'
 import PuzzleSolutionCard from './components/PuzzleSolutionCard.vue'

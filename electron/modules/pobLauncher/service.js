@@ -203,7 +203,8 @@ export class PobLauncherService extends EventEmitter {
           const reportProgress = progress => {
             if (signal.aborted || this.state.operationId !== operationId) return
             const phase = progress.phase || 'downloading'
-            if (this.state.phase !== phase || Date.now() - lastUpdate > 150 || progress.percent === 100) {
+            const determinacyChanged = (this.state.progress?.percent == null) !== (progress.percent == null)
+            if (this.state.phase !== phase || determinacyChanged || Date.now() - lastUpdate > 150 || progress.percent === 100) {
               lastUpdate = Date.now()
               this.patch({ phase, message: `${label} · ${PHASES[phase]}`, progress })
             }
@@ -252,9 +253,13 @@ export class PobLauncherService extends EventEmitter {
           onRollback: () => this.patch({ phase: 'recovering', cancellable: false, progress: null, message: '正在回滚，请稍候' }),
           onCommitted: () => { committed = true; this.patch({ cancellable: false, stopping: false }) },
           onWarning: error => { this.report(error, 'cleanup'); this.patch({ warning: '更新已提交，管理记录清理失败；重新检测时会重试清理' }) },
-          onProgress: (done, total) => {
-          if (done % 25 === 0 || done === total) this.patch({ progress: { received: done, total, unit: 'files', percent: Math.min(99, Math.floor(done / total * 100)) } })
-        } })
+          onProgress: (done, total, step = 'write') => {
+            if (done === 1 || done % 25 === 0 || done === total) {
+              const message = step === 'backup' ? '正在备份旧文件' : '正在替换程序文件'
+              const percent = step === 'backup' && done === total ? 100 : Math.min(99, Math.floor(done / total * 100))
+              this.patch({ message, progress: { received: done, total, unit: 'files', percent } })
+            }
+          } })
         try { await this.detect() } catch (error) { this.report(error, 'detect'); this.patch({ warning: '程序已更新，但状态检测失败，请重新检测' }) }
         this.patch({ message: `${mode === 'update' ? '更新' : '安装'}完成，可启动 PoeCharm；备份保存在所选目录的 ${MANAGEMENT}/backups` })
       } finally {

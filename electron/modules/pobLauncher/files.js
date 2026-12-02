@@ -79,7 +79,7 @@ export async function commitFiles(root, entries, { beforeWrite = async () => {},
   if (await stat(journalFile)) throw new Error('存在未恢复的更新，请先重新检测目录')
   const journal = { id: randomUUID(), committed: false, entries: [] }
   // Back up the complete write set first; one journal avoids quadratic disk writes.
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     signal?.throwIfAborted()
     const target = await safePath(root, entry.relative)
     const previous = await stat(target)
@@ -90,6 +90,7 @@ export async function commitFiles(root, entries, { beforeWrite = async () => {},
       await fs.copyFile(target, backup)
     }
     journal.entries.push({ relative: entry.relative, existed: Boolean(previous) })
+    onProgress(index + 1, entries.length, 'backup')
   }
   await beforeCommit()
   signal?.throwIfAborted()
@@ -102,7 +103,7 @@ export async function commitFiles(root, entries, { beforeWrite = async () => {},
       await beforeWrite(entry, index)
       signal?.throwIfAborted()
       await fs.copyFile(entry.source, target)
-      onProgress(index + 1, entries.length)
+      onProgress(index + 1, entries.length, 'write')
     }
     signal?.throwIfAborted()
     journal.committed = true

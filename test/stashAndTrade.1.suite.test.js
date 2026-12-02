@@ -234,6 +234,26 @@ test('浮层仅在就绪或入库中显示，入库时禁用', () => {
   assert.equal(stashing.visible, true)
   assert.equal(stashing.disabled, true)
   assert.equal(stashing.label, '入库中')
+
+  const stashingStashClosed = createBagOverlaySnapshot({
+    moduleEnabled: true,
+    ready: false,
+    foreground: true,
+    stashing: true
+  })
+  assert.equal(stashingStashClosed.visible, false)
+  assert.equal(stashingStashClosed.disabled, true)
+  assert.equal(stashingStashClosed.label, '入库中')
+
+  const stashingBackground = createBagOverlaySnapshot({
+    moduleEnabled: true,
+    ready: true,
+    foreground: false,
+    stashing: true
+  })
+  assert.equal(stashingBackground.visible, false)
+  assert.equal(stashingBackground.disabled, true)
+  assert.equal(stashingBackground.label, '入库中')
 })
 
 test('普通仓库与永火接收舱状态共用唯一浮层快照', () => {

@@ -32,7 +32,7 @@
 </template>
 
 <script setup>
-import { onUnmounted, ref, watch } from 'vue'
+import { onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
@@ -61,6 +61,7 @@ watch(showDebugOverlay, async (visible) => {
   } else await electronApi.window.closeDebugOverlay()
 })
 watch(() => store.templates, updateDebugOverlay, { deep: true })
+onDeactivated(() => { if (showDebugOverlay.value) showDebugOverlay.value = false })
 onUnmounted(() => { if (showDebugOverlay.value) electronApi.window.closeDebugOverlay() })
 </script>
 

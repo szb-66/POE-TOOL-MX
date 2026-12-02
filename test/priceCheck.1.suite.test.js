@@ -31,7 +31,7 @@ import { readFileSync as _m4_readFileSync } from 'node:fs'
 import { createLocalizationTextResolver as _m4_createLocalizationTextResolver } from '../electron/modules/localization/text.js'
 import { PriceCheckService as _m4_PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { resolveCatalogStat as _m4_resolveCatalogStat } from '../electron/modules/priceCheck/catalog.js'
-import { asenathGentleTouchText as _m4_asenathGentleTouchText, dawnbreakerText as _m4_dawnbreakerText, doppelgangerGuiseText as _m4_doppelgangerGuiseText, ghastlyEyeJewelText as _m4_ghastlyEyeJewelText, inextricableFateText as _m4_inextricableFateText, soulMantleText as _m4_soulMantleText } from './fixtures/localizedPriceCheckReportedItems.js'
+import { asenathGentleTouchText as _m4_asenathGentleTouchText, dawnbreakerText as _m4_dawnbreakerText, doppelgangerGuiseText as _m4_doppelgangerGuiseText, ghastlyEyeJewelText as _m4_ghastlyEyeJewelText, inextricableFateText as _m4_inextricableFateText, soulMantleText as _m4_soulMantleText, velourGlovesText as _m4_velourGlovesText } from './fixtures/localizedPriceCheckReportedItems.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
 import { readFile as _m5_readFile } from 'node:fs/promises'
@@ -593,6 +593,7 @@ await (async () => {
   const ghastlyEyeJewelText = _m4_ghastlyEyeJewelText
   const inextricableFateText = _m4_inextricableFateText
   const soulMantleText = _m4_soulMantleText
+  const velourGlovesText = _m4_velourGlovesText
 const bundled = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url)))
 const entries = JSON.parse(readFileSync(new URL('./fixtures/price-check-reported-items-entries.json', import.meta.url)))
 // Verbatim rows from signed localization release c8864f7e-27bd-4e9b-8f3f-e63250554e1c.
@@ -821,6 +822,83 @@ test('二次腐化安赛娜丝的安抚之语通过传奇身份消歧丝绸手�
   await assert.rejects(fixture().service.check({ text: rareAmbiguousBase, league: 'Covens' }), { code: 'LOCALIZATION_AMBIGUOUS' })
 })
 
+test('丝绒手套按护甲防御属性消歧为 Velour Gloves 或 Velvet Gloves，并保留严格歧义保护', async () => {
+  // Verbatim rows from signed localization release c8864f7e-27bd-4e9b-8f3f-e63250554e1c.
+  const velourEntries = [
+    ...entries,
+    { table: 'baseitemtypes', id: 'Metadata/Items/Armours/Gloves/GlovesInt2', field: 'Name', en: 'Velvet Gloves', kind: 'dat', sourceHash: '08fd52be53df93dedb54f925a318c7c3f08abeb26d9013a29324fd9e93f81519', tw: '絲絨手套', cn: '丝绒手套' },
+    { table: 'baseitemtypes', id: 'Metadata/Items/Armours/Gloves/GlovesDex11', field: 'Name', en: 'Velour Gloves', kind: 'dat', sourceHash: 'dd7919eb037bc85805fe9c0e6f496d25fd6c3209ac2d336fb9549319b460d1ee', tw: '絲絨手套', cn: '丝绒手套' },
+    { table: 'clientstrings', id: 'QualityItem', field: 'Text', en: 'Superior {0}', kind: 'dat', sourceHash: '0acf62c2123220658343ec30c461216fa43c441157db70858ca5bfb215b3dd19', tw: '精良的 {0}', cn: '精良的 {0}' },
+    { table: 'mods', id: 'LocalIncreasedEvasionRating6', field: 'Name', en: 'Phased', kind: 'dat', sourceHash: '2dd057b48e70ee5e9f6c238855e3317082cab5cb888ef6abd377a89b4f0e6af9', tw: '相位的', cn: '相位的' },
+    { table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'local_base_evasion_rating', field: 'variant:0', en: '{0:+d} to Evasion Rating', kind: 'stat', sourceHash: '8d63b3f975102536557085cbe0b557e3ce79ab5bca7d116adbb34ff819a2647c', tw: '{0:+d} 點閃避值', cn: '{0:+d} 点闪避值', stats: { ids: ['local_base_evasion_rating'], variants: [{ condition: '#', handlers: '', placeholders: ['{0:+d}'] }] } },
+    { table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'local_evasion_rating_+%', field: 'variant:0', en: '{0}% increased Evasion Rating', kind: 'stat', sourceHash: '13fdebdbe37f00e9b5664d96b54199e511e7a16fbca6d7367ba799b7ca46f0a1', tw: '增加 {0}% 閃避值', cn: '该装备的闪避值提高 {0}%', stats: { ids: ['local_evasion_rating_+%'], variants: [{ condition: '1|#', handlers: '', placeholders: ['%', '{0}'] }, { condition: '#|-1', handlers: 'negate 1', placeholders: ['%', '{0}'] }] } },
+    { table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_fire_damage_resistance_%', field: 'variant:0', en: '{0:+d}% to Fire Resistance', kind: 'stat', sourceHash: 'c3fb6745a2fe34dcccbecd88ba7e784ef7df28f6a1c2eb77e3e1ff56e34913be', tw: '{0:+d}% 火焰抗性', cn: '{0:+d}% 火焰抗性', stats: { ids: ['base_fire_damage_resistance_%'], variants: [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }] } },
+    { table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_cold_damage_resistance_%', field: 'variant:0', en: '{0:+d}% to Cold Resistance', kind: 'stat', sourceHash: 'a74fac06880f9b5e4d297cf2d9b28e58719a544b81d6d7c9d8d6c24bc56dbb33', tw: '{0:+d}% 冰冷抗性', cn: '{0:+d}% 冰霜抗性', stats: { ids: ['base_cold_damage_resistance_%'], variants: [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }] } },
+    { table: 'metadata/statdescriptions/stat_descriptions.csd', id: 'base_chaos_damage_resistance_%', field: 'variant:0', en: '{0:+d}% to Chaos Resistance', kind: 'stat', sourceHash: '3d056a22733e4d970bc7f6ed8233da07d57a33b364b48de015ebd6e64573b0a7', tw: '{0:+d}% 混沌抗性', cn: '{0:+d}% 混沌抗性', stats: { ids: ['base_chaos_damage_resistance_%'], variants: [{ condition: '#', handlers: '', placeholders: ['%', '{0:+d}'] }] } }
+  ]
+
+  const cnCheck = fixture(bundled, velourEntries)
+  const { model } = await cnCheck.service.check({ text: velourGlovesText, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.equal(model.identity.type, 'Velour Gloves')
+  assert.equal(model.identity.category, 'armour.gloves')
+  assert.deepEqual(model.unknownStats, [])
+  assert.deepEqual(model.stats.map(stat => [stat.id, stat.values]), [
+    ['explicit.stat_53045048', [118]],
+    ['explicit.stat_3299347043', [116]],
+    ['crafted.stat_124859000', [57]],
+    ['explicit.stat_3372524247', [44]],
+    ['explicit.stat_4220027924', [47]],
+    ['explicit.stat_2923486259', [30]]
+  ])
+  assert.equal(cnCheck.searches[0].query.stats.flatMap(group => group.filters).length, 6)
+
+  const autoCheck = fixture(bundled, velourEntries)
+  await autoCheck.service.check({ text: velourGlovesText, league: 'Covens', options: { initialSelection: 'auto' } })
+  assert.equal(autoCheck.searches[0].query.filters.type_filters.filters.category.option, 'armour.gloves')
+  assert.equal(autoCheck.searches[0].query.filters.armour_filters.filters.ev.min, 983)
+
+  const twText = velourGlovesText
+    .replace('物品类别: 手套', '物品種類: 手套')
+    .replace('丝绒手套', '絲絨手套')
+    .replace('品质:', '品質:')
+    .replace('闪避值: 983', '閃避值: 983')
+    .replace('点闪避值', '點閃避值')
+    .replace('该装备的闪避值提高 57(56-74)%', '增加 57(56-74)% 閃避值')
+    .replace('冰霜抗性', '冰冷抗性')
+  const twCheck = fixture(bundled, velourEntries)
+  const twResult = await twCheck.service.check({ text: twText, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.equal(twResult.model.identity.type, 'Velour Gloves')
+  assert.deepEqual(JSON.parse(JSON.stringify(twCheck.searches[0])), JSON.parse(JSON.stringify(cnCheck.searches[0])))
+
+  const { service } = fixture(bundled, velourEntries)
+  const velvetRare = '物品类别: 手套\n稀 有 度: 稀有\n虚空之握\n丝绒手套\n--------\n能量护盾: 25\n--------\n物品等级: 80'
+  assert.equal(service.parse(velvetRare).identity.type, 'Velvet Gloves')
+
+  const velvetUnid = '物品类别: 手套\n稀 有 度: 传奇\n丝绒手套\n--------\n能量护盾: 12\n--------\n物品等级: 80\n--------\n未鉴定'
+  const unidModel = service.parse(velvetUnid)
+  assert.equal(unidModel.identity.type, 'Velvet Gloves')
+  assert.equal(unidModel.identityResolution.required, true)
+  assert.deepEqual(unidModel.identityResolution.candidates.map(c => c.name), ["Doedre's Malevolence", "Doedre's Tenure"])
+
+  const magicVelour = '物品类别: 手套\n稀 有 度: 魔法\n相位的 丝绒手套\n--------\n闪避值: 498 (augmented)\n--------\n物品等级: 85\n--------\n{ 前缀属性 "相位的" (等阶：2)— 防禦,閃避 }\n+118(102-120) 点闪避值'
+  assert.equal(service.parse(magicVelour).identity.type, 'Velour Gloves')
+
+  const superiorVelour = '物品类别: 手套\n稀 有 度: 普通\n精良的 丝绒手套\n--------\n品质: +20% (augmented)\n闪避值: 450 (augmented)\n--------\n物品等级: 85'
+  assert.equal(service.parse(superiorVelour).identity.type, 'Velour Gloves')
+
+  const bothDefences = '物品类别: 手套\n稀 有 度: 稀有\n魔像 神力\n丝绒手套\n--------\n闪避值: 500\n能量护盾: 20\n--------\n物品等级: 85'
+  await assert.rejects(service.check({ text: bothDefences, league: 'Covens' }), { code: 'LOCALIZATION_AMBIGUOUS' })
+
+  const missingDefences = '物品类别: 手套\n稀 有 度: 稀有\n魔像 神力\n丝绒手套\n--------\n物品等级: 85'
+  await assert.rejects(service.check({ text: missingDefences, league: 'Covens' }), { code: 'LOCALIZATION_AMBIGUOUS' })
+
+  const sameDefenceClass = '物品类别: 手套\n稀 有 度: 稀有\n风暴之握\n丝绸手套\n--------\n能量护盾: 52\n--------\n物品等级: 80'
+  await assert.rejects(service.check({ text: sameDefenceClass, league: 'Covens' }), { code: 'LOCALIZATION_AMBIGUOUS' })
+
+  const unsignedEntries = velourEntries.map(entry => entry.en === 'Velour Gloves' ? { ...entry, sourceHash: undefined } : entry)
+  await assert.rejects(fixture(bundled, unsignedEntries).service.check({ text: velourGlovesText, league: 'Covens' }), { code: 'LOCALIZATION_AMBIGUOUS' })
+})
+
 test('武器重复类别、多段元素伤害增幅、宝石与珠宝需求标注、珠宝范围限制及魔符阶级均正确解析', async () => {
   const { service } = fixture()
   for (const [cls, base, expectedType] of [
@@ -999,7 +1077,7 @@ test('切换账号或赛季后丢弃手动查询迟到结果，不覆盖新查�
   const pending = []
   const watchers = []
   const api = { priceCheck: { checkText: () => new Promise(resolve => pending.push(resolve)), closeOverlay: async () => ({ success: true }) } }
-  const context = vm.createContext({ ref: value => ({ value }), watch: (_source, callback) => watchers.push(callback), onMounted() {}, onBeforeUnmount() {},
+  const context = vm.createContext({ ref: value => ({ value }), watch: (_source, callback) => watchers.push(callback), onMounted() {}, onDeactivated() {}, onBeforeUnmount() {},
     usePoeAccountStore: () => ({ status: { authenticated: true }, settings: { league: 'Standard' } }), electronApi: api, ElMessage: {} })
   vm.runInContext(`${script}\nglobalThis.ui = { search, result, busy }`, context)
   const first = context.ui.search()
@@ -1069,7 +1147,7 @@ test('手动页面目录替换后清除旧结果并丢弃迟到查询，刷新�
     retryCatalog: async () => ({ success: false, error: { message: 'offline' } }),
     getStatus: async () => ({ success: true, data: { catalog: current } })
   } }
-  const context = vm.createContext({ ref: value => ({ value }), watch() {}, onMounted() {}, onBeforeUnmount() {},
+  const context = vm.createContext({ ref: value => ({ value }), watch() {}, onMounted() {}, onDeactivated() {}, onBeforeUnmount() {},
     usePoeAccountStore: () => ({ settings: { league: 'Covens' } }), electronApi: api, ElMessage: {} })
   vm.runInContext(`${script}\nglobalThis.ui = { search, refreshCatalog, readStatus, catalog, result, busy, error }`, context)
   const ui = context.ui
@@ -1100,7 +1178,7 @@ test('较早的状态响应不能覆盖刷新后的目录或取消新查询', as
     retryCatalog: async () => ({ success: true, data: { generatedAt: 'new' } }),
     checkText: () => new Promise(resolve => { completeQuery = resolve })
   } }
-  const context = vm.createContext({ ref: value => ({ value }), watch() {}, onMounted() {}, onBeforeUnmount() {},
+  const context = vm.createContext({ ref: value => ({ value }), watch() {}, onMounted() {}, onDeactivated() {}, onBeforeUnmount() {},
     usePoeAccountStore: () => ({ settings: { league: 'Covens' } }), electronApi: api, ElMessage: {} })
   vm.runInContext(`${script}\nglobalThis.ui = { search, readStatus, refreshCatalog, catalog, result, busy }`, context)
   const ui = context.ui
@@ -1123,7 +1201,7 @@ async function identityPage(api) {
   const watchers = []
   const disposers = []
   const account = { status: { authenticated: true, accountName: 'fixture-account' }, settings: { league: 'Standard' } }
-  const context = vm.createContext({ ref: value => ({ value }), watch: (_source, callback) => watchers.push(callback), onMounted() {}, onBeforeUnmount: callback => disposers.push(callback),
+  const context = vm.createContext({ ref: value => ({ value }), watch: (_source, callback) => watchers.push(callback), onMounted() {}, onDeactivated() {}, onBeforeUnmount: callback => disposers.push(callback),
     usePoeAccountStore: () => account, electronApi: api, ElMessage: {} })
   vm.runInContext(`${script}\nglobalThis.ui = { search, resolveIdentity, applyCatalog, text, catalog, result, busy, error }`, context)
   return { source, ui: context.ui, invalidate: () => watchers[0](), dispose: () => disposers[0]() }

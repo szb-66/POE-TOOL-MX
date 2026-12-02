@@ -6,6 +6,7 @@ import { currentServer } from '@/utils/serverContext.js'
 import { createFaustusConfigRepository, createFaustusRunSnapshot } from '../../../shared/faustusConfig.js'
 import {
   FAUSTUS_CURRENCY,
+  createFaustusWithdrawRule,
   getFaustusWithdrawOverlapHint,
   normalizeFaustusConfig,
   validateFaustusConfig
@@ -81,6 +82,31 @@ export const useFaustusStore = defineStore('faustus', () => {
     updateConfig({
       autoWithdraw: { ...config.value.autoWithdraw, ...patch }
     }, { sortBands: false })
+  }
+
+  function setAutoWithdrawEnabled(enabled) {
+    const nextEnabled = Boolean(enabled)
+    const currentRules = Array.isArray(config.value.autoWithdraw?.rules) ? config.value.autoWithdraw.rules : []
+    const rules = nextEnabled && currentRules.length === 0
+      ? [createFaustusWithdrawRule()]
+      : currentRules
+    updateAutoWithdraw({ enabled: nextEnabled, rules })
+  }
+
+  function addWithdrawRule(overrides = {}) {
+    const currentRules = Array.isArray(config.value.autoWithdraw?.rules) ? config.value.autoWithdraw.rules : []
+    updateAutoWithdraw({ rules: [...currentRules, createFaustusWithdrawRule(overrides)] })
+  }
+
+  function updateWithdrawRule(index, patch) {
+    const currentRules = Array.isArray(config.value.autoWithdraw?.rules) ? config.value.autoWithdraw.rules : []
+    const rules = currentRules.map((item, itemIndex) => (itemIndex === index ? { ...item, ...patch } : item))
+    updateAutoWithdraw({ rules })
+  }
+
+  function removeWithdrawRule(index) {
+    const currentRules = Array.isArray(config.value.autoWithdraw?.rules) ? config.value.autoWithdraw.rules : []
+    updateAutoWithdraw({ rules: currentRules.filter((_item, itemIndex) => itemIndex !== index) })
   }
 
   function updateMaxPrice(patch) {
@@ -223,7 +249,8 @@ export const useFaustusStore = defineStore('faustus', () => {
   return {
     config, state, logs, busy, validation, withdrawOverlapHint, running,
     isInternational, dcRate, hasPendingAutoDcRate,
-    updateConfig, updateManualChaosPerDivine, updateAutoWithdraw, updateMaxPrice,
+    updateConfig, updateManualChaosPerDivine, updateAutoWithdraw, setAutoWithdrawEnabled,
+    addWithdrawRule, updateWithdrawRule, removeWithdrawRule, updateMaxPrice,
     syncInternationalDcRate, applyFetchedDcRate, selectDcRateLeague,
     updateBand, addBand, removeBand,
     calibrateGrid, start, stop, connect, disconnect

@@ -605,7 +605,10 @@ onMounted(() => {
   loadPuzzleEvidenceSummary()
 })
 
-watch(() => route.query.feedbackId, (id) => { void focusFeedbackFromQuery(id) }, { immediate: true })
+watch(() => route.query.feedbackId, (id) => {
+  if (route.path !== '/settings') return
+  void focusFeedbackFromQuery(id)
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   conversationRequestId += 1

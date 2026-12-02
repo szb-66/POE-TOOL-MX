@@ -32,24 +32,24 @@
 
     <el-scrollbar ref="settingsScrollbar" class="primary-page__scroll">
       <div class="settings-content primary-page__content">
-        <GeneralSettingsPanel v-show="activeTab === 'general'" />
+        <GeneralSettingsPanel v-if="visitedTabs.has('general')" v-show="activeTab === 'general'" />
 
-        <div v-show="activeTab === 'detection'" class="settings-tab-panel settings-panel settings-panel--detection">
+        <div v-if="visitedTabs.has('detection')" v-show="activeTab === 'detection'" class="settings-tab-panel settings-panel settings-panel--detection">
           <InterfaceDetectionSettings />
           <StashTabSelectionSettings />
         </div>
 
-        <AutomationSettingsPanel v-show="activeTab === 'automation'" />
+        <AutomationSettingsPanel v-if="visitedTabs.has('automation')" v-show="activeTab === 'automation'" />
 
-        <SystemSettingsPanel v-show="activeTab === 'system'" />
+        <SystemSettingsPanel v-if="visitedTabs.has('system')" v-show="activeTab === 'system'" />
 
-        <OverlaySettingsPanel ref="overlayPanelRef" v-show="activeTab === 'overlay'" />
+        <OverlaySettingsPanel v-if="visitedTabs.has('overlay')" ref="overlayPanelRef" v-show="activeTab === 'overlay'" />
 
-        <div v-show="activeTab === 'feedback'" class="settings-tab-panel settings-panel settings-panel--feedback">
+        <div v-if="visitedTabs.has('feedback')" v-show="activeTab === 'feedback'" class="settings-tab-panel settings-panel settings-panel--feedback">
           <FeedbackSettings />
         </div>
 
-        <div v-show="activeTab === 'about'" class="settings-tab-panel settings-panel settings-panel--about">
+        <div v-if="visitedTabs.has('about')" v-show="activeTab === 'about'" class="settings-tab-panel settings-panel settings-panel--about">
           <div class="section-header">
             <h3 class="section-title">关于流放助手</h3>
           </div>
@@ -67,7 +67,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Refresh, TopRight } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
@@ -85,13 +85,13 @@ import { electronApi } from '@/api/electron'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { SETTINGS_TABS, resolveSettingsTab } from '@/router/settingsNavigation'
 import { resetApplicationSettings } from './settingsReset.js'
-import InterfaceDetectionSettings from './InterfaceDetectionSettings.vue'
-import StashTabSelectionSettings from './StashTabSelectionSettings.vue'
-import FeedbackSettings from './FeedbackSettings.vue'
 import GeneralSettingsPanel from './panels/GeneralSettingsPanel.vue'
-import AutomationSettingsPanel from './panels/AutomationSettingsPanel.vue'
-import SystemSettingsPanel from './panels/SystemSettingsPanel.vue'
-import OverlaySettingsPanel from './panels/OverlaySettingsPanel.vue'
+const InterfaceDetectionSettings = defineAsyncComponent(() => import('./InterfaceDetectionSettings.vue'))
+const StashTabSelectionSettings = defineAsyncComponent(() => import('./StashTabSelectionSettings.vue'))
+const FeedbackSettings = defineAsyncComponent(() => import('./FeedbackSettings.vue'))
+const AutomationSettingsPanel = defineAsyncComponent(() => import('./panels/AutomationSettingsPanel.vue'))
+const SystemSettingsPanel = defineAsyncComponent(() => import('./panels/SystemSettingsPanel.vue'))
+const OverlaySettingsPanel = defineAsyncComponent(() => import('./panels/OverlaySettingsPanel.vue'))
 import packageConfig from '../../../package.json'
 
 const PROJECT_URL = 'https://github.com/szb-66/POE-TOOL-MX'
@@ -109,11 +109,13 @@ const feedbackRepliesStore = useFeedbackRepliesStore()
 
 const SETTINGS_TAB_STORAGE_KEY = 'settings.activeTab'
 const activeTab = ref(readPersistentTab(SETTINGS_TAB_STORAGE_KEY, SETTINGS_TABS, 'general'))
+const visitedTabs = reactive(new Set([activeTab.value]))
 const settingsScrollbar = ref(null)
 const overlayPanelRef = ref(null)
 
 function handleTabChange(tab) {
   const nextTab = writePersistentTab(SETTINGS_TAB_STORAGE_KEY, tab, SETTINGS_TABS, 'general')
+  visitedTabs.add(nextTab)
   activeTab.value = nextTab
   if (resolveSettingsTab(route.query.tab) !== nextTab) {
     void router.replace({ path: route.path, query: { ...route.query, tab: nextTab }, hash: route.hash })
@@ -122,8 +124,11 @@ function handleTabChange(tab) {
 }
 
 watch(() => route.query.tab, (tab) => {
+  if (route.path !== '/settings') return
   const requestedTab = resolveSettingsTab(tab)
-  if (!requestedTab || requestedTab === activeTab.value) return
+  if (!requestedTab) return
+  visitedTabs.add(requestedTab)
+  if (requestedTab === activeTab.value) return
   activeTab.value = writePersistentTab(
     SETTINGS_TAB_STORAGE_KEY,
     requestedTab,

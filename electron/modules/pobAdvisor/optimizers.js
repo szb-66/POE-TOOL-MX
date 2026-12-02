@@ -1,0 +1,381 @@
+import { evaluateConstraints } from './constraintGuard.js'
+import { pobLocalizer } from './localizer.js'
+import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
+
+const OIL_LABELS = {
+  ClearOil: '清澈圣油',
+  SepiaOil: '琥珀圣油',
+  AmberOil: '翠绿圣油',
+  VerdantOil: '靛蓝圣油',
+  TealOil: '青色圣油',
+  AzureOil: '蔚蓝圣油',
+  IndigoOil: '绀青圣油',
+  VioletOil: '紫色圣油',
+  CrimsonOil: '猩红圣油',
+  BlackOil: '漆黑圣油',
+  OpalescentOil: '乳白圣油',
+  SilverOil: '白银圣油',
+  GoldenOil: '黄金圣油',
+  TaintedOil: '污秽圣油',
+  ReflectiveOil: '反射圣油'
+}
+
+const OIL_COST_TIER_LABELS = {
+  low: '低成本圣油',
+  mid: '中等成本圣油',
+  high: '高成本（含金/银油）'
+}
+
+function formatRecipe(recipe) {
+  if (!Array.isArray(recipe) || !recipe.length) return ''
+  return recipe.map(oil => OIL_LABELS[oil] || oil).join(' + ')
+}
+
+function buildItemId(prefix, parts) {
+  return `${prefix}:${parts.map(p => String(p ?? '').replace(/[^a-zA-Z0-9_-]/g, '_')).join(':')}`
+}
+
+function localizedGemTitle(item) {
+  const fromZh = pobLocalizer.skill(item.fromGem)
+  const toZh = pobLocalizer.skill(item.toGem)
+  const isMain = item.isMainGroup !== false
+  const groupTag = !isMain && item.groupLabel ? `[${pobLocalizer.skill(item.groupLabel)}] ` : ''
+  if (item.kind === 'quality20') return `${groupTag}${fromZh} 品质升至 20%`
+  if (item.kind === 'levelMax') return `${groupTag}${fromZh} 升至 ${item.toLevel}/20`
+  if (item.kind === 'level21') return `${groupTag}${fromZh} 升至 21/20`
+  if (item.kind === 'quality23') return `${groupTag}${fromZh} 升至 ${item.toLevel}/23`
+  if (item.kind === 'awakened') return `${groupTag}升级为 ${toZh} (${item.toLevel}/${item.toQuality})`
+  if (item.kind === 'replaceSupport') return `辅助替换：${fromZh} → ${toZh} (${item.toLevel || 20}/${item.toQuality ?? 20})`
+  return `${groupTag}${toZh} (${item.toLevel}/${item.toQuality})`
+}
+
+function localizeTreeMap(rawTreeMap) {
+  if (!rawTreeMap || !Array.isArray(rawTreeMap.nodes) || !rawTreeMap.nodes.length) return null
+  return {
+    bounds: rawTreeMap.bounds || null,
+    classStarts: (rawTreeMap.classStarts || []).map(cls => ({
+      id: cls.id,
+      nameEn: cls.name || '',
+      nameZh: pobLocalizer.className(cls.name) || cls.name || '',
+      x: cls.x,
+      y: cls.y,
+      isActive: Boolean(cls.isActive)
+    })),
+    nodes: rawTreeMap.nodes.map(node => ({
+      id: node.id,
+      x: node.x,
+      y: node.y,
+      nameEn: node.name || '',
+      nameZh: node.type === 'ClassStart'
+        ? (pobLocalizer.className(node.name) || node.name || '')
+        : pobLocalizer.passive(node.name),
+      type: node.type || 'Normal',
+      alloc: Boolean(node.alloc),
+      cluster: Boolean(node.cluster),
+      stats: (node.stats || []).map(s => pobLocalizer.modLine(s))
+    })),
+    edges: (rawTreeMap.edges || []).map(edge => ({
+      a: edge.a,
+      b: edge.b,
+      alloc: Boolean(edge.alloc)
+    }))
+  }
+}
+
+function sortByPassedAndEffectiveScore(a, b) {
+  if (Boolean(b.passed) !== Boolean(a.passed)) return Number(b.passed) - Number(a.passed)
+  const ea = a.effectiveScore ?? a.score ?? 0
+  const eb = b.effectiveScore ?? b.score ?? 0
+  if (eb !== ea) return eb - ea
+  return (b.score ?? 0) - (a.score ?? 0)
+}
+
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress } = {}) {
+  const objective = preferences?.objective || 'balanced'
+
+  // 1. All-skill-group gem upgrades & protected support replacements
+  onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石与强辅提升…' })
+  const gemsRaw = await runtime.call('optimizeGems', {
+    groupIndex: snapshot.summary.mainSocketGroup,
+    objective
+  }, { signal })
+
+  const gemCards = []
+  for (const item of [...(gemsRaw.upgrades || []), ...(gemsRaw.replacements || [])]) {
+    const check = evaluateConstraints({
+      before: item.before,
+      after: item.after,
+      delta: item.delta,
+      preferences
+    })
+    if (check.score <= 0.2 && check.passed) continue
+    const fromZh = pobLocalizer.skill(item.fromGem)
+    const toZh = pobLocalizer.skill(item.toGem)
+    const isMainGroup = item.isMainGroup !== false
+    const groupLabelZh = item.groupLabel ? pobLocalizer.skill(item.groupLabel) : ''
+    const subtitleParts = []
+    if (!isMainGroup && groupLabelZh) {
+      subtitleParts.push(`技能组：${groupLabelZh}`)
+    }
+    if (item.kind === 'replaceSupport') {
+      subtitleParts.push(`替换原辅助「${fromZh}」`)
+    } else {
+      subtitleParts.push(`${fromZh} (${item.fromLevel}/${item.fromQuality}) → ${toZh} (${item.toLevel}/${item.toQuality})`)
+    }
+    gemCards.push({
+      id: buildItemId('gem', [item.kind, item.groupIndex, item.gemIndex, item.toGem, item.toLevel, item.toQuality]),
+      category: 'gem',
+      subType: item.kind,
+      groupIndex: item.groupIndex,
+      groupLabel: groupLabelZh,
+      isMainGroup,
+      title: localizedGemTitle(item),
+      subtitle: subtitleParts.join(' · '),
+      delta: item.delta,
+      score: check.score,
+      effectiveScore: check.effectiveScore ?? check.score,
+      mechanicPenalty: check.mechanicPenalty || 0,
+      passed: check.passed,
+      violations: check.violations,
+      warnings: check.warnings,
+      patch: item.patch
+    })
+  }
+  gemCards.sort(sortByPassedAndEffectiveScore)
+
+  // 2. Amulet anoints (objective-aware + pre-filtered in Lua + oil cost tier)
+  onProgress?.({ phase: 'anoints', percent: 54, message: '正在用 PoB 全量遍历项链涂油方案…' })
+  const anointRaw = await runtime.call('optimizeAnoints', { limit: 12, objective }, { signal })
+  const currentAnointZh = anointRaw.currentAnoint ? pobLocalizer.passive(anointRaw.currentAnoint) : null
+  const anointCards = []
+  for (const item of anointRaw.candidates || []) {
+    const check = evaluateConstraints({
+      before: item.before,
+      after: item.after,
+      delta: item.delta,
+      preferences
+    })
+    const nodeZh = pobLocalizer.passive(item.nodeName)
+    const oilCostTier = item.oilCostTier || ''
+    const oilCostLabel = OIL_COST_TIER_LABELS[oilCostTier] || ''
+    anointCards.push({
+      id: buildItemId('anoint', [item.nodeId, item.nodeName]),
+      category: 'anoint',
+      title: `项链涂油：${nodeZh}`,
+      subtitle: [
+        currentAnointZh ? `替换当前「${currentAnointZh}」` : '当前未涂油',
+        formatRecipe(item.recipe) ? `配方：${formatRecipe(item.recipe)}` : '',
+        oilCostLabel
+      ].filter(Boolean).join(' · '),
+      stats: (item.stats || []).map(s => pobLocalizer.modLine(s)),
+      recipe: item.recipe || [],
+      recipeLabel: formatRecipe(item.recipe),
+      oilCostTier,
+      oilCostLabel,
+      delta: item.delta,
+      score: check.score,
+      effectiveScore: check.effectiveScore ?? check.score,
+      mechanicPenalty: check.mechanicPenalty || 0,
+      passed: check.passed,
+      violations: check.violations,
+      warnings: check.warnings,
+      patch: item.patch
+    })
+  }
+  anointCards.sort(sortByPassedAndEffectiveScore)
+
+  // 3. Deep passive tree optimizer (mastery swaps, multi-step BFS, branch pruning, dual-layer mechanic guard)
+  onProgress?.({ phase: 'passives', percent: 72, message: '正在用 PoB 深度计算专精切换、多步寻路与天赋分支重组…' })
+  const passiveRaw = await runtime.call('analyzePassiveNodes', { limit: 8, objective }, { signal })
+  const passiveCards = []
+
+  // 3a. Mastery swaps (0 passive point cost)
+  for (const mSwap of passiveRaw.masterySwaps || []) {
+    const check = evaluateConstraints({
+      before: mSwap.before,
+      after: mSwap.after,
+      delta: mSwap.delta,
+      preferences
+    })
+    const nodeZh = pobLocalizer.passive(mSwap.nodeName)
+    const oldStatsZh = (mSwap.oldStats || []).map(s => pobLocalizer.modLine(s))
+    const newStatsZh = (mSwap.newStats || []).map(s => pobLocalizer.modLine(s))
+    passiveCards.push({
+      id: buildItemId('passive-mastery', [mSwap.nodeId, mSwap.effectId]),
+      category: 'passive',
+      subType: 'mastery',
+      pointCost: 0,
+      nodeId: mSwap.nodeId,
+      oldStats: oldStatsZh,
+      newStats: newStatsZh,
+      title: `专精切换（${nodeZh}）：${newStatsZh[0] || '新专精效果'}`,
+      subtitle: oldStatsZh.length
+        ? `0 天赋点消耗 · 原效果：${oldStatsZh[0]}`
+        : '0 天赋点消耗 · 同轮盘专精切换',
+      delta: mSwap.delta,
+      score: check.score,
+      effectiveScore: check.effectiveScore ?? check.score,
+      mechanicPenalty: check.mechanicPenalty || 0,
+      passed: check.passed,
+      violations: check.violations,
+      warnings: check.warnings,
+      patch: mSwap.patch
+    })
+  }
+
+  // 3b. Single-node swaps & multi-point branch reorganization (including soft synergy tradeoffs)
+  for (const swap of passiveRaw.swaps || []) {
+    const removedSynergy = Array.isArray(swap.tradeoffNodes) && swap.tradeoffNodes.length
+      ? swap.tradeoffNodes
+      : (swap.tradeoffKeystone ? [swap.tradeoffKeystone] : undefined)
+    const check = evaluateConstraints({
+      before: swap.before,
+      after: swap.after,
+      delta: swap.delta,
+      removedSynergyKeystones: removedSynergy,
+      preferences
+    })
+    const removeZh = pobLocalizer.passive(swap.removeNode)
+    const addZh = pobLocalizer.passive(swap.addNode)
+    const pointsFreed = Number(swap.pointsFreed) || (swap.patch?.removeNodeIds?.length || 1)
+    const pointCost = Number(swap.pointCost) || (swap.patch?.addNodeIds?.length || 1)
+    const isMulti = pointsFreed > 1 || pointCost > 1
+    const isTradeoff = Boolean(swap.isTradeoff || (check.removedSynergyKeystones?.length > 0))
+    const tradeoffName = swap.tradeoffKeystone || check.removedSynergyKeystones?.[0] || ''
+    const tradeoffNameZh = tradeoffName ? pobLocalizer.passive(tradeoffName) : ''
+
+    const removeListZh = Array.isArray(swap.removeNodes) && swap.removeNodes.length
+      ? swap.removeNodes.map(n => pobLocalizer.passive(n)).join(' / ')
+      : removeZh
+    const savedPoints = Math.max(0, pointsFreed - pointCost)
+    const subtitleParts = []
+    if (isMulti) {
+      subtitleParts.push(`退 ${pointsFreed} 点（${removeListZh}）→ 投入 ${pointCost} 点`)
+      if (savedPoints > 0) subtitleParts.push(`还净省 ${savedPoints} 点`)
+    } else {
+      subtitleParts.push('不增加总天赋点，1 点后悔石净赚提升')
+    }
+    if (isTradeoff && tradeoffNameZh) {
+      subtitleParts.push(`涉及机制权衡「${tradeoffNameZh}」`)
+    }
+
+    const addIds = swap.patch?.addNodeIds || []
+    const targetNodeId = addIds.length ? addIds[addIds.length - 1] : null
+
+    passiveCards.push({
+      id: buildItemId('passive-swap', [...(swap.patch?.removeNodeIds || []), ...addIds]),
+      category: 'passive',
+      subType: isMulti ? 'branchSwap' : 'swap',
+      pointsFreed,
+      pointCost,
+      targetNodeId,
+      isTradeoff,
+      tradeoffKeystone: tradeoffName,
+      tradeoffKeystoneZh: tradeoffNameZh,
+      title: isMulti
+        ? `天赋分支重组（退 ${pointsFreed} 点 → 点「${addZh}」）`
+        : `天赋改点：退「${removeZh}」→ 点「${addZh}」`,
+      subtitle: subtitleParts.join(' · '),
+      delta: swap.delta,
+      score: check.score,
+      effectiveScore: check.effectiveScore ?? check.score,
+      mechanicPenalty: check.mechanicPenalty || 0,
+      passed: check.passed,
+      violations: check.violations,
+      warnings: check.warnings,
+      patch: targetNodeId != null ? { ...swap.patch, targetNodeId } : swap.patch
+    })
+  }
+
+  // 3c. 1~4 step BFS multi-point upgrade paths (notables, jewel sockets, unallocated masteries)
+  for (const nextNode of (passiveRaw.bestNextNodes || []).slice(0, 8)) {
+    const check = evaluateConstraints({
+      before: nextNode.before,
+      after: nextNode.after,
+      delta: nextNode.delta,
+      preferences
+    })
+    const nodeZh = pobLocalizer.passive(nextNode.nodeName)
+    const statsZh = (nextNode.stats || []).map(s => pobLocalizer.modLine(s))
+    const pathNodeIds = Array.isArray(nextNode.pathNodeIds) && nextNode.pathNodeIds.length
+      ? nextNode.pathNodeIds
+      : (nextNode.patch?.addNodeIds || [nextNode.nodeId])
+    const pointCost = Number(nextNode.pointCost) || pathNodeIds.length || 1
+    const gainPerPoint = nextNode.gainPerPoint != null
+      ? Number(nextNode.gainPerPoint)
+      : Number((check.score / Math.max(1, pointCost)).toFixed(2))
+    const isMultiStep = pointCost > 1
+    const isMasteryTarget = nextNode.nodeType === 'Mastery'
+
+    const title = isMasteryTarget
+      ? `升级加点（需 ${pointCost} 点）：点亮专精「${nodeZh}」`
+      : (isMultiStep
+          ? `升级加点（需 ${pointCost} 点）：走向「${nodeZh}」`
+          : `升级加点推荐：${nodeZh}`)
+    const subtitleParts = []
+    if (isMultiStep) subtitleParts.push(`每点平均收益 +${gainPerPoint}`)
+    if (statsZh.length) subtitleParts.push(statsZh.slice(0, 2).join('；'))
+    else subtitleParts.push(isMultiStep ? `${pointCost} 步可达高价值大点` : '相邻可达高性价比天赋点')
+
+    passiveCards.push({
+      id: buildItemId('passive-next', [nextNode.nodeId, nextNode.effectId || '']),
+      category: 'passive',
+      subType: isMultiStep ? 'multiNext' : 'next',
+      nodeId: nextNode.nodeId,
+      nodeType: nextNode.nodeType || 'Notable',
+      pointCost,
+      gainPerPoint,
+      pathNodeIds,
+      targetNodeId: nextNode.nodeId,
+      title,
+      subtitle: subtitleParts.join(' · '),
+      delta: nextNode.delta,
+      score: check.score,
+      effectiveScore: check.effectiveScore ?? check.score,
+      mechanicPenalty: check.mechanicPenalty || 0,
+      passed: check.passed,
+      violations: check.violations,
+      warnings: check.warnings,
+      patch: nextNode.patch
+    })
+  }
+  passiveCards.sort(sortByPassedAndEffectiveScore)
+
+  // 4. Three-stage marginal slot stat weights + slotGap + unique mechanic classification
+  onProgress?.({ phase: 'weights', percent: 86, message: '正在用 PoB 分析各槽位脱装缺口与边际词缀权重…' })
+  const slotWeightsRaw = await runtime.call('computeSlotStatWeights', {
+    objective
+  }, { signal })
+
+  const localizedSlots = await enrichSlotWeightsWithCurrentMods(
+    (slotWeightsRaw.slots || []).map(slot => ({
+      ...slot,
+      slotGap: slot.slotGap || null,
+      hasUniqueMechanic: Boolean(slot.hasUniqueMechanic),
+      uniqueMechanicReason: slot.uniqueMechanicReason || '',
+      baseNameZh: pobLocalizer.itemName(slot.baseName),
+      itemNameZh: slot.isUnique
+        ? pobLocalizer.itemName(slot.itemName)
+        : (slot.itemName ? pobLocalizer.itemName(slot.itemName) : pobLocalizer.itemName(slot.baseName))
+    })),
+    snapshot.slots || []
+  )
+
+  const localizedTreeMap = localizeTreeMap(passiveRaw.treeMap)
+
+  return {
+    gems: gemCards,
+    anoints: {
+      currentAnoint: currentAnointZh,
+      items: anointCards
+    },
+    passives: {
+      items: passiveCards,
+      weakNodes: passiveRaw.weakNodes || [],
+      bestNextNodes: passiveRaw.bestNextNodes || [],
+      masterySwaps: passiveRaw.masterySwaps || [],
+      treeMap: localizedTreeMap
+    },
+    slotWeights: localizedSlots
+  }
+}

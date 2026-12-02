@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { createHash } from 'node:crypto'
 import { crc32 } from 'node:zlib'
 import { relativePath } from './files.js'
+import { parseCodeloadArchiveUrl, createZipStreamMeter, resolveGithubArchiveUncompressedTotal } from './archiveProgress.js'
 
 let cachedCheerioLoad = null
 async function loadHtmlParser() {
@@ -99,23 +100,80 @@ export async function resolveRelease(component, { signal } = {}) {
   return { version, url: `${GITHUB}${asset.attr('href')}`, digest }
 }
 
-export async function download(release, destination, onProgress = () => {}, { signal } = {}) {
+export async function download(release, destination, onProgress = () => {}, { signal, resolveArchiveTotal = resolveGithubArchiveUncompressedTotal } = {}) {
   signal = combinedSignal(signal, 15 * 60 * 1000)
-  const response = await fetch(release.url, { signal, headers: { 'User-Agent': headers['User-Agent'] } })
-  if (!response.ok || !response.body) throw new Error(`安装包下载失败（HTTP ${response.status}）`)
-  const total = Number(response.headers.get('content-length')) || 0
+  const archiveRef = parseCodeloadArchiveUrl(release.url)
+  const sizeController = archiveRef ? new AbortController() : null
+  const onParentAbort = () => sizeController?.abort(signal.reason)
+  let resolvedUncompressedTotal = 0
+  let completed = false
   let received = 0
-  const hash = createHash('sha256')
-  const meter = new Transform({ transform(chunk, _encoding, callback) {
-    received += chunk.length
-    if (received > 2 * 1024 ** 3) return callback(new Error('安装包超过大小限制'))
-    hash.update(chunk)
-    onProgress({ received, total, unit: 'bytes', percent: total ? Math.min(99, Math.floor(received / total * 100)) : null })
-    callback(null, chunk)
-  } })
-  await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(destination, { flags: 'wx' }), { signal })
-  if (release.digest && release.digest !== `sha256:${hash.digest('hex')}`) throw new Error('安装包校验失败')
-  onProgress({ received, total: total || received, unit: 'bytes', percent: 100 })
+  let total = 0
+  let maxPercent = -1
+  let zipMeter = null
+  let emitProgress = () => {}
+
+  if (sizeController) {
+    if (signal.aborted) sizeController.abort(signal.reason)
+    else signal.addEventListener('abort', onParentAbort, { once: true })
+    resolveArchiveTotal(archiveRef, { signal: sizeController.signal }).then(uncompressedTotal => {
+      if (completed || signal.aborted || total > 0 || !(uncompressedTotal > 0)) return
+      resolvedUncompressedTotal = uncompressedTotal
+      if (received > 0) emitProgress()
+    }).catch(() => {})
+  }
+
+  try {
+    const response = await fetch(release.url, { signal, headers: { 'User-Agent': headers['User-Agent'] } })
+    if (!response.ok || !response.body) throw new Error(`安装包下载失败（HTTP ${response.status}）`)
+    total = Number(response.headers.get('content-length')) || 0
+    if (total > 0) sizeController?.abort()
+    else if (archiveRef) zipMeter = createZipStreamMeter()
+
+    const hash = createHash('sha256')
+    const samples = [{ time: Date.now(), bytes: 0 }]
+    const currentSpeed = now => {
+      while (samples.length > 2 && now - samples[1].time > 1500) samples.shift()
+      const elapsedMs = now - samples[0].time
+      if (elapsedMs < 200) return 0
+      return Math.round(((received - samples[0].bytes) * 1000) / elapsedMs)
+    }
+    const computePercent = () => {
+      let raw = null
+      if (total > 0) raw = Math.min(99, Math.floor((received / total) * 100))
+      else if (resolvedUncompressedTotal > 0 && zipMeter?.isUsable()) {
+        const done = zipMeter.uncompressedDone()
+        if (done != null) raw = Math.min(99, Math.floor((done / resolvedUncompressedTotal) * 100))
+      }
+      if (raw == null) return null
+      maxPercent = Math.max(maxPercent, raw)
+      return maxPercent
+    }
+    emitProgress = () => {
+      if (completed || signal.aborted) return
+      const now = Date.now()
+      onProgress({ received, total, unit: 'bytes', percent: computePercent(), speed: currentSpeed(now) })
+    }
+
+    const meter = new Transform({ transform(chunk, _encoding, callback) {
+      received += chunk.length
+      if (received > 2 * 1024 ** 3) return callback(new Error('安装包超过大小限制'))
+      hash.update(chunk)
+      zipMeter?.feed(chunk)
+      const now = Date.now()
+      if (now - samples.at(-1).time >= 100) samples.push({ time: now, bytes: received })
+      emitProgress()
+      callback(null, chunk)
+    } })
+    await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(destination, { flags: 'wx' }), { signal })
+    if (release.digest && release.digest !== `sha256:${hash.digest('hex')}`) throw new Error('安装包校验失败')
+    completed = true
+    onProgress({ received, total: total || received, unit: 'bytes', percent: 100, speed: 0 })
+  } finally {
+    completed = true
+    signal.removeEventListener('abort', onParentAbort)
+    sizeController?.abort()
+  }
 }
 
 // Keep one archive handle: validate every path before creating output, then CRC-check

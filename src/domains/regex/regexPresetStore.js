@@ -1,5 +1,5 @@
 import { serverStorage as localStorage } from '../../../shared/serverStorage.js'
-import { cleanBeastRegexPresets, createDefaultBeastRegexPreset } from './beastRegex.js'
+import { cleanBeastRegexPresets, createDefaultBeastRegexPreset } from './beastRegexConfig.js'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -7,7 +7,7 @@ import {
   createDefaultVendorPreset,
   migrateLegacyVendorPresets
 } from './vendorConfig.js'
-import { cleanMapRegexPresets, createDefaultMapRegexPreset } from './mapRegex.js'
+import { cleanMapRegexPresets, createDefaultMapRegexPreset } from './mapRegexConfig.js'
 
 export const REGEX_STORAGE_KEYS = Object.freeze({
   vendorPresets: 'vendorRegexPresets',

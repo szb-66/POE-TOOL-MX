@@ -538,30 +538,52 @@ export class BagRuntimeController {
       return { success: false, ...validation }
     }
 
-    const activation = await this.bagWindowApi.activateGameWindow('bag-auto-stash')
+    const runToken = ++this.stashRunToken
+    const isRunCurrent = () => runToken === this.stashRunToken
+    const abortBeforeLaunch = (response) => {
+      if (isRunCurrent()) {
+        this.session.finishStash()
+        this.automationLock?.release('自动入库')
+        this.syncBagOverlay()
+      }
+      return response
+    }
+
+    let activation
+    try {
+      activation = await this.bagWindowApi.activateGameWindow('bag-auto-stash')
+    } catch (error) {
+      return abortBeforeLaunch({ success: false, error: error?.message || '启动自动入库失败' })
+    }
+    if (!isRunCurrent() || !this.moduleRunning) {
+      return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
+    }
     if (!activation.success) {
-      this.session.finishStash()
-      this.automationLock?.release('自动入库')
-      return {
+      return abortBeforeLaunch({
         success: false,
         error: this.bagWindowApi.describeGameActivationFailure(activation.code),
         errorCode: activation.code
-      }
+      })
     }
 
-    const environmentKey = this.resolveCurrentEnvironmentKey()
-    const profileStore = this.getSpeedProfileStore()
-    const frozenConfig = buildStashRunSnapshot(this.latestConfig, {
-      localizationSnapshot: this.localizationRuntime?.snapshot(),
-      emptySlotWeightsPath: this.resolveEmptySlotWeightsPath(),
-      statisticsCollectionActive: Boolean(this.mapTracker?.isStashCollectionActive?.()),
-      environmentKey,
-      adaptiveProfile: profileStore.get(environmentKey)
-    })
-    frozenConfig.inventory.itemFootprints = itemFootprintRegistry.snapshot()
+    let prepared
+    try {
+      const environmentKey = this.resolveCurrentEnvironmentKey()
+      const profileStore = this.getSpeedProfileStore()
+      const frozenConfig = buildStashRunSnapshot(this.latestConfig, {
+        localizationSnapshot: this.localizationRuntime?.snapshot(),
+        emptySlotWeightsPath: this.resolveEmptySlotWeightsPath(),
+        statisticsCollectionActive: Boolean(this.mapTracker?.isStashCollectionActive?.()),
+        environmentKey,
+        adaptiveProfile: profileStore.get(environmentKey)
+      })
+      frozenConfig.inventory.itemFootprints = itemFootprintRegistry.snapshot()
+      prepared = { environmentKey, profileStore, frozenConfig }
+    } catch (error) {
+      return abortBeforeLaunch({ success: false, error: error?.message || '启动自动入库失败' })
+    }
+    const { environmentKey, profileStore, frozenConfig } = prepared
 
-    const runToken = ++this.stashRunToken
-    const isRunCurrent = () => runToken === this.stashRunToken
     let terminalEventSent = false
     const statistics = createStashStatisticsBatch(
       (item, id) => this.mapTracker?.recordStashedItem(item, id),
@@ -610,21 +632,19 @@ export class BagRuntimeController {
         config: frozenConfig,
         onEvent: handleStashEvent,
         onClose: ({ code, unexpected } = {}) => {
-          void statistics.finish().then(() => {
-            const wasCurrent = this.stashWorkerRunActive && isRunCurrent()
-            if (wasCurrent) {
-              this.stashWorkerRunActive = false
-              this.session.finishStash()
-              this.automationLock?.release('自动入库')
-              this.syncBagOverlay()
-              if (!terminalEventSent) {
-                sendTerminal('bag-stash-stopped', {
-                  reason: unexpected ? 'process-exited' : 'process-ended',
-                  code
-                })
-              }
+          const wasCurrent = this.stashWorkerRunActive && isRunCurrent()
+          if (wasCurrent) {
+            this.stashWorkerRunActive = false
+            this.session.finishStash()
+            this.automationLock?.release('自动入库')
+            this.syncBagOverlay()
+            if (!terminalEventSent) {
+              sendTerminal('bag-stash-stopped', {
+                reason: unexpected ? 'process-exited' : 'process-ended',
+                code
+              })
             }
-          }).catch(error => this.mapTracker?.report(error))
+          }
         }
       })
       if (!isRunCurrent()) {
@@ -636,7 +656,7 @@ export class BagRuntimeController {
       console.warn('[自动入库] 常驻 Worker 启动失败，降级一次性子进程:', workerError?.message || workerError)
       if (isRunCurrent()) this.stashWorkerRunActive = false
       if (!isRunCurrent() || !this.moduleRunning) {
-        return { success: false, canceled: true, error: '自动入库已取消' }
+        return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
       }
     }
 
@@ -646,34 +666,28 @@ export class BagRuntimeController {
       child = await this.spawnPython(python, 'stash', configPath)
       if (!isRunCurrent() || !this.moduleRunning) {
         stopChild(child)
-        return { success: false, canceled: true, error: '自动入库已取消' }
+        return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
       }
       this.stashProcess = child
       this.syncBagOverlay()
     } catch (error_) {
-      if (isRunCurrent()) {
-        this.session.finishStash()
-        this.automationLock?.release('自动入库')
-      }
-      return { success: false, error: error_.message }
+      return abortBeforeLaunch({ success: false, error: error_.message })
     }
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', createEventLineParser(handleStashEvent, (line) => console.log('[自动入库]', line)))
     bindCommonProcessLogging(child, '自动入库')
     child.on('close', (code) => {
-      void statistics.finish().then(() => {
-        const wasCurrent = this.stashProcess === child
-        if (wasCurrent) this.stashProcess = null
-        if (wasCurrent) {
-          this.session.finishStash()
-          this.automationLock?.release('自动入库')
-          this.syncBagOverlay()
-          if (!terminalEventSent) {
-            sendTerminal('bag-stash-stopped', { reason: code === 0 ? 'process-ended' : 'process-exited', code })
-          }
+      const wasCurrent = this.stashProcess === child
+      if (wasCurrent) this.stashProcess = null
+      if (wasCurrent) {
+        this.session.finishStash()
+        this.automationLock?.release('自动入库')
+        this.syncBagOverlay()
+        if (!terminalEventSent) {
+          sendTerminal('bag-stash-stopped', { reason: code === 0 ? 'process-ended' : 'process-exited', code })
         }
-      }).catch(error => this.mapTracker?.report(error))
+      }
     })
     return { success: true, processId: child.pid }
   }

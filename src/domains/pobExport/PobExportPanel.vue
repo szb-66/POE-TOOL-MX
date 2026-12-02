@@ -32,7 +32,11 @@
       </div>
       <template v-if="state.result">
         <el-form-item label="PoB 导入码"><el-input :model-value="state.result.code" type="textarea" :rows="3" readonly aria-label="PoB 导入码" /></el-form-item>
-        <div class="result-row"><el-button :loading="copying" @click="copyCode">复制导入码</el-button><span class="hint">生成于 {{ new Date(state.result.generatedAt).toLocaleString('zh-CN') }}</span></div>
+        <div class="result-row">
+          <el-button :loading="copying" @click="copyCode">复制导入码</el-button>
+          <el-button type="primary" plain @click="$emit('diagnose', { code: state.result.code, league: state.league, character: state.character, source: props.source, forumId: state.forumId })">立即诊断提升 →</el-button>
+          <span class="hint">生成于 {{ new Date(state.result.generatedAt).toLocaleString('zh-CN') }}</span>
+        </div>
       </template>
       <el-alert v-if="state.warnings.length" class="warnings" :title="state.result ? '导入后需要核对' : '需要核对的数据'" type="warning" :closable="false" show-icon>
         <ul><li v-for="warning in state.warnings" :key="warning">{{ warning }}</li></ul>
@@ -50,6 +54,7 @@ import { settingsRoute } from '@/router/settingsNavigation'
 import { newExportState, createExportController } from './exportState.js'
 
 const props = defineProps({ source: { type: String, required: true }, authenticated: Boolean, accountName: { type: String, default: '' }, preferredLeague: { type: String, default: '' } })
+defineEmits(['diagnose'])
 const state = reactive(newExportState())
 const controller = createExportController(state, { api: electronApi.pobExport, source: props.source, preferredLeague: () => props.preferredLeague })
 const canLoad = computed(() => props.source === 'self' ? props.authenticated : Boolean(state.forumId.trim()))

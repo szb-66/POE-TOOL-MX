@@ -1,0 +1,1065 @@
+import { pobLocalizer } from './localizer.js'
+import { extractEldritchImplicitsFromSlot } from './slotMods.js'
+
+const ELDRITCH_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots'])
+const SPECIAL_INFLUENCE_KEYS = ['shaper', 'elder', 'crusader', 'hunter', 'redeemer', 'warlord']
+const SPECIAL_INFLUENCE_LINE_RE = /^(?:Shaper|Elder|Crusader|Hunter|Redeemer|Warlord) Item$/im
+const SYNTHESISED_LINE_RE = /^Synthesised Item$/im
+
+const ELEMENTS = ['fire', 'cold', 'lightning']
+const ELEMENT_EN = { fire: 'Fire', cold: 'Cold', lightning: 'Lightning' }
+const ELEMENT_ZH = { fire: '火焰抗性', cold: '冰霜抗性', lightning: '闪电抗性' }
+const ELEMENT_SHORT_ZH = { fire: '火', cold: '冰', lightning: '闪' }
+
+const SINGLE_ELE_RES_RE = /^\+(\d+)% to (Fire|Cold|Lightning) Resistance$/i
+const DUAL_ELE_RES_RE = /^\+(\d+)% to (Fire|Cold|Lightning) and (Fire|Cold|Lightning) Resistances$/i
+const ELE_CHAOS_RES_RE = /^\+(\d+)% to (Fire|Cold|Lightning) and Chaos Resistances$/i
+const ALL_ELE_RES_RE = /^\+(\d+)% to all Elemental Resistances$/i
+
+const METADATA_FOOTER_RE = /^(?:Corrupted|Mirrored|Split|Unidentified|Synthesised Item|Fractured Item|Shaper Item|Elder Item|Crusader Item|Hunter Item|Redeemer Item|Warlord Item|Searing Exarch Item|Eater of Worlds Item|Note:.*)$/i
+
+function stripTags(line) {
+  let text = String(line || '').trim()
+  const tags = new Set()
+  while (text.startsWith('{')) {
+    const closeIdx = text.indexOf('}')
+    if (closeIdx <= 0) break
+    tags.add(text.slice(1, closeIdx).trim().toLowerCase())
+    text = text.slice(closeIdx + 1).trim()
+  }
+  return { text, tags }
+}
+
+function parsePobRawSections(rawText) {
+  const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n')
+  const implicitsIdx = lines.findIndex(l => /^Implicits:\s*\d+/i.test(l.trim()))
+  if (implicitsIdx < 0) {
+    return {
+      lines,
+      implicitsIdx: -1,
+      implicitCount: 0,
+      headerLines: lines,
+      implicitEntries: [],
+      explicitEntries: [],
+      footerLines: []
+    }
+  }
+
+  const implicitCount = Number(lines[implicitsIdx].trim().match(/^Implicits:\s*(\d+)/i)?.[1] || 0)
+  const headerLines = lines.slice(0, implicitsIdx)
+  const implicitEntries = []
+  const explicitEntries = []
+  const footerLines = []
+
+  let implicitSeen = 0
+  for (let i = implicitsIdx + 1; i < lines.length; i++) {
+    const rawLine = lines[i]
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    if (implicitSeen < implicitCount && !METADATA_FOOTER_RE.test(trimmed)) {
+      implicitSeen++
+      const { text, tags } = stripTags(trimmed)
+      const isEnchant = tags.has('enchant') || (tags.has('crafted') && /^Allocates\s+/i.test(text)) || /^Allocates\s+/i.test(text)
+      implicitEntries.push({ rawLine: trimmed, text, tags, isEnchant, lineIndex: i })
+    } else if (METADATA_FOOTER_RE.test(trimmed)) {
+      footerLines.push(trimmed)
+    } else {
+      const { text, tags } = stripTags(trimmed)
+      explicitEntries.push({ rawLine: trimmed, text, tags, lineIndex: i })
+    }
+  }
+
+  return {
+    lines,
+    implicitsIdx,
+    implicitCount,
+    headerLines,
+    implicitEntries,
+    explicitEntries,
+    footerLines
+  }
+}
+
+function rebuildPobRaw({ headerLines, implicitEntries, explicitEntries, footerLines }) {
+  const out = [
+    ...headerLines,
+    `Implicits: ${implicitEntries.length}`,
+    ...implicitEntries.map(e => e.rawLine),
+    ...explicitEntries.map(e => e.rawLine),
+    ...footerLines
+  ]
+  return out.join('\n')
+}
+
+function classifyModAffix(modText) {
+  const text = stripTags(modText).text
+  if (!text) return null
+
+  // Explicit bench/common prefixes
+  if (
+    /^Non-Channelling Skills have -\d+ to Total Mana Cost/i.test(text) ||
+    /^\+\d+ to maximum (?:Life|Energy Shield|Mana)$/i.test(text) ||
+    /^\d+% increased maximum (?:Life|Energy Shield|Mana)$/i.test(text) ||
+    /^\d+% increased (?:Armour|Evasion Rating|Energy Shield|Armour and Evasion|Armour and Energy Shield|Evasion and Energy Shield)$/i.test(text) ||
+    /^\+\d+ to (?:Armour|Evasion Rating)$/i.test(text) ||
+    /^\d+% increased Movement Speed$/i.test(text) ||
+    /^Adds \d+ to \d+ (?:Physical|Fire|Cold|Lightning|Chaos) Damage/i.test(text) ||
+    /^\d+% increased (?:Physical|Spell|Elemental|Fire|Cold|Lightning|Chaos|Damage)/i.test(text) ||
+    /^Minions deal \d+% increased Damage$/i.test(text) ||
+    /^\+\d+ to Level of (?:all|Socketed) .*Gems$/i.test(text) ||
+    /^\d+% of Physical Damage from Hits taken as/i.test(text) ||
+    /^\+\d+% Chance to Block (?:Attack|Spell) Damage/i.test(text) ||
+    /^\d+% increased Elemental Damage with Attack Skills$/i.test(text)
+  ) {
+    return 'prefix'
+  }
+
+  // Explicit bench/common suffixes
+  if (
+    /Resistance[s]?$/i.test(text) ||
+    /to (?:Strength|Dexterity|Intelligence|all Attributes)/i.test(text) ||
+    /chance to Suppress Spell Damage$/i.test(text) ||
+    /increased (?:Attack|Cast) Speed/i.test(text) ||
+    /Minions have \d+% increased (?:Attack|Cast|Attack and Cast) Speed/i.test(text) ||
+    /Critical Strike (?:Chance|Multiplier)/i.test(text) ||
+    /Accuracy Rating/i.test(text) ||
+    /Regenerate .* per second/i.test(text) ||
+    /Mana Regeneration Rate/i.test(text) ||
+    /Stun and Block Recovery/i.test(text) ||
+    /reduced Attribute Requirements/i.test(text) ||
+    /Damage over Time Multiplier/i.test(text) ||
+    /Rarity of Items found/i.test(text) ||
+    /^Cannot be Frozen$/i.test(text)
+  ) {
+    return 'suffix'
+  }
+
+  return null
+}
+
+function getCraftedModsFromSources(officialItem, translated, sections) {
+  if (Array.isArray(translated?.mods?.crafted) && translated.mods.crafted.length) {
+    return translated.mods.crafted.map(m => stripTags(m).text).filter(Boolean)
+  }
+  if (Array.isArray(officialItem?.craftedMods) && officialItem.craftedMods.length) {
+    return officialItem.craftedMods
+      .map(m => stripTags(typeof m === 'string' ? m : m?.description || '').text)
+      .filter(Boolean)
+  }
+  return sections.explicitEntries
+    .filter(e => e.tags.has('crafted'))
+    .map(e => e.text)
+    .filter(Boolean)
+}
+
+function findSwappableExplicitResEntries(sections) {
+  const results = []
+  for (let idx = 0; idx < sections.explicitEntries.length; idx++) {
+    const entry = sections.explicitEntries[idx]
+    if (
+      entry.tags.has('fractured') ||
+      entry.tags.has('crafted') ||
+      entry.tags.has('enchant') ||
+      entry.tags.has('exarch') ||
+      entry.tags.has('eater') ||
+      entry.tags.has('mutated') ||
+      entry.tags.has('crucible')
+    ) {
+      continue
+    }
+    const match = entry.text.match(SINGLE_ELE_RES_RE)
+    if (!match) continue
+    results.push({
+      explicitIdx: idx,
+      element: match[2].toLowerCase(),
+      value: Number(match[1]),
+      entry
+    })
+  }
+  return results
+}
+
+function sumItemElementalRes(sections) {
+  const totals = { fire: 0, cold: 0, lightning: 0 }
+  const allEntries = [...sections.implicitEntries, ...sections.explicitEntries]
+  for (const entry of allEntries) {
+    const t = entry.text
+    let m = t.match(SINGLE_ELE_RES_RE)
+    if (m) {
+      totals[m[2].toLowerCase()] += Number(m[1]) || 0
+      continue
+    }
+    m = t.match(DUAL_ELE_RES_RE)
+    if (m) {
+      totals[m[2].toLowerCase()] += Number(m[1]) || 0
+      totals[m[3].toLowerCase()] += Number(m[1]) || 0
+      continue
+    }
+    m = t.match(ELE_CHAOS_RES_RE)
+    if (m) {
+      totals[m[2].toLowerCase()] += Number(m[1]) || 0
+      continue
+    }
+    m = t.match(ALL_ELE_RES_RE)
+    if (m) {
+      const v = Number(m[1]) || 0
+      totals.fire += v
+      totals.cold += v
+      totals.lightning += v
+    }
+  }
+  return totals
+}
+
+function sumItemAttributes(sections) {
+  const totals = { str: 0, dex: 0, int: 0 }
+  const allEntries = [...sections.implicitEntries, ...sections.explicitEntries]
+  for (const entry of allEntries) {
+    const t = entry.text
+    let m = t.match(/^\+(\d+) to (Strength|Dexterity|Intelligence)$/i)
+    if (m) {
+      const v = Number(m[1]) || 0
+      const key = m[2].toLowerCase().slice(0, 3)
+      totals[key] += v
+      continue
+    }
+    m = t.match(/^\+(\d+) to (Strength|Dexterity|Intelligence) and (Strength|Dexterity|Intelligence)$/i)
+    if (m) {
+      const v = Number(m[1]) || 0
+      totals[m[2].toLowerCase().slice(0, 3)] += v
+      totals[m[3].toLowerCase().slice(0, 3)] += v
+      continue
+    }
+    m = t.match(/^\+(\d+) to all Attributes$/i)
+    if (m) {
+      const v = Number(m[1]) || 0
+      totals.str += v
+      totals.dex += v
+      totals.int += v
+    }
+  }
+  return totals
+}
+
+/**
+ * Inspect whether an official trade item / translated PoB text can be modified
+ * under strict PoE crafting rules (corrupted/mirrored/unique, influences, prefixes/suffixes).
+ */
+export function inspectCraftability(officialItem, translated, slotName = '') {
+  const rawText = String(translated?.text || '')
+  const sections = parsePobRawSections(rawText)
+
+  const isCorrupted = Boolean(officialItem?.corrupted) || /^Corrupted$/im.test(rawText)
+  const isMirrored = Boolean(officialItem?.mirrored || officialItem?.duplicated) || /^Mirrored$/im.test(rawText)
+  const isUnique =
+    Number(officialItem?.frameType) === 3 ||
+    String(translated?.rarity || '').toLowerCase() === 'unique' ||
+    /^Rarity:\s*UNIQUE$/im.test(rawText)
+  const isMagic =
+    Number(officialItem?.frameType) === 1 ||
+    String(translated?.rarity || '').toLowerCase() === 'magic' ||
+    /^Rarity:\s*MAGIC$/im.test(rawText)
+
+  const influences = officialItem?.influences && typeof officialItem.influences === 'object'
+    ? officialItem.influences
+    : {}
+  const hasSpecialInfluence =
+    SPECIAL_INFLUENCE_KEYS.some(key => Boolean(influences[key])) ||
+    SPECIAL_INFLUENCE_LINE_RE.test(rawText)
+  const isSynthesised =
+    Boolean(officialItem?.synthesised) ||
+    SYNTHESISED_LINE_RE.test(rawText) ||
+    /^Synthesised\s+/i.test(String(officialItem?.typeLine || officialItem?.baseType || ''))
+
+  const reasons = []
+  if (isUnique) reasons.push('暗金装备不可改造')
+  if (isCorrupted) reasons.push('已腐化装备不可改造')
+  if (isMirrored) reasons.push('已镜像/复制装备不可改造')
+
+  const canModify = !isUnique && !isCorrupted && !isMirrored
+  const canEldritch = canModify && ELDRITCH_SLOTS.has(slotName) && !hasSpecialInfluence && !isSynthesised
+  if (canModify && ELDRITCH_SLOTS.has(slotName) && !canEldritch) {
+    if (hasSpecialInfluence) reasons.push('含塑界/裂界/征服者势力，无法附加古灵隐式')
+    if (isSynthesised) reasons.push('追忆基底无法附加古灵隐式')
+  }
+
+  const maxAffix = isMagic ? 1 : 3
+  const craftedMods = getCraftedModsFromSources(officialItem, translated, sections)
+  const hasExistingCraft = craftedMods.length > 0
+
+  let existingCraftAffix = null
+  if (hasExistingCraft) {
+    const extCrafted = officialItem?.extended?.mods?.crafted
+    if (Array.isArray(extCrafted) && extCrafted.length) {
+      const tier = String(extCrafted[0]?.tier || '').trim().toUpperCase()
+      if (tier.startsWith('P')) existingCraftAffix = 'prefix'
+      else if (tier.startsWith('S')) existingCraftAffix = 'suffix'
+    }
+    if (!existingCraftAffix) {
+      existingCraftAffix = classifyModAffix(craftedMods[0]) || 'suffix'
+    }
+  }
+
+  // Count non-crafted prefixes & suffixes (existing bench craft can be scoured for 1 Scouring Orb)
+  let usedPrefixes = 0
+  let usedSuffixes = 0
+  const extExplicit = Array.isArray(officialItem?.extended?.mods?.explicit)
+    ? officialItem.extended.mods.explicit
+    : []
+  const extFractured = Array.isArray(officialItem?.extended?.mods?.fractured)
+    ? officialItem.extended.mods.fractured
+    : []
+
+  const extEntries = [...extExplicit, ...extFractured].filter(m => /^[PS]\d*$/i.test(String(m?.tier || '').trim()))
+  if (extEntries.length > 0) {
+    for (const mod of extEntries) {
+      const tier = String(mod.tier || '').trim().toUpperCase()
+      if (tier.startsWith('P')) usedPrefixes++
+      else if (tier.startsWith('S')) usedSuffixes++
+    }
+    // If extended.mods.fractured is omitted in simplified payloads and fractured lines were not counted in explicit
+    const fracturedEntries = sections.explicitEntries.filter(e => e.tags.has('fractured'))
+    const plainExplicitCount = sections.explicitEntries.filter(
+      e => !e.tags.has('crafted') && !e.tags.has('enchant') && !e.tags.has('fractured')
+    ).length
+    if (extFractured.length === 0 && fracturedEntries.length > 0 && extEntries.length <= plainExplicitCount) {
+      for (const entry of fracturedEntries) {
+        const affix = classifyModAffix(entry.text)
+        if (affix === 'prefix') usedPrefixes++
+        else if (affix === 'suffix') usedSuffixes++
+      }
+    }
+  } else {
+    // Heuristic fallback from non-crafted explicit + fractured lines
+    const naturalLines = sections.explicitEntries.filter(e => !e.tags.has('crafted') && !e.tags.has('enchant'))
+    let unknownCount = 0
+    for (const entry of naturalLines) {
+      const affix = classifyModAffix(entry.text)
+      if (affix === 'prefix') usedPrefixes++
+      else if (affix === 'suffix') usedSuffixes++
+      else unknownCount++
+    }
+    // Distribute unknown lines conservatively across open slots
+    while (unknownCount > 0) {
+      if (usedPrefixes <= usedSuffixes && usedPrefixes < maxAffix) usedPrefixes++
+      else if (usedSuffixes < maxAffix) usedSuffixes++
+      else if (usedPrefixes < maxAffix) usedPrefixes++
+      else break
+      unknownCount--
+    }
+  }
+
+  usedPrefixes = Math.min(maxAffix, usedPrefixes)
+  usedSuffixes = Math.min(maxAffix, usedSuffixes)
+
+  const openPrefixes = canModify ? Math.max(0, maxAffix - usedPrefixes) : 0
+  const openSuffixes = canModify ? Math.max(0, maxAffix - usedSuffixes) : 0
+
+  const swappableResEntries = canModify ? findSwappableExplicitResEntries(sections) : []
+  const canHarvestSwap = canModify && swappableResEntries.length > 0
+  const canBenchCraft = canModify && (openPrefixes > 0 || openSuffixes > 0 || hasExistingCraft)
+
+  return {
+    canModify,
+    canEldritch,
+    canHarvestSwap,
+    canBenchCraft,
+    openPrefixes,
+    openSuffixes,
+    hasExistingCraft,
+    existingCraftAffix,
+    existingCraftMod: craftedMods[0] || null,
+    swappableResCount: swappableResEntries.length,
+    isUnique,
+    isCorrupted,
+    isMirrored,
+    hasSpecialInfluence,
+    isSynthesised,
+    reasons
+  }
+}
+
+function resolveElementalHeadroom(sections, slotGap, currentEleResDelta) {
+  if (currentEleResDelta && typeof currentEleResDelta === 'object') {
+    if (
+      currentEleResDelta.fire != null ||
+      currentEleResDelta.cold != null ||
+      currentEleResDelta.lightning != null
+    ) {
+      return {
+        fire: Number(currentEleResDelta.fire) || 0,
+        cold: Number(currentEleResDelta.cold) || 0,
+        lightning: Number(currentEleResDelta.lightning) || 0
+      }
+    }
+    if (
+      currentEleResDelta.fireRes != null ||
+      currentEleResDelta.coldRes != null ||
+      currentEleResDelta.lightningRes != null
+    ) {
+      const calcHeadroom = (val, max, overCap) => {
+        const m = Number(max) || 75
+        const v = Number(val) || 0
+        if (v < m) return v - m
+        if (overCap != null && Number.isFinite(Number(overCap))) return Number(overCap)
+        return v - m
+      }
+      return {
+        fire: calcHeadroom(currentEleResDelta.fireRes, currentEleResDelta.fireResMax, currentEleResDelta.fireResOverCap),
+        cold: calcHeadroom(currentEleResDelta.coldRes, currentEleResDelta.coldResMax, currentEleResDelta.coldResOverCap),
+        lightning: calcHeadroom(currentEleResDelta.lightningRes, currentEleResDelta.lightningResMax, currentEleResDelta.lightningResOverCap)
+      }
+    }
+  }
+
+  if (slotGap && typeof slotGap === 'object') {
+    const itemRes = sumItemElementalRes(sections)
+    return {
+      fire: itemRes.fire - (Number(slotGap.fireResGap) || 0),
+      cold: itemRes.cold - (Number(slotGap.coldResGap) || 0),
+      lightning: itemRes.lightning - (Number(slotGap.lightningResGap) || 0)
+    }
+  }
+
+  return null
+}
+
+function computeResDeficit(headroom) {
+  let total = 0
+  let uncapped = 0
+  for (const el of ELEMENTS) {
+    const h = Number(headroom[el]) || 0
+    if (h < 0) {
+      total += -h
+      uncapped++
+    }
+  }
+  return { total, uncapped }
+}
+
+/**
+ * Plan 1~2 Harvest Elemental Resistance Swaps on non-fractured, non-implicit, non-crafted
+ * single-element explicit resistance mods to eliminate or minimize elemental resistance deficits.
+ */
+export function planHarvestResSwaps(rawText, translated = null, slotGap = null, currentEleResDelta = null) {
+  const text = String(rawText || translated?.text || '')
+  if (!text) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
+  }
+
+  if (/^(?:Corrupted|Mirrored)$/im.test(text) || /^Rarity:\s*UNIQUE$/im.test(text)) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
+  }
+
+  const sections = parsePobRawSections(text)
+  const headroom = resolveElementalHeadroom(sections, slotGap, currentEleResDelta)
+  if (!headroom) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
+  }
+
+  const initial = computeResDeficit(headroom)
+  if (initial.total <= 0) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: 0, afterDeficit: 0 }
+  }
+
+  const swappable = findSwappableExplicitResEntries(sections)
+  if (!swappable.length) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: initial.total, afterDeficit: initial.total }
+  }
+
+  // Track which elements already exist on the item as non-swappable or swappable single-res explicits
+  // (PoE forbids two explicit single-res mods of the same element on one item)
+  const fixedExplicitResElements = new Set()
+  for (const entry of sections.explicitEntries) {
+    if (entry.tags.has('crafted')) continue
+    const m = entry.text.match(SINGLE_ELE_RES_RE)
+    if (m && entry.tags.has('fractured')) {
+      fixedExplicitResElements.add(m[2].toLowerCase())
+    }
+  }
+
+  const candidatePlans = []
+
+  const evaluatePlan = swaps => {
+    const h = { ...headroom }
+    const activeElements = new Set(fixedExplicitResElements)
+    const swapByIdx = new Map(swaps.map(s => [s.explicitIdx, s.to]))
+
+    for (const mod of swappable) {
+      const targetEl = swapByIdx.get(mod.explicitIdx) || mod.element
+      if (activeElements.has(targetEl)) return null // duplicate single-res element not allowed on item
+      activeElements.add(targetEl)
+    }
+
+    for (const s of swaps) {
+      h[s.from] -= s.value
+      h[s.to] += s.value
+    }
+    const after = computeResDeficit(h)
+    if (after.total >= initial.total) return null
+    return { swaps, afterDeficit: after.total, afterUncapped: after.uncapped }
+  }
+
+  // 1-step plans
+  for (const mod of swappable) {
+    for (const target of ELEMENTS) {
+      if (target === mod.element) continue
+      const res = evaluatePlan([{ explicitIdx: mod.explicitIdx, from: mod.element, to: target, value: mod.value }])
+      if (res) candidatePlans.push(res)
+    }
+  }
+
+  // 2-step plans (if item has >= 2 swappable explicit single-res mods)
+  if (swappable.length >= 2) {
+    for (let i = 0; i < swappable.length; i++) {
+      for (let j = i + 1; j < swappable.length; j++) {
+        const m1 = swappable[i]
+        const m2 = swappable[j]
+        for (const t1 of ELEMENTS) {
+          if (t1 === m1.element) continue
+          for (const t2 of ELEMENTS) {
+            if (t2 === m2.element) continue
+            const res = evaluatePlan([
+              { explicitIdx: m1.explicitIdx, from: m1.element, to: t1, value: m1.value },
+              { explicitIdx: m2.explicitIdx, from: m2.element, to: t2, value: m2.value }
+            ])
+            if (res) candidatePlans.push(res)
+          }
+        }
+      }
+    }
+  }
+
+  if (!candidatePlans.length) {
+    return { changed: false, rawText: text, steps: [], beforeDeficit: initial.total, afterDeficit: initial.total }
+  }
+
+  candidatePlans.sort((a, b) => {
+    if (a.afterDeficit !== b.afterDeficit) return a.afterDeficit - b.afterDeficit
+    if (a.afterUncapped !== b.afterUncapped) return a.afterUncapped - b.afterUncapped
+    return a.swaps.length - b.swaps.length
+  })
+
+  const best = candidatePlans[0]
+  const nextExplicitEntries = sections.explicitEntries.map((entry, idx) => {
+    const swap = best.swaps.find(s => s.explicitIdx === idx)
+    if (!swap) return entry
+    const newLine = `+${swap.value}% to ${ELEMENT_EN[swap.to]} Resistance`
+    return { ...entry, rawLine: newLine, text: newLine }
+  })
+
+  const updatedRawText = rebuildPobRaw({
+    headerLines: sections.headerLines,
+    implicitEntries: sections.implicitEntries,
+    explicitEntries: nextExplicitEntries,
+    footerLines: sections.footerLines
+  })
+
+  const steps = best.swaps.map(s => ({
+    type: 'harvest',
+    from: s.from,
+    to: s.to,
+    value: s.value,
+    label: `庄园换抗：${ELEMENT_ZH[s.from]} → ${ELEMENT_ZH[s.to]}（+${s.value}%）`
+  }))
+
+  return {
+    changed: true,
+    rawText: updatedRawText,
+    steps,
+    beforeDeficit: initial.total,
+    afterDeficit: best.afterDeficit
+  }
+}
+
+// ============================================================================
+// Eldritch Implicit Injection Helper
+// ============================================================================
+function applyEldritchImplicits(rawText, eldritchLines) {
+  if (!rawText || !Array.isArray(eldritchLines) || !eldritchLines.length) {
+    return { changed: false, rawText }
+  }
+  const sections = parsePobRawSections(rawText)
+  if (sections.implicitsIdx < 0) {
+    return { changed: false, rawText }
+  }
+
+  const existingNonEnchantImplicits = sections.implicitEntries
+    .filter(e => !e.isEnchant)
+    .map(e => e.text.toLowerCase())
+  const targetClean = eldritchLines.slice(0, 2).map(l => stripTags(l).text).filter(Boolean)
+  if (!targetClean.length) return { changed: false, rawText }
+
+  const targetLower = targetClean.map(l => l.toLowerCase())
+  if (
+    existingNonEnchantImplicits.length === targetLower.length &&
+    targetLower.every(t => existingNonEnchantImplicits.includes(t))
+  ) {
+    return { changed: false, rawText }
+  }
+
+  const preservedEnchants = sections.implicitEntries.filter(e => e.isEnchant)
+  const newEldritchEntries = targetClean.map((line, i) => ({
+    rawLine: `${i === 0 ? '{exarch}' : '{eater}'}${line}`,
+    text: line,
+    tags: new Set([i === 0 ? 'exarch' : 'eater']),
+    isEnchant: false
+  }))
+
+  const headerLines = [...sections.headerLines]
+  if (!headerLines.some(l => /^Searing Exarch Item$/i.test(l.trim()))) {
+    headerLines.push('Searing Exarch Item')
+  }
+  if (targetClean.length >= 2 && !headerLines.some(l => /^Eater of Worlds Item$/i.test(l.trim()))) {
+    headerLines.push('Eater of Worlds Item')
+  }
+
+  const updated = rebuildPobRaw({
+    headerLines,
+    implicitEntries: [...preservedEnchants, ...newEldritchEntries],
+    explicitEntries: sections.explicitEntries,
+    footerLines: sections.footerLines
+  })
+  return { changed: true, rawText: updated }
+}
+
+// ============================================================================
+// Crafting Bench Pool & Optimizer
+// ============================================================================
+const ALL_GEAR_SLOTS = ['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Amulet', 'Ring 1', 'Ring 2', 'Belt', 'Weapon 2']
+const ARMOUR_SLOTS = ['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Weapon 2']
+const JEWELLERY_SLOTS = ['Amulet', 'Ring 1', 'Ring 2', 'Belt']
+const WEAPON_SLOTS = ['Weapon 1', 'Weapon 2']
+
+const BENCH_CRAFTS = [
+  // --- Suffixes: Resistances ---
+  { id: 'res_fire', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+35% to Fire Resistance', labelZh: '+35% 火焰抗性', conflictRe: /^\+\d+% to Fire Resistance$/i, tags: ['fireRes'] },
+  { id: 'res_cold', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+35% to Cold Resistance', labelZh: '+35% 冰霜抗性', conflictRe: /^\+\d+% to Cold Resistance$/i, tags: ['coldRes'] },
+  { id: 'res_lightning', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+35% to Lightning Resistance', labelZh: '+35% 闪电抗性', conflictRe: /^\+\d+% to Lightning Resistance$/i, tags: ['lightningRes'] },
+  { id: 'res_fire_cold', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20% to Fire and Cold Resistances', labelZh: '+20% 火焰与冰霜抗性', conflictRe: /Fire and Cold Resistances/i, tags: ['fireRes', 'coldRes'] },
+  { id: 'res_fire_lightning', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20% to Fire and Lightning Resistances', labelZh: '+20% 火焰与闪电抗性', conflictRe: /Fire and Lightning Resistances/i, tags: ['fireRes', 'lightningRes'] },
+  { id: 'res_cold_lightning', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20% to Cold and Lightning Resistances', labelZh: '+20% 冰霜与闪电抗性', conflictRe: /Cold and Lightning Resistances/i, tags: ['coldRes', 'lightningRes'] },
+  { id: 'res_fire_chaos', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+16% to Fire and Chaos Resistances', labelZh: '+16% 火焰与混沌抗性', conflictRe: /Fire and Chaos Resistances/i, tags: ['fireRes', 'chaosRes'], statKeywords: ['chaos_resistance'] },
+  { id: 'res_cold_chaos', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+16% to Cold and Chaos Resistances', labelZh: '+16% 冰霜与混沌抗性', conflictRe: /Cold and Chaos Resistances/i, tags: ['coldRes', 'chaosRes'], statKeywords: ['chaos_resistance'] },
+  { id: 'res_lightning_chaos', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+16% to Lightning and Chaos Resistances', labelZh: '+16% 闪电与混沌抗性', conflictRe: /Lightning and Chaos Resistances/i, tags: ['lightningRes', 'chaosRes'], statKeywords: ['chaos_resistance'] },
+  { id: 'res_all_ele', affix: 'suffix', slots: ['Amulet', 'Ring 1', 'Ring 2', 'Weapon 2'], mod: '+15% to all Elemental Resistances', labelZh: '+15% 全元素抗性', conflictRe: /to all Elemental Resistances/i, tags: ['fireRes', 'coldRes', 'lightningRes'] },
+
+  // --- Suffixes: Attributes ---
+  { id: 'attr_str', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+30 to Strength', labelZh: '+30 力量', conflictRe: /^\+\d+ to Strength$/i, tags: ['str'], statKeywords: ['strength'] },
+  { id: 'attr_dex', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+30 to Dexterity', labelZh: '+30 敏捷', conflictRe: /^\+\d+ to Dexterity$/i, tags: ['dex'], statKeywords: ['dexterity'] },
+  { id: 'attr_int', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+30 to Intelligence', labelZh: '+30 智慧', conflictRe: /^\+\d+ to Intelligence$/i, tags: ['int'], statKeywords: ['intelligence'] },
+  { id: 'attr_str_dex', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20 to Strength and Dexterity', labelZh: '+20 力量与敏捷', conflictRe: /Strength and Dexterity/i, tags: ['str', 'dex'] },
+  { id: 'attr_str_int', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20 to Strength and Intelligence', labelZh: '+20 力量与智慧', conflictRe: /Strength and Intelligence/i, tags: ['str', 'int'] },
+  { id: 'attr_dex_int', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+20 to Dexterity and Intelligence', labelZh: '+20 敏捷与智慧', conflictRe: /Dexterity and Intelligence/i, tags: ['dex', 'int'] },
+
+  // --- Suffixes: Accuracy / Speed / Crit / DoT ---
+  { id: 'accuracy', affix: 'suffix', slots: ['Helmet', 'Gloves', 'Ring 1', 'Ring 2', 'Weapon 1'], mod: '+240 to Accuracy Rating', labelZh: '+240 命中值', conflictRe: /to Accuracy Rating/i, tags: ['hitChance'], statKeywords: ['accuracy'] },
+  { id: 'attack_speed_gloves', affix: 'suffix', slots: ['Gloves'], mod: '10% increased Attack Speed', labelZh: '+10% 攻击速度', conflictRe: /increased Attack Speed$/i, statKeywords: ['attack_speed', 'stat_681332047', 'stat_210067635'] },
+  { id: 'attack_speed_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: '16% increased Attack Speed', labelZh: '+16% 攻击速度', conflictRe: /increased Attack Speed$/i, statKeywords: ['attack_speed', 'stat_210067635', 'stat_681332047'] },
+  { id: 'cast_speed_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: '16% increased Cast Speed', labelZh: '+16% 施法速度', conflictRe: /increased Cast Speed$/i, statKeywords: ['cast_speed', 'stat_2891184298'] },
+  { id: 'cast_speed_jewellery', affix: 'suffix', slots: ['Amulet', 'Ring 1', 'Ring 2'], mod: '10% increased Cast Speed', labelZh: '+10% 施法速度', conflictRe: /increased Cast Speed$/i, statKeywords: ['cast_speed', 'stat_2891184298'] },
+  { id: 'minion_speed_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: 'Minions have 18% increased Attack Speed', labelZh: '召唤生物攻速 +18%', conflictRe: /Minions have \d+% increased Attack/i, statKeywords: ['minion', 'stat_2843100721', 'stat_1589917703'] },
+  { id: 'crit_chance_weapon', affix: 'suffix', slots: ['Weapon 1'], mod: '25% increased Critical Strike Chance', labelZh: '+25% 暴击率', conflictRe: /increased Critical Strike Chance$/i, statKeywords: ['critical_strike_chance', 'stat_2375316951', 'stat_587431675'] },
+  { id: 'crit_multi_amulet', affix: 'suffix', slots: ['Amulet', 'Weapon 1'], mod: '+25% to Global Critical Strike Multiplier', labelZh: '+25% 全局暴击伤害加成', conflictRe: /Critical Strike Multiplier/i, statKeywords: ['critical_strike_multiplier', 'stat_3556824919'] },
+  { id: 'dot_multi_weapon', affix: 'suffix', slots: ['Weapon 1', 'Amulet'], mod: '+18% to Damage over Time Multiplier', labelZh: '+18% 持续伤害加成', conflictRe: /Damage over Time Multiplier/i, statKeywords: ['dot_multi', 'damage_over_time'] },
+
+  // --- Prefixes: Life / ES / Defences / MS / Damage / Mana Cost ---
+  { id: 'mana_cost_minus', affix: 'prefix', slots: ['Ring 1', 'Ring 2', 'Amulet'], mod: 'Non-Channelling Skills have -7 to Total Mana Cost', labelZh: '非引导技能总魔力消耗 -7', conflictRe: /Total Mana Cost/i, tags: ['manaCost'], statKeywords: ['mana_cost'] },
+  { id: 'life_body', affix: 'prefix', slots: ['Body Armour'], mod: '+85 to maximum Life', labelZh: '+85 最大生命', conflictRe: /^\+\d+ to maximum Life$/i, statKeywords: ['life', 'stat_3299347043', 'pseudo_total_life'] },
+  { id: 'life_general', affix: 'prefix', slots: ['Helmet', 'Gloves', 'Boots', 'Belt', 'Amulet', 'Ring 1', 'Ring 2', 'Weapon 2'], mod: '+70 to maximum Life', labelZh: '+70 最大生命', conflictRe: /^\+\d+ to maximum Life$/i, statKeywords: ['life', 'stat_3299347043', 'pseudo_total_life'] },
+  { id: 'es_body', affix: 'prefix', slots: ['Body Armour'], mod: '+75 to maximum Energy Shield', labelZh: '+75 最大能量护盾', conflictRe: /^\+\d+ to maximum Energy Shield$/i, statKeywords: ['energy_shield', 'stat_4052037485', 'stat_3489782002'] },
+  { id: 'es_general', affix: 'prefix', slots: ['Helmet', 'Gloves', 'Boots', 'Amulet', 'Ring 1', 'Ring 2', 'Belt', 'Weapon 2'], mod: '+55 to maximum Energy Shield', labelZh: '+55 最大能量护盾', conflictRe: /^\+\d+ to maximum Energy Shield$/i, statKeywords: ['energy_shield', 'stat_4052037485', 'stat_3489782002'] },
+  { id: 'phys_taken_as_body', affix: 'prefix', slots: ['Body Armour'], mod: '6% of Physical Damage from Hits taken as Fire Damage', labelZh: '6% 承受物理击中伤转火焰', conflictRe: /Physical Damage from Hits taken as/i, statKeywords: ['ehp', 'armour', 'phys'] },
+  { id: 'phys_taken_as_helm', affix: 'prefix', slots: ['Helmet'], mod: '8% of Physical Damage from Hits taken as Fire Damage', labelZh: '8% 承受物理击中伤转火焰', conflictRe: /Physical Damage from Hits taken as/i, statKeywords: ['ehp', 'armour', 'phys'] },
+  { id: 'ms_boots', affix: 'prefix', slots: ['Boots'], mod: '24% increased Movement Speed', labelZh: '+24% 移动速度', conflictRe: /increased Movement Speed$/i, statKeywords: ['movement_speed'] },
+  { id: 'minion_dmg_gloves', affix: 'prefix', slots: ['Gloves', 'Helmet', 'Weapon 2'], mod: 'Minions deal 22% increased Damage', labelZh: '召唤生物伤害 +22%', conflictRe: /Minions deal \d+% increased Damage/i, statKeywords: ['minion', 'stat_1589917703'] },
+  { id: 'minion_dmg_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: 'Minions deal 55% increased Damage', labelZh: '召唤生物伤害 +55%', conflictRe: /Minions deal \d+% increased Damage/i, statKeywords: ['minion', 'stat_1589917703'] },
+  { id: 'spell_dmg_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: '65% increased Spell Damage', labelZh: '+65% 法术伤害', conflictRe: /increased Spell Damage$/i, statKeywords: ['spell_damage', 'stat_2974417149'] },
+  { id: 'phys_pct_weapon', affix: 'prefix', slots: ['Weapon 1'], mod: '129% increased Physical Damage', labelZh: '+129% 局部物理伤害', conflictRe: /increased Physical Damage$/i, statKeywords: ['physical_damage', 'stat_1509134228'] },
+  { id: 'edwa_jewellery', affix: 'prefix', slots: ['Belt', 'Ring 1', 'Ring 2', 'Amulet'], mod: '36% increased Elemental Damage with Attack Skills', labelZh: '+36% 攻击技能元素伤害', conflictRe: /Elemental Damage with Attack Skills/i, statKeywords: ['elemental_damage_with_attack', 'stat_387439868'] },
+  { id: 'inc_dmg_gloves_jewellery', affix: 'prefix', slots: ['Gloves', 'Ring 1', 'Ring 2', 'Amulet'], mod: '17% increased Damage', labelZh: '+17% 伤害', conflictRe: /^\d+% increased Damage$/i, statKeywords: ['damage'] }
+]
+
+function applyBenchCraft(rawText, craftEntry, craftability) {
+  const sections = parsePobRawSections(rawText)
+  if (sections.implicitsIdx < 0) return null
+
+  // Exclude existing crafted mods (they will be replaced) when checking natural mod conflicts
+  const naturalEntries = sections.explicitEntries.filter(e => !e.tags.has('crafted'))
+  if (craftEntry.conflictRe && naturalEntries.some(e => craftEntry.conflictRe.test(e.text))) {
+    return null
+  }
+  // Avoid re-applying the exact same crafted mod or downgrading an existing stronger bench craft of the same family
+  if (craftability.hasExistingCraft && craftability.existingCraftMod) {
+    if (craftability.existingCraftMod.toLowerCase() === craftEntry.mod.toLowerCase()) {
+      return null
+    }
+    if (craftEntry.conflictRe && craftEntry.conflictRe.test(craftability.existingCraftMod)) {
+      const curNum = Number(craftability.existingCraftMod.match(/\d+(?:\.\d+)?/)?.[0] || 0)
+      const nextNum = Number(craftEntry.mod.match(/\d+(?:\.\d+)?/)?.[0] || 0)
+      if (curNum >= nextNum) return null
+    }
+  }
+
+  const nextExplicitEntries = [
+    ...naturalEntries,
+    { rawLine: `{crafted}${craftEntry.mod}`, text: craftEntry.mod, tags: new Set(['crafted']) }
+  ]
+
+  const updatedRaw = rebuildPobRaw({
+    headerLines: sections.headerLines,
+    implicitEntries: sections.implicitEntries,
+    explicitEntries: nextExplicitEntries,
+    footerLines: sections.footerLines
+  })
+
+  const affixZh = craftEntry.affix === 'prefix' ? '前缀' : '后缀'
+  const actionLabel = craftability.hasExistingCraft
+    ? `工艺台：替换原工艺 → ${craftEntry.labelZh}（${affixZh}）`
+    : `工艺台：${craftEntry.labelZh}（空${affixZh}）`
+
+  return {
+    rawText: updatedRaw,
+    step: {
+      type: 'bench',
+      affix: craftEntry.affix,
+      replacedExisting: Boolean(craftability.hasExistingCraft),
+      mod: craftEntry.mod,
+      label: actionLabel
+    }
+  }
+}
+
+function canUseAffix(craftability, affix) {
+  if (affix === 'prefix') return craftability.openPrefixes > 0
+  if (affix === 'suffix') return craftability.openSuffixes > 0
+  return false
+}
+
+function pickGapFillingBenchCraft(workingRaw, slotName, craftability, slotGap) {
+  if (!slotGap || typeof slotGap !== 'object') return null
+  const sections = parsePobRawSections(workingRaw)
+
+  // Check remaining elemental res gaps
+  const itemRes = sumItemElementalRes(sections)
+  const eleDeficits = ELEMENTS
+    .map(el => ({ el, deficit: Math.max(0, (Number(slotGap[`${el}ResGap`]) || 0) - itemRes[el]) }))
+    .filter(d => d.deficit > 0)
+    .sort((a, b) => b.deficit - a.deficit)
+
+  const chaosGap = Math.max(0, Number(slotGap.chaosResGap) || 0)
+
+  if (eleDeficits.length > 0 && canUseAffix(craftability, 'suffix')) {
+    let targetId = null
+    if (eleDeficits.length >= 2) {
+      const pair = [eleDeficits[0].el, eleDeficits[1].el].sort().join('_')
+      if (pair === 'cold_fire') targetId = 'res_fire_cold'
+      else if (pair === 'fire_lightning') targetId = 'res_fire_lightning'
+      else if (pair === 'cold_lightning') targetId = 'res_cold_lightning'
+    } else {
+      const singleEl = eleDeficits[0].el
+      targetId = chaosGap >= 10 && eleDeficits[0].deficit <= 16
+        ? `res_${singleEl}_chaos`
+        : `res_${singleEl}`
+    }
+    const craft = BENCH_CRAFTS.find(c => c.id === targetId && c.slots.includes(slotName))
+    if (craft) {
+      const applied = applyBenchCraft(workingRaw, craft, craftability)
+      if (applied) return applied
+    }
+    // Fallback to single res of largest deficit if dual conflicted
+    const fallbackCraft = BENCH_CRAFTS.find(
+      c => c.id === `res_${eleDeficits[0].el}` && c.slots.includes(slotName)
+    )
+    if (fallbackCraft) {
+      const applied = applyBenchCraft(workingRaw, fallbackCraft, craftability)
+      if (applied) return applied
+    }
+  }
+
+  // Check remaining attribute gaps
+  const itemAttrs = sumItemAttributes(sections)
+  const attrDeficits = ['str', 'dex', 'int']
+    .map(k => ({ key: k, deficit: Math.max(0, (Number(slotGap[`${k}Gap`]) || 0) - itemAttrs[k]) }))
+    .filter(d => d.deficit > 0)
+    .sort((a, b) => b.deficit - a.deficit)
+
+  if (attrDeficits.length > 0 && canUseAffix(craftability, 'suffix')) {
+    let targetId = `attr_${attrDeficits[0].key}`
+    if (attrDeficits.length >= 2) {
+      const pair = [attrDeficits[0].key, attrDeficits[1].key].sort().join('_')
+      if (pair === 'dex_str') targetId = 'attr_str_dex'
+      else if (pair === 'int_str') targetId = 'attr_str_int'
+      else if (pair === 'dex_int') targetId = 'attr_dex_int'
+    }
+    const craft = BENCH_CRAFTS.find(c => c.id === targetId && c.slots.includes(slotName))
+    if (craft) {
+      const applied = applyBenchCraft(workingRaw, craft, craftability)
+      if (applied) return applied
+    }
+  }
+
+  // Check hit chance gap
+  if ((Number(slotGap.hitChanceGap) || 0) > 0 && canUseAffix(craftability, 'suffix')) {
+    const craft = BENCH_CRAFTS.find(c => c.id === 'accuracy' && c.slots.includes(slotName))
+    if (craft) {
+      const applied = applyBenchCraft(workingRaw, craft, craftability)
+      if (applied) return applied
+    }
+  }
+
+  // Check chaos res gap
+  if (chaosGap >= 10 && canUseAffix(craftability, 'suffix')) {
+    for (const id of ['res_fire_chaos', 'res_cold_chaos', 'res_lightning_chaos']) {
+      const craft = BENCH_CRAFTS.find(c => c.id === id && c.slots.includes(slotName))
+      if (!craft) continue
+      const applied = applyBenchCraft(workingRaw, craft, craftability)
+      if (applied) return applied
+    }
+  }
+
+  return null
+}
+
+function pickValueBenchCraft(workingRaw, slotName, craftability, statWeights = [], objective = 'balanced', excludeMod = null) {
+  const eligible = BENCH_CRAFTS.filter(c =>
+    c.slots.includes(slotName) &&
+    canUseAffix(craftability, c.affix) &&
+    c.mod !== excludeMod &&
+    Array.isArray(c.statKeywords) &&
+    c.statKeywords.length > 0
+  )
+  if (!eligible.length) return null
+
+  const weightEntries = Array.isArray(statWeights) ? statWeights : []
+  const scored = eligible.map(craft => {
+    let priority = 0
+    for (const w of weightEntries) {
+      const idStr = `${w?.id || ''} ${w?.label || ''} ${w?.labelZh || ''}`.toLowerCase()
+      const weightVal = Number(w?.gainScore ?? w?.weight) || 0
+      if (weightVal <= 0) continue
+      if (craft.statKeywords.some(kw => idStr.includes(kw.toLowerCase()))) {
+        priority = Math.max(priority, weightVal)
+      }
+    }
+    // Sensible objective-based defaults when statWeights are sparse or missing
+    if (priority === 0) {
+      if (craft.id === 'ms_boots') priority = 0.9
+      else if (craft.id.startsWith('life_')) priority = objective === 'ehp' ? 0.85 : 0.6
+      else if (craft.id.startsWith('es_')) priority = objective === 'ehp' ? 0.75 : 0.45
+      else if (craft.id === 'res_fire_chaos') priority = objective === 'ehp' ? 0.7 : 0.4
+      else if (craft.id.includes('dmg') || craft.id.includes('speed') || craft.id.includes('crit')) {
+        priority = objective === 'dps' ? 0.8 : 0.5
+      } else {
+        priority = 0.2
+      }
+    }
+    return { craft, priority }
+  })
+
+  scored.sort((a, b) => b.priority - a.priority)
+  for (const { craft } of scored) {
+    const applied = applyBenchCraft(workingRaw, craft, craftability)
+    if (applied) return applied
+  }
+  return null
+}
+
+/**
+ * Generate deduplicated high-value crafted variants (up to 4 including unmodified baseline)
+ * for a trade candidate item so PoB can batch-evaluate and select the strongest valid variant.
+ *
+ * Returns: Array<{ variantId, rawText, craftingSteps: [{ type: 'harvest'|'bench'|'eldritch', label }] }>
+ */
+export function generateCraftedVariants({
+  officialItem = null,
+  translated = null,
+  slotName = '',
+  slotInfo = null,
+  slotGap = null,
+  statWeights = [],
+  objective = 'balanced'
+} = {}) {
+  const baseRawText = String(translated?.text || '').trim()
+  if (!baseRawText) return []
+
+  const variants = []
+  const seenTexts = new Set()
+  const addVariant = (variantId, rawText, craftingSteps) => {
+    const key = String(rawText || '').trim()
+    if (!key || seenTexts.has(key)) return
+    seenTexts.add(key)
+    variants.push({ variantId, rawText: key, craftingSteps })
+  }
+
+  addVariant('base', baseRawText, [])
+
+  const craftability = inspectCraftability(officialItem, translated, slotName)
+  if (!craftability.canModify) {
+    return variants
+  }
+
+  let workingRaw = baseRawText
+  let workingSteps = []
+
+  // 1. Eldritch implicit inheritance (Helmet / Body Armour / Gloves / Boots)
+  if (craftability.canEldritch) {
+    const currentEldritch = [
+      ...extractEldritchImplicitsFromSlot(slotInfo),
+      ...(Array.isArray(slotGap?.eldritchImplicits) ? slotGap.eldritchImplicits : [])
+    ]
+    const uniqueEldritch = []
+    const seenEld = new Set()
+    for (const line of currentEldritch) {
+      const clean = stripTags(line).text
+      if (!clean) continue
+      const k = clean.toLowerCase()
+      if (seenEld.has(k)) continue
+      seenEld.add(k)
+      uniqueEldritch.push(clean)
+    }
+
+    if (uniqueEldritch.length > 0) {
+      const eldRes = applyEldritchImplicits(workingRaw, uniqueEldritch)
+      if (eldRes.changed) {
+        workingRaw = eldRes.rawText
+        const zhDesc = uniqueEldritch.slice(0, 2).map(m => pobLocalizer.modLine(m)).join(' / ')
+        workingSteps = [
+          {
+            type: 'eldritch',
+            implicits: uniqueEldritch.slice(0, 2),
+            label: `古灵重洗：${zhDesc}`
+          }
+        ]
+      }
+    }
+  }
+
+  // 2. Harvest elemental resistance swap
+  const harvestPlan = planHarvestResSwaps(workingRaw, translated, slotGap)
+  if (harvestPlan.changed) {
+    workingRaw = harvestPlan.rawText
+    workingSteps = [...workingSteps, ...harvestPlan.steps]
+  }
+
+  if (workingSteps.length > 0) {
+    const idParts = []
+    if (workingSteps.some(s => s.type === 'eldritch')) idParts.push('eldritch')
+    if (workingSteps.some(s => s.type === 'harvest')) idParts.push('harvest')
+    addVariant(idParts.join('_') || 'crafted_base', workingRaw, workingSteps)
+  }
+
+  // 3. Bench craft optimization (gap-filling variant + high-value variant)
+  if (craftability.canBenchCraft) {
+    const gapBench = pickGapFillingBenchCraft(workingRaw, slotName, craftability, slotGap)
+    if (gapBench) {
+      addVariant(
+        workingSteps.length ? 'crafted_gap' : 'bench_gap',
+        gapBench.rawText,
+        [...workingSteps, gapBench.step]
+      )
+    }
+
+    if (variants.length < 4) {
+      const valueBench = pickValueBenchCraft(
+        workingRaw,
+        slotName,
+        craftability,
+        statWeights,
+        objective,
+        gapBench?.step?.mod || null
+      )
+      if (valueBench) {
+        addVariant(
+          workingSteps.length ? 'crafted_value' : 'bench_value',
+          valueBench.rawText,
+          [...workingSteps, valueBench.step]
+        )
+      }
+    }
+  }
+
+  return variants.slice(0, 4)
+}
+
+/**
+ * Analyze whether single-item borrowing violations in referenceDiff.js can be easily
+ * repaired via Harvest resistance swap, Crafting Bench, or Eldritch implicit rerolling.
+ *
+ * Returns: string[] (readable Chinese repairability tips)
+ */
+export function analyzeReferenceRepairability({
+  rawText = '',
+  slotName = '',
+  violations = [],
+  slotInfo = null
+} = {}) {
+  if (!Array.isArray(violations) || !violations.length) return []
+
+  const codes = new Set(violations.map(v => v?.code).filter(Boolean))
+  const hasResViolation = codes.has('RES_UNCAP') || codes.has('RES_DROP')
+  const hasChaosViolation = codes.has('CHAOS_RES_UNCAP')
+  const hasAttrViolation = codes.has('ATTR_DEFICIT')
+  const hasSuppViolation = codes.has('SUPPRESSION_UNCAP')
+  const hasManaReserveViolation = codes.has('MANA_OVER_RESERVED')
+  const hasManaCostViolation = codes.has('MANA_INSUFFICIENT')
+
+  if (
+    !hasResViolation &&
+    !hasChaosViolation &&
+    !hasAttrViolation &&
+    !hasSuppViolation &&
+    !hasManaReserveViolation &&
+    !hasManaCostViolation
+  ) {
+    return []
+  }
+
+  const craftability = inspectCraftability(null, { text: rawText }, slotName)
+  const tips = []
+
+  if (!craftability.canModify) {
+    if (hasResViolation || hasAttrViolation || hasChaosViolation) {
+      tips.push('该参考装备为暗金/已腐化/已镜像，无法直接改造，需通过其他槽位或天赋补齐缺口')
+    }
+    return tips
+  }
+
+  if (hasResViolation) {
+    if (craftability.canHarvestSwap) {
+      tips.push('缺口可修复：该装含可庄园换抗的非分裂单元素抗性，可通过庄园换抗轻松配平')
+    }
+    if (craftability.openSuffixes > 0) {
+      const mode = craftability.hasExistingCraft && craftability.existingCraftAffix === 'suffix'
+        ? '替换原后缀工艺'
+        : '空后缀'
+      tips.push(`缺口可修复：该装具备可用后缀位（${mode}），可在工艺台附魔单抗或双抗补齐`)
+    }
+  }
+
+  if (hasChaosViolation && craftability.openSuffixes > 0) {
+    tips.push('缺口可修复：可在工艺台后缀附魔元素+混沌混合抗性补平混抗缺口')
+  }
+
+  if (hasAttrViolation && craftability.openSuffixes > 0) {
+    tips.push('缺口可修复：该装有可用后缀位，可在工艺台附魔 +30 单属性或 +20 双属性补齐')
+  }
+
+  if ((hasSuppViolation || hasManaReserveViolation) && craftability.canEldritch) {
+    const curEldritch = extractEldritchImplicitsFromSlot(slotInfo)
+    const extraHint = curEldritch.length
+      ? `（可洗回当前装备的古灵隐式：${curEldritch.slice(0, 2).map(m => pobLocalizer.modLine(m)).join(' / ')}）`
+      : ''
+    tips.push(`缺口可修复：该防具基底支持古灵隐式，可通过红/蓝王通货洗回法术压制或魔力保留${extraHint}`)
+  }
+
+  if (
+    hasManaCostViolation &&
+    ['Ring 1', 'Ring 2', 'Amulet'].includes(slotName) &&
+    craftability.openPrefixes > 0
+  ) {
+    tips.push('缺口可修复：饰品可用前缀可在工艺台附魔「非引导技能总魔力消耗 -7」')
+  }
+
+  return [...new Set(tips)]
+}

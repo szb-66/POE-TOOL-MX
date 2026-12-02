@@ -1626,6 +1626,231 @@ class FaustusAutomationTests(unittest.TestCase):
         self.assertTrue(adapter.withdraw_item_at(0, 0, "物品A", max_attempts=3))
         self.assertTrue(any(delay >= 0.12 for delay in sleeps))
 
+    def test_auto_withdraw_item_type_filtering_and_classification(self):
+        self.assertEqual(self.mod.classify_item_category("胸甲"), "armour")
+        self.assertEqual(self.mod.classify_item_category("Body Armours"), "armour")
+        self.assertEqual(self.mod.classify_item_category("双手剑"), "weapon")
+        self.assertEqual(self.mod.classify_item_category("Rings"), "accessory")
+        self.assertEqual(self.mod.classify_item_category("饰品"), "heist")
+        self.assertEqual(self.mod.classify_item_category("Trinkets"), "heist")
+        self.assertEqual(self.mod.classify_item_category("Maps (Uber)"), "map")
+        self.assertEqual(self.mod.classify_item_category("先祖秘藏日志"), "other")
+        self.assertEqual(self.mod.classify_item_category(""), "")
+
+        # 非法 itemTypes 应被校验拒绝
+        bad_cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {"enabled": True, "threshold": "10", "currency": "chaos", "itemTypes": ["invalid_type"]},
+            "bands": [],
+        }
+        with self.assertRaises(self.mod.ItemSkip) as exc:
+            self.mod.validate_pricing_config(bad_cfg)
+        self.assertEqual(exc.exception.reason_code, "invalid_withdraw_item_types")
+
+        # 混合模式：限定仅取出护甲；低价胸甲取出，低价戒指不取出而按分段改价
+        armour_item = "物品类别: 胸甲\n稀有度: 稀有\n低价胸甲\n术士长袍\n--------\n护甲: 100"
+        ring_item = "物品类别: 戒指\n稀有度: 稀有\n低价戒指\n珊瑚戒指\n--------\n生命: 10"
+        high_armour = "物品类别: 胸甲\n稀有度: 稀有\n高价胸甲\n术士长袍\n--------\n护甲: 300"
+        item_map = {
+            (0, 0): armour_item, (1, 0): armour_item,
+            (0, 1): armour_item, (1, 1): armour_item,
+            (0, 2): armour_item, (1, 2): armour_item,
+            (2, 0): ring_item,
+            (3, 0): high_armour, (4, 0): high_armour,
+            (3, 1): high_armour, (4, 1): high_armour,
+            (3, 2): high_armour, (4, 2): high_armour,
+        }
+
+        class TypedMixedAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__(list(item_map.keys()), item_map)
+                self.cell_prices = {
+                    **{cell: 10 for cell in item_map},
+                    (3, 0): 100, (4, 0): 100,
+                    (3, 1): 100, (4, 1): 100,
+                    (3, 2): 100, (4, 2): 100,
+                }
+                self.withdrawn = []
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                self.withdrawn.append((column, row))
+                return True
+
+        adapter = TypedMixedAdapter()
+        mixed_cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {"enabled": True, "threshold": "10", "currency": "chaos", "itemTypes": ["armour"]},
+            "maxPrice": {"value": "", "currency": "divine"},
+            "bands": [
+                {"id": "low", "start": "5", "rangeCurrency": "chaos", "retainPercent": "80", "outputCurrency": "chaos"},
+            ],
+            "item_footprints": {
+                "schemaVersion": 1,
+                "items": {},
+                "categories": {
+                    "胸甲": {"width": 2, "height": 3},
+                    "戒指": {"width": 1, "height": 1},
+                },
+            },
+        }
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(mixed_cfg, adapter, preflight_done=True)
+
+        events = [json.loads(line[6:]) for line in output.getvalue().splitlines() if line.startswith("EVENT ")]
+        items = [event for event in events if event.get("event") == "item"]
+        self.assertEqual([(i["itemName"], i["reasonCode"], i["newPrice"]) for i in items], [
+            ("低价胸甲", "withdrawn", None),
+            ("低价戒指", "repriced", 8),
+            ("高价胸甲", "repriced", 80),
+        ])
+        self.assertEqual(adapter.withdrawn, [(0, 0)])
+
+        # 纯清仓模式：限定仅取出护甲；遇到戒指不打开价格窗口直接跳过并记录 withdraw_type_unmatched
+        class TypedWithdrawOnlyAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__(
+                    [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 0)],
+                    {
+                        (0, 0): armour_item, (1, 0): armour_item,
+                        (0, 1): armour_item, (1, 1): armour_item,
+                        (0, 2): armour_item, (1, 2): armour_item,
+                        (2, 0): ring_item,
+                    },
+                )
+                self.cell_prices = {cell: 10 for cell in self.item_text_by_cell}
+                self.opened = []
+                self.withdrawn = []
+
+            def open_price_at(self, column, row):
+                self.opened.append((column, row))
+                super().open_price_at(column, row)
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                self.withdrawn.append((column, row))
+                return True
+
+        only_adapter = TypedWithdrawOnlyAdapter()
+        only_cfg = {**mixed_cfg, "bands": []}
+        output_only = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output_only):
+            self.mod.run_repricing(only_cfg, only_adapter, preflight_done=True)
+
+        only_events = [json.loads(line[6:]) for line in output_only.getvalue().splitlines() if line.startswith("EVENT ")]
+        only_items = [event for event in only_events if event.get("event") == "item"]
+        self.assertEqual([(i["itemName"], i["reasonCode"]) for i in only_items], [
+            ("低价胸甲", "withdrawn"),
+            ("低价戒指", "withdraw_type_unmatched"),
+        ])
+        self.assertEqual(only_adapter.opened, [(0, 0)])
+        self.assertEqual(only_adapter.withdrawn, [(0, 0)])
+
+    def test_multiple_auto_withdraw_rules_apply_simultaneously(self):
+        # 校验空策略列表拒绝
+        with self.assertRaises(self.mod.ItemSkip) as exc:
+            self.mod.validate_pricing_config({
+                "version": 2,
+                "chaosPerDivine": "200",
+                "autoWithdraw": {"enabled": True, "rules": []},
+                "bands": [],
+            })
+        self.assertEqual(exc.exception.reason_code, "invalid_withdraw")
+
+        flask_low = "物品类别: 功能药剂\n稀有度: 魔法\n低价水银\n水银药剂\n--------\n持续时间: 4 秒"
+        flask_high = "物品类别: 功能药剂\n稀有度: 魔法\n高价水银\n水银药剂\n--------\n持续时间: 5 秒"
+        armour_mid = "物品类别: 胸甲\n稀有度: 稀有\n中价胸甲\n术士长袍\n--------\n护甲: 150"
+        ring_mid = "物品类别: 戒指\n稀有度: 稀有\n中价戒指\n珊瑚戒指\n--------\n生命: 40"
+        item_map = {
+            (0, 0): flask_low, (0, 1): flask_low,
+            (1, 0): flask_high, (1, 1): flask_high,
+            (2, 0): armour_mid, (3, 0): armour_mid,
+            (2, 1): armour_mid, (3, 1): armour_mid,
+            (2, 2): armour_mid, (3, 2): armour_mid,
+            (4, 0): ring_mid,
+        }
+
+        class MultiRuleAdapter(ProbeGridRunAdapter):
+            def __init__(self):
+                super().__init__(list(item_map.keys()), item_map)
+                self.cell_prices = {
+                    (0, 0): 8, (0, 1): 8,
+                    (1, 0): 20, (1, 1): 20,
+                    (2, 0): 40, (3, 0): 40, (2, 1): 40, (3, 1): 40, (2, 2): 40, (3, 2): 40,
+                    (4, 0): 40,
+                }
+                self.opened = []
+                self.withdrawn = []
+
+            def open_price_at(self, column, row):
+                self.opened.append((column, row))
+                super().open_price_at(column, row)
+
+            def withdraw_item_at(self, column, row, original_identity=""):
+                self.withdrawn.append((column, row))
+                return True
+
+        multi_cfg = {
+            "version": 2,
+            "chaosPerDivine": "200",
+            "autoWithdraw": {
+                "enabled": True,
+                "rules": [
+                    {"id": "r-flask", "threshold": "10", "currency": "chaos", "itemTypes": ["flask"]},
+                    {"id": "r-gear", "threshold": "50", "currency": "chaos", "itemTypes": ["weapon", "armour"]},
+                ],
+            },
+            "maxPrice": {"value": "", "currency": "divine"},
+            "bands": [
+                {"id": "low", "start": "5", "rangeCurrency": "chaos", "retainPercent": "80", "outputCurrency": "chaos"},
+            ],
+            "item_footprints": {
+                "schemaVersion": 1,
+                "items": {},
+                "categories": {
+                    "功能药剂": {"width": 1, "height": 2},
+                    "胸甲": {"width": 2, "height": 3},
+                    "戒指": {"width": 1, "height": 1},
+                },
+            },
+        }
+
+        # 混合模式：药剂 8C 取出、药剂 20C 改价 16C、胸甲 40C 取出、戒指 40C 改价 32C
+        mixed_adapter = MultiRuleAdapter()
+        output = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output):
+            self.mod.run_repricing(multi_cfg, mixed_adapter, preflight_done=True)
+        items = [
+            json.loads(line[6:]) for line in output.getvalue().splitlines()
+            if line.startswith("EVENT ") and json.loads(line[6:]).get("event") == "item"
+        ]
+        self.assertEqual([(i["itemName"], i["reasonCode"], i["newPrice"]) for i in items], [
+            ("低价水银", "withdrawn", None),
+            ("高价水银", "repriced", 16),
+            ("中价胸甲", "withdrawn", None),
+            ("中价戒指", "repriced", 32),
+        ])
+        self.assertEqual(mixed_adapter.withdrawn, [(0, 0), (2, 0)])
+
+        # 纯清仓模式：戒指未被任何策略覆盖，不打开价格窗口直接 withdraw_type_unmatched；高价水银高于药剂阈值记 no_matching_band
+        only_adapter = MultiRuleAdapter()
+        output_only = io.StringIO()
+        with patch.object(self.mod, "require_game_foreground", lambda: None), contextlib.redirect_stdout(output_only):
+            self.mod.run_repricing({**multi_cfg, "bands": []}, only_adapter, preflight_done=True)
+        only_items = [
+            json.loads(line[6:]) for line in output_only.getvalue().splitlines()
+            if line.startswith("EVENT ") and json.loads(line[6:]).get("event") == "item"
+        ]
+        self.assertEqual([(i["itemName"], i["reasonCode"]) for i in only_items], [
+            ("低价水银", "withdrawn"),
+            ("高价水银", "no_matching_band"),
+            ("中价胸甲", "withdrawn"),
+            ("中价戒指", "withdraw_type_unmatched"),
+        ])
+        self.assertEqual(only_adapter.opened, [(0, 0), (1, 0), (2, 0)])
+        self.assertEqual(only_adapter.withdrawn, [(0, 0), (2, 0)])
+
 
 if __name__ == "__main__":
     unittest.main()

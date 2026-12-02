@@ -3,7 +3,7 @@ import { normalizeSpecializedPreset } from '../../../utils/specializedCraftingPr
 import { cleanMigratedHeistConfig, cleanMigratedMapConfig } from '../../../utils/mapPresetMigration.js'
 import { createSkillPreset, createStoryPreset } from '../../../utils/storyGuide.js'
 import { cleanVendorConfig } from '../../regex/vendorConfig.js'
-import { cleanMapRegexConfig } from '../../regex/mapRegex.js'
+import { cleanMapRegexConfig } from '../../regex/mapRegexConfig.js'
 import { cleanBeastRegexConfig } from '../../regex/beastRegex.js'
 import { currentServer } from '../../../utils/serverContext.js'
 import { translateMapAffixList } from '../../../utils/crossServerMapAffix.js'

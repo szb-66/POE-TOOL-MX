@@ -9,7 +9,7 @@ export function createBagOverlaySnapshot({
   stashing = false
 } = {}) {
   const available = Boolean(ready && foreground)
-  const visible = Boolean(moduleEnabled && (available || stashing))
+  const visible = Boolean(moduleEnabled && available)
   let disabledReason = ''
   if (stashing) disabledReason = '入库正在执行'
   else if (!ready) disabledReason = '等待入库目标与背包同时打开'

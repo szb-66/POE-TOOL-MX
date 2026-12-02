@@ -94,7 +94,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { CircleClose, CirclePlus, Search } from '@element-plus/icons-vue'
 import { ElButton } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
@@ -139,13 +139,16 @@ watch(config, () => {
   }, 250)
 }, { deep: true })
 
-onBeforeUnmount(() => {
+function flushMapRegexSave() {
   if (saveTimer != null) {
     clearTimeout(saveTimer)
     saveTimer = null
     store.save()
   }
-})
+}
+
+onDeactivated(flushMapRegexSave)
+onBeforeUnmount(flushMapRegexSave)
 
 function toggleAffix(id, kind) {
   const own = kind === 'include' ? config.value.includeAffixIds : config.value.excludeAffixIds

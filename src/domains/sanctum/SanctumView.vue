@@ -48,15 +48,15 @@
         <SanctumRunObservation :state="store.state" :disabled="store.readOnly || store.busy || !identity" :action="perform" @review="openEffectReview($event,store.state.floor)" @manage-rules="openEffectRules" />
         <el-drawer :model-value="Boolean(selectedRoom)" title="房间详情" size="min(720px, 100vw)" append-to-body @close="selectedId = ''"><SanctumRoomDetails v-if="selectedRoom" :key="`${floor.runId}:${floor.floorId}:${selectedId}`" :room="selectedRoom" :floor="floor" /></el-drawer>
       </el-tab-pane>
-      <el-tab-pane label="路线策略" name="strategy"><SanctumStrategy /></el-tab-pane>
-      <el-tab-pane label="识别校准" name="calibration"><SanctumRecognitionCalibration /></el-tab-pane>
+      <el-tab-pane label="路线策略" name="strategy" lazy><SanctumStrategy /></el-tab-pane>
+      <el-tab-pane label="识别校准" name="calibration" lazy><SanctumRecognitionCalibration /></el-tab-pane>
     </el-tabs>
     <SanctumEffectReview :selection="effectSelection" @close="effectSelection=null" @manage-rules="openEffectRules" />
     <SanctumEffectRules :open="effectRulesOpen" @close="effectRulesOpen=false" />
   </div></section>
 </template>
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { effectEvidenceTargets, effectReadIssues, effectIssueText } from '../../../shared/sanctumEffects.js'
 import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
 import { sanctumPositionUnconfirmed } from '../../../shared/sanctumDisplay.js'
@@ -70,8 +70,8 @@ import SanctumRoomDetails from './SanctumRoomDetails.vue'
 import SanctumRunObservation from './SanctumRunObservation.vue'
 import SanctumEffectReview from './SanctumEffectReview.vue'
 import SanctumEffectRules from './SanctumEffectRules.vue'
-import SanctumStrategy from './SanctumStrategy.vue'
-import SanctumRecognitionCalibration from './SanctumRecognitionCalibration.vue'
+const SanctumStrategy = defineAsyncComponent(() => import('./SanctumStrategy.vue'))
+const SanctumRecognitionCalibration = defineAsyncComponent(() => import('./SanctumRecognitionCalibration.vue'))
 const { store, perform } = useSanctumActions(), settings = useSettingsStore()
 const effectSelection = ref(null)
 const effectRulesOpen = ref(false)

@@ -1,0 +1,312 @@
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
+import { resolvePythonRuntimeAsync } from '../python/detector.js'
+
+const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_CALL_TIMEOUT_MS = 30_000
+const STARTUP_TIMEOUT_MS = 25_000
+
+function unpackAsarPath(targetPath) {
+  if (!targetPath) return targetPath
+  return targetPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1')
+}
+
+export class PobAdvisorError extends Error {
+  constructor(code, message, details = {}) {
+    super(message)
+    this.name = 'PobAdvisorError'
+    this.code = code
+    this.details = details
+  }
+}
+
+export function serializeAdvisorError(error) {
+  if (error instanceof PobAdvisorError) {
+    return { code: error.code, message: error.message, details: error.details || {} }
+  }
+  return {
+    code: error?.code || ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+    message: error?.message || 'PoB 计算引擎发生未知错误',
+    details: error?.details || {}
+  }
+}
+
+export function resolvePobPortableDir(pobLauncherState) {
+  const root = String(pobLauncherState?.directory || '').trim()
+  if (!root) return ''
+  const portable = path.join(root, 'PathOfBuildingCommunity-Portable')
+  if (fs.existsSync(path.join(portable, 'Launch.lua')) && fs.existsSync(path.join(portable, 'lua51.dll'))) {
+    return portable
+  }
+  if (fs.existsSync(path.join(root, 'Launch.lua')) && fs.existsSync(path.join(root, 'lua51.dll'))) {
+    return root
+  }
+  return ''
+}
+
+export class HeadlessPobRuntime {
+  constructor({
+    getPobLauncherState,
+    resolvePython = null,
+    hostScriptPath = unpackAsarPath(path.join(moduleDir, 'host', 'pob_luajit_host.py')),
+    bridgeLuaPath = unpackAsarPath(path.join(moduleDir, 'lua', 'advisor_bridge.lua')),
+    idleTimeoutMs = IDLE_TIMEOUT_MS
+  }) {
+    this.getPobLauncherState = getPobLauncherState
+    this.resolvePython = resolvePython
+    this.hostScriptPath = hostScriptPath
+    this.bridgeLuaPath = bridgeLuaPath
+    this.idleTimeoutMs = idleTimeoutMs
+
+    this.proc = null
+    this.rl = null
+    this.activePobDir = ''
+    this.pobVersion = ''
+    this.readyPromise = null
+    this.queue = Promise.resolve()
+    this.pending = new Map()
+    this.requestSeq = 0
+    this.idleTimer = null
+    this.stderrTail = []
+  }
+
+  async resolvePythonExecutable() {
+    if (typeof this.resolvePython === 'function') {
+      return await this.resolvePython()
+    }
+    const info = await resolvePythonRuntimeAsync([])
+    if (!info?.ready || !info?.path) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '未找到可用的内置 Python 运行时，无法启动 PoB 计算引擎')
+    }
+    return info.path
+  }
+
+  async inspectEnvironment() {
+    const launcherResult = await this.getPobLauncherState()
+    const state = launcherResult?.state || launcherResult || {}
+    const pobDir = resolvePobPortableDir(state)
+    let pythonPath = ''
+    let pythonOk = false
+    try {
+      pythonPath = await this.resolvePythonExecutable()
+      pythonOk = Boolean(pythonPath)
+    } catch {
+      pythonOk = false
+    }
+    return {
+      pobInstalled: Boolean(pobDir),
+      pobDir,
+      pobVersion: this.pobVersion || state?.pob?.version || '',
+      pythonReady: pythonOk,
+      ready: Boolean(pobDir && pythonOk && fs.existsSync(this.hostScriptPath) && fs.existsSync(this.bridgeLuaPath)),
+      directory: state?.directory || ''
+    }
+  }
+
+  touchIdleTimer() {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    if (this.idleTimeoutMs > 0) {
+      this.idleTimer = setTimeout(() => {
+        if (this.pending.size === 0) this.dispose()
+      }, this.idleTimeoutMs)
+      this.idleTimer.unref?.()
+    }
+  }
+
+  rejectAllPending(error) {
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+    }
+    this.pending.clear()
+  }
+
+  async ensureStarted() {
+    const env = await this.inspectEnvironment()
+    if (!env.pobInstalled) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.POB_NOT_INSTALLED,
+        '尚未安装本地 Path of Building（Portable），请先在「角色导出与启动」中一键安装或关联目录'
+      )
+    }
+    if (!env.pythonReady) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '内置运行时不可用，无法启动 PoB 计算引擎')
+    }
+    if (this.proc && !this.proc.killed && this.activePobDir === env.pobDir && this.readyPromise) {
+      return await this.readyPromise
+    }
+    if (this.proc) {
+      this.dispose()
+    }
+
+    const pythonExe = await this.resolvePythonExecutable()
+    this.activePobDir = env.pobDir
+    this.stderrTail = []
+
+    const child = spawn(pythonExe, ['-u', this.hostScriptPath, env.pobDir, this.bridgeLuaPath], {
+      cwd: env.pobDir,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+    this.proc = child
+
+    child.stderr.on('data', chunk => {
+      const text = String(chunk || '').trim()
+      if (!text) return
+      this.stderrTail.push(text)
+      if (this.stderrTail.length > 20) this.stderrTail.shift()
+    })
+
+    const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
+    this.rl = rl
+
+    this.readyPromise = new Promise((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        this.dispose()
+        reject(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_TIMEOUT, 'Headless PoB 引擎启动超时，请重试'))
+      }, STARTUP_TIMEOUT_MS)
+
+      const fail = err => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(err)
+      }
+
+      rl.on('line', line => {
+        const trimmed = line.trim()
+        if (!trimmed) return
+        let msg
+        try {
+          msg = JSON.parse(trimmed)
+        } catch {
+          return
+        }
+        if (msg.event === 'ready') {
+          this.pobVersion = msg.pobVersion || ''
+          if (!settled) {
+            settled = true
+            clearTimeout(timer)
+            this.touchIdleTimer()
+            resolve({ pobVersion: this.pobVersion })
+          }
+          return
+        }
+        if (msg.id && this.pending.has(msg.id)) {
+          const entry = this.pending.get(msg.id)
+          this.pending.delete(msg.id)
+          clearTimeout(entry.timer)
+          this.touchIdleTimer()
+          if (msg.ok) {
+            entry.resolve(msg.result)
+          } else {
+            entry.reject(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, msg.error || 'PoB 计算失败'))
+          }
+        }
+      })
+
+      child.once('error', error => {
+        const wrapped = new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, `PoB 引擎启动失败：${error.message}`)
+        fail(wrapped)
+        this.rejectAllPending(wrapped)
+      })
+
+      child.once('exit', code => {
+        const detail = this.stderrTail.slice(-3).join(' | ')
+        const wrapped = new PobAdvisorError(
+          ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
+          `PoB 计算进程已退出（code=${code}）${detail ? `：${detail}` : ''}`
+        )
+        if (this.proc === child) {
+          this.proc = null
+          this.rl = null
+          this.readyPromise = null
+        }
+        fail(wrapped)
+        this.rejectAllPending(wrapped)
+      })
+    })
+
+    return await this.readyPromise
+  }
+
+  call(method, params = {}, { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, signal } = {}) {
+    const run = async () => {
+      if (signal?.aborted) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '操作已取消')
+      }
+      await this.ensureStarted()
+      if (signal?.aborted) {
+        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '操作已取消')
+      }
+      const id = `req_${++this.requestSeq}`
+      return await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          this.pending.delete(id)
+          clearTimeout(timer)
+          reject(new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '操作已取消'))
+        }
+        const timer = setTimeout(() => {
+          this.pending.delete(id)
+          signal?.removeEventListener('abort', onAbort)
+          // Recycle stuck worker so subsequent calls stay healthy
+          this.dispose()
+          reject(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_TIMEOUT, `PoB 计算超时（${method}）`))
+        }, timeoutMs)
+
+        signal?.addEventListener('abort', onAbort, { once: true })
+        this.pending.set(id, {
+          timer,
+          resolve: value => {
+            signal?.removeEventListener('abort', onAbort)
+            resolve(value)
+          },
+          reject: err => {
+            signal?.removeEventListener('abort', onAbort)
+            reject(err)
+          }
+        })
+        try {
+          this.proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`)
+        } catch (error) {
+          this.pending.delete(id)
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+          this.dispose()
+          reject(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, `无法向 PoB 引擎发送请求：${error.message}`))
+        }
+      })
+    }
+
+    const next = this.queue.then(run, run)
+    this.queue = next.catch(() => {})
+    return next
+  }
+
+  dispose() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    this.rejectAllPending(new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, 'PoB 计算引擎已关闭'))
+    if (this.rl) {
+      try { this.rl.close() } catch { /* ignore */ }
+      this.rl = null
+    }
+    if (this.proc) {
+      const child = this.proc
+      this.proc = null
+      this.readyPromise = null
+      try { child.stdin?.end() } catch { /* ignore */ }
+      try { child.kill() } catch { /* ignore */ }
+    }
+  }
+}
