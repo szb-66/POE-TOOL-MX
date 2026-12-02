@@ -18,6 +18,7 @@
       :allow-drag="true"
       :map-stats="mapStats"
       :batch-progress="batchProgress"
+      :emergency-stop-shortcut="emergencyStopShortcut"
       @confirm="handleConfirmCompletion"
       @restart="handleRestart"
       @retry="handleRetry"
@@ -50,6 +51,7 @@ const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
 // 使用本地 ref 存储设置，以便响应 IPC 更新
 const settings = ref({ ...settingsStore.overlaySettings })
+const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts?.end || 'Alt+3')
 
 const itemInfo = ref(null)
 const usageSessionId = ref(null)

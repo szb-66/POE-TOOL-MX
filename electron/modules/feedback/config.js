@@ -1,4 +1,5 @@
 export const FEEDBACK_SERVICE_ID = 'aliyun-feedback-v1'
+export const DEFAULT_PRODUCTION_FEEDBACK_BASE_URL = 'https://api.poetool.cn'
 export const DEFAULT_DEV_FEEDBACK_BASE_URL = 'http://127.0.0.1:44317'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
@@ -14,7 +15,7 @@ export function isLoopbackFeedbackUrl(value) {
 
 export function resolveFeedbackConfig(env = process.env) {
   const configuredBaseUrl = String(env?.FEEDBACK_API_BASE_URL || '').trim()
-  const baseUrl = configuredBaseUrl || DEFAULT_DEV_FEEDBACK_BASE_URL
+  const baseUrl = configuredBaseUrl || DEFAULT_PRODUCTION_FEEDBACK_BASE_URL
   const loopbackFlag = env?.FEEDBACK_ALLOW_LOOPBACK_HTTP
   let allowLoopbackHttp
   if (loopbackFlag === '0') {
@@ -22,9 +23,8 @@ export function resolveFeedbackConfig(env = process.env) {
   } else if (loopbackFlag === '1') {
     allowLoopbackHttp = true
   } else {
-    // 未显式配置 FEEDBACK_API_BASE_URL 时保留本地开发回环默认行为；
-    // 一旦显式配置了正式环境地址（或非回环地址），默认关闭回环 HTTP 开关。
-    allowLoopbackHttp = !configuredBaseUrl
+    // 默认指向正式 HTTPS 域名时关闭回环 HTTP；仅显式设置 FEEDBACK_ALLOW_LOOPBACK_HTTP=1 时开放本地回环测试。
+    allowLoopbackHttp = false
   }
   return Object.freeze({
     baseUrl,

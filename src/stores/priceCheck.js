@@ -50,9 +50,12 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   const failure = ref(null)
   const errorLog = ref({ startedAt: '', appVersion: '', server: '', count: 0, entries: [] })
   const errorLogLoading = ref(false)
+  const habits = ref({ version: 1, learningEnabled: true, updatedAt: 0, totalPins: 0, totalActiveLearned: 0, scopes: [] })
+  const habitsLoading = ref(false)
   let removeOverlayListener = null
   let removeSettingsListener = null
   let removeCatalogListener = null
+  let removeHabitsListener = null
   let disposeOverlayListeners = null
   let settingsRevision = 0
   let settingsCommitQueue = Promise.resolve()
@@ -113,6 +116,49 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   async function deleteErrorLogEntry(id) {
     const snapshot = unwrap(await electronApi.priceCheck.deleteErrorLogEntry(id))
     return applyErrorLog(snapshot)
+  }
+
+  function applyHabitsSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return habits.value
+    habits.value = {
+      version: Number(snapshot.version) || 1,
+      learningEnabled: snapshot.learningEnabled !== false,
+      updatedAt: Number(snapshot.updatedAt) || 0,
+      totalPins: Number(snapshot.totalPins) || 0,
+      totalActiveLearned: Number(snapshot.totalActiveLearned) || 0,
+      scopes: Array.isArray(snapshot.scopes) ? snapshot.scopes : []
+    }
+    return habits.value
+  }
+
+  async function refreshHabits() {
+    habitsLoading.value = true
+    try {
+      const snapshot = unwrap(await electronApi.priceCheck.getHabits())
+      return applyHabitsSnapshot(snapshot)
+    } finally {
+      habitsLoading.value = false
+    }
+  }
+
+  async function setHabitLearningEnabled(enabled) {
+    const snapshot = unwrap(await electronApi.priceCheck.setHabitLearningEnabled(Boolean(enabled)))
+    return applyHabitsSnapshot(snapshot)
+  }
+
+  async function setHabitPin(payload) {
+    const snapshot = unwrap(await electronApi.priceCheck.setHabitPin(payload))
+    return applyHabitsSnapshot(snapshot)
+  }
+
+  async function removeHabitEntry(payload) {
+    const snapshot = unwrap(await electronApi.priceCheck.removeHabit(payload))
+    return applyHabitsSnapshot(snapshot)
+  }
+
+  async function resetHabits(payload = {}) {
+    const snapshot = unwrap(await electronApi.priceCheck.resetHabits(payload))
+    return applyHabitsSnapshot(snapshot)
   }
 
   async function retryCatalog() {
@@ -321,6 +367,9 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     removeCatalogListener = electronApi.priceCheck.onCatalogUpdated(() => {
       void refreshStatus().catch(() => {})
     })
+    removeHabitsListener = electronApi.priceCheck.onHabitsChanged((snapshot) => {
+      applyHabitsSnapshot(snapshot)
+    })
     void electronApi.priceCheck.getOverlayState().then((response) => {
       if (response?.success) overlayState.value = response.data
     })
@@ -331,6 +380,8 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
       removeSettingsListener = null
       removeCatalogListener?.()
       removeCatalogListener = null
+      removeHabitsListener?.()
+      removeHabitsListener = null
       disposeOverlayListeners = null
     }
     return disposeOverlayListeners
@@ -350,8 +401,11 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   return {
     status, settings, model, result, overlayState, loading, error, failure,
     errorLog, errorLogLoading, errorCount,
+    habits, habitsLoading,
     authenticated, catalog, league, options,
-    saveSettings, clearResults, refreshStatus, refreshErrorLog, deleteErrorLogEntry, syncRuntime, setEnabled,
+    saveSettings, clearResults, refreshStatus, refreshErrorLog, deleteErrorLogEntry,
+    refreshHabits, setHabitLearningEnabled, setHabitPin, removeHabitEntry, resetHabits,
+    syncRuntime, setEnabled,
     updateSetting, retryCatalog, checkHoveredItem, rerun, loadMore, loadDistribution, listenOverlay
   }
 })

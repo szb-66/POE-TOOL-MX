@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 
 export function createUniqueNameResolver(entries) {
   const en = 'Foulborn {0}'
   const rows = entries.filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
     entry.id === 'MutatedUniqueName' && entry.field === 'Text' && entry.en === en &&
-    entry.sourceHash === createHash('sha256').update(en).digest('hex'))
+    entry.sourceHash === sha256Hex(en))
   const patterns = [...new Set(rows.flatMap(entry => [entry.cn, entry.tw]).filter(Boolean))].flatMap(value => {
     const parts = value.split('{0}')
     if (parts.length !== 2 || !parts.join('').trim() || /[{}]/.test(parts.join(''))) return []

@@ -1,0 +1,72 @@
+import catalogPatches from './catalogPatches.json' with { type: 'json' }
+import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
+import {
+  evaluateAlterationPlan,
+  matchAffixes,
+  matchEldritchImplicits,
+  matchMapRequirements,
+  matchSockets
+} from '../item/matcher.js'
+import { buildCraftingAffixPayload } from '../item/craftingAffixPayload.js'
+import { applyCraftingDisplay } from '../item/craftingDisplay.js'
+import {
+  createPriceCheckModel,
+  mergeStatIntoList,
+  refreshPseudoStats
+} from '../priceCheck/query/modelBuilder.js'
+import { buildOfficialTradeQuery } from '../priceCheck/query/tradeQuery.js'
+import {
+  sanitizePriceCheckModel,
+  sanitizePriceCheckOptions
+} from '../priceCheck/query/sanitizer.js'
+import {
+  applyCatalogPatch,
+  resolveCatalogStat,
+  warmTradeCatalogIndexes
+} from '../priceCheck/catalogCore.js'
+import { syncModelHabitMetadata } from '../priceCheck/autoSelect.js'
+import { applyGameTextPresentation } from '../priceCheck/gameText.js'
+import { applyOriginalModifierText } from '../priceCheck/displayText.js'
+import { createMercenaryWarrantResolver } from '../priceCheck/mercenary.js'
+import {
+  createLocalizationDictionary,
+  localizationStructureAliases,
+  visibleText
+} from '../localization/text.js'
+import { visceraNameTemplates } from '../localization/viscera.js'
+import { itemNamePrefixTemplates } from '../localization/itemNamePrefixes.js'
+import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+
+export const ENGINE_API_VERSION = 1
+export const DEFAULT_CATALOG_PATCHES = catalogPatches
+
+export {
+  parseItemInfo,
+  isMercenaryWarrantText,
+  matchAffixes,
+  matchSockets,
+  matchMapRequirements,
+  matchEldritchImplicits,
+  evaluateAlterationPlan,
+  buildCraftingAffixPayload,
+  applyCraftingDisplay,
+  createPriceCheckModel,
+  buildOfficialTradeQuery,
+  sanitizePriceCheckModel,
+  sanitizePriceCheckOptions,
+  mergeStatIntoList,
+  refreshPseudoStats,
+  resolveCatalogStat,
+  warmTradeCatalogIndexes,
+  applyCatalogPatch,
+  syncModelHabitMetadata,
+  applyGameTextPresentation,
+  applyOriginalModifierText,
+  createMercenaryWarrantResolver,
+  createLocalizationDictionary,
+  localizationStructureAliases,
+  visibleText,
+  visceraNameTemplates,
+  itemNamePrefixTemplates,
+  stripItemNameBasePrefixes
+}

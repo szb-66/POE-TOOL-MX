@@ -28,6 +28,7 @@ import { CHAOS_ERROR_CODES } from '../modules/chaosRecipe/errors.js'
 import { InterfaceDetectionCoordinator } from '../modules/interfaceDetection/coordinator.js'
 import { AutomationLock } from '../modules/automation/lock.js'
 import { createApplicationTrayController } from '../modules/lifecycle/tray.js'
+import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
 import {
   createCnOfficialTradeCatalog,
   loadInternationalTradeCatalog,
@@ -39,6 +40,7 @@ import {
 } from '../modules/priceCheck/uniqueItemSnapshot.js'
 import { PoeCnTradeClient } from '../modules/priceCheck/client.js'
 import { PriceCheckService } from '../modules/priceCheck/service.js'
+import { PriceCheckSelectionHabitStore } from '../modules/priceCheck/selectionHabits.js'
 import { PriceCheckOverlayManager } from '../modules/priceCheck/overlay.js'
 import {
   assertWindowsGameForeground,
@@ -50,6 +52,7 @@ import {
 import { LocalizationService } from '../modules/localization/service.js'
 import { LocalizationRuntime } from '../modules/localization/runtime.js'
 import { MarketLocalizationService } from '../modules/marketLocalization/service.js'
+import { AnalysisRulesManager } from '../modules/analysisRules/manager.js'
 import { ClientEventSettingsRepository } from '../modules/clientEvents/settingsRepository.js'
 import { ClientEventsService } from '../modules/clientEvents/service.js'
 import { detectRunningClientLogPath } from '../modules/clientEvents/pathDetection.js'
@@ -150,6 +153,7 @@ export async function createServices({
     interfaceDetection: null,
     automationLock: null,
     chaosControlOverlay: null,
+    analysisRules: null,
     priceCheckService: null,
     localization: null,
     localizationRuntime: null,
@@ -231,14 +235,41 @@ export async function createServices({
   windowManager.configureWindowActivation(container.windowActivation)
 
   const trayIcon = nativeImage.createFromPath(path.resolve(bootstrapDir, '../../src/assets/images/LOGO-dark.png'))
+  let trayEmergencyStopCoordinator = null
+  const getTrayEmergencyStopCoordinator = () => {
+    if (!trayEmergencyStopCoordinator) {
+      trayEmergencyStopCoordinator = createEmergencyStopCoordinator({
+        chaosRecipe: container.chaosRecipeService,
+        stashPickup: container.stashPickup,
+        junfeng: container.junfengHighlight,
+        faustus: container.faustusManager,
+        puzzle: container.puzzleService,
+        mapTracker: container.mapTrackerService,
+        sanctum: container.sanctumService
+      })
+    }
+    return trayEmergencyStopCoordinator
+  }
   container.applicationTray = createApplicationTrayController({
     app,
     exitDiagnostics,
     icon: trayIcon,
+    serverLabel: serverMode.server?.label || '',
     createTray: value => new Tray(value),
     createMenu: template => Menu.buildFromTemplate(template),
     getMainWindow,
     activateMain: () => container.windowActivation.activateMain({ source: 'tray' }),
+    onEmergencyStop: async (reason = 'tray') => {
+      const result = await getTrayEmergencyStopCoordinator().stopAll(reason)
+      const stoppedLabels = (result?.stopped || []).map(item => item.label || item.id).join('、')
+      startupLog.record({
+        phase: 'tray-emergency-stop',
+        outcome: result?.failed?.length ? 'failed' : 'succeeded',
+        reasonCode: result?.failed?.length ? 'emergency_stop_failed' : 'none',
+        message: stoppedLabels ? `已急停：${stoppedLabels}` : '无运行中的自动化任务'
+      })
+      return result
+    },
     requestCloseChoice: () => {
       const window = getMainWindow()
       if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -313,11 +344,50 @@ export async function createServices({
   const poeCnSession = session.fromPartition(serverMode.server.partition)
   container.poeCnSession = poeCnSession
 
+  let analysisRulesPublicKeyPem
+  if (process.env.ANALYSIS_RULES_PUBLIC_KEY_FILE) {
+    try {
+      analysisRulesPublicKeyPem = fs.readFileSync(process.env.ANALYSIS_RULES_PUBLIC_KEY_FILE, 'utf8')
+    } catch (error) {
+      startupLog.warn('analysis-rules', '读取自定义分析规则公钥失败，将使用默认公钥', error)
+    }
+  }
+  container.analysisRules = new AnalysisRulesManager({
+    userDataDir: app.getPath('userData'),
+    appVersion: applicationVersion,
+    baseUrl: process.env.ANALYSIS_RULES_BASE_URL || undefined,
+    publicKeyPem: analysisRulesPublicKeyPem,
+    logger: {
+      info: (message, meta) => startupLog.info('analysis-rules', meta ? `${message} ${JSON.stringify(meta)}` : String(message || '')),
+      warn: (message, errorOrMeta) => startupLog.warn(
+        'analysis-rules',
+        String(message || ''),
+        errorOrMeta instanceof Error ? errorOrMeta : (errorOrMeta ? JSON.stringify(errorOrMeta) : undefined)
+      ),
+      error: (message, errorOrMeta) => startupLog.error(
+        'analysis-rules',
+        String(message || ''),
+        errorOrMeta instanceof Error ? errorOrMeta : (errorOrMeta ? JSON.stringify(errorOrMeta) : undefined)
+      )
+    }
+  })
+  try {
+    await startupTrace.measure('analysis-rules', () => container.analysisRules.init())
+  } catch (error) {
+    startupLog.record({
+      phase: 'analysis-rules',
+      outcome: 'failed',
+      reasonCode: 'analysis_rules_init_failed',
+      error
+    })
+  }
+
   const localizationRuntime = new LocalizationRuntime({
     serverId: serverMode.mode,
     entries: () => container.localization?.getActiveEntries() || [],
     revision: () => container.localization?.getActiveRevision() || '',
     catalog: () => container.priceCheckService?.catalog || null,
+    analysisRules: container.analysisRules,
     baseNames: () => {
       const names = Object.keys(itemFootprintRegistry.snapshot().items).map(key => key.split('\u001f')[1]).filter(Boolean)
       try {
@@ -517,8 +587,8 @@ export async function createServices({
     storageRoot: serverMode.dataPath('localization'),
     executable: helperExecutable,
     configPath: path.join(app.getPath('documents'), 'My Games', 'Path of Exile', 'production_Config.ini'),
-    baseUrl: process.env.LOCALIZATION_RESOURCE_BASE_URL || 'http://127.0.0.1:44317',
-    allowLoopbackHttp: process.env.LOCALIZATION_ALLOW_LOOPBACK_HTTP !== '0',
+    baseUrl: process.env.LOCALIZATION_RESOURCE_BASE_URL || 'https://api.poetool.cn',
+    allowLoopbackHttp: process.env.LOCALIZATION_ALLOW_LOOPBACK_HTTP === '1',
     publicKeyFile: process.env.LOCALIZATION_PUBLIC_KEY_FILE || fileURLToPath(new URL('../assets/localization-public-key.pem', import.meta.url))
   })
   container.marketLocalization = new MarketLocalizationService({
@@ -528,8 +598,13 @@ export async function createServices({
     executable: helperExecutable,
     catalogPath: fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url))
   })
+  const priceCheckSelectionHabits = new PriceCheckSelectionHabitStore({
+    filePath: path.join(app.getPath('userData'), 'price-check-selection-habits.json')
+  })
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
+    analysisRules: container.analysisRules,
+    selectionHabits: priceCheckSelectionHabits,
     localizationProvider: () => container.localization.getPriceCheckEntries(),
     localizationRevisionProvider: () => container.localization.getPriceCheckRevision(),
     mercenaryReferenceCatalog,

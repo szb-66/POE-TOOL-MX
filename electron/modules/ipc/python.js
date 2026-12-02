@@ -35,7 +35,7 @@ export function stopCurrentScript() {
   return stopScriptHandler()
 }
 
-export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null } = {}) {
+export function registerPythonHandlers(python, window, fileWatcher, { server, localizationRuntime, crafting = null, shortcut = null, analysisRules = null } = {}) {
   const {
     detectPythonPath,
     resolvePythonRuntime,
@@ -392,6 +392,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             localizationRuntime,
             crafting,
             mapStats: latestMapStats,
+            analysisRules,
             writeResponse: (payload) => {
               if (pythonProcess.stdin && !pythonProcess.stdin.destroyed && pythonProcess.stdin.writable) {
                 pythonProcess.stdin.write(payload, 'utf8')

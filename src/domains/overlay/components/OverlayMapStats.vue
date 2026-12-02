@@ -34,7 +34,10 @@
     <div class="status-footer">
       <span v-if="isCompleted" class="match-success">已完成</span>
       <span v-else-if="isStopped" class="match-stopped">已停止</span>
-      <span v-else class="match-pending">制作中...</span>
+      <span v-else class="match-pending">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span>洗图中 · 按 <kbd class="overlay-kbd">{{ emergencyStopShortcut }}</kbd> 随时急停</span>
+      </span>
     </div>
 
     <div v-if="isCompleted" class="completion-actions">
@@ -57,7 +60,8 @@ defineProps({
   mapStats: { type: Object, default: null },
   isCompleted: { type: Boolean, default: false },
   isStopped: { type: Boolean, default: false },
-  stopReason: { type: String, default: '' }
+  stopReason: { type: String, default: '' },
+  emergencyStopShortcut: { type: String, default: 'Alt+3' }
 })
 
 defineEmits(['confirm', 'close'])
@@ -76,7 +80,8 @@ defineEmits(['confirm', 'close'])
   flex-direction: column;
   align-items: center;
   font-weight: bold;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-base);
   padding-bottom: 4px;
 }
 
@@ -92,16 +97,18 @@ defineEmits(['confirm', 'close'])
   justify-content: space-between;
   align-items: center;
   padding: 4px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--border-lighter);
 
   .stat-label {
-    color: #fff;
+    color: var(--text-primary);
     font-size: 13px;
   }
 
   .stat-value {
-    color: #66ff00;
-    font-weight: bold;
+    color: var(--success-color);
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
     font-size: 14px;
   }
 }
@@ -109,11 +116,11 @@ defineEmits(['confirm', 'close'])
 .stat-section {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 1px solid var(--border-base);
 
   .stat-section-title {
-    color: #fff;
-    font-weight: bold;
+    color: var(--text-primary);
+    font-weight: 700;
     font-size: 13px;
     margin-bottom: 6px;
   }
@@ -126,13 +133,15 @@ defineEmits(['confirm', 'close'])
     font-size: 12px;
 
     .affix-name {
-      color: #ddd;
+      color: var(--text-regular);
       flex: 1;
     }
 
     .affix-count {
-      color: hsl(51, 100%, 65%);
-      font-weight: bold;
+      color: var(--brand-color);
+      font-family: var(--font-numeric);
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
       margin-left: 8px;
     }
   }
@@ -141,11 +150,53 @@ defineEmits(['confirm', 'close'])
 .status-footer {
   margin-top: 4px;
   text-align: center;
-  font-weight: bold;
+  font-weight: 700;
 
-  .match-success { color: #55ff55; }
-  .match-pending { color: #ffff55; }
-  .match-stopped { color: #ff5555; }
+  .match-success { color: var(--success-color); }
+  .match-stopped { color: var(--danger-color); }
+
+  .match-pending {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border: 1px solid var(--overlay-border);
+    border-radius: var(--overlay-radius-sm);
+    background: var(--overlay-hint-bg);
+    color: var(--brand-color);
+    font-size: var(--overlay-font-size-small);
+    font-weight: 600;
+  }
+}
+
+.pulse-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--brand-color);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--brand-color) 70%, transparent);
+  animation: overlay-pulse 1.6s ease-in-out infinite;
+}
+
+.overlay-kbd {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  border: 1px solid var(--overlay-kbd-border);
+  border-radius: 3px;
+  background: var(--overlay-kbd-bg);
+  color: var(--text-primary);
+  font-family: var(--font-numeric);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+@keyframes overlay-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
 }
 
 .completion-actions {

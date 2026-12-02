@@ -55,6 +55,13 @@
               <el-tag v-if="entry.repeatCount > 1" size="small" type="warning">×{{ entry.repeatCount }}</el-tag>
               <span class="error-log-meta">{{ formatTime(entry.timestamp) }}</span>
               <el-button
+                class="error-log-feedback-btn"
+                type="primary"
+                link
+                size="small"
+                @click.stop="feedbackEntry(entry)"
+              >一键反馈此物品</el-button>
+              <el-button
                 class="error-log-delete-btn"
                 type="danger"
                 link
@@ -74,6 +81,8 @@
               <strong>来源：</strong>{{ sourceLabel(entry.source) }}
               · <strong>联赛：</strong>{{ entry.league || '未设置' }}
               <span v-if="entry.catalog?.gameVersion" class="muted"> · 交易目录 {{ entry.catalog.gameVersion }}</span>
+              · <strong>分析规则：</strong>
+              <el-tag size="small" effect="plain" :type="entryRulesTagType(entry)">{{ entryRulesLabel(entry) }}</el-tag>
             </p>
             <p v-if="entry.configurationIssueId"><strong>配置项：</strong>{{ entry.configurationIssueId }}</p>
             <p v-if="entry.failureCode"><strong>失败码：</strong>{{ entry.failureCode }}</p>
@@ -115,10 +124,20 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
-import { formatPriceCheckErrorLog, selectPriceCheckErrorEntries } from './priceCheckErrorReport.js'
+import { useAnalysisRulesStore } from '@/stores/analysisRules'
+import { useFeedbackDraftStore } from '@/stores/feedbackDraft'
+import { settingsRoute } from '@/router/settingsNavigation'
+import { currentServer } from '@/utils/serverContext.js'
+import {
+  formatAnalysisRulesTag,
+  formatPriceCheckErrorLog,
+  normalizeAnalysisRulesInfo,
+  selectPriceCheckErrorEntries
+} from './priceCheckErrorReport.js'
 
 defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue'])
@@ -129,7 +148,10 @@ const SOURCE_LABELS = {
   rerun: '重新查询或选择候选'
 }
 
+const router = useRouter()
 const store = usePriceCheckStore()
+const analysisRulesStore = useAnalysisRulesStore()
+const feedbackDraftStore = useFeedbackDraftStore()
 const expandedIds = ref([])
 const selectedIds = ref([])
 const copying = ref(false)
@@ -177,6 +199,32 @@ function itemMeta(entry) {
   return [entry.itemRarity, entry.itemCategory, entry.itemBaseType].filter(Boolean).join(' · ')
 }
 
+function resolveEntryRules(entry) {
+  return normalizeAnalysisRulesInfo(entry?.rules)
+    || (analysisRulesStore.initialized ? normalizeAnalysisRulesInfo(analysisRulesStore.status) : null)
+}
+
+function entryRulesLabel(entry) {
+  return formatAnalysisRulesTag(resolveEntryRules(entry))
+}
+
+function entryRulesTagType(entry) {
+  const rules = resolveEntryRules(entry)
+  if (rules?.fallbackReason) return 'warning'
+  if (rules?.source === 'cloud') return 'success'
+  return 'info'
+}
+
+function feedbackEntry(entry) {
+  if (!entry) return
+  feedbackDraftStore.setDraftFromPriceCheckError(entry, analysisRulesStore.status, {
+    appVersion: snapshot.value?.appVersion || '',
+    server: snapshot.value?.server || currentServer.label || ''
+  })
+  emit('update:modelValue', false)
+  void router.push(settingsRoute('feedback'))
+}
+
 function formatJson(value) {
   try {
     return JSON.stringify(value, null, 2)
@@ -193,7 +241,10 @@ function formatTime(value) {
 async function refresh() {
   error.value = ''
   try {
-    await store.refreshErrorLog()
+    await Promise.all([
+      store.refreshErrorLog(),
+      analysisRulesStore.loadStatus()
+    ])
   } catch (reason) {
     error.value = reason?.message || '读取错误记录失败'
   }
@@ -203,7 +254,11 @@ async function copyEntries(targetEntries, selectedOnly = false) {
   if (!targetEntries.length || copying.value) return
   copying.value = true
   try {
-    const report = formatPriceCheckErrorLog({ ...snapshot.value, entries: targetEntries })
+    const report = formatPriceCheckErrorLog({
+      ...snapshot.value,
+      rules: snapshot.value?.rules || analysisRulesStore.status,
+      entries: targetEntries
+    })
     await electronApi.clipboard.writeText(report)
     ElMessage.success(`已复制 ${targetEntries.length} 条${selectedOnly ? '所选' : ''}查价错误记录`)
   } catch (reason) {
@@ -248,6 +303,7 @@ async function removeEntry(entry) {
 .error-log-checkbox { display: inline-flex; align-items: center; flex-shrink: 0; }
 .error-log-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .error-log-meta { margin-left: auto; flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+.error-log-feedback-btn { flex-shrink: 0; margin-left: 4px; }
 .error-log-delete-btn { flex-shrink: 0; margin-left: 4px; }
 .error-log-detail p { margin: 0 0 8px; font-size: 13px; line-height: 1.7; }
 .error-log-payload h4 { margin: 16px 0 6px; font-size: 13px; }

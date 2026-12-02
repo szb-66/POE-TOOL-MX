@@ -9,6 +9,8 @@ import { POE_CN_TRADE_ORIGIN } from './client.js'
 import { resolveCatalogStat, warmTradeCatalogIndexes } from './catalog.js'
 import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
+import { syncModelHabitMetadata } from './autoSelect.js'
+import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -19,6 +21,25 @@ import {
 } from './query.js'
 
 const DISTRIBUTION_REQUEST_INTERVAL_MS = 1000
+
+const BUILTIN_ANALYSIS_RULES = Object.freeze({
+  parseItemInfo,
+  isMercenaryWarrantText,
+  createPriceCheckModel,
+  buildOfficialTradeQuery,
+  sanitizePriceCheckModel,
+  sanitizePriceCheckOptions,
+  mergeStatIntoList,
+  refreshPseudoStats,
+  resolveCatalogStat,
+  warmTradeCatalogIndexes,
+  syncModelHabitMetadata,
+  applyGameTextPresentation,
+  applyOriginalModifierText,
+  createMercenaryWarrantResolver,
+  createLocalizationDictionary: createLocalizationTextResolver,
+  applyCatalogPatch: (baseCatalog) => baseCatalog
+})
 
 function waitForDistributionBatch(ms, signal) {
   if (!(ms > 0)) return Promise.resolve()
@@ -188,12 +209,16 @@ export class PriceCheckService {
     mercenaryReferenceCatalog = null,
     appVersion = '',
     errorLog = null,
+    selectionHabits = null,
+    analysisRules = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch
   }) {
     this.auth = auth
     this.client = client
-    this.catalog = catalog
+    this.analysisRules = analysisRules
+    this.baseCatalog = catalog
+    this.catalog = this.buildEffectiveCatalog(catalog)
     this.catalogStatus = catalogStatus
     this.overlay = overlay
     this.shell = shell
@@ -209,6 +234,8 @@ export class PriceCheckService {
     this.mercenaryReferenceCatalog = mercenaryReferenceCatalog
     this.appVersion = String(appVersion || '')
     this.errorLog = errorLog || createPriceCheckErrorLog()
+    this.selectionHabits = selectionHabits || new PriceCheckSelectionHabitStore({ now })
+    this.habitsListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
     this.now = now
@@ -217,6 +244,8 @@ export class PriceCheckService {
     this.controller = null
     this.requestSequence = 0
     this.captureSequence = 0
+    this.captureSessionSequence = 0
+    this.activeCaptureSessionId = null
     this.hotkeyCaptureSequence = 0
     this.pendingHotkeyCapture = null
     this.warmUpScheduled = false
@@ -226,8 +255,48 @@ export class PriceCheckService {
     this.dcRate = null
     this.dcRateAttemptedAt = 0
     this.dcRatePending = null
-    this.runtime = { enabled: false, league: '', shortcut: '', options: sanitizePriceCheckOptions() }
+    this.runtime = { enabled: false, league: '', shortcut: '', options: this.callRule('sanitizePriceCheckOptions') }
+    this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
+    if (this.analysisRules && typeof this.analysisRules.on === 'function') {
+      this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
+    }
     this.auth.registerCacheClearer?.(() => this.clear())
+  }
+
+  serverMode() {
+    return this.client?.server?.id === 'international' ? 'international' : 'cn'
+  }
+
+  callRule(methodName, ...args) {
+    if (this.analysisRules && typeof this.analysisRules.call === 'function') {
+      return this.analysisRules.call(methodName, ...args)
+    }
+    const fallback = BUILTIN_ANALYSIS_RULES[methodName]
+    if (typeof fallback !== 'function') {
+      throw new Error(`未知分析规则方法: ${methodName}`)
+    }
+    return fallback(...args)
+  }
+
+  buildEffectiveCatalog(baseCatalog) {
+    if (!baseCatalog || !this.analysisRules) return baseCatalog
+    const patch = this.analysisRules.getCatalogPatch?.(this.serverMode())
+    if (!patch) return baseCatalog
+    return this.callRule('applyCatalogPatch', baseCatalog, patch)
+  }
+
+  applyAnalysisRulesUpdate() {
+    this.localizationResolver = null
+    this.mercenaryResolver = null
+    if (this.baseCatalog) {
+      this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
+      try {
+        if (this.catalog) this.callRule('warmTradeCatalogIndexes', this.catalog)
+      } catch { /* 目录未就绪时不阻断预热 */ }
+    }
+    if (this.overlay?.getState?.()) {
+      this.updateOverlay({ rules: this.analysisRules?.getVersionSummary?.() || null })
+    }
   }
 
   clear() {
@@ -260,7 +329,8 @@ export class PriceCheckService {
       model: context.model ?? null,
       query: context.query ?? null,
       source: context.source,
-      catalog: this.catalogStatus
+      catalog: this.catalogStatus,
+      rules: context.rules ?? this.analysisRules?.getVersionSummary?.() ?? null
     })
     try {
       if (error && typeof error === 'object') error.priceCheckErrorLogged = true
@@ -269,7 +339,11 @@ export class PriceCheckService {
   }
 
   getErrorLog() {
-    return this.errorLog.snapshot({ appVersion: this.appVersion, server: this.client?.server?.label || '' })
+    return this.errorLog.snapshot({
+      appVersion: this.appVersion,
+      server: this.client?.server?.label || '',
+      rules: this.analysisRules?.getVersionSummary?.() || null
+    })
   }
 
   deleteErrorLogEntry(id) {
@@ -277,8 +351,75 @@ export class PriceCheckService {
     return this.getErrorLog()
   }
 
+  onHabitsChanged(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.habitsListeners.add(listener)
+    return () => this.habitsListeners.delete(listener)
+  }
+
+  emitHabitsChanged(snapshot) {
+    if (!snapshot) return snapshot
+    for (const listener of this.habitsListeners) {
+      try { listener(snapshot) } catch { /* 监听异常不阻断主流程 */ }
+    }
+    return snapshot
+  }
+
+  syncActiveModelHabits(target = null) {
+    const profile = this.selectionHabits.getProfile()
+    const initialSelection = this.latest?.options?.initialSelection || this.runtime.options?.initialSelection || 'auto'
+    if (this.latest?.model) {
+      this.callRule('syncModelHabitMetadata', this.latest.model, profile, { initialSelection, target })
+      this.updateOverlay({ model: this.latest.model })
+      return
+    }
+    const overlayState = this.overlay?.getState?.()
+    if (overlayState?.model) {
+      const updated = structuredClone(overlayState.model)
+      this.callRule('syncModelHabitMetadata', updated, profile, { initialSelection, target })
+      this.updateOverlay({ model: updated })
+    }
+  }
+
+  getSelectionHabits() {
+    return this.selectionHabits.getSnapshot()
+  }
+
+  setSelectionHabitLearningEnabled(enabled) {
+    const snapshot = this.selectionHabits.setLearningEnabled(Boolean(enabled))
+    this.syncActiveModelHabits()
+    return this.emitHabitsChanged(snapshot)
+  }
+
+  setSelectionHabitPin(payload = {}) {
+    const snapshot = this.selectionHabits.setPin(payload || {})
+    this.syncActiveModelHabits(
+      payload?.kind && payload?.key ? { kind: payload.kind, key: payload.key } : null
+    )
+    return this.emitHabitsChanged(snapshot)
+  }
+
+  removeSelectionHabit(payload = {}) {
+    const snapshot = this.selectionHabits.removeEntry(payload || {})
+    this.syncActiveModelHabits(
+      payload?.kind && payload?.key ? { kind: payload.kind, key: payload.key } : null
+    )
+    return this.emitHabitsChanged(snapshot)
+  }
+
+  resetSelectionHabits(payload = {}) {
+    const snapshot = this.selectionHabits.reset(payload || {})
+    this.syncActiveModelHabits()
+    return this.emitHabitsChanged(snapshot)
+  }
+
   overlaySnapshot(snapshot = {}) {
-    return { ...snapshot, shortcut: this.runtime.shortcut }
+    const rules = this.analysisRules?.getVersionSummary?.()
+    return {
+      ...snapshot,
+      shortcut: this.runtime.shortcut,
+      ...(rules ? { rules } : {})
+    }
   }
 
   createOverlay(snapshot, options) {
@@ -296,7 +437,7 @@ export class PriceCheckService {
       this.warmUpScheduled = false
       if (!this.runtime.enabled) return
       try {
-        warmTradeCatalogIndexes(this.catalog)
+        this.callRule('warmTradeCatalogIndexes', this.catalog)
       } catch { /* 目录未就绪时不阻断预热 */ }
       try {
         this.warmClipboardCapture?.()
@@ -305,7 +446,7 @@ export class PriceCheckService {
         try {
           this.syncLocalizationRevision()
           const entries = this.localizationProvider?.() || []
-          if (entries.length) this.localizationResolver = createLocalizationTextResolver(entries)
+          if (entries.length) this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
         } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
       }
     })
@@ -344,7 +485,7 @@ export class PriceCheckService {
       enabled,
       league: String(runtime.league || '').slice(0, 120),
       shortcut: hasShortcut ? String(runtime.shortcut || '').trim().slice(0, 120) : this.runtime.shortcut,
-      options: hasOptions ? sanitizePriceCheckOptions(runtime.options) : this.runtime.options
+      options: hasOptions ? this.callRule('sanitizePriceCheckOptions', runtime.options) : this.runtime.options
     }
     if (hasOptions) this.settingsRevision += 1
     if (enabled) {
@@ -431,7 +572,8 @@ export class PriceCheckService {
       .then(() => this.catalogRefresher())
       .then((bundle) => {
         if (this.client.server?.id === 'international') this.clear()
-        this.catalog = bundle.catalog
+        this.baseCatalog = bundle.catalog
+        this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
         this.catalogStatus = { ...bundle.status, loading: false, warning: '' }
         this.scheduleWarmUp()
         this.updateOverlay({ catalog: this.catalogStatus })
@@ -454,7 +596,7 @@ export class PriceCheckService {
   }
 
   updateSettings(patch = {}) {
-    this.runtime.options = sanitizePriceCheckOptions({ ...this.runtime.options, ...patch })
+    this.runtime.options = this.callRule('sanitizePriceCheckOptions', { ...this.runtime.options, ...patch })
     this.settingsRevision += 1
     this.updateOverlay({
       options: structuredClone(this.runtime.options),
@@ -509,13 +651,13 @@ export class PriceCheckService {
     let localized = false
     let lineMappings = []
     if (this.client.server?.id === 'international') {
-      this.localizationResolver ||= createLocalizationTextResolver(this.localizationProvider())
-      if (!isMercenaryWarrantText(input)) {
+      this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
+      if (!this.callRule('isMercenaryWarrantText', input)) {
         const resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog,
           resolveStatAmbiguity: (candidates, { type }) => {
             const supported = candidates.filter(candidate => {
               const text = candidate.replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
-              return resolveCatalogStat(this.catalog, text, type).candidates.length > 0
+              return this.callRule('resolveCatalogStat', this.catalog, text, type).candidates.length > 0
             })
             return supported.length === 1 ? supported[0] : null
           }
@@ -525,7 +667,7 @@ export class PriceCheckService {
         lineMappings = resolved.lineMappings || []
       }
     }
-    const item = parseItemInfo(input)
+    const item = this.callRule('parseItemInfo', input)
     if (!item) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '剪贴板中没有可识别的物品')
     try {
       const model = this.modelFromItem(item, options)
@@ -553,9 +695,9 @@ export class PriceCheckService {
           throw new Error('中文物品身份未匹配国际服交易目录，已阻止查询；请更新目录与汉化资源')
         }
       }
-      applyOriginalModifierText(model, lineMappings)
+      this.callRule('applyOriginalModifierText', model, lineMappings)
       return this.client.server?.id === 'international'
-        ? applyGameTextPresentation(model, { source: text, lineMappings, resolver: this.localizationResolver, catalog: this.catalog })
+        ? this.callRule('applyGameTextPresentation', model, { source: text, lineMappings, resolver: this.localizationResolver, catalog: this.catalog })
         : model
     } catch (error) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
@@ -582,10 +724,17 @@ export class PriceCheckService {
     try {
       let mercenaryResolver = null
       if (item?.mercenary && this.client.server?.id === 'international') {
-        this.mercenaryResolver ||= createMercenaryWarrantResolver(this.localizationProvider(), this.mercenaryReferenceCatalog)
+        this.mercenaryResolver ||= this.callRule('createMercenaryWarrantResolver', this.localizationProvider(), this.mercenaryReferenceCatalog)
         mercenaryResolver = this.mercenaryResolver
       }
-      return createPriceCheckModel(structuredClone(item), this.catalog, options, mercenaryResolver)
+      return this.callRule(
+        'createPriceCheckModel',
+        structuredClone(item),
+        this.catalog,
+        options,
+        mercenaryResolver,
+        this.selectionHabits?.getProfile?.() || null
+      )
     } catch (error) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '物品无法用于查价')
     }
@@ -599,10 +748,15 @@ export class PriceCheckService {
     this.assertEnabled()
     this.syncLocalizationRevision()
     const localizationRevision = this.localizationRevision
-    options = sanitizePriceCheckOptions(options)
+    options = this.callRule('sanitizePriceCheckOptions', options)
     queryImmediately = queryImmediately === true
     const rawItemText = typeof text === 'string' ? text : ''
     if (rawItemText) this.lastItemText = rawItemText
+    if (!model || source !== 'rerun') {
+      this.activeCaptureSessionId = `session-${++this.captureSessionSequence}`
+    } else if (!this.activeCaptureSessionId) {
+      this.activeCaptureSessionId = `session-${++this.captureSessionSequence}`
+    }
     const itemText = rawItemText || (model ? this.lastItemText : '')
     this.controller?.abort()
     const controller = new AbortController()
@@ -621,10 +775,10 @@ export class PriceCheckService {
     }
     let currentModel
     try {
-      currentModel = model ? sanitizePriceCheckModel(model, this.catalog) : this.parse(text, options)
+      currentModel = model ? this.callRule('sanitizePriceCheckModel', model, this.catalog) : this.parse(text, options)
       if (this.client.server?.id === 'international') {
-        this.localizationResolver ||= createLocalizationTextResolver(this.localizationProvider())
-        applyGameTextPresentation(currentModel, { resolver: this.localizationResolver, catalog: this.catalog, texts: [league] })
+        this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
+        this.callRule('applyGameTextPresentation', currentModel, { resolver: this.localizationResolver, catalog: this.catalog, texts: [league] })
       }
     } catch (error) {
       this.recordFailure(model ? 'model' : 'parse', error, { league, options, itemText, model, source })
@@ -697,7 +851,7 @@ export class PriceCheckService {
     }
     let query
     try {
-      query = buildOfficialTradeQuery(currentModel, options)
+      query = this.callRule('buildOfficialTradeQuery', currentModel, options)
     } catch (error) {
       this.recordFailure('model', error, { league, options, itemText, model: currentModel, source })
       throw error
@@ -840,13 +994,27 @@ export class PriceCheckService {
       this.recordFailure('precondition', error, { source: 'rerun' })
       throw error
     }
-    const model = sanitizePriceCheckModel(
+    const model = this.callRule(
+      'sanitizePriceCheckModel',
       request.model || source.model,
       this.catalog,
       source.model.facts,
       source.model.item?.category,
       source.model
     )
+    const effectiveOptions = this.callRule('sanitizePriceCheckOptions', request.options || source.options || this.runtime.options)
+    const habitRecord = this.selectionHabits.recordSearch({
+      sessionId: this.activeCaptureSessionId,
+      model,
+      options: effectiveOptions
+    })
+    if (habitRecord.recorded) {
+      this.callRule('syncModelHabitMetadata', model, this.selectionHabits.getProfile(), {
+        initialSelection: effectiveOptions.initialSelection,
+        target: null
+      })
+      this.emitHabitsChanged(habitRecord.snapshot)
+    }
     return this.check({
       league: String(request.league || source.league || ''),
       model,
@@ -903,8 +1071,8 @@ export class PriceCheckService {
       throw error
     }
 
-    const options = sanitizePriceCheckOptions(source.options || this.runtime.options)
-    mergeStatIntoList(model.stats, {
+    const options = this.callRule('sanitizePriceCheckOptions', source.options || this.runtime.options)
+    this.callRule('mergeStatIntoList', model.stats, {
       id: candidate.id,
       label: candidate.label,
       text: unknown.text,
@@ -934,7 +1102,7 @@ export class PriceCheckService {
       max: candidate.max
     })
     model.unknownStats.splice(unknownIndex, 1)
-    refreshPseudoStats(model, this.catalog, options)
+    this.callRule('refreshPseudoStats', model, this.catalog, options)
     const queryImmediately = source.queryImmediately === true
     return this.check({
       league: source.league,

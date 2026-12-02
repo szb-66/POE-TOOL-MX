@@ -12,6 +12,8 @@ export function createApplicationTrayController({
   getMainWindow,
   activateMain = async () => {},
   requestCloseChoice = () => {},
+  onEmergencyStop = null,
+  serverLabel = '',
   exitDiagnostics,
   isQuitting = () => false
 }) {
@@ -20,6 +22,8 @@ export function createApplicationTrayController({
   let closeChoicePending = false
   let tray = null
 
+  const normalizedServerLabel = typeof serverLabel === 'string' ? serverLabel.trim() : ''
+
   const showMainWindow = async () => {
     const window = getMainWindow()
     if (!window || window.isDestroyed()) return false
@@ -27,6 +31,21 @@ export function createApplicationTrayController({
     if (!window.isVisible()) window.show()
     await activateMain()
     return true
+  }
+
+  const triggerEmergencyStop = async () => {
+    if (typeof onEmergencyStop !== 'function') {
+      return { success: true, stopped: [], failed: [] }
+    }
+    try {
+      return await onEmergencyStop('tray')
+    } catch (error) {
+      return {
+        success: false,
+        stopped: [],
+        failed: [{ id: 'tray-emergency-stop', label: '托盘急停', error: error?.message || String(error) }]
+      }
+    }
   }
 
   const destroyTray = () => {
@@ -43,9 +62,10 @@ export function createApplicationTrayController({
   const ensureTray = () => {
     if (tray) return tray
     tray = createTray(icon)
-    tray.setToolTip('流放助手')
+    tray.setToolTip(normalizedServerLabel ? `流放助手（${normalizedServerLabel}）` : '流放助手')
     tray.setContextMenu(createMenu([
       { label: '显示主窗口', click: () => { void showMainWindow() } },
+      { label: '紧急停止全部任务', click: () => { void triggerEmergencyStop() } },
       { type: 'separator' },
       { label: '退出应用', click: () => requestQuit() }
     ]))
@@ -113,6 +133,7 @@ export function createApplicationTrayController({
     configure,
     setBehavior,
     showMainWindow,
+    triggerEmergencyStop,
     handleMainWindowClose,
     resolveCloseChoice,
     cancelCloseChoice,

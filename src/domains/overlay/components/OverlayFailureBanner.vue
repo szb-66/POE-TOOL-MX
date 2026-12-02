@@ -50,12 +50,13 @@ defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
   border: 1px solid var(--danger-color);
   border-radius: var(--overlay-radius-md);
   background: color-mix(in srgb, var(--danger-color) 28%, var(--surface-1));
-  color: #F6D3D1;
+  box-shadow: var(--overlay-shadow);
+  color: color-mix(in srgb, var(--danger-color) 20%, var(--text-primary));
   pointer-events: none;
 
   .failure-title {
     margin-bottom: 4px;
-    color: color-mix(in srgb, var(--danger-color) 76%, white);
+    color: color-mix(in srgb, var(--danger-color) 76%, var(--text-primary));
     font-weight: 700;
   }
 
@@ -69,8 +70,9 @@ defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
     flex-wrap: wrap;
     gap: 4px 12px;
     margin-top: 6px;
-    color: #f0d7a1;
-    font-size: 11px;
+    color: color-mix(in srgb, var(--warning-color) 72%, var(--text-primary));
+    font-family: var(--font-numeric);
+    font-size: var(--overlay-font-size-small);
   }
 
   .failure-actions {

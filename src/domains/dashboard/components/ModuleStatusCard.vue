@@ -9,7 +9,7 @@
             <p>{{ module.description }}</p>
           </div>
         </div>
-        <el-tag :type="tagType" effect="light">{{ stateLabel }}</el-tag>
+        <el-tag :type="tagType" :effect="module.state === 'attention' ? 'plain' : 'light'" class="state-tag">{{ stateLabel }}</el-tag>
       </div>
     </template>
 
@@ -20,7 +20,7 @@
 
     <div v-if="module.issues.length" class="issues">
       <button v-if="module.issues.length > 1" type="button" class="issues-toggle" @click="showIssues = !showIssues">
-        {{ showIssues ? '收起问题' : `查看全部 ${module.issues.length} 项问题` }}
+        {{ showIssues ? '收起待校准项' : `查看全部 ${module.issues.length} 项待校准内容` }}
         <el-icon><ArrowDown :class="{ rotated: showIssues }" /></el-icon>
       </button>
       <el-collapse-transition>
@@ -70,6 +70,7 @@
         :key="action.id"
         size="small"
         :type="action.type === 'default' ? undefined : action.type"
+        :plain="Boolean(action.plain)"
         :disabled="action.disabled"
         :loading="module.pending"
         @click="$emit('action', module, action)"
@@ -95,11 +96,12 @@ const props = defineProps({
 defineEmits(['action', 'open', 'control'])
 
 const showIssues = ref(false)
+// 原「需配置」引导态统一以更柔和的「待校准」呈现，降低新手焦虑
 const stateLabel = computed(() => ({
   disabled: '未添加',
   error: '异常',
   running: '运行中',
-  attention: '需配置',
+  attention: '待校准',
   ready: '可用'
 })[props.module.state] || '未知')
 const tagType = computed(() => ({
@@ -126,7 +128,7 @@ const tagType = computed(() => ({
   &:hover { border-color: var(--control-hover-border); transform: translateY(-1px); }
   &.state-error { border-top-color: var(--el-color-danger); }
   &.state-running { border-top-color: var(--el-color-success); }
-  &.state-attention { border-top-color: var(--el-color-warning); }
+  &.state-attention { border-top-color: color-mix(in srgb, var(--el-color-warning) 62%, var(--border-base)); }
   &.state-ready { border-top-color: var(--el-color-info); }
   &.state-disabled { border-top-color: var(--border-base); opacity: .78; }
 }
@@ -168,6 +170,9 @@ p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45;
   color: var(--text-primary);
   font-size: 13px;
 }
+.state-attention .status-line {
+  background: color-mix(in srgb, var(--el-color-warning) 7%, var(--el-fill-color-light));
+}
 .status-dot {
   flex: 0 0 8px;
   width: 8px;
@@ -177,7 +182,7 @@ p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45;
 }
 .state-error .status-dot { background: var(--el-color-danger); }
 .state-running .status-dot { background: var(--el-color-success); }
-.state-attention .status-dot { background: var(--el-color-warning); }
+.state-attention .status-dot { background: color-mix(in srgb, var(--el-color-warning) 82%, var(--brand-color)); }
 
 .issues { margin-top: 9px; }
 .issues-toggle {
@@ -185,9 +190,11 @@ p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45;
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--el-color-warning);
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
+
+  &:hover { color: var(--el-color-warning); }
 }
 .issues-toggle .el-icon { transition: transform .18s ease; }
 .issues-toggle .rotated { transform: rotate(180deg); }
@@ -195,7 +202,7 @@ p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.45;
   margin: 8px 0 0;
   padding: 8px 10px 8px 27px;
   border-radius: 7px;
-  background: var(--el-color-warning-light-9);
+  background: color-mix(in srgb, var(--el-color-warning) 8%, var(--surface-2, var(--el-fill-color-light)));
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.65;

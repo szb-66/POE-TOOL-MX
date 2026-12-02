@@ -248,7 +248,7 @@ test('启用词缀模块但所有组合为空时启动校验拒绝运行', () =>
     }
   })
   assert.equal(result.isValid, false)
-  assert.ok(result.errors.includes('词缀制作至少需要配置一个有效的达标组合'))
+  assert.ok(result.errors.includes('请至少为词缀制作设置一组有效的达标条件'))
 })
 
 test('非古灵物品制作启动配置要求知识卷轴坐标', () => {
@@ -264,7 +264,7 @@ test('非古灵物品制作启动配置要求知识卷轴坐标', () => {
       moduleThree: { enabled: false }
     }
   })
-  assert.match(result.errors.join('\n'), /知识卷轴 \(wisdom\)/)
+  assert.match(result.errors.join('\n'), /还未标记「知识卷轴」在仓库中的位置/)
 })
 
 test('停用的组合不参与匹配且不出现在诊断中', () => {
@@ -333,7 +333,7 @@ test('全部组合停用时启动校验拒绝运行', () => {
     }
   })
   assert.equal(result.isValid, false)
-  assert.ok(result.errors.includes('词缀制作至少需要配置一个有效的达标组合'))
+  assert.ok(result.errors.includes('请至少为词缀制作设置一组有效的达标条件'))
 })
 })()
 

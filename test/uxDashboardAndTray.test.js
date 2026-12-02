@@ -1,0 +1,370 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createPinia, setActivePinia } from 'pinia'
+import {
+  DEFAULT_QUICK_SESSION_IDS,
+  QUICK_SESSION_STORAGE_KEY,
+  loadQuickSessionIds,
+  normalizeQuickSessionIds,
+  runQuickSessionStart,
+  runQuickSessionStop,
+  saveQuickSessionIds,
+  useQuickSessionStore
+} from '../src/stores/quickSession.js'
+import {
+  DEFAULT_EMERGENCY_STOP_SHORTCUT,
+  collectActiveTasks,
+  evaluateGameConnection,
+  formatEmergencyStopFeedback,
+  useGlobalActivityStore
+} from '../src/stores/globalActivity.js'
+import { DASHBOARD_MODULE_GROUPS, groupDashboardModules } from '../src/domains/dashboard/dashboardGroups.js'
+import { createApplicationTrayController } from '../electron/modules/lifecycle/tray.js'
+import { WINDOW_CLOSE_BEHAVIOR_TRAY } from '../shared/windowCloseBehavior.js'
+
+function withStorage(t, initial = {}) {
+  const map = new Map(Object.entries(initial))
+  const prev = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: key => map.delete(key)
+  }
+  t.after(() => {
+    if (prev === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prev
+  })
+  return map
+}
+
+function readRepo(relPath) {
+  return readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8')
+}
+
+test('quickSession: 组合规范化与持久化读写正确处理默认值与非法项', t => {
+  const storage = withStorage(t)
+
+  assert.deepEqual(loadQuickSessionIds(globalThis.localStorage), [...DEFAULT_QUICK_SESSION_IDS])
+  assert.deepEqual(
+    normalizeQuickSessionIds(['combat', 'unknown', 'bag', 'combat', 'priceCheck']),
+    ['combat', 'bag', 'priceCheck']
+  )
+
+  saveQuickSessionIds(['bag', 'mapTracker', 'invalid'], globalThis.localStorage)
+  assert.deepEqual(loadQuickSessionIds(globalThis.localStorage), ['bag', 'mapTracker'])
+  assert.ok(storage.get(QUICK_SESSION_STORAGE_KEY).includes('"version":1'))
+})
+
+test('quickSession: 一键开刷在单项未校准时跳过并保留校准入口，其余就绪项正常启动', async () => {
+  const started = []
+  let calibrated = false
+  const report = await runQuickSessionStart({
+    selectedIds: ['combat', 'bag', 'mapTracker', 'priceCheck'],
+    adapters: {
+      combat: {
+        label: '战斗喝药',
+        isRunning: () => false,
+        validate: () => ({ ok: true, errors: [] }),
+        start: async () => { started.push('combat'); return true }
+      },
+      bag: {
+        label: '背包入库',
+        isRunning: () => false,
+        validate: () => ({ ok: false, errors: ['请框选仓库标题模板'] }),
+        start: async () => { started.push('bag'); return true },
+        calibrate: () => { calibrated = true }
+      },
+      mapTracker: {
+        label: '刷图计时',
+        isRunning: () => true,
+        validate: () => ({ ok: true, errors: [] }),
+        start: async () => { started.push('mapTracker'); return true }
+      },
+      priceCheck: {
+        label: '悬停查价',
+        isRunning: () => false,
+        validate: () => ({ ok: true, errors: [] }),
+        start: async () => { started.push('priceCheck'); return true }
+      }
+    }
+  })
+
+  assert.deepEqual(started, ['combat', 'priceCheck'])
+  assert.deepEqual(report.started.map(item => item.id), ['combat', 'priceCheck'])
+  assert.deepEqual(report.alreadyRunning.map(item => item.id), ['mapTracker'])
+  assert.equal(report.needsCalibration.length, 1)
+  assert.equal(report.needsCalibration[0].id, 'bag')
+  assert.equal(report.needsCalibration[0].reason, '请框选仓库标题模板')
+  assert.equal(report.failed.length, 0)
+
+  report.needsCalibration[0].calibrate()
+  assert.equal(calibrated, true)
+})
+
+test('quickSession: 一键收工仅停止运行中项且单项失败不影响其他项', async () => {
+  const stopped = []
+  const report = await runQuickSessionStop({
+    selectedIds: ['combat', 'bag', 'priceCheck'],
+    adapters: {
+      combat: {
+        label: '战斗喝药',
+        isRunning: () => true,
+        stop: async () => { stopped.push('combat'); return true }
+      },
+      bag: {
+        label: '背包入库',
+        isRunning: () => false,
+        stop: async () => { stopped.push('bag'); return true }
+      },
+      priceCheck: {
+        label: '悬停查价',
+        isRunning: () => true,
+        stop: async () => { throw new Error('关闭查价热键失败') }
+      }
+    }
+  })
+
+  assert.deepEqual(stopped, ['combat'])
+  assert.deepEqual(report.stopped.map(item => item.id), ['combat'])
+  assert.equal(report.failed.length, 1)
+  assert.equal(report.failed[0].id, 'priceCheck')
+  assert.match(report.failed[0].error, /关闭查价热键失败/)
+})
+
+test('quickSession Store: 切换组合、运行状态统计与收工清理报告', async t => {
+  withStorage(t)
+  setActivePinia(createPinia())
+  const store = useQuickSessionStore()
+
+  let combatRunning = false
+  let bagRunning = false
+  store.registerAdapters({
+    combat: {
+      isRunning: () => combatRunning,
+      getIssueText: () => '',
+      validate: () => ({ ok: true, errors: [] }),
+      start: async () => { combatRunning = true; return true },
+      stop: async () => { combatRunning = false; return true }
+    },
+    bag: {
+      isRunning: () => bagRunning,
+      getIssueText: () => '缺少仓库标题模板',
+      validate: () => ({ ok: false, errors: ['缺少仓库标题模板'] }),
+      start: async () => { bagRunning = true; return true },
+      stop: async () => { bagRunning = false; return true }
+    }
+  })
+
+  store.setSelectedIds(['combat', 'bag'])
+  const startResult = await store.startSession()
+  assert.equal(startResult.started.length, 1)
+  assert.equal(startResult.needsCalibration.length, 1)
+  assert.equal(store.runningCount, 1)
+  assert.equal(store.hasRunning, true)
+  assert.equal(store.allSelectedRunning, false)
+  assert.equal(store.lastReport.needsCalibration[0].id, 'bag')
+
+  const stopResult = await store.stopSession()
+  assert.deepEqual(stopResult.stopped.map(item => item.id), ['combat'])
+  assert.equal(store.runningCount, 0)
+  assert.equal(store.lastReport, null)
+})
+
+test('globalActivity: 游戏连接状态正确区分区服不匹配、独占全屏、已连接、最小化与等待中', () => {
+  const mismatch = evaluateGameConnection({
+    mismatch: true,
+    mismatchMessage: '检测到国际服客户端',
+    gameDisplayMode: 'borderless'
+  })
+  assert.equal(mismatch.tone, 'warning')
+  assert.equal(mismatch.label, '区服不匹配')
+  assert.equal(mismatch.actionRoute.query.tab, 'general')
+
+  const exclusive = evaluateGameConnection({
+    gameDisplayMode: 'exclusive',
+    dpiWindowTitle: 'Path of Exile'
+  })
+  assert.equal(exclusive.tone, 'warning')
+  assert.equal(exclusive.label, '全屏提醒')
+  assert.match(exclusive.detail, /独占全屏/)
+
+  const connected = evaluateGameConnection({
+    gameDisplayMode: 'borderless',
+    gameForeground: true,
+    dpiDetectionStatus: 'success',
+    dpiWindowTitle: '流放之路'
+  })
+  assert.equal(connected.tone, 'success')
+  assert.equal(connected.label, '游戏已连接')
+  assert.match(connected.detail, /无边框窗口/)
+  assert.match(connected.detail, /游戏在前台/)
+
+  const minimized = evaluateGameConnection({ gameDisplayMode: 'unknown' })
+  assert.equal(minimized.tone, 'idle')
+  assert.equal(minimized.label, '游戏已最小化')
+
+  const idle = evaluateGameConnection({})
+  assert.equal(idle.tone, 'idle')
+  assert.equal(idle.label, '等待游戏')
+})
+
+test('globalActivity: 运行任务聚合覆盖主要自动化与伴随模块', () => {
+  const tasks = collectActiveTasks({
+    script: { isRunning: true, mode: 'map' },
+    combat: { running: true, loopRunning: true },
+    bag: { moduleEnabled: true, isDetecting: true, isStashing: true, stashProgress: 42 },
+    stashPickup: { running: true, settings: { enabled: true } },
+    junfeng: { running: false, settings: { enabled: true } },
+    mapTracker: { enabled: true, paused: false, activeRun: { areaName: '猩红神殿', mapTier: 16 } },
+    priceCheck: { settings: { enabled: true } },
+    chaosRecipe: { settings: { enabled: true }, automation: { status: 'running' } },
+    faustus: { running: true, state: { processed: 3, total: 10 } },
+    sanctum: { state: { enabled: true, running: true } }
+  })
+
+  assert.deepEqual(
+    tasks.map(task => task.id),
+    [
+      'script-map',
+      'combat',
+      'bag',
+      'stash-pickup',
+      'junfeng',
+      'map-tracker',
+      'price-check',
+      'chaos-recipe',
+      'faustus',
+      'sanctum'
+    ]
+  )
+  assert.equal(tasks.find(t => t.id === 'combat').detail, '自动喝药 + 主动循环')
+  assert.match(tasks.find(t => t.id === 'map-tracker').detail, /猩红神殿.*T16/)
+  assert.equal(tasks.find(t => t.id === 'faustus').detail, '进度 3/10')
+})
+
+test('globalActivity Store: 动态急停键同步与急停反馈格式化', async () => {
+  setActivePinia(createPinia())
+  const store = useGlobalActivityStore()
+  assert.equal(store.emergencyStopShortcut, DEFAULT_EMERGENCY_STOP_SHORTCUT)
+
+  store.bindSources({
+    settings: {
+      globalShortcuts: { end: 'F9' },
+      gameForeground: true,
+      gameDisplayMode: 'windowed',
+      dpiDetectionStatus: 'success',
+      dpiWindowTitle: '流放之路'
+    },
+    combat: { running: true, loopRunning: false }
+  })
+
+  assert.equal(store.emergencyStopShortcut, 'F9')
+  assert.equal(store.gameConnection.tone, 'success')
+  assert.equal(store.activeTaskCount, 1)
+
+  const stoppedFeedback = await store.triggerEmergencyStop({
+    stopApi: async () => ({ success: true, stopped: [{ id: 'potion', label: '自动喝药' }], failed: [] })
+  })
+  assert.equal(stoppedFeedback.level, 'success')
+  assert.equal(stoppedFeedback.message, '已急停：自动喝药')
+
+  const idleFeedback = formatEmergencyStopFeedback({ success: true, stopped: [], failed: [] })
+  assert.equal(idleFeedback.level, 'info')
+  assert.equal(idleFeedback.message, '当前没有运行中的自动化任务')
+
+  const failedFeedback = formatEmergencyStopFeedback({
+    success: false,
+    stopped: [],
+    failed: [{ id: 'script', label: '制作/地图', error: '超时' }]
+  })
+  assert.equal(failedFeedback.level, 'error')
+  assert.match(failedFeedback.message, /制作\/地图/)
+})
+
+test('tray: 托盘右键菜单包含「紧急停止全部任务」并展示区服 Tooltip，未传回调时保持向后兼容', async () => {
+  let stopCalls = []
+  let capturedTooltip = ''
+  let capturedMenu = []
+  const trayController = createApplicationTrayController({
+    app: { quit() {} },
+    icon: { kind: 'icon' },
+    serverLabel: '国际服',
+    createTray: () => ({
+      setToolTip(value) { capturedTooltip = value },
+      setContextMenu(menu) { capturedMenu = menu },
+      on() {},
+      destroy() {}
+    }),
+    createMenu: template => template,
+    getMainWindow: () => ({ isDestroyed: () => false, isMinimized: () => false, isVisible: () => true, hide() {}, show() {}, restore() {} }),
+    onEmergencyStop: async reason => {
+      stopCalls.push(reason)
+      return { success: true, stopped: [{ id: 'script', label: '制作/地图' }], failed: [] }
+    }
+  })
+
+  trayController.setBehavior(WINDOW_CLOSE_BEHAVIOR_TRAY)
+  assert.equal(capturedTooltip, '流放助手（国际服）')
+
+  const stopItem = capturedMenu.find(item => item.label === '紧急停止全部任务')
+  assert.ok(stopItem, '托盘菜单应包含「紧急停止全部任务」')
+  stopItem.click()
+  await Promise.resolve()
+  assert.deepEqual(stopCalls, ['tray'])
+
+  // 兼容旧调用方式（无 serverLabel / 无 onEmergencyStop）
+  let legacyTooltip = ''
+  let legacyMenu = []
+  const legacyTray = createApplicationTrayController({
+    app: { quit() {} },
+    icon: { kind: 'icon' },
+    createTray: () => ({
+      setToolTip(value) { legacyTooltip = value },
+      setContextMenu(menu) { legacyMenu = menu },
+      on() {},
+      destroy() {}
+    }),
+    createMenu: template => template,
+    getMainWindow: () => null
+  })
+  legacyTray.setBehavior(WINDOW_CLOSE_BEHAVIOR_TRAY)
+  assert.equal(legacyTooltip, '流放助手')
+  const legacyStop = legacyMenu.find(item => item.label === '紧急停止全部任务')
+  assert.doesNotThrow(() => legacyStop.click())
+  const result = await legacyTray.triggerEmergencyStop()
+  assert.equal(result.success, true)
+})
+
+test('跨模块契约: TitleBar、首页快捷启动台、一键校准闭环与 createServices 托盘急停接入完整', () => {
+  const titleBar = readRepo('src/components/Layout/TitleBar.vue')
+  const dashboardView = readRepo('src/domains/dashboard/DashboardView.vue')
+  const moduleCard = readRepo('src/domains/dashboard/components/ModuleStatusCard.vue')
+  const useDashboard = readRepo('src/domains/dashboard/useDashboard.js')
+  const createServices = readRepo('electron/bootstrap/createServices.js')
+
+  // 契约 1: TitleBar 派发自定义事件且不直接导入 QuickCommandPalette
+  assert.match(titleBar, /exile-open-command-palette/)
+  assert.doesNotMatch(titleBar, /QuickCommandPalette/)
+
+  // 契约 2: TitleBar 胶囊 no-drag 与急停按钮
+  assert.match(titleBar, /\.status-capsule\s*\{\s*-webkit-app-region: no-drag/)
+  assert.match(titleBar, /立即全部急停/)
+  assert.match(titleBar, /刷新检测/)
+
+  // 契约 3: 首页标题、玩家向分组展示名、快捷启动台、一键校准、折叠未开启模块与紧凑绿条
+  assert.match(dashboardView, /<h1>流放主页<\/h1>/)
+  assert.match(dashboardView, /<QuickSessionBar\s*\/>/)
+  assert.match(dashboardView, /disabled-modules-bar/)
+  assert.match(dashboardView, /compact: !healthHasIssues/)
+  assert.deepEqual(DASHBOARD_MODULE_GROUPS.map(group => group.displayTitle), ['刷图伴随', '洗图与做装'])
+  assert.equal(groupDashboardModules([{ id: 'bag' }, { id: 'items' }])[0].displayTitle, '刷图伴随')
+  assert.match(moduleCard, /待校准/)
+  assert.match(useDashboard, /label: '去校准'/)
+  assert.match(useDashboard, /configurationGuideStore\.open/)
+
+  // 契约 4: createServices 延迟初始化急停协调器接入托盘
+  assert.match(createServices, /createEmergencyStopCoordinator/)
+  assert.match(createServices, /onEmergencyStop:/)
+  assert.match(createServices, /serverLabel: serverMode\.server\?\.label/)
+})

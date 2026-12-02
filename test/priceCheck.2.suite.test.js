@@ -14,7 +14,7 @@ import { readFileSync as _m1_readFileSync } from 'node:fs'
 import { parse as _m1_parse, compileScript as _m1_compileScript } from '@vue/compiler-sfc'
 import * as _m1_Vue from 'vue'
 import { createPriceCheckPreview as _m1_createPriceCheckPreview } from '../src/domains/priceCheck/priceCheckPreview.js'
-import { clearSelectionForStats as _m1_clearSelectionForStats, formatPropertyTooltip as _m1_formatPropertyTooltip, formatStatTooltip as _m1_formatStatTooltip, restoreAutoSelectionForStats as _m1_restoreAutoSelectionForStats } from '../src/domains/priceCheck/priceCheckAutoSelectionUi.js'
+import { clearSelectionForStats as _m1_clearSelectionForStats, formatPropertyTooltip as _m1_formatPropertyTooltip, formatStatTooltip as _m1_formatStatTooltip, priceCheckHabitUi as _m1_priceCheckHabitUi, restoreAutoSelectionForStats as _m1_restoreAutoSelectionForStats } from '../src/domains/priceCheck/priceCheckAutoSelectionUi.js'
 import { PRICE_CHECK_STATE_FILTERS as _m1_PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES as _m1_PRICE_CHECK_STAT_TYPES } from '../shared/priceCheckMetadata.js'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
@@ -378,6 +378,7 @@ await (async () => {
   const formatPropertyTooltip = _m1_formatPropertyTooltip
   const formatStatTooltip = _m1_formatStatTooltip
   const restoreAutoSelectionForStats = _m1_restoreAutoSelectionForStats
+  const priceCheckHabitUi = _m1_priceCheckHabitUi
   const PRICE_CHECK_STATE_FILTERS = _m1_PRICE_CHECK_STATE_FILTERS
   const PRICE_CHECK_STAT_TYPES = _m1_PRICE_CHECK_STAT_TYPES
 async function mountOverlay(openOfficial, initialSnapshot = null) {
@@ -394,11 +395,11 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
   } }
   const component = new Function(
     'Vue', 'useSettingsStore', 'electronApi', 'ArrowDown', 'PRICE_CHECK_STATE_FILTERS', 'PRICE_CHECK_STAT_TYPES',
-    'clearSelectionForStats', 'formatPropertyTooltip', 'formatStatTooltip', 'restoreAutoSelectionForStats',
+    'clearSelectionForStats', 'formatPropertyTooltip', 'formatStatTooltip', 'priceCheckHabitUi', 'restoreAutoSelectionForStats',
     `${compiled}; return component`
   )(
     Vue, () => ({ globalShortcuts: {} }), api, { render: () => null }, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES,
-    clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, restoreAutoSelectionForStats
+    clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats
   )
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
   const renderer = Vue.createRenderer({

@@ -5,12 +5,12 @@
     </div>
 
     <div v-else-if="error" class="dashboard-error" role="alert">
-      <strong>数据看板加载失败</strong>
+      <strong>流放主页加载失败</strong>
       <p>{{ error }}</p>
       <button type="button" @click="loadContent">重试</button>
     </div>
 
-    <div v-else class="dashboard-skeleton" aria-label="数据看板正在加载">
+    <div v-else class="dashboard-skeleton" aria-label="流放主页正在加载">
       <header><div><span class="title-block" /><span class="text-block" /></div></header>
       <section class="summary-band-skeleton">
         <span v-for="item in 4" :key="item" />

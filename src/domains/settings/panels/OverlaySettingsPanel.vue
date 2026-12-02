@@ -1,119 +1,121 @@
 <template>
   <div class="settings-tab-panel settings-panel settings-panel--overlay">
     <!-- 覆盖层设置 -->
-    <div class="section-header">
-      <h3 class="section-title">覆盖层设置</h3>
-    </div>
-    <el-card class="section-card">
-      <el-row class="app-grid" :gutter="16">
-        <el-col :span="12">
-          <el-form :model="effectiveOverlaySettings" label-width="120px" label-position="left">
-            <el-form-item label="背景模式">
-              <el-radio-group :model-value="effectiveBackgroundMode" @change="handleBackgroundModeChange">
-                <el-radio-button value="default">默认背景</el-radio-button>
-                <el-radio-button value="none">无背景</el-radio-button>
-                <el-radio-button value="custom">自定义背景</el-radio-button>
-              </el-radio-group>
-            </el-form-item>
+    <div class="settings-section-anchor" data-setting-section="overlay-appearance">
+      <div class="section-header">
+        <h3 class="section-title">覆盖层设置</h3>
+      </div>
+      <el-card class="section-card">
+        <el-row class="app-grid" :gutter="16">
+          <el-col :span="12">
+            <el-form :model="effectiveOverlaySettings" label-width="120px" label-position="left">
+              <el-form-item label="背景模式">
+                <el-radio-group :model-value="effectiveBackgroundMode" @change="handleBackgroundModeChange">
+                  <el-radio-button value="default">默认背景</el-radio-button>
+                  <el-radio-button value="none">无背景</el-radio-button>
+                  <el-radio-button value="custom">自定义背景</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
 
-            <el-form-item v-if="effectiveBackgroundMode === 'custom'" label="背景文件">
-              <div
-                class="background-drop-zone"
-                :class="{ 'is-dragging': isBackgroundDragging }"
-                role="button"
-                tabindex="0"
-                @click="handleSelectFile"
-                @keydown.enter.prevent="handleSelectFile"
-                @keydown.space.prevent="handleSelectFile"
-                @dragenter.prevent="isBackgroundDragging = true"
-                @dragover.prevent="isBackgroundDragging = true"
-                @dragleave.prevent="handleBackgroundDragLeave"
-                @drop.prevent="handleBackgroundDrop"
-              >
-                <el-icon class="drop-icon"><UploadFilled /></el-icon>
-                <strong>拖拽图片或视频到此处</strong>
-                <span>或点击选择文件</span>
-                <small v-if="settingsStore.overlaySettings.backgroundPath" :title="settingsStore.overlaySettings.backgroundPath">
-                  {{ settingsStore.overlaySettings.backgroundPath }}
-                </small>
-              </div>
-            </el-form-item>
+              <el-form-item v-if="effectiveBackgroundMode === 'custom'" label="背景文件">
+                <div
+                  class="background-drop-zone"
+                  :class="{ 'is-dragging': isBackgroundDragging }"
+                  role="button"
+                  tabindex="0"
+                  @click="handleSelectFile"
+                  @keydown.enter.prevent="handleSelectFile"
+                  @keydown.space.prevent="handleSelectFile"
+                  @dragenter.prevent="isBackgroundDragging = true"
+                  @dragover.prevent="isBackgroundDragging = true"
+                  @dragleave.prevent="handleBackgroundDragLeave"
+                  @drop.prevent="handleBackgroundDrop"
+                >
+                  <el-icon class="drop-icon"><UploadFilled /></el-icon>
+                  <strong>拖拽图片或视频到此处</strong>
+                  <span>或点击选择文件</span>
+                  <small v-if="settingsStore.overlaySettings.backgroundPath" :title="settingsStore.overlaySettings.backgroundPath">
+                    {{ settingsStore.overlaySettings.backgroundPath }}
+                  </small>
+                </div>
+              </el-form-item>
 
-            <el-form-item label="背景模糊">
-              <el-slider
-                :model-value="settingsStore.overlaySettings.blur"
-                :min="0"
-                :max="20"
-                placement="top"
-                @update:model-value="updateOverlayField('blur', $event)"
-                @change="updateOverlayField('blur', $event)"
-              />
-            </el-form-item>
-
-            <el-form-item label="遮罩透明度">
-              <el-slider
-                :model-value="settingsStore.overlaySettings.maskOpacity"
-                :min="0"
-                :max="1"
-                :step="0.1"
-                placement="top"
-                @update:model-value="updateOverlayField('maskOpacity', $event)"
-                @change="updateOverlayField('maskOpacity', $event)"
-              />
-            </el-form-item>
-          </el-form>
-
-          <!-- 历史记录 -->
-          <div
-            v-if="effectiveBackgroundMode === 'custom' && settingsStore.backgroundHistory.length > 0"
-            class="history-section"
-          >
-            <h4 class="history-title">历史背景</h4>
-            <div class="history-grid">
-              <div
-                v-for="(item, index) in settingsStore.backgroundHistory"
-                :key="item.path || index"
-                class="history-item"
-                :class="{ active: effectiveBackgroundMode === 'custom' && item.path === settingsStore.overlaySettings.backgroundPath }"
-                @click="applyHistory(item)"
-              >
-                <video
-                  v-if="isVideo(item.path)"
-                  :src="formatFilePath(item.path)"
-                  class="history-thumb"
-                  muted
-                ></video>
-                <img
-                  v-else
-                  :src="formatFilePath(item.path)"
-                  class="history-thumb"
-                  @error="handleImageError"
+              <el-form-item label="背景模糊">
+                <el-slider
+                  :model-value="settingsStore.overlaySettings.blur"
+                  :min="0"
+                  :max="20"
+                  placement="top"
+                  @update:model-value="updateOverlayField('blur', $event)"
+                  @change="updateOverlayField('blur', $event)"
                 />
-                <div class="delete-btn" @click.stop="removeHistory(index)">
-                  <el-icon><Close /></el-icon>
+              </el-form-item>
+
+              <el-form-item label="遮罩透明度">
+                <el-slider
+                  :model-value="settingsStore.overlaySettings.maskOpacity"
+                  :min="0"
+                  :max="1"
+                  :step="0.1"
+                  placement="top"
+                  @update:model-value="updateOverlayField('maskOpacity', $event)"
+                  @change="updateOverlayField('maskOpacity', $event)"
+                />
+              </el-form-item>
+            </el-form>
+
+            <!-- 历史记录 -->
+            <div
+              v-if="effectiveBackgroundMode === 'custom' && settingsStore.backgroundHistory.length > 0"
+              class="history-section"
+            >
+              <h4 class="history-title">历史背景</h4>
+              <div class="history-grid">
+                <div
+                  v-for="(item, index) in settingsStore.backgroundHistory"
+                  :key="item.path || index"
+                  class="history-item"
+                  :class="{ active: effectiveBackgroundMode === 'custom' && item.path === settingsStore.overlaySettings.backgroundPath }"
+                  @click="applyHistory(item)"
+                >
+                  <video
+                    v-if="isVideo(item.path)"
+                    :src="formatFilePath(item.path)"
+                    class="history-thumb"
+                    muted
+                  ></video>
+                  <img
+                    v-else
+                    :src="formatFilePath(item.path)"
+                    class="history-thumb"
+                    @error="handleImageError"
+                  />
+                  <div class="delete-btn" @click.stop="removeHistory(index)">
+                    <el-icon><Close /></el-icon>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        </el-col>
-        <el-col :span="12">
-          <!-- 预览区域 -->
-          <div class="preview-container">
-            <div class="preview-label">
-              效果预览
-              <el-button link type="primary" size="small" @click="refreshPreview">刷新物品</el-button>
+          </el-col>
+          <el-col :span="12">
+            <!-- 预览区域 -->
+            <div class="preview-container">
+              <div class="preview-label">
+                效果预览
+                <el-button link type="primary" size="small" @click="refreshPreview">刷新物品</el-button>
+              </div>
+              <div class="preview-box business-overlay-theme">
+                <OverlayContent
+                  :item-info="previewItem"
+                  :settings="effectiveOverlaySettings"
+                  :is-completed="false"
+                />
+              </div>
             </div>
-            <div class="preview-box business-overlay-theme">
-              <OverlayContent
-                :item-info="previewItem"
-                :settings="effectiveOverlaySettings"
-                :is-completed="false"
-              />
-            </div>
-          </div>
-        </el-col>
-      </el-row>
-    </el-card>
+          </el-col>
+        </el-row>
+      </el-card>
+    </div>
 
     <el-card class="section-card price-check-preview-card">
       <template #header>

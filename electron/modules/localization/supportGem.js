@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 import { stripFixedValueAnnotation } from '../../../shared/itemModifierText.js'
 import { statNumber } from './statVariants.js'
-import { isTradeStatId, resolveCatalogStat } from '../priceCheck/catalog.js'
+import { isTradeStatId, resolveCatalogStat } from '../priceCheck/catalogCore.js'
 import { toSimplifiedChinese } from './opencc.js'
 
 const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
@@ -26,7 +26,7 @@ const shortSupportAliases = entry => {
 }
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const tableName = value => String(value).replace(/^.*[/\\]/, '').replace(/\.datc?64$/i, '').toLowerCase()
-const verified = entry => typeof entry?.en === 'string' && entry.sourceHash === createHash('sha256').update(entry.en).digest('hex')
+const verified = entry => typeof entry?.en === 'string' && entry.sourceHash === sha256Hex(entry.en)
 const unusedSkill = value => /^\[(?:DNT|DO NOT USE|UNUSED)\]|(?:\(NOT CURRENTLY USED\)|\[DNT\]|\[UNUSED\])$/i.test(value)
 
 function nameTableForEntry(entry) {

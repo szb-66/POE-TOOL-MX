@@ -1,6 +1,7 @@
 node_modules
 nm/
 dist/
+dist-rules/
 dist-electron/
 dist-electron-*/
 .runtime/

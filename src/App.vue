@@ -13,6 +13,8 @@
         </MainLayout>
       </div>
       <ConfigurationGuideDialog />
+      <OnboardingWizardDialog />
+      <QuickCommandPalette />
     </template>
     <router-view v-else />
   </div>
@@ -24,12 +26,15 @@ import { useRoute, useRouter } from 'vue-router'
 const MainLayout = defineAsyncComponent(() => import('./components/Layout/MainLayout.vue'))
 const TitleBar = defineAsyncComponent(() => import('./components/Layout/TitleBar.vue'))
 const ConfigurationGuideDialog = defineAsyncComponent(() => import('./domains/configurationGuide/ConfigurationGuideDialog.vue'))
+const OnboardingWizardDialog = defineAsyncComponent(() => import('./domains/onboarding/OnboardingWizardDialog.vue'))
+const QuickCommandPalette = defineAsyncComponent(() => import('./components/Layout/QuickCommandPalette.vue'))
 const ContextLoadingFeedback = defineAsyncComponent(() => import('./components/common/ContextLoadingFeedback.vue'))
 import { reportStartupEvent } from './utils/startupReporter'
 import { markMainRuntimeSettled } from './startup/readiness'
 import { resolveWindowTheme, syncMainWindowTheme } from './theme/mainWindowTheme'
 import { MAIN_VIEW_KEEP_ALIVE_MAX, resolveExcludedKeepAliveNames } from './router/keepAlive'
 import { useFeatureModulesStore } from './stores/featureModules'
+import { useOnboardingStore } from './domains/onboarding/onboardingStore'
 
 const route = useRoute()
 const router = useRouter()
@@ -49,7 +54,12 @@ if (import.meta.hot) {
 
 onMounted(() => {
   if (route.meta.noLayout) return
-  if (!window.electronAPI) return
+  const onboardingStore = useOnboardingStore()
+  const existingProfileBeforeRuntime = onboardingStore.hasExistingUserProfile()
+  if (!window.electronAPI) {
+    onboardingStore.evaluateStartupPrompt({ existingProfileDetected: existingProfileBeforeRuntime })
+    return
+  }
   const generation = ++runtimeGeneration
   void import('./startup/mainRuntime')
     .then(({ initializeMainRuntime }) => initializeMainRuntime({ router }))
@@ -64,6 +74,7 @@ onMounted(() => {
       } else {
         reportStartupEvent('renderer-runtime-ready')
       }
+      onboardingStore.evaluateStartupPrompt({ existingProfileDetected: existingProfileBeforeRuntime })
     })
     .catch((error) => {
       markMainRuntimeSettled([{ name: 'main-runtime', error: String(error?.message || error) }])

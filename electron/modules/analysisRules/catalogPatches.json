@@ -1,0 +1,18 @@
+{
+  "cn": {
+    "addItems": [],
+    "addStats": [],
+    "patchStats": [],
+    "addUnqueryableStats": [],
+    "addCurrencyLabels": {},
+    "addChartRegions": {}
+  },
+  "international": {
+    "addItems": [],
+    "addStats": [],
+    "patchStats": [],
+    "addUnqueryableStats": [],
+    "addCurrencyLabels": {},
+    "addChartRegions": {}
+  }
+}

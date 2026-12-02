@@ -17,6 +17,7 @@ import * as shortcutManager from '../modules/shortcuts/manager.js'
 import { registerIpcHandlers } from '../modules/ipc/index.js'
 import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
 import { registerMarketLocalizationHandlers } from '../modules/marketLocalization/ipc.js'
+import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
 import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
 import { startForegroundWatcher } from '../modules/system/foregroundWatcher.js'
 import { registerUniqueItemImageProtocol } from '../modules/priceCheck/uniqueItemSnapshot.js'
@@ -39,6 +40,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
 
   registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime)
   registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
+  if (services.analysisRules) registerAnalysisRulesHandlers(services.analysisRules, { ipcMain, BrowserWindow })
 
   let localizationRevision = services.localization.getActiveRevision()
   const localizationStop = createEmergencyStopCoordinator({
@@ -83,6 +85,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     crafting: services.craftingService,
     chaosRecipe: services.chaosRecipeService,
     priceCheck: services.priceCheckService,
+    analysisRules: services.analysisRules,
     clientEvents: services.clientEventsService,
     mapTracker: services.mapTrackerService,
     mapTrackerOverlay: services.mapTrackerOverlay,
@@ -140,6 +143,13 @@ export function schedulePostWindowServices({
     void startupTrace.measure('evidence-cleanup', () => services.puzzleFailureEvidence.cleanup()).catch(error => {
       startupLog.warn('evidence-cleanup', '历史诊断文件清理失败', error)
     })
+    if (services.analysisRules) {
+      void startupTrace.measure('analysis-rules-check', () =>
+        services.analysisRules.checkForUpdates({ manual: false })
+      ).catch(error => {
+        startupLog.warn('analysis-rules', '启动静默检查分析规则更新失败', error)
+      })
+    }
   })
 
   // 启动游戏前台监视器：门禁开启时仅在游戏窗口位于前台注册用户全局快捷键。

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 import { ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { ATLAS_MAP_CLASS_ALIASES, canonicalAtlasMapClass } from '../../../shared/mapItemClasses.js'
 import { isItemNoteLine, parseUnidentifiedTier } from '../../../shared/itemTextLanguage.js'
@@ -241,7 +241,7 @@ export function createLocalizationDictionary(entries = []) {
   const englishPatterns = new Map()
   const tradeMatcherCache = new WeakMap()
   const validated = entries.filter(entry => entry?.table && entry.id && entry.field && ['dat', 'stat'].includes(entry.kind) &&
-    (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(String(entry.en)).digest('hex')))
+    (!entry.sourceHash || entry.sourceHash === sha256Hex(String(entry.en))))
   const modifierNames = new Set(validated.filter(entry => entry.kind === 'dat' && entry.field === 'Name' &&
     /(?:^|[/\\])mods(?:\.datc?64)?$/i.test(entry.table))
     .flatMap(entry => [entry.en, entry.cn, entry.tw]).filter(Boolean).map(value => compact(displayText(value))))
@@ -258,21 +258,21 @@ export function createLocalizationDictionary(entries = []) {
   const divergentPrefixes = validated
     .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
       entry.id === 'DivergentItem' && entry.field === 'Text' && entry.en === 'Vestigial {0}' &&
-      entry.sourceHash === createHash('sha256').update('Vestigial {0}').digest('hex'))
+      entry.sourceHash === sha256Hex('Vestigial {0}'))
     .flatMap(entry => [entry.cn, entry.tw]).filter(Boolean).map(visibleText)
     .filter(value => value.endsWith('{0}')).map(value => value.slice(0, -3).trim()).filter(Boolean)
   const clusterSmallPassivePrefixes = validated
     .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
       entry.id === 'StatDescripotionTreeExpansionJewelGrantedSmallStat' && entry.field === 'Text' &&
       entry.en === 'Added Small Passive Skills grant: {0}' &&
-      entry.sourceHash === createHash('sha256').update('Added Small Passive Skills grant: {0}').digest('hex'))
+      entry.sourceHash === sha256Hex('Added Small Passive Skills grant: {0}'))
     .flatMap(entry => [entry.cn, entry.tw, '附加的小型天賦給予：{0}', '附加的小天賦給予：{0}']).filter(Boolean).map(visibleText)
     .filter(value => value.endsWith('{0}')).map(value => value.slice(0, -3).trim()).filter(Boolean)
   const heistEquipmentUserHeaders = new Set(validated
     .filter(entry => entry.kind === 'dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) &&
       entry.id === 'ItemDisplayHeistEquipmentUsers' && entry.field === 'Text' &&
       entry.en === 'This item can be equipped by:\n{0}' &&
-      entry.sourceHash === createHash('sha256').update('This item can be equipped by:\n{0}').digest('hex'))
+      entry.sourceHash === sha256Hex('This item can be equipped by:\n{0}'))
     .flatMap(entry => [entry.en, entry.cn, entry.tw]).filter(Boolean)
     .map(value => visibleText(value).split('\n')[0]).filter(Boolean))
   const displayed = validated.flatMap(entry => {
@@ -296,7 +296,7 @@ export function createLocalizationDictionary(entries = []) {
   for (const entry of validated) {
     if (entry.kind !== 'dat' || !/^clientstrings(?:\.datc?64)?$/i.test(entry.table) ||
       entry.id !== 'ItemDisplayStringNote' || entry.field !== 'Text' || entry.en !== 'Note' ||
-      entry.sourceHash !== createHash('sha256').update('Note').digest('hex')) continue
+      entry.sourceHash !== sha256Hex('Note')) continue
     for (const value of [entry.en, entry.cn, entry.tw]) {
       const label = visibleText(value).replace(/\s+/g, '').toLocaleLowerCase('en-US')
       if (label) itemNoteLabels.add(label)

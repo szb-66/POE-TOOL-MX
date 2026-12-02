@@ -169,7 +169,9 @@ function profitColorClass(value) {
 <style scoped lang="less">
 .tracker-summary-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
 }
 
 .live-strip {
@@ -178,6 +180,7 @@ function profitColorClass(value) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
+  min-width: 0;
   padding: 10px 14px;
   border-radius: 9px;
   border: 1px solid var(--border-base);
@@ -252,7 +255,9 @@ function profitColorClass(value) {
 .live-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
   font-size: 12.5px;
   color: var(--text-secondary);
 }
@@ -261,6 +266,7 @@ function profitColorClass(value) {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .kpi-card {
@@ -291,7 +297,7 @@ function profitColorClass(value) {
 }
 
 .kpi-value {
-  font-size: clamp(20px, 2vw, 26px);
+  font-size: clamp(18px, 2vw, 26px);
   line-height: 1.2;
   font-weight: 700;
   color: var(--text-primary);

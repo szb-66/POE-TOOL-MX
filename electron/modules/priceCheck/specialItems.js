@@ -1,4 +1,4 @@
-import { resolveCatalogStat } from './catalog.js'
+import { resolveCatalogStat } from './catalogCore.js'
 import { resolvePriceCheckCategory } from '../../../shared/priceCheckMetadata.js'
 
 export const SPECIAL_DISCRIMINATORS = ['alt_x', 'alt_y', 'alt_z', 'blighted', 'uberblighted', 'scrying_orb']

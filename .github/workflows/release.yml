@@ -48,9 +48,6 @@ jobs:
         run: npm ci
 
       - name: Check tag and package versions
-        env:
-          # 反馈后台暂未绑定正式公网 HTTPS 域名，显式放行回环反馈地址门禁；接入正式域名后移除
-          RELEASE_ALLOW_LOOPBACK_FEEDBACK: "1"
         run: npm run release:check
 
       - name: Prepare and verify runtimes

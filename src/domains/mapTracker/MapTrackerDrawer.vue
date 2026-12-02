@@ -285,7 +285,13 @@ async function exportCsv() {
 <style scoped lang="less">
 .tracker-drawer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+  min-width: 0;
+
+  :deep(.el-table) {
+    width: 100%;
+  }
 }
 
 .drawer-header-bar {
@@ -317,6 +323,7 @@ async function exportCsv() {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   padding: 12px 14px;
   border: 1px solid var(--border-base);
   border-radius: 9px;
@@ -347,7 +354,9 @@ async function exportCsv() {
 .expanded-history {
   padding: 8px 12px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
 }
 
 .meta-details {
@@ -374,6 +383,8 @@ async function exportCsv() {
 
 .el-pagination {
   justify-content: flex-end;
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 
 .mono-num {

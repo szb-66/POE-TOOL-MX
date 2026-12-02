@@ -7,6 +7,14 @@ export const DASHBOARD_STATES = Object.freeze({
   READY: 'ready'
 })
 
+export const DASHBOARD_STATE_LABELS = Object.freeze({
+  disabled: '未添加',
+  error: '异常',
+  running: '运行中',
+  attention: '待校准',
+  ready: '可用'
+})
+
 export const ITEM_CRAFTING_MODE_OPTIONS = Object.freeze([
   { value: 'alteration', label: '改造石模式' },
   { value: 'chaos', label: '混沌石模式' },
@@ -88,8 +96,8 @@ export function evaluateItemsStatus(input = {}) {
     running: input.scriptRunning && input.scriptMode === 'items',
     issues: input.validation?.errors,
     readyText: occupied
-      ? (input.scriptMode === 'map' ? '共享脚本正被地图模块占用' : '共享脚本正在运行')
-      : '配置完整，可启动',
+      ? (input.scriptMode === 'map' ? '当前正在自动洗图，请先停止后再启动做装' : '共享脚本正在运行')
+      : '已就绪，可随时启动',
     runningText: input.batchEnabled
       ? (input.batchProgress?.mode === 'auto-scan' || (!input.batchHasSnapshot && !input.batchProgress?.total)
           ? `自动扫包批量制作中 · 已完成 ${input.batchProgress?.completed || 0} 件`
@@ -114,8 +122,8 @@ export function evaluateMapStatus(input = {}) {
     running: input.scriptRunning && input.scriptMode === 'map',
     issues: input.validation?.errors,
     readyText: occupied
-      ? (input.scriptMode === 'items' ? '共享脚本正被制作模块占用' : '共享脚本正在运行')
-      : '配置完整，可启动',
+      ? (input.scriptMode === 'items' ? '当前正在自动做装（共享脚本正被制作模块占用）' : '共享脚本正在运行')
+      : '已就绪，可随时启动',
     runningText: '地图洗练脚本运行中',
     metrics: [{ label: '洗练目标', value: input.targetLabel || '异界地图' }]
   })

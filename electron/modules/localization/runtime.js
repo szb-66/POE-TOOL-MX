@@ -9,6 +9,17 @@ import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
 const stripRangeAnnotation = value => String(value || '').replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+const BUILTIN_RULES = {
+  createLocalizationDictionary,
+  localizationStructureAliases,
+  visibleText,
+  visceraNameTemplates,
+  itemNamePrefixTemplates,
+  stripItemNameBasePrefixes,
+  parseItemInfo,
+  resolveCatalogStat,
+  applyCraftingDisplay
+}
 const statTypeForModifier = modifier => {
   const kind = String(modifier?.type || modifier?.kind || '').toLowerCase()
   if (kind.includes('fractured')) return 'fractured'
@@ -20,16 +31,38 @@ const statTypeForModifier = modifier => {
 
 // Providers must come from LocalizationService: downloaded candidates are never runtime mappings.
 export class LocalizationRuntime {
-  constructor({ serverId = 'cn', entries = () => [], revision = () => '', baseNames = () => [], catalog = () => null } = {}) {
-    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, baseNames, catalogProvider: catalog })
+  constructor({ serverId = 'cn', entries = () => [], revision = () => '', baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
+    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, baseNames, catalogProvider: catalog, analysisRules })
     this.cachedRevision = null
+    this.onAnalysisRulesUpdated = () => {
+      this.cachedRevision = null
+      this.dictionary = null
+    }
+    if (this.analysisRules && typeof this.analysisRules.on === 'function') {
+      this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
+    }
+  }
+
+  dispose() {
+    if (this.analysisRules && typeof this.analysisRules.off === 'function' && this.onAnalysisRulesUpdated) {
+      this.analysisRules.off('updated', this.onAnalysisRulesUpdated)
+    } else if (this.analysisRules && typeof this.analysisRules.removeListener === 'function' && this.onAnalysisRulesUpdated) {
+      this.analysisRules.removeListener('updated', this.onAnalysisRulesUpdated)
+    }
+  }
+
+  callRule(methodName, ...args) {
+    if (this.analysisRules && typeof this.analysisRules.call === 'function') {
+      return this.analysisRules.call(methodName, ...args)
+    }
+    return BUILTIN_RULES[methodName](...args)
   }
 
   current() {
     const revision = this.serverId === 'international' ? String(this.revisionProvider() || '') : ''
     if (this.cachedRevision !== revision) {
       const entries = this.serverId === 'international' && revision ? this.entriesProvider().filter(validEntry) : []
-      this.dictionary = createLocalizationDictionary(entries)
+      this.dictionary = this.callRule('createLocalizationDictionary', entries)
       const names = new Map()
       const essenceNames = new Set()
       const essencePattern = /^(?:(?:Whispering|Muttering|Weeping|Wailing|Screaming|Shrieking|Deafening) )?Essence of .+$/i
@@ -37,13 +70,13 @@ export class LocalizationRuntime {
       for (const entry of entries) {
         if (entry.kind !== 'dat' || entry.field !== 'Name' || /^\[DO NOT USE\]/i.test(entry.en) ||
             !/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) continue
-        const canonical = visibleText(entry.en)
+        const canonical = this.callRule('visibleText', entry.en)
         if (!canonical) continue
         const isEssence = essencePattern.test(canonical)
         if (isEssence) canonicalEssenceNames.add(canonical)
         // The same localized text can also name a category or an achievement.
         // Only base-item rows can establish an alias for a copied base name.
-        for (const alias of [canonical, visibleText(entry.cn), visibleText(entry.tw)].filter(Boolean)) {
+        for (const alias of [canonical, this.callRule('visibleText', entry.cn), this.callRule('visibleText', entry.tw)].filter(Boolean)) {
           if (!names.has(alias)) names.set(alias, new Set())
           names.get(alias).add(canonical)
           if (isEssence) essenceNames.add(alias)
@@ -52,13 +85,13 @@ export class LocalizationRuntime {
       this.value = {
         serverId: this.serverId,
         revision,
-        structureAliases: localizationStructureAliases(this.dictionary),
+        structureAliases: this.callRule('localizationStructureAliases', this.dictionary),
         nameAliases: Object.fromEntries([...names].filter(([, candidates]) => candidates.size === 1).map(([alias, candidates]) => [alias, [...candidates][0]])),
         visceraNameTemplates: this.serverId === 'international'
-          ? [...DEFAULT_VISCERA_NAME_TEMPLATES.map(({ grade, en }) => ({ grade, en })), ...visceraNameTemplates(entries)]
+          ? [...DEFAULT_VISCERA_NAME_TEMPLATES.map(({ grade, en }) => ({ grade, en })), ...this.callRule('visceraNameTemplates', entries)]
           : DEFAULT_VISCERA_NAME_TEMPLATES,
         itemNamePrefixTemplates: this.serverId === 'international'
-          ? itemNamePrefixTemplates(entries)
+          ? this.callRule('itemNamePrefixTemplates', entries)
           : DEFAULT_ITEM_NAME_PREFIX_TEMPLATES,
         canonicalEssenceNames: [...canonicalEssenceNames],
         // 同一译名对应多个精华时不能作为身份依据，否则预检会放行错误精华。
@@ -84,7 +117,7 @@ export class LocalizationRuntime {
     const activeCatalog = typeof this.catalogProvider === 'function' ? this.catalogProvider() : this.catalogProvider
     const resolveStatAmbiguity = activeCatalog
       ? (candidates, { type = 'explicit' } = {}) => {
-          const supported = candidates.filter(candidate => resolveCatalogStat(activeCatalog, stripRangeAnnotation(candidate), type).candidates.length > 0)
+          const supported = candidates.filter(candidate => this.callRule('resolveCatalogStat', activeCatalog, stripRangeAnnotation(candidate), type).candidates.length > 0)
           return supported.length === 1 ? supported[0] : null
         }
       : null
@@ -92,13 +125,13 @@ export class LocalizationRuntime {
       ? this.dictionary.resolve(originalText, activeCatalog ? { catalog: activeCatalog, resolveStatAmbiguity } : {})
       : { text: originalText }
     const canonicalText = resolved.text
-    const item = parseItemInfo(canonicalText)
+    const item = this.callRule('parseItemInfo', canonicalText)
     if (!item) return item
     if (this.serverId === 'international' && ['异界地图', '地图'].includes(item.category) && item.baseName === '地图') {
       const lines = canonicalText.split(/\r?\n/)
       const header = lines.slice(0, Math.max(0, lines.findIndex(line => /^-{3,}$/.test(line.trim()))))
       const mapHeader = header.filter(line => line.trim() && !/[:：]/.test(line)).at(-1)?.trim()
-      item.baseName = (mapHeader && (stripItemNameBasePrefixes(mapHeader, { isMap: true }) || mapHeader)) || item.baseName
+      item.baseName = (mapHeader && (this.callRule('stripItemNameBasePrefixes', mapHeader, { isMap: true }) || mapHeader)) || item.baseName
     }
     if (this.serverId === 'international' && item.rarity === '魔法') {
       const lines = canonicalText.split(/\r?\n/)
@@ -133,6 +166,6 @@ export class LocalizationRuntime {
         }
       }
     }
-    return applyCraftingDisplay(item, { source: originalText, lineMappings: resolved.lineMappings, dictionary: this.dictionary })
+    return this.callRule('applyCraftingDisplay', item, { source: originalText, lineMappings: resolved.lineMappings, dictionary: this.dictionary })
   }
 }

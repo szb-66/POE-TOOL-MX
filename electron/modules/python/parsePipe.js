@@ -42,6 +42,7 @@ export function handlePipeParseRequest({
   localizationRuntime = null,
   crafting = null,
   mapStats = null,
+  analysisRules = null,
   writeResponse,
   onResult
 } = {}) {
@@ -55,7 +56,8 @@ export function handlePipeParseRequest({
         requestId: request.requestId,
         localizationRuntime,
         crafting,
-        mapStats: normalizeMapStatsSnapshot(mapStats)
+        mapStats: normalizeMapStatsSnapshot(mapStats),
+        analysisRules
       })
 
   try {

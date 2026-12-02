@@ -688,7 +688,7 @@ test('服务地址隔离身份文件，拒绝不安全入口和其他来源的�
   const first = new FeedbackAuthClient({ config, userDataPath: root })
   const second = new FeedbackAuthClient({ config: { baseUrl: 'https://other.example.test' }, userDataPath: root })
   assert.notEqual(first.filePath, second.filePath)
-  assert.equal(feedbackBaseUrl(FEEDBACK_CONFIG), 'http://127.0.0.1:44317')
+  assert.equal(feedbackBaseUrl(FEEDBACK_CONFIG), 'https://api.poetool.cn')
   for (const baseUrl of ['http://feedback.example.test', 'https://user:password@example.test', 'https://example.test/path', 'https://example.test/?token=bad']) {
     assert.throws(() => feedbackBaseUrl({ baseUrl, allowLoopbackHttp: true }))
   }

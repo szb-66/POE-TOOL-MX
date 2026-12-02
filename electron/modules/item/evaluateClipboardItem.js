@@ -20,12 +20,27 @@ export function evaluateClipboardItem({
   requestId = null,
   localizationRuntime = null,
   crafting = null,
-  mapStats = null
+  mapStats = null,
+  analysisRules = null,
+  footprintRegistry = itemFootprintRegistry
 } = {}) {
+  const runRule = (name, builtinFn) => (...args) => (
+    analysisRules && typeof analysisRules.call === 'function'
+      ? analysisRules.call(name, ...args)
+      : builtinFn(...args)
+  )
+  const parseItem = runRule('parseItemInfo', parseItemInfo)
+  const runMatchAffixes = runRule('matchAffixes', matchAffixes)
+  const runEvaluateAlterationPlan = runRule('evaluateAlterationPlan', evaluateAlterationPlan)
+  const runMatchSockets = runRule('matchSockets', matchSockets)
+  const runMatchMapRequirements = runRule('matchMapRequirements', matchMapRequirements)
+  const runMatchEldritchImplicits = runRule('matchEldritchImplicits', matchEldritchImplicits)
+  const runBuildCraftingAffixPayload = runRule('buildCraftingAffixPayload', buildCraftingAffixPayload)
+
   try {
     const itemInfo = localizationRuntime
       ? localizationRuntime.parseItem(clipboardText, config?.localizationRevision)
-      : parseItemInfo(clipboardText)
+      : parseItem(clipboardText)
 
     if (!itemInfo) {
       return {
@@ -62,8 +77,8 @@ export function evaluateClipboardItem({
     let alterationPlan = null
     if (config && config.moduleTwo && config.moduleTwo.enabled) {
       affixMatchResult = Array.isArray(config.moduleTwo.affixGroups)
-        ? matchAffixes(itemInfo, config.moduleTwo.affixGroups)
-        : matchAffixes(
+        ? runMatchAffixes(itemInfo, config.moduleTwo.affixGroups)
+        : runMatchAffixes(
             itemInfo,
             config.moduleTwo.requiredAffixes || [],
             config.moduleTwo.selectedAffixes || [],
@@ -72,13 +87,13 @@ export function evaluateClipboardItem({
       if ((config.moduleTwo.mode || 'alteration') === 'alteration') {
         const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
         alterationPlan = Array.isArray(config.moduleTwo.affixGroups)
-          ? evaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
+          ? runEvaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
               enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
               enableRegal: Boolean(config.moduleTwo.enableRegal),
               resolveAffixType,
               matchResult: affixMatchResult
             })
-          : evaluateAlterationPlan(itemInfo, config.moduleTwo.requiredAffixes || [], {
+          : runEvaluateAlterationPlan(itemInfo, config.moduleTwo.requiredAffixes || [], {
               selectedAffixes: config.moduleTwo.selectedAffixes || [],
               selectedCount: config.moduleTwo.selectedCount || 1,
               enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
@@ -91,7 +106,7 @@ export function evaluateClipboardItem({
 
     let socketMatch = false
     if (config && config.moduleThree && config.moduleThree.enabled) {
-      socketMatch = matchSockets(
+      socketMatch = runMatchSockets(
         itemInfo,
         config.moduleThree.socket,
         config.moduleThree.link,
@@ -101,11 +116,11 @@ export function evaluateClipboardItem({
 
     let mapMatchResult = { isMatch: false }
     if (config && config.map && isRollingCategory(itemInfo.category)) {
-      mapMatchResult = matchMapRequirements(itemInfo, activeMapConfig(config.map))
+      mapMatchResult = runMatchMapRequirements(itemInfo, activeMapConfig(config.map))
     }
 
     const eldritchMatchResult = config?.moduleEldritch?.enabled
-      ? matchEldritchImplicits(itemInfo, config.moduleEldritch.targets, {
+      ? runMatchEldritchImplicits(itemInfo, config.moduleEldritch.targets, {
           naturalBaseImplicitTexts: crafting?.naturalBaseImplicitTexts?.(itemInfo.baseName) ?? []
         })
       : { isMatch: false, matchedTargetName: '', matchedText: '' }
@@ -118,7 +133,7 @@ export function evaluateClipboardItem({
       rarity: itemInfo.rarity,
       name: itemInfo.name,
       baseName: itemInfo.baseName,
-      footprint: itemFootprintRegistry.resolve(itemInfo.category, itemInfo.baseName || itemInfo.name),
+      footprint: footprintRegistry.resolve(itemInfo.category, itemInfo.baseName || itemInfo.name),
       level: itemInfo.level,
       ...(Number.isSafeInteger(itemInfo.itemTier) && itemInfo.itemTier > 0 ? { itemTier: itemInfo.itemTier } : {}),
       quality: itemInfo.quality,
@@ -158,7 +173,7 @@ export function evaluateClipboardItem({
       matchedEldritchTargetName: eldritchMatchResult.matchedTargetName,
       matchedEldritchText: eldritchMatchResult.matchedText,
       mapMatch: mapMatchResult.isMatch,
-      ...buildCraftingAffixPayload(itemInfo),
+      ...runBuildCraftingAffixPayload(itemInfo),
       socketMatch,
       rollingTarget: rollingTarget(config),
       mapStats: isRollingCategory(itemInfo.category) ? {

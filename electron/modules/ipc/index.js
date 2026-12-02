@@ -42,7 +42,7 @@ import { registerStashValuationHandlers } from './stashValuation.js'
 export function registerIpcHandlers(dependencies) {
   const {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
-    poeCnAccount, stashPickup, junfeng, faustus, sanctum,
+    poeCnAccount, stashPickup, junfeng, faustus, sanctum, analysisRules,
     interfaceDetection, automationLock, puzzle, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
     applicationUpdate, feedback, failureEvidence, windowActivation, windowClose, loadingFeedback, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
@@ -53,10 +53,11 @@ export function registerIpcHandlers(dependencies) {
     server: dependencies.server,
     localizationRuntime: dependencies.localizationRuntime,
     crafting,
-    shortcut
+    shortcut,
+    analysisRules
   })
   registerStashTabHandlers(python, window, fileWatcher)
-  registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime)
+  registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules)
   registerShortcutHandlers(shortcut, window, {
     onTriggered: (key) => {
       if (key === 'priceCheck') priceCheck?.beginHotkeyCapture?.()

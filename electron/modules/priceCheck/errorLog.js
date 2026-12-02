@@ -55,6 +55,22 @@ function jsonSafe(value) {
   }
 }
 
+function normalizeRulesSummary(rules) {
+  if (!rules || typeof rules !== 'object') return null
+  const source = cleanText(rules.source, 40)
+  const releaseId = cleanText(rules.releaseId, 120)
+  const rawSeq = Number(rules.ruleSeq)
+  const ruleSeq = Number.isFinite(rawSeq) ? rawSeq : null
+  const gameVersion = cleanText(rules.gameVersion, 80)
+  if (!source && !releaseId && ruleSeq == null && !gameVersion) return null
+  return {
+    source,
+    releaseId,
+    ruleSeq,
+    gameVersion
+  }
+}
+
 function errorMessage(error) {
   return cleanText(error?.message || error?.error?.message || '', 4000) || '查价失败'
 }
@@ -121,6 +137,7 @@ export class PriceCheckErrorLog {
           degraded: Boolean(input.catalog.degraded),
           stale: Boolean(input.catalog.stale)
         } : null,
+        rules: normalizeRulesSummary(input.rules),
         item: item || null,
         model: model || null,
         query: query || null,
@@ -144,6 +161,7 @@ export class PriceCheckErrorLog {
         existing.source = entry.source
         existing.options = entry.options
         if (entry.catalog) existing.catalog = entry.catalog
+        if (entry.rules) existing.rules = entry.rules
         if (entry.itemText && (!existing.itemText || entry.itemText.length > existing.itemText.length)) {
           existing.itemText = entry.itemText
         }
@@ -195,11 +213,13 @@ export class PriceCheckErrorLog {
     return this.entries.length
   }
 
-  snapshot({ appVersion = '', server = '' } = {}) {
+  snapshot({ appVersion = '', server = '', rules = null } = {}) {
+    const normalizedRules = normalizeRulesSummary(rules)
     return {
       startedAt: this.startedAt,
       appVersion: cleanText(appVersion, 80),
       server: cleanText(server, 80),
+      ...(normalizedRules ? { rules: normalizedRules } : {}),
       count: this.entries.length,
       entries: structuredClone(this.entries)
     }

@@ -1,6 +1,6 @@
-import { resolveCatalogStat } from '../catalog.js'
+import { resolveCatalogStat } from '../catalogCore.js'
 import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
-import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshot.js'
+import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import { MERCENARY_WARRANT_DISCRIMINATOR, safeText } from './constants.js'
 
 export function resolveNonUniqueBaseType(item, catalog) {

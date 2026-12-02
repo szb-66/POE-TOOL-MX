@@ -32,6 +32,9 @@
         <el-col :xs="24" :sm="12" :md="6"><div><span>快捷键</span><strong>{{ priceCheckShortcutText }}</strong></div></el-col>
         <el-col :xs="24" :sm="12" :md="6"><div><span>交易目录</span><strong>{{ catalogText }}</strong></div></el-col>
       </el-row>
+      <div class="analysis-rules-strip">
+        <AnalysisRulesStatusCard compact />
+      </div>
       <el-alert
         v-if="store.catalog?.warning"
         class="catalog-warning"
@@ -119,7 +122,7 @@
           />
         </el-form-item>
       </el-form>
-      <p class="muted">物品属性和词缀筛选只作用于当前浮层，不会覆盖这里的默认值。</p>
+      <p class="muted">当“词缀初始勾选”为“自动”时，点击浮窗“搜索”会自动按品类学习勾选偏好；也可以在浮窗内通过小图钉或右键菜单手动固定。</p>
         </el-card></el-col>
 
         <el-col :xs="24" :md="8"><el-card>
@@ -133,6 +136,10 @@
       <p class="muted">查价报错会记录在“运行状态”卡片的“错误记录”入口中，可一键复制报错信息和物品完整文本。</p>
       <el-tag :type="catalogTagType">{{ catalogStateText }}</el-tag>
         </el-card></el-col>
+
+        <el-col :span="24">
+          <PriceCheckHabitsCard />
+        </el-col>
       </el-row>
       </div>
     </div>
@@ -146,6 +153,8 @@
 <script setup>
 import ManualPriceCheckPanel from './ManualPriceCheckPanel.vue'
 import PriceCheckErrorLogDialog from './PriceCheckErrorLogDialog.vue'
+import PriceCheckHabitsCard from './PriceCheckHabitsCard.vue'
+import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -223,6 +232,7 @@ async function retryCatalog() {
 onMounted(() => {
   store.refreshStatus().catch(() => {})
   store.refreshErrorLog().catch(() => {})
+  store.refreshHabits().catch(() => {})
 })
 </script>
 
@@ -237,6 +247,7 @@ onMounted(() => {
 .muted { color: var(--el-text-color-secondary); }
 .status-grid div { display: flex; flex-direction: column; gap: 5px; }
 .status-grid span { color: var(--el-text-color-secondary); font-size: 13px; }
+.analysis-rules-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter, var(--border-base)); }
 .catalog-warning, .settings-link { margin-top: 16px; }
 .price-check-error { margin-top: 16px; }
 .configuration-correction-alert { display: flex; align-items: center; gap: 10px; }

@@ -37,6 +37,25 @@
       </template>
     </el-alert>
 
+    <el-alert
+      v-if="prefillContext"
+      class="feedback-prefill"
+      type="info"
+      show-icon
+      @close="prefillContext = null"
+    >
+      <template #title>
+        已自动带入物品分析错误上下文，可直接补充说明后提交
+        <template v-if="prefillContext.truncated">（原始文本超出 2000 字上限已截断）</template>
+        <el-button
+          v-if="prefillContext.itemTextAttachment?.content"
+          link
+          type="primary"
+          @click="copyPrefillItemText"
+        >复制完整物品文本</el-button>
+      </template>
+    </el-alert>
+
     <el-row class="feedback-grid app-grid" :gutter="16">
       <el-col :xs="24" :md="16"><el-card class="feedback-form-card" shadow="never">
         <el-form label-position="top" @submit.prevent="submitFeedback">
@@ -248,6 +267,7 @@ import { Delete, Download, Paperclip } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { useDiagnostics } from '@/composables/useDiagnostics'
 import { useFeedbackRepliesStore } from '@/stores/feedbackReplies'
+import { useFeedbackDraftStore } from '@/stores/feedbackDraft'
 
 const categories = [
   { label: '功能异常', value: 'bug' },
@@ -299,6 +319,7 @@ const captureSymptom = ref('')
 const puzzleEvidence = ref(null)
 const puzzleEvidenceLoading = ref(false)
 const puzzleEvidenceError = ref('')
+const prefillContext = ref(null)
 let removeProgressListener = null
 let removeReplyProgressListener = null
 let conversationRequestId = 0
@@ -317,6 +338,7 @@ const {
 } = useDiagnostics()
 
 const feedbackRepliesStore = useFeedbackRepliesStore()
+const feedbackDraftStore = useFeedbackDraftStore()
 const route = useRoute()
 
 const totalSize = computed(() => attachments.value.reduce((sum, item) => sum + item.size, 0))
@@ -430,6 +452,34 @@ function resetForm() {
   form.contact = ''
   form.includeDiagnostics = false
   attachments.value = []
+  prefillContext.value = null
+}
+
+function applyFeedbackDraft(draft) {
+  if (!draft) return
+  activeView.value = 'submit'
+  successId.value = ''
+  submitError.value = ''
+  form.category = categories.some(entry => entry.value === draft.category) ? draft.category : 'bug'
+  form.title = draft.title || ''
+  form.description = draft.description || ''
+  errors.category = ''
+  errors.title = ''
+  errors.description = ''
+  prefillContext.value = {
+    truncated: Boolean(draft.truncated),
+    itemTextAttachment: draft.itemTextAttachment || null
+  }
+  if (typeof window !== 'undefined') {
+    ElMessage.info('已自动带入物品分析错误上下文，可直接补充说明后提交')
+  }
+}
+
+async function copyPrefillItemText() {
+  const content = prefillContext.value?.itemTextAttachment?.content
+  if (!content) return
+  await electronApi.clipboard.writeText(content)
+  ElMessage.success('完整物品原始文本已复制')
 }
 
 async function submitFeedback() {
@@ -610,6 +660,12 @@ watch(() => route.query.feedbackId, (id) => {
   void focusFeedbackFromQuery(id)
 }, { immediate: true })
 
+watch(() => feedbackDraftStore.draft, (pending) => {
+  if (!pending) return
+  const consumed = feedbackDraftStore.consumeDraft()
+  if (consumed) applyFeedbackDraft(consumed)
+}, { immediate: true })
+
 onBeforeUnmount(() => {
   conversationRequestId += 1
   removeProgressListener?.()
@@ -641,7 +697,7 @@ onBeforeUnmount(() => {
   }
 
   .mine-tab-label { display: inline-flex; align-items: center; }
-  .feedback-success { margin-bottom: 16px; }
+  .feedback-success, .feedback-prefill { margin-bottom: 16px; }
   .feedback-tabs { margin-bottom: 16px; }
   :deep(.el-card) { background: var(--surface-1, var(--bg-primary)); box-shadow: inset 0 1px rgba(255,255,255,.025); }
 

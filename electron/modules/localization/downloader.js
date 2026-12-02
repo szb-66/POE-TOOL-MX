@@ -21,12 +21,13 @@ const RETRYABLE_OBJECT_ERROR_CODES = new Set(['LOCALIZATION_RESOURCE_UNAVAILABLE
 const DEFAULT_OBJECT_RETRIES = 2
 const DEFAULT_RETRY_DELAY_MS = 200
 const VERIFY_CONCURRENCY = 4
+export const DEFAULT_LOCALIZATION_RESOURCE_BASE_URL = 'https://api.poetool.cn'
 
 const wait = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
 const invalidObject = (message) => Object.assign(new Error(message), { code: 'TRANSLATION_INVALID', status: 400 })
 const plainObject = (value) => value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 
-export function localizationBaseUrl(value = 'http://127.0.0.1:44317', allowLoopbackHttp = true) {
+export function localizationBaseUrl(value = DEFAULT_LOCALIZATION_RESOURCE_BASE_URL, allowLoopbackHttp = false) {
   const url = new URL(value)
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' || (url.protocol !== 'https:' && !(allowLoopbackHttp && loopback && url.protocol === 'http:'))) throw new Error('翻译资源地址必须为 HTTPS；内部测试仅允许本机 HTTP 入口')
@@ -116,10 +117,10 @@ async function mapWithConcurrency(items, concurrency, worker) {
 export class LocalizationDownloader {
   constructor({
     storageRoot,
-    baseUrl,
+    baseUrl = DEFAULT_LOCALIZATION_RESOURCE_BASE_URL,
     publicKey,
     publicKeyFile,
-    allowLoopbackHttp = true,
+    allowLoopbackHttp = false,
     fetchImpl = fetch,
     objectRetries = DEFAULT_OBJECT_RETRIES,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS
@@ -154,7 +155,7 @@ export class LocalizationDownloader {
       return { response, bytes: await readBounded(response, limit) }
     } catch (error) {
       if (['TimeoutError', 'AbortError'].includes(error.name) || connectionErrors.has(error.code) || connectionErrors.has(error.cause?.code)) {
-        throw Object.assign(new Error('无法连接翻译资源服务，请检查网络或 SSH 测试隧道', { cause: error }), { code: 'LOCALIZATION_RESOURCE_UNAVAILABLE' })
+        throw Object.assign(new Error('无法连接翻译资源服务，请检查网络连接后重试', { cause: error }), { code: 'LOCALIZATION_RESOURCE_UNAVAILABLE' })
       }
       throw error
     }

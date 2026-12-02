@@ -1,4 +1,4 @@
-import { isCatalogStatQueryable, resolveCatalogStat } from '../catalog.js'
+import { isCatalogStatQueryable, resolveCatalogStat } from '../catalogCore.js'
 import { stripFixedValueAnnotation } from '../../../../shared/itemModifierText.js'
 import { SPECIAL_DISCRIMINATORS } from '../specialItems.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../../shared/priceCheckMetadata.js'

@@ -510,7 +510,9 @@ test('汉化状态按 Steam 安装目录核实，旧版事务和当前安装的�
 })
 
 test('资源地址只接受HTTPS或显式本机测试HTTP，不允许凭据和路径', () => {
-  assert.equal(localizationBaseUrl('http://127.0.0.1:44317'), 'http://127.0.0.1:44317')
+  assert.equal(localizationBaseUrl(), 'https://api.poetool.cn')
+  assert.equal(localizationBaseUrl('http://127.0.0.1:44317', true), 'http://127.0.0.1:44317')
+  assert.throws(() => localizationBaseUrl('http://127.0.0.1:44317'))
   assert.throws(() => localizationBaseUrl('http://example.com'))
   assert.throws(() => localizationBaseUrl('http://127.0.0.1', false))
   assert.throws(() => localizationBaseUrl('https://example.com/unsafe'))

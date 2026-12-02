@@ -17,6 +17,22 @@ import { useBatchCraftingStore } from '@/stores/batchCrafting'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { useMapTrackerStore } from '@/stores/mapTracker'
 import { useServerMismatchStore } from '@/stores/serverMismatch'
+import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
+import { useQuickSessionStore } from '@/stores/quickSession'
+import { useConfigurationGuideStore } from '@/domains/configurationGuide/configurationGuideStore'
+import { enableFeatureModule } from '@/features/featureRuntime'
+import {
+  collectBagConfigurationIssues,
+  collectCombatConfigurationIssues,
+  collectCraftingConfigurationIssues,
+  collectMapConfigurationIssues,
+  collectPriceCheckConfigurationIssues,
+  collectSpecializedCraftingConfigurationIssues,
+  CONFIGURATION_ACTIONS,
+  CONFIGURATION_MODULES,
+  createConfigurationCheck,
+  createConfigurationIssue
+} from '@/domains/configurationGuide/configurationIssues'
 import { inventoryItemPosition, validateBatchInventoryLayout, validateBatchCategoryCompatibility } from '@/domains/items/batchCrafting'
 import { validateCraftingConfig, validateMapRollingConfig, validateSpecializedCraftingConfig } from '@/utils/validation'
 import { getActiveMapRollingConfig } from '@/utils/mapPresetMigration'
@@ -90,6 +106,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   const featureModulesStore = useFeatureModulesStore()
   const mapTrackerStore = useMapTrackerStore()
   const serverMismatchStore = useServerMismatchStore()
+  const interfaceDetectionStore = useInterfaceDetectionStore()
+  const quickSessionStore = useQuickSessionStore()
+  const configurationGuideStore = useConfigurationGuideStore()
   const pending = reactive({})
   const refreshing = ref(false)
   let dashboardCombatQueue = Promise.resolve()
@@ -256,17 +275,21 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           issues: [], metrics: [], controls: [], actions: [], pending: false, reasonCode: null
         }
       }
+      const calibrationAction = buildCalibrationAction(module)
+      const baseActions = actionsFor(module)
       return {
         ...module,
         featureId,
         reasonCode: moduleDiagnosticReason(module),
         pending: Boolean(pending[module.id]),
         controls: controlsFor(module, activeRecipeId),
-        actions: actionsFor(module)
+        actions: calibrationAction ? [calibrationAction, ...baseActions] : baseActions
       }
     })
   })
 
+  const enabledModules = computed(() => modules.value.filter(module => !module.featureDisabled))
+  const disabledModules = computed(() => modules.value.filter(module => module.featureDisabled))
   const summary = computed(() => summarizeModules(modules.value))
   const healthItems = computed(() => {
     const shortcut = settingsStore.shortcutHealth
@@ -554,6 +577,261 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     return []
   }
 
+  function collectItemsGuideIssues() {
+    if (presetStore.itemCraftingKind !== 'general') {
+      const kind = presetStore.itemCraftingKind
+      const preset = kind === 'essence' ? presetStore.currentEssencePreset : presetStore.currentHarvestPreset
+      return collectSpecializedCraftingConfigurationIssues({
+        kind,
+        preset,
+        itemPosition: kind === 'essence' ? settingsStore.essenceItemPosition : settingsStore.harvestItemPosition,
+        actionPosition: kind === 'essence' ? preset?.essencePosition : settingsStore.harvestCraftButtonPosition
+      })
+    }
+    const preset = presetStore.currentItemPreset
+    const hasActiveSnapshot = batchCraftingStore.hasActiveSnapshot
+    const candidates = hasActiveSnapshot ? batchCraftingStore.candidates : []
+    const first = candidates[0]
+    return collectCraftingConfigurationIssues({
+      itemPosition: preset?.batchCrafting?.enabled
+        ? (first ? inventoryItemPosition(first, settingsStore.inventory) : settingsStore.inventory?.startPos || { x: 0, y: 0 })
+        : settingsStore.itemPosition,
+      inventory: settingsStore.inventory,
+      currencyPositions: settingsStore.currencyPositions,
+      stashTabSelection: settingsStore.stashTabSelection,
+      preset,
+      batchSnapshot: hasActiveSnapshot ? batchCraftingStore.snapshot : null,
+      batchSnapshotConsumed: batchCraftingStore.snapshotConsumed,
+      batchCandidateCount: candidates.length
+    })
+  }
+
+  function collectMapTrackerGuideIssues() {
+    const ready = mapTrackerStore.clientStatus.enabled
+      && mapTrackerStore.clientStatus.logPath
+      && ['started', 'resyncing'].includes(mapTrackerStore.clientStatus.state)
+    return createConfigurationCheck(ready ? [] : [
+      createConfigurationIssue({
+        id: 'map-tracker.client-log',
+        moduleId: CONFIGURATION_MODULES.mapTracker,
+        actionId: CONFIGURATION_ACTIONS.mapTrackerEnable,
+        kind: 'selection',
+        title: '游戏日志联动（Client.txt）',
+        message: mapTrackerStore.clientStatus.error || '请自动检测或选择 Client.txt，并启用日志监听',
+        editorId: 'map-tracker.client-log'
+      })
+    ])
+  }
+
+  function openModuleCalibration(moduleId) {
+    if (moduleId === 'items') {
+      const kind = presetStore.itemCraftingKind
+      const check = collectItemsGuideIssues()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.items,
+          actionId: CONFIGURATION_ACTIONS.start,
+          title: kind === 'essence' ? '完成精华制作校准' : kind === 'harvest' ? '完成花园工艺校准' : '完成物品制作校准',
+          actionLabel: '开始制作',
+          collect: collectItemsGuideIssues,
+          execute: () => startCrafting({ configurationGuideBypass: true })
+        })
+      }
+      return router.push('/items')
+    }
+    if (moduleId === 'map') {
+      const collect = () => collectMapConfigurationIssues({
+        inventory: settingsStore.inventory,
+        currencyPositions: settingsStore.currencyPositions,
+        stashTabSelection: settingsStore.stashTabSelection,
+        mapConfig: activeMapConfig.value
+      })
+      const check = collect()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.map,
+          actionId: CONFIGURATION_ACTIONS.start,
+          title: activeMapConfig.value.targetKind === 'heist' ? '完成契约蓝图校准' : '完成地图洗练校准',
+          actionLabel: '开始洗练',
+          collect,
+          execute: () => startMapRolling({ configurationGuideBypass: true })
+        })
+      }
+      return router.push('/map')
+    }
+    if (moduleId === 'bag') {
+      const collect = () => collectBagConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.enable,
+        templates: interfaceDetectionStore.templates,
+        inventory: settingsStore.inventory
+      })
+      const check = collect()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.bag,
+          actionId: CONFIGURATION_ACTIONS.enable,
+          title: '完成背包入库校准',
+          actionLabel: '启用入库',
+          collect,
+          execute: () => setBagModuleEnabled(true, { configurationGuideBypass: true })
+        })
+      }
+      return router.push('/bag')
+    }
+    if (moduleId === 'combat') {
+      const collect = () => collectCombatConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.start,
+        config: settingsStore.combatAssist
+      })
+      const check = collect()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.combat,
+          actionId: CONFIGURATION_ACTIONS.start,
+          title: '完成战斗辅助校准',
+          actionLabel: '启动战斗辅助',
+          collect,
+          execute: () => startCombatAssist({ configurationGuideBypass: true })
+        })
+      }
+      return router.push('/combat')
+    }
+    if (moduleId === 'shop') {
+      const collect = () => chaosRecipeStore.collectConfiguration(CONFIGURATION_ACTIONS.enable)
+      const check = collect()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.shop,
+          actionId: CONFIGURATION_ACTIONS.enable,
+          title: '完成商城配方校准',
+          actionLabel: '开启控制',
+          collect,
+          execute: () => chaosRecipeStore.setEnabled(true, { configurationGuideBypass: true })
+        })
+      }
+      return router.push('/recipe')
+    }
+    if (moduleId === 'priceCheck') {
+      const collect = () => collectPriceCheckConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.enable,
+        authenticated: accountStore.status.authenticated,
+        league: accountStore.settings.league
+      })
+      const check = collect()
+      if (!check.ok) {
+        return configurationGuideStore.open({
+          moduleId: CONFIGURATION_MODULES.priceCheck,
+          actionId: CONFIGURATION_ACTIONS.enable,
+          title: '完成查价账号与赛季配置',
+          actionLabel: '启用查价',
+          collect,
+          execute: () => priceCheckStore.setEnabled(true, { configurationGuideBypass: true })
+        })
+      }
+      if (!settingsStore.globalShortcuts.priceCheck) {
+        ElMessage.info('请先在通用设置中绑定查价快捷键')
+        return router.push(settingsRoute('general'))
+      }
+      return router.push('/price-check')
+    }
+    if (moduleId === 'mapTracker') {
+      return configurationGuideStore.open({
+        moduleId: CONFIGURATION_MODULES.mapTracker,
+        actionId: CONFIGURATION_ACTIONS.mapTrackerEnable,
+        title: '完成刷图计时日志配置',
+        actionLabel: '启用刷图计时',
+        collect: collectMapTrackerGuideIssues,
+        execute: async () => {
+          await mapTrackerStore.refreshClient()
+          if (!collectMapTrackerGuideIssues().ok) return { success: false, error: '游戏日志监听尚未就绪' }
+          return mapTrackerStore.setEnabled(true, { configurationGuideBypass: true })
+        }
+      })
+    }
+    return undefined
+  }
+
+  function buildCalibrationAction(module) {
+    if (module?.state !== 'attention') return null
+    if (currentServer.id === 'international') {
+      const capability = currentServer.capabilities[String(module.route || '').slice(1)]
+      if (capability && !capability.available) return null
+    }
+    return {
+      id: 'calibrate',
+      label: '去校准',
+      type: 'warning',
+      plain: true,
+      run: () => openModuleCalibration(module.id)
+    }
+  }
+
+  quickSessionStore.registerAdapters({
+    combat: {
+      isRunning: () => Boolean(combatStore.running || combatStore.loopRunning),
+      getIssueText: () => combatValidation.value.isValid ? '' : (combatValidation.value.errors[0] || '需要完成战斗辅助校准'),
+      validate: () => collectCombatConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.start,
+        config: settingsStore.combatAssist
+      }),
+      start: () => startCombatAssist({ configurationGuideBypass: true, silent: true }),
+      stop: () => stopCombatAssist({ silent: true }),
+      calibrate: () => openModuleCalibration('combat')
+    },
+    bag: {
+      isRunning: () => Boolean(bagStore.moduleEnabled && (bagStore.isDetecting || bagStore.isStashing)),
+      getIssueText: () => bagValidationError.value || '',
+      validate: () => collectBagConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.enable,
+        templates: interfaceDetectionStore.templates,
+        inventory: settingsStore.inventory
+      }),
+      start: () => setBagModuleEnabled(true, { configurationGuideBypass: true }),
+      stop: () => setBagModuleEnabled(false),
+      calibrate: () => openModuleCalibration('bag')
+    },
+    mapTracker: {
+      isRunning: () => Boolean(mapTrackerStore.enabled && !mapTrackerStore.paused),
+      getIssueText: () => collectMapTrackerGuideIssues().ok ? '' : '需要开启 Client.txt 日志联动',
+      validate: async () => {
+        await mapTrackerStore.refreshClient()
+        if (collectMapTrackerGuideIssues().ok) return createConfigurationCheck([])
+        try {
+          await electronApi.clientEvents.updateSettings({ enabled: true })
+          await mapTrackerStore.refreshClient()
+        } catch { /* 自动启用失败时引导玩家手动选择日志 */ }
+        return collectMapTrackerGuideIssues()
+      },
+      start: () => mapTrackerStore.setEnabled(true, { configurationGuideBypass: true }),
+      stop: () => mapTrackerStore.setEnabled(false),
+      calibrate: () => openModuleCalibration('mapTracker')
+    },
+    priceCheck: {
+      isRunning: () => Boolean(priceCheckStore.settings.enabled),
+      getIssueText: () => {
+        if (!accountStore.status.authenticated) return `请先登录${currentServer.label}账号`
+        if (!accountStore.settings.league) return '请先选择赛季'
+        if (!settingsStore.globalShortcuts.priceCheck) return '请先设置查价快捷键'
+        return ''
+      },
+      validate: () => {
+        const check = collectPriceCheckConfigurationIssues({
+          actionId: CONFIGURATION_ACTIONS.enable,
+          authenticated: accountStore.status.authenticated,
+          league: accountStore.settings.league
+        })
+        if (!check.ok) return check
+        if (!settingsStore.globalShortcuts.priceCheck) {
+          return { ok: false, isValid: false, issues: [], errors: ['请先设置查价快捷键'] }
+        }
+        return check
+      },
+      start: () => priceCheckStore.setEnabled(true, { configurationGuideBypass: true }),
+      stop: () => priceCheckStore.setEnabled(false),
+      calibrate: () => openModuleCalibration('priceCheck')
+    }
+  })
+
   function actionsFor(module) {
     if (currentServer.id === 'international') {
       const capability = currentServer.capabilities[String(module.route || '').slice(1)]
@@ -716,6 +994,26 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     }
   }
 
+  const enableDisabledModule = async (module) => {
+    if (!module?.featureId || pending[module.id]) return false
+    pending[module.id] = true
+    try {
+      const result = await enableFeatureModule(module.featureId, { store: featureModulesStore })
+      if (!result?.success) {
+        ElMessage.error(`${module.title}添加失败：${(result?.warnings || []).join('；') || '请重试'}`)
+        return false
+      }
+      if (result.warnings?.length) {
+        ElMessage.warning(`${module.title}已添加；${result.warnings.join('；')}`)
+      } else {
+        ElMessage.success(`已添加「${module.title}」到工作区`)
+      }
+      return true
+    } finally {
+      pending[module.id] = false
+    }
+  }
+
   const openModule = module => {
     if (module.featureDisabled) {
       ElMessage.warning(`${module.title}尚未添加，请从侧边栏“更多”中添加后使用`)
@@ -735,6 +1033,8 @@ export function useDashboard({ openHelp = () => {} } = {}) {
 
   return {
     modules,
+    enabledModules,
+    disabledModules,
     summary,
     healthItems,
     healthHasIssues,
@@ -743,6 +1043,8 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     runAction,
     changeModuleControl,
     openModule,
+    openModuleCalibration,
+    enableDisabledModule,
     openHealthAction
   }
 }

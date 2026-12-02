@@ -1,157 +1,186 @@
 <template>
   <div class="settings-tab-panel settings-panel settings-panel--automation">
     <!-- 背包设置 -->
-    <div class="section-header">
-      <h3 class="section-title">背包设置</h3>
+    <div class="settings-section-anchor" data-setting-section="inventory-grid">
+      <div class="section-header">
+        <h3 class="section-title">背包设置</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form :model="settingsStore.inventory" label-width="120px" label-position="left">
+          <el-row class="app-grid" :gutter="16">
+            <el-col :span="12">
+              <el-form-item class="spaced-field">
+                <template #label>
+                  <span class="label-with-help">
+                    背包网格
+                    <el-tooltip content="框选游戏中完整的 12×5 原生背包网格，自动换算首格中心与单格宽高" placement="top">
+                      <el-icon class="help-icon" tabindex="0" aria-label="背包网格说明"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                </template>
+                <InventoryGridConfigurationField
+                  :inventory="settingsStore.inventory"
+                  :loading="bagGridPicking"
+                  @pick="handlePickBagGrid"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row class="app-grid" :gutter="16">
+            <el-col :span="12">
+              <el-form-item class="spaced-field">
+                <template #label>
+                  <span class="label-with-help">
+                    连续空格判空
+                    <el-tooltip content="扫描连续达到该数量的空格后，认为后续没有内容" placement="top">
+                      <el-icon class="help-icon" tabindex="0" aria-label="连续空格判空说明"><QuestionFilled /></el-icon>
+                    </el-tooltip>
+                  </span>
+                </template>
+                <el-input-number
+                  :model-value="settingsStore.inventory.emptySlotThreshold"
+                  :min="EMPTY_SLOT_THRESHOLD.min"
+                  :max="EMPTY_SLOT_THRESHOLD.max"
+                  :step="1"
+                  step-strictly
+                  controls-position="right"
+                  style="width: 180px"
+                  @change="handleEmptySlotThresholdChange"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </el-form>
+      </el-card>
     </div>
-    <el-card class="section-card">
-      <el-form :model="settingsStore.inventory" label-width="120px" label-position="left">
-        <el-row class="app-grid" :gutter="16">
-          <el-col :span="12">
-            <el-form-item class="spaced-field">
-              <template #label>
-                <span class="label-with-help">
-                  背包网格
-                  <el-tooltip content="框选游戏中完整的 12×5 原生背包网格，自动换算首格中心与单格宽高" placement="top">
-                    <el-icon class="help-icon" tabindex="0" aria-label="背包网格说明"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-              </template>
-              <InventoryGridConfigurationField
-                :inventory="settingsStore.inventory"
-                :loading="bagGridPicking"
-                @pick="handlePickBagGrid"
+
+    <!-- 物品坐标 -->
+    <div class="settings-section-anchor" data-setting-section="item-positions">
+      <div class="section-header">
+        <h3 class="section-title">物品坐标</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form :model="settingsStore.itemPosition" label-width="120px" label-position="left">
+          <el-form-item label="待制作装备">
+            <div class="item-position-control">
+              <CoordinateConfigurationField
+                :model-value="settingsStore.itemPosition"
+                :loading="coordinatePickingTarget === 'item:primary'"
+                :disabled="Boolean(coordinatePickingTarget) && coordinatePickingTarget !== 'item:primary'"
+                @update:model-value="updateItemPosition($event)"
+                @pick="handlePickItemCoordinate"
               />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row class="app-grid" :gutter="16">
-          <el-col :span="12">
-            <el-form-item class="spaced-field">
-              <template #label>
-                <span class="label-with-help">
-                  连续空格判空
-                  <el-tooltip content="扫描连续达到该数量的空格后，认为后续没有内容" placement="top">
-                    <el-icon class="help-icon" tabindex="0" aria-label="连续空格判空说明"><QuestionFilled /></el-icon>
-                  </el-tooltip>
-                </span>
-              </template>
-              <el-input-number
-                :model-value="settingsStore.inventory.emptySlotThreshold"
-                :min="EMPTY_SLOT_THRESHOLD.min"
-                :max="EMPTY_SLOT_THRESHOLD.max"
-                :step="1"
-                step-strictly
-                controls-position="right"
-                style="width: 180px"
-                @change="handleEmptySlotThresholdChange"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
-      </el-form>
-    </el-card>
+              <span class="hint-text">单件做装时装备在通货页或背包里的位置；也可在做装页或引导弹窗中直接抓取。</span>
+            </div>
+          </el-form-item>
+        </el-form>
+      </el-card>
+    </div>
 
     <!-- 通货坐标 -->
-    <div class="section-header">
-      <h3 class="section-title">通货坐标</h3>
-    </div>
-    <el-card class="section-card">
-      <el-form :model="settingsStore.currencyPositions" label-width="120px" label-position="left">
-        <div class="currency-position-grid">
-          <div v-for="(pos, key) in settingsStore.currencyPositions" :key="key" class="currency-position-item">
-            <el-form-item :label="getCurrencyName(key)">
-              <CoordinateConfigurationField
-                :model-value="pos"
-                :loading="coordinatePickingTarget === `currency:${key}`"
-                :disabled="Boolean(coordinatePickingTarget) && coordinatePickingTarget !== `currency:${key}`"
-                @update:model-value="updateCurrencyPosition(key, $event)"
-                @pick="handlePickCurrencyCoordinate(key)"
-              />
-            </el-form-item>
+    <div class="settings-section-anchor" data-setting-section="currency-positions">
+      <div class="section-header">
+        <h3 class="section-title">通货坐标</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form :model="settingsStore.currencyPositions" label-width="120px" label-position="left">
+          <div class="currency-position-grid">
+            <div v-for="(pos, key) in settingsStore.currencyPositions" :key="key" class="currency-position-item">
+              <el-form-item :label="getCurrencyName(key)">
+                <CoordinateConfigurationField
+                  :model-value="pos"
+                  :loading="coordinatePickingTarget === `currency:${key}`"
+                  :disabled="Boolean(coordinatePickingTarget) && coordinatePickingTarget !== `currency:${key}`"
+                  @update:model-value="updateCurrencyPosition(key, $event)"
+                  @pick="handlePickCurrencyCoordinate(key)"
+                />
+              </el-form-item>
+            </div>
           </div>
-        </div>
-      </el-form>
-    </el-card>
+        </el-form>
+      </el-card>
+    </div>
 
     <!-- 操作延迟 -->
-    <div class="section-header">
-      <h3 class="section-title">操作延迟</h3>
+    <div class="settings-section-anchor" data-setting-section="timing">
+      <div class="section-header">
+        <h3 class="section-title">操作延迟</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form label-width="180px" label-position="left">
+          <el-form-item class="spaced-field">
+            <template #label>
+              <span class="label-with-help">
+                自动操作等待
+                <el-tooltip :content="TIMING_FIELD_HELP.operationDelayMs" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="自动操作等待说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <el-input-number
+              :model-value="settingsStore.operationDelayMs"
+              :step="10"
+              controls-position="right"
+              style="width: 240px"
+              @change="handleOperationDelayChange"
+            >
+              <template #suffix>ms</template>
+            </el-input-number>
+            <div class="hint-text">所有游戏自动化移动鼠标后的真实悬停稳定时间</div>
+          </el-form-item>
+          <el-divider />
+          <h4 class="section-title">物理输入时序</h4>
+          <el-form-item
+            v-for="field in PHYSICAL_TIMING_FIELDS"
+            :key="field.key"
+          >
+            <template #label>
+              <span class="label-with-help">
+                {{ field.label }}
+                <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <el-input-number
+              :model-value="settingsStore.fixedTiming[field.key]"
+              :step="10"
+              controls-position="right"
+              style="width: 240px"
+              @change="handleFixedTimingChange(field.key, $event)"
+            >
+              <template #suffix>ms</template>
+            </el-input-number>
+          </el-form-item>
+          <div class="hint-text">组合键、按键、鼠标按钮和释放时序始终生效</div>
+          <el-divider />
+          <h4 class="section-title">固定结果等待</h4>
+          <el-form-item
+            v-for="field in RESULT_TIMING_FIELDS"
+            :key="field.key"
+          >
+            <template #label>
+              <span class="label-with-help">
+                {{ field.label }}
+                <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
+                  <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
+            </template>
+            <el-input-number
+              :model-value="settingsStore.fixedTiming[field.key]"
+              :step="10"
+              controls-position="right"
+              style="width: 240px"
+              @change="handleFixedTimingChange(field.key, $event)"
+            >
+              <template #suffix>ms</template>
+            </el-input-number>
+          </el-form-item>
+          <div class="hint-text">剪贴板、页签、存仓和画面验证始终使用这里的固定值</div>
+        </el-form>
+      </el-card>
     </div>
-    <el-card class="section-card">
-      <el-form label-width="180px" label-position="left">
-        <el-form-item class="spaced-field">
-          <template #label>
-            <span class="label-with-help">
-              自动操作等待
-              <el-tooltip :content="TIMING_FIELD_HELP.operationDelayMs" placement="top" popper-class="timing-help-tooltip">
-                <el-icon class="help-icon timing-help-trigger" tabindex="0" aria-label="自动操作等待说明"><QuestionFilled /></el-icon>
-              </el-tooltip>
-            </span>
-          </template>
-          <el-input-number
-            :model-value="settingsStore.operationDelayMs"
-            :step="10"
-            controls-position="right"
-            style="width: 240px"
-            @change="handleOperationDelayChange"
-          >
-            <template #suffix>ms</template>
-          </el-input-number>
-          <div class="hint-text">所有游戏自动化移动鼠标后的真实悬停稳定时间</div>
-        </el-form-item>
-        <el-divider />
-        <h4 class="section-title">物理输入时序</h4>
-        <el-form-item
-          v-for="field in PHYSICAL_TIMING_FIELDS"
-          :key="field.key"
-        >
-          <template #label>
-            <span class="label-with-help">
-              {{ field.label }}
-              <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
-                <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
-              </el-tooltip>
-            </span>
-          </template>
-          <el-input-number
-            :model-value="settingsStore.fixedTiming[field.key]"
-            :step="10"
-            controls-position="right"
-            style="width: 240px"
-            @change="handleFixedTimingChange(field.key, $event)"
-          >
-            <template #suffix>ms</template>
-          </el-input-number>
-        </el-form-item>
-        <div class="hint-text">组合键、按键、鼠标按钮和释放时序始终生效</div>
-        <el-divider />
-        <h4 class="section-title">固定结果等待</h4>
-        <el-form-item
-          v-for="field in RESULT_TIMING_FIELDS"
-          :key="field.key"
-        >
-          <template #label>
-            <span class="label-with-help">
-              {{ field.label }}
-              <el-tooltip :content="field.help" placement="top" popper-class="timing-help-tooltip">
-                <el-icon class="help-icon timing-help-trigger" tabindex="0" :aria-label="`${field.label}说明`"><QuestionFilled /></el-icon>
-              </el-tooltip>
-            </span>
-          </template>
-          <el-input-number
-            :model-value="settingsStore.fixedTiming[field.key]"
-            :step="10"
-            controls-position="right"
-            style="width: 240px"
-            @change="handleFixedTimingChange(field.key, $event)"
-          >
-            <template #suffix>ms</template>
-          </el-input-number>
-        </el-form-item>
-        <div class="hint-text">剪贴板、页签、存仓和画面验证始终使用这里的固定值</div>
-      </el-form>
-    </el-card>
   </div>
 </template>
 
@@ -212,6 +241,30 @@ function updateCurrencyPosition(currency, point) {
     x: point?.x,
     y: point?.y
   })
+}
+
+function updateItemPosition(point) {
+  settingsStore.updateItemPosition({
+    x: point?.x,
+    y: point?.y
+  })
+}
+
+async function handlePickItemCoordinate() {
+  if (coordinatePickingTarget.value) return
+  coordinatePickingTarget.value = 'item:primary'
+  try {
+    const result = await electronApi.window.pickScreenCoordinate()
+    if (!result || result.canceled) return
+    if (result.success === false) throw new Error(result.error?.message || '坐标选取失败')
+    const point = { x: result.x, y: result.y }
+    updateItemPosition(point)
+    ElMessage.success(`已标记物品位置 (${point.x}, ${point.y})`)
+  } catch (error) {
+    ElMessage.error(error?.message || '选取坐标失败')
+  } finally {
+    coordinatePickingTarget.value = ''
+  }
 }
 
 async function handleEmptySlotThresholdChange(value) {
@@ -286,6 +339,13 @@ async function handleFixedTimingChange(key, value) {
 <style scoped lang="less">
 .spaced-field :deep(.el-form-item__content) {
   column-gap: 10px;
+}
+
+.item-position-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
 }
 
 .currency-position-grid {

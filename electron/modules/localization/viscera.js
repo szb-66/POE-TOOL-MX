@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 
 const labels = {
   GreaterViscera: Object.freeze({ grade: 'greater', en: 'Greater {0}', cn: '高级 {0}' }),
@@ -13,7 +13,7 @@ const validAlias = value => value !== '{0}' && /^[^{}]*\{0\}[^{}]*$/u.test(value
 export function visceraNameTemplates(entries) {
   const templates = []
   for (const [id, label] of Object.entries(labels)) {
-    const hash = createHash('sha256').update(label.en).digest('hex')
+    const hash = sha256Hex(label.en)
     const matches = entries.filter(entry => entry?.id === id && entry.kind === 'dat' && entry.field === 'Text' &&
       /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.en === label.en && entry.sourceHash === hash)
     if (matches.length !== 1) continue

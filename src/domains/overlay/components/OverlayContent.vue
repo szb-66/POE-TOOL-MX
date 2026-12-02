@@ -61,6 +61,7 @@
       :is-completed="isCompleted"
       :is-stopped="isStopped"
       :stop-reason="stopReason"
+      :emergency-stop-shortcut="emergencyStopShortcut"
       @confirm="$emit('confirm')"
       @close="$emit('close')"
     />
@@ -124,7 +125,10 @@
         <span v-else-if="isCompleted && itemInfo.socketMatch" class="match-success">插槽匹配成功</span>
         <span v-else-if="isCompleted" class="match-success">已完成</span>
         <span v-else-if="isStopped" class="match-stopped">已停止</span>
-        <span v-else class="match-pending">制作中...</span>
+        <span v-else class="match-pending">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>制作中 · 按 <kbd class="overlay-kbd">{{ emergencyStopShortcut }}</kbd> 随时急停</span>
+        </span>
       </div>
 
       <div v-if="isCompleted" class="completion-actions">
@@ -216,7 +220,8 @@ const props = defineProps({
   stopReason: { type: String, default: '' },
   allowDrag: { type: Boolean, default: false },
   mapStats: { type: Object, default: null },
-  batchProgress: { type: Object, default: null }
+  batchProgress: { type: Object, default: null },
+  emergencyStopShortcut: { type: String, default: 'Alt+3' }
 })
 
 defineEmits(['confirm', 'restart', 'retry', 'resume-batch', 'rescan', 'relocate', 'toggle-operation-log', 'close'])
@@ -339,9 +344,9 @@ function isModMatched(mod) {
 
 <style lang="less" scoped>
 .matched-highlight {
-  border: 1px solid #55ff55;
-  border-radius: 4px;
-  background-color: rgba(85, 255, 85, 0.1);
+  border: 1px solid var(--success-color);
+  border-radius: var(--overlay-radius-sm);
+  background-color: color-mix(in srgb, var(--success-color) 16%, transparent);
   margin: 0 -4px;
   padding: 0 4px;
 }
@@ -352,7 +357,9 @@ function isModMatched(mod) {
   height: 100%;
   padding: var(--overlay-space-3);
   box-sizing: border-box;
+  border: 1px solid var(--overlay-border);
   border-radius: var(--overlay-radius-md);
+  box-shadow: var(--overlay-shadow);
   clip-path: inset(0 round var(--overlay-radius-md));
   color: var(--text-primary);
   font-family: var(--font-ui);
@@ -454,7 +461,7 @@ function isModMatched(mod) {
   flex-direction: column;
   align-items: center;
   font-weight: bold;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+  border-bottom: 1px solid var(--border-base);
   padding-bottom: 4px;
 
   .rarity-normal { color: #c8c8c8; }
@@ -467,7 +474,7 @@ function isModMatched(mod) {
     align-items: center;
     gap: 8px;
     font-size: 0.9em;
-    color: #aaa;
+    color: var(--text-regular);
   }
 }
 
@@ -497,7 +504,7 @@ function isModMatched(mod) {
 }
 
 .mod-tier {
-  font-family: monospace;
+  font-family: var(--font-numeric);
   padding: 0 4px;
   border-radius: 2px;
   font-size: 10px;
@@ -517,18 +524,22 @@ function isModMatched(mod) {
   line-height: 1.4;
 }
 
-.mod-text { flex: 1; color: #ddd; }
-.mod-tags { font-size: 10px; color: #888; }
+.mod-text { flex: 1; color: var(--text-primary); }
+.mod-tags { font-size: 10px; color: var(--text-secondary); }
 
 .status-footer {
   margin-top: 4px;
   text-align: center;
-  font-weight: bold;
+  font-weight: 700;
 
-  .match-success { color: #55ff55; }
-  .match-pending { color: #ffff55; }
-  .match-stopped { color: #ff5555; }
+  .match-success { color: var(--success-color); }
+  .match-stopped { color: var(--danger-color); }
+  .match-pending { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--overlay-border); border-radius: var(--overlay-radius-sm); background: var(--overlay-hint-bg); color: var(--brand-color); font-size: var(--overlay-font-size-small); font-weight: 600; }
 }
+
+.pulse-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--brand-color); box-shadow: 0 0 6px color-mix(in srgb, var(--brand-color) 70%, transparent); animation: overlay-pulse 1.6s ease-in-out infinite; }
+.overlay-kbd { display: inline-block; padding: 0 4px; margin: 0 1px; border: 1px solid var(--overlay-kbd-border); border-radius: 3px; background: var(--overlay-kbd-bg); color: var(--text-primary); font-family: var(--font-numeric); font-size: 10px; font-weight: 700; line-height: 1.45; }
+@keyframes overlay-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.82); } }
 
 .completion-actions {
   display: flex;
@@ -544,7 +555,7 @@ function isModMatched(mod) {
   align-items: center;
   gap: 10px;
   height: 100%;
-  color: #888;
+  color: var(--text-secondary);
   font-style: italic;
   padding-bottom: 20px;
   pointer-events: auto;

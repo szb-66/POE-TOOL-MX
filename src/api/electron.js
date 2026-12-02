@@ -112,6 +112,54 @@ const mockApi = {
     onProgress: () => () => {},
     onReplyProgress: () => () => {}
   },
+  analysisRules: {
+    getStatus: () => Promise.resolve({
+      source: 'builtin',
+      releaseId: '',
+      ruleSeq: 0,
+      gameVersion: '',
+      minAppVersion: '',
+      notes: '',
+      publishedAt: null,
+      builtinReleaseId: '',
+      builtinRuleSeq: 0,
+      status: 'idle',
+      lastCheckedAt: null,
+      lastError: '',
+      fallbackReason: ''
+    }),
+    checkUpdate: () => Promise.resolve({
+      source: 'builtin',
+      releaseId: '',
+      ruleSeq: 0,
+      gameVersion: '',
+      minAppVersion: '',
+      notes: '',
+      publishedAt: null,
+      builtinReleaseId: '',
+      builtinRuleSeq: 0,
+      status: 'idle',
+      lastCheckedAt: null,
+      lastError: '仅 Electron 桌面版支持分析规则热更新',
+      fallbackReason: ''
+    }),
+    resetBuiltin: () => Promise.resolve({
+      source: 'builtin',
+      releaseId: '',
+      ruleSeq: 0,
+      gameVersion: '',
+      minAppVersion: '',
+      notes: '',
+      publishedAt: null,
+      builtinReleaseId: '',
+      builtinRuleSeq: 0,
+      status: 'idle',
+      lastCheckedAt: null,
+      lastError: '',
+      fallbackReason: ''
+    }),
+    onStatusChanged: () => () => {}
+  },
   update: {
     getState: () => Promise.resolve({ mode: 'manual', source: 'cnb', currentVersion: '', status: 'idle', supported: false, progress: null, error: '' }),
     configure: (input) => Promise.resolve({ mode: input?.mode === 'automatic' ? 'automatic' : 'manual', source: input?.source === 'github' ? 'github' : 'cnb', currentVersion: '', status: 'idle', supported: false, progress: null, error: '' }),
@@ -342,10 +390,18 @@ const mockApi = {
     getOverlayState: () => Promise.resolve({ success: true, data: null }),
     getErrorLog: () => Promise.resolve({ success: true, data: { startedAt: new Date().toISOString(), appVersion: '', server: '', count: 0, entries: [] } }),
     deleteErrorLogEntry: () => Promise.resolve({ success: true, data: { startedAt: new Date().toISOString(), appVersion: '', server: '', count: 0, entries: [] } }),
+    getHabits: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: 0, totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
+    setHabitLearningEnabled: (enabled) => Promise.resolve({ success: true, data: { version: 1, learningEnabled: Boolean(enabled), updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
+    setHabitPin: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
+    removeHabit: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
+    resetHabits: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
     closeOverlay: () => Promise.resolve({ success: true }),
     openOfficial: () => Promise.reject(new Error('仅 Electron 客户端支持国服查价')),
     rendered: (_generation) => {},
-    onOverlayState: () => () => {}
+    onOverlayState: () => () => {},
+    onSettingsChanged: () => () => {},
+    onCatalogUpdated: () => () => {},
+    onHabitsChanged: () => () => {}
   },
   clientEvents: {
     getStatus: () => Promise.resolve({ success: true, data: { enabled: false, logPath: '', state: 'stopped', error: '', events: [] } }),
@@ -519,6 +575,12 @@ export const electronApi = isElectron ? {
     reply: (input) => window.electronAPI.replyFeedback?.(craftingIpcPayload(input)),
     onProgress: (callback) => window.electronAPI.onFeedbackProgress?.(callback) || (() => {}),
     onReplyProgress: (callback) => window.electronAPI.onFeedbackReplyProgress?.(callback) || (() => {})
+  },
+  analysisRules: {
+    getStatus: () => window.electronAPI.analysisRules?.getStatus?.(),
+    checkUpdate: () => window.electronAPI.analysisRules?.checkUpdate?.(),
+    resetBuiltin: () => window.electronAPI.analysisRules?.resetBuiltin?.(),
+    onStatusChanged: (callback) => window.electronAPI.analysisRules?.onStatusChanged?.(callback) || (() => {})
   },
   update: {
     getState: () => window.electronAPI.getApplicationUpdateState?.(),
@@ -760,12 +822,18 @@ export const electronApi = isElectron ? {
     getOverlayState: () => window.electronAPI.getPriceCheckOverlayState?.(),
     getErrorLog: () => window.electronAPI.getPriceCheckErrorLog?.(),
     deleteErrorLogEntry: (id) => window.electronAPI.deletePriceCheckErrorLogEntry?.(String(id || '')),
+    getHabits: () => window.electronAPI.getPriceCheckSelectionHabits?.(),
+    setHabitLearningEnabled: (enabled) => window.electronAPI.setPriceCheckHabitLearningEnabled?.(Boolean(enabled)),
+    setHabitPin: (payload) => window.electronAPI.setPriceCheckHabitPin?.(craftingIpcPayload(payload)),
+    removeHabit: (payload) => window.electronAPI.removePriceCheckHabit?.(craftingIpcPayload(payload)),
+    resetHabits: (payload) => window.electronAPI.resetPriceCheckHabits?.(craftingIpcPayload(payload)),
     closeOverlay: () => window.electronAPI.closePriceCheckOverlay?.(),
     openOfficial: () => window.electronAPI.openPriceCheckOfficial?.(),
     rendered: (generation) => window.electronAPI.notifyPriceCheckOverlayRendered?.(generation),
     onOverlayState: (callback) => window.electronAPI.onPriceCheckOverlayState?.(callback) || (() => {}),
     onSettingsChanged: (callback) => window.electronAPI.onPriceCheckSettingsChanged?.(callback) || (() => {}),
-    onCatalogUpdated: (callback) => window.electronAPI.onPriceCheckCatalogUpdated?.(callback) || (() => {})
+    onCatalogUpdated: (callback) => window.electronAPI.onPriceCheckCatalogUpdated?.(callback) || (() => {}),
+    onHabitsChanged: (callback) => window.electronAPI.onPriceCheckHabitsChanged?.(callback) || (() => {})
   },
   clientEvents: {
     getStatus: () => window.electronAPI.getClientEventsStatus?.(),

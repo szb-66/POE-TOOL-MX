@@ -569,8 +569,14 @@ test('LocalizationDownloader 异步校验/解压并支持分片有限次重试�
   assert.equal(fourOhFourCalls, 1)
 })
 
-test('feedback/config.js 保留本地开发回环默认行为并支持生产 HTTPS 环境配置与门禁校验', () => {
-  const devConfig = resolveFeedbackConfig({})
+test('feedback/config.js 默认指向正式 HTTPS 域名，并支持显式回环测试与门禁校验', () => {
+  const defaultConfig = resolveFeedbackConfig({})
+  assert.equal(feedbackBaseUrl(defaultConfig), 'https://api.poetool.cn')
+  assert.equal(defaultConfig.allowLoopbackHttp, false)
+  assert.equal(isLoopbackFeedbackUrl(defaultConfig.baseUrl), false)
+  assert.equal(assertProductionFeedbackConfig(defaultConfig), 'https://api.poetool.cn')
+
+  const devConfig = resolveFeedbackConfig({ FEEDBACK_API_BASE_URL: 'http://127.0.0.1:44317', FEEDBACK_ALLOW_LOOPBACK_HTTP: '1' })
   assert.equal(feedbackBaseUrl(devConfig), 'http://127.0.0.1:44317')
   assert.equal(devConfig.allowLoopbackHttp, true)
   assert.equal(isLoopbackFeedbackUrl(devConfig.baseUrl), true)

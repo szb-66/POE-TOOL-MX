@@ -1,4 +1,4 @@
-import { isTradeStatId } from './catalog.js'
+import { isTradeStatId } from './catalogCore.js'
 
 const firstValue = (values) => (Array.isArray(values) ? values.find(Number.isFinite) : undefined)
 const pseudoTargetIndexes = new WeakMap()

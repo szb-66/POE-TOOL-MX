@@ -17,6 +17,13 @@ export function registerPriceCheckHandlers(service) {
     }
     return snapshot
   }
+  const broadcastHabits = (snapshot) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('price-check-habits-changed', snapshot)
+    }
+    return snapshot
+  }
+  service.onHabitsChanged?.((snapshot) => broadcastHabits(snapshot))
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))
@@ -59,6 +66,11 @@ export function registerPriceCheckHandlers(service) {
   ipcMain.handle('price-check-catalog-retry', invoke(async () => broadcastCatalog(await service.refreshCatalog())))
   ipcMain.handle('price-check-error-log', invoke(() => service.getErrorLog()))
   ipcMain.handle('price-check-error-log-delete', invoke((id) => service.deleteErrorLogEntry(String(id || ''))))
+  ipcMain.handle('price-check-habits-get', invoke(() => service.getSelectionHabits()))
+  ipcMain.handle('price-check-habits-set-enabled', invoke((enabled) => service.setSelectionHabitLearningEnabled(Boolean(enabled))))
+  ipcMain.handle('price-check-habits-set-pin', invoke((payload) => service.setSelectionHabitPin(payload || {})))
+  ipcMain.handle('price-check-habits-remove', invoke((payload) => service.removeSelectionHabit(payload || {})))
+  ipcMain.handle('price-check-habits-reset', invoke((payload) => service.resetSelectionHabits(payload || {})))
   ipcMain.handle('price-check-capture', invoke((request) => service.captureAndCheck({
     league: String(request?.league || ''),
     queryImmediately: request?.queryImmediately === true,

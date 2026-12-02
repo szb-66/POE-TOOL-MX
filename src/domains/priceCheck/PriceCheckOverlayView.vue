@@ -1,7 +1,20 @@
 <template>
-  <div class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }">
+  <div class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
     <header class="topbar">
-      <button class="icon-button" title="显示或隐藏查询设置" @click="settingsCollapsed = !settingsCollapsed">⚙</button>
+      <button
+        type="button"
+        class="icon-button"
+        :class="{ active: !settingsCollapsed }"
+        :aria-expanded="!settingsCollapsed"
+        aria-label="显示或隐藏查询设置"
+        title="显示或隐藏查询设置"
+        @click="settingsCollapsed = !settingsCollapsed"
+      >
+        <svg class="settings-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.35" stroke="currentColor" stroke-width="1.4" />
+          <path d="M8 1.9v1.55M8 12.55v1.55M1.9 8h1.55M12.55 8h1.55M3.68 3.68l1.1 1.1M11.22 11.22l1.1 1.1M12.32 3.68l-1.1 1.1M4.78 11.22l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+        </svg>
+      </button>
       <div class="dc-rate">{{ dcRateText }}</div>
       <span v-if="props.previewMode" class="preview-badge">预览模式</span>
       <div class="shortcut">{{ priceCheckShortcutText }}</div>
@@ -51,21 +64,40 @@
 
       <section v-if="state.model" class="panel identity">
         <div class="identity-main">
-          <button
-            v-if="toggleableIdentityName"
-            type="button"
-            class="identity-name filter-row"
-            :class="{ enabled: nameFilterEnabled, disabled: !canToggleName }"
-            :aria-pressed="nameFilterEnabled"
-            :disabled="!canToggleName"
-            :title="canToggleName ? '选中或取消具体物品名称' : '无法识别物品大类，必须保留具体名称'"
-            @click="setNameFilterEnabled(!nameFilterEnabled)"
-            @keydown.enter.prevent="setNameFilterEnabled(!nameFilterEnabled)"
-            @keydown.space.prevent="setNameFilterEnabled(!nameFilterEnabled)"
-          >
-            <strong>{{ toggleableIdentityName }}</strong>
-            <small v-if="!canToggleName">大类不可用，名称必须保留</small>
-          </button>
+          <div v-if="toggleableIdentityName" class="identity-name-row" :class="habitRowClasses(state.model.identityAutoSelection)" @contextmenu.prevent="canToggleName && openHabitMenu($event, buildIdentityHabitTarget())">
+            <button
+              type="button"
+              class="identity-name filter-row"
+              :class="{ enabled: nameFilterEnabled, disabled: !canToggleName }"
+              :aria-pressed="nameFilterEnabled"
+              :disabled="!canToggleName"
+              :title="identityTooltip"
+              @click="setNameFilterEnabled(!nameFilterEnabled)"
+              @keydown.enter.prevent="setNameFilterEnabled(!nameFilterEnabled)"
+              @keydown.space.prevent="setNameFilterEnabled(!nameFilterEnabled)"
+            >
+              <strong>{{ toggleableIdentityName }}</strong>
+              <small v-if="!canToggleName">大类不可用，名称必须保留</small>
+            </button>
+            <button
+              v-if="canToggleName && habitEditable"
+              type="button"
+              class="habit-pin-btn identity-pin-btn"
+              :class="habitPinButtonClasses(state.model.identityAutoSelection)"
+              :title="pinButtonTitle(state.model.identityAutoSelection)"
+              aria-label="固定底材名称筛选习惯"
+              @click.stop="cycleHabitPin(buildIdentityHabitTarget())"
+              @keydown.enter.stop.prevent="cycleHabitPin(buildIdentityHabitTarget())"
+              @keydown.space.stop.prevent="cycleHabitPin(buildIdentityHabitTarget())"
+            >
+              <span v-if="showLearnedBadge(state.model.identityAutoSelection)" class="habit-learned-badge">习</span>
+              <svg class="habit-pin-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1H4.5v-1l1.8-1.9-.8-3.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" :fill="isSolidPin(state.model.identityAutoSelection) ? 'currentColor' : 'none'" />
+                <path d="M8 9v4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                <path v-if="isNeverPin(state.model.identityAutoSelection)" d="M3 13L13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
           <strong v-else class="identity-static-name">{{ gameText(state.model.identity?.displayName || state.model.item.name || state.model.item.baseType) }}</strong>
           <span class="identity-meta">
             {{ gameText(state.model.item.rarity) }} · {{ gameText(state.model.identity?.categoryLabel || state.model.item.category || '未知大类') }} · {{ gameText(state.model.item.baseType) }} · {{ gameText(state.league) }}
@@ -117,8 +149,18 @@
             <el-icon class="panel-toggle-icon" :class="{ expanded: !stateFiltersCollapsed }" aria-hidden="true"><ArrowDown /></el-icon>
           </button>
           <div v-if="!stateFiltersCollapsed" id="price-check-state-filters" class="state-filter-grid">
-            <label v-for="definition in stateDefinitions" :key="definition.key">
-              <span :title="gameText(definition.label)">{{ gameText(definition.label) }}</span>
+            <label
+              v-for="definition in stateDefinitions"
+              :key="definition.key"
+              :class="stateFilterHabitClasses(definition.key)"
+              :title="stateFilterTooltip(definition)"
+              @contextmenu.prevent="openHabitMenu($event, buildStateHabitTarget(definition))"
+            >
+              <span class="state-filter-label" :title="stateFilterTooltip(definition)">
+                <span class="state-filter-label-text">{{ gameText(definition.label) }}</span>
+                <span v-if="stateFilterMeta(definition.key)?.source === 'pinned'" class="state-habit-dot pinned" aria-hidden="true"></span>
+                <span v-else-if="stateFilterMeta(definition.key)?.source === 'learned'" class="state-habit-dot learned" aria-hidden="true"></span>
+              </span>
               <el-select v-model="state.model.stateFilters[definition.key]" popper-class="price-check-select-popper business-overlay-theme">
                 <el-option label="任意" value="any" />
                 <el-option label="是" value="true" />
@@ -135,7 +177,7 @@
               v-for="property in propertyRows"
               :key="property.id"
               class="filter-row property-row"
-              :class="{ enabled: property.enabled }"
+              :class="[{ enabled: property.enabled }, habitRowClasses(property.autoSelection)]"
               role="checkbox"
               :aria-checked="property.enabled"
               :title="propertyTooltip(property)"
@@ -143,6 +185,7 @@
               @click="toggleFilter(property)"
               @keydown.enter.prevent="toggleFilter(property)"
               @keydown.space.prevent="toggleFilter(property)"
+              @contextmenu.prevent="openHabitMenu($event, buildPropertyHabitTarget(property))"
             >
               <span class="filter-name" :title="propertyTooltip(property)">{{ gameText(property.label) }}</span>
               <template v-if="property.options?.length">
@@ -154,6 +197,24 @@
                 <el-input-number :model-value="property.min" class="number" size="small" :min="property.label === '佣兵等级' ? 1 : undefined" :max="property.label === '佣兵等级' ? 100 : undefined" :controls="false" placeholder="最小" @update:model-value="setNumericField(property, 'min', $event)" @click.stop @keydown.stop />
                 <el-input-number :model-value="property.max" class="number" size="small" :min="property.label === '佣兵等级' ? 1 : undefined" :max="property.label === '佣兵等级' ? 100 : undefined" :controls="false" placeholder="最大" @update:model-value="setNumericField(property, 'max', $event)" @click.stop @keydown.stop />
               </template>
+              <button
+                v-if="habitEditable"
+                type="button"
+                class="habit-pin-btn"
+                :class="habitPinButtonClasses(property.autoSelection)"
+                :title="pinButtonTitle(property.autoSelection)"
+                :aria-label="`固定属性：${gameText(property.label)}`"
+                @click.stop="cycleHabitPin(buildPropertyHabitTarget(property))"
+                @keydown.enter.stop.prevent="cycleHabitPin(buildPropertyHabitTarget(property))"
+                @keydown.space.stop.prevent="cycleHabitPin(buildPropertyHabitTarget(property))"
+              >
+                <span v-if="showLearnedBadge(property.autoSelection)" class="habit-learned-badge">习</span>
+                <svg class="habit-pin-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1H4.5v-1l1.8-1.9-.8-3.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" :fill="isSolidPin(property.autoSelection) ? 'currentColor' : 'none'" />
+                  <path d="M8 9v4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  <path v-if="isNeverPin(property.autoSelection)" d="M3 13L13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
             </div>
           </div>
         </section>
@@ -215,7 +276,7 @@
             v-for="stat in statRows"
             :key="stat.key"
             class="filter-row stat-row"
-            :class="{ enabled: stat.enabled }"
+            :class="[{ enabled: stat.enabled }, habitRowClasses(stat.autoSelection)]"
             role="checkbox"
             :aria-checked="stat.enabled"
             :title="statTooltip(stat)"
@@ -223,6 +284,7 @@
             @click="toggleFilter(stat)"
             @keydown.enter.prevent="toggleFilter(stat)"
             @keydown.space.prevent="toggleFilter(stat)"
+            @contextmenu.prevent="openHabitMenu($event, buildStatHabitTarget(stat))"
           >
             <span class="stat-source" :class="statTypeClass(stat.type)">{{ typeLabel(stat.type) }}</span>
             <span class="tier" :class="{ known: stat.tier }">{{ stat.tier ? `T${stat.tier}` : '—' }}</span>
@@ -233,6 +295,26 @@
             </span>
             <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.min" class="number" size="small" :min="0" :controls="false" placeholder="最小" @update:model-value="setNumericField(stat, 'min', $event)" @click.stop @keydown.stop />
             <el-input-number v-if="!stat.id?.startsWith('pseudo.pseudo_logbook_')" :model-value="stat.max" class="number" size="small" :min="0" :controls="false" placeholder="最大" @update:model-value="setNumericField(stat, 'max', $event)" @click.stop @keydown.stop />
+            <span v-else class="stat-spacer"></span>
+            <span v-if="stat.id?.startsWith('pseudo.pseudo_logbook_')" class="stat-spacer"></span>
+            <button
+              v-if="habitEditable"
+              type="button"
+              class="habit-pin-btn"
+              :class="habitPinButtonClasses(stat.autoSelection)"
+              :title="pinButtonTitle(stat.autoSelection)"
+              aria-label="固定此词缀筛选习惯"
+              @click.stop="cycleHabitPin(buildStatHabitTarget(stat))"
+              @keydown.enter.stop.prevent="cycleHabitPin(buildStatHabitTarget(stat))"
+              @keydown.space.stop.prevent="cycleHabitPin(buildStatHabitTarget(stat))"
+            >
+              <span v-if="showLearnedBadge(stat.autoSelection)" class="habit-learned-badge">习</span>
+              <svg class="habit-pin-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M5.5 2.5h5l-.8 3.6 1.8 1.9v1H4.5v-1l1.8-1.9-.8-3.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" :fill="isSolidPin(stat.autoSelection) ? 'currentColor' : 'none'" />
+                <path d="M8 9v4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                <path v-if="isNeverPin(stat.autoSelection)" d="M3 13L13 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
           </div>
           <div v-for="unknown in state.model.unknownStats || []" :key="unknown.key || `${unknown.type}:${unknown.text}`" class="unknown-block">
             <div class="filter-row unknown">
@@ -261,7 +343,7 @@
       </section>
 
       <div v-if="state.status === 'loading'" class="state-message" aria-live="polite">正在查询官方挂单…</div>
-      <div v-else-if="state.status === 'error'" class="state-message error" role="alert">{{ stateErrorText }}</div>
+      <div v-else-if="state.status === 'error'" class="state-message error" role="alert">{{ stateErrorText }}<small v-if="state.error?.code !== 'RATE_LIMITED'" class="error-feedback-hint">如遇新物品或词缀无法解析，可在主窗口「查价 → 错误记录」中一键反馈此物品，或检查分析规则热更新。</small></div>
       <div v-if="actionError" class="state-message error" role="alert">{{ actionError }}</div>
       <div v-if="rateLimitText" class="warning rate-limit-warning" role="alert">{{ rateLimitText }}</div>
 
@@ -284,7 +366,14 @@
             <span :class="{ instant: listing.instantBuyout }">{{ statusLabel(listing) }}</span>
             <span>{{ relativeTime(listing.indexed) }}</span>
             <span class="seller">{{ listing.seller || '未知' }}</span>
-            <button v-if="listing.whisper" class="copy" title="复制私聊文本" @click="copyWhisper(listing.whisper)">复制</button>
+            <button
+              v-if="listing.whisper"
+              type="button"
+              class="copy"
+              :class="{ copied: copiedListingId === listing.id }"
+              :title="copiedListingId === listing.id ? '已复制私聊文本' : '复制私聊文本'"
+              @click="handleCopyWhisper(listing)"
+            >{{ copiedListingId === listing.id ? '已复制 ✓' : '复制' }}</button>
           </div>
           <button
             v-if="(state.result.listings?.length || 0) < Math.min(50, state.result.total || 0)"
@@ -324,9 +413,42 @@
         目录：{{ state.catalog.provider === 'official' ? '官方' : '内置' }}
         · {{ state.catalog.gameVersion || '未知版本' }}
         · {{ state.catalog.counts?.stats || 0 }} 条词缀
+        <template v-if="overlayRulesText"> · {{ overlayRulesText }}</template>
       </div>
-      <div class="disclaimer">挂单参考，不代表成交价</div>
+      <footer class="overlay-footer">
+        <span class="footer-hints">点击词缀开关筛选 · <kbd class="overlay-kbd">Esc</kbd> 关闭 · 拖动顶栏移动 · 右键/图钉固定习惯</span>
+        <span class="disclaimer">挂单参考，不代表成交价</span>
+      </footer>
     </main>
+
+    <div
+      v-if="habitMenu.visible"
+      ref="habitMenuRef"
+      class="habit-context-menu"
+      :style="{ left: `${habitMenu.x}px`, top: `${habitMenu.y}px` }"
+      role="menu"
+      @click.stop
+      @contextmenu.prevent
+    >
+      <div class="habit-menu-header">
+        <strong>{{ habitMenu.title }}</strong>
+        <small v-if="currentHabitScope?.label">{{ currentHabitScope.label }}</small>
+      </div>
+      <template v-for="(item, index) in habitMenu.items" :key="item.id || index">
+        <div v-if="item.divider" class="habit-menu-divider" role="separator"></div>
+        <button
+          v-else
+          type="button"
+          class="habit-menu-item"
+          :class="{ active: item.active, danger: item.danger }"
+          role="menuitem"
+          @click="runHabitMenuAction(item)"
+        >
+          <span>{{ item.label }}</span>
+          <span v-if="item.active" class="habit-menu-check">✓</span>
+        </button>
+      </template>
+    </div>
   </div>
 </template>
 
@@ -336,7 +458,9 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
-import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
+import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
+import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
+const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
 
 const props = defineProps({
   previewMode: { type: Boolean, default: false },
@@ -372,7 +496,14 @@ const priceCheckShortcutText = computed(() => (
 const busy = ref(false)
 const openingOfficial = ref(false)
 const actionError = ref('')
-watch(() => [state.value?.status, state.value?.result?.queryId], () => { actionError.value = '' })
+const copiedListingId = ref(null)
+let copiedResetTimer = null
+watch(() => [state.value?.status, state.value?.result?.queryId], () => {
+  actionError.value = ''
+  copiedListingId.value = null
+  clearTimeout(copiedResetTimer)
+  copiedResetTimer = null
+})
 const filtersCollapsed = ref(false)
 const stateFiltersCollapsed = ref(false)
 const settingsCollapsed = ref(true)
@@ -429,6 +560,10 @@ function formatRateLimit(error) {
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : state.value?.error?.message || '')
+const overlayRulesText = computed(() => {
+  const info = normalizeAnalysisRulesInfo(state.value?.rules)
+  return info ? formatAnalysisRulesTag(info) : ''
+})
 const rateLimitText = computed(() => formatRateLimit(state.value?.rateLimit))
 
 watch(() => state.value?.options, (options) => {
@@ -537,6 +672,392 @@ function copyWhisper(text) {
   if (props.previewMode) return
   void electronApi.clipboard.writeText(text)
 }
+function handleCopyWhisper(listing) {
+  if (!listing?.whisper) return
+  copyWhisper(listing.whisper)
+  copiedListingId.value = listing.id
+  clearTimeout(copiedResetTimer)
+  copiedResetTimer = setTimeout(() => {
+    if (copiedListingId.value === listing.id) copiedListingId.value = null
+  }, 1800)
+}
+const habitMenuRef = ref(null)
+const habitMenu = reactive({
+  visible: false,
+  x: 0,
+  y: 0,
+  title: '',
+  items: []
+})
+const currentHabitScope = computed(() => {
+  const model = state.value?.model
+  if (!model) return null
+  return model.habitScope || resolveHabitScope(model)
+})
+const habitEditable = computed(() => queryOptions.initialSelection === 'auto' && Boolean(currentHabitScope.value?.key))
+const identityTooltip = computed(() => formatIdentityTooltip(canToggleName.value, state.value?.model?.identityAutoSelection))
+
+function closeHabitMenu() {
+  habitMenu.visible = false
+  habitMenu.items = []
+}
+
+function handleKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (habitMenu.visible) {
+    event.preventDefault()
+    closeHabitMenu()
+    return
+  }
+  if (props.previewMode) return
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  const tag = active?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || active?.isContentEditable) {
+    active.blur()
+    return
+  }
+  event.preventDefault()
+  close()
+}
+
+function handleGlobalPointerDown(event) {
+  if (!habitMenu.visible) return
+  if (habitMenuRef.value && habitMenuRef.value.contains(event.target)) return
+  closeHabitMenu()
+}
+
+function resolveItemPinMode(autoSelection) {
+  if (!autoSelection) return null
+  if (autoSelection.itemPinMode === HABIT_PIN_MODES.ALWAYS || autoSelection.itemPinMode === HABIT_PIN_MODES.NEVER) {
+    return autoSelection.itemPinMode
+  }
+  if (autoSelection.pinScope === 'item' && (autoSelection.pinMode === HABIT_PIN_MODES.ALWAYS || autoSelection.pinMode === HABIT_PIN_MODES.NEVER)) {
+    return autoSelection.pinMode
+  }
+  return null
+}
+
+function isSolidPin(autoSelection) {
+  return resolveItemPinMode(autoSelection) === HABIT_PIN_MODES.ALWAYS
+}
+
+function isNeverPin(autoSelection) {
+  const mode = resolveItemPinMode(autoSelection)
+  if (mode === HABIT_PIN_MODES.NEVER) return true
+  return autoSelection?.pinScope === 'statType' && autoSelection?.pinMode === HABIT_PIN_MODES.NEVER
+}
+
+function showLearnedBadge(autoSelection) {
+  return autoSelection?.source === HABIT_SOURCES.LEARNED
+}
+
+function habitRowClasses(autoSelection) {
+  if (!autoSelection) return {}
+  return {
+    'habit-source-pinned': autoSelection.source === HABIT_SOURCES.PINNED,
+    'habit-source-learned': autoSelection.source === HABIT_SOURCES.LEARNED,
+    'habit-pin-never': autoSelection.source === HABIT_SOURCES.PINNED && autoSelection.pinMode === HABIT_PIN_MODES.NEVER
+  }
+}
+
+function habitPinButtonClasses(autoSelection) {
+  const itemMode = resolveItemPinMode(autoSelection)
+  const typePinned = !itemMode && autoSelection?.pinScope === 'statType' && Boolean(autoSelection?.pinMode)
+  const learned = autoSelection?.source === HABIT_SOURCES.LEARNED
+  return {
+    'is-visible': Boolean(itemMode || typePinned || learned),
+    'is-pinned-always': itemMode === HABIT_PIN_MODES.ALWAYS,
+    'is-pinned-never': itemMode === HABIT_PIN_MODES.NEVER || (typePinned && autoSelection?.pinMode === HABIT_PIN_MODES.NEVER),
+    'is-type-pinned': typePinned,
+    'is-learned': learned
+  }
+}
+
+function pinButtonTitle(autoSelection) {
+  return formatPinButtonTitle(autoSelection)
+}
+
+function stateFilterMeta(stateKey) {
+  return state.value?.model?.stateFiltersAutoSelection?.[stateKey] || null
+}
+
+function stateFilterHabitClasses(stateKey) {
+  const meta = stateFilterMeta(stateKey)
+  return {
+    'state-habit-pinned': meta?.source === HABIT_SOURCES.PINNED,
+    'state-habit-learned': meta?.source === HABIT_SOURCES.LEARNED
+  }
+}
+
+function stateFilterTooltip(definition) {
+  return formatStateFilterTooltip(gameText(definition.label), stateFilterMeta(definition.key))
+}
+
+function buildIdentityHabitTarget() {
+  const identity = state.value?.model?.identity
+  return {
+    kind: 'identity',
+    key: 'nameEnabled',
+    label: '保留具体底材名称',
+    autoSelection: state.value?.model?.identityAutoSelection || null,
+    entry: identity
+  }
+}
+
+function buildPropertyHabitTarget(property) {
+  const isMapReward = mapRewardIds.has(property.id)
+  const statTypeKey = isMapReward ? (property.autoSelection?.statTypeKey || resolveStatTypeHabitKey(property)) : ''
+  return {
+    kind: isMapReward ? 'stat' : 'property',
+    key: isMapReward ? (property.autoSelection?.habitKey || resolveStatHabitKey(property)) : property.id,
+    label: isMapReward ? (normalizeStatDisplayLabel(property) || gameText(property.label)) : (property.label || property.id),
+    statTypeKey,
+    autoSelection: property.autoSelection || null,
+    entry: property
+  }
+}
+
+function buildStatHabitTarget(stat) {
+  const habitKey = stat.autoSelection?.habitKey || resolveStatHabitKey(stat)
+  const statTypeKey = stat.autoSelection?.statTypeKey ?? resolveStatTypeHabitKey(stat)
+  return {
+    kind: 'stat',
+    key: habitKey,
+    label: normalizeStatDisplayLabel(stat) || gameText(stat.label || stat.text),
+    statTypeKey,
+    autoSelection: stat.autoSelection || null,
+    entry: stat
+  }
+}
+
+function buildStateHabitTarget(definition) {
+  const factVal = Boolean(state.value?.model?.facts?.[definition.key])
+  const habitKey = makeStateHabitKey(definition.key, factVal)
+  return {
+    kind: 'state',
+    stateKey: definition.key,
+    key: habitKey,
+    label: formatStateHabitLabel(habitKey),
+    currentValue: state.value?.model?.stateFilters?.[definition.key] || 'any',
+    meta: stateFilterMeta(definition.key)
+  }
+}
+
+function applyPreviewPinUpdate(target, mode, value = null) {
+  if (target.kind === 'state') {
+    const metaMap = state.value.model.stateFiltersAutoSelection ||= {}
+    const prev = metaMap[target.stateKey] || { systemValue: 'any', habitKey: target.key }
+    if (!mode) {
+      metaMap[target.stateKey] = { ...prev, value: prev.systemValue, source: HABIT_SOURCES.SYSTEM, pinMode: null, reason: '系统默认状态过滤' }
+      state.value.model.stateFilters[target.stateKey] = prev.systemValue
+    } else {
+      metaMap[target.stateKey] = { ...prev, value, source: HABIT_SOURCES.PINNED, pinMode: HABIT_PIN_MODES.VALUE, reason: `已固定：${formatStateValueLabel(value)}` }
+      state.value.model.stateFilters[target.stateKey] = value
+    }
+    return
+  }
+  if (target.kind === 'statType') {
+    for (const stat of state.value?.model?.stats || []) {
+      const sType = stat.autoSelection?.statTypeKey ?? resolveStatTypeHabitKey(stat)
+      if (sType !== target.key) continue
+      const itemPin = resolveItemPinMode(stat.autoSelection)
+      if (itemPin) continue
+      const base = stat.autoSelection || { systemEnabled: Boolean(stat.enabled) }
+      if (!mode) {
+        stat.enabled = Boolean(base.systemEnabled)
+        stat.autoSelection = { ...base, enabled: stat.enabled, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, statTypePinMode: null, reason: '系统默认' }
+      } else {
+        stat.enabled = mode === HABIT_PIN_MODES.ALWAYS
+        stat.autoSelection = { ...base, enabled: stat.enabled, source: HABIT_SOURCES.PINNED, pinMode: mode, pinScope: 'statType', statTypePinMode: mode, reason: `按类型固定（${formatStatTypeHabitLabel(target.key)}）：${stat.enabled ? '总是勾选' : '总是不选'}` }
+      }
+    }
+    return
+  }
+  const entry = target.entry
+  if (!entry) return
+  if (target.kind === 'identity') {
+    const base = state.value.model.identityAutoSelection || { systemEnabled: Boolean(entry.nameEnabled) }
+    const nextEnabled = mode ? mode === HABIT_PIN_MODES.ALWAYS : Boolean(base.systemEnabled)
+    entry.nameEnabled = nextEnabled
+    state.value.model.identityAutoSelection = {
+      ...base,
+      enabled: nextEnabled,
+      source: mode ? HABIT_SOURCES.PINNED : HABIT_SOURCES.SYSTEM,
+      pinMode: mode || null,
+      pinScope: mode ? 'item' : null,
+      itemPinMode: mode || null,
+      reason: mode ? (mode === HABIT_PIN_MODES.ALWAYS ? '已固定：总是勾选' : '已固定：总是不选') : '系统默认'
+    }
+    return
+  }
+  const base = entry.autoSelection || { systemEnabled: Boolean(entry.enabled) }
+  const nextEnabled = mode ? mode === HABIT_PIN_MODES.ALWAYS : Boolean(base.systemEnabled)
+  entry.enabled = nextEnabled
+  entry.autoSelection = {
+    ...base,
+    enabled: nextEnabled,
+    source: mode ? HABIT_SOURCES.PINNED : HABIT_SOURCES.SYSTEM,
+    pinMode: mode || null,
+    pinScope: mode ? 'item' : null,
+    itemPinMode: mode || null,
+    reason: mode ? (mode === HABIT_PIN_MODES.ALWAYS ? '已固定：总是勾选' : '已固定：总是不选') : '系统默认'
+  }
+}
+
+async function submitHabitPin(target, mode, value = null) {
+  const scope = currentHabitScope.value
+  if (!scope?.key || !target?.key) return
+  if (props.previewMode) {
+    applyPreviewPinUpdate(target, mode, value)
+    return
+  }
+  try {
+    const response = await electronApi.priceCheck.setHabitPin({
+      scopeKey: scope.key,
+      scopeLabel: scope.label,
+      kind: target.kind,
+      key: target.key,
+      mode: mode || null,
+      value,
+      label: target.label
+    })
+    if (response?.success === false) {
+      actionError.value = response.error?.message || '保存查价习惯失败'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '保存查价习惯失败'
+  }
+}
+
+async function submitRemoveLearnedHabit(target) {
+  const scope = currentHabitScope.value
+  if (!scope?.key || !target?.key) return
+  if (props.previewMode) {
+    applyPreviewPinUpdate(target, null)
+    return
+  }
+  try {
+    await electronApi.priceCheck.removeHabit({
+      scopeKey: scope.key,
+      bucket: 'learned',
+      kind: target.kind,
+      key: target.key
+    })
+  } catch (error) {
+    actionError.value = error?.message || '清除习惯记录失败'
+  }
+}
+
+function cycleHabitPin(target) {
+  if (!habitEditable.value || !target?.key) return
+  const current = resolveItemPinMode(target.autoSelection)
+  void submitHabitPin(target, nextPinMode(current))
+}
+
+async function openHabitMenu(event, target) {
+  if (!habitEditable.value || !target?.key) return
+  const items = []
+  if (target.kind === 'state') {
+    const pinnedVal = target.meta?.source === HABIT_SOURCES.PINNED ? target.meta.value : null
+    for (const val of ['any', 'true', 'false']) {
+      items.push({
+        id: `state:${val}`,
+        label: `固定为「${formatStateValueLabel(val)}」`,
+        active: pinnedVal === val,
+        action: () => submitHabitPin(target, HABIT_PIN_MODES.VALUE, val)
+      })
+    }
+    if (pinnedVal) {
+      items.push({ divider: true })
+      items.push({
+        id: 'state:clear',
+        label: '取消固定',
+        action: () => submitHabitPin(target, null)
+      })
+    }
+    if (target.meta?.source === HABIT_SOURCES.LEARNED) {
+      items.push({ divider: true })
+      items.push({
+        id: 'state:forget',
+        label: '遗忘此状态学习记录',
+        danger: true,
+        action: () => submitRemoveLearnedHabit(target)
+      })
+    }
+  } else {
+    const itemPin = resolveItemPinMode(target.autoSelection)
+    const subject = target.kind === 'identity' ? '底材名称' : (target.kind === 'property' ? '此属性' : '此词缀')
+    items.push({
+      id: 'item:always',
+      label: `固定${subject}：总是勾选`,
+      active: itemPin === HABIT_PIN_MODES.ALWAYS,
+      action: () => submitHabitPin(target, HABIT_PIN_MODES.ALWAYS)
+    })
+    items.push({
+      id: 'item:never',
+      label: `固定${subject}：总是不选`,
+      active: itemPin === HABIT_PIN_MODES.NEVER,
+      action: () => submitHabitPin(target, HABIT_PIN_MODES.NEVER)
+    })
+    if (itemPin) {
+      items.push({
+        id: 'item:clear',
+        label: `取消${subject}固定`,
+        action: () => submitHabitPin(target, null)
+      })
+    }
+    if (target.autoSelection?.source === HABIT_SOURCES.LEARNED) {
+      items.push({
+        id: 'item:forget',
+        label: `遗忘${subject}的学习记录`,
+        danger: true,
+        action: () => submitRemoveLearnedHabit(target)
+      })
+    }
+    if (target.statTypeKey && AUTO_LEARNABLE_STAT_TYPES.has(target.statTypeKey)) {
+      const typeLabel = formatStatTypeHabitLabel(target.statTypeKey)
+      const typePin = target.autoSelection?.statTypePinMode || (target.autoSelection?.pinScope === 'statType' ? target.autoSelection?.pinMode : null)
+      const typeTarget = { kind: 'statType', key: target.statTypeKey, label: typeLabel }
+      items.push({ divider: true })
+      items.push({
+        id: 'type:always',
+        label: `本类所有「${typeLabel}」：总是勾选`,
+        active: typePin === HABIT_PIN_MODES.ALWAYS,
+        action: () => submitHabitPin(typeTarget, HABIT_PIN_MODES.ALWAYS)
+      })
+      items.push({
+        id: 'type:never',
+        label: `本类所有「${typeLabel}」：总是不选`,
+        active: typePin === HABIT_PIN_MODES.NEVER,
+        action: () => submitHabitPin(typeTarget, HABIT_PIN_MODES.NEVER)
+      })
+      if (typePin) {
+        items.push({
+          id: 'type:clear',
+          label: `取消「${typeLabel}」整类固定`,
+          action: () => submitHabitPin(typeTarget, null)
+        })
+      }
+    }
+  }
+  habitMenu.title = target.label
+  habitMenu.items = items
+  habitMenu.x = event.clientX
+  habitMenu.y = event.clientY
+  habitMenu.visible = true
+  await nextTick()
+  const el = habitMenuRef.value
+  if (el && typeof window !== 'undefined') {
+    const rect = el.getBoundingClientRect()
+    habitMenu.x = Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8))
+    habitMenu.y = Math.max(8, Math.min(event.clientY, window.innerHeight - rect.height - 8))
+  }
+}
+
+function runHabitMenuAction(item) {
+  closeHabitMenu()
+  if (typeof item?.action === 'function') void item.action()
+}
 function toggleFilter(filter) { filter.enabled = !filter.enabled }
 function propertyTooltip(property) { return formatPropertyTooltip(property, gameText) }
 function statTooltip(stat) { return formatStatTooltip(stat, gameText) }
@@ -588,6 +1109,11 @@ function relativeTime(value) {
 }
 onMounted(() => {
   if (props.previewMode) return
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleKeydown)
+    window.addEventListener('pointerdown', handleGlobalPointerDown)
+    window.addEventListener('scroll', closeHabitMenu, true)
+  }
   removeListener = electronApi.priceCheck.onOverlayState((snapshot, presentation) => { void applySnapshot(snapshot, presentation) })
   removeSettingsListener = electronApi.priceCheck.onSettingsChanged((snapshot) => {
     const revision = Number(snapshot?.settingsRevision) || 0
@@ -603,6 +1129,13 @@ onMounted(() => {
   void load()
 })
 onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleKeydown)
+    window.removeEventListener('pointerdown', handleGlobalPointerDown)
+    window.removeEventListener('scroll', closeHabitMenu, true)
+  }
+  clearTimeout(copiedResetTimer)
+  copiedResetTimer = null
   removeListener?.()
   removeSettingsListener?.()
 })
@@ -617,10 +1150,14 @@ onUnmounted(() => {
 .topbar { height: 38px; display: flex; align-items: center; padding: var(--overlay-space-1) var(--overlay-space-3); background: var(--surface-1); border-bottom: 1px solid var(--border-base); cursor: grab; -webkit-app-region: drag; }
 .topbar:active { cursor: grabbing; }
 .icon-button, .close-button, .shortcut, .dc-rate { -webkit-app-region: no-drag; }
-.icon-button { width: var(--overlay-control-height-large); height: var(--overlay-control-height-large); padding: 0; font-size: 17px; background: var(--surface-2); }
-.dc-rate { margin-left: var(--overlay-space-3); color: color-mix(in srgb, var(--warning-color) 78%, white); font-size: var(--overlay-font-size-small); }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--overlay-control-height-large); height: var(--overlay-control-height-large); padding: 0; color: var(--text-regular); background: var(--surface-2); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-sm); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
+.settings-icon { width: 15px; height: 15px; display: block; }
+.icon-button:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
+.icon-button.active { color: var(--brand-color); background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-2)); border-color: var(--overlay-border); }
+.icon-button:active:not(:disabled) { transform: translateY(1px); }
+.dc-rate { margin-left: var(--overlay-space-3); color: color-mix(in srgb, var(--warning-color) 78%, white); font-family: var(--font-numeric); font-size: var(--overlay-font-size-small); }
 .preview-badge { margin-left: var(--overlay-space-3); padding: 2px var(--overlay-space-2); color: color-mix(in srgb, var(--warning-color) 84%, white); background: color-mix(in srgb, var(--warning-color) 14%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--warning-color) 50%, var(--border-base)); border-radius: var(--overlay-radius-sm); font-size: var(--overlay-font-size-small); font-weight: 700; }
-.shortcut { margin-left: auto; padding: var(--overlay-space-1) var(--overlay-space-3); color: color-mix(in srgb, var(--brand-color) 78%, white); background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-2)); border-radius: var(--overlay-radius-sm); font-weight: 700; }
+.shortcut { margin-left: auto; padding: var(--overlay-space-1) var(--overlay-space-3); color: color-mix(in srgb, var(--brand-color) 78%, white); background: color-mix(in srgb, var(--brand-color) 14%, var(--surface-2)); border: 1px solid var(--overlay-kbd-border); border-radius: var(--overlay-radius-sm); font-family: var(--font-numeric); font-weight: 700; }
 .close-button { margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: 21px; }
 .content { height: calc(100vh - 38px); overflow: auto; padding: var(--overlay-space-2); }
 .panel { margin-bottom: var(--overlay-space-1); padding: var(--overlay-space-2); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); }
@@ -681,7 +1218,10 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .filter-row.enabled:hover { background: color-mix(in srgb, var(--brand-color) 19%, var(--surface-1)); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
 .filter-row:focus-visible { outline: 1px solid var(--brand-color); outline-offset: -1px; }
 .property-row { grid-template-columns: minmax(0, 1fr) 52px 52px; background: var(--surface-2); border-color: var(--border-base); }
+.property-row:has(.habit-pin-btn) { grid-template-columns: minmax(0, 1fr) 50px 50px 20px; gap: 4px; }
+.property-row :deep(.el-input__wrapper) { padding-left: 6px; padding-right: 6px; }
 .property-row:has(.property-option) { grid-template-columns: minmax(0, 1fr) 109px; }
+.property-row:has(.property-option):has(.habit-pin-btn) { grid-template-columns: minmax(0, 1fr) 96px 20px; gap: 4px; }
 .information-grid { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-regular); }
 .information-panel small { display: block; margin-top: 5px; }
 .mercenary-panel { padding: 5px; }
@@ -699,9 +1239,48 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .mercenary-support { padding: 3px 7px; color: var(--text-regular); background: var(--surface-2); border-color: var(--border-base); }
 .mercenary-support.enabled { color: #f0e7ff; background: #49325e; border-color: #ba8de1; }
 .mercenary-support small { margin-left: 3px; color: inherit; }
-.mercenary-empty { display: block; padding: 2px 5px 0 82px; color: #747985; }
+.mercenary-empty { display: block; padding: 2px 5px 0 82px; color: var(--text-secondary); }
 .stat-row, .unknown { grid-template-columns: 46px 34px minmax(0, 1fr) 64px 64px; }
+.stat-row:has(.habit-pin-btn) { grid-template-columns: 46px 34px minmax(0, 1fr) 56px 56px 22px; }
 .game-text-english .stat-row, .game-text-english .unknown { grid-template-columns: 78px 34px minmax(0, 1fr) 64px 64px; }
+.game-text-english .stat-row:has(.habit-pin-btn) { grid-template-columns: 78px 34px minmax(0, 1fr) 56px 56px 22px; }
+.stat-spacer { display: block; }
+.identity-name-row { display: flex; align-items: center; gap: 4px; width: 100%; }
+.identity-name-row:hover .habit-pin-btn,
+.identity-name-row:focus-within .habit-pin-btn { opacity: 1; }
+.identity-pin-btn { flex: 0 0 auto; }
+.state-filter-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.state-filter-label-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state-habit-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; }
+.state-habit-dot.pinned { background: var(--brand-color); }
+.state-habit-dot.learned { background: var(--success-color); }
+.habit-pin-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; min-height: 20px; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--text-secondary); opacity: 0; transition: opacity .12s ease, color .12s ease, background-color .12s ease, border-color .12s ease; }
+.filter-row:hover .habit-pin-btn,
+.filter-row:focus-within .habit-pin-btn,
+.habit-pin-btn.is-visible { opacity: 1; }
+.habit-pin-btn:hover { color: var(--text-primary); background: var(--surface-2); border-color: var(--border-base); }
+.habit-pin-btn.is-pinned-always { color: var(--brand-color); }
+.habit-pin-btn.is-pinned-never { color: color-mix(in srgb, var(--danger-color) 85%, white); }
+.habit-pin-btn.is-type-pinned { color: color-mix(in srgb, var(--brand-color) 72%, var(--text-secondary)); }
+.habit-pin-btn.is-learned { color: var(--success-color); }
+.habit-pin-icon { width: 13px; height: 13px; display: block; }
+.habit-pin-btn.is-learned .habit-pin-icon { display: none; }
+.filter-row:hover .habit-pin-btn.is-learned .habit-pin-icon,
+.habit-pin-btn.is-learned:focus-visible .habit-pin-icon { display: block; }
+.filter-row:hover .habit-pin-btn.is-learned .habit-learned-badge,
+.habit-pin-btn.is-learned:focus-visible .habit-learned-badge { display: none; }
+.habit-learned-badge { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; font-size: 9px; font-weight: 700; line-height: 1; color: var(--success-color); background: color-mix(in srgb, var(--success-color) 16%, var(--surface-1)); border: 1px solid color-mix(in srgb, var(--success-color) 50%, var(--border-base)); border-radius: 3px; }
+.filter-row.habit-pin-never { opacity: 0.72; }
+.habit-context-menu { position: fixed; z-index: 9999; min-width: 196px; max-width: 280px; padding: 4px; background: var(--surface-1); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48); }
+.habit-menu-header { display: flex; flex-direction: column; gap: 2px; padding: 5px 8px 6px; border-bottom: 1px solid var(--border-base); margin-bottom: 4px; }
+.habit-menu-header strong { color: var(--text-primary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.habit-menu-header small { color: var(--text-secondary); font-size: 10px; }
+.habit-menu-divider { height: 1px; margin: 4px 2px; background: var(--border-base); }
+.habit-menu-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 26px; padding: 4px 8px; border: 0; border-radius: 3px; background: transparent; color: var(--text-regular); font-size: 11px; text-align: left; }
+.habit-menu-item:hover { background: var(--surface-hover); color: var(--text-primary); }
+.habit-menu-item.active { color: var(--brand-color); font-weight: 700; }
+.habit-menu-item.danger { color: color-mix(in srgb, var(--danger-color) 85%, white); }
+.habit-menu-check { flex: 0 0 auto; font-size: 11px; }
 .stat-source { display: inline-flex; justify-content: center; padding: 3px 4px; border: 1px solid currentColor; border-radius: 3px; font-size: 10px; font-weight: 700; }
 .stat-source-pseudo { color: #d9a5ff; background: #342444; }
 .stat-source-explicit { color: #85bcf4; background: #1d3145; }
@@ -717,9 +1296,9 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .stat-source-mercenary { color: #dcad78; background: #402e20; }
 .stat-source-crucible { color: #f08355; background: #482619; }
 .stat-source-ultimatum { color: #d38bdf; background: #3b2141; }
-.stat-source-unknown { color: #a5aab5; background: #2a2d34; }
-.tier { display: inline-flex; justify-content: center; padding: 2px; color: #a5aab5; border: 1px solid #4b5260; border-radius: 3px; font-size: 10px; }
-.tier.known { color: #47e89b; border-color: #1ebc6b; }
+.stat-source-unknown { color: var(--text-secondary); background: var(--surface-2); }
+.tier { display: inline-flex; justify-content: center; padding: 2px; color: var(--text-secondary); border: 1px solid var(--border-base); border-radius: 3px; font-family: var(--font-numeric); font-size: 10px; }
+.tier.known { color: var(--success-color); border-color: color-mix(in srgb, var(--success-color) 72%, var(--border-base)); }
 .filter-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-name small { margin-left: 6px; font-size: 10px; }
 .unknown { opacity: .65; cursor: default; }
@@ -748,13 +1327,13 @@ button:disabled { opacity: .45; cursor: default; }
 .distribution-summary { padding: 6px 4px; color: var(--text-regular); }
 .distribution-row { padding: 6px 4px; border-radius: 4px; }
 .distribution-row:hover { background: var(--surface-hover); }
-.distribution-row.highest { background: #1d2f25; }
+.distribution-row.highest { background: color-mix(in srgb, var(--success-color) 16%, var(--surface-1)); }
 .distribution-label { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: baseline; }
-.distribution-label small { color: #d3a85e; }
+.distribution-label small { color: var(--brand-color); font-family: var(--font-numeric); }
 .distribution-track { height: 6px; margin-top: 4px; overflow: hidden; background: var(--surface-2); border-radius: 3px; }
 .distribution-track span { display: block; height: 100%; min-width: 2px; background: var(--brand-color); border-radius: inherit; }
-.distribution-row.highest .distribution-track span { background: #48c985; }
-.distribution-note { margin: 8px 4px 2px; color: #858d9c; font-size: 10px; }
+.distribution-row.highest .distribution-track span { background: var(--success-color); }
+.distribution-note { margin: 8px 4px 2px; color: var(--text-secondary); font-size: 10px; }
 .rate-limit-warning { margin: 0 4px; }
 .action-row .primary { color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); }
 .action-row .primary:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
@@ -762,17 +1341,23 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row .secondary:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
 .action-row button { min-height: 24px; padding: 2px var(--overlay-space-2); font-size: var(--overlay-font-size-small); }
 .result-heading { display: flex; justify-content: center; align-items: baseline; gap: 8px; padding: 5px; font-size: 14px; }
-.listing-head, .listing { display: grid; grid-template-columns: 1.1fr 38px 66px 60px minmax(72px, 1fr) 40px; gap: 5px; align-items: center; padding: 5px 6px; }
+.listing-head, .listing { display: grid; grid-template-columns: 1.1fr 38px 66px 60px minmax(72px, 1fr) 64px; gap: 5px; align-items: center; padding: 5px 6px; }
 .listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; }
 .listing { min-height: 36px; border-bottom: 1px solid var(--border-base); background: var(--surface-1); }
-.listing .instant { color: #fff; background: #e52d35; border-radius: 4px; padding: 3px 5px; text-align: center; }
+.listing .instant { color: var(--text-primary); background: var(--danger-color); border-radius: 4px; padding: 3px 5px; text-align: center; }
 .seller { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.copy { padding: 4px 7px; color: color-mix(in srgb, var(--brand-color) 78%, white); }
+.copy { padding: 4px 6px; white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
+.copy.copied { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); font-weight: 700; }
+.copy.copied:hover:not(:disabled) { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); }
 .load-more { display: block; margin: 7px auto; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
+.error-feedback-hint { display: block; margin-top: 6px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
 .error, .warning { color: color-mix(in srgb, var(--warning-color) 78%, white); padding: 5px 0; }
 .catalog-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .catalog-warning button { flex: 0 0 auto; padding: 3px 7px; }
-.catalog-status { color: #747d8c; text-align: center; font-size: 10px; }
-.disclaimer { color: #808896; text-align: center; margin-top: 6px; font-size: 10px; }
+.catalog-status { color: var(--text-secondary); text-align: center; font-size: 10px; }
+.overlay-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 6px; padding: 5px 8px; border: 1px solid var(--border-base); border-radius: var(--overlay-radius-sm); background: var(--overlay-hint-bg); color: var(--overlay-hint-text); font-size: 10px; }
+.footer-hints { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; color: var(--overlay-hint-text); }
+.overlay-kbd { display: inline-block; padding: 0 4px; border: 1px solid var(--overlay-kbd-border); border-radius: 3px; background: var(--overlay-kbd-bg); color: var(--text-primary); font-family: var(--font-numeric); font-size: 10px; font-weight: 700; line-height: 1.45; }
+.disclaimer { color: var(--text-secondary); font-size: 10px; margin-left: auto; }
 </style>

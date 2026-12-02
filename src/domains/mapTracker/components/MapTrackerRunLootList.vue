@@ -247,9 +247,20 @@ async function toggleExcluded(row) {
 .run-loot-detail {
   padding: 12px 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
   background: var(--surface-2, var(--el-fill-color-lighter));
   border-radius: 8px;
+}
+
+.loot-table-wrap {
+  min-width: 0;
+  width: 100%;
+
+  :deep(.el-table) {
+    width: 100%;
+  }
 }
 
 .detail-toolbar {

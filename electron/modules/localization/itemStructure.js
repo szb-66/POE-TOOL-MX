@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 
 // String parameters occur only in these item metadata ClientStrings. They must
 // never turn the ordinary numeric stat-template matcher into a free-text parser.
@@ -71,7 +71,7 @@ export function createItemStructureResolver(entries,{visibleText,translate,failu
   for (const [id,definition] of Object.entries({...fields,...templates})) {
     const english=Array.isArray(definition)?definition[0]:definition.en
     const candidates=entries.filter(entry=>entry.kind==='dat' && /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.id===id && entry.field==='Text')
-    if (candidates.length!==1 || candidates[0].en!==english || candidates[0].sourceHash!==createHash('sha256').update(english).digest('hex')) continue
+    if (candidates.length!==1 || candidates[0].en!==english || candidates[0].sourceHash!==sha256Hex(english)) continue
     const source=candidates[0]
     for (const text of [source.en,source.cn,source.tw].filter(value=>typeof value==='string' && value.length<=2048).map(visibleText)) {
       if (Array.isArray(definition)) addLabel(text,definition[1])

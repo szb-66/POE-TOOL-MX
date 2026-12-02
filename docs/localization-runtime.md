@@ -16,7 +16,7 @@ npm run electron:dev
 
 `schema.json` 负责当前国际服目标结构，`source-schema-cn.json` 固定官方 dat-schema 修订 `91e6578a63678faf1b6c980ed0d02a0c6ca5afee`，仅用于读取 3.29.3 国服来源。两个文件均随组件提供并校验指纹；不得用来源结构写入目标游戏。展示字段采用逐表白名单，标识、机制值与资源路径保持不可写。
 
-当前内部资源入口默认 `http://127.0.0.1:44317`，公钥固定在 `electron/assets/localization-public-key.pem`。维护环境可通过 `LOCALIZATION_RESOURCE_BASE_URL` 与 `LOCALIZATION_PUBLIC_KEY_FILE` 指定入口和公钥；`LOCALIZATION_ALLOW_LOOPBACK_HTTP=0` 可禁止本机 HTTP。不得将发布私钥放入客户端或仓库。
+正式资源入口默认 `https://api.poetool.cn`，公钥固定在 `electron/assets/localization-public-key.pem`。维护环境可通过 `LOCALIZATION_RESOURCE_BASE_URL` 与 `LOCALIZATION_PUBLIC_KEY_FILE` 指定入口和公钥；仅在显式设置 `LOCALIZATION_ALLOW_LOOPBACK_HTTP=1` 时允许本机回环 HTTP 测试。不得将发布私钥放入客户端或仓库。
 
 `runtime:verify` 只做组件和分发验证，不会对真实游戏应用汉化。用户点击“切简体”后，主进程在同一任务中完成游戏检测、资源检查、按需下载和应用；“切繁体”仅使用本地应用前备份中的官方繁体，不调用服务器检查或下载。启动或打开设置不会自动运行这些操作。预览入口和手动完整性确认已移除。
 

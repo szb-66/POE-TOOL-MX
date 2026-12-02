@@ -1,12 +1,14 @@
-import { isTradeStatId } from '../catalog.js'
+import { isTradeStatId } from '../catalogCore.js'
 import { CHART_SHAPES } from '../chartRegions.js'
 import { SPECIAL_DISCRIMINATORS, isLogbookStat } from '../specialItems.js'
 import {
   PRICE_CHECK_STATE_FILTERS,
+  PRICE_CHECK_STATE_VALUES,
   resolvePriceCheckCategory,
   sanitizePriceCheckStateFilters
 } from '../../../../shared/priceCheckMetadata.js'
-import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshot.js'
+import { HABIT_PIN_MODES, HABIT_SOURCES } from '../../../../shared/priceCheckSelectionHabits.js'
+import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import {
   CLASSIC_INFLUENCE_STAT_IDS,
   IDENTITY_DISCRIMINATORS,
@@ -89,12 +91,58 @@ function sanitizeMercenarySkillGroups(value, catalog, trustedModel) {
   }).filter(Boolean)
 }
 
+const VALID_HABIT_SOURCES = new Set(Object.values(HABIT_SOURCES))
+const VALID_BOOL_PIN_MODES = new Set([HABIT_PIN_MODES.ALWAYS, HABIT_PIN_MODES.NEVER])
+const VALID_PIN_SCOPES = new Set(['item', 'statType'])
+const VALID_STATE_VALUES_SET = new Set(PRICE_CHECK_STATE_VALUES)
+
 function sanitizeAutoSelectionMeta(value) {
   if (!value || typeof value !== 'object') return undefined
-  return {
+  const meta = {
     enabled: Boolean(value.enabled),
-    reason: safeText(value.reason, 120)
+    reason: safeText(value.reason, 160),
+    source: VALID_HABIT_SOURCES.has(value.source) ? value.source : HABIT_SOURCES.SYSTEM,
+    pinMode: VALID_BOOL_PIN_MODES.has(value.pinMode) ? value.pinMode : null,
+    pinScope: VALID_PIN_SCOPES.has(value.pinScope) ? value.pinScope : null
   }
+  if (typeof value.systemEnabled === 'boolean') meta.systemEnabled = value.systemEnabled
+  if (VALID_BOOL_PIN_MODES.has(value.itemPinMode)) meta.itemPinMode = value.itemPinMode
+  else if (value.itemPinMode === null) meta.itemPinMode = null
+  if (VALID_BOOL_PIN_MODES.has(value.statTypePinMode)) meta.statTypePinMode = value.statTypePinMode
+  else if (value.statTypePinMode === null) meta.statTypePinMode = null
+  if (value.habitKey) meta.habitKey = safeText(value.habitKey, 160)
+  if (typeof value.statTypeKey === 'string') meta.statTypeKey = safeText(value.statTypeKey, 64)
+  return meta
+}
+
+function sanitizeHabitScope(value) {
+  if (!value || typeof value !== 'object') return undefined
+  const key = safeText(value.key, 80)
+  if (!key) return undefined
+  return {
+    key,
+    category: safeText(value.category, 64),
+    isUnique: value.isUnique === true,
+    label: safeText(value.label, 120)
+  }
+}
+
+function sanitizeStateFiltersAutoSelection(value) {
+  if (!value || typeof value !== 'object') return undefined
+  const result = {}
+  for (const { key } of PRICE_CHECK_STATE_FILTERS) {
+    const entry = value[key]
+    if (!entry || typeof entry !== 'object') continue
+    result[key] = {
+      value: VALID_STATE_VALUES_SET.has(entry.value) ? entry.value : 'any',
+      systemValue: VALID_STATE_VALUES_SET.has(entry.systemValue) ? entry.systemValue : 'any',
+      source: VALID_HABIT_SOURCES.has(entry.source) ? entry.source : HABIT_SOURCES.SYSTEM,
+      pinMode: entry.pinMode === HABIT_PIN_MODES.VALUE ? HABIT_PIN_MODES.VALUE : null,
+      habitKey: safeText(entry.habitKey, 80),
+      reason: safeText(entry.reason, 160)
+    }
+  }
+  return Object.keys(result).length ? result : undefined
 }
 
 export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = null, trustedCategory = null, trustedModel = null) {
@@ -275,9 +323,14 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
         : defaultDiscriminatorForIdentity(officialCategory, resolvedType))
   const name = safeText(trustedModel?.identity?.name ?? value.identity?.name)
   const nameEnabled = value.identity?.nameEnabled === false && officialCategory ? false : true
+  const identityAutoSelection = sanitizeAutoSelectionMeta(trustedModel?.identityAutoSelection || value.identityAutoSelection)
+  const habitScope = sanitizeHabitScope(trustedModel?.habitScope || value.habitScope)
+  const stateFiltersAutoSelection = sanitizeStateFiltersAutoSelection(trustedModel?.stateFiltersAutoSelection || value.stateFiltersAutoSelection)
   const mercenarySkillGroups = sanitizeMercenarySkillGroups(value, catalog, trustedModel)
   const presentation = trustedModel?.presentation || value.presentation
   return {
+    ...(habitScope ? { habitScope } : {}),
+    ...(identityAutoSelection ? { identityAutoSelection } : {}),
     ...(['cn', 'tw', 'en'].includes(presentation?.language) ? {
       presentation: {
         language: presentation.language,
@@ -328,6 +381,7 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       category: officialCategory?.category || '',
       hasCorruptedImplicit: (trustedModel.stats || []).some((stat) => stat.sourceSubtype === 'corrupted')
     } : null),
+    ...(stateFiltersAutoSelection ? { stateFiltersAutoSelection } : {}),
     properties,
     mercenarySkillGroups,
     information: Array.isArray(value.information) ? value.information.slice(0, 12).map((entry) => ({

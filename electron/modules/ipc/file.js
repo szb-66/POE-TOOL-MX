@@ -15,8 +15,13 @@ import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSock
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
-export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null) {
+export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null) {
   const { getMainWindow, getOverlayWindow } = window
+  const runRule = (name, builtinFn) => (...args) => (
+    analysisRules && typeof analysisRules.call === 'function'
+      ? analysisRules.call(name, ...args)
+      : builtinFn(...args)
+  )
   const isMapCategory = (category) => category === '异界地图' || category === '地图'
   const isRollingCategory = (category) => isMapCategory(category) || ['海图', '契约', '蓝图'].includes(category)
   const activeMapConfig = (map = {}) => {
@@ -60,7 +65,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       // 解析物品信息
       const itemInfo = localizationRuntime
         ? localizationRuntime.parseItem(clipboardText, config?.localizationRevision)
-        : parseItemInfo(clipboardText)
+        : runRule('parseItemInfo', parseItemInfo)(clipboardText)
       
       if (!itemInfo) {
         writeCurrentParseResult({
@@ -95,9 +100,11 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       }
       let alterationPlan = null
       if (config && config.moduleTwo && config.moduleTwo.enabled) {
+        const runMatchAffixes = runRule('matchAffixes', matchAffixes)
+        const runEvaluateAlterationPlan = runRule('evaluateAlterationPlan', evaluateAlterationPlan)
         affixMatchResult = Array.isArray(config.moduleTwo.affixGroups)
-          ? matchAffixes(itemInfo, config.moduleTwo.affixGroups)
-          : matchAffixes(
+          ? runMatchAffixes(itemInfo, config.moduleTwo.affixGroups)
+          : runMatchAffixes(
               itemInfo,
               config.moduleTwo.requiredAffixes || [],
               config.moduleTwo.selectedAffixes || [],
@@ -106,13 +113,13 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         if ((config.moduleTwo.mode || 'alteration') === 'alteration') {
           const resolveAffixType = (condition) => crafting?.resolveCatalogAffixType?.(condition) ?? null
           alterationPlan = Array.isArray(config.moduleTwo.affixGroups)
-            ? evaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
+            ? runEvaluateAlterationPlan(itemInfo, config.moduleTwo.affixGroups, {
                 enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
                 enableRegal: Boolean(config.moduleTwo.enableRegal),
                 resolveAffixType,
                 matchResult: affixMatchResult
               })
-            : evaluateAlterationPlan(itemInfo, config.moduleTwo.requiredAffixes || [], {
+            : runEvaluateAlterationPlan(itemInfo, config.moduleTwo.requiredAffixes || [], {
                 selectedAffixes: config.moduleTwo.selectedAffixes || [],
                 selectedCount: config.moduleTwo.selectedCount || 1,
                 enableAugmentation: Boolean(config.moduleTwo.enableAugmentation),
@@ -126,7 +133,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       // 匹配插槽
       let socketMatch = false
       if (config && config.moduleThree && config.moduleThree.enabled) {
-        socketMatch = matchSockets(
+        socketMatch = runRule('matchSockets', matchSockets)(
           itemInfo,
           config.moduleThree.socket,
           config.moduleThree.link,
@@ -137,11 +144,11 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       // 匹配地图（地图制作）- 仅用于判断，统计完全由脚本负责
       let mapMatchResult = { isMatch: false }
       if (config && config.map && isRollingCategory(itemInfo.category)) {
-        mapMatchResult = matchMapRequirements(itemInfo, activeMapConfig(config.map))
+        mapMatchResult = runRule('matchMapRequirements', matchMapRequirements)(itemInfo, activeMapConfig(config.map))
       }
 
       const eldritchMatchResult = config?.moduleEldritch?.enabled
-        ? matchEldritchImplicits(itemInfo, config.moduleEldritch.targets, {
+        ? runRule('matchEldritchImplicits', matchEldritchImplicits)(itemInfo, config.moduleEldritch.targets, {
             naturalBaseImplicitTexts: crafting?.naturalBaseImplicitTexts?.(itemInfo.baseName) ?? []
           })
         : { isMatch: false, matchedTargetName: '', matchedText: '' }
@@ -223,7 +230,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
         matchedEldritchTargetName: eldritchMatchResult.matchedTargetName,
         matchedEldritchText: eldritchMatchResult.matchedText,
         mapMatch: mapMatchResult.isMatch,
-        ...buildCraftingAffixPayload(itemInfo),
+        ...runRule('buildCraftingAffixPayload', buildCraftingAffixPayload)(itemInfo),
         socketMatch,
         rollingTarget: rollingTarget(config),
         mapStats: isRollingCategory(itemInfo.category) ? {

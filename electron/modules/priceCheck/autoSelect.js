@@ -13,7 +13,18 @@ import {
   UNIQUE_VARIANT_RULES,
   weaponDpsThresholds
 } from './autoSelectRules.js'
-import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
+import { PRICE_CHECK_CLASSIC_INFLUENCES, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STATE_VALUES } from '../../../shared/priceCheckMetadata.js'
+import {
+  HABIT_PIN_MODES,
+  HABIT_SOURCES,
+  formatStateValueLabel,
+  formatStatTypeHabitLabel,
+  makeStateHabitKey,
+  resolveHabitScope,
+  resolveStatHabitKey,
+  resolveStatTypeHabitKey
+} from '../../../shared/priceCheckSelectionHabits.js'
+import { decideLearnedBoolean, decideLearnedStateValue } from './selectionHabitsCore.js'
 import { isLogbookStat } from './specialItems.js'
 
 const CLASSIC_INFLUENCE_STAT_IDS = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map(({ statId }) => statId))
@@ -172,8 +183,198 @@ function shouldEnableIdentityName(model, isClusterJewel, mode) {
   return false
 }
 
-function setAutoMeta(entry, enabled, reason) {
-  entry.autoSelection = { enabled: Boolean(enabled), reason: String(reason || '') }
+function setAutoMeta(entry, enabled, reason, extra = null) {
+  entry.autoSelection = {
+    enabled: Boolean(enabled),
+    reason: String(reason || ''),
+    source: HABIT_SOURCES.SYSTEM,
+    pinMode: null,
+    pinScope: null,
+    ...(extra || {})
+  }
+}
+
+function resolveHabitScopeData(habitProfile, scopeKey) {
+  if (!habitProfile || typeof habitProfile !== 'object') {
+    return { learningEnabled: true, pins: null, learned: null }
+  }
+  const learningEnabled = habitProfile.learningEnabled !== false
+  const scope = habitProfile.scope !== undefined
+    ? habitProfile.scope
+    : habitProfile.scopes?.[scopeKey] || null
+  return {
+    learningEnabled,
+    pins: scope?.pins || null,
+    learned: scope?.learned || null
+  }
+}
+
+function formatLearnedBoolReason(entry, enabled, scopeLabel = '') {
+  const prefix = scopeLabel ? `习惯预选（${scopeLabel}）` : '习惯预选'
+  const count = Number(entry?.streakCount) || 0
+  if (count >= 2) {
+    return `${prefix}：近期连续${enabled ? '勾选' : '取消'} ${count} 次`
+  }
+  return `${prefix}：近期高频${enabled ? '勾选' : '取消'}`
+}
+
+function resolveBoolHabitOverride({
+  scopeData,
+  kind,
+  key,
+  fallbackTypeKind = null,
+  fallbackTypeKey = ''
+}) {
+  const itemPin = key ? scopeData.pins?.[kind]?.[key] : null
+  const typePin = (fallbackTypeKind && fallbackTypeKey)
+    ? scopeData.pins?.[fallbackTypeKind]?.[fallbackTypeKey]
+    : null
+  const itemPinMode = itemPin?.mode === HABIT_PIN_MODES.ALWAYS || itemPin?.mode === HABIT_PIN_MODES.NEVER
+    ? itemPin.mode
+    : null
+  const statTypePinMode = typePin?.mode === HABIT_PIN_MODES.ALWAYS || typePin?.mode === HABIT_PIN_MODES.NEVER
+    ? typePin.mode
+    : null
+
+  if (itemPinMode) {
+    const enabled = itemPinMode === HABIT_PIN_MODES.ALWAYS
+    return {
+      override: true,
+      enabled,
+      source: HABIT_SOURCES.PINNED,
+      pinMode: itemPinMode,
+      pinScope: 'item',
+      itemPinMode,
+      statTypePinMode,
+      reason: enabled ? '已固定：总是勾选' : '已固定：总是不选'
+    }
+  }
+  if (statTypePinMode) {
+    const enabled = statTypePinMode === HABIT_PIN_MODES.ALWAYS
+    const typeLabel = formatStatTypeHabitLabel(fallbackTypeKey)
+    return {
+      override: true,
+      enabled,
+      source: HABIT_SOURCES.PINNED,
+      pinMode: statTypePinMode,
+      pinScope: 'statType',
+      itemPinMode: null,
+      statTypePinMode,
+      reason: `按类型固定（${typeLabel}）：${enabled ? '总是勾选' : '总是不选'}`
+    }
+  }
+  if (scopeData.learningEnabled) {
+    const itemLearned = key ? scopeData.learned?.[kind]?.[key] : null
+    const itemDecision = decideLearnedBoolean(itemLearned)
+    if (itemDecision !== null) {
+      return {
+        override: true,
+        enabled: itemDecision,
+        source: HABIT_SOURCES.LEARNED,
+        pinMode: null,
+        pinScope: null,
+        itemPinMode: null,
+        statTypePinMode: null,
+        reason: formatLearnedBoolReason(itemLearned, itemDecision)
+      }
+    }
+    const typeLearned = (fallbackTypeKind && fallbackTypeKey)
+      ? scopeData.learned?.[fallbackTypeKind]?.[fallbackTypeKey]
+      : null
+    const typeDecision = decideLearnedBoolean(typeLearned)
+    if (typeDecision !== null) {
+      return {
+        override: true,
+        enabled: typeDecision,
+        source: HABIT_SOURCES.LEARNED,
+        pinMode: null,
+        pinScope: null,
+        itemPinMode: null,
+        statTypePinMode: null,
+        reason: formatLearnedBoolReason(typeLearned, typeDecision, formatStatTypeHabitLabel(fallbackTypeKey))
+      }
+    }
+  }
+  return {
+    override: false,
+    enabled: null,
+    source: HABIT_SOURCES.SYSTEM,
+    pinMode: null,
+    pinScope: null,
+    itemPinMode: null,
+    statTypePinMode: null,
+    reason: ''
+  }
+}
+
+function applyStateFilterHabits(model, mode, scopeData) {
+  const facts = model.facts || {}
+  const stateFilters = model.stateFilters || {}
+  const allowed = new Set(PRICE_CHECK_STATE_VALUES)
+  const meta = {}
+  for (const { key } of PRICE_CHECK_STATE_FILTERS) {
+    const systemValue = allowed.has(stateFilters[key]) ? stateFilters[key] : 'any'
+    const habitKey = makeStateHabitKey(key, Boolean(facts[key]))
+    if (mode !== 'auto') {
+      meta[key] = {
+        value: systemValue,
+        systemValue,
+        source: HABIT_SOURCES.SYSTEM,
+        pinMode: null,
+        habitKey,
+        reason: '系统默认状态过滤'
+      }
+      continue
+    }
+    const pin = scopeData.pins?.state?.[habitKey]
+    if (pin?.mode === HABIT_PIN_MODES.VALUE && allowed.has(pin.value)) {
+      stateFilters[key] = pin.value
+      meta[key] = {
+        value: pin.value,
+        systemValue,
+        source: HABIT_SOURCES.PINNED,
+        pinMode: HABIT_PIN_MODES.VALUE,
+        habitKey,
+        reason: `已固定：${formatStateValueLabel(pin.value)}`
+      }
+      continue
+    }
+    if (scopeData.learningEnabled) {
+      const learnedEntry = scopeData.learned?.state?.[habitKey]
+      const learnedVal = decideLearnedStateValue(learnedEntry)
+      if (learnedVal && allowed.has(learnedVal)) {
+        stateFilters[key] = learnedVal
+        meta[key] = {
+          value: learnedVal,
+          systemValue,
+          source: HABIT_SOURCES.LEARNED,
+          pinMode: null,
+          habitKey,
+          reason: `习惯预选：近期常设为「${formatStateValueLabel(learnedVal)}」`
+        }
+        continue
+      }
+    }
+    meta[key] = {
+      value: systemValue,
+      systemValue,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      habitKey,
+      reason: '系统默认状态过滤'
+    }
+  }
+  model.stateFiltersAutoSelection = meta
+}
+
+function canToggleIdentityNameOnModel(model) {
+  const identity = model?.identity
+  const item = model?.item
+  if (!identity?.category) return false
+  if (identity.name) return true
+  if (item?.rarity === '传奇') return false
+  if (identity.category === 'map' || identity.category === 'chart' || identity.displayName) return false
+  return Boolean(item?.name)
 }
 
 function isPropertyProtected(property, category) {
@@ -346,7 +547,7 @@ function shouldEnableClassicInfluence(model, mode) {
   return Number(model?.item?.itemLevel || 0) >= 84
 }
 
-export function applyAutoSelection(model, options = {}) {
+export function applyAutoSelection(model, options = {}, habitProfile = null) {
   if (!model || typeof model !== 'object') return model
   const mode = ['auto', 'all', 'none'].includes(options.initialSelection)
     ? options.initialSelection
@@ -356,10 +557,39 @@ export function applyAutoSelection(model, options = {}) {
   const isClusterJewel = isClusterJewelModel(model)
   const isMapLike = category === 'map' || category === 'chart' || category === 'viscera'
   const isLogbook = category === 'logbook'
+  const habitScope = resolveHabitScope(model)
+  model.habitScope = habitScope
+  const scopeData = resolveHabitScopeData(habitProfile, habitScope.key)
 
-  // 1. Identity name / baseType default
+  // 0. State filters habit overlay (only active in 'auto' mode; metadata always attached)
+  applyStateFilterHabits(model, mode, scopeData)
+
+  // 1. Identity name / baseType default + habit overlay
   if (model.identity && !model.identityResolution?.required) {
-    model.identity.nameEnabled = shouldEnableIdentityName(model, isClusterJewel, mode)
+    const systemNameEnabled = shouldEnableIdentityName(model, isClusterJewel, mode)
+    const canToggleIdentity = canToggleIdentityNameOnModel(model)
+    const identityOverride = mode === 'auto' && canToggleIdentity
+      ? resolveBoolHabitOverride({ scopeData, kind: 'identity', key: 'nameEnabled' })
+      : { override: false, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, itemPinMode: null, statTypePinMode: null, reason: '' }
+    const finalEnabled = identityOverride.override ? identityOverride.enabled : systemNameEnabled
+    model.identity.nameEnabled = finalEnabled
+    const identityMetaHolder = {}
+    setAutoMeta(
+      identityMetaHolder,
+      finalEnabled,
+      identityOverride.override
+        ? identityOverride.reason
+        : (systemNameEnabled ? '默认保留具体名称/底材' : '普通稀有装备默认按大类查价'),
+      {
+        systemEnabled: systemNameEnabled,
+        source: identityOverride.source,
+        pinMode: identityOverride.pinMode,
+        pinScope: identityOverride.pinScope,
+        itemPinMode: identityOverride.itemPinMode,
+        habitKey: 'nameEnabled'
+      }
+    )
+    model.identityAutoSelection = identityMetaHolder.autoSelection
   }
 
   // 2. Properties & local absorption map
@@ -370,6 +600,42 @@ export function applyAutoSelection(model, options = {}) {
     isClusterJewel,
     mode
   )
+  // Attach habit metadata and apply property habit overrides in 'auto' mode
+  for (const property of model.properties || []) {
+    const systemEnabled = Boolean(property.enabled)
+    const systemReason = property.autoSelection?.reason || ''
+    const propOverride = mode === 'auto'
+      ? resolveBoolHabitOverride({ scopeData, kind: 'property', key: property.id })
+      : { override: false, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, itemPinMode: null, statTypePinMode: null, reason: '' }
+    const finalEnabled = propOverride.override ? propOverride.enabled : systemEnabled
+    property.enabled = finalEnabled
+    setAutoMeta(
+      property,
+      finalEnabled,
+      propOverride.override ? propOverride.reason : systemReason,
+      {
+        systemEnabled,
+        source: propOverride.source,
+        pinMode: propOverride.pinMode,
+        pinScope: propOverride.pinScope,
+        itemPinMode: propOverride.itemPinMode,
+        habitKey: property.id
+      }
+    )
+  }
+  // Reconcile local property absorption if user disabled/enabled DPS or Armour defence via habits
+  if (mode === 'auto') {
+    absorbedByProperty.clear()
+    selectedWeaponDps.any = false
+    for (const property of model.properties || []) {
+      if (!property.enabled) continue
+      const absorption = LOCAL_PROPERTY_ABSORPTION[property.id]
+      if (!absorption) continue
+      if (property.id === 'weapon.pdps' || property.id === 'weapon.edps') selectedWeaponDps.any = true
+      for (const id of absorption.coreIds) absorbedByProperty.set(`id:${id}`, absorption.label)
+      for (const ref of absorption.refs) absorbedByProperty.set(`ref:${ref}`, absorption.label)
+    }
+  }
 
   const stats = model.stats || []
 
@@ -390,13 +656,15 @@ export function applyAutoSelection(model, options = {}) {
   // Handle 'none' mode cleanly
   if (mode === 'none') {
     for (const stat of stats) {
+      const habitKey = resolveStatHabitKey(stat)
+      const statTypeKey = resolveStatTypeHabitKey(stat)
       if (CLASSIC_INFLUENCE_STAT_IDS.has(stat.id)) {
         stat.enabled = true
-        setAutoMeta(stat, true, '经典势力条件')
+        setAutoMeta(stat, true, '经典势力条件', { systemEnabled: true, habitKey, statTypeKey })
         continue
       }
       stat.enabled = false
-      setAutoMeta(stat, false, '当前策略为不自动勾选')
+      setAutoMeta(stat, false, '当前策略为不自动勾选', { systemEnabled: false, habitKey, statTypeKey })
     }
     return model
   }
@@ -404,18 +672,20 @@ export function applyAutoSelection(model, options = {}) {
   // Handle 'all' mode cleanly
   if (mode === 'all') {
     for (const stat of stats) {
+      const habitKey = resolveStatHabitKey(stat)
+      const statTypeKey = resolveStatTypeHabitKey(stat)
       if (MAP_REWARD_STAT_IDS.has(stat.id)) {
         stat.enabled = false
-        setAutoMeta(stat, false, '地图额外奖励默认不勾选')
+        setAutoMeta(stat, false, '地图额外奖励默认不勾选', { systemEnabled: false, habitKey, statTypeKey })
         continue
       }
       if (isAlternateQualityStat(stat)) {
         stat.enabled = false
-        setAutoMeta(stat, false, '特殊品质默认不勾选')
+        setAutoMeta(stat, false, '特殊品质默认不勾选', { systemEnabled: false, habitKey, statTypeKey })
         continue
       }
       stat.enabled = true
-      setAutoMeta(stat, true, '当前策略为勾选全部词缀')
+      setAutoMeta(stat, true, '当前策略为勾选全部词缀', { systemEnabled: true, habitKey, statTypeKey })
     }
     return model
   }
@@ -650,51 +920,367 @@ export function applyAutoSelection(model, options = {}) {
     }
   }
 
-  // 4. Enable all must-keep structural/variant/fractured/foulborn stats
-  const selectedRawKeys = new Set()
-  for (const { stat, reason } of mustKeep) {
-    stat.enabled = true
-    setAutoMeta(stat, true, reason)
-    if (stat.type !== 'pseudo') selectedRawKeys.add(stat.key)
-  }
-
-  // 5. Sort scored candidates by score desc (stable original order tiebreaker) and apply cap
+  // 4. Compute pure system baseline first (so `systemEnabled` is always faithful to static rules)
   const cap = selectionCapForModel(model, category, rarity, isClusterJewel)
   const sorted = scoredCandidates
     .map((candidate, index) => ({ ...candidate, index }))
     .sort((a, b) => b.score - a.score || a.index - b.index)
 
-  // Prevent bidirectional duplication between pseudo stats and their source raw stats
-  const selected = []
+  const systemBaselineByStat = new Map()
+  const systemSelectedRawKeys = new Set()
+  const systemAbsorbedPseudoKeys = new Set()
+  for (const stat of stats) {
+    systemBaselineByStat.set(stat, { enabled: false, reason: stat.autoSelection?.reason || '未命中高价值预选规则' })
+  }
+  for (const { stat, reason } of mustKeep) {
+    systemBaselineByStat.set(stat, { enabled: true, reason })
+    if (stat.type !== 'pseudo') systemSelectedRawKeys.add(stat.key)
+  }
+  let systemScoredCount = 0
   for (const candidate of sorted) {
-    if (candidate.isPseudo && (candidate.sourceKeys || []).some((key) => selectedRawKeys.has(key))) {
-      setAutoMeta(candidate.stat, false, '来源词缀已直接选中')
+    if (candidate.isPseudo && (candidate.sourceKeys || []).some((key) => systemSelectedRawKeys.has(key))) {
+      systemBaselineByStat.set(candidate.stat, { enabled: false, reason: '来源词缀已直接选中' })
       continue
     }
-    if (!candidate.isPseudo && absorbedByPseudoKeys.has(candidate.stat.key)) {
-      setAutoMeta(candidate.stat, false, '已被综合词缀覆盖')
+    if (!candidate.isPseudo && systemAbsorbedPseudoKeys.has(candidate.stat.key)) {
+      systemBaselineByStat.set(candidate.stat, { enabled: false, reason: '已被综合词缀覆盖' })
+      continue
+    }
+    if (systemScoredCount >= cap) {
+      systemBaselineByStat.set(candidate.stat, { enabled: false, reason: `超过自动预选上限（最多 ${cap} 项）` })
+      continue
+    }
+    systemBaselineByStat.set(candidate.stat, { enabled: true, reason: candidate.reason })
+    systemScoredCount += 1
+    if (candidate.isPseudo) {
+      for (const key of candidate.sourceKeys || []) systemAbsorbedPseudoKeys.add(key)
+    } else {
+      systemSelectedRawKeys.add(candidate.stat.key)
+    }
+  }
+  for (const stat of rawStats) {
+    const base = systemBaselineByStat.get(stat)
+    if (!base.enabled && systemAbsorbedPseudoKeys.has(stat.key)) {
+      systemBaselineByStat.set(stat, { enabled: false, reason: '已被综合词缀覆盖' })
+    }
+  }
+
+  // 5. Resolve per-stat user habit/pin overrides
+  const habitByStat = new Map()
+  let hasAnyStatOverride = false
+  for (const stat of stats) {
+    const habitKey = resolveStatHabitKey(stat)
+    const statTypeKey = resolveStatTypeHabitKey(stat)
+    const decision = resolveBoolHabitOverride({
+      scopeData,
+      kind: 'stat',
+      key: habitKey,
+      fallbackTypeKind: statTypeKey ? 'statType' : null,
+      fallbackTypeKey: statTypeKey
+    })
+    habitByStat.set(stat, { habitKey, statTypeKey, decision })
+    if (decision.override) hasAnyStatOverride = true
+  }
+
+  // Fast path: no user habit/pin overrides active for stats
+  if (!hasAnyStatOverride) {
+    for (const stat of stats) {
+      const base = systemBaselineByStat.get(stat)
+      const { habitKey, statTypeKey } = habitByStat.get(stat)
+      stat.enabled = base.enabled
+      setAutoMeta(stat, base.enabled, base.reason, {
+        systemEnabled: base.enabled,
+        source: HABIT_SOURCES.SYSTEM,
+        pinMode: null,
+        pinScope: null,
+        itemPinMode: null,
+        statTypePinMode: null,
+        habitKey,
+        statTypeKey
+      })
+    }
+    return model
+  }
+
+  // 6. Overlay path: user pinned / learned stats take precedence & bypass the scored cap
+  const selectedRawKeys = new Set()
+  const finalOverrideApplied = new Set()
+
+  // 6a. Apply explicit user overrides first
+  for (const stat of stats) {
+    const base = systemBaselineByStat.get(stat)
+    const { habitKey, statTypeKey, decision } = habitByStat.get(stat)
+    if (!decision.override) continue
+    stat.enabled = decision.enabled
+    setAutoMeta(stat, decision.enabled, decision.reason, {
+      systemEnabled: base.enabled,
+      source: decision.source,
+      pinMode: decision.pinMode,
+      pinScope: decision.pinScope,
+      itemPinMode: decision.itemPinMode,
+      statTypePinMode: decision.statTypePinMode,
+      habitKey,
+      statTypeKey
+    })
+    finalOverrideApplied.add(stat)
+    if (decision.enabled && stat.type !== 'pseudo') {
+      selectedRawKeys.add(stat.key)
+    } else if (decision.enabled && stat.type === 'pseudo') {
+      for (const source of stat.sources || []) {
+        if (source?.key) absorbedByPseudoKeys.add(source.key)
+      }
+    }
+  }
+
+  // 6b. Apply must-keep stats that were not overridden by user
+  for (const { stat, reason } of mustKeep) {
+    if (finalOverrideApplied.has(stat)) continue
+    const base = systemBaselineByStat.get(stat)
+    const { habitKey, statTypeKey } = habitByStat.get(stat)
+    stat.enabled = true
+    setAutoMeta(stat, true, reason, {
+      systemEnabled: base.enabled,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      pinScope: null,
+      itemPinMode: null,
+      statTypePinMode: null,
+      habitKey,
+      statTypeKey
+    })
+    finalOverrideApplied.add(stat)
+    if (stat.type !== 'pseudo') selectedRawKeys.add(stat.key)
+  }
+
+  // 6c. Fill remaining scored candidates up to `cap` (user-overridden stats do NOT consume cap)
+  const selected = []
+  for (const candidate of sorted) {
+    const stat = candidate.stat
+    if (finalOverrideApplied.has(stat)) continue
+    const base = systemBaselineByStat.get(stat)
+    const { habitKey, statTypeKey } = habitByStat.get(stat)
+    const metaExtra = {
+      systemEnabled: base.enabled,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      pinScope: null,
+      itemPinMode: null,
+      statTypePinMode: null,
+      habitKey,
+      statTypeKey
+    }
+    if (candidate.isPseudo && (candidate.sourceKeys || []).some((key) => selectedRawKeys.has(key))) {
+      stat.enabled = false
+      setAutoMeta(stat, false, '来源词缀已直接选中', metaExtra)
+      finalOverrideApplied.add(stat)
+      continue
+    }
+    if (!candidate.isPseudo && absorbedByPseudoKeys.has(stat.key)) {
+      stat.enabled = false
+      setAutoMeta(stat, false, '已被综合词缀覆盖', metaExtra)
+      finalOverrideApplied.add(stat)
       continue
     }
     if (selected.length >= cap) {
-      setAutoMeta(candidate.stat, false, `超过自动预选上限（最多 ${cap} 项）`)
+      stat.enabled = false
+      setAutoMeta(stat, false, `超过自动预选上限（最多 ${cap} 项）`, metaExtra)
+      finalOverrideApplied.add(stat)
       continue
     }
-    candidate.stat.enabled = true
-    setAutoMeta(candidate.stat, true, candidate.reason)
+    stat.enabled = true
+    setAutoMeta(stat, true, candidate.reason, metaExtra)
+    finalOverrideApplied.add(stat)
     selected.push(candidate)
     if (candidate.isPseudo) {
       for (const key of candidate.sourceKeys || []) absorbedByPseudoKeys.add(key)
     } else {
-      selectedRawKeys.add(candidate.stat.key)
+      selectedRawKeys.add(stat.key)
     }
   }
 
-  // Mark any raw stats absorbed by enabled pseudo stats (even if they were not in scoredCandidates)
-  for (const stat of rawStats) {
-    if (!stat.enabled && absorbedByPseudoKeys.has(stat.key)) {
-      setAutoMeta(stat, false, '已被综合词缀覆盖')
+  // 6d. Finalize remaining non-overridden stats
+  for (const stat of stats) {
+    if (finalOverrideApplied.has(stat)) continue
+    const base = systemBaselineByStat.get(stat)
+    const { habitKey, statTypeKey } = habitByStat.get(stat)
+    const reason = (stat.type !== 'pseudo' && absorbedByPseudoKeys.has(stat.key))
+      ? '已被综合词缀覆盖'
+      : base.reason
+    stat.enabled = false
+    setAutoMeta(stat, false, reason, {
+      systemEnabled: base.enabled,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      pinScope: null,
+      itemPinMode: null,
+      statTypePinMode: null,
+      habitKey,
+      statTypeKey
+    })
+  }
+
+  return model
+}
+
+/**
+ * Refresh habit/pin metadata on an already-displayed overlay model after a user
+ * edits a pin/habit without clobbering unrelated manual checkbox toggles.
+ * If `target` is specified ({ kind, key }), also updates the enabled/filter value
+ * for the directly affected entries.
+ */
+export function syncModelHabitMetadata(model, habitProfile, { initialSelection = 'auto', target = null } = {}) {
+  if (!model || typeof model !== 'object') return model
+  const habitScope = model.habitScope || resolveHabitScope(model)
+  model.habitScope = habitScope
+  const scopeData = resolveHabitScopeData(habitProfile, habitScope.key)
+  const isAuto = initialSelection === 'auto'
+
+  // 1. Identity
+  if (model.identity && canToggleIdentityNameOnModel(model)) {
+    const systemEnabled = typeof model.identityAutoSelection?.systemEnabled === 'boolean'
+      ? model.identityAutoSelection.systemEnabled
+      : Boolean(model.identity.nameEnabled)
+    const decision = isAuto
+      ? resolveBoolHabitOverride({ scopeData, kind: 'identity', key: 'nameEnabled' })
+      : { override: false, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, itemPinMode: null, statTypePinMode: null, reason: '' }
+    const nextEnabled = decision.override ? decision.enabled : systemEnabled
+    const identityMetaHolder = {}
+    setAutoMeta(
+      identityMetaHolder,
+      nextEnabled,
+      decision.override ? decision.reason : (systemEnabled ? '默认保留具体名称/底材' : '普通稀有装备默认按大类查价'),
+      {
+        systemEnabled,
+        source: decision.source,
+        pinMode: decision.pinMode,
+        pinScope: decision.pinScope,
+        itemPinMode: decision.itemPinMode,
+        habitKey: 'nameEnabled'
+      }
+    )
+    model.identityAutoSelection = identityMetaHolder.autoSelection
+    if (target?.kind === 'identity' && target?.key === 'nameEnabled') {
+      model.identity.nameEnabled = nextEnabled
     }
   }
+
+  // 2. Properties
+  for (const property of model.properties || []) {
+    const systemEnabled = typeof property.autoSelection?.systemEnabled === 'boolean'
+      ? property.autoSelection.systemEnabled
+      : Boolean(property.enabled)
+    const decision = isAuto
+      ? resolveBoolHabitOverride({ scopeData, kind: 'property', key: property.id })
+      : { override: false, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, itemPinMode: null, statTypePinMode: null, reason: '' }
+    const nextEnabled = decision.override ? decision.enabled : systemEnabled
+    setAutoMeta(
+      property,
+      nextEnabled,
+      decision.override ? decision.reason : (property.autoSelection?.source === HABIT_SOURCES.SYSTEM ? property.autoSelection?.reason : (systemEnabled ? '系统默认预选属性' : '未达到自动预选阈值')),
+      {
+        systemEnabled,
+        source: decision.source,
+        pinMode: decision.pinMode,
+        pinScope: decision.pinScope,
+        itemPinMode: decision.itemPinMode,
+        habitKey: property.id
+      }
+    )
+    if (target?.kind === 'property' && target?.key === property.id) {
+      property.enabled = nextEnabled
+    }
+  }
+
+  // 3. Stats
+  for (const stat of model.stats || []) {
+    const habitKey = stat.autoSelection?.habitKey || resolveStatHabitKey(stat)
+    const statTypeKey = stat.autoSelection?.statTypeKey ?? resolveStatTypeHabitKey(stat)
+    const systemEnabled = typeof stat.autoSelection?.systemEnabled === 'boolean'
+      ? stat.autoSelection.systemEnabled
+      : Boolean(stat.enabled)
+    const decision = isAuto
+      ? resolveBoolHabitOverride({
+          scopeData,
+          kind: 'stat',
+          key: habitKey,
+          fallbackTypeKind: statTypeKey ? 'statType' : null,
+          fallbackTypeKey: statTypeKey
+        })
+      : { override: false, source: HABIT_SOURCES.SYSTEM, pinMode: null, pinScope: null, itemPinMode: null, statTypePinMode: null, reason: '' }
+    const nextEnabled = decision.override ? decision.enabled : systemEnabled
+    setAutoMeta(
+      stat,
+      nextEnabled,
+      decision.override
+        ? decision.reason
+        : (stat.autoSelection?.source === HABIT_SOURCES.SYSTEM ? stat.autoSelection?.reason : (systemEnabled ? '系统默认预选词缀' : '系统默认不预选')),
+      {
+        systemEnabled,
+        source: decision.source,
+        pinMode: decision.pinMode,
+        pinScope: decision.pinScope,
+        itemPinMode: decision.itemPinMode,
+        statTypePinMode: decision.statTypePinMode,
+        habitKey,
+        statTypeKey
+      }
+    )
+    const affectedByTarget = (target?.kind === 'stat' && target?.key === habitKey) ||
+      (target?.kind === 'statType' && target?.key && target.key === statTypeKey)
+    if (affectedByTarget) {
+      stat.enabled = nextEnabled
+    }
+  }
+
+  // 4. State filters
+  const facts = model.facts || {}
+  const stateFilters = model.stateFilters || {}
+  const prevMeta = model.stateFiltersAutoSelection || {}
+  const allowed = new Set(PRICE_CHECK_STATE_VALUES)
+  const nextMeta = {}
+  for (const { key } of PRICE_CHECK_STATE_FILTERS) {
+    const habitKey = makeStateHabitKey(key, Boolean(facts[key]))
+    const systemValue = allowed.has(prevMeta[key]?.systemValue)
+      ? prevMeta[key].systemValue
+      : (allowed.has(stateFilters[key]) ? stateFilters[key] : 'any')
+    const pin = isAuto ? scopeData.pins?.state?.[habitKey] : null
+    if (pin?.mode === HABIT_PIN_MODES.VALUE && allowed.has(pin.value)) {
+      nextMeta[key] = {
+        value: pin.value,
+        systemValue,
+        source: HABIT_SOURCES.PINNED,
+        pinMode: HABIT_PIN_MODES.VALUE,
+        habitKey,
+        reason: `已固定：${formatStateValueLabel(pin.value)}`
+      }
+      if (target?.kind === 'state' && target?.key === habitKey) stateFilters[key] = pin.value
+      continue
+    }
+    const learnedEntry = isAuto && scopeData.learningEnabled ? scopeData.learned?.state?.[habitKey] : null
+    const learnedVal = learnedEntry ? decideLearnedStateValue(learnedEntry) : null
+    if (learnedVal && allowed.has(learnedVal)) {
+      nextMeta[key] = {
+        value: learnedVal,
+        systemValue,
+        source: HABIT_SOURCES.LEARNED,
+        pinMode: null,
+        habitKey,
+        reason: `习惯预选：近期常设为「${formatStateValueLabel(learnedVal)}」`
+      }
+      if (target?.kind === 'state' && target?.key === habitKey) stateFilters[key] = learnedVal
+      continue
+    }
+    nextMeta[key] = {
+      value: systemValue,
+      systemValue,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      habitKey,
+      reason: '系统默认状态过滤'
+    }
+    if (target?.kind === 'state' && target?.key === habitKey) stateFilters[key] = systemValue
+  }
+  model.stateFiltersAutoSelection = nextMeta
 
   return model
 }

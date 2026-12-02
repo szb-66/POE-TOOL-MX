@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { resolveCatalogStat } from './catalog.js'
+import { sha256Hex } from '../../../shared/pureSha256.js'
+import { resolveCatalogStat } from './catalogCore.js'
 import { toSimplifiedChinese } from '../localization/opencc.js'
 
 const simplify = value => toSimplifiedChinese(value, { from: 't', to: 'cn' })
@@ -30,7 +30,7 @@ export function createMercenaryWarrantResolver(entries, referenceCatalog) {
   for (const entry of entries) {
     const type = sourceTypes[entry?.table]
     if (!type || entry.kind !== 'dat' || entry.field !== type.field || typeof entry.en !== 'string' ||
-        entry.sourceHash !== createHash('sha256').update(entry.en).digest('hex')) continue
+        entry.sourceHash !== sha256Hex(entry.en)) continue
     for (const alias of [entry.cn, entry.tw].filter(Boolean)) {
       const name = normalize(alias)
       if (type.type === 'build') addCandidate(buildNames, name, `${entry.id}\0${englishBuild(entry.en)}`)

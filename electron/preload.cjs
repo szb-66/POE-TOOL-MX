@@ -119,6 +119,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('feedback:progress', listener)
     return () => ipcRenderer.removeListener('feedback:progress', listener)
   },
+  analysisRules: {
+    getStatus: () => ipcRenderer.invoke('analysis-rules:get-status'),
+    checkUpdate: () => ipcRenderer.invoke('analysis-rules:check-update'),
+    resetBuiltin: () => ipcRenderer.invoke('analysis-rules:reset-builtin'),
+    onStatusChanged: (callback) => {
+      const listener = (_event, status) => callback(status)
+      ipcRenderer.on('analysis-rules:status-changed', listener)
+      return () => ipcRenderer.removeListener('analysis-rules:status-changed', listener)
+    }
+  },
   getApplicationUpdateState: () => ipcRenderer.invoke('update-get-state'),
   configureApplicationUpdate: (input) => ipcRenderer.invoke('update-configure', input),
   checkApplicationUpdate: () => ipcRenderer.invoke('update-check'),
@@ -481,6 +491,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPriceCheckOverlayState: () => ipcRenderer.invoke('price-check-overlay-state'),
   getPriceCheckErrorLog: () => ipcRenderer.invoke('price-check-error-log'),
   deletePriceCheckErrorLogEntry: (id) => ipcRenderer.invoke('price-check-error-log-delete', String(id || '')),
+  getPriceCheckSelectionHabits: () => ipcRenderer.invoke('price-check-habits-get'),
+  setPriceCheckHabitLearningEnabled: (enabled) => ipcRenderer.invoke('price-check-habits-set-enabled', Boolean(enabled)),
+  setPriceCheckHabitPin: (payload) => ipcRenderer.invoke('price-check-habits-set-pin', payload),
+  removePriceCheckHabit: (payload) => ipcRenderer.invoke('price-check-habits-remove', payload),
+  resetPriceCheckHabits: (payload) => ipcRenderer.invoke('price-check-habits-reset', payload),
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
   onPriceCheckOverlayState: (callback) => {
@@ -546,6 +561,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = () => callback()
     ipcRenderer.on('price-check-catalog-updated', listener)
     return () => ipcRenderer.removeListener('price-check-catalog-updated', listener)
+  },
+  onPriceCheckHabitsChanged: (callback) => {
+    const listener = (_event, snapshot) => callback(snapshot)
+    ipcRenderer.on('price-check-habits-changed', listener)
+    return () => ipcRenderer.removeListener('price-check-habits-changed', listener)
   },
   // 战斗辅助
   startPotionAssist: (payload) => ipcRenderer.invoke('combat-start-potion', payload),

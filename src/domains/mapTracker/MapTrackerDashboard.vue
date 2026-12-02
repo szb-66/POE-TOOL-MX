@@ -330,7 +330,9 @@ async function toggleLootExcluded(row) {
     var(--surface-1, var(--bg-primary));
   color: var(--text-primary);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
 
   &.collapsed {
     padding: 14px 18px;
@@ -344,6 +346,7 @@ async function toggleLootExcluded(row) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
+  min-width: 0;
 }
 
 .header-title {
@@ -351,6 +354,7 @@ async function toggleLootExcluded(row) {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
 
   h2 {
     margin: 0;
@@ -404,6 +408,11 @@ async function toggleLootExcluded(row) {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
 }
 
 .range-segmented {
@@ -439,7 +448,9 @@ async function toggleLootExcluded(row) {
 
 .workspace-tabs {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 
 .tabs-bar {
@@ -448,6 +459,7 @@ async function toggleLootExcluded(row) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
   border-bottom: 1px solid var(--border-base);
   padding-bottom: 8px;
 }
@@ -455,7 +467,9 @@ async function toggleLootExcluded(row) {
 .tab-buttons {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 
   button {
     display: inline-flex;

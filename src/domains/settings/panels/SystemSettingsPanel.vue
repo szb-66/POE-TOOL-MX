@@ -1,115 +1,132 @@
 <template>
   <div class="settings-tab-panel settings-panel settings-panel--system">
     <!-- 应用更新 -->
-    <div class="section-header">
-      <h3 class="section-title">应用更新</h3>
+    <div class="settings-section-anchor" data-setting-section="updates">
+      <div class="section-header">
+        <h3 class="section-title">应用更新</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form label-width="120px" label-position="left">
+          <el-form-item label="下载源">
+            <div class="update-settings">
+              <el-radio-group :model-value="settingsStore.updateSource" :disabled="updateBusy" @change="handleUpdateSourceChange">
+                <el-radio-button value="cnb">CNB（国内推荐）</el-radio-button>
+                <el-radio-button value="github">GitHub</el-radio-button>
+              </el-radio-group>
+              <span class="hint-text">当前来源：{{ settingsStore.updateSource === 'cnb' ? 'CNB 国内镜像' : 'GitHub Release' }}；失败后可手动切换并重试。</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="更新模式">
+            <div class="update-settings">
+              <el-radio-group :model-value="settingsStore.updateMode" @change="handleUpdateModeChange">
+                <el-radio-button value="manual">手动更新</el-radio-button>
+                <el-radio-button value="automatic">自动检查与下载</el-radio-button>
+              </el-radio-group>
+              <span class="hint-text">每次启动都会立即后台检查；自动模式还会每 6 小时检查并自动下载。</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="版本状态">
+            <div class="update-settings">
+              <div class="update-version-row">
+                <el-tag>当前 v{{ updateState.currentVersion || '未知' }}</el-tag>
+                <el-tag v-if="updateState.availableVersion" type="success">可用 v{{ updateState.availableVersion }}</el-tag>
+                <span>{{ updateStatusText }}</span>
+              </div>
+              <span v-if="updateState.releaseDate" class="hint-text">发布时间：{{ formatUpdateDate(updateState.releaseDate) }}</span>
+              <el-alert
+                v-if="!updateState.supported"
+                title="开发版不连接真实更新源，请使用模拟 updater 运行测试。"
+                type="info"
+                :closable="false"
+                show-icon
+              />
+              <el-alert
+                v-if="updateState.error"
+                :title="updateState.error"
+                type="error"
+                :closable="false"
+                show-icon
+              />
+              <el-progress
+                v-if="updateState.status === 'downloading' || updateState.status === 'downloaded'"
+                :percentage="Math.round(updateState.progress?.percent || 0)"
+                :status="updateState.status === 'downloaded' ? 'success' : undefined"
+              />
+              <span v-if="updateState.status === 'downloading'" class="hint-text">
+                {{ formatUpdateBytes(updateState.progress?.transferred) }} / {{ formatUpdateBytes(updateState.progress?.total) }}
+              </span>
+              <div class="update-actions">
+                <el-button
+                  :loading="updateState.status === 'checking'"
+                  :disabled="!updateState.supported || updateBusy"
+                  @click="handleCheckUpdate"
+                >立即检查</el-button>
+                <el-button
+                  v-if="updateState.status === 'available'"
+                  type="primary"
+                  @click="handleDownloadUpdate"
+                >下载更新</el-button>
+                <el-button
+                  v-if="updateState.status === 'downloaded'"
+                  type="success"
+                  @click="handleInstallUpdate"
+                >立即安装</el-button>
+              </div>
+            </div>
+          </el-form-item>
+          <el-form-item v-if="updateState.releaseNotes" label="发布说明">
+            <ReleaseNotesContent class="update-release-notes" :source="updateState.releaseNotes" />
+          </el-form-item>
+        </el-form>
+      </el-card>
     </div>
-    <el-card class="section-card">
-      <el-form label-width="120px" label-position="left">
-        <el-form-item label="下载源">
-          <div class="update-settings">
-            <el-radio-group :model-value="settingsStore.updateSource" :disabled="updateBusy" @change="handleUpdateSourceChange">
-              <el-radio-button value="cnb">CNB（国内推荐）</el-radio-button>
-              <el-radio-button value="github">GitHub</el-radio-button>
-            </el-radio-group>
-            <span class="hint-text">当前来源：{{ settingsStore.updateSource === 'cnb' ? 'CNB 国内镜像' : 'GitHub Release' }}；失败后可手动切换并重试。</span>
-          </div>
-        </el-form-item>
-        <el-form-item label="更新模式">
-          <div class="update-settings">
-            <el-radio-group :model-value="settingsStore.updateMode" @change="handleUpdateModeChange">
-              <el-radio-button value="manual">手动更新</el-radio-button>
-              <el-radio-button value="automatic">自动检查与下载</el-radio-button>
-            </el-radio-group>
-            <span class="hint-text">每次启动都会立即后台检查；自动模式还会每 6 小时检查并自动下载。</span>
-          </div>
-        </el-form-item>
-        <el-form-item label="版本状态">
-          <div class="update-settings">
-            <div class="update-version-row">
-              <el-tag>当前 v{{ updateState.currentVersion || '未知' }}</el-tag>
-              <el-tag v-if="updateState.availableVersion" type="success">可用 v{{ updateState.availableVersion }}</el-tag>
-              <span>{{ updateStatusText }}</span>
-            </div>
-            <span v-if="updateState.releaseDate" class="hint-text">发布时间：{{ formatUpdateDate(updateState.releaseDate) }}</span>
-            <el-alert
-              v-if="!updateState.supported"
-              title="开发版不连接真实更新源，请使用模拟 updater 运行测试。"
-              type="info"
-              :closable="false"
-              show-icon
-            />
-            <el-alert
-              v-if="updateState.error"
-              :title="updateState.error"
-              type="error"
-              :closable="false"
-              show-icon
-            />
-            <el-progress
-              v-if="updateState.status === 'downloading' || updateState.status === 'downloaded'"
-              :percentage="Math.round(updateState.progress?.percent || 0)"
-              :status="updateState.status === 'downloaded' ? 'success' : undefined"
-            />
-            <span v-if="updateState.status === 'downloading'" class="hint-text">
-              {{ formatUpdateBytes(updateState.progress?.transferred) }} / {{ formatUpdateBytes(updateState.progress?.total) }}
-            </span>
-            <div class="update-actions">
-              <el-button
-                :loading="updateState.status === 'checking'"
-                :disabled="!updateState.supported || updateBusy"
-                @click="handleCheckUpdate"
-              >立即检查</el-button>
-              <el-button
-                v-if="updateState.status === 'available'"
-                type="primary"
-                @click="handleDownloadUpdate"
-              >下载更新</el-button>
-              <el-button
-                v-if="updateState.status === 'downloaded'"
-                type="success"
-                @click="handleInstallUpdate"
-              >立即安装</el-button>
-            </div>
-          </div>
-        </el-form-item>
-        <el-form-item v-if="updateState.releaseNotes" label="发布说明">
-          <ReleaseNotesContent class="update-release-notes" :source="updateState.releaseNotes" />
-        </el-form-item>
-      </el-form>
-    </el-card>
 
-    <div class="section-header">
-      <h3 class="section-title">Client.txt 事件中心</h3>
+    <!-- 物品分析规则热更新 -->
+    <div class="settings-section-anchor" data-setting-section="analysis-rules">
+      <div class="section-header">
+        <h3 class="section-title">物品分析规则热更新</h3>
+      </div>
+      <AnalysisRulesStatusCard />
     </div>
-    <el-card class="section-card">
-      <el-form label-width="120px" label-position="left">
-        <el-form-item label="启用读取">
-          <el-switch :model-value="clientEvents.enabled" @change="handleClientEventsEnabled" />
-          <span class="hint-text">默认关闭；开启后只读取新增日志并在内存中保留最近 50 条脱敏事件。</span>
-        </el-form-item>
-        <el-form-item label="日志文件">
-          <div class="update-settings">
-            <span class="hint-text" :title="clientEvents.logPath">{{ clientEvents.logPath || '尚未检测到 Client.txt' }}</span>
-            <el-button @click="handleSelectClientLog">选择 Client.txt</el-button>
-          </div>
-        </el-form-item>
-        <el-form-item label="连接状态">
-          <el-tag :type="clientEvents.state === 'started' ? 'success' : clientEvents.state === 'error' ? 'danger' : 'info'">{{ clientEventStateText }}</el-tag>
-          <el-tag>{{ clientGameStateText }}</el-tag>
-          <span v-if="clientEvents.error" class="hint-text">{{ clientEvents.error }}</span>
-        </el-form-item>
-        <el-form-item label="最近事件">
-          <el-table :data="clientEvents.events" max-height="240" empty-text="尚无新增事件" style="width:100%">
-            <el-table-column prop="sequence" label="#" width="60" />
-            <el-table-column prop="receivedAt" label="接收时间" width="190" />
-            <el-table-column label="事件">
-              <template #default="scope">{{ formatClientEvent(scope.row) }}</template>
-            </el-table-column>
-          </el-table>
-        </el-form-item>
-      </el-form>
-    </el-card>
+
+    <!-- 游戏日志联动 -->
+    <div class="settings-section-anchor" data-setting-section="client-logs">
+      <div class="section-header">
+        <h3 class="section-title">游戏日志联动（刷图计时与安全区自动暂停）</h3>
+      </div>
+      <el-card class="section-card">
+        <el-form label-width="120px" label-position="left">
+          <el-form-item label="启用联动">
+            <div class="update-settings">
+              <div class="client-log-switch-row">
+                <el-switch :model-value="clientEvents.enabled" @change="handleClientEventsEnabled" />
+                <el-tag :type="clientEvents.state === 'started' ? 'success' : clientEvents.state === 'error' ? 'danger' : 'info'">{{ clientEventStateText }}</el-tag>
+                <el-tag>{{ clientGameStateText }}</el-tag>
+              </div>
+              <span class="hint-text">开启后只读取游戏新增日志，用于刷图自动计时，以及进入城镇或藏身处时自动暂停战斗辅助。</span>
+              <span v-if="clientEvents.error" class="hint-text client-log-error">{{ clientEvents.error }}</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="日志路径">
+            <div class="client-log-path-row">
+              <span class="hint-text client-log-path" :title="clientEvents.logPath">{{ clientEvents.logPath || '尚未自动检测到 Client.txt' }}</span>
+              <el-button size="small" @click="handleSelectClientLog">选择 Client.txt</el-button>
+            </div>
+          </el-form-item>
+        </el-form>
+        <el-collapse v-model="clientLogAdvancedPanels" class="client-log-collapse">
+          <el-collapse-item name="recent-events" title="高级：查看最近日志事件">
+            <el-table :data="clientEvents.events" max-height="240" empty-text="尚无新增事件" style="width:100%">
+              <el-table-column prop="sequence" label="#" width="60" />
+              <el-table-column prop="receivedAt" label="接收时间" width="190" />
+              <el-table-column label="事件">
+                <template #default="scope">{{ formatClientEvent(scope.row) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-collapse-item>
+        </el-collapse>
+      </el-card>
+    </div>
 
     <!-- 系统设置 -->
     <div class="section-header">
@@ -117,52 +134,56 @@
     </div>
     <el-card class="section-card">
       <el-form label-width="120px" label-position="left">
-        <el-form-item label="关闭主窗口时">
-          <div class="update-settings">
-            <el-radio-group :model-value="settingsStore.windowCloseBehavior" @change="handleWindowCloseBehaviorChange">
-              <el-radio-button value="exit">彻底退出</el-radio-button>
-              <el-radio-button value="tray">最小化到系统托盘</el-radio-button>
-            </el-radio-group>
-            <span class="hint-text">最小化到托盘后，后台快捷键、自动化和游戏浮窗会继续运行；单击托盘图标可恢复主窗口。</span>
-          </div>
-        </el-form-item>
-        <el-form-item label="游戏窗口名称">
-          <GameWindowTitleSettings />
-        </el-form-item>
-        <el-form-item label="屏幕DPI缩放">
-          <div class="dpi-settings">
-            <el-radio-group :model-value="settingsStore.dpiMode" @change="handleDpiModeChange">
-              <el-radio-button value="auto">自动识别</el-radio-button>
-              <el-radio-button value="manual">手动设置</el-radio-button>
-            </el-radio-group>
-            <div v-if="settingsStore.dpiMode === 'auto'" class="dpi-input">
-              <el-tag :type="settingsStore.dpiDetectionStatus === 'success' ? 'success' : 'info'">
-                {{ Math.round(settingsStore.dpiScale * 100) }}% · {{ getDpiSourceText() }}
-              </el-tag>
-              <el-button
-                :icon="Refresh"
-                :loading="settingsStore.dpiDetectionStatus === 'detecting'"
-                @click="handleRefreshDpi"
-              >重新识别</el-button>
+        <div class="settings-section-anchor settings-subsection-anchor" data-setting-section="window-behavior">
+          <el-form-item label="关闭主窗口时">
+            <div class="update-settings">
+              <el-radio-group :model-value="settingsStore.windowCloseBehavior" @change="handleWindowCloseBehaviorChange">
+                <el-radio-button value="exit">彻底退出</el-radio-button>
+                <el-radio-button value="tray">最小化到系统托盘</el-radio-button>
+              </el-radio-group>
+              <span class="hint-text">最小化到托盘后，后台快捷键、自动化和游戏浮窗会继续运行；单击托盘图标可恢复主窗口。</span>
             </div>
-            <div v-else class="dpi-input">
-              <el-input-number
-                :model-value="settingsStore.manualDpiScale || 1.0"
-                :min="1.0"
-                :max="3.0"
-                :step="0.25"
-                :precision="2"
-                controls-position="right"
-                style="width: 120px"
-                @change="handleDpiScaleChange"
-              />
-              <span class="hint-text">例如 Windows 150% 缩放填写 1.5</span>
+          </el-form-item>
+          <el-form-item label="游戏窗口名称">
+            <GameWindowTitleSettings />
+          </el-form-item>
+        </div>
+        <div class="settings-section-anchor settings-subsection-anchor" data-setting-section="dpi">
+          <el-form-item label="屏幕DPI缩放">
+            <div class="dpi-settings">
+              <el-radio-group :model-value="settingsStore.dpiMode" @change="handleDpiModeChange">
+                <el-radio-button value="auto">自动识别</el-radio-button>
+                <el-radio-button value="manual">手动设置</el-radio-button>
+              </el-radio-group>
+              <div v-if="settingsStore.dpiMode === 'auto'" class="dpi-input">
+                <el-tag :type="settingsStore.dpiDetectionStatus === 'success' ? 'success' : 'info'">
+                  {{ Math.round(settingsStore.dpiScale * 100) }}% · {{ getDpiSourceText() }}
+                </el-tag>
+                <el-button
+                  :icon="Refresh"
+                  :loading="settingsStore.dpiDetectionStatus === 'detecting'"
+                  @click="handleRefreshDpi"
+                >重新识别</el-button>
+              </div>
+              <div v-else class="dpi-input">
+                <el-input-number
+                  :model-value="settingsStore.manualDpiScale || 1.0"
+                  :min="1.0"
+                  :max="3.0"
+                  :step="0.25"
+                  :precision="2"
+                  controls-position="right"
+                  style="width: 120px"
+                  @change="handleDpiScaleChange"
+                />
+                <span class="hint-text">例如 Windows 150% 缩放填写 1.5</span>
+              </div>
+              <span v-if="settingsStore.dpiMode === 'auto'" class="hint-text">
+                {{ getDpiStatusText() }}
+              </span>
             </div>
-            <span v-if="settingsStore.dpiMode === 'auto'" class="hint-text">
-              {{ getDpiStatusText() }}
-            </span>
-          </div>
-        </el-form-item>
+          </el-form-item>
+        </div>
         <el-form-item label="调试模式">
           <div class="dpi-input">
             <el-switch
@@ -177,12 +198,32 @@
       </el-form>
     </el-card>
 
-    <div class="section-header">
-      <h3 class="section-title">配置迁移</h3>
+    <div class="settings-section-anchor" data-setting-section="config-transfer">
+      <div class="section-header">
+        <h3 class="section-title">配置迁移</h3>
+      </div>
+      <el-card class="section-card config-transfer-section-card">
+        <ConfigTransferCard />
+      </el-card>
     </div>
-    <el-card class="section-card config-transfer-section-card">
-      <ConfigTransferCard />
-    </el-card>
+
+    <!-- 危险操作 -->
+    <div class="settings-section-anchor" data-setting-section="danger-zone">
+      <div class="section-header">
+        <h3 class="section-title section-title--danger">危险操作</h3>
+      </div>
+      <el-card class="section-card danger-zone-card">
+        <div class="danger-zone-row">
+          <div class="danger-zone-copy">
+            <strong class="danger-zone-title">重置所有设置</strong>
+            <span class="hint-text">将清空设备相关坐标、界面识别区域和普通快捷键并恢复默认配置（紧急停止快捷键会重新注册），不影响已保存的构筑与制作预设；操作不可恢复。</span>
+          </div>
+          <el-button type="danger" plain :icon="Refresh" @click="emit('reset-all')">
+            重置所有设置
+          </el-button>
+        </div>
+      </el-card>
+    </div>
   </div>
 </template>
 
@@ -191,6 +232,7 @@ import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { storeToRefs } from 'pinia'
 import { Refresh } from '@element-plus/icons-vue'
 import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
+import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard.vue'
 import GameWindowTitleSettings from '../GameWindowTitleSettings.vue'
 import ConfigTransferCard from '../configTransfer/ConfigTransferCard.vue'
 import { useSettingsStore } from '../settingsStore'
@@ -199,11 +241,14 @@ import { electronApi } from '@/api/electron'
 import { mapLabel } from '../../../../shared/mapTrackerLabels.js'
 import { classifyArea } from '../../../../shared/mapTrackerAreaCatalog.js'
 
+const emit = defineEmits(['reset-all'])
+
 const settingsStore = useSettingsStore()
 const applicationUpdate = useApplicationUpdateStore()
 const { state: updateState, busy: updateBusy } = storeToRefs(applicationUpdate)
 
 const clientEvents = ref({ enabled: false, logPath: '', state: 'stopped', error: '', events: [] })
+const clientLogAdvancedPanels = ref([])
 let disposeClientEvents = null
 let unmounted = false
 
@@ -421,5 +466,75 @@ async function handleWindowCloseBehaviorChange(behavior) {
   background: var(--bg-tertiary);
   color: var(--text-primary);
   font: inherit;
+}
+
+.client-log-switch-row,
+.client-log-path-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+
+.client-log-path {
+  margin-top: 0;
+  word-break: break-all;
+}
+
+.client-log-error {
+  color: var(--danger-color);
+}
+
+.client-log-collapse {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-lighter);
+  border-bottom: none;
+
+  :deep(.el-collapse-item__header) {
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    border-bottom: none;
+    height: 38px;
+  }
+
+  :deep(.el-collapse-item__wrap) {
+    background: transparent;
+    border-bottom: none;
+  }
+
+  :deep(.el-collapse-item__content) {
+    padding-bottom: 4px;
+  }
+}
+
+.section-title--danger {
+  color: var(--danger-color) !important;
+}
+
+.danger-zone-card {
+  border-color: color-mix(in srgb, var(--danger-color) 36%, var(--border-base)) !important;
+}
+
+.danger-zone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.danger-zone-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.danger-zone-title {
+  color: var(--text-primary);
+  font-size: var(--font-size-base);
 }
 </style>

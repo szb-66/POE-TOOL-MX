@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '../../../shared/pureSha256.js'
 import { DEFAULT_ITEM_NAME_PREFIX_TEMPLATES, matchItemNameTemplate } from '../../../shared/itemNamePrefixes.js'
 
 const compact = value => String(value ?? '').replace(/\s+/g, ' ').trim()
@@ -9,7 +9,7 @@ const validAlias = value => value !== '{0}' && /^[^{}]*\{0\}[^{}]*$/u.test(value
 export function itemNamePrefixTemplates(entries = []) {
   const templates = []
   for (const label of DEFAULT_ITEM_NAME_PREFIX_TEMPLATES) {
-    const hash = createHash('sha256').update(label.en).digest('hex')
+    const hash = sha256Hex(label.en)
     const matches = entries.filter(entry => entry?.id === label.id && entry.kind === 'dat' && entry.field === 'Text' &&
       /^clientstrings(?:\.datc?64)?$/i.test(entry.table) && entry.en === label.en && entry.sourceHash === hash)
     if (matches.length !== 1) continue

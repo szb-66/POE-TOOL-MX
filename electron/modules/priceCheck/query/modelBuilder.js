@@ -1,4 +1,4 @@
-import { resolveCatalogStat, resolveChartRegion } from '../catalog.js'
+import { resolveCatalogStat, resolveChartRegion } from '../catalogCore.js'
 import { CHART_SHAPES, resolveChartShape } from '../chartRegions.js'
 import { applyAutoSelection } from '../autoSelect.js'
 import { createPseudoStats } from '../pseudo.js'
@@ -9,7 +9,7 @@ import {
   createPriceCheckStateFilters,
   resolvePriceCheckCategory
 } from '../../../../shared/priceCheckMetadata.js'
-import { matchesUniqueModifier } from '../uniqueItemSnapshot.js'
+import { matchesUniqueModifier } from '../uniqueItemSnapshotCore.js'
 import {
   ALTERNATE_QUALITY_BY_QUALIFIER,
   CLASSIC_INFLUENCE_STAT_IDS,
@@ -120,7 +120,7 @@ export function refreshPseudoStats(model, catalog, options = {}) {
   return model
 }
 
-export function createPriceCheckModel(item, catalog, options = {}, mercenaryResolver = null) {
+export function createPriceCheckModel(item, catalog, options = {}, mercenaryResolver = null, habitProfile = null) {
   const rarity = safeText(item?.rarity).replace(/\s/g, '')
   const category = safeText(item?.category)
   const officialCategory = resolvePriceCheckCategory(category)
@@ -486,7 +486,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   refreshPseudoStats(model, catalog, options)
   if (isLogbook) addLogbookStats(model, item.logbookRegions, catalog, options.initialSelection !== 'none')
   model.stats.push(...createClassicInfluenceStats(item.influences, catalog))
-  applyAutoSelection(model, options)
+  applyAutoSelection(model, options, habitProfile)
   if (rarity === '传奇' && /^(?:退化|殘存\s*|Vestigial\s+)/.test(baseType)) {
     model.identityPrecision = { requiresConsent: true, allowNameOnly: false,
       message: '当前无法精准区分退化版本。仅按传奇名称查询可能包含普通版本。' }

@@ -1,4 +1,4 @@
-const COMMON = /^(?:server-mode:|window-|app-|application-update|update-|feedback:|config-transfer:|configuration-guide:|loading-feedback:|startup-|diagnostic|system-|get-system|detect-python|game-window|game-dpi|pob-launcher:|pob-advisor:|clipboard-write-text|automation-timing-update|interface-detection-(?:state|update-config)$)/
+const COMMON = /^(?:server-mode:|window-|app-|application-update|update-|analysis-rules:|feedback:|config-transfer:|configuration-guide:|loading-feedback:|startup-|diagnostic|system-|get-system|detect-python|game-window|game-dpi|pob-launcher:|pob-advisor:|clipboard-write-text|automation-timing-update|interface-detection-(?:state|update-config)$)/
 const ACCOUNT = /^(?:poe-account-|poe-cn-account-)/
 const SHORTCUT_SETTINGS = /^(?:register-global-shortcut|unregister-global-shortcut|init-shortcuts-from-settings|shortcut-set-scope-enabled|shortcut-get-scope-state|begin-shortcut-capture|end-shortcut-capture)$/
 const STOP = /(?:^emergency-stop-all$|^stop-|-(?:stop|close|cancel)(?:-|$)|^close-)/

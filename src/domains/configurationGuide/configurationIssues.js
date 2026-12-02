@@ -113,7 +113,7 @@ function currencyIssue(moduleId, actionId, currency, state = 'missing') {
     `currency.${currency}`,
     'coordinate',
     `${label}坐标`,
-    state === 'suspect' ? `请重新抓取${label}坐标后再重试` : `未配置 ${label} (${currency}) 的坐标`,
+    state === 'suspect' ? `请重新抓取${label}坐标后再重试` : `还未标记「${label}」在仓库中的位置`,
     `currency.${currency}`,
     state
   )
@@ -124,10 +124,10 @@ function inventoryGridIssue(moduleId, actionId, inventory) {
   const slotMissing = !Number.isFinite(Number(inventory?.slotSize?.w)) || Number(inventory.slotSize.w) <= 0 ||
     !Number.isFinite(Number(inventory?.slotSize?.h)) || Number(inventory.slotSize.h) <= 0
   const message = startMissing && slotMissing
-    ? '背包首格坐标未配置；背包单格宽高未配置，请完整框选 12×5 背包网格'
+    ? '背包首格坐标未配置，背包单格宽高未配置；请打开游戏背包后一键框选完整的 12×5 背包区域'
     : startMissing
-      ? '背包首格坐标未配置，请先在设置中填写'
-      : '背包单格宽高未配置，请先在设置中填写'
+      ? '背包首格坐标未配置，请重新框选游戏中的 12×5 背包区域'
+      : '背包单格宽高未配置，请重新框选游戏中的 12×5 背包区域'
   return issue(moduleId, actionId, 'inventory.grid', 'region', '背包网格', message, 'inventory.grid')
 }
 
@@ -143,7 +143,7 @@ function templateIssues(moduleId, actionId, templates = {}, definitions = []) {
         `template.${definition.id}`,
         'template',
         definition.label,
-        !configured ? `请框选${definition.label}` : `${definition.label}的识别区域无效，请重新框选`,
+        !configured ? `还未框选「${definition.label}」，请在游戏中打开对应界面后框选` : `「${definition.label}」的识别范围无效，请重新框选`,
         `template.${definition.id}`,
         configured ? 'invalid' : 'missing'
       ))
@@ -175,18 +175,18 @@ export function collectCraftingConfigurationIssues(context = {}) {
 
   const batchEnabled = Boolean(preset?.batchCrafting?.enabled)
   if (!batchEnabled && !isConfiguredPoint(context.itemPosition)) {
-    issues.push(issue(moduleId, actionId, 'item.position', 'coordinate', '制作物品位置', '物品位置未配置，请先在设置中抓取物品坐标', 'item.position'))
+    issues.push(issue(moduleId, actionId, 'item.position', 'coordinate', '制作物品位置', '物品位置未配置，请在游戏里标记待制作装备的位置', 'item.position'))
   }
   if (!preset) {
-    issues.push(issue(moduleId, actionId, 'preset.items', 'preset', '物品制作预设', '未选择预设配置', 'preset.items'))
+    issues.push(issue(moduleId, actionId, 'preset.items', 'preset', '物品制作预设', '请先选择一个物品制作方案', 'preset.items'))
     return createConfigurationCheck(issues, context)
   }
   if (batchEnabled) {
     if (!isConfiguredGrid(context.inventory)) issues.push(inventoryGridIssue(moduleId, actionId, context.inventory))
     if (!preset.batchCrafting.categoryIds?.length) {
-      issues.push(issue(moduleId, actionId, 'preset.items.batch-categories', 'preset', '批量物品类别', '请至少选择一个背包批量制作类别', 'preset.items.batch-categories', 'missing'))
+      issues.push(issue(moduleId, actionId, 'preset.items.batch-categories', 'preset', '批量物品类别', '请至少勾选一种要批量制作的背包物品类别', 'preset.items.batch-categories', 'missing'))
     } else if (context.batchSnapshot?.scanId && !context.batchSnapshotConsumed && !Number(context.batchCandidateCount || 0)) {
-      issues.push(issue(moduleId, actionId, 'preset.items.batch-candidates', 'preset', '批量制作候选', '当前扫描没有所选类别的可制作物品，请调整类别、取消单件排除或重新扫描', 'preset.items.batch-categories', 'missing'))
+      issues.push(issue(moduleId, actionId, 'preset.items.batch-candidates', 'preset', '批量制作候选', '当前背包中没有符合所选类别的待制作物品，请调整类别、取消单件排除或重新扫描', 'preset.items.batch-categories', 'missing'))
     }
   }
 
@@ -194,16 +194,16 @@ export function collectCraftingConfigurationIssues(context = {}) {
   const socketEnabled = Boolean(preset.moduleThree?.enabled)
   const eldritchEnabled = Boolean(preset.moduleEldritch?.enabled)
   if (!affixEnabled && !socketEnabled && !eldritchEnabled) {
-    issues.push(issue(moduleId, actionId, 'preset.items.modules', 'preset', '制作模块', '请至少启用一个制作模块 (词缀、古灵隐式或插槽)', 'preset.items', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.items.modules', 'preset', '制作模块', '请至少开启一种制作方式（词缀、古灵隐式或插槽）', 'preset.items', 'invalid'))
   }
   if (eldritchEnabled && (affixEnabled || socketEnabled)) {
-    issues.push(issue(moduleId, actionId, 'preset.items.modules', 'preset', '制作模块', '古灵隐式制作不能与显式词缀或插槽制作同时启用', 'preset.items', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.items.modules', 'preset', '制作模块', '古灵隐式制作不能与显式词缀或插槽制作同时开启', 'preset.items', 'invalid'))
   }
   if (affixEnabled && !hasEffectiveAffixGroups(preset.moduleTwo)) {
-    issues.push(issue(moduleId, actionId, 'preset.items.targets', 'preset', '词缀制作目标', '词缀制作至少需要配置一个有效的达标组合', 'preset.items', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.items.targets', 'preset', '词缀制作目标', '请至少为词缀制作设置一组有效的达标条件', 'preset.items', 'invalid'))
   }
   if (eldritchEnabled && !hasEffectiveEldritchTargets(normalizeEldritchModule(preset.moduleEldritch))) {
-    issues.push(issue(moduleId, actionId, 'preset.items.targets', 'preset', '古灵隐式目标', '古灵隐式制作至少需要选择一个目标词缀', 'preset.items', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.items.targets', 'preset', '古灵隐式目标', '请至少选择一个古灵隐式目标词缀', 'preset.items', 'invalid'))
   }
 
   for (const currency of buildCraftingCurrencyPreflight(preset)) {
@@ -220,15 +220,15 @@ export function collectSpecializedCraftingConfigurationIssues(context = {}) {
   const kind = context.kind === 'harvest' ? 'harvest' : 'essence'
   const label = kind === 'essence' ? '精华制作' : '花园工艺'
   if (!isConfiguredPoint(context.itemPosition)) {
-    issues.push(issue(moduleId, actionId, `${kind}.item-position`, 'coordinate', `${label}物品位置`, `请先抓取${label}的被制作物品位置`, `${kind}.item-position`))
+    issues.push(issue(moduleId, actionId, `${kind}.item-position`, 'coordinate', `${label}物品位置`, `还未标记${label}的待制作装备位置`, `${kind}.item-position`))
   }
   if (!isConfiguredPoint(context.actionPosition)) {
-    issues.push(issue(moduleId, actionId, `${kind}.action-position`, 'coordinate', kind === 'essence' ? '目标精华位置' : '工艺按钮位置', kind === 'essence' ? '请先抓取目标使用精华的位置' : '请先抓取花园工艺按钮位置', `${kind}.action-position`))
+    issues.push(issue(moduleId, actionId, `${kind}.action-position`, 'coordinate', kind === 'essence' ? '目标精华位置' : '工艺按钮位置', kind === 'essence' ? '还未标记要使用的精华位置' : '还未标记花园工艺按钮的位置', `${kind}.action-position`))
   }
   if (!context.preset) {
-    issues.push(issue(moduleId, actionId, `preset.${kind}`, 'preset', `${label}预设`, `请选择有效的${label}预设`, `preset.${kind}`))
+    issues.push(issue(moduleId, actionId, `preset.${kind}`, 'preset', `${label}预设`, `请先选择一个有效的${label}方案`, `preset.${kind}`))
   } else if (!hasEffectiveAffixGroups({ enabled: true, affixGroups: context.preset.affixGroups })) {
-    issues.push(issue(moduleId, actionId, `preset.${kind}.targets`, 'preset', `${label}词缀目标`, '请至少配置一个有效的达标组合', `preset.${kind}`, 'invalid'))
+    issues.push(issue(moduleId, actionId, `preset.${kind}.targets`, 'preset', `${label}词缀目标`, '请至少设置一组有效的达标词缀条件', `preset.${kind}`, 'invalid'))
   }
   return createConfigurationCheck(issues, context)
 }
@@ -239,7 +239,7 @@ export function collectMapConfigurationIssues(context = {}) {
   const issues = []
   const mapConfig = context.mapConfig
   if (!mapConfig || !['alchemy', 'chaos'].includes(mapConfig.method || 'alchemy')) {
-    issues.push(issue(moduleId, actionId, 'preset.map', 'preset', '地图或海图预设', '请选择有效的洗练方式', 'preset.map', 'invalid'))
+    issues.push(issue(moduleId, actionId, 'preset.map', 'preset', '地图或海图预设', '请选择有效的洗图方式（点金石或混沌石）', 'preset.map', 'invalid'))
     return createConfigurationCheck(issues, context)
   }
   if (!isConfiguredGrid(context.inventory)) {
@@ -286,7 +286,7 @@ export function collectStashPickupConfigurationIssues(context = {}) {
     { id: 'inventory-title', label: '背包标题模板', template: 'inventoryTitle', region: 'inventoryRegion' }
   ])
   if (!context.calibration?.root && !context.calibration?.folder) {
-    issues.push(issue(moduleId, actionId, 'stash-grid.any', 'region', '仓库网格校准', '请至少框选文件夹外或文件夹内仓库网格', 'stash-grid.any'))
+    issues.push(issue(moduleId, actionId, 'stash-grid.any', 'region', '仓库网格校准', '还未校准仓库格子范围，请先框选普通仓库页或文件夹内仓库页', 'stash-grid.any'))
   }
   return createConfigurationCheck(issues, context)
 }
@@ -299,7 +299,7 @@ export function collectJunfengConfigurationIssues(context = {}) {
     { id: 'junfeng-reward-title', label: '君锋镇奖励标题模板', template: 'junfengRewardTitle', region: 'junfengRewardRegion' }
   ])
   if (!context.gridRegion) {
-    issues.push(issue(moduleId, actionId, 'junfeng.grid', 'region', '君锋镇奖励网格', '请完整框选 12×11 奖励区域', 'junfeng.grid'))
+    issues.push(issue(moduleId, actionId, 'junfeng.grid', 'region', '君锋镇奖励网格', '还未框选君锋镇 12×11 奖励格子区域', 'junfeng.grid'))
   }
   return createConfigurationCheck(issues, context)
 }
@@ -314,10 +314,10 @@ export function collectCombatConfigurationIssues(context = {}) {
     const enabled = resources.filter(([key]) => config.potion?.[key]?.enabled)
     for (const [key, label] of enabled) {
       if (!isConfiguredPoint(config.potion?.[key]?.point)) {
-        issues.push(issue(moduleId, actionId, `combat.potion.${key}.position`, 'coordinate', `${label}检测坐标`, `请抓取${label}检测坐标`, `combat.potion.${key}.position`))
+        issues.push(issue(moduleId, actionId, `combat.potion.${key}.position`, 'coordinate', `${label}检测坐标`, `还未标记「${label}」在血蓝球上的检测点`, `combat.potion.${key}.position`))
       }
       if (!Array.isArray(config.potion?.[key]?.keys) || config.potion[key].keys.length === 0) {
-        issues.push(issue(moduleId, actionId, `combat.potion.${key}.keys`, 'key', `${label}按键序列`, `请配置${label}使用的按键序列`, `combat.potion.${key}.keys`))
+        issues.push(issue(moduleId, actionId, `combat.potion.${key}.keys`, 'key', `${label}按键序列`, `还未设置「${label}」要按下的药剂按键`, `combat.potion.${key}.keys`))
       }
     }
     return enabled
@@ -328,21 +328,21 @@ export function collectCombatConfigurationIssues(context = {}) {
     const enabledLoop = (config.loop?.items || []).filter(item => item.enabled)
     const missingLoopKey = enabledLoop.some(item => !text(item.key))
     if (!enabledPotions.length && !enabledLoop.length) {
-      issues.push(issue(moduleId, actionId, 'combat.items', 'selection', '战斗辅助项目', '请至少开启一项生命/魔力药剂或循环按键', 'combat.items'))
+      issues.push(issue(moduleId, actionId, 'combat.items', 'selection', '战斗辅助项目', '请至少开启一项自动喝药或技能循环按键', 'combat.items'))
     } else if (missingLoopKey) {
-      issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '存在已启用但未设置按键的循环项', 'combat.loop'))
+      issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '有已开启的循环项还未设置触发按键', 'combat.loop'))
     }
   } else if (actionId === CONFIGURATION_ACTIONS.potion) {
     const enabled = collectEnabledPotionIssues()
     if (!enabled.length) {
-      issues.push(issue(moduleId, actionId, 'combat.potion.resources', 'selection', '药剂检测项目', '请至少启用生命或魔力检测', 'combat.potion'))
+      issues.push(issue(moduleId, actionId, 'combat.potion.resources', 'selection', '药剂检测项目', '请至少开启生命或魔力药剂检测', 'combat.potion'))
     }
   } else if (actionId === CONFIGURATION_ACTIONS.loop) {
     const enabled = (config.loop?.items || []).filter(item => item.enabled && text(item.key))
-    if (!enabled.length) issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '请至少添加一个启用的循环按键', 'combat.loop'))
+    if (!enabled.length) issues.push(issue(moduleId, actionId, 'combat.loop.items', 'key', '循环按键', '请至少开启一个并设置好按键的循环项', 'combat.loop'))
   } else if (actionId === CONFIGURATION_ACTIONS.portal) {
-    if (!text(config.portal?.openKey)) issues.push(issue(moduleId, actionId, 'combat.portal.key', 'key', '回城按键', '请配置打开回城卷轴的按键', 'combat.portal.key'))
-    if (!isConfiguredPoint(config.portal?.clickPoint)) issues.push(issue(moduleId, actionId, 'combat.portal.position', 'coordinate', '回城点击位置', '请抓取回城确认点击位置', 'combat.portal.position'))
+    if (!text(config.portal?.openKey)) issues.push(issue(moduleId, actionId, 'combat.portal.key', 'key', '回城按键', '还未设置打开回城卷轴的按键', 'combat.portal.key'))
+    if (!isConfiguredPoint(config.portal?.clickPoint)) issues.push(issue(moduleId, actionId, 'combat.portal.position', 'coordinate', '回城点击位置', '还未标记点击传送门的位置', 'combat.portal.position'))
   }
   return createConfigurationCheck(issues, context)
 }
@@ -350,8 +350,8 @@ export function collectCombatConfigurationIssues(context = {}) {
 function accountIssues(moduleId, actionId, context) {
   const issues = []
   const label = currentServer.label
-  if (!context.authenticated) issues.push(issue(moduleId, actionId, 'account.poe-cn', 'account', `${label}账号`, `请先完成${label}账号登录`, 'account.poe-cn'))
-  if (!text(context.league)) issues.push(issue(moduleId, actionId, 'account.league', 'selection', `${label}赛季`, `请选择${label}赛季`, 'account.league'))
+  if (!context.authenticated) issues.push(issue(moduleId, actionId, 'account.poe-cn', 'account', `${label}账号`, `请先登录${label}官网账号`, 'account.poe-cn'))
+  if (!text(context.league)) issues.push(issue(moduleId, actionId, 'account.league', 'selection', `${label}赛季`, `请先选择当前游玩的${label}赛季`, 'account.league'))
   return issues
 }
 
@@ -364,12 +364,12 @@ export function collectShopConfigurationIssues(context = {}) {
     { id: 'inventory-title', label: '背包标题模板', template: 'inventoryTitle', region: 'inventoryRegion' }
   ]))
   if (!Array.isArray(context.selectedTabs) || context.selectedTabs.length === 0) {
-    issues.push(issue(moduleId, actionId, 'shop.stash-tabs', 'selection', '仓库页', '请至少选择一个受支持的仓库页', 'shop.stash-tabs'))
+    issues.push(issue(moduleId, actionId, 'shop.stash-tabs', 'selection', '仓库页', '请至少勾选一个要参与配方的仓库页', 'shop.stash-tabs'))
   } else {
     for (const key of context.missingCalibrations || []) {
       if (!['root', 'folder'].includes(key)) continue
       const label = key === 'folder' ? '文件夹内仓库网格' : '文件夹外仓库网格'
-      issues.push(issue(moduleId, actionId, `stash-grid.${key}`, 'region', label, `请框选${label}`, `stash-grid.${key}`))
+      issues.push(issue(moduleId, actionId, `stash-grid.${key}`, 'region', label, `还未框选${label}的格子范围`, `stash-grid.${key}`))
     }
   }
   return createConfigurationCheck(issues, context)
@@ -388,10 +388,10 @@ export function collectPuzzleConfigurationIssues(context = {}) {
   const inventory = normalizePuzzleRegionMetadata(context.inventoryRegionMetadata)
   const atlas = normalizePuzzleRegionMetadata(context.atlasRegionMetadata)
   if ([CONFIGURATION_ACTIONS.analyze, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && !inventory) {
-    issues.push(issue(moduleId, actionId, 'puzzle.inventory-region', 'region', '碎片仓库区域', '请完整框选 6×10 碎片仓库区域', 'puzzle.inventory-region'))
+    issues.push(issue(moduleId, actionId, 'puzzle.inventory-region', 'region', '碎片仓库区域', '还未框选 6×10 碎片仓库区域', 'puzzle.inventory-region'))
   }
   if ([CONFIGURATION_ACTIONS.border, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && !atlas) {
-    issues.push(issue(moduleId, actionId, 'puzzle.atlas-region', 'region', '海图区', '请完整框选 3×3 海图区', 'puzzle.atlas-region'))
+    issues.push(issue(moduleId, actionId, 'puzzle.atlas-region', 'region', '海图区', '还未框选 3×3 海图区域', 'puzzle.atlas-region'))
   }
   if ([CONFIGURATION_ACTIONS.analyze, CONFIGURATION_ACTIONS.autoPlace].includes(actionId) && inventory) {
     const pages = [...new Set((context.sourcePages || []).map(Number).filter(page => [1, 2].includes(page)))]

@@ -170,10 +170,19 @@ const filteredLootItems = computed(() => {
 <style scoped lang="less">
 .loot-trend-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+  min-width: 0;
+  width: 100%;
+
+  :deep(.el-table) {
+    width: 100%;
+  }
 }
 
 .trend-box {
+  min-width: 0;
+  overflow: hidden;
   padding: 12px 14px;
   border: 1px solid var(--border-base);
   border-radius: 9px;
@@ -270,10 +279,11 @@ const filteredLootItems = computed(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
 }
 
 .loot-search {
-  width: 240px;
+  width: min(240px, 100%);
 }
 
 .item-cell {
