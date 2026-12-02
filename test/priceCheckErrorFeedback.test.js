@@ -15,6 +15,8 @@ import { useFeedbackDraftStore } from '../src/stores/feedbackDraft.js'
 import { useAnalysisRulesStore } from '../src/stores/analysisRules.js'
 import { electronApi } from '../src/api/electron.js'
 import { searchSettingsItems } from '../src/domains/settings/settingsSearchIndex.js'
+import { createPriceCheckErrorLog } from '../electron/modules/priceCheck/errorLog.js'
+import { reportPriceCheckError } from '../electron/modules/priceCheck/errorReport.js'
 
 const source = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
@@ -333,4 +335,66 @@ test('系统设置、查价页、错误日志弹窗与反馈页完成双入口�
   assert.match(feedbackView, /useFeedbackDraftStore/)
   assert.match(feedbackView, /consumeDraft/)
   assert.match(feedbackView, /已自动带入物品分析错误上下文，可直接补充说明后提交/)
+
+  const overlayView = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
+  assert.match(overlayView, /report-error-btn/)
+  assert.match(overlayView, /一键上报错误/)
+  assert.match(overlayView, /reportCurrentError/)
+  assert.match(statusCard, /解除熔断并重试/)
+  assert.match(statusCard, /visibleLastError/)
+})
+
+test('reportPriceCheckError 支持从查价报错直接一键提交并防止重复上报', async () => {
+  const errorLog = createPriceCheckErrorLog()
+  const recorded = errorLog.record({
+    stage: 'parse',
+    error: Object.assign(new Error('有 1 行中文未匹配当前汉化资源：可透過限定通貨調整'), { code: 'LOCALIZATION_UNRESOLVED' }),
+    league: 'Covens',
+    itemText: '物品类别: 地图\n稀 有 度: 稀有\n梦魇地图\n--------\n可透過限定通貨調整',
+    rules: { source: 'builtin', releaseId: 'builtin-2.2.0', ruleSeq: 2026120200, gameVersion: '3.30.0' }
+  })
+
+  const reportedMap = new Map()
+  const service = {
+    getErrorLogEntry: (id) => ({
+      entry: errorLog.get(id),
+      appVersion: '2.2.0',
+      server: '国际服',
+      rules: { source: 'builtin', releaseId: 'builtin-2.2.0', ruleSeq: 2026120200, gameVersion: '3.30.0' }
+    }),
+    getReportedFeedbackId: (id) => reportedMap.get(id) || '',
+    markErrorReported: (id, feedbackId) => reportedMap.set(id, feedbackId)
+  }
+
+  const submittedPayloads = []
+  const feedback = {
+    submit: async (payload) => {
+      submittedPayloads.push(payload)
+      return { success: true, id: 'rec-1', feedbackId: 'FB-20261202-01' }
+    }
+  }
+
+  const first = await reportPriceCheckError(service, feedback, recorded.id)
+  assert.equal(first.success, true)
+  assert.equal(first.data.feedbackId, 'FB-20261202-01')
+  assert.equal(first.data.alreadyReported, false)
+  assert.equal(submittedPayloads.length, 1)
+  assert.equal(submittedPayloads[0].category, 'bug')
+  assert.match(submittedPayloads[0].description, /可透過限定通貨調整/)
+  assert.match(submittedPayloads[0].description, /LOCALIZATION_UNRESOLVED/)
+
+  // 重复点击不会二次提交
+  const second = await reportPriceCheckError(service, feedback, recorded.id)
+  assert.equal(second.success, true)
+  assert.equal(second.data.alreadyReported, true)
+  assert.equal(second.data.feedbackId, 'FB-20261202-01')
+  assert.equal(submittedPayloads.length, 1)
+
+  // 反馈服务不可用时给出清晰失败原因
+  const unavailable = await reportPriceCheckError({
+    ...service,
+    getReportedFeedbackId: () => ''
+  }, null, recorded.id)
+  assert.equal(unavailable.success, false)
+  assert.equal(unavailable.error.code, 'FEEDBACK_SERVICE_UNAVAILABLE')
 })

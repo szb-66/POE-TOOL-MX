@@ -187,6 +187,14 @@ export class PriceCheckErrorLog {
     }
   }
 
+  get(id = '') {
+    const targetId = cleanText(id, 120)
+    const found = targetId
+      ? this.entries.find(entry => entry.id === targetId)
+      : this.entries.at(-1)
+    return found ? structuredClone(found) : null
+  }
+
   remove(id) {
     const targetId = cleanText(id, 120)
     if (!targetId) return false

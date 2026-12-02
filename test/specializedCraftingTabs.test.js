@@ -77,9 +77,9 @@ test('专用制作校验同时拦截坐标缺失与空词缀目标', () => {
     preset: { affixGroups: [{ enabled: true, requiredAffixes: [], selectedAffixes: [] }] }
   })
   assert.equal(invalid.isValid, false)
-  assert.match(invalid.errors.join('\n'), /物品位置/)
-  assert.match(invalid.errors.join('\n'), /目标使用精华的位置/)
-  assert.match(invalid.errors.join('\n'), /有效的达标组合/)
+  assert.match(invalid.errors.join('\n'), /待制作装备位置/)
+  assert.match(invalid.errors.join('\n'), /要使用的精华位置/)
+  assert.match(invalid.errors.join('\n'), /有效的达标词缀条件/)
 
   const valid = validateSpecializedCraftingConfig({
     kind: 'harvest',

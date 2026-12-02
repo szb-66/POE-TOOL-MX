@@ -15,6 +15,10 @@ import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_PUBLIC_KEY_PATH = path.resolve(__dirname, '..', '..', 'assets', 'analysis-rules-public-key.pem')
 const DEFAULT_BASE_URL = 'https://api.poetool.cn'
+// 当沙箱超时策略升级（例如全量词典构建获得独立批处理超时上限）时递增，
+// 启动时自动清理上一策略因过短超时误伤的历史熔断记录。
+const SANDBOX_POLICY_VERSION = 2
+const TIMEOUT_FALLBACK_RE = /Script execution timed out|ERR_SCRIPT_EXECUTION_TIMEOUT/i
 
 const SYSTEM_ERROR_NAMES = new Set([
   'TypeError',
@@ -102,7 +106,8 @@ function createEmptyState() {
     quarantinedReleases: [],
     lastCheckedAt: null,
     lastError: null,
-    fallbackReason: null
+    fallbackReason: null,
+    sandboxPolicyVersion: SANDBOX_POLICY_VERSION
   }
 }
 
@@ -155,6 +160,7 @@ export class AnalysisRulesManager extends EventEmitter {
     if (!this.statePath || !fs.existsSync(this.statePath)) return createEmptyState()
     try {
       const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'))
+      const parsedPolicyVersion = Number(parsed?.sandboxPolicyVersion)
       return {
         activeReleaseId: typeof parsed?.activeReleaseId === 'string' ? parsed.activeReleaseId : null,
         etag: typeof parsed?.etag === 'string' ? parsed.etag : null,
@@ -163,7 +169,10 @@ export class AnalysisRulesManager extends EventEmitter {
           : [],
         lastCheckedAt: typeof parsed?.lastCheckedAt === 'string' ? parsed.lastCheckedAt : null,
         lastError: typeof parsed?.lastError === 'string' ? parsed.lastError : null,
-        fallbackReason: typeof parsed?.fallbackReason === 'string' ? parsed.fallbackReason : null
+        fallbackReason: typeof parsed?.fallbackReason === 'string' ? parsed.fallbackReason : null,
+        sandboxPolicyVersion: Number.isFinite(parsedPolicyVersion) && parsedPolicyVersion > 0
+          ? Math.trunc(parsedPolicyVersion)
+          : 1
       }
     } catch {
       return createEmptyState()
@@ -214,10 +223,31 @@ export class AnalysisRulesManager extends EventEmitter {
     if (etag !== undefined) this.state.etag = etag
   }
 
+  _migrateLegacyTimeoutFallback() {
+    if ((this.state.sandboxPolicyVersion || 1) >= SANDBOX_POLICY_VERSION) return false
+    this.state.sandboxPolicyVersion = SANDBOX_POLICY_VERSION
+    const reasonText = `${this.state.fallbackReason || ''}\n${this.state.lastError || ''}`
+    if (!TIMEOUT_FALLBACK_RE.test(reasonText)) return false
+
+    const matchedRelease = String(this.state.fallbackReason || '').match(/云端规则\s+([^\s]+)\s+在执行/)
+    if (matchedRelease?.[1]) {
+      this.state.quarantinedReleases = this.state.quarantinedReleases.filter((id) => id !== matchedRelease[1])
+    } else if (/createLocalizationDictionary/i.test(reasonText)) {
+      this.state.quarantinedReleases = []
+    }
+    this.state.fallbackReason = null
+    this.state.lastError = null
+    this.state.etag = null
+    this.logger?.info?.('[analysis-rules] 沙箱超时策略已升级，自动解除旧超时误熔断状态')
+    return true
+  }
+
   init() {
     this.state = this._loadStateFromDisk()
+    const migrated = this._migrateLegacyTimeoutFallback()
     if (!this.storageDir || !this.state.activeReleaseId || !this.envelopePath || !fs.existsSync(this.envelopePath)) {
       this._setBuiltinActive({ status: 'idle', fallbackReason: this.state.fallbackReason })
+      if (migrated) this._persistState()
       return this.getStatus()
     }
 
@@ -436,9 +466,12 @@ export class AnalysisRulesManager extends EventEmitter {
     }
   }
 
-  resetToBuiltin() {
+  resetToBuiltin({ clearQuarantine = false } = {}) {
     this._removeActiveEnvelope()
     this._setBuiltinActive({ status: 'idle', fallbackReason: null, clearEtag: true })
+    if (clearQuarantine) {
+      this.state.quarantinedReleases = []
+    }
     this.state.lastError = null
     this._persistState()
     const snapshot = this.getStatus()
@@ -463,7 +496,7 @@ export class AnalysisRulesManager extends EventEmitter {
     const reason = `云端规则 ${badReleaseId || 'unknown'} 在执行 ${methodName || '分析'} 时异常，已自动回退内置引擎：${error?.message || String(error)}`
     this._removeActiveEnvelope()
     this._setBuiltinActive({ status: 'fallback', fallbackReason: reason, clearEtag: false })
-    this.state.lastError = error?.message || String(error)
+    this.state.lastError = null
     this._persistState()
     this.logger?.error?.('[analysis-rules] 触发运行期熔断', {
       releaseId: badReleaseId,

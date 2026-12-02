@@ -480,8 +480,8 @@ test('查价启用与捕获的配置引导使用当前服务器账号和赛季',
     assert.equal(result.configurationRequired, true)
     assert.equal(priceCheck.settings.enabled, false)
     assert.deepEqual(guide.issues.map(issue => [issue.title, issue.message]), [
-      [`${label}账号`, `请先完成${label}账号登录`],
-      [`${label}赛季`, `请选择${label}赛季`]
+      [`${label}账号`, `请先登录${label}官网账号`],
+      [`${label}赛季`, `请先选择当前游玩的${label}赛季`]
     ])
     assert.deepEqual(guide.issues.map(issue => issue.editorId), ['account.poe-cn', 'account.league'])
     account.status = { authenticated: true, accountName: 'test-account' }

@@ -76,14 +76,11 @@
             class="status-capsule activity-capsule"
             :class="{ 'is-running': hasActiveTasks }"
             type="button"
-            :title="hasActiveTasks ? `当前运行中 ${activeTaskCount} 项任务，按 ${emergencyStopShortcut} 随时急停` : `待命状态，按 ${emergencyStopShortcut} 随时急停`"
+            :title="hasActiveTasks ? `当前运行中 ${activeTaskCount} 项任务（点击查看详情）` : '当前全部待命（点击查看详情）'"
           >
             <span class="capsule-dot" :class="{ 'is-pulse': hasActiveTasks }" />
-            <span v-if="hasActiveTasks" class="capsule-text">
-              运行中 {{ activeTaskCount }} 项 · 急停 <kbd class="capsule-kbd">{{ emergencyStopShortcut }}</kbd>
-            </span>
-            <span v-else class="capsule-text">
-              急停 <kbd class="capsule-kbd">{{ emergencyStopShortcut }}</kbd>
+            <span class="capsule-text">
+              {{ hasActiveTasks ? `运行中 ${activeTaskCount} 项` : '全部待命' }}
             </span>
           </button>
         </template>
@@ -526,17 +523,6 @@ onMounted(async () => {
   .capsule-dot.is-pulse {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success, #6FAC7A) 55%, transparent);
     animation: titlebar-pulse 2s ease-out infinite;
-  }
-
-  .capsule-kbd {
-    padding: 0 4px;
-    border: 1px solid var(--border-base, #3c3f41);
-    border-radius: 3px;
-    background: var(--surface-1, rgba(0, 0, 0, .2));
-    color: inherit;
-    font-family: var(--font-numeric, Consolas, monospace);
-    font-size: 10px;
-    line-height: 14px;
   }
 
   .update-entry {

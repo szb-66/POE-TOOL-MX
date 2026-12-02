@@ -390,6 +390,7 @@ const mockApi = {
     getOverlayState: () => Promise.resolve({ success: true, data: null }),
     getErrorLog: () => Promise.resolve({ success: true, data: { startedAt: new Date().toISOString(), appVersion: '', server: '', count: 0, entries: [] } }),
     deleteErrorLogEntry: () => Promise.resolve({ success: true, data: { startedAt: new Date().toISOString(), appVersion: '', server: '', count: 0, entries: [] } }),
+    reportError: () => Promise.resolve({ success: false, error: { code: 'PREVIEW_UNSUPPORTED', message: '仅 Electron 客户端支持一键上报错误' } }),
     getHabits: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: 0, totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
     setHabitLearningEnabled: (enabled) => Promise.resolve({ success: true, data: { version: 1, learningEnabled: Boolean(enabled), updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
     setHabitPin: () => Promise.resolve({ success: true, data: { version: 1, learningEnabled: true, updatedAt: Date.now(), totalPins: 0, totalActiveLearned: 0, scopes: [] } }),
@@ -579,7 +580,7 @@ export const electronApi = isElectron ? {
   analysisRules: {
     getStatus: () => window.electronAPI.analysisRules?.getStatus?.(),
     checkUpdate: () => window.electronAPI.analysisRules?.checkUpdate?.(),
-    resetBuiltin: () => window.electronAPI.analysisRules?.resetBuiltin?.(),
+    resetBuiltin: (options) => window.electronAPI.analysisRules?.resetBuiltin?.(options),
     onStatusChanged: (callback) => window.electronAPI.analysisRules?.onStatusChanged?.(callback) || (() => {})
   },
   update: {
@@ -822,6 +823,7 @@ export const electronApi = isElectron ? {
     getOverlayState: () => window.electronAPI.getPriceCheckOverlayState?.(),
     getErrorLog: () => window.electronAPI.getPriceCheckErrorLog?.(),
     deleteErrorLogEntry: (id) => window.electronAPI.deletePriceCheckErrorLogEntry?.(String(id || '')),
+    reportError: (entryId) => window.electronAPI.reportPriceCheckError?.(String(entryId || '')),
     getHabits: () => window.electronAPI.getPriceCheckSelectionHabits?.(),
     setHabitLearningEnabled: (enabled) => window.electronAPI.setPriceCheckHabitLearningEnabled?.(Boolean(enabled)),
     setHabitPin: (payload) => window.electronAPI.setPriceCheckHabitPin?.(craftingIpcPayload(payload)),

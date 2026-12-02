@@ -617,13 +617,32 @@ Travel to this Map by using it in a personal Map Device. Maps can only be used o
 --------
 Can only be modified with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels`
 
+  const reportedNightmareLimitedTw = reportedNightmareCn.replace(
+    '僅能使用混沌石、瓦爾寶珠、譫妄玉和圖釘調整',
+    '可透過限定通貨調整'
+  )
+  const reportedNightmareLimitedCn = reportedNightmareCn.replace(
+    '僅能使用混沌石、瓦爾寶珠、譫妄玉和圖釘調整',
+    '可通过限定通货调整'
+  )
+  const reportedNightmareLimitedEn = reportedNightmareEn.replace(
+    'Can only be modified with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels',
+    'Modifiable with limited currency'
+  )
+
   const { service, requests } = createIntlFixture(mapEntries, catalog, 'nightmare-map')
   const cnResult = await service.check({ text: reportedNightmareCn, league: 'Covens', options: { initialSelection: 'auto' } })
   const enResult = await service.check({ text: reportedNightmareEn, league: 'Covens', options: { initialSelection: 'auto' } })
+  const limitedTwResult = await service.check({ text: reportedNightmareLimitedTw, league: 'Covens', options: { initialSelection: 'auto' } })
+  const limitedCnResult = await service.check({ text: reportedNightmareLimitedCn, league: 'Covens', options: { initialSelection: 'auto' } })
+  const limitedEnResult = await service.check({ text: reportedNightmareLimitedEn, league: 'Covens', options: { initialSelection: 'auto' } })
 
   for (const [label, res, req] of [
     ['cn', cnResult, requests[0].query.query],
-    ['en', enResult, requests[1].query.query]
+    ['en', enResult, requests[1].query.query],
+    ['limited-tw', limitedTwResult, requests[2].query.query],
+    ['limited-cn', limitedCnResult, requests[3].query.query],
+    ['limited-en', limitedEnResult, requests[4].query.query]
   ]) {
     assert.equal(res.model.identity.type, 'Nightmare Map', label)
     assert.equal(res.model.identity.discriminator, undefined, label)
@@ -638,8 +657,8 @@ Can only be modified with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels`
   const editedModel = structuredClone(cnResult.model)
   editedModel.properties.find((prop) => prop.id === 'misc.itemLevel').enabled = true
   await service.check({ model: editedModel, league: 'Covens', options: { initialSelection: 'auto' } })
-  assert.equal(requests[2].query.query.type, 'Nightmare Map')
-  assert.deepEqual(requests[2].query.query.filters.misc_filters.filters.ilvl, { min: 85 })
+  assert.equal(requests[5].query.query.type, 'Nightmare Map')
+  assert.deepEqual(requests[5].query.query.filters.misc_filters.filters.ilvl, { min: 85 })
 
   // 已鉴定稀有独立底材地图（瓦尔多、塑界守卫、瓦尔密殿）与传奇瓦尔多地图
   for (const [cnBase, enBase] of [

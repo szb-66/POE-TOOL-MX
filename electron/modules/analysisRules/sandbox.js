@@ -38,8 +38,20 @@ export const REQUIRED_ENGINE_EXPORTS = Object.freeze([
   'stripItemNameBasePrefixes'
 ])
 
+// 全量词库/目录构建方法接收数万条条目，给予独立的批处理超时上限；
+// 单物品解析及词典返回对象上的逐次方法仍使用常规 DEFAULT_CALL_TIMEOUT_MS 保护。
+export const HEAVY_ENGINE_EXPORTS = Object.freeze(new Set([
+  'createLocalizationDictionary',
+  'warmTradeCatalogIndexes',
+  'applyCatalogPatch',
+  'visceraNameTemplates',
+  'itemNamePrefixTemplates',
+  'localizationStructureAliases'
+]))
+
 const SANDBOX_INIT_TIMEOUT_MS = 2000
 const DEFAULT_CALL_TIMEOUT_MS = 1500
+const DEFAULT_HEAVY_CALL_TIMEOUT_MS = 15000
 const INVOKE_SCRIPT = new vm.Script('__ANALYSIS_INVOKE_FRAME__.fn(...__ANALYSIS_INVOKE_FRAME__.args)', {
   filename: 'analysis-rules-invoke.js'
 })
@@ -166,14 +178,14 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
   return out
 }
 
-function wrapSandboxedFunction(fn, context, timeoutMs) {
+function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeoutMs) {
   if (typeof fn !== 'function') return fn
   const invoke = (...args) => {
     const prevFrame = context.__ANALYSIS_INVOKE_FRAME__
     context.__ANALYSIS_INVOKE_FRAME__ = { fn, args }
     try {
       const result = INVOKE_SCRIPT.runInContext(context, { timeout: timeoutMs })
-      return normalizeCrossRealmValue(result, context, timeoutMs, new WeakMap())
+      return normalizeCrossRealmValue(result, context, memberTimeoutMs, new WeakMap())
     } finally {
       context.__ANALYSIS_INVOKE_FRAME__ = prevFrame
     }
@@ -184,12 +196,16 @@ function wrapSandboxedFunction(fn, context, timeoutMs) {
 export function loadSandboxedAnalysisEngine({
   code,
   catalogPatches = null,
-  timeoutMs = DEFAULT_CALL_TIMEOUT_MS
+  timeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  heavyTimeoutMs = null
 } = {}) {
   if (typeof code !== 'string' || !code.trim()) {
     throw sandboxError('ANALYSIS_RULES_SANDBOX_EMPTY_CODE', '分析引擎代码不能为空')
   }
   const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_CALL_TIMEOUT_MS
+  const effectiveHeavyTimeout = Number.isFinite(heavyTimeoutMs) && heavyTimeoutMs > 0
+    ? Math.trunc(heavyTimeoutMs)
+    : Math.max(effectiveTimeout, DEFAULT_HEAVY_CALL_TIMEOUT_MS)
 
   const globals = Object.create(null)
   globals.globalThis = globals
@@ -260,7 +276,8 @@ export function loadSandboxedAnalysisEngine({
   }
 
   for (const name of REQUIRED_ENGINE_EXPORTS) {
-    engine[name] = wrapSandboxedFunction(rawExports[name], context, effectiveTimeout)
+    const callTimeout = HEAVY_ENGINE_EXPORTS.has(name) ? effectiveHeavyTimeout : effectiveTimeout
+    engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout)
   }
 
   return Object.freeze(engine)

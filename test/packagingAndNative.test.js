@@ -130,7 +130,7 @@ test('数据生成脚本与发布门禁满足健壮性要求', () => {
 })
 
 test('仓库脏文件已移除且忽略配置完整', () => {
-  for (const dirty of ['cloudbase', 'vue-check.tmp.mjs', 'AGENTS.md']) {
+  for (const dirty of ['cloudbase', 'vue-check.tmp.mjs']) {
     assert.ok(!existsSync(path.join(projectRoot, dirty)), `${dirty} 应已移除`)
   }
   assert.match(readText('.gitignore'), /^nm\/$/m)

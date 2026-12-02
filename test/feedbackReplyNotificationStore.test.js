@@ -183,7 +183,7 @@ test('反馈页在打开会话、提交成功、回复成功时接入未读状�
 
 test('通知点击可直达我的反馈并选中对应会话，未读红点分布在设置与反馈 tab 上', () => {
   const feedback = readFileSync(new URL('../src/domains/settings/FeedbackSettings.vue', import.meta.url), 'utf8')
-  assert.match(feedback, /watch\(\(\) => route\.query\.feedbackId, \(id\) => \{ void focusFeedbackFromQuery\(id\) \}, \{ immediate: true \}\)/)
+  assert.match(feedback, /watch\(\(\) => route\.query\.feedbackId, \(id\) => \{\s*(?:if \(route\.path !== '\/settings'\) return\s*)?void focusFeedbackFromQuery\(id\)\s*\}, \{ immediate: true \}\)/)
   assert.match(feedback, /activeView\.value = 'mine'[\s\S]*?await openConversation\(targetId\)/)
   assert.match(feedback, /mine-tab-label/)
   assert.match(feedback, /feedbackRepliesStore\.unreadCount > 0/)

@@ -134,7 +134,7 @@ export const useAnalysisRulesStore = defineStore('analysisRules', () => {
     }
   }
 
-  async function resetToBuiltin() {
+  async function resetToBuiltin(options = undefined) {
     subscribe()
     const resetter = electronApi.analysisRules?.resetBuiltin
     if (typeof resetter !== 'function') {
@@ -143,7 +143,7 @@ export const useAnalysisRulesStore = defineStore('analysisRules', () => {
     if (resetting.value) return status.value
     resetting.value = true
     try {
-      const next = unwrapStatusResult(await resetter())
+      const next = unwrapStatusResult(options ? await resetter(options) : await resetter())
       if (next) applyStatus(next)
       initialized.value = true
       return status.value

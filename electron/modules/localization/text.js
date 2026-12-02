@@ -11,12 +11,28 @@ import { splitVisceraName, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates, resolvePrefixedItemName } from './itemNamePrefixes.js'
 
 const cjk = /[\u3400-\u9fff]/u
-const compact = value => String(value || '').replace(/\s+/g, ' ').trim()
+const compact = value => {
+  const str = String(value || '')
+  if (!str) return ''
+  const trimmed = str.trim()
+  if (!trimmed) return ''
+  return /[\r\n\t\v\f\u00a0\u3000]| {2,}/.test(trimmed) ? trimmed.replace(/\s+/g, ' ').trim() : trimmed
+}
 const normalizeIdentity = value => compact(value).normalize('NFKC').toLocaleLowerCase('en-US')
-const displayText = value => String(value || '').replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n')
-  .replace(/\[([^\]|]+)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
-  .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
-export const visibleText = value => displayText(value).split(/\r?\n/).map(compact).join('\n').trim()
+const displayText = value => {
+  const str = String(value || '')
+  if (!str) return ''
+  if (!str.includes('\\') && !str.includes('[') && !str.includes('<')) return str
+  return str.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n')
+    .replace(/\[([^\]|]+)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
+    .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
+}
+export const visibleText = value => {
+  const rendered = displayText(value)
+  if (!rendered) return ''
+  if (!rendered.includes('\n') && !rendered.includes('\r')) return compact(rendered)
+  return rendered.split(/\r?\n/).map(compact).join('\n').trim()
+}
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const placeholders = /\{(\d+)(?::([^}]+))?\}|#/g
 const numeric = '([+-]?\\d+(?:\\.\\d+)?(?:[（(][+-]?\\d+(?:\\.\\d+)?[-–—][+-]?\\d+(?:\\.\\d+)?[）)])?)'
@@ -116,7 +132,7 @@ const categories = new Map(Object.entries({
   功能药剂: 'Utility Flasks', 功能藥劑: 'Utility Flasks', 暴击药剂: 'Critical Utility Flasks', 暴擊藥劑: 'Critical Utility Flasks',
   裂隙之石: 'Breachstones', 裂隙石: 'Breachstones', 裂痕石: 'Breachstones', 远征日志: 'Expedition Logbooks', 先祖秘藏日志: 'Expedition Logbooks', 探險日誌: 'Expedition Logbooks'
 }))
-const states = new Map(Object.entries({ 改造: 'Transfigured', 變異: 'Transfigured', 已腐化: 'Corrupted', 已汙染: 'Corrupted', 已污染: 'Corrupted', 二次腐化: 'Twice Corrupted', 二次汙染: 'Twice Corrupted', 二次污染: 'Twice Corrupted', 未鉴定: 'Unidentified', 未鑑定: 'Unidentified', 已复制: 'Mirrored', 已複製: 'Mirrored', 已分裂: 'Split', 分裂: 'Split', 分化: 'Split', 分裂物品: 'Split', 不可改变: 'Unmodifiable', 無法改變: 'Unmodifiable', 不可調整的: 'Unmodifiable', 已灌注: 'Imbued', 已注能: 'Imbued', 烫金传奇: 'Foil Unique', 貼模傳奇: 'Foil Unique' }))
+const states = new Map(Object.entries({ 改造: 'Transfigured', 變異: 'Transfigured', 已腐化: 'Corrupted', 已汙染: 'Corrupted', 已污染: 'Corrupted', 二次腐化: 'Twice Corrupted', 二次汙染: 'Twice Corrupted', 二次污染: 'Twice Corrupted', 未鉴定: 'Unidentified', 未鑑定: 'Unidentified', 已复制: 'Mirrored', 已複製: 'Mirrored', 已分裂: 'Split', 分裂: 'Split', 分化: 'Split', 分裂物品: 'Split', 不可改变: 'Unmodifiable', 無法改變: 'Unmodifiable', 不可調整的: 'Unmodifiable', 可通过限定通货调整: 'Modifiable with limited currency', 可透過限定通貨調整: 'Modifiable with limited currency', 已灌注: 'Imbued', 已注能: 'Imbued', 烫金传奇: 'Foil Unique', 貼模傳奇: 'Foil Unique' }))
 for (const [canonical, aliases] of Object.entries({
   Contracts: ['契约', '契約', '契約書'], Blueprints: ['蓝图', '藍圖'],
   'Heist Tools': ['赏金猎人工具', '劫盜工具'], 'Heist Cloaks': ['赏金猎人披风', '劫盜披風'],
@@ -140,6 +156,7 @@ function failure(code, message, lines = []) {
 
 function template(value) {
   const text = compact(value)
+  if (!text || (!text.includes('#') && !text.includes('{'))) return null
   const parts = []
   const tokens = []
   let cursor = 0
@@ -240,8 +257,20 @@ export function createLocalizationDictionary(entries = []) {
   const english = new Map()
   const englishPatterns = new Map()
   const tradeMatcherCache = new WeakMap()
-  const validated = entries.filter(entry => entry?.table && entry.id && entry.field && ['dat', 'stat'].includes(entry.kind) &&
-    (!entry.sourceHash || entry.sourceHash === sha256Hex(String(entry.en))))
+  const hashCache = new Map()
+  const hashOf = (text) => {
+    let digest = hashCache.get(text)
+    if (digest === undefined) {
+      digest = sha256Hex(text)
+      hashCache.set(text, digest)
+    }
+    return digest
+  }
+  const validated = entries.filter(entry => {
+    if (!entry?.table || !entry.id || !entry.field) return false
+    if (entry.kind !== 'dat' && entry.kind !== 'stat') return false
+    return !entry.sourceHash || entry.sourceHash === hashOf(String(entry.en))
+  })
   const modifierNames = new Set(validated.filter(entry => entry.kind === 'dat' && entry.field === 'Name' &&
     /(?:^|[/\\])mods(?:\.datc?64)?$/i.test(entry.table))
     .flatMap(entry => [entry.en, entry.cn, entry.tw]).filter(Boolean).map(value => compact(displayText(value))))

@@ -403,3 +403,61 @@ test('AnalysisRulesManager: ChaosRecipeError 业务异常不触发熔断', () =>
   )
   assert.equal(manager.getStatus().source, 'cloud')
 })
+
+test('AnalysisRulesManager: 旧版 1500ms 超时误熔断状态在启动时自动迁移自愈，且 resetToBuiltin 支持清除隔离黑名单', () => {
+  const userDataDir = createTempDir()
+  try {
+    const stateDir = path.join(userDataDir, 'analysis-rules')
+    fs.mkdirSync(stateDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(stateDir, 'state.json'),
+      JSON.stringify({
+        activeReleaseId: null,
+        etag: '"old-etag"',
+        quarantinedReleases: ['20261202-0955', '20261202-real-crash'],
+        lastCheckedAt: '2026-12-02T11:16:24.000Z',
+        lastError: 'Script execution timed out after 1500ms',
+        fallbackReason: '云端规则 20261202-0955 在执行 createLocalizationDictionary 时异常，已自动回退内置引擎：Script execution timed out after 1500ms'
+      }, null, 2)
+    )
+
+    const manager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.2.0',
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 2026120200, gameVersion: '3.30.0' },
+      logger: { info() {}, warn() {}, error() {} }
+    })
+    const initSnap = manager.init()
+    assert.equal(initSnap.status, 'idle')
+    assert.equal(initSnap.fallbackReason, null)
+    assert.equal(initSnap.lastError, null)
+    assert.equal(initSnap.quarantinedReleases.includes('20261202-0955'), false)
+    assert.equal(initSnap.quarantinedReleases.includes('20261202-real-crash'), true)
+
+    // 显式 resetToBuiltin({ clearQuarantine: true }) 清除所有隔离黑名单
+    const cleared = manager.resetToBuiltin({ clearQuarantine: true })
+    assert.deepEqual(cleared.quarantinedReleases, [])
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('AnalysisRulesManager: 熔断后不再把相同错误文案重复写入 lastError', () => {
+  const manager = new AnalysisRulesManager({
+    userDataDir: null,
+    builtinEngine: { visibleText: (v) => v },
+    builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.2.0', ruleSeq: 10, gameVersion: '3.30.0' },
+    logger: { warn() {}, error() {} }
+  })
+  manager.activeSource = 'cloud'
+  manager.activeManifest = { releaseId: '20261202-bad', ruleSeq: 11, gameVersion: '3.30.0', minAppVersion: '2.2.0', notes: '', createdAt: '2026-12-02T00:00:00.000Z' }
+  manager.activeEngine = {
+    visibleText: () => { throw new TypeError('boom') }
+  }
+
+  assert.equal(manager.call('visibleText', 'hello'), 'hello')
+  const snap = manager.getStatus()
+  assert.equal(snap.status, 'fallback')
+  assert.match(snap.fallbackReason || '', /boom/)
+  assert.equal(snap.lastError, null)
+})

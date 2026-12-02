@@ -39,6 +39,15 @@
           :disabled="busy || !available"
           @click="handleResetBuiltin"
         >切回内置规则</el-button>
+        <el-button
+          v-else-if="isFallback"
+          size="small"
+          plain
+          type="warning"
+          :loading="resetting || checking"
+          :disabled="busy || !available"
+          @click="handleRecoverFallback"
+        >解除熔断并重试</el-button>
       </div>
     </div>
     <p v-if="status.notes" class="analysis-rules-compact__notes" :title="status.notes">
@@ -53,10 +62,10 @@
       show-icon
     />
     <el-alert
-      v-if="status.lastError"
+      v-if="visibleLastError"
       class="analysis-rules-compact__alert"
       type="error"
-      :title="status.lastError"
+      :title="visibleLastError"
       :closable="false"
       show-icon
     />
@@ -98,8 +107,8 @@
             show-icon
           />
           <el-alert
-            v-if="status.lastError"
-            :title="status.lastError"
+            v-if="visibleLastError"
+            :title="visibleLastError"
             type="error"
             :closable="false"
             show-icon
@@ -119,6 +128,14 @@
               :disabled="busy || !available"
               @click="handleResetBuiltin"
             >切回内置规则</el-button>
+            <el-button
+              v-else-if="isFallback"
+              type="warning"
+              plain
+              :loading="resetting || checking"
+              :disabled="busy || !available"
+              @click="handleRecoverFallback"
+            >解除熔断并重试</el-button>
           </div>
         </div>
       </el-form-item>
@@ -185,6 +202,14 @@ const fallbackMessage = computed(() => (
     : '云端规则触发保护熔断，已自动切回安装包内置规则'
 ))
 
+const visibleLastError = computed(() => {
+  const err = String(status.value.lastError || '').trim()
+  if (!err) return ''
+  const reason = String(status.value.fallbackReason || '').trim()
+  if (reason && reason.includes(err)) return ''
+  return err
+})
+
 function formatDateTime(value) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? String(value || '') : date.toLocaleString('zh-CN', { hour12: false })
@@ -221,6 +246,24 @@ async function handleResetBuiltin() {
     ElMessage.success('已切回安装包内置分析规则')
   } catch (error) {
     ElMessage.error(error?.message || '切回内置规则失败')
+  }
+}
+
+async function handleRecoverFallback() {
+  try {
+    await store.resetToBuiltin({ clearQuarantine: true })
+    const next = await store.checkUpdate()
+    if (next?.lastError) {
+      ElMessage.error(next.lastError)
+      return
+    }
+    if (next?.source === 'cloud') {
+      ElMessage.success(`已重新加载云端分析规则 ${next.releaseId || `#${next.ruleSeq}`}`)
+    } else {
+      ElMessage.success('已清除熔断记录，当前使用安装包内置规则')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '解除熔断并重试失败')
   }
 }
 

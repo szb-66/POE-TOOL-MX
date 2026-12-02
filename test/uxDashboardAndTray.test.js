@@ -347,8 +347,9 @@ test('跨模块契约: TitleBar、首页快捷启动台、一键校准闭环与 
   assert.match(titleBar, /exile-open-command-palette/)
   assert.doesNotMatch(titleBar, /QuickCommandPalette/)
 
-  // 契约 2: TitleBar 胶囊 no-drag 与急停按钮
+  // 契约 2: TitleBar 胶囊 no-drag、不直接展示急停快捷键提示，弹窗内保留急停按钮
   assert.match(titleBar, /\.status-capsule\s*\{\s*-webkit-app-region: no-drag/)
+  assert.doesNotMatch(titleBar, /capsule-kbd/)
   assert.match(titleBar, /立即全部急停/)
   assert.match(titleBar, /刷新检测/)
 

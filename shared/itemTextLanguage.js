@@ -45,7 +45,8 @@ const states = Object.freeze({ Corrupted: '已腐化', 'Twice Corrupted': '二�
   'Synthesised Item': '忆境物品', 'Searing Exarch Item': '焚界者物品', 'Eater of Worlds Item': '灭界者物品',
   'Shaper Item': '塑界者物品', 'Elder Item': '裂界者物品', 'Crusader Item': '圣战者物品',
   'Redeemer Item': '救赎者物品', 'Hunter Item': '狩猎者物品', 'Warlord Item': '督军物品',
-  Transfigured: '改造', Unmodifiable: '不可改变', 'Cannot be modified': '不可改变' })
+  Transfigured: '改造', Unmodifiable: '不可改变', 'Cannot be modified': '不可改变',
+  'Modifiable with limited currency': '可通过限定通货调整' })
 
 const UNIDENTIFIED_STATE_RE = /^(?:未鉴定|未鑑定|Unidentified)$/i
 const UNIDENTIFIED_TIER_RE = /^(?:未鉴定|未鑑定|Unidentified)\s*[（(]\s*(?:(?:Tier|阶级|階級|等阶|等階|位阶|位階|階層|T)\s*[:：]?\s*([1-9]\d{0,2})|([1-9]\d{0,2})\s*[阶階])\s*[）)]$/i

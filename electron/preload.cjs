@@ -122,7 +122,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   analysisRules: {
     getStatus: () => ipcRenderer.invoke('analysis-rules:get-status'),
     checkUpdate: () => ipcRenderer.invoke('analysis-rules:check-update'),
-    resetBuiltin: () => ipcRenderer.invoke('analysis-rules:reset-builtin'),
+    resetBuiltin: (options) => ipcRenderer.invoke('analysis-rules:reset-builtin', options),
     onStatusChanged: (callback) => {
       const listener = (_event, status) => callback(status)
       ipcRenderer.on('analysis-rules:status-changed', listener)
@@ -491,6 +491,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPriceCheckOverlayState: () => ipcRenderer.invoke('price-check-overlay-state'),
   getPriceCheckErrorLog: () => ipcRenderer.invoke('price-check-error-log'),
   deletePriceCheckErrorLogEntry: (id) => ipcRenderer.invoke('price-check-error-log-delete', String(id || '')),
+  reportPriceCheckError: (entryId) => ipcRenderer.invoke('price-check-report-error', String(entryId || '')),
   getPriceCheckSelectionHabits: () => ipcRenderer.invoke('price-check-habits-get'),
   setPriceCheckHabitLearningEnabled: (enabled) => ipcRenderer.invoke('price-check-habits-set-enabled', Boolean(enabled)),
   setPriceCheckHabitPin: (payload) => ipcRenderer.invoke('price-check-habits-set-pin', payload),

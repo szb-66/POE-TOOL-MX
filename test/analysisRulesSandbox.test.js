@@ -229,3 +229,27 @@ test('sandbox: 真实 esbuild 打包产物在 vm 沙箱中与内置引擎跨 Rea
     builtinEngine.stripItemNameBasePrefixes('精良的 紫晶戒指')
   )
 })
+
+test('sandbox: 重型全量构建方法享有独立批处理超时，返回词典成员方法仍保持常规超时保护', () => {
+  const stubs = REQUIRED_ENGINE_EXPORTS.map((name) => `${name}: () => ({})`).join(',\n')
+  const code = `
+    globalThis.__ANALYSIS_ENGINE__ = {
+      ENGINE_API_VERSION: 1,
+      ${stubs},
+      createLocalizationDictionary: () => {
+        const end = Date.now() + 90;
+        while (Date.now() < end) {}
+        return {
+          resolve: () => { while (true) {} }
+        };
+      }
+    };
+  `
+  const engine = loadSandboxedAnalysisEngine({ code, timeoutMs: 40, heavyTimeoutMs: 500 })
+  const dict = engine.createLocalizationDictionary([])
+  assert.equal(typeof dict.resolve, 'function')
+  assert.throws(
+    () => dict.resolve('test'),
+    (error) => error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+  )
+})

@@ -22,8 +22,10 @@ export function registerAnalysisRulesHandlers(service, { ipcMain, BrowserWindow 
     await service.checkForUpdates({ manual: true })
     return service.getStatus()
   })
-  ipcMain.handle('analysis-rules:reset-builtin', async () => {
-    await service.resetToBuiltin()
+  ipcMain.handle('analysis-rules:reset-builtin', async (_event, options = {}) => {
+    await service.resetToBuiltin({
+      clearQuarantine: options?.clearQuarantine === true
+    })
     return service.getStatus()
   })
 

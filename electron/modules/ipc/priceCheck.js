@@ -1,10 +1,11 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { CHAOS_ERROR_CODES, serializeChaosError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../priceCheck/overlayFocus.js'
+import { reportPriceCheckError } from '../priceCheck/errorReport.js'
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerPriceCheckHandlers(service) {
+export function registerPriceCheckHandlers(service, { feedback = null } = {}) {
   const broadcastCatalog = (snapshot) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated', snapshot)
@@ -66,6 +67,20 @@ export function registerPriceCheckHandlers(service) {
   ipcMain.handle('price-check-catalog-retry', invoke(async () => broadcastCatalog(await service.refreshCatalog())))
   ipcMain.handle('price-check-error-log', invoke(() => service.getErrorLog()))
   ipcMain.handle('price-check-error-log-delete', invoke((id) => service.deleteErrorLogEntry(String(id || ''))))
+  ipcMain.handle('price-check-report-error', async (_event, entryId) => {
+    try {
+      return await reportPriceCheckError(service, feedback, entryId)
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: error?.code || 'FEEDBACK_SUBMIT_FAILED',
+          message: error?.message || '错误上报失败，请稍后重试',
+          details: {}
+        }
+      }
+    }
+  })
   ipcMain.handle('price-check-habits-get', invoke(() => service.getSelectionHabits()))
   ipcMain.handle('price-check-habits-set-enabled', invoke((enabled) => service.setSelectionHabitLearningEnabled(Boolean(enabled))))
   ipcMain.handle('price-check-habits-set-pin', invoke((payload) => service.setSelectionHabitPin(payload || {})))

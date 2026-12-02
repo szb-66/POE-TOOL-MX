@@ -343,7 +343,34 @@
       </section>
 
       <div v-if="state.status === 'loading'" class="state-message" aria-live="polite">正在查询官方挂单…</div>
-      <div v-else-if="state.status === 'error'" class="state-message error" role="alert">{{ stateErrorText }}<small v-if="state.error?.code !== 'RATE_LIMITED'" class="error-feedback-hint">如遇新物品或词缀无法解析，可在主窗口「查价 → 错误记录」中一键反馈此物品，或检查分析规则热更新。</small></div>
+      <div v-else-if="state.status === 'error'" class="state-message error error-state-card" role="alert">
+        <div class="error-state-text">{{ stateErrorText }}</div>
+        <div v-if="canReportError" class="error-report-actions">
+          <button
+            type="button"
+            class="report-error-btn"
+            :class="{ reported: Boolean(reportedFeedbackId), reporting: reportingError }"
+            :disabled="props.previewMode || reportingError || Boolean(reportedFeedbackId)"
+            :title="props.previewMode ? '预览模式不会发起真实上报' : (reportedFeedbackId ? '本次错误已上报' : '自动附带物品原文与错误详情一键上报')"
+            @click="reportCurrentError"
+          >
+            <svg v-if="reportedFeedbackId" class="report-error-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.2 8.4L6.4 11.6L12.8 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <svg v-else class="report-error-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 11.2V3.2M8 3.2L4.8 6.4M8 3.2L11.2 6.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M2.8 11.8V12.6C2.8 13.1 3.2 13.5 3.7 13.5H12.3C12.8 13.5 13.2 13.1 13.2 12.6V11.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+            </svg>
+            <span>{{ reportButtonText }}</span>
+          </button>
+          <span v-if="reportedFeedbackId" class="error-report-id">编号 {{ reportedFeedbackId }}</span>
+        </div>
+        <div v-if="reportErrorFailure" class="error-report-failure">{{ reportErrorFailure }}</div>
+        <small v-if="canReportError" class="error-feedback-hint">
+          <template v-if="reportedFeedbackId">感谢反馈！可在主窗口「设置 → 问题反馈」查看处理进展。</template>
+          <template v-else>一键上报将自动附带物品原文、错误码与分析规则版本，无需切出游戏。</template>
+        </small>
+      </div>
       <div v-if="actionError" class="state-message error" role="alert">{{ actionError }}</div>
       <div v-if="rateLimitText" class="warning rate-limit-warning" role="alert">{{ rateLimitText }}</div>
 
@@ -495,11 +522,16 @@ const priceCheckShortcutText = computed(() => (
 ))
 const busy = ref(false)
 const openingOfficial = ref(false)
+const reportingError = ref(false)
+const reportErrorFailure = ref('')
+const localReportedFeedbackId = ref('')
 const actionError = ref('')
 const copiedListingId = ref(null)
 let copiedResetTimer = null
-watch(() => [state.value?.status, state.value?.result?.queryId], () => {
+watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message], () => {
   actionError.value = ''
+  reportErrorFailure.value = ''
+  localReportedFeedbackId.value = ''
   copiedListingId.value = null
   clearTimeout(copiedResetTimer)
   copiedResetTimer = null
@@ -557,14 +589,47 @@ function formatRateLimit(error) {
     ? `官方接口限制请求频率，请在 ${Math.max(0, Math.ceil(retryAfter))} 秒后重试`
     : '官方接口限制请求频率，但未提供恢复时间'
 }
+const NON_REPORTABLE_ERROR_CODES = new Set(['RATE_LIMITED', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED'])
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : state.value?.error?.message || '')
+const canReportError = computed(() => {
+  if (state.value?.status !== 'error') return false
+  const code = String(state.value?.error?.code || '')
+  return !NON_REPORTABLE_ERROR_CODES.has(code)
+})
+const reportedFeedbackId = computed(() => (
+  String(localReportedFeedbackId.value || state.value?.reportedFeedbackId || '')
+))
+const reportButtonText = computed(() => {
+  if (reportingError.value) return '正在上报错误…'
+  if (reportedFeedbackId.value) return '已上报错误'
+  if (reportErrorFailure.value) return '重试上报错误'
+  return '一键上报错误'
+})
 const overlayRulesText = computed(() => {
   const info = normalizeAnalysisRulesInfo(state.value?.rules)
   return info ? formatAnalysisRulesTag(info) : ''
 })
 const rateLimitText = computed(() => formatRateLimit(state.value?.rateLimit))
+
+async function reportCurrentError() {
+  if (props.previewMode || reportingError.value || reportedFeedbackId.value) return
+  reportingError.value = true
+  reportErrorFailure.value = ''
+  try {
+    const response = await electronApi.priceCheck.reportError(state.value?.errorEntryId || '')
+    if (!response?.success) {
+      reportErrorFailure.value = response?.error?.message || response?.error || '错误上报失败，请稍后重试'
+      return
+    }
+    localReportedFeedbackId.value = String(response.data?.feedbackId || '已提交')
+  } catch (error) {
+    reportErrorFailure.value = error?.message || '错误上报失败，请检查网络后重试'
+  } finally {
+    reportingError.value = false
+  }
+}
 
 watch(() => state.value?.options, (options) => {
   if (options) Object.assign(queryOptions, options)
@@ -1351,8 +1416,20 @@ button:disabled { opacity: .45; cursor: default; }
 .copy.copied:hover:not(:disabled) { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); }
 .load-more { display: block; margin: 7px auto; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
-.error-feedback-hint { display: block; margin-top: 6px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-md); background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-1)); }
+.error-state-text { color: color-mix(in srgb, var(--warning-color) 82%, white); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.error-report-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.report-error-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 16px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 700; box-shadow: 0 2px 10px color-mix(in srgb, var(--brand-color) 32%, transparent); transition: background-color .15s ease, border-color .15s ease, transform .1s ease; }
+.report-error-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--brand-color) 86%, white); border-color: color-mix(in srgb, var(--brand-color) 86%, white); color: var(--brand-on-color); }
+.report-error-btn:active:not(:disabled) { transform: translateY(1px); }
+.report-error-btn.reported,
+.report-error-btn.reported:disabled { opacity: 1; background: color-mix(in srgb, var(--success-color) 18%, var(--surface-1)); border-color: color-mix(in srgb, var(--success-color) 72%, var(--border-base)); color: var(--success-color); box-shadow: none; cursor: default; }
+.report-error-icon { width: 14px; height: 14px; flex: 0 0 auto; }
+.error-report-id { padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--success-color) 45%, var(--border-base)); border-radius: 999px; background: color-mix(in srgb, var(--success-color) 12%, var(--surface-1)); color: var(--success-color); font-family: var(--font-numeric); font-size: 11px; }
+.error-report-failure { color: color-mix(in srgb, var(--danger-color) 88%, white); font-size: 11px; line-height: 1.45; }
+.error-feedback-hint { display: block; margin-top: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
 .error, .warning { color: color-mix(in srgb, var(--warning-color) 78%, white); padding: 5px 0; }
+.state-message.error.error-state-card { padding: 14px 14px 12px; }
 .catalog-warning { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .catalog-warning button { flex: 0 0 auto; padding: 3px 7px; }
 .catalog-status { color: var(--text-secondary); text-align: center; font-size: 10px; }

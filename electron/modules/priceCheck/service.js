@@ -255,6 +255,8 @@ export class PriceCheckService {
     this.dcRate = null
     this.dcRateAttemptedAt = 0
     this.dcRatePending = null
+    this.lastRecordedErrorId = ''
+    this.reportedErrorFeedbackIds = new Map()
     this.runtime = { enabled: false, league: '', shortcut: '', options: this.callRule('sanitizePriceCheckOptions') }
     this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
@@ -332,8 +334,12 @@ export class PriceCheckService {
       catalog: this.catalogStatus,
       rules: context.rules ?? this.analysisRules?.getVersionSummary?.() ?? null
     })
+    if (entry?.id) this.lastRecordedErrorId = entry.id
     try {
-      if (error && typeof error === 'object') error.priceCheckErrorLogged = true
+      if (error && typeof error === 'object') {
+        error.priceCheckErrorLogged = true
+        if (entry?.id) error.priceCheckErrorEntryId = entry.id
+      }
     } catch { /* 冻结的错误对象不影响记录 */ }
     return entry
   }
@@ -346,8 +352,37 @@ export class PriceCheckService {
     })
   }
 
+  getErrorLogEntry(id = '') {
+    const entry = this.errorLog?.get?.(id || this.lastRecordedErrorId || '') || null
+    if (!entry) return null
+    return {
+      entry,
+      appVersion: this.appVersion,
+      server: this.client?.server?.label || '',
+      rules: this.analysisRules?.getVersionSummary?.() || null
+    }
+  }
+
+  getReportedFeedbackId(entryId = '') {
+    const id = String(entryId || '')
+    return id ? (this.reportedErrorFeedbackIds.get(id) || '') : ''
+  }
+
+  markErrorReported(entryId, feedbackId) {
+    const id = String(entryId || '')
+    const normalizedFeedbackId = String(feedbackId || '')
+    if (!id || !normalizedFeedbackId) return
+    this.reportedErrorFeedbackIds.set(id, normalizedFeedbackId)
+    const currentOverlay = this.overlay?.getState?.()
+    if (currentOverlay?.status === 'error' && currentOverlay.errorEntryId === id) {
+      this.updateOverlay({ reportedFeedbackId: normalizedFeedbackId })
+    }
+  }
+
   deleteErrorLogEntry(id) {
     this.errorLog.remove(id)
+    this.reportedErrorFeedbackIds.delete(String(id || ''))
+    if (this.lastRecordedErrorId === String(id || '')) this.lastRecordedErrorId = ''
     return this.getErrorLog()
   }
 
@@ -415,8 +450,20 @@ export class PriceCheckService {
 
   overlaySnapshot(snapshot = {}) {
     const rules = this.analysisRules?.getVersionSummary?.()
+    const errorMeta = {}
+    if (snapshot.status === 'error') {
+      const errorEntryId = snapshot.errorEntryId !== undefined
+        ? String(snapshot.errorEntryId || '')
+        : String(this.lastRecordedErrorId || '')
+      errorMeta.errorEntryId = errorEntryId
+      errorMeta.reportedFeedbackId = snapshot.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
+    } else if (snapshot.status !== undefined) {
+      errorMeta.errorEntryId = ''
+      errorMeta.reportedFeedbackId = ''
+    }
     return {
       ...snapshot,
+      ...errorMeta,
       shortcut: this.runtime.shortcut,
       ...(rules ? { rules } : {})
     }
@@ -534,6 +581,7 @@ export class PriceCheckService {
         ...this.latest,
         status: 'error',
         error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
+        errorEntryId: error?.priceCheckErrorEntryId || '',
         catalog: this.catalogStatus,
         auth: this.auth.getStatus(),
         league: request?.league
@@ -929,7 +977,12 @@ export class PriceCheckService {
           result: null, rawEntries: [], remainingResultIds: [], updatedAt: new Date().toISOString()
         }
       }
-      this.updateOverlay({ status: 'error', error: errorSnapshot(error), auth: this.auth.getStatus() })
+      this.updateOverlay({
+        status: 'error',
+        error: errorSnapshot(error),
+        errorEntryId: error?.priceCheckErrorEntryId || '',
+        auth: this.auth.getStatus()
+      })
       throw error
     }
   }

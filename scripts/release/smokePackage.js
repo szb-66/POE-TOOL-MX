@@ -43,7 +43,9 @@ const required = [
     'src/assets/scripts/chart_mods_probe.py',
     'src/assets/scripts/poe_runtime_common.py',
     'src/assets/images/sanctum-calibration/**/*',
-    'electron/assets/sanctum/currency/**/*'
+    'electron/assets/sanctum/currency/**/*',
+    'electron/modules/pobAdvisor/host/**/*',
+    'electron/modules/pobAdvisor/lua/**/*'
   ], { cwd: projectRoot }).map(file => path.join(resourcesRoot, 'app.asar.unpacked', file))
 ]
 const missing = required.filter((filePath) => !existsSync(filePath))

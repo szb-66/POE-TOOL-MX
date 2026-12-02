@@ -7,7 +7,7 @@ const READ_ONLY_CHANNELS = new Set([
   'chaos-recipe-list-tabs', 'chaos-recipe-refresh', 'chaos-recipe-get-snapshot', 'chaos-recipe-automation-status',
   'price-check-status', 'price-check-text', 'price-check-catalog-retry', 'price-check-settings-update',
   'price-check-rerun', 'price-check-load-more', 'price-check-load-distribution', 'price-check-resolve-identity',
-  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-overlay-state',
+  'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-overlay-state', 'price-check-report-error',
   'crafting-get-status', 'crafting-list-categories', 'crafting-search-bases', 'crafting-search-modifiers',
   'crafting-search-modifier-catalog', 'crafting-search-affix-suggestions', 'crafting-search-affix-aliases',
   'crafting-search-eldritch-implicit-suggestions', 'crafting-resolve-cross-server-conditions',

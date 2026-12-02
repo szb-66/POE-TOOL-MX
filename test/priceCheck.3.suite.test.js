@@ -375,7 +375,7 @@ test('查价加载、错误和限流反馈位于搜索按钮下方的结果区�
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
   const actionIndex = view.indexOf('class="action-row"')
   const loadingIndex = view.indexOf('<div v-if="state.status === \'loading\'" class="state-message"')
-  const errorIndex = view.indexOf('<div v-else-if="state.status === \'error\'" class="state-message error"')
+  const errorIndex = view.indexOf('<div v-else-if="state.status === \'error\'" class="state-message error')
   const rateLimitIndex = view.indexOf('<div v-if="rateLimitText" class="warning rate-limit-warning"')
   const resultIndex = view.indexOf('<section v-if="state.result" class="results">')
 
@@ -386,7 +386,7 @@ test('查价加载、错误和限流反馈位于搜索按钮下方的结果区�
   assert.ok(rateLimitIndex < resultIndex)
   assert.doesNotMatch(view.slice(0, actionIndex), /state\.status === 'loading'|state\.status === 'error'|rateLimitText/)
   assert.match(view, /class="state-message" aria-live="polite">正在查询官方挂单…/)
-  assert.match(view, /class="state-message error" role="alert">\{\{ stateErrorText \}\}/)
+  assert.match(view, /class="state-message error error-state-card" role="alert">[\s\S]*?\{\{ stateErrorText \}\}/)
   assert.match(view, /class="warning rate-limit-warning" role="alert">\{\{ rateLimitText \}\}/)
   assert.match(view, /stateErrorText[\s\S]*RATE_LIMITED/)
   assert.match(view, /rateLimitText = computed\(\(\) => formatRateLimit/)

@@ -341,8 +341,8 @@ export function parseItemInfo(clipboardText) {
     isItemNoteLine(text) ||
     isClusterJewelDescriptionLine(text) ||
     /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(text) ||
-    /^(?:仅能使用|僅能使用)/.test(text) ||
-    /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|You can only have|This item can be used)/.test(text)
+    /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整)/.test(text) ||
+    /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable with limited currency|You can only have|This item can be used)/.test(text)
   const isExplanationLine = (text) => /^[（(].*[）)]$/.test(text)
   const itemStateLines = new Set(['已腐化', '二次腐化', '二次汙染', '二次污染', 'Twice Corrupted', '未鉴定', '不可改变', '不可調整的', '已复制', '镜像复制', '已分裂', '分裂', '分化', '分裂物品',
     '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'Fractured Item', '烫金传奇', '貼模傳奇', 'Foil Unique'])
