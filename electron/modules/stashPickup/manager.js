@@ -35,7 +35,7 @@ function terminate(child, pendingStops = null) {
 }
 
 export class StashPickupManager {
-  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange }) {
+  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange, localizationRuntime = null, analysisRules = null }) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.getMainWindow = getMainWindow
@@ -44,6 +44,8 @@ export class StashPickupManager {
     this.interfaceDetection = interfaceDetection
     this.automationLock = automationLock
     this.onStatusChange = onStatusChange
+    this.localizationRuntime = localizationRuntime
+    this.analysisRules = analysisRules
     this.runtime = { enabled: false, calibration: {}, operationDelayMs: OPERATION_DELAY.default }
     this.child = null
     this.pendingStops = new Set()
@@ -99,6 +101,8 @@ export class StashPickupManager {
 
   writeConfig() {
     const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'stash_pickup_config.json')
+    const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
+    const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
     fs.writeFileSync(configPath, JSON.stringify({
       calibration: this.runtime.calibration || {},
       layout_confidence: 1.15,
@@ -107,6 +111,8 @@ export class StashPickupManager {
       enable_border_boost: true,
       abort_on_uncertain: false,
       item_footprints: itemFootprintRegistry.snapshot(),
+      ...(localizationSnapshot ? { localizationSnapshot } : {}),
+      ...(pythonRules ? { pythonRules } : {}),
       ...pythonAutomationTiming(this.runtime)
     }, null, 2), 'utf8')
     return configPath

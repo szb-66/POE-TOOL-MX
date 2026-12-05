@@ -26,6 +26,8 @@ SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
+from poe_runtime_common import normalized_copied_item_name
+
 
 CURRENCY_TEXT = {"混沌石": "chaos", "神圣石": "divine"}
 CURRENCY_NAME = {value: key for key, value in CURRENCY_TEXT.items()}
@@ -105,11 +107,30 @@ def normalize_text(value):
     return "".join(unicodedata.normalize("NFKC", str(value or "")).split()).casefold()
 
 
+def normalize_currency_text(value, decoration_rules=None):
+    return normalize_text(
+        normalized_copied_item_name(
+            value,
+            strip_fullwidth_brackets=True,
+            decoration_rules=decoration_rules,
+        )
+    )
+
+
+def _language_decoration_rules(language=None):
+    if isinstance(language, dict):
+        rules = language.get("decorationRules")
+        if isinstance(rules, dict):
+            return rules
+    return None
+
+
 def currency_text_map(language=None):
+    decoration_rules = _language_decoration_rules(language)
     result = {}
     for code, aliases in (language or DEFAULT_LANGUAGE)["currencies"].items():
         for alias in aliases:
-            key = normalize_text(alias)
+            key = normalize_currency_text(alias, decoration_rules=decoration_rules)
             if key in result and result[key] != code:
                 raise PageAbort("currency_ocr_uncertain")
             result[key] = code
@@ -184,30 +205,32 @@ def ocr_image(image_or_path, offset=(0, 0), scale=1.0):
     return _unpack_ocr(_ocr_engine()(target), offset, scale_xy)
 
 
-def _unique_exact(candidates, expected, reason_code, min_score=MIN_OCR_SCORE):
-    expected = {normalize_text(value) for value in (expected if isinstance(expected, (list, tuple)) else [expected])}
+def _unique_exact(candidates, expected, reason_code, min_score=MIN_OCR_SCORE, normalizer=normalize_text):
+    expected = {normalizer(value) for value in (expected if isinstance(expected, (list, tuple)) else [expected])}
     matches = [candidate for candidate in candidates
-               if normalize_text(candidate.get("text")) in expected and float(candidate.get("score", 0)) >= min_score]
+               if normalizer(candidate.get("text")) in expected and float(candidate.get("score", 0)) >= min_score]
     if len(matches) != 1:
         raise ItemSkip(reason_code)
     return matches[0]
 
 
 def select_unique_currency(candidates, min_score=MIN_OCR_SCORE, language=None):
+    decoration_rules = _language_decoration_rules(language)
     names = currency_text_map(language)
     matches = [candidate for candidate in candidates
-               if normalize_text(candidate.get("text")) in names
+               if normalize_currency_text(candidate.get("text"), decoration_rules=decoration_rules) in names
                and float(candidate.get("score", 0)) >= min_score]
     if len(matches) != 1:
         raise ItemSkip("currency_ocr_uncertain")
-    return names[normalize_text(matches[0]["text"])]
+    return names[normalize_currency_text(matches[0]["text"], decoration_rules=decoration_rules)]
 
 
 def find_dropdown_currencies(candidates, min_score=MIN_OCR_SCORE, language=None):
+    decoration_rules = _language_decoration_rules(language)
     names = currency_text_map(language)
-    return sorted({names[normalize_text(candidate.get("text"))]
+    return sorted({names[normalize_currency_text(candidate.get("text"), decoration_rules=decoration_rules)]
                    for candidate in candidates
-                   if normalize_text(candidate.get("text")) in names
+                   if normalize_currency_text(candidate.get("text"), decoration_rules=decoration_rules) in names
                    and float(candidate.get("score", 0)) >= min_score})
 
 
@@ -289,7 +312,7 @@ def identify_copied_item(copied_text):
     return {"itemName": best_effort_item_name(normalized)}
 
 
-def parse_item_header(copied_text, aliases=None):
+def parse_item_header(copied_text, aliases=None, decoration_rules=None):
     lines = [line.strip() for line in str(copied_text or "").splitlines() if line.strip()]
     lines = [unicodedata.normalize("NFKC", line) for line in lines]
     category_index = next((index for index, line in enumerate(lines)
@@ -299,12 +322,22 @@ def parse_item_header(copied_text, aliases=None):
     if category_index < 0 or rarity_index < 0:
         return None
     category = lines[category_index].split(":", 1)[1].strip()
+    rarity_value = lines[rarity_index].split(":", 1)[1].strip()
+    is_currency_item = (
+        rarity_value.casefold() in ("通货", "通貨", "currency")
+        or category.casefold() in ("可堆叠通货", "可堆疊通貨", "stackable currency")
+    )
     header = []
     for line in lines[rarity_index + 1:]:
         if re.fullmatch(r"-{3,}", line):
             break
         if ":" not in line:
-            header.append(line)
+            cleaned = normalized_copied_item_name(
+                line,
+                strip_fullwidth_brackets=is_currency_item,
+                decoration_rules=decoration_rules,
+            )
+            header.append(cleaned or line)
     if not category or not header:
         return None
     base_name = header[1] if len(header) > 1 else header[0]
@@ -1285,8 +1318,11 @@ class GameAdapter:
     def _price_context_from_candidates(self, candidates):
         title = _unique_exact(candidates, self.anchor("priceTitle"), "price_window_anchor_missing", 0.75)
         submit = _unique_exact(candidates, self.anchor("submit"), "submit_anchor_missing", 0.75)
+        lang = self.language()
+        decoration_rules = _language_decoration_rules(lang)
+        currency_normalizer = lambda value: normalize_currency_text(value, decoration_rules=decoration_rules)
         all_currency_candidates = [candidate for candidate in candidates
-                                   if normalize_text(candidate.get("text")) in currency_text_map(self.language())]
+                                   if currency_normalizer(candidate.get("text")) in currency_text_map(lang)]
         title_rect = _box_rect(title["box"])
         submit_rect = _box_rect(submit["box"])
         submit_h = max(1.0, submit_rect["bottom"] - submit_rect["top"])
@@ -1304,9 +1340,14 @@ class GameAdapter:
                     and dialog_left <= cx < submit_rect["left"]):
                 row_currency_candidates.append(candidate)
         currency_candidates = row_currency_candidates or all_currency_candidates
-        currency = select_unique_currency(currency_candidates, language=self.language())
+        currency = select_unique_currency(currency_candidates, language=lang)
         currency_text = self.currency_aliases(currency)
-        currency_candidate = _unique_exact(currency_candidates, currency_text, "currency_ocr_uncertain")
+        currency_candidate = _unique_exact(
+            currency_candidates,
+            currency_text,
+            "currency_ocr_uncertain",
+            normalizer=currency_normalizer,
+        )
         context = {
             "candidates": candidates,
             "title": title,
@@ -1388,10 +1429,18 @@ class GameAdapter:
         title = _unique_exact(candidates, self.anchor("priceTitle"), "price_window_anchor_missing", 0.75)
         if not self._layout_anchor_matches(title, layout["title"]):
             raise ItemSkip("price_window_layout_changed")
+        lang = self.language()
+        decoration_rules = _language_decoration_rules(lang)
+        currency_normalizer = lambda value: normalize_currency_text(value, decoration_rules=decoration_rules)
         currency_candidates = [candidate for candidate in candidates
-                               if normalize_text(candidate.get("text")) in currency_text_map(self.language())]
-        currency = select_unique_currency(currency_candidates, language=self.language())
-        candidate = _unique_exact(currency_candidates, self.currency_aliases(currency), "currency_ocr_uncertain")
+                               if currency_normalizer(candidate.get("text")) in currency_text_map(lang)]
+        currency = select_unique_currency(currency_candidates, language=lang)
+        candidate = _unique_exact(
+            currency_candidates,
+            self.currency_aliases(currency),
+            "currency_ocr_uncertain",
+            normalizer=currency_normalizer,
+        )
         if not self._layout_anchor_matches(candidate, layout["currency"], currency=True):
             raise ItemSkip("price_window_layout_changed")
         return {"title": title, "currency": candidate, "currencyCode": currency,
@@ -1585,22 +1634,31 @@ class GameAdapter:
     def recognize_current_currency(self, force_refresh=False):
         context = self.price_context()
         if force_refresh or not context.get("currencyCode"):
+            lang = self.language()
+            decoration_rules = _language_decoration_rules(lang)
+            currency_normalizer = lambda value: normalize_currency_text(value, decoration_rules=decoration_rules)
             candidates = self.capture_ocr(self._currency_region(context))
-            currency = select_unique_currency(candidates, language=self.language())
+            currency = select_unique_currency(candidates, language=lang)
             currency_text = self.currency_aliases(currency)
-            currency_candidate = _unique_exact(candidates, currency_text, "currency_ocr_uncertain")
+            currency_candidate = _unique_exact(
+                candidates,
+                currency_text,
+                "currency_ocr_uncertain",
+                normalizer=currency_normalizer,
+            )
             context = {**context, "currency": currency_candidate, "currencyCode": currency}
             self._price_context = context
             self._price_window_open_observation = True
         return context["currencyCode"]
 
-    def _match_dropdown_options(self, candidates, selector_rect, expected):
+    def _match_dropdown_options(self, candidates, selector_rect, expected, decoration_rules=None):
         selector_width = max(1.0, selector_rect["right"] - selector_rect["left"])
         selector_height = max(1.0, selector_rect["bottom"] - selector_rect["top"])
         selector_cy = (selector_rect["top"] + selector_rect["bottom"]) / 2.0
         dropdown = []
         for candidate in candidates:
-            if normalize_text(candidate.get("text")) not in expected or float(candidate.get("score", 0)) < MIN_OCR_SCORE:
+            if (normalize_currency_text(candidate.get("text"), decoration_rules=decoration_rules) not in expected
+                    or float(candidate.get("score", 0)) < MIN_OCR_SCORE):
                 continue
             rect = _box_rect(candidate["box"])
             cy = (rect["top"] + rect["bottom"]) / 2.0
@@ -1622,11 +1680,12 @@ class GameAdapter:
         self.click(_box_center(context["currency"]["box"]))
         dropdown_region = self._currency_dropdown_region(context)
         candidates = self.capture_ocr(dropdown_region)
-        expected = {normalize_text(value) for value in self.currency_aliases(currency)}
-        dropdown = self._match_dropdown_options(candidates, selector_rect, expected)
+        decoration_rules = _language_decoration_rules(self.language())
+        expected = {normalize_currency_text(value, decoration_rules=decoration_rules) for value in self.currency_aliases(currency)}
+        dropdown = self._match_dropdown_options(candidates, selector_rect, expected, decoration_rules=decoration_rules)
         if len(dropdown) != 1 and getattr(self, "_last_ocr_was_downscaled", False):
             candidates = self._capture_ocr_native(dropdown_region)
-            dropdown = self._match_dropdown_options(candidates, selector_rect, expected)
+            dropdown = self._match_dropdown_options(candidates, selector_rect, expected, decoration_rules=decoration_rules)
         if len(dropdown) != 1:
             raise ItemSkip("currency_option_uncertain")
         self.click(_box_center(dropdown[0]["box"]))
@@ -1994,7 +2053,12 @@ def run_repricing(config, adapter, preflight_done=False):
             probe_cache[candidate_key] = ""
             emit("progress", processed=processed, total=total)
             continue
-        parsed_item = parse_item_header(copied, (config.get("runtime_language") or {}).get("itemBaseAliases"))
+        runtime_lang = config.get("runtime_language") or {}
+        parsed_item = parse_item_header(
+            copied,
+            runtime_lang.get("itemBaseAliases"),
+            decoration_rules=_language_decoration_rules(runtime_lang),
+        )
         item_name = best_effort_item_name(copied)
         original_identity = normalize_item_identity(copied)
         footprint = resolve_item_footprint(parsed_item, item_footprints)

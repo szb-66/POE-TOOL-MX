@@ -1,4 +1,4 @@
-const parameters = /\{(\d+)(?::([^}]+))?\}|#/g
+const parameters = /\{(\d*)(?::([^}]+))?\}|#/g
 const singularize = value => value.replace(/\b([A-Za-z]{2,})s\b/g, '$1')
 
 export function statNumber(value) {
@@ -23,9 +23,33 @@ function metadata(entry) {
 }
 
 function conditionTokens(condition, count) {
-  const tokens = String(condition).trim().split(/\s+/)
+  const tokens = String(condition).trim().split(/\s+/).map(token => token.replace(/^(-?\d+(?:\.\d+)?\|-?\d+(?:\.\d+)?)#$/, '$1'))
   const supported = token => /^(?:#|!?-?\d+(?:\.\d+)?)$/.test(token) || /^(?:#|-?\d+(?:\.\d+)?)\|(?:#|-?\d+(?:\.\d+)?)$/.test(token)
   return tokens.length === count && tokens.every(supported) ? tokens : null
+}
+
+function tokenSpecificity(token) {
+  if (token === '#') return 0
+  if (token.startsWith('!')) return 1
+  if (token.includes('|')) {
+    const [low, high] = token.split('|')
+    return (low === '#' || high === '#') ? 1 : 2
+  }
+  return 3
+}
+
+// PoE .csd files occasionally place a broad fallback variant (e.g. `#` or `1|#`)
+// before a narrower constant/opposite-sign variant (e.g. `100` or `#|-1`).
+function isBroadFallback(previousTokens, ownTokens) {
+  if (!previousTokens || !ownTokens || previousTokens.length !== ownTokens.length) return false
+  let strictlyBroader = false
+  for (let index = 0; index < previousTokens.length; index++) {
+    const prevRank = tokenSpecificity(previousTokens[index])
+    const ownRank = tokenSpecificity(ownTokens[index])
+    if (prevRank > ownRank) return false
+    if (prevRank < ownRank) strictlyBroader = true
+  }
+  return strictlyBroader
 }
 
 function matches(token, value) {
@@ -54,23 +78,39 @@ function rawNumbers(captured, handlers) {
   const transforms = []
   for (let index = 0; index < tokens.length; index++) {
     const handler = tokens[index]
-    if (handler === 'reminderstring') { index++; continue }
+    if (handler === 'reminderstring' || handler === 'canonical_stat') { index++; continue }
     if (['canonical_line', 'markup'].includes(handler)) continue
     const position = Number(tokens[++index]) - 1
     if (!Number.isInteger(position) || position < 0) return null
-    let factor
+    let factor = 1
+    let offset = 0
     if (handler === 'negate') factor = -1
     else if (handler === 'double') factor = 0.5
     else if (handler === 'negate_and_double') factor = -0.5
+    else if (handler === 'divide_by_one_hundred_and_negate') factor = -100
+    else if (handler === 'divide_by_one_thousand') factor = 1000
     else if (/^divide_by_one_hundred(?:_|$)/.test(handler)) factor = 100
+    else if (handler === 'divide_by_twenty') factor = 20
+    else if (handler === 'divide_by_twelve') factor = 12
     else if (/^divide_by_ten(?:_|$)/.test(handler)) factor = 10
+    else if (handler === 'divide_by_six') factor = 6
+    else if (handler === 'divide_by_five') factor = 5
+    else if (handler === 'divide_by_two_0dp') factor = 2
+    else if (handler === 'milliseconds_to_seconds_halved') factor = 2000
     else if (/^milliseconds_to_seconds(?:_|$)/.test(handler)) factor = 1000
+    else if (handler === 'deciseconds_to_seconds') factor = 10
     else if (handler === 'per_minute_to_per_second') factor = 60
     else if (handler === 'locations_to_metres') factor = 10
+    else if (handler === 'multiply_by_ten') factor = 0.1
+    else if (handler === 'multiply_by_one_hundred') factor = 0.01
+    else if (handler === 'times_twenty') factor = 0.05
+    else if (handler === 'plus_two_hundred') offset = -200
     else return null
-    transforms.push({ position, factor })
+    transforms.push({ position, factor, offset })
   }
-  for (const { position, factor } of transforms.reverse()) if (result.has(position)) result.set(position, result.get(position) * factor)
+  for (const { position, factor, offset } of transforms.reverse()) {
+    if (result.has(position)) result.set(position, (result.get(position) + offset) * factor)
+  }
   return result
 }
 
@@ -89,7 +129,9 @@ export function statVariantApplies(entry, captured = new Map()) {
   const applicable = evaluate(own, values)
   if (applicable !== true) return applicable
   for (const previous of info.variants.slice(0, info.index)) {
-    const selected = evaluate(conditionTokens(previous.condition, info.ids.length), values)
+    const prevTokens = conditionTokens(previous.condition, info.ids.length)
+    if (isBroadFallback(prevTokens, own)) continue
+    const selected = evaluate(prevTokens, values)
     if (selected === true) return false
     if (selected === null) return null
   }
@@ -155,7 +197,7 @@ function numericTransformSignature(handlers) {
   const scale = []
   for (let index = 0; index < tokens.length; index++) {
     const handler = tokens[index]
-    if (handler === 'reminderstring') {
+    if (handler === 'reminderstring' || handler === 'canonical_stat') {
       if (++index >= tokens.length) return null
       continue
     }
@@ -165,7 +207,8 @@ function numericTransformSignature(handlers) {
     if (handler === 'negate') sign *= -1
     else if (handler === 'double') scale.push('double')
     else if (handler === 'negate_and_double') { sign *= -1; scale.push('double') }
-    else if (/^(?:divide_by_one_hundred(?:_|$)|divide_by_ten(?:_|$)|divide_by_two_0dp$|divide_by_twelve$|milliseconds_to_seconds(?:_|$)|per_minute_to_per_second$|locations_to_metres$)/.test(handler)) {
+    else if (handler === 'divide_by_one_hundred_and_negate') { sign *= -1; scale.push('divide_by_one_hundred') }
+    else if (/^(?:divide_by_one_thousand$|divide_by_one_hundred(?:_|$)|divide_by_twenty$|divide_by_twelve$|divide_by_ten(?:_|$)|divide_by_six$|divide_by_five$|divide_by_two_0dp$|deciseconds_to_seconds$|milliseconds_to_seconds(?:_|$)|per_minute_to_per_second$|locations_to_metres$|multiply_by_ten$|multiply_by_one_hundred$|times_twenty$)/.test(handler)) {
       scale.push(handler)
     } else return null
   }
@@ -219,7 +262,7 @@ export function sameGuaranteedChanceFamily(literal, numeric) {
       !GUARANTEED_NUMERIC_CONDITIONS.has(target.condition) ||
       !hasOnlyDisplayHandlers(source.handlers) || !hasOnlyDisplayHandlers(target.handlers) ||
       source.placeholders?.length !== 0 || /[{}#]/.test(literal.en)) return false
-  const paramMatches = [...String(numeric.en || '').matchAll(/\{(\d+)(?::([^}]+))?\}/g)]
-  if (paramMatches.length !== 1 || paramMatches[0][1] !== '0') return false
+  const paramMatches = [...String(numeric.en || '').matchAll(/\{(\d*)(?::([^}]+))?\}/g)]
+  if (paramMatches.length !== 1 || (paramMatches[0][1] !== '' && paramMatches[0][1] !== '0')) return false
   return Boolean(target.placeholders?.includes('%') && String(numeric.en).includes(`${paramMatches[0][0]}%`))
 }

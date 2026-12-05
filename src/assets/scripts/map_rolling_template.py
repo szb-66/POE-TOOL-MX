@@ -31,6 +31,7 @@ from poe_runtime_common import (  # noqa: E402
     detected_item_name,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
+    evaluate_currency_identity_via_pipe,
     game_window_process_names,
     game_window_title_priority,
     game_window_titles,
@@ -116,6 +117,12 @@ def _ensure_pipe_reader():
     return _pipe_reader.ensure_started()
 
 
+def _next_parse_request_id():
+    global parse_request_sequence
+    parse_request_sequence += 1
+    return parse_request_sequence
+
+
 # 延迟与固定时序配置（由 apply_runtime_config 注入）
 mouse_move_delay = 0.04
 MODIFIER_SETTLE_SECONDS = 0.02
@@ -143,6 +150,7 @@ pynput_stop_shortcut = "<f4>"
 currency_positions = {}
 required_currency_types = []
 localization_snapshot = {}
+python_rules = {}
 currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
@@ -170,7 +178,7 @@ def apply_runtime_config(config):
     global mouse_move_delay, MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS
     global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_TAB_SETTLE_SECONDS, STASH_SETTLE_SECONDS
     global stop_shortcut, pynput_stop_shortcut
-    global currency_positions, required_currency_types, localization_snapshot, currency_expected_names
+    global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, grid_config, map_config, recovery_config
 
     cfg = config if isinstance(config, dict) else {}
@@ -202,6 +210,10 @@ def apply_runtime_config(config):
     required_currency_types = list(cfg.get("requiredCurrencyTypes") or [])
     currency_expected_names = dict(cfg.get("currencyExpectedNames") or {})
     localization_snapshot = dict(cfg.get("localizationSnapshot") or {})
+    raw_py_rules = cfg.get("pythonRules") or (
+        localization_snapshot.get("pythonRules") if isinstance(localization_snapshot, dict) else None
+    )
+    python_rules = dict(raw_py_rules) if isinstance(raw_py_rules, dict) else {}
     stash_tab_selection = dict(cfg.get("stashTabSelection") or {"enabled": False})
 
     grid_config = dict(cfg.get("gridConfig") or {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 3})
@@ -330,11 +342,21 @@ def verify_currency_available(currency):
             return {"available": False, "depleted": True, "remaining": 0}
     except Exception:
         return {"available": True, "depleted": False, "uncertain": True}
-    actual = detected_item_name(copied_item_header(clipboard_text))
-    if not currency_identity_matches(currency, actual):
+    evaluator = globals().get("evaluate_currency_clipboard")
+    if callable(evaluator):
+        identity = evaluator(currency, clipboard_text)
+        actual = identity.get("rawName") or detected_item_name(copied_item_header(clipboard_text))
+        matched = bool(identity.get("matched"))
+        remaining = identity.get("stackSize")
+    else:
+        actual = detected_item_name(copied_item_header(clipboard_text))
+        matched = currency_identity_matches(currency, actual)
+        remaining = None
+    if not matched:
         currency_remaining_counts[currency] = 0
         return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
-    remaining = parse_currency_stack_size(clipboard_text)
+    if remaining is None:
+        remaining = parse_currency_stack_size(clipboard_text)
     if remaining is not None:
         currency_remaining_counts[currency] = remaining
         if remaining <= 0:
@@ -410,8 +432,8 @@ def _quick_probe_currency_at_position(currency):
             return False
     except Exception:
         return False
-    actual = detected_item_name(copied_item_header(clipboard_text))
-    if currency_identity_matches(currency, actual):
+    identity = evaluate_currency_clipboard(currency, clipboard_text)
+    if identity.get("matched"):
         verified_currency_types.add(currency)
         recorder = globals().get("record_currency_stack_size")
         if callable(recorder):
@@ -500,7 +522,28 @@ def record_currency_usage(currency):
     return True
 
 def currency_identity_matches(currency, actual):
-    return _common_currency_identity_matches(currency, actual, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
+    rules = globals().get("python_rules")
+    return _common_currency_identity_matches(
+        currency,
+        actual,
+        globals().get("currency_expected_names", {}),
+        CURRENCY_NAMES,
+        decoration_rules=rules.get("decoration") if isinstance(rules, dict) else None,
+        custom_aliases=rules.get("currencyAliases") if isinstance(rules, dict) else None,
+    )
+
+
+def evaluate_currency_clipboard(currency, clipboard_text):
+    return evaluate_currency_identity_via_pipe(
+        clipboard_text,
+        currency,
+        currency_expected_names=globals().get("currency_expected_names", {}),
+        currency_names=CURRENCY_NAMES,
+        python_rules=globals().get("python_rules"),
+        pipe_reader=_pipe_reader,
+        next_request_id_fn=_next_parse_request_id,
+        is_running_fn=lambda: is_running,
+    )
 
 
 def currency_expected_label(currency):
@@ -595,8 +638,9 @@ def preflight_required_currencies():
             )
 
         header = copied_item_header(clipboard_text)
-        actual = detected_item_name(header)
-        if not currency_identity_matches(currency, actual):
+        identity = evaluate_currency_clipboard(currency, clipboard_text)
+        actual = identity.get("rawName") or detected_item_name(header)
+        if not identity.get("matched"):
             return fail_currency_preflight(
                 currency,
                 f"通货位置错误：需要{currency_expected_label(currency)}，实际检测到{actual}",

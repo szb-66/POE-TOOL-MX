@@ -3,11 +3,14 @@ import {
   cloneCraftState,
   eligibleModifierTiers,
   mutableAffixes,
+  rebuildMetaState,
   removeAffix
 } from './craftState.js'
+import { findModifierById } from './datasetIndex.js'
 import {
   SOCKET_MODEL_VERSION, createSockets, fullLinks, naturalSocketLimit, qualityGainForItemLevel,
-  hasVariableBaseDefences, rerollBaseDefences, rerollEntriesDifferent, rollLinks, rollSocketCount, rollSocketColor
+  hasVariableBaseDefences, rerollBaseDefences, rerollEntriesDifferent, rerollSocketColorsDifferent,
+  rollLinks, rollSocketCount
 } from './equipmentPropertyRules.js'
 import {
   CATALYST_DEFINITIONS, CATALYST_MODEL_VERSION, JEWELLERY_ITEM_CLASSES,
@@ -18,10 +21,14 @@ import {
   rollCorruptedImplicit, rollVaalOutcome, whitenSockets
 } from './vaalRules.js'
 import {
-  TAINTED_CURRENCIES, TAINTED_SOCKET_MODEL_VERSION, applyTaintedFusing, applyTaintedJewellers,
-  rerollTaintedSocketColours, taintedCommonReason, taintedSocketReason
+  TAINTED_CURRENCIES, TAINTED_SOCKET_MODEL_VERSION, TAINTED_COMMUNITY_ESTIMATE_MODEL,
+  applyTaintedChaos, applyTaintedDivineTeardrop, applyTaintedExalted, applyTaintedFusing,
+  applyTaintedJewellers, applyTaintedQuality, rerollTaintedSocketColours, taintedChaosReason,
+  taintedCommonReason, taintedDivineTeardropReason, taintedExaltedReason, taintedQualityReason,
+  taintedSocketReason
 } from './taintedRules.js'
-import { CURRENT_EQUIPMENT_CURRENCIES } from './seasonalRules.js'
+
+export { rebuildMetaState }
 
 export class CraftActionRegistry {
   constructor() { this.providers = new Map() }
@@ -77,13 +84,49 @@ function canAdd(state, base, affixType) {
   return state[key].length < limit
 }
 
+function decimalPlaces(value) {
+  const text = String(value)
+  return text.includes('.') ? text.split('.')[1].length : 0
+}
+
+function rollDiscreteRange(range, rng = Math.random) {
+  const min = Number(range?.min)
+  const max = Number(range?.max)
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return 0
+  const low = Math.min(min, max)
+  const high = Math.max(min, max)
+  if (low === high) return low
+  const dp = Math.max(decimalPlaces(low), decimalPlaces(high))
+  const scale = 10 ** dp
+  const scaledMin = Math.round(low * scale)
+  const scaledMax = Math.round(high * scale)
+  const span = scaledMax - scaledMin + 1
+  const offset = Math.min(span - 1, Math.floor(rng() * span))
+  return (scaledMin + offset) / scale
+}
+
+function rollDiscreteRangeDifferent(range, currentValue, rng = Math.random) {
+  const min = Number(range?.min)
+  const max = Number(range?.max)
+  const low = Math.min(min, max)
+  const high = Math.max(min, max)
+  const dp = Math.max(decimalPlaces(low), decimalPlaces(high))
+  const scale = 10 ** dp
+  const scaledMin = Math.round(low * scale)
+  const scaledMax = Math.round(high * scale)
+  const scaledCurrent = Math.round(Number(currentValue) * scale)
+  const span = scaledMax - scaledMin + 1
+  if (span <= 1) return low
+  const offset = Math.min(span - 2, Math.floor(rng() * (span - 1)))
+  let picked = scaledMin + offset
+  if (picked >= scaledCurrent && scaledCurrent >= scaledMin && scaledCurrent <= scaledMax) {
+    picked += 1
+  }
+  return Math.min(scaledMax, picked) / scale
+}
+
 export function rollTierValues(tier, rng = Math.random) {
-  return (tier.values ?? []).map((range) => {
-    const min = Number(range.min)
-    const max = Number(range.max)
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return 0
-    return min + Math.floor(rng() * (Math.max(min, max) - min + 1))
-  })
+  return (tier.values ?? []).map((range) => rollDiscreteRange(range, rng))
 }
 
 export function renderRolledText(text, values = []) {
@@ -113,7 +156,9 @@ export function rolledAffix(modifier, tier, rng, extra = {}) {
     rolledValues,
     displayTags: structuredClone(tier.displayTags ?? modifier.displayTags ?? []),
     weight: Number(tier.weight) || 0,
-    metaCraft: Boolean(extra.metaCraft)
+    metaCraft: Boolean(extra.metaCraft),
+    unmapped: Boolean(extra.unmapped),
+    requiredLevel: Number.isFinite(Number(tier?.requiredLevel)) ? Math.trunc(Number(tier.requiredLevel)) : 1
   }
 }
 
@@ -136,21 +181,46 @@ export const BENCH_META_CRAFTS = [
   { id: 'multimod', name: '可以拥有最多 3 个工艺词缀', flag: 'multimod', affixType: 'suffix', cost: 2, consequences: '允许最多三条工艺词缀；本元工艺自身计入一条' }
 ]
 
-export function rebuildMetaState(state) {
-  state.meta = { prefixesLocked: false, suffixesLocked: false, cannotRollAttack: false, cannotRollCaster: false, multimod: false }
-  for (const affix of craftedAffixes(state)) {
-    const definition = BENCH_META_CRAFTS.find((entry) => affix.groupId === `bench-meta:${entry.id}` || affix.modifierId === `bench-meta:${entry.id}`)
-    if (definition) state.meta[definition.flag] = true
-  }
-  return state
-}
-
 export function removeCraftedAffixes(state) {
   state.prefixes = state.prefixes.filter((entry) => entry.source !== 'crafted' || entry.fractured)
   state.suffixes = state.suffixes.filter((entry) => entry.source !== 'crafted' || entry.fractured)
   rebuildMetaState(state)
   if (state.rarity === 'magic' && state.prefixes.length + state.suffixes.length === 0) state.rarity = 'normal'
   return state
+}
+
+function affixHasTag(entry, dataset, needles) {
+  if (entry.metaCraft) return false
+  const tagSet = new Set()
+  for (const tag of entry.displayTags ?? []) {
+    const id = String(tag?.id ?? tag ?? '').toLowerCase()
+    const label = String(tag?.label ?? '').toLowerCase()
+    if (id) tagSet.add(id)
+    if (label) tagSet.add(label)
+  }
+  const modifier = dataset ? findModifierById(dataset, entry.modifierId) : null
+  for (const tag of modifier?.tags ?? []) {
+    tagSet.add(String(tag).toLowerCase())
+  }
+  return needles.some((needle) => tagSet.has(needle))
+}
+
+export function annulableAffixes(state, dataset = null) {
+  let pool = mutableAffixes(state)
+  if (state.meta.cannotRollAttack) {
+    pool = pool.filter(({ entry }) => !affixHasTag(entry, dataset, ['attack', '攻击']))
+  }
+  if (state.meta.cannotRollCaster) {
+    pool = pool.filter(({ entry }) => !affixHasTag(entry, dataset, ['caster', '法术', '施法']))
+  }
+  return pool
+}
+
+function divineTargets(state) {
+  return [
+    ...(state.meta.prefixesLocked ? [] : state.prefixes),
+    ...(state.meta.suffixesLocked ? [] : state.suffixes)
+  ].filter((entry) => entry.valueRanges?.some((range) => Number(range.max) > Number(range.min)))
 }
 
 export function addRandomAffix(context, { tag = null, forcedType = null, sources = null, poolTransform = null } = {}) {
@@ -165,7 +235,17 @@ export function addRandomAffix(context, { tag = null, forcedType = null, sources
   pool = pool.filter((entry) => types.includes(entry.modifier.affixType))
   if (state.meta.cannotRollAttack) pool = pool.filter((entry) => !entry.modifier.tags.includes('attack') && !entry.modifier.tags.includes('攻击'))
   if (state.meta.cannotRollCaster) pool = pool.filter((entry) => !entry.modifier.tags.includes('caster') && !entry.modifier.tags.includes('法术'))
-  const selectedFamily = pickWeighted(bucketModifierFamilies(pool), rng)
+  if (!pool.length) return false
+  // 未指定 forcedType 且前后缀均存在空位和候选时，先以 50/50 决定本侧再按权重抽取
+  let activePool = pool
+  if (!forcedType && types.length === 2) {
+    const prefixPool = pool.filter((entry) => entry.modifier.affixType === 'prefix')
+    const suffixPool = pool.filter((entry) => entry.modifier.affixType === 'suffix')
+    if (prefixPool.length && suffixPool.length) {
+      activePool = rng() < 0.5 ? prefixPool : suffixPool
+    }
+  }
+  const selectedFamily = pickWeighted(bucketModifierFamilies(activePool), rng)
   const selected = selectedFamily ? pickWeighted(selectedFamily.entries, rng) : null
   if (!selected) return false
   const affixType = selected.modifier.affixType
@@ -173,17 +253,22 @@ export function addRandomAffix(context, { tag = null, forcedType = null, sources
   return true
 }
 
-function rollAffixCount(rarity, rng) {
+export function rollAffixCount(rarity, rng = Math.random, maxTotal = 6) {
   if (rarity === 'magic') return rng() < 0.5 ? 1 : 2
+  if (maxTotal <= 4) {
+    return rng() < 0.65 ? 3 : 4
+  }
   const roll = rng()
-  return roll < 0.4 ? 4 : roll < 0.75 ? 5 : 6
+  return roll < 8 / 12 ? 4 : roll < 11 / 12 ? 5 : 6
 }
 
 export function rollItem(context, rarity, { requiredTag = null, guaranteedAffix = null, guaranteedAffixes = null, sources = null, poolTransform = null, luckyValues = false } = {}) {
   const state = context.state
   clearMutableAffixes(state)
+  rebuildMetaState(state)
   state.rarity = rarity
-  const targetCount = Math.min(rollAffixCount(rarity, context.rng), context.base.maxAffixes.prefix + context.base.maxAffixes.suffix)
+  const maxTotal = context.base.maxAffixes.prefix + context.base.maxAffixes.suffix
+  const targetCount = Math.min(rollAffixCount(rarity, context.rng, maxTotal), maxTotal)
   const forcedAffixes = guaranteedAffixes ?? (guaranteedAffix ? [guaranteedAffix] : [])
   const valueRng = luckyValues ? () => Math.max(context.rollValueRng(), context.rollValueRng()) : context.rollValueRng
   for (const forced of forcedAffixes) {
@@ -210,6 +295,7 @@ export function rollItem(context, rarity, { requiredTag = null, guaranteedAffix 
 function currencyProvider(id, name, description, requirements, consequences, destructive, canApply, unavailableReason, apply) {
   return {
     id: `currency:${id}`, name, category: 'currency', description, requirements, consequences, destructive,
+    cost: [{ resourceId: `currency:${id}`, resourceName: name, amount: 1 }],
     canApply: (context) => !immutableEquipmentReason(context.state) && canApply(context),
     unavailableReason: (context) => immutableEquipmentReason(context.state) || unavailableReason(context),
     apply
@@ -232,6 +318,14 @@ export function fracturingOrbUnavailableReason({ state, request, base }) {
 function immutableEquipmentReason(state) {
   if (state.corrupted) return '已腐化物品不能使用该普通通货'
   if (state.mirrored) return '镜像物品不能被修改'
+  return ''
+}
+
+function hinekoraLockReason({ state, session }) {
+  const immutable = immutableEquipmentReason(state)
+  if (immutable) return immutable
+  if (!['normal', 'magic', 'rare'].includes(state.rarity)) return '希内科拉之锁只能用于普通、魔法或稀有装备'
+  if (session?.foreseeing) return '当前物品已处于希内科拉预见状态'
   return ''
 }
 
@@ -343,45 +437,85 @@ function vaalOrbReason({ state, base, dataset, request }) {
 }
 
 function taintedProviders() {
-  return TAINTED_CURRENCIES.map((definition) => {
-    const common = {
-      ...definition, category: 'currency', description: definition.effect,
-      requirements: definition.requirements ?? '已腐化、未镜像的适用装备',
-      consequences: definition.consequences ?? definition.effect, destructive: true,
-      cost: [{ resourceId: definition.id, resourceName: definition.name, amount: 1 }]
-    }
-    if (definition.supportLevel !== 'supported') return {
-      ...common, canApply: () => false,
-      unavailableReason: (context) => taintedCommonReason(context) || definition.unsupportedReason,
-      apply: () => { throw new Error(definition.unsupportedReason) }
-    }
-    const kind = definition.id.endsWith('chromatic') ? 'chromatic' : definition.id.endsWith('jewellers') ? 'jewellers' : 'fusing'
-    return {
-      ...common, probabilityModel: TAINTED_SOCKET_MODEL_VERSION,
-      canApply: (context) => !taintedSocketReason(context, kind),
-      unavailableReason: (context) => taintedSocketReason(context, kind),
-      apply: (context) => {
-        if (kind === 'chromatic') return rerollTaintedSocketColours(context.state, context.rng)
-        if (kind === 'jewellers') return applyTaintedJewellers(context.state, context.base, context.request.itemLevel, context.rng).state
-        return applyTaintedFusing(context.state, context.rng).state
+  // 从主通货列表移除 currency:tainted-mythic（缺少传奇模型，但保留 TAINTED_CURRENCIES 导出兼容）
+  return TAINTED_CURRENCIES
+    .filter((definition) => definition.id !== 'currency:tainted-mythic')
+    .map((definition) => {
+      const common = {
+        ...definition,
+        category: 'currency',
+        description: definition.effect,
+        requirements: definition.requirements ?? '已腐化、未镜像的适用装备',
+        consequences: definition.consequences ?? definition.effect,
+        destructive: true,
+        cost: [{ resourceId: definition.id, resourceName: definition.name, amount: 1 }]
       }
-    }
-  })
-}
-
-function seasonalBoundaryProviders() {
-  return CURRENT_EQUIPMENT_CURRENCIES.map((definition) => ({
-    ...definition,
-    category: 'currency',
-    description: definition.effect,
-    consequences: definition.effect,
-    destructive: definition.id !== 'currency:refracting-fog',
-    supportLevel: 'missing-item-model',
-    cost: [{ resourceId: definition.id, resourceName: definition.name, amount: 1 }],
-    canApply: () => false,
-    unavailableReason: () => definition.unsupportedReason,
-    apply: () => { throw new Error(definition.unsupportedReason) }
-  }))
+      if (definition.supportLevel !== 'supported') {
+        return {
+          ...common,
+          canApply: () => false,
+          unavailableReason: (context) => taintedCommonReason(context) || definition.unsupportedReason,
+          apply: () => { throw new Error(definition.unsupportedReason) }
+        }
+      }
+      if (definition.id === 'currency:tainted-chromatic' || definition.id === 'currency:tainted-jewellers' || definition.id === 'currency:tainted-fusing') {
+        const kind = definition.id.endsWith('chromatic') ? 'chromatic' : definition.id.endsWith('jewellers') ? 'jewellers' : 'fusing'
+        return {
+          ...common,
+          probabilityModel: definition.probabilityModel ?? TAINTED_SOCKET_MODEL_VERSION,
+          canApply: (context) => !taintedSocketReason(context, kind),
+          unavailableReason: (context) => taintedSocketReason(context, kind),
+          apply: (context) => {
+            if (kind === 'chromatic') return rerollTaintedSocketColours(context.state, context.rng)
+            if (kind === 'jewellers') return applyTaintedJewellers(context.state, context.base, context.request.itemLevel, context.rng).state
+            return applyTaintedFusing(context.state, context.rng).state
+          }
+        }
+      }
+      if (definition.id === 'currency:tainted-armourers-scrap' || definition.id === 'currency:tainted-blacksmith-whetstone') {
+        const qualityType = definition.id === 'currency:tainted-armourers-scrap' ? 'armour' : 'weapon'
+        return {
+          ...common,
+          probabilityModel: definition.probabilityModel ?? TAINTED_COMMUNITY_ESTIMATE_MODEL,
+          canApply: (context) => !taintedQualityReason(context, qualityType),
+          unavailableReason: (context) => taintedQualityReason(context, qualityType),
+          apply: ({ state, rng }) => applyTaintedQuality(state, rng).state
+        }
+      }
+      if (definition.id === 'currency:tainted-exalted') {
+        return {
+          ...common,
+          probabilityModel: definition.probabilityModel ?? TAINTED_COMMUNITY_ESTIMATE_MODEL,
+          canApply: (context) => !taintedExaltedReason(context),
+          unavailableReason: taintedExaltedReason,
+          apply: (context) => applyTaintedExalted(context, { addRandomAffix }).state
+        }
+      }
+      if (definition.id === 'currency:tainted-chaos') {
+        return {
+          ...common,
+          probabilityModel: definition.probabilityModel ?? TAINTED_COMMUNITY_ESTIMATE_MODEL,
+          canApply: (context) => !taintedChaosReason(context),
+          unavailableReason: taintedChaosReason,
+          apply: (context) => applyTaintedChaos(context, { addRandomAffix, rollAffixCount }).state
+        }
+      }
+      if (definition.id === 'currency:tainted-divine-teardrop') {
+        return {
+          ...common,
+          probabilityModel: definition.probabilityModel ?? TAINTED_COMMUNITY_ESTIMATE_MODEL,
+          canApply: (context) => !taintedDivineTeardropReason(context),
+          unavailableReason: taintedDivineTeardropReason,
+          apply: (context) => applyTaintedDivineTeardrop(context, { rollTierValues, renderRolledText }).state
+        }
+      }
+      return {
+        ...common,
+        canApply: () => false,
+        unavailableReason: (context) => taintedCommonReason(context) || '暂不支持该污秽通货',
+        apply: () => { throw new Error('暂不支持该污秽通货') }
+      }
+    })
 }
 
 function applyVaalOrb(context) {
@@ -395,12 +529,16 @@ function applyVaalOrb(context) {
   } else if (outcome === 'white-sockets') {
     whitenSockets(state, rng)
   } else if (outcome === 'rare-reforge') {
-    clearMutableAffixes(state)
+    state.prefixes = state.prefixes.filter((entry) => entry.fractured)
+    state.suffixes = state.suffixes.filter((entry) => entry.fractured)
+    rebuildMetaState(state)
     state.rarity = 'rare'
+    const maxTotal = base.maxAffixes.prefix + base.maxAffixes.suffix
+    const targetCount = Math.min(rollAffixCount('rare', rng, maxTotal), maxTotal)
     let guard = 0
-    while (state.prefixes.length < base.maxAffixes.prefix && guard++ < 20 && addRandomAffix(context, { forcedType: 'prefix', sources: ['natural'] })) {}
-    guard = 0
-    while (state.suffixes.length < base.maxAffixes.suffix && guard++ < 20 && addRandomAffix(context, { forcedType: 'suffix', sources: ['natural'] })) {}
+    while (state.prefixes.length + state.suffixes.length < targetCount && guard++ < 20) {
+      if (!addRandomAffix(context, { sources: ['natural'] })) break
+    }
     rebuildMetaState(state)
     const maximum = naturalSocketLimit(base, request.itemLevel)
     if (maximum) {
@@ -414,16 +552,45 @@ function applyVaalOrb(context) {
   return state
 }
 
+function applyDivineOrb({ state, rng }) {
+  const targets = divineTargets(state)
+  if (!targets.length) return state
+  const before = targets.map((entry) => [...(entry.rolledValues ?? [])])
+  const mutableSlots = []
+  targets.forEach((entry, entryIndex) => {
+    entry.rolledValues = rollTierValues({ values: entry.valueRanges }, rng)
+    entry.valueRanges.forEach((range, rangeIndex) => {
+      if (Number(range.max) > Number(range.min)) {
+        mutableSlots.push({ entry, entryIndex, rangeIndex, range })
+      }
+    })
+  })
+  const changed = targets.some((entry, entryIndex) =>
+    entry.rolledValues.some((value, index) => value !== before[entryIndex]?.[index])
+  )
+  if (!changed && mutableSlots.length) {
+    const slot = mutableSlots[Math.min(mutableSlots.length - 1, Math.floor(rng() * mutableSlots.length))]
+    slot.entry.rolledValues[slot.rangeIndex] = rollDiscreteRangeDifferent(
+      slot.range,
+      before[slot.entryIndex]?.[slot.rangeIndex],
+      rng
+    )
+  }
+  targets.forEach((entry) => {
+    entry.rolledText = renderRolledText(entry.text, entry.rolledValues)
+  })
+  return state
+}
+
 export function createCurrencyProviders() {
   return [
     ...catalystProviders(),
     ...taintedProviders(),
-    ...seasonalBoundaryProviders(),
     {
       id: 'currency:mirror-of-kalandra', name: '卡兰德之镜', category: 'currency',
       description: '创建当前装备的一件镜像副本，原件保持不变。',
       requirements: '未腐化、未镜像的可装备非传奇物品',
-      consequences: '副本保留原件的全部属性、词缀数值、品质、孔色与连接，并且不能再被制作通货修改',
+      consequences: '副本保留原件的全部属性、词缀数值、品质、孔色与连接，并且不能再被制作通货修改；可随时切回原件继续制作',
       destructive: false,
       cost: [{ resourceId: 'currency:mirror-of-kalandra', resourceName: '卡兰德之镜', amount: 1 }],
       canApply: (context) => !mirrorOfKalandraReason(context),
@@ -432,7 +599,7 @@ export function createCurrencyProviders() {
     },
     {
       id: 'currency:vaal', name: '瓦尔宝珠', category: 'currency',
-      description: '腐化装备并等权产生腐化隐式、白孔、六词缀稀有重铸或仅腐化结果。',
+      description: '腐化装备并等权产生腐化隐式、白孔、稀有重铸或仅腐化结果。',
       requirements: '未腐化、未镜像且具有已验证腐化隐式池的非传奇、非珠宝装备',
       consequences: '装备永久腐化；大多数通货将不能再使用', destructive: true,
       probabilityModel: VAAL_MODEL_VERSION,
@@ -441,8 +608,18 @@ export function createCurrencyProviders() {
       apply: applyVaalOrb,
       outcomeLabels: VAAL_OUTCOME_LABELS
     },
-    currencyProvider('blacksmith-whetstone', '磨刀石', '提高武器品质，单次提升量取决于物品等级。', '未腐化、未镜像且品质低于 20% 的武器', '品质提高会按每 1% 提供 1% more 基础物理伤害，并改善孔数和连接结果', false, (context) => !qualityCurrencyReason(context, 'weapon'), (context) => qualityCurrencyReason(context, 'weapon'), ({ state, request, rng }) => { state.quality = Math.min(20, state.quality + qualityGainForItemLevel(request.itemLevel, rng)); return state }),
-    currencyProvider('armourers-scrap', '护甲片', '提高护甲品质，单次提升量取决于物品等级。', '未腐化、未镜像且品质低于 20% 的护甲', '品质提高会按每 1% 提供 1% more 基础防御，并改善孔数和连接结果', false, (context) => !qualityCurrencyReason(context, 'armour'), (context) => qualityCurrencyReason(context, 'armour'), ({ state, request, rng }) => { state.quality = Math.min(20, state.quality + qualityGainForItemLevel(request.itemLevel, rng)); return state }),
+    currencyProvider(
+      'hinekora-lock', '希内科拉之锁',
+      '预见下一次工艺操作对当前装备产生的确定性结果。',
+      '未腐化、未镜像且未处于预见状态的普通、魔法或稀有装备',
+      '开启预见态，可在悬停或预览时查看下一次任意通货/工艺的真实结果；任意改动装备的操作都会消耗预见态',
+      false,
+      (context) => !hinekoraLockReason(context),
+      hinekoraLockReason,
+      ({ state }) => state
+    ),
+    currencyProvider('blacksmith-whetstone', '磨刀石', '提高武器品质，单次提升量取决于物品等级。', '未腐化、未镜像且品质低于 20% 的武器', '品质提高会按每 1% 提供 1% more 基础物理伤害，并改善孔数和连接结果', false, (context) => !qualityCurrencyReason(context, 'weapon'), (context) => qualityCurrencyReason(context, 'weapon'), ({ state, request, rng }) => { state.quality = Math.max(state.quality, Math.min(20, state.quality + qualityGainForItemLevel(request.itemLevel, rng))); return state }),
+    currencyProvider('armourers-scrap', '护甲片', '提高护甲品质，单次提升量取决于物品等级。', '未腐化、未镜像且品质低于 20% 的护甲', '品质提高会按每 1% 提供 1% more 基础防御，并改善孔数和连接结果', false, (context) => !qualityCurrencyReason(context, 'armour'), (context) => qualityCurrencyReason(context, 'armour'), ({ state, request, rng }) => { state.quality = Math.max(state.quality, Math.min(20, state.quality + qualityGainForItemLevel(request.itemLevel, rng))); return state }),
     {
       ...currencyProvider('jewellers', '珠宝匠石', '重铸装备的插槽数量。', '未腐化、未镜像、可打孔且尚未达到自然最大孔数', '生成与原数量不同的合法插槽，并同时重铸孔色和连接', true, (context) => !jewellersReason(context), jewellersReason, ({ state, base, request, rng }) => {
         const count = rollSocketCount(naturalSocketLimit(base, request.itemLevel), state.quality, state.sockets.length, rng)
@@ -452,7 +629,7 @@ export function createCurrencyProviders() {
       }),
       probabilityModel: SOCKET_MODEL_VERSION
     },
-    currencyProvider('chromatic', '幻色石', '重铸物品现有插槽的颜色。', '未腐化、未镜像且至少有一个插槽', '孔数和连接保持不变；力量偏红、敏捷偏绿、智慧偏蓝', false, (context) => !chromaticReason(context), chromaticReason, ({ state, base, rng }) => { state.sockets = state.sockets.map((socket) => ({ ...socket, color: rollSocketColor(base.requirements, rng) })); return state }),
+    currencyProvider('chromatic', '幻色石', '重铸物品现有插槽的颜色。', '未腐化、未镜像且至少有一个插槽', '孔数和连接保持不变且保证颜色序列变化；力量偏红、敏捷偏绿、智慧偏蓝', false, (context) => !chromaticReason(context), chromaticReason, ({ state, base, rng }) => { state.sockets = rerollSocketColorsDifferent(state.sockets, base.requirements, rng); return state }),
     {
       ...currencyProvider('fusing', '链接石', '重铸物品插槽之间的连接。', '未腐化、未镜像、至少两个插槽且尚未全部连接', '孔数和孔色保持不变，仅重铸连接关系', true, (context) => !fusingReason(context), fusingReason, ({ state, rng }) => { state.links = rollLinks(state.sockets, state.quality, rng); return state }),
       probabilityModel: SOCKET_MODEL_VERSION
@@ -465,15 +642,12 @@ export function createCurrencyProviders() {
       sources.forEach((source, index) => { state.eldritchImplicits[source] = result[state.baseImplicits.length + index] })
       return state
     }),
-    {
-      ...currencyProvider('sacred', '圣玉', '重骰护甲的基础防御百分比。', '未腐化、未镜像且具有可变基础护甲、闪避值、能量护盾或结界的护甲', '整件护甲使用一个新的共享基础防御百分比；品质、孔位、隐式和显式词缀不变', false, (context) => !sacredReason(context), sacredReason, ({ state, rng }) => {
-        const result = rerollBaseDefences(state.baseStats, rng)
-        state.baseStats = result.entries
-        state.baseDefencePercentile = result.percentile
-        return state
-      }),
-      cost: [{ resourceId: 'currency:sacred', resourceName: '圣玉', amount: 1 }]
-    },
+    currencyProvider('sacred', '圣玉', '重骰护甲的基础防御百分比。', '未腐化、未镜像且具有可变基础护甲、闪避值、能量护盾或结界的护甲', '整件护甲使用一个新的共享基础防御百分比；品质、孔位、隐式和显式词缀不变', false, (context) => !sacredReason(context), sacredReason, ({ state, rng }) => {
+      const result = rerollBaseDefences(state.baseStats, rng)
+      state.baseStats = result.entries
+      state.baseDefencePercentile = result.percentile
+      return state
+    }),
     currencyProvider('binding', '束缚石', '将普通物品升级为稀有物品，并生成最多四个相连插槽。', '未腐化、未镜像的普通物品', '生成四至六条随机稀有词缀；插槽结果忽略物品等级但仍受底材类型上限限制', false, (context) => !bindingReason(context), bindingReason, (context) => {
       rollItem(context, 'rare')
       const count = Math.min(4, context.base.socketLimit)
@@ -487,17 +661,23 @@ export function createCurrencyProviders() {
     currencyProvider('regal', '富豪石', '将魔法物品升级为稀有物品并增加一条词缀。', '仅魔法、未腐化装备', '保留现有词缀，升级为稀有并增加一条合法词缀', false, ({ state }) => state.rarity === 'magic', () => '富豪石仅能用于魔法物品', (context) => { context.state.rarity = 'rare'; addRandomAffix(context); return context.state }),
     currencyProvider('alchemy', '点金石', '将普通物品升级为稀有物品。', '仅普通、未腐化装备', '生成四至六条随机稀有词缀', false, ({ state }) => state.rarity === 'normal', () => '点金石仅能用于普通物品', (context) => rollItem(context, 'rare')),
     currencyProvider('chaos', '混沌石', '用新的随机属性重铸一件稀有物品。', '仅稀有、未腐化装备', '现有可变显式词缀被四至六条新词缀替换', true, ({ state }) => state.rarity === 'rare', () => '混沌石仅能重铸稀有物品', (context) => rollItem(context, 'rare')),
-    currencyProvider('scouring', '重铸石', '移除物品上的全部可变显式词缀。', '魔法或稀有、未腐化装备', '清空可变词缀并变为普通物品', true, ({ state }) => state.rarity !== 'normal', () => '普通物品没有可重铸的显式词缀', (context) => { clearMutableAffixes(context.state); context.state.rarity = context.state.prefixes.length + context.state.suffixes.length ? 'rare' : 'normal'; return context.state }),
-    currencyProvider('exalted', '崇高石', '为稀有物品增加一条新的随机词缀。', '稀有物品且仍有词缀位', '保留现有词缀并增加一条合法词缀', false, ({ state, base }) => state.rarity === 'rare' && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'rare' ? '崇高石仅能用于稀有物品' : '该稀有物品没有可添加的词缀位', (context) => { addRandomAffix(context); return context.state }),
-    currencyProvider('annulment', '剥离石', '随机移除一条可变显式词缀。', '至少有一条可变显式词缀', '随机移除一条前缀或后缀', true, ({ state }) => mutableAffixes(state).length > 0, () => '当前物品没有可移除的显式词缀', (context) => { const pool = mutableAffixes(context.state); removeAffix(context.state, pool[Math.floor(context.rng() * pool.length)]); return context.state }),
-    currencyProvider('divine', '神圣石', '重骰物品上随机显式词缀的数值。', '至少有一条带随机区间的显式词缀', '词缀种类和阶级不变，仅在原区间内重骰数值', false, ({ state }) => [...state.prefixes, ...state.suffixes].some((entry) => entry.valueRanges?.length), () => '当前物品没有可重骰数值的显式词缀', ({ state, rng }) => {
-      ;[...state.prefixes, ...state.suffixes].forEach((entry) => {
-        if (!entry.valueRanges?.length) return
-        entry.rolledValues = rollTierValues({ values: entry.valueRanges }, rng)
-        entry.rolledText = renderRolledText(entry.text, entry.rolledValues)
-      })
+    currencyProvider('scouring', '重铸石', '移除物品上的全部可变显式词缀。', '魔法或稀有、未腐化装备', '清空未锁定侧可变词缀；无剩余词缀变为普通物品，仅剩最多 1 前 1 后时降为魔法物品', true, ({ state }) => state.rarity !== 'normal', () => '普通物品没有可重铸的显式词缀', ({ state }) => {
+      clearMutableAffixes(state)
+      const total = state.prefixes.length + state.suffixes.length
+      if (total === 0) state.rarity = 'normal'
+      else if (state.prefixes.length <= 1 && state.suffixes.length <= 1) state.rarity = 'magic'
+      else state.rarity = 'rare'
       return state
     }),
+    currencyProvider('exalted', '崇高石', '为稀有物品增加一条新的随机词缀。', '稀有物品且仍有词缀位', '保留现有词缀并增加一条合法词缀', false, ({ state, base }) => state.rarity === 'rare' && (canAdd(state, base, 'prefix') || canAdd(state, base, 'suffix')), ({ state }) => state.rarity !== 'rare' ? '崇高石仅能用于稀有物品' : '该稀有物品没有可添加的词缀位', (context) => { addRandomAffix(context); return context.state }),
+    currencyProvider('annulment', '剥离石', '随机移除一条可变显式词缀。', '至少有一条未受元工艺与破裂保护的显式词缀', '遵守锁前/锁后及无法骰出攻击/法术保护，随机移除一条显式词缀', true, ({ state, dataset }) => annulableAffixes(state, dataset).length > 0, () => '当前物品没有可移除的显式词缀', ({ state, dataset, rng }) => {
+      const pool = annulableAffixes(state, dataset)
+      if (!pool.length) return state
+      removeAffix(state, pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))])
+      rebuildMetaState(state)
+      return state
+    }),
+    currencyProvider('divine', '神圣石', '重骰物品上未锁定显式词缀的数值。', '至少有一条未锁定且带可变区间的显式词缀', '遵守锁前/锁后保护，仅在原区间内重骰未锁定词缀数值并保证至少一处变化', false, ({ state }) => divineTargets(state).length > 0, () => '当前物品没有可重骰数值的未锁定显式词缀', applyDivineOrb),
     currencyProvider(
       'fracturing', '破溃宝珠',
       '随机破裂一件至少有 4 条词缀的稀有物品上的一条显式词缀。',
@@ -556,8 +736,8 @@ export function createBenchProviders() {
     },
     {
       id: 'bench:remove-enchantments', name: '移除附魔', category: 'bench',
-      canApply: ({ state }) => !state.mirrored && Boolean(state.enchanted || state.qualityEffect),
-      unavailableReason: ({ state }) => state.mirrored ? '镜像物品不能被修改' : '当前装备没有可移除的附魔',
+      canApply: ({ state }) => !state.corrupted && !state.mirrored && Boolean(state.enchanted || state.qualityEffect),
+      unavailableReason: ({ state }) => state.corrupted ? '已腐化物品不能移除附魔' : state.mirrored ? '镜像物品不能被修改' : '当前装备没有可移除的附魔',
       apply: ({ state }) => {
         state.enchanted = false
         state.qualityEffect = ''

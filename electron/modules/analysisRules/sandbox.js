@@ -38,6 +38,13 @@ export const REQUIRED_ENGINE_EXPORTS = Object.freeze([
   'stripItemNameBasePrefixes'
 ])
 
+export const OPTIONAL_ENGINE_EXPORTS = Object.freeze([
+  'stripItemNameDecorations',
+  'evaluateCurrencyIdentity',
+  'evaluateEssenceIdentity',
+  'getPythonRulesSnapshot'
+])
+
 // 全量词库/目录构建方法接收数万条条目，给予独立的批处理超时上限；
 // 单物品解析及词典返回对象上的逐次方法仍使用常规 DEFAULT_CALL_TIMEOUT_MS 保护。
 export const HEAVY_ENGINE_EXPORTS = Object.freeze(new Set([
@@ -280,6 +287,13 @@ export function loadSandboxedAnalysisEngine({
     engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout)
   }
 
+  for (const name of OPTIONAL_ENGINE_EXPORTS) {
+    if (typeof rawExports[name] === 'function') {
+      const callTimeout = HEAVY_ENGINE_EXPORTS.has(name) ? effectiveHeavyTimeout : effectiveTimeout
+      engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout)
+    }
+  }
+
   return Object.freeze(engine)
 }
 
@@ -451,6 +465,31 @@ export function runEngineSmokeCheck(engine) {
     magicModel && Array.isArray(magicModel.stats) && magicModel.stats.some((s) => s.id === 'explicit.stat_3299347043'),
     '魔法物品查价建模失败'
   )
+
+  // 5. 可选通货/装饰符与 Python 规则快照自检（仅当规则包导出新接口时执行，兼容旧包）
+  if (typeof engine.evaluateCurrencyIdentity === 'function') {
+    const alchOk = engine.evaluateCurrencyIdentity(
+      '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿点金石\n--------\n堆叠数量: 10 / 20',
+      { currency: 'alchemy', expectedNames: ['点金石', 'Orb of Alchemy'] }
+    )
+    assertSmoke(
+      Boolean(alchOk?.matched) && alchOk?.normalizedName === '点金石' && alchOk?.stackSize === 10,
+      '通货身份校验黄金样本（✿点金石）失败'
+    )
+    const bindingReject = engine.evaluateCurrencyIdentity(
+      '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿高阶点金石\n--------\n堆叠数量: 10 / 20',
+      { currency: 'alchemy', expectedNames: ['点金石', 'Orb of Alchemy'] }
+    )
+    assertSmoke(bindingReject && bindingReject.matched === false, '通货身份防误匹配自检（✿高阶点金石）失败')
+  }
+
+  if (typeof engine.getPythonRulesSnapshot === 'function') {
+    const pyRules = engine.getPythonRulesSnapshot()
+    assertSmoke(
+      Boolean(pyRules && typeof pyRules === 'object' && pyRules.schemaVersion === 1 && pyRules.decoration && typeof pyRules.decoration === 'object'),
+      'Python 声明式规则快照结构无效'
+    )
+  }
 
   return { ok: true, checkedSamples: 4 }
 }

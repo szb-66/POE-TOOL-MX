@@ -1,4 +1,5 @@
 import { renderRolledText, rollTierValues } from './actionProviders.js'
+import { findEldritchFamilyById } from './datasetIndex.js'
 
 export const ELDRITCH_ITEM_CLASSES = Object.freeze(['Helmet', 'Gloves', 'Boots', 'BodyArmour'])
 export const ELDRITCH_SOURCE_LABELS = Object.freeze({ exarch: '焚界者', eater: '灭界者' })
@@ -8,7 +9,7 @@ const direct = (source, tier, id, name) => ({
   id: `eldritch:${id}`, resourceId: `currency:${id}`, name, kind: 'implicit', source, tier,
   cost: [{ resourceId: `currency:${id}`, resourceName: name, amount: 1 }],
   description: `添加一个${ELDRITCH_TIER_LABELS[tier]}${ELDRITCH_SOURCE_LABELS[source]}基底词缀`,
-  requirements: '未腐化、非六势力的头盔、手套、鞋子或身体护甲',
+  requirements: '未腐化、非六势力、非追忆的头盔、手套、鞋子或身体护甲',
   consequences: `替换${ELDRITCH_SOURCE_LABELS[source]}一侧及全部普通固定词缀，保留另一侧古灵隐式`
 })
 
@@ -24,7 +25,7 @@ export const ELDRITCH_CURRENCY_DEFINITIONS = Object.freeze([
   {
     id: 'eldritch:chaos', resourceId: 'currency:eldritch-chaos', name: '古灵混沌石', kind: 'chaos',
     cost: [{ resourceId: 'currency:eldritch-chaos', resourceName: '古灵混沌石', amount: 1 }],
-    description: '焚界者支配时重置前缀；灭界者支配时重置后缀', requirements: '具有唯一支配方的稀有物品', consequences: '只重铸支配方对应的显式词缀侧'
+    description: '焚界者支配时重置前缀；灭界者支配时重置后缀', requirements: '具有唯一支配方的稀有物品', consequences: '只重铸支配方对应的显式词缀侧（忽略锁前/锁后；若对侧存在无法骰出攻击/法术则予以遵守）'
   },
   {
     id: 'eldritch:exalted', resourceId: 'currency:eldritch-exalted', name: '古灵崇高石', kind: 'exalted',
@@ -55,9 +56,10 @@ export function conflictUpgradeChance(upgradeTier, otherTier) {
   return Math.max(0.05, Math.min(0.95, Number((0.5 - 0.11 * (upgradeTier - otherTier)).toFixed(4))))
 }
 
-export function eldritchImplicitCandidates(dataset, base, itemLevel, source, tier) {
+export function eldritchImplicitCandidates(dataset, base, itemLevel, source, tier, { excludeFamilyId = null } = {}) {
   return (dataset.eldritchImplicitFamilies ?? []).flatMap((family) => {
     if (family.source !== source || !family.itemClasses.includes(base.itemClass)) return []
+    if (excludeFamilyId && family.id === excludeFamilyId) return []
     const selectedTier = family.tiers.find((entry) => entry.tier === tier && entry.requiredLevel <= itemLevel && Number(entry.weights?.[base.itemClass]) > 0)
     return selectedTier ? [{ family, tier: selectedTier, weight: Number(selectedTier.weights[base.itemClass]) }] : []
   })
@@ -77,7 +79,7 @@ export function rolledEldritchImplicit(family, tier, base, rng = Math.random) {
 
 export function replaceEldritchTier(dataset, instance, nextTier, base, rng = Math.random) {
   if (!instance || nextTier < 1) return null
-  const family = dataset.eldritchImplicitFamilies.find((entry) => entry.id === instance.familyId)
+  const family = findEldritchFamilyById(dataset, instance.familyId)
   const tier = family?.tiers.find((entry) => entry.tier === Math.min(6, nextTier))
   if (!family || !tier) throw new Error('古灵隐式家族缺少目标阶级')
   return rolledEldritchImplicit(family, tier, base, rng)

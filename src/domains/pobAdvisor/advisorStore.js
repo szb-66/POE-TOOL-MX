@@ -133,6 +133,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     progressPhase: '',
     progressStartedAt: 0,
     error: '',
+    errorDetails: [],
     report: null,
     selectedItems: [],
     bundleLoading: false,
@@ -240,6 +241,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     async analyze(input) {
       this.analyzing = true
       this.error = ''
+      this.errorDetails = []
       this.tradeError = ''
       this.bundleResult = null
       this.bundleError = ''
@@ -269,6 +271,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '构筑分析失败'
+            this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
           }
           return false
         }
@@ -298,6 +301,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       if (!this.report || this.recalculating || this.analyzing) return false
       this.recalculating = true
       this.error = ''
+      this.errorDetails = []
       this.bundleResult = null
       this.selectedItems = []
       this.progressText = '正在按新配置重算 PoB…'
@@ -309,6 +313,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         if (!res?.success) {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '重算失败'
+            this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
           }
           return false
         }

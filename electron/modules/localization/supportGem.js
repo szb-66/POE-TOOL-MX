@@ -104,7 +104,7 @@ function templateKeys(entry) {
     return { kind: 'single', table: 'elderGuardian', name: 0, allowEllipsis: true, render: name => `Map is occupied by ${name}`, extra: ['Map is occupied by {0}'] }
   }
   if (entry.id === 'local_jewel_variable_ring_radius_value' && entry.en === 'Only affects Passives in {0} Ring' && /^passive_jewel_radius 1\b/.test(handlers)) {
-    return { kind: 'single', table: 'ringRadius', name: 0, allowEllipsis: true, render: name => `Only affects Passives in ${name} Ring`, extra: ['Only affects Passives in {0} Ring', '只影响{0}环内的天赋', '僅影響{0}環內的天賦'] }
+    return { kind: 'single', table: 'ringRadius', name: 0, allowEllipsis: true, render: name => `Only affects Passives in ${name} Ring`, extra: ['Only affects Passives in {0} Ring', '只影响{0}环内的天赋', '僅影響{0}環內的天賦', '只會影響{0}範圍內的天賦', '只会影响{0}范围内的天赋'] }
   }
   if (entry.id === 'maximum_number_of_X_minion_type_doubled' && /^minion_doubling_type 1\b/.test(handlers)) {
     return { kind: 'single', table: 'minionDoubling', name: 0, allowEllipsis: true, render: name => `Maximum number of ${name} is Doubled\nCannot have Minions other than ${name}`, extra: ['Maximum number of {0} is Doubled\nCannot have Minions other than {0}'] }

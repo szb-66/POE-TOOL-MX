@@ -596,9 +596,11 @@ test('Wave 2A 拆分后 manualCrafting 与 priceCheck/query 门面导出完整�
 
   const expectedManualExports = [
     'MANUAL_SOURCE_GROUPS',
+    'MANUAL_TAB_NAMES',
     'applyManualBeastcraft',
     'applyManualBenchCraft',
     'applyManualCurrency',
+    'applyManualEdit',
     'applyManualEldritchCraft',
     'applyManualEssence',
     'applyManualFossils',
@@ -609,6 +611,11 @@ test('Wave 2A 拆分后 manualCrafting 与 priceCheck/query 门面导出完整�
     'configureManualAwakenerDonor',
     'createManualSession',
     'createSeededRng',
+    'executeManualDomainAction',
+    'executeRedoManualAction',
+    'executeResetManualSession',
+    'executeUndoManualAction',
+    'getManualSingleTabCatalog',
     'inspectManualCurrencies',
     'listManualAwakenerDonorCandidates',
     'listManualBeastcrafts',
@@ -619,11 +626,16 @@ test('Wave 2A 拆分后 manualCrafting 与 priceCheck/query 门面导出完整�
     'listManualHarvestCrafts',
     'listManualInfluenceCrafts',
     'listManualVeiledCrafts',
+    'normalizeManualDomain',
+    'normalizeManualTab',
+    'openManualVeiledUnveil',
+    'previewManualAction',
     'previewManualCurrency',
     'redoManualAction',
     'resetManualSession',
     'selectManualSplitResult',
     'selectManualVeiledOption',
+    'switchManualMirrorSource',
     'undoManualAction'
   ]
   assert.deepEqual(Object.keys(manual).sort(), expectedManualExports)

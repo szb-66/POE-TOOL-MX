@@ -20,6 +20,7 @@ import threading
 import unicodedata
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from poe_runtime_common import normalized_copied_item_name  # noqa: E402
 
 
 def enable_per_monitor_dpi_awareness():
@@ -441,8 +442,34 @@ INTERNATIONAL_CURRENCY_FALLBACK_ALIASES = {
 }
 
 
+def apply_runtime_localization_snapshot(config):
+    global localization_snapshot
+    cfg = config if isinstance(config, dict) else {}
+    raw_snapshot = cfg.get("localizationSnapshot")
+    snapshot = dict(raw_snapshot) if isinstance(raw_snapshot, dict) else {}
+    raw_python_rules = cfg.get("pythonRules")
+    if isinstance(raw_python_rules, dict) and not isinstance(snapshot.get("pythonRules"), dict):
+        snapshot["pythonRules"] = dict(raw_python_rules)
+    localization_snapshot = snapshot
+    return localization_snapshot
+
+
 def parse_item_header(text):
     runtime = globals().get("localization_snapshot", {})
+    python_rules = runtime.get("pythonRules") if isinstance(runtime, dict) else None
+    decoration_rules = python_rules.get("decoration") if isinstance(python_rules, dict) else None
+    clean_item_name = globals().get("normalized_copied_item_name")
+    default_intl_currency_aliases = globals().get("INTERNATIONAL_CURRENCY_FALLBACK_ALIASES", {})
+    extra_intl_currency_aliases = (
+        python_rules.get("internationalCurrencyFallbackAliases")
+        if isinstance(python_rules, dict)
+        else None
+    )
+    intl_currency_fallback_aliases = (
+        {**default_intl_currency_aliases, **extra_intl_currency_aliases}
+        if isinstance(extra_intl_currency_aliases, dict) and extra_intl_currency_aliases
+        else default_intl_currency_aliases
+    )
     lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
     lines = ["--------" if re.fullmatch(r"-{3,}", line) else line for line in lines]
     if lines:
@@ -482,7 +509,18 @@ def parse_item_header(text):
                         original_fields["category"] = raw_value
                 line = label + ": " + value
             elif in_header and rarity:
-                clean_name = re.sub(r"\[[^\[\]]*\]", "", line).strip()
+                if not re.sub(r"\[[^\[\]]*\]", "", line).strip():
+                    continue
+                is_currency_item = category == "Stackable Currency" or rarity == "Currency"
+                clean_name = (
+                    clean_item_name(
+                        line,
+                        strip_fullwidth_brackets=is_currency_item,
+                        decoration_rules=decoration_rules,
+                    )
+                    if callable(clean_item_name)
+                    else re.sub(r"\[[^\[\]]*\]", "", line).strip()
+                )
                 if not clean_name:
                     continue
                 if field and clean_name not in names:
@@ -492,7 +530,7 @@ def parse_item_header(text):
                 raw_names.append(line)
                 canonical = names.get(clean_name, clean_name)
                 if canonical == clean_name and category == "Stackable Currency" and rarity == "Currency":
-                    canonical = INTERNATIONAL_CURRENCY_FALLBACK_ALIASES.get(clean_name, canonical)
+                    canonical = intl_currency_fallback_aliases.get(clean_name, canonical)
                 def resolve_tiered_map(candidate):
                     if category != "Maps":
                         return None
@@ -547,11 +585,32 @@ def parse_item_header(text):
     rarity = "unique" if rarity_key in ("传奇", "傳奇", "unique") else rarity_value
     header = canonical_names if original_header is not None else []
     if original_header is None:
+        is_currency_item = (
+            rarity_key in ("通货", "通貨", "currency")
+            or category.casefold() in ("可堆叠通货", "可堆疊通貨", "stackable currency")
+        )
+        raw_header = []
         for line in lines[rarity_index + 1:]:
             if line == "--------":
                 break
             if ":" not in line:
-                header.append(line)
+                cleaned = (
+                    clean_item_name(
+                        line,
+                        strip_fullwidth_brackets=is_currency_item,
+                        decoration_rules=decoration_rules,
+                    )
+                    if callable(clean_item_name)
+                    else line
+                )
+                header.append(cleaned or line)
+                raw_header.append(line)
+        if raw_header and header != raw_header:
+            original_header = {
+                "category": category,
+                "name": raw_header[0],
+                "baseName": raw_header[1] if len(raw_header) > 1 else "",
+            }
     if not category or not header:
         return None
     item_level = 0
@@ -2089,8 +2148,7 @@ def _run_direct_click_native_phase(
 
 
 def run_stash(config):
-    global localization_snapshot
-    localization_snapshot = config.get("localizationSnapshot") or {}
+    apply_runtime_localization_snapshot(config)
     global runtime_stop_reason
     runtime_stop_reason = ""
     stats = empty_stats()
@@ -2485,8 +2543,7 @@ def _unknown_components(items):
 
 
 def run_inventory_scan(config):
-    global localization_snapshot
-    localization_snapshot = config.get("localizationSnapshot") or {}
+    apply_runtime_localization_snapshot(config)
     """只读扫描原生 12x5 背包；不发送开包键、不打开仓库且不点击页签。"""
     global runtime_stop_reason
     runtime_stop_reason = ""

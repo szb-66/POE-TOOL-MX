@@ -13,6 +13,7 @@ import { enabledAffixGroupItemLevelRequirements } from './affixConfig.js'
 import { getServer } from './serverMode.js'
 import { CRAFTING_CURRENCY_BY_KEY } from './craftingCurrencyCatalog.js'
 import { expandMapAffixTermForMatching } from './crossServerMapAffix.js'
+import { sanitizePythonRulesSnapshot } from './currencyIdentityRules.js'
 
 const STOP_SHORTCUT_PATTERN = /^(?:(?:ctrl|control|alt|shift|commandorcontrol|cmdorctrl|meta|super)\+)*(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|num(?:pad)?[0-9]|space|enter|return|esc|escape|tab|up|down|left|right|pageup|pagedown|home|end|insert)$/i
 
@@ -28,13 +29,17 @@ function buildMapTermExpansions(mapConfig = {}) {
 }
 
 // 国际服客户端可能已安装汉化但助手侧词库未激活（或由其他工具汉化），复制文本仍是中文。
-// 因此通货身份始终接受助手内置的中文名，再叠加目标服规范名与当前词库别名。
-export function runtimeCurrencyNames(serverId, snapshot) {
+// 因此通货身份始终接受助手内置的中文名，再叠加目标服规范名、当前词库别名与热更自定义别名。
+export function runtimeCurrencyNames(serverId, snapshot, pythonRules = null) {
+  const customAliases = pythonRules?.currencyAliases && typeof pythonRules.currencyAliases === 'object'
+    ? pythonRules.currencyAliases
+    : {}
   return Object.fromEntries(Object.entries(currencyExpectedNames(serverId)).map(([id, name]) => {
     const aliases = Object.entries(snapshot?.nameAliases || {})
       .filter(([, canonical]) => canonical === name)
       .map(([alias]) => alias)
-    return [id, [...new Set([name, CRAFTING_CURRENCY_BY_KEY.get(id)?.name, ...aliases].filter(Boolean))]]
+    const hotAliases = Array.isArray(customAliases[id]) ? customAliases[id] : []
+    return [id, [...new Set([name, CRAFTING_CURRENCY_BY_KEY.get(id)?.name, ...aliases, ...hotAliases].filter(Boolean))]]
   }))
 }
 
@@ -200,7 +205,8 @@ export function buildCraftingRuntimeConfig(config = {}) {
     filePaths,
     stashTabSelection = { enabled: false },
     dpiScale = 1.0,
-    localizationSnapshot = null
+    localizationSnapshot = null,
+    pythonRules = null
   } = config
 
   getServer(serverId)
@@ -267,6 +273,8 @@ export function buildCraftingRuntimeConfig(config = {}) {
     ? enabledAffixGroupItemLevelRequirements(moduleTwo.affixGroups)
     : []
 
+  const resolvedPythonRules = sanitizePythonRulesSnapshot(pythonRules || localizationSnapshot?.pythonRules || null)
+
   return {
     schemaVersion: 1,
     mode: 'items',
@@ -288,8 +296,9 @@ export function buildCraftingRuntimeConfig(config = {}) {
       action: safeActionPosition
     },
     requiredCurrencyTypes: buildCraftingCurrencyPreflight(preset),
-    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot),
+    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot, resolvedPythonRules),
     localizationSnapshot: localizationSnapshot && typeof localizationSnapshot === 'object' ? localizationSnapshot : {},
+    pythonRules: resolvedPythonRules,
     stashTabSelection: normalizedStashTabSelection,
     craftingKind,
     batchConfig: normalizeBatchConfig(batchConfig, affixItemLevelRequirements),
@@ -326,7 +335,8 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     filePaths,
     stashTabSelection = { enabled: false },
     dpiScale = 1.0,
-    localizationSnapshot = null
+    localizationSnapshot = null,
+    pythonRules = null
   } = config
 
   getServer(serverId)
@@ -362,6 +372,8 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     }
   }
 
+  const resolvedPythonRules = sanitizePythonRulesSnapshot(pythonRules || localizationSnapshot?.pythonRules || null)
+
   return {
     schemaVersion: 1,
     mode: 'map',
@@ -381,8 +393,9 @@ export function buildMapRollingRuntimeConfig(config = {}) {
       currencies: safeCurrencyPositions
     },
     requiredCurrencyTypes: buildMapCurrencyPreflight(mapConfig),
-    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot),
+    currencyExpectedNames: runtimeCurrencyNames(language === 'en' ? 'international' : 'cn', localizationSnapshot, resolvedPythonRules),
     localizationSnapshot: localizationSnapshot && typeof localizationSnapshot === 'object' ? localizationSnapshot : {},
+    pythonRules: resolvedPythonRules,
     stashTabSelection: normalizedStashTabSelection,
     gridConfig: finalGridConfig,
     mapConfig: runtimeMapConfig,

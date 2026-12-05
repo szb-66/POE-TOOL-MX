@@ -1,0 +1,298 @@
+/**
+ * Purpose: 集中维护通货/精华身份判定规则与 Python 侧消费的声明式纯数据规则快照（可随分析规则包云端热更）。
+ * Inputs: 物品剪贴板文本、通货 ID、期望名称集合与装饰符规则配置。
+ * Outputs: 通货/精华精确判定结果（含堆叠数量）与可 JSON 序列化的纯数据规则快照。
+ * Edge cases: 仅做精确名称匹配，绝不做宽松子串包含匹配，杜绝“高阶点金石/加密混沌石/碎片”等误匹配。
+ */
+
+import {
+  DEFAULT_ITEM_NAME_DECORATION_RULES,
+  normalizeItemNameDecorationRules,
+  stripItemNameDecorations
+} from './itemNameDecoration.js'
+
+const STACK_SIZE_RE = /(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)/
+const SEPARATOR_RE = /^-{4,}$/
+const MAX_ALIAS_MAP_ENTRIES = 256
+const MAX_ALIAS_LIST_LEN = 64
+const MAX_ALIAS_TEXT_LEN = 128
+
+export const DEFAULT_CN_CURRENCY_NAMES = Object.freeze({
+  alteration: '改造石',
+  augmentation: '增幅石',
+  regal: '富豪石',
+  chaos: '混沌石',
+  exalted: '崇高石',
+  alchemy: '点金石',
+  binding: '高阶点金石',
+  scouring: '重铸石',
+  transmutation: '蜕变石',
+  jewellers: '工匠石',
+  fusing: '链结石',
+  chromic: '幻色石',
+  vaal: '瓦尔宝珠',
+  wisdom: '知识卷轴',
+  'lesser-eldritch-ember': '次级古灵余烬',
+  'greater-eldritch-ember': '高级古灵余烬',
+  'grand-eldritch-ember': '上级古灵余烬',
+  'exceptional-eldritch-ember': '卓越古灵余烬',
+  'lesser-eldritch-ichor': '次级古灵溶液',
+  'greater-eldritch-ichor': '高级古灵溶液',
+  'grand-eldritch-ichor': '上级古灵溶液',
+  'exceptional-eldritch-ichor': '卓越古灵溶液'
+})
+
+// 预留热更扩展：按 currencyId 追加精确别名，默认保持空对象。
+export const DEFAULT_CURRENCY_CUSTOM_ALIASES = Object.freeze({})
+
+// 国际服汉化词库尚未覆盖的新赛季通货兜底映射（可热更追加）。
+export const DEFAULT_INTERNATIONAL_CURRENCY_FALLBACK_ALIASES = Object.freeze({
+  '開創者的崇高石': "Originator's Exalted Orb",
+  '起源者的崇高石': "Originator's Exalted Orb",
+  '遠古崇高石': 'Primordial Exalted Orb',
+  '远古崇高石': 'Primordial Exalted Orb'
+})
+
+// 浮士德市集改价币种别称（可热更追加补丁别称）。
+export const DEFAULT_FAUSTUS_CURRENCY_ALIASES = Object.freeze({
+  chaos: Object.freeze(['混沌石']),
+  divine: Object.freeze(['神圣石'])
+})
+
+export function extractCopiedItemHeader(text) {
+  const lines = []
+  const normalized = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  for (const rawLine of normalized.split('\n')) {
+    const line = rawLine.trim()
+    if (SEPARATOR_RE.test(line)) break
+    if (line) lines.push(line)
+  }
+  return lines
+}
+
+export function extractDetectedItemName(headerLines) {
+  const candidates = (Array.isArray(headerLines) ? headerLines : []).filter(
+    (line) => typeof line === 'string' && !line.includes(':') && !line.includes('：')
+  )
+  return candidates.length > 0 ? candidates[candidates.length - 1] : '未检测到物品'
+}
+
+export function parseCurrencyStackSize(clipboardText) {
+  if (!clipboardText) return null
+  const match = STACK_SIZE_RE.exec(String(clipboardText))
+  if (!match) return null
+  const parsed = Number.parseInt(match[1].replace(/,/g, ''), 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+function resolveExpectedNameList(currency, expectedNames) {
+  if (!expectedNames) return []
+  if (typeof expectedNames === 'string') return [expectedNames]
+  if (Array.isArray(expectedNames)) return expectedNames
+  if (typeof expectedNames === 'object') {
+    const entry = expectedNames[currency]
+    if (typeof entry === 'string') return [entry]
+    if (Array.isArray(entry)) return entry
+  }
+  return []
+}
+
+export function evaluateCurrencyIdentity(
+  clipboardText,
+  {
+    currency = '',
+    expectedNames = null,
+    currencyNames = DEFAULT_CN_CURRENCY_NAMES,
+    customAliases = DEFAULT_CURRENCY_CUSTOM_ALIASES,
+    decorationRules = DEFAULT_ITEM_NAME_DECORATION_RULES
+  } = {}
+) {
+  const currencyId = String(currency || '').trim()
+  const headerLines = extractCopiedItemHeader(clipboardText)
+  const nameCandidates = headerLines.filter((line) => !line.includes(':') && !line.includes('：'))
+  const hasName = nameCandidates.length > 0
+  const rawName = hasName ? nameCandidates[nameCandidates.length - 1] : '未检测到物品'
+  const normalizedName = hasName
+    ? stripItemNameDecorations(rawName, { stripFullwidthBrackets: true, rules: decorationRules })
+    : ''
+  const stackSize = parseCurrencyStackSize(clipboardText)
+
+  if (!currencyId || !hasName || !normalizedName) {
+    return {
+      matched: false,
+      currency: currencyId,
+      rawName,
+      normalizedName,
+      stackSize
+    }
+  }
+
+  const allowedNames = new Set()
+  const addAllowed = (value) => {
+    if (typeof value !== 'string') return
+    const trimmed = value.trim()
+    if (trimmed) allowedNames.add(trimmed)
+  }
+
+  for (const name of resolveExpectedNameList(currencyId, expectedNames)) {
+    addAllowed(name)
+  }
+  if (currencyNames && typeof currencyNames === 'object') {
+    addAllowed(currencyNames[currencyId])
+  }
+  if (customAliases && typeof customAliases === 'object') {
+    const extras = customAliases[currencyId]
+    if (Array.isArray(extras)) {
+      for (const alias of extras) addAllowed(alias)
+    } else if (typeof extras === 'string') {
+      addAllowed(extras)
+    }
+  }
+
+  const matched = allowedNames.size > 0 && allowedNames.has(normalizedName)
+  return {
+    matched,
+    currency: currencyId,
+    rawName,
+    normalizedName,
+    stackSize
+  }
+}
+
+export function evaluateEssenceIdentity(
+  clipboardText,
+  {
+    itemLanguage = 'zh-CN',
+    expectedName = '',
+    canonicalEssenceNames = [],
+    essenceNames = [],
+    decorationRules = DEFAULT_ITEM_NAME_DECORATION_RULES
+  } = {}
+) {
+  const headerLines = extractCopiedItemHeader(clipboardText)
+  const nameCandidates = headerLines.filter((line) => !line.includes(':') && !line.includes('：'))
+  const hasName = nameCandidates.length > 0
+  const rawName = hasName ? nameCandidates[nameCandidates.length - 1] : '未检测到物品'
+  const normalizedName = hasName
+    ? stripItemNameDecorations(rawName, { stripFullwidthBrackets: true, rules: decorationRules })
+    : ''
+  const stackSize = parseCurrencyStackSize(clipboardText)
+
+  if (!hasName || !normalizedName) {
+    return {
+      matched: false,
+      rawName,
+      normalizedName,
+      stackSize
+    }
+  }
+
+  const normalizedExpected = typeof expectedName === 'string' && expectedName.trim()
+    ? stripItemNameDecorations(expectedName, { stripFullwidthBrackets: true, rules: decorationRules })
+    : ''
+
+  if (normalizedExpected) {
+    return {
+      matched: normalizedName === normalizedExpected,
+      rawName,
+      normalizedName,
+      stackSize
+    }
+  }
+
+  const isEn = String(itemLanguage || '') === 'en'
+  let matched = false
+  if (isEn) {
+    const canonicalSet = new Set(
+      (Array.isArray(canonicalEssenceNames) ? canonicalEssenceNames : [])
+        .map((name) => String(name || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+    const aliasSet = new Set(
+      (Array.isArray(essenceNames) ? essenceNames : [])
+        .map((name) => String(name || '').trim())
+        .filter(Boolean)
+    )
+    matched = canonicalSet.has(normalizedName.toLowerCase()) || aliasSet.has(normalizedName)
+  } else {
+    matched = normalizedName.includes('精华')
+  }
+
+  return {
+    matched,
+    rawName,
+    normalizedName,
+    stackSize
+  }
+}
+
+function sanitizeStringArrayMap(raw, fallback = {}) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : fallback
+  const out = {}
+  let count = 0
+  for (const [key, list] of Object.entries(source)) {
+    if (count >= MAX_ALIAS_MAP_ENTRIES) break
+    const safeKey = String(key || '').trim().slice(0, MAX_ALIAS_TEXT_LEN)
+    if (!safeKey) continue
+    const items = Array.isArray(list) ? list : (typeof list === 'string' ? [list] : [])
+    const cleaned = []
+    const seen = new Set()
+    for (const item of items) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim().slice(0, MAX_ALIAS_TEXT_LEN)
+      if (!trimmed || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      cleaned.push(trimmed)
+      if (cleaned.length >= MAX_ALIAS_LIST_LEN) break
+    }
+    if (cleaned.length > 0) {
+      out[safeKey] = cleaned
+      count += 1
+    }
+  }
+  return out
+}
+
+function sanitizeStringMap(raw, fallback = {}) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : fallback
+  const out = {}
+  let count = 0
+  for (const [key, value] of Object.entries(source)) {
+    if (count >= MAX_ALIAS_MAP_ENTRIES) break
+    if (typeof value !== 'string') continue
+    const safeKey = String(key || '').trim().slice(0, MAX_ALIAS_TEXT_LEN)
+    const safeValue = value.trim().slice(0, MAX_ALIAS_TEXT_LEN)
+    if (!safeKey || !safeValue) continue
+    out[safeKey] = safeValue
+    count += 1
+  }
+  return out
+}
+
+export function sanitizePythonRulesSnapshot(raw = null) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const defaultSnapshot = getPythonRulesSnapshot()
+  return {
+    schemaVersion: 1,
+    decoration: normalizeItemNameDecorationRules(source.decoration),
+    currencyAliases: sanitizeStringArrayMap(source.currencyAliases, defaultSnapshot.currencyAliases),
+    internationalCurrencyFallbackAliases: sanitizeStringMap(
+      source.internationalCurrencyFallbackAliases,
+      defaultSnapshot.internationalCurrencyFallbackAliases
+    ),
+    faustusCurrencyAliases: sanitizeStringArrayMap(
+      source.faustusCurrencyAliases,
+      defaultSnapshot.faustusCurrencyAliases
+    )
+  }
+}
+
+export function getPythonRulesSnapshot() {
+  return {
+    schemaVersion: 1,
+    decoration: normalizeItemNameDecorationRules(DEFAULT_ITEM_NAME_DECORATION_RULES),
+    currencyAliases: sanitizeStringArrayMap(DEFAULT_CURRENCY_CUSTOM_ALIASES),
+    internationalCurrencyFallbackAliases: sanitizeStringMap(DEFAULT_INTERNATIONAL_CURRENCY_FALLBACK_ALIASES),
+    faustusCurrencyAliases: sanitizeStringArrayMap(DEFAULT_FAUSTUS_CURRENCY_ALIASES)
+  }
+}

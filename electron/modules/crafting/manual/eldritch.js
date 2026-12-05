@@ -1,4 +1,5 @@
 import { addRandomAffix, pickWeighted, rebuildMetaState } from '../actionProviders.js'
+import { findBaseById, findModifierById } from '../datasetIndex.js'
 import { ELDRITCH_CURRENCY_DEFINITIONS, conflictUpgradeChance, eldritchDominance, eldritchImplicitCandidates, replaceEldritchTier, rolledEldritchImplicit } from '../eldritchRules.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
@@ -15,6 +16,7 @@ function eldritchCommonUnavailableReason(session, base) {
   if (!['Helmet', 'Gloves', 'Boots', 'BodyArmour'].includes(base.itemClass)) return '古灵通货只能用于头盔、手套、鞋子或身体护甲'
   if (session.state.corrupted) return '已腐化物品不能使用古灵通货'
   if (session.state.influences.length || session.variant.influences?.length) return '塑界、裂界或征服者势力物品不能使用古灵通货'
+  if (session.variant?.kind === 'synthesized') return '追忆（综合）底材不能使用古灵通货'
   return ''
 }
 
@@ -29,7 +31,7 @@ function eldritchAnnulCandidates(dataset, state, affixType) {
   const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
   return state[key].filter((affix) => {
     if (affix.fractured) return false
-    const modifier = dataset.modifiers.find((entry) => entry.id === affix.modifierId)
+    const modifier = findModifierById(dataset, affix.modifierId)
     const tags = modifier?.tags ?? affix.displayTags?.map((entry) => entry.id) ?? []
     return !blockedByRollMeta(state, { tags })
   })
@@ -39,12 +41,14 @@ function eldritchAvailability(dataset, session, base, definition) {
   const commonReason = eldritchCommonUnavailableReason(session, base)
   if (commonReason) return { reason: commonReason, candidateCount: 0 }
   if (definition.kind === 'implicit') {
-    const candidates = eldritchImplicitCandidates(dataset, base, session.itemLevel, definition.source, definition.tier)
-    return { reason: candidates.length ? '' : '当前底材、物品等级和阶级没有可用古灵隐式', candidateCount: candidates.length }
+    const excludeFamilyId = session.state.eldritchImplicits?.[definition.source]?.familyId ?? null
+    const candidates = eldritchImplicitCandidates(dataset, base, session.itemLevel, definition.source, definition.tier, { excludeFamilyId })
+    const emptyReason = excludeFamilyId ? '当前底材、物品等级和阶级没有其他可用古灵隐式' : '当前底材、物品等级和阶级没有可用古灵隐式'
+    return { reason: candidates.length ? '' : emptyReason, candidateCount: candidates.length }
   }
   if (definition.kind === 'conflict') {
     const both = session.state.eldritchImplicits.exarch && session.state.eldritchImplicits.eater
-    return { reason: both ? '' : '冲突石需要装备同时拥有焊界者和灭界者隐式', candidateCount: both ? 2 : 0 }
+    return { reason: both ? '' : '冲突石需要装备同时拥有焚界者和灭界者隐式', candidateCount: both ? 2 : 0 }
   }
   const dominance = eldritchDominance(session.state)
   if (!dominance.source) return { reason: '当前没有唯一支配方：两侧同阶时不能使用支配通货', candidateCount: 0 }
@@ -61,6 +65,9 @@ function eldritchAvailability(dataset, session, base, definition) {
     const key = dominance.affixType === 'prefix' ? 'prefixes' : 'suffixes'
     poolSession.state[key] = poolSession.state[key].filter((entry) => entry.fractured)
     rebuildMetaState(poolSession.state)
+    if (poolSession.state[key].length >= base.maxAffixes[dominance.affixType]) {
+      return { reason: `目标${dominance.affixType === 'prefix' ? '前缀' : '后缀'}位已全部被破裂词缀占满`, candidateCount: 0, dominance }
+    }
   }
   const candidates = eldritchNaturalPool(dataset, poolSession, base, dominance.affixType)
   if (definition.kind === 'exalted') {
@@ -71,7 +78,7 @@ function eldritchAvailability(dataset, session, base, definition) {
 }
 
 export function listManualEldritchCrafts(dataset, session) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) throw new Error('所选底材不存在')
   const dominance = eldritchDominance(session.state)
   const items = ELDRITCH_CURRENCY_DEFINITIONS.map((definition) => {
@@ -100,7 +107,7 @@ function rollEldritchTargetCount(rng, preservedCount) {
 export function executeManualEldritchCraft(dataset, inputSession, actionId) {
   const { session, auxBefore } = beginItemMutation(inputSession)
   session.state = normalizeCraftState(session.state)
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) throw new Error('所选底材不存在')
   const definition = ELDRITCH_CURRENCY_DEFINITIONS.find((entry) => entry.id === actionId)
   if (!definition) throw new Error('未知古灵通货')
@@ -113,8 +120,10 @@ export function executeManualEldritchCraft(dataset, inputSession, actionId) {
   const details = { operation: definition.kind, costs: structuredClone(definition.cost), eldritchBefore: structuredClone(before.eldritchImplicits) }
 
   if (definition.kind === 'implicit') {
-    const selected = pickWeighted(eldritchImplicitCandidates(dataset, base, session.itemLevel, definition.source, definition.tier), rng)
-    if (!selected) throw new Error('当前状态没有可用古灵隐式')
+    const excludeFamilyId = session.state.eldritchImplicits?.[definition.source]?.familyId ?? null
+    const selected = pickWeighted(eldritchImplicitCandidates(dataset, base, session.itemLevel, definition.source, definition.tier, { excludeFamilyId }), rng)
+    if (!selected) throw new Error('当前状态没有其他可用古灵隐式')
+    session.state.baseImplicits = []
     session.state.implicits = []
     session.state.eldritchImplicits[definition.source] = rolledEldritchImplicit(selected.family, selected.tier, base, rng)
     details.implicitSource = definition.source
@@ -124,11 +133,15 @@ export function executeManualEldritchCraft(dataset, inputSession, actionId) {
     const oppositeKey = affixType === 'prefix' ? 'suffixes' : 'prefixes'
     session.state[key] = session.state[key].filter((entry) => entry.fractured)
     rebuildMetaState(session.state)
-    const targetCount = rollEldritchTargetCount(rng, session.state[oppositeKey].length)
+    const targetCount = Math.max(1, Math.min(base.maxAffixes[affixType], rollEldritchTargetCount(rng, session.state[oppositeKey].length)))
     const context = actionContext(dataset, session, rng)
     while (session.state[key].length < targetCount && addRandomAffix(context, { forcedType: affixType, sources: ['natural'] })) {}
     details.targetAffixType = affixType
     details.targetCount = targetCount
+    details.respectedRollMeta = {
+      cannotRollAttack: Boolean(session.state.meta.cannotRollAttack),
+      cannotRollCaster: Boolean(session.state.meta.cannotRollCaster)
+    }
   } else if (definition.kind === 'exalted') {
     const context = actionContext(dataset, session, rng)
     if (!addRandomAffix(context, { forcedType: dominanceBefore.affixType, sources: ['natural'] })) throw new Error('目标侧没有合法可添加词缀')

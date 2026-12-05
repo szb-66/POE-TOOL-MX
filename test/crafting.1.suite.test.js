@@ -495,17 +495,24 @@ test('野兽目录按当前状态计算 27 条配方的可执行性', () => {
   assert.match(recipe(session(10), 'add-shaper-mod').unavailableReason, /塑界者/)
 })
 
-test('加前删后使用兽级词缀池，后缀锁存在时只添加不删除', () => {
+test('加前删后使用兽级词缀池，后缀锁阻断无合法可移除后缀并正常执行时移除一条后缀', () => {
+  const locked = rareSession(20)
+  locked.state.prefixes = []
+  locked.state.suffixes = locked.state.suffixes.slice(0, 1)
+  locked.state.meta.suffixesLocked = true
+  assert.equal(recipe(locked, 'add-prefix-remove-suffix', 100).canApply, false)
+  assert.match(recipe(locked, 'add-prefix-remove-suffix', 100).unavailableReason, /可移除/)
+  assert.throws(() => applyManualBeastcraft(dataset, locked, 'add-prefix-remove-suffix', { beastLevel: 100 }), /可移除/)
+
   const current = rareSession(20)
   current.state.prefixes = []
-  current.state.suffixes = current.state.suffixes.slice(0, 1)
-  current.state.meta.suffixesLocked = true
-  const suffixBefore = structuredClone(current.state.suffixes)
+  current.state.suffixes = current.state.suffixes.slice(0, 2)
+  const suffixCountBefore = current.state.suffixes.length
   const result = applyManualBeastcraft(dataset, current, 'add-prefix-remove-suffix', { beastLevel: 100 })
   assert.equal(result.event.poolItemLevel, 100)
-  assert.deepEqual(result.session.state.suffixes, suffixBefore)
   assert.equal(result.session.state.prefixes.length, 1)
-  assert.equal(result.event.removedModifier, null)
+  assert.equal(result.session.state.suffixes.length, suffixCountBefore - 1)
+  assert.ok(result.event.removedModifier)
 })
 
 test('无法骰出攻击限制新增池但不会保护已有攻击词缀免于删除', () => {
@@ -538,13 +545,20 @@ test('六势力配方只添加对应势力词缀', () => {
   assert.match(recipe(result.session, 'add-elder-mod').unavailableReason, /裂界者/)
 })
 
-test('随机元工艺和八种势技能使用正常词缀位规则', () => {
-  const meta = applyManualBeastcraft(dataset, session(40), 'add-random-meta')
+test('随机元工艺和八种势技能拒绝普通物品并按正常词缀位规则用于魔法或稀有物品', () => {
+  assert.equal(recipe(session(40), 'add-random-meta').canApply, false)
+  assert.equal(recipe(session(41), 'aspect-spider-30').canApply, false)
+  const magicMetaBase = applyManualCurrency(dataset, session(40), 'currency:transmutation').session
+  magicMetaBase.state.prefixes = []
+  magicMetaBase.state.suffixes = []
+  const meta = applyManualBeastcraft(dataset, magicMetaBase, 'add-random-meta')
   assert.equal(affixes(meta.session.state).length, 1)
   assert.equal(affixes(meta.session.state)[0].metaCraft, true)
   assert.ok(['prefixesLocked', 'suffixesLocked', 'cannotRollAttack', 'cannotRollCaster', 'multimod'].some((flag) => meta.session.state.meta[flag]))
 
-  const aspect = applyManualBeastcraft(dataset, session(41), 'aspect-spider-30')
+  const magicAspectBase = applyManualCurrency(dataset, session(41), 'currency:transmutation').session
+  magicAspectBase.state.suffixes = []
+  const aspect = applyManualBeastcraft(dataset, magicAspectBase, 'aspect-spider-30')
   assert.equal(aspect.session.state.rarity, 'magic')
   assert.equal(aspect.session.state.suffixes[0].source, 'beast')
   assert.equal(aspect.session.state.suffixes[0].rolledText, '获得 30 级的主动技能蛛之势')
@@ -663,18 +677,13 @@ test('溅血化石先重铸显式再替换底材隐式并支持确定性历史',
   assert.equal(resetManualSession(dataset, first.session).session.state.corrupted, false)
 })
 
-test('溅血与镶金组合只替换一个隐式并保留未命中项', () => {
+test('溅血与镶金组合替换全部普通基底并写入腐化隐式', () => {
   const result = applyManualFossils(dataset, rareSession(1307), { sockets: 2, fossilIds: ['bloodstained', 'gilded'] })
   const replacedSource = result.event.corruptionReplacedImplicit.source
   assert.ok(['base', 'gilded'].includes(replacedSource))
   assert.equal(result.session.state.vaalImplicit.familyId, result.event.corruptedImplicit.familyId)
-  if (replacedSource === 'base') {
-    assert.equal(result.session.state.baseImplicits.length, 0)
-    assert.ok(result.session.state.implicits.includes('物品会被商贩高价购买'))
-  } else {
-    assert.equal(result.session.state.baseImplicits.length, 1)
-    assert.equal(result.session.state.implicits.includes('物品会被商贩高价购买'), false)
-  }
+  assert.equal(result.session.state.baseImplicits.length, 0)
+  assert.equal(result.session.state.implicits.length, 0)
 })
 
 test('其他化石只改变显式池，不会过滤腐化固定词缀', () => {
@@ -798,13 +807,14 @@ test('催化品质参与历史、重置与希内科拉确定性预见', () => {
   assert.deepEqual(resetManualSession(dataset, applied.session).session.state.catalystQuality, { type: null, amount: 0 })
 })
 
-test('催化品质在 3.29 分裂化石破裂后保留并由拓印恢复', () => {
-  let fracturedSource = session(45)
-  fracturedSource = applyManualCurrency(dataset, fracturedSource, 'currency:alchemy').session
-  fracturedSource = applyManualCurrency(dataset, fracturedSource, 'currency:catalyst-fertile').session
-  const fractured = applyManualFossils(dataset, fracturedSource, { sockets: 1, fossilIds: ['fractured'] })
-  assert.equal(fractured.session.state.catalystQuality.type, 'life-mana')
-  assert.equal([...fractured.session.state.prefixes, ...fractured.session.state.suffixes].filter((entry) => entry.fractured).length, 1)
+test('催化品质在分裂化石双产物中保留并由拓印恢复', () => {
+  let splitSource = session(45)
+  splitSource = applyManualCurrency(dataset, splitSource, 'currency:alchemy').session
+  splitSource = applyManualCurrency(dataset, splitSource, 'currency:catalyst-fertile').session
+  const splitRes = applyManualFossils(dataset, splitSource, { sockets: 1, fossilIds: ['fractured'] })
+  assert.equal(splitRes.session.pendingSplitResults.length, 2)
+  assert.ok(splitRes.session.pendingSplitResults.every((item) => item.state.split === true && item.state.catalystQuality.type === 'life-mana'))
+  assert.ok(splitRes.session.pendingSplitResults.every((item) => [...item.state.prefixes, ...item.state.suffixes].every((entry) => !entry.fractured)))
 
   let imprinted = session(46)
   imprinted = applyManualCurrency(dataset, imprinted, 'currency:transmutation').session
@@ -1366,7 +1376,7 @@ test('优化器发布快速和精算结果并按期望成本排序', async () =>
   assert.deepEqual(result.plans.map(({ candidateId, samples, successes, successProbability, expectedChaos }) => ({ candidateId, samples, successes, successProbability, expectedChaos })), [
     { candidateId: 'chaos-spam', samples: 2000, successes: 2000, successProbability: 1, expectedChaos: 0.2 },
     { candidateId: 'alchemy-scour', samples: 2000, successes: 2000, successProbability: 1, expectedChaos: 0.2 },
-    { candidateId: 'alteration-spam', samples: 2000, successes: 151, successProbability: 0.0755, expectedChaos: 2.5490066225165564 }
+    { candidateId: 'alteration-spam', samples: 2000, successes: 155, successProbability: 0.0775, expectedChaos: 2.480645161290323 }
   ])
   assert.ok(performance.now() - startedAt < 5000)
 })

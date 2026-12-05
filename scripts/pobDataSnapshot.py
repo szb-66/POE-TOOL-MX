@@ -13,7 +13,7 @@ POB_COMMIT = 'a41fec6c20f822a658ae5df1273e8c69d5969bac'
 
 def snapshot(root, *, tree_version='3_30', commit=POB_COMMIT, version='2.68.1', lua_root=None):
     root = Path(root).resolve()
-    files = sorted((root / 'Data/Bases').glob('*.lua')) + sorted((root / 'Data/Uniques').glob('*.lua'))
+    files = sorted((root / 'Data/Bases').glob('*.lua')) + sorted((root / 'Data/Uniques').rglob('*.lua'))
     files += [root / 'Data/Gems.lua', root / f'TreeData/{tree_version}/tree.lua']
     sources = [{'path': p.relative_to(root).as_posix(),
                 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()} for p in files]
@@ -30,21 +30,82 @@ def snapshot(root, *, tree_version='3_30', commit=POB_COMMIT, version='2.68.1', 
     lua.luaL_openlibs(state)
     # All Lua files come from the explicitly selected local PoB data installation.
     source = 'local root = ' + json.dumps(root.as_posix(), ensure_ascii=False) + '\n'
-    source += "local function read(p, ...) return assert(loadfile(root .. '/' .. p))(...) end\nlocal bases, uniques = {}, {}\n"
+    source += '''local function read(p, ...) return assert(loadfile(root .. '/' .. p))(...) end
+local bases, uniques = {}, {}
+data = {
+ uniques = { generated = {}, new = {} },
+ clusterJewels = { notableSortOrder = {} },
+ gems = {},
+ uniqueMods = { ["Watcher's Eye"] = {} },
+ itemMods = { ItemExclusive = setmetatable({}, { __index = function() return {} end }) },
+ describeStats = function() return {} end,
+}
+calcLib = { gemIsType = function() return false end }
+function isValueInArray() return false end
+function pairsSortByKey(t)
+ local keys = {}
+ for k in pairs(t) do keys[#keys+1] = k end
+ table.sort(keys)
+ local i = 0
+ return function()
+  i = i + 1
+  if keys[i] ~= nil then return keys[i], t[keys[i]] end
+ end
+end
+local origRequire = require
+function LoadModule(mod)
+ local ok, res = pcall(read, mod .. '.lua')
+ return ok and res or {}
+end
+function require(mod)
+ if mod == 'Modules.CalcTools' then return end
+ if mod == 'Data.PearlSupports' then return {} end
+ if mod == 'Data.Uniques.Special.BoundByDestiny' then return {} end
+ return origRequire(mod)
+end
+'''
     for p in files:
         relative = p.relative_to(root).as_posix()
         if '/Bases/' in '/' + relative:
             source += f'local loader = read({json.dumps(relative)}, bases); if type(loader) == "function" then loader(bases) end\n'
+        elif relative.endswith('/Special/Generated.lua'):
+            source += f'read({json.dumps(relative)})\nif type(buildTreeDependentUniques) == "function" then buildTreeDependentUniques({{ classNotables = {{}}, keystoneMap = {{}} }}) end\n'
+        elif relative.endswith('/Special/New.lua'):
+            source += f'read({json.dumps(relative)})\n'
+        elif '/Uniques/Special/' in '/' + relative and not relative.endswith('/Special/race.lua'):
+            continue
         elif '/Uniques/' in '/' + relative:
-            source += f'for _, v in ipairs(read({json.dumps(relative)})) do if type(v) == "string" then uniques[#uniques+1] = v end end\n'
+            source += f'local loaded = read({json.dumps(relative)}); if type(loaded) == "table" then for _, v in ipairs(loaded) do if type(v) == "string" then uniques[#uniques+1] = v end end end\n'
     source += '''
+for _, list in ipairs({ data.uniques.generated, data.uniques.new }) do
+ for _, v in ipairs(list or {}) do if type(v) == "string" then uniques[#uniques+1] = v end end
+end
+local function canonicalBase(name)
+ return (name:gsub('^%s+', ''):gsub('%s+$', ''):gsub('Maelstr\\195\\182m Staff', 'Maelstrom Staff'))
+end
 local result = {bases={}, uniques={}, gems={}, nodes={}}
 for name, base in pairs(bases) do result.bases[#result.bases+1] = {en=name, type=base.type} end
+local seenUnique = {}
 for _, text in ipairs(uniques) do
- local name = text:match("^%s*([^\\n]+)")
- for line in text:gmatch('[^\\n]+') do
-  local base = line:gsub('^%{variant:[^}]+%}', '')
-  if bases[base] then result.uniques[#result.uniques+1] = {en=name, base=base} end
+ local name
+ for line in text:gmatch('[^\\r\\n]+') do
+  local trimmed = line:gsub('^%s+', ''):gsub('%s+$', '')
+  if trimmed ~= '' and not trimmed:match('^Item Class:') and not trimmed:match('^Rarity:') then
+   name = trimmed
+   break
+  end
+ end
+ if name then
+  for line in text:gmatch('[^\\r\\n]+') do
+   local base = canonicalBase(line:gsub('^%s+', ''):gsub('^%{variant:[^}]+%}', ''))
+   if bases[base] then
+    local key = name .. '\\0' .. base
+    if not seenUnique[key] then
+     seenUnique[key] = true
+     result.uniques[#result.uniques+1] = {en=name, base=base}
+    end
+   end
+  end
  end
 end
 for _, gem in pairs(read('Data/Gems.lua')) do

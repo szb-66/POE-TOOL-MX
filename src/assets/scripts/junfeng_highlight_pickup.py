@@ -25,6 +25,7 @@ from stash_pickup_template import (
 from bag_auto_stash_template import (
     InputController,
     apply_fixed_timing as apply_transfer_timing,
+    apply_runtime_localization_snapshot,
     ensure_input_dependencies,
     normalize_operation_delay,
     parse_item_header,
@@ -188,6 +189,7 @@ def _tooltip_settle_seconds(config):
 
 def run(config, preview=False):
     apply_fixed_timing({"fixed_timing": config.get("fixed_timing", {})})
+    apply_runtime_localization_snapshot(config)
     if not is_game_foreground():
         raise RuntimeError("game-not-foreground")
     ensure_input_dependencies()

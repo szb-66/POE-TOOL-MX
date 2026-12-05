@@ -36,6 +36,7 @@ import {
   createMercenarySkillGroups,
   resolveDirectMapBaseType,
   resolveFoulbornUniqueName,
+  resolveUniqueCatalogBaseType,
   resolveMercenaryWarrantIdentity,
   resolveNonUniqueBaseType,
   resolveUnidentifiedUnique,
@@ -149,21 +150,69 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       visceraItems.find(entry => entry.baseType === graded?.baseName))?.baseType || ''
     if (!visceraBaseType) throw new Error(`官方交易目录中没有内脏底材“${copiedName}”，请更新交易目录后重试`)
   }
-  const baseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || (isChart
+  const copiedBaseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || (isChart
     ? chartRegion.type
     : (isMap ? (directMapBaseType || (catalog?.locale === 'en' ? 'Map' : '地图')) : resolveNonUniqueBaseType(item, catalog)))
+  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !/^(?:退化|殘存\s*|Vestigial\s+)/.test(copiedBaseType)
+    ? resolveUniqueCatalogBaseType(item, catalog, copiedBaseType)
+    : copiedBaseType
   const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
   const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified)
     ? resolveFoulbornUniqueName(item, catalog, baseType) : ''
   const uniqueModifierSnapshot = resolveUniqueModifierSnapshot(item, catalog, baseType, fixedIdentity)
   const stats = []
   const unknownStats = []
+  const maxMultilineWindow = 8
+  const resolveLineSequence = (rawLines, type, context) => {
+    const out = []
+    let index = 0
+    while (index < rawLines.length) {
+      let matchedSpan = null
+      const maxStop = Math.min(rawLines.length, index + maxMultilineWindow)
+      const isColonLead = /[:：]\s*$/.test(safeText(rawLines[index]))
+      for (let stop = maxStop; stop > index + 1; stop--) {
+        const spanText = rawLines.slice(index, stop).join('\n')
+        const spanRes = resolveCatalogStat(catalog, tradeStatText(spanText), type, context)
+        if (!spanRes.match && !spanRes.candidates.length) continue
+        // 避免把本来各自独立合法的单行词缀误合并；冒号引导的条件块直接允许合并。
+        const hasUnmatchedPart = isColonLead || rawLines.slice(index, stop).some((part) => {
+          const single = resolveCatalogStat(catalog, tradeStatText(part), type, context)
+          return !single.match
+        })
+        if (hasUnmatchedPart) {
+          matchedSpan = { text: spanText, resolution: spanRes, stop }
+          break
+        }
+      }
+      if (matchedSpan) {
+        out.push({ text: matchedSpan.text, resolution: matchedSpan.resolution })
+        index = matchedSpan.stop
+        continue
+      }
+      if (isColonLead && index + 1 < rawLines.length) {
+        // 冒号引导的条件多行块若无法匹配官方目录，不得拆出紧随其后的效果行误配为无条件词缀。
+        const end = Math.min(rawLines.length, index + 2)
+        const pairText = rawLines.slice(index, end).join('\n')
+        out.push({ text: pairText, resolution: resolveCatalogStat(catalog, tradeStatText(pairText), type, context) })
+        index = end
+        continue
+      }
+      const lineText = rawLines[index]
+      out.push({ text: lineText, resolution: resolveCatalogStat(catalog, tradeStatText(lineText), type, context) })
+      index += 1
+    }
+    return out
+  }
   const modifiers = [...(item.modifiers || [])]
   const detailedLines = new Set(modifiers.flatMap((modifier) => modifier.lines || [modifier.text]).filter(Boolean))
   const addStandalone = (values, type) => {
-    for (const text of values || []) {
-      if (text && !detailedLines.has(text)) modifiers.push({ type, text })
+    const remaining = (values || []).filter((text) => text && !detailedLines.has(text))
+    if (!remaining.length) return
+    if (remaining.length === 1) {
+      modifiers.push({ type, text: remaining[0] })
+      return
     }
+    modifiers.push({ type, text: remaining.join('\n'), lines: remaining, standaloneGroup: true })
   }
   addStandalone(item.implicitMods, 'implicit')
   addStandalone(item.explicitMods, 'explicit')
@@ -186,16 +235,17 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     // The official veiled namespace is keyed by the hidden modifier name
     // (for example “艾尔雷恩的影匿”), not by the placeholder line “影匿前缀”.
     const resolutionText = type === 'veiled' && modifier.name ? modifier.name : text
-    const combinedResolution = resolveCatalogStat(catalog, tradeStatText(resolutionText), type, context)
+    const combinedResolution = modifier.standaloneGroup
+      ? { match: null, candidates: [], reason: 'not-found' }
+      : resolveCatalogStat(catalog, tradeStatText(resolutionText), type, context)
     // A multi-line block whose lead line ends with a colon introduces conditional sub-effects;
     // never split it into standalone lines or the effect line will mis-match an unconditional stat.
-    const isConditionalMultiline = lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
+    const isConditionalMultiline = !modifier.standaloneGroup && lines.length > 1 && /[:：]\s*$/.test(safeText(lines[0]))
     const effects = combinedResolution.match || combinedResolution.candidates.length || isConditionalMultiline
       ? [{ text, resolution: combinedResolution }]
-      : (lines.length > 1 ? lines : [text]).map((effectText) => ({
-          text: effectText,
-          resolution: resolveCatalogStat(catalog, tradeStatText(effectText), type, context)
-        }))
+      : (lines.length > 1
+          ? resolveLineSequence(lines, type, context)
+          : [{ text, resolution: resolveCatalogStat(catalog, tradeStatText(text), type, context) }])
     const isUniquePropertyLine = modifier.type === 'unique' || (
       rarity === '传奇' && modifier.type === 'explicit'
     )

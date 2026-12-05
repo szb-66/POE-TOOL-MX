@@ -38,6 +38,21 @@ function createIntlFixture(dictionary, activeCatalog = catalog, queryId = 'test'
   return { service, requests }
 }
 
+// 词缀块内无法可信识别的行只跳过该条件：查询继续，未识别行进入 unknownStats，且绝不误配为其他词缀。
+async function assertSkipsUnknownModifier(service, text, { unknown = null, forbiddenIds = [], baselineIds = null } = {}) {
+  const result = await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
+  if (unknown) {
+    assert.ok(result.model.unknownStats.some((stat) => unknown.test(stat.text)),
+      `未识别词缀应保留在 unknownStats：${JSON.stringify(result.model.unknownStats.map((stat) => stat.text))}`)
+  }
+  const ids = result.model.stats.map((stat) => stat.id)
+  for (const id of forbiddenIds) assert.ok(!ids.includes(id), `不得误配为 ${id}`)
+  if (baselineIds) {
+    for (const id of ids) assert.ok(baselineIds.includes(id), `跳过未知行后不得出现基线之外的词缀 ${id}`)
+  }
+  return result
+}
+
 // --- 1. Localized dagger ---
 test('真实传奇符文匕首的类别显示与米单位不再阻止国际服查价', async () => {
   const { service, requests } = createIntlFixture(daggerEntries)
@@ -126,17 +141,18 @@ test('官方已直接支持的致盲原句与剪贴板明确给出的几率优�
   assert.deepEqual(service.parse(withChance).stats.find((stat) => stat.id === id)?.values, [75])
 })
 
-test('未知括号文本或没有可信数值变体的真实词缀继续阻止查询', async () => {
+test('未知括号文本或没有可信数值变体的真实词缀只跳过该条件，绝不误配', async () => {
   const { service, requests } = createIntlFixture(mapReminderEntries, catalog, 'map-reminder')
   const unknown = mapText.replace('（被致盲时命中和闪避在接下来 4 秒总降 20%）', '（未知的效果文本）')
-  await assert.rejects(service.check({ text: unknown, league: 'Covens' }), { code: 'LOCALIZATION_UNRESOLVED' })
-  assert.deepEqual(requests, [])
+  // 提醒文本不是交易词缀：未知提醒不再阻止整件物品查价
+  await service.check({ text: unknown, league: 'Covens' })
+  assert.equal(requests.length, 1)
 
   const rejected = createIntlFixture(mapReminderEntries.map((entry) => entry.id === 'map_monsters_chance_to_blind_on_hit_%' && entry.field === 'variant:0'
     ? { ...entry, sourceHash: '0'.repeat(64) }
     : entry))
-  await assert.rejects(rejected.service.check({ text: mapText, league: 'Covens' }), { code: 'LOCALIZATION_STATS_UNRESOLVED' })
-  assert.deepEqual(rejected.requests, [])
+  await assertSkipsUnknownModifier(rejected.service, mapText, { unknown: /致盲|Blind/, baselineIds: service.parse(mapText).stats.map((stat) => stat.id) })
+  assert.equal(rejected.requests.length, 1)
 })
 
 // --- 3. Gold Amulet rarity disambiguation ---
@@ -438,11 +454,9 @@ Socketed Gems are Supported by Level 35(25-35) Volley(...) — Unscalable Value
     ['explicit.effect_3022937704', [20]]
   ])
 
-  // 未知辅助名即使带 (...) 也必须阻断
-  await assert.rejects(
-    cnFixture.service.check({ text: shakoCn.replace('多重打擊(...)', '未知輔助(...)'), league: 'Covens' }),
-    { code: 'LOCALIZATION_UNRESOLVED' }
-  )
+  // 未知辅助名即使带 (...) 也不得误配：只跳过该条件
+  await assertSkipsUnknownModifier(cnFixture.service, shakoCn.replace('多重打擊(...)', '未知輔助(...)'),
+    { unknown: /未知輔助/, baselineIds: cnFixture.service.parse(shakoCn).stats.map((stat) => stat.id) })
 })
 
 test('未鉴定命定稀有底材与映像迷雾越界反射词缀均可完整解析并生成一致查询', async () => {
@@ -881,15 +895,12 @@ Items and Gems have 6(10-5)% reduced Attribute Requirements
   assert.deepEqual(ringRadiusModel.unknownStats, [])
   assert.ok(ringRadiusModel.stats.some(stat => stat.id === 'explicit.stat_3642528642|4'))
 
-  // 未知技能带 (...) 与固定 clientstrings 技能模板带 (...) 必须继续阻断
-  await assert.rejects(
-    cnFixture.service.check({ text: dragonfangCn.replace('幻化武器(...)', '未知技能(...)'), league: 'Covens' }),
-    { code: 'LOCALIZATION_UNRESOLVED' }
-  )
-  await assert.rejects(
-    cnFixture.service.check({ text: dragonfangCn.replace('所有 幻化武器(...) 宝石等级 +3', '赋予 20 级 幻化武器(...)'), league: 'Covens' }),
-    { code: 'LOCALIZATION_UNRESOLVED' }
-  )
+  // 未知技能带 (...) 与固定 clientstrings 技能模板带 (...) 都只跳过该条件、不得误配
+  const dragonfangBaseline = cnFixture.service.parse(dragonfangCn).stats.map((stat) => stat.id)
+  await assertSkipsUnknownModifier(cnFixture.service, dragonfangCn.replace('幻化武器(...)', '未知技能(...)'),
+    { unknown: /未知技能/, baselineIds: dragonfangBaseline })
+  await assertSkipsUnknownModifier(cnFixture.service, dragonfangCn.replace('所有 幻化武器(...) 宝石等级 +3', '赋予 20 级 幻化武器(...)'),
+    { unknown: /赋予 20 级/, baselineIds: dragonfangBaseline })
 })
 
 test('放入商城或公开仓库页带标价说明/备注与冷却提示的物品可正常查价', async () => {
@@ -1001,12 +1012,11 @@ Note: ~b/o 320 chaos`
   const parsedEn = parseItemInfo(listedFlaskEn)
   assert.deepEqual(parsedEn.explicitMods, ['+34 to Maximum Charges', '20% additional Elemental Resistances during Effect'])
 
-  // 未知的冒号行不能被误当成备注放行
+  // 未知的冒号行不能被误当成备注放行，也不能污染已识别词缀：只作为未识别行跳过
   const { service: strictService } = createIntlFixture(flaskEntries, catalog, 'listed-flask-strict')
-  await assert.rejects(
-    strictService.check({ text: `${baseFlaskCn}\n--------\n未知说明字段: ~b/o 320 chaos`, league: 'Covens' }),
-    { code: 'LOCALIZATION_UNRESOLVED' }
-  )
+  const strictBaseline = strictService.parse(baseFlaskCn).stats.map((stat) => stat.id)
+  const strictResult = await strictService.check({ text: `${baseFlaskCn}\n--------\n未知说明字段: ~b/o 320 chaos`, league: 'Covens' })
+  assert.ok(strictResult.model.stats.every((stat) => strictBaseline.includes(stat.id)))
 })
 
 test('纯才多行职业连接传奇词缀归并匹配官方合体过滤项，且未知条件多行块不得拆行误配普通词缀', async () => {
@@ -1125,10 +1135,8 @@ While your Passive Skill Tree connects to the Duelist's starting location, you g
   assert.deepEqual(parsedInvalid.stats, [])
   assert.equal(parsedInvalid.unknownStats.length, 1)
   assert.match(parsedInvalid.unknownStats[0].text, /Duelist's starting location[\s\S]*7% increased Movement Speed/)
-  await assert.rejects(
-    service.check({ text: invalidConditionalEn, league: 'Covens' }),
-    { code: 'LOCALIZATION_STATS_UNRESOLVED' }
-  )
+  const checkedInvalid = await assertSkipsUnknownModifier(service, invalidConditionalEn, { unknown: /Duelist's starting location/ })
+  assert.deepEqual(checkedInvalid.model.stats.filter((stat) => stat.type !== 'pseudo'), [])
 })
 
 test('同源 100% 保证触发地图词缀（含地形连锁与展示 handler）能桥接到官方百分比过滤项，且保留防误配护栏', async () => {
@@ -1243,13 +1251,14 @@ test('同源 100% 保证触发地图词缀（含地形连锁与展示 handler）
   assert.equal(filters.find((filter) => filter.id === 'explicit.stat_2753403220')?.value.min, 100)
   assert.equal(filters.find((filter) => filter.id === 'explicit.stat_4164174520')?.value.min, 100)
 
-  // 签名损坏时继续阻止省略条件查询
+  // 签名损坏时不得借用损坏条目匹配：只跳过该条件
   const tampered = entries.map((item) => item.id === 'map_monster_projectile_chain_from_terrain_chance_%' && item.field === 'variant:0'
     ? { ...item, sourceHash: '0'.repeat(64) }
     : item)
   const { service: strictService, requests: strictRequests } = createIntlFixture(tampered, catalog, 'terrain-chain-tampered')
-  await assert.rejects(strictService.check({ text: reportedTerrainChainMap, league: 'Covens' }), { code: 'LOCALIZATION_STATS_UNRESOLVED' })
-  assert.deepEqual(strictRequests, [])
+  await assertSkipsUnknownModifier(strictService, reportedTerrainChainMap,
+    { baselineIds: createIntlFixture(entries, catalog).service.parse(reportedTerrainChainMap).stats.map((stat) => stat.id) })
+  assert.equal(strictRequests.length, 1)
 })
 
 test('sameGuaranteedChanceFamily 拒绝数值变换 handler、更高档位 100 变体和负数条件', () => {
@@ -1408,13 +1417,14 @@ test('同号异分支负值地图词缀（压制法术伤害阻挡量 -20%）桥
   assert.equal(curseFilter?.value.min, -30)
   assert.equal(curseFilter?.value.max, undefined)
 
-  // 签名损坏时仍阻止查询
+  // 签名损坏时不得借用损坏条目匹配：只跳过该条件
   const tampered = entries.map((item) => item.id === 'map_players_spell_damage_%_suppressed' && item.field === 'variant:0'
     ? { ...item, sourceHash: '0'.repeat(64) }
     : item)
   const { service: strictService, requests: strictRequests } = createIntlFixture(tampered, catalog, 'suppressed-prevent-tampered')
-  await assert.rejects(strictService.check({ text: reportedSuppressedMap, league: 'Covens' }), { code: 'LOCALIZATION_STATS_UNRESOLVED' })
-  assert.deepEqual(strictRequests, [])
+  await assertSkipsUnknownModifier(strictService, reportedSuppressedMap,
+    { baselineIds: createIntlFixture(entries, catalog).service.parse(reportedSuppressedMap).stats.map((stat) => stat.id) })
+  assert.equal(strictRequests.length, 1)
 })
 
 test('signedVariantMultiplier 正确处理复合 handler 并拒绝额外条件不同或缩放不等的变体', () => {
@@ -1470,4 +1480,202 @@ test('signedVariantMultiplier 正确处理复合 handler 并拒绝额外条件�
     ),
     null
   )
+})
+
+test('国际服系统性修复：无编号占位符、宽泛前驱特例变体、多行提醒、弹窗状态与非物品表歧义隔离', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (table, id, variants, index, en, cn, tw = '') => ({
+    kind: 'stat',
+    table,
+    id,
+    field: `variant:${index}`,
+    en,
+    cn,
+    tw,
+    sourceHash: hash(en),
+    stats: { ids: [id], variants }
+  })
+  const datEntry = (table, id, field, en, cn, tw = '') => ({
+    kind: 'dat', table, id, field, en, cn, tw, sourceHash: hash(en)
+  })
+
+  const wardVariants = [
+    { condition: '1|#', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '100', handlers: '', placeholders: [] }
+  ]
+  const hexVariants = [
+    { condition: '!0 #', handlers: 'plus_two_hundred 2 canonical_stat 2', placeholders: ['%', '{1}'] }
+  ]
+  const entries = [
+    datEntry('baseitemtypes', 'Metadata/Items/Rings/RingAtlas2', 'Name', 'Steel Ring', '合金戒指', '合金戒指'),
+    datEntry('baseitemtypes', 'Metadata/Items/Jewels/JewelPrismatic', 'Name', 'Prismatic Jewel', '三相珠宝', '三相珠寶'),
+    datEntry('words', 'hash:mark-of-the-elder', 'Text2', 'Mark of the Elder', '裂界之印', '尊師印記'),
+    datEntry('flavourtext', 'FlavourMarkOfTheElder', 'Text', 'Be not stirred by the Void.', '不要被虚无所扰乱。', '不要被虛無所擾亂。'),
+    datEntry('clientstrings', 'ItemPopupCannotUseItem', 'Text',
+      'You cannot use this item. Its stats will be ignored',
+      '你无法使用这项装备, 它的数值将被忽略',
+      '你無法使用這項裝備，它的數值將被忽略'),
+    datEntry('clientstrings', 'ItemPopupDredged', 'Text', 'Dredge', '打捞', '打撈'),
+    datEntry('clientstrings', 'ItemPopupDredgedAdvancedDescription', 'Text',
+      'Dredged items are dropped if you die or leave the Fathomless Depths in any way other via the Bathysphere.',
+      '若你死亡，或未通过潜航球便以其他方式离开无尽深渊，你打捞出的物品将会掉落。',
+      '打撈上的物品會於你死亡時或以潛水球以外的途徑離開極深海淵時掉落。'),
+    datEntry('remindertext', 'ReminderTextKeystoneDivineFlesh', 'Text',
+      '(All Damage taken bypasses Energy Shield\n50% of Elemental Damage taken as Chaos Damage\n+5% to maximum Chaos Resistance)',
+      '（受到的所有伤害穿透能量护盾\n受到的 50% 元素伤害视为混沌伤害\n最大混沌抗性 +5%）',
+      '（全部承受傷害無視能量護盾\n承受 50% 元素傷害視為混沌傷害\n+5% 最大混沌抗性）'),
+    // 无编号占位符 {} 与 {:+d}
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'action_speed_+%_while_affected_by_haste',
+      [{ condition: '1|#', handlers: '', placeholders: ['%', '{}'] }], 0,
+      '{}% increased Action Speed while affected by Haste',
+      '受到迅捷光环影响时，行动速度加快{}%',
+      '受到迅捷影響時，增加 {}% 行動速度'),
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'local_bleeding_ailment_dot_multiplier_+',
+      [{ condition: '#', handlers: '', placeholders: ['%', '{:+d}'] }], 0,
+      '{:+d}% to Damage over Time Multiplier for Bleeding from Hits with this Weapon',
+      '用该武器击中时，流血的持续伤害加成 {:+d}%',
+      '使用此武器的擊中 {:+d}% 流血持續傷害加成'),
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'damage_+%_with_bow_skills',
+      [{ condition: '1|#', handlers: '', placeholders: ['%', '{}'] }], 0,
+      '{}% increased Damage with Bow Skills',
+      '',
+      '弓類技能增加 {}% 傷害'),
+    // 宽泛前驱 1|# 后的特例常量变体 100
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'restore_ward_on_hit_%', wardVariants, 0,
+      '{0}% chance to Restore your Ward on Hit', '{0}% 的几率击中时恢复你的结界'),
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'restore_ward_on_hit_%', wardVariants, 1,
+      'Restores your Ward on Hit', '击中时恢复你的结界'),
+    // 非物品表污染（characterpanelstats + monster_stat_descriptions）与真实物品词缀共存
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'base_immune_to_chill',
+      [{ condition: '#', handlers: '', placeholders: [] }], 0, 'Immune to Chill', '免疫冰缓'),
+    statEntry('metadata/statdescriptions/monster_stat_descriptions.csd', 'base_avoid_chill_%',
+      [{ condition: '#', handlers: '', placeholders: [] }], 0, 'Cannot be Chilled', '免疫冰缓'),
+    datEntry('characterpanelstats', 'ChillAvoid', 'Text', 'Chill Avoidance', '免疫冰缓'),
+    // 同一交易目录 ID 的双变体（stat_descriptions vs advanced_mod_stat_descriptions）
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'hexes_expire_on_reaching_200%_effect hex_remove_at_effect_variance', hexVariants, 0,
+      'Non-Aura Hexes expire upon reaching {1}% of base Effect', '非光环魔蛊在达到基础效果 {1}% 时衰减'),
+    statEntry('metadata/statdescriptions/advanced_mod_stat_descriptions.csd', 'hexes_expire_on_reaching_200%_effect hex_remove_at_effect_variance', hexVariants, 0,
+      'Non-Aura Hexes expire upon reaching {1:+d}% of base Effect', '非光环魔蛊在达到基础效果 {1}% 时衰减'),
+    // 触发技能带内联标记
+    statEntry('metadata/statdescriptions/stat_descriptions.csd', 'local_display_trigger_tentacle_smash_on_kill_%_chance',
+      [{ condition: '1|99', handlers: '', placeholders: ['%', '{0}'] }, { condition: '100|#', handlers: '', placeholders: [] }], 0,
+      '{0}% chance to Trigger Level 20 [TentacleSmash::{0}|Tentacle Whip] on Kill',
+      '击败敌人时有 {0}% 的几率触发 20 级[TentacleSmash::{0}|藤蔓抽击]',
+      '擊殺時有 {0}% 機率觸發等級 20 的[TentacleSmash::{0}|觸手鞭擊]')
+  ]
+
+  const { service, requests } = createIntlFixture(entries, catalog, 'intl-systemic')
+  const mixedItem = `物品类别: 戒指
+稀 有 度: 传奇
+裂界之印
+合金戒指
+--------
+你无法使用这项装备, 它的数值将被忽略
+--------
+物品等级: 86
+--------
+{ 传奇属性 }
+受到迅捷光环影响时，行动速度加快12%
+用该武器击中时，流血的持续伤害加成 +18%
+弓类技能增加 25% 伤害
+免疫冰缓
+击败敌人时有 20% 的几率触发 20 级藤蔓抽击 — 数值不可调整
+（受到的所有伤害穿透能量护盾
+受到的 50% 元素伤害视为混沌伤害
+最大混沌抗性 +5%）
+--------
+不要被虚无所扰乱。
+--------
+打撈
+打撈上的物品會於你死亡時或以潛水球以外的途徑離開極深海淵時掉落。
+--------
+裂界之器`
+
+  const { model } = await service.check({ text: mixedItem, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.equal(model.identity.name, 'Mark of the Elder')
+  assert.equal(model.identity.type, 'Steel Ring')
+  assert.deepEqual(model.unknownStats, [])
+  assert.equal(requests.length, 1)
+  const statIds = new Set(model.stats.map((stat) => stat.id))
+  assert.ok(statIds.has('explicit.stat_1350938937'), '应保留触发 20 级藤蔓抽击词缀')
+  assert.ok(statIds.has('explicit.stat_3510243006'), '免疫冰缓应排除非物品表污染命中 Immune to Chill')
+  assert.ok(model.stats.some((stat) => stat.text.includes('Action Speed while affected by Haste') && stat.values[0] === 12))
+  assert.ok(model.stats.some((stat) => stat.text.includes('Damage over Time Multiplier for Bleeding') && stat.values[0] === 18))
+  assert.ok(model.stats.some((stat) => stat.text.includes('Damage with Bow Skills') && stat.values[0] === 25))
+
+  // 验证宽泛前驱 1|# 后的特例常量变体 100 可被正常解析，且未知多行提醒仍阻断
+  const dict = createLocalizationDictionary(entries)
+  assert.equal(dict.toEnglish('击中时恢复你的结界'), 'Restores your Ward on Hit')
+  assert.equal(
+    dict.resolve('物品类别: 戒指\n稀 有 度: 稀有\n测试\n合金戒指\n--------\n{ 前缀属性 }\n非光环魔蛊在达到基础效果 200% 时衰减', { catalog }).text.split('\n').at(-1),
+    'Non-Aura Hexes expire upon reaching 200% of base Effect'
+  )
+  const badMultilineReminder = mixedItem.replace('受到的 50% 元素伤害视为混沌伤害', '未知伪造提醒行')
+  await assertSkipsUnknownModifier(service, badMultilineReminder,
+    { unknown: /未知伪造提醒行/, baselineIds: service.parse(mixedItem).stats.map((stat) => stat.id) })
+})
+
+test('多行词缀在普通复制、详细混合块和单行中文映射多行英文场景下均合并命中官方目录并保留中文展示', async () => {
+  const hash = (text) => createHash('sha256').update(text).digest('hex')
+  const statEntry = (id, en, cn, tw = '') => ({
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id,
+    field: 'variant:0',
+    en,
+    cn,
+    tw,
+    sourceHash: hash(en),
+    stats: { ids: [id], variants: [{ condition: '#', handlers: '', placeholders: [] }] }
+  })
+  const datEntry = (table, id, field, en, cn) => ({
+    kind: 'dat', table, id, field, en, cn, sourceHash: hash(en)
+  })
+  const entries = [
+    datEntry('baseitemtypes', 'Metadata/Items/Rings/RingAtlas2', 'Name', 'Steel Ring', '合金戒指'),
+    datEntry('words', 'hash:mark-of-the-elder', 'Text2', 'Mark of the Elder', '裂界之印'),
+    statEntry('minions_have_same_num_of_charges_as_owner',
+      'Minions count as having the same number of\nEndurance, Frenzy and Power Charges as you',
+      '召唤生物的耐力球、狂怒球和暴击球\n视作与你相同'),
+    statEntry('damage_removed_from_your_nearest_permanent_mercenary_before_life_or_es_%_if_their_current_life_is_higher_than_yours',
+      "If your Mercenary's Life is higher than your own, {0}% of Damage from Hits is\ntaken from your Mercenary's Life before you",
+      '若你佣兵的生命高于你自身，击中伤害的 {0}% 先从你佣兵的生命扣除'),
+    statEntry('base_maximum_life', '{0:+d} to maximum Life', '{0:+d} 最大生命')
+  ]
+  const { service } = createIntlFixture(entries, catalog, 'multiline-stats')
+
+  // 1. 普通复制（无 {...} 词缀头）：两行多行词缀 + 单行中文映射两行英文 + 普通单行词缀
+  const plainCopy = `物品类别: 戒指
+稀 有 度: 传奇
+裂界之印
+合金戒指
+--------
+物品等级: 86
+--------
+召唤生物的耐力球、狂怒球和暴击球
+视作与你相同
++50 最大生命`
+  const plainRes = await service.check({ text: plainCopy, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(plainRes.model.unknownStats, [])
+  const minionStat = plainRes.model.stats.find((s) => s.id === 'explicit.stat_2797097751')
+  assert.ok(minionStat, '普通复制的多行词缀应合并命中 explicit.stat_2797097751')
+  assert.equal(minionStat.displayText, '召唤生物的耐力球、狂怒球和暴击球\n视作与你相同')
+  assert.ok(plainRes.model.stats.some((s) => s.id === 'explicit.stat_3299347043' && s.values[0] === 50))
+
+  // 2. 详细复制（单个 {...} 块内混合多行词缀 + 另一条单行词缀）
+  const detailedMixed = `物品类别: 戒指
+稀 有 度: 传奇
+裂界之印
+合金戒指
+--------
+物品等级: 86
+--------
+{ 传奇属性 }
+召唤生物的耐力球、狂怒球和暴击球
+视作与你相同
++50 最大生命`
+  const detailedRes = await service.check({ text: detailedMixed, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.deepEqual(detailedRes.model.unknownStats, [])
+  assert.ok(detailedRes.model.stats.some((s) => s.id === 'explicit.stat_2797097751'))
+  assert.ok(detailedRes.model.stats.some((s) => s.id === 'explicit.stat_3299347043' && s.values[0] === 50))
 })

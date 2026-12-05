@@ -596,6 +596,69 @@ test('国际服未知关键身份或天赋节点失败，保留未知词缀且�
   assert.ok(resolveInternationalItemIdentity({ baseType: 'Driftwood Wand', name: 'Fake Unique', inventoryId: 'Weapon', frameType: 3 }).error)
   assert.ok(resolveInternationalItemIdentity({ baseType: 'Driftwood Wand', inventoryId: 'Helm', frameType: 0 }).error)
 })
+
+test('国际服特殊传奇、3.30 脏器栏位、赏金饰品与 Vestigial/内置辅助标记均可完整导出', () => {
+  for (const [name, baseType, inventoryId] of [
+    ["Watcher's Eye", 'Prismatic Jewel', undefined],
+    ['Forbidden Flame', 'Crimson Jewel', undefined],
+    ['Forbidden Flesh', 'Cobalt Jewel', undefined],
+    ['Megalomaniac', 'Medium Cluster Jewel', undefined],
+    ['Impossible Escape', 'Viridian Jewel', undefined],
+    ['That Which Was Taken', 'Crimson Jewel', undefined],
+    ['Bound By Destiny', 'Prismatic Jewel', undefined],
+    ["Replica Dragonfang's Flight", 'Onyx Amulet', 'Amulet'],
+    ['Skin of the Lords', 'Simple Robe', 'BodyArmour'],
+    ['Duskdawn', 'Maelström Staff', 'Weapon']
+  ]) {
+    const resolved = resolveInternationalItemIdentity({ name, baseType, inventoryId, frameType: 3 })
+    assert.equal(resolved.error, undefined, `${name} / ${baseType}`)
+    assert.ok(resolved.name && resolved.baseType)
+  }
+
+  const fixture = englishFixture()
+  fixture.items.items[0].baseType = 'Vestigial Driftwood Wand'
+  fixture.items.items[0].socketedItems[0].builtInSupport = 'Supported by Level 1 [SupportAddedChaosDamage|Added Chaos Damage]'
+  fixture.items.items.push(
+    {
+      id: 'viscera-leg-1',
+      inventoryId: 'VisceraLeg',
+      frameType: 15,
+      ilvl: 84,
+      name: '',
+      baseType: "Greater Sea Witch's Tentacle",
+      typeLine: "Greater Sea Witch's Tentacle",
+      implicitMods: ['Minions have 10% chance to deal Double Damage']
+    },
+    {
+      id: 'trinket-1',
+      inventoryId: 'Trinket',
+      frameType: 2,
+      ilvl: 83,
+      name: 'Blight Hold',
+      baseType: "Thief's Trinket",
+      typeLine: "Thief's Trinket",
+      explicitMods: ['4% chance to receive additional Delirium items when opening a Reward Chest in a Heist']
+    }
+  )
+  Object.assign(fixture.passiveSkills.items[0], {
+    name: "Watcher's Eye",
+    baseType: 'Prismatic Jewel',
+    typeLine: 'Prismatic Jewel',
+    frameType: 3,
+    explicitMods: ['+10% to Chaos Resistance while affected by Purity of Elements']
+  })
+
+  const $ = xml(convertBuild(fixture))
+  assert.equal($('ItemSet Slot[name="Leg"]').length, 1)
+  const legId = $('ItemSet Slot[name="Leg"]').attr('itemId')
+  const legText = $(`Items Item[id="${legId}"]`).text()
+  assert.match(legText, /Rarity: NORMAL/)
+  assert.match(legText, /Sea Witch's Tentacle/)
+  assert.match(legText, /Minions have 10% chance to deal Double Damage/)
+  assert.equal($('Items Item').text().includes("Thief's Trinket"), false)
+  assert.equal($('Skills Skill').first().attr('imbuedSupport'), 'Added Chaos Damage')
+  assert.match($('Items Item').last().text(), /Watcher's Eye\nPrismatic Jewel/)
+})
 })()
 
 // === Merged from pobExportState.test.js ===

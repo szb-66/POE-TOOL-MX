@@ -1,21 +1,34 @@
 import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
-export const SOCKET_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-community-v1`
+export const SOCKET_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-community-v2`
 export const SOCKET_COUNT_BASE_WEIGHTS = Object.freeze([100, 90, 80, 30, 5, 1])
 export const LINK_SIZE_BASE_WEIGHTS = Object.freeze([100, 80, 30, 10, 2, 0.2])
-export const BASE_DEFENCE_LABEL_PATTERN = /^(护甲|闪避值|能量护盾|结界)$/
+// 逐连接位条件延续概率（0%Q 基准）：2L≈72%, 3L≈40%, 4L≈18%, 5L≈1/120, 6L≈1/1439；
+// 20%Q 下 (1+0.2)^0.2 每步缩放后 6L ≈ 1/1199，贴近社区 ~1/1200 实测，且自然生成 4+2 / 3+3 / 2+2+2 等多组连接。
+export const LINK_CONTINUE_BASE_PROBS = Object.freeze([0.72, 0.56, 0.45, 0.046, 0.08328])
+export const BASE_DEFENCE_LABEL_PATTERN = /^(?:护甲|闪避值|能量护盾|结界|Armour|Evasion Rating|Energy Shield|Ward)$/i
 
 function finite(value, fallback = 0) {
   const number = Number(value)
   return Number.isFinite(number) ? number : fallback
 }
 
+function decimalPlaces(value) {
+  const source = String(value)
+  return source.includes('.') ? source.split('.')[1].length : 0
+}
+
 export function rollRange(range, rng = Math.random) {
   const min = finite(range?.min)
   const max = Math.max(min, finite(range?.max, min))
   if (min === max) return min
-  const precision = Number.isInteger(min) && Number.isInteger(max) ? 1 : 100
-  return Math.round((min + rng() * (max - min)) * precision) / precision
+  const dp = Math.max(decimalPlaces(min), decimalPlaces(max))
+  const scale = 10 ** dp
+  const scaledMin = Math.round(min * scale)
+  const scaledMax = Math.round(max * scale)
+  const span = scaledMax - scaledMin + 1
+  const offset = Math.min(span - 1, Math.floor(rng() * span))
+  return (scaledMin + offset) / scale
 }
 
 export function renderRangeText(text, values = []) {
@@ -103,9 +116,9 @@ export function qualityGainForItemLevel(itemLevel, rng = Math.random) {
 export function displayedBaseStats(state, base) {
   const quality = Math.max(0, finite(state?.quality))
   const affected = base?.qualityType === 'weapon'
-    ? (entry) => /物理伤害/.test(entry.label)
+    ? (entry) => /物理伤害|Physical Damage/i.test(entry.label)
     : base?.qualityType === 'armour'
-      ? (entry) => /护甲|闪避|能量护盾|结界/.test(entry.label)
+      ? (entry) => /护甲|闪避|能量护盾|结界|Armour|Evasion|Energy Shield|Ward/i.test(entry.label)
       : () => false
   return (state?.baseStats ?? []).map((entry) => {
     const values = entry.rolledValues.map((value) => affected(entry) ? Math.floor(value * (1 + quality / 100)) : value)
@@ -149,6 +162,28 @@ export function rollSocketColor(requirements, rng = Math.random) {
   return pickWeighted(Object.entries(weights).map(([color, weight]) => ({ color, weight })), rng).color
 }
 
+export function rerollSocketColorsDifferent(sockets = [], requirements = {}, rng = Math.random, { tainted = false } = {}) {
+  if (!sockets.length) return []
+  const palette = ['R', 'G', 'B']
+  const before = sockets.map((socket) => socket.color).join('')
+  const rollOne = () => tainted
+    ? palette[Math.min(2, Math.floor(rng() * 3))]
+    : rollSocketColor(requirements, rng)
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const next = sockets.map((socket) => ({ ...socket, color: rollOne() }))
+    if (next.map((socket) => socket.color).join('') !== before) return next
+  }
+  const fallback = sockets.map((socket) => ({ ...socket, color: rollOne() }))
+  if (fallback.map((socket) => socket.color).join('') === before) {
+    const lastIndex = fallback.length - 1
+    const alternatives = palette.filter((color) => color !== fallback[lastIndex].color)
+    const weights = tainted ? { R: 1, G: 1, B: 1 } : socketColorWeights(requirements)
+    const picked = pickWeighted(alternatives.map((color) => ({ color, weight: weights[color] ?? 1 })), rng)
+    fallback[lastIndex] = { ...fallback[lastIndex], color: picked?.color ?? alternatives[0] }
+  }
+  return fallback
+}
+
 export function createSockets(count, requirements = {}, rng = Math.random) {
   return Array.from({ length: Math.max(0, Math.trunc(count)) }, (_, index) => ({ id: `socket:${index + 1}`, color: rollSocketColor(requirements, rng) }))
 }
@@ -180,8 +215,21 @@ export function linkSizeWeights(socketCount, quality = 0) {
 
 export function rollLinks(sockets = [], quality = 0, rng = Math.random) {
   if (sockets.length < 2) return singletonLinks(sockets)
-  const largest = pickWeighted(linkSizeWeights(sockets.length, quality), rng)?.size ?? 1
-  return largest > 1 ? [sockets.slice(0, largest).map((socket) => socket.id), ...sockets.slice(largest).map((socket) => [socket.id])] : singletonLinks(sockets)
+  const stepBoost = (1 + Math.max(0, finite(quality)) / 100) ** 0.2
+  const groups = [[sockets[0].id]]
+  let runLength = 1
+  for (let index = 1; index < sockets.length; index += 1) {
+    const baseProb = LINK_CONTINUE_BASE_PROBS[Math.min(runLength - 1, LINK_CONTINUE_BASE_PROBS.length - 1)]
+    const prob = Math.min(0.95, baseProb * stepBoost)
+    if (rng() < prob) {
+      groups[groups.length - 1].push(sockets[index].id)
+      runLength += 1
+    } else {
+      groups.push([sockets[index].id])
+      runLength = 1
+    }
+  }
+  return groups
 }
 
 export function rerollEntriesDifferent(entries = [], rng = Math.random) {

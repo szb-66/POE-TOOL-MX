@@ -1,5 +1,6 @@
 import { BENCH_META_CRAFTS, bucketModifierFamilies, createDefaultActionRegistry, pickWeighted, rebuildMetaState, rolledAffix } from '../actionProviders.js'
 import { eligibleModifierTiers, removeAffix } from '../craftState.js'
+import { findBaseById } from '../datasetIndex.js'
 import { blockedByRollMeta } from '../harvestRules.js'
 import { normalizeCraftState } from '../model.js'
 import { BEASTCRAFT_RECIPES, BEAST_ASPECT_RECIPES, BEAST_INFLUENCE_RECIPES, beastRecipeView, createAspectAffix } from '../beastcraftRules.js'
@@ -30,17 +31,27 @@ function beastAddCandidates(dataset, base, session, state, affixType, itemLevel 
     .filter(({ modifier }) => !blockedByRollMeta(state, modifier))
 }
 
-function addRemoveOutcomes(dataset, base, session, addType, beastLevel) {
-  if (affixCapacity(session.state, base, addType) <= 0) return []
+function removableOppositeAffixes(state, addType) {
   const removeType = addType === 'prefix' ? 'suffix' : 'prefix'
   const removeKey = removeType === 'prefix' ? 'prefixes' : 'suffixes'
-  const locked = removeType === 'prefix' ? session.state.meta.prefixesLocked : session.state.meta.suffixesLocked
-  const removable = locked ? [] : session.state[removeKey].filter((entry) => !entry.fractured)
-  const removalChoices = removable.length ? removable : [null]
-  return removalChoices.flatMap((removed) => {
+  const locked = removeType === 'prefix' ? state.meta.prefixesLocked : state.meta.suffixesLocked
+  if (locked) return []
+  return state[removeKey]
+    .map((entry, index) => ({ entry, index, removeType, removeKey }))
+    .filter(({ entry }) => !entry.fractured)
+}
+
+function addRemoveOutcomes(dataset, base, session, addType, beastLevel) {
+  if (affixCapacity(session.state, base, addType) <= 0) return []
+  const removable = removableOppositeAffixes(session.state, addType)
+  if (!removable.length) return []
+  return removable.flatMap(({ entry: removed, index: removedIndex, removeType, removeKey }) => {
     const state = normalizeCraftState(session.state)
-    if (removed) removeAffix(state, state[removeKey].find((entry) => entry === removed || (entry.tierId === removed.tierId && entry.modifierId === removed.modifierId)))
-    return beastAddCandidates(dataset, base, session, state, addType, beastLevel).map((candidate) => ({ removed, state, candidate }))
+    const target = state[removeKey][removedIndex]
+    if (target) removeAffix(state, { type: removeType, entry: target })
+    rebuildMetaState(state)
+    return beastAddCandidates(dataset, base, session, state, addType, beastLevel)
+      .map((candidate) => ({ removed, removedIndex, state, candidate }))
   })
 }
 
@@ -59,30 +70,15 @@ function commonBeastReason(session) {
   return pendingSplitReason(session) || (session.state.corrupted ? '已腐化物品不能使用该野兽工艺' : '') || (session.state.mirrored ? '镜像物品不能使用该野兽工艺' : '')
 }
 
-function splitUnavailableReason(session, count) {
-  const common = pendingSplitReason(session)
-  if (common) return common
-  const state = session.state
-  const affixes = [...state.prefixes, ...state.suffixes]
-  if (state.rarity !== 'rare') return '野兽分裂只能用于稀有物品'
-  if (state.corrupted) return '已腐化物品不能分裂'
-  if (state.mirrored) return '镜像物品不能分裂'
-  if (state.enchanted) return '带附魔的物品不能分裂'
-  if (state.split) return '已分裂物品不能再次分裂'
-  if (state.influences.length || session.variant.kind === 'influenced') return '势力物品不能分裂'
-  if (session.variant.kind === 'synthesized') return '综合物品不能分裂'
-  if (session.variant.kind === 'fractured' || affixes.some((entry) => entry.fractured)) return '破裂物品不能分裂'
-  if (count === 3 && affixes.length !== 6) return '三分配方要求物品恰好有 6 条显式词缀'
-  if (count === 2 && affixes.length < 2) return '二分配方要求至少有 2 条显式词缀'
-  return ''
-}
-
 function imprintUnavailableReason(session, restore = false) {
   const common = pendingSplitReason(session)
   if (common) return common
   if (!restore) {
     if (session.state.corrupted) return '已腐化物品不能创建拓印'
     if (session.state.rarity !== 'magic') return '只能为魔法物品创建拓印'
+    if (session.variant.kind === 'fractured' || [...session.state.prefixes, ...session.state.suffixes].some((entry) => entry.fractured)) {
+      return '破裂魔法物品不能创建拓印'
+    }
     return ''
   }
   if (!session.imprint) return '当前会话没有可用拓印'
@@ -101,25 +97,36 @@ function hinekoraUnavailableReason(session) {
   return ''
 }
 
+function addRemoveUnavailableReason(dataset, base, session, addType, beastLevel) {
+  if (session.state.rarity !== 'rare') return '该配方只能用于稀有物品'
+  const addLabel = addType === 'prefix' ? '前缀' : '后缀'
+  const removeLabel = addType === 'prefix' ? '后缀' : '前缀'
+  if (affixCapacity(session.state, base, addType) <= 0) return `当前装备${addLabel}位已满`
+  if (!removableOppositeAffixes(session.state, addType).length) return `当前装备没有未受锁定或破裂保护的可移除${removeLabel}`
+  return addRemoveOutcomes(dataset, base, session, addType, beastLevel).length ? '' : `当前状态没有可完成的合法新增${addLabel}结果`
+}
+
 function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel) {
   if (!recipe.supported) return recipe.unsupportedReason
   const common = commonBeastReason(session)
   if (common && !['restore-imprint'].includes(recipe.id)) return common
-  if (recipe.id === 'add-prefix-remove-suffix') return session.state.rarity !== 'rare' ? '该配方只能用于稀有物品' : addRemoveOutcomes(dataset, base, session, 'prefix', beastLevel).length ? '' : '当前状态没有可完成的合法新增前缀结果'
-  if (recipe.id === 'add-suffix-remove-prefix') return session.state.rarity !== 'rare' ? '该配方只能用于稀有物品' : addRemoveOutcomes(dataset, base, session, 'suffix', beastLevel).length ? '' : '当前状态没有可完成的合法新增后缀结果'
+  if (recipe.id === 'add-prefix-remove-suffix') return addRemoveUnavailableReason(dataset, base, session, 'prefix', beastLevel)
+  if (recipe.id === 'add-suffix-remove-prefix') return addRemoveUnavailableReason(dataset, base, session, 'suffix', beastLevel)
   const influence = BEAST_INFLUENCE_RECIPES.find((entry) => entry.id === recipe.id)?.influence
   if (influence) {
     if (!session.state.influences.includes(influence)) return `仅能用于${recipe.label}物品`
     return influenceCandidates(dataset, base, session, influence).length ? '' : `当前状态没有可添加的${recipe.label}词缀`
   }
-  if (recipe.id === 'add-random-meta') return randomMetaCandidates(session, base, registry).length ? '' : '五种元工艺中没有可正常添加的候选'
+  if (recipe.id === 'add-random-meta') {
+    if (session.state.rarity === 'normal') return '添加随机工艺元词缀不能用于普通物品，仅可用于魔法或稀有物品'
+    return randomMetaCandidates(session, base, registry).length ? '' : '五种元工艺中没有可正常添加的候选'
+  }
   if (recipe.category === 'aspect') {
+    if (session.state.rarity === 'normal') return '添加势技能不能用于普通物品，仅可用于魔法或稀有物品'
     if ([...session.state.prefixes, ...session.state.suffixes].some((entry) => entry.groupId === 'beast-aspect')) return '当前装备已经拥有势技能词缀'
     if (affixCapacity(session.state, base, 'suffix') <= 0) return '当前装备后缀位已满'
     return ''
   }
-  if (recipe.id === 'split-two') return splitUnavailableReason(session, 2)
-  if (recipe.id === 'split-three') return splitUnavailableReason(session, 3)
   if (recipe.id === 'create-imprint') return imprintUnavailableReason(session, false)
   if (recipe.id === 'restore-imprint') return imprintUnavailableReason(session, true)
   if (recipe.id === 'apply-hinekora-lock') return hinekoraUnavailableReason(session)
@@ -137,7 +144,7 @@ function beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)
 
 export function listManualBeastcrafts(dataset, inputSession, input = {}, registry = createDefaultActionRegistry()) {
   const session = normalizeSessionAux(structuredClone(inputSession))
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) throw new Error('所选底材不存在')
   const beastLevel = Math.max(68, Math.min(100, Math.trunc(Number(input.beastLevel ?? session.beastLevel) || 83)))
   const items = BEASTCRAFT_RECIPES.map((recipe) => beastRecipeView(recipe, beastRecipeReason(dataset, base, session, recipe, registry, beastLevel)))
@@ -153,38 +160,9 @@ function pickBeastCandidate(entries, rng) {
   return family ? pickWeighted(family.entries, rng) : null
 }
 
-function rarityForSplitState(state) {
-  const total = state.prefixes.length + state.suffixes.length
-  if (total === 0) return 'normal'
-  if (state.prefixes.length <= 1 && state.suffixes.length <= 1) return 'magic'
-  return 'rare'
-}
-
-function shuffle(entries, rng) {
-  const result = [...entries]
-  for (let index = result.length - 1; index > 0; index -= 1) {
-    const selected = Math.floor(rng() * (index + 1))
-    ;[result[index], result[selected]] = [result[selected], result[index]]
-  }
-  return result
-}
-
-function createSplitResults(session, count, rng) {
-  const affixes = shuffle([...session.state.prefixes, ...session.state.suffixes], rng)
-  const states = Array.from({ length: count }, () => normalizeCraftState({ ...session.state, prefixes: [], suffixes: [], split: true, eldritchImplicits: { exarch: null, eater: null } }))
-  affixes.forEach((affix, index) => states[index % count][affix.affixType === 'prefix' ? 'prefixes' : 'suffixes'].push(structuredClone(affix)))
-  const eldritch = [session.state.eldritchImplicits.exarch, session.state.eldritchImplicits.eater].filter(Boolean)
-  eldritch.forEach((implicit, index) => { states[index % count].eldritchImplicits[implicit.source] = structuredClone(implicit) })
-  states.forEach((state) => { state.rarity = rarityForSplitState(state); rebuildMetaState(state) })
-  return states.map((state, index) => ({
-    itemId: index === 0 ? session.activeItemId : `${session.activeItemId}:split:${session.rngState}:${index}`,
-    state: normalizeCraftState(state), variant: structuredClone(session.variant)
-  }))
-}
-
 export function executeManualBeastcraft(dataset, inputSession, recipeId, input = {}, registry = createDefaultActionRegistry()) {
   const session = normalizeSessionAux(structuredClone(inputSession))
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) throw new Error('所选底材不存在')
   const beastLevel = Math.max(68, Math.min(100, Math.trunc(Number(input.beastLevel ?? session.beastLevel) || 83)))
   session.beastLevel = beastLevel
@@ -198,7 +176,13 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
   const auxBefore = captureSessionAux(session)
   const rng = createSeededRng(session.rngState)
   const context = actionContext(dataset, session, rng)
-  const details = { operation: 'beastcraft', beastLevel, beast: recipe.beast, secondaryBeast: recipe.secondaryBeast || '' }
+  const details = {
+    operation: 'beastcraft',
+    costs: structuredClone(recipe.cost ?? []),
+    beastLevel,
+    beast: recipe.beast,
+    secondaryBeast: recipe.secondaryBeast || ''
+  }
   const foreseeingConsumed = consumeForeseeing(session)
 
   if (recipe.id === 'add-prefix-remove-suffix' || recipe.id === 'add-suffix-remove-prefix') {
@@ -206,7 +190,7 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
     const outcomes = addRemoveOutcomes(dataset, base, session, addType, beastLevel)
     const groups = new Map()
     outcomes.forEach((outcome) => {
-      const key = outcome.removed ? `${outcome.removed.modifierId}:${outcome.removed.tierId}` : 'none'
+      const key = String(outcome.removedIndex)
       const group = groups.get(key) ?? { removed: outcome.removed, state: outcome.state, candidates: [] }
       group.candidates.push(outcome.candidate)
       groups.set(key, group)
@@ -215,10 +199,9 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
     context.state = normalizeCraftState(selectedGroup.state)
     const selected = pickBeastCandidate(selectedGroup.candidates, rng)
     context.state[addType === 'prefix' ? 'prefixes' : 'suffixes'].push(rolledAffix(selected.modifier, selected.tier, rng))
-    if (context.state.rarity === 'normal') context.state.rarity = 'magic'
     rebuildMetaState(context.state)
     session.state = normalizeCraftState(context.state)
-    details.removedModifier = selectedGroup.removed ? structuredClone(selectedGroup.removed) : null
+    details.removedModifier = structuredClone(selectedGroup.removed)
     details.addedModifier = structuredClone(session.state[addType === 'prefix' ? 'prefixes' : 'suffixes'].at(-1))
     details.poolItemLevel = beastLevel
   } else {
@@ -238,15 +221,10 @@ export function executeManualBeastcraft(dataset, inputSession, recipeId, input =
       session.state = normalizeCraftState(context.state)
       details.addedModifier = structuredClone([...session.state.prefixes, ...session.state.suffixes].find((entry) => entry.modifierId === `bench-meta:${selected.id}`))
     } else if (recipe.category === 'aspect') {
-      if (context.state.rarity === 'normal') context.state.rarity = 'magic'
       const affix = createAspectAffix(BEAST_ASPECT_RECIPES.find((entry) => entry.id === recipe.id))
       context.state.suffixes.push(affix)
       session.state = normalizeCraftState(context.state)
       details.addedModifier = structuredClone(affix)
-    } else if (recipe.id === 'split-two' || recipe.id === 'split-three') {
-      const count = recipe.id === 'split-two' ? 2 : 3
-      session.pendingSplitResults = createSplitResults(session, count, rng)
-      details.createdItems = structuredClone(session.pendingSplitResults)
     } else if (recipe.id === 'create-imprint') {
       session.imprint = { itemId: session.activeItemId, state: normalizeCraftState(session.state), variant: structuredClone(session.variant) }
       details.imprintCreated = true
@@ -294,7 +272,7 @@ export function executeSelectManualSplitResult(inputSession, itemId) {
   session.variant = structuredClone(selected.variant)
   session.pendingSplitResults = []
   const action = { id: 'beast:select-split-result', name: '选择分裂产物' }
-  const event = { ...summarize(before, session.state, action), operation: 'split-select', selectedItemId: itemId }
+  const event = { ...summarize(before, session.state, action), operation: 'split-select', costs: [], selectedItemId: itemId }
   session.history.push({
     before, after: structuredClone(session.state), rngBefore: session.rngState, rngAfter: session.rngState,
     variantBefore, variantAfter: structuredClone(session.variant), auxBefore, auxAfter: captureSessionAux(session), event

@@ -895,16 +895,16 @@ const VAAL_ITEM_CLASSES = Object.freeze({
 
 function vaalWeights($, cell) {
   const weights = {}
-  let hasUnsupportedClass = false
   cell.find('a.ItemClasses').each((_, link) => {
-    const profile = cleanText($(link).attr('href'))
+    const profile = cleanText($(link).attr('href')).replace(/^\/(?:cn|us)\//, '')
     const itemClass = VAAL_ITEM_CLASSES[profile]
-    if (!itemClass) { hasUnsupportedClass = true; return }
+    // 仅跳过暂未支持的装备类（如珠宝），不整条丢弃同一隐式中的其他已支持装备类
+    if (!itemClass) return
     const match = String(link.nextSibling?.data || '').match(/\(([\d.]+)\)/)
     const weight = Number(match?.[1])
     if (Number.isFinite(weight) && weight > 0) weights[itemClass] = weight
   })
-  return hasUnsupportedClass ? null : weights
+  return Object.keys(weights).length ? weights : null
 }
 
 /** Parse current POEDB Vaal Orb corrupted implicit rows for supported non-jewel equipment. */

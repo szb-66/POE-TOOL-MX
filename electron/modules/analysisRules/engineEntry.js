@@ -36,6 +36,12 @@ import {
 import { visceraNameTemplates } from '../localization/viscera.js'
 import { itemNamePrefixTemplates } from '../localization/itemNamePrefixes.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import {
+  evaluateCurrencyIdentity,
+  evaluateEssenceIdentity,
+  getPythonRulesSnapshot
+} from '../../../shared/currencyIdentityRules.js'
 
 export const ENGINE_API_VERSION = 1
 export const DEFAULT_CATALOG_PATCHES = catalogPatches
@@ -68,5 +74,9 @@ export {
   visibleText,
   visceraNameTemplates,
   itemNamePrefixTemplates,
-  stripItemNameBasePrefixes
+  stripItemNameBasePrefixes,
+  stripItemNameDecorations,
+  evaluateCurrencyIdentity,
+  evaluateEssenceIdentity,
+  getPythonRulesSnapshot
 }

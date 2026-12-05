@@ -482,6 +482,8 @@ export async function createServices({
     loadingFeedback: container.loadingFeedback,
     interfaceDetection: container.interfaceDetection,
     automationLock: container.automationLock,
+    localizationRuntime,
+    analysisRules: container.analysisRules,
     onStatusChange: () => container.chaosControlOverlay?.sync()
   })
   container.junfengHighlight = new JunfengHighlightManager({
@@ -492,6 +494,8 @@ export async function createServices({
     loadingFeedback: container.loadingFeedback,
     interfaceDetection: container.interfaceDetection,
     automationLock: container.automationLock,
+    localizationRuntime,
+    analysisRules: container.analysisRules,
     onStatusChange: () => container.chaosControlOverlay?.sync()
   })
   container.faustusManager = new FaustusManager({
@@ -502,6 +506,7 @@ export async function createServices({
         })
       : null,
     server: serverMode.server,
+    analysisRules: container.analysisRules,
     localizationProvider: () => container.localization?.getActiveEntries() || [],
     localizationRevisionProvider: () => container.localization?.getActiveRevision() || '',
     python: { ...pythonManager, ...pythonDetector },

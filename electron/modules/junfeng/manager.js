@@ -39,7 +39,7 @@ function stopChild(child, pendingStops = null) {
 }
 
 export class JunfengHighlightManager {
-  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange }) {
+  constructor({ python, fileWatcher, getMainWindow, windowActivation, loadingFeedback, interfaceDetection, automationLock, onStatusChange, localizationRuntime = null, analysisRules = null }) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.getMainWindow = getMainWindow
@@ -48,6 +48,8 @@ export class JunfengHighlightManager {
     this.interfaceDetection = interfaceDetection
     this.automationLock = automationLock
     this.onStatusChange = onStatusChange
+    this.localizationRuntime = localizationRuntime
+    this.analysisRules = analysisRules
     this.runtime = { enabled: false, gridRegion: null, grid: { columns: 12, rows: 11 }, operationDelayMs: OPERATION_DELAY.default }
     this.child = null
     this.pendingStops = new Set()
@@ -199,6 +201,8 @@ export class JunfengHighlightManager {
 
   writeConfig(overrides = {}) {
     const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'junfeng_highlight_config.json')
+    const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
+    const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
     fs.writeFileSync(configPath, JSON.stringify({
       grid_region: normalizeJunfengRegion(overrides.gridRegion || this.runtime.gridRegion),
       grid: overrides.grid || this.runtime.grid || { columns: 12, rows: 11 },
@@ -207,6 +211,8 @@ export class JunfengHighlightManager {
       abort_on_uncertain: false,
       weights_path: this.weightsPath(),
       item_footprints: itemFootprintRegistry.snapshot(),
+      ...(localizationSnapshot ? { localizationSnapshot } : {}),
+      ...(pythonRules ? { pythonRules } : {}),
       ...pythonAutomationTiming(this.runtime)
     }, null, 2), 'utf8')
     return configPath

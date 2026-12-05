@@ -1,18 +1,20 @@
 import { rolledAffix } from './actionProviders.js'
 import { eligibleModifierTiers } from './craftState.js'
+import { findBaseById, findModifierById } from './datasetIndex.js'
 import { modifierMatchesBase } from './variantRules.js'
 
 export const INFLUENCE_LABELS = Object.freeze({
   shaper: '塑界者', elder: '裂界者', crusader: '圣战者', redeemer: '救赎者', hunter: '狩猎者', warlord: '督军'
 })
 
+export const CONQUEROR_INFLUENCES = Object.freeze(['crusader', 'redeemer', 'hunter', 'warlord'])
+
 const EXALTED_NAMES = Object.freeze({
-  shaper: '塑界者的崇高石', elder: '裂界者的崇高石', crusader: '圣战者的崇高石',
-  redeemer: '救赎者的崇高石', hunter: '狩猎者的崇高石', warlord: '督军的崇高石'
+  crusader: '圣战者的崇高石', redeemer: '救赎者的崇高石', hunter: '狩猎者的崇高石', warlord: '督军的崇高石'
 })
 
 export const INFLUENCE_CURRENCY_DEFINITIONS = Object.freeze([
-  ...Object.keys(INFLUENCE_LABELS).map((influence) => ({
+  ...CONQUEROR_INFLUENCES.map((influence) => ({
     id: `influence:${influence}-exalted`, name: EXALTED_NAMES[influence], kind: 'exalted', influence,
     description: `为未受势力影响的稀有装备添加${INFLUENCE_LABELS[influence]}势力及一条${INFLUENCE_LABELS[influence]}词缀。`,
     requirements: '未腐化、未分裂、非破裂/综合/异界底材的无势力稀有装备，且有词缀位与合法候选',
@@ -22,9 +24,9 @@ export const INFLUENCE_CURRENCY_DEFINITIONS = Object.freeze([
   })),
   {
     id: 'influence:orb-of-dominance', name: '统御宝珠', kind: 'dominance',
-    description: '随机移除一条势力词缀，并将另一条势力词缀升一阶；最高普通阶可升为尊崇词缀。',
-    requirements: '魔法或稀有头盔、胸甲、手套、鞋子，且至少有两条未受保护并可升阶的势力词缀',
-    consequences: '一条势力词缀被永久移除；另一条升阶并重骰数值。尊崇 T1 再次被选中时仅重骰数值。',
+    description: '随机移除一条未受保护的势力词缀，并将另一条势力词缀升一阶；最高普通阶可升为尊崇词缀。',
+    requirements: '魔法或稀有头盔、胸甲、手套、鞋子，且至少有一条可移除势力词缀和另一条可升阶势力词缀（锁定侧势力词缀不会被移除，但仍可被升阶）',
+    consequences: '一条未受保护的势力词缀被永久移除；另一条势力词缀升阶并重骰数值。尊崇 T1 再次被选中时仅重骰数值。',
     destructive: true,
     cost: [{ resourceId: 'currency:orb-of-dominance', resourceName: '统御宝珠', amount: 1 }]
   },
@@ -46,7 +48,7 @@ export function itemInfluences(session) {
 
 export function influenceAffixes(dataset, session, influence = null) {
   return [...session.state.prefixes, ...session.state.suffixes].flatMap((affix) => {
-    const modifier = dataset.modifiers.find((entry) => entry.id === affix.modifierId)
+    const modifier = findModifierById(dataset, affix.modifierId)
     const matches = modifier?.influences?.filter((entry) => !influence || entry === influence) ?? []
     return matches.length ? [{ affix, modifier, influence: matches[0] }] : []
   })
@@ -61,7 +63,7 @@ function filteredByRollMeta(entries, state) {
 }
 
 export function influenceExaltedCandidates(dataset, session, influence) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) return []
   const variant = { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }
   const entries = eligibleModifierTiers(dataset, base, session.itemLevel, variant, session.state, { sources: ['natural'] })
@@ -71,6 +73,7 @@ export function influenceExaltedCandidates(dataset, session, influence) {
 
 export function influenceExaltedUnavailableReason(dataset, session, influence) {
   if (!INFLUENCE_LABELS[influence]) return '未知势力'
+  if (!CONQUEROR_INFLUENCES.includes(influence)) return '塑界者与裂界者没有对应的势力崇高石，仅四种征服者拥有势力崇高石'
   if (session.state.corrupted) return '已腐化物品不能使用势力崇高石'
   if (session.state.split) return '已分裂物品不能添加势力'
   if (session.state.rarity !== 'rare') return '势力崇高石只能用于稀有物品'
@@ -78,7 +81,7 @@ export function influenceExaltedUnavailableReason(dataset, session, influence) {
   if (session.variant.kind === 'fractured') return '破裂物品不能添加势力'
   if (session.variant.kind === 'synthesized') return '综合物品不能添加势力'
   if (session.variant.kind === 'eldritch' || session.state.eldritchImplicits?.exarch || session.state.eldritchImplicits?.eater) return '带异界固定词缀的物品不能添加势力'
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) return '所选底材不存在'
   const hasPrefix = session.state.prefixes.length < base.maxAffixes.prefix
   const hasSuffix = session.state.suffixes.length < base.maxAffixes.suffix
@@ -96,28 +99,50 @@ function dominanceUpgrade(dataset, affix, modifier) {
   return tier ? { modifier, tier, rerollOnly: false } : null
 }
 
-export function dominanceCandidates(dataset, session) {
+export function dominanceRemovableCandidates(dataset, session) {
   const locked = { prefix: Boolean(session.state.meta?.prefixesLocked), suffix: Boolean(session.state.meta?.suffixesLocked) }
+  return influenceAffixes(dataset, session).filter(({ affix }) => !affix.fractured && !locked[affix.affixType])
+}
+
+export function dominanceUpgradableCandidates(dataset, session) {
   return influenceAffixes(dataset, session).flatMap(({ affix, modifier, influence }) => {
-    if (affix.fractured || locked[affix.affixType]) return []
+    if (affix.fractured) return []
     const upgrade = dominanceUpgrade(dataset, affix, modifier)
     return upgrade ? [{ affix, modifier, influence, upgrade }] : []
   })
 }
 
+export function dominancePairs(dataset, session) {
+  const removables = dominanceRemovableCandidates(dataset, session)
+  const upgradables = dominanceUpgradableCandidates(dataset, session)
+  const pairs = []
+  for (const removal of removables) {
+    for (const upgrade of upgradables) {
+      if (removal.affix !== upgrade.affix) pairs.push({ removal, upgrade })
+    }
+  }
+  return pairs
+}
+
+export function dominanceCandidates(dataset, session) {
+  return dominancePairs(dataset, session)
+}
+
 export function dominanceUnavailableReason(dataset, session) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) return '所选底材不存在'
   if (session.state.corrupted) return '已腐化物品不能使用统御宝珠'
   if (!DOMINANCE_ITEM_CLASSES.includes(base.itemClass)) return '统御宝珠只能用于头盔、胸甲、手套或鞋子'
   if (!['magic', 'rare'].includes(session.state.rarity)) return '统御宝珠只能用于魔法或稀有物品'
-  if (dominanceCandidates(dataset, session).length < 2) return '至少需要两条未受前后缀保护且可升阶的势力词缀'
+  if (!dominanceRemovableCandidates(dataset, session).length) return '没有未受前后缀锁或破裂保护的可移除势力词缀'
+  if (!dominanceUpgradableCandidates(dataset, session).length) return '没有可升阶或可重骰尊崇阶的势力词缀'
+  if (!dominancePairs(dataset, session).length) return '至少需要一条可移除势力词缀和另一条不同的可升阶势力词缀'
   return ''
 }
 
 export function donorTierCandidates(dataset, receiverSession, { baseId, itemLevel = 100, influence } = {}) {
-  const receiverBase = dataset.bases.find((entry) => entry.id === receiverSession.baseId)
-  const base = dataset.bases.find((entry) => entry.id === baseId)
+  const receiverBase = findBaseById(dataset, receiverSession.baseId)
+  const base = findBaseById(dataset, baseId)
   if (!receiverBase || !base || receiverBase.itemClass !== base.itemClass || !INFLUENCE_LABELS[influence]) return []
   const level = Math.max(base.requiredLevel, Math.min(100, Math.trunc(Number(itemLevel) || 1)))
   const variant = { kind: 'influenced', influences: [influence], fracturedTierId: null, implicits: [] }
@@ -132,8 +157,8 @@ export function donorTierCandidates(dataset, receiverSession, { baseId, itemLeve
 
 export function awakenersOrbUnavailableReason(dataset, receiver, donor) {
   if (!donor) return '请先配置觉醒者之石供体'
-  const receiverBase = dataset.bases.find((entry) => entry.id === receiver.baseId)
-  const donorBase = dataset.bases.find((entry) => entry.id === donor.baseId)
+  const receiverBase = findBaseById(dataset, receiver.baseId)
+  const donorBase = findBaseById(dataset, donor.baseId)
   if (!receiverBase || !donorBase) return '供体或受体底材不存在'
   if (receiverBase.itemClass !== donorBase.itemClass) return '供体与受体必须属于相同装备类型'
   if (receiver.state.corrupted || donor.state.corrupted) return '已腐化装备不能使用觉醒者之石'

@@ -31,6 +31,8 @@ from poe_runtime_common import (  # noqa: E402
     detected_item_name,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
+    evaluate_currency_identity_via_pipe,
+    evaluate_essence_identity_via_pipe,
     game_window_process_names,
     game_window_title_priority,
     game_window_titles,
@@ -119,6 +121,12 @@ def _ensure_pipe_reader():
     return _pipe_reader.ensure_started()
 
 
+def _next_parse_request_id():
+    global parse_request_sequence
+    parse_request_sequence += 1
+    return parse_request_sequence
+
+
 def _use_pipe_parse():
     return os.environ.get("POE_PARSE_TRANSPORT") == "pipe"
 
@@ -151,6 +159,7 @@ pynput_stop_shortcut = "<f4>"
 currency_positions = {}
 required_currency_types = []
 localization_snapshot = {}
+python_rules = {}
 currency_expected_names = {}
 verified_currency_types = set()
 currency_remaining_counts = {}
@@ -193,7 +202,7 @@ def apply_runtime_config(config):
     global mouse_move_delay, MODIFIER_SETTLE_SECONDS, KEY_HOLD_SECONDS, BUTTON_HOLD_SECONDS
     global RELEASE_SETTLE_SECONDS, CLIPBOARD_RESPONSE_MIN_SECONDS, STASH_TAB_SETTLE_SECONDS, STASH_SETTLE_SECONDS
     global stop_shortcut, pynput_stop_shortcut
-    global currency_positions, required_currency_types, localization_snapshot, currency_expected_names
+    global currency_positions, required_currency_types, localization_snapshot, python_rules, currency_expected_names
     global stash_tab_selection, batch_config, affix_item_level_requirements, batch_completed_ids, batch_skipped_ids
     global item_position, action_position, crafting_kind, crafting_options
 
@@ -230,6 +239,10 @@ def apply_runtime_config(config):
     required_currency_types = list(cfg.get("requiredCurrencyTypes") or [])
     currency_expected_names = dict(cfg.get("currencyExpectedNames") or {})
     localization_snapshot = dict(cfg.get("localizationSnapshot") or {})
+    raw_py_rules = cfg.get("pythonRules") or (
+        localization_snapshot.get("pythonRules") if isinstance(localization_snapshot, dict) else None
+    )
+    python_rules = dict(raw_py_rules) if isinstance(raw_py_rules, dict) else {}
     stash_tab_selection = dict(cfg.get("stashTabSelection") or {"enabled": False})
 
     batch_config = dict(cfg.get("batchConfig") or {"enabled": False, "mode": "snapshot", "targets": []})
@@ -1426,16 +1439,18 @@ def preflight_specialized_action():
     clipboard_text = send_copy_command(before_seq, before_text, allow_unchanged_text=True)
     if not clipboard_text or GetClipboardSequenceNumber() == before_seq:
         return fail_item_runtime("目标精华位置没有可复制物品", "ESSENCE_NOT_FOUND")
-    actual = normalized_copied_item_name(detected_item_name(copied_item_header(clipboard_text)))
-    snapshot = globals().get("localization_snapshot", {})
-    canonical_names = {str(name).strip().casefold() for name in snapshot.get("canonicalEssenceNames", [])}
-    is_en = item_language == "en"
-    if not ((is_en and (actual.casefold() in canonical_names or actual in snapshot.get("essenceNames", []))) or (not is_en and "精华" in actual)):
+    identity = evaluate_essence_clipboard(clipboard_text)
+    actual = identity.get("normalizedName") or identity.get("rawName") or ""
+    if not identity.get("matched"):
         return fail_item_runtime(f"目标位置不是精华：{actual or '未识别'}", "ESSENCE_TYPE_MISMATCH")
     globals()["specialized_essence_name"] = actual or "目标精华"
-    stack_parser = globals().get("parse_currency_stack_size")
-    if callable(stack_parser):
-        globals()["specialized_essence_remaining"] = stack_parser(clipboard_text)
+    stack_size = identity.get("stackSize")
+    if stack_size is not None:
+        globals()["specialized_essence_remaining"] = stack_size
+    else:
+        stack_parser = globals().get("parse_currency_stack_size")
+        if callable(stack_parser):
+            globals()["specialized_essence_remaining"] = stack_parser(clipboard_text)
     print(f"[预检] 目标精华验证通过：{actual}")
     return True
 
@@ -1909,11 +1924,14 @@ def verify_currency_available(currency):
             return {"available": False, "depleted": True, "remaining": 0}
     except Exception:
         return {"available": True, "depleted": False, "uncertain": True}
-    actual = detected_item_name(copied_item_header(clipboard_text))
-    if not currency_identity_matches(currency, actual):
+    identity = evaluate_currency_clipboard(currency, clipboard_text)
+    actual = identity.get("rawName") or detected_item_name(copied_item_header(clipboard_text))
+    if not identity.get("matched"):
         currency_remaining_counts[currency] = 0
         return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
-    remaining = parse_currency_stack_size(clipboard_text)
+    remaining = identity.get("stackSize")
+    if remaining is None:
+        remaining = parse_currency_stack_size(clipboard_text)
     if remaining is not None:
         currency_remaining_counts[currency] = remaining
         if remaining <= 0:
@@ -1989,12 +2007,15 @@ def verify_specialized_essence_available():
             return {"available": False, "depleted": True, "remaining": 0}
     except Exception:
         return {"available": True, "depleted": False, "uncertain": True}
-    actual = normalized_copied_item_name(detected_item_name(copied_item_header(clipboard_text)))
     expected_name = str(globals().get("specialized_essence_name") or "").strip()
-    if expected_name and actual != expected_name:
+    identity = evaluate_essence_clipboard(clipboard_text, expected_name=expected_name)
+    actual = identity.get("normalizedName") or identity.get("rawName") or ""
+    if expected_name and not identity.get("matched"):
         specialized_essence_remaining = 0
         return {"available": False, "depleted": True, "remaining": 0, "actual": actual}
-    remaining = parse_currency_stack_size(clipboard_text)
+    remaining = identity.get("stackSize")
+    if remaining is None:
+        remaining = parse_currency_stack_size(clipboard_text)
     if remaining is not None:
         specialized_essence_remaining = remaining
         if remaining <= 0:
@@ -2054,8 +2075,8 @@ def _quick_probe_currency_at_position(currency):
             return False
     except Exception:
         return False
-    actual = detected_item_name(copied_item_header(clipboard_text))
-    if currency_identity_matches(currency, actual):
+    identity = evaluate_currency_clipboard(currency, clipboard_text)
+    if identity.get("matched"):
         verified_currency_types.add(currency)
         recorder = globals().get("record_currency_stack_size")
         if callable(recorder):
@@ -2152,7 +2173,43 @@ def record_currency_usage(currency):
     return True
 
 def currency_identity_matches(currency, actual):
-    return _common_currency_identity_matches(currency, actual, globals().get("currency_expected_names", {}), CURRENCY_NAMES)
+    rules = globals().get("python_rules")
+    return _common_currency_identity_matches(
+        currency,
+        actual,
+        globals().get("currency_expected_names", {}),
+        CURRENCY_NAMES,
+        decoration_rules=rules.get("decoration") if isinstance(rules, dict) else None,
+        custom_aliases=rules.get("currencyAliases") if isinstance(rules, dict) else None,
+    )
+
+
+def evaluate_currency_clipboard(currency, clipboard_text):
+    return evaluate_currency_identity_via_pipe(
+        clipboard_text,
+        currency,
+        currency_expected_names=globals().get("currency_expected_names", {}),
+        currency_names=CURRENCY_NAMES,
+        python_rules=globals().get("python_rules"),
+        pipe_reader=_pipe_reader,
+        next_request_id_fn=_next_parse_request_id,
+        is_running_fn=lambda: is_running,
+    )
+
+
+def evaluate_essence_clipboard(clipboard_text, expected_name=""):
+    snapshot = globals().get("localization_snapshot", {})
+    return evaluate_essence_identity_via_pipe(
+        clipboard_text,
+        item_language=globals().get("item_language", "zh-CN"),
+        expected_name=expected_name,
+        canonical_essence_names=snapshot.get("canonicalEssenceNames", []) if isinstance(snapshot, dict) else [],
+        essence_names=snapshot.get("essenceNames", []) if isinstance(snapshot, dict) else [],
+        python_rules=globals().get("python_rules"),
+        pipe_reader=_pipe_reader,
+        next_request_id_fn=_next_parse_request_id,
+        is_running_fn=lambda: is_running,
+    )
 
 
 def currency_expected_label(currency):
@@ -2248,8 +2305,9 @@ def preflight_required_currencies():
             )
 
         header = copied_item_header(clipboard_text)
-        actual = detected_item_name(header)
-        if not currency_identity_matches(currency, actual):
+        identity = evaluate_currency_clipboard(currency, clipboard_text)
+        actual = identity.get("rawName") or detected_item_name(header)
+        if not identity.get("matched"):
             return fail_currency_preflight(
                 currency,
                 f"通货位置错误：需要{currency_expected_label(currency)}，实际检测到{actual}",

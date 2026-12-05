@@ -1059,7 +1059,8 @@ test('升序、降序及缩放超界显示范围均正确提取掷值，损坏�
     ['59(80-60)', 59], ['81(80-60)', 81]
   ]) assert.equal(statNumber(text), expected, text)
   for (const text of ['64(80-)', '64(未知范围)', '64(80-60)7']) assert.equal(statNumber(text), null, text)
-  assert.throws(() => fixture().service.parse(userKiaraFlask.replace('64(80-60)', '64(80-)')), /未匹配|已阻止/)
+  const damaged = fixture().service.parse(userKiaraFlask.replace('64(80-60)', '64(80-)'))
+  assert.ok(damaged.unknownStats.some(stat => stat.text.includes('64(80-)')), '损坏范围不得被当作有效掷值匹配')
 })
 
 test('反射迷雾镜像项链的超界缩放与负向反转词缀均可完整匹配并保持重查一致', async () => {
@@ -1256,14 +1257,17 @@ test('英文魔法底材只接受同类完整词，嵌套底材取最长，多�
 
 test('药剂结构识别严格限定类别和首属性段，未知词缀与不可信模板仍阻断', () => {
   const { service, searches } = fixture()
-  assert.throws(() => service.parse(userLifeFlask.replace('最大充能 +22(20-23)', '最大充能 +22(20-23)\n充能会神秘消失')), /未匹配|已阻止/)
-  assert.throws(() => service.parse(userLifeFlask.replace('最大充能 +22(20-23)', '3.50 秒内回复 2400 生命')), /多个国际服候选/)
+  assert.ok(service.parse(userLifeFlask.replace('最大充能 +22(20-23)', '最大充能 +22(20-23)\n充能会神秘消失')).unknownStats.some(stat => stat.text === '充能会神秘消失'))
+  // 属性区歧义行不得误配为词缀：只跳过该行
+  assert.ok(!service.parse(userLifeFlask.replace('最大充能 +22(20-23)', '3.50 秒内回复 2400 生命')).stats.some(stat => /2400/.test(stat.text)))
   const structure = flaskStructures.find(value => value.id === 'ItemDisplayFlaskLifeRecoveryNSeconds' && value.parameters[1] === '3.50')
   assert.ok(structure)
   const wrongClass = clipboard(structure, 'cn').replace('生命药剂', '戒指')
-  assert.throws(() => service.parse(wrongClass), /多个国际服候选/)
+  // 结构模板只适用于药剂：其他类别下该行不得被误配为词缀
+  assert.ok(!service.parse(wrongClass).stats.some(stat => /秒|seconds?/.test(stat.text) && /生命|Life/.test(stat.text)))
   const badRows = entries.map(entry => /^ItemDisplayFlaskLifeRecovery/.test(entry.id) ? { ...entry, sourceHash: '0'.repeat(64) } : entry)
-  assert.throws(() => fixture(badRows).service.parse(userLifeFlask), /未匹配|已阻止/)
+  // 不可信模板不得使用：该属性行只被忽略
+  assert.ok(!fixture(badRows).service.parse(userLifeFlask).properties?.some?.(property => /recovery/i.test(property.id || '')))
   assert.equal(searches.length, 0)
 })
 

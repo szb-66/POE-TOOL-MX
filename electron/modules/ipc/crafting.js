@@ -6,8 +6,60 @@ function safeQuery(value, maximum = 120) {
 
 function safeId(value) {
   const id = String(value ?? '')
-  if (!/^[\p{L}\p{N}:_.-]{1,160}$/u.test(id)) throw new Error('ID 格式无效')
+  if (!/^[\p{L}\p{N}:_.+-]{1,200}$/u.test(id)) throw new Error('ID 格式无效')
   return id
+}
+
+function safeOptionalId(value) {
+  if (value === undefined || value === null || value === '') return ''
+  return safeId(value)
+}
+
+function safeTabOptions(options = {}) {
+  if (!options || typeof options !== 'object') return {}
+  return {
+    ...(options.activeTab ? { activeTab: safeId(options.activeTab) } : {})
+  }
+}
+
+function safeActionPayload(domain, payload) {
+  if (!payload || typeof payload !== 'object') return {}
+  const key = String(domain || '').toLowerCase()
+  if (key === 'fossil' || key === 'fossils') {
+    const fossilIds = Array.isArray(payload.fossilIds) ? payload.fossilIds.map(safeId) : []
+    return {
+      sockets: payload.sockets != null ? Math.trunc(Number(payload.sockets)) : fossilIds.length,
+      fossilIds
+    }
+  }
+  if (key === 'veiled') {
+    return {
+      ...(payload.modifierId ? { modifierId: safeId(payload.modifierId) } : {}),
+      ...(payload.tierId ? { tierId: safeId(payload.tierId) } : {})
+    }
+  }
+  if (key === 'influence') {
+    return {
+      ...(payload.baseId ? { baseId: safeId(payload.baseId) } : {}),
+      ...(payload.itemLevel !== undefined ? { itemLevel: payload.itemLevel } : {}),
+      ...(payload.influence ? { influence: safeId(payload.influence) } : {}),
+      ...(payload.modifierId ? { modifierId: safeId(payload.modifierId) } : {}),
+      ...(payload.tierId ? { tierId: safeId(payload.tierId) } : {}),
+      ...(payload.seed !== undefined ? { seed: payload.seed } : {})
+    }
+  }
+  if (key === 'split') {
+    return {
+      ...(payload.itemId ? { itemId: safeId(payload.itemId) } : {})
+    }
+  }
+  if (key === 'beastcraft' || key === 'beast') {
+    return {
+      ...(payload.beastLevel !== undefined ? { beastLevel: payload.beastLevel } : {}),
+      ...(payload.itemId ? { itemId: safeId(payload.itemId) } : {})
+    }
+  }
+  return {}
 }
 
 function senderAlive(sender) {
@@ -103,6 +155,97 @@ export function registerCraftingHandlers(service) {
   ipcMain.handle('crafting-undo-manual-action', async (_event, session) => { await service.initialize(); return service.undoManualAction(session) })
   ipcMain.handle('crafting-redo-manual-action', async (_event, session) => { await service.initialize(); return service.redoManualAction(session) })
   ipcMain.handle('crafting-reset-manual-session', async (_event, session) => { await service.initialize(); return service.resetManualSession(session) })
+  // V2 sessionId-managed manual crafting IPC channels
+  ipcMain.handle('crafting-create-manual-session-v2', async (_event, input = {}) => {
+    await service.initialize()
+    return service.createManualSessionV2({
+      ...input,
+      ...(input?.baseId ? { baseId: safeId(input.baseId) } : {}),
+      ...(input?.activeTab ? { activeTab: safeId(input.activeTab) } : {})
+    })
+  })
+  ipcMain.handle('crafting-import-clipboard-session', async (_event, rawText, options = {}) => {
+    await service.initialize()
+    return service.importClipboardSession(String(rawText ?? '').slice(0, 64_000), {
+      ...safeTabOptions(options),
+      ...(options?.seed !== undefined ? { seed: options.seed } : {}),
+      ...(options?.fallbackItemLevel !== undefined ? { fallbackItemLevel: options.fallbackItemLevel } : {})
+    })
+  })
+  ipcMain.handle('crafting-export-manual-session-text', async (_event, sessionId, options = {}) => {
+    await service.initialize()
+    return service.exportManualSessionText(safeId(sessionId), {
+      ...(options?.itemName ? { itemName: safeQuery(options.itemName, 80) } : {})
+    })
+  })
+  ipcMain.handle('crafting-dispose-manual-session', async (_event, sessionId) => {
+    return service.disposeManualSession(safeId(sessionId))
+  })
+  ipcMain.handle('crafting-get-manual-tab-catalog', async (_event, sessionId, tab, params = {}) => {
+    await service.initialize()
+    return service.getManualTabCatalog(
+      safeId(sessionId),
+      tab ? safeId(tab) : 'currency',
+      params && typeof params === 'object' ? { ...(params.beastLevel !== undefined ? { beastLevel: params.beastLevel } : {}) } : {}
+    )
+  })
+  ipcMain.handle('crafting-apply-manual-action', async (_event, sessionId, input = {}) => {
+    await service.initialize()
+    const domain = safeId(input?.domain)
+    const actionId = safeOptionalId(input?.actionId)
+    return service.applyManualAction(safeId(sessionId), {
+      domain,
+      actionId,
+      payload: safeActionPayload(domain, input?.payload),
+      ...(input?.activeTab ? { activeTab: safeId(input.activeTab) } : {})
+    })
+  })
+  ipcMain.handle('crafting-preview-manual-action', async (_event, sessionId, input = {}) => {
+    await service.initialize()
+    const domain = safeId(input?.domain)
+    const actionId = safeOptionalId(input?.actionId)
+    return service.previewManualAction(safeId(sessionId), {
+      domain,
+      actionId,
+      payload: safeActionPayload(domain, input?.payload)
+    })
+  })
+  ipcMain.handle('crafting-apply-manual-edit', async (_event, sessionId, editOp, options = {}) => {
+    await service.initialize()
+    return service.applyManualEdit(safeId(sessionId), editOp, safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-undo-manual-action-v2', async (_event, sessionId, options = {}) => {
+    await service.initialize()
+    return service.undoManualActionV2(safeId(sessionId), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-redo-manual-action-v2', async (_event, sessionId, options = {}) => {
+    await service.initialize()
+    return service.redoManualActionV2(safeId(sessionId), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-reset-manual-session-v2', async (_event, sessionId, options = {}) => {
+    await service.initialize()
+    return service.resetManualSessionV2(safeId(sessionId), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-save-manual-snapshot', async (_event, sessionId, name = '', options = {}) => {
+    await service.initialize()
+    return service.saveManualSnapshot(safeId(sessionId), safeQuery(name, 80), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-restore-manual-snapshot', async (_event, sessionId, snapshotId, options = {}) => {
+    await service.initialize()
+    return service.restoreManualSnapshot(safeId(sessionId), safeId(snapshotId), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-delete-manual-snapshot', async (_event, sessionId, snapshotId, options = {}) => {
+    await service.initialize()
+    return service.deleteManualSnapshot(safeId(sessionId), safeId(snapshotId), safeTabOptions(options))
+  })
+  ipcMain.handle('crafting-list-awakener-donor-candidates-v2', async (_event, sessionId, input = {}) => {
+    await service.initialize()
+    return service.listAwakenerDonorCandidatesV2(safeId(sessionId), {
+      baseId: input?.baseId ? safeId(input.baseId) : '',
+      itemLevel: input?.itemLevel,
+      influence: input?.influence ? safeId(input.influence) : ''
+    })
+  })
   ipcMain.handle('crafting-update-data', async (event) => {
     await service.initialize()
     return service.updater.update((progress) => { if (senderAlive(event.sender)) event.sender.send('crafting-update-progress', progress) })

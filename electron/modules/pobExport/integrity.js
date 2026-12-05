@@ -4,13 +4,16 @@ import { pobIdentities } from './compatibility.js'
 const categories = ['amulets', 'belts', 'bodyArmours', 'boots', 'flasks', 'gloves', 'helmets', 'jewels', 'quivers', 'rings', 'shields', 'tinctures', 'weapons']
 const slotCategories = { Amulet: ['amulets'], Belt: ['belts'], BodyArmour: ['bodyArmours'], Boots: ['boots'], Gloves: ['gloves'], Helm: ['helmets'], Ring: ['rings'], Ring2: ['rings'], Flask: ['flasks', 'tinctures'], Weapon: ['weapons'], Weapon2: ['weapons'], Offhand: ['weapons', 'shields', 'quivers'], Offhand2: ['weapons', 'shields', 'quivers'] }
 const byBase = new Map()
-Object.assign(slotCategories, { Ring3: ['rings'], BrequelGrafts: ['grafts'], BrequelGrafts2: ['grafts'] })
+Object.assign(slotCategories, {
+  Ring3: ['rings'], BrequelGrafts: ['grafts'], BrequelGrafts2: ['grafts'],
+  VisceraHead: ['viscera'], VisceraBody: ['viscera'], VisceraArm: ['viscera'], VisceraLeg: ['viscera']
+})
 const canonicalBase = name => name.replace('Maelström Staff', 'Maelstrom Staff')
 for (const category of categories) {
   for (const base of DATA[category]) {
     for (const name of new Set([base.zh, base.en])) {
       if (!byBase.has(name)) byBase.set(name, [])
-      byBase.get(name).push({ ...base, en: canonicalBase(base.en), category: base.itemType === 'Graft' ? 'grafts' : category })
+      byBase.get(name).push({ ...base, en: canonicalBase(base.en), category: base.itemType === 'Graft' ? 'grafts' : base.itemType === 'Viscera' ? 'viscera' : category })
     }
   }
 }
@@ -18,7 +21,7 @@ const gemNames = new Set(pobIdentities.gemNames)
 export const hasChinese = value => /\p{Script=Han}/u.test(value || '')
 export const modFields = ['enchantMods', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'crucibleMods', 'mutatedMods', 'utilityMods', 'scourgeMods']
 export const itemLabel = item => [item.name, item.baseType].filter(Boolean).join(' ') || '无名称物品'
-export const isEquipment = item => !['MainInventory', 'ExpandedMainInventory'].includes(item.inventoryId) && !['赏金猎人饰品', 'THIEFS_TRINKET'].includes(item.baseType)
+export const isEquipment = item => !['MainInventory', 'ExpandedMainInventory', 'Trinket'].includes(item.inventoryId) && !['赏金猎人饰品', 'THIEFS_TRINKET', "Thief's Trinket"].includes(item.baseType)
 
 export function resolveItemIdentity(item, basic) {
   const allowed = item.abyssJewel || !item.inventoryId ? ['jewels'] : slotCategories[item.inventoryId]
@@ -94,7 +97,7 @@ export function normalizeAndInspect(items, passive, issues) {
       const quality = qualityProperty?.values?.[0]?.[0]
       if (qualityProperty && !/^\+?\d+%(?:\s.*)?$/.test(String(quality))) issues.push(`技能品质数据无效：${label}`)
     } else {
-      if (![0, 1, 2, 3, 9, 10].includes(item.frameType)) issues.push(`装备稀有度数据无效：${label}`)
+      if (![0, 1, 2, 3, 9, 10, 15].includes(item.frameType)) issues.push(`装备稀有度数据无效：${label}`)
       if (!item.id || !Number.isInteger(item.ilvl)) issues.push(`装备标识或物品等级缺失：${label}`)
     }
     if (item.sockets && (!Array.isArray(item.sockets) || item.sockets.some(s => !Number.isInteger(s?.group) || !['R', 'G', 'B', 'W', 'A', 'DV'].includes(s?.sColour)))) issues.push(`插槽连接数据无效：${label}`)

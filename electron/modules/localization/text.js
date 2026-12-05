@@ -9,12 +9,17 @@ import { createUniqueNameResolver } from './uniqueName.js'
 import { createSupportGemResolver } from './supportGem.js'
 import { splitVisceraName, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates, resolvePrefixedItemName } from './itemNamePrefixes.js'
+import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
+import { toSimplifiedChinese } from './opencc.js'
+import { createApproximateStatIndex } from './approximateStat.js'
 
 const cjk = /[\u3400-\u9fff]/u
+const simplify = value => toSimplifiedChinese(value, { from: 'tw', to: 'cn' })
 const compact = value => {
   const str = String(value || '')
   if (!str) return ''
-  const trimmed = str.trim()
+  const cleaned = /[\u200b-\u200d\ufeff]/.test(str) ? str.replace(/[\u200b-\u200d\ufeff]/gu, '') : str
+  const trimmed = cleaned.trim()
   if (!trimmed) return ''
   return /[\r\n\t\v\f\u00a0\u3000]| {2,}/.test(trimmed) ? trimmed.replace(/\s+/g, ' ').trim() : trimmed
 }
@@ -25,6 +30,7 @@ const displayText = value => {
   if (!str.includes('\\') && !str.includes('[') && !str.includes('<')) return str
   return str.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n')
     .replace(/\[([^\]|]+)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
+    .replace(/<[^<>]+>\{\{([^{}]*)\}\}/g, '$1')
     .replace(/<[^<>]+>\{([^{}]*)\}/g, '$1')
 }
 export const visibleText = value => {
@@ -34,11 +40,21 @@ export const visibleText = value => {
   return rendered.split(/\r?\n/).map(compact).join('\n').trim()
 }
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const placeholders = /\{(\d+)(?::([^}]+))?\}|#/g
+const placeholders = /\{(\d*)(?::([^}]+))?\}|#/g
 const numeric = '([+-]?\\d+(?:\\.\\d+)?(?:[（(][+-]?\\d+(?:\\.\\d+)?[-–—][+-]?\\d+(?:\\.\\d+)?[）)])?)'
 const patternKey = value => compact(value).replace(placeholders, '#')
   .replace(/[+-]?\d+(?:\.\d+)?(?:[（(][+-]?\d+(?:\.\d+)?[-–—][+-]?\d+(?:\.\d+)?[）)])?/g, '#').replace(/[+-]#/g, '#')
 const abstractTemplate = value => compact(value).replace(placeholders, '#').replace(/[+-]#/g, '#')
+const NON_ITEM_STAT_TABLES = new Set([
+  'monster_stat_descriptions',
+  'skill_stat_descriptions',
+  'active_skill_gem_stat_descriptions',
+  'gem_stat_descriptions',
+  'minion_skill_stat_descriptions',
+  'advanced_mod_stat_descriptions'
+])
+const isPrimaryItemStatEntry = entry => entry?.kind === 'stat' &&
+  !NON_ITEM_STAT_TABLES.has(String(entry.table || '').replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())
 // One stat-description line may cover several game stat IDs that share this exact
 // wording, so the sibling lookup compares the whole ID set instead of requiring one.
 const hasStatIdentifiers = entry => Array.isArray(entry?.stats?.ids) && entry.stats.ids.length > 0
@@ -112,7 +128,11 @@ for (const [canonical, aliases] of Object.entries({
   'Radius': ['范围', '範圍'],
   'Map Area': ['地图区域', '地圖區域'],
   'Corpse Level': ['灵柩等级', '屍體等級'],
-  'Monster Category': ['怪物类型', '怪物種類']
+  'Monster Category': ['怪物类型', '怪物種類'],
+  'Dead Man\'s Sulphur': ['亡者硫磺', '亡者硫酸'],
+  'Chart Shape': ['海图形状', '海圖形狀'],
+  'Adaptation Rating': ['适应率', '適應值'],
+  'Family': ['科目', '科類']
 })) for (const alias of aliases) labels.set(alias, canonical)
 const rarities = new Map(Object.entries({ 普通: 'Normal', 魔法: 'Magic', 稀有: 'Rare', 传奇: 'Unique', 傳奇: 'Unique', 通货: 'Currency', 通貨: 'Currency', 宝石: 'Gem', 寶石: 'Gem', 命运卡: 'Divination Card', 命運卡: 'Divination Card', 任务: 'Quest', 任務: 'Quest', 使命: 'Quest' }))
 const categories = new Map(Object.entries({
@@ -132,7 +152,24 @@ const categories = new Map(Object.entries({
   功能药剂: 'Utility Flasks', 功能藥劑: 'Utility Flasks', 暴击药剂: 'Critical Utility Flasks', 暴擊藥劑: 'Critical Utility Flasks',
   裂隙之石: 'Breachstones', 裂隙石: 'Breachstones', 裂痕石: 'Breachstones', 远征日志: 'Expedition Logbooks', 先祖秘藏日志: 'Expedition Logbooks', 探險日誌: 'Expedition Logbooks'
 }))
-const states = new Map(Object.entries({ 改造: 'Transfigured', 變異: 'Transfigured', 已腐化: 'Corrupted', 已汙染: 'Corrupted', 已污染: 'Corrupted', 二次腐化: 'Twice Corrupted', 二次汙染: 'Twice Corrupted', 二次污染: 'Twice Corrupted', 未鉴定: 'Unidentified', 未鑑定: 'Unidentified', 已复制: 'Mirrored', 已複製: 'Mirrored', 已分裂: 'Split', 分裂: 'Split', 分化: 'Split', 分裂物品: 'Split', 不可改变: 'Unmodifiable', 無法改變: 'Unmodifiable', 不可調整的: 'Unmodifiable', 可通过限定通货调整: 'Modifiable with limited currency', 可透過限定通貨調整: 'Modifiable with limited currency', 已灌注: 'Imbued', 已注能: 'Imbued', 烫金传奇: 'Foil Unique', 貼模傳奇: 'Foil Unique' }))
+const states = new Map(Object.entries({
+  改造: 'Transfigured', 變異: 'Transfigured', 已腐化: 'Corrupted', 已汙染: 'Corrupted', 已污染: 'Corrupted',
+  二次腐化: 'Twice Corrupted', 二次汙染: 'Twice Corrupted', 二次污染: 'Twice Corrupted',
+  未鉴定: 'Unidentified', 未鑑定: 'Unidentified', 已复制: 'Mirrored', 已複製: 'Mirrored',
+  已分裂: 'Split', 分裂: 'Split', 分化: 'Split', 分裂物品: 'Split',
+  不可改变: 'Unmodifiable', 無法改變: 'Unmodifiable', 不可調整的: 'Unmodifiable', 不可调整的: 'Unmodifiable',
+  可通过限定通货调整: 'Modifiable with limited currency', 可透過限定通貨調整: 'Modifiable with limited currency',
+  '仅能使用混沌石、瓦尔宝珠、谵妄玉和制图钉调整': 'Modifiable only with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels',
+  '僅能使用混沌石、瓦爾寶珠、譫妄玉和圖釘調整': 'Modifiable only with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels',
+  '仅能使用混沌石、瓦尔宝珠、谵妄玉和图钉调整': 'Modifiable only with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels',
+  无法被交易或修改属性: 'Cannot be traded or modified', 無法被交易或修改屬性: 'Cannot be traded or modified',
+  账号绑定: 'Account-bound', 帳號綁定: 'Account-bound',
+  赏金宝藏: 'Contraband', 違禁品: 'Contraband', 违禁品: 'Contraband',
+  打捞: 'Dredge', 打撈: 'Dredge',
+  天灾: 'Scourged', 災魘: 'Scourged',
+  辛格拉的锁: 'Hinekora\'s Lock', 悉妮蔻拉的髮絲: 'Hinekora\'s Lock', 悉妮蔻拉的发丝: 'Hinekora\'s Lock',
+  已灌注: 'Imbued', 已注能: 'Imbued', 烫金传奇: 'Foil Unique', 貼模傳奇: 'Foil Unique'
+}))
 for (const [canonical, aliases] of Object.entries({
   Contracts: ['契约', '契約', '契約書'], Blueprints: ['蓝图', '藍圖'],
   'Heist Tools': ['赏金猎人工具', '劫盜工具'], 'Heist Cloaks': ['赏金猎人披风', '劫盜披風'],
@@ -164,7 +201,8 @@ function template(value) {
   for (const match of text.matchAll(placeholders)) {
     parts.push(escape(text.slice(cursor, match.index)))
     parts.push(numeric)
-    tokens.push({ key: match[0] === '#' ? sequential++ : Number(match[1]), format: match[2] || '' })
+    const indexed = match[0] !== '#' && match[1] !== ''
+    tokens.push({ key: indexed ? Number(match[1]) : sequential++, format: match[2] || '' })
     cursor = match.index + match[0].length
   }
   parts.push(escape(text.slice(cursor)))
@@ -175,7 +213,8 @@ function template(value) {
 function render(text, values) {
   let sequential = 0
   return text.replace(placeholders, (token, key, format) => {
-    const value = values.get(token === '#' ? sequential++ : Number(key))
+    const indexed = token !== '#' && key !== '' && key !== undefined
+    const value = values.get(indexed ? Number(key) : sequential++)
     if (value == null) throw failure('LOCALIZATION_TEMPLATE_INCOMPATIBLE', '翻译模板的参数无法对应，请更新汉化资源')
     return format?.includes('+') && !/^[+-]/.test(value) ? `+${value}` : value
   })
@@ -309,7 +348,7 @@ export function createLocalizationDictionary(entries = []) {
     const sourceLines = normalized.en.split('\n')
     if (sourceLines.length === 1) return [normalized]
     // A line alias is safe only when its numbered parameters remain on the same line.
-    const keys = text => [...String(text).matchAll(placeholders)].map(match => match[1] ?? '#').sort().join(',')
+    const keys = text => [...String(text).matchAll(placeholders)].map(match => (match[1] === '' || match[1] == null) ? '#' : match[1]).sort().join(',')
     const lines = sourceLines.map((en, index) => ({ ...entry, en, fragmentOf: normalized, fragmentIndex: index,
       ...Object.fromEntries(['cn', 'tw'].map(locale => {
         const values = normalized[locale].split('\n')
@@ -332,15 +371,64 @@ export function createLocalizationDictionary(entries = []) {
     }
   }
   const normalizeClipboardNote = value => compact(displayText(value)).replace(/^（/, '(').replace(/）$/, ')')
+  const dynamicStates = new Map()
+  const popupStateIds = new Set([
+    'ItemPopupUnmodifiable', 'ItemPopupUnmodifiableExceptChaosOrbs', 'ItemPopupCannotTradeOrModify',
+    'ItemPopupLockedToAccount', 'ItemPopupStolen', 'ItemPopupDredged', 'ItemPopupHellscaped',
+    'ItemPopupHinekorasLockItem', 'ItemPopupImbued', 'ItemPopupSplit', 'ItemPopupCorrupted',
+    'ItemPopupDoubleCorrupted', 'ItemPopupMirrored', 'ItemPopupUnidentified', 'ItemPopupFoilUnique',
+    'ItemPopupAlternateGemItem', 'ItemPopupFracturedItem', 'ItemPopupSynthesisedItem',
+    'ItemPopupShaperItem', 'ItemPopupElderItem', 'ItemPopupCrusaderItem', 'ItemPopupRedeemerItem',
+    'ItemPopupHunterItem', 'ItemPopupWarlordItem', 'ItemPopupSearingExarchItem', 'ItemPopupEaterofWorldsItem'
+  ])
+  const popupNoteIds = new Set([
+    'ItemPopupDroppedInMaps', 'ItemPopupCannotUseItem', 'ItemPopupStolenAdvancedDescription',
+    'ItemPopupDredgedAdvancedDescription', 'ItemPopupHinekorasLockFunctionText',
+    'ItemPopupTradeMarketUnlistedDueToSocketedItems', 'ItemPopupViewCrucibleWeaponTreeInstruction',
+    'ItemPopupItemExpired', 'ItemPopupEffectExpired', 'ItemPopupReportItemInstruction'
+  ])
   const clipboardNotes = new Set()
+  const multilineClipboardNotes = new Map()
+  const addMultilineNote = (rawLines) => {
+    const lines = rawLines.map(normalizeClipboardNote).filter(Boolean)
+    if (lines.length < 2) return
+    const first = lines[0]
+    if (!multilineClipboardNotes.has(first)) multilineClipboardNotes.set(first, [])
+    const existing = multilineClipboardNotes.get(first)
+    if (!existing.some(item => item.length === lines.length && item.every((line, index) => line === lines[index]))) {
+      existing.push(lines)
+    }
+  }
   for (const entry of validated) {
     if (entry.kind !== 'dat' || !entry.sourceHash || entry.field !== 'Text') continue
+    const isClientStrings = /^clientstrings(?:\.datc?64)?$/i.test(entry.table)
+    if (isClientStrings && popupStateIds.has(entry.id)) {
+      const canonicalState = visibleText(entry.en)
+      if (canonicalState && !canonicalState.includes('\n')) {
+        for (const value of [entry.cn, entry.tw, !entry.cn && entry.tw ? simplify(entry.tw) : '']) {
+          const alias = visibleText(value)
+          if (alias && alias !== canonicalState && !alias.includes('\n') && !dynamicStates.has(alias)) {
+            dynamicStates.set(alias, canonicalState)
+          }
+        }
+      }
+      continue
+    }
     const reminder = /(?:^|[/\\])remindertext(?:\.datc?64)?$/i.test(entry.table)
-    const mapFooter = entry.table === 'clientstrings' && entry.id === 'ItemPopupDroppedInMaps'
-    if (!reminder && !mapFooter) continue
+    const popupNote = isClientStrings && popupNoteIds.has(entry.id)
+    if (!reminder && !popupNote) continue
+    const enNote = normalizeClipboardNote(entry.en)
+    const verifiedReminder = reminder && /^\(.+\)$/su.test(visibleText(entry.en).replace(/^（/, '(').replace(/）$/, ')'))
     for (const value of [entry.en, entry.cn, entry.tw]) {
-      const text = normalizeClipboardNote(value)
-      if (text && (mapFooter || /^\(.+\)$/u.test(text))) clipboardNotes.add(text)
+      const visible = visibleText(value)
+      if (!visible) continue
+      const lines = visible.split('\n')
+      if (lines.length > 1) {
+        if (popupNote || verifiedReminder) addMultilineNote(lines)
+      } else {
+        const text = normalizeClipboardNote(visible)
+        if (text && (popupNote || verifiedReminder || /^\(.+\)$/u.test(text))) clipboardNotes.add(text)
+      }
     }
   }
   const statGroups = new Map()
@@ -374,7 +462,12 @@ export function createLocalizationDictionary(entries = []) {
         bases.get(value).add(en)
       }
     }
-    for (const value of [entry.tw, entry.cn]) {
+    const localizedValues = [entry.tw, entry.cn]
+    if (!entry.cn && entry.tw && cjk.test(entry.tw) && (entry.kind === 'stat' || /^clientstrings(?:\.datc?64)?$/i.test(entry.table))) {
+      const simplifiedTw = simplify(entry.tw)
+      if (simplifiedTw && simplifiedTw !== entry.tw) localizedValues.push(simplifiedTw)
+    }
+    for (const value of localizedValues) {
       const alias = compact(value)
       if (!alias || alias === en || alias.length > 8192 || !cjk.test(alias)) continue
       const localized = template(alias)
@@ -484,25 +577,64 @@ export function createLocalizationDictionary(entries = []) {
     }
     return statVariantApplies(parent, captured) !== false
   }
-  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null) {
+  let approximateIndex = null
+  const approximateMatches = new Set()
+  const approximateStats = () => approximateIndex ||= createApproximateStatIndex({
+    entries: displayed.filter(entry => !entry.fragmentOf && entry.sourceHash),
+    simplify,
+    template,
+    isItemStat: isPrimaryItemStatEntry
+  })
+  function translate(value, tables = null, identities = null, selectCandidate = null, allowEntry = () => true, context = null, { preferItemStats = false, approximate = false } = {}) {
     const text = compact(displayText(value))
     const applicable = entry => fragmentApplies(entry, context) && allowEntry(entry) && (!tables || tables.includes(String(entry.table).replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').toLowerCase())) && statVariantApplies(entry) !== false
-    const contextual = new Set()
-    let candidates = new Set()
-    for (const [en, entries] of aliases.get(text) || []) {
-      const matching = entries.filter(applicable)
-      if (matching.length) candidates.add(en)
-      if (matching.some(entry => entry.fragmentOf)) contextual.add(en)
+    const collect = (query) => {
+      const contextual = new Set()
+      const candidates = new Set()
+      const candidateEntries = new Map()
+      const record = (en, entries) => {
+        candidates.add(en)
+        if (!candidateEntries.has(en)) candidateEntries.set(en, [])
+        candidateEntries.get(en).push(...entries)
+        if (entries.some(entry => entry.fragmentOf)) contextual.add(en)
+      }
+      for (const [en, entries] of aliases.get(query) || []) {
+        const matching = entries.filter(applicable)
+        if (matching.length) record(en, matching)
+      }
+      for (const pattern of patterns.get(patternKey(query))?.values() || []) {
+        const match = query.match(pattern.expression)
+        if (!match) continue
+        const values = numberValues(match, pattern.tokens)
+        const matching = values && pattern.entries.filter(entry => applicable(entry) && statVariantApplies(entry, values) !== false)
+        if (matching?.length) record(render(pattern.en, values), matching)
+      }
+      return { contextual, candidates, candidateEntries }
     }
-    for (const pattern of patterns.get(patternKey(text))?.values() || []) {
-      const match = text.match(pattern.expression)
-      if (!match) continue
-      const values = numberValues(match, pattern.tokens)
-      const matching = values && pattern.entries.filter(entry => applicable(entry) && statVariantApplies(entry, values) !== false)
-      if (matching?.length) candidates.add(render(pattern.en, values))
-      if (matching?.some(entry => entry.fragmentOf)) contextual.add(render(pattern.en, values))
+    let { contextual, candidates, candidateEntries } = collect(text)
+    if (!candidates.size && cjk.test(text)) {
+      const simplified = compact(simplify(text))
+      if (simplified && simplified !== text) ({ contextual, candidates, candidateEntries } = collect(simplified))
+    }
+    if (!candidates.size && approximate && cjk.test(text)) {
+      // 精确与繁简转换均未命中时，按词缀骨架近似匹配唯一词缀组（客户端文本与资源轻微漂移）。
+      for (const candidate of approximateStats().match(text).candidates) {
+        if (!allowEntry(candidate.entry) || statVariantApplies(candidate.entry) === false ||
+          statVariantApplies(candidate.entry, candidate.values) === false) continue
+        let rendered
+        try { rendered = render(candidate.en, candidate.values) } catch { continue }
+        candidates.add(rendered)
+        if (!candidateEntries.has(rendered)) candidateEntries.set(rendered, [])
+        candidateEntries.get(rendered).push(candidate.entry)
+      }
+      if (candidates.size) approximateMatches.add(text)
     }
     if (contextual.size) candidates = contextual
+    if (preferItemStats && candidates.size > 1) {
+      const primary = new Set([...candidates].filter(candidate =>
+        (candidateEntries.get(candidate) || []).some(isPrimaryItemStatEntry)))
+      if (primary.size > 0 && primary.size < candidates.size) candidates = primary
+    }
     if (candidates.size > 1 && identities) {
       const known = [...candidates].filter(candidate => identities.has(candidate))
       if (known.length === 1) return known[0]
@@ -511,21 +643,24 @@ export function createLocalizationDictionary(entries = []) {
       const selected = selectCandidate([...candidates])
       if (candidates.has(selected)) return selected
     }
-    if (candidates.size > 1) throw failure('LOCALIZATION_AMBIGUOUS', `翻译文本存在多个国际服候选，已阻止查询：${text.slice(0, 100)}`, [text])
+    if (candidates.size > 1) {
+      const error = failure('LOCALIZATION_AMBIGUOUS', `翻译文本存在多个国际服候选，已阻止查询：${text.slice(0, 100)}`, [text])
+      error.candidates = [...candidates].slice(0, 8)
+      throw error
+    }
     return candidates.values().next().value || text
   }
   function tradeStatText(value, catalog = null, type = 'explicit') {
     // Keep the signed value when the official filter exposes only the opposite wording.
     if (catalog && !tradeMatcherCache.has(catalog)) tradeMatcherCache.set(catalog, new Map())
-    return value.split('\n').map(line => {
-      if (line.startsWith('{')) type = /Fractured/.test(line) ? 'fractured' : /Crafted/.test(line) ? 'crafted' : /Enchant/.test(line) ? 'enchant' : /Implicit|Base|Corruption/.test(line) ? 'implicit' : 'explicit'
-      const suffix = line.match(/\s*\((implicit|crafted|enchant|fractured)\)$/i)
-      const body = suffix ? line.slice(0, suffix.index) : line
+    const convertUnit = (unit, lineType) => {
+      const suffix = unit.match(/\s*\((implicit|crafted|enchant|fractured)\)$/i)
+      const body = suffix ? unit.slice(0, suffix.index) : unit
       const bodyText = compact(body)
-      const lineType = suffix?.[1]?.toLowerCase() || type
+      const effectiveType = suffix?.[1]?.toLowerCase() || lineType
       const cached = catalog && tradeMatcherCache.get(catalog)
-      if (cached && !cached.has(lineType)) cached.set(lineType, new Set((catalog.stats || []).filter(entry => entry.ids?.[lineType]).flatMap(entry => entry.matchers || []).map(abstractTemplate)))
-      const matchers = cached && cached.get(lineType)
+      if (cached && !cached.has(effectiveType)) cached.set(effectiveType, new Set((catalog.stats || []).filter(entry => entry.ids?.[effectiveType]).flatMap(entry => entry.matchers || []).map(abstractTemplate)))
+      const matchers = cached && cached.get(effectiveType)
       const candidates = new Set()
       const presenceCandidates = new Set()
       if (matchers && !matchers.has(bodyText)) {
@@ -567,7 +702,15 @@ export function createLocalizationDictionary(entries = []) {
         }
       }
       const resolved = candidates.size ? candidates : presenceCandidates
-      return resolved.size === 1 ? resolved.values().next().value + (suffix?.[0] || '') : line
+      return resolved.size === 1 ? resolved.values().next().value + (suffix?.[0] || '') : null
+    }
+    if (value.includes('\n')) {
+      const whole = convertUnit(value, type)
+      if (whole) return whole
+    }
+    return value.split('\n').map(line => {
+      if (line.startsWith('{')) type = /Fractured/.test(line) ? 'fractured' : /Crafted/.test(line) ? 'crafted' : /Enchant/.test(line) ? 'enchant' : /Implicit|Base|Corruption/.test(line) ? 'implicit' : 'explicit'
+      return convertUnit(line, type) ?? line
     }).join('\n')
   }
   function computeAliasesFor(value, resolveStatAmbiguity = null) {
@@ -669,7 +812,32 @@ export function createLocalizationDictionary(entries = []) {
       }
       return candidates.size === 1 ? candidates.values().next().value : String(value || '')
     },
-    resolve(source, { normalizeStatSigns = false, catalog = null, resolveStatAmbiguity = null } = {}) {
+    resolve(source, { normalizeStatSigns = false, catalog = null, resolveStatAmbiguity = null, allowUnresolvedModifiers = false } = {}) {
+      approximateMatches.clear()
+      const lookupState = value => {
+        if (!value) return undefined
+        const direct = states.get(value) || dynamicStates.get(value)
+        if (direct) return direct
+        if (!cjk.test(value)) return undefined
+        const simplified = simplify(value)
+        return simplified !== value ? (states.get(simplified) || dynamicStates.get(simplified)) : undefined
+      }
+      const lookupLabel = value => {
+        const key = String(value || '').replace(/\s+/g, '')
+        if (!key) return undefined
+        const direct = labels.get(key)
+        if (direct) return direct
+        if (!cjk.test(key)) return undefined
+        const simplified = simplify(key)
+        return simplified !== key ? labels.get(simplified) : undefined
+      }
+      const hasClipboardNote = rawNote => {
+        const normalized = normalizeClipboardNote(rawNote)
+        if (clipboardNotes.has(normalized)) return true
+        if (!cjk.test(normalized)) return false
+        const simplified = normalizeClipboardNote(simplify(normalized))
+        return simplified !== normalized && clipboardNotes.has(simplified)
+      }
       const original = String(source || '')
       let statType = 'explicit'
       const projected = original.split(/\r?\n/)
@@ -678,15 +846,50 @@ export function createLocalizationDictionary(entries = []) {
         for (let index = 0; index <= projected.length; index++) {
           if (index < projected.length && !/^-{3,}$/.test(projected[index].trim())) continue
           if (start > 0) {
-            const block = projected.slice(start, index).map((line, offset) => {
-              const rawNote = compact(displayText(line.trim().replace(/^##\s+/, '')))
-              if (!clipboardNotes.has(normalizeClipboardNote(rawNote))) return rawNote
-              projected[start + offset] = ''
-              return ''
-            })
-            const nonEmpty = block.filter(Boolean)
-            if ((nonEmpty.length === 1 && isItemNoteLine(nonEmpty[0], itemNoteLabels)) ||
-                (catalog && usageDescriptions.has(compact(block.join('\n'))))) {
+            const rawLines = projected.slice(start, index).map(line => compact(displayText(line.trim().replace(/^##\s+/, ''))))
+            const normalizedLines = rawLines.map(normalizeClipboardNote)
+            for (let offset = 0; offset < rawLines.length; offset++) {
+              const first = normalizedLines[offset]
+              if (!first) continue
+              const sequences = multilineClipboardNotes.get(first) || (cjk.test(first) ? multilineClipboardNotes.get(normalizeClipboardNote(simplify(first))) : null)
+              if (sequences) {
+                let matchedLength = 0
+                for (const seq of sequences) {
+                  if (seq.length > matchedLength && offset + seq.length <= normalizedLines.length) {
+                    let allMatch = true
+                    for (let step = 0; step < seq.length; step++) {
+                      const actual = normalizedLines[offset + step]
+                      if (actual !== seq[step] && (!cjk.test(actual) || normalizeClipboardNote(simplify(actual)) !== seq[step])) {
+                        allMatch = false
+                        break
+                      }
+                    }
+                    if (allMatch) matchedLength = seq.length
+                  }
+                }
+                if (matchedLength > 0) {
+                  for (let step = 0; step < matchedLength; step++) {
+                    projected[start + offset + step] = ''
+                    rawLines[offset + step] = ''
+                    normalizedLines[offset + step] = ''
+                  }
+                  offset += matchedLength - 1
+                  continue
+                }
+              }
+              if (hasClipboardNote(rawLines[offset])) {
+                projected[start + offset] = ''
+                rawLines[offset] = ''
+                normalizedLines[offset] = ''
+              }
+            }
+            const nonEmpty = rawLines.filter(Boolean)
+            const blockText = compact(rawLines.join('\n'))
+            const isUsageBlock = Boolean(catalog) && (
+              usageDescriptions.has(blockText) ||
+              (cjk.test(blockText) && usageDescriptions.has(compact(simplify(blockText))))
+            )
+            if ((nonEmpty.length === 1 && isItemNoteLine(nonEmpty[0], itemNoteLabels)) || isUsageBlock) {
               projected.fill('', start, index)
             }
           }
@@ -747,7 +950,10 @@ export function createLocalizationDictionary(entries = []) {
       const identities = catalog && new Set((catalog.items || []).flatMap(entry => [entry.name, entry.baseType, entry.type, entry.text]).filter(Boolean))
       for (let index = 0; index < headerEnd; index++) {
         const field = input[index].match(/^([^:：]+)[:：]/)
-        if (!field || ![...labels.values()].includes(labels.get(field[1].trim()) || field[1].trim())) input[index] = input[index].replace(/\[[^\[\]]*\]/g, '').trim()
+        const fieldKey = field?.[1]?.replace(/\s+/g, '')
+        if (!field || ![...labels.values()].includes(labels.get(fieldKey) || fieldKey)) {
+          input[index] = stripItemNameDecorations(input[index], { stripFullwidthBrackets: itemClass === 'Stackable Currency' })
+        }
       }
       const knownLabels = new Set([...labels.values(),...structure.canonicalFields])
       const originalLines = [...input]
@@ -795,7 +1001,19 @@ export function createLocalizationDictionary(entries = []) {
           }
           const namedUnique = unique && identityIndexes.length > 1 && index === uniqueNameIndex
           const tables = namedUnique ? ['words'] : gem ? ['baseitemtypes', 'activeskills', 'gemeffects'] : ['baseitemtypes', 'monstervarieties']
-          const uniqueBase = namedUnique && catalog ? tryTranslate(input[identityIndexes.at(-1)], ['baseitemtypes'], identities, selectArmourBase) : null
+          const scopeBase = value => {
+            const direct = tryTranslate(value, ['baseitemtypes'], identities, selectArmourBase)
+            if (direct && direct !== value && !cjk.test(direct)) return direct
+            // 底材带显示前缀（如“忆境 军团手套”）时，用内层底材限定传奇名候选。
+            let inner = null
+            resolvePrefixedItemName(value, itemNamePrefixes, part => {
+              const translatedPart = tryTranslate(part, ['baseitemtypes'], identities, selectArmourBase)
+              if (translatedPart && translatedPart !== part && !cjk.test(translatedPart)) { inner ||= translatedPart; return translatedPart }
+              return null
+            })
+            return inner || direct
+          }
+          const uniqueBase = namedUnique && catalog ? scopeBase(input[identityIndexes.at(-1)]) : null
           const resolvedUnique = unique && !namedUnique && identityIndexes.length > 1 && catalog ? tryUniqueName(input[uniqueNameIndex]) : null
           const canonicalUnique = resolvedUnique ? resolvedUnique.replace(/^Foulborn\s+/, '') : null
           const uniqueBases = canonicalUnique ? new Set(catalog.items
@@ -840,6 +1058,11 @@ export function createLocalizationDictionary(entries = []) {
             !/^(?:##\s*)?(?:Stack Size|Item Level|Quality|Requirements|Level|Limit|堆叠数量|堆疊數量|物品等级|物品等級|品质|品質|需求|需求條件|等级|等級|限制|上限|仅限)\s*[:：]/.test(line)) return ''
         // The repeated class in the properties block is metadata, not an item identity.
         if (itemClass && index > headerEnd && index < propertiesEnd && (categories.get(line) === itemClass || line === classField?.[2])) return itemClass
+        // 武器的属性区首行是武器大类显示名（如细剑显示“单手剑”、符文匕首显示“匕首”），属于同族元数据。
+        if (itemClass && index === headerEnd + 1 && index < propertiesEnd) {
+          const displayed = categories.get(line) || categories.get(simplify(line))
+          if (displayed && itemClass.toLowerCase().endsWith(displayed.toLowerCase())) return itemClass
+        }
         if ((flask || tincture) && index > headerEnd && index < propertiesEnd) {
           const metadata = structure.resolveLine(line, { family: tincture ? 'tincture' : 'flask' })
           if (metadata) return metadata
@@ -873,7 +1096,7 @@ export function createLocalizationDictionary(entries = []) {
         const tail = suffix ? ` (${suffixAliases[suffix[2]] || suffix[2]})` : ''
         const label = body.match(/^([^:：]+)[:：]\s*(.*)$/u)
         if (label) {
-          const staticName = labels.get(label[1].replace(/\s+/g, ''))
+          const staticName = lookupLabel(label[1])
           const structureName = structure.label(label[1])
           const alternateQualityName = !staticName && !structureName && alternateQualityLabels.size
             ? (() => {
@@ -917,7 +1140,7 @@ export function createLocalizationDictionary(entries = []) {
             if (logbookMeta !== body && !cjk.test(logbookMeta)) return logbookMeta
           } catch { /* fall through to stat resolution */ }
         }
-        if (unique && index > headerEnd && /^(?:烫金传奇|貼模傳奇)\s*[（(].+[）)]$/u.test(marked)) return 'Foil Unique'
+        if (unique && index > headerEnd && /^(?:烫金传奇|貼模傳奇|烫金|貼模)\s*[（(].+[）)]$/u.test(marked)) return 'Foil Unique'
         const unidentifiedTier = index > headerEnd && !suffix ? parseUnidentifiedTier(marked) : null
         if (unidentifiedTier) return `Unidentified (Tier ${unidentifiedTier})`
         const suffixType = suffix && (suffixAliases[suffix[2]] || suffix[2].toLowerCase())
@@ -938,20 +1161,28 @@ export function createLocalizationDictionary(entries = []) {
                   return resolveStatAmbiguity(candidates, { type: 'explicit' })
                 }
               : null
-            const translatedInner = translate(inner, null, null, selectClusterInner, statScope(lineType), { lines: input, index })
+            const translatedInner = translate(inner, null, null, selectClusterInner, statScope(lineType), { lines: input, index }, { preferItemStats: true })
             if (translatedInner && translatedInner !== inner && !cjk.test(translatedInner)) {
               return `${clusterPrefix}${translatedInner}${tail}`
             }
           }
         }
-        const translated = states.get(body) || (!suffix && index > headerEnd && states.get(marked)) ||
+        const translated = lookupState(body) || (!suffix && index > headerEnd && lookupState(marked)) ||
           supportGem.resolve(body, { catalog, type: lineType }) ||
-          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), { lines: input, index })
+          translate(body, null, null, index > headerEnd ? candidates => resolveStatAmbiguity?.(candidates, { type: lineType }) : null, statScope(lineType), { lines: input, index }, { preferItemStats: index > headerEnd, approximate: index > headerEnd })
         return (index === uniqueNameIndex && translated === body ? uniqueName(body, translate) || translated : translated) + tail
       }
       const translated = []
+      const ambiguousLines = []
       const lineMappings = []
-      const boundary = value => !value.trim() || /^-{3,}$|^\{.*\}$|^[^:：]+[:：]/.test(value.trim())
+      const boundary = value => {
+        const trimmed = value.trim()
+        if (!trimmed || /^-{3,}$|^\{.*\}$/.test(trimmed)) return true
+        const field = trimmed.match(/^([^:：]+)[:：]\s*(.*)$/u)
+        if (!field) return false
+        const key = field[1].replace(/\s+/g, '')
+        return Boolean(lookupLabel(key) || structure.label(field[1]) || knownLabels.has(field[1].trim()))
+      }
       for (let index = 0; index < input.length; index++) {
         let end = index + 1
         if (!gem && !stackableItem && index > headerEnd && !boundary(input[index])) while (end < input.length && end - index < 32 && !boundary(input[end])) end++
@@ -959,8 +1190,15 @@ export function createLocalizationDictionary(entries = []) {
         for (let stop = end; stop > index + 1; stop--) {
           const block = input.slice(index, stop).join('\n')
           if (!cjk.test(block)) continue
-          const resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
-            translate(block, null, null, chooseStat, statScope(statType), { lines: input, index })
+          let resolvedBlock
+          try {
+            resolvedBlock = supportGem.resolve(block, { catalog, type: statType }) ||
+              translate(block, null, null, chooseStat, statScope(statType), { lines: input, index }, { preferItemStats: true })
+          } catch (error) {
+            // 多行合并尝试出现歧义时退回更短的块/单行解析，而不是让整件物品失败。
+            if (allowUnresolvedModifiers && error?.code === 'LOCALIZATION_AMBIGUOUS') continue
+            throw error
+          }
           const result = canonical(resolvedBlock)
           if (result !== compact(block)) {
             translated.push(...result.split('\n'))
@@ -971,7 +1209,15 @@ export function createLocalizationDictionary(entries = []) {
           }
         }
         if (!consumed) {
-          const resolved = canonical(translateLine(input[index], index))
+          let resolved
+          try {
+            resolved = canonical(translateLine(input[index], index))
+          } catch (error) {
+            // 身份区之后的单行歧义只影响该条件：保留原文，交由查价层标记为未识别并跳过。
+            if (!(allowUnresolvedModifiers && index > headerEnd && headerEnd >= 0 && error?.code === 'LOCALIZATION_AMBIGUOUS')) throw error
+            resolved = compact(input[index])
+            if (error.candidates?.length) ambiguousLines.push({ text: resolved, candidates: error.candidates })
+          }
           translated.push(resolved)
           lineMappings.push({ original: originalLines[index], canonical: resolved })
         }
@@ -989,9 +1235,25 @@ export function createLocalizationDictionary(entries = []) {
         }
       }
       const randomName = ['Rare', 'Magic'].includes(rarity) && nameIndexes.length > 1 ? nameIndexes[0].index : -1
-      const unresolved = translated.filter((line, index) => cjk.test(line) && index !== randomName && !(line.startsWith('{') && line.endsWith('}')))
+      const unresolvedIndexes = translated.map((line, index) => index)
+        .filter(index => cjk.test(translated[index]) && index !== randomName && !(translated[index].startsWith('{') && translated[index].endsWith('}')))
+      // 物品身份区（首个分隔线之前：类别、稀有度、名称、底材）未识别时严格阻止，避免查错物品。
+      // 分隔线之后的属性区、需求区、词缀区的未识别行只影响对应条件：保留原文交给模型标记为未识别，
+      // 由查价层显式提示“未加入本次查询”，而不是让整件物品无法查价（需调用方显式开启）。
+      const modifierBlockLines = new Set()
+      if (allowUnresolvedModifiers && separator >= 0) {
+        translated.forEach((line, index) => { if (index > separator) modifierBlockLines.add(index) })
+      }
+      const unresolved = unresolvedIndexes.filter(index => !modifierBlockLines.has(index)).map(index => translated[index])
       if (unresolved.length) throw failure('LOCALIZATION_UNRESOLVED', `有 ${unresolved.length} 行中文未匹配当前汉化资源，已阻止省略条件查询：${unresolved[0].slice(0, 120)}`, unresolved)
-      return { text: translated.join('\n'), localized, lineMappings, ...(magicBaseName ? { magicBaseName } : {}) }
+      const unresolvedModifierLines = unresolvedIndexes.filter(index => modifierBlockLines.has(index)).map(index => translated[index])
+      return {
+        text: translated.join('\n'), localized, lineMappings,
+        ...(magicBaseName ? { magicBaseName } : {}),
+        ...(unresolvedModifierLines.length ? { unresolvedModifierLines } : {}),
+        ...(ambiguousLines.length ? { ambiguousLines } : {}),
+        ...(approximateMatches.size ? { approximateLines: [...approximateMatches] } : {})
+      }
     }
   }
 }

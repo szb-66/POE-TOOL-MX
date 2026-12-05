@@ -1963,7 +1963,7 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath)})
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-module.localization_snapshot = ${JSON.stringify(snapshot)}
+module.localization_snapshot = json.loads(${JSON.stringify(JSON.stringify(snapshot))})
 flask = module.parse_item_header("物品类别: 功能药剂\\n稀 有 度: 普通\\n精良的 硫磺药剂\\n--------\\n品质: +16% (augmented)\\n--------\\n物品等级: 83")
 ring = module.parse_item_header("物品类别: 戒指\\n稀 有 度: 普通\\n精良的 忆境 蓝玉戒指\\n--------\\n物品等级: 85")
 amap = module.parse_item_header("物品类别: 异界地图\\n稀 有 度: 普通\\n精良的 地图（16 阶）\\n--------\\n地图阶级: 16\\n--------\\n物品等级: 83")

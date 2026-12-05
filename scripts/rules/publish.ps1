@@ -9,7 +9,8 @@
   [string]$RemoteIncomingDir = "/srv/poe-feedback/incoming",
   [string]$RemoteMaintenanceScript = "/srv/poe-feedback/current/server/analysis-rules-maintenance.js",
   [switch]$DryRun,
-  [switch]$NoPublish
+  [switch]$NoPublish,
+  [switch]$SkipAudit
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,14 @@ $repoRoot = Resolve-Path (Join-Path $scriptDir "..\..")
 Push-Location $repoRoot
 
 try {
+  if (-not $SkipAudit) {
+    Write-Host "[rules:publish] 正在运行往返覆盖闸门（全量简繁词缀与传奇身份）..."
+    & node scripts/rules/auditGate.js
+    if ($LASTEXITCODE -ne 0) {
+      throw "往返覆盖闸门未通过，已中止发布（如确需跳过请显式传入 -SkipAudit）。"
+    }
+  }
+
   $packArgs = @("scripts/rules/packAndSign.js", "--json", "--notes", $Notes)
   if ($ReleaseId) { $packArgs += @("--release-id", $ReleaseId) }
   if ($RuleSeq) { $packArgs += @("--rule-seq", $RuleSeq) }

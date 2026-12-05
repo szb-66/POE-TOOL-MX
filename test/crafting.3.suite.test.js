@@ -265,8 +265,8 @@ test('珠宝匠、幻色与链接石分别维护孔位不变量及各自不应�
   const fused = applyManualCurrency(dataset, current, 'currency:fusing')
   assert.deepEqual(fused.session.state.sockets.map((socket) => socket.color), colorsBefore)
   assert.equal(new Set(fused.session.state.links.flat()).size, fused.session.state.sockets.length)
-  assert.equal(currency(fused.session, 'currency:jewellers').probabilityModel, 'poe1-3.29-community-v1')
-  assert.equal(currency(fused.session, 'currency:fusing').probabilityModel, 'poe1-3.29-community-v1')
+  assert.equal(currency(fused.session, 'currency:jewellers').probabilityModel, 'poe1-3.29-community-v2')
+  assert.equal(currency(fused.session, 'currency:fusing').probabilityModel, 'poe1-3.29-community-v2')
 })
 
 test('祝福石重掷可变普通固有词缀且不改变种类', () => {
@@ -995,8 +995,13 @@ function addAffix(session, modifier, tier, seed = 10) {
   return affix
 }
 
-test('真实快照六势力内部标签均能匹配并执行势力崇高石', () => {
-  for (const influence of influences) {
+test('真实快照四征服者内部标签均能匹配并执行势力崇高石（不含塑界/裂界崇高）', () => {
+  const conquerors = ['crusader', 'redeemer', 'hunter', 'warlord']
+  const probe = createManualSession(dataset, { baseId: helmet.id, itemLevel: 100, variant: { kind: 'normal' }, seed: 20260722 })
+  probe.state.rarity = 'rare'
+  const items = listManualInfluenceCrafts(dataset, probe).items
+  assert.equal(items.some((item) => item.influence === 'shaper' || item.influence === 'elder'), false)
+  for (const influence of conquerors) {
     const session = createManualSession(dataset, { baseId: helmet.id, itemLevel: 100, variant: { kind: 'normal' }, seed: 20260722 })
     session.state.rarity = 'rare'
     const entry = listManualInfluenceCrafts(dataset, session).items.find((item) => item.influence === influence)
@@ -1019,7 +1024,7 @@ test('势力崇高石拒绝非法状态并让元属性过滤候选', () => {
   assert.match(listManualInfluenceCrafts(dataset, normal).items[0].unavailableReason, /腐化/)
   normal.state.corrupted = false
   normal.state.meta.cannotRollAttack = true
-  const result = applyManualInfluenceCraft(dataset, normal, 'influence:shaper-exalted')
+  const result = applyManualInfluenceCraft(dataset, normal, 'influence:crusader-exalted')
   const modifier = dataset.modifiers.find((entry) => entry.id === result.event.addedInfluenceModifier.modifierId)
   assert.equal(modifier.tags.includes('attack'), false)
 })
@@ -1054,7 +1059,7 @@ test('统御宝珠重骰已有尊崇词缀并遵守前后缀保护', () => {
   locked.state.meta[first.affixType === 'prefix' ? 'prefixesLocked' : 'suffixesLocked'] = true
   const entry = listManualInfluenceCrafts(dataset, locked).items.find((item) => item.kind === 'dominance')
   assert.equal(entry.canApply, false)
-  assert.match(entry.unavailableReason, /至少需要两条/)
+  assert.match(entry.unavailableReason, /可移除势力词缀|至少需要两条/)
 })
 
 test('觉醒者供体配置、合并、销毁及撤销重做保持完整双装备状态', () => {

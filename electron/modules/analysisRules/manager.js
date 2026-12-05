@@ -8,6 +8,7 @@ import {
   decodeRulesBundle,
   verifyRulesEnvelope
 } from '../../../shared/analysisRulesProtocol.js'
+import { sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
 import * as defaultBuiltinEngine from './engineEntry.js'
 import defaultBuiltinMeta from './builtinMeta.json' with { type: 'json' }
 import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
@@ -526,6 +527,26 @@ export class AnalysisRulesManager extends EventEmitter {
         return this.builtinEngine[methodName](...args)
       }
       throw error
+    }
+  }
+
+  callOptional(methodName, ...args) {
+    const activeFn = this.activeEngine?.[methodName]
+    if (typeof activeFn === 'function') {
+      return this.call(methodName, ...args)
+    }
+    const builtinFn = this.builtinEngine?.[methodName]
+    if (typeof builtinFn === 'function') {
+      return builtinFn(...args)
+    }
+    throw new TypeError(`分析引擎缺少可选方法：${methodName}`)
+  }
+
+  getPythonRulesSnapshot() {
+    try {
+      return sanitizePythonRulesSnapshot(this.callOptional('getPythonRulesSnapshot'))
+    } catch {
+      return sanitizePythonRulesSnapshot(null)
     }
   }
 

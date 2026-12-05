@@ -5,6 +5,7 @@ import { applyCraftingDisplay } from '../item/craftingDisplay.js'
 import { DEFAULT_VISCERA_NAME_TEMPLATES, visceraNameTemplates } from './viscera.js'
 import { itemNamePrefixTemplates } from './itemNamePrefixes.js'
 import { DEFAULT_ITEM_NAME_PREFIX_TEMPLATES, stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+import { getPythonRulesSnapshot, sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
 import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
@@ -18,7 +19,8 @@ const BUILTIN_RULES = {
   stripItemNameBasePrefixes,
   parseItemInfo,
   resolveCatalogStat,
-  applyCraftingDisplay
+  applyCraftingDisplay,
+  getPythonRulesSnapshot
 }
 const statTypeForModifier = modifier => {
   const kind = String(modifier?.type || modifier?.kind || '').toLowerCase()
@@ -53,6 +55,20 @@ export class LocalizationRuntime {
 
   callRule(methodName, ...args) {
     if (this.analysisRules && typeof this.analysisRules.call === 'function') {
+      return this.analysisRules.call(methodName, ...args)
+    }
+    return BUILTIN_RULES[methodName](...args)
+  }
+
+  callOptionalRule(methodName, ...args) {
+    if (this.analysisRules && typeof this.analysisRules.callOptional === 'function') {
+      return this.analysisRules.callOptional(methodName, ...args)
+    }
+    if (
+      this.analysisRules &&
+      typeof this.analysisRules.call === 'function' &&
+      typeof this.analysisRules.getEngine?.()?.[methodName] === 'function'
+    ) {
       return this.analysisRules.call(methodName, ...args)
     }
     return BUILTIN_RULES[methodName](...args)
@@ -95,7 +111,10 @@ export class LocalizationRuntime {
           : DEFAULT_ITEM_NAME_PREFIX_TEMPLATES,
         canonicalEssenceNames: [...canonicalEssenceNames],
         // 同一译名对应多个精华时不能作为身份依据，否则预检会放行错误精华。
-        essenceNames: [...essenceNames].filter(alias => names.get(alias)?.size === 1)
+        essenceNames: [...essenceNames].filter(alias => names.get(alias)?.size === 1),
+        pythonRules: this.analysisRules && typeof this.analysisRules.getPythonRulesSnapshot === 'function'
+          ? this.analysisRules.getPythonRulesSnapshot()
+          : sanitizePythonRulesSnapshot(this.callOptionalRule('getPythonRulesSnapshot'))
       }
       this.cachedRevision = revision
     }
@@ -117,8 +136,17 @@ export class LocalizationRuntime {
     const activeCatalog = typeof this.catalogProvider === 'function' ? this.catalogProvider() : this.catalogProvider
     const resolveStatAmbiguity = activeCatalog
       ? (candidates, { type = 'explicit' } = {}) => {
-          const supported = candidates.filter(candidate => this.callRule('resolveCatalogStat', activeCatalog, stripRangeAnnotation(candidate), type).candidates.length > 0)
-          return supported.length === 1 ? supported[0] : null
+          const matched = []
+          for (const candidate of candidates) {
+            const resolved = this.callRule('resolveCatalogStat', activeCatalog, stripRangeAnnotation(candidate), type)
+            if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
+          }
+          if (matched.length === 1) return matched[0].candidate
+          if (matched.length > 1) {
+            const uniqueIds = new Set(matched.flatMap(item => item.ids))
+            if (uniqueIds.size === 1) return matched[0].candidate
+          }
+          return null
         }
       : null
     const resolved = this.serverId === 'international'

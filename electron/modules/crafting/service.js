@@ -4,8 +4,9 @@ import { CraftingDataRepository } from './dataRepository.js'
 import { CraftingPriceService } from './priceService.js'
 import { CraftingDataUpdater } from './updater.js'
 import { CraftingTaskManager } from './taskManager.js'
+import { ManualSessionManager } from './manualSessionManager.js'
 import { getServer } from '../../../shared/serverMode.js'
-import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, undoManualAction } from './manualCrafting.js'
+import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
 
 export class CraftingService {
   constructor({ storageRoot, protocol, net, fetchImpl = fetch, server = getServer(), localizationRuntime = null }) {
@@ -20,6 +21,9 @@ export class CraftingService {
     })
     this.updater = new CraftingDataUpdater({ repository: this.repository, storageRoot: path.join(storageRoot, 'datasets'), fetchImpl })
     this.tasks = new CraftingTaskManager()
+    this.manualSessions = new ManualSessionManager({
+      getDataset: () => this.repository.getDataset()
+    })
     this.ready = null
     this.pricesReady = null
   }
@@ -81,6 +85,8 @@ export class CraftingService {
   listManualVeiledCrafts(session) { return listManualVeiledCrafts(this.repository.getDataset(), session) }
   applyManualVeiledCraft(session, actionId) { return applyManualVeiledCraft(this.repository.getDataset(), session, actionId) }
   selectManualVeiledOption(session, modifierId, tierId) { return selectManualVeiledOption(this.repository.getDataset(), session, modifierId, tierId) }
+  openManualVeiledUnveil(session) { return openManualVeiledUnveil(this.repository.getDataset(), session) }
+  switchManualMirrorSource(session) { return switchManualMirrorSource(this.repository.getDataset(), session) }
   listManualBeastcrafts(session, input) { return listManualBeastcrafts(this.repository.getDataset(), session, input) }
   applyManualBeastcraft(session, recipeId, input) { return applyManualBeastcraft(this.repository.getDataset(), session, recipeId, input) }
   selectManualSplitResult(session, itemId) { return selectManualSplitResult(this.repository.getDataset(), session, itemId) }
@@ -88,6 +94,29 @@ export class CraftingService {
   undoManualAction(session) { return undoManualAction(this.repository.getDataset(), session) }
   redoManualAction(session) { return redoManualAction(this.repository.getDataset(), session) }
   resetManualSession(session) { return resetManualSession(this.repository.getDataset(), session) }
+
+  // V2 sessionId-managed manual crafting API
+  createManualSessionV2(input) { return this.manualSessions.createSession(input) }
+  importClipboardSession(rawText, options) { return this.manualSessions.importClipboardSession(rawText, options) }
+  exportManualSessionText(sessionId, options) { return this.manualSessions.exportSessionText(sessionId, options) }
+  disposeManualSession(sessionId) { return this.manualSessions.disposeSession(sessionId) }
+  getManualTabCatalog(sessionId, tab, params) { return this.manualSessions.getTabCatalog(sessionId, tab, params) }
+  applyManualAction(sessionId, input) { return this.manualSessions.applyAction(sessionId, input) }
+  previewManualAction(sessionId, input) {
+    if (typeof sessionId === 'string') return this.manualSessions.previewAction(sessionId, input)
+    return previewManualAction(this.repository.getDataset(), sessionId, input)
+  }
+  applyManualEdit(sessionId, editOp, options) {
+    if (typeof sessionId === 'string') return this.manualSessions.applyEdit(sessionId, editOp, options)
+    return applyManualEdit(this.repository.getDataset(), sessionId, editOp)
+  }
+  undoManualActionV2(sessionId, options) { return this.manualSessions.undo(sessionId, options) }
+  redoManualActionV2(sessionId, options) { return this.manualSessions.redo(sessionId, options) }
+  resetManualSessionV2(sessionId, options) { return this.manualSessions.reset(sessionId, options) }
+  saveManualSnapshot(sessionId, name, options) { return this.manualSessions.saveSnapshot(sessionId, name, options) }
+  restoreManualSnapshot(sessionId, snapshotId, options) { return this.manualSessions.restoreSnapshot(sessionId, snapshotId, options) }
+  deleteManualSnapshot(sessionId, snapshotId, options) { return this.manualSessions.deleteSnapshot(sessionId, snapshotId, options) }
+  listAwakenerDonorCandidatesV2(sessionId, input) { return this.manualSessions.listAwakenerDonorCandidates(sessionId, input) }
 
   requiredPriceResources() {
     const dataset = this.repository.getDataset()
@@ -120,5 +149,6 @@ export class CraftingService {
   cleanup() {
     this.updater.cancel()
     this.tasks.cleanup()
+    this.manualSessions.clear()
   }
 }

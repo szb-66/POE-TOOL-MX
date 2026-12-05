@@ -1,5 +1,6 @@
 import { bucketModifierFamilies, pickWeighted } from './actionProviders.js'
 import { clearMutableAffixes, eligibleModifierTiers, mutableAffixes } from './craftState.js'
+import { findBaseById } from './datasetIndex.js'
 import { normalizeCraftState } from './model.js'
 import { modifierMatchesBase } from './variantRules.js'
 
@@ -16,11 +17,24 @@ export const VEILED_CURRENCY_DEFINITIONS = Object.freeze([
     id: 'veiled:chaos', name: '加密混沌石', kind: 'chaos',
     description: '重铸一件稀有装备，并保证一个未揭露的加密词缀。',
     requirements: '未腐化稀有装备；位置锁不得保留已有加密词缀；至少一个位置拥有完整揭露池',
-    consequences: '前后缀无法改变会保留对应侧；普通新词缀遵守操作开始时的攻击/施法限制，揭露选项不受影响。',
+    consequences: '前后缀无法改变会保留对应侧；仅当重铸保留的锁定侧仍带有攻击/施法限制时才过滤普通新词缀，揭露选项不受影响。',
     destructive: true,
     cost: [{ resourceId: 'currency:veiled-chaos-orb', resourceName: '加密混沌石', amount: 1 }]
   }
 ])
+
+const SYNDICATE_MEMBER_CN_PATTERN = /卡塔莉娜|佐拉斯|艾斯林|卡梅里亚|艾尔雷恩|格拉维奇|古夫|哈库|西拉克|逃亡之徒|雅努斯|乔金|科雷尔|里欧|莱克|托拉|瓦甘|瓦里西|凛的|凛之/
+const SYNDICATE_MEMBER_EN_PATTERN = /\b(?:Aisling|Cameria|Catarina|Elreon|Gravicius|Guff|Haku|Hillock|It That Fled|Janus|Jorgin|Korell|Leo|Riker|Rin|Tora|Vagan|Vorici|Zoroth)(?:'s|')?\b/i
+const SYNDICATE_SOURCE_MARKER_PATTERN = /(?:^|:)(?:syndicate|member)(?::|$)/i
+
+export function isSyndicateMemberVeiledEntry(modifier, tier = null) {
+  if (modifier?.syndicateMember || tier?.syndicateMember || modifier?.memberExclusive || tier?.memberExclusive) return true
+  const tierName = String(tier?.name ?? '')
+  if (SYNDICATE_MEMBER_CN_PATTERN.test(tierName) || SYNDICATE_MEMBER_EN_PATTERN.test(tierName)) return true
+  const sourceId = String(modifier?.sourceId ?? '')
+  if (SYNDICATE_SOURCE_MARKER_PATTERN.test(sourceId)) return true
+  return false
+}
 
 const PENDING_IDS = Object.freeze({
   prefix: 'veiled-pending:prefix',
@@ -65,11 +79,15 @@ export function pendingVeiledAffix(state) {
 }
 
 export function veiledCandidateTiers(dataset, session, affixType, state = session.state) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base || !PENDING_IDS[affixType]) return []
   return eligibleModifierTiers(dataset, base, session.itemLevel, session.variant, state, {
     sources: ['veiled'], affixType
-  })
+  }).filter(({ modifier, tier }) => !isSyndicateMemberVeiledEntry(modifier, tier))
+}
+
+export function veiledCandidateFamilyCount(dataset, session, affixType, state = session.state) {
+  return bucketModifierFamilies(veiledCandidateTiers(dataset, session, affixType, state)).length
 }
 
 export function sampleVeiledOptions(dataset, session, rng) {
@@ -106,7 +124,7 @@ export function veiledOptionView(entry) {
 }
 
 function hasVeiledOrCraftedVersion(dataset, session) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) return false
   const affixes = [...session.state.prefixes, ...session.state.suffixes]
   if (affixes.some((affix) => affix.veiled || affix.source === 'veiled-pending' || affix.source === 'veiled')) return true
@@ -117,12 +135,12 @@ function hasVeiledOrCraftedVersion(dataset, session) {
 }
 
 function availablePositions(dataset, session, state) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   if (!base) return []
   return ['prefix', 'suffix'].filter((affixType) => {
     const key = affixType === 'prefix' ? 'prefixes' : 'suffixes'
     return state[key].length < base.maxAffixes[affixType]
-      && veiledCandidateTiers(dataset, session, affixType, state).length >= 3
+      && veiledCandidateFamilyCount(dataset, session, affixType, state) >= 3
   })
 }
 

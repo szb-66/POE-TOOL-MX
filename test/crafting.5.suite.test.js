@@ -7,6 +7,7 @@ import { readFile as _m1_readFile } from 'node:fs/promises'
 import _m1_path from 'node:path'
 import { rolledAffix as _m1_rolledAffix } from '../electron/modules/crafting/actionProviders.js'
 import { applyManualCurrency as _m1_applyManualCurrency, applyManualVeiledCraft as _m1_applyManualVeiledCraft, createManualSession as _m1_createManualSession, createSeededRng as _m1_createSeededRng, listManualVeiledCrafts as _m1_listManualVeiledCrafts, redoManualAction as _m1_redoManualAction, selectManualVeiledOption as _m1_selectManualVeiledOption, undoManualAction as _m1_undoManualAction } from '../electron/modules/crafting/manualCrafting.js'
+import { executeOpenManualVeiledUnveil as _m1_executeOpenManualVeiledUnveil } from '../electron/modules/crafting/manual/veiled.js'
 import { normalizeCraftState as _m1_normalizeCraftState, normalizeCraftingDataset as _m1_normalizeCraftingDataset } from '../electron/modules/crafting/model.js'
 import { modifierMatchesBase as _m1_modifierMatchesBase } from '../electron/modules/crafting/variantRules.js'
 
@@ -39,7 +40,7 @@ test('腐化隐式按类别、等级和权重过滤并掷值', () => {
   assert.ok(rolled.rolledValues[0] >= 10 && rolled.rolledValues[0] <= 15)
 })
 
-test('腐化隐式只替换一个既有隐式槽', () => {
+test('腐化隐式替换全部普通与综合基底并在双古灵时仅替换一条', () => {
   const state = {
     baseImplicits: [{ id: 'base:a', rolledText: '基础 A' }],
     implicits: ['synth:a'],
@@ -47,8 +48,9 @@ test('腐化隐式只替换一个既有隐式槽', () => {
     vaalImplicit: null
   }
   const replaced = replaceImplicitWithVaal(state, { familyId: 'vaal:a' }, () => 0)
-  assert.deepEqual(replaced, { source: 'base', id: 'base:a', text: '基础 A' })
+  assert.equal(replaced.source, 'base')
   assert.equal(state.baseImplicits.length, 0)
+  assert.equal(state.implicits.length, 0)
   assert.equal(state.eldritchImplicits.exarch.tierId, 'exarch:a')
   assert.equal(state.vaalImplicit.familyId, 'vaal:a')
   const synthesized = { baseImplicits: [], implicits: ['synth:a'], eldritchImplicits: { exarch: null, eater: null }, vaalImplicit: null }
@@ -83,6 +85,7 @@ await (async () => {
   const listManualVeiledCrafts = _m1_listManualVeiledCrafts
   const redoManualAction = _m1_redoManualAction
   const selectManualVeiledOption = _m1_selectManualVeiledOption
+  const openManualVeiledUnveil = _m1_executeOpenManualVeiledUnveil
   const undoManualAction = _m1_undoManualAction
   const normalizeCraftState = _m1_normalizeCraftState
   const normalizeCraftingDataset = _m1_normalizeCraftingDataset
@@ -131,7 +134,9 @@ test('加密崇高石确定性移除词缀并添加一个真实占位', () => {
   assert.equal(affixes(first.session.state).length, beforeCount)
   assert.ok(first.event.removedModifier)
   assert.equal(affixes(first.session.state).filter((affix) => affix.veiled).length, 1)
-  assert.equal(first.veiled.options.length, 3)
+  assert.equal(first.veiled.unveilOpened, false)
+  assert.equal(first.veiled.options.length, 0)
+  assert.equal(first.veiled.canOpenUnveil, true)
 })
 
 test('加密崇高石尊重位置锁，但攻击生成限制不保护移除', () => {
@@ -179,11 +184,13 @@ test('加密混沌石保留锁定侧，并让普通新词缀遵守操作开始�
   assert.equal(affixes(result.session.state).filter((affix) => affix.veiled).length, 1)
 })
 
-test('揭露候选重复查询稳定、三项不同且忽略攻击生成限制', () => {
+test('揭露候选在打开后锁定稳定、三项不同且忽略攻击生成限制', () => {
   const result = applyManualVeiledCraft(dataset, rareSession(66), 'veiled:chaos')
   result.session.state.meta.cannotRollAttack = true
-  const first = listManualVeiledCrafts(dataset, result.session)
-  const repeated = listManualVeiledCrafts(dataset, result.session)
+  assert.equal(listManualVeiledCrafts(dataset, result.session).options.length, 0)
+  const opened = openManualVeiledUnveil(dataset, result.session)
+  const first = listManualVeiledCrafts(dataset, opened.session)
+  const repeated = listManualVeiledCrafts(dataset, opened.session)
   assert.deepEqual(first.options, repeated.options)
   assert.equal(first.options.length, 3)
   assert.equal(new Set(first.options.map((entry) => entry.modifierId)).size, 3)
@@ -191,9 +198,10 @@ test('揭露候选重复查询稳定、三项不同且忽略攻击生成限制',
   assert.ok(first.options.every((entry) => entry.tierName && entry.text && entry.requiredLevel > 0 && entry.weight > 0))
 })
 
-test('现有 ModGroup 会阻断揭露候选，伪造或过期选择被拒绝', () => {
+test('现有 ModGroup 在打开前阻断揭露候选，伪造或未锁定选择被拒绝', () => {
   const result = applyManualVeiledCraft(dataset, rareSession(77), 'veiled:chaos')
-  const blocked = result.veiled.options[0]
+  const probe = openManualVeiledUnveil(dataset, structuredClone(result.session))
+  const blocked = probe.options[0]
   const blocker = {
     goalId: 'crafted:blocker', modifierId: 'crafted:blocker', tierId: 'crafted:blocker',
     groupId: blocked.groupId, source: 'crafted', affixType: blocked.affixType === 'prefix' ? 'suffix' : 'prefix',
@@ -201,16 +209,18 @@ test('现有 ModGroup 会阻断揭露候选，伪造或过期选择被拒绝', (
   }
   const key = blocker.affixType === 'prefix' ? 'prefixes' : 'suffixes'
   result.session.state[key].push(blocker)
-  const afterBlock = listManualVeiledCrafts(dataset, result.session)
+  const openedAfterBlock = openManualVeiledUnveil(dataset, result.session)
+  const afterBlock = listManualVeiledCrafts(dataset, openedAfterBlock.session)
   assert.equal(afterBlock.options.some((entry) => entry.groupId === blocked.groupId), false)
-  assert.throws(() => selectManualVeiledOption(dataset, result.session, blocked.modifierId, blocked.tierId), /不在当前三个/)
-  assert.throws(() => selectManualVeiledOption(dataset, result.session, 'fake', 'fake'), /不在当前三个/)
+  assert.throws(() => selectManualVeiledOption(dataset, openedAfterBlock.session, blocked.modifierId, blocked.tierId), /不在当前已锁定/)
+  assert.throws(() => selectManualVeiledOption(dataset, openedAfterBlock.session, 'fake', 'fake'), /不在当前已锁定/)
 })
 
 test('选择揭露替换占位且撤销重做恢复完全相同结果', () => {
   const pending = applyManualVeiledCraft(dataset, rareSession(88), 'veiled:exalted')
-  const option = pending.veiled.options[1]
-  const result = selectManualVeiledOption(dataset, pending.session, option.modifierId, option.tierId)
+  const opened = openManualVeiledUnveil(dataset, pending.session)
+  const option = opened.options[1]
+  const result = selectManualVeiledOption(dataset, opened.session, option.modifierId, option.tierId)
   const revealed = result.event.selectedModifier
   assert.equal(affixes(result.session.state).some((affix) => affix.veiled), false)
   assert.equal(revealed.source, 'veiled')

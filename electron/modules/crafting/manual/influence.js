@@ -1,6 +1,7 @@
 import { addRandomAffix, rebuildMetaState, rollItem, rolledAffix } from '../actionProviders.js'
 import { removeAffix } from '../craftState.js'
-import { INFLUENCE_CURRENCY_DEFINITIONS, INFLUENCE_LABELS, awakenersOrbUnavailableReason, createDonorAffix, dominanceCandidates, dominanceUnavailableReason, donorTierCandidates, influenceAffixes, influenceExaltedCandidates, influenceExaltedUnavailableReason, itemInfluences } from '../influenceRules.js'
+import { findBaseById } from '../datasetIndex.js'
+import { INFLUENCE_CURRENCY_DEFINITIONS, INFLUENCE_LABELS, awakenersOrbUnavailableReason, createDonorAffix, dominancePairs, dominanceUnavailableReason, donorTierCandidates, influenceAffixes, influenceExaltedCandidates, influenceExaltedUnavailableReason, itemInfluences } from '../influenceRules.js'
 import { normalizeCraftState } from '../model.js'
 import {
   actionContext,
@@ -25,7 +26,7 @@ export function listManualInfluenceCrafts(dataset, session) {
       candidateCount = influenceExaltedCandidates(dataset, session, definition.influence).length
     } else if (definition.kind === 'dominance') {
       unavailableReason = dominanceUnavailableReason(dataset, session)
-      candidateCount = dominanceCandidates(dataset, session).length
+      candidateCount = dominancePairs(dataset, session).length
     } else {
       unavailableReason = awakenersOrbUnavailableReason(dataset, session, session.awakenerDonor ?? null)
       const receiverInfluence = itemInfluences(session)[0]
@@ -44,7 +45,7 @@ export function listManualInfluenceCrafts(dataset, session) {
 }
 
 export function listManualAwakenerDonorCandidates(dataset, receiverSession, input = {}) {
-  const receiverBase = dataset.bases.find((entry) => entry.id === receiverSession.baseId)
+  const receiverBase = findBaseById(dataset, receiverSession.baseId)
   if (!receiverBase) throw new Error('受体底材不存在')
   const bases = dataset.bases.filter((entry) => entry.itemClass === receiverBase.itemClass).map((entry) => ({
     id: entry.id, name: entry.name, displayName: entry.displayName, itemClass: entry.itemClass, requiredLevel: entry.requiredLevel
@@ -77,7 +78,6 @@ export function executeConfigureManualAwakenerDonor(dataset, inputSession, input
   donor.initialState = structuredClone(donor.state)
   donor.rngState = rng.state()
   session.awakenerDonor = donor
-  session.future = []
   return {
     session,
     event: { actionId: 'influence:configure-donor', actionName: '配置觉醒者供体', summary: `已配置${INFLUENCE_LABELS[input.influence]}供体：${affix.tierName} ${affix.rolledText}` }
@@ -87,7 +87,6 @@ export function executeConfigureManualAwakenerDonor(dataset, inputSession, input
 export function executeClearManualAwakenerDonor(inputSession) {
   const session = structuredClone(inputSession)
   session.awakenerDonor = null
-  session.future = []
   return {
     session,
     event: { actionId: 'influence:clear-donor', actionName: '清除觉醒者供体', summary: '已清除觉醒者之石供体' }
@@ -122,9 +121,18 @@ export function executeManualInfluenceCraft(dataset, inputSession, actionId) {
     details.influenceChange = { before: [], after: [definition.influence] }
     details.addedInfluenceModifier = structuredClone(session.state.prefixes[prefixCount] ?? session.state.suffixes[suffixCount])
   } else if (definition.kind === 'dominance') {
-    const candidates = dominanceCandidates(dataset, session)
-    const upgrade = selectByIndex(candidates, rng)
-    const removal = selectByIndex(candidates.filter((entry) => entry.affix !== upgrade.affix), rng)
+    const pairs = dominancePairs(dataset, session)
+    const removableEntries = []
+    const upgradesByRemoval = new Map()
+    for (const pair of pairs) {
+      if (!upgradesByRemoval.has(pair.removal.affix)) {
+        upgradesByRemoval.set(pair.removal.affix, [])
+        removableEntries.push(pair.removal)
+      }
+      upgradesByRemoval.get(pair.removal.affix).push(pair.upgrade)
+    }
+    const removal = selectByIndex(removableEntries, rng)
+    const upgrade = selectByIndex(upgradesByRemoval.get(removal.affix), rng)
     removeAffix(session.state, { type: removal.affix.affixType, entry: removal.affix })
     removeAffix(session.state, { type: upgrade.affix.affixType, entry: upgrade.affix })
     const upgradedAffix = rolledAffix(upgrade.upgrade.modifier, upgrade.upgrade.tier, rng, { source: upgrade.influence })

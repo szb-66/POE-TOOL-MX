@@ -4,6 +4,7 @@ import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promis
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeCraftingDataset } from './model.js'
+import { findBaseById } from './datasetIndex.js'
 import { craftedOptionMatchesBase, modifierMatchesBase, validateBaseVariant } from './variantRules.js'
 import { MANUAL_SOURCE_GROUPS } from './manualCrafting.js'
 import { getServer } from '../../../shared/serverMode.js'
@@ -381,6 +382,22 @@ async function loadDatasetRoot(root) {
   return loadSharedCraftingDataset(root)
 }
 
+function parsePatchVersion(patch) {
+  const match = String(patch ?? '').trim().match(/^(\d+)\.(\d+)(?:\.(\d+))?/)
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)]
+}
+
+function isPatchAtLeast(patch, minimum = '3.29.0') {
+  const current = parsePatchVersion(patch)
+  const floor = parsePatchVersion(minimum)
+  if (!current || !floor) return false
+  for (let index = 0; index < 3; index += 1) {
+    if (current[index] !== floor[index]) return current[index] > floor[index]
+  }
+  return true
+}
+
 export class CraftingDataRepository {
   constructor({ builtinRoot, userDataRoot = null, server = getServer(), localizationRuntime = null } = {}) {
     this.server = server
@@ -395,7 +412,9 @@ export class CraftingDataRepository {
     const loaded = await loadDatasetRoot(root)
     const manifest = loaded.dataset.manifest
     if (manifest.locale !== this.server.language || (manifest.server && manifest.server !== this.server.id)) throw new Error('制作数据服务器或语言不匹配')
-    if (this.server.id === 'international' && (manifest.server !== 'international' || manifest.patch !== '3.30.0')) throw new Error('国际服制作数据缺少当前 3.30.0 基线')
+    if (this.server.id === 'international' && (manifest.server !== 'international' || !isPatchAtLeast(manifest.patch, '3.29.0'))) {
+      throw new Error('国际服制作数据缺少有效版本基线（需 3.29.0 及以上）')
+    }
     return loaded
   }
 
@@ -500,7 +519,14 @@ export class CraftingDataRepository {
       source: root === this.builtinRoot ? 'builtin' : 'updated',
       stale: dataset.manifest.league === 'current' || dataset.manifest.league === 'Fixture',
       warning: this.lastError,
-      counts: { bases: dataset.bases.length, modifiers: dataset.modifierFamilies.length, modifierEntries: dataset.modifiers.length, crafts: dataset.crafts.length, eldritchImplicitFamilies: dataset.eldritchImplicitFamilies.length }
+      counts: {
+        bases: dataset.bases.length,
+        modifiers: dataset.modifierFamilies.length,
+        modifierEntries: dataset.modifiers.length,
+        crafts: dataset.crafts.length,
+        eldritchImplicitFamilies: dataset.eldritchImplicitFamilies.length,
+        corruptedImplicitFamilies: (dataset.corruptedImplicitFamilies ?? []).length
+      }
     }
   }
 
@@ -541,7 +567,7 @@ export class CraftingDataRepository {
 
   searchModifiers({ baseId, itemLevel = 100, variant = { kind: 'normal' }, query = '', affixType = '', page = 1, pageSize = 50 } = {}) {
     this.refreshLocalization()
-    const base = this.getDataset().bases.find((entry) => entry.id === baseId)
+    const base = findBaseById(this.getDataset(), baseId)
     if (!base) throw new Error('底材不存在')
     const validity = validateBaseVariant(base, variant)
     if (!validity.valid) return { items: [], total: 0, errors: validity.errors }
@@ -844,7 +870,7 @@ export class CraftingDataRepository {
   searchModifierCatalog({ baseId, itemLevel = 100, query = '' } = {}) {
     this.refreshLocalization()
     const dataset = this.getDataset()
-    const base = dataset.bases.find((entry) => entry.id === baseId)
+    const base = findBaseById(dataset, baseId)
     if (!base) throw new Error('底材不存在')
     const needle = String(query).trim().toLocaleLowerCase('zh-CN')
     const influenceIds = new Set(MANUAL_SOURCE_GROUPS.slice(1, 7).map((entry) => entry.id))

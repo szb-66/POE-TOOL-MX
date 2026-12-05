@@ -27292,6 +27292,10 @@
     },
     {
       "base": "Cobalt Jewel",
+      "en": "Forbidden Flesh"
+    },
+    {
+      "base": "Cobalt Jewel",
       "en": "Fortified Legion"
     },
     {
@@ -27389,6 +27393,10 @@
     {
       "base": "Cobalt Jewel",
       "en": "Tempered Mind"
+    },
+    {
+      "base": "Cobalt Jewel",
+      "en": "The Balance of Terror"
     },
     {
       "base": "Cobalt Jewel",
@@ -27543,6 +27551,10 @@
       "en": "The Sacred Chalice"
     },
     {
+      "base": "Corroded Blade",
+      "en": "Thunder of the Dawn"
+    },
+    {
       "base": "Corrugated Buckler",
       "en": "Great Old One's Ward"
     },
@@ -27616,6 +27628,10 @@
     },
     {
       "base": "Crimson Jewel",
+      "en": "Forbidden Flame"
+    },
+    {
+      "base": "Crimson Jewel",
       "en": "Fragile Bloom"
     },
     {
@@ -27637,10 +27653,6 @@
     {
       "base": "Crimson Jewel",
       "en": "Inspired Learning"
-    },
-    {
-      "base": "Crimson Jewel",
-      "en": "Item Class: Jewels"
     },
     {
       "base": "Crimson Jewel",
@@ -27720,6 +27732,10 @@
     },
     {
       "base": "Crimson Jewel",
+      "en": "That Which Was Taken"
+    },
+    {
+      "base": "Crimson Jewel",
       "en": "The Adorned"
     },
     {
@@ -27765,6 +27781,10 @@
     {
       "base": "Crimson Round Shield",
       "en": "Shattershard"
+    },
+    {
+      "base": "Crude Bow",
+      "en": "Relic of the Cycle"
     },
     {
       "base": "Crude Bow",
@@ -27991,8 +28011,16 @@
       "en": "The Monastery Bell"
     },
     {
+      "base": "Driftwood Club",
+      "en": "Ashes of the Sun"
+    },
+    {
       "base": "Driftwood Wand",
       "en": "Lifesprig"
+    },
+    {
+      "base": "Driftwood Wand",
+      "en": "Splinter of the Moon"
     },
     {
       "base": "Dusk Blade",
@@ -28399,6 +28427,10 @@
       "en": "The Redblade"
     },
     {
+      "base": "Glass Shank",
+      "en": "Fragment of Eternity"
+    },
+    {
       "base": "Glorious Plate",
       "en": "Kaom's Heart"
     },
@@ -28431,6 +28463,10 @@
       "en": "The Blood Thorn"
     },
     {
+      "base": "Gnarled Branch",
+      "en": "Vestige of Divinity"
+    },
+    {
       "base": "Goat's Horn",
       "en": "Abberath's Horn"
     },
@@ -28445,6 +28481,10 @@
     {
       "base": "Goathide Boots",
       "en": "Victario's Flight"
+    },
+    {
+      "base": "Goathide Buckler",
+      "en": "Remnant of Empires"
     },
     {
       "base": "Goathide Gloves",
@@ -28580,6 +28620,10 @@
     },
     {
       "base": "Great Crown",
+      "en": "Forbidden Shako"
+    },
+    {
+      "base": "Great Crown",
       "en": "Geofri's Crest"
     },
     {
@@ -28589,6 +28633,10 @@
     {
       "base": "Great Crown",
       "en": "Lightpoacher"
+    },
+    {
+      "base": "Great Crown",
+      "en": "Replica Forbidden Shako"
     },
     {
       "base": "Great Helmet",
@@ -29403,6 +29451,18 @@
       "en": "Disintegrator"
     },
     {
+      "base": "Maelstrom Staff",
+      "en": "Duskdawn"
+    },
+    {
+      "base": "Maelstrom Staff",
+      "en": "Replica Duskdawn"
+    },
+    {
+      "base": "Maelstrom Staff",
+      "en": "Taryn's Shiver"
+    },
+    {
       "base": "Magistrate Crown",
       "en": "Craiceann's Chitin"
     },
@@ -29453,6 +29513,10 @@
     {
       "base": "Meatgrinder",
       "en": "Brain Rattler"
+    },
+    {
+      "base": "Medium Cluster Jewel",
+      "en": "Megalomaniac"
     },
     {
       "base": "Mesh Boots",
@@ -29579,8 +29643,12 @@
       "en": "Replica Last Resort"
     },
     {
+      "base": "Nailed Fist",
+      "en": "Scar of Fate"
+    },
+    {
       "base": "Nameless Ring",
-      "en": "The Hateful Accuser "
+      "en": "The Hateful Accuser"
     },
     {
       "base": "Nameless Ring",
@@ -29693,6 +29761,10 @@
     {
       "base": "Onyx Amulet",
       "en": "Presence of Chayula"
+    },
+    {
+      "base": "Onyx Amulet",
+      "en": "Replica Dragonfang's Flight"
     },
     {
       "base": "Onyx Amulet",
@@ -29976,7 +30048,15 @@
     },
     {
       "base": "Prismatic Jewel",
+      "en": "Bound by Destiny"
+    },
+    {
+      "base": "Prismatic Jewel",
       "en": "Emperor's Mastery"
+    },
+    {
+      "base": "Prismatic Jewel",
+      "en": "Sublime Vision"
     },
     {
       "base": "Prismatic Jewel",
@@ -29991,12 +30071,24 @@
       "en": "The Perandus Pact"
     },
     {
+      "base": "Prismatic Jewel",
+      "en": "Watcher's Eye"
+    },
+    {
       "base": "Prismatic Ring",
       "en": "Circle of Ambition"
     },
     {
       "base": "Prismatic Ring",
       "en": "Lori's Lantern"
+    },
+    {
+      "base": "Prismatic Ring",
+      "en": "Pearl of Tsoatha"
+    },
+    {
+      "base": "Prismatic Ring",
+      "en": "Precursor's Emblem"
     },
     {
       "base": "Prismatic Ring",
@@ -30244,6 +30336,10 @@
     },
     {
       "base": "Ruby Ring",
+      "en": "Precursor's Emblem"
+    },
+    {
+      "base": "Ruby Ring",
       "en": "Replica Emberwake"
     },
     {
@@ -30267,8 +30363,20 @@
       "en": "Faithguard"
     },
     {
+      "base": "Runic Sabatons",
+      "en": "Vorana's March"
+    },
+    {
       "base": "Runic Sollerets",
       "en": "Olroth's Charge"
+    },
+    {
+      "base": "Rusted Hatchet",
+      "en": "Rust of Winter"
+    },
+    {
+      "base": "Rusted Sword",
+      "en": "Blood of Summer"
     },
     {
       "base": "Rusted Sword",
@@ -30420,6 +30528,10 @@
     },
     {
       "base": "Sapphire Ring",
+      "en": "Precursor's Emblem"
+    },
+    {
+      "base": "Sapphire Ring",
       "en": "Pyre"
     },
     {
@@ -30529,6 +30641,10 @@
     {
       "base": "Serrated Arrow Quiver",
       "en": "Craghead"
+    },
+    {
+      "base": "Serrated Arrow Quiver",
+      "en": "Slivers of Providence"
     },
     {
       "base": "Shackled Boots",
@@ -30653,6 +30769,10 @@
     {
       "base": "Silver Flask",
       "en": "Kiara's Determination"
+    },
+    {
+      "base": "Simple Robe",
+      "en": "Skin of the Lords"
     },
     {
       "base": "Simple Robe",
@@ -31188,6 +31308,10 @@
     },
     {
       "base": "Topaz Ring",
+      "en": "Precursor's Emblem"
+    },
+    {
+      "base": "Topaz Ring",
       "en": "Putembo's Meadow"
     },
     {
@@ -31301,6 +31425,18 @@
     {
       "base": "Two-Point Arrow Quiver",
       "en": "Skirmish"
+    },
+    {
+      "base": "Two-Stone Ring (Cold/Lightning)",
+      "en": "Precursor's Emblem"
+    },
+    {
+      "base": "Two-Stone Ring (Fire/Cold)",
+      "en": "Precursor's Emblem"
+    },
+    {
+      "base": "Two-Stone Ring (Fire/Lightning)",
+      "en": "Precursor's Emblem"
     },
     {
       "base": "Two-Stone Ring",
@@ -31669,6 +31805,10 @@
     {
       "base": "Viridian Jewel",
       "en": "Hungry Abyss"
+    },
+    {
+      "base": "Viridian Jewel",
+      "en": "Impossible Escape"
     },
     {
       "base": "Viridian Jewel",
@@ -47957,6 +48097,26 @@
     {
       "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Gems.lua",
       "sha256": "ac41109d85714d570765dc63c9e5926fad29e7a1682494d44397953e887ab46a"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/Special/BoundByDestiny.lua",
+      "sha256": "712ff29835a5f59f47d9661bee2fd8fca1af4d7c1b196863061c418015461e1b"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/Special/Generated.lua",
+      "sha256": "c5cc25fa7c4bdef0eda18a1e8ddad9f747800fe0d92e5fb73c99815308e3f3b6"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/Special/New.lua",
+      "sha256": "80e65250797ad1a6d196f5210a3937450c86d4b4001a8264ebfdeb6a46ec066f"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/Special/WatchersEye.lua",
+      "sha256": "0a8af472dd451a7a486124e485cc9056b447a26d3c93de3c3dda48ae018ee1d2"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/Special/race.lua",
+      "sha256": "cb9c1adfd24b4a55ac5edc1512f9dca05111fd07e2a9573c5c5e546dcb6b9d8e"
     },
     {
       "url": "https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding/a41fec6c20f822a658ae5df1273e8c69d5969bac/src/Data/Uniques/amulet.lua",

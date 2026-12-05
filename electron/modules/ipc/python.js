@@ -223,8 +223,16 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
     let trusted
     let pythonPath
     try {
-      trusted = prepareTrustedScriptRequest({ event, config, mainWindow: getMainWindow(), overlayWindow: getOverlayWindow(), filePaths: fileWatcher.getFilePaths(), server,
-        localizationSnapshot: localizationRuntime?.snapshot() })
+      trusted = prepareTrustedScriptRequest({
+        event,
+        config,
+        mainWindow: getMainWindow(),
+        overlayWindow: getOverlayWindow(),
+        filePaths: fileWatcher.getFilePaths(),
+        server,
+        localizationSnapshot: localizationRuntime?.snapshot(),
+        pythonRules: analysisRules?.getPythonRulesSnapshot?.() || null
+      })
     } catch (error) {
       return { success: false, error: error.message, code: error.code || 'INVALID_SCRIPT_REQUEST' }
     }

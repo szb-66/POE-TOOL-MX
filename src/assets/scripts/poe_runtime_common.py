@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 try:
@@ -82,7 +83,95 @@ _FILE_TYPE_PIPE = 3
 _INFINITE = 0xFFFFFFFF
 
 _STACK_SIZE_RE = re.compile(r"(?:堆叠数量|堆疊數量|Stack Size)\s*[:：]\s*([\d,]+)")
-_ITEM_NAME_SUFFIX_RE = re.compile(r"(?:\s*(?:\[[^\]]*\]|\([^()]*★[^()]*\)))+\s*$")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+_SQUARE_TAG_RE = re.compile(r"\[[^\[\]]*\]")
+_LEADING_PAREN_RE = re.compile(r"^[（(]([^（）()]*)[）)]\s*")
+_TRAILING_PAREN_RE = re.compile(r"\s*[（(]([^（）()]*)[）)]$")
+_LEADING_FULLWIDTH_TAG_RE = re.compile(r"^【[^【】]*】\s*")
+_TRAILING_FULLWIDTH_TAG_RE = re.compile(r"\s*【[^【】]*】$")
+_EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
+_EDGE_VARIATION_CHARS = frozenset("\ufe0e\ufe0f")
+DEFAULT_DECORATION_RULES = {
+    "extraDecorationChars": "*※•·‧・",
+    "edgeVariationChars": "\ufe0e\ufe0f",
+    "stripSquareTags": True,
+    "stripDecoratedParens": True,
+    "stripFullwidthBracketsForCurrency": True,
+    "stripPrivateUseArea": True,
+    "extraLeadingLiterals": (),
+    "extraTrailingLiterals": (),
+}
+
+
+def _resolve_decoration_rules(decoration_rules=None):
+    if not isinstance(decoration_rules, dict):
+        return (
+            _EXTRA_DECORATION_CHARS,
+            _EDGE_VARIATION_CHARS,
+            True,
+            True,
+            True,
+            True,
+            (),
+            (),
+        )
+    extra_raw = decoration_rules.get("extraDecorationChars")
+    extra_chars = (
+        frozenset(extra_raw[:128])
+        if isinstance(extra_raw, str)
+        else _EXTRA_DECORATION_CHARS
+    )
+    edge_raw = decoration_rules.get("edgeVariationChars")
+    edge_chars = (
+        frozenset(edge_raw[:64])
+        if isinstance(edge_raw, str)
+        else _EDGE_VARIATION_CHARS
+    )
+    strip_square = decoration_rules.get("stripSquareTags", True)
+    strip_square = strip_square if isinstance(strip_square, bool) else True
+    strip_parens = decoration_rules.get("stripDecoratedParens", True)
+    strip_parens = strip_parens if isinstance(strip_parens, bool) else True
+    strip_fw_currency = decoration_rules.get("stripFullwidthBracketsForCurrency", True)
+    strip_fw_currency = strip_fw_currency if isinstance(strip_fw_currency, bool) else True
+    strip_pua = decoration_rules.get("stripPrivateUseArea", True)
+    strip_pua = strip_pua if isinstance(strip_pua, bool) else True
+
+    def _clean_literals(raw):
+        if not isinstance(raw, (list, tuple)):
+            return ()
+        out = []
+        for item in raw[:64]:
+            if isinstance(item, str):
+                cleaned = _ZERO_WIDTH_RE.sub("", item)[:64]
+                if cleaned:
+                    out.append(cleaned)
+        return tuple(out)
+
+    return (
+        extra_chars,
+        edge_chars,
+        strip_square,
+        strip_parens,
+        strip_fw_currency,
+        strip_pua,
+        _clean_literals(decoration_rules.get("extraLeadingLiterals")),
+        _clean_literals(decoration_rules.get("extraTrailingLiterals")),
+    )
+
+
+def _is_decoration_symbol(ch, extra_chars=_EXTRA_DECORATION_CHARS, strip_pua=True):
+    if ch in extra_chars:
+        return True
+    cat = unicodedata.category(ch)
+    if cat.startswith("S"):
+        return True
+    if strip_pua and cat == "Co":
+        return True
+    return False
+
+
+def _is_edge_decoration(ch, extra_chars=_EXTRA_DECORATION_CHARS, edge_chars=_EDGE_VARIATION_CHARS, strip_pua=True):
+    return ch.isspace() or ch in edge_chars or _is_decoration_symbol(ch, extra_chars, strip_pua)
 
 
 def ensure_utf8_stdio():
@@ -711,14 +800,192 @@ def detected_item_name(header_lines):
     return candidates[-1] if candidates else "未检测到物品"
 
 
-def normalized_copied_item_name(actual):
-    return _ITEM_NAME_SUFFIX_RE.sub("", str(actual or "")).strip()
+def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decoration_rules=None):
+    original = _ZERO_WIDTH_RE.sub("", str(actual or "")).strip()
+    if not original:
+        return ""
+    (
+        extra_chars,
+        edge_chars,
+        strip_square,
+        strip_parens,
+        strip_fw_currency,
+        strip_pua,
+        leading_literals,
+        trailing_literals,
+    ) = _resolve_decoration_rules(decoration_rules)
+    allow_fullwidth = bool(strip_fullwidth_brackets) and strip_fw_currency
+    current = original
+    for _ in range(8):
+        next_val = _SQUARE_TAG_RE.sub("", current) if strip_square else current
+        if strip_parens:
+            lead_paren = _LEADING_PAREN_RE.match(next_val)
+            if lead_paren and any(_is_decoration_symbol(ch, extra_chars, strip_pua) for ch in lead_paren.group(1)):
+                next_val = next_val[lead_paren.end():]
+            trail_paren = _TRAILING_PAREN_RE.search(next_val)
+            if trail_paren and any(_is_decoration_symbol(ch, extra_chars, strip_pua) for ch in trail_paren.group(1)):
+                next_val = next_val[:trail_paren.start()]
+        if allow_fullwidth:
+            next_val = _LEADING_FULLWIDTH_TAG_RE.sub("", next_val)
+            next_val = _TRAILING_FULLWIDTH_TAG_RE.sub("", next_val)
+        for literal in leading_literals:
+            if next_val.startswith(literal):
+                next_val = next_val[len(literal):].lstrip()
+        for literal in trailing_literals:
+            if next_val.endswith(literal):
+                next_val = next_val[:-len(literal)].rstrip()
+        start = 0
+        end = len(next_val)
+        while start < end and _is_edge_decoration(next_val[start], extra_chars, edge_chars, strip_pua):
+            start += 1
+        while end > start and _is_edge_decoration(next_val[end - 1], extra_chars, edge_chars, strip_pua):
+            end -= 1
+        next_val = next_val[start:end].strip()
+        if next_val == current:
+            break
+        current = next_val
+    return current or original
 
 
-def currency_identity_matches(currency, actual, currency_expected_names, currency_names=CURRENCY_NAMES):
-    expected = (currency_expected_names or {}).get(currency, currency_names.get(currency))
-    name = normalized_copied_item_name(actual)
-    return bool(expected) and name in (expected if isinstance(expected, (list, tuple)) else [expected])
+def _collect_allowed_currency_names(currency, currency_expected_names, currency_names=CURRENCY_NAMES, custom_aliases=None):
+    allowed = set()
+
+    def _add(value):
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if trimmed:
+                allowed.add(trimmed)
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                if isinstance(item, str):
+                    trimmed = item.strip()
+                    if trimmed:
+                        allowed.add(trimmed)
+
+    if isinstance(currency_expected_names, dict):
+        _add(currency_expected_names.get(currency))
+    else:
+        _add(currency_expected_names)
+    if isinstance(currency_names, dict):
+        _add(currency_names.get(currency))
+    if isinstance(custom_aliases, dict):
+        _add(custom_aliases.get(currency))
+    return allowed
+
+
+def currency_identity_matches(
+    currency,
+    actual,
+    currency_expected_names,
+    currency_names=CURRENCY_NAMES,
+    decoration_rules=None,
+    custom_aliases=None,
+):
+    allowed = _collect_allowed_currency_names(
+        currency,
+        currency_expected_names,
+        currency_names=currency_names,
+        custom_aliases=custom_aliases,
+    )
+    name = normalized_copied_item_name(actual, strip_fullwidth_brackets=True, decoration_rules=decoration_rules)
+    return bool(allowed) and bool(name) and name in allowed
+
+
+def evaluate_currency_identity_local(
+    clipboard_text,
+    currency,
+    *,
+    currency_expected_names=None,
+    currency_names=CURRENCY_NAMES,
+    python_rules=None,
+):
+    header = copied_item_header(clipboard_text)
+    name_candidates = [line for line in header if ":" not in line and "：" not in line]
+    has_name = bool(name_candidates)
+    raw_name = name_candidates[-1] if has_name else "未检测到物品"
+    rules = python_rules if isinstance(python_rules, dict) else {}
+    decoration_rules = rules.get("decoration") if isinstance(rules.get("decoration"), dict) else None
+    custom_aliases = rules.get("currencyAliases") if isinstance(rules.get("currencyAliases"), dict) else None
+    normalized_name = (
+        normalized_copied_item_name(raw_name, strip_fullwidth_brackets=True, decoration_rules=decoration_rules)
+        if has_name
+        else ""
+    )
+    stack_size = parse_currency_stack_size(clipboard_text)
+    allowed = _collect_allowed_currency_names(
+        currency,
+        currency_expected_names,
+        currency_names=currency_names,
+        custom_aliases=custom_aliases,
+    )
+    matched = bool(currency) and has_name and bool(normalized_name) and normalized_name in allowed
+    return {
+        "matched": matched,
+        "currency": str(currency or ""),
+        "rawName": raw_name,
+        "normalizedName": normalized_name,
+        "stackSize": stack_size,
+    }
+
+
+def evaluate_essence_identity_local(
+    clipboard_text,
+    *,
+    item_language="zh-CN",
+    expected_name="",
+    canonical_essence_names=None,
+    essence_names=None,
+    python_rules=None,
+):
+    header = copied_item_header(clipboard_text)
+    name_candidates = [line for line in header if ":" not in line and "：" not in line]
+    has_name = bool(name_candidates)
+    raw_name = name_candidates[-1] if has_name else "未检测到物品"
+    rules = python_rules if isinstance(python_rules, dict) else {}
+    decoration_rules = rules.get("decoration") if isinstance(rules.get("decoration"), dict) else None
+    normalized_name = (
+        normalized_copied_item_name(raw_name, strip_fullwidth_brackets=True, decoration_rules=decoration_rules)
+        if has_name
+        else ""
+    )
+    stack_size = parse_currency_stack_size(clipboard_text)
+    if not has_name or not normalized_name:
+        return {
+            "matched": False,
+            "rawName": raw_name,
+            "normalizedName": normalized_name,
+            "stackSize": stack_size,
+        }
+
+    expected_str = str(expected_name or "").strip()
+    if expected_str:
+        normalized_expected = normalized_copied_item_name(
+            expected_str,
+            strip_fullwidth_brackets=True,
+            decoration_rules=decoration_rules,
+        )
+        matched = bool(normalized_expected) and normalized_name == normalized_expected
+    elif str(item_language or "") == "en":
+        canonical_set = {
+            str(name).strip().casefold()
+            for name in (canonical_essence_names or [])
+            if str(name or "").strip()
+        }
+        alias_set = {
+            str(name).strip()
+            for name in (essence_names or [])
+            if str(name or "").strip()
+        }
+        matched = normalized_name.casefold() in canonical_set or normalized_name in alias_set
+    else:
+        matched = "精华" in normalized_name
+
+    return {
+        "matched": matched,
+        "rawName": raw_name,
+        "normalizedName": normalized_name,
+        "stackSize": stack_size,
+    }
 
 
 def currency_expected_label(currency, currency_expected_names, currency_names=CURRENCY_NAMES):
@@ -783,6 +1050,133 @@ def wait_for_pipe_parse_result(reader_queue, expected_request_id, is_running_fn,
             continue
         return result
     return {"error": "循环已停止"}
+
+
+_LOCAL_PIPE_REQUEST_SEQ = 0
+_LOCAL_PIPE_REQUEST_LOCK = threading.Lock()
+
+
+def _fallback_next_request_id():
+    global _LOCAL_PIPE_REQUEST_SEQ
+    with _LOCAL_PIPE_REQUEST_LOCK:
+        _LOCAL_PIPE_REQUEST_SEQ += 1
+        return _LOCAL_PIPE_REQUEST_SEQ
+
+
+def evaluate_currency_identity_via_pipe(
+    clipboard_text,
+    currency,
+    *,
+    currency_expected_names=None,
+    currency_names=CURRENCY_NAMES,
+    python_rules=None,
+    pipe_reader=None,
+    next_request_id_fn=None,
+    is_running_fn=None,
+    timeout_seconds=2.0,
+):
+    """优先通过主进程 PARSE_REQ/PARSE_RES 管道使用云端热更规则校验通货身份；无管道或异常时平滑回退本地规则。"""
+    if os.environ.get("POE_PARSE_TRANSPORT") == "pipe" and pipe_reader is not None:
+        try:
+            response_queue = pipe_reader.ensure_started()
+            request_id = next_request_id_fn() if callable(next_request_id_fn) else _fallback_next_request_id()
+            expected_entry = (
+                currency_expected_names.get(currency)
+                if isinstance(currency_expected_names, dict)
+                else currency_expected_names
+            )
+            if isinstance(expected_entry, str):
+                expected_list = [expected_entry]
+            elif isinstance(expected_entry, (list, tuple, set)):
+                expected_list = [str(item) for item in expected_entry if item]
+            else:
+                expected_list = None
+            payload = {
+                "kind": "currency_identity",
+                "requestId": request_id,
+                "currency": str(currency or ""),
+                "clipboard": str(clipboard_text or ""),
+                "expectedNames": expected_list,
+            }
+            print("PARSE_REQ " + json.dumps(payload, ensure_ascii=False), flush=True)
+            result = wait_for_pipe_parse_result(
+                response_queue,
+                request_id,
+                is_running_fn or (lambda: True),
+                timeout_seconds=timeout_seconds,
+                timeout_error="通货身份管道解析超时",
+            )
+            if isinstance(result, dict) and "error" not in result and isinstance(result.get("matched"), bool):
+                return {
+                    "matched": bool(result["matched"]),
+                    "currency": str(result.get("currency") or currency or ""),
+                    "rawName": str(result.get("rawName") or ""),
+                    "normalizedName": str(result.get("normalizedName") or ""),
+                    "stackSize": result.get("stackSize"),
+                }
+        except Exception:
+            pass
+    return evaluate_currency_identity_local(
+        clipboard_text,
+        currency,
+        currency_expected_names=currency_expected_names,
+        currency_names=currency_names,
+        python_rules=python_rules,
+    )
+
+
+def evaluate_essence_identity_via_pipe(
+    clipboard_text,
+    *,
+    item_language="zh-CN",
+    expected_name="",
+    canonical_essence_names=None,
+    essence_names=None,
+    python_rules=None,
+    pipe_reader=None,
+    next_request_id_fn=None,
+    is_running_fn=None,
+    timeout_seconds=2.0,
+):
+    """优先通过主进程 PARSE_REQ/PARSE_RES 管道使用云端热更规则校验精华身份；无管道或异常时平滑回退本地规则。"""
+    if os.environ.get("POE_PARSE_TRANSPORT") == "pipe" and pipe_reader is not None:
+        try:
+            response_queue = pipe_reader.ensure_started()
+            request_id = next_request_id_fn() if callable(next_request_id_fn) else _fallback_next_request_id()
+            payload = {
+                "kind": "essence_identity",
+                "requestId": request_id,
+                "clipboard": str(clipboard_text or ""),
+                "itemLanguage": str(item_language or "zh-CN"),
+                "expectedName": str(expected_name or ""),
+                "canonicalEssenceNames": list(canonical_essence_names or []),
+                "essenceNames": list(essence_names or []),
+            }
+            print("PARSE_REQ " + json.dumps(payload, ensure_ascii=False), flush=True)
+            result = wait_for_pipe_parse_result(
+                response_queue,
+                request_id,
+                is_running_fn or (lambda: True),
+                timeout_seconds=timeout_seconds,
+                timeout_error="精华身份管道解析超时",
+            )
+            if isinstance(result, dict) and "error" not in result and isinstance(result.get("matched"), bool):
+                return {
+                    "matched": bool(result["matched"]),
+                    "rawName": str(result.get("rawName") or ""),
+                    "normalizedName": str(result.get("normalizedName") or ""),
+                    "stackSize": result.get("stackSize"),
+                }
+        except Exception:
+            pass
+    return evaluate_essence_identity_local(
+        clipboard_text,
+        item_language=item_language,
+        expected_name=expected_name,
+        canonical_essence_names=canonical_essence_names,
+        essence_names=essence_names,
+        python_rules=python_rules,
+    )
 
 
 def check_clipboard_changed(before_seq, before_text, pyperclip_module, get_seq_fn=None, allow_unchanged_text=False):

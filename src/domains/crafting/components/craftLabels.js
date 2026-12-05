@@ -1,32 +1,60 @@
-import { CATALYST_LABELS } from '../../../../electron/modules/crafting/catalystRules.js'
-import { VAAL_OUTCOME_LABELS } from '../../../../electron/modules/crafting/vaalRules.js'
+export const CATALYST_LABELS = Object.freeze({
+  attack: '攻击',
+  speed: '速度',
+  'life-mana': '生命与魔力',
+  caster: '施法',
+  attribute: '属性',
+  'physical-chaos-damage': '物理与混沌伤害',
+  resistance: '抗性',
+  defences: '防御',
+  'elemental-damage': '元素伤害',
+  critical: '暴击',
+  prefix: '前缀',
+  suffix: '后缀'
+})
 
-const PERMANENT_UNAVAILABLE_PATTERNS = [
-  '只能用于武器',
-  '只能用于护甲',
-  '不能用于该底材',
-  '不能用于当前底材',
-  '该底材不能拥有',
-  '该底材不能生成',
-  '该底材不能使用',
-  '该底材不支持',
-  '不适用于当前底材',
-  '不适用于该底材',
-  '该配方不能用于当前底材',
-  '不能在本装备模拟器中执行'
-]
+export const CATALYST_OPTIONS = Object.freeze(
+  Object.entries(CATALYST_LABELS).map(([value, label]) => Object.freeze({ value, label }))
+)
 
-export function craftAvailabilityTier(item) {
-  if (item?.canApply ?? item?.selectable) return 0
-  if (item?.supported === false) return 2
-  if (item?.supportLevel && item.supportLevel !== 'supported') return 2
-  const reason = String(item?.unavailableReason || '')
-  if (reason && PERMANENT_UNAVAILABLE_PATTERNS.some((pattern) => reason.includes(pattern))) return 2
-  return 1
-}
+export const VAAL_OUTCOME_LABELS = Object.freeze({
+  implicit: '腐化隐式',
+  'white-sockets': '白色插槽',
+  'rare-reforge': '稀有重铸',
+  'no-change': '仅腐化'
+})
 
-export function byAvailability(items = []) {
-  return [...items].sort((a, b) => craftAvailabilityTier(a) - craftAvailabilityTier(b))
+export const INFLUENCE_LABELS = Object.freeze({
+  shaper: '塑界者',
+  elder: '裂界者',
+  crusader: '圣战者',
+  redeemer: '救赎者',
+  hunter: '狩猎者',
+  warlord: '督军'
+})
+
+export const INFLUENCE_OPTIONS = Object.freeze(
+  Object.entries(INFLUENCE_LABELS).map(([value, label]) => Object.freeze({ value, label }))
+)
+
+export const JEWELLERY_ITEM_CLASSES = Object.freeze(['Ring', 'Amulet', 'Belt'])
+export const ELDRITCH_ITEM_CLASSES = Object.freeze(['Helmet', 'BodyArmour', 'Gloves', 'Boots'])
+export const ELDRITCH_TIER_LABELS = Object.freeze({
+  1: '次级',
+  2: '高级',
+  3: '上级',
+  4: '卓越',
+  5: '精良',
+  6: '完美'
+})
+
+export function rarityLabel(rarity) {
+  return ({
+    normal: '普通',
+    magic: '魔法',
+    rare: '稀有',
+    unique: '传奇'
+  })[rarity] || '普通'
 }
 
 export function catalystLabel(type) {
@@ -42,7 +70,7 @@ export function catalogSourceLabel(source) {
     base: '基础',
     shaper: '塑界者',
     elder: '裂界者',
-    crusader: '圣战',
+    crusader: '圣战者',
     redeemer: '救赎者',
     hunter: '狩猎者',
     warlord: '督军',
@@ -55,6 +83,8 @@ export function catalogSourceLabel(source) {
 }
 
 export function sourceLabel(affix) {
+  if (!affix) return '基础'
+  if (affix.unmapped || affix.source === 'unmapped') return '导入 · 未映射'
   if (affix.source === 'beast') return `野兽 · ${affix.sourceItemName || '势技能'}`
   if (affix.sourceItemName) return `精华 · ${affix.sourceItemName}`
   return ({
@@ -67,11 +97,11 @@ export function sourceLabel(affix) {
     'veiled-pending': '加密 · 未揭露',
     shaper: '塑界者',
     elder: '裂界者',
-    crusader: '圣战',
+    crusader: '圣战者',
     redeemer: '救赎者',
     hunter: '狩猎者',
     warlord: '督军'
-  })[affix.source] || affix.source
+  })[affix.source] || affix.source || '基础'
 }
 
 export function beastCategoryLabel(category) {
@@ -88,14 +118,15 @@ export function beastCategoryLabel(category) {
 }
 
 export function benchKindLabel(craft) {
+  const isCorrupted = Boolean(craft?.requiresVaal)
   return ({
     remove: '移除',
     'remove-enchantment': '移除附魔',
     meta: '元工艺',
-    'corrupted-sockets': '腐化定孔',
-    'corrupted-links': '腐化定连',
-    'corrupted-colours': '腐化定色'
-  })[craft.kind] || (craft.affixType === 'prefix' ? '前缀' : '后缀')
+    'corrupted-sockets': isCorrupted ? '腐化定孔' : '定孔',
+    'corrupted-links': isCorrupted ? '腐化定连' : '定连',
+    'corrupted-colours': isCorrupted ? '腐化定色' : '定色'
+  })[craft?.kind] || (craft?.affixType === 'prefix' ? '前缀' : '后缀')
 }
 
 export function harvestTagLabel(tag) {
@@ -120,15 +151,17 @@ export function harvestTagLabel(tag) {
 }
 
 export function formatInfluences(values = []) {
-  return values.map((entry) => sourceLabel({ source: entry })).join(' + ') || '无'
+  return values.map((entry) => INFLUENCE_LABELS[entry] || sourceLabel({ source: entry })).join(' + ') || '无'
 }
 
 export function affixText(affix) {
-  return affix?.rolledText || affix?.text || affix?.name || '未知词缀'
+  return affix?.displayText || affix?.rolledText || affix?.text || affix?.name || '未知词缀'
 }
 
-export function affixKey(affix) {
-  return `${affix.tierId}:${affix.rolledValues.join(',')}`
+export function affixKey(affix, index = '') {
+  const values = Array.isArray(affix?.rolledValues) ? affix.rolledValues.join(',') : ''
+  const id = affix?.tierId || affix?.optionId || affix?.modifierId || affix?.text || 'affix'
+  return `${id}:${values}:${affix?.fractured ? 'f' : ''}:${affix?.veiled ? 'v' : ''}:${index}`
 }
 
 export function formatCosts(costs = []) {
@@ -136,11 +169,11 @@ export function formatCosts(costs = []) {
 }
 
 export function formatBaseDefences(entries = []) {
-  return entries.map((entry) => `${entry.label} ${entry.values.join('—')}`).join(' / ') || '无'
+  return entries.map((entry) => `${entry.label} ${(entry.values || []).join('—')}`).join(' / ') || '无'
 }
 
 export function eldritchSourceLabel(source) {
-  return source === 'exarch' ? '焊界者' : source === 'eater' ? '灭界者' : '无'
+  return source === 'exarch' ? '焚界者' : source === 'eater' ? '灭界者' : '无'
 }
 
 export function formatPercent(value) {
@@ -150,3 +183,37 @@ export function formatPercent(value) {
 export function formatDate(value) {
   return value ? new Date(value).toLocaleString('zh-CN') : '暂无更新时间'
 }
+
+export function formatShortTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+export function resourceCategoryKey(resourceId = '') {
+  const id = String(resourceId || '')
+  if (id.startsWith('essence:')) return 'essence'
+  if (id.startsWith('fossil:') || id.startsWith('resonator:')) return 'fossil'
+  if (id.startsWith('harvest:') || id.includes('lifeforce') || id.includes('blossom') || id.includes('crystallised')) return 'harvest'
+  if (id.startsWith('eldritch:') || id.includes('eldritch-') || id.includes('orb-of-conflict')) return 'eldritch'
+  if (id.startsWith('influence:') || id.startsWith('veiled:') || id.includes('crusader-') || id.includes('redeemer-') || id.includes('hunter-') || id.includes('warlord-') || id.includes('dominance') || id.includes('awakeners') || id.includes('veiled-')) return 'influence-veiled'
+  if (id.startsWith('beast:')) return 'beast'
+  if (id.includes('catalyst-')) return 'catalyst'
+  if (id.includes('tainted-')) return 'tainted'
+  if (id.startsWith('currency:')) return 'currency'
+  return 'other'
+}
+
+export const RESOURCE_CATEGORY_META = Object.freeze([
+  { id: 'currency', label: '基础通货' },
+  { id: 'catalyst', label: '催化剂' },
+  { id: 'tainted', label: '污秽通货' },
+  { id: 'essence', label: '精华' },
+  { id: 'fossil', label: '化石与共振器' },
+  { id: 'harvest', label: '花园命能' },
+  { id: 'eldritch', label: '古灵通货' },
+  { id: 'influence-veiled', label: '势力与加密' },
+  { id: 'beast', label: '野兽配方' },
+  { id: 'other', label: '其他消耗' }
+])

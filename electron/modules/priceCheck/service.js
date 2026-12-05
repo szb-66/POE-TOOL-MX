@@ -695,24 +695,35 @@ export class PriceCheckService {
 
   parse(text, options = {}) {
     this.syncLocalizationRevision()
+    this.lastUnresolvedLines = []
     let input = String(text || '')
     let localized = false
     let lineMappings = []
+    let ambiguousLines = []
     if (this.client.server?.id === 'international') {
       this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
       if (!this.callRule('isMercenaryWarrantText', input)) {
-        const resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog,
+        const resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog, allowUnresolvedModifiers: true,
           resolveStatAmbiguity: (candidates, { type }) => {
-            const supported = candidates.filter(candidate => {
+            const matched = []
+            for (const candidate of candidates) {
               const text = candidate.replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
-              return this.callRule('resolveCatalogStat', this.catalog, text, type).candidates.length > 0
-            })
-            return supported.length === 1 ? supported[0] : null
+              const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
+              if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
+            }
+            if (matched.length === 1) return matched[0].candidate
+            if (matched.length > 1) {
+              const uniqueIds = new Set(matched.flatMap(item => item.ids))
+              if (uniqueIds.size === 1) return matched[0].candidate
+            }
+            return null
           }
         })
         input = resolved.text
         localized = resolved.localized
         lineMappings = resolved.lineMappings || []
+        this.lastUnresolvedLines = resolved.unresolvedModifierLines || []
+        ambiguousLines = resolved.ambiguousLines || []
       }
     }
     const item = this.callRule('parseItemInfo', input)
@@ -734,6 +745,9 @@ export class PriceCheckService {
         const blightMapIdentity = ['blighted', 'uberblighted'].includes(identity.discriminator) && copiedBase === '地图'
         const candidates = (this.catalog.items || []).filter(entry => (
           ((String(entry.baseType || entry.type || '') === copiedBase && copiedBase === expectedType) ||
+            // 传奇名 + 目录底材组合已在官方目录中精确存在时，身份已被目录验证（复制底材可能带显示前缀或译名漂移）。
+            (entry.unique === true && identity.name && String(entry.name || '') === identity.name &&
+              String(entry.baseType || entry.type || '') === expectedType) ||
             (entry.discriminator === identity.discriminator && entry.baseType === expectedType &&
               (entry.text === copiedBase || (blightMapIdentity && entry.text === identity.displayName))) ||
             (mapIdentity && entry.baseType === 'Map' && entry.discriminator === 'map')) &&
@@ -744,11 +758,40 @@ export class PriceCheckService {
         }
       }
       this.callRule('applyOriginalModifierText', model, lineMappings)
+      if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
       return this.client.server?.id === 'international'
         ? this.callRule('applyGameTextPresentation', model, { source: text, lineMappings, resolver: this.localizationResolver, catalog: this.catalog })
         : model
     } catch (error) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
+    }
+  }
+
+  // 繁体/简体译文一句对应多条英文时，把各英文候选映射到官方过滤项，交给界面“使用 …”按钮由用户选择。
+  attachAmbiguousCandidates(model, ambiguousLines) {
+    const normalize = value => String(value || '')
+      .replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1').replace(/\s+/g, '')
+    for (const unknown of model.unknownStats || []) {
+      if (unknown.candidates?.length) continue
+      const line = ambiguousLines.find(item => normalize(item.text) === normalize(unknown.text))
+      if (!line) continue
+      const seen = new Set()
+      const candidates = []
+      for (const english of line.candidates) {
+        const match = this.callRule('resolveCatalogStat', this.catalog, english, unknown.type).match
+        if (!match?.id || seen.has(match.id)) continue
+        seen.add(match.id)
+        candidates.push({
+          id: match.id, label: match.label, matcher: match.matcher, type: match.type,
+          refs: [...(match.refs || [])], ref: match.ref, categories: match.categories,
+          values: match.values, valueMultiplier: match.valueMultiplier, merge: match.merge,
+          ...(Array.isArray(match.values) && match.values.length ? { min: match.values[0] } : {})
+        })
+      }
+      if (candidates.length) {
+        unknown.candidates = candidates
+        unknown.reason = '该译文对应多条官方词缀，请选择正确词缀'
+      }
     }
   }
 
@@ -834,12 +877,21 @@ export class PriceCheckService {
       throw error
     }
     if (this.client.server?.id === 'international' && currentModel.unknownStats?.length) {
+      // 未识别词缀只影响对应筛选条件：保留在界面“未识别词缀”区供手动选择候选，查询继续按已识别条件进行；
+      // 同时写入错误记录，便于导出后补齐资源，而不是让整件物品无法查价。
       const unknown = currentModel.unknownStats
-      const error = new ChaosRecipeError('LOCALIZATION_STATS_UNRESOLVED', `有 ${unknown.length} 条词缀无法唯一匹配国际服交易目录，已阻止省略条件查询：${unknown[0].text.slice(0, 120)}`, {
+      const warning = new ChaosRecipeError('LOCALIZATION_STATS_PARTIAL', `有 ${unknown.length} 条词缀未能匹配国际服交易目录，已跳过这些条件继续查询：${unknown[0].text.slice(0, 120)}`, {
         stats: unknown.map(({ text, reason }) => ({ text, reason })).slice(0, 24)
       })
-      this.recordFailure('stat-match', error, { league, options, itemText, model: currentModel, source })
-      throw error
+      this.recordFailure('stat-match', warning, { league, options, itemText, model: currentModel, source })
+    }
+    const unknownTexts = new Set((currentModel.unknownStats || []).map(({ text }) => String(text || '')))
+    const ignoredLines = model ? [] : (this.lastUnresolvedLines || []).filter(line => ![...unknownTexts].some(text => text.includes(line)))
+    if (this.client.server?.id === 'international' && ignoredLines.length) {
+      // 属性区等非词缀行未收录：不影响交易条件，仅记录以便补齐汉化资源。
+      this.recordFailure('localization-partial', new ChaosRecipeError('LOCALIZATION_LINES_IGNORED',
+        `有 ${ignoredLines.length} 行中文未收录于当前汉化资源，已忽略并继续查询：${ignoredLines[0].slice(0, 120)}`, { lines: ignoredLines.slice(0, 24) }),
+      { league, options, itemText, model: currentModel, source })
     }
     if (currentModel.identityResolution?.required) {
       this.latest = {

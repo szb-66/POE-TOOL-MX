@@ -46,7 +46,11 @@ const states = Object.freeze({ Corrupted: '已腐化', 'Twice Corrupted': '二�
   'Shaper Item': '塑界者物品', 'Elder Item': '裂界者物品', 'Crusader Item': '圣战者物品',
   'Redeemer Item': '救赎者物品', 'Hunter Item': '狩猎者物品', 'Warlord Item': '督军物品',
   Transfigured: '改造', Unmodifiable: '不可改变', 'Cannot be modified': '不可改变',
-  'Modifiable with limited currency': '可通过限定通货调整' })
+  'Modifiable with limited currency': '可通过限定通货调整',
+  'Modifiable only with Chaos Orbs, Vaal Orbs, Delirium Orbs and Chisels': '仅能使用混沌石、瓦尔宝珠、谵妄玉和制图钉调整',
+  'Cannot be traded or modified': '无法被交易或修改属性',
+  'Account-bound': '账号绑定', Contraband: '赏金宝藏', Dredge: '打捞', Scourged: '天灾',
+  "Hinekora's Lock": '辛格拉的锁' })
 
 const UNIDENTIFIED_STATE_RE = /^(?:未鉴定|未鑑定|Unidentified)$/i
 const UNIDENTIFIED_TIER_RE = /^(?:未鉴定|未鑑定|Unidentified)\s*[（(]\s*(?:(?:Tier|阶级|階級|等阶|等階|位阶|位階|階層|T)\s*[:：]?\s*([1-9]\d{0,2})|([1-9]\d{0,2})\s*[阶階])\s*[）)]$/i

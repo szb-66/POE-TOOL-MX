@@ -197,6 +197,7 @@ test('PriceCheckService 接入 AnalysisRulesManager：热更新目录补丁零�
       baseUrl: 'https://rules.test.local',
       publicKeyPem: publicKey,
       fetchImpl: createMockFetch({ envelope: release.envelope, gzipBytes: release.gzipBytes }),
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-test', ruleSeq: 2026120200, gameVersion: '3.30.0' },
       logger: { info() {}, warn() {}, error() {} }
     })
     manager.init()
@@ -308,6 +309,7 @@ test('PriceCheckService 运行期云端引擎抛系统异常时自动熔断回�
       baseUrl: 'https://rules.test.local',
       publicKeyPem: publicKey,
       fetchImpl: createMockFetch({ envelope: release.envelope, gzipBytes: release.gzipBytes }),
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-test', ruleSeq: 2026120200, gameVersion: '3.30.0' },
       logger: { info() {}, warn() {}, error() {} }
     })
     manager.init()

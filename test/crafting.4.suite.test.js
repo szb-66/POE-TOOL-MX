@@ -902,12 +902,17 @@ test('精华保证词缀、限制低阶随机池并支持确定性历史', () =>
   assert.deepEqual(undoManualAction(dataset, reforged.session).session.state, first.session.state)
 })
 
-test('精华拒绝等级不足和任意元工艺状态', () => {
+test('精华拒绝等级不足并允许无视元工艺覆写重铸', () => {
   const lowLevel = createManualSession(dataset, { baseId: 'base:wand', itemLevel: 20, variant: { kind: 'normal' }, seed: 2 })
   assert.match(listManualEssences(dataset, lowLevel).items.find((entry) => entry.id === 'Deafening_Essence_of_Woe').unavailableReason, /至少为 65/)
   const meta = createManualSession(dataset, { baseId: 'base:wand', itemLevel: 84, variant: { kind: 'normal' }, seed: 2 })
+  meta.state.rarity = 'rare'
   meta.state.meta.cannotRollCaster = true
-  assert.match(listManualEssences(dataset, meta).items[0].unavailableReason, /元工艺/)
+  const deafening = listManualEssences(dataset, meta).items.find((entry) => entry.id === 'Deafening_Essence_of_Woe')
+  assert.equal(deafening.canApply, true)
+  const applied = applyManualEssence(dataset, meta, deafening.id)
+  assert.equal(applied.session.state.meta.cannotRollCaster, false)
+  assert.equal(applied.event.costs.length, 1)
 })
 
 test('魔法物品每侧最多一条词缀', () => {
@@ -922,7 +927,7 @@ test('工艺台目录、普通升级、固定数值与唯一工艺替换', () =>
   const initial = createManualSession(dataset, { baseId: 'base:wand', itemLevel: 84, variant: { kind: 'normal' }, seed: 31 })
   const catalog = listManualBenchCrafts(dataset, initial)
   assert.ok(catalog.items.some((entry) => entry.id === 'craft:life' && entry.canApply && entry.unlock === '默认'))
-  assert.match(catalog.items.find((entry) => entry.id === 'craft:life-high').unavailableReason, /至少为 85/)
+  assert.equal(catalog.items.find((entry) => entry.id === 'craft:life-high').canApply, true)
   const crafted = applyManualBenchCraft(dataset, initial, 'craft:life')
   assert.equal(crafted.session.state.rarity, 'magic')
   assert.match(crafted.session.state.prefixes[0].rolledText, /最大生命/)
@@ -988,12 +993,10 @@ test('镂空、雕刻、圣洁、镶金和 3.29 随机破裂结果进入装备�
   assert.ok(affixes.some((entry) => entry.sourceItemId === 'Essence_of_Hysteria'))
   assert.ok(result.session.state.implicits.includes('物品会被商贩高价购买'))
   const split = applyManualFossils(specialDataset, result.session, { sockets: 1, fossilIds: ['fractured'] })
-  assert.equal(split.session.state.split, false)
-  assert.equal([...split.session.state.prefixes, ...split.session.state.suffixes].filter((entry) => entry.fractured).length, 1)
-  assert.equal(split.event.createdItem, null)
-  assert.ok(split.event.fracturedModifier)
-  assert.equal(split.session.variant.kind, 'fractured')
-  assert.throws(() => applyManualFossils(specialDataset, split.session, { sockets: 1, fossilIds: ['fractured'] }), /已有破裂|不能.*分裂化石/)
+  assert.equal(split.session.pendingSplitResults.length, 2)
+  assert.ok(split.session.pendingSplitResults.every((item) => item.state.split === true))
+  assert.equal([...split.session.state.prefixes, ...split.session.state.suffixes].filter((entry) => entry.fractured).length, 0)
+  assert.throws(() => applyManualFossils(specialDataset, split.session, { sockets: 1, fossilIds: ['fractured'] }), /分裂产物|待选|已分裂|不能.*分裂化石/)
 })
 
 function harvestDataset() {
@@ -1046,7 +1049,7 @@ test('花园目录与保证标签、同类倾向和品质附魔使用确定性�
   assert.deepEqual(undoManualAction(current, enchanted.session).session.state, more.session.state)
 })
 
-test('移除附魔固定消耗三枚重铸石并只清空腐化装备的附魔层', () => {
+test('移除附魔固定消耗三枚重铸石、拒绝已腐化装备并清空未腐化装备的附魔层', () => {
   const current = harvestDataset()
   let session = createManualSession(current, { baseId: 'base:wand', itemLevel: 84, variant: { kind: 'normal' }, seed: 322 })
   const unavailable = listManualBenchCrafts(current, session).items.find((entry) => entry.id === 'bench:remove-enchantments')
@@ -1058,14 +1061,18 @@ test('移除附魔固定消耗三枚重铸石并只清空腐化装备的附魔�
   session = applyManualCurrency(current, session, 'currency:alchemy').session
   session.state.quality = 20
   session = applyManualHarvestCraft(current, session, 'harvest:weapon-quality').session
-  session.state.corrupted = true
+  const corrupted = structuredClone(session)
+  corrupted.state.corrupted = true
+  const corAction = listManualBenchCrafts(current, corrupted).items.find((entry) => entry.id === 'bench:remove-enchantments')
+  assert.equal(corAction.canApply, false)
+  assert.match(corAction.unavailableReason, /腐化/)
+
   session.foreseeing = true
   const before = structuredClone(session.state)
   const action = listManualBenchCrafts(current, session).items.find((entry) => entry.id === 'bench:remove-enchantments')
   assert.equal(action.canApply, true)
   const removed = applyManualBenchCraft(current, session, action.id)
   assert.deepEqual(removed.session.state, { ...before, enchanted: false, qualityEffect: '' })
-  assert.equal(removed.session.state.corrupted, true)
   assert.equal(removed.session.state.quality, 20)
   assert.equal(removed.session.foreseeing, false)
   assert.equal(removed.event.foreseeingConsumed, true)
@@ -1631,12 +1638,8 @@ test('S30 装备通货公开真实作用且在缺少专属物品模型时安全�
   const session = createManualSession(dataset, { baseId: base.id, itemLevel: 100, variant: { kind: 'normal' }, seed: 328 })
   const catalog = inspectManualCurrencies(dataset, session)
   for (const definition of CURRENT_EQUIPMENT_CURRENCIES) {
-    const item = catalog.find((entry) => entry.id === definition.id)
-    assert.ok(item, `${definition.name} 未进入手动通货目录`)
-    assert.equal(item.canApply, false)
-    assert.equal(item.description, definition.effect)
-    assert.equal(item.unavailableReason, definition.unsupportedReason)
-    assert.match(item.unavailableReason, /当前模拟器|当前.*状态模型/)
+    assert.equal(catalog.some((entry) => entry.id === definition.id), false, `${definition.name} 占位项已从主通货目录移出`)
+    assert.ok(definition.effect && definition.unsupportedReason)
   }
 })
 })()
@@ -1704,14 +1707,15 @@ function session(seed = 71, itemLevel = 1) {
   return current
 }
 
-test('腐化装备启用三种污秽孔位通货，未知概率项保留准确禁用原因', () => {
+test('腐化装备启用污秽孔位、品质、崇高、混沌与神泪通货，移出污秽神话石', () => {
   const items = inspectManualCurrencies(dataset, session())
-  for (const id of ['currency:tainted-chromatic', 'currency:tainted-jewellers']) assert.equal(items.find((entry) => entry.id === id).canApply, true)
+  for (const id of ['currency:tainted-chromatic', 'currency:tainted-jewellers', 'currency:tainted-armourers-scrap']) {
+    assert.equal(items.find((entry) => entry.id === id).canApply, true)
+  }
   assert.equal(items.find((entry) => entry.id === 'currency:tainted-fusing').canApply, false)
-  for (const id of ['currency:tainted-armourers-scrap', 'currency:tainted-exalted', 'currency:tainted-chaos', 'currency:tainted-divine-teardrop', 'currency:tainted-mythic']) {
-    const item = items.find((entry) => entry.id === id)
-    assert.equal(item.canApply, false)
-    assert.match(item.unavailableReason, /暂不|无法准确/)
+  assert.equal(items.some((entry) => entry.id === 'currency:tainted-mythic'), false)
+  for (const id of ['currency:tainted-armourers-scrap', 'currency:tainted-exalted', 'currency:tainted-chaos', 'currency:tainted-divine-teardrop']) {
+    assert.equal(items.find((entry) => entry.id === id).probabilityModel, 'community-estimate')
   }
   const uncorrupted = session(); uncorrupted.state.corrupted = false
   assert.match(inspectManualCurrencies(dataset, uncorrupted).find((entry) => entry.id === 'currency:tainted-chromatic').unavailableReason, /已腐化/)
@@ -1771,10 +1775,9 @@ await (async () => {
   const applyCorruptedBenchRecipe = _m10_applyCorruptedBenchRecipe
 const sockets = (colors) => colors.map((color, index) => ({ id: `socket:${index + 1}`, color }))
 
-test('当前污秽目录区分可执行、未知概率和缺失模型，且不包含已移除祝福', () => {
+test('当前污秽目录启用八种可执行项并保留污秽神话石缺失模型定义，且不包含已移除祝福', () => {
   assert.equal(TAINTED_CURRENCIES.length, 9)
-  assert.equal(TAINTED_CURRENCIES.filter((entry) => entry.supportLevel === 'supported').length, 3)
-  assert.equal(TAINTED_CURRENCIES.filter((entry) => entry.supportLevel === 'known-effect-unknown-odds').length, 5)
+  assert.equal(TAINTED_CURRENCIES.filter((entry) => entry.supportLevel === 'supported').length, 8)
   assert.equal(TAINTED_CURRENCIES.filter((entry) => entry.supportLevel === 'missing-item-model').length, 1)
   assert.equal(TAINTED_CURRENCIES.some((entry) => /祝福/.test(entry.name)), false)
 })
@@ -1908,8 +1911,8 @@ test('真实法杖快照可复现四种等权瓦尔结果', () => {
     if (outcome === 'white-sockets') assert.ok(first.session.state.sockets.some((socket) => socket.color === 'W'))
     if (outcome === 'rare-reforge') {
       assert.equal(first.session.state.rarity, 'rare')
-      assert.equal(first.session.state.prefixes.length, 3)
-      assert.equal(first.session.state.suffixes.length, 3)
+      const total = first.session.state.prefixes.length + first.session.state.suffixes.length
+      assert.ok(total >= 4 && total <= 6, `瓦尔稀有重铸应产出 4-6 条词缀，实际 ${total}`)
     }
   }
 })
@@ -1939,16 +1942,18 @@ test('瓦尔结果参与撤销、重做、重置与预见', () => {
   assert.equal(resetManualSession(dataset, redone.session).session.state.corrupted, false)
 })
 
-test('瓦尔稀有重铸保留锁定前缀并补足六条显式', () => {
+test('瓦尔稀有重铸无视元工艺锁、保留破裂词缀并生成四至六条显式', () => {
   let current = sessionFor('rare-reforge')
   current = applyManualCurrency(dataset, current, 'currency:alchemy').session
-  const kept = structuredClone(current.state.prefixes)
-  assert.ok(kept.length)
+  const fractured = current.state.prefixes[0]
+  assert.ok(fractured)
+  fractured.fractured = true
+  const keptFractured = structuredClone(fractured)
   current.state.meta.prefixesLocked = true
   current.rngState = seedFor('rare-reforge')
   const result = applyManualCurrency(dataset, current, 'currency:vaal').session.state
-  assert.deepEqual(result.prefixes.slice(0, kept.length), kept)
-  assert.equal(result.prefixes.length, 3)
-  assert.equal(result.suffixes.length, 3)
+  assert.ok(result.prefixes.some((entry) => entry.fractured && entry.modifierId === keptFractured.modifierId && entry.tierId === keptFractured.tierId))
+  const total = result.prefixes.length + result.suffixes.length
+  assert.ok(total >= 4 && total <= 6)
 })
 })()

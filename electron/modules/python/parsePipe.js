@@ -7,9 +7,27 @@
  */
 
 import { evaluateClipboardItem } from '../item/evaluateClipboardItem.js'
+import {
+  evaluateCurrencyIdentity as builtinEvaluateCurrencyIdentity,
+  evaluateEssenceIdentity as builtinEvaluateEssenceIdentity
+} from '../../../shared/currencyIdentityRules.js'
 
 export const PARSE_REQ_PREFIX = 'PARSE_REQ '
 export const PARSE_RES_PREFIX = 'PARSE_RES '
+
+function callOptionalAnalysisRule(analysisRules, methodName, fallbackFn, ...args) {
+  if (analysisRules && typeof analysisRules.callOptional === 'function') {
+    return analysisRules.callOptional(methodName, ...args)
+  }
+  if (
+    analysisRules &&
+    typeof analysisRules.call === 'function' &&
+    typeof analysisRules.getEngine?.()?.[methodName] === 'function'
+  ) {
+    return analysisRules.call(methodName, ...args)
+  }
+  return fallbackFn(...args)
+}
 
 export function parsePipeRequestLine(line) {
   const text = String(line || '')
@@ -17,12 +35,20 @@ export function parsePipeRequestLine(line) {
   try {
     const payload = JSON.parse(text.slice(PARSE_REQ_PREFIX.length))
     if (!payload || typeof payload !== 'object') return null
+    const kind = typeof payload.kind === 'string' && payload.kind ? payload.kind : 'item'
     return {
+      kind,
       clipboard: typeof payload.clipboard === 'string' ? payload.clipboard : '',
-      requestId: Number.isSafeInteger(payload.requestId) ? payload.requestId : null
+      requestId: Number.isSafeInteger(payload.requestId) ? payload.requestId : null,
+      currency: typeof payload.currency === 'string' ? payload.currency : '',
+      expectedNames: payload.expectedNames ?? null,
+      itemLanguage: typeof payload.itemLanguage === 'string' ? payload.itemLanguage : 'zh-CN',
+      expectedName: typeof payload.expectedName === 'string' ? payload.expectedName : '',
+      canonicalEssenceNames: Array.isArray(payload.canonicalEssenceNames) ? payload.canonicalEssenceNames : [],
+      essenceNames: Array.isArray(payload.essenceNames) ? payload.essenceNames : []
     }
   } catch {
-    return { invalid: true, clipboard: '', requestId: null }
+    return { invalid: true, kind: 'item', clipboard: '', requestId: null }
   }
 }
 
@@ -48,17 +74,84 @@ export function handlePipeParseRequest({
 } = {}) {
   const request = parsePipeRequestLine(line)
   if (!request) return false
-  const evaluated = request.invalid
-    ? { result: { error: '管道解析请求格式无效', requestId: null }, notifyOverlay: false }
-    : evaluateClipboardItem({
-        clipboardText: request.clipboard,
-        config,
-        requestId: request.requestId,
-        localizationRuntime,
-        crafting,
-        mapStats: normalizeMapStatsSnapshot(mapStats),
-        analysisRules
-      })
+  let evaluated
+  if (request.invalid) {
+    evaluated = { result: { error: '管道解析请求格式无效', requestId: null }, notifyOverlay: false }
+  } else if (request.kind === 'currency_identity') {
+    try {
+      const outcome = callOptionalAnalysisRule(
+        analysisRules,
+        'evaluateCurrencyIdentity',
+        builtinEvaluateCurrencyIdentity,
+        request.clipboard,
+        {
+          currency: request.currency,
+          expectedNames: request.expectedNames
+        }
+      )
+      evaluated = {
+        result: {
+          requestId: request.requestId,
+          kind: 'currency_identity',
+          ...outcome
+        },
+        notifyOverlay: false
+      }
+    } catch (error) {
+      evaluated = {
+        result: {
+          requestId: request.requestId,
+          kind: 'currency_identity',
+          matched: false,
+          error: error?.message || '通货身份解析失败'
+        },
+        notifyOverlay: false
+      }
+    }
+  } else if (request.kind === 'essence_identity') {
+    try {
+      const outcome = callOptionalAnalysisRule(
+        analysisRules,
+        'evaluateEssenceIdentity',
+        builtinEvaluateEssenceIdentity,
+        request.clipboard,
+        {
+          itemLanguage: request.itemLanguage,
+          expectedName: request.expectedName,
+          canonicalEssenceNames: request.canonicalEssenceNames,
+          essenceNames: request.essenceNames
+        }
+      )
+      evaluated = {
+        result: {
+          requestId: request.requestId,
+          kind: 'essence_identity',
+          ...outcome
+        },
+        notifyOverlay: false
+      }
+    } catch (error) {
+      evaluated = {
+        result: {
+          requestId: request.requestId,
+          kind: 'essence_identity',
+          matched: false,
+          error: error?.message || '精华身份解析失败'
+        },
+        notifyOverlay: false
+      }
+    }
+  } else {
+    evaluated = evaluateClipboardItem({
+      clipboardText: request.clipboard,
+      config,
+      requestId: request.requestId,
+      localizationRuntime,
+      crafting,
+      mapStats: normalizeMapStatsSnapshot(mapStats),
+      analysisRules
+    })
+  }
 
   try {
     writeResponse?.(`${PARSE_RES_PREFIX}${JSON.stringify(evaluated.result)}\n`)

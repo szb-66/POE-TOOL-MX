@@ -1,10 +1,11 @@
 import { renderRangeText, rollRange } from './equipmentPropertyRules.js'
+import { getCorruptedFamiliesByItemClass } from './datasetIndex.js'
 import { SEASON_BASELINE } from '../../../shared/seasonBaseline.js'
 
 export const VAAL_MODEL_VERSION = `${SEASON_BASELINE.game}-${SEASON_BASELINE.patch}-vaal-v1`
 export const VAAL_OUTCOMES = Object.freeze(['implicit', 'white-sockets', 'rare-reforge', 'no-change'])
 export const VAAL_OUTCOME_LABELS = Object.freeze({
-  implicit: '腐化隐式', 'white-sockets': '白色插槽', 'rare-reforge': '六词缀稀有重铸', 'no-change': '仅腐化'
+  implicit: '腐化隐式', 'white-sockets': '白色插槽', 'rare-reforge': '稀有重铸', 'no-change': '仅腐化'
 })
 
 export function rollVaalOutcome(rng = Math.random) {
@@ -12,11 +13,11 @@ export function rollVaalOutcome(rng = Math.random) {
 }
 
 export function corruptedImplicitCandidates(dataset, base, itemLevel) {
-  return (dataset.corruptedImplicitFamilies ?? []).flatMap((family) => {
-    if (!family.itemClasses.includes(base.itemClass)) return []
-    return family.tiers.filter((tier) => tier.requiredLevel <= itemLevel && Number(tier.weights?.[base.itemClass]) > 0)
+  return getCorruptedFamiliesByItemClass(dataset, base?.itemClass).flatMap((family) =>
+    family.tiers
+      .filter((tier) => tier.requiredLevel <= itemLevel && Number(tier.weights?.[base.itemClass]) > 0)
       .map((tier) => ({ family, tier, weight: Number(tier.weights[base.itemClass]) }))
-  })
+  )
 }
 
 function pickWeighted(entries, rng) {
@@ -44,22 +45,42 @@ export function rollCorruptedImplicit(dataset, base, itemLevel, rng = Math.rando
 }
 
 export function replaceImplicitWithVaal(state, implicit, rng = Math.random) {
-  const replaceable = [
-    ...(state.baseImplicits ?? []).map((entry, index) => ({ source: 'base', index, entry })),
-    ...(state.implicits ?? []).map((entry, index) => ({
-      source: entry === '物品会被商贩高价购买' ? 'gilded' : 'synthesized',
-      index,
-      entry: { id: String(entry), rolledText: String(entry) }
+  const normalEntries = [
+    ...(state.baseImplicits ?? []).map((entry) => ({
+      source: 'base',
+      id: String(entry.id ?? entry.tierId ?? entry.rolledText ?? entry.text ?? 'base-implicit'),
+      text: String(entry.rolledText ?? entry.text ?? '')
     })),
-    ...['exarch', 'eater'].filter((source) => state.eldritchImplicits?.[source]).map((source) => ({ source, entry: state.eldritchImplicits[source] }))
+    ...(state.implicits ?? []).map((entry) => ({
+      source: entry === '物品会被商贩高价购买' ? 'gilded' : 'synthesized',
+      id: String(entry),
+      text: String(entry)
+    }))
   ]
   let replaced = null
-  if (replaceable.length) {
-    const selected = replaceable[Math.min(replaceable.length - 1, Math.floor(rng() * replaceable.length))]
-    replaced = { source: selected.source, id: selected.entry.id ?? selected.entry.tierId, text: selected.entry.rolledText ?? selected.entry.text }
-    if (selected.source === 'base') state.baseImplicits.splice(selected.index, 1)
-    else if (['synthesized', 'gilded'].includes(selected.source)) state.implicits.splice(selected.index, 1)
-    else state.eldritchImplicits[selected.source] = null
+  if (normalEntries.length) {
+    // 瓦尔腐化隐式会替换装备上全部普通/综合基底隐式
+    state.baseImplicits = []
+    state.implicits = []
+    replaced = {
+      source: normalEntries[0].source,
+      id: normalEntries[0].id,
+      text: normalEntries.map((entry) => entry.text).filter(Boolean).join('；') || normalEntries[0].id
+    }
+  } else {
+    const eldritchEntries = ['exarch', 'eater']
+      .filter((source) => state.eldritchImplicits?.[source])
+      .map((source) => ({ source, entry: state.eldritchImplicits[source] }))
+    if (eldritchEntries.length) {
+      // 双古灵基底时仅随机替换其中 1 条，单古灵时替换该条
+      const selected = eldritchEntries[Math.min(eldritchEntries.length - 1, Math.floor(rng() * eldritchEntries.length))]
+      replaced = {
+        source: selected.source,
+        id: String(selected.entry.id ?? selected.entry.tierId ?? selected.source),
+        text: String(selected.entry.rolledText ?? selected.entry.text ?? '')
+      }
+      state.eldritchImplicits[selected.source] = null
+    }
   }
   state.vaalImplicit = structuredClone(implicit)
   return replaced

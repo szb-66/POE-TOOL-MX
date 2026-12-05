@@ -249,28 +249,39 @@ test('简繁英内脏按实际底材和唯一基底词缀查价，保留物品�
   assert.deepEqual(queries, [queries[0], queries[0], queries[0]])
 })
 
-test('内脏部位只在内脏属性段使用，未知底材或未知效果不会提交不完整查询', async () => {
+test('内脏部位只在内脏属性段使用，未知底材阻断且未知效果降级跳过不误配', async () => {
   const { service, searches } = fixture()
   const lowerLimb = reportedItem.replace('恐喙鸟头颅', '猿猴之足').replace('头部', '下肢')
   assert.equal(service.parse(lowerLimb).identity.type, 'Primate Foot')
-  await assert.rejects(service.check({ text: reportedItem.replace('混沌伤害提高 20(20-30)%', '无法验证的物品效果'), league: 'Covens' }),
-    { code: 'LOCALIZATION_UNRESOLVED' })
+
+  // 身份区未知底材仍严格阻止查询；非内脏物品上的“头部”属性行在严格词典下报歧义，在查价容错模式下作为未收录属性行忽略
   await assert.rejects(service.check({ text: englishItem.replace('Severed Rhoa Head', 'Unknown Head'), league: 'Covens' }),
     /官方交易目录/)
-  await assert.rejects(service.check({ text: englishItem.replace('20(20-30)% increased Chaos Damage', 'Head').replace('Item Level: 83\n--------\n', ''), league: 'Covens' }),
-    { code: 'LOCALIZATION_STATS_UNRESOLVED' })
-  await assert.rejects(service.check({ text: englishItem.replace('increased Chaos Damage', 'increased Imaginary Damage'), league: 'Covens' }),
-    { code: 'LOCALIZATION_STATS_UNRESOLVED' })
-  await assert.rejects(service.check({ text: reportedItem.replace('物品类别: 内脏', '物品类别: 戒指\n稀 有 度: 普通'), league: 'Covens' }),
-    { code: 'LOCALIZATION_AMBIGUOUS' })
   assert.deepEqual(searches, [])
+  const nonVisceraWithHead = reportedItem.replace('物品类别: 内脏', '物品类别: 戒指\n稀 有 度: 普通')
+  assert.throws(() => service.localizationResolver.resolve(nonVisceraWithHead, { catalog }), { code: 'LOCALIZATION_AMBIGUOUS' })
+
+  // 词缀段未知效果降级进入 unknownStats 并记录 LOCALIZATION_STATS_PARTIAL，绝不误配为合法词缀
+  for (const text of [
+    reportedItem.replace('混沌伤害提高 20(20-30)%', '无法验证的物品效果'),
+    englishItem.replace('20(20-30)% increased Chaos Damage', 'Head').replace('Item Level: 83\n--------\n', ''),
+    englishItem.replace('increased Chaos Damage', 'increased Imaginary Damage')
+  ]) {
+    const res = await service.check({ text, league: 'Covens' })
+    assert.ok(res.model.unknownStats.length >= 1)
+    assert.deepEqual(res.model.stats, [])
+    assert.ok(service.getErrorLog().entries.some((entry) => entry.code === 'LOCALIZATION_STATS_PARTIAL'))
+  }
 })
 
-test('内脏部位签名无效时保留无法识别错误', async () => {
+test('内脏部位签名无效时不信任该译名，严格词典阻断且查价记录未收录属性行', async () => {
   const entries = aliasEntries.map(entry => entry.id === 'VisceraItemHead' ? { ...entry, sourceHash: '' } : entry)
-  const { service, searches } = fixture(catalog, entries)
-  await assert.rejects(service.check({ text: reportedItem, league: 'Covens' }), { code: 'LOCALIZATION_UNRESOLVED' })
-  assert.deepEqual(searches, [])
+  const { service } = fixture(catalog, entries)
+  const { model } = await service.check({ text: reportedItem, league: 'Covens' })
+  assert.equal(model.identity.type, 'Severed Rhoa Head')
+  assert.ok(service.getErrorLog().entries.some((entry) => entry.code === 'LOCALIZATION_LINES_IGNORED'))
+  // 严格模式下（如做装词典解析，不启用 allowUnresolvedModifiers）仍严格阻断
+  assert.throws(() => service.localizationResolver.resolve(reportedItem, { catalog }), { code: 'LOCALIZATION_UNRESOLVED' })
 })
 
 test('未缓存实时目录时仍能用内置国际服目录查询内脏', async () => {
@@ -674,10 +685,14 @@ test('用户完整辅助宝石文本查询与重查保留等级6及原语言，�
   assert.equal(searches[1].query.filters.misc_filters.filters.gem_level.min, 6)
 })
 
-test('宝石描述投影不会放宽普通装备未知中文词缀的阻断', () => {
+test('宝石描述投影不会放宽普通装备未知中文词缀的匹配约束', () => {
   const { service } = fixture()
   for (const header of ['稀有度: 普通\nIron Ring', '稀有度: 稀有\n未知稀有名字\nIron Ring']) {
-    assert.throws(() => service.parse(`物品类别: 戒指\n${header}\n--------\n未知装备伤害提高 127%`),
+    const text = `物品类别: 戒指\n${header}\n--------\n未知装备伤害提高 127%`
+    const model = service.parse(text)
+    assert.deepEqual(model.stats, [])
+    assert.ok(model.unknownStats.some((stat) => stat.text.includes('未知装备伤害提高 127%')))
+    assert.throws(() => service.localizationResolver.resolve(text, { catalog }),
       (error) => error.code === 'LOCALIZATION_UNRESOLVED')
   }
 })

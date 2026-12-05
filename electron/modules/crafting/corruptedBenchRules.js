@@ -42,7 +42,6 @@ export const CORRUPTED_BENCH_RECIPES = Object.freeze([
 
 export function corruptedBenchReason(state, base, recipe) {
   if (state.mirrored) return '镜像物品不能使用工艺台修改插槽'
-  if (!state.corrupted) return '该组工艺仅用于已腐化装备'
   if (!base.socketLimit) return '该底材不能拥有彩色插槽'
   if (recipe.kind === 'corrupted-sockets') {
     if (recipe.target > base.socketLimit) return `该底材最多只能拥有 ${base.socketLimit} 个插槽`
@@ -54,18 +53,39 @@ export function corruptedBenchReason(state, base, recipe) {
     return current === recipe.target ? `当前最大连接已经是 ${recipe.target}` : ''
   }
   if (state.sockets.length < recipe.colors.length) return `该工艺要求至少 ${recipe.colors.length} 个插槽`
+  if (state.sockets.length === recipe.colors.length && new Set(recipe.colors).size === 1 && state.sockets.every((socket) => socket.color === recipe.colors[0])) {
+    return '当前装备的所有插槽已全部为目标颜色'
+  }
   return ''
 }
 
 export function corruptedBenchCatalog(state, base) {
+  const isCorrupted = Boolean(state.corrupted)
   return CORRUPTED_BENCH_RECIPES.filter((recipe) => recipe.kind !== 'corrupted-sockets' || recipe.target <= base.socketLimit).map((recipe) => {
     const unavailableReason = corruptedBenchReason(state, base, recipe)
+    const cost = isCorrupted ? structuredClone(recipe.cost) : [structuredClone(recipe.cost[0])]
+    const description = isCorrupted ? recipe.description : recipe.description.replace('腐化装备', '装备')
     return {
-      ...structuredClone(recipe), category: 'socket', providerActionId: recipe.id, effect: recipe.description, affixType: '', requiredLevel: 1,
-      requirements: '已腐化、未镜像且底材支持所需孔位的装备', consequences: '确定性修改孔位；额外消耗与普通通货数量相同的瓦尔宝珠',
-      baseCost: structuredClone(recipe.cost), replacementCost: [], replacesExisting: false, replacedAffix: null,
-      displayTags: [{ id: 'corrupted-socket', label: '腐化插槽' }], unlock: '对应插槽工艺配方', isMeta: false,
-      canApply: !unavailableReason, unavailableReason
+      ...structuredClone(recipe),
+      description,
+      cost,
+      category: 'socket',
+      providerActionId: recipe.id,
+      effect: description,
+      affixType: '',
+      requiredLevel: 1,
+      requiresVaal: isCorrupted,
+      requirements: isCorrupted ? '已腐化、未镜像且底材支持所需孔位的装备' : '未镜像且底材支持所需孔位的装备',
+      consequences: isCorrupted ? '确定性修改孔位；腐化装备额外消耗与普通通货数量相同的瓦尔宝珠' : '确定性修改孔位；未腐化装备仅消耗普通插槽通货，不消耗瓦尔宝珠',
+      baseCost: structuredClone(cost),
+      replacementCost: [],
+      replacesExisting: false,
+      replacedAffix: null,
+      displayTags: isCorrupted ? [{ id: 'corrupted-socket', label: '腐化插槽' }] : [{ id: 'socket', label: '插槽工艺' }],
+      unlock: '对应插槽工艺配方',
+      isMeta: false,
+      canApply: !unavailableReason,
+      unavailableReason
     }
   })
 }
@@ -84,8 +104,39 @@ export function applyCorruptedBenchRecipe(state, base, recipe, rng = Math.random
     const ids = state.sockets.map((socket) => socket.id)
     state.links = [ids.slice(0, recipe.target), ...ids.slice(recipe.target).map((id) => [id])]
   } else {
-    state.sockets = state.sockets.map((socket, index) => ({ ...socket, color: recipe.colors[index] ?? rollSocketColor(base.requirements, rng) }))
+    const beforeColors = state.sockets.map((socket) => socket.color)
+    let nextColors = state.sockets.map((_, index) => recipe.colors[index] ?? rollSocketColor(base.requirements, rng))
+    if (nextColors.every((color, index) => color === beforeColors[index])) {
+      if (state.sockets.length > recipe.colors.length) {
+        for (let attempt = 0; attempt < 16; attempt += 1) {
+          const candidate = state.sockets.map((_, index) => recipe.colors[index] ?? rollSocketColor(base.requirements, rng))
+          if (candidate.some((color, index) => color !== beforeColors[index])) {
+            nextColors = candidate
+            break
+          }
+        }
+        if (nextColors.every((color, index) => color === beforeColors[index])) {
+          const tailIndex = recipe.colors.length
+          const alternatives = ['R', 'G', 'B'].filter((color) => color !== beforeColors[tailIndex])
+          nextColors[tailIndex] = alternatives[Math.min(alternatives.length - 1, Math.floor(rng() * alternatives.length))]
+        }
+      } else if (new Set(recipe.colors).size >= 2) {
+        for (let shift = 1; shift < nextColors.length; shift += 1) {
+          const rotated = nextColors.map((_, index) => nextColors[(index + shift) % nextColors.length])
+          if (rotated.some((color, index) => color !== beforeColors[index])) {
+            nextColors = rotated
+            break
+          }
+        }
+      }
+    }
+    state.sockets = state.sockets.map((socket, index) => ({ ...socket, color: nextColors[index] }))
   }
   if (!state.links.length) state.links = singletonLinks(state.sockets)
   return state
 }
+
+export const SOCKET_BENCH_RECIPES = CORRUPTED_BENCH_RECIPES
+export const socketBenchReason = corruptedBenchReason
+export const socketBenchCatalog = corruptedBenchCatalog
+export const applySocketBenchRecipe = applyCorruptedBenchRecipe

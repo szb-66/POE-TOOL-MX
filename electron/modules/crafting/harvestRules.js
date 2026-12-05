@@ -1,4 +1,5 @@
 import { eligibleModifierTiers } from './craftState.js'
+import { findModifierById } from './datasetIndex.js'
 import { craftedOptionMatchesBase, modifierMatchesBase } from './variantRules.js'
 
 export const HARVEST_TAGS = Object.freeze([
@@ -47,7 +48,7 @@ export function qualityEffectMatchesBase(scope, base) {
 }
 
 export function modifierTags(dataset, affix) {
-  return dataset.modifiers.find((entry) => entry.id === affix.modifierId)?.tags ?? affix.displayTags?.map((entry) => entry.id) ?? []
+  return findModifierById(dataset, affix.modifierId)?.tags ?? affix.displayTags?.map((entry) => entry.id) ?? []
 }
 
 export function existingHarvestTags(dataset, state) {
@@ -64,8 +65,9 @@ export function createSameTypePoolTransform(tags, direction) {
 }
 
 export function blockedByRollMeta(state, modifier) {
-  if (state.meta.cannotRollAttack && modifier.tags.includes('attack')) return true
-  if (state.meta.cannotRollCaster && modifier.tags.includes('caster')) return true
+  const tags = modifier?.tags ?? []
+  if (state.meta?.cannotRollAttack && (tags.includes('attack') || tags.includes('攻击'))) return true
+  if (state.meta?.cannotRollCaster && (tags.includes('caster') || tags.includes('法术'))) return true
   return false
 }
 
@@ -90,7 +92,7 @@ export function conversionSources(dataset, state, { fromTag, kind }) {
     if (affix.fractured || affix.metaCraft) return []
     if (affix.affixType === 'prefix' && state.meta.prefixesLocked) return []
     if (affix.affixType === 'suffix' && state.meta.suffixesLocked) return []
-    const modifier = dataset.modifiers.find((entry) => entry.id === affix.modifierId)
+    const modifier = findModifierById(dataset, affix.modifierId)
     const tier = modifier?.tiers.find((entry) => entry.id === affix.tierId)
       ?? modifier?.craftedOptions?.find((entry) => entry.id === affix.tierId || entry.optionId === affix.optionId)
     return modifier && tier && isConversionKind(modifier, tier, kind, fromTag) ? [{ affix, modifier, tier }] : []
@@ -121,6 +123,6 @@ export function conversionTargets(dataset, base, itemLevel, variant, state, sour
 
 export function harvestUnavailableExplanation(effectKind) {
   if (effectKind === 'synthesize_item') return '当前快照缺少可审计的追忆固定词缀结果池，不能准确生成结果'
-  if (effectKind === 'white_socket') return '当前装备状态尚未保存插槽颜色，不能准确生成白色插槽结果'
+  if (effectKind === 'white_socket') return '当前版本花园工作台已移除白色插槽工艺（已移至白化预兆），暂不支持在本模拟器中执行'
   return '此配方作用于地图、宝石、物品堆叠或其他非当前装备输入，不能在本装备模拟器中执行'
 }

@@ -430,7 +430,11 @@ export function normalizeCraftState(input = {}) {
       rolledValues: Array.isArray(item.rolledValues) ? item.rolledValues.map(Number) : [],
       displayTags: Array.isArray(item.displayTags) ? structuredClone(item.displayTags) : [],
       weight: Math.max(0, Number(item.weight) || 0),
-      metaCraft: boolean(item.metaCraft)
+      metaCraft: boolean(item.metaCraft),
+      unmapped: boolean(item.unmapped),
+      requiredLevel: item.requiredLevel != null && Number.isFinite(Number(item.requiredLevel))
+        ? Math.trunc(Number(item.requiredLevel))
+        : null
     }
   })
   const normalizeEldritchInstance = (entry, source) => {

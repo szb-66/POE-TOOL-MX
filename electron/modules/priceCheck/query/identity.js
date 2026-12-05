@@ -124,6 +124,24 @@ export function createMercenarySkillGroups(item, catalog, resolver) {
   })
 }
 
+/**
+ * 传奇物品的名称在官方目录中通常唯一。当复制的底材因显示前缀或译名漂移而不在目录中时，
+ * 若该传奇名只对应一个官方底材，则采用目录底材，避免整件物品因底材文本差异无法查价。
+ */
+export function resolveUniqueCatalogBaseType(item, catalog, baseType) {
+  const name = safeText(item?.name)
+  const type = safeText(baseType)
+  if (!name || item?.isUnidentified || item?.rarity?.replace(/\s/g, '') !== '传奇') return type
+  const uniques = (catalog?.items || []).filter(entry => entry?.unique === true)
+  if (uniques.some(entry => safeText(entry.name) === name && safeText(entry.baseType || entry.type) === type)) return type
+  // 复制底材本身是有效官方底材却与传奇名不符时属于身份矛盾，保持原样交给后续严格校验。
+  if ((catalog?.items || []).some(entry => safeText(entry.baseType || entry.type) === type)) return type
+  const names = new Set([name, name.replace(/^(?:秽生\s*|Foulborn\s+)/, '')])
+  const bases = new Set(uniques.filter(entry => names.has(safeText(entry.name)))
+    .map(entry => safeText(entry.baseType || entry.type)).filter(Boolean))
+  return bases.size === 1 ? bases.values().next().value : type
+}
+
 export function resolveFoulbornUniqueName(item, catalog, baseType) {
   const name = safeText(item.name)
   if (item.isUnidentified || item.rarity?.replace(/\s/g, '') !== '传奇' || !item.isMutated) return name

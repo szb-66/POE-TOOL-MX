@@ -62,7 +62,7 @@ export function convertBuild(input) {
   const expectedNodes = [...passive.hashes]
   const international = input.language === 'en' ? internationalPobContext(items) : null
   const identities = international || pobIdentities
-  if (international) items.items = items.items.filter(isEquipment)
+  items.items = items.items.filter(isEquipment)
   const warnings = international ? ['国际服导出使用独立 PoB 2.68.1 数据，请使用 PoB 2.68.1 或更高版本导入。'] : []
   const translator = factory.getJsonTranslator()
   const basic = factory.getBasicTranslator()
@@ -104,7 +104,14 @@ export function convertBuild(input) {
       if (item.socketedItems) {
         item.socketedItems.sort((a, b) => a.socket - b.socket)
         for (const gem of item.socketedItems) {
-          if (!gem.abyssJewel) checkTranslatedGem(gem, issues, identities)
+          if (!gem.abyssJewel) {
+            if (typeof gem.builtInSupport === 'string') {
+              gem.builtInSupport = stripClientReferences(gem.builtInSupport)
+                .replace(/<[^>]+>\{([^}]+)\}/gu, '$1')
+                .replace(/\[([^[\]|]+)\]/gu, '$1')
+            }
+            checkTranslatedGem(gem, issues, identities)
+          }
         }
       }
       preserveExtraMods(item, warnings)

@@ -1,5 +1,6 @@
 import { isItemNoteLine, isUnidentifiedStateLine, normalizeItemTextLanguage } from '../../../shared/itemTextLanguage.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
+import { stripItemNameDecorations } from '../../../shared/itemNameDecoration.js'
 import { parseHeistMetadata } from './heist.js'
 import { parseLogbookMetadata } from './logbook.js'
 import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
@@ -14,9 +15,7 @@ const VISCERA_INSTRUCTIONS = new Set([
   '將此物帶給城鎮或藏身處中的柳條人以將其附上。'
 ])
 
-const stripInjectedNameTags = (value) => String(value || '')
-  .replace(/\[[^\[\]]*\]/g, '')
-  .trim()
+const stripInjectedNameTags = (value, options) => stripItemNameDecorations(value, options)
 
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
@@ -341,11 +340,13 @@ export function parseItemInfo(clipboardText) {
     isItemNoteLine(text) ||
     isClusterJewelDescriptionLine(text) ||
     /^(?:Quality|品质|品質)\s*[（(][^（）()]+[）)]\s*[:：]/u.test(text) ||
-    /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整)/.test(text) ||
-    /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable with limited currency|You can only have|This item can be used)/.test(text)
+    /^(?:仅能使用|僅能使用|可通过限定通货调整|可透過限定通貨調整|无法被交易或修改属性|無法被交易或修改屬性)/.test(text) ||
+    /^(?:Right click (?:to|this)|Shift click to|Place (?:this|into)|Travel to this Map|Can only (?:be used|be modified|hold)|Modifiable (?:with limited currency|only with )|Cannot be traded or modified|You can only have|This item can be used)/.test(text)
   const isExplanationLine = (text) => /^[（(].*[）)]$/.test(text)
   const itemStateLines = new Set(['已腐化', '二次腐化', '二次汙染', '二次污染', 'Twice Corrupted', '未鉴定', '不可改变', '不可調整的', '已复制', '镜像复制', '已分裂', '分裂', '分化', '分裂物品',
-    '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'Fractured Item', '烫金传奇', '貼模傳奇', 'Foil Unique'])
+    '分裂之物', '破裂之物', '破碎之物', '破裂物品', 'Fractured Item', '烫金传奇', '貼模傳奇', 'Foil Unique',
+    '账号绑定', '帳號綁定', 'Account-bound', '赏金宝藏', '違禁品', 'Contraband', '打捞', '打撈', 'Dredge',
+    '天灾', '災魘', 'Scourged', '辛格拉的锁', '悉妮蔻拉的髮絲', "Hinekora's Lock"])
   const influenceLabels = {
     ...CLASSIC_INFLUENCE_LABELS,
     '塑者之物': 'shaper',
@@ -367,11 +368,16 @@ export function parseItemInfo(clipboardText) {
     return match ? { min: Number(match[1]), max: Number(match[2]) } : null
   }
 
+  const isCurrencyHeader = () => ['通货', '可堆叠通货', '通貨', '可堆疊通貨'].includes(itemInfo.category) ||
+    ['通货', '通貨'].includes(itemInfo.rarity.replace(/\s/g, ''))
+
   for (let i = 0; i < lines.length; i++) {
     // Normalize only identity-header candidates, before interpreting injected punctuation or state words.
-    const line = identityHeaderOpen && itemInfo.category && (itemInfo.rarity || itemInfo.category === '内脏') && !itemInfo.baseName
-      ? stripInjectedNameTags(lines[i])
-      : lines[i]
+    const rawLine = lines[i]
+    const line = identityHeaderOpen && itemInfo.category && (itemInfo.rarity || itemInfo.category === '内脏') &&
+        !itemInfo.baseName && rawLine !== '--------' && !/^[^:：\[\]]+[:：]/.test(rawLine)
+      ? stripInjectedNameTags(rawLine, { stripFullwidthBrackets: isCurrencyHeader() })
+      : rawLine
 
     if (mercenaryVoucher?.consumedIndexes.has(i)) continue
     if (heist?.consumedIndexes.has(i)) { flushModifier(); continue }
@@ -761,7 +767,7 @@ export function parseItemInfo(clipboardText) {
       
       // 检查是否包含在忽略列表中
       let shouldIgnore = false;
-      shouldIgnore = isIgnoredTextLine(line)
+      shouldIgnore = isIgnoredTextLine(line) || itemStateLines.has(line)
       if (shouldIgnore) continue;
 
       // 如果检测到有物品等级行，则严格执行：显式词缀必须出现在物品等级之后
@@ -785,6 +791,13 @@ export function parseItemInfo(clipboardText) {
   if (!itemInfo.baseName && itemInfo.name && (itemInfo.rarity.replace(/\s/g, '') === '普通' || itemInfo.isUnidentified)) {
     const strippedBase = stripItemNameBasePrefixes(itemInfo.name, { isMap: isMapCategory(itemInfo.category) })
     if (strippedBase) itemInfo.baseName = strippedBase
+  } else if (itemInfo.baseName && !isMapCategory(itemInfo.category)) {
+    // 稀有/传奇的第二行底材同样可能带显示前缀（如“忆境 三相戒指”），官方交易底材不含该前缀。
+    const strippedBase = stripItemNameBasePrefixes(itemInfo.baseName)
+    if (strippedBase) {
+      if (/^(?:Synthesised\s|忆境\s|追憶之\s)/.test(itemInfo.baseName) && !itemInfo.influences.includes('synthesised')) itemInfo.influences.push('synthesised')
+      itemInfo.baseName = strippedBase
+    }
   }
   itemInfo.isLegendary = itemInfo.rarity.replace(/\s/g, '') === '传奇'
   if (itemInfo.isLegendary) {

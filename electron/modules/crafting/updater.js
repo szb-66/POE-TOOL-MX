@@ -48,7 +48,17 @@ export class CraftingDataUpdater {
     const signal = this.controller.signal
     const staging = path.join(this.storageRoot, `.staging-${Date.now()}`)
     try {
-      const { createCoreCurrencyCrafts, finalizePoedbBases, groupModifierFamilies, mergeModifierGoals, parsePoedbBases, parsePoedbCrafts, parsePoedbEldritchImplicits, parsePoedbModifiers } = await this.loadParser()
+      const {
+        createCoreCurrencyCrafts,
+        finalizePoedbBases,
+        groupModifierFamilies,
+        mergeModifierGoals,
+        parsePoedbBases,
+        parsePoedbCorruptedImplicits,
+        parsePoedbCrafts,
+        parsePoedbEldritchImplicits,
+        parsePoedbModifiers
+      } = await this.loadParser()
       signal.throwIfAborted()
       await mkdir(path.join(staging, 'images'), { recursive: true })
       const pageResults = []
@@ -70,17 +80,23 @@ export class CraftingDataUpdater {
         modifierResults.push({ url, modifiers })
         onProgress({ phase: 'modifiers', completed: index + 1, total: POEDB_MODIFIER_PAGES.length, label: page })
       }
-      const [benchHtml, harvestHtml, eldritchHtml] = await Promise.all([
+      const [benchHtml, harvestHtml, eldritchHtml, vaalHtml] = await Promise.all([
         fetchOrThrow(this.fetchImpl, 'https://poedb.tw/cn/Crafting_Bench', signal).then((response) => response.text()),
         fetchOrThrow(this.fetchImpl, 'https://poedb.tw/cn/Horticrafting', signal).then((response) => response.text()),
-        fetchOrThrow(this.fetchImpl, 'https://poedb.tw/cn/Eldritch_implicit', signal).then((response) => response.text())
+        fetchOrThrow(this.fetchImpl, 'https://poedb.tw/cn/Eldritch_implicit', signal).then((response) => response.text()),
+        fetchOrThrow(this.fetchImpl, 'https://poedb.tw/cn/Vaal_Orb', signal).then((response) => response.text())
       ])
       const eldritchImplicitFamilies = parsePoedbEldritchImplicits(eldritchHtml)
       if (!eldritchImplicitFamilies.length || !['exarch', 'eater'].every((source) => eldritchImplicitFamilies.some((family) => family.source === source))) throw new Error('古灵隐式两侧解析结果不完整')
+      const previousDataset = this.repository.getDataset()
+      const parsedCorruptedImplicits = parsePoedbCorruptedImplicits(vaalHtml)
+      const corruptedImplicitFamilies = parsedCorruptedImplicits.length
+        ? parsedCorruptedImplicits
+        : (previousDataset.corruptedImplicitFamilies ?? [])
       const bases = finalizePoedbBases(pageResults.flatMap((entry) => entry.bases), SPECIAL_MODIFIER_PROFILES)
       // ponytail: merge+dedup — createCoreCurrencyCrafts() generates canonical costs,
       // prior-dataset staticCrafts may carry additional info; Map keeps last-write-wins
-      const staticCrafts = this.repository.getDataset().crafts.filter((craft) => craft.provider === 'currency' || ['lock_prefixes', 'lock_suffixes', 'cannot_roll_attack', 'cannot_roll_caster', 'multimod'].includes(craft.effectKind))
+      const staticCrafts = previousDataset.crafts.filter((craft) => craft.provider === 'currency' || ['lock_prefixes', 'lock_suffixes', 'cannot_roll_attack', 'cannot_roll_caster', 'multimod'].includes(craft.effectKind))
       const crafts = [...new Map([
         ...createCoreCurrencyCrafts(), ...createFossilCrafts(), ...staticCrafts,
         ...parsePoedbCrafts(benchHtml, { provider: 'bench' }), ...parsePoedbCrafts(harvestHtml, { provider: 'harvest' })
@@ -95,9 +111,15 @@ export class CraftingDataUpdater {
         manifest: {
           schemaVersion: CRAFTING_SCHEMA_VERSION, game: 'poe1', locale: 'zh-CN', league: detectLeague(firstHtml), patch: 'current',
           generatedAt: new Date().toISOString(), checksum: 'pending',
-          sources: [...new Set([...pageResults, ...modifierResults].map((entry) => entry.url).concat(['https://poedb.tw/cn/Crafting_Bench', 'https://poedb.tw/cn/Horticrafting', 'https://poedb.tw/cn/Fossil', 'https://poedb.tw/cn/Eldritch_implicit']))]
+          sources: [...new Set([...pageResults, ...modifierResults].map((entry) => entry.url).concat([
+            'https://poedb.tw/cn/Crafting_Bench',
+            'https://poedb.tw/cn/Horticrafting',
+            'https://poedb.tw/cn/Fossil',
+            'https://poedb.tw/cn/Eldritch_implicit',
+            'https://poedb.tw/cn/Vaal_Orb'
+          ]))]
             .map((url) => ({ id: stableCraftingId('source', url), url }))
-        }, bases, modifierFamilies, crafts, eldritchImplicitFamilies, images
+        }, bases, modifierFamilies, crafts, eldritchImplicitFamilies, corruptedImplicitFamilies, images
       }
       const checksumInput = JSON.stringify({ ...dataset, manifest: { ...dataset.manifest, checksum: '' } })
       dataset.manifest.checksum = createHash('sha256').update(checksumInput).digest('hex')

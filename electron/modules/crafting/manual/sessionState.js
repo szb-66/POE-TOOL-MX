@@ -1,4 +1,6 @@
 import { createEligibleModifierTierResolver } from '../craftState.js'
+import { findBaseById, findTierById } from '../datasetIndex.js'
+import { renderRolledText, rolledAffix } from '../actionProviders.js'
 import { normalizeCraftState } from '../model.js'
 import { validateBaseVariant } from '../variantRules.js'
 import { createSockets, isBaseDefenceEntry, naturalSocketLimit, rollBaseEntries, rollBaseEntriesWithDefencePercentile, singletonLinks } from '../equipmentPropertyRules.js'
@@ -35,7 +37,7 @@ export function normalizeVariant(value = {}) {
 }
 
 export function createManualSession(dataset, input) {
-  const base = dataset.bases.find((entry) => entry.id === input?.baseId)
+  const base = findBaseById(dataset, input?.baseId)
   if (!base) throw new Error('所选底材不存在')
   const itemLevel = Math.max(1, Math.min(100, Math.trunc(Number(input.itemLevel) || 1)))
   if (itemLevel < base.requiredLevel) throw new Error(`物品等级不能低于底材需求等级 ${base.requiredLevel}`)
@@ -46,10 +48,43 @@ export function createManualSession(dataset, input) {
   const initialRng = createSeededRng(seed ^ 0x9e3779b9)
   const sockets = naturalSocketLimit(base, itemLevel) ? createSockets(1, base.requirements, initialRng) : []
   const baseDefence = rollBaseEntriesWithDefencePercentile(base.baseStats, initialRng)
+  const quality = base.qualityType === 'none'
+    ? 0
+    : Math.max(0, Math.min(30, Math.trunc(Number(input.quality) || 0)))
+  let rarity = ['normal', 'magic', 'rare'].includes(input?.rarity) ? input.rarity : 'normal'
+  const prefixes = []
+  const suffixes = []
+  if (variant.kind === 'fractured') {
+    const located = findTierById(dataset, variant.fracturedTierId)
+    if (!located) throw new Error('破裂词缀阶级不存在')
+    const affix = rolledAffix(located.modifier, located.tier, initialRng, { fractured: true })
+    if (Array.isArray(input?.fracturedValues) && input.fracturedValues.length === affix.valueRanges.length) {
+      const customValues = input.fracturedValues.map((value, index) => {
+        const numeric = Number(value)
+        const range = affix.valueRanges[index]
+        if (!Number.isFinite(numeric)) return affix.rolledValues[index]
+        const low = Math.min(Number(range.min), Number(range.max))
+        const high = Math.max(Number(range.min), Number(range.max))
+        return Math.max(low, Math.min(high, numeric))
+      })
+      affix.rolledValues = customValues
+      affix.rolledText = renderRolledText(affix.text, customValues)
+    }
+    ;(located.modifier.affixType === 'prefix' ? prefixes : suffixes).push(affix)
+    rarity = ['magic', 'rare'].includes(input?.rarity) ? input.rarity : 'rare'
+  }
   const initialState = normalizeCraftState({
-    rarity: 'normal', influences: variant.influences, implicits: variant.implicits, quality: 0,
-    baseDefencePercentile: baseDefence.percentile, baseStats: baseDefence.entries, baseImplicits: rollBaseEntries(base.implicitModifiers, initialRng),
-    sockets, links: singletonLinks(sockets)
+    rarity,
+    influences: variant.influences,
+    implicits: variant.implicits,
+    quality,
+    baseDefencePercentile: baseDefence.percentile,
+    baseStats: baseDefence.entries,
+    baseImplicits: rollBaseEntries(base.implicitModifiers, initialRng),
+    sockets,
+    links: singletonLinks(sockets),
+    prefixes,
+    suffixes
   })
   return {
     baseId: base.id,
@@ -67,8 +102,10 @@ export function createManualSession(dataset, input) {
     initialState,
     awakenerDonor: null,
     initialAwakenerDonor: null,
-    activeItemId: `item:${((Number(input.seed) >>> 0) || 1).toString(16)}:0`,
+    activeItemId: `item:${seed.toString(16)}:0`,
     pendingSplitResults: [],
+    pendingUnveilOptions: null,
+    mirrorSourceItem: null,
     imprint: null,
     foreseeing: false,
     beastLevel: 83,
@@ -82,6 +119,16 @@ export function normalizeSessionAux(session) {
   session.pendingSplitResults = Array.isArray(session.pendingSplitResults) ? session.pendingSplitResults.map((entry) => ({
     itemId: String(entry.itemId), state: normalizeCraftState(entry.state), variant: normalizeVariant(entry.variant ?? session.variant)
   })) : []
+  session.pendingUnveilOptions = Array.isArray(session.pendingUnveilOptions)
+    ? structuredClone(session.pendingUnveilOptions)
+    : null
+  session.mirrorSourceItem = session.mirrorSourceItem && typeof session.mirrorSourceItem === 'object' ? {
+    itemId: String(session.mirrorSourceItem.itemId),
+    baseId: String(session.mirrorSourceItem.baseId || session.baseId || ''),
+    itemLevel: Math.max(1, Math.min(100, Math.trunc(Number(session.mirrorSourceItem.itemLevel) || session.itemLevel || 1))),
+    state: normalizeCraftState(session.mirrorSourceItem.state),
+    variant: normalizeVariant(session.mirrorSourceItem.variant ?? session.variant)
+  } : null
   session.imprint = session.imprint && typeof session.imprint === 'object' ? {
     itemId: String(session.imprint.itemId), state: normalizeCraftState(session.imprint.state), variant: normalizeVariant(session.imprint.variant)
   } : null
@@ -95,6 +142,8 @@ export function captureSessionAux(session) {
   return structuredClone({
     activeItemId: session.activeItemId,
     pendingSplitResults: session.pendingSplitResults,
+    pendingUnveilOptions: session.pendingUnveilOptions,
+    mirrorSourceItem: session.mirrorSourceItem,
     imprint: session.imprint,
     foreseeing: session.foreseeing
   })
@@ -104,6 +153,8 @@ export function restoreSessionAux(session, snapshot) {
   const value = snapshot ?? {}
   session.activeItemId = value.activeItemId
   session.pendingSplitResults = value.pendingSplitResults
+  session.pendingUnveilOptions = value.pendingUnveilOptions ?? null
+  session.mirrorSourceItem = value.mirrorSourceItem ?? null
   session.imprint = value.imprint
   session.foreseeing = value.foreseeing
   return normalizeSessionAux(session)
@@ -130,9 +181,18 @@ export function beginItemMutation(inputSession) {
 }
 
 export function actionContext(dataset, session, rng, poolItemLevel = session.itemLevel) {
-  const base = dataset.bases.find((entry) => entry.id === session.baseId)
+  const base = findBaseById(dataset, session.baseId)
   const request = { baseId: session.baseId, itemLevel: poolItemLevel, variant: session.variant, targets: [] }
-  return { dataset, base, request, state: session.state, rng, rollValueRng: rng, resolveEligibleModifierTiers: createEligibleModifierTierResolver(dataset, base, poolItemLevel, session.variant) }
+  return {
+    dataset,
+    base,
+    request,
+    state: session.state,
+    session,
+    rng,
+    rollValueRng: rng,
+    resolveEligibleModifierTiers: createEligibleModifierTierResolver(dataset, base, poolItemLevel, session.variant)
+  }
 }
 
 export function hasMetaCraft(state) {

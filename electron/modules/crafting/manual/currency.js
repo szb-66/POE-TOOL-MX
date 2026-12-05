@@ -6,6 +6,7 @@ import {
   consumeForeseeing,
   createSeededRng,
   normalizeSessionAux,
+  normalizeVariant,
   pendingSplitReason,
   summarize
 } from './sessionState.js'
@@ -28,6 +29,7 @@ function performManualCurrency(dataset, inputSession, actionId, registry) {
   if (mirrorSourceItem) {
     const itemId = `${session.activeItemId}:mirror:${session.history.length + 1}`
     session.activeItemId = itemId
+    session.mirrorSourceItem = structuredClone(mirrorSourceItem)
     mirrorCreatedItem = {
       itemId, baseId: session.baseId, itemLevel: session.itemLevel,
       state: structuredClone(session.state), variant: structuredClone(session.variant)
@@ -41,7 +43,11 @@ function performManualCurrency(dataset, inputSession, actionId, registry) {
     }
   }
   session.rngState = rng.state()
-  consumeForeseeing(session)
+  if (actionId === 'currency:hinekora-lock') {
+    session.foreseeing = true
+  } else {
+    consumeForeseeing(session)
+  }
   return { session, action, fracturedModifier, mirrorSourceItem, mirrorCreatedItem }
 }
 
@@ -86,10 +92,54 @@ export function executeManualCurrency(dataset, inputSession, actionId, registry 
     summary: '卡兰德之镜：原件未改变，已生成镜像副本并切换为当前装备',
     costs: structuredClone(action.cost ?? []), operation: 'mirror-copy',
     sourceItem: mirrorSourceItem, createdMirrorItem: mirrorCreatedItem
-  } : { ...summarize(before, session.state, action), costs: structuredClone(action.cost ?? []), ...(fracturedModifier ? { fracturedModifier: structuredClone(fracturedModifier) } : {}) }
+  } : actionId === 'currency:hinekora-lock' ? {
+    ...summarize(before, session.state, action),
+    summary: '希内科拉之锁：已进入预见状态，可预览下一次工艺的确定性结果',
+    costs: structuredClone(action.cost ?? []),
+    operation: 'hinekora-lock'
+  } : {
+    ...summarize(before, session.state, action),
+    costs: structuredClone(action.cost ?? []),
+    ...(fracturedModifier ? { fracturedModifier: structuredClone(fracturedModifier) } : {})
+  }
   session.history.push({
     before, after: structuredClone(session.state), rngBefore: inputSession.rngState, rngAfter: session.rngState,
     variantBefore, variantAfter: structuredClone(session.variant), auxBefore, auxAfter: captureSessionAux(session), event
+  })
+  session.future = []
+  return { session, event }
+}
+
+export function switchMirrorSource(firstArg, secondArg) {
+  const inputSession = secondArg && typeof secondArg === 'object' && secondArg.state ? secondArg : firstArg
+  const session = normalizeSessionAux(structuredClone(inputSession))
+  if (!session.mirrorSourceItem) throw new Error('当前没有可切回的镜像原件')
+  const before = normalizeCraftState(session.state)
+  const variantBefore = structuredClone(session.variant)
+  const auxBefore = captureSessionAux(session)
+  const sourceItem = structuredClone(session.mirrorSourceItem)
+  session.state = normalizeCraftState(sourceItem.state)
+  session.variant = normalizeVariant(sourceItem.variant)
+  session.activeItemId = sourceItem.itemId
+  session.mirrorSourceItem = null
+  const event = {
+    actionId: 'session:switch-mirror-source',
+    actionName: '切回镜像原件',
+    summary: '已从镜像副本切回原件继续制作',
+    costs: [],
+    operation: 'switch-mirror-source',
+    restoredItemId: sourceItem.itemId
+  }
+  session.history.push({
+    before,
+    after: structuredClone(session.state),
+    rngBefore: session.rngState,
+    rngAfter: session.rngState,
+    variantBefore,
+    variantAfter: structuredClone(session.variant),
+    auxBefore,
+    auxAfter: captureSessionAux(session),
+    event
   })
   session.future = []
   return { session, event }

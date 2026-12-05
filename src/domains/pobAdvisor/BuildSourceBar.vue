@@ -198,7 +198,11 @@
     </div>
 
     <el-alert v-if="charError" :title="charError" type="error" :closable="false" show-icon class="mt-12" />
-    <el-alert v-if="store.error" :title="store.error" type="error" :closable="false" show-icon class="mt-12" />
+    <el-alert v-if="store.error" :title="store.error" type="error" :closable="false" show-icon class="mt-12">
+      <ul v-if="store.errorDetails?.length" class="error-details-list">
+        <li v-for="detail in store.errorDetails" :key="detail">{{ detail }}</li>
+      </ul>
+    </el-alert>
   </section>
 </template>
 
@@ -522,4 +526,13 @@ onMounted(() => {
   color: var(--el-color-primary);
 }
 .mt-12 { margin-top: 12px; }
+.error-details-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-height: 200px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+}
 </style>

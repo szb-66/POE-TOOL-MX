@@ -86,7 +86,8 @@ export class FaustusManager {
     processFactory, scriptPath, fileSystem = fs, isPackaged = false, resourcesPath = process.resourcesPath,
     feedbackOverlay = null, resolveDisplayBounds = null, server = getServer(),
     localizationProvider = () => [], localizationRevisionProvider = () => '',
-    workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null
+    workerIdleTimeoutMs = DEFAULT_WORKER_IDLE_TIMEOUT_MS, dcRateService = null,
+    analysisRules = null
   } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
@@ -107,6 +108,7 @@ export class FaustusManager {
       ? Number(workerIdleTimeoutMs)
       : DEFAULT_WORKER_IDLE_TIMEOUT_MS
     this.dcRateService = dcRateService
+    this.analysisRules = analysisRules
     this.feedbackSessionId = null
     this.preparationToken = null
     this.startAttempt = null
@@ -161,8 +163,14 @@ export class FaustusManager {
     }
     const footprints = itemFootprintRegistry.snapshot()
     const revision = this.server.id === 'international' ? this.localizationRevisionProvider() : ''
-    const language = createFaustusRuntimeLanguage({ server: this.server, revision,
-      entries: revision ? this.localizationProvider() : [], footprints })
+    const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || null
+    const language = createFaustusRuntimeLanguage({
+      server: this.server,
+      revision,
+      entries: revision ? this.localizationProvider() : [],
+      footprints,
+      pythonRules
+    })
     return {
       ...config,
       runtime_language: language,

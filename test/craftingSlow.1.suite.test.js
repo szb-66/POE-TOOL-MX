@@ -1530,6 +1530,10 @@ test('CraftingService 跨层返回加密目录并完成通货与揭露状态序�
   result = service.applyManualCurrency(result.session, 'currency:alchemy')
   result = service.applyManualVeiledCraft(result.session, 'veiled:chaos')
   assert.equal(result.veiled.pending.affix.veiled, true)
+  assert.equal(result.veiled.unveilOpened, false)
+  assert.equal(result.veiled.options.length, 0)
+  result = service.openManualVeiledUnveil(result.session)
+  assert.equal(result.veiled.unveilOpened, true)
   assert.equal(result.veiled.options.length, 3)
   const option = result.veiled.options[0]
   result = service.selectManualVeiledOption(result.session, option.modifierId, option.tierId)

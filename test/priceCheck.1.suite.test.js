@@ -468,11 +468,18 @@ test('资源中的英文身份不存在于国际服目录时拒绝查询', async
   assert.equal(searches.length, 0)
 })
 
-test('未知中文、英文词缀或多个官方候选不被静默省略', async () => {
-  for (const text of [chinese.replace('+89 最大生命', '+89 未知效果'), english.replace('+89 to maximum Life', 'Grants 89 entirely unknown power')]) {
+test('未知中文、英文词缀不被静默省略：保留为未识别词缀并跳过该条件继续查询', async () => {
+  // 普通复制的身份区之后的中文未知行同样只跳过该条件
+  const plain = serviceFixture()
+  const plainResult = await plain.service.check({ league: 'Covens', text: chinese.replace('+89 最大生命', '+89 未知效果') })
+  assert.ok(plainResult.model.unknownStats.some((stat) => /未知效果/.test(stat.text)))
+  assert.equal(plain.searches.length, 1)
+  for (const [text, pattern] of [[english.replace('+89 to maximum Life', 'Grants 89 entirely unknown power'), /entirely unknown power/]]) {
     const { service, searches } = serviceFixture()
-    await assert.rejects(service.check({ league: 'Covens', text }), /已阻止省略条件查询/)
-    assert.equal(searches.length, 0)
+    const { model } = await service.check({ league: 'Covens', text })
+    assert.ok(model.unknownStats.some((stat) => pattern.test(stat.text)), JSON.stringify(model.unknownStats))
+    assert.ok(!model.stats.some((stat) => /maximum Life|最大生命/.test(stat.text)))
+    assert.equal(searches.length, 1)
   }
 })
 
@@ -644,15 +651,19 @@ test('截图简体辅助行和繁体原文生成相同查询，详细等级范�
   assert.deepEqual(model.stats.find(stat => stat.id === 'explicit.effect_1858870975')?.values, [20])
 })
 
-test('未知辅助名或不可信名称仍阻止查询，不能省略条件', async () => {
+test('未知辅助名或不可信名称不得误配：只跳过该条件', async () => {
+  const baseline = fixture(bundled, entries).service.parse(soulMantleText).stats.map(stat => stat.id)
   for (const [text, dictionary] of [
     [soulMantleText.replace('法術圖騰輔助', '未知輔助'), entries],
     [soulMantleText, entries.map(entry => ['grantedeffects', 'baseitemtypes'].includes(entry.table) && entry.en === 'Spell Totem Support'
       ? { ...entry, sourceHash: '0'.repeat(64) } : entry)]
   ]) {
     const { service, searches } = fixture(bundled, dictionary)
-    await assert.rejects(service.check({ text, league: 'Covens' }), error => error.code === 'LOCALIZATION_UNRESOLVED')
-    assert.deepEqual(searches, [])
+    const { model } = await service.check({ text, league: 'Covens' })
+    assert.ok(model.unknownStats.length > 0)
+    assert.ok(model.stats.every(stat => baseline.includes(stat.id)))
+    assert.ok(model.stats.length < baseline.length)
+    assert.equal(searches.length, 1)
   }
 })
 
@@ -783,11 +794,15 @@ test('深渊珠宝属性段深渊标签按可信 ClientStrings 解析，保留�
   assert.deepEqual(JSON.parse(JSON.stringify(twCheck.searches[0])), JSON.parse(JSON.stringify(searches[0])))
 
   const untrusted = entries.map(entry => entry.id === 'ItemDisplayAbyssalJewel' ? { ...entry, sourceHash: '0'.repeat(64) } : entry)
-  await assert.rejects(fixture(bundled, untrusted).service.check({ text: ghastlyEyeJewelText, league: 'Covens' }), { code: 'LOCALIZATION_UNRESOLVED' })
-  await assert.rejects(fixture().service.check({
+  // 不可信的深渊标签不得被使用：该属性行只被忽略，物品身份与词缀不受影响
+  const untrustedResult = await fixture(bundled, untrusted).service.check({ text: ghastlyEyeJewelText, league: 'Covens', options: { initialSelection: 'all' } })
+  assert.equal(untrustedResult.model.identity.type, 'Ghastly Eye Jewel')
+  // 类别不符时深渊标签行存在歧义：只忽略该属性行，不误配词缀
+  const wrongClass = await fixture().service.check({
     text: ghastlyEyeJewelText.replace('物品类别: 深渊珠宝', '物品类别: 珠宝'),
     league: 'Covens'
-  }), { code: 'LOCALIZATION_AMBIGUOUS' })
+  })
+  assert.ok(!wrongClass.model.stats.some(stat => /^深[渊淵]$|^Abyss$/.test(stat.text)))
 })
 
 test('二次腐化安赛娜丝的安抚之语通过传奇身份消歧丝绸手套底材并保留腐化状态与八条词缀', async () => {

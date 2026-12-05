@@ -1,5 +1,36 @@
 import { normalizeCraftRequest, normalizeCraftState } from './model.js'
 import { craftedOptionMatchesBase, legalModifierTiers, modifierCanSpawn, validateBaseVariant } from './variantRules.js'
+import {
+  findBaseById,
+  findModifierByGoalId,
+  findTierById,
+  getDatasetIndex,
+  getModifiersByProfileId
+} from './datasetIndex.js'
+
+const META_CRAFT_FLAG_MAP = Object.freeze({
+  'bench-meta:lock-prefixes': 'prefixesLocked',
+  'bench-meta:lock-suffixes': 'suffixesLocked',
+  'bench-meta:cannot-roll-attack': 'cannotRollAttack',
+  'bench-meta:cannot-roll-caster': 'cannotRollCaster',
+  'bench-meta:multimod': 'multimod'
+})
+
+export function rebuildMetaState(state) {
+  state.meta = {
+    prefixesLocked: false,
+    suffixesLocked: false,
+    cannotRollAttack: false,
+    cannotRollCaster: false,
+    multimod: false
+  }
+  for (const affix of [...state.prefixes, ...state.suffixes]) {
+    if (affix.source !== 'crafted') continue
+    const flag = META_CRAFT_FLAG_MAP[affix.groupId] ?? META_CRAFT_FLAG_MAP[affix.modifierId]
+    if (flag) state.meta[flag] = true
+  }
+  return state
+}
 
 export function createInitialCraftState(requestInput, dataset) {
   const request = normalizeCraftRequest(requestInput)
@@ -26,22 +57,25 @@ export function cloneCraftState(state) {
 }
 
 export function findTier(dataset, tierId) {
-  for (const modifier of dataset.modifiers) {
-    const tier = modifier.tiers.find((entry) => entry.id === tierId)
-    if (tier) return { modifier, tier }
-  }
-  return null
+  return findTierById(dataset, tierId)
 }
 
 export function targetSatisfied(target, state, dataset) {
-  const modifier = dataset.modifiers.find((entry) => entry.goalId === target.goalId)
+  const modifier = findModifierByGoalId(dataset, target.goalId)
   if (!modifier) return false
-  const requiredTier = modifier.tiers.find((entry) => entry.id === target.minTierId)
+  const locatedRequired = findTierById(dataset, target.minTierId)
+  const requiredTier = locatedRequired?.modifier === modifier
+    ? locatedRequired.tier
+    : modifier.tiers.find((entry) => entry.id === target.minTierId)
   if (!requiredTier) return false
   const entries = modifier.affixType === 'prefix' ? state.prefixes : state.suffixes
+  const { tiersById } = getDatasetIndex(dataset)
   return entries.some((affix) => {
     if ((affix.goalId ?? affix.modifierId) !== modifier.goalId) return false
-    const tier = modifier.tiers.find((entry) => entry.id === affix.tierId) ?? modifier.craftedOptions?.find((entry) => entry.id === affix.tierId || entry.optionId === affix.optionId)
+    const locatedTier = tiersById.get(affix.tierId)
+    const tier = (locatedTier?.modifier === modifier ? locatedTier.tier : null)
+      ?? modifier.tiers.find((entry) => entry.id === affix.tierId)
+      ?? modifier.craftedOptions?.find((entry) => entry.id === affix.tierId || entry.optionId === affix.optionId)
     return tier && valuesMeetThreshold(tier.values, requiredTier.values)
   })
 }
@@ -63,10 +97,7 @@ export function allTargetsSatisfied(request, state, dataset) {
 }
 
 export function createTargetMatcher(request, dataset) {
-  const modifiersByGoalId = new Map()
-  dataset.modifiers.forEach((modifier) => {
-    if (!modifiersByGoalId.has(modifier.goalId)) modifiersByGoalId.set(modifier.goalId, modifier)
-  })
+  const { modifiersByGoalId } = getDatasetIndex(dataset)
   const targets = request.targets.map((target) => {
     const modifier = modifiersByGoalId.get(target.goalId)
     const requiredTier = modifier?.tiers.find((tier) => tier.id === target.minTierId)
@@ -89,7 +120,7 @@ export function validateCraftRequest(requestInput, dataset) {
   let request
   try { request = normalizeCraftRequest(requestInput) } catch (error) { return { valid: false, request: null, errors: [{ code: 'schema', message: error.message }] } }
   const errors = []
-  const base = dataset.bases.find((entry) => entry.id === request.baseId)
+  const base = findBaseById(dataset, request.baseId)
   if (!base) return { valid: false, request, errors: [{ code: 'base_missing', message: '所选底材不存在' }] }
   if (request.itemLevel < base.requiredLevel) errors.push({ code: 'item_level_below_base', message: `物品等级不能低于底材需求等级 ${base.requiredLevel}` })
   errors.push(...validateBaseVariant(base, request.variant).errors)
@@ -98,7 +129,7 @@ export function validateCraftRequest(requestInput, dataset) {
   const counts = { prefix: initialState.prefixes.length, suffix: initialState.suffixes.length }
 
   request.targets.forEach((target, index) => {
-    const modifier = dataset.modifiers.find((entry) => entry.goalId === target.goalId)
+    const modifier = findModifierByGoalId(dataset, target.goalId)
     if (!modifier) {
       errors.push({ code: 'modifier_missing', targetIndex: index, message: `目标词缀 ${target.goalId} 不存在` })
       return
@@ -122,11 +153,20 @@ export function validateCraftRequest(requestInput, dataset) {
   return { valid: errors.length === 0, request, base, initialState, errors }
 }
 
+function candidateModifiersForBase(dataset, base) {
+  if (base?.modifierProfileId) {
+    const scoped = getModifiersByProfileId(dataset, base.modifierProfileId)
+    const defaults = base.modifierProfileId === 'default' ? [] : getModifiersByProfileId(dataset, 'default')
+    if (scoped.length || defaults.length) return defaults.length ? [...scoped, ...defaults] : scoped
+  }
+  return dataset.modifiers
+}
+
 export function eligibleModifierTiers(dataset, base, itemLevel, variant, state, { source = 'natural', sources = null, tag = null, affixType = null, poolTransform = null } = {}) {
   const allowedSources = new Set(sources ?? [source])
   const occupiedGroups = new Set([...state.prefixes, ...state.suffixes].map((affix) => affix.groupId))
   const pools = []
-  dataset.modifiers.forEach((modifier) => {
+  candidateModifiersForBase(dataset, base).forEach((modifier) => {
     if (!allowedSources.has(modifier.source) || occupiedGroups.has(modifier.groupId)) return
     if (affixType && modifier.affixType !== affixType) return
     if (tag && !modifier.tiers.some((tier) => tier.displayTags.some((entry) => entry.id === tag))) return
@@ -140,7 +180,7 @@ export function eligibleModifierTiers(dataset, base, itemLevel, variant, state, 
 
 export function createEligibleModifierTierResolver(dataset, base, itemLevel, variant) {
   const basePool = []
-  dataset.modifiers.forEach((modifier) => {
+  candidateModifiersForBase(dataset, base).forEach((modifier) => {
     if (!modifierCanSpawn(modifier, base, itemLevel, variant)) return
     legalModifierTiers(modifier, itemLevel).forEach((tier) => {
       if (tier.weight > 0 || modifier.source === 'crafted') {
@@ -183,6 +223,5 @@ export function removeAffix(state, selected) {
 export function clearMutableAffixes(state) {
   if (!state.meta.prefixesLocked) state.prefixes = state.prefixes.filter((entry) => entry.fractured)
   if (!state.meta.suffixesLocked) state.suffixes = state.suffixes.filter((entry) => entry.fractured)
-  state.meta = { prefixesLocked: false, suffixesLocked: false, cannotRollAttack: false, cannotRollCaster: false, multimod: false }
-  return state
+  return rebuildMetaState(state)
 }

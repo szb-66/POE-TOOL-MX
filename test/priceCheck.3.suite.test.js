@@ -1743,12 +1743,15 @@ test('签名游戏译名和词缀组成的英繁等价酊剂产生相同查询',
 
 test('酊剂结构只适用于首属性段且不能绕过未知词缀或无效源模板', () => {
   const { service } = fixture()
-  assert.throws(() => service.parse(userAshbarkTincture.replace('每击败一名敌人获得 14(11-15) 点生命', '每击败一名敌人获得 14(11-15) 点生命\n造成 99 未知酊剂效果')), /未匹配|已阻止/)
-  assert.throws(() => service.parse(userAshbarkTincture.replace('近战武器每击败一名敌人获得 14(11-15) 点生命', '每 0.60 秒造成魔力燃烧')), /多个国际服候选|未匹配/)
+  assert.ok(service.parse(userAshbarkTincture.replace('每击败一名敌人获得 14(11-15) 点生命', '每击败一名敌人获得 14(11-15) 点生命\n造成 99 未知酊剂效果')).unknownStats.some(stat => stat.text.includes('未知酊剂效果')))
+  // 属性区歧义行不得误配为词缀：只跳过该行
+  assert.ok(!service.parse(userAshbarkTincture.replace('近战武器每击败一名敌人获得 14(11-15) 点生命', '每 0.60 秒造成魔力燃烧')).stats.some(stat => /魔力燃烧|Mana Burn/.test(stat.text)))
   const row = structures.find(entry => entry.id === 'ItemDisplayTinctureToxicityNSeconds')
-  assert.throws(() => service.parse(structuralText(row, '0.60', 'cn').replace('物品类别: 酊剂', '物品类别: 戒指')), /多个国际服候选|未匹配/)
+  // 结构模板只适用于酊剂：其他类别下该行不得被误配为词缀
+  assert.ok(!service.parse(structuralText(row, '0.60', 'cn').replace('物品类别: 酊剂', '物品类别: 戒指')).stats.some(stat => /0\.6/.test(stat.text)))
   const badRows = entries.map(entry => /^ItemDisplayTinctureToxicity/.test(entry.id) ? { ...entry, sourceHash: '0'.repeat(64) } : entry)
-  assert.throws(() => fixture(badRows).service.parse(userAshbarkTincture), /未匹配|已阻止/)
+  // 不可信模板不得使用：该属性行只被忽略，不产生词缀
+  assert.ok(!fixture(badRows).service.parse(userAshbarkTincture).stats.some(stat => /魔力燃烧|Mana Burn/.test(stat.text)))
 })
 })()
 
@@ -1797,9 +1800,9 @@ Item Level: 80
   assert.ok(model.stats.some(stat => stat.type === 'explicit' && stat.values[0] === 16))
 })
 
-test('固定说明与未知词缀位于同一段时不得整段省略', () => {
+test('固定说明与未知词缀位于同一段时不得整段省略：未知词缀保留为未识别', () => {
   const text = userRareMap.replace('只能被使用一次。\n--------', '只能被使用一次。\n+1 未知词缀\n--------')
-  assert.throws(() => parsingService().parse(text), /未知词缀|未匹配当前汉化资源/)
+  assert.ok(parsingService().parse(text).unknownStats.some(stat => stat.text.includes('未知词缀')))
 })
 
 test('稀有随机名称与真实词缀同名时保留随机名称并继续解析底材', () => {

@@ -1,37 +1,216 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { electronApi } from '../../api/electron.js'
+import { readPersistentTab, writePersistentTab } from '../../utils/tabPersistence.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../../utils/diagnostics.js'
+import { affixDiffSignature } from './displayFormat.js'
+
+export const CRAFT_TABS = Object.freeze([
+  'currency',
+  'essence',
+  'bench',
+  'fossils',
+  'harvest',
+  'eldritch',
+  'veiled',
+  'influence',
+  'beast'
+])
+
+const CRAFT_TAB_STORAGE_KEY = 'crafting.activeActionTab'
+
+function emptyTabDefaults() {
+  return {
+    currency: [],
+    essence: { items: [], unresolvedCount: 0 },
+    bench: { items: [], unresolvedCount: 0 },
+    fossils: { items: [], resonators: [], supportedCount: 0 },
+    harvest: { items: [], categories: [], total: 0, executableCount: 0 },
+    eldritch: { items: [], total: 0, executableCount: 0, dominance: { source: null, affixType: null, label: '无支配' } },
+    influence: { items: [], total: 0, executableCount: 0, donor: null, influenceLabels: {} },
+    veiled: {
+      items: [],
+      total: 0,
+      executableCount: 0,
+      pending: null,
+      unveilOpened: false,
+      options: [],
+      availableFamilyCount: 0,
+      canOpenUnveil: false,
+      openUnveilUnavailableReason: '',
+      canUnveil: false,
+      unveilUnavailableReason: ''
+    },
+    beast: { items: [], total: 0, executableCount: 0, beastLevel: 83, pendingSplitResults: [], imprint: null, foreseeing: false }
+  }
+}
 
 export const useCraftingStore = defineStore('crafting-simulator', () => {
+  const defaults = emptyTabDefaults()
   const status = ref(null)
   const categories = ref([])
   const bases = ref([])
   const baseTotal = ref(0)
   const catalog = ref({ groups: [], sourceCoverage: {}, totalFamilies: 0 })
+
+  // Lightweight ManualSessionView managed in main process via sessionId
   const session = ref(null)
-  const currencies = ref([])
-  const essences = ref({ items: [], unresolvedCount: 0 })
-  const benchCrafts = ref({ items: [], unresolvedCount: 0 })
-  const fossils = ref({ items: [], resonators: [], supportedCount: 0 })
-  const harvest = ref({ items: [], categories: [], total: 0, executableCount: 0 })
-  const eldritch = ref({ items: [], total: 0, executableCount: 0, dominance: { source: null, affixType: null, label: '无支配' } })
-  const influence = ref({ items: [], total: 0, executableCount: 0, donor: null, influenceLabels: {} })
-  const veiled = ref({ items: [], total: 0, executableCount: 0, pending: null, options: [], canUnveil: false, unveilUnavailableReason: '' })
-  const beastcraft = ref({ items: [], total: 0, executableCount: 0, beastLevel: 83, pendingSplitResults: [], imprint: null, foreseeing: false })
+  const activeTab = ref(readPersistentTab(CRAFT_TAB_STORAGE_KEY, [...CRAFT_TABS], 'currency'))
+  const tabLoading = ref(false)
+
+  // On-demand per-tab catalogs
+  const currencies = ref(defaults.currency)
+  const essences = ref(defaults.essence)
+  const benchCrafts = ref(defaults.bench)
+  const fossils = ref(defaults.fossils)
+  const harvest = ref(defaults.harvest)
+  const eldritch = ref(defaults.eldritch)
+  const influence = ref(defaults.influence)
+  const veiled = ref(defaults.veiled)
+  const beastcraft = ref(defaults.beast)
   const awakenerDonorOptions = ref({ bases: [], influences: [], candidates: [] })
+
   const lastEvent = ref(null)
+  const lastDiagnostics = ref(null)
+  const editMode = ref(false)
+  const recentAffixSignatures = ref(new Set())
+  const highlightToken = ref(0)
+
   const updateProgress = ref(null)
   const updateError = ref('')
   const updating = ref(false)
   const applying = ref(false)
+
+  const loadedTabVersions = new Map()
+  const previewCache = new Map()
   let stopUpdateEvents = null
   let searchBasesRequestId = 0
   let catalogRequestId = 0
+  let tabRequestId = 0
+  let highlightTimer = null
 
+  const sessionId = computed(() => session.value?.sessionId ?? '')
   const currentState = computed(() => session.value?.state ?? null)
-  const canUndo = computed(() => Boolean(session.value?.history?.length))
-  const canRedo = computed(() => Boolean(session.value?.future?.length))
+  const computedStats = computed(() => session.value?.computedStats ?? null)
+  const canUndo = computed(() => Boolean(session.value?.canUndo))
+  const canRedo = computed(() => Boolean(session.value?.canRedo))
+  const historySummary = computed(() => session.value?.historySummary ?? [])
+  const historyCount = computed(() => Number(session.value?.historyCount ?? historySummary.value.length))
+  const costTotals = computed(() => session.value?.costTotals ?? [])
+  const snapshots = computed(() => session.value?.snapshots ?? [])
+  const hasMirrorSource = computed(() => Boolean(session.value?.hasMirrorSource))
+  const foreseeing = computed(() => Boolean(session.value?.foreseeing))
+  const pendingSplitResults = computed(() => session.value?.pendingSplitResults ?? [])
+
+  function assignTabCatalog(tab, payload) {
+    if (!payload) return
+    const data = payload?.tabCatalog ?? payload?.catalog ?? payload
+    switch (tab) {
+      case 'currency':
+        currencies.value = Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : [])
+        break
+      case 'essence':
+        essences.value = data
+        break
+      case 'bench':
+        benchCrafts.value = data
+        break
+      case 'fossils':
+        fossils.value = data
+        break
+      case 'harvest':
+        harvest.value = data
+        break
+      case 'eldritch':
+        eldritch.value = data
+        break
+      case 'influence':
+        influence.value = data
+        break
+      case 'veiled':
+        veiled.value = data
+        break
+      case 'beast':
+        beastcraft.value = data
+        break
+    }
+  }
+
+  function resetTabCaches() {
+    const fresh = emptyTabDefaults()
+    currencies.value = fresh.currency
+    essences.value = fresh.essence
+    benchCrafts.value = fresh.bench
+    fossils.value = fresh.fossils
+    harvest.value = fresh.harvest
+    eldritch.value = fresh.eldritch
+    influence.value = fresh.influence
+    veiled.value = fresh.veiled
+    beastcraft.value = fresh.beast
+    loadedTabVersions.clear()
+    previewCache.clear()
+  }
+
+  function computeChangedAffixSignatures(prevState, nextState) {
+    if (!prevState || !nextState) return new Set()
+    const prevCounts = new Map()
+    for (const affix of [...(prevState.prefixes ?? []), ...(prevState.suffixes ?? [])]) {
+      const sig = affixDiffSignature(affix)
+      prevCounts.set(sig, (prevCounts.get(sig) || 0) + 1)
+    }
+    const changed = new Set()
+    for (const affix of [...(nextState.prefixes ?? []), ...(nextState.suffixes ?? [])]) {
+      const sig = affixDiffSignature(affix)
+      const count = prevCounts.get(sig) || 0
+      if (count > 0) prevCounts.set(sig, count - 1)
+      else changed.add(sig)
+    }
+    return changed
+  }
+
+  function triggerAffixHighlight(changedSet) {
+    clearTimeout(highlightTimer)
+    recentAffixSignatures.value = changedSet
+    if (changedSet.size > 0) {
+      highlightToken.value += 1
+      highlightTimer = setTimeout(() => {
+        recentAffixSignatures.value = new Set()
+      }, 1500)
+    }
+  }
+
+  function assignView(view, { fallbackEvent = null, resetCaches = false, highlightDiff = true } = {}) {
+    if (!view) return null
+    const prevSession = session.value
+    const sameSession = Boolean(prevSession && prevSession.sessionId === view.sessionId)
+    const prevVersion = prevSession?.stateVersion
+    const nextVersion = view.stateVersion
+
+    if (resetCaches || !sameSession) {
+      resetTabCaches()
+    } else if (prevVersion !== nextVersion) {
+      loadedTabVersions.clear()
+      previewCache.clear()
+    }
+
+    if (highlightDiff && sameSession && prevSession?.state && view.state) {
+      triggerAffixHighlight(computeChangedAffixSignatures(prevSession.state, view.state))
+    } else {
+      triggerAffixHighlight(new Set())
+    }
+
+    session.value = view
+    if (view.activeTab && view.tabCatalog != null) {
+      assignTabCatalog(view.activeTab, view.tabCatalog)
+      loadedTabVersions.set(view.activeTab, nextVersion)
+    }
+    if (view.event !== undefined) {
+      lastEvent.value = view.event ?? fallbackEvent
+    } else if (fallbackEvent) {
+      lastEvent.value = fallbackEvent
+    }
+    return view
+  }
 
   async function initialize() {
     stopUpdateEvents?.()
@@ -39,7 +218,8 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     updateError.value = ''
     try {
       const [nextStatus, nextCategories] = await Promise.all([
-        electronApi.crafting.getStatus(), electronApi.crafting.listCategories()
+        electronApi.crafting.getStatus(),
+        electronApi.crafting.listCategories()
       ])
       status.value = nextStatus
       categories.value = nextCategories
@@ -70,118 +250,249 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     return catalog.value
   }
 
-  function assignSessionResult(result, fallbackEvent = null) {
-    session.value = result.session
-    currencies.value = result.currencies
-    essences.value = result.essences
-    benchCrafts.value = result.benchCrafts
-    fossils.value = result.fossils
-    harvest.value = result.harvest
-    eldritch.value = result.eldritch
-    influence.value = result.influence
-    veiled.value = result.veiled
-    beastcraft.value = result.beastcraft
-    lastEvent.value = result.event ?? fallbackEvent
-    return result
+  async function loadTabCatalog(tab = activeTab.value, params = {}, { force = false } = {}) {
+    if (!sessionId.value) return null
+    const targetTab = CRAFT_TABS.includes(tab) ? tab : 'currency'
+    const currentVersion = session.value?.stateVersion
+    if (!force && loadedTabVersions.get(targetTab) === currentVersion) {
+      return null
+    }
+    const reqId = ++tabRequestId
+    tabLoading.value = true
+    try {
+      const result = await electronApi.crafting.getManualTabCatalog(sessionId.value, targetTab, params)
+      if (reqId !== tabRequestId || !session.value) return result
+      assignTabCatalog(targetTab, result)
+      loadedTabVersions.set(targetTab, result?.stateVersion ?? session.value.stateVersion)
+      return result
+    } finally {
+      if (reqId === tabRequestId) tabLoading.value = false
+    }
+  }
+
+  async function setActiveTab(tab, params = {}) {
+    const normalized = writePersistentTab(CRAFT_TAB_STORAGE_KEY, tab, [...CRAFT_TABS], 'currency')
+    activeTab.value = normalized
+    if (sessionId.value) {
+      await loadTabCatalog(normalized, params)
+    }
+    return normalized
+  }
+
+  async function disposeActiveSession() {
+    const currentId = sessionId.value
+    if (!currentId) return
+    try {
+      await electronApi.crafting.disposeManualSession?.(currentId)
+    } catch {
+      // Ignore cleanup errors for already-evicted sessions
+    }
   }
 
   async function createSession(input) {
-    const result = await electronApi.crafting.createManualSession(input)
-    assignSessionResult(result, { summary: `已创建 ${result.session.base.displayName || result.session.base.name}` })
-    await loadCatalog({ baseId: result.session.baseId, itemLevel: result.session.itemLevel })
-    return result
+    await disposeActiveSession()
+    const payload = {
+      ...input,
+      activeTab: activeTab.value
+    }
+    const view = await electronApi.crafting.createManualSessionV2(payload)
+    lastDiagnostics.value = null
+    editMode.value = false
+    assignView(view, {
+      fallbackEvent: { summary: `已创建 ${view.base?.displayName || view.base?.name || '底材'}` },
+      resetCaches: true,
+      highlightDiff: false
+    })
+    await loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
+    return view
   }
 
-  async function applySessionResult(promise) {
-    if (!session.value) return
-    const result = await promise
-    return assignSessionResult(result)
+  async function importClipboard(rawText, options = {}) {
+    await disposeActiveSession()
+    const result = await electronApi.crafting.importClipboardSession(rawText, {
+      ...options,
+      activeTab: activeTab.value
+    })
+    const { diagnostics = null, ...view } = result
+    lastDiagnostics.value = diagnostics
+    editMode.value = false
+    assignView(view, {
+      fallbackEvent: {
+        summary: diagnostics?.unmappedCount
+          ? `已导入 ${view.base?.displayName || view.base?.name || '装备'}（${diagnostics.matchedCount} 条词缀已识别，${diagnostics.unmappedCount} 条未映射保留为只读）`
+          : `已导入 ${view.base?.displayName || view.base?.name || '装备'}`
+      },
+      resetCaches: true,
+      highlightDiff: false
+    })
+    await loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
+    return { view, diagnostics }
   }
 
-  async function runManualAction(action) {
-    if (!session.value || applying.value) return
+  async function exportSessionText(options = {}) {
+    if (!sessionId.value) throw new Error('尚未创建装备会话')
+    const result = await electronApi.crafting.exportManualSessionText(sessionId.value, options)
+    return typeof result === 'string' ? result : String(result?.text || '')
+  }
+
+  async function runSessionMutation(fn) {
+    if (!sessionId.value || applying.value) return null
     applying.value = true
     try {
-      return await applySessionResult(action(session.value))
+      const prevIlvl = session.value?.itemLevel
+      const view = await fn(sessionId.value)
+      assignView(view)
+      if (view && prevIlvl !== view.itemLevel) {
+        void loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
+      }
+      return view
     } finally {
       applying.value = false
     }
   }
 
+  function applyAction({ domain, actionId, payload = {} }) {
+    return runSessionMutation((id) => electronApi.crafting.applyManualAction(id, {
+      domain,
+      actionId,
+      payload,
+      activeTab: activeTab.value
+    }))
+  }
+
   function applyCurrency(actionId) {
-    return runManualAction((current) => electronApi.crafting.applyManualCurrency(current, actionId))
+    return applyAction({ domain: 'currency', actionId })
+  }
+
+  function switchMirrorSource() {
+    return applyAction({ domain: 'currency', actionId: 'currency:switch-mirror-source' })
   }
 
   function applyEssence(essenceId) {
-    return runManualAction((current) => electronApi.crafting.applyManualEssence(current, essenceId))
+    return applyAction({ domain: 'essence', actionId: essenceId })
   }
 
   function applyBenchCraft(benchCraftId) {
-    return runManualAction((current) => electronApi.crafting.applyManualBenchCraft(current, benchCraftId))
+    return applyAction({ domain: 'bench', actionId: benchCraftId })
   }
 
   function applyFossils(input) {
-    return runManualAction((current) => electronApi.crafting.applyManualFossils(current, input))
+    return applyAction({ domain: 'fossil', actionId: 'fossil:apply', payload: input })
   }
 
   function applyHarvestCraft(craftId) {
-    return runManualAction((current) => electronApi.crafting.applyManualHarvestCraft(current, craftId))
+    return applyAction({ domain: 'harvest', actionId: craftId })
   }
 
   function applyEldritchCraft(actionId) {
-    return runManualAction((current) => electronApi.crafting.applyManualEldritchCraft(current, actionId))
+    return applyAction({ domain: 'eldritch', actionId })
   }
 
   async function loadAwakenerDonorOptions(input = {}) {
-    if (!session.value) return awakenerDonorOptions.value
-    awakenerDonorOptions.value = await electronApi.crafting.listAwakenerDonorCandidates(session.value, input)
+    if (!sessionId.value) return awakenerDonorOptions.value
+    awakenerDonorOptions.value = await electronApi.crafting.listAwakenerDonorCandidatesV2(sessionId.value, input)
     return awakenerDonorOptions.value
   }
 
   function configureAwakenerDonor(input) {
-    return runManualAction((current) => electronApi.crafting.configureAwakenerDonor(current, input))
+    return applyAction({ domain: 'influence', actionId: 'influence:configure-donor', payload: input })
   }
 
   function clearAwakenerDonor() {
-    return runManualAction((current) => electronApi.crafting.clearAwakenerDonor(current))
+    return applyAction({ domain: 'influence', actionId: 'influence:clear-donor' })
   }
 
   function applyInfluenceCraft(actionId) {
-    return runManualAction((current) => electronApi.crafting.applyManualInfluenceCraft(current, actionId))
+    return applyAction({ domain: 'influence', actionId })
   }
 
   function applyVeiledCraft(actionId) {
-    return runManualAction((current) => electronApi.crafting.applyManualVeiledCraft(current, actionId))
+    return applyAction({ domain: 'veiled', actionId })
+  }
+
+  function openVeiledUnveil() {
+    return applyAction({ domain: 'veiled', actionId: 'veiled:open-unveil' })
   }
 
   function selectVeiledOption(modifierId, tierId) {
-    return runManualAction((current) => electronApi.crafting.selectManualVeiledOption(current, modifierId, tierId))
+    return applyAction({ domain: 'veiled', actionId: 'veiled:select-option', payload: { modifierId, tierId } })
   }
 
-  async function loadBeastcrafts(beastLevel = beastcraft.value.beastLevel) {
-    if (!session.value) return beastcraft.value
-    beastcraft.value = await electronApi.crafting.listManualBeastcrafts(session.value, { beastLevel })
+  async function loadBeastcrafts(beastLevel = beastcraft.value?.beastLevel || 83) {
+    if (!sessionId.value) return beastcraft.value
+    await loadTabCatalog('beast', { beastLevel }, { force: true })
     return beastcraft.value
   }
 
-  function applyBeastcraft(recipeId, beastLevel = beastcraft.value.beastLevel) {
-    return runManualAction((current) => electronApi.crafting.applyManualBeastcraft(current, recipeId, { beastLevel }))
+  function applyBeastcraft(recipeId, beastLevel = beastcraft.value?.beastLevel || 83) {
+    return applyAction({ domain: 'beastcraft', actionId: recipeId, payload: { beastLevel } })
   }
 
   function selectSplitResult(itemId) {
-    return runManualAction((current) => electronApi.crafting.selectManualSplitResult(current, itemId))
+    return applyAction({ domain: 'split', actionId: 'split:select-result', payload: { itemId } })
+  }
+
+  async function previewAction({ domain, actionId, payload = {} }) {
+    if (!sessionId.value || !foreseeing.value) return { ok: false, preview: null, reason: '未处于希内科拉预见状态' }
+    const cacheKey = `${session.value?.stateVersion}:${domain}:${actionId}:${JSON.stringify(payload || {})}`
+    if (previewCache.has(cacheKey)) {
+      return previewCache.get(cacheKey)
+    }
+    const result = await electronApi.crafting.previewManualAction(sessionId.value, { domain, actionId, payload })
+    previewCache.set(cacheKey, result)
+    return result
+  }
+
+  function applyEdit(editOp) {
+    return runSessionMutation((id) => electronApi.crafting.applyManualEdit(id, editOp, {
+      activeTab: activeTab.value
+    }))
   }
 
   function undo() {
-    return runManualAction((current) => electronApi.crafting.undoManualAction(current))
+    return runSessionMutation((id) => electronApi.crafting.undoManualActionV2(id, {
+      activeTab: activeTab.value
+    }))
   }
 
   function redo() {
-    return runManualAction((current) => electronApi.crafting.redoManualAction(current))
+    return runSessionMutation((id) => electronApi.crafting.redoManualActionV2(id, {
+      activeTab: activeTab.value
+    }))
   }
 
   function reset() {
-    return runManualAction((current) => electronApi.crafting.resetManualSession(current))
+    return runSessionMutation((id) => electronApi.crafting.resetManualSessionV2(id, {
+      activeTab: activeTab.value
+    }))
+  }
+
+  async function saveSnapshot(name = '') {
+    if (!sessionId.value) throw new Error('尚未创建装备会话')
+    const result = await electronApi.crafting.saveManualSnapshot(sessionId.value, name)
+    if (result?.sessionId) {
+      assignView(result, { highlightDiff: false })
+    } else if (Array.isArray(result?.snapshots) && session.value) {
+      session.value = { ...session.value, snapshots: result.snapshots }
+    }
+    return result
+  }
+
+  function restoreSnapshot(snapshotId) {
+    return runSessionMutation((id) => electronApi.crafting.restoreManualSnapshot(id, snapshotId, {
+      activeTab: activeTab.value
+    }))
+  }
+
+  async function deleteSnapshot(snapshotId) {
+    if (!sessionId.value) return null
+    const result = await electronApi.crafting.deleteManualSnapshot(sessionId.value, snapshotId)
+    if (result?.sessionId) {
+      assignView(result, { highlightDiff: false })
+    } else if (Array.isArray(result?.snapshots) && session.value) {
+      session.value = { ...session.value, snapshots: result.snapshots }
+    }
+    return result
   }
 
   async function updateData() {
@@ -191,61 +502,114 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
     try {
       await electronApi.crafting.updateData()
       status.value = await electronApi.crafting.getStatus()
-      const currentSession = session.value
-      if (currentSession) {
-        const [
-          ,
-          nextEssences,
-          nextBenchCrafts,
-          nextFossils,
-          nextHarvest,
-          nextEldritch,
-          nextInfluence,
-          nextVeiled,
-          nextBeastcraft
-        ] = await Promise.all([
-          loadCatalog({ baseId: currentSession.baseId, itemLevel: currentSession.itemLevel }),
-          electronApi.crafting.listManualEssences(currentSession),
-          electronApi.crafting.listManualBenchCrafts(currentSession),
-          electronApi.crafting.listManualFossils(currentSession),
-          electronApi.crafting.listManualHarvestCrafts(currentSession),
-          electronApi.crafting.listManualEldritchCrafts(currentSession),
-          electronApi.crafting.listManualInfluenceCrafts(currentSession),
-          electronApi.crafting.listManualVeiledCrafts(currentSession),
-          electronApi.crafting.listManualBeastcrafts(currentSession, { beastLevel: beastcraft.value.beastLevel })
+      if (session.value) {
+        loadedTabVersions.clear()
+        previewCache.clear()
+        await Promise.all([
+          loadCatalog({ baseId: session.value.baseId, itemLevel: session.value.itemLevel }),
+          loadTabCatalog(activeTab.value, {}, { force: true })
         ])
-        if (session.value === currentSession) {
-          essences.value = nextEssences
-          benchCrafts.value = nextBenchCrafts
-          fossils.value = nextFossils
-          harvest.value = nextHarvest
-          eldritch.value = nextEldritch
-          influence.value = nextInfluence
-          veiled.value = nextVeiled
-          beastcraft.value = nextBeastcraft
-        }
       }
       void reportDiagnosticRecovery('crafting', 'data_update')
     } catch (error) {
       updateError.value = error?.message || '更新失败'
       void reportDiagnosticFailure('crafting', 'data_update', error, 'data_unavailable')
       throw error
-    } finally { updating.value = false }
+    } finally {
+      updating.value = false
+    }
   }
 
-  async function cancelUpdate() { await electronApi.crafting.cancelUpdate() }
+  async function cancelUpdate() {
+    await electronApi.crafting.cancelUpdate()
+  }
+
   function dispose() {
     stopUpdateEvents?.()
     stopUpdateEvents = null
+    clearTimeout(highlightTimer)
     searchBasesRequestId += 1
     catalogRequestId += 1
+    tabRequestId += 1
+    void disposeActiveSession()
   }
 
   return {
-    status, categories, bases, baseTotal, catalog, session, currencies, essences, benchCrafts, fossils, harvest, eldritch, influence, veiled, beastcraft, awakenerDonorOptions, lastEvent,
-    updateProgress, updateError, updating, applying, currentState, canUndo, canRedo,
-    initialize, searchBases, loadCatalog, createSession, applyCurrency, applyEssence, applyBenchCraft, applyFossils, applyHarvestCraft, applyEldritchCraft,
-    loadAwakenerDonorOptions, configureAwakenerDonor, clearAwakenerDonor, applyInfluenceCraft, applyVeiledCraft, selectVeiledOption, loadBeastcrafts, applyBeastcraft, selectSplitResult, undo, redo, reset,
-    updateData, cancelUpdate, dispose
+    status,
+    categories,
+    bases,
+    baseTotal,
+    catalog,
+    session,
+    sessionId,
+    activeTab,
+    tabLoading,
+    currencies,
+    essences,
+    benchCrafts,
+    fossils,
+    harvest,
+    eldritch,
+    influence,
+    veiled,
+    beastcraft,
+    awakenerDonorOptions,
+    lastEvent,
+    lastDiagnostics,
+    editMode,
+    recentAffixSignatures,
+    highlightToken,
+    updateProgress,
+    updateError,
+    updating,
+    applying,
+    currentState,
+    computedStats,
+    canUndo,
+    canRedo,
+    historySummary,
+    historyCount,
+    costTotals,
+    snapshots,
+    hasMirrorSource,
+    foreseeing,
+    pendingSplitResults,
+    initialize,
+    searchBases,
+    loadCatalog,
+    setActiveTab,
+    loadTabCatalog,
+    createSession,
+    importClipboard,
+    exportSessionText,
+    applyAction,
+    applyCurrency,
+    switchMirrorSource,
+    applyEssence,
+    applyBenchCraft,
+    applyFossils,
+    applyHarvestCraft,
+    applyEldritchCraft,
+    loadAwakenerDonorOptions,
+    configureAwakenerDonor,
+    clearAwakenerDonor,
+    applyInfluenceCraft,
+    applyVeiledCraft,
+    openVeiledUnveil,
+    selectVeiledOption,
+    loadBeastcrafts,
+    applyBeastcraft,
+    selectSplitResult,
+    previewAction,
+    applyEdit,
+    undo,
+    redo,
+    reset,
+    saveSnapshot,
+    restoreSnapshot,
+    deleteSnapshot,
+    updateData,
+    cancelUpdate,
+    dispose
   }
 })
