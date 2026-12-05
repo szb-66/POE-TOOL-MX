@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pythonPath } from './helpers/python.js'
 import {
   ENGINE_API_VERSION,
   buildSignedRulesRelease,
@@ -25,7 +26,7 @@ import { LocalizationRuntime } from '../electron/modules/localization/runtime.js
 import { getServer } from '../shared/serverMode.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
-const pythonExe = process.platform === 'win32' ? 'python' : 'python3'
+const pythonExe = pythonPath
 const scriptsDir = fileURLToPath(new URL('../src/assets/scripts', import.meta.url))
 const commonPyPath = path.join(scriptsDir, 'poe_runtime_common.py')
 const craftingPyPath = path.join(scriptsDir, 'crafting_template.py')
@@ -157,6 +158,7 @@ function wrapLegacyV230Code(baseBundleCode) {
 function runPythonJson(code, inputObj = null) {
   const out = execFileSync(pythonExe, ['-c', code], {
     encoding: 'utf8',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     input: inputObj === null ? undefined : JSON.stringify(inputObj)
   })
   return JSON.parse(out.trim())

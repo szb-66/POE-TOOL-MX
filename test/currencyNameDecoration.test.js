@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { pythonPath } from './helpers/python.js'
 import { stripItemNameDecorations } from '../shared/itemNameDecoration.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
@@ -11,12 +12,15 @@ import { createLocalizationDictionary } from '../electron/modules/localization/t
 
 const cnCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
 const intlCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
-const pythonExe = process.platform === 'win32' ? 'python' : 'python3'
+const pythonExe = pythonPath
 const commonPyPath = fileURLToPath(new URL('../src/assets/scripts/poe_runtime_common.py', import.meta.url))
 const faustusPyPath = fileURLToPath(new URL('../src/assets/scripts/faustus_market_repricing.py', import.meta.url))
 
 function runPythonJson(code) {
-  const out = execFileSync(pythonExe, ['-c', code], { encoding: 'utf8' })
+  const out = execFileSync(pythonExe, ['-c', code], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+  })
   return JSON.parse(out.trim())
 }
 
