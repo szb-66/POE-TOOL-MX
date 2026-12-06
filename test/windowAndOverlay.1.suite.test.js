@@ -1808,15 +1808,25 @@ test('普通开发版和正式版共用固定目录，仅显式内部测试元�
 test('固定命名管道阻止不同可执行程序创建第二套浮窗', async () => {
   const pipeName = `\\\\.\\pipe\\exile-helper-test-${process.pid}-${Date.now()}`
   let notified = false
+  let resolveNotified
+  const notifiedPromise = new Promise((resolve) => { resolveNotified = resolve })
   const first = await acquireCrossProcessInstanceLock({
     pipeName,
-    onSecondInstance: () => { notified = true }
+    onSecondInstance: () => {
+      notified = true
+      resolveNotified()
+    }
   })
   try {
     const second = await acquireCrossProcessInstanceLock({ pipeName })
     assert.equal(first.acquired, true)
     assert.equal(second.acquired, false)
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    let timer
+    await Promise.race([
+      notifiedPromise,
+      new Promise((resolve) => { timer = setTimeout(resolve, 1000) })
+    ])
+    clearTimeout(timer)
     assert.equal(notified, true)
   } finally {
     await first.release()
