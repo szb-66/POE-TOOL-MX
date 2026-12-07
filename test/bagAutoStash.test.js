@@ -1195,7 +1195,7 @@ test('协调器记录检测进程意外退出并透传 exitCode 到诊断事件'
 
 test('协调器将退出证据持久化到结构化启动日志', () => {
   const coordinator = readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
-  assert.match(coordinator, /constructor\(\{ python, fileWatcher, logger = console, titleRegistryPath = '' \} = \{\}\)/)
+  assert.match(coordinator, /constructor\(\{ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null \} = \{\}\)/)
   assert.match(coordinator, /this\.logger = logger/)
   assert.match(coordinator, /phase: 'interface-detection-exit'/)
   assert.match(coordinator, /reasonCode: Number\.isFinite\(code\) \? `exit_code_\$\{code\}` : 'exit_code_unknown'/)
