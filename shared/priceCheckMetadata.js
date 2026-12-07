@@ -1,5 +1,21 @@
 export const PRICE_CHECK_STATE_VALUES = Object.freeze(['any', 'true', 'false'])
 
+export const PRICE_CHECK_RARITY_OPTIONS = Object.freeze([
+  { value: 'any', label: '任意', en: 'Any' },
+  { value: 'normal', label: '普通', en: 'Normal' },
+  { value: 'magic', label: '魔法', en: 'Magic' },
+  { value: 'rare', label: '稀有', en: 'Rare' },
+  { value: 'unique', label: '传奇', en: 'Unique' },
+  { value: 'uniquefoil', label: '闪耀传奇', en: 'Unique (Foil)' },
+  { value: 'nonunique', label: '非传奇', en: 'Non-Unique' }
+].map((entry) => Object.freeze(entry)))
+
+export const PRICE_CHECK_RARITY_VALUES = Object.freeze(
+  PRICE_CHECK_RARITY_OPTIONS.map(({ value }) => value)
+)
+
+const NON_UNIQUE_ITEM_RARITIES = new Set(['普通', '魔法', '稀有'])
+
 export const PRICE_CHECK_CLASSIC_INFLUENCES = Object.freeze([
   {
     key: 'shaper',
@@ -172,4 +188,18 @@ export function sanitizePriceCheckStateFilters(value, fallbackFacts = {}, contex
     key,
     allowed.has(value?.[key]) ? value[key] : defaults[key]
   ]))
+}
+
+export function createPriceCheckRarityFilter(context = null) {
+  if (!context || typeof context !== 'object') return 'any'
+  const rarity = String(context.rarity || '').replace(/\s/g, '')
+  if (rarity === '传奇' && context.hasIdentityDiscriminator === true) return 'unique'
+  if (NON_UNIQUE_ITEM_RARITIES.has(rarity)) return 'nonunique'
+  return 'any'
+}
+
+export function sanitizePriceCheckRarityFilter(value, fallbackContext = null) {
+  const allowed = new Set(PRICE_CHECK_RARITY_VALUES)
+  if (allowed.has(value)) return value
+  return createPriceCheckRarityFilter(fallbackContext)
 }

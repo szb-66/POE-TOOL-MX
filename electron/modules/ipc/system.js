@@ -1,12 +1,25 @@
 import { app, dialog, ipcMain, screen } from 'electron'
 import { createCachedGameDpiDetector, detectGameDpi } from '../system/gameDpi.js'
 import {
-  collectDeviceInfo,
+  collectDeviceInfoAsync,
   createDiagnosticsSnapshot,
   detectAdministrator,
+  extractDiagnosticsSummary,
+  normalizeDiagnosticTier,
   sanitizeHealthStates,
   sanitizeModuleStates
 } from '../system/diagnostics.js'
+import {
+  collectCrashDumpSummary,
+  collectElevatedAutomationStatus,
+  collectNetworkDiagnostics,
+  collectRecentPriceCheckErrors,
+  collectRedactedSettingsSnapshot,
+  collectStartupLogTail,
+  collectSubsystemStatuses,
+  collectUpdateStatus,
+  getSharedPythonLogBuffer
+} from '../system/diagnosticCollectors.js'
 import { createStartupHealth } from '../system/health.js'
 import { exportDiagnosticsFile } from '../system/diagnosticExport.js'
 import { sanitizeStartupReport } from '../system/startupEvent.js'
@@ -24,9 +37,19 @@ function healthReasonCode(item) {
   if (item.id === 'administrator') return 'permission_denied'
   if (item.id === 'network') return 'network_unavailable'
   if (item.id === 'runtime') return 'runtime_unavailable'
-  if (item.id === 'game') return 'game_window_not_found'
+  if (item.id === 'game') return item.serverMismatch?.mismatch ? 'server_mismatch' : 'game_window_not_found'
   if (item.id === 'gameDisplayMode') return 'unsupported_display_mode'
   return 'unavailable'
+}
+
+function resolveBooleanFlag(provider, fallback) {
+  try {
+    if (typeof provider === 'function') return Boolean(provider())
+    if (typeof provider === 'boolean') return provider
+  } catch {
+    // 忽略只读状态读取异常，回退到启动参数判定
+  }
+  return Boolean(fallback)
 }
 
 export function registerSystemHandlers(
@@ -37,7 +60,25 @@ export function registerSystemHandlers(
   failureEvidence = null,
   options = {}
 ) {
-  const { server = null, getMainWindow = null } = options || {}
+  const {
+    server = null,
+    getMainWindow = null,
+    diagnosticProviders = null,
+    pythonLogBuffer = null,
+    session = null,
+    userDataPath = null
+  } = options || {}
+
+  const resolveUserDataPath = () => userDataPath || app.getPath('userData')
+  const resolveServerInfo = () => {
+    if (server) return server
+    if (diagnosticProviders?.serverMode?.server) return diagnosticProviders.serverMode.server
+    if (diagnosticProviders?.serverMode?.mode) {
+      return { mode: diagnosticProviders.serverMode.mode, id: diagnosticProviders.serverMode.mode }
+    }
+    return null
+  }
+
   const displaySnapshot = () => screen.getAllDisplays().map(display => ({
     id: display.id,
     primary: display.id === screen.getPrimaryDisplay()?.id,
@@ -64,11 +105,12 @@ export function registerSystemHandlers(
   }
   const detectDpi = createCachedGameDpiDetector(async () => {
     const primaryScaleFactor = Number(screen.getPrimaryDisplay()?.scaleFactor) || 1
+    const effectiveServer = resolveServerInfo()
     const result = await detectGameDpi({
       pythonPath: python.detectPythonPath?.(),
       gameWindowTitles: gameWindowTitles?.getTitles?.(),
       gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
-      currentServerId: server?.id || ''
+      currentServerId: effectiveServer?.id || effectiveServer?.mode || ''
     })
     if (result?.serverMismatch) emitServerMismatch(result.serverMismatch)
     return { ...result, primaryScaleFactor }
@@ -89,7 +131,7 @@ export function registerSystemHandlers(
       detectDpi()
     ])
     const health = await createStartupHealth({
-      userDataPath: app.getPath('userData'), displays, runtime, gameDpi, administrator
+      userDataPath: resolveUserDataPath(), displays, runtime, gameDpi, administrator
     })
     return { displays, administrator, runtime, gameDpi, health }
   }
@@ -105,26 +147,83 @@ export function registerSystemHandlers(
   }
   const snapshot = async (payload = {}) => {
     const normalized = Array.isArray(payload) ? { modules: payload } : (payload || {})
-    const environment = await collectEnvironment()
+    const tier = normalizeDiagnosticTier(normalized.tier)
+    const resolvedUserDataPath = resolveUserDataPath()
+    const effectiveServer = resolveServerInfo()
+    const serverMode = effectiveServer?.mode || effectiveServer?.id || null
+    const providers = diagnosticProviders || {}
+    const safeMode = resolveBooleanFlag(providers.safeMode, process.argv.includes('--startup-safe-mode'))
+    const disableGpu = resolveBooleanFlag(providers.disableGpu, process.argv.includes('--disable-gpu') || safeMode)
+
+    const [
+      environment,
+      device,
+      evidenceResult,
+      subsystems,
+      elevatedAutomation,
+      updateStatus,
+      networkResult,
+      startupLogTail,
+      crashDumps,
+      priceCheckErrors,
+      settingsSnapshot
+    ] = await Promise.all([
+      collectEnvironment(),
+      collectDeviceInfoAsync(),
+      failureEvidence?.getSummary ? failureEvidence.getSummary() : Promise.resolve({ success: true, evidence: null }),
+      collectSubsystemStatuses(providers),
+      collectElevatedAutomationStatus(providers.elevatedAutomation),
+      collectUpdateStatus(providers.applicationUpdate),
+      collectNetworkDiagnostics({
+        session,
+        serverMode,
+        includeProbes: tier === 'detailed'
+      }),
+      tier === 'detailed'
+        ? collectStartupLogTail(resolvedUserDataPath, { maxEntries: 200 })
+        : Promise.resolve([]),
+      tier === 'detailed'
+        ? collectCrashDumpSummary(resolvedUserDataPath)
+        : Promise.resolve({ count: 0, latestAt: null, files: [] }),
+      tier === 'detailed'
+        ? collectRecentPriceCheckErrors(providers.priceCheck, { limit: 5 })
+        : Promise.resolve([]),
+      tier === 'detailed'
+        ? collectRedactedSettingsSnapshot(providers, { server: effectiveServer, gameWindowTitles })
+        : Promise.resolve(null)
+    ])
+
     await recordHealth(environment.health.items)
     const eventDocument = diagnosticEvents ? await diagnosticEvents.read() : { events: [], corrupt: false }
-    const capture = payload.captureId && diagnosticEvents
-      ? await diagnosticEvents.resolveCapture(payload.captureId)
+    const capture = normalized.captureId && diagnosticEvents
+      ? await diagnosticEvents.resolveCapture(normalized.captureId)
       : null
-    const device = collectDeviceInfo()
-    const evidenceResult = failureEvidence?.getSummary ? await failureEvidence.getSummary() : { success: true, evidence: null }
+
+    const logBuffer = pythonLogBuffer || getSharedPythonLogBuffer()
+    const pythonStderrTail = tier === 'detailed' && typeof logBuffer?.snapshot === 'function'
+      ? logBuffer.snapshot()
+      : []
+
     return createDiagnosticsSnapshot({
+      tier,
       appVersion: app.getVersion(),
       electronVersion: process.versions.electron,
       chromiumVersion: process.versions.chrome,
       nodeVersion: process.versions.node,
       packaged: app.isPackaged,
+      safeMode,
+      disableGpu,
+      updateStatus,
+      server: effectiveServer,
       administrator: environment.administrator,
+      elevatedAutomation,
       device: device.device,
       deviceAvailability: device.availability,
       displays: environment.displays,
       runtime: environment.runtime,
       gameDpi: environment.gameDpi,
+      subsystems,
+      network: networkResult.summary,
       health: [
         ...environment.health.items.map(item => ({
           id: item.id, status: item.status, reasonCode: healthReasonCode(item)
@@ -139,6 +238,12 @@ export function registerSystemHandlers(
       modules: sanitizeModuleStates(normalized.modules),
       recentEvents: eventDocument.events,
       context: capture || { mode: 'snapshot' },
+      logs: tier === 'detailed'
+        ? { startupLogTail, pythonStderrTail, crashDumps }
+        : null,
+      priceCheckErrors: tier === 'detailed' ? priceCheckErrors : [],
+      networkProbes: tier === 'detailed' ? networkResult.probes : [],
+      settingsSnapshot: tier === 'detailed' ? settingsSnapshot : null,
       puzzleFailureEvidence: {
         ...evidenceResult,
         integrity: failureEvidence?.integrityStatus?.() || { status: evidenceResult.success === false ? 'unavailable' : 'ready', reasons: [] }
@@ -169,6 +274,20 @@ export function registerSystemHandlers(
     return environment.health
   })
   ipcMain.handle('system-get-diagnostics', (_event, payload) => snapshot(payload))
+  ipcMain.handle('system-preview-diagnostics', async (_event, payload) => {
+    try {
+      const built = await snapshot(payload)
+      const summary = built.summary || extractDiagnosticsSummary(built)
+      const byteLength = Buffer.byteLength(JSON.stringify(built), 'utf8')
+      return { success: true, snapshot: built, summary, byteLength }
+    } catch {
+      return {
+        success: false,
+        error: '生成诊断预览失败',
+        errorCode: 'DIAGNOSTICS_PREVIEW_FAILED'
+      }
+    }
+  })
   ipcMain.handle('system-record-diagnostic-event', async (_event, candidate) => (
     diagnosticEvents?.record(candidate) || { recorded: false, reason: 'store_unavailable' }
   ))
@@ -190,7 +309,11 @@ export function registerSystemHandlers(
   })
   ipcMain.handle('system-export-diagnostics', (_event, payload) => exportDiagnosticsFile({
     showSaveDialog: options => dialog.showSaveDialog(options),
-    buildSnapshot: () => snapshot(payload)
+    buildSnapshot: () => snapshot(
+      Array.isArray(payload)
+        ? { tier: 'detailed', modules: payload }
+        : { tier: 'detailed', ...(payload || {}) }
+    )
   }))
   return { buildSnapshot: snapshot, refreshGameDpi }
 }

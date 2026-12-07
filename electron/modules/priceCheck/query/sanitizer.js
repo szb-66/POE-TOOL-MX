@@ -2,9 +2,11 @@ import { isTradeStatId } from '../catalogCore.js'
 import { CHART_SHAPES } from '../chartRegions.js'
 import { SPECIAL_DISCRIMINATORS, isLogbookStat } from '../specialItems.js'
 import {
+  PRICE_CHECK_RARITY_VALUES,
   PRICE_CHECK_STATE_FILTERS,
   PRICE_CHECK_STATE_VALUES,
   resolvePriceCheckCategory,
+  sanitizePriceCheckRarityFilter,
   sanitizePriceCheckStateFilters
 } from '../../../../shared/priceCheckMetadata.js'
 import { HABIT_PIN_MODES, HABIT_SOURCES } from '../../../../shared/priceCheckSelectionHabits.js'
@@ -24,9 +26,11 @@ import {
   normalizeValueMultiplier,
   safeDisplayBoundary,
   safeNumber,
+  safeQueryIdentityText,
   safeText,
   trustedQueryMetadata
 } from './constants.js'
+import { resolveCatalogQueryIdentity } from './identity.js'
 
 export function sanitizePriceCheckOptions(value = {}) {
   return {
@@ -95,6 +99,7 @@ const VALID_HABIT_SOURCES = new Set(Object.values(HABIT_SOURCES))
 const VALID_BOOL_PIN_MODES = new Set([HABIT_PIN_MODES.ALWAYS, HABIT_PIN_MODES.NEVER])
 const VALID_PIN_SCOPES = new Set(['item', 'statType'])
 const VALID_STATE_VALUES_SET = new Set(PRICE_CHECK_STATE_VALUES)
+const VALID_RARITY_VALUES_SET = new Set(PRICE_CHECK_RARITY_VALUES)
 
 function sanitizeAutoSelectionMeta(value) {
   if (!value || typeof value !== 'object') return undefined
@@ -143,6 +148,18 @@ function sanitizeStateFiltersAutoSelection(value) {
     }
   }
   return Object.keys(result).length ? result : undefined
+}
+
+function sanitizeRarityFilterAutoSelection(value) {
+  if (!value || typeof value !== 'object') return undefined
+  return {
+    value: VALID_RARITY_VALUES_SET.has(value.value) ? value.value : 'any',
+    systemValue: VALID_RARITY_VALUES_SET.has(value.systemValue) ? value.systemValue : 'any',
+    source: VALID_HABIT_SOURCES.has(value.source) ? value.source : HABIT_SOURCES.SYSTEM,
+    pinMode: value.pinMode === HABIT_PIN_MODES.VALUE ? HABIT_PIN_MODES.VALUE : null,
+    habitKey: safeText(value.habitKey, 80),
+    reason: safeText(value.reason, 160)
+  }
 }
 
 export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = null, trustedCategory = null, trustedModel = null) {
@@ -322,10 +339,27 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
         ? submittedDiscriminator
         : defaultDiscriminatorForIdentity(officialCategory, resolvedType))
   const name = safeText(trustedModel?.identity?.name ?? value.identity?.name)
+  const catalogQueryIdentity = resolveCatalogQueryIdentity(catalog, {
+    name,
+    type: resolvedType,
+    discriminator,
+    category: officialCategory?.category
+  })
+  const fallbackQueryName = safeQueryIdentityText(trustedModel?.identity?.queryName ?? value.identity?.queryName)
+  const fallbackQueryType = safeQueryIdentityText(trustedModel?.identity?.queryType ?? value.identity?.queryType)
+  const queryName = catalogQueryIdentity.queryName || (fallbackQueryName && fallbackQueryName.trim() === name ? fallbackQueryName : '')
+  const queryType = catalogQueryIdentity.queryType || (fallbackQueryType && fallbackQueryType.trim() === resolvedType ? fallbackQueryType : '')
   const nameEnabled = value.identity?.nameEnabled === false && officialCategory ? false : true
   const identityAutoSelection = sanitizeAutoSelectionMeta(trustedModel?.identityAutoSelection || value.identityAutoSelection)
   const habitScope = sanitizeHabitScope(trustedModel?.habitScope || value.habitScope)
   const stateFiltersAutoSelection = sanitizeStateFiltersAutoSelection(trustedModel?.stateFiltersAutoSelection || value.stateFiltersAutoSelection)
+  const rarityFilterAutoSelection = sanitizeRarityFilterAutoSelection(trustedModel?.rarityFilterAutoSelection || value.rarityFilterAutoSelection)
+  const rarityContext = {
+    rarity: safeText(trustedModel?.item?.rarity ?? value.item?.rarity).replace(/\s/g, ''),
+    category: officialCategory?.category || '',
+    hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
+  }
+  const rarityFilter = sanitizePriceCheckRarityFilter(value.rarityFilter, rarityContext)
   const mercenarySkillGroups = sanitizeMercenarySkillGroups(value, catalog, trustedModel)
   const presentation = trustedModel?.presentation || value.presentation
   return {
@@ -349,6 +383,8 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
     identity: {
       name,
       type: resolvedType,
+      ...(queryName ? { queryName } : {}),
+      ...(queryType ? { queryType } : {}),
       ...((trustedModel?.identity?.displayName ?? value.identity?.displayName)
         ? { displayName: safeText(trustedModel?.identity?.displayName ?? value.identity?.displayName) }
         : {}),
@@ -376,6 +412,8 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       : undefined,
     flags,
     facts,
+    rarityFilter,
+    ...(rarityFilterAutoSelection ? { rarityFilterAutoSelection } : {}),
     stateFilters: sanitizePriceCheckStateFilters(value.stateFilters, facts, trustedModel ? {
       rarity: safeText(trustedModel.item?.rarity).replace(/\s/g, ''),
       category: officialCategory?.category || '',

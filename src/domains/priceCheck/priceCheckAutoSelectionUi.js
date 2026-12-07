@@ -2,9 +2,12 @@ import {
   AUTO_LEARNABLE_STAT_TYPES,
   HABIT_PIN_MODES,
   HABIT_SOURCES,
+  formatRarityHabitLabel,
+  formatRarityValueLabel,
   formatStateHabitLabel,
   formatStateValueLabel,
   formatStatTypeHabitLabel,
+  makeRarityHabitKey,
   makeStateHabitKey,
   normalizeStatDisplayLabel,
   resolveHabitScope,
@@ -49,6 +52,18 @@ export function formatStateFilterTooltip(label, meta) {
   return `${base}\n默认：${formatStateValueLabel(meta.systemValue)}（右键可固定）`
 }
 
+export function formatRarityFilterTooltip(label, meta, canHabit = true) {
+  const base = String(label || '')
+  if (!meta?.reason) return base
+  if (!canHabit) {
+    return `${base}\n默认：${formatRarityValueLabel(meta.systemValue)}`
+  }
+  if (meta.source === HABIT_SOURCES.PINNED || meta.source === HABIT_SOURCES.LEARNED) {
+    return `${base}\n${meta.reason}（右键可固定/取消）`
+  }
+  return `${base}\n默认：${formatRarityValueLabel(meta.systemValue)}（右键可固定）`
+}
+
 export function nextPinMode(currentItemPinMode) {
   if (currentItemPinMode === HABIT_PIN_MODES.ALWAYS) return HABIT_PIN_MODES.NEVER
   if (currentItemPinMode === HABIT_PIN_MODES.NEVER) return null
@@ -90,9 +105,12 @@ export const priceCheckHabitUi = Object.freeze({
   AUTO_LEARNABLE_STAT_TYPES,
   HABIT_PIN_MODES,
   HABIT_SOURCES,
+  formatRarityHabitLabel,
+  formatRarityValueLabel,
   formatStateHabitLabel,
   formatStateValueLabel,
   formatStatTypeHabitLabel,
+  makeRarityHabitKey,
   makeStateHabitKey,
   normalizeStatDisplayLabel,
   resolveHabitScope,
@@ -100,6 +118,7 @@ export const priceCheckHabitUi = Object.freeze({
   resolveStatTypeHabitKey,
   formatIdentityTooltip,
   formatPinButtonTitle,
+  formatRarityFilterTooltip,
   formatStateFilterTooltip,
   nextPinMode
 })

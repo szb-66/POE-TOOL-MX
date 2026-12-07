@@ -33,9 +33,23 @@ export const useFeedbackRepliesStore = defineStore('feedbackReplies', () => {
     localStorage.removeItem('feedback.active')
   } catch { /* 存储不可用时仍使用独立的新命名空间。 */ }
   const unread = ref([])
+  const lastRealtimeEvent = ref(null)
+  const activeConversationId = ref('')
   let startupCheckPromise = null
+  let realtimeUnsubscribe = null
+  let realtimeSeq = 0
 
   const unreadCount = computed(() => unread.value.length)
+
+  function matchesFeedbackTarget(item, targetId) {
+    const needle = String(targetId || '')
+    if (!needle || !item) return false
+    return String(item.id || '') === needle || String(item.feedbackId || '') === needle
+  }
+
+  function setActiveConversation(feedbackId) {
+    activeConversationId.value = String(feedbackId || '')
+  }
 
   function loadSeen() {
     const value = readJson(SEEN_KEY, {})
@@ -117,10 +131,111 @@ export const useFeedbackRepliesStore = defineStore('feedbackReplies', () => {
     return startupCheckPromise
   }
 
+  async function handleRealtimeEvent(event, { notify } = {}) {
+    if (!event || typeof event !== 'object') return
+    const type = String(event.type || '')
+    const targetId = String(event.feedbackId || event.id || '')
+    if (!type) return
+
+    const stampedEvent = {
+      ...event,
+      type,
+      feedbackId: targetId,
+      seq: ++realtimeSeq,
+      receivedAt: Date.now()
+    }
+    lastRealtimeEvent.value = stampedEvent
+
+    if (type !== 'feedback_reply' && type !== 'feedback_status') return
+
+    let items = []
+    let listed = false
+    try {
+      const result = await electronApi.feedback.list()
+      if (result?.success && Array.isArray(result.items)) {
+        items = result.items
+        listed = true
+      }
+    } catch {
+      listed = false
+    }
+
+    const matched = listed ? items.find(item => matchesFeedbackTarget(item, targetId)) : null
+    const resolvedId = String(matched?.id || targetId)
+    const isViewingTarget = Boolean(
+      activeConversationId.value && (
+        activeConversationId.value === resolvedId
+        || (matched && matchesFeedbackTarget(matched, activeConversationId.value))
+      )
+    )
+
+    if (listed) {
+      const seen = loadSeen()
+      const activeSet = new Set(loadActive())
+      if (resolvedId && type === 'feedback_reply') activeSet.add(resolvedId)
+
+      const nextUnread = []
+      const nextActive = []
+      for (const item of items) {
+        const id = String(item?.id ?? '')
+        if (!id) continue
+        const count = replyCount(item.adminReplyCount)
+        const seenCount = replyCount(seen[id])
+        const isCurrentTarget = Boolean(matched && id === String(matched.id))
+        if (count > seenCount && !(isCurrentTarget && isViewingTarget)) {
+          nextUnread.push({ id, feedbackId: item.feedbackId, title: item.title })
+        }
+        if (activeSet.has(id)) {
+          if (item.lastMessageAuthor === 'admin' && count <= seenCount && item.status !== 'new' && item.status !== 'in_progress') {
+            continue
+          }
+          nextActive.push(id)
+        }
+      }
+      persistActive(nextActive)
+      unread.value = nextUnread
+    } else if (type === 'feedback_reply' && resolvedId && !isViewingTarget) {
+      if (!unread.value.some(item => item.id === resolvedId)) {
+        unread.value = [...unread.value, { id: resolvedId, feedbackId: targetId, title: '你的反馈' }]
+      }
+    }
+
+    if (type === 'feedback_reply' && !isViewingTarget && typeof notify === 'function') {
+      const notifyItem = matched
+        ? { id: String(matched.id), feedbackId: matched.feedbackId, title: matched.title || '你的反馈' }
+        : (resolvedId ? { id: resolvedId, feedbackId: targetId, title: '你的反馈' } : null)
+      if (notifyItem) notify([notifyItem])
+    }
+  }
+
+  function listenRealtime({ notify } = {}) {
+    if (realtimeUnsubscribe) {
+      try { realtimeUnsubscribe() } catch {}
+      realtimeUnsubscribe = null
+    }
+    const subscribe = electronApi.feedback?.onRealtimeEvent || electronApi.onFeedbackRealtimeEvent
+    if (typeof subscribe !== 'function') return () => {}
+    const dispose = subscribe(event => {
+      void handleRealtimeEvent(event, { notify })
+    })
+    realtimeUnsubscribe = typeof dispose === 'function' ? dispose : null
+    return () => {
+      if (realtimeUnsubscribe) {
+        try { realtimeUnsubscribe() } catch {}
+        realtimeUnsubscribe = null
+      }
+    }
+  }
+
   return {
     unread,
     unreadCount,
+    lastRealtimeEvent,
+    activeConversationId,
+    setActiveConversation,
     startupCheck,
+    listenRealtime,
+    handleRealtimeEvent,
     markSeen,
     reactivate,
     registerSubmitted

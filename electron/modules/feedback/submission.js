@@ -10,7 +10,11 @@ export async function submitFeedbackWithDiagnostics({
 }) {
   let validatedCaptureId = null
   const result = await feedback.submit(input, {
-    buildDiagnostics: async captureId => {
+    buildDiagnostics: async (request = {}) => {
+      const options = typeof request === 'string'
+        ? { captureId: request }
+        : (request && typeof request === 'object' ? request : {})
+      const captureId = options.captureId || null
       if (captureId) {
         validatedCaptureId = captureId
         const capture = await diagnostics?.resolveCapture?.(captureId)
@@ -18,7 +22,13 @@ export async function submitFeedbackWithDiagnostics({
           throw new FeedbackValidationError('FEEDBACK_DIAGNOSTIC_CAPTURE_NOT_FOUND', '诊断会话不存在或已失效，请重新开始诊断')
         }
       }
-      return buildDiagnostics?.(captureId ? { captureId } : {})
+      const payload = {
+        ...(options.tier ? { tier: options.tier } : {}),
+        ...(captureId ? { captureId } : {}),
+        ...(Array.isArray(options.modules) ? { modules: options.modules } : {}),
+        ...(Array.isArray(options.rendererHealth) ? { rendererHealth: options.rendererHealth } : {})
+      }
+      return buildDiagnostics?.(payload)
     },
     onProgress
   })

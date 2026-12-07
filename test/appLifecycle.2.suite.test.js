@@ -1066,8 +1066,9 @@ await (async () => {
   const exportDiagnosticsFile = _m10_exportDiagnosticsFile
   const classifyDiagnosticError = _m10_classifyDiagnosticError
   const classifyDiagnosticStage = _m10_classifyDiagnosticStage
-test('schema v3 诊断快照只接受稳定白名单并保留显示环境', () => {
+test('schema v4 诊断快照只接受稳定白名单并保留显示环境', () => {
   const snapshot = createDiagnosticsSnapshot({
+    tier: 'detailed',
     diagnosticId: '11111111-1111-4111-8111-111111111111',
     appVersion: '1.0.0', electronVersion: '43.0.0', chromiumVersion: '150.0.0', nodeVersion: '24.17.0',
     packaged: true, uptimeSeconds: 12.9, platform: 'win32', release: '10.0.26100', arch: 'x64',
@@ -1086,7 +1087,8 @@ test('schema v3 诊断快照只接受稳定白名单并保留显示环境', () =
       reasonCode: 'process_exit', repeatCount: 2, metadata: { exitCode: 1, secret: 42 }, message: 'private'
     }]
   })
-  assert.equal(snapshot.schemaVersion, 3)
+  assert.equal(snapshot.schemaVersion, 4)
+  assert.equal(snapshot.tier, 'detailed')
   assert.equal(snapshot.diagnosticId, '11111111-1111-4111-8111-111111111111')
   assert.equal(snapshot.application.packaged, true)
   assert.equal(snapshot.application.uptimeSeconds, 12)
@@ -1105,6 +1107,7 @@ test('设备信息只保留兼容性字段且探测失败安全降级', () => {
     queryGpu: () => [{ Name: 'Example GPU', DriverVersion: '32.0.1', PNPDeviceID: 'secret-device-guid' }]
   })
   const snapshot = createDiagnosticsSnapshot({
+    tier: 'detailed',
     device: result.device, deviceAvailability: result.availability,
     context: { mode: 'capture', captureId: '33333333-3333-4333-8333-333333333333', area: 'puzzle',
       symptom: 'wrong_result', status: 'completed', startedAt: '2026-08-14T00:00:00.000Z',

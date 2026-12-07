@@ -41,6 +41,7 @@ const PREVIEW_STATE = {
       crafted: true,
       veiled: false
     },
+    rarityFilter: 'any',
     stateFilters: Object.fromEntries(PRICE_CHECK_STATE_FILTERS.map(({ key }) => [key, 'any'])),
     properties: [
       { id: 'armour', label: '护甲', enabled: true, min: 320, autoSelection: { enabled: true, reason: '高护甲防具核心属性' } },

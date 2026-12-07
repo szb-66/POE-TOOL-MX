@@ -1,15 +1,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STATE_VALUES } from '../../../shared/priceCheckMetadata.js'
+import {
+  PRICE_CHECK_RARITY_VALUES,
+  PRICE_CHECK_STATE_FILTERS,
+  PRICE_CHECK_STATE_VALUES
+} from '../../../shared/priceCheckMetadata.js'
 import {
   AUTO_LEARNABLE_STAT_TYPES,
   HABIT_KINDS,
   HABIT_PIN_MODES,
   formatHabitScopeLabel,
+  formatRarityHabitLabel,
   formatStateHabitLabel,
   formatStatTypeHabitLabel,
+  makeRarityHabitKey,
   makeStateHabitKey,
   normalizeStatDisplayLabel,
+  parseRarityHabitKey,
   parseStateHabitKey,
   resolveHabitScope,
   resolveStatHabitKey,
@@ -29,6 +36,7 @@ const MAX_LEARNED_OTHER_PER_SCOPE = 64
 const MAX_RECENT_SESSIONS = 40
 
 const ALLOWED_STATE_VALUES = new Set(PRICE_CHECK_STATE_VALUES)
+const ALLOWED_RARITY_VALUES = new Set(PRICE_CHECK_RARITY_VALUES)
 const VALID_STATE_KEYS = new Set(PRICE_CHECK_STATE_FILTERS.map(({ key }) => key))
 
 function clamp(value, min, max) {
@@ -45,7 +53,8 @@ function createEmptyBucket() {
     statType: {},
     property: {},
     identity: {},
-    state: {}
+    state: {},
+    rarity: {}
   }
 }
 
@@ -66,8 +75,8 @@ function createEmptyData() {
   }
 }
 
-import { decideLearnedBoolean, decideLearnedStateValue } from './selectionHabitsCore.js'
-export { decideLearnedBoolean, decideLearnedStateValue }
+import { decideLearnedBoolean, decideLearnedRarityValue, decideLearnedStateValue } from './selectionHabitsCore.js'
+export { decideLearnedBoolean, decideLearnedRarityValue, decideLearnedStateValue }
 
 function applyBooleanObservation(previous, enabled, label, now) {
   const prev = previous && typeof previous === 'object' ? previous : null
@@ -87,11 +96,11 @@ function applyBooleanObservation(previous, enabled, label, now) {
   }
 }
 
-function applyStateObservation(previous, value, label, now) {
+function applyOptionObservation(previous, value, label, now, allowedValues) {
   const prev = previous && typeof previous === 'object' ? previous : null
   const prevScores = prev?.scores && typeof prev.scores === 'object' ? prev.scores : {}
   const nextScores = {}
-  for (const candidate of PRICE_CHECK_STATE_VALUES) {
+  for (const candidate of allowedValues) {
     const decayed = (Number(prevScores[candidate]) || 0) * DECAY_FACTOR
     const updated = candidate === value ? decayed + 1 : decayed
     nextScores[candidate] = Math.round(clamp(updated, 0, SCORE_CLAMP) * 1000) / 1000
@@ -111,8 +120,9 @@ function applyStateObservation(previous, value, label, now) {
 
 function sanitizePinEntry(kind, raw) {
   if (!raw || typeof raw !== 'object') return null
-  if (kind === 'state') {
-    const value = ALLOWED_STATE_VALUES.has(raw.value) ? raw.value : null
+  if (kind === 'state' || kind === 'rarity') {
+    const allowed = kind === 'rarity' ? ALLOWED_RARITY_VALUES : ALLOWED_STATE_VALUES
+    const value = allowed.has(raw.value) ? raw.value : null
     if (!value) return null
     return {
       mode: HABIT_PIN_MODES.VALUE,
@@ -131,9 +141,11 @@ function sanitizePinEntry(kind, raw) {
 
 function sanitizeLearnedEntry(kind, raw) {
   if (!raw || typeof raw !== 'object') return null
-  if (kind === 'state') {
-    const lastValue = ALLOWED_STATE_VALUES.has(raw.lastValue) ? raw.lastValue : 'any'
-    const scores = Object.fromEntries(PRICE_CHECK_STATE_VALUES.map((val) => [
+  if (kind === 'state' || kind === 'rarity') {
+    const values = kind === 'rarity' ? PRICE_CHECK_RARITY_VALUES : PRICE_CHECK_STATE_VALUES
+    const allowed = kind === 'rarity' ? ALLOWED_RARITY_VALUES : ALLOWED_STATE_VALUES
+    const lastValue = allowed.has(raw.lastValue) ? raw.lastValue : 'any'
+    const scores = Object.fromEntries(values.map((val) => [
       val,
       Math.round(clamp(Number(raw.scores?.[val]) || 0, 0, SCORE_CLAMP) * 1000) / 1000
     ]))
@@ -219,7 +231,8 @@ function extractSearchObservations(model) {
     statType: new Map(),
     property: new Map(),
     identity: new Map(),
-    state: new Map()
+    state: new Map(),
+    rarity: new Map()
   }
 
   // 1. Stats + statType grouped observation
@@ -320,6 +333,18 @@ function extractSearchObservations(model) {
       value,
       systemValue,
       label: formatStateHabitLabel(habitKey)
+    })
+  }
+
+  // 5. Rarity filter (context-aware by item original rarity)
+  const rarityHabitKey = makeRarityHabitKey(model.item?.rarity)
+  if (rarityHabitKey && ALLOWED_RARITY_VALUES.has(model.rarityFilter)) {
+    const rarityMeta = model.rarityFilterAutoSelection
+    const systemValue = ALLOWED_RARITY_VALUES.has(rarityMeta?.systemValue) ? rarityMeta.systemValue : null
+    observations.rarity.set(rarityHabitKey, {
+      value: model.rarityFilter,
+      systemValue,
+      label: formatRarityHabitLabel(rarityHabitKey)
     })
   }
 
@@ -431,6 +456,17 @@ export class PriceCheckSelectionHabitStore {
         mode: HABIT_PIN_MODES.VALUE,
         value,
         label: safeText(label || formatStateHabitLabel(cleanKey), 140),
+        updatedAt: now
+      }
+    } else if (cleanKind === 'rarity') {
+      const parsed = parseRarityHabitKey(cleanKey)
+      if (!parsed || !ALLOWED_RARITY_VALUES.has(value)) {
+        throw new Error('无效的稀有度过滤固定值')
+      }
+      scope.pins.rarity[cleanKey] = {
+        mode: HABIT_PIN_MODES.VALUE,
+        value,
+        label: safeText(label || formatRarityHabitLabel(cleanKey), 140),
         updatedAt: now
       }
     } else {
@@ -554,7 +590,14 @@ export class PriceCheckSelectionHabitStore {
     for (const [entryKey, obs] of observations.state.entries()) {
       const prev = baseLearned.state[entryKey]
       if (!prev && obs.systemValue != null && obs.value === obs.systemValue) continue
-      baseLearned.state[entryKey] = applyStateObservation(prev, obs.value, obs.label, now)
+      baseLearned.state[entryKey] = applyOptionObservation(prev, obs.value, obs.label, now, PRICE_CHECK_STATE_VALUES)
+      changed = true
+    }
+
+    for (const [entryKey, obs] of observations.rarity.entries()) {
+      const prev = baseLearned.rarity[entryKey]
+      if (!prev && obs.systemValue != null && obs.value === obs.systemValue) continue
+      baseLearned.rarity[entryKey] = applyOptionObservation(prev, obs.value, obs.label, now, PRICE_CHECK_RARITY_VALUES)
       changed = true
     }
 
@@ -565,6 +608,7 @@ export class PriceCheckSelectionHabitStore {
     pruneLearnedBucket(baseLearned.property, MAX_LEARNED_OTHER_PER_SCOPE)
     pruneLearnedBucket(baseLearned.identity, MAX_LEARNED_OTHER_PER_SCOPE)
     pruneLearnedBucket(baseLearned.state, MAX_LEARNED_OTHER_PER_SCOPE)
+    pruneLearnedBucket(baseLearned.rarity, MAX_LEARNED_OTHER_PER_SCOPE)
 
     const scope = this.ensureScope(scopeKey, observations.scope.label)
     scope.learned = baseLearned
@@ -586,12 +630,17 @@ export class PriceCheckSelectionHabitStore {
               key,
               mode: entry.mode,
               value: entry.value ?? null,
-              label: entry.label || (kind === 'statType' ? formatStatTypeHabitLabel(key) : key),
+              label: entry.label || (kind === 'statType'
+                ? formatStatTypeHabitLabel(key)
+                : (kind === 'rarity' ? formatRarityHabitLabel(key) : key)),
               updatedAt: entry.updatedAt || 0
             })
           }
           for (const [key, entry] of Object.entries(scope.learned?.[kind] || {})) {
-            const decision = kind === 'state' ? decideLearnedStateValue(entry) : decideLearnedBoolean(entry)
+            const isOptionKind = kind === 'state' || kind === 'rarity'
+            const decision = kind === 'state'
+              ? decideLearnedStateValue(entry)
+              : (kind === 'rarity' ? decideLearnedRarityValue(entry) : decideLearnedBoolean(entry))
             const active = decision !== null
             // Include active habits and recently accumulating entries (at least 1 sample with non-trivial lean)
             if (!active && (Number(entry.samples) || 0) <= 0) continue
@@ -601,11 +650,13 @@ export class PriceCheckSelectionHabitStore {
               key,
               decision,
               active,
-              score: kind === 'state' ? (entry.scores?.[entry.lastValue] || 0) : (Number(entry.score) || 0),
+              score: isOptionKind ? (entry.scores?.[entry.lastValue] || 0) : (Number(entry.score) || 0),
               streakCount: Number(entry.streakCount) || 0,
-              streakValue: kind === 'state' ? entry.lastValue : entry.streakValue,
+              streakValue: isOptionKind ? entry.lastValue : entry.streakValue,
               samples: Number(entry.samples) || 0,
-              label: entry.label || (kind === 'statType' ? formatStatTypeHabitLabel(key) : key),
+              label: entry.label || (kind === 'statType'
+                ? formatStatTypeHabitLabel(key)
+                : (kind === 'rarity' ? formatRarityHabitLabel(key) : key)),
               updatedAt: entry.updatedAt || 0
             })
           }

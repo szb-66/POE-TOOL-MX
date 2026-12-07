@@ -67070,6 +67070,7 @@
       "key": "official-item-5589",
       "name": "Blood Stasis",
       "baseType": "Blood Stasis",
+      "queryType": "Blood Stasis ",
       "text": "",
       "discriminator": "",
       "category": "monster",

@@ -26,9 +26,34 @@ export function safeCloudError(payload, status) {
     UNAUTHORIZED: '反馈身份已失效，请检查本机身份文件；为保护原会话不会自动创建新身份',
     AUTH_REQUIRED: '反馈身份已失效，请检查本机身份文件；为保护原会话不会自动创建新身份',
     IDENTITY_INVALID: '本机反馈身份文件无效，请恢复原身份文件',
-    FEEDBACK_RATE_LIMITED: '反馈提交过于频繁，请稍后重试'
+    FEEDBACK_INVALID_INPUT: '反馈内容格式有误，请检查标题、描述与联系方式后重试',
+    FEEDBACK_CATEGORY_INVALID: '反馈类型无效，请重新选择',
+    FEEDBACK_TITLE_INVALID: '标题不能为空且不能超过 80 个字符',
+    FEEDBACK_DESCRIPTION_INVALID: '详细描述不能为空且不能超过 2000 个字符',
+    FEEDBACK_CONTACT_INVALID: '联系方式不能超过 200 个字符',
+    FEEDBACK_REPLY_INVALID: '回复内容需为 1–2000 个字符',
+    FEEDBACK_NOT_FOUND: '反馈不存在或无权访问',
+    FEEDBACK_ATTACHMENT_INVALID: '附件信息无效，请重新选择后重试',
+    FEEDBACK_ATTACHMENT_TOO_LARGE: '单个附件不能超过 10MB',
+    FEEDBACK_ATTACHMENT_COUNT: '附件数量超过上限，请减少附件后重试',
+    FEEDBACK_ATTACHMENT_TYPE: '不支持该类型的附件格式',
+    FEEDBACK_ATTACHMENT_UNSAFE: '不允许上传可执行文件或脚本',
+    FEEDBACK_ATTACHMENT_TOTAL: '附件合计大小超过 30MB 上限',
+    FEEDBACK_ATTACHMENT_NOT_FOUND: '附件尚未上传或已过期，请重新提交',
+    FEEDBACK_RATE_LIMITED: '反馈提交过于频繁，请稍后重试',
+    FEEDBACK_REPLY_RATE_LIMITED: '追问发送过于频繁，请稍后重试',
+    RATE_LIMITED: '请求过于频繁，请稍后重试',
+    PAYLOAD_TOO_LARGE: '提交内容或附件体积超出限制',
+    SERVICE_UNAVAILABLE: '反馈服务正在维护或暂不可用，请稍后重试',
+    DATABASE_BUSY: '反馈服务当前繁忙，请稍后重试',
+    TOO_MANY_CONNECTIONS: '实时通知连接数已达上限，将自动重试'
   }
-  return new FeedbackCloudError(code, messages[code] || '反馈服务请求失败，请稍后重试', status)
+  const statusFallbacks = {
+    413: '提交内容或附件体积超出限制',
+    429: '操作过于频繁，请稍后重试',
+    503: '反馈服务正在维护或暂不可用，请稍后重试'
+  }
+  return new FeedbackCloudError(code, messages[code] || statusFallbacks[status] || '反馈服务请求失败，请稍后重试', status)
 }
 
 function validIdentity(value) {

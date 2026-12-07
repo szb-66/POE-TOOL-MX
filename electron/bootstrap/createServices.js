@@ -87,13 +87,16 @@ import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
 import { WindowActivationService } from '../modules/window/activation.js'
 import { DiagnosticEventStore } from '../modules/system/diagnosticEventStore.js'
+import { createPythonLogBuffer, setSharedPythonLogBuffer } from '../modules/system/diagnosticCollectors.js'
 import { ApplicationUpdateService } from '../modules/update/service.js'
 import { InstalledUpdateRepository } from '../modules/update/installedUpdateRepository.js'
 import { FEEDBACK_CONFIG } from '../modules/feedback/config.js'
 import { FeedbackAuthClient } from '../modules/feedback/auth.js'
 import { FeedbackCloudClient } from '../modules/feedback/cloudClient.js'
+import { FeedbackEventStreamClient } from '../modules/feedback/eventStream.js'
 import { FeedbackService } from '../modules/feedback/service.js'
 import { DailyUsageService } from '../modules/dailyUsage/service.js'
+import { PresenceService } from '../modules/presence/service.js'
 import { LoadingFeedbackCoordinator } from '../modules/loadingFeedback/coordinator.js'
 import { LoadingFeedbackOverlayManager } from '../modules/loadingFeedback/overlay.js'
 import { LOADING_FEEDBACK_CHANNEL } from '../../shared/loadingFeedback.js'
@@ -175,10 +178,14 @@ export async function createServices({
     windowActivation: null,
     applicationTray: null,
     diagnosticEvents: null,
+    pythonLogBuffer: null,
+    userDataPath: app.getPath('userData'),
     foregroundWatcher: null,
     applicationUpdate: null,
     feedbackService: null,
+    feedbackEventStream: null,
     dailyUsageService: null,
+    presenceService: null,
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
     chaosAuth: null,
@@ -202,6 +209,9 @@ export async function createServices({
       }
     }
   }
+
+  container.pythonLogBuffer = createPythonLogBuffer({ maxLines: 100 })
+  setSharedPythonLogBuffer(container.pythonLogBuffer)
 
   // Start probing concurrently with independent service setup; no synchronous subprocess on this path.
   const pythonRuntimePending = startupTrace.measure('python-runtime', () => pythonDetector.resolvePythonRuntimeAsync())
@@ -320,11 +330,25 @@ export async function createServices({
     root: path.join(app.getPath('userData'), 'diagnostic-evidence', 'puzzle-recognition')
   })
   container.puzzleFailureEvidence = puzzleFailureEvidence
+  container.feedbackEventStream = new FeedbackEventStreamClient({
+    config: FEEDBACK_CONFIG,
+    auth: feedbackAuth,
+    logger: startupLog,
+    onEvent: payload => {
+      const mainWindow = getMainWindow()
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('feedback:realtime-event', payload)
+      }
+    }
+  })
+  app.once('before-quit', () => container.feedbackEventStream?.stop())
+  app.once('will-quit', () => container.feedbackEventStream?.stop())
   container.feedbackService = new FeedbackService({
     config: FEEDBACK_CONFIG,
     auth: feedbackAuth,
     cloud: new FeedbackCloudClient({ config: FEEDBACK_CONFIG, auth: feedbackAuth }),
     failureEvidence: puzzleFailureEvidence,
+    eventStream: container.feedbackEventStream,
     appVersion: app.getVersion(),
     locale: app.getLocale()
   })
@@ -335,6 +359,11 @@ export async function createServices({
       appVersion: applicationVersion,
       runtimeMode: 'packaged',
       userDataPath: app.getPath('userData')
+    })
+    container.presenceService = new PresenceService({
+      config: FEEDBACK_CONFIG,
+      auth: feedbackAuth,
+      runtimeMode: 'packaged'
     })
   }
 

@@ -15,6 +15,7 @@ import {
 import {
   HABIT_PIN_MODES,
   HABIT_SOURCES,
+  makeRarityHabitKey,
   makeStateHabitKey
 } from '../shared/priceCheckSelectionHabits.js'
 
@@ -430,6 +431,80 @@ test('习惯库文件持久化与损坏 JSON 容错降级', () => {
     const store3 = new PriceCheckSelectionHabitStore({ filePath })
     assert.equal(store3.getSnapshot().totalPins, 0)
     assert.equal(store3.getSnapshot().learningEnabled, true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('稀有度筛选支持右键固定、按物品原稀有度隔离学习以及旧文件加载兼容', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-rarity-habits-'))
+  const filePath = path.join(dir, 'price-check-selection-habits.json')
+  try {
+    const store = new PriceCheckSelectionHabitStore({ filePath })
+    const magicFlask = {
+      category: '药剂',
+      rarity: '魔法',
+      name: '水银药剂',
+      baseName: '水银药剂',
+      level: 85,
+      modifiers: []
+    }
+    const normalFlask = {
+      category: '药剂',
+      rarity: '普通',
+      name: '水银药剂',
+      baseName: '水银药剂',
+      level: 85,
+      modifiers: []
+    }
+
+    // 第 1 次：魔法药剂默认 nonunique，改为 magic 搜索 1 次不立即生效
+    const m1 = createPriceCheckModel(magicFlask, cnCatalog, { initialSelection: 'auto' }, null, store.getProfile())
+    assert.equal(m1.rarityFilter, 'nonunique')
+    m1.rarityFilter = 'magic'
+    store.recordSearch({ sessionId: 'flask-1', model: m1, options: { initialSelection: 'auto' } })
+
+    const m2 = createPriceCheckModel(magicFlask, cnCatalog, { initialSelection: 'auto' }, null, store.getProfile())
+    assert.equal(m2.rarityFilter, 'nonunique')
+    m2.rarityFilter = 'magic'
+    store.recordSearch({ sessionId: 'flask-2', model: m2, options: { initialSelection: 'auto' } })
+
+    // 第 3 次：魔法药剂自动预选 magic，但普通药剂不受影响仍为 nonunique
+    const m3 = createPriceCheckModel(magicFlask, cnCatalog, { initialSelection: 'auto' }, null, store.getProfile())
+    assert.equal(m3.rarityFilter, 'magic')
+    assert.equal(m3.rarityFilterAutoSelection?.source, HABIT_SOURCES.LEARNED)
+    assert.equal(buildOfficialTradeQuery(m3).query.filters.type_filters.filters.rarity.option, 'magic')
+
+    const n1 = createPriceCheckModel(normalFlask, cnCatalog, { initialSelection: 'auto' }, null, store.getProfile())
+    assert.equal(n1.rarityFilter, 'nonunique')
+    assert.equal(n1.rarityFilterAutoSelection?.source, HABIT_SOURCES.SYSTEM)
+
+    // 手动固定优先级高于学习习惯
+    const magicKey = makeRarityHabitKey('魔法')
+    store.setPin({
+      scopeKey: 'flask:regular',
+      kind: 'rarity',
+      key: magicKey,
+      mode: HABIT_PIN_MODES.VALUE,
+      value: 'any'
+    })
+    const m4 = createPriceCheckModel(magicFlask, cnCatalog, { initialSelection: 'auto' }, null, store.getProfile())
+    assert.equal(m4.rarityFilter, 'any')
+    assert.equal(m4.rarityFilterAutoSelection?.source, HABIT_SOURCES.PINNED)
+    assert.equal(buildOfficialTradeQuery(m4).query.filters.type_filters.filters.rarity, undefined)
+
+    // 持久化重载后完整保留，且兼容缺少 rarity 字段的旧习惯文件
+    const reloaded = new PriceCheckSelectionHabitStore({ filePath })
+    const snap = reloaded.getSnapshot()
+    const flaskScope = snap.scopes.find((s) => s.scopeKey === 'flask:regular')
+    assert.equal(flaskScope?.pins.some((p) => p.kind === 'rarity' && p.key === magicKey && p.value === 'any'), true)
+
+    const legacyJson = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    delete legacyJson.scopes['flask:regular'].pins.rarity
+    delete legacyJson.scopes['flask:regular'].learned.rarity
+    fs.writeFileSync(filePath, JSON.stringify(legacyJson), 'utf8')
+    const legacyStore = new PriceCheckSelectionHabitStore({ filePath })
+    assert.equal(legacyStore.getSnapshot().totalPins, 0)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

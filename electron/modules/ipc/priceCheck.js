@@ -5,7 +5,7 @@ import { reportPriceCheckError } from '../priceCheck/errorReport.js'
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerPriceCheckHandlers(service, { feedback = null } = {}) {
+export function registerPriceCheckHandlers(service, { feedback = null, buildDiagnostics = null } = {}) {
   const broadcastCatalog = (snapshot) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated', snapshot)
@@ -69,7 +69,7 @@ export function registerPriceCheckHandlers(service, { feedback = null } = {}) {
   ipcMain.handle('price-check-error-log-delete', invoke((id) => service.deleteErrorLogEntry(String(id || ''))))
   ipcMain.handle('price-check-report-error', async (_event, entryId) => {
     try {
-      return await reportPriceCheckError(service, feedback, entryId)
+      return await reportPriceCheckError(service, feedback, entryId, { buildDiagnostics })
     } catch (error) {
       return {
         success: false,

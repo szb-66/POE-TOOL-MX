@@ -1,7 +1,78 @@
 import { resolveCatalogStat } from '../catalogCore.js'
 import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
 import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
-import { MERCENARY_WARRANT_DISCRIMINATOR, safeText } from './constants.js'
+import { MERCENARY_WARRANT_DISCRIMINATOR, safeQueryIdentityText, safeText } from './constants.js'
+
+const catalogQueryIdentityIndexes = new WeakMap()
+
+function getCatalogQueryIdentityEntries(catalog) {
+  const items = Array.isArray(catalog?.items) ? catalog.items : []
+  if (!catalog || typeof catalog !== 'object' || !items.length) return []
+  const cached = catalogQueryIdentityIndexes.get(catalog)
+  if (cached && cached.itemsRef === items && cached.itemsLength === items.length) {
+    return cached.entries
+  }
+  const entries = items.filter((entry) => (
+    (typeof entry?.queryName === 'string' && entry.queryName.trim()) ||
+    (typeof entry?.queryType === 'string' && entry.queryType.trim())
+  ))
+  catalogQueryIdentityIndexes.set(catalog, { itemsRef: items, itemsLength: items.length, entries })
+  return entries
+}
+
+export function resolveCatalogQueryIdentity(catalog, { name = '', type = '', discriminator = '', category = '' } = {}) {
+  const normalizedName = safeText(name)
+  const normalizedType = safeText(type)
+  const normalizedDisc = safeText(discriminator)
+  const categoryFamily = safeText(category).split('.')[0]
+  if ((!normalizedName && !normalizedType) || !catalog?.items?.length) {
+    return { queryName: '', queryType: '' }
+  }
+  const entries = getCatalogQueryIdentityEntries(catalog)
+  if (!entries.length) return { queryName: '', queryType: '' }
+
+  const pickUniqueValue = (matches, field, expectedTrimmed) => {
+    if (!expectedTrimmed || !matches.length) return ''
+    const narrowed = matches.length > 1 && categoryFamily
+      ? matches.filter((entry) => safeText(entry.category) === categoryFamily)
+      : matches
+    const pool = narrowed.length ? narrowed : matches
+    const values = [...new Set(
+      pool
+        .map((entry) => safeQueryIdentityText(entry[field]))
+        .filter((value) => value && value.trim() === expectedTrimmed)
+    )]
+    return values.length === 1 ? values[0] : ''
+  }
+
+  let matches = []
+  if (normalizedName) {
+    matches = entries.filter((entry) => (
+      entry.unique === true &&
+      safeText(entry.name) === normalizedName &&
+      (!normalizedType || safeText(entry.baseType || entry.type) === normalizedType) &&
+      safeText(entry.discriminator) === normalizedDisc
+    ))
+    if (!matches.length && normalizedType) {
+      matches = entries.filter((entry) => (
+        entry.unique === true &&
+        safeText(entry.name) === normalizedName &&
+        safeText(entry.discriminator) === normalizedDisc
+      ))
+    }
+  } else {
+    matches = entries.filter((entry) => (
+      entry.unique !== true &&
+      safeText(entry.baseType || entry.type) === normalizedType &&
+      safeText(entry.discriminator) === normalizedDisc
+    ))
+  }
+
+  return {
+    queryName: pickUniqueValue(matches, 'queryName', normalizedName),
+    queryType: pickUniqueValue(matches, 'queryType', normalizedType)
+  }
+}
 
 export function resolveNonUniqueBaseType(item, catalog) {
   const fallback = safeText(item.baseName || item.name)
@@ -203,10 +274,18 @@ export function resolveUnidentifiedUnique(model, catalog) {
   }
   candidates.sort((a, b) => Number(a.legacy) - Number(b.legacy) || a.name.localeCompare(b.name, 'zh-CN'))
   if (candidates.length === 1) {
+    const queryIdentity = resolveCatalogQueryIdentity(catalog, {
+      name: candidates[0].name,
+      type: candidates[0].baseType,
+      discriminator: model.identity?.discriminator,
+      category: model.identity?.category
+    })
     model.identity = {
       ...model.identity,
       name: candidates[0].name,
       type: candidates[0].baseType,
+      ...(queryIdentity.queryName ? { queryName: queryIdentity.queryName } : {}),
+      ...(queryIdentity.queryType ? { queryType: queryIdentity.queryType } : {}),
       nameEnabled: true
     }
     model.identityResolution = { required: false, baseType, candidates }

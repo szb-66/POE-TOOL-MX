@@ -2,13 +2,14 @@ import { createAwakenedTradeRequest } from '../awakenedTrade.js'
 import {
   PRICE_CHECK_STATE_FILTERS,
   resolvePriceCheckCategory,
+  sanitizePriceCheckRarityFilter,
   sanitizePriceCheckStateFilters
 } from '../../../../shared/priceCheckMetadata.js'
 import {
   IDENTITY_DISCRIMINATORS,
-  NON_UNIQUE_RARITIES,
   PROPERTY_IDS,
   defaultDiscriminatorForIdentity,
+  safeQueryIdentityText,
   safeText
 } from './constants.js'
 
@@ -21,6 +22,17 @@ export function buildOfficialTradeQuery(model, options = {}) {
   const nameEnabled = model.identity.nameEnabled !== false
   if (!nameEnabled && !officialCategory) throw new Error('物品大类无法识别，不能取消具体名称')
   const stateFilters = sanitizePriceCheckStateFilters(model.stateFilters, model.facts)
+  const rarityFilter = sanitizePriceCheckRarityFilter(model.rarityFilter, {
+    rarity: safeText(model.item.rarity).replace(/\s/g, ''),
+    category: officialCategory?.category || '',
+    hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
+  })
+  const normalizedName = safeText(model.identity.name)
+  const normalizedType = safeText(model.identity.type)
+  const rawQueryName = safeQueryIdentityText(model.identity.queryName)
+  const rawQueryType = safeQueryIdentityText(model.identity.queryType)
+  const effectiveName = rawQueryName && rawQueryName.trim() === normalizedName ? rawQueryName : normalizedName
+  const effectiveType = rawQueryType && rawQueryType.trim() === normalizedType ? rawQueryType : normalizedType
   const filters = {
     trade: {
       offline: options.status === 'any',
@@ -29,15 +41,13 @@ export function buildOfficialTradeQuery(model, options = {}) {
       listed: options.listed && options.listed !== 'any' ? safeText(options.listed, 24) : undefined,
       collapse: options.collapseListings === true
     },
-    name: (nameEnabled || model.identityPrecision?.allowNameOnly) && model.identity.name ? safeText(model.identity.name) : undefined,
-    baseType: !model.identityPrecision?.allowNameOnly && nameEnabled && model.identity.type ? safeText(model.identity.type) : undefined,
+    name: (nameEnabled || model.identityPrecision?.allowNameOnly) && effectiveName ? effectiveName : undefined,
+    baseType: !model.identityPrecision?.allowNameOnly && nameEnabled && effectiveType ? effectiveType : undefined,
     discriminator: IDENTITY_DISCRIMINATORS.has(model.identity.discriminator)
       ? model.identity.discriminator
       : defaultDiscriminatorForIdentity(officialCategory, model.identity.type),
     category: officialCategory?.category,
-    rarity: model.item.rarity === '传奇' && IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
-      ? 'unique'
-      : (NON_UNIQUE_RARITIES.has(model.item.rarity) ? 'nonunique' : undefined),
+    rarity: rarityFilter !== 'any' ? rarityFilter : undefined,
     stateFilters: Object.fromEntries(PRICE_CHECK_STATE_FILTERS.map(({ key, officialKey }) => [officialKey, stateFilters[key]]))
   }
   for (const property of model.properties || []) {

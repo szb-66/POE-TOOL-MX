@@ -306,3 +306,41 @@ export function buildPriceCheckFeedbackDraft(entry = {}, fallbackRules = null, c
     rules
   }
 }
+
+export function buildPriceCheckErrorContext(entry = {}, fallbackRules = null, context = {}) {
+  const safeEntry = entry && typeof entry === 'object' ? entry : {}
+  const safeContext = context && typeof context === 'object' ? context : {}
+  const rules = normalizeAnalysisRulesInfo(safeEntry.rules) || normalizeAnalysisRulesInfo(fallbackRules)
+  return {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    appVersion: text(safeContext.appVersion || safeEntry.appVersion, 'unknown'),
+    server: text(safeContext.server || safeEntry.server, 'unknown'),
+    entry: {
+      id: text(safeEntry.id),
+      timestamp: text(safeEntry.timestamp),
+      stage: text(safeEntry.stage),
+      stageLabel: text(safeEntry.stageLabel),
+      code: text(safeEntry.code, 'PRICE_CHECK_FAILED'),
+      failureCode: text(safeEntry.failureCode),
+      configurationIssueId: text(safeEntry.configurationIssueId),
+      message: text(safeEntry.message, '查价失败'),
+      league: text(safeEntry.league),
+      source: text(safeEntry.source),
+      repeatCount: Number(safeEntry.repeatCount) > 0 ? Number(safeEntry.repeatCount) : 1,
+      itemName: text(safeEntry.itemName),
+      itemRarity: text(safeEntry.itemRarity),
+      itemCategory: text(safeEntry.itemCategory),
+      itemBaseType: text(safeEntry.itemBaseType),
+      itemText: text(safeEntry.itemText),
+      rules,
+      catalog: safeEntry.catalog || null,
+      options: safeEntry.options || null,
+      item: safeEntry.item || null,
+      model: safeEntry.model || null,
+      query: safeEntry.query || null,
+      details: safeEntry.details || null,
+      stack: text(safeEntry.stack)
+    }
+  }
+}

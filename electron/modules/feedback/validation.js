@@ -6,6 +6,20 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 export const MAX_TOTAL_BYTES = 30 * 1024 * 1024
 
 export const FEEDBACK_CATEGORIES = new Set(['bug', 'operation', 'data', 'suggestion', 'other'])
+export const DIAGNOSTIC_TIERS = new Set(['basic', 'detailed'])
+export const REPLY_DIAGNOSTIC_TIERS = new Set(['none', 'basic', 'detailed'])
+export const PREVIEW_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+export const TEXT_ATTACHMENT_MIME_TYPES = new Set(['text/plain', 'application/json', 'text/markdown'])
+
+const EXTENSION_BY_MIME = Object.freeze({
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'text/plain': '.txt',
+  'application/json': '.json',
+  'text/markdown': '.md'
+})
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -32,6 +46,14 @@ export class FeedbackValidationError extends Error {
 
 function textLength(value) {
   return [...String(value || '').trim()].length
+}
+
+export function isImageMimeType(mimeType) {
+  return PREVIEW_IMAGE_MIME_TYPES.has(String(mimeType || '').split(';')[0].trim().toLowerCase())
+}
+
+export function normalizeMimeType(mimeType) {
+  return String(mimeType || '').split(';')[0].trim().toLowerCase()
 }
 
 export function validateFeedbackInput(input = {}) {
@@ -63,11 +85,34 @@ export function validateFeedbackInput(input = {}) {
   return { category, title, description, contact: contact || null }
 }
 
+export function resolveSubmitDiagnosticTier(input = {}) {
+  const captureId = input?.diagnosticCaptureId
+  if (typeof captureId === 'string' && captureId.trim()) return 'detailed'
+  const rawTier = input?.diagnosticTier
+  if (rawTier === 'detailed') return 'detailed'
+  if (rawTier === 'basic') return 'basic'
+  if (rawTier === undefined || rawTier === null || rawTier === '') {
+    if (input?.includeDiagnostics === true) return 'detailed'
+    return 'basic'
+  }
+  return 'basic'
+}
+
+export function resolveReplyDiagnosticTier(input = {}) {
+  const rawTier = input?.diagnosticTier
+  if (rawTier === undefined || rawTier === null || rawTier === '') return 'none'
+  const normalized = String(rawTier).trim().toLowerCase()
+  if (!REPLY_DIAGNOSTIC_TIERS.has(normalized)) {
+    throw new FeedbackValidationError('FEEDBACK_DIAGNOSTIC_TIER_INVALID', '追问诊断级别参数无效')
+  }
+  return normalized
+}
+
 export function validateDiagnosticCaptureInput(input = {}) {
   const captureId = input?.diagnosticCaptureId
   if (captureId === undefined || captureId === null || captureId === '') return null
-  if (input.includeDiagnostics !== true) {
-    throw new FeedbackValidationError('FEEDBACK_DIAGNOSTIC_CAPTURE_REQUIRES_CONSENT', '诊断会话只能在附带脱敏诊断时提交')
+  if (input.includeDiagnostics === false || input.diagnosticTier === 'basic' || input.diagnosticTier === 'none') {
+    throw new FeedbackValidationError('FEEDBACK_DIAGNOSTIC_CAPTURE_REQUIRES_CONSENT', '诊断会话只能在附带详细脱敏诊断时提交')
   }
   if (typeof captureId !== 'string' || !UUID_PATTERN.test(captureId)) {
     throw new FeedbackValidationError('FEEDBACK_DIAGNOSTIC_CAPTURE_INVALID', '诊断会话标识无效，请重新开始诊断')
@@ -97,6 +142,32 @@ export function sanitizeAttachmentName(fileName) {
     .replace(/^[._-]+|[._-]+$/g, '')
     .slice(0, 80)
   return `${stem || 'attachment'}${extension}`
+}
+
+export function normalizeBufferAttachmentMeta({ name, mimeType, defaultStem = 'attachment' } = {}) {
+  const normalizedMime = normalizeMimeType(mimeType)
+  const expectedExt = EXTENSION_BY_MIME[normalizedMime]
+  if (!expectedExt) {
+    throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TYPE', '该文件类型不支持上传')
+  }
+  const rawBase = path.basename(String(name || '').trim())
+  const existingExt = path.extname(rawBase).toLowerCase()
+  if (existingExt && DANGEROUS_EXTENSIONS.has(existingExt)) {
+    throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_UNSAFE', '不允许上传可执行文件或脚本')
+  }
+  let displayName = rawBase
+  if (!displayName) {
+    displayName = `${defaultStem}${expectedExt}`
+  } else if (!existingExt || MIME_BY_EXTENSION[existingExt] !== normalizedMime) {
+    const stem = existingExt ? displayName.slice(0, displayName.length - existingExt.length) : displayName
+    displayName = `${stem || defaultStem}${expectedExt}`
+  }
+  attachmentMimeType(displayName)
+  return {
+    name: displayName,
+    safeName: sanitizeAttachmentName(displayName),
+    mimeType: normalizedMime
+  }
 }
 
 export function assertAttachmentSize(size) {
@@ -133,6 +204,30 @@ export function assertSafeFileHeader(buffer) {
   if (unsafe) throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_UNSAFE', '不允许上传可执行文件或脚本')
 }
 
+export function assertValidImageMagic(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+    throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TYPE', '图片内容无效或已损坏')
+  }
+  const mime = normalizeMimeType(mimeType)
+  let valid = false
+  if (mime === 'image/png') {
+    valid = buffer.length >= 8 &&
+      buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
+      buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+  } else if (mime === 'image/jpeg') {
+    valid = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+  } else if (mime === 'image/gif') {
+    valid = buffer.subarray(0, 4).toString('ascii') === 'GIF8'
+  } else if (mime === 'image/webp') {
+    valid = buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  }
+  if (!valid) {
+    throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TYPE', '图片文件头校验失败，请检查文件格式')
+  }
+}
+
 export function createFeedbackId(date = new Date(), random = randomBytes(4).toString('hex').toUpperCase()) {
   const day = date.toISOString().slice(0, 10).replaceAll('-', '')
   return `FB-${day}-${String(random).replace(/[^A-Z0-9]/gi, '').slice(0, 8).toUpperCase().padEnd(8, '0')}`
@@ -147,13 +242,11 @@ export function createObjectKey({ uid, feedbackId, fileName, id = randomBytes(8)
 }
 
 export function validatePuzzleEvidenceReferenceInput(input = {}) {
+  if (input?.includePuzzleEvidence !== true) return null
   const referenceId = input?.puzzleFailureEvidenceId
   if (referenceId === undefined || referenceId === null || referenceId === '') return null
-  if (input.includeDiagnostics !== true) {
-    throw new FeedbackValidationError('FEEDBACK_EVIDENCE_REQUIRES_CONSENT', '海图识别失败证据只能在附带诊断时提交')
-  }
   if (typeof referenceId !== 'string' || !UUID_PATTERN.test(referenceId)) {
-    throw new FeedbackValidationError('FEEDBACK_EVIDENCE_UNAVAILABLE', '海图识别失败证据已失效，请重新复现或关闭附带诊断')
+    throw new FeedbackValidationError('FEEDBACK_EVIDENCE_UNAVAILABLE', '海图识别失败证据已失效，请重新复现或取消勾选海图证据')
   }
   return referenceId.toLowerCase()
 }
@@ -170,7 +263,8 @@ export function validateFeedbackReply(input = {}) {
   if (length < 1 || length > 2000) throw new FeedbackValidationError('FEEDBACK_REPLY_INVALID', '回复内容需为 1–2000 个字符')
   const feedbackId = String(input.feedbackId || '').toLowerCase()
   if (!UUID_PATTERN.test(feedbackId)) throw new FeedbackValidationError('FEEDBACK_NOT_FOUND', '反馈不存在或无权访问')
-  return { feedbackId, clientMessageId, body }
+  const diagnosticTier = resolveReplyDiagnosticTier(input)
+  return { feedbackId, clientMessageId, body, diagnosticTier }
 }
 
 export function formatAttachmentSize(bytes) {

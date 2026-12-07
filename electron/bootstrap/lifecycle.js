@@ -108,6 +108,7 @@ export function createApplicationLifecycle({
     await settleCleanupPhase([
       () => services?.marketLocalization?.shutdown(),
       () => services?.dailyUsageService?.stop(),
+      () => services?.presenceService?.stop(),
       () => services?.applicationTray?.dispose(),
       () => services?.chaosRecipeService?.automation?.cleanup(),
       () => services?.stashPickup?.cleanup(),

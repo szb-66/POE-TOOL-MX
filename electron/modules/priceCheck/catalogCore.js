@@ -217,21 +217,32 @@ export function applyCatalogPatch(baseCatalog, patch) {
       const existingById = itemIdentityIndex.get(identity)
       const rawKey = compact(raw.key)
       const existingByKey = rawKey ? itemKeyIndex.get(rawKey) : undefined
-      const key = rawKey || `patch-item-${items.length + 1}-${baseType}`
+      const existingIdx = existingByKey != null ? existingByKey : existingById
+      const existing = existingIdx != null ? items[existingIdx] : null
+      const key = existingByKey != null
+        ? rawKey
+        : (existingById != null ? existing.key : (rawKey || `patch-item-${items.length + 1}-${baseType}`))
+      const queryName = typeof raw.queryName === 'string' && compact(raw.queryName) ? raw.queryName : ''
+      const queryType = typeof raw.queryType === 'string' && compact(raw.queryType) ? raw.queryType : ''
+      const rawCategory = compact(raw.category)
       const record = {
         ...raw,
         key,
         name,
         baseType,
-        text: compact(raw.text || (unique ? `${name} ${baseType}` : baseType)),
+        text: raw.text != null
+          ? compact(raw.text)
+          : (existing ? existing.text : compact(unique ? `${name} ${baseType}` : baseType)),
         discriminator,
-        category: compact(raw.category),
+        category: rawCategory || existing?.category || '',
         unique
       }
-      if (existingByKey != null) {
-        items[existingByKey] = { ...items[existingByKey], ...record }
-      } else if (existingById != null) {
-        items[existingById] = { ...items[existingById], ...record, key: items[existingById].key }
+      if (queryName) record.queryName = queryName
+      else delete record.queryName
+      if (queryType) record.queryType = queryType
+      else delete record.queryType
+      if (existingIdx != null) {
+        items[existingIdx] = { ...existing, ...record }
       } else {
         const idx = items.length
         items.push(record)
@@ -486,6 +497,12 @@ export function validateTradeCatalog(catalog) {
   assertUnique(catalog.items.map((entry) => compact(entry.key || `${entry.name}:${entry.baseType || entry.type || ''}:${entry.discriminator || ''}`)), '物品键')
   for (const entry of catalog.items) {
     if (!compact(entry.name) || !compact(entry.baseType || entry.type)) throw new Error('交易目录物品缺少名称或底材')
+    if (entry.queryName != null && (typeof entry.queryName !== 'string' || !compact(entry.queryName))) {
+      throw new Error(`交易目录物品 ${entry.key} 的官方查询名称无效`)
+    }
+    if (entry.queryType != null && (typeof entry.queryType !== 'string' || !compact(entry.queryType))) {
+      throw new Error(`交易目录物品 ${entry.key} 的官方查询底材无效`)
+    }
     if (entry.aliases != null && (!Array.isArray(entry.aliases) || entry.aliases.some((alias) => !compact(alias)))) {
       throw new Error(`交易目录物品 ${entry.key} 的别名无效`)
     }
@@ -656,9 +673,11 @@ function officialItems(payload, uniqueItemCatalog = null) {
   for (const group of payload.result) {
     const category = compact(group?.id)
     for (const entry of group?.entries || []) {
-      const baseType = compact(entry?.type)
+      const rawBaseType = typeof entry?.type === 'string' ? entry.type : ''
+      const baseType = compact(rawBaseType)
       const unique = entry?.flags?.unique === true
-      const name = compact(entry?.name) || (unique ? '' : baseType)
+      const rawName = typeof entry?.name === 'string' ? entry.name : ''
+      const name = compact(rawName) || (unique ? '' : baseType)
       if (!name || !baseType) continue
       const discriminator = compact(entry?.disc)
       const identity = `${unique ? 'unique' : 'base'}\u0000${name}\u0000${baseType}\u0000${discriminator}`
@@ -668,6 +687,8 @@ function officialItems(payload, uniqueItemCatalog = null) {
         key: `official-item-${items.length + 1}`,
         name,
         baseType,
+        ...(rawName && rawName !== name ? { queryName: rawName } : {}),
+        ...(rawBaseType && rawBaseType !== baseType ? { queryType: rawBaseType } : {}),
         text: compact(entry?.text),
         discriminator,
         category,

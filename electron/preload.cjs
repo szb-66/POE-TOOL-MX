@@ -100,6 +100,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateGameWindowProcessNames: (processNames) => ipcRenderer.invoke('system-update-game-window-process-names', processNames),
   getStartupHealth: () => ipcRenderer.invoke('system-get-startup-health'),
   getDiagnostics: (payload) => ipcRenderer.invoke('system-get-diagnostics', payload),
+  previewDiagnostics: (payload) => ipcRenderer.invoke('system-preview-diagnostics', payload),
   exportDiagnostics: (payload) => ipcRenderer.invoke('system-export-diagnostics', payload),
   recordDiagnosticEvent: (event) => ipcRenderer.invoke('system-record-diagnostic-event', event),
   startDiagnosticCapture: (input) => ipcRenderer.invoke('system-diagnostic-capture-start', input),
@@ -107,6 +108,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   finishDiagnosticCapture: (input) => ipcRenderer.invoke('system-diagnostic-capture-finish', input),
   cancelDiagnosticCapture: (input) => ipcRenderer.invoke('system-diagnostic-capture-cancel', input),
   pickFeedbackAttachments: () => ipcRenderer.invoke('feedback:pick-attachments'),
+  addFeedbackClipboardImage: (payload) => ipcRenderer.invoke('feedback:add-clipboard-image', payload),
+  registerFeedbackDroppedFiles: (filePaths) => ipcRenderer.invoke('feedback:register-dropped-files', filePaths),
+  addFeedbackTextAttachment: (payload) => ipcRenderer.invoke('feedback:add-text-attachment', payload),
+  previewFeedbackAttachment: (payload) => ipcRenderer.invoke('feedback:preview-attachment', payload),
   submitFeedback: (input) => ipcRenderer.invoke('feedback:submit', input),
   getPuzzleFailureEvidenceSummary: () => ipcRenderer.invoke('feedback:puzzle-evidence-summary'),
   discardPuzzleFailureEvidence: (referenceId) => ipcRenderer.invoke('feedback:puzzle-evidence-discard', referenceId),
@@ -118,6 +123,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, progress) => callback(progress)
     ipcRenderer.on('feedback:progress', listener)
     return () => ipcRenderer.removeListener('feedback:progress', listener)
+  },
+  onFeedbackRealtimeEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('feedback:realtime-event', listener)
+    return () => ipcRenderer.removeListener('feedback:realtime-event', listener)
   },
   analysisRules: {
     getStatus: () => ipcRenderer.invoke('analysis-rules:get-status'),

@@ -85,6 +85,11 @@ export const OPTION_VALUES = Object.freeze({
 const catalogStatRefIndexes = new WeakMap()
 
 export const safeText = (value, max = 180) => String(value || '').trim().slice(0, max)
+export const safeQueryIdentityText = (value, max = 180) => {
+  if (typeof value !== 'string') return ''
+  const cleaned = value.replace(/[\r\n\0]/g, '').slice(0, max)
+  return cleaned.trim() ? cleaned : ''
+}
 export const tradeStatText = (value) => stripFixedValueAnnotation(value).trim()
 export const normalizeValueMultiplier = (value) => value === -1 ? -1 : 1
 

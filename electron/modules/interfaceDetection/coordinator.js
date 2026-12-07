@@ -11,6 +11,7 @@ import {
 
 import { InterfaceTitleRegistry } from './titleRegistry.js'
 import { createDetectionProcessDiagnostics } from './processDiagnostics.js'
+import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver'])
@@ -75,10 +76,11 @@ function stableConfig(config = {}) {
 }
 
 export class InterfaceDetectionCoordinator {
-  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '' } = {}) {
+  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.logger = logger
+    this.pythonLogBuffer = pythonLogBuffer
     this.childDiagnostics = new WeakMap()
     this.child = null
     this.consumers = new Set()
@@ -400,6 +402,12 @@ export class InterfaceDetectionCoordinator {
         })
       } else if (event.event === 'detection-error') {
         terminalReason = event.reason || '检测器报告错误'
+        try {
+          ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.(
+            'interface-detection',
+            `detection-error: ${event.failureCode || ''} ${terminalReason}`
+          )
+        } catch { /* ignore */ }
         diagnostic.record({
           phase: 'interface-detection-error',
           outcome: 'warning',
@@ -415,10 +423,19 @@ export class InterfaceDetectionCoordinator {
     }, (line) => console.log('[公共界面检测]', line)))
     child.stderr.on('data', (data) => {
       stderr = `${stderr}${String(data)}`.slice(-4000)
+      try {
+        ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.('interface-detection', data)
+      } catch { /* ignore */ }
       console.error('[公共界面检测]', String(data).trim())
     })
     child.on('error', (error) => {
       spawnError = error.message
+      try {
+        ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.(
+          'interface-detection',
+          `process-error: ${error?.message || error}`
+        )
+      } catch { /* ignore */ }
       diagnostic.record({ phase: 'interface-detection-error', outcome: 'failed', reasonCode: 'process_error', error })
       console.error('[公共界面检测] 进程错误:', error)
     })
@@ -427,6 +444,14 @@ export class InterfaceDetectionCoordinator {
       if (this.child !== child) return
       this.child = null
       const reason = code === 0 ? 'process-ended' : (terminalReason || describeDetectionExit({ code, stderr, spawnError }))
+      if (code !== 0) {
+        try {
+          ;(this.pythonLogBuffer || getSharedPythonLogBuffer())?.push?.(
+            'interface-detection',
+            `process-exit: code=${code} reason=${reason}`
+          )
+        } catch { /* ignore */ }
+      }
       console.error(`[公共界面检测] 检测进程意外退出 code=${code} stderr=${stderr.slice(-600).trim() || '(空)'}`)
       diagnostic.record({
         phase: 'interface-detection-exit',

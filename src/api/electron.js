@@ -93,6 +93,7 @@ const mockApi = {
     updateGameWindowProcessNames: (processNames) => Promise.resolve({ success: true, processNames }),
     getStartupHealth: () => Promise.resolve({ checkedAt: new Date().toISOString(), items: [] }),
     getDiagnostics: () => Promise.resolve(null),
+    previewDiagnostics: () => Promise.resolve({ success: false, snapshot: null, summary: null, byteLength: 0, error: '仅 Electron 客户端支持诊断预览' }),
     exportDiagnostics: () => Promise.resolve({ success: false, canceled: true }),
     recordDiagnosticEvent: () => Promise.resolve({ recorded: false }),
     startDiagnosticCapture: () => Promise.resolve({ success: false }),
@@ -102,6 +103,10 @@ const mockApi = {
   },
   feedback: {
     pickAttachments: () => Promise.resolve({ success: false, canceled: false, attachments: [], error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
+    addClipboardImage: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持粘贴图片附件', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
+    registerDroppedFiles: () => Promise.resolve({ success: false, attachments: [], error: '仅 Electron 客户端支持拖拽文件附件', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
+    addTextAttachment: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持文本附件', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
+    previewAttachment: () => Promise.resolve({ success: false, dataUrl: '', error: '仅 Electron 客户端支持附件预览', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     submit: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     getPuzzleEvidenceSummary: () => Promise.resolve({ success: true, evidence: null }),
     discardPuzzleEvidence: () => Promise.resolve({ success: true, cleared: false }),
@@ -110,7 +115,8 @@ const mockApi = {
     pickReplyAttachments: () => Promise.resolve({ success: false, canceled: false, attachments: [], error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     reply: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持问题反馈', errorCode: 'FEEDBACK_SERVICE_UNAVAILABLE' }),
     onProgress: () => () => {},
-    onReplyProgress: () => () => {}
+    onReplyProgress: () => () => {},
+    onRealtimeEvent: () => () => {}
   },
   analysisRules: {
     getStatus: () => Promise.resolve({
@@ -573,6 +579,7 @@ export const electronApi = isElectron ? {
     updateGameWindowProcessNames: (processNames) => window.electronAPI.updateGameWindowProcessNames?.(craftingIpcPayload(processNames)),
     getStartupHealth: () => window.electronAPI.getStartupHealth?.(),
     getDiagnostics: (payload) => window.electronAPI.getDiagnostics?.(craftingIpcPayload(payload)),
+    previewDiagnostics: (payload) => window.electronAPI.previewDiagnostics?.(craftingIpcPayload(payload)),
     exportDiagnostics: (payload) => window.electronAPI.exportDiagnostics?.(craftingIpcPayload(payload)),
     recordDiagnosticEvent: (event) => window.electronAPI.recordDiagnosticEvent?.(craftingIpcPayload(event)),
     startDiagnosticCapture: (input) => window.electronAPI.startDiagnosticCapture?.(craftingIpcPayload(input)),
@@ -582,6 +589,10 @@ export const electronApi = isElectron ? {
   },
   feedback: {
     pickAttachments: () => window.electronAPI.pickFeedbackAttachments?.(),
+    addClipboardImage: (input) => window.electronAPI.addFeedbackClipboardImage?.(craftingIpcPayload(input)),
+    registerDroppedFiles: (filePaths) => window.electronAPI.registerFeedbackDroppedFiles?.(craftingIpcPayload(filePaths)),
+    addTextAttachment: (input) => window.electronAPI.addFeedbackTextAttachment?.(craftingIpcPayload(input)),
+    previewAttachment: (input) => window.electronAPI.previewFeedbackAttachment?.(craftingIpcPayload(input)),
     submit: (input) => window.electronAPI.submitFeedback?.(craftingIpcPayload(input)),
     getPuzzleEvidenceSummary: () => window.electronAPI.getPuzzleFailureEvidenceSummary?.(),
     discardPuzzleEvidence: (referenceId) => window.electronAPI.discardPuzzleFailureEvidence?.(String(referenceId || '')),
@@ -590,7 +601,8 @@ export const electronApi = isElectron ? {
     pickReplyAttachments: () => window.electronAPI.pickFeedbackReplyAttachments?.(),
     reply: (input) => window.electronAPI.replyFeedback?.(craftingIpcPayload(input)),
     onProgress: (callback) => window.electronAPI.onFeedbackProgress?.(callback) || (() => {}),
-    onReplyProgress: (callback) => window.electronAPI.onFeedbackReplyProgress?.(callback) || (() => {})
+    onReplyProgress: (callback) => window.electronAPI.onFeedbackReplyProgress?.(callback) || (() => {}),
+    onRealtimeEvent: (callback) => window.electronAPI.onFeedbackRealtimeEvent?.(callback) || (() => {})
   },
   analysisRules: {
     getStatus: () => window.electronAPI.analysisRules?.getStatus?.(),
@@ -993,3 +1005,10 @@ export const electronApi = isElectron ? {
 
 // 通用账号入口；旧属性保留供当前版本内部兼容。
 electronApi.poeAccount = electronApi.poeCnAccount
+// 诊断预览与反馈新能力顶层便捷入口（同时保留在 system / feedback 命名空间下）
+electronApi.previewDiagnostics = (payload) => electronApi.system.previewDiagnostics(payload)
+electronApi.addFeedbackClipboardImage = (input) => electronApi.feedback.addClipboardImage(input)
+electronApi.registerFeedbackDroppedFiles = (filePaths) => electronApi.feedback.registerDroppedFiles(filePaths)
+electronApi.addFeedbackTextAttachment = (input) => electronApi.feedback.addTextAttachment(input)
+electronApi.previewFeedbackAttachment = (input) => electronApi.feedback.previewAttachment(input)
+electronApi.onFeedbackRealtimeEvent = (callback) => electronApi.feedback.onRealtimeEvent(callback)

@@ -101,6 +101,21 @@
                     <el-option label="固定：否" value="false" />
                   </el-select>
                 </template>
+                <template v-else-if="item.kind === 'rarity'">
+                  <el-select
+                    :model-value="item.value"
+                    size="small"
+                    class="state-pin-select"
+                    @change="(val) => handleChangeRarityPin(item, val)"
+                  >
+                    <el-option
+                      v-for="option in rarityOptions"
+                      :key="option.value"
+                      :label="`固定：${option.label}`"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </template>
                 <template v-else>
                   <el-button
                     size="small"
@@ -147,7 +162,10 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePriceCheckStore } from '@/stores/priceCheck'
-import { HABIT_PIN_MODES, formatStateValueLabel } from '../../../shared/priceCheckSelectionHabits.js'
+import { PRICE_CHECK_RARITY_OPTIONS } from '../../../shared/priceCheckMetadata.js'
+import { HABIT_PIN_MODES, formatRarityValueLabel, formatStateValueLabel } from '../../../shared/priceCheckSelectionHabits.js'
+
+const rarityOptions = PRICE_CHECK_RARITY_OPTIONS
 
 const store = usePriceCheckStore()
 const selectedScopeKey = ref('')
@@ -176,7 +194,8 @@ function kindLabel(kind) {
     statType: '词缀类型',
     property: '物品属性',
     identity: '底材名称',
-    state: '状态过滤'
+    state: '状态过滤',
+    rarity: '稀有度'
   })[kind] || kind
 }
 
@@ -186,19 +205,24 @@ function kindTagType(kind) {
     statType: 'success',
     property: 'warning',
     identity: 'info',
-    state: 'info'
+    state: 'info',
+    rarity: 'warning'
   })[kind] || 'info'
 }
 
 function learnedStatusType(item) {
   if (!item.active) return 'info'
-  if (item.kind === 'state') return 'success'
+  if (item.kind === 'state' || item.kind === 'rarity') return 'success'
   return item.decision ? 'success' : 'warning'
 }
 
 function learnedStatusText(item) {
   if (item.kind === 'state') {
     const valText = formatStateValueLabel(item.active ? item.decision : item.streakValue)
+    return item.active ? `已生效：${valText}` : `学习中（${valText} · ${item.streakCount}/2）`
+  }
+  if (item.kind === 'rarity') {
+    const valText = formatRarityValueLabel(item.active ? item.decision : item.streakValue)
     return item.active ? `已生效：${valText}` : `学习中（${valText} · ${item.streakCount}/2）`
   }
   if (item.active) {
@@ -247,13 +271,28 @@ async function handleChangeStatePin(item, value) {
   }
 }
 
+async function handleChangeRarityPin(item, value) {
+  try {
+    await store.setHabitPin({
+      scopeKey: item.scopeKey,
+      kind: 'rarity',
+      key: item.key,
+      mode: HABIT_PIN_MODES.VALUE,
+      value,
+      label: item.label
+    })
+  } catch (error) {
+    ElMessage.error(error?.message || '更新稀有度固定值失败')
+  }
+}
+
 async function handlePromoteLearnedToPin(item) {
   try {
-    if (item.kind === 'state') {
+    if (item.kind === 'state' || item.kind === 'rarity') {
       const value = item.active ? item.decision : item.streakValue
       await store.setHabitPin({
         scopeKey: item.scopeKey,
-        kind: 'state',
+        kind: item.kind,
         key: item.key,
         mode: HABIT_PIN_MODES.VALUE,
         value: value || 'any',

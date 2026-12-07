@@ -59,6 +59,7 @@
                 type="primary"
                 link
                 size="small"
+                title="自动带入报错上下文，并将完整物品原文自动挂为待提交附件"
                 @click.stop="feedbackEntry(entry)"
               >一键反馈此物品</el-button>
               <el-button

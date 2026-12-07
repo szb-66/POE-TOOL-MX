@@ -44,6 +44,37 @@ export function registerFeedbackHandlers(feedback, { buildDiagnostics, diagnosti
     }
   }))
 
+  ipcMain.handle('feedback:add-clipboard-image', guarded(async (_event, payload) => {
+    try {
+      const attachment = feedback.registerBufferAttachment(payload || {})
+      return { success: true, attachment }
+    } catch (error) {
+      return safeFailure(error)
+    }
+  }))
+
+  ipcMain.handle('feedback:register-dropped-files', guarded(async (_event, filePaths) => {
+    try {
+      const attachments = await feedback.registerDroppedFiles(filePaths)
+      return { success: true, attachments }
+    } catch (error) {
+      return safeFailure(error)
+    }
+  }))
+
+  ipcMain.handle('feedback:add-text-attachment', guarded(async (_event, payload) => {
+    try {
+      const attachment = feedback.registerTextAttachment(payload || {})
+      return { success: true, attachment }
+    } catch (error) {
+      return safeFailure(error)
+    }
+  }))
+
+  ipcMain.handle('feedback:preview-attachment', guarded(async (_event, payload) => (
+    feedback.previewAttachment(payload || {})
+  )))
+
   ipcMain.handle('feedback:submit', guarded(async (event, input) => {
     return submitFeedbackWithDiagnostics({
       feedback,
@@ -71,6 +102,7 @@ export function registerFeedbackHandlers(feedback, { buildDiagnostics, diagnosti
     } catch (error) { return safeFailure(error) }
   }))
   ipcMain.handle('feedback:reply', guarded(async (event, input) => feedback.reply(input, {
+    buildDiagnostics,
     onProgress: progress => { if (!event.sender.isDestroyed()) event.sender.send('feedback:reply-progress', progress) }
   })))
 }

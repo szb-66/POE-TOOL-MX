@@ -142,23 +142,29 @@ async function startMainRuntime({ router }) {
     warnings.push({ name: 'application-update-state', error: String(error?.message || error) })
   }
 
-  // 反馈未读回复启动检查：静默运行，失败不打扰用户（spec 要求）。
+  const notifyFeedbackReplies = items => {
+    if (!Array.isArray(items) || !items.length) return
+    const message = items.length === 1
+      ? `反馈「${items[0].title}」有新回复，点击查看`
+      : `${items.length} 条反馈有新回复，点击查看`
+    const notification = ElNotification({
+      title: '反馈新回复',
+      message,
+      type: 'info',
+      onClick: () => {
+        notification.close()
+        router.push({ path: '/settings', query: { tab: 'feedback', feedbackId: items[0].id } })
+      }
+    })
+  }
+
+  // 反馈未读回复启动检查与条件式 SSE 实时推送：静默运行，失败不打扰用户（spec 要求）。
   void useFeedbackRepliesStore().startupCheck({
-    notify: items => {
-      const message = items.length === 1
-        ? `反馈「${items[0].title}」有新回复，点击查看`
-        : `${items.length} 条反馈有新回复，点击查看`
-      const notification = ElNotification({
-        title: '反馈新回复',
-        message,
-        type: 'info',
-        onClick: () => {
-          notification.close()
-          router.push({ path: '/settings', query: { tab: 'feedback', feedbackId: items[0].id } })
-        }
-      })
-    }
+    notify: notifyFeedbackReplies
   })
+  addDisposer(useFeedbackRepliesStore().listenRealtime({
+    notify: notifyFeedbackReplies
+  }))
 
   const titleSync = await settingsStore.syncGameWindowTitles()
   if (!titleSync.success) {

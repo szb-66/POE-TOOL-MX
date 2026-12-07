@@ -13,18 +13,25 @@ import {
   UNIQUE_VARIANT_RULES,
   weaponDpsThresholds
 } from './autoSelectRules.js'
-import { PRICE_CHECK_CLASSIC_INFLUENCES, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STATE_VALUES } from '../../../shared/priceCheckMetadata.js'
+import {
+  PRICE_CHECK_CLASSIC_INFLUENCES,
+  PRICE_CHECK_RARITY_VALUES,
+  PRICE_CHECK_STATE_FILTERS,
+  PRICE_CHECK_STATE_VALUES
+} from '../../../shared/priceCheckMetadata.js'
 import {
   HABIT_PIN_MODES,
   HABIT_SOURCES,
+  formatRarityValueLabel,
   formatStateValueLabel,
   formatStatTypeHabitLabel,
+  makeRarityHabitKey,
   makeStateHabitKey,
   resolveHabitScope,
   resolveStatHabitKey,
   resolveStatTypeHabitKey
 } from '../../../shared/priceCheckSelectionHabits.js'
-import { decideLearnedBoolean, decideLearnedStateValue } from './selectionHabitsCore.js'
+import { decideLearnedBoolean, decideLearnedRarityValue, decideLearnedStateValue } from './selectionHabitsCore.js'
 import { isLogbookStat } from './specialItems.js'
 
 const CLASSIC_INFLUENCE_STAT_IDS = new Set(PRICE_CHECK_CLASSIC_INFLUENCES.map(({ statId }) => statId))
@@ -367,6 +374,62 @@ function applyStateFilterHabits(model, mode, scopeData) {
   model.stateFiltersAutoSelection = meta
 }
 
+function applyRarityFilterHabits(model, mode, scopeData) {
+  const allowed = new Set(PRICE_CHECK_RARITY_VALUES)
+  const systemValue = allowed.has(model.rarityFilter) ? model.rarityFilter : 'any'
+  const habitKey = makeRarityHabitKey(model.item?.rarity)
+  if (!habitKey || mode !== 'auto') {
+    model.rarityFilter = systemValue
+    model.rarityFilterAutoSelection = {
+      value: systemValue,
+      systemValue,
+      source: HABIT_SOURCES.SYSTEM,
+      pinMode: null,
+      habitKey,
+      reason: '系统默认稀有度过滤'
+    }
+    return
+  }
+  const pin = scopeData.pins?.rarity?.[habitKey]
+  if (pin?.mode === HABIT_PIN_MODES.VALUE && allowed.has(pin.value)) {
+    model.rarityFilter = pin.value
+    model.rarityFilterAutoSelection = {
+      value: pin.value,
+      systemValue,
+      source: HABIT_SOURCES.PINNED,
+      pinMode: HABIT_PIN_MODES.VALUE,
+      habitKey,
+      reason: `已固定：${formatRarityValueLabel(pin.value)}`
+    }
+    return
+  }
+  if (scopeData.learningEnabled) {
+    const learnedEntry = scopeData.learned?.rarity?.[habitKey]
+    const learnedVal = decideLearnedRarityValue(learnedEntry)
+    if (learnedVal && allowed.has(learnedVal)) {
+      model.rarityFilter = learnedVal
+      model.rarityFilterAutoSelection = {
+        value: learnedVal,
+        systemValue,
+        source: HABIT_SOURCES.LEARNED,
+        pinMode: null,
+        habitKey,
+        reason: `习惯预选：近期常设为「${formatRarityValueLabel(learnedVal)}」`
+      }
+      return
+    }
+  }
+  model.rarityFilter = systemValue
+  model.rarityFilterAutoSelection = {
+    value: systemValue,
+    systemValue,
+    source: HABIT_SOURCES.SYSTEM,
+    pinMode: null,
+    habitKey,
+    reason: '系统默认稀有度过滤'
+  }
+}
+
 function canToggleIdentityNameOnModel(model) {
   const identity = model?.identity
   const item = model?.item
@@ -561,8 +624,9 @@ export function applyAutoSelection(model, options = {}, habitProfile = null) {
   model.habitScope = habitScope
   const scopeData = resolveHabitScopeData(habitProfile, habitScope.key)
 
-  // 0. State filters habit overlay (only active in 'auto' mode; metadata always attached)
+  // 0. State & rarity filters habit overlay (only active in 'auto' mode; metadata always attached)
   applyStateFilterHabits(model, mode, scopeData)
+  applyRarityFilterHabits(model, mode, scopeData)
 
   // 1. Identity name / baseType default + habit overlay
   if (model.identity && !model.identityResolution?.required) {
@@ -1281,6 +1345,52 @@ export function syncModelHabitMetadata(model, habitProfile, { initialSelection =
     if (target?.kind === 'state' && target?.key === habitKey) stateFilters[key] = systemValue
   }
   model.stateFiltersAutoSelection = nextMeta
+
+  // 5. Rarity filter
+  const allowedRarities = new Set(PRICE_CHECK_RARITY_VALUES)
+  const rarityHabitKey = makeRarityHabitKey(model.item?.rarity)
+  const prevRarityMeta = model.rarityFilterAutoSelection
+  const systemRarity = allowedRarities.has(prevRarityMeta?.systemValue)
+    ? prevRarityMeta.systemValue
+    : (allowedRarities.has(model.rarityFilter) ? model.rarityFilter : 'any')
+  const rarityPin = isAuto && rarityHabitKey ? scopeData.pins?.rarity?.[rarityHabitKey] : null
+  if (rarityPin?.mode === HABIT_PIN_MODES.VALUE && allowedRarities.has(rarityPin.value)) {
+    model.rarityFilterAutoSelection = {
+      value: rarityPin.value,
+      systemValue: systemRarity,
+      source: HABIT_SOURCES.PINNED,
+      pinMode: HABIT_PIN_MODES.VALUE,
+      habitKey: rarityHabitKey,
+      reason: `已固定：${formatRarityValueLabel(rarityPin.value)}`
+    }
+    if (target?.kind === 'rarity' && target?.key === rarityHabitKey) model.rarityFilter = rarityPin.value
+  } else {
+    const learnedRarityEntry = isAuto && rarityHabitKey && scopeData.learningEnabled
+      ? scopeData.learned?.rarity?.[rarityHabitKey]
+      : null
+    const learnedRarity = learnedRarityEntry ? decideLearnedRarityValue(learnedRarityEntry) : null
+    if (learnedRarity && allowedRarities.has(learnedRarity)) {
+      model.rarityFilterAutoSelection = {
+        value: learnedRarity,
+        systemValue: systemRarity,
+        source: HABIT_SOURCES.LEARNED,
+        pinMode: null,
+        habitKey: rarityHabitKey,
+        reason: `习惯预选：近期常设为「${formatRarityValueLabel(learnedRarity)}」`
+      }
+      if (target?.kind === 'rarity' && target?.key === rarityHabitKey) model.rarityFilter = learnedRarity
+    } else {
+      model.rarityFilterAutoSelection = {
+        value: systemRarity,
+        systemValue: systemRarity,
+        source: HABIT_SOURCES.SYSTEM,
+        pinMode: null,
+        habitKey: rarityHabitKey,
+        reason: '系统默认稀有度过滤'
+      }
+      if (target?.kind === 'rarity' && target?.key === rarityHabitKey) model.rarityFilter = systemRarity
+    }
+  }
 
   return model
 }

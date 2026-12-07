@@ -150,6 +150,26 @@
           </button>
           <div v-if="!stateFiltersCollapsed" id="price-check-state-filters" class="state-filter-grid">
             <label
+              class="state-filter-rarity"
+              :class="rarityFilterHabitClasses"
+              :title="rarityFilterTooltipText"
+              @contextmenu.prevent="canPinRarityHabit && openHabitMenu($event, buildRarityHabitTarget())"
+            >
+              <span class="state-filter-label" :title="rarityFilterTooltipText">
+                <span class="state-filter-label-text">{{ gameText('稀有度') }}</span>
+                <span v-if="rarityFilterMeta?.source === 'pinned'" class="state-habit-dot pinned" aria-hidden="true"></span>
+                <span v-else-if="rarityFilterMeta?.source === 'learned'" class="state-habit-dot learned" aria-hidden="true"></span>
+              </span>
+              <el-select v-model="rarityFilterModel" popper-class="price-check-select-popper business-overlay-theme">
+                <el-option
+                  v-for="option in rarityOptions"
+                  :key="option.value"
+                  :label="option.value === 'any' ? '任意' : gameText(option.label)"
+                  :value="option.value"
+                />
+              </el-select>
+            </label>
+            <label
               v-for="definition in stateDefinitions"
               :key="definition.key"
               :class="stateFilterHabitClasses(definition.key)"
@@ -484,10 +504,10 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch
 import { ArrowDown } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
-import { PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
+import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
-const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
+const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatRarityHabitLabel, formatRarityValueLabel, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeRarityHabitKey, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatRarityFilterTooltip, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
 
 const props = defineProps({
   previewMode: { type: Boolean, default: false },
@@ -557,6 +577,22 @@ let renderGeneration = 0
 let activeDisplayGeneration = null
 
 const stateDefinitions = PRICE_CHECK_STATE_FILTERS
+const rarityOptions = PRICE_CHECK_RARITY_OPTIONS
+const rarityFilterModel = computed({
+  get: () => state.value?.model?.rarityFilter || 'any',
+  set: (value) => {
+    if (state.value?.model) state.value.model.rarityFilter = value
+  }
+})
+const rarityFilterMeta = computed(() => state.value?.model?.rarityFilterAutoSelection || null)
+const canPinRarityHabit = computed(() => Boolean(makeRarityHabitKey(state.value?.model?.item?.rarity)))
+const rarityFilterHabitClasses = computed(() => ({
+  'state-habit-pinned': rarityFilterMeta.value?.source === HABIT_SOURCES.PINNED,
+  'state-habit-learned': rarityFilterMeta.value?.source === HABIT_SOURCES.LEARNED
+}))
+const rarityFilterTooltipText = computed(() => (
+  formatRarityFilterTooltip(gameText('稀有度'), rarityFilterMeta.value, canPinRarityHabit.value)
+))
 const activeFlags = computed(() => stateDefinitions
   .filter(({ key }) => key !== 'identified' && state.value?.model?.facts?.[key])
   .map(({ label }) => gameText(label)))
@@ -908,7 +944,29 @@ function buildStateHabitTarget(definition) {
   }
 }
 
+function buildRarityHabitTarget() {
+  const habitKey = makeRarityHabitKey(state.value?.model?.item?.rarity)
+  return {
+    kind: 'rarity',
+    key: habitKey,
+    label: formatRarityHabitLabel(habitKey),
+    currentValue: state.value?.model?.rarityFilter || 'any',
+    meta: rarityFilterMeta.value
+  }
+}
+
 function applyPreviewPinUpdate(target, mode, value = null) {
+  if (target.kind === 'rarity') {
+    const prev = state.value.model.rarityFilterAutoSelection || { systemValue: 'any', habitKey: target.key }
+    if (!mode) {
+      state.value.model.rarityFilterAutoSelection = { ...prev, value: prev.systemValue, source: HABIT_SOURCES.SYSTEM, pinMode: null, reason: '系统默认稀有度过滤' }
+      state.value.model.rarityFilter = prev.systemValue
+    } else {
+      state.value.model.rarityFilterAutoSelection = { ...prev, value, source: HABIT_SOURCES.PINNED, pinMode: HABIT_PIN_MODES.VALUE, reason: `已固定：${formatRarityValueLabel(value)}` }
+      state.value.model.rarityFilter = value
+    }
+    return
+  }
   if (target.kind === 'state') {
     const metaMap = state.value.model.stateFiltersAutoSelection ||= {}
     const prev = metaMap[target.stateKey] || { systemValue: 'any', habitKey: target.key }
@@ -1022,7 +1080,34 @@ function cycleHabitPin(target) {
 async function openHabitMenu(event, target) {
   if (!habitEditable.value || !target?.key) return
   const items = []
-  if (target.kind === 'state') {
+  if (target.kind === 'rarity') {
+    const pinnedVal = target.meta?.source === HABIT_SOURCES.PINNED ? target.meta.value : null
+    for (const option of rarityOptions) {
+      items.push({
+        id: `rarity:${option.value}`,
+        label: `固定为「${option.value === 'any' ? '任意' : gameText(option.label)}」`,
+        active: pinnedVal === option.value,
+        action: () => submitHabitPin(target, HABIT_PIN_MODES.VALUE, option.value)
+      })
+    }
+    if (pinnedVal) {
+      items.push({ divider: true })
+      items.push({
+        id: 'rarity:clear',
+        label: '取消固定',
+        action: () => submitHabitPin(target, null)
+      })
+    }
+    if (target.meta?.source === HABIT_SOURCES.LEARNED) {
+      items.push({ divider: true })
+      items.push({
+        id: 'rarity:forget',
+        label: '遗忘此稀有度学习记录',
+        danger: true,
+        action: () => submitRemoveLearnedHabit(target)
+      })
+    }
+  } else if (target.kind === 'state') {
     const pinnedVal = target.meta?.source === HABIT_SOURCES.PINNED ? target.meta.value : null
     for (const val of ['any', 'true', 'false']) {
       items.push({

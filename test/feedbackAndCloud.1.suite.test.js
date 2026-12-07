@@ -908,11 +908,11 @@ function service(cloud) {
   return new FeedbackService({ config, auth: { getSession: async () => ({ uid: 'uid-1', accessToken: 'secret-token' }) }, cloud, appVersion: 'test', logger: { warn() {} } })
 }
 
-test('列表计算三种回复提示且不返回管理状态和对象路径', async () => {
+test('列表计算三种回复提示并返回状态与活跃时间但不泄露内部备注或对象路径', async () => {
   const base = [
-    { id: 'a', feedback_id: 'FB-A', category: 'bug', title: 'A', description: 'a', created_at: '2026-01-01', status: 'closed', attachments: [{ objectKey: 'secret/a' }] },
-    { id: 'b', feedback_id: 'FB-B', category: 'bug', title: 'B', description: 'b', created_at: '2026-01-02', status: 'new', attachments: [] },
-    { id: 'c', feedback_id: 'FB-C', category: 'bug', title: 'C', description: 'c', created_at: '2026-01-03', status: 'new', attachments: [] }
+    { id: 'a', feedback_id: 'FB-A', category: 'bug', title: 'A', description: 'a', created_at: '2026-01-01', status: 'closed', diagnostics_tier: 'basic', internal_note: 'secret-admin-note', attachments: [{ objectKey: 'secret/a' }] },
+    { id: 'b', feedback_id: 'FB-B', category: 'bug', title: 'B', description: 'b', created_at: '2026-01-02', status: 'in_progress', diagnostics_tier: 'detailed', attachments: [] },
+    { id: 'c', feedback_id: 'FB-C', category: 'bug', title: 'C', description: 'c', created_at: '2026-01-03', status: 'new', diagnostics_included: true, attachments: [] }
   ]
   const result = await service({
     listFeedback: async () => base,
@@ -925,20 +925,25 @@ test('列表计算三种回复提示且不返回管理状态和对象路径', as
   assert.equal(result.success, true)
   assert.deepEqual(result.items.map(item => item.replyState), ['followed_up', 'replied', 'waiting'])
   assert.deepEqual(result.items.map(item => item.id), ['c', 'b', 'a'])
-  assert.equal(JSON.stringify(result).includes('status'), false)
+  assert.deepEqual(result.items.map(item => item.status), ['new', 'in_progress', 'closed'])
+  assert.deepEqual(result.items.map(item => item.diagnosticsTier), ['legacy', 'detailed', 'basic'])
+  assert.equal(JSON.stringify(result).includes('secret-admin-note'), false)
   assert.equal(JSON.stringify(result).includes('secret/a'), false)
 })
 
-test('会话仅返回签名附件并保持原始问题和正序消息', async () => {
+test('会话返回签名附件与 objectKey 并保持原始问题和正序消息', async () => {
   const result = await service({
-    getFeedback: async () => ({ id: feedbackId, feedback_id: 'FB-A', category: 'bug', title: '问题', description: '原始问题', created_at: '2026-01-01', attachments: [{ name: 'root.txt', objectKey: 'uid/root', size: 1 }] }),
-    listMessages: async () => [{ id: 'm1', author_role: 'admin', body: '回复', client_message_id: clientMessageId, created_at: '2026-01-02', attachments: [{ name: 'reply.txt', objectKey: 'uid/reply', size: 2 }] }],
+    getFeedback: async () => ({ id: feedbackId, feedback_id: 'FB-A', category: 'bug', title: '问题', description: '原始问题', status: 'in_progress', diagnostics_tier: 'detailed', created_at: '2026-01-01', attachments: [{ name: 'root.txt', kind: 'manual', objectKey: 'uid/root', size: 1 }] }),
+    listMessages: async () => [{ id: 'm1', author_role: 'admin', body: '回复', client_message_id: clientMessageId, created_at: '2026-01-02', attachments: [{ name: 'reply.txt', kind: 'manual', objectKey: 'uid/reply', size: 2 }] }],
     signedDownloadUrls: async () => new Map([['uid/root', 'https://signed/root'], ['uid/reply', 'https://signed/reply']])
   }).conversation(feedbackId)
   assert.equal(result.success, true)
   assert.equal(result.conversation.feedback.body, '原始问题')
+  assert.equal(result.conversation.feedback.status, 'in_progress')
+  assert.equal(result.conversation.feedback.diagnosticsTier, 'detailed')
+  assert.equal(result.conversation.feedback.attachments[0].objectKey, 'uid/root')
   assert.equal(result.conversation.messages[0].attachments[0].downloadUrl, 'https://signed/reply')
-  assert.equal(JSON.stringify(result).includes('objectKey'), false)
+  assert.equal(result.conversation.messages[0].attachments[0].objectKey, 'uid/reply')
 })
 
 test('用户回复按消息路径上传，写入失败逆序回滚并保留选择令牌', async t => {
@@ -1176,8 +1181,9 @@ test('首页移除诊断入口且问题反馈页完整接管诊断操作', () =>
   assert.match(feedback, /diagnosticCaptureId: prepared\.captureId/)
 })
 
-test('诊断卡片按标题开关、说明和等宽双按钮分层', () => {
-  assert.match(feedback, /class="diagnostic-heading-row">[\s\S]*?附带脱敏诊断[\s\S]*?<el-switch/)
+test('诊断卡片按默认基础诊断提示、详细诊断开关、说明和等宽双按钮分层', () => {
+  assert.match(feedback, /默认附带<strong>基础诊断<\/strong>/)
+  assert.match(feedback, /class="diagnostic-heading-row">[\s\S]*?附带详细诊断[\s\S]*?<el-switch/)
   assert.match(feedback, /class="diagnostic-description">[\s\S]*?默认关闭，不会自动上传账号令牌、Cookie、个人路径或诊断事件中的敏感原值/)
   assert.match(feedback, /\.diagnostic-actions \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
   assert.match(feedback, /\.diagnostic-actions :deep\(\.el-button\) \{ width: 100%; margin-left: 0; \}/)

@@ -5,6 +5,7 @@ import { getRendererDiagnosticContext } from '@/utils/diagnosticContext'
 
 export function useDiagnostics() {
   const diagnosticsExporting = ref(false)
+  const diagnosticsPreviewLoading = ref(false)
   const diagnosticCapture = ref(null)
   const diagnosticCaptureLoading = ref(false)
   let captureTimeout = null
@@ -21,9 +22,10 @@ export function useDiagnostics() {
     return labels[diagnosticCapture.value.status] || '诊断会话可以随反馈提交或导出到本地。'
   })
 
-  function diagnosticPayload(captureId = null) {
+  function diagnosticPayload(captureId = null, tier = undefined) {
     return {
       ...getRendererDiagnosticContext(),
+      ...(tier ? { tier } : {}),
       ...(captureId ? { captureId } : {})
     }
   }
@@ -83,12 +85,49 @@ export function useDiagnostics() {
     }
   }
 
-  async function exportDiagnostics(captureId = null) {
+  async function previewDiagnostics({ tier = 'basic', captureId = null } = {}) {
+    const normalizedTier = tier === 'detailed' ? 'detailed' : 'basic'
+    const resolvedCaptureId = typeof captureId === 'string' && captureId ? captureId : null
+    diagnosticsPreviewLoading.value = true
+    try {
+      const result = await electronApi.system.previewDiagnostics(
+        diagnosticPayload(resolvedCaptureId, normalizedTier)
+      )
+      if (!result?.success) {
+        return {
+          success: false,
+          snapshot: null,
+          summary: null,
+          byteLength: 0,
+          error: result?.error || '诊断内容预览加载失败'
+        }
+      }
+      return {
+        success: true,
+        snapshot: result.snapshot || null,
+        summary: result.summary || null,
+        byteLength: Number(result.byteLength) || 0,
+        error: ''
+      }
+    } catch (error) {
+      return {
+        success: false,
+        snapshot: null,
+        summary: null,
+        byteLength: 0,
+        error: error?.message || '诊断内容预览加载失败'
+      }
+    } finally {
+      diagnosticsPreviewLoading.value = false
+    }
+  }
+
+  async function exportDiagnostics(captureId = null, tier = 'detailed') {
     if (typeof captureId !== 'string') captureId = null
     if (diagnosticsExporting.value) return false
     diagnosticsExporting.value = true
     try {
-      const result = await electronApi.system.exportDiagnostics(diagnosticPayload(captureId))
+      const result = await electronApi.system.exportDiagnostics(diagnosticPayload(captureId, tier))
       if (result?.canceled) return false
       if (!result?.success) throw new Error(result?.error || '诊断导出失败')
       ElMessage.success(`诊断已导出：${result.fileName}`)
@@ -145,6 +184,7 @@ export function useDiagnostics() {
 
   return {
     diagnosticsExporting,
+    diagnosticsPreviewLoading,
     diagnosticCapture,
     diagnosticCaptureLoading,
     captureStatusText,
@@ -152,6 +192,7 @@ export function useDiagnostics() {
     startDiagnosticCapture,
     finishAndExportDiagnosticCapture,
     prepareDiagnosticCaptureForFeedback,
+    previewDiagnostics,
     exportDiagnostics,
     cancelDiagnosticCapture,
     clearSubmittedDiagnosticCapture

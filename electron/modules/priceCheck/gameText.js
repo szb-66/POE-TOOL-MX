@@ -10,6 +10,7 @@ const structureTables = ['clientstrings', 'itemclasses']
 const terms = [
   ['Rarity', '稀有度', '稀有度'], ['Item Class', '物品类别', '物品種類'],
   ['Normal', '普通', '普通'], ['Magic', '魔法', '魔法'], ['Rare', '稀有', '稀有'], ['Unique', '传奇', '傳奇'],
+  ['Unique (Foil)', '闪耀传奇', '閃耀傳奇'], ['Non-Unique', '非传奇', '非傳奇'],
   ['Currency', '通货', '通貨'], ['Gem', '宝石', '寶石'], ['Divination Card', '命运卡', '命運卡'],
   ['Quality', '品质', '品質'], ['Item Level', '物品等级', '物品等級'], ['Gem Level', '宝石等级', '寶石等級'],
   ['Map Tier', '地图阶级', '地圖階級'], ['Area Level', '区域等级', '區域等級'],

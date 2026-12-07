@@ -1,6 +1,28 @@
 {
   "cn": {
-    "addItems": [],
+    "addItems": [
+      {
+        "name": "饥饿之环",
+        "baseType": "潜能之戒",
+        "queryName": "饥饿之环 ",
+        "category": "accessory",
+        "unique": true
+      },
+      {
+        "name": "暴虐之灵",
+        "baseType": "暴虐之灵",
+        "queryType": " 暴虐之灵",
+        "category": "card",
+        "unique": false
+      },
+      {
+        "name": "觉醒者托尔曼",
+        "baseType": "觉醒者托尔曼",
+        "queryType": "觉醒者托尔曼 ",
+        "category": "monster",
+        "unique": false
+      }
+    ],
     "addStats": [],
     "patchStats": [],
     "addUnqueryableStats": [],
@@ -8,7 +30,15 @@
     "addChartRegions": {}
   },
   "international": {
-    "addItems": [],
+    "addItems": [
+      {
+        "name": "Blood Stasis",
+        "baseType": "Blood Stasis",
+        "queryType": "Blood Stasis ",
+        "category": "monster",
+        "unique": false
+      }
+    ],
     "addStats": [],
     "patchStats": [],
     "addUnqueryableStats": [],

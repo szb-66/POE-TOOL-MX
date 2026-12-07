@@ -22,9 +22,11 @@ export const useFeedbackDraftStore = defineStore('feedbackDraft', () => {
       itemTextAttachment: payload.itemTextAttachment && payload.itemTextAttachment.content
         ? {
             fileName: String(payload.itemTextAttachment.fileName || 'price-check-item.txt'),
-            content: String(payload.itemTextAttachment.content)
+            content: String(payload.itemTextAttachment.content),
+            mimeType: String(payload.itemTextAttachment.mimeType || 'text/plain')
           }
         : null,
+      autoAttachItemText: payload.autoAttachItemText !== false,
       sourceEntryId: String(payload.sourceEntryId || ''),
       createdAt: new Date().toISOString()
     }

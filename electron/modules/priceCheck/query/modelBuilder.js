@@ -6,6 +6,7 @@ import { DEFAULT_VISCERA_NAME_TEMPLATES, splitVisceraName } from '../../localiza
 import { addLogbookStats, isLogbookStat, resolveSpecialItemIdentity } from '../specialItems.js'
 import {
   PRICE_CHECK_CLASSIC_INFLUENCES,
+  createPriceCheckRarityFilter,
   createPriceCheckStateFilters,
   resolvePriceCheckCategory
 } from '../../../../shared/priceCheckMetadata.js'
@@ -13,6 +14,7 @@ import { matchesUniqueModifier } from '../uniqueItemSnapshotCore.js'
 import {
   ALTERNATE_QUALITY_BY_QUALIFIER,
   CLASSIC_INFLUENCE_STAT_IDS,
+  IDENTITY_DISCRIMINATORS,
   JEWELLERY_CATEGORIES,
   MAP_REWARD_STATS,
   MAP_REWARD_STAT_IDS,
@@ -34,6 +36,7 @@ import {
 } from './constants.js'
 import {
   createMercenarySkillGroups,
+  resolveCatalogQueryIdentity,
   resolveDirectMapBaseType,
   resolveFoulbornUniqueName,
   resolveUniqueCatalogBaseType,
@@ -411,6 +414,12 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     category: officialCategory?.category || '',
     hasCorruptedImplicit
   }
+  const queryIdentity = resolveCatalogQueryIdentity(catalog, {
+    name: fixedIdentity,
+    type: baseType,
+    discriminator: identityDiscriminator,
+    category: officialCategory?.category
+  })
   const model = {
     item: {
       category,
@@ -445,6 +454,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     identity: {
       name: fixedIdentity,
       type: baseType,
+      ...(queryIdentity.queryName ? { queryName: queryIdentity.queryName } : {}),
+      ...(queryIdentity.queryType ? { queryType: queryIdentity.queryType } : {}),
       ...(specialIdentity ? { displayName: specialIdentity.displayName } : mercenaryWarrant
         ? { displayName: mercenaryWarrant.displayText }
         : (isChart ? { displayName: chartRegion.displayName }
@@ -462,6 +473,11 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       fractured: Boolean(item.isFractured)
     },
     facts,
+    rarityFilter: createPriceCheckRarityFilter({
+      rarity,
+      category: officialCategory?.category || '',
+      hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
+    }),
     stateFilters: createPriceCheckStateFilters(facts, stateContext),
     properties,
     mercenarySkillGroups,

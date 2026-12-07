@@ -1,5 +1,6 @@
 import { feedbackApiUrl, feedbackAttachmentUrl } from './config.js'
 import { responsePayload, safeCloudError } from './auth.js'
+import { FeedbackValidationError, MAX_ATTACHMENT_BYTES } from './validation.js'
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
 const DEFAULT_UPLOAD_TIMEOUT_MS = 60_000
@@ -94,5 +95,53 @@ export class FeedbackCloudClient {
       }
     }
     return result
+  }
+
+  async downloadAttachmentBuffer({ downloadUrl, maxBytes = MAX_ATTACHMENT_BYTES, timeoutMs = this.uploadTimeoutMs } = {}) {
+    const safeUrl = feedbackAttachmentUrl(this.config, downloadUrl)
+    const response = await this.fetch(safeUrl, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    if (!response.ok) {
+      throw safeCloudError(await responsePayload(response), response.status)
+    }
+    const contentLength = Number(response.headers?.get?.('content-length'))
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TOO_LARGE', '附件超过预览大小限制（10MB）')
+    }
+    let body
+    if (typeof response.body?.getReader === 'function') {
+      const reader = response.body.getReader()
+      const chunks = []
+      let total = 0
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value) continue
+          total += value.byteLength
+          if (total > maxBytes) {
+            try { await reader.cancel() } catch { /* 忽略取消异常 */ }
+            throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TOO_LARGE', '附件超过预览大小限制（10MB）')
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+        }
+      } finally {
+        try { reader.releaseLock?.() } catch { /* 忽略释放锁异常 */ }
+      }
+      body = Buffer.concat(chunks, total)
+    } else {
+      const arrayBuffer = await response.arrayBuffer()
+      if (arrayBuffer.byteLength > maxBytes) {
+        throw new FeedbackValidationError('FEEDBACK_ATTACHMENT_TOO_LARGE', '附件超过预览大小限制（10MB）')
+      }
+      body = Buffer.from(arrayBuffer)
+    }
+    return {
+      body,
+      contentType: response.headers?.get?.('content-type') || ''
+    }
   }
 }

@@ -55,18 +55,18 @@ test('反馈IPC只暴露选择、提交和进度能力且不返回本地路径',
   assert.match(api, /feedback:\s*\{[\s\S]*pickAttachments[\s\S]*submit[\s\S]*onProgress/)
 })
 
-test('反馈页披露最近海图失败证据且未授权时不提交引用', () => {
+test('反馈页独立披露最近海图失败证据且未显式勾选时不提交引用', () => {
   assert.match(component, /完整游戏客户端窗口、仓库画面、实际识别裁剪图和逐次网格指标/)
   assert.match(component, /puzzleEvidence\.attemptCount/)
   assert.match(component, /puzzleEvidence\.estimatedBytes/)
   assert.match(component, /puzzleFailureEvidenceId/)
-  assert.match(component, /includeDiagnostics && puzzleEvidence\.value\?\.referenceId/)
+  assert.match(component, /includePuzzleEvidence = Boolean\(form\.includePuzzleEvidence && puzzleEvidence\.value\?\.referenceId\)/)
   assert.match(component, /FEEDBACK_EVIDENCE_UNAVAILABLE[\s\S]*表单和其他附件已保留/)
   assert.match(component, /取消并删除本地证据/)
   assert.doesNotMatch(component, /puzzleEvidence\.(?:path|directory)|完整本地路径/)
 })
 
-test('反馈会话界面只有进入加载和手动刷新且支持连续回复', () => {
+test('反馈会话界面支持手动刷新、状态展示、连续回复与追问附带诊断', () => {
   assert.match(component, /提交反馈/)
   assert.match(component, /我的反馈/)
   assert.match(component, /等待回复/)
@@ -77,8 +77,8 @@ test('反馈会话界面只有进入加载和手动刷新且支持连续回复',
   assert.match(component, /refreshConversations[\s\S]*Promise\.all[\s\S]*loadConversations\(\)[\s\S]*loadConversation\(selectedFeedbackId\.value\)/)
   assert.match(component, /crypto\.randomUUID\(\)/)
   assert.match(component, /replyClientMessageId/)
-  assert.doesNotMatch(component, /setInterval|setTimeout/)
-  assert.doesNotMatch(component, /item\.status|处理状态/)
+  assert.match(component, /replyDiagnosticTier/)
+  assert.doesNotMatch(component, /setInterval/)
 })
 
 test('反馈主规范不再同时要求展示和禁止展示会话历史', () => {
@@ -86,8 +86,8 @@ test('反馈主规范不再同时要求展示和禁止展示会话历史', () =>
   assert.doesNotMatch(inAppFeedbackSpec, /首版仅提供提交入口|SHALL NOT 在应用内展示反馈历史/)
 })
 
-test('反馈页面具备诊断默认关闭、失败保留和成功清空契约', () => {
-  assert.match(component, /includeDiagnostics: false/)
+test('反馈页面具备详细诊断默认关闭、基础诊断必带、失败保留和成功清空契约', () => {
+  assert.match(component, /includeDetailedDiagnostics:\s*false/)
   assert.match(component, /if \(!result\?\.success\)[\s\S]*submitError\.value/)
   assert.match(component, /successId\.value = result\.feedbackId[\s\S]*resetForm\(\)/)
   assert.match(component, /attachments\.value\.map\(item => item\.token\)/)
@@ -128,19 +128,24 @@ function createService(cloud, overrides = {}) {
   })
 }
 
-test('成功提交保存元数据且默认不生成诊断', async () => {
+test('成功提交默认生成基础诊断并保存元数据', async () => {
   let document
-  let diagnosticsCalled = false
+  let receivedPayload = null
   const service = createService({
     uploadObject: async () => {}, deleteObject: async () => {}, createFeedback: async value => { document = value }
   })
-  const result = await service.submit(validInput, { buildDiagnostics: async () => { diagnosticsCalled = true } })
+  const result = await service.submit(validInput, {
+    buildDiagnostics: async payload => { receivedPayload = payload; return { schemaVersion: 4, tier: payload.tier } }
+  })
   assert.equal(result.success, true)
   assert.match(result.feedbackId, /^FB-\d{8}-[A-Z0-9]{8}$/)
-  assert.equal(diagnosticsCalled, false)
+  assert.deepEqual(receivedPayload, { tier: 'basic' })
   assert.equal(document.feedback_id, result.feedbackId)
   assert.equal(document.status, 'new')
-  assert.deepEqual(document.attachments, [])
+  assert.equal(document.diagnostics_included, true)
+  assert.equal(document.diagnostics_tier, 'basic')
+  assert.equal(document.attachments.length, 1)
+  assert.equal(document.attachments[0].kind, 'diagnostics')
 })
 
 test('附件上传部分失败会回滚且不写入反馈记录', async t => {
@@ -212,21 +217,31 @@ test('明确开启诊断时生成JSON附件并计入提交', async () => {
   assert.equal(document.attachments[0].kind, 'diagnostics')
 })
 
-test('会话诊断只向构建器传递会话标识且不写入云端记录', async () => {
+test('会话诊断向构建器传递详细层级、会话标识和渲染端上下文且不写入云端记录', async () => {
   const captureId = '11111111-1111-4111-8111-111111111111'
-  let receivedCaptureId
+  let receivedPayload
   let document
   const service = createService({
     uploadObject: async () => {}, deleteObject: async () => {}, createFeedback: async value => { document = value }
   })
-  const result = await service.submit({ ...validInput, includeDiagnostics: true, diagnosticCaptureId: captureId }, {
+  const rendererContext = {
+    modules: [{ id: 'priceCheck', state: 'ready' }],
+    rendererHealth: [{ id: 'dpi', status: 'ready' }]
+  }
+  const result = await service.submit({
+    ...validInput,
+    diagnosticTier: 'detailed',
+    diagnosticCaptureId: captureId,
+    rendererContext
+  }, {
     buildDiagnostics: async value => {
-      receivedCaptureId = value
-      return { schemaVersion: 3, context: { mode: 'capture', captureId } }
+      receivedPayload = value
+      return { schemaVersion: 4, tier: value.tier, context: { mode: 'capture', captureId } }
     }
   })
   assert.equal(result.success, true)
-  assert.equal(receivedCaptureId, captureId)
+  assert.deepEqual(receivedPayload, { tier: 'detailed', captureId, ...rendererContext })
+  assert.equal(document.diagnostics_tier, 'detailed')
   assert.equal('diagnosticCaptureId' in document, false)
   assert.equal(JSON.stringify(document).includes(captureId), false)
 })
@@ -289,7 +304,7 @@ function puzzleEvidenceFixture(referenceId) {
   }
 }
 
-test('附带诊断读取系统证据并在云端保存成功后清理对应引用', async () => {
+test('显式勾选海图证据时读取系统证据并在云端保存成功后清理对应引用', async () => {
   const referenceId = '11111111-1111-4111-8111-111111111111'
   const uploaded = []
   let document
@@ -302,8 +317,8 @@ test('附带诊断读取系统证据并在云端保存成功后清理对应引�
       clear: async id => { cleared.push(id); return { success: true, cleared: true } }
     }
   })
-  const result = await service.submit({ ...validInput, includeDiagnostics: true, puzzleFailureEvidenceId: referenceId }, {
-    buildDiagnostics: async () => ({ schemaVersion: 3, safe: true })
+  const result = await service.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, {
+    buildDiagnostics: async () => ({ schemaVersion: 4, safe: true })
   })
   assert.equal(result.success, true)
   assert.deepEqual(document.attachments.map(item => item.kind), [
@@ -322,7 +337,7 @@ test('证据读取、上传或保存失败时保留同一引用供重试', async
       clear: async () => { cleared += 1; return { success: true } }
     }
   })
-  const unavailableResult = await unavailable.submit({ ...validInput, includeDiagnostics: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
+  const unavailableResult = await unavailable.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
   assert.equal(unavailableResult.errorCode, 'FEEDBACK_EVIDENCE_UNAVAILABLE')
   assert.doesNotMatch(unavailableResult.error, /Private|missing/)
 
@@ -334,7 +349,7 @@ test('证据读取、上传或保存失败时保留同一引用供重试', async
       clear: async () => { cleared += 1; return { success: true } }
     }
   })
-  const failedResult = await saveFailed.submit({ ...validInput, includeDiagnostics: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
+  const failedResult = await saveFailed.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
   assert.equal(failedResult.success, false)
   assert.equal(cleared, 0)
 })
@@ -349,7 +364,7 @@ test('云端已保存后本地证据清理故障不反转成功结果', async ()
       clear: async () => { throw Object.assign(new Error('clear failed'), { code: 'EACCES' }) }
     }
   })
-  const result = await service.submit({ ...validInput, includeDiagnostics: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
+  const result = await service.submit({ ...validInput, diagnosticTier: 'detailed', includePuzzleEvidence: true, puzzleFailureEvidenceId: referenceId }, { buildDiagnostics: async () => ({ safe: true }) })
   assert.equal(result.success, true)
   assert.equal(warnings.length, 1)
 })
@@ -384,10 +399,15 @@ test('反馈标题和内容取消最低字数限制但保留必填与最大长�
 test('诊断会话标识要求明确授权且只接受 UUID', () => {
   const captureId = '11111111-1111-4111-8111-111111111111'
   assert.equal(validateDiagnosticCaptureInput({ includeDiagnostics: true, diagnosticCaptureId: captureId }), captureId)
+  assert.equal(validateDiagnosticCaptureInput({ diagnosticTier: 'detailed', diagnosticCaptureId: captureId }), captureId)
   assert.equal(validateDiagnosticCaptureInput({ includeDiagnostics: true }), null)
   assert.throws(
     () => validateDiagnosticCaptureInput({ includeDiagnostics: false, diagnosticCaptureId: captureId }),
-    /只能在附带脱敏诊断时提交/
+    /只能在附带详细脱敏诊断时提交/
+  )
+  assert.throws(
+    () => validateDiagnosticCaptureInput({ diagnosticTier: 'basic', diagnosticCaptureId: captureId }),
+    /只能在附带详细脱敏诊断时提交/
   )
   assert.throws(
     () => validateDiagnosticCaptureInput({ includeDiagnostics: true, diagnosticCaptureId: 'not-a-uuid' }),
@@ -395,12 +415,13 @@ test('诊断会话标识要求明确授权且只接受 UUID', () => {
   )
 })
 
-test('海图失败证据引用要求明确附带诊断且只接受 UUID', () => {
+test('海图失败证据引用要求显式勾选且只接受 UUID', () => {
   const id = '11111111-1111-4111-8111-111111111111'
-  assert.equal(validatePuzzleEvidenceReferenceInput({ includeDiagnostics: true, puzzleFailureEvidenceId: id }), id)
-  assert.equal(validatePuzzleEvidenceReferenceInput({ includeDiagnostics: true }), null)
-  assert.throws(() => validatePuzzleEvidenceReferenceInput({ includeDiagnostics: false, puzzleFailureEvidenceId: id }), /附带诊断/)
-  assert.throws(() => validatePuzzleEvidenceReferenceInput({ includeDiagnostics: true, puzzleFailureEvidenceId: 'bad' }), /已失效/)
+  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true, puzzleFailureEvidenceId: id }), id)
+  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true }), null)
+  assert.equal(validatePuzzleEvidenceReferenceInput({ diagnosticTier: 'detailed', puzzleFailureEvidenceId: id }), null)
+  assert.equal(validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: false, puzzleFailureEvidenceId: id }), null)
+  assert.throws(() => validatePuzzleEvidenceReferenceInput({ includePuzzleEvidence: true, puzzleFailureEvidenceId: 'bad' }), /已失效/)
 })
 
 test('附件类型、数量、大小和伪装执行文件被拒绝', () => {

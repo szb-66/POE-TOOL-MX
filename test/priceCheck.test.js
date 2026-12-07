@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  applyCatalogPatch,
   createCnOfficialTradeCatalog,
   createOfficialTradeCatalog,
   createStatEquivalenceGroups,
@@ -153,8 +154,8 @@ test('内置官方物品目录每件记录都能形成身份查询', async () =>
       baseName: entry.baseType
     }, catalog, { initialSelection: 'none' })
     const body = buildOfficialTradeQuery(model)
-    assert.equal(body.query.type, entry.baseType, entry.key)
-    if (entry.unique) assert.equal(body.query.name, entry.name, entry.key)
+    assert.equal(body.query.type, entry.queryType || entry.baseType, entry.key)
+    if (entry.unique) assert.equal(body.query.name, entry.queryName || entry.name, entry.key)
   }
 })
 
@@ -3395,4 +3396,209 @@ test('官方市集跳转使用搜索返回的 query ID', async () => {
 test('陈旧状态按生成时间计算', async () => {
   const raw = JSON.parse(await readFile(catalogPath, 'utf8'))
   assert.equal(tradeCatalogStatus(raw, Date.parse('2027-07-29T00:00:00Z')).stale, true)
+})
+
+
+test('物品稀有度筛选支持 7 种官方选项并兼容默认回退与 rerun 修改', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const magicItem = {
+    category: '药剂',
+    rarity: '魔法',
+    name: '炼金术士的水银药剂',
+    baseName: '水银药剂',
+    level: 85,
+    modifiers: []
+  }
+  const model = createPriceCheckModel(magicItem, catalog)
+  assert.equal(model.rarityFilter, 'nonunique')
+  assert.equal(buildOfficialTradeQuery(model).query.filters.type_filters.filters.rarity.option, 'nonunique')
+
+  for (const option of ['normal', 'magic', 'rare', 'unique', 'uniquefoil', 'nonunique']) {
+    const edited = sanitizePriceCheckModel({ ...model, rarityFilter: option }, catalog, model.facts, model.item.category, model)
+    assert.equal(edited.rarityFilter, option)
+    const body = buildOfficialTradeQuery(edited)
+    assert.equal(body.query.filters.type_filters.filters.rarity.option, option)
+  }
+
+  const anyEdited = sanitizePriceCheckModel({ ...model, rarityFilter: 'any' }, catalog, model.facts, model.item.category, model)
+  assert.equal(anyEdited.rarityFilter, 'any')
+  assert.equal(buildOfficialTradeQuery(anyEdited).query.filters.type_filters.filters.rarity, undefined)
+
+  // 非法或缺失 rarityFilter 时按物品原稀有度安全回退，兼容旧模型
+  const fallbackInvalid = sanitizePriceCheckModel({ ...model, rarityFilter: 'invalid_value' }, catalog, model.facts, model.item.category, model)
+  assert.equal(fallbackInvalid.rarityFilter, 'nonunique')
+  const legacyModel = structuredClone(model)
+  delete legacyModel.rarityFilter
+  assert.equal(buildOfficialTradeQuery(legacyModel).query.filters.type_filters.filters.rarity.option, 'nonunique')
+
+  // 普通传奇装备默认 any，可切换为 uniquefoil 查闪耀传奇
+  const uniqueModel = createPriceCheckModel({
+    category: '腰带',
+    rarity: '传奇',
+    name: '猎首',
+    baseName: '皮革腰带',
+    level: 85,
+    modifiers: []
+  }, catalog)
+  assert.equal(uniqueModel.rarityFilter, 'any')
+  assert.equal(buildOfficialTradeQuery(uniqueModel).query.filters.type_filters.filters.rarity, undefined)
+  uniqueModel.rarityFilter = 'uniquefoil'
+  assert.equal(buildOfficialTradeQuery(uniqueModel).query.filters.type_filters.filters.rarity.option, 'uniquefoil')
+
+  // 通过 service.rerun 提交修改后的稀有度筛选
+  const searches = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      clearCache() {},
+      search: async (_league, body) => {
+        searches.push(body)
+        return { id: 'q-rarity', total: 0, result: [] }
+      },
+      fetch: async () => ({ result: [] })
+    },
+    catalog,
+    catalogStatus: status
+  })
+  service.updateRuntime({ enabled: true })
+  const opened = await service.check({
+    league: 'Standard',
+    text: '物品类别: 药剂\n稀 有 度: 魔法\n炼金术士的水银药剂\n--------\n物品等级: 85',
+    execute: false,
+    queryImmediately: false
+  })
+  assert.equal(opened.model.rarityFilter, 'nonunique')
+  const rerunModel = structuredClone(opened.model)
+  rerunModel.rarityFilter = 'magic'
+  await service.rerun({ league: 'Standard', model: rerunModel })
+  assert.equal(searches[0].query.filters.type_filters.filters.rarity.option, 'magic')
+})
+
+test('price check preserves official leading/trailing whitespace in trade query name and type', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const patches = JSON.parse(await readFile(path.resolve('electron/modules/analysisRules/catalogPatches.json'), 'utf8'))
+
+  // 1. 官方 /api/trade/data/items 导入时保留原始带空格的 queryName / queryType，同时规整展示字段
+  const minimalStats = {
+    result: [{
+      id: 'explicit',
+      entries: Array.from({ length: 120 }, (_, i) => ({
+        id: `explicit.stat_${100000 + i}`,
+        text: `测试词缀 #_${i}`,
+        type: 'explicit'
+      }))
+    }]
+  }
+  const officialItemsPayload = {
+    result: [
+      {
+        id: 'accessory',
+        entries: [
+          { name: '饥饿之环 ', type: '潜能之戒', text: '饥饿之环  潜能之戒', flags: { unique: true } },
+          { type: '潜能之戒' }
+        ]
+      },
+      {
+        id: 'card',
+        entries: [{ type: ' 暴虐之灵' }]
+      },
+      {
+        id: 'monster',
+        entries: [{ type: '觉醒者托尔曼 ' }]
+      }
+    ]
+  }
+  const generated = createCnOfficialTradeCatalog(catalog, minimalStats, Date.now(), officialItemsPayload)
+  const hungryLoopEntry = generated.catalog.items.find((entry) => entry.unique && entry.name === '饥饿之环')
+  assert.equal(hungryLoopEntry?.baseType, '潜能之戒')
+  assert.equal(hungryLoopEntry?.queryName, '饥饿之环 ')
+  assert.equal(hungryLoopEntry?.queryType, undefined)
+  const cardEntry = generated.catalog.items.find((entry) => entry.baseType === '暴虐之灵')
+  assert.equal(cardEntry?.queryType, ' 暴虐之灵')
+  const monsterEntry = generated.catalog.items.find((entry) => entry.baseType === '觉醒者托尔曼')
+  assert.equal(monsterEntry?.queryType, '觉醒者托尔曼 ')
+
+  // 2. 模拟老客户端本地目录（无 queryName/queryType）叠加云端热更补丁后查价「饥饿之环」
+  const legacyCatalog = structuredClone(catalog)
+  for (const entry of legacyCatalog.items) {
+    delete entry.queryName
+    delete entry.queryType
+  }
+  const patchedCatalog = applyCatalogPatch(legacyCatalog, patches.cn)
+
+  const hungryLoopText = [
+    '物品类别: 戒指',
+    '稀 有 度: 传奇',
+    '饥饿之环 ',
+    '潜能之戒',
+    '--------',
+    '需求:',
+    '等级: 70',
+    '--------',
+    '插槽: W ',
+    '--------',
+    '物品等级: 82',
+    '--------',
+    '{ 基底属性 }',
+    '有 1 个插槽 — 数值不可调整',
+    '--------',
+    '{ 传奇属性 }',
+    '当插槽内未腐化的辅助宝石达到最大等级时吞噬该宝石',
+    '可以吞噬 4 个未腐化的辅助宝石',
+    '尚未吞噬任何宝石'
+  ].join('\n')
+  const hungryLoopItem = parseItemInfo(hungryLoopText)
+  assert.equal(hungryLoopItem.name, '饥饿之环')
+  const hungryLoopModel = createPriceCheckModel(hungryLoopItem, patchedCatalog)
+  assert.equal(hungryLoopModel.identity.name, '饥饿之环')
+  assert.equal(hungryLoopModel.identity.queryName, '饥饿之环 ')
+  const hungryLoopQuery = buildOfficialTradeQuery(hungryLoopModel)
+  assert.equal(hungryLoopQuery.query.name, '饥饿之环 ')
+  assert.equal(hungryLoopQuery.query.type, '潜能之戒')
+
+  // 3. 未鉴定潜能之戒通过 resolveIdentity 选中「饥饿之环」（老宿主不透传 queryName）仍能通过 sanitizePriceCheckModel 补回尾随空格
+  const searches = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      clearCache() {},
+      search: async (_league, body) => {
+        searches.push(body)
+        return { id: 'q-hungry', total: 0, result: [] }
+      },
+      fetch: async () => ({ result: [] })
+    },
+    catalog: patchedCatalog,
+    catalogStatus: status
+  })
+  service.updateRuntime({ enabled: true })
+  const unidOpened = await service.check({
+    league: 'S31赛季',
+    text: '物品类别: 戒指\n稀 有 度: 传奇\n潜能之戒\n--------\n物品等级: 82\n--------\n未鉴定',
+    execute: true,
+    queryImmediately: true
+  })
+  const hungryCandidate = unidOpened.model.identityResolution.candidates.find((c) => c.name === '饥饿之环')
+  assert.ok(hungryCandidate)
+  await service.resolveIdentity(hungryCandidate.key)
+  assert.equal(searches[0].query.name, '饥饿之环 ')
+  assert.equal(searches[0].query.type, '潜能之戒')
+
+  // 4. 前导空格命运卡与国际服尾随空格野兽同样保留原始 queryType
+  const cardModel = createPriceCheckModel(parseItemInfo('物品类别: 命运卡\n稀 有 度: 命运卡\n 暴虐之灵\n--------\n堆叠数量: 1/5'), patchedCatalog)
+  assert.equal(buildOfficialTradeQuery(cardModel).query.type, ' 暴虐之灵')
+
+  const { catalog: intlCatalog } = await loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))
+  const legacyIntlCatalog = structuredClone(intlCatalog)
+  for (const entry of legacyIntlCatalog.items) delete entry.queryType
+  const patchedIntlCatalog = applyCatalogPatch(legacyIntlCatalog, patches.international)
+  const monsterModel = createPriceCheckModel({
+    category: '物品化魔物',
+    rarity: '稀有',
+    name: 'Blood Stasis',
+    baseName: 'Blood Stasis',
+    level: 83,
+    modifiers: []
+  }, patchedIntlCatalog)
+  assert.equal(buildOfficialTradeQuery(monsterModel).query.type, 'Blood Stasis ')
 })

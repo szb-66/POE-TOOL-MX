@@ -1,8 +1,27 @@
-import { buildPriceCheckFeedbackDraft } from '../../../shared/priceCheckErrorReport.js'
+import {
+  FEEDBACK_DESCRIPTION_MAX_LENGTH,
+  FEEDBACK_TITLE_MAX_LENGTH,
+  buildPriceCheckErrorContext,
+  buildPriceCheckFeedbackDraft
+} from '../../../shared/priceCheckErrorReport.js'
+import { redactDiagnosticText, sanitizeDiagnosticValue } from '../system/diagnostics.js'
 
 const ok = (data = {}) => ({ success: true, data })
 
-export async function reportPriceCheckError(service, feedback, entryId = '') {
+function clipText(value, maxLength) {
+  const text = String(value || '')
+  if ([...text].length <= maxLength) return text
+  let out = ''
+  let count = 0
+  for (const ch of text) {
+    if (count >= maxLength) break
+    out += ch
+    count += 1
+  }
+  return out
+}
+
+export async function reportPriceCheckError(service, feedback, entryId = '', { buildDiagnostics = null } = {}) {
   const record = service?.getErrorLogEntry?.(String(entryId || ''))
   if (!record?.entry) {
     return {
@@ -28,13 +47,31 @@ export async function reportPriceCheckError(service, feedback, entryId = '') {
     appVersion: record.appVersion,
     server: record.server
   })
+  const title = clipText(redactDiagnosticText(draft.title), FEEDBACK_TITLE_MAX_LENGTH)
+  const description = clipText(redactDiagnosticText(draft.description), FEEDBACK_DESCRIPTION_MAX_LENGTH)
+  const sanitizedContext = sanitizeDiagnosticValue(buildPriceCheckErrorContext(record.entry, record.rules, {
+    appVersion: record.appVersion,
+    server: record.server
+  }))
+  const contextBody = Buffer.from(`${JSON.stringify(sanitizedContext, null, 2)}\n`, 'utf8')
+
   const result = await feedback.submit({
     category: draft.category,
-    title: draft.title,
-    description: draft.description,
+    title,
+    description,
     contact: '',
-    includeDiagnostics: false,
+    diagnosticTier: 'basic',
     attachmentTokens: []
+  }, {
+    ...(typeof buildDiagnostics === 'function' ? { buildDiagnostics } : {}),
+    systemAttachments: [
+      {
+        name: 'price-check-error-context.json',
+        mimeType: 'application/json',
+        body: contextBody,
+        kind: 'price-check-error'
+      }
+    ]
   })
   if (!result?.success) {
     return {

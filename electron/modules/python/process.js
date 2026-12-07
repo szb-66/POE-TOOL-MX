@@ -9,11 +9,27 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
 
 const execFileAsync = promisify(execFile)
 
 let currentScriptProcess = null
 let currentScriptMode = null
+let pythonLogBufferOverride = null
+const attachedStderrProcesses = new WeakSet()
+
+export function setPythonLogBuffer(buffer) {
+  pythonLogBufferOverride = buffer && typeof buffer.push === 'function' ? buffer : null
+}
+
+export function recordPythonStderr(source, chunk) {
+  try {
+    const buffer = pythonLogBufferOverride || getSharedPythonLogBuffer()
+    buffer?.push?.(source, chunk)
+  } catch {
+    // 诊断日志记录绝不能影响 Python 进程主流程
+  }
+}
 
 /**
  * Purpose: 强制终止 Python 进程及其所有子进程
@@ -127,6 +143,11 @@ export function getCurrentScriptMode() {
 export function setCurrentScriptProcess(process, mode = null) {
   currentScriptProcess = process
   currentScriptMode = mode === 'items' || mode === 'map' ? mode : null
+  if (process && typeof process.stderr?.on === 'function' && !attachedStderrProcesses.has(process)) {
+    attachedStderrProcesses.add(process)
+    const source = currentScriptMode ? `python-script:${currentScriptMode}` : 'python-script'
+    process.stderr.on('data', (chunk) => recordPythonStderr(source, chunk))
+  }
 }
 
 /**

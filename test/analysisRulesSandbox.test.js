@@ -55,7 +55,10 @@ test('applyCatalogPatch: 非破坏性合并双服底材/词缀/别名/不可查�
   const snapshotBefore = JSON.stringify(baseCatalog)
 
   const patched = applyCatalogPatch(baseCatalog, {
-    addItems: [{ type: '新赛季灵戒', name: '', category: 'accessory', unique: false }],
+    addItems: [
+      { type: '新赛季灵戒', name: '', category: 'accessory', unique: false },
+      { name: '紫晶戒指', baseType: '紫晶戒指', queryType: '紫晶戒指 ', category: 'accessory', unique: false }
+    ],
     addStats: [{ matchers: ['新赛季词缀 # 点'], negatedMatchers: [], ids: { explicit: ['explicit.stat_8888888888'] } }],
     patchStats: [{ id: 'explicit.stat_3299347043', appendMatchers: ['+# 生命最大值别名'] }],
     addUnqueryableStats: [{ provider: 'poe-cn', gameVersion: '3.30.0', id: 'implicit.stat_1111111111', reason: '官方无结果' }],
@@ -65,8 +68,11 @@ test('applyCatalogPatch: 非破坏性合并双服底材/词缀/别名/不可查�
 
   // 原目录未被破坏
   assert.equal(JSON.stringify(baseCatalog), snapshotBefore)
-  // 新增底材与海图区域生效
+  // 新增底材与海图区域生效，已有条目补齐 queryType 时保留原 key 与原始尾随空格
   assert.ok(patched.items.some((i) => i.baseType === '新赛季灵戒'))
+  const existingRing = patched.items.find((i) => i.baseType === '紫晶戒指')
+  assert.equal(existingRing?.key, 'base-1')
+  assert.equal(existingRing?.queryType, '紫晶戒指 ')
   assert.ok(patched.items.some((i) => i.discriminator === 'chart' && i.displayName === '新海图区'))
   // 新增词缀与补丁别名可解析
   assert.equal(resolveCatalogStat(patched, '新赛季词缀 15 点', 'explicit').match?.id, 'explicit.stat_8888888888')

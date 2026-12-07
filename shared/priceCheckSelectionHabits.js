@@ -1,4 +1,9 @@
-import { PRICE_CHECK_CATEGORIES, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from './priceCheckMetadata.js'
+import {
+  PRICE_CHECK_CATEGORIES,
+  PRICE_CHECK_RARITY_OPTIONS,
+  PRICE_CHECK_STATE_FILTERS,
+  PRICE_CHECK_STAT_TYPES
+} from './priceCheckMetadata.js'
 
 export const HABIT_SOURCES = Object.freeze({
   SYSTEM: 'system',
@@ -12,7 +17,7 @@ export const HABIT_PIN_MODES = Object.freeze({
   VALUE: 'value'
 })
 
-export const HABIT_KINDS = Object.freeze(['stat', 'statType', 'property', 'identity', 'state'])
+export const HABIT_KINDS = Object.freeze(['stat', 'statType', 'property', 'identity', 'state', 'rarity'])
 
 export const MAP_REWARD_HABIT_STAT_IDS = Object.freeze(new Set([
   'pseudo.pseudo_map_more_map_drops',
@@ -45,6 +50,24 @@ const CATEGORY_LABEL_BY_ID = Object.freeze(Object.fromEntries([
 const STATE_LABEL_BY_KEY = Object.freeze(Object.fromEntries(
   PRICE_CHECK_STATE_FILTERS.map(({ key, label }) => [key, label])
 ))
+
+const RARITY_LABEL_BY_VALUE = Object.freeze(Object.fromEntries(
+  PRICE_CHECK_RARITY_OPTIONS.map(({ value, label }) => [value, label])
+))
+
+const ITEM_RARITY_TO_KEY = Object.freeze({
+  普通: 'normal',
+  魔法: 'magic',
+  稀有: 'rare',
+  传奇: 'unique',
+  傳奇: 'unique',
+  normal: 'normal',
+  magic: 'magic',
+  rare: 'rare',
+  unique: 'unique'
+})
+
+const VALID_ITEM_RARITY_KEYS = new Set(['normal', 'magic', 'rare', 'unique'])
 
 export function isAlternateQualityHabitStat(stat) {
   return stat?.type === 'pseudo' &&
@@ -154,6 +177,36 @@ export function formatStateValueLabel(value) {
   if (value === 'true') return '是'
   if (value === 'false') return '否'
   return '任意'
+}
+
+export function normalizeItemRarityKey(rarity) {
+  const raw = String(rarity || '').replace(/\s/g, '')
+  if (!raw) return ''
+  return ITEM_RARITY_TO_KEY[raw] || ITEM_RARITY_TO_KEY[raw.toLowerCase()] || ''
+}
+
+export function makeRarityHabitKey(itemRarity) {
+  const key = normalizeItemRarityKey(itemRarity)
+  return key ? `rarity:${key}` : ''
+}
+
+export function parseRarityHabitKey(habitKey) {
+  const raw = String(habitKey || '').trim()
+  if (!raw.startsWith('rarity:')) return null
+  const itemRarityKey = raw.slice('rarity:'.length)
+  if (!VALID_ITEM_RARITY_KEYS.has(itemRarityKey)) return null
+  return { itemRarityKey }
+}
+
+export function formatRarityHabitLabel(habitKey) {
+  const parsed = parseRarityHabitKey(habitKey)
+  if (!parsed) return String(habitKey || '')
+  const rarityLabel = RARITY_LABEL_BY_VALUE[parsed.itemRarityKey] || parsed.itemRarityKey
+  return `稀有度（物品本身为${rarityLabel}）`
+}
+
+export function formatRarityValueLabel(value) {
+  return RARITY_LABEL_BY_VALUE[value] || '任意'
 }
 
 export function normalizeStatDisplayLabel(stat) {
