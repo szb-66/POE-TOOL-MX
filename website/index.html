@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>流放助手 · 自用工具站 — 面向《流放之路》的开源桌面效率工具</title>
+  <meta name="description" content="流放助手（自用工具站，poetool.cn）是一款个人开源、免费使用的《流放之路》Windows 桌面效率工具，支持国服与国际服双服切换、悬停查价、离线做装模拟、自动洗图、极速入库、PoB 启动与 Steam 汉化。">
+  <meta name="theme-color" content="#0b0e13">
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header" id="top">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="流放助手 · 自用工具站">
+        <img class="brand-logo" src="assets/logo.png" width="36" height="36" alt="流放助手 Logo">
+        <span class="brand-text">
+          <span class="brand-title">流放助手</span>
+          <span class="brand-sub">自用工具站 · poetool.cn</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" id="mainNav" aria-label="主导航">
+        <a href="#features">核心功能</a>
+        <a href="#preview">界面预览</a>
+        <a href="#quickstart">快速上手</a>
+        <a href="#faq">常见问题</a>
+        <a href="#compliance">隐私与合规</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm" id="headerDownloadLink" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
+          国内下载 (CNB)
+        </a>
+        <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
+          <span></span>
+          <span></span>
+          <span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow-row">
+            <span class="badge badge-gold" id="versionBadge">v2.4.0 最新版</span>
+            <span class="badge">Windows 10/11 x64</span>
+            <span class="badge">国服 / 国际服</span>
+            <span class="badge">GPL-3.0 开源免费</span>
+          </div>
+
+          <h1 class="hero-title">
+            把重复操作交给工具，<br>
+            把时间留给<span class="accent-text">刷图与构筑</span>
+          </h1>
+
+          <p class="hero-lead">
+            <strong>流放助手</strong>是面向《流放之路》（PoE 1）的免费个人开源桌面效率工具。整合悬停查价、手动作装模拟（支持装备导入与实时属性计算）、自动洗图、极速清包入库、战斗辅助、PoB 启动与 Steam 国际服汉化，单包内置运行环境，开箱即用。
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" id="heroCnbLink" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+              </svg>
+              国内直连下载（CNB 加速）
+            </a>
+            <a class="btn btn-secondary" id="heroGithubLink" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0112 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.25 10.25 0 0022 12.26C22 6.58 17.52 2 12 2z"/>
+              </svg>
+              GitHub Releases
+            </a>
+          </div>
+
+          <p class="hero-download-meta">
+            <code id="installerFileName">PoE-CN-Helper-2.4.0-win-x64-setup.exe</code>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>内置运行环境</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>全局急停 <code>Alt+3</code></span>
+          </p>
+
+          <div class="download-trust" aria-label="下载与安装安心指引">
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <path d="M9 12l2 2 4-4"/>
+                </svg>
+              </span>
+              <div class="trust-body">
+                <strong>GPL-3.0 开源免费</strong>
+                <p>GitHub / CNB 源码全公开，无收费广告，账号与配置仅保存本机。</p>
+              </div>
+            </div>
+
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/>
+                </svg>
+              </span>
+              <div class="trust-body">
+                <strong>CNB 国内直连加速下载</strong>
+                <p>国内镜像免代理直连满速，同步提供 <code>SHA256SUMS.txt</code> 核验。</p>
+              </div>
+            </div>
+
+            <div class="trust-card trust-card--guide">
+              <span class="trust-icon trust-icon--warn" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+                  <path d="M12 9v4M12 17h.01"/>
+                </svg>
+              </span>
+              <div class="trust-body">
+                <div class="trust-title-row">
+                  <strong>Windows SmartScreen 蓝屏误报放行指引</strong>
+                  <a class="trust-link" id="smartscreenFaqLink" href="#faq-smartscreen">查看原理与校验 →</a>
+                </div>
+                <p>个人开源项目未购商业签名，首次运行若遇蓝色拦截弹窗，依次点击 <span class="step-flow"><span class="step-pill">更多信息</span><span class="step-arrow" aria-hidden="true">→</span><span class="step-pill">仍要运行</span></span> 即可正常安装。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="window-frame">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true">
+                <span></span><span></span><span></span>
+              </div>
+              <span class="window-title" id="heroStageTitle">流放主页 · 一键开刷与模块总览</span>
+              <span class="window-pill" id="heroStageIndex">实机截图 1/4</span>
+            </div>
+            <button class="window-stage" id="heroPreviewBtn" type="button" aria-label="点击放大查看当前截图">
+              <img id="heroPreviewImg" src="assets/dashboard.png" alt="流放助手 v2.4.0 流放主页深色界面截图" width="1440" height="810">
+              <span class="zoom-hint">点击查看大图</span>
+            </button>
+            <div class="window-caption">
+              <span class="caption-dot" aria-hidden="true"></span>
+              <p id="heroStageDesc">一键启动日常刷图伴随，集中掌控背包存取、战斗喝药、查价与运行环境状态。</p>
+            </div>
+            <div class="window-switcher" role="tablist" aria-label="切换软件界面预览">
+              <button class="switch-tab is-active" type="button" role="tab" aria-selected="true"
+                data-index="1/4"
+                data-src="assets/dashboard.png"
+                data-title="流放主页 · 一键开刷与模块总览"
+                data-desc="一键启动日常刷图伴随，集中掌控背包存取、战斗喝药、查价与运行环境状态。"
+                data-alt="流放助手 v2.4.0 流放主页深色界面截图">
+                <span class="switch-tab-title">流放主页</span>
+                <span class="switch-tab-sub">一键开刷</span>
+              </button>
+              <button class="switch-tab" type="button" role="tab" aria-selected="false"
+                data-index="2/4"
+                data-src="assets/crafting.png"
+                data-title="手动作装模拟器 · 实时 DPS 与全工艺"
+                data-desc="v2.4.0 全面重塑：支持 Ctrl+C 导入装备、实时属性/DPS 计算与全套通货工艺演练。"
+                data-alt="流放助手 v2.4.0 手动作装模拟器界面截图">
+                <span class="switch-tab-title">做装模拟</span>
+                <span class="switch-tab-sub">工艺演练</span>
+              </button>
+              <button class="switch-tab" type="button" role="tab" aria-selected="false"
+                data-index="3/4"
+                data-src="assets/map.png"
+                data-title="自动洗图 · 黑白名单与概率参考"
+                data-desc="覆盖异界地图与契约蓝图，内置 T11–T16 与 T17 灾厄图基底数值概率参考条。"
+                data-alt="流放助手 v2.4.0 自动洗图界面截图">
+                <span class="switch-tab-title">自动洗图</span>
+                <span class="switch-tab-sub">概率参考</span>
+              </button>
+              <button class="switch-tab" type="button" role="tab" aria-selected="false"
+                data-index="4/4"
+                data-src="assets/localization.png"
+                data-title="Steam 国际服汉化 · 一键切简繁"
+                data-desc="国际服模式内置自动版本检测、一键切换简繁/还原原版与游戏内市集翻译开关。"
+                data-alt="流放助手 v2.4.0 Steam 国际服游戏汉化界面截图">
+                <span class="switch-tab-title">Steam 汉化</span>
+                <span class="switch-tab-sub">国际服直通</span>
+              </button>
+            </div>
+          </div>
+          <div class="hero-scene-strip">
+            <span>常用场景：悬停查价 · 自动洗图 · 一键入库 · 手动作装 · Steam 汉化</span>
+            <a class="scene-more-link" href="#features">全部核心功能 ↓</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Notice strip -->
+    <section class="notice-strip" aria-label="项目性质说明">
+      <div class="container notice-inner">
+        <span class="notice-tag">开源免责声明</span>
+        <p>
+          本站点为个人维护的开源工具展示与下载说明页，与 Grinding Gear Games、腾讯或《流放之路》官方运营方无隶属关系。软件完全免费开源，不包含任何付费或商业服务；部分效率功能涉及键鼠交互，请在使用前自行了解并遵守游戏服务条款。
+        </p>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">CORE MODULES</p>
+          <h2 class="section-title">覆盖日常刷图、做装与交易的核心工具箱</h2>
+          <p class="section-desc">
+            所有模块均支持按需显示或隐藏，游戏内浮窗不遮挡视野，每一步自动化操作前自动校验窗口前台与就绪状态。
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/>
+              </svg>
+            </div>
+            <h3>装备打造与手动作装模拟</h3>
+            <p>支持单件与背包批量自动点通货，覆盖改造、增幅、富豪、混沌、点金、精华、花园、古灵及孔链色；内置模拟器支持 <code>Ctrl+C</code> 装备导入导出与实时属性计算。</p>
+            <ul class="card-tags">
+              <li>星团天赋词缀联想</li>
+              <li>Ctrl+C 导入与实时 DPS</li>
+              <li>历史撤销 / 重做</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
+              </svg>
+            </div>
+            <h3>自动洗图与仓库存取</h3>
+            <p>支持异界图与契约蓝图按黑白名单、必出词缀与概率参考自动洗练；背包开启仓库自动浮出极速入库按钮，带黑名单与限流保护。</p>
+            <ul class="card-tags">
+              <li>T11–T17 词缀参考</li>
+              <li>君锋镇自动取件</li>
+              <li>刷图计时统计</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/>
+              </svg>
+            </div>
+            <h3>悬停查价与市集交易</h3>
+            <p>游戏内指向装备按快捷键直接浮窗查看官方市集挂单，支持装备、宝石、命运卡、通货及秽生传奇；支持浮士德分段批量改价与商城配方。</p>
+            <ul class="card-tags">
+              <li>国服 / 国际服查价</li>
+              <li>D/C 汇率换算</li>
+              <li>绝不代发私聊代买</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+            </div>
+            <h3>战斗辅助与安全区感知</h3>
+            <p>整合生命/魔力自动补药、主动循环按键与一键回城。回到城镇、藏身处、过图加载或按下修饰键时自动暂停，进图自动恢复。</p>
+            <ul class="card-tags">
+              <li>安全区自动暂停</li>
+              <li>独立按需提权</li>
+              <li>全局急停保护</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+                <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+              </svg>
+            </div>
+            <h3>圣所规划、PoB 与正则工具</h3>
+            <p>识别圣所房间、奖励与祝福诅咒并推荐路线；一键导出角色构筑码并内置中文 PoB 安装启动器；附带剧情浮窗与 250 字符正则生成器。</p>
+            <ul class="card-tags">
+              <li>中文 PoB 一键更新</li>
+              <li>剧情攻略计时浮窗</li>
+              <li>商城 / 地图 / 野兽正则</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>
+              </svg>
+            </div>
+            <h3>双服切换与 Steam 汉化</h3>
+            <p>国服与国际服配置、赛季与坐标完全隔离。国际服模式下内置 Steam 一键切简体/官方繁体/还原原版与游戏内市集翻译开关。</p>
+            <ul class="card-tags">
+              <li>自动备份原文件</li>
+              <li>游戏内市集翻译</li>
+              <li>云端规则热更新</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visual Preview -->
+    <section class="section section-alt" id="preview">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">INTERFACE</p>
+          <h2 class="section-title">清晰直观的桌面端界面</h2>
+          <p class="section-desc">支持浅色与深色主题自由切换，侧边栏可自定义精简，每个页面右上角自带场景帮助。</p>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="gallery-card">
+            <button class="gallery-trigger" type="button" data-zoom-src="assets/dashboard.png" data-zoom-caption="流放主页：一键开刷快捷启动台、今日刷图追踪、系统环境自检与模块状态总览">
+              <img src="assets/dashboard.png" alt="流放助手 v2.4.0 流放主页预览" loading="lazy" width="1440" height="810">
+            </button>
+            <figcaption>
+              <strong>流放主页与一键开刷</strong>
+              <span>集中启停刷图伴随模块，实时查看运行环境与刷图节奏</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card">
+            <button class="gallery-trigger" type="button" data-zoom-src="assets/crafting.png" data-zoom-caption="手动作装模拟器：支持 Ctrl+C 装备导入导出、实时属性/DPS 计算与全工艺历史回溯">
+              <img src="assets/crafting.png" alt="流放助手 v2.4.0 手动作装模拟器预览" loading="lazy" width="1440" height="810">
+            </button>
+            <figcaption>
+              <strong>手动作装模拟器</strong>
+              <span>支持装备导入与实时 DPS 计算，零成本演练通货、精华、化石与古灵工艺</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card">
+            <button class="gallery-trigger" type="button" data-zoom-src="assets/map.png" data-zoom-caption="自动洗图：支持异界地图与契约蓝图，内置 T11–T16 / T17 基底数值概率参考与黑白名单规则">
+              <img src="assets/map.png" alt="流放助手 v2.4.0 自动洗图预览" loading="lazy" width="1280" height="720">
+            </button>
+            <figcaption>
+              <strong>自动洗图与概率参考</strong>
+              <span>异界地图与契约蓝图按规则自动洗练，支持崇高补满、瓦尔与达标存仓</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card">
+            <button class="gallery-trigger" type="button" data-zoom-src="assets/localization.png" data-zoom-caption="Steam 国际服游戏汉化：自动检测游戏版本并备份原文件，一键切换简体/繁体与市集翻译">
+              <img src="assets/localization.png" alt="流放助手 v2.4.0 Steam 国际服游戏汉化预览" loading="lazy" width="1440" height="810">
+            </button>
+            <figcaption>
+              <strong>Steam 国际服一键汉化</strong>
+              <span>跨版本保留语言选择并自动备份原文件，内置游戏内市集翻译开关</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start & Requirements -->
+    <section class="section" id="quickstart">
+      <div class="container split-layout">
+        <div class="panel">
+          <p class="section-kicker">QUICK START</p>
+          <h2 class="section-title-sm">3 分钟快速上手</h2>
+          <ol class="step-list">
+            <li>
+              <span class="step-num">01</span>
+              <div>
+                <strong>下载并安装</strong>
+                <p>从 CNB 国内镜像或 GitHub Releases 下载 <code>PoE-CN-Helper-*-win-x64-setup.exe</code>，双击安装即可，无需手动装 Python 或 Node.js。</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">02</span>
+              <div>
+                <strong>切换游戏窗口模式</strong>
+                <p>在《流放之路》画面设置中改为 <strong>窗口化</strong> 或 <strong>无边框窗口</strong>（暂不支持独占全屏）。</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">03</span>
+              <div>
+                <strong>选择区服与急停快捷键</strong>
+                <p>在「设置 → 通用」选择国服或国际服，确认全局紧急停止快捷键（默认 <code>Alt+3</code>）顺手且无冲突。</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">04</span>
+              <div>
+                <strong>按需框选校准并试跑</strong>
+                <p>准备用哪个模块再校准对应区域，首次使用建议先用低价值物品小规模试跑确认位置精准。</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="panel">
+          <p class="section-kicker">ENVIRONMENT</p>
+          <h2 class="section-title-sm">运行环境与校验</h2>
+          <dl class="spec-list">
+            <div class="spec-row">
+              <dt>操作系统</dt>
+              <dd>Windows 10 / Windows 11（64 位）</dd>
+            </div>
+            <div class="spec-row">
+              <dt>支持客户端</dt>
+              <dd>《流放之路》国服、国际服（含 Steam）</dd>
+            </div>
+            <div class="spec-row">
+              <dt>显示与缩放</dt>
+              <dd>窗口化 / 无边框窗口，支持 100%–200% DPI 与多屏</dd>
+            </div>
+            <div class="spec-row">
+              <dt>暂不支持</dt>
+              <dd>32 位 Windows、ARM64、macOS、Linux、独占全屏</dd>
+            </div>
+            <div class="spec-row">
+              <dt>应用内更新</dt>
+              <dd>支持在「设置 → 系统」自由切换 CNB 与 GitHub 更新源</dd>
+            </div>
+          </dl>
+
+          <div class="checksum-box">
+            <div class="checksum-head">
+              <span>可选：PowerShell 校验安装包 SHA-256</span>
+              <button class="copy-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.4.0-win-x64-setup.exe -Algorithm SHA256">
+                复制命令
+              </button>
+            </div>
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.4.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section section-alt" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">FAQ</p>
+          <h2 class="section-title">常见问题</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" id="faq-smartscreen" open>
+            <summary>为什么首次安装可能弹出 Windows SmartScreen 提示？</summary>
+            <p>流放助手是个人免费开源项目，尚未购买商业代码签名证书，新版本安装包在 Windows 上可能触发 SmartScreen 未知发布者提醒。请确保仅从 CNB 官方镜像或 GitHub Releases 下载，并可配合 <code>SHA256SUMS.txt</code> 核对校验值后点击“更多信息 → 仍要运行”。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>更换显示器、修改缩放比例或分辨率后点偏了怎么办？</summary>
+            <p>先确认游戏为窗口化或无边框窗口模式，然后在「设置 → 自动操作 / 界面识别」中重新框选并校准对应区域即可恢复精准定位。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>个人配置和登录凭证会上传到服务器吗？</summary>
+            <p>不会。所有配置、预设与会话 Cookie 仅保存在本机 <code>%APPDATA%\流放助手</code> 目录下。即使用户主动导出诊断包，也会自动对账号、Cookie、邮箱、IP 与本地完整路径进行脱敏处理。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>国际服支持哪些功能？如何开启 Steam 汉化？</summary>
+            <p>在「设置 → 通用」切换至国际服并重启后，查价、做装、洗图、存取（含君锋镇）、战斗、剧情、正则、配方、浮士德、圣所与 PoB 导出均可使用（离线做装模拟与过期赛季为国服专属），侧边栏还会出现「游戏汉化」入口。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Open Source -->
+    <section class="section" id="compliance">
+      <div class="container">
+        <div class="compliance-card">
+          <div>
+            <p class="section-kicker">PRIVACY &amp; LICENSE</p>
+            <h2 class="section-title-sm">隐私原则、开源协议与站点声明</h2>
+            <p class="compliance-text">
+              本项目依据 <strong>GNU GPL-3.0-or-later</strong> 开源协议发布，源代码托管于 GitHub 与 CNB，欢迎查阅与审计。本网站（<code>poetool.cn</code>）为纯静态个人非交互式工具介绍页，不提供用户注册、登录、评论、信息发布或任何商业交易功能，不收集访客个人敏感信息。
+            </p>
+          </div>
+          <div class="compliance-links">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">查看 GitHub 源码</a>
+            <a class="btn btn-secondary btn-sm" href="https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer">GPL-3.0 协议</a>
+            <a class="btn btn-secondary btn-sm" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">CNB 发布页</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand-line">
+        <span>© 2026 流放助手 · 自用工具站（poetool.cn）</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span>个人开源项目 · GPL-3.0-or-later</span>
+      </div>
+
+      <p class="footer-disclaimer">
+        非官方社区工具，与 Grinding Gear Games、腾讯及《流放之路》运营方无隶属关系。软件按“现状”免费提供，使用前请遵守对应游戏服务条款。
+      </p>
+
+      <!-- 合规备案展示区（首页底部居中） -->
+      <div class="footer-filing" aria-label="网站备案信息">
+        <a class="filing-link" id="icpLink" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
+          闽ICP备2026048714号-1
+        </a>
+        <!-- 公安联网备案审批通过后，在 site-config.js 中填入 mpsRecord.code 与 mpsRecord.label 即可自动显示 -->
+        <span class="filing-sep is-hidden" id="mpsSep" aria-hidden="true">|</span>
+        <a class="filing-link filing-mps is-hidden" id="mpsLink" href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer">
+          <svg class="mps-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 1.8l6.8 2.6v5.2c0 4.3-2.9 7.8-6.8 8.9-3.9-1.1-6.8-4.6-6.8-8.9V4.4L10 1.8z" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M7.2 10.1l2 2 3.8-4.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="mpsText"></span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="大图预览" hidden>
+    <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+    <div class="lightbox-dialog">
+      <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭大图预览">×</button>
+      <img id="lightboxImg" alt="">
+      <p class="lightbox-caption" id="lightboxCaption"></p>
+    </div>
+  </div>
+
+  <script src="site-config.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
