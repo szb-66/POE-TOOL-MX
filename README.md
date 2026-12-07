@@ -112,11 +112,11 @@
 
 ## 界面预览
 
-| 数据看板 | 做装模拟 |
+| 流放主页与一键开刷 | 手动作装模拟器 |
 | --- | --- |
-| ![数据看板](docs/images/dashboard.png) | ![做装模拟](docs/images/crafting.png) |
-
-![账号、界面检测与快捷键设置](docs/images/settings.png)
+| ![流放主页与一键开刷](docs/images/dashboard.png) | ![手动作装模拟器](docs/images/crafting.png) |
+| **自动洗图与概率参考** | **Steam 国际服一键汉化** |
+| ![自动洗图与概率参考](docs/images/map.png) | ![Steam 国际服一键汉化](docs/images/localization.png) |
 
 ---
 
