@@ -125,14 +125,18 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.equal(cnDisabled.includes('puzzle'), true)
   assert.equal(cnDisabled.includes('stash-valuation'), false, '国服不支持 stash-valuation，应自动过滤')
 
-  // 国际服：craft-planner 与 puzzle 不支持，应自动过滤；stash-valuation 支持但未选交易包时应禁用
+  // 国际服：craft-planner 已支持（选装备打造包时启用，仅选日常刷图包时禁用）；puzzle 不支持应自动过滤；stash-valuation 支持但未选交易包时应禁用
   const intlCapabilities = serverContext('international').capabilities
+  assert.equal(intlCapabilities['craft-planner'].available, true)
+  assert.equal(intlCapabilities['craft-planner'].gameInputAvailable, false)
   const intlDisabled = computeDisabledFeatureIdsForPacks(['daily-farming', 'equipment-crafting'], catalog, { capabilities: intlCapabilities })
   assert.equal(intlDisabled.includes('items'), false)
   assert.equal(intlDisabled.includes('regex'), false)
-  assert.equal(intlDisabled.includes('craft-planner'), false, '国际服不支持 craft-planner，应自动过滤')
+  assert.equal(intlDisabled.includes('craft-planner'), false)
   assert.equal(intlDisabled.includes('puzzle'), false, '国际服不支持 puzzle，应自动过滤')
   assert.equal(intlDisabled.includes('stash-valuation'), true)
+  const intlFarmingOnlyDisabled = computeDisabledFeatureIdsForPacks(['daily-farming'], catalog, { capabilities: intlCapabilities })
+  assert.equal(intlFarmingOnlyDisabled.includes('craft-planner'), true, '未选择装备打造包时应禁用 craft-planner')
 
   // 侧边栏预览不包含非导航模块 map-tracker
   const preview = computeEnabledNavigationPreview(['daily-farming'], catalog, { capabilities: cnCapabilities })

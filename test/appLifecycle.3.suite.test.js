@@ -1086,8 +1086,11 @@ test('已有国服配置保留，五大模块预设与战斗配置共享，坐�
 
 test('国际服直接 IPC 和浮窗不能绕过门禁，切换时国服也拒绝新任务，停止始终可用', async () => {
   assert.equal(serverChannelFailure(serverContext(), 'execute-python'), null)
-  for (const channel of ['execute-python', 'generate-and-execute-script', 'crafting-create-manual-session', 'puzzle-analyze']) {
+  for (const channel of ['execute-python', 'generate-and-execute-script', 'puzzle-analyze']) {
     assert.equal(serverChannelFailure(serverContext('international'), channel).code, 'SERVER_FEATURE_UNAVAILABLE')
+  }
+  for (const channel of ['crafting-create-manual-session', 'crafting-create-manual-session-v2', 'crafting-import-clipboard-session', 'crafting-apply-manual-action']) {
+    assert.equal(serverChannelFailure(serverContext('international'), channel), null)
   }
   assert.equal(serverChannelFailure(serverContext(), 'execute-python', true).code, 'SERVER_SWITCHING')
   assert.equal(serverChannelFailure(serverContext(), 'emergency-stop-all', true), null)

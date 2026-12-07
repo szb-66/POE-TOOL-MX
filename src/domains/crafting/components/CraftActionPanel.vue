@@ -468,7 +468,7 @@
               <el-option
                 v-for="entry in store.awakenerDonorOptions.candidates"
                 :key="`${entry.modifierId}:${entry.tierId}`"
-                :label="`${entry.tierName} · ${entry.text}`"
+                :label="`${entry.tierName} · ${entry.displayText || entry.text}`"
                 :value="`${entry.modifierId}|${entry.tierId}`"
               />
             </el-select>

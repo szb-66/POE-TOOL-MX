@@ -4,15 +4,18 @@
       <div>
         <h2>POE1 装备制作模拟器</h2>
         <p class="heading-sub">
-          数据 {{ store.status?.league || '未知赛季' }} · {{ store.status?.patch || '未知版本' }}
+          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '未知赛季' }} · {{ store.status?.patch || '未知版本' }}
           · {{ formatDate(store.status?.generatedAt) }}
           · {{ store.status?.counts?.bases || 0 }} 底材 / {{ store.status?.counts?.modifierEntries || 0 }} 词缀
         </p>
       </div>
       <div class="header-actions">
         <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
-        <el-button size="small" :loading="store.updating" @click="updateData">更新 POEDB 数据</el-button>
-        <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
+        <el-tag v-if="isInternational" type="info" size="small">内置离线快照（随版本更新）</el-tag>
+        <template v-else>
+          <el-button size="small" :loading="store.updating" @click="updateData">更新 POEDB 数据</el-button>
+          <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
+        </template>
       </div>
     </header>
 
@@ -71,6 +74,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { electronApi } from '@/api/electron.js'
+import { currentServer } from '@/utils/serverContext.js'
 import { useCraftingStore } from './craftingStore.js'
 import CraftCreateBar from './components/CraftCreateBar.vue'
 import CraftImportDialog from './components/CraftImportDialog.vue'
@@ -82,6 +86,7 @@ import CraftCatalogPanel from './components/CraftCatalogPanel.vue'
 import { formatDate } from './components/craftLabels.js'
 
 const store = useCraftingStore()
+const isInternational = currentServer.id === 'international'
 const helpTopics = [...moduleHelpTopicsById('crafting'), ...CRAFTING_TOPICS]
 const pageError = ref('')
 const importDialogVisible = ref(false)

@@ -121,7 +121,7 @@
               clearable
               :loading="loadingFracturedPool"
               :remote-method="searchFracturedTiers"
-              placeholder="输入词缀关键词（如 生命、抗性、攻速、物理伤害）"
+              placeholder="输入词缀关键词（如 生命、抗性、life）"
               class="fractured-select"
               @focus="ensureFracturedPoolLoaded"
             >
@@ -322,8 +322,8 @@ async function loadFracturedTiers(query = '') {
           tiers.push({
             id: tier.id,
             tier: tier.tier,
-            name: tier.name || tier.modifierName || family.name,
-            text: tier.text,
+            name: tier.displayName || tier.name || tier.modifierDisplayName || tier.modifierName || family.displayName || family.name,
+            text: tier.displayText || tier.text,
             affixType: family.affixType,
             requiredLevel: tier.requiredLevel
           })

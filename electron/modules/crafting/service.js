@@ -95,28 +95,84 @@ export class CraftingService {
   redoManualAction(session) { return redoManualAction(this.repository.getDataset(), session) }
   resetManualSession(session) { return resetManualSession(this.repository.getDataset(), session) }
 
+  _localizeManualView(view) {
+    if (!view || this.repository.server?.id !== 'international') return view
+    this.repository.refreshLocalization()
+    if (!this.repository.getDictionary()) return view
+    if (view.base?.name) {
+      view.base = { ...view.base, displayName: this.repository.displayText(view.base.name) || view.base.displayName }
+    }
+    if (view.awakenerDonor?.base?.name) {
+      view.awakenerDonor = {
+        ...view.awakenerDonor,
+        base: {
+          ...view.awakenerDonor.base,
+          displayName: this.repository.displayText(view.awakenerDonor.base.name) || view.awakenerDonor.base.displayName
+        }
+      }
+    }
+    return view
+  }
+
+  _localizeDonorCandidates(result) {
+    if (!result || this.repository.server?.id !== 'international') return result
+    this.repository.refreshLocalization()
+    if (!this.repository.getDictionary()) return result
+    return {
+      ...result,
+      bases: (result.bases ?? []).map((base) => ({
+        ...base,
+        displayName: this.repository.displayText(base.name) || base.displayName
+      })),
+      candidates: (result.candidates ?? []).map((entry) => ({
+        ...entry,
+        displayText: this.repository.displayText(entry.text) || entry.text
+      }))
+    }
+  }
+
   // V2 sessionId-managed manual crafting API
-  createManualSessionV2(input) { return this.manualSessions.createSession(input) }
-  importClipboardSession(rawText, options) { return this.manualSessions.importClipboardSession(rawText, options) }
+  createManualSessionV2(input) { return this._localizeManualView(this.manualSessions.createSession(input)) }
+  importClipboardSession(rawText, options) {
+    let sourceText = String(rawText ?? '')
+    if (this.repository.server?.id === 'international' && /[\u3400-\u9fff]/u.test(sourceText)) {
+      this.repository.refreshLocalization()
+      const dictionary = this.repository.getDictionary()
+      if (dictionary) {
+        try {
+          const catalogProvider = this.repository.localizationRuntime?.catalogProvider
+          const catalog = typeof catalogProvider === 'function' ? catalogProvider() : (catalogProvider || null)
+          const resolved = dictionary.resolve(sourceText, {
+            catalog,
+            allowUnresolvedModifiers: true
+          })
+          if (resolved?.text) sourceText = resolved.text
+        } catch {
+          // 汉化文本整体解析失败时回退原始文本，交由跨服映射与未映射占位逻辑处理
+        }
+      }
+    }
+    return this._localizeManualView(this.manualSessions.importClipboardSession(sourceText, options))
+  }
   exportManualSessionText(sessionId, options) { return this.manualSessions.exportSessionText(sessionId, options) }
   disposeManualSession(sessionId) { return this.manualSessions.disposeSession(sessionId) }
   getManualTabCatalog(sessionId, tab, params) { return this.manualSessions.getTabCatalog(sessionId, tab, params) }
-  applyManualAction(sessionId, input) { return this.manualSessions.applyAction(sessionId, input) }
+  applyManualAction(sessionId, input) { return this._localizeManualView(this.manualSessions.applyAction(sessionId, input)) }
   previewManualAction(sessionId, input) {
     if (typeof sessionId === 'string') return this.manualSessions.previewAction(sessionId, input)
     return previewManualAction(this.repository.getDataset(), sessionId, input)
   }
   applyManualEdit(sessionId, editOp, options) {
-    if (typeof sessionId === 'string') return this.manualSessions.applyEdit(sessionId, editOp, options)
+    if (typeof sessionId === 'string') return this._localizeManualView(this.manualSessions.applyEdit(sessionId, editOp, options))
     return applyManualEdit(this.repository.getDataset(), sessionId, editOp)
   }
-  undoManualActionV2(sessionId, options) { return this.manualSessions.undo(sessionId, options) }
-  redoManualActionV2(sessionId, options) { return this.manualSessions.redo(sessionId, options) }
-  resetManualSessionV2(sessionId, options) { return this.manualSessions.reset(sessionId, options) }
-  saveManualSnapshot(sessionId, name, options) { return this.manualSessions.saveSnapshot(sessionId, name, options) }
-  restoreManualSnapshot(sessionId, snapshotId, options) { return this.manualSessions.restoreSnapshot(sessionId, snapshotId, options) }
-  deleteManualSnapshot(sessionId, snapshotId, options) { return this.manualSessions.deleteSnapshot(sessionId, snapshotId, options) }
-  listAwakenerDonorCandidatesV2(sessionId, input) { return this.manualSessions.listAwakenerDonorCandidates(sessionId, input) }
+  undoManualActionV2(sessionId, options) { return this._localizeManualView(this.manualSessions.undo(sessionId, options)) }
+  redoManualActionV2(sessionId, options) { return this._localizeManualView(this.manualSessions.redo(sessionId, options)) }
+  resetManualSessionV2(sessionId, options) { return this._localizeManualView(this.manualSessions.reset(sessionId, options)) }
+  saveManualSnapshot(sessionId, name, options) { return this._localizeManualView(this.manualSessions.saveSnapshot(sessionId, name, options)) }
+  restoreManualSnapshot(sessionId, snapshotId, options) { return this._localizeManualView(this.manualSessions.restoreSnapshot(sessionId, snapshotId, options)) }
+  deleteManualSnapshot(sessionId, snapshotId, options) { return this._localizeManualView(this.manualSessions.deleteSnapshot(sessionId, snapshotId, options)) }
+  listAwakenerDonorCandidatesV2(sessionId, input) { return this._localizeDonorCandidates(this.manualSessions.listAwakenerDonorCandidates(sessionId, input)) }
 
   requiredPriceResources() {
     const dataset = this.repository.getDataset()

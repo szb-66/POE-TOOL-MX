@@ -854,6 +854,9 @@ export function parseClipboardToManualSession(dataset, rawText, options = {}) {
   if (!base) {
     throw new Error(`未在当前数据集中找到底材「${parsed.baseName || parsed.name || '未知'}」`)
   }
+  if (/Flask$/i.test(base.itemClass || '') || base.category === '药剂') {
+    throw new Error('暂不支持在装备做装模拟器中导入药剂底材（仅支持装备、珠宝与星团珠宝）')
+  }
 
   const warnings = []
   let itemLevel = Number(parsed.level) || 0
@@ -1189,7 +1192,7 @@ export function exportSessionToItemText(session, computedStats = null, options =
   header.push(`Item Class: ${itemClassLabel}`)
   const rarityTitle = ({ normal: 'Normal', magic: 'Magic', rare: 'Rare' })[state.rarity] || 'Rare'
   header.push(`Rarity: ${rarityTitle}`)
-  const baseName = base.displayName || base.name
+  const baseName = base.name || base.displayName
   if (state.rarity === 'rare') {
     header.push(options.itemName || 'Crafted Item')
     header.push(baseName)

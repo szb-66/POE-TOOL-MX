@@ -75,6 +75,10 @@ export function serverChannelFailure(context, channel, switching = false, args =
     }
   }
   if (READ_ONLY_CHANNELS.has(channel)) return null
+  if (channel.startsWith('crafting-') && !/^(?:crafting-batch-|crafting-overlay-)/.test(channel)) {
+    if (context.capabilities?.['craft-planner']?.available === true) return null
+    return { code: 'SERVER_FEATURE_UNAVAILABLE', message: context.capabilities?.['craft-planner']?.reason || '此功能未在当前服务器开放' }
+  }
   if (channel === 'shortcut-triggered' && serverShortcutAllowed(context, args[0], switching)) return null
   const feature = channelFeature(channel, args)
   if (feature && context.capabilities?.[feature]?.gameInputAvailable === true) return null

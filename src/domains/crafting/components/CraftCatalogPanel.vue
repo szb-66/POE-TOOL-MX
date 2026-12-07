@@ -51,7 +51,7 @@
                   @click="openFamily(family)"
                 >
                   <span class="family-name">
-                    <strong>{{ family.name }}</strong>
+                    <strong>{{ family.displayName || family.name }}</strong>
                     <span class="tags"><i v-for="tag in family.displayTags" :key="tag.id">{{ tag.label }}</i></span>
                   </span>
                   <span class="family-metrics">
@@ -70,7 +70,7 @@
 
     <el-dialog
       v-model="detailVisible"
-      :title="detailFamily ? `${catalogSourceLabel(detailFamily.sourceDomain)} · ${detailFamily.affixType === 'prefix' ? '前缀' : '后缀'} · ${detailFamily.name}` : '词缀详情'"
+      :title="detailFamily ? `${catalogSourceLabel(detailFamily.sourceDomain)} · ${detailFamily.affixType === 'prefix' ? '前缀' : '后缀'} · ${detailFamily.displayName || detailFamily.name}` : '词缀详情'"
       width="min(1040px, 94vw)"
     >
       <div v-if="detailFamily" class="detail-meta-strip">
@@ -82,12 +82,12 @@
           <template #default="{ row }">T{{ row.tier ?? '?' }}</template>
         </el-table-column>
         <el-table-column label="名称" min-width="120">
-          <template #default="{ row }"><b>{{ row.name || row.modifierName }}</b></template>
+          <template #default="{ row }"><b>{{ row.displayName || row.name || row.modifierDisplayName || row.modifierName }}</b></template>
         </el-table-column>
         <el-table-column prop="requiredLevel" label="出现等级" width="82" />
         <el-table-column label="具体效果" min-width="250">
           <template #default="{ row }">
-            <span :class="{ unavailable: !row.available }">{{ row.text }}</span>
+            <span :class="{ unavailable: !row.available }">{{ row.displayText || row.text }}</span>
             <small v-if="!row.available" class="unavail-reason">{{ row.unavailableReason }}</small>
           </template>
         </el-table-column>

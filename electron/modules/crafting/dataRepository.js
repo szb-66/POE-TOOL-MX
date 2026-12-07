@@ -89,6 +89,7 @@ function localizationFragments(value) {
 }
 
 const AFFIX_ALIAS_PATTERN = /[\u3400-\u9fff]/u
+const isCraftableBase = (base) => Boolean(base) && !/Flask$/i.test(base.itemClass || '') && base.category !== '药剂'
 const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
 const ITEM_STAT_TOKENS = /\{(\d+)(?::([^}]+))?\}|#/g
@@ -473,7 +474,23 @@ export class CraftingDataRepository {
     let nextLine = 0
     for (const { start, end, text } of localizationFragments(value)) {
       if (start !== nextLine) continue
-      const translated = dictionary.localize(text) || text
+      let translated = dictionary.localize(text) || text
+      if (translated === text && /\(\s*[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\s*\)/.test(text)) {
+        const ranges = []
+        const probed = text.replace(/\(\s*[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\s*\)/g, (full) => {
+          const token = String(987600 + ranges.length)
+          ranges.push({ token, full })
+          return token
+        })
+        const localized = dictionary.localize(probed)
+        if (localized && localized !== probed) {
+          let restored = localized
+          for (const { token, full } of ranges) {
+            restored = restored.replace(token, full)
+          }
+          translated = restored
+        }
+      }
       if (translated === text && end > start + 1) continue
       result.push(translated)
       nextLine = end
@@ -520,7 +537,7 @@ export class CraftingDataRepository {
       stale: dataset.manifest.league === 'current' || dataset.manifest.league === 'Fixture',
       warning: this.lastError,
       counts: {
-        bases: dataset.bases.length,
+        bases: dataset.bases.filter(isCraftableBase).length,
         modifiers: dataset.modifierFamilies.length,
         modifierEntries: dataset.modifiers.length,
         crafts: dataset.crafts.length,
@@ -532,7 +549,7 @@ export class CraftingDataRepository {
 
   listCategories() {
     const roots = new Map()
-    this.getDataset().bases.forEach((base) => {
+    this.getDataset().bases.filter(isCraftableBase).forEach((base) => {
       let level = roots
       base.categoryPath.forEach((segment, index) => {
         const isLeaf = index === base.categoryPath.length - 1
@@ -559,7 +576,7 @@ export class CraftingDataRepository {
     const size = Math.max(1, Math.min(100, Number(pageSize) || 30))
     const currentPage = Math.max(1, Number(page) || 1)
     const filtered = this.getDataset().bases.filter((base) => {
-      return (!category || base.categoryPath[0] === category) && (!itemClass || base.modifierProfileId === itemClass) && (!needle || this.searchText(base.name, base.displayName, base.sourceId).includes(needle))
+      return isCraftableBase(base) && (!category || base.categoryPath[0] === category) && (!itemClass || base.modifierProfileId === itemClass) && (!needle || this.searchText(base.name, base.displayName, base.sourceId).includes(needle))
     }).sort((a, b) => a.requiredLevel - b.requiredLevel || a.name.localeCompare(b.name, 'zh-CN'))
     const offset = (currentPage - 1) * size
     return { items: filtered.slice(offset, offset + size).map((base) => ({ ...base, displayName: this.displayText(base.name), canonicalName: base.name, imageUrl: `crafting-image://snapshot/${encodeURIComponent(base.imageId)}` })), total: filtered.length, page: currentPage, pageSize: size }
@@ -890,35 +907,75 @@ export class CraftingDataRepository {
             const unavailableReason = available ? '' : domain === 'essence'
               ? !tier.sourceItem ? '精华来源无法识别' : `该精华要求装备物品等级至少为 ${tier.sourceItem.minimumItemLevel}`
               : tier.requiredLevel > itemLevel ? `需要物品等级 ${tier.requiredLevel}` : '不参与该来源的随机生成'
+            const localizedText = this.displayText(tier.text) || tier.text
+            const localizedName = this.displayText(tier.name) || tier.name
+            const localizedModName = this.displayText(modifier.name) || modifier.name
             return {
-              ...tier, modifierId: modifier.id, goalId: modifier.goalId, modifierName: modifier.name,
-              affixType: modifier.affixType, sourceDomain: domain, available, unavailableReason
+              ...tier,
+              displayText: localizedText,
+              displayName: localizedName,
+              modifierId: modifier.id,
+              goalId: modifier.goalId,
+              modifierName: modifier.name,
+              modifierDisplayName: localizedModName,
+              affixType: modifier.affixType,
+              sourceDomain: domain,
+              available,
+              unavailableReason
             }
           })
           const entries = byDomain.get(domain) ?? []
-          entries.push({ ...modifier, sourceDomain: domain, tiers })
+          entries.push({ ...modifier, displayName: this.displayText(modifier.name) || modifier.name, sourceDomain: domain, tiers })
           byDomain.set(domain, entries)
         }
         if (modifier.craftedOptions?.length) {
           const tiers = modifier.craftedOptions.map((tier) => {
             const available = tier.requiredLevel <= itemLevel && craftedOptionMatchesBase(tier, base)
+            const localizedText = this.displayText(tier.text) || tier.text
+            const localizedName = this.displayText(tier.name) || tier.name
+            const localizedModName = this.displayText(modifier.name) || modifier.name
             return {
-              ...tier, modifierId: modifier.id, goalId: modifier.goalId, modifierName: modifier.name,
-              affixType: modifier.affixType, sourceDomain: 'crafted', available,
+              ...tier,
+              displayText: localizedText,
+              displayName: localizedName,
+              modifierId: modifier.id,
+              goalId: modifier.goalId,
+              modifierName: modifier.name,
+              modifierDisplayName: localizedModName,
+              affixType: modifier.affixType,
+              sourceDomain: 'crafted',
+              available,
               unavailableReason: available ? '' : tier.requiredLevel > itemLevel ? `需要物品等级 ${tier.requiredLevel}` : '该底材不能使用此工艺'
             }
           })
           const entries = byDomain.get('crafted') ?? []
-          entries.push({ ...modifier, source: 'crafted', sourceDomain: 'crafted', tiers })
+          entries.push({ ...modifier, displayName: this.displayText(modifier.name) || modifier.name, source: 'crafted', sourceDomain: 'crafted', tiers })
           byDomain.set('crafted', entries)
         }
       })
       byDomain.forEach((entries, domain) => {
-        const searchable = `${family.name} ${entries.flatMap((entry) => [entry.name, ...entry.tiers.map((tier) => `${tier.name} ${tier.text}`)]).join(' ')}`.toLocaleLowerCase('zh-CN')
+        const displayName = this.displayText(family.name) || family.name
+        const aliasTerms = needle && AFFIX_ALIAS_PATTERN.test(needle)
+          ? this.affixAliasText(family.name, ...entries.flatMap((entry) => [entry.name, ...entry.tiers.map((tier) => tier.text)]))
+          : []
+        const searchable = [
+          this.searchText(
+            family.name,
+            displayName,
+            effectPattern(family.name),
+            ...entries.flatMap((entry) => [
+              entry.name,
+              entry.displayName,
+              effectPattern(entry.name),
+              ...entry.tiers.flatMap((tier) => [tier.name, tier.displayName, tier.text, tier.displayText, effectPattern(tier.text)])
+            ])
+          ),
+          ...aliasTerms
+        ].join(' ').toLocaleLowerCase('zh-CN')
         const tiers = entries.flatMap((entry) => entry.tiers)
         const displayTags = [...new Map(entries.flatMap((entry) => [...(entry.displayTags ?? []), ...entry.tiers.flatMap((tier) => tier.displayTags ?? [])]).map((tag) => [tag.id, tag])).values()]
         familyRows.push({
-          id: `${family.id}:${domain}`, familyId: family.id, name: family.name, groupId: family.groupId,
+          id: `${family.id}:${domain}`, familyId: family.id, name: family.name, displayName, groupId: family.groupId,
           affixType: family.affixType, sourceDomain: domain, entries, tiers, displayTags,
           subitemCount: tiers.length,
           availableCount: tiers.filter((tier) => tier.available).length,

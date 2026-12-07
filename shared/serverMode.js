@@ -43,13 +43,14 @@ export function featureAvailability(serverId, feature) {
   const readOnlyReasons = {
     account: '支持独立网页登录和赛季选择',
     'pob-export': '支持读取官网角色并导出 PoB',
-    regex: '支持英文原版与当前受管汉化的商店、地图及野兽正则'
+    regex: '支持英文原版与当前受管汉化的商店、地图及野兽正则',
+    'craft-planner': '支持基于国际服 3.30.0 离线快照的做装模拟，兼容英文原版与受管汉化导入'
   }
   if (readOnlyReasons[feature]) return { available: true, gameInputAvailable: false, state: 'ready', reason: readOnlyReasons[feature] }
   if (INTERNATIONAL_AUTOMATION_FEATURES.includes(feature)) {
     return { available: true, gameInputAvailable: true, state: 'ready', reason: '已开放，完成离线适配与验证；未进行游戏内实测' }
   }
-  return { available: false, gameInputAvailable: false, state: 'unsupported', reason: feature === 'puzzle' ? '国际服不适配过期赛季功能（含海图与永火接收舱），已有预设保留' : '国际服暂不开放做装模拟，制作词缀联想仍可使用' }
+  return { available: false, gameInputAvailable: false, state: 'unsupported', reason: '国际服不适配过期赛季功能（含海图与永火接收舱），已有预设保留' }
 }
 
 export function serverContext(id = 'cn', options = {}) {

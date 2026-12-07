@@ -295,7 +295,7 @@ async function loadAddAffixes(query = '') {
               sourceLabel: catalogSourceLabel(group.id),
               affixType: family.affixType,
               tier: tier.tier ?? '?',
-              text: tier.text
+              text: tier.displayText || tier.text
             })
             if (opts.length >= 120) break
           }

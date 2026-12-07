@@ -779,8 +779,8 @@ test('国际服未适配模块仅出现在未适配列表，不能启用或恢�
   Object.assign(currentServer, serverContext('international'))
   t.after(() => { Object.assign(currentServer, originalServer); setFeatureShortcutSynchronizer(null) })
   const store = useFeatureModulesStore(createPinia())
-  assert.deepEqual(store.unsupportedFeatures.map(item => item.id), ['craft-planner', 'puzzle'])
-  for (const id of ['craft-planner', 'puzzle']) {
+  assert.deepEqual(store.unsupportedFeatures.map(item => item.id), ['puzzle'])
+  for (const id of ['puzzle']) {
     assert.equal(store.enabledFeatures.some(item => item.id === id), false)
     assert.equal(store.enabledNavigationFeatures.some(item => item.id === id), false)
     assert.equal(store.disabledFeatures.some(item => item.id === id), false)
@@ -1106,15 +1106,17 @@ test('国际服默认开放离线适配模块，旧验收参数不再决定可�
     assert.equal(context.capabilities[id].state, 'ready', id)
   }
   assert.deepEqual(serverContext('international', { verificationFeatures: ['items'] }), context)
-  for (const id of ['puzzle', 'craft-planner']) assert.equal(context.capabilities[id].available, false)
+  assert.equal(context.capabilities.puzzle.available, false)
+  assert.equal(context.capabilities['craft-planner'].available, true)
+  assert.equal(context.capabilities['craft-planner'].gameInputAvailable, false)
 })
 
-test('具名业务 IPC 和快捷键开放，任意 Python 与做装模拟继续拒绝', () => {
+test('具名业务 IPC 和快捷键开放，任意 Python 与未适配模块继续拒绝', () => {
   const context = serverContext('international')
   for (const mode of ['items', 'map']) assert.equal(serverChannelFailure(context, 'generate-and-execute-script', false, [{ mode }]), null)
   for (const config of [null, {}, { mode: 'other' }]) assert.equal(serverChannelFailure(context, 'generate-and-execute-script', false, [config]).code, 'SERVER_FEATURE_UNAVAILABLE')
-  for (const channel of ['execute-python', 'crafting-create-manual-session', 'puzzle-analyze', 'unregistered-channel']) assert.equal(serverChannelFailure(context, channel).code, 'SERVER_FEATURE_UNAVAILABLE', channel)
-  for (const channel of ['junfeng-start', 'combat-start-loop', 'chaos-recipe-control-action', 'chaos-recipe-pick-grid-region', 'chaos-recipe-runtime-update', 'chaos-recipe-control-state', 'price-check-capture', 'price-check-runtime-update', 'price-check-overlay-rendered', 'map-tracker:settings', 'map-tracker:overlay', 'client-events-settings-update', 'open-story-overlay', 'stash-pickup-start', 'faustus-start', 'sanctum:start', 'crafting-search-affix-suggestions']) assert.equal(serverChannelFailure(context, channel), null, channel)
+  for (const channel of ['execute-python', 'puzzle-analyze', 'unregistered-channel']) assert.equal(serverChannelFailure(context, channel).code, 'SERVER_FEATURE_UNAVAILABLE', channel)
+  for (const channel of ['junfeng-start', 'combat-start-loop', 'chaos-recipe-control-action', 'chaos-recipe-pick-grid-region', 'chaos-recipe-runtime-update', 'chaos-recipe-control-state', 'price-check-capture', 'price-check-runtime-update', 'price-check-overlay-rendered', 'map-tracker:settings', 'map-tracker:overlay', 'client-events-settings-update', 'open-story-overlay', 'stash-pickup-start', 'faustus-start', 'sanctum:start', 'crafting-search-affix-suggestions', 'crafting-create-manual-session', 'crafting-create-manual-session-v2', 'crafting-apply-manual-action']) assert.equal(serverChannelFailure(context, channel), null, channel)
   for (const key of ['itemStart', 'storyNext', 'mapStart', 'priceCheck']) {
     assert.equal(serverShortcutAllowed(context, key), true, key)
     assert.equal(serverChannelFailure(context, 'shortcut-triggered', false, [key]), null, key)
