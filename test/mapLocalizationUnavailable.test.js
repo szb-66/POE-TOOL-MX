@@ -106,6 +106,23 @@ test('国际服已启用汉化词库但词条未匹配时，保留 LOCALIZATION_
   )
 })
 
+test('未接入 LocalizationService status 时无活动词库保留 LOCALIZATION_UNRESOLVED，不误报未启用内置汉化', () => {
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => [],
+    revision: () => ''
+  })
+  assert.throws(
+    () => runtime.parseItem(ORIGINATOR_MAP_TEXT, ''),
+    error => (
+      error?.code === 'LOCALIZATION_UNRESOLVED'
+      && /未匹配/.test(error.message)
+      && !/未启用流放助手内置汉化/.test(error.message)
+      && !/已阻止省略条件查询/.test(error.message)
+    )
+  )
+})
+
 test('洗图脚本上报汉化解析失败时不再重复拼接“当前地图解析失败”前缀', () => {
   const targetBlock = block(mapTemplate, 'def rolling_item_level_label(', 'def completed_map_result(')
     + block(mapTemplate, 'def read_current_rolling_target(', 'def update_map_recovery_checkpoint(')

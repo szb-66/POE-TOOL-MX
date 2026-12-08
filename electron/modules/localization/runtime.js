@@ -130,8 +130,10 @@ export class LocalizationRuntime {
     }
   }
 
-  formatMissingLocalizationError(error) {
-    const status = typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider
+  formatMissingLocalizationError(error, resolvedStatus) {
+    const status = resolvedStatus !== undefined
+      ? resolvedStatus
+      : (typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider)
     let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
     if (status?.mappingState === 'unavailable') {
       message = status.mappingWarning
@@ -169,7 +171,10 @@ export class LocalizationRuntime {
       } catch (error) {
         if (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
           if (!this.current().revision) {
-            throw this.formatMissingLocalizationError(error)
+            const status = typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider
+            if (status && typeof status === 'object') {
+              throw this.formatMissingLocalizationError(error, status)
+            }
           }
           if (error.code === 'LOCALIZATION_UNRESOLVED' && typeof error.message === 'string' && error.message.includes('，已阻止省略条件查询：')) {
             throw Object.assign(
