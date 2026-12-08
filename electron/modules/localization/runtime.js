@@ -33,8 +33,8 @@ const statTypeForModifier = modifier => {
 
 // Providers must come from LocalizationService: downloaded candidates are never runtime mappings.
 export class LocalizationRuntime {
-  constructor({ serverId = 'cn', entries = () => [], revision = () => '', baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
-    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, baseNames, catalogProvider: catalog, analysisRules })
+  constructor({ serverId = 'cn', entries = () => [], revision = () => '', status = () => null, baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
+    Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, statusProvider: status, baseNames, catalogProvider: catalog, analysisRules })
     this.cachedRevision = null
     this.onAnalysisRulesUpdated = () => {
       this.cachedRevision = null
@@ -130,6 +130,19 @@ export class LocalizationRuntime {
     }
   }
 
+  formatMissingLocalizationError(error) {
+    const status = typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider
+    let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
+    if (status?.mappingState === 'unavailable') {
+      message = status.mappingWarning
+        ? `国际服汉化映射已失效：${status.mappingWarning}`
+        : '国际服汉化映射已失效，请先在「游戏汉化」页面重新切简体后再试'
+    } else if (status?.mode === 'traditional') {
+      message = '当前游戏为繁体中文且未加载简体映射词库，国际服自动处理暂不支持繁体文本；请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
+    }
+    return Object.assign(new Error(message), { code: 'LOCALIZATION_UNAVAILABLE', cause: error })
+  }
+
   parseItem(source, revision) {
     this.assertRevision(revision)
     const originalText = String(source || '')
@@ -149,9 +162,27 @@ export class LocalizationRuntime {
           return null
         }
       : null
-    const resolved = this.serverId === 'international'
-      ? this.dictionary.resolve(originalText, activeCatalog ? { catalog: activeCatalog, resolveStatAmbiguity } : {})
-      : { text: originalText }
+    let resolved
+    if (this.serverId === 'international') {
+      try {
+        resolved = this.dictionary.resolve(originalText, activeCatalog ? { catalog: activeCatalog, resolveStatAmbiguity } : {})
+      } catch (error) {
+        if (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
+          if (!this.current().revision) {
+            throw this.formatMissingLocalizationError(error)
+          }
+          if (error.code === 'LOCALIZATION_UNRESOLVED' && typeof error.message === 'string' && error.message.includes('，已阻止省略条件查询：')) {
+            throw Object.assign(
+              new Error(error.message.replace('，已阻止省略条件查询：', '：')),
+              { code: error.code, details: error.details, cause: error }
+            )
+          }
+        }
+        throw error
+      }
+    } else {
+      resolved = { text: originalText }
+    }
     const canonicalText = resolved.text
     const item = this.callRule('parseItemInfo', canonicalText)
     if (!item) return item

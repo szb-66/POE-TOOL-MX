@@ -415,6 +415,7 @@ export async function createServices({
     serverId: serverMode.mode,
     entries: () => container.localization?.getActiveEntries() || [],
     revision: () => container.localization?.getActiveRevision() || '',
+    status: () => container.localization?.getStatus?.() || null,
     catalog: () => container.priceCheckService?.catalog || null,
     analysisRules: container.analysisRules,
     baseNames: () => {

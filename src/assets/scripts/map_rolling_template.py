@@ -1294,8 +1294,10 @@ def start_map_rolling():
             if result.get("isLegendary"):
                 print("[提示] 检测到传奇地图，跳过")
             else:
+                error_text = str(result.get("error") or "")
+                reason = error_text if error_text.startswith(f"当前{target_label}") else f"当前{target_label}解析失败：{error_text}"
                 fail_map_runtime(
-                    f"当前{target_label}解析失败：{result.get('error')}",
+                    reason,
                     result.get("errorCode") or "MAP_PARSE_FAILED"
                 )
                 break
