@@ -1,3 +1,5 @@
+import { deepClone } from '../../../shared/deepClone.js'
+
 export const PSEUDO_RULE_VERSION = 'awakened-poe-trade-3.29.102'
 export const PSEUDO_RULE_COMMIT = '91b5a05b14cda3a632a306b5f606ca1cced8b4a9'
 
@@ -125,6 +127,6 @@ export function createVersionedPseudoRules() {
       commit: PSEUDO_RULE_COMMIT,
       file: 'renderer/src/web/price-check/filters/pseudo/index.ts'
     },
-    pseudoRules: structuredClone(PSEUDO_RULES)
+    pseudoRules: deepClone(PSEUDO_RULES)
   }
 }

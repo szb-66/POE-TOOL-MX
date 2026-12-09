@@ -128,11 +128,12 @@ export async function bundleAnalysisEngine({ entryPath = ENTRY_PATH } = {}) {
   const forbiddenPatterns = [
     /\brequire\s*\(\s*['"](?:node:|fs|path|crypto|child_process|os|electron)['"]/i,
     /\bimport\s*\(\s*['"](?:node:|fs|path|crypto|child_process|os|electron)['"]/i,
-    /\bfrom\s+['"]node:/i
+    /\bfrom\s+['"]node:/i,
+    /(?<![\w$])structuredClone\s*\(/
   ]
   for (const pattern of forbiddenPatterns) {
     if (pattern.test(code)) {
-      throw new Error(`打包产物包含禁止的 Node 外部导入：${pattern}`)
+      throw new Error(`打包产物包含禁止的宿主模块或非沙箱全局 API：${pattern}`)
     }
   }
 
@@ -229,6 +230,39 @@ export function verifySandboxedBundle({ code, catalogPatches }) {
   const builtinModel = builtinEngine.createPriceCheckModel(builtinParsed, miniCatalog)
   const sandboxModel = sandboxed.createPriceCheckModel(sandboxParsed, miniCatalog)
   assertEqualJson(sandboxModel, builtinModel, 'createPriceCheckModel')
+
+  const trustedModel = {
+    ...builtinModel,
+    stats: builtinModel.stats.map((stat, idx) => (idx === 0
+      ? {
+          ...stat,
+          queryVariants: [
+            { id: stat.id, type: stat.type },
+            { id: 'implicit.stat_2923486259', type: 'implicit' }
+          ]
+        }
+      : stat)),
+    mercenarySkillGroups: [
+      {
+        key: 'verify-merc-group',
+        enabled: true,
+        skill: { key: 'verify-merc-skill', id: 'mercenary.skill_1', type: 'mercenary', text: '测试技能', name: '测试技能' },
+        supports: [
+          { key: 'verify-merc-support', id: 'mercenary.support_1', type: 'mercenary', text: '测试辅助', name: '测试辅助', tier: 1, enabled: true }
+        ]
+      }
+    ]
+  }
+  assertEqualJson(
+    sandboxed.sanitizePriceCheckModel(trustedModel, miniCatalog, trustedModel.facts, trustedModel.item?.category, trustedModel),
+    builtinEngine.sanitizePriceCheckModel(trustedModel, miniCatalog, trustedModel.facts, trustedModel.item?.category, trustedModel),
+    'sanitizePriceCheckModel'
+  )
+  assertEqualJson(
+    sandboxed.sanitizePriceCheckOptions({ status: 'available', currency: 'divine', collapseListings: true }),
+    builtinEngine.sanitizePriceCheckOptions({ status: 'available', currency: 'divine', collapseListings: true }),
+    'sanitizePriceCheckOptions'
+  )
   assertEqualJson(
     sandboxed.buildOfficialTradeQuery(sandboxModel),
     builtinEngine.buildOfficialTradeQuery(builtinModel),

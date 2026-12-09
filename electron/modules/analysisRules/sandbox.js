@@ -123,11 +123,12 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
   if (Array.isArray(value)) {
     // 宿主数组直接递归检查内部是否存在跨 Realm 元素（零多余拷贝）
     if (value instanceof Array) {
+      seen.set(value, value)
       let changed = false
       const mapped = new Array(value.length)
       for (let i = 0; i < value.length; i += 1) {
         const item = value[i]
-        const next = (item && typeof item === 'object' && !isHostRealmPlainObject(item))
+        const next = (item && typeof item === 'object')
           ? normalizeCrossRealmValue(item, context, timeoutMs, seen)
           : item
         if (next !== item) changed = true
@@ -171,7 +172,19 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
   const keys = Object.keys(value)
   const hasFn = keys.some((key) => typeof value[key] === 'function')
   if (!hasFn && isHostRealmPlainObject(value)) {
-    return value
+    // 宿主普通对象同样需要递归检查其属性是否被沙箱原地写入了跨 Realm 对象/数组（零多余拷贝）
+    seen.set(value, value)
+    let changed = false
+    const copy = {}
+    for (const key of keys) {
+      const member = value[key]
+      const next = (member && typeof member === 'object')
+        ? normalizeCrossRealmValue(member, context, timeoutMs, seen)
+        : member
+      if (next !== member) changed = true
+      copy[key] = next
+    }
+    return changed ? copy : value
   }
 
   const out = {}
@@ -233,8 +246,10 @@ export function loadSandboxedAnalysisEngine({
     configurable: false
   })
 
-  // Ensure standard global APIs unavailable in minimal context are not accidentally leaked
-  for (const forbidden of ['process', 'require', 'module', 'exports', 'fs', 'fetch', 'setTimeout', 'setInterval', 'setImmediate', 'Buffer']) {
+  // Ensure standard global APIs unavailable in minimal context are not accidentally leaked.
+  // Intentionally keep minimal ECMAScript globals (no structuredClone / Web / Node host globals)
+  // so rule bundles stay compatible with existing clients and avoid host-realm prototype leaks.
+  for (const forbidden of ['process', 'require', 'module', 'exports', 'fs', 'fetch', 'setTimeout', 'setInterval', 'setImmediate', 'Buffer', 'structuredClone']) {
     if (forbidden in context) {
       delete context[forbidden]
     }
@@ -437,6 +452,44 @@ export function runEngineSmokeCheck(engine) {
     rareModel && Array.isArray(rareModel.stats) && rareModel.stats.some((s) => s.id === 'explicit.stat_3299347043'),
     '国服稀有戒指查价建模失败'
   )
+  const trustedVariantModel = {
+    ...rareModel,
+    stats: rareModel.stats.map((stat, idx) => (idx === 0
+      ? {
+          ...stat,
+          queryVariants: [
+            { id: stat.id, type: stat.type },
+            { id: 'implicit.stat_2923486259', type: 'implicit' }
+          ]
+        }
+      : stat)),
+    mercenarySkillGroups: [
+      {
+        key: 'smoke-merc-group',
+        enabled: true,
+        skill: { key: 'smoke-merc-skill', id: 'mercenary.skill_1', type: 'mercenary', text: '测试技能', name: '测试技能' },
+        supports: [
+          { key: 'smoke-merc-support', id: 'mercenary.support_1', type: 'mercenary', text: '测试辅助', name: '测试辅助', tier: 1, enabled: true }
+        ]
+      }
+    ]
+  }
+  const sanitizedRareModel = engine.sanitizePriceCheckModel(
+    trustedVariantModel,
+    cnCatalog,
+    trustedVariantModel.facts,
+    trustedVariantModel.item?.category,
+    trustedVariantModel
+  )
+  assertSmoke(
+    sanitizedRareModel &&
+      Array.isArray(sanitizedRareModel.stats) &&
+      sanitizedRareModel.stats.some((s) => s.queryVariants?.length > 1) &&
+      sanitizedRareModel.mercenarySkillGroups?.length === 1,
+    '国服稀有戒指查价模型清洗（含多变体词缀/佣兵技能组）失败'
+  )
+  const rareTradeQuery = engine.buildOfficialTradeQuery(sanitizedRareModel)
+  assertSmoke(rareTradeQuery && typeof rareTradeQuery === 'object' && rareTradeQuery.query, '国服稀有戒指查价查询构建失败')
 
   // 2. 国服地图
   const cnMap = engine.parseItemInfo(SMOKE_SAMPLES.cnMap)

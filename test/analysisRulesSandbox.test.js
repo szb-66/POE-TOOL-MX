@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import vm from 'node:vm'
+import { deepClone } from '../shared/deepClone.js'
 import { sha256Hex, setSha256Provider } from '../shared/pureSha256.js'
 import { applyCatalogPatch, resolveCatalogStat } from '../electron/modules/priceCheck/catalogCore.js'
 import * as builtinEngine from '../electron/modules/analysisRules/engineEntry.js'
@@ -95,6 +97,7 @@ test('sandbox: 隔离禁止访问 process/require/fs/fetch/setTimeout/eval 且 _
       hasFetch: typeof fetch !== 'undefined',
       hasSetTimeout: typeof setTimeout !== 'undefined',
       hasBuffer: typeof Buffer !== 'undefined',
+      hasStructuredClone: typeof structuredClone !== 'undefined',
       hostFrozen: Object.isFrozen(globalThis.__ANALYSIS_HOST__),
       evalBlocked: (() => { try { eval('1+1'); return false; } catch { return true; } })(),
       functionCtorBlocked: (() => { try { new Function('return 1')(); return false; } catch { return true; } })(),
@@ -114,6 +117,7 @@ test('sandbox: 隔离禁止访问 process/require/fs/fetch/setTimeout/eval 且 _
   assert.equal(leaked.hasFetch, false)
   assert.equal(leaked.hasSetTimeout, false)
   assert.equal(leaked.hasBuffer, false)
+  assert.equal(leaked.hasStructuredClone, false)
   assert.equal(leaked.hostFrozen, true)
   assert.equal(leaked.evalBlocked, true)
   assert.equal(leaked.functionCtorBlocked, true)
@@ -257,5 +261,205 @@ test('sandbox: 重型全量构建方法享有独立批处理超时，返回词�
   assert.throws(
     () => dict.resolve('test'),
     (error) => error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+  )
+})
+
+test('deepClone: 纯 ES 深拷贝支持嵌套对象、数组、Date/RegExp/Map/Set 与循环引用', () => {
+  const original = {
+    num: 42,
+    arr: [1, { nested: 'ok' }],
+    date: new Date('2026-12-09T00:00:00.000Z'),
+    re: /最大生命/gi,
+    map: new Map([['k', { v: 1 }]]),
+    set: new Set(['a', 'b'])
+  }
+  original.self = original
+
+  const cloned = deepClone(original)
+  assert.notEqual(cloned, original)
+  assert.notEqual(cloned.arr[1], original.arr[1])
+  assert.equal(cloned.self, cloned)
+  assert.equal(cloned.date.getTime(), original.date.getTime())
+  assert.notEqual(cloned.date, original.date)
+  assert.equal(cloned.re.source, original.re.source)
+  assert.equal(cloned.re.flags, original.re.flags)
+  assert.notEqual(cloned.map.get('k'), original.map.get('k'))
+  assert.deepEqual([...cloned.set], ['a', 'b'])
+
+  cloned.arr[1].nested = 'mutated'
+  assert.equal(original.arr[1].nested, 'ok')
+})
+
+test('sandbox: 真实规则 bundle 在 vm 沙箱中执行 sanitizePriceCheckModel 及核心查价入口（无 structuredClone 依赖）', async () => {
+  const { code } = await bundleAnalysisEngine()
+  const sandboxed = loadSandboxedAnalysisEngine({ code, timeoutMs: 1500 })
+
+  const miniCatalog = {
+    schemaVersion: 5,
+    game: 'poe1',
+    locale: 'zh-CN',
+    provider: 'poe-cn',
+    gameVersion: '3.30.0',
+    generatedAt: '2026-12-02T00:00:00.000Z',
+    pseudoRuleVersion: 'test',
+    pseudoRuleSource: { commit: 'test', file: 'test' },
+    sources: ['test'],
+    items: [
+      { key: 'ring-1', name: '紫晶戒指', baseType: '紫晶戒指', text: '紫晶戒指', discriminator: '', category: 'accessory', unique: false }
+    ],
+    stats: [
+      { key: 's-life', label: '+数值 最大生命', matchers: ['+# 最大生命'], ids: { explicit: 'explicit.stat_3299347043' }, refs: ['+# to maximum Life'] },
+      { key: 's-fire', label: '+数值% 火焰抗性', matchers: ['+#% 火焰抗性'], ids: { explicit: 'explicit.stat_3372524247' }, refs: ['+#% to Fire Resistance'] },
+      { key: 's-chaos', label: '+数值% 混沌抗性', matchers: ['+#% 混沌抗性'], ids: { implicit: 'implicit.stat_2923486259', explicit: 'explicit.stat_2923486259' }, refs: ['+#% to Chaos Resistance'] }
+    ],
+    pseudoRules: [],
+    statEquivalenceGroups: [],
+    unqueryableStats: [],
+    currencyLabels: { chaos: '混沌石', divine: '神圣石' }
+  }
+
+  const sampleRing = [
+    '物品类别: 戒指',
+    '稀 有 度: 稀有',
+    '魔灵 缠绕',
+    '紫晶戒指',
+    '--------',
+    '需求:',
+    '等级: 64',
+    '--------',
+    '物品等级: 84',
+    '--------',
+    '+23% 混沌抗性 (implicit)',
+    '--------',
+    '+78 最大生命',
+    '+42% 火焰抗性'
+  ].join('\n')
+
+  const parsed = sandboxed.parseItemInfo(sampleRing)
+  const baseModel = sandboxed.createPriceCheckModel(parsed, miniCatalog)
+  assert.deepEqual(baseModel, builtinEngine.createPriceCheckModel(builtinEngine.parseItemInfo(sampleRing), miniCatalog))
+
+  // 构造含 queryVariants.length > 1 与 mercenarySkillGroups 的 trustedModel，覆盖线上 structuredClone 报错路径
+  const trustedModel = {
+    ...baseModel,
+    stats: baseModel.stats.map((stat, idx) => (idx === 0
+      ? {
+          ...stat,
+          queryVariants: [
+            { id: stat.id, type: stat.type },
+            { id: 'implicit.stat_2923486259', type: 'implicit' }
+          ]
+        }
+      : stat)),
+    mercenarySkillGroups: [
+      {
+        key: 'merc-group-1',
+        enabled: false,
+        skill: { key: 'merc-skill-1', id: 'mercenary.skill_1', type: 'mercenary', text: '技能甲', name: '技能甲' },
+        supports: [
+          { key: 'merc-sup-1', id: 'mercenary.support_1', type: 'mercenary', text: '辅助甲', name: '辅助甲', tier: 2, enabled: false }
+        ]
+      }
+    ]
+  }
+  const submittedModel = {
+    ...trustedModel,
+    stats: trustedModel.stats.map((stat, idx) => (idx === 0 ? { ...stat, enabled: true, min: 70 } : stat)),
+    mercenarySkillGroups: [
+      {
+        key: 'merc-group-1',
+        enabled: true,
+        supports: [{ key: 'merc-sup-1', enabled: true }]
+      }
+    ]
+  }
+  const trustedSnapshotBefore = JSON.stringify(trustedModel)
+
+  const sandboxSanitized = sandboxed.sanitizePriceCheckModel(
+    submittedModel,
+    miniCatalog,
+    trustedModel.facts,
+    trustedModel.item?.category,
+    trustedModel
+  )
+  const builtinSanitized = builtinEngine.sanitizePriceCheckModel(
+    submittedModel,
+    miniCatalog,
+    trustedModel.facts,
+    trustedModel.item?.category,
+    trustedModel
+  )
+  assert.deepEqual(sandboxSanitized, builtinSanitized)
+  assert.equal(JSON.stringify(trustedModel), trustedSnapshotBefore)
+  assert.equal(sandboxSanitized.mercenarySkillGroups[0].enabled, true)
+  assert.equal(sandboxSanitized.mercenarySkillGroups[0].supports[0].enabled, true)
+  assert.ok(sandboxSanitized.stats.some((stat) => stat.queryVariants?.length > 1 && stat.min === 70))
+
+  // 其余核心查价入口在沙箱中与内置引擎行为一致
+  assert.deepEqual(
+    sandboxed.sanitizePriceCheckOptions({ status: 'available', listed: '3days', currency: 'divine', collapseListings: true }),
+    builtinEngine.sanitizePriceCheckOptions({ status: 'available', listed: '3days', currency: 'divine', collapseListings: true })
+  )
+  assert.deepEqual(
+    sandboxed.buildOfficialTradeQuery(sandboxSanitized),
+    builtinEngine.buildOfficialTradeQuery(builtinSanitized)
+  )
+  assert.deepEqual(
+    sandboxed.refreshPseudoStats(deepClone(sandboxSanitized), miniCatalog),
+    builtinEngine.refreshPseudoStats(deepClone(builtinSanitized), miniCatalog)
+  )
+  assert.deepEqual(
+    sandboxed.syncModelHabitMetadata(sandboxSanitized, {}),
+    builtinEngine.syncModelHabitMetadata(builtinSanitized, {})
+  )
+  assert.deepEqual(
+    sandboxed.applyGameTextPresentation(deepClone(sandboxSanitized), {}),
+    builtinEngine.applyGameTextPresentation(deepClone(builtinSanitized), {})
+  )
+  assert.deepEqual(
+    sandboxed.applyOriginalModifierText(sandboxSanitized, parsed),
+    builtinEngine.applyOriginalModifierText(builtinSanitized, parsed)
+  )
+})
+
+test('sandbox: 真实规则 bundle 不含未防护的 vm 沙箱缺失全局对象引用', async () => {
+  const { code } = await bundleAnalysisEngine()
+  const minimalContext = vm.createContext(Object.create(null))
+  const vmGlobals = new Set(vm.runInContext('Object.getOwnPropertyNames(this)', minimalContext))
+  const nodeOnlyGlobals = Object.getOwnPropertyNames(globalThis)
+    .filter((name) => !vmGlobals.has(name) && name !== 'global' && name !== 'globalThis')
+
+  // 允许带显式 typeof 防护的渐进增强（如 pureSha256.js 中的 TextEncoder）
+  const allowedGuardedGlobals = new Set(['TextEncoder'])
+  const violations = []
+  const lines = code.split('\n')
+
+  for (const name of nodeOnlyGlobals) {
+    const re = new RegExp(`(?<![\\w$])${name}(?![\\w$])`, 'g')
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]
+      let match
+      while ((match = re.exec(line)) !== null) {
+        const idx = match.index
+        const prev = idx > 0 ? line[idx - 1] : ''
+        const prev3 = idx >= 3 ? line.slice(idx - 3, idx) : ''
+        if (prev === '.' && prev3 !== '...') continue
+        const after = line.slice(idx + name.length).trimStart()
+        if (after.startsWith(':') && !line.slice(0, idx).includes('?')) continue
+        const beforeChar = idx > 0 ? line[idx - 1] : ''
+        const afterChar = line[idx + name.length] || ''
+        if ((beforeChar === '"' && afterChar === '"') || (beforeChar === "'" && afterChar === "'")) continue
+        if (allowedGuardedGlobals.has(name)) continue
+        violations.push(`${name} @ line ${i + 1}: ${line.trim()}`)
+        break
+      }
+      re.lastIndex = 0
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `规则 bundle 中存在 vm 沙箱缺失的未防护全局对象引用：\n${violations.join('\n')}`
   )
 })

@@ -1,3 +1,4 @@
+import { deepClone } from '../../../shared/deepClone.js'
 import { enrichOfficialItemsWithImages, enrichInternationalItemsWithImages } from './uniqueItemSnapshotCore.js'
 import { createVersionedPseudoRules } from './pseudoRules.js'
 import {
@@ -143,7 +144,7 @@ function chartDisplayName(entry) {
 }
 
 export function enrichTradeCatalogChartRegions(catalog) {
-  const next = structuredClone(catalog)
+  const next = deepClone(catalog)
   next.chartRegionAliasesVersion = CHART_REGION_ALIASES_VERSION
   next.items = (next.items || []).map((entry) => {
     const type = compact(entry.baseType || entry.type)
@@ -749,9 +750,9 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
         }
         official.local ||= Boolean(entry.local)
         if (entry.availability === 'international' || entry.availability === 'both') official.availability = 'both'
-        if (entry.categories) official.categories = structuredClone(entry.categories)
+        if (entry.categories) official.categories = deepClone(entry.categories)
         if (entry.merge) official.merge = entry.merge
-        if (entry.resolver) official.resolver = structuredClone(entry.resolver)
+        if (entry.resolver) official.resolver = deepClone(entry.resolver)
         if (entry.refs?.length) official.refs = [...new Set([...(official.refs || []), ...entry.refs.map(compact).filter(Boolean)])]
       } else if (entry.availability === 'international' || entry.availability === 'both') {
         missingIds[type] = id
@@ -760,7 +761,7 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
     if (Object.keys(missingIds).length) {
       const matchers = entry.matchers.map(compact).filter(isUsableMatcher)
       if (matchers.length) {
-        const { negatedMatchers: _negatedMatchers, ...clonedEntry } = structuredClone(entry)
+        const { negatedMatchers: _negatedMatchers, ...clonedEntry } = deepClone(entry)
         const negatedMatchers = entry.negatedMatchers?.map(compact).filter((matcher) => matchers.includes(matcher)) || []
         stats.push({
           ...clonedEntry,
@@ -774,17 +775,17 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
   }
   if (stats.length < 100) throw new Error('腾讯官方词缀目录记录数异常')
   const catalog = validateTradeCatalog(enrichTradeCatalogChartRegions({
-    ...structuredClone(baseCatalog),
+    ...deepClone(baseCatalog),
     schemaVersion: TRADE_CATALOG_SCHEMA_VERSION,
     provider: compact(baseCatalog.provider) || 'poe-cn',
     statEquivalenceGroups: [],
-    unqueryableStats: structuredClone(baseCatalog.unqueryableStats || VERSIONED_UNQUERYABLE_STATS),
+    unqueryableStats: deepClone(baseCatalog.unqueryableStats || VERSIONED_UNQUERYABLE_STATS),
     generatedAt: new Date(now).toISOString(),
     sources: ['腾讯国服官方 /api/trade/data/stats', ...(baseCatalog.sources || [])],
     itemCoverage: itemsPayload ? 'all' : baseCatalog.itemCoverage,
     items: itemsPayload
       ? officialItems(itemsPayload, uniqueItemCatalog)
-      : enrichOfficialItemsWithImages(structuredClone(baseCatalog.items), uniqueItemCatalog),
+      : enrichOfficialItemsWithImages(deepClone(baseCatalog.items), uniqueItemCatalog),
     stats
   }))
   return {
@@ -814,7 +815,7 @@ export function createCnOfficialTradeCatalog(
   )
   localized.catalog.provider = 'poe-cn'
   localized.catalog.statEquivalenceGroups = createStatEquivalenceGroups(cnStatsPayload)
-  localized.catalog.unqueryableStats = structuredClone(VERSIONED_UNQUERYABLE_STATS)
+  localized.catalog.unqueryableStats = deepClone(VERSIONED_UNQUERYABLE_STATS)
   localized.catalog = validateTradeCatalog(localized.catalog)
   localized.status = {
     ...tradeCatalogStatus(localized.catalog, now),
@@ -827,7 +828,7 @@ export function createCnOfficialTradeCatalog(
 
 export function emptyInternationalTradeCatalog(baseCatalog) {
   return {
-    ...structuredClone(baseCatalog), provider: 'poe-international', locale: 'en', gameVersion: 'unverified',
+    ...deepClone(baseCatalog), provider: 'poe-international', locale: 'en', gameVersion: 'unverified',
     sources: [], items: [], stats: [], pseudoRules: [], statEquivalenceGroups: [], unqueryableStats: [],
     currencyLabels: {}, itemCoverage: 'none'
   }
@@ -837,8 +838,8 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
   if (!catalog || catalog.provider !== 'poe-international') return catalog
   const versioned = createVersionedPseudoRules()
   catalog.pseudoRuleVersion = compact(baseCatalog?.pseudoRuleVersion) || versioned.pseudoRuleVersion
-  catalog.pseudoRuleSource = structuredClone(baseCatalog?.pseudoRuleSource || versioned.pseudoRuleSource)
-  catalog.pseudoRules = structuredClone(baseCatalog?.pseudoRules?.length ? baseCatalog.pseudoRules : versioned.pseudoRules)
+  catalog.pseudoRuleSource = deepClone(baseCatalog?.pseudoRuleSource || versioned.pseudoRuleSource)
+  catalog.pseudoRules = deepClone(baseCatalog?.pseudoRules?.length ? baseCatalog.pseudoRules : versioned.pseudoRules)
 
   const refsByIdentity = new Map()
   const addRefs = (identity, refs) => {

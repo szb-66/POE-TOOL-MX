@@ -1,3 +1,4 @@
+import { deepClone } from '../../../../shared/deepClone.js'
 import { isTradeStatId } from '../catalogCore.js'
 import { CHART_SHAPES } from '../chartRegions.js'
 import { SPECIAL_DISCRIMINATORS, isLogbookStat } from '../specialItems.js'
@@ -55,10 +56,10 @@ function sanitizeMercenarySkillGroups(value, catalog, trustedModel) {
       const submittedSupports = new Map((Array.isArray(submitted?.supports) ? submitted.supports : [])
         .map((support) => [safeText(support?.key, 200), support]))
       return {
-        ...structuredClone(trustedGroup),
+        ...deepClone(trustedGroup),
         enabled: submitted?.enabled === true,
         supports: trustedGroup.supports.map((support) => ({
-          ...structuredClone(support),
+          ...deepClone(support),
           enabled: submittedSupports.get(support.key)?.enabled === true
         }))
       }
@@ -236,7 +237,7 @@ export function sanitizePriceCheckModel(value, catalog = null, trustedFacts = nu
       const submitted = submittedByKey.get(trustedStat.key)
       if (!submitted) continue
       const rebuilt = {
-        ...structuredClone(trustedStat),
+        ...deepClone(trustedStat),
         enabled: submitted.enabled,
         min: submitted.min,
         max: submitted.max,
