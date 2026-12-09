@@ -29,9 +29,10 @@ function lockPriceCheckOverlayHeight(window, area) {
 }
 
 export class PriceCheckOverlayManager {
-  constructor({ sizeController = null, restoreGameFocus = async () => false, focusSession = null } = {}) {
+  constructor({ sizeController = null, restoreGameFocus = async () => false, focusSession = null, onClose = null } = {}) {
     this.window = null
     this.snapshot = null
+    this.onClose = typeof onClose === 'function' ? onClose : null
     this.ignoreNextBlur = false
     this.cursorMonitor = null
     this.cursorAnchor = null
@@ -271,6 +272,10 @@ export class PriceCheckOverlayManager {
     this.focusSession.preserveForExternalAction()
     setTimeout(() => { this.ignoreNextBlur = false }, 1500)
   }
+  setOnClose(listener) {
+    this.onClose = typeof listener === 'function' ? listener : null
+  }
+
   close(reason = PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM) {
     const restoreFocus = this.focusSession.consumeRestoreRequest(reason)
     this.stopCursorMonitor()
@@ -285,6 +290,7 @@ export class PriceCheckOverlayManager {
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
     }
     this.snapshot = null
+    try { this.onClose?.(reason) } catch { /* 关闭回调异常不影响浮窗回收 */ }
     if (restoreFocus) {
       void Promise.resolve()
         .then(() => this.restoreGameFocus())

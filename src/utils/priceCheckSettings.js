@@ -5,6 +5,7 @@ export const DEFAULT_PRICE_CHECK_SETTINGS = Object.freeze({
   listed: 'any',
   currency: 'any',
   collapseListings: false,
+  autoLoadDistribution: true,
   initialSelection: 'auto',
   manualDcRate: 0
 })
@@ -22,6 +23,7 @@ export function normalizePriceCheckSettings(raw = {}) {
     enabled: raw.enabled === true,
     queryImmediately: raw.queryImmediately === true,
     collapseListings: raw.collapseListings === true,
+    autoLoadDistribution: raw.autoLoadDistribution !== false,
     manualDcRate: Number.isFinite(Number(raw.manualDcRate))
       ? Math.min(1_000_000, Math.max(0, Number(raw.manualDcRate)))
       : 0
