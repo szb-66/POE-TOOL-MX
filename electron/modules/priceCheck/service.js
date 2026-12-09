@@ -257,12 +257,23 @@ export class PriceCheckService {
     this.dcRatePending = null
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
-    this.runtime = { enabled: false, league: '', shortcut: '', options: this.callRule('sanitizePriceCheckOptions') }
+    this.distributionPending = null
+    this.runtime = { enabled: false, league: '', shortcut: '', options: this.sanitizeOptions() }
     this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
       this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
     }
+    this.overlay?.setOnClose?.(() => this.cancelActiveRequest())
     this.auth.registerCacheClearer?.(() => this.clear())
+  }
+
+  sanitizeOptions(value = {}) {
+    const base = this.callRule('sanitizePriceCheckOptions', value)
+    const raw = value && typeof value === 'object' ? value : {}
+    return {
+      ...base,
+      autoLoadDistribution: raw.autoLoadDistribution !== false
+    }
   }
 
   serverMode() {
@@ -532,7 +543,7 @@ export class PriceCheckService {
       enabled,
       league: String(runtime.league || '').slice(0, 120),
       shortcut: hasShortcut ? String(runtime.shortcut || '').trim().slice(0, 120) : this.runtime.shortcut,
-      options: hasOptions ? this.callRule('sanitizePriceCheckOptions', runtime.options) : this.runtime.options
+      options: hasOptions ? this.sanitizeOptions(runtime.options) : this.runtime.options
     }
     if (hasOptions) this.settingsRevision += 1
     if (enabled) {
@@ -644,7 +655,7 @@ export class PriceCheckService {
   }
 
   updateSettings(patch = {}) {
-    this.runtime.options = this.callRule('sanitizePriceCheckOptions', { ...this.runtime.options, ...patch })
+    this.runtime.options = this.sanitizeOptions({ ...this.runtime.options, ...patch })
     this.settingsRevision += 1
     this.updateOverlay({
       options: structuredClone(this.runtime.options),
@@ -839,7 +850,7 @@ export class PriceCheckService {
     this.assertEnabled()
     this.syncLocalizationRevision()
     const localizationRevision = this.localizationRevision
-    options = this.callRule('sanitizePriceCheckOptions', options)
+    options = this.sanitizeOptions(options)
     queryImmediately = queryImmediately === true
     const rawItemText = typeof text === 'string' ? text : ''
     if (rawItemText) this.lastItemText = rawItemText
@@ -999,7 +1010,9 @@ export class PriceCheckService {
       this.assertLocalizationRevision(localizationRevision)
       if (requestSequence !== this.requestSequence) throw new DOMException('查询已取消', 'AbortError')
       const rawEntries = fetched.result.filter(Boolean)
+      const remainingResultIds = allIds.slice(10)
       const result = this.createResult(search.id, Number(search.total) || resultIds(search).length, rawEntries)
+      result.distribution.complete = remainingResultIds.length === 0
       this.latest = {
         league,
         model: currentModel,
@@ -1008,7 +1021,7 @@ export class PriceCheckService {
         options: structuredClone(options),
         result,
         rawEntries,
-        remainingResultIds: allIds.slice(10),
+        remainingResultIds,
         updatedAt: new Date().toISOString()
       }
       this.updateOverlay({ status: 'ready', ...this.latest, dcRate: this.currentDcRate(), catalog: this.catalogStatus, auth: this.auth.getStatus() })
@@ -1065,22 +1078,22 @@ export class PriceCheckService {
   getOverlayPresentation() { return this.overlay?.getPresentation?.() || null }
   markOverlayLoadingReady(contents) { return this.overlay?.markLoadingReady?.(contents) || false }
   markOverlayRendered(contents, generation) { return this.overlay?.markRendered?.(contents, generation) || false }
-  closeOverlay(reason = PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM) {
+  cancelActiveRequest() {
     this.requestSequence += 1
     this.captureSequence += 1
     this.pendingHotkeyCapture = null
     this.controller?.abort()
     this.controller = null
+  }
+
+  closeOverlay(reason = PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM) {
+    this.cancelActiveRequest()
     this.overlay?.close?.(reason)
     return { closed: true }
   }
 
   destroyOverlay() {
-    this.requestSequence += 1
-    this.captureSequence += 1
-    this.pendingHotkeyCapture = null
-    this.controller?.abort()
-    this.controller = null
+    this.cancelActiveRequest()
     this.overlay?.destroy?.()
     this.disposeClipboardCapture?.()
     return { destroyed: true }
@@ -1107,7 +1120,7 @@ export class PriceCheckService {
       source.model.item?.category,
       source.model
     )
-    const effectiveOptions = this.callRule('sanitizePriceCheckOptions', request.options || source.options || this.runtime.options)
+    const effectiveOptions = this.sanitizeOptions(request.options || source.options || this.runtime.options)
     const habitRecord = this.selectionHabits.recordSearch({
       sessionId: this.activeCaptureSessionId,
       model,
@@ -1176,7 +1189,7 @@ export class PriceCheckService {
       throw error
     }
 
-    const options = this.callRule('sanitizePriceCheckOptions', source.options || this.runtime.options)
+    const options = this.sanitizeOptions(source.options || this.runtime.options)
     this.callRule('mergeStatIntoList', model.stats, {
       id: candidate.id,
       label: candidate.label,
@@ -1277,6 +1290,13 @@ export class PriceCheckService {
     }
     const latest = this.latest
     const requestSequence = this.requestSequence
+    if (
+      this.distributionPending &&
+      this.distributionPending.latest === latest &&
+      this.distributionPending.requestSequence === requestSequence
+    ) {
+      return this.distributionPending.promise
+    }
     const signal = this.controller?.signal
     let previousRequestStartedAt = null
     const assertCurrent = () => {
@@ -1285,45 +1305,54 @@ export class PriceCheckService {
         throw new DOMException('查询已取消', 'AbortError')
       }
     }
-    while (latest.remainingResultIds.length && latest.rawEntries.length < 100) {
-      if (previousRequestStartedAt != null) {
-        const wait = Math.max(0, previousRequestStartedAt + DISTRIBUTION_REQUEST_INTERVAL_MS - this.now())
-        if (wait > 0) await this.distributionWait(wait, signal)
-        assertCurrent()
-      }
-      previousRequestStartedAt = this.now()
-      const ids = latest.remainingResultIds.splice(0, 10)
-      let fetched
-      try {
-        fetched = await this.client.fetch(latest.result.queryId, ids, { signal })
-      } catch (error) {
-        latest.remainingResultIds.unshift(...ids)
-        assertCurrent()
-        if (error?.code !== CHAOS_ERROR_CODES.RATE_LIMITED) {
-          this.recordFailure('distribution', error, {
-            league: latest.league, options: latest.options, model: latest.model, query: latest.query, source: 'rerun'
-          })
-          throw error
+    const task = (async () => {
+      while (latest.remainingResultIds.length && latest.rawEntries.length < 100) {
+        if (previousRequestStartedAt != null) {
+          const wait = Math.max(0, previousRequestStartedAt + DISTRIBUTION_REQUEST_INTERVAL_MS - this.now())
+          if (wait > 0) await this.distributionWait(wait, signal)
+          assertCurrent()
         }
+        previousRequestStartedAt = this.now()
+        const ids = latest.remainingResultIds.splice(0, 10)
+        let fetched
+        try {
+          fetched = await this.client.fetch(latest.result.queryId, ids, { signal })
+        } catch (error) {
+          latest.remainingResultIds.unshift(...ids)
+          assertCurrent()
+          if (error?.code !== CHAOS_ERROR_CODES.RATE_LIMITED) {
+            this.recordFailure('distribution', error, {
+              league: latest.league, options: latest.options, model: latest.model, query: latest.query, source: 'rerun'
+            })
+            throw error
+          }
+          this.refreshLatestResult(latest)
+          latest.rateLimit = errorSnapshot(error, CHAOS_ERROR_CODES.RATE_LIMITED)
+          latest.updatedAt = new Date().toISOString()
+          this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate() })
+          return structuredClone(latest)
+        }
+        assertCurrent()
+        latest.rawEntries.push(...fetched.result.filter(Boolean))
+        latest.rateLimit = null
         this.refreshLatestResult(latest)
-        latest.rateLimit = errorSnapshot(error, CHAOS_ERROR_CODES.RATE_LIMITED)
         latest.updatedAt = new Date().toISOString()
         this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate() })
-        return structuredClone(latest)
       }
       assertCurrent()
-      latest.rawEntries.push(...fetched.result.filter(Boolean))
-      latest.rateLimit = null
       this.refreshLatestResult(latest)
-      latest.updatedAt = new Date().toISOString()
+      latest.rateLimit = null
+      latest.result.distribution.complete = true
       this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate() })
+      return structuredClone(latest)
+    })()
+    const pending = { latest, requestSequence, promise: task }
+    this.distributionPending = pending
+    try {
+      return await task
+    } finally {
+      if (this.distributionPending === pending) this.distributionPending = null
     }
-    assertCurrent()
-    this.refreshLatestResult(latest)
-    latest.rateLimit = null
-    latest.result.distribution.complete = true
-    this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate() })
-    return structuredClone(latest)
   }
 
   async openOfficial() {

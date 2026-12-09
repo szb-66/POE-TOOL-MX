@@ -121,6 +121,15 @@
             @change="value => changeSetting('collapseListings', value)"
           />
         </el-form-item>
+        <el-form-item label="价格分布自动抓取">
+          <el-switch
+            :model-value="store.settings.autoLoadDistribution"
+            active-text="自动抓满（最多 100 条）"
+            inactive-text="仅抓首轮（按需手动）"
+            @change="value => changeSetting('autoLoadDistribution', value)"
+          />
+          <span class="inline-hint">关闭后切换到价格分布时保留首轮样本，可手动继续抓取，有助于减少官方接口请求并降低限流风险</span>
+        </el-form-item>
       </el-form>
       <p class="muted">当“词缀初始勾选”为“自动”时，点击浮窗“搜索”会自动按品类学习勾选偏好；也可以在浮窗内通过小图钉或右键菜单手动固定。</p>
         </el-card></el-col>

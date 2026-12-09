@@ -60,6 +60,7 @@
           <el-input-number :model-value="queryOptions.manualDcRate" class="setting-number" size="small" :min="0" :controls="false" @update:model-value="setNumericField(queryOptions, 'manualDcRate', $event)" @change="syncSetting('manualDcRate')" />
         </label>
         <label class="check-label"><input v-model="queryOptions.collapseListings" type="checkbox" @change="syncSetting('collapseListings')" /> 合并重复挂单</label>
+        <label class="check-label" title="关闭后切换到价格分布时保留首轮样本，可按需手动继续抓取以降低限流风险"><input v-model="queryOptions.autoLoadDistribution" type="checkbox" @change="syncSetting('autoLoadDistribution')" /> 分布自动抓满</label>
       </section>
 
       <section v-if="state.model" class="panel identity">
@@ -431,9 +432,18 @@
         </template>
         <template v-else>
           <div class="distribution-summary">
-            已分析 {{ state.result.distribution?.usable || 0 }} 个有效卖家样本
-            · 已抓取 {{ state.result.distribution?.fetched || 0 }} / {{ state.result.distribution?.target || 100 }}
-            <span v-if="distributionLoading"> · 加载中…</span>
+            <span>
+              已分析 {{ state.result.distribution?.usable || 0 }} 个有效卖家样本
+              · 已抓取 {{ state.result.distribution?.fetched || 0 }} / {{ state.result.distribution?.target || 100 }}
+              <span v-if="distributionLoading"> · 加载中…</span>
+            </span>
+            <button
+              v-if="canLoadMoreDistribution"
+              type="button"
+              class="mini-action distribution-load-btn"
+              :disabled="props.previewMode || distributionLoading"
+              @click="loadDistributionManually"
+            >{{ state.rateLimit ? '继续抓取' : '加载全部样本' }}</button>
           </div>
           <div
             v-for="group in state.result.distribution?.groups || []"
@@ -507,6 +517,7 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
+import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
 const { AUTO_LEARNABLE_STAT_TYPES, HABIT_PIN_MODES, HABIT_SOURCES, formatRarityHabitLabel, formatRarityValueLabel, formatStateHabitLabel, formatStateValueLabel, formatStatTypeHabitLabel, makeRarityHabitKey, makeStateHabitKey, normalizeStatDisplayLabel, resolveHabitScope, resolveStatHabitKey, resolveStatTypeHabitKey, formatIdentityTooltip, formatPinButtonTitle, formatRarityFilterTooltip, formatStateFilterTooltip, nextPinMode } = priceCheckHabitUi
 
 const props = defineProps({
@@ -566,6 +577,7 @@ const queryOptions = reactive({
   listed: 'any',
   currency: 'any',
   collapseListings: false,
+  autoLoadDistribution: true,
   initialSelection: 'auto',
   manualDcRate: 0,
   ...(props.previewMode && props.previewOptions ? clonePreviewInput(props.previewOptions) : {})
@@ -683,9 +695,12 @@ function setNumericField(target, key, value) {
 
 async function applySnapshot(snapshot, presentation = null) {
   if (props.previewMode) return
+  const displayGeneration = Number(presentation?.generation)
+  if (Number.isSafeInteger(displayGeneration) && displayGeneration !== activeDisplayGeneration) {
+    distributionController.reset()
+  }
   state.value = snapshot
   if (!snapshot) return
-  const displayGeneration = Number(presentation?.generation)
   if (!Number.isSafeInteger(displayGeneration)) return
   if (displayGeneration !== activeDisplayGeneration) {
     activeDisplayGeneration = displayGeneration
@@ -731,13 +746,43 @@ async function retryCatalog() {
     if (response?.success && state.value) state.value.catalog = response.data
   } finally { busy.value = false }
 }
-async function showDistribution() {
-  resultView.value = 'distribution'
-  if (props.previewMode) return
-  if (state.value?.result?.distribution?.complete || distributionLoading.value) return
-  distributionLoading.value = true
-  try { await electronApi.priceCheck.loadDistribution() } finally { distributionLoading.value = false }
+const canLoadMoreDistribution = computed(() => shouldShowManualDistributionLoad({
+  snapshot: state.value,
+  autoLoadDistribution: queryOptions.autoLoadDistribution,
+  loading: distributionLoading.value
+}))
+function maybeAutoLoadDistribution() {
+  return distributionController.maybeAutoLoad({
+    previewMode: props.previewMode,
+    resultView: resultView.value,
+    autoLoadDistribution: queryOptions.autoLoadDistribution,
+    snapshot: state.value
+  })
 }
+function showDistribution() {
+  resultView.value = 'distribution'
+  return maybeAutoLoadDistribution()
+}
+function loadDistributionManually() {
+  if (props.previewMode) return
+  return distributionController.loadManually(state.value)
+}
+const distributionController = createDistributionLoadController({
+  loadDistribution: () => electronApi.priceCheck.loadDistribution(),
+  onLoadingChange: (loading) => { distributionLoading.value = loading }
+})
+watch(
+  () => [
+    resultView.value,
+    queryOptions.autoLoadDistribution,
+    state.value?.status,
+    state.value?.result?.queryId,
+    state.value?.result?.distribution?.complete,
+    Boolean(state.value?.rateLimit)
+  ],
+  () => { void maybeAutoLoadDistribution() },
+  { immediate: true }
+)
 async function resolveIdentity(candidateKey) {
   if (props.previewMode) return
   busy.value = true
@@ -754,6 +799,7 @@ function useCandidatePlaceholder(event) {
 }
 function close() {
   if (props.previewMode) return
+  distributionController.reset()
   void electronApi.priceCheck.closeOverlay()
 }
 async function openOfficial() {
@@ -1286,6 +1332,7 @@ onUnmounted(() => {
   }
   clearTimeout(copiedResetTimer)
   copiedResetTimer = null
+  distributionController.reset()
   removeListener?.()
   removeSettingsListener?.()
 })
@@ -1474,7 +1521,8 @@ button:disabled { opacity: .45; cursor: default; }
 .candidate-label small { margin: 0; }
 .result-tabs { display: flex; gap: 5px; margin: 6px 0; }
 .result-tabs button.active { color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); }
-.distribution-summary { padding: 6px 4px; color: var(--text-regular); }
+.distribution-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px; color: var(--text-regular); }
+.distribution-load-btn { flex: 0 0 auto; color: color-mix(in srgb, var(--brand-color) 78%, white); border-color: color-mix(in srgb, var(--brand-color) 45%, var(--border-base)); }
 .distribution-row { padding: 6px 4px; border-radius: 4px; }
 .distribution-row:hover { background: var(--surface-hover); }
 .distribution-row.highest { background: color-mix(in srgb, var(--success-color) 16%, var(--surface-1)); }

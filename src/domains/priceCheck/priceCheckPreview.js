@@ -5,6 +5,7 @@ const PREVIEW_OPTIONS = {
   listed: 'any',
   currency: 'chaos_divine',
   collapseListings: false,
+  autoLoadDistribution: true,
   initialSelection: 'auto',
   manualDcRate: 168
 }

@@ -72,6 +72,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     listed: settings.value.listed,
     currency: settings.value.currency,
     collapseListings: settings.value.collapseListings,
+    autoLoadDistribution: settings.value.autoLoadDistribution,
     initialSelection: settings.value.initialSelection,
     manualDcRate: settings.value.manualDcRate
   }))
