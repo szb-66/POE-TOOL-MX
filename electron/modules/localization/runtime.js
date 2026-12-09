@@ -32,6 +32,18 @@ const statTypeForModifier = modifier => {
 }
 
 // Providers must come from LocalizationService: downloaded candidates are never runtime mappings.
+export function formatMissingLocalizationError(error, status) {
+  let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
+  if (status?.mappingState === 'unavailable') {
+    message = status.mappingWarning
+      ? `国际服汉化映射已失效：${status.mappingWarning}`
+      : '国际服汉化映射已失效，请先在「游戏汉化」页面重新切简体后再试'
+  } else if (status?.mode === 'traditional') {
+    message = '当前游戏为繁体中文且未加载简体映射词库，国际服自动处理暂不支持繁体文本；请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
+  }
+  return Object.assign(new Error(message), { code: 'LOCALIZATION_UNAVAILABLE', cause: error })
+}
+
 export class LocalizationRuntime {
   constructor({ serverId = 'cn', entries = () => [], revision = () => '', status = () => null, baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
     Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, statusProvider: status, baseNames, catalogProvider: catalog, analysisRules })
@@ -134,15 +146,7 @@ export class LocalizationRuntime {
     const status = resolvedStatus !== undefined
       ? resolvedStatus
       : (typeof this.statusProvider === 'function' ? this.statusProvider() : this.statusProvider)
-    let message = '当前为国际服模式且未启用流放助手内置汉化，无法解析中文文本（不支持第三方汉化包）；请先在「游戏汉化」页面应用助手简体汉化，或恢复英文原版客户端后再试'
-    if (status?.mappingState === 'unavailable') {
-      message = status.mappingWarning
-        ? `国际服汉化映射已失效：${status.mappingWarning}`
-        : '国际服汉化映射已失效，请先在「游戏汉化」页面重新切简体后再试'
-    } else if (status?.mode === 'traditional') {
-      message = '当前游戏为繁体中文且未加载简体映射词库，国际服自动处理暂不支持繁体文本；请在「游戏汉化」页面切换为简体或恢复英文原版后再试'
-    }
-    return Object.assign(new Error(message), { code: 'LOCALIZATION_UNAVAILABLE', cause: error })
+    return formatMissingLocalizationError(error, status)
   }
 
   parseItem(source, revision) {

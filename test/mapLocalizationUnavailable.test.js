@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { MAP_PRICE_CHECK_FIXTURES } from './fixtures/mapChartItems.js'
 import { pythonPath } from './helpers/python.js'
 
@@ -175,4 +176,125 @@ print(json.dumps({"stopCalls": stop_calls}, ensure_ascii=False))
   assert.equal(output.stopCalls[0].code, 'LOCALIZATION_UNAVAILABLE')
   assert.match(output.stopCalls[0].reason, /^当前地图汉化解析失败：当前为国际服模式/)
   assert.doesNotMatch(output.stopCalls[0].reason, /当前地图解析失败：当前地图汉化解析失败/)
+})
+
+const THIRD_PARTY_RING_TEXT = [
+  '物品类别: 戒指',
+  '稀 有 度: 稀有',
+  '雷霆[8.02d] 灵指',
+  '紫晶戒指',
+  '--------',
+  '需求:',
+  '等级: 64',
+  '--------',
+  '物品等级: 84',
+  '--------',
+  '{ 基底词缀 — 混沌, 抗性 }',
+  '+19(13-19)% 混沌抗性',
+  '--------',
+  '{ ▲ 前缀词缀 "丰腴的" (等阶：2) — 生命 }',
+  '+96(85-99) 最大生命'
+].join('\n')
+
+function createInternationalPriceCheckService({
+  entries = [],
+  revision = '',
+  statusProvider = null,
+  overlay = null
+} = {}) {
+  return new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: {
+      server: { id: 'international', label: '国际服' },
+      clearCache() {}
+    },
+    catalog: { items: [], stats: [], static: [], currencyLabels: {} },
+    catalogStatus: { provider: 'official', gameVersion: 'live', degraded: false, stale: false },
+    overlay,
+    allowManualQueries: true,
+    localizationProvider: () => entries,
+    localizationRevisionProvider: () => revision,
+    localizationStatusProvider: statusProvider
+  })
+}
+
+test('国际服查价未启用助手内置汉化时解析第三方中文物品，抛出 LOCALIZATION_UNAVAILABLE 明确引导', async () => {
+  let overlaySnapshot = null
+  const service = createInternationalPriceCheckService({
+    entries: [],
+    revision: '',
+    statusProvider: () => ({ mode: null, mappingState: 'none', mappingWarning: '' }),
+    overlay: { create(snapshot) { overlaySnapshot = snapshot } }
+  })
+  assert.throws(
+    () => service.parse(THIRD_PARTY_RING_TEXT),
+    error => (
+      error?.code === 'LOCALIZATION_UNAVAILABLE'
+      && /未启用流放助手内置汉化/.test(error.message)
+      && /不支持第三方汉化包/.test(error.message)
+      && !/已阻止省略条件查询/.test(error.message)
+    )
+  )
+  await assert.rejects(
+    () => service.check({ text: THIRD_PARTY_RING_TEXT, league: 'Covens' }),
+    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /不支持第三方汉化包/.test(error.message)
+  )
+  assert.equal(overlaySnapshot?.status, 'error')
+  assert.equal(overlaySnapshot?.error?.code, 'LOCALIZATION_UNAVAILABLE')
+  assert.match(overlaySnapshot?.error?.message || '', /未启用流放助手内置汉化/)
+})
+
+test('国际服查价在汉化映射失效或繁体模式下无可用词库时，给出对应 LOCALIZATION_UNAVAILABLE 提示', () => {
+  const unavailableService = createInternationalPriceCheckService({
+    entries: [],
+    revision: '',
+    statusProvider: () => ({
+      mode: null,
+      mappingState: 'unavailable',
+      mappingWarning: 'Steam 游戏版本已改变，旧中文映射已停用；请重新切换游戏语言'
+    })
+  })
+  assert.throws(
+    () => unavailableService.parse(THIRD_PARTY_RING_TEXT),
+    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /Steam 游戏版本已改变/.test(error.message)
+  )
+
+  const traditionalService = createInternationalPriceCheckService({
+    entries: [],
+    revision: '',
+    statusProvider: () => ({ mode: 'traditional', mappingState: 'none', mappingWarning: '' })
+  })
+  assert.throws(
+    () => traditionalService.parse(THIRD_PARTY_RING_TEXT),
+    error => error?.code === 'LOCALIZATION_UNAVAILABLE' && /繁体中文/.test(error.message)
+  )
+})
+
+test('国际服查价已加载词库但底材未匹配或未接入汉化状态时，保留 LOCALIZATION_UNRESOLVED', () => {
+  const withDictionary = createInternationalPriceCheckService({
+    entries: [{
+      id: 'Metadata/Items/Rings/Ring1',
+      kind: 'dat',
+      table: 'baseitemtypes',
+      field: 'Name',
+      en: 'Iron Ring',
+      cn: '铁戒指'
+    }],
+    revision: 'rev-1',
+    statusProvider: () => ({ mode: 'simplified', mappingState: 'active', mappingWarning: '' })
+  })
+  assert.throws(
+    () => withDictionary.parse(THIRD_PARTY_RING_TEXT),
+    error => error?.code === 'LOCALIZATION_UNRESOLVED' && /紫晶戒指/.test(error.message)
+  )
+
+  const withoutStatus = createInternationalPriceCheckService({
+    entries: [],
+    revision: '',
+    statusProvider: null
+  })
+  assert.throws(
+    () => withoutStatus.parse(THIRD_PARTY_RING_TEXT),
+    error => error?.code === 'LOCALIZATION_UNRESOLVED' && /紫晶戒指/.test(error.message)
+  )
 })

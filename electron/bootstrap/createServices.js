@@ -642,6 +642,7 @@ export async function createServices({
     selectionHabits: priceCheckSelectionHabits,
     localizationProvider: () => container.localization.getPriceCheckEntries(),
     localizationRevisionProvider: () => container.localization.getPriceCheckRevision(),
+    localizationStatusProvider: () => container.localization?.getStatus?.() || null,
     mercenaryReferenceCatalog,
     auth: chaosAuth,
     client: priceCheckClient,

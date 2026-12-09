@@ -2,6 +2,7 @@ import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
 import { createLocalizationTextResolver } from './localizationText.js'
+import { formatMissingLocalizationError } from '../localization/runtime.js'
 import { applyOriginalModifierText } from './displayText.js'
 import { applyGameTextPresentation } from './gameText.js'
 import { encodeTradeQueryId } from './queryId.js'
@@ -206,6 +207,7 @@ export class PriceCheckService {
     allowManualQueries = manualInputOnly,
     localizationProvider = () => [],
     localizationRevisionProvider = () => '',
+    localizationStatusProvider = null,
     mercenaryReferenceCatalog = null,
     appVersion = '',
     errorLog = null,
@@ -231,6 +233,7 @@ export class PriceCheckService {
     this.manualInputOnly = manualInputOnly
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
+    this.localizationStatusProvider = localizationStatusProvider
     this.mercenaryReferenceCatalog = mercenaryReferenceCatalog
     this.appVersion = String(appVersion || '')
     this.errorLog = errorLog || createPriceCheckErrorLog()
@@ -714,22 +717,39 @@ export class PriceCheckService {
     if (this.client.server?.id === 'international') {
       this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
       if (!this.callRule('isMercenaryWarrantText', input)) {
-        const resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog, allowUnresolvedModifiers: true,
-          resolveStatAmbiguity: (candidates, { type }) => {
-            const matched = []
-            for (const candidate of candidates) {
-              const text = candidate.replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
-              const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
-              if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
+        let resolved
+        try {
+          resolved = this.localizationResolver.resolve(input, { normalizeStatSigns: true, catalog: this.catalog, allowUnresolvedModifiers: true,
+            resolveStatAmbiguity: (candidates, { type }) => {
+              const matched = []
+              for (const candidate of candidates) {
+                const text = candidate.replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+                const resolved = this.callRule('resolveCatalogStat', this.catalog, text, type)
+                if (resolved.candidates.length > 0) matched.push({ candidate, ids: resolved.candidates.map(item => item.id) })
+              }
+              if (matched.length === 1) return matched[0].candidate
+              if (matched.length > 1) {
+                const uniqueIds = new Set(matched.flatMap(item => item.ids))
+                if (uniqueIds.size === 1) return matched[0].candidate
+              }
+              return null
             }
-            if (matched.length === 1) return matched[0].candidate
-            if (matched.length > 1) {
-              const uniqueIds = new Set(matched.flatMap(item => item.ids))
-              if (uniqueIds.size === 1) return matched[0].candidate
+          })
+        } catch (error) {
+          if (
+            (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED')
+            && !this.localizationRevision
+            && !(this.localizationProvider?.()?.length)
+          ) {
+            const status = typeof this.localizationStatusProvider === 'function'
+              ? this.localizationStatusProvider()
+              : this.localizationStatusProvider
+            if (status && typeof status === 'object') {
+              throw formatMissingLocalizationError(error, status)
             }
-            return null
           }
-        })
+          throw error
+        }
         input = resolved.text
         localized = resolved.localized
         lineMappings = resolved.lineMappings || []
