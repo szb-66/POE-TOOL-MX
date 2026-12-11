@@ -1112,9 +1112,7 @@ code {
 }
 
 .mps-icon {
-  width: 15px;
-  height: 15px;
-  color: var(--gold);
+  flex: none;
 }
 
 /* Lightbox */
@@ -1273,6 +1271,10 @@ code {
   }
 
   .switch-tab-sub {
+    display: none;
+  }
+
+  .filing-sep {
     display: none;
   }
 }
