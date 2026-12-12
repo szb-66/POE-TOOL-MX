@@ -300,8 +300,8 @@ function finalizeRules(input) {
 }
 
 export function validateMarketCatalog(catalog) {
-  if (catalog.schemaVersion !== 1 || catalog.game !== 'poe1' || catalog.sourceLocale !== 'fr' || catalog.gameVersion !== '3.30.0b' || catalog.buildId !== '26694821'
-    || catalog.executableSha256 !== '7f762cadbe0a7315091e105121010d2f35296db8046294e0bf49aacfff67db3c'
+  if (catalog.schemaVersion !== 1 || catalog.game !== 'poe1' || catalog.sourceLocale !== 'fr' || catalog.gameVersion !== '3.30.0f' || catalog.buildId !== '27317162'
+    || catalog.executableSha256 !== '184eea031b6afad671ced32cf037ce248d94ecbf2e451fef223b9d6a7283e8aa'
     || !Array.isArray(catalog.rules) || !catalog.rules.length || catalog.rules.length > 100000) throw new Error('市集词库结构、游戏版本或条目数量无效')
   const seen = new Set()
   for (const rule of catalog.rules) {
@@ -325,7 +325,7 @@ export function generateMarketLocalizationCatalog({ international, cnCatalog, lo
     || officialNames.schemaVersion !== 1 || officialNames.locale !== 'fr' || !Array.isArray(officialNames.entries)
     || officialStats?.schemaVersion !== 1 || officialStats.game !== 'poe1' || officialStats.locale !== 'fr' || !Array.isArray(officialStats.entries)
     || officialStats.buildId !== officialNames.buildId
-    || officialNames.gameVersion !== localization.gameVersion || officialNames.buildId !== '26694821') throw new Error('市集词库来源结构或游戏版本不一致')
+    || officialNames.gameVersion !== localization.gameVersion || officialNames.buildId !== '27317162') throw new Error('市集词库来源结构或游戏版本不一致')
   const entries = validateDataset(localization).entries
   const rules = fixedMarketRules.map(rule => {
     const localizedCurrency = rule.section === 'filters' && rule.scope === 'price' && rule.id ? cnCatalog.currencyLabels?.[rule.id] : ''

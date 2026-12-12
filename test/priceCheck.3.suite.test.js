@@ -1885,10 +1885,13 @@ test('国际服汉化地图含品质（丝线）、品质（命运卡）及更�
   const threadsModel = service.parse(threadsMap)
   assert.deepEqual(threadsModel.unknownStats, [])
   assert.deepEqual(threadsModel.information, [
-    { id: 'moreThreads', label: '更多丝线', value: 86, suffix: '%' },
-    { id: 'alternateQuality', label: 'Quality (Threads)', value: 20, suffix: '%' }
+    { id: 'moreThreads', label: '更多丝线', value: 86, suffix: '%' }
   ])
-  assert.equal(threadsModel.presentation.texts['Quality (Threads)'], '品质（丝线）')
+  const threadsQual = threadsModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_quality_scarabs')
+  assert.ok(threadsQual)
+  assert.equal(threadsQual.min, 20)
+  assert.equal(threadsQual.enabled, false)
+  assert.equal(threadsQual.displayText, '品质（丝线）: +20%')
 
   const twThreadsMap = userRareMap.replace(
     '怪物群大小: +20%',
@@ -1896,10 +1899,11 @@ test('国际服汉化地图含品质（丝线）、品质（命运卡）及更�
   )
   const twThreadsModel = service.parse(twThreadsMap)
   assert.deepEqual(twThreadsModel.unknownStats, [])
-  assert.deepEqual(twThreadsModel.information, [
-    { id: 'alternateQuality', label: 'Quality (Threads)', value: 20, suffix: '%' }
-  ])
-  assert.equal(twThreadsModel.presentation.texts['Quality (Threads)'], '品質(綢帶)')
+  const twThreadsQual = twThreadsModel.stats.find(stat => stat.id === 'pseudo.pseudo_map_quality_scarabs')
+  assert.ok(twThreadsQual)
+  assert.equal(twThreadsQual.min, 20)
+  assert.equal(twThreadsQual.enabled, false)
+  assert.equal(twThreadsQual.displayText, '品質(綢帶): +20%')
 
   const divMap = userRareMap.replace(
     '怪物群大小: +20%',

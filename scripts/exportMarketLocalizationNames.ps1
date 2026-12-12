@@ -17,10 +17,10 @@ $manifestPath = Join-Path $steamapps 'appmanifest_238960.acf'
 $manifestText = [IO.File]::ReadAllText($manifestPath)
 function Get-MarketManifestValue([string]$Key) { [regex]::Match($manifestText, '"' + [regex]::Escape($Key) + '"\s+"([^"]*)"').Groups[1].Value }
 $buildId = Get-MarketManifestValue 'buildid'
-if ((Get-MarketManifestValue 'appid') -ne '238960' -or (Get-MarketManifestValue 'installdir') -ne (Split-Path $gameRoot -Leaf) -or $buildId -ne '26694821') { throw 'The official name reader only supports Steam Build 26694821.' }
+if ((Get-MarketManifestValue 'appid') -ne '238960' -or (Get-MarketManifestValue 'installdir') -ne (Split-Path $gameRoot -Leaf) -or $buildId -ne '27317162') { throw 'The official name reader only supports Steam Build 27317162.' }
 $executable = Join-Path $gameRoot 'PathOfExileSteam.exe'
 $executableHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash.ToLowerInvariant()
-if ($executableHash -ne '7f762cadbe0a7315091e105121010d2f35296db8046294e0bf49aacfff67db3c') { throw 'The official name reader is pinned to the known Steam Build 26694821 executable.' }
+if ($executableHash -ne '184eea031b6afad671ced32cf037ce248d94ecbf2e451fef223b9d6a7283e8aa') { throw 'The official name reader is pinned to the known Steam Build 27317162 executable.' }
 $indexPath = Join-Path $gameRoot 'Bundles2\_.index.bin'
 $indexHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $indexPath).Hash.ToLowerInvariant()
 $catalog = [IO.File]::ReadAllText($InternationalCatalog) | ConvertFrom-Json
@@ -71,7 +71,7 @@ try {
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $indexPath).Hash.ToLowerInvariant() -ne $indexHash) { throw 'The game resource index changed during extraction; output was not saved.' }
 if ([IO.File]::ReadAllText($manifestPath) -ne $manifestText -or (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash.ToLowerInvariant() -ne $executableHash) { throw 'The Steam manifest or executable changed during extraction; output was not saved.' }
 $result = @{
-    schemaVersion=1; game='poe1'; gameVersion='3.30.0b'; buildId=$buildId; locale='fr';
+    schemaVersion=1; game='poe1'; gameVersion='3.30.0f'; buildId=$buildId; locale='fr';
     executableSha256=$executableHash; indexSha256=$indexHash;
     entries=@($entries | Sort-Object table,id,field); report=@($reports)
 }
