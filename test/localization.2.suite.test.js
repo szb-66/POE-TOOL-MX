@@ -917,19 +917,19 @@ await (async () => {
   const officialFilterSource = _m4_officialFilterSource
   const auditMarketPseudoCoverage = _m4_auditMarketPseudoCoverage
 const hash = value => createHash('sha256').update(value).digest('hex')
-const executableSha256 = '7f762cadbe0a7315091e105121010d2f35296db8046294e0bf49aacfff67db3c'
+const executableSha256 = '184eea031b6afad671ced32cf037ce248d94ecbf2e451fef223b9d6a7283e8aa'
 const entry = (value) => ({ kind: 'dat', ...value, sourceHash: hash(value.en) })
 function fixture() {
   return {
     international: { items: [{ name: 'Iron Ring', baseType: 'Iron Ring', text: '', unique: false }], stats: [] },
     cnCatalog: { stats: [] },
-    localization: { protocolVersion: 1, engineVersion: 1, gameVersion: '3.30.0b', entries: [entry({ table: 'baseitemtypes', id: 'Metadata/Items/Rings/Ring1', field: 'Name', en: 'Iron Ring', cn: '锻铁戒指', tw: '鍛鐵戒指' })] },
-    officialStats: { schemaVersion: 1, game: 'poe1', locale: 'fr', buildId: '26694821', entries: [
+    localization: { protocolVersion: 1, engineVersion: 1, gameVersion: '3.30.0f', entries: [entry({ table: 'baseitemtypes', id: 'Metadata/Items/Rings/Ring1', field: 'Name', en: 'Iron Ring', cn: '锻铁戒指', tw: '鍛鐵戒指' })] },
+    officialStats: { schemaVersion: 1, game: 'poe1', locale: 'fr', buildId: '27317162', entries: [
       { en: '#% increased Damage', fr: '#% d’Augmentation des Dégâts' },
       { en: '+#% to Cold Resistance', fr: '+#% de Résistance au froid' },
       { en: '+#% total to Cold Resistance', fr: '+#% de Résistance au froid au total' }
     ] },
-    officialNames: { schemaVersion: 1, locale: 'fr', gameVersion: '3.30.0b', buildId: '26694821', executableSha256, entries: [
+    officialNames: { schemaVersion: 1, locale: 'fr', gameVersion: '3.30.0f', buildId: '27317162', executableSha256, entries: [
       { table: 'baseitemtypes', id: 'Metadata/Items/Rings/Ring1', field: 'Name', en: 'Iron Ring', fr: 'Anneau en fer' }
     ] }
   }
@@ -1031,7 +1031,7 @@ test('官方英法交易目录补齐截图中的24个综合词缀，仍绑定精
     en: '{0}% increased Movement Speed', cn: '移动速度增加 {0}%', tw: '移動速度增加 {0}%', stats: { ids: ['movement_speed'], variants: [{ condition: '#', handlers: '', placeholders: ['{0}'] }] } }))
   const catalog = generateMarketLocalizationCatalog(input)
   const french = new Map(input.officialTradeStats.fr.result.flatMap(group => group.entries).map(row => [row.id, row.text]))
-  assert.equal(input.international.stats.length, 24)
+  assert.equal(input.international.stats.length, 32)
   for (const [id, translation] of Object.entries(pseudoMarketTranslations)) {
     const rule = catalog.rules.find(row => row.section === 'stats' && row.field === 'text' && row.id === id)
     assert.equal(rule?.source, french.get(id), id)
@@ -1374,7 +1374,7 @@ test('发布目录符合原生大小限制、交易ID范围及法语搜索规则
     assert.deepEqual(rule.reverse, ['term'])
     assert.ok(!catalog.rules.some(row => row.section === 'items' && row.field === 'type' && row.source === source))
   }
-  assert.equal(catalog.report.gemVariants.currentCatalogTotal, 263)
+  assert.equal(catalog.report.gemVariants.currentCatalogTotal, 265)
   assert.equal(catalog.report.gemVariants.total, 265)
   assert.equal(catalog.report.gemVariants.matched, 265)
   assert.equal(catalog.report.gemVariants.skipped, 0)
@@ -1402,8 +1402,8 @@ test('已构建市集host验证跨提权的同用户管道权限、真实收发�
   try {
     const result = await client.request('self-test')
     assert.equal(result.passed, true)
-    assert.equal(result.buildId, '26694821', '控制组件仍绑定旧 Steam Build')
-    assert.equal(result.executableSha256, '7f762cadbe0a7315091e105121010d2f35296db8046294e0bf49aacfff67db3c')
+    assert.equal(result.buildId, '27317162', '控制组件仍绑定旧 Steam Build')
+    assert.equal(result.executableSha256, '184eea031b6afad671ced32cf037ce248d94ecbf2e451fef223b9d6a7283e8aa')
     assert.ok(result.pipeSecurityCases >= 4, '缺少跨提权管道安全回归，请重新构建host')
     assert.ok(result.resumeCases >= 4, '缺少原会话恢复校验，请重新构建host')
     assert.ok(result.structureCases >= 14, '缺少完整结构兼容与失败关闭回归，请重新构建host')
