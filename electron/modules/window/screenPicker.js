@@ -3,7 +3,12 @@
  */
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createBaseWebPreferences } from './createAppWindow.js'
+import {
+  WINDOW_TITLES,
+  createBaseWebPreferences,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from './createAppWindow.js'
 import {
   dipRectangleToPhysical,
   getDisplayPhysicalBounds,
@@ -166,7 +171,7 @@ export function createScreenPickerController({
           displayPhysicalBounds: physicalBounds,
           minimumSize: session.options?.minimumSize || { width: 20, height: 10 }
         }
-        const pickerWindow = new BrowserWindow({
+        const pickerWindow = new BrowserWindow(createOverlayWindowOptions({
           ...display.bounds,
           frame: false,
           transparent: true,
@@ -181,7 +186,8 @@ export function createScreenPickerController({
           webPreferences: createBaseWebPreferences(PICKER_PRELOAD_PATH, {
             additionalArguments: [encodePickerContextArg(context)]
           })
-        })
+        }, { title: WINDOW_TITLES.SCREEN_PICKER }))
+        lockWindowTitle(pickerWindow, WINDOW_TITLES.SCREEN_PICKER)
 
         session.windows.push(pickerWindow)
         session.displays.set(displayId, display)

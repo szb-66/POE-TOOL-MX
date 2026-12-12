@@ -17,6 +17,11 @@ import {
 } from '../electron/modules/priceCheck/overlaySize.js'
 import { createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
 import {
+  WINDOW_TITLES,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from '../electron/modules/window/createAppWindow.js'
+import {
   activateWindowsGameWindow,
   WINDOW_ACTIVATION_CODES
 } from '../electron/modules/window/activation.js'
@@ -30,15 +35,21 @@ const overlaySource = readFileSync(new URL('../electron/modules/priceCheck/overl
 
 function bootHarness() {
   const calls = []
+  let visible = false
   const window = {
     webContents: { send() {}, setBackgroundThrottling() {} }, isDestroyed: () => false,
+    isVisible: () => visible,
     setOpacity: (value) => calls.push(['opacity', value]),
     setFocusable: (value) => calls.push(['focusable', value]),
     setIgnoreMouseEvents: (value) => calls.push(['ignoreMouse', value]),
-    showInactive() {}, focus: () => calls.push(['focus'])
+    setAlwaysOnTop: (...args) => calls.push(['alwaysOnTop', ...args]),
+    showInactive: () => { visible = true; calls.push(['showInactive']) },
+    hide: () => { visible = false; calls.push(['hide']) },
+    focus: () => calls.push(['focus'])
   }
   const Manager = vm.runInNewContext(`${overlaySource}\nPriceCheckOverlayManager`, {
     structuredClone, createLoadAwarePublisher, PriceCheckOverlayFocusSession, PRICE_CHECK_OVERLAY_CLOSE_REASONS,
+    WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle,
     screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: {} }) }
   })
   const manager = new Manager({ sizeController: { flush() {} } })
@@ -57,7 +68,8 @@ test('冷启动HTML首帧先显示且不抢焦点，正式物品页面渲染后�
   assert.deepEqual(calls.filter(([name]) => name === 'opacity'), [])
   assert.equal(manager.markLoadingReady({}), false)
   assert.equal(manager.markLoadingReady(window.webContents), true)
-  assert.deepEqual(calls.at(-1), ['opacity', 1])
+  assert.deepEqual(calls.filter(([name]) => name === 'opacity').at(-1), ['opacity', 1])
+  assert.equal(calls.some(([name]) => name === 'showInactive'), true)
   assert.equal(calls.some(([name]) => name === 'focus'), false)
   assert.ok(manager.pendingShowCursor)
   manager.markRendered(window.webContents, manager.displayGeneration)
@@ -87,7 +99,8 @@ test('预热未挂载完时有查价请求才显示冷启动占位并在正式�
   manager.markLoadingReady(window.webContents)
   assert.deepEqual(calls, [])
   create('loading')
-  assert.deepEqual(calls.at(-1), ['opacity', 1])
+  assert.deepEqual(calls.filter(([name]) => name === 'opacity').at(-1), ['opacity', 1])
+  assert.equal(calls.some(([name]) => name === 'showInactive'), true)
   assert.equal(manager.presentation.isInteractive(), false)
   manager.markRendered(window.webContents, manager.displayGeneration)
   assert.equal(manager.presentation.isInteractive(), true)
@@ -119,38 +132,59 @@ test('正式页面接管后静态占位回执失效，后续查询不暴露旧�
 // --- 2. Presentation state machine ---
 function createWindowBoundary() {
   const calls = []
+  let visible = false
   return {
     calls,
+    isVisible() { return visible },
     setOpacity(value) { calls.push(['opacity', value]) },
     setIgnoreMouseEvents(value) { calls.push(['ignoreMouse', value]) },
     setFocusable(value) { calls.push(['focusable', value]) },
-    showInactive() { calls.push(['showInactive']) },
+    setAlwaysOnTop(...args) { calls.push(['alwaysOnTop', ...args]) },
+    showInactive() { visible = true; calls.push(['showInactive']) },
+    hide() { visible = false; calls.push(['hide']) },
     focus() { calls.push(['focus']) },
-    destroy() { calls.push(['destroy']) }
+    destroy() { visible = false; calls.push(['destroy']) }
   }
 }
 
-test('查价浮窗预热后反复唤起只显示一次原生窗口且每次恢复交互', () => {
+test('查价浮窗预热完成后真正隐藏停泊，反复唤起按需无动画显隐并恢复交互', () => {
+  const switches = new Set()
+  const commandLine = {
+    hasSwitch: (key) => switches.has(key),
+    appendSwitch: (key) => switches.add(key),
+    removeSwitch: (key) => switches.delete(key)
+  }
   const window = createWindowBoundary()
-  const presentation = new PriceCheckOverlayPresentation(window)
+  const presentation = new PriceCheckOverlayPresentation(window, { commandLine })
 
   presentation.prime()
+  assert.equal(presentation.isVisible(), true)
+  assert.equal(presentation.finishPrime(), true)
+  assert.equal(presentation.isVisible(), false)
+  assert.equal(window.isVisible(), false)
+  assert.equal(switches.size, 0)
+
   for (let index = 0; index < 50; index += 1) {
     const display = presentation.beginDisplay()
     assert.equal(display.needsReveal, true)
     assert.equal(presentation.reveal(display.generation), true)
     assert.equal(presentation.isInteractive(), true)
+    assert.equal(presentation.isVisible(), true)
     presentation.park()
     assert.equal(presentation.isInteractive(), false)
+    assert.equal(presentation.isVisible(), false)
+    assert.equal(window.isVisible(), false)
   }
 
-  assert.equal(window.calls.filter(([name]) => name === 'showInactive').length, 1)
+  assert.equal(window.calls.filter(([name]) => name === 'showInactive').length, 51)
+  assert.equal(window.calls.filter(([name]) => name === 'hide').length, 51)
   assert.equal(window.calls.filter(([name]) => name === 'focus').length, 50)
-  assert.equal(window.calls.some(([name]) => name === 'show' || name === 'hide'), false)
-  assert.deepEqual(window.calls.slice(-3), [
+  assert.equal(window.calls.some(([name]) => name === 'show'), false)
+  assert.deepEqual(window.calls.slice(-4), [
     ['opacity', 0],
     ['ignoreMouse', true],
-    ['focusable', false]
+    ['focusable', false],
+    ['hide']
   ])
 })
 

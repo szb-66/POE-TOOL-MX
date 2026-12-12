@@ -5,6 +5,7 @@
  */
 import {
   MAIN_PRELOAD_PATH,
+  WINDOW_TITLES,
   createBaseWebPreferences,
   loadAppRoute,
   resolveAppIcon
@@ -94,6 +95,7 @@ export function createMainWindowController({
       height: initialHeight,
       minWidth,
       minHeight,
+      title: WINDOW_TITLES.MAIN,
       frame: false,
       show: false, // 等首帧启动占位已解析主题再显示，避免亮色偏好先闪深色底。
       backgroundColor: '#0E1013',

@@ -4,8 +4,11 @@
 import { getFixedOverlayDragBounds } from './overlayDrag.js'
 import {
   OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
   createBaseWebPreferences,
-  loadAppRoute
+  createOverlayWindowOptions,
+  loadAppRoute,
+  lockWindowTitle
 } from './createAppWindow.js'
 
 export const BAG_OVERLAY_SIZE = Object.freeze({ width: 188, height: 64 })
@@ -78,7 +81,7 @@ export function createBagOverlayController({
       primary: display.id === screen.getPrimaryDisplay().id
     }))
     const bounds = getBagOverlayBounds(loadWindowState().bagStashOverlayBounds, displays)
-    bagStashOverlayWindow = new BrowserWindow({
+    bagStashOverlayWindow = new BrowserWindow(createOverlayWindowOptions({
       ...bounds,
       frame: false,
       transparent: true,
@@ -91,7 +94,8 @@ export function createBagOverlayController({
       show: false,
       hasShadow: false,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
-    })
+    }, { title: WINDOW_TITLES.BAG_STASH_OVERLAY }))
+    lockWindowTitle(bagStashOverlayWindow, WINDOW_TITLES.BAG_STASH_OVERLAY)
     installExternalLinkPolicy(bagStashOverlayWindow.webContents, () => {})
     bagStashOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
     loadAppRoute(bagStashOverlayWindow, { hash: '/bag-stash-overlay' })

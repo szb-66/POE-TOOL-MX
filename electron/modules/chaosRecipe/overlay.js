@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { normalizeGridRegion } from './coordinates.js'
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
 import { installExternalLinkPolicy } from '../window/externalLinks.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -47,7 +48,7 @@ export class ChaosRecipeOverlayManager {
     }
     const reused = Boolean(this.window && !this.window.isDestroyed())
     if (!this.window || this.window.isDestroyed()) {
-      this.window = new BrowserWindow({
+      this.window = new BrowserWindow(createOverlayWindowOptions({
         ...bounds,
         frame: false,
         transparent: true,
@@ -64,7 +65,8 @@ export class ChaosRecipeOverlayManager {
           contextIsolation: true,
           webSecurity: true
         }
-      })
+      }, { title: WINDOW_TITLES.CHAOS_RECIPE_OVERLAY }))
+      lockWindowTitle(this.window, WINDOW_TITLES.CHAOS_RECIPE_OVERLAY)
       installExternalLinkPolicy(this.window.webContents, () => {})
       this.window.setAlwaysOnTop(true, 'screen-saver')
       this.window.setIgnoreMouseEvents(true, { forward: true })

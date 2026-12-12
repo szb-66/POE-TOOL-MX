@@ -5,6 +5,7 @@ import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
 import { sanctumDisplay } from '../../../shared/sanctumDisplay.js'
 import { effectReadIssues, effectIssueText } from '../../../shared/sanctumEffects.js'
 import { setWindowVisibilityImmediately } from '../window/transitions.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const rectangle = value => value && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(value[key]))
@@ -65,9 +66,10 @@ export class SanctumOverlay {
   }
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
-    const window = new this.BrowserWindowClass({ show: false, frame: false, thickFrame: false, transparent: true, backgroundColor: '#00000000',
+    const window = new this.BrowserWindowClass(createOverlayWindowOptions({ show: false, frame: false, thickFrame: false, transparent: true, backgroundColor: '#00000000',
       focusable: false, resizable: false, movable: false, skipTaskbar: true, hasShadow: false,
-      webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, backgroundThrottling: false } })
+      webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, backgroundThrottling: false } }, { title: WINDOW_TITLES.SANCTUM_OVERLAY, platform: this.platform }))
+    lockWindowTitle(window, WINDOW_TITLES.SANCTUM_OVERLAY)
     this.window = window
     window.setAlwaysOnTop(true, 'screen-saver')
     // 纯展示浮窗不需要移动事件；隐藏后也不应保留鼠标转发。

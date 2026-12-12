@@ -19,6 +19,7 @@ import {
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { installExternalLinkPolicy } from '../window/externalLinks.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 import { normalizeAutomationTiming } from '../../../shared/operationDelay.js'
 import { formatJunfengButtonLabel } from '../junfeng/progress.js'
 
@@ -281,7 +282,7 @@ export class ChaosRecipeControlOverlay {
 
   createWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
-    this.window = new BrowserWindow({
+    this.window = new BrowserWindow(createOverlayWindowOptions({
       width: this.contentSize.width,
       height: this.contentSize.height,
       frame: false,
@@ -300,8 +301,9 @@ export class ChaosRecipeControlOverlay {
         contextIsolation: true,
         webSecurity: true
       }
-    })
+    }, { title: WINDOW_TITLES.CHAOS_RECIPE_CONTROL_OVERLAY }))
     const createdWindow = this.window
+    lockWindowTitle(createdWindow, WINDOW_TITLES.CHAOS_RECIPE_CONTROL_OVERLAY)
     installExternalLinkPolicy(createdWindow.webContents, () => {})
     this.windowLoaded = false
     createdWindow.setAlwaysOnTop(true, 'screen-saver')
