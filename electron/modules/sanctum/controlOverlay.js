@@ -6,6 +6,7 @@ import { installExternalLinkPolicy } from '../window/externalLinks.js'
 import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
 import { captureButton } from '../../../shared/sanctumPresentation.js'
 import { setWindowVisibilityImmediately } from '../window/transitions.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const size = { width: 260, height: 56 }
@@ -67,7 +68,7 @@ export class SanctumControlOverlay {
     if (this.window && !this.window.isDestroyed()) return this.window
     const displays = this.screenApi.getAllDisplays().map(d => ({ ...d, primary: d.id === this.screenApi.getPrimaryDisplay().id }))
     const bounds = getBagOverlayBounds(this.service.state.controlOverlayBounds, displays, size)
-    const window = new this.BrowserWindowClass({
+    const window = new this.BrowserWindowClass(createOverlayWindowOptions({
       ...bounds,
       show: false,
       frame: false,
@@ -84,7 +85,8 @@ export class SanctumControlOverlay {
         nodeIntegration: false,
         webSecurity: true
       }
-    })
+    }, { title: WINDOW_TITLES.SANCTUM_CONTROL_OVERLAY }))
+    lockWindowTitle(window, WINDOW_TITLES.SANCTUM_CONTROL_OVERLAY)
     this.window = window
     if (typeof window.webContents?.setWindowOpenHandler === 'function') {
       installExternalLinkPolicy(window.webContents, () => {})

@@ -82,6 +82,7 @@ import { PuzzleAnalysisService } from '../modules/puzzle/service.js'
 import { PuzzleCalibrationRepository } from '../modules/puzzle/calibrationRepository.js'
 import { PuzzleFailureEvidenceRepository } from '../modules/puzzle/failureEvidenceRepository.js'
 import { PuzzleOverlayManager } from '../modules/puzzle/overlay.js'
+import { WINDOW_TITLES } from '../modules/window/createAppWindow.js'
 import { RecognitionFeedbackOverlayManager } from '../modules/puzzle/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
@@ -443,7 +444,11 @@ export async function createServices({
   const chaosOverlay = new ChaosRecipeOverlayManager()
   const puzzleOverlay = new PuzzleOverlayManager()
   const recognitionFeedbackOverlay = new RecognitionFeedbackOverlayManager({ BrowserWindowClass: BrowserWindow, screenApi: screen })
-  const faustusFeedbackOverlay = new RecognitionFeedbackOverlayManager({ BrowserWindowClass: BrowserWindow, screenApi: screen })
+  const faustusFeedbackOverlay = new RecognitionFeedbackOverlayManager({
+    BrowserWindowClass: BrowserWindow,
+    screenApi: screen,
+    title: WINDOW_TITLES.FAUSTUS_FEEDBACK_OVERLAY
+  })
   container.loadingFeedbackOverlay = new LoadingFeedbackOverlayManager({ BrowserWindowClass: BrowserWindow, screenApi: screen })
   container.loadingFeedback = new LoadingFeedbackCoordinator({
     publishApp: snapshot => {
@@ -612,7 +617,8 @@ export async function createServices({
   }
 
   const priceCheckOverlay = new PriceCheckOverlayManager({
-    restoreGameFocus: async () => (await container.windowActivation.activateGame({ source: 'price-check-overlay-close' })).success
+    restoreGameFocus: async () => (await container.windowActivation.activateGame({ source: 'price-check-overlay-close' })).success,
+    commandLine: app.commandLine
   })
   const helperExecutable = app.isPackaged
     ? path.join(process.resourcesPath, 'localization-helper', 'LocalizationHelper.exe')

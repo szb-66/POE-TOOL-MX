@@ -9,6 +9,11 @@ import {
 import { PriceCheckOverlaySizeController } from './overlaySize.js'
 import { loadPriceCheckOverlaySize, savePriceCheckOverlaySize } from '../window/state.js'
 import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'
+import {
+  WINDOW_TITLES,
+  createOverlayWindowOptions,
+  lockWindowTitle
+} from '../window/createAppWindow.js'
 import { PriceCheckOverlayPresentation } from './presentation.js'
 import {
   PRICE_CHECK_OVERLAY_CLOSE_REASONS,
@@ -29,10 +34,11 @@ function lockPriceCheckOverlayHeight(window, area) {
 }
 
 export class PriceCheckOverlayManager {
-  constructor({ sizeController = null, restoreGameFocus = async () => false, focusSession = null, onClose = null } = {}) {
+  constructor({ sizeController = null, restoreGameFocus = async () => false, focusSession = null, onClose = null, commandLine = null } = {}) {
     this.window = null
     this.snapshot = null
     this.onClose = typeof onClose === 'function' ? onClose : null
+    this.commandLine = commandLine
     this.ignoreNextBlur = false
     this.cursorMonitor = null
     this.cursorAnchor = null
@@ -100,7 +106,7 @@ export class PriceCheckOverlayManager {
     if (this.window && !this.window.isDestroyed()) return false
     const { width, height } = this.sizeController.resolve(area)
     const bounds = getPriceCheckOverlayBounds(cursor, area, width)
-    const window = new BrowserWindow({
+    const window = new BrowserWindow(createOverlayWindowOptions({
       ...bounds,
       minHeight: height,
       maxHeight: height,
@@ -120,10 +126,11 @@ export class PriceCheckOverlayManager {
         contextIsolation: true,
         webSecurity: true
       }
-    })
+    }, { title: WINDOW_TITLES.PRICE_CHECK_OVERLAY }))
+    lockWindowTitle(window, WINDOW_TITLES.PRICE_CHECK_OVERLAY)
     this.window = window
     window.setAlwaysOnTop(true, 'screen-saver')
-    this.presentation = new PriceCheckOverlayPresentation(window)
+    this.presentation = new PriceCheckOverlayPresentation(window, { commandLine: this.commandLine })
     window.webContents.setBackgroundThrottling(false)
     this.ready = false
     this.loadingRendered = false
@@ -158,7 +165,11 @@ export class PriceCheckOverlayManager {
       const finishPrime = setTimeout(() => {
         if (this.window !== window || window.isDestroyed()) return
         this.ready = true
-        if ((this.contentRendered || this.loadingRendered) && this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
+        if ((this.contentRendered || this.loadingRendered) && this.pendingShowCursor) {
+          this.showPreparedWindow(this.pendingShowCursor)
+        } else {
+          this.presentation?.finishPrime?.()
+        }
       }, NATIVE_PRIME_DELAY_MS)
       finishPrime.unref?.()
     })

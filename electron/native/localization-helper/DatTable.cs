@@ -65,7 +65,8 @@ public sealed class DatTable {
         data.Write(bytes);
         var candidates = list.Where(column => column.Name == "Id" && !column.IsArray && !column.Localized && column.Type is "string" or "i32" or "u32")
             .Concat(list.Where(column => column.Name == "HASH32" && !column.IsArray && column.Type == "u32"))
-            .Concat(list.Where(column => column.Unique && !column.Localized && !column.IsArray && column.Type == "string" && column.Name is not "Text" and not "Name"));
+            .Concat(list.Where(column => column.Unique && !column.Localized && !column.IsArray && column.Type == "string" && column.Name is not "Text" and not "Name"))
+            .Concat(list.Where(column => column.Unique && column.Name == "Index" && !column.IsArray && !column.Localized && column.Type is "i32" or "u32"));
         Dictionary<string, int>? map = null;
         string? idField = null;
         foreach (var candidate in candidates.Distinct()) {

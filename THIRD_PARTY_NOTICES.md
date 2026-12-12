@@ -14,7 +14,7 @@
 | LibBundle3 | aianlinb/LibGGPK3，v2.7.5，commit `50c2d279b3806366f79e831acc1c03bc35bb6442` | AGPL-3.0-or-later | Steam Bundle 与索引读写 |
 | aianlinb.SystemExtensions | NuGet 1.8.0 | MIT | LibBundle3 基础依赖 |
 | ooz | powzix/ooz，commit `05038060aa68f9187ae9923b2388ca8db40e58d1` | GPL-3.0-or-later | Kraken/Mermaid/Selkie/Leviathan 等资源解码 |
-| PoE dat-schema | poe-tool-dev/dat-schema，commit `9f095ca68ae0c822e4b0d8be3525e0466ddec11d`，schema v7 | MIT | 已固定的 PoE1 数据表结构 |
+| PoE dat-schema | poe-tool-dev/dat-schema，commit `33e4c705913fb983645cacfa7bda4e8a7007eab9`，schema v7 | MIT | 已固定的 PoE1 数据表结构 |
 | PoE dat-schema 国服来源快照 | poe-tool-dev/dat-schema，commit `91e6578a63678faf1b6c980ed0d02a0c6ca5afee`，3.29.3 | MIT | 仅读取旧国服翻译，不用于国际服目标写入 |
 | .NET | Microsoft .NET 8，win-x64 自包含运行时 | 随运行时组件许可证 | helper 执行环境 |
 

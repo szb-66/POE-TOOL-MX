@@ -45,6 +45,11 @@ import _m8_path from 'node:path'
 import _m8_vm from 'node:vm'
 import { normalizeGridRegion as _m8_normalizeGridRegion } from '../electron/modules/chaosRecipe/coordinates.js'
 import { createLoadAwarePublisher as _m8_createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
+import {
+  WINDOW_TITLES as _m8_WINDOW_TITLES,
+  createOverlayWindowOptions as _m8_createOverlayWindowOptions,
+  lockWindowTitle as _m8_lockWindowTitle
+} from '../electron/modules/window/createAppWindow.js'
 import _m9_test from 'node:test'
 import _m9_assert from 'node:assert/strict'
 import { sortFaustusBands as _m9_sortFaustusBands } from '../shared/faustusPricing.js'
@@ -1477,6 +1482,7 @@ function loadOverlayManager() {
     .replace("import { normalizeGridRegion } from './coordinates.js'\n", '')
     .replace("import { createLoadAwarePublisher } from '../window/loadAwarePublisher.js'\n", '')
     .replace("import { installExternalLinkPolicy } from '../window/externalLinks.js'\n", '')
+    .replace("import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'\n", '')
     .replace("const moduleDir = path.dirname(fileURLToPath(import.meta.url))", "const moduleDir = ''")
     .replace('export class ChaosRecipeOverlayManager', 'class ChaosRecipeOverlayManager')
   const sandbox = {
@@ -1487,6 +1493,9 @@ function loadOverlayManager() {
     fileURLToPath: () => '',
     normalizeGridRegion,
     createLoadAwarePublisher,
+    WINDOW_TITLES: _m8_WINDOW_TITLES,
+    createOverlayWindowOptions: _m8_createOverlayWindowOptions,
+    lockWindowTitle: _m8_lockWindowTitle,
     installExternalLinkPolicy: () => {},
     structuredClone,
     JSON,

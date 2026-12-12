@@ -3,9 +3,12 @@
  */
 import {
   OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
   createBaseWebPreferences,
+  createOverlayWindowOptions,
   destroyWindowIfAlive,
-  loadAppRoute
+  loadAppRoute,
+  lockWindowTitle
 } from './createAppWindow.js'
 import {
   DEFAULT_STORY_DIVIDER_RATIO,
@@ -74,7 +77,14 @@ export function createStoryOverlayController({
     const number = Number(opacity)
     storyOverlayOpacity = Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 100
     const nativeOpacity = storyOverlayOpacity / 100
-    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) storyOverlayWindow.setOpacity(nativeOpacity)
+    if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
+      storyOverlayWindow.setOpacity(nativeOpacity)
+      if (storyOverlayOpacity === 0) {
+        if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
+      } else if (!storyOverlayWindow.isVisible?.() && !storyOverlayWindow.webContents?.isLoadingMainFrame?.()) {
+        storyOverlayWindow.showInactive()
+      }
+    }
     storyOverlayDragPassthrough.sync()
     return true
   }
@@ -118,7 +128,8 @@ export function createStoryOverlayController({
     if (storyOverlayWindow && !storyOverlayWindow.isDestroyed()) {
       resizeStoryOverlay({ width: configuredWidth })
       setStoryOverlayOpacity(storyOverlayOpacity)
-      storyOverlayWindow.showInactive()
+      if (storyOverlayOpacity > 0) storyOverlayWindow.showInactive()
+      else if (storyOverlayWindow.isVisible?.()) storyOverlayWindow.hide()
       storyOverlayDragPassthrough.start()
       if (initialSnapshot) storyOverlayWindow.webContents.send('story-overlay-state', initialSnapshot)
       publishStoryDividerRatio()
@@ -128,7 +139,7 @@ export function createStoryOverlayController({
     const width = getStoryOverlayRequestedWidth(storyOverlaySnapshot, storyOverlayContentWidth)
     const height = 220
     storyOverlaySize = { width, height }
-    storyOverlayWindow = new BrowserWindow({
+    storyOverlayWindow = new BrowserWindow(createOverlayWindowOptions({
       ...getStoryOverlayBounds(width, height),
       frame: false,
       transparent: true,
@@ -139,7 +150,8 @@ export function createStoryOverlayController({
       resizable: false,
       show: false,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
-    })
+    }, { title: WINDOW_TITLES.STORY_OVERLAY }))
+    lockWindowTitle(storyOverlayWindow, WINDOW_TITLES.STORY_OVERLAY)
     installExternalLinkPolicy(storyOverlayWindow.webContents, () => {})
     storyOverlayWindow.setAlwaysOnTop(true, 'screen-saver')
     loadAppRoute(storyOverlayWindow, { hash: '/story-overlay' })
@@ -150,7 +162,8 @@ export function createStoryOverlayController({
     overlayWindow.webContents.once('did-finish-load', () => {
       if (storyOverlayWindow !== overlayWindow || overlayWindow.isDestroyed()) return
       if (initialSnapshot) overlayWindow.webContents.send('story-overlay-state', initialSnapshot)
-      overlayWindow.showInactive()
+      if (storyOverlayOpacity > 0) overlayWindow.showInactive()
+      else if (overlayWindow.isVisible?.()) overlayWindow.hide()
       storyOverlayDragPassthrough.start()
       publishStoryDividerRatio()
     })

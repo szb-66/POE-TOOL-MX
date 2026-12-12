@@ -8,6 +8,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { physicalRectangleToDipBounds } from '../window/coordinates.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 import { LOADING_FEEDBACK_CHANNEL } from '../../../shared/loadingFeedback.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -47,7 +48,7 @@ export class LoadingFeedbackOverlayManager {
   // Purpose: 惰性创建不可交互的反馈窗口；已存在时复用同一实例。
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
-    const window = new this.BrowserWindowClass({
+    const window = new this.BrowserWindowClass(createOverlayWindowOptions({
       width: WIDTH,
       height: HEIGHT,
       frame: false,
@@ -66,7 +67,8 @@ export class LoadingFeedbackOverlayManager {
         contextIsolation: true,
         backgroundThrottling: false
       }
-    })
+    }, { title: WINDOW_TITLES.LOADING_FEEDBACK_OVERLAY, platform: this.platform }))
+    lockWindowTitle(window, WINDOW_TITLES.LOADING_FEEDBACK_OVERLAY)
     window.setAlwaysOnTop(true, 'screen-saver')
     window.setFocusable(false)
     window.setIgnoreMouseEvents(true, { forward: true })

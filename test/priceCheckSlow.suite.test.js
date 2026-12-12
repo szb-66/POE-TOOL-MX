@@ -441,8 +441,8 @@ test('国际目录全部可信身份序列化保留精确名称、类型及受�
     exact++
   }
   assert.equal(exact, 6157, '目录变更后重新审计可精确序列化身份')
-  assert.equal(legacy, 85, '历史版本需要额外身份信息，不能用同名剪贴板自动判定')
-  assert.equal(exact + legacy, 6242)
+  assert.equal(legacy, 100, '历史版本需要额外身份信息，不能用同名剪贴板自动判定')
+  assert.equal(exact + legacy, 6257)
 })
 })()
 

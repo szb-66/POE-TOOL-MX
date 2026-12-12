@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "game": "poe1",
-  "sourceEnglishSha256": "5ed9943503c37b475e531831ea52441daaf848d9103ac251fd3c44357ff9199c",
-  "sourceFrenchSha256": "4e806124516e249d36b85af6a39c4f187b0a65d34b4b198e4dd1a7c188fc503b",
+  "sourceEnglishSha256": "69ec08e4ce4a0783267802729ff36f779e7172b35ac72cf3dfae0103cfb1a299",
+  "sourceFrenchSha256": "f5e13f708b7b7aef68d5cba4b6f002fad5193573a6c4831bcba300dd4fad0ea0",
   "note": "Reviewed exact official ID/English/French triples. These 24 rows spell one numeric placeholder as X; no global substitution is permitted.",
   "entries": [
     {

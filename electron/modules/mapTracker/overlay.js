@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultMapTrackerOverlayBounds, shouldShowMapTrackerOverlay } from './overlayPolicy.js'
 import { OverlayDragPassthroughController, OverlayDragSession, isPointInCenteredOverlayDragHandle } from '../window/overlayDrag.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 // 固定尺寸常量：拖动钳制必须用它而非 getBounds()，否则 Windows DPI 往返漂移会让窗口越拖越大
@@ -17,7 +18,8 @@ export class MapTrackerOverlayManager {
   ensureWindow() {
     if (this.window && !this.window.isDestroyed()) return this.window
     const position = this.snapshot?.settings?.overlay || {}; const defaults = this.defaultBounds()
-    this.window = new BrowserWindow({ ...defaults, ...(Number.isFinite(position.x) ? { x: position.x } : {}), ...(Number.isFinite(position.y) ? { y: position.y } : {}), frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: true, show: false, focusable: false, webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, webSecurity: true } })
+    this.window = new BrowserWindow(createOverlayWindowOptions({ ...defaults, ...(Number.isFinite(position.x) ? { x: position.x } : {}), ...(Number.isFinite(position.y) ? { y: position.y } : {}), frame: false, transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: true, show: false, focusable: false, webPreferences: { preload: path.resolve(moduleDir, '../../preload.cjs'), nodeIntegration: false, contextIsolation: true, webSecurity: true } }, { title: WINDOW_TITLES.MAP_TRACKER_OVERLAY }))
+    lockWindowTitle(this.window, WINDOW_TITLES.MAP_TRACKER_OVERLAY)
     this.window.setAlwaysOnTop(true, 'screen-saver'); this.window.setIgnoreMouseEvents(true, { forward: true })
     this.dragPassthrough = new OverlayDragPassthroughController({
       getWindow: () => this.window,

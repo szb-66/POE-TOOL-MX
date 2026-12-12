@@ -8,6 +8,11 @@ import * as _m0_position from '../electron/modules/chaosRecipe/controlOverlayPos
 import * as _m0_layout from '../electron/modules/chaosRecipe/layout.js'
 import * as _m0_engine from '../electron/modules/chaosRecipe/engine.js'
 import { createLoadAwarePublisher as _m0_createLoadAwarePublisher } from '../electron/modules/window/loadAwarePublisher.js'
+import {
+  WINDOW_TITLES as _m0_WINDOW_TITLES,
+  createOverlayWindowOptions as _m0_createOverlayWindowOptions,
+  lockWindowTitle as _m0_lockWindowTitle
+} from '../electron/modules/window/createAppWindow.js'
 import { OverlayDragSession as _m0_OverlayDragSession } from '../electron/modules/window/overlayDrag.js'
 import { normalizeAutomationTiming as _m0_normalizeAutomationTiming } from '../shared/operationDelay.js'
 import { formatJunfengButtonLabel as _m0_formatJunfengButtonLabel } from '../electron/modules/junfeng/progress.js'
@@ -118,6 +123,9 @@ function setup(scale = 1, left = 0, { loadingOnCreate = false } = {}) {
   }
   const Control = vm.runInNewContext(`${source}\nChaosRecipeControlOverlay`, {
     ...position, ...layout, ...engine, createLoadAwarePublisher, OverlayDragSession,
+    WINDOW_TITLES: _m0_WINDOW_TITLES,
+    createOverlayWindowOptions: _m0_createOverlayWindowOptions,
+    lockWindowTitle: _m0_lockWindowTitle,
     installExternalLinkPolicy: () => {},
     normalizeAutomationTiming, formatJunfengButtonLabel, path, structuredClone, performance,
     console: { debug() {} }, app: { isPackaged: false }, process: { platform: 'win32', env: {} },
@@ -343,6 +351,9 @@ test('多屏混合 DPI 下控制浮窗通过 screen.screenToDipRect 保持在游
   let rectCalls = 0
   const Control = vm.runInNewContext(`${source}\nChaosRecipeControlOverlay`, {
     ...position, ...layout, ...engine, createLoadAwarePublisher, OverlayDragSession,
+    WINDOW_TITLES: _m0_WINDOW_TITLES,
+    createOverlayWindowOptions: _m0_createOverlayWindowOptions,
+    lockWindowTitle: _m0_lockWindowTitle,
     installExternalLinkPolicy: () => {},
     normalizeAutomationTiming, formatJunfengButtonLabel, path, structuredClone, performance,
     console: { debug() {} }, app: { isPackaged: false }, process: { platform: 'win32', env: {} },

@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { physicalRectangleToDipBounds } from '../window/coordinates.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OVERLAY_WIDTH = 520
@@ -41,11 +42,13 @@ export class RecognitionFeedbackOverlayManager {
   constructor({
     BrowserWindowClass,
     screenApi,
+    title = WINDOW_TITLES.RECOGNITION_FEEDBACK_OVERLAY,
     setTimeoutFn = setTimeout,
     clearTimeoutFn = clearTimeout
   } = {}) {
     this.BrowserWindowClass = BrowserWindowClass
     this.screenApi = screenApi
+    this.title = title || WINDOW_TITLES.RECOGNITION_FEEDBACK_OVERLAY
     this.setTimeoutFn = setTimeoutFn
     this.clearTimeoutFn = clearTimeoutFn
     this.window = null
@@ -58,7 +61,7 @@ export class RecognitionFeedbackOverlayManager {
   prime() {
     if (this.window && !this.window.isDestroyed()) return this.window
     if (!this.BrowserWindowClass || !this.screenApi) throw new Error('识别反馈窗口缺少 Electron 窗口依赖')
-    const window = new this.BrowserWindowClass({
+    const window = new this.BrowserWindowClass(createOverlayWindowOptions({
       width: OVERLAY_WIDTH,
       height: OVERLAY_HEIGHT,
       frame: false,
@@ -81,7 +84,8 @@ export class RecognitionFeedbackOverlayManager {
         contextIsolation: true,
         backgroundThrottling: false
       }
-    })
+    }, { title: this.title }))
+    lockWindowTitle(window, this.title)
     window.setAlwaysOnTop(true, 'screen-saver')
     window.setFocusable(false)
     window.setIgnoreMouseEvents(true, { forward: true })

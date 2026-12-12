@@ -1,6 +1,7 @@
 import { getServer } from '../../../shared/serverMode.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 import { isPoeCnAllowedUrl, requestPoeCnJson } from './http.js'
+import { lockWindowTitle } from '../window/createAppWindow.js'
 
 
 function profileSummary(payload, mode) {
@@ -159,13 +160,14 @@ export class PoeCnAuthService {
       this.loginWindow.focus()
       return { opened: true, existing: true }
     }
+    const loginTitle = `流放助手 - 登录${this.server.label}流放之路`
     const window = new this.BrowserWindow({
       width: 1080,
       height: 760,
       parent: this.parentWindow() || undefined,
       modal: false,
       show: false,
-      title: `登录${this.server.label}流放之路`,
+      title: loginTitle,
       webPreferences: {
         session: this.session,
         nodeIntegration: false,
@@ -174,6 +176,7 @@ export class PoeCnAuthService {
         webSecurity: true
       }
     })
+    lockWindowTitle(window, loginTitle)
     this.loginWindow = window
     this.webLoginGeneration += 1
     this.watchWebLoginCookies(window)

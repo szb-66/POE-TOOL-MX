@@ -89,5 +89,14 @@ export const pseudoMarketTranslations = Object.fromEntries([
   ['increased_physical_damage', '#% total increased Physical Damage', '物理伤害总共提高 #%', '增加 #% 總物理傷害'],
   ['global_critical_strike_chance', '+#% Global Critical Strike Chance', '+#% 全域暴击率', '+#% 全域暴擊率'],
   ['critical_strike_chance_for_spells', '+#% total Critical Strike Chance for Spells', '+#% 总法术暴击率', '+#% 總法術暴擊率'],
-  ['global_critical_strike_multiplier', '+#% Global Critical Strike Multiplier', '+#% 全域暴击伤害加成', '+#% 全域暴擊加成']
+  ['global_critical_strike_multiplier', '+#% Global Critical Strike Multiplier', '+#% 全域暴击伤害加成', '+#% 全域暴擊加成'],
+  // 3.30.0f official Scarabs -> Threads and Temple room renames (verified from 3.30.0e CN/TW game data & pathofexile.tw trade stats)
+  ['map_conversion_scarab', '#% chance for dropped Maps to convert to Threads', '掉落的地图有 #% 的几率转化为丝线', '掉落的地圖有#%機率轉換為綢帶'],
+  ['map_quality_scarabs', 'Quality (Threads): #%', '品质（丝线）：#%', '品質(綢帶): #%'],
+  ['map_more_scarab_drops', 'More Threads: #%', '更多丝线：#%', '更多綢帶: #%'],
+  ['temple_queens_chambers_1', 'Has Room: Cradle of Creation (Tier 1)', '内有房间：创世摇篮（1 阶）', '有房間：創造之搖籃（階級 1）'],
+  ['temple_queens_chambers_2', 'Has Room: Cradle of Creation (Tier 2)', '内有房间：创世摇篮（2 阶）', '有房間：創造之搖籃（階級 2）'],
+  ['temple_queens_chambers_3', 'Has Room: Cradle of Creation (Tier 3)', '内有房间：创世摇篮（3 阶）', '有房間：創造之搖籃（階級 3）'],
+  ['temple_boss_fire_2', 'Has Room: Royal Forge (Tier 2)', '内有房间：皇家熔炉（2 阶）', '有房間：皇家熔爐（階級 2）'],
+  ['temple_boss_lightning_2', 'Has Room: Grand Reactor (Tier 2)', '内有房间：宏伟反应堆（2 阶）', '有房間：宏偉反應爐（階級 2）']
 ].map(([id, en, cn, tw]) => [`pseudo.pseudo_${id}`, { en, cn, tw }]))

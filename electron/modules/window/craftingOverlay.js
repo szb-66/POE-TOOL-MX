@@ -5,8 +5,11 @@
  */
 import {
   OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
   createBaseWebPreferences,
+  createOverlayWindowOptions,
   loadAppRoute,
+  lockWindowTitle,
   resolveAppIcon
 } from './createAppWindow.js'
 import { getCraftingOverlayBounds } from './craftingOverlayPosition.js'
@@ -59,7 +62,7 @@ export function createCraftingOverlayController({
     )
     const icon = resolveAppIcon(nativeImage)
 
-    overlayWindow = new BrowserWindow({
+    overlayWindow = new BrowserWindow(createOverlayWindowOptions({
       ...bounds,
       frame: false,
       transparent: true,
@@ -71,7 +74,8 @@ export function createCraftingOverlayController({
       show: false,
       icon,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
-    })
+    }, { title: WINDOW_TITLES.CRAFTING_OVERLAY }))
+    lockWindowTitle(overlayWindow, WINDOW_TITLES.CRAFTING_OVERLAY)
     installExternalLinkPolicy(overlayWindow.webContents, () => {})
     loadAppRoute(overlayWindow, { hash: '/overlay' })
 

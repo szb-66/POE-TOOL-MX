@@ -3,8 +3,11 @@
  */
 import {
   OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
   createBaseWebPreferences,
-  loadAppRoute
+  createOverlayWindowOptions,
+  loadAppRoute,
+  lockWindowTitle
 } from './createAppWindow.js'
 
 export function createDebugOverlayController({
@@ -20,7 +23,7 @@ export function createDebugOverlayController({
 
     const { x, y, width, height } = screen.getPrimaryDisplay().bounds
 
-    debugWindow = new BrowserWindow({
+    debugWindow = new BrowserWindow(createOverlayWindowOptions({
       width,
       height,
       x,
@@ -34,7 +37,8 @@ export function createDebugOverlayController({
       resizable: false,
       hasShadow: false,
       webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH)
-    })
+    }, { title: WINDOW_TITLES.DEBUG_OVERLAY }))
+    lockWindowTitle(debugWindow, WINDOW_TITLES.DEBUG_OVERLAY)
     installExternalLinkPolicy(debugWindow.webContents, () => {})
     debugWindow.setAlwaysOnTop(true, 'screen-saver')
     loadAppRoute(debugWindow, { hash: '/debug-overlay' })

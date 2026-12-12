@@ -2,6 +2,12 @@ import { BrowserWindow, screen } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { physicalRectangleToDipBounds } from '../window/coordinates.js'
+import { WINDOW_TITLES, createOverlayWindowOptions, lockWindowTitle } from '../window/createAppWindow.js'
+
+const PUZZLE_OVERLAY_TITLES = Object.freeze({
+  inventory: WINDOW_TITLES.PUZZLE_INVENTORY_OVERLAY,
+  atlas: WINDOW_TITLES.PUZZLE_ATLAS_OVERLAY
+})
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 function toDipBounds(region) {
@@ -26,7 +32,8 @@ export class PuzzleOverlayManager {
     for (const [type, region] of Object.entries(regions)) {
       if (!region) continue
       const bounds = toDipBounds(region)
-      const window = new BrowserWindow({
+      const windowTitle = PUZZLE_OVERLAY_TITLES[type] || WINDOW_TITLES.PUZZLE_OVERLAY
+      const window = new BrowserWindow(createOverlayWindowOptions({
         ...bounds, frame: false, transparent: true, backgroundColor: '#00000000',
         alwaysOnTop: true, skipTaskbar: true, focusable: false, resizable: false,
         movable: false, fullscreenable: false, hasShadow: false, useContentSize: true, show: false,
@@ -34,7 +41,8 @@ export class PuzzleOverlayManager {
           preload: path.resolve(moduleDir, '../../preload.cjs'),
           nodeIntegration: false, contextIsolation: true, backgroundThrottling: false
         }
-      })
+      }, { title: windowTitle }))
+      lockWindowTitle(window, windowTitle)
       window.setBounds(bounds, false)
       window.setAlwaysOnTop(true, 'screen-saver')
       window.setIgnoreMouseEvents(true, { forward: true })
