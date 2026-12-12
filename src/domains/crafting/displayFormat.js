@@ -15,8 +15,8 @@ export const formatValueRanges = (ranges = []) => {
 export const affixTierSummary = (affix) => {
   if (!affix) return ''
   if (affix.unmapped || affix.source === 'unmapped') return '未映射（只读）'
-  if (affix.veiled) return affix.name || '未揭露'
-  const rawName = String(affix.tierName || affix.name || '').trim()
+  if (affix.veiled) return affix.displayName || affix.name || '未揭露'
+  const rawName = String(affix.displayTierName || affix.tierName || affix.displayName || affix.name || '').trim()
   const tierLabel = /^T\d+\b/.test(rawName)
     ? rawName
     : (affix.tier != null ? `T${affix.tier} ${rawName}`.trim() : rawName)
@@ -29,8 +29,8 @@ export const affixCompactMeta = (affix) => {
   if (affix.unmapped || affix.source === 'unmapped') return '导入未映射 · 占真实词缀位'
   if (affix.veiled) return '未揭露占位'
   const parts = []
-  const rawTier = String(affix.tierName || '').trim()
-  const rawModName = String(affix.name || '').trim()
+  const rawTier = String(affix.displayTierName || affix.tierName || '').trim()
+  const rawModName = String(affix.displayName || affix.name || '').trim()
   // Avoid repeating long stat templates containing '#' that duplicate the rolled text above
   const modName = rawModName.includes('#') ? '' : rawModName
   if (rawTier) {

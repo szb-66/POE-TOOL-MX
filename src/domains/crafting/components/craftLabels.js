@@ -85,8 +85,8 @@ export function catalogSourceLabel(source) {
 export function sourceLabel(affix) {
   if (!affix) return '基础'
   if (affix.unmapped || affix.source === 'unmapped') return '导入 · 未映射'
-  if (affix.source === 'beast') return `野兽 · ${affix.sourceItemName || '势技能'}`
-  if (affix.sourceItemName) return `精华 · ${affix.sourceItemName}`
+  if (affix.source === 'beast') return `野兽 · ${affix.displaySourceItemName || affix.sourceItemName || '势技能'}`
+  if (affix.sourceItemName) return `精华 · ${affix.displaySourceItemName || affix.sourceItemName}`
   return ({
     natural: '基础',
     crafted: '工艺台',
@@ -155,7 +155,7 @@ export function formatInfluences(values = []) {
 }
 
 export function affixText(affix) {
-  return affix?.displayText || affix?.rolledText || affix?.text || affix?.name || '未知词缀'
+  return affix?.displayText || affix?.rolledText || affix?.text || affix?.displayName || affix?.name || '未知词缀'
 }
 
 export function affixKey(affix, index = '') {

@@ -79,7 +79,7 @@
               :type="timelineType(record)"
             >
               <div class="step-head">
-                <b>{{ record.actionName }}</b>
+                <b>{{ record.displayActionName || record.actionName }}</b>
                 <el-tag v-if="record.operation === 'manual-edit'" size="small" type="info">自由编辑</el-tag>
                 <el-tag v-else-if="record.operation === 'restore-snapshot'" size="small" type="warning">快照回档</el-tag>
               </div>

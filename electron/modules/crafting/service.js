@@ -5,6 +5,13 @@ import { CraftingPriceService } from './priceService.js'
 import { CraftingDataUpdater } from './updater.js'
 import { CraftingTaskManager } from './taskManager.js'
 import { ManualSessionManager } from './manualSessionManager.js'
+import {
+  localizeManualView,
+  localizePreviewResult,
+  localizeTabCatalog,
+  translateDisplayTags,
+  translateResourceName
+} from './manualLocalization.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
 
@@ -95,38 +102,59 @@ export class CraftingService {
   redoManualAction(session) { return redoManualAction(this.repository.getDataset(), session) }
   resetManualSession(session) { return resetManualSession(this.repository.getDataset(), session) }
 
-  _localizeManualView(view) {
-    if (!view || this.repository.server?.id !== 'international') return view
+  _localizationContext() {
+    if (this.repository.server?.id !== 'international') return null
     this.repository.refreshLocalization()
-    if (!this.repository.getDictionary()) return view
-    if (view.base?.name) {
-      view.base = { ...view.base, displayName: this.repository.displayText(view.base.name) || view.base.displayName }
+    if (!this.repository.isLocalizationActive()) return null
+    return {
+      translateText: (value, options) => this.repository.displayText(value, options),
+      translateAffix: (value, options) => this.repository.displayText(value, { allowFallback: true, ...options }),
+      translateBaseName: (value) => this.repository.displayText(value, { allowFallback: false }),
+      translateTierName: (value) => this.repository.displayTierName(value),
+      translateModName: (value) => this.repository.displayModifierName(value),
+      translateResourceName: (value) => translateResourceName(value, (text, opts) => this.repository.displayText(text, opts))
     }
-    if (view.awakenerDonor?.base?.name) {
-      view.awakenerDonor = {
-        ...view.awakenerDonor,
-        base: {
-          ...view.awakenerDonor.base,
-          displayName: this.repository.displayText(view.awakenerDonor.base.name) || view.awakenerDonor.base.displayName
-        }
-      }
+  }
+
+  _localizeManualView(view) {
+    if (!view) return view
+    const ctx = this._localizationContext()
+    if (!ctx) return view
+    return localizeManualView(view, ctx)
+  }
+
+  _localizeTabCatalogResult(result) {
+    if (!result) return result
+    const ctx = this._localizationContext()
+    if (!ctx) return result
+    return {
+      ...result,
+      tabCatalog: localizeTabCatalog(result.tab, result.tabCatalog, ctx)
     }
-    return view
+  }
+
+  _localizePreviewResult(result) {
+    if (!result) return result
+    const ctx = this._localizationContext()
+    if (!ctx) return result
+    return localizePreviewResult(result, ctx)
   }
 
   _localizeDonorCandidates(result) {
-    if (!result || this.repository.server?.id !== 'international') return result
-    this.repository.refreshLocalization()
-    if (!this.repository.getDictionary()) return result
+    if (!result) return result
+    const ctx = this._localizationContext()
+    if (!ctx) return result
     return {
       ...result,
       bases: (result.bases ?? []).map((base) => ({
         ...base,
-        displayName: this.repository.displayText(base.name) || base.displayName
+        displayName: ctx.translateBaseName(base.name) || base.displayName
       })),
       candidates: (result.candidates ?? []).map((entry) => ({
         ...entry,
-        displayText: this.repository.displayText(entry.text) || entry.text
+        displayText: ctx.translateAffix(entry.text) || entry.text,
+        ...(entry.tierName ? { displayTierName: ctx.translateTierName(entry.tierName) } : {}),
+        ...(Array.isArray(entry.displayTags) ? { displayTags: translateDisplayTags(entry.displayTags) } : {})
       }))
     }
   }
@@ -156,10 +184,10 @@ export class CraftingService {
   }
   exportManualSessionText(sessionId, options) { return this.manualSessions.exportSessionText(sessionId, options) }
   disposeManualSession(sessionId) { return this.manualSessions.disposeSession(sessionId) }
-  getManualTabCatalog(sessionId, tab, params) { return this.manualSessions.getTabCatalog(sessionId, tab, params) }
+  getManualTabCatalog(sessionId, tab, params) { return this._localizeTabCatalogResult(this.manualSessions.getTabCatalog(sessionId, tab, params)) }
   applyManualAction(sessionId, input) { return this._localizeManualView(this.manualSessions.applyAction(sessionId, input)) }
   previewManualAction(sessionId, input) {
-    if (typeof sessionId === 'string') return this.manualSessions.previewAction(sessionId, input)
+    if (typeof sessionId === 'string') return this._localizePreviewResult(this.manualSessions.previewAction(sessionId, input))
     return previewManualAction(this.repository.getDataset(), sessionId, input)
   }
   applyManualEdit(sessionId, editOp, options) {

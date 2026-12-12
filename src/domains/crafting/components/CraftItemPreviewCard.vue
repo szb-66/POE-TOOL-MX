@@ -181,7 +181,7 @@
       <!-- Quality Effect / Enchantment -->
       <section v-if="store.currentState.qualityEffect" class="poe-section enchant-section">
         <span class="enchant-label">附魔</span>
-        <p>{{ store.currentState.qualityEffect }}</p>
+        <p>{{ store.currentState.displayQualityEffect || store.currentState.qualityEffect }}</p>
       </section>
 
       <!-- Implicits Section (Base / Synthesized / Vaal / Eldritch) -->

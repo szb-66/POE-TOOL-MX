@@ -1,0 +1,772 @@
+import { findEldritchPair, translateAffixPattern } from './crossServerMap.js'
+
+const CJK_RE = /[\u3400-\u9fff]/u
+const RANGE_OR_VALUE_RE = /([+-]?)\((\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*)\)|([+-]?\d+(?:\.\d+)?)|([+-]?)#/g
+
+export const CRAFTING_TAG_LABELS = Object.freeze({
+  attribute: '属性',
+  mana: '魔力',
+  damage: '伤害',
+  physical: '物理',
+  attack: '攻击',
+  elemental: '元素',
+  fire: '火焰',
+  cold: '冰霜',
+  lightning: '闪电',
+  speed: '速度',
+  life: '生命',
+  critical: '暴击',
+  gem: '宝石',
+  chaos: '混沌',
+  ailment: '异常状态',
+  caster: '施法',
+  minion: '召唤生物',
+  curse: '诅咒',
+  defences: '防御',
+  evasion: '闪避值',
+  energy_shield: '能量护盾',
+  aura: '光环',
+  armour: '护甲',
+  resistance: '抗性',
+  drop: '掉落',
+  meta: '元工艺',
+  remove: '移除',
+  enchantment: '附魔',
+  socket: '插槽'
+})
+
+export const BASE_STAT_LABELS = Object.freeze({
+  Armour: '护甲',
+  'Evasion Rating': '闪避值',
+  'Energy Shield': '能量护盾',
+  Ward: '结界',
+  'Physical Damage': '物理伤害',
+  'Elemental Damage': '元素伤害',
+  'Chaos Damage': '混沌伤害',
+  'Critical Strike Chance': '攻击暴击率',
+  'Attacks per Second': '每秒攻击次数',
+  'Chance to Block': '格挡几率',
+  'Weapon Range': '武器范围',
+  'Movement Speed': '移动速度',
+  Portal: '传送门',
+  'Area Level': '区域等级'
+})
+
+export const CRAFTING_RESOURCE_LABELS = Object.freeze({
+  'Chaos Orb': '混沌石',
+  'Orb of Alchemy': '点金石',
+  'Orb of Augmentation': '增幅石',
+  'Exalted Orb': '崇高石',
+  'Orb of Alteration': '改造石',
+  'Orb of Transmutation': '蜕变石',
+  'Regal Orb': '富豪石',
+  "Gemcutter's Prism": '宝石匠的棱镜',
+  'Vaal Orb': '瓦尔宝珠',
+  'Divine Orb': '神圣石',
+  'Sacred Orb': '崇神石',
+  'Blessed Orb': '祝福石',
+  "Glassblower's Bauble": '玻璃弹珠',
+  "Armourer's Scrap": '护甲片',
+  'Orb of Scouring': '重铸石',
+  'Orb of Annulment': '无效石',
+  'Orb of Chance': '机会石',
+  'Orb of Fusing': '链接石',
+  "Jeweller's Orb": '工匠石',
+  'Chromatic Orb': '幻色石',
+  'Wild Crystallised Lifeforce': '荒野结晶命能',
+  'Vivid Crystallised Lifeforce': '生机结晶命能',
+  'Primal Crystallised Lifeforce': '原始结晶命能',
+  'Crystallised Rancour': '结晶怨恨',
+  'Sacred Crystallised Lifeforce': '神圣结晶命能'
+})
+
+const ESSENCE_TIER_LABELS = Object.freeze({
+  Whispering: '低语',
+  Muttering: '呢喃',
+  Weeping: '啼泣',
+  Wailing: '哀嚎',
+  Screaming: '咆哮',
+  Shrieking: '尖啸',
+  Deafening: '破空'
+})
+
+const ESSENCE_TYPE_LABELS = Object.freeze({
+  Anger: '愤怒',
+  Anguish: '煎熬',
+  Contempt: '轻视',
+  Delirium: '谵妄',
+  Desolation: '哀恸',
+  Doubt: '疑惑',
+  Dread: '忌惮',
+  Envy: '忌妒',
+  Fear: '恐惧',
+  Greed: '贪婪',
+  Hatred: '憎恨',
+  Horror: '极恐',
+  Hysteria: '浮夸',
+  Insanity: '错乱',
+  Loathing: '厌恶',
+  Misery: '凄惨',
+  Rage: '肆虐',
+  Scorn: '傲视',
+  Sorrow: '哀惜',
+  Spite: '刻毒',
+  Suffering: '苦难',
+  Torment: '折磨',
+  Trickery: '诡计',
+  Woe: '悲痛',
+  Wrath: '雷霆',
+  Zeal: '热情'
+})
+
+const HARVEST_TAG_LABELS = Object.freeze({
+  fire: '火焰',
+  cold: '冰霜',
+  lightning: '闪电',
+  physical: '物理',
+  life: '生命',
+  defences: '防御',
+  chaos: '混沌',
+  attack: '攻击',
+  caster: '施法',
+  speed: '速度',
+  critical: '暴击',
+  minion: '召唤生物',
+  elemental: '元素',
+  attribute: '属性',
+  mana: '魔力',
+  drop: '掉落'
+})
+
+const HARVEST_QUALITY_ENCHANT_LABELS = Object.freeze({
+  'enchant a body armour. quality does not increase its defences, grants +1 maximum life per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，最多增加1点生命。',
+  'enchant a body armour. quality does not increase its defences, grants +1 maximum mana per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，最多增加1点魔力。',
+  'enchant a body armour. quality does not increase its defences, grants +1 strength per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1点力量。',
+  'enchant a body armour. quality does not increase its defences, grants +1 dexterity per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1点敏捷。',
+  'enchant a body armour. quality does not increase its defences, grants +1 intelligence per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1点智慧。',
+  'enchant a body armour. quality does not increase its defences, grants +1% to fire resistance per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1%火焰抗性。',
+  'enchant a body armour. quality does not increase its defences, grants +1% to cold resistance per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1%冰霜抗性。',
+  'enchant a body armour. quality does not increase its defences, grants +1% to lightning resistance per 2% quality': '附魔一件护甲。品质不会增加其防御，品质每增加2%，增加1%闪电抗性。',
+  'enchant a melee weapon. quality does not increase its physical damage, has +0.1 metres to weapon range per 10% quality': '附魔一件近战武器。品质不会增加其物理伤害，品质每增加10%，武器范围增加 0.1 米',
+  'enchant a weapon. quality does not increase its physical damage, grants 1% increased area of effect per 4% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加4%，效果区域增加1%',
+  'enchant a weapon. quality does not increase its physical damage, grants 1% increased accuracy per 2% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加2%，精度增加1%',
+  'enchant a weapon. quality does not increase its physical damage, has 1% increased attack speed per 8% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加8%，攻击速度增加1%',
+  'enchant a weapon. quality does not increase its physical damage, has 1% increased critical strike chance per 4% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加4%，暴击率增加1%',
+  'enchant a weapon. quality does not increase its physical damage, grants 1% increased elemental damage per 2% quality': '附魔一件武器。品质不会增加其物理伤害，品质每增加2%，元素伤害增加1%'
+})
+
+const tradeCatalogIndexCache = new WeakMap()
+
+function hasCjk(value) {
+  return CJK_RE.test(String(value || ''))
+}
+
+function cleanPatternKey(text = '') {
+  return String(text || '')
+    .replace(/\(?[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\)?/g, '#')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/[+-]#/g, '#')
+    .replace(/#+/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function hashCount(text = '') {
+  return (String(text).match(/#/g) || []).length
+}
+
+function extractValueTokens(text) {
+  const tokens = []
+  const source = String(text || '')
+  RANGE_OR_VALUE_RE.lastIndex = 0
+  let match
+  while ((match = RANGE_OR_VALUE_RE.exec(source)) !== null) {
+    if (match[2] !== undefined) {
+      tokens.push({ sign: match[1] || '', raw: `(${match[2].trim()})`, full: match[0] })
+    } else if (match[3] !== undefined) {
+      const value = match[3]
+      const sign = value.startsWith('+') || value.startsWith('-') ? value[0] : ''
+      tokens.push({ sign, raw: sign ? value.slice(1) : value, full: value })
+    } else {
+      const sign = match[4] || ''
+      tokens.push({ sign, raw: '#', full: `${sign}#` })
+    }
+  }
+  return tokens
+}
+
+export function translateTemplateWithValues(sourceText, cnTemplate) {
+  if (!cnTemplate || !hasCjk(cnTemplate)) return null
+  const tokens = extractValueTokens(sourceText)
+  const hashes = hashCount(cnTemplate)
+  if (tokens.length !== hashes) return null
+  if (hashes === 0) return cnTemplate
+  let index = 0
+  return cnTemplate.replace(/([+-]?)#/g, (_full, templateSign) => {
+    const token = tokens[index++]
+    if (!token) return '#'
+    if (templateSign === '+') {
+      return token.sign === '-' ? `-${token.raw}` : `+${token.raw}`
+    }
+    if (templateSign === '-') {
+      return `-${token.raw}`
+    }
+    return token.full
+  })
+}
+
+function getTradeCatalogEnToCn(catalog) {
+  if (!catalog || typeof catalog !== 'object') return null
+  const cached = tradeCatalogIndexCache.get(catalog)
+  if (cached) return cached
+  const index = new Map()
+  for (const stat of catalog.stats || []) {
+    const label = typeof stat?.label === 'string' ? stat.label.trim() : ''
+    const matchers = Array.isArray(stat?.matchers) ? stat.matchers : []
+    const refs = Array.isArray(stat?.refs) ? stat.refs : []
+    const zhCandidates = []
+    if (label && hasCjk(label)) zhCandidates.push(label)
+    for (const value of matchers) {
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (trimmed && hasCjk(trimmed) && !zhCandidates.includes(trimmed)) zhCandidates.push(trimmed)
+      }
+    }
+    if (!zhCandidates.length) continue
+    for (const value of [label, ...matchers, ...refs]) {
+      if (typeof value !== 'string') continue
+      const trimmed = value.trim()
+      if (!trimmed || hasCjk(trimmed)) continue
+      const key = cleanPatternKey(trimmed)
+      if (!key) continue
+      let bucket = index.get(key)
+      if (!bucket) {
+        bucket = []
+        index.set(key, bucket)
+      }
+      for (const zh of zhCandidates) {
+        if (!bucket.includes(zh)) bucket.push(zh)
+      }
+    }
+  }
+  tradeCatalogIndexCache.set(catalog, index)
+  return index
+}
+
+export function translateAffixFallback(text, { eldritch = null, catalog = null, allowLineSplit = true } = {}) {
+  const source = String(text ?? '')
+  if (!source.trim() || hasCjk(source)) return source
+
+  const pcIndex = getTradeCatalogEnToCn(catalog)
+  const translateSingle = (unit) => {
+    const trimmed = String(unit || '').trim()
+    if (!trimmed || hasCjk(trimmed)) return unit
+
+    if (eldritch) {
+      const pair = findEldritchPair({
+        ...(eldritch.familyId ? { familyId: eldritch.familyId } : {}),
+        ...(eldritch.source ? { source: eldritch.source } : {}),
+        effectPattern: trimmed
+      })
+      if (pair?.cnPattern) {
+        const rendered = translateTemplateWithValues(trimmed, pair.cnPattern)
+        if (rendered) return rendered
+      }
+    }
+
+    if (pcIndex) {
+      const templates = pcIndex.get(cleanPatternKey(trimmed)) || []
+      for (const template of templates) {
+        const rendered = translateTemplateWithValues(trimmed, template)
+        if (rendered) return rendered
+      }
+    }
+
+    const crossMapped = translateAffixPattern(trimmed, 'zh-CN')
+    if (crossMapped && hasCjk(crossMapped)) {
+      const rendered = translateTemplateWithValues(trimmed, crossMapped)
+      if (rendered) return rendered
+    }
+
+    if (!eldritch) {
+      const pair = findEldritchPair({ effectPattern: trimmed })
+      if (pair?.cnPattern) {
+        const rendered = translateTemplateWithValues(trimmed, pair.cnPattern)
+        if (rendered) return rendered
+      }
+    }
+
+    return null
+  }
+
+  const whole = translateSingle(source)
+  if (whole) return whole
+
+  if (allowLineSplit && source.includes('\n')) {
+    const lines = source.split(/\r?\n/)
+    let changed = false
+    const translatedLines = lines.map((line) => {
+      const translated = translateSingle(line)
+      if (translated && translated !== line) {
+        changed = true
+        return translated
+      }
+      return line
+    })
+    if (changed) return translatedLines.join('\n')
+  }
+
+  return source
+}
+
+export function translateDisplayTags(tags) {
+  if (!Array.isArray(tags) || !tags.length) return tags
+  return tags.map((tag) => {
+    if (!tag || typeof tag !== 'object') return tag
+    const mapped = CRAFTING_TAG_LABELS[tag.id]
+    return mapped && mapped !== tag.label ? { ...tag, label: mapped } : tag
+  })
+}
+
+export function translateResourceName(name, translateWithDictionary = null) {
+  const source = String(name ?? '').trim()
+  if (!source || hasCjk(source)) return source
+  if (translateWithDictionary) {
+    const localized = translateWithDictionary(source, { allowFallback: false })
+    if (localized && localized !== source && hasCjk(localized)) return localized
+  }
+  if (CRAFTING_RESOURCE_LABELS[source]) return CRAFTING_RESOURCE_LABELS[source]
+  const essenceMatch = source.match(/^(?:(Whispering|Muttering|Weeping|Wailing|Screaming|Shrieking|Deafening)\s+)?Essence of ([A-Za-z]+)$/)
+  if (essenceMatch) {
+    const tierLabel = essenceMatch[1] ? ESSENCE_TIER_LABELS[essenceMatch[1]] : ''
+    const typeLabel = ESSENCE_TYPE_LABELS[essenceMatch[2]]
+    if (typeLabel) {
+      return tierLabel ? `${typeLabel}之${tierLabel}精华` : `${typeLabel}精华`
+    }
+  }
+  return source
+}
+
+export function translateBaseStatLabel(label, translateWithDictionary = null) {
+  const source = String(label ?? '').trim()
+  if (!source || hasCjk(source)) return source
+  if (translateWithDictionary) {
+    const localized = translateWithDictionary(source, { allowFallback: false })
+    if (localized && localized !== source && hasCjk(localized)) return localized
+  }
+  return BASE_STAT_LABELS[source] || source
+}
+
+export function translateHarvestQualityEffect(text, translateWithDictionary = null) {
+  const source = String(text ?? '').trim()
+  if (!source || hasCjk(source)) return source
+  if (translateWithDictionary) {
+    const localized = translateWithDictionary(source, { allowFallback: false })
+    if (localized && localized !== source && hasCjk(localized)) return localized
+  }
+  return HARVEST_QUALITY_ENCHANT_LABELS[source.toLowerCase()] || source
+}
+
+export function translateHarvestCraftName(craft, translateWithDictionary = null) {
+  if (!craft || typeof craft !== 'object') return ''
+  const source = String(craft.name ?? '').trim()
+  if (!source || hasCjk(source)) return source
+  if (translateWithDictionary) {
+    const localized = translateWithDictionary(source, { allowFallback: false })
+    if (localized && localized !== source && hasCjk(localized)) return localized
+  }
+  if (craft.effectKind === 'quality_enchant') {
+    const mapped = translateHarvestQualityEffect(craft.params?.qualityEffect || source)
+    if (mapped && hasCjk(mapped)) return mapped
+  }
+  const tagLabel = HARVEST_TAG_LABELS[craft.params?.tag] || craft.params?.tag || ''
+  const fromLabel = HARVEST_TAG_LABELS[craft.params?.fromTag] || craft.params?.fromTag || ''
+  const toLabel = HARVEST_TAG_LABELS[craft.params?.toTag] || craft.params?.toTag || ''
+  switch (craft.effectKind) {
+    case 'reforge_tag':
+      if (tagLabel) return `重置一件带随机词缀的稀有物品，其中包括一个${tagLabel}词缀`
+      break
+    case 'reforge_more_likely':
+      return '重置一件稀有物品，大概率会得到相同词缀类型'
+    case 'reforge_less_likely':
+      return '重置一件稀有物品，大概率不会得到相同词缀类型'
+    case 'convert_resistance':
+      if (fromLabel && toLabel) return `将一个提供${fromLabel}抗性的词缀变为近似位阶，但提供${toLabel}抗性的词缀`
+      break
+    case 'convert_damage':
+      if (fromLabel && toLabel) return `将一个提供${fromLabel}伤害的词缀变为近似位阶，但提供${toLabel}伤害的词缀`
+      break
+    case 'remove_add_tag':
+      if (tagLabel) return `添加一个新的${tagLabel}词缀，并从不受影响的物品中去掉另一个随机词缀`
+      break
+    case 'reforge_influence':
+      return '重置一件带随机词缀的受影响的稀有物品，其中包括一个影响词缀'
+    case 'randomize_influence':
+      return '随机化受影响的普通物品、魔法物品或稀有物品的影响类型，并使用新的随机词缀重置物品'
+    default:
+      break
+  }
+  return source
+}
+
+function localizeCosts(costs, ctx) {
+  if (!Array.isArray(costs) || !costs.length) return costs
+  return costs.map((cost) => {
+    if (!cost || typeof cost !== 'object' || !cost.resourceName) return cost
+    const localized = ctx.translateResourceName(cost.resourceName)
+    return localized && localized !== cost.resourceName
+      ? { ...cost, resourceName: localized }
+      : cost
+  })
+}
+
+export function localizeAffixEntry(entry, ctx, { eldritch = null } = {}) {
+  if (!entry || typeof entry !== 'object') return entry
+  const sourceText = entry.displayText || entry.rolledText || entry.text || ''
+  const localizedText = sourceText
+    ? ctx.translateAffix(sourceText, { eldritch: eldritch || (entry.familyId && entry.source ? { familyId: entry.familyId, source: entry.source } : null) })
+    : ''
+  const localizedTierName = entry.tierName ? ctx.translateTierName(entry.tierName) : entry.tierName
+  const localizedName = entry.name ? ctx.translateModName(entry.name) : entry.name
+  const localizedSourceItemName = entry.sourceItemName ? ctx.translateResourceName(entry.sourceItemName) : entry.sourceItemName
+  return {
+    ...entry,
+    ...(localizedText ? { displayText: localizedText } : {}),
+    ...(localizedName && localizedName !== entry.name ? { displayName: localizedName } : {}),
+    ...(localizedTierName && localizedTierName !== entry.tierName ? { displayTierName: localizedTierName } : {}),
+    ...(localizedSourceItemName && localizedSourceItemName !== entry.sourceItemName ? { displaySourceItemName: localizedSourceItemName } : {}),
+    ...(Array.isArray(entry.displayTags) ? { displayTags: translateDisplayTags(entry.displayTags) } : {})
+  }
+}
+
+export function localizeItemState(state, ctx) {
+  if (!state || typeof state !== 'object') return state
+  const localizedQualityEffect = state.qualityEffect
+    ? translateHarvestQualityEffect(state.qualityEffect, ctx.translateText)
+    : state.qualityEffect
+  return {
+    ...state,
+    ...(Array.isArray(state.baseImplicits)
+      ? { baseImplicits: state.baseImplicits.map((entry) => localizeAffixEntry(entry, ctx)) }
+      : {}),
+    ...(Array.isArray(state.implicits)
+      ? { implicits: state.implicits.map((line) => (typeof line === 'string' ? ctx.translateAffix(line) : line)) }
+      : {}),
+    ...(Array.isArray(state.prefixes)
+      ? { prefixes: state.prefixes.map((entry) => localizeAffixEntry(entry, ctx)) }
+      : {}),
+    ...(Array.isArray(state.suffixes)
+      ? { suffixes: state.suffixes.map((entry) => localizeAffixEntry(entry, ctx)) }
+      : {}),
+    ...(state.eldritchImplicits && typeof state.eldritchImplicits === 'object'
+      ? {
+          eldritchImplicits: {
+            exarch: state.eldritchImplicits.exarch
+              ? localizeAffixEntry(state.eldritchImplicits.exarch, ctx, {
+                  eldritch: { familyId: state.eldritchImplicits.exarch.familyId, source: 'exarch' }
+                })
+              : null,
+            eater: state.eldritchImplicits.eater
+              ? localizeAffixEntry(state.eldritchImplicits.eater, ctx, {
+                  eldritch: { familyId: state.eldritchImplicits.eater.familyId, source: 'eater' }
+                })
+              : null
+          }
+        }
+      : {}),
+    ...(state.vaalImplicit ? { vaalImplicit: localizeAffixEntry(state.vaalImplicit, ctx) } : {}),
+    ...(localizedQualityEffect && localizedQualityEffect !== state.qualityEffect
+      ? { displayQualityEffect: localizedQualityEffect }
+      : {})
+  }
+}
+
+export function localizeComputedStats(computedStats, ctx) {
+  if (!computedStats || typeof computedStats !== 'object') return computedStats
+  const stats = Array.isArray(computedStats.stats)
+    ? computedStats.stats.map((row) => {
+        if (!row || typeof row !== 'object') return row
+        const label = row.label ? translateBaseStatLabel(row.label, ctx.translateText) : row.label
+        const displayText = typeof row.displayText === 'string'
+          ? row.displayText.replace(/\bmetres\b/gi, '米')
+          : row.displayText
+        return { ...row, label, displayText }
+      })
+    : computedStats.stats
+  const catalyst = computedStats.catalyst && typeof computedStats.catalyst === 'object'
+    ? {
+        ...computedStats.catalyst,
+        baseImplicits: (computedStats.catalyst.baseImplicits ?? []).map((entry) => localizeAffixEntry(entry, ctx)),
+        prefixes: (computedStats.catalyst.prefixes ?? []).map((entry) => localizeAffixEntry(entry, ctx)),
+        suffixes: (computedStats.catalyst.suffixes ?? []).map((entry) => localizeAffixEntry(entry, ctx)),
+        eldritchImplicits: {
+          exarch: computedStats.catalyst.eldritchImplicits?.exarch
+            ? localizeAffixEntry(computedStats.catalyst.eldritchImplicits.exarch, ctx, {
+                eldritch: { familyId: computedStats.catalyst.eldritchImplicits.exarch.familyId, source: 'exarch' }
+              })
+            : null,
+          eater: computedStats.catalyst.eldritchImplicits?.eater
+            ? localizeAffixEntry(computedStats.catalyst.eldritchImplicits.eater, ctx, {
+                eldritch: { familyId: computedStats.catalyst.eldritchImplicits.eater.familyId, source: 'eater' }
+              })
+            : null
+        },
+        vaalImplicit: computedStats.catalyst.vaalImplicit
+          ? localizeAffixEntry(computedStats.catalyst.vaalImplicit, ctx)
+          : null
+      }
+    : computedStats.catalyst
+  return {
+    ...computedStats,
+    stats,
+    catalyst
+  }
+}
+
+function localizeDonor(donor, ctx) {
+  if (!donor || typeof donor !== 'object') return donor
+  return {
+    ...donor,
+    ...(donor.base?.name
+      ? { base: { ...donor.base, displayName: ctx.translateBaseName(donor.base.name) || donor.base.displayName } }
+      : {}),
+    ...(donor.state ? { state: localizeItemState(donor.state, ctx) } : {})
+  }
+}
+
+export function localizeTabCatalog(tab, catalog, ctx) {
+  if (!catalog) return catalog
+  if (tab === 'currency' && Array.isArray(catalog)) {
+    return catalog.map((item) => (
+      item?.preview?.state
+        ? { ...item, preview: { ...item.preview, state: localizeItemState(item.preview.state, ctx) } }
+        : item
+    ))
+  }
+  if (tab === 'essence' && Array.isArray(catalog.items)) {
+    return {
+      ...catalog,
+      items: catalog.items.map((item) => {
+        const displayName = ctx.translateResourceName(item.name)
+        const guaranteedModifier = item.guaranteedModifier
+          ? localizeAffixEntry(item.guaranteedModifier, ctx)
+          : item.guaranteedModifier
+        const modDisplayText = guaranteedModifier?.displayText || guaranteedModifier?.text || ''
+        return {
+          ...item,
+          displayName,
+          cost: localizeCosts(item.cost, ctx),
+          ...(modDisplayText ? { description: `重铸为稀有物品，并保证获得：${modDisplayText}` } : {}),
+          guaranteedModifier
+        }
+      })
+    }
+  }
+  if (tab === 'bench' && Array.isArray(catalog.items)) {
+    return {
+      ...catalog,
+      items: catalog.items.map((item) => {
+        if (item.kind !== 'modifier') {
+          return {
+            ...item,
+            cost: localizeCosts(item.cost, ctx),
+            baseCost: localizeCosts(item.baseCost, ctx),
+            ...(item.replacedAffix ? { replacedAffix: localizeAffixEntry(item.replacedAffix, ctx) } : {})
+          }
+        }
+        const displayEffect = ctx.translateAffix(item.effect)
+        const displayName = item.name && !hasCjk(item.name)
+          ? (ctx.translateAffix(item.effect) !== item.effect ? ctx.translateAffix(item.effect).split('\n')[0] : ctx.translateModName(item.name))
+          : item.name
+        const affixLabel = item.affixType === 'prefix' ? '前缀' : '后缀'
+        return {
+          ...item,
+          displayName,
+          displayEffect,
+          description: `添加确定性的工艺${affixLabel}：${displayEffect}`,
+          displayTags: translateDisplayTags(item.displayTags),
+          cost: localizeCosts(item.cost, ctx),
+          baseCost: localizeCosts(item.baseCost, ctx),
+          ...(item.replacedAffix ? { replacedAffix: localizeAffixEntry(item.replacedAffix, ctx) } : {})
+        }
+      })
+    }
+  }
+  if (tab === 'harvest' && Array.isArray(catalog.items)) {
+    return {
+      ...catalog,
+      items: catalog.items.map((item) => ({
+        ...item,
+        displayName: translateHarvestCraftName(item, ctx.translateText),
+        cost: localizeCosts(item.cost, ctx)
+      }))
+    }
+  }
+  if (tab === 'veiled' && typeof catalog === 'object') {
+    return {
+      ...catalog,
+      ...(catalog.pending?.affix
+        ? { pending: { ...catalog.pending, affix: localizeAffixEntry(catalog.pending.affix, ctx) } }
+        : {}),
+      ...(Array.isArray(catalog.options)
+        ? { options: catalog.options.map((option) => localizeAffixEntry(option, ctx)) }
+        : {})
+    }
+  }
+  if (tab === 'influence' && typeof catalog === 'object') {
+    return {
+      ...catalog,
+      ...(catalog.donor ? { donor: localizeDonor(catalog.donor, ctx) } : {})
+    }
+  }
+  return catalog
+}
+
+function localizeEventOrHistory(record, ctx, baseReplacements = []) {
+  if (!record || typeof record !== 'object') return record
+  const next = { ...record }
+  if (Array.isArray(next.costs)) next.costs = localizeCosts(next.costs, ctx)
+  if (Array.isArray(next.baseCosts)) next.baseCosts = localizeCosts(next.baseCosts, ctx)
+
+  const affixListKeys = ['added', 'removed', 'unveilOptions', 'guaranteedModifiers']
+  for (const key of affixListKeys) {
+    if (Array.isArray(next[key])) {
+      next[key] = next[key].map((entry) => localizeAffixEntry(entry, ctx))
+    }
+  }
+
+  const singleAffixKeys = [
+    'removedModifier',
+    'addedModifier',
+    'addedInfluenceModifier',
+    'upgradedFrom',
+    'upgradedTo',
+    'selectedModifier',
+    'fracturedModifier',
+    'corruptedImplicit',
+    'convertedFrom',
+    'convertedTo',
+    'pendingVeil',
+    'guaranteedModifier',
+    'guaranteedInfluenceModifier',
+    'replacedCraft'
+  ]
+  for (const key of singleAffixKeys) {
+    if (next[key] && typeof next[key] === 'object') {
+      next[key] = localizeAffixEntry(next[key], ctx)
+    }
+  }
+
+  if (Array.isArray(next.inheritedModifiers)) {
+    next.inheritedModifiers = next.inheritedModifiers.map((entry) => (
+      entry?.modifier ? { ...entry, modifier: localizeAffixEntry(entry.modifier, ctx) } : entry
+    ))
+  }
+  if (next.discardedConflict?.modifier) {
+    next.discardedConflict = {
+      ...next.discardedConflict,
+      modifier: localizeAffixEntry(next.discardedConflict.modifier, ctx)
+    }
+  }
+
+  if (next.actionName && !hasCjk(next.actionName)) {
+    let translatedAction = ''
+    if (String(next.actionId || '').startsWith('essence:')) {
+      translatedAction = ctx.translateResourceName(next.actionName)
+    } else if (String(next.actionId || '').startsWith('harvest:')) {
+      translatedAction = translateHarvestCraftName(
+        { name: next.actionName, effectKind: next.operation, params: { tag: next.guaranteedTag, qualityEffect: next.qualityEffect } },
+        ctx.translateText
+      )
+    } else {
+      translatedAction = ctx.translateAffix(next.actionName)
+    }
+    if (translatedAction && translatedAction !== next.actionName) {
+      next.displayActionName = translatedAction
+      if (typeof next.summary === 'string' && next.summary.includes(next.actionName)) {
+        next.summary = next.summary.replace(next.actionName, translatedAction)
+      }
+    }
+  }
+
+  if (typeof next.summary === 'string') {
+    for (const [enName, zhName] of baseReplacements) {
+      if (enName && zhName && enName !== zhName && next.summary.includes(enName)) {
+        next.summary = next.summary.replaceAll(enName, zhName)
+      }
+    }
+    if (next.actionId === 'influence:configure-donor') {
+      const donorMatch = next.summary.match(/^(已配置.+?供体：)(.+)$/)
+      if (donorMatch) {
+        const translatedTail = ctx.translateAffix(donorMatch[2])
+        if (translatedTail && translatedTail !== donorMatch[2]) {
+          next.summary = `${donorMatch[1]}${translatedTail}`
+        }
+      }
+    }
+  }
+
+  return next
+}
+
+export function localizeManualView(view, ctx) {
+  if (!view || typeof view !== 'object') return view
+  const baseReplacements = []
+  if (view.base?.name) {
+    const baseDisplayName = ctx.translateBaseName(view.base.name) || view.base.displayName
+    view.base = { ...view.base, displayName: baseDisplayName }
+    if (baseDisplayName && baseDisplayName !== view.base.name) {
+      baseReplacements.push([view.base.name, baseDisplayName])
+    }
+  }
+  if (view.awakenerDonor) {
+    view.awakenerDonor = localizeDonor(view.awakenerDonor, ctx)
+    if (view.awakenerDonor.base?.name && view.awakenerDonor.base?.displayName !== view.awakenerDonor.base?.name) {
+      baseReplacements.push([view.awakenerDonor.base.name, view.awakenerDonor.base.displayName])
+    }
+  }
+  if (view.state) {
+    view.state = localizeItemState(view.state, ctx)
+  }
+  if (view.computedStats) {
+    view.computedStats = localizeComputedStats(view.computedStats, ctx)
+  }
+  if (Array.isArray(view.pendingSplitResults) && view.pendingSplitResults.length) {
+    view.pendingSplitResults = view.pendingSplitResults.map((item) => ({
+      ...item,
+      state: localizeItemState(item.state, ctx),
+      computedStats: localizeComputedStats(item.computedStats, ctx)
+    }))
+  }
+  if (view.tabCatalog != null) {
+    view.tabCatalog = localizeTabCatalog(view.activeTab, view.tabCatalog, ctx)
+  }
+  if (Array.isArray(view.costTotals) && view.costTotals.length) {
+    view.costTotals = localizeCosts(view.costTotals, ctx)
+  }
+  if (Array.isArray(view.historySummary) && view.historySummary.length) {
+    view.historySummary = view.historySummary.map((record) => localizeEventOrHistory(record, ctx, baseReplacements))
+  }
+  if (view.event) {
+    view.event = localizeEventOrHistory(view.event, ctx, baseReplacements)
+  }
+  if (view.diagnostics && typeof view.diagnostics === 'object' && view.diagnostics.baseName) {
+    const baseDisplayName = ctx.translateBaseName(view.diagnostics.baseName) || view.base?.displayName || view.diagnostics.baseName
+    view.diagnostics = { ...view.diagnostics, baseDisplayName }
+  }
+  return view
+}
+
+export function localizePreviewResult(result, ctx) {
+  if (!result?.ok || !result.preview) return result
+  return {
+    ...result,
+    preview: {
+      ...result.preview,
+      ...(result.preview.state ? { state: localizeItemState(result.preview.state, ctx) } : {}),
+      ...(result.preview.computedStats ? { computedStats: localizeComputedStats(result.preview.computedStats, ctx) } : {}),
+      ...(result.preview.event ? { event: localizeEventOrHistory(result.preview.event, ctx) } : {})
+    }
+  }
+}

@@ -17,6 +17,11 @@ import {
   translateAffixPattern,
   translateEldritchTarget
 } from './crossServerMap.js'
+import {
+  translateAffixFallback,
+  translateDisplayTags,
+  translateResourceName
+} from './manualLocalization.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_BUILTIN_ROOT = path.resolve(dirname, '../../assets/crafting-data')
@@ -453,10 +458,77 @@ export class CraftingDataRepository {
     return this.localizedDictionary || null
   }
 
+  isLocalizationActive() {
+    return Boolean(this.server.id === 'international' && (this.localizedDictionary || this.localizationEnabled))
+  }
+
   refreshLocalization() {
-    if (this.server.id !== 'international' || !this.localizationRuntime) return null
+    if (this.server.id !== 'international' || !this.localizationRuntime) {
+      this.localizedDictionary = null
+      this.localizationEnabled = false
+      this.localizationLocale = null
+      return null
+    }
     const localized = this.localizationRuntime.current()
-    this.localizedDictionary = localized?.revision ? this.localizationRuntime.dictionary : null
+    const status = typeof this.localizationRuntime.statusProvider === 'function'
+      ? this.localizationRuntime.statusProvider()
+      : (this.localizationRuntime.statusProvider || null)
+    const hasDictionary = Boolean(localized?.revision && this.localizationRuntime.dictionary)
+    this.localizedDictionary = hasDictionary ? this.localizationRuntime.dictionary : null
+    const mode = status?.mode || null
+    const mappingUnavailable = status?.mappingState === 'unavailable'
+    this.localizationEnabled = hasDictionary || (['simplified', 'traditional'].includes(mode) && !mappingUnavailable)
+    this.localizationLocale = mode === 'traditional' ? 'tw' : 'cn'
+    return this.localizedDictionary
+  }
+
+  _localizeWithDictionary(dictionary, text) {
+    if (!dictionary || !text) return text
+    const locale = this.localizationLocale || 'cn'
+    let translated = dictionary.localize(text, { locale })
+    if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+    if (locale === 'tw') {
+      translated = dictionary.localize(text, { locale: 'cn' })
+      if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+    }
+    translated = dictionary.localize(text)
+    if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+    return text
+  }
+
+  _localizeRangeWithDictionary(dictionary, text) {
+    const rangePattern = /\(\s*([+\-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+\-]?\d+(?:\.\d+)?)\s*\)/g
+    if (!rangePattern.test(text)) return text
+    rangePattern.lastIndex = 0
+    const inRangeTokens = []
+    const inRangeProbed = text.replace(rangePattern, (full, minVal, maxVal) => {
+      const compactRange = `(${minVal}—${maxVal})`
+      const token = `${maxVal}${compactRange}`
+      inRangeTokens.push({ token, full })
+      return token
+    })
+    let localized = this._localizeWithDictionary(dictionary, inRangeProbed)
+    if (localized && localized !== inRangeProbed) {
+      for (const { token, full } of inRangeTokens) {
+        localized = localized.replace(token, full)
+      }
+      return localized
+    }
+    rangePattern.lastIndex = 0
+    const fallbackRanges = []
+    const fallbackProbed = text.replace(rangePattern, (full) => {
+      const token = String(987600 + fallbackRanges.length)
+      fallbackRanges.push({ token, full })
+      return token
+    })
+    localized = this._localizeWithDictionary(dictionary, fallbackProbed)
+    if (localized && localized !== fallbackProbed) {
+      for (const { token, full } of fallbackRanges) {
+        localized = localized.replace(token, full)
+      }
+      return localized
+    }
+    return text
   }
 
   searchText(...values) {
@@ -467,35 +539,78 @@ export class CraftingDataRepository {
       .join(' ').toLocaleLowerCase('zh-CN')
   }
 
-  displayText(value) {
+  displayText(value, { allowFallback = false, eldritch = null } = {}) {
+    if (!this.isLocalizationActive() || !value) return value
+    const source = String(value)
+    if (AFFIX_ALIAS_PATTERN.test(source)) return source
     const dictionary = this.getDictionary()
-    if (!dictionary || !value) return value
     const result = []
     let nextLine = 0
-    for (const { start, end, text } of localizationFragments(value)) {
+    for (const { start, end, text } of localizationFragments(source)) {
       if (start !== nextLine) continue
-      let translated = dictionary.localize(text) || text
-      if (translated === text && /\(\s*[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\s*\)/.test(text)) {
-        const ranges = []
-        const probed = text.replace(/\(\s*[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\s*\)/g, (full) => {
-          const token = String(987600 + ranges.length)
-          ranges.push({ token, full })
-          return token
-        })
-        const localized = dictionary.localize(probed)
-        if (localized && localized !== probed) {
-          let restored = localized
-          for (const { token, full } of ranges) {
-            restored = restored.replace(token, full)
-          }
-          translated = restored
+      let translated = text
+      if (dictionary) {
+        translated = this._localizeWithDictionary(dictionary, text)
+        if (translated === text) {
+          translated = this._localizeRangeWithDictionary(dictionary, text)
         }
+      }
+      if (translated === text && allowFallback) {
+        translated = translateAffixFallback(text, {
+          eldritch,
+          catalog: getCachedTradeCatalog(),
+          allowLineSplit: end === start + 1
+        })
       }
       if (translated === text && end > start + 1) continue
       result.push(translated)
       nextLine = end
     }
     return result.join('\n')
+  }
+
+  displayTierName(tierName) {
+    if (!this.isLocalizationActive() || !tierName) return tierName
+    const source = String(tierName).trim()
+    if (!source || AFFIX_ALIAS_PATTERN.test(source)) return source
+    const match = source.match(/^(T\d+)\s+(.+)$/)
+    if (match) {
+      const [, prefix, rest] = match
+      const localized = translateResourceName(rest, (value, opts) => this.displayText(value, opts))
+      if (localized && localized !== rest && AFFIX_ALIAS_PATTERN.test(localized)) {
+        return `${prefix} ${localized}`
+      }
+      const fallback = this.displayText(rest, { allowFallback: false })
+      if (fallback && fallback !== rest && AFFIX_ALIAS_PATTERN.test(fallback)) {
+        return `${prefix} ${fallback}`
+      }
+      return source
+    }
+    return this.displayText(source, { allowFallback: false }) || source
+  }
+
+  displayModifierName(modifier) {
+    const fallbackName = typeof modifier === 'string' ? modifier : (modifier?.name || '')
+    if (!this.isLocalizationActive() || !fallbackName) return fallbackName
+    const source = typeof modifier === 'string' ? modifier : (modifier?.effectKey || modifier?.name || '')
+    const translated = this.displayText(source, { allowFallback: true })
+    return translated && AFFIX_ALIAS_PATTERN.test(translated) ? translated : fallbackName
+  }
+
+  displayFamilyName(family, entries = []) {
+    const fallbackName = family?.name || ''
+    if (!this.isLocalizationActive() || !fallbackName) return fallbackName
+    const direct = this.displayText(fallbackName, { allowFallback: false })
+    if (direct && direct !== fallbackName && AFFIX_ALIAS_PATTERN.test(direct)) return direct
+    const sample = entries?.[0]?.effectKey || entries?.[0]?.tiers?.[0]?.text || entries?.[0]?.name || ''
+    const pattern = effectPattern(sample)
+    if (pattern) {
+      const translated = this.displayText(pattern, { allowFallback: true })
+      if (translated && translated !== pattern && AFFIX_ALIAS_PATTERN.test(translated)) {
+        return translated.replace(/\r?\n/g, ' / ')
+      }
+    }
+    return fallbackName
   }
 
   affixAliasText(...values) {
@@ -579,7 +694,7 @@ export class CraftingDataRepository {
       return isCraftableBase(base) && (!category || base.categoryPath[0] === category) && (!itemClass || base.modifierProfileId === itemClass) && (!needle || this.searchText(base.name, base.displayName, base.sourceId).includes(needle))
     }).sort((a, b) => a.requiredLevel - b.requiredLevel || a.name.localeCompare(b.name, 'zh-CN'))
     const offset = (currentPage - 1) * size
-    return { items: filtered.slice(offset, offset + size).map((base) => ({ ...base, displayName: this.displayText(base.name), canonicalName: base.name, imageUrl: `crafting-image://snapshot/${encodeURIComponent(base.imageId)}` })), total: filtered.length, page: currentPage, pageSize: size }
+    return { items: filtered.slice(offset, offset + size).map((base) => ({ ...base, displayName: this.displayText(base.name, { allowFallback: false }), canonicalName: base.name, imageUrl: `crafting-image://snapshot/${encodeURIComponent(base.imageId)}` })), total: filtered.length, page: currentPage, pageSize: size }
   }
 
   searchModifiers({ baseId, itemLevel = 100, variant = { kind: 'normal' }, query = '', affixType = '', page = 1, pageSize = 50 } = {}) {
@@ -814,10 +929,11 @@ export class CraftingDataRepository {
       const itemClasses = family.itemClasses.filter((itemClass) => Number(tierEntry.weights?.[itemClass]) > 0)
       if (!itemClasses.length) return []
       const pattern = effectPattern(family.effectKey || tierEntry.text)
-      const translatedName = this.displayText(pattern) || String(family.name || pattern.replaceAll('#', '')).replace(/\s+/g, ' ').trim()
-      const fallbackName = this.getDictionary() ? '' : this.affixAliasText(pattern).find((alias) => alias.includes('#')) || ''
+      const eldritchHint = { familyId: family.id, source: selectedSource }
+      const translatedName = this.displayText(pattern, { allowFallback: true, eldritch: eldritchHint }) || String(family.name || pattern.replaceAll('#', '')).replace(/\s+/g, ' ').trim()
+      const fallbackName = this.isLocalizationActive() ? '' : this.affixAliasText(pattern).find((alias) => alias.includes('#')) || ''
       const displayName = fallbackName || translatedName
-      const displayPattern = this.getDictionary() ? translatedName : fallbackName
+      const displayPattern = this.isLocalizationActive() ? translatedName : fallbackName
       const applicableLabel = itemClasses.map((itemClass) => ITEM_CLASS_LABELS[itemClass] || itemClass).join(' / ')
       const searchable = this.searchText(displayName, pattern, tierEntry.text, applicableLabel)
       const pair = findEldritchPair({ familyId: family.id, source: selectedSource, effectPattern: pattern })
@@ -827,7 +943,7 @@ export class CraftingDataRepository {
         displayName,
         displayPattern,
         effectPattern: pattern,
-        exampleText: this.displayText(tierEntry.text),
+        exampleText: this.displayText(tierEntry.text, { allowFallback: true, eldritch: eldritchHint }),
         applicableLabel,
         source: selectedSource,
         tier: selectedTier
@@ -895,6 +1011,7 @@ export class CraftingDataRepository {
     const variantFor = (domain) => influenceIds.has(domain)
       ? { kind: 'influenced', influences: [domain], fracturedTierId: null, implicits: [] }
       : { kind: 'normal', influences: [], fracturedTierId: null, implicits: [] }
+    const localizedActive = this.isLocalizationActive()
     const familyRows = []
     dataset.modifierFamilies.forEach((family) => {
       const byDomain = new Map()
@@ -907,11 +1024,12 @@ export class CraftingDataRepository {
             const unavailableReason = available ? '' : domain === 'essence'
               ? !tier.sourceItem ? '精华来源无法识别' : `该精华要求装备物品等级至少为 ${tier.sourceItem.minimumItemLevel}`
               : tier.requiredLevel > itemLevel ? `需要物品等级 ${tier.requiredLevel}` : '不参与该来源的随机生成'
-            const localizedText = this.displayText(tier.text) || tier.text
-            const localizedName = this.displayText(tier.name) || tier.name
-            const localizedModName = this.displayText(modifier.name) || modifier.name
+            const localizedText = this.displayText(tier.text, { allowFallback: true }) || tier.text
+            const localizedName = this.displayTierName(tier.name) || tier.name
+            const localizedModName = this.displayModifierName(modifier) || modifier.name
             return {
               ...tier,
+              displayTags: localizedActive ? translateDisplayTags(tier.displayTags) : tier.displayTags,
               displayText: localizedText,
               displayName: localizedName,
               modifierId: modifier.id,
@@ -925,17 +1043,24 @@ export class CraftingDataRepository {
             }
           })
           const entries = byDomain.get(domain) ?? []
-          entries.push({ ...modifier, displayName: this.displayText(modifier.name) || modifier.name, sourceDomain: domain, tiers })
+          entries.push({
+            ...modifier,
+            displayTags: localizedActive ? translateDisplayTags(modifier.displayTags) : modifier.displayTags,
+            displayName: this.displayModifierName(modifier) || modifier.name,
+            sourceDomain: domain,
+            tiers
+          })
           byDomain.set(domain, entries)
         }
         if (modifier.craftedOptions?.length) {
           const tiers = modifier.craftedOptions.map((tier) => {
             const available = tier.requiredLevel <= itemLevel && craftedOptionMatchesBase(tier, base)
-            const localizedText = this.displayText(tier.text) || tier.text
-            const localizedName = this.displayText(tier.name) || tier.name
-            const localizedModName = this.displayText(modifier.name) || modifier.name
+            const localizedText = this.displayText(tier.text, { allowFallback: true }) || tier.text
+            const localizedName = this.displayTierName(tier.name) || tier.name
+            const localizedModName = this.displayModifierName(modifier) || modifier.name
             return {
               ...tier,
+              displayTags: localizedActive ? translateDisplayTags(tier.displayTags) : tier.displayTags,
               displayText: localizedText,
               displayName: localizedName,
               modifierId: modifier.id,
@@ -949,12 +1074,19 @@ export class CraftingDataRepository {
             }
           })
           const entries = byDomain.get('crafted') ?? []
-          entries.push({ ...modifier, displayName: this.displayText(modifier.name) || modifier.name, source: 'crafted', sourceDomain: 'crafted', tiers })
+          entries.push({
+            ...modifier,
+            displayTags: localizedActive ? translateDisplayTags(modifier.displayTags) : modifier.displayTags,
+            displayName: this.displayModifierName(modifier) || modifier.name,
+            source: 'crafted',
+            sourceDomain: 'crafted',
+            tiers
+          })
           byDomain.set('crafted', entries)
         }
       })
       byDomain.forEach((entries, domain) => {
-        const displayName = this.displayText(family.name) || family.name
+        const displayName = this.displayFamilyName(family, entries) || family.name
         const aliasTerms = needle && AFFIX_ALIAS_PATTERN.test(needle)
           ? this.affixAliasText(family.name, ...entries.flatMap((entry) => [entry.name, ...entry.tiers.map((tier) => tier.text)]))
           : []
@@ -973,7 +1105,8 @@ export class CraftingDataRepository {
           ...aliasTerms
         ].join(' ').toLocaleLowerCase('zh-CN')
         const tiers = entries.flatMap((entry) => entry.tiers)
-        const displayTags = [...new Map(entries.flatMap((entry) => [...(entry.displayTags ?? []), ...entry.tiers.flatMap((tier) => tier.displayTags ?? [])]).map((tag) => [tag.id, tag])).values()]
+        const rawDisplayTags = [...new Map(entries.flatMap((entry) => [...(entry.displayTags ?? []), ...entry.tiers.flatMap((tier) => tier.displayTags ?? [])]).map((tag) => [tag.id, tag])).values()]
+        const displayTags = localizedActive ? translateDisplayTags(rawDisplayTags) : rawDisplayTags
         familyRows.push({
           id: `${family.id}:${domain}`, familyId: family.id, name: family.name, displayName, groupId: family.groupId,
           affixType: family.affixType, sourceDomain: domain, entries, tiers, displayTags,

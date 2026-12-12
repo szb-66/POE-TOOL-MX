@@ -44,7 +44,7 @@
           </div>
         </div>
         <p class="diag-summary">
-          底材：<b>{{ diagnostics.baseName }}</b>（{{ diagnostics.itemClass }}）
+          底材：<b>{{ diagnostics.baseDisplayName || diagnostics.baseName }}</b>（{{ diagnostics.itemClass }}）
         </p>
         <div v-if="diagnostics.warnings?.length" class="diag-warnings">
           <small v-for="(warn, idx) in diagnostics.warnings" :key="idx">提示：{{ warn }}</small>

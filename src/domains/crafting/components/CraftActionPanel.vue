@@ -102,10 +102,10 @@
             @mouseleave="onHoverLeave"
           >
             <div class="craft-card-head">
-              <strong>{{ essence.name }}</strong>
+              <strong>{{ essence.displayName || essence.name }}</strong>
               <i class="card-tag">{{ essence.essenceTier === 8 ? '特殊 T8' : `T${essence.essenceTier}` }}</i>
             </div>
-            <p class="mod-highlight">{{ essence.guaranteedModifier?.text }}</p>
+            <p class="mod-highlight">{{ essence.guaranteedModifier?.displayText || essence.guaranteedModifier?.text }}</p>
             <small v-if="!essence.canApply" class="reason-line">{{ essence.unavailableReason }}</small>
           </button>
         </div>
@@ -157,14 +157,14 @@
             @mouseleave="onHoverLeave"
           >
             <div class="craft-card-head">
-              <strong>{{ craft.name }}</strong>
+              <strong>{{ craft.displayName || craft.name }}</strong>
               <span class="card-head-right">
                 <i v-if="craft.replacesExisting" class="card-tag warn">替换 +1重铸</i>
                 <i v-if="craft.requiresVaal" class="card-tag danger">腐化·含瓦尔</i>
                 <i class="card-tag">{{ benchKindLabel(craft) }}</i>
               </span>
             </div>
-            <p class="mod-highlight">{{ craft.effect }}</p>
+            <p class="mod-highlight">{{ craft.displayEffect || craft.effect }}</p>
             <div class="craft-card-foot">
               <small class="cost-line">消耗：{{ formatCosts(craft.cost) }}</small>
               <small v-if="!craft.canApply" class="reason-line">{{ craft.unavailableReason }}</small>
@@ -256,7 +256,7 @@
             @mouseleave="onHoverLeave"
           >
             <div class="craft-card-head">
-              <strong>{{ craft.name }}</strong>
+              <strong>{{ craft.displayName || craft.name }}</strong>
               <i class="card-tag">{{ craft.categoryLabel }}</i>
             </div>
             <p class="card-desc">{{ craft.consequences }}</p>
@@ -398,8 +398,8 @@
                 :disabled="!store.veiled.canUnveil || store.applying"
                 @click="chooseVeiledOption(option)"
               >
-                <strong><span>{{ option.tierName }}</span>{{ option.name }}</strong>
-                <p>{{ option.text }}</p>
+                <strong><span>{{ option.displayTierName || option.tierName }}</span>{{ option.displayName || option.name }}</strong>
+                <p>{{ option.displayText || option.text }}</p>
                 <small>等级 {{ option.requiredLevel }} · 权重 {{ option.weight }}</small>
                 <span class="tags">
                   <i v-for="tag in option.displayTags" :key="tag.id">{{ tag.label }}</i>
@@ -468,7 +468,7 @@
               <el-option
                 v-for="entry in store.awakenerDonorOptions.candidates"
                 :key="`${entry.modifierId}:${entry.tierId}`"
-                :label="`${entry.tierName} · ${entry.displayText || entry.text}`"
+                :label="`${entry.displayTierName || entry.tierName} · ${entry.displayText || entry.text}`"
                 :value="`${entry.modifierId}|${entry.tierId}`"
               />
             </el-select>
@@ -478,8 +478,8 @@
             <b>{{ influenceLabel(store.session.awakenerDonor.state.influences[0]) }} · {{ store.session.awakenerDonor.base.displayName || store.session.awakenerDonor.base.name }}</b>
             <span>物品等级 {{ store.session.awakenerDonor.itemLevel }} · {{ rarityLabel(store.session.awakenerDonor.state.rarity) }}</span>
             <div v-for="(affix, idx) in donorAffixes" :key="affixKey(affix, idx)">
-              <strong>{{ affix.affixType === 'prefix' ? '前缀' : '后缀' }} · {{ affix.tierName }}</strong>
-              <p>{{ affix.rolledText || affix.text }}</p>
+              <strong>{{ affix.affixType === 'prefix' ? '前缀' : '后缀' }} · {{ affix.displayTierName || affix.tierName }}</strong>
+              <p>{{ affix.displayText || affix.rolledText || affix.text }}</p>
             </div>
           </article>
         </section>
@@ -557,7 +557,7 @@
           <div v-if="hoveredMeta.requirements"><b>条件：</b>{{ hoveredMeta.requirements }}</div>
           <div v-if="hoveredMeta.consequences"><b>结果：</b>{{ hoveredMeta.consequences }}</div>
           <div v-if="hoveredMeta.replacesExisting">
-            <b>替换：</b>{{ hoveredMeta.replacedAffix?.text || hoveredMeta.replacedAffix?.name }}（+1 重铸石）
+            <b>替换：</b>{{ hoveredMeta.replacedAffix?.displayText || hoveredMeta.replacedAffix?.text || hoveredMeta.replacedAffix?.displayName || hoveredMeta.replacedAffix?.name }}（+1 重铸石）
           </div>
           <div v-if="hoveredMeta.unlock && hoveredMeta.unlock !== '默认解锁'"><b>解锁：</b>{{ hoveredMeta.unlock }}</div>
         </div>
@@ -734,7 +734,7 @@ const filteredEssences = computed(() => {
   return (store.essences?.items ?? []).filter((entry) => (
     (!availableOnly.essence || entry.canApply)
     && (!essenceTierFilter.value || entry.essenceTier === essenceTierFilter.value)
-    && (!needle || `${entry.name} ${entry.guaranteedModifier?.text || ''}`.toLocaleLowerCase('zh-CN').includes(needle))
+    && (!needle || `${entry.name} ${entry.displayName || ''} ${entry.guaranteedModifier?.text || ''} ${entry.guaranteedModifier?.displayText || ''}`.toLocaleLowerCase('zh-CN').includes(needle))
   ))
 })
 
@@ -748,7 +748,7 @@ const filteredBenchCrafts = computed(() => {
     if (benchGroup.value === 'remove' && entry.kind !== 'remove' && entry.kind !== 'remove-enchantment') return false
     if ((benchGroup.value === 'all' || benchGroup.value === 'modifier') && benchAffixFilter.value && benchAffixFilter.value !== 'all' && entry.affixType !== benchAffixFilter.value) return false
     if (needle) {
-      const hay = `${entry.name} ${entry.effect} ${entry.unlock} ${(entry.displayTags ?? []).map((t) => t.label).join(' ')}`.toLocaleLowerCase('zh-CN')
+      const hay = `${entry.name} ${entry.displayName || ''} ${entry.effect} ${entry.displayEffect || ''} ${entry.unlock} ${(entry.displayTags ?? []).map((t) => t.label).join(' ')}`.toLocaleLowerCase('zh-CN')
       if (!hay.includes(needle)) return false
     }
     return true
@@ -768,7 +768,7 @@ const filteredHarvest = computed(() => {
   return (store.harvest?.items ?? []).filter((entry) => (
     (!availableOnly.harvest || entry.canApply)
     && (!harvestCategory.value || harvestCategory.value === 'all' || entry.category === harvestCategory.value)
-    && (!needle || `${entry.name} ${entry.categoryLabel} ${entry.tagLabel} ${entry.consequences}`.toLocaleLowerCase('zh-CN').includes(needle))
+    && (!needle || `${entry.name} ${entry.displayName || ''} ${entry.categoryLabel} ${entry.tagLabel} ${entry.consequences}`.toLocaleLowerCase('zh-CN').includes(needle))
   ))
 })
 
@@ -825,9 +825,9 @@ function onHoverEnter(event, domain, actionId, item, payload = {}) {
 
   hoveredEl.value = targetEl
   hoveredMeta.value = {
-    name: item.name,
+    name: item.displayName || item.name,
     description: item.description,
-    effect: item.effect || item.guaranteedModifier?.text || '',
+    effect: item.displayEffect || item.effect || item.guaranteedModifier?.displayText || item.guaranteedModifier?.text || '',
     cost: item.cost,
     requirements: item.requirements,
     consequences: item.consequences,
@@ -1237,7 +1237,7 @@ defineExpose({ resetForSession })
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  strong { font-size: 13px; color: var(--brand-color); }
+  strong { font-size: 13px; color: var(--brand-color); min-width: 0; overflow-wrap: anywhere; }
 }
 .card-head-right {
   display: flex;
