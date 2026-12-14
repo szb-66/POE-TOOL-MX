@@ -313,6 +313,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
       failure.value = null
       return data
     } catch (reason) {
+      if (reason?.code === 'CANCELED') throw reason
       error.value = reason.message
       failure.value = {
         failureCode: reason.failureCode || reason.code || '',

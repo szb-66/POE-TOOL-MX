@@ -1,0 +1,319 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+import { createPinia, setActivePinia } from 'pinia'
+import { CHAOS_ERROR_CODES } from '../electron/modules/chaosRecipe/errors.js'
+import {
+  captureFreshClipboardText,
+  isClipboardCaptureSentinel
+} from '../electron/modules/priceCheck/clipboardCapture.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { loadTradeCatalog } from '../electron/modules/priceCheck/catalog.js'
+
+const SAMPLE_SENTINEL = '__poe_price_check_1323cff3-43fd-4fc6-8a61-21318e437aa3__'
+const SAMPLE_CHAOS_ITEM = '物品类别: 通货\n稀 有 度: 普通\n混沌石\n--------'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+test('isClipboardCaptureSentinel 仅匹配内部查价剪贴板哨兵文本', () => {
+  assert.equal(isClipboardCaptureSentinel(SAMPLE_SENTINEL), true)
+  assert.equal(isClipboardCaptureSentinel(`  ${SAMPLE_SENTINEL.toUpperCase()} \n`), true)
+  assert.equal(isClipboardCaptureSentinel(''), false)
+  assert.equal(isClipboardCaptureSentinel(null), false)
+  assert.equal(isClipboardCaptureSentinel(SAMPLE_CHAOS_ITEM), false)
+  assert.equal(isClipboardCaptureSentinel(`${SAMPLE_SENTINEL}\n额外正文`), false)
+})
+
+test('captureFreshClipboardText 并发双触发时取消旧捕获，不把新哨兵当物品返回并保留最外层原剪贴板', async () => {
+  let clipboardValue = '用户原剪贴板'
+  const clipboard = {
+    readText: () => clipboardValue,
+    writeText: (next) => { clipboardValue = next }
+  }
+  const firstSend = deferred()
+  const secondSend = deferred()
+  let copyCall = 0
+
+  const first = captureFreshClipboardText({
+    clipboard,
+    pollMs: 2,
+    timeoutMs: 200,
+    sendCopy: async () => {
+      copyCall += 1
+      return firstSend.promise
+    }
+  })
+
+  assert.equal(isClipboardCaptureSentinel(clipboardValue), true)
+  const firstSentinel = clipboardValue
+
+  const second = captureFreshClipboardText({
+    clipboard,
+    pollMs: 2,
+    timeoutMs: 200,
+    sendCopy: async () => {
+      copyCall += 1
+      await secondSend.promise
+      clipboardValue = SAMPLE_CHAOS_ITEM
+    }
+  })
+
+  assert.equal(isClipboardCaptureSentinel(clipboardValue), true)
+  assert.notEqual(clipboardValue, firstSentinel)
+
+  firstSend.resolve()
+  await assert.rejects(first, { name: 'AbortError' })
+  assert.equal(isClipboardCaptureSentinel(clipboardValue), true, '旧捕获被取消时不得提前改写新捕获的剪贴板')
+
+  secondSend.resolve()
+  const captured = await second
+  assert.equal(captured, SAMPLE_CHAOS_ITEM)
+  assert.equal(copyCall, 2)
+  assert.equal(clipboardValue, '用户原剪贴板')
+})
+
+test('captureFreshClipboardText 并发三连触发在成功与超时路径下均不逃逸哨兵也不污染剪贴板', async () => {
+  let clipboardValue = '最外层文本'
+  const clipboard = {
+    readText: () => clipboardValue,
+    writeText: (next) => { clipboardValue = next }
+  }
+  const sends = [deferred(), deferred(), deferred()]
+  let index = 0
+
+  const startCapture = (timeoutMs = 200, onFinish = null) => captureFreshClipboardText({
+    clipboard,
+    pollMs: 2,
+    timeoutMs,
+    sendCopy: async () => {
+      const current = index++
+      await sends[current].promise
+      if (onFinish) onFinish()
+    }
+  })
+
+  const first = startCapture(200)
+  const second = startCapture(200)
+  const third = startCapture(200, () => { clipboardValue = SAMPLE_CHAOS_ITEM })
+
+  sends[0].resolve()
+  sends[1].resolve()
+  await assert.rejects(first, { name: 'AbortError' })
+  await assert.rejects(second, { name: 'AbortError' })
+
+  sends[2].resolve()
+  const result = await third
+  assert.equal(result, SAMPLE_CHAOS_ITEM)
+  assert.equal(clipboardValue, '最外层文本')
+
+  // 三连触发全部未捕获到物品时，也不得将前次哨兵写回剪贴板或误返哨兵
+  const timeoutSends = [deferred(), deferred(), deferred()]
+  let timeoutIndex = 0
+  const startTimeoutCapture = () => captureFreshClipboardText({
+    clipboard,
+    pollMs: 2,
+    timeoutMs: 20,
+    sendCopy: async () => {
+      const current = timeoutIndex++
+      await timeoutSends[current].promise
+    }
+  })
+
+  const t1 = startTimeoutCapture()
+  const t2 = startTimeoutCapture()
+  const t3 = startTimeoutCapture()
+  timeoutSends.forEach((gate) => gate.resolve())
+
+  await assert.rejects(t1, { name: 'AbortError' })
+  await assert.rejects(t2, { name: 'AbortError' })
+  await assert.rejects(t3, /没有从游戏捕获到物品/)
+  assert.equal(clipboardValue, '最外层文本')
+  assert.equal(isClipboardCaptureSentinel(clipboardValue), false)
+})
+
+test('captureFreshClipboardText 忽略轮询期间出现的其他哨兵且不将残留哨兵写回剪贴板', async () => {
+  let clipboardValue = SAMPLE_SENTINEL
+  const clipboard = {
+    readText: () => clipboardValue,
+    writeText: (next) => { clipboardValue = next }
+  }
+
+  await assert.rejects(captureFreshClipboardText({
+    clipboard,
+    pollMs: 2,
+    timeoutMs: 25,
+    sendCopy: async () => {
+      clipboardValue = '__poe_price_check_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee__'
+    }
+  }), /没有从游戏捕获到物品/)
+  assert.equal(isClipboardCaptureSentinel(clipboardValue), false)
+})
+
+test('beginHotkeyCapture 在进行中及短防抖窗内抑制连发且不打断首次查价', async () => {
+  const { catalog, status } = await loadTradeCatalog()
+  let now = 1000
+  let captureCalls = 0
+  let activeGate = deferred()
+  const states = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    now: () => now,
+    captureClipboard: () => {
+      captureCalls += 1
+      return activeGate.promise
+    },
+    overlay: {
+      captureHotkeyCursor: () => ({ x: 100, y: 100 }),
+      create: (snapshot) => states.push(structuredClone(snapshot))
+    }
+  })
+
+  service.updateRuntime({ enabled: true, league: 'S31赛季', shortcut: 'Ctrl+D' })
+
+  // 场景 A：第 1 次热键发起捕获后尚未结束，30ms/60ms 连发均被抑制
+  assert.equal(service.beginHotkeyCapture(), true)
+  const firstRun = service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+
+  now += 30
+  assert.equal(service.beginHotkeyCapture(), true)
+  const secondRun = service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+
+  now += 30
+  assert.equal(service.beginHotkeyCapture(), true)
+  const thirdRun = service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+
+  assert.equal(captureCalls, 1, '进行中连发快捷键不得重复调用 captureClipboard')
+  await assert.rejects(secondRun, { name: 'AbortError' })
+  await assert.rejects(thirdRun, { name: 'AbortError' })
+
+  activeGate.resolve(SAMPLE_CHAOS_ITEM)
+  await firstRun
+  assert.equal(states.at(-1)?.status, 'ready-to-query')
+  assert.equal(service.getErrorLog().count, 0)
+
+  // 场景 B：刚完成捕获但仍在 150ms 短防抖窗内，同样抑制连发
+  now += 40 // 距首次触发共 100ms < 150ms
+  assert.equal(service.beginHotkeyCapture(), true)
+  assert.equal(captureCalls, 1, '短防抖窗内不应再次触发 captureClipboard')
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { name: 'AbortError' }
+  )
+
+  // 超过 150ms 防抖窗后，恢复正常新一轮捕获
+  now += 100 // 距首次触发共 200ms >= 150ms
+  activeGate = deferred()
+  assert.equal(service.beginHotkeyCapture(), true)
+  assert.equal(captureCalls, 2)
+  const nextRun = service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+  activeGate.resolve(SAMPLE_CHAOS_ITEM)
+  await nextRun
+  assert.equal(service.getErrorLog().count, 0)
+})
+
+test('captureAndCheck / parse / check 入口兜底拦截哨兵文本且不写入 errorLog', async () => {
+  const { catalog, status } = await loadTradeCatalog()
+  const overlays = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    captureClipboard: async () => SAMPLE_SENTINEL,
+    overlay: {
+      create: (snapshot) => overlays.push(structuredClone(snapshot))
+    }
+  })
+
+  service.updateRuntime({ enabled: true, league: 'S31赛季' })
+
+  assert.throws(
+    () => service.parse(SAMPLE_SENTINEL),
+    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+  )
+  assert.equal(service.getErrorLog().count, 0)
+
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+  )
+  assert.equal(service.getErrorLog().count, 0, '捕获到哨兵文本时不得记入 errorLog')
+  assert.equal(overlays.at(-1)?.status, 'error')
+  assert.equal(overlays.at(-1)?.errorEntryId, '')
+
+  await assert.rejects(
+    service.check({ text: SAMPLE_SENTINEL, league: 'S31赛季', queryImmediately: false }),
+    (error) => error?.code === CHAOS_ERROR_CODES.INVALID_REQUEST && /没有从游戏捕获到物品/.test(error.message)
+  )
+  assert.equal(service.getErrorLog().count, 0, '直接传入哨兵文本到 check 时不得按 parse 错误记入 errorLog')
+  assert.equal(overlays.at(-1)?.errorEntryId, '')
+})
+
+test('priceCheck store 遇到 CANCELED 时不上报 request_failed 诊断事件', async (t) => {
+  const previousStorage = globalThis.localStorage
+  const storage = new Map([['priceCheckSettings', JSON.stringify({ enabled: true })]])
+  globalThis.localStorage = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key)
+  }
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  t.after(async () => {
+    await server.close()
+    globalThis.localStorage = previousStorage
+  })
+
+  const { electronApi } = await server.ssrLoadModule('/src/api/electron.js')
+  const { usePriceCheckStore } = await server.ssrLoadModule('/src/stores/priceCheck.js')
+  const { useFeatureModulesStore } = await server.ssrLoadModule('/src/stores/featureModules.js')
+  setActivePinia(createPinia())
+  useFeatureModulesStore().enable('price-check')
+
+  const store = usePriceCheckStore()
+  store.status = { enabled: true }
+
+  const diagnosticEvents = []
+  electronApi.system.recordDiagnosticEvent = async (event) => {
+    diagnosticEvents.push(event)
+    return { recorded: true }
+  }
+  electronApi.priceCheck.getErrorLog = async () => ({
+    success: true,
+    data: { startedAt: '', appVersion: '', server: '', count: 0, entries: [] }
+  })
+
+  electronApi.priceCheck.capture = async () => ({
+    success: false,
+    error: { code: 'CANCELED', message: '查价已取消', details: {} }
+  })
+  await assert.rejects(
+    store.checkHoveredItem({ configurationGuideBypass: true }),
+    (error) => error?.code === 'CANCELED'
+  )
+  assert.equal(diagnosticEvents.length, 0, 'CANCELED 不应上报 request_failed 诊断失败')
+  assert.equal(store.error, '')
+  assert.equal(store.failure, null)
+
+  electronApi.priceCheck.capture = async () => ({
+    success: false,
+    error: { code: 'NETWORK_ERROR', message: '网络异常', details: {} }
+  })
+  await assert.rejects(
+    store.checkHoveredItem({ configurationGuideBypass: true }),
+    (error) => error?.code === 'NETWORK_ERROR'
+  )
+  assert.equal(diagnosticEvents.length, 1)
+  assert.equal(diagnosticEvents[0].reasonCode, 'request_failed')
+  assert.equal(store.error, '网络异常')
+})

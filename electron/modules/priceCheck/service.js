@@ -15,6 +15,7 @@ import { POE_CN_TRADE_ORIGIN } from './client.js'
 import { resolveCatalogStat, warmTradeCatalogIndexes } from './catalog.js'
 import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
+import { isClipboardCaptureSentinel } from './clipboardCapture.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import {
@@ -27,6 +28,17 @@ import {
 } from './query.js'
 
 const DISTRIBUTION_REQUEST_INTERVAL_MS = 1000
+const HOTKEY_CAPTURE_TTL_MS = 3000
+const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
+
+function createSentinelCaptureError() {
+  const error = new ChaosRecipeError(
+    CHAOS_ERROR_CODES.INVALID_REQUEST,
+    '没有从游戏捕获到物品，请确认鼠标正悬停在物品上'
+  )
+  error.priceCheckErrorLogged = true
+  return error
+}
 
 const BUILTIN_ANALYSIS_RULES = Object.freeze({
   parseItemInfo,
@@ -256,6 +268,10 @@ export class PriceCheckService {
     this.activeCaptureSessionId = null
     this.hotkeyCaptureSequence = 0
     this.pendingHotkeyCapture = null
+    this.activeHotkeyCapture = null
+    this.lastHotkeyCaptureAt = 0
+    this.suppressedHotkeyCaptures = 0
+    this.lastSuppressedHotkeyAt = 0
     this.warmUpScheduled = false
     this.latest = null
     this.lastItemText = ''
@@ -320,10 +336,18 @@ export class PriceCheckService {
     }
   }
 
+  resetHotkeyCaptureState() {
+    this.pendingHotkeyCapture = null
+    this.activeHotkeyCapture = null
+    this.lastHotkeyCaptureAt = 0
+    this.suppressedHotkeyCaptures = 0
+    this.lastSuppressedHotkeyAt = 0
+  }
+
   clear() {
     this.requestSequence += 1
     this.captureSequence += 1
-    this.pendingHotkeyCapture = null
+    this.resetHotkeyCaptureState()
     this.controller?.abort()
     this.controller = null
     this.client.clearCache()
@@ -522,6 +546,21 @@ export class PriceCheckService {
   beginHotkeyCapture() {
     if (this.manualInputOnly || !this.runtime.enabled || !this.captureClipboard) return false
     if (!String(this.runtime.league || '').trim() || !this.auth.getStatus().authenticated) return false
+    const now = this.now()
+    const hasInFlight = Boolean(
+      this.activeHotkeyCapture
+      && !this.activeHotkeyCapture.settled
+      && now - this.activeHotkeyCapture.createdAt >= 0
+      && now - this.activeHotkeyCapture.createdAt <= HOTKEY_CAPTURE_TTL_MS
+    )
+    const inDebounceWindow = this.lastHotkeyCaptureAt > 0
+      && now - this.lastHotkeyCaptureAt >= 0
+      && now - this.lastHotkeyCaptureAt < HOTKEY_CAPTURE_DEBOUNCE_MS
+    if (hasInFlight || inDebounceWindow) {
+      this.suppressedHotkeyCaptures += 1
+      this.lastSuppressedHotkeyAt = now
+      return true
+    }
     this.overlay?.captureHotkeyCursor?.()
     const id = ++this.hotkeyCaptureSequence
     let promise
@@ -530,8 +569,16 @@ export class PriceCheckService {
     } catch (error) {
       promise = Promise.reject(error)
     }
-    promise.catch(() => { /* 预挂拒绝处理避免未捕获异常，实际错误交由 consumePendingHotkeyCapture/capture 消费 */ })
-    this.pendingHotkeyCapture = { id, promise, createdAt: this.now() }
+    const capture = { id, promise, createdAt: now, settled: false }
+    promise.then(
+      () => { capture.settled = true },
+      () => { capture.settled = true }
+    )
+    this.activeHotkeyCapture = capture
+    this.pendingHotkeyCapture = capture
+    this.lastHotkeyCaptureAt = now
+    this.suppressedHotkeyCaptures = 0
+    this.lastSuppressedHotkeyAt = 0
     return true
   }
 
@@ -539,7 +586,7 @@ export class PriceCheckService {
     const pending = this.pendingHotkeyCapture
     this.pendingHotkeyCapture = null
     if (!pending) return null
-    if (this.now() - pending.createdAt > 3000) return null
+    if (this.now() - pending.createdAt > HOTKEY_CAPTURE_TTL_MS) return null
     return pending
   }
 
@@ -568,8 +615,17 @@ export class PriceCheckService {
   async captureAndCheck(request) {
     if (this.manualInputOnly) throw new ChaosRecipeError('SERVER_FEATURE_UNAVAILABLE', '当前查价服务仅支持手动输入')
     if (!this.runtime.enabled) throw new ChaosRecipeError('PRICE_CHECK_DISABLED', '查价器尚未启用')
-    const captureSequence = ++this.captureSequence
     const preCapture = this.consumePendingHotkeyCapture()
+    if (!preCapture && this.suppressedHotkeyCaptures > 0) {
+      const now = this.now()
+      if (now - this.lastSuppressedHotkeyAt >= 0 && now - this.lastSuppressedHotkeyAt <= HOTKEY_CAPTURE_TTL_MS) {
+        this.suppressedHotkeyCaptures -= 1
+        throw new DOMException('查询已取消', 'AbortError')
+      }
+      this.suppressedHotkeyCaptures = 0
+      this.lastSuppressedHotkeyAt = 0
+    }
+    const captureSequence = ++this.captureSequence
     if (!this.captureClipboard && !preCapture) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持从游戏捕获物品')
     }
@@ -582,6 +638,7 @@ export class PriceCheckService {
     try {
       capturedText = await (preCapture ? preCapture.promise : this.captureClipboard())
       if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
+      if (isClipboardCaptureSentinel(capturedText)) throw createSentinelCaptureError()
       const queryImmediately = request?.queryImmediately === true
       return await this.check({
         ...request, text: capturedText, model: undefined, reposition: true,
@@ -716,6 +773,9 @@ export class PriceCheckService {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
     let input = String(text || '')
+    if (isClipboardCaptureSentinel(input)) {
+      throw createSentinelCaptureError()
+    }
     const poe2Match = detectPoe2ItemText(input)
     if (poe2Match) {
       throw new ChaosRecipeError(UNSUPPORTED_POE2_ITEM_CODE, UNSUPPORTED_POE2_ITEM_MESSAGE, {
@@ -915,8 +975,17 @@ export class PriceCheckService {
         this.callRule('applyGameTextPresentation', currentModel, { resolver: this.localizationResolver, catalog: this.catalog, texts: [league] })
       }
     } catch (error) {
-      this.recordFailure(model ? 'model' : 'parse', error, { league, options, itemText, model, source })
-      this.createOverlay({ status: 'error', error: { code: error.code || CHAOS_ERROR_CODES.INVALID_REQUEST, message: error.message }, catalog: this.catalogStatus, auth: this.auth.getStatus(), league }, { reposition })
+      if (!error?.priceCheckErrorLogged) {
+        this.recordFailure(model ? 'model' : 'parse', error, { league, options, itemText, model, source })
+      }
+      this.createOverlay({
+        status: 'error',
+        error: { code: error.code || CHAOS_ERROR_CODES.INVALID_REQUEST, message: error.message },
+        errorEntryId: error?.priceCheckErrorEntryId || '',
+        catalog: this.catalogStatus,
+        auth: this.auth.getStatus(),
+        league
+      }, { reposition })
       throw error
     }
     if (this.client.server?.id === 'international' && currentModel.unknownStats?.length) {
@@ -1113,7 +1182,7 @@ export class PriceCheckService {
   cancelActiveRequest() {
     this.requestSequence += 1
     this.captureSequence += 1
-    this.pendingHotkeyCapture = null
+    this.resetHotkeyCaptureState()
     this.controller?.abort()
     this.controller = null
   }

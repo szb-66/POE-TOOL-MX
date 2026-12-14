@@ -10,6 +10,15 @@ import {
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
+const CLIPBOARD_CAPTURE_SENTINEL_PATTERN = /^__poe_price_check_[0-9a-f-]+__$/i
+
+let clipboardCaptureSequence = 0
+let activeClipboardCapture = null
+
+export function isClipboardCaptureSentinel(text) {
+  return typeof text === 'string' && CLIPBOARD_CAPTURE_SENTINEL_PATTERN.test(text.trim())
+}
+
 function mapGuardExitCode(code, message = '') {
   const numericCode = Number(code)
   if (numericCode === 23) {
@@ -295,36 +304,90 @@ export async function captureFreshClipboardText({
   releaseDelayMs = 0,
   retryCopyAfterMs = 0
 }) {
-  const previous = clipboard.readText()
+  const previousCapture = activeClipboardCapture
+  let previous = ''
+  let shouldRestorePrevious = false
+  if (previousCapture) {
+    previousCapture.canceled = true
+    if (previousCapture.shouldRestorePrevious && !isClipboardCaptureSentinel(previousCapture.previous)) {
+      previous = previousCapture.previous
+      shouldRestorePrevious = true
+    }
+  } else {
+    const rawPrevious = clipboard.readText()
+    if (!isClipboardCaptureSentinel(rawPrevious)) {
+      previous = rawPrevious
+      shouldRestorePrevious = true
+    }
+  }
+
   const sentinel = `__poe_price_check_${randomUUID()}__`
+  const capture = {
+    id: ++clipboardCaptureSequence,
+    canceled: false,
+    sentinel,
+    previous,
+    shouldRestorePrevious
+  }
+  activeClipboardCapture = capture
+
+  const isActive = () => !capture.canceled && activeClipboardCapture === capture
+  const assertActive = () => {
+    if (!isActive()) throw new DOMException('查询已取消', 'AbortError')
+  }
+  const restorePreviousIfOwned = (expectedText) => {
+    if (!isActive()) return
+    const currentText = clipboard.readText()
+    const matchesExpected = expectedText === sentinel
+      ? (currentText === sentinel || isClipboardCaptureSentinel(currentText))
+      : currentText === expectedText
+    if (!matchesExpected) return
+    if (capture.shouldRestorePrevious && !isClipboardCaptureSentinel(capture.previous)) {
+      clipboard.writeText(capture.previous)
+    } else if (expectedText === sentinel) {
+      clipboard.writeText('')
+    }
+  }
+
   clipboard.writeText(sentinel)
   try {
-    if (releaseDelayMs > 0) await wait(releaseDelayMs)
+    if (releaseDelayMs > 0) {
+      await wait(releaseDelayMs)
+      assertActive()
+    }
     await sendCopy()
+    assertActive()
     const startedAt = Date.now()
     const deadline = startedAt + timeoutMs
     let retried = false
     do {
+      assertActive()
       const current = clipboard.readText()
-      if (current && current !== sentinel) {
-        if (clipboard.readText() === current) clipboard.writeText(previous)
+      if (current && current !== sentinel && !isClipboardCaptureSentinel(current)) {
+        restorePreviousIfOwned(current)
         return current
       }
       if (!retried && retryCopyAfterMs > 0 && Date.now() - startedAt >= retryCopyAfterMs && Date.now() < deadline) {
         retried = true
         await sendCopy()
+        assertActive()
         const afterRetry = clipboard.readText()
-        if (afterRetry && afterRetry !== sentinel) {
-          if (clipboard.readText() === afterRetry) clipboard.writeText(previous)
+        if (afterRetry && afterRetry !== sentinel && !isClipboardCaptureSentinel(afterRetry)) {
+          restorePreviousIfOwned(afterRetry)
           return afterRetry
         }
       }
       await wait(pollMs)
     } while (Date.now() < deadline)
+    assertActive()
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '没有从游戏捕获到物品，请确认鼠标正悬停在物品上')
   } catch (error) {
-    if (clipboard.readText() === sentinel) clipboard.writeText(previous)
+    restorePreviousIfOwned(sentinel)
     throw error
+  } finally {
+    if (activeClipboardCapture === capture) {
+      activeClipboardCapture = null
+    }
   }
 }
 
