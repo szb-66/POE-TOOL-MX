@@ -5,6 +5,7 @@
 import ctypes
 import json
 import os
+import re
 import sys
 import time
 from ctypes import wintypes
@@ -97,7 +98,25 @@ def main():
                 k.CloseHandle(handle)
         return (title_buffer.value, process_name, pid.value)
 
+    poe2_title_patterns = (
+        re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
+        re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
+        re.compile(r"流放之路\s*2(?=$|[^\d])"),
+        re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
+    )
+    poe2_process_pattern = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
+
+    def is_poe2_title(title):
+        text = str(title or "").strip()
+        return bool(text) and any(pattern.search(text) for pattern in poe2_title_patterns)
+
+    def is_poe2_process(name):
+        base = os.path.basename(str(name or "").strip())
+        return bool(base and poe2_process_pattern.match(base))
+
     def title_priority(title):
+        if is_poe2_title(title):
+            return len(titles)
         folded = title.casefold()
         for index, value in enumerate(titles):
             if value.casefold() in folded:
@@ -136,7 +155,7 @@ def main():
     foreground = u.GetForegroundWindow()
     if foreground and u.IsWindowVisible(foreground) and not u.IsIconic(foreground):
         fg_title, fg_process, fg_pid = identity(foreground)
-        if title_priority(fg_title) < len(titles) and fg_process.casefold() in process_names:
+        if title_priority(fg_title) < len(titles) and not is_poe2_process(fg_process) and fg_process.casefold() in process_names:
             fg_elevated = is_elevated(fg_pid)
             if current_elevated is False and fg_elevated is not False:
                 return 24
@@ -149,7 +168,7 @@ def main():
         if not u.IsWindowVisible(hwnd):
             return True
         title, process_name, pid = identity(hwnd)
-        if title_priority(title) >= len(titles) or process_name.casefold() not in process_names:
+        if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names:
             return True
         rect = wintypes.RECT()
         area = 0

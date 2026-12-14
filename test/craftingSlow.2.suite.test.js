@@ -32,6 +32,7 @@ import _m2_vm from 'node:vm'
 import { spawnSync as _m2_spawnSync } from 'node:child_process'
 import { LocalizationRuntime as _m2_LocalizationRuntime } from '../electron/modules/localization/runtime.js'
 import { parseItemInfo as _m2_parseItemInfo } from '../electron/modules/item/parser.js'
+import { assertSupportedPoe1ItemText as _m2_assertSupportedPoe1ItemText } from '../shared/poe2ItemDetection.js'
 import * as _m2_matcher from '../electron/modules/item/matcher.js'
 import { buildCraftingAffixPayload as _m2_buildCraftingAffixPayload } from '../electron/modules/item/craftingAffixPayload.js'
 import { ItemFootprintRegistry as _m2_ItemFootprintRegistry, loadServerFootprintCatalog as _m2_loadServerFootprintCatalog } from '../electron/modules/items/footprintRegistry.js'
@@ -650,6 +651,7 @@ await (async () => {
   const spawnSync = _m2_spawnSync
   const LocalizationRuntime = _m2_LocalizationRuntime
   const parseItemInfo = _m2_parseItemInfo
+  const assertSupportedPoe1ItemText = _m2_assertSupportedPoe1ItemText
   const matcher = _m2_matcher
   const buildCraftingAffixPayload = _m2_buildCraftingAffixPayload
   const ItemFootprintRegistry = _m2_ItemFootprintRegistry
@@ -670,7 +672,7 @@ function replayHarness(watcher = new EventEmitter()) {
   const watcherSource = source('electron/modules/watcher/fileWatcher.js')
   const attach = vm.runInNewContext(watcherSource.slice(watcherSource.indexOf('export function attachParseRequestId'), watcherSource.indexOf('export class FileWatcher')).replace('export ', '') + '\nattachParseRequestId')
   const context = {
-    ...matcher, parseItemInfo, buildCraftingAffixPayload, attachParseRequestId: attach,
+    ...matcher, parseItemInfo, assertSupportedPoe1ItemText, buildCraftingAffixPayload, attachParseRequestId: attach,
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     fs: { existsSync: () => false, writeFileSync: (_, content) => { result = JSON.parse(content) } },
     itemFootprintRegistry: registry

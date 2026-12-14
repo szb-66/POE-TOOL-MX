@@ -8,6 +8,7 @@ from ctypes import wintypes
 import json
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -101,8 +102,20 @@ def game_window_titles():
         return GAME_WINDOW_TITLES
 
 
+_EXCLUDED_POE2_WINDOW_TITLE_PATTERNS = (
+    re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
+    re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
+    re.compile(r"流放之路\s*2(?=$|[^\d])"),
+    re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
+)
+_EXCLUDED_POE2_PROCESS_NAME_RE = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
+
+
 def game_window_title_priority(title):
-    folded = str(title or "").casefold()
+    raw = str(title or "").strip()
+    if not raw or any(pattern.search(raw) for pattern in _EXCLUDED_POE2_WINDOW_TITLE_PATTERNS):
+        return -1
+    folded = raw.casefold()
     return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
 
 
@@ -176,7 +189,8 @@ def window_matches_game(hwnd):
     title = buffer.value.strip()
     if game_window_title_priority(title) < 0:
         return False
-    return window_process_name(hwnd) in {name.casefold() for name in game_window_process_names()}
+    proc = window_process_name(hwnd)
+    return bool(proc) and not _EXCLUDED_POE2_PROCESS_NAME_RE.match(proc) and proc in {name.casefold() for name in game_window_process_names()}
 
 
 def emit(event, **payload):

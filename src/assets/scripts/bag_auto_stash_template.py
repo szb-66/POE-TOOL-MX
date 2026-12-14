@@ -20,7 +20,11 @@ import threading
 import unicodedata
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from poe_runtime_common import normalized_copied_item_name  # noqa: E402
+from poe_runtime_common import (  # noqa: E402
+    is_excluded_poe2_process_name,
+    is_excluded_poe2_window_title,
+    normalized_copied_item_name,
+)
 
 
 def enable_per_monitor_dpi_awareness():
@@ -212,7 +216,10 @@ def game_window_titles():
 
 
 def game_window_title_priority(title):
-    folded = str(title or "").casefold()
+    raw = str(title or "").strip()
+    if not raw or is_excluded_poe2_window_title(raw):
+        return -1
+    folded = raw.casefold()
     return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
 
 
@@ -301,7 +308,8 @@ def window_matches_game(hwnd):
     cached = _hwnd_match_cache.get(int(hwnd))
     if cached and cached[0] == title and cached[1] == process_names and (now - cached[3]) < HWND_MATCH_CACHE_TTL_SECONDS:
         return cached[2]
-    matched = window_process_name(hwnd) in set(process_names)
+    proc = window_process_name(hwnd)
+    matched = not is_excluded_poe2_process_name(proc) and proc in set(process_names)
     if len(_hwnd_match_cache) > 64:
         _hwnd_match_cache.clear()
     _hwnd_match_cache[int(hwnd)] = (title, process_names, matched, now)

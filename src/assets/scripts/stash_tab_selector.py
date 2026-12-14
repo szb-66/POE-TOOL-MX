@@ -24,7 +24,11 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+from poe_runtime_common import (  # noqa: E402
+    ensure_utf8_stdio,
+    is_excluded_poe2_process_name,
+    is_excluded_poe2_window_title,
+)
 
 ensure_utf8_stdio()
 
@@ -64,7 +68,10 @@ def game_window_titles() -> tuple[str, ...]:
 
 
 def game_window_title_priority(title: str) -> int:
-    folded = str(title or "").casefold()
+    raw = str(title or "").strip()
+    if not raw or is_excluded_poe2_window_title(raw):
+        return -1
+    folded = raw.casefold()
     return next((priority for priority, expected_title in enumerate(game_window_titles()) if expected_title.casefold() in folded), -1)
 
 
@@ -138,7 +145,8 @@ def window_matches_game(hwnd: int) -> bool:
     title = buffer.value.strip()
     if game_window_title_priority(title) < 0:
         return False
-    return window_process_name(hwnd) in {name.casefold() for name in game_window_process_names()}
+    proc = window_process_name(hwnd)
+    return not is_excluded_poe2_process_name(proc) and proc in {name.casefold() for name in game_window_process_names()}
 
 
 def enable_per_monitor_dpi_awareness() -> None:

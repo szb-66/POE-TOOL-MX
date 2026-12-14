@@ -1,4 +1,5 @@
 import { parseItemInfo } from './parser.js'
+import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { buildCraftingAffixPayload } from './craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from './matcher.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
@@ -38,6 +39,7 @@ export function evaluateClipboardItem({
   const runBuildCraftingAffixPayload = runRule('buildCraftingAffixPayload', buildCraftingAffixPayload)
 
   try {
+    assertSupportedPoe1ItemText(clipboardText)
     const itemInfo = localizationRuntime
       ? localizationRuntime.parseItem(clipboardText, config?.localizationRevision)
       : parseItem(clipboardText)

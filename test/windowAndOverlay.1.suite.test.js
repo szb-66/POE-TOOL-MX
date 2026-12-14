@@ -435,7 +435,8 @@ const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
 test('游戏 DPI 候选匹配中英文标题并优先配置顺序', () => {
   assert.equal(isGameWindowTitle('流放之路'), true)
-  assert.equal(isGameWindowTitle('Path of Exile 2'), true)
+  assert.equal(isGameWindowTitle('Path of Exile - 3.30'), true)
+  assert.equal(isGameWindowTitle('Path of Exile 2'), false)
   assert.equal(isGameWindowTitle('普通浏览器窗口'), false)
   const selected = selectGameWindowCandidate([
     { title: 'Path of Exile', processName: 'PathOfExile.exe', foreground: false, minimized: false, area: 4000, dpi: 144 },
@@ -449,7 +450,8 @@ test('没有前台候选时选择最大非最小化游戏窗口', () => {
   const selected = selectGameWindowCandidate([
     { title: '流放之路', processName: 'PathOfExile_x64.exe', foreground: false, minimized: true, area: 9000, dpi: 192 },
     { title: 'Path of Exile', processName: 'PathOfExile.exe', foreground: false, minimized: false, area: 5000, dpi: 144 },
-    { title: '流放之路 2', processName: 'PathOfExile_x64Steam.exe', foreground: false, minimized: false, area: 3000, dpi: 120 }
+    { title: '流放之路 S28', processName: 'PathOfExile_x64Steam.exe', foreground: false, minimized: false, area: 3000, dpi: 120 },
+    { title: '流放之路 2', processName: 'PathOfExile_x64Steam.exe', foreground: true, minimized: false, area: 9999, dpi: 96 }
   ])
   assert.equal(selected.dpi, 120)
   assert.equal(selectGameWindowCandidate([{ title: '其他窗口', area: 9999 }]), null)

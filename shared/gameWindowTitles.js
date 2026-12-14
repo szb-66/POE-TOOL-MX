@@ -9,6 +9,31 @@ export const DEFAULT_GAME_WINDOW_PROCESS_NAMES = Object.freeze([
   'PathOfExile_x64EGS.exe'
 ])
 
+const EXCLUDED_POE2_WINDOW_TITLE_PATTERNS = Object.freeze([
+  /(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])/i,
+  /流放之路\s*[:：\-\s]*降[临臨]/,
+  /流放之路\s*2(?=$|[^\d])/,
+  /流亡黯道\s*2(?=$|[^\d])/
+])
+
+const EXCLUDED_POE2_PROCESS_NAME_PATTERN = /^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$/i
+
+export function isExcludedPoe2WindowTitle(title) {
+  const normalizedTitle = String(title || '').trim()
+  if (!normalizedTitle) return false
+  return EXCLUDED_POE2_WINDOW_TITLE_PATTERNS.some(pattern => pattern.test(normalizedTitle))
+}
+
+export function isExcludedPoe2ProcessName(processName) {
+  const normalized = String(processName || '').trim().split(/[\\/]/).pop() || ''
+  if (!normalized) return false
+  return EXCLUDED_POE2_PROCESS_NAME_PATTERN.test(normalized)
+}
+
+export function isExcludedPoe2Window(title, processName = '') {
+  return isExcludedPoe2WindowTitle(title) || isExcludedPoe2ProcessName(processName)
+}
+
 export function validateGameWindowTitles(value) {
   if (!Array.isArray(value) || value.length === 0) {
     return { valid: false, titles: [], error: '至少需要保留一个游戏窗口名称' }
@@ -57,7 +82,7 @@ export function normalizeGameWindowProcessNames(value) {
 
 export function gameWindowTitlePriority(title, configuredTitles = DEFAULT_GAME_WINDOW_TITLES) {
   const normalizedTitle = String(title || '').trim().toLocaleLowerCase()
-  if (!normalizedTitle) return -1
+  if (!normalizedTitle || isExcludedPoe2WindowTitle(normalizedTitle)) return -1
   const titles = normalizeGameWindowTitles(configuredTitles)
   return titles.findIndex(expected => normalizedTitle.includes(expected.toLocaleLowerCase()))
 }
@@ -68,7 +93,7 @@ export function isGameWindowTitle(title, configuredTitles = DEFAULT_GAME_WINDOW_
 
 export function isGameWindowProcessName(processName, configuredProcessNames = DEFAULT_GAME_WINDOW_PROCESS_NAMES) {
   const normalized = String(processName || '').trim().toLocaleLowerCase().split(/[\\/]/).pop() || ''
-  if (!normalized) return false
+  if (!normalized || isExcludedPoe2ProcessName(normalized)) return false
   return normalizeGameWindowProcessNames(configuredProcessNames)
     .some(expected => normalized === String(expected).trim().toLocaleLowerCase())
 }

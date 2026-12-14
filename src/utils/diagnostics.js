@@ -5,6 +5,7 @@ export function classifyDiagnosticError(error, fallback = 'unknown_failure') {
   const status = Number(error?.status || error?.details?.status || error?.httpStatus)
   if (code === 'CAPTURE_SOURCE_NOT_FOUND') return 'capture_source_not_found'
   if (code === 'PICKER_LOAD_FAILED') return 'picker_load_failed'
+  if (code === 'UNSUPPORTED_POE2_ITEM') return 'invalid_configuration'
   if (status === 401 || status === 403 || /AUTH|SESSION|LOGIN/.test(code)) return 'authentication_failed'
   if (status === 429 || /RATE/.test(code)) return 'rate_limited'
   if (/OCR/.test(code)) return 'ocr_failed'
@@ -27,6 +28,7 @@ export function classifyDiagnosticError(error, fallback = 'unknown_failure') {
 
 export function classifyDiagnosticStage(error, operation = '') {
   const code = String(error?.code || error?.errorCode || '').toUpperCase()
+  if (code === 'UNSUPPORTED_POE2_ITEM') return 'parsing'
   if (/CONFIG|VALIDATION/.test(code)) return 'configuration'
   if (/SCREEN|CAPTURE|PICKER/.test(code)) return 'capture'
   if (/OCR|TEMPLATE|IMAGE_MATCH|MATCH_THRESHOLD|DETECT/.test(code)) return 'recognition'

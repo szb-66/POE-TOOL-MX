@@ -19,6 +19,7 @@ from poe_runtime_common import (  # noqa: E402
     ensure_utf8_stdio,
     game_window_title_priority,
     get_win32_api,
+    is_excluded_poe2_process_name,
     is_process_elevated,
     load_game_window_targets,
     query_process_image_name,
@@ -62,14 +63,14 @@ def check_foreground_status(
         return 23
 
     proc_name = (get_process_name or query_process_image_name)(pid)
-    if proc_name and proc_name.casefold() not in normalized_pnames:
+    if proc_name and (is_excluded_poe2_process_name(proc_name) or proc_name.casefold() not in normalized_pnames):
         return 23
 
     target_elevated = (check_elevated or is_process_elevated)(pid)
     if current_elevated is False and target_elevated is True:
         return 24
 
-    if not proc_name or proc_name.casefold() not in normalized_pnames:
+    if not proc_name or is_excluded_poe2_process_name(proc_name) or proc_name.casefold() not in normalized_pnames:
         return 23
     return 0
 

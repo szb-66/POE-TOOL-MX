@@ -3,6 +3,11 @@ import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
 import { createLocalizationTextResolver } from './localizationText.js'
 import { formatMissingLocalizationError } from '../localization/runtime.js'
+import {
+  UNSUPPORTED_POE2_ITEM_CODE,
+  UNSUPPORTED_POE2_ITEM_MESSAGE,
+  detectPoe2ItemText
+} from '../../../shared/poe2ItemDetection.js'
 import { applyOriginalModifierText } from './displayText.js'
 import { applyGameTextPresentation } from './gameText.js'
 import { encodeTradeQueryId } from './queryId.js'
@@ -711,6 +716,13 @@ export class PriceCheckService {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
     let input = String(text || '')
+    const poe2Match = detectPoe2ItemText(input)
+    if (poe2Match) {
+      throw new ChaosRecipeError(UNSUPPORTED_POE2_ITEM_CODE, UNSUPPORTED_POE2_ITEM_MESSAGE, {
+        reason: poe2Match.reason,
+        line: poe2Match.line
+      })
+    }
     let localized = false
     let lineMappings = []
     let ambiguousLines = []

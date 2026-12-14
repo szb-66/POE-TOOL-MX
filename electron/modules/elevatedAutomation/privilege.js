@@ -19,7 +19,7 @@ const CURRENT_ELEVATION_SCRIPT = [
 ].join('\n')
 
 const TARGET_GAME_ELEVATION_SCRIPT = [
-  'import ctypes, json, os, sys',
+  'import ctypes, json, os, re, sys',
   'from ctypes import wintypes',
   'u = ctypes.windll.user32',
   'k = ctypes.windll.kernel32',
@@ -32,6 +32,8 @@ const TARGET_GAME_ELEVATION_SCRIPT = [
   'k.CloseHandle.argtypes = [wintypes.HANDLE]',
   'DEFAULT_TITLES = ("流放之路", "Path of Exile")',
   'DEFAULT_PROCESS_NAMES = ("pathofexile.exe", "pathofexile_x64.exe", "pathofexilesteam.exe", "pathofexile_x64steam.exe", "pathofexileegs.exe", "pathofexile_x64egs.exe")',
+  'POE2_TITLE_PATTERNS = (re.compile(r"(?:^|[^a-z0-9])path\\s+of\\s+exile\\s*2(?=$|[^a-z0-9])", re.I), re.compile(r"流放之路\\s*[:：\\-\\s]*降[临臨]"), re.compile(r"流放之路\\s*2(?=$|[^\\d])"), re.compile(r"流亡黯道\\s*2(?=$|[^\\d])"))',
+  'POE2_PROCESS_RE = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\\.exe)?$", re.I)',
   'p = os.environ.get("POE_GAME_WINDOW_TITLES_FILE", "")',
   'titles, process_names = DEFAULT_TITLES, DEFAULT_PROCESS_NAMES',
   'if p:',
@@ -63,7 +65,9 @@ const TARGET_GAME_ELEVATION_SCRIPT = [
   ' length = u.GetWindowTextLengthW(hwnd)',
   ' buf = ctypes.create_unicode_buffer(length + 1)',
   ' u.GetWindowTextW(hwnd, buf, length + 1)',
-  ' tf = buf.value.casefold()',
+  ' raw_title = buf.value.strip()',
+  ' if any(pat.search(raw_title) for pat in POE2_TITLE_PATTERNS): return True',
+  ' tf = raw_title.casefold()',
   ' if not any(t.casefold() in tf for t in titles if t): return True',
   ' pid = wintypes.DWORD()',
   ' u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))',
@@ -78,7 +82,7 @@ const TARGET_GAME_ELEVATION_SCRIPT = [
   '   pname = os.path.basename(pbuf.value).casefold()',
   ' finally:',
   '  k.CloseHandle(hproc)',
-  ' if pname in process_names: found.append(is_elevated(pid.value))',
+  ' if pname and not POE2_PROCESS_RE.match(pname) and pname in process_names: found.append(is_elevated(pid.value))',
   ' return True',
   'u.EnumWindows(cb(visit), 0)',
   'if not found: print("unknown")',

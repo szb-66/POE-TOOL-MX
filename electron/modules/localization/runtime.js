@@ -6,6 +6,7 @@ import { DEFAULT_VISCERA_NAME_TEMPLATES, visceraNameTemplates } from './viscera.
 import { itemNamePrefixTemplates } from './itemNamePrefixes.js'
 import { DEFAULT_ITEM_NAME_PREFIX_TEMPLATES, stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { getPythonRulesSnapshot, sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
+import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
@@ -152,6 +153,7 @@ export class LocalizationRuntime {
   parseItem(source, revision) {
     this.assertRevision(revision)
     const originalText = String(source || '')
+    assertSupportedPoe1ItemText(originalText)
     const activeCatalog = typeof this.catalogProvider === 'function' ? this.catalogProvider() : this.catalogProvider
     const resolveStatAmbiguity = activeCatalog
       ? (candidates, { type = 'explicit' } = {}) => {

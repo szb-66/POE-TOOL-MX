@@ -637,7 +637,7 @@ function formatRateLimit(error) {
     ? `官方接口限制请求频率，请在 ${Math.max(0, Math.ceil(retryAfter))} 秒后重试`
     : '官方接口限制请求频率，但未提供恢复时间'
 }
-const NON_REPORTABLE_ERROR_CODES = new Set(['RATE_LIMITED', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED'])
+const NON_REPORTABLE_ERROR_CODES = new Set(['RATE_LIMITED', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM'])
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : state.value?.error?.message || '')

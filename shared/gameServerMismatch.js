@@ -1,4 +1,9 @@
-import { DEFAULT_GAME_WINDOW_PROCESS_NAMES, isGameWindowProcessName } from './gameWindowTitles.js'
+import {
+  DEFAULT_GAME_WINDOW_PROCESS_NAMES,
+  isExcludedPoe2ProcessName,
+  isExcludedPoe2WindowTitle,
+  isGameWindowProcessName
+} from './gameWindowTitles.js'
 import { getServer, requireServerId } from './serverMode.js'
 
 const INTERNATIONAL_ONLY_PROCESSES = new Set([
@@ -7,6 +12,13 @@ const INTERNATIONAL_ONLY_PROCESSES = new Set([
   'pathofexileegs.exe',
   'pathofexile_x64egs.exe'
 ])
+
+const POE2_PATH_PATTERNS = [
+  /(?:^|[\\/])path\s+of\s+exile\s*2(?:[\\/]|$)/i,
+  /(?:^|[\\/])流放之路\s*[:：\-\s]*降[临臨](?:[\\/]|$)/,
+  /(?:^|[\\/])流放之路\s*2(?:[\\/]|$)/,
+  /(?:^|[\\/])流亡黯道\s*2(?:[\\/]|$)/
+]
 
 const CN_PATH_PATTERNS = [
   /(?:^|[\\/])wegame(?:apps)?(?:[\\/]|$)/i,
@@ -39,11 +51,13 @@ export function inferGameWindowServer(candidate, {
     ...(Array.isArray(processNames) ? processNames : [])
   ])]
   const processName = normalizeProcessName(candidate.processName || candidate.executablePath)
-  if (!isGameWindowProcessName(processName, mergedProcesses)) return null
-
   const title = String(candidate.title || '').trim()
   const lowerTitle = title.toLocaleLowerCase()
   const executablePath = String(candidate.executablePath || '').trim()
+
+  if (isExcludedPoe2ProcessName(processName) || isExcludedPoe2WindowTitle(title)) return null
+  if (executablePath && POE2_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return null
+  if (!isGameWindowProcessName(processName, mergedProcesses)) return null
 
   if (INTERNATIONAL_ONLY_PROCESSES.has(processName)) return 'international'
   if (title.includes('流放之路')) return 'cn'

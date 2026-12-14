@@ -45,6 +45,13 @@ GAME_WINDOW_PROCESS_NAMES = (
     "PathOfExileEGS.exe",
     "PathOfExile_x64EGS.exe",
 )
+_EXCLUDED_POE2_WINDOW_TITLE_PATTERNS = (
+    re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
+    re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
+    re.compile(r"流放之路\s*2(?=$|[^\d])"),
+    re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
+)
+_EXCLUDED_POE2_PROCESS_NAME_RE = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
 
 CLIPBOARD_TEXT_UNCHANGED = "__CLIPBOARD_TEXT_UNCHANGED__"
 
@@ -458,8 +465,25 @@ def game_window_process_names():
     return load_game_window_targets()[1]
 
 
+def is_excluded_poe2_window_title(title):
+    text = str(title or "").strip()
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _EXCLUDED_POE2_WINDOW_TITLE_PATTERNS)
+
+
+def is_excluded_poe2_process_name(process_name):
+    name = str(process_name or "").strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+    if not name:
+        return False
+    return bool(_EXCLUDED_POE2_PROCESS_NAME_RE.match(name))
+
+
 def game_window_title_priority(title, titles=None):
-    folded = str(title or "").casefold()
+    raw_title = str(title or "").strip()
+    if not raw_title or is_excluded_poe2_window_title(raw_title):
+        return -1
+    folded = raw_title.casefold()
     candidates = game_window_titles() if titles is None else titles
     return next(
         (priority for priority, expected in enumerate(candidates) if expected.casefold() in folded),
@@ -567,7 +591,7 @@ def inspect_window_match(hwnd):
         return False, title, "window-title-mismatch", "", 0
     pid = window_process_id(hwnd)
     process_name = window_process_name(hwnd) if pid else ""
-    if process_name not in {name.casefold() for name in process_names}:
+    if is_excluded_poe2_process_name(process_name) or process_name not in {name.casefold() for name in process_names}:
         return False, title, "process-name-mismatch", process_name, pid
     return True, title, "game-foreground", process_name, pid
 

@@ -62,7 +62,7 @@ function limitedTarget(target) {
 // Purpose: 构建固定的 Win32 激活脚本；输出受控 JSON，以专用退出码表示失败边界。
 function windowsGameActivationScript() {
   return String.raw`
-import ctypes, json, os, sys, time
+import ctypes, json, os, re, sys, time
 from ctypes import wintypes
 u = ctypes.windll.user32
 k = ctypes.windll.kernel32
@@ -95,7 +95,24 @@ def identity(hwnd):
             k.CloseHandle(handle)
     return (title_buffer.value, process_name, pid.value)
 
+_poe2_title_patterns = (
+    re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
+    re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
+    re.compile(r"流放之路\s*2(?=$|[^\d])"),
+    re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
+)
+_poe2_process_pattern = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
+
+def is_poe2_title(title):
+    text = str(title or "").strip()
+    return bool(text) and any(pattern.search(text) for pattern in _poe2_title_patterns)
+
+def is_poe2_process(name):
+    base = os.path.basename(str(name or "").strip())
+    return bool(base and _poe2_process_pattern.match(base))
+
 def title_priority(title):
+    if is_poe2_title(title): return len(titles)
     folded = title.casefold()
     for index, value in enumerate(titles):
         if value.casefold() in folded: return index
@@ -119,7 +136,7 @@ def is_elevated(pid):
 foreground = u.GetForegroundWindow()
 if foreground and u.IsWindowVisible(foreground) and not u.IsIconic(foreground):
     fg_title, fg_process, fg_pid = identity(foreground)
-    if title_priority(fg_title) < len(titles) and fg_process.casefold() in process_names:
+    if title_priority(fg_title) < len(titles) and not is_poe2_process(fg_process) and fg_process.casefold() in process_names:
         if is_elevated(fg_pid) is True and is_elevated(os.getpid()) is False: sys.exit(24)
         print(json.dumps({"title": fg_title, "processName": fg_process}, ensure_ascii=False))
         sys.exit(0)
@@ -128,7 +145,7 @@ callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
 def visit(hwnd, _lparam):
     if not u.IsWindowVisible(hwnd): return True
     title, process_name, pid = identity(hwnd)
-    if title_priority(title) >= len(titles) or process_name.casefold() not in process_names: return True
+    if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names: return True
     rect = wintypes.RECT()
     area = 0
     if u.GetWindowRect(hwnd, ctypes.byref(rect)):

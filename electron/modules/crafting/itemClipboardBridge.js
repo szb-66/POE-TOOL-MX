@@ -1,4 +1,5 @@
 import { parseItemInfo } from '../item/parser.js'
+import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { stripItemNameBasePrefixes } from '../../../shared/itemNamePrefixes.js'
 import { BENCH_META_CRAFTS, rebuildMetaState, renderRolledText } from './actionProviders.js'
 import { CATALYST_LABELS, catalysedValue, inferCatalystDisplayTags } from './catalystRules.js'
@@ -839,6 +840,7 @@ function restoreBaseDefences(base, parsed, quality, initialRng) {
 }
 
 export function parseClipboardToManualSession(dataset, rawText, options = {}) {
+  assertSupportedPoe1ItemText(rawText)
   const { normalizedText, pobHints } = preprocessClipboardText(rawText)
   const parsed = parseItemInfo(normalizedText)
   if (!parsed) {

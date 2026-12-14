@@ -30,7 +30,11 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from poe_runtime_common import ensure_utf8_stdio  # noqa: E402
+from poe_runtime_common import (  # noqa: E402
+    ensure_utf8_stdio,
+    is_excluded_poe2_process_name,
+    is_excluded_poe2_window_title,
+)
 
 ensure_utf8_stdio()
 
@@ -126,9 +130,12 @@ def window_matches_game(hwnd: int) -> bool:
     if not hwnd:
         return False
     title = window_title(hwnd)
+    if is_excluded_poe2_window_title(title):
+        return False
     if not any(expected.casefold() in title.casefold() for expected in GAME_WINDOW_TITLES):
         return False
-    return window_process_name(hwnd) in {name.casefold() for name in GAME_WINDOW_PROCESS_NAMES}
+    proc = window_process_name(hwnd)
+    return not is_excluded_poe2_process_name(proc) and proc in {name.casefold() for name in GAME_WINDOW_PROCESS_NAMES}
 
 
 def is_game_foreground() -> bool:

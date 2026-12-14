@@ -10,6 +10,7 @@
 import { ipcMain } from 'electron'
 import fs from 'fs'
 import { parseItemInfo } from '../item/parser.js'
+import { assertSupportedPoe1ItemText } from '../../../shared/poe2ItemDetection.js'
 import { buildCraftingAffixPayload } from '../item/craftingAffixPayload.js'
 import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSockets, matchMapRequirements } from '../item/matcher.js'
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
@@ -62,6 +63,7 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
   fileWatcher.on('fileChanged', (clipboardText, config, requestId) => {
     const writeCurrentParseResult = (result) => writeParseResult(attachParseRequestId(result, requestId))
     try {
+      assertSupportedPoe1ItemText(clipboardText)
       // 解析物品信息
       const itemInfo = localizationRuntime
         ? localizationRuntime.parseItem(clipboardText, config?.localizationRevision)

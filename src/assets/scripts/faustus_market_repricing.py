@@ -26,7 +26,11 @@ SCRIPT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIRECTORY not in sys.path:
     sys.path.insert(0, SCRIPT_DIRECTORY)
 
-from poe_runtime_common import normalized_copied_item_name
+from poe_runtime_common import (
+    is_excluded_poe2_process_name,
+    is_excluded_poe2_window_title,
+    normalized_copied_item_name,
+)
 
 
 CURRENCY_TEXT = {"混沌石": "chaos", "神圣石": "divine"}
@@ -915,7 +919,10 @@ def game_window_titles():
 
 
 def game_window_title_priority(title):
-    folded = str(title or "").casefold()
+    raw = str(title or "").strip()
+    if not raw or is_excluded_poe2_window_title(raw):
+        return -1
+    folded = raw.casefold()
     return next((priority for priority, expected in enumerate(game_window_titles())
                  if expected.casefold() in folded), -1)
 
@@ -981,7 +988,8 @@ def window_matches_game(hwnd):
     if game_window_title_priority(_window_title(hwnd)) < 0:
         return False
     allowed_processes = {name.casefold() for name in game_window_process_names()}
-    return window_process_name(hwnd) in allowed_processes
+    proc = window_process_name(hwnd)
+    return not is_excluded_poe2_process_name(proc) and proc in allowed_processes
 
 
 def _window_title(hwnd):
