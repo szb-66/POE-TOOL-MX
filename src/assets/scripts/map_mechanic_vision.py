@@ -1101,6 +1101,55 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
     return {"matched": False, "line": "", "values": []}
 
 
+def _extract_target_groups(preset: dict[str, Any]) -> list[dict[str, Any]]:
+    """提取目标词条组合列表，向后兼容旧版单组 targets / targetRules 结构。"""
+    raw_groups = preset.get("targetGroups")
+    if isinstance(raw_groups, list):
+        groups = []
+        for idx, grp in enumerate(raw_groups):
+            if not isinstance(grp, dict):
+                continue
+            rules_raw = grp.get("rules")
+            if not isinstance(rules_raw, list):
+                rules_raw = grp.get("targets") if isinstance(grp.get("targets"), list) else grp.get("targetRules")
+            rules = [
+                item for item in (rules_raw or [])
+                if isinstance(item, dict) and item.get("enabled", True) and str(item.get("keyword") or "").strip()
+            ]
+            groups.append(
+                {
+                    "id": str(grp.get("id") or f"group-{idx + 1}"),
+                    "name": str(grp.get("name") or "").strip() or f"组合 {idx + 1}",
+                    "enabled": bool(grp.get("enabled", True)),
+                    "matchMode": str(grp.get("matchMode") or "all").strip().lower(),
+                    "minMatches": int(grp.get("minMatches", 1) or 1),
+                    "rules": rules,
+                }
+            )
+        return groups
+
+    # 向后兼容旧单组 targets / targetRules
+    legacy_raw = preset.get("targets")
+    if not isinstance(legacy_raw, list):
+        legacy_raw = preset.get("targetRules")
+    if isinstance(legacy_raw, list):
+        rules = [
+            item for item in legacy_raw
+            if isinstance(item, dict) and item.get("enabled", True) and str(item.get("keyword") or "").strip()
+        ]
+        return [
+            {
+                "id": "group-migrated-1",
+                "name": "组合 1",
+                "enabled": True,
+                "matchMode": str(preset.get("matchMode") or "any").strip().lower(),
+                "minMatches": int(preset.get("minMatches", 1) or 1),
+                "rules": rules,
+            }
+        ]
+    return []
+
+
 def evaluate_affix_rules(
     affix_lines: list[str],
     preset: dict[str, Any],
@@ -1108,15 +1157,25 @@ def evaluate_affix_rules(
     rarity: str = "rare",
     unidentified: bool = False,
 ) -> dict[str, Any]:
-    """评估当前词缀是否达标（未鉴定与普通白色永不判定达标）。"""
+    """评估当前词缀是否达标（全局黑名单一票否决；多组合之间 OR，组合内支持 AND/OR/至少N条）。"""
+    empty = {
+        "satisfied": False,
+        "reason": "not_matched",
+        "matchedGroupId": "",
+        "matchedGroupName": "",
+        "matchedTargets": [],
+        "matchedGroups": [],
+        "matchedBlacklist": [],
+    }
     if unidentified:
-        return {"satisfied": False, "reason": "unidentified", "matchedTargets": [], "matchedBlacklist": []}
+        return {**empty, "reason": "unidentified"}
     if rarity == "normal" or not affix_lines:
-        return {"satisfied": False, "reason": "no_affixes", "matchedTargets": [], "matchedBlacklist": []}
+        return {**empty, "reason": "no_affixes"}
 
+    # 全局黑名单一票否决
     blacklist = [
         item for item in (preset.get("blacklist") or [])
-        if item.get("enabled", True) and str(item.get("keyword") or "").strip()
+        if isinstance(item, dict) and item.get("enabled", True) and str(item.get("keyword") or "").strip()
     ]
     matched_blacklist: list[dict[str, Any]] = []
     for item in blacklist:
@@ -1124,51 +1183,74 @@ def evaluate_affix_rules(
         if res["matched"]:
             matched_blacklist.append({"keyword": item.get("keyword"), "line": res["line"]})
     if matched_blacklist:
-        return {
-            "satisfied": False,
-            "reason": "blacklist_hit",
-            "matchedTargets": [],
-            "matchedBlacklist": matched_blacklist,
-        }
+        return {**empty, "reason": "blacklist_hit", "matchedBlacklist": matched_blacklist}
 
-    targets = [
-        item for item in (preset.get("targets") or [])
-        if item.get("enabled", True) and str(item.get("keyword") or "").strip()
+    active_groups = [
+        grp for grp in _extract_target_groups(preset)
+        if grp["enabled"] and grp["rules"]
     ]
-    if not targets:
-        return {"satisfied": False, "reason": "no_target_rules", "matchedTargets": [], "matchedBlacklist": []}
+    if not active_groups:
+        return {**empty, "reason": "no_target_rules"}
 
-    matched_targets: list[dict[str, Any]] = []
-    for rule in targets:
-        res = match_rule_against_lines(rule, affix_lines)
-        if res["matched"]:
-            matched_targets.append(
+    matched_groups: list[dict[str, Any]] = []
+    for grp in active_groups:
+        matched_targets: list[dict[str, Any]] = []
+        for rule in grp["rules"]:
+            res = match_rule_against_lines(rule, affix_lines)
+            if res["matched"]:
+                matched_targets.append(
+                    {
+                        "keyword": rule.get("keyword"),
+                        "operator": rule.get("operator", "none"),
+                        "value": rule.get("value"),
+                        "line": res["line"],
+                        "values": res["values"],
+                    }
+                )
+        mode = grp["matchMode"]
+        if mode == "all":
+            required = len(grp["rules"])
+        elif mode == "at_least":
+            required = max(1, min(len(grp["rules"]), grp["minMatches"]))
+        else:
+            required = 1
+        if len(matched_targets) >= required:
+            matched_groups.append(
                 {
-                    "keyword": rule.get("keyword"),
-                    "operator": rule.get("operator", "none"),
-                    "value": rule.get("value"),
-                    "line": res["line"],
-                    "values": res["values"],
+                    "groupId": grp["id"],
+                    "groupName": grp["name"],
+                    "matchMode": mode,
+                    "matchedCount": len(matched_targets),
+                    "requiredCount": required,
+                    "matchedTargets": matched_targets,
                 }
             )
 
-    match_mode = str(preset.get("matchMode") or "any").strip().lower()
-    if match_mode == "all":
-        required = len(targets)
-    elif match_mode == "at_least":
-        required = max(1, min(len(targets), int(preset.get("minMatches", 1) or 1)))
-    else:
-        required = 1
+    if matched_groups:
+        first = matched_groups[0]
+        return {
+            "satisfied": True,
+            "reason": "matched",
+            "matchedGroupId": first["groupId"],
+            "matchedGroupName": first["groupName"],
+            "matchedCount": first["matchedCount"],
+            "requiredCount": first["requiredCount"],
+            "matchedTargets": first["matchedTargets"],
+            "matchedGroups": matched_groups,
+            "matchedBlacklist": [],
+        }
 
-    satisfied = len(matched_targets) >= required
-    return {
-        "satisfied": satisfied,
-        "reason": "matched" if satisfied else "not_matched",
-        "matchedCount": len(matched_targets),
-        "requiredCount": required,
-        "matchedTargets": matched_targets,
-        "matchedBlacklist": [],
-    }
+    return empty
+
+
+def _format_matched_reason(evaluation: dict[str, Any]) -> str:
+    group_name = str(evaluation.get("matchedGroupName") or "").strip()
+    lines = [str(item.get("line") or "").strip() for item in (evaluation.get("matchedTargets") or []) if item.get("line")]
+    if group_name and lines:
+        return f"已洗出目标词条（命中组合「{group_name}」：{'、'.join(lines)}）"
+    if group_name:
+        return f"已洗出目标词条（命中组合「{group_name}」）"
+    return "已洗出目标词条"
 
 
 def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> dict[str, Any]:
@@ -1221,8 +1303,27 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
     smart_aug = bool(preset.get("smartAugment", True))
     evaluation = evaluate_affix_rules(affix_lines, preset, rarity=rarity, unidentified=False)
 
+    def matched_stop() -> dict[str, Any]:
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "matched",
+            "reason": _format_matched_reason(evaluation),
+            "matchedGroupId": evaluation.get("matchedGroupId") or "",
+            "matchedGroupName": evaluation.get("matchedGroupName") or "",
+            "matchedTargets": evaluation.get("matchedTargets") or [],
+            "matchedGroups": evaluation.get("matchedGroups") or [],
+            "evaluation": evaluation,
+        }
+
     def require_currency(key: str, why: str) -> dict[str, Any]:
         cname = CURRENCY_DISPLAY_NAMES.get(key, key)
+        ban_list = evaluation.get("matchedBlacklist") or []
+        ban_note = (
+            f"（命中禁止词：{'、'.join(str(b.get('keyword') or '') for b in ban_list)}）"
+            if evaluation.get("reason") == "blacklist_hit" and ban_list
+            else ""
+        )
         if key in currencies:
             return {
                 "action": "click",
@@ -1230,7 +1331,8 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
                 "currency": key,
                 "currencyName": cname,
                 "target": currencies[key],
-                "reason": why,
+                "reason": f"{why}{ban_note}",
+                "matchedBlacklist": ban_list,
                 "evaluation": evaluation,
             }
         return {
@@ -1239,6 +1341,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
             "stopCode": "missing_currency",
             "missingCurrency": key,
             "reason": f"缺少对应通货（{cname}）",
+            "matchedBlacklist": ban_list,
             "evaluation": evaluation,
         }
 
@@ -1248,13 +1351,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
         if rarity == "magic":
             return require_currency("scouring", "魔法蓝色卡片，先使用重铸石还原为普通再点金")
         if evaluation["satisfied"]:
-            return {
-                "action": "stop",
-                "stop": True,
-                "stopCode": "matched",
-                "reason": "已洗出目标词条",
-                "evaluation": evaluation,
-            }
+            return matched_stop()
         if strategy == "chaos":
             return require_currency("chaos", "稀有词条未达标，使用混沌石重铸")
         return require_currency("scouring", "稀有词条未达标，使用重铸石（重铸+点金循环）")
@@ -1265,13 +1362,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
         if rarity == "rare":
             return require_currency("scouring", "稀有黄色卡片，先使用重铸石还原为普通再蜕变")
         if evaluation["satisfied"]:
-            return {
-                "action": "stop",
-                "stop": True,
-                "stopCode": "matched",
-                "reason": "已洗出目标词条",
-                "evaluation": evaluation,
-            }
+            return matched_stop()
         if smart_aug and len(affix_lines) == 1 and "augmentation" in currencies:
             return require_currency("augmentation", "当前仅 1 条词缀，使用增幅石补词")
         return require_currency("alteration", "魔法词条未达标，使用改造石重洗")

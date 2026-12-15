@@ -7,6 +7,7 @@ import {
   getActiveMechanicPreset,
   normalizeMechanicRollerConfig,
   normalizeMechanicPreset,
+  normalizeMechanicTargetGroup,
   validateMechanicRollerConfig
 } from '../../shared/mapMechanicRoller.js'
 import { serverStorage } from '../../shared/serverStorage.js'
@@ -69,15 +70,22 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       name: trimmed,
       strategy: 'chaos',
       smartAugment: true,
-      matchMode: 'any',
-      minMatches: 1,
-      targets: [
+      targetGroups: [
         {
-          id: `rule-${Date.now().toString(36)}`,
+          id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: '组合 1',
           enabled: true,
-          keyword: '',
-          operator: 'none',
-          value: 0
+          matchMode: 'all',
+          minMatches: 1,
+          rules: [
+            {
+              id: `rule-${Date.now().toString(36)}`,
+              enabled: true,
+              keyword: '',
+              operator: 'none',
+              value: 0
+            }
+          ]
         }
       ],
       blacklist: []
@@ -131,24 +139,87 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     persist()
   }
 
-  function addTargetRule(presetId = config.value.activePresetId) {
+  function addTargetGroup(presetId = config.value.activePresetId, name = '') {
     const preset = config.value.presets.find(item => item.id === presetId)
-    if (!preset) return
-    preset.targets.push({
+    if (!preset) return null
+    if (!Array.isArray(preset.targetGroups)) preset.targetGroups = []
+    const nextIndex = preset.targetGroups.length
+    const group = normalizeMechanicTargetGroup({
+      id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: String(name || '').trim() || `组合 ${nextIndex + 1}`,
+      enabled: true,
+      matchMode: 'all',
+      minMatches: 1,
+      rules: [
+        {
+          id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          enabled: true,
+          keyword: '',
+          operator: 'none',
+          value: 0
+        }
+      ]
+    }, nextIndex)
+    preset.targetGroups.push(group)
+    persist()
+    return group
+  }
+
+  function duplicateTargetGroup(groupId, presetId = config.value.activePresetId) {
+    const preset = config.value.presets.find(item => item.id === presetId)
+    if (!preset || !Array.isArray(preset.targetGroups)) return null
+    const idx = preset.targetGroups.findIndex(item => item.id === groupId)
+    if (idx < 0) return null
+    const source = preset.targetGroups[idx]
+    const rawCopy = JSON.parse(JSON.stringify(source))
+    const copy = normalizeMechanicTargetGroup({
+      ...rawCopy,
+      id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${source.name} 副本`,
+      rules: (rawCopy.rules || []).map((rule, rIdx) => ({
+        ...rule,
+        id: `rule-${Date.now().toString(36)}-${rIdx}-${Math.random().toString(36).slice(2, 6)}`
+      }))
+    }, preset.targetGroups.length)
+    preset.targetGroups.splice(idx + 1, 0, copy)
+    persist()
+    return copy
+  }
+
+  function removeTargetGroup(groupIndex, presetId = config.value.activePresetId) {
+    const preset = config.value.presets.find(item => item.id === presetId)
+    if (!preset || !Array.isArray(preset.targetGroups)) return false
+    if (preset.targetGroups.length <= 1 || groupIndex < 0 || groupIndex >= preset.targetGroups.length) return false
+    preset.targetGroups.splice(groupIndex, 1)
+    persist()
+    return true
+  }
+
+  function addRuleToGroup(groupId, presetId = config.value.activePresetId) {
+    const preset = config.value.presets.find(item => item.id === presetId)
+    if (!preset || !Array.isArray(preset.targetGroups)) return null
+    const group = preset.targetGroups.find(item => item.id === groupId)
+    if (!group) return null
+    const rule = {
       id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       enabled: true,
       keyword: '',
       operator: 'none',
       value: 0
-    })
+    }
+    group.rules.push(rule)
     persist()
+    return rule
   }
 
-  function removeTargetRule(ruleIndex, presetId = config.value.activePresetId) {
+  function removeRuleFromGroup(groupId, ruleIndex, presetId = config.value.activePresetId) {
     const preset = config.value.presets.find(item => item.id === presetId)
-    if (!preset || ruleIndex < 0 || ruleIndex >= preset.targets.length) return
-    preset.targets.splice(ruleIndex, 1)
+    if (!preset || !Array.isArray(preset.targetGroups)) return false
+    const group = preset.targetGroups.find(item => item.id === groupId)
+    if (!group || ruleIndex < 0 || ruleIndex >= group.rules.length) return false
+    group.rules.splice(ruleIndex, 1)
     persist()
+    return true
   }
 
   function addBlacklistRule(presetId = config.value.activePresetId) {
@@ -227,8 +298,11 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     renamePreset,
     deletePreset,
     resetToDefaultPresets,
-    addTargetRule,
-    removeTargetRule,
+    addTargetGroup,
+    duplicateTargetGroup,
+    removeTargetGroup,
+    addRuleToGroup,
+    removeRuleFromGroup,
     addBlacklistRule,
     removeBlacklistRule,
     applyStatus,

@@ -216,93 +216,169 @@
       </div>
     </el-card>
 
-    <!-- 3. 词条匹配规则：目标词条 + 黑名单 -->
+    <!-- 3. 词条匹配规则：多套目标词条组合（组合间 OR）+ 全局黑名单 -->
     <el-row v-if="activePreset" :gutter="16" class="rules-grid">
       <el-col :xs="24" :lg="15">
         <el-card shadow="never" class="section-card roller-card rules-card">
           <template #header>
             <div class="module-header">
               <div class="module-title">
-                <strong>目标词条（想要词条）</strong>
+                <strong>目标词条组合</strong>
                 <el-tag size="small" type="success" effect="plain">
-                  已启用 {{ enabledTargetCount }} 条
+                  已启用 {{ enabledGroupCount }} / {{ activePreset.targetGroups.length }} 组
                 </el-tag>
+                <el-tag size="small" effect="plain" type="info">满足任一启用组合即达标</el-tag>
               </div>
-              <div class="match-mode-controls">
-                <el-select
-                  v-model="activePreset.matchMode"
+              <div class="module-action">
+                <el-button
                   size="small"
-                  class="match-mode-select"
+                  type="primary"
+                  plain
+                  :icon="Plus"
                   :disabled="store.running"
-                  @change="store.persist()"
+                  @click="handleAddGroup"
                 >
-                  <el-option
-                    v-for="mode in MECHANIC_MATCH_MODES"
-                    :key="mode.id"
-                    :label="mode.label"
-                    :value="mode.id"
-                  />
-                </el-select>
-                <div v-if="activePreset.matchMode === 'at_least'" class="min-matches-box">
-                  <span class="unit">N =</span>
-                  <el-input-number
-                    v-model="activePreset.minMatches"
-                    :min="1"
-                    :max="Math.max(1, enabledTargetCount)"
-                    size="small"
-                    :disabled="store.running"
-                    @change="store.persist()"
-                  />
-                </div>
+                  新建组合
+                </el-button>
               </div>
             </div>
           </template>
 
-          <div class="rule-list">
-            <div v-for="(rule, index) in activePreset.targets" :key="rule.id" class="rule-row">
-              <el-switch v-model="rule.enabled" :disabled="store.running" @change="store.persist()" />
-              <el-input
-                v-model="rule.keyword"
-                placeholder="关键词（支持中/英与 OCR 空格容错，如：生成率提高）"
-                class="rule-keyword-input"
-                :disabled="store.running"
-                @change="store.persist()"
-              />
-              <el-select
-                v-model="rule.operator"
-                class="rule-op-select"
-                :disabled="store.running"
-                @change="store.persist()"
-              >
-                <el-option
-                  v-for="op in MECHANIC_NUMERIC_OPERATORS"
-                  :key="op.id"
-                  :label="op.label"
-                  :value="op.id"
-                />
-              </el-select>
-              <el-input-number
-                v-if="rule.operator !== 'none'"
-                v-model="rule.value"
-                :step="5"
-                class="rule-value-input"
-                :disabled="store.running"
-                @change="store.persist()"
-              />
-              <el-button
-                :icon="Delete"
-                circle
-                size="small"
-                :disabled="store.running"
-                @click="store.removeTargetRule(index)"
-              />
+          <div class="group-list">
+            <div
+              v-for="(group, gIndex) in activePreset.targetGroups"
+              :key="group.id"
+              class="target-group-box"
+              :class="{ 'target-group-box--disabled': !group.enabled }"
+            >
+              <div class="target-group-header">
+                <div class="target-group-left">
+                  <el-switch
+                    v-model="group.enabled"
+                    size="small"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  />
+                  <el-input
+                    v-model="group.name"
+                    size="small"
+                    class="group-name-input"
+                    placeholder="组合名称"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  />
+                  <el-tag size="small" effect="plain" :type="enabledGroupRuleCount(group) > 0 ? 'success' : 'info'">
+                    {{ enabledGroupRuleCount(group) }} 条有效
+                  </el-tag>
+                </div>
+
+                <div class="target-group-right">
+                  <el-select
+                    v-model="group.matchMode"
+                    size="small"
+                    class="match-mode-select"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  >
+                    <el-option
+                      v-for="mode in MECHANIC_MATCH_MODES"
+                      :key="mode.id"
+                      :label="mode.label"
+                      :value="mode.id"
+                    />
+                  </el-select>
+                  <div v-if="group.matchMode === 'at_least'" class="min-matches-box">
+                    <span class="unit">N=</span>
+                    <el-input-number
+                      v-model="group.minMatches"
+                      :min="1"
+                      :max="Math.max(1, enabledGroupRuleCount(group))"
+                      size="small"
+                      :disabled="store.running"
+                      @change="store.persist()"
+                    />
+                  </div>
+                  <el-button
+                    size="small"
+                    plain
+                    :icon="CopyDocument"
+                    title="复制该组合"
+                    :disabled="store.running"
+                    @click="handleDuplicateGroup(group.id)"
+                  >
+                    复制
+                  </el-button>
+                  <el-button
+                    :icon="Delete"
+                    circle
+                    size="small"
+                    type="danger"
+                    plain
+                    title="删除该组合"
+                    :disabled="store.running || activePreset.targetGroups.length <= 1"
+                    @click="handleRemoveGroup(gIndex)"
+                  />
+                </div>
+              </div>
+
+              <div class="rule-list">
+                <div v-for="(rule, rIndex) in group.rules" :key="rule.id" class="rule-row">
+                  <el-switch v-model="rule.enabled" size="small" :disabled="store.running" @change="store.persist()" />
+                  <el-input
+                    v-model="rule.keyword"
+                    size="small"
+                    placeholder="关键词（支持中/英与 OCR 空格容错，如：生成率提高）"
+                    class="rule-keyword-input"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  />
+                  <el-select
+                    v-model="rule.operator"
+                    size="small"
+                    class="rule-op-select"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  >
+                    <el-option
+                      v-for="op in MECHANIC_NUMERIC_OPERATORS"
+                      :key="op.id"
+                      :label="op.label"
+                      :value="op.id"
+                    />
+                  </el-select>
+                  <el-input-number
+                    v-if="rule.operator !== 'none'"
+                    v-model="rule.value"
+                    size="small"
+                    :step="5"
+                    class="rule-value-input"
+                    :disabled="store.running"
+                    @change="store.persist()"
+                  />
+                  <el-button
+                    :icon="Delete"
+                    circle
+                    size="small"
+                    :disabled="store.running"
+                    @click="store.removeRuleFromGroup(group.id, rIndex)"
+                  />
+                </div>
+
+                <div class="group-footer-row">
+                  <el-button
+                    size="small"
+                    :icon="Plus"
+                    :disabled="store.running"
+                    @click="store.addRuleToGroup(group.id)"
+                  >
+                    添加词条
+                  </el-button>
+                </div>
+              </div>
             </div>
 
-            <div class="rule-actions-row">
-              <el-button size="small" :icon="Plus" :disabled="store.running" @click="store.addTargetRule()">
-                添加目标词条
-              </el-button>
-              <span v-if="!store.validation.isValid" class="validation-hint">
+            <div v-if="!store.validation.isValid" class="rule-actions-row">
+              <span class="validation-hint">
                 {{ store.validation.errors[0] }}
               </span>
             </div>
@@ -323,13 +399,14 @@
             </div>
           </template>
 
-          <p class="blacklist-tip">命中任意一条已启用的禁止词即判定不达标，将继续按策略重洗。</p>
+          <p class="blacklist-tip">全局一票否决：即使命中了某套目标组合，只要出现任意一条已启用的禁止词仍会判不达标并继续重洗。</p>
 
           <div class="rule-list">
             <div v-for="(item, index) in activePreset.blacklist" :key="item.id" class="rule-row">
-              <el-switch v-model="item.enabled" :disabled="store.running" @change="store.persist()" />
+              <el-switch v-model="item.enabled" size="small" :disabled="store.running" @change="store.persist()" />
               <el-input
                 v-model="item.keyword"
+                size="small"
                 placeholder="禁止词（如：引爆附近尸体、冰冻）"
                 class="rule-keyword-input"
                 :disabled="store.running"
@@ -430,7 +507,34 @@
             <el-tag size="small" :type="store.lastDecision.stopCode === 'matched' ? 'success' : store.lastDecision.stop ? 'warning' : 'primary'">
               {{ store.lastDecision.action === 'click' ? `点击 ${store.lastDecision.currencyName || store.lastDecision.currency}` : (store.lastDecision.stopCode === 'matched' ? '达标停止' : '停止') }}
             </el-tag>
+            <el-tag v-if="store.lastDecision.matchedGroupName" size="small" type="success" effect="plain">
+              命中组合：{{ store.lastDecision.matchedGroupName }}
+            </el-tag>
             <span>{{ store.lastDecision.reason }}</span>
+          </div>
+          <div v-if="store.lastDecision.matchedTargets?.length" class="decision-detail-tags">
+            <span class="decision-detail-label">命中词条：</span>
+            <el-tag
+              v-for="(hit, idx) in store.lastDecision.matchedTargets"
+              :key="`hit-${idx}`"
+              size="small"
+              type="success"
+              effect="plain"
+            >
+              {{ hit.line || hit.keyword }}
+            </el-tag>
+          </div>
+          <div v-if="store.lastDecision.matchedBlacklist?.length" class="decision-detail-tags">
+            <span class="decision-detail-label">黑名单否决：</span>
+            <el-tag
+              v-for="(ban, idx) in store.lastDecision.matchedBlacklist"
+              :key="`ban-${idx}`"
+              size="small"
+              type="danger"
+              effect="plain"
+            >
+              {{ ban.keyword }}{{ ban.line ? `（${ban.line}）` : '' }}
+            </el-tag>
           </div>
         </div>
       </div>
@@ -441,7 +545,7 @@
 <script setup>
 import { computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import {
   MECHANIC_CURRENCY_LABELS,
   MECHANIC_MATCH_MODES,
@@ -480,8 +584,12 @@ const activeStrategyDescription = computed(() => {
   return found?.description || ''
 })
 
-const enabledTargetCount = computed(() => (
-  (activePreset.value?.targets || []).filter(item => item.enabled && String(item.keyword || '').trim()).length
+function enabledGroupRuleCount(group) {
+  return (group?.rules || []).filter(item => item.enabled && String(item.keyword || '').trim()).length
+}
+
+const enabledGroupCount = computed(() => (
+  (activePreset.value?.targetGroups || []).filter(group => group.enabled && enabledGroupRuleCount(group) > 0).length
 ))
 
 const enabledBlacklistCount = computed(() => (
@@ -592,6 +700,22 @@ async function handleDeletePreset() {
     ElMessage.success('已删除方案')
   } catch {
     // 用户取消
+  }
+}
+
+function handleAddGroup() {
+  store.addTargetGroup()
+}
+
+function handleDuplicateGroup(groupId) {
+  if (store.duplicateTargetGroup(groupId)) {
+    ElMessage.success('已复制目标词条组合')
+  }
+}
+
+function handleRemoveGroup(groupIndex) {
+  if (store.removeTargetGroup(groupIndex)) {
+    ElMessage.success('已删除目标词条组合')
   }
 }
 
@@ -740,14 +864,53 @@ async function copyAffixLine(line) {
   width: 100%;
 }
 
-.match-mode-controls {
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.target-group-box {
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--el-fill-color-light));
+  transition: opacity .15s ease, border-color .15s ease;
+}
+
+.target-group-box--disabled {
+  opacity: 0.62;
+}
+
+.target-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border-lighter, var(--border-base));
+}
+
+.target-group-left,
+.target-group-right {
+  display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.target-group-right {
   margin-left: auto;
 }
 
+.group-name-input {
+  width: 156px;
+}
+
 .match-mode-select {
-  width: 185px;
+  width: 144px;
 }
 
 .min-matches-box {
@@ -755,13 +918,13 @@ async function copyAffixLine(line) {
 }
 
 .min-matches-box :deep(.el-input-number) {
-  width: 96px;
+  width: 88px;
 }
 
 .rule-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .rule-row {
@@ -773,17 +936,23 @@ async function copyAffixLine(line) {
 
 .rule-keyword-input {
   flex: 1;
-  min-width: 140px;
+  min-width: 130px;
 }
 
 .rule-op-select {
-  width: 108px;
+  width: 98px;
   flex-shrink: 0;
 }
 
 .rule-value-input {
-  width: 112px;
+  width: 102px;
   flex-shrink: 0;
+}
+
+.group-footer-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
 }
 
 .rule-actions-row {
@@ -792,6 +961,19 @@ async function copyAffixLine(line) {
   gap: 12px;
   flex-wrap: wrap;
   padding-top: 2px;
+}
+
+.decision-detail-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.decision-detail-label {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .validation-hint {

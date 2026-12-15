@@ -1,7 +1,7 @@
-/** 地图内特殊玩法（保险箱、花园根须等）自动洗词条共享配置、规则匹配与策略决策。 */
+/** 地图内特殊玩法（保险箱、花园根须等）自动洗词条共享配置、多组合规则匹配与策略决策。 */
 
 export const MAP_MECHANIC_ROLLER_STORAGE_KEY = 'mapMechanicRoller:v1'
-export const MAP_MECHANIC_ROLLER_SCHEMA_VERSION = 1
+export const MAP_MECHANIC_ROLLER_SCHEMA_VERSION = 2
 
 export const MECHANIC_STRATEGIES = Object.freeze([
   Object.freeze({
@@ -22,8 +22,8 @@ export const MECHANIC_STRATEGIES = Object.freeze([
 ])
 
 export const MECHANIC_MATCH_MODES = Object.freeze([
-  Object.freeze({ id: 'all', label: '满足全部启用项 (AND)' }),
-  Object.freeze({ id: 'any', label: '满足任一条 (OR)' }),
+  Object.freeze({ id: 'all', label: '满足全部 (AND)' }),
+  Object.freeze({ id: 'any', label: '满足任一 (OR)' }),
   Object.freeze({ id: 'at_least', label: '至少满足 N 条' })
 ])
 
@@ -74,37 +74,52 @@ function createId(prefix, index = 0) {
   return `${prefix}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 7)}`
 }
 
-export function createDefaultMechanicRollerPresets(serverId = 'cn') {
-  const isIntl = serverId === 'international'
+export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
   return [
     {
       id: 'preset-harvest-roots',
       name: '花园根须（示例）',
       strategy: 'chaos',
       smartAugment: true,
-      matchMode: 'any',
-      minMatches: 1,
-      targets: [
+      targetGroups: [
         {
-          id: 'rule-harvest-spawn',
+          id: 'group-harvest-high-spawn',
+          name: '高生成率单核',
           enabled: true,
-          keyword: isIntl ? '生成率提高' : '生成率提高',
-          operator: '>=',
-          value: 80
+          matchMode: 'all',
+          minMatches: 1,
+          rules: [
+            {
+              id: 'rule-harvest-spawn',
+              enabled: true,
+              keyword: '生成率提高',
+              operator: '>=',
+              value: 80
+            }
+          ]
         },
         {
-          id: 'rule-harvest-pack',
-          enabled: false,
-          keyword: '怪物群规模提高',
-          operator: '>=',
-          value: 35
-        },
-        {
-          id: 'rule-harvest-rarity',
-          enabled: false,
-          keyword: '物品稀有度提高',
-          operator: '>=',
-          value: 100
+          id: 'group-harvest-pack-rarity',
+          name: '规模 + 稀有度双高',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 2,
+          rules: [
+            {
+              id: 'rule-harvest-pack',
+              enabled: true,
+              keyword: '怪物群规模提高',
+              operator: '>=',
+              value: 35
+            },
+            {
+              id: 'rule-harvest-rarity',
+              enabled: true,
+              keyword: '物品稀有度提高',
+              operator: '>=',
+              value: 110
+            }
+          ]
         }
       ],
       blacklist: []
@@ -114,29 +129,45 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
       name: '保险箱（示例）',
       strategy: 'scour_alch',
       smartAugment: true,
-      matchMode: 'any',
-      minMatches: 1,
-      targets: [
+      targetGroups: [
         {
-          id: 'rule-box-extra-items',
+          id: 'group-box-extra',
+          name: '高额外物品',
           enabled: true,
-          keyword: '额外',
-          operator: '>=',
-          value: 5
+          matchMode: 'all',
+          minMatches: 1,
+          rules: [
+            {
+              id: 'rule-box-extra-items',
+              enabled: true,
+              keyword: '额外',
+              operator: '>=',
+              value: 5
+            }
+          ]
         },
         {
-          id: 'rule-box-quant',
+          id: 'group-box-quant-currency',
+          name: '高数量或通货词缀',
           enabled: true,
-          keyword: '物品数量提高',
-          operator: '>=',
-          value: 50
-        },
-        {
-          id: 'rule-box-currency',
-          enabled: false,
-          keyword: '通货',
-          operator: 'none',
-          value: 0
+          matchMode: 'any',
+          minMatches: 1,
+          rules: [
+            {
+              id: 'rule-box-quant',
+              enabled: true,
+              keyword: '物品数量提高',
+              operator: '>=',
+              value: 50
+            },
+            {
+              id: 'rule-box-currency',
+              enabled: true,
+              keyword: '通货',
+              operator: 'none',
+              value: 0
+            }
+          ]
         }
       ],
       blacklist: [
@@ -183,6 +214,27 @@ export function normalizeMechanicTargetRule(raw = {}, index = 0) {
   }
 }
 
+export function normalizeMechanicTargetGroup(raw = {}, index = 0) {
+  const matchMode = VALID_MATCH_MODES.has(raw?.matchMode) ? raw.matchMode : 'all'
+  const rawRules = Array.isArray(raw?.rules)
+    ? raw.rules
+    : Array.isArray(raw?.targets)
+      ? raw.targets
+      : Array.isArray(raw?.targetRules)
+        ? raw.targetRules
+        : []
+  const rules = rawRules.map((item, idx) => normalizeMechanicTargetRule(item, idx))
+  const enabledCount = Math.max(1, rules.filter(item => item.enabled && item.keyword).length)
+  return {
+    id: String(raw?.id || '').trim() || createId('group', index),
+    name: String(raw?.name || '').trim().slice(0, 40) || `组合 ${index + 1}`,
+    enabled: raw?.enabled === undefined ? true : Boolean(raw.enabled),
+    matchMode,
+    minMatches: clampInteger(raw?.minMatches, 1, 1, Math.max(1, Math.max(rules.length, enabledCount))),
+    rules
+  }
+}
+
 export function normalizeMechanicBlacklistRule(raw = {}, index = 0) {
   return {
     id: String(raw?.id || '').trim() || createId('ban', index),
@@ -191,24 +243,50 @@ export function normalizeMechanicBlacklistRule(raw = {}, index = 0) {
   }
 }
 
+export function extractPresetTargetGroups(raw = {}) {
+  if (Array.isArray(raw?.targetGroups)) {
+    return raw.targetGroups.map((group, idx) => normalizeMechanicTargetGroup(group, idx))
+  }
+  // 向后兼容旧版单组配置（targets / targetRules + matchMode + minMatches）
+  const legacyRules = Array.isArray(raw?.targets)
+    ? raw.targets
+    : Array.isArray(raw?.targetRules)
+      ? raw.targetRules
+      : null
+  if (legacyRules) {
+    return [
+      normalizeMechanicTargetGroup({
+        id: 'group-migrated-1',
+        name: '组合 1',
+        enabled: true,
+        matchMode: VALID_MATCH_MODES.has(raw?.matchMode) ? raw.matchMode : 'any',
+        minMatches: raw?.minMatches ?? 1,
+        rules: legacyRules
+      }, 0)
+    ]
+  }
+  return []
+}
+
 export function normalizeMechanicPreset(raw = {}, index = 0) {
   const strategy = VALID_STRATEGIES.has(raw?.strategy) ? raw.strategy : 'chaos'
-  const matchMode = VALID_MATCH_MODES.has(raw?.matchMode) ? raw.matchMode : 'any'
-  const targets = Array.isArray(raw?.targets)
-    ? raw.targets.map((item, idx) => normalizeMechanicTargetRule(item, idx))
-    : []
+  const rawGroups = extractPresetTargetGroups(raw)
+  const seenGroupIds = new Set()
+  const targetGroups = rawGroups.map((group, idx) => {
+    let id = group.id
+    if (seenGroupIds.has(id)) id = createId('group', idx)
+    seenGroupIds.add(id)
+    return { ...group, id }
+  })
   const blacklist = Array.isArray(raw?.blacklist)
     ? raw.blacklist.map((item, idx) => normalizeMechanicBlacklistRule(item, idx))
     : []
-  const enabledCount = Math.max(1, targets.filter(item => item.enabled && item.keyword).length)
   return {
     id: String(raw?.id || '').trim() || createId('preset', index),
     name: String(raw?.name || '').trim().slice(0, 40) || `洗词方案 ${index + 1}`,
     strategy,
     smartAugment: raw?.smartAugment === undefined ? true : Boolean(raw.smartAugment),
-    matchMode,
-    minMatches: clampInteger(raw?.minMatches, 1, 1, Math.max(1, Math.max(targets.length, enabledCount))),
-    targets,
+    targetGroups,
     blacklist
   }
 }
@@ -219,7 +297,6 @@ export function normalizeMechanicRollerConfig(raw = {}, serverId = 'cn') {
     ? raw.presets.map((preset, idx) => normalizeMechanicPreset(preset, idx))
     : defaults.presets
 
-  // 保证预设 id 唯一
   const seen = new Set()
   const presets = rawPresets.map((preset, idx) => {
     let id = preset.id
@@ -260,17 +337,30 @@ export function validateMechanicPreset(preset = {}) {
   if (!VALID_STRATEGIES.has(preset.strategy)) {
     errors.push('洗词策略无效')
   }
-  const enabledTargets = (preset.targets || []).filter(item => item?.enabled && String(item?.keyword || '').trim())
-  if (!enabledTargets.length) {
-    errors.push('请至少启用一条包含关键词的目标词条规则')
-  }
-  if (preset.matchMode === 'at_least') {
-    const minMatches = Number(preset.minMatches)
-    if (!Number.isInteger(minMatches) || minMatches < 1) {
-      errors.push('至少满足条数必须为正整数')
-    } else if (enabledTargets.length && minMatches > enabledTargets.length) {
-      errors.push(`至少满足条数（${minMatches}）不能大于已启用的目标词条数量（${enabledTargets.length}）`)
+
+  const rawGroups = Array.isArray(preset.targetGroups)
+    ? preset.targetGroups
+    : extractPresetTargetGroups(preset)
+  const enabledGroups = rawGroups.filter(group => group?.enabled !== false)
+  let validEnabledGroups = 0
+
+  for (const group of enabledGroups) {
+    const rules = Array.isArray(group?.rules) ? group.rules : []
+    const enabledRules = rules.filter(item => item?.enabled !== false && String(item?.keyword || '').trim())
+    if (!enabledRules.length) continue
+    validEnabledGroups += 1
+    if (group.matchMode === 'at_least') {
+      const minMatches = Number(group.minMatches)
+      if (!Number.isInteger(minMatches) || minMatches < 1) {
+        errors.push(`组合「${group.name || '未命名'}」的至少满足条数必须为正整数`)
+      } else if (minMatches > enabledRules.length) {
+        errors.push(`组合「${group.name || '未命名'}」的至少满足条数（${minMatches}）不能大于其已启用词条数（${enabledRules.length}）`)
+      }
     }
+  }
+
+  if (validEnabledGroups === 0) {
+    errors.push('请至少启用一个包含有效关键词词条的目标组合')
   }
   return { isValid: errors.length === 0, errors }
 }
@@ -325,13 +415,23 @@ export function matchMechanicRule(rule = {}, affixLines = []) {
 }
 
 export function evaluateMechanicAffixes(affixLines = [], preset = {}, { rarity = 'rare', unidentified = false } = {}) {
+  const empty = {
+    satisfied: false,
+    reason: 'not_matched',
+    matchedGroupId: '',
+    matchedGroupName: '',
+    matchedTargets: [],
+    matchedGroups: [],
+    matchedBlacklist: []
+  }
   if (unidentified) {
-    return { satisfied: false, reason: 'unidentified', matchedTargets: [], matchedBlacklist: [] }
+    return { ...empty, reason: 'unidentified' }
   }
   if (rarity === 'normal' || !Array.isArray(affixLines) || affixLines.length === 0) {
-    return { satisfied: false, reason: 'no_affixes', matchedTargets: [], matchedBlacklist: [] }
+    return { ...empty, reason: 'no_affixes' }
   }
 
+  // 全局黑名单拥有一票否决权
   const blacklist = (preset?.blacklist || []).filter(item => item?.enabled !== false && String(item?.keyword || '').trim())
   const matchedBlacklist = []
   for (const ban of blacklist) {
@@ -339,44 +439,88 @@ export function evaluateMechanicAffixes(affixLines = [], preset = {}, { rarity =
     if (res.matched) matchedBlacklist.push({ keyword: ban.keyword, line: res.line })
   }
   if (matchedBlacklist.length) {
-    return { satisfied: false, reason: 'blacklist_hit', matchedTargets: [], matchedBlacklist }
+    return { ...empty, reason: 'blacklist_hit', matchedBlacklist }
   }
 
-  const targets = (preset?.targets || []).filter(item => item?.enabled !== false && String(item?.keyword || '').trim())
-  if (!targets.length) {
-    return { satisfied: false, reason: 'no_target_rules', matchedTargets: [], matchedBlacklist: [] }
+  const rawGroups = Array.isArray(preset?.targetGroups)
+    ? preset.targetGroups
+    : extractPresetTargetGroups(preset)
+  const activeGroups = rawGroups
+    .map((group, idx) => ({
+      id: String(group?.id || `group-${idx + 1}`),
+      name: String(group?.name || '').trim() || `组合 ${idx + 1}`,
+      enabled: group?.enabled !== false,
+      matchMode: VALID_MATCH_MODES.has(group?.matchMode) ? group.matchMode : 'all',
+      minMatches: group?.minMatches ?? 1,
+      rules: (Array.isArray(group?.rules) ? group.rules : Array.isArray(group?.targets) ? group.targets : [])
+        .filter(rule => rule?.enabled !== false && String(rule?.keyword || '').trim())
+    }))
+    .filter(group => group.enabled && group.rules.length > 0)
+
+  if (!activeGroups.length) {
+    return { ...empty, reason: 'no_target_rules' }
   }
 
-  const matchedTargets = []
-  for (const rule of targets) {
-    const res = matchMechanicRule(rule, affixLines)
-    if (res.matched) {
-      matchedTargets.push({
-        keyword: rule.keyword,
-        operator: rule.operator || 'none',
-        value: rule.value,
-        line: res.line,
-        values: res.values
+  const matchedGroups = []
+  for (const group of activeGroups) {
+    const matchedTargets = []
+    for (const rule of group.rules) {
+      const res = matchMechanicRule(rule, affixLines)
+      if (res.matched) {
+        matchedTargets.push({
+          keyword: rule.keyword,
+          operator: rule.operator || 'none',
+          value: rule.value,
+          line: res.line,
+          values: res.values
+        })
+      }
+    }
+    const required = group.matchMode === 'all'
+      ? group.rules.length
+      : group.matchMode === 'at_least'
+        ? Math.max(1, Math.min(group.rules.length, Math.round(Number(group.minMatches) || 1)))
+        : 1
+    if (matchedTargets.length >= required) {
+      matchedGroups.push({
+        groupId: group.id,
+        groupName: group.name,
+        matchMode: group.matchMode,
+        matchedCount: matchedTargets.length,
+        requiredCount: required,
+        matchedTargets
       })
     }
   }
 
-  const mode = VALID_MATCH_MODES.has(preset?.matchMode) ? preset.matchMode : 'any'
-  const required = mode === 'all'
-    ? targets.length
-    : mode === 'at_least'
-      ? Math.max(1, Math.min(targets.length, Math.round(Number(preset.minMatches) || 1)))
-      : 1
-
-  const satisfied = matchedTargets.length >= required
-  return {
-    satisfied,
-    reason: satisfied ? 'matched' : 'not_matched',
-    matchedCount: matchedTargets.length,
-    requiredCount: required,
-    matchedTargets,
-    matchedBlacklist: []
+  if (matchedGroups.length > 0) {
+    const first = matchedGroups[0]
+    return {
+      satisfied: true,
+      reason: 'matched',
+      matchedGroupId: first.groupId,
+      matchedGroupName: first.groupName,
+      matchedCount: first.matchedCount,
+      requiredCount: first.requiredCount,
+      matchedTargets: first.matchedTargets,
+      matchedGroups,
+      matchedBlacklist: []
+    }
   }
+
+  return empty
+}
+
+export function formatMatchedReason(evaluation = {}) {
+  const groupName = String(evaluation?.matchedGroupName || '').trim()
+  const lines = (evaluation?.matchedTargets || []).map(item => item.line).filter(Boolean)
+  if (groupName && lines.length) {
+    return `已洗出目标词条（命中组合「${groupName}」：${lines.join('、')}）`
+  }
+  if (groupName) {
+    return `已洗出目标词条（命中组合「${groupName}」）`
+  }
+  return '已洗出目标词条'
 }
 
 export function decideMechanicNextAction(observation = {}, preset = {}) {
@@ -421,8 +565,19 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
 
   const requireCurrency = (key, why) => {
     const currencyName = MECHANIC_CURRENCY_LABELS[key] || key
+    const blacklistNote = evaluation.reason === 'blacklist_hit' && evaluation.matchedBlacklist?.length
+      ? `（命中禁止词：${evaluation.matchedBlacklist.map(item => item.keyword).join('、')}）`
+      : ''
     if (currencyMap.has(key)) {
-      return { action: 'click', stop: false, currency: key, currencyName, target: currencyMap.get(key), reason: why, evaluation }
+      return {
+        action: 'click',
+        stop: false,
+        currency: key,
+        currencyName,
+        target: currencyMap.get(key),
+        reason: `${why}${blacklistNote}`,
+        evaluation
+      }
     }
     return {
       action: 'stop',
@@ -437,7 +592,19 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
   if (strategy === 'chaos' || strategy === 'scour_alch') {
     if (rarity === 'normal') return requireCurrency('alchemy', '普通白色卡片，使用点金石升级为稀有')
     if (rarity === 'magic') return requireCurrency('scouring', '魔法蓝色卡片，先使用重铸石还原为普通再点金')
-    if (evaluation.satisfied) return { action: 'stop', stop: true, stopCode: 'matched', reason: '已洗出目标词条', evaluation }
+    if (evaluation.satisfied) {
+      return {
+        action: 'stop',
+        stop: true,
+        stopCode: 'matched',
+        reason: formatMatchedReason(evaluation),
+        matchedGroupId: evaluation.matchedGroupId,
+        matchedGroupName: evaluation.matchedGroupName,
+        matchedTargets: evaluation.matchedTargets,
+        matchedGroups: evaluation.matchedGroups,
+        evaluation
+      }
+    }
     return strategy === 'chaos'
       ? requireCurrency('chaos', '稀有词条未达标，使用混沌石重铸')
       : requireCurrency('scouring', '稀有词条未达标，使用重铸石（重铸+点金循环）')
@@ -446,7 +613,19 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
   if (strategy === 'alteration') {
     if (rarity === 'normal') return requireCurrency('transmutation', '普通白色卡片，使用蜕变石升级为魔法')
     if (rarity === 'rare') return requireCurrency('scouring', '稀有黄色卡片，先使用重铸石还原为普通再蜕变')
-    if (evaluation.satisfied) return { action: 'stop', stop: true, stopCode: 'matched', reason: '已洗出目标词条', evaluation }
+    if (evaluation.satisfied) {
+      return {
+        action: 'stop',
+        stop: true,
+        stopCode: 'matched',
+        reason: formatMatchedReason(evaluation),
+        matchedGroupId: evaluation.matchedGroupId,
+        matchedGroupName: evaluation.matchedGroupName,
+        matchedTargets: evaluation.matchedTargets,
+        matchedGroups: evaluation.matchedGroups,
+        evaluation
+      }
+    }
     if (smartAugment && affixLines.length === 1 && currencyMap.has('augmentation')) {
       return requireCurrency('augmentation', '当前仅 1 条词缀，使用增幅石补词')
     }

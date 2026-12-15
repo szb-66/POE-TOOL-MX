@@ -1,16 +1,31 @@
 <template>
-  <div class="combat-page primary-page primary-page__scroll primary-page__content">
-    <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
+  <div class="combat-page primary-page primary-page--column">
+    <div class="primary-page__tabs">
+      <el-tabs v-model="activeTab" class="combat-tabs">
+        <el-tab-pane name="potion">
+          <template #label>
+            <span class="tab-label">
+              <span>喝药</span>
+              <span v-if="combatStore.active" class="tab-dot" />
+            </span>
+          </template>
+        </el-tab-pane>
+        <el-tab-pane label="回城" name="portal" />
+        <el-tab-pane name="mechanic">
+          <template #label>
+            <span class="tab-label">
+              <span>玩法洗词</span>
+              <span v-if="mechanicRollerStore.running" class="tab-dot" />
+            </span>
+          </template>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
 
-    <el-tabs v-model="activeTab" class="combat-tabs">
-      <el-tab-pane name="potion">
-        <template #label>
-          <span class="tab-label">
-            <span>喝药</span>
-            <span v-if="combatStore.active" class="tab-dot" />
-          </span>
-        </template>
+    <div class="combat-content primary-page__scroll primary-page__content">
+      <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
 
+      <template v-if="activeTab === 'potion'">
         <el-card shadow="never" class="section-card combat-module" data-module="combat-settings">
           <template #header>
             <div class="module-header">
@@ -188,9 +203,9 @@
             </div>
           </div>
         </el-card>
-      </el-tab-pane>
+      </template>
 
-      <el-tab-pane label="回城" name="portal">
+      <template v-else-if="activeTab === 'portal'">
         <el-card shadow="never" class="section-card combat-module" data-module="portal">
           <template #header>
             <div class="module-header">
@@ -236,18 +251,10 @@
             </el-form-item>
           </el-form>
         </el-card>
-      </el-tab-pane>
+      </template>
 
-      <el-tab-pane name="mechanic">
-        <template #label>
-          <span class="tab-label">
-            <span>玩法洗词</span>
-            <span v-if="mechanicRollerStore.running" class="tab-dot" />
-          </span>
-        </template>
-        <MapMechanicRollerTab :input-enabled="combatInputEnabled" />
-      </el-tab-pane>
-    </el-tabs>
+      <MapMechanicRollerTab v-else :input-enabled="combatInputEnabled" />
+    </div>
 
     <PageHelpDrawer :topics="helpTopics" />
   </div>
@@ -530,17 +537,18 @@ async function saveShortcut(key, value) {
 <style scoped lang="less">
 .combat-page {
   height: 100%;
+}
+
+.combat-tabs {
+  width: 100%;
+}
+
+.combat-content {
   overflow-y: auto;
-  padding: 20px;
-  background: var(--bg-secondary);
 }
 
 .server-alert {
   margin-bottom: 14px;
-}
-
-.combat-tabs :deep(.el-tabs__header) {
-  margin-bottom: 16px;
 }
 
 .tab-label {

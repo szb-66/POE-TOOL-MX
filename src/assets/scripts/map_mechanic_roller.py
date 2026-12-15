@@ -156,6 +156,23 @@ def _observation_signature(obs: dict[str, Any], image_bgr: np.ndarray | None = N
     return digest
 
 
+def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
+    evaluation = decision.get("evaluation") or {}
+    return {
+        "action": decision.get("action"),
+        "stop": bool(decision.get("stop")),
+        "stopCode": decision.get("stopCode") or "",
+        "currency": decision.get("currency") or "",
+        "currencyName": decision.get("currencyName") or "",
+        "reason": decision.get("reason") or "",
+        "matchedGroupId": decision.get("matchedGroupId") or evaluation.get("matchedGroupId") or "",
+        "matchedGroupName": decision.get("matchedGroupName") or evaluation.get("matchedGroupName") or "",
+        "matchedTargets": decision.get("matchedTargets") or evaluation.get("matchedTargets") or [],
+        "matchedGroups": decision.get("matchedGroups") or evaluation.get("matchedGroups") or [],
+        "matchedBlacklist": decision.get("matchedBlacklist") or evaluation.get("matchedBlacklist") or [],
+    }
+
+
 def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
     if not obs.get("found"):
         return {"found": False, "metrics": obs.get("metrics") or {}}
@@ -302,14 +319,7 @@ class MapMechanicRollerSession:
         return {
             "success": True,
             "observation": compact,
-            "decision": {
-                "action": decision.get("action"),
-                "stop": bool(decision.get("stop")),
-                "stopCode": decision.get("stopCode") or "",
-                "currency": decision.get("currency") or "",
-                "currencyName": decision.get("currencyName") or "",
-                "reason": decision.get("reason") or "",
-            },
+            "decision": _compact_decision_for_event(decision),
         }
 
     def run_roll(self) -> dict[str, Any]:
@@ -390,19 +400,13 @@ class MapMechanicRollerSession:
                     last_signature = sig
 
                     decision = decide_next_action(obs, self.preset)
+                    compact_decision = _compact_decision_for_event(decision)
                     self.emit(
                         "progress",
                         operations=self.operations,
                         maxOperations=self.max_operations,
                         observation=last_observation,
-                        decision={
-                            "action": decision.get("action"),
-                            "stop": bool(decision.get("stop")),
-                            "stopCode": decision.get("stopCode") or "",
-                            "currency": decision.get("currency") or "",
-                            "currencyName": decision.get("currencyName") or "",
-                            "reason": decision.get("reason") or "",
-                        },
+                        decision=compact_decision,
                     )
 
                     if decision.get("stop"):

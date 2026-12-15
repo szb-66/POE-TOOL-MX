@@ -44,38 +44,99 @@ function makeCurrencies(...keys) {
   }))
 }
 
-test('默认配置内置两套示例方案且校验规则边界正确', () => {
+test('默认配置内置两套多组合示例方案且校验规则边界与旧版迁移正确', () => {
   const cfg = createDefaultMechanicRollerConfig('cn')
   assert.ok(cfg.presets.length >= 2)
   assert.equal(cfg.maxOperations, 100)
   assert.equal(cfg.stopOnMouseMove, true)
+  assert.ok(cfg.presets[0].targetGroups.length >= 2)
+  assert.ok(cfg.presets[1].targetGroups.length >= 2)
   assert.equal(validateMechanicPreset(cfg.presets[0]).isValid, true)
   assert.equal(validateMechanicPreset(cfg.presets[1]).isValid, true)
 
   const invalidEmpty = validateMechanicPreset({
     strategy: 'chaos',
-    matchMode: 'any',
-    targets: [{ enabled: false, keyword: '生成率提高', operator: '>=', value: 80 }]
+    targetGroups: [
+      {
+        name: '组合 1',
+        enabled: true,
+        matchMode: 'any',
+        rules: [{ enabled: false, keyword: '生成率提高', operator: '>=', value: 80 }]
+      }
+    ]
   })
   assert.equal(invalidEmpty.isValid, false)
 
+  const invalidDisabledGroup = validateMechanicPreset({
+    strategy: 'chaos',
+    targetGroups: [
+      {
+        name: '组合 1',
+        enabled: false,
+        matchMode: 'all',
+        rules: [{ enabled: true, keyword: '生成率提高', operator: '>=', value: 80 }]
+      }
+    ]
+  })
+  assert.equal(invalidDisabledGroup.isValid, false)
+
   const invalidAtLeast = validateMechanicPreset({
     strategy: 'chaos',
-    matchMode: 'at_least',
-    minMatches: 3,
-    targets: [
-      { enabled: true, keyword: '生成率提高', operator: '>=', value: 80 },
-      { enabled: true, keyword: '怪物群规模', operator: '>=', value: 30 }
+    targetGroups: [
+      {
+        name: '至少三条',
+        enabled: true,
+        matchMode: 'at_least',
+        minMatches: 3,
+        rules: [
+          { enabled: true, keyword: '生成率提高', operator: '>=', value: 80 },
+          { enabled: true, keyword: '怪物群规模', operator: '>=', value: 30 }
+        ]
+      }
     ]
   })
   assert.equal(invalidAtLeast.isValid, false)
+  assert.match(invalidAtLeast.errors[0], /至少三条/)
 
-  const normalized = normalizeMechanicRollerConfig({ maxOperations: 99999, presets: [] })
-  assert.equal(normalized.maxOperations, 2000)
-  assert.ok(normalized.presets.length >= 2)
+  // 旧版单组 targets / targetRules 自动迁移到 targetGroups
+  const migrated = normalizeMechanicRollerConfig({
+    schemaVersion: 1,
+    maxOperations: 99999,
+    presets: [
+      {
+        id: 'legacy-1',
+        name: '旧方案 targets',
+        strategy: 'chaos',
+        matchMode: 'at_least',
+        minMatches: 2,
+        targets: [
+          { enabled: true, keyword: '生成率提高', operator: '>=', value: 80 },
+          { enabled: true, keyword: '物品稀有度提高', operator: '>=', value: 100 }
+        ],
+        blacklist: [{ enabled: true, keyword: '冰冻' }]
+      },
+      {
+        id: 'legacy-2',
+        name: '旧方案 targetRules',
+        strategy: 'scour_alch',
+        matchMode: 'any',
+        targetRules: [{ enabled: true, keyword: '额外', operator: '>=', value: 4 }]
+      }
+    ]
+  })
+  assert.equal(migrated.maxOperations, 2000)
+  assert.equal(migrated.presets.length, 2)
+  assert.equal(migrated.presets[0].targetGroups.length, 1)
+  assert.equal(migrated.presets[0].targetGroups[0].matchMode, 'at_least')
+  assert.equal(migrated.presets[0].targetGroups[0].minMatches, 2)
+  assert.equal(migrated.presets[0].targetGroups[0].rules.length, 2)
+  assert.equal(migrated.presets[1].targetGroups[0].rules[0].keyword, '额外')
+
+  const fallbackDefaults = normalizeMechanicRollerConfig({ presets: [] })
+  assert.ok(fallbackDefaults.presets.length >= 2)
 })
 
-test('关键词 OCR 容错匹配、数值比较运算符、AND/OR/至少N条与黑名单优先级', () => {
+test('多组合 OR、组合内 AND/OR/至少N条、禁用组合跳过、黑名单一票否决与旧格式兼容', () => {
   const affixes = [
     '神圣动物 生成率提高 85%',
     '神圣动物怪物群规模提高 37%',
@@ -90,42 +151,87 @@ test('关键词 OCR 容错匹配、数值比较运算符、AND/OR/至少N条与�
   assert.equal(matchMechanicRule({ keyword: '怪物群规模', operator: '<', value: 37 }, affixes).matched, false)
   assert.equal(matchMechanicRule({ keyword: 'increased item quantity', operator: '>=', value: 60 }, affixes).matched, true)
 
-  const presetBase = {
+  // 组合 1 不满足（生成率要求 >= 120），组合 2 满足（规模>=35 AND 稀有度>=110）→ 判达标且回显命中组合 2
+  const multiGroupPreset = {
     strategy: 'chaos',
-    targets: [
-      { enabled: true, keyword: '生成率提高', operator: '>=', value: 80 },
-      { enabled: true, keyword: '怪物群规模', operator: '>=', value: 50 },
-      { enabled: true, keyword: '物品稀有度提高', operator: '>=', value: 120 }
+    targetGroups: [
+      {
+        id: 'g-1',
+        name: '超高生成率',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ enabled: true, keyword: '生成率提高', operator: '>=', value: 120 }]
+      },
+      {
+        id: 'g-2',
+        name: '规模+稀有度双高',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 2,
+        rules: [
+          { enabled: true, keyword: '怪物群规模', operator: '>=', value: 35 },
+          { enabled: true, keyword: '物品稀有度提高', operator: '>=', value: 110 }
+        ]
+      }
     ],
     blacklist: []
   }
+  const hitGroup2 = evaluateMechanicAffixes(affixes, multiGroupPreset)
+  assert.equal(hitGroup2.satisfied, true)
+  assert.equal(hitGroup2.matchedGroupId, 'g-2')
+  assert.equal(hitGroup2.matchedGroupName, '规模+稀有度双高')
+  assert.equal(hitGroup2.matchedTargets.length, 2)
+  assert.equal(hitGroup2.matchedGroups.length, 1)
 
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'any' }).satisfied, true)
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'all' }).satisfied, false)
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'at_least', minMatches: 2 }).satisfied, true)
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'at_least', minMatches: 3 }).satisfied, false)
-
-  // 命中已启用黑名单立即不达标
-  const withBan = {
-    ...presetBase,
-    matchMode: 'any',
-    blacklist: [{ enabled: true, keyword: '物品稀有度' }]
+  // 禁用组合即使内部词条全满足也必须跳过
+  const disabledGroupPreset = {
+    strategy: 'chaos',
+    targetGroups: [
+      { ...multiGroupPreset.targetGroups[0] },
+      { ...multiGroupPreset.targetGroups[1], enabled: false }
+    ],
+    blacklist: []
   }
-  const banEval = evaluateMechanicAffixes(affixes, withBan)
+  assert.equal(evaluateMechanicAffixes(affixes, disabledGroupPreset).satisfied, false)
+
+  // 组合内部支持 any / all / at_least
+  const singleGroupRules = [
+    { enabled: true, keyword: '生成率提高', operator: '>=', value: 80 },
+    { enabled: true, keyword: '怪物群规模', operator: '>=', value: 50 },
+    { enabled: true, keyword: '物品稀有度提高', operator: '>=', value: 120 }
+  ]
+  const mkSingle = (matchMode, minMatches = 1) => ({
+    strategy: 'chaos',
+    targetGroups: [{ id: 'g-mode', name: '单组测试', enabled: true, matchMode, minMatches, rules: singleGroupRules }],
+    blacklist: []
+  })
+  assert.equal(evaluateMechanicAffixes(affixes, mkSingle('any')).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(affixes, mkSingle('all')).satisfied, false)
+  assert.equal(evaluateMechanicAffixes(affixes, mkSingle('at_least', 2)).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(affixes, mkSingle('at_least', 3)).satisfied, false)
+
+  // 旧版单组输入直接传入 evaluateMechanicAffixes 仍向后兼容
+  assert.equal(evaluateMechanicAffixes(affixes, { strategy: 'chaos', matchMode: 'at_least', minMatches: 2, targets: singleGroupRules }).satisfied, true)
+
+  // 全局黑名单拥有一票否决权（即使目标组合已满足）
+  const banEval = evaluateMechanicAffixes(affixes, {
+    ...multiGroupPreset,
+    blacklist: [{ enabled: true, keyword: '物品稀有度' }]
+  })
   assert.equal(banEval.satisfied, false)
   assert.equal(banEval.reason, 'blacklist_hit')
+  assert.equal(banEval.matchedBlacklist.length, 1)
 
   // 关闭的黑名单不拦截
-  const withDisabledBan = {
-    ...presetBase,
-    matchMode: 'any',
+  assert.equal(evaluateMechanicAffixes(affixes, {
+    ...multiGroupPreset,
     blacklist: [{ enabled: false, keyword: '物品稀有度' }]
-  }
-  assert.equal(evaluateMechanicAffixes(affixes, withDisabledBan).satisfied, true)
+  }).satisfied, true)
 
   // 未鉴定与普通白色永不判定达标
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'any' }, { unidentified: true }).satisfied, false)
-  assert.equal(evaluateMechanicAffixes(affixes, { ...presetBase, matchMode: 'any' }, { rarity: 'normal' }).satisfied, false)
+  assert.equal(evaluateMechanicAffixes(affixes, multiGroupPreset, { unidentified: true }).satisfied, false)
+  assert.equal(evaluateMechanicAffixes(affixes, multiGroupPreset, { rarity: 'normal' }).satisfied, false)
 })
 
 test('全 3 种策略流转、未鉴定优先、智能增幅、已腐化/传奇与缺通货精准停止', () => {
@@ -162,11 +268,15 @@ test('全 3 种策略流转、未鉴定优先、智能增幅、已腐化/传奇�
   assert.equal(missingWisdom.stopCode, 'missing_currency')
   assert.match(missingWisdom.reason, /知识卷轴/)
 
-  // 3. 混沌洗：白→点金，蓝→重铸，黄未达标→混沌，黄达标→停
+  // 3. 混沌洗：白→点金，蓝→重铸，黄未达标→混沌，黄达标→停（并携带命中组合名与词条）
   assert.equal(decideMechanicNextAction({ found: true, rarity: 'normal', affixLines: [], currencies: makeCurrencies('alchemy') }, targetPreset('chaos')).currency, 'alchemy')
   assert.equal(decideMechanicNextAction({ found: true, rarity: 'magic', affixLines: ['生成率提高 20%'], currencies: makeCurrencies('scouring', 'alteration') }, targetPreset('chaos')).currency, 'scouring')
   assert.equal(decideMechanicNextAction({ found: true, rarity: 'rare', affixLines: ['生成率提高 20%'], currencies: makeCurrencies('chaos', 'scouring') }, targetPreset('chaos')).currency, 'chaos')
-  assert.equal(decideMechanicNextAction({ found: true, rarity: 'rare', affixLines: ['生成率提高 85%'], currencies: makeCurrencies('chaos', 'scouring') }, targetPreset('chaos')).stopCode, 'matched')
+  const matchedDecision = decideMechanicNextAction({ found: true, rarity: 'rare', affixLines: ['生成率提高 85%'], currencies: makeCurrencies('chaos', 'scouring') }, targetPreset('chaos'))
+  assert.equal(matchedDecision.stopCode, 'matched')
+  assert.equal(matchedDecision.matchedGroupName, '组合 1')
+  assert.equal(matchedDecision.matchedTargets.length, 1)
+  assert.match(matchedDecision.reason, /组合 1/)
 
   // 4. 重铸+点金洗：黄未达标→重铸
   assert.equal(decideMechanicNextAction({ found: true, rarity: 'rare', affixLines: ['生成率提高 20%'], currencies: makeCurrencies('chaos', 'scouring') }, targetPreset('scour_alch')).currency, 'scouring')
@@ -303,8 +413,12 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   const hostPy = readRepo('src/assets/elevated-automation-host/host.py')
   assert.match(hostPy, /"combat\.mechanic-roll":\s*OperationSpec\("map_mechanic_roller\.py"/)
 
-  // 页面三 Tab 结构保持向后兼容
+  // 页面三 Tab 对齐项目统一页签布局且保持向后兼容
   const combatView = readRepo('src/domains/combat/CombatView.vue')
+  assert.match(combatView, /primary-page--column/)
+  assert.match(combatView, /primary-page__tabs/)
+  assert.match(combatView, /primary-page__scroll/)
+  assert.match(combatView, /primary-page__content/)
   assert.match(combatView, /<el-tabs/)
   assert.match(combatView, /name="potion"/)
   assert.match(combatView, /name="portal"/)
@@ -341,10 +455,24 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
 
   const created = store.createPreset('测试强盗箱')
   assert.equal(store.activePreset.id, created.id)
+  assert.equal(store.activePreset.targetGroups.length, 1)
   assert.equal(store.renamePreset(created.id, '改名强盗箱'), true)
   assert.equal(store.activePreset.name, '改名强盗箱')
 
-  store.addTargetRule(created.id)
+  const g2 = store.addTargetGroup(created.id, '双词组合')
+  assert.equal(store.activePreset.targetGroups.length, 2)
+  assert.equal(g2.name, '双词组合')
+  store.addRuleToGroup(g2.id, created.id)
+  assert.equal(store.activePreset.targetGroups[1].rules.length, 2)
+  assert.equal(store.removeRuleFromGroup(g2.id, 1, created.id), true)
+  assert.equal(store.activePreset.targetGroups[1].rules.length, 1)
+
+  const gCopy = store.duplicateTargetGroup(g2.id, created.id)
+  assert.equal(store.activePreset.targetGroups.length, 3)
+  assert.match(gCopy.name, /副本/)
+  assert.equal(store.removeTargetGroup(2, created.id), true)
+  assert.equal(store.activePreset.targetGroups.length, 2)
+
   store.addBlacklistRule(created.id)
   assert.ok(storageMap.has(MAP_MECHANIC_ROLLER_STORAGE_KEY))
   assert.equal(store.deletePreset(created.id), true)
@@ -399,12 +527,61 @@ assert sess_mouse._user_moved_mouse() is False
 cursor[0] += 60  # 用户大幅移动立即触发
 assert sess_mouse._user_moved_mouse() is True
 
-# 5. Python 侧全策略决策一致性
+# 5. Python 侧全策略与多组合匹配一致性
 obs_unid = {"found": True, "rarity": "rare", "unidentified": True, "corrupted": False, "affixLines": [], "currencies": [{"key": "wisdom", "name": "知识卷轴", "center": {"x": 100, "y": 200}}]}
 assert mmv.decide_next_action(obs_unid, {"strategy": "chaos"})["currency"] == "wisdom"
 
 obs_magic_1 = {"found": True, "rarity": "magic", "unidentified": False, "corrupted": False, "affixLines": ["怪物群规模提高 20%"], "currencies": [{"key": "augmentation", "name": "增幅石", "center": {"x": 1, "y": 2}}, {"key": "alteration", "name": "改造石", "center": {"x": 3, "y": 4}}]}
 assert mmv.decide_next_action(obs_magic_1, {"strategy": "alteration", "smartAugment": True, "matchMode": "any", "targets": [{"enabled": True, "keyword": "生成率提高", "operator": ">=", "value": 80}]})["currency"] == "augmentation"
+
+# 6. Python 侧多组合 OR、禁用组合跳过、组合内 at_least、黑名单否决与旧配置兼容
+sample_affixes = [
+    "神圣动物生成率提高85%",
+    "神圣动物怪物群规模提高37%",
+    "神圣动物的物品稀有度提高124%",
+]
+multi_preset = {
+    "strategy": "chaos",
+    "targetGroups": [
+        {"id": "g1", "name": "高生成率", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "生成率提高", "operator": ">=", "value": 120}]},
+        {"id": "g2", "name": "规模+稀有度", "enabled": True, "matchMode": "all", "rules": [
+            {"enabled": True, "keyword": "怪物群规模", "operator": ">=", "value": 35},
+            {"enabled": True, "keyword": "物品稀有度", "operator": ">=", "value": 110},
+        ]},
+    ],
+    "blacklist": [],
+}
+obs_rare = {"found": True, "rarity": "rare", "unidentified": False, "corrupted": False, "affixLines": sample_affixes, "currencies": [{"key": "chaos", "name": "混沌石", "center": {"x": 50, "y": 60}}]}
+dec_hit = mmv.decide_next_action(obs_rare, multi_preset)
+assert dec_hit["stopCode"] == "matched", dec_hit
+assert dec_hit["matchedGroupName"] == "规模+稀有度", dec_hit
+assert len(dec_hit["matchedTargets"]) == 2, dec_hit
+
+# 禁用组合跳过
+disabled_preset = {
+    "strategy": "chaos",
+    "targetGroups": [
+        multi_preset["targetGroups"][0],
+        {**multi_preset["targetGroups"][1], "enabled": False},
+    ],
+    "blacklist": [],
+}
+dec_disabled = mmv.decide_next_action(obs_rare, disabled_preset)
+assert dec_disabled["action"] == "click" and dec_disabled["currency"] == "chaos", dec_disabled
+
+# 黑名单一票否决
+ban_preset = {**multi_preset, "blacklist": [{"enabled": True, "keyword": "物品稀有度"}]}
+dec_ban = mmv.decide_next_action(obs_rare, ban_preset)
+assert dec_ban["action"] == "click" and dec_ban["currency"] == "chaos", dec_ban
+assert len(dec_ban["matchedBlacklist"]) == 1, dec_ban
+
+# 旧版 targetRules 兼容
+legacy_eval = mmv.evaluate_affix_rules(sample_affixes, {"matchMode": "at_least", "minMatches": 2, "targetRules": [
+    {"enabled": True, "keyword": "生成率提高", "operator": ">=", "value": 80},
+    {"enabled": True, "keyword": "怪物群规模", "operator": ">=", "value": 35},
+    {"enabled": True, "keyword": "不存在", "operator": "none"},
+]})
+assert legacy_eval["satisfied"] is True, legacy_eval
 
 print("PY_MECHANIC_TESTS_OK")
 `
