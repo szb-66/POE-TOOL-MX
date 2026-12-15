@@ -9,8 +9,19 @@
       </div>
     </div>
 
-    <img v-if="templatePath" :src="previewUrl" class="template-capture-field__preview" />
-    <el-empty v-else description="尚未配置模板" :image-size="48" />
+    <img
+      v-if="previewUrl && !previewLoadFailed"
+      :src="previewUrl"
+      :alt="`${label}预览`"
+      class="template-capture-field__preview"
+      @load="previewLoadFailed = false"
+      @error="previewLoadFailed = true"
+    />
+    <el-empty
+      v-else
+      :description="previewLoadFailed ? '模板图片加载失败，请重新框选' : '尚未配置模板'"
+      :image-size="48"
+    />
 
     <div class="template-capture-field__region">
       <el-input-number
@@ -26,9 +37,10 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
+import { resolveTemplatePreviewUrl } from './templatePreviewUrl.js'
 
 const props = defineProps({
   type: { type: String, required: true },
@@ -36,20 +48,33 @@ const props = defineProps({
   label: { type: String, required: true }
 })
 
+const CAPTURE_KEYS = Object.freeze({
+  stashTitle: 'stashCapture',
+  inventoryTitle: 'inventoryCapture',
+  junfengRewardTitle: 'junfengRewardCapture',
+  allflameReceiverTitle: 'allflameReceiverCapture'
+})
+
 const emit = defineEmits(['configured'])
 const store = useInterfaceDetectionStore()
 const capturing = ref(false)
 const version = ref('')
+const previewLoadFailed = ref(false)
 const regionKeys = ['left', 'top', 'right', 'bottom']
 const templatePath = computed(() => store.templates[props.type] || '')
 const region = computed(() => store.templates[props.regionKey] || {})
+const captureMetadata = computed(() => {
+  const key = CAPTURE_KEYS[props.type]
+  return key ? store.templates[key] : null
+})
 const configured = computed(() => Boolean(templatePath.value) &&
   Number(region.value.right) > Number(region.value.left) &&
   Number(region.value.bottom) > Number(region.value.top))
-const previewUrl = computed(() => {
-  const path = templatePath.value
-  const url = path.startsWith('file:') ? path : `file:///${path.replace(/\\/g, '/')}`
-  return version.value ? `${url}?v=${encodeURIComponent(version.value)}` : url
+const cacheVersion = computed(() => [captureMetadata.value?.capturedAt, version.value].filter(Boolean).join('-'))
+const previewUrl = computed(() => resolveTemplatePreviewUrl(templatePath.value, { version: cacheVersion.value }))
+
+watch(previewUrl, () => {
+  previewLoadFailed.value = false
 })
 
 const BAG_TEMPLATE_TYPES = new Set(['stashTitle', 'inventoryTitle', 'allflameReceiverTitle'])
