@@ -3,14 +3,37 @@ import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 import { isPoeCnAllowedUrl, requestPoeCnJson } from './http.js'
 import { lockWindowTitle } from '../window/createAppWindow.js'
 
+const LOGIN_ROUTE_PATTERN = /^\/(?:login|logout|user\/login|create-account|recover-account)(?:\/|$)/i
 
-function profileSummary(payload, mode) {
+function serverCookieHosts(server) {
+  const hostname = new URL(server.origin).hostname.toLowerCase()
+  return hostname.startsWith('www.') ? [hostname, hostname.slice(4)] : [hostname]
+}
+
+export function isMatchingServerCookieDomain(cookieDomain, server = getServer()) {
+  const normalized = String(cookieDomain || '').replace(/^\./, '').toLowerCase()
+  if (!normalized) return false
+  return serverCookieHosts(server).includes(normalized)
+}
+
+export function shouldValidateWebLoginNavigation(value, server = getServer()) {
+  try {
+    const url = new URL(String(value || ''))
+    if (url.protocol !== 'https:') return false
+    if (!serverCookieHosts(server).includes(url.hostname.toLowerCase())) return false
+    return !LOGIN_ROUTE_PATTERN.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+function profileSummary(payload, mode, serverLabel = '官网') {
   const profile = payload?.profile || payload
   const accountName = String(
     profile?.name || profile?.accountName || profile?.account || profile?.uuid || ''
   ).trim()
   if (!accountName) {
-    throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '国服账号资料缺少可识别的账号名')
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${serverLabel}账号资料缺少可识别的账号名`)
   }
   return { authenticated: true, mode, accountName }
 }
@@ -25,8 +48,10 @@ export class PoeCnAuthService {
     this.status = { authenticated: false, mode: null, accountName: '' }
     this.loginWindow = null
     this.loginCookieListener = null
+    this.loginWebContentsListeners = []
     this.loginValidationTimer = null
     this.loginValidation = null
+    this.loginValidationRetrigger = false
     this.webLoginGeneration = 0
     this.cacheClearers = new Set()
     this.statusListeners = new Set()
@@ -69,7 +94,7 @@ export class PoeCnAuthService {
 
   async validate(mode = this.status.mode || 'session') {
     const profile = await requestPoeCnJson(this.session, `${this.server.origin}/api/profile`)
-    return this.setStatus(profileSummary(profile, mode))
+    return this.setStatus(profileSummary(profile, mode, this.server.label))
   }
 
   async restore() {
@@ -80,11 +105,26 @@ export class PoeCnAuthService {
     }
   }
 
+  async clearServerSessionCookies() {
+    if (typeof this.session?.cookies?.get !== 'function' || typeof this.session?.cookies?.remove !== 'function') {
+      return
+    }
+    const existing = await this.session.cookies.get({ name: 'POESESSID' })
+    for (const cookie of existing || []) {
+      if (!isMatchingServerCookieDomain(cookie?.domain, this.server)) continue
+      const host = String(cookie.domain || '').replace(/^\./, '')
+      if (!host) continue
+      const cookieUrl = `https://${host}${cookie.path || '/'}`
+      await this.session.cookies.remove(cookieUrl, cookie.name).catch(() => {})
+    }
+  }
+
   async setSessionToken(token) {
     const value = String(token || '').trim()
     if (!/^[a-zA-Z0-9_-]{16,256}$/.test(value)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, 'POESESSID 格式无效')
     }
+    await this.clearServerSessionCookies()
     await this.session.cookies.set({
       url: this.server.origin,
       name: 'POESESSID',
@@ -108,48 +148,94 @@ export class PoeCnAuthService {
       clearTimeout(this.loginValidationTimer)
       this.loginValidationTimer = null
     }
+    this.loginValidationRetrigger = false
     if (this.loginCookieListener) {
       this.session.cookies.removeListener?.('changed', this.loginCookieListener)
       this.loginCookieListener = null
     }
+    if (this.loginWebContentsListeners.length) {
+      for (const { webContents, event, listener } of this.loginWebContentsListeners) {
+        webContents?.removeListener?.(event, listener)
+      }
+      this.loginWebContentsListeners = []
+    }
+  }
+
+  scheduleWebLoginValidation(window) {
+    if (this.loginWindow !== window || window.isDestroyed()) return
+    if (this.loginValidation?.generation === this.webLoginGeneration) {
+      this.loginValidationRetrigger = true
+      return
+    }
+    if (this.loginValidationTimer) clearTimeout(this.loginValidationTimer)
+    this.loginValidationTimer = setTimeout(() => {
+      this.loginValidationTimer = null
+      void this.finishWebLogin().catch(() => {
+        // 登录页面可能分多次写入 Cookie 或重定向；只有资料验证成功才自动关闭窗口。
+      })
+    }, this.webLoginDebounceMs)
   }
 
   watchWebLoginCookies(window) {
     this.cleanupWebLoginWatcher()
     this.loginCookieListener = (_event, cookie, _cause, removed) => {
-      const domain = String(cookie?.domain || '').replace(/^\./, '').toLowerCase()
       if (
         removed ||
         cookie?.name !== 'POESESSID' ||
-        domain !== new URL(this.server.origin).hostname ||
+        !isMatchingServerCookieDomain(cookie?.domain, this.server) ||
         this.loginWindow !== window ||
         window.isDestroyed()
       ) return
-      if (this.loginValidationTimer) clearTimeout(this.loginValidationTimer)
-      this.loginValidationTimer = setTimeout(() => {
-        this.loginValidationTimer = null
-        void this.finishWebLogin().catch(() => {
-          // 登录页面可能分多次写入 Cookie；只有资料验证成功才自动关闭窗口。
-        })
-      }, this.webLoginDebounceMs)
+      this.scheduleWebLoginValidation(window)
     }
     this.session.cookies.on?.('changed', this.loginCookieListener)
+
+    const webContents = window.webContents
+    if (webContents?.on) {
+      const bindNavListener = (event, listener) => {
+        webContents.on(event, listener)
+        this.loginWebContentsListeners.push({ webContents, event, listener })
+      }
+      const handleNavUrl = (url, isMainFrame = true) => {
+        if (isMainFrame === false) return
+        if (this.loginWindow !== window || window.isDestroyed()) return
+        if (!shouldValidateWebLoginNavigation(url, this.server)) return
+        this.scheduleWebLoginValidation(window)
+      }
+      bindNavListener('did-navigate', (_event, url) => handleNavUrl(url, true))
+      bindNavListener('did-navigate-in-page', (_event, url, isMainFrame) => handleNavUrl(url, isMainFrame))
+      bindNavListener('did-redirect-navigation', (_event, url, _isInPlace, isMainFrame) => handleNavUrl(url, isMainFrame))
+      bindNavListener('did-finish-load', () => handleNavUrl(webContents.getURL?.(), true))
+    }
   }
 
   finishWebLogin() {
     const generation = this.webLoginGeneration
     if (this.loginValidation?.generation === generation) return this.loginValidation.promise
+    this.loginValidationRetrigger = false
     const validation = { generation, promise: null }
+    let succeeded = false
     validation.promise = (async () => {
       const profile = await requestPoeCnJson(this.session, `${this.server.origin}/api/profile`)
       if (generation !== this.webLoginGeneration) throw new DOMException('网页登录验证已取消', 'AbortError')
-      const result = this.setStatus(profileSummary(profile, 'web'))
+      const result = this.setStatus(profileSummary(profile, 'web', this.server.label))
+      succeeded = true
       this.cleanupWebLoginWatcher()
       const window = this.loginWindow
       if (window && !window.isDestroyed()) window.close()
       return result
     })().finally(() => {
       if (this.loginValidation === validation) this.loginValidation = null
+      if (
+        !succeeded &&
+        this.loginValidationRetrigger &&
+        generation === this.webLoginGeneration &&
+        this.loginWindow &&
+        !this.loginWindow.isDestroyed()
+      ) {
+        this.loginValidationRetrigger = false
+        this.scheduleWebLoginValidation(this.loginWindow)
+      }
     })
     this.loginValidation = validation
     return validation.promise
@@ -222,6 +308,7 @@ export class PoeCnAuthService {
       origin: this.server.origin,
       storages: ['cookies', 'localstorage', 'cachestorage', 'serviceworkers']
     })
+    await this.clearServerSessionCookies()
     await this.session.clearCache()
     return this.getStatus()
   }

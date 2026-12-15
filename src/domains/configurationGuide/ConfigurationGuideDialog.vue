@@ -69,7 +69,7 @@
             v-else
             icon="success"
             title="当前操作需要的配置已完成"
-            sub-title="点击下方按钮重新校验并继续。"
+            :sub-title="store.completeSubtitle"
           />
         </section>
       </div>
@@ -90,12 +90,13 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, watch } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { useConfigurationGuideStore } from './configurationGuideStore.js'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePresetStore } from '@/stores/preset'
+import { usePoeAccountStore } from '@/stores/poeAccount'
 import { getActiveMapRollingConfig } from '@/utils/mapPresetMigration'
 import {
   collectCraftingConfigurationIssues,
@@ -109,7 +110,26 @@ const ConfigurationIssueEditor = defineAsyncComponent(() => import('./Configurat
 const store = useConfigurationGuideStore()
 const settings = useSettingsStore()
 const presets = usePresetStore()
+const account = usePoeAccountStore()
 let removeGuideRequestListener = null
+
+watch(
+  () => [store.visible, account.status.authenticated, account.status.accountName, account.settings.league],
+  ([visible, authenticated, accountName, league], [prevVisible, prevAuthenticated, prevAccountName, prevLeague]) => {
+    if (!visible) return
+    const authChanged = authenticated !== prevAuthenticated || accountName !== prevAccountName
+    const leagueChanged = league !== prevLeague
+    if (!prevVisible && !authChanged && !leagueChanged) return
+    if (authChanged) {
+      if (authenticated) store.markIssueConfigured('account.poe-cn')
+      else store.refresh()
+    }
+    if (leagueChanged) {
+      if (league) store.markIssueConfigured('account.league')
+      else store.refresh()
+    }
+  }
+)
 const activeIssue = computed(() => (
   store.issues.find(issue => issue.id === store.focusedIssueId) || store.issues[0] || null
 ))

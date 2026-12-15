@@ -12,7 +12,20 @@ function retryAfterSeconds(headers) {
 }
 
 export async function requestPoeCnJson(session, url, { signal, headers = {}, method = 'GET', body } = {}) {
-  const serverLabel = Object.values(SERVERS).find(server => server.origin === new URL(url).origin)?.label || '官网'
+  const origin = new URL(url).origin
+  const matchedServer = Object.values(SERVERS).find(server => server.origin === origin)
+  const serverLabel = matchedServer?.label || '官网'
+  const defaultHeaders = {
+    Accept: 'application/json',
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+    // 国际服登录后 Cloudflare cf_clearance Cookie 绑定浏览器登录窗口的 Chromium User-Agent，
+    // 不能覆写为自定义 OAuth UA，否则 session.fetch 会被 Cloudflare 403 拦截。
+    ...(matchedServer?.id === 'international'
+      ? {}
+      : { 'User-Agent': 'OAuth exile-helper/1.0.0 (contact: local-desktop-app)' }),
+    ...headers
+  }
   let response
   try {
     response = await session.fetch(url, {
@@ -20,13 +33,7 @@ export async function requestPoeCnJson(session, url, { signal, headers = {}, met
       ...(body === undefined ? {} : { body }),
       cache: 'no-store',
       signal: signal || AbortSignal.timeout(15000),
-      headers: {
-        Accept: 'application/json',
-        'Cache-Control': 'no-cache',
-        Pragma: 'no-cache',
-        'User-Agent': 'OAuth exile-helper/1.0.0 (contact: local-desktop-app)',
-        ...headers
-      }
+      headers: defaultHeaders
     })
   } catch (error) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${serverLabel}网站：${error.message}`)
@@ -68,7 +75,15 @@ export function isPoeCnAllowedUrl(value, server = getServer()) {
     const url = new URL(value)
     if (url.protocol !== 'https:') return false
     const hostname = url.hostname.toLowerCase()
-    if (server.id === 'international') return ['www.pathofexile.com', 'pathofexile.com', 'steamcommunity.com', 'www.epicgames.com'].includes(hostname)
+    if (server.id === 'international') {
+      return hostname === 'pathofexile.com' ||
+        hostname.endsWith('.pathofexile.com') ||
+        hostname === 'steamcommunity.com' ||
+        hostname.endsWith('.steamcommunity.com') ||
+        hostname === 'login.steampowered.com' ||
+        hostname === 'epicgames.com' ||
+        hostname.endsWith('.epicgames.com')
+    }
     return hostname === 'poe.game.qq.com' ||
       hostname === 'poecdn.game.qq.com' ||
       hostname === 'qq.com' ||

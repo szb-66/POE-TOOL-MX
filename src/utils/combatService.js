@@ -341,9 +341,10 @@ export async function executePortalAssist({ configurationGuideBypass = false } =
         moduleId: CONFIGURATION_MODULES.combat,
         actionId: CONFIGURATION_ACTIONS.portal,
         title: '完成一键回城配置',
-        actionLabel: '执行回城',
-        collect: () => collectCombatConfiguration(CONFIGURATION_ACTIONS.portal),
-        execute: () => executePortalAssist({ configurationGuideBypass: true })
+        continueLabel: '完成',
+        completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏后按快捷键触发一键回城。',
+        closeOnly: true,
+        collect: () => collectCombatConfiguration(CONFIGURATION_ACTIONS.portal)
       })
     }
   }

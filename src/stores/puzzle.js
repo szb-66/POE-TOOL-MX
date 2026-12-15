@@ -425,9 +425,10 @@ export const usePuzzleStore = defineStore('puzzle', () => {
           moduleId: CONFIGURATION_MODULES.puzzle,
           actionId: CONFIGURATION_ACTIONS.analyze,
           title: '完成海图识别配置',
-          actionLabel: '开始识别',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.analyze, analysisPages),
-          execute: () => analyze({ page, configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开碎片仓库界面后再开始识别。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.analyze, analysisPages)
         })
       }
     }
@@ -526,9 +527,10 @@ export const usePuzzleStore = defineStore('puzzle', () => {
           moduleId: CONFIGURATION_MODULES.puzzle,
           actionId: CONFIGURATION_ACTIONS.border,
           title: '完成海图边缘识别配置',
-          actionLabel: '开始识别',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.border),
-          execute: () => probeBorderMods({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开海图界面后再开始识别。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.border)
         })
       }
     }
@@ -758,9 +760,10 @@ export const usePuzzleStore = defineStore('puzzle', () => {
           moduleId: CONFIGURATION_MODULES.puzzle,
           actionId: CONFIGURATION_ACTIONS.autoPlace,
           title: '完成海图自动摆放配置',
-          actionLabel: '开始摆放',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.autoPlace),
-          execute: () => startAutoPlacement(timing, { configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开海图与碎片仓库界面后再开始摆放。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.autoPlace)
         })
       }
     }

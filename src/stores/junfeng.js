@@ -114,9 +114,10 @@ export const useJunfengStore = defineStore('junfeng', () => {
           moduleId: CONFIGURATION_MODULES.junfeng,
           actionId: CONFIGURATION_ACTIONS.capture,
           title: '完成君锋镇识别配置',
-          actionLabel: '运行预览',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture),
-          execute: () => runPreview({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇奖励界面后再运行检测预览。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture)
         })
       }
     }
@@ -146,9 +147,10 @@ export const useJunfengStore = defineStore('junfeng', () => {
           moduleId: CONFIGURATION_MODULES.junfeng,
           actionId: CONFIGURATION_ACTIONS.start,
           title: '完成君锋镇配置',
-          actionLabel: '开始拾取',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start),
-          execute: () => start({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇奖励界面后再开始拾取。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start)
         })
       }
     }

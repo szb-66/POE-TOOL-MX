@@ -632,9 +632,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           moduleId: CONFIGURATION_MODULES.items,
           actionId: CONFIGURATION_ACTIONS.start,
           title: kind === 'essence' ? '完成精华制作校准' : kind === 'harvest' ? '完成花园工艺校准' : '完成物品制作校准',
-          actionLabel: '开始制作',
-          collect: collectItemsGuideIssues,
-          execute: () => startCrafting({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '校准已完成，点击“完成”关闭弹窗，准备好游戏界面后再开始制作。',
+          closeOnly: true,
+          collect: collectItemsGuideIssues
         })
       }
       return router.push('/items')
@@ -652,9 +653,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           moduleId: CONFIGURATION_MODULES.map,
           actionId: CONFIGURATION_ACTIONS.start,
           title: activeMapConfig.value.targetKind === 'heist' ? '完成契约蓝图校准' : '完成地图洗练校准',
-          actionLabel: '开始洗练',
-          collect,
-          execute: () => startMapRolling({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '校准已完成，点击“完成”关闭弹窗，准备好游戏界面后再开始洗练。',
+          closeOnly: true,
+          collect
         })
       }
       return router.push('/map')

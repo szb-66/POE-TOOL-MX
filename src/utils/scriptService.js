@@ -350,13 +350,10 @@ async function startGeneralCrafting({
         moduleId: CONFIGURATION_MODULES.items,
         actionId: CONFIGURATION_ACTIONS.start,
         title: '完成背包批量制作配置',
-        actionLabel: '开始批量制作',
-        collect: collectBatchPrerequisites,
-        execute: () => startCrafting({
-          craftingKind,
-          forceInitialCheck, usageSessionId, continueCurrencyUsage,
-          configurationGuideBypass: true
-        })
+        continueLabel: '完成',
+        completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏准备好背包与通货页后再开始制作。',
+        closeOnly: true,
+        collect: collectBatchPrerequisites
       })
     }
   }
@@ -421,17 +418,10 @@ async function startGeneralCrafting({
       moduleId: CONFIGURATION_MODULES.items,
       actionId: CONFIGURATION_ACTIONS.start,
       title: '完成物品制作配置',
-      actionLabel: '开始制作',
-      collect: collectConfiguration,
-      execute: () => startCrafting({
-        craftingKind,
-        forceInitialCheck,
-        usageSessionId,
-        continueCurrencyUsage,
-        configurationGuideBypass: true,
-        singleItemOnly,
-        batchRecovery
-      })
+      continueLabel: '完成',
+      completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏准备好装备与通货页后再开始制作。',
+      closeOnly: true,
+      collect: collectConfiguration
     })
   }
 
@@ -602,15 +592,10 @@ export async function startMapRolling({
       moduleId: CONFIGURATION_MODULES.map,
       actionId: CONFIGURATION_ACTIONS.start,
       title: targetKind === 'heist' ? '完成契约蓝图配置' : targetKind === 'chart' ? '完成航海海图配置' : '完成地图制作配置',
-      actionLabel: '开始制作',
-      collect: collectConfiguration,
-      execute: () => startMapRolling({
-        targetKind: explicitTargetKind,
-        recovery,
-        usageSessionId,
-        continueCurrencyUsage,
-        configurationGuideBypass: true
-      })
+      continueLabel: '完成',
+      completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏准备好背包与通货页后再开始制作。',
+      closeOnly: true,
+      collect: collectConfiguration
     })
   }
   if (!mapConfig) {

@@ -320,9 +320,10 @@ export const useChaosRecipeStore = defineStore('chaosRecipe', () => {
           moduleId: CONFIGURATION_MODULES.shop,
           actionId: CONFIGURATION_ACTIONS.start,
           title: '完成商城配方取件配置',
-          actionLabel: '开始取件',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start),
-          execute: () => startAutomation(runtime, { configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开仓库界面后再开始取件。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start)
         })
       }
     }

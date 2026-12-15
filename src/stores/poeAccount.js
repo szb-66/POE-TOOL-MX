@@ -148,8 +148,12 @@ export const usePoeAccountStore = defineStore('poeAccount', () => {
   function listenStatus() {
     return electronApi.poeAccount.onStatusChanged((nextStatus) => {
       const wasAuthenticated = status.value.authenticated
+      const previousAccountName = status.value.accountName
       applyStatus(nextStatus)
-      if (!wasAuthenticated && status.value.authenticated) {
+      if (
+        status.value.authenticated &&
+        (!wasAuthenticated || previousAccountName !== status.value.accountName || leagues.value.length === 0)
+      ) {
         void loadLeagues().catch((caught) => { error.value = caught })
       }
     })

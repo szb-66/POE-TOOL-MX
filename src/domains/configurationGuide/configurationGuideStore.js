@@ -32,9 +32,18 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
   const remainingCount = computed(() => issues.value.filter(item => item.blocking).length)
   const completedCount = computed(() => Math.max(0, totalCount.value - remainingCount.value))
   const canContinue = computed(() => visible.value && !busy.value && remainingCount.value === 0)
-  const continueLabel = computed(() => request.value?.returnToSource
-    ? '配置完成，返回浮窗'
-    : `配置完成并${request.value?.actionLabel || '继续'}`)
+  const continueLabel = computed(() => {
+    if (request.value?.continueLabel) return request.value.continueLabel
+    if (request.value?.closeOnly) return '完成'
+    return request.value?.returnToSource
+      ? '配置完成，返回浮窗'
+      : `配置完成并${request.value?.actionLabel || '继续'}`
+  })
+  const completeSubtitle = computed(() => {
+    if (request.value?.completeSubtitle) return request.value.completeSubtitle
+    if (request.value?.closeOnly) return '点击下方“完成”关闭弹窗，回到游戏后再触发操作。'
+    return '点击下方按钮重新校验并继续。'
+  })
 
   function remember(nextIssues) {
     const byId = new Map(issueHistory.value.map(item => [item.id, item]))
@@ -65,9 +74,10 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
       return { success: false, configurationRequired: true, alreadyOpen: true, issues: [...issues.value] }
     }
     const forced = (options.forcedIssues || []).map(createConfigurationIssue)
+    const closeOnly = Boolean(options.closeOnly)
     pending = {
       collect: typeof options.collect === 'function' ? options.collect : () => createConfigurationCheck([]),
-      execute: typeof options.execute === 'function' ? options.execute : null,
+      execute: !closeOnly && typeof options.execute === 'function' ? options.execute : null,
       onComplete: typeof options.onComplete === 'function' ? options.onComplete : null,
       onCancel: typeof options.onCancel === 'function' ? options.onCancel : null,
       forcedIssues: forced
@@ -79,16 +89,28 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
       actionId: safeLabel(options.actionId, 'start'),
       title: safeLabel(options.title, '完成自动化配置'),
       actionLabel: safeLabel(options.actionLabel, '继续'),
+      continueLabel: safeLabel(options.continueLabel, ''),
+      completeSubtitle: safeLabel(options.completeSubtitle, ''),
+      closeOnly,
       returnToSource: Boolean(options.returnToSource),
       source: safeLabel(options.source, 'main')
     })
     focusedIssueId.value = safeLabel(options.focusIssueId, '')
     error.value = ''
     const check = applyCheck(collectLatest())
-    if (check.ok && !forced.length && pending.execute) {
-      const execute = pending.execute
-      clear()
-      return execute()
+    if (check.ok && !forced.length) {
+      if (pending.execute) {
+        const execute = pending.execute
+        clear()
+        return execute()
+      }
+      if (closeOnly) {
+        const onComplete = pending.onComplete
+        clear()
+        const result = { success: true, completedOnly: true }
+        void Promise.resolve(onComplete?.(result)).catch(() => {})
+        return result
+      }
     }
     visible.value = true
     return { success: false, configurationRequired: true, issues: [...check.issues] }
@@ -117,7 +139,9 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
     busy.value = true
     error.value = ''
     try {
-      const result = current.execute ? await current.execute() : { success: true }
+      const result = current.execute
+        ? await current.execute()
+        : { success: true, ...(request.value?.closeOnly ? { completedOnly: true } : {}) }
       if (result === false || result?.success === false) {
         const followUps = result && typeof result === 'object'
           ? configurationIssuesFromFailure({
@@ -201,6 +225,7 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
     remainingCount,
     canContinue,
     continueLabel,
+    completeSubtitle,
     open,
     refresh,
     markIssueConfigured,

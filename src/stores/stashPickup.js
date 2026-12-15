@@ -132,9 +132,10 @@ export const useStashPickupStore = defineStore('stashPickup', () => {
           moduleId: CONFIGURATION_MODULES.stashPickup,
           actionId: CONFIGURATION_ACTIONS.capture,
           title: '完成仓库检测配置',
-          actionLabel: '运行预览',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture),
-          execute: () => runPreview({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开仓库界面后再运行检测预览。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture)
         })
       }
     }
@@ -164,9 +165,10 @@ export const useStashPickupStore = defineStore('stashPickup', () => {
           moduleId: CONFIGURATION_MODULES.stashPickup,
           actionId: CONFIGURATION_ACTIONS.start,
           title: '完成仓库取件配置',
-          actionLabel: '开始取件',
-          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start),
-          execute: () => start({ configurationGuideBypass: true })
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开仓库界面后再开始取件。',
+          closeOnly: true,
+          collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start)
         })
       }
     }

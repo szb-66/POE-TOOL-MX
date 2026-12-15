@@ -290,9 +290,15 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
           moduleId: CONFIGURATION_MODULES.priceCheck,
           actionId: CONFIGURATION_ACTIONS.capture,
           title: '完成查价配置',
-          actionLabel: '开始查价',
+          continueLabel: '完成',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏将鼠标悬停在物品上再按查价快捷键。',
+          closeOnly: true,
           collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture),
-          execute: () => checkHoveredItem({ configurationGuideBypass: true })
+          onComplete: () => {
+            if (typeof globalThis.ElMessage?.success === 'function') {
+              globalThis.ElMessage.success('查价配置已完成，请回到游戏悬停物品并按快捷键查价')
+            }
+          }
         })
       }
     }

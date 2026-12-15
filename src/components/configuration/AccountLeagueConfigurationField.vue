@@ -59,7 +59,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
 
@@ -68,11 +68,23 @@ const emit = defineEmits(['configured'])
 const account = usePoeAccountStore()
 const token = ref('')
 
-async function run(action, successMessage = '') {
+watch(
+  () => [account.status.authenticated, account.status.accountName, account.settings.league],
+  ([authenticated, accountName, league], [prevAuthenticated, prevAccountName, prevLeague]) => {
+    if (
+      (authenticated && (!prevAuthenticated || accountName !== prevAccountName)) ||
+      (league && league !== prevLeague)
+    ) {
+      emit('configured')
+    }
+  }
+)
+
+async function run(action, successMessage = '', { notifyConfigured = true } = {}) {
   try {
     await account.run(action)
     if (successMessage) ElMessage.success(successMessage)
-    emit('configured')
+    if (notifyConfigured) emit('configured')
   } catch (error) {
     ElMessage.error(error?.message || `${currentServer.label}账号操作失败`)
   }
@@ -81,7 +93,8 @@ async function run(action, successMessage = '') {
 function openLogin() {
   return run(
     () => account.openWebLogin(),
-    `请在新窗口完成${currentServer.label}登录；验证成功后窗口会自动关闭，也可手动确认`
+    `请在新窗口完成${currentServer.label}登录；验证成功后窗口会自动关闭，也可手动确认`,
+    { notifyConfigured: false }
   )
 }
 

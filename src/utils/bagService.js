@@ -255,9 +255,10 @@ export async function startBagStash({ configurationGuideBypass = false } = {}) {
         moduleId: target === 'allflameReceiver' ? CONFIGURATION_MODULES.puzzle : CONFIGURATION_MODULES.bag,
         actionId: CONFIGURATION_ACTIONS.start,
         title: '完成背包入库配置',
-        actionLabel: '开始入库',
-        collect: () => collectBagConfiguration(CONFIGURATION_ACTIONS.start, target),
-        execute: () => startBagStash({ configurationGuideBypass: true })
+        continueLabel: '完成',
+        completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开仓库与背包后再触发入库。',
+        closeOnly: true,
+        collect: () => collectBagConfiguration(CONFIGURATION_ACTIONS.start, target)
       })
     }
   }
