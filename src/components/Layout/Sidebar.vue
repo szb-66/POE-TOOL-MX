@@ -57,7 +57,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Box, Coin, Connection, DataAnalysis, DocumentChecked, FirstAidKit, Grid, Guide, House, MapLocation, Notebook, Operation, PriceTag, Search, SetUp, ShoppingBag, Setting, SuitcaseLine, Switch, TrendCharts } from '@element-plus/icons-vue'
+import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Grid, Guide, House, MapLocation, Notebook, Operation, PriceTag, Search, SetUp, ShoppingBag, Setting, SuitcaseLine, Switch } from '@element-plus/icons-vue'
 import { currentServer } from '@/utils/serverContext.js'
 import { preloadPage } from '@/router/pageLoaders'
 import { FEATURE_GROUPS } from '@/features/featureCatalog.js'
@@ -71,7 +71,7 @@ const feedbackRepliesStore = useFeedbackRepliesStore()
 const featureStore = useFeatureModulesStore()
 const moreDialogVisible = ref(false)
 const activeMenu = computed(() => route.path)
-const featureIcons = { Box, Coin, Connection, DataAnalysis, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine, TrendCharts }
+const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine }
 
 const GROUP_ORDER = new Map(FEATURE_GROUPS.map((group, index) => [group.id, index]))
 

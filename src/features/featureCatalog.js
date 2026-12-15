@@ -142,7 +142,7 @@ export const FEATURE_CATALOG = Object.freeze([
     id: 'valuable-bases',
     label: '高价底材',
     route: '/valuable-bases',
-    icon: 'TrendCharts',
+    icon: 'DataLine',
     group: 'trade',
     tagline: '刷图高价底材榜与改造词缀期望成本发现',
     keywords: Object.freeze(['gaojiadicai', 'gjdc', 'dicai', '底材', '高价底材', '星团', '改造', '词缀', 'base', 'cluster', 'alteration']),

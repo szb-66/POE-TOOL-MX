@@ -77,7 +77,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Box, Coin, Connection, DataAnalysis, DocumentChecked, FirstAidKit, Guide, MapLocation, Minus, Notebook, Operation, Plus, PriceTag, Search, SetUp, ShoppingBag, SuitcaseLine, TrendCharts } from '@element-plus/icons-vue'
+import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Minus, Notebook, Operation, Plus, PriceTag, Search, SetUp, ShoppingBag, SuitcaseLine } from '@element-plus/icons-vue'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { disableFeatureModule, enableFeatureModule, isFeatureRuntimeBusy } from '@/features/featureRuntime.js'
 import { DEFAULT_PLAYSTYLE_PACK_IDS, computeDisabledFeatureIdsForPacks } from '@/domains/onboarding/onboardingModel.js'
@@ -90,7 +90,7 @@ const featureStore = useFeatureModulesStore()
 const pendingId = ref('')
 const restoringDefault = ref(false)
 const searchQuery = ref('')
-const featureIcons = { Box, Coin, Connection, DataAnalysis, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine, TrendCharts }
+const featureIcons = { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Notebook, Operation, PriceTag, SetUp, ShoppingBag, SuitcaseLine }
 
 watch(() => props.modelValue, (open) => {
   if (!open) searchQuery.value = ''

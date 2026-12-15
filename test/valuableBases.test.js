@@ -69,6 +69,7 @@ test('双服 serverMode 与 featureCatalog 均开放 valuable-bases 且位于市
   const feature = FEATURE_CATALOG.find((item) => item.id === 'valuable-bases')
   assert.ok(feature)
   assert.equal(feature.route, '/valuable-bases')
+  assert.equal(feature.icon, 'DataLine')
   assert.equal(feature.group, 'trade')
   assert.equal(featureForRoute('/valuable-bases')?.id, 'valuable-bases')
 
