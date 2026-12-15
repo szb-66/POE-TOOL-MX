@@ -69,10 +69,16 @@ const VALID_MATCH_MODES = new Set(MECHANIC_MATCH_MODES.map(item => item.id))
 const VALID_OPERATORS = new Set(MECHANIC_NUMERIC_OPERATORS.map(item => item.id))
 const NUMBER_RE = /[+-]?\d+(?:\.\d+)?/g
 const TIER_NUMBER_RE = /(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)/gi
+const PARENTHESIZED_RANGE_RE = /\(\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*\)/g
 const VARIABLE_NUMBER_RANGE_RE = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?/g
 const STRIP_NOISE_RE = /[\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g
+const TEMPLATE_NOISE_RE = /[\s·•・,，。:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g
+const NON_DECIMAL_DOT_RE = /(?<!\d)\.(?!\d)|\.(?!\d)|(?<!\d)\./g
 const CJK_CHAR_RE = /[\u3400-\u9fff]/u
+const CJK_ONLY_RE = /[\u3400-\u9fff]+/gu
+const EN_WORD_RE = /[a-z]+/g
 const ASCII_LETTER_RE = /[a-zA-Z]/
+const EN_PLURAL_NOUN_RE = /(item|exile|gem|monster|deck|thread|socket|wisp|flask|corpse|skeleton|card)s$/i
 
 const TRAD_CHARS = [...String(catalog.traditionalToSimplified?.trad || '')]
 const SIMP_CHARS = [...String(catalog.traditionalToSimplified?.simp || '')]
@@ -175,17 +181,17 @@ function resolvePresetLanguage(languageOrServerOrOptions = 'cn') {
   return 'zh-CN'
 }
 
-function pickLocalizedPresetKeyword(entryId, language, fallback) {
+function pickLocalizedPresetPattern(entryId, language, fallback) {
   const entry = CATALOG_ENTRIES.find(item => item.id === entryId)
   if (!entry) return fallback
-  if (language === 'en') return entry.keywordEn || fallback
-  if (language === 'zh-TW') return entry.keywordTw || entry.keywordCn || fallback
-  return entry.keywordCn || fallback
+  if (language === 'en') return entry.patternEn || entry.keywordEn || fallback
+  if (language === 'zh-TW') return entry.patternTw || entry.patternCn || entry.keywordTw || entry.keywordCn || fallback
+  return entry.patternCn || entry.keywordCn || fallback
 }
 
 export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = 'cn') {
   const language = resolvePresetLanguage(languageOrServerOrOptions)
-  const kw = (entryId, fallback) => pickLocalizedPresetKeyword(entryId, language, fallback)
+  const pat = (entryId, fallback) => pickLocalizedPresetPattern(entryId, language, fallback)
   return [
     {
       id: 'preset-harvest-roots',
@@ -203,7 +209,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
             {
               id: 'rule-harvest-spawn',
               enabled: true,
-              keyword: kw('hr-spawn-rate', language === 'en' ? 'increased Sacred Fauna spawn rate' : '神圣动物生成率提高'),
+              keyword: pat('hr-spawn-rate', language === 'en' ? '#% increased Sacred Fauna spawn rate' : '神圣动物生成率提高 #%'),
               operator: '>=',
               value: 80
             }
@@ -219,14 +225,14 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
             {
               id: 'rule-harvest-pack',
               enabled: true,
-              keyword: kw('hr-pack-size', language === 'en' ? 'increased Pack Size' : '神圣动物怪物群规模提高'),
+              keyword: pat('hr-pack-size', language === 'en' ? 'Sacred Fauna have #% increased Pack Size' : '神圣动物怪物群规模提高 #%'),
               operator: '>=',
               value: 35
             },
             {
               id: 'rule-harvest-rarity',
               enabled: true,
-              keyword: kw('hr-item-rarity', language === 'en' ? 'increased Item Rarity' : '神圣动物的物品稀有度提高'),
+              keyword: pat('hr-item-rarity', language === 'en' ? 'Sacred Fauna have #% increased Item Rarity' : '神圣动物的物品稀有度提高 #%'),
               operator: '>=',
               value: 110
             }
@@ -251,7 +257,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
             {
               id: 'rule-box-extra-items',
               enabled: true,
-              keyword: kw('sb-additional-items', language === 'en' ? 'additional Items' : '个额外物品'),
+              keyword: pat('sb-additional-items', language === 'en' ? 'Contains # additional Items' : '内含 # 个额外物品'),
               operator: '>=',
               value: 5
             }
@@ -267,14 +273,14 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
             {
               id: 'rule-box-quant',
               enabled: true,
-              keyword: kw('sb-quantity', language === 'en' ? 'increased Quantity of Contained Items' : '内含物品的数量提高'),
+              keyword: pat('sb-quantity', language === 'en' ? '#% increased Quantity of Contained Items' : '内含物品的数量提高 #%'),
               operator: '>=',
               value: 50
             },
             {
               id: 'rule-box-currency',
               enabled: true,
-              keyword: kw('sb-diviner-currency', language === 'en' ? 'Divination Cards that give Currency' : '兑换通货的命运卡'),
+              keyword: pat('sb-diviner-currency', language === 'en' ? 'Contains additional Divination Cards that give Currency' : '内含可以兑换通货的命运卡'),
               operator: 'none',
               value: 0
             }
@@ -285,12 +291,12 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
         {
           id: 'ban-detonate-dead',
           enabled: true,
-          keyword: kw('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
+          keyword: pat('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
         },
         {
           id: 'ban-freeze',
           enabled: true,
-          keyword: kw('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
+          keyword: pat('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
         }
       ]
     }
@@ -481,12 +487,84 @@ export function validateMechanicRollerConfig(config = {}) {
   return validateMechanicPreset(preset)
 }
 
-// ---------- 纯规则多语言归一化、跨语言语义等价扩展与策略决策（与 Python 侧保持严格等价语义） ----------
+// ---------- 纯规则多语言归一化、完整 # 模板匹配、血条遮挡容错与策略决策（与 Python 侧保持严格等价语义） ----------
 
 export function normalizeMechanicText(text) {
   const nfkc = String(text || '').normalize('NFKC')
   const simplified = toSimplifiedMechanicText(nfkc)
   return simplified.replace(STRIP_NOISE_RE, '').toLowerCase()
+}
+
+function normalizeLineForTemplate(text) {
+  const nfkc = String(text || '').normalize('NFKC')
+  const simplified = toSimplifiedMechanicText(nfkc).toLowerCase()
+  return simplified.replace(NON_DECIMAL_DOT_RE, '').replace(TEMPLATE_NOISE_RE, '')
+}
+
+function normalizeTemplatePreservingHash(text) {
+  const raw = String(text || '').normalize('NFKC')
+  const collapsedRange = raw.replace(PARENTHESIZED_RANGE_RE, '#')
+  const simplified = toSimplifiedMechanicText(collapsedRange).toLowerCase()
+  return simplified.replace(NON_DECIMAL_DOT_RE, '').replace(TEMPLATE_NOISE_RE, '')
+}
+
+function extractCjkOnly(text) {
+  const simplified = toSimplifiedMechanicText(String(text || '').normalize('NFKC'))
+  const parts = simplified.match(CJK_ONLY_RE)
+  return parts ? parts.join('') : ''
+}
+
+function extractEnWords(text) {
+  const lowered = String(text || '').normalize('NFKC').toLowerCase()
+  return lowered.match(EN_WORD_RE) || []
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function segmentToRegexSource(seg) {
+  const escaped = escapeRegExp(seg)
+  if (EN_PLURAL_NOUN_RE.test(seg)) {
+    return `${escaped.slice(0, -1)}s?`
+  }
+  return escaped
+}
+
+function compileHashTemplateRegex(rawTemplate) {
+  const norm = normalizeTemplatePreservingHash(rawTemplate)
+  if (!norm || !norm.includes('#')) return null
+  const segments = norm.split('#')
+  const nonEmptyChars = segments.join('')
+  if (!nonEmptyChars) return null
+  const source = segments
+    .map(segmentToRegexSource)
+    .join('(?<!\\d)(\\d+(?:\\.\\d+)?)(?!\\d)')
+  return {
+    normTemplate: norm,
+    regex: new RegExp(source)
+  }
+}
+
+function compileExactPatternRegex(rawPattern) {
+  const norm = normalizeLineForTemplate(rawPattern)
+  if (!norm) return null
+  return {
+    normPattern: norm,
+    regex: new RegExp(segmentToRegexSource(norm))
+  }
+}
+
+function extractHashAnchorContext(rawTemplate) {
+  const norm = normalizeTemplatePreservingHash(rawTemplate)
+  const idx = norm.indexOf('#')
+  if (idx < 0) return { before: '', after: '' }
+  const before = norm.slice(0, idx)
+  const after = norm.slice(idx + 1)
+  return {
+    before: before.slice(-4),
+    after: after.slice(0, 4)
+  }
 }
 
 function stripExampleNumbers(text) {
@@ -505,47 +583,180 @@ function isSufficientForSubstringCrossLang(normText) {
   return normText.length >= 6
 }
 
-// 构建跨语言语义等价索引（零运行期 I/O，基于单一 JSON 真源）
+function lcsLength(a, b) {
+  const m = a.length
+  const n = b.length
+  if (!m || !n) return 0
+  let prev = new Uint16Array(n + 1)
+  let curr = new Uint16Array(n + 1)
+  for (let i = 1; i <= m; i += 1) {
+    const chA = a.charCodeAt(i - 1)
+    for (let j = 1; j <= n; j += 1) {
+      if (chA === b.charCodeAt(j - 1)) {
+        curr[j] = prev[j - 1] + 1
+      } else {
+        curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1]
+      }
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+    curr.fill(0)
+  }
+  return prev[n]
+}
+
+function longestCommonSubstringLength(a, b) {
+  const m = a.length
+  const n = b.length
+  if (!m || !n) return 0
+  let prev = new Uint16Array(n + 1)
+  let curr = new Uint16Array(n + 1)
+  let best = 0
+  for (let i = 1; i <= m; i += 1) {
+    const chA = a.charCodeAt(i - 1)
+    for (let j = 1; j <= n; j += 1) {
+      if (chA === b.charCodeAt(j - 1)) {
+        const val = prev[j - 1] + 1
+        curr[j] = val
+        if (val > best) best = val
+      } else {
+        curr[j] = 0
+      }
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+    curr.fill(0)
+  }
+  return best
+}
+
+function levenshteinDistance(a, b) {
+  const m = a.length
+  const n = b.length
+  if (Math.abs(m - n) > 2) return 3
+  let prev = new Uint16Array(n + 1)
+  let curr = new Uint16Array(n + 1)
+  for (let j = 0; j <= n; j += 1) prev[j] = j
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+  return prev[n]
+}
+
+function isOrderedSubsequence(shortStr, longStr) {
+  let i = 0
+  for (let j = 0; j < longStr.length && i < shortStr.length; j += 1) {
+    if (shortStr.charCodeAt(i) === longStr.charCodeAt(j)) i += 1
+  }
+  return i === shortStr.length
+}
+
+function enWordMatchWeight(templateWord, lineWord) {
+  if (templateWord === lineWord) return 1.0
+  if (templateWord.length >= 4 && lineWord.length >= 4) {
+    const tStem = templateWord.endsWith('s') ? templateWord.slice(0, -1) : templateWord
+    const lStem = lineWord.endsWith('s') ? lineWord.slice(0, -1) : lineWord
+    if (tStem === lStem) return 1.0
+  }
+  if (templateWord.length >= 5 && lineWord.length >= 4 && levenshteinDistance(templateWord, lineWord) <= 1) {
+    return 0.85
+  }
+  if (templateWord.length === 4 && lineWord.length === 3 && isOrderedSubsequence(lineWord, templateWord)) {
+    return 0.85
+  }
+  return 0.0
+}
+
+function enWordLcsMetrics(tWords, lWords) {
+  const m = tWords.length
+  const n = lWords.length
+  if (!m || !n) return { matchedWeight: 0, matchedCount: 0 }
+  const dpW = Array.from({ length: m + 1 }, () => new Float64Array(n + 1))
+  const dpC = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1))
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const w = enWordMatchWeight(tWords[i - 1], lWords[j - 1])
+      let bestW = dpW[i - 1][j]
+      let bestC = dpC[i - 1][j]
+      if (dpW[i][j - 1] > bestW || (dpW[i][j - 1] === bestW && dpC[i][j - 1] > bestC)) {
+        bestW = dpW[i][j - 1]
+        bestC = dpC[i][j - 1]
+      }
+      if (w > 0) {
+        const candW = dpW[i - 1][j - 1] + w
+        const candC = dpC[i - 1][j - 1] + 1
+        if (candW > bestW || (candW === bestW && candC > bestC)) {
+          bestW = candW
+          bestC = candC
+        }
+      }
+      dpW[i][j] = bestW
+      dpC[i][j] = bestC
+    }
+  }
+  return { matchedWeight: dpW[m][n], matchedCount: dpC[m][n] }
+}
+
+// 构建跨语言语义等价、# 模板编译与遮挡容错索引（零运行期 I/O，基于单一 JSON 真源）
 const CROSS_LANG_INDEX = (() => {
   const exactMap = new Map()
+  const hashExactMap = new Map()
   const records = []
 
-  const addExact = (normKey, record) => {
-    if (!isSufficientForExactCrossLang(normKey)) return
-    let bucket = exactMap.get(normKey)
+  const addToBucket = (map, key, record) => {
+    if (!key) return
+    let bucket = map.get(key)
     if (!bucket) {
       bucket = []
-      exactMap.set(normKey, bucket)
+      map.set(key, bucket)
     }
     if (!bucket.includes(record)) bucket.push(record)
   }
 
+  const addExact = (normKey, record) => {
+    if (!isSufficientForExactCrossLang(normKey)) return
+    addToBucket(exactMap, normKey, record)
+  }
+
   for (const entry of CATALOG_ENTRIES) {
-    const primaryCn = normalizeMechanicText(entry.keywordCn)
-    const primaryEn = normalizeMechanicText(entry.keywordEn)
-    const titleCn = normalizeMechanicText(entry.titleCn)
-    const titleEn = normalizeMechanicText(entry.titleEn)
-    const exampleCnNoNum = normalizeMechanicText(stripExampleNumbers(entry.exampleCn))
-    const exampleEnNoNum = normalizeMechanicText(stripExampleNumbers(entry.exampleEn))
+    const patternCn = String(entry.patternCn || entry.keywordCn || '').trim()
+    const patternTw = String(entry.patternTw || patternCn).trim()
+    const patternEn = String(entry.patternEn || entry.keywordEn || '').trim()
 
     const matchTargetSet = new Set()
-    const pushTarget = (raw) => {
+    const pushTarget = (raw, minCjkLen = 2) => {
       const norm = normalizeMechanicText(raw)
-      if (isSufficientForExactCrossLang(norm)) matchTargetSet.add(norm)
+      if (!isSufficientForExactCrossLang(norm)) return
+      if (CJK_CHAR_RE.test(norm) && norm.length < minCjkLen) return
+      matchTargetSet.add(norm)
     }
-    pushTarget(entry.keywordCn)
-    pushTarget(entry.keywordEn)
+    pushTarget(entry.keywordCn, 2)
+    pushTarget(entry.keywordEn, 2)
+    if (!entry.hasValue) {
+      pushTarget(patternCn, 2)
+      pushTarget(patternEn, 2)
+    }
     for (const variant of entry.matchKeywordsCn || []) {
-      // 过滤过短口语别名（如 2 字“尸爆”仅作为反向查找键，不作为 OCR 行正向目标）
-      const norm = normalizeMechanicText(variant)
-      if (norm && norm.length >= 3) matchTargetSet.add(norm)
+      pushTarget(variant, 3)
     }
     for (const variant of entry.matchKeywordsEn || []) {
-      pushTarget(variant)
+      pushTarget(variant, 2)
     }
 
     const searchSurfaceSet = new Set()
     for (const raw of [
+      patternCn.replace(/#/g, ''),
+      patternTw.replace(/#/g, ''),
+      patternEn.replace(/#/g, ''),
       entry.keywordCn,
       entry.keywordTw,
       entry.keywordEn,
@@ -559,22 +770,103 @@ const CROSS_LANG_INDEX = (() => {
       if (isSufficientForExactCrossLang(norm)) searchSurfaceSet.add(norm)
     }
 
+    const compiledRegexes = []
+    if (entry.hasValue) {
+      const cnRx = compileHashTemplateRegex(patternCn)
+      const enRx = compileHashTemplateRegex(patternEn)
+      if (cnRx) compiledRegexes.push(cnRx)
+      if (enRx) compiledRegexes.push(enRx)
+    }
+
+    const exactPatternRegexes = []
+    if (!entry.hasValue) {
+      const cnExact = compileExactPatternRegex(patternCn)
+      const enExact = compileExactPatternRegex(patternEn)
+      if (cnExact) exactPatternRegexes.push(cnExact)
+      if (enExact) exactPatternRegexes.push(enExact)
+    }
+
+    const distinctiveCn = (entry.distinctiveTokensCn || [])
+      .map(extractCjkOnly)
+      .filter(Boolean)
+    const distinctiveEn = (entry.distinctiveTokensEn || [])
+      .map(extractEnWords)
+      .filter(words => words.length > 0)
+
     const record = {
       id: entry.id,
-      primaryCn,
-      primaryEn,
+      category: entry.category || '',
+      hasValue: Boolean(entry.hasValue),
+      priority: Number(entry.priority) || 0,
+      entry,
+      patternCn,
+      patternTw,
+      patternEn,
+      compiledRegexes,
+      exactPatternRegexes,
+      cjkSkeleton: extractCjkOnly(patternCn),
+      enWords: extractEnWords(patternEn),
+      distinctiveCn,
+      distinctiveEn,
+      hashAnchorCn: extractHashAnchorContext(patternCn),
+      hashAnchorEn: extractHashAnchorContext(patternEn),
       searchSurfaces: [...searchSurfaceSet],
       matchTargets: [...matchTargetSet]
     }
     records.push(record)
 
+    for (const patRaw of [patternCn, patternTw, patternEn]) {
+      const hKey = normalizeTemplatePreservingHash(patRaw)
+      if (hKey && hKey.includes('#')) addToBucket(hashExactMap, hKey, record)
+    }
     for (const key of searchSurfaceSet) addExact(key, record)
-    if (exampleCnNoNum) addExact(exampleCnNoNum, record)
-    if (exampleEnNoNum) addExact(exampleEnNoNum, record)
+    const exCn = normalizeMechanicText(stripExampleNumbers(entry.exampleCn))
+    const exEn = normalizeMechanicText(stripExampleNumbers(entry.exampleEn))
+    if (exCn) addExact(exCn, record)
+    if (exEn) addExact(exEn, record)
   }
 
-  return { exactMap, records }
+  return { exactMap, hashExactMap, records }
 })()
+
+export function resolveCatalogEntriesForMechanicKeyword(keyword) {
+  const raw = String(keyword || '').trim()
+  if (!raw) return []
+  const hashKey = normalizeTemplatePreservingHash(raw)
+  const plainKey = normalizeMechanicText(raw.replace(PARENTHESIZED_RANGE_RE, '').replace(/#/g, ''))
+  if (!isSufficientForExactCrossLang(plainKey)) return []
+
+  if (hashKey.includes('#')) {
+    const hashHits = CROSS_LANG_INDEX.hashExactMap.get(hashKey)
+    if (hashHits && hashHits.length > 0 && hashHits.length <= 2) {
+      return hashHits
+    }
+  }
+
+  const exactHits = CROSS_LANG_INDEX.exactMap.get(plainKey)
+  if (exactHits && exactHits.length > 0 && exactHits.length <= 2) {
+    return exactHits
+  }
+
+  if (isSufficientForSubstringCrossLang(plainKey)) {
+    const matchedRecords = []
+    for (const rec of CROSS_LANG_INDEX.records) {
+      const hit = rec.searchSurfaces.some(surface => (
+        surface.includes(plainKey)
+        || (isSufficientForSubstringCrossLang(surface) && plainKey.includes(surface))
+      ))
+      if (hit) {
+        matchedRecords.push(rec)
+        if (matchedRecords.length > 1) break
+      }
+    }
+    if (matchedRecords.length === 1) {
+      return matchedRecords
+    }
+  }
+
+  return []
+}
 
 /**
  * 将一条规则关键词扩展为跨语言等效归一化关键词列表（中/繁/英双向等效）。
@@ -584,55 +876,77 @@ const CROSS_LANG_INDEX = (() => {
  * - 未命中词库或存在多条歧义时，安全兜底为仅字面归一化关键词。
  */
 export function resolveMechanicEquivalentKeywords(keyword) {
-  const normKw = normalizeMechanicText(keyword)
+  const raw = String(keyword || '').trim()
+  const normKw = normalizeMechanicText(raw.replace(PARENTHESIZED_RANGE_RE, '').replace(/#/g, ''))
   if (!normKw) return []
   if (!isSufficientForExactCrossLang(normKw)) {
     return [normKw]
   }
-
-  // 1. 精确命中（仅接受唯一条目或共享同一官方关键词的极少数双玩法同名条目，如 additional Unique Item）
-  const exactHits = CROSS_LANG_INDEX.exactMap.get(normKw)
-  if (exactHits && exactHits.length > 0 && exactHits.length <= 2) {
+  const records = resolveCatalogEntriesForMechanicKeyword(raw)
+  if (records.length > 0) {
     const out = new Set([normKw])
-    for (const rec of exactHits) {
+    for (const rec of records) {
       for (const target of rec.matchTargets) out.add(target)
     }
     return [...out]
   }
-
-  // 2. 无歧义唯一包含匹配（要求较高最小长度：中文 >= 3 或英文 >= 6，避免泛化词误扩）
-  if (isSufficientForSubstringCrossLang(normKw)) {
-    const matchedRecords = []
-    for (const rec of CROSS_LANG_INDEX.records) {
-      const hit = rec.searchSurfaces.some(surface => (
-        surface.includes(normKw)
-        || (isSufficientForSubstringCrossLang(surface) && normKw.includes(surface))
-      ))
-      if (hit) {
-        matchedRecords.push(rec)
-        if (matchedRecords.length > 1) break
-      }
-    }
-    if (matchedRecords.length === 1) {
-      return [...new Set([normKw, ...matchedRecords[0].matchTargets])]
-    }
-  }
-
   return [normKw]
 }
 
 export function extractNumericValues(text) {
   const raw = String(text || '')
   if (!raw) return []
+  const hasTier = TIER_NUMBER_RE.test(raw)
+  TIER_NUMBER_RE.lastIndex = 0
   const withoutTier = raw.replace(TIER_NUMBER_RE, ' ')
   const maskedMatches = withoutTier.match(NUMBER_RE)
   if (maskedMatches && maskedMatches.length > 0) {
     const values = maskedMatches.map(Number).filter(Number.isFinite)
     if (values.length > 0) return values
   }
+  // 当行内只剩固定阶数数字（如 "3 阶" / "Tier 3"）而真实数值被遮挡缺失时，严禁把阶数当成词缀数值！
+  if (hasTier) return []
   const matches = raw.match(NUMBER_RE)
   if (!matches) return []
   return matches.map(Number).filter(Number.isFinite)
+}
+
+function extractAnchoredNumericValues(line, anchor = null) {
+  const raw = String(line || '')
+  if (!raw) return []
+  const hasTier = TIER_NUMBER_RE.test(raw)
+  TIER_NUMBER_RE.lastIndex = 0
+  const withoutTier = raw.replace(TIER_NUMBER_RE, ' ')
+  const normLine = normalizeLineForTemplate(withoutTier)
+  const found = []
+  const numRe = /\d+(?:\.\d+)?/g
+  let m
+  while ((m = numRe.exec(normLine)) !== null) {
+    const val = Number(m[0])
+    if (Number.isFinite(val)) {
+      found.push({ val, start: m.index, end: m.index + m[0].length })
+    }
+  }
+  if (!found.length) {
+    return hasTier ? [] : extractNumericValues(raw)
+  }
+  if (found.length === 1 || !anchor || (!anchor.before && !anchor.after)) {
+    return found.map(item => item.val)
+  }
+  let best = found[0]
+  let bestScore = -1
+  for (const item of found) {
+    const leftCtx = normLine.slice(Math.max(0, item.start - 6), item.start)
+    const rightCtx = normLine.slice(item.end, Math.min(normLine.length, item.end + 6))
+    let score = 0
+    if (anchor.before) score += lcsLength(anchor.before, leftCtx) * 2 + (leftCtx.endsWith(anchor.before.slice(-2)) ? 3 : 0)
+    if (anchor.after) score += lcsLength(anchor.after, rightCtx) * 2 + (rightCtx.startsWith(anchor.after.slice(0, 2)) ? 3 : 0)
+    if (score > bestScore) {
+      bestScore = score
+      best = item
+    }
+  }
+  return bestScore > 0 ? [best.val] : found.map(item => item.val)
 }
 
 export function compareNumericValues(values = [], operator = 'none', threshold = 0) {
@@ -651,21 +965,482 @@ export function compareNumericValues(values = [], operator = 'none', threshold =
   })
 }
 
-export function matchMechanicRule(rule = {}, affixLines = []) {
-  const expandedKeywords = resolveMechanicEquivalentKeywords(rule?.keyword)
-  if (!expandedKeywords.length) return { matched: false, line: '', values: [] }
-  const operator = VALID_OPERATORS.has(rule?.operator) ? rule.operator : 'none'
-  const checkNum = operator !== 'none'
-  for (const line of affixLines || []) {
-    const normLine = normalizeMechanicText(line)
-    if (!normLine) continue
-    if (expandedKeywords.some(kw => normLine.includes(kw))) {
-      const values = extractNumericValues(line)
-      if (!checkNum || compareNumericValues(values, operator, rule.value)) {
-        return { matched: true, line, values }
+function rawChineseSimilarity(templateCjk, lineCjk) {
+  if (!templateCjk || !lineCjk) return { score: 0, lcs: 0, covT: 0, precL: 0, maxRun: 0 }
+  const lcs = lcsLength(templateCjk, lineCjk)
+  const maxRun = longestCommonSubstringLength(templateCjk, lineCjk)
+  const covT = lcs / templateCjk.length
+  const precL = lcs / lineCjk.length
+  const score = 0.50 * covT + 0.35 * precL + 0.15 * (maxRun / templateCjk.length)
+  return { score, lcs, covT, precL, maxRun }
+}
+
+function scoreChineseCatalogRecord(record, lineCjk, { allowWrappedHalf = true } = {}) {
+  const T = record.cjkSkeleton
+  if (!T || !lineCjk || T.length <= 3) return null
+  if (lineCjk.length > T.length + 4) return null
+
+  const sim = rawChineseSimilarity(T, lineCjk)
+  const { lcs, covT, precL, maxRun } = sim
+
+  let passedCoverage = false
+  let usedWrappedHalf = false
+  if (T.length <= 5) {
+    passedCoverage = (
+      lcs >= T.length - 1
+      && maxRun >= 2
+      && precL >= 0.70
+      && Math.abs(lineCjk.length - T.length) <= 2
+    )
+  } else {
+    const standardPass = lcs >= 4 && covT >= 0.55 && maxRun >= 3 && precL >= 0.65
+    // 超长折行词缀（>= 18 字，如荒林鬼灵/复活猛攻）若单行残段保留 >= 7 字完整连续锚段且高纯度命中独特词，也允许命中
+    const wrappedHalfPass = allowWrappedHalf && !standardPass && T.length >= 18 && maxRun >= 7 && precL >= 0.85
+    passedCoverage = standardPass || wrappedHalfPass
+    usedWrappedHalf = wrappedHalfPass
+  }
+  if (!passedCoverage) return null
+
+  let exactDistinctive = false
+  let fuzzyDistinctive = false
+  for (const tok of record.distinctiveCn) {
+    if (lineCjk.includes(tok)) {
+      exactDistinctive = true
+      break
+    }
+    if (tok.length >= 3 && covT >= 0.75) {
+      const tokLcs = lcsLength(tok, lineCjk)
+      if (tokLcs >= tok.length - 1 && tokLcs >= 2) {
+        fuzzyDistinctive = true
       }
     }
   }
+  if (!exactDistinctive && !fuzzyDistinctive) return null
+  if (usedWrappedHalf && !exactDistinctive) return null
+
+  const effectiveScore = usedWrappedHalf
+    ? Math.max(sim.score, 0.55 * precL + 0.30 * (maxRun / lineCjk.length) + 0.15 * covT)
+    : sim.score
+
+  return {
+    ...sim,
+    score: effectiveScore,
+    exactDistinctive,
+    usedWrappedHalf
+  }
+}
+
+function rawEnglishSimilarity(tWords, lWords) {
+  if (!tWords.length || !lWords.length) return { score: 0, matchedWeight: 0, matchedCount: 0, covT: 0, precL: 0 }
+  const { matchedWeight, matchedCount } = enWordLcsMetrics(tWords, lWords)
+  const covT = matchedWeight / tWords.length
+  const precL = matchedWeight / lWords.length
+  const score = 0.55 * covT + 0.45 * precL
+  return { score, matchedWeight, matchedCount, covT, precL }
+}
+
+function scoreEnglishCatalogRecord(record, lineWords) {
+  const T = record.enWords
+  if (!T.length || !lineWords.length || T.length <= 1) return null
+  if (lineWords.length > T.length + 3) return null
+
+  const sim = rawEnglishSimilarity(T, lineWords)
+  const { matchedCount, covT, precL } = sim
+
+  let distinctiveMatched = false
+  for (const dtWords of record.distinctiveEn) {
+    const ok = dtWords.every(dw => lineWords.some(lw => {
+      const w = enWordMatchWeight(dw, lw)
+      if (dtWords.length === 1 && dw.length <= 4) return w >= 1.0
+      return w >= 0.85
+    }))
+    if (ok) {
+      distinctiveMatched = true
+      break
+    }
+  }
+  if (!distinctiveMatched) return null
+
+  if (T.length === 2) {
+    const bothHit = matchedCount === 2 && covT >= 0.85
+    const singleLongDistinctive = matchedCount === 1 && lineWords.length === 1 && lineWords[0].length >= 6 && precL >= 0.85
+    if (!bothHit && !singleLongDistinctive) return null
+  } else {
+    if (matchedCount < 2 || covT < 0.50 || precL < 0.60) return null
+  }
+
+  return sim
+}
+
+function passesGlobalDisambiguation(candidateRec, candidateScore, allowedIds, lineCjk, lineWords, isChinese) {
+  for (const other of CROSS_LANG_INDEX.records) {
+    if (allowedIds.has(other.id)) continue
+    const otherSim = isChinese
+      ? rawChineseSimilarity(other.cjkSkeleton, lineCjk)
+      : rawEnglishSimilarity(other.enWords, lineWords)
+    if (otherSim.score >= candidateScore - 0.08) {
+      return false
+    }
+  }
+  return true
+}
+
+function matchCustomRuleFuzzy(rawKeyword, line) {
+  const hasHash = rawKeyword.includes('#') || PARENTHESIZED_RANGE_RE.test(rawKeyword)
+  PARENTHESIZED_RANGE_RE.lastIndex = 0
+  const skeletonRaw = rawKeyword.replace(PARENTHESIZED_RANGE_RE, '').replace(/#/g, '')
+  const cjkT = extractCjkOnly(skeletonRaw)
+  const lineCjk = extractCjkOnly(line)
+
+  if (cjkT.length >= 5 && lineCjk.length >= 4) {
+    const maxMissing = cjkT.length >= 8 ? 2 : 1
+    if (hasHash) {
+      if (lineCjk.length <= cjkT.length + 4) {
+        const lcs = lcsLength(cjkT, lineCjk)
+        const maxRun = longestCommonSubstringLength(cjkT, lineCjk)
+        const minLcs = Math.max(4, Math.ceil(cjkT.length * 0.65))
+        if (lcs >= minLcs && maxRun >= 3 && (lcs / lineCjk.length) >= 0.65) {
+          return { matched: true, lcs }
+        }
+      }
+    } else {
+      // 无 # 长短语（>=5 字）：支持滑窗内 1~2 字局部遮挡容错
+      const winLen = Math.min(lineCjk.length, cjkT.length + 2)
+      let bestLcs = 0
+      let bestRun = 0
+      for (let start = 0; start <= lineCjk.length - winLen; start += 1) {
+        const slice = lineCjk.slice(start, start + winLen)
+        const lcs = lcsLength(cjkT, slice)
+        if (lcs > bestLcs) {
+          bestLcs = lcs
+          bestRun = longestCommonSubstringLength(cjkT, slice)
+        }
+      }
+      if (bestLcs >= cjkT.length - maxMissing && bestLcs >= 4 && bestRun >= 3) {
+        return { matched: true, lcs: bestLcs }
+      }
+    }
+  }
+
+  const enT = extractEnWords(skeletonRaw)
+  const enLetters = enT.join('').length
+  const lineWords = extractEnWords(line)
+  if (enLetters >= 8 && enT.length >= 2 && lineWords.length >= 2) {
+    const sim = rawEnglishSimilarity(enT, lineWords)
+    if (sim.matchedCount >= 2 && sim.covT >= 0.65 && (!hasHash || sim.precL >= 0.65)) {
+      return { matched: true, lcs: sim.matchedCount }
+    }
+  }
+
+  return { matched: false, lcs: 0 }
+}
+
+function lineMatchesAnyCatalogExact(line) {
+  const normLine = normalizeLineForTemplate(line)
+  if (!normLine) return false
+  for (const rec of CROSS_LANG_INDEX.records) {
+    if (rec.hasValue) {
+      if (rec.compiledRegexes.some(item => item.regex.test(normLine))) return true
+    } else {
+      if (rec.exactPatternRegexes.some(item => item.regex.test(normLine))) return true
+    }
+  }
+  return false
+}
+
+function joinAdjacentLines(lineA, lineB) {
+  const a = String(lineA || '').trim()
+  const b = String(lineB || '').trim()
+  if (!a || !b) return ''
+  const needSpace = /[A-Za-z0-9]$/.test(a) || /^[A-Za-z0-9]/.test(b)
+  return needSpace ? `${a} ${b}` : `${a}${b}`
+}
+
+function buildAdjacentJoinedCandidates(affixLines) {
+  const lines = Array.isArray(affixLines) ? affixLines : []
+  if (lines.length < 2) return []
+  const exactFlags = lines.map(line => lineMatchesAnyCatalogExact(line))
+  const numFlags = lines.map(line => extractNumericValues(line).length > 0)
+  const pairs = []
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    if (exactFlags[i] || exactFlags[i + 1]) continue
+    if (numFlags[i] && numFlags[i + 1]) continue
+    const joined = joinAdjacentLines(lines[i], lines[i + 1])
+    if (joined) {
+      pairs.push({ joined, lineA: lines[i], lineB: lines[i + 1] })
+    }
+  }
+  return pairs
+}
+
+function tryLayer1OnLine(line, {
+  catalogRecords,
+  rawHasHash,
+  customHashRegex,
+  plainNormKw,
+  checkNum,
+  operator,
+  threshold
+}) {
+  const normLine = normalizeLineForTemplate(line)
+  if (!normLine) return null
+
+  // 1a. 词库标准 # 模板正则（精准位置捕获数值）或无数值完整句匹配
+  for (const rec of catalogRecords) {
+    if (rec.hasValue) {
+      for (const item of rec.compiledRegexes) {
+        const m = item.regex.exec(normLine)
+        if (m) {
+          const captured = m.slice(1).map(Number).filter(Number.isFinite)
+          if (!checkNum || compareNumericValues(captured, operator, threshold)) {
+            return { matched: true, line, values: captured, matchLayer: 'exact_template', matchedEntryId: rec.id }
+          }
+        }
+      }
+    } else {
+      for (const item of rec.exactPatternRegexes) {
+        if (item.regex.test(normLine)) {
+          const vals = extractNumericValues(line)
+          if (!checkNum || compareNumericValues(vals, operator, threshold)) {
+            return { matched: true, line, values: vals, matchLayer: 'exact_template', matchedEntryId: rec.id }
+          }
+        }
+      }
+    }
+  }
+
+  // 1b. 非词库自定义 # 模板正则
+  if (!catalogRecords.length && customHashRegex) {
+    const m = customHashRegex.regex.exec(normLine)
+    if (m) {
+      const captured = m.slice(1).map(Number).filter(Number.isFinite)
+      if (!checkNum || compareNumericValues(captured, operator, threshold)) {
+        return { matched: true, line, values: captured, matchLayer: 'exact_template', matchedEntryId: '' }
+      }
+    }
+  }
+
+  // 1c. 向后兼容无 # 旧短词 / 跨语言短词精确子串包含（如 "生成率提高" / "个额外丝线" / "additional Currency Items"）
+  if (!rawHasHash) {
+    const legacyNormLine = normalizeMechanicText(line)
+    const legacyTargets = catalogRecords.length > 0
+      ? [...new Set([plainNormKw, ...catalogRecords.flatMap(rec => rec.matchTargets)])]
+      : [plainNormKw]
+    if (legacyNormLine && legacyTargets.some(kw => kw && legacyNormLine.includes(kw))) {
+      const vals = extractNumericValues(line)
+      if (!checkNum || compareNumericValues(vals, operator, threshold)) {
+        return {
+          matched: true,
+          line,
+          values: vals,
+          matchLayer: 'exact_substring',
+          matchedEntryId: catalogRecords[0]?.id || ''
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryLayer2OnLine(line, {
+  catalogRecords,
+  rawKeyword,
+  customAnchor,
+  checkNum,
+  operator,
+  threshold,
+  requireImprovementOver = null,
+  allowWrappedHalf = true
+}) {
+  const lineCjk = extractCjkOnly(line)
+  const lineWords = extractEnWords(line)
+  const allowedIds = new Set(catalogRecords.map(rec => rec.id))
+
+  if (catalogRecords.length > 0) {
+    let bestHit = null
+    for (const rec of catalogRecords) {
+      if (lineCjk.length > 0) {
+        const scored = scoreChineseCatalogRecord(rec, lineCjk, { allowWrappedHalf })
+        if (scored && passesGlobalDisambiguation(rec, scored.score, allowedIds, lineCjk, lineWords, true)) {
+          if (requireImprovementOver) {
+            const lcsA = lcsLength(rec.cjkSkeleton, extractCjkOnly(requireImprovementOver.lineA))
+            const lcsB = lcsLength(rec.cjkSkeleton, extractCjkOnly(requireImprovementOver.lineB))
+            if (scored.lcs <= Math.max(lcsA, lcsB)) continue
+          }
+          const vals = extractAnchoredNumericValues(line, rec.hasValue ? rec.hashAnchorCn : null)
+          if (!checkNum || compareNumericValues(vals, operator, threshold)) {
+            if (!bestHit || scored.score > bestHit.score) {
+              bestHit = { matched: true, line, values: vals, matchLayer: 'fuzzy_occlusion', matchedEntryId: rec.id, score: scored.score }
+            }
+          }
+        }
+      }
+      if (lineWords.length > 0) {
+        const scoredEn = scoreEnglishCatalogRecord(rec, lineWords)
+        if (scoredEn && passesGlobalDisambiguation(rec, scoredEn.score, allowedIds, lineCjk, lineWords, false)) {
+          if (requireImprovementOver) {
+            const mA = enWordLcsMetrics(rec.enWords, extractEnWords(requireImprovementOver.lineA)).matchedCount
+            const mB = enWordLcsMetrics(rec.enWords, extractEnWords(requireImprovementOver.lineB)).matchedCount
+            if (scoredEn.matchedCount <= Math.max(mA, mB)) continue
+          }
+          const vals = extractAnchoredNumericValues(line, rec.hasValue ? rec.hashAnchorEn : null)
+          if (!checkNum || compareNumericValues(vals, operator, threshold)) {
+            if (!bestHit || scoredEn.score > bestHit.score) {
+              bestHit = { matched: true, line, values: vals, matchLayer: 'fuzzy_occlusion', matchedEntryId: rec.id, score: scoredEn.score }
+            }
+          }
+        }
+      }
+    }
+    if (bestHit) {
+      return {
+        matched: true,
+        line: bestHit.line,
+        values: bestHit.values,
+        matchLayer: bestHit.matchLayer,
+        matchedEntryId: bestHit.matchedEntryId
+      }
+    }
+    return null
+  }
+
+  // 词库外自定义词条容错
+  const customHit = matchCustomRuleFuzzy(rawKeyword, line)
+  if (customHit.matched) {
+    if (requireImprovementOver) {
+      const hitA = matchCustomRuleFuzzy(rawKeyword, requireImprovementOver.lineA)
+      const hitB = matchCustomRuleFuzzy(rawKeyword, requireImprovementOver.lineB)
+      if (customHit.lcs <= Math.max(hitA.lcs, hitB.lcs)) return null
+    }
+    const vals = extractAnchoredNumericValues(line, customAnchor)
+    if (!checkNum || compareNumericValues(vals, operator, threshold)) {
+      return { matched: true, line, values: vals, matchLayer: 'fuzzy_custom', matchedEntryId: '' }
+    }
+  }
+  return null
+}
+
+/**
+ * 尝试将单行（或折行）OCR 文本归类到最匹配的词库条目（供 OCR 回显一键填入复用）。
+ */
+export function matchCatalogEntryForOcrLine(line) {
+  const raw = String(line || '').trim()
+  if (!raw) return null
+  const normLine = normalizeLineForTemplate(raw)
+  const lineCjk = extractCjkOnly(raw)
+  const lineWords = extractEnWords(raw)
+
+  // 1. 精确 # 模板或完整句匹配
+  for (const rec of CROSS_LANG_INDEX.records) {
+    if (rec.hasValue) {
+      for (const item of rec.compiledRegexes) {
+        const m = item.regex.exec(normLine)
+        if (m) {
+          const captured = m.slice(1).map(Number).filter(Number.isFinite)
+          return { entry: rec.entry, values: captured, matchLayer: 'exact_template' }
+        }
+      }
+    } else if (rec.exactPatternRegexes.some(item => item.regex.test(normLine))) {
+      return { entry: rec.entry, values: extractNumericValues(raw), matchLayer: 'exact_template' }
+    }
+  }
+
+  // 2. 血条遮挡容错归类（全局择优且校验唯一胜出）
+  let best = null
+  for (const rec of CROSS_LANG_INDEX.records) {
+    const allowedIds = new Set([rec.id])
+    if (lineCjk.length > 0) {
+      const scored = scoreChineseCatalogRecord(rec, lineCjk)
+      if (scored && passesGlobalDisambiguation(rec, scored.score, allowedIds, lineCjk, lineWords, true)) {
+        if (!best || scored.score > best.score || (scored.score === best.score && rec.priority > best.rec.priority)) {
+          best = { rec, score: scored.score, anchor: rec.hasValue ? rec.hashAnchorCn : null }
+        }
+      }
+    }
+    if (lineWords.length > 0) {
+      const scoredEn = scoreEnglishCatalogRecord(rec, lineWords)
+      if (scoredEn && passesGlobalDisambiguation(rec, scoredEn.score, allowedIds, lineCjk, lineWords, false)) {
+        if (!best || scoredEn.score > best.score || (scoredEn.score === best.score && rec.priority > best.rec.priority)) {
+          best = { rec, score: scoredEn.score, anchor: rec.hasValue ? rec.hashAnchorEn : null }
+        }
+      }
+    }
+  }
+  if (best) {
+    return {
+      entry: best.rec.entry,
+      values: extractAnchoredNumericValues(raw, best.anchor),
+      matchLayer: 'fuzzy_occlusion'
+    }
+  }
+
+  return null
+}
+
+export function matchMechanicRule(rule = {}, affixLines = []) {
+  const rawKeyword = String(rule?.keyword || '').trim()
+  if (!rawKeyword) return { matched: false, line: '', values: [] }
+
+  const plainNormKw = normalizeMechanicText(rawKeyword.replace(PARENTHESIZED_RANGE_RE, '').replace(/#/g, ''))
+  if (!plainNormKw) return { matched: false, line: '', values: [] }
+
+  const operator = VALID_OPERATORS.has(rule?.operator) ? rule.operator : 'none'
+  const checkNum = operator !== 'none'
+  const threshold = Number(rule?.value)
+  const rawHasHash = rawKeyword.includes('#') || PARENTHESIZED_RANGE_RE.test(rawKeyword)
+  PARENTHESIZED_RANGE_RE.lastIndex = 0
+
+  const catalogRecords = resolveCatalogEntriesForMechanicKeyword(rawKeyword)
+  const customHashRegex = !catalogRecords.length && rawHasHash ? compileHashTemplateRegex(rawKeyword) : null
+  const customAnchor = !catalogRecords.length && rawHasHash ? extractHashAnchorContext(rawKeyword) : null
+  const lines = Array.isArray(affixLines) ? affixLines.filter(l => String(l || '').trim()) : []
+  if (!lines.length) return { matched: false, line: '', values: [] }
+
+  const ctx = {
+    catalogRecords,
+    rawKeyword,
+    rawHasHash,
+    customHashRegex,
+    customAnchor,
+    plainNormKw,
+    checkNum,
+    operator,
+    threshold
+  }
+
+  // Pass 1: 单行第 1 层精确匹配（# 模板 / 完整句 / 兼容旧短词）
+  for (const line of lines) {
+    const hit = tryLayer1OnLine(line, ctx)
+    if (hit) return hit
+  }
+
+  const joinedPairs = buildAdjacentJoinedCandidates(lines)
+
+  // Pass 2: 相邻 2 行折行拼接第 1 层精确匹配
+  for (const pair of joinedPairs) {
+    const hit = tryLayer1OnLine(pair.joined, { ...ctx, rawHasHash: true })
+    if (hit) return hit
+  }
+
+  // Pass 3: 单行第 2 层血条遮挡容错匹配（优先完整覆盖）
+  for (const line of lines) {
+    const hit = tryLayer2OnLine(line, { ...ctx, allowWrappedHalf: false })
+    if (hit) return hit
+  }
+
+  // Pass 4: 相邻 2 行折行拼接第 2 层血条遮挡容错匹配
+  for (const pair of joinedPairs) {
+    const hit = tryLayer2OnLine(pair.joined, { ...ctx, requireImprovementOver: pair, allowWrappedHalf: false })
+    if (hit) return hit
+  }
+
+  // Pass 5: 超长折行词缀（>=18字）仅剩半行存活时的单行残段兜底
+  for (const line of lines) {
+    const hit = tryLayer2OnLine(line, { ...ctx, allowWrappedHalf: true })
+    if (hit) return hit
+  }
+
   return { matched: false, line: '', values: [] }
 }
 

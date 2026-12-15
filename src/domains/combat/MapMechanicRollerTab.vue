@@ -336,6 +336,7 @@
                     v-model="rule.keyword"
                     size="small"
                     class="rule-keyword-input"
+                    :title="rule.keyword"
                     :fetch-suggestions="fetchTargetSuggestions"
                     :trigger-on-focus="true"
                     :fit-input-width="false"
@@ -373,14 +374,11 @@
                             </el-tag>
                           </div>
                         </div>
-                        <div class="mechanic-suggestion-example">
+                        <div v-if="item.showExampleLine" class="mechanic-suggestion-example">
                           <span class="mechanic-suggestion-example-text">{{ item.primaryExample }}</span>
-                          <span v-if="item.displayTitle !== item.keyword" class="mechanic-suggestion-match-hint">
-                            匹配词：{{ item.keyword }}
-                          </span>
                         </div>
-                        <div v-if="item.crossLanguageMatched && item.secondaryExample" class="mechanic-suggestion-translation">
-                          {{ item.language === 'en' ? '对应中文：' : '对应英文：' }}{{ item.secondaryExample }}
+                        <div v-if="item.crossLanguageMatched && (item.secondaryPattern || item.secondaryExample)" class="mechanic-suggestion-translation">
+                          {{ item.language === 'en' ? '对应中文：' : '对应英文：' }}{{ item.secondaryPattern || item.secondaryExample }}
                         </div>
                       </div>
                     </template>
@@ -403,7 +401,8 @@
                     v-if="rule.operator !== 'none'"
                     v-model="rule.value"
                     size="small"
-                    :step="5"
+                    :min="0"
+                    :step="1"
                     class="rule-value-input"
                     :disabled="store.running"
                     @change="store.persist()"
@@ -461,6 +460,7 @@
                 v-model="item.keyword"
                 size="small"
                 class="rule-keyword-input"
+                :title="item.keyword"
                 :fetch-suggestions="fetchBlacklistSuggestions"
                 :trigger-on-focus="true"
                 :fit-input-width="false"
@@ -491,14 +491,11 @@
                         </el-tag>
                       </div>
                     </div>
-                    <div class="mechanic-suggestion-example">
+                    <div v-if="suggestion.showExampleLine" class="mechanic-suggestion-example">
                       <span class="mechanic-suggestion-example-text">{{ suggestion.primaryExample }}</span>
-                      <span v-if="suggestion.displayTitle !== suggestion.keyword" class="mechanic-suggestion-match-hint">
-                        匹配词：{{ suggestion.keyword }}
-                      </span>
                     </div>
-                    <div v-if="suggestion.crossLanguageMatched && suggestion.secondaryExample" class="mechanic-suggestion-translation">
-                      {{ suggestion.language === 'en' ? '对应中文：' : '对应英文：' }}{{ suggestion.secondaryExample }}
+                    <div v-if="suggestion.crossLanguageMatched && (suggestion.secondaryPattern || suggestion.secondaryExample)" class="mechanic-suggestion-translation">
+                      {{ suggestion.language === 'en' ? '对应中文：' : '对应英文：' }}{{ suggestion.secondaryPattern || suggestion.secondaryExample }}
                     </div>
                   </div>
                 </template>
@@ -622,7 +619,7 @@
                   type="primary"
                   plain
                   :disabled="store.running || !activePreset"
-                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '清洗数字并一键填入目标词条组合'"
+                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键填入目标词条组合'"
                   @click="handleQuickFillTarget(line)"
                 >
                   + 目标
@@ -632,7 +629,7 @@
                   type="danger"
                   plain
                   :disabled="store.running || !activePreset"
-                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '清洗数字并一键加入黑名单'"
+                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键加入黑名单'"
                   @click="handleQuickFillBlacklist(line)"
                 >
                   + 黑名单
@@ -807,7 +804,8 @@ function handleSelectBlacklistSuggestion(item, suggestion) {
 function handleQuickFillTarget(line) {
   const res = appendOcrLineToTargetGroup(activePreset.value, line, {
     groupId: selectedQuickFillGroupId.value,
-    running: store.running
+    running: store.running,
+    language: effectiveGameLanguage.value
   })
   if (res.ok) {
     store.persist()
@@ -822,7 +820,8 @@ function handleQuickFillTarget(line) {
 
 function handleQuickFillBlacklist(line) {
   const res = appendOcrLineToBlacklist(activePreset.value, line, {
-    running: store.running
+    running: store.running,
+    language: effectiveGameLanguage.value
   })
   if (res.ok) {
     store.persist()
@@ -1422,8 +1421,8 @@ async function copyAffixLine(line) {
 }
 
 :global(.mechanic-affix-suggestion-popper) {
-  min-width: min(420px, 90vw) !important;
-  max-width: min(560px, 92vw) !important;
+  min-width: min(460px, 90vw) !important;
+  max-width: min(600px, 92vw) !important;
   width: auto !important;
   border: 1px solid var(--border-base) !important;
   background: var(--surface-2, var(--el-bg-color-overlay)) !important;
@@ -1433,8 +1432,8 @@ async function copyAffixLine(line) {
 
 :global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion) {
   width: 100% !important;
-  min-width: min(420px, 90vw) !important;
-  max-width: min(560px, 92vw) !important;
+  min-width: min(460px, 90vw) !important;
+  max-width: min(600px, 92vw) !important;
   box-sizing: border-box;
 }
 
@@ -1493,9 +1492,8 @@ async function copyAffixLine(line) {
 :global(.mechanic-affix-suggestion-popper .mechanic-suggestion-title) {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
@@ -1521,22 +1519,13 @@ async function copyAffixLine(line) {
 :global(.mechanic-affix-suggestion-popper .mechanic-suggestion-example-text) {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-match-hint) {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--brand-color, var(--el-color-primary));
-  opacity: 0.9;
+  white-space: normal;
+  word-break: break-word;
 }
 
 :global(.mechanic-affix-suggestion-popper .mechanic-suggestion-translation) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
   font-size: 11px;
   color: var(--brand-color, var(--el-color-primary));
   opacity: 0.88;

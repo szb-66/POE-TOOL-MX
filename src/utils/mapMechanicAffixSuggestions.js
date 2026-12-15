@@ -5,7 +5,9 @@ import {
 import {
   detectMechanicTextLanguage,
   extractNumericValues,
+  matchCatalogEntryForOcrLine,
   normalizeMechanicText,
+  resolveCatalogEntriesForMechanicKeyword,
   toSimplifiedMechanicText
 } from '../../shared/mapMechanicRoller.js'
 import {
@@ -15,11 +17,10 @@ import {
 } from '../../shared/gameLanguage.js'
 import { currentServer } from './serverContext.js'
 
-const HARVEST_HINT_RE = /花园|花園|根须|根鬚|根系|神圣动物|神聖動物|神圣植物|神聖植物|命能|鬼灵|鬼靈|荒林|原始|鲜活|鮮活|活性|荒野|harvest|sacred|fauna|flora|lifeforce|wisp|roots/i
+const HARVEST_HINT_RE = /花园|花園|根须|根鬚|根系|野性根须|野性根鬚|神圣动物|神聖動物|神圣植物|神聖植物|命能|鬼灵|鬼靈|荒林|原始|鲜活|鮮活|活性|荒野|harvest|sacred|fauna|flora|lifeforce|wisp|roots/i
 const STRONGBOX_HINT_RE = /保险箱|保險箱|箱子|宝箱|寶箱|强盗|強盜|预言师|預言師|秘宝|秘寶|奥术师|奧術師|制图师|製圖師|宝石匠|寶石匠|珠宝师|珠寶師|工匠|特工|侦探|偵探|药师|藥師|灵柩|靈柩|尸爆|屍爆|冰冻|冰凍|流放者|流亡者|丝缕|絲縷|命运卡|命運卡|strongbox|arcanist|diviner|cartographer|gemcutter|operative|artisan|chemist|corpse|freeze|exile|chest/i
 const TIER_NUMBER_RE = /(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)/gi
-const VARIABLE_NUMBER_RE = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?/g
-const EDGE_PUNCTUATION_RE = /^[\s+()（）[\]【】,，。.:：;；!！?？'"`~～%％—–\-_/\\]+|[\s+()（）[\]【】,，。.:：;；!！?？'"`~～%％—–\-_/\\]+$/g
+const PARENTHESIZED_RANGE_RE = /\(\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*\)/g
 
 export function resolveMechanicSuggestionLanguage(options = {}) {
   const explicit = normalizeGameLanguage(options.language || options.gameLanguage)
@@ -42,30 +43,30 @@ export function detectMechanicInputLanguage(query = '') {
 function compactSearchText(text) {
   return toSimplifiedMechanicText(String(text || '').normalize('NFKC'))
     .toLocaleLowerCase('zh-CN')
-    .replace(/[\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g, '')
+    .replace(/[#\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g, '')
 }
 
 function entryFieldsForLanguage(entry, language) {
   const isEn = language === 'en'
   const isTw = language === 'zh-TW'
-  const keyword = isEn
-    ? entry.keywordEn
-    : (isTw ? (entry.keywordTw || entry.keywordCn) : entry.keywordCn)
-  const title = isEn
-    ? (entry.titleEn || entry.keywordEn)
-    : (isTw ? (entry.titleTw || entry.keywordTw || entry.titleCn || entry.keywordCn) : (entry.titleCn || entry.keywordCn))
+  const pattern = isEn
+    ? (entry.patternEn || entry.keywordEn)
+    : (isTw ? (entry.patternTw || entry.patternCn || entry.keywordTw || entry.keywordCn) : (entry.patternCn || entry.keywordCn))
   const example = isEn
     ? entry.exampleEn
     : (isTw ? (entry.exampleTw || entry.exampleCn) : entry.exampleCn)
-  const secondaryKeyword = isEn ? entry.keywordCn : entry.keywordEn
-  const secondaryTitle = isEn ? (entry.titleCn || entry.keywordCn) : (entry.titleEn || entry.keywordEn)
+  const secondaryPattern = isEn
+    ? (entry.patternCn || entry.keywordCn)
+    : (entry.patternEn || entry.keywordEn)
   const secondaryExample = isEn ? entry.exampleCn : entry.exampleEn
   return {
-    keyword,
-    title,
+    pattern,
+    keyword: pattern,
+    title: pattern,
     example,
-    secondaryKeyword,
-    secondaryTitle,
+    secondaryPattern,
+    secondaryKeyword: secondaryPattern,
+    secondaryTitle: secondaryPattern,
     secondaryExample
   }
 }
@@ -81,8 +82,8 @@ function buildSearchFields(entry, language) {
   ]
 
   return {
-    primaryKeyword: compactSearchText(resolved.keyword),
-    secondaryKeyword: compactSearchText(resolved.secondaryKeyword),
+    primaryKeyword: compactSearchText(resolved.pattern),
+    secondaryKeyword: compactSearchText(resolved.secondaryPattern),
     primaryTitle: compactSearchText(resolved.title),
     secondaryTitle: compactSearchText(resolved.secondaryTitle),
     primaryExample: compactSearchText(resolved.example),
@@ -90,6 +91,9 @@ function buildSearchFields(entry, language) {
     aliases: [...(entry.aliases || []), ...extraVariants].map(compactSearchText).filter(Boolean),
     categoryText: compactSearchText(categoryText),
     allText: compactSearchText([
+      entry.patternCn,
+      entry.patternTw,
+      entry.patternEn,
       entry.keywordCn,
       entry.keywordTw,
       entry.keywordEn,
@@ -120,18 +124,25 @@ function formatSuggestionItem(entry, effectiveLanguage, inputLanguage = 'unknown
   const categoryLabel = effectiveLanguage === 'zh-TW'
     ? (categoryMeta?.labelTw || categoryMeta?.labelCn || entry.category)
     : (categoryMeta?.labelCn || entry.category)
+  const showExampleLine = Boolean(
+    resolved.example
+    && String(resolved.example).trim() !== String(resolved.pattern).trim()
+  )
 
   return {
     ...entry,
     language: effectiveLanguage,
     inputLanguage,
     crossLanguageMatched: isCrossLanguageQuery(inputLanguage, effectiveLanguage),
-    value: resolved.keyword,
-    keyword: resolved.keyword,
-    displayTitle: resolved.title,
+    value: resolved.pattern,
+    keyword: resolved.pattern,
+    pattern: resolved.pattern,
+    displayTitle: resolved.pattern,
     primaryExample: resolved.example,
-    secondaryKeyword: resolved.secondaryKeyword,
-    secondaryTitle: resolved.secondaryTitle,
+    showExampleLine,
+    secondaryPattern: resolved.secondaryPattern,
+    secondaryKeyword: resolved.secondaryPattern,
+    secondaryTitle: resolved.secondaryPattern,
     secondaryExample: resolved.secondaryExample,
     categoryLabel,
     affixTypeLabel: entry.affixType === 'prefix' ? '前缀' : '后缀'
@@ -317,27 +328,44 @@ export function applyTargetSuggestionToRule(rule = {}, suggestion = {}) {
 }
 
 function extractPrimaryOcrValue(line) {
-  const withoutTier = String(line || '').replace(TIER_NUMBER_RE, ' ')
-  const maskedValues = extractNumericValues(withoutTier)
-  if (maskedValues.length > 0) return maskedValues[0]
-  const rawValues = extractNumericValues(line)
-  return rawValues.length > 0 ? rawValues[0] : null
+  const raw = String(line || '')
+  const maskedValues = extractNumericValues(raw)
+  return maskedValues.length > 0 ? maskedValues[0] : null
 }
 
 function findMatchingCatalogEntry(line, preferredLanguage = '') {
-  const normLine = normalizeMechanicText(line)
-  if (!normLine) return null
-  const detectedLineLang = detectMechanicTextLanguage(line)
+  const rawLine = String(line || '').trim()
+  if (!rawLine) return null
+  const detectedLineLang = detectMechanicTextLanguage(rawLine)
   const explicitLang = normalizeGameLanguage(preferredLanguage)
   const targetLang = explicitLang || (detectedLineLang === 'zh-TW' ? 'zh-TW' : detectedLineLang === 'en' ? 'en' : 'zh-CN')
+
+  // 1. 优先复用共享引擎的完整 # 模板与血条遮挡容错归类
+  const engineHit = matchCatalogEntryForOcrLine(rawLine)
+  if (engineHit?.entry) {
+    const resolved = entryFieldsForLanguage(engineHit.entry, targetLang)
+    return {
+      entry: engineHit.entry,
+      matchedKeyword: resolved.pattern,
+      capturedValue: Array.isArray(engineHit.values) && engineHit.values.length > 0 ? engineHit.values[0] : null
+    }
+  }
+
+  // 2. 兼容短行/无完整上下文时的词库子串回退
+  const normLine = normalizeMechanicText(rawLine)
+  if (!normLine) return null
   const preferCn = targetLang !== 'en'
 
   let best = null
   for (const entry of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
-    const cnNorm = normalizeMechanicText(entry.keywordCn)
-    const enNorm = normalizeMechanicText(entry.keywordEn)
-    const cnVariants = [cnNorm, ...(entry.matchKeywordsCn || []).map(normalizeMechanicText)].filter(Boolean)
-    const enVariants = [enNorm, ...(entry.matchKeywordsEn || []).map(normalizeMechanicText)].filter(Boolean)
+    const cnVariants = [
+      normalizeMechanicText(entry.keywordCn),
+      ...(entry.matchKeywordsCn || []).map(normalizeMechanicText)
+    ].filter(Boolean)
+    const enVariants = [
+      normalizeMechanicText(entry.keywordEn),
+      ...(entry.matchKeywordsEn || []).map(normalizeMechanicText)
+    ].filter(Boolean)
     const cnMatchLen = Math.max(0, ...cnVariants.filter(v => normLine.includes(v)).map(v => v.length))
     const enMatchLen = Math.max(0, ...enVariants.filter(v => normLine.includes(v)).map(v => v.length))
     if (!cnMatchLen && !enMatchLen) continue
@@ -350,30 +378,43 @@ function findMatchingCatalogEntry(line, preferredLanguage = '') {
       best = {
         entry,
         score,
-        matchedKeyword: resolved.keyword
+        matchedKeyword: resolved.pattern,
+        capturedValue: null
       }
     }
   }
   return best
 }
 
-function cleanGenericOcrKeyword(line) {
-  const raw = String(line || '').trim()
+function collapseOcrLineToHashPattern(line) {
+  const raw = String(line || '').trim().replace(/\s+/g, ' ')
   if (!raw) return ''
-  const withoutNumbers = raw.replace(VARIABLE_NUMBER_RE, '#')
-  const parts = withoutNumbers
-    .split('#')
-    .map(part => part.replace(EDGE_PUNCTUATION_RE, '').replace(/\s+/g, ' ').trim())
-    .filter(part => part.length > 0 && !/[\d%％]/.test(part))
-  if (parts.length > 0) {
-    parts.sort((a, b) => b.length - a.length)
-    return parts[0].slice(0, 120)
-  }
-  return raw.replace(/[\d%％]+/g, '').replace(EDGE_PUNCTUATION_RE, '').replace(/\s+/g, ' ').trim().slice(0, 120)
+  // 保留 "3 阶" / "Tier 3" 等固定阶数描述，将其余可变数值或范围折叠为 #，生成自然完整词条句
+  const tierTokens = []
+  let masked = raw.replace(TIER_NUMBER_RE, match => {
+    const code = String.fromCharCode(65 + tierTokens.length)
+    tierTokens.push({ code, text: match })
+    return `__TIER_${code}__`
+  })
+  masked = masked.replace(PARENTHESIZED_RANGE_RE, '#')
+  masked = masked.replace(/\d+(?:\.\d+)?/g, '#')
+  masked = masked.replace(/#(?:\s*#)+/g, '#')
+  const restored = tierTokens.reduce((acc, item) => acc.replace(`__TIER_${item.code}__`, item.text), masked)
+  return restored.replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+function isSameMechanicRuleKeyword(existingKeyword, incomingKeyword) {
+  const normExisting = normalizeMechanicText(String(existingKeyword || '').replace(/#/g, ''))
+  const normIncoming = normalizeMechanicText(String(incomingKeyword || '').replace(/#/g, ''))
+  if (normExisting && normExisting === normIncoming) return true
+  const recA = resolveCatalogEntriesForMechanicKeyword(existingKeyword)
+  const recB = resolveCatalogEntriesForMechanicKeyword(incomingKeyword)
+  if (recA.length === 1 && recB.length === 1 && recA[0].id === recB[0].id) return true
+  return false
 }
 
 /**
- * 从单行 OCR 识别回显提取稳定的去数字关键词与行内数值（用于「+ 目标」和「+ 黑名单」）。
+ * 从单行 OCR 识别回显提取完整词条模板（带 # 占位符）与行内精确数值（用于「+ 目标」和「+ 黑名单」）。
  */
 export function extractMechanicRuleFromOcrLine(line, options = {}) {
   const rawLine = String(line || '').trim()
@@ -388,7 +429,7 @@ export function extractMechanicRuleFromOcrLine(line, options = {}) {
   }
 
   const catalogMatch = findMatchingCatalogEntry(rawLine, options.language)
-  const numericValue = extractPrimaryOcrValue(rawLine)
+  const numericValue = catalogMatch?.capturedValue ?? extractPrimaryOcrValue(rawLine)
 
   if (catalogMatch) {
     const useValue = catalogMatch.entry.hasValue && numericValue !== null
@@ -401,7 +442,7 @@ export function extractMechanicRuleFromOcrLine(line, options = {}) {
     }
   }
 
-  const keyword = cleanGenericOcrKeyword(rawLine)
+  const keyword = collapseOcrLineToHashPattern(rawLine)
   const hasNum = numericValue !== null
   return {
     keyword,
@@ -434,8 +475,7 @@ export function appendOcrLineToTargetGroup(preset, line, { groupId = '', running
   if (!targetGroup) return { ok: false, reason: 'no_group', message: '未找到目标词条组合' }
   if (!Array.isArray(targetGroup.rules)) targetGroup.rules = []
 
-  const normKw = normalizeMechanicText(extracted.keyword)
-  const duplicateRule = targetGroup.rules.find(r => normalizeMechanicText(r?.keyword) === normKw)
+  const duplicateRule = targetGroup.rules.find(r => isSameMechanicRuleKeyword(r?.keyword, extracted.keyword))
   if (duplicateRule) {
     return {
       ok: false,
@@ -446,7 +486,7 @@ export function appendOcrLineToTargetGroup(preset, line, { groupId = '', running
       keyword: extracted.keyword,
       operator: extracted.operator,
       value: extracted.value,
-      message: `组合「${targetGroup.name}」中已存在关键词「${extracted.keyword}」`
+      message: `组合「${targetGroup.name}」中已存在词条「${extracted.keyword}」`
     }
   }
 
@@ -495,15 +535,14 @@ export function appendOcrLineToBlacklist(preset, line, { running = false, langua
   if (!extracted.keyword) return { ok: false, reason: 'empty_keyword', message: '未能从该行提取有效关键词' }
 
   if (!Array.isArray(preset.blacklist)) preset.blacklist = []
-  const normKw = normalizeMechanicText(extracted.keyword)
-  const existing = preset.blacklist.find(item => normalizeMechanicText(item?.keyword) === normKw)
+  const existing = preset.blacklist.find(item => isSameMechanicRuleKeyword(item?.keyword, extracted.keyword))
   if (existing) {
     return {
       ok: false,
       duplicate: true,
       reason: 'duplicate',
       keyword: extracted.keyword,
-      message: `黑名单中已存在关键词「${extracted.keyword}」`
+      message: `黑名单中已存在词条「${extracted.keyword}」`
     }
   }
 

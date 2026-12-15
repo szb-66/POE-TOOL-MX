@@ -710,20 +710,20 @@ test('自动填充搜索排序：多词拆词、中英互搜、aliases 命中、
   const lifeforceHits = searchMechanicAffixSuggestions('命能', { mode: 'target', serverId: 'cn' })
   assert.equal(lifeforceHits[0].id, 'hr-lifeforce-quantity')
 
-  // 5. 中英双向互搜 + 区服自适应输出
+  // 5. 中英双向互搜 + 区服自适应输出（完整带 # 词条）
   const cnSearchEn = searchMechanicAffixSuggestions('divination', { mode: 'target', serverId: 'cn' })
-  assert.ok(cnSearchEn.some(item => item.id === 'sb-diviner-currency' && item.value === '兑换通货的命运卡'))
+  assert.ok(cnSearchEn.some(item => item.id === 'sb-diviner-currency' && item.value === '内含可以兑换通货的命运卡'))
 
   const intlSearchCn = searchMechanicAffixSuggestions('生成率', { mode: 'target', serverId: 'international' })
   assert.equal(intlSearchCn[0].id, 'hr-spawn-rate')
-  assert.equal(intlSearchCn[0].value, 'increased Sacred Fauna spawn rate')
+  assert.equal(intlSearchCn[0].value, '#% increased Sacred Fauna spawn rate')
 
   const qtyHits = searchMechanicAffixSuggestions('quantity', { mode: 'target', serverId: 'international', preset: strongboxPreset })
   assert.equal(qtyHits[0].id, 'sb-quantity')
-  assert.equal(qtyHits[0].value, 'increased Quantity of Contained Items')
+  assert.equal(qtyHits[0].value, '#% increased Quantity of Contained Items')
 })
 
-test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与运行态保护', () => {
+test('选中建议数值门槛联动、OCR 回显完整词条一键填入、去重与运行态保护', () => {
   // 1. 数值门槛联动
   const withVal = MAP_MECHANIC_AFFIX_SUGGESTIONS.find(item => item.id === 'hr-spawn-rate')
   const noVal = MAP_MECHANIC_AFFIX_SUGGESTIONS.find(item => item.id === 'hr-items-duplicated')
@@ -731,33 +731,33 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   // hasValue=true 且 operator='none' -> 切 '>=' 并预填 defaultValue
   const r1 = applyTargetSuggestionToRule(
     { keyword: '', operator: 'none', value: 0 },
-    { ...withVal, value: withVal.keywordCn }
+    { ...withVal, value: withVal.patternCn }
   )
-  assert.deepEqual(r1, { keyword: '神圣动物生成率提高', operator: '>=', value: 65 })
+  assert.deepEqual(r1, { keyword: '神圣动物生成率提高 #%', operator: '>=', value: 65 })
 
   // hasValue=true 且用户已设自定义值 -> 保留用户已填数值和操作符
   const r2 = applyTargetSuggestionToRule(
     { keyword: '旧词', operator: '>', value: 78 },
-    { ...withVal, value: withVal.keywordCn }
+    { ...withVal, value: withVal.patternCn }
   )
-  assert.deepEqual(r2, { keyword: '神圣动物生成率提高', operator: '>', value: 78 })
+  assert.deepEqual(r2, { keyword: '神圣动物生成率提高 #%', operator: '>', value: 78 })
 
   // hasValue=false -> 自动切回 none
   const r3 = applyTargetSuggestionToRule(
     { keyword: '旧词', operator: '>=', value: 80 },
-    { ...noVal, value: noVal.keywordCn }
+    { ...noVal, value: noVal.patternCn }
   )
   assert.deepEqual(r3, { keyword: '神圣动物掉落的物品被复制', operator: 'none', value: 0 })
 
-  // 2. OCR 回显清洗提取
+  // 2. OCR 回显归类为完整 # 词条模板并提取精确数值
   const ocr1 = extractMechanicRuleFromOcrLine('神圣动物生成率提高 85%')
-  assert.equal(ocr1.keyword, '神圣动物生成率提高')
+  assert.equal(ocr1.keyword, '神圣动物生成率提高 #%')
   assert.equal(ocr1.operator, '>=')
   assert.equal(ocr1.value, 85)
 
-  // 含固定阶数数字时提取真实掉落数量而非阶数 3
+  // 含固定阶数数字时保留「3 阶」完整句，提取真实掉落数量 2 而非阶数 3
   const ocrTier = extractMechanicRuleFromOcrLine('3 阶神圣动物掉落 2 个额外通货物品')
-  assert.equal(ocrTier.keyword, '个额外通货物品')
+  assert.equal(ocrTier.keyword, '3 阶神圣动物掉落 # 个额外通货物品')
   assert.equal(ocrTier.operator, '>=')
   assert.equal(ocrTier.value, 2)
 
@@ -767,11 +767,16 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   assert.equal(ocrNoNum.operator, 'none')
   assert.equal(ocrNoNum.value, 0)
 
-  // 未知自定义词条兜底去数字清洗
-  const ocrCustom = extractMechanicRuleFromOcrLine('自定义词缀掉落率提高 42%')
-  assert.equal(ocrCustom.keyword, '自定义词缀掉落率提高')
+  // 未知自定义新玩法词条：将数字折叠为 # 生成完整句，不截断成半截短语
+  const ocrCustom = extractMechanicRuleFromOcrLine('新玩法掉落 3 个宝箱')
+  assert.equal(ocrCustom.keyword, '新玩法掉落 # 个宝箱')
   assert.equal(ocrCustom.operator, '>=')
-  assert.equal(ocrCustom.value, 42)
+  assert.equal(ocrCustom.value, 3)
+
+  const ocrCustomPct = extractMechanicRuleFromOcrLine('自定义词缀掉落率提高 42%')
+  assert.equal(ocrCustomPct.keyword, '自定义词缀掉落率提高 #%')
+  assert.equal(ocrCustomPct.operator, '>=')
+  assert.equal(ocrCustomPct.value, 42)
 
   // 3. 一键填入目标组合（默认首启用组、空行复用、去重、运行态保护）
   const preset = {
@@ -809,7 +814,7 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   assert.equal(filled.groupId, 'g-enabled')
   assert.equal(filled.reusedEmptyRow, true)
   assert.equal(preset.targetGroups[1].rules.length, 1)
-  assert.equal(preset.targetGroups[1].rules[0].keyword, '神圣动物生成率提高')
+  assert.equal(preset.targetGroups[1].rules[0].keyword, '神圣动物生成率提高 #%')
   assert.equal(preset.targetGroups[1].rules[0].operator, '>=')
   assert.equal(preset.targetGroups[1].rules[0].value, 85)
 
@@ -822,7 +827,7 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   // 黑名单写入与去重
   const ban1 = appendOcrLineToBlacklist(preset, '被 1 个盗贼流放者守护')
   assert.equal(ban1.ok, true)
-  assert.equal(ban1.keyword, '盗贼流放者守护')
+  assert.equal(ban1.keyword, '被 # 个盗贼流放者守护')
   assert.equal(preset.blacklist.length, 1)
 
   const banDup = appendOcrLineToBlacklist(preset, '被 2 个盗贼流放者守护')
@@ -830,7 +835,7 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   assert.equal(banDup.duplicate, true)
   assert.equal(preset.blacklist.length, 1)
 
-  // 验证前端模板接入 el-autocomplete、生效语言标签与一键填入按钮
+  // 验证前端模板：step=1、min=0、无任何「匹配词：」泄露、完整词条展示
   const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
   assert.match(tabSource, /<el-autocomplete/)
   assert.match(tabSource, /mechanic-affix-suggestion-popper/)
@@ -838,6 +843,9 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   assert.match(tabSource, /effectiveGameLanguageLabel/)
   assert.match(tabSource, /\+ 目标/)
   assert.match(tabSource, /\+ 黑名单/)
+  assert.equal(/匹配词：/.test(tabSource), false, 'UI 严禁暴露“匹配词：”底层实现概念')
+  assert.equal(/:step="5"/.test(tabSource), false, '目标数值阈值严禁硬编码 step=5')
+  assert.match(tabSource, /v-model="rule\.value"[\s\S]*?:min="0"[\s\S]*?:step="1"/)
 })
 
 test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联动与默认预设自适应', t => {
@@ -898,19 +906,19 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.ok(intlEnHuo.some(item => item.id === 'sb-explodes' && item.value === 'Explodes' && item.crossLanguageMatched === true))
   assert.ok(intlEnHuo.some(item => item.id === 'sb-firestorm' && item.value === 'Casts Firestorm' && item.secondaryExample.includes('烈炎风暴')))
 
-  // 8. 默认预设跟随生效语言（而非死盯 serverMode）
+  // 8. 默认预设跟随生效语言（写入完整带 # 词条）
   const intlCnPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'simplified', mappingState: 'active', resourceVersion: 'r1' }
   })
-  assert.equal(intlCnPresets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高')
+  assert.equal(intlCnPresets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
   assert.equal(intlCnPresets[1].blacklist[0].keyword, '引爆附近的灵柩')
 
   const intlTwPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'traditional', mappingState: 'none' }
   })
-  assert.equal(intlTwPresets[0].targetGroups[0].rules[0].keyword, '神聖動物生成率提高')
+  assert.equal(intlTwPresets[0].targetGroups[0].rules[0].keyword, '神聖動物生成率提高 #%')
   assert.equal(intlTwPresets[1].blacklist[0].keyword, '引爆附近的靈柩')
 
   // 9. 响应式全局语言状态切换（无需重启）
@@ -931,13 +939,13 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.equal(effectiveGameLanguage.value, 'en')
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
-  assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, 'increased Sacred Fauna spawn rate')
+  assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '#% increased Sacred Fauna spawn rate')
 
   // 动态切到国际服简体汉化，未修改的默认预设与生效语言实时响应
   applyLocalizationStatusSnapshot({ mode: 'simplified', mappingState: 'active', resourceVersion: 'r2' })
   assert.equal(effectiveGameLanguage.value, 'zh-CN')
   return Promise.resolve().then(() => {
-    assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高')
+    assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
     // 动态恢复原版
     applyLocalizationStatusSnapshot({ mode: null, mappingState: 'none', resourceVersion: '', scan: { applied: false } })
     assert.equal(effectiveGameLanguage.value, 'en')
@@ -953,7 +961,7 @@ test('多语言输入检测与简/繁/英跨语言检索联想', () => {
   assert.equal(resolveMechanicSuggestionLanguage({ language: 'zh-TW' }), 'zh-TW')
   assert.equal(toSimplifiedMechanicText('引爆附近的靈柩與神聖動物數量'), '引爆附近的灵柩与神圣动物数量')
 
-  // 1. 中文态下输入英文 firestorm / quantity -> 命中对应中文词条，写入中文，且标注跨语言对照
+  // 1. 中文态下输入英文 firestorm / quantity -> 命中对应中文完整词条，且标注跨语言对照
   const zhSearchFirestorm = searchMechanicAffixSuggestions('firestorm', { mode: 'target', language: 'zh-CN' })
   assert.equal(zhSearchFirestorm[0].id, 'sb-firestorm')
   assert.equal(zhSearchFirestorm[0].value, '施放烈炎风暴')
@@ -961,10 +969,10 @@ test('多语言输入检测与简/繁/英跨语言检索联想', () => {
   assert.match(zhSearchFirestorm[0].secondaryExample, /Firestorm/)
 
   const zhSearchQuantity = searchMechanicAffixSuggestions('Quantity', { mode: 'target', language: 'zh-CN' })
-  assert.ok(zhSearchQuantity.some(item => item.id === 'sb-quantity' && item.value === '内含物品的数量提高' && item.crossLanguageMatched === true))
-  assert.ok(zhSearchQuantity.some(item => item.id === 'hr-lifeforce-quantity' && item.value === '神圣动物掉落的命能数量提高'))
+  assert.ok(zhSearchQuantity.some(item => item.id === 'sb-quantity' && item.value === '内含物品的数量提高 #%' && item.crossLanguageMatched === true))
+  assert.ok(zhSearchQuantity.some(item => item.id === 'hr-lifeforce-quantity' && item.value === '神圣动物掉落的命能数量提高 #%'))
 
-  // 2. 英文态下输入简体与繁体中文 -> 命中对应英文词条
+  // 2. 英文态下输入简体与繁体中文 -> 命中对应英文完整词条
   const enSearchCn = searchMechanicAffixSuggestions('施放烈炎风暴', { mode: 'target', language: 'en' })
   assert.equal(enSearchCn[0].id, 'sb-firestorm')
   assert.equal(enSearchCn[0].value, 'Casts Firestorm')
@@ -979,7 +987,7 @@ test('多语言输入检测与简/繁/英跨语言检索联想', () => {
   assert.ok(twQty.some(item => item.id === 'sb-quantity'))
 
   const twFauna = searchMechanicAffixSuggestions('神聖動物', { mode: 'target', language: 'en' })
-  assert.ok(twFauna.some(item => item.id === 'hr-spawn-rate' && item.value === 'increased Sacred Fauna spawn rate'))
+  assert.ok(twFauna.some(item => item.id === 'hr-spawn-rate' && item.value === '#% increased Sacred Fauna spawn rate'))
 })
 
 test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数值比较与单字防误扩边界', () => {
@@ -1211,4 +1219,273 @@ print("PY_MULTILANG_TESTS_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonMultilangCheck], { encoding: 'utf8', timeout: 20000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MULTILANG_TESTS_OK')
+})
+
+
+test('全部 63 条词库完整 # 模板规范、无残缺短语、零串台矩阵与精准位置数值提取', () => {
+  assert.equal(MAP_MECHANIC_AFFIX_SUGGESTIONS.length, 63)
+  const badTruncatedPrefixRe = /^(只稀有|只魔法|个额外|叠未知|件传奇|品质|额外的)/
+
+  const instantiate = (example, val) => example.replace(/\(\s*\d+(?:\.\d+)?\s*[—–-]\s*\d+(?:\.\d+)?\s*\)/g, String(val))
+
+  for (const item of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
+    assert.ok(item.patternCn && item.patternCn.trim().length > 0, `缺少 patternCn: ${item.id}`)
+    assert.ok(item.patternTw && item.patternTw.trim().length > 0, `缺少 patternTw: ${item.id}`)
+    assert.ok(item.patternEn && item.patternEn.trim().length > 0, `缺少 patternEn: ${item.id}`)
+    assert.equal(badTruncatedPrefixRe.test(item.patternCn), false, `patternCn 出现残缺截断开头: ${item.id} -> ${item.patternCn}`)
+    assert.ok(Array.isArray(item.distinctiveTokensCn) && item.distinctiveTokensCn.length > 0, `缺少 distinctiveTokensCn: ${item.id}`)
+    assert.ok(Array.isArray(item.distinctiveTokensEn) && item.distinctiveTokensEn.length > 0, `缺少 distinctiveTokensEn: ${item.id}`)
+
+    if (item.hasValue) {
+      assert.equal(item.patternCn.includes('#'), true, `有数值词条 patternCn 必须含 #: ${item.id} -> ${item.patternCn}`)
+      assert.equal(item.patternTw.includes('#'), true, `有数值词条 patternTw 必须含 #: ${item.id} -> ${item.patternTw}`)
+      assert.equal(item.patternEn.includes('#'), true, `有数值词条 patternEn 必须含 #: ${item.id} -> ${item.patternEn}`)
+    } else {
+      assert.equal(item.patternCn.includes('#'), false, `无数值词条 patternCn 不应含 #: ${item.id}`)
+      assert.equal(item.patternEn.includes('#'), false, `无数值词条 patternEn 不应含 #: ${item.id}`)
+    }
+
+    const val = item.defaultValue || 2
+    const sampleCn = instantiate(item.exampleCn, val)
+    const sampleEn = instantiate(item.exampleEn, val)
+    assert.equal(
+      matchMechanicRule({ keyword: item.patternCn, operator: item.hasValue ? '>=' : 'none', value: item.hasValue ? val : 0 }, [sampleCn]).matched,
+      true,
+      `patternCn 自匹配失败: ${item.id}`
+    )
+    assert.equal(
+      matchMechanicRule({ keyword: item.patternEn, operator: item.hasValue ? '>=' : 'none', value: item.hasValue ? val : 0 }, [sampleEn]).matched,
+      true,
+      `patternEn 自匹配失败: ${item.id}`
+    )
+
+    // 全量 63×62 两两零串台校验
+    for (const other of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
+      if (other.id === item.id) continue
+      assert.equal(
+        matchMechanicRule({ keyword: other.patternCn, operator: 'none' }, [sampleCn]).matched,
+        false,
+        `CN 串台: rule(${other.id}) 误命中 line(${item.id}): ${sampleCn}`
+      )
+      assert.equal(
+        matchMechanicRule({ keyword: other.patternEn, operator: 'none' }, [sampleEn]).matched,
+        false,
+        `EN 串台: rule(${other.id}) 误命中 line(${item.id}): ${sampleEn}`
+      )
+    }
+  }
+
+  // 精准位置数值捕获：3 阶神圣动物掉落 2 个额外丝线 提取 2 而非 3
+  const t3Threads = matchMechanicRule(
+    { keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 },
+    ['3 阶神圣动物掉落 2 个额外丝线']
+  )
+  assert.equal(t3Threads.matched, true)
+  assert.deepEqual(t3Threads.values, [2])
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 3 },
+      ['3 阶神圣动物掉落 2 个额外丝线']
+    ).matched,
+    false
+  )
+
+  // 内含的物品具有 +#% 的品质 提取 18
+  const qualityHit = matchMechanicRule(
+    { keyword: '内含的物品具有 +#% 的品质', operator: '>=', value: 15 },
+    ['内含的物品具有 +18% 的品质']
+  )
+  assert.equal(qualityHit.matched, true)
+  assert.deepEqual(qualityHit.values, [18])
+
+  // 英文单复数兼容（Contains 1 additional Unique Item）
+  const enSingular = matchMechanicRule(
+    { keyword: 'Contains # additional Unique Items', operator: '>=', value: 1 },
+    ['Contains 1 additional Unique Item']
+  )
+  assert.equal(enSingular.matched, true)
+  assert.deepEqual(enSingular.values, [1])
+})
+
+test('JS 侧血条局部遮挡容错、折行长词缀拼接、防串台反例、自定义词条与旧配置向后兼容', () => {
+  // 1. 左端/中部/右端遮挡与 1 字 OCR 错别字容错（正例）
+  const positiveCases = [
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['动物生成率提高 85%'], 85],
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['生成率提高 85%'], 85],
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动生成率提高 85%'], 85],
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物生成提高 85%'], 85],
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物生成率提 85%'], 85],
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物生或率提高 85%'], 85],
+    [{ keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 }, ['神圣动物掉落 2 个额外丝线'], 2],
+    [{ keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 }, ['动物掉落 2 个额外丝线'], 2],
+    [{ keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 }, ['3 阶神圣动物掉 2 个额外丝线'], 2],
+    [{ keyword: '神圣动物受到 # 个额外荒林鬼灵影响', operator: '>=', value: 400 }, ['神圣动物受到452荒林鬼灵影响'], 452],
+    [{ keyword: '引爆附近的灵柩', operator: 'none', value: 0 }, ['爆附近的灵柩'], null],
+    [{ keyword: '引爆附近的灵柩', operator: 'none', value: 0 }, ['引爆近的灵柩'], null],
+    [{ keyword: '引爆附近的灵柩', operator: 'none', value: 0 }, ['引爆附近灵柩'], null],
+    [{ keyword: '引爆附近的灵柩', operator: 'none', value: 0 }, ['引爆附近的灵'], null],
+    [{ keyword: '开启后将你冰冻', operator: 'none', value: 0 }, ['后将你冰冻'], null],
+    [{ keyword: '开启后将你冰冻', operator: 'none', value: 0 }, ['开启将你冰冻'], null],
+    [{ keyword: '#% increased Sacred Fauna spawn rate', operator: '>=', value: 80 }, ['85% Fauna Spawn Rate'], 85],
+    [{ keyword: '#% increased Sacred Fauna spawn rate', operator: '>=', value: 80 }, ['85% Sacred Fauna Spwn Rate'], 85],
+    [{ keyword: 'Detonates nearby corpses', operator: 'none', value: 0 }, ['nearby corpses'], null],
+    [{ keyword: 'Tier 3 Sacred Fauna drop # additional Threads', operator: '>=', value: 2 }, ['Tier 3 Sacred Fauna drp 2 additional Threads'], 2]
+  ]
+  for (const [rule, lines, expectedVal] of positiveCases) {
+    const res = matchMechanicRule(rule, lines)
+    assert.equal(res.matched, true, `预期命中但失败: rule=${rule.keyword} vs ${lines.join(' / ')}`)
+    if (expectedVal !== null) {
+      assert.equal(res.values[0], expectedVal, `提取数值错误: ${rule.keyword} -> ${JSON.stringify(res.values)}`)
+    }
+  }
+
+  // 2. 折行长词缀合并匹配（实拍图重度遮挡折行还原）
+  const realOccludedCard = [
+    '神圣动物生成率提高 91%',
+    '遭遇战完成时，鬼灵',
+    '影响的怪物数量提高117%',
+    '神圣动物受到452荒林鬼灵影响',
+    '神圣动物为稀有的几率提高139%'
+  ]
+  const wrappedHit = matchMechanicRule(
+    { keyword: '遭遇战完成时，区域内受荒林鬼灵影响的怪物数量提高 #%', operator: '>=', value: 100 },
+    realOccludedCard
+  )
+  assert.equal(wrappedHit.matched, true)
+  assert.deepEqual(wrappedHit.values, [117])
+
+  // 3. 反例 / 防串台底线（必须全部拒判！）
+  const negativeCases = [
+    // 核心区分词被血条全盖死只剩公共前缀
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物提高 85%']],
+    [{ keyword: '神圣动物怪物群规模提高 #%', operator: '>=', value: 80 }, ['神圣动物提高 85%']],
+    [{ keyword: '神圣动物的物品稀有度提高 #%', operator: '>=', value: 80 }, ['神圣动物提高 85%']],
+    // 同族词条严禁串台
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物怪物群规模提高 85%']],
+    [{ keyword: '神圣动物为稀有的几率提高 #%', operator: '>=', value: 80 }, ['神圣动物为魔法的几率提高 85%']],
+    [{ keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 }, ['3 阶神圣动物掉落 2 个额外通货物品']],
+    [{ keyword: '开启后将你冰冻', operator: 'none', value: 0 }, ['开启后将你点燃']],
+    [{ keyword: '施放烈炎风暴', operator: 'none', value: 0 }, ['施放闪电风暴']],
+    [{ keyword: '内含 # 个额外物品', operator: '>=', value: 2 }, ['内含 3 个额外稀有物品']],
+    // 极短词（<=3 字）保持严格匹配
+    [{ keyword: '爆炸', operator: 'none', value: 0 }, ['爆']],
+    // 数值被完全遮挡缺失时，数值门槛必须判 false（且绝不误抓 3 阶的 3）
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物生成率提高']],
+    [{ keyword: '3 阶神圣动物掉落 # 个额外丝线', operator: '>=', value: 2 }, ['3 阶神圣动物掉落 个额外丝线']],
+    // 独立两行完整词缀严禁跨行偷数值
+    [{ keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }, ['神圣动物生成率提高 20%', '神圣动物怪物群规模提高 95%']]
+  ]
+  for (const [rule, lines] of negativeCases) {
+    const res = matchMechanicRule(rule, lines)
+    assert.equal(res.matched, false, `严禁误命中反例: rule=${rule.keyword} vs ${lines.join(' / ')} -> ${JSON.stringify(res)}`)
+  }
+
+  // 4. 词库外自定义规则（带 # 与不带 # 长短语容错；极短词保持严格）
+  assert.equal(matchMechanicRule({ keyword: '新玩法掉落 # 个宝箱', operator: '>=', value: 3 }, ['新玩法掉落 3 个宝箱']).matched, true)
+  assert.equal(matchMechanicRule({ keyword: '新玩法掉落 # 个宝箱', operator: '>=', value: 3 }, ['玩法掉落 3 个宝箱']).matched, true)
+  assert.equal(matchMechanicRule({ keyword: '神秘祭坛产出额外宝藏', operator: 'none' }, ['神秘祭坛产额外宝藏']).matched, true)
+  assert.equal(matchMechanicRule({ keyword: '宝箱', operator: 'none' }, ['宝']).matched, false)
+
+  // 5. 老用户旧配置无 # 短词 100% 向后兼容
+  assert.equal(matchMechanicRule({ keyword: '生成率提高', operator: '>=', value: 80 }, ['神圣动物生成率提高 85%']).matched, true)
+  assert.equal(matchMechanicRule({ keyword: '个额外丝线', operator: '>=', value: 2 }, ['3 阶神圣动物掉落 2 个额外丝线']).matched, true)
+  assert.equal(matchMechanicRule({ keyword: '个额外丝线', operator: '>=', value: 3 }, ['3 阶神圣动物掉落 2 个额外丝线']).matched, false)
+  assert.equal(matchMechanicRule({ keyword: '引爆附近的灵柩', operator: 'none' }, ['爆附近的灵柩']).matched, true)
+})
+
+test('Python 侧完整 # 模板、血条遮挡容错、折行拼接、防串台反例与绿血条像素检测抑制', () => {
+  const pythonOcclusionCheck = `
+import sys, numpy as np
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+
+# 1. 精准 # 模板位置数值提取
+res_t3 = mmv.match_rule_against_lines(
+    {"keyword": "3 阶神圣动物掉落 # 个额外丝线", "operator": ">=", "value": 2},
+    ["3 阶神圣动物掉落 2 个额外丝线"],
+)
+assert res_t3["matched"] is True and res_t3["values"] == [2.0], res_t3
+assert mmv.match_rule_against_lines(
+    {"keyword": "3 阶神圣动物掉落 # 个额外丝线", "operator": ">=", "value": 3},
+    ["3 阶神圣动物掉落 2 个额外丝线"],
+)["matched"] is False
+
+res_q = mmv.match_rule_against_lines(
+    {"keyword": "内含的物品具有 +#% 的品质", "operator": ">=", "value": 15},
+    ["内含的物品具有 +18% 的品质"],
+)
+assert res_q["matched"] is True and res_q["values"] == [18.0], res_q
+
+# 2. 血条遮挡正例（左/中/右/错字/英文）
+positives = [
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["动物生成率提高 85%"], 85.0),
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["生成率提高 85%"], 85.0),
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["神圣动生成率提高 85%"], 85.0),
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["神圣动物生成提高 85%"], 85.0),
+    ({"keyword": "3 阶神圣动物掉落 # 个额外丝线", "operator": ">=", "value": 2}, ["动物掉落 2 个额外丝线"], 2.0),
+    ({"keyword": "神圣动物受到 # 个额外荒林鬼灵影响", "operator": ">=", "value": 400}, ["神圣动物受到452荒林鬼灵影响"], 452.0),
+    ({"keyword": "引爆附近的灵柩", "operator": "none"}, ["爆附近的灵柩"], None),
+    ({"keyword": "引爆附近的灵柩", "operator": "none"}, ["引爆附近灵柩"], None),
+    ({"keyword": "开启后将你冰冻", "operator": "none"}, ["后将你冰冻"], None),
+    ({"keyword": "#% increased Sacred Fauna spawn rate", "operator": ">=", "value": 80}, ["85% Fauna Spawn Rate"], 85.0),
+    ({"keyword": "#% increased Sacred Fauna spawn rate", "operator": ">=", "value": 80}, ["85% Sacred Fauna Spwn Rate"], 85.0),
+    ({"keyword": "Detonates nearby corpses", "operator": "none"}, ["nearby corpses"], None),
+]
+for rule, lines, expected in positives:
+    r = mmv.match_rule_against_lines(rule, lines)
+    assert r["matched"] is True, f"expected match: {rule} vs {lines} -> {r}"
+    if expected is not None:
+        assert r["values"] and abs(r["values"][0] - expected) < 1e-6, f"bad value: {rule} -> {r}"
+
+# 3. 折行长词缀拼接
+wrapped_lines = [
+    "神圣动物生成率提高 91%",
+    "遭遇战完成时，鬼灵",
+    "影响的怪物数量提高117%",
+    "神圣动物受到452荒林鬼灵影响",
+    "神圣动物为稀有的几率提高139%",
+]
+res_wrap = mmv.match_rule_against_lines(
+    {"keyword": "遭遇战完成时，区域内受荒林鬼灵影响的怪物数量提高 #%", "operator": ">=", "value": 100},
+    wrapped_lines,
+)
+assert res_wrap["matched"] is True and res_wrap["values"] == [117.0], res_wrap
+
+# 4. 反例 / 防串台底线
+negatives = [
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["神圣动物提高 85%"]),
+    ({"keyword": "神圣动物怪物群规模提高 #%", "operator": ">=", "value": 80}, ["神圣动物提高 85%"]),
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["神圣动物怪物群规模提高 85%"]),
+    ({"keyword": "3 阶神圣动物掉落 # 个额外丝线", "operator": ">=", "value": 2}, ["3 阶神圣动物掉落 2 个额外通货物品"]),
+    ({"keyword": "开启后将你冰冻", "operator": "none"}, ["开启后将你点燃"]),
+    ({"keyword": "施放烈炎风暴", "operator": "none"}, ["施放闪电风暴"]),
+    ({"keyword": "内含 # 个额外物品", "operator": ">=", "value": 2}, ["内含 3 个额外稀有物品"]),
+    ({"keyword": "爆炸", "operator": "none"}, ["爆"]),
+    ({"keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}, ["神圣动物生成率提高"]),
+    ({"keyword": "3 阶神圣动物掉落 # 个额外丝线", "operator": ">=", "value": 2}, ["3 阶神圣动物掉落 个额外丝线"]),
+]
+for rule, lines in negatives:
+    r = mmv.match_rule_against_lines(rule, lines)
+    assert r["matched"] is False, f"unexpected cross-talk: {rule} vs {lines} -> {r}"
+
+# 5. 视觉层绿血条像素检测与抑制：压暗绿血条并完好保留蓝紫词缀像素
+synth = np.full((60, 200, 3), 8, dtype=np.uint8)
+synth[20:26, 30:110] = (90, 210, 75)   # 模拟绿色召唤物血条
+synth[35:45, 50:120] = (230, 140, 140) # 模拟 PoE 蓝紫词缀像素
+has_bar, mask, blue_px = mmv._detect_healthbar_intrusion(synth)
+assert has_bar is True and blue_px > 500, (has_bar, blue_px)
+cleaned = mmv._build_healthbar_suppressed_body(synth, mask)
+assert int(cleaned[22, 60, 1]) <= 12, "绿血条像素未被压暗"
+assert int(cleaned[40, 80, 0]) >= 220, "蓝紫词缀像素被误伤"
+
+# 无血条纯黑+蓝字帧不触发补跑
+clean_frame = np.full((60, 200, 3), 8, dtype=np.uint8)
+clean_frame[20:30, 40:120] = (230, 140, 140)
+has_bar_clean, _, _ = mmv._detect_healthbar_intrusion(clean_frame)
+assert has_bar_clean is False
+
+print("PY_OCCLUSION_TESTS_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonOcclusionCheck], { encoding: 'utf8', timeout: 20000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_OCCLUSION_TESTS_OK')
 })

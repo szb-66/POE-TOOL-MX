@@ -26,6 +26,8 @@ export const MAP_MECHANIC_AFFIX_SUGGESTIONS = Object.freeze(
     ...item,
     aliases: Object.freeze([...(item.aliases || [])]),
     matchKeywordsCn: Object.freeze([...(item.matchKeywordsCn || [])]),
-    matchKeywordsEn: Object.freeze([...(item.matchKeywordsEn || [])])
+    matchKeywordsEn: Object.freeze([...(item.matchKeywordsEn || [])]),
+    distinctiveTokensCn: Object.freeze([...(item.distinctiveTokensCn || [])]),
+    distinctiveTokensEn: Object.freeze([...(item.distinctiveTokensEn || [])])
   }))
 )

@@ -69,7 +69,9 @@
         "invasive",
         "spawn rate",
         "harvest",
-        "sacred flora"
+        "sacred flora",
+        "野性根须",
+        "野性根鬚"
       ],
       "matchKeywordsCn": [
         "神圣动物生成率",
@@ -77,6 +79,15 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna spawn rate"
+      ],
+      "patternCn": "神圣动物生成率提高 #%",
+      "patternTw": "神聖動物生成率提高 #%",
+      "patternEn": "#% increased Sacred Fauna spawn rate",
+      "distinctiveTokensCn": [
+        "生成率"
+      ],
+      "distinctiveTokensEn": [
+        "spawn rate"
       ]
     },
     {
@@ -115,6 +126,16 @@
       "matchKeywordsEn": [
         "Sacred Fauna have increased Pack Size",
         "Sacred Fauna Pack Size"
+      ],
+      "patternCn": "神圣动物怪物群规模提高 #%",
+      "patternTw": "神聖動物怪物群規模提高 #%",
+      "patternEn": "Sacred Fauna have #% increased Pack Size",
+      "distinctiveTokensCn": [
+        "怪物群规模",
+        "群规模"
+      ],
+      "distinctiveTokensEn": [
+        "pack size"
       ]
     },
     {
@@ -156,6 +177,16 @@
       "matchKeywordsEn": [
         "Quantity of Lifeforce",
         "Sacred Fauna drop increased Quantity of Lifeforce"
+      ],
+      "patternCn": "神圣动物掉落的命能数量提高 #%",
+      "patternTw": "神聖動物掉落的命能數量提高 #%",
+      "patternEn": "Sacred Fauna drop #% increased Quantity of Lifeforce",
+      "distinctiveTokensCn": [
+        "命能数量",
+        "命能"
+      ],
+      "distinctiveTokensEn": [
+        "lifeforce"
       ]
     },
     {
@@ -192,6 +223,17 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna spawned"
+      ],
+      "patternCn": "生成的神圣动物数量提高 #%",
+      "patternTw": "生成的神聖動物數量提高 #%",
+      "patternEn": "#% increased Sacred Fauna spawned",
+      "distinctiveTokensCn": [
+        "动物数量",
+        "生成的神圣动物"
+      ],
+      "distinctiveTokensEn": [
+        "fauna spawned",
+        "spawned"
       ]
     },
     {
@@ -227,6 +269,15 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna have increased Item Rarity"
+      ],
+      "patternCn": "神圣动物的物品稀有度提高 #%",
+      "patternTw": "神聖動物的物品稀有度提高 #%",
+      "patternEn": "Sacred Fauna have #% increased Item Rarity",
+      "distinctiveTokensCn": [
+        "物品稀有度"
+      ],
+      "distinctiveTokensEn": [
+        "item rarity"
       ]
     },
     {
@@ -265,6 +316,16 @@
       "matchKeywordsEn": [
         "Items dropped by Sacred Fauna are Duplicated",
         "Sacred Fauna are Duplicated"
+      ],
+      "patternCn": "神圣动物掉落的物品被复制",
+      "patternTw": "神聖動物掉落的物品被複制",
+      "patternEn": "Items dropped by Sacred Fauna are Duplicated",
+      "distinctiveTokensCn": [
+        "被复制",
+        "复制"
+      ],
+      "distinctiveTokensEn": [
+        "duplicated"
       ]
     },
     {
@@ -305,6 +366,16 @@
       "matchKeywordsEn": [
         "additional Rare Tier 3 Sacred Fauna",
         "Spawns additional Rare Tier 3 Sacred Fauna"
+      ],
+      "patternCn": "额外生成 # 只稀有 3 阶神圣动物",
+      "patternTw": "額外生成 # 只稀有 3 階神聖動物",
+      "patternEn": "Spawns # additional Rare Tier 3 Sacred Fauna",
+      "distinctiveTokensCn": [
+        "只稀有"
+      ],
+      "distinctiveTokensEn": [
+        "rare tier",
+        "additional rare"
       ]
     },
     {
@@ -340,6 +411,17 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna have increased chance to be Rare"
+      ],
+      "patternCn": "神圣动物为稀有的几率提高 #%",
+      "patternTw": "神聖動物為稀有的幾率提高 #%",
+      "patternEn": "Sacred Fauna have #% increased chance to be Rare",
+      "distinctiveTokensCn": [
+        "为稀有的几率",
+        "为稀有"
+      ],
+      "distinctiveTokensEn": [
+        "chance to be rare",
+        "be rare"
       ]
     },
     {
@@ -375,6 +457,17 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna have increased chance to be Magic"
+      ],
+      "patternCn": "神圣动物为魔法的几率提高 #%",
+      "patternTw": "神聖動物為魔法的幾率提高 #%",
+      "patternEn": "Sacred Fauna have #% increased chance to be Magic",
+      "distinctiveTokensCn": [
+        "为魔法的几率",
+        "为魔法"
+      ],
+      "distinctiveTokensEn": [
+        "chance to be magic",
+        "be magic"
       ]
     },
     {
@@ -415,6 +508,16 @@
       "matchKeywordsEn": [
         "additional Magic Tier 2 Sacred Fauna",
         "Spawns additional Magic Tier 2 Sacred Fauna"
+      ],
+      "patternCn": "额外生成 # 只魔法 2 阶神圣动物",
+      "patternTw": "額外生成 # 只魔法 2 階神聖動物",
+      "patternEn": "Spawns # additional Magic Tier 2 Sacred Fauna",
+      "distinctiveTokensCn": [
+        "只魔法"
+      ],
+      "distinctiveTokensEn": [
+        "magic tier",
+        "additional magic"
       ]
     },
     {
@@ -453,6 +556,17 @@
       "matchKeywordsEn": [
         "additional Currency Item",
         "Tier 3 Sacred Fauna drop additional Currency Items"
+      ],
+      "patternCn": "3 阶神圣动物掉落 # 个额外通货物品",
+      "patternTw": "3 階神聖動物掉落 # 個額外通貨物品",
+      "patternEn": "Tier 3 Sacred Fauna drop # additional Currency Items",
+      "distinctiveTokensCn": [
+        "通货物品",
+        "通货"
+      ],
+      "distinctiveTokensEn": [
+        "currency items",
+        "currency"
       ]
     },
     {
@@ -492,6 +606,19 @@
       "matchKeywordsEn": [
         "additional Stacked Deck",
         "Tier 3 Sacred Fauna drop additional Stacked Decks"
+      ],
+      "patternCn": "3 阶神圣动物额外掉落 # 叠未知命运卡",
+      "patternTw": "3 階神聖動物額外掉落 # 疊未知命運卡",
+      "patternEn": "Tier 3 Sacred Fauna drop # additional Stacked Decks",
+      "distinctiveTokensCn": [
+        "未知命运卡",
+        "叠未知",
+        "命运卡"
+      ],
+      "distinctiveTokensEn": [
+        "stacked decks",
+        "stacked",
+        "decks"
       ]
     },
     {
@@ -528,6 +655,17 @@
       "matchKeywordsEn": [
         "additional Thread",
         "Tier 3 Sacred Fauna drop additional Threads"
+      ],
+      "patternCn": "3 阶神圣动物掉落 # 个额外丝线",
+      "patternTw": "3 階神聖動物掉落 # 個額外絲線",
+      "patternEn": "Tier 3 Sacred Fauna drop # additional Threads",
+      "distinctiveTokensCn": [
+        "额外丝线",
+        "丝线"
+      ],
+      "distinctiveTokensEn": [
+        "additional threads",
+        "threads"
       ]
     },
     {
@@ -564,6 +702,17 @@
       "matchKeywordsEn": [
         "additional Unique Items",
         "Tier 3 Sacred Fauna drop additional Unique Items"
+      ],
+      "patternCn": "3 阶神圣动物额外掉落 # 件传奇物品",
+      "patternTw": "3 階神聖動物額外掉落 # 件傳奇物品",
+      "patternEn": "Tier 3 Sacred Fauna drop # additional Unique Items",
+      "distinctiveTokensCn": [
+        "件传奇物品",
+        "传奇物品"
+      ],
+      "distinctiveTokensEn": [
+        "unique items",
+        "unique"
       ]
     },
     {
@@ -592,7 +741,9 @@
         "花园",
         "根须",
         "wildwood wisps",
-        "of wisps"
+        "of wisps",
+        "野性根须",
+        "野性根鬚"
       ],
       "matchKeywordsCn": [
         "额外荒林鬼灵影响"
@@ -600,6 +751,17 @@
       "matchKeywordsEn": [
         "additional Wildwood Wisp",
         "affected by additional Wildwood Wisps"
+      ],
+      "patternCn": "神圣动物受到 # 个额外荒林鬼灵影响",
+      "patternTw": "神聖動物受到 # 個額外荒林鬼靈影響",
+      "patternEn": "Sacred Fauna are affected by # additional Wildwood Wisps",
+      "distinctiveTokensCn": [
+        "额外荒林鬼灵",
+        "神圣动物受到"
+      ],
+      "distinctiveTokensEn": [
+        "additional wildwood wisps",
+        "additional wildwood"
       ]
     },
     {
@@ -627,13 +789,26 @@
         "花园",
         "根须",
         "luminous",
-        "wildwood wisps"
+        "wildwood wisps",
+        "野性根须",
+        "野性根鬚"
       ],
       "matchKeywordsCn": [
         "释放的荒林鬼灵提高"
       ],
       "matchKeywordsEn": [
         "Wildwood Wisps released on encounter completion"
+      ],
+      "patternCn": "遭遇战完成时释放的荒林鬼灵提高 #%",
+      "patternTw": "遭遇戰完成時釋放的荒林鬼靈提高 #%",
+      "patternEn": "#% increased Wildwood Wisps released on encounter completion",
+      "distinctiveTokensCn": [
+        "释放的荒林鬼灵",
+        "释放"
+      ],
+      "distinctiveTokensEn": [
+        "wisps released",
+        "released"
       ]
     },
     {
@@ -662,13 +837,26 @@
         "花园",
         "根须",
         "mystical",
-        "wildwood wisps"
+        "wildwood wisps",
+        "野性根须",
+        "野性根鬚"
       ],
       "matchKeywordsCn": [
         "受荒林鬼灵影响的怪物数量"
       ],
       "matchKeywordsEn": [
         "number of Monsters in Area affected by Wildwood Wisps"
+      ],
+      "patternCn": "遭遇战完成时，区域内受荒林鬼灵影响的怪物数量提高 #%",
+      "patternTw": "遭遇戰完成時，區域內受荒林鬼靈影響的怪物數量提高 #%",
+      "patternEn": "#% increased number of Monsters in Area affected by Wildwood Wisps on encounter completion",
+      "distinctiveTokensCn": [
+        "怪物数量",
+        "区域内受"
+      ],
+      "distinctiveTokensEn": [
+        "monsters in area",
+        "number of monsters"
       ]
     },
     {
@@ -708,6 +896,19 @@
       ],
       "matchKeywordsEn": [
         "Vivid, Wild and Primal Sacred Fauna"
+      ],
+      "patternCn": "可生成活性、荒野和原始神圣动物",
+      "patternTw": "可生成活性、荒野和原始神聖動物",
+      "patternEn": "Vivid, Wild and Primal Sacred Fauna can spawn",
+      "distinctiveTokensCn": [
+        "活性",
+        "荒野",
+        "原始"
+      ],
+      "distinctiveTokensEn": [
+        "vivid",
+        "primal",
+        "wild"
       ]
     },
     {
@@ -743,6 +944,16 @@
       ],
       "matchKeywordsEn": [
         "Sacred Fauna grant increased Experience"
+      ],
+      "patternCn": "神圣动物提供的经验值提高 #%",
+      "patternTw": "神聖動物提供的經驗值提高 #%",
+      "patternEn": "Sacred Fauna grant #% increased Experience",
+      "distinctiveTokensCn": [
+        "经验值",
+        "经验"
+      ],
+      "distinctiveTokensEn": [
+        "experience"
       ]
     },
     {
@@ -777,6 +988,15 @@
       ],
       "matchKeywordsEn": [
         "dropped by Sacred Fauna are fully linked"
+      ],
+      "patternCn": "神圣动物掉落的物品为最大连接",
+      "patternTw": "神聖動物掉落的物品為最大連接",
+      "patternEn": "Items dropped by Sacred Fauna are fully linked",
+      "distinctiveTokensCn": [
+        "最大连接"
+      ],
+      "distinctiveTokensEn": [
+        "fully linked"
       ]
     },
     {
@@ -812,6 +1032,16 @@
       ],
       "matchKeywordsEn": [
         "dropped by Sacred Fauna have maximum sockets"
+      ],
+      "patternCn": "神圣动物掉落的物品拥有上限插槽数",
+      "patternTw": "神聖動物掉落的物品擁有上限插槽數",
+      "patternEn": "Items dropped by Sacred Fauna have maximum sockets",
+      "distinctiveTokensCn": [
+        "上限插槽数",
+        "上限插槽"
+      ],
+      "distinctiveTokensEn": [
+        "maximum sockets"
       ]
     },
     {
@@ -856,6 +1086,17 @@
       ],
       "matchKeywordsEn": [
         "Quantity of Contained Items"
+      ],
+      "patternCn": "内含物品的数量提高 #%",
+      "patternTw": "內含物品的數量提高 #%",
+      "patternEn": "#% increased Quantity of Contained Items",
+      "distinctiveTokensCn": [
+        "数量提高",
+        "物品的数量"
+      ],
+      "distinctiveTokensEn": [
+        "quantity of contained",
+        "quantity"
       ]
     },
     {
@@ -899,6 +1140,16 @@
       "matchKeywordsEn": [
         "additional Item",
         "Contains additional Items"
+      ],
+      "patternCn": "内含 # 个额外物品",
+      "patternTw": "內含 # 個額外物品",
+      "patternEn": "Contains # additional Items",
+      "distinctiveTokensCn": [
+        "个额外物品",
+        "额外物品"
+      ],
+      "distinctiveTokensEn": [
+        "additional items"
       ]
     },
     {
@@ -939,6 +1190,17 @@
       ],
       "matchKeywordsEn": [
         "Rarity of Contained Items"
+      ],
+      "patternCn": "内含物品的稀有度总增 #%",
+      "patternTw": "內含物品的稀有度總增 #%",
+      "patternEn": "#% more Rarity of Contained Items",
+      "distinctiveTokensCn": [
+        "稀有度总增",
+        "稀有度"
+      ],
+      "distinctiveTokensEn": [
+        "more rarity",
+        "rarity of contained"
       ]
     },
     {
@@ -978,6 +1240,17 @@
       ],
       "matchKeywordsEn": [
         "Contains additional Divination Cards that give Currency"
+      ],
+      "patternCn": "内含可以兑换通货的命运卡",
+      "patternTw": "內含可以兌換通貨的命運卡",
+      "patternEn": "Contains additional Divination Cards that give Currency",
+      "distinctiveTokensCn": [
+        "兑换通货",
+        "通货的命运卡"
+      ],
+      "distinctiveTokensEn": [
+        "give currency",
+        "currency"
       ]
     },
     {
@@ -1016,6 +1289,17 @@
       ],
       "matchKeywordsEn": [
         "Contains additional Divination Cards that give Unique Items"
+      ],
+      "patternCn": "内含可以兑换传奇物品的命运卡",
+      "patternTw": "內含可以兌換傳奇物品的命運卡",
+      "patternEn": "Contains additional Divination Cards that give Unique Items",
+      "distinctiveTokensCn": [
+        "兑换传奇",
+        "传奇物品的命运卡"
+      ],
+      "distinctiveTokensEn": [
+        "give unique",
+        "unique items"
       ]
     },
     {
@@ -1055,6 +1339,17 @@
       ],
       "matchKeywordsEn": [
         "Contains additional Divination Cards that give Corrupted Items"
+      ],
+      "patternCn": "内含可以兑换腐化道具的命运卡",
+      "patternTw": "內含可以兌換腐化道具的命運卡",
+      "patternEn": "Contains additional Divination Cards that give Corrupted Items",
+      "distinctiveTokensCn": [
+        "腐化道具",
+        "兑换腐化"
+      ],
+      "distinctiveTokensEn": [
+        "corrupted items",
+        "corrupted"
       ]
     },
     {
@@ -1094,6 +1389,17 @@
       "matchKeywordsEn": [
         "additional Unique Items",
         "Contains additional Unique Items"
+      ],
+      "patternCn": "内含 # 个额外的传奇物品",
+      "patternTw": "內含 # 個額外的傳奇物品",
+      "patternEn": "Contains # additional Unique Items",
+      "distinctiveTokensCn": [
+        "额外的传奇物品",
+        "传奇物品"
+      ],
+      "distinctiveTokensEn": [
+        "additional unique",
+        "unique items"
       ]
     },
     {
@@ -1129,6 +1435,17 @@
       ],
       "matchKeywordsEn": [
         "Chest Level"
+      ],
+      "patternCn": "+# 宝箱等级",
+      "patternTw": "+# 寶箱等級",
+      "patternEn": "+# Chest level",
+      "distinctiveTokensCn": [
+        "宝箱等级",
+        "宝箱"
+      ],
+      "distinctiveTokensEn": [
+        "chest level",
+        "chest"
       ]
     },
     {
@@ -1166,6 +1483,17 @@
       ],
       "matchKeywordsEn": [
         "Gems have Experience"
+      ],
+      "patternCn": "内含高等级的技能宝石",
+      "patternTw": "內含高等級的技能寶石",
+      "patternEn": "Contained Gems have Experience",
+      "distinctiveTokensCn": [
+        "高等级的技能宝石",
+        "高等级"
+      ],
+      "distinctiveTokensEn": [
+        "gems have experience",
+        "experience"
       ]
     },
     {
@@ -1203,6 +1531,17 @@
       "matchKeywordsEn": [
         "extra Vaal Gems",
         "Contains extra Vaal Gems"
+      ],
+      "patternCn": "内含 # 个额外的瓦尔技能宝石",
+      "patternTw": "內含 # 個額外的瓦爾技能寶石",
+      "patternEn": "Contains # extra Vaal Gems",
+      "distinctiveTokensCn": [
+        "瓦尔技能宝石",
+        "瓦尔"
+      ],
+      "distinctiveTokensEn": [
+        "vaal gems",
+        "vaal"
       ]
     },
     {
@@ -1237,6 +1576,17 @@
       ],
       "matchKeywordsEn": [
         "Only contains Support Gem"
+      ],
+      "patternCn": "只内含辅助宝石",
+      "patternTw": "只內含輔助寶石",
+      "patternEn": "Only contains Support Gems",
+      "distinctiveTokensCn": [
+        "辅助宝石",
+        "只内含"
+      ],
+      "distinctiveTokensEn": [
+        "support gems",
+        "support"
       ]
     },
     {
@@ -1273,6 +1623,16 @@
       ],
       "matchKeywordsEn": [
         "Contained Items have Quality"
+      ],
+      "patternCn": "内含的物品具有 +#% 的品质",
+      "patternTw": "內含的物品具有 +#% 的品質",
+      "patternEn": "Contained Items have +#% Quality",
+      "distinctiveTokensCn": [
+        "的品质",
+        "品质"
+      ],
+      "distinctiveTokensEn": [
+        "quality"
       ]
     },
     {
@@ -1308,6 +1668,17 @@
       "matchKeywordsEn": [
         "additional Rare Items",
         "Contains additional Rare Items"
+      ],
+      "patternCn": "内含 # 个额外稀有物品",
+      "patternTw": "內含 # 個額外稀有物品",
+      "patternEn": "Contains # additional Rare Items",
+      "distinctiveTokensCn": [
+        "额外稀有物品",
+        "稀有物品"
+      ],
+      "distinctiveTokensEn": [
+        "additional rare items",
+        "rare items"
       ]
     },
     {
@@ -1343,6 +1714,17 @@
       "matchKeywordsEn": [
         "additional Magic Items",
         "Contains additional Magic Items"
+      ],
+      "patternCn": "内含 # 个额外魔法物品",
+      "patternTw": "內含 # 個額外魔法物品",
+      "patternEn": "Contains # additional Magic Items",
+      "distinctiveTokensCn": [
+        "额外魔法物品",
+        "魔法物品"
+      ],
+      "distinctiveTokensEn": [
+        "additional magic items",
+        "magic items"
       ]
     },
     {
@@ -1377,6 +1759,16 @@
       ],
       "matchKeywordsEn": [
         "Contained Items are fully linked"
+      ],
+      "patternCn": "内含物品的所有插槽已全部连接",
+      "patternTw": "內含物品的所有插槽已全部連接",
+      "patternEn": "Contained Items are fully Linked",
+      "distinctiveTokensCn": [
+        "全部连接",
+        "所有插槽"
+      ],
+      "distinctiveTokensEn": [
+        "fully linked"
       ]
     },
     {
@@ -1411,6 +1803,17 @@
       "matchKeywordsEn": [
         "additional Socket",
         "Contained Items have additional Sockets"
+      ],
+      "patternCn": "内含的物品拥有 # 个额外插槽",
+      "patternTw": "內含的物品擁有 # 個額外插槽",
+      "patternEn": "Contained Items have # additional Sockets",
+      "distinctiveTokensCn": [
+        "额外插槽",
+        "插槽"
+      ],
+      "distinctiveTokensEn": [
+        "additional sockets",
+        "sockets"
       ]
     },
     {
@@ -1447,6 +1850,17 @@
       "matchKeywordsEn": [
         "additional Utility Flasks",
         "Contains additional Utility Flask"
+      ],
+      "patternCn": "内含额外的非回复类药剂",
+      "patternTw": "內含額外的非回覆類藥劑",
+      "patternEn": "Contains additional Utility Flasks",
+      "distinctiveTokensCn": [
+        "非回复类药剂",
+        "药剂"
+      ],
+      "distinctiveTokensEn": [
+        "utility flasks",
+        "flasks"
       ]
     },
     {
@@ -1485,6 +1899,17 @@
       "matchKeywordsEn": [
         "additional Breach Thread",
         "Contains additional Breach Threads"
+      ],
+      "patternCn": "包含 # 个额外的裂隙丝缕",
+      "patternTw": "包含 # 個額外的裂隙絲縷",
+      "patternEn": "Contains # additional Breach Threads",
+      "distinctiveTokensCn": [
+        "裂隙丝缕",
+        "裂隙"
+      ],
+      "distinctiveTokensEn": [
+        "breach threads",
+        "breach"
       ]
     },
     {
@@ -1523,6 +1948,17 @@
       "matchKeywordsEn": [
         "additional Legion Thread",
         "Contains additional Legion Threads"
+      ],
+      "patternCn": "包含 # 个额外的军团丝缕",
+      "patternTw": "包含 # 個額外的軍團絲縷",
+      "patternEn": "Contains # additional Legion Threads",
+      "distinctiveTokensCn": [
+        "军团丝缕",
+        "军团"
+      ],
+      "distinctiveTokensEn": [
+        "legion threads",
+        "legion"
       ]
     },
     {
@@ -1562,6 +1998,17 @@
       "matchKeywordsEn": [
         "additional Blight Thread",
         "Contains additional Blight Threads"
+      ],
+      "patternCn": "包含 # 个额外的菌潮丝缕",
+      "patternTw": "包含 # 個額外的菌潮絲縷",
+      "patternEn": "Contains # additional Blight Threads",
+      "distinctiveTokensCn": [
+        "菌潮丝缕",
+        "菌潮"
+      ],
+      "distinctiveTokensEn": [
+        "blight threads",
+        "blight"
       ]
     },
     {
@@ -1601,6 +2048,17 @@
       "matchKeywordsEn": [
         "additional Ritual Thread",
         "Contains additional Ritual Threads"
+      ],
+      "patternCn": "包含 # 个额外的仪式丝缕",
+      "patternTw": "包含 # 個額外的儀式絲縷",
+      "patternEn": "Contains # additional Ritual Threads",
+      "distinctiveTokensCn": [
+        "仪式丝缕",
+        "仪式"
+      ],
+      "distinctiveTokensEn": [
+        "ritual threads",
+        "ritual"
       ]
     },
     {
@@ -1640,6 +2098,17 @@
       "matchKeywordsEn": [
         "additional Betrayal Thread",
         "Contains additional Betrayal Threads"
+      ],
+      "patternCn": "包含 # 个额外的背叛丝缕",
+      "patternTw": "包含 # 個額外的背叛絲縷",
+      "patternEn": "Contains # additional Betrayal Threads",
+      "distinctiveTokensCn": [
+        "背叛丝缕",
+        "背叛"
+      ],
+      "distinctiveTokensEn": [
+        "betrayal threads",
+        "betrayal"
       ]
     },
     {
@@ -1679,6 +2148,17 @@
       "matchKeywordsEn": [
         "additional Ultimatum Thread",
         "Contains additional Ultimatum Threads"
+      ],
+      "patternCn": "包含 # 个额外的致命贪婪丝缕",
+      "patternTw": "包含 # 個額外的致命貪婪絲縷",
+      "patternEn": "Contains # additional Ultimatum Threads",
+      "distinctiveTokensCn": [
+        "致命贪婪丝缕",
+        "致命贪婪"
+      ],
+      "distinctiveTokensEn": [
+        "ultimatum threads",
+        "ultimatum"
       ]
     },
     {
@@ -1718,6 +2198,17 @@
       "matchKeywordsEn": [
         "additional Bestiary Thread",
         "Contains additional Bestiary Threads"
+      ],
+      "patternCn": "包含 # 个额外的猎魔丝缕",
+      "patternTw": "包含 # 個額外的獵魔絲縷",
+      "patternEn": "Contains # additional Bestiary Threads",
+      "distinctiveTokensCn": [
+        "猎魔丝缕",
+        "猎魔"
+      ],
+      "distinctiveTokensEn": [
+        "bestiary threads",
+        "bestiary"
       ]
     },
     {
@@ -1756,6 +2247,17 @@
       "matchKeywordsEn": [
         "additional Abyss Thread",
         "Contains additional Abyss Threads"
+      ],
+      "patternCn": "包含 # 个额外的深渊丝缕",
+      "patternTw": "包含 # 個額外的深淵絲縷",
+      "patternEn": "Contains # additional Abyss Threads",
+      "distinctiveTokensCn": [
+        "深渊丝缕",
+        "深渊"
+      ],
+      "distinctiveTokensEn": [
+        "abyss threads",
+        "abyss"
       ]
     },
     {
@@ -1795,6 +2297,17 @@
       "matchKeywordsEn": [
         "additional Expedition Thread",
         "Contains additional Expedition Threads"
+      ],
+      "patternCn": "包含 # 个额外的先祖秘藏丝缕",
+      "patternTw": "包含 # 個額外的先祖秘藏絲縷",
+      "patternEn": "Contains # additional Expedition Threads",
+      "distinctiveTokensCn": [
+        "先祖秘藏丝缕",
+        "先祖秘藏"
+      ],
+      "distinctiveTokensEn": [
+        "expedition threads",
+        "expedition"
       ]
     },
     {
@@ -1834,6 +2347,17 @@
       "matchKeywordsEn": [
         "additional Incursion Thread",
         "Contains additional Incursion Threads"
+      ],
+      "patternCn": "包含 # 个额外的穿越丝缕",
+      "patternTw": "包含 # 個額外的穿越絲縷",
+      "patternEn": "Contains # additional Incursion Threads",
+      "distinctiveTokensCn": [
+        "穿越丝缕",
+        "穿越"
+      ],
+      "distinctiveTokensEn": [
+        "incursion threads",
+        "incursion"
       ]
     },
     {
@@ -1868,6 +2392,15 @@
       "matchKeywordsEn": [
         "Guarded by Rare Monsters",
         "Rare Monster"
+      ],
+      "patternCn": "被 # 个稀有怪物守护",
+      "patternTw": "被 # 個稀有怪物守護",
+      "patternEn": "Guarded by # Rare Monsters",
+      "distinctiveTokensCn": [
+        "稀有怪物"
+      ],
+      "distinctiveTokensEn": [
+        "rare monsters"
       ]
     },
     {
@@ -1900,6 +2433,17 @@
       ],
       "matchKeywordsEn": [
         "stream of Monsters"
+      ],
+      "patternCn": "被一大群怪物守护",
+      "patternTw": "被一大群怪物守護",
+      "patternEn": "Guarded by a stream of Monsters",
+      "distinctiveTokensCn": [
+        "一大群怪物",
+        "一大群"
+      ],
+      "distinctiveTokensEn": [
+        "stream of monsters",
+        "stream"
       ]
     },
     {
@@ -1935,6 +2479,16 @@
       "matchKeywordsEn": [
         "packs of Magic Monsters",
         "Guarded by a pack of Magic Monsters"
+      ],
+      "patternCn": "被 1 群魔法怪物守护",
+      "patternTw": "被 1 群魔法怪物守護",
+      "patternEn": "Guarded by a pack of Magic Monsters",
+      "distinctiveTokensCn": [
+        "魔法怪物"
+      ],
+      "distinctiveTokensEn": [
+        "magic monsters",
+        "pack of magic"
       ]
     },
     {
@@ -1966,6 +2520,17 @@
       ],
       "matchKeywordsEn": [
         "Summons Skeleton"
+      ],
+      "patternCn": "召唤魔侍",
+      "patternTw": "召喚魔侍",
+      "patternEn": "Summons Skeletons",
+      "distinctiveTokensCn": [
+        "魔侍",
+        "召唤"
+      ],
+      "distinctiveTokensEn": [
+        "skeletons",
+        "summons"
       ]
     },
     {
@@ -2006,6 +2571,17 @@
       "matchKeywordsEn": [
         "Detonates nearby Corpses",
         "Detonate nearby corpses"
+      ],
+      "patternCn": "引爆附近的灵柩",
+      "patternTw": "引爆附近的靈柩",
+      "patternEn": "Detonates nearby corpses",
+      "distinctiveTokensCn": [
+        "灵柩",
+        "引爆"
+      ],
+      "distinctiveTokensEn": [
+        "corpses",
+        "detonates"
       ]
     },
     {
@@ -2042,6 +2618,15 @@
       "matchKeywordsEn": [
         "Freezes you when activated",
         "Freezes you"
+      ],
+      "patternCn": "开启后将你冰冻",
+      "patternTw": "開啟後將你冰凍",
+      "patternEn": "Freezes you when activated",
+      "distinctiveTokensCn": [
+        "冰冻"
+      ],
+      "distinctiveTokensEn": [
+        "freezes"
       ]
     },
     {
@@ -2077,6 +2662,18 @@
       "matchKeywordsEn": [
         "Casts Ice Nova",
         "Ice Nova"
+      ],
+      "patternCn": "施放冰霜新星",
+      "patternTw": "施放冰霜新星",
+      "patternEn": "Casts Ice Nova",
+      "distinctiveTokensCn": [
+        "冰霜新星",
+        "冰霜",
+        "新星"
+      ],
+      "distinctiveTokensEn": [
+        "ice nova",
+        "nova"
       ]
     },
     {
@@ -2108,6 +2705,15 @@
       "matchKeywordsCn": [],
       "matchKeywordsEn": [
         "Explodes"
+      ],
+      "patternCn": "爆炸",
+      "patternTw": "爆炸",
+      "patternEn": "Explodes",
+      "distinctiveTokensCn": [
+        "爆炸"
+      ],
+      "distinctiveTokensEn": [
+        "explodes"
       ]
     },
     {
@@ -2149,6 +2755,18 @@
         "Rogue Exiles",
         "Guarded by Rogue Exile",
         "Guarded by Rogue Exiles"
+      ],
+      "patternCn": "被 # 个盗贼流放者守护",
+      "patternTw": "被 # 個盜賊流放者守護",
+      "patternEn": "Guarded by # Rogue Exiles",
+      "distinctiveTokensCn": [
+        "盗贼流放者",
+        "流放者"
+      ],
+      "distinctiveTokensEn": [
+        "rogue exiles",
+        "rogue",
+        "exiles"
       ]
     },
     {
@@ -2183,6 +2801,15 @@
       "matchKeywordsEn": [
         "Ignites you when activated",
         "Ignites you"
+      ],
+      "patternCn": "开启后将你点燃",
+      "patternTw": "開啟後將你點燃",
+      "patternEn": "Ignites you when activated",
+      "distinctiveTokensCn": [
+        "点燃"
+      ],
+      "distinctiveTokensEn": [
+        "ignites"
       ]
     },
     {
@@ -2218,6 +2845,17 @@
       "matchKeywordsEn": [
         "Casts Lightning Storm",
         "Lightning Storm"
+      ],
+      "patternCn": "施放闪电风暴",
+      "patternTw": "施放閃電風暴",
+      "patternEn": "Casts Lightning Storm",
+      "distinctiveTokensCn": [
+        "闪电风暴",
+        "闪电"
+      ],
+      "distinctiveTokensEn": [
+        "lightning storm",
+        "lightning"
       ]
     },
     {
@@ -2253,6 +2891,16 @@
       "matchKeywordsEn": [
         "Casts Firestorm",
         "Firestorm"
+      ],
+      "patternCn": "施放烈炎风暴",
+      "patternTw": "施放烈炎風暴",
+      "patternEn": "Casts Firestorm",
+      "distinctiveTokensCn": [
+        "烈炎风暴",
+        "烈炎"
+      ],
+      "distinctiveTokensEn": [
+        "firestorm"
       ]
     },
     {
@@ -2289,6 +2937,17 @@
       "matchKeywordsEn": [
         "Spreads Caustic Ground",
         "Caustic Ground"
+      ],
+      "patternCn": "释放腐蚀地面",
+      "patternTw": "釋放腐蝕地面",
+      "patternEn": "Spreads Caustic Ground",
+      "distinctiveTokensCn": [
+        "腐蚀地面",
+        "腐蚀"
+      ],
+      "distinctiveTokensEn": [
+        "caustic ground",
+        "caustic"
       ]
     },
     {
@@ -2326,6 +2985,18 @@
       "matchKeywordsEn": [
         "Revives nearby dead Monsters",
         "Revives nearby dead Monsters with Onslaught"
+      ],
+      "patternCn": "开启时复活附近已死亡的怪物，并使它们带有猛攻效果",
+      "patternTw": "開啟時復活附近已死亡的怪物，並使它們帶有猛攻效果",
+      "patternEn": "Revives nearby dead Monsters with Onslaught",
+      "distinctiveTokensCn": [
+        "复活",
+        "猛攻效果",
+        "已死亡"
+      ],
+      "distinctiveTokensEn": [
+        "revives",
+        "onslaught"
       ]
     },
     {
@@ -2364,6 +3035,17 @@
       "matchKeywordsEn": [
         "random Hex Curse Spell",
         "Casts a random Hex Curse"
+      ],
+      "patternCn": "启动时施放一种随机魔蛊",
+      "patternTw": "啟動時施放一種隨機魔蠱",
+      "patternEn": "Casts a random Hex Curse Spell when activated",
+      "distinctiveTokensCn": [
+        "随机魔蛊",
+        "魔蛊"
+      ],
+      "distinctiveTokensEn": [
+        "hex curse",
+        "curse"
       ]
     }
   ]

@@ -77,11 +77,18 @@ _GENERIC_GUARD_PREFIX_RES = (
 )
 
 _NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_UNSIGNED_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _TIER_NUMBER_RE = re.compile(r"(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)", re.IGNORECASE)
+_PARENTHESIZED_RANGE_RE = re.compile(r"\(\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*\)")
 _VARIABLE_NUMBER_RANGE_RE = re.compile(r"[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?")
 _NORMALIZE_STRIP_RE = re.compile(r"[\s·•・,，。.:：;；!！?？'\"`~～()（）\[\]【】%％+\-—–_/\\]+")
+_TEMPLATE_NOISE_RE = re.compile(r"[\s·•・,，。:：;；!！?？'\"`~～()（）\[\]【】%％+\-—–_/\\]+")
+_NON_DECIMAL_DOT_RE = re.compile(r"(?<!\d)\.(?!\d)|\.(?!\d)|(?<!\d)\.")
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff]")
+_CJK_ONLY_RE = re.compile(r"[\u3400-\u9fff]+")
+_EN_WORD_RE = re.compile(r"[a-z]+")
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+_EN_PLURAL_NOUN_RE = re.compile(r"(item|exile|gem|monster|deck|thread|socket|wisp|flask|corpse|skeleton|card)s$", re.IGNORECASE)
 
 _OCR_ENGINE = None
 
@@ -101,11 +108,52 @@ def resolve_affix_catalog_path() -> Path | None:
     return None
 
 
+def _segment_to_regex_source(seg: str) -> str:
+    escaped = re.escape(seg)
+    if _EN_PLURAL_NOUN_RE.search(seg):
+        return escaped[:-1] + "s?"
+    return escaped
+
+
+def _compile_hash_template_regex(raw_template: str, trad_table: dict[int, str]) -> dict[str, Any] | None:
+    raw = unicodedata.normalize("NFKC", str(raw_template or ""))
+    collapsed = _PARENTHESIZED_RANGE_RE.sub("#", raw)
+    simp = (collapsed.translate(trad_table) if trad_table else collapsed).casefold()
+    norm = _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simp))
+    if not norm or "#" not in norm:
+        return None
+    segments = norm.split("#")
+    if not "".join(segments):
+        return None
+    source = r"(?<!\d)(\d+(?:\.\d+)?)(?!\d)".join(_segment_to_regex_source(seg) for seg in segments)
+    return {"norm_template": norm, "regex": re.compile(source)}
+
+
+def _compile_exact_pattern_regex(raw_pattern: str, trad_table: dict[int, str]) -> dict[str, Any] | None:
+    raw = unicodedata.normalize("NFKC", str(raw_pattern or ""))
+    simp = (raw.translate(trad_table) if trad_table else raw).casefold()
+    norm = _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simp))
+    if not norm:
+        return None
+    return {"norm_pattern": norm, "regex": re.compile(_segment_to_regex_source(norm))}
+
+
+def _extract_hash_anchor_context(raw_template: str, trad_table: dict[int, str]) -> dict[str, str]:
+    raw = unicodedata.normalize("NFKC", str(raw_template or ""))
+    collapsed = _PARENTHESIZED_RANGE_RE.sub("#", raw)
+    simp = (collapsed.translate(trad_table) if trad_table else collapsed).casefold()
+    norm = _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simp))
+    idx = norm.find("#")
+    if idx < 0:
+        return {"before": "", "after": ""}
+    return {"before": norm[max(0, idx - 4) : idx], "after": norm[idx + 1 : idx + 5]}
+
+
 @lru_cache(maxsize=2)
 def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]:
     path = Path(catalog_path_str) if catalog_path_str else resolve_affix_catalog_path()
     if path is None or not path.is_file():
-        return {"trad_table": {}, "trad_chars": frozenset(), "exact_map": {}, "records": ()}
+        return {"trad_table": {}, "trad_chars": frozenset(), "exact_map": {}, "hash_exact_map": {}, "records": ()}
     raw = json.loads(path.read_text(encoding="utf-8"))
     t2s = raw.get("traditionalToSimplified") or {}
     trad_str = str(t2s.get("trad") or "")
@@ -124,6 +172,20 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
         simp = nfkc.translate(trad_table) if trad_table else nfkc
         return _NORMALIZE_STRIP_RE.sub("", simp).casefold()
 
+    def _norm_hash(value: str) -> str:
+        nfkc = unicodedata.normalize("NFKC", str(value or ""))
+        collapsed = _PARENTHESIZED_RANGE_RE.sub("#", nfkc)
+        simp = (collapsed.translate(trad_table) if trad_table else collapsed).casefold()
+        return _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simp))
+
+    def _cjk_only(value: str) -> str:
+        nfkc = unicodedata.normalize("NFKC", str(value or ""))
+        simp = nfkc.translate(trad_table) if trad_table else nfkc
+        return "".join(_CJK_ONLY_RE.findall(simp))
+
+    def _en_words(value: str) -> tuple[str, ...]:
+        return tuple(_EN_WORD_RE.findall(unicodedata.normalize("NFKC", str(value or "")).casefold()))
+
     def _strip_example_nums(value: str) -> str:
         return _VARIABLE_NUMBER_RANGE_RE.sub(" ", str(value or "")).strip()
 
@@ -135,18 +197,29 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
         return len(norm_text) >= 4
 
     exact_map: dict[str, list[dict[str, Any]]] = {}
+    hash_exact_map: dict[str, list[dict[str, Any]]] = {}
     records: list[dict[str, Any]] = []
+
+    def _add_bucket(target_map: dict[str, list[dict[str, Any]]], key: str, rec: dict[str, Any]) -> None:
+        if not key:
+            return
+        bucket = target_map.setdefault(key, [])
+        if rec not in bucket:
+            bucket.append(rec)
 
     def _add_exact(key: str, rec: dict[str, Any]) -> None:
         if not _ok_exact(key):
             return
-        bucket = exact_map.setdefault(key, [])
-        if rec not in bucket:
-            bucket.append(rec)
+        _add_bucket(exact_map, key, rec)
 
     for entry in raw.get("entries") or []:
         if not isinstance(entry, dict):
             continue
+        has_value = bool(entry.get("hasValue"))
+        pattern_cn = str(entry.get("patternCn") or entry.get("keywordCn") or "").strip()
+        pattern_tw = str(entry.get("patternTw") or pattern_cn).strip()
+        pattern_en = str(entry.get("patternEn") or entry.get("keywordEn") or "").strip()
+
         match_targets: list[str] = []
         seen_targets: set[str] = set()
 
@@ -162,6 +235,9 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
 
         _push_target(entry.get("keywordCn") or "", 2)
         _push_target(entry.get("keywordEn") or "", 2)
+        if not has_value:
+            _push_target(pattern_cn, 2)
+            _push_target(pattern_en, 2)
         for variant in entry.get("matchKeywordsCn") or []:
             _push_target(variant, 3)
         for variant in entry.get("matchKeywordsEn") or []:
@@ -170,6 +246,9 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
         search_surfaces: list[str] = []
         seen_surfaces: set[str] = set()
         for raw_text in [
+            pattern_cn.replace("#", ""),
+            pattern_tw.replace("#", ""),
+            pattern_en.replace("#", ""),
             entry.get("keywordCn") or "",
             entry.get("keywordTw") or "",
             entry.get("keywordEn") or "",
@@ -184,12 +263,51 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
                 seen_surfaces.add(norm)
                 search_surfaces.append(norm)
 
+        compiled_regexes: list[dict[str, Any]] = []
+        exact_pattern_regexes: list[dict[str, Any]] = []
+        if has_value:
+            for pat_raw in (pattern_cn, pattern_en):
+                compiled = _compile_hash_template_regex(pat_raw, trad_table)
+                if compiled is not None:
+                    compiled_regexes.append(compiled)
+        else:
+            for pat_raw in (pattern_cn, pattern_en):
+                compiled = _compile_exact_pattern_regex(pat_raw, trad_table)
+                if compiled is not None:
+                    exact_pattern_regexes.append(compiled)
+
+        distinctive_cn = tuple(
+            tok for tok in (_cjk_only(t) for t in (entry.get("distinctiveTokensCn") or [])) if tok
+        )
+        distinctive_en = tuple(
+            words for words in (_en_words(t) for t in (entry.get("distinctiveTokensEn") or [])) if words
+        )
+
         rec = {
             "id": str(entry.get("id") or ""),
+            "category": str(entry.get("category") or ""),
+            "has_value": has_value,
+            "priority": int(entry.get("priority") or 0),
+            "pattern_cn": pattern_cn,
+            "pattern_tw": pattern_tw,
+            "pattern_en": pattern_en,
+            "compiled_regexes": tuple(compiled_regexes),
+            "exact_pattern_regexes": tuple(exact_pattern_regexes),
+            "cjk_skeleton": _cjk_only(pattern_cn),
+            "en_words": _en_words(pattern_en),
+            "distinctive_cn": distinctive_cn,
+            "distinctive_en": distinctive_en,
+            "hash_anchor_cn": _extract_hash_anchor_context(pattern_cn, trad_table),
+            "hash_anchor_en": _extract_hash_anchor_context(pattern_en, trad_table),
             "search_surfaces": tuple(search_surfaces),
             "match_targets": tuple(match_targets),
         }
         records.append(rec)
+
+        for pat_raw in (pattern_cn, pattern_tw, pattern_en):
+            h_key = _norm_hash(pat_raw)
+            if h_key and "#" in h_key:
+                _add_bucket(hash_exact_map, h_key, rec)
         for key in search_surfaces:
             _add_exact(key, rec)
         ex_cn = _norm(_strip_example_nums(entry.get("exampleCn") or ""))
@@ -203,6 +321,7 @@ def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]
         "trad_table": trad_table,
         "trad_chars": trad_chars,
         "exact_map": exact_map,
+        "hash_exact_map": hash_exact_map,
         "records": tuple(records),
     }
 
@@ -688,9 +807,17 @@ def _extract_body_box(
     red_text = (r >= 135) & ((r - g) >= 80) & ((r - b) >= 80)
     text_union = blue_text | red_text
 
-    # 纯黑正文盒像素（严格 <= 38，排除较亮的标题栏外框与场景背景）
-    body_pix = (max_ch <= 38) | text_union
-    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, roi.shape[1] // 11), 1))
+    # 召唤物绿色血条、紧邻护盾条及其 1px 抗锯齿边框 + 蓝紫字暗色抗锯齿过渡像素（防止多根血条或密集蓝字打断正文盒连续性）
+    green_bar = (g >= 85) & ((g - r) >= 18) & ((g - b) >= 6)
+    cyan_es = (b >= 95) & (g >= 95) & ((g - r) >= 14) & (r <= 150) & (~blue_text)
+    health_bar_pix = green_bar | cyan_es
+    bar_dil = cv2.dilate(np.uint8(health_bar_pix) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))) > 0
+    blue_halo = (b >= 52) & ((b - r) >= 8) & ((b - g) >= 8)
+
+    # 纯黑正文盒像素（严格 <= 38，排除较亮的标题栏外框与场景背景；兼容正文内被绿/青血条横穿及密集蓝字过渡像素）
+    dark_strict = max_ch <= 38
+    body_pix = dark_strict | text_union | blue_halo | bar_dil
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(19, roi.shape[1] // 9), 1))
     filled = cv2.morphologyEx(np.uint8(body_pix) * 255, cv2.MORPH_CLOSE, h_kernel) > 0
 
     min_valid_w = max(90, int(round(img_w * 0.10)))
@@ -732,17 +859,19 @@ def _extract_body_box(
     if sr - sl < min_valid_w:
         return None
 
-    # 按 [sl, sr] 区间覆盖率筛选所有正文行（兼容个别行左侧/右侧粘连血条）
+    # 按 [sl, sr] 区间覆盖率筛选所有正文行（兼容个别行左侧/右侧粘连血条，但要求每行仍含真实暗底或正文蓝红字，杜绝吸附纯绿掉落物标签）
+    real_body = (max_ch <= 44) | text_union | blue_halo
     covered_rows = [
         row_idx
         for row_idx in range(filled.shape[0])
-        if float(np.mean(filled[row_idx, sl:sr])) >= 0.85
+        if float(np.mean(filled[row_idx, sl:sr])) >= 0.84
+        and float(np.mean(real_body[row_idx, sl:sr])) >= 0.35
     ]
     if len(covered_rows) < 14:
         return None
 
-    # 合并被正文内部细分隔线打断的上下段落（间隙 <= 1.6% H）
-    max_gap = max(12, int(round(img_h * 0.016)))
+    # 合并被正文内部细分隔线或并排血条打断的上下段落（间隙 <= 2.2% H）
+    max_gap = max(16, int(round(img_h * 0.022)))
     segments: list[list[int]] = []
     for r_idx in covered_rows:
         if segments and r_idx - segments[-1][-1] <= max_gap:
@@ -758,11 +887,6 @@ def _extract_body_box(
     best_seg = max(segments, key=seg_score)
     st, sb = best_seg[0], best_seg[-1] + 1
     if sb - st < max(22, int(round(img_h * 0.024))):
-        return None
-
-    t_cnt = int(np.count_nonzero(text_union[st:sb, sl:sr]))
-    dark_ratio = float(np.mean(max_ch[st:sb, sl:sr] <= 42))
-    if t_cnt < 24 or dark_ratio < 0.52:
         return None
 
     # 精修正文盒顶边 st：稀有/传奇标题栏的暗底可能与正文盒在 max_ch<=38 中连为一体。
@@ -793,7 +917,20 @@ def _extract_body_box(
                     best_split = cand_y
             st = best_split
 
+    # 裁剪底部可能粘连的纯绿掉落物标签或非暗底行
+    while sb - st > 20 and float(np.mean(real_body[sb - 1, sl:sr])) < 0.45:
+        sb -= 1
+
     if sb - st < max(20, int(round(img_h * 0.022))):
+        return None
+
+    t_cnt = int(np.count_nonzero(text_union[st:sb, sl:sr]))
+    dark_slice = max_ch[st:sb, sl:sr] <= 42
+    bar_slice = health_bar_pix[st:sb, sl:sr]
+    dark_ratio = float(np.mean(dark_slice))
+    non_bar_cnt = int(np.count_nonzero(~bar_slice))
+    non_bar_dark_ratio = float(np.count_nonzero(dark_slice & (~bar_slice))) / max(1, non_bar_cnt)
+    if t_cnt < 24 or dark_ratio < 0.40 or non_bar_dark_ratio < 0.52:
         return None
 
     return rx1 + sl, ry1 + st, rx1 + sr, ry1 + sb
@@ -828,24 +965,47 @@ def locate_mechanic_card(
 
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    anchor_scaled = (anchor[0] * scale, anchor[1] * scale) if anchor is not None else None
-    candidates: list[dict[str, Any]] = []
-
+    # 构建粗候选框：1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H）；2) 蓝红正文文本簇补充种子（抗大面积暗影/多血条粘连）
+    coarse_boxes: list[tuple[int, int, int, int]] = []
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < ww * 0.095 or w > ww * 0.42:
+        if w < ww * 0.095 or w > ww * 0.72:
             continue
-        if h < wh * 0.024 or h > wh * 0.55:
+        if h < wh * 0.024 or h > wh * 0.85:
             continue
         cx = x + w / 2.0
         cy = y + h / 2.0
-        if _is_in_hud_exclusion(cx, cy, x + w, ww, wh):
+        # 若粗轮廓因地面阴影拉大，先不过早按粗中心排除，交给 _extract_body_box 精确提取正文盒后再做 HUD 排除
+        if w <= ww * 0.42 and h <= wh * 0.55 and _is_in_hud_exclusion(cx, cy, x + w, ww, wh):
             continue
+        coarse_boxes.append((x, y, x + w, y + h))
 
-        body_scaled = _extract_body_box(work, (x, y, x + w, y + h))
+    tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, ww // 28), max(22, wh // 36)))
+    t_closed = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, tk)
+    t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for cnt in t_contours:
+        x, y, w, h = cv2.boundingRect(cnt)
+        if w < max(48, int(ww * 0.035)) or h < max(12, int(wh * 0.012)):
+            continue
+        if _is_in_hud_exclusion(x + w / 2.0, y + h / 2.0, x + w, ww, wh):
+            continue
+        pad_x = max(54, int(round(w * 0.28)))
+        pad_y = max(30, int(round(h * 0.35)))
+        coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
+
+    anchor_scaled = (anchor[0] * scale, anchor[1] * scale) if anchor is not None else None
+    candidates: list[dict[str, Any]] = []
+    seen_body_boxes: set[tuple[int, int, int, int]] = set()
+
+    for coarse_box in coarse_boxes:
+        body_scaled = _extract_body_box(work, coarse_box)
         if body_scaled is None:
             continue
         bx1, by1, bx2, by2 = body_scaled
+        box_key = (bx1 // 4, by1 // 4, bx2 // 4, by2 // 4)
+        if box_key in seen_body_boxes:
+            continue
+        seen_body_boxes.add(box_key)
         bcx, bcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
         if _is_in_hud_exclusion(bcx, bcy, bx2, ww, wh):
             continue
@@ -882,7 +1042,13 @@ def locate_mechanic_card(
 
         body_dark_ratio = float(np.mean(dark_mask[by1:by2, bx1:bx2] > 0))
         body_text_ratio = float(np.mean(text_mask[by1:by2, bx1:bx2] > 0))
-        score = body_dark_ratio * 3.5 + min(body_text_ratio * 24.0, 2.5) + min(hdr_border_ratio * 3.5, 2.0)
+        body_text_count = int(np.count_nonzero(text_mask[by1:by2, bx1:bx2]))
+        score = (
+            body_dark_ratio * 3.5
+            + min(body_text_ratio * 24.0, 2.5)
+            + min(body_text_count / 3500.0, 1.8)
+            + min(hdr_border_ratio * 3.5, 2.0)
+        )
 
         distance_norm = 0.0
         if anchor_scaled is not None:
@@ -1200,6 +1366,149 @@ def _has_red_status_pixels(body_bgr: np.ndarray) -> bool:
     return int(red_pixels) >= max(16, int(body_bgr.shape[0] * body_bgr.shape[1] * 0.0012))
 
 
+def _detect_healthbar_intrusion(body_bgr: np.ndarray) -> tuple[bool, np.ndarray, int]:
+    """检测正文区域是否存在召唤物绿色血条（及紧邻护盾条）或敌方实心红血条入侵。"""
+    if body_bgr is None or body_bgr.size == 0:
+        return False, np.zeros((0, 0), dtype=bool), 0
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    blue_text = (b >= 105) & ((b - r) >= 14) & ((b - g) >= 14)
+
+    # 1. 召唤物/友军绿色血条（PoE 卡片文本不含绿色，高纯度绿像素必为外部血条/技能干扰）
+    green_bar = (g >= 85) & ((g - r) >= 18) & ((g - b) >= 6)
+    green_px = int(np.count_nonzero(green_bar))
+
+    # 2. 紧贴绿色血条上沿的浅青色能量护盾条（仅保留与绿血条垂直距离 <= 5px 内的青条，避免误伤蓝字）
+    cyan_es = np.zeros_like(green_bar)
+    if green_px >= 12:
+        k_vert = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 11))
+        near_green = cv2.dilate(np.uint8(green_bar) * 255, k_vert) > 0
+        cyan_es = near_green & (b >= 95) & (g >= 95) & ((g - r) >= 14) & (r <= 155) & (~blue_text)
+
+    # 3. 敌方实心红色血条（用水平开运算只检出宽 >= 14px、高 >= 3px 实心红条，绝不误伤细笔画红字“未鉴定/已腐化”）
+    red_raw = np.uint8((r >= 120) & ((r - g) >= 45) & ((r - b) >= 45)) * 255
+    k_red_bar = cv2.getStructuringElement(cv2.MORPH_RECT, (14, 3))
+    solid_red_bar = cv2.morphologyEx(red_raw, cv2.MORPH_OPEN, k_red_bar) > 0
+    red_bar_px = int(np.count_nonzero(solid_red_bar))
+
+    bar_mask = green_bar | cyan_es | solid_red_bar
+    has_intrusion = green_px >= 18 or red_bar_px >= 40
+    return has_intrusion, bar_mask, int(np.count_nonzero(blue_text))
+
+
+def _build_healthbar_suppressed_body(body_bgr: np.ndarray, bar_mask: np.ndarray) -> np.ndarray:
+    """将正文区内的血条像素及紧邻偏绿抗锯齿边缘压暗为 PoE 深黑底色，完整保留蓝紫词缀像素。"""
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    blue_text = (b >= 100) & ((b - r) >= 12) & ((b - g) >= 12)
+    k3 = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    near_bar = cv2.dilate(np.uint8(bar_mask) * 255, k3) > 0
+    # 仅扩展到紧邻血条的偏绿/低蓝杂边，绝不吞噬紧挨血条的蓝紫词缀笔画
+    fringe = near_bar & (~blue_text) & ((g >= b + 4) | ((r >= g + 35) & (r >= b + 35)))
+    suppress = (bar_mask | fringe) & (~blue_text)
+    cleaned = body_bgr.copy()
+    cleaned[suppress] = (8, 8, 8)
+    return cleaned
+
+
+def _score_ocr_line_quality(line: dict[str, Any]) -> float:
+    text = str(line.get("text") or "").strip()
+    if not text:
+        return -1.0
+    conf = float(line.get("confidence") or 0.0)
+    cjk_cnt = len(_CJK_CHAR_RE.findall(text))
+    digit_cnt = sum(1 for ch in text if ch.isdigit())
+    latin_cnt = len(_ASCII_LETTER_RE.findall(text))
+    base = cjk_cnt * 1.6 + digit_cnt * 1.4 + latin_cnt * 0.8 + conf * 6.0
+
+    # 精确命中词库完整模板或守卫/状态行给予高权重，优先选出补全了缺字的版本
+    if _is_guard_line(text, color=str(line.get("color") or "unknown")):
+        return base + 25.0
+    folded = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
+    folded_simp = to_simplified_chinese(folded)
+    if any(pat in folded or pat in folded_simp for pat in _UNIDENTIFIED_PATTERNS) or any(
+        pat in folded or pat in folded_simp for pat in _CORRUPTED_PATTERNS
+    ):
+        return base + 25.0
+
+    runtime = _load_catalog_runtime()
+    norm_line = _normalize_line_for_template(text)
+    for rec in runtime["records"]:
+        if rec["has_value"]:
+            if any(item["regex"].search(norm_line) for item in rec["compiled_regexes"]):
+                return base + 55.0
+        else:
+            if any(item["regex"].search(norm_line) for item in rec["exact_pattern_regexes"]):
+                return base + 55.0
+
+    line_cjk = _extract_cjk_only(text)
+    line_words = _extract_en_words(text)
+    best_fuzzy = 0.0
+    for rec in runtime["records"]:
+        if line_cjk:
+            sc = _score_chinese_catalog_record(rec, line_cjk, allow_wrapped_half=True)
+            if sc is not None and sc["score"] > best_fuzzy:
+                best_fuzzy = sc["score"]
+        if line_words:
+            se = _score_english_catalog_record(rec, line_words)
+            if se is not None and se["score"] > best_fuzzy:
+                best_fuzzy = se["score"]
+    if best_fuzzy > 0.0:
+        return base + 18.0 + best_fuzzy * 12.0
+    return base
+
+
+def _merge_ocr_lines(
+    raw_lines: list[dict[str, Any]],
+    clean_lines: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """按纵向位置对齐原图 OCR 行与去血条掩膜 OCR 行，逐行择优合并并补回漏检行。"""
+    if not clean_lines:
+        return raw_lines
+    if not raw_lines:
+        return clean_lines
+
+    used_clean: set[int] = set()
+    merged: list[dict[str, Any]] = []
+
+    for r_line in raw_lines:
+        rr = r_line.get("region") or {}
+        r_cy = float(rr.get("y", 0)) + float(rr.get("height", 0)) / 2.0
+        r_h = max(8.0, float(rr.get("height", 16)))
+
+        best_idx = -1
+        best_dist = 1e9
+        for idx, c_line in enumerate(clean_lines):
+            if idx in used_clean:
+                continue
+            cr = c_line.get("region") or {}
+            c_cy = float(cr.get("y", 0)) + float(cr.get("height", 0)) / 2.0
+            c_h = max(8.0, float(cr.get("height", 16)))
+            dist = abs(r_cy - c_cy)
+            if dist <= max(r_h, c_h) * 0.55 and dist < best_dist:
+                best_dist = dist
+                best_idx = idx
+
+        if best_idx >= 0:
+            used_clean.add(best_idx)
+            c_line = clean_lines[best_idx]
+            if _score_ocr_line_quality(c_line) > _score_ocr_line_quality(r_line) + 0.5:
+                merged.append(c_line)
+            else:
+                merged.append(r_line)
+        else:
+            merged.append(r_line)
+
+    for idx, c_line in enumerate(clean_lines):
+        if idx not in used_clean:
+            merged.append(c_line)
+
+    merged.sort(key=lambda item: float((item.get("region") or {}).get("y", 0)))
+    return merged
+
+
 def analyze_mechanic_frame(
     image_bgr: np.ndarray,
     *,
@@ -1207,7 +1516,7 @@ def analyze_mechanic_frame(
     engine: Any = None,
     asset_dir_str: str | None = None,
 ) -> dict[str, Any]:
-    """端到端分析单帧画面：卡片定位 + 稀有度 + 未鉴定/已腐化 + 通货图标 + 正文 OCR 分类。"""
+    """端到端分析单帧画面：卡片定位 + 稀有度 + 未鉴定/已腐化 + 通货图标 + 正文 OCR 分类（含血条入侵去遮挡补跑）。"""
     t0 = time.perf_counter()
     loc = locate_mechanic_card(image_bgr, anchor=anchor)
     locate_ms = (time.perf_counter() - t0) * 1000.0
@@ -1246,6 +1555,16 @@ def analyze_mechanic_frame(
     ocr_engine = engine if engine is not None else get_ocr_engine()
     title_ocr = _ocr_region_lines(ocr_engine, title_bgr, frame_height=full_h)
     body_ocr = _ocr_region_lines(ocr_engine, body_bgr, frame_height=full_h)
+
+    has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(body_bgr)
+    total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
+    abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
+    used_healthbar_suppression = False
+    if has_bar_intrusion or (abnormally_low_ocr and bool(np.any(bar_mask))):
+        clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
+        clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=full_h)
+        body_ocr = _merge_ocr_lines(body_ocr, clean_ocr)
+        used_healthbar_suppression = True
     ocr_ms = (time.perf_counter() - t_ocr) * 1000.0
 
     divider_y = _find_body_divider_y(body_bgr)
@@ -1287,6 +1606,7 @@ def analyze_mechanic_frame(
         "unidentified": unidentified,
         "corrupted": corrupted,
         "detectedLanguage": detected_language,
+        "healthbarSuppressed": used_healthbar_suppression,
         "titleLines": title_lines,
         "guardLines": guard_lines,
         "statusLines": status_lines,
@@ -1303,7 +1623,7 @@ def analyze_mechanic_frame(
     }
 
 
-# ---------- 词条多语言规则匹配与策略决策状态机 ----------
+# ---------- 词条多语言规则匹配（完整 # 模板 + 血条遮挡容错 + 折行拼接）与策略决策状态机 ----------
 
 
 def normalize_match_text(text: str) -> str:
@@ -1311,6 +1631,28 @@ def normalize_match_text(text: str) -> str:
     nfkc = unicodedata.normalize("NFKC", str(text or ""))
     simplified = to_simplified_chinese(nfkc)
     return _NORMALIZE_STRIP_RE.sub("", simplified).casefold()
+
+
+def _normalize_line_for_template(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", str(text or ""))
+    simplified = to_simplified_chinese(nfkc).casefold()
+    return _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simplified))
+
+
+def _normalize_template_preserving_hash(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", str(text or ""))
+    collapsed = _PARENTHESIZED_RANGE_RE.sub("#", nfkc)
+    simplified = to_simplified_chinese(collapsed).casefold()
+    return _TEMPLATE_NOISE_RE.sub("", _NON_DECIMAL_DOT_RE.sub("", simplified))
+
+
+def _extract_cjk_only(text: str) -> str:
+    simplified = to_simplified_chinese(unicodedata.normalize("NFKC", str(text or "")))
+    return "".join(_CJK_ONLY_RE.findall(simplified))
+
+
+def _extract_en_words(text: str) -> tuple[str, ...]:
+    return tuple(_EN_WORD_RE.findall(unicodedata.normalize("NFKC", str(text or "")).casefold()))
 
 
 def _is_sufficient_for_exact_cross_lang(norm_text: str) -> bool:
@@ -1329,32 +1671,125 @@ def _is_sufficient_for_substring_cross_lang(norm_text: str) -> bool:
     return len(norm_text) >= 6
 
 
-def resolve_equivalent_keywords(keyword: str) -> list[str]:
-    """将单条规则关键词扩展为跨语言等效归一化关键词集合（与 JS 侧严格等价）。"""
-    norm_kw = normalize_match_text(keyword)
-    if not norm_kw:
+def _lcs_length(a: str, b: str) -> int:
+    m, n = len(a), len(b)
+    if not m or not n:
+        return 0
+    prev = [0] * (n + 1)
+    for ch_a in a:
+        curr = [0] * (n + 1)
+        for j, ch_b in enumerate(b, 1):
+            if ch_a == ch_b:
+                curr[j] = prev[j - 1] + 1
+            else:
+                curr[j] = prev[j] if prev[j] >= curr[j - 1] else curr[j - 1]
+        prev = curr
+    return prev[n]
+
+
+def _longest_common_substring_length(a: str, b: str) -> int:
+    m, n = len(a), len(b)
+    if not m or not n:
+        return 0
+    prev = [0] * (n + 1)
+    best = 0
+    for ch_a in a:
+        curr = [0] * (n + 1)
+        for j, ch_b in enumerate(b, 1):
+            if ch_a == ch_b:
+                val = prev[j - 1] + 1
+                curr[j] = val
+                if val > best:
+                    best = val
+        prev = curr
+    return best
+
+
+def _levenshtein_distance(a: str, b: str) -> int:
+    m, n = len(a), len(b)
+    if abs(m - n) > 2:
+        return 3
+    prev = list(range(n + 1))
+    for i, ch_a in enumerate(a, 1):
+        curr = [i] + [0] * n
+        for j, ch_b in enumerate(b, 1):
+            cost = 0 if ch_a == ch_b else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[n]
+
+
+def _is_ordered_subsequence(short_s: str, long_s: str) -> bool:
+    it = iter(long_s)
+    return all(ch in it for ch in short_s)
+
+
+def _en_word_match_weight(template_word: str, line_word: str) -> float:
+    if template_word == line_word:
+        return 1.0
+    if len(template_word) >= 4 and len(line_word) >= 4:
+        t_stem = template_word[:-1] if template_word.endswith("s") else template_word
+        l_stem = line_word[:-1] if line_word.endswith("s") else line_word
+        if t_stem == l_stem:
+            return 1.0
+    if len(template_word) >= 5 and len(line_word) >= 4 and _levenshtein_distance(template_word, line_word) <= 1:
+        return 0.85
+    if len(template_word) == 4 and len(line_word) == 3 and _is_ordered_subsequence(line_word, template_word):
+        return 0.85
+    return 0.0
+
+
+def _en_word_lcs_metrics(t_words: tuple[str, ...], l_words: tuple[str, ...]) -> tuple[float, int]:
+    m, n = len(t_words), len(l_words)
+    if not m or not n:
+        return 0.0, 0
+    dp_w = [[0.0] * (n + 1) for _ in range(m + 1)]
+    dp_c = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        tw = t_words[i - 1]
+        for j in range(1, n + 1):
+            w = _en_word_match_weight(tw, l_words[j - 1])
+            best_w = dp_w[i - 1][j]
+            best_c = dp_c[i - 1][j]
+            if dp_w[i][j - 1] > best_w or (dp_w[i][j - 1] == best_w and dp_c[i][j - 1] > best_c):
+                best_w = dp_w[i][j - 1]
+                best_c = dp_c[i][j - 1]
+            if w > 0.0:
+                cand_w = dp_w[i - 1][j - 1] + w
+                cand_c = dp_c[i - 1][j - 1] + 1
+                if cand_w > best_w or (cand_w == best_w and cand_c > best_c):
+                    best_w = cand_w
+                    best_c = cand_c
+            dp_w[i][j] = best_w
+            dp_c[i][j] = best_c
+    return dp_w[m][n], dp_c[m][n]
+
+
+def resolve_catalog_records_for_keyword(keyword: str) -> list[dict[str, Any]]:
+    raw = str(keyword or "").strip()
+    if not raw:
         return []
-    if not _is_sufficient_for_exact_cross_lang(norm_kw):
-        return [norm_kw]
+    hash_key = _normalize_template_preserving_hash(raw)
+    plain_key = normalize_match_text(_PARENTHESIZED_RANGE_RE.sub("", raw).replace("#", ""))
+    if not _is_sufficient_for_exact_cross_lang(plain_key):
+        return []
 
     runtime = _load_catalog_runtime()
-    exact_hits = runtime["exact_map"].get(norm_kw)
-    if exact_hits and 1 <= len(exact_hits) <= 2:
-        out: list[str] = [norm_kw]
-        seen = {norm_kw}
-        for rec in exact_hits:
-            for target in rec["match_targets"]:
-                if target not in seen:
-                    seen.add(target)
-                    out.append(target)
-        return out
+    if "#" in hash_key:
+        hash_hits = runtime["hash_exact_map"].get(hash_key)
+        if hash_hits and 1 <= len(hash_hits) <= 2:
+            return list(hash_hits)
 
-    if _is_sufficient_for_substring_cross_lang(norm_kw):
+    exact_hits = runtime["exact_map"].get(plain_key)
+    if exact_hits and 1 <= len(exact_hits) <= 2:
+        return list(exact_hits)
+
+    if _is_sufficient_for_substring_cross_lang(plain_key):
         matched_records: list[dict[str, Any]] = []
         for rec in runtime["records"]:
             hit = any(
-                (norm_kw in surface)
-                or (_is_sufficient_for_substring_cross_lang(surface) and surface in norm_kw)
+                (plain_key in surface)
+                or (_is_sufficient_for_substring_cross_lang(surface) and surface in plain_key)
                 for surface in rec["search_surfaces"]
             )
             if hit:
@@ -1362,14 +1797,30 @@ def resolve_equivalent_keywords(keyword: str) -> list[str]:
                 if len(matched_records) > 1:
                     break
         if len(matched_records) == 1:
-            out = [norm_kw]
-            seen = {norm_kw}
-            for target in matched_records[0]["match_targets"]:
+            return matched_records
+
+    return []
+
+
+def resolve_equivalent_keywords(keyword: str) -> list[str]:
+    """将单条规则关键词扩展为跨语言等效归一化关键词集合（与 JS 侧严格等价）。"""
+    raw = str(keyword or "").strip()
+    norm_kw = normalize_match_text(_PARENTHESIZED_RANGE_RE.sub("", raw).replace("#", ""))
+    if not norm_kw:
+        return []
+    if not _is_sufficient_for_exact_cross_lang(norm_kw):
+        return [norm_kw]
+
+    records = resolve_catalog_records_for_keyword(raw)
+    if records:
+        out: list[str] = [norm_kw]
+        seen = {norm_kw}
+        for rec in records:
+            for target in rec["match_targets"]:
                 if target not in seen:
                     seen.add(target)
                     out.append(target)
-            return out
-
+        return out
     return [norm_kw]
 
 
@@ -1377,6 +1828,7 @@ def extract_numbers(text: str) -> list[float]:
     raw = str(text or "")
     if not raw:
         return []
+    has_tier = bool(_TIER_NUMBER_RE.search(raw))
     without_tier = _TIER_NUMBER_RE.sub(" ", raw)
     masked_vals: list[float] = []
     for token in _NUMBER_RE.findall(without_tier):
@@ -1386,6 +1838,9 @@ def extract_numbers(text: str) -> list[float]:
             continue
     if masked_vals:
         return masked_vals
+    # 当行内仅剩固定阶数数字（如 "3 阶" / "Tier 3"）而真实数值被遮挡缺失时，严禁把阶数当成词缀数值！
+    if has_tier:
+        return []
     values: list[float] = []
     for token in _NUMBER_RE.findall(raw):
         try:
@@ -1393,6 +1848,42 @@ def extract_numbers(text: str) -> list[float]:
         except ValueError:
             continue
     return values
+
+
+def _extract_anchored_numbers(line: str, anchor: dict[str, str] | None = None) -> list[float]:
+    raw = str(line or "")
+    if not raw:
+        return []
+    has_tier = bool(_TIER_NUMBER_RE.search(raw))
+    without_tier = _TIER_NUMBER_RE.sub(" ", raw)
+    norm_line = _normalize_line_for_template(without_tier)
+    found: list[tuple[float, int, int]] = []
+    for m in _UNSIGNED_NUMBER_RE.finditer(norm_line):
+        try:
+            found.append((float(m.group(0)), m.start(), m.end()))
+        except ValueError:
+            continue
+    if not found:
+        return [] if has_tier else extract_numbers(raw)
+    if len(found) == 1 or not anchor or (not anchor.get("before") and not anchor.get("after")):
+        return [item[0] for item in found]
+
+    before = anchor.get("before") or ""
+    after = anchor.get("after") or ""
+    best_val = found[0][0]
+    best_score = -1
+    for val, start, end in found:
+        left_ctx = norm_line[max(0, start - 6) : start]
+        right_ctx = norm_line[end : min(len(norm_line), end + 6)]
+        score = 0
+        if before:
+            score += _lcs_length(before, left_ctx) * 2 + (3 if left_ctx.endswith(before[-2:]) else 0)
+        if after:
+            score += _lcs_length(after, right_ctx) * 2 + (3 if right_ctx.startswith(after[:2]) else 0)
+        if score > best_score:
+            best_score = score
+            best_val = val
+    return [best_val] if best_score > 0 else [item[0] for item in found]
 
 
 def compare_numeric(values: list[float], operator: str, threshold: float) -> bool:
@@ -1416,24 +1907,488 @@ def compare_numeric(values: list[float], operator: str, threshold: float) -> boo
     return False
 
 
+def _raw_chinese_similarity(template_cjk: str, line_cjk: str) -> dict[str, Any]:
+    if not template_cjk or not line_cjk:
+        return {"score": 0.0, "lcs": 0, "covT": 0.0, "precL": 0.0, "maxRun": 0}
+    lcs = _lcs_length(template_cjk, line_cjk)
+    max_run = _longest_common_substring_length(template_cjk, line_cjk)
+    cov_t = lcs / len(template_cjk)
+    prec_l = lcs / len(line_cjk)
+    score = 0.50 * cov_t + 0.35 * prec_l + 0.15 * (max_run / len(template_cjk))
+    return {"score": score, "lcs": lcs, "covT": cov_t, "precL": prec_l, "maxRun": max_run}
+
+
+def _score_chinese_catalog_record(
+    rec: dict[str, Any],
+    line_cjk: str,
+    *,
+    allow_wrapped_half: bool = True,
+) -> dict[str, Any] | None:
+    t = rec["cjk_skeleton"]
+    if not t or not line_cjk or len(t) <= 3:
+        return None
+    if len(line_cjk) > len(t) + 4:
+        return None
+
+    sim = _raw_chinese_similarity(t, line_cjk)
+    lcs, cov_t, prec_l, max_run = sim["lcs"], sim["covT"], sim["precL"], sim["maxRun"]
+
+    used_wrapped_half = False
+    if len(t) <= 5:
+        passed = (
+            lcs >= len(t) - 1
+            and max_run >= 2
+            and prec_l >= 0.70
+            and abs(len(line_cjk) - len(t)) <= 2
+        )
+    else:
+        standard_pass = lcs >= 4 and cov_t >= 0.55 and max_run >= 3 and prec_l >= 0.65
+        wrapped_half_pass = allow_wrapped_half and (not standard_pass) and len(t) >= 18 and max_run >= 7 and prec_l >= 0.85
+        passed = standard_pass or wrapped_half_pass
+        used_wrapped_half = wrapped_half_pass
+    if not passed:
+        return None
+
+    exact_distinctive = False
+    fuzzy_distinctive = False
+    for tok in rec["distinctive_cn"]:
+        if tok in line_cjk:
+            exact_distinctive = True
+            break
+        if len(tok) >= 3 and cov_t >= 0.75:
+            tok_lcs = _lcs_length(tok, line_cjk)
+            if tok_lcs >= len(tok) - 1 and tok_lcs >= 2:
+                fuzzy_distinctive = True
+    if not exact_distinctive and not fuzzy_distinctive:
+        return None
+    if used_wrapped_half and not exact_distinctive:
+        return None
+
+    effective_score = (
+        max(sim["score"], 0.55 * prec_l + 0.30 * (max_run / len(line_cjk)) + 0.15 * cov_t)
+        if used_wrapped_half
+        else sim["score"]
+    )
+    return {**sim, "score": effective_score, "exact_distinctive": exact_distinctive, "used_wrapped_half": used_wrapped_half}
+
+
+def _raw_english_similarity(t_words: tuple[str, ...], l_words: tuple[str, ...]) -> dict[str, Any]:
+    if not t_words or not l_words:
+        return {"score": 0.0, "matchedWeight": 0.0, "matchedCount": 0, "covT": 0.0, "precL": 0.0}
+    matched_weight, matched_count = _en_word_lcs_metrics(t_words, l_words)
+    cov_t = matched_weight / len(t_words)
+    prec_l = matched_weight / len(l_words)
+    score = 0.55 * cov_t + 0.45 * prec_l
+    return {
+        "score": score,
+        "matchedWeight": matched_weight,
+        "matchedCount": matched_count,
+        "covT": cov_t,
+        "precL": prec_l,
+    }
+
+
+def _score_english_catalog_record(rec: dict[str, Any], line_words: tuple[str, ...]) -> dict[str, Any] | None:
+    t = rec["en_words"]
+    if not t or not line_words or len(t) <= 1:
+        return None
+    if len(line_words) > len(t) + 3:
+        return None
+
+    sim = _raw_english_similarity(t, line_words)
+    matched_count, cov_t, prec_l = sim["matchedCount"], sim["covT"], sim["precL"]
+
+    distinctive_matched = False
+    for dt_words in rec["distinctive_en"]:
+        ok = True
+        for dw in dt_words:
+            min_w = 1.0 if (len(dt_words) == 1 and len(dw) <= 4) else 0.85
+            if not any(_en_word_match_weight(dw, lw) >= min_w for lw in line_words):
+                ok = False
+                break
+        if ok:
+            distinctive_matched = True
+            break
+    if not distinctive_matched:
+        return None
+
+    if len(t) == 2:
+        both_hit = matched_count == 2 and cov_t >= 0.85
+        single_long = matched_count == 1 and len(line_words) == 1 and len(line_words[0]) >= 6 and prec_l >= 0.85
+        if not both_hit and not single_long:
+            return None
+    else:
+        if matched_count < 2 or cov_t < 0.50 or prec_l < 0.60:
+            return None
+    return sim
+
+
+def _passes_global_disambiguation(
+    candidate_score: float,
+    allowed_ids: set[str],
+    line_cjk: str,
+    line_words: tuple[str, ...],
+    is_chinese: bool,
+) -> bool:
+    runtime = _load_catalog_runtime()
+    for other in runtime["records"]:
+        if other["id"] in allowed_ids:
+            continue
+        other_sim = (
+            _raw_chinese_similarity(other["cjk_skeleton"], line_cjk)
+            if is_chinese
+            else _raw_english_similarity(other["en_words"], line_words)
+        )
+        if other_sim["score"] >= candidate_score - 0.08:
+            return False
+    return True
+
+
+def _match_custom_rule_fuzzy(raw_keyword: str, line: str) -> tuple[bool, int]:
+    has_hash = ("#" in raw_keyword) or bool(_PARENTHESIZED_RANGE_RE.search(raw_keyword))
+    skeleton_raw = _PARENTHESIZED_RANGE_RE.sub("", raw_keyword).replace("#", "")
+    cjk_t = _extract_cjk_only(skeleton_raw)
+    line_cjk = _extract_cjk_only(line)
+
+    if len(cjk_t) >= 5 and len(line_cjk) >= 4:
+        max_missing = 2 if len(cjk_t) >= 8 else 1
+        if has_hash:
+            if len(line_cjk) <= len(cjk_t) + 4:
+                lcs = _lcs_length(cjk_t, line_cjk)
+                max_run = _longest_common_substring_length(cjk_t, line_cjk)
+                min_lcs = max(4, math.ceil(len(cjk_t) * 0.65))
+                if lcs >= min_lcs and max_run >= 3 and (lcs / len(line_cjk)) >= 0.65:
+                    return True, lcs
+        else:
+            win_len = min(len(line_cjk), len(cjk_t) + 2)
+            best_lcs = 0
+            best_run = 0
+            for start in range(0, len(line_cjk) - win_len + 1):
+                sl = line_cjk[start : start + win_len]
+                lcs = _lcs_length(cjk_t, sl)
+                if lcs > best_lcs:
+                    best_lcs = lcs
+                    best_run = _longest_common_substring_length(cjk_t, sl)
+            if best_lcs >= len(cjk_t) - max_missing and best_lcs >= 4 and best_run >= 3:
+                return True, best_lcs
+
+    en_t = _extract_en_words(skeleton_raw)
+    en_letters = sum(len(w) for w in en_t)
+    line_words = _extract_en_words(line)
+    if en_letters >= 8 and len(en_t) >= 2 and len(line_words) >= 2:
+        sim = _raw_english_similarity(en_t, line_words)
+        if sim["matchedCount"] >= 2 and sim["covT"] >= 0.65 and ((not has_hash) or sim["precL"] >= 0.65):
+            return True, sim["matchedCount"]
+
+    return False, 0
+
+
+def _line_matches_any_catalog_exact(line: str) -> bool:
+    norm_line = _normalize_line_for_template(line)
+    if not norm_line:
+        return False
+    runtime = _load_catalog_runtime()
+    for rec in runtime["records"]:
+        if rec["has_value"]:
+            if any(item["regex"].search(norm_line) for item in rec["compiled_regexes"]):
+                return True
+        else:
+            if any(item["regex"].search(norm_line) for item in rec["exact_pattern_regexes"]):
+                return True
+    return False
+
+
+def _join_adjacent_lines(line_a: str, line_b: str) -> str:
+    a = str(line_a or "").strip()
+    b = str(line_b or "").strip()
+    if not a or not b:
+        return ""
+    need_space = bool(re.search(r"[A-Za-z0-9]$", a)) or bool(re.search(r"^[A-Za-z0-9]", b))
+    return f"{a} {b}" if need_space else f"{a}{b}"
+
+
+def _build_adjacent_joined_candidates(affix_lines: list[str]) -> list[tuple[str, str, str]]:
+    if len(affix_lines) < 2:
+        return []
+    exact_flags = [_line_matches_any_catalog_exact(line) for line in affix_lines]
+    num_flags = [len(extract_numbers(line)) > 0 for line in affix_lines]
+    pairs: list[tuple[str, str, str]] = []
+    for i in range(len(affix_lines) - 1):
+        if exact_flags[i] or exact_flags[i + 1]:
+            continue
+        if num_flags[i] and num_flags[i + 1]:
+            continue
+        joined = _join_adjacent_lines(affix_lines[i], affix_lines[i + 1])
+        if joined:
+            pairs.append((joined, affix_lines[i], affix_lines[i + 1]))
+    return pairs
+
+
+def _try_layer1_on_line(
+    line: str,
+    *,
+    catalog_records: list[dict[str, Any]],
+    raw_has_hash: bool,
+    custom_hash_regex: dict[str, Any] | None,
+    plain_norm_kw: str,
+    check_num: bool,
+    operator: str,
+    threshold_f: float,
+) -> dict[str, Any] | None:
+    norm_line = _normalize_line_for_template(line)
+    if not norm_line:
+        return None
+
+    for rec in catalog_records:
+        if rec["has_value"]:
+            for item in rec["compiled_regexes"]:
+                m = item["regex"].search(norm_line)
+                if m:
+                    captured = [float(g) for g in m.groups() if g is not None]
+                    if not check_num or compare_numeric(captured, operator, threshold_f):
+                        return {
+                            "matched": True,
+                            "line": line,
+                            "values": captured,
+                            "matchLayer": "exact_template",
+                            "matchedEntryId": rec["id"],
+                        }
+        else:
+            for item in rec["exact_pattern_regexes"]:
+                if item["regex"].search(norm_line):
+                    vals = extract_numbers(line)
+                    if not check_num or compare_numeric(vals, operator, threshold_f):
+                        return {
+                            "matched": True,
+                            "line": line,
+                            "values": vals,
+                            "matchLayer": "exact_template",
+                            "matchedEntryId": rec["id"],
+                        }
+
+    if not catalog_records and custom_hash_regex is not None:
+        m = custom_hash_regex["regex"].search(norm_line)
+        if m:
+            captured = [float(g) for g in m.groups() if g is not None]
+            if not check_num or compare_numeric(captured, operator, threshold_f):
+                return {
+                    "matched": True,
+                    "line": line,
+                    "values": captured,
+                    "matchLayer": "exact_template",
+                    "matchedEntryId": "",
+                }
+
+    if not raw_has_hash:
+        legacy_norm = normalize_match_text(line)
+        if catalog_records:
+            targets = [plain_norm_kw]
+            seen = {plain_norm_kw}
+            for rec in catalog_records:
+                for tgt in rec["match_targets"]:
+                    if tgt not in seen:
+                        seen.add(tgt)
+                        targets.append(tgt)
+        else:
+            targets = [plain_norm_kw]
+        if legacy_norm and any(kw and kw in legacy_norm for kw in targets):
+            vals = extract_numbers(line)
+            if not check_num or compare_numeric(vals, operator, threshold_f):
+                return {
+                    "matched": True,
+                    "line": line,
+                    "values": vals,
+                    "matchLayer": "exact_substring",
+                    "matchedEntryId": catalog_records[0]["id"] if catalog_records else "",
+                }
+
+    return None
+
+
+def _try_layer2_on_line(
+    line: str,
+    *,
+    catalog_records: list[dict[str, Any]],
+    raw_keyword: str,
+    custom_anchor: dict[str, str] | None,
+    check_num: bool,
+    operator: str,
+    threshold_f: float,
+    require_improvement_over: tuple[str, str] | None = None,
+    allow_wrapped_half: bool = True,
+) -> dict[str, Any] | None:
+    line_cjk = _extract_cjk_only(line)
+    line_words = _extract_en_words(line)
+    allowed_ids = {rec["id"] for rec in catalog_records}
+
+    if catalog_records:
+        best_hit: dict[str, Any] | None = None
+        for rec in catalog_records:
+            if line_cjk:
+                scored = _score_chinese_catalog_record(rec, line_cjk, allow_wrapped_half=allow_wrapped_half)
+                if scored is not None and _passes_global_disambiguation(scored["score"], allowed_ids, line_cjk, line_words, True):
+                    if require_improvement_over is not None:
+                        lcs_a = _lcs_length(rec["cjk_skeleton"], _extract_cjk_only(require_improvement_over[0]))
+                        lcs_b = _lcs_length(rec["cjk_skeleton"], _extract_cjk_only(require_improvement_over[1]))
+                        if scored["lcs"] <= max(lcs_a, lcs_b):
+                            continue
+                    vals = _extract_anchored_numbers(line, rec["hash_anchor_cn"] if rec["has_value"] else None)
+                    if not check_num or compare_numeric(vals, operator, threshold_f):
+                        if best_hit is None or scored["score"] > best_hit["_score"]:
+                            best_hit = {
+                                "matched": True,
+                                "line": line,
+                                "values": vals,
+                                "matchLayer": "fuzzy_occlusion",
+                                "matchedEntryId": rec["id"],
+                                "_score": scored["score"],
+                            }
+            if line_words:
+                scored_en = _score_english_catalog_record(rec, line_words)
+                if scored_en is not None and _passes_global_disambiguation(scored_en["score"], allowed_ids, line_cjk, line_words, False):
+                    if require_improvement_over is not None:
+                        _, m_a = _en_word_lcs_metrics(rec["en_words"], _extract_en_words(require_improvement_over[0]))
+                        _, m_b = _en_word_lcs_metrics(rec["en_words"], _extract_en_words(require_improvement_over[1]))
+                        if scored_en["matchedCount"] <= max(m_a, m_b):
+                            continue
+                    vals = _extract_anchored_numbers(line, rec["hash_anchor_en"] if rec["has_value"] else None)
+                    if not check_num or compare_numeric(vals, operator, threshold_f):
+                        if best_hit is None or scored_en["score"] > best_hit["_score"]:
+                            best_hit = {
+                                "matched": True,
+                                "line": line,
+                                "values": vals,
+                                "matchLayer": "fuzzy_occlusion",
+                                "matchedEntryId": rec["id"],
+                                "_score": scored_en["score"],
+                            }
+        if best_hit is not None:
+            best_hit.pop("_score", None)
+            return best_hit
+        return None
+
+    matched_custom, custom_lcs = _match_custom_rule_fuzzy(raw_keyword, line)
+    if matched_custom:
+        if require_improvement_over is not None:
+            _, lcs_a = _match_custom_rule_fuzzy(raw_keyword, require_improvement_over[0])
+            _, lcs_b = _match_custom_rule_fuzzy(raw_keyword, require_improvement_over[1])
+            if custom_lcs <= max(lcs_a, lcs_b):
+                return None
+        vals = _extract_anchored_numbers(line, custom_anchor)
+        if not check_num or compare_numeric(vals, operator, threshold_f):
+            return {"matched": True, "line": line, "values": vals, "matchLayer": "fuzzy_custom", "matchedEntryId": ""}
+    return None
+
+
 def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> dict[str, Any]:
-    keyword = str(rule.get("keyword") or "").strip()
-    expanded_keywords = resolve_equivalent_keywords(keyword)
-    if not expanded_keywords:
+    raw_keyword = str(rule.get("keyword") or "").strip()
+    if not raw_keyword:
         return {"matched": False, "line": "", "values": []}
+    plain_norm_kw = normalize_match_text(_PARENTHESIZED_RANGE_RE.sub("", raw_keyword).replace("#", ""))
+    if not plain_norm_kw:
+        return {"matched": False, "line": "", "values": []}
+
     operator = str(rule.get("operator") or "none").strip()
     threshold = rule.get("value")
     check_num = operator in (">=", ">", "<=", "<", "=") and threshold is not None
     threshold_f = float(threshold) if check_num else 0.0
+    raw_has_hash = ("#" in raw_keyword) or bool(_PARENTHESIZED_RANGE_RE.search(raw_keyword))
 
-    for line in affix_lines:
-        norm_line = normalize_match_text(line)
-        if not norm_line:
-            continue
-        if any(kw in norm_line for kw in expanded_keywords):
-            nums = extract_numbers(line)
-            if not check_num or compare_numeric(nums, operator, threshold_f):
-                return {"matched": True, "line": line, "values": nums}
+    runtime = _load_catalog_runtime()
+    catalog_records = resolve_catalog_records_for_keyword(raw_keyword)
+    custom_hash_regex = (
+        _compile_hash_template_regex(raw_keyword, runtime["trad_table"])
+        if (not catalog_records and raw_has_hash)
+        else None
+    )
+    custom_anchor = (
+        _extract_hash_anchor_context(raw_keyword, runtime["trad_table"])
+        if (not catalog_records and raw_has_hash)
+        else None
+    )
+
+    lines = [str(line).strip() for line in (affix_lines or []) if str(line or "").strip()]
+    if not lines:
+        return {"matched": False, "line": "", "values": []}
+
+    # Pass 1: 单行第 1 层精确匹配
+    for line in lines:
+        hit = _try_layer1_on_line(
+            line,
+            catalog_records=catalog_records,
+            raw_has_hash=raw_has_hash,
+            custom_hash_regex=custom_hash_regex,
+            plain_norm_kw=plain_norm_kw,
+            check_num=check_num,
+            operator=operator,
+            threshold_f=threshold_f,
+        )
+        if hit is not None:
+            return hit
+
+    joined_pairs = _build_adjacent_joined_candidates(lines)
+
+    # Pass 2: 相邻 2 行折行拼接第 1 层精确匹配
+    for joined, _la, _lb in joined_pairs:
+        hit = _try_layer1_on_line(
+            joined,
+            catalog_records=catalog_records,
+            raw_has_hash=True,
+            custom_hash_regex=custom_hash_regex,
+            plain_norm_kw=plain_norm_kw,
+            check_num=check_num,
+            operator=operator,
+            threshold_f=threshold_f,
+        )
+        if hit is not None:
+            return hit
+
+    # Pass 3: 单行第 2 层血条遮挡容错匹配（优先完整覆盖）
+    for line in lines:
+        hit = _try_layer2_on_line(
+            line,
+            catalog_records=catalog_records,
+            raw_keyword=raw_keyword,
+            custom_anchor=custom_anchor,
+            check_num=check_num,
+            operator=operator,
+            threshold_f=threshold_f,
+            allow_wrapped_half=False,
+        )
+        if hit is not None:
+            return hit
+
+    # Pass 4: 相邻 2 行折行拼接第 2 层血条遮挡容错匹配
+    for joined, line_a, line_b in joined_pairs:
+        hit = _try_layer2_on_line(
+            joined,
+            catalog_records=catalog_records,
+            raw_keyword=raw_keyword,
+            custom_anchor=custom_anchor,
+            check_num=check_num,
+            operator=operator,
+            threshold_f=threshold_f,
+            require_improvement_over=(line_a, line_b),
+            allow_wrapped_half=False,
+        )
+        if hit is not None:
+            return hit
+
+    # Pass 5: 超长折行词缀（>=18 字）仅剩半行存活时的单行残段兜底
+    for line in lines:
+        hit = _try_layer2_on_line(
+            line,
+            catalog_records=catalog_records,
+            raw_keyword=raw_keyword,
+            custom_anchor=custom_anchor,
+            check_num=check_num,
+            operator=operator,
+            threshold_f=threshold_f,
+            allow_wrapped_half=True,
+        )
+        if hit is not None:
+            return hit
+
     return {"matched": False, "line": "", "values": []}
 
 
