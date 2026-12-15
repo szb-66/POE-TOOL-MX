@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { getServer } from '../../../shared/serverMode.js'
+import { pickDefaultInternationalLeague } from '../faustus/internationalDcRate.js'
 import { ValuableBasesNinjaClient } from './ninjaClient.js'
 import {
   CATEGORY_LABELS,
@@ -131,7 +132,12 @@ export class ValuableBasesService extends EventEmitter {
 
   async getState() {
     const auth = this.auth?.getStatus?.() || { authenticated: false, league: '', accountName: '' }
-    const leagues = await this.ninjaClient.listLeagues().catch(() => [{ id: 'Standard', name: 'Standard' }])
+    const leaguesMeta = await this.ninjaClient.listLeaguesDetailed().catch((error) => ({
+      items: [{ id: 'Standard', name: 'Standard' }],
+      fromFallback: true,
+      error: String(error?.message || '赛季列表获取失败')
+    }))
+    const leagues = leaguesMeta.items
     return {
       serverId: this.server.id,
       serverLabel: this.server.label,
@@ -142,6 +148,9 @@ export class ValuableBasesService extends EventEmitter {
         accountName: String(auth.accountName || '')
       },
       ninjaLeagues: leagues,
+      defaultNinjaLeague: pickDefaultInternationalLeague(leagues),
+      leaguesFallback: Boolean(leaguesMeta.fromFallback),
+      leaguesError: String(leaguesMeta.error || ''),
       categories: CATEGORY_LABELS,
       influences: INFLUENCE_LABELS,
       altComboCategories: ALT_COMBO_CATEGORIES
@@ -158,6 +167,8 @@ export class ValuableBasesService extends EventEmitter {
     return {
       league: snapshot.league,
       leagues: snapshot.leagues || [],
+      leaguesFallback: Boolean(snapshot.leaguesFallback),
+      partial: Boolean(snapshot.partial),
       updatedAt: snapshot.updatedAt,
       fetchedAt: snapshot.fetchedAt,
       fromCache: Boolean(snapshot.fromCache),

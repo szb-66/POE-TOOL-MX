@@ -110,3 +110,68 @@ export function filterBaseMarketItems(items = [], filters = {}) {
     return (b.chaosValue || 0) - (a.chaosValue || 0) || (b.listingCount || 0) - (a.listingCount || 0)
   })
 }
+
+export function formatValuableBasesError(error, fallback = '操作失败，请稍后重试') {
+  const raw = typeof error === 'string'
+    ? error
+    : String(error?.message || error?.error?.message || '').trim()
+  if (!raw) return fallback
+  if (/No handler registered for ['"]?valuable-bases:/i.test(raw)) {
+    return '桌面端主进程尚未加载「高价底材」服务（可能为热更新后未重启主进程），请完全重启客户端后重试'
+  }
+  return raw
+}
+
+export function resolveMarketEmptyState({
+  loading = false,
+  error = '',
+  hasLoaded = false,
+  totalItems = 0,
+  filteredItems = 0,
+  league = ''
+} = {}) {
+  const errorText = String(error || '').trim()
+  if (errorText) {
+    return {
+      kind: 'error',
+      title: 'poe.ninja 行情拉取失败',
+      description: errorText,
+      showRetry: true,
+      showResetFilters: false
+    }
+  }
+  if (loading || !hasLoaded) {
+    return {
+      kind: 'loading',
+      title: '正在加载 poe.ninja 高价底材行情…',
+      description: '',
+      showRetry: false,
+      showResetFilters: false
+    }
+  }
+  if (Number(totalItems) <= 0) {
+    return {
+      kind: 'no-data',
+      title: league ? `poe.ninja「${league}」赛季暂未返回底材行情数据` : 'poe.ninja 暂未返回底材行情数据',
+      description: '可能是当前赛季暂无报价、接口限流或网络异常，请切换赛季或点击重试',
+      showRetry: true,
+      showResetFilters: false
+    }
+  }
+  if (Number(filteredItems) <= 0) {
+    return {
+      kind: 'filtered-empty',
+      title: '当前筛选条件下暂无匹配底材',
+      description: `当前赛季已加载 ${totalItems} 条行情，可放宽物等、最低参考价或取消低样本过滤`,
+      showRetry: false,
+      showResetFilters: true
+    }
+  }
+  return {
+    kind: 'ready',
+    title: '',
+    description: '',
+    showRetry: false,
+    showResetFilters: false
+  }
+}

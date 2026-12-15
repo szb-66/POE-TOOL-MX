@@ -45,7 +45,9 @@ import {
 import {
   computeEstimatedMargin,
   filterBaseMarketItems,
-  formatPrimaryPrice
+  formatPrimaryPrice,
+  formatValuableBasesError,
+  resolveMarketEmptyState
 } from '../src/domains/valuableBases/formatting.js'
 
 const CN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
@@ -547,6 +549,8 @@ test('ValuableBasesService 集成：双服状态、列表估算与外链安全�
     })
     const state = await svc.getState()
     assert.equal(state.serverId, 'cn')
+    assert.equal(state.defaultNinjaLeague, 'Covens')
+    assert.equal(state.leaguesFallback, false)
     const combos = await svc.listAltCombos()
     assert.equal(combos.items.length, BUILTIN_ALT_PRESETS.length)
     assert.ok(combos.items.every((item) => item.valid))
@@ -554,4 +558,178 @@ test('ValuableBasesService 集成：双服状态、列表估算与外链安全�
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('poe.ninja 赛季列表降级链路（index-state 与官网 leagues）与超时重试/防残缺缓存污染', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-resilience-'))
+  try {
+    // 1. /economy/leagues 失败时自动回退 /poe1/api/data/index-state，仍准确选中主挑战赛季 Covens
+    const indexStateClient = new ValuableBasesNinjaClient({
+      cacheDir: path.join(tmpDir, 'index-state'),
+      retryDelayMs: 0,
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse({}, 503)
+        if (url.includes('/poe1/api/data/index-state')) {
+          return jsonResponse({
+            economyLeagues: [
+              { name: 'Covens', url: 'covens', displayName: 'Covens', isPrivate: false },
+              { name: 'Hardcore Covens', url: 'covenshc', displayName: 'Hardcore Covens', isPrivate: false },
+              { name: 'Standard', url: 'standard', displayName: 'Standard', isPrivate: false }
+            ]
+          })
+        }
+        return jsonResponse({}, 404)
+      }
+    })
+    const indexLeagues = await indexStateClient.listLeaguesDetailed()
+    assert.equal(indexLeagues.fromFallback, false)
+    assert.equal(indexLeagues.items[0].id, 'Covens')
+
+    // 2. 两个 poe.ninja 赛季接口均失败时，自动回退官网 pathofexile.com/api/leagues 并过滤 SSF/Ruthless
+    const officialFallbackClient = new ValuableBasesNinjaClient({
+      cacheDir: path.join(tmpDir, 'official'),
+      retryDelayMs: 0,
+      fetchImpl: async (url) => {
+        if (url.includes('poe.ninja')) throw new Error('ninja edge timeout')
+        if (url.includes('pathofexile.com/api/leagues')) {
+          return jsonResponse([
+            { id: 'Standard', name: 'Standard' },
+            { id: 'Solo Self-Found', name: 'Solo Self-Found' },
+            { id: 'SSF Covens', name: 'SSF Covens' },
+            { id: 'Ruthless Covens', name: 'Ruthless Covens' },
+            { id: 'Covens', name: 'Covens' },
+            { id: 'Hardcore Covens', name: 'Hardcore Covens' }
+          ])
+        }
+        return jsonResponse({}, 404)
+      }
+    })
+    const officialLeagues = await officialFallbackClient.listLeaguesDetailed()
+    assert.equal(officialLeagues.fromFallback, false)
+    assert.equal(officialLeagues.items.some((l) => /ssf|ruthless/i.test(l.id)), false)
+    assert.equal(officialLeagues.items.some((l) => l.id === 'Covens'), true)
+
+    // 3. BaseType 首次超时自动重试成功，且不会把内部超时误判为用户 AbortError
+    let baseAttempts = 0
+    const retryClient = new ValuableBasesNinjaClient({
+      cacheDir: path.join(tmpDir, 'retry'),
+      overviewTimeoutMs: 40,
+      requestTimeoutMs: 200,
+      overviewRetries: 1,
+      retryDelayMs: 5,
+      fetchImpl: async (url, { signal } = {}) => {
+        if (url.includes('/economy/leagues')) {
+          return jsonResponse([{ id: 'Covens', name: 'Covens' }, { id: 'Standard', name: 'Standard' }])
+        }
+        if (url.includes('type=BaseType')) {
+          baseAttempts += 1
+          if (baseAttempts === 1) {
+            // 模拟挂起直至内部超时触发 AbortController.abort()
+            await new Promise((_resolve, reject) => {
+              signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+            })
+          }
+          return jsonResponse({
+            lines: [{ name: 'Champion Kite Shield', levelRequired: 86, variant: 'Shaper/Redeemer', itemType: 'Shield', chaosValue: 2610 * 256, divineValue: 2610, listingCount: 6 }]
+          })
+        }
+        if (url.includes('type=ClusterJewel')) {
+          return jsonResponse({
+            lines: [{ name: 'Minions deal 10% increased Damage', baseType: 'Large Cluster Jewel', levelRequired: 84, variant: '12 passives', chaosValue: 5132, divineValue: 20, listingCount: 593 }]
+          })
+        }
+        if (url.includes('type=Currency')) {
+          return jsonResponse({ core: { primary: 'chaos', rates: { divine: 0.003897 } }, items: [], lines: [] })
+        }
+        return jsonResponse({}, 404)
+      }
+    })
+    const retried = await retryClient.fetchSnapshot()
+    assert.equal(baseAttempts, 2)
+    assert.equal(retried.league, 'Covens')
+    assert.equal(retried.stats.baseTypeCount, 1)
+    assert.equal(retried.stats.clusterJewelCount, 1)
+    assert.ok(retried.chaosPerDivine > 250)
+
+    // 4. 若 BaseType 彻底失败而仅 ClusterJewel 成功，不得把 0 条裸底材的残缺快照写入磁盘缓存
+    const partialCacheDir = path.join(tmpDir, 'partial')
+    const partialClient = new ValuableBasesNinjaClient({
+      cacheDir: partialCacheDir,
+      overviewRetries: 0,
+      retryDelayMs: 0,
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse([{ id: 'Covens', name: 'Covens' }])
+        if (url.includes('type=BaseType')) throw new Error('ETIMEDOUT')
+        if (url.includes('type=ClusterJewel')) {
+          return jsonResponse({
+            lines: [{ name: 'Minions deal 10% increased Damage', baseType: 'Large Cluster Jewel', levelRequired: 84, variant: '12 passives', chaosValue: 5132, listingCount: 593 }]
+          })
+        }
+        return jsonResponse({ core: { primary: 'chaos', rates: { divine: 0.004 } }, items: [], lines: [] })
+      }
+    })
+    const partialSnap = await partialClient.fetchSnapshot()
+    assert.equal(partialSnap.partial, true)
+    assert.equal(partialSnap.stats.baseTypeCount, 0)
+    assert.equal(partialSnap.stats.clusterJewelCount, 1)
+    assert.equal(await partialClient.loadCachedSnapshot('Covens'), null, '残缺 0 底材快照不应写入长效缓存')
+
+    // 5. 全链路失败时抛出含具体原因的 POE_NINJA_UNAVAILABLE，而非静默返回空数组
+    const offlineClient = new ValuableBasesNinjaClient({
+      cacheDir: path.join(tmpDir, 'offline'),
+      overviewRetries: 0,
+      retryDelayMs: 0,
+      fetchImpl: async () => { throw new Error('ECONNREFUSED 127.0.0.1:7897') }
+    })
+    await assert.rejects(
+      () => offlineClient.fetchSnapshot(),
+      (err) => err?.code === 'POE_NINJA_UNAVAILABLE' && /ECONNREFUSED/.test(err.message)
+    )
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('前端异常文案与表格空状态判定：网络报错/主进程未就绪/0条原始数据绝不误导为筛选无匹配', () => {
+  const ipcMsg = formatValuableBasesError(
+    new Error("Error invoking remote method 'valuable-bases:get-state': Error: No handler registered for 'valuable-bases:get-state'")
+  )
+  assert.match(ipcMsg, /重启客户端/)
+
+  const errState = resolveMarketEmptyState({
+    loading: false,
+    error: '无法从 poe.ninja 获取行情（请求超时）',
+    hasLoaded: true,
+    totalItems: 0,
+    filteredItems: 0,
+    league: 'Covens'
+  })
+  assert.equal(errState.kind, 'error')
+  assert.equal(errState.showRetry, true)
+  assert.equal(errState.showResetFilters, false)
+  assert.doesNotMatch(errState.title + errState.description, /当前筛选条件下暂无匹配底材/)
+
+  const noDataState = resolveMarketEmptyState({
+    loading: false,
+    error: '',
+    hasLoaded: true,
+    totalItems: 0,
+    filteredItems: 0,
+    league: 'Covens'
+  })
+  assert.equal(noDataState.kind, 'no-data')
+  assert.equal(noDataState.showRetry, true)
+  assert.match(noDataState.title, /Covens/)
+
+  const filteredState = resolveMarketEmptyState({
+    loading: false,
+    error: '',
+    hasLoaded: true,
+    totalItems: 17215,
+    filteredItems: 0,
+    league: 'Covens'
+  })
+  assert.equal(filteredState.kind, 'filtered-empty')
+  assert.equal(filteredState.showResetFilters, true)
+  assert.match(filteredState.title, /当前筛选条件下暂无匹配底材/)
 })

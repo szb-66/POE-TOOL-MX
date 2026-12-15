@@ -861,6 +861,10 @@ export async function createServices({
   }
 
   const valuableBasesPaths = resolveValuableBasesPaths(app.getPath('userData'))
+  // 优先使用 Electron Chromium 网络栈（net.fetch），自动遵循 Windows 系统代理/PAC，避免 Node undici 忽略系统代理导致 poe.ninja 超时或无数据
+  const valuableBasesFetch = typeof net?.fetch === 'function'
+    ? (url, options) => net.fetch(url, options)
+    : fetch
   container.valuableBasesService = new ValuableBasesService({
     server: serverMode.server,
     cacheDir: valuableBasesPaths.cacheDir,
@@ -869,7 +873,8 @@ export async function createServices({
     auth: chaosAuth,
     priceCheckService: container.priceCheckService,
     craftingService: container.craftingService,
-    shell
+    shell,
+    fetchImpl: valuableBasesFetch
   })
   app.once('will-quit', () => {
     container.valuableBasesService?.cancelBatchCheck?.()

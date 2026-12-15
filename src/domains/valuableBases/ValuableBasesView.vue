@@ -61,6 +61,7 @@
                     v-model="selectedNinjaLeague"
                     size="small"
                     class="league-select"
+                    placeholder="自动识别赛季"
                     :disabled="loadingMarket"
                     @change="onNinjaLeagueChange"
                   >
@@ -198,8 +199,42 @@
                 stripe
                 size="small"
                 class="vb-table"
-                empty-text="当前筛选条件下暂无匹配底材，可放宽物等或最低价阈值"
               >
+                <template #empty>
+                  <div class="table-empty-state" :class="`is-${marketEmptyState.kind}`">
+                    <el-icon v-if="marketEmptyState.kind === 'error'" class="table-empty-state__icon is-error">
+                      <WarningFilled />
+                    </el-icon>
+                    <el-icon v-else-if="marketEmptyState.kind === 'no-data'" class="table-empty-state__icon is-warning">
+                      <InfoFilled />
+                    </el-icon>
+                    <div class="table-empty-state__title">{{ marketEmptyState.title }}</div>
+                    <div v-if="marketEmptyState.description" class="table-empty-state__desc">
+                      {{ marketEmptyState.description }}
+                    </div>
+                    <div v-if="marketEmptyState.showRetry || marketEmptyState.showResetFilters" class="table-empty-state__actions">
+                      <el-button
+                        v-if="marketEmptyState.showRetry"
+                        size="small"
+                        type="primary"
+                        plain
+                        :loading="loadingMarket"
+                        :disabled="refreshCooldown > 0"
+                        @click="retryLoadMarket"
+                      >
+                        {{ refreshCooldown > 0 ? `请等待 (${refreshCooldown}s)` : '重新加载行情' }}
+                      </el-button>
+                      <el-button
+                        v-if="marketEmptyState.showResetFilters"
+                        size="small"
+                        plain
+                        @click="resetBaseFilters"
+                      >
+                        重置筛选条件
+                      </el-button>
+                    </div>
+                  </div>
+                </template>
                 <el-table-column label="底材名称" min-width="260">
                   <template #default="{ row }">
                     <div class="base-name-cell">
@@ -547,7 +582,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { InfoFilled, Plus, Search } from '@element-plus/icons-vue'
+import { InfoFilled, Plus, Search, WarningFilled } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { usePresetStore } from '@/stores/preset.js'
@@ -561,7 +596,9 @@ import {
   formatChaosValue,
   formatPrimaryPrice,
   formatProbabilityPercent,
-  formatSecondaryPrice
+  formatSecondaryPrice,
+  formatValuableBasesError,
+  resolveMarketEmptyState
 } from './formatting.js'
 
 const router = useRouter()
@@ -577,10 +614,13 @@ const serverState = ref({
   serverLabel: currentServer.label,
   auth: { authenticated: false, league: '', accountName: '' }
 })
-const ninjaLeagues = ref([{ id: 'Standard', name: 'Standard' }])
+const ninjaLeagues = ref([])
 const selectedNinjaLeague = ref('')
+const leaguesFallback = ref(false)
 
 const loadingMarket = ref(false)
+const hasLoadedMarket = ref(false)
+const marketError = ref('')
 const baseItems = ref([])
 const marketMeta = reactive({
   league: '',
@@ -651,6 +691,14 @@ const pagedBaseItems = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredBaseItems.value.slice(start, start + pageSize.value)
 })
+const marketEmptyState = computed(() => resolveMarketEmptyState({
+  loading: loadingMarket.value,
+  error: marketError.value,
+  hasLoaded: hasLoadedMarket.value,
+  totalItems: baseItems.value.length,
+  filteredItems: filteredBaseItems.value.length,
+  league: marketMeta.league || selectedNinjaLeague.value
+}))
 
 const filteredAltCombos = computed(() => {
   const q = altQuery.value.trim().toLowerCase()
@@ -734,36 +782,72 @@ function goAccountSettings() {
   void router.push('/settings?tab=general&section=account')
 }
 
+function resetBaseFilters() {
+  filters.query = ''
+  filters.minItemLevel = 0
+  filters.category = 'all'
+  filters.influenceMode = 'all'
+  filters.minChaos = 0
+  filters.hideLowConfidence = false
+  filters.sortBy = 'chaosDesc'
+  minPricePreset.value = '0'
+  currentPage.value = 1
+}
+
 async function openTradeUrl(url) {
-  const res = await electronApi.valuableBases.openTradeUrl(url)
-  if (!res?.success) {
-    ElMessage.warning(res?.error?.message || '无法打开市集链接')
+  try {
+    const res = await electronApi.valuableBases.openTradeUrl(url)
+    if (!res?.success) {
+      ElMessage.warning(res?.error?.message || '无法打开市集链接')
+    }
+  } catch (error) {
+    ElMessage.warning(formatValuableBasesError(error, '无法打开市集链接'))
   }
 }
 
 async function loadState() {
-  const res = await electronApi.valuableBases.getState()
-  if (res?.success && res.data) {
-    serverState.value = res.data
-    if (Array.isArray(res.data.ninjaLeagues) && res.data.ninjaLeagues.length) {
-      ninjaLeagues.value = res.data.ninjaLeagues
+  try {
+    const res = await electronApi.valuableBases.getState()
+    if (!res?.success) {
+      const msg = formatValuableBasesError(res?.error, '无法获取高价底材模块状态')
+      pageError.value = msg
+      return
     }
-    if (Array.isArray(res.data.altComboCategories)) {
-      altCategories.value = res.data.altComboCategories
+    if (res.data) {
+      serverState.value = res.data
+      leaguesFallback.value = Boolean(res.data.leaguesFallback)
+      if (Array.isArray(res.data.ninjaLeagues) && res.data.ninjaLeagues.length) {
+        ninjaLeagues.value = res.data.ninjaLeagues
+      }
+      if (!selectedNinjaLeague.value && !res.data.leaguesFallback && res.data.defaultNinjaLeague) {
+        selectedNinjaLeague.value = res.data.defaultNinjaLeague
+      }
+      if (Array.isArray(res.data.altComboCategories)) {
+        altCategories.value = res.data.altComboCategories
+      }
     }
+  } catch (error) {
+    pageError.value = formatValuableBasesError(error, '无法获取高价底材模块状态')
   }
 }
 
-async function loadMarket({ force = false } = {}) {
+async function loadMarket({ force = false, clearLeagueOnFallback = false } = {}) {
   loadingMarket.value = true
+  marketError.value = ''
   pageError.value = ''
+  const requestLeague = (force || clearLeagueOnFallback) && leaguesFallback.value
+    ? ''
+    : selectedNinjaLeague.value
   try {
     const res = await electronApi.valuableBases.fetchMarket({
-      league: selectedNinjaLeague.value,
+      league: requestLeague,
       force
     })
     if (!res?.success) {
-      pageError.value = res?.error?.message || '拉取 poe.ninja 底材行情失败'
+      const msg = formatValuableBasesError(res?.error, '拉取 poe.ninja 底材行情失败')
+      marketError.value = msg
+      pageError.value = msg
+      hasLoadedMarket.value = true
       return
     }
     const data = res.data || {}
@@ -774,10 +858,12 @@ async function loadMarket({ force = false } = {}) {
     marketMeta.stale = Boolean(data.stale)
     marketMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
     marketMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
+    leaguesFallback.value = Boolean(data.leaguesFallback)
+    hasLoadedMarket.value = true
     if (Array.isArray(data.leagues) && data.leagues.length) {
       ninjaLeagues.value = data.leagues
     }
-    if (!selectedNinjaLeague.value && data.league) {
+    if (data.league && (!requestLeague || !selectedNinjaLeague.value || !ninjaLeagues.value.some((l) => l.id === selectedNinjaLeague.value))) {
       selectedNinjaLeague.value = data.league
     }
     if (data.cooldownRemainingSec > 0) {
@@ -786,12 +872,22 @@ async function loadMarket({ force = false } = {}) {
     } else if (force) {
       startCooldown(30)
     }
+  } catch (error) {
+    const msg = formatValuableBasesError(error, '拉取 poe.ninja 底材行情失败')
+    marketError.value = msg
+    pageError.value = msg
+    hasLoadedMarket.value = true
   } finally {
     loadingMarket.value = false
   }
 }
 
+function retryLoadMarket() {
+  void loadMarket({ force: true, clearLeagueOnFallback: true })
+}
+
 function onNinjaLeagueChange() {
+  leaguesFallback.value = false
   void loadMarket({ force: false })
 }
 
@@ -805,6 +901,12 @@ async function loadAltCombos() {
       if (Array.isArray(res.data.categories)) {
         altCategories.value = res.data.categories
       }
+    } else if (res && !res.success && !pageError.value) {
+      pageError.value = formatValuableBasesError(res.error, '加载改造词缀组合失败')
+    }
+  } catch (error) {
+    if (!pageError.value) {
+      pageError.value = formatValuableBasesError(error, '加载改造词缀组合失败')
     }
   } finally {
     loadingAltCombos.value = false
@@ -819,11 +921,14 @@ async function checkSingleBase(row) {
   try {
     const res = await electronApi.valuableBases.checkBasePrice({ entry: row })
     if (!res?.success) {
-      baseQuoteErrors[row.id] = res?.error?.message || '核价失败'
+      baseQuoteErrors[row.id] = formatValuableBasesError(res?.error, '核价失败')
       ElMessage.warning(baseQuoteErrors[row.id])
       return
     }
     baseQuotes[row.id] = res.data
+  } catch (error) {
+    baseQuoteErrors[row.id] = formatValuableBasesError(error, '核价失败')
+    ElMessage.warning(baseQuoteErrors[row.id])
   } finally {
     const after = new Set(checkingBaseIds.value)
     after.delete(row.id)
@@ -842,11 +947,14 @@ async function checkSingleAltCombo(combo) {
       rarityMode: altRarityMode.value
     })
     if (!res?.success) {
-      altQuoteErrors[combo.id] = res?.error?.message || '核价失败'
+      altQuoteErrors[combo.id] = formatValuableBasesError(res?.error, '核价失败')
       ElMessage.warning(altQuoteErrors[combo.id])
       return
     }
     altQuotes[combo.id] = res.data
+  } catch (error) {
+    altQuoteErrors[combo.id] = formatValuableBasesError(error, '核价失败')
+    ElMessage.warning(altQuoteErrors[combo.id])
   } finally {
     const after = new Set(checkingAltIds.value)
     after.delete(combo.id)
@@ -876,7 +984,7 @@ async function startBatchCheck() {
       rarityMode: altRarityMode.value
     })
     if (!res?.success) {
-      ElMessage.warning(res?.error?.message || '批量核价失败')
+      ElMessage.warning(formatValuableBasesError(res?.error, '批量核价失败'))
       return
     }
     const data = res.data || {}
@@ -894,6 +1002,8 @@ async function startBatchCheck() {
       const errCount = Object.keys(data.errors || {}).length
       ElMessage.success(`批量核价完成：成功 ${okCount} 条${errCount ? `，失败 ${errCount} 条` : ''}`)
     }
+  } catch (error) {
+    ElMessage.warning(formatValuableBasesError(error, '批量核价失败'))
   } finally {
     batchProgress.running = false
     batchProgress.waitSeconds = 0
@@ -1128,6 +1238,49 @@ onUnmounted(() => {
 
 .vb-table {
   width: 100%;
+}
+
+.table-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 28px 16px;
+  line-height: 1.5;
+}
+
+.table-empty-state__icon {
+  font-size: 24px;
+  margin-bottom: 2px;
+
+  &.is-error {
+    color: var(--el-color-danger);
+  }
+
+  &.is-warning {
+    color: var(--el-color-warning);
+  }
+}
+
+.table-empty-state__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.table-empty-state__desc {
+  max-width: 560px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.table-empty-state__actions {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .base-name-cell {

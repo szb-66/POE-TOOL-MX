@@ -15,12 +15,20 @@ import {
 const CACHE_TTL_MS = 15 * 60 * 1000
 const FORCE_COOLDOWN_MS = 30 * 1000
 const LEAGUES_TTL_MS = 30 * 60 * 1000
-const REQUEST_TIMEOUT_MS = 12 * 1000
+const REQUEST_TIMEOUT_MS = 15 * 1000
+const OVERVIEW_TIMEOUT_MS = 30 * 1000
+const OVERVIEW_RETRY_DELAY_MS = 600
 const USER_AGENT = 'PoeHelper/2.4 (Valuable Bases)'
 
 const LEAGUES_URLS = Object.freeze([
   'https://poe.ninja/poe1/api/economy/leagues',
-  'https://poe.ninja/api/data/getindexstate'
+  'https://poe.ninja/poe1/api/data/index-state',
+  'https://www.pathofexile.com/api/leagues?type=main&realm=pc'
+])
+
+const FALLBACK_LEAGUES = Object.freeze([
+  { id: 'Standard', name: 'Standard' },
+  { id: 'Hardcore', name: 'Hardcore' }
 ])
 
 const INFLUENCE_KEYS = Object.freeze([
@@ -43,11 +51,50 @@ function safeFileSegment(value) {
   return String(value || 'unknown').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80) || 'unknown'
 }
 
-async function fetchJson(fetchImpl, url, signal) {
+function isCallerAborted(error, signal) {
+  return Boolean(signal?.aborted || (signal && error?.name === 'AbortError' && error?.code !== 'TIMEOUT'))
+}
+
+function isRetryableNetworkError(error) {
+  if (!error) return false
+  if (error.code === 'TIMEOUT') return true
+  const status = Number(error.status)
+  if (Number.isFinite(status)) return status >= 500 || status === 429
+  return true
+}
+
+function waitMs(ms, signal) {
+  if (!(ms > 0)) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('已取消操作', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason || new DOMException('已取消操作', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
+async function fetchJson(fetchImpl, url, signal, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const controller = new AbortController()
+  let timedOut = false
   const onAbort = () => controller.abort(signal?.reason)
+  if (signal?.aborted) {
+    throw signal.reason || new DOMException('已取消操作', 'AbortError')
+  }
   signal?.addEventListener?.('abort', onAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(new Error('请求超时')), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   timer.unref?.()
   try {
     const response = await fetchImpl(url, {
@@ -59,12 +106,51 @@ async function fetchJson(fetchImpl, url, signal) {
       signal: controller.signal
     })
     if (response.status === 404) return null
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    if (!response.ok) {
+      throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status })
+    }
     return await response.json()
+  } catch (error) {
+    if (timedOut && !signal?.aborted) {
+      throw Object.assign(new Error(`请求超时（>${Math.round(timeoutMs / 1000)}s）`), {
+        name: 'TimeoutError',
+        code: 'TIMEOUT'
+      })
+    }
+    throw error
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
   }
+}
+
+async function fetchJsonWithRetry(fetchImpl, url, signal, { timeoutMs = OVERVIEW_TIMEOUT_MS, retries = 1, retryDelayMs = OVERVIEW_RETRY_DELAY_MS } = {}) {
+  let lastError = null
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fetchJson(fetchImpl, url, signal, { timeoutMs })
+    } catch (error) {
+      if (isCallerAborted(error, signal)) throw error
+      lastError = error
+      if (attempt < retries && isRetryableNetworkError(error)) {
+        await waitMs(retryDelayMs, signal)
+        continue
+      }
+      throw error
+    }
+  }
+  throw lastError
+}
+
+function normalizeLeagueList(payload, url = '') {
+  const parsed = parsePoeNinjaLeagues(payload)
+  if (!parsed.length) return []
+  // 官方 pathofexile.com 列表包含大量 SSF/Ruthless 变体，poe.ninja 仅提供非 SSF/非无情经济区
+  if (String(url).includes('pathofexile.com')) {
+    const filtered = parsed.filter((entry) => !/\b(?:SSF|Solo Self-Found|Ruthless)\b/i.test(entry.id))
+    return filtered.length ? filtered : parsed
+  }
+  return parsed
 }
 
 export function parseVariantInfluences(variant = '') {
@@ -215,7 +301,11 @@ export class ValuableBasesNinjaClient {
     now = () => Date.now(),
     cacheTtlMs = CACHE_TTL_MS,
     forceCooldownMs = FORCE_COOLDOWN_MS,
-    leaguesTtlMs = LEAGUES_TTL_MS
+    leaguesTtlMs = LEAGUES_TTL_MS,
+    requestTimeoutMs = REQUEST_TIMEOUT_MS,
+    overviewTimeoutMs = OVERVIEW_TIMEOUT_MS,
+    overviewRetries = 1,
+    retryDelayMs = OVERVIEW_RETRY_DELAY_MS
   } = {}) {
     this.cacheDir = String(cacheDir || '')
     this.fetchImpl = fetchImpl
@@ -223,9 +313,14 @@ export class ValuableBasesNinjaClient {
     this.cacheTtlMs = cacheTtlMs
     this.forceCooldownMs = forceCooldownMs
     this.leaguesTtlMs = leaguesTtlMs
+    this.requestTimeoutMs = requestTimeoutMs
+    this.overviewTimeoutMs = overviewTimeoutMs
+    this.overviewRetries = overviewRetries
+    this.retryDelayMs = retryDelayMs
     this.leaguesCache = { items: [], fetchedAt: 0 }
     this.leaguesLoaded = false
     this.leaguesInFlight = null
+    this.lastLeaguesMeta = { fromFallback: false, error: '' }
     this.memoryCache = new Map()
     this.inFlight = new Map()
   }
@@ -267,40 +362,67 @@ export class ValuableBasesNinjaClient {
     }
   }
 
-  async listLeagues({ force = false, signal } = {}) {
+  async listLeaguesDetailed({ force = false, signal } = {}) {
     await this.ensureLeaguesLoaded()
     const fresh = !force
       && this.leaguesCache.items.length > 0
       && (this.now() - this.leaguesCache.fetchedAt < this.leaguesTtlMs)
-    if (fresh) return [...this.leaguesCache.items]
+    if (fresh) {
+      this.lastLeaguesMeta = { fromFallback: false, error: '' }
+      return {
+        items: [...this.leaguesCache.items],
+        fromFallback: false,
+        error: ''
+      }
+    }
     if (this.leaguesInFlight) return this.leaguesInFlight
 
     this.leaguesInFlight = (async () => {
       let lastError = null
       for (const url of LEAGUES_URLS) {
         try {
-          const payload = await fetchJson(this.fetchImpl, url, signal)
-          const parsed = parsePoeNinjaLeagues(payload)
+          const payload = await fetchJson(this.fetchImpl, url, signal, { timeoutMs: this.requestTimeoutMs })
+          const parsed = normalizeLeagueList(payload, url)
           if (parsed.length > 0) {
             this.leaguesCache = { items: parsed, fetchedAt: this.now() }
+            this.lastLeaguesMeta = { fromFallback: false, error: '' }
             await this.persistLeagues()
-            return [...parsed]
+            return {
+              items: [...parsed],
+              fromFallback: false,
+              error: ''
+            }
           }
         } catch (error) {
-          if (error?.name === 'AbortError' || signal?.aborted) throw error
+          if (isCallerAborted(error, signal)) throw error
           lastError = error
         }
       }
-      if (this.leaguesCache.items.length > 0) return [...this.leaguesCache.items]
-      return [
-        { id: 'Standard', name: 'Standard' },
-        { id: 'Hardcore', name: 'Hardcore' }
-      ]
+      const errorMessage = String(lastError?.message || '赛季列表接口无响应')
+      if (this.leaguesCache.items.length > 0) {
+        this.lastLeaguesMeta = { fromFallback: false, error: errorMessage }
+        return {
+          items: [...this.leaguesCache.items],
+          fromFallback: false,
+          error: errorMessage
+        }
+      }
+      this.lastLeaguesMeta = { fromFallback: true, error: errorMessage }
+      return {
+        items: FALLBACK_LEAGUES.map((entry) => ({ ...entry })),
+        fromFallback: true,
+        error: errorMessage
+      }
     })().finally(() => {
       this.leaguesInFlight = null
     })
 
     return this.leaguesInFlight
+  }
+
+  async listLeagues({ force = false, signal } = {}) {
+    const result = await this.listLeaguesDetailed({ force, signal })
+    return result.items
   }
 
   async loadCachedSnapshot(league) {
@@ -337,13 +459,21 @@ export class ValuableBasesNinjaClient {
 
   async fetchSnapshot({ league = '', force = false, signal } = {}) {
     const requestedLeague = league ? sanitizeLeagueName(league) : ''
-    let leagues = []
+    let leaguesMeta = { items: [], fromFallback: false, error: '' }
     try {
-      leagues = await this.listLeagues({ force: false, signal })
+      leaguesMeta = await this.listLeaguesDetailed({
+        force: Boolean(force || this.lastLeaguesMeta.fromFallback),
+        signal
+      })
     } catch (error) {
-      if (error?.name === 'AbortError' || signal?.aborted) throw error
-      leagues = requestedLeague ? [{ id: requestedLeague, name: requestedLeague }] : [{ id: 'Standard', name: 'Standard' }]
+      if (isCallerAborted(error, signal)) throw error
+      leaguesMeta = {
+        items: requestedLeague ? [{ id: requestedLeague, name: requestedLeague }] : FALLBACK_LEAGUES.map((e) => ({ ...e })),
+        fromFallback: !requestedLeague,
+        error: String(error?.message || '赛季列表获取失败')
+      }
     }
+    const leagues = leaguesMeta.items
 
     const resolvedLeague = requestedLeague || pickDefaultInternationalLeague(leagues)
     const cached = await this.loadCachedSnapshot(resolvedLeague)
@@ -356,6 +486,7 @@ export class ValuableBasesNinjaClient {
       return {
         ...cached,
         leagues,
+        leaguesFallback: Boolean(leaguesMeta.fromFallback),
         fromCache: true,
         stale: false,
         cooldownRemainingSec: force && age < this.forceCooldownMs
@@ -369,33 +500,50 @@ export class ValuableBasesNinjaClient {
 
     const task = (async () => {
       const warnings = []
+      if (leaguesMeta.fromFallback) {
+        warnings.push(`未能拉取 poe.ninja 活跃赛季列表（${leaguesMeta.error || '网络异常'}），临时回退至 ${resolvedLeague}`)
+      }
       const baseUrl = `https://poe.ninja/poe1/api/economy/stash/current/item/overview?league=${encodeURIComponent(resolvedLeague)}&type=BaseType`
       const clusterUrl = `https://poe.ninja/poe1/api/economy/stash/current/item/overview?league=${encodeURIComponent(resolvedLeague)}&type=ClusterJewel`
       const currencyUrl = `https://poe.ninja/poe1/api/economy/exchange/current/overview?league=${encodeURIComponent(resolvedLeague)}&type=Currency`
 
       const [baseResult, clusterResult, currencyResult] = await Promise.allSettled([
-        fetchJson(this.fetchImpl, baseUrl, signal),
-        fetchJson(this.fetchImpl, clusterUrl, signal),
-        fetchJson(this.fetchImpl, currencyUrl, signal)
+        fetchJsonWithRetry(this.fetchImpl, baseUrl, signal, {
+          timeoutMs: this.overviewTimeoutMs,
+          retries: this.overviewRetries,
+          retryDelayMs: this.retryDelayMs
+        }),
+        fetchJsonWithRetry(this.fetchImpl, clusterUrl, signal, {
+          timeoutMs: this.overviewTimeoutMs,
+          retries: this.overviewRetries,
+          retryDelayMs: this.retryDelayMs
+        }),
+        fetchJsonWithRetry(this.fetchImpl, currencyUrl, signal, {
+          timeoutMs: this.requestTimeoutMs,
+          retries: this.overviewRetries,
+          retryDelayMs: this.retryDelayMs
+        })
       ])
 
       for (const result of [baseResult, clusterResult, currencyResult]) {
-        if (result.status === 'rejected' && (result.reason?.name === 'AbortError' || signal?.aborted)) {
+        if (result.status === 'rejected' && isCallerAborted(result.reason, signal)) {
           throw result.reason
         }
       }
 
+      const baseFailed = baseResult.status === 'rejected'
       const baseItems = baseResult.status === 'fulfilled' && baseResult.value
         ? parseBaseTypeOverview(baseResult.value)
         : []
-      if (baseResult.status === 'rejected') {
+      if (baseFailed) {
         warnings.push(`裸底材行情拉取失败：${baseResult.reason?.message || '网络异常'}`)
       }
 
+      const clusterFailed = clusterResult.status === 'rejected'
       const clusterItems = clusterResult.status === 'fulfilled' && clusterResult.value
         ? parseClusterJewelOverview(clusterResult.value)
         : []
-      if (clusterResult.status === 'rejected') {
+      if (clusterFailed) {
         warnings.push(`星团珠宝行情拉取失败：${clusterResult.reason?.message || '网络异常'}`)
       }
 
@@ -412,15 +560,33 @@ export class ValuableBasesNinjaClient {
           return {
             ...cached,
             leagues,
+            leaguesFallback: Boolean(leaguesMeta.fromFallback),
             fromCache: true,
             stale: true,
             warnings: [...new Set([...(cached.warnings || []), 'poe.ninja 实时行情拉取失败，已优雅回退至本地缓存', ...warnings])]
           }
         }
+        const detail = warnings.length ? `（${warnings.join('；')}）` : ''
         throw Object.assign(
-          new Error(`无法从 poe.ninja 获取 ${resolvedLeague} 赛季底材行情，请检查网络或稍后重试`),
-          { code: 'POE_NINJA_UNAVAILABLE' }
+          new Error(`无法从 poe.ninja 获取 ${resolvedLeague} 赛季底材行情${detail}，请检查网络或代理设置后重试`),
+          {
+            code: 'POE_NINJA_UNAVAILABLE',
+            details: { league: resolvedLeague, warnings, leaguesFallback: Boolean(leaguesMeta.fromFallback) }
+          }
         )
+      }
+
+      // 若裸底材主数据拉取失败而仅拉到星团，避免用残缺数据覆盖已有完整缓存
+      const isDegradedBaseMissing = baseFailed && baseItems.length === 0
+      if (isDegradedBaseMissing && cached && Number(cached.stats?.baseTypeCount) > 0) {
+        return {
+          ...cached,
+          leagues,
+          leaguesFallback: Boolean(leaguesMeta.fromFallback),
+          fromCache: true,
+          stale: true,
+          warnings: [...new Set([...(cached.warnings || []), '裸底材实时拉取超时或异常，已保留上次完整缓存', ...warnings])]
+        }
       }
 
       // 优先使用 Currency 汇率，否则从高置信度条目反推 D/C 汇率
@@ -451,10 +617,15 @@ export class ValuableBasesNinjaClient {
         warnings,
         items: combined
       }
-      await this.saveCachedSnapshot(resolvedLeague, snapshot)
+      // 仅在主裸底材数据正常获取时才落盘/写入长效缓存，避免残缺快照锁死 15 分钟
+      if (!isDegradedBaseMissing) {
+        await this.saveCachedSnapshot(resolvedLeague, snapshot)
+      }
       return {
         ...snapshot,
         leagues,
+        leaguesFallback: Boolean(leaguesMeta.fromFallback),
+        partial: isDegradedBaseMissing || clusterFailed,
         fromCache: false,
         stale: false,
         cooldownRemainingSec: 0

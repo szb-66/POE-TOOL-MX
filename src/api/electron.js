@@ -1459,22 +1459,35 @@ export const electronApi = isElectron ? {
     onProgress: (callback) => window.electronAPI.onStashValuationProgress?.(callback) || (() => {})
   },
 
-  valuableBases: {
-    getState: () => window.electronAPI.valuableBases?.getState?.(),
-    fetchMarket: (payload) => window.electronAPI.valuableBases?.fetchMarket?.(craftingIpcPayload(payload)),
-    listAltCombos: () => window.electronAPI.valuableBases?.listAltCombos?.(),
-    saveCustomAltCombo: (payload) => window.electronAPI.valuableBases?.saveCustomAltCombo?.(craftingIpcPayload(payload)),
-    deleteCustomAltCombo: (id) => window.electronAPI.valuableBases?.deleteCustomAltCombo?.(String(id || '')),
-    searchCraftableBases: (payload) => window.electronAPI.valuableBases?.searchCraftableBases?.(craftingIpcPayload(payload)),
-    listBaseAltModifiers: (payload) => window.electronAPI.valuableBases?.listBaseAltModifiers?.(craftingIpcPayload(payload)),
-    previewAltEstimate: (payload) => window.electronAPI.valuableBases?.previewAltEstimate?.(craftingIpcPayload(payload)),
-    checkBasePrice: (payload) => window.electronAPI.valuableBases?.checkBasePrice?.(craftingIpcPayload(payload)),
-    checkAltComboPrice: (payload) => window.electronAPI.valuableBases?.checkAltComboPrice?.(craftingIpcPayload(payload)),
-    batchCheckAltCombos: (payload) => window.electronAPI.valuableBases?.batchCheckAltCombos?.(craftingIpcPayload(payload)),
-    cancelBatchCheck: () => window.electronAPI.valuableBases?.cancelBatchCheck?.(),
-    openTradeUrl: (url) => window.electronAPI.valuableBases?.openTradeUrl?.(String(url || '')),
-    onBatchProgress: (callback) => window.electronAPI.onValuableBasesBatchProgress?.(callback) || (() => {})
-  }
+  valuableBases: (() => {
+    const unavailable = () => Promise.resolve({
+      success: false,
+      error: {
+        code: 'IPC_UNAVAILABLE',
+        message: '桌面端主进程尚未加载「高价底材」服务，请完全重启客户端后重试'
+      }
+    })
+    const invoke = (method, ...args) => {
+      const fn = window.electronAPI.valuableBases?.[method]
+      return typeof fn === 'function' ? fn(...args) : unavailable()
+    }
+    return {
+      getState: () => invoke('getState'),
+      fetchMarket: (payload) => invoke('fetchMarket', craftingIpcPayload(payload)),
+      listAltCombos: () => invoke('listAltCombos'),
+      saveCustomAltCombo: (payload) => invoke('saveCustomAltCombo', craftingIpcPayload(payload)),
+      deleteCustomAltCombo: (id) => invoke('deleteCustomAltCombo', String(id || '')),
+      searchCraftableBases: (payload) => invoke('searchCraftableBases', craftingIpcPayload(payload)),
+      listBaseAltModifiers: (payload) => invoke('listBaseAltModifiers', craftingIpcPayload(payload)),
+      previewAltEstimate: (payload) => invoke('previewAltEstimate', craftingIpcPayload(payload)),
+      checkBasePrice: (payload) => invoke('checkBasePrice', craftingIpcPayload(payload)),
+      checkAltComboPrice: (payload) => invoke('checkAltComboPrice', craftingIpcPayload(payload)),
+      batchCheckAltCombos: (payload) => invoke('batchCheckAltCombos', craftingIpcPayload(payload)),
+      cancelBatchCheck: () => invoke('cancelBatchCheck'),
+      openTradeUrl: (url) => invoke('openTradeUrl', String(url || '')),
+      onBatchProgress: (callback) => window.electronAPI.onValuableBasesBatchProgress?.(callback) || (() => {})
+    }
+  })()
 } : mockApi
 
 // 通用账号入口；旧属性保留供当前版本内部兼容。
