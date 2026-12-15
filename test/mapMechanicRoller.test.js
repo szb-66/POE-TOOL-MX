@@ -25,6 +25,18 @@ import { serverContext } from '../shared/serverMode.js'
 import { featureById, shortcutFeatureId } from '../src/features/featureCatalog.js'
 import { DEFAULT_GLOBAL_SHORTCUTS } from '../src/utils/shortcutConfig.js'
 import { useMapMechanicRollerStore } from '../src/stores/mapMechanicRoller.js'
+import {
+  MAP_MECHANIC_AFFIX_CATALOG_META,
+  MAP_MECHANIC_AFFIX_SUGGESTIONS
+} from '../src/data/mapMechanicAffixSuggestionsData.js'
+import {
+  appendOcrLineToBlacklist,
+  appendOcrLineToTargetGroup,
+  applyTargetSuggestionToRule,
+  extractMechanicRuleFromOcrLine,
+  inferPresetMechanicCategory,
+  searchMechanicAffixSuggestions
+} from '../src/utils/mapMechanicAffixSuggestions.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const readRepo = relativePath => fs.readFileSync(path.join(ROOT, relativePath), 'utf8')
@@ -587,4 +599,222 @@ print("PY_MECHANIC_TESTS_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MECHANIC_TESTS_OK')
+})
+
+test('离线双语玩法词库完整性、无数值/百分号残留与官方预设 OCR 严格对齐', () => {
+  assert.equal(MAP_MECHANIC_AFFIX_CATALOG_META.gameVersion, '3.30.0')
+  assert.ok(MAP_MECHANIC_AFFIX_SUGGESTIONS.length >= 50)
+
+  const strongboxEntries = MAP_MECHANIC_AFFIX_SUGGESTIONS.filter(item => item.category === 'strongbox')
+  const harvestEntries = MAP_MECHANIC_AFFIX_SUGGESTIONS.filter(item => item.category === 'harvest_roots')
+  assert.ok(strongboxEntries.length >= 30, `保险箱词条数量不足：${strongboxEntries.length}`)
+  assert.ok(harvestEntries.length >= 20, `花园根须词条数量不足：${harvestEntries.length}`)
+
+  const seenIds = new Set()
+  for (const item of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
+    assert.ok(item.id && !seenIds.has(item.id), `重复或空 ID：${item.id}`)
+    seenIds.add(item.id)
+    assert.ok(['strongbox', 'harvest_roots'].includes(item.category), `非法分类：${item.category}`)
+    assert.ok(['prefix', 'suffix'].includes(item.affixType), `非法前后缀：${item.affixType}`)
+    assert.ok(item.keywordCn.trim().length > 0, `空中文关键词：${item.id}`)
+    assert.ok(item.keywordEn.trim().length > 0, `空英文关键词：${item.id}`)
+    assert.ok(item.exampleCn.trim().length > 0, `空中文示例：${item.id}`)
+    assert.ok(item.exampleEn.trim().length > 0, `空英文示例：${item.id}`)
+
+    // 匹配关键词严禁残留数字或百分号
+    assert.equal(/[%\uff05\d]/.test(item.keywordCn), false, `中文关键词含数字或%：${item.id} -> ${item.keywordCn}`)
+    assert.equal(/[%\uff05\d]/.test(item.keywordEn), false, `英文关键词含数字或%：${item.id} -> ${item.keywordEn}`)
+
+    // 匹配关键词必须能被真实 OCR 匹配器直接命中对应示例
+    assert.equal(
+      matchMechanicRule({ keyword: item.keywordCn, operator: 'none' }, [item.exampleCn]).matched,
+      true,
+      `中文关键词未命中示例：${item.id} (${item.keywordCn} vs ${item.exampleCn})`
+    )
+    assert.equal(
+      matchMechanicRule({ keyword: item.keywordEn, operator: 'none' }, [item.exampleEn]).matched,
+      true,
+      `英文关键词未命中示例：${item.id} (${item.keywordEn} vs ${item.exampleEn})`
+    )
+  }
+
+  // 校对默认国服/国际服示例预设能精准命中官方实机词缀文本
+  const cnDefaults = createDefaultMechanicRollerConfig('cn')
+  const cnBoxPreset = cnDefaults.presets.find(p => p.id === 'preset-strongbox')
+  const cnBoxBanHit = evaluateMechanicAffixes(['引爆附近的灵柩', '内含物品的数量提高 55%'], cnBoxPreset)
+  assert.equal(cnBoxBanHit.reason, 'blacklist_hit')
+  assert.equal(cnBoxBanHit.matchedBlacklist[0].keyword, '引爆附近的灵柩')
+
+  const cnBoxQuantHit = evaluateMechanicAffixes(['内含物品的数量提高 55%'], cnBoxPreset)
+  assert.equal(cnBoxQuantHit.satisfied, true)
+
+  const intlDefaults = createDefaultMechanicRollerConfig('international')
+  const intlHarvestPreset = intlDefaults.presets.find(p => p.id === 'preset-harvest-roots')
+  assert.equal(
+    evaluateMechanicAffixes(['85% increased Sacred Fauna spawn rate'], intlHarvestPreset).satisfied,
+    true
+  )
+})
+
+test('自动填充搜索排序：多词拆词、中英互搜、aliases 命中、黑名单危险词置顶与方案上下文排序', () => {
+  const harvestPreset = createDefaultMechanicRollerConfig('cn').presets[0]
+  const strongboxPreset = createDefaultMechanicRollerConfig('cn').presets[1]
+
+  assert.equal(inferPresetMechanicCategory(harvestPreset), 'harvest_roots')
+  assert.equal(inferPresetMechanicCategory(strongboxPreset), 'strongbox')
+
+  // 1. 空输入聚焦上下文排序：花园方案优先花园非危险词，保险箱方案优先保险箱非危险词
+  const harvestFocus = searchMechanicAffixSuggestions('', { mode: 'target', serverId: 'cn', preset: harvestPreset, limit: 20 })
+  assert.equal(harvestFocus[0].category, 'harvest_roots')
+  assert.equal(harvestFocus[0].danger, false)
+
+  const boxFocus = searchMechanicAffixSuggestions('', { mode: 'target', serverId: 'cn', preset: strongboxPreset, limit: 20 })
+  assert.equal(boxFocus[0].category, 'strongbox')
+  assert.equal(boxFocus[0].danger, false)
+
+  // 2. 黑名单空输入聚焦：danger 危险词条永远置顶
+  const banFocus = searchMechanicAffixSuggestions('', { mode: 'blacklist', serverId: 'cn', preset: harvestPreset, limit: 15 })
+  assert.equal(banFocus[0].danger, true)
+  assert.equal(banFocus[1].danger, true)
+  assert.ok(banFocus.slice(0, 5).every(item => item.danger === true))
+  assert.ok(banFocus.slice(0, 3).some(item => item.keyword === '引爆附近的灵柩'))
+
+  // 3. 多词空格拆词
+  const multiToken = searchMechanicAffixSuggestions('神圣 生成', { mode: 'target', serverId: 'cn' })
+  assert.ok(multiToken.length > 0)
+  assert.equal(multiToken[0].id, 'hr-spawn-rate')
+
+  // 4. aliases 口语词命中（尸爆、命能、复数）
+  const ddHits = searchMechanicAffixSuggestions('尸爆', { mode: 'blacklist', serverId: 'cn' })
+  assert.equal(ddHits[0].keyword, '引爆附近的灵柩')
+
+  const lifeforceHits = searchMechanicAffixSuggestions('命能', { mode: 'target', serverId: 'cn' })
+  assert.equal(lifeforceHits[0].id, 'hr-lifeforce-quantity')
+
+  // 5. 中英双向互搜 + 区服自适应输出
+  const cnSearchEn = searchMechanicAffixSuggestions('divination', { mode: 'target', serverId: 'cn' })
+  assert.ok(cnSearchEn.some(item => item.id === 'sb-diviner-currency' && item.value === '兑换通货的命运卡'))
+
+  const intlSearchCn = searchMechanicAffixSuggestions('生成率', { mode: 'target', serverId: 'international' })
+  assert.equal(intlSearchCn[0].id, 'hr-spawn-rate')
+  assert.equal(intlSearchCn[0].value, 'increased Sacred Fauna spawn rate')
+
+  const qtyHits = searchMechanicAffixSuggestions('quantity', { mode: 'target', serverId: 'international', preset: strongboxPreset })
+  assert.equal(qtyHits[0].id, 'sb-quantity')
+  assert.equal(qtyHits[0].value, 'increased Quantity of Contained Items')
+})
+
+test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与运行态保护', () => {
+  // 1. 数值门槛联动
+  const withVal = MAP_MECHANIC_AFFIX_SUGGESTIONS.find(item => item.id === 'hr-spawn-rate')
+  const noVal = MAP_MECHANIC_AFFIX_SUGGESTIONS.find(item => item.id === 'hr-items-duplicated')
+
+  // hasValue=true 且 operator='none' -> 切 '>=' 并预填 defaultValue
+  const r1 = applyTargetSuggestionToRule(
+    { keyword: '', operator: 'none', value: 0 },
+    { ...withVal, value: withVal.keywordCn }
+  )
+  assert.deepEqual(r1, { keyword: '神圣动物生成率提高', operator: '>=', value: 65 })
+
+  // hasValue=true 且用户已设自定义值 -> 保留用户已填数值和操作符
+  const r2 = applyTargetSuggestionToRule(
+    { keyword: '旧词', operator: '>', value: 78 },
+    { ...withVal, value: withVal.keywordCn }
+  )
+  assert.deepEqual(r2, { keyword: '神圣动物生成率提高', operator: '>', value: 78 })
+
+  // hasValue=false -> 自动切回 none
+  const r3 = applyTargetSuggestionToRule(
+    { keyword: '旧词', operator: '>=', value: 80 },
+    { ...noVal, value: noVal.keywordCn }
+  )
+  assert.deepEqual(r3, { keyword: '神圣动物掉落的物品被复制', operator: 'none', value: 0 })
+
+  // 2. OCR 回显清洗提取
+  const ocr1 = extractMechanicRuleFromOcrLine('神圣动物生成率提高 85%')
+  assert.equal(ocr1.keyword, '神圣动物生成率提高')
+  assert.equal(ocr1.operator, '>=')
+  assert.equal(ocr1.value, 85)
+
+  // 含固定阶数数字时提取真实掉落数量而非阶数 3
+  const ocrTier = extractMechanicRuleFromOcrLine('3 阶神圣动物掉落 2 个额外通货物品')
+  assert.equal(ocrTier.keyword, '个额外通货物品')
+  assert.equal(ocrTier.operator, '>=')
+  assert.equal(ocrTier.value, 2)
+
+  // 无数值词条
+  const ocrNoNum = extractMechanicRuleFromOcrLine('引爆附近的灵柩')
+  assert.equal(ocrNoNum.keyword, '引爆附近的灵柩')
+  assert.equal(ocrNoNum.operator, 'none')
+  assert.equal(ocrNoNum.value, 0)
+
+  // 未知自定义词条兜底去数字清洗
+  const ocrCustom = extractMechanicRuleFromOcrLine('自定义词缀掉落率提高 42%')
+  assert.equal(ocrCustom.keyword, '自定义词缀掉落率提高')
+  assert.equal(ocrCustom.operator, '>=')
+  assert.equal(ocrCustom.value, 42)
+
+  // 3. 一键填入目标组合（默认首启用组、空行复用、去重、运行态保护）
+  const preset = {
+    id: 'p-test',
+    name: '测试方案',
+    strategy: 'chaos',
+    targetGroups: [
+      { id: 'g-disabled', name: '已禁用组', enabled: false, matchMode: 'all', minMatches: 1, rules: [] },
+      {
+        id: 'g-enabled',
+        name: '启用组',
+        enabled: true,
+        matchMode: 'all',
+        minMatches: 1,
+        rules: [{ id: 'empty-1', enabled: true, keyword: '', operator: 'none', value: 0 }]
+      }
+    ],
+    blacklist: []
+  }
+
+  // 运行态拦截
+  const blockedTarget = appendOcrLineToTargetGroup(preset, '神圣动物生成率提高 85%', { running: true })
+  assert.equal(blockedTarget.ok, false)
+  assert.equal(blockedTarget.reason, 'running')
+  assert.equal(preset.targetGroups[1].rules[0].keyword, '')
+
+  const blockedBan = appendOcrLineToBlacklist(preset, '引爆附近的灵柩', { running: true })
+  assert.equal(blockedBan.ok, false)
+  assert.equal(blockedBan.reason, 'running')
+  assert.equal(preset.blacklist.length, 0)
+
+  // 默认写入第一套启用组，并复用空行
+  const filled = appendOcrLineToTargetGroup(preset, '神圣动物生成率提高 85%')
+  assert.equal(filled.ok, true)
+  assert.equal(filled.groupId, 'g-enabled')
+  assert.equal(filled.reusedEmptyRow, true)
+  assert.equal(preset.targetGroups[1].rules.length, 1)
+  assert.equal(preset.targetGroups[1].rules[0].keyword, '神圣动物生成率提高')
+  assert.equal(preset.targetGroups[1].rules[0].operator, '>=')
+  assert.equal(preset.targetGroups[1].rules[0].value, 85)
+
+  // 重复点击去重
+  const dupTarget = appendOcrLineToTargetGroup(preset, '神圣动物生成率提高 72%')
+  assert.equal(dupTarget.ok, false)
+  assert.equal(dupTarget.duplicate, true)
+  assert.equal(preset.targetGroups[1].rules.length, 1)
+
+  // 黑名单写入与去重
+  const ban1 = appendOcrLineToBlacklist(preset, '被 1 个盗贼流放者守护')
+  assert.equal(ban1.ok, true)
+  assert.equal(ban1.keyword, '盗贼流放者守护')
+  assert.equal(preset.blacklist.length, 1)
+
+  const banDup = appendOcrLineToBlacklist(preset, '被 2 个盗贼流放者守护')
+  assert.equal(banDup.ok, false)
+  assert.equal(banDup.duplicate, true)
+  assert.equal(preset.blacklist.length, 1)
+
+  // 验证前端模板接入 el-autocomplete 与一键填入按钮
+  const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.match(tabSource, /<el-autocomplete/)
+  assert.match(tabSource, /mechanic-affix-suggestion-popper/)
+  assert.match(tabSource, /\+ 目标/)
+  assert.match(tabSource, /\+ 黑名单/)
 })

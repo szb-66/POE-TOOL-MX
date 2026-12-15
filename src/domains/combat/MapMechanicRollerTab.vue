@@ -324,14 +324,54 @@
               <div class="rule-list">
                 <div v-for="(rule, rIndex) in group.rules" :key="rule.id" class="rule-row">
                   <el-switch v-model="rule.enabled" size="small" :disabled="store.running" @change="store.persist()" />
-                  <el-input
+                  <el-autocomplete
                     v-model="rule.keyword"
                     size="small"
-                    placeholder="关键词（支持中/英与 OCR 空格容错，如：生成率提高）"
                     class="rule-keyword-input"
+                    :fetch-suggestions="fetchTargetSuggestions"
+                    :trigger-on-focus="true"
+                    :fit-input-width="false"
+                    clearable
                     :disabled="store.running"
+                    popper-class="mechanic-affix-suggestion-popper"
+                    placeholder="搜索或输入词缀（支持中英互搜，如：生成率、数量、命能）"
+                    @select="handleSelectTargetSuggestion(rule, $event)"
                     @change="store.persist()"
-                  />
+                    @clear="store.persist()"
+                  >
+                    <template #default="{ item }">
+                      <div class="mechanic-suggestion-item">
+                        <div class="mechanic-suggestion-head">
+                          <strong class="mechanic-suggestion-title">{{ item.displayTitle }}</strong>
+                          <div class="mechanic-suggestion-badges">
+                            <el-tag
+                              size="small"
+                              :type="item.category === 'harvest_roots' ? 'success' : 'warning'"
+                              effect="plain"
+                            >
+                              {{ item.categoryLabel }}
+                            </el-tag>
+                            <el-tag v-if="item.danger" size="small" type="danger" effect="dark">危险</el-tag>
+                            <el-tag v-else size="small" type="info" effect="plain">{{ item.affixTypeLabel }}</el-tag>
+                            <el-tag
+                              v-if="showSubTag(item)"
+                              size="small"
+                              type="info"
+                              effect="plain"
+                            >
+                              {{ item.subTag }}
+                            </el-tag>
+                          </div>
+                        </div>
+                        <div class="mechanic-suggestion-example">
+                          <span class="mechanic-suggestion-example-text">{{ item.primaryExample }}</span>
+                          <span v-if="item.displayTitle !== item.keyword" class="mechanic-suggestion-match-hint">
+                            匹配词：{{ item.keyword }}
+                          </span>
+                        </div>
+                      </div>
+                    </template>
+                  </el-autocomplete>
                   <el-select
                     v-model="rule.operator"
                     size="small"
@@ -404,14 +444,48 @@
           <div class="rule-list">
             <div v-for="(item, index) in activePreset.blacklist" :key="item.id" class="rule-row">
               <el-switch v-model="item.enabled" size="small" :disabled="store.running" @change="store.persist()" />
-              <el-input
+              <el-autocomplete
                 v-model="item.keyword"
                 size="small"
-                placeholder="禁止词（如：引爆附近尸体、冰冻）"
                 class="rule-keyword-input"
+                :fetch-suggestions="fetchBlacklistSuggestions"
+                :trigger-on-focus="true"
+                :fit-input-width="false"
+                clearable
                 :disabled="store.running"
+                popper-class="mechanic-affix-suggestion-popper mechanic-affix-suggestion-popper--blacklist"
+                placeholder="搜索或输入禁止词（如：尸爆、冰冻、流放者）"
+                @select="handleSelectBlacklistSuggestion(item, $event)"
                 @change="store.persist()"
-              />
+                @clear="store.persist()"
+              >
+                <template #default="{ item: suggestion }">
+                  <div class="mechanic-suggestion-item">
+                    <div class="mechanic-suggestion-head">
+                      <strong class="mechanic-suggestion-title">{{ suggestion.displayTitle }}</strong>
+                      <div class="mechanic-suggestion-badges">
+                        <el-tag v-if="suggestion.danger" size="small" type="danger" effect="dark">危险</el-tag>
+                        <el-tag
+                          size="small"
+                          :type="suggestion.category === 'harvest_roots' ? 'success' : 'warning'"
+                          effect="plain"
+                        >
+                          {{ suggestion.categoryLabel }}
+                        </el-tag>
+                        <el-tag v-if="!suggestion.danger" size="small" type="info" effect="plain">
+                          {{ suggestion.affixTypeLabel }}
+                        </el-tag>
+                      </div>
+                    </div>
+                    <div class="mechanic-suggestion-example">
+                      <span class="mechanic-suggestion-example-text">{{ suggestion.primaryExample }}</span>
+                      <span v-if="suggestion.displayTitle !== suggestion.keyword" class="mechanic-suggestion-match-hint">
+                        匹配词：{{ suggestion.keyword }}
+                      </span>
+                    </div>
+                  </div>
+                </template>
+              </el-autocomplete>
               <el-button
                 :icon="Delete"
                 circle
@@ -482,21 +556,69 @@
         </div>
 
         <div class="echo-block echo-block--full">
-          <div class="echo-label">
-            识别到的词缀正文（共 {{ obs.affixLines?.length || 0 }} 条，点击可复制微调关键词）
+          <div class="echo-label-row">
+            <div class="echo-label echo-label--inline">
+              识别到的词缀正文（共 {{ obs.affixLines?.length || 0 }} 条，点击文本可复制，或一键写入规则）
+            </div>
+            <div v-if="activePreset && obs.affixLines?.length" class="echo-quick-fill-bar">
+              <template v-if="activePreset.targetGroups.length > 1">
+                <span class="echo-target-label">写入组合</span>
+                <el-select
+                  v-model="selectedQuickFillGroupId"
+                  size="small"
+                  class="echo-group-select"
+                  :disabled="store.running"
+                >
+                  <el-option
+                    v-for="group in activePreset.targetGroups"
+                    :key="group.id"
+                    :label="group.enabled ? group.name : `${group.name}（已禁用）`"
+                    :value="group.id"
+                  />
+                </el-select>
+              </template>
+              <span v-if="store.running" class="echo-running-lock">运行中已锁定写入</span>
+            </div>
           </div>
           <div v-if="obs.affixLines?.length" class="affix-echo-list">
-            <button
+            <div
               v-for="(line, i) in obs.affixLines"
               :key="`a-${i}`"
-              type="button"
-              class="affix-echo-line"
-              title="点击复制该行词缀文本"
-              @click="copyAffixLine(line)"
+              class="affix-echo-row"
+              :class="{ 'affix-echo-row--locked': store.running }"
             >
-              <span>{{ line }}</span>
-              <span class="copy-hint">复制</span>
-            </button>
+              <button
+                type="button"
+                class="affix-echo-line"
+                title="点击复制该行词缀文本"
+                @click="copyAffixLine(line)"
+              >
+                <span class="affix-echo-text">{{ line }}</span>
+                <span class="copy-hint">复制</span>
+              </button>
+              <div class="affix-echo-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="store.running || !activePreset"
+                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '清洗数字并一键填入目标词条组合'"
+                  @click="handleQuickFillTarget(line)"
+                >
+                  + 目标
+                </el-button>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  :disabled="store.running || !activePreset"
+                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '清洗数字并一键加入黑名单'"
+                  @click="handleQuickFillBlacklist(line)"
+                >
+                  + 黑名单
+                </el-button>
+              </div>
+            </div>
           </div>
           <div v-else class="echo-muted">当前无词缀正文（普通白色或未鉴定状态）</div>
         </div>
@@ -543,7 +665,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import {
@@ -562,6 +684,13 @@ import {
   startMapMechanicRoller,
   stopMapMechanicRoller
 } from '@/utils/mapMechanicRollerService'
+import {
+  appendOcrLineToBlacklist,
+  appendOcrLineToTargetGroup,
+  applyTargetSuggestionToRule,
+  searchMechanicAffixSuggestions
+} from '@/utils/mapMechanicAffixSuggestions'
+import { currentServer } from '@/utils/serverContext'
 import { electronApi } from '@/api/electron'
 
 defineProps({
@@ -578,6 +707,91 @@ const shortcuts = computed(() => settingsStore.globalShortcuts)
 const emergencyShortcut = computed(() => settingsStore.globalShortcuts.end || 'Alt+3')
 const activePreset = computed(() => store.activePreset)
 const obs = computed(() => store.lastObservation)
+const selectedQuickFillGroupId = ref('')
+
+function pickDefaultQuickFillGroupId(preset) {
+  const groups = preset?.targetGroups || []
+  const firstEnabled = groups.find(group => group.enabled !== false)
+  return (firstEnabled || groups[0])?.id || ''
+}
+
+watch(
+  () => [activePreset.value?.id, (activePreset.value?.targetGroups || []).map(g => `${g.id}:${g.enabled}`).join(',')],
+  () => {
+    const groups = activePreset.value?.targetGroups || []
+    if (!groups.some(group => group.id === selectedQuickFillGroupId.value)) {
+      selectedQuickFillGroupId.value = pickDefaultQuickFillGroupId(activePreset.value)
+    }
+  },
+  { immediate: true }
+)
+
+function showSubTag(item) {
+  return Boolean(item?.subTag && !['通用', '全箱通用', '神圣植物', '陷阱前缀', '守卫前缀'].includes(item.subTag))
+}
+
+function fetchTargetSuggestions(query, callback) {
+  callback(searchMechanicAffixSuggestions(query, {
+    mode: 'target',
+    serverId: currentServer.id,
+    preset: activePreset.value,
+    limit: 30
+  }))
+}
+
+function fetchBlacklistSuggestions(query, callback) {
+  callback(searchMechanicAffixSuggestions(query, {
+    mode: 'blacklist',
+    serverId: currentServer.id,
+    preset: activePreset.value,
+    limit: 30
+  }))
+}
+
+function handleSelectTargetSuggestion(rule, suggestion) {
+  if (!rule || !suggestion) return
+  const next = applyTargetSuggestionToRule(rule, suggestion)
+  rule.keyword = next.keyword
+  rule.operator = next.operator
+  rule.value = next.value
+  store.persist()
+}
+
+function handleSelectBlacklistSuggestion(item, suggestion) {
+  if (!item || !suggestion) return
+  item.keyword = String(suggestion.value ?? suggestion.keyword ?? '').trim()
+  store.persist()
+}
+
+function handleQuickFillTarget(line) {
+  const res = appendOcrLineToTargetGroup(activePreset.value, line, {
+    groupId: selectedQuickFillGroupId.value,
+    running: store.running
+  })
+  if (res.ok) {
+    store.persist()
+    const numSuffix = res.operator !== 'none' ? ` ${res.operator} ${res.value}` : ''
+    ElMessage.success(`已填入「${res.groupName}」：${res.keyword}${numSuffix}`)
+  } else if (res.duplicate) {
+    ElMessage.info(res.message)
+  } else if (res.message) {
+    ElMessage.warning(res.message)
+  }
+}
+
+function handleQuickFillBlacklist(line) {
+  const res = appendOcrLineToBlacklist(activePreset.value, line, {
+    running: store.running
+  })
+  if (res.ok) {
+    store.persist()
+    ElMessage.success(`已加入黑名单：${res.keyword}`)
+  } else if (res.duplicate) {
+    ElMessage.info(res.message)
+  } else if (res.message) {
+    ElMessage.warning(res.message)
+  }
+}
 
 const activeStrategyDescription = computed(() => {
   const found = MECHANIC_STRATEGIES.find(item => item.id === activePreset.value?.strategy)
@@ -939,6 +1153,11 @@ async function copyAffixLine(line) {
   min-width: 130px;
 }
 
+.rule-row :deep(.el-autocomplete) {
+  flex: 1;
+  min-width: 130px;
+}
+
 .rule-op-select {
   width: 98px;
   flex-shrink: 0;
@@ -1026,6 +1245,40 @@ async function copyAffixLine(line) {
   margin-bottom: 8px;
 }
 
+.echo-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.echo-label--inline {
+  margin-bottom: 0;
+}
+
+.echo-quick-fill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.echo-target-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.echo-group-select {
+  width: 168px;
+}
+
+.echo-running-lock {
+  font-size: 11px;
+  color: var(--el-color-warning);
+}
+
 .echo-tags {
   display: flex;
   flex-wrap: wrap;
@@ -1043,12 +1296,24 @@ async function copyAffixLine(line) {
   gap: 6px;
 }
 
+.affix-echo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.affix-echo-row--locked .affix-echo-actions {
+  opacity: 0.65;
+}
+
 .affix-echo-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 6px 10px;
   border: 1px solid var(--border-lighter, var(--border-base));
   border-radius: 5px;
@@ -1064,6 +1329,19 @@ async function copyAffixLine(line) {
     border-color: var(--brand-color);
     background: var(--surface-hover, rgba(255, 255, 255, .05));
   }
+}
+
+.affix-echo-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.affix-echo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .copy-hint {
@@ -1096,5 +1374,121 @@ async function copyAffixLine(line) {
   .rule-row {
     flex-wrap: wrap;
   }
+
+  .affix-echo-row {
+    flex-wrap: wrap;
+  }
+}
+
+:global(.mechanic-affix-suggestion-popper) {
+  min-width: min(420px, 90vw) !important;
+  max-width: min(560px, 92vw) !important;
+  width: auto !important;
+  border: 1px solid var(--border-base) !important;
+  background: var(--surface-2, var(--el-bg-color-overlay)) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42) !important;
+  overflow: hidden;
+}
+
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion) {
+  width: 100% !important;
+  min-width: min(420px, 90vw) !important;
+  max-width: min(560px, 92vw) !important;
+  box-sizing: border-box;
+}
+
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__wrap) {
+  max-height: min(380px, 56vh) !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 4px 0;
+  box-sizing: border-box;
+}
+
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__list) {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li) {
+  height: auto;
+  min-height: 54px;
+  padding: 8px 12px;
+  border-left: 3px solid transparent;
+  line-height: 1.4;
+  white-space: normal;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li:hover),
+:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li.highlighted) {
+  border-left-color: var(--brand-color, var(--el-color-primary));
+  background-color: color-mix(in srgb, var(--brand-color, #C5A46D) 14%, var(--surface-2, #1C2129)) !important;
+}
+
+:global(.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li:hover),
+:global(.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li.highlighted) {
+  border-left-color: var(--el-color-danger);
+  background-color: color-mix(in srgb, var(--el-color-danger) 14%, var(--surface-2, #1C2129)) !important;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-item) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-title) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-badges) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-example) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-example-text) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-match-hint) {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--brand-color, var(--el-color-primary));
+  opacity: 0.9;
 }
 </style>

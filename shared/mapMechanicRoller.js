@@ -74,7 +74,8 @@ function createId(prefix, index = 0) {
   return `${prefix}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 7)}`
 }
 
-export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
+export function createDefaultMechanicRollerPresets(serverId = 'cn') {
+  const isInternational = serverId === 'international'
   return [
     {
       id: 'preset-harvest-roots',
@@ -92,7 +93,7 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
             {
               id: 'rule-harvest-spawn',
               enabled: true,
-              keyword: '生成率提高',
+              keyword: isInternational ? 'increased Sacred Fauna spawn rate' : '神圣动物生成率提高',
               operator: '>=',
               value: 80
             }
@@ -108,14 +109,14 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
             {
               id: 'rule-harvest-pack',
               enabled: true,
-              keyword: '怪物群规模提高',
+              keyword: isInternational ? 'increased Pack Size' : '神圣动物怪物群规模提高',
               operator: '>=',
               value: 35
             },
             {
               id: 'rule-harvest-rarity',
               enabled: true,
-              keyword: '物品稀有度提高',
+              keyword: isInternational ? 'increased Item Rarity' : '神圣动物的物品稀有度提高',
               operator: '>=',
               value: 110
             }
@@ -140,7 +141,7 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
             {
               id: 'rule-box-extra-items',
               enabled: true,
-              keyword: '额外',
+              keyword: isInternational ? 'additional Items' : '个额外物品',
               operator: '>=',
               value: 5
             }
@@ -148,7 +149,7 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
         },
         {
           id: 'group-box-quant-currency',
-          name: '高数量或通货词缀',
+          name: '高数量或通货命运卡',
           enabled: true,
           matchMode: 'any',
           minMatches: 1,
@@ -156,14 +157,14 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
             {
               id: 'rule-box-quant',
               enabled: true,
-              keyword: '物品数量提高',
+              keyword: isInternational ? 'increased Quantity of Contained Items' : '内含物品的数量提高',
               operator: '>=',
               value: 50
             },
             {
               id: 'rule-box-currency',
               enabled: true,
-              keyword: '通货',
+              keyword: isInternational ? 'Divination Cards that give Currency' : '兑换通货的命运卡',
               operator: 'none',
               value: 0
             }
@@ -174,12 +175,12 @@ export function createDefaultMechanicRollerPresets(_serverId = 'cn') {
         {
           id: 'ban-detonate-dead',
           enabled: true,
-          keyword: '引爆附近尸体'
+          keyword: isInternational ? 'Detonates nearby corpses' : '引爆附近的灵柩'
         },
         {
           id: 'ban-freeze',
           enabled: true,
-          keyword: '冰冻'
+          keyword: isInternational ? 'Freezes you when activated' : '开启后将你冰冻'
         }
       ]
     }
