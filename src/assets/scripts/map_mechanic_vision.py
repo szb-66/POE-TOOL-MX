@@ -683,49 +683,141 @@ def _card_foreground_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
 
 def _classify_header_band_rarity(band_bgr: np.ndarray) -> tuple[str, dict[str, float]]:
-    """在确认纯属标题栏内部的条带中，用文字区 + 左右花纹边双通道色域判定稀有度。"""
+    """在确认纯属标题栏内部的条带中，用高亮文字前景优先 + RGB G/R 比值与 HSV 双维度判定稀有度。
+
+    PoE1 标题文字存在极其稳定的物理色域鸿沟：
+    - 稀有 (rare)   亮黄文字 #FFFF77: H≈24~34, V高, G/R≈0.82~1.05（G≈R）
+    - 传奇 (unique) 深橙文字 #AF6025: H≈6~16,  S高, G/R≈0.38~0.72, R-G>=28（R 显著高于 G）
+    - 魔法 (magic)  蓝紫文字 #8888FF: H≈92~138, B>R+15
+    - 普通 (normal) 灰白文字 #C8C8C8: S低
+    左右暗金雕花边框天然偏棕橙（H≈12~19, G/R≈0.68~0.78），因此优先采信中央标题文字前景，
+    且禁止仅凭偏棕橙的边框反杀存在亮黄文字前景的稀有卡片。
+    """
     bh, bw = band_bgr.shape[:2]
     if bh < 6 or bw < 20:
         return "normal", {"rare": 0.0, "unique": 0.0, "magic": 0.0, "normal": 1.0}
     hsv = cv2.cvtColor(band_bgr, cv2.COLOR_BGR2HSV)
-    pad_y = min(3, max(1, bh // 8))
-    inner = hsv[pad_y : max(pad_y + 3, bh - pad_y), :]
-    hh, hs, hv = inner[:, :, 0], inner[:, :, 1], inner[:, :, 2]
 
-    # 1. 中央标题文字区
+    # 中央标题文字区裁掉顶/底约 14% 水平边框线，避免棕金/暗金边框污染文字采样
+    text_pad_y = min(max(1, bh // 4), max(2, int(round(bh * 0.14))))
+    text_y2 = max(text_pad_y + 3, bh - text_pad_y)
     mid_l = int(bw * 0.14)
     mid_r = max(mid_l + 4, int(bw * 0.86))
-    th, ts, tv = hh[:, mid_l:mid_r], hs[:, mid_l:mid_r], hv[:, mid_l:mid_r]
-    text_bright = tv >= 125
-    text_total = max(1, int(np.count_nonzero(text_bright)))
+    mid_bgr = band_bgr[text_pad_y:text_y2, mid_l:mid_r]
+    mid_hsv = hsv[text_pad_y:text_y2, mid_l:mid_r]
 
-    text_rare = np.count_nonzero(text_bright & (th >= 15) & (th <= 36) & (ts >= 55)) / text_total
-    text_unique = np.count_nonzero(text_bright & (th >= 4) & (th <= 14) & (ts >= 110)) / text_total
-    text_magic = np.count_nonzero(text_bright & (th >= 92) & (th <= 135) & (ts >= 55)) / text_total
-    text_normal = np.count_nonzero(text_bright & (ts <= 42)) / text_total
+    tb = mid_bgr[:, :, 0].astype(np.float32)
+    tg = mid_bgr[:, :, 1].astype(np.float32)
+    tr = mid_bgr[:, :, 2].astype(np.float32)
+    tgr = tg / np.maximum(1.0, tr)
+    th, ts, tv = mid_hsv[:, :, 0], mid_hsv[:, :, 1], mid_hsv[:, :, 2]
 
-    # 2. 左右稀有度装饰花纹区（最左/最右 14%）
+    # 1. 中央标题文字高亮前景采样：优先高明度核心像素（V>=155）剥离暗金底纹/分隔线；
+    #    若高亮像素偏少（如较暗深橙传奇文字 #AF6025 笔画在 V=115~175），自动回退到 V>=115。
+    text_hi_mask = tv >= 155
+    text_cand_mask = tv >= 115
+    min_hi_pixels = max(12, int(round(mid_bgr.shape[0] * mid_bgr.shape[1] * 0.008)))
+    use_hi = int(np.count_nonzero(text_hi_mask)) >= min_hi_pixels
+    text_fg = text_hi_mask if use_hi else text_cand_mask
+    text_total = max(1, int(np.count_nonzero(text_fg)))
+
+    rare_text_pix = (
+        (th >= 17)
+        & (th <= 37)
+        & (ts >= 45)
+        & (tgr >= 0.78)
+        & (tgr <= 1.18)
+        & (tr >= 115.0)
+        & (tg >= 105.0)
+    )
+    rare_text_pure = (
+        text_hi_mask
+        & (th >= 19)
+        & (th <= 37)
+        & (ts >= 45)
+        & (tgr >= 0.82)
+        & (tgr <= 1.16)
+        & (tr >= 145.0)
+        & (tg >= 135.0)
+    )
+    unique_text_pix = (
+        (th >= 4)
+        & (th <= 16)
+        & (ts >= 105)
+        & (tr >= 105.0)
+        & (tgr <= 0.73)
+        & ((tr - tg) >= 28.0)
+        & ((tr - tb) >= 45.0)
+    )
+    magic_text_pix = (th >= 92) & (th <= 138) & (ts >= 55) & ((tb - tr) >= 15.0)
+    normal_text_pix = ts <= 42
+
+    text_rare = int(np.count_nonzero(text_fg & rare_text_pix)) / text_total
+    text_unique = int(np.count_nonzero(text_fg & unique_text_pix)) / text_total
+    text_magic = int(np.count_nonzero(text_fg & magic_text_pix)) / text_total
+    text_normal = int(np.count_nonzero(text_fg & normal_text_pix)) / text_total
+
+    rare_pure_cnt = int(np.count_nonzero(rare_text_pure))
+    hi_total = max(1, int(np.count_nonzero(text_hi_mask)))
+    rare_pure_ratio = rare_pure_cnt / hi_total
+    has_strong_rare_text = rare_pure_cnt >= max(10, min_hi_pixels // 2) and rare_pure_ratio >= 0.22 and text_rare >= text_unique
+
+    # 2. 左右稀有度装饰花纹区（最左/最右 14%，仅作辅助权重）
+    side_pad_y = min(3, max(1, bh // 8))
+    side_y2 = max(side_pad_y + 3, bh - side_pad_y)
     side_w = max(8, int(round(bw * 0.14)))
-    side_hsv = np.concatenate([inner[:, :side_w], inner[:, bw - side_w :]], axis=1)
+    side_bgr = np.concatenate([band_bgr[side_pad_y:side_y2, :side_w], band_bgr[side_pad_y:side_y2, bw - side_w :]], axis=1)
+    side_hsv = np.concatenate([hsv[side_pad_y:side_y2, :side_w], hsv[side_pad_y:side_y2, bw - side_w :]], axis=1)
+    sb = side_bgr[:, :, 0].astype(np.float32)
+    sg = side_bgr[:, :, 1].astype(np.float32)
+    sr = side_bgr[:, :, 2].astype(np.float32)
+    sgr = sg / np.maximum(1.0, sr)
     sh, ss, sv = side_hsv[:, :, 0], side_hsv[:, :, 1], side_hsv[:, :, 2]
     side_bright = sv >= 55
     side_total = max(1, int(np.count_nonzero(side_bright)))
 
-    side_rare = np.count_nonzero(side_bright & (sh >= 14) & (sh <= 36) & (ss >= 65)) / side_total
-    side_unique = np.count_nonzero(side_bright & (sh >= 4) & (sh <= 13) & (ss >= 115)) / side_total
-    side_magic = np.count_nonzero(side_bright & (sh >= 92) & (sh <= 135) & (ss >= 65)) / side_total
-    side_normal = np.count_nonzero(side_bright & (ss <= 45)) / side_total
+    side_rare = int(np.count_nonzero(side_bright & (sh >= 13) & (sh <= 37) & (ss >= 60) & (sgr >= 0.62) & (sgr <= 1.15))) / side_total
+    side_unique = int(
+        np.count_nonzero(
+            side_bright
+            & (sh >= 4)
+            & (sh <= 13)
+            & (ss >= 115)
+            & (sgr <= 0.64)
+            & ((sr - sg) >= 32.0)
+            & ((sr - sb) >= 45.0)
+        )
+    ) / side_total
+    side_magic = int(np.count_nonzero(side_bright & (sh >= 92) & (sh <= 138) & (ss >= 65))) / side_total
+    side_normal = int(np.count_nonzero(side_bright & (ss <= 45))) / side_total
+
+    # 标题文字占主导权重（0.80），左右花纹边占辅助权重（0.20）
+    text_weight = 0.80 if int(np.count_nonzero(text_fg)) >= 12 else 0.50
+    side_weight = 1.0 - text_weight
+    if has_strong_rare_text:
+        # 已在中央文字区检出清晰纯亮黄文字时，禁止棕金雕花边框拉高 unique 分数
+        eff_side_unique = 0.0
+    else:
+        eff_side_unique = side_unique
 
     ratios = {
-        "rare": 0.65 * text_rare + 0.35 * side_rare,
-        "unique": 0.65 * text_unique + 0.35 * side_unique,
-        "magic": 0.65 * text_magic + 0.35 * side_magic,
-        "normal": 0.65 * text_normal + 0.35 * side_normal,
+        "rare": text_weight * text_rare + side_weight * side_rare,
+        "unique": text_weight * text_unique + side_weight * eff_side_unique,
+        "magic": text_weight * text_magic + side_weight * side_magic,
+        "normal": text_weight * text_normal + side_weight * side_normal,
     }
 
-    if ratios["unique"] >= 0.30 and ratios["unique"] > ratios["rare"]:
+    if (
+        not has_strong_rare_text
+        and ratios["unique"] >= 0.30
+        and ratios["unique"] > ratios["rare"]
+        and text_unique >= 0.32
+        and text_unique > text_rare * 1.25
+    ):
         rarity = "unique"
-    elif ratios["rare"] >= 0.35 and ratios["rare"] > ratios["normal"] * 1.25:
+    elif (has_strong_rare_text and ratios["rare"] >= 0.25) or (
+        ratios["rare"] >= 0.32 and ratios["rare"] > ratios["normal"] * 1.25
+    ):
         rarity = "rare"
     elif ratios["magic"] >= 0.30 and ratios["magic"] > ratios["normal"] * 1.25:
         rarity = "magic"
@@ -888,6 +980,17 @@ def _extract_body_box(
     st, sb = best_seg[0], best_seg[-1] + 1
     if sb - st < max(22, int(round(img_h * 0.024))):
         return None
+
+    # 裁剪左右外沿可能因侧边血条闭运算粘连进来的非正文列（仅保留含真实暗底或蓝红正文像素的列）
+    col_body_ratio = np.mean(real_body[st:sb, sl:sr], axis=0)
+    trim_l = 0
+    trim_r = len(col_body_ratio)
+    while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_l]) < 0.35:
+        trim_l += 1
+    while trim_r - trim_l > min_valid_w and float(col_body_ratio[trim_r - 1]) < 0.35:
+        trim_r -= 1
+    sl += trim_l
+    sr = sl + (trim_r - trim_l)
 
     # 精修正文盒顶边 st：稀有/传奇标题栏的暗底可能与正文盒在 max_ch<=38 中连为一体。
     # 仅在中间 72% 宽度内找首次出现蓝紫/鲜红正文文字的行号，反向定位标题栏底边。
@@ -1509,6 +1612,53 @@ def _merge_ocr_lines(
     return merged
 
 
+_RARE_STRONG_CURRENCIES = frozenset({"chaos", "exalted"})
+_MAGIC_STRONG_CURRENCIES = frozenset({"alteration", "augmentation", "regal"})
+_NORMAL_STRONG_CURRENCIES = frozenset({"alchemy", "transmutation", "binding", "chance", "orb-of-chance"})
+
+
+def resolve_rarity_with_currency_evidence(
+    visual_rarity: str,
+    rarity_scores: dict[str, float] | None,
+    icon_keys: set[str] | list[str] | tuple[str, ...],
+    *,
+    unidentified: bool = False,
+    corrupted: bool = False,
+) -> str:
+    """用 PoE1 游戏规则级通货栏强证据裁决最终稀有度（零误判兜底）。
+
+    PoE1 地图交互卡片下方的快捷通货栏由游戏引擎严格按真实稀有度生成：
+    - 检出 chaos / exalted -> 强制 rare（绝不可能为 unique / magic / normal）
+    - 检出 alteration / augmentation / regal -> 强制 magic
+    - 检出 alchemy / transmutation / binding / chance(orb-of-chance) -> 强制 normal
+    - 仅检出 scouring -> 传奇与白色不可重铸，仅可能为 rare 或 magic（绝不判 unique）
+    - 未检出任何上述洗词通货（空栏或仅有 wisdom / vaal）-> 完全按校准后的标题颜色决定
+    """
+    rarity = str(visual_rarity or "normal").strip().lower() or "normal"
+    if unidentified or corrupted:
+        return rarity
+
+    keys = {str(key or "").strip().lower() for key in (icon_keys or ())}
+    keys.discard("")
+
+    if keys & _RARE_STRONG_CURRENCIES:
+        return "rare"
+    if keys & _MAGIC_STRONG_CURRENCIES:
+        return "magic"
+    if keys & _NORMAL_STRONG_CURRENCIES:
+        return "normal"
+    if "scouring" in keys:
+        if rarity == "magic":
+            return "magic"
+        if rarity in ("rare", "unique"):
+            return "rare"
+        scores = rarity_scores or {}
+        magic_score = float(scores.get("magic") or 0.0)
+        warm_score = float(scores.get("rare") or 0.0) + float(scores.get("unique") or 0.0)
+        return "magic" if magic_score > warm_score and magic_score > 0.0 else "rare"
+    return rarity
+
+
 def analyze_mechanic_frame(
     image_bgr: np.ndarray,
     *,
@@ -1585,14 +1735,13 @@ def analyze_mechanic_frame(
     if detected_language == "unknown":
         detected_language = detect_card_language([*guard_lines, *status_lines, *title_lines])
 
-    rarity = loc["rarity"]
-    if not unidentified and not corrupted:
-        if "chaos" in icon_keys and rarity in ("normal", "magic"):
-            rarity = "rare"
-        elif ("alteration" in icon_keys or "augmentation" in icon_keys) and rarity == "normal":
-            rarity = "magic"
-        elif ("alchemy" in icon_keys or "transmutation" in icon_keys) and rarity in ("rare", "magic") and not affix_lines:
-            rarity = "normal"
+    rarity = resolve_rarity_with_currency_evidence(
+        loc["rarity"],
+        loc.get("rarityScores"),
+        icon_keys,
+        unidentified=unidentified,
+        corrupted=corrupted,
+    )
 
     total_ms = (time.perf_counter() - t0) * 1000.0
     return {

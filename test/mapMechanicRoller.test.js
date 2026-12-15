@@ -1489,3 +1489,102 @@ print("PY_OCCLUSION_TESTS_OK")
   const output = execFileSync(PYTHON_EXE, ['-c', pythonOcclusionCheck], { encoding: 'utf8', timeout: 20000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_OCCLUSION_TESTS_OK')
 })
+
+test('Python 侧稀有黄字 vs 传奇橙棕字色域校准、通货栏强证据裁决与侧边血条防拉偏', () => {
+  const pythonRarityCheck = `
+import sys, numpy as np
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+
+# 1. 合成稀有卡标题栏：左右雕花与上下边框故意设为偏棕橙（模拟 PoE 稀有暗金雕花），中央文字为亮黄 (#FFFF77)
+rare_band = np.full((54, 300, 3), (12, 16, 22), dtype=np.uint8)
+# 上下与左右 14% 涂成偏棕橙雕花色 (R=165, G=92, B=34 -> BGR=(34, 92, 165))
+rare_band[:5, :] = (34, 92, 165)
+rare_band[-5:, :] = (34, 92, 165)
+rare_band[:, :42] = (34, 92, 165)
+rare_band[:, -42:] = (34, 92, 165)
+# 中央双行标题绘制亮黄稀有文字 (R=255, G=255, B=119 -> BGR=(119, 255, 255))
+rare_band[11:21, 95:205] = (119, 255, 255)
+rare_band[31:41, 105:195] = (119, 255, 255)
+rare_r, rare_scores = mmv._classify_header_band_rarity(rare_band)
+assert rare_r == "rare", (rare_r, rare_scores)
+assert rare_scores["rare"] >= 0.75 and rare_scores["unique"] == 0.0, rare_scores
+
+# 较暗压缩态稀有黄字 (R=205, G=198, B=122 -> BGR=(122, 198, 205)) + 偏棕边框也必须判 rare
+rare_band_dim = rare_band.copy()
+rare_band_dim[11:21, 95:205] = (122, 198, 205)
+rare_band_dim[31:41, 105:195] = (122, 198, 205)
+rare_dim_r, rare_dim_scores = mmv._classify_header_band_rarity(rare_band_dim)
+assert rare_dim_r == "rare", (rare_dim_r, rare_dim_scores)
+
+# 2. 合成传奇卡标题栏：真实深橙棕文字 (R=175, G=96, B=37 -> BGR=(37, 96, 175)) + 红铜边框，必须判 unique 并触发停机保护
+unique_band = np.full((54, 300, 3), (10, 12, 18), dtype=np.uint8)
+unique_band[:4, :] = (28, 76, 150)
+unique_band[-4:, :] = (28, 76, 150)
+unique_band[:, :42] = (28, 76, 150)
+unique_band[:, -42:] = (28, 76, 150)
+unique_band[11:21, 95:205] = (37, 96, 175)
+unique_band[31:41, 105:195] = (37, 96, 175)
+uniq_r, uniq_scores = mmv._classify_header_band_rarity(unique_band)
+assert uniq_r == "unique", (uniq_r, uniq_scores)
+assert uniq_scores["unique"] >= 0.75, uniq_scores
+
+# 无洗词通货（空栏、仅 wisdom 或仅 vaal）时保留 unique 并触发传奇停机保护
+for no_roll_keys in ([], ["wisdom"], ["vaal"]):
+    resolved_u = mmv.resolve_rarity_with_currency_evidence(uniq_r, uniq_scores, no_roll_keys)
+    assert resolved_u == "unique", (no_roll_keys, resolved_u)
+    dec_u = mmv.decide_next_action(
+        {"found": True, "rarity": resolved_u, "unidentified": False, "corrupted": False, "affixLines": [], "currencies": []},
+        {"strategy": "chaos", "targetGroups": []},
+    )
+    assert dec_u["stop"] is True and dec_u["stopCode"] == "unique_card", dec_u
+
+# 3. 通货栏强证据裁决（游戏规则级 100% 兜底）
+# 3.1 chaos / exalted -> 即使标题视觉被误判为 unique / magic / normal 也强制裁决为 rare
+for rare_cur in (["chaos"], ["chaos", "scouring"], ["exalted"]):
+    for bad_vis in ("unique", "magic", "normal"):
+        r = mmv.resolve_rarity_with_currency_evidence(bad_vis, {"unique": 0.9}, rare_cur)
+        assert r == "rare", (rare_cur, bad_vis, r)
+
+# 3.2 alteration / augmentation / regal -> 强制裁决为 magic
+for magic_cur in (["alteration"], ["augmentation"], ["regal"], ["alteration", "scouring"]):
+    for bad_vis in ("unique", "rare", "normal"):
+        r = mmv.resolve_rarity_with_currency_evidence(bad_vis, {"unique": 0.9}, magic_cur)
+        assert r == "magic", (magic_cur, bad_vis, r)
+
+# 3.3 alchemy / transmutation / binding / chance / orb-of-chance -> 强制裁决为 normal
+for norm_cur in (["alchemy"], ["transmutation"], ["binding"], ["chance"], ["orb-of-chance"]):
+    for bad_vis in ("unique", "rare", "magic"):
+        r = mmv.resolve_rarity_with_currency_evidence(bad_vis, {"rare": 0.9}, norm_cur)
+        assert r == "normal", (norm_cur, bad_vis, r)
+
+# 3.4 仅含 scouring -> 传奇与白色不可重铸，偏黄/偏橙一律归 rare（绝不判 unique），偏蓝归 magic
+assert mmv.resolve_rarity_with_currency_evidence("unique", {"unique": 0.8, "rare": 0.1}, ["scouring"]) == "rare"
+assert mmv.resolve_rarity_with_currency_evidence("rare", {"rare": 0.9}, ["scouring"]) == "rare"
+assert mmv.resolve_rarity_with_currency_evidence("magic", {"magic": 0.9}, ["scouring"]) == "magic"
+assert mmv.resolve_rarity_with_currency_evidence("normal", {"magic": 0.6, "rare": 0.1}, ["scouring"]) == "magic"
+assert mmv.resolve_rarity_with_currency_evidence("normal", {"rare": 0.4, "magic": 0.05}, ["scouring"]) == "rare"
+
+# 3.5 未鉴定 / 已腐化保留视觉稀有度，不被通货栏误改
+assert mmv.resolve_rarity_with_currency_evidence("unique", {"unique": 0.9}, ["chaos"], unidentified=True) == "unique"
+assert mmv.resolve_rarity_with_currency_evidence("unique", {"unique": 0.9}, ["chaos"], corrupted=True) == "unique"
+
+# 4. 正文盒左侧紧邻召唤物绿血条时，_extract_body_box 精准裁剪左外沿血条列，不拉偏左边界
+canvas = np.full((600, 1000, 3), (55, 85, 115), dtype=np.uint8)  # 模拟较亮沙漠背景
+# 绘制真实纯黑正文盒 x=[420, 720], y=[220, 380] + 蓝紫词缀像素
+canvas[220:380, 420:720] = (10, 10, 12)
+for row_y in (245, 275, 305, 335, 360):
+    canvas[row_y:row_y + 10, 455:685] = (230, 145, 145)
+# 在卡片左外侧 x=[365, 405] 绘制密集召唤物绿血条，模拟实拍场景左侧血条粘连干扰
+for bar_y in range(230, 365, 14):
+    canvas[bar_y:bar_y + 6, 365:408] = (90, 215, 75)
+body_box = mmv._extract_body_box(canvas, (360, 215, 725, 385))
+assert body_box is not None, "侧边绿血条干扰下正文盒定位不应失败"
+bx1, by1, bx2, by2 = body_box
+assert abs(bx1 - 420) <= 6 and abs(bx2 - 720) <= 6, f"左/右边界被侧边血条拉偏: {body_box}"
+
+print("PY_RARITY_AND_CURRENCY_TESTS_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonRarityCheck], { encoding: 'utf8', timeout: 20000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_RARITY_AND_CURRENCY_TESTS_OK')
+})
