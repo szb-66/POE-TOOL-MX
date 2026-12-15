@@ -76,6 +76,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     templateDir: serverMode.dataPath('templates'),
     localizationRuntime: services.localizationRuntime,
     stashValuation: services.stashValuationService,
+    valuableBases: services.valuableBasesService,
     window: windowManager,
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,

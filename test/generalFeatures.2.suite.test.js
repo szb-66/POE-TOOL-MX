@@ -725,7 +725,7 @@ test('功能目录保持正式顺序且开发与正式版均不保留模型训�
   assert.equal(development.some(item => item.id === 'highlight-model-training'), false)
   assert.deepEqual(production.map(item => item.route), [
     '/items', '/bag', '/map', null, '/combat', '/story', '/regex', '/recipe',
-    '/craft-planner', '/price-check', '/stash-valuation', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
+    '/craft-planner', '/price-check', '/stash-valuation', '/valuable-bases', '/faustus', '/puzzle', '/sanctum', '/tools', '/pob-export'
   ])
   assert.equal(production.find(item => item.id === 'map-tracker')?.navigation, false)
   assert.equal(availableNavigationFeatureCatalog().some(item => item.id === 'map-tracker'), false)

@@ -476,6 +476,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('stash-valuation:progress', listener)
     return () => ipcRenderer.removeListener('stash-valuation:progress', listener)
   },
+  // 高价底材与改造词缀发现
+  valuableBases: Object.fromEntries([
+    ['getState', 'valuable-bases:get-state'],
+    ['fetchMarket', 'valuable-bases:fetch-market'],
+    ['listAltCombos', 'valuable-bases:list-alt-combos'],
+    ['saveCustomAltCombo', 'valuable-bases:save-custom-alt-combo'],
+    ['deleteCustomAltCombo', 'valuable-bases:delete-custom-alt-combo'],
+    ['searchCraftableBases', 'valuable-bases:search-craftable-bases'],
+    ['listBaseAltModifiers', 'valuable-bases:list-base-alt-modifiers'],
+    ['previewAltEstimate', 'valuable-bases:preview-alt-estimate'],
+    ['checkBasePrice', 'valuable-bases:check-base-price'],
+    ['checkAltComboPrice', 'valuable-bases:check-alt-combo-price'],
+    ['batchCheckAltCombos', 'valuable-bases:batch-check-alt-combos'],
+    ['cancelBatchCheck', 'valuable-bases:cancel-batch-check'],
+    ['openTradeUrl', 'valuable-bases:open-trade-url']
+  ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
+  onValuableBasesBatchProgress: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('valuable-bases:batch-progress', listener)
+    return () => ipcRenderer.removeListener('valuable-bases:batch-progress', listener)
+  },
   updateJunfengRuntime: (runtime) => ipcRenderer.invoke('junfeng-runtime-update', runtime),
   previewJunfeng: () => ipcRenderer.invoke('junfeng-preview'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),

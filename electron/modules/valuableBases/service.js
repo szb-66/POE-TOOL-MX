@@ -1,0 +1,338 @@
+import { EventEmitter } from 'node:events'
+import path from 'node:path'
+import { getServer } from '../../../shared/serverMode.js'
+import { ValuableBasesNinjaClient } from './ninjaClient.js'
+import {
+  CATEGORY_LABELS,
+  INFLUENCE_LABELS,
+  getValuableBaseMapper,
+  mapValuableBaseEntry
+} from './baseMapper.js'
+import {
+  ALT_COMBO_CATEGORIES,
+  BUILTIN_ALT_PRESETS,
+  CustomAltPresetRepository
+} from './altPresets.js'
+import {
+  estimateAlterationCost,
+  listNaturalAltModifiersForBase,
+  loadCraftingDatasetSync,
+  searchAltCraftableBases
+} from './altCostEstimator.js'
+import { ValuableBasesMarketPricer } from './marketPricing.js'
+
+const DEFAULT_FALLBACK_CURRENCY_PRICES = Object.freeze({
+  alterationChaos: 0.1,
+  augmentationChaos: 0.02,
+  chaosPerDivine: 150
+})
+
+export class ValuableBasesService extends EventEmitter {
+  constructor({
+    server = getServer('cn'),
+    cacheDir = '',
+    customPresetsFile = '',
+    tradeClient = null,
+    auth = null,
+    priceCheckService = null,
+    craftingService = null,
+    shell = null,
+    fetchImpl = fetch,
+    now = () => Date.now()
+  } = {}) {
+    super()
+    this.server = getServer(server?.id || 'cn')
+    this.auth = auth
+    this.priceCheckService = priceCheckService
+    this.craftingService = craftingService
+    this.shell = shell
+    this.now = now
+
+    this.ninjaClient = new ValuableBasesNinjaClient({
+      cacheDir: cacheDir || '',
+      fetchImpl,
+      now
+    })
+    this.customPresets = new CustomAltPresetRepository(customPresetsFile)
+    this.pricer = tradeClient
+      ? new ValuableBasesMarketPricer({
+          client: tradeClient,
+          server: this.server,
+          getAuthStatus: () => this.auth?.getStatus?.() || {},
+          getCatalog: () => this.priceCheckService?.catalog || null
+        })
+      : null
+    this.lastNinjaSnapshot = null
+  }
+
+  onProgress(listener) {
+    this.on('progress', listener)
+    return () => this.off('progress', listener)
+  }
+
+  getDataset() {
+    try {
+      const loaded = this.craftingService?.repository?.getDataset?.()
+      if (loaded?.bases?.length) return loaded
+    } catch {
+      // 未初始化时回退同步加载离线快照
+    }
+    return loadCraftingDatasetSync(this.server.id)
+  }
+
+  async resolveCurrencyPrices() {
+    let chaosPerDivine = 0
+    let alterationChaos = 0
+    let augmentationChaos = 0
+    let source = 'fallback'
+
+    // 1. 国服优先读取 craftingService 通货均价（poecurrency.top）
+    if (this.server.id === 'cn' && this.craftingService?.prices) {
+      try {
+        await this.craftingService.initializePrices()
+        const snapshot = this.craftingService.prices.getSnapshot?.()
+        const records = snapshot?.records || []
+        const findChaos = (id) => {
+          const rec = records.find((r) => r.resourceId === id && r.valid && Number(r.chaosValue) > 0)
+          return rec ? Number(rec.chaosValue) : 0
+        }
+        const div = findChaos('currency:divine')
+        const alt = findChaos('currency:alteration')
+        const aug = findChaos('currency:augmentation')
+        if (div > 0) chaosPerDivine = div
+        if (alt > 0) alterationChaos = alt
+        if (aug > 0) augmentationChaos = aug
+        if (alt > 0 || div > 0) source = 'cn-currency'
+      } catch {
+        // 忽略通货读取失败，回退 poe.ninja / 默认值
+      }
+    }
+
+    // 2. 国际服或国服缺失时补充 poe.ninja Currency 汇率
+    const ninjaRates = this.lastNinjaSnapshot?.currencyRates
+    if (ninjaRates) {
+      if (!(chaosPerDivine > 0) && ninjaRates.chaosPerDivine > 0) chaosPerDivine = ninjaRates.chaosPerDivine
+      if (!(alterationChaos > 0) && ninjaRates.alterationChaos > 0) {
+        alterationChaos = ninjaRates.alterationChaos
+        if (source === 'fallback') source = 'poe.ninja'
+      }
+      if (!(augmentationChaos > 0) && ninjaRates.augmentationChaos > 0) {
+        augmentationChaos = ninjaRates.augmentationChaos
+      }
+    }
+
+    return {
+      chaosPerDivine: chaosPerDivine > 0 ? chaosPerDivine : DEFAULT_FALLBACK_CURRENCY_PRICES.chaosPerDivine,
+      alterationChaos: alterationChaos > 0 ? alterationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.alterationChaos,
+      augmentationChaos: augmentationChaos > 0 ? augmentationChaos : DEFAULT_FALLBACK_CURRENCY_PRICES.augmentationChaos,
+      source
+    }
+  }
+
+  async getState() {
+    const auth = this.auth?.getStatus?.() || { authenticated: false, league: '', accountName: '' }
+    const leagues = await this.ninjaClient.listLeagues().catch(() => [{ id: 'Standard', name: 'Standard' }])
+    return {
+      serverId: this.server.id,
+      serverLabel: this.server.label,
+      serverOrigin: this.server.origin,
+      auth: {
+        authenticated: Boolean(auth.authenticated),
+        league: String(auth.league || ''),
+        accountName: String(auth.accountName || '')
+      },
+      ninjaLeagues: leagues,
+      categories: CATEGORY_LABELS,
+      influences: INFLUENCE_LABELS,
+      altComboCategories: ALT_COMBO_CATEGORIES
+    }
+  }
+
+  async fetchBaseMarket({ league = '', force = false } = {}) {
+    const snapshot = await this.ninjaClient.fetchSnapshot({ league, force })
+    this.lastNinjaSnapshot = snapshot
+    const mapper = getValuableBaseMapper()
+    const mappedItems = (snapshot.items || []).map((item) =>
+      mapValuableBaseEntry(item, { mapper, chaosPerDivine: snapshot.chaosPerDivine })
+    )
+    return {
+      league: snapshot.league,
+      leagues: snapshot.leagues || [],
+      updatedAt: snapshot.updatedAt,
+      fetchedAt: snapshot.fetchedAt,
+      fromCache: Boolean(snapshot.fromCache),
+      stale: Boolean(snapshot.stale),
+      cooldownRemainingSec: Number(snapshot.cooldownRemainingSec) || 0,
+      chaosPerDivine: snapshot.chaosPerDivine || 0,
+      currencyRates: snapshot.currencyRates || {},
+      stats: snapshot.stats || {},
+      warnings: snapshot.warnings || [],
+      items: mappedItems
+    }
+  }
+
+  async listAltCombos() {
+    const dataset = this.getDataset()
+    const currencyPrices = await this.resolveCurrencyPrices()
+    const customList = await this.customPresets.list()
+    const allPresets = [...customList, ...BUILTIN_ALT_PRESETS]
+
+    const items = allPresets.map((preset) => {
+      const evaluated = estimateAlterationCost({
+        dataset,
+        baseId: preset.baseId,
+        baseNameCn: preset.baseNameCn,
+        baseNameEn: preset.baseNameEn,
+        minItemLevel: preset.minItemLevel,
+        targets: preset.targets,
+        currencyPrices
+      })
+      return {
+        ...preset,
+        valid: evaluated.valid,
+        errors: evaluated.errors || [],
+        itemClass: evaluated.base?.itemClass || '',
+        poolStats: evaluated.poolStats || null,
+        resolvedTargets: evaluated.resolvedTargets || [],
+        estimate: evaluated.estimate || null
+      }
+    })
+
+    return {
+      serverId: this.server.id,
+      currencyPrices,
+      categories: ALT_COMBO_CATEGORIES,
+      items
+    }
+  }
+
+  async saveCustomAltCombo(input) {
+    const dataset = this.getDataset()
+    const currencyPrices = await this.resolveCurrencyPrices()
+    const evaluated = estimateAlterationCost({
+      dataset,
+      baseId: input?.baseId,
+      baseNameCn: input?.baseNameCn,
+      baseNameEn: input?.baseNameEn,
+      minItemLevel: input?.minItemLevel,
+      targets: input?.targets,
+      currencyPrices
+    })
+    if (!evaluated.valid) {
+      throw new Error(evaluated.errors.join('；') || '所选底材与词缀组合不合法')
+    }
+    const mapper = getValuableBaseMapper()
+    const baseInfo = mapper.baseById.get(evaluated.base.id)
+    const enrichedTargets = (input.targets || []).map((target, idx) => {
+      const resolved = evaluated.resolvedTargets[idx]
+      return {
+        ...target,
+        groupId: resolved?.groupId || target.groupId,
+        affixType: resolved?.affixType || target.affixType,
+        cnEffectKey: this.server.id === 'cn' ? (resolved?.effectKey || target.cnEffectKey) : (target.cnEffectKey || resolved?.effectKey),
+        enEffectKey: this.server.id === 'international' ? (resolved?.effectKey || target.enEffectKey) : (target.enEffectKey || resolved?.effectKey),
+        labelCn: target.labelCn || resolved?.effectKey || target.groupId,
+        labelEn: target.labelEn || resolved?.effectKey || target.groupId
+      }
+    })
+    const saved = await this.customPresets.save({
+      ...input,
+      baseId: evaluated.base.id,
+      baseNameCn: baseInfo?.cn || input.baseNameCn || evaluated.base.name,
+      baseNameEn: baseInfo?.en || input.baseNameEn || evaluated.base.name,
+      targets: enrichedTargets
+    })
+    return {
+      saved,
+      list: await this.listAltCombos()
+    }
+  }
+
+  async deleteCustomAltCombo(id) {
+    const deleted = await this.customPresets.remove(id)
+    return {
+      deleted,
+      list: await this.listAltCombos()
+    }
+  }
+
+  searchCraftableBases(input = {}) {
+    return { items: searchAltCraftableBases(this.getDataset(), input) }
+  }
+
+  listBaseAltModifiers(input = {}) {
+    return listNaturalAltModifiersForBase(this.getDataset(), input)
+  }
+
+  async previewAltEstimate(input = {}) {
+    const currencyPrices = await this.resolveCurrencyPrices()
+    return estimateAlterationCost({
+      dataset: this.getDataset(),
+      ...input,
+      currencyPrices
+    })
+  }
+
+  async checkBaseMarketPrice({ entry } = {}) {
+    if (!this.pricer) throw new Error('市集查价客户端未就绪')
+    const currencyPrices = await this.resolveCurrencyPrices()
+    return await this.pricer.checkBaseEntry({
+      entry,
+      chaosPerDivine: currencyPrices.chaosPerDivine
+    })
+  }
+
+  async checkAltComboMarketPrice({ comboId, rarityMode = 'magic' } = {}) {
+    if (!this.pricer) throw new Error('市集查价客户端未就绪')
+    const listData = await this.listAltCombos()
+    const target = listData.items.find((item) => item.id === comboId)
+    if (!target || !target.valid) throw new Error('未找到对应的有效改造组合')
+    return await this.pricer.checkAltCombo({
+      combo: target,
+      resolvedTargets: target.resolvedTargets,
+      itemClass: target.itemClass,
+      rarityMode,
+      chaosPerDivine: listData.currencyPrices.chaosPerDivine
+    })
+  }
+
+  async batchCheckAltCombos({ comboIds = [], rarityMode = 'magic' } = {}) {
+    if (!this.pricer) throw new Error('市集查价客户端未就绪')
+    const listData = await this.listAltCombos()
+    const idSet = new Set(Array.isArray(comboIds) ? comboIds : [])
+    const targets = listData.items
+      .filter((item) => item.valid && (!idSet.size || idSet.has(item.id)))
+      .map((item) => ({
+        combo: item,
+        resolvedTargets: item.resolvedTargets,
+        itemClass: item.itemClass
+      }))
+
+    return await this.pricer.runBatchAltChecks({
+      items: targets,
+      rarityMode,
+      chaosPerDivine: listData.currencyPrices.chaosPerDivine,
+      onProgress: (progress) => this.emit('progress', progress)
+    })
+  }
+
+  cancelBatchCheck() {
+    return { cancelled: Boolean(this.pricer?.cancelBatch?.()) }
+  }
+
+  async openTradeUrl(url) {
+    const raw = String(url || '').trim()
+    if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(raw)) {
+      throw new Error('仅允许打开官方市集链接')
+    }
+    await this.shell?.openExternal?.(raw)
+    return { opened: true, url: raw }
+  }
+}
+
+export function resolveValuableBasesPaths(dataRoot) {
+  return {
+    cacheDir: path.join(dataRoot, 'valuable-bases', 'ninja-cache'),
+    customPresetsFile: path.join(dataRoot, 'valuable-bases', 'custom-alt-presets.json')
+  }
+}

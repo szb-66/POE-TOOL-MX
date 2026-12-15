@@ -38,6 +38,7 @@ import { registerClientEventsHandlers } from './clientEvents.js'
 import { registerMapTrackerHandlers } from './mapTracker.js'
 import { registerSanctumHandlers } from './sanctum.js'
 import { registerStashValuationHandlers } from './stashValuation.js'
+import { registerValuableBasesHandlers } from './valuableBases.js'
 
 export function registerIpcHandlers(dependencies) {
   const {
@@ -96,5 +97,6 @@ export function registerIpcHandlers(dependencies) {
   if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection })
   if (puzzle) registerPuzzleHandlers(puzzle)
   if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow })
+  if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow })
   return { system }
 }

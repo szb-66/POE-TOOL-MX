@@ -24,9 +24,9 @@ export const PLAYSTYLE_PACKS = Object.freeze([
     id: 'trade-and-mechanics',
     title: '交易与特色玩法',
     badge: '搬砖/玩法',
-    description: '浮士德通货市集、混沌配方、仓库资产盘点、圣所与开荒剧情',
+    description: '浮士德通货市集、混沌配方、高价底材、仓库资产盘点、圣所与开荒剧情',
     defaultSelected: false,
-    featureIds: Object.freeze(['faustus', 'recipe', 'stash-valuation', 'sanctum', 'story'])
+    featureIds: Object.freeze(['faustus', 'recipe', 'valuable-bases', 'stash-valuation', 'sanctum', 'story'])
   })
 ])
 

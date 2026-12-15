@@ -1,0 +1,499 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  DEFAULT_BUILTIN_ROOT,
+  DEFAULT_INTERNATIONAL_BUILTIN_ROOT
+} from '../crafting/dataRepository.js'
+import { eligibleModifierTiers } from '../crafting/craftState.js'
+import { findBaseById, findBaseByName } from '../crafting/datasetIndex.js'
+import { EXTRA_BASE_TRANSLATIONS, getValuableBaseMapper } from './baseMapper.js'
+
+const dirname = path.dirname(fileURLToPath(import.meta.url))
+const CN_DATASET_FILE = path.join(DEFAULT_BUILTIN_ROOT, 'dataset.json')
+const EN_DATASET_FILE = path.join(DEFAULT_INTERNATIONAL_BUILTIN_ROOT, 'dataset.json')
+
+const FLASK_PROFILE_MAP = Object.freeze({
+  UtilityFlask: 'Utility_Flasks',
+  LifeFlask: 'Life_Flasks',
+  ManaFlask: 'Mana_Flasks',
+  HybridFlask: 'Life_Flasks'
+})
+
+const datasetCache = new Map()
+
+function flattenDataset(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  if (Array.isArray(raw.modifiers) && raw.modifiers.length) return raw
+  const modifiers = (raw.modifierFamilies ?? []).flatMap((family) => family?.entries ?? [])
+  return { ...raw, modifiers }
+}
+
+export function loadCraftingDatasetSync(serverId = 'cn') {
+  const key = serverId === 'international' ? 'international' : 'cn'
+  if (datasetCache.has(key)) return datasetCache.get(key)
+  const file = key === 'international' ? EN_DATASET_FILE : CN_DATASET_FILE
+  const parsed = flattenDataset(JSON.parse(fs.readFileSync(file, 'utf8')))
+  datasetCache.set(key, parsed)
+  return parsed
+}
+
+function normalizeEffectKey(value = '') {
+  return String(value || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+/**
+ * 将底材归一化用于改造自然词缀池查询（主要处理药剂底材的 modifierProfileId 命名差异）。
+ */
+export function normalizeBaseForAltPool(base) {
+  if (!base || typeof base !== 'object') return null
+  const mappedProfile = FLASK_PROFILE_MAP[base.itemClass]
+  if (!mappedProfile) return base
+  return {
+    ...base,
+    modifierProfileId: mappedProfile,
+    maxAffixes: { prefix: 1, suffix: 1 }
+  }
+}
+
+/**
+ * 在给定数据集中解析底材。若国服数据集缺少药剂底材条目，回退读取国际服药剂底材结构并保留中文名，
+ * 词缀池权重仍严格来自目标数据集本身。
+ */
+export function resolveBaseForDataset(dataset, { baseId = '', baseNameCn = '', baseNameEn = '' } = {}, fallbackEnDataset = null) {
+  const flat = flattenDataset(dataset)
+  let base = (baseId ? findBaseById(flat, baseId) : null)
+    || (baseNameCn ? findBaseByName(flat, baseNameCn) : null)
+    || (baseNameEn ? findBaseByName(flat, baseNameEn) : null)
+
+  if (!base) {
+    const enDs = fallbackEnDataset ? flattenDataset(fallbackEnDataset) : loadCraftingDatasetSync('international')
+    const enBase = (baseId ? findBaseById(enDs, baseId) : null)
+      || (baseNameEn ? findBaseByName(enDs, baseNameEn) : null)
+    if (enBase && FLASK_PROFILE_MAP[enBase.itemClass]) {
+      const extra = EXTRA_BASE_TRANSLATIONS[enBase.name]
+      base = {
+        ...enBase,
+        name: extra?.cn || baseNameCn || enBase.name,
+        displayName: extra?.cn || baseNameCn || enBase.name
+      }
+    }
+  }
+  return normalizeBaseForAltPool(base)
+}
+
+export function getNaturalAltPool(dataset, base, itemLevel) {
+  const flat = flattenDataset(dataset)
+  const normalizedBase = normalizeBaseForAltPool(base)
+  if (!flat || !normalizedBase) return { prefix: [], suffix: [], prefixTotalWeight: 0, suffixTotalWeight: 0 }
+
+  const emptyState = { rarity: 'magic', prefixes: [], suffixes: [], influences: [], implicits: [], meta: {} }
+  const pool = eligibleModifierTiers(flat, normalizedBase, itemLevel, { kind: 'normal' }, emptyState, { source: 'natural' })
+  const prefix = []
+  const suffix = []
+  let prefixTotalWeight = 0
+  let suffixTotalWeight = 0
+  for (const entry of pool) {
+    const w = Math.max(0, Number(entry.weight) || 0)
+    if (!(w > 0)) continue
+    if (entry.modifier.affixType === 'prefix') {
+      prefix.push(entry)
+      prefixTotalWeight += w
+    } else if (entry.modifier.affixType === 'suffix') {
+      suffix.push(entry)
+      suffixTotalWeight += w
+    }
+  }
+  return { prefix, suffix, prefixTotalWeight, suffixTotalWeight }
+}
+
+/**
+ * 在底材自然词缀池中解析一条改造目标词缀，返回命中的 modifier 与全部达标 tiers（要求 tier <= minTier 且 weight > 0）。
+ */
+export function resolveTargetModifierInPool(pool, target) {
+  const sideEntries = target.affixType === 'suffix' ? pool.suffix : pool.prefix
+  const sideTotalWeight = target.affixType === 'suffix' ? pool.suffixTotalWeight : pool.prefixTotalWeight
+
+  const wantedKeys = new Set([
+    normalizeEffectKey(target.cnEffectKey),
+    normalizeEffectKey(target.enEffectKey),
+    normalizeEffectKey(target.effectKey)
+  ].filter(Boolean))
+
+  // 按 modifier 聚合该侧全部合法条目
+  const byModId = new Map()
+  for (const entry of sideEntries) {
+    const mod = entry.modifier
+    if (!byModId.has(mod.id)) {
+      byModId.set(mod.id, { modifier: mod, entries: [] })
+    }
+    byModId.get(mod.id).entries.push(entry)
+  }
+
+  let matched = null
+  // 1. 精确匹配 effectKey + groupId（如有）
+  for (const candidate of byModId.values()) {
+    const modKey = normalizeEffectKey(candidate.modifier.effectKey)
+    if (wantedKeys.has(modKey) && (!target.groupId || candidate.modifier.groupId === target.groupId)) {
+      matched = candidate
+      break
+    }
+  }
+  // 2. 精确匹配 effectKey
+  if (!matched) {
+    for (const candidate of byModId.values()) {
+      if (wantedKeys.has(normalizeEffectKey(candidate.modifier.effectKey))) {
+        matched = candidate
+        break
+      }
+    }
+  }
+  // 3. 仅当该 groupId 在本侧唯一时，按 groupId 回退匹配
+  if (!matched && target.groupId) {
+    const sameGroup = [...byModId.values()].filter((c) => c.modifier.groupId === target.groupId)
+    if (sameGroup.length === 1) matched = sameGroup[0]
+  }
+
+  if (!matched) {
+    return {
+      valid: false,
+      error: `目标词缀 ${target.labelCn || target.cnEffectKey || target.enEffectKey || target.groupId} 不在该底材的自然改造词缀池中`
+    }
+  }
+
+  const minTier = Math.max(1, Math.trunc(Number(target.minTier) || 1))
+  const qualifyingEntries = matched.entries.filter((entry) => Number(entry.tier.tier) <= minTier && Number(entry.weight) > 0)
+  if (!qualifyingEntries.length) {
+    return {
+      valid: false,
+      error: `目标词缀 ${matched.modifier.effectKey} 在当前物等下无法出到 T${minTier} 或权重为 0`
+    }
+  }
+
+  const targetWeight = qualifyingEntries.reduce((sum, entry) => sum + Number(entry.weight), 0)
+  const lowestQualifyingTier = [...qualifyingEntries].sort((a, b) => Number(b.tier.tier) - Number(a.tier.tier))[0].tier
+  const bestTier = [...qualifyingEntries].sort((a, b) => Number(a.tier.tier) - Number(b.tier.tier))[0].tier
+
+  // 构造可带入 /items 通用改造页面的标准目录词缀结构
+  const allTiers = (matched.modifier.tiers || [])
+    .filter((tier) => Number(tier.weight) > 0)
+    .map((tier) => ({
+      tier: Number(tier.tier),
+      name: String(tier.name || `T${tier.tier}`),
+      requiredLevel: Number(tier.requiredLevel) || 1,
+      text: String(tier.text || '')
+    }))
+    .sort((a, b) => a.tier - b.tier)
+
+  const minValues = (lowestQualifyingTier.values || []).map((range) => Number(range?.min)).filter((v) => Number.isFinite(v))
+
+  return {
+    valid: true,
+    modifier: matched.modifier,
+    affixType: matched.modifier.affixType,
+    groupId: matched.modifier.groupId,
+    effectKey: matched.modifier.effectKey,
+    minTier,
+    bestTierText: bestTier.text,
+    thresholdTierText: lowestQualifyingTier.text,
+    requiredLevel: Number(lowestQualifyingTier.requiredLevel) || 1,
+    targetWeight,
+    sideTotalWeight,
+    sideProbability: sideTotalWeight > 0 ? targetWeight / sideTotalWeight : 0,
+    minValues,
+    tiers: allTiers,
+    craftItemCondition: {
+      kind: 'catalog',
+      keyword: matched.modifier.effectKey,
+      displayName: matched.modifier.effectKey,
+      effectPattern: matched.modifier.effectKey,
+      canonicalPattern: target.enEffectKey || matched.modifier.effectKey,
+      affixType: matched.modifier.affixType,
+      source: 'natural',
+      sourceLabel: '基础',
+      profileId: matched.modifier.modifierProfileId || '',
+      minTier,
+      tiers: allTiers
+    }
+  }
+}
+
+/**
+ * 使用与 crafting/actionProviders.js 一致的 PoE1 改造石概率模型计算闭式数学期望：
+ * - 单次改造 50% 出 1 词缀（25% 前缀 / 25% 后缀），50% 出 2 词缀（1 前 + 1 后）
+ * - 单目标（前缀 pP）：
+ *   - 仅改造：hit = 0.75 * pP, E[alt] = 1 / (0.75 * pP)
+ *   - 改造+增幅（单后时补增幅）：hit = pP, E[alt] = 1 / pP, E[aug] = 0.25 / pP
+ * - 双目标（前缀 pP + 后缀 pS）：
+ *   - 仅改造：hit = 0.50 * pP * pS, E[alt] = 1 / (0.50 * pP * pS)
+ *   - 改造+增幅（单中其一时补增幅）：hit = pP * pS, E[alt] = 1 / (pP * pS), E[aug] = 0.25 * (pP + pS) / (pP * pS)
+ */
+export function estimateAlterationCost({
+  dataset,
+  baseId = '',
+  baseNameCn = '',
+  baseNameEn = '',
+  minItemLevel = 84,
+  targets = [],
+  currencyPrices = {}
+} = {}) {
+  const flat = flattenDataset(dataset)
+  const base = resolveBaseForDataset(flat, { baseId, baseNameCn, baseNameEn })
+  if (!base) {
+    return { valid: false, errors: [`底材不存在：${baseNameCn || baseNameEn || baseId}`] }
+  }
+  if (!Array.isArray(targets) || targets.length < 1 || targets.length > 2) {
+    return { valid: false, errors: ['改造目标数量须为 1 至 2 条'] }
+  }
+
+  const itemLevel = Math.max(1, Math.trunc(Number(minItemLevel) || 84))
+  const pool = getNaturalAltPool(flat, base, itemLevel)
+  const resolvedTargets = []
+  const errors = []
+
+  for (const target of targets) {
+    const resolved = resolveTargetModifierInPool(pool, target)
+    if (!resolved.valid) {
+      errors.push(resolved.error)
+    } else {
+      resolvedTargets.push({ ...target, resolved })
+    }
+  }
+
+  const prefixTargets = resolvedTargets.filter((item) => item.resolved.affixType === 'prefix')
+  const suffixTargets = resolvedTargets.filter((item) => item.resolved.affixType === 'suffix')
+  if (prefixTargets.length > 1 || suffixTargets.length > 1) {
+    errors.push('魔法物品不能同时拥有两条前缀或两条后缀')
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors, base, resolvedTargets }
+  }
+
+  const altChaos = Number(currencyPrices.alterationChaos) > 0 ? Number(currencyPrices.alterationChaos) : 0
+  const augChaos = Number(currencyPrices.augmentationChaos) > 0 ? Number(currencyPrices.augmentationChaos) : 0
+  const chaosPerDivine = Number(currencyPrices.chaosPerDivine) > 0 ? Number(currencyPrices.chaosPerDivine) : 0
+
+  const hasBothSides = pool.prefixTotalWeight > 0 && pool.suffixTotalWeight > 0
+
+  let altOnlyHitProb = 0
+  let altAugHitProb = 0
+  let expectedAltsOnly = Infinity
+  let expectedAltsWithAug = Infinity
+  let expectedAugsWithAug = 0
+
+  if (resolvedTargets.length === 1) {
+    const p = resolvedTargets[0].resolved.sideProbability
+    const singleRollProb = hasBothSides ? 0.75 * p : p
+    altOnlyHitProb = singleRollProb
+    altAugHitProb = p
+    expectedAltsOnly = p > 0 ? 1 / singleRollProb : Infinity
+    expectedAltsWithAug = p > 0 ? 1 / p : Infinity
+    expectedAugsWithAug = hasBothSides && p > 0 ? 0.25 / p : 0
+  } else {
+    const pP = prefixTargets[0].resolved.sideProbability
+    const pS = suffixTargets[0].resolved.sideProbability
+    const joint = pP * pS
+    altOnlyHitProb = 0.5 * joint
+    altAugHitProb = joint
+    expectedAltsOnly = joint > 0 ? 1 / (0.5 * joint) : Infinity
+    expectedAltsWithAug = joint > 0 ? 1 / joint : Infinity
+    expectedAugsWithAug = joint > 0 ? (0.25 * (pP + pS)) / joint : 0
+  }
+
+  const altOnlyChaos = altChaos > 0 && Number.isFinite(expectedAltsOnly)
+    ? Number((expectedAltsOnly * altChaos).toFixed(2))
+    : null
+  const altAugChaos = altChaos > 0 && Number.isFinite(expectedAltsWithAug)
+    ? Number((expectedAltsWithAug * altChaos + expectedAugsWithAug * (augChaos || altChaos * 0.2)).toFixed(2))
+    : null
+
+  const recommendAltAug = altAugChaos !== null && altOnlyChaos !== null
+    ? altAugChaos <= altOnlyChaos
+    : true
+
+  const primaryChaos = recommendAltAug ? altAugChaos : altOnlyChaos
+  const primaryDivine = primaryChaos !== null && chaosPerDivine > 0
+    ? Number((primaryChaos / chaosPerDivine).toFixed(3))
+    : null
+
+  return {
+    valid: true,
+    errors: [],
+    base: {
+      id: base.id,
+      name: base.name,
+      itemClass: base.itemClass,
+      modifierProfileId: base.modifierProfileId
+    },
+    itemLevel,
+    poolStats: {
+      prefixTotalWeight: pool.prefixTotalWeight,
+      suffixTotalWeight: pool.suffixTotalWeight
+    },
+    resolvedTargets: resolvedTargets.map((item) => ({
+      groupId: item.resolved.groupId,
+      affixType: item.resolved.affixType,
+      effectKey: item.resolved.effectKey,
+      cnEffectKey: item.cnEffectKey || item.resolved.effectKey,
+      enEffectKey: item.enEffectKey || item.resolved.effectKey,
+      labelCn: item.labelCn || item.resolved.effectKey,
+      labelEn: item.labelEn || item.resolved.effectKey,
+      minTier: item.resolved.minTier,
+      bestTierText: item.resolved.bestTierText,
+      thresholdTierText: item.resolved.thresholdTierText,
+      requiredLevel: item.resolved.requiredLevel,
+      targetWeight: item.resolved.targetWeight,
+      sideTotalWeight: item.resolved.sideTotalWeight,
+      sideProbability: Number(item.resolved.sideProbability.toFixed(6)),
+      minValues: item.resolved.minValues,
+      craftItemCondition: item.resolved.craftItemCondition
+    })),
+    estimate: {
+      recommendedStrategy: recommendAltAug ? 'altAug' : 'altOnly',
+      altOnly: {
+        hitProbability: Number(altOnlyHitProb.toFixed(6)),
+        expectedAlts: Number.isFinite(expectedAltsOnly) ? Math.ceil(expectedAltsOnly) : null,
+        exactExpectedAlts: Number.isFinite(expectedAltsOnly) ? Number(expectedAltsOnly.toFixed(1)) : null,
+        totalChaos: altOnlyChaos
+      },
+      altAug: {
+        hitProbability: Number(altAugHitProb.toFixed(6)),
+        expectedAlts: Number.isFinite(expectedAltsWithAug) ? Math.ceil(expectedAltsWithAug) : null,
+        exactExpectedAlts: Number.isFinite(expectedAltsWithAug) ? Number(expectedAltsWithAug.toFixed(1)) : null,
+        expectedAugs: Number.isFinite(expectedAugsWithAug) ? Math.ceil(expectedAugsWithAug) : null,
+        exactExpectedAugs: Number.isFinite(expectedAugsWithAug) ? Number(expectedAugsWithAug.toFixed(1)) : null,
+        totalChaos: altAugChaos
+      },
+      estimatedChaos: primaryChaos,
+      estimatedDivine: primaryDivine
+    }
+  }
+}
+
+/**
+ * 供「新增自定义改造组合」弹窗搜索底材（涵盖全部可改造装备、星团与功能/生命/魔力药剂）。
+ */
+export function searchAltCraftableBases(dataset, { query = '', limit = 40 } = {}) {
+  const flat = flattenDataset(dataset)
+  const enDs = loadCraftingDatasetSync('international')
+  const mapper = getValuableBaseMapper()
+  const needle = String(query || '').trim().toLowerCase()
+
+  const seenIds = new Set()
+  const candidates = []
+
+  for (const base of flat.bases || []) {
+    if (!base?.id || seenIds.has(base.id)) continue
+    seenIds.add(base.id)
+    const mapped = mapper.baseById.get(base.id)
+    candidates.push({
+      baseId: base.id,
+      baseNameCn: mapped?.cn || base.name,
+      baseNameEn: mapped?.en || base.name,
+      itemClass: base.itemClass,
+      category: base.category || '',
+      requiredLevel: Number(base.requiredLevel) || 1
+    })
+  }
+
+  // 补齐国服 dataset 中缺失的药剂底材
+  for (const enBase of enDs.bases || []) {
+    if (!enBase?.id || seenIds.has(enBase.id) || !FLASK_PROFILE_MAP[enBase.itemClass]) continue
+    seenIds.add(enBase.id)
+    const extra = EXTRA_BASE_TRANSLATIONS[enBase.name]
+    candidates.push({
+      baseId: enBase.id,
+      baseNameCn: extra?.cn || enBase.name,
+      baseNameEn: enBase.name,
+      itemClass: enBase.itemClass,
+      category: '药剂',
+      requiredLevel: Number(enBase.requiredLevel) || 1
+    })
+  }
+
+  const filtered = needle
+    ? candidates.filter((item) =>
+        item.baseNameCn.toLowerCase().includes(needle)
+        || item.baseNameEn.toLowerCase().includes(needle)
+        || item.itemClass.toLowerCase().includes(needle)
+        || item.category.toLowerCase().includes(needle)
+      )
+    : candidates
+
+  filtered.sort((a, b) => b.requiredLevel - a.requiredLevel || a.baseNameCn.localeCompare(b.baseNameCn, 'zh-CN'))
+  return filtered.slice(0, Math.max(1, Math.min(100, Number(limit) || 40)))
+}
+
+/**
+ * 供「新增自定义改造组合」弹窗查询指定底材在指定物等下的全部合法 natural 改造词缀。
+ */
+export function listNaturalAltModifiersForBase(dataset, { baseId = '', baseNameCn = '', baseNameEn = '', itemLevel = 84, query = '' } = {}) {
+  const flat = flattenDataset(dataset)
+  const base = resolveBaseForDataset(flat, { baseId, baseNameCn, baseNameEn })
+  if (!base) return { base: null, prefixes: [], suffixes: [] }
+
+  const pool = getNaturalAltPool(flat, base, Math.max(1, Math.trunc(Number(itemLevel) || 84)))
+  const needle = String(query || '').trim().toLowerCase()
+
+  const groupSide = (entries, totalWeight) => {
+    const map = new Map()
+    for (const entry of entries) {
+      const mod = entry.modifier
+      if (!map.has(mod.id)) {
+        map.set(mod.id, {
+          modifierId: mod.id,
+          groupId: mod.groupId,
+          affixType: mod.affixType,
+          effectKey: mod.effectKey,
+          tiers: [],
+          totalWeight: 0
+        })
+      }
+      const bucket = map.get(mod.id)
+      bucket.tiers.push({
+        tier: Number(entry.tier.tier),
+        name: String(entry.tier.name || `T${entry.tier.tier}`),
+        requiredLevel: Number(entry.tier.requiredLevel) || 1,
+        text: String(entry.tier.text || ''),
+        weight: Number(entry.weight) || 0
+      })
+      bucket.totalWeight += Number(entry.weight) || 0
+    }
+    return [...map.values()]
+      .map((item) => {
+        item.tiers.sort((a, b) => a.tier - b.tier)
+        const bestTier = item.tiers[0]
+        return {
+          ...item,
+          bestTier: bestTier?.tier || 1,
+          bestTierText: bestTier?.text || item.effectKey,
+          bestTierProbability: totalWeight > 0 && bestTier ? Number((bestTier.weight / totalWeight).toFixed(6)) : 0
+        }
+      })
+      .filter((item) => !needle
+        || item.effectKey.toLowerCase().includes(needle)
+        || item.bestTierText.toLowerCase().includes(needle)
+        || item.groupId.toLowerCase().includes(needle)
+      )
+      .sort((a, b) => a.bestTierProbability - b.bestTierProbability || a.effectKey.localeCompare(b.effectKey))
+  }
+
+  return {
+    base: {
+      baseId: base.id,
+      name: base.name,
+      itemClass: base.itemClass
+    },
+    poolStats: {
+      prefixTotalWeight: pool.prefixTotalWeight,
+      suffixTotalWeight: pool.suffixTotalWeight
+    },
+    prefixes: groupSide(pool.prefix, pool.prefixTotalWeight),
+    suffixes: groupSide(pool.suffix, pool.suffixTotalWeight)
+  }
+}

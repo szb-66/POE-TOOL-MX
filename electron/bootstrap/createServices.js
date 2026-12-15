@@ -78,6 +78,7 @@ import { PoeNinjaPriceProvider } from '../modules/stashValuation/priceProvider.j
 import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
 import { StashValuationService } from '../modules/stashValuation/service.js'
+import { ValuableBasesService, resolveValuableBasesPaths } from '../modules/valuableBases/service.js'
 import { PuzzleAnalysisService } from '../modules/puzzle/service.js'
 import { PuzzleCalibrationRepository } from '../modules/puzzle/calibrationRepository.js'
 import { PuzzleFailureEvidenceRepository } from '../modules/puzzle/failureEvidenceRepository.js'
@@ -166,6 +167,7 @@ export async function createServices({
     mapTrackerService: null,
     mapTrackerOverlay: null,
     stashValuationService: null,
+    valuableBasesService: null,
     sanctumService: null,
     sanctumOverlay: null,
     sanctumControlOverlay: null,
@@ -857,6 +859,21 @@ export async function createServices({
       container.stashValuationService.cancelSellComparison()
     })
   }
+
+  const valuableBasesPaths = resolveValuableBasesPaths(app.getPath('userData'))
+  container.valuableBasesService = new ValuableBasesService({
+    server: serverMode.server,
+    cacheDir: valuableBasesPaths.cacheDir,
+    customPresetsFile: valuableBasesPaths.customPresetsFile,
+    tradeClient: priceCheckClient,
+    auth: chaosAuth,
+    priceCheckService: container.priceCheckService,
+    craftingService: container.craftingService,
+    shell
+  })
+  app.once('will-quit', () => {
+    container.valuableBasesService?.cancelBatchCheck?.()
+  })
 
   container.pobExport = new PobExportService({ session: poeCnSession, server: serverMode.server, auth: chaosAuth })
   container.pobLauncher = new PobLauncherService({ userData: app.getPath('userData') })

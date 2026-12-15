@@ -13,6 +13,7 @@ export const pageLoaders = Object.freeze({
   '/craft-planner': () => import('../domains/crafting/CraftPlannerView.vue'),
   '/price-check': () => import('../domains/priceCheck/PriceCheckView.vue'),
   '/stash-valuation': () => import('../domains/stashValuation/StashValuationView.vue'),
+  '/valuable-bases': () => import('../domains/valuableBases/ValuableBasesView.vue'),
   '/faustus': () => import('../domains/faustus/FaustusView.vue'),
   '/puzzle': () => import('../domains/puzzle/PuzzleView.vue'),
   '/tools': () => import('../domains/tools/ToolsView.vue'),

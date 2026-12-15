@@ -1,0 +1,556 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { readFileSync } from 'node:fs'
+
+import { featureAvailability, serverContext } from '../shared/serverMode.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { FEATURE_CATALOG, featureForRoute } from '../src/features/featureCatalog.js'
+import {
+  ValuableBasesNinjaClient,
+  extractCurrencyRates,
+  parseBaseTypeOverview,
+  parseClusterJewelOverview,
+  parseVariantInfluences
+} from '../electron/modules/valuableBases/ninjaClient.js'
+import {
+  filterAndSortValuableBases,
+  getValuableBaseMapper,
+  mapValuableBaseEntry
+} from '../electron/modules/valuableBases/baseMapper.js'
+import {
+  BUILTIN_ALT_PRESETS,
+  CustomAltPresetRepository,
+  normalizeCustomAltPreset
+} from '../electron/modules/valuableBases/altPresets.js'
+import {
+  estimateAlterationCost,
+  listNaturalAltModifiersForBase,
+  loadCraftingDatasetSync,
+  searchAltCraftableBases
+} from '../electron/modules/valuableBases/altCostEstimator.js'
+import {
+  ValuableBasesMarketPricer,
+  buildAltComboTradeQuery,
+  buildBaseTradeQuery,
+  summarizeMarketListings
+} from '../electron/modules/valuableBases/marketPricing.js'
+import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
+import {
+  applyAltComboToPresetStore,
+  buildItemPresetPatchFromAltCombo
+} from '../src/domains/valuableBases/craftTransfer.js'
+import {
+  computeEstimatedMargin,
+  filterBaseMarketItems,
+  formatPrimaryPrice
+} from '../src/domains/valuableBases/formatting.js'
+
+const CN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
+const EN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.international.json', import.meta.url), 'utf8'))
+
+function jsonResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload)
+  }
+}
+
+test('双服 serverMode 与 featureCatalog 均开放 valuable-bases 且位于市集与玩法分组', () => {
+  assert.equal(featureAvailability('cn', 'valuable-bases').available, true)
+  assert.equal(featureAvailability('international', 'valuable-bases').available, true)
+  assert.equal(serverContext('cn').capabilities['valuable-bases'].available, true)
+  assert.equal(serverContext('international').capabilities['valuable-bases'].available, true)
+
+  const feature = FEATURE_CATALOG.find((item) => item.id === 'valuable-bases')
+  assert.ok(feature)
+  assert.equal(feature.route, '/valuable-bases')
+  assert.equal(feature.group, 'trade')
+  assert.equal(featureForRoute('/valuable-bases')?.id, 'valuable-bases')
+
+  // 双服 IPC 门禁放行校验
+  const cnCtx = serverContext('cn')
+  const intlCtx = serverContext('international')
+  for (const ch of [
+    'valuable-bases:get-state',
+    'valuable-bases:fetch-market',
+    'valuable-bases:list-alt-combos',
+    'valuable-bases:check-base-price',
+    'valuable-bases:batch-check-alt-combos'
+  ]) {
+    assert.equal(serverChannelFailure(cnCtx, ch, false), null, `国服应放行 ${ch}`)
+    assert.equal(serverChannelFailure(intlCtx, ch, false), null, `国际服应放行 ${ch}`)
+  }
+  assert.equal(serverChannelFailure(intlCtx, 'valuable-bases:cancel-batch-check', true), null)
+  assert.equal(serverChannelFailure(intlCtx, 'valuable-bases:fetch-market', true)?.code, 'SERVER_SWITCHING')
+})
+
+test('poe.ninja BaseType / ClusterJewel / Currency 解析与缓存/冷却/网络异常优雅回退', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-ninja-'))
+  try {
+    let nowMs = 1_700_000_000_000
+    let failRequests = false
+    let fetchCalls = 0
+
+    const mockFetch = async (url) => {
+      fetchCalls += 1
+      if (failRequests) throw new Error('simulated offline')
+      if (url.includes('/economy/leagues')) {
+        return jsonResponse([
+          { id: 'Covens', name: 'Covens' },
+          { id: 'Hardcore Covens', name: 'Hardcore Covens' },
+          { id: 'Standard', name: 'Standard' }
+        ])
+      }
+      if (url.includes('type=BaseType')) {
+        return jsonResponse({
+          lines: [
+            {
+              name: 'Twilight Regalia',
+              levelRequired: 86,
+              variant: 'Shaper/Elder',
+              itemType: 'Body Armour',
+              chaosValue: 360,
+              divineValue: 2,
+              listingCount: 18,
+              sparkLine: { totalChange: 12.5 },
+              detailsId: 'twilight-regalia-86-shaper-elder'
+            },
+            {
+              name: 'Helical Ring',
+              levelRequired: 85,
+              variant: '',
+              itemType: 'Ring',
+              chaosValue: 6440,
+              divineValue: 35.78,
+              listingCount: 300,
+              sparkLine: { totalChange: -4.2 },
+              detailsId: 'helical-ring-85'
+            }
+          ]
+        })
+      }
+      if (url.includes('type=ClusterJewel')) {
+        return jsonResponse({
+          lines: [
+            {
+              name: 'Minions deal 10% increased Damage',
+              baseType: 'Large Cluster Jewel',
+              levelRequired: 84,
+              variant: '12 passives',
+              chaosValue: 2880,
+              divineValue: 16,
+              listingCount: 600,
+              sparkLine: { totalChange: 15.4 },
+              detailsId: 'minions-12-84',
+              tradeInfo: [
+                { mod: 'enchant.stat_3948993189', option: '17' },
+                { mod: 'enchant.stat_3086156145', min: 12, max: 12 }
+              ]
+            }
+          ]
+        })
+      }
+      if (url.includes('type=Currency')) {
+        return jsonResponse({
+          core: { primary: 'chaos', rates: { divine: 1 / 180 } },
+          items: [
+            { id: 'alteration', name: 'Orb of Alteration' },
+            { id: 'augmentation', name: 'Orb of Augmentation' }
+          ],
+          lines: [
+            { id: 'alteration', primaryValue: 0.12 },
+            { id: 'augmentation', primaryValue: 0.02 }
+          ]
+        })
+      }
+      return jsonResponse({}, 404)
+    }
+
+    const client = new ValuableBasesNinjaClient({
+      cacheDir: tmpDir,
+      fetchImpl: mockFetch,
+      now: () => nowMs
+    })
+
+    // 1. 首次拉取应自动选择非永久主赛季 Covens
+    const first = await client.fetchSnapshot()
+    assert.equal(first.league, 'Covens')
+    assert.equal(first.fromCache, false)
+    assert.equal(first.stale, false)
+    assert.equal(first.chaosPerDivine, 180)
+    assert.equal(first.currencyRates.alterationChaos, 0.12)
+    assert.equal(first.items.length, 3)
+
+    // 2. 15 分钟内正常请求应命中内存缓存（不新增网络请求）
+    const callsAfterFirst = fetchCalls
+    nowMs += 5 * 60 * 1000
+    const second = await client.fetchSnapshot({ league: 'Covens' })
+    assert.equal(second.fromCache, true)
+    assert.equal(fetchCalls, callsAfterFirst)
+
+    // 3. 30 秒内强制刷新应触发冷却并复用缓存
+    nowMs = first.fetchedAt + 10 * 1000
+    const cooled = await client.fetchSnapshot({ league: 'Covens', force: true })
+    assert.equal(cooled.fromCache, true)
+    assert.ok(cooled.cooldownRemainingSec >= 19)
+
+    // 4. 超过 TTL 后如网络异常，应优雅回退旧磁盘/内存缓存并标记 stale: true
+    nowMs = first.fetchedAt + 20 * 60 * 1000
+    failRequests = true
+    const fallback = await client.fetchSnapshot({ league: 'Covens' })
+    assert.equal(fallback.fromCache, true)
+    assert.equal(fallback.stale, true)
+    assert.equal(fallback.items.length, 3)
+    assert.ok(fallback.warnings.some((w) => w.includes('回退')))
+
+    // 5. 新实例从磁盘缓存冷启动恢复
+    const freshClient = new ValuableBasesNinjaClient({
+      cacheDir: tmpDir,
+      fetchImpl: mockFetch,
+      now: () => first.fetchedAt + 2 * 60 * 1000
+    })
+    const diskHit = await freshClient.fetchSnapshot({ league: 'Covens' })
+    assert.equal(diskHit.fromCache, true)
+    assert.equal(diskHit.items.length, 3)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('跨服中文映射与底材筛选排序（护甲/首饰/星团/势力/低样本/中英文搜索）', () => {
+  assert.deepEqual(parseVariantInfluences('Shaper/Redeemer'), ['shaper', 'redeemer'])
+  assert.deepEqual(parseVariantInfluences(''), [])
+
+  const mapper = getValuableBaseMapper()
+  const rawBases = parseBaseTypeOverview({
+    lines: [
+      { name: 'Helical Ring', levelRequired: 85, variant: '', itemType: 'Ring', chaosValue: 6440, listingCount: 200 },
+      { name: 'Twilight Regalia', levelRequired: 86, variant: 'Shaper', itemType: 'Body Armour', chaosValue: 180, listingCount: 20 },
+      { name: 'Fishing Rod', levelRequired: 86, variant: '', itemType: 'Fishing Rod', chaosValue: 9000, listingCount: 2 },
+      { name: 'Prismatic Tincture', levelRequired: 85, variant: '', itemType: 'Tincture', chaosValue: 40, listingCount: 15 }
+    ]
+  })
+  const rawClusters = parseClusterJewelOverview({
+    lines: [
+      {
+        name: 'Minions deal 10% increased Damage',
+        baseType: 'Large Cluster Jewel',
+        levelRequired: 84,
+        variant: '12 passives',
+        chaosValue: 2880,
+        listingCount: 500,
+        tradeInfo: [
+          { mod: 'enchant.stat_3948993189', option: '17' },
+          { mod: 'enchant.stat_3086156145', min: 12, max: 12 }
+        ]
+      }
+    ]
+  })
+
+  const mapped = [...rawBases, ...rawClusters].map((item) => mapValuableBaseEntry(item, { mapper, chaosPerDivine: 180 }))
+  const ring = mapped.find((i) => i.baseTypeEn === 'Helical Ring')
+  const armour = mapped.find((i) => i.baseTypeEn === 'Twilight Regalia')
+  const rod = mapped.find((i) => i.baseTypeEn === 'Fishing Rod')
+  const tincture = mapped.find((i) => i.baseTypeEn === 'Prismatic Tincture')
+  const cluster = mapped.find((i) => i.kind === 'clusterJewel')
+
+  assert.equal(ring.baseTypeCn, '螺纹戒指')
+  assert.equal(ring.category, 'accessory')
+  assert.equal(armour.baseTypeCn, '暮光法衣')
+  assert.equal(armour.category, 'armour')
+  assert.deepEqual(armour.influenceBadges.map((b) => b.cn), ['塑界者'])
+  assert.equal(rod.baseTypeCn, '鱼竿')
+  assert.equal(rod.lowConfidence, true)
+  assert.equal(tincture.baseTypeCn, '虹彩酊剂')
+  assert.equal(cluster.baseTypeCn, '大型星团珠宝')
+  assert.equal(cluster.category, 'cluster')
+  assert.match(cluster.enchantTextCn, /召唤生物/)
+
+  // 默认隐藏低样本（Fishing Rod listingCount=2 被隐藏）
+  const defaultList = filterAndSortValuableBases(mapped, { hideLowConfidence: true })
+  assert.equal(defaultList.some((i) => i.baseTypeEn === 'Fishing Rod'), false)
+  assert.equal(defaultList[0].baseTypeEn, 'Helical Ring')
+
+  // 无势力过滤 + 中文搜索
+  const plainOnly = filterAndSortValuableBases(mapped, { influenceMode: 'none', query: '螺纹' })
+  assert.equal(plainOnly.length, 1)
+  assert.equal(plainOnly[0].baseTypeCn, '螺纹戒指')
+
+  // 英文搜索星团
+  const clusterByEn = filterBaseMarketItems(mapped, { category: 'cluster', query: 'minions' })
+  assert.equal(clusterByEn.length, 1)
+})
+
+test('全量内置 23 条精选改造词缀组合在国服与国际服真实 dataset.json 中 100% 合法且权重非零', () => {
+  assert.ok(BUILTIN_ALT_PRESETS.length >= 15 && BUILTIN_ALT_PRESETS.length <= 30)
+  const cnDs = loadCraftingDatasetSync('cn')
+  const enDs = loadCraftingDatasetSync('international')
+  const prices = { alterationChaos: 0.1, augmentationChaos: 0.02, chaosPerDivine: 150 }
+
+  for (const preset of BUILTIN_ALT_PRESETS) {
+    const cnResult = estimateAlterationCost({ dataset: cnDs, ...preset, currencyPrices: prices })
+    const enResult = estimateAlterationCost({ dataset: enDs, ...preset, currencyPrices: prices })
+
+    assert.equal(cnResult.valid, true, `国服校验失败 ${preset.id}: ${cnResult.errors?.join(';')}`)
+    assert.equal(enResult.valid, true, `国际服校验失败 ${preset.id}: ${enResult.errors?.join(';')}`)
+    assert.equal(cnResult.resolvedTargets.length, preset.targets.length)
+    assert.equal(enResult.resolvedTargets.length, preset.targets.length)
+
+    for (let i = 0; i < preset.targets.length; i += 1) {
+      assert.ok(cnResult.resolvedTargets[i].targetWeight > 0, `${preset.id} 国服目标权重须 > 0`)
+      assert.ok(enResult.resolvedTargets[i].targetWeight > 0, `${preset.id} 国际服目标权重须 > 0`)
+      assert.ok(cnResult.resolvedTargets[i].requiredLevel <= preset.minItemLevel, `${preset.id} 国服物等超限`)
+      assert.ok(enResult.resolvedTargets[i].requiredLevel <= preset.minItemLevel, `${preset.id} 国际服物等超限`)
+    }
+
+    assert.equal(
+      cnResult.estimate.altAug.expectedAlts,
+      enResult.estimate.altAug.expectedAlts,
+      `${preset.id} 国服与国际服改造期望石数应一致`
+    )
+    assert.ok(cnResult.estimate.estimatedChaos > 0)
+  }
+})
+
+test('改造期望计算：拦截非法同侧双词缀，支持底材搜索与自然词缀池浏览', () => {
+  const cnDs = loadCraftingDatasetSync('cn')
+  const invalid = estimateAlterationCost({
+    dataset: cnDs,
+    baseId: 'base:628f5c4217a8591d',
+    minItemLevel: 86,
+    targets: [
+      { groupId: 'DefencesPercent', affixType: 'prefix', cnEffectKey: '该装备的能量护盾提高 #%', minTier: 1 },
+      { groupId: 'BaseLocalDefences', affixType: 'prefix', cnEffectKey: '+# 最大能量护盾', minTier: 1 }
+    ]
+  })
+  assert.equal(invalid.valid, false)
+  assert.ok(invalid.errors.some((e) => e.includes('两条前缀')))
+
+  const foundBases = searchAltCraftableBases(cnDs, { query: '水银药剂' })
+  assert.ok(foundBases.some((b) => b.baseNameEn === 'Quicksilver Flask'))
+
+  const mods = listNaturalAltModifiersForBase(cnDs, { baseId: 'base:36d8f3fb40da074f', itemLevel: 85 })
+  assert.ok(mods.prefixes.length > 0)
+  assert.ok(mods.suffixes.length > 0)
+})
+
+test('自定义改造组合持久化 CRUD 与非法同侧校验', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-custom-'))
+  try {
+    assert.throws(() => normalizeCustomAltPreset({
+      baseId: 'base:1',
+      baseNameCn: '暮光法衣',
+      minItemLevel: 86,
+      targets: [
+        { groupId: 'A', affixType: 'prefix', cnEffectKey: 'P1' },
+        { groupId: 'B', affixType: 'prefix', cnEffectKey: 'P2' }
+      ]
+    }), /1 条前缀与 1 条后缀/)
+
+    const repo = new CustomAltPresetRepository(path.join(tmpDir, 'custom.json'))
+    const saved = await repo.save({
+      title: '我的 86 脊弓',
+      baseId: 'base:9f48f46cdd9a55ba',
+      baseNameCn: '脊弓',
+      baseNameEn: 'Spine Bow',
+      minItemLevel: 86,
+      targets: [{ groupId: 'AdditionalArrows', affixType: 'suffix', cnEffectKey: '弓类攻击发射 # 支额外箭矢', minTier: 1 }]
+    })
+    assert.ok(saved.id)
+    assert.equal((await repo.list()).length, 1)
+
+    const reloaded = new CustomAltPresetRepository(path.join(tmpDir, 'custom.json'))
+    assert.equal((await reloaded.list())[0].title, '我的 86 脊弓')
+
+    assert.equal(await reloaded.remove(saved.id), true)
+    assert.equal((await reloaded.list()).length, 0)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('官方市集查询 payload 构建：裸底材/势力/星团及全量 23 条改造组合在双服 catalog 中均可生成有效 stat filter', () => {
+  // 1. 势力底材查询（国服中文 type + 国际服英文 type）
+  const cnBaseQuery = buildBaseTradeQuery({
+    serverId: 'cn',
+    entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: ['shaper', 'elder'] }
+  })
+  assert.equal(cnBaseQuery.query.type, '暮光法衣')
+  assert.equal(cnBaseQuery.query.filters.type_filters.filters.ilvl.min, 86)
+  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.shaper_item.option, 'true')
+  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.elder_item.option, 'true')
+
+  // 2. 星团珠宝查询
+  const clusterQuery = buildBaseTradeQuery({
+    serverId: 'international',
+    entry: { kind: 'clusterJewel', baseTypeCn: '大型星团珠宝', baseTypeEn: 'Large Cluster Jewel', itemLevel: 84, passiveCount: 12, enchantOptionId: '17' }
+  })
+  assert.equal(clusterQuery.query.type, 'Large Cluster Jewel')
+  assert.equal(clusterQuery.query.stats[0].filters.length, 2)
+  assert.equal(clusterQuery.query.stats[0].filters[0].id, 'enchant.stat_3948993189')
+  assert.equal(clusterQuery.query.stats[0].filters[1].value.min, 12)
+
+  // 3. 全量 23 条改造组合双服 Trade stat ID 映射
+  const cnDs = loadCraftingDatasetSync('cn')
+  const enDs = loadCraftingDatasetSync('international')
+  for (const preset of BUILTIN_ALT_PRESETS) {
+    const cnEst = estimateAlterationCost({ dataset: cnDs, ...preset })
+    const enEst = estimateAlterationCost({ dataset: enDs, ...preset })
+    const cnBuilt = buildAltComboTradeQuery({
+      combo: preset,
+      resolvedTargets: cnEst.resolvedTargets,
+      catalog: CN_CATALOG,
+      serverId: 'cn',
+      itemClass: cnEst.base.itemClass
+    })
+    const enBuilt = buildAltComboTradeQuery({
+      combo: preset,
+      resolvedTargets: enEst.resolvedTargets,
+      catalog: EN_CATALOG,
+      serverId: 'international',
+      itemClass: enEst.base.itemClass
+    })
+    assert.ok(cnBuilt.statFilters.length >= preset.targets.length, `国服 stat 映射缺失: ${preset.id}`)
+    assert.ok(enBuilt.statFilters.length >= preset.targets.length, `国际服 stat 映射缺失: ${preset.id}`)
+    assert.equal(cnBuilt.payload.query.type, preset.baseNameCn)
+    assert.equal(enBuilt.payload.query.type, preset.baseNameEn)
+    assert.equal(cnBuilt.payload.query.filters.type_filters.filters.rarity.option, 'magic')
+  }
+})
+
+test('市集挂单中位数汇总、批量核价限流队列与中途取消机制', async () => {
+  const summary = summarizeMarketListings([
+    { id: '1', listing: { price: { amount: 1, currency: 'divine' }, account: { name: 'a' } }, item: { ilvl: 86 } },
+    { id: '2', listing: { price: { amount: 220, currency: 'chaos' }, account: { name: 'b' } }, item: { ilvl: 86 } },
+    { id: '3', listing: { price: { amount: 180, currency: 'chaos' }, account: { name: 'self' } }, item: { ilvl: 86 } }, // 自己挂单应跳过
+    { id: '4', listing: { price: { amount: 2, currency: 'divine' }, account: { name: 'c' } }, item: { ilvl: 86 } }
+  ], { accountName: 'self', chaosPerDivine: 180, total: 12, tradeUrl: 'https://poe.game.qq.com/trade/search/S28/abc123' })
+
+  assert.equal(summary.sampleCount, 3)
+  assert.equal(summary.medianChaos, 220)
+  assert.equal(summary.minChaos, 180)
+  assert.equal(summary.maxChaos, 360)
+
+  const margin = computeEstimatedMargin(summary, { estimatedChaos: 120 }, 180)
+  assert.equal(margin.diffChaos, 100)
+  assert.equal(margin.profitable, true)
+  assert.equal(formatPrimaryPrice(360, 180, 'auto'), '2 D')
+
+  // 批量核价与中途取消验证
+  let searchCount = 0
+  const fakeClient = {
+    getRecommendedDelayMs: () => 50,
+    search: async () => {
+      searchCount += 1
+      return { id: `q${searchCount}`, total: 3, result: ['id1'] }
+    },
+    fetch: async () => ({
+      result: [{ id: 'id1', listing: { price: { amount: 100, currency: 'chaos' }, account: { name: 'seller1' } }, item: { ilvl: 85 } }]
+    })
+  }
+  const pricer = new ValuableBasesMarketPricer({
+    client: fakeClient,
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+    getAuthStatus: () => ({ authenticated: true, league: 'S28', accountName: 'me' }),
+    getCatalog: () => CN_CATALOG,
+    waitImpl: async (_ms, signal) => {
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    }
+  })
+
+  const cnDs = loadCraftingDatasetSync('cn')
+  const batchItems = BUILTIN_ALT_PRESETS.slice(0, 3).map((combo) => {
+    const est = estimateAlterationCost({ dataset: cnDs, ...combo })
+    return { combo, resolvedTargets: est.resolvedTargets, itemClass: est.base.itemClass }
+  })
+
+  const events = []
+  const batchResult = await pricer.runBatchAltChecks({
+    items: batchItems,
+    rarityMode: 'magic',
+    chaosPerDivine: 180,
+    onProgress: (ev) => {
+      events.push(ev)
+      if (ev.current === 1 && ev.running) pricer.cancelBatch()
+    }
+  })
+  assert.equal(batchResult.cancelled, true)
+  assert.equal(batchResult.completed, 1)
+  assert.equal(Object.keys(batchResult.results).length, 1)
+  assert.equal(events.at(-1).running, false)
+})
+
+test('一键去洗装：生成 /items 兼容目录词缀并独立建预设，不覆盖用户原有预设', () => {
+  const cnDs = loadCraftingDatasetSync('cn')
+  const preset = BUILTIN_ALT_PRESETS.find((p) => p.id === 'builtin:quicksilver-flask-effect-ms')
+  const evaluated = estimateAlterationCost({ dataset: cnDs, ...preset })
+  const combo = { ...preset, resolvedTargets: evaluated.resolvedTargets, estimate: evaluated.estimate }
+
+  const patch = buildItemPresetPatchFromAltCombo(combo, { serverId: 'cn' })
+  assert.equal(patch.moduleTwo.enabled, true)
+  assert.equal(patch.moduleTwo.mode, 'alteration')
+  assert.equal(patch.moduleTwo.enableAugmentation, true)
+  assert.equal(patch.conditionCount, 2)
+  assert.equal(patch.moduleTwo.affixGroups[0].requiredAffixes.length, 2)
+  assert.equal(patch.moduleTwo.affixGroups[0].requiredAffixes[0].kind, 'catalog')
+
+  // 模拟 Pinia presetStore
+  const existingUserPreset = { id: 'user_1', name: '我的毕业手套', moduleTwo: { enabled: true, mode: 'chaos', affixGroups: [] } }
+  const storeState = {
+    itemPresets: [{ id: 'default', name: '默认预设', moduleTwo: {} }, existingUserPreset],
+    currentId: 'user_1',
+    craftingKind: 'essence'
+  }
+  const fakeStore = {
+    get itemPresets() { return storeState.itemPresets },
+    addItemPreset(name) {
+      const created = { id: `preset_${storeState.itemPresets.length}`, name, moduleTwo: {} }
+      storeState.itemPresets.push(created)
+      storeState.currentId = created.id
+      return created
+    },
+    switchItemPreset(id) { storeState.currentId = id },
+    updateCurrentItemPreset(updates) {
+      const idx = storeState.itemPresets.findIndex((p) => p.id === storeState.currentId)
+      storeState.itemPresets[idx] = { ...storeState.itemPresets[idx], ...updates }
+    },
+    setItemCraftingKind(kind) { storeState.craftingKind = kind }
+  }
+
+  const firstApply = applyAltComboToPresetStore(combo, fakeStore, { serverId: 'cn' })
+  assert.equal(firstApply.created, true)
+  assert.equal(storeState.craftingKind, 'general')
+  assert.equal(storeState.itemPresets.length, 3)
+  assert.equal(existingUserPreset.moduleTwo.mode, 'chaos', '不应覆盖破坏用户原有预设')
+
+  // 第二次点击同一组合应复用同名专用预设，避免预设无限膨胀
+  const secondApply = applyAltComboToPresetStore(combo, fakeStore, { serverId: 'cn' })
+  assert.equal(secondApply.created, false)
+  assert.equal(secondApply.presetId, firstApply.presetId)
+  assert.equal(storeState.itemPresets.length, 3)
+})
+
+test('ValuableBasesService 集成：双服状态、列表估算与外链安全校验', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-svc-'))
+  try {
+    const svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      fetchImpl: async () => jsonResponse([{ id: 'Covens', name: 'Covens' }])
+    })
+    const state = await svc.getState()
+    assert.equal(state.serverId, 'cn')
+    const combos = await svc.listAltCombos()
+    assert.equal(combos.items.length, BUILTIN_ALT_PRESETS.length)
+    assert.ok(combos.items.every((item) => item.valid))
+    await assert.rejects(() => svc.openTradeUrl('https://evil.example.com/trade/1'), /仅允许打开官方市集链接/)
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})

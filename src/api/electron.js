@@ -40,6 +40,453 @@ const mockApi = {
     cancelSellComparison: () => Promise.resolve({ success: true, data: { cancelled: false } }),
     onProgress: () => () => {}
   },
+  valuableBases: {
+    getState: () => Promise.resolve({
+      success: true,
+      data: {
+        serverId: 'cn',
+        serverLabel: '国服',
+        serverOrigin: 'https://poe.game.qq.com',
+        auth: { authenticated: false, league: '', accountName: '' },
+        ninjaLeagues: [{ id: 'Covens', name: 'Covens' }, { id: 'Standard', name: 'Standard' }],
+        categories: { armour: '护甲', weapon: '武器', accessory: '首饰', cluster: '星团珠宝', other: '其他特殊底材' },
+        influences: {
+          shaper: { en: 'Shaper', cn: '塑界者' },
+          elder: { en: 'Elder', cn: '裂界者' },
+          crusader: { en: 'Crusader', cn: '圣战者' },
+          redeemer: { en: 'Redeemer', cn: '救赎者' },
+          hunter: { en: 'Hunter', cn: '狩猎者' },
+          warlord: { en: 'Warlord', cn: '督军' }
+        },
+        altComboCategories: [
+          { id: 'caster_weapon', label: '法杖 / 短杖 / 匕首' },
+          { id: 'amulet', label: '项链' },
+          { id: 'armour_shield', label: '防御护甲 / 盾牌' },
+          { id: 'bow_quiver', label: '弓 / 箭袋' },
+          { id: 'ring_belt', label: '戒指 / 腰带' },
+          { id: 'flask', label: '功能药剂' },
+          { id: 'cluster', label: '星团珠宝' },
+          { id: 'custom', label: '自定义关注' }
+        ]
+      }
+    }),
+    fetchMarket: () => Promise.resolve({
+      success: true,
+      data: {
+        league: 'Covens',
+        leagues: [{ id: 'Covens', name: 'Covens' }, { id: 'Standard', name: 'Standard' }],
+        updatedAt: new Date().toISOString(),
+        fetchedAt: Date.now(),
+        fromCache: true,
+        stale: false,
+        cooldownRemainingSec: 0,
+        chaosPerDivine: 180,
+        currencyRates: { chaosPerDivine: 180, alterationChaos: 0.12, augmentationChaos: 0.02 },
+        stats: { baseTypeCount: 4, clusterJewelCount: 2, totalCount: 6 },
+        warnings: ['当前为浏览器预览模式，展示本地示例行情；桌面版将自动拉取 poe.ninja 实时行情'],
+        items: [
+          {
+            id: 'base:helical-ring-85',
+            kind: 'baseType',
+            baseId: 'base:27e2c00ece1676f3',
+            nameEn: 'Helical Ring',
+            baseTypeEn: 'Helical Ring',
+            baseTypeCn: '螺纹戒指',
+            displayNameCn: '螺纹戒指',
+            displayNameEn: 'Helical Ring',
+            itemClass: 'Ring',
+            category: 'accessory',
+            categoryLabel: '首饰',
+            itemLevel: 85,
+            variant: '',
+            influences: [],
+            influenceBadges: [],
+            chaosValue: 6440,
+            divineValue: 35.8,
+            change7d: 8.4,
+            listingCount: 749,
+            lowConfidence: false,
+            icon: '',
+            searchText: '螺纹戒指 helical ring'
+          },
+          {
+            id: 'base:simplex-amulet-85',
+            kind: 'baseType',
+            baseId: 'base:049e074cb365ae49',
+            nameEn: 'Simplex Amulet',
+            baseTypeEn: 'Simplex Amulet',
+            baseTypeCn: '朴实项链',
+            displayNameCn: '朴实项链',
+            displayNameEn: 'Simplex Amulet',
+            itemClass: 'Amulet',
+            category: 'accessory',
+            categoryLabel: '首饰',
+            itemLevel: 85,
+            variant: '',
+            influences: [],
+            influenceBadges: [],
+            chaosValue: 4894,
+            divineValue: 27.2,
+            change7d: -3.1,
+            listingCount: 902,
+            lowConfidence: false,
+            icon: '',
+            searchText: '朴实项链 simplex amulet'
+          },
+          {
+            id: 'cluster:minion-12-84',
+            kind: 'clusterJewel',
+            baseId: 'base:23923e2b56bfc2e1',
+            nameEn: 'Minions deal 10% increased Damage',
+            baseTypeEn: 'Large Cluster Jewel',
+            baseTypeCn: '大型星团珠宝',
+            displayNameCn: '大型星团珠宝 (12天赋) · 召唤生物的伤害提高 10%',
+            displayNameEn: 'Large Cluster Jewel (12 passives) · Minions deal 10% increased Damage',
+            enchantTextCn: '召唤生物的伤害提高 10%',
+            enchantTextEn: 'Minions deal 10% increased Damage',
+            passiveCount: 12,
+            enchantOptionId: '17',
+            itemClass: 'Jewel',
+            category: 'cluster',
+            categoryLabel: '星团珠宝',
+            itemLevel: 84,
+            variant: '12 passives',
+            influences: [],
+            influenceBadges: [],
+            chaosValue: 2880,
+            divineValue: 16,
+            change7d: 15.38,
+            listingCount: 673,
+            lowConfidence: false,
+            icon: '',
+            searchText: '大型星团珠宝 召唤生物的伤害提高 10% large cluster jewel minions'
+          },
+          {
+            id: 'cluster:mana-res-3-84',
+            kind: 'clusterJewel',
+            baseId: 'base:75e2973b1459dd93',
+            nameEn: '6% increased Mana Reservation Efficiency of Skills',
+            baseTypeEn: 'Small Cluster Jewel',
+            baseTypeCn: '小型星团珠宝',
+            displayNameCn: '小型星团珠宝 (3天赋) · 技能的魔力保留效能提高 6%',
+            displayNameEn: 'Small Cluster Jewel (3 passives) · 6% increased Mana Reservation Efficiency of Skills',
+            enchantTextCn: '技能的魔力保留效能提高 6%',
+            enchantTextEn: '6% increased Mana Reservation Efficiency of Skills',
+            passiveCount: 3,
+            enchantOptionId: '54',
+            itemClass: 'Jewel',
+            category: 'cluster',
+            categoryLabel: '星团珠宝',
+            itemLevel: 84,
+            variant: '3 passives',
+            influences: [],
+            influenceBadges: [],
+            chaosValue: 2340,
+            divineValue: 13,
+            change7d: 2.71,
+            listingCount: 935,
+            lowConfidence: false,
+            icon: '',
+            searchText: '小型星团珠宝 魔力保留效能 small cluster jewel mana reservation'
+          },
+          {
+            id: 'base:twilight-regalia-86',
+            kind: 'baseType',
+            baseId: 'base:628f5c4217a8591d',
+            nameEn: 'Twilight Regalia',
+            baseTypeEn: 'Twilight Regalia',
+            baseTypeCn: '暮光法衣',
+            displayNameCn: '暮光法衣',
+            displayNameEn: 'Twilight Regalia',
+            itemClass: 'BodyArmour',
+            category: 'armour',
+            categoryLabel: '护甲',
+            itemLevel: 86,
+            variant: 'Shaper',
+            influences: ['shaper'],
+            influenceBadges: [{ id: 'shaper', cn: '塑界者', en: 'Shaper' }],
+            chaosValue: 185,
+            divineValue: 1.03,
+            change7d: 4.2,
+            listingCount: 120,
+            lowConfidence: false,
+            icon: '',
+            searchText: '暮光法衣 twilight regalia 塑界者 shaper'
+          },
+          {
+            id: 'base:spine-bow-86',
+            kind: 'baseType',
+            baseId: 'base:9f48f46cdd9a55ba',
+            nameEn: 'Spine Bow',
+            baseTypeEn: 'Spine Bow',
+            baseTypeCn: '脊弓',
+            displayNameCn: '脊弓',
+            displayNameEn: 'Spine Bow',
+            itemClass: 'Bow',
+            category: 'weapon',
+            categoryLabel: '武器',
+            itemLevel: 86,
+            variant: '',
+            influences: [],
+            influenceBadges: [],
+            chaosValue: 45,
+            divineValue: 0.25,
+            change7d: -1.5,
+            listingCount: 210,
+            lowConfidence: false,
+            icon: '',
+            searchText: '脊弓 spine bow'
+          }
+        ]
+      }
+    }),
+    listAltCombos: () => Promise.resolve({
+      success: true,
+      data: {
+        serverId: 'cn',
+        currencyPrices: { chaosPerDivine: 180, alterationChaos: 0.12, augmentationChaos: 0.02, source: 'fallback' },
+        categories: [
+          { id: 'caster_weapon', label: '法杖 / 短杖 / 匕首' },
+          { id: 'amulet', label: '项链' },
+          { id: 'armour_shield', label: '防御护甲 / 盾牌' },
+          { id: 'bow_quiver', label: '弓 / 箭袋' },
+          { id: 'ring_belt', label: '戒指 / 腰带' },
+          { id: 'flask', label: '功能药剂' },
+          { id: 'cluster', label: '星团珠宝' },
+          { id: 'custom', label: '自定义关注' }
+        ],
+        items: [
+          {
+            id: 'builtin:profane-wand-all-spell',
+            builtin: true,
+            valid: true,
+            category: 'caster_weapon',
+            title: '亵渎法杖 · +1 全法术技能石',
+            note: '法系毕业法杖核心合成器胚子，单条 +1 全法术即可直接出货或合 +2 法杖',
+            baseId: 'base:07aecf09a1b95401',
+            baseNameCn: '亵渎法杖',
+            baseNameEn: 'Profane Wand',
+            minItemLevel: 84,
+            itemClass: 'Wand',
+            resolvedTargets: [{
+              groupId: 'IncreaseSocketedGemLevel',
+              affixType: 'prefix',
+              effectKey: '所有法术主动技能石等级 #',
+              cnEffectKey: '所有法术主动技能石等级 #',
+              enEffectKey: '# to Level of all Spell Skill Gems',
+              labelCn: '+1 所有法术技能石',
+              labelEn: '+1 All Spell Skill Gems',
+              minTier: 1,
+              bestTierText: '所有法术主动技能石等级 +1',
+              requiredLevel: 55,
+              targetWeight: 50,
+              sideTotalWeight: 79150,
+              sideProbability: 0.000632,
+              craftItemCondition: {
+                kind: 'catalog',
+                keyword: '所有法术主动技能石等级 #',
+                displayName: '所有法术主动技能石等级 #',
+                effectPattern: '所有法术主动技能石等级 #',
+                canonicalPattern: '# to Level of all Spell Skill Gems',
+                affixType: 'prefix',
+                source: 'natural',
+                sourceLabel: '基础',
+                minTier: 1,
+                tiers: [{ tier: 1, name: 'T1', requiredLevel: 55, text: '所有法术主动技能石等级 +1' }]
+              }
+            }],
+            estimate: {
+              recommendedStrategy: 'altAug',
+              altOnly: { hitProbability: 0.000474, expectedAlts: 2111, exactExpectedAlts: 2110.7, totalChaos: 253.3 },
+              altAug: { hitProbability: 0.000632, expectedAlts: 1584, exactExpectedAlts: 1583.0, expectedAugs: 396, exactExpectedAugs: 395.8, totalChaos: 197.9 },
+              estimatedChaos: 197.9,
+              estimatedDivine: 1.1
+            }
+          },
+          {
+            id: 'builtin:quicksilver-flask-effect-ms',
+            builtin: true,
+            valid: true,
+            category: 'flask',
+            title: '85 水银药剂 · 25% 效果 + T1 移速',
+            note: '魔血（法师之血）毕业水银药标配双词缀，改造+增幅热门搬砖项',
+            baseId: 'base:36d8f3fb40da074f',
+            baseNameCn: '水银药剂',
+            baseNameEn: 'Quicksilver Flask',
+            minItemLevel: 85,
+            itemClass: 'UtilityFlask',
+            resolvedTargets: [
+              {
+                groupId: 'FlaskRecoverySpeed',
+                affixType: 'prefix',
+                effectKey: '生效时间缩短 #\n效果提高 #%',
+                labelCn: '25% 药剂效果提高',
+                labelEn: '25% Increased Effect',
+                minTier: 1,
+                bestTierText: '生效时间缩短 (23—27)%\n效果提高 25%',
+                requiredLevel: 80,
+                targetWeight: 1000,
+                sideTotalWeight: 26800,
+                sideProbability: 0.037313,
+                craftItemCondition: {
+                  kind: 'catalog',
+                  keyword: '生效时间缩短 #%\n效果提高 #%',
+                  displayName: '生效时间缩短 #%\n效果提高 #%',
+                  effectPattern: '生效时间缩短 #%\n效果提高 #%',
+                  canonicalPattern: '#% reduced Duration\n#% increased effect',
+                  affixType: 'prefix',
+                  source: 'natural',
+                  sourceLabel: '基础',
+                  minTier: 1,
+                  tiers: [{ tier: 1, name: 'T1', requiredLevel: 80, text: '生效时间缩短 (23—27)%\n效果提高 25%' }]
+                }
+              },
+              {
+                groupId: 'FlaskBuffWhileHealing',
+                affixType: 'suffix',
+                effectKey: '生效期间，移动速度加快 #%',
+                labelCn: 'T1 移动速度 (12-14%)',
+                labelEn: 'T1 Movement Speed (12-14%)',
+                minTier: 1,
+                bestTierText: '生效期间，移动速度加快 (12—14)%',
+                requiredLevel: 85,
+                targetWeight: 1000,
+                sideTotalWeight: 53000,
+                sideProbability: 0.018868,
+                craftItemCondition: {
+                  kind: 'catalog',
+                  keyword: '生效期间，移动速度加快 #%',
+                  displayName: '生效期间，移动速度加快 #%',
+                  effectPattern: '生效期间，移动速度加快 #%',
+                  canonicalPattern: '#% increased Movement Speed during Effect',
+                  affixType: 'suffix',
+                  source: 'natural',
+                  sourceLabel: '基础',
+                  minTier: 1,
+                  tiers: [{ tier: 1, name: 'T1', requiredLevel: 85, text: '生效期间，移动速度加快 (12—14)%' }]
+                }
+              }
+            ],
+            estimate: {
+              recommendedStrategy: 'altAug',
+              altOnly: { hitProbability: 0.000352, expectedAlts: 2840, exactExpectedAlts: 2840.0, totalChaos: 340.8 },
+              altAug: { hitProbability: 0.000704, expectedAlts: 1420, exactExpectedAlts: 1420.0, expectedAugs: 22, exactExpectedAugs: 21.6, totalChaos: 170.8 },
+              estimatedChaos: 170.8,
+              estimatedDivine: 0.95
+            }
+          },
+          {
+            id: 'builtin:large-cluster-35-effect',
+            builtin: true,
+            valid: true,
+            category: 'cluster',
+            title: '84+ 大型星团 · 35% 小天赋效果提高',
+            note: '12 天赋大型星团（召唤/弓/属性）洗 35% 效果核心前缀',
+            baseId: 'base:23923e2b56bfc2e1',
+            baseNameCn: '大型星团珠宝',
+            baseNameEn: 'Large Cluster Jewel',
+            minItemLevel: 84,
+            itemClass: 'Jewel',
+            resolvedTargets: [{
+              groupId: 'AfflictionJewelSmallPassivesHaveIncreasedEffect',
+              affixType: 'prefix',
+              effectKey: '增加的小天赋效果提高 #%',
+              labelCn: 'T1 小天赋效果提高 35%',
+              labelEn: 'T1 35% Increased Effect',
+              minTier: 1,
+              bestTierText: '增加的小天赋效果提高 35%',
+              requiredLevel: 84,
+              targetWeight: 300,
+              sideTotalWeight: 8100,
+              sideProbability: 0.037037,
+              craftItemCondition: {
+                kind: 'catalog',
+                keyword: '增加的小天赋效果提高 #%',
+                displayName: '增加的小天赋效果提高 #%',
+                effectPattern: '增加的小天赋效果提高 #%',
+                canonicalPattern: 'Added Small Passive Skills have #% increased Effect',
+                affixType: 'prefix',
+                source: 'natural',
+                sourceLabel: '基础',
+                minTier: 1,
+                tiers: [{ tier: 1, name: 'T1', requiredLevel: 84, text: '增加的小天赋效果提高 35%' }]
+              }
+            }],
+            estimate: {
+              recommendedStrategy: 'altAug',
+              altOnly: { hitProbability: 0.027778, expectedAlts: 36, exactExpectedAlts: 36.0, totalChaos: 4.3 },
+              altAug: { hitProbability: 0.037037, expectedAlts: 27, exactExpectedAlts: 27.0, expectedAugs: 7, exactExpectedAugs: 6.8, totalChaos: 3.4 },
+              estimatedChaos: 3.4,
+              estimatedDivine: 0.02
+            }
+          }
+        ]
+      }
+    }),
+    saveCustomAltCombo: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持保存自定义改造组合' } }),
+    deleteCustomAltCombo: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持删除自定义改造组合' } }),
+    searchCraftableBases: ({ query = '' } = {}) => Promise.resolve({
+      success: true,
+      data: {
+        items: [
+          { baseId: 'base:07aecf09a1b95401', baseNameCn: '亵渎法杖', baseNameEn: 'Profane Wand', itemClass: 'Wand', category: '单手武器', requiredLevel: 65 },
+          { baseId: 'base:628f5c4217a8591d', baseNameCn: '暮光法衣', baseNameEn: 'Twilight Regalia', itemClass: 'BodyArmour', category: '护甲', requiredLevel: 84 },
+          { baseId: 'base:9f48f46cdd9a55ba', baseNameCn: '脊弓', baseNameEn: 'Spine Bow', itemClass: 'Bow', category: '双手武器', requiredLevel: 64 },
+          { baseId: 'base:36d8f3fb40da074f', baseNameCn: '水银药剂', baseNameEn: 'Quicksilver Flask', itemClass: 'UtilityFlask', category: '药剂', requiredLevel: 4 }
+        ].filter((b) => !query || b.baseNameCn.includes(query) || b.baseNameEn.toLowerCase().includes(query.toLowerCase()))
+      }
+    }),
+    listBaseAltModifiers: () => Promise.resolve({
+      success: true,
+      data: {
+        base: { baseId: 'base:07aecf09a1b95401', name: '亵渎法杖', itemClass: 'Wand' },
+        poolStats: { prefixTotalWeight: 79150, suffixTotalWeight: 61200 },
+        prefixes: [
+          {
+            modifierId: 'm1',
+            groupId: 'IncreaseSocketedGemLevel',
+            affixType: 'prefix',
+            effectKey: '所有法术主动技能石等级 #',
+            bestTier: 1,
+            bestTierText: '所有法术主动技能石等级 +1',
+            bestTierProbability: 0.000632,
+            tiers: [{ tier: 1, name: 'T1', requiredLevel: 55, text: '所有法术主动技能石等级 +1', weight: 50 }]
+          }
+        ],
+        suffixes: [
+          {
+            modifierId: 'm2',
+            groupId: 'IncreasedCastSpeed',
+            affixType: 'suffix',
+            effectKey: '施法速度加快 #%',
+            bestTier: 1,
+            bestTierText: '施法速度加快 (23—25)%',
+            bestTierProbability: 0.00817,
+            tiers: [{ tier: 1, name: 'T1', requiredLevel: 83, text: '施法速度加快 (23—25)%', weight: 500 }]
+          }
+        ]
+      }
+    }),
+    previewAltEstimate: () => Promise.resolve({
+      success: true,
+      data: {
+        valid: true,
+        estimate: {
+          recommendedStrategy: 'altAug',
+          altAug: { expectedAlts: 1584, expectedAugs: 396, totalChaos: 197.9, hitProbability: 0.000632 },
+          altOnly: { expectedAlts: 2111, totalChaos: 253.3, hitProbability: 0.000474 },
+          estimatedChaos: 197.9,
+          estimatedDivine: 1.1
+        }
+      }
+    }),
+    checkBasePrice: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持官方市集实时核价' } }),
+    checkAltComboPrice: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持官方市集实时核价' } }),
+    batchCheckAltCombos: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持官方市集批量核价' } }),
+    cancelBatchCheck: () => Promise.resolve({ success: true, data: { cancelled: false } }),
+    openTradeUrl: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持打开外部市集链接' } }),
+    onBatchProgress: () => () => {}
+  },
   localization: {
     catalog: () => Promise.resolve({ success: true, data: { revision: '', aliases: [] } }),
     status: () => Promise.resolve({ success: true, data: { supported: false, busy: false, helperAvailable: false } }),
@@ -1000,6 +1447,23 @@ export const electronApi = isElectron ? {
     fetchSellComparison: (payload) => window.electronAPI.stashValuation?.fetchSellComparison?.(craftingIpcPayload(payload)),
     cancelSellComparison: () => window.electronAPI.stashValuation?.cancelSellComparison?.(),
     onProgress: (callback) => window.electronAPI.onStashValuationProgress?.(callback) || (() => {})
+  },
+
+  valuableBases: {
+    getState: () => window.electronAPI.valuableBases?.getState?.(),
+    fetchMarket: (payload) => window.electronAPI.valuableBases?.fetchMarket?.(craftingIpcPayload(payload)),
+    listAltCombos: () => window.electronAPI.valuableBases?.listAltCombos?.(),
+    saveCustomAltCombo: (payload) => window.electronAPI.valuableBases?.saveCustomAltCombo?.(craftingIpcPayload(payload)),
+    deleteCustomAltCombo: (id) => window.electronAPI.valuableBases?.deleteCustomAltCombo?.(String(id || '')),
+    searchCraftableBases: (payload) => window.electronAPI.valuableBases?.searchCraftableBases?.(craftingIpcPayload(payload)),
+    listBaseAltModifiers: (payload) => window.electronAPI.valuableBases?.listBaseAltModifiers?.(craftingIpcPayload(payload)),
+    previewAltEstimate: (payload) => window.electronAPI.valuableBases?.previewAltEstimate?.(craftingIpcPayload(payload)),
+    checkBasePrice: (payload) => window.electronAPI.valuableBases?.checkBasePrice?.(craftingIpcPayload(payload)),
+    checkAltComboPrice: (payload) => window.electronAPI.valuableBases?.checkAltComboPrice?.(craftingIpcPayload(payload)),
+    batchCheckAltCombos: (payload) => window.electronAPI.valuableBases?.batchCheckAltCombos?.(craftingIpcPayload(payload)),
+    cancelBatchCheck: () => window.electronAPI.valuableBases?.cancelBatchCheck?.(),
+    openTradeUrl: (url) => window.electronAPI.valuableBases?.openTradeUrl?.(String(url || '')),
+    onBatchProgress: (callback) => window.electronAPI.onValuableBasesBatchProgress?.(callback) || (() => {})
   }
 } : mockApi
 
