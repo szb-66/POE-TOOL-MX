@@ -1,229 +1,253 @@
 <template>
   <div class="combat-page primary-page primary-page__scroll primary-page__content">
-    <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放战斗辅助，可先保存配置。" type="info" :closable="false" />
-    <el-card shadow="never" class="section-card combat-module" data-module="combat-settings">
-      <template #header>
-        <div class="module-header">
-          <div class="module-title">
-            <strong>战斗辅助配置</strong>
-            <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
-              <el-icon class="module-help" tabindex="0" aria-label="查看战斗辅助配置说明"><QuestionFilled /></el-icon>
-            </el-tooltip>
-            <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
-          </div>
-          <div class="module-action">
-            <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止</el-button>
-            <el-button v-else type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始</el-button>
-          </div>
-        </div>
-      </template>
+    <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
 
-      <div v-if="combatErrorMessage" class="module-error configuration-correction-alert">
-        <el-alert type="error" :title="combatErrorMessage" show-icon :closable="false" />
-        <el-button v-if="activeCorrectionIssue" type="warning" plain @click="openCombatCorrection(activeCorrectionAction, activeCorrectionFailure)">
-          重新配置
-        </el-button>
-      </div>
+    <el-tabs v-model="activeTab" class="combat-tabs">
+      <el-tab-pane name="potion">
+        <template #label>
+          <span class="tab-label">
+            <span>喝药</span>
+            <span v-if="combatStore.active" class="tab-dot" />
+          </span>
+        </template>
 
-      <div v-if="combatStore.active && config.autoPauseInSafeZone && combatStore.areaGate.warning" class="module-error">
-        <el-alert type="info" :title="combatStore.areaGate.warning" show-icon :closable="false" />
-      </div>
-
-      <div class="subsection-title">安全区保护</div>
-      <div class="safe-zone-row">
-        <el-switch v-model="config.autoPauseInSafeZone" />
-        <span class="safe-zone-label">进入安全区自动暂停</span>
-        <el-tooltip
-          content="进入城镇、藏身处、无怪中转区（君锋镇/黄金港/矿坑营地/圣域大厅等）或过图读条、断线时自动暂停按键，进入战斗地图（含兽园）后立即恢复；依赖 Client.txt 日志监听，日志未就绪时保持运行。"
-          placement="top"
-        >
-          <el-icon class="module-help" tabindex="0" aria-label="查看安全区自动暂停说明"><QuestionFilled /></el-icon>
-        </el-tooltip>
-        <el-tag v-if="config.autoPauseInSafeZone && areaGateBadgeText" size="small" :type="areaGateBadgeType">
-          {{ areaGateBadgeText }}
-        </el-tag>
-      </div>
-
-      <div class="subsection-title">频率保护</div>
-      <el-form inline class="frequency-form">
-        <el-form-item label="检测间隔">
-          <el-input-number v-model="config.potion.scanIntervalMs" :min="10" :step="10" />
-          <span class="unit">毫秒</span>
-        </el-form-item>
-        <el-form-item label="每秒最多触发">
-          <el-input-number v-model="config.potion.maxTriggersPerSecond" :min="1" :max="20" />
-          <span class="unit">次</span>
-        </el-form-item>
-        <el-form-item label="保护冷却">
-          <el-input-number v-model="config.potion.protectionCooldownMs" :min="1" :step="100" />
-          <span class="unit">毫秒</span>
-        </el-form-item>
-      </el-form>
-    </el-card>
-
-    <el-card shadow="never" class="section-card combat-module" data-module="passive-potion">
-      <template #header>
-        <div class="module-header">
-          <div class="module-title">
-            <strong>被动喝药</strong>
-            <el-tooltip content="通过生命与魔力球像素颜色自动触发药剂；开启对应药剂开关并启动上方战斗辅助后生效，仅在游戏窗口位于前台时检测，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
-              <el-icon class="module-help" tabindex="0" aria-label="查看被动喝药说明"><QuestionFilled /></el-icon>
-            </el-tooltip>
-          </div>
-        </div>
-      </template>
-
-      <el-row class="resource-grid app-grid" :gutter="16">
-        <el-col v-for="resource in resources" :key="resource.key" :xs="24" :md="12">
-          <el-card class="resource-card" shadow="never">
-            <template #header>
-              <div class="card-title">
-                <span>{{ resource.label }}</span>
-                <el-switch v-model="config.potion[resource.key].enabled" />
+        <el-card shadow="never" class="section-card combat-module" data-module="combat-settings">
+          <template #header>
+            <div class="module-header">
+              <div class="module-title">
+                <strong>喝药配置</strong>
+                <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+                <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
               </div>
-            </template>
+              <div class="module-action">
+                <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止</el-button>
+                <el-button v-else type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始</el-button>
+              </div>
+            </div>
+          </template>
 
-            <el-form label-width="120px" label-position="left">
-              <el-form-item label="检测坐标">
-                <div class="position-row">
-                  <CoordinateConfigurationField
-                    class="combat-coordinate-field"
-                    :model-value="config.potion[resource.key].point"
-                    :loading="pickingTarget === resource.key"
-                    :disabled="Boolean(pickingTarget) && pickingTarget !== resource.key"
-                    @update:model-value="config.potion[resource.key].point = $event"
-                    @pick="pickCoordinate(resource.key)"
-                  />
-                  <el-button :loading="samplingTarget === resource.key" @click="samplePixel(resource)">读取颜色</el-button>
-                </div>
-              </el-form-item>
-              <el-form-item :label="`${resource.channelLabel}阈值`">
-                <el-input-number v-model="config.potion[resource.key].threshold" :min="0" :max="255" />
-                <span class="hint">检测分量低于该值时触发</span>
-              </el-form-item>
-              <el-form-item label="触发按键">
-                <KeySequenceCapture v-model="config.potion[resource.key].keys" />
-              </el-form-item>
-              <el-form-item label="回复模式">
-                <el-radio-group v-model="config.potion[resource.key].recoveryMode">
-                  <el-radio-button label="duration">持续回复</el-radio-button>
-                  <el-radio-button label="instant">立即回复</el-radio-button>
-                </el-radio-group>
-                <span class="hint">瞬回药剂建议选立即回复</span>
-              </el-form-item>
-              <el-form-item
-                :label="config.potion[resource.key].recoveryMode === 'instant' ? '重复间隔' : '恢复冷却'"
-              >
-                <el-input-number
-                  v-if="config.potion[resource.key].recoveryMode === 'instant'"
-                  v-model="config.potion[resource.key].instantIntervalMs"
-                  :min="10"
-                  :step="10"
-                />
-                <el-input-number
-                  v-else
-                  v-model="config.potion[resource.key].recoveryCooldownMs"
-                  :min="1"
-                  :step="50"
-                />
-                <span class="unit">毫秒</span>
-              </el-form-item>
-              <el-form-item v-if="samples[resource.key]" label="采样结果">
-                <div class="sample-result-row">
-                  <el-tag :type="samples[resource.key].triggered ? 'danger' : 'success'">
-                    RGB({{ samples[resource.key].color.r }}, {{ samples[resource.key].color.g }}, {{ samples[resource.key].color.b }}) ·
-                    {{ resource.channelLabel }}={{ samples[resource.key].value }} ·
-                    {{ samples[resource.key].triggered ? '会触发' : '不会触发' }}
-                  </el-tag>
-                  <el-button
-                    v-if="suggestedSampleThreshold(resource.key) !== null"
-                    size="small"
-                    link
-                    type="primary"
-                    @click="applySuggestedThreshold(resource.key)"
+          <div v-if="combatErrorMessage" class="module-error configuration-correction-alert">
+            <el-alert type="error" :title="combatErrorMessage" show-icon :closable="false" />
+            <el-button v-if="activeCorrectionIssue" type="warning" plain @click="openCombatCorrection(activeCorrectionAction, activeCorrectionFailure)">
+              重新配置
+            </el-button>
+          </div>
+
+          <div v-if="combatStore.active && config.autoPauseInSafeZone && combatStore.areaGate.warning" class="module-error">
+            <el-alert type="info" :title="combatStore.areaGate.warning" show-icon :closable="false" />
+          </div>
+
+          <div class="subsection-title">安全区保护</div>
+          <div class="safe-zone-row">
+            <el-switch v-model="config.autoPauseInSafeZone" />
+            <span class="safe-zone-label">进入安全区自动暂停</span>
+            <el-tooltip
+              content="进入城镇、藏身处、无怪中转区（君锋镇/黄金港/矿坑营地/圣域大厅等）或过图读条、断线时自动暂停按键，进入战斗地图（含兽园）后立即恢复；依赖 Client.txt 日志监听，日志未就绪时保持运行。"
+              placement="top"
+            >
+              <el-icon class="module-help" tabindex="0" aria-label="查看安全区自动暂停说明"><QuestionFilled /></el-icon>
+            </el-tooltip>
+            <el-tag v-if="config.autoPauseInSafeZone && areaGateBadgeText" size="small" :type="areaGateBadgeType">
+              {{ areaGateBadgeText }}
+            </el-tag>
+          </div>
+
+          <div class="subsection-title">频率保护</div>
+          <el-form inline class="frequency-form">
+            <el-form-item label="检测间隔">
+              <el-input-number v-model="config.potion.scanIntervalMs" :min="10" :step="10" />
+              <span class="unit">毫秒</span>
+            </el-form-item>
+            <el-form-item label="每秒最多触发">
+              <el-input-number v-model="config.potion.maxTriggersPerSecond" :min="1" :max="20" />
+              <span class="unit">次</span>
+            </el-form-item>
+            <el-form-item label="保护冷却">
+              <el-input-number v-model="config.potion.protectionCooldownMs" :min="1" :step="100" />
+              <span class="unit">毫秒</span>
+            </el-form-item>
+          </el-form>
+        </el-card>
+
+        <el-card shadow="never" class="section-card combat-module" data-module="passive-potion">
+          <template #header>
+            <div class="module-header">
+              <div class="module-title">
+                <strong>被动喝药</strong>
+                <el-tooltip content="通过生命与魔力球像素颜色自动触发药剂；开启对应药剂开关并启动上方喝药配置后生效，仅在游戏窗口位于前台时检测，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看被动喝药说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+            </div>
+          </template>
+
+          <el-row class="resource-grid app-grid" :gutter="16">
+            <el-col v-for="resource in resources" :key="resource.key" :xs="24" :md="12">
+              <el-card class="resource-card" shadow="never">
+                <template #header>
+                  <div class="card-title">
+                    <span>{{ resource.label }}</span>
+                    <el-switch v-model="config.potion[resource.key].enabled" />
+                  </div>
+                </template>
+
+                <el-form label-width="120px" label-position="left">
+                  <el-form-item label="检测坐标">
+                    <div class="position-row">
+                      <CoordinateConfigurationField
+                        class="combat-coordinate-field"
+                        :model-value="config.potion[resource.key].point"
+                        :loading="pickingTarget === resource.key"
+                        :disabled="Boolean(pickingTarget) && pickingTarget !== resource.key"
+                        @update:model-value="config.potion[resource.key].point = $event"
+                        @pick="pickCoordinate(resource.key)"
+                      />
+                      <el-button :loading="samplingTarget === resource.key" @click="samplePixel(resource)">读取颜色</el-button>
+                    </div>
+                  </el-form-item>
+                  <el-form-item :label="`${resource.channelLabel}阈值`">
+                    <el-input-number v-model="config.potion[resource.key].threshold" :min="0" :max="255" />
+                    <span class="hint">检测分量低于该值时触发</span>
+                  </el-form-item>
+                  <el-form-item label="触发按键">
+                    <KeySequenceCapture v-model="config.potion[resource.key].keys" />
+                  </el-form-item>
+                  <el-form-item label="回复模式">
+                    <el-radio-group v-model="config.potion[resource.key].recoveryMode">
+                      <el-radio-button label="duration">持续回复</el-radio-button>
+                      <el-radio-button label="instant">立即回复</el-radio-button>
+                    </el-radio-group>
+                    <span class="hint">瞬回药剂建议选立即回复</span>
+                  </el-form-item>
+                  <el-form-item
+                    :label="config.potion[resource.key].recoveryMode === 'instant' ? '重复间隔' : '恢复冷却'"
                   >
-                    采用建议阈值 {{ suggestedSampleThreshold(resource.key) }}
-                  </el-button>
-                </div>
-              </el-form-item>
-            </el-form>
-          </el-card>
-        </el-col>
-      </el-row>
-    </el-card>
+                    <el-input-number
+                      v-if="config.potion[resource.key].recoveryMode === 'instant'"
+                      v-model="config.potion[resource.key].instantIntervalMs"
+                      :min="10"
+                      :step="10"
+                    />
+                    <el-input-number
+                      v-else
+                      v-model="config.potion[resource.key].recoveryCooldownMs"
+                      :min="1"
+                      :step="50"
+                    />
+                    <span class="unit">毫秒</span>
+                  </el-form-item>
+                  <el-form-item v-if="samples[resource.key]" label="采样结果">
+                    <div class="sample-result-row">
+                      <el-tag :type="samples[resource.key].triggered ? 'danger' : 'success'">
+                        RGB({{ samples[resource.key].color.r }}, {{ samples[resource.key].color.g }}, {{ samples[resource.key].color.b }}) ·
+                        {{ resource.channelLabel }}={{ samples[resource.key].value }} ·
+                        {{ samples[resource.key].triggered ? '会触发' : '不会触发' }}
+                      </el-tag>
+                      <el-button
+                        v-if="suggestedSampleThreshold(resource.key) !== null"
+                        size="small"
+                        link
+                        type="primary"
+                        @click="applySuggestedThreshold(resource.key)"
+                      >
+                        采用建议阈值 {{ suggestedSampleThreshold(resource.key) }}
+                      </el-button>
+                    </div>
+                  </el-form-item>
+                </el-form>
+              </el-card>
+            </el-col>
+          </el-row>
+        </el-card>
 
-    <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
-      <template #header>
-        <div class="module-header">
-          <div class="module-title">
-            <strong>主动喝药</strong>
-            <el-tooltip content="开启对应按键开关并启动上方战斗辅助后，按各自间隔循环发送按键；仅在游戏窗口位于前台时发送，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
-              <el-icon class="module-help" tabindex="0" aria-label="查看主动喝药说明"><QuestionFilled /></el-icon>
-            </el-tooltip>
-          </div>
-        </div>
-      </template>
+        <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
+          <template #header>
+            <div class="module-header">
+              <div class="module-title">
+                <strong>主动喝药</strong>
+                <el-tooltip content="开启对应按键开关并启动上方喝药配置后，按各自间隔循环发送按键；仅在游戏窗口位于前台时发送，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看主动喝药说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+            </div>
+          </template>
 
-      <div class="loop-list">
-        <div v-for="(item, index) in config.loop.items" :key="item.id" class="loop-row">
-          <el-switch v-model="item.enabled" />
-          <KeyCaptureInput v-model="item.key" mode="action" placeholder="选择按键" class="loop-key" />
-          <span class="unit">间隔</span>
-          <el-input-number v-model="item.intervalMs" :min="100" :step="100" />
-          <span class="unit">毫秒</span>
-          <el-button :icon="Delete" circle size="small" @click="removeLoopItem(index)" />
-        </div>
-        <div class="loop-add-row">
-          <el-button @click="addLoopItem">添加按键</el-button>
-        </div>
-      </div>
-    </el-card>
+          <div class="loop-list">
+            <div v-for="(item, index) in config.loop.items" :key="item.id" class="loop-row">
+              <el-switch v-model="item.enabled" />
+              <KeyCaptureInput v-model="item.key" mode="action" placeholder="选择按键" class="loop-key" />
+              <span class="unit">间隔</span>
+              <el-input-number v-model="item.intervalMs" :min="100" :step="100" />
+              <span class="unit">毫秒</span>
+              <el-button :icon="Delete" circle size="small" @click="removeLoopItem(index)" />
+            </div>
+            <div class="loop-add-row">
+              <el-button @click="addLoopItem">添加按键</el-button>
+            </div>
+          </div>
+        </el-card>
+      </el-tab-pane>
 
-    <el-card shadow="never" class="section-card combat-module" data-module="portal">
-      <template #header>
-        <div class="module-header">
-          <div class="module-title">
-            <strong>一键回城</strong>
-            <el-tooltip content="发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台时执行。" placement="top">
-              <el-icon class="module-help" tabindex="0" aria-label="查看一键回城说明"><QuestionFilled /></el-icon>
-            </el-tooltip>
+      <el-tab-pane label="回城" name="portal">
+        <el-card shadow="never" class="section-card combat-module" data-module="portal">
+          <template #header>
+            <div class="module-header">
+              <div class="module-title">
+                <strong>一键回城</strong>
+                <el-tooltip content="发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台时执行。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看一键回城说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="module-action">
+                <el-button type="primary" :disabled="!combatInputEnabled" @click="executePortalAssist">执行回城</el-button>
+              </div>
+            </div>
+          </template>
+          <div v-if="combatStore.portalLastError" class="module-error configuration-correction-alert">
+            <el-alert type="error" :title="combatStore.portalLastError" show-icon :closable="false" />
+            <el-button v-if="portalCorrectionIssue" type="warning" plain @click="openCombatCorrection(CONFIGURATION_ACTIONS.portal, combatStore.portalLastFailure)">
+              重新配置
+            </el-button>
           </div>
-          <div class="module-action">
-            <el-button type="primary" :disabled="!combatInputEnabled" @click="executePortalAssist">执行回城</el-button>
-          </div>
-        </div>
-      </template>
-      <div v-if="combatStore.portalLastError" class="module-error configuration-correction-alert">
-        <el-alert type="error" :title="combatStore.portalLastError" show-icon :closable="false" />
-        <el-button v-if="portalCorrectionIssue" type="warning" plain @click="openCombatCorrection(CONFIGURATION_ACTIONS.portal, combatStore.portalLastFailure)">
-          重新配置
-        </el-button>
-      </div>
-      <el-form label-width="150px" label-position="left">
-        <el-form-item label="全局触发快捷键">
-          <KeyCaptureInput :model-value="shortcuts.portal" @change="saveShortcut('portal', $event)" />
-        </el-form-item>
-        <el-form-item label="游戏内开启传送门键">
-          <KeyCaptureInput v-model="config.portal.openKey" mode="action" class="short-input" />
-        </el-form-item>
-        <el-form-item label="传送门点击位置">
-          <div class="position-row">
-            <CoordinateConfigurationField
-              class="combat-coordinate-field"
-              :model-value="config.portal.clickPoint"
-              :loading="pickingTarget === 'portal'"
-              :disabled="Boolean(pickingTarget) && pickingTarget !== 'portal'"
-              @update:model-value="config.portal.clickPoint = $event"
-              @pick="pickCoordinate('portal')"
-            />
-          </div>
-        </el-form-item>
-        <el-form-item label="开启后等待">
-          <el-input-number v-model="config.portal.waitMs" :min="0" :step="100" />
-          <span class="unit">毫秒后点击传送门</span>
-        </el-form-item>
-      </el-form>
-    </el-card>
+          <el-form label-width="150px" label-position="left">
+            <el-form-item label="全局触发快捷键">
+              <KeyCaptureInput :model-value="shortcuts.portal" @change="saveShortcut('portal', $event)" />
+            </el-form-item>
+            <el-form-item label="游戏内开启传送门键">
+              <KeyCaptureInput v-model="config.portal.openKey" mode="action" class="short-input" />
+            </el-form-item>
+            <el-form-item label="传送门点击位置">
+              <div class="position-row">
+                <CoordinateConfigurationField
+                  class="combat-coordinate-field"
+                  :model-value="config.portal.clickPoint"
+                  :loading="pickingTarget === 'portal'"
+                  :disabled="Boolean(pickingTarget) && pickingTarget !== 'portal'"
+                  @update:model-value="config.portal.clickPoint = $event"
+                  @pick="pickCoordinate('portal')"
+                />
+              </div>
+            </el-form-item>
+            <el-form-item label="开启后等待">
+              <el-input-number v-model="config.portal.waitMs" :min="0" :step="100" />
+              <span class="unit">毫秒后点击传送门</span>
+            </el-form-item>
+          </el-form>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane name="mechanic">
+        <template #label>
+          <span class="tab-label">
+            <span>玩法洗词</span>
+            <span v-if="mechanicRollerStore.running" class="tab-dot" />
+          </span>
+        </template>
+        <MapMechanicRollerTab :input-enabled="combatInputEnabled" />
+      </el-tab-pane>
+    </el-tabs>
 
     <PageHelpDrawer :topics="helpTopics" />
   </div>
@@ -231,13 +255,16 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Delete, QuestionFilled } from '@element-plus/icons-vue'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useCombatStore } from '@/stores/combat'
+import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { electronApi } from '@/api/electron'
+import MapMechanicRollerTab from './MapMechanicRollerTab.vue'
 import { canUseGameInput } from '@/utils/serverContext.js'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
@@ -259,10 +286,20 @@ import {
   syncRunningCombatAssist
 } from '@/utils/combatService'
 
+const route = useRoute()
 const settingsStore = useSettingsStore()
 const combatInputEnabled = canUseGameInput('combat')
 const combatStore = useCombatStore()
+const mechanicRollerStore = useMapMechanicRollerStore()
 const helpTopics = moduleHelpTopicsById('combat')
+const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
+const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
+
+watch(() => route.query?.tab, (nextTab) => {
+  const normalized = String(nextTab || '')
+  if (VALID_TABS.has(normalized)) activeTab.value = normalized
+})
+
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const pickingTarget = ref('')
@@ -496,6 +533,27 @@ async function saveShortcut(key, value) {
   overflow-y: auto;
   padding: 20px;
   background: var(--bg-secondary);
+}
+
+.server-alert {
+  margin-bottom: 14px;
+}
+
+.combat-tabs :deep(.el-tabs__header) {
+  margin-bottom: 16px;
+}
+
+.tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-success);
 }
 
 .module-header, .module-title, .card-title, .module-action, .position-row, .safe-zone-row {

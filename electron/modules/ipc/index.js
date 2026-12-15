@@ -65,7 +65,7 @@ export function registerIpcHandlers(dependencies) {
     }
   })
   registerBagHandlers(python, window, fileWatcher, { interfaceDetection, automationLock, loadingFeedback, mapTracker, localizationRuntime: dependencies.localizationRuntime, templateDir: dependencies.templateDir })
-  registerCombatHandlers(python, window, fileWatcher, { clientEvents })
+  registerCombatHandlers(python, window, fileWatcher, { clientEvents, automationLock })
   const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum, getMainWindow })
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop })
   if (faustus) registerFaustusHandlers(faustus, window, getMainWindow)

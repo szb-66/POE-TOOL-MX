@@ -12,6 +12,7 @@ export const ELEVATED_OPERATION_IDS = Object.freeze([
   'crafting.items',
   'crafting.maps',
   'combat.assist',
+  'combat.mechanic-roll',
   'bag.auto-stash',
   'chaos-recipe.pickup',
   'stash-tabs.select',

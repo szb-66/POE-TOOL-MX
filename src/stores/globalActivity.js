@@ -134,8 +134,19 @@ export function collectActiveTasks(sources = {}) {
     if (combat.loopRunning) parts.push('主动循环')
     tasks.push({
       id: 'combat',
-      label: '战斗辅助',
+      label: '刷图喝药',
       detail: parts.join(' + '),
+      route: '/combat',
+      activeInput: true
+    })
+  }
+
+  const mechanicRoller = sources.mapMechanicRoller
+  if (mechanicRoller?.running) {
+    tasks.push({
+      id: 'map-mechanic-roller',
+      label: '玩法洗词',
+      detail: `已操作 ${Number(mechanicRoller.operations) || 0} / ${Number(mechanicRoller.maxOperations) || 100} 次`,
       route: '/combat',
       activeInput: true
     })

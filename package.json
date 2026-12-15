@@ -90,11 +90,13 @@
       "LICENSE.md",
       "THIRD_PARTY_NOTICES.md",
       "src/assets/scripts/sanctum_*.py",
+      "src/assets/scripts/map_mechanic_*.py",
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
       "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
-      "src/assets/images/sanctum-calibration/**/*"
+      "src/assets/images/sanctum-calibration/**/*",
+      "electron/assets/map-mechanic-currency/**/*"
     ],
     "extraResources": [
       {
@@ -175,6 +177,18 @@
         "to": "combat_assist_template.py"
       },
       {
+        "from": "src/assets/scripts/map_mechanic_roller.py",
+        "to": "map_mechanic_roller.py"
+      },
+      {
+        "from": "src/assets/scripts/map_mechanic_vision.py",
+        "to": "map_mechanic_vision.py"
+      },
+      {
+        "from": "electron/assets/map-mechanic-currency",
+        "to": "map-mechanic-currency"
+      },
+      {
         "from": "src/assets/scripts/price_copy_helper.py",
         "to": "price_copy_helper.py"
       },
@@ -220,12 +234,14 @@
     },
     "asarUnpack": [
       "src/assets/scripts/sanctum_*.py",
+      "src/assets/scripts/map_mechanic_*.py",
       "src/assets/scripts/interface_titles.py",
       "src/assets/scripts/foreground_watcher.py",
       "src/assets/scripts/chart_mods_probe.py",
       "src/assets/scripts/poe_runtime_common.py",
       "src/assets/images/sanctum-calibration/**/*",
       "electron/assets/sanctum/currency/**/*",
+      "electron/assets/map-mechanic-currency/**/*",
       "electron/modules/pobAdvisor/host/**/*",
       "electron/modules/pobAdvisor/lua/**/*"
     ]

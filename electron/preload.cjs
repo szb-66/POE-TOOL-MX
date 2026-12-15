@@ -611,6 +611,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sampleCombatPixel: (payload) => ipcRenderer.invoke('combat-sample-pixel', payload),
   executePortalAssist: (payload) => ipcRenderer.invoke('combat-execute-portal', payload),
   stopPortalAssist: () => ipcRenderer.invoke('combat-stop-portal'),
+  startMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-start', payload),
+  stopMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-stop'),
+  probeMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-probe', payload),
+  getMechanicRollerStatus: () => ipcRenderer.invoke('combat-mechanic-roll-status'),
+  onMechanicRollerStatus: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('combat-mechanic-roll-status', listener)
+    return () => ipcRenderer.removeListener('combat-mechanic-roll-status', listener)
+  },
   onCombatStatus: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('combat-status', listener)

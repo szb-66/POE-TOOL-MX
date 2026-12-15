@@ -3,6 +3,7 @@ import { useBagStore } from '@/stores/bag.js'
 import { useBatchCraftingStore } from '@/stores/batchCrafting.js'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe.js'
 import { useCombatStore } from '@/stores/combat.js'
+import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { useJunfengStore } from '@/stores/junfeng.js'
 import { usePriceCheckStore } from '@/stores/priceCheck.js'
@@ -15,6 +16,7 @@ import { useMapTrackerStore } from '@/stores/mapTracker.js'
 import { disposeBagAutomation, initBagAutomation, suspendNormalBagRuntime } from '@/utils/bagService.js'
 import { initAllflameReceiverAutomation, suspendAllflameReceiver } from '@/domains/puzzle/allflameReceiverService.js'
 import { disposeCombatAssist, initCombatAssist, stopCombatAssist } from '@/utils/combatService.js'
+import { disposeMapMechanicRoller, initMapMechanicRoller, stopMapMechanicRoller } from '@/utils/mapMechanicRollerService.js'
 import { updateShortcuts } from '@/utils/scriptService.js'
 import { registerFeatureRuntimeAdapter, setFeatureShortcutSynchronizer } from './featureRuntime.js'
 import { reportFeatureStartupEvent } from '@/utils/startupReporter.js'
@@ -37,6 +39,7 @@ export function installFeatureRuntime({ router }) {
   const stashStore = useStashPickupStore()
   const junfengStore = useJunfengStore()
   const combatStore = useCombatStore()
+  const mechanicRollerStore = useMapMechanicRollerStore()
   const storyStore = useStoryStore()
   const chaosStore = useChaosRecipeStore()
   const priceStore = usePriceCheckStore()
@@ -119,7 +122,7 @@ export function installFeatureRuntime({ router }) {
     const failure = results.find(result => !successful(result))
     return failure || { success: true }
   }
-  async function attachCombat() { await initCombatAssist(); return { success: true } }
+  async function attachCombat() { await Promise.all([initCombatAssist(), initMapMechanicRoller()]); return { success: true } }
   async function attachRecipe() {
     if (!featureDisposers.has('recipe')) setFeatureDisposer('recipe', chaosStore.listenAutomation())
     return chaosStore.initializeRuntime({ preserveEnabledOnFailure: true })
@@ -164,8 +167,19 @@ export function installFeatureRuntime({ router }) {
       resume: attachBag
     },
     combat: {
-      isBusy: () => combatStore.running || combatStore.loopRunning,
-      suspend: async () => { const result = await collectResults([() => stopCombatAssist({ persist: false, silent: true }), () => electronApi.combat.stopPortal()]); if (result.success) disposeCombatAssist(); return result },
+      isBusy: () => combatStore.running || combatStore.loopRunning || mechanicRollerStore.running,
+      suspend: async () => {
+        const result = await collectResults([
+          () => stopCombatAssist({ persist: false, silent: true }),
+          () => electronApi.combat.stopPortal(),
+          () => stopMapMechanicRoller({ silent: true })
+        ])
+        if (result.success) {
+          disposeCombatAssist()
+          disposeMapMechanicRoller()
+        }
+        return result
+      },
       resume: attachCombat
     },
     story: { isBusy: () => false, suspend: () => storyStore.hideOverlay(), resume: async () => ({ success: true }) },
@@ -224,6 +238,7 @@ export function installFeatureRuntime({ router }) {
     bagListenerConsumers.clear()
     disposeBagAutomation()
     disposeCombatAssist()
+    disposeMapMechanicRoller()
     junfengListenerDispose?.()
     junfengListenerDispose = null
     adapterDisposers.splice(0).forEach(remove => remove())

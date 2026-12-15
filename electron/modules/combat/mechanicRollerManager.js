@@ -1,0 +1,497 @@
+/** 地图内特殊玩法自动洗词条主进程管理器：常驻 RapidOCR worker + 全局互斥锁 + UAC 提权代理 + 急停。 */
+
+import { spawn as defaultSpawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  getActiveMechanicPreset,
+  normalizeMechanicRollerConfig,
+  validateMechanicPreset
+} from '../../../shared/mapMechanicRoller.js'
+import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import { spawnOperationProcess as defaultSpawnOperation } from '../elevatedAutomation/index.js'
+import { stopPythonProcess as defaultStopPythonProcess } from '../python/process.js'
+import { createEventLineParser } from '../python/pythonEventProcess.js'
+
+const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+const LOCK_OWNER = 'map-mechanic-roller'
+const WORKER_READY_TIMEOUT_MS = 25000
+const PROBE_TIMEOUT_MS = 18000
+const STOP_GRACE_MS = 1800
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function isAlive(proc) {
+  return Boolean(proc && !proc.killed && proc.exitCode === null)
+}
+
+export function resolveMechanicRollerScriptPath({ isPackaged = false, resourcesPath = '', appPath = '' } = {}) {
+  const candidates = isPackaged
+    ? [
+        path.join(resourcesPath || '', 'map_mechanic_roller.py'),
+        path.join(resourcesPath || '', 'app.asar.unpacked', 'src', 'assets', 'scripts', 'map_mechanic_roller.py')
+      ]
+    : [
+        path.resolve(moduleDir, '../../../src/assets/scripts/map_mechanic_roller.py'),
+        ...(appPath ? [path.join(appPath, 'src/assets/scripts/map_mechanic_roller.py')] : [])
+      ]
+  const found = candidates.find(candidate => candidate && fs.existsSync(candidate))
+  if (!found) throw new Error('玩法洗词脚本不存在')
+  return found
+}
+
+export class MapMechanicRollerManager {
+  constructor({
+    python,
+    automationLock = null,
+    onStatus = () => {},
+    resolveScriptPath = resolveMechanicRollerScriptPath,
+    spawnOperation = defaultSpawnOperation,
+    fallbackSpawn = defaultSpawn,
+    stopProcess = defaultStopPythonProcess,
+    appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
+  } = {}) {
+    this.python = python
+    this.automationLock = automationLock
+    this.onStatus = onStatus
+    this.resolveScriptPath = resolveScriptPath
+    this.spawnOperation = spawnOperation
+    this.fallbackSpawn = fallbackSpawn
+    this.stopProcess = stopProcess
+    this.appInfo = appInfo
+
+    this.worker = null
+    this.workerReady = false
+    this.workerReadyPromise = null
+    this.resolveWorkerReady = null
+    this.rejectWorkerReady = null
+
+    this.status = 'idle' // idle | starting | running | stopping
+    this.operations = 0
+    this.maxOperations = 100
+    this.lastStopCode = ''
+    this.lastStopReason = ''
+    this.lastError = ''
+    this.lastObservation = null
+    this.lastDecision = null
+    this.pendingProbes = new Map()
+    this.stopWaiters = []
+    this.lockHeld = false
+  }
+
+  getStatus() {
+    return {
+      status: this.status,
+      running: this.status === 'running' || this.status === 'starting',
+      workerReady: this.workerReady && isAlive(this.worker),
+      processId: isAlive(this.worker) ? this.worker.pid : null,
+      operations: this.operations,
+      maxOperations: this.maxOperations,
+      lastStopCode: this.lastStopCode,
+      lastStopReason: this.lastStopReason,
+      lastError: this.lastError,
+      lastObservation: this.lastObservation,
+      lastDecision: this.lastDecision
+    }
+  }
+
+  _emitStatus(extra = {}) {
+    try {
+      this.onStatus({ ...this.getStatus(), ...extra })
+    } catch {
+      // 渲染层状态推送失败不阻断主进程流程
+    }
+  }
+
+  _releaseLock() {
+    if (!this.lockHeld) return
+    this.lockHeld = false
+    try {
+      this.automationLock?.release?.(LOCK_OWNER)
+    } catch {
+      // 忽略释放异常
+    }
+  }
+
+  _resolveStopWaiters() {
+    const waiters = this.stopWaiters.splice(0, this.stopWaiters.length)
+    for (const resolve of waiters) resolve()
+  }
+
+  _writeCommand(payload) {
+    if (!isAlive(this.worker) || !this.worker.stdin || this.worker.stdin.destroyed) {
+      throw new Error('玩法洗词工作进程未就绪')
+    }
+    const line = `${JSON.stringify(payload)}\n`
+    this.worker.stdin.write(line, 'utf8')
+  }
+
+  async ensureWorker() {
+    if (isAlive(this.worker) && this.workerReady) return this.worker
+    if (this.workerReadyPromise) {
+      await this.workerReadyPromise
+      return this.worker
+    }
+
+    const pythonPath = this.python?.detectPythonPath?.()
+    if (!pythonPath) throw new Error('未找到 Python 可执行文件')
+    const scriptPath = this.resolveScriptPath(this.appInfo())
+
+    this.workerReady = false
+    this.workerReadyPromise = new Promise((resolve, reject) => {
+      this.resolveWorkerReady = resolve
+      this.rejectWorkerReady = reject
+    })
+
+    const child = this.spawnOperation({
+      operationId: 'combat.mechanic-roll',
+      pythonPath,
+      scriptPath,
+      args: ['--mode', 'worker'],
+      cwd: path.dirname(scriptPath),
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUNBUFFERED: '1',
+        OC_DISABLE_DOT_ACCESS_WARNING: '1'
+      },
+      stdin: 'pipe',
+      fallbackSpawn: this.fallbackSpawn
+    })
+    this.worker = child
+
+    const readyTimer = setTimeout(() => {
+      if (!this.workerReady) {
+        const err = new Error('玩法洗词引擎初始化超时（RapidOCR 启动超时）')
+        this.rejectWorkerReady?.(err)
+        this._resetWorkerState()
+        void this._killWorker(child)
+      }
+    }, WORKER_READY_TIMEOUT_MS)
+    readyTimer.unref?.()
+
+    const parseOutput = createEventLineParser(
+      event => this._handleWorkerEvent(event, readyTimer),
+      () => {}
+    )
+    child.stdout?.on('data', parseOutput)
+    child.stderr?.on('data', chunk => {
+      const text = String(chunk || '').trim()
+      // 忽略 RapidOCR INFO 日志，仅记录真实异常
+      if (text && !/^\[INFO\]/m.test(text) && /Traceback|Error|Exception/i.test(text)) {
+        this.lastError = text.slice(0, 400)
+      }
+    })
+    child.on('error', error => {
+      clearTimeout(readyTimer)
+      this._handleWorkerExit(child, -1, error?.message || '玩法洗词进程启动失败')
+    })
+    child.on('close', code => {
+      clearTimeout(readyTimer)
+      parseOutput.flush()
+      this._handleWorkerExit(child, code, '')
+    })
+
+    try {
+      await this.workerReadyPromise
+    } finally {
+      clearTimeout(readyTimer)
+    }
+    return this.worker
+  }
+
+  _resetWorkerState() {
+    this.workerReady = false
+    this.workerReadyPromise = null
+    this.resolveWorkerReady = null
+    this.rejectWorkerReady = null
+  }
+
+  async _killWorker(target) {
+    if (!target || !isAlive(target)) return true
+    try {
+      return await this.stopProcess(target, {
+        killTree: pid => this.python?.killPythonProcessTree?.(pid)
+      })
+    } catch {
+      try { target.kill() } catch { /* ignore */ }
+      return !isAlive(target)
+    }
+  }
+
+  _handleWorkerEvent(event = {}, readyTimer = null) {
+    const kind = String(event.event || '')
+    if (kind === 'ready') {
+      if (readyTimer) clearTimeout(readyTimer)
+      this.workerReady = true
+      this.resolveWorkerReady?.(true)
+      this.resolveWorkerReady = null
+      this.rejectWorkerReady = null
+      this._emitStatus({ event: 'ready' })
+      return
+    }
+    if (kind === 'probe_result') {
+      const reqId = String(event.requestId || '')
+      const waiter = this.pendingProbes.get(reqId)
+      if (event.observation) this.lastObservation = event.observation
+      if (event.decision) this.lastDecision = event.decision
+      if (waiter) {
+        this.pendingProbes.delete(reqId)
+        clearTimeout(waiter.timer)
+        waiter.resolve(event)
+      }
+      this._emitStatus({ event: 'probe_result' })
+      return
+    }
+    if (kind === 'started') {
+      this.status = 'running'
+      this.operations = 0
+      if (Number.isFinite(Number(event.maxOperations))) this.maxOperations = Number(event.maxOperations)
+      this.lastStopCode = ''
+      this.lastStopReason = ''
+      this.lastError = ''
+      this._emitStatus({ event: 'started' })
+      return
+    }
+    if (kind === 'progress') {
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (event.observation) this.lastObservation = event.observation
+      if (event.decision) this.lastDecision = event.decision
+      this._emitStatus({ event: 'progress', message: event.message || '' })
+      return
+    }
+    if (kind === 'clicked') {
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      this._emitStatus({
+        event: 'clicked',
+        currency: event.currency || '',
+        currencyName: event.currencyName || ''
+      })
+      return
+    }
+    if (kind === 'error') {
+      this.lastError = String(event.error || '玩法洗词执行错误')
+      this._emitStatus({ event: 'error', error: this.lastError })
+      return
+    }
+    if (kind === 'stopped') {
+      this.status = 'idle'
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      this.lastStopCode = String(event.stopCode || '')
+      this.lastStopReason = String(event.reason || '')
+      if (event.observation) this.lastObservation = event.observation
+      this._releaseLock()
+      this._resolveStopWaiters()
+      this._emitStatus({ event: 'stopped' })
+    }
+  }
+
+  _handleWorkerExit(child, code, errorMessage) {
+    if (this.worker === child) this.worker = null
+    const wasReady = this.workerReady
+    const rejectReady = this.rejectWorkerReady
+    this._resetWorkerState()
+
+    if (!wasReady && rejectReady) {
+      rejectReady(new Error(errorMessage || `玩法洗词工作进程异常退出（code=${code}）`))
+    }
+
+    for (const [reqId, waiter] of this.pendingProbes.entries()) {
+      clearTimeout(waiter.timer)
+      waiter.resolve({ success: false, error: errorMessage || '工作进程已退出' })
+      this.pendingProbes.delete(reqId)
+    }
+
+    const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
+    this.status = 'idle'
+    this._releaseLock()
+    this._resolveStopWaiters()
+    if (wasRunning) {
+      if (!this.lastStopReason) {
+        this.lastStopCode = errorMessage ? 'runtime_error' : 'process_exited'
+        this.lastStopReason = errorMessage || '玩法洗词进程已停止'
+      }
+      this._emitStatus({ event: 'stopped', code })
+    }
+  }
+
+  _buildPythonConfig(payload = {}) {
+    const normalized = normalizeMechanicRollerConfig(payload.config || {})
+    const preset = payload.preset ? payload.preset : getActiveMechanicPreset(normalized)
+    const validation = validateMechanicPreset(preset)
+    if (!validation.isValid) {
+      throw new Error(validation.errors[0] || '玩法洗词规则配置无效')
+    }
+    const timing = pythonAutomationTiming(payload.automationTiming)
+    return {
+      preset,
+      maxOperations: normalized.maxOperations,
+      stopOnMouseMove: normalized.stopOnMouseMove,
+      mouseMoveThresholdPx: normalized.mouseMoveThresholdPx,
+      afterClickDelayMs: normalized.afterClickDelayMs,
+      maxNotFoundRounds: normalized.maxNotFoundRounds,
+      maxStagnantRounds: normalized.maxStagnantRounds,
+      playSoundOnStop: normalized.playSoundOnStop,
+      ...timing
+    }
+  }
+
+  async start(payload = {}) {
+    if (!isPlainObject(payload)) {
+      return { success: false, error: '玩法洗词参数无效' }
+    }
+    if (this.status === 'running' || this.status === 'starting') {
+      return { success: false, busy: true, error: '玩法洗词已在运行中' }
+    }
+
+    let pythonConfig
+    try {
+      pythonConfig = this._buildPythonConfig(payload)
+    } catch (error) {
+      return { success: false, error: error.message }
+    }
+
+    if (this.automationLock) {
+      const lock = this.automationLock.acquire(LOCK_OWNER)
+      if (!lock.success) {
+        return { success: false, busy: true, error: lock.error || '另一项自动化正在运行' }
+      }
+      this.lockHeld = true
+    }
+
+    this.status = 'starting'
+    this.operations = 0
+    this.maxOperations = pythonConfig.maxOperations
+    this.lastStopCode = ''
+    this.lastStopReason = ''
+    this.lastError = ''
+    this._emitStatus({ event: 'starting' })
+
+    try {
+      await this.ensureWorker()
+      this._writeCommand({
+        cmd: 'roll',
+        requestId: randomUUID(),
+        config: pythonConfig
+      })
+      return { success: true, status: this.getStatus() }
+    } catch (error) {
+      this.status = 'idle'
+      this.lastError = error.message || '启动玩法洗词失败'
+      this.lastStopCode = 'start_failed'
+      this.lastStopReason = this.lastError
+      this._releaseLock()
+      this._emitStatus({ event: 'error', error: this.lastError })
+      return { success: false, error: this.lastError }
+    }
+  }
+
+  async probe(payload = {}) {
+    if (this.status === 'running' || this.status === 'starting') {
+      return { success: false, busy: true, error: '玩法洗词正在运行中，请先停止后再单次识别' }
+    }
+    const normalized = normalizeMechanicRollerConfig(payload?.config || {})
+    const preset = payload?.preset || getActiveMechanicPreset(normalized) || {}
+    try {
+      await this.ensureWorker()
+      const requestId = randomUUID()
+      return await new Promise(resolve => {
+        const timer = setTimeout(() => {
+          this.pendingProbes.delete(requestId)
+          resolve({ success: false, error: '单次识别超时' })
+        }, PROBE_TIMEOUT_MS)
+        timer.unref?.()
+        this.pendingProbes.set(requestId, { resolve, timer })
+        try {
+          this._writeCommand({
+            cmd: 'probe',
+            requestId,
+            config: { preset }
+          })
+        } catch (writeErr) {
+          clearTimeout(timer)
+          this.pendingProbes.delete(requestId)
+          resolve({ success: false, error: writeErr.message })
+        }
+      })
+    } catch (error) {
+      return { success: false, error: error.message || '单次识别失败' }
+    }
+  }
+
+  async stop(_reason = 'user') {
+    const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
+    if (!wasActive) {
+      this._releaseLock()
+      return { success: true, stopped: false, alreadyStopped: true }
+    }
+
+    this.status = 'stopping'
+    const stoppedPromise = new Promise(resolve => {
+      this.stopWaiters.push(resolve)
+    })
+
+    if (isAlive(this.worker)) {
+      try {
+        this._writeCommand({ cmd: 'stop', requestId: randomUUID() })
+      } catch {
+        // 管道异常则直接走强杀
+      }
+    }
+
+    const timedOut = await Promise.race([
+      stoppedPromise.then(() => false),
+      new Promise(resolve => {
+        const timer = setTimeout(() => resolve(true), STOP_GRACE_MS)
+        timer.unref?.()
+      })
+    ])
+
+    if (timedOut && isAlive(this.worker)) {
+      const target = this.worker
+      await this._killWorker(target)
+      this.worker = null
+      this._resetWorkerState()
+    }
+
+    this.status = 'idle'
+    if (!this.lastStopReason) {
+      this.lastStopCode = 'user_stopped'
+      this.lastStopReason = '已停止'
+    }
+    this._releaseLock()
+    this._resolveStopWaiters()
+    this._emitStatus({ event: 'stopped' })
+    return { success: true, stopped: true }
+  }
+
+  async emergencyStop(reason = 'shortcut') {
+    return this.stop(reason)
+  }
+
+  async cleanup() {
+    await this.stop('shutdown')
+    if (isAlive(this.worker)) {
+      const target = this.worker
+      try {
+        this._writeCommand({ cmd: 'shutdown' })
+      } catch {
+        // ignore
+      }
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 250)
+        timer.unref?.()
+      })
+      if (isAlive(target)) {
+        await this._killWorker(target)
+      }
+      this.worker = null
+      this._resetWorkerState()
+    }
+    this._releaseLock()
+  }
+}

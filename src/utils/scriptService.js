@@ -14,6 +14,7 @@ import { useSettingsStore } from '../domains/settings/settingsStore'
 import { useScriptStore } from '../stores/script'
 import { ElMessage } from 'element-plus'
 import { executePortalAssist } from './combatService.js'
+import { probeMapMechanicCard, toggleMapMechanicRoller } from './mapMechanicRollerService.js'
 import { useStoryStore } from '../stores/story'
 import { useStoryTimerStore } from '../stores/storyTimer'
 import { validateShortcuts } from './shortcutValidator.js'
@@ -136,6 +137,8 @@ export async function initShortcuts() {
         mapStart: startMapRolling,
         end: emergencyStopAll,
         portal: executePortalAssist,
+        mechanicRollStart: toggleMapMechanicRoller,
+        mechanicRollProbe: probeMapMechanicCard,
         storyPrevious: () => useStoryStore().previous(),
         storyNext: () => useStoryStore().next(),
         storyTimerToggle: () => {

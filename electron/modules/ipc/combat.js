@@ -16,6 +16,7 @@ import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shar
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
+import { MapMechanicRollerManager } from '../combat/mechanicRollerManager.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTO_PAUSE_START_WAIT_MS = 800
@@ -39,6 +40,7 @@ let latestLoopConfig = null
 let latestAutomationTiming = pythonAutomationTiming()
 let autoPauseInSafeZone = true
 let latestAreaGate = createDefaultCombatAreaGate()
+let mechanicRollerManager = null
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -228,6 +230,11 @@ export function stopPortalAutomation() {
   )
 }
 
+export function stopMechanicRollerAutomation(reason = 'shortcut') {
+  if (!mechanicRollerManager) return Promise.resolve({ success: true, stopped: false, alreadyStopped: true })
+  return mechanicRollerManager.emergencyStop(reason)
+}
+
 export function updateCombatAutomationTiming(value = {}) {
   const normalized = normalizeAutomationTiming(value)
   const candidate = pythonAutomationTiming(normalized)
@@ -342,7 +349,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -350,6 +357,23 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     syncAreaGate()
   }) || null
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
+  mechanicRollerManager = typeof MapMechanicRollerManager === 'function'
+    ? new MapMechanicRollerManager({
+        python,
+        automationLock,
+        onStatus: payload => {
+          const mainWindow = window?.getMainWindow?.()
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('combat-mechanic-roll-status', payload)
+          }
+        },
+        appInfo: () => ({
+          isPackaged: Boolean(app?.isPackaged),
+          resourcesPath: process.resourcesPath || '',
+          appPath: typeof app?.getAppPath === 'function' ? app.getAppPath() : ''
+        })
+      })
+    : null
 
   ipcMain.handle('combat-start-potion', async (_event, payload) => {
     if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
@@ -593,16 +617,44 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-stop-portal', async () => stopPortalAutomation())
+
+  ipcMain.handle('combat-mechanic-roll-start', async (_event, payload) => {
+    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
+    return mechanicRollerManager.start(payload)
+  })
+
+  ipcMain.handle('combat-mechanic-roll-stop', async () => {
+    if (!mechanicRollerManager) return { success: true, stopped: false, alreadyStopped: true }
+    return mechanicRollerManager.stop('user')
+  })
+
+  ipcMain.handle('combat-mechanic-roll-probe', async (_event, payload) => {
+    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
+    return mechanicRollerManager.probe(payload)
+  })
+
+  ipcMain.handle('combat-mechanic-roll-status', async () => {
+    if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0, maxOperations: 100 }
+    return mechanicRollerManager.getStatus()
+  })
 }
 
 export async function cleanupCombatProcesses() {
   unsubscribeClientEvents?.()
   unsubscribeClientEvents = null
+  const tasks = []
+  if (mechanicRollerManager) {
+    const target = mechanicRollerManager
+    mechanicRollerManager = null
+    tasks.push(target.cleanup())
+  }
   const processes = [potionProcess, loopProcess, portalProcess].filter(isAlive)
-  if (!processes.length) return
-  await Promise.all([
-    stopPotionAutomation(),
-    stopLoopAutomation(),
-    stopPortalAutomation()
-  ])
+  if (processes.length) {
+    tasks.push(
+      stopPotionAutomation(),
+      stopLoopAutomation(),
+      stopPortalAutomation()
+    )
+  }
+  if (tasks.length) await Promise.all(tasks)
 }

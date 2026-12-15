@@ -885,6 +885,11 @@ const mockApi = {
     updateLoopConfig: (config) => Promise.resolve({ success: true, config, revision: 1, running: false }),
     samplePixel: () => Promise.reject(new Error('非 Electron 环境')),
     executePortal: () => Promise.reject(new Error('非 Electron 环境')),
+    startMechanicRoller: () => Promise.resolve({ success: false, error: '玩法洗词仅支持 Electron 桌面客户端' }),
+    stopMechanicRoller: () => Promise.resolve({ success: true, stopped: false }),
+    probeMechanicRoller: () => Promise.resolve({ success: false, error: '单次识别仅支持 Electron 桌面客户端' }),
+    getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, operations: 0, maxOperations: 100 }),
+    onMechanicRollerStatus: () => () => {},
     onStatus: () => () => {}
   },
   storyOverlay: {
@@ -1348,6 +1353,11 @@ export const electronApi = isElectron ? {
     samplePixel: (payload) => window.electronAPI.sampleCombatPixel?.(payload),
     executePortal: (payload) => window.electronAPI.executePortalAssist?.(craftingIpcPayload(payload)),
     stopPortal: () => window.electronAPI.stopPortalAssist?.(),
+    startMechanicRoller: (payload) => window.electronAPI.startMechanicRoller?.(craftingIpcPayload(payload)),
+    stopMechanicRoller: () => window.electronAPI.stopMechanicRoller?.(),
+    probeMechanicRoller: (payload) => window.electronAPI.probeMechanicRoller?.(craftingIpcPayload(payload)),
+    getMechanicRollerStatus: () => window.electronAPI.getMechanicRollerStatus?.(),
+    onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },
 

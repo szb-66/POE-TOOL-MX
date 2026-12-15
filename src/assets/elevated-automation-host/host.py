@@ -47,6 +47,7 @@ OPERATION_SPECS = {
     "crafting.items": OperationSpec("crafting_template.py", kind="configured-template", use_script_dir_cwd=True),
     "crafting.maps": OperationSpec("map_rolling_template.py", kind="configured-template", use_script_dir_cwd=True),
     "combat.assist": OperationSpec("combat_assist_template.py"),
+    "combat.mechanic-roll": OperationSpec("map_mechanic_roller.py", use_script_dir_cwd=True),
     "bag.auto-stash": OperationSpec("bag_auto_stash_template.py"),
     "chaos-recipe.pickup": OperationSpec("chaos_recipe_pick_template.py"),
     "stash-tabs.select": OperationSpec("stash_tab_selector.py"),

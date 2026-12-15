@@ -1,0 +1,64 @@
+{
+  "entries": [
+    {
+      "key": "wisdom",
+      "name": "知识卷轴",
+      "iconFile": "wisdom.png"
+    },
+    {
+      "key": "transmutation",
+      "name": "蜕变石",
+      "iconFile": "transmutation.png"
+    },
+    {
+      "key": "augmentation",
+      "name": "增幅石",
+      "iconFile": "augmentation.png"
+    },
+    {
+      "key": "alteration",
+      "name": "改造石",
+      "iconFile": "alteration.png"
+    },
+    {
+      "key": "alchemy",
+      "name": "点金石",
+      "iconFile": "alchemy.png"
+    },
+    {
+      "key": "scouring",
+      "name": "重铸石",
+      "iconFile": "scouring.png"
+    },
+    {
+      "key": "chaos",
+      "name": "混沌石",
+      "iconFile": "chaos.png"
+    },
+    {
+      "key": "regal",
+      "name": "富豪石",
+      "iconFile": "regal.png"
+    },
+    {
+      "key": "exalted",
+      "name": "崇高石",
+      "iconFile": "exalted.png"
+    },
+    {
+      "key": "vaal",
+      "name": "瓦尔宝珠",
+      "iconFile": "vaal.png"
+    },
+    {
+      "key": "binding",
+      "name": "高阶点金石",
+      "iconFile": "binding.png"
+    },
+    {
+      "key": "orb-of-chance",
+      "name": "机会石",
+      "iconFile": "orb-of-chance.png"
+    }
+  ]
+}

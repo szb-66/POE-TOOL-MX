@@ -1,0 +1,1285 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""地图内特殊玩法卡片（保险箱、花园根须等）视觉定位、通货检测、OCR 与洗词决策核心。
+
+本模块不包含任何窗口控制或鼠标键盘输入，可直接用于离线图片测试与自动化主循环复用。
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+import json
+import math
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any
+
+import cv2
+import numpy as np
+
+os.environ.setdefault("OC_DISABLE_DOT_ACCESS_WARNING", "1")
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+
+CURRENCY_DISPLAY_NAMES = {
+    "wisdom": "知识卷轴",
+    "transmutation": "蜕变石",
+    "augmentation": "增幅石",
+    "alteration": "改造石",
+    "alchemy": "点金石",
+    "scouring": "重铸石",
+    "chaos": "混沌石",
+    "regal": "富豪石",
+    "exalted": "崇高石",
+    "vaal": "瓦尔宝珠",
+    "binding": "高阶点金石",
+    "orb-of-chance": "机会石",
+}
+
+_UNIDENTIFIED_PATTERNS = (
+    "未鉴定",
+    "未鑑定",
+    "unidentified",
+)
+
+_CORRUPTED_PATTERNS = (
+    "已腐化",
+    "已汙染",
+    "已污染",
+    "corrupted",
+)
+
+_GUARD_LINE_RES = (
+    re.compile(r"^由.{1,24}守[卫衛护護]$"),
+    re.compile(r"^被.{1,24}守[护護卫衛]$"),
+    re.compile(r"^guarded\s+by\b", re.IGNORECASE),
+    re.compile(r"^protected\s+by\b", re.IGNORECASE),
+    re.compile(r"^contains\s+\d+\s+packs?\s+of\b", re.IGNORECASE),
+)
+
+_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_NORMALIZE_STRIP_RE = re.compile(r"[\s·•・,，。.:：;；!！?？'\"`~～()（）\[\]【】%％+\-_/\\]+")
+
+_OCR_ENGINE = None
+
+
+def resolve_currency_asset_dir() -> Path:
+    """解析地图玩法通货图标目录，兼容开发态、asarUnpack 与 extraResources 打包态。"""
+    candidates = [
+        _SCRIPT_DIR.parents[2] / "electron" / "assets" / "map-mechanic-currency",
+        _SCRIPT_DIR / "map-mechanic-currency",
+        _SCRIPT_DIR.parent / "map-mechanic-currency",
+        _SCRIPT_DIR.parent / "app.asar.unpacked" / "electron" / "assets" / "map-mechanic-currency",
+        _SCRIPT_DIR.parents[2] / "electron" / "assets" / "sanctum" / "currency",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir() and (candidate / "manifest.json").is_file():
+            return candidate
+    raise FileNotFoundError("未找到地图玩法通货图标资源目录 (map-mechanic-currency)")
+
+
+@lru_cache(maxsize=2)
+def load_currency_templates(asset_dir_str: str | None = None) -> tuple[tuple[str, str, np.ndarray], ...]:
+    """加载带 Alpha 通道的官方通货图标并裁剪透明外边距。"""
+    root = Path(asset_dir_str) if asset_dir_str else resolve_currency_asset_dir()
+    catalog = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    loaded: list[tuple[str, str, np.ndarray]] = []
+    for entry in catalog.get("entries", []):
+        icon_path = root / entry["iconFile"]
+        if not icon_path.is_file():
+            continue
+        art = cv2.imdecode(np.frombuffer(icon_path.read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
+        if art is None or art.ndim != 3 or art.shape[2] != 4:
+            continue
+        points = cv2.findNonZero(np.uint8(art[:, :, 3] > 128))
+        if points is None:
+            continue
+        x, y, w, h = cv2.boundingRect(points)
+        cropped = np.ascontiguousarray(art[y : y + h, x : x + w])
+        key = str(entry["key"])
+        name = str(entry.get("name") or CURRENCY_DISPLAY_NAMES.get(key, key))
+        loaded.append((key, name, cropped))
+    return tuple(loaded)
+
+
+def _template_channel_stats(channel: np.ndarray, mask: np.ndarray) -> tuple[float, np.ndarray, float]:
+    count = float(np.sum(mask))
+    centered = (channel - float(np.sum(channel * mask)) / max(1.0, count)) * mask
+    energy = float(np.sum(centered * centered))
+    return count, centered, energy
+
+
+def _masked_ncc_single(
+    plane: np.ndarray,
+    plane_sq: np.ndarray,
+    mask: np.ndarray,
+    stats: tuple[float, np.ndarray, float],
+) -> np.ndarray:
+    count, centered, energy = stats
+    if energy <= 1e-6:
+        out_h = plane.shape[0] - mask.shape[0] + 1
+        out_w = plane.shape[1] - mask.shape[1] + 1
+        return np.zeros((max(0, out_h), max(0, out_w)), dtype=np.float32)
+    sums = cv2.matchTemplate(plane, mask, cv2.TM_CCORR)
+    squares = cv2.matchTemplate(plane_sq, mask, cv2.TM_CCORR)
+    numerator = cv2.matchTemplate(plane, centered, cv2.TM_CCORR)
+    variance = np.maximum(squares - sums * sums / count, 0.0)
+    denominator = np.sqrt(variance * energy)
+    valid = (variance > np.maximum(1.0, squares * 1e-6)) & (denominator > 1.0)
+    return np.clip(
+        np.divide(numerator, denominator, out=np.zeros_like(numerator), where=valid),
+        -1.0,
+        1.0,
+    )
+
+
+@lru_cache(maxsize=4096)
+def _scaled_currency_template(key: str, size: int, asset_dir_str: str | None = None):
+    art = next(item[2] for item in load_currency_templates(asset_dir_str) if item[0] == key)
+    width = max(8, int(round(size * art.shape[1] / art.shape[0])))
+    scaled = cv2.resize(art, (width, size), interpolation=cv2.INTER_AREA)
+    mask = np.float32(scaled[:, :, 3] > 175)
+    bgr = scaled[:, :, :3].astype(np.float32)
+    gray = cv2.cvtColor(scaled[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray_stats = _template_channel_stats(gray, mask)
+    bgr_stats = tuple(_template_channel_stats(bgr[:, :, c], mask) for c in range(3))
+    return width, mask, gray_stats, bgr_stats
+
+
+def _color_ncc_at(
+    patch_bgr: np.ndarray,
+    mask: np.ndarray,
+    bgr_stats: tuple[tuple[float, np.ndarray, float], ...],
+) -> float:
+    """在精匹配局部窗口上计算 BGR 三通道掩膜 NCC 均值，强区分同形状不同色调的通货。"""
+    scores = []
+    for c in range(3):
+        plane = patch_bgr[:, :, c]
+        plane_sq = plane * plane
+        res = _masked_ncc_single(plane, plane_sq, mask, bgr_stats[c])
+        if res.size:
+            scores.append(float(res[0, 0]))
+    return sum(scores) / len(scores) if scores else 0.0
+
+
+def _has_dark_currency_slot(tray_gray: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
+    """校验通货图标是否位于 PoE 深暗通货快捷按钮槽内，杜绝地面噪点误检。"""
+    th, tw = tray_gray.shape[:2]
+    pad = max(3, int(round(min(w, h) * 0.16)))
+    ox1 = max(0, x - pad)
+    oy1 = max(0, y - pad)
+    ox2 = min(tw, x + w + pad)
+    oy2 = min(th, y + h + pad)
+    ring_mask = np.zeros((oy2 - oy1, ox2 - ox1), dtype=bool)
+    ring_mask[:, :] = True
+    ix1, iy1 = x - ox1, y - oy1
+    ring_mask[iy1 : iy1 + h, ix1 : ix1 + w] = False
+    ring_pixels = tray_gray[oy1:oy2, ox1:ox2][ring_mask]
+    if ring_pixels.size < 12:
+        return True
+    # 图标槽外圈是深灰/纯黑底框，50 分位亮度很低
+    return float(np.percentile(ring_pixels, 50)) <= 72.0
+
+
+def detect_currency_icons_in_tray(
+    tray_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    asset_dir_str: str | None = None,
+    workers: int | None = None,
+) -> list[dict[str, Any]]:
+    """在卡片下方通货托盘区域内检测全部可见通货图标及其精确坐标。"""
+    if tray_bgr is None or tray_bgr.size == 0:
+        return []
+    height, width = tray_bgr.shape[:2]
+    if height < 20 or width < 20:
+        return []
+
+    gray = cv2.cvtColor(tray_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    if float(gray.max() - gray.min()) < 10.0:
+        return []
+    gray_sq = gray * gray
+    bgr_f = tray_bgr.astype(np.float32)
+
+    # PoE 地图交互卡片下方快捷通货图标高度约占画面高度的 0.032 ~ 0.039（1080p: ~34-40px, 4K: ~68-78px）
+    expected = max(20, int(round(frame_height * 0.0355)))
+    min_size = max(18, int(round(expected * 0.76)))
+    max_size = min(height - 1, max(min_size + 4, int(round(expected * 1.26))))
+    if max_size < min_size:
+        return []
+
+    coarse_step = max(2, int(round((max_size - min_size) / 6.0)))
+    coarse_sizes = list(range(min_size, max_size + 1, coarse_step))
+    if coarse_sizes[-1] != max_size:
+        coarse_sizes.append(max_size)
+
+    templates = load_currency_templates(asset_dir_str)
+    workers = min(4, max(1, (os.cpu_count() or 1) // 2)) if workers is None else workers
+
+    def scan_template(item: tuple[str, str, np.ndarray]) -> list[dict[str, Any]]:
+        key, name, art = item
+        found_local: list[dict[str, Any]] = []
+        for size in coarse_sizes:
+            tw = max(8, int(round(size * art.shape[1] / art.shape[0])))
+            if tw >= width or size >= height:
+                continue
+            tw, mask, gray_stats, _ = _scaled_currency_template(key, size, asset_dir_str)
+            if int(np.count_nonzero(mask)) < 40:
+                continue
+            score_map = _masked_ncc_single(gray, gray_sq, mask, gray_stats)
+            for _ in range(8):
+                _, peak, _, (px, py) = cv2.minMaxLoc(score_map)
+                if peak < 0.70:
+                    break
+                left = max(0, px - 6)
+                top = max(0, py - 6)
+                right = min(width, px + tw + 7)
+                bottom = min(height, py + size + 7)
+                local_gray = gray[top:bottom, left:right]
+                local_sq = gray_sq[top:bottom, left:right]
+                best_fine = None
+                fine_lo = max(min_size, size - coarse_step)
+                fine_hi = min(max_size, size + coarse_step)
+                for fine_size in range(fine_lo, fine_hi + 1):
+                    fw, fmask, fg_stats, fbgr_stats = _scaled_currency_template(key, fine_size, asset_dir_str)
+                    if fw > local_gray.shape[1] or fine_size > local_gray.shape[0]:
+                        continue
+                    fine_map = _masked_ncc_single(local_gray, local_sq, fmask, fg_stats)
+                    _, gray_conf, _, (fx, fy) = cv2.minMaxLoc(fine_map)
+                    if gray_conf < 0.84:
+                        continue
+                    rx = left + fx
+                    ry = top + fy
+                    if not _has_dark_currency_slot(gray, rx, ry, fw, fine_size):
+                        continue
+                    patch_bgr = bgr_f[ry : ry + fine_size, rx : rx + fw]
+                    color_conf = _color_ncc_at(patch_bgr, fmask, fbgr_stats)
+                    combined = 0.55 * float(gray_conf) + 0.45 * float(color_conf)
+                    if combined >= 0.85 and color_conf >= 0.78:
+                        if best_fine is None or combined > best_fine["confidence"]:
+                            best_fine = {
+                                "key": key,
+                                "name": name,
+                                "confidence": round(combined, 4),
+                                "grayConfidence": round(float(gray_conf), 4),
+                                "colorConfidence": round(float(color_conf), 4),
+                                "region": {
+                                    "x": int(rx),
+                                    "y": int(ry),
+                                    "width": int(fw),
+                                    "height": int(fine_size),
+                                },
+                            }
+                if best_fine is not None:
+                    found_local.append(best_fine)
+                score_map[
+                    max(0, py - size // 2) : py + size // 2 + 1,
+                    max(0, px - tw // 2) : px + tw // 2 + 1,
+                ] = 0.0
+        return found_local
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            candidates = [cand for group in executor.map(scan_template, templates) for cand in group]
+    else:
+        candidates = [cand for item in templates for cand in scan_template(item)]
+
+    candidates.sort(key=lambda item: item["confidence"], reverse=True)
+    accepted: list[dict[str, Any]] = []
+    while candidates:
+        best = candidates.pop(0)
+        br = best["region"]
+        bcx = br["x"] + br["width"] / 2.0
+        bcy = br["y"] + br["height"] / 2.0
+
+        def overlaps(other: dict[str, Any]) -> bool:
+            orr = other["region"]
+            ocx = orr["x"] + orr["width"] / 2.0
+            ocy = orr["y"] + orr["height"] / 2.0
+            return (
+                abs(bcx - ocx) < max(br["width"], orr["width"]) * 0.55
+                and abs(bcy - ocy) < max(br["height"], orr["height"]) * 0.55
+            )
+
+        group = [item for item in candidates if overlaps(item)]
+        candidates = [item for item in candidates if not overlaps(item)]
+        rival = max((item["confidence"] for item in group if item["key"] != best["key"]), default=0.0)
+        if best["confidence"] - rival >= 0.03 or best["confidence"] >= 0.92:
+            accepted.append(best)
+
+    # 只保留水平排成一行的主通货栏（排除偶发上下噪点）
+    if len(accepted) > 1:
+        median_y = float(np.median([item["region"]["y"] + item["region"]["height"] / 2.0 for item in accepted]))
+        accepted = [
+            item
+            for item in accepted
+            if abs((item["region"]["y"] + item["region"]["height"] / 2.0) - median_y) <= max(14.0, expected * 0.65)
+        ]
+
+    accepted.sort(key=lambda item: item["region"]["x"])
+    return accepted[:10]
+
+
+def _is_in_hud_exclusion(cx: float, cy: float, x2: float, width: int, height: int) -> bool:
+    """排除屏幕顶部 BUFF、右上地图词缀面板、左下血球药水栏、右下蓝球技能与计数 HUD。"""
+    nx = cx / max(1, width)
+    ny = cy / max(1, height)
+    nx2 = x2 / max(1, width)
+    if ny < 0.115 or ny > 0.79:
+        return True
+    if nx > 0.835 and ny < 0.56:
+        return True
+    if nx2 > 0.982:
+        return True
+    if nx < 0.28 and ny > 0.74:
+        return True
+    if nx > 0.73 and ny > 0.72:
+        return True
+    return False
+
+
+def _card_foreground_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """构建卡片纯黑正文底掩膜、词缀蓝紫/红字掩膜和标题边框亮色掩膜。"""
+    b = image_bgr[:, :, 0].astype(np.int16)
+    g = image_bgr[:, :, 1].astype(np.int16)
+    r = image_bgr[:, :, 2].astype(np.int16)
+    max_ch = np.maximum(np.maximum(b, g), r)
+
+    # PoE 地图交互卡片正文盒为极深暗黑背景 (max_ch <= 38)
+    dark_bg = max_ch <= 38
+    blue_text = (b >= 115) & ((b - r) >= 18) & ((b - g) >= 18)
+    # 未鉴定 / 已腐化鲜红字（严格 r - g >= 80，杜绝把稀有金黄卷花误判为红字）
+    red_text = (r >= 135) & ((r - g) >= 80) & ((r - b) >= 80)
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    gold_border = (hsv[:, :, 0] >= 12) & (hsv[:, :, 0] <= 36) & (hsv[:, :, 1] >= 55) & (hsv[:, :, 2] >= 55)
+    silver_border = (hsv[:, :, 1] <= 42) & (hsv[:, :, 2] >= 65) & (hsv[:, :, 2] <= 245)
+    magic_border = (hsv[:, :, 0] >= 95) & (hsv[:, :, 0] <= 130) & (hsv[:, :, 1] >= 65) & (hsv[:, :, 2] >= 65)
+    unique_border = (hsv[:, :, 0] >= 4) & (hsv[:, :, 0] <= 15) & (hsv[:, :, 1] >= 100) & (hsv[:, :, 2] >= 60)
+
+    text_mask = np.uint8(blue_text | red_text) * 255
+    border_mask = np.uint8(gold_border | silver_border | magic_border | unique_border) * 255
+    dark_mask = np.uint8(dark_bg) * 255
+    return dark_mask, text_mask, border_mask
+
+
+def _classify_header_band_rarity(band_bgr: np.ndarray) -> tuple[str, dict[str, float]]:
+    """在确认纯属标题栏内部的条带中，用文字区 + 左右花纹边双通道色域判定稀有度。"""
+    bh, bw = band_bgr.shape[:2]
+    if bh < 6 or bw < 20:
+        return "normal", {"rare": 0.0, "unique": 0.0, "magic": 0.0, "normal": 1.0}
+    hsv = cv2.cvtColor(band_bgr, cv2.COLOR_BGR2HSV)
+    pad_y = min(3, max(1, bh // 8))
+    inner = hsv[pad_y : max(pad_y + 3, bh - pad_y), :]
+    hh, hs, hv = inner[:, :, 0], inner[:, :, 1], inner[:, :, 2]
+
+    # 1. 中央标题文字区
+    mid_l = int(bw * 0.14)
+    mid_r = max(mid_l + 4, int(bw * 0.86))
+    th, ts, tv = hh[:, mid_l:mid_r], hs[:, mid_l:mid_r], hv[:, mid_l:mid_r]
+    text_bright = tv >= 125
+    text_total = max(1, int(np.count_nonzero(text_bright)))
+
+    text_rare = np.count_nonzero(text_bright & (th >= 15) & (th <= 36) & (ts >= 55)) / text_total
+    text_unique = np.count_nonzero(text_bright & (th >= 4) & (th <= 14) & (ts >= 110)) / text_total
+    text_magic = np.count_nonzero(text_bright & (th >= 92) & (th <= 135) & (ts >= 55)) / text_total
+    text_normal = np.count_nonzero(text_bright & (ts <= 42)) / text_total
+
+    # 2. 左右稀有度装饰花纹区（最左/最右 14%）
+    side_w = max(8, int(round(bw * 0.14)))
+    side_hsv = np.concatenate([inner[:, :side_w], inner[:, bw - side_w :]], axis=1)
+    sh, ss, sv = side_hsv[:, :, 0], side_hsv[:, :, 1], side_hsv[:, :, 2]
+    side_bright = sv >= 55
+    side_total = max(1, int(np.count_nonzero(side_bright)))
+
+    side_rare = np.count_nonzero(side_bright & (sh >= 14) & (sh <= 36) & (ss >= 65)) / side_total
+    side_unique = np.count_nonzero(side_bright & (sh >= 4) & (sh <= 13) & (ss >= 115)) / side_total
+    side_magic = np.count_nonzero(side_bright & (sh >= 92) & (sh <= 135) & (ss >= 65)) / side_total
+    side_normal = np.count_nonzero(side_bright & (ss <= 45)) / side_total
+
+    ratios = {
+        "rare": 0.65 * text_rare + 0.35 * side_rare,
+        "unique": 0.65 * text_unique + 0.35 * side_unique,
+        "magic": 0.65 * text_magic + 0.35 * side_magic,
+        "normal": 0.65 * text_normal + 0.35 * side_normal,
+    }
+
+    if ratios["unique"] >= 0.30 and ratios["unique"] > ratios["rare"]:
+        rarity = "unique"
+    elif ratios["rare"] >= 0.35 and ratios["rare"] > ratios["normal"] * 1.25:
+        rarity = "rare"
+    elif ratios["magic"] >= 0.30 and ratios["magic"] > ratios["normal"] * 1.25:
+        rarity = "magic"
+    else:
+        rarity = "normal"
+    return rarity, {k: round(float(v), 4) for k, v in ratios.items()}
+
+
+def _is_double_line_header(
+    image_bgr: np.ndarray,
+    x1: int,
+    x2: int,
+    body_y1: int,
+    single_h: int,
+    double_h: int,
+    rarity: str,
+) -> bool:
+    """判定稀有/传奇标题栏是否为双行标题（如 '歪曲 灌木丛 / 原始根须' vs 单行 '鲜活根须'）。"""
+    if rarity not in ("rare", "unique"):
+        return False
+    upper_y1 = max(0, body_y1 - double_h)
+    upper_y2 = max(0, body_y1 - single_h)
+    if upper_y2 - upper_y1 < max(8, single_h // 3):
+        return False
+    upper = image_bgr[upper_y1:upper_y2, x1:x2]
+    if upper.size == 0:
+        return False
+    uh, uw = upper.shape[:2]
+    hsv = cv2.cvtColor(upper, cv2.COLOR_BGR2HSV)
+    # 1. 双行标题上半部内部是暗底（中段 45 分位亮度 <= 82），但不是全亮天空/沙漠
+    mid_v = hsv[:, int(uw * 0.14) : max(int(uw * 0.14) + 4, int(uw * 0.86)), 2]
+    if float(np.percentile(mid_v, 45)) > 82.0:
+        return False
+    # 2. 双行标题上半部左右两侧花纹区也具有对称的金黄/橙色边框特征
+    side_w = max(8, int(round(uw * 0.14)))
+    left_hsv = hsv[:, :side_w]
+    right_hsv = hsv[:, uw - side_w :]
+    if rarity == "rare":
+        l_match = np.mean((left_hsv[:, :, 0] >= 14) & (left_hsv[:, :, 0] <= 36) & (left_hsv[:, :, 1] >= 55) & (left_hsv[:, :, 2] >= 48))
+        r_match = np.mean((right_hsv[:, :, 0] >= 14) & (right_hsv[:, :, 0] <= 36) & (right_hsv[:, :, 1] >= 55) & (right_hsv[:, :, 2] >= 48))
+        mid_hsv = hsv[:, int(uw * 0.16) : max(int(uw * 0.16) + 4, int(uw * 0.84))]
+        mid_text = np.mean((mid_hsv[:, :, 0] >= 14) & (mid_hsv[:, :, 0] <= 36) & (mid_hsv[:, :, 1] >= 55) & (mid_hsv[:, :, 2] >= 135))
+        return float(min(l_match, r_match)) >= 0.08 and (float(max(l_match, r_match)) >= 0.14 or float(mid_text) >= 0.03)
+    l_match = np.mean((left_hsv[:, :, 0] >= 4) & (left_hsv[:, :, 0] <= 15) & (left_hsv[:, :, 1] >= 100) & (left_hsv[:, :, 2] >= 50))
+    r_match = np.mean((right_hsv[:, :, 0] >= 4) & (right_hsv[:, :, 0] <= 15) & (right_hsv[:, :, 1] >= 100) & (right_hsv[:, :, 2] >= 50))
+    return float(min(l_match, r_match)) >= 0.08
+
+
+def _extract_body_box(
+    image_bgr: np.ndarray,
+    coarse_box: tuple[int, int, int, int],
+) -> tuple[int, int, int, int] | None:
+    """从粗轮廓中精确提取纯黑正文盒矩形 (x1, body_y1, x2, body_y2)。
+
+    核心抗干扰设计：
+    1. 用中位数/众数水平跨度锁定主正文盒左右边 [sl, sr]，不被侧边粘连的怪物血条黑框拉偏；
+    2. 只要行在 [sl, sr] 内覆盖率 >= 85% 即判为有效正文行；
+    3. 允许跨过 <= 1.6% H 的正文内部细分隔线，将守卫行与词缀/未鉴定行合并为完整正文盒。
+    """
+    img_h, img_w = image_bgr.shape[:2]
+    x1, y1, x2, y2 = coarse_box
+    pad_x = max(6, int(round(img_w * 0.008)))
+    pad_y = max(6, int(round(img_h * 0.01)))
+    rx1 = max(0, x1 - pad_x)
+    ry1 = max(0, y1 - pad_y)
+    rx2 = min(img_w, x2 + pad_x)
+    ry2 = min(img_h, y2 + pad_y)
+
+    roi = image_bgr[ry1:ry2, rx1:rx2]
+    if roi.shape[0] < 20 or roi.shape[1] < 80:
+        return None
+
+    b = roi[:, :, 0].astype(np.int16)
+    g = roi[:, :, 1].astype(np.int16)
+    r = roi[:, :, 2].astype(np.int16)
+    max_ch = np.maximum(np.maximum(b, g), r)
+    blue_text = (b >= 115) & ((b - r) >= 18) & ((b - g) >= 18)
+    # 未鉴定 / 已腐化鲜红字（严格 r - g >= 80，杜绝把稀有金黄卷花误判为红字）
+    red_text = (r >= 135) & ((r - g) >= 80) & ((r - b) >= 80)
+    text_union = blue_text | red_text
+
+    # 纯黑正文盒像素（严格 <= 38，排除较亮的标题栏外框与场景背景）
+    body_pix = (max_ch <= 38) | text_union
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, roi.shape[1] // 11), 1))
+    filled = cv2.morphologyEx(np.uint8(body_pix) * 255, cv2.MORPH_CLOSE, h_kernel) > 0
+
+    min_valid_w = max(90, int(round(img_w * 0.10)))
+    max_valid_w = int(round(img_w * 0.40))
+    row_spans: list[tuple[int, int, int]] = []
+    for row_idx in range(filled.shape[0]):
+        row = filled[row_idx]
+        if not np.any(row):
+            row_spans.append((0, 0, 0))
+            continue
+        padded = np.concatenate(([False], row, [False]))
+        diffs = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(diffs == 1)
+        ends = np.flatnonzero(diffs == -1)
+        lengths = ends - starts
+        best_i = int(np.argmax(lengths))
+        row_spans.append((int(starts[best_i]), int(ends[best_i]), int(lengths[best_i])))
+
+    valid_rows = [
+        (idx, s, e, length)
+        for idx, (s, e, length) in enumerate(row_spans)
+        if min_valid_w <= length <= max_valid_w
+    ]
+    if len(valid_rows) < 14:
+        return None
+
+    # 正文盒宽度在绝大多数行里高度一致：寻找出现频次最高的宽度簇（±6px），抗侧边血条粘连
+    best_cluster: list[tuple[int, int, int, int]] = []
+    for _idx, _s, _e, cand_w in valid_rows:
+        cluster = [row for row in valid_rows if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
+        if len(cluster) > len(best_cluster):
+            best_cluster = cluster
+
+    if len(best_cluster) < 14:
+        return None
+
+    sl = int(round(float(np.median([row[1] for row in best_cluster]))))
+    sr = int(round(float(np.median([row[2] for row in best_cluster]))))
+    if sr - sl < min_valid_w:
+        return None
+
+    # 按 [sl, sr] 区间覆盖率筛选所有正文行（兼容个别行左侧/右侧粘连血条）
+    covered_rows = [
+        row_idx
+        for row_idx in range(filled.shape[0])
+        if float(np.mean(filled[row_idx, sl:sr])) >= 0.85
+    ]
+    if len(covered_rows) < 14:
+        return None
+
+    # 合并被正文内部细分隔线打断的上下段落（间隙 <= 1.6% H）
+    max_gap = max(12, int(round(img_h * 0.016)))
+    segments: list[list[int]] = []
+    for r_idx in covered_rows:
+        if segments and r_idx - segments[-1][-1] <= max_gap:
+            segments[-1].append(r_idx)
+        else:
+            segments.append([r_idx])
+
+    def seg_score(seg: list[int]) -> tuple[int, int]:
+        st, sb = seg[0], seg[-1] + 1
+        t_cnt = int(np.count_nonzero(text_union[st:sb, sl:sr]))
+        return (1 if t_cnt >= 24 else 0, t_cnt * 2 + (sb - st))
+
+    best_seg = max(segments, key=seg_score)
+    st, sb = best_seg[0], best_seg[-1] + 1
+    if sb - st < max(22, int(round(img_h * 0.024))):
+        return None
+
+    t_cnt = int(np.count_nonzero(text_union[st:sb, sl:sr]))
+    dark_ratio = float(np.mean(max_ch[st:sb, sl:sr] <= 42))
+    if t_cnt < 24 or dark_ratio < 0.52:
+        return None
+
+    # 精修正文盒顶边 st：稀有/传奇标题栏的暗底可能与正文盒在 max_ch<=38 中连为一体。
+    # 仅在中间 72% 宽度内找首次出现蓝紫/鲜红正文文字的行号，反向定位标题栏底边。
+    inner_l = sl + int(round((sr - sl) * 0.14))
+    inner_r = max(inner_l + 4, sr - int(round((sr - sl) * 0.14)))
+    text_row_counts = np.count_nonzero(text_union[st:sb, inner_l:inner_r], axis=1)
+    first_text_indices = np.flatnonzero(text_row_counts >= 4)
+    if first_text_indices.size > 0:
+        first_text_off = int(first_text_indices[0])
+        max_body_top_pad = max(10, int(round(img_h * 0.018)))
+        if first_text_off > max_body_top_pad:
+            # 在 [first_text_off - 0.022H, first_text_off - 0.004H] 内找左右花纹边结束处作为标题/正文分界
+            win_lo = max(st, st + first_text_off - max(12, int(round(img_h * 0.022))))
+            win_hi = max(win_lo + 1, st + first_text_off - max(3, int(round(img_h * 0.004))))
+            side_w = max(8, int(round((sr - sl) * 0.12)))
+            left_v = max_ch[:, sl : sl + side_w].mean(axis=1)
+            right_v = max_ch[:, sr - side_w : sr].mean(axis=1)
+            side_v = (left_v + right_v) * 0.5
+            best_split = st + first_text_off - max(6, int(round(img_h * 0.011)))
+            best_drop = -1e9
+            for cand_y in range(win_lo, win_hi + 1):
+                above_v = float(side_v[max(0, cand_y - 10) : cand_y].mean()) if cand_y > 0 else 0.0
+                below_v = float(side_v[cand_y : min(roi.shape[0], cand_y + 8)].mean())
+                drop = (above_v - below_v) + max(0.0, 34.0 - below_v) * 0.8
+                if drop > best_drop:
+                    best_drop = drop
+                    best_split = cand_y
+            st = best_split
+
+    if sb - st < max(20, int(round(img_h * 0.022))):
+        return None
+
+    return rx1 + sl, ry1 + st, rx1 + sr, ry1 + sb
+
+
+def locate_mechanic_card(
+    image_bgr: np.ndarray,
+    *,
+    anchor: tuple[float, float] | None = None,
+) -> dict[str, Any] | None:
+    """定位地图内特殊玩法卡片（保险箱/花园根须等），排除右上地图词缀与底部 HUD。"""
+    if image_bgr is None or image_bgr.size == 0:
+        return None
+    full_h, full_w = image_bgr.shape[:2]
+    scale = min(1.0, 1080.0 / max(1, full_h))
+    if scale < 0.999:
+        work = cv2.resize(
+            image_bgr,
+            (int(round(full_w * scale)), int(round(full_h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        work = image_bgr
+    wh, ww = work.shape[:2]
+
+    dark_mask, text_mask, border_mask = _card_foreground_mask(work)
+    combined = cv2.bitwise_or(dark_mask, text_mask)
+    k_h = cv2.getStructuringElement(cv2.MORPH_RECT, (max(17, ww // 85), 3))
+    k_v = cv2.getStructuringElement(cv2.MORPH_RECT, (5, max(5, wh // 180)))
+    closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_h)
+    closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_v)
+
+    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    anchor_scaled = (anchor[0] * scale, anchor[1] * scale) if anchor is not None else None
+    candidates: list[dict[str, Any]] = []
+
+    for cnt in contours:
+        x, y, w, h = cv2.boundingRect(cnt)
+        if w < ww * 0.095 or w > ww * 0.42:
+            continue
+        if h < wh * 0.024 or h > wh * 0.55:
+            continue
+        cx = x + w / 2.0
+        cy = y + h / 2.0
+        if _is_in_hud_exclusion(cx, cy, x + w, ww, wh):
+            continue
+
+        body_scaled = _extract_body_box(work, (x, y, x + w, y + h))
+        if body_scaled is None:
+            continue
+        bx1, by1, bx2, by2 = body_scaled
+        bcx, bcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+        if _is_in_hud_exclusion(bcx, bcy, bx2, ww, wh):
+            continue
+
+        # 映射正文盒到原始分辨率
+        fx1 = max(0, int(round(bx1 / scale)))
+        f_body_y1 = max(0, int(round(by1 / scale)))
+        fx2 = min(full_w, int(round(bx2 / scale)))
+        fy2 = min(full_h, int(round(by2 / scale)))
+        fw = fx2 - fx1
+        if fw < int(full_w * 0.10):
+            continue
+
+        # 单行标题栏固定几何比例 (~0.029 * H)，双行标题栏 (~0.050 * H)
+        single_h = max(20, int(round(full_h * 0.0295)))
+        double_h = max(36, int(round(full_h * 0.0505)))
+        s_y1 = max(0, f_body_y1 - single_h)
+        if f_body_y1 - s_y1 < 14:
+            continue
+
+        # 校验紧贴正文盒上方的标题栏存在明显的 PoE 装饰框/文字特征
+        s_band_scaled_y1 = max(0, int(round(s_y1 * scale)))
+        hdr_border_ratio = float(np.mean(border_mask[s_band_scaled_y1:by1, bx1:bx2] > 0))
+        if hdr_border_ratio < 0.08:
+            continue
+
+        single_band_bgr = image_bgr[s_y1:f_body_y1, fx1:fx2]
+        rarity, rarity_scores = _classify_header_band_rarity(single_band_bgr)
+        if _is_double_line_header(image_bgr, fx1, fx2, f_body_y1, single_h, double_h, rarity):
+            fy1 = max(0, f_body_y1 - double_h)
+            rarity, rarity_scores = _classify_header_band_rarity(image_bgr[fy1:f_body_y1, fx1:fx2])
+        else:
+            fy1 = s_y1
+
+        body_dark_ratio = float(np.mean(dark_mask[by1:by2, bx1:bx2] > 0))
+        body_text_ratio = float(np.mean(text_mask[by1:by2, bx1:bx2] > 0))
+        score = body_dark_ratio * 3.5 + min(body_text_ratio * 24.0, 2.5) + min(hdr_border_ratio * 3.5, 2.0)
+
+        distance_norm = 0.0
+        if anchor_scaled is not None:
+            ax, ay = anchor_scaled
+            fy1_s = fy1 * scale
+            dx = max(0.0, bx1 - ax, ax - bx2)
+            dy = max(0.0, fy1_s - ay, ay - (by2 + wh * 0.09))
+            dist = math.hypot(dx, dy)
+            distance_norm = dist / max(1.0, math.hypot(ww, wh))
+            if dist <= wh * 0.25:
+                score += 4.0 - distance_norm * 10.0
+            else:
+                score -= distance_norm * 12.0
+
+        candidates.append(
+            {
+                "cardBox": (fx1, fy1, fx2, fy2),
+                "bodyTop": f_body_y1,
+                "rarity": rarity,
+                "rarityScores": rarity_scores,
+                "score": float(score),
+                "distanceNorm": round(distance_norm, 4),
+            }
+        )
+
+    if not candidates:
+        return None
+
+    best = max(candidates, key=lambda item: item["score"])
+    if anchor is not None and best["distanceNorm"] > 0.45:
+        return None
+
+    x1, y1, x2, y2 = best["cardBox"]
+    body_top = best["bodyTop"]
+    header_h = max(1, body_top - y1)
+
+    card_region = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
+    title_region = {"x": x1, "y": y1, "width": x2 - x1, "height": header_h}
+    body_region = {"x": x1, "y": body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
+
+    tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
+    tray_x1 = max(0, x1 - tray_pad_x)
+    tray_x2 = min(full_w, x2 + tray_pad_x)
+    tray_y1 = max(0, y2 - max(3, int(round(full_h * 0.004))))
+    tray_y2 = min(full_h, y2 + int(round(full_h * 0.088)))
+    tray_region = {
+        "x": tray_x1,
+        "y": tray_y1,
+        "width": max(1, tray_x2 - tray_x1),
+        "height": max(1, tray_y2 - tray_y1),
+    }
+
+    return {
+        "cardRegion": card_region,
+        "titleRegion": title_region,
+        "bodyRegion": body_region,
+        "trayRegion": tray_region,
+        "rarity": best["rarity"],
+        "rarityScores": best["rarityScores"],
+        "score": round(best["score"], 4),
+    }
+
+
+def get_ocr_engine(threads: int = 2):
+    """获取或初始化常驻 RapidOCR 引擎单例。"""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        import rapidocr
+        from rapidocr import RapidOCR
+
+        model_root = str(Path(rapidocr.__file__).resolve().parent / "models")
+        _OCR_ENGINE = RapidOCR(
+            params={
+                "Global.model_root_dir": model_root,
+                "Det.limit_type": "max",
+                "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            }
+        )
+    return _OCR_ENGINE
+
+
+def _unpack_ocr_output(output: Any) -> tuple[list[Any], list[str], list[float]]:
+    if output is None:
+        return [], [], []
+    boxes = getattr(output, "boxes", None)
+    texts = getattr(output, "txts", None)
+    if texts is None:
+        texts = getattr(output, "texts", None)
+    scores = getattr(output, "scores", None)
+    if boxes is not None and texts is not None:
+        score_values = [1.0] * len(texts) if scores is None else scores
+        return list(boxes), [str(x) for x in texts], [float(x) for x in score_values]
+    if isinstance(output, (list, tuple)) and len(output) >= 1:
+        rows = output[0] if len(output) == 2 and isinstance(output[0], list) else output
+        parsed = [row for row in rows if isinstance(row, (list, tuple)) and len(row) >= 3]
+        return [row[0] for row in parsed], [str(row[1]) for row in parsed], [float(row[2]) for row in parsed]
+    return [], [], []
+
+
+def _classify_line_color(roi_bgr: np.ndarray) -> str:
+    if roi_bgr is None or roi_bgr.size == 0:
+        return "unknown"
+    b = roi_bgr[:, :, 0].astype(np.int16)
+    g = roi_bgr[:, :, 1].astype(np.int16)
+    r = roi_bgr[:, :, 2].astype(np.int16)
+    red_cnt = int(np.count_nonzero((r >= 120) & ((r - g) >= 45) & ((r - b) >= 45)))
+    blue_cnt = int(np.count_nonzero((b >= 115) & ((b - r) >= 16) & ((b - g) >= 16)))
+    gold_cnt = int(np.count_nonzero((r >= 130) & (g >= 110) & ((r - b) >= 35)))
+    white_cnt = int(np.count_nonzero((r >= 145) & (g >= 145) & (b >= 145) & (np.abs(r - b) <= 25)))
+    counts = {"red": red_cnt, "blue": blue_cnt, "gold": gold_cnt, "white": white_cnt}
+    best_color, best_val = max(counts.items(), key=lambda kv: kv[1])
+    return best_color if best_val >= 8 else "unknown"
+
+
+def _enhance_for_ocr(region_bgr: np.ndarray, target_scale: float) -> tuple[np.ndarray, float]:
+    """对 PoE 深底亮字卡片进行轻量上采样与黑边填充，提升小字号 1080p OCR 准确率。"""
+    if target_scale > 1.05:
+        enlarged = cv2.resize(
+            region_bgr,
+            (int(round(region_bgr.shape[1] * target_scale)), int(round(region_bgr.shape[0] * target_scale))),
+            interpolation=cv2.INTER_CUBIC,
+        )
+    else:
+        enlarged = region_bgr
+        target_scale = 1.0
+    pad = max(8, int(round(10 * target_scale)))
+    padded = cv2.copyMakeBorder(enlarged, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(8, 8, 8))
+    rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+    return rgb, pad
+
+
+def _ocr_region_lines(
+    engine: Any,
+    region_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    min_confidence: float = 0.45,
+) -> list[dict[str, Any]]:
+    if region_bgr is None or region_bgr.size == 0:
+        return []
+    scale = min(2.0, max(1.0, 1950.0 / max(1, frame_height)))
+    prepared_rgb, pad = _enhance_for_ocr(region_bgr, scale)
+    boxes, texts, scores = _unpack_ocr_output(engine(prepared_rgb))
+    h, w = region_bgr.shape[:2]
+
+    blocks: list[dict[str, Any]] = []
+    for box, text, conf in zip(boxes, texts, scores):
+        cleaned = str(text).strip()
+        if not cleaned or not math.isfinite(conf) or conf < min_confidence:
+            continue
+        pts = np.asarray(box, dtype=float)
+        if pts.shape != (4, 2) or not np.isfinite(pts).all():
+            continue
+        x1 = max(0, int(math.floor((pts[:, 0].min() - pad) / scale)))
+        y1 = max(0, int(math.floor((pts[:, 1].min() - pad) / scale)))
+        x2 = min(w, int(math.ceil((pts[:, 0].max() - pad) / scale)))
+        y2 = min(h, int(math.ceil((pts[:, 1].max() - pad) / scale)))
+        if x2 <= x1 or y2 <= y1:
+            continue
+        blocks.append(
+            {
+                "text": cleaned,
+                "confidence": round(max(0.0, min(1.0, float(conf))), 4),
+                "region": {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1},
+            }
+        )
+
+    groups: list[list[dict[str, Any]]] = []
+    for blk in sorted(blocks, key=lambda b: b["region"]["y"] + b["region"]["height"] / 2.0):
+        r = blk["region"]
+        cy = r["y"] + r["height"] / 2.0
+        if groups:
+            prev = groups[-1][0]["region"]
+            prev_cy = prev["y"] + prev["height"] / 2.0
+            if abs(cy - prev_cy) <= min(r["height"], prev["height"]) * 0.55:
+                groups[-1].append(blk)
+                continue
+        groups.append([blk])
+
+    lines: list[dict[str, Any]] = []
+    for grp in groups:
+        grp.sort(key=lambda b: b["region"]["x"])
+        lx1 = min(b["region"]["x"] for b in grp)
+        ly1 = min(b["region"]["y"] for b in grp)
+        lx2 = max(b["region"]["x"] + b["region"]["width"] for b in grp)
+        ly2 = max(b["region"]["y"] + b["region"]["height"] for b in grp)
+        text = " ".join(b["text"] for b in grp) if any(b["text"].isascii() for b in grp) else "".join(b["text"] for b in grp)
+        color = _classify_line_color(region_bgr[ly1:ly2, lx1:lx2])
+        lines.append(
+            {
+                "text": text.strip(),
+                "confidence": round(min(b["confidence"] for b in grp), 4),
+                "color": color,
+                "region": {"x": lx1, "y": ly1, "width": lx2 - lx1, "height": ly2 - ly1},
+            }
+        )
+    return lines
+
+
+def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
+    """检测正文盒内部守卫提示与正式词缀之间的金色/银色细横分隔线。"""
+    bh, bw = body_bgr.shape[:2]
+    if bh < 24 or bw < 80:
+        return None
+    hsv = cv2.cvtColor(body_bgr, cv2.COLOR_BGR2HSV)
+    bright_line = (hsv[:, :, 2] >= 48) & (hsv[:, :, 2] <= 210)
+    b = body_bgr[:, :, 0].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    not_blue = (b - r) < 25
+    mask = np.uint8(bright_line & not_blue)
+    row_cov = mask.mean(axis=1)
+    for y in range(max(10, int(bh * 0.10)), min(bh - 10, int(bh * 0.72))):
+        if row_cov[y] >= 0.45:
+            above = float(row_cov[max(0, y - 4) : max(1, y - 1)].mean())
+            below = float(row_cov[min(bh - 1, y + 2) : min(bh, y + 5)].mean())
+            if above < 0.25 and below < 0.25:
+                return int(y)
+    return None
+
+
+def _is_guard_line(text: str) -> bool:
+    compact = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not compact:
+        return False
+    no_space = compact.replace(" ", "")
+    for pat in _GUARD_LINE_RES:
+        if pat.search(compact) or pat.search(no_space):
+            return True
+    return False
+
+
+def _has_red_status_pixels(body_bgr: np.ndarray) -> bool:
+    if body_bgr is None or body_bgr.size == 0:
+        return False
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    red_pixels = np.count_nonzero((r >= 120) & ((r - g) >= 45) & ((r - b) >= 45))
+    return int(red_pixels) >= max(16, int(body_bgr.shape[0] * body_bgr.shape[1] * 0.0012))
+
+
+def analyze_mechanic_frame(
+    image_bgr: np.ndarray,
+    *,
+    anchor: tuple[float, float] | None = None,
+    engine: Any = None,
+    asset_dir_str: str | None = None,
+) -> dict[str, Any]:
+    """端到端分析单帧画面：卡片定位 + 稀有度 + 未鉴定/已腐化 + 通货图标 + 正文 OCR 分类。"""
+    t0 = time.perf_counter()
+    loc = locate_mechanic_card(image_bgr, anchor=anchor)
+    locate_ms = (time.perf_counter() - t0) * 1000.0
+    if loc is None:
+        return {
+            "found": False,
+            "metrics": {"locateMs": round(locate_ms, 2), "ocrMs": 0.0, "iconsMs": 0.0, "totalMs": round(locate_ms, 2)},
+        }
+
+    full_h = image_bgr.shape[0]
+    tr = loc["titleRegion"]
+    br = loc["bodyRegion"]
+    tray = loc["trayRegion"]
+
+    title_bgr = image_bgr[tr["y"] : tr["y"] + tr["height"], tr["x"] : tr["x"] + tr["width"]]
+    body_bgr = image_bgr[br["y"] : br["y"] + br["height"], br["x"] : br["x"] + br["width"]]
+    tray_bgr = image_bgr[tray["y"] : tray["y"] + tray["height"], tray["x"] : tray["x"] + tray["width"]]
+
+    t_icons = time.perf_counter()
+    raw_icons = detect_currency_icons_in_tray(tray_bgr, frame_height=full_h, asset_dir_str=asset_dir_str)
+    icons: list[dict[str, Any]] = []
+    for item in raw_icons:
+        ir = item["region"]
+        abs_x = tray["x"] + ir["x"]
+        abs_y = tray["y"] + ir["y"]
+        icons.append(
+            {
+                **item,
+                "region": {"x": abs_x, "y": abs_y, "width": ir["width"], "height": ir["height"]},
+                "center": {"x": int(round(abs_x + ir["width"] / 2.0)), "y": int(round(abs_y + ir["height"] / 2.0))},
+            }
+        )
+    icons_ms = (time.perf_counter() - t_icons) * 1000.0
+
+    t_ocr = time.perf_counter()
+    ocr_engine = engine if engine is not None else get_ocr_engine()
+    title_ocr = _ocr_region_lines(ocr_engine, title_bgr, frame_height=full_h)
+    body_ocr = _ocr_region_lines(ocr_engine, body_bgr, frame_height=full_h)
+    ocr_ms = (time.perf_counter() - t_ocr) * 1000.0
+
+    divider_y = _find_body_divider_y(body_bgr)
+    icon_keys = {item["key"] for item in icons}
+
+    title_lines = [line["text"] for line in title_ocr]
+    guard_lines: list[str] = []
+    status_lines: list[str] = []
+    affix_lines: list[str] = []
+    unidentified = "wisdom" in icon_keys
+    corrupted = False
+
+    for line in body_ocr:
+        text = line["text"]
+        folded = re.sub(r"\s+", "", text).casefold()
+        if any(pat in folded for pat in _UNIDENTIFIED_PATTERNS):
+            unidentified = True
+            status_lines.append(text)
+            continue
+        if any(pat in folded for pat in _CORRUPTED_PATTERNS):
+            corrupted = True
+            status_lines.append(text)
+            continue
+        line_cy = line["region"]["y"] + line["region"]["height"] / 2.0
+        if _is_guard_line(text) or (divider_y is not None and line_cy < divider_y):
+            guard_lines.append(text)
+            continue
+        if line["color"] == "red" and len(folded) <= 12:
+            status_lines.append(text)
+            continue
+        affix_lines.append(text)
+
+    if not unidentified and "wisdom" in icon_keys and _has_red_status_pixels(body_bgr):
+        unidentified = True
+
+    rarity = loc["rarity"]
+    if not unidentified and not corrupted:
+        if "chaos" in icon_keys and rarity in ("normal", "magic"):
+            rarity = "rare"
+        elif ("alteration" in icon_keys or "augmentation" in icon_keys) and rarity == "normal":
+            rarity = "magic"
+        elif ("alchemy" in icon_keys or "transmutation" in icon_keys) and rarity in ("rare", "magic") and not affix_lines:
+            rarity = "normal"
+
+    total_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "found": True,
+        "cardRegion": loc["cardRegion"],
+        "titleRegion": tr,
+        "bodyRegion": br,
+        "trayRegion": tray,
+        "rarity": rarity,
+        "rarityScores": loc["rarityScores"],
+        "unidentified": unidentified,
+        "corrupted": corrupted,
+        "titleLines": title_lines,
+        "guardLines": guard_lines,
+        "statusLines": status_lines,
+        "affixLines": affix_lines,
+        "bodyLines": [line["text"] for line in body_ocr],
+        "currencies": icons,
+        "currencyKeys": [item["key"] for item in icons],
+        "metrics": {
+            "locateMs": round(locate_ms, 2),
+            "iconsMs": round(icons_ms, 2),
+            "ocrMs": round(ocr_ms, 2),
+            "totalMs": round(total_ms, 2),
+        },
+    }
+
+
+# ---------- 词条规则匹配与策略决策状态机 ----------
+
+
+def normalize_match_text(text: str) -> str:
+    """清洗 OCR 空格、标点与全角差异，用于容错关键词匹配。"""
+    return _NORMALIZE_STRIP_RE.sub("", str(text or "")).casefold()
+
+
+def extract_numbers(text: str) -> list[float]:
+    values: list[float] = []
+    for raw in _NUMBER_RE.findall(str(text or "")):
+        try:
+            values.append(float(raw))
+        except ValueError:
+            continue
+    return values
+
+
+def compare_numeric(values: list[float], operator: str, threshold: float) -> bool:
+    if not values:
+        return False
+    op = str(operator or "none").strip()
+    if op == "none" or not op:
+        return True
+    eps = 1e-6
+    for val in values:
+        if op == ">=" and val >= threshold - eps:
+            return True
+        if op == ">" and val > threshold + eps:
+            return True
+        if op == "<=" and val <= threshold + eps:
+            return True
+        if op == "<" and val < threshold - eps:
+            return True
+        if op == "=" and abs(val - threshold) <= eps:
+            return True
+    return False
+
+
+def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> dict[str, Any]:
+    keyword = str(rule.get("keyword") or "").strip()
+    norm_kw = normalize_match_text(keyword)
+    if not norm_kw:
+        return {"matched": False, "line": "", "values": []}
+    operator = str(rule.get("operator") or "none").strip()
+    threshold = rule.get("value")
+    check_num = operator in (">=", ">", "<=", "<", "=") and threshold is not None
+    threshold_f = float(threshold) if check_num else 0.0
+
+    for line in affix_lines:
+        if norm_kw in normalize_match_text(line):
+            nums = extract_numbers(line)
+            if not check_num or compare_numeric(nums, operator, threshold_f):
+                return {"matched": True, "line": line, "values": nums}
+    return {"matched": False, "line": "", "values": []}
+
+
+def evaluate_affix_rules(
+    affix_lines: list[str],
+    preset: dict[str, Any],
+    *,
+    rarity: str = "rare",
+    unidentified: bool = False,
+) -> dict[str, Any]:
+    """评估当前词缀是否达标（未鉴定与普通白色永不判定达标）。"""
+    if unidentified:
+        return {"satisfied": False, "reason": "unidentified", "matchedTargets": [], "matchedBlacklist": []}
+    if rarity == "normal" or not affix_lines:
+        return {"satisfied": False, "reason": "no_affixes", "matchedTargets": [], "matchedBlacklist": []}
+
+    blacklist = [
+        item for item in (preset.get("blacklist") or [])
+        if item.get("enabled", True) and str(item.get("keyword") or "").strip()
+    ]
+    matched_blacklist: list[dict[str, Any]] = []
+    for item in blacklist:
+        res = match_rule_against_lines({"keyword": item.get("keyword"), "operator": "none"}, affix_lines)
+        if res["matched"]:
+            matched_blacklist.append({"keyword": item.get("keyword"), "line": res["line"]})
+    if matched_blacklist:
+        return {
+            "satisfied": False,
+            "reason": "blacklist_hit",
+            "matchedTargets": [],
+            "matchedBlacklist": matched_blacklist,
+        }
+
+    targets = [
+        item for item in (preset.get("targets") or [])
+        if item.get("enabled", True) and str(item.get("keyword") or "").strip()
+    ]
+    if not targets:
+        return {"satisfied": False, "reason": "no_target_rules", "matchedTargets": [], "matchedBlacklist": []}
+
+    matched_targets: list[dict[str, Any]] = []
+    for rule in targets:
+        res = match_rule_against_lines(rule, affix_lines)
+        if res["matched"]:
+            matched_targets.append(
+                {
+                    "keyword": rule.get("keyword"),
+                    "operator": rule.get("operator", "none"),
+                    "value": rule.get("value"),
+                    "line": res["line"],
+                    "values": res["values"],
+                }
+            )
+
+    match_mode = str(preset.get("matchMode") or "any").strip().lower()
+    if match_mode == "all":
+        required = len(targets)
+    elif match_mode == "at_least":
+        required = max(1, min(len(targets), int(preset.get("minMatches", 1) or 1)))
+    else:
+        required = 1
+
+    satisfied = len(matched_targets) >= required
+    return {
+        "satisfied": satisfied,
+        "reason": "matched" if satisfied else "not_matched",
+        "matchedCount": len(matched_targets),
+        "requiredCount": required,
+        "matchedTargets": matched_targets,
+        "matchedBlacklist": [],
+    }
+
+
+def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> dict[str, Any]:
+    """根据当前帧识别结果与策略（chaos / scour_alch / alteration）决定下一步动作。"""
+    if not observation.get("found"):
+        return {"action": "not_found", "stop": False, "reason": "未检测到地图玩法卡片"}
+
+    rarity = str(observation.get("rarity") or "normal")
+    unidentified = bool(observation.get("unidentified"))
+    corrupted = bool(observation.get("corrupted"))
+    affix_lines = list(observation.get("affixLines") or [])
+    currencies = {item["key"]: item for item in (observation.get("currencies") or [])}
+
+    if corrupted:
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "corrupted",
+            "reason": "目标卡片已腐化，无法继续洗词条",
+        }
+
+    # 1. 未鉴定优先点击知识卷轴
+    if unidentified:
+        if "wisdom" in currencies:
+            return {
+                "action": "click",
+                "stop": False,
+                "currency": "wisdom",
+                "currencyName": CURRENCY_DISPLAY_NAMES["wisdom"],
+                "target": currencies["wisdom"],
+                "reason": "卡片未鉴定，使用知识卷轴鉴定",
+            }
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "missing_currency",
+            "missingCurrency": "wisdom",
+            "reason": "缺少对应通货（知识卷轴）",
+        }
+
+    if rarity == "unique":
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "unique_card",
+            "reason": "目标卡片为传奇品质，不支持自动洗词条",
+        }
+
+    strategy = str(preset.get("strategy") or "chaos").strip().lower()
+    smart_aug = bool(preset.get("smartAugment", True))
+    evaluation = evaluate_affix_rules(affix_lines, preset, rarity=rarity, unidentified=False)
+
+    def require_currency(key: str, why: str) -> dict[str, Any]:
+        cname = CURRENCY_DISPLAY_NAMES.get(key, key)
+        if key in currencies:
+            return {
+                "action": "click",
+                "stop": False,
+                "currency": key,
+                "currencyName": cname,
+                "target": currencies[key],
+                "reason": why,
+                "evaluation": evaluation,
+            }
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "missing_currency",
+            "missingCurrency": key,
+            "reason": f"缺少对应通货（{cname}）",
+            "evaluation": evaluation,
+        }
+
+    if strategy in ("chaos", "scour_alch"):
+        if rarity == "normal":
+            return require_currency("alchemy", "普通白色卡片，使用点金石升级为稀有")
+        if rarity == "magic":
+            return require_currency("scouring", "魔法蓝色卡片，先使用重铸石还原为普通再点金")
+        if evaluation["satisfied"]:
+            return {
+                "action": "stop",
+                "stop": True,
+                "stopCode": "matched",
+                "reason": "已洗出目标词条",
+                "evaluation": evaluation,
+            }
+        if strategy == "chaos":
+            return require_currency("chaos", "稀有词条未达标，使用混沌石重铸")
+        return require_currency("scouring", "稀有词条未达标，使用重铸石（重铸+点金循环）")
+
+    if strategy == "alteration":
+        if rarity == "normal":
+            return require_currency("transmutation", "普通白色卡片，使用蜕变石升级为魔法")
+        if rarity == "rare":
+            return require_currency("scouring", "稀有黄色卡片，先使用重铸石还原为普通再蜕变")
+        if evaluation["satisfied"]:
+            return {
+                "action": "stop",
+                "stop": True,
+                "stopCode": "matched",
+                "reason": "已洗出目标词条",
+                "evaluation": evaluation,
+            }
+        if smart_aug and len(affix_lines) == 1 and "augmentation" in currencies:
+            return require_currency("augmentation", "当前仅 1 条词缀，使用增幅石补词")
+        return require_currency("alteration", "魔法词条未达标，使用改造石重洗")
+
+    return {
+        "action": "stop",
+        "stop": True,
+        "stopCode": "invalid_strategy",
+        "reason": f"未知洗词策略：{strategy}",
+        "evaluation": evaluation,
+    }

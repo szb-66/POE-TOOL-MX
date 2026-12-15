@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""地图内特殊玩法（保险箱、花园根须等）自动洗词条常驻工作进程与运行入口。
+
+支持：
+- --mode worker : 常驻 NDJSON 守护进程，预热 RapidOCR 引擎避免冷启动卡顿
+- --mode roll   : 单次执行自动洗词循环（--config <json>）
+- --mode probe  : 单次识别当前卡片并回显 OCR/稀有度/通货（不点击）
+- --offline-image <path> : 离线单图分析与决策输出（用于回归验证与调试）
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import signal
+import sys
+import threading
+import time
+from typing import Any
+
+os.environ.setdefault("OC_DISABLE_DOT_ACCESS_WARNING", "1")
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+
+from poe_runtime_common import (  # noqa: E402
+    ParentWatchdog,
+    capture_region_bgr,
+    emit,
+    enable_per_monitor_dpi_awareness,
+    ensure_utf8_stdio,
+    foreground_game_state,
+    get_cursor_pos,
+    get_win32_api,
+    mss_capture_context,
+    play_windows_beep,
+    set_cursor_pos,
+    window_process_name,
+    window_title,
+)
+from map_mechanic_vision import (  # noqa: E402
+    analyze_mechanic_frame,
+    decide_next_action,
+    get_ocr_engine,
+    load_currency_templates,
+)
+
+ensure_utf8_stdio()
+enable_per_monitor_dpi_awareness()
+
+_POE2_TITLE_MARKERS = ("path of exile 2", "流放之路2", "流放之路 2", "流放之路：降临", "流放之路:降临")
+_POE2_PROCESS_MARKERS = ("pathofexile2", "poe2")
+
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+
+
+def is_poe2_foreground() -> tuple[bool, str]:
+    """检测当前前台窗口是否为 PoE2，避免误操作。"""
+    api = get_win32_api()
+    if api is None:
+        return False, ""
+    hwnd = api.user32.GetForegroundWindow()
+    if not hwnd:
+        return False, ""
+    title = window_title(hwnd)
+    pname = window_process_name(hwnd)
+    title_low = title.casefold()
+    pname_low = pname.casefold()
+    if any(m in title_low for m in _POE2_TITLE_MARKERS) or any(m in pname_low for m in _POE2_PROCESS_MARKERS):
+        return True, title or pname
+    return False, ""
+
+
+def compute_safe_park_point(
+    card_region: dict[str, int],
+    window_bounds: dict[str, int],
+) -> tuple[int, int]:
+    """计算卡片外的安全鼠标停泊点，避免停留在通货图标上弹出 Tooltip 遮挡卡片。"""
+    win_l = int(window_bounds["left"])
+    win_t = int(window_bounds["top"])
+    win_r = int(window_bounds["right"])
+    win_b = int(window_bounds["bottom"])
+    win_w = max(1, win_r - win_l)
+    win_h = max(1, win_b - win_t)
+
+    # card_region 为相对窗口截图的坐标
+    card_abs_l = win_l + int(card_region["x"])
+    card_abs_t = win_t + int(card_region["y"])
+    card_w = int(card_region["width"])
+    card_h = int(card_region["height"])
+
+    margin_x = max(72, int(round(card_w * 0.42)))
+    safe_min_x = win_l + int(round(win_w * 0.08))
+    safe_max_x = win_l + int(round(win_w * 0.80))
+    safe_min_y = win_t + int(round(win_h * 0.16))
+    safe_max_y = win_t + int(round(win_h * 0.72))
+
+    # 优先停在卡片左侧外缘；若左侧贴边则停在右侧外缘
+    left_candidate = card_abs_l - margin_x
+    right_candidate = card_abs_l + card_w + margin_x
+    if left_candidate >= safe_min_x:
+        park_x = left_candidate
+    elif right_candidate <= safe_max_x:
+        park_x = right_candidate
+    else:
+        park_x = max(safe_min_x, min(safe_max_x, win_l + win_w // 2))
+
+    park_y = max(safe_min_y, min(safe_max_y, card_abs_t + card_h // 2))
+    return int(park_x), int(park_y)
+
+
+def _send_left_click(hold_seconds: float, release_settle_seconds: float) -> bool:
+    api = get_win32_api()
+    if api is None:
+        return False
+    api.user32.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(max(0.008, hold_seconds))
+    api.user32.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(max(0.008, release_settle_seconds))
+    return True
+
+
+def _observation_signature(obs: dict[str, Any], image_bgr: np.ndarray | None = None) -> str:
+    """生成用于检测“点击后画面/词条是否无变化”的稳定指纹。"""
+    payload = {
+        "rarity": obs.get("rarity"),
+        "unidentified": bool(obs.get("unidentified")),
+        "corrupted": bool(obs.get("corrupted")),
+        "title": obs.get("titleLines") or [],
+        "affixes": obs.get("affixLines") or [],
+        "status": obs.get("statusLines") or [],
+        "currencies": obs.get("currencyKeys") or [],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    if image_bgr is not None and obs.get("bodyRegion"):
+        br = obs["bodyRegion"]
+        patch = image_bgr[br["y"] : br["y"] + br["height"], br["x"] : br["x"] + br["width"]]
+        if patch.size > 0:
+            thumb = cv2.resize(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), (24, 12), interpolation=cv2.INTER_AREA)
+            mean_v = float(thumb.mean())
+            bits = "".join("1" if float(v) >= mean_v else "0" for v in thumb.flatten())
+            return f"{digest}:{bits[:48]}"
+    return digest
+
+
+def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
+    if not obs.get("found"):
+        return {"found": False, "metrics": obs.get("metrics") or {}}
+    return {
+        "found": True,
+        "rarity": obs.get("rarity"),
+        "unidentified": bool(obs.get("unidentified")),
+        "corrupted": bool(obs.get("corrupted")),
+        "titleLines": obs.get("titleLines") or [],
+        "guardLines": obs.get("guardLines") or [],
+        "statusLines": obs.get("statusLines") or [],
+        "affixLines": obs.get("affixLines") or [],
+        "currencies": [
+            {
+                "key": item["key"],
+                "name": item["name"],
+                "confidence": item["confidence"],
+                "center": item["center"],
+            }
+            for item in (obs.get("currencies") or [])
+        ],
+        "cardRegion": obs.get("cardRegion"),
+        "metrics": obs.get("metrics") or {},
+    }
+
+
+class MapMechanicRollerSession:
+    """单次自动洗词或单次识别会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
+
+    def __init__(
+        self,
+        config: dict[str, Any],
+        *,
+        stop_event: threading.Event,
+        engine: Any = None,
+        emit_fn=emit,
+        foreground_reader=foreground_game_state,
+        poe2_checker=is_poe2_foreground,
+        cursor_getter=get_cursor_pos,
+        cursor_setter=set_cursor_pos,
+        click_sender=_send_left_click,
+        frame_capturer=capture_region_bgr,
+    ):
+        self.config = config or {}
+        self.stop_event = stop_event
+        self.engine = engine
+        self.emit = emit_fn
+        self.foreground_reader = foreground_reader
+        self.poe2_checker = poe2_checker
+        self.cursor_getter = cursor_getter
+        self.cursor_setter = cursor_setter
+        self.click_sender = click_sender
+        self.frame_capturer = frame_capturer
+
+        preset = self.config.get("preset") or {}
+        self.preset = preset
+        self.max_operations = max(1, min(5000, int(self.config.get("maxOperations", 100) or 100)))
+        self.stop_on_mouse_move = bool(self.config.get("stopOnMouseMove", True))
+        self.mouse_move_threshold_px = max(12.0, float(self.config.get("mouseMoveThresholdPx", 28) or 28))
+        self.after_click_delay_ms = max(80, min(1500, int(self.config.get("afterClickDelayMs", 190) or 190)))
+        self.max_not_found_rounds = max(1, min(10, int(self.config.get("maxNotFoundRounds", 3) or 3)))
+        self.max_stagnant_rounds = max(2, min(10, int(self.config.get("maxStagnantRounds", 4) or 4)))
+        self.play_sound = bool(self.config.get("playSoundOnStop", True))
+
+        self.operation_delay_sec = max(0.015, float(self.config.get("operation_delay_ms", 40) or 40) / 1000.0)
+        fixed = self.config.get("fixed_timing") or {}
+        self.button_hold_sec = max(0.01, float(fixed.get("button_hold_ms", 15) or 15) / 1000.0)
+        self.release_settle_sec = max(0.01, float(fixed.get("release_settle_ms", 12) or 12) / 1000.0)
+
+        self.expected_cursor: tuple[int, int] | None = None
+        self.operations = 0
+
+    def _move_cursor_programmatically(self, x: int, y: int) -> bool:
+        """程序主动移动鼠标，并同步刷新预期基准坐标，避免触发用户手动移鼠误停。"""
+        tx, ty = int(x), int(y)
+        ok = bool(self.cursor_setter(tx, ty))
+        actual = self.cursor_getter()
+        self.expected_cursor = actual if actual is not None else (tx, ty)
+        return ok
+
+    def _user_moved_mouse(self) -> bool:
+        if not self.stop_on_mouse_move or self.expected_cursor is None:
+            return False
+        actual = self.cursor_getter()
+        if actual is None:
+            return False
+        dist = math.hypot(actual[0] - self.expected_cursor[0], actual[1] - self.expected_cursor[1])
+        return dist > self.mouse_move_threshold_px
+
+    def _check_environment(self) -> tuple[bool, dict[str, Any] | None, str | None, str | None]:
+        poe2, poe2_title = self.poe2_checker()
+        if poe2:
+            return False, None, "poe2_blocked", f"检测到 PoE2 窗口（{poe2_title}），玩法洗词仅支持 PoE1，已安全停止"
+        matched, _title, _reason, _pname, bounds = self.foreground_reader()
+        if not matched or not bounds:
+            return False, None, "focus_lost", "流放之路1游戏窗口未处于前台，已自动停止"
+        return True, bounds, None, None
+
+    def _interruptible_sleep(self, duration_sec: float) -> tuple[bool, str | None, str | None]:
+        deadline = time.monotonic() + max(0.0, duration_sec)
+        while time.monotonic() < deadline:
+            if self.stop_event.is_set():
+                return False, "user_stopped", "已手动停止"
+            if self._user_moved_mouse():
+                return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+            ok, _bounds, code, msg = self._check_environment()
+            if not ok:
+                return False, code, msg
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.025, remaining))
+        return True, None, None
+
+    def _capture_window_frame(self, bounds: dict[str, int], grabber=None) -> np.ndarray:
+        rect = {
+            "left": int(bounds["left"]),
+            "top": int(bounds["top"]),
+            "width": max(1, int(bounds["right"]) - int(bounds["left"])),
+            "height": max(1, int(bounds["bottom"]) - int(bounds["top"])),
+        }
+        return self.frame_capturer(rect, grabber=grabber)
+
+    def run_probe(self) -> dict[str, Any]:
+        """单次识别当前鼠标附近卡片并回显结果（绝不产生鼠标点击）。"""
+        ok, bounds, code, msg = self._check_environment()
+        if not ok or not bounds:
+            return {"success": False, "stopCode": code, "error": msg}
+
+        cursor = self.cursor_getter()
+        anchor = None
+        if cursor is not None:
+            anchor = (cursor[0] - int(bounds["left"]), cursor[1] - int(bounds["top"]))
+
+        with mss_capture_context() as grabber:
+            frame = self._capture_window_frame(bounds, grabber=grabber)
+
+        engine = self.engine if self.engine is not None else get_ocr_engine()
+        obs = analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
+        if not obs.get("found") and anchor is not None:
+            # 局部锚点未命中时回退一次全画面搜索，方便用户测试
+            obs = analyze_mechanic_frame(frame, anchor=None, engine=engine)
+        decision = decide_next_action(obs, self.preset)
+        compact = _compact_observation_for_event(obs)
+        return {
+            "success": True,
+            "observation": compact,
+            "decision": {
+                "action": decision.get("action"),
+                "stop": bool(decision.get("stop")),
+                "stopCode": decision.get("stopCode") or "",
+                "currency": decision.get("currency") or "",
+                "currencyName": decision.get("currencyName") or "",
+                "reason": decision.get("reason") or "",
+            },
+        }
+
+    def run_roll(self) -> dict[str, Any]:
+        """执行地图内特殊玩法自动洗词条主循环。"""
+        ok, bounds, code, msg = self._check_environment()
+        if not ok or not bounds:
+            self.emit("stopped", stopCode=code, reason=msg, operations=0)
+            return {"success": False, "stopCode": code, "reason": msg, "operations": 0}
+
+        start_cursor = self.cursor_getter()
+        self.expected_cursor = start_cursor
+        anchor: tuple[float, float] | None = None
+        if start_cursor is not None:
+            anchor = (start_cursor[0] - int(bounds["left"]), start_cursor[1] - int(bounds["top"]))
+
+        self.emit("started", maxOperations=self.max_operations, strategy=self.preset.get("strategy", "chaos"))
+        engine = self.engine if self.engine is not None else get_ocr_engine()
+
+        not_found_streak = 0
+        stagnant_streak = 0
+        last_signature = ""
+        last_observation: dict[str, Any] | None = None
+        stop_code = "user_stopped"
+        stop_reason = "已停止"
+
+        try:
+            with mss_capture_context() as grabber:
+                while not self.stop_event.is_set():
+                    if self._user_moved_mouse():
+                        stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
+                        break
+
+                    ok, bounds, code, msg = self._check_environment()
+                    if not ok or not bounds:
+                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                        break
+
+                    frame = self._capture_window_frame(bounds, grabber=grabber)
+                    obs = analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
+                    if not obs.get("found") and self.operations == 0 and anchor is not None:
+                        # 首帧若鼠标稍偏离卡片，允许放宽至全图定位一次（仍严格排除右上 HUD）
+                        obs = analyze_mechanic_frame(frame, anchor=None, engine=engine)
+
+                    if not obs.get("found"):
+                        not_found_streak += 1
+                        self.emit(
+                            "progress",
+                            operations=self.operations,
+                            maxOperations=self.max_operations,
+                            observation={"found": False, "metrics": obs.get("metrics") or {}},
+                            message=f"暂未检测到卡片（第 {not_found_streak}/{self.max_not_found_rounds} 次）",
+                        )
+                        if not_found_streak >= self.max_not_found_rounds:
+                            stop_code, stop_reason = "card_lost", "目标卡片连续多轮未检测到，已自动停止"
+                            break
+                        slept_ok, s_code, s_msg = self._interruptible_sleep(0.18)
+                        if not slept_ok:
+                            stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                            break
+                        continue
+
+                    not_found_streak = 0
+                    cr = obs["cardRegion"]
+                    # 动态更新卡片追踪锚点（适应词条增减引起的卡片高度上下位移）
+                    anchor = (cr["x"] + cr["width"] / 2.0, cr["y"] + cr["height"] / 2.0)
+                    last_observation = _compact_observation_for_event(obs)
+
+                    # 若已点击过通货，检查卡片内容是否实际发生了变化
+                    sig = _observation_signature(obs, frame)
+                    if self.operations > 0 and sig == last_signature:
+                        stagnant_streak += 1
+                        if stagnant_streak >= self.max_stagnant_rounds:
+                            stop_code = "stagnant"
+                            stop_reason = "连续多轮词条无变化，可能点击未生效、距离过远或通货耗尽，已自动停止"
+                            break
+                    else:
+                        stagnant_streak = 0
+                    last_signature = sig
+
+                    decision = decide_next_action(obs, self.preset)
+                    self.emit(
+                        "progress",
+                        operations=self.operations,
+                        maxOperations=self.max_operations,
+                        observation=last_observation,
+                        decision={
+                            "action": decision.get("action"),
+                            "stop": bool(decision.get("stop")),
+                            "stopCode": decision.get("stopCode") or "",
+                            "currency": decision.get("currency") or "",
+                            "currencyName": decision.get("currencyName") or "",
+                            "reason": decision.get("reason") or "",
+                        },
+                    )
+
+                    if decision.get("stop"):
+                        stop_code = str(decision.get("stopCode") or "completed")
+                        stop_reason = str(decision.get("reason") or "已完成")
+                        break
+
+                    if decision.get("action") != "click" or not decision.get("target"):
+                        stop_code = "unexpected_decision"
+                        stop_reason = str(decision.get("reason") or "无法确定下一步操作，已停止")
+                        break
+
+                    if self.operations >= self.max_operations:
+                        stop_code = "max_operations"
+                        stop_reason = f"已达到最大操作次数上限（{self.max_operations} 次），已自动停止"
+                        break
+
+                    # 计算屏幕物理坐标的通货点击中心 + 防 Tooltip 遮挡的安全停泊点
+                    target_center = decision["target"]["center"]
+                    click_abs_x = int(bounds["left"]) + int(target_center["x"])
+                    click_abs_y = int(bounds["top"]) + int(target_center["y"])
+                    park_x, park_y = compute_safe_park_point(cr, bounds)
+
+                    if self._user_moved_mouse():
+                        stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
+                        break
+                    ok, _b, code, msg = self._check_environment()
+                    if not ok:
+                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                        break
+
+                    # 1. 移动到通货图标中心并点击
+                    self._move_cursor_programmatically(click_abs_x, click_abs_y)
+                    time.sleep(self.operation_delay_sec)
+                    if self.stop_event.is_set():
+                        stop_code, stop_reason = "user_stopped", "已手动停止"
+                        break
+                    ok, _b, code, msg = self._check_environment()
+                    if not ok:
+                        stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                        break
+                    self.click_sender(self.button_hold_sec, self.release_settle_sec)
+
+                    # 2. 立即移到卡片外安全停泊点，防止通货 Tooltip 浮窗遮挡卡片词缀！
+                    self._move_cursor_programmatically(park_x, park_y)
+                    self.operations += 1
+
+                    self.emit(
+                        "clicked",
+                        operations=self.operations,
+                        maxOperations=self.max_operations,
+                        currency=decision.get("currency"),
+                        currencyName=decision.get("currencyName"),
+                        point={"x": click_abs_x, "y": click_abs_y},
+                        parkPoint={"x": park_x, "y": park_y},
+                    )
+
+                    # 3. 等待画面刷新稳定，期间持续监控急停、失焦和用户移鼠
+                    slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+                    if not slept_ok:
+                        stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                        break
+        except Exception as error:
+            stop_code = "runtime_error"
+            stop_reason = f"自动洗词异常：{error}"
+            self.emit("error", error=stop_reason, stopCode=stop_code, operations=self.operations)
+
+        if self.play_sound:
+            play_windows_beep("ok" if stop_code == "matched" else "error")
+
+        self.emit(
+            "stopped",
+            stopCode=stop_code,
+            reason=stop_reason,
+            operations=self.operations,
+            maxOperations=self.max_operations,
+            observation=last_observation,
+        )
+        return {
+            "success": stop_code in ("matched", "user_stopped"),
+            "stopCode": stop_code,
+            "reason": stop_reason,
+            "operations": self.operations,
+            "observation": last_observation,
+        }
+
+
+def run_worker_loop() -> int:
+    """常驻 worker：预热 RapidOCR 与通货模板，按 stdin NDJSON 指令响应 roll / probe / stop / shutdown。"""
+    shutdown_event = threading.Event()
+    current_stop_event = threading.Event()
+    worker_lock = threading.Lock()
+    active_thread: threading.Thread | None = None
+
+    def _on_signal(_signum=None, _frame=None):
+        current_stop_event.set()
+        shutdown_event.set()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+    watchdog = ParentWatchdog(
+        on_exit=lambda _reason=None: _on_signal(),
+        watch_parent_pid=True,
+        watch_stdin=False,
+    ).start()
+
+    try:
+        # 预加载通货模板和 RapidOCR 模型，消除热键触发时的冷启动延迟
+        load_currency_templates()
+        engine = get_ocr_engine()
+        emit("ready")
+
+        for raw_line in sys.stdin:
+            if shutdown_event.is_set():
+                break
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                cmd_msg = json.loads(line)
+            except Exception as error:
+                emit("error", error=f"无效指令 JSON：{error}")
+                continue
+            if not isinstance(cmd_msg, dict):
+                continue
+            cmd = str(cmd_msg.get("cmd") or "").strip().lower()
+            req_id = cmd_msg.get("requestId")
+
+            if cmd == "shutdown":
+                current_stop_event.set()
+                shutdown_event.set()
+                break
+            if cmd == "stop":
+                current_stop_event.set()
+                emit("stop_ack", requestId=req_id)
+                continue
+            if cmd == "probe":
+                with worker_lock:
+                    if active_thread is not None and active_thread.is_alive():
+                        emit("probe_result", requestId=req_id, success=False, error="自动洗词正在运行中，请先停止后再调试")
+                        continue
+                session = MapMechanicRollerSession(cmd_msg.get("config") or {}, stop_event=threading.Event(), engine=engine)
+                result = session.run_probe()
+                emit("probe_result", requestId=req_id, **result)
+                continue
+            if cmd == "roll":
+                with worker_lock:
+                    if active_thread is not None and active_thread.is_alive():
+                        emit("error", requestId=req_id, error="自动洗词已在运行中")
+                        continue
+                    current_stop_event = threading.Event()
+                    local_stop = current_stop_event
+                    cfg = cmd_msg.get("config") or {}
+
+                    def _runner():
+                        session = MapMechanicRollerSession(cfg, stop_event=local_stop, engine=engine)
+                        session.run_roll()
+
+                    active_thread = threading.Thread(target=_runner, name="map-mechanic-roll", daemon=True)
+                    active_thread.start()
+                continue
+    finally:
+        current_stop_event.set()
+        if active_thread is not None and active_thread.is_alive():
+            active_thread.join(timeout=2.0)
+        watchdog.stop()
+    return 0
+
+
+def run_offline_image(image_path: str, config_path: str | None = None, anchor_str: str | None = None) -> int:
+    img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        print(json.dumps({"success": False, "error": f"无法读取图片：{image_path}"}, ensure_ascii=False))
+        return 2
+    preset = {}
+    if config_path:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        preset = cfg.get("preset", cfg)
+    anchor = None
+    if anchor_str and "," in anchor_str:
+        parts = anchor_str.split(",", 1)
+        anchor = (float(parts[0]), float(parts[1]))
+    obs = analyze_mechanic_frame(img, anchor=anchor)
+    decision = decide_next_action(obs, preset) if preset else None
+    print(json.dumps({"success": True, "observation": obs, "decision": decision}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("worker", "roll", "probe", "offline"), default="worker")
+    parser.add_argument("--config", default="")
+    parser.add_argument("--offline-image", default="")
+    parser.add_argument("--anchor", default="")
+    args = parser.parse_args()
+
+    if args.mode == "offline" or args.offline_image:
+        return run_offline_image(args.offline_image, args.config or None, args.anchor or None)
+    if args.mode == "worker":
+        return run_worker_loop()
+
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
+    stop_event = threading.Event()
+
+    def _on_signal(_signum=None, _frame=None):
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+    session = MapMechanicRollerSession(cfg, stop_event=stop_event)
+    if args.mode == "probe":
+        result = session.run_probe()
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return 0 if result.get("success") else 2
+    result = session.run_roll()
+    return 0 if result.get("success") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

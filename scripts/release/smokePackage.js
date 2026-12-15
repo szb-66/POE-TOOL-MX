@@ -33,17 +33,23 @@ const required = [
   path.join(resourcesRoot, 'foreground_watcher.py'),
   path.join(resourcesRoot, 'chart_mods_probe.py'),
   path.join(resourcesRoot, 'combat_assist_template.py'),
+  path.join(resourcesRoot, 'map_mechanic_roller.py'),
+  path.join(resourcesRoot, 'map_mechanic_vision.py'),
+  path.join(resourcesRoot, 'map-mechanic-currency', 'manifest.json'),
+  path.join(resourcesRoot, 'map-mechanic-currency', 'wisdom.png'),
   path.join(resourcesRoot, 'price_copy_helper.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'host.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'activate_game_window.py'),
   ...globSync([
     'src/assets/scripts/sanctum_*.py',
+    'src/assets/scripts/map_mechanic_*.py',
     'src/assets/scripts/interface_titles.py',
     'src/assets/scripts/foreground_watcher.py',
     'src/assets/scripts/chart_mods_probe.py',
     'src/assets/scripts/poe_runtime_common.py',
     'src/assets/images/sanctum-calibration/**/*',
     'electron/assets/sanctum/currency/**/*',
+    'electron/assets/map-mechanic-currency/**/*',
     'electron/modules/pobAdvisor/host/**/*',
     'electron/modules/pobAdvisor/lua/**/*'
   ], { cwd: projectRoot }).map(file => path.join(resourcesRoot, 'app.asar.unpacked', file))

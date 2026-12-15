@@ -67,13 +67,13 @@ export const FEATURE_CATALOG = Object.freeze([
   }),
   feature({
     id: 'combat',
-    label: '战斗',
+    label: '刷图',
     route: '/combat',
     icon: 'FirstAidKit',
     group: 'farming',
-    tagline: '自动喝药、一键回城与安全区暂停',
-    keywords: Object.freeze(['zhandou', 'zd', '喝药', '药剂', '回城', '战斗', 'combat', 'flask']),
-    shortcutKeys: Object.freeze(['portal']),
+    tagline: '自动喝药、一键回城与地图玩法自动洗词',
+    keywords: Object.freeze(['shuatu', 'st', '刷图', 'zhandou', 'zd', '喝药', '药剂', '回城', '战斗', '玩法洗词', '洗词', '保险箱', '花园根须', 'combat', 'flask']),
+    shortcutKeys: Object.freeze(['portal', 'mechanicRollStart', 'mechanicRollProbe']),
     relatedRoutes: Object.freeze(['/combat'])
   }),
   feature({

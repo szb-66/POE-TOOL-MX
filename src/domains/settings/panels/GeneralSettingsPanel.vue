@@ -98,6 +98,8 @@ const shortcutFields = Object.freeze([
   { key: 'mapStart', label: '地图开始' },
   { key: 'end', label: '全局紧急停止' },
   { key: 'portal', label: '一键回城' },
+  { key: 'mechanicRollStart', label: '玩法洗词启停' },
+  { key: 'mechanicRollProbe', label: '玩法单次识别' },
   { key: 'storyPrevious', label: '剧情上一步' },
   { key: 'storyNext', label: '剧情下一步' },
   { key: 'priceCheck', label: `${currentServer.label}查价` }

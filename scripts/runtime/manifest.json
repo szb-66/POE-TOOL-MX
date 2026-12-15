@@ -246,6 +246,8 @@
     "src/assets/scripts/foreground_watcher.py",
     "src/assets/scripts/interface_titles.py",
     "src/assets/scripts/junfeng_highlight_pickup.py",
+    "src/assets/scripts/map_mechanic_roller.py",
+    "src/assets/scripts/map_mechanic_vision.py",
     "src/assets/scripts/map_rolling_template.py",
     "src/assets/scripts/overlay_outside_click.py",
     "src/assets/scripts/poe_runtime_common.py",

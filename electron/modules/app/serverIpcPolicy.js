@@ -14,6 +14,7 @@ const READ_ONLY_CHANNELS = new Set([
   'get-file-paths', 'get-script-status', 'get-bag-stash-overlay-state',
   'combat-get-potion-status', 'combat-get-loop-status', 'combat-sample-pixel',
   'combat-update-potion-config', 'combat-update-loop-config',
+  'combat-mechanic-roll-status', 'combat-mechanic-roll-probe',
   'stash-pickup-status', 'junfeng-status',
   'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
@@ -21,7 +22,7 @@ const READ_ONLY_CHANNELS = new Set([
   'select-overlay-background', 'import-overlay-background', 'set-devtools-visible', 'get-devtools-visible', 'open-debug-overlay'
 ])
 
-const SHORTCUT_FEATURES = Object.freeze({ itemStart: 'items', mapStart: 'map', portal: 'combat', storyPrevious: 'story', storyNext: 'story', storyTimerToggle: 'story', priceCheck: 'price-check' })
+const SHORTCUT_FEATURES = Object.freeze({ itemStart: 'items', mapStart: 'map', portal: 'combat', mechanicRollStart: 'combat', mechanicRollProbe: 'combat', storyPrevious: 'story', storyNext: 'story', storyTimerToggle: 'story', priceCheck: 'price-check' })
 export function serverShortcutAllowed(context, key, switching = false) {
   if (key === 'end') return true
   if (switching) return false

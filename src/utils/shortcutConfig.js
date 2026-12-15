@@ -5,6 +5,8 @@ export const DEFAULT_GLOBAL_SHORTCUTS = Object.freeze({
   mapStart: '',
   end: 'Alt+3',
   portal: '',
+  mechanicRollStart: '',
+  mechanicRollProbe: '',
   storyPrevious: '',
   storyNext: '',
   storyTimerToggle: '',

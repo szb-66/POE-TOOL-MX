@@ -206,6 +206,7 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { useScriptStore } from '@/stores/script'
 import { useCombatStore } from '@/stores/combat'
+import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
@@ -233,6 +234,7 @@ globalActivity.bindSources({
   serverMismatch: serverMismatchStore,
   script: useScriptStore(),
   combat: useCombatStore(),
+  mapMechanicRoller: useMapMechanicRollerStore(),
   bag: useBagStore(),
   stashPickup: useStashPickupStore(),
   junfeng: useJunfengStore(),

@@ -128,7 +128,7 @@ test('真实模块启动链路在国服与国际服均按保存配置恢复三�
       useBagStore: () => bagStore, useStashPickupStore: () => stores.stash, useJunfengStore: () => stores.junfeng,
       useFeatureModulesStore: () => ({ enabledFeatures: [{ id: 'bag' }], isEnabled: () => true }),
       registerFeatureRuntimeAdapter: () => () => {}, setFeatureShortcutSynchronizer() {}, reportFeatureStartupEvent() {},
-      ...Object.fromEntries(['useBatchCraftingStore', 'useChaosRecipeStore', 'useCombatStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
+      ...Object.fromEntries(['useBatchCraftingStore', 'useChaosRecipeStore', 'useCombatStore', 'useMapMechanicRollerStore', 'usePriceCheckStore', 'usePuzzleStore', 'useScriptStore', 'useStoryStore', 'useFaustusStore', 'useMapTrackerStore'].map(name => [name, () => ({})]))
     }
     const installText = source('src/features/installFeatureRuntime.js').replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '').replace('export function installFeatureRuntime', 'function installFeatureRuntime')
     vm.runInNewContext(`${installText}\nglobalThis.install = installFeatureRuntime`, scope)
