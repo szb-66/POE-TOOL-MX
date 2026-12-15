@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+import unicodedata
 
 import cv2
 import numpy as np
@@ -52,18 +53,215 @@ _CORRUPTED_PATTERNS = (
     "corrupted",
 )
 
+# 明确属于保险箱可洗蓝字词缀的守卫类文案（绝不能被固有守卫提示规则误过滤掉！）
+_ROLLABLE_GUARD_AFFIX_RES = (
+    re.compile(r"盗[贼賊]流[放亡]者|稀有怪物|魔法怪物|一大群怪物"),
+    re.compile(r"\brogue\s+exiles?\b", re.IGNORECASE),
+    re.compile(r"\brare\s+monsters?\b", re.IGNORECASE),
+    re.compile(r"\bmagic\s+monsters?\b", re.IGNORECASE),
+    re.compile(r"\bstream\s+of\s+monsters?\b", re.IGNORECASE),
+)
+
+# 位于正文顶部的固有守卫提示行（白/灰字，不计入词缀数）
 _GUARD_LINE_RES = (
     re.compile(r"^由.{1,24}守[卫衛护護]$"),
+    re.compile(r"^被\s*\d*\s*群怪物守[护護卫衛]$"),
+    re.compile(r"^guarded\s+by\s+(?:sacred\s+fauna|(?:\d+|a)\s+packs?\s+of\s+monsters?|packs?\s+of\s+monsters?|monsters?)\b", re.IGNORECASE),
+    re.compile(r"^protected\s+by\b", re.IGNORECASE),
+    re.compile(r"^contains\s+\d+\s+packs?\s+of\s+monsters?\b", re.IGNORECASE),
+)
+
+_GENERIC_GUARD_PREFIX_RES = (
     re.compile(r"^被.{1,24}守[护護卫衛]$"),
     re.compile(r"^guarded\s+by\b", re.IGNORECASE),
-    re.compile(r"^protected\s+by\b", re.IGNORECASE),
-    re.compile(r"^contains\s+\d+\s+packs?\s+of\b", re.IGNORECASE),
 )
 
 _NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
-_NORMALIZE_STRIP_RE = re.compile(r"[\s·•・,，。.:：;；!！?？'\"`~～()（）\[\]【】%％+\-_/\\]+")
+_TIER_NUMBER_RE = re.compile(r"(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)", re.IGNORECASE)
+_VARIABLE_NUMBER_RANGE_RE = re.compile(r"[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?")
+_NORMALIZE_STRIP_RE = re.compile(r"[\s·•・,，。.:：;；!！?？'\"`~～()（）\[\]【】%％+\-—–_/\\]+")
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff]")
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 
 _OCR_ENGINE = None
+
+
+def resolve_affix_catalog_path() -> Path | None:
+    """解析玩法双语词库 JSON 路径，兼容开发态、extraResources 与 asarUnpack 打包态。"""
+    candidates = [
+        _SCRIPT_DIR.parents[2] / "shared" / "mapMechanicAffixCatalog.json",
+        _SCRIPT_DIR / "map_mechanic_affix_catalog.json",
+        _SCRIPT_DIR.parent / "map_mechanic_affix_catalog.json",
+        _SCRIPT_DIR.parent / "app.asar.unpacked" / "shared" / "mapMechanicAffixCatalog.json",
+        _SCRIPT_DIR.parents[2] / "map_mechanic_affix_catalog.json",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@lru_cache(maxsize=2)
+def _load_catalog_runtime(catalog_path_str: str | None = None) -> dict[str, Any]:
+    path = Path(catalog_path_str) if catalog_path_str else resolve_affix_catalog_path()
+    if path is None or not path.is_file():
+        return {"trad_table": {}, "trad_chars": frozenset(), "exact_map": {}, "records": ()}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    t2s = raw.get("traditionalToSimplified") or {}
+    trad_str = str(t2s.get("trad") or "")
+    simp_str = str(t2s.get("simp") or "")
+    pair_len = min(len(trad_str), len(simp_str))
+    trad_dict = {
+        trad_str[i]: simp_str[i]
+        for i in range(pair_len)
+        if trad_str[i] and simp_str[i] and trad_str[i] != simp_str[i]
+    }
+    trad_table = str.maketrans(trad_dict)
+    trad_chars = frozenset(trad_dict.keys())
+
+    def _norm(value: str) -> str:
+        nfkc = unicodedata.normalize("NFKC", str(value or ""))
+        simp = nfkc.translate(trad_table) if trad_table else nfkc
+        return _NORMALIZE_STRIP_RE.sub("", simp).casefold()
+
+    def _strip_example_nums(value: str) -> str:
+        return _VARIABLE_NUMBER_RANGE_RE.sub(" ", str(value or "")).strip()
+
+    def _ok_exact(norm_text: str) -> bool:
+        if not norm_text:
+            return False
+        if _CJK_CHAR_RE.search(norm_text):
+            return len(norm_text) >= 2
+        return len(norm_text) >= 4
+
+    exact_map: dict[str, list[dict[str, Any]]] = {}
+    records: list[dict[str, Any]] = []
+
+    def _add_exact(key: str, rec: dict[str, Any]) -> None:
+        if not _ok_exact(key):
+            return
+        bucket = exact_map.setdefault(key, [])
+        if rec not in bucket:
+            bucket.append(rec)
+
+    for entry in raw.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        match_targets: list[str] = []
+        seen_targets: set[str] = set()
+
+        def _push_target(raw_text: str, min_cjk_len: int = 2) -> None:
+            norm = _norm(raw_text)
+            if not _ok_exact(norm):
+                return
+            if _CJK_CHAR_RE.search(norm) and len(norm) < min_cjk_len:
+                return
+            if norm not in seen_targets:
+                seen_targets.add(norm)
+                match_targets.append(norm)
+
+        _push_target(entry.get("keywordCn") or "", 2)
+        _push_target(entry.get("keywordEn") or "", 2)
+        for variant in entry.get("matchKeywordsCn") or []:
+            _push_target(variant, 3)
+        for variant in entry.get("matchKeywordsEn") or []:
+            _push_target(variant, 2)
+
+        search_surfaces: list[str] = []
+        seen_surfaces: set[str] = set()
+        for raw_text in [
+            entry.get("keywordCn") or "",
+            entry.get("keywordTw") or "",
+            entry.get("keywordEn") or "",
+            entry.get("titleCn") or "",
+            entry.get("titleTw") or "",
+            entry.get("titleEn") or "",
+            *(entry.get("matchKeywordsCn") or []),
+            *(entry.get("matchKeywordsEn") or []),
+        ]:
+            norm = _norm(raw_text)
+            if _ok_exact(norm) and norm not in seen_surfaces:
+                seen_surfaces.add(norm)
+                search_surfaces.append(norm)
+
+        rec = {
+            "id": str(entry.get("id") or ""),
+            "search_surfaces": tuple(search_surfaces),
+            "match_targets": tuple(match_targets),
+        }
+        records.append(rec)
+        for key in search_surfaces:
+            _add_exact(key, rec)
+        ex_cn = _norm(_strip_example_nums(entry.get("exampleCn") or ""))
+        ex_en = _norm(_strip_example_nums(entry.get("exampleEn") or ""))
+        if ex_cn:
+            _add_exact(ex_cn, rec)
+        if ex_en:
+            _add_exact(ex_en, rec)
+
+    return {
+        "trad_table": trad_table,
+        "trad_chars": trad_chars,
+        "exact_map": exact_map,
+        "records": tuple(records),
+    }
+
+
+def to_simplified_chinese(text: str) -> str:
+    raw = str(text or "")
+    if not raw or not _CJK_CHAR_RE.search(raw):
+        return raw
+    table = _load_catalog_runtime()["trad_table"]
+    return raw.translate(table) if table else raw
+
+
+def detect_text_language(text: str) -> str:
+    """检测单段文本语言特征：zh-CN | zh-TW | en | mixed | unknown。"""
+    raw = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if not raw:
+        return "unknown"
+    trad_chars = _load_catalog_runtime()["trad_chars"]
+    cjk_count = 0
+    trad_count = 0
+    latin_count = 0
+    for ch in raw:
+        if "\u3400" <= ch <= "\u9fff":
+            cjk_count += 1
+            if ch in trad_chars:
+                trad_count += 1
+        elif ("a" <= ch <= "z") or ("A" <= ch <= "Z"):
+            latin_count += 1
+    if cjk_count >= 1 and latin_count >= 2:
+        return "mixed"
+    if cjk_count >= 1:
+        return "zh-TW" if trad_count > 0 else "zh-CN"
+    if latin_count >= 1:
+        return "en"
+    return "unknown"
+
+
+def detect_card_language(lines: list[str] | str) -> str:
+    """检测卡片正文整体语言（与 JS 侧严格一致）：zh | en | mixed | unknown。"""
+    combined = " ".join(str(item or "") for item in lines) if isinstance(lines, (list, tuple)) else str(lines or "")
+    raw = unicodedata.normalize("NFKC", combined).strip()
+    if not raw:
+        return "unknown"
+    cjk_count = 0
+    latin_count = 0
+    for ch in raw:
+        if "\u3400" <= ch <= "\u9fff":
+            cjk_count += 1
+        elif ("a" <= ch <= "z") or ("A" <= ch <= "Z"):
+            latin_count += 1
+    if cjk_count >= 1 and latin_count == 0:
+        return "zh"
+    if latin_count >= 2 and cjk_count == 0:
+        return "en"
+    if cjk_count >= 2 and latin_count >= 3:
+        return "mixed"
+    if cjk_count >= 1 and latin_count >= 1:
+        return "zh" if cjk_count >= latin_count else "en"
+    return "unknown"
 
 
 def resolve_currency_asset_dir() -> Path:
@@ -872,7 +1070,9 @@ def _ocr_region_lines(
         ly1 = min(b["region"]["y"] for b in grp)
         lx2 = max(b["region"]["x"] + b["region"]["width"] for b in grp)
         ly2 = max(b["region"]["y"] + b["region"]["height"] for b in grp)
-        text = " ".join(b["text"] for b in grp) if any(b["text"].isascii() for b in grp) else "".join(b["text"] for b in grp)
+        has_latin = any(b["text"].isascii() or _ASCII_LETTER_RE.search(b["text"]) for b in grp)
+        text = " ".join(b["text"] for b in grp) if has_latin else "".join(b["text"] for b in grp)
+        text = re.sub(r"\s+", " ", text).strip()
         color = _classify_line_color(region_bgr[ly1:ly2, lx1:lx2])
         lines.append(
             {
@@ -906,15 +1106,88 @@ def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
     return None
 
 
-def _is_guard_line(text: str) -> bool:
+def _is_rollable_guard_affix(text: str) -> bool:
     compact = re.sub(r"\s+", " ", str(text or "")).strip()
     if not compact:
+        return False
+    simplified = to_simplified_chinese(compact)
+    for pat in _ROLLABLE_GUARD_AFFIX_RES:
+        if pat.search(simplified):
+            return True
+    return False
+
+
+def _is_guard_line(text: str, *, color: str = "unknown") -> bool:
+    compact = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not compact:
+        return False
+    if _is_rollable_guard_affix(compact):
         return False
     no_space = compact.replace(" ", "")
     for pat in _GUARD_LINE_RES:
         if pat.search(compact) or pat.search(no_space):
             return True
+    # 通用 "Guarded by ..." / "被...守护" 仅在非蓝字（固有白/灰提示）时判为守卫行
+    if color != "blue":
+        for pat in _GENERIC_GUARD_PREFIX_RES:
+            if pat.search(compact) or pat.search(no_space):
+                return True
     return False
+
+
+def classify_body_lines(
+    body_ocr: list[dict[str, Any]],
+    *,
+    divider_y: int | None = None,
+    icon_keys: set[str] | None = None,
+) -> dict[str, Any]:
+    """对正文 OCR 行进行多语言（简/繁/英）分类：状态行、固有守卫行与正式词缀行。"""
+    guard_lines: list[str] = []
+    status_lines: list[str] = []
+    affix_lines: list[str] = []
+    unidentified = "wisdom" in (icon_keys or set())
+    corrupted = False
+
+    for line in body_ocr or []:
+        text = str(line.get("text") or "").strip()
+        if not text:
+            continue
+        color = str(line.get("color") or "unknown")
+        folded = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
+        folded_simp = to_simplified_chinese(folded)
+
+        if any(pat in folded or pat in folded_simp for pat in _UNIDENTIFIED_PATTERNS):
+            unidentified = True
+            status_lines.append(text)
+            continue
+        if any(pat in folded or pat in folded_simp for pat in _CORRUPTED_PATTERNS):
+            corrupted = True
+            status_lines.append(text)
+            continue
+
+        region = line.get("region") or {}
+        line_cy = float(region.get("y", 0)) + float(region.get("height", 0)) / 2.0
+        above_divider = divider_y is not None and line_cy < divider_y
+
+        # 保险箱可洗的蓝字守卫词缀（如 Guarded by 1 Rogue Exiles / 被 3 个稀有怪物守护）保留进 affix_lines
+        if _is_rollable_guard_affix(text) and not (above_divider and color != "blue"):
+            affix_lines.append(text)
+            continue
+        if above_divider or _is_guard_line(text, color=color):
+            guard_lines.append(text)
+            continue
+        if color == "red" and len(folded) <= 16:
+            status_lines.append(text)
+            continue
+        affix_lines.append(text)
+
+    return {
+        "guardLines": guard_lines,
+        "statusLines": status_lines,
+        "affixLines": affix_lines,
+        "unidentified": unidentified,
+        "corrupted": corrupted,
+    }
 
 
 def _has_red_status_pixels(body_bgr: np.ndarray) -> bool:
@@ -979,34 +1252,19 @@ def analyze_mechanic_frame(
     icon_keys = {item["key"] for item in icons}
 
     title_lines = [line["text"] for line in title_ocr]
-    guard_lines: list[str] = []
-    status_lines: list[str] = []
-    affix_lines: list[str] = []
-    unidentified = "wisdom" in icon_keys
-    corrupted = False
-
-    for line in body_ocr:
-        text = line["text"]
-        folded = re.sub(r"\s+", "", text).casefold()
-        if any(pat in folded for pat in _UNIDENTIFIED_PATTERNS):
-            unidentified = True
-            status_lines.append(text)
-            continue
-        if any(pat in folded for pat in _CORRUPTED_PATTERNS):
-            corrupted = True
-            status_lines.append(text)
-            continue
-        line_cy = line["region"]["y"] + line["region"]["height"] / 2.0
-        if _is_guard_line(text) or (divider_y is not None and line_cy < divider_y):
-            guard_lines.append(text)
-            continue
-        if line["color"] == "red" and len(folded) <= 12:
-            status_lines.append(text)
-            continue
-        affix_lines.append(text)
+    classified = classify_body_lines(body_ocr, divider_y=divider_y, icon_keys=icon_keys)
+    guard_lines = classified["guardLines"]
+    status_lines = classified["statusLines"]
+    affix_lines = classified["affixLines"]
+    unidentified = classified["unidentified"]
+    corrupted = classified["corrupted"]
 
     if not unidentified and "wisdom" in icon_keys and _has_red_status_pixels(body_bgr):
         unidentified = True
+
+    detected_language = detect_card_language(affix_lines)
+    if detected_language == "unknown":
+        detected_language = detect_card_language([*guard_lines, *status_lines, *title_lines])
 
     rarity = loc["rarity"]
     if not unidentified and not corrupted:
@@ -1028,6 +1286,7 @@ def analyze_mechanic_frame(
         "rarityScores": loc["rarityScores"],
         "unidentified": unidentified,
         "corrupted": corrupted,
+        "detectedLanguage": detected_language,
         "titleLines": title_lines,
         "guardLines": guard_lines,
         "statusLines": status_lines,
@@ -1044,19 +1303,93 @@ def analyze_mechanic_frame(
     }
 
 
-# ---------- 词条规则匹配与策略决策状态机 ----------
+# ---------- 词条多语言规则匹配与策略决策状态机 ----------
 
 
 def normalize_match_text(text: str) -> str:
-    """清洗 OCR 空格、标点与全角差异，用于容错关键词匹配。"""
-    return _NORMALIZE_STRIP_RE.sub("", str(text or "")).casefold()
+    """NFKC + 繁转简 + 清洗空格/标点与大小写，用于多语言容错关键词匹配。"""
+    nfkc = unicodedata.normalize("NFKC", str(text or ""))
+    simplified = to_simplified_chinese(nfkc)
+    return _NORMALIZE_STRIP_RE.sub("", simplified).casefold()
+
+
+def _is_sufficient_for_exact_cross_lang(norm_text: str) -> bool:
+    if not norm_text:
+        return False
+    if _CJK_CHAR_RE.search(norm_text):
+        return len(norm_text) >= 2
+    return len(norm_text) >= 4
+
+
+def _is_sufficient_for_substring_cross_lang(norm_text: str) -> bool:
+    if not norm_text:
+        return False
+    if _CJK_CHAR_RE.search(norm_text):
+        return len(norm_text) >= 3
+    return len(norm_text) >= 6
+
+
+def resolve_equivalent_keywords(keyword: str) -> list[str]:
+    """将单条规则关键词扩展为跨语言等效归一化关键词集合（与 JS 侧严格等价）。"""
+    norm_kw = normalize_match_text(keyword)
+    if not norm_kw:
+        return []
+    if not _is_sufficient_for_exact_cross_lang(norm_kw):
+        return [norm_kw]
+
+    runtime = _load_catalog_runtime()
+    exact_hits = runtime["exact_map"].get(norm_kw)
+    if exact_hits and 1 <= len(exact_hits) <= 2:
+        out: list[str] = [norm_kw]
+        seen = {norm_kw}
+        for rec in exact_hits:
+            for target in rec["match_targets"]:
+                if target not in seen:
+                    seen.add(target)
+                    out.append(target)
+        return out
+
+    if _is_sufficient_for_substring_cross_lang(norm_kw):
+        matched_records: list[dict[str, Any]] = []
+        for rec in runtime["records"]:
+            hit = any(
+                (norm_kw in surface)
+                or (_is_sufficient_for_substring_cross_lang(surface) and surface in norm_kw)
+                for surface in rec["search_surfaces"]
+            )
+            if hit:
+                matched_records.append(rec)
+                if len(matched_records) > 1:
+                    break
+        if len(matched_records) == 1:
+            out = [norm_kw]
+            seen = {norm_kw}
+            for target in matched_records[0]["match_targets"]:
+                if target not in seen:
+                    seen.add(target)
+                    out.append(target)
+            return out
+
+    return [norm_kw]
 
 
 def extract_numbers(text: str) -> list[float]:
-    values: list[float] = []
-    for raw in _NUMBER_RE.findall(str(text or "")):
+    raw = str(text or "")
+    if not raw:
+        return []
+    without_tier = _TIER_NUMBER_RE.sub(" ", raw)
+    masked_vals: list[float] = []
+    for token in _NUMBER_RE.findall(without_tier):
         try:
-            values.append(float(raw))
+            masked_vals.append(float(token))
+        except ValueError:
+            continue
+    if masked_vals:
+        return masked_vals
+    values: list[float] = []
+    for token in _NUMBER_RE.findall(raw):
+        try:
+            values.append(float(token))
         except ValueError:
             continue
     return values
@@ -1085,8 +1418,8 @@ def compare_numeric(values: list[float], operator: str, threshold: float) -> boo
 
 def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> dict[str, Any]:
     keyword = str(rule.get("keyword") or "").strip()
-    norm_kw = normalize_match_text(keyword)
-    if not norm_kw:
+    expanded_keywords = resolve_equivalent_keywords(keyword)
+    if not expanded_keywords:
         return {"matched": False, "line": "", "values": []}
     operator = str(rule.get("operator") or "none").strip()
     threshold = rule.get("value")
@@ -1094,7 +1427,10 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
     threshold_f = float(threshold) if check_num else 0.0
 
     for line in affix_lines:
-        if norm_kw in normalize_match_text(line):
+        norm_line = normalize_match_text(line)
+        if not norm_line:
+            continue
+        if any(kw in norm_line for kw in expanded_keywords):
             nums = extract_numbers(line)
             if not check_num or compare_numeric(nums, operator, threshold_f):
                 return {"matched": True, "line": line, "values": nums}

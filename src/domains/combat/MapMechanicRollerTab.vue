@@ -228,6 +228,14 @@
                   已启用 {{ enabledGroupCount }} / {{ activePreset.targetGroups.length }} 组
                 </el-tag>
                 <el-tag size="small" effect="plain" type="info">满足任一启用组合即达标</el-tag>
+                <el-tooltip
+                  content="自动跟随当前游戏客户端语言（含国际服汉化开关状态实时联动）；支持简中、繁中、英文任意互搜与跨语言等效匹配。"
+                  placement="top"
+                >
+                  <el-tag size="small" effect="plain" type="warning" class="language-status-tag">
+                    联想语言：{{ effectiveGameLanguageLabel }}
+                  </el-tag>
+                </el-tooltip>
               </div>
               <div class="module-action">
                 <el-button
@@ -334,7 +342,7 @@
                     clearable
                     :disabled="store.running"
                     popper-class="mechanic-affix-suggestion-popper"
-                    placeholder="搜索或输入词缀（支持中英互搜，如：生成率、数量、命能）"
+                    :placeholder="targetInputPlaceholder"
                     @select="handleSelectTargetSuggestion(rule, $event)"
                     @change="store.persist()"
                     @clear="store.persist()"
@@ -346,16 +354,18 @@
                           <div class="mechanic-suggestion-badges">
                             <el-tag
                               size="small"
+                              disable-transitions
                               :type="item.category === 'harvest_roots' ? 'success' : 'warning'"
                               effect="plain"
                             >
                               {{ item.categoryLabel }}
                             </el-tag>
-                            <el-tag v-if="item.danger" size="small" type="danger" effect="dark">危险</el-tag>
-                            <el-tag v-else size="small" type="info" effect="plain">{{ item.affixTypeLabel }}</el-tag>
+                            <el-tag v-if="item.danger" size="small" disable-transitions type="danger" effect="dark">危险</el-tag>
+                            <el-tag v-else size="small" disable-transitions type="info" effect="plain">{{ item.affixTypeLabel }}</el-tag>
                             <el-tag
                               v-if="showSubTag(item)"
                               size="small"
+                              disable-transitions
                               type="info"
                               effect="plain"
                             >
@@ -368,6 +378,9 @@
                           <span v-if="item.displayTitle !== item.keyword" class="mechanic-suggestion-match-hint">
                             匹配词：{{ item.keyword }}
                           </span>
+                        </div>
+                        <div v-if="item.crossLanguageMatched && item.secondaryExample" class="mechanic-suggestion-translation">
+                          {{ item.language === 'en' ? '对应中文：' : '对应英文：' }}{{ item.secondaryExample }}
                         </div>
                       </div>
                     </template>
@@ -454,7 +467,7 @@
                 clearable
                 :disabled="store.running"
                 popper-class="mechanic-affix-suggestion-popper mechanic-affix-suggestion-popper--blacklist"
-                placeholder="搜索或输入禁止词（如：尸爆、冰冻、流放者）"
+                :placeholder="blacklistInputPlaceholder"
                 @select="handleSelectBlacklistSuggestion(item, $event)"
                 @change="store.persist()"
                 @clear="store.persist()"
@@ -464,15 +477,16 @@
                     <div class="mechanic-suggestion-head">
                       <strong class="mechanic-suggestion-title">{{ suggestion.displayTitle }}</strong>
                       <div class="mechanic-suggestion-badges">
-                        <el-tag v-if="suggestion.danger" size="small" type="danger" effect="dark">危险</el-tag>
+                        <el-tag v-if="suggestion.danger" size="small" disable-transitions type="danger" effect="dark">危险</el-tag>
                         <el-tag
                           size="small"
+                          disable-transitions
                           :type="suggestion.category === 'harvest_roots' ? 'success' : 'warning'"
                           effect="plain"
                         >
                           {{ suggestion.categoryLabel }}
                         </el-tag>
-                        <el-tag v-if="!suggestion.danger" size="small" type="info" effect="plain">
+                        <el-tag v-if="!suggestion.danger" size="small" disable-transitions type="info" effect="plain">
                           {{ suggestion.affixTypeLabel }}
                         </el-tag>
                       </div>
@@ -482,6 +496,9 @@
                       <span v-if="suggestion.displayTitle !== suggestion.keyword" class="mechanic-suggestion-match-hint">
                         匹配词：{{ suggestion.keyword }}
                       </span>
+                    </div>
+                    <div v-if="suggestion.crossLanguageMatched && suggestion.secondaryExample" class="mechanic-suggestion-translation">
+                      {{ suggestion.language === 'en' ? '对应中文：' : '对应英文：' }}{{ suggestion.secondaryExample }}
                     </div>
                   </div>
                 </template>
@@ -515,6 +532,9 @@
             </el-tag>
             <el-tag v-if="obs?.unidentified" size="small" type="warning">未鉴定</el-tag>
             <el-tag v-if="obs?.corrupted" size="small" type="danger">已腐化</el-tag>
+            <el-tag v-if="detectedLanguageLabel" size="small" effect="plain" type="info">
+              正文：{{ detectedLanguageLabel }}
+            </el-tag>
             <span v-if="obs?.metrics?.totalMs" class="metrics-text">
               耗时 {{ obs.metrics.totalMs }} ms（定位 {{ obs.metrics.locateMs }} / 通货 {{ obs.metrics.iconsMs }} / OCR {{ obs.metrics.ocrMs }}）
             </span>
@@ -690,7 +710,7 @@ import {
   applyTargetSuggestionToRule,
   searchMechanicAffixSuggestions
 } from '@/utils/mapMechanicAffixSuggestions'
-import { currentServer } from '@/utils/serverContext'
+import { useGameLanguage } from '@/utils/gameLanguageState'
 import { electronApi } from '@/api/electron'
 
 defineProps({
@@ -702,12 +722,33 @@ defineProps({
 
 const settingsStore = useSettingsStore()
 const store = useMapMechanicRollerStore()
+const { effectiveGameLanguage, effectiveGameLanguageLabel } = useGameLanguage()
 
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const emergencyShortcut = computed(() => settingsStore.globalShortcuts.end || 'Alt+3')
 const activePreset = computed(() => store.activePreset)
 const obs = computed(() => store.lastObservation)
 const selectedQuickFillGroupId = ref('')
+
+const targetInputPlaceholder = computed(() => (
+  effectiveGameLanguage.value === 'en'
+    ? 'Search or type affix (EN / 简中 / 繁中, e.g. quantity, 生成率, firestorm)'
+    : '搜索或输入词缀（支持简/繁/英互搜，如：生成率、数量、firestorm）'
+))
+
+const blacklistInputPlaceholder = computed(() => (
+  effectiveGameLanguage.value === 'en'
+    ? 'Search or type ban affix (e.g. corpses, 尸爆, freeze)'
+    : '搜索或输入禁止词（支持简/繁/英互搜，如：尸爆、靈柩、firestorm）'
+))
+
+const detectedLanguageLabel = computed(() => {
+  const lang = obs.value?.detectedLanguage
+  if (lang === 'zh') return '中文'
+  if (lang === 'en') return '英文'
+  if (lang === 'mixed') return '中英混合'
+  return ''
+})
 
 function pickDefaultQuickFillGroupId(preset) {
   const groups = preset?.targetGroups || []
@@ -733,7 +774,7 @@ function showSubTag(item) {
 function fetchTargetSuggestions(query, callback) {
   callback(searchMechanicAffixSuggestions(query, {
     mode: 'target',
-    serverId: currentServer.id,
+    language: effectiveGameLanguage.value,
     preset: activePreset.value,
     limit: 30
   }))
@@ -742,7 +783,7 @@ function fetchTargetSuggestions(query, callback) {
 function fetchBlacklistSuggestions(query, callback) {
   callback(searchMechanicAffixSuggestions(query, {
     mode: 'blacklist',
-    serverId: currentServer.id,
+    language: effectiveGameLanguage.value,
     preset: activePreset.value,
     limit: 30
   }))
@@ -1490,5 +1531,14 @@ async function copyAffixLine(line) {
   font-size: 11px;
   color: var(--brand-color, var(--el-color-primary));
   opacity: 0.9;
+}
+
+:global(.mechanic-affix-suggestion-popper .mechanic-suggestion-translation) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--brand-color, var(--el-color-primary));
+  opacity: 0.88;
 }
 </style>

@@ -11,12 +11,26 @@ import { createPinia, setActivePinia } from 'pinia'
 import {
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
   createDefaultMechanicRollerConfig,
+  createDefaultMechanicRollerPresets,
   decideMechanicNextAction,
+  detectMechanicCardLanguage,
+  detectMechanicTextLanguage,
   evaluateMechanicAffixes,
   matchMechanicRule,
   normalizeMechanicRollerConfig,
+  resolveMechanicEquivalentKeywords,
+  toSimplifiedMechanicText,
   validateMechanicPreset
 } from '../shared/mapMechanicRoller.js'
+import {
+  GAME_LANGUAGES,
+  resolveEffectiveGameLanguage
+} from '../shared/gameLanguage.js'
+import {
+  applyLocalizationStatusSnapshot,
+  effectiveGameLanguage,
+  setGameLanguageContext
+} from '../src/utils/gameLanguageState.js'
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
 import { AutomationLock } from '../electron/modules/automation/lock.js'
 import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/broker.js'
@@ -33,8 +47,10 @@ import {
   appendOcrLineToBlacklist,
   appendOcrLineToTargetGroup,
   applyTargetSuggestionToRule,
+  detectMechanicInputLanguage,
   extractMechanicRuleFromOcrLine,
   inferPresetMechanicCategory,
+  resolveMechanicSuggestionLanguage,
   searchMechanicAffixSuggestions
 } from '../src/utils/mapMechanicAffixSuggestions.js'
 
@@ -444,6 +460,9 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.ok(manifest.requiredScripts.includes('src/assets/scripts/map_mechanic_vision.py'))
   assert.ok(pkg.build.asarUnpack.includes('electron/assets/map-mechanic-currency/**/*'))
   assert.ok(pkg.build.extraResources.some(item => item?.from === 'electron/assets/map-mechanic-currency'))
+  assert.ok(pkg.build.asarUnpack.includes('shared/mapMechanicAffixCatalog.json'))
+  assert.ok(pkg.build.extraResources.some(item => item?.from === 'shared/mapMechanicAffixCatalog.json'))
+  assert.equal(fs.existsSync(path.join(ROOT, 'shared/mapMechanicAffixCatalog.json')), true)
   assert.equal(fs.existsSync(path.join(ROOT, 'electron/assets/map-mechanic-currency/wisdom.png')), true)
   assert.equal(fs.existsSync(path.join(ROOT, 'electron/assets/map-mechanic-currency/manifest.json')), true)
 })
@@ -811,10 +830,385 @@ test('选中建议数值门槛联动、OCR 回显清洗一键填入、去重与�
   assert.equal(banDup.duplicate, true)
   assert.equal(preset.blacklist.length, 1)
 
-  // 验证前端模板接入 el-autocomplete 与一键填入按钮
+  // 验证前端模板接入 el-autocomplete、生效语言标签与一键填入按钮
   const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
   assert.match(tabSource, /<el-autocomplete/)
   assert.match(tabSource, /mechanic-affix-suggestion-popper/)
+  assert.match(tabSource, /useGameLanguage/)
+  assert.match(tabSource, /effectiveGameLanguageLabel/)
   assert.match(tabSource, /\+ 目标/)
   assert.match(tabSource, /\+ 黑名单/)
+})
+
+test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联动与默认预设自适应', t => {
+  assert.deepEqual([...GAME_LANGUAGES], ['zh-CN', 'zh-TW', 'en'])
+
+  // 1. 国服恒为简体中文
+  assert.equal(resolveEffectiveGameLanguage({ serverId: 'cn', localizationStatus: null }), 'zh-CN')
+  assert.equal(resolveEffectiveGameLanguage({ serverId: 'cn', localizationStatus: { mode: null, mappingState: 'none' } }), 'zh-CN')
+
+  // 2. 国际服开启简体汉化 -> 简体中文
+  assert.equal(resolveEffectiveGameLanguage({
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: 'simplified', mappingState: 'active', resourceVersion: '2026.12' }
+  }), 'zh-CN')
+
+  // 3. 国际服切换官方繁体 -> 繁体中文（官方繁体不依赖简体 mappingState）
+  assert.equal(resolveEffectiveGameLanguage({
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: 'traditional', mappingState: 'none', scan: { applied: true, mode: 'traditional' } }
+  }), 'zh-TW')
+
+  // 4. 国际服未启用汉化 / 恢复英文原版 / 映射失效 -> 英文
+  assert.equal(resolveEffectiveGameLanguage({ serverId: 'international', localizationStatus: null }), 'en')
+  assert.equal(resolveEffectiveGameLanguage({
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: null, mappingState: 'none', resourceVersion: '', scan: { applied: false } }
+  }), 'en')
+  assert.equal(resolveEffectiveGameLanguage({
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: null, mappingState: 'unavailable', resourceVersion: '' }
+  }), 'en')
+
+  // 5. 国际服开启汉化态输入「火」必须联想出中文「爆炸」「施放烈炎风暴」而非英文
+  const intlZhHuo = searchMechanicAffixSuggestions('火', {
+    mode: 'target',
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: 'simplified', mappingState: 'active', resourceVersion: 'r1' }
+  })
+  assert.ok(intlZhHuo.length >= 2)
+  assert.ok(intlZhHuo.some(item => item.id === 'sb-explodes' && item.value === '爆炸' && item.displayTitle === '爆炸'))
+  assert.ok(intlZhHuo.some(item => item.id === 'sb-firestorm' && item.value === '施放烈炎风暴'))
+  assert.equal(intlZhHuo.every(item => item.language === 'zh-CN'), true)
+
+  // 6. 国际服繁体态输入「火」联想繁体中文
+  const intlTwHuo = searchMechanicAffixSuggestions('火', {
+    mode: 'target',
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: 'traditional', mappingState: 'none', scan: { applied: true, mode: 'traditional' } }
+  })
+  assert.ok(intlTwHuo.some(item => item.id === 'sb-firestorm' && item.value === '施放烈炎風暴'))
+
+  // 7. 国际服英文原版态输入「火」联想英文并附带中文对照
+  const intlEnHuo = searchMechanicAffixSuggestions('火', {
+    mode: 'target',
+    serverId: 'international',
+    localizationStatus: { supported: true, mode: null, mappingState: 'none', scan: { applied: false } }
+  })
+  assert.ok(intlEnHuo.some(item => item.id === 'sb-explodes' && item.value === 'Explodes' && item.crossLanguageMatched === true))
+  assert.ok(intlEnHuo.some(item => item.id === 'sb-firestorm' && item.value === 'Casts Firestorm' && item.secondaryExample.includes('烈炎风暴')))
+
+  // 8. 默认预设跟随生效语言（而非死盯 serverMode）
+  const intlCnPresets = createDefaultMechanicRollerPresets({
+    serverId: 'international',
+    localizationStatus: { mode: 'simplified', mappingState: 'active', resourceVersion: 'r1' }
+  })
+  assert.equal(intlCnPresets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高')
+  assert.equal(intlCnPresets[1].blacklist[0].keyword, '引爆附近的灵柩')
+
+  const intlTwPresets = createDefaultMechanicRollerPresets({
+    serverId: 'international',
+    localizationStatus: { mode: 'traditional', mappingState: 'none' }
+  })
+  assert.equal(intlTwPresets[0].targetGroups[0].rules[0].keyword, '神聖動物生成率提高')
+  assert.equal(intlTwPresets[1].blacklist[0].keyword, '引爆附近的靈柩')
+
+  // 9. 响应式全局语言状态切换（无需重启）
+  const storageMap = new Map()
+  const prevStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key)
+  }
+  t.after(() => {
+    setGameLanguageContext({ serverId: 'cn', localizationStatus: null })
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+
+  setGameLanguageContext({ serverId: 'international', localizationStatus: null })
+  assert.equal(effectiveGameLanguage.value, 'en')
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, 'increased Sacred Fauna spawn rate')
+
+  // 动态切到国际服简体汉化，未修改的默认预设与生效语言实时响应
+  applyLocalizationStatusSnapshot({ mode: 'simplified', mappingState: 'active', resourceVersion: 'r2' })
+  assert.equal(effectiveGameLanguage.value, 'zh-CN')
+  return Promise.resolve().then(() => {
+    assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高')
+    // 动态恢复原版
+    applyLocalizationStatusSnapshot({ mode: null, mappingState: 'none', resourceVersion: '', scan: { applied: false } })
+    assert.equal(effectiveGameLanguage.value, 'en')
+  })
+})
+
+test('多语言输入检测与简/繁/英跨语言检索联想', () => {
+  assert.equal(detectMechanicInputLanguage('火'), 'zh-CN')
+  assert.equal(detectMechanicInputLanguage('靈柩'), 'zh-TW')
+  assert.equal(detectMechanicInputLanguage('firestorm'), 'en')
+  assert.equal(detectMechanicInputLanguage('火 firestorm'), 'mixed')
+  assert.equal(detectMechanicInputLanguage('   '), 'unknown')
+  assert.equal(resolveMechanicSuggestionLanguage({ language: 'zh-TW' }), 'zh-TW')
+  assert.equal(toSimplifiedMechanicText('引爆附近的靈柩與神聖動物數量'), '引爆附近的灵柩与神圣动物数量')
+
+  // 1. 中文态下输入英文 firestorm / quantity -> 命中对应中文词条，写入中文，且标注跨语言对照
+  const zhSearchFirestorm = searchMechanicAffixSuggestions('firestorm', { mode: 'target', language: 'zh-CN' })
+  assert.equal(zhSearchFirestorm[0].id, 'sb-firestorm')
+  assert.equal(zhSearchFirestorm[0].value, '施放烈炎风暴')
+  assert.equal(zhSearchFirestorm[0].crossLanguageMatched, true)
+  assert.match(zhSearchFirestorm[0].secondaryExample, /Firestorm/)
+
+  const zhSearchQuantity = searchMechanicAffixSuggestions('Quantity', { mode: 'target', language: 'zh-CN' })
+  assert.ok(zhSearchQuantity.some(item => item.id === 'sb-quantity' && item.value === '内含物品的数量提高' && item.crossLanguageMatched === true))
+  assert.ok(zhSearchQuantity.some(item => item.id === 'hr-lifeforce-quantity' && item.value === '神圣动物掉落的命能数量提高'))
+
+  // 2. 英文态下输入简体与繁体中文 -> 命中对应英文词条
+  const enSearchCn = searchMechanicAffixSuggestions('施放烈炎风暴', { mode: 'target', language: 'en' })
+  assert.equal(enSearchCn[0].id, 'sb-firestorm')
+  assert.equal(enSearchCn[0].value, 'Casts Firestorm')
+  assert.equal(enSearchCn[0].crossLanguageMatched, true)
+
+  // 3. 输入繁体中文「靈柩」「數量」「動物」在简/繁/英态均精准命中
+  const twCorpse = searchMechanicAffixSuggestions('靈柩', { mode: 'blacklist', language: 'zh-CN' })
+  assert.equal(twCorpse[0].id, 'sb-detonate-corpses')
+  assert.equal(twCorpse[0].value, '引爆附近的灵柩')
+
+  const twQty = searchMechanicAffixSuggestions('數量', { mode: 'target', language: 'zh-CN' })
+  assert.ok(twQty.some(item => item.id === 'sb-quantity'))
+
+  const twFauna = searchMechanicAffixSuggestions('神聖動物', { mode: 'target', language: 'en' })
+  assert.ok(twFauna.some(item => item.id === 'hr-spawn-rate' && item.value === 'increased Sacred Fauna spawn rate'))
+})
+
+test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数值比较与单字防误扩边界', () => {
+  assert.equal(detectMechanicTextLanguage('85% increased Sacred Fauna spawn rate'), 'en')
+  assert.equal(detectMechanicTextLanguage('神聖動物生成率提高 85%'), 'zh-TW')
+  assert.equal(detectMechanicCardLanguage(['85% increased Sacred Fauna spawn rate']), 'en')
+  assert.equal(detectMechanicCardLanguage(['神圣动物生成率提高 85%']), 'zh')
+  assert.equal(detectMechanicCardLanguage(['神圣动物生成率提高 85%', 'Casts Firestorm']), 'mixed')
+  assert.equal(detectMechanicCardLanguage([]), 'unknown')
+
+  // 1. 中文规则跨语言匹配英文 OCR 行并准确比较数值
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '神圣动物生成率提高', operator: '>=', value: 80 },
+      ['85% increased Sacred Fauna spawn rate']
+    ).matched,
+    true
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '神圣动物生成率提高', operator: '>=', value: 90 },
+      ['85% increased Sacred Fauna spawn rate']
+    ).matched,
+    false
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '爆炸', operator: 'none' },
+      ['Explodes']
+    ).matched,
+    true
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '施放烈炎风暴', operator: 'none' },
+      ['Casts Firestorm']
+    ).matched,
+    true
+  )
+
+  // 2. 英文规则跨语言匹配简体 & 繁体 OCR 行并准确比较数值
+  assert.equal(
+    matchMechanicRule(
+      { keyword: 'increased Quantity of Contained Items', operator: '>=', value: 50 },
+      ['内含物品的数量提高 56%']
+    ).matched,
+    true
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: 'increased Quantity of Contained Items', operator: '>=', value: 50 },
+      ['內含物品的數量提高 56%']
+    ).matched,
+    true
+  )
+  // 3 阶 / Tier 3 阶数不干扰真实掉落数量比较
+  assert.equal(
+    matchMechanicRule(
+      { keyword: 'additional Currency Items', operator: '>=', value: 2 },
+      ['3 阶神圣动物掉落 2 个额外通货物品']
+    ).matched,
+    true
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: 'additional Currency Items', operator: '>=', value: 3 },
+      ['3 阶神圣动物掉落 2 个额外通货物品']
+    ).matched,
+    false
+  )
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '个额外通货物品', operator: '>=', value: 3 },
+      ['Tier 3 Sacred Fauna drop 2 additional Currency Items']
+    ).matched,
+    false
+  )
+
+  // 3. 繁体 OCR 匹配简体规则
+  assert.equal(
+    matchMechanicRule(
+      { keyword: '神圣动物生成率提高', operator: '>=', value: 80 },
+      ['神聖動物生成率提高 86%']
+    ).matched,
+    true
+  )
+
+  // 4. 黑名单跨语言一票否决（中文禁词否决英文卡、英文禁词否决繁体卡）
+  const cnPreset = createDefaultMechanicRollerPresets('zh-CN')[1] // 保险箱示例（含中文黑名单 引爆附近的灵柩）
+  const banEnCard = evaluateMechanicAffixes(
+    ['Contains 6 additional Items', 'Detonates nearby Corpses'],
+    cnPreset
+  )
+  assert.equal(banEnCard.satisfied, false)
+  assert.equal(banEnCard.reason, 'blacklist_hit')
+  assert.equal(banEnCard.matchedBlacklist[0].keyword, '引爆附近的灵柩')
+
+  const enPreset = createDefaultMechanicRollerPresets('en')[1] // 英文保险箱示例（含英文黑名单 Detonates nearby corpses）
+  const banTwCard = evaluateMechanicAffixes(
+    ['內含 6 個額外物品', '引爆附近的靈柩'],
+    enPreset
+  )
+  assert.equal(banTwCard.satisfied, false)
+  assert.equal(banTwCard.reason, 'blacklist_hit')
+  assert.equal(banTwCard.matchedBlacklist[0].keyword, 'Detonates nearby corpses')
+
+  // 5. 单字与过短泛化词防误扩边界（严禁误扩到无关词条）
+  assert.deepEqual(resolveMechanicEquivalentKeywords('的'), ['的'])
+  assert.deepEqual(resolveMechanicEquivalentKeywords('火'), ['火'])
+  assert.deepEqual(resolveMechanicEquivalentKeywords('a'), ['a'])
+  assert.deepEqual(resolveMechanicEquivalentKeywords('of'), ['of'])
+  assert.deepEqual(resolveMechanicEquivalentKeywords('数量'), ['数量'])
+  assert.equal(matchMechanicRule({ keyword: '的', operator: 'none' }, ['Explodes']).matched, false)
+  assert.equal(matchMechanicRule({ keyword: 'a', operator: 'none' }, ['神圣动物生成率提高 85%']).matched, false)
+
+  // 6. 未收录于词库的自定义词条继续走归一化 + 繁简归一字面兜底匹配
+  assert.equal(
+    matchMechanicRule({ keyword: '自定義特殊詞綴', operator: '>=', value: 10 }, ['自定义特殊词缀 15%']).matched,
+    true
+  )
+})
+
+test('Python 侧多语言跨语言匹配、繁简归一、防误扩边界与英文卡片守卫/未鉴定/已腐化识别健壮性', () => {
+  const pythonMultilangCheck = `
+import sys
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+
+# 1. 共享 JSON 词库真源加载
+catalog_path = mmv.resolve_affix_catalog_path()
+assert catalog_path is not None and catalog_path.is_file(), f"catalog not found: {catalog_path}"
+
+# 2. 语言检测
+assert mmv.detect_card_language(["85% increased Sacred Fauna spawn rate"]) == "en"
+assert mmv.detect_card_language(["神圣动物生成率提高 85%"]) == "zh"
+assert mmv.detect_card_language(["神圣动物生成率提高 85%", "Casts Firestorm"]) == "mixed"
+assert mmv.detect_card_language([]) == "unknown"
+assert mmv.detect_text_language("引爆附近的靈柩") == "zh-TW"
+
+# 3. 跨语言匹配与数值比较（中规则 -> 英 OCR，英规则 -> 中/繁 OCR）
+assert mmv.match_rule_against_lines(
+    {"keyword": "神圣动物生成率提高", "operator": ">=", "value": 80},
+    ["85% increased Sacred Fauna spawn rate"],
+)["matched"] is True
+assert mmv.match_rule_against_lines(
+    {"keyword": "神圣动物生成率提高", "operator": ">=", "value": 90},
+    ["85% increased Sacred Fauna spawn rate"],
+)["matched"] is False
+assert mmv.match_rule_against_lines(
+    {"keyword": "爆炸", "operator": "none"},
+    ["Explodes"],
+)["matched"] is True
+assert mmv.match_rule_against_lines(
+    {"keyword": "施放烈炎风暴", "operator": "none"},
+    ["Casts Firestorm"],
+)["matched"] is True
+assert mmv.match_rule_against_lines(
+    {"keyword": "increased Quantity of Contained Items", "operator": ">=", "value": 50},
+    ["內含物品的數量提高 58%"],
+)["matched"] is True
+
+# 阶数数字不干扰掉落数量
+assert mmv.match_rule_against_lines(
+    {"keyword": "additional Currency Items", "operator": ">=", "value": 2},
+    ["3 阶神圣动物掉落 2 个额外通货物品"],
+)["matched"] is True
+assert mmv.match_rule_against_lines(
+    {"keyword": "additional Currency Items", "operator": ">=", "value": 3},
+    ["3 阶神圣动物掉落 2 个额外通货物品"],
+)["matched"] is False
+assert mmv.match_rule_against_lines(
+    {"keyword": "个额外通货物品", "operator": ">=", "value": 3},
+    ["Tier 3 Sacred Fauna drop 2 additional Currency Items"],
+)["matched"] is False
+
+# 4. 黑名单跨语言一票否决
+en_eval = mmv.evaluate_affix_rules(
+    ["Contains 6 additional Items", "Detonates nearby Corpses"],
+    {
+        "strategy": "scour_alch",
+        "targetGroups": [{"id": "g1", "name": "额外", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "个额外物品", "operator": ">=", "value": 5}]}],
+        "blacklist": [{"enabled": True, "keyword": "引爆附近的灵柩"}],
+    },
+)
+assert en_eval["satisfied"] is False and en_eval["reason"] == "blacklist_hit", en_eval
+
+# 5. 单字与过短泛化词防误扩
+assert mmv.resolve_equivalent_keywords("的") == ["的"]
+assert mmv.resolve_equivalent_keywords("火") == ["火"]
+assert mmv.resolve_equivalent_keywords("a") == ["a"]
+assert mmv.resolve_equivalent_keywords("of") == ["of"]
+assert mmv.resolve_equivalent_keywords("数量") == ["数量"]
+assert mmv.match_rule_against_lines({"keyword": "的", "operator": "none"}, ["Explodes"])["matched"] is False
+assert mmv.match_rule_against_lines({"keyword": "a", "operator": "none"}, ["神圣动物生成率提高 85%"])["matched"] is False
+
+# 6. 英文游戏卡片正文行分类：固有守卫行 vs 可洗守卫蓝字词缀 vs Unidentified / Corrupted
+en_box_lines = [
+    {"text": "Guarded by packs of Monsters", "color": "white", "region": {"x": 10, "y": 8, "width": 200, "height": 18}},
+    {"text": "Guarded by 1 Rogue Exiles", "color": "blue", "region": {"x": 10, "y": 42, "width": 200, "height": 18}},
+    {"text": "55% increased Quantity of Contained Items", "color": "blue", "region": {"x": 10, "y": 64, "width": 240, "height": 18}},
+    {"text": "Casts Firestorm", "color": "blue", "region": {"x": 10, "y": 86, "width": 160, "height": 18}},
+]
+cls_box = mmv.classify_body_lines(en_box_lines, divider_y=32)
+assert cls_box["guardLines"] == ["Guarded by packs of Monsters"], cls_box
+assert "Guarded by 1 Rogue Exiles" in cls_box["affixLines"], cls_box
+assert "55% increased Quantity of Contained Items" in cls_box["affixLines"], cls_box
+assert cls_box["unidentified"] is False and cls_box["corrupted"] is False
+
+en_harvest_unid = [
+    {"text": "Guarded by Sacred Fauna", "color": "white", "region": {"x": 10, "y": 8, "width": 200, "height": 18}},
+    {"text": "Unidentified", "color": "red", "region": {"x": 10, "y": 44, "width": 120, "height": 18}},
+]
+cls_unid = mmv.classify_body_lines(en_harvest_unid, divider_y=30)
+assert cls_unid["guardLines"] == ["Guarded by Sacred Fauna"], cls_unid
+assert cls_unid["unidentified"] is True and cls_unid["corrupted"] is False, cls_unid
+assert cls_unid["affixLines"] == [], cls_unid
+
+en_corrupted = [
+    {"text": "Guarded by Sacred Fauna", "color": "white", "region": {"x": 10, "y": 8, "width": 200, "height": 18}},
+    {"text": "85% increased Sacred Fauna spawn rate", "color": "blue", "region": {"x": 10, "y": 40, "width": 240, "height": 18}},
+    {"text": "Corrupted", "color": "red", "region": {"x": 10, "y": 72, "width": 100, "height": 18}},
+]
+cls_corr = mmv.classify_body_lines(en_corrupted, divider_y=28)
+assert cls_corr["corrupted"] is True, cls_corr
+assert cls_corr["guardLines"] == ["Guarded by Sacred Fauna"], cls_corr
+assert cls_corr["affixLines"] == ["85% increased Sacred Fauna spawn rate"], cls_corr
+
+print("PY_MULTILANG_TESTS_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonMultilangCheck], { encoding: 'utf8', timeout: 20000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MULTILANG_TESTS_OK')
 })

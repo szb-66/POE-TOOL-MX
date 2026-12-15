@@ -3,79 +3,137 @@ import {
   MAP_MECHANIC_AFFIX_SUGGESTIONS
 } from '../data/mapMechanicAffixSuggestionsData.js'
 import {
+  detectMechanicTextLanguage,
   extractNumericValues,
-  normalizeMechanicText
+  normalizeMechanicText,
+  toSimplifiedMechanicText
 } from '../../shared/mapMechanicRoller.js'
+import {
+  isChineseGameLanguage,
+  normalizeGameLanguage,
+  resolveEffectiveGameLanguage
+} from '../../shared/gameLanguage.js'
 import { currentServer } from './serverContext.js'
 
-const HARVEST_HINT_RE = /花园|根须|根系|神圣动物|神圣植物|命能|鬼灵|荒林|原始|鲜活|活性|荒野|harvest|sacred|fauna|flora|lifeforce|wisp|roots/i
-const STRONGBOX_HINT_RE = /保险箱|箱子|宝箱|强盗|预言师|秘宝|奥术师|制图师|宝石匠|珠宝师|工匠|特工|侦探|药师|灵柩|尸爆|冰冻|流放者|流亡者|丝缕|命运卡|strongbox|arcanist|diviner|cartographer|gemcutter|operative|artisan|chemist|corpse|freeze|exile|chest/i
-const TIER_NUMBER_RE = /(?:\b\d+\s*阶|(?<![a-z0-9])\d+\s*阶|\btier\s*\d+\b)/gi
+const HARVEST_HINT_RE = /花园|花園|根须|根鬚|根系|神圣动物|神聖動物|神圣植物|神聖植物|命能|鬼灵|鬼靈|荒林|原始|鲜活|鮮活|活性|荒野|harvest|sacred|fauna|flora|lifeforce|wisp|roots/i
+const STRONGBOX_HINT_RE = /保险箱|保險箱|箱子|宝箱|寶箱|强盗|強盜|预言师|預言師|秘宝|秘寶|奥术师|奧術師|制图师|製圖師|宝石匠|寶石匠|珠宝师|珠寶師|工匠|特工|侦探|偵探|药师|藥師|灵柩|靈柩|尸爆|屍爆|冰冻|冰凍|流放者|流亡者|丝缕|絲縷|命运卡|命運卡|strongbox|arcanist|diviner|cartographer|gemcutter|operative|artisan|chemist|corpse|freeze|exile|chest/i
+const TIER_NUMBER_RE = /(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)/gi
 const VARIABLE_NUMBER_RE = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?/g
 const EDGE_PUNCTUATION_RE = /^[\s+()（）[\]【】,，。.:：;；!！?？'"`~～%％—–\-_/\\]+|[\s+()（）[\]【】,，。.:：;；!！?？'"`~～%％—–\-_/\\]+$/g
-const CJK_RE = /[\u4e00-\u9fff]/
 
-function resolveServerId(options = {}) {
-  const explicit = options.serverMode || options.serverId
-  if (explicit === 'international' || explicit === 'en') return 'international'
-  if (explicit === 'cn' || explicit === 'zh-CN') return 'cn'
-  return currentServer?.id === 'international' ? 'international' : 'cn'
+export function resolveMechanicSuggestionLanguage(options = {}) {
+  const explicit = normalizeGameLanguage(options.language || options.gameLanguage)
+  if (explicit) return explicit
+
+  const serverId = options.serverMode || options.serverId || currentServer?.id || 'cn'
+  if (options.localizationStatus !== undefined) {
+    return resolveEffectiveGameLanguage({
+      serverId,
+      localizationStatus: options.localizationStatus
+    })
+  }
+  return resolveEffectiveGameLanguage({ serverId })
+}
+
+export function detectMechanicInputLanguage(query = '') {
+  return detectMechanicTextLanguage(query)
 }
 
 function compactSearchText(text) {
-  return String(text || '')
+  return toSimplifiedMechanicText(String(text || '').normalize('NFKC'))
     .toLocaleLowerCase('zh-CN')
     .replace(/[\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g, '')
 }
 
-function buildSearchFields(entry, isInternational) {
+function entryFieldsForLanguage(entry, language) {
+  const isEn = language === 'en'
+  const isTw = language === 'zh-TW'
+  const keyword = isEn
+    ? entry.keywordEn
+    : (isTw ? (entry.keywordTw || entry.keywordCn) : entry.keywordCn)
+  const title = isEn
+    ? (entry.titleEn || entry.keywordEn)
+    : (isTw ? (entry.titleTw || entry.keywordTw || entry.titleCn || entry.keywordCn) : (entry.titleCn || entry.keywordCn))
+  const example = isEn
+    ? entry.exampleEn
+    : (isTw ? (entry.exampleTw || entry.exampleCn) : entry.exampleCn)
+  const secondaryKeyword = isEn ? entry.keywordCn : entry.keywordEn
+  const secondaryTitle = isEn ? (entry.titleCn || entry.keywordCn) : (entry.titleEn || entry.keywordEn)
+  const secondaryExample = isEn ? entry.exampleCn : entry.exampleEn
+  return {
+    keyword,
+    title,
+    example,
+    secondaryKeyword,
+    secondaryTitle,
+    secondaryExample
+  }
+}
+
+function buildSearchFields(entry, language) {
   const categoryMeta = MAP_MECHANIC_AFFIX_CATEGORIES[entry.category]
-  const primaryKeyword = isInternational ? entry.keywordEn : entry.keywordCn
-  const secondaryKeyword = isInternational ? entry.keywordCn : entry.keywordEn
-  const primaryTitle = isInternational ? entry.titleEn : entry.titleCn
-  const secondaryTitle = isInternational ? entry.titleCn : entry.titleEn
-  const primaryExample = isInternational ? entry.exampleEn : entry.exampleCn
-  const secondaryExample = isInternational ? entry.exampleCn : entry.exampleEn
-  const affixLabel = entry.affixType === 'prefix' ? '前缀 prefix' : '后缀 suffix'
-  const categoryText = `${categoryMeta?.labelCn || ''} ${categoryMeta?.labelEn || ''} ${entry.subTag || ''} ${affixLabel}`
+  const resolved = entryFieldsForLanguage(entry, language)
+  const affixLabel = entry.affixType === 'prefix' ? '前缀 前綴 prefix' : '后缀 後綴 suffix'
+  const categoryText = `${categoryMeta?.labelCn || ''} ${categoryMeta?.labelTw || ''} ${categoryMeta?.labelEn || ''} ${entry.subTag || ''} ${affixLabel}`
+  const extraVariants = [
+    ...(entry.matchKeywordsCn || []),
+    ...(entry.matchKeywordsEn || [])
+  ]
 
   return {
-    primaryKeyword: compactSearchText(primaryKeyword),
-    secondaryKeyword: compactSearchText(secondaryKeyword),
-    primaryTitle: compactSearchText(primaryTitle),
-    secondaryTitle: compactSearchText(secondaryTitle),
-    primaryExample: compactSearchText(primaryExample),
-    secondaryExample: compactSearchText(secondaryExample),
-    aliases: (entry.aliases || []).map(compactSearchText).filter(Boolean),
+    primaryKeyword: compactSearchText(resolved.keyword),
+    secondaryKeyword: compactSearchText(resolved.secondaryKeyword),
+    primaryTitle: compactSearchText(resolved.title),
+    secondaryTitle: compactSearchText(resolved.secondaryTitle),
+    primaryExample: compactSearchText(resolved.example),
+    secondaryExample: compactSearchText(resolved.secondaryExample),
+    aliases: [...(entry.aliases || []), ...extraVariants].map(compactSearchText).filter(Boolean),
     categoryText: compactSearchText(categoryText),
     allText: compactSearchText([
-      primaryKeyword,
-      secondaryKeyword,
-      primaryTitle,
-      secondaryTitle,
-      primaryExample,
-      secondaryExample,
+      entry.keywordCn,
+      entry.keywordTw,
+      entry.keywordEn,
+      entry.titleCn,
+      entry.titleTw,
+      entry.titleEn,
+      entry.exampleCn,
+      entry.exampleTw,
+      entry.exampleEn,
       categoryText,
+      ...extraVariants,
       ...(entry.aliases || [])
     ].join(' '))
   }
 }
 
-function formatSuggestionItem(entry, isInternational) {
+function isCrossLanguageQuery(inputLang, effectiveLanguage) {
+  if (!inputLang || inputLang === 'unknown') return false
+  if (inputLang === 'mixed') return true
+  const effectiveIsZh = isChineseGameLanguage(effectiveLanguage)
+  const inputIsZh = inputLang === 'zh-CN' || inputLang === 'zh-TW'
+  return effectiveIsZh !== inputIsZh
+}
+
+function formatSuggestionItem(entry, effectiveLanguage, inputLanguage = 'unknown') {
   const categoryMeta = MAP_MECHANIC_AFFIX_CATEGORIES[entry.category]
-  const keyword = isInternational ? entry.keywordEn : entry.keywordCn
-  const displayTitle = isInternational ? (entry.titleEn || entry.keywordEn) : (entry.titleCn || entry.keywordCn)
-  const primaryExample = isInternational ? entry.exampleEn : entry.exampleCn
-  const secondaryExample = isInternational ? entry.exampleCn : entry.exampleEn
+  const resolved = entryFieldsForLanguage(entry, effectiveLanguage)
+  const categoryLabel = effectiveLanguage === 'zh-TW'
+    ? (categoryMeta?.labelTw || categoryMeta?.labelCn || entry.category)
+    : (categoryMeta?.labelCn || entry.category)
 
   return {
     ...entry,
-    value: keyword,
-    keyword,
-    displayTitle,
-    primaryExample,
-    secondaryExample,
-    categoryLabel: categoryMeta?.labelCn || entry.category,
+    language: effectiveLanguage,
+    inputLanguage,
+    crossLanguageMatched: isCrossLanguageQuery(inputLanguage, effectiveLanguage),
+    value: resolved.keyword,
+    keyword: resolved.keyword,
+    displayTitle: resolved.title,
+    primaryExample: resolved.example,
+    secondaryKeyword: resolved.secondaryKeyword,
+    secondaryTitle: resolved.secondaryTitle,
+    secondaryExample: resolved.secondaryExample,
+    categoryLabel,
     affixTypeLabel: entry.affixType === 'prefix' ? '前缀' : '后缀'
   }
 }
@@ -121,14 +179,14 @@ export function inferPresetMechanicCategory(preset) {
 /**
  * 搜索并排序地图玩法离线词库候选项。
  * 支持：
+ * - 严格按当前游戏生效语言（zh-CN / zh-TW / en）展示与写入标准关键词
+ * - 多语言输入检测（简中 / 繁中 / 英文 / 中英混合），跨语言检索自动展示对照译文
  * - 空输入聚焦上下文智能排序（按方案类型优先、黑名单危险词置顶）
- * - 中英双向互搜、大小写不敏感、去空格/符号、多词空格拆词（AND）
- * - 常见口语别名命中（尸爆、命能、生成率、复数、箱子等）
+ * - 繁简归一、大小写不敏感、去空格/符号、多词空格拆词（AND）、口语别名命中
  */
 export function searchMechanicAffixSuggestions(query = '', options = {}) {
   const mode = options.mode === 'blacklist' ? 'blacklist' : 'target'
-  const serverId = resolveServerId(options)
-  const isInternational = serverId === 'international'
+  const effectiveLanguage = resolveMechanicSuggestionLanguage(options)
   const preferredCategory = options.preferredCategory !== undefined
     ? options.preferredCategory
     : inferPresetMechanicCategory(options.preset)
@@ -137,6 +195,7 @@ export function searchMechanicAffixSuggestions(query = '', options = {}) {
     : 30
 
   const rawQuery = String(query || '').trim()
+  const inputLanguage = detectMechanicInputLanguage(rawQuery)
   const tokens = rawQuery
     .split(/\s+/)
     .map(compactSearchText)
@@ -161,14 +220,14 @@ export function searchMechanicAffixSuggestions(query = '', options = {}) {
       if (a.priority !== b.priority) return b.priority - a.priority
       return a.id.localeCompare(b.id)
     })
-    return sorted.slice(0, safeLimit).map(item => formatSuggestionItem(item, isInternational))
+    return sorted.slice(0, safeLimit).map(item => formatSuggestionItem(item, effectiveLanguage, inputLanguage))
   }
 
   const fullCompactQuery = compactSearchText(rawQuery)
   const scored = []
 
   for (const entry of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
-    const fields = buildSearchFields(entry, isInternational)
+    const fields = buildSearchFields(entry, effectiveLanguage)
     const allMatched = tokens.every(token => fields.allText.includes(token))
     if (!allMatched) continue
 
@@ -215,7 +274,7 @@ export function searchMechanicAffixSuggestions(query = '', options = {}) {
   }
 
   scored.sort((a, b) => b.score - a.score || b.entry.priority - a.entry.priority || a.entry.id.localeCompare(b.entry.id))
-  return scored.slice(0, safeLimit).map(item => formatSuggestionItem(item.entry, isInternational))
+  return scored.slice(0, safeLimit).map(item => formatSuggestionItem(item.entry, effectiveLanguage, inputLanguage))
 }
 
 /**
@@ -265,27 +324,33 @@ function extractPrimaryOcrValue(line) {
   return rawValues.length > 0 ? rawValues[0] : null
 }
 
-function findMatchingCatalogEntry(line) {
+function findMatchingCatalogEntry(line, preferredLanguage = '') {
   const normLine = normalizeMechanicText(line)
   if (!normLine) return null
-  const preferCn = CJK_RE.test(String(line || ''))
+  const detectedLineLang = detectMechanicTextLanguage(line)
+  const explicitLang = normalizeGameLanguage(preferredLanguage)
+  const targetLang = explicitLang || (detectedLineLang === 'zh-TW' ? 'zh-TW' : detectedLineLang === 'en' ? 'en' : 'zh-CN')
+  const preferCn = targetLang !== 'en'
 
   let best = null
   for (const entry of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
     const cnNorm = normalizeMechanicText(entry.keywordCn)
     const enNorm = normalizeMechanicText(entry.keywordEn)
-    const cnHit = cnNorm && normLine.includes(cnNorm)
-    const enHit = enNorm && normLine.includes(enNorm)
-    if (!cnHit && !enHit) continue
+    const cnVariants = [cnNorm, ...(entry.matchKeywordsCn || []).map(normalizeMechanicText)].filter(Boolean)
+    const enVariants = [enNorm, ...(entry.matchKeywordsEn || []).map(normalizeMechanicText)].filter(Boolean)
+    const cnMatchLen = Math.max(0, ...cnVariants.filter(v => normLine.includes(v)).map(v => v.length))
+    const enMatchLen = Math.max(0, ...enVariants.filter(v => normLine.includes(v)).map(v => v.length))
+    if (!cnMatchLen && !enMatchLen) continue
 
-    const matchedLen = preferCn
-      ? (cnHit ? cnNorm.length * 10 + 5 : enNorm.length * 10)
-      : (enHit ? enNorm.length * 10 + 5 : cnNorm.length * 10)
-    if (!best || matchedLen > best.score || (matchedLen === best.score && entry.priority > best.entry.priority)) {
+    const score = preferCn
+      ? (cnMatchLen ? cnMatchLen * 10 + 5 : enMatchLen * 10)
+      : (enMatchLen ? enMatchLen * 10 + 5 : cnMatchLen * 10)
+    if (!best || score > best.score || (score === best.score && entry.priority > best.entry.priority)) {
+      const resolved = entryFieldsForLanguage(entry, targetLang)
       best = {
         entry,
-        score: matchedLen,
-        matchedKeyword: cnHit && (preferCn || !enHit) ? entry.keywordCn : entry.keywordEn
+        score,
+        matchedKeyword: resolved.keyword
       }
     }
   }
@@ -310,7 +375,7 @@ function cleanGenericOcrKeyword(line) {
 /**
  * 从单行 OCR 识别回显提取稳定的去数字关键词与行内数值（用于「+ 目标」和「+ 黑名单」）。
  */
-export function extractMechanicRuleFromOcrLine(line) {
+export function extractMechanicRuleFromOcrLine(line, options = {}) {
   const rawLine = String(line || '').trim()
   if (!rawLine) {
     return {
@@ -322,7 +387,7 @@ export function extractMechanicRuleFromOcrLine(line) {
     }
   }
 
-  const catalogMatch = findMatchingCatalogEntry(rawLine)
+  const catalogMatch = findMatchingCatalogEntry(rawLine, options.language)
   const numericValue = extractPrimaryOcrValue(rawLine)
 
   if (catalogMatch) {
@@ -351,11 +416,11 @@ export function extractMechanicRuleFromOcrLine(line) {
  * 将一条 OCR 回显词缀一键填入指定（或第一套启用）目标词条组合。
  * 纯数据操作，返回结果状态便于 UI 提示与单测验证。
  */
-export function appendOcrLineToTargetGroup(preset, line, { groupId = '', running = false } = {}) {
+export function appendOcrLineToTargetGroup(preset, line, { groupId = '', running = false, language = '' } = {}) {
   if (running) return { ok: false, reason: 'running', message: '自动洗词运行中，已禁止修改规则' }
   if (!preset || typeof preset !== 'object') return { ok: false, reason: 'no_preset', message: '未找到当前洗词方案' }
 
-  const extracted = extractMechanicRuleFromOcrLine(line)
+  const extracted = extractMechanicRuleFromOcrLine(line, { language })
   if (!extracted.keyword) return { ok: false, reason: 'empty_keyword', message: '未能从该行提取有效关键词' }
 
   const groups = Array.isArray(preset.targetGroups) ? preset.targetGroups : []
@@ -422,11 +487,11 @@ export function appendOcrLineToTargetGroup(preset, line, { groupId = '', running
 /**
  * 将一条 OCR 回显词缀清洗后的稳定关键词一键加入黑名单（自动去重、运行中保护）。
  */
-export function appendOcrLineToBlacklist(preset, line, { running = false } = {}) {
+export function appendOcrLineToBlacklist(preset, line, { running = false, language = '' } = {}) {
   if (running) return { ok: false, reason: 'running', message: '自动洗词运行中，已禁止修改规则' }
   if (!preset || typeof preset !== 'object') return { ok: false, reason: 'no_preset', message: '未找到当前洗词方案' }
 
-  const extracted = extractMechanicRuleFromOcrLine(line)
+  const extracted = extractMechanicRuleFromOcrLine(line, { language })
   if (!extracted.keyword) return { ok: false, reason: 'empty_keyword', message: '未能从该行提取有效关键词' }
 
   if (!Array.isArray(preset.blacklist)) preset.blacklist = []

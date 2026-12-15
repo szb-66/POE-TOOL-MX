@@ -181,6 +181,7 @@ def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
         "rarity": obs.get("rarity"),
         "unidentified": bool(obs.get("unidentified")),
         "corrupted": bool(obs.get("corrupted")),
+        "detectedLanguage": obs.get("detectedLanguage") or "unknown",
         "titleLines": obs.get("titleLines") or [],
         "guardLines": obs.get("guardLines") or [],
         "statusLines": obs.get("statusLines") or [],

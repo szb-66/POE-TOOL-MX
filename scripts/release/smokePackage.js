@@ -37,6 +37,7 @@ const required = [
   path.join(resourcesRoot, 'map_mechanic_vision.py'),
   path.join(resourcesRoot, 'map-mechanic-currency', 'manifest.json'),
   path.join(resourcesRoot, 'map-mechanic-currency', 'wisdom.png'),
+  path.join(resourcesRoot, 'map_mechanic_affix_catalog.json'),
   path.join(resourcesRoot, 'price_copy_helper.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'host.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'activate_game_window.py'),
@@ -50,6 +51,7 @@ const required = [
     'src/assets/images/sanctum-calibration/**/*',
     'electron/assets/sanctum/currency/**/*',
     'electron/assets/map-mechanic-currency/**/*',
+    'shared/mapMechanicAffixCatalog.json',
     'electron/modules/pobAdvisor/host/**/*',
     'electron/modules/pobAdvisor/lua/**/*'
   ], { cwd: projectRoot }).map(file => path.join(resourcesRoot, 'app.asar.unpacked', file))

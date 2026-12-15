@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
   createDefaultMechanicRollerConfig,
@@ -11,20 +11,33 @@ import {
   validateMechanicRollerConfig
 } from '../../shared/mapMechanicRoller.js'
 import { serverStorage } from '../../shared/serverStorage.js'
-import { currentServer } from '../utils/serverContext.js'
+import { effectiveGameLanguage } from '../utils/gameLanguageState.js'
 
-function loadStoredConfig(serverId = currentServer.id) {
+function loadStoredConfig(language = effectiveGameLanguage.value) {
   try {
     const raw = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
-    if (!raw) return createDefaultMechanicRollerConfig(serverId)
-    return normalizeMechanicRollerConfig(JSON.parse(raw), serverId)
+    if (!raw) {
+      return {
+        config: createDefaultMechanicRollerConfig(language),
+        fromStorage: false
+      }
+    }
+    return {
+      config: normalizeMechanicRollerConfig(JSON.parse(raw), language),
+      fromStorage: true
+    }
   } catch {
-    return createDefaultMechanicRollerConfig(serverId)
+    return {
+      config: createDefaultMechanicRollerConfig(language),
+      fromStorage: false
+    }
   }
 }
 
 export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => {
-  const config = ref(loadStoredConfig())
+  const initialLoaded = loadStoredConfig()
+  const config = ref(initialLoaded.config)
+  let usingUntouchedDefaults = !initialLoaded.fromStorage
   const status = ref('idle') // idle | starting | running | stopping
   const workerReady = ref(false)
   const operations = ref(0)
@@ -41,9 +54,20 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const activePreset = computed(() => getActiveMechanicPreset(config.value))
   const validation = computed(() => validateMechanicRollerConfig(config.value))
 
+  watch(effectiveGameLanguage, nextLanguage => {
+    if (!usingUntouchedDefaults) return
+    const activeId = config.value.activePresetId
+    const defaults = createDefaultMechanicRollerPresets(nextLanguage)
+    config.value.presets = defaults
+    config.value.activePresetId = defaults.some(item => item.id === activeId)
+      ? activeId
+      : defaults[0].id
+  })
+
   function persist() {
     try {
-      const normalized = normalizeMechanicRollerConfig(config.value, currentServer.id)
+      usingUntouchedDefaults = false
+      const normalized = normalizeMechanicRollerConfig(config.value, effectiveGameLanguage.value)
       config.value = normalized
       serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(normalized))
     } catch (error) {
@@ -52,7 +76,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   }
 
   function updateConfig(nextConfig) {
-    config.value = normalizeMechanicRollerConfig(nextConfig, currentServer.id)
+    usingUntouchedDefaults = false
+    config.value = normalizeMechanicRollerConfig(nextConfig, effectiveGameLanguage.value)
     maxOperations.value = config.value.maxOperations
     persist()
   }
@@ -132,8 +157,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     return true
   }
 
-  function resetToDefaultPresets() {
-    const defaults = createDefaultMechanicRollerPresets(currentServer.id)
+  function resetToDefaultPresets(language = effectiveGameLanguage.value) {
+    const defaults = createDefaultMechanicRollerPresets(language)
     config.value.presets = defaults
     config.value.activePresetId = defaults[0].id
     persist()

@@ -3,11 +3,13 @@ import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { canUseGameInput } from './serverContext.js'
+import { ensureGameLanguageSubscription } from './gameLanguageState.js'
 import { getActiveMechanicPreset, validateMechanicPreset } from '../../shared/mapMechanicRoller.js'
 
 let removeMechanicStatusListener = null
 
 export async function initMapMechanicRoller() {
+  ensureGameLanguageSubscription()
   const store = useMapMechanicRollerStore()
   if (!removeMechanicStatusListener) {
     removeMechanicStatusListener = electronApi.combat.onMechanicRollerStatus?.(payload => {

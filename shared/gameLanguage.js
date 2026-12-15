@@ -1,0 +1,85 @@
+/**
+ * 全站统一的游戏客户端实际生效语言判定真源。
+ *
+ * 判定优先级（与 LocalizationService / CraftingDataRepository / GameLocalizationSettings 严格对齐）：
+ * 1. 若调用方显式指定了有效语言（zh-CN / zh-TW / en），直接采用；
+ * 2. 国服（cn）恒为简体中文（zh-CN）；
+ * 3. 国际服（international）严格依据受管游戏汉化状态实时判定：
+ *    - 已切换官方繁体（mode === 'traditional' 或 scan.applied && scan.mode === 'traditional'）→ 'zh-TW'
+ *    - 已启用简体汉化且映射有效（mode === 'simplified' 且 mappingState !== 'unavailable'，或 resourceVersion/mappingState === 'active'）→ 'zh-CN'
+ *    - 未启用汉化 / 已恢复英文原版 / 映射失效且无有效中文态 → 'en'
+ */
+
+export const GAME_LANGUAGES = Object.freeze(['zh-CN', 'zh-TW', 'en'])
+
+export const GAME_LANGUAGE_LABELS = Object.freeze({
+  'zh-CN': '简体中文',
+  'zh-TW': '繁体中文',
+  en: 'English'
+})
+
+export function normalizeGameLanguage(value) {
+  const raw = String(value || '').trim().toLowerCase()
+  if (!raw) return ''
+  if (raw === 'zh-cn' || raw === 'zh_cn' || raw === 'zh-hans' || raw === 'cn' || raw === 'simplified') {
+    return 'zh-CN'
+  }
+  if (raw === 'zh-tw' || raw === 'zh_tw' || raw === 'zh-hant' || raw === 'tw' || raw === 'traditional') {
+    return 'zh-TW'
+  }
+  if (raw === 'en' || raw === 'en-us' || raw === 'en_us' || raw === 'english') {
+    return 'en'
+  }
+  return ''
+}
+
+function unwrapLocalizationStatus(input) {
+  if (!input || typeof input !== 'object') return null
+  if (input.data && typeof input.data === 'object' && ('mode' in input.data || 'mappingState' in input.data || 'scan' in input.data || 'supported' in input.data)) {
+    return input.data
+  }
+  return input
+}
+
+export function resolveEffectiveGameLanguage({
+  serverId = 'cn',
+  localizationStatus = null,
+  explicitLanguage = ''
+} = {}) {
+  const explicit = normalizeGameLanguage(explicitLanguage)
+  if (explicit) return explicit
+
+  const normalizedServer = String(serverId || 'cn').trim().toLowerCase()
+  if (normalizedServer === 'cn' || normalizedServer === 'zh-cn') {
+    return 'zh-CN'
+  }
+
+  if (normalizedServer === 'international') {
+    const status = unwrapLocalizationStatus(localizationStatus)
+    if (!status) return 'en'
+
+    const mappingUnavailable = status.mappingState === 'unavailable'
+    const appliedMode = status.mode || (status.scan?.applied ? status.scan?.mode : null)
+    const hasActiveDict = Boolean(status.resourceVersion) || status.mappingState === 'active'
+
+    if (appliedMode === 'traditional') {
+      return 'zh-TW'
+    }
+    if (!mappingUnavailable && (appliedMode === 'simplified' || hasActiveDict)) {
+      return 'zh-CN'
+    }
+    return 'en'
+  }
+
+  return 'zh-CN'
+}
+
+export function isChineseGameLanguage(language) {
+  const norm = normalizeGameLanguage(language)
+  return norm === 'zh-CN' || norm === 'zh-TW'
+}
+
+export function gameLanguageLabel(language) {
+  const norm = normalizeGameLanguage(language) || 'zh-CN'
+  return GAME_LANGUAGE_LABELS[norm] || norm
+}

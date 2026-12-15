@@ -1,4 +1,10 @@
-/** 地图内特殊玩法（保险箱、花园根须等）自动洗词条共享配置、多组合规则匹配与策略决策。 */
+/** 地图内特殊玩法（保险箱、花园根须等）自动洗词条共享配置、多语言检测、跨语言规则匹配与策略决策。 */
+
+import catalog from './mapMechanicAffixCatalog.json' with { type: 'json' }
+import {
+  normalizeGameLanguage,
+  resolveEffectiveGameLanguage
+} from './gameLanguage.js'
 
 export const MAP_MECHANIC_ROLLER_STORAGE_KEY = 'mapMechanicRoller:v1'
 export const MAP_MECHANIC_ROLLER_SCHEMA_VERSION = 2
@@ -62,7 +68,19 @@ const VALID_STRATEGIES = new Set(MECHANIC_STRATEGIES.map(item => item.id))
 const VALID_MATCH_MODES = new Set(MECHANIC_MATCH_MODES.map(item => item.id))
 const VALID_OPERATORS = new Set(MECHANIC_NUMERIC_OPERATORS.map(item => item.id))
 const NUMBER_RE = /[+-]?\d+(?:\.\d+)?/g
-const STRIP_NOISE_RE = /[\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-_/\\]+/g
+const TIER_NUMBER_RE = /(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s*\d+\b)/gi
+const VARIABLE_NUMBER_RANGE_RE = /[+-]?\(?[+-]?\d+(?:\.\d+)?(?:\s*[—–-]\s*[+-]?\d+(?:\.\d+)?)?\)?[%％]?/g
+const STRIP_NOISE_RE = /[\s·•・,，。.:：;；!！?？'"`~～()（）[\]【】%％+\-—–_/\\]+/g
+const CJK_CHAR_RE = /[\u3400-\u9fff]/u
+const ASCII_LETTER_RE = /[a-zA-Z]/
+
+const TRAD_CHARS = [...String(catalog.traditionalToSimplified?.trad || '')]
+const SIMP_CHARS = [...String(catalog.traditionalToSimplified?.simp || '')]
+const TRAD_TO_SIMP_MAP = new Map(
+  TRAD_CHARS.map((ch, idx) => [ch, SIMP_CHARS[idx] || ch]).filter(([t, s]) => t && s && t !== s)
+)
+
+const CATALOG_ENTRIES = Array.isArray(catalog.entries) ? catalog.entries : []
 
 function clampInteger(value, fallback, min, max) {
   const parsed = Math.round(Number(value))
@@ -74,8 +92,100 @@ function createId(prefix, index = 0) {
   return `${prefix}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 7)}`
 }
 
-export function createDefaultMechanicRollerPresets(serverId = 'cn') {
-  const isInternational = serverId === 'international'
+export function toSimplifiedMechanicText(text) {
+  const raw = String(text || '')
+  if (!raw || !CJK_CHAR_RE.test(raw) || TRAD_TO_SIMP_MAP.size === 0) return raw
+  let changed = false
+  const chars = [...raw]
+  for (let i = 0; i < chars.length; i += 1) {
+    const mapped = TRAD_TO_SIMP_MAP.get(chars[i])
+    if (mapped) {
+      chars[i] = mapped
+      changed = true
+    }
+  }
+  return changed ? chars.join('') : raw
+}
+
+export function hasTraditionalChineseChars(text) {
+  const raw = String(text || '')
+  if (!raw || TRAD_TO_SIMP_MAP.size === 0) return false
+  for (const ch of raw) {
+    if (TRAD_TO_SIMP_MAP.has(ch)) return true
+  }
+  return false
+}
+
+/**
+ * 检测用户输入或单行词缀文本的语言特征：
+ * 返回 'zh-CN' | 'zh-TW' | 'en' | 'mixed' | 'unknown'
+ */
+export function detectMechanicTextLanguage(text) {
+  const raw = String(text || '').normalize('NFKC').trim()
+  if (!raw) return 'unknown'
+  let cjkCount = 0
+  let tradCount = 0
+  let latinCount = 0
+  for (const ch of raw) {
+    if (CJK_CHAR_RE.test(ch)) {
+      cjkCount += 1
+      if (TRAD_TO_SIMP_MAP.has(ch)) tradCount += 1
+    } else if (ASCII_LETTER_RE.test(ch)) {
+      latinCount += 1
+    }
+  }
+  if (cjkCount >= 1 && latinCount >= 2) return 'mixed'
+  if (cjkCount >= 1) return tradCount > 0 ? 'zh-TW' : 'zh-CN'
+  if (latinCount >= 1) return 'en'
+  return 'unknown'
+}
+
+/**
+ * 检测卡片正文/多行文本整体语言（与 Python detect_card_language 保持严格一致）：
+ * 返回 'zh' | 'en' | 'mixed' | 'unknown'
+ */
+export function detectMechanicCardLanguage(lines) {
+  const combined = Array.isArray(lines) ? lines.join(' ') : String(lines || '')
+  const raw = combined.normalize('NFKC').trim()
+  if (!raw) return 'unknown'
+  let cjkCount = 0
+  let latinCount = 0
+  for (const ch of raw) {
+    if (CJK_CHAR_RE.test(ch)) cjkCount += 1
+    else if (ASCII_LETTER_RE.test(ch)) latinCount += 1
+  }
+  if (cjkCount >= 1 && latinCount === 0) return 'zh'
+  if (latinCount >= 2 && cjkCount === 0) return 'en'
+  if (cjkCount >= 2 && latinCount >= 3) return 'mixed'
+  if (cjkCount >= 1 && latinCount >= 1) return cjkCount >= latinCount ? 'zh' : 'en'
+  return 'unknown'
+}
+
+function resolvePresetLanguage(languageOrServerOrOptions = 'cn') {
+  if (languageOrServerOrOptions && typeof languageOrServerOrOptions === 'object') {
+    return resolveEffectiveGameLanguage({
+      serverId: languageOrServerOrOptions.serverId || languageOrServerOrOptions.serverMode || 'cn',
+      localizationStatus: languageOrServerOrOptions.localizationStatus || null,
+      explicitLanguage: languageOrServerOrOptions.language || ''
+    })
+  }
+  const explicit = normalizeGameLanguage(languageOrServerOrOptions)
+  if (explicit) return explicit
+  if (languageOrServerOrOptions === 'international') return 'en'
+  return 'zh-CN'
+}
+
+function pickLocalizedPresetKeyword(entryId, language, fallback) {
+  const entry = CATALOG_ENTRIES.find(item => item.id === entryId)
+  if (!entry) return fallback
+  if (language === 'en') return entry.keywordEn || fallback
+  if (language === 'zh-TW') return entry.keywordTw || entry.keywordCn || fallback
+  return entry.keywordCn || fallback
+}
+
+export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = 'cn') {
+  const language = resolvePresetLanguage(languageOrServerOrOptions)
+  const kw = (entryId, fallback) => pickLocalizedPresetKeyword(entryId, language, fallback)
   return [
     {
       id: 'preset-harvest-roots',
@@ -93,7 +203,7 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
             {
               id: 'rule-harvest-spawn',
               enabled: true,
-              keyword: isInternational ? 'increased Sacred Fauna spawn rate' : '神圣动物生成率提高',
+              keyword: kw('hr-spawn-rate', language === 'en' ? 'increased Sacred Fauna spawn rate' : '神圣动物生成率提高'),
               operator: '>=',
               value: 80
             }
@@ -109,14 +219,14 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
             {
               id: 'rule-harvest-pack',
               enabled: true,
-              keyword: isInternational ? 'increased Pack Size' : '神圣动物怪物群规模提高',
+              keyword: kw('hr-pack-size', language === 'en' ? 'increased Pack Size' : '神圣动物怪物群规模提高'),
               operator: '>=',
               value: 35
             },
             {
               id: 'rule-harvest-rarity',
               enabled: true,
-              keyword: isInternational ? 'increased Item Rarity' : '神圣动物的物品稀有度提高',
+              keyword: kw('hr-item-rarity', language === 'en' ? 'increased Item Rarity' : '神圣动物的物品稀有度提高'),
               operator: '>=',
               value: 110
             }
@@ -141,7 +251,7 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
             {
               id: 'rule-box-extra-items',
               enabled: true,
-              keyword: isInternational ? 'additional Items' : '个额外物品',
+              keyword: kw('sb-additional-items', language === 'en' ? 'additional Items' : '个额外物品'),
               operator: '>=',
               value: 5
             }
@@ -157,14 +267,14 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
             {
               id: 'rule-box-quant',
               enabled: true,
-              keyword: isInternational ? 'increased Quantity of Contained Items' : '内含物品的数量提高',
+              keyword: kw('sb-quantity', language === 'en' ? 'increased Quantity of Contained Items' : '内含物品的数量提高'),
               operator: '>=',
               value: 50
             },
             {
               id: 'rule-box-currency',
               enabled: true,
-              keyword: isInternational ? 'Divination Cards that give Currency' : '兑换通货的命运卡',
+              keyword: kw('sb-diviner-currency', language === 'en' ? 'Divination Cards that give Currency' : '兑换通货的命运卡'),
               operator: 'none',
               value: 0
             }
@@ -175,20 +285,20 @@ export function createDefaultMechanicRollerPresets(serverId = 'cn') {
         {
           id: 'ban-detonate-dead',
           enabled: true,
-          keyword: isInternational ? 'Detonates nearby corpses' : '引爆附近的灵柩'
+          keyword: kw('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
         },
         {
           id: 'ban-freeze',
           enabled: true,
-          keyword: isInternational ? 'Freezes you when activated' : '开启后将你冰冻'
+          keyword: kw('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
         }
       ]
     }
   ]
 }
 
-export function createDefaultMechanicRollerConfig(serverId = 'cn') {
-  const presets = createDefaultMechanicRollerPresets(serverId)
+export function createDefaultMechanicRollerConfig(languageOrServerOrOptions = 'cn') {
+  const presets = createDefaultMechanicRollerPresets(languageOrServerOrOptions)
   return {
     schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
     activePresetId: presets[0].id,
@@ -292,8 +402,8 @@ export function normalizeMechanicPreset(raw = {}, index = 0) {
   }
 }
 
-export function normalizeMechanicRollerConfig(raw = {}, serverId = 'cn') {
-  const defaults = createDefaultMechanicRollerConfig(serverId)
+export function normalizeMechanicRollerConfig(raw = {}, languageOrServerOrOptions = 'cn') {
+  const defaults = createDefaultMechanicRollerConfig(languageOrServerOrOptions)
   const rawPresets = Array.isArray(raw?.presets) && raw.presets.length
     ? raw.presets.map((preset, idx) => normalizeMechanicPreset(preset, idx))
     : defaults.presets
@@ -371,14 +481,156 @@ export function validateMechanicRollerConfig(config = {}) {
   return validateMechanicPreset(preset)
 }
 
-// ---------- 纯规则匹配与策略决策（与 Python 侧保持严格等价语义） ----------
+// ---------- 纯规则多语言归一化、跨语言语义等价扩展与策略决策（与 Python 侧保持严格等价语义） ----------
 
 export function normalizeMechanicText(text) {
-  return String(text || '').replace(STRIP_NOISE_RE, '').toLowerCase()
+  const nfkc = String(text || '').normalize('NFKC')
+  const simplified = toSimplifiedMechanicText(nfkc)
+  return simplified.replace(STRIP_NOISE_RE, '').toLowerCase()
+}
+
+function stripExampleNumbers(text) {
+  return String(text || '').replace(VARIABLE_NUMBER_RANGE_RE, ' ').trim()
+}
+
+function isSufficientForExactCrossLang(normText) {
+  if (!normText) return false
+  if (CJK_CHAR_RE.test(normText)) return normText.length >= 2
+  return normText.length >= 4
+}
+
+function isSufficientForSubstringCrossLang(normText) {
+  if (!normText) return false
+  if (CJK_CHAR_RE.test(normText)) return normText.length >= 3
+  return normText.length >= 6
+}
+
+// 构建跨语言语义等价索引（零运行期 I/O，基于单一 JSON 真源）
+const CROSS_LANG_INDEX = (() => {
+  const exactMap = new Map()
+  const records = []
+
+  const addExact = (normKey, record) => {
+    if (!isSufficientForExactCrossLang(normKey)) return
+    let bucket = exactMap.get(normKey)
+    if (!bucket) {
+      bucket = []
+      exactMap.set(normKey, bucket)
+    }
+    if (!bucket.includes(record)) bucket.push(record)
+  }
+
+  for (const entry of CATALOG_ENTRIES) {
+    const primaryCn = normalizeMechanicText(entry.keywordCn)
+    const primaryEn = normalizeMechanicText(entry.keywordEn)
+    const titleCn = normalizeMechanicText(entry.titleCn)
+    const titleEn = normalizeMechanicText(entry.titleEn)
+    const exampleCnNoNum = normalizeMechanicText(stripExampleNumbers(entry.exampleCn))
+    const exampleEnNoNum = normalizeMechanicText(stripExampleNumbers(entry.exampleEn))
+
+    const matchTargetSet = new Set()
+    const pushTarget = (raw) => {
+      const norm = normalizeMechanicText(raw)
+      if (isSufficientForExactCrossLang(norm)) matchTargetSet.add(norm)
+    }
+    pushTarget(entry.keywordCn)
+    pushTarget(entry.keywordEn)
+    for (const variant of entry.matchKeywordsCn || []) {
+      // 过滤过短口语别名（如 2 字“尸爆”仅作为反向查找键，不作为 OCR 行正向目标）
+      const norm = normalizeMechanicText(variant)
+      if (norm && norm.length >= 3) matchTargetSet.add(norm)
+    }
+    for (const variant of entry.matchKeywordsEn || []) {
+      pushTarget(variant)
+    }
+
+    const searchSurfaceSet = new Set()
+    for (const raw of [
+      entry.keywordCn,
+      entry.keywordTw,
+      entry.keywordEn,
+      entry.titleCn,
+      entry.titleTw,
+      entry.titleEn,
+      ...(entry.matchKeywordsCn || []),
+      ...(entry.matchKeywordsEn || [])
+    ]) {
+      const norm = normalizeMechanicText(raw)
+      if (isSufficientForExactCrossLang(norm)) searchSurfaceSet.add(norm)
+    }
+
+    const record = {
+      id: entry.id,
+      primaryCn,
+      primaryEn,
+      searchSurfaces: [...searchSurfaceSet],
+      matchTargets: [...matchTargetSet]
+    }
+    records.push(record)
+
+    for (const key of searchSurfaceSet) addExact(key, record)
+    if (exampleCnNoNum) addExact(exampleCnNoNum, record)
+    if (exampleEnNoNum) addExact(exampleEnNoNum, record)
+  }
+
+  return { exactMap, records }
+})()
+
+/**
+ * 将一条规则关键词扩展为跨语言等效归一化关键词列表（中/繁/英双向等效）。
+ * 约束：
+ * - 单字/过短词（中文 < 2 字或英文 < 4 字母）严禁扩展，防止误命中无关词条；
+ * - 优先精确命中词库条目；其次仅在唯一无歧义匹配单一词库条目时扩展；
+ * - 未命中词库或存在多条歧义时，安全兜底为仅字面归一化关键词。
+ */
+export function resolveMechanicEquivalentKeywords(keyword) {
+  const normKw = normalizeMechanicText(keyword)
+  if (!normKw) return []
+  if (!isSufficientForExactCrossLang(normKw)) {
+    return [normKw]
+  }
+
+  // 1. 精确命中（仅接受唯一条目或共享同一官方关键词的极少数双玩法同名条目，如 additional Unique Item）
+  const exactHits = CROSS_LANG_INDEX.exactMap.get(normKw)
+  if (exactHits && exactHits.length > 0 && exactHits.length <= 2) {
+    const out = new Set([normKw])
+    for (const rec of exactHits) {
+      for (const target of rec.matchTargets) out.add(target)
+    }
+    return [...out]
+  }
+
+  // 2. 无歧义唯一包含匹配（要求较高最小长度：中文 >= 3 或英文 >= 6，避免泛化词误扩）
+  if (isSufficientForSubstringCrossLang(normKw)) {
+    const matchedRecords = []
+    for (const rec of CROSS_LANG_INDEX.records) {
+      const hit = rec.searchSurfaces.some(surface => (
+        surface.includes(normKw)
+        || (isSufficientForSubstringCrossLang(surface) && normKw.includes(surface))
+      ))
+      if (hit) {
+        matchedRecords.push(rec)
+        if (matchedRecords.length > 1) break
+      }
+    }
+    if (matchedRecords.length === 1) {
+      return [...new Set([normKw, ...matchedRecords[0].matchTargets])]
+    }
+  }
+
+  return [normKw]
 }
 
 export function extractNumericValues(text) {
-  const matches = String(text || '').match(NUMBER_RE)
+  const raw = String(text || '')
+  if (!raw) return []
+  const withoutTier = raw.replace(TIER_NUMBER_RE, ' ')
+  const maskedMatches = withoutTier.match(NUMBER_RE)
+  if (maskedMatches && maskedMatches.length > 0) {
+    const values = maskedMatches.map(Number).filter(Number.isFinite)
+    if (values.length > 0) return values
+  }
+  const matches = raw.match(NUMBER_RE)
   if (!matches) return []
   return matches.map(Number).filter(Number.isFinite)
 }
@@ -400,12 +652,14 @@ export function compareNumericValues(values = [], operator = 'none', threshold =
 }
 
 export function matchMechanicRule(rule = {}, affixLines = []) {
-  const normKw = normalizeMechanicText(rule?.keyword)
-  if (!normKw) return { matched: false, line: '', values: [] }
+  const expandedKeywords = resolveMechanicEquivalentKeywords(rule?.keyword)
+  if (!expandedKeywords.length) return { matched: false, line: '', values: [] }
   const operator = VALID_OPERATORS.has(rule?.operator) ? rule.operator : 'none'
   const checkNum = operator !== 'none'
   for (const line of affixLines || []) {
-    if (normalizeMechanicText(line).includes(normKw)) {
+    const normLine = normalizeMechanicText(line)
+    if (!normLine) continue
+    if (expandedKeywords.some(kw => normLine.includes(kw))) {
       const values = extractNumericValues(line)
       if (!checkNum || compareNumericValues(values, operator, rule.value)) {
         return { matched: true, line, values }
@@ -432,7 +686,7 @@ export function evaluateMechanicAffixes(affixLines = [], preset = {}, { rarity =
     return { ...empty, reason: 'no_affixes' }
   }
 
-  // 全局黑名单拥有一票否决权
+  // 全局黑名单拥有一票否决权（支持跨语言 & 繁简匹配）
   const blacklist = (preset?.blacklist || []).filter(item => item?.enabled !== false && String(item?.keyword || '').trim())
   const matchedBlacklist = []
   for (const ban of blacklist) {

@@ -1,0 +1,2370 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "game": "poe1",
+    "gameVersion": "3.30.0",
+    "snapshotDate": "2026-12-15",
+    "source": "PoEDB 3.30.0 官方中英文双语快照",
+    "sourceUrls": [
+      "https://poedb.tw/cn/Strongbox",
+      "https://poedb.tw/us/Strongbox",
+      "https://poedb.tw/cn/Arcanists_Strongbox",
+      "https://poedb.tw/cn/Cartographers_Strongbox",
+      "https://poedb.tw/cn/Diviners_Strongbox",
+      "https://poedb.tw/cn/Gemcutters_Strongbox",
+      "https://poedb.tw/cn/Jewellers_Strongbox",
+      "https://poedb.tw/cn/Operatives_Strongbox",
+      "https://poedb.tw/cn/Chemists_Strongbox",
+      "https://poedb.tw/cn/Primal_Roots",
+      "https://poedb.tw/us/Primal_Roots"
+    ]
+  },
+  "categories": {
+    "strongbox": {
+      "id": "strongbox",
+      "labelCn": "保险箱",
+      "labelEn": "Strongbox",
+      "labelTw": "保險箱"
+    },
+    "harvest_roots": {
+      "id": "harvest_roots",
+      "labelCn": "花园根须",
+      "labelEn": "Sacred Flora",
+      "labelTw": "花園根鬚"
+    }
+  },
+  "traditionalToSimplified": {
+    "trad": "丟並么乾亂亙亞佇佈佔併來侖侶侷俁係俔俠俥俬倀倆倈倉個們倖倫偉側偵偽傑傖傘備傢傭傯傳傴債傷傾僂僅僉僑僕僞僥僨僱價儀儁儂億儈儉儎儐儔儕儘償優儲儷儺儻儼兇兌兒兗內兩冊冑冪凈凍凜凱別刪剄則剋剎剗剛剝剮剴創剷劃劄劇劉劊劌劍劑勁動務勛勝勞勢勩勱勳勵勸勻匭匯匱區協卹卻卽厙厠厤厭厲厴參叄叢吒吳吶呂咼員唄唸問啓啞啟啢喚喪喫喬單喲嗆嗇嗊嗎嗚嗩嗶嘆嘍嘓嘔嘖嘗嘜嘩嘮嘯嘰嘵嘸嘽噁噓噝噠噥噦噯噲噴噸噹嚀嚇嚌嚐嚕嚙嚥嚦嚨嚮嚲嚳嚴嚶囀囁囂囅囈囉囌囑囪圇國圍園圓圖團垻埡埰執堅堊堖堝堯報場塊塋塏塒塗塚塢塤塵塹墊墜墮墰墳墶墻墾壇壋壎壓壘壙壚壜壞壟壠壢壩壪壯壺壼壽夠夢夥夾奐奧奩奪奬奮奼妝姍姦娛婁婦婭媧媯媼媽嫋嫗嫵嫺嫻嫿嬀嬃嬈嬋嬌嬙嬡嬤嬪嬰嬸孃孌孫學孿宮寀寢實寧審寫寬寵寶將專尋對導尷屆屍屓屜屢層屨屬岡峯峴島峽崍崑崗崙崢崬嵐嵗嶁嶄嶇嶔嶗嶠嶢嶧嶨嶮嶸嶺嶼嶽巋巒巔巖巰巹帥師帳帶幀幃幗幘幟幣幫幬幷幹幾庫廁廂廄廈廎廕廚廝廟廠廡廢廣廩廬廳弒弔弳張強彆彈彌彎彔彙彠彥彫彲彿後徑從徠復徵徹恆恥悅悞悵悶悽惡惱惲惻愛愜愨愴愷愾慄態慍慘慚慟慣慤慪慫慮慳慶慼慾憂憊憐憑憒憖憚憤憫憮憲憶懇應懌懍懞懟懣懨懲懶懷懸懺懼懾戀戇戔戧戩戰戱戲戶扞拋拚挩挱挾捨捫捱捲掃掄掗掙掛採揀揚換揮揯損搖搗搧搵搶摑摜摟摯摳摶摺摻撈撏撐撓撟撣撥撫撲撳撻撾撿擁擄擇擊擋擔據擠擡擣擬擯擰擱擲擴擷擺擻擼擾攄攆攏攔攖攙攛攜攝攢攣攤攪攬敎敓敗敘敵數斂斃斆斕斬斷於旂旣昇時晉晝暈暉暘暢暫曄曆曇曉曏曖曠曨曬書會朧朮東枴柵柺査桿梔梘條梟梲棄棊棖棗棟棧棲棶椏楊楓楨業極榘榦榪榮榲榿構槍槓槤槧槨槮槳槶槼樁樂樅樑樓標樞樣樧樳樸樹樺樿橈橋機橢橫檁檉檔檜檟檢檣檮檯檳檸檻櫃櫓櫚櫛櫝櫞櫟櫥櫧櫨櫪櫫櫬櫱櫳櫸櫻欄欅權欏欒欖欞欽歎歐歟歡歲歷歸歿殘殞殤殫殭殮殯殲殺殻殼毀毆毿氂氈氌氣氫氬氳氾汎汙決沒沖況泝洩洶浹涇涗涼淒淚淥淨淩淪淵淶淺渙減渢渦測渾湊湞湧湯溈準溝溫溮溳溼滄滅滌滎滙滬滯滲滷滸滻滾滿漁漊漚漢漣漬漲漵漸漿潀潁潑潔潙潛潤潯潰潷潿澀澆澇澐澗澠澤澦澩澮澱濁濃濕濘濚濛濜濟濤濫濰濱濺濼濾瀂瀅瀆瀉瀋瀏瀕瀘瀝瀟瀠瀦瀧瀨瀰瀲瀾灃灄灑灕灘灝灣灤灧灩災為烏烴無煉煒煙煢煥煩煬熅熒熗熱熲熾燁燈燉燒燙燜營燦燬燭燴燻燼燾爍爐爛爭爲爺爾牀牆牘牴牽犖犛犢犧狀狹狽猙猶猻獁獃獄獅獎獨獪獫獮獰獲獵獷獸獺獻獼玀現琱琺琿瑋瑒瑣瑤瑩瑪瑲璉璡璣璦璫環璵璸璽璿瓊瓏瓔瓚甌甕產産畝畢畫異畵當疇疊痙痠痺痾瘂瘋瘍瘓瘞瘡瘧瘮瘲瘺瘻療癆癇癉癒癘癟癡癢癤癥癧癩癬癭癮癰癱癲發皁皚皰皸皺盃盜盞盡監盤盧盪眞眥眾睏睜睞睪瞘瞞瞶瞼矇矓矚矯硃硜硤硨硯碕碩碭碸確碼磑磚磠磣磧磯磽礄礎礙礦礪礫礬礱祕祿禍禎禕禡禦禪禮禰禱禿秈稅稈稜稟種稱穀穌積穎穠穡穢穩穫穭窩窪窮窯窵窶窺竄竅竇竈竊竪競筆筍筧箇箋箏箚節範築篋篔篠篤篩篳簀簍簑簞簡簣簫簷簹簽簾籃籌籙籛籜籟籠籤籩籪籬籮籲粵糉糝糞糧糰糲糴糶糹糾紀紂約紅紆紇紈紉紋納紐紓純紕紖紗紘紙級紛紜紝紡紮細紱紲紳紵紹紺紼紿絀終絃組絆絎結絕絛絝絞絡絢給絨絰統絲絳絶絹綁綃綆綈綉綌綏綑經綜綞綠綢綣綫綬維綯綰綱網綳綴綵綸綹綺綻綽綾綿緄緇緊緋緑緒緓緔緗緘緙線緝緞締緡緣緦編緩緬緯緱緲練緶緹緻緼縈縉縊縋縐縑縕縗縛縝縞縟縣縧縫縭縮縱縲縴縵縶縷縹總績繃繅繆繒織繕繚繞繡繢繩繪繫繭繮繯繰繳繹繼繽繾纇纈纊續纍纏纓纔纖纘纜缽罈罌罎罰罵罷羅羆羈羋羣羥羨義羶習翫翬翹翽耬耮聖聞聯聰聲聳聵聶職聹聽聾肅脅脈脛脣脩脫脹腎腖腡腦腫腳腸膃膕膚膠膩膽膾膿臉臍臏臘臚臟臠臢臥臨臺與興舉舊舖舘艙艤艦艫艱艷芻苧茲荊莊莖莢莧華菴菸萇萊萬萴萵葉葒著葤葦葯葷蒐蒓蒔蒕蒞蒼蓀蓆蓋蓮蓯蓴蓽蔔蔘蔞蔣蔥蔦蔭蕁蕆蕎蕒蕓蕕蕘蕢蕩蕪蕭蕷薀薈薊薌薑薔薘薟薦薩薴薹薺藍藎藝藥藪藴藶藹藺蘀蘄蘆蘇蘊蘋蘚蘞蘢蘭蘺蘿虆處虛虜號虧虯蛺蛻蜆蝕蝟蝦蝨蝸螄螞螢螻螿蟄蟈蟎蟣蟬蟯蟲蟶蟻蠁蠅蠆蠍蠐蠑蠔蠟蠣蠨蠱蠶蠻衆衊術衕衚衛衝袞袷裊裏補裝裡製複褌褘褲褳褸褻襇襉襏襖襝襠襤襪襬襯襲襴覆覈見覎規覓視覘覡覥覦親覬覯覲覷覺覽覿觀觴觶觸訁訂訃計訊訌討訐訒訓訕訖託記訛訝訟訣訥訩訪設許訴訶診註証詁詆詎詐詒詔評詖詗詘詛詞詠詡詢詣試詩詫詬詭詮詰話該詳詵詼詿誄誅誆誇誌認誑誒誕誘誚語誠誡誣誤誥誦誨說説誰課誶誹誼誾調諂諄談諉請諍諏諑諒論諗諛諜諝諞諡諢諤諦諧諫諭諮諱諳諶諷諸諺諼諾謀謁謂謄謅謊謎謐謔謖謗謙謚講謝謠謡謨謫謬謭謳謹謾譁證譎譏譖識譙譚譜譟譫譭譯議譴護譸譽譾讀讅變讋讎讒讓讕讖讚讜讞谿豈豎豐豔豬豶貍貓貝貞貟負財貢貧貨販貪貫責貯貰貲貳貴貶買貸貺費貼貽貿賀賁賂賃賄賅資賈賊賑賒賓賕賙賚賜賞賠賡賢賣賤賦賧質賫賬賭賴賵賺賻購賽賾贄贅贇贈贊贋贍贏贐贓贔贖贗贛贜赬趕趙趨趲跡踐踰踴蹌蹕蹟蹠蹣蹤蹺躂躉躊躋躍躑躒躓躕躚躡躥躦躪軀車軋軌軍軑軒軔軛軟軤軫軲軸軹軺軻軼軾較輅輇輈載輊輒輓輔輕輛輜輝輞輟輥輦輩輪輬輯輳輸輻輼輾輿轀轂轄轅轆轉轍轎轔轟轡轢轤辦辭辮辯農迴逕這連週進遊運過達違遙遜遞遠遡適遲遶遷選遺遼邁還邇邊邏邐郟郵鄆鄉鄒鄔鄖鄧鄭鄰鄲鄴鄶鄺酇酈醃醖醜醞醟醣醫醬醱釀釁釃釅釋釐釒釓釔釕釗釘釙針釣釤釦釧釩釵釷釹釺鈀鈁鈃鈄鈅鈈鈉鈍鈎鈐鈑鈒鈔鈕鈞鈡鈣鈥鈦鈧鈮鈰鈳鈴鈷鈸鈹鈺鈽鈾鈿鉀鉅鉆鉈鉉鉋鉍鉑鉕鉗鉚鉛鉞鉢鉤鉦鉬鉭鉳鉶鉸鉺鉻鉿銀銃銅銍銑銓銖銘銚銛銜銠銣銥銦銨銩銪銫銬銱銳銷銹銻銼鋁鋃鋅鋇鋌鋏鋒鋙鋝鋟鋣鋤鋥鋦鋨鋩鋪鋭鋮鋯鋰鋱鋶鋸鋼錁錄錆錇錈錏錐錒錕錘錙錚錛錟錠錡錢錦錨錩錫錮錯録錳錶錸錼鍀鍁鍃鍅鍆鍇鍈鍊鍋鍍鍔鍘鍚鍛鍠鍤鍥鍩鍬鍰鍵鍶鍺鍼鍾鎂鎄鎇鎊鎌鎔鎖鎘鎚鎛鎡鎢鎣鎦鎧鎩鎪鎬鎭鎮鎰鎲鎳鎵鎶鎸鎿鏃鏇鏈鏌鏍鏐鏑鏗鏘鏜鏝鏞鏟鏡鏢鏤鏨鏰鏵鏷鏹鏽鐃鐋鐐鐒鐓鐔鐘鐙鐝鐠鐦鐧鐨鐫鐮鐲鐳鐵鐶鐸鐺鐿鑄鑊鑌鑑鑒鑔鑕鑞鑠鑣鑥鑭鑰鑱鑲鑷鑹鑼鑽鑾鑿钁钂長門閂閃閆閈閉開閌閎閏閑閒間閔閘閡閣閤閥閨閩閫閬閭閱閲閶閹閻閼閽閾閿闃闆闇闈闊闋闌闍闐闒闓闔闕闖關闞闠闡闢闤闥陘陝陞陣陰陳陸陽隉隊階隕際隨險隯隱隴隸隻雋雖雙雛雜雞離難雲電霑霢霧霽靂靄靆靈靉靚靜靝靦靨鞏鞝鞦鞽韁韃韆韉韋韌韍韓韙韜韝韞韻響頁頂頃項順頇須頊頌頎頏預頑頒頓頗領頜頡頤頦頭頮頰頲頴頷頸頹頻頽顆題額顎顏顒顓顔願顙顛類顢顥顧顫顬顯顰顱顳顴風颭颮颯颱颳颶颸颺颻颼飀飄飆飈飛飠飢飣飥飩飪飫飭飯飱飲飴飼飽飾飿餃餄餅餈餉養餌餎餏餑餒餓餕餖餘餚餛餜餞餡館餬餱餳餵餶餷餺餼餾餿饁饃饅饈饉饊饋饌饑饒饗饜饞饢馬馭馮馱馳馴馹駁駐駑駒駔駕駘駙駛駝駟駡駢駭駰駱駸駿騁騂騅騌騍騎騏騖騙騤騫騭騮騰騶騷騸騾驀驁驂驃驄驅驊驌驍驏驕驗驚驛驟驢驤驥驦驪驫骯髏髒體髕髖髮鬆鬍鬚鬢鬥鬧鬨鬩鬮鬱鬹魎魘魚魛魢魨魯魴魷魺鮁鮃鮊鮋鮍鮎鮐鮑鮒鮓鮚鮜鮝鮞鮦鮪鮫鮭鮮鮳鮶鮺鯀鯁鯇鯉鯊鯒鯔鯕鯖鯗鯛鯝鯡鯢鯤鯧鯨鯪鯫鯰鯴鯷鯽鯿鰁鰂鰃鰈鰉鰍鰏鰐鰒鰓鰛鰜鰟鰠鰣鰥鰨鰩鰭鰮鰱鰲鰳鰵鰷鰹鰺鰻鰼鰾鱂鱅鱈鱉鱒鱔鱖鱗鱘鱝鱟鱠鱣鱤鱧鱨鱭鱯鱷鱸鱺鳥鳧鳩鳬鳲鳳鳴鳶鴆鴇鴉鴒鴕鴛鴝鴞鴟鴣鴦鴨鴯鴰鴴鴻鴿鵂鵃鵐鵑鵒鵓鵜鵝鵠鵡鵪鵬鵮鵯鵰鵲鵷鵾鶇鶉鶊鶓鶖鶘鶚鶡鶥鶩鶬鶯鶲鶴鶹鶺鶻鶼鶿鷀鷁鷂鷄鷊鷓鷖鷗鷙鷚鷥鷦鷫鷯鷲鷳鷴鷸鷹鷺鷽鸇鸌鸏鸕鸘鸚鸛鸝鸞鹵鹹鹺鹼鹽麗麥麩麪麫麯麴麵麼麽黃黌點黨黲黴黶黷黽黿鼂鼉鼕鼴齊齋齎齏齒齔齕齗齙齜齟齠齡齣齦齧齪齬齲齶齷龍龎龐龔龕龜鿓",
+    "simp": "丢并幺干乱亘亚伫布占并来仑侣局俣系伣侠伡私伥俩俫仓个们幸伦伟侧侦伪杰伧伞备家佣偬传伛债伤倾偻仅佥侨仆伪侥偾雇价仪俊侬亿侩俭傤傧俦侪尽偿优储俪傩傥俨凶兑儿兖内两册胄幂净冻凛凯别删刭则克刹刬刚剥剐剀创铲划札剧刘刽刿剑剂劲动务勋胜劳势勚劢勋励劝匀匦汇匮区协恤却即厍厕历厌厉厣参叁丛咤吴呐吕呙员呗念问启哑启唡唤丧吃乔单哟呛啬唝吗呜唢哔叹喽啯呕啧尝唛哗唠啸叽哓呒啴恶嘘咝哒哝哕嗳哙喷吨当咛吓哜尝噜啮咽呖咙向亸喾严嘤啭嗫嚣冁呓啰苏嘱囱囵国围园圆图团坝垭采执坚垩垴埚尧报场块茔垲埘涂冢坞埙尘堑垫坠堕坛坟垯墙垦坛垱埙压垒圹垆坛坏垄垅坜坝塆壮壶壸寿够梦伙夹奂奥奁夺奖奋姹妆姗奸娱娄妇娅娲妫媪妈袅妪妩娴娴婳妫媭娆婵娇嫱嫒嬷嫔婴婶娘娈孙学孪宫采寝实宁审写宽宠宝将专寻对导尴届尸屃屉屡层屦属冈峰岘岛峡崃昆岗仑峥岽岚岁嵝崭岖嵚崂峤峣峄峃崄嵘岭屿岳岿峦巅岩巯卺帅师帐带帧帏帼帻帜币帮帱并干几库厕厢厩厦庼荫厨厮庙厂庑废广廪庐厅弑吊弪张强别弹弥弯录汇彟彦雕彨佛后径从徕复征彻恒耻悦悮怅闷凄恶恼恽恻爱惬悫怆恺忾栗态愠惨惭恸惯悫怄怂虑悭庆戚欲忧惫怜凭愦慭惮愤悯怃宪忆恳应怿懔蒙怼懑恹惩懒怀悬忏惧慑恋戆戋戗戬战戯戏户捍抛拼捝挲挟舍扪挨卷扫抡挜挣挂采拣扬换挥搄损摇捣扇揾抢掴掼搂挚抠抟折掺捞挦撑挠挢掸拨抚扑揿挞挝捡拥掳择击挡担据挤抬捣拟摈拧搁掷扩撷摆擞撸扰摅撵拢拦撄搀撺携摄攒挛摊搅揽教敚败叙敌数敛毙敩斓斩断于旗既升时晋昼晕晖旸畅暂晔历昙晓向暧旷昽晒书会胧术东拐栅拐查杆栀枧条枭棁弃棋枨枣栋栈栖梾桠杨枫桢业极矩干杩荣榅桤构枪杠梿椠椁椮桨椢椝桩乐枞梁楼标枢样榝桪朴树桦椫桡桥机椭横檩柽档桧槚检樯梼台槟柠槛柜橹榈栉椟橼栎橱槠栌枥橥榇蘖栊榉樱栏榉权椤栾榄棂钦叹欧欤欢岁历归殁残殒殇殚僵殓殡歼杀壳壳毁殴毵牦毡氇气氢氩氲泛泛污决没冲况溯泄汹浃泾涚凉凄泪渌净凌沦渊涞浅涣减沨涡测浑凑浈涌汤沩准沟温浉涢湿沧灭涤荥汇沪滞渗卤浒浐滚满渔溇沤汉涟渍涨溆渐浆潨颍泼洁沩潜润浔溃滗涠涩浇涝沄涧渑泽滪泶浍淀浊浓湿泞溁蒙浕济涛滥潍滨溅泺滤澛滢渎泻沈浏濒泸沥潇潆潴泷濑弥潋澜沣滠洒漓滩灏湾滦滟滟灾为乌烃无炼炜烟茕焕烦炀煴荧炝热颎炽烨灯炖烧烫焖营灿毁烛烩熏烬焘烁炉烂争为爷尔床墙牍抵牵荦牦犊牺状狭狈狰犹狲犸呆狱狮奖独狯猃狝狞获猎犷兽獭献猕猡现雕珐珲玮玚琐瑶莹玛玱琏琎玑瑷珰环玙瑸玺璇琼珑璎瓒瓯瓮产产亩毕画异画当畴叠痉酸痹疴痖疯疡痪瘗疮疟瘆疭瘘瘘疗痨痫瘅愈疠瘪痴痒疖症疬癞癣瘿瘾痈瘫癫发皂皑疱皲皱杯盗盏尽监盘卢荡真眦众困睁睐睾眍瞒瞆睑蒙眬瞩矫朱硁硖砗砚埼硕砀砜确码硙砖硵碜碛矶硗硚础碍矿砺砾矾砻秘禄祸祯祎祃御禅礼祢祷秃籼税秆棱禀种称谷稣积颖秾穑秽稳获穞窝洼穷窑窎窭窥窜窍窦灶窃竖竞笔笋笕个笺筝札节范筑箧筼筿笃筛筚箦篓蓑箪简篑箫檐筜签帘篮筹箓篯箨籁笼签笾簖篱箩吁粤粽糁粪粮团粝籴粜纟纠纪纣约红纡纥纨纫纹纳纽纾纯纰纼纱纮纸级纷纭纴纺扎细绂绁绅纻绍绀绋绐绌终弦组绊绗结绝绦绔绞络绚给绒绖统丝绛绝绢绑绡绠绨绣绤绥捆经综缍绿绸绻线绶维绹绾纲网绷缀彩纶绺绮绽绰绫绵绲缁紧绯绿绪绬绱缃缄缂线缉缎缔缗缘缌编缓缅纬缑缈练缏缇致缊萦缙缢缒绉缣缊缞缚缜缟缛县绦缝缡缩纵缧纤缦絷缕缥总绩绷缫缪缯织缮缭绕绣缋绳绘系茧缰缳缲缴绎继缤缱颣缬纩续累缠缨才纤缵缆钵坛罂坛罚骂罢罗罴羁芈群羟羡义膻习玩翚翘翙耧耢圣闻联聪声耸聩聂职聍听聋肃胁脉胫唇修脱胀肾胨脶脑肿脚肠腽腘肤胶腻胆脍脓脸脐膑腊胪脏脔臜卧临台与兴举旧铺馆舱舣舰舻艰艳刍苎兹荆庄茎荚苋华庵烟苌莱万荝莴叶荭着荮苇药荤搜莼莳蒀莅苍荪席盖莲苁莼荜卜参蒌蒋葱茑荫荨蒇荞荬芸莸荛蒉荡芜萧蓣蕰荟蓟芗姜蔷荙莶荐萨苧苔荠蓝荩艺药薮蕴苈蔼蔺萚蕲芦苏蕴苹藓蔹茏兰蓠萝蔂处虚虏号亏虬蛱蜕蚬蚀猬虾虱蜗蛳蚂萤蝼螀蛰蝈螨虮蝉蛲虫蛏蚁蚃蝇虿蝎蛴蝾蚝蜡蛎蟏蛊蚕蛮众蔑术同胡卫冲衮夹袅里补装里制复裈袆裤裢褛亵裥裥袯袄裣裆褴袜摆衬袭襕复核见觃规觅视觇觋觍觎亲觊觏觐觑觉览觌观觞觯触讠订讣计讯讧讨讦讱训讪讫托记讹讶讼诀讷讻访设许诉诃诊注证诂诋讵诈诒诏评诐诇诎诅词咏诩询诣试诗诧诟诡诠诘话该详诜诙诖诔诛诓夸志认诳诶诞诱诮语诚诫诬误诰诵诲说说谁课谇诽谊訚调谄谆谈诿请诤诹诼谅论谂谀谍谞谝谥诨谔谛谐谏谕咨讳谙谌讽诸谚谖诺谋谒谓誊诌谎谜谧谑谡谤谦谥讲谢谣谣谟谪谬谫讴谨谩哗证谲讥谮识谯谭谱噪谵毁译议谴护诪誉谫读谉变詟雠谗让谰谶赞谠谳溪岂竖丰艳猪豮狸猫贝贞贠负财贡贫货贩贪贯责贮贳赀贰贵贬买贷贶费贴贻贸贺贲赂赁贿赅资贾贼赈赊宾赇赒赉赐赏赔赓贤卖贱赋赕质赍账赌赖赗赚赙购赛赜贽赘赟赠赞赝赡赢赆赃赑赎赝赣赃赪赶赵趋趱迹践逾踊跄跸迹跖蹒踪跷跶趸踌跻跃踯跞踬蹰跹蹑蹿躜躏躯车轧轨军轪轩轫轭软轷轸轱轴轵轺轲轶轼较辂辁辀载轾辄挽辅轻辆辎辉辋辍辊辇辈轮辌辑辏输辐辒辗舆辒毂辖辕辘转辙轿辚轰辔轹轳办辞辫辩农回径这连周进游运过达违遥逊递远溯适迟绕迁选遗辽迈还迩边逻逦郏邮郓乡邹邬郧邓郑邻郸邺郐邝酂郦腌酝丑酝蒏糖医酱酦酿衅酾酽释厘钅钆钇钌钊钉钋针钓钐扣钏钒钗钍钕钎钯钫钘钭钥钚钠钝钩钤钣钑钞钮钧钟钙钬钛钪铌铈钶铃钴钹铍钰钸铀钿钾巨钻铊铉铇铋铂钷钳铆铅钺钵钩钲钼钽锫铏铰铒铬铪银铳铜铚铣铨铢铭铫铦衔铑铷铱铟铵铥铕铯铐铞锐销锈锑锉铝锒锌钡铤铗锋铻锊锓铘锄锃锔锇铓铺锐铖锆锂铽锍锯钢锞录锖锫锩铔锥锕锟锤锱铮锛锬锭锜钱锦锚锠锡锢错录锰表铼镎锝锨锪钫钔锴锳链锅镀锷铡钖锻锽锸锲锘锹锾键锶锗针钟镁锿镅镑镰镕锁镉锤镈镃钨蓥镏铠铩锼镐镇镇镒镋镍镓鿔镌镎镞旋链镆镙镠镝铿锵镗镘镛铲镜镖镂錾镚铧镤镪锈铙铴镣铹镦镡钟镫镢镨锎锏镄镌镰镯镭铁镮铎铛镱铸镬镔鉴鉴镲锧镴铄镳镥镧钥镵镶镊镩锣钻銮凿镢镋长门闩闪闫闬闭开闶闳闰闲闲间闵闸阂阁合阀闺闽阃阆闾阅阅阊阉阎阏阍阈阌阒板暗闱阔阕阑阇阗阘闿阖阙闯关阚阓阐辟阛闼陉陕升阵阴陈陆阳陧队阶陨际随险陦隐陇隶只隽虽双雏杂鸡离难云电沾霡雾霁雳霭叇灵叆靓静靔腼靥巩绱秋鞒缰鞑千鞯韦韧韨韩韪韬鞲韫韵响页顶顷项顺顸须顼颂颀颃预顽颁顿颇领颌颉颐颏头颒颊颋颕颔颈颓频颓颗题额腭颜颙颛颜愿颡颠类颟颢顾颤颥显颦颅颞颧风飐飑飒台刮飓飔飏飖飕飗飘飙飚飞饣饥饤饦饨饪饫饬饭飧饮饴饲饱饰饳饺饸饼糍饷养饵饹饻饽馁饿馂饾余肴馄馃饯馅馆糊糇饧喂馉馇馎饩馏馊馌馍馒馐馑馓馈馔饥饶飨餍馋馕马驭冯驮驰驯驲驳驻驽驹驵驾骀驸驶驼驷骂骈骇骃骆骎骏骋骍骓骔骒骑骐骛骗骙骞骘骝腾驺骚骟骡蓦骜骖骠骢驱骅骕骁骣骄验惊驿骤驴骧骥骦骊骉肮髅脏体髌髋发松胡须鬓斗闹哄阋阄郁鬶魉魇鱼鱽鱾鲀鲁鲂鱿鲄鲅鲆鲌鲉鲏鲇鲐鲍鲋鲊鲒鲘鲞鲕鲖鲔鲛鲑鲜鲓鲪鲝鲧鲠鲩鲤鲨鲬鲻鲯鲭鲞鲷鲴鲱鲵鲲鲳鲸鲮鲰鲇鲺鳀鲫鳊鳈鲗鳂鲽鳇鳅鲾鳄鳆鳃鳁鳒鳑鳋鲥鳏鳎鳐鳍鳁鲢鳌鳓鳘鲦鲣鲹鳗鳛鳔鳉鳙鳕鳖鳟鳝鳜鳞鲟鲼鲎鲙鳣鳡鳢鲿鲚鳠鳄鲈鲡鸟凫鸠凫鸤凤鸣鸢鸩鸨鸦鸰鸵鸳鸲鸮鸱鸪鸯鸭鸸鸹鸻鸿鸽鸺鸼鹀鹃鹆鹁鹈鹅鹄鹉鹌鹏鹐鹎雕鹊鹓鹍鸫鹑鹒鹋鹙鹕鹗鹖鹛鹜鸧莺鹟鹤鹠鹡鹘鹣鹚鹚鹢鹞鸡鹝鹧鹥鸥鸷鹨鸶鹪鹔鹩鹫鹇鹇鹬鹰鹭鸴鹯鹱鹲鸬鹴鹦鹳鹂鸾卤咸鹾碱盐丽麦麸面面曲曲面么么黄黉点党黪霉黡黩黾鼋鼌鼍冬鼹齐斋赍齑齿龀龁龂龅龇龃龆龄出龈啮龊龉龋腭龌龙厐庞龚龛龟鿒"
+  },
+  "entries": [
+    {
+      "id": "hr-spawn-rate",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 100,
+      "keywordCn": "神圣动物生成率提高",
+      "keywordTw": "神聖動物生成率提高",
+      "keywordEn": "increased Sacred Fauna spawn rate",
+      "titleCn": "神圣动物生成率提高",
+      "titleTw": "神聖動物生成率提高",
+      "titleEn": "increased Sacred Fauna spawn rate",
+      "exampleCn": "神圣动物生成率提高 (40—80)%",
+      "exampleTw": "神聖動物生成率提高 (40—80)%",
+      "exampleEn": "(40—80)% increased Sacred Fauna spawn rate",
+      "hasValue": true,
+      "defaultValue": 65,
+      "aliases": [
+        "生成率",
+        "生成率提高",
+        "产率",
+        "神圣动物",
+        "花园",
+        "根须",
+        "原始根须",
+        "鲜活根须",
+        "荒野根须",
+        "invasive",
+        "spawn rate",
+        "harvest",
+        "sacred flora"
+      ],
+      "matchKeywordsCn": [
+        "神圣动物生成率",
+        "生成率提高"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna spawn rate"
+      ]
+    },
+    {
+      "id": "hr-pack-size",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 96,
+      "keywordCn": "神圣动物怪物群规模提高",
+      "keywordTw": "神聖動物怪物群規模提高",
+      "keywordEn": "increased Pack Size",
+      "titleCn": "神圣动物怪物群规模提高",
+      "titleTw": "神聖動物怪物群規模提高",
+      "titleEn": "Sacred Fauna increased Pack Size",
+      "exampleCn": "神圣动物怪物群规模提高 (20—40)%",
+      "exampleTw": "神聖動物怪物群規模提高 (20—40)%",
+      "exampleEn": "Sacred Fauna have (20—40)% increased Pack Size",
+      "hasValue": true,
+      "defaultValue": 30,
+      "aliases": [
+        "怪物群规模",
+        "怪群规模",
+        "规模",
+        "群规模",
+        "神圣动物",
+        "花园",
+        "根须",
+        "teeming",
+        "pack size",
+        "sacred fauna"
+      ],
+      "matchKeywordsCn": [
+        "神圣动物怪物群规模"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna have increased Pack Size",
+        "Sacred Fauna Pack Size"
+      ]
+    },
+    {
+      "id": "hr-lifeforce-quantity",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 95,
+      "keywordCn": "神圣动物掉落的命能数量提高",
+      "keywordTw": "神聖動物掉落的命能數量提高",
+      "keywordEn": "increased Quantity of Lifeforce",
+      "titleCn": "神圣动物掉落的命能数量提高",
+      "titleTw": "神聖動物掉落的命能數量提高",
+      "titleEn": "Sacred Fauna increased Quantity of Lifeforce",
+      "exampleCn": "神圣动物掉落的命能数量提高 (50—100)%",
+      "exampleTw": "神聖動物掉落的命能數量提高 (50—100)%",
+      "exampleEn": "Sacred Fauna drop (50—100)% increased Quantity of Lifeforce",
+      "hasValue": true,
+      "defaultValue": 80,
+      "aliases": [
+        "命能",
+        "命能数量",
+        "数量",
+        "汁液",
+        "黄汁",
+        "蓝汁",
+        "紫汁",
+        "花园",
+        "根须",
+        "lifeforce",
+        "quantity",
+        "of abundance"
+      ],
+      "matchKeywordsCn": [
+        "神圣动物掉落的命能数量",
+        "命能数量提高"
+      ],
+      "matchKeywordsEn": [
+        "Quantity of Lifeforce",
+        "Sacred Fauna drop increased Quantity of Lifeforce"
+      ]
+    },
+    {
+      "id": "hr-spawned-count",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 92,
+      "keywordCn": "生成的神圣动物数量提高",
+      "keywordTw": "生成的神聖動物數量提高",
+      "keywordEn": "increased Sacred Fauna spawned",
+      "titleCn": "生成的神圣动物数量提高",
+      "titleTw": "生成的神聖動物數量提高",
+      "titleEn": "increased Sacred Fauna spawned",
+      "exampleCn": "生成的神圣动物数量提高 (20—40)%",
+      "exampleTw": "生成的神聖動物數量提高 (20—40)%",
+      "exampleEn": "(20—40)% increased Sacred Fauna spawned",
+      "hasValue": true,
+      "defaultValue": 30,
+      "aliases": [
+        "生成数量",
+        "动物数量",
+        "怪物数量",
+        "数量",
+        "神圣动物",
+        "花园",
+        "根须",
+        "bountiful",
+        "spawned"
+      ],
+      "matchKeywordsCn": [
+        "生成的神圣动物数量"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna spawned"
+      ]
+    },
+    {
+      "id": "hr-item-rarity",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 90,
+      "keywordCn": "神圣动物的物品稀有度提高",
+      "keywordTw": "神聖動物的物品稀有度提高",
+      "keywordEn": "increased Item Rarity",
+      "titleCn": "神圣动物的物品稀有度提高",
+      "titleTw": "神聖動物的物品稀有度提高",
+      "titleEn": "Sacred Fauna increased Item Rarity",
+      "exampleCn": "神圣动物的物品稀有度提高 (50—100)%",
+      "exampleTw": "神聖動物的物品稀有度提高 (50—100)%",
+      "exampleEn": "Sacred Fauna have (50—100)% increased Item Rarity",
+      "hasValue": true,
+      "defaultValue": 80,
+      "aliases": [
+        "物品稀有度",
+        "稀有度",
+        "iir",
+        "神圣动物",
+        "花园",
+        "根须",
+        "item rarity",
+        "of rarity"
+      ],
+      "matchKeywordsCn": [
+        "神圣动物的物品稀有度"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna have increased Item Rarity"
+      ]
+    },
+    {
+      "id": "hr-items-duplicated",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "稀有专属",
+      "danger": false,
+      "priority": 89,
+      "keywordCn": "神圣动物掉落的物品被复制",
+      "keywordTw": "神聖動物掉落的物品被複制",
+      "keywordEn": "Items dropped by Sacred Fauna are Duplicated",
+      "titleCn": "神圣动物掉落的物品被复制",
+      "titleTw": "神聖動物掉落的物品被複制",
+      "titleEn": "Items dropped by Sacred Fauna are Duplicated",
+      "exampleCn": "神圣动物掉落的物品被复制",
+      "exampleTw": "神聖動物掉落的物品被複制",
+      "exampleEn": "Items dropped by Sacred Fauna are Duplicated",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "复制",
+        "已复制",
+        "物品复制",
+        "双倍掉落",
+        "复数",
+        "镜像",
+        "花园",
+        "根须",
+        "duplicated",
+        "of duplication"
+      ],
+      "matchKeywordsCn": [
+        "掉落的物品被复制"
+      ],
+      "matchKeywordsEn": [
+        "Items dropped by Sacred Fauna are Duplicated",
+        "Sacred Fauna are Duplicated"
+      ]
+    },
+    {
+      "id": "hr-extra-t3-rare",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "高阶怪物",
+      "danger": false,
+      "priority": 88,
+      "keywordCn": "只稀有",
+      "keywordTw": "只稀有",
+      "keywordEn": "additional Rare Tier",
+      "titleCn": "额外生成稀有 3 阶神圣动物",
+      "titleTw": "額外生成稀有 3 階神聖動物",
+      "titleEn": "Spawns additional Rare Tier 3 Sacred Fauna",
+      "exampleCn": "额外生成 (2—4) 只稀有 3 阶神圣动物",
+      "exampleTw": "額外生成 (2—4) 只稀有 3 階神聖動物",
+      "exampleEn": "Spawns (2—4) additional Rare Tier 3 Sacred Fauna",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "3阶",
+        "三阶",
+        "t3",
+        "稀有神圣动物",
+        "额外生成",
+        "高阶",
+        "花园",
+        "根须",
+        "flourishing",
+        "tier 3",
+        "rare"
+      ],
+      "matchKeywordsCn": [
+        "额外生成稀有3阶神圣动物",
+        "只稀有3阶神圣动物"
+      ],
+      "matchKeywordsEn": [
+        "additional Rare Tier 3 Sacred Fauna",
+        "Spawns additional Rare Tier 3 Sacred Fauna"
+      ]
+    },
+    {
+      "id": "hr-chance-rare",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 86,
+      "keywordCn": "神圣动物为稀有的几率提高",
+      "keywordTw": "神聖動物為稀有的幾率提高",
+      "keywordEn": "increased chance to be Rare",
+      "titleCn": "神圣动物为稀有的几率提高",
+      "titleTw": "神聖動物為稀有的幾率提高",
+      "titleEn": "Sacred Fauna chance to be Rare",
+      "exampleCn": "神圣动物为稀有的几率提高 (50—100)%",
+      "exampleTw": "神聖動物為稀有的幾率提高 (50—100)%",
+      "exampleEn": "Sacred Fauna have (50—100)% increased chance to be Rare",
+      "hasValue": true,
+      "defaultValue": 80,
+      "aliases": [
+        "稀有几率",
+        "黄怪几率",
+        "稀有",
+        "神圣动物",
+        "花园",
+        "根须",
+        "chance to be rare",
+        "of ferocity"
+      ],
+      "matchKeywordsCn": [
+        "为稀有的几率提高"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna have increased chance to be Rare"
+      ]
+    },
+    {
+      "id": "hr-chance-magic",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 84,
+      "keywordCn": "神圣动物为魔法的几率提高",
+      "keywordTw": "神聖動物為魔法的幾率提高",
+      "keywordEn": "increased chance to be Magic",
+      "titleCn": "神圣动物为魔法的几率提高",
+      "titleTw": "神聖動物為魔法的幾率提高",
+      "titleEn": "Sacred Fauna chance to be Magic",
+      "exampleCn": "神圣动物为魔法的几率提高 (50—100)%",
+      "exampleTw": "神聖動物為魔法的幾率提高 (50—100)%",
+      "exampleEn": "Sacred Fauna have (50—100)% increased chance to be Magic",
+      "hasValue": true,
+      "defaultValue": 80,
+      "aliases": [
+        "魔法几率",
+        "蓝怪几率",
+        "魔法",
+        "神圣动物",
+        "花园",
+        "根须",
+        "chance to be magic",
+        "of potency"
+      ],
+      "matchKeywordsCn": [
+        "为魔法的几率提高"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna have increased chance to be Magic"
+      ]
+    },
+    {
+      "id": "hr-extra-t2-magic",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "高阶怪物",
+      "danger": false,
+      "priority": 82,
+      "keywordCn": "只魔法",
+      "keywordTw": "只魔法",
+      "keywordEn": "additional Magic Tier",
+      "titleCn": "额外生成魔法 2 阶神圣动物",
+      "titleTw": "額外生成魔法 2 階神聖動物",
+      "titleEn": "Spawns additional Magic Tier 2 Sacred Fauna",
+      "exampleCn": "额外生成 (4—8) 只魔法 2 阶神圣动物",
+      "exampleTw": "額外生成 (4—8) 只魔法 2 階神聖動物",
+      "exampleEn": "Spawns (4—8) additional Magic Tier 2 Sacred Fauna",
+      "hasValue": true,
+      "defaultValue": 6,
+      "aliases": [
+        "2阶",
+        "二阶",
+        "t2",
+        "魔法神圣动物",
+        "额外生成",
+        "高阶",
+        "花园",
+        "根须",
+        "sprawling",
+        "tier 2",
+        "magic"
+      ],
+      "matchKeywordsCn": [
+        "额外生成魔法2阶神圣动物",
+        "只魔法2阶神圣动物"
+      ],
+      "matchKeywordsEn": [
+        "additional Magic Tier 2 Sacred Fauna",
+        "Spawns additional Magic Tier 2 Sacred Fauna"
+      ]
+    },
+    {
+      "id": "hr-t3-currency",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "3 阶掉落",
+      "danger": false,
+      "priority": 80,
+      "keywordCn": "个额外通货物品",
+      "keywordTw": "個額外通貨物品",
+      "keywordEn": "additional Currency Items",
+      "titleCn": "3 阶神圣动物掉落额外通货物品",
+      "titleTw": "3 階神聖動物掉落額外通貨物品",
+      "titleEn": "Tier 3 Sacred Fauna drop additional Currency Items",
+      "exampleCn": "3 阶神圣动物掉落 (2—3) 个额外通货物品",
+      "exampleTw": "3 階神聖動物掉落 (2—3) 個額外通貨物品",
+      "exampleEn": "Tier 3 Sacred Fauna drop (2—3) additional Currency Items",
+      "hasValue": true,
+      "defaultValue": 2,
+      "aliases": [
+        "3阶通货",
+        "三阶通货",
+        "额外通货",
+        "通货",
+        "t3",
+        "花园",
+        "根须",
+        "currency",
+        "of prosperity"
+      ],
+      "matchKeywordsCn": [
+        "额外通货物品",
+        "3阶神圣动物掉落额外通货物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Currency Item",
+        "Tier 3 Sacred Fauna drop additional Currency Items"
+      ]
+    },
+    {
+      "id": "hr-t3-stacked-decks",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "3 阶掉落",
+      "danger": false,
+      "priority": 79,
+      "keywordCn": "叠未知命运卡",
+      "keywordTw": "疊未知命運卡",
+      "keywordEn": "additional Stacked Decks",
+      "titleCn": "3 阶神圣动物额外掉落未知命运卡",
+      "titleTw": "3 階神聖動物額外掉落未知命運卡",
+      "titleEn": "Tier 3 Sacred Fauna drop additional Stacked Decks",
+      "exampleCn": "3 阶神圣动物额外掉落 (1—2) 叠未知命运卡",
+      "exampleTw": "3 階神聖動物額外掉落 (1—2) 疊未知命運卡",
+      "exampleEn": "Tier 3 Sacred Fauna drop (1—2) additional Stacked Decks",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "未知命运卡",
+        "命运卡",
+        "堆叠卡",
+        "3阶命运卡",
+        "t3",
+        "花园",
+        "根须",
+        "stacked decks",
+        "divination",
+        "of prophecy"
+      ],
+      "matchKeywordsCn": [
+        "额外掉落未知命运卡",
+        "未知命运卡"
+      ],
+      "matchKeywordsEn": [
+        "additional Stacked Deck",
+        "Tier 3 Sacred Fauna drop additional Stacked Decks"
+      ]
+    },
+    {
+      "id": "hr-t3-threads",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "3 阶掉落",
+      "danger": false,
+      "priority": 78,
+      "keywordCn": "个额外丝线",
+      "keywordTw": "個額外絲線",
+      "keywordEn": "additional Threads",
+      "titleCn": "3 阶神圣动物掉落额外丝线",
+      "titleTw": "3 階神聖動物掉落額外絲線",
+      "titleEn": "Tier 3 Sacred Fauna drop additional Threads",
+      "exampleCn": "3 阶神圣动物掉落 (1—2) 个额外丝线",
+      "exampleTw": "3 階神聖動物掉落 (1—2) 個額外絲線",
+      "exampleEn": "Tier 3 Sacred Fauna drop (1—2) additional Threads",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "丝线",
+        "丝缕",
+        "3阶丝线",
+        "t3",
+        "花园",
+        "根须",
+        "threads",
+        "of threading"
+      ],
+      "matchKeywordsCn": [
+        "额外丝线"
+      ],
+      "matchKeywordsEn": [
+        "additional Thread",
+        "Tier 3 Sacred Fauna drop additional Threads"
+      ]
+    },
+    {
+      "id": "hr-t3-unique",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "3 阶掉落",
+      "danger": false,
+      "priority": 76,
+      "keywordCn": "件传奇物品",
+      "keywordTw": "件傳奇物品",
+      "keywordEn": "additional Unique Item",
+      "titleCn": "3 阶神圣动物额外掉落传奇物品",
+      "titleTw": "3 階神聖動物額外掉落傳奇物品",
+      "titleEn": "Tier 3 Sacred Fauna drop additional Unique Items",
+      "exampleCn": "3 阶神圣动物额外掉落 1 件传奇物品",
+      "exampleTw": "3 階神聖動物額外掉落 1 件傳奇物品",
+      "exampleEn": "Tier 3 Sacred Fauna drop 1 additional Unique Items",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "3阶传奇",
+        "传奇物品",
+        "暗金",
+        "t3",
+        "花园",
+        "根须",
+        "unique",
+        "of antiquity"
+      ],
+      "matchKeywordsCn": [
+        "额外掉落传奇物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Unique Items",
+        "Tier 3 Sacred Fauna drop additional Unique Items"
+      ]
+    },
+    {
+      "id": "hr-extra-wisps",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "荒林鬼灵",
+      "danger": false,
+      "priority": 75,
+      "keywordCn": "个额外荒林鬼灵影响",
+      "keywordTw": "個額外荒林鬼靈影響",
+      "keywordEn": "additional Wildwood Wisps",
+      "titleCn": "神圣动物受到额外荒林鬼灵影响",
+      "titleTw": "神聖動物受到額外荒林鬼靈影響",
+      "titleEn": "Sacred Fauna affected by additional Wildwood Wisps",
+      "exampleCn": "神圣动物受到 (2000—4000) 个额外荒林鬼灵影响",
+      "exampleTw": "神聖動物受到 (2000—4000) 個額外荒林鬼靈影響",
+      "exampleEn": "Sacred Fauna are affected by (2000—4000) additional Wildwood Wisps",
+      "hasValue": true,
+      "defaultValue": 3000,
+      "aliases": [
+        "额外鬼灵",
+        "荒林鬼灵",
+        "鬼灵",
+        "精灵",
+        "花园",
+        "根须",
+        "wildwood wisps",
+        "of wisps"
+      ],
+      "matchKeywordsCn": [
+        "额外荒林鬼灵影响"
+      ],
+      "matchKeywordsEn": [
+        "additional Wildwood Wisp",
+        "affected by additional Wildwood Wisps"
+      ]
+    },
+    {
+      "id": "hr-wisps-released",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "荒林鬼灵",
+      "danger": false,
+      "priority": 74,
+      "keywordCn": "遭遇战完成时释放的荒林鬼灵提高",
+      "keywordTw": "遭遇戰完成時釋放的荒林鬼靈提高",
+      "keywordEn": "increased Wildwood Wisps released on encounter completion",
+      "titleCn": "遭遇战完成时释放的荒林鬼灵提高",
+      "titleTw": "遭遇戰完成時釋放的荒林鬼靈提高",
+      "titleEn": "increased Wildwood Wisps released on encounter completion",
+      "exampleCn": "遭遇战完成时释放的荒林鬼灵提高 (25—50)%",
+      "exampleTw": "遭遇戰完成時釋放的荒林鬼靈提高 (25—50)%",
+      "exampleEn": "(25—50)% increased Wildwood Wisps released on encounter completion",
+      "hasValue": true,
+      "defaultValue": 40,
+      "aliases": [
+        "释放鬼灵",
+        "荒林鬼灵",
+        "鬼灵",
+        "花园",
+        "根须",
+        "luminous",
+        "wildwood wisps"
+      ],
+      "matchKeywordsCn": [
+        "释放的荒林鬼灵提高"
+      ],
+      "matchKeywordsEn": [
+        "Wildwood Wisps released on encounter completion"
+      ]
+    },
+    {
+      "id": "hr-wisps-monsters",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "荒林鬼灵",
+      "danger": false,
+      "priority": 73,
+      "keywordCn": "受荒林鬼灵影响的怪物数量提高",
+      "keywordTw": "受荒林鬼靈影響的怪物數量提高",
+      "keywordEn": "Monsters in Area affected by Wildwood Wisps",
+      "titleCn": "受荒林鬼灵影响的怪物数量提高",
+      "titleTw": "受荒林鬼靈影響的怪物數量提高",
+      "titleEn": "Monsters in Area affected by Wildwood Wisps",
+      "exampleCn": "遭遇战完成时，区域内受荒林鬼灵影响的怪物数量提高 (40—80)%",
+      "exampleTw": "遭遇戰完成時，區域內受荒林鬼靈影響的怪物數量提高 (40—80)%",
+      "exampleEn": "(40—80)% increased number of Monsters in Area affected by Wildwood Wisps on encounter completion",
+      "hasValue": true,
+      "defaultValue": 60,
+      "aliases": [
+        "鬼灵怪物",
+        "传播鬼灵",
+        "荒林鬼灵",
+        "鬼灵数量",
+        "花园",
+        "根须",
+        "mystical",
+        "wildwood wisps"
+      ],
+      "matchKeywordsCn": [
+        "受荒林鬼灵影响的怪物数量"
+      ],
+      "matchKeywordsEn": [
+        "number of Monsters in Area affected by Wildwood Wisps"
+      ]
+    },
+    {
+      "id": "hr-all-colors",
+      "category": "harvest_roots",
+      "affixType": "prefix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 70,
+      "keywordCn": "可生成活性、荒野和原始神圣动物",
+      "keywordTw": "可生成活性、荒野和原始神聖動物",
+      "keywordEn": "Vivid, Wild and Primal Sacred Fauna can spawn",
+      "titleCn": "可生成活性、荒野和原始神圣动物",
+      "titleTw": "可生成活性、荒野和原始神聖動物",
+      "titleEn": "Vivid, Wild and Primal Sacred Fauna can spawn",
+      "exampleCn": "可生成活性、荒野和原始神圣动物",
+      "exampleTw": "可生成活性、荒野和原始神聖動物",
+      "exampleEn": "Vivid, Wild and Primal Sacred Fauna can spawn",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "三色",
+        "全色",
+        "活性",
+        "鲜活",
+        "荒野",
+        "原始",
+        "花园",
+        "根须",
+        "fecund",
+        "vivid",
+        "wild",
+        "primal"
+      ],
+      "matchKeywordsCn": [
+        "活性荒野和原始神圣动物"
+      ],
+      "matchKeywordsEn": [
+        "Vivid, Wild and Primal Sacred Fauna"
+      ]
+    },
+    {
+      "id": "hr-experience",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 65,
+      "keywordCn": "神圣动物提供的经验值提高",
+      "keywordTw": "神聖動物提供的經驗值提高",
+      "keywordEn": "increased Experience",
+      "titleCn": "神圣动物提供的经验值提高",
+      "titleTw": "神聖動物提供的經驗值提高",
+      "titleEn": "Sacred Fauna grant increased Experience",
+      "exampleCn": "神圣动物提供的经验值提高 (100—200)%",
+      "exampleTw": "神聖動物提供的經驗值提高 (100—200)%",
+      "exampleEn": "Sacred Fauna grant (100—200)% increased Experience",
+      "hasValue": true,
+      "defaultValue": 150,
+      "aliases": [
+        "经验",
+        "经验值",
+        "升级",
+        "exp",
+        "花园",
+        "根须",
+        "experience",
+        "of mastery"
+      ],
+      "matchKeywordsCn": [
+        "提供的经验值提高"
+      ],
+      "matchKeywordsEn": [
+        "Sacred Fauna grant increased Experience"
+      ]
+    },
+    {
+      "id": "hr-fully-linked",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 60,
+      "keywordCn": "神圣动物掉落的物品为最大连接",
+      "keywordTw": "神聖動物掉落的物品為最大連接",
+      "keywordEn": "Items dropped by Sacred Fauna are fully linked",
+      "titleCn": "神圣动物掉落的物品为最大连接",
+      "titleTw": "神聖動物掉落的物品為最大連接",
+      "titleEn": "Items dropped by Sacred Fauna are fully linked",
+      "exampleCn": "神圣动物掉落的物品为最大连接",
+      "exampleTw": "神聖動物掉落的物品為最大連接",
+      "exampleEn": "Items dropped by Sacred Fauna are fully linked",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "最大连接",
+        "六连",
+        "全连",
+        "花园",
+        "根须",
+        "fully linked",
+        "of synthesis"
+      ],
+      "matchKeywordsCn": [
+        "掉落的物品为最大连接"
+      ],
+      "matchKeywordsEn": [
+        "dropped by Sacred Fauna are fully linked"
+      ]
+    },
+    {
+      "id": "hr-max-sockets",
+      "category": "harvest_roots",
+      "affixType": "suffix",
+      "subTag": "神圣植物",
+      "danger": false,
+      "priority": 58,
+      "keywordCn": "神圣动物掉落的物品拥有上限插槽数",
+      "keywordTw": "神聖動物掉落的物品擁有上限插槽數",
+      "keywordEn": "Items dropped by Sacred Fauna have maximum sockets",
+      "titleCn": "神圣动物掉落的物品拥有上限插槽数",
+      "titleTw": "神聖動物掉落的物品擁有上限插槽數",
+      "titleEn": "Items dropped by Sacred Fauna have maximum sockets",
+      "exampleCn": "神圣动物掉落的物品拥有上限插槽数",
+      "exampleTw": "神聖動物掉落的物品擁有上限插槽數",
+      "exampleEn": "Items dropped by Sacred Fauna have maximum sockets",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "上限插槽",
+        "满孔",
+        "六孔",
+        "插槽",
+        "花园",
+        "根须",
+        "maximum sockets",
+        "of plenitude"
+      ],
+      "matchKeywordsCn": [
+        "掉落的物品拥有上限插槽数"
+      ],
+      "matchKeywordsEn": [
+        "dropped by Sacred Fauna have maximum sockets"
+      ]
+    },
+    {
+      "id": "sb-quantity",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 100,
+      "keywordCn": "内含物品的数量提高",
+      "keywordTw": "內含物品的數量提高",
+      "keywordEn": "increased Quantity of Contained Items",
+      "titleCn": "内含物品的数量提高",
+      "titleTw": "內含物品的數量提高",
+      "titleEn": "increased Quantity of Contained Items",
+      "exampleCn": "内含物品的数量提高 (30—60)%",
+      "exampleTw": "內含物品的數量提高 (30—60)%",
+      "exampleEn": "(30—60)% increased Quantity of Contained Items",
+      "hasValue": true,
+      "defaultValue": 50,
+      "aliases": [
+        "物品数量",
+        "数量",
+        "数量提高",
+        "掉落数量",
+        "箱子",
+        "保险箱",
+        "奥术师",
+        "制图师",
+        "预言师",
+        "宝石匠",
+        "工匠",
+        "特工",
+        "猎者之",
+        "iiq",
+        "quantity",
+        "of bounty"
+      ],
+      "matchKeywordsCn": [
+        "内含物品数量提高",
+        "内含物品的数量"
+      ],
+      "matchKeywordsEn": [
+        "Quantity of Contained Items"
+      ]
+    },
+    {
+      "id": "sb-additional-items",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 98,
+      "keywordCn": "个额外物品",
+      "keywordTw": "個額外物品",
+      "keywordEn": "additional Items",
+      "titleCn": "内含额外物品",
+      "titleTw": "內含額外物品",
+      "titleEn": "Contains additional Items",
+      "exampleCn": "内含 (3—8) 个额外物品",
+      "exampleTw": "內含 (3—8) 個額外物品",
+      "exampleEn": "Contains (3—8) additional Items",
+      "hasValue": true,
+      "defaultValue": 5,
+      "aliases": [
+        "额外物品",
+        "额外",
+        "复数",
+        "多掉",
+        "箱子",
+        "保险箱",
+        "奥术师",
+        "制图师",
+        "预言师",
+        "宝石匠",
+        "工匠",
+        "特工",
+        "丰收之",
+        "additional items",
+        "of abundance"
+      ],
+      "matchKeywordsCn": [
+        "内含额外物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Item",
+        "Contains additional Items"
+      ]
+    },
+    {
+      "id": "sb-rarity",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用 / 奥术 / 制图",
+      "danger": false,
+      "priority": 92,
+      "keywordCn": "内含物品的稀有度总增",
+      "keywordTw": "內含物品的稀有度總增",
+      "keywordEn": "more Rarity of Contained Items",
+      "titleCn": "内含物品的稀有度总增",
+      "titleTw": "內含物品的稀有度總增",
+      "titleEn": "more Rarity of Contained Items",
+      "exampleCn": "内含物品的稀有度总增 (100—250)%",
+      "exampleTw": "內含物品的稀有度總增 (100—250)%",
+      "exampleEn": "(100—250)% more Rarity of Contained Items",
+      "hasValue": true,
+      "defaultValue": 180,
+      "aliases": [
+        "物品稀有度",
+        "稀有度",
+        "稀有度总增",
+        "箱子",
+        "保险箱",
+        "奥术师",
+        "制图师",
+        "珠宝匠",
+        "珍宝之",
+        "iir",
+        "rarity",
+        "of treasures"
+      ],
+      "matchKeywordsCn": [
+        "内含物品的稀有度",
+        "内含物品稀有度总增"
+      ],
+      "matchKeywordsEn": [
+        "Rarity of Contained Items"
+      ]
+    },
+    {
+      "id": "sb-diviner-currency",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "预言师 / 秘宝",
+      "danger": false,
+      "priority": 91,
+      "keywordCn": "兑换通货的命运卡",
+      "keywordTw": "兌換通貨的命運卡",
+      "keywordEn": "Divination Cards that give Currency",
+      "titleCn": "内含可以兑换通货的命运卡",
+      "titleTw": "內含可以兌換通貨的命運卡",
+      "titleEn": "Divination Cards that give Currency",
+      "exampleCn": "内含可以兑换通货的命运卡",
+      "exampleTw": "內含可以兌換通貨的命運卡",
+      "exampleEn": "Contains additional Divination Cards that give Currency",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "通货卡",
+        "通货命运卡",
+        "通货",
+        "命运卡",
+        "预言师",
+        "神圣的秘宝",
+        "秘宝",
+        "报酬之",
+        "diviner",
+        "divination",
+        "currency",
+        "of reward"
+      ],
+      "matchKeywordsCn": [
+        "可以兑换通货的命运卡"
+      ],
+      "matchKeywordsEn": [
+        "Contains additional Divination Cards that give Currency"
+      ]
+    },
+    {
+      "id": "sb-diviner-unique",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "预言师 / 秘宝",
+      "danger": false,
+      "priority": 90,
+      "keywordCn": "兑换传奇物品的命运卡",
+      "keywordTw": "兌換傳奇物品的命運卡",
+      "keywordEn": "Divination Cards that give Unique Items",
+      "titleCn": "内含可以兑换传奇物品的命运卡",
+      "titleTw": "內含可以兌換傳奇物品的命運卡",
+      "titleEn": "Divination Cards that give Unique Items",
+      "exampleCn": "内含可以兑换传奇物品的命运卡",
+      "exampleTw": "內含可以兌換傳奇物品的命運卡",
+      "exampleEn": "Contains additional Divination Cards that give Unique Items",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "传奇卡",
+        "暗金卡",
+        "命运卡",
+        "预言师",
+        "神圣的秘宝",
+        "秘宝",
+        "声望之",
+        "diviner",
+        "divination",
+        "unique",
+        "of renown"
+      ],
+      "matchKeywordsCn": [
+        "可以兑换传奇物品的命运卡"
+      ],
+      "matchKeywordsEn": [
+        "Contains additional Divination Cards that give Unique Items"
+      ]
+    },
+    {
+      "id": "sb-diviner-corrupted",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "预言师 / 秘宝",
+      "danger": false,
+      "priority": 87,
+      "keywordCn": "兑换腐化道具的命运卡",
+      "keywordTw": "兌換腐化道具的命運卡",
+      "keywordEn": "Divination Cards that give Corrupted Items",
+      "titleCn": "内含可以兑换腐化道具的命运卡",
+      "titleTw": "內含可以兌換腐化道具的命運卡",
+      "titleEn": "Divination Cards that give Corrupted Items",
+      "exampleCn": "内含可以兑换腐化道具的命运卡",
+      "exampleTw": "內含可以兌換腐化道具的命運卡",
+      "exampleEn": "Contains additional Divination Cards that give Corrupted Items",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "腐化卡",
+        "瓦尔卡",
+        "命运卡",
+        "预言师",
+        "神圣的秘宝",
+        "秘宝",
+        "瓦尔之",
+        "diviner",
+        "divination",
+        "corrupted",
+        "of the vaal"
+      ],
+      "matchKeywordsCn": [
+        "可以兑换腐化道具的命运卡",
+        "兑换腐化物品的命运卡"
+      ],
+      "matchKeywordsEn": [
+        "Contains additional Divination Cards that give Corrupted Items"
+      ]
+    },
+    {
+      "id": "sb-additional-unique",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用 / 制图 / 珠宝",
+      "danger": false,
+      "priority": 85,
+      "keywordCn": "个额外的传奇物品",
+      "keywordTw": "個額外的傳奇物品",
+      "keywordEn": "additional Unique Item",
+      "titleCn": "内含额外的传奇物品",
+      "titleTw": "內含額外的傳奇物品",
+      "titleEn": "Contains additional Unique Item",
+      "exampleCn": "内含 1 个额外的传奇物品",
+      "exampleTw": "內含 1 個額外的傳奇物品",
+      "exampleEn": "Contains 1 additional Unique Items",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "额外传奇",
+        "传奇物品",
+        "暗金",
+        "箱子",
+        "保险箱",
+        "制图师",
+        "珠宝匠",
+        "极宝之",
+        "unique",
+        "of singularity"
+      ],
+      "matchKeywordsCn": [
+        "内含额外的传奇物品",
+        "个额外传奇物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Unique Items",
+        "Contains additional Unique Items"
+      ]
+    },
+    {
+      "id": "sb-chest-level",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 84,
+      "keywordCn": "宝箱等级",
+      "keywordTw": "寶箱等級",
+      "keywordEn": "Chest level",
+      "titleCn": "宝箱等级",
+      "titleTw": "寶箱等級",
+      "titleEn": "Chest level",
+      "exampleCn": "+(1—2) 宝箱等级",
+      "exampleTw": "+(1—2) 寶箱等級",
+      "exampleEn": "+(1—2) Chest level",
+      "hasValue": true,
+      "defaultValue": 2,
+      "aliases": [
+        "箱子等级",
+        "宝箱等级",
+        "物等",
+        "等级",
+        "保险箱",
+        "升华之",
+        "chest level",
+        "of ascendance"
+      ],
+      "matchKeywordsCn": [
+        "箱子等级"
+      ],
+      "matchKeywordsEn": [
+        "Chest Level"
+      ]
+    },
+    {
+      "id": "sb-gemcutter-experience",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "宝石匠",
+      "danger": false,
+      "priority": 83,
+      "keywordCn": "内含高等级的技能宝石",
+      "keywordTw": "內含高等級的技能寶石",
+      "keywordEn": "Contained Gems have Experience",
+      "titleCn": "内含高等级的技能宝石",
+      "titleTw": "內含高等級的技能寶石",
+      "titleEn": "Contained Gems have Experience",
+      "exampleCn": "内含高等级的技能宝石",
+      "exampleTw": "內含高等級的技能寶石",
+      "exampleEn": "Contained Gems have Experience",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "宝石经验",
+        "高等级宝石",
+        "技能宝石",
+        "宝石匠",
+        "珠宝师",
+        "古灵祝福之",
+        "gemcutter",
+        "gem",
+        "experience",
+        "of facets"
+      ],
+      "matchKeywordsCn": [
+        "高等级的技能宝石"
+      ],
+      "matchKeywordsEn": [
+        "Gems have Experience"
+      ]
+    },
+    {
+      "id": "sb-gemcutter-vaal",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "宝石匠",
+      "danger": false,
+      "priority": 81,
+      "keywordCn": "额外的瓦尔技能宝石",
+      "keywordTw": "額外的瓦爾技能寶石",
+      "keywordEn": "extra Vaal Gem",
+      "titleCn": "内含额外的瓦尔技能宝石",
+      "titleTw": "內含額外的瓦爾技能寶石",
+      "titleEn": "Contains extra Vaal Gem",
+      "exampleCn": "内含 1 个额外的瓦尔技能宝石",
+      "exampleTw": "內含 1 個額外的瓦爾技能寶石",
+      "exampleEn": "Contains 1 extra Vaal Gems",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "瓦尔宝石",
+        "瓦尔技能宝石",
+        "宝石匠",
+        "珠宝师",
+        "腐化之",
+        "gemcutter",
+        "vaal gem",
+        "of corruption"
+      ],
+      "matchKeywordsCn": [
+        "额外的瓦尔宝石",
+        "个额外的瓦尔技能宝石"
+      ],
+      "matchKeywordsEn": [
+        "extra Vaal Gems",
+        "Contains extra Vaal Gems"
+      ]
+    },
+    {
+      "id": "sb-gemcutter-support",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "宝石匠",
+      "danger": false,
+      "priority": 78,
+      "keywordCn": "只内含辅助宝石",
+      "keywordTw": "只內含輔助寶石",
+      "keywordEn": "Only contains Support Gems",
+      "titleCn": "只内含辅助宝石",
+      "titleTw": "只內含輔助寶石",
+      "titleEn": "Only contains Support Gems",
+      "exampleCn": "只内含辅助宝石",
+      "exampleTw": "只內含輔助寶石",
+      "exampleEn": "Only contains Support Gems",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "辅助宝石",
+        "宝石匠",
+        "珠宝师",
+        "辅助之",
+        "gemcutter",
+        "support gem",
+        "of augmentation"
+      ],
+      "matchKeywordsCn": [
+        "只包含辅助宝石"
+      ],
+      "matchKeywordsEn": [
+        "Only contains Support Gem"
+      ]
+    },
+    {
+      "id": "sb-quality",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用 / 宝石匠 / 工匠",
+      "danger": false,
+      "priority": 77,
+      "keywordCn": "品质",
+      "keywordTw": "品質",
+      "keywordEn": "Quality",
+      "titleCn": "内含物品具有品质加成",
+      "titleTw": "內含物品具有品質加成",
+      "titleEn": "Contained Items have Quality",
+      "exampleCn": "内含的物品具有 +(5—20)% 的品质",
+      "exampleTw": "內含的物品具有 +(5—20)% 的品質",
+      "exampleEn": "Contained Items have +(5—20)% Quality",
+      "hasValue": true,
+      "defaultValue": 15,
+      "aliases": [
+        "品质",
+        "宝石品质",
+        "工匠",
+        "宝石匠",
+        "药师",
+        "强化之",
+        "quality",
+        "of quality"
+      ],
+      "matchKeywordsCn": [
+        "内含物品具有品质",
+        "内含的物品具有品质"
+      ],
+      "matchKeywordsEn": [
+        "Contained Items have Quality"
+      ]
+    },
+    {
+      "id": "sb-additional-rare",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用 / 制图 / 珠宝",
+      "danger": false,
+      "priority": 75,
+      "keywordCn": "个额外稀有物品",
+      "keywordTw": "個額外稀有物品",
+      "keywordEn": "additional Rare Item",
+      "titleCn": "内含额外稀有物品",
+      "titleTw": "內含額外稀有物品",
+      "titleEn": "Contains additional Rare Items",
+      "exampleCn": "内含 (1—3) 个额外稀有物品",
+      "exampleTw": "內含 (1—3) 個額外稀有物品",
+      "exampleEn": "Contains (1—3) additional Rare Items",
+      "hasValue": true,
+      "defaultValue": 2,
+      "aliases": [
+        "额外稀有",
+        "黄装",
+        "制图师",
+        "珠宝匠",
+        "炼化之",
+        "rare items",
+        "of affluence"
+      ],
+      "matchKeywordsCn": [
+        "内含额外稀有物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Rare Items",
+        "Contains additional Rare Items"
+      ]
+    },
+    {
+      "id": "sb-additional-magic",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用 / 制图 / 珠宝",
+      "danger": false,
+      "priority": 73,
+      "keywordCn": "个额外魔法物品",
+      "keywordTw": "個額外魔法物品",
+      "keywordEn": "additional Magic Item",
+      "titleCn": "内含额外魔法物品",
+      "titleTw": "內含額外魔法物品",
+      "titleEn": "Contains additional Magic Items",
+      "exampleCn": "内含 (1—5) 个额外魔法物品",
+      "exampleTw": "內含 (1—5) 個額外魔法物品",
+      "exampleEn": "Contains (1—5) additional Magic Items",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "额外魔法",
+        "蓝装",
+        "制图师",
+        "珠宝匠",
+        "灵化之",
+        "magic items",
+        "of curiosities"
+      ],
+      "matchKeywordsCn": [
+        "内含额外魔法物品"
+      ],
+      "matchKeywordsEn": [
+        "additional Magic Items",
+        "Contains additional Magic Items"
+      ]
+    },
+    {
+      "id": "sb-fully-linked",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用箱",
+      "danger": false,
+      "priority": 72,
+      "keywordCn": "内含物品的所有插槽已全部连接",
+      "keywordTw": "內含物品的所有插槽已全部連接",
+      "keywordEn": "Contained Items are fully Linked",
+      "titleCn": "内含物品的所有插槽已全部连接",
+      "titleTw": "內含物品的所有插槽已全部連接",
+      "titleEn": "Contained Items are fully Linked",
+      "exampleCn": "内含物品的所有插槽已全部连接",
+      "exampleTw": "內含物品的所有插槽已全部連接",
+      "exampleEn": "Contained Items are fully Linked",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "全连",
+        "六连",
+        "满连",
+        "全部连接",
+        "团结之",
+        "fully linked",
+        "of unity"
+      ],
+      "matchKeywordsCn": [
+        "所有插槽已全部连接"
+      ],
+      "matchKeywordsEn": [
+        "Contained Items are fully linked"
+      ]
+    },
+    {
+      "id": "sb-extra-sockets",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "通用箱",
+      "danger": false,
+      "priority": 70,
+      "keywordCn": "个额外插槽",
+      "keywordTw": "個額外插槽",
+      "keywordEn": "additional Sockets",
+      "titleCn": "内含物品拥有额外插槽",
+      "titleTw": "內含物品擁有額外插槽",
+      "titleEn": "Contained Items have additional Sockets",
+      "exampleCn": "内含的物品拥有 (1—2) 个额外插槽",
+      "exampleTw": "內含的物品擁有 (1—2) 個額外插槽",
+      "exampleEn": "Contained Items have (1—2) additional Sockets",
+      "hasValue": true,
+      "defaultValue": 2,
+      "aliases": [
+        "额外插槽",
+        "插槽",
+        "孔数",
+        "古灵之",
+        "sockets",
+        "of complexity"
+      ],
+      "matchKeywordsCn": [
+        "内含物品拥有额外插槽"
+      ],
+      "matchKeywordsEn": [
+        "additional Socket",
+        "Contained Items have additional Sockets"
+      ]
+    },
+    {
+      "id": "sb-chemist-utility-flasks",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "药师",
+      "danger": false,
+      "priority": 66,
+      "keywordCn": "内含额外的非回复类药剂",
+      "keywordTw": "內含額外的非回覆類藥劑",
+      "keywordEn": "Contains additional Utility Flasks",
+      "titleCn": "内含额外的非回复类药剂",
+      "titleTw": "內含額外的非回覆類藥劑",
+      "titleEn": "Contains additional Utility Flasks",
+      "exampleCn": "内含额外的非回复类药剂",
+      "exampleTw": "內含額外的非回覆類藥劑",
+      "exampleEn": "Contains additional Utility Flasks",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "功能药剂",
+        "非回复药剂",
+        "药水",
+        "药师",
+        "灵水祝福之",
+        "chemist",
+        "utility flasks",
+        "of waters"
+      ],
+      "matchKeywordsCn": [
+        "额外的非回复类药剂"
+      ],
+      "matchKeywordsEn": [
+        "additional Utility Flasks",
+        "Contains additional Utility Flask"
+      ]
+    },
+    {
+      "id": "sb-thread-breach",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 62,
+      "keywordCn": "额外的裂隙丝缕",
+      "keywordTw": "額外的裂隙絲縷",
+      "keywordEn": "additional Breach Threads",
+      "titleCn": "包含额外的裂隙丝缕",
+      "titleTw": "包含額外的裂隙絲縷",
+      "titleEn": "additional Breach Threads",
+      "exampleCn": "包含 (2—5) 个额外的裂隙丝缕",
+      "exampleTw": "包含 (2—5) 個額外的裂隙絲縷",
+      "exampleEn": "Contains (2—5) additional Breach Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "裂隙丝缕",
+        "丝缕",
+        "裂隙",
+        "特工",
+        "侦探",
+        "丝线之",
+        "breach",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的裂隙丝缕",
+        "额外裂隙丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Breach Thread",
+        "Contains additional Breach Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-legion",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 61,
+      "keywordCn": "额外的军团丝缕",
+      "keywordTw": "額外的軍團絲縷",
+      "keywordEn": "additional Legion Threads",
+      "titleCn": "包含额外的军团丝缕",
+      "titleTw": "包含額外的軍團絲縷",
+      "titleEn": "additional Legion Threads",
+      "exampleCn": "包含 (2—5) 个额外的军团丝缕",
+      "exampleTw": "包含 (2—5) 個額外的軍團絲縷",
+      "exampleEn": "Contains (2—5) additional Legion Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "军团丝缕",
+        "丝缕",
+        "军团",
+        "特工",
+        "侦探",
+        "丝线之",
+        "legion",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的军团丝缕",
+        "额外军团丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Legion Thread",
+        "Contains additional Legion Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-blight",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 60,
+      "keywordCn": "额外的菌潮丝缕",
+      "keywordTw": "額外的菌潮絲縷",
+      "keywordEn": "additional Blight Threads",
+      "titleCn": "包含额外的菌潮丝缕",
+      "titleTw": "包含額外的菌潮絲縷",
+      "titleEn": "additional Blight Threads",
+      "exampleCn": "包含 (2—5) 个额外的菌潮丝缕",
+      "exampleTw": "包含 (2—5) 個額外的菌潮絲縷",
+      "exampleEn": "Contains (2—5) additional Blight Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "菌潮丝缕",
+        "丝缕",
+        "菌潮",
+        "塔防",
+        "特工",
+        "侦探",
+        "丝线之",
+        "blight",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的菌潮丝缕",
+        "额外菌潮丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Blight Thread",
+        "Contains additional Blight Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-ritual",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 59,
+      "keywordCn": "额外的仪式丝缕",
+      "keywordTw": "額外的儀式絲縷",
+      "keywordEn": "additional Ritual Threads",
+      "titleCn": "包含额外的仪式丝缕",
+      "titleTw": "包含額外的儀式絲縷",
+      "titleEn": "additional Ritual Threads",
+      "exampleCn": "包含 (2—5) 个额外的仪式丝缕",
+      "exampleTw": "包含 (2—5) 個額外的儀式絲縷",
+      "exampleEn": "Contains (2—5) additional Ritual Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "仪式丝缕",
+        "丝缕",
+        "仪式",
+        "祭坛",
+        "特工",
+        "侦探",
+        "丝线之",
+        "ritual",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的仪式丝缕",
+        "额外仪式丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Ritual Thread",
+        "Contains additional Ritual Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-betrayal",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 58,
+      "keywordCn": "额外的背叛丝缕",
+      "keywordTw": "額外的背叛絲縷",
+      "keywordEn": "additional Betrayal Threads",
+      "titleCn": "包含额外的背叛丝缕",
+      "titleTw": "包含額外的背叛絲縷",
+      "titleEn": "additional Betrayal Threads",
+      "exampleCn": "包含 (2—5) 个额外的背叛丝缕",
+      "exampleTw": "包含 (2—5) 個額外的背叛絲縷",
+      "exampleEn": "Contains (2—5) additional Betrayal Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "背叛丝缕",
+        "丝缕",
+        "背叛",
+        "辛迪加",
+        "特工",
+        "侦探",
+        "丝线之",
+        "betrayal",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的背叛丝缕",
+        "额外背叛丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Betrayal Thread",
+        "Contains additional Betrayal Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-ultimatum",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 57,
+      "keywordCn": "额外的致命贪婪丝缕",
+      "keywordTw": "額外的致命貪婪絲縷",
+      "keywordEn": "additional Ultimatum Threads",
+      "titleCn": "包含额外的致命贪婪丝缕",
+      "titleTw": "包含額外的致命貪婪絲縷",
+      "titleEn": "additional Ultimatum Threads",
+      "exampleCn": "包含 (2—5) 个额外的致命贪婪丝缕",
+      "exampleTw": "包含 (2—5) 個額外的致命貪婪絲縷",
+      "exampleEn": "Contains (2—5) additional Ultimatum Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "致命贪婪丝缕",
+        "丝缕",
+        "致命贪婪",
+        "贪婪",
+        "特工",
+        "侦探",
+        "丝线之",
+        "ultimatum",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的致命贪婪丝缕",
+        "额外致命贪婪丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Ultimatum Thread",
+        "Contains additional Ultimatum Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-bestiary",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 56,
+      "keywordCn": "额外的猎魔丝缕",
+      "keywordTw": "額外的獵魔絲縷",
+      "keywordEn": "additional Bestiary Threads",
+      "titleCn": "包含额外的猎魔丝缕",
+      "titleTw": "包含額外的獵魔絲縷",
+      "titleEn": "additional Bestiary Threads",
+      "exampleCn": "包含 (2—5) 个额外的猎魔丝缕",
+      "exampleTw": "包含 (2—5) 個額外的獵魔絲縷",
+      "exampleEn": "Contains (2—5) additional Bestiary Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "猎魔丝缕",
+        "丝缕",
+        "猎魔",
+        "野兽",
+        "特工",
+        "侦探",
+        "丝线之",
+        "bestiary",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的猎魔丝缕",
+        "额外猎魔丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Bestiary Thread",
+        "Contains additional Bestiary Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-abyss",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 55,
+      "keywordCn": "额外的深渊丝缕",
+      "keywordTw": "額外的深淵絲縷",
+      "keywordEn": "additional Abyss Threads",
+      "titleCn": "包含额外的深渊丝缕",
+      "titleTw": "包含額外的深淵絲縷",
+      "titleEn": "additional Abyss Threads",
+      "exampleCn": "包含 (2—5) 个额外的深渊丝缕",
+      "exampleTw": "包含 (2—5) 個額外的深淵絲縷",
+      "exampleEn": "Contains (2—5) additional Abyss Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "深渊丝缕",
+        "丝缕",
+        "深渊",
+        "特工",
+        "侦探",
+        "丝线之",
+        "abyss",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的深渊丝缕",
+        "额外深渊丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Abyss Thread",
+        "Contains additional Abyss Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-expedition",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 54,
+      "keywordCn": "额外的先祖秘藏丝缕",
+      "keywordTw": "額外的先祖秘藏絲縷",
+      "keywordEn": "additional Expedition Threads",
+      "titleCn": "包含额外的先祖秘藏丝缕",
+      "titleTw": "包含額外的先祖秘藏絲縷",
+      "titleEn": "additional Expedition Threads",
+      "exampleCn": "包含 (2—5) 个额外的先祖秘藏丝缕",
+      "exampleTw": "包含 (2—5) 個額外的先祖秘藏絲縷",
+      "exampleEn": "Contains (2—5) additional Expedition Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "先祖秘藏丝缕",
+        "丝缕",
+        "先祖秘藏",
+        "炸坟",
+        "特工",
+        "侦探",
+        "丝线之",
+        "expedition",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的先祖秘藏丝缕",
+        "额外先祖秘藏丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Expedition Thread",
+        "Contains additional Expedition Threads"
+      ]
+    },
+    {
+      "id": "sb-thread-incursion",
+      "category": "strongbox",
+      "affixType": "suffix",
+      "subTag": "丝缕 / 特工",
+      "danger": false,
+      "priority": 53,
+      "keywordCn": "额外的穿越丝缕",
+      "keywordTw": "額外的穿越絲縷",
+      "keywordEn": "additional Incursion Threads",
+      "titleCn": "包含额外的穿越丝缕",
+      "titleTw": "包含額外的穿越絲縷",
+      "titleEn": "additional Incursion Threads",
+      "exampleCn": "包含 (2—5) 个额外的穿越丝缕",
+      "exampleTw": "包含 (2—5) 個額外的穿越絲縷",
+      "exampleEn": "Contains (2—5) additional Incursion Threads",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "穿越丝缕",
+        "丝缕",
+        "穿越",
+        "神庙",
+        "特工",
+        "侦探",
+        "丝线之",
+        "incursion",
+        "threads",
+        "operative"
+      ],
+      "matchKeywordsCn": [
+        "包含额外的穿越丝缕",
+        "额外穿越丝缕"
+      ],
+      "matchKeywordsEn": [
+        "additional Incursion Thread",
+        "Contains additional Incursion Threads"
+      ]
+    },
+    {
+      "id": "sb-rare-monsters",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 69,
+      "keywordCn": "稀有怪物守护",
+      "keywordTw": "稀有怪物守護",
+      "keywordEn": "Rare Monsters",
+      "titleCn": "被稀有怪物守护",
+      "titleTw": "被稀有怪物守護",
+      "titleEn": "Guarded by Rare Monsters",
+      "exampleCn": "被 3 个稀有怪物守护",
+      "exampleTw": "被 3 個稀有怪物守護",
+      "exampleEn": "Guarded by 3 Rare Monsters",
+      "hasValue": true,
+      "defaultValue": 3,
+      "aliases": [
+        "稀有怪",
+        "黄怪",
+        "守卫",
+        "威吓者的",
+        "menacing",
+        "guarded by rare"
+      ],
+      "matchKeywordsCn": [
+        "被稀有怪物守护"
+      ],
+      "matchKeywordsEn": [
+        "Guarded by Rare Monsters",
+        "Rare Monster"
+      ]
+    },
+    {
+      "id": "sb-stream-monsters",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 68,
+      "keywordCn": "被一大群怪物守护",
+      "keywordTw": "被一大群怪物守護",
+      "keywordEn": "Guarded by a stream of Monsters",
+      "titleCn": "被一大群怪物守护",
+      "titleTw": "被一大群怪物守護",
+      "titleEn": "Guarded by a stream of Monsters",
+      "exampleCn": "被一大群怪物守护",
+      "exampleTw": "被一大群怪物守護",
+      "exampleEn": "Guarded by a stream of Monsters",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "一大群怪物",
+        "怪物潮",
+        "守卫者的",
+        "rallying",
+        "stream of monsters"
+      ],
+      "matchKeywordsCn": [
+        "一大群怪物守护"
+      ],
+      "matchKeywordsEn": [
+        "stream of Monsters"
+      ]
+    },
+    {
+      "id": "sb-magic-pack",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 67,
+      "keywordCn": "群魔法怪物守护",
+      "keywordTw": "群魔法怪物守護",
+      "keywordEn": "pack of Magic Monsters",
+      "titleCn": "被魔法怪物守护",
+      "titleTw": "被魔法怪物守護",
+      "titleEn": "Guarded by a pack of Magic Monsters",
+      "exampleCn": "被 1 群魔法怪物守护",
+      "exampleTw": "被 1 群魔法怪物守護",
+      "exampleEn": "Guarded by a pack of Magic Monsters",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "魔法怪",
+        "蓝怪",
+        "守卫",
+        "胁迫者的",
+        "intimidating",
+        "magic monsters"
+      ],
+      "matchKeywordsCn": [
+        "被魔法怪物守护",
+        "群魔法怪物"
+      ],
+      "matchKeywordsEn": [
+        "packs of Magic Monsters",
+        "Guarded by a pack of Magic Monsters"
+      ]
+    },
+    {
+      "id": "sb-summons-skeletons",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "全箱通用",
+      "danger": false,
+      "priority": 64,
+      "keywordCn": "召唤魔侍",
+      "keywordTw": "召喚魔侍",
+      "keywordEn": "Summons Skeletons",
+      "titleCn": "召唤魔侍",
+      "titleTw": "召喚魔侍",
+      "titleEn": "Summons Skeletons",
+      "exampleCn": "召唤魔侍",
+      "exampleTw": "召喚魔侍",
+      "exampleEn": "Summons Skeletons",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "魔侍",
+        "骷髅",
+        "ossified",
+        "skeletons"
+      ],
+      "matchKeywordsCn": [
+        "召唤骷髅"
+      ],
+      "matchKeywordsEn": [
+        "Summons Skeleton"
+      ]
+    },
+    {
+      "id": "sb-detonate-corpses",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 100,
+      "keywordCn": "引爆附近的灵柩",
+      "keywordTw": "引爆附近的靈柩",
+      "keywordEn": "Detonates nearby corpses",
+      "titleCn": "引爆附近的灵柩",
+      "titleTw": "引爆附近的靈柩",
+      "titleEn": "Detonates nearby corpses",
+      "exampleCn": "引爆附近的灵柩",
+      "exampleTw": "引爆附近的靈柩",
+      "exampleEn": "Detonates nearby corpses",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "尸爆",
+        "引爆附近尸体",
+        "尸体爆炸",
+        "灵柩",
+        "尸爆的",
+        "危险",
+        "dd",
+        "detonate",
+        "corpses",
+        "putrifying"
+      ],
+      "matchKeywordsCn": [
+        "引爆附近的尸体",
+        "引爆附近灵柩",
+        "尸爆"
+      ],
+      "matchKeywordsEn": [
+        "Detonates nearby Corpses",
+        "Detonate nearby corpses"
+      ]
+    },
+    {
+      "id": "sb-freeze",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 99,
+      "keywordCn": "开启后将你冰冻",
+      "keywordTw": "開啟後將你冰凍",
+      "keywordEn": "Freezes you when activated",
+      "titleCn": "开启后将你冰冻",
+      "titleTw": "開啟後將你冰凍",
+      "titleEn": "Freezes you when activated",
+      "exampleCn": "开启后将你冰冻",
+      "exampleTw": "開啟後將你冰凍",
+      "exampleEn": "Freezes you when activated",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "冰冻",
+        "冻结",
+        "冻住",
+        "极地的",
+        "危险",
+        "freeze",
+        "arctic"
+      ],
+      "matchKeywordsCn": [
+        "开启时将你冰冻",
+        "冻结你"
+      ],
+      "matchKeywordsEn": [
+        "Freezes you when activated",
+        "Freezes you"
+      ]
+    },
+    {
+      "id": "sb-ice-nova",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 97,
+      "keywordCn": "施放冰霜新星",
+      "keywordTw": "施放冰霜新星",
+      "keywordEn": "Casts Ice Nova",
+      "titleCn": "施放冰霜新星",
+      "titleTw": "施放冰霜新星",
+      "titleEn": "Casts Ice Nova",
+      "exampleCn": "施放冰霜新星",
+      "exampleTw": "施放冰霜新星",
+      "exampleEn": "Casts Ice Nova",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "冰霜新星",
+        "冰新星",
+        "寒风的",
+        "危险",
+        "ice nova",
+        "frigid"
+      ],
+      "matchKeywordsCn": [
+        "释放冰霜新星",
+        "冰霜新星"
+      ],
+      "matchKeywordsEn": [
+        "Casts Ice Nova",
+        "Ice Nova"
+      ]
+    },
+    {
+      "id": "sb-explodes",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 95,
+      "keywordCn": "爆炸",
+      "keywordTw": "爆炸",
+      "keywordEn": "Explodes",
+      "titleCn": "爆炸",
+      "titleTw": "爆炸",
+      "titleEn": "Explodes",
+      "exampleCn": "爆炸",
+      "exampleTw": "爆炸",
+      "exampleEn": "Explodes",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "自爆",
+        "爆破",
+        "火灵的",
+        "危险",
+        "explode",
+        "unstable"
+      ],
+      "matchKeywordsCn": [],
+      "matchKeywordsEn": [
+        "Explodes"
+      ]
+    },
+    {
+      "id": "sb-rogue-exile",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "守卫前缀",
+      "danger": true,
+      "priority": 93,
+      "keywordCn": "盗贼流放者守护",
+      "keywordTw": "盜賊流放者守護",
+      "keywordEn": "Rogue Exile",
+      "titleCn": "被盗贼流放者守护",
+      "titleTw": "被盜賊流放者守護",
+      "titleEn": "Guarded by Rogue Exile",
+      "exampleCn": "被 1 个盗贼流放者守护",
+      "exampleTw": "被 1 個盜賊流放者守護",
+      "exampleEn": "Guarded by 1 Rogue Exiles",
+      "hasValue": true,
+      "defaultValue": 1,
+      "aliases": [
+        "盗贼流亡者",
+        "盗贼流放者",
+        "流放者",
+        "流亡者",
+        "挑战者的",
+        "危险",
+        "rogue exile",
+        "contested"
+      ],
+      "matchKeywordsCn": [
+        "盗贼流亡者守护",
+        "被盗贼流放者守护",
+        "被盗贼流亡者守护",
+        "盗贼流放者",
+        "盗贼流亡者"
+      ],
+      "matchKeywordsEn": [
+        "Rogue Exiles",
+        "Guarded by Rogue Exile",
+        "Guarded by Rogue Exiles"
+      ]
+    },
+    {
+      "id": "sb-ignite",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 91,
+      "keywordCn": "开启后将你点燃",
+      "keywordTw": "開啟後將你點燃",
+      "keywordEn": "Ignites you when activated",
+      "titleCn": "开启后将你点燃",
+      "titleTw": "開啟後將你點燃",
+      "titleEn": "Ignites you when activated",
+      "exampleCn": "开启后将你点燃",
+      "exampleTw": "開啟後將你點燃",
+      "exampleEn": "Ignites you when activated",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "点燃",
+        "燃烧",
+        "炽焰的",
+        "危险",
+        "ignite",
+        "incandescent"
+      ],
+      "matchKeywordsCn": [
+        "开启时将你点燃"
+      ],
+      "matchKeywordsEn": [
+        "Ignites you when activated",
+        "Ignites you"
+      ]
+    },
+    {
+      "id": "sb-lightning-storm",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 89,
+      "keywordCn": "施放闪电风暴",
+      "keywordTw": "施放閃電風暴",
+      "keywordEn": "Casts Lightning Storm",
+      "titleCn": "施放闪电风暴",
+      "titleTw": "施放閃電風暴",
+      "titleEn": "Casts Lightning Storm",
+      "exampleCn": "施放闪电风暴",
+      "exampleTw": "施放閃電風暴",
+      "exampleEn": "Casts Lightning Storm",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "闪电风暴",
+        "落雷",
+        "风暴的",
+        "危险",
+        "lightning storm",
+        "vibrating"
+      ],
+      "matchKeywordsCn": [
+        "释放闪电风暴",
+        "闪电风暴"
+      ],
+      "matchKeywordsEn": [
+        "Casts Lightning Storm",
+        "Lightning Storm"
+      ]
+    },
+    {
+      "id": "sb-firestorm",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 88,
+      "keywordCn": "施放烈炎风暴",
+      "keywordTw": "施放烈炎風暴",
+      "keywordEn": "Casts Firestorm",
+      "titleCn": "施放烈炎风暴",
+      "titleTw": "施放烈炎風暴",
+      "titleEn": "Casts Firestorm",
+      "exampleCn": "施放烈炎风暴",
+      "exampleTw": "施放烈炎風暴",
+      "exampleEn": "Casts Firestorm",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "烈炎风暴",
+        "火雨",
+        "暴炎的",
+        "危险",
+        "firestorm",
+        "scorched"
+      ],
+      "matchKeywordsCn": [
+        "释放烈炎风暴",
+        "烈炎风暴"
+      ],
+      "matchKeywordsEn": [
+        "Casts Firestorm",
+        "Firestorm"
+      ]
+    },
+    {
+      "id": "sb-caustic-ground",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 87,
+      "keywordCn": "释放腐蚀地面",
+      "keywordTw": "釋放腐蝕地面",
+      "keywordEn": "Spreads Caustic Ground",
+      "titleCn": "释放腐蚀地面",
+      "titleTw": "釋放腐蝕地面",
+      "titleEn": "Spreads Caustic Ground",
+      "exampleCn": "释放腐蚀地面",
+      "exampleTw": "釋放腐蝕地面",
+      "exampleEn": "Spreads Caustic Ground",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "腐蚀地面",
+        "毒地",
+        "混沌地面",
+        "污秽的",
+        "危险",
+        "caustic ground",
+        "contaminated"
+      ],
+      "matchKeywordsCn": [
+        "施放腐蚀地面",
+        "腐蚀地面"
+      ],
+      "matchKeywordsEn": [
+        "Spreads Caustic Ground",
+        "Caustic Ground"
+      ]
+    },
+    {
+      "id": "sb-revive-onslaught",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 86,
+      "keywordCn": "开启时复活附近已死亡的怪物",
+      "keywordTw": "開啟時復活附近已死亡的怪物",
+      "keywordEn": "Revives nearby dead Monsters with Onslaught",
+      "titleCn": "开启时复活附近已死亡的怪物",
+      "titleTw": "開啟時復活附近已死亡的怪物",
+      "titleEn": "Revives nearby dead Monsters with Onslaught",
+      "exampleCn": "开启时复活附近已死亡的怪物，并使它们带有猛攻效果",
+      "exampleTw": "開啟時復活附近已死亡的怪物，並使它們帶有猛攻效果",
+      "exampleEn": "Revives nearby dead Monsters with Onslaught",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "复活怪物",
+        "复活附近",
+        "猛攻",
+        "死神的",
+        "危险",
+        "revive",
+        "onslaught",
+        "reaper"
+      ],
+      "matchKeywordsCn": [
+        "复活附近已死亡的怪物",
+        "复活附近怪物"
+      ],
+      "matchKeywordsEn": [
+        "Revives nearby dead Monsters",
+        "Revives nearby dead Monsters with Onslaught"
+      ]
+    },
+    {
+      "id": "sb-hex-curse",
+      "category": "strongbox",
+      "affixType": "prefix",
+      "subTag": "陷阱前缀",
+      "danger": true,
+      "priority": 85,
+      "keywordCn": "启动时施放一种随机魔蛊",
+      "keywordTw": "啟動時施放一種隨機魔蠱",
+      "keywordEn": "Casts a random Hex Curse Spell when activated",
+      "titleCn": "启动时施放一种随机魔蛊",
+      "titleTw": "啟動時施放一種隨機魔蠱",
+      "titleEn": "Casts a random Hex Curse Spell when activated",
+      "exampleCn": "启动时施放一种随机魔蛊",
+      "exampleTw": "啟動時施放一種隨機魔蠱",
+      "exampleEn": "Casts a random Hex Curse Spell when activated",
+      "hasValue": false,
+      "defaultValue": null,
+      "aliases": [
+        "魔蛊",
+        "诅咒",
+        "随机诅咒",
+        "咒缚的",
+        "危险",
+        "curse",
+        "hex",
+        "whispering"
+      ],
+      "matchKeywordsCn": [
+        "开启时施放一种随机魔蛊",
+        "施放一种随机魔蛊",
+        "随机魔蛊"
+      ],
+      "matchKeywordsEn": [
+        "random Hex Curse Spell",
+        "Casts a random Hex Curse"
+      ]
+    }
+  ]
+}

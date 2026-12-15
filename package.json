@@ -189,6 +189,10 @@
         "to": "map-mechanic-currency"
       },
       {
+        "from": "shared/mapMechanicAffixCatalog.json",
+        "to": "map_mechanic_affix_catalog.json"
+      },
+      {
         "from": "src/assets/scripts/price_copy_helper.py",
         "to": "price_copy_helper.py"
       },
@@ -242,6 +246,7 @@
       "src/assets/images/sanctum-calibration/**/*",
       "electron/assets/sanctum/currency/**/*",
       "electron/assets/map-mechanic-currency/**/*",
+      "shared/mapMechanicAffixCatalog.json",
       "electron/modules/pobAdvisor/host/**/*",
       "electron/modules/pobAdvisor/lua/**/*"
     ]
