@@ -337,7 +337,7 @@ test('地图和海图浮窗展示区域身份、形状选项与仅供参考字�
 test('查价身份栏仅使用整行边框表达名称选择并保留大类安全约束', async () => {
   const view = await source('src/domains/priceCheck/PriceCheckOverlayView.vue')
   const identitySection = view.match(/<section v-if="state\.model" class="panel identity">([\s\S]*?)<\/section>/)?.[1] || ''
-  assert.match(view, /toggleableIdentityName = computed\(\(\) => \{[\s\S]*identity\?\.name[\s\S]*item\?\.name/)
+  assert.match(view, /toggleableIdentityName = computed\(\(\) => \{[\s\S]*identity\?\.name[\s\S]*identity\?\.type \|\| item\?\.baseType \|\| item\?\.name/)
   assert.match(view, /if \(identity\?\.category === 'map' \|\| identity\?\.category === 'chart' \|\| identity\?\.displayName\) return ''/)
   assert.match(identitySection, /v-if="toggleableIdentityName"/)
   assert.match(identitySection, /<strong>\{\{ toggleableIdentityName \}\}<\/strong>/)
@@ -348,8 +348,8 @@ test('查价身份栏仅使用整行边框表达名称选择并保留大类安�
   assert.match(identitySection, /@keydown\.enter\.prevent="setNameFilterEnabled\(!nameFilterEnabled\)"/)
   assert.match(identitySection, /@keydown\.space\.prevent="setNameFilterEnabled\(!nameFilterEnabled\)"/)
   assert.doesNotMatch(identitySection, /type="checkbox"|identity-name-checkbox/)
-  assert.match(identitySection, /identity\?\.categoryLabel \|\| state\.model\.item\.category/)
-  assert.match(identitySection, /state\.model\.item\.baseType[^]*state\.league/)
+  assert.match(identitySection, /class="identity-meta">\{\{ identityMetaText \}\}<\/span>/)
+  assert.match(view, /identityMetaText = computed\([\s\S]*identity\?\.categoryLabel \|\| item\.category[\s\S]*state\.value\?\.league/)
   assert.match(identitySection, /v-if="activeFlags\.length" class="identity-side"[^]*class="flags"/)
   assert.doesNotMatch(identitySection, /identity-hint|物品已读取|请确认条件/)
   assert.doesNotMatch(view, /<div v-else-if="state\.status === 'ready-to-query'" class="state-message">/)

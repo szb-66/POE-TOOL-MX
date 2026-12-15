@@ -37,8 +37,10 @@ export function formatStatTooltip(stat, translate = (value) => value) {
   return [...sourceLines, ...(reason ? [reason] : [])].join('\n')
 }
 
-export function formatIdentityTooltip(canToggle, autoSelection) {
-  const base = canToggle ? '选中或取消具体物品名称' : '无法识别物品大类，必须保留具体名称'
+export function formatIdentityTooltip(canToggle, autoSelection, { isBaseType = false } = {}) {
+  const base = canToggle
+    ? (isBaseType ? '选中或取消底材名称筛选' : '选中或取消具体物品名称')
+    : (isBaseType ? '无法识别物品大类，必须保留底材名称' : '无法识别物品大类，必须保留具体名称')
   const reason = formatAutoSelectionReason(autoSelection)
   return reason ? `${base}\n${reason}` : base
 }

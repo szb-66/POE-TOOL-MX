@@ -78,7 +78,7 @@
               @keydown.space.prevent="setNameFilterEnabled(!nameFilterEnabled)"
             >
               <strong>{{ toggleableIdentityName }}</strong>
-              <small v-if="!canToggleName">大类不可用，名称必须保留</small>
+              <small v-if="!canToggleName">{{ isBaseTypeIdentityToggle ? '大类不可用，底材名称必须保留' : '大类不可用，名称必须保留' }}</small>
             </button>
             <button
               v-if="canToggleName && habitEditable"
@@ -86,7 +86,7 @@
               class="habit-pin-btn identity-pin-btn"
               :class="habitPinButtonClasses(state.model.identityAutoSelection)"
               :title="pinButtonTitle(state.model.identityAutoSelection)"
-              aria-label="固定底材名称筛选习惯"
+              :aria-label="isBaseTypeIdentityToggle ? '固定底材名称筛选习惯' : '固定物品名称筛选习惯'"
               @click.stop="cycleHabitPin(buildIdentityHabitTarget())"
               @keydown.enter.stop.prevent="cycleHabitPin(buildIdentityHabitTarget())"
               @keydown.space.stop.prevent="cycleHabitPin(buildIdentityHabitTarget())"
@@ -100,9 +100,7 @@
             </button>
           </div>
           <strong v-else class="identity-static-name">{{ gameText(state.model.identity?.displayName || state.model.item.name || state.model.item.baseType) }}</strong>
-          <span class="identity-meta">
-            {{ gameText(state.model.item.rarity) }} · {{ gameText(state.model.identity?.categoryLabel || state.model.item.category || '未知大类') }} · {{ gameText(state.model.item.baseType) }} · {{ gameText(state.league) }}
-          </span>
+          <span class="identity-meta">{{ identityMetaText }}</span>
         </div>
         <div v-if="activeFlags.length" class="identity-side">
           <div class="flags">
@@ -612,6 +610,14 @@ const nameFilterEnabled = computed(() => {
   const identity = state.value?.model?.identity
   return !identity?.category || identity.nameEnabled !== false
 })
+const isBaseTypeIdentityToggle = computed(() => {
+  const model = state.value?.model
+  const identity = model?.identity
+  const item = model?.item
+  if (!model || identity?.name || item?.rarity === '传奇') return false
+  if (identity?.category === 'map' || identity?.category === 'chart' || identity?.displayName) return false
+  return Boolean(gameText(identity?.type || item?.baseType || item?.name))
+})
 const toggleableIdentityName = computed(() => {
   const model = state.value?.model
   const identity = model?.identity
@@ -619,7 +625,27 @@ const toggleableIdentityName = computed(() => {
   if (identity?.name) return gameText(identity.displayName || identity.name)
   if (item?.rarity === '传奇') return ''
   if (identity?.category === 'map' || identity?.category === 'chart' || identity?.displayName) return ''
-  return gameText(item?.name) || ''
+  return gameText(identity?.type || item?.baseType || item?.name) || ''
+})
+const identityMetaText = computed(() => {
+  const model = state.value?.model
+  if (!model) return ''
+  const identity = model.identity
+  const item = model.item || {}
+  let detailLabel = ''
+  if (isBaseTypeIdentityToggle.value) {
+    const renderedItemName = String(gameText(item.name) || '').trim()
+    const renderedBaseName = String(toggleableIdentityName.value || '').trim()
+    detailLabel = renderedItemName && renderedItemName !== renderedBaseName ? renderedItemName : ''
+  } else {
+    detailLabel = String(gameText(item.baseType) || '').trim()
+  }
+  return [
+    gameText(item.rarity),
+    gameText(identity?.categoryLabel || item.category || '未知大类'),
+    detailLabel,
+    gameText(state.value?.league)
+  ].map((part) => String(part || '').trim()).filter(Boolean).join(' · ')
 })
 const canToggleName = computed(() => Boolean(
   toggleableIdentityName.value && state.value?.model?.identity?.category
@@ -842,7 +868,11 @@ const currentHabitScope = computed(() => {
   return model.habitScope || resolveHabitScope(model)
 })
 const habitEditable = computed(() => queryOptions.initialSelection === 'auto' && Boolean(currentHabitScope.value?.key))
-const identityTooltip = computed(() => formatIdentityTooltip(canToggleName.value, state.value?.model?.identityAutoSelection))
+const identityTooltip = computed(() => formatIdentityTooltip(
+  canToggleName.value,
+  state.value?.model?.identityAutoSelection,
+  { isBaseType: isBaseTypeIdentityToggle.value }
+))
 
 function closeHabitMenu() {
   habitMenu.visible = false

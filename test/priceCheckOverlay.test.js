@@ -2,7 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createPinia } from 'pinia'
+import { load } from 'cheerio'
 import { PriceCheckOverlayPresentation } from '../electron/modules/priceCheck/presentation.js'
 import {
   PRICE_CHECK_OVERLAY_CLOSE_REASONS,
@@ -465,4 +472,176 @@ test('Windows 游戏聚焦区分目标缺失、权限、系统拒绝和目标变
     success: false,
     code: WINDOW_ACTIVATION_CODES.PYTHON_UNAVAILABLE
   })
+})
+
+// --- 5. Identity label & metadata rendering ---
+test('查价浮窗非传奇勾选框显示底材名、随机名移入元数据区且国际服双语与传奇场景均不重复', async (t) => {
+  const vite = await createServer({
+    configFile: false,
+    plugins: [vue()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(() => vite.close())
+  const { default: PriceCheckOverlayView } = await vite.ssrLoadModule('/src/domains/priceCheck/PriceCheckOverlayView.vue')
+
+  const renderOverlay = async (previewState) => {
+    const app = createSSRApp(PriceCheckOverlayView, {
+      previewMode: true,
+      previewState: {
+        status: 'ready-to-query',
+        league: 'Covens',
+        ...previewState,
+        model: {
+          stateFilters: {},
+          properties: [],
+          stats: [],
+          ...previewState.model
+        }
+      }
+    }).use(createPinia())
+    for (const name of ['el-icon', 'el-select', 'el-option', 'el-input-number']) {
+      app.component(name, { render() { return h('div', this.$slots.default?.()) } })
+    }
+    return load(await renderToString(app))
+  }
+
+  // 1. 稀有装备：勾选框显示实际查询底材名，下方元数据改显示随机名，不重复出现底材名
+  const rare = await renderOverlay({
+    model: {
+      item: { rarity: '稀有', category: '法杖', name: '鲜血 灵唤', baseType: '亵渎法杖' },
+      identity: { name: '', type: '亵渎法杖', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true }
+    }
+  })
+  assert.equal(rare('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(rare('.identity-meta').text().trim(), '稀有 · 法杖 · 鲜血 灵唤 · Covens')
+  assert.equal(rare('.identity-name').attr('title'), '选中或取消底材名称筛选')
+  assert.equal(rare('.identity-pin-btn').attr('aria-label'), '固定底材名称筛选习惯')
+  assert.equal((rare('.panel.identity').text().match(/亵渎法杖/g) || []).length, 1)
+
+  // 2. 魔法装备：勾选框显示底材名，元数据行显示带词缀完整名
+  const magic = await renderOverlay({
+    model: {
+      item: { rarity: '魔法', category: '法杖', name: '炙热的 亵渎法杖', baseType: '亵渎法杖' },
+      identity: { name: '', type: '亵渎法杖', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true }
+    }
+  })
+  assert.equal(magic('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(magic('.identity-meta').text().trim(), '魔法 · 法杖 · 炙热的 亵渎法杖 · Covens')
+
+  // 3. 普通装备（name === baseType）：勾选框显示底材名，元数据行不重复且不出现空分隔符
+  const normal = await renderOverlay({
+    model: {
+      item: { rarity: '普通', category: '法杖', name: '亵渎法杖', baseType: '亵渎法杖' },
+      identity: { name: '', type: '亵渎法杖', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true }
+    }
+  })
+  assert.equal(normal('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(normal('.identity-meta').text().trim(), '普通 · 法杖 · Covens')
+  assert.equal((normal('.panel.identity').text().match(/亵渎法杖/g) || []).length, 1)
+
+  // 4. 传奇装备：保持原逻辑，勾选框显示传奇名，元数据行显示底材名
+  const unique = await renderOverlay({
+    model: {
+      item: { rarity: '传奇', category: '法杖', name: '虚空电池', baseType: '亵渎法杖' },
+      identity: { name: '虚空电池', type: '亵渎法杖', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true }
+    }
+  })
+  assert.equal(unique('.identity-name strong').text().trim(), '虚空电池')
+  assert.equal(unique('.identity-meta').text().trim(), '传奇 · 法杖 · 亵渎法杖 · Covens')
+  assert.equal(unique('.identity-name').attr('title'), '选中或取消具体物品名称')
+  assert.equal(unique('.identity-pin-btn').attr('aria-label'), '固定物品名称筛选习惯')
+
+  // 5. 未鉴定传奇与地图/专用 displayName 静态标题分支：元数据行仍按原逻辑显示底材名
+  const unidUnique = await renderOverlay({
+    model: {
+      item: { rarity: '传奇', category: '头盔', name: '节庆之面', baseType: '节庆之面', unidentified: true },
+      identity: { name: '', type: '节庆之面', category: 'armour.helmet', categoryLabel: '头盔', nameEnabled: true }
+    }
+  })
+  assert.equal(unidUnique('.identity-name').length, 0)
+  assert.equal(unidUnique('.identity-static-name').text().trim(), '节庆之面')
+  assert.equal(unidUnique('.identity-meta').text().trim(), '传奇 · 头盔 · 节庆之面 · Covens')
+
+  const mapItem = await renderOverlay({
+    model: {
+      item: { rarity: '稀有', category: '异界地图', name: '腐化尖塔', baseType: '墓地地图' },
+      identity: { name: '', type: '地图', displayName: '菌潮地图（墓地）', category: 'map', categoryLabel: '地图', nameEnabled: true }
+    }
+  })
+  assert.equal(mapItem('.identity-name').length, 0)
+  assert.equal(mapItem('.identity-static-name').text().trim(), '菌潮地图（墓地）')
+  assert.equal(mapItem('.identity-meta').text().trim(), '稀有 · 地图 · 墓地地图 · Covens')
+
+  // 6. 大类不可用（不可取消勾选）：禁用按钮仍显示底材名与语义自洽提示，元数据行显示随机名
+  const noCategory = await renderOverlay({
+    model: {
+      item: { rarity: '稀有', category: '', name: '鲜血 灵唤', baseType: '亵渎法杖' },
+      identity: { name: '', type: '亵渎法杖', category: '', categoryLabel: '', nameEnabled: true }
+    }
+  })
+  assert.equal(noCategory('.identity-name').is('[disabled]'), true)
+  assert.equal(noCategory('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(noCategory('.identity-name small').text().trim(), '大类不可用，底材名称必须保留')
+  assert.equal(noCategory('.identity-name').attr('title'), '无法识别物品大类，必须保留底材名称')
+  assert.equal(noCategory('.identity-meta').text().trim(), '稀有 · 未知大类 · 鲜血 灵唤 · Covens')
+
+  // 7. 国际服汉化/双语模式（gameText）：渲染后对比去重准确
+  const intlRareCn = await renderOverlay({
+    model: {
+      item: { rarity: '稀有', category: '法杖', name: 'Blood Call', baseType: 'Profane Wand' },
+      identity: { name: '', type: 'Profane Wand', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true },
+      presentation: {
+        language: 'cn',
+        texts: {
+          '稀有': '稀有',
+          '法杖': '法杖',
+          'Profane Wand': '亵渎法杖',
+          'Blood Call': '鲜血 灵唤'
+        }
+      }
+    }
+  })
+  assert.equal(intlRareCn('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(intlRareCn('.identity-meta').text().trim(), '稀有 · 法杖 · 鲜血 灵唤 · Covens')
+  assert.equal((intlRareCn('.panel.identity').text().match(/亵渎法杖/g) || []).length, 1)
+
+  const intlNormalMixed = await renderOverlay({
+    model: {
+      item: { rarity: '普通', category: '法杖', name: '亵渎法杖', baseType: 'Profane Wand' },
+      identity: { name: '', type: 'Profane Wand', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true },
+      presentation: {
+        language: 'cn',
+        texts: {
+          '普通': '普通',
+          '法杖': '法杖',
+          'Profane Wand': '亵渎法杖'
+        }
+      }
+    }
+  })
+  assert.equal(intlNormalMixed('.identity-name strong').text().trim(), '亵渎法杖')
+  assert.equal(intlNormalMixed('.identity-meta').text().trim(), '普通 · 法杖 · Covens')
+  assert.equal((intlNormalMixed('.panel.identity').text().match(/亵渎法杖/g) || []).length, 1)
+
+  const intlRareEn = await renderOverlay({
+    model: {
+      item: { rarity: '稀有', category: '法杖', name: 'Blood Call', baseType: 'Profane Wand' },
+      identity: { name: '', type: 'Profane Wand', category: 'weapon.wand', categoryLabel: '法杖', nameEnabled: true },
+      presentation: {
+        language: 'en',
+        texts: {
+          '稀有': 'Rare',
+          '法杖': 'Wands',
+          'Profane Wand': 'Profane Wand',
+          'Blood Call': 'Blood Call'
+        }
+      }
+    }
+  })
+  assert.equal(intlRareEn('.identity-name strong').text().trim(), 'Profane Wand')
+  assert.equal(intlRareEn('.identity-meta').text().trim(), 'Rare · Wands · Blood Call · Covens')
 })
