@@ -13,17 +13,17 @@ export const MECHANIC_STRATEGIES = Object.freeze([
   Object.freeze({
     id: 'chaos',
     label: '混沌洗',
-    description: '白→点金，蓝→重铸再点金，黄→未达标点混沌石'
+    description: '已达标蓝/黄卡直接保护停机；白→点金（无点金自动用高阶点金），未达标蓝→重铸（无重铸自动用富豪升黄），未达标黄→点混沌石'
   }),
   Object.freeze({
     id: 'scour_alch',
     label: '重铸+点金洗',
-    description: '白→点金，蓝→重铸再点金，黄→未达标点重铸石循环点金'
+    description: '已达标蓝/黄卡直接保护停机；白→点金（无点金自动用高阶点金），未达标蓝/黄→点重铸石循环点金'
   }),
   Object.freeze({
     id: 'alteration',
     label: '改造洗',
-    description: '白→蜕变，黄→重铸再蜕变，蓝→支持单条词缀智能增幅，未达标点改造石'
+    description: '已达标蓝/黄卡直接保护停机；白→蜕变，未达标黄→重铸再蜕变，未达标蓝→支持单词缀智能增幅，否则点改造石'
   })
 ])
 
@@ -198,6 +198,8 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
       name: '花园根须（示例）',
       strategy: 'chaos',
       smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
       targetGroups: [
         {
           id: 'group-harvest-high-spawn',
@@ -246,6 +248,8 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
       name: '保险箱（示例）',
       strategy: 'scour_alch',
       smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
       targetGroups: [
         {
           id: 'group-box-extra',
@@ -403,6 +407,8 @@ export function normalizeMechanicPreset(raw = {}, index = 0) {
     name: String(raw?.name || '').trim().slice(0, 40) || `洗词方案 ${index + 1}`,
     strategy,
     smartAugment: raw?.smartAugment === undefined ? true : Boolean(raw.smartAugment),
+    applyRegalOnMatch: Boolean(raw?.applyRegalOnMatch),
+    applyVaalOnMatch: Boolean(raw?.applyVaalOnMatch),
     targetGroups,
     blacklist
   }
@@ -1589,9 +1595,82 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
     return { action: 'stop', stop: true, stopCode: 'unique_card', reason: '目标卡片为传奇品质，不支持自动洗词条' }
   }
 
-  const strategy = VALID_STRATEGIES.has(preset?.strategy) ? preset.strategy : 'chaos'
+  const rawStrategy = String(preset?.strategy || 'chaos').trim().toLowerCase()
+  if (!VALID_STRATEGIES.has(rawStrategy)) {
+    return { action: 'stop', stop: true, stopCode: 'invalid_strategy', reason: `未知洗词策略：${rawStrategy}` }
+  }
+  const strategy = rawStrategy
   const smartAugment = preset?.smartAugment !== false
+  const applyRegalOnMatch = Boolean(preset?.applyRegalOnMatch)
+  const applyVaalOnMatch = Boolean(preset?.applyVaalOnMatch)
   const evaluation = evaluateMechanicAffixes(affixLines, preset, { rarity, unidentified: false })
+
+  const matchedBase = () => ({
+    matchedGroupId: evaluation.matchedGroupId,
+    matchedGroupName: evaluation.matchedGroupName,
+    matchedTargets: evaluation.matchedTargets,
+    matchedGroups: evaluation.matchedGroups,
+    evaluation
+  })
+
+  const buildMatchedStop = (missingNotes = []) => {
+    const baseReason = formatMatchedReason(evaluation)
+    const noteSuffix = missingNotes.length ? `（已按达标停止：${missingNotes.join('、')}）` : ''
+    return {
+      action: 'stop',
+      stop: true,
+      stopCode: 'matched',
+      reason: `${baseReason}${noteSuffix}`,
+      ...matchedBase()
+    }
+  }
+
+  // 1. 已达标保护优先：已鉴定且非白卡（magic/rare）满足目标且未命中黑名单时，先判达标（绝不重铸洗毁）
+  if ((rarity === 'magic' || rarity === 'rare') && evaluation.satisfied) {
+    const missingNotes = []
+    if (strategy === 'alteration' && rarity === 'magic' && applyRegalOnMatch) {
+      if (currencyMap.has('regal')) {
+        const baseReason = formatMatchedReason(evaluation)
+        return {
+          action: 'click',
+          stop: false,
+          postMatchAction: true,
+          stopAfterClick: !applyVaalOnMatch,
+          nextPostMatchCurrency: applyVaalOnMatch ? 'vaal' : '',
+          currency: 'regal',
+          currencyName: MECHANIC_CURRENCY_LABELS.regal,
+          target: currencyMap.get('regal'),
+          reason: applyVaalOnMatch
+            ? `${baseReason}，使用富豪石升级为稀有后继续瓦尔腐化`
+            : `${baseReason}，使用富豪石升级为稀有后停止`,
+          postMatchDoneReason: `${baseReason}，已使用富豪石升级为稀有并停止`,
+          ...matchedBase()
+        }
+      }
+      missingNotes.push('未找到富豪石')
+    }
+    if (applyVaalOnMatch) {
+      if (currencyMap.has('vaal')) {
+        const baseReason = formatMatchedReason(evaluation)
+        const noteSuffix = missingNotes.length ? `（${missingNotes.join('、')}）` : ''
+        return {
+          action: 'click',
+          stop: false,
+          postMatchAction: true,
+          stopAfterClick: true,
+          nextPostMatchCurrency: '',
+          currency: 'vaal',
+          currencyName: MECHANIC_CURRENCY_LABELS.vaal,
+          target: currencyMap.get('vaal'),
+          reason: `${baseReason}${noteSuffix}，使用瓦尔宝珠腐化后停止`,
+          postMatchDoneReason: `${baseReason}${noteSuffix}，已使用瓦尔宝珠腐化并停止`,
+          ...matchedBase()
+        }
+      }
+      missingNotes.push('未找到瓦尔宝珠')
+    }
+    return buildMatchedStop(missingNotes)
+  }
 
   const requireCurrency = (key, why) => {
     const currencyName = MECHANIC_CURRENCY_LABELS[key] || key
@@ -1606,6 +1685,7 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
         currencyName,
         target: currencyMap.get(key),
         reason: `${why}${blacklistNote}`,
+        matchedBlacklist: evaluation.matchedBlacklist || [],
         evaluation
       }
     }
@@ -1615,25 +1695,36 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
       stopCode: 'missing_currency',
       missingCurrency: key,
       reason: `缺少对应通货（${currencyName}）`,
+      matchedBlacklist: evaluation.matchedBlacklist || [],
       evaluation
     }
   }
 
+  const requireCurrencyWithFallback = (primaryKey, primaryWhy, fallbackKey, fallbackWhy) => {
+    if (currencyMap.has(primaryKey)) return requireCurrency(primaryKey, primaryWhy)
+    if (fallbackKey && currencyMap.has(fallbackKey)) return requireCurrency(fallbackKey, fallbackWhy)
+    return requireCurrency(primaryKey, primaryWhy)
+  }
+
   if (strategy === 'chaos' || strategy === 'scour_alch') {
-    if (rarity === 'normal') return requireCurrency('alchemy', '普通白色卡片，使用点金石升级为稀有')
-    if (rarity === 'magic') return requireCurrency('scouring', '魔法蓝色卡片，先使用重铸石还原为普通再点金')
-    if (evaluation.satisfied) {
-      return {
-        action: 'stop',
-        stop: true,
-        stopCode: 'matched',
-        reason: formatMatchedReason(evaluation),
-        matchedGroupId: evaluation.matchedGroupId,
-        matchedGroupName: evaluation.matchedGroupName,
-        matchedTargets: evaluation.matchedTargets,
-        matchedGroups: evaluation.matchedGroups,
-        evaluation
+    if (rarity === 'normal') {
+      return requireCurrencyWithFallback(
+        'alchemy',
+        '普通白色卡片，使用点金石升级为稀有',
+        'binding',
+        '普通白色卡片，缺少点金石，自动使用高阶点金石升级为稀有'
+      )
+    }
+    if (rarity === 'magic') {
+      if (strategy === 'chaos') {
+        return requireCurrencyWithFallback(
+          'scouring',
+          '魔法蓝色卡片未达标，先使用重铸石还原为普通再点金',
+          'regal',
+          '魔法蓝色卡片未达标，缺少重铸石，自动使用富豪石升级为稀有继续混沌洗'
+        )
       }
+      return requireCurrency('scouring', '魔法蓝色卡片未达标，先使用重铸石还原为普通再点金')
     }
     return strategy === 'chaos'
       ? requireCurrency('chaos', '稀有词条未达标，使用混沌石重铸')
@@ -1642,21 +1733,8 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
 
   if (strategy === 'alteration') {
     if (rarity === 'normal') return requireCurrency('transmutation', '普通白色卡片，使用蜕变石升级为魔法')
-    if (rarity === 'rare') return requireCurrency('scouring', '稀有黄色卡片，先使用重铸石还原为普通再蜕变')
-    if (evaluation.satisfied) {
-      return {
-        action: 'stop',
-        stop: true,
-        stopCode: 'matched',
-        reason: formatMatchedReason(evaluation),
-        matchedGroupId: evaluation.matchedGroupId,
-        matchedGroupName: evaluation.matchedGroupName,
-        matchedTargets: evaluation.matchedTargets,
-        matchedGroups: evaluation.matchedGroups,
-        evaluation
-      }
-    }
-    if (smartAugment && affixLines.length === 1 && currencyMap.has('augmentation')) {
+    if (rarity === 'rare') return requireCurrency('scouring', '稀有黄色卡片未达标，先使用重铸石还原为普通再蜕变')
+    if (smartAugment && affixLines.length === 1 && evaluation.reason !== 'blacklist_hit' && currencyMap.has('augmentation')) {
       return requireCurrency('augmentation', '当前仅 1 条词缀，使用增幅石补词')
     }
     return requireCurrency('alteration', '魔法词条未达标，使用改造石重洗')

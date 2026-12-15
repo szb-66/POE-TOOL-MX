@@ -95,6 +95,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       name: trimmed,
       strategy: 'chaos',
       smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
       targetGroups: [
         {
           id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,

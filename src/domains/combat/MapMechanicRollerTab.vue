@@ -150,6 +150,34 @@
             <span class="hint">蓝色卡片仅识别到 1 条词缀且通货栏存在增幅石时，自动先点增幅石补词</span>
           </el-form-item>
 
+          <el-form-item label="达标后操作">
+            <div class="post-match-grid">
+              <div v-if="activePreset.strategy === 'alteration'" class="safety-item">
+                <el-switch
+                  v-model="activePreset.applyRegalOnMatch"
+                  :disabled="store.running"
+                  @change="store.persist()"
+                />
+                <span class="safety-label">补富豪石升黄</span>
+                <el-tooltip content="可选（默认关闭）：蓝色卡片达标后自动点一次富豪石升级为稀有并立即停止；托盘无富豪石时按已达标停止并提示。" placement="top">
+                  <el-icon class="module-help"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <div class="safety-item">
+                <el-switch
+                  v-model="activePreset.applyVaalOnMatch"
+                  :disabled="store.running"
+                  @change="store.persist()"
+                />
+                <span class="safety-label">补瓦尔宝珠腐化</span>
+                <el-tooltip content="可选（默认关闭）：词条达标且未腐化时自动点一次瓦尔宝珠收尾并立即停止；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
+                  <el-icon class="module-help"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <span class="hint">默认关闭；收尾通货仅单次点击，点击后直接按达标停机</span>
+            </div>
+          </el-form-item>
+
           <el-form-item label="安全保护">
             <div class="safety-grid">
               <div class="safety-item">
@@ -643,8 +671,17 @@
         <div v-if="store.lastDecision?.reason" class="echo-block echo-block--full">
           <div class="echo-label">策略决策结果</div>
           <div class="decision-line">
-            <el-tag size="small" :type="store.lastDecision.stopCode === 'matched' ? 'success' : store.lastDecision.stop ? 'warning' : 'primary'">
-              {{ store.lastDecision.action === 'click' ? `点击 ${store.lastDecision.currencyName || store.lastDecision.currency}` : (store.lastDecision.stopCode === 'matched' ? '达标停止' : '停止') }}
+            <el-tag
+              size="small"
+              :type="store.lastDecision.stopCode === 'matched' || store.lastDecision.postMatchAction ? 'success' : store.lastDecision.stop ? 'warning' : 'primary'"
+            >
+              {{
+                store.lastDecision.postMatchAction && store.lastDecision.action === 'click'
+                  ? `达标收尾 · 点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
+                  : store.lastDecision.action === 'click'
+                    ? `点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
+                    : (store.lastDecision.stopCode === 'matched' ? '达标停止' : '停止')
+              }}
             </el-tag>
             <el-tag v-if="store.lastDecision.matchedGroupName" size="small" type="success" effect="plain">
               命中组合：{{ store.lastDecision.matchedGroupName }}
@@ -1092,7 +1129,8 @@ async function copyAffixLine(line) {
   line-height: 1.45;
 }
 
-.safety-grid {
+.safety-grid,
+.post-match-grid {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

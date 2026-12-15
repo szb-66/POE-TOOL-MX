@@ -162,6 +162,8 @@ def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
         "action": decision.get("action"),
         "stop": bool(decision.get("stop")),
         "stopCode": decision.get("stopCode") or "",
+        "postMatchAction": bool(decision.get("postMatchAction")),
+        "stopAfterClick": bool(decision.get("stopAfterClick")),
         "currency": decision.get("currency") or "",
         "currencyName": decision.get("currencyName") or "",
         "reason": decision.get("reason") or "",
@@ -420,7 +422,8 @@ class MapMechanicRollerSession:
                         stop_reason = str(decision.get("reason") or "无法确定下一步操作，已停止")
                         break
 
-                    if self.operations >= self.max_operations:
+                    is_post_match = bool(decision.get("postMatchAction"))
+                    if not is_post_match and self.operations >= self.max_operations:
                         stop_code = "max_operations"
                         stop_reason = f"已达到最大操作次数上限（{self.max_operations} 次），已自动停止"
                         break
@@ -461,9 +464,81 @@ class MapMechanicRollerSession:
                         maxOperations=self.max_operations,
                         currency=decision.get("currency"),
                         currencyName=decision.get("currencyName"),
+                        postMatchAction=is_post_match,
                         point={"x": click_abs_x, "y": click_abs_y},
                         parkPoint={"x": park_x, "y": park_y},
                     )
+
+                    # 2b. 达标后收尾通货（富豪/瓦尔）单次点击语义：完成后直接按 matched 停机，绝不因瓦尔/富豪变词缀陷入循环
+                    if is_post_match:
+                        next_finisher = str(decision.get("nextPostMatchCurrency") or "").strip().lower()
+                        done_reason = str(
+                            decision.get("postMatchDoneReason")
+                            or decision.get("reason")
+                            or "已洗出目标词条并完成收尾"
+                        )
+                        if decision.get("stopAfterClick", True) or not next_finisher:
+                            stop_code = "matched"
+                            stop_reason = done_reason
+                            break
+
+                        # 改造洗同时开启「达标后补富豪」+「达标后补瓦尔」：等待富豪生效后仅补点一次瓦尔即停机
+                        slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+                        if not slept_ok:
+                            stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                            break
+                        ok, bounds, code, msg = self._check_environment()
+                        if not ok or not bounds:
+                            stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                            break
+                        next_frame = self._capture_window_frame(bounds, grabber=grabber)
+                        next_obs = analyze_mechanic_frame(next_frame, anchor=anchor, engine=engine)
+                        if next_obs.get("found"):
+                            last_observation = _compact_observation_for_event(next_obs)
+                        next_currencies = {
+                            item["key"]: item for item in (next_obs.get("currencies") or [])
+                        }
+                        if (
+                            next_obs.get("found")
+                            and not next_obs.get("corrupted")
+                            and next_finisher in next_currencies
+                        ):
+                            finisher_item = next_currencies[next_finisher]
+                            fin_center = finisher_item["center"]
+                            fin_x = int(bounds["left"]) + int(fin_center["x"])
+                            fin_y = int(bounds["top"]) + int(fin_center["y"])
+                            fin_park_x, fin_park_y = compute_safe_park_point(
+                                next_obs.get("cardRegion") or cr, bounds
+                            )
+                            self._move_cursor_programmatically(fin_x, fin_y)
+                            time.sleep(self.operation_delay_sec)
+                            if self.stop_event.is_set():
+                                stop_code, stop_reason = "user_stopped", "已手动停止"
+                                break
+                            ok, _b, code, msg = self._check_environment()
+                            if not ok:
+                                stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+                                break
+                            self.click_sender(self.button_hold_sec, self.release_settle_sec)
+                            self._move_cursor_programmatically(fin_park_x, fin_park_y)
+                            self.operations += 1
+                            fin_name = str(finisher_item.get("name") or next_finisher)
+                            self.emit(
+                                "clicked",
+                                operations=self.operations,
+                                maxOperations=self.max_operations,
+                                currency=next_finisher,
+                                currencyName=fin_name,
+                                postMatchAction=True,
+                                point={"x": fin_x, "y": fin_y},
+                                parkPoint={"x": fin_park_x, "y": fin_park_y},
+                            )
+                            stop_code = "matched"
+                            stop_reason = f"{done_reason.removesuffix('并停止')}，并已使用{fin_name}腐化后停止"
+                        else:
+                            stop_code = "matched"
+                            stop_reason = f"{done_reason}（未找到瓦尔宝珠）"
+                        break
 
                     # 3. 等待画面刷新稳定，期间持续监控急停、失焦和用户移鼠
                     slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)

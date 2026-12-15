@@ -866,6 +866,182 @@ def _is_double_line_header(
     return float(min(l_match, r_match)) >= 0.08
 
 
+def _find_magic_horizontal_border_bands(
+    blue_halo_slice: np.ndarray,
+    *,
+    img_h: int,
+) -> list[tuple[int, int]]:
+    """检测魔法蓝卡标题栏贯穿全宽的细水平蓝边框行段 [(row_start, row_end), ...]（含端）。"""
+    h, w = blue_halo_slice.shape[:2]
+    if h < 1 or w < 30:
+        return []
+    side_w = max(8, int(round(w * 0.14)))
+    mid_r = max(side_w + 4, w - side_w)
+    full_cov = np.mean(blue_halo_slice, axis=1)
+    left_cov = np.mean(blue_halo_slice[:, :side_w], axis=1)
+    right_cov = np.mean(blue_halo_slice[:, w - side_w :], axis=1)
+    mid_cov = np.mean(blue_halo_slice[:, side_w:mid_r], axis=1)
+
+    is_border = (
+        (full_cov >= 0.72)
+        & (mid_cov >= 0.70)
+        & (np.maximum(left_cov, right_cov) >= 0.65)
+        & (np.minimum(left_cov, right_cov) >= 0.35)
+    )
+    indices = np.flatnonzero(is_border)
+    if indices.size == 0:
+        return []
+
+    max_band_thick = max(6, int(round(img_h * 0.008)))
+    bands: list[tuple[int, int]] = []
+    run_start = int(indices[0])
+    run_prev = run_start
+    for idx in indices[1:]:
+        cur = int(idx)
+        if cur == run_prev + 1:
+            run_prev = cur
+        else:
+            if (run_prev - run_start + 1) <= max_band_thick:
+                bands.append((run_start, run_prev))
+            run_start = cur
+            run_prev = cur
+    if (run_prev - run_start + 1) <= max_band_thick:
+        bands.append((run_start, run_prev))
+    return bands
+
+
+def _detect_swallowed_magic_header(
+    blue_text: np.ndarray,
+    blue_halo: np.ndarray,
+    text_union: np.ndarray,
+    sl: int,
+    sr: int,
+    st: int,
+    sb: int,
+    img_h: int,
+) -> int | None:
+    """检测并剥离被吞入正文盒顶部的 PoE1 魔法（蓝色）单行标题栏，返回剥离后的真实正文顶边 st。
+
+    魔法蓝卡的上下两条水平蓝框线（贯穿全宽，blue_halo 覆盖率 ~90%~99%）以及居中蓝色标题文字与
+    正文蓝紫词缀同色，容易在 _extract_body_box 中被整条吞入正文盒顶部。此处仅依据贯穿全宽的
+    蓝框线几何间距 + 内部居中蓝字/左右蓝雕花特征精准分离，绝不误伤白/黄/橙卡片与普通蓝字词缀行。
+    """
+    bw = sr - sl
+    bh = sb - st
+    min_hdr_h = max(18, int(round(img_h * 0.022)))
+    max_hdr_h = max(44, int(round(img_h * 0.045)))
+    min_body_h = max(20, int(round(img_h * 0.022)))
+    if bw < 60 or bh < min_hdr_h + min_body_h:
+        return None
+
+    top_slack = max(6, int(round(img_h * 0.008)))
+    scan_top = max(0, st - top_slack)
+    scan_bot = min(sb - min_body_h + 1, st + max_hdr_h + top_slack)
+    if scan_bot - scan_top < min_hdr_h:
+        return None
+
+    raw_bands = _find_magic_horizontal_border_bands(blue_halo[scan_top:scan_bot, sl:sr], img_h=img_h)
+    if not raw_bands:
+        return None
+    bands = [(r0 + scan_top, r1 + scan_top) for r0, r1 in raw_bands]
+
+    side_w = max(8, int(round(bw * 0.14)))
+    inner_l = sl + side_w
+    inner_r = max(inner_l + 4, sr - side_w)
+
+    # 1. 优先匹配：顶蓝框线 + 底蓝框线成对出现（间距符合单行标题栏高度）
+    for b_idx in range(len(bands) - 1, -1, -1):
+        b0, b1 = bands[b_idx]
+        new_st = b1 + 1
+        if new_st <= st + min_hdr_h - top_slack or new_st > st + max_hdr_h + 4:
+            continue
+        if sb - new_st < min_body_h:
+            continue
+        if int(np.count_nonzero(text_union[new_st:sb, sl:sr])) < 16:
+            continue
+        below_end = min(sb, new_st + 4)
+        if below_end > new_st and float(np.mean(blue_halo[new_st:below_end, sl:sr])) > 0.25:
+            continue
+
+        for t0, t1 in bands[:b_idx]:
+            if t0 > st + top_slack:
+                continue
+            hdr_h = new_st - t0
+            if not (min_hdr_h <= hdr_h <= max_hdr_h):
+                continue
+            if b0 - (t1 + 1) < 8:
+                continue
+            interior_halo = blue_halo[t1 + 1 : b0, sl:sr]
+            if float(np.percentile(np.mean(interior_halo, axis=1), 25)) >= 0.68:
+                continue
+            mid_blue = int(np.count_nonzero(blue_text[t1 + 1 : b0, inner_l:inner_r]))
+            left_orn = float(np.mean(blue_halo[t1 + 1 : b0, sl : sl + side_w]))
+            right_orn = float(np.mean(blue_halo[t1 + 1 : b0, sr - side_w : sr]))
+            if mid_blue >= 12 or min(left_orn, right_orn) >= 0.10:
+                return int(new_st)
+
+    # 2. 兜底匹配：若顶蓝框线恰好落在粗框之外，仅靠底蓝框线 + 上方对称蓝雕花与居中蓝字剥离
+    for b0, b1 in reversed(bands):
+        new_st = b1 + 1
+        if new_st < st + min_hdr_h - top_slack or new_st > st + max_hdr_h:
+            continue
+        if sb - new_st < min_body_h or b0 - st < 12:
+            continue
+        if int(np.count_nonzero(text_union[new_st:sb, sl:sr])) < 16:
+            continue
+        below_end = min(sb, new_st + 4)
+        if below_end > new_st and float(np.mean(blue_halo[new_st:below_end, sl:sr])) > 0.20:
+            continue
+        interior_halo = blue_halo[st:b0, sl:sr]
+        if float(np.percentile(np.mean(interior_halo, axis=1), 25)) >= 0.68:
+            continue
+        mid_blue = int(np.count_nonzero(blue_text[st:b0, inner_l:inner_r]))
+        left_orn = float(np.mean(blue_halo[st:b0, sl : sl + side_w]))
+        right_orn = float(np.mean(blue_halo[st:b0, sr - side_w : sr]))
+        if mid_blue >= 12 and min(left_orn, right_orn) >= 0.14:
+            return int(new_st)
+
+    return None
+
+
+def _refine_magic_header_top(
+    image_bgr: np.ndarray,
+    fx1: int,
+    fx2: int,
+    f_body_y1: int,
+    single_h: int,
+    full_h: int,
+) -> int:
+    """若紧贴正文盒上方为魔法蓝卡底蓝框线，向上锁定真实顶蓝框线以精确框定单行蓝卡标题栏。"""
+    default_y1 = max(0, f_body_y1 - single_h)
+    min_hdr_h = max(18, int(round(full_h * 0.022)))
+    max_hdr_h = max(44, int(round(full_h * 0.045)))
+    scan_y1 = max(0, f_body_y1 - max_hdr_h - 4)
+    if f_body_y1 - scan_y1 < min_hdr_h or fx2 - fx1 < 60:
+        return default_y1
+
+    band = image_bgr[scan_y1:f_body_y1, fx1:fx2]
+    b = band[:, :, 0].astype(np.int16)
+    g = band[:, :, 1].astype(np.int16)
+    r = band[:, :, 2].astype(np.int16)
+    blue_halo = (b >= 52) & ((b - r) >= 8) & ((b - g) >= 8)
+    bands = _find_magic_horizontal_border_bands(blue_halo, img_h=full_h)
+    if len(bands) < 2:
+        return default_y1
+
+    bh = band.shape[0]
+    bot_tol = max(4, int(round(full_h * 0.005)))
+    b0, b1 = bands[-1]
+    if (bh - 1) - b1 > bot_tol:
+        return default_y1
+
+    for t0, _t1 in bands[:-1]:
+        hdr_h = bh - t0
+        if min_hdr_h <= hdr_h <= max_hdr_h:
+            return scan_y1 + t0
+    return default_y1
+
+
 def _extract_body_box(
     image_bgr: np.ndarray,
     coarse_box: tuple[int, int, int, int],
@@ -992,33 +1168,40 @@ def _extract_body_box(
     sl += trim_l
     sr = sl + (trim_r - trim_l)
 
-    # 精修正文盒顶边 st：稀有/传奇标题栏的暗底可能与正文盒在 max_ch<=38 中连为一体。
-    # 仅在中间 72% 宽度内找首次出现蓝紫/鲜红正文文字的行号，反向定位标题栏底边。
-    inner_l = sl + int(round((sr - sl) * 0.14))
-    inner_r = max(inner_l + 4, sr - int(round((sr - sl) * 0.14)))
-    text_row_counts = np.count_nonzero(text_union[st:sb, inner_l:inner_r], axis=1)
-    first_text_indices = np.flatnonzero(text_row_counts >= 4)
-    if first_text_indices.size > 0:
-        first_text_off = int(first_text_indices[0])
-        max_body_top_pad = max(10, int(round(img_h * 0.018)))
-        if first_text_off > max_body_top_pad:
-            # 在 [first_text_off - 0.022H, first_text_off - 0.004H] 内找左右花纹边结束处作为标题/正文分界
-            win_lo = max(st, st + first_text_off - max(12, int(round(img_h * 0.022))))
-            win_hi = max(win_lo + 1, st + first_text_off - max(3, int(round(img_h * 0.004))))
-            side_w = max(8, int(round((sr - sl) * 0.12)))
-            left_v = max_ch[:, sl : sl + side_w].mean(axis=1)
-            right_v = max_ch[:, sr - side_w : sr].mean(axis=1)
-            side_v = (left_v + right_v) * 0.5
-            best_split = st + first_text_off - max(6, int(round(img_h * 0.011)))
-            best_drop = -1e9
-            for cand_y in range(win_lo, win_hi + 1):
-                above_v = float(side_v[max(0, cand_y - 10) : cand_y].mean()) if cand_y > 0 else 0.0
-                below_v = float(side_v[cand_y : min(roi.shape[0], cand_y + 8)].mean())
-                drop = (above_v - below_v) + max(0.0, 34.0 - below_v) * 0.8
-                if drop > best_drop:
-                    best_drop = drop
-                    best_split = cand_y
-            st = best_split
+    # 先检测并剥离被吞入正文盒顶部的魔法（蓝色）单行标题栏，避免标题行混入词缀正文且导致上切背景
+    magic_body_st = _detect_swallowed_magic_header(
+        blue_text, blue_halo, text_union, sl, sr, st, sb, img_h
+    )
+    if magic_body_st is not None:
+        st = magic_body_st
+    else:
+        # 精修正文盒顶边 st：稀有/传奇标题栏的暗底可能与正文盒在 max_ch<=38 中连为一体。
+        # 仅在中间 72% 宽度内找首次出现蓝紫/鲜红正文文字的行号，反向定位标题栏底边。
+        inner_l = sl + int(round((sr - sl) * 0.14))
+        inner_r = max(inner_l + 4, sr - int(round((sr - sl) * 0.14)))
+        text_row_counts = np.count_nonzero(text_union[st:sb, inner_l:inner_r], axis=1)
+        first_text_indices = np.flatnonzero(text_row_counts >= 4)
+        if first_text_indices.size > 0:
+            first_text_off = int(first_text_indices[0])
+            max_body_top_pad = max(10, int(round(img_h * 0.018)))
+            if first_text_off > max_body_top_pad:
+                # 在 [first_text_off - 0.022H, first_text_off - 0.004H] 内找左右花纹边结束处作为标题/正文分界
+                win_lo = max(st, st + first_text_off - max(12, int(round(img_h * 0.022))))
+                win_hi = max(win_lo + 1, st + first_text_off - max(3, int(round(img_h * 0.004))))
+                side_w = max(8, int(round((sr - sl) * 0.12)))
+                left_v = max_ch[:, sl : sl + side_w].mean(axis=1)
+                right_v = max_ch[:, sr - side_w : sr].mean(axis=1)
+                side_v = (left_v + right_v) * 0.5
+                best_split = st + first_text_off - max(6, int(round(img_h * 0.011)))
+                best_drop = -1e9
+                for cand_y in range(win_lo, win_hi + 1):
+                    above_v = float(side_v[max(0, cand_y - 10) : cand_y].mean()) if cand_y > 0 else 0.0
+                    below_v = float(side_v[cand_y : min(roi.shape[0], cand_y + 8)].mean())
+                    drop = (above_v - below_v) + max(0.0, 34.0 - below_v) * 0.8
+                    if drop > best_drop:
+                        best_drop = drop
+                        best_split = cand_y
+                st = best_split
 
     # 裁剪底部可能粘连的纯绿掉落物标签或非暗底行
     while sb - st > 20 and float(np.mean(real_body[sb - 1, sl:sr])) < 0.45:
@@ -1122,10 +1305,10 @@ def locate_mechanic_card(
         if fw < int(full_w * 0.10):
             continue
 
-        # 单行标题栏固定几何比例 (~0.029 * H)，双行标题栏 (~0.050 * H)
+        # 单行标题栏固定几何比例 (~0.029 * H)，双行标题栏 (~0.050 * H)；魔法蓝卡优先锁定真实顶蓝框线
         single_h = max(20, int(round(full_h * 0.0295)))
         double_h = max(36, int(round(full_h * 0.0505)))
-        s_y1 = max(0, f_body_y1 - single_h)
+        s_y1 = _refine_magic_header_top(image_bgr, fx1, fx2, f_body_y1, single_h, full_h)
         if f_body_y1 - s_y1 < 14:
             continue
 
@@ -1143,6 +1326,25 @@ def locate_mechanic_card(
         else:
             fy1 = s_y1
 
+        fy1_scaled = max(0, int(round(fy1 * scale)))
+        hdr_slice = border_mask[fy1_scaled:by1, bx1:bx2] > 0
+        if hdr_slice.size == 0:
+            continue
+        hdr_row_cov = np.mean(hdr_slice, axis=1)
+        edge_span = max(1, hdr_slice.shape[0] // 4)
+        hdr_top_edge = float(np.max(hdr_row_cov[:edge_span]))
+        hdr_bot_edge = float(np.max(hdr_row_cov[-edge_span:]))
+        rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
+        # 排除无真实卡片标题框线的非卡片面板（例如打开背包后左移的地图词缀列表）
+        if hdr_top_edge < 0.55 and hdr_bot_edge < 0.55 and rarity_conf < 0.50:
+            continue
+
+        hdr_side_w = max(8, int(round((bx2 - bx1) * 0.14)))
+        hdr_side_min = min(
+            float(np.mean(hdr_slice[:, :hdr_side_w])),
+            float(np.mean(hdr_slice[:, max(0, hdr_slice.shape[1] - hdr_side_w) :])),
+        )
+
         body_dark_ratio = float(np.mean(dark_mask[by1:by2, bx1:bx2] > 0))
         body_text_ratio = float(np.mean(text_mask[by1:by2, bx1:bx2] > 0))
         body_text_count = int(np.count_nonzero(text_mask[by1:by2, bx1:bx2]))
@@ -1151,6 +1353,9 @@ def locate_mechanic_card(
             + min(body_text_ratio * 24.0, 2.5)
             + min(body_text_count / 3500.0, 1.8)
             + min(hdr_border_ratio * 3.5, 2.0)
+            + rarity_conf * 2.5
+            + max(hdr_top_edge, hdr_bot_edge) * 2.0
+            + min(hdr_side_min * 3.0, 1.0)
         )
 
         distance_norm = 0.0
@@ -2740,21 +2945,83 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
         }
 
     strategy = str(preset.get("strategy") or "chaos").strip().lower()
-    smart_aug = bool(preset.get("smartAugment", True))
-    evaluation = evaluate_affix_rules(affix_lines, preset, rarity=rarity, unidentified=False)
-
-    def matched_stop() -> dict[str, Any]:
+    if strategy not in ("chaos", "scour_alch", "alteration"):
         return {
             "action": "stop",
             "stop": True,
-            "stopCode": "matched",
-            "reason": _format_matched_reason(evaluation),
+            "stopCode": "invalid_strategy",
+            "reason": f"未知洗词策略：{strategy}",
+        }
+
+    smart_aug = bool(preset.get("smartAugment", True))
+    apply_regal_on_match = bool(preset.get("applyRegalOnMatch", False))
+    apply_vaal_on_match = bool(preset.get("applyVaalOnMatch", False))
+    evaluation = evaluate_affix_rules(affix_lines, preset, rarity=rarity, unidentified=False)
+
+    def matched_fields() -> dict[str, Any]:
+        return {
             "matchedGroupId": evaluation.get("matchedGroupId") or "",
             "matchedGroupName": evaluation.get("matchedGroupName") or "",
             "matchedTargets": evaluation.get("matchedTargets") or [],
             "matchedGroups": evaluation.get("matchedGroups") or [],
             "evaluation": evaluation,
         }
+
+    def matched_stop(missing_notes: list[str] | None = None) -> dict[str, Any]:
+        base_reason = _format_matched_reason(evaluation)
+        notes = [note for note in (missing_notes or []) if note]
+        note_suffix = f"（已按达标停止：{'、'.join(notes)}）" if notes else ""
+        return {
+            "action": "stop",
+            "stop": True,
+            "stopCode": "matched",
+            "reason": f"{base_reason}{note_suffix}",
+            **matched_fields(),
+        }
+
+    # 1. 已达标保护优先：已鉴定且非白卡（magic/rare）满足目标且未命中黑名单时，先判达标（绝不重铸洗毁）
+    if rarity in ("magic", "rare") and evaluation["satisfied"]:
+        missing_notes: list[str] = []
+        if strategy == "alteration" and rarity == "magic" and apply_regal_on_match:
+            if "regal" in currencies:
+                base_reason = _format_matched_reason(evaluation)
+                return {
+                    "action": "click",
+                    "stop": False,
+                    "postMatchAction": True,
+                    "stopAfterClick": not apply_vaal_on_match,
+                    "nextPostMatchCurrency": "vaal" if apply_vaal_on_match else "",
+                    "currency": "regal",
+                    "currencyName": CURRENCY_DISPLAY_NAMES["regal"],
+                    "target": currencies["regal"],
+                    "reason": (
+                        f"{base_reason}，使用富豪石升级为稀有后继续瓦尔腐化"
+                        if apply_vaal_on_match
+                        else f"{base_reason}，使用富豪石升级为稀有后停止"
+                    ),
+                    "postMatchDoneReason": f"{base_reason}，已使用富豪石升级为稀有并停止",
+                    **matched_fields(),
+                }
+            missing_notes.append("未找到富豪石")
+        if apply_vaal_on_match:
+            if "vaal" in currencies:
+                base_reason = _format_matched_reason(evaluation)
+                note_suffix = f"（{'、'.join(missing_notes)}）" if missing_notes else ""
+                return {
+                    "action": "click",
+                    "stop": False,
+                    "postMatchAction": True,
+                    "stopAfterClick": True,
+                    "nextPostMatchCurrency": "",
+                    "currency": "vaal",
+                    "currencyName": CURRENCY_DISPLAY_NAMES["vaal"],
+                    "target": currencies["vaal"],
+                    "reason": f"{base_reason}{note_suffix}，使用瓦尔宝珠腐化后停止",
+                    "postMatchDoneReason": f"{base_reason}{note_suffix}，已使用瓦尔宝珠腐化并停止",
+                    **matched_fields(),
+                }
+            missing_notes.append("未找到瓦尔宝珠")
+        return matched_stop(missing_notes)
 
     def require_currency(key: str, why: str) -> dict[str, Any]:
         cname = CURRENCY_DISPLAY_NAMES.get(key, key)
@@ -2785,13 +3052,35 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
             "evaluation": evaluation,
         }
 
+    def require_currency_with_fallback(
+        primary_key: str,
+        primary_why: str,
+        fallback_key: str,
+        fallback_why: str,
+    ) -> dict[str, Any]:
+        if primary_key in currencies:
+            return require_currency(primary_key, primary_why)
+        if fallback_key and fallback_key in currencies:
+            return require_currency(fallback_key, fallback_why)
+        return require_currency(primary_key, primary_why)
+
     if strategy in ("chaos", "scour_alch"):
         if rarity == "normal":
-            return require_currency("alchemy", "普通白色卡片，使用点金石升级为稀有")
+            return require_currency_with_fallback(
+                "alchemy",
+                "普通白色卡片，使用点金石升级为稀有",
+                "binding",
+                "普通白色卡片，缺少点金石，自动使用高阶点金石升级为稀有",
+            )
         if rarity == "magic":
-            return require_currency("scouring", "魔法蓝色卡片，先使用重铸石还原为普通再点金")
-        if evaluation["satisfied"]:
-            return matched_stop()
+            if strategy == "chaos":
+                return require_currency_with_fallback(
+                    "scouring",
+                    "魔法蓝色卡片未达标，先使用重铸石还原为普通再点金",
+                    "regal",
+                    "魔法蓝色卡片未达标，缺少重铸石，自动使用富豪石升级为稀有继续混沌洗",
+                )
+            return require_currency("scouring", "魔法蓝色卡片未达标，先使用重铸石还原为普通再点金")
         if strategy == "chaos":
             return require_currency("chaos", "稀有词条未达标，使用混沌石重铸")
         return require_currency("scouring", "稀有词条未达标，使用重铸石（重铸+点金循环）")
@@ -2800,10 +3089,8 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
         if rarity == "normal":
             return require_currency("transmutation", "普通白色卡片，使用蜕变石升级为魔法")
         if rarity == "rare":
-            return require_currency("scouring", "稀有黄色卡片，先使用重铸石还原为普通再蜕变")
-        if evaluation["satisfied"]:
-            return matched_stop()
-        if smart_aug and len(affix_lines) == 1 and "augmentation" in currencies:
+            return require_currency("scouring", "稀有黄色卡片未达标，先使用重铸石还原为普通再蜕变")
+        if smart_aug and len(affix_lines) == 1 and evaluation.get("reason") != "blacklist_hit" and "augmentation" in currencies:
             return require_currency("augmentation", "当前仅 1 条词缀，使用增幅石补词")
         return require_currency("alteration", "魔法词条未达标，使用改造石重洗")
 

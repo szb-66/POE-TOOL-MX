@@ -1588,3 +1588,367 @@ print("PY_RARITY_AND_CURRENCY_TESTS_OK")
   const output = execFileSync(PYTHON_EXE, ['-c', pythonRarityCheck], { encoding: 'utf8', timeout: 20000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_RARITY_AND_CURRENCY_TESTS_OK')
 })
+
+test('全通货流转增强：已达标蓝/黄卡保护、白卡回退高阶点金、蓝卡混沌洗回退富豪与达标后可选收尾', () => {
+  // 默认配置与旧配置归一化默认关闭达标后收尾
+  const defaultCfg = createDefaultMechanicRollerConfig('cn')
+  for (const preset of defaultCfg.presets) {
+    assert.equal(preset.applyRegalOnMatch, false)
+    assert.equal(preset.applyVaalOnMatch, false)
+  }
+  const legacyNormalized = normalizeMechanicRollerConfig({
+    presets: [{ id: 'p-old', name: '旧方案', strategy: 'alteration', targetGroups: [{ name: '组1', rules: [{ keyword: '生成率提高 #%', operator: '>=', value: 80 }] }] }]
+  })
+  assert.equal(legacyNormalized.presets[0].applyRegalOnMatch, false)
+  assert.equal(legacyNormalized.presets[0].applyVaalOnMatch, false)
+
+  const makePreset = (strategy, extra = {}) => ({
+    strategy,
+    smartAugment: true,
+    applyRegalOnMatch: false,
+    applyVaalOnMatch: false,
+    targetGroups: [
+      {
+        id: 'g1',
+        name: '高生成率',
+        enabled: true,
+        matchMode: 'all',
+        rules: [{ enabled: true, keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }]
+      }
+    ],
+    blacklist: [{ enabled: true, keyword: '引爆附近的灵柩' }],
+    ...extra
+  })
+
+  // 1. 已达标保护优先：已达标蓝卡在 chaos / scour_alch / alteration 下均直接 matched 停机，绝不重铸洗毁
+  for (const strategy of ['chaos', 'scour_alch', 'alteration']) {
+    const dMagic = decideMechanicNextAction({
+      found: true,
+      rarity: 'magic',
+      affixLines: ['神圣动物生成率提高 88%'],
+      currencies: makeCurrencies('scouring', 'chaos', 'alteration', 'regal')
+    }, makePreset(strategy))
+    assert.equal(dMagic.stop, true, strategy)
+    assert.equal(dMagic.stopCode, 'matched', strategy)
+
+    const dRare = decideMechanicNextAction({
+      found: true,
+      rarity: 'rare',
+      affixLines: ['神圣动物生成率提高 88%'],
+      currencies: makeCurrencies('scouring', 'chaos', 'alteration')
+    }, makePreset(strategy))
+    assert.equal(dRare.stop, true, strategy)
+    assert.equal(dRare.stopCode, 'matched', strategy)
+  }
+
+  // 命中黑名单时即使满足目标词缀也不判达标；且改造洗单词缀命中黑名单不浪费增幅石
+  const dBanMagicAlt = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['引爆附近的灵柩'],
+    currencies: makeCurrencies('augmentation', 'alteration')
+  }, makePreset('alteration'))
+  assert.equal(dBanMagicAlt.action, 'click')
+  assert.equal(dBanMagicAlt.currency, 'alteration')
+
+  // 2. 白卡缺 alchemy 自动回退 binding（高阶点金石）；两者皆无报缺 alchemy
+  for (const strategy of ['chaos', 'scour_alch']) {
+    const dBind = decideMechanicNextAction({
+      found: true,
+      rarity: 'normal',
+      affixLines: [],
+      currencies: makeCurrencies('binding', 'transmutation')
+    }, makePreset(strategy))
+    assert.equal(dBind.action, 'click', strategy)
+    assert.equal(dBind.currency, 'binding', strategy)
+
+    const dAlchFirst = decideMechanicNextAction({
+      found: true,
+      rarity: 'normal',
+      affixLines: [],
+      currencies: makeCurrencies('binding', 'alchemy')
+    }, makePreset(strategy))
+    assert.equal(dAlchFirst.currency, 'alchemy', strategy)
+
+    const dNoAlch = decideMechanicNextAction({
+      found: true,
+      rarity: 'normal',
+      affixLines: [],
+      currencies: makeCurrencies('transmutation')
+    }, makePreset(strategy))
+    assert.equal(dNoAlch.stop, true, strategy)
+    assert.equal(dNoAlch.stopCode, 'missing_currency', strategy)
+    assert.equal(dNoAlch.missingCurrency, 'alchemy', strategy)
+  }
+
+  // 3. 蓝卡未达标：chaos 优先 scouring，缺 scouring 自动回退 regal；两者皆无报缺 scouring；scour_alch 仅用 scouring
+  const dChaosMagicRegal = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 20%'],
+    currencies: makeCurrencies('regal', 'alteration')
+  }, makePreset('chaos'))
+  assert.equal(dChaosMagicRegal.action, 'click')
+  assert.equal(dChaosMagicRegal.currency, 'regal')
+
+  const dChaosMagicScourFirst = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 20%'],
+    currencies: makeCurrencies('regal', 'scouring')
+  }, makePreset('chaos'))
+  assert.equal(dChaosMagicScourFirst.currency, 'scouring')
+
+  const dChaosMagicMissing = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 20%'],
+    currencies: makeCurrencies('alteration')
+  }, makePreset('chaos'))
+  assert.equal(dChaosMagicMissing.stopCode, 'missing_currency')
+  assert.equal(dChaosMagicMissing.missingCurrency, 'scouring')
+
+  const dScourAlchMagicNoRegal = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 20%'],
+    currencies: makeCurrencies('regal')
+  }, makePreset('scour_alch'))
+  assert.equal(dScourAlchMagicNoRegal.stopCode, 'missing_currency')
+  assert.equal(dScourAlchMagicNoRegal.missingCurrency, 'scouring')
+
+  // 4. 可选达标后收尾：applyRegalOnMatch（改造洗蓝卡）与 applyVaalOnMatch（全策略未腐化）
+  const dAltRegal = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 88%'],
+    currencies: makeCurrencies('regal', 'alteration')
+  }, makePreset('alteration', { applyRegalOnMatch: true }))
+  assert.equal(dAltRegal.action, 'click')
+  assert.equal(dAltRegal.currency, 'regal')
+  assert.equal(dAltRegal.postMatchAction, true)
+  assert.equal(dAltRegal.stopAfterClick, true)
+
+  const dAltRegalMissing = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 88%'],
+    currencies: makeCurrencies('alteration')
+  }, makePreset('alteration', { applyRegalOnMatch: true }))
+  assert.equal(dAltRegalMissing.stop, true)
+  assert.equal(dAltRegalMissing.stopCode, 'matched')
+  assert.match(dAltRegalMissing.reason, /未找到富豪石/)
+
+  const dChaosVaal = decideMechanicNextAction({
+    found: true,
+    rarity: 'rare',
+    affixLines: ['神圣动物生成率提高 88%'],
+    currencies: makeCurrencies('chaos', 'vaal')
+  }, makePreset('chaos', { applyVaalOnMatch: true }))
+  assert.equal(dChaosVaal.action, 'click')
+  assert.equal(dChaosVaal.currency, 'vaal')
+  assert.equal(dChaosVaal.postMatchAction, true)
+  assert.equal(dChaosVaal.stopAfterClick, true)
+
+  const dChaosVaalMissing = decideMechanicNextAction({
+    found: true,
+    rarity: 'rare',
+    affixLines: ['神圣动物生成率提高 88%'],
+    currencies: makeCurrencies('chaos')
+  }, makePreset('chaos', { applyVaalOnMatch: true }))
+  assert.equal(dChaosVaalMissing.stop, true)
+  assert.equal(dChaosVaalMissing.stopCode, 'matched')
+  assert.match(dChaosVaalMissing.reason, /未找到瓦尔宝珠/)
+
+  // 改造洗同时开启富豪+瓦尔：先点富豪并标记 nextPostMatchCurrency='vaal'
+  const dAltRegalAndVaal = decideMechanicNextAction({
+    found: true,
+    rarity: 'magic',
+    affixLines: ['神圣动物生成率提高 88%'],
+    currencies: makeCurrencies('regal', 'vaal')
+  }, makePreset('alteration', { applyRegalOnMatch: true, applyVaalOnMatch: true }))
+  assert.equal(dAltRegalAndVaal.action, 'click')
+  assert.equal(dAltRegalAndVaal.currency, 'regal')
+  assert.equal(dAltRegalAndVaal.postMatchAction, true)
+  assert.equal(dAltRegalAndVaal.stopAfterClick, false)
+  assert.equal(dAltRegalAndVaal.nextPostMatchCurrency, 'vaal')
+})
+
+test('Python 侧合成魔法蓝卡切分不吞标题、纯色判 magic、双端通货流转对称与收尾单次停机语义', () => {
+  const pythonMagicAndFlowCheck = `
+import sys, threading, numpy as np
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+import map_mechanic_roller as mmr
+
+# 1. 合成 1080p 魔法（蓝色）单行卡片：顶/底贯穿全宽蓝框线 + 左右蓝雕花 + 居中蓝标题 + 纯黑正文盒 + 1 条蓝词缀
+# 同时在右侧放置一个“无卡片标题框线的暗底多行蓝字面板”（模拟打开背包后左移的地图词缀列表）验证不被误抢
+canvas = np.full((1080, 1920, 3), (48, 76, 102), dtype=np.uint8)  # 暖黄沙漠背景
+
+# 魔法蓝卡 x=[220, 510], 标题 y=[320, 354], 正文 y=[354, 434]
+canvas[320:354, 220:510] = (28, 14, 10)          # 蓝黑标题底
+canvas[320:324, 220:510] = (96, 62, 60)          # 顶蓝边框线（贯穿全宽）
+canvas[352:354, 220:510] = (98, 68, 66)          # 底蓝边框线（贯穿全宽）
+canvas[325:351, 224:252] = (145, 92, 88)         # 左蓝雕花
+canvas[325:351, 478:506] = (145, 92, 88)         # 右蓝雕花
+canvas[330:345, 295:435] = (235, 138, 138)       # 居中魔法蓝标题字
+canvas[354:434, 220:510] = (10, 8, 8)            # 纯黑正文盒
+canvas[368:382, 290:440] = (230, 140, 140)       # 守卫行蓝字
+canvas[400:414, 255:475] = (232, 142, 142)       # 唯一词缀行蓝字
+
+# 右侧模拟无框地图词缀列表 x=[1110, 1415], y=[260, 465]（多达 8 行蓝字但上方无卡片标题框）
+canvas[260:465, 1110:1415] = (12, 12, 12)
+for row_y in range(272, 452, 22):
+    canvas[row_y:row_y + 11, 1160:1402] = (230, 142, 142)
+
+loc = mmv.locate_mechanic_card(canvas)
+assert loc is not None, "合成魔法蓝卡定位失败"
+assert loc["rarity"] == "magic", f"纯色稀有度应为 magic: {loc}"
+assert loc["rarityScores"]["magic"] >= 0.90 and loc["rarityScores"]["rare"] <= 0.05, loc["rarityScores"]
+tr, br = loc["titleRegion"], loc["bodyRegion"]
+assert abs(tr["x"] - 220) <= 6 and abs(tr["y"] - 320) <= 4, f"titleRegion 偏移: {tr}"
+assert abs(br["y"] - 354) <= 4 and br["y"] == tr["y"] + tr["height"], f"bodyRegion 吞并或脱离标题: tr={tr} br={br}"
+
+# 2. Python 侧全通货流转与 JS 严格对称校验
+def cur(*keys):
+    return [{"key": k, "name": mmv.CURRENCY_DISPLAY_NAMES.get(k, k), "confidence": 0.96, "center": {"x": 200 + i * 40, "y": 460}} for i, k in enumerate(keys)]
+
+def preset(strategy, **extra):
+    return {
+        "strategy": strategy,
+        "smartAugment": True,
+        "applyRegalOnMatch": False,
+        "applyVaalOnMatch": False,
+        "targetGroups": [{"id": "g1", "name": "高生成率", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}]}],
+        "blacklist": [{"enabled": True, "keyword": "引爆附近的灵柩"}],
+        **extra,
+    }
+
+# 2.1 已达标蓝/黄卡在全策略下均直接 matched 保护停机
+for st in ("chaos", "scour_alch", "alteration"):
+    for rar in ("magic", "rare"):
+        dm = mmv.decide_next_action({"found": True, "rarity": rar, "unidentified": False, "corrupted": False, "affixLines": ["神圣动物生成率提高 90%"], "currencies": cur("scouring", "chaos", "alteration")}, preset(st))
+        assert dm["stop"] is True and dm["stopCode"] == "matched", (st, rar, dm)
+
+# 2.2 白卡缺 alchemy 自动回退 binding
+for st in ("chaos", "scour_alch"):
+    db = mmv.decide_next_action({"found": True, "rarity": "normal", "unidentified": False, "corrupted": False, "affixLines": [], "currencies": cur("binding")}, preset(st))
+    assert db["action"] == "click" and db["currency"] == "binding", (st, db)
+    dmiss = mmv.decide_next_action({"found": True, "rarity": "normal", "unidentified": False, "corrupted": False, "affixLines": [], "currencies": cur("transmutation")}, preset(st))
+    assert dmiss["stopCode"] == "missing_currency" and dmiss["missingCurrency"] == "alchemy", (st, dmiss)
+
+# 2.3 蓝卡未达标 chaos 缺 scouring 自动回退 regal，scour_alch 不使用 regal
+d_regal = mmv.decide_next_action({"found": True, "rarity": "magic", "unidentified": False, "corrupted": False, "affixLines": ["生成的神圣动物数量提高 39%"], "currencies": cur("regal")}, preset("chaos"))
+assert d_regal["action"] == "click" and d_regal["currency"] == "regal", d_regal
+d_sa_miss = mmv.decide_next_action({"found": True, "rarity": "magic", "unidentified": False, "corrupted": False, "affixLines": ["生成的神圣动物数量提高 39%"], "currencies": cur("regal")}, preset("scour_alch"))
+assert d_sa_miss["stopCode"] == "missing_currency" and d_sa_miss["missingCurrency"] == "scouring", d_sa_miss
+
+# 2.4 蓝卡单词缀 smartAugment 正常补增幅；命中黑名单不浪费增幅直接改造
+d_aug = mmv.decide_next_action({"found": True, "rarity": "magic", "unidentified": False, "corrupted": False, "affixLines": ["生成的神圣动物数量提高 39%"], "currencies": cur("augmentation", "alteration")}, preset("alteration"))
+assert d_aug["currency"] == "augmentation", d_aug
+d_ban_alt = mmv.decide_next_action({"found": True, "rarity": "magic", "unidentified": False, "corrupted": False, "affixLines": ["引爆附近的灵柩"], "currencies": cur("augmentation", "alteration")}, preset("alteration"))
+assert d_ban_alt["currency"] == "alteration", d_ban_alt
+
+# 3. MapMechanicRollerSession 主循环达标后单次收尾点击（瓦尔 / 富豪 / 富豪+瓦尔）不循环直接 matched 停机
+orig_analyze = mmr.analyze_mechanic_frame
+try:
+    bounds = {"left": 0, "top": 0, "right": 1920, "bottom": 1080}
+    dummy_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    # 3.1 单次瓦尔收尾：即使只点击 1 次也不再次进入洗词循环
+    clicks_vaal = []
+    events_vaal = []
+    mmr.analyze_mechanic_frame = lambda _f, anchor=None, engine=None: {
+        "found": True,
+        "cardRegion": {"x": 300, "y": 300, "width": 280, "height": 110},
+        "bodyRegion": {"x": 300, "y": 334, "width": 280, "height": 76},
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "titleLines": ["原始根须"],
+        "guardLines": [],
+        "statusLines": [],
+        "affixLines": ["神圣动物生成率提高 90%"],
+        "currencies": cur("chaos", "vaal"),
+        "currencyKeys": ["chaos", "vaal"],
+        "metrics": {},
+    }
+    sess_vaal = mmr.MapMechanicRollerSession(
+        {"preset": preset("chaos", applyVaalOnMatch=True), "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: events_vaal.append((ev, kw)),
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 360),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: clicks_vaal.append(1) or True,
+        frame_capturer=lambda rect, grabber=None: dummy_frame,
+    )
+    res_vaal = sess_vaal.run_roll()
+    assert res_vaal["success"] is True and res_vaal["stopCode"] == "matched" and res_vaal["operations"] == 1, res_vaal
+    assert len(clicks_vaal) == 1 and "瓦尔宝珠" in res_vaal["reason"], res_vaal
+
+    # 3.2 改造洗同时开启富豪+瓦尔：先点富豪，刷新后仅点 1 次瓦尔即 matched 停机（即使富豪后词条改变也不重洗）
+    frame_idx = {"n": 0}
+    clicks_rv = []
+    clicked_currencies = []
+    def mock_analyze_rv(_f, anchor=None, engine=None):
+        frame_idx["n"] += 1
+        if frame_idx["n"] == 1:
+            return {
+                "found": True,
+                "cardRegion": {"x": 300, "y": 300, "width": 280, "height": 110},
+                "bodyRegion": {"x": 300, "y": 334, "width": 280, "height": 76},
+                "rarity": "magic",
+                "unidentified": False,
+                "corrupted": False,
+                "titleLines": ["丰厚的鲜活根须"],
+                "guardLines": [],
+                "statusLines": [],
+                "affixLines": ["神圣动物生成率提高 90%"],
+                "currencies": cur("regal", "vaal"),
+                "currencyKeys": ["regal", "vaal"],
+                "metrics": {},
+            }
+        # 富豪后卡片变为稀有（模拟附加了黑名单词缀），验证绝不回退重铸，只补点 1 次瓦尔即完成
+        return {
+            "found": True,
+            "cardRegion": {"x": 300, "y": 300, "width": 280, "height": 130},
+            "bodyRegion": {"x": 300, "y": 354, "width": 280, "height": 76},
+            "rarity": "rare",
+            "unidentified": False,
+            "corrupted": False,
+            "titleLines": ["原始根须"],
+            "guardLines": [],
+            "statusLines": [],
+            "affixLines": ["神圣动物生成率提高 90%", "引爆附近的灵柩"],
+            "currencies": cur("scouring", "vaal"),
+            "currencyKeys": ["scouring", "vaal"],
+            "metrics": {},
+        }
+
+    mmr.analyze_mechanic_frame = mock_analyze_rv
+    sess_rv = mmr.MapMechanicRollerSession(
+        {"preset": preset("alteration", applyRegalOnMatch=True, applyVaalOnMatch=True), "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: clicked_currencies.append(kw.get("currency")) if ev == "clicked" else None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 360),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: clicks_rv.append(1) or True,
+        frame_capturer=lambda rect, grabber=None: dummy_frame,
+    )
+    res_rv = sess_rv.run_roll()
+    assert res_rv["success"] is True and res_rv["stopCode"] == "matched" and res_rv["operations"] == 2, res_rv
+    assert clicked_currencies == ["regal", "vaal"] and len(clicks_rv) == 2, (clicked_currencies, clicks_rv)
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+print("PY_MAGIC_CARD_AND_FLOW_TESTS_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonMagicAndFlowCheck], { encoding: 'utf8', timeout: 25000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MAGIC_CARD_AND_FLOW_TESTS_OK')
+})
