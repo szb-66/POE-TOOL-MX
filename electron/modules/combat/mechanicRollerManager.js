@@ -48,6 +48,7 @@ export class MapMechanicRollerManager {
   constructor({
     python,
     automationLock = null,
+    feedbackOverlay = null,
     onStatus = () => {},
     resolveScriptPath = resolveMechanicRollerScriptPath,
     spawnOperation = defaultSpawnOperation,
@@ -57,6 +58,7 @@ export class MapMechanicRollerManager {
   } = {}) {
     this.python = python
     this.automationLock = automationLock
+    this.feedbackOverlay = feedbackOverlay
     this.onStatus = onStatus
     this.resolveScriptPath = resolveScriptPath
     this.spawnOperation = spawnOperation
@@ -71,6 +73,7 @@ export class MapMechanicRollerManager {
     this.rejectWorkerReady = null
 
     this.status = 'idle' // idle | starting | running | stopping
+    this.statusSeq = 0
     this.operations = 0
     this.maxOperations = 100
     this.lastStopCode = ''
@@ -81,11 +84,13 @@ export class MapMechanicRollerManager {
     this.pendingProbes = new Map()
     this.stopWaiters = []
     this.lockHeld = false
+    this.suppressNextStopFeedback = false
   }
 
   getStatus() {
     return {
       status: this.status,
+      statusSeq: this.statusSeq,
       running: this.status === 'running' || this.status === 'starting',
       workerReady: this.workerReady && isAlive(this.worker),
       processId: isAlive(this.worker) ? this.worker.pid : null,
@@ -99,9 +104,27 @@ export class MapMechanicRollerManager {
     }
   }
 
-  _emitStatus(extra = {}) {
+  _notifyFeedbackOverlay(payload = {}) {
+    if (!this.feedbackOverlay || typeof this.feedbackOverlay.showForStatus !== 'function') return
+    if (payload.event === 'stopped' && this.suppressNextStopFeedback) {
+      this.suppressNextStopFeedback = false
+      return
+    }
     try {
-      this.onStatus({ ...this.getStatus(), ...extra })
+      this.feedbackOverlay.showForStatus(payload)
+    } catch {
+      // 状态浮窗展示异常不阻断主进程流程
+    }
+  }
+
+  _emitStatus(extra = {}) {
+    this.statusSeq += 1
+    const payload = { ...this.getStatus(), ...extra }
+    if (payload.event === 'started' || payload.event === 'stopped' || (payload.event === 'error' && payload.status === 'idle')) {
+      this._notifyFeedbackOverlay(payload)
+    }
+    try {
+      this.onStatus(payload)
     } catch {
       // 渲染层状态推送失败不阻断主进程流程
     }
@@ -284,6 +307,7 @@ export class MapMechanicRollerManager {
       this.lastStopCode = String(event.stopCode || '')
       this.lastStopReason = String(event.reason || '')
       if (event.observation) this.lastObservation = event.observation
+      if (event.decision) this.lastDecision = event.decision
       this._releaseLock()
       this._resolveStopWaiters()
       this._emitStatus({ event: 'stopped' })
@@ -334,6 +358,7 @@ export class MapMechanicRollerManager {
       mouseMoveThresholdPx: normalized.mouseMoveThresholdPx,
       afterClickDelayMs: normalized.afterClickDelayMs,
       maxNotFoundRounds: normalized.maxNotFoundRounds,
+      maxMissingCurrencyRounds: normalized.maxMissingCurrencyRounds,
       maxStagnantRounds: normalized.maxStagnantRounds,
       playSoundOnStop: normalized.playSoundOnStop,
       ...timing
@@ -364,6 +389,7 @@ export class MapMechanicRollerManager {
     }
 
     this.status = 'starting'
+    this.suppressNextStopFeedback = false
     this.operations = 0
     this.maxOperations = pythonConfig.maxOperations
     this.lastStopCode = ''
@@ -423,16 +449,22 @@ export class MapMechanicRollerManager {
     }
   }
 
-  async stop(_reason = 'user') {
+  async stop(reason = 'user') {
     const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     if (!wasActive) {
       this._releaseLock()
       return { success: true, stopped: false, alreadyStopped: true }
     }
 
+    const isShutdown = reason === 'shutdown'
+    this.suppressNextStopFeedback = isShutdown
     this.status = 'stopping'
+    let stoppedByWorker = false
     const stoppedPromise = new Promise(resolve => {
-      this.stopWaiters.push(resolve)
+      this.stopWaiters.push(() => {
+        stoppedByWorker = true
+        resolve()
+      })
     })
 
     if (isAlive(this.worker)) {
@@ -458,14 +490,17 @@ export class MapMechanicRollerManager {
       this._resetWorkerState()
     }
 
-    this.status = 'idle'
-    if (!this.lastStopReason) {
-      this.lastStopCode = 'user_stopped'
-      this.lastStopReason = '已停止'
+    if (!stoppedByWorker || this.status !== 'idle') {
+      this.status = 'idle'
+      if (!this.lastStopReason) {
+        this.lastStopCode = 'user_stopped'
+        this.lastStopReason = '已停止'
+      }
+      this._releaseLock()
+      this._resolveStopWaiters()
+      this._emitStatus({ event: 'stopped' })
     }
-    this._releaseLock()
-    this._resolveStopWaiters()
-    this._emitStatus({ event: 'stopped' })
+    this.suppressNextStopFeedback = false
     return { success: true, stopped: true }
   }
 
@@ -491,6 +526,11 @@ export class MapMechanicRollerManager {
       }
       this.worker = null
       this._resetWorkerState()
+    }
+    try {
+      this.feedbackOverlay?.close?.()
+    } catch {
+      // ignore
     }
     this._releaseLock()
   }

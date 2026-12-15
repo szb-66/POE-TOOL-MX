@@ -32,6 +32,18 @@ import {
   setGameLanguageContext
 } from '../src/utils/gameLanguageState.js'
 import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
+import {
+  MECHANIC_FEEDBACK_CHANNEL,
+  MechanicFeedbackOverlayManager,
+  buildMechanicFeedbackBanner,
+  mechanicFeedbackBounds
+} from '../electron/modules/combat/mechanicFeedbackOverlay.js'
+import {
+  createMapMechanicRollerController,
+  notifyMechanicRollerStopped,
+  resolveMechanicStopToast
+} from '../src/utils/mapMechanicRollerController.js'
+import { WINDOW_TITLES } from '../electron/modules/window/createAppWindow.js'
 import { AutomationLock } from '../electron/modules/automation/lock.js'
 import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/broker.js'
 import { serverChannelFailure, serverShortcutAllowed } from '../electron/modules/app/serverIpcPolicy.js'
@@ -1951,4 +1963,466 @@ print("PY_MAGIC_CARD_AND_FLOW_TESTS_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonMagicAndFlowCheck], { encoding: 'utf8', timeout: 25000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MAGIC_CARD_AND_FLOW_TESTS_OK')
+})
+
+test('Python 侧缺通货多帧防抖重试与安全移鼠、鉴定缓冲、丢卡全图回退及暗底/亮框/绿血条通货抗干扰', () => {
+  const pythonRetryAndTrayCheck = `
+import sys, threading, cv2, numpy as np
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+import map_mechanic_roller as mmr
+
+# 1. compute_safe_park_point 横向安全裕度 >= max(120, 0.5*card_w, 0.09*win_w)
+bounds = {"left": 0, "top": 0, "right": 1920, "bottom": 1080}
+narrow_card = {"x": 860, "y": 360, "width": 180, "height": 90}
+px, py = mmr.compute_safe_park_point(narrow_card, bounds)
+expected_margin = max(120, int(round(180 * 0.50)), int(round(1920 * 0.09)))
+assert narrow_card["x"] - px >= expected_margin, (px, narrow_card, expected_margin)
+
+# 2. 合成稀有黄卡 + 底部暗色地面 + 5 槽托盘（含悬停亮框与 6px 绿血条横穿混沌石）
+canvas = np.full((1080, 1920, 3), (38, 46, 54), dtype=np.uint8)
+# 标题栏 y=[320, 354], 正文 y=[354, 480], x=[760, 1050]
+canvas[320:354, 760:1050] = (20, 22, 26)
+canvas[320:323, 760:1050] = (55, 165, 200)
+canvas[351:354, 760:1050] = (55, 165, 200)
+canvas[324:351, 764:796] = (62, 168, 205)
+canvas[324:351, 1014:1046] = (62, 168, 205)
+canvas[330:345, 835:975] = (115, 238, 248)  # 亮黄稀有标题文字
+canvas[354:480, 760:1050] = (10, 10, 10)
+canvas[370:384, 830:980] = (232, 142, 142)  # 守卫行
+canvas[404:418, 795:1015] = (232, 142, 142) # 词缀 1
+canvas[430:444, 795:1015] = (232, 142, 142) # 词缀 2
+canvas[454:468, 795:1015] = (232, 142, 142) # 词缀 3 (last_text_y = 467, 底留白 12px)
+
+# 贴入官方 chaos 与 scouring 图标到 5 个通货槽，并在周边铺设 max_ch <= 20 暗色地面
+templates = dict((k, art) for k, _n, art in mmv.load_currency_templates())
+def paste_icon(dst, art, x, y, size=38, ring_bgr=(16, 16, 16)):
+    w = max(8, int(round(size * art.shape[1] / art.shape[0])))
+    scaled = cv2.resize(art, (w, size), interpolation=cv2.INTER_AREA)
+    pad = 6
+    dst[y - pad : y + size + pad, x - pad : x + w + pad] = ring_bgr
+    dst[y : y + size, x : x + w] = (14, 14, 14)
+    alpha = (scaled[:, :, 3:4].astype(np.float32) / 255.0)
+    roi = dst[y : y + size, x : x + w].astype(np.float32)
+    dst[y : y + size, x : x + w] = np.clip(roi * (1.0 - alpha) + scaled[:, :, :3].astype(np.float32) * alpha, 0, 255).astype(np.uint8)
+    return x, y, w, size
+
+# 2.1 暗色地面 + 5 槽防吞托盘（混合混沌/重铸/蓝改造/红瓦尔通货）
+dark_tray = canvas.copy()
+dark_tray[478:585, 720:1090] = (14, 16, 18)
+for idx, k in enumerate(["chaos", "scouring", "alteration", "vaal", "chaos"]):
+    paste_icon(dark_tray, templates[k], 776 + idx * 54, 490, size=38)
+loc_dark = mmv.locate_mechanic_card(dark_tray)
+assert loc_dark is not None, "暗底多槽卡片定位失败"
+assert loc_dark["bodyRegion"]["height"] <= 136, f"暗底/5槽把托盘吞进 bodyRegion: {loc_dark['bodyRegion']}"
+tr_d = loc_dark["trayRegion"]
+icons_dark = mmv.detect_currency_icons_in_tray(
+    dark_tray[tr_d["y"]:tr_d["y"]+tr_d["height"], tr_d["x"]:tr_d["x"]+tr_d["width"]],
+    frame_height=1080,
+)
+dark_keys = [i["key"] for i in icons_dark]
+assert dark_keys.count("chaos") >= 2 and "scouring" in dark_keys and "alteration" in dark_keys and "vaal" in dark_keys, icons_dark
+
+# 2.2 悬停亮框外圈 (灰度 ~ 96) 不误杀混沌石
+hover_img = canvas.copy()
+cx, cy, cw, ch = paste_icon(hover_img, templates["chaos"], 860, 490, size=38, ring_bgr=(78, 96, 114))
+paste_icon(hover_img, templates["scouring"], 922, 490, size=38, ring_bgr=(16, 16, 16))
+loc_h = mmv.locate_mechanic_card(hover_img)
+tr_h = loc_h["trayRegion"]
+icons_h = mmv.detect_currency_icons_in_tray(
+    hover_img[tr_h["y"]:tr_h["y"]+tr_h["height"], tr_h["x"]:tr_h["x"]+tr_h["width"]],
+    frame_height=1080,
+)
+assert "chaos" in [i["key"] for i in icons_h], f"悬停亮框误杀混沌石: {icons_h}"
+
+# 2.3 6px 绿色召唤物血条 (+1px 黑边) 横穿混沌石正中仍高置信检出
+bar_img = canvas.copy()
+cx, cy, cw, ch = paste_icon(bar_img, templates["chaos"], 860, 490, size=38)
+paste_icon(bar_img, templates["scouring"], 922, 490, size=38)
+mid_y = cy + ch // 2
+bar_img[mid_y - 4 : mid_y + 4, cx - 20 : cx + cw + 20] = (12, 18, 12)
+bar_img[mid_y - 3 : mid_y + 3, cx - 18 : cx + cw + 18] = (42, 168, 52)
+loc_b = mmv.locate_mechanic_card(bar_img)
+tr_b = loc_b["trayRegion"]
+icons_b = mmv.detect_currency_icons_in_tray(
+    bar_img[tr_b["y"]:tr_b["y"]+tr_b["height"], tr_b["x"]:tr_b["x"]+tr_b["width"]],
+    frame_height=1080,
+)
+chaos_hits = [i for i in icons_b if i["key"] == "chaos"]
+assert len(chaos_hits) == 1 and chaos_hits[0]["confidence"] >= 0.88, f"绿血条横穿漏检混沌石: {icons_b}"
+
+# 3. MapMechanicRollerSession: missing_currency 多帧防抖重试 + 移鼠避让 + 真缺停机 + 鉴定缓冲 + 丢卡全图回退
+orig_analyze = mmr.analyze_mechanic_frame
+try:
+    dummy_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    preset = {
+        "strategy": "chaos",
+        "targetGroups": [{"id": "g1", "name": "高生成率", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}]}],
+        "blacklist": [],
+    }
+    def cur(*keys):
+        return [{"key": k, "name": mmv.CURRENCY_DISPLAY_NAMES.get(k, k), "confidence": 0.96, "center": {"x": 880 + i * 50, "y": 510}} for i, k in enumerate(keys)]
+
+    # 3.1 首帧漏检混沌石（光标在卡片上）-> 自动移鼠至安全点重扫，第 2 帧恢复检出混沌石点击，第 3 帧达标停机！
+    cursor_state = {"pos": (880, 510)}
+    cursor_moves = []
+    clicks = []
+    step_a = {"n": 0}
+    def analyze_transient(_f, anchor=None, engine=None):
+        step_a["n"] += 1
+        if step_a["n"] == 1:
+            return {
+                "found": True, "cardRegion": {"x": 760, "y": 320, "width": 290, "height": 160},
+                "bodyRegion": {"x": 760, "y": 354, "width": 290, "height": 126},
+                "rarity": "rare", "unidentified": False, "corrupted": False,
+                "titleLines": ["野性根须"], "guardLines": [], "statusLines": [],
+                "affixLines": ["神圣动物生成率提高 20%"], "currencies": cur("scouring"), "currencyKeys": ["scouring"], "metrics": {},
+            }
+        if step_a["n"] == 2:
+            return {
+                "found": True, "cardRegion": {"x": 760, "y": 320, "width": 290, "height": 160},
+                "bodyRegion": {"x": 760, "y": 354, "width": 290, "height": 126},
+                "rarity": "rare", "unidentified": False, "corrupted": False,
+                "titleLines": ["野性根须"], "guardLines": [], "statusLines": [],
+                "affixLines": ["神圣动物生成率提高 20%"], "currencies": cur("chaos", "scouring"), "currencyKeys": ["chaos", "scouring"], "metrics": {},
+            }
+        return {
+            "found": True, "cardRegion": {"x": 760, "y": 320, "width": 290, "height": 160},
+            "bodyRegion": {"x": 760, "y": 354, "width": 290, "height": 126},
+            "rarity": "rare", "unidentified": False, "corrupted": False,
+            "titleLines": ["野性根须"], "guardLines": [], "statusLines": [],
+            "affixLines": ["神圣动物生成率提高 92%"], "currencies": cur("chaos", "scouring"), "currencyKeys": ["chaos", "scouring"], "metrics": {},
+        }
+    mmr.analyze_mechanic_frame = analyze_transient
+    sess_a = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "maxMissingCurrencyRounds": 3, "missingCurrencyRetryDelayMs": 15, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: cursor_state["pos"],
+        cursor_setter=lambda x, y: (cursor_state.__setitem__("pos", (x, y)), cursor_moves.append((x, y)), True)[2],
+        click_sender=lambda h, r: clicks.append(1) or True,
+        frame_capturer=lambda rect, grabber=None: dummy_frame,
+    )
+    res_a = sess_a.run_roll()
+    assert res_a["stopCode"] == "matched" and res_a["operations"] == 1 and len(clicks) == 1, (res_a, clicks)
+    assert len(cursor_moves) >= 1 and cursor_moves[0][0] < 760 - 120, f"首帧缺通货重试应先移鼠到卡片外安全点: {cursor_moves}"
+
+    # 3.2 连续 3 帧真缺混沌石 -> 复核满 3 次后以 missing_currency 正常停机
+    step_b = {"n": 0}
+    def analyze_truly_missing(_f, anchor=None, engine=None):
+        step_b["n"] += 1
+        return {
+            "found": True, "cardRegion": {"x": 760, "y": 320, "width": 290, "height": 160},
+            "bodyRegion": {"x": 760, "y": 354, "width": 290, "height": 126},
+            "rarity": "rare", "unidentified": False, "corrupted": False,
+            "titleLines": ["野性根须"], "guardLines": [], "statusLines": [],
+            "affixLines": ["神圣动物生成率提高 20%"], "currencies": cur("scouring"), "currencyKeys": ["scouring"], "metrics": {},
+        }
+    mmr.analyze_mechanic_frame = analyze_truly_missing
+    sess_b = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 80, "maxMissingCurrencyRounds": 3, "missingCurrencyRetryDelayMs": 15, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (400, 400),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: dummy_frame,
+    )
+    res_b = sess_b.run_roll()
+    assert res_b["stopCode"] == "missing_currency" and step_b["n"] == 3 and res_b["operations"] == 0, (res_b, step_b)
+
+    # 3.3 点击 wisdom 鉴定等待 >= 280ms 且 operations>=1 连续丢卡最后一次回退 anchor=None 全图定位找回卡片
+    step_c = {"n": 0}
+    sleep_calls = []
+    anchors_seen = []
+    def analyze_wisdom_then_expand(_f, anchor=None, engine=None):
+        anchors_seen.append(anchor)
+        step_c["n"] += 1
+        if step_c["n"] == 1:
+            return {
+                "found": True, "cardRegion": {"x": 860, "y": 360, "width": 180, "height": 90},
+                "bodyRegion": {"x": 860, "y": 394, "width": 180, "height": 56},
+                "rarity": "rare", "unidentified": True, "corrupted": False,
+                "titleLines": ["鲜活根须"], "guardLines": [], "statusLines": ["未鉴定"],
+                "affixLines": [], "currencies": cur("wisdom"), "currencyKeys": ["wisdom"], "metrics": {},
+            }
+        # 鉴定后局部锚点丢失，仅当 anchor is None 全图回退时找回
+        if anchor is not None:
+            return {"found": False, "metrics": {}}
+        return {
+            "found": True, "cardRegion": {"x": 760, "y": 300, "width": 310, "height": 180},
+            "bodyRegion": {"x": 760, "y": 354, "width": 310, "height": 126},
+            "rarity": "rare", "unidentified": False, "corrupted": False,
+            "titleLines": ["野性根须"], "guardLines": [], "statusLines": [],
+            "affixLines": ["神圣动物生成率提高 95%"], "currencies": cur("chaos", "scouring"), "currencyKeys": ["chaos", "scouring"], "metrics": {},
+        }
+    mmr.analyze_mechanic_frame = analyze_wisdom_then_expand
+    sess_c = mmr.MapMechanicRollerSession(
+        {"preset": preset, "playSoundOnStop": False, "operation_delay_ms": 1, "afterClickDelayMs": 120, "maxNotFoundRounds": 2, "fixed_timing": {"button_hold_ms": 1, "release_settle_ms": 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "ok", "PathOfExile.exe", bounds),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (880, 400),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: dummy_frame,
+    )
+    sess_c._interruptible_sleep = lambda sec: (sleep_calls.append(sec), (True, None, None))[1]
+    res_c = sess_c.run_roll()
+    assert res_c["stopCode"] == "matched" and res_c["operations"] == 1, res_c
+    assert sleep_calls and sleep_calls[0] >= 0.28, f"点击 wisdom 后等待缓冲应 >= 280ms: {sleep_calls}"
+    assert None in anchors_seen[1:], f"operations>=1 丢卡最后一次应回退 anchor=None 全图扫描: {anchors_seen}"
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+print("PY_RETRY_AND_TRAY_HARDENING_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonRetryAndTrayCheck], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_RETRY_AND_TRAY_HARDENING_OK')
+})
+
+test('MechanicFeedbackOverlayManager 无焦点穿透浮窗、MapMechanicRollerManager 停机反馈联动与生命周期清理', async () => {
+  const createdWindows = []
+  const timers = []
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = null
+      this.shownInactive = 0
+      this.hidden = 0
+      this.closed = false
+      this.alwaysOnTopCalls = []
+      this.ignoreMouseCalls = []
+      this.focusableCalls = []
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => this.sentMessages.push({ channel, payload })
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop(flag, level) { this.alwaysOnTopCalls.push([flag, level]) }
+    setFocusable(flag) { this.focusableCalls.push(flag) }
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
+    setContentProtection() {}
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) { this.bounds = b }
+    showInactive() { this.shownInactive += 1 }
+    hide() { this.hidden += 1 }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true; this.emit('closed') }
+  }
+
+  const fakeScreen = {
+    screenToDipRect: (_win, rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+  }
+
+  const bounds = mechanicFeedbackBounds({ left: 100, top: 40, right: 2020, bottom: 1120 }, fakeScreen, 'win32')
+  assert.deepEqual(bounds, { x: 790, y: 66, width: 540, height: 82 })
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: FakeBrowserWindow,
+    screenApi: fakeScreen,
+    resolveGameBounds: () => ({ left: 0, top: 0, right: 1920, bottom: 1080 }),
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeoutFn: handle => { if (handle) handle.cleared = true }
+  })
+
+  // 验证缺通货与达标横幅构造
+  const missingBanner = buildMechanicFeedbackBanner({
+    event: 'stopped',
+    lastStopCode: 'missing_currency',
+    lastStopReason: '缺少对应通货（混沌石）',
+    operations: 1
+  })
+  assert.equal(missingBanner.tone, 'alert')
+  assert.match(missingBanner.title, /缺少对应通货（混沌石）/)
+
+  const matchedBanner = buildMechanicFeedbackBanner({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已洗出目标词条',
+    operations: 7,
+    lastDecision: { matchedGroupName: '高生成率单核' }
+  })
+  assert.equal(matchedBanner.tone, 'matched')
+  assert.match(matchedBanner.title, /高生成率单核/)
+  assert.match(matchedBanner.title, /共 7 次/)
+
+  // 联动 MapMechanicRollerManager：started -> stopped(missing_currency) -> cleanup
+  const child = new EventEmitter()
+  child.pid = 8899
+  child.killed = false
+  child.exitCode = null
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = () => { child.killed = true }
+  const writtenCmds = []
+  child.stdin.on('data', chunk => {
+    for (const line of String(chunk).split('\n').filter(Boolean)) {
+      writtenCmds.push(JSON.parse(line))
+    }
+  })
+
+  const statusEvents = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: new AutomationLock(),
+    feedbackOverlay: overlay,
+    onStatus: payload => statusEvents.push(payload),
+    resolveScriptPath: () => path.join(ROOT, 'src/assets/scripts/map_mechanic_roller.py'),
+    spawnOperation: () => {
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return child
+    },
+    stopProcess: async () => { child.killed = true; child.exitCode = 0; return true }
+  })
+
+  const startRes = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+  assert.equal(startRes.success, true)
+  assert.ok(startRes.status.statusSeq >= 1)
+
+  child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+  child.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'missing_currency',
+    reason: '缺少对应通货（混沌石）',
+    operations: 1
+  })}\n`)
+
+  assert.equal(createdWindows.length, 1)
+  const win = createdWindows[0]
+  assert.equal(win.title, WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY)
+  assert.equal(win.options.focusable, false)
+  assert.equal(win.options.skipTaskbar, true)
+  assert.deepEqual(win.alwaysOnTopCalls[0], [true, 'screen-saver'])
+  assert.deepEqual(win.ignoreMouseCalls[0], [true, { forward: true }])
+  assert.equal(win.sentMessages.length, 2)
+  assert.equal(win.sentMessages[0].channel, MECHANIC_FEEDBACK_CHANNEL)
+  assert.equal(win.sentMessages[0].payload.tone, 'started')
+  assert.equal(win.sentMessages[1].payload.tone, 'alert')
+  assert.match(win.sentMessages[1].payload.title, /缺少对应通货（混沌石）/)
+
+  // 触发自动隐藏计时器
+  const activeTimer = timers.at(-1)
+  assert.equal(activeTimer.cleared, false)
+  activeTimer.fn()
+  assert.equal(win.hidden, 1)
+
+  // cleanup 时正确销毁窗口不留残留
+  await manager.cleanup()
+  assert.equal(win.closed, true)
+})
+
+test('mapMechanicRollerService 收到 stopped 弹对应提示且启动响应不覆盖先到达的 stopped 状态', async () => {
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+
+  // 1. resolveMechanicStopToast 映射校验
+  assert.equal(resolveMechanicStopToast({ lastStopCode: 'matched', lastStopReason: '已命中' }).type, 'success')
+  assert.equal(resolveMechanicStopToast({ lastStopCode: 'missing_currency', lastStopReason: '缺少对应通货（混沌石）' }).type, 'warning')
+  assert.equal(resolveMechanicStopToast({ lastStopCode: 'poe2_blocked', lastStopReason: 'PoE2 拦截' }).type, 'error')
+  assert.equal(resolveMechanicStopToast({ lastStopCode: 'user_stopped', lastStopReason: '已手动停止' }).type, 'info')
+
+  const toasts = []
+  const notifier = {
+    success: msg => toasts.push({ type: 'success', msg }),
+    warning: msg => toasts.push({ type: 'warning', msg }),
+    error: msg => toasts.push({ type: 'error', msg }),
+    info: msg => toasts.push({ type: 'info', msg })
+  }
+
+  let statusListener = null
+  let resolveStartIpc = null
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      onMechanicRollerStatus: cb => {
+        statusListener = cb
+        return () => { statusListener = null }
+      },
+      getMechanicRollerStatus: async () => null,
+      startMechanicRoller: () => new Promise(resolve => { resolveStartIpc = resolve }),
+      stopMechanicRoller: async () => ({ success: true, stopped: true })
+    },
+    getStore: () => store,
+    getSettings: () => ({ operationDelayMs: 40, fixedTiming: {} }),
+    canUseGameInput: () => true,
+    notifier
+  })
+
+  await controller.initMapMechanicRoller()
+  assert.equal(typeof statusListener, 'function')
+
+  // 2. 启动竞态复现：startMechanicRoller 尚未返回，stopped(missing_currency, statusSeq=3) 先到达
+  const startPromise = controller.startMapMechanicRoller()
+  statusListener({
+    event: 'stopped',
+    status: 'idle',
+    statusSeq: 3,
+    operations: 1,
+    lastStopCode: 'missing_currency',
+    lastStopReason: '缺少对应通货（混沌石）'
+  })
+
+  assert.equal(store.status, 'idle')
+  assert.equal(store.lastStopCode, 'missing_currency')
+  assert.equal(store.lastStopReason, '缺少对应通货（混沌石）')
+  assert.equal(toasts.length, 1)
+  assert.deepEqual(toasts[0], { type: 'warning', msg: '缺少对应通货（混沌石）' })
+
+  // 旧的 startMechanicRoller IPC 返回 status='starting', statusSeq=1，绝不能覆盖已停止状态或误弹“已启动”
+  resolveStartIpc({
+    success: true,
+    status: {
+      status: 'starting',
+      statusSeq: 1,
+      operations: 0,
+      lastStopCode: '',
+      lastStopReason: ''
+    }
+  })
+  await startPromise
+
+  assert.equal(store.status, 'idle')
+  assert.equal(store.lastStopCode, 'missing_currency')
+  assert.equal(store.lastStopReason, '缺少对应通货（混沌石）')
+  assert.equal(toasts.length, 1)
+
+  // 3. 达标停机事件弹出成功提示
+  statusListener({
+    event: 'stopped',
+    status: 'idle',
+    statusSeq: 6,
+    operations: 8,
+    lastStopCode: 'matched',
+    lastStopReason: '已洗出目标词条（命中组合「高生成率单核」）'
+  })
+  assert.equal(toasts.length, 2)
+  assert.equal(toasts[1].type, 'success')
+  assert.match(toasts[1].msg, /高生成率单核/)
+
+  // 4. 直接调用 notifyMechanicRollerStopped 也能正确分发
+  const manualToast = notifyMechanicRollerStopped({ lastStopCode: 'card_lost', lastStopReason: '卡片丢失' }, notifier)
+  assert.equal(manualToast.type, 'warning')
+  assert.equal(toasts.length, 3)
+
+  controller.disposeMapMechanicRoller()
 })

@@ -9,6 +9,7 @@ export const BUSINESS_OVERLAY_ROUTES = Object.freeze([
   '/loading-feedback-overlay',
   '/puzzle-overlay',
   '/chart-recognition-feedback',
+  '/mechanic-feedback-overlay',
   '/overlay',
   '/story-overlay',
   '/bag-stash-overlay',

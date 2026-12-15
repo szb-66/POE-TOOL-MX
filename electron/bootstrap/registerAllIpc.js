@@ -131,6 +131,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     windowClose: services.applicationTray,
     exitDiagnostics,
     loadingFeedback: services.loadingFeedback,
+    mechanicFeedbackOverlay: services.mechanicFeedbackOverlay,
     getMainWindow
   })
 }

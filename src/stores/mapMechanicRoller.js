@@ -39,6 +39,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const config = ref(initialLoaded.config)
   let usingUntouchedDefaults = !initialLoaded.fromStorage
   const status = ref('idle') // idle | starting | running | stopping
+  const lastStatusSeq = ref(0)
   const workerReady = ref(false)
   const operations = ref(0)
   const maxOperations = ref(config.value.maxOperations)
@@ -268,7 +269,12 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   }
 
   function applyStatus(payload = {}) {
-    if (!payload || typeof payload !== 'object') return
+    if (!payload || typeof payload !== 'object') return false
+    const incomingSeq = Number(payload.statusSeq)
+    if (payload.statusSeq !== undefined && Number.isFinite(incomingSeq)) {
+      if (incomingSeq < lastStatusSeq.value) return false
+      lastStatusSeq.value = incomingSeq
+    }
     if (typeof payload.status === 'string') status.value = payload.status
     if (typeof payload.workerReady === 'boolean') workerReady.value = payload.workerReady
     if (Number.isFinite(Number(payload.operations))) operations.value = Number(payload.operations)
@@ -289,6 +295,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       lastStopCode.value = ''
       lastStopReason.value = ''
     }
+    return true
   }
 
   function applyProbeResult(result = {}) {
@@ -304,6 +311,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   return {
     config,
     status,
+    lastStatusSeq,
     running,
     workerReady,
     operations,

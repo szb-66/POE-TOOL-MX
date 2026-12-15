@@ -620,6 +620,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('combat-mechanic-roll-status', listener)
     return () => ipcRenderer.removeListener('combat-mechanic-roll-status', listener)
   },
+  onMechanicRollerFeedbackUpdated: (callback) => {
+    const listener = (_event, data) => callback(data)
+    ipcRenderer.on('combat-mechanic-feedback-updated', listener)
+    return () => ipcRenderer.removeListener('combat-mechanic-feedback-updated', listener)
+  },
   onCombatStatus: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('combat-status', listener)

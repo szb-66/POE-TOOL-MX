@@ -466,6 +466,63 @@ def _scaled_currency_template(key: str, size: int, asset_dir_str: str | None = N
     return width, mask, gray_stats, bgr_stats
 
 
+@lru_cache(maxsize=4096)
+def _scaled_currency_template_planes(key: str, size: int, asset_dir_str: str | None = None):
+    art = next(item[2] for item in load_currency_templates(asset_dir_str) if item[0] == key)
+    width = max(8, int(round(size * art.shape[1] / art.shape[0])))
+    scaled = cv2.resize(art, (width, size), interpolation=cv2.INTER_AREA)
+    mask = np.float32(scaled[:, :, 3] > 175)
+    bgr = scaled[:, :, :3].astype(np.float32)
+    gray = cv2.cvtColor(scaled[:, :, :3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return width, mask, gray, bgr
+
+
+def _masked_ncc_with_image_valid(
+    plane: np.ndarray,
+    valid_img: np.ndarray,
+    tmpl_plane: np.ndarray,
+    mask: np.ndarray,
+    *,
+    min_valid_ratio: float = 0.55,
+) -> np.ndarray:
+    """在存在局部动态遮挡（如召唤物绿色血条横穿通货图标）时，计算交集掩膜 M∩V 上的精确零均值 NCC。"""
+    base_count = float(np.sum(mask))
+    out_h = plane.shape[0] - mask.shape[0] + 1
+    out_w = plane.shape[1] - mask.shape[1] + 1
+    if base_count < 24.0 or out_h <= 0 or out_w <= 0:
+        return np.zeros((max(0, out_h), max(0, out_w)), dtype=np.float32)
+
+    img_valid = plane * valid_img
+    img_valid_sq = img_valid * img_valid
+    tmpl_m = tmpl_plane * mask
+    tmpl_m_sq = tmpl_m * tmpl_m
+
+    counts = cv2.matchTemplate(valid_img, mask, cv2.TM_CCORR)
+    safe_counts = np.maximum(counts, 1.0)
+    sum_i = cv2.matchTemplate(img_valid, mask, cv2.TM_CCORR)
+    sum_i2 = cv2.matchTemplate(img_valid_sq, mask, cv2.TM_CCORR)
+    sum_t = cv2.matchTemplate(valid_img, tmpl_m, cv2.TM_CCORR)
+    sum_t2 = cv2.matchTemplate(valid_img, tmpl_m_sq, cv2.TM_CCORR)
+    sum_it = cv2.matchTemplate(img_valid, tmpl_m, cv2.TM_CCORR)
+
+    var_i = np.maximum(sum_i2 - (sum_i * sum_i) / safe_counts, 0.0)
+    var_t = np.maximum(sum_t2 - (sum_t * sum_t) / safe_counts, 0.0)
+    numerator = sum_it - (sum_i * sum_t) / safe_counts
+    denominator = np.sqrt(var_i * var_t)
+    min_count = max(24.0, base_count * float(min_valid_ratio))
+    valid = (
+        (counts >= min_count)
+        & (var_i > np.maximum(1.0, sum_i2 * 1e-6))
+        & (var_t > 1.0)
+        & (denominator > 1.0)
+    )
+    return np.clip(
+        np.divide(numerator, denominator, out=np.zeros_like(numerator), where=valid),
+        -1.0,
+        1.0,
+    )
+
+
 def _color_ncc_at(
     patch_bgr: np.ndarray,
     mask: np.ndarray,
@@ -482,8 +539,83 @@ def _color_ncc_at(
     return sum(scores) / len(scores) if scores else 0.0
 
 
-def _has_dark_currency_slot(tray_gray: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
-    """校验通货图标是否位于 PoE 深暗通货快捷按钮槽内，杜绝地面噪点误检。"""
+def _color_ncc_dynamic(
+    patch_bgr: np.ndarray,
+    valid_patch: np.ndarray,
+    tmpl_bgr: np.ndarray,
+    mask: np.ndarray,
+    *,
+    min_valid_ratio: float = 0.55,
+) -> float:
+    """在剔除动态遮挡（绿血条）后的有效交集掩膜上计算 BGR 三通道零均值 NCC 均值。"""
+    base_count = float(np.sum(mask))
+    eff_mask = mask * valid_patch
+    eff_count = float(np.sum(eff_mask))
+    if eff_count < max(24.0, base_count * float(min_valid_ratio)):
+        return 0.0
+    scores: list[float] = []
+    for c in range(3):
+        p = patch_bgr[:, :, c]
+        t = tmpl_bgr[:, :, c]
+        p_mean = float(np.sum(p * eff_mask)) / eff_count
+        t_mean = float(np.sum(t * eff_mask)) / eff_count
+        p_c = (p - p_mean) * eff_mask
+        t_c = (t - t_mean) * eff_mask
+        p_e = float(np.sum(p_c * p_c))
+        t_e = float(np.sum(t_c * t_c))
+        denom = math.sqrt(max(0.0, p_e * t_e))
+        if p_e <= 1.0 or t_e <= 1.0 or denom <= 1.0:
+            scores.append(0.0)
+        else:
+            scores.append(max(-1.0, min(1.0, float(np.sum(p_c * t_c)) / denom)))
+    return sum(scores) / len(scores) if scores else 0.0
+
+
+def _detect_tray_green_bar_occlusion(
+    tray_bgr: np.ndarray,
+    frame_height: int,
+) -> tuple[bool, np.ndarray]:
+    """检测通货托盘 ROI 内是否存在召唤物绿色血条（及紧贴黑边/护盾条）入侵并返回遮挡掩膜。"""
+    h, w = tray_bgr.shape[:2]
+    empty = np.zeros((h, w), dtype=bool)
+    if h < 12 or w < 20:
+        return False, empty
+
+    b = tray_bgr[:, :, 0].astype(np.int16)
+    g = tray_bgr[:, :, 1].astype(np.int16)
+    r = tray_bgr[:, :, 2].astype(np.int16)
+    # 召唤物绿色血条为水平连续的高纯度绿带，用水平开运算过滤孤立绿色反光噪点
+    green_raw = (g >= 85) & ((g - r) >= 22) & ((g - b) >= 12)
+    min_bar_w = max(12, int(round(frame_height * 0.013)))
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (min_bar_w, 2))
+    solid_green = cv2.morphologyEx(np.uint8(green_raw) * 255, cv2.MORPH_OPEN, k_open) > 0
+    if int(np.count_nonzero(solid_green)) < max(24, min_bar_w * 2):
+        return False, empty
+
+    # 仅保留紧贴绿血条上沿的浅青护盾条，并向四周扩展覆盖 1~2px 黑色血条描边与抗锯齿过渡像素
+    pad_y = max(2, int(round(frame_height * 0.0022)))
+    pad_x = max(2, int(round(frame_height * 0.0020)))
+    k_es = cv2.getStructuringElement(cv2.MORPH_RECT, (5, max(7, pad_y * 4 + 1)))
+    near_green = cv2.dilate(np.uint8(solid_green) * 255, k_es) > 0
+    cyan_es = near_green & (b >= 95) & (g >= 95) & ((g - r) >= 14) & (r <= 155)
+    core = solid_green | cyan_es
+    k_dil = cv2.getStructuringElement(cv2.MORPH_RECT, (pad_x * 2 + 1, pad_y * 2 + 1))
+    occlusion = cv2.dilate(np.uint8(core) * 255, k_dil) > 0
+    return True, occlusion
+
+
+def _has_dark_currency_slot(
+    tray_gray: np.ndarray,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    *,
+    combined: float = 0.0,
+    color_conf: float = 0.0,
+    occlusion_mask: np.ndarray | None = None,
+) -> bool:
+    """校验通货图标是否位于 PoE 通货快捷按钮槽内，兼顾防地面误检与悬停高亮框/光效容忍。"""
     th, tw = tray_gray.shape[:2]
     pad = max(3, int(round(min(w, h) * 0.16)))
     ox1 = max(0, x - pad)
@@ -494,11 +626,19 @@ def _has_dark_currency_slot(tray_gray: np.ndarray, x: int, y: int, w: int, h: in
     ring_mask[:, :] = True
     ix1, iy1 = x - ox1, y - oy1
     ring_mask[iy1 : iy1 + h, ix1 : ix1 + w] = False
+    if occlusion_mask is not None:
+        ring_mask &= ~occlusion_mask[oy1:oy2, ox1:ox2]
     ring_pixels = tray_gray[oy1:oy2, ox1:ox2][ring_mask]
     if ring_pixels.size < 12:
         return True
-    # 图标槽外圈是深灰/纯黑底框，50 分位亮度很低
-    return float(np.percentile(ring_pixels, 50)) <= 72.0
+    # 图标匹配置信度越高（如悬停金/白亮框、技能光效擦边导致外圈变亮但图标 NCC 极高），自适应放宽外圈亮度上限
+    if combined >= 0.92 and color_conf >= 0.86:
+        max_ring_luma = 155.0
+    elif combined >= 0.88 and color_conf >= 0.80:
+        max_ring_luma = 125.0
+    else:
+        max_ring_luma = 82.0
+    return float(np.percentile(ring_pixels, 50)) <= max_ring_luma
 
 
 def detect_currency_icons_in_tray(
@@ -520,6 +660,8 @@ def detect_currency_icons_in_tray(
         return []
     gray_sq = gray * gray
     bgr_f = tray_bgr.astype(np.float32)
+    has_occlusion, occlusion_mask = _detect_tray_green_bar_occlusion(tray_bgr, frame_height)
+    valid_img = np.float32(~occlusion_mask) if has_occlusion else None
 
     # PoE 地图交互卡片下方快捷通货图标高度约占画面高度的 0.032 ~ 0.039（1080p: ~34-40px, 4K: ~68-78px）
     expected = max(20, int(round(frame_height * 0.0355)))
@@ -543,10 +685,16 @@ def detect_currency_icons_in_tray(
             tw = max(8, int(round(size * art.shape[1] / art.shape[0])))
             if tw >= width or size >= height:
                 continue
-            tw, mask, gray_stats, _ = _scaled_currency_template(key, size, asset_dir_str)
-            if int(np.count_nonzero(mask)) < 40:
-                continue
-            score_map = _masked_ncc_single(gray, gray_sq, mask, gray_stats)
+            if has_occlusion and valid_img is not None:
+                tw, mask, tmpl_gray, _ = _scaled_currency_template_planes(key, size, asset_dir_str)
+                if int(np.count_nonzero(mask)) < 40:
+                    continue
+                score_map = _masked_ncc_with_image_valid(gray, valid_img, tmpl_gray, mask, min_valid_ratio=0.55)
+            else:
+                tw, mask, gray_stats, _ = _scaled_currency_template(key, size, asset_dir_str)
+                if int(np.count_nonzero(mask)) < 40:
+                    continue
+                score_map = _masked_ncc_single(gray, gray_sq, mask, gray_stats)
             for _ in range(8):
                 _, peak, _, (px, py) = cv2.minMaxLoc(score_map)
                 if peak < 0.70:
@@ -557,39 +705,69 @@ def detect_currency_icons_in_tray(
                 bottom = min(height, py + size + 7)
                 local_gray = gray[top:bottom, left:right]
                 local_sq = gray_sq[top:bottom, left:right]
+                local_valid = valid_img[top:bottom, left:right] if (has_occlusion and valid_img is not None) else None
                 best_fine = None
                 fine_lo = max(min_size, size - coarse_step)
                 fine_hi = min(max_size, size + coarse_step)
                 for fine_size in range(fine_lo, fine_hi + 1):
-                    fw, fmask, fg_stats, fbgr_stats = _scaled_currency_template(key, fine_size, asset_dir_str)
-                    if fw > local_gray.shape[1] or fine_size > local_gray.shape[0]:
-                        continue
-                    fine_map = _masked_ncc_single(local_gray, local_sq, fmask, fg_stats)
-                    _, gray_conf, _, (fx, fy) = cv2.minMaxLoc(fine_map)
-                    if gray_conf < 0.84:
-                        continue
-                    rx = left + fx
-                    ry = top + fy
-                    if not _has_dark_currency_slot(gray, rx, ry, fw, fine_size):
-                        continue
-                    patch_bgr = bgr_f[ry : ry + fine_size, rx : rx + fw]
-                    color_conf = _color_ncc_at(patch_bgr, fmask, fbgr_stats)
+                    if has_occlusion and local_valid is not None:
+                        fw, fmask, ft_gray, ft_bgr = _scaled_currency_template_planes(key, fine_size, asset_dir_str)
+                        if fw > local_gray.shape[1] or fine_size > local_gray.shape[0]:
+                            continue
+                        fine_map = _masked_ncc_with_image_valid(
+                            local_gray, local_valid, ft_gray, fmask, min_valid_ratio=0.55
+                        )
+                        _, gray_conf, _, (fx, fy) = cv2.minMaxLoc(fine_map)
+                        if gray_conf < 0.84:
+                            continue
+                        rx = left + fx
+                        ry = top + fy
+                        patch_bgr = bgr_f[ry : ry + fine_size, rx : rx + fw]
+                        patch_valid = valid_img[ry : ry + fine_size, rx : rx + fw]
+                        color_conf = _color_ncc_dynamic(
+                            patch_bgr, patch_valid, ft_bgr, fmask, min_valid_ratio=0.55
+                        )
+                    else:
+                        fw, fmask, fg_stats, fbgr_stats = _scaled_currency_template(key, fine_size, asset_dir_str)
+                        if fw > local_gray.shape[1] or fine_size > local_gray.shape[0]:
+                            continue
+                        fine_map = _masked_ncc_single(local_gray, local_sq, fmask, fg_stats)
+                        _, gray_conf, _, (fx, fy) = cv2.minMaxLoc(fine_map)
+                        if gray_conf < 0.84:
+                            continue
+                        rx = left + fx
+                        ry = top + fy
+                        patch_bgr = bgr_f[ry : ry + fine_size, rx : rx + fw]
+                        color_conf = _color_ncc_at(patch_bgr, fmask, fbgr_stats)
+
                     combined = 0.55 * float(gray_conf) + 0.45 * float(color_conf)
-                    if combined >= 0.85 and color_conf >= 0.78:
-                        if best_fine is None or combined > best_fine["confidence"]:
-                            best_fine = {
-                                "key": key,
-                                "name": name,
-                                "confidence": round(combined, 4),
-                                "grayConfidence": round(float(gray_conf), 4),
-                                "colorConfidence": round(float(color_conf), 4),
-                                "region": {
-                                    "x": int(rx),
-                                    "y": int(ry),
-                                    "width": int(fw),
-                                    "height": int(fine_size),
-                                },
-                            }
+                    if combined < 0.85 or color_conf < 0.78:
+                        continue
+                    if not _has_dark_currency_slot(
+                        gray,
+                        rx,
+                        ry,
+                        fw,
+                        fine_size,
+                        combined=combined,
+                        color_conf=color_conf,
+                        occlusion_mask=occlusion_mask if has_occlusion else None,
+                    ):
+                        continue
+                    if best_fine is None or combined > best_fine["confidence"]:
+                        best_fine = {
+                            "key": key,
+                            "name": name,
+                            "confidence": round(combined, 4),
+                            "grayConfidence": round(float(gray_conf), 4),
+                            "colorConfidence": round(float(color_conf), 4),
+                            "region": {
+                                "x": int(rx),
+                                "y": int(ry),
+                                "width": int(fw),
+                                "height": int(fine_size),
+                            },
+                        }
                 if best_fine is not None:
                     found_local.append(best_fine)
                 score_map[
@@ -1085,7 +1263,8 @@ def _extract_body_box(
     # 纯黑正文盒像素（严格 <= 38，排除较亮的标题栏外框与场景背景；兼容正文内被绿/青血条横穿及密集蓝字过渡像素）
     dark_strict = max_ch <= 38
     body_pix = dark_strict | text_union | blue_halo | bar_dil
-    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(19, roi.shape[1] // 9), 1))
+    h_kernel_w = min(max(24, int(round(img_w * 0.018))), max(19, roi.shape[1] // 9))
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_kernel_w, 1))
     filled = cv2.morphologyEx(np.uint8(body_pix) * 255, cv2.MORPH_CLOSE, h_kernel) > 0
 
     min_valid_w = max(90, int(round(img_w * 0.10)))
@@ -1112,12 +1291,30 @@ def _extract_body_box(
     if len(valid_rows) < 14:
         return None
 
-    # 正文盒宽度在绝大多数行里高度一致：寻找出现频次最高的宽度簇（±6px），抗侧边血条粘连
+    # 正文盒宽度在绝大多数行里高度一致：优先在包含正文蓝/红字的垂直带内寻找出现频次最高的宽度簇（±6px），
+    # 避免暗色地面或宽托盘在正文下方形成更长暗带把宽度簇拉偏。
+    roi_text_rows = np.flatnonzero(np.count_nonzero(text_union, axis=1) >= 3)
+    cluster_pool = valid_rows
+    if roi_text_rows.size > 0:
+        band_pad = max(20, int(round(img_h * 0.024)))
+        t_lo = max(0, int(roi_text_rows[0]) - band_pad)
+        t_hi = min(filled.shape[0] - 1, int(roi_text_rows[-1]) + band_pad)
+        text_band_rows = [row for row in valid_rows if t_lo <= row[0] <= t_hi]
+        if len(text_band_rows) >= 14:
+            cluster_pool = text_band_rows
+
     best_cluster: list[tuple[int, int, int, int]] = []
-    for _idx, _s, _e, cand_w in valid_rows:
-        cluster = [row for row in valid_rows if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
+    for _idx, _s, _e, cand_w in cluster_pool:
+        cluster = [row for row in cluster_pool if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
         if len(cluster) > len(best_cluster):
             best_cluster = cluster
+
+    if len(best_cluster) < 14 and cluster_pool is not valid_rows:
+        best_cluster = []
+        for _idx, _s, _e, cand_w in valid_rows:
+            cluster = [row for row in valid_rows if abs(row[3] - cand_w) <= max(6, int(round(cand_w * 0.035)))]
+            if len(cluster) > len(best_cluster):
+                best_cluster = cluster
 
     if len(best_cluster) < 14:
         return None
@@ -1202,6 +1399,75 @@ def _extract_body_box(
                         best_drop = drop
                         best_split = cand_y
                 st = best_split
+
+    # 精修正文盒底边 sb：杜绝暗色地面（max_ch<=25）或 4~5 槽宽通货托盘因底部仅 3px 间隙被吞进 bodyRegion！
+    # PoE 地图交互卡片正文最后一行蓝/红字下方固定为一段 ~0.008H~0.012H 的纯黑底留白，随后即卡片底边框与通货托盘。
+    # 注意：通货图标自身可能含少量偏蓝/红像素（如改造/增幅/蜕变/瓦尔/重铸），但图标行必然伴随大面积非蓝红金属高光像素，
+    # 而正文词缀行位于纯黑底上非蓝红亮像素极少，因此先剔除托盘图标块后再定位正文末行。
+    bot_pad_x = max(3, int(round((sr - sl) * 0.03)))
+    bot_inner_l = sl + bot_pad_x
+    bot_inner_r = max(bot_inner_l + 4, sr - bot_pad_x)
+    non_text_bright = (max_ch >= 55) & (~text_union) & (~blue_halo) & (~bar_dil)
+    bot_text_counts = np.count_nonzero(text_union[st:sb, bot_inner_l:bot_inner_r], axis=1)
+    bot_nt_bright = np.mean(non_text_bright[st:sb, bot_inner_l:bot_inner_r], axis=1)
+    bot_text_rows = np.flatnonzero((bot_text_counts >= 3) & (bot_nt_bright < 0.08))
+    if bot_text_rows.size > 0:
+        # 将正文文本行按较大空白间隙分组；若尾段与正文隔开且紧邻通货金属/彩色亮斑块（>=6 行 non_text_bright>=0.08），判为托盘图标剔除
+        tray_gap_min = max(12, int(round(img_h * 0.013)))
+        text_groups: list[list[int]] = []
+        for off in bot_text_rows:
+            off_i = int(off)
+            if text_groups and off_i - text_groups[-1][-1] <= tray_gap_min:
+                text_groups[-1].append(off_i)
+            else:
+                text_groups.append([off_i])
+        while len(text_groups) > 1:
+            tail = text_groups[-1]
+            win_s = max(0, tail[0] - 4)
+            win_e = min(len(bot_nt_bright), tail[-1] + max(18, int(round(img_h * 0.020))))
+            tail_text_px = int(np.sum(bot_text_counts[tail[0] : tail[-1] + 1]))
+            tail_nt_px = int(np.count_nonzero(non_text_bright[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
+            icon_bright_rows = int(np.count_nonzero(bot_nt_bright[win_s:win_e] >= 0.10))
+            win_bar_ratio = float(np.mean(bar_dil[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
+            if icon_bright_rows >= 8 and tail_nt_px >= max(120, tail_text_px * 2) and win_bar_ratio < 0.08:
+                text_groups.pop()
+            else:
+                break
+        last_text_y = st + int(text_groups[-1][-1])
+        # 若最后一行词缀底部紧贴绿/青血条，将有效正文末行顺延覆盖该连续血条，防止裁切残字
+        last_content_y = last_text_y
+        max_bar_ext = max(8, int(round(img_h * 0.008)))
+        bar_gap = 0
+        for check_y in range(last_text_y + 1, min(sb, last_text_y + 1 + max_bar_ext)):
+            if float(np.mean(health_bar_pix[check_y, bot_inner_l:bot_inner_r])) >= 0.06:
+                last_content_y = check_y
+                bar_gap = 0
+            else:
+                bar_gap += 1
+                if bar_gap >= 2:
+                    break
+
+        min_bot_pad = max(6, int(round(img_h * 0.006)))
+        ideal_bot_pad = max(11, int(round(img_h * 0.011)))
+        max_bot_pad = max(17, int(round(img_h * 0.018)))
+        if sb > last_content_y + max_bot_pad:
+            scan_start = min(sb, last_content_y + min_bot_pad)
+            scan_end = min(sb, last_content_y + max_bot_pad)
+            found_border_y: int | None = None
+            for cand_y in range(scan_start, scan_end + 1):
+                if cand_y >= roi.shape[0]:
+                    break
+                row_vals = max_ch[cand_y, sl:sr]
+                dark_cov = float(np.mean(row_vals <= 38))
+                p90 = float(np.percentile(row_vals, 90))
+                if dark_cov < 0.80 or p90 >= 48.0:
+                    found_border_y = min(sb, cand_y + 1)
+                    break
+            if found_border_y is not None:
+                sb = found_border_y
+            else:
+                # 卡片下方紧贴纯暗地面时无明显亮边框，按 PoE 卡片标准底留白收敛，确保下方通货托盘完整留在 trayRegion
+                sb = min(sb, last_content_y + ideal_bot_pad)
 
     # 裁剪底部可能粘连的纯绿掉落物标签或非暗底行
     while sb - st > 20 and float(np.mean(real_body[sb - 1, sl:sr])) < 0.45:
@@ -1400,8 +1666,8 @@ def locate_mechanic_card(
     tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
     tray_x1 = max(0, x1 - tray_pad_x)
     tray_x2 = min(full_w, x2 + tray_pad_x)
-    tray_y1 = max(0, y2 - max(3, int(round(full_h * 0.004))))
-    tray_y2 = min(full_h, y2 + int(round(full_h * 0.088)))
+    tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
+    tray_y2 = min(full_h, y2 + int(round(full_h * 0.092)))
     tray_region = {
         "x": tray_x1,
         "y": tray_y1,

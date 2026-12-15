@@ -87,7 +87,7 @@ def compute_safe_park_point(
     card_region: dict[str, int],
     window_bounds: dict[str, int],
 ) -> tuple[int, int]:
-    """计算卡片外的安全鼠标停泊点，避免停留在通货图标上弹出 Tooltip 遮挡卡片。"""
+    """计算卡片外的安全鼠标停泊点，预留充足横向裕度以兼容未鉴定窄卡展开变宽并避免 Tooltip 遮挡。"""
     win_l = int(window_bounds["left"])
     win_t = int(window_bounds["top"])
     win_r = int(window_bounds["right"])
@@ -101,13 +101,13 @@ def compute_safe_park_point(
     card_w = int(card_region["width"])
     card_h = int(card_region["height"])
 
-    margin_x = max(72, int(round(card_w * 0.42)))
-    safe_min_x = win_l + int(round(win_w * 0.08))
-    safe_max_x = win_l + int(round(win_w * 0.80))
+    margin_x = max(120, int(round(card_w * 0.50)), int(round(win_w * 0.09)))
+    safe_min_x = win_l + int(round(win_w * 0.06))
+    safe_max_x = win_l + int(round(win_w * 0.84))
     safe_min_y = win_t + int(round(win_h * 0.16))
     safe_max_y = win_t + int(round(win_h * 0.72))
 
-    # 优先停在卡片左侧外缘；若左侧贴边则停在右侧外缘
+    # 优先停在卡片左侧外缘；若左侧贴边则停在右侧外缘；两端均受限时择距卡片中心更远一侧
     left_candidate = card_abs_l - margin_x
     right_candidate = card_abs_l + card_w + margin_x
     if left_candidate >= safe_min_x:
@@ -115,10 +115,33 @@ def compute_safe_park_point(
     elif right_candidate <= safe_max_x:
         park_x = right_candidate
     else:
-        park_x = max(safe_min_x, min(safe_max_x, win_l + win_w // 2))
+        card_center_x = card_abs_l + card_w / 2.0
+        park_x = safe_min_x if abs(safe_min_x - card_center_x) >= abs(safe_max_x - card_center_x) else safe_max_x
 
     park_y = max(safe_min_y, min(safe_max_y, card_abs_t + card_h // 2))
     return int(park_x), int(park_y)
+
+
+def _is_cursor_near_card_or_tray(
+    cursor: tuple[int, int] | None,
+    card_region: dict[str, int] | None,
+    window_bounds: dict[str, int],
+) -> bool:
+    """判断鼠标当前是否位于卡片正文或下方通货托盘附近（可能带来指针/悬停亮框/Tooltip 遮挡）。"""
+    if cursor is None or not card_region:
+        return False
+    win_l = int(window_bounds["left"])
+    win_t = int(window_bounds["top"])
+    win_h = max(1, int(window_bounds["bottom"]) - win_t)
+    cx, cy = int(cursor[0]), int(cursor[1])
+    pad_x = max(72, int(round(int(card_region["width"]) * 0.25)))
+    pad_top = max(48, int(round(win_h * 0.045)))
+    pad_bottom = max(110, int(round(win_h * 0.12)))
+    left = win_l + int(card_region["x"]) - pad_x
+    right = win_l + int(card_region["x"]) + int(card_region["width"]) + pad_x
+    top = win_t + int(card_region["y"]) - pad_top
+    bottom = win_t + int(card_region["y"]) + int(card_region["height"]) + pad_bottom
+    return left <= cx <= right and top <= cy <= bottom
 
 
 def _send_left_click(hold_seconds: float, release_settle_seconds: float) -> bool:
@@ -162,6 +185,7 @@ def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
         "action": decision.get("action"),
         "stop": bool(decision.get("stop")),
         "stopCode": decision.get("stopCode") or "",
+        "missingCurrency": decision.get("missingCurrency") or "",
         "postMatchAction": bool(decision.get("postMatchAction")),
         "stopAfterClick": bool(decision.get("stopAfterClick")),
         "currency": decision.get("currency") or "",
@@ -237,6 +261,14 @@ class MapMechanicRollerSession:
         self.mouse_move_threshold_px = max(12.0, float(self.config.get("mouseMoveThresholdPx", 28) or 28))
         self.after_click_delay_ms = max(80, min(1500, int(self.config.get("afterClickDelayMs", 190) or 190)))
         self.max_not_found_rounds = max(1, min(10, int(self.config.get("maxNotFoundRounds", 3) or 3)))
+        self.max_missing_currency_rounds = max(1, min(10, int(self.config.get("maxMissingCurrencyRounds", 3) or 3)))
+        default_missing_retry_ms = max(180, min(240, self.after_click_delay_ms))
+        raw_retry_ms = self.config.get("missingCurrencyRetryDelayMs")
+        self.missing_currency_retry_delay_ms = (
+            max(10, min(1000, int(raw_retry_ms)))
+            if raw_retry_ms is not None
+            else default_missing_retry_ms
+        )
         self.max_stagnant_rounds = max(2, min(10, int(self.config.get("maxStagnantRounds", 4) or 4)))
         self.play_sound = bool(self.config.get("playSoundOnStop", True))
 
@@ -342,9 +374,11 @@ class MapMechanicRollerSession:
         engine = self.engine if self.engine is not None else get_ocr_engine()
 
         not_found_streak = 0
+        missing_currency_streak = 0
         stagnant_streak = 0
         last_signature = ""
         last_observation: dict[str, Any] | None = None
+        last_decision: dict[str, Any] | None = None
         stop_code = "user_stopped"
         stop_reason = "已停止"
 
@@ -362,8 +396,10 @@ class MapMechanicRollerSession:
 
                     frame = self._capture_window_frame(bounds, grabber=grabber)
                     obs = analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
-                    if not obs.get("found") and self.operations == 0 and anchor is not None:
-                        # 首帧若鼠标稍偏离卡片，允许放宽至全图定位一次（仍严格排除右上 HUD）
+                    if not obs.get("found") and anchor is not None and (
+                        self.operations == 0 or not_found_streak >= self.max_not_found_rounds - 1
+                    ):
+                        # 首帧光标略偏或连续丢卡最后一次重试时回退全图定位（仍严格排除右上 HUD），防止鉴定后卡片伸缩跟丢
                         obs = analyze_mechanic_frame(frame, anchor=None, engine=engine)
 
                     if not obs.get("found"):
@@ -390,6 +426,52 @@ class MapMechanicRollerSession:
                     anchor = (cr["x"] + cr["width"] / 2.0, cr["y"] + cr["height"] / 2.0)
                     last_observation = _compact_observation_for_event(obs)
 
+                    decision = decide_next_action(obs, self.preset)
+                    compact_decision = _compact_decision_for_event(decision)
+                    last_decision = compact_decision
+
+                    # 缺少通货采用多帧防抖复核：先安全移鼠排除光标/悬停框/Tooltip 遮挡，连续多轮确认缺失才停机
+                    if decision.get("stop") and decision.get("stopCode") == "missing_currency":
+                        missing_currency_streak += 1
+                        if missing_currency_streak < self.max_missing_currency_rounds:
+                            current_cursor = self.cursor_getter()
+                            if (self.operations == 0 and missing_currency_streak == 1) or _is_cursor_near_card_or_tray(
+                                current_cursor, cr, bounds
+                            ):
+                                park_x, park_y = compute_safe_park_point(cr, bounds)
+                                self._move_cursor_programmatically(park_x, park_y)
+                            self.emit(
+                                "progress",
+                                operations=self.operations,
+                                maxOperations=self.max_operations,
+                                observation=last_observation,
+                                decision=compact_decision,
+                                message=(
+                                    f"{decision.get('reason') or '暂未检测到目标通货'}，"
+                                    f"正在复核（第 {missing_currency_streak}/{self.max_missing_currency_rounds} 次）"
+                                ),
+                            )
+                            slept_ok, s_code, s_msg = self._interruptible_sleep(
+                                self.missing_currency_retry_delay_ms / 1000.0
+                            )
+                            if not slept_ok:
+                                stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
+                                break
+                            continue
+
+                        self.emit(
+                            "progress",
+                            operations=self.operations,
+                            maxOperations=self.max_operations,
+                            observation=last_observation,
+                            decision=compact_decision,
+                        )
+                        stop_code = "missing_currency"
+                        stop_reason = str(decision.get("reason") or "缺少对应通货")
+                        break
+
+                    missing_currency_streak = 0
+
                     # 若已点击过通货，检查卡片内容是否实际发生了变化
                     sig = _observation_signature(obs, frame)
                     if self.operations > 0 and sig == last_signature:
@@ -402,8 +484,6 @@ class MapMechanicRollerSession:
                         stagnant_streak = 0
                     last_signature = sig
 
-                    decision = decide_next_action(obs, self.preset)
-                    compact_decision = _compact_decision_for_event(decision)
                     self.emit(
                         "progress",
                         operations=self.operations,
@@ -541,7 +621,10 @@ class MapMechanicRollerSession:
                         break
 
                     # 3. 等待画面刷新稳定，期间持续监控急停、失焦和用户移鼠
-                    slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+                    # 知识卷轴鉴定后卡片会从矮变高并切换通货栏，给予不低于 280ms 重绘缓冲
+                    clicked_currency = str(decision.get("currency") or "").strip().lower()
+                    wait_ms = max(self.after_click_delay_ms, 280) if clicked_currency == "wisdom" else self.after_click_delay_ms
+                    slept_ok, s_code, s_msg = self._interruptible_sleep(wait_ms / 1000.0)
                     if not slept_ok:
                         stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
                         break
@@ -560,6 +643,7 @@ class MapMechanicRollerSession:
             operations=self.operations,
             maxOperations=self.max_operations,
             observation=last_observation,
+            decision=last_decision,
         )
         return {
             "success": stop_code in ("matched", "user_stopped"),

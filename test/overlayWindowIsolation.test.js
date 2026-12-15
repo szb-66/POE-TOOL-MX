@@ -19,6 +19,7 @@ import { createDebugOverlayController } from '../electron/modules/window/debugOv
 import { createScreenPickerController } from '../electron/modules/window/screenPicker.js'
 import { LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
 import { RecognitionFeedbackOverlayManager } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
+import { MechanicFeedbackOverlayManager } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import { SanctumOverlay } from '../electron/modules/sanctum/overlay.js'
 import { SanctumControlOverlay } from '../electron/modules/sanctum/controlOverlay.js'
 import { PoeCnAuthService } from '../electron/modules/chaosRecipe/auth.js'
@@ -283,6 +284,19 @@ test('主窗口与全部窗口控制器均按规范设置标题、工具窗样�
           BrowserWindowClass: FakeBrowserWindow,
           screenApi: screen,
           title: WINDOW_TITLES.FAUSTUS_FEEDBACK_OVERLAY
+        })
+        mgr.prime()
+        mgr.close()
+      }
+    },
+    {
+      name: 'mechanicFeedback',
+      expectedTitle: WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY,
+      run(FakeBrowserWindow) {
+        const mgr = new MechanicFeedbackOverlayManager({
+          BrowserWindowClass: FakeBrowserWindow,
+          screenApi: screen,
+          platform: 'win32'
         })
         mgr.prime()
         mgr.close()

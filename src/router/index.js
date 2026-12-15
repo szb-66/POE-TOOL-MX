@@ -111,6 +111,12 @@ const routes = [
     meta: { noLayout: true }
   },
   {
+    path: '/mechanic-feedback-overlay',
+    name: 'MechanicFeedbackOverlay',
+    component: () => import('../domains/combat/MechanicFeedbackOverlayView.vue'),
+    meta: { noLayout: true }
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: pageLoaders['/settings']

@@ -349,7 +349,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -361,6 +361,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     ? new MapMechanicRollerManager({
         python,
         automationLock,
+        feedbackOverlay: mechanicFeedbackOverlay,
         onStatus: payload => {
           const mainWindow = window?.getMainWindow?.()
           if (mainWindow && !mainWindow.isDestroyed()) {

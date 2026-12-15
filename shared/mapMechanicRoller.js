@@ -317,6 +317,7 @@ export function createDefaultMechanicRollerConfig(languageOrServerOrOptions = 'c
     mouseMoveThresholdPx: 28,
     afterClickDelayMs: 190,
     maxNotFoundRounds: 3,
+    maxMissingCurrencyRounds: 3,
     maxStagnantRounds: 4,
     playSoundOnStop: true,
     presets
@@ -441,6 +442,7 @@ export function normalizeMechanicRollerConfig(raw = {}, languageOrServerOrOption
     mouseMoveThresholdPx: clampInteger(raw?.mouseMoveThresholdPx, defaults.mouseMoveThresholdPx, 12, 200),
     afterClickDelayMs: clampInteger(raw?.afterClickDelayMs, defaults.afterClickDelayMs, 80, 1500),
     maxNotFoundRounds: clampInteger(raw?.maxNotFoundRounds, defaults.maxNotFoundRounds, 1, 10),
+    maxMissingCurrencyRounds: clampInteger(raw?.maxMissingCurrencyRounds, defaults.maxMissingCurrencyRounds, 1, 10),
     maxStagnantRounds: clampInteger(raw?.maxStagnantRounds, defaults.maxStagnantRounds, 2, 10),
     playSoundOnStop: raw?.playSoundOnStop === undefined ? defaults.playSoundOnStop : Boolean(raw.playSoundOnStop),
     presets

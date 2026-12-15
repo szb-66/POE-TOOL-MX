@@ -890,6 +890,7 @@ const mockApi = {
     probeMechanicRoller: () => Promise.resolve({ success: false, error: '单次识别仅支持 Electron 桌面客户端' }),
     getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, operations: 0, maxOperations: 100 }),
     onMechanicRollerStatus: () => () => {},
+    onMechanicRollerFeedbackUpdated: () => () => {},
     onStatus: () => () => {}
   },
   storyOverlay: {
@@ -1358,6 +1359,7 @@ export const electronApi = isElectron ? {
     probeMechanicRoller: (payload) => window.electronAPI.probeMechanicRoller?.(craftingIpcPayload(payload)),
     getMechanicRollerStatus: () => window.electronAPI.getMechanicRollerStatus?.(),
     onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
+    onMechanicRollerFeedbackUpdated: (callback) => window.electronAPI.onMechanicRollerFeedbackUpdated?.(callback) || (() => {}),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },
 

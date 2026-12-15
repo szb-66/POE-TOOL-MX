@@ -101,6 +101,7 @@ import { DailyUsageService } from '../modules/dailyUsage/service.js'
 import { PresenceService } from '../modules/presence/service.js'
 import { LoadingFeedbackCoordinator } from '../modules/loadingFeedback/coordinator.js'
 import { LoadingFeedbackOverlayManager } from '../modules/loadingFeedback/overlay.js'
+import { MechanicFeedbackOverlayManager } from '../modules/combat/mechanicFeedbackOverlay.js'
 import { LOADING_FEEDBACK_CHANNEL } from '../../shared/loadingFeedback.js'
 import {
   configureElevatedAutomation,
@@ -191,6 +192,7 @@ export async function createServices({
     presenceService: null,
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
+    mechanicFeedbackOverlay: null,
     chaosAuth: null,
     chaosStashClient: null,
     pobExport: null,
@@ -452,6 +454,11 @@ export async function createServices({
     title: WINDOW_TITLES.FAUSTUS_FEEDBACK_OVERLAY
   })
   container.loadingFeedbackOverlay = new LoadingFeedbackOverlayManager({ BrowserWindowClass: BrowserWindow, screenApi: screen })
+  container.mechanicFeedbackOverlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: BrowserWindow,
+    screenApi: screen,
+    resolveGameBounds: () => container.lastGameWindowBounds
+  })
   container.loadingFeedback = new LoadingFeedbackCoordinator({
     publishApp: snapshot => {
       const main = getMainWindow()
