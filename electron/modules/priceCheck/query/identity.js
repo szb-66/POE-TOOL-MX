@@ -1,9 +1,41 @@
 import { resolveCatalogStat } from '../catalogCore.js'
+import { stripItemNameDecorations } from '../../../../shared/itemNameDecoration.js'
 import { resolvePriceCheckCategory } from '../../../../shared/priceCheckMetadata.js'
 import { safeUniqueItemImageId, uniqueItemImageUrl } from '../uniqueItemSnapshotCore.js'
 import { MERCENARY_WARRANT_DISCRIMINATOR, safeQueryIdentityText, safeText } from './constants.js'
 
 const catalogQueryIdentityIndexes = new WeakMap()
+const catalogUniqueNameBucketIndexes = new WeakMap()
+
+function getCatalogUniqueNameBuckets(catalog) {
+  const items = Array.isArray(catalog?.items) ? catalog.items : []
+  if (!catalog || typeof catalog !== 'object' || !items.length) return new Map()
+  const cached = catalogUniqueNameBucketIndexes.get(catalog)
+  if (cached && cached.itemsRef === items && cached.itemsLength === items.length) {
+    return cached.buckets
+  }
+  const buckets = new Map()
+  for (const entry of items) {
+    if (entry?.unique !== true) continue
+    const baseType = safeText(entry.baseType || entry.type)
+    const name = safeText(entry.name)
+    if (!baseType || !name) continue
+    const key = `${baseType}\u0000${safeText(entry.discriminator)}`
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = { names: [], nameSet: new Set(), colonPrefixes: new Set() }
+      buckets.set(key, bucket)
+    }
+    if (!bucket.nameSet.has(name)) {
+      bucket.nameSet.add(name)
+      bucket.names.push(name)
+      const colonMatch = name.match(/^([^:：\s]+)\s*[:：]/u)
+      if (colonMatch) bucket.colonPrefixes.add(colonMatch[1])
+    }
+  }
+  catalogUniqueNameBucketIndexes.set(catalog, { itemsRef: items, itemsLength: items.length, buckets })
+  return buckets
+}
 
 function getCatalogQueryIdentityEntries(catalog) {
   const items = Array.isArray(catalog?.items) ? catalog.items : []
@@ -211,6 +243,56 @@ export function resolveUniqueCatalogBaseType(item, catalog, baseType) {
   const bases = new Set(uniques.filter(entry => names.has(safeText(entry.name)))
     .map(entry => safeText(entry.baseType || entry.type)).filter(Boolean))
   return bases.size === 1 ? bases.values().next().value : type
+}
+
+/**
+ * 当第三方补丁改写已鉴定传奇物品名称（如增加“地图:”前缀、尾部空格备注或方括号标签）导致无法精确命中官方目录时，
+ * 仅在同底材+同 discriminator 的官方传奇候选中执行装饰清洗、非官方冒号前缀剥离与唯一空白边界前缀匹配，
+ * 避免误伤官方自带冒号传奇（如“契约：...”）、【仿品】及前缀相近条目。
+ */
+export function resolveUniqueCatalogName(item, catalog, baseType, discriminator = '') {
+  const rawName = safeText(item?.name)
+  const type = safeText(baseType)
+  const disc = safeText(discriminator)
+  if (!rawName || item?.isUnidentified || item?.isMutated || item?.rarity?.replace(/\s/g, '') !== '传奇' || !type || !catalog?.items?.length) {
+    return rawName
+  }
+  const bucket = getCatalogUniqueNameBuckets(catalog).get(`${type}\u0000${disc}`)
+  if (!bucket || !bucket.names.length) return rawName
+  if (bucket.nameSet.has(rawName)) return rawName
+
+  const cleaned = stripItemNameDecorations(rawName)
+  if (cleaned && bucket.nameSet.has(cleaned)) return cleaned
+
+  const attempts = []
+  if (cleaned) attempts.push(cleaned)
+
+  const colonMatch = cleaned.match(/^([^:：\s]{1,16})\s*[:：]\s*(.+)$/u)
+  if (colonMatch && !bucket.colonPrefixes.has(colonMatch[1])) {
+    const afterColon = stripItemNameDecorations(colonMatch[2])
+    if (afterColon && bucket.nameSet.has(afterColon)) return afterColon
+    if (afterColon && !attempts.includes(afterColon)) attempts.push(afterColon)
+  }
+
+  for (const text of attempts) {
+    const prefixMatches = bucket.names.filter((officialName) => (
+      text.length > officialName.length &&
+      text.startsWith(officialName) &&
+      /^\s/u.test(text.slice(officialName.length))
+    ))
+    if (prefixMatches.length > 1) return rawName
+    if (prefixMatches.length === 1) {
+      const matched = prefixMatches[0]
+      const trailing = text.slice(matched.length).trim()
+      const trailingTokens = trailing ? trailing.split(/\s+/u) : []
+      const hasOtherOfficialCandidate = (trailing && trailing !== matched && bucket.nameSet.has(trailing)) ||
+        trailingTokens.some((token) => token !== matched && bucket.nameSet.has(token))
+      if (hasOtherOfficialCandidate) return rawName
+      return matched
+    }
+  }
+
+  return rawName
 }
 
 export function resolveFoulbornUniqueName(item, catalog, baseType) {

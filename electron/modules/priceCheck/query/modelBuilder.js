@@ -40,6 +40,7 @@ import {
   resolveDirectMapBaseType,
   resolveFoulbornUniqueName,
   resolveUniqueCatalogBaseType,
+  resolveUniqueCatalogName,
   resolveMercenaryWarrantIdentity,
   resolveNonUniqueBaseType,
   resolveUnidentifiedUnique,
@@ -161,7 +162,10 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     : copiedBaseType
   const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
   const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified)
-    ? resolveFoulbornUniqueName(item, catalog, baseType) : ''
+    ? (item.isMutated
+      ? resolveFoulbornUniqueName(item, catalog, baseType)
+      : resolveUniqueCatalogName(item, catalog, baseType, identityDiscriminator))
+    : ''
   const uniqueModifierSnapshot = resolveUniqueModifierSnapshot(item, catalog, baseType, fixedIdentity)
   const stats = []
   const unknownStats = []

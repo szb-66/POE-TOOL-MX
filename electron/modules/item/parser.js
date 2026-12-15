@@ -17,6 +17,8 @@ const VISCERA_INSTRUCTIONS = new Set([
 
 const stripInjectedNameTags = (value, options) => stripItemNameDecorations(value, options)
 
+const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品種類|物品類別|Item Class|稀\s*有\s*度|Rarity|物品阶级|物品階級|Item Tier|海图形状|海圖形狀|Chart Shape|地图区域|地圖區域|Map Region|Map Area|地图阶级|地圖階級|Map Tier|品质|品質|Quality(?:\s*[（(][^（）()]+[）)])?|物品等级|Item Level|区域等级|Area Level|怪物等级|Monster Level|等级|Level|需求|Requirements|插槽|Sockets|堆叠数量|堆疊數量|Stack Size|回忆束丝|Memory Strands|异界掉落|異界掉落|輿圖掉落物|輿圖掉落|Atlas Drops|物品数量|Item Quantity|物品稀有度|Item Rarity|怪物群大小|Monster Pack Size|亡者硫磺|Dead Man's Sulphur|更多地图|更多圣甲虫|更多丝线|更多通货|更多命运卡|出售获得通货|奖励|限制|上限|仅限|范围|魔符阶级|魔符等级|灵柩等级|怪物类型|BD构建|流派|Build|佣兵等级|傭兵等級|Mercenary Level)\s*[:：]/iu
+
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
 
@@ -375,7 +377,8 @@ export function parseItemInfo(clipboardText) {
     // Normalize only identity-header candidates, before interpreting injected punctuation or state words.
     const rawLine = lines[i]
     const line = identityHeaderOpen && itemInfo.category && (itemInfo.rarity || itemInfo.category === '内脏') &&
-        !itemInfo.baseName && rawLine !== '--------' && !/^[^:：\[\]]+[:：]/.test(rawLine)
+        !itemInfo.baseName && rawLine !== '--------' &&
+        !HEADER_PROPERTY_KEY_RE.test(rawLine) && !isItemNoteLine(rawLine)
       ? stripInjectedNameTags(rawLine, { stripFullwidthBrackets: isCurrencyHeader() })
       : rawLine
 
