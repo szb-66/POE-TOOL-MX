@@ -2371,6 +2371,7 @@ test('mapMechanicRollerService 收到 stopped 弹对应提示且启动响应不�
 
   await controller.initMapMechanicRoller()
   assert.equal(typeof statusListener, 'function')
+  store.setEnabled(true)
 
   // 2. 启动竞态复现：startMechanicRoller 尚未返回，stopped(missing_currency, statusSeq=3) 先到达
   const startPromise = controller.startMapMechanicRoller()
@@ -2755,6 +2756,7 @@ test('P1 #4 & P2 #6: 状态浮窗冷启动延迟就绪、hideTimer 推迟计时�
   // 4. controller 启动透传 settings.globalShortcuts.end 给 startMechanicRoller
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
+  store.setEnabled(true)
   let capturedStartPayload = null
   const controller = createMapMechanicRollerController({
     combatApi: {
@@ -3597,4 +3599,215 @@ print('PY_PRIORITY_AND_THREADS_OK')
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonPriorityAndThreadsCheck], { encoding: 'utf8', timeout: 25000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_PRIORITY_AND_THREADS_OK')
+})
+
+test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销毁进程、热键门禁与 Tab 同步契约', async () => {
+  // 1. 默认关闭与旧数据归一化兼容
+  const defaults = createDefaultMechanicRollerConfig('cn')
+  assert.equal(defaults.enabled, false)
+  assert.equal(normalizeMechanicRollerConfig({}).enabled, false)
+  assert.equal(normalizeMechanicRollerConfig({ enabled: true }).enabled, true)
+
+  // 2. MapMechanicRollerManager: warming -> ready 推送、单次 stop 保持常驻、shutdown 终止进程并广播
+  const makeLifecycleFakeChild = () => {
+    const child = new EventEmitter()
+    child.pid = 77889
+    child.killed = false
+    child.exitCode = null
+    child.commands = []
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.stdin = {
+      destroyed: false,
+      write(chunk) {
+        for (const line of String(chunk || '').split(/\r?\n/).filter(Boolean)) {
+          try { child.commands.push(JSON.parse(line)) } catch { /* ignore */ }
+        }
+        return true
+      }
+    }
+    child.emitLine = payload => child.stdout.emit('data', `EVENT ${JSON.stringify(payload)}\n`)
+    child.kill = () => {
+      if (child.killed) return
+      child.killed = true
+      child.exitCode = 0
+      child.emit('close', 0)
+    }
+    return child
+  }
+  {
+    const emitted = []
+    let hideCalls = 0
+    let killCalls = 0
+    let currentChild = null
+    const manager = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      resolveScriptPath: () => 'fake-script.py',
+      feedbackOverlay: {
+        prime() {},
+        showForStatus() {},
+        clearHighlights() {},
+        hide() { hideCalls += 1 },
+        close() {}
+      },
+      elevatedAutomation: () => ({
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => false
+      }),
+      onStatus: payload => emitted.push(payload),
+      spawnOperation: () => {
+        const child = makeLifecycleFakeChild()
+        currentChild = child
+        setImmediate(() => {
+          child.emitLine({ event: 'ready' })
+        })
+        return child
+      },
+      stopProcess: async child => {
+        killCalls += 1
+        child.kill()
+        return true
+      }
+    })
+
+    const prewarmRes = await manager.prewarm({ primeOverlay: true, prewarmWorker: true })
+    assert.equal(prewarmRes.success, true)
+    assert.equal(prewarmRes.prewarmed, true)
+    assert.equal(manager.getStatus().workerReady, true)
+    assert.equal(manager.getStatus().workerWarming, false)
+    assert.ok(emitted.some(item => item.event === 'warming'))
+    assert.ok(emitted.some(item => item.event === 'ready' && item.workerReady === true))
+
+    // 单次停止洗词（空闲态或运行后）保持常驻 worker 存活
+    await manager.stop('user')
+    assert.equal(manager.getStatus().workerReady, true)
+    assert.equal(currentChild.killed, false)
+
+    // 关闭玩法洗词功能：发送 shutdown、隐藏浮窗、终止进程并推送 workerReady=false
+    const shutdownRes = await manager.shutdown()
+    assert.equal(shutdownRes.success, true)
+    assert.equal(shutdownRes.status.workerReady, false)
+    assert.equal(shutdownRes.status.processId, null)
+    assert.equal(hideCalls, 1)
+    assert.ok(currentChild.commands.some(cmd => cmd.cmd === 'shutdown'))
+    assert.ok(killCalls >= 1 || currentChild.killed)
+    assert.ok(emitted.some(item => item.event === 'shutdown' && item.workerReady === false && item.processId === null))
+  }
+
+  // 3. 空闲态 worker 异常退出时，主进程应推送 worker_exited + workerReady=false
+  {
+    const emitted = []
+    let childRef = null
+    const manager = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      resolveScriptPath: () => 'fake-script.py',
+      elevatedAutomation: () => ({
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => false
+      }),
+      onStatus: payload => emitted.push(payload),
+      spawnOperation: () => {
+        const child = makeLifecycleFakeChild()
+        childRef = child
+        setImmediate(() => child.emitLine({ event: 'ready' }))
+        return child
+      }
+    })
+    await manager.prewarm({ primeOverlay: false, prewarmWorker: true })
+    assert.equal(manager.getStatus().workerReady, true)
+    childRef.exitCode = 1
+    childRef.emit('close', 1)
+    assert.equal(manager.getStatus().workerReady, false)
+    assert.ok(emitted.some(item => item.event === 'worker_exited' && item.workerReady === false))
+  }
+
+  // 4. controller 启停闭环：关闭拦截 start/toggle/probe、开启刷新热键并预热、关闭刷新热键并释放模型
+  {
+    setActivePinia(createPinia())
+    const store = useMapMechanicRollerStore()
+    store.setEnabled(false)
+    const calls = []
+    const toasts = []
+    let shortcutSyncCount = 0
+    const controller = createMapMechanicRollerController({
+      combatApi: {
+        onMechanicRollerStatus: () => () => {},
+        getMechanicRollerStatus: async () => null,
+        prewarmMechanicRoller: async options => {
+          calls.push(['prewarm', options])
+          return { success: true, prewarmed: Boolean(options?.prewarmWorker) }
+        },
+        shutdownMechanicRoller: async () => {
+          calls.push(['shutdown'])
+          return { success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } }
+        },
+        startMechanicRoller: async () => {
+          calls.push(['start'])
+          return { success: true }
+        },
+        probeMechanicRoller: async () => {
+          calls.push(['probe'])
+          return { success: true }
+        },
+        stopMechanicRoller: async () => ({ success: true, stopped: true })
+      },
+      getStore: () => store,
+      getSettings: () => ({ globalShortcuts: { end: 'Alt+3' } }),
+      syncShortcuts: async () => { shortcutSyncCount += 1 },
+      canUseGameInput: () => true,
+      notifier: {
+        success: msg => toasts.push(['success', msg]),
+        warning: msg => toasts.push(['warning', msg]),
+        info: msg => toasts.push(['info', msg]),
+        error: msg => toasts.push(['error', msg])
+      }
+    })
+
+    // 关闭态初始化不拉起 worker
+    await controller.initMapMechanicRoller()
+    assert.deepEqual(calls[0], ['prewarm', { primeOverlay: true, prewarmWorker: false }])
+
+    // 关闭态拦截全部触发入口
+    assert.equal(await controller.startMapMechanicRoller(), false)
+    assert.equal(await controller.toggleMapMechanicRoller(), false)
+    assert.equal(await controller.probeMapMechanicCard(), false)
+    assert.equal(calls.some(entry => entry[0] === 'start' || entry[0] === 'probe'), false)
+    assert.ok(toasts.some(([, msg]) => msg.includes('请先开启玩法洗词功能')))
+
+    // 开启：持久化 enabled=true、同步快捷键、后台预热 worker
+    assert.equal(await controller.setMapMechanicRollerEnabled(true), true)
+    assert.equal(store.enabled, true)
+    assert.equal(shortcutSyncCount, 1)
+    assert.ok(calls.some(entry => entry[0] === 'prewarm' && entry[1]?.prewarmWorker === true))
+
+    // 开启态再次初始化自动常驻预热 worker
+    calls.length = 0
+    await controller.initMapMechanicRoller()
+    assert.deepEqual(calls[0], ['prewarm', { primeOverlay: true, prewarmWorker: true }])
+
+    // 关闭：持久化 enabled=false、同步快捷键、调用 shutdownMechanicRoller 释放进程
+    calls.length = 0
+    assert.equal(await controller.setMapMechanicRollerEnabled(false), true)
+    assert.equal(store.enabled, false)
+    assert.equal(store.workerReady, false)
+    assert.equal(shortcutSyncCount, 2)
+    assert.ok(calls.some(entry => entry[0] === 'shutdown'))
+  }
+
+  // 5. 策略放行 shutdown 通道（国际服与切服时均可安全释放常驻模型）
+  assert.equal(serverChannelFailure(serverContext('international'), 'combat-mechanic-roll-shutdown', false), null)
+  assert.equal(serverChannelFailure(serverContext('cn'), 'combat-mechanic-roll-shutdown', true), null)
+
+  // 6. 热键注销、Tab 仅开启态预热与 KeepAlive 同步契约
+  const scriptServiceSrc = fs.readFileSync(path.join(ROOT, 'src/utils/scriptService.js'), 'utf8')
+  const tabSrc = fs.readFileSync(path.join(ROOT, 'src/domains/combat/MapMechanicRollerTab.vue'), 'utf8')
+  const combatViewSrc = fs.readFileSync(path.join(ROOT, 'src/domains/combat/CombatView.vue'), 'utf8')
+  const featureRuntimeSrc = fs.readFileSync(path.join(ROOT, 'src/features/installFeatureRuntime.js'), 'utf8')
+
+  assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart[\s\S]*delete registeredShortcuts\.mechanicRollProbe/)
+  assert.match(tabSrc, /启用功能（模型常驻）/)
+  assert.match(tabSrc, /if \(store\.enabled && props\.inputEnabled/)
+  assert.doesNotMatch(tabSrc, /onMounted\(\(\) => \{\s*void prewarmMapMechanicRoller\(\{ primeOverlay: true, prewarmWorker: true \}\)/)
+  assert.match(combatViewSrc, /onActivated\(\(\) => \{[\s\S]*syncActiveTabFromRoute\(\)/)
+  assert.match(featureRuntimeSrc, /shutdownMapMechanicRoller\(\)/)
 })

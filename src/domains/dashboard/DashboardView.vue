@@ -180,6 +180,7 @@ import {
   Coin,
   FirstAidKit,
   Grid,
+  MagicStick,
   MapLocation,
   LocationInformation,
   Monitor,
@@ -209,6 +210,7 @@ const moduleIcons = {
   map: MapLocation,
   mapTracker: LocationInformation,
   combat: FirstAidKit,
+  mechanicRoller: MagicStick,
   shop: ShoppingBag,
   priceCheck: Coin
 }

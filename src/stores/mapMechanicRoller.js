@@ -41,6 +41,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const status = ref('idle') // idle | starting | running | stopping
   const lastStatusSeq = ref(0)
   const workerReady = ref(false)
+  const workerWarming = ref(false)
   const operations = ref(0)
   const maxOperations = ref(config.value.maxOperations)
   const lastStopCode = ref('')
@@ -51,6 +52,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const lastEventMessage = ref('')
   const probing = ref(false)
 
+  const enabled = computed(() => Boolean(config.value.enabled))
   const running = computed(() => status.value === 'running' || status.value === 'starting')
   const activePreset = computed(() => getActiveMechanicPreset(config.value))
   const validation = computed(() => validateMechanicRollerConfig(config.value))
@@ -81,6 +83,17 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value = normalizeMechanicRollerConfig(nextConfig, effectiveGameLanguage.value)
     maxOperations.value = config.value.maxOperations
     persist()
+  }
+
+  function setEnabled(nextEnabled) {
+    usingUntouchedDefaults = false
+    config.value.enabled = Boolean(nextEnabled)
+    persist()
+    return config.value.enabled
+  }
+
+  function setWorkerWarming(nextWarming) {
+    workerWarming.value = Boolean(nextWarming)
   }
 
   function selectPreset(presetId) {
@@ -276,7 +289,17 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       lastStatusSeq.value = incomingSeq
     }
     if (typeof payload.status === 'string') status.value = payload.status
-    if (typeof payload.workerReady === 'boolean') workerReady.value = payload.workerReady
+    if (typeof payload.workerReady === 'boolean') {
+      workerReady.value = payload.workerReady
+      if (payload.workerReady) workerWarming.value = false
+    }
+    if (typeof payload.workerWarming === 'boolean') {
+      workerWarming.value = payload.workerWarming
+    } else if (['ready', 'worker_exited', 'shutdown', 'error', 'started'].includes(payload.event)) {
+      workerWarming.value = false
+    } else if (payload.event === 'warming') {
+      workerWarming.value = !workerReady.value
+    }
     if (Number.isFinite(Number(payload.operations))) operations.value = Number(payload.operations)
     if (Number.isFinite(Number(payload.maxOperations))) maxOperations.value = Number(payload.maxOperations)
     if (payload.lastStopCode !== undefined) lastStopCode.value = String(payload.lastStopCode || '')
@@ -310,10 +333,12 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
 
   return {
     config,
+    enabled,
     status,
     lastStatusSeq,
     running,
     workerReady,
+    workerWarming,
     operations,
     maxOperations,
     lastStopCode,
@@ -327,6 +352,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     validation,
     persist,
     updateConfig,
+    setEnabled,
+    setWorkerWarming,
     selectPreset,
     createPreset,
     duplicatePreset,

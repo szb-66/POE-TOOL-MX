@@ -64,7 +64,7 @@ export function serverChannelFailure(context, channel, switching = false, args =
       : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '此功能未在当前服务器开放' }
   }
   if (STOP.test(channel)) return null
-  if (['sanctum:stop', 'sanctum:cancelCalibrationCollection'].includes(channel)) return null
+  if (['sanctum:stop', 'sanctum:cancelCalibrationCollection', 'combat-mechanic-roll-shutdown'].includes(channel)) return null
   if (['sanctum:setEnabled', 'sanctum:setModuleEnabled'].includes(channel) && args[0] === false) return null
   if (channel === 'map-tracker:overlay' && args[0] === 'hide') return null
   if (channel === 'map-tracker:settings' && args[0]?.enabled === false && Object.keys(args[0]).every(key => ['enabled', 'paused'].includes(key))) return null

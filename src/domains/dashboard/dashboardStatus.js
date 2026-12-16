@@ -219,6 +219,51 @@ export function evaluateCombatStatus(input = {}) {
   })
 }
 
+export function evaluateMechanicRollerStatus(input = {}) {
+  const enabled = Boolean(input.enabled)
+  const shortcut = String(input.shortcut || '').trim()
+  const issues = []
+  if (enabled) {
+    if (input.validation && !input.validation.isValid) {
+      issues.push(...(input.validation.errors || ['玩法洗词规则配置无效']))
+    }
+    if (!shortcut) {
+      issues.push('请先设置玩法洗词启停热键')
+    }
+  }
+  const activeRunning = Boolean(input.running || input.status === 'running' || input.status === 'starting')
+  const runningText = activeRunning
+    ? (input.status === 'starting' ? '正在启动洗词引擎…' : '洗词中')
+    : input.workerReady
+      ? '模型已常驻就绪'
+      : input.workerWarming
+        ? '模型加载中…'
+        : '已启用 · 待命'
+  const modelStateValue = !enabled
+    ? '未加载'
+    : input.workerReady
+      ? '常驻就绪'
+      : input.workerWarming
+        ? '加载中…'
+        : '按需加载'
+
+  return createModuleStatus({
+    id: 'mechanicRoller',
+    title: '玩法洗词',
+    route: '/combat?tab=mechanic',
+    description: '常驻识别保险箱、花园根须等地图玩法词缀并自动循环洗词。',
+    error: enabled ? input.lastError : '',
+    running: enabled && !issues.length,
+    issues,
+    readyText: '未开启 · 开启后常驻加载识别模型',
+    runningText,
+    metrics: [
+      { label: '启停热键', value: shortcut || '未设置' },
+      { label: '模型状态', value: modelStateValue }
+    ]
+  })
+}
+
 export function evaluateStoryStatus(input = {}) {
   const validSteps = (input.chapters || []).flatMap(chapter =>
     (chapter.steps || []).filter(step => String(step.text || '').trim())

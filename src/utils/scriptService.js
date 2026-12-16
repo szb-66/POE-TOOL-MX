@@ -21,6 +21,7 @@ import { validateShortcuts } from './shortcutValidator.js'
 import { dispatchShortcutAction, normalizeGlobalShortcutSettings } from './shortcutConfig.js'
 import { isSuccessfulScriptStart } from './scriptStartResult.js'
 import { usePriceCheckStore } from '../stores/priceCheck'
+import { useMapMechanicRollerStore } from '../stores/mapMechanicRoller'
 import { validateStashTabSelection } from '../../shared/stashTabSelection.js'
 import { usePuzzleStore } from '../stores/puzzle.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
@@ -104,6 +105,10 @@ export async function initShortcuts() {
   const shortcuts = settingsStore.globalShortcuts
   const registeredShortcuts = filterFeatureShortcuts(shortcuts, id => featureStore.isEnabled(id))
   if (!usePriceCheckStore().settings.enabled) delete registeredShortcuts.priceCheck
+  if (!useMapMechanicRollerStore().config.enabled) {
+    delete registeredShortcuts.mechanicRollStart
+    delete registeredShortcuts.mechanicRollProbe
+  }
 
   // 从设置中初始化快捷键
   try {
@@ -726,6 +731,10 @@ export async function updateShortcuts(candidateShortcuts = null) {
   const featureStore = useFeatureModulesStore()
   const registeredShortcuts = filterFeatureShortcuts(shortcuts, id => featureStore.isEnabled(id))
   if (!usePriceCheckStore().settings.enabled) delete registeredShortcuts.priceCheck
+  if (!useMapMechanicRollerStore().config.enabled) {
+    delete registeredShortcuts.mechanicRollStart
+    delete registeredShortcuts.mechanicRollProbe
+  }
   const result = await electronApi.shortcut.initFromSettings(registeredShortcuts)
   if (!result?.success) {
     const names = formatShortcutError(result)

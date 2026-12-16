@@ -16,7 +16,7 @@ import { useMapTrackerStore } from '@/stores/mapTracker.js'
 import { disposeBagAutomation, initBagAutomation, suspendNormalBagRuntime } from '@/utils/bagService.js'
 import { initAllflameReceiverAutomation, suspendAllflameReceiver } from '@/domains/puzzle/allflameReceiverService.js'
 import { disposeCombatAssist, initCombatAssist, stopCombatAssist } from '@/utils/combatService.js'
-import { disposeMapMechanicRoller, initMapMechanicRoller, stopMapMechanicRoller } from '@/utils/mapMechanicRollerService.js'
+import { disposeMapMechanicRoller, initMapMechanicRoller, shutdownMapMechanicRoller } from '@/utils/mapMechanicRollerService.js'
 import { updateShortcuts } from '@/utils/scriptService.js'
 import { registerFeatureRuntimeAdapter, setFeatureShortcutSynchronizer } from './featureRuntime.js'
 import { reportFeatureStartupEvent } from '@/utils/startupReporter.js'
@@ -172,7 +172,7 @@ export function installFeatureRuntime({ router }) {
         const result = await collectResults([
           () => stopCombatAssist({ persist: false, silent: true }),
           () => electronApi.combat.stopPortal(),
-          () => stopMapMechanicRoller({ silent: true })
+          () => shutdownMapMechanicRoller()
         ])
         if (result.success) {
           disposeCombatAssist()
@@ -211,13 +211,19 @@ export function installFeatureRuntime({ router }) {
   for (const [id, adapter] of Object.entries(adapters)) adapterDisposers.push(registerFeatureRuntimeAdapter(id, adapter))
   setFeatureShortcutSynchronizer(() => updateShortcuts())
 
-  async function initialize() {
+  async function initialize({ waitForBackground = null, waitForAccount = null } = {}) {
     const warnings = []
     const tasks = featureStore.enabledFeatures
       .filter(feature => !(currentServer.id === 'international' && currentServer.capabilities[feature.id]?.available === false))
       .map(async feature => {
         const adapter = adapters[feature.id]
         if (!adapter?.resume) return
+        if (feature.id === 'map-tracker' && typeof waitForBackground === 'function') {
+          await waitForBackground()
+        }
+        if (['recipe', 'price-check'].includes(feature.id) && typeof waitForAccount === 'function') {
+          await waitForAccount()
+        }
         reportFeatureStartupEvent(feature.id, 'started')
         try {
           const result = await adapter.resume()

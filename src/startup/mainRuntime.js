@@ -109,38 +109,40 @@ async function startMainRuntime({ router }) {
   // 先接收生命周期事件，再查询当前状态，避免同步期间漏掉进程事件。
   const accountStore = usePoeAccountStore()
   addDisposer(accountStore.listenStatus())
-  await settleSubsystem('account', () => accountStore.restore(), warnings)
+  const accountReady = settleSubsystem('account', () => accountStore.restore(), warnings)
   const featureRuntime = installFeatureRuntime({ router })
   addDisposer(() => featureRuntime.dispose())
   addDisposer(electronApi.window.onDevToolsVisibilityChanged?.((visible) => {
     settingsStore.updateDebugMode(visible)
   }))
 
-  let updateConfigured = false
-  try {
-    await electronApi.update.configure({ mode: settingsStore.updateMode, source: settingsStore.updateSource })
-    updateConfigured = true
-  } catch (error) {
-    warnings.push({ name: 'application-update-configure', error: String(error?.message || error) })
-  }
   const applicationUpdateStore = useApplicationUpdateStore()
-  try {
-    addDisposer(await applicationUpdateStore.initialize())
-    if (updateConfigured) void applicationUpdateStore.startupCheck()
-    void applicationUpdateStore.showInstalledUpdate(({ targetVersion, releaseNotes }) => ElMessageBox.alert(
-      h(ReleaseNotesContent, { source: releaseNotes }),
-      `已更新至 v${targetVersion}`,
-      {
-        confirmButtonText: '我知道了',
-        dangerouslyUseHTMLString: false,
-        customClass: 'installed-update-dialog'
-      }
-    ).catch(action => {
-      if (action !== 'close' && action !== 'cancel') throw action
-    })).catch(() => {})
-  } catch (error) {
-    warnings.push({ name: 'application-update-state', error: String(error?.message || error) })
-  }
+  const updateReady = (async () => {
+    let updateConfigured = false
+    try {
+      await electronApi.update.configure({ mode: settingsStore.updateMode, source: settingsStore.updateSource })
+      updateConfigured = true
+    } catch (error) {
+      warnings.push({ name: 'application-update-configure', error: String(error?.message || error) })
+    }
+    try {
+      addDisposer(await applicationUpdateStore.initialize())
+      if (updateConfigured) void applicationUpdateStore.startupCheck()
+      void applicationUpdateStore.showInstalledUpdate(({ targetVersion, releaseNotes }) => ElMessageBox.alert(
+        h(ReleaseNotesContent, { source: releaseNotes }),
+        `已更新至 v${targetVersion}`,
+        {
+          confirmButtonText: '我知道了',
+          dangerouslyUseHTMLString: false,
+          customClass: 'installed-update-dialog'
+        }
+      ).catch(action => {
+        if (action !== 'close' && action !== 'cancel') throw action
+      })).catch(() => {})
+    } catch (error) {
+      warnings.push({ name: 'application-update-state', error: String(error?.message || error) })
+    }
+  })()
 
   const notifyFeedbackReplies = items => {
     if (!Array.isArray(items) || !items.length) return
@@ -178,12 +180,20 @@ async function startMainRuntime({ router }) {
   }
 
   await Promise.all([
+    accountReady,
+    updateReady,
+    backgroundReady,
     settleSubsystem('dpi', () => settingsStore.refreshDpiScale(), warnings),
     settleSubsystem('server-mismatch', () => serverMismatchStore.refresh(), warnings),
     (async () => {
-      // 快捷键可触发后台操作，必须在持久化功能配置恢复完成后注册。
-      await backgroundReady
-      await settleSubsystem('feature-modules', async () => { warnings.push(...await featureRuntime.initialize()) }, warnings)
+      // 快捷键可触发后台操作，必须在持久化功能配置恢复完成后注册；
+      // 背包检测/玩法洗词等不依赖地图跟踪器或账号的模块无需被 backgroundReady/accountReady 阻塞。
+      await settleSubsystem('feature-modules', async () => {
+        warnings.push(...await featureRuntime.initialize({
+          waitForBackground: () => backgroundReady,
+          waitForAccount: () => accountReady
+        }))
+      }, warnings)
       addDisposer(() => disposeShortcuts())
       await settleSubsystem('shortcuts', () => initShortcuts(), warnings)
     })(),

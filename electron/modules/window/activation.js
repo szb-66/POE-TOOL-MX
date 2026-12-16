@@ -334,6 +334,7 @@ export class WindowActivationService {
     gameWindowRegistry,
     getMainWindow = () => null,
     pythonPathProvider = () => '',
+    getFastForegroundContext = null,
     platform = process.platform,
     execFileImpl = execFile,
     activateWindowsGame = activateWindowsGameWindow,
@@ -343,6 +344,7 @@ export class WindowActivationService {
     this.gameWindowRegistry = gameWindowRegistry
     this.getMainWindow = getMainWindow
     this.pythonPathProvider = pythonPathProvider
+    this.getFastForegroundContext = getFastForegroundContext
     this.platform = platform
     this.execFileImpl = execFileImpl
     this.activateWindowsGame = activateWindowsGame
@@ -352,9 +354,24 @@ export class WindowActivationService {
 
   // Outputs: Windows 返回受控成败码与可选目标摘要；非 Windows 返回安全跳过。
   async activateGame({ source = 'unknown' } = {}) {
-    void source
     if (this.platform !== 'win32') {
       return { success: true, code: WINDOW_ACTIVATION_CODES.PLATFORM_SKIPPED }
+    }
+    if (source === 'bag-auto-stash' && typeof this.getFastForegroundContext === 'function') {
+      try {
+        const fast = this.getFastForegroundContext()
+        if (fast?.foreground === true && fast?.elevationVerified === true) {
+          const target = limitedTarget(fast.target)
+          return {
+            success: true,
+            code: WINDOW_ACTIVATION_CODES.GAME_ACTIVATED,
+            fastPath: true,
+            ...(target ? { target } : {})
+          }
+        }
+      } catch {
+        // 快路径状态读取异常时回退标准激活
+      }
     }
     const result = await this.activateWindowsGame({
       pythonPath: this.pythonPathProvider(),

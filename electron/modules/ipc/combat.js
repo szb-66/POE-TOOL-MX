@@ -240,6 +240,11 @@ export function prewarmMechanicRollerAutomation(options = {}) {
   return mechanicRollerManager.prewarm(options)
 }
 
+export function shutdownMechanicRollerAutomation() {
+  if (!mechanicRollerManager) return Promise.resolve({ success: true, status: { status: 'idle', running: false, workerReady: false, workerWarming: false, processId: null } })
+  return mechanicRollerManager.shutdown()
+}
+
 export function updateCombatAutomationTiming(value = {}) {
   const normalized = normalizeAutomationTiming(value)
   const candidate = pythonAutomationTiming(normalized)
@@ -648,6 +653,10 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   ipcMain.handle('combat-prewarm-mechanic-roller', async (_event, options = {}) => {
     if (!mechanicRollerManager) return { success: false, prewarmed: false, skipped: true }
     return mechanicRollerManager.prewarm(isPlainObject(options) ? options : {})
+  })
+
+  ipcMain.handle('combat-mechanic-roll-shutdown', async () => {
+    return shutdownMechanicRollerAutomation()
   })
 
   ipcMain.handle('combat-mechanic-feedback-ready', (event) => {

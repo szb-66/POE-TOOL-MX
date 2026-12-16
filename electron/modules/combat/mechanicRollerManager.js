@@ -75,6 +75,7 @@ export class MapMechanicRollerManager {
 
     this.worker = null
     this.workerReady = false
+    this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
@@ -103,6 +104,7 @@ export class MapMechanicRollerManager {
       statusSeq: this.statusSeq,
       running: this.status === 'running' || this.status === 'starting',
       workerReady: this.workerReady && isAlive(this.worker),
+      workerWarming: Boolean(this.workerWarming && !this.workerReady && isAlive(this.worker)),
       processId: isAlive(this.worker) ? this.worker.pid : null,
       operations: this.operations,
       maxOperations: this.maxOperations,
@@ -253,6 +255,7 @@ export class MapMechanicRollerManager {
     const scriptPath = this.resolveScriptPath(this.appInfo())
 
     this.workerReady = false
+    this.workerWarming = true
     this.workerReadyPromise = new Promise((resolve, reject) => {
       this.resolveWorkerReady = resolve
       this.rejectWorkerReady = reject
@@ -274,6 +277,7 @@ export class MapMechanicRollerManager {
       fallbackSpawn: this.fallbackSpawn
     })
     this.worker = child
+    this._emitStatus({ event: 'warming' })
 
     const readyTimer = setTimeout(() => {
       if (!this.workerReady) {
@@ -317,6 +321,7 @@ export class MapMechanicRollerManager {
 
   _resetWorkerState() {
     this.workerReady = false
+    this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
@@ -339,6 +344,7 @@ export class MapMechanicRollerManager {
     if (kind === 'ready') {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
+      this.workerWarming = false
       this.resolveWorkerReady?.(true)
       this.resolveWorkerReady = null
       this.rejectWorkerReady = null
@@ -412,6 +418,7 @@ export class MapMechanicRollerManager {
   _handleWorkerExit(child, code, errorMessage) {
     if (this.worker === child) this.worker = null
     const wasReady = this.workerReady
+    const wasWarming = this.workerWarming
     const rejectReady = this.rejectWorkerReady
     this._resetWorkerState()
     this.runGeneration += 1
@@ -437,6 +444,8 @@ export class MapMechanicRollerManager {
         this.lastStopReason = errorMessage || '玩法洗词进程已停止'
       }
       this._emitStatus({ event: 'stopped', code })
+    } else if (wasReady || wasWarming) {
+      this._emitStatus({ event: 'worker_exited', code })
     }
   }
 
@@ -666,25 +675,55 @@ export class MapMechanicRollerManager {
     return this.stop(reason)
   }
 
-  async cleanup() {
-    await this.stop('shutdown')
-    if (isAlive(this.worker)) {
-      const target = this.worker
-      try {
-        this._writeCommand({ cmd: 'shutdown' })
-      } catch {
-        // ignore
-      }
-      await new Promise(resolve => {
-        const timer = setTimeout(resolve, 250)
-        timer.unref?.()
-      })
-      if (isAlive(target)) {
-        await this._killWorker(target)
-      }
+  async _terminateWorker() {
+    if (!isAlive(this.worker)) {
       this.worker = null
       this._resetWorkerState()
+      return
     }
+    const target = this.worker
+    const closePromise = new Promise(resolve => {
+      if (!isAlive(target) || typeof target.once !== 'function') {
+        resolve()
+        return
+      }
+      const timer = setTimeout(resolve, 250)
+      timer.unref?.()
+      target.once('close', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    try {
+      this._writeCommand({ cmd: 'shutdown' })
+    } catch {
+      // ignore
+    }
+    await closePromise
+    if (isAlive(target)) {
+      await this._killWorker(target)
+    }
+    if (this.worker === target) this.worker = null
+    this._resetWorkerState()
+  }
+
+  /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */
+  async shutdown() {
+    await this.stop('shutdown')
+    await this._terminateWorker()
+    try {
+      this.feedbackOverlay?.hide?.()
+    } catch {
+      // ignore
+    }
+    this._releaseLock()
+    this._emitStatus({ event: 'shutdown' })
+    return { success: true, status: this.getStatus() }
+  }
+
+  async cleanup() {
+    await this.stop('shutdown')
+    await this._terminateWorker()
     try {
       this.feedbackOverlay?.close?.()
     } catch {

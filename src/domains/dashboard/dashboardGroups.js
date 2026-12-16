@@ -3,8 +3,8 @@ export const DASHBOARD_MODULE_GROUPS = Object.freeze([
     id: 'detection',
     title: '检测',
     displayTitle: '刷图伴随',
-    subtitle: '进图期间常驻运行，自动喝药、极速存包与悬停查价',
-    moduleIds: Object.freeze(['bag', 'combat', 'shop', 'priceCheck'])
+    subtitle: '进图期间常驻运行，自动喝药、玩法洗词、极速存包与悬停查价',
+    moduleIds: Object.freeze(['bag', 'combat', 'mechanicRoller', 'shop', 'priceCheck'])
   }),
   Object.freeze({
     id: 'manufacturing',

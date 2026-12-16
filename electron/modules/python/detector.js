@@ -16,6 +16,8 @@ const projectRoot = path.resolve(moduleDir, '../../..')
 const preparedRuntimePath = path.join(projectRoot, '.runtime', 'python-runtime', 'python.exe')
 const runtimeCache = new Map()
 const runtimePending = new Map()
+const verifiedRuntimeByMode = new Map()
+const manifestModulesCache = new Map()
 const execFileAsync = promisify(execFile)
 
 let runtimeContext = {
@@ -32,11 +34,15 @@ export function configurePythonRuntime(context = {}) {
   }
   runtimeCache.clear()
   runtimePending.clear()
+  verifiedRuntimeByMode.clear()
+  manifestModulesCache.clear()
 }
 
 export function resetPythonRuntimeCache() {
   runtimeCache.clear()
   runtimePending.clear()
+  verifiedRuntimeByMode.clear()
+  manifestModulesCache.clear()
 }
 
 function commonPythonPaths() {
@@ -190,20 +196,127 @@ async function candidateListAsync() {
   return dedupeCandidates(candidates)
 }
 
+function sitePackageModuleExists(sitePackagesDir, importName) {
+  const parts = String(importName || '').trim().split('.').filter(Boolean)
+  if (!parts.length) return false
+  const targetDir = path.join(sitePackagesDir, ...parts)
+  if (fs.existsSync(targetDir)) return true
+  if (fs.existsSync(`${targetDir}.py`)) return true
+  const parentDir = parts.length > 1 ? path.join(sitePackagesDir, ...parts.slice(0, -1)) : sitePackagesDir
+  const leaf = parts.at(-1).toLowerCase()
+  try {
+    return fs.readdirSync(parentDir).some((entry) => {
+      const lower = entry.toLowerCase()
+      return lower === `${leaf}.pyd` || (lower.startsWith(`${leaf}.`) && lower.endsWith('.pyd'))
+    })
+  } catch {
+    return false
+  }
+}
+
+function readManifestVerifiedModules(pythonExePath) {
+  if (!pythonExePath || !path.isAbsolute(pythonExePath)) return null
+  const key = pythonExePath.toLowerCase()
+  if (manifestModulesCache.has(key)) return manifestModulesCache.get(key)
+  let info = null
+  try {
+    if (!fs.existsSync(pythonExePath)) {
+      manifestModulesCache.set(key, null)
+      return null
+    }
+    const runtimeDir = path.dirname(pythonExePath)
+    const manifestPath = path.join(runtimeDir, 'runtime-manifest.json')
+    const sitePackagesDir = path.join(runtimeDir, 'Lib', 'site-packages')
+    if (fs.existsSync(manifestPath) && fs.existsSync(sitePackagesDir)) {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      if (Array.isArray(manifest?.packages)) {
+        const verified = new Set()
+        for (const pkg of manifest.packages) {
+          const importName = String(pkg?.importName || '').trim()
+          if (importName && sitePackageModuleExists(sitePackagesDir, importName)) {
+            verified.add(importName)
+          }
+        }
+        info = {
+          modules: verified,
+          version: String(manifest?.python?.version || ''),
+          arch: String(manifest?.arch || '')
+        }
+      }
+    }
+  } catch {
+    info = null
+  }
+  manifestModulesCache.set(key, info)
+  return info
+}
+
+function resolveModulesToProbe(candidate, modules) {
+  if (!['bundled', 'prepared'].includes(candidate.source)) {
+    return { probeModules: modules, manifestModules: null }
+  }
+  const manifest = readManifestVerifiedModules(candidate.path)
+  if (!manifest) return { probeModules: modules, manifestModules: null }
+  const probeModules = modules.filter((name) => !manifest.modules.has(name))
+  return { probeModules, manifestModules: manifest.modules }
+}
+
+function tryReuseVerifiedRuntime(mode, modules, cacheKey) {
+  const verified = verifiedRuntimeByMode.get(mode)
+  if (!verified) return null
+  if (!modules.every((name) => verified.verifiedModules.has(name))) return null
+  const result = {
+    ready: true,
+    found: true,
+    source: verified.source,
+    path: verified.path,
+    version: verified.version,
+    modules,
+    error: null
+  }
+  runtimeCache.set(cacheKey, result)
+  return result
+}
+
+function recordVerifiedRuntime(mode, candidate, resolvedPath, info, modules, manifestModules) {
+  const existing = verifiedRuntimeByMode.get(mode)
+  const samePath = existing && existing.path.toLowerCase() === resolvedPath.toLowerCase() && existing.source === candidate.source
+  const verifiedModules = samePath ? existing.verifiedModules : new Set()
+  for (const name of modules) verifiedModules.add(name)
+  if (manifestModules) {
+    for (const name of manifestModules) verifiedModules.add(name)
+  }
+  // 优先保留当前模式首次解析出的最高优先级候选，或为同一路径增量合并已验证模块。
+  if (!existing || samePath) {
+    verifiedRuntimeByMode.set(mode, {
+      source: candidate.source,
+      path: resolvedPath,
+      version: info.version,
+      verifiedModules
+    })
+  }
+}
+
 export function resolvePythonRuntime(requiredModules = []) {
   const modules = [...new Set(requiredModules.map((name) => String(name).trim()).filter(Boolean))].sort()
-  const cacheKey = `${runtimeContext.isPackaged ? 'packaged' : 'development'}:${modules.join(',')}`
+  const mode = runtimeContext.isPackaged ? 'packaged' : 'development'
+  const cacheKey = `${mode}:${modules.join(',')}`
   if (runtimeCache.has(cacheKey)) return runtimeCache.get(cacheKey)
+  const reused = tryReuseVerifiedRuntime(mode, modules, cacheKey)
+  if (reused) return reused
 
   const failures = []
   for (const candidate of candidateList()) {
     try {
-      const info = probeRuntime(candidate.path, modules)
+      const { probeModules, manifestModules } = resolveModulesToProbe(candidate, modules)
+      const info = probeRuntime(candidate.path, probeModules)
+      const resolvedPath = resolveExecutablePath(candidate.path, info.executable)
+      recordVerifiedRuntime(mode, candidate, resolvedPath, info, modules, manifestModules)
       const result = {
         ready: true,
         found: true,
         source: candidate.source,
-        path: resolveExecutablePath(candidate.path, info.executable),
+        path: resolvedPath,
         version: info.version,
         modules,
         error: null
@@ -233,20 +346,26 @@ export function resolvePythonRuntime(requiredModules = []) {
 
 export function resolvePythonRuntimeAsync(requiredModules = []) {
   const modules = [...new Set(requiredModules.map((name) => String(name).trim()).filter(Boolean))].sort()
-  const cacheKey = `${runtimeContext.isPackaged ? 'packaged' : 'development'}:${modules.join(',')}`
+  const mode = runtimeContext.isPackaged ? 'packaged' : 'development'
+  const cacheKey = `${mode}:${modules.join(',')}`
   if (runtimeCache.has(cacheKey)) return Promise.resolve(runtimeCache.get(cacheKey))
+  const reused = tryReuseVerifiedRuntime(mode, modules, cacheKey)
+  if (reused) return Promise.resolve(reused)
   if (runtimePending.has(cacheKey)) return runtimePending.get(cacheKey)
 
   const pending = (async () => {
     const failures = []
     for (const candidate of await candidateListAsync()) {
       try {
-        const info = await probeRuntimeAsync(candidate.path, modules)
+        const { probeModules, manifestModules } = resolveModulesToProbe(candidate, modules)
+        const info = await probeRuntimeAsync(candidate.path, probeModules)
+        const resolvedPath = resolveExecutablePath(candidate.path, info.executable)
+        recordVerifiedRuntime(mode, candidate, resolvedPath, info, modules, manifestModules)
         const result = {
           ready: true,
           found: true,
           source: candidate.source,
-          path: resolveExecutablePath(candidate.path, info.executable),
+          path: resolvedPath,
           version: info.version,
           modules,
           error: null

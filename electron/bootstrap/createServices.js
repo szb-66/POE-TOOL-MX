@@ -235,6 +235,7 @@ export async function createServices({
   )
 
   container.elevatedAutomation = createWindowsElevatedAutomation({
+    standardElevationCacheTtlMs: 30000,
     resolveRuntime: async () => {
       const resolved = await pythonDetector.resolvePythonRuntimeAsync().catch(() => null)
       const pythonPath = resolved?.path || pythonDetector.detectPythonPath()
@@ -263,7 +264,32 @@ export async function createServices({
   container.windowActivation = new WindowActivationService({
     gameWindowRegistry: container.gameWindowTitles,
     getMainWindow,
-    pythonPathProvider: () => pythonDetector.detectPythonPath()
+    pythonPathProvider: () => pythonDetector.detectPythonPath(),
+    getFastForegroundContext: () => {
+      const scope = shortcutManager.getScopeState?.() || {}
+      const detectState = container.interfaceDetection?.getState?.() || {}
+      const detectionFresh = Boolean(
+        detectState.running
+        && !detectState.reloading
+        && detectState.foreground === true
+        && Number(detectState.receivedAt) > 0
+        && (Date.now() - Number(detectState.receivedAt)) <= 2000
+      )
+      const foreground = detectionFresh || Boolean(scope.gameForeground)
+      const broker = container.elevatedAutomation
+      const elevationVerified = Boolean(
+        broker?.currentElevatedCache === true
+        || broker?.hasActiveConnection?.()
+        || broker?.hasStandardGameElevationCache?.()
+      )
+      return {
+        foreground,
+        elevationVerified,
+        target: scope.title && scope.processName
+          ? { title: scope.title, processName: scope.processName }
+          : undefined
+      }
+    }
   })
   windowManager.configureWindowActivation(container.windowActivation)
 

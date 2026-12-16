@@ -15,7 +15,7 @@
           <template #label>
             <span class="tab-label">
               <span>玩法洗词</span>
-              <span v-if="mechanicRollerStore.running" class="tab-dot" />
+              <span v-if="mechanicRollerStore.enabled || mechanicRollerStore.running" class="tab-dot" />
             </span>
           </template>
         </el-tab-pane>
@@ -261,7 +261,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Delete, QuestionFilled } from '@element-plus/icons-vue'
@@ -302,9 +302,17 @@ const helpTopics = moduleHelpTopicsById('combat')
 const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
 const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
 
-watch(() => route.query?.tab, (nextTab) => {
-  const normalized = String(nextTab || '')
+function syncActiveTabFromRoute() {
+  const normalized = String(route.query?.tab || '')
   if (VALID_TABS.has(normalized)) activeTab.value = normalized
+}
+
+watch(() => route.query?.tab, () => {
+  syncActiveTabFromRoute()
+})
+
+onActivated(() => {
+  syncActiveTabFromRoute()
 })
 
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))

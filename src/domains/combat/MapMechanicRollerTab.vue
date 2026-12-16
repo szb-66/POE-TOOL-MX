@@ -18,9 +18,18 @@
             </el-tag>
           </div>
           <div class="module-action">
+            <label class="enabled-toggle" title="开启后启用全局快捷键并在后台常驻加载 RapidOCR 模型；关闭后注销热键并释放模型进程">
+              <span class="enabled-toggle__label">启用功能（模型常驻）</span>
+              <el-switch
+                :model-value="store.enabled"
+                :loading="togglingEnabled"
+                :disabled="!inputEnabled && !store.enabled"
+                @change="handleToggleEnabled"
+              />
+            </label>
             <el-button
               :loading="store.probing"
-              :disabled="!inputEnabled || store.running"
+              :disabled="!inputEnabled || !store.enabled || store.running"
               @click="handleProbe"
             >
               单次识别测试
@@ -35,7 +44,7 @@
             <el-button
               v-else
               type="primary"
-              :disabled="!inputEnabled"
+              :disabled="!inputEnabled || !store.enabled"
               @click="handleStart"
             >
               开始洗词
@@ -44,7 +53,15 @@
         </div>
       </template>
 
-      <div v-if="store.lastError" class="status-banner">
+      <div v-if="!store.enabled" class="status-banner">
+        <el-alert
+          type="info"
+          title="玩法洗词当前已关闭：已停用洗词热键并释放后台识别模型。打开右上角开关或在首页启用后即可常驻就绪。"
+          show-icon
+          :closable="false"
+        />
+      </div>
+      <div v-else-if="store.lastError" class="status-banner">
         <el-alert type="error" :title="store.lastError" show-icon :closable="false" />
       </div>
       <div v-else-if="store.status === 'starting'" class="status-banner">
@@ -727,7 +744,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import {
@@ -744,6 +761,7 @@ import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
   prewarmMapMechanicRoller,
   probeMapMechanicCard,
+  setMapMechanicRollerEnabled,
   startMapMechanicRoller,
   stopMapMechanicRoller
 } from '@/utils/mapMechanicRollerService'
@@ -756,12 +774,14 @@ import {
 import { useGameLanguage } from '@/utils/gameLanguageState'
 import { electronApi } from '@/api/electron'
 
-defineProps({
+const props = defineProps({
   inputEnabled: {
     type: Boolean,
     default: true
   }
 })
+
+const togglingEnabled = ref(false)
 
 const settingsStore = useSettingsStore()
 const store = useMapMechanicRollerStore()
@@ -897,20 +917,29 @@ const enabledBlacklistCount = computed(() => (
 ))
 
 const statusLabel = computed(() => {
+  if (!store.enabled) return '已关闭'
   if (store.status === 'starting') return '正在初始化引擎…'
   if (store.status === 'running') return '自动洗词中'
   if (store.status === 'stopping') return '正在停止'
-  return store.workerReady ? '引擎就绪 · 待命' : '待命'
+  if (store.workerReady) return '模型已常驻'
+  if (store.workerWarming) return '模型加载中…'
+  return '已启用 · 待命'
 })
 
-onMounted(() => {
-  void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
-})
+function ensureEnabledPrewarm() {
+  if (store.enabled && props.inputEnabled && !store.workerReady) {
+    void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
+  }
+}
+
+onMounted(ensureEnabledPrewarm)
+onActivated(ensureEnabledPrewarm)
 
 const statusTagType = computed(() => {
-  if (store.status === 'running') return 'success'
-  if (store.status === 'starting' || store.status === 'stopping') return 'warning'
-  return 'info'
+  if (!store.enabled) return 'info'
+  if (store.status === 'running' || store.workerReady) return 'success'
+  if (store.status === 'starting' || store.status === 'stopping' || store.workerWarming) return 'warning'
+  return 'primary'
 })
 
 const stopBannerType = computed(() => {
@@ -934,6 +963,16 @@ const rarityTagType = computed(() => {
   if (rarity === 'unique') return 'danger'
   return 'info'
 })
+
+async function handleToggleEnabled(nextValue) {
+  if (togglingEnabled.value) return
+  togglingEnabled.value = true
+  try {
+    await setMapMechanicRollerEnabled(Boolean(nextValue))
+  } finally {
+    togglingEnabled.value = false
+  }
+}
 
 async function handleStart() {
   await startMapMechanicRoller()
@@ -1074,6 +1113,23 @@ async function copyAffixLine(line) {
   gap: 8px;
   flex-wrap: wrap;
   margin-left: auto;
+}
+
+.enabled-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  background: var(--surface-2, var(--el-fill-color-light));
+  cursor: pointer;
+}
+
+.enabled-toggle__label {
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .module-help {

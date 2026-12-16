@@ -38,6 +38,7 @@ export function createMapMechanicRollerController({
   getStore,
   getSettings,
   canUseGameInput = () => true,
+  syncShortcuts = null,
   notifier = null,
   ensureLanguage = () => {}
 } = {}) {
@@ -45,11 +46,86 @@ export function createMapMechanicRollerController({
   let stoppedEventEpoch = 0
 
   function prewarmMapMechanicRoller(options = {}) {
+    const store = getStore()
+    const wantsWorker = options?.prewarmWorker !== false
+    if (wantsWorker && store?.config?.enabled && !store.workerReady) {
+      store.setWorkerWarming?.(true)
+    }
     try {
-      return Promise.resolve(combatApi?.prewarmMechanicRoller?.(options)).catch(() => null)
+      return Promise.resolve(combatApi?.prewarmMechanicRoller?.(options))
+        .then(result => {
+          if (wantsWorker && (!result?.success || result?.skipped || result?.prewarmed === false || !store?.config?.enabled)) {
+            if (!store?.workerReady) store?.setWorkerWarming?.(false)
+          }
+          return result
+        })
+        .catch(() => {
+          if (wantsWorker && !store?.workerReady) store?.setWorkerWarming?.(false)
+          return null
+        })
     } catch {
+      if (wantsWorker && !store?.workerReady) store?.setWorkerWarming?.(false)
       return Promise.resolve(null)
     }
+  }
+
+  async function shutdownMapMechanicRoller() {
+    const store = getStore()
+    store?.setWorkerWarming?.(false)
+    try {
+      const result = await combatApi?.shutdownMechanicRoller?.()
+      if (result?.status) {
+        store?.applyStatus?.(result.status)
+      } else {
+        store?.applyStatus?.({
+          status: 'idle',
+          workerReady: false,
+          workerWarming: false,
+          event: 'shutdown'
+        })
+      }
+      return result || { success: true }
+    } catch (error) {
+      store?.applyStatus?.({
+        status: 'idle',
+        workerReady: false,
+        workerWarming: false,
+        event: 'shutdown'
+      })
+      return { success: false, error: error?.message || String(error) }
+    }
+  }
+
+  async function setMapMechanicRollerEnabled(nextEnabled, { silent = false, notifier: overrideNotifier = notifier } = {}) {
+    const enabled = Boolean(nextEnabled)
+    const store = getStore()
+    if (enabled && !canUseGameInput('combat')) {
+      if (!silent) overrideNotifier?.warning?.('当前服务器暂未开放玩法洗词')
+      return false
+    }
+    if (typeof store.setEnabled === 'function') {
+      store.setEnabled(enabled)
+    } else {
+      store.config.enabled = enabled
+      store.persist?.()
+    }
+    if (typeof syncShortcuts === 'function') {
+      try {
+        await syncShortcuts()
+      } catch (error) {
+        if (enabled && !silent) {
+          overrideNotifier?.warning?.(`玩法洗词已开启，但全局快捷键刷新失败：${error?.message || error}`)
+        }
+      }
+    }
+    if (enabled) {
+      void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
+      if (!silent) overrideNotifier?.success?.('玩法洗词已开启，正在后台常驻加载识别模型')
+      return true
+    }
+    await shutdownMapMechanicRoller()
+    if (!silent) overrideNotifier?.info?.('玩法洗词已关闭，已释放识别模型并停用热键')
+    return true
   }
 
   async function initMapMechanicRoller({ notifier: overrideNotifier = notifier } = {}) {
@@ -70,7 +146,8 @@ export function createMapMechanicRollerController({
     } catch {
       // 非 Electron 或初始化阶段忽略
     }
-    void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: false })
+    const shouldPrewarmWorker = Boolean(store?.config?.enabled) && canUseGameInput('combat')
+    void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: shouldPrewarmWorker })
   }
 
   function disposeMapMechanicRoller() {
@@ -84,6 +161,10 @@ export function createMapMechanicRollerController({
       return false
     }
     const store = getStore()
+    if (!store?.config?.enabled) {
+      if (!silent) overrideNotifier?.warning?.('请先开启玩法洗词功能')
+      return false
+    }
     const settings = getSettings()
     const preset = getActiveMechanicPreset(store.config)
     const check = validateMechanicPreset(preset)
@@ -144,11 +225,23 @@ export function createMapMechanicRollerController({
     if (store.running) {
       return stopMapMechanicRoller()
     }
+    if (!store?.config?.enabled) {
+      notifier?.warning?.('请先开启玩法洗词功能')
+      return false
+    }
     return startMapMechanicRoller()
   }
 
   async function probeMapMechanicCard({ silent = false, notifier: overrideNotifier = notifier } = {}) {
+    if (!canUseGameInput('combat')) {
+      if (!silent) overrideNotifier?.warning?.('当前服务器暂未开放玩法洗词')
+      return false
+    }
     const store = getStore()
+    if (!store?.config?.enabled) {
+      if (!silent) overrideNotifier?.warning?.('请先开启玩法洗词功能')
+      return false
+    }
     if (store.probing) return false
     store.probing = true
     try {
@@ -182,6 +275,8 @@ export function createMapMechanicRollerController({
   return {
     initMapMechanicRoller,
     prewarmMapMechanicRoller,
+    shutdownMapMechanicRoller,
+    setMapMechanicRollerEnabled,
     disposeMapMechanicRoller,
     startMapMechanicRoller,
     stopMapMechanicRoller,

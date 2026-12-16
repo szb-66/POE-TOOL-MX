@@ -175,6 +175,8 @@ export class BagRuntimeController {
     this.stashWorker = null
     this.stashWorkerRunActive = false
     this.stashRunToken = 0
+    this.activePython = null
+    this.stashWarmupPending = null
     this.speedProfileStore = null
     this.batchScanProcess = null
     this.batchScanPreparationToken = null
@@ -315,6 +317,60 @@ export class BagRuntimeController {
     return false
   }
 
+  /**
+   * 零 UAC 静默预热可行性探测：
+   * 仅当确认无需提权（非 Windows、助手已提权、目标游戏为普通权限或未启动）或提权宿主已连接时返回 true；
+   * 绝不会在此路径触发 Windows UAC 提权弹窗。
+   */
+  async canWarmupStashWorkerSilentlyAsync(python) {
+    if (this.canWarmupStashWorkerSilently()) return true
+    if (process.platform !== 'win32') return true
+    const broker = getElevatedAutomation?.()
+    if (!broker) return true
+    if (typeof broker.shouldUseElevatedHost !== 'function') return false
+    let pythonPath = ''
+    try {
+      pythonPath = (await this.resolveBagPythonPath(python, ['mss', 'numpy', 'pyperclip', 'pynput']))
+        || python?.detectPythonPath?.()
+        || ''
+    } catch {
+      pythonPath = python?.detectPythonPath?.() || ''
+    }
+    if (!pythonPath) return false
+    try {
+      const needElevated = await broker.shouldUseElevatedHost({ pythonPath })
+      return needElevated === false || Boolean(broker.hasActiveConnection?.())
+    } catch {
+      return false
+    }
+  }
+
+  scheduleStashWorkerWarmup(python = this.activePython) {
+    if (!python || !this.moduleRunning) return Promise.resolve(false)
+    if (this.stashWorker?.isReady?.()) return Promise.resolve(true)
+    if (this.stashWarmupPending) return this.stashWarmupPending
+    const task = (async () => {
+      const allowed = await this.canWarmupStashWorkerSilentlyAsync(python)
+      if (!allowed || !this.moduleRunning) return false
+      await this.ensureStashWorker(python).warmup()
+      return Boolean(this.stashWorker?.isReady?.())
+    })().catch(() => false).finally(() => {
+      if (this.stashWarmupPending === task) this.stashWarmupPending = null
+    })
+    this.stashWarmupPending = task
+    return task
+  }
+
+  prewarmBagOverlay() {
+    if (!this.bagWindowApi || !this.moduleRunning) return
+    if (!this.latestConfig?.module_enabled && !this.latestConfig?.allflame_receiver_enabled) return
+    try {
+      this.bagWindowApi.createBagStashOverlayWindow?.(this.currentOverlaySnapshot())
+    } catch {
+      // 预创建隐藏浮窗失败不阻断检测主流程
+    }
+  }
+
   disposeStashWorker({ gracefulMs = 0 } = {}) {
     this.stashWorkerRunActive = false
     if (this.stashWorker) {
@@ -331,10 +387,20 @@ export class BagRuntimeController {
   }
 
   applyDetectionState(state = {}) {
+    const wasReady = Boolean(this.session.ready && this.session.foreground)
     this.latestDetectionState = structuredClone(state)
     this.session.setReady(this.effectiveDetectionReady(state), state.foreground)
-    this.send('bag-detection-match', { matched: this.session.ready && this.session.foreground, ...state })
+    const nowReady = Boolean(this.session.ready && this.session.foreground)
+    this.send('bag-detection-match', { matched: nowReady, ...state })
     this.syncBagOverlay()
+    if (nowReady && this.moduleRunning && this.activePython) {
+      if (!this.stashWorker?.isReady?.()) {
+        void this.scheduleStashWorkerWarmup(this.activePython)
+      } else if (!wasReady) {
+        // 首次打开仓库+背包时顺手静默刷新权限缓存，保证随后的入库点击命中免激活快路径（零 UAC）。
+        void this.canWarmupStashWorkerSilentlyAsync(this.activePython).catch(() => {})
+      }
+    }
   }
 
   readCachedTemplateSize(templatePath) {
@@ -812,11 +878,11 @@ export class BagRuntimeController {
         this.session.reset()
         state = await this.interfaceDetection.registerConsumer('bag', candidate)
       }
+      this.activePython = python
       this.moduleRunning = true
       this.applyDetectionState(state)
-      if (this.canWarmupStashWorkerSilently()) {
-        void this.ensureStashWorker(python).warmup().catch(() => {})
-      }
+      this.prewarmBagOverlay()
+      void this.scheduleStashWorkerWarmup(python)
       return { success: true, shared: true, warnings: captureValidation.warnings }
     } catch (error) {
       this.latestConfig = previousConfig
@@ -844,6 +910,8 @@ export class BagRuntimeController {
     const stashing = this.stashProcess
     const workerBusy = Boolean(this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.())
     this.stashProcess = null
+    this.activePython = null
+    this.stashWarmupPending = null
     this.moduleRunning = false
     this.latestDetectionState = emptyDetectionState()
     this.interfaceDetection?.unregisterConsumer('bag')
@@ -1070,6 +1138,8 @@ export class BagRuntimeController {
     const scanning = this.batchScanProcess
     this.stashProcess = null
     this.batchScanProcess = null
+    this.activePython = null
+    this.stashWarmupPending = null
     if (this.batchScanPreparationToken) this.loadingFeedback?.finish(this.batchScanPreparationToken)
     this.batchScanPreparationToken = null
     this.moduleRunning = false

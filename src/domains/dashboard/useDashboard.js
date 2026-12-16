@@ -9,6 +9,7 @@ import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
 import { useCombatStore } from '@/stores/combat'
+import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { useChaosRecipeStore } from '@/stores/chaosRecipe'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePriceCheckStore } from '@/stores/priceCheck'
@@ -41,6 +42,8 @@ import { validateCombatAssist, validatePotionAssist } from '@/utils/combatConfig
 import { startCrafting, startMapRolling, stopCrafting } from '@/utils/scriptService'
 import { setBagModuleEnabled } from '@/utils/bagService'
 import { startCombatAssist, stopCombatAssist, syncRunningCombatAssist } from '@/utils/combatService'
+import { setMapMechanicRollerEnabled } from '@/utils/mapMechanicRollerService'
+import { MECHANIC_STRATEGIES } from '../../../shared/mapMechanicRoller.js'
 import { VENDOR_RECIPE_CATALOG } from '../../../electron/modules/chaosRecipe/engine.js'
 import { buildVendorRecipeOptions } from './vendorRecipeOptions.js'
 import { setRendererDiagnosticContext } from '@/utils/diagnosticContext'
@@ -53,6 +56,7 @@ import {
   evaluateItemsStatus,
   evaluateMapStatus,
   evaluateMapTrackerStatus,
+  evaluateMechanicRollerStatus,
   evaluatePriceCheckStatus,
   evaluateShortcutHealth,
   evaluateShopStatus,
@@ -99,6 +103,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   const stashPickupStore = useStashPickupStore()
   const junfengStore = useJunfengStore()
   const combatStore = useCombatStore()
+  const mechanicRollerStore = useMapMechanicRollerStore()
   const chaosRecipeStore = useChaosRecipeStore()
   const priceCheckStore = usePriceCheckStore()
   const accountStore = usePoeAccountStore()
@@ -230,6 +235,19 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         manaTriggers: combatStore.manaTriggers,
         areaGate: combatStore.areaGate
       }),
+      evaluateMechanicRollerStatus({
+        enabled: mechanicRollerStore.enabled,
+        validation: mechanicRollerStore.validation,
+        status: mechanicRollerStore.status,
+        running: mechanicRollerStore.running,
+        workerReady: mechanicRollerStore.workerReady,
+        workerWarming: mechanicRollerStore.workerWarming,
+        activePreset: mechanicRollerStore.activePreset,
+        shortcut: settingsStore.globalShortcuts.mechanicRollStart,
+        lastError: mechanicRollerStore.lastError,
+        lastStopCode: mechanicRollerStore.lastStopCode,
+        lastStopReason: mechanicRollerStore.lastStopReason
+      }),
       evaluateShopStatus({
         authenticated: chaosRecipeStore.auth.authenticated,
         league: chaosRecipeStore.league,
@@ -260,7 +278,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     ]
 
     const featureIdByDashboardId = {
-      items: 'items', bag: 'bag', map: 'map', combat: 'combat',
+      items: 'items', bag: 'bag', map: 'map', combat: 'combat', mechanicRoller: 'combat',
       shop: 'recipe', priceCheck: 'price-check', mapTracker: 'map-tracker'
     }
     return values.map(module => {
@@ -563,6 +581,35 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         }
       ]
     }
+    if (module.id === 'mechanicRoller') {
+      const disabled = modulePending || mechanicRollerStore.running
+      const activePreset = mechanicRollerStore.activePreset
+      return [
+        {
+          id: 'mechanic-preset',
+          type: 'select',
+          label: '洗词方案',
+          value: mechanicRollerStore.config.activePresetId,
+          disabled,
+          options: selectOptions(mechanicRollerStore.config.presets),
+          run: value => mechanicRollerStore.selectPreset(value)
+        },
+        {
+          id: 'mechanic-strategy',
+          type: 'select',
+          label: '洗词策略',
+          value: activePreset?.strategy || 'chaos',
+          disabled: disabled || !activePreset,
+          options: MECHANIC_STRATEGIES.map(item => ({ value: item.id, label: item.label })),
+          run: value => {
+            const target = mechanicRollerStore.activePreset
+            if (!target) return
+            target.strategy = value
+            mechanicRollerStore.persist()
+          }
+        }
+      ]
+    }
     if (module.id === 'shop') {
       return [{
         id: 'active-recipe',
@@ -698,6 +745,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       }
       return router.push('/combat')
     }
+    if (moduleId === 'mechanicRoller') {
+      return router.push({ path: '/combat', query: { tab: 'mechanic' } })
+    }
     if (moduleId === 'shop') {
       const collect = () => chaosRecipeStore.collectConfiguration(CONFIGURATION_ACTIONS.enable)
       const check = collect()
@@ -756,7 +806,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   function buildCalibrationAction(module) {
     if (module?.state !== 'attention') return null
     if (currentServer.id === 'international') {
-      const capability = currentServer.capabilities[String(module.route || '').slice(1)]
+      const capability = currentServer.capabilities[String(module.route || '').split('?')[0].slice(1)]
       if (capability && !capability.available) return null
     }
     return {
@@ -836,7 +886,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
 
   function actionsFor(module) {
     if (currentServer.id === 'international') {
-      const capability = currentServer.capabilities[String(module.route || '').slice(1)]
+      const capability = currentServer.capabilities[String(module.route || '').split('?')[0].slice(1)]
       if (capability && !capability.available) return []
     }
     if (module.id === 'mapTracker') {
@@ -858,6 +908,46 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       return (combatStore.running || combatStore.loopRunning)
         ? [{ id: 'stop', label: '停止', type: 'danger', run: stopCombatAssist }]
         : [{ id: 'start', label: '启动', type: 'primary', run: startCombatAssist }]
+    }
+    if (module.id === 'mechanicRoller') {
+      return [{
+        id: 'toggle',
+        label: mechanicRollerStore.enabled ? '关闭洗词' : '启用洗词',
+        type: mechanicRollerStore.enabled ? 'danger' : 'primary',
+        disabled: Boolean(pending.mechanicRoller),
+        run: async () => {
+          await setMapMechanicRollerEnabled(!mechanicRollerStore.enabled)
+        }
+      }]
+    }
+    if (module.id === 'mechanicRoller') {
+      const disabled = modulePending || mechanicRollerStore.running
+      const activePreset = mechanicRollerStore.activePreset
+      return [
+        {
+          id: 'mechanic-preset',
+          type: 'select',
+          label: '洗词方案',
+          value: mechanicRollerStore.config.activePresetId,
+          disabled,
+          options: selectOptions(mechanicRollerStore.config.presets),
+          run: value => mechanicRollerStore.selectPreset(value)
+        },
+        {
+          id: 'mechanic-strategy',
+          type: 'select',
+          label: '洗词策略',
+          value: activePreset?.strategy || 'chaos',
+          disabled: disabled || !activePreset,
+          options: MECHANIC_STRATEGIES.map(item => ({ value: item.id, label: item.label })),
+          run: value => {
+            const target = mechanicRollerStore.activePreset
+            if (!target) return
+            target.strategy = value
+            mechanicRollerStore.persist()
+          }
+        }
+      ]
     }
     if (module.id === 'shop') {
       return [
@@ -928,10 +1018,11 @@ export function useDashboard({ openHelp = () => {} } = {}) {
 
   async function runDashboardRefresh() {
     try {
-      const [scriptResult, combatResult, loopResult, pythonResult, healthResult] = await Promise.allSettled([
+      const [scriptResult, combatResult, loopResult, mechanicResult, pythonResult, healthResult] = await Promise.allSettled([
         electronApi.script.getStatus(),
         electronApi.combat.getPotionStatus(),
         electronApi.combat.getLoopStatus(),
+        electronApi.combat.getMechanicRollerStatus(),
         electronApi.script.detectPythonPath(),
         electronApi.system.getStartupHealth(),
         mapTrackerStore.refresh(),
@@ -953,6 +1044,10 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         combatStore.applyStatus({ ...loopStatus, origin: 'loop', event: loopStatus.running ? 'running' : 'stopped' })
       } else {
         combatStore.applyStatus({ running: false, origin: 'loop', event: 'error', error: loopResult.reason?.message || '主动循环状态读取失败' })
+      }
+
+      if (mechanicResult.status === 'fulfilled' && mechanicResult.value) {
+        mechanicRollerStore.applyStatus(mechanicResult.value)
       }
 
       if (pythonResult.status === 'fulfilled' && (pythonResult.value?.ready || pythonResult.value?.found)) {

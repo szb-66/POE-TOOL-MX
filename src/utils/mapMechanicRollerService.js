@@ -15,6 +15,10 @@ const defaultController = createMapMechanicRollerController({
   getStore: () => useMapMechanicRollerStore(),
   getSettings: () => useSettingsStore(),
   canUseGameInput,
+  syncShortcuts: async () => {
+    const { updateShortcuts } = await import('./scriptService.js')
+    return updateShortcuts()
+  },
   notifier: ElMessage,
   ensureLanguage: ensureGameLanguageSubscription
 })
@@ -27,6 +31,8 @@ export {
 
 export const initMapMechanicRoller = (...args) => defaultController.initMapMechanicRoller(...args)
 export const prewarmMapMechanicRoller = (...args) => defaultController.prewarmMapMechanicRoller(...args)
+export const shutdownMapMechanicRoller = (...args) => defaultController.shutdownMapMechanicRoller(...args)
+export const setMapMechanicRollerEnabled = (...args) => defaultController.setMapMechanicRollerEnabled(...args)
 export const disposeMapMechanicRoller = (...args) => defaultController.disposeMapMechanicRoller(...args)
 export const startMapMechanicRoller = (...args) => defaultController.startMapMechanicRoller(...args)
 export const stopMapMechanicRoller = (...args) => defaultController.stopMapMechanicRoller(...args)

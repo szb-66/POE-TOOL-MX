@@ -20,6 +20,7 @@ import {
   useGlobalActivityStore
 } from '../src/stores/globalActivity.js'
 import { DASHBOARD_MODULE_GROUPS, groupDashboardModules } from '../src/domains/dashboard/dashboardGroups.js'
+import { evaluateMechanicRollerStatus } from '../src/domains/dashboard/dashboardStatus.js'
 import { createApplicationTrayController } from '../electron/modules/lifecycle/tray.js'
 import { WINDOW_CLOSE_BEHAVIOR_TRAY } from '../shared/windowCloseBehavior.js'
 
@@ -368,4 +369,101 @@ test('跨模块契约: TitleBar、首页快捷启动台、一键校准闭环与 
   assert.match(createServices, /createEmergencyStopCoordinator/)
   assert.match(createServices, /onEmergencyStop:/)
   assert.match(createServices, /serverLabel: serverMode\.server\?\.label/)
+})
+
+test('dashboard: 首页刷图伴随新增玩法洗词卡片、状态评估与线性图标契约完整', () => {
+  const detectionGroup = DASHBOARD_MODULE_GROUPS.find(group => group.id === 'detection')
+  assert.deepEqual(detectionGroup.moduleIds, ['bag', 'combat', 'mechanicRoller', 'shop', 'priceCheck'])
+
+  const grouped = groupDashboardModules([
+    { id: 'bag' },
+    { id: 'combat' },
+    { id: 'mechanicRoller' },
+    { id: 'shop' },
+    { id: 'priceCheck' },
+    { id: 'map' },
+    { id: 'items' }
+  ])
+  assert.deepEqual(grouped[0].modules.map(item => item.id), ['bag', 'combat', 'mechanicRoller', 'shop', 'priceCheck'])
+
+  // 关闭态
+  const offStatus = evaluateMechanicRollerStatus({
+    enabled: false,
+    validation: { isValid: true, errors: [] },
+    workerReady: false,
+    shortcut: 'Alt+R'
+  })
+  assert.equal(offStatus.id, 'mechanicRoller')
+  assert.equal(offStatus.title, '玩法洗词')
+  assert.equal(offStatus.route, '/combat?tab=mechanic')
+  assert.equal(offStatus.state, 'ready')
+  assert.match(offStatus.statusText, /未开启/)
+  assert.equal(offStatus.metrics.find(m => m.label === '模型状态')?.value, '未加载')
+
+  // 开启但缺少热键 -> attention
+  const attentionStatus = evaluateMechanicRollerStatus({
+    enabled: true,
+    validation: { isValid: true, errors: [] },
+    shortcut: ''
+  })
+  assert.equal(attentionStatus.state, 'attention')
+  assert.match(attentionStatus.statusText, /热键/)
+
+  // 开启且模型加载中
+  const warmingStatus = evaluateMechanicRollerStatus({
+    enabled: true,
+    validation: { isValid: true, errors: [] },
+    shortcut: 'Alt+R',
+    workerWarming: true,
+    workerReady: false
+  })
+  assert.equal(warmingStatus.state, 'running')
+  assert.match(warmingStatus.statusText, /模型加载中/)
+  assert.equal(warmingStatus.metrics.find(m => m.label === '模型状态')?.value, '加载中…')
+
+  // 开启且模型已常驻
+  const readyWorkerStatus = evaluateMechanicRollerStatus({
+    enabled: true,
+    validation: { isValid: true, errors: [] },
+    shortcut: 'Alt+R',
+    workerReady: true
+  })
+  assert.equal(readyWorkerStatus.state, 'running')
+  assert.match(readyWorkerStatus.statusText, /模型已常驻就绪/)
+  assert.equal(readyWorkerStatus.metrics.find(m => m.label === '模型状态')?.value, '常驻就绪')
+
+  // 运行中（洗词中）
+  const rollingStatus = evaluateMechanicRollerStatus({
+    enabled: true,
+    validation: { isValid: true, errors: [] },
+    shortcut: 'Alt+R',
+    running: true,
+    status: 'running',
+    workerReady: true
+  })
+  assert.equal(rollingStatus.state, 'running')
+  assert.equal(rollingStatus.statusText, '洗词中')
+
+  // 错误态
+  const errorStatus = evaluateMechanicRollerStatus({
+    enabled: true,
+    validation: { isValid: true, errors: [] },
+    shortcut: 'Alt+R',
+    lastError: '模型初始化失败'
+  })
+  assert.equal(errorStatus.state, 'error')
+  assert.equal(errorStatus.statusText, '模型初始化失败')
+
+  // 图标与交互接线契约
+  const dashboardView = readRepo('src/domains/dashboard/DashboardView.vue')
+  const useDashboard = readRepo('src/domains/dashboard/useDashboard.js')
+  assert.match(dashboardView, /MagicStick/)
+  assert.match(dashboardView, /mechanicRoller:\s*MagicStick/)
+  assert.match(useDashboard, /mechanicRoller:\s*'combat'/)
+  assert.match(useDashboard, /id:\s*'mechanic-preset'/)
+  assert.match(useDashboard, /id:\s*'mechanic-strategy'/)
+  assert.match(useDashboard, /启用洗词/)
+  assert.match(useDashboard, /关闭洗词/)
+  assert.match(useDashboard, /setMapMechanicRollerEnabled/)
+  assert.match(useDashboard, /getMechanicRollerStatus\(\)/)
 })
