@@ -642,7 +642,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         }
         if (!userQuestion.trim() && mode === 'summary') {
           this.aiMessages = [
-            { role: 'user', content: '请帮我总结当前角色的短板与最高性价比升级顺序。' },
+            { role: 'user', content: '请帮我总结当前角色的短板与最高性价比提升顺序。' },
             { role: 'assistant', content: res.data.content }
           ]
         } else {

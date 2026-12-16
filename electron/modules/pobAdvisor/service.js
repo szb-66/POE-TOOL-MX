@@ -6,6 +6,8 @@ import {
   ADVISOR_ERROR_CODES,
   ADVISOR_SCENARIOS,
   createDefaultAdvisorPreferences,
+  filterPassiveCardsForLevel,
+  getRemainingLevelUpPoints,
   normalizeBudget,
   normalizeObjective,
   normalizeScenario,
@@ -357,6 +359,45 @@ export class PobAdvisorService extends EventEmitter {
               slotWeights: await enrichSlotWeightsWithCurrentMods(rawWeights, restored.snapshot?.slots || [])
             }
           }
+          // Migrate legacy cached findings/passives:
+          // 1) Strip legacy "属性余量紧张" warning (sufficient attributes >= requirement are not a defect)
+          if (Array.isArray(restored.diagnostics?.findings)) {
+            const filteredFindings = restored.diagnostics.findings.filter(
+              f => !(f?.category === 'attributes' && f?.severity === 'warning') && f?.title !== '属性余量紧张'
+            )
+            if (filteredFindings.length !== restored.diagnostics.findings.length) {
+              const criticalCount = filteredFindings.filter(f => f?.severity === 'critical').length
+              const warningCount = filteredFindings.filter(f => f?.severity === 'warning').length
+              restored.diagnostics = {
+                ...restored.diagnostics,
+                findings: filteredFindings,
+                criticalCount,
+                warningCount,
+                healthScore: Math.max(10, Math.min(100, 100 - criticalCount * 22 - warningCount * 8))
+              }
+            }
+          }
+          // 2) Strip legacy level-up passive cards for max-level (or over-remaining-level) characters
+          const restoredLevel = restored.snapshot?.summary?.level
+          const restoredRemPoints = getRemainingLevelUpPoints(restoredLevel)
+          if (restoredRemPoints !== null && restored.localOptimizations?.passives) {
+            const p = restored.localOptimizations.passives
+            const nextItems = filterPassiveCardsForLevel(p.items || [], restoredLevel)
+            const nextBest = restoredRemPoints <= 0
+              ? []
+              : (Array.isArray(p.bestNextNodes)
+                  ? p.bestNextNodes.filter(n => (Number(n?.pointCost) || n?.pathNodeIds?.length || 1) <= restoredRemPoints)
+                  : [])
+            restored.localOptimizations = {
+              ...restored.localOptimizations,
+              passives: {
+                ...p,
+                items: nextItems,
+                bestNextNodes: nextBest,
+                remainingLevelUpPoints: restoredRemPoints
+              }
+            }
+          }
           this.session = restored
         }
         // Backfill character profile for older schemaVersion=1 cache files
@@ -702,12 +743,17 @@ export class PobAdvisorService extends EventEmitter {
     }
     // Pass all constraint-passed candidates across categories (including scanned trade Top 2 per slot)
     // so the UI can group by optimization point and rank uniformly by real score.
+    const level = session.snapshot?.summary?.level
+    const eligiblePassives = filterPassiveCardsForLevel(
+      (session.localOptimizations?.passives?.items || []).filter(i => i.passed),
+      level
+    )
     return [
       ...(session.referenceDiff?.items || []).filter(i => i.passed),
       ...tradeTopCards,
       ...(session.localOptimizations?.gems || []).filter(i => i.passed),
       ...(session.localOptimizations?.anoints?.items || []).filter(i => i.passed),
-      ...(session.localOptimizations?.passives?.items || []).filter(i => i.passed)
+      ...eligiblePassives
     ].sort((a, b) => {
       const sa = a.effectiveScore ?? a.score ?? 0
       const sb = b.effectiveScore ?? b.score ?? 0

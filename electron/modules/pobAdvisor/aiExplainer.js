@@ -1,6 +1,12 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { ADVISOR_ERROR_CODES } from '../../../shared/pobAdvisor.js'
+import {
+  ADVISOR_ERROR_CODES,
+  MAX_CHARACTER_LEVEL,
+  filterPassiveCardsForLevel,
+  getRemainingLevelUpPoints,
+  isMaxLevelCharacter
+} from '../../../shared/pobAdvisor.js'
 import { PobAdvisorError } from './runtime.js'
 
 const CONFIG_FILENAME = 'pob-advisor-ai.json'
@@ -51,8 +57,28 @@ export function buildFactContextSummary(session) {
     }
   }
 
+  const summary = session.snapshot.summary || {}
+  const remainingLevelUpPoints = getRemainingLevelUpPoints(summary.level)
+  const isMaxLevel = isMaxLevelCharacter(summary.level)
+  const sanitizedDiagnostics = (session.diagnostics?.findings || [])
+    .filter(f => !(f?.category === 'attributes' && f?.severity === 'warning') && f?.title !== '属性余量紧张')
+    .map(f => ({
+      severity: f.severity,
+      title: f.title,
+      detail: f.detail
+    }))
+  const eligiblePassives = filterPassiveCardsForLevel(
+    session.localOptimizations?.passives?.items || [],
+    summary.level
+  )
+
   return {
-    character: session.snapshot.summary,
+    character: {
+      ...summary,
+      maxLevel: MAX_CHARACTER_LEVEL,
+      isMaxLevel,
+      remainingLevelUpPoints
+    },
     preferences: session.preferences,
     activeAssumptions: (session.smartConfig?.assumptions || []).map(a => `${a.label}=${a.value}`),
     metrics: {
@@ -67,14 +93,10 @@ export function buildFactContextSummary(session) {
       physMaxHit: Math.round(m.physMaxHit || 0),
       manaUnreserved: Math.round(m.manaUnreserved || 0)
     },
-    diagnostics: (session.diagnostics?.findings || []).map(f => ({
-      severity: f.severity,
-      title: f.title,
-      detail: f.detail
-    })),
+    diagnostics: sanitizedDiagnostics,
     topGemUpgrades: (session.localOptimizations?.gems || []).slice(0, 5).map(summarizeCard),
     topAnoints: (session.localOptimizations?.anoints?.items || []).slice(0, 5).map(summarizeCard),
-    topPassives: (session.localOptimizations?.passives?.items || []).slice(0, 5).map(summarizeCard),
+    topPassives: eligiblePassives.slice(0, 5).map(summarizeCard),
     topSlotPotential: (session.localOptimizations?.slotWeights || []).slice(0, 5).map(s => ({
       slot: s.slotName,
       isUnique: s.isUnique,
@@ -84,6 +106,38 @@ export function buildFactContextSummary(session) {
     verifiedTradeUpgrades: tradeTop.slice(0, 8),
     referenceDiffTop: (session.referenceDiff?.items || []).slice(0, 6).map(summarizeCard)
   }
+}
+
+export function buildAiSystemPrompt(facts = {}) {
+  const rules = [
+    '你是《流放之路》（Path of Exile 1）资深构筑顾问。',
+    '【严格准确性规则】：',
+    '1. 下方 JSON 中的所有 DPS、EHP、抗性、宝石/涂油/天赋/市集装备提升百分比均由本地真实 PoB 引擎验算得出。',
+    '2. 你只能基于这些已验算的事实数据做结构化解读、提升先后排序建议与机制答疑，严禁自行编造未出现在 JSON 中的具体 DPS/EHP 增量或不存在的装备挂单。',
+    '3. 如果用户追问的问题超出了当前 PoB 验算数据范围（如跨体系转型），请明确区分“PoB 已验算结论”与“通用机制思路”。',
+    '4. 属性判定原则：力量/敏捷/智慧只要满足装备与技能石需求（当前值 >= 需求值）即为达标，“属性余量紧张”或刚好踩线不算构筑短板或缺陷，严禁将其列为优化短板或要求专门补属性；仅当属性确实低于需求值导致装备或宝石失效时才视为问题。'
+  ]
+
+  if (facts?.character?.isMaxLevel) {
+    rules.push(
+      '5. 满级天赋约束：当前角色已达 100 级满级（《流放之路 1》等级上限），剩余可升级天赋点为 0，不存在任何后续升级天赋点。严禁在优化方向或建议中推荐继续升级、练级拿点或靠升级获取新天赋点；天赋建议仅限 0 点消耗的专精切换或退点改点/分支重组等现有配点调整。'
+    )
+    rules.push('6. 始终使用简体中文，结论简洁、条理清晰、可执行。')
+  } else if (typeof facts?.character?.remainingLevelUpPoints === 'number' && facts.character.remainingLevelUpPoints < 10) {
+    rules.push(
+      `5. 等级与天赋点约束：当前角色 Lv.${facts.character.level}，距离 100 级满级仅剩 ${facts.character.remainingLevelUpPoints} 个可升级天赋点，涉及升级加点建议时不得超出剩余可升级点数。`
+    )
+    rules.push('6. 始终使用简体中文，结论简洁、条理清晰、可执行。')
+  } else {
+    rules.push('5. 始终使用简体中文，结论简洁、条理清晰、可执行。')
+  }
+
+  return [
+    ...rules,
+    '',
+    '当前角色 PoB 验算事实 JSON：',
+    JSON.stringify(facts)
+  ].join('\n')
 }
 
 export class AiExplainerService {
@@ -156,18 +210,7 @@ export class AiExplainerService {
     const baseUrl = normalizeBaseUrl(raw.baseUrl)
     const model = String(raw.model || 'gpt-4o-mini').trim()
     const facts = buildFactContextSummary(session)
-
-    const systemPrompt = [
-      '你是《流放之路》（Path of Exile 1）资深构筑顾问。',
-      '【严格准确性规则】：',
-      '1. 下方 JSON 中的所有 DPS、EHP、抗性、宝石/涂油/天赋/市集装备提升百分比均由本地真实 PoB 引擎验算得出。',
-      '2. 你只能基于这些已验算的事实数据做结构化解读、升级先后排序建议与机制答疑，严禁自行编造未出现在 JSON 中的具体 DPS/EHP 增量或不存在的装备挂单。',
-      '3. 如果用户追问的问题超出了当前 PoB 验算数据范围（如跨体系转型），请明确区分“PoB 已验算结论”与“通用机制思路”。',
-      '4. 始终使用简体中文，结论简洁、条理清晰、可执行。',
-      '',
-      '当前角色 PoB 验算事实 JSON：',
-      JSON.stringify(facts)
-    ].join('\n')
+    const systemPrompt = buildAiSystemPrompt(facts)
 
     const userMessages = Array.isArray(messages) && messages.length
       ? messages.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))

@@ -66,17 +66,15 @@ export function runDiagnostics(snapshot) {
     add('ok', 'defense', '混沌免疫（CI）已生效', `当前能量护盾 ${Math.round(m.energyShield).toLocaleString()}`)
   }
 
-  // 3. Attribute Requirements
+  // 3. Attribute Requirements (only flag genuine deficits where current < requirement; tight margin >= 0 is not a defect)
   const attrDeficits = []
-  const attrTight = []
   for (const [label, cur, req] of [['力量', m.str, m.reqStr], ['敏捷', m.dex, m.reqDex], ['智慧', m.int, m.reqInt]]) {
-    if (cur < req) attrDeficits.push(`${label} ${Math.round(cur)} / 需求 ${Math.round(req)}`)
-    else if (req > 0 && cur - req < 12) attrTight.push(`${label} 仅富余 ${Math.floor(cur - req)} 点`)
+    if (cur != null && req != null && Number.isFinite(Number(cur)) && Number.isFinite(Number(req)) && Number(req) > 0 && Number(cur) < Number(req)) {
+      attrDeficits.push(`${label} ${Math.round(Number(cur))} / 需求 ${Math.round(Number(req))}`)
+    }
   }
   if (attrDeficits.length) {
     add('critical', 'attributes', '角色属性不满足装备或宝石需求', attrDeficits.join('；'), '需先通过项链/戒指/天赋大点补足属性，否则部分装备或宝石会失效。')
-  } else if (attrTight.length) {
-    add('warning', 'attributes', '属性余量紧张', attrTight.join('；'), '换装时请留意不要丢失关键属性，约束守卫将自动帮你拦截缺属性方案。')
   }
 
   // 4. Hit Chance (attacks)

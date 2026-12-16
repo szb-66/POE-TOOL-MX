@@ -1,3 +1,4 @@
+import { getRemainingLevelUpPoints } from '../../../shared/pobAdvisor.js'
 import { evaluateConstraints } from './constraintGuard.js'
 import { pobLocalizer } from './localizer.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
@@ -188,6 +189,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
   onProgress?.({ phase: 'passives', percent: 72, message: '正在用 PoB 深度计算专精切换、多步寻路与天赋分支重组…' })
   const passiveRaw = await runtime.call('analyzePassiveNodes', { limit: 8, objective }, { signal })
   const passiveCards = []
+  const remainingLevelUpPoints = getRemainingLevelUpPoints(snapshot?.summary?.level)
 
   // 3a. Mastery swaps (0 passive point cost)
   for (const mSwap of passiveRaw.masterySwaps || []) {
@@ -239,6 +241,9 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     const addZh = pobLocalizer.passive(swap.addNode)
     const pointsFreed = Number(swap.pointsFreed) || (swap.patch?.removeNodeIds?.length || 1)
     const pointCost = Number(swap.pointCost) || (swap.patch?.addNodeIds?.length || 1)
+    if (remainingLevelUpPoints !== null && (pointCost - pointsFreed) > remainingLevelUpPoints) {
+      continue
+    }
     const isMulti = pointsFreed > 1 || pointCost > 1
     const isTradeoff = Boolean(swap.isTradeoff || (check.removedSynergyKeystones?.length > 0))
     const tradeoffName = swap.tradeoffKeystone || check.removedSynergyKeystones?.[0] || ''
@@ -288,7 +293,22 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
   }
 
   // 3c. 1~4 step BFS multi-point upgrade paths (notables, jewel sockets, unallocated masteries)
-  for (const nextNode of (passiveRaw.bestNextNodes || []).slice(0, 8)) {
+  // Max-level characters (level >= 100, remainingLevelUpPoints === 0) cannot gain new passive points from leveling;
+  // near-cap characters also filter out paths exceeding their remaining level-up points.
+  const rawNextNodes = Array.isArray(passiveRaw.bestNextNodes) ? passiveRaw.bestNextNodes : []
+  const eligibleNextNodes = remainingLevelUpPoints === null
+    ? rawNextNodes
+    : (remainingLevelUpPoints <= 0
+        ? []
+        : rawNextNodes.filter(nextNode => {
+            const pathNodeIds = Array.isArray(nextNode?.pathNodeIds) && nextNode.pathNodeIds.length
+              ? nextNode.pathNodeIds
+              : (nextNode?.patch?.addNodeIds || [nextNode?.nodeId])
+            const cost = Number(nextNode?.pointCost) || pathNodeIds.length || 1
+            return cost <= remainingLevelUpPoints
+          }))
+
+  for (const nextNode of eligibleNextNodes.slice(0, 8)) {
     const check = evaluateConstraints({
       before: nextNode.before,
       after: nextNode.after,
@@ -372,7 +392,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     passives: {
       items: passiveCards,
       weakNodes: passiveRaw.weakNodes || [],
-      bestNextNodes: passiveRaw.bestNextNodes || [],
+      bestNextNodes: eligibleNextNodes,
+      remainingLevelUpPoints,
       masterySwaps: passiveRaw.masterySwaps || [],
       treeMap: localizedTreeMap
     },

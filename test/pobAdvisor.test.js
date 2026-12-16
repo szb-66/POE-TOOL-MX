@@ -7,13 +7,22 @@ import {
   ANIMATE_GUARDIAN_PRESETS,
   SPECTRE_CATALOG,
   createDefaultAdvisorPreferences,
+  filterPassiveCardsForLevel,
+  getRemainingLevelUpPoints,
   groupRecommendations,
+  isLevelUpPassiveCard,
+  isMaxLevelCharacter,
   optimizationGroupKey,
   resolveAnimateGuardianEffects
 } from '../shared/pobAdvisor.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { translateOfficialItemToPobText } from '../electron/modules/pobExport/converter.js'
 import { PoeCnTradeClient, parseRateLimitHeaders } from '../electron/modules/priceCheck/client.js'
+import {
+  AiExplainerService,
+  buildAiSystemPrompt,
+  buildFactContextSummary
+} from '../electron/modules/pobAdvisor/aiExplainer.js'
 import {
   SYNERGY_MECHANIC_PENALTY,
   SYNERGY_SCORE_THRESHOLD,
@@ -928,6 +937,15 @@ test('live Headless PoB end-to-end analysis, reference diff, and bundle simulati
     assert.equal(withMinions.minionConfig.animateGuardian.enabled, true)
     assert.ok(withMinions.snapshot.metrics.primaryDps > baseDps, '配置灵体与幻化守卫后 DPS 应明显提高')
     assert.ok(withMinions.snapshot.metrics.armour > baseArmour, '配置完美守护龟后护甲应提高')
+
+    // Verify Lua bridge suppresses bestNextNodes when character level is 100
+    const lv100Xml = service.session.effectiveXml.replace(/(<Build\b[^>]*\blevel=")\d+(")/i, '$1100$2')
+    const lv100Snap = await runtime.call('loadBuildXml', { xml: lv100Xml })
+    assert.equal(lv100Snap.summary.level, 100)
+    assert.equal(lv100Snap.summary.remainingLevelUpPoints, 0)
+    const lv100Passives = await runtime.call('analyzePassiveNodes', { limit: 8, objective: 'balanced' })
+    assert.equal(lv100Passives.remainingLevelUpPoints, 0)
+    assert.deepEqual(lv100Passives.bestNextNodes, [], 'Lua 端 100 级角色不应返回任何升级加点候选')
   } finally {
     service.dispose()
     fs.rmSync(tmpUserData, { recursive: true, force: true })
@@ -2204,4 +2222,301 @@ test('trade defaults to instant buyout (securable) and travelToHideout supports 
   })
   assert.deepEqual(svcTravel, { travelled: true, refreshedToken: false })
   scanService.dispose()
+})
+
+test('level 100 max-level characters never receive level-up passive recommendations while keeping respec/mastery swaps', async () => {
+  // 1. Remaining level-up point calculation & level helpers
+  assert.equal(getRemainingLevelUpPoints(100), 0)
+  assert.equal(getRemainingLevelUpPoints(101), 0)
+  assert.equal(getRemainingLevelUpPoints(99), 1)
+  assert.equal(getRemainingLevelUpPoints(98), 2)
+  assert.equal(getRemainingLevelUpPoints(95), 5)
+  assert.equal(getRemainingLevelUpPoints(null), null)
+  assert.equal(getRemainingLevelUpPoints(undefined), null)
+  assert.equal(getRemainingLevelUpPoints(0), null)
+  assert.equal(isMaxLevelCharacter(100), true)
+  assert.equal(isMaxLevelCharacter(101), true)
+  assert.equal(isMaxLevelCharacter(99), false)
+  assert.equal(isMaxLevelCharacter(null), false)
+
+  const baseMetrics = {
+    primaryDps: 3_000_000, ehp: 90_000,
+    str: 155, reqStr: 155, dex: 155, reqDex: 155, int: 155, reqInt: 155,
+    fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 45,
+    fireResMax: 75, coldResMax: 75, lightningResMax: 75,
+    hitChance: 100, spellSuppressionChance: 100, manaUnreserved: 120, manaCost: 20,
+    allocatedKeystones: []
+  }
+
+  const makeRuntime = () => ({
+    async call(method) {
+      if (method === 'optimizeGems') return { upgrades: [], replacements: [] }
+      if (method === 'optimizeAnoints') return { currentAnoint: 'Tranquility', candidates: [] }
+      if (method === 'computeSlotStatWeights') return { slots: [] }
+      if (method === 'analyzePassiveNodes') {
+        return {
+          masterySwaps: [{
+            nodeId: 500, nodeName: 'Life Mastery', oldEffectId: 1, effectId: 2,
+            oldStats: ['+30 to maximum Life'], newStats: ['+50 to maximum Life'],
+            before: baseMetrics, after: { ...baseMetrics, ehp: 94_500 }, delta: { dpsPct: 0, ehpPct: 5 },
+            patch: { type: 'setMastery', nodeId: 500, effectId: 2, oldEffectId: 1 }
+          }],
+          swaps: [
+            {
+              removeNode: 'Weak Node', removeNodes: ['Weak Node'], addNode: 'Strong Notable',
+              pointsFreed: 1, pointCost: 1,
+              before: baseMetrics, after: { ...baseMetrics, primaryDps: 3_180_000 }, delta: { dpsPct: 6, ehpPct: 0 },
+              patch: { type: 'modifyNodes', removeNodeIds: [11], addNodeIds: [21] }
+            },
+            {
+              removeNode: 'Two Point Branch', removeNodes: ['Small A', 'Notable B'], addNode: 'Target Notable',
+              pointsFreed: 2, pointCost: 2,
+              before: baseMetrics, after: { ...baseMetrics, primaryDps: 3_240_000 }, delta: { dpsPct: 8, ehpPct: 0 },
+              patch: { type: 'modifyNodes', removeNodeIds: [31, 32], addNodeIds: [41, 42] }
+            },
+            // Hypothetical net +1 swap must be blocked at level 100
+            {
+              removeNode: 'Single Node', removeNodes: ['Single Node'], addNode: 'Two Point Target',
+              pointsFreed: 1, pointCost: 2,
+              before: baseMetrics, after: { ...baseMetrics, primaryDps: 3_300_000 }, delta: { dpsPct: 10, ehpPct: 0 },
+              patch: { type: 'modifyNodes', removeNodeIds: [51], addNodeIds: [61, 62] }
+            }
+          ],
+          bestNextNodes: [
+            {
+              nodeId: 301, nodeName: 'Quick Notable', nodeType: 'Notable', pathNodeIds: [301], pointCost: 1, gainPerPoint: 4.5,
+              stats: ['+30 to maximum Life'],
+              before: baseMetrics, after: { ...baseMetrics, ehp: 94_000 }, delta: { dpsPct: 0, ehpPct: 4.5 },
+              patch: { type: 'modifyNodes', addNodeIds: [301], removeNodeIds: [] }
+            },
+            {
+              nodeId: 302, nodeName: 'Constitution', nodeType: 'Notable', pathNodeIds: [298, 299, 302], pointCost: 3, gainPerPoint: 3.0,
+              stats: ['14% increased maximum Life'],
+              before: baseMetrics, after: { ...baseMetrics, ehp: 99_000 }, delta: { dpsPct: 0, ehpPct: 10 },
+              patch: { type: 'modifyNodes', addNodeIds: [298, 299, 302], removeNodeIds: [] }
+            },
+            {
+              nodeId: 303, nodeName: 'Life Mastery', nodeType: 'Mastery', effectId: 88, pathNodeIds: [303], pointCost: 1, gainPerPoint: 5.0,
+              stats: ['+50 to maximum Life'],
+              before: baseMetrics, after: { ...baseMetrics, ehp: 95_000 }, delta: { dpsPct: 0, ehpPct: 5.5 },
+              patch: { type: 'setMastery', nodeId: 303, effectId: 88, addNodeIds: [303] }
+            }
+          ],
+          weakNodes: []
+        }
+      }
+      throw new Error(`Unexpected method ${method}`)
+    }
+  })
+
+  // 2. Level 100: zero level-up recommendations, mastery/respec swaps preserved
+  const res100 = await runLocalOptimizers(
+    makeRuntime(),
+    { summary: { level: 100, mainSocketGroup: 1 }, slots: [] },
+    { objective: 'balanced' }
+  )
+  assert.equal(res100.passives.remainingLevelUpPoints, 0)
+  assert.deepEqual(res100.passives.bestNextNodes, [], '100 级角色不应保留任何 bestNextNodes')
+  assert.equal(
+    res100.passives.items.some(c => isLevelUpPassiveCard(c) || /升级加点/.test(c.title)),
+    false,
+    '100 级角色绝不应产出任何「升级加点」优化卡片'
+  )
+  assert.ok(res100.passives.items.some(c => c.subType === 'mastery'), '100 级应保留 0 消耗专精切换')
+  assert.ok(res100.passives.items.some(c => c.subType === 'swap'), '100 级应保留 1 换 1 改点')
+  assert.ok(res100.passives.items.some(c => c.subType === 'branchSwap' && c.pointCost <= c.pointsFreed), '100 级应保留不增总点数的分支重组')
+  assert.equal(res100.passives.items.some(c => c.pointCost > (c.pointsFreed || 0)), false, '100 级不应产出净增天赋点的方案')
+
+  // 3. Level 99 (1 remaining level-up point): allows 1-point next/mastery, filters out 3-point multiNext
+  const res99 = await runLocalOptimizers(
+    makeRuntime(),
+    { summary: { level: 99, mainSocketGroup: 1 }, slots: [] },
+    { objective: 'balanced' }
+  )
+  assert.equal(res99.passives.remainingLevelUpPoints, 1)
+  assert.ok(res99.passives.items.some(c => c.subType === 'next' && c.pointCost === 1), '99 级应保留 1 点升级加点')
+  assert.equal(res99.passives.items.some(c => c.subType === 'multiNext' && c.pointCost === 3), false, '99 级不应推荐超出剩余可升级点数的 3 点升级路径')
+
+  // 4. Level 95 (5 remaining level-up points): normal behavior preserved
+  const res95 = await runLocalOptimizers(
+    makeRuntime(),
+    { summary: { level: 95, mainSocketGroup: 1 }, slots: [] },
+    { objective: 'balanced' }
+  )
+  assert.equal(res95.passives.remainingLevelUpPoints, 5)
+  assert.ok(res95.passives.items.some(c => c.subType === 'next' && c.pointCost === 1))
+  assert.ok(res95.passives.items.some(c => c.subType === 'multiNext' && c.pointCost === 3))
+  assert.equal(filterPassiveCardsForLevel(res95.passives.items, 100).some(c => isLevelUpPassiveCard(c)), false)
+})
+
+test('diagnostics treats sufficient attributes (margin >= 0) as non-defects while still flagging real deficits (< req)', () => {
+  const healthyBase = {
+    metrics: {
+      fireRes: 75, fireResMax: 75, fireResOverCap: 30,
+      coldRes: 75, coldResMax: 75, coldResOverCap: 30,
+      lightningRes: 75, lightningResMax: 75, lightningResOverCap: 30,
+      chaosRes: 50, chaosInoculation: false,
+      str: 155, reqStr: 155, // exact margin = 0
+      dex: 156, reqDex: 155, // margin = 1
+      int: 166, reqInt: 155, // margin = 11 (previously triggered < 12 tight warning!)
+      hitChance: 100, spellSuppressionChance: 100,
+      manaUnreserved: 100, manaCost: 20, bloodMagic: false, eldritchBattery: false,
+      physMaxHit: 25000
+    },
+    slots: [{ slotName: 'Amulet', equipped: true, name: 'Test Amulet', anoints: ['Tranquility'], mods: [] }],
+    flasks: [{ slotName: 'Flask 1', baseName: 'Granite Flask', quality: 20, mods: [] }],
+    skills: [{ index: 1, isMain: true, enabled: true, gems: [{ name: 'Arc', level: 20, quality: 20, enabled: true, isAwakened: false }] }]
+  }
+
+  // Exact match (margin 0) and tight margins (1..20) must NEVER produce attribute warnings or deduct healthScore
+  const tightDiag = runDiagnostics(healthyBase)
+  assert.equal(tightDiag.criticalCount, 0)
+  assert.equal(tightDiag.warningCount, 0)
+  assert.equal(tightDiag.healthScore, 100)
+  assert.equal(tightDiag.findings.some(f => f.category === 'attributes' || /属性余量/.test(f.title)), false)
+
+  // Also verify margin = 20 and all margins = 0
+  const allZeroMargin = runDiagnostics({
+    ...healthyBase,
+    metrics: { ...healthyBase.metrics, str: 111, reqStr: 111, dex: 155, reqDex: 155, int: 175, reqInt: 155 }
+  })
+  assert.equal(allZeroMargin.warningCount, 0)
+  assert.equal(allZeroMargin.healthScore, 100)
+  assert.equal(allZeroMargin.findings.some(f => f.category === 'attributes'), false)
+
+  // Genuine deficit (current < req) MUST still be flagged as critical
+  const deficitDiag = runDiagnostics({
+    ...healthyBase,
+    metrics: { ...healthyBase.metrics, str: 154, reqStr: 155 }
+  })
+  assert.equal(deficitDiag.criticalCount, 1)
+  assert.ok(deficitDiag.findings.some(f => f.severity === 'critical' && f.category === 'attributes' && f.title.includes('角色属性不满足')))
+})
+
+test('aiExplainer prompt and cached session restoration enforce level 100 and attribute-sufficiency rules', async () => {
+  const legacySession = {
+    id: 's-lv100-legacy',
+    effectiveXml: '<PathOfBuilding/>',
+    preferences: createDefaultAdvisorPreferences(),
+    smartConfig: { assumptions: [], configOverrides: {}, activateUtilityFlasks: true },
+    snapshot: {
+      summary: { level: 100, className: 'Witch', ascendClassName: 'Necromancer', mainSocketGroup: 1, mainSkillName: 'Raise Spectre' },
+      metrics: {
+        primaryDps: 5_000_000, ehp: 90_000, life: 4500, energyShield: 1200,
+        fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 50,
+        str: 155, reqStr: 155, dex: 156, reqDex: 155, int: 250, reqInt: 155,
+        spellSuppressionChance: 100, hitChance: 100, physMaxHit: 22000, manaUnreserved: 80
+      },
+      slots: []
+    },
+    diagnostics: {
+      healthScore: 92,
+      criticalCount: 0,
+      warningCount: 1,
+      findings: [
+        { severity: 'warning', category: 'attributes', title: '属性余量紧张', detail: '力量 仅富余 0 点', suggestion: '补属性' }
+      ]
+    },
+    localOptimizations: {
+      gems: [],
+      anoints: { items: [] },
+      passives: {
+        items: [
+          {
+            id: 'passive-next:301', category: 'passive', subType: 'next', pointCost: 1,
+            title: '升级加点推荐：血肉奉献', subtitle: '相邻可达高性价比天赋点',
+            delta: { dpsPct: 3, ehpPct: 2 }, score: 2.6, effectiveScore: 2.6, passed: true,
+            patch: { type: 'modifyNodes', addNodeIds: [301], removeNodeIds: [] }
+          },
+          {
+            id: 'passive-mastery:500:2', category: 'passive', subType: 'mastery', pointCost: 0,
+            title: '专精切换（生命专精）：+50 最大生命', subtitle: '0 天赋点消耗',
+            delta: { dpsPct: 0, ehpPct: 4 }, score: 1.6, effectiveScore: 1.6, passed: true,
+            patch: { type: 'setMastery', nodeId: 500, effectId: 2, oldEffectId: 1 }
+          }
+        ],
+        bestNextNodes: [{ nodeId: 301, pointCost: 1 }]
+      },
+      slotWeights: []
+    },
+    tradeResultsBySlot: {}
+  }
+
+  // 1. Fact summary & system prompt for Lv.100
+  const facts100 = buildFactContextSummary(legacySession)
+  assert.equal(facts100.character.isMaxLevel, true)
+  assert.equal(facts100.character.remainingLevelUpPoints, 0)
+  assert.equal(facts100.diagnostics.some(d => d.title === '属性余量紧张'), false)
+  assert.equal(facts100.topPassives.some(p => /升级加点/.test(p.title)), false)
+  assert.equal(facts100.topPassives.length, 1)
+  assert.match(facts100.topPassives[0].title, /专精切换/)
+
+  const prompt100 = buildAiSystemPrompt(facts100)
+  assert.match(prompt100, /100 级满级/)
+  assert.match(prompt100, /严禁.*推荐继续升级|严禁在优化方向或建议中推荐继续升级/)
+  assert.match(prompt100, /属性余量紧张.*不算构筑短板/)
+
+  // 2. Fact summary & system prompt for Lv.95
+  const facts95 = buildFactContextSummary({
+    ...legacySession,
+    snapshot: { ...legacySession.snapshot, summary: { ...legacySession.snapshot.summary, level: 95 } }
+  })
+  assert.equal(facts95.character.isMaxLevel, false)
+  assert.equal(facts95.character.remainingLevelUpPoints, 5)
+  assert.equal(facts95.topPassives.length, 2)
+  const prompt95 = buildAiSystemPrompt(facts95)
+  assert.doesNotMatch(prompt95, /已达 100 级满级/)
+  assert.match(prompt95, /仅剩 5 个可升级天赋点/)
+  assert.match(prompt95, /属性余量紧张.*不算构筑短板/)
+
+  // 3. AiExplainerService.ask sends systemPrompt with both constraints
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-advisor-ai-rules-'))
+  try {
+    let capturedBody = null
+    const explainer = new AiExplainerService({
+      userData: tmpDir,
+      fetchImpl: async (_url, init) => {
+        capturedBody = JSON.parse(init.body)
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { model: 'test-model', choices: [{ message: { content: '测试回复' } }] }
+          }
+        }
+      }
+    })
+    await explainer.saveConfig({ enabled: true, baseUrl: 'https://example.com/v1', model: 'test-model', apiKey: 'sk-test' })
+    const reply = await explainer.ask({ session: legacySession, mode: 'summary' })
+    assert.equal(reply.content, '测试回复')
+    assert.match(capturedBody.messages[0].content, /100 级满级/)
+    assert.match(capturedBody.messages[0].content, /属性余量紧张/)
+
+    // 4. Persisted legacy session is auto-sanitized on restore & in buildOverviewList
+    fs.writeFileSync(
+      path.join(tmpDir, 'pob-advisor-session.international.json'),
+      JSON.stringify({ schemaVersion: 2, savedAt: '2026-12-01T10:00:00.000Z', session: legacySession, characterProfiles: {} })
+    )
+    const svc = new PobAdvisorService({
+      pobExport: null,
+      pobLauncher: null,
+      tradeClient: null,
+      priceCheckService: null,
+      auth: null,
+      userData: tmpDir,
+      server: { id: 'international', label: '国际服', language: 'en' }
+    })
+    await svc.restorePersistedSessionIfNeeded()
+    assert.equal(svc.session.diagnostics.warningCount, 0)
+    assert.equal(svc.session.diagnostics.healthScore, 100)
+    assert.equal(svc.session.diagnostics.findings.some(f => f.title === '属性余量紧张'), false)
+    assert.equal(svc.session.localOptimizations.passives.items.some(c => isLevelUpPassiveCard(c)), false)
+    assert.deepEqual(svc.session.localOptimizations.passives.bestNextNodes, [])
+    const payload = svc.buildPublicSessionPayload()
+    assert.equal(payload.overview.some(c => isLevelUpPassiveCard(c)), false)
+    assert.ok(payload.overview.some(c => c.subType === 'mastery'))
+    svc.dispose()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

@@ -779,8 +779,12 @@
           </div>
         </div>
 
-        <h3 class="sub-heading">天赋树深度优化（专精切换 / 多步寻路 / 分支重组，按目标合并）</h3>
-        <div v-if="!passiveGroups.length" class="empty-mini">暂未发现明显高收益的专精切换、多步大点或可替换分支。</div>
+        <h3 class="sub-heading">
+          {{ isMaxLevel ? '天赋树深度优化（专精切换 / 改点 / 分支重组，已满 100 级不再推荐升级加点）' : '天赋树深度优化（专精切换 / 多步寻路 / 分支重组，按目标合并）' }}
+        </h3>
+        <div v-if="!passiveGroups.length" class="empty-mini">
+          {{ isMaxLevel ? '当前角色已达 100 级满级，暂未发现明显高收益的专精切换或可替换天赋分支。' : '暂未发现明显高收益的专精切换、多步大点或可替换分支。' }}
+        </div>
         <div v-else class="card-list">
           <div v-for="group in passiveGroups" :key="group.groupKey" class="group-shell">
             <div
@@ -969,7 +973,7 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
-import { groupRecommendations, slotLabel } from '../../../shared/pobAdvisor.js'
+import { filterPassiveCardsForLevel, groupRecommendations, isMaxLevelCharacter, slotLabel } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import PassiveTreeLocatorDialog from './PassiveTreeLocatorDialog.vue'
 
@@ -982,12 +986,14 @@ const locatorCard = ref(null)
 const travellingCardId = ref('')
 
 const report = computed(() => store.report)
-const overviewGroups = computed(() => groupRecommendations(report.value?.overview || []))
+const characterLevel = computed(() => report.value?.snapshot?.summary?.level)
+const isMaxLevel = computed(() => isMaxLevelCharacter(characterLevel.value))
+const overviewGroups = computed(() => groupRecommendations(filterPassiveCardsForLevel(report.value?.overview || [], characterLevel.value)))
 const slotWeights = computed(() => report.value?.localOptimizations?.slotWeights || [])
 const gemGroups = computed(() => groupRecommendations(report.value?.localOptimizations?.gems || []))
 const currentAnoint = computed(() => report.value?.localOptimizations?.anoints?.currentAnoint || '')
 const anointGroup = computed(() => groupRecommendations(report.value?.localOptimizations?.anoints?.items || [])[0] || null)
-const passiveGroups = computed(() => groupRecommendations(report.value?.localOptimizations?.passives?.items || []))
+const passiveGroups = computed(() => groupRecommendations(filterPassiveCardsForLevel(report.value?.localOptimizations?.passives?.items || [], characterLevel.value)))
 const passiveTreeMap = computed(() => report.value?.localOptimizations?.passives?.treeMap || null)
 const referenceDiff = computed(() => report.value?.referenceDiff || null)
 const tradeResults = computed(() => report.value?.tradeResultsBySlot || {})

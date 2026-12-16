@@ -1434,11 +1434,14 @@ local function buildSnapshot(b)
 			allocatedCount = allocatedCount + 1
 		end
 	end
+	local charLevel = math.floor(num(b.characterLevel, 1))
+	local remainingLevelUpPoints = math.max(0, 100 - charLevel)
 	return {
 		summary = {
 			className = b.spec and b.spec.curClassName or "",
 			ascendClassName = b.spec and b.spec.curAscendClassName or "",
-			level = num(b.characterLevel, 1),
+			level = charLevel,
+			remainingLevelUpPoints = remainingLevelUpPoints,
 			treeVersion = b.spec and b.spec.treeVersion or "",
 			mainSocketGroup = b.mainSocketGroup or 1,
 			mainSkillName = mainSkillName,
@@ -2680,18 +2683,25 @@ local function runAnalyzePassives(b, params)
 		return a.gainScore > b2.gainScore
 	end)
 
+	local charLevel = math.floor(num(b.characterLevel, 1))
+	local remainingLevelPoints = math.max(0, 100 - charLevel)
 	local topWeak, topNext = {}, {}
 	for i = 1, math.min(#weakNodes, limit) do topWeak[#topWeak + 1] = weakNodes[i] end
-	local seenMasteryEffectOut = {}
-	for _, entry in ipairs(bestNextNodes) do
-		if #topNext >= limit then break end
-		if entry.nodeType == "Mastery" and entry.effectId then
-			if not seenMasteryEffectOut[entry.effectId] then
-				seenMasteryEffectOut[entry.effectId] = true
-				topNext[#topNext + 1] = entry
+	if remainingLevelPoints > 0 then
+		local seenMasteryEffectOut = {}
+		for _, entry in ipairs(bestNextNodes) do
+			if #topNext >= limit then break end
+			local cost = tonumber(entry.pointCost) or 1
+			if cost <= remainingLevelPoints then
+				if entry.nodeType == "Mastery" and entry.effectId then
+					if not seenMasteryEffectOut[entry.effectId] then
+						seenMasteryEffectOut[entry.effectId] = true
+						topNext[#topNext + 1] = entry
+					end
+				else
+					topNext[#topNext + 1] = entry
+				end
 			end
-		else
-			topNext[#topNext + 1] = entry
 		end
 	end
 
@@ -2801,6 +2811,7 @@ local function runAnalyzePassives(b, params)
 	return {
 		weakNodes = topWeak,
 		bestNextNodes = topNext,
+		remainingLevelUpPoints = remainingLevelPoints,
 		swaps = topSwaps,
 		masterySwaps = topMasterySwaps,
 		treeMap = buildPassiveTreeMap(b, focusNodeIds),

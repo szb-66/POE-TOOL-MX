@@ -4,6 +4,78 @@ export const ADVISOR_OBJECTIVES = Object.freeze({
   ehp: { id: 'ehp', label: '生存抗揍', dpsWeight: 0.25, ehpWeight: 0.75 }
 })
 
+export const MAX_CHARACTER_LEVEL = 100
+
+/**
+ * Compute how many level-up passive points remain before PoE 1's level cap (100).
+ * Returns null when level is unknown/invalid, and 0 for level >= 100.
+ */
+export function getRemainingLevelUpPoints(level) {
+  if (level == null || level === '') return null
+  const parsed = Number(level)
+  if (!Number.isFinite(parsed) || parsed <= 0) return null
+  return Math.max(0, MAX_CHARACTER_LEVEL - Math.floor(parsed))
+}
+
+export function isMaxLevelCharacter(level) {
+  const remaining = getRemainingLevelUpPoints(level)
+  return remaining !== null && remaining <= 0
+}
+
+/**
+ * Identify passive recommendation cards that require spending net-new level-up passive points
+ * (as opposed to 0-cost mastery swaps or net-zero/point-saving respec swaps).
+ */
+export function isLevelUpPassiveCard(card) {
+  if (!card || card.category !== 'passive') return false
+  if (card.subType === 'next' || card.subType === 'multiNext') return true
+  if (
+    card.patch?.type === 'modifyNodes' &&
+    (!card.patch.removeNodeIds || card.patch.removeNodeIds.length === 0) &&
+    Array.isArray(card.patch.addNodeIds) &&
+    card.patch.addNodeIds.length > 0
+  ) {
+    return true
+  }
+  if (
+    card.patch?.type === 'setMastery' &&
+    card.patch.oldEffectId == null &&
+    Array.isArray(card.patch.addNodeIds) &&
+    card.patch.addNodeIds.length > 0
+  ) {
+    return true
+  }
+  return false
+}
+
+export function getPassiveCardNetPointCost(card) {
+  if (!card || card.category !== 'passive') return 0
+  if (isLevelUpPassiveCard(card)) {
+    const cost = Number(card.pointCost) || card.patch?.addNodeIds?.length || 1
+    return Math.max(1, Math.floor(cost))
+  }
+  if (card.subType === 'swap' || card.subType === 'branchSwap') {
+    const cost = Number(card.pointCost) || card.patch?.addNodeIds?.length || 0
+    const freed = Number(card.pointsFreed) || card.patch?.removeNodeIds?.length || 0
+    return Math.max(0, Math.floor(cost - freed))
+  }
+  return 0
+}
+
+export function filterPassiveCardsForLevel(cards = [], level) {
+  if (!Array.isArray(cards)) return []
+  const remaining = getRemainingLevelUpPoints(level)
+  if (remaining === null) return cards
+  return cards.filter(card => {
+    if (!card || card.category !== 'passive') return true
+    const netCost = getPassiveCardNetPointCost(card)
+    if (isLevelUpPassiveCard(card)) {
+      return remaining > 0 && netCost <= remaining
+    }
+    return netCost <= remaining
+  })
+}
+
 export const ADVISOR_SCENARIOS = Object.freeze({
   mapping: { id: 'mapping', label: '常规刷图', enemyIsBoss: 'None' },
   pinnacle: { id: 'pinnacle', label: '终局 Boss', enemyIsBoss: 'Pinnacle' }

@@ -52,7 +52,7 @@
 
       <div class="chat-box">
         <div v-if="!store.aiMessages.length" class="chat-empty">
-          点击上方按钮，让模型基于当前 PoB 验算报告总结最合理的升级先后顺序，或在下方直接追问构筑机制问题。
+          点击上方按钮，让模型基于当前 PoB 验算报告总结最合理的提升先后顺序，或在下方直接追问构筑机制问题。
         </div>
         <div
           v-for="(msg, idx) in store.aiMessages"
