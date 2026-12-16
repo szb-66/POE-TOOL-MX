@@ -32,6 +32,7 @@ import {
   setCurrentScriptProcess,
   setPythonLogBuffer
 } from '../electron/modules/python/process.js'
+import { LocalizationService } from '../electron/modules/localization/service.js'
 
 test('Schema v4 常量与扩展模块/事件白名单完整', () => {
   assert.equal(DIAGNOSTICS_SCHEMA_VERSION, 4)
@@ -445,4 +446,82 @@ test('electron/modules/ipc/system.js 使用异步设备采集并暴露 system-pr
   assert.match(source, /system-preview-diagnostics/)
   assert.match(source, /diagnosticProviders/)
   assert.match(source, /pythonLogBuffer/)
+})
+
+test('LocalizationService.getStatus 返回 serverId 且 collectSubsystemStatuses 兼容采集 marketLocalization.reason', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-diag-loc-'))
+  try {
+    const fakeDownloader = { load: () => null }
+    const fakeHelper = { available: () => true }
+    const verifyInstalled = () => ({ ready: false, mode: null, reason: '' })
+    const intlService = new LocalizationService({
+      storageRoot: root,
+      serverId: 'international',
+      downloader: fakeDownloader,
+      helper: fakeHelper,
+      verifyInstalled
+    })
+    const cnService = new LocalizationService({
+      storageRoot: root,
+      serverId: 'cn',
+      downloader: fakeDownloader,
+      helper: fakeHelper,
+      verifyInstalled
+    })
+
+    assert.equal(intlService.getStatus().serverId, 'international')
+    assert.equal(cnService.getStatus().serverId, 'cn')
+
+    const subsystems = await collectSubsystemStatuses({
+      localization: intlService,
+      marketLocalization: {
+        getStatus: () => ({
+          supported: true,
+          enabled: false,
+          helperAvailable: true,
+          state: 'error',
+          reason: '请先完成简体或繁体游戏汉化，再启用市集翻译（C:\\Users\\AliceSmith\\PoE）'
+        })
+      }
+    }, { homeDirectory: 'C:\\Users\\AliceSmith' })
+
+    assert.equal(subsystems.localization.serverId, 'international')
+    assert.equal(subsystems.marketLocalization.status, 'error')
+    assert.match(subsystems.marketLocalization.error, /请先完成简体或繁体游戏汉化/)
+    assert.doesNotMatch(subsystems.marketLocalization.error, /AliceSmith/)
+
+    // 显式 error 优先于 reason，直接传入 snapshot 同样兼容 reason 字段
+    const preferError = await collectSubsystemStatuses({
+      marketLocalization: {
+        getStatus: () => ({
+          supported: true,
+          enabled: false,
+          helperAvailable: true,
+          state: 'error',
+          error: 'explicit_market_error',
+          reason: 'fallback_reason'
+        })
+      }
+    })
+    assert.equal(preferError.marketLocalization.error, 'explicit_market_error')
+
+    const snapshot = createDiagnosticsSnapshot({
+      tier: 'basic',
+      subsystems: {
+        localization: intlService.getStatus(),
+        marketLocalization: {
+          supported: true,
+          enabled: false,
+          helperAvailable: true,
+          state: 'error',
+          reason: '市集翻译初始化失败'
+        }
+      }
+    })
+    assert.equal(snapshot.subsystems.localization.serverId, 'international')
+    assert.equal(snapshot.subsystems.marketLocalization.status, 'error')
+    assert.equal(snapshot.subsystems.marketLocalization.error, '市集翻译初始化失败')
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
 })

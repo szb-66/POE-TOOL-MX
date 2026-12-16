@@ -430,7 +430,7 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
       enabled: Boolean(marketRaw.enabled),
       helperAvailable: typeof marketRaw.helperAvailable === 'boolean' ? marketRaw.helperAvailable : null,
       status: marketRaw.status || marketRaw.state || marketRaw.phase || null,
-      error: marketRaw.error || null
+      error: marketRaw.error || marketRaw.reason || null
     } : null,
     priceCheck: priceCheckRaw ? {
       enabled: typeof priceCheckRaw.enabled === 'boolean' ? priceCheckRaw.enabled : null,

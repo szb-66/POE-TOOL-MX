@@ -622,7 +622,7 @@ function sanitizeSubsystems(subsystems = {}) {
       enabled: Boolean(market.enabled),
       helperAvailable: typeof market.helperAvailable === 'boolean' ? market.helperAvailable : null,
       status: safeShortString(market.status || market.state || market.phase, 60),
-      error: market.error ? redactDiagnosticText(String(market.error)).slice(0, 240) : null
+      error: (market.error || market.reason) ? redactDiagnosticText(String(market.error || market.reason)).slice(0, 240) : null
     } : null,
     priceCheck: priceCheck ? {
       enabled: typeof priceCheck.enabled === 'boolean' ? priceCheck.enabled : null,

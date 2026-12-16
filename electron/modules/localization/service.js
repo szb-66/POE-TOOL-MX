@@ -72,7 +72,7 @@ export class LocalizationService extends EventEmitter {
   }
   getStatus() {
     this.refreshActiveValidation()
-    return structuredClone({ ...this.state, helperAvailable: this.helper.available(), resourceVersion: this.getActiveRevision(), readyVersion: this.ready?.manifest.releaseId || '', sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '', entryCount: this.active?.entries.length || 0 })
+    return structuredClone({ ...this.state, serverId: this.serverId, helperAvailable: this.helper.available(), resourceVersion: this.getActiveRevision(), readyVersion: this.ready?.manifest.releaseId || '', sourceGameVersion: this.active?.manifest.gameVersion || this.ready?.manifest.gameVersion || '', entryCount: this.active?.entries.length || 0 })
   }
   publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
   requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服 Steam 客户端') }

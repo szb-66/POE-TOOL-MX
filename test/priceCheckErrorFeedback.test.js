@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createPinia, setActivePinia } from 'pinia'
+import { createServer } from 'vite'
 import {
   FEEDBACK_DESCRIPTION_MAX_LENGTH,
   FEEDBACK_TITLE_MAX_LENGTH,
@@ -17,6 +18,7 @@ import { electronApi } from '../src/api/electron.js'
 import { searchSettingsItems } from '../src/domains/settings/settingsSearchIndex.js'
 import { createPriceCheckErrorLog } from '../electron/modules/priceCheck/errorLog.js'
 import { reportPriceCheckError } from '../electron/modules/priceCheck/errorReport.js'
+import { createDiagnosticsSnapshot, sanitizeDiagnosticEvent } from '../electron/modules/system/diagnostics.js'
 
 const source = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
@@ -397,4 +399,155 @@ test('reportPriceCheckError 支持从查价报错直接一键提交并防止重�
   }, null, recorded.id)
   assert.equal(unavailable.success, false)
   assert.equal(unavailable.error.code, 'FEEDBACK_SERVICE_UNAVAILABLE')
+})
+
+test('查价浮窗将 LOCALIZATION_UNAVAILABLE 纳入不可上报错误码，避免预期配置拦截弹出上报按钮', () => {
+  const overlayView = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
+  const match = overlayView.match(/const NON_REPORTABLE_ERROR_CODES = new Set\(\[([\s\S]*?)\]\)/)
+  assert.ok(match, '应定义 NON_REPORTABLE_ERROR_CODES 集合')
+  for (const code of ['RATE_LIMITED', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM', 'LOCALIZATION_UNAVAILABLE']) {
+    assert.match(match[1], new RegExp(`['"]${code}['"]`), `NON_REPORTABLE_ERROR_CODES 应包含 ${code}`)
+  }
+})
+
+test('priceCheck store 按错误码区分本地配置/解析拦截与网络失败，避免 LOCALIZATION_UNAVAILABLE 误标为 request_failed/network', async (t) => {
+  const storage = new Map()
+  const previousStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key)
+  }
+  const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  t.after(async () => {
+    await server.close()
+    globalThis.localStorage = previousStorage
+  })
+
+  const [
+    { electronApi: viteApi },
+    { classifyPriceCheckDiagnosticFailure, usePriceCheckStore },
+    { useFeatureModulesStore }
+  ] = await Promise.all([
+    server.ssrLoadModule('/src/api/electron.js'),
+    server.ssrLoadModule('/src/stores/priceCheck.js'),
+    server.ssrLoadModule('/src/stores/featureModules.js')
+  ])
+
+  const locUnavailable = classifyPriceCheckDiagnosticFailure({ code: 'LOCALIZATION_UNAVAILABLE' })
+  assert.deepEqual(locUnavailable, {
+    reasonCode: 'invalid_configuration',
+    stageCode: 'configuration',
+    metadata: { errorCode: 'LOCALIZATION_UNAVAILABLE' }
+  })
+
+  // 确认上报事件经诊断白名单清洗后在 findings 中归类为 configuration / invalid_configuration
+  const sanitizedEvent = sanitizeDiagnosticEvent({
+    timestamp: '2026-12-16T02:12:48.000Z',
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    appVersion: '2.2.0',
+    area: 'priceCheck',
+    operation: 'query',
+    outcome: 'failed',
+    ...locUnavailable
+  })
+  assert.ok(sanitizedEvent)
+  assert.equal(sanitizedEvent.reasonCode, 'invalid_configuration')
+  assert.equal(sanitizedEvent.stageCode, 'configuration')
+  assert.deepEqual(sanitizedEvent.metadata, { errorCode: 'LOCALIZATION_UNAVAILABLE' })
+
+  const snapshot = createDiagnosticsSnapshot({
+    tier: 'detailed',
+    recentEvents: [sanitizedEvent]
+  })
+  assert.equal(snapshot.findings.length, 1)
+  assert.equal(snapshot.findings[0].reasonCode, 'invalid_configuration')
+  assert.equal(snapshot.findings[0].stageCode, 'configuration')
+  assert.equal(snapshot.findings[0].suggestedCheckCode, 'check_configuration')
+
+  // PoE2 物品、未解析中文词缀等本地解析拦截归入 parsing / data_invalid
+  for (const code of ['UNSUPPORTED_POE2_ITEM', 'UNSUPPORTED_ITEM', 'LOCALIZATION_UNRESOLVED', 'LOCALIZATION_AMBIGUOUS', 'IDENTITY_UNRESOLVED', 'PARSE_FAILED']) {
+    const classified = classifyPriceCheckDiagnosticFailure({ code })
+    assert.equal(classified.reasonCode, 'data_invalid', `${code} 应归类为 data_invalid`)
+    assert.equal(classified.stageCode, 'parsing', `${code} 应归类为 parsing`)
+    assert.deepEqual(classified.metadata, { errorCode: code })
+  }
+
+  // 前台丢失、未登录、非 HTTP 响应解析异常与真实网络故障均应准确归类
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'GAME_NOT_FOREGROUND' }), {
+    reasonCode: 'foreground_lost',
+    stageCode: 'capture',
+    metadata: { errorCode: 'GAME_NOT_FOREGROUND' }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'UNAUTHENTICATED' }), {
+    reasonCode: 'authentication_required',
+    stageCode: 'authentication',
+    metadata: { errorCode: 'UNAUTHENTICATED' }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'API_INCOMPATIBLE' }), {
+    reasonCode: 'response_parse_failed',
+    stageCode: 'parsing',
+    metadata: { errorCode: 'API_INCOMPATIBLE' }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'API_INCOMPATIBLE', details: { status: 502 } }), {
+    reasonCode: 'request_failed',
+    stageCode: 'network',
+    metadata: { errorCode: 'API_INCOMPATIBLE', httpStatus: 502 }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'NETWORK_ERROR' }), {
+    reasonCode: 'request_failed',
+    stageCode: 'network',
+    metadata: { errorCode: 'NETWORK_ERROR' }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'REQUEST_TIMEOUT' }), {
+    reasonCode: 'network_timeout',
+    stageCode: 'network',
+    metadata: { errorCode: 'REQUEST_TIMEOUT' }
+  })
+  assert.deepEqual(classifyPriceCheckDiagnosticFailure({ code: 'RATE_LIMITED' }), {
+    reasonCode: 'rate_limited',
+    stageCode: 'network',
+    metadata: { errorCode: 'RATE_LIMITED' }
+  })
+
+  // 端到端验证 checkHoveredItem() 捕获不同异常时向诊断系统上报正确事件
+  const recordedEvents = []
+  const origRecord = viteApi.system.recordDiagnosticEvent
+  const origCapture = viteApi.priceCheck.capture
+  const origGetErrorLog = viteApi.priceCheck.getErrorLog
+  t.after(() => {
+    viteApi.system.recordDiagnosticEvent = origRecord
+    viteApi.priceCheck.capture = origCapture
+    viteApi.priceCheck.getErrorLog = origGetErrorLog
+  })
+  viteApi.system.recordDiagnosticEvent = async (event) => {
+    recordedEvents.push(event)
+    return { recorded: true }
+  }
+  viteApi.priceCheck.getErrorLog = async () => ({ success: true, data: { count: 0, entries: [] } })
+
+  setActivePinia(createPinia())
+  useFeatureModulesStore().enable('price-check')
+  const store = usePriceCheckStore()
+  store.settings.enabled = true
+  store.status = { enabled: true }
+
+  const cases = [
+    { error: { code: 'LOCALIZATION_UNAVAILABLE', message: '国际服未启用内置汉化' }, reasonCode: 'invalid_configuration', stageCode: 'configuration' },
+    { error: { code: 'UNSUPPORTED_POE2_ITEM', message: '暂不支持流放之路 2 物品' }, reasonCode: 'data_invalid', stageCode: 'parsing' },
+    { error: { code: 'NETWORK_ERROR', message: '无法连接国际服交易接口' }, reasonCode: 'request_failed', stageCode: 'network' }
+  ]
+  for (const item of cases) {
+    viteApi.priceCheck.capture = async () => ({ success: false, error: item.error })
+    await assert.rejects(store.checkHoveredItem({ configurationGuideBypass: true }))
+  }
+  assert.equal(recordedEvents.length, 3)
+  assert.deepEqual(
+    recordedEvents.map(({ area, operation, outcome, reasonCode, stageCode, metadata }) => ({ area, operation, outcome, reasonCode, stageCode, metadata })),
+    [
+      { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'invalid_configuration', stageCode: 'configuration', metadata: { errorCode: 'LOCALIZATION_UNAVAILABLE' } },
+      { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'data_invalid', stageCode: 'parsing', metadata: { errorCode: 'UNSUPPORTED_POE2_ITEM' } },
+      { area: 'priceCheck', operation: 'query', outcome: 'failed', reasonCode: 'request_failed', stageCode: 'network', metadata: { errorCode: 'NETWORK_ERROR' } }
+    ]
+  )
 })

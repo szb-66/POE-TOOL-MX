@@ -9,7 +9,12 @@ import {
   DEFAULT_PRICE_CHECK_SETTINGS,
   normalizePriceCheckSettings
 } from '../utils/priceCheckSettings.js'
-import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../utils/diagnostics.js'
+import {
+  classifyDiagnosticError,
+  classifyDiagnosticStage,
+  reportDiagnosticEvent,
+  reportDiagnosticRecovery
+} from '../utils/diagnostics.js'
 import { runWithConfigurationGuide } from '../domains/configurationGuide/configurationGuideStore.js'
 import {
   collectPriceCheckConfigurationIssues,
@@ -18,6 +23,88 @@ import {
 } from '../domains/configurationGuide/configurationIssues.js'
 
 const STORAGE_KEY = 'priceCheckSettings'
+
+const PRICE_CHECK_LOCAL_CONFIG_ERROR_CODES = new Set([
+  'LOCALIZATION_UNAVAILABLE',
+  'LOCALIZATION_HELPER_UNAVAILABLE',
+  'PRICE_CHECK_DISABLED',
+  'SERVER_FEATURE_UNAVAILABLE'
+])
+
+const PRICE_CHECK_LOCAL_PARSE_ERROR_CODES = new Set([
+  'UNSUPPORTED_POE2_ITEM',
+  'UNSUPPORTED_ITEM',
+  'LOCALIZATION_UNRESOLVED',
+  'LOCALIZATION_HEADER_UNRESOLVED',
+  'LOCALIZATION_AMBIGUOUS',
+  'LOCALIZATION_TEMPLATE_INCOMPATIBLE',
+  'IDENTITY_UNRESOLVED'
+])
+
+export function classifyPriceCheckDiagnosticFailure(error) {
+  const code = String(error?.code || error?.failureCode || error?.errorCode || '').trim().toUpperCase()
+  const status = Number(error?.status || error?.details?.status || error?.httpStatus)
+  const metadata = {
+    ...(code ? { errorCode: code } : {}),
+    ...(Number.isFinite(status) && status > 0 ? { httpStatus: status } : {})
+  }
+  const optionalMetadata = Object.keys(metadata).length ? metadata : undefined
+
+  if (PRICE_CHECK_LOCAL_CONFIG_ERROR_CODES.has(code) || error?.configurationIssueId) {
+    return {
+      reasonCode: 'invalid_configuration',
+      stageCode: 'configuration',
+      metadata: optionalMetadata
+    }
+  }
+  if (PRICE_CHECK_LOCAL_PARSE_ERROR_CODES.has(code) || /^PARSE_|_PARSE_/.test(code)) {
+    return {
+      reasonCode: 'data_invalid',
+      stageCode: 'parsing',
+      metadata: optionalMetadata
+    }
+  }
+  if (code === 'GAME_NOT_FOREGROUND') {
+    return {
+      reasonCode: 'foreground_lost',
+      stageCode: 'capture',
+      metadata: optionalMetadata
+    }
+  }
+  if (code === 'UNAUTHENTICATED') {
+    return {
+      reasonCode: 'authentication_required',
+      stageCode: 'authentication',
+      metadata: optionalMetadata
+    }
+  }
+  if (code === 'API_INCOMPATIBLE' && !(status >= 400)) {
+    return {
+      reasonCode: 'response_parse_failed',
+      stageCode: 'parsing',
+      metadata: optionalMetadata
+    }
+  }
+  if (code === 'INVALID_REQUEST' && !(status >= 400)) {
+    if (Number(error?.details?.exitCode) === 24) {
+      return {
+        reasonCode: 'permission_denied',
+        stageCode: 'capture',
+        metadata: optionalMetadata
+      }
+    }
+    return {
+      reasonCode: 'data_invalid',
+      stageCode: 'parsing',
+      metadata: optionalMetadata
+    }
+  }
+  return {
+    reasonCode: classifyDiagnosticError(error, 'request_failed'),
+    stageCode: status === 401 || status === 403 ? 'authentication' : classifyDiagnosticStage(error, 'query'),
+    metadata: optionalMetadata
+  }
+}
 
 function unwrap(response) {
   if (response?.success) return response.data
@@ -326,7 +413,15 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
         configurationIssueId: reason.configurationIssueId || '',
         message: reason.message
       }
-      void reportDiagnosticFailure('priceCheck', 'query', reason, 'request_failed')
+      const diagnostic = classifyPriceCheckDiagnosticFailure(reason)
+      void reportDiagnosticEvent({
+        area: 'priceCheck',
+        operation: 'query',
+        outcome: 'failed',
+        reasonCode: diagnostic.reasonCode,
+        stageCode: diagnostic.stageCode,
+        ...(diagnostic.metadata ? { metadata: diagnostic.metadata } : {})
+      })
       void refreshErrorLog().catch(() => {})
       throw reason
     } finally {
