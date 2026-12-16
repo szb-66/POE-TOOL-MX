@@ -260,6 +260,10 @@ class _Win32Api:
 
         k.GetCurrentProcess.argtypes = []
         k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k.SetPriorityClass.restype = wintypes.BOOL
+        k.GetPriorityClass.argtypes = [wintypes.HANDLE]
+        k.GetPriorityClass.restype = wintypes.DWORD
         k.GetCurrentThreadId.argtypes = []
         k.GetCurrentThreadId.restype = wintypes.DWORD
         k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]

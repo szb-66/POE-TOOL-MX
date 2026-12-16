@@ -645,9 +645,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     return mechanicRollerManager.getStatus()
   })
 
-  ipcMain.handle('combat-prewarm-mechanic-roller', async () => {
+  ipcMain.handle('combat-prewarm-mechanic-roller', async (_event, options = {}) => {
     if (!mechanicRollerManager) return { success: false, prewarmed: false, skipped: true }
-    return mechanicRollerManager.prewarm()
+    return mechanicRollerManager.prewarm(isPlainObject(options) ? options : {})
   })
 
   ipcMain.handle('combat-mechanic-feedback-ready', (event) => {

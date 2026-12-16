@@ -2325,7 +2325,7 @@ test('MechanicFeedbackOverlayManager 无焦点穿透浮窗、MapMechanicRollerMa
   assert.equal(win.options.focusable, false)
   assert.equal(win.options.skipTaskbar, true)
   assert.deepEqual(win.alwaysOnTopCalls[0], [true, 'screen-saver'])
-  assert.deepEqual(win.ignoreMouseCalls[0], [true, { forward: true }])
+  assert.deepEqual(win.ignoreMouseCalls[0], [true, { forward: false }])
   assert.equal(win.sentMessages.length, 2)
   assert.equal(win.sentMessages[1].payload.tone, 'alert')
   assert.match(win.sentMessages[1].payload.title, /缺少对应通货（混沌石）/)
@@ -2655,6 +2655,8 @@ test('P1 #4 & P2 #6: 状态浮窗冷启动延迟就绪、hideTimer 推迟计时�
       this.shownInactive = 0
       this.hidden = 0
       this.closed = false
+      this.ignoreMouseCalls = []
+      this.boundsHistory = []
       this.sentMessages = []
       this.webContents = new EventEmitter()
       this.webContents.isLoadingMainFrame = () => false
@@ -2664,11 +2666,11 @@ test('P1 #4 & P2 #6: 状态浮窗冷启动延迟就绪、hideTimer 推迟计时�
     setTitle(t) { this.title = t }
     setAlwaysOnTop() {}
     setFocusable() {}
-    setIgnoreMouseEvents() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
     setContentProtection() {}
     loadURL() {}
     loadFile() {}
-    setBounds(b) { this.bounds = b }
+    setBounds(b) { this.bounds = b; this.boundsHistory.push(b) }
     showInactive() { this.shownInactive += 1 }
     hide() { this.hidden += 1 }
     isDestroyed() { return this.closed }
@@ -3163,7 +3165,31 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     return c
   }
 
-  // 3a. 需要 UAC 提权且尚未建立连接 -> 仅 prime 浮窗，绝不 spawn worker
+  // 3-0. 分层预热：prewarm({ primeOverlay: true, prewarmWorker: false }) 仅预挂载浮窗，绝不检查 UAC 或拉起 worker
+  {
+    spawnCount = 0
+    primeCount = 0
+    let uacProbeCount = 0
+    const mgr = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      feedbackOverlay: { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {} },
+      elevatedAutomation: {
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => { uacProbeCount += 1; return false }
+      },
+      platform: 'win32',
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => { spawnCount += 1; return makeFakeChild() },
+      stopProcess: async () => true
+    })
+    const res = await mgr.prewarm({ primeOverlay: true, prewarmWorker: false })
+    assert.deepEqual(res, { success: true, prewarmed: false, overlayPrimed: true })
+    assert.equal(primeCount, 1, '启动期仅应预挂载零鼠标钩子状态浮窗')
+    assert.equal(uacProbeCount, 0, 'prewarmWorker=false 不应触发 UAC 探测')
+    assert.equal(spawnCount, 0, 'prewarmWorker=false 绝不能拉起 Python worker')
+  }
+
+  // 3a. prewarmWorker=true 时受零 UAC 门控：需提权且未连接时绝不触发 ensureWorker
   {
     spawnCount = 0
     primeCount = 0
@@ -3179,14 +3205,14 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       spawnOperation: () => { spawnCount += 1; return makeFakeChild() },
       stopProcess: async () => true
     })
-    const res = await mgr.prewarm()
+    const res = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(res.skipped, true)
     assert.equal(res.reason, 'uac_required')
     assert.equal(primeCount, 1, '即使跳过 worker 预热也应提前 prime 状态浮窗')
     assert.equal(spawnCount, 0, '需 UAC 提权时绝不能静默拉起 worker')
   }
 
-  // 3b. 游戏确认普通权限 (shouldUseElevatedHost === false) -> 安全后台预热 worker
+  // 3b. 游戏确认普通权限 (shouldUseElevatedHost === false) 且 prewarmWorker=true -> 安全后台预热 worker
   {
     spawnCount = 0
     primeCount = 0
@@ -3218,7 +3244,7 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       stopProcess: async () => { fakeChild.kill(); return true }
     })
 
-    const preRes = await mgr.prewarm()
+    const preRes = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
     assert.equal(preRes.success, true)
     assert.equal(preRes.prewarmed, true)
     assert.equal(spawnCount, 1)
@@ -3231,6 +3257,30 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     assert.equal(overlayPayloads.some(p => p.event === 'starting'), false, '热启动不应闪 starting 横幅')
     assert.equal(overlayPayloads.some(p => p.event === 'started'), true)
     await mgr.cleanup()
+  }
+
+  // 3b-2. controller 初始化默认仅预挂载浮窗 (prewarmWorker: false)，切入玩法洗词 Tab 时透传 prewarmWorker: true
+  {
+    setActivePinia(createPinia())
+    const store = useMapMechanicRollerStore()
+    const prewarmCalls = []
+    const controller = createMapMechanicRollerController({
+      combatApi: {
+        onMechanicRollerStatus: () => () => {},
+        getMechanicRollerStatus: async () => null,
+        prewarmMechanicRoller: async options => {
+          prewarmCalls.push(options)
+          return { success: true, prewarmed: false, overlayPrimed: true }
+        }
+      },
+      getStore: () => store,
+      getSettings: () => ({})
+    })
+    await controller.initMapMechanicRoller()
+    assert.deepEqual(prewarmCalls[0], { primeOverlay: true, prewarmWorker: false })
+    await controller.prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
+    assert.deepEqual(prewarmCalls[1], { primeOverlay: true, prewarmWorker: true })
+    controller.disposeMapMechanicRoller()
   }
 
   // 3c. 冷启动：worker 未就绪 -> 立即向浮窗发送 starting(coldStart=true) 横幅
@@ -3283,6 +3333,8 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
       this.shownInactive = 0
       this.hidden = 0
       this.closed = false
+      this.ignoreMouseCalls = []
+      this.boundsHistory = []
       this.sentMessages = []
       this.webContents = new EventEmitter()
       this.webContents.isLoadingMainFrame = () => false
@@ -3292,11 +3344,11 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
     setTitle(t) { this.title = t }
     setAlwaysOnTop() {}
     setFocusable() {}
-    setIgnoreMouseEvents() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
     setContentProtection() {}
     loadURL() {}
     loadFile() {}
-    setBounds(b) { this.bounds = b }
+    setBounds(b) { this.bounds = b; this.boundsHistory.push(b) }
     showInactive() { this.shownInactive += 1 }
     hide() { this.hidden += 1 }
     isDestroyed() { return this.closed }
@@ -3349,9 +3401,10 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
     clearIntervalFn: h => { if (h) h.cleared = true }
   })
 
-  // 场景 A：4.5s 横幅先结束（高亮框保持可见） -> 光标微颤 3px 不消失 -> 移动 >=14px 瞬间 hide()
+  // 场景 A：4.5s 横幅先结束（高亮框保持可见，窗口自动收缩为紧凑高亮区） -> 光标微颤 3px 不消失 -> 移动 >=14px 瞬间 hide()
   overlay.prime()
   const win = createdWindows[0]
+  assert.deepEqual(win.ignoreMouseCalls[0], [true, { forward: false }], 'MechanicFeedbackOverlayManager.prime() 必须关闭鼠标转发避免 WH_MOUSE_LL')
   overlay.markRendererReady(win.webContents)
 
   overlay.showForStatus({
@@ -3367,6 +3420,14 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
   assert.equal(firstPayload.bannerVisible, true)
   assert.equal(firstPayload.highlightsVisible, true)
   assert.equal(firstPayload.highlightBoxes.length, 2)
+  const initialBounds = { ...win.bounds }
+  const initialAbsBoxes = firstPayload.highlightBoxes.map(b => ({
+    absX: initialBounds.x + b.x,
+    absY: initialBounds.y + b.y,
+    width: b.width,
+    height: b.height
+  }))
+  assert.ok(initialBounds.height > 400, '横幅+高亮并存时窗口覆盖顶部横幅到高亮区')
   assert.equal(timeouts.length, 2, '应注册 4500ms 横幅定时器 + 80ms 光标基准稳定定时器')
   assert.equal(intervals.length, 1, '应启动 50ms 光标轮询定时器')
 
@@ -3377,12 +3438,32 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
   // 触发 80ms 稳定采样（此时新基准点为 460, 400）
   timeouts[1].fn()
 
-  // 4.5s 顶部横幅倒计时到期：仅隐藏横幅，窗口不 hide，词缀高亮框继续保持可见！
+  // 4.5s 顶部横幅倒计时到期：仅隐藏横幅，窗口不 hide，并立即收缩为紧凑高亮区且局部坐标换算零偏差！
   timeouts[0].fn()
   assert.equal(win.hidden, 0, '高亮框仍在展示时，横幅到期绝不能提前隐藏窗口')
   const afterBannerPayload = win.sentMessages.at(-1).payload
   assert.equal(afterBannerPayload.bannerVisible, false)
   assert.equal(afterBannerPayload.highlightsVisible, true)
+  assert.deepEqual(win.bounds, { x: 768, y: 372, width: 312, height: 108 }, '横幅淡出后应收缩为仅包裹高亮框与角标外边距的紧凑矩形')
+  assert.deepEqual(afterBannerPayload.bounds, win.bounds)
+  assert.ok(
+    win.bounds.width * win.bounds.height < initialBounds.width * initialBounds.height * 0.25,
+    '收缩后透明合成面积应显著小于原大矩形'
+  )
+  assert.deepEqual(
+    afterBannerPayload.highlightBoxes.map(b => ({
+      absX: win.bounds.x + b.x,
+      absY: win.bounds.y + b.y,
+      width: b.width,
+      height: b.height
+    })),
+    initialAbsBoxes,
+    '收缩后每个高亮框相对新窗口的局部坐标换算必须与原屏幕绝对 DIP 坐标完全一致'
+  )
+  assert.equal(afterBannerPayload.highlightBoxes[0].x, 24)
+  assert.equal(afterBannerPayload.highlightBoxes[0].y, 24)
+  assert.equal(afterBannerPayload.highlightBoxes[1].x, 44)
+  assert.equal(afterBannerPayload.highlightBoxes[1].y, 56)
 
   // 光标静止微颤 3px -> 防抖过滤不消失
   cursorPos = { x: 463, y: 400 }
@@ -3438,4 +3519,90 @@ test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即�
   assert.equal(intervals[0].cleared, true)
 
   overlay.close()
+})
+
+test('ONNX 线程数收敛、预热阶段降权并在 ready 前恢复正常优先级及移除高亮无限重绘动画', () => {
+  const viewSource = fs.readFileSync(
+    path.join(ROOT, 'src/domains/combat/MechanicFeedbackOverlayView.vue'),
+    'utf8'
+  )
+  assert.doesNotMatch(viewSource, /highlight-pulse/, '高亮框不得包含无限循环重绘动画 highlight-pulse')
+  assert.match(viewSource, /highlight-pop\s+0\.18s/, '应保留 0.18s 入场过渡')
+
+  const pythonPriorityAndThreadsCheck = `
+import io, os, sys
+from unittest.mock import patch
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+# 1. 验证默认线程数收敛为 min(4, max(2, cpu // 4))
+captured_params = []
+class FakeRapidOCR:
+    def __init__(self, params=None):
+        captured_params.append(params or {})
+
+with patch('rapidocr.RapidOCR', FakeRapidOCR):
+    for cpu_cnt, expected in [(4, 2), (8, 2), (12, 3), (16, 4), (20, 4), (32, 4)]:
+        v._OCR_ENGINE = None
+        captured_params.clear()
+        with patch.object(os, 'cpu_count', return_value=cpu_cnt):
+            v.get_ocr_engine()
+        assert captured_params[0]['EngineConfig.onnxruntime.intra_op_num_threads'] == expected, (cpu_cnt, captured_params)
+v._OCR_ENGINE = None
+
+# 2. 验证 worker 预热期间调用 BELOW_NORMAL 降权并在 ready 前恢复 NORMAL
+events = []
+class DummyWatchdog:
+    def __init__(self, **kw): pass
+    def start(self): return self
+    def stop(self): pass
+
+def fake_set_prio(prio):
+    events.append(('prio', prio))
+    return True
+
+with patch.object(mmr, 'ParentWatchdog', DummyWatchdog), \\
+     patch.object(mmr, '_set_windows_process_priority', side_effect=fake_set_prio), \\
+     patch.object(mmr, 'load_currency_templates', side_effect=lambda: events.append(('load',))), \\
+     patch.object(mmr, 'get_ocr_engine', side_effect=lambda: (events.append(('engine',)), object())[1]), \\
+     patch.object(mmr, 'warmup_ocr_engine', side_effect=lambda _e: events.append(('warmup',))), \\
+     patch.object(mmr, 'emit', side_effect=lambda ev, **kw: events.append(('emit', ev))), \\
+     patch.object(sys, 'stdin', io.StringIO('{"cmd":"shutdown"}\\n')):
+    rc = mmr.run_worker_loop()
+assert rc == 0
+assert events == [
+    ('prio', 0x00004000),
+    ('load',),
+    ('engine',),
+    ('warmup',),
+    ('prio', 0x00000020),
+    ('emit', 'ready'),
+], events
+
+# 3. Windows 64 位下实跑 _set_windows_process_priority，断言真实切换至 0x4000 并恢复 0x20
+if sys.platform == 'win32':
+    api = mmr.get_win32_api()
+    assert api is not None
+    handle = api.kernel32.GetCurrentProcess()
+    orig_prio = api.kernel32.GetPriorityClass(handle)
+    assert orig_prio != 0, f'GetPriorityClass 应返回有效优先级类，实际 {orig_prio}'
+    try:
+        ok_low = mmr._set_windows_process_priority(0x00004000)
+        assert ok_low is True, '64 位 Windows 下 SetPriorityClass(BELOW_NORMAL) 必须返回 True'
+        assert api.kernel32.GetPriorityClass(handle) == 0x00004000, (
+            hex(api.kernel32.GetPriorityClass(handle))
+        )
+        ok_norm = mmr._set_windows_process_priority(0x00000020)
+        assert ok_norm is True, '64 位 Windows 下 SetPriorityClass(NORMAL) 必须返回 True'
+        assert api.kernel32.GetPriorityClass(handle) == 0x00000020, (
+            hex(api.kernel32.GetPriorityClass(handle))
+        )
+    finally:
+        mmr._set_windows_process_priority(orig_prio)
+
+print('PY_PRIORITY_AND_THREADS_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonPriorityAndThreadsCheck], { encoding: 'utf8', timeout: 25000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_PRIORITY_AND_THREADS_OK')
 })

@@ -88,7 +88,8 @@ export class RecognitionFeedbackOverlayManager {
     lockWindowTitle(window, this.title)
     window.setAlwaysOnTop(true, 'screen-saver')
     window.setFocusable(false)
-    window.setIgnoreMouseEvents(true, { forward: true })
+    // 纯展示浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子造成鼠标卡顿。
+    window.setIgnoreMouseEvents(true, { forward: false })
     window.setContentProtection(true)
     this.window = window
     const devServerUrl = process.env.VITE_DEV_SERVER_URL

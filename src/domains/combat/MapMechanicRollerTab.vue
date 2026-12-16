@@ -904,7 +904,7 @@ const statusLabel = computed(() => {
 })
 
 onMounted(() => {
-  void prewarmMapMechanicRoller()
+  void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
 })
 
 const statusTagType = computed(() => {

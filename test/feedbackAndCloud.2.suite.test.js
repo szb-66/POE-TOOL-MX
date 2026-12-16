@@ -17,6 +17,7 @@ import _m4_test from 'node:test'
 import _m4_assert from 'node:assert/strict'
 import { EventEmitter as _m4_EventEmitter } from 'node:events'
 import { RECOGNITION_FEEDBACK_CHANNEL as _m4_RECOGNITION_FEEDBACK_CHANNEL, RecognitionFeedbackOverlayManager as _m4_RecognitionFeedbackOverlayManager, recognitionFeedbackBounds as _m4_recognitionFeedbackBounds } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
+import { LoadingFeedbackOverlayManager as _m4_LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
 
 // === Merged from feedbackIpc.test.js ===
 await (async () => {
@@ -495,6 +496,7 @@ await (async () => {
   const EventEmitter = _m4_EventEmitter
   const RECOGNITION_FEEDBACK_CHANNEL = _m4_RECOGNITION_FEEDBACK_CHANNEL
   const RecognitionFeedbackOverlayManager = _m4_RecognitionFeedbackOverlayManager
+  const LoadingFeedbackOverlayManager = _m4_LoadingFeedbackOverlayManager
   const recognitionFeedbackBounds = _m4_recognitionFeedbackBounds
 class FakeWebContents extends EventEmitter {
   constructor() {
@@ -573,10 +575,29 @@ test('识别反馈窗口按目标显示器 DPI 顶部居中并保持不可交互
   assert.deepEqual(window.calls.slice(0, 4), [
     ['alwaysOnTop', true, 'screen-saver'],
     ['focusable', false],
-    ['ignoreMouse', true, { forward: true }],
+    ['ignoreMouse', true, { forward: false }],
     ['contentProtection', true]
   ])
   assert.ok(window.calls.some(([name, file]) => name === 'loadFile' && file.endsWith('dist\\index.html')))
+})
+
+test('加载反馈浮窗同样关闭鼠标转发以避免 Windows 全局低级鼠标钩子', () => {
+  FakeWindow.instances.length = 0
+  const loadingOverlay = new LoadingFeedbackOverlayManager({
+    BrowserWindowClass: FakeWindow,
+    screenApi,
+    platform: 'win32'
+  })
+  loadingOverlay.ensureWindow()
+  const window = FakeWindow.instances[0]
+  assert.equal(window.options.show, false)
+  assert.equal(window.options.focusable, false)
+  assert.deepEqual(window.calls.slice(0, 3), [
+    ['alwaysOnTop', true, 'screen-saver'],
+    ['focusable', false],
+    ['ignoreMouse', true, { forward: false }]
+  ])
+  loadingOverlay.close()
 })
 
 test('预加载期间缓存最新快照，加载完成后才显示并推送', () => {

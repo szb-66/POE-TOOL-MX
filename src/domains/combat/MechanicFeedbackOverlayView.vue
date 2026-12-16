@@ -572,15 +572,13 @@ html, body, #app {
   position: absolute;
   box-sizing: border-box;
   border-radius: 6px;
-  border: 2px solid rgba(52, 211, 153, 0.95);
-  background: rgba(16, 185, 129, 0.08);
+  border: 2px solid rgba(52, 211, 153, 0.96);
+  background: rgba(16, 185, 129, 0.09);
   box-shadow:
-    0 0 0 1px rgba(6, 78, 59, 0.55),
-    0 0 14px rgba(52, 211, 153, 0.45),
-    inset 0 0 8px rgba(52, 211, 153, 0.14);
-  animation:
-    highlight-pop 0.2s cubic-bezier(0.22, 1, 0.36, 1) both,
-    highlight-pulse 2.2s ease-in-out 0.22s infinite;
+    0 0 0 1px rgba(6, 78, 59, 0.62),
+    0 0 16px rgba(52, 211, 153, 0.54),
+    inset 0 0 8px rgba(52, 211, 153, 0.16);
+  animation: highlight-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .hl-corner {
@@ -682,23 +680,6 @@ html, body, #app {
   to {
     opacity: 1;
     transform: scale(1);
-  }
-}
-
-@keyframes highlight-pulse {
-  0%, 100% {
-    border-color: rgba(52, 211, 153, 0.95);
-    box-shadow:
-      0 0 0 1px rgba(6, 78, 59, 0.55),
-      0 0 14px rgba(52, 211, 153, 0.45),
-      inset 0 0 8px rgba(52, 211, 153, 0.14);
-  }
-  50% {
-    border-color: rgba(167, 243, 208, 1);
-    box-shadow:
-      0 0 0 1px rgba(16, 185, 129, 0.72),
-      0 0 22px rgba(74, 222, 128, 0.72),
-      inset 0 0 11px rgba(74, 222, 128, 0.2);
   }
 }
 </style>

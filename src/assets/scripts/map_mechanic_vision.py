@@ -1751,7 +1751,7 @@ def get_ocr_engine(threads: int | None = None):
         from rapidocr import RapidOCR
 
         resolved_threads = (
-            min(8, max(4, (os.cpu_count() or 4) // 2))
+            min(4, max(2, (os.cpu_count() or 4) // 4))
             if threads is None
             else max(1, int(threads))
         )

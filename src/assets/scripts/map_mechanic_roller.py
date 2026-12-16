@@ -68,6 +68,20 @@ _POE2_PROCESS_MARKERS = ("pathofexile2", "poe2")
 
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+_NORMAL_PRIORITY_CLASS = 0x00000020
+
+
+def _set_windows_process_priority(priority_class: int) -> bool:
+    """在 Windows 下调整当前进程优先级（用于后台预热降权与预热后恢复）。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    try:
+        handle = api.kernel32.GetCurrentProcess()
+        return bool(api.kernel32.SetPriorityClass(handle, int(priority_class)))
+    except Exception:
+        return False
 
 
 def is_poe2_foreground() -> tuple[bool, str]:
@@ -1172,10 +1186,17 @@ def run_worker_loop() -> int:
     ).start()
 
     try:
-        # 预加载通货模板和 RapidOCR 模型，并执行首帧推理预热以完成 ONNX Runtime 图编译
-        load_currency_templates()
-        engine = get_ocr_engine()
-        warmup_ocr_engine(engine)
+        # 预加载通货模板和 RapidOCR 模型，并执行首帧推理预热以完成 ONNX Runtime 图编译。
+        # Windows 下预热期间临时降为 BELOW_NORMAL_PRIORITY_CLASS，避免抢占前台游戏帧率与输入响应，
+        # 预热完成后立即恢复 NORMAL_PRIORITY_CLASS，确保正式洗词全速运行。
+        lowered_priority = _set_windows_process_priority(_BELOW_NORMAL_PRIORITY_CLASS)
+        try:
+            load_currency_templates()
+            engine = get_ocr_engine()
+            warmup_ocr_engine(engine)
+        finally:
+            if lowered_priority:
+                _set_windows_process_priority(_NORMAL_PRIORITY_CLASS)
         emit("ready")
 
         for raw_line in sys.stdin:

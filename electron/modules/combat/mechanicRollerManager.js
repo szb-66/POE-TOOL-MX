@@ -161,15 +161,23 @@ export class MapMechanicRollerManager {
   }
 
   /**
-   * 零 UAC 安全预热：提前挂载状态悬浮窗，并仅在确认不会触发 Windows UAC 提权弹窗时后台预热常驻 Python worker。
+   * 分层零 UAC 安全预热：
+   * - prewarmWorker=false 时仅预挂载零鼠标钩子状态浮窗（供应用启动期使用，零 Python/ONNX CPU 与内存开销）；
+   * - prewarmWorker=true 时再在确认不会触发 Windows UAC 提权弹窗的前提下后台预热常驻 Python worker。
    */
-  async prewarm({ primeOverlay = true } = {}) {
+  async prewarm(options = {}) {
+    const { primeOverlay = true, prewarmWorker = true } = isPlainObject(options) ? options : {}
+    let overlayPrimed = false
     if (primeOverlay && typeof this.feedbackOverlay?.prime === 'function') {
       try {
         this.feedbackOverlay.prime()
+        overlayPrimed = true
       } catch {
         // 浮窗预挂载异常不阻断预热
       }
+    }
+    if (prewarmWorker === false) {
+      return { success: true, prewarmed: false, overlayPrimed }
     }
     if (isAlive(this.worker) && this.workerReady) {
       return { success: true, prewarmed: true, alreadyReady: true }

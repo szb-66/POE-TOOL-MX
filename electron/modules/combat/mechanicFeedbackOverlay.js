@@ -115,15 +115,84 @@ export function convertMatchedScreenRegionsToDip(regions, screenApi, platform = 
   return converted
 }
 
+export function computeCompactHighlightsLayout(currentBounds, highlightBoxes, targetArea = null) {
+  if (!currentBounds || !Array.isArray(highlightBoxes) || highlightBoxes.length === 0) return null
+
+  const absBoxes = []
+  for (const box of highlightBoxes) {
+    if (!box || typeof box !== 'object') continue
+    const width = Math.max(12, Math.round(Number(box.width || 0)))
+    const height = Math.max(12, Math.round(Number(box.height || 0)))
+    const absX = Math.round(Number(currentBounds.x || 0) + Number(box.x || 0))
+    const absY = Math.round(Number(currentBounds.y || 0) + Number(box.y || 0))
+    absBoxes.push({ box, absX, absY, width, height })
+  }
+  if (absBoxes.length === 0) return null
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let contentMinX = Infinity
+  let contentMinY = Infinity
+  let contentMaxX = -Infinity
+  let contentMaxY = -Infinity
+
+  for (const item of absBoxes) {
+    contentMinX = Math.min(contentMinX, item.absX)
+    contentMinY = Math.min(contentMinY, item.absY)
+    contentMaxX = Math.max(contentMaxX, item.absX + item.width)
+    contentMaxY = Math.max(contentMaxY, item.absY + item.height)
+
+    minX = Math.min(minX, item.absX - HIGHLIGHT_OUTER_MARGIN)
+    minY = Math.min(minY, item.absY - HIGHLIGHT_OUTER_MARGIN)
+    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxY = Math.max(maxY, item.absY + item.height + HIGHLIGHT_OUTER_MARGIN)
+  }
+
+  if (targetArea && Number(targetArea.width) > 0 && Number(targetArea.height) > 0) {
+    const areaLeft = Math.round(Number(targetArea.x))
+    const areaTop = Math.round(Number(targetArea.y))
+    const areaRight = Math.round(Number(targetArea.x) + Number(targetArea.width))
+    const areaBottom = Math.round(Number(targetArea.y) + Number(targetArea.height))
+    minX = Math.min(contentMinX, Math.max(areaLeft, minX))
+    minY = Math.min(contentMinY, Math.max(areaTop, minY))
+    maxX = Math.max(contentMaxX, Math.min(areaRight, maxX))
+    maxY = Math.max(contentMaxY, Math.min(areaBottom, maxY))
+  }
+
+  const bounds = {
+    x: Math.round(minX),
+    y: Math.round(minY),
+    width: Math.max(1, Math.round(maxX - minX)),
+    height: Math.max(1, Math.round(maxY - minY))
+  }
+
+  const nextBoxes = absBoxes.map(({ box, absX, absY, width, height }) => ({
+    ...box,
+    x: Math.round(absX - bounds.x),
+    y: Math.round(absY - bounds.y),
+    width,
+    height
+  }))
+
+  return {
+    bounds,
+    highlightBoxes: nextBoxes
+  }
+}
+
 export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, screenApi, platform = process.platform) {
   const bannerBounds = mechanicFeedbackBounds(gameBounds, screenApi, platform)
   if (!bannerBounds) return null
+  const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
 
   const highlightDipRects = convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)
   if (highlightDipRects.length === 0) {
     return {
       bounds: bannerBounds,
       bannerBounds,
+      targetArea,
       bannerRect: { x: 0, y: 0, width: bannerBounds.width, height: bannerBounds.height },
       highlightBoxes: []
     }
@@ -141,7 +210,6 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
     maxY = Math.max(maxY, rect.y + rect.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
-  const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
   if (targetArea) {
     const areaLeft = Math.round(Number(targetArea.x))
     const areaTop = Math.round(Number(targetArea.y))
@@ -180,6 +248,7 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   return {
     bounds,
     bannerBounds,
+    targetArea,
     bannerRect,
     highlightBoxes
   }
@@ -355,6 +424,7 @@ export class MechanicFeedbackOverlayManager {
     this.rendererReady = false
     this.snapshot = null
     this.bannerBounds = null
+    this.targetDipArea = null
     this.generation = 0
     this.revision = 0
     this.hideTimer = null
@@ -396,7 +466,8 @@ export class MechanicFeedbackOverlayManager {
     lockWindowTitle(window, this.title)
     window.setAlwaysOnTop(true, 'screen-saver')
     window.setFocusable(false)
-    window.setIgnoreMouseEvents(true, { forward: true })
+    // 纯展示浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子造成鼠标卡顿。
+    window.setIgnoreMouseEvents(true, { forward: false })
     window.setContentProtection?.(true)
     this.window = window
     this.rendererReady = false
@@ -493,19 +564,33 @@ export class MechanicFeedbackOverlayManager {
   _dismissBannerOnly(sessionId) {
     if (sessionId !== this.generation || !this.snapshot) return
     this.cancelHideTimer()
-    if (!this.snapshot.highlightsVisible) {
+    if (
+      !this.snapshot.highlightsVisible
+      || !Array.isArray(this.snapshot.highlightBoxes)
+      || this.snapshot.highlightBoxes.length === 0
+    ) {
       this.hide(sessionId)
       return
     }
+    const compact = computeCompactHighlightsLayout(
+      this.snapshot.bounds,
+      this.snapshot.highlightBoxes,
+      this.targetDipArea
+    )
+    const tightBounds = compact?.bounds || this.snapshot.bounds
+    const nextHighlightBoxes = compact?.highlightBoxes || this.snapshot.highlightBoxes
     this.revision += 1
     this.snapshot = {
       ...this.snapshot,
       revision: this.revision,
-      bannerVisible: false
+      bannerVisible: false,
+      bounds: tightBounds,
+      highlightBoxes: nextHighlightBoxes
     }
     const window = this.window
     if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+      if (tightBounds) window.setBounds(tightBounds, false)
     }
   }
 
@@ -606,6 +691,7 @@ export class MechanicFeedbackOverlayManager {
     const durationMs = Math.max(800, Number(banner.durationMs || MECHANIC_FEEDBACK_DURATIONS[banner.tone] || 4000))
     const hasHighlights = layout.highlightBoxes.length > 0
     this.bannerBounds = layout.bannerBounds
+    this.targetDipArea = layout.targetArea || null
     this.snapshot = {
       id: sessionId,
       revision: this.revision,
@@ -651,6 +737,7 @@ export class MechanicFeedbackOverlayManager {
     this.cancelCursorMonitor()
     this.snapshot = null
     this.bannerBounds = null
+    this.targetDipArea = null
     const window = this.window
     if (window && !window.isDestroyed()) window.hide()
     return true
@@ -662,6 +749,7 @@ export class MechanicFeedbackOverlayManager {
     this.generation += 1
     this.snapshot = null
     this.bannerBounds = null
+    this.targetDipArea = null
     this.rendererReady = false
     const window = this.window
     this.window = null

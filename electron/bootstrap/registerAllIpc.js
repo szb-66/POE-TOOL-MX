@@ -272,7 +272,7 @@ export function schedulePostWindowServices({
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated')
     }
     if (!isShuttingDown()) {
-      void prewarmMechanicRollerAutomation({ primeOverlay: true }).catch(() => {})
+      void prewarmMechanicRollerAutomation({ primeOverlay: true, prewarmWorker: false }).catch(() => {})
     }
   })().catch((error) => {
     startupLog.record({
