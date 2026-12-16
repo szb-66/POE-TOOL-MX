@@ -4188,3 +4188,33 @@ print('PY_AUTO_TRIGGER_TESTS_OK')
   const output = execFileSync(PYTHON_EXE, ['-c', pythonAutoTriggerCheck], { encoding: 'utf8', timeout: 25000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_AUTO_TRIGGER_TESTS_OK')
 })
+
+test('玩法洗词页面与帮助文档完整展示识别准确率优化设置提示', () => {
+  const requiredSettings = [
+    '在友军头上显示生命条',
+    '在敌军头上显示生命条',
+    '屏幕晃动',
+    '镜头转动效果'
+  ]
+
+  const tabSrc = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  const usageIndex = tabSrc.indexOf('class="usage-strip"')
+  const tipIndex = tabSrc.indexOf('class="accuracy-tip-strip"')
+  const hotkeyIndex = tabSrc.indexOf('class="hotkey-form"')
+
+  assert.ok(usageIndex >= 0, 'MapMechanicRollerTab.vue 应包含 .usage-strip')
+  assert.ok(tipIndex > usageIndex, '.accuracy-tip-strip 应紧接在 .usage-strip 下方')
+  assert.ok(hotkeyIndex > tipIndex, '.accuracy-tip-strip 应位于 .hotkey-form 上方')
+  assert.match(tabSrc, /识别率优化提示/)
+
+  for (const settingName of requiredSettings) {
+    assert.ok(tabSrc.includes(settingName), `MapMechanicRollerTab.vue 缺少游戏设置提示原名：${settingName}`)
+  }
+
+  const helpSrc = readRepo('src/domains/help/helpContent.js')
+  const combatHelpMatch = helpSrc.match(/moduleTopic\(\{\s*id:\s*'combat'[\s\S]*?\}\)/)
+  assert.ok(combatHelpMatch, 'helpContent.js 应包含 combat 帮助主题')
+  for (const settingName of requiredSettings) {
+    assert.ok(combatHelpMatch[0].includes(settingName), `helpContent.js combat 主题缺少游戏设置提示原名：${settingName}`)
+  }
+})

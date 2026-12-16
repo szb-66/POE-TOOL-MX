@@ -89,6 +89,18 @@
         <span class="usage-step">3. 按启停热键自动鉴定并洗词（每次点击自动移开防遮挡，按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
       </div>
 
+      <div class="accuracy-tip-strip" role="note" aria-label="识别率优化提示">
+        <el-icon class="accuracy-tip-icon" aria-hidden="true"><InfoFilled /></el-icon>
+        <div class="accuracy-tip-content">
+          <strong class="accuracy-tip-title">识别率优化提示：</strong>建议在游戏设置中关闭
+          <span
+            v-for="settingName in RECOMMENDED_DISABLED_GAME_SETTINGS"
+            :key="settingName"
+            class="accuracy-tip-chip"
+          >{{ settingName }}</span>，减少血条遮挡与画面抖动以提高识别准确率。
+        </div>
+      </div>
+
       <el-form label-width="110px" label-position="left" class="hotkey-form">
         <el-row :gutter="16">
           <el-col :xs="24" :md="12">
@@ -759,7 +771,7 @@
 <script setup>
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, InfoFilled, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import {
   MECHANIC_CURRENCY_LABELS,
   MECHANIC_MATCH_MODES,
@@ -793,6 +805,13 @@ const props = defineProps({
     default: true
   }
 })
+
+const RECOMMENDED_DISABLED_GAME_SETTINGS = Object.freeze([
+  '在友军头上显示生命条',
+  '在敌军头上显示生命条',
+  '屏幕晃动',
+  '镜头转动效果'
+])
 
 const togglingEnabled = ref(false)
 
@@ -1160,7 +1179,7 @@ async function copyAffixLine(line) {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   padding: 10px 12px;
   border-radius: 6px;
   border: 1px solid var(--border-lighter, var(--border-base));
@@ -1168,6 +1187,56 @@ async function copyAffixLine(line) {
   font-size: 12px;
   color: var(--text-regular);
   line-height: 1.5;
+}
+
+.accuracy-tip-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--brand-color, #C5A46D) 30%, var(--border-base));
+  background: color-mix(in srgb, var(--brand-color, #C5A46D) 8%, var(--surface-2, var(--el-fill-color-light)));
+  font-size: 12px;
+  color: var(--text-regular);
+  line-height: 1.75;
+}
+
+.accuracy-tip-icon {
+  margin-top: 3px;
+  font-size: 15px;
+  color: var(--brand-color, var(--el-color-warning));
+  flex-shrink: 0;
+}
+
+.accuracy-tip-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.accuracy-tip-title {
+  font-weight: 600;
+  color: var(--theme-selected-text, var(--brand-color));
+}
+
+.accuracy-tip-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 1px 3px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--brand-color, #C5A46D) 42%, var(--border-base));
+  background: color-mix(in srgb, var(--brand-color, #C5A46D) 14%, var(--bg-primary, transparent));
+  color: var(--theme-selected-text, var(--text-primary));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+
+  &:last-of-type {
+    margin-right: 1px;
+  }
 }
 
 .usage-arrow {
