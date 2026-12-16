@@ -412,16 +412,16 @@ describe('Core Engine 机制准确性', () => {
     const s = createManualSession(cnDataset, { baseId: wand.id, itemLevel: 84, variant: { kind: 'normal' }, seed: 303 })
     const list = inspectManualCurrencies(cnDataset, s)
 
-    // 移出 S30 4 占位项与 tainted-mythic
-    for (const removed of [...CURRENT_EQUIPMENT_CURRENCIES.map((e) => e.id), 'currency:tainted-mythic']) {
-      assert.equal(list.some((item) => item.id === removed), false, `主通货列表不应包含占位项 ${removed}`)
+    // 移出 S30 4 占位项、tainted-mythic 及已取消的 binding
+    for (const removed of [...CURRENT_EQUIPMENT_CURRENCIES.map((e) => e.id), 'currency:tainted-mythic', 'currency:binding']) {
+      assert.equal(list.some((item) => item.id === removed), false, `主通货列表不应包含占位项或已移除项 ${removed}`)
     }
 
-    // 全部 18 种基础核心通货（含 hinekora-lock）均带非空 cost
+    // 全部 21 种基础核心通货（含 hinekora-lock）均带非空 cost
     const coreIds = [
       'currency:transmutation', 'currency:alteration', 'currency:augmentation', 'currency:regal',
       'currency:alchemy', 'currency:chaos', 'currency:scouring', 'currency:exalted',
-      'currency:annulment', 'currency:divine', 'currency:fracturing', 'currency:binding',
+      'currency:annulment', 'currency:divine', 'currency:fracturing',
       'currency:blacksmith-whetstone', 'currency:armourers-scrap', 'currency:blessed',
       'currency:sacred', 'currency:jewellers', 'currency:chromatic', 'currency:fusing',
       'currency:vaal', 'currency:hinekora-lock', 'currency:mirror-of-kalandra'

@@ -47,15 +47,6 @@
 
     <div class="header-options-row">
       <div class="options-group">
-        <el-checkbox
-          v-if="showCurrencyOptions && profile.method === 'alchemy'"
-          :model-value="Boolean(profile.binding?.enabled)"
-          size="default"
-          @update:model-value="updateBindingEnabled"
-        >
-          <span class="checkbox-label">使用高阶点金石</span>
-        </el-checkbox>
-
         <div v-if="showCurrencyOptions" class="exalted-control">
           <el-checkbox
             :model-value="Boolean(profile.exalted?.enabled)"
@@ -158,10 +149,6 @@ function emitProfile(patch) {
 
 function updateMethod(value) {
   emitProfile({ method: value })
-}
-
-function updateBindingEnabled(value) {
-  emitProfile({ binding: { ...(props.profile.binding || {}), enabled: Boolean(value) } })
 }
 
 function updateExaltedEnabled(value) {

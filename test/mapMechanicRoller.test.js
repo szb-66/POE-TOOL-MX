@@ -1566,8 +1566,8 @@ for magic_cur in (["alteration"], ["augmentation"], ["regal"], ["alteration", "s
         r = mmv.resolve_rarity_with_currency_evidence(bad_vis, {"unique": 0.9}, magic_cur)
         assert r == "magic", (magic_cur, bad_vis, r)
 
-# 3.3 alchemy / transmutation / binding / chance / orb-of-chance -> 强制裁决为 normal
-for norm_cur in (["alchemy"], ["transmutation"], ["binding"], ["chance"], ["orb-of-chance"]):
+# 3.3 alchemy / transmutation / chance / orb-of-chance -> 强制裁决为 normal
+for norm_cur in (["alchemy"], ["transmutation"], ["chance"], ["orb-of-chance"]):
     for bad_vis in ("unique", "rare", "magic"):
         r = mmv.resolve_rarity_with_currency_evidence(bad_vis, {"rare": 0.9}, norm_cur)
         assert r == "normal", (norm_cur, bad_vis, r)
@@ -1603,7 +1603,7 @@ print("PY_RARITY_AND_CURRENCY_TESTS_OK")
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_RARITY_AND_CURRENCY_TESTS_OK')
 })
 
-test('全通货流转增强：已达标蓝/黄卡保护、白卡回退高阶点金、蓝卡混沌洗回退富豪与达标后可选收尾', () => {
+test('全通货流转增强：已达标蓝/黄卡保护、白卡点金缺失保护、蓝卡混沌洗回退富豪与达标后可选收尾', () => {
   // 默认配置与旧配置归一化默认关闭达标后收尾
   const defaultCfg = createDefaultMechanicRollerConfig('cn')
   for (const preset of defaultCfg.presets) {
@@ -1665,24 +1665,16 @@ test('全通货流转增强：已达标蓝/黄卡保护、白卡回退高阶点�
   assert.equal(dBanMagicAlt.action, 'click')
   assert.equal(dBanMagicAlt.currency, 'alteration')
 
-  // 2. 白卡缺 alchemy 自动回退 binding（高阶点金石）；两者皆无报缺 alchemy
+  // 2. 白卡仅使用 alchemy；缺少 alchemy 时直接报缺 alchemy（不再回退已取消的高阶点金石）
   for (const strategy of ['chaos', 'scour_alch']) {
-    const dBind = decideMechanicNextAction({
+    const dAlch = decideMechanicNextAction({
       found: true,
       rarity: 'normal',
       affixLines: [],
-      currencies: makeCurrencies('binding', 'transmutation')
+      currencies: makeCurrencies('alchemy', 'transmutation')
     }, makePreset(strategy))
-    assert.equal(dBind.action, 'click', strategy)
-    assert.equal(dBind.currency, 'binding', strategy)
-
-    const dAlchFirst = decideMechanicNextAction({
-      found: true,
-      rarity: 'normal',
-      affixLines: [],
-      currencies: makeCurrencies('binding', 'alchemy')
-    }, makePreset(strategy))
-    assert.equal(dAlchFirst.currency, 'alchemy', strategy)
+    assert.equal(dAlch.action, 'click', strategy)
+    assert.equal(dAlch.currency, 'alchemy', strategy)
 
     const dNoAlch = decideMechanicNextAction({
       found: true,
@@ -1844,10 +1836,10 @@ for st in ("chaos", "scour_alch", "alteration"):
         dm = mmv.decide_next_action({"found": True, "rarity": rar, "unidentified": False, "corrupted": False, "affixLines": ["神圣动物生成率提高 90%"], "currencies": cur("scouring", "chaos", "alteration")}, preset(st))
         assert dm["stop"] is True and dm["stopCode"] == "matched", (st, rar, dm)
 
-# 2.2 白卡缺 alchemy 自动回退 binding
+# 2.2 白卡优先使用 alchemy，缺少 alchemy 直接报缺 alchemy
 for st in ("chaos", "scour_alch"):
-    db = mmv.decide_next_action({"found": True, "rarity": "normal", "unidentified": False, "corrupted": False, "affixLines": [], "currencies": cur("binding")}, preset(st))
-    assert db["action"] == "click" and db["currency"] == "binding", (st, db)
+    da = mmv.decide_next_action({"found": True, "rarity": "normal", "unidentified": False, "corrupted": False, "affixLines": [], "currencies": cur("alchemy")}, preset(st))
+    assert da["action"] == "click" and da["currency"] == "alchemy", (st, da)
     dmiss = mmv.decide_next_action({"found": True, "rarity": "normal", "unidentified": False, "corrupted": False, "affixLines": [], "currencies": cur("transmutation")}, preset(st))
     assert dmiss["stopCode"] == "missing_currency" and dmiss["missingCurrency"] == "alchemy", (st, dmiss)
 
@@ -2850,7 +2842,7 @@ rare_lines = [
 ]
 img_rare = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare')
 img_bar = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare', green_bar=True)
-img_white = make_2k_card(['被 3 群怪物守护'], ['alchemy', 'transmutation', 'binding', 'vaal'], 'normal')
+img_white = make_2k_card(['被 3 群怪物守护'], ['alchemy', 'transmutation', 'orb-of-chance', 'vaal'], 'normal')
 
 engine = v.get_ocr_engine()
 v.warmup_ocr_engine(engine)

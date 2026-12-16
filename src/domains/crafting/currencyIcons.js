@@ -14,7 +14,6 @@ const PNG_URLS = Object.freeze({
   annulment: new URL('../../assets/images/crafting-currency/orb-of-annulment.png', import.meta.url).href,
   divine: new URL('../../assets/images/crafting-currency/divine-orb.png', import.meta.url).href,
   fracturing: new URL('../../assets/images/crafting-currency/fracturing-orb.png', import.meta.url).href,
-  binding: new URL('../../assets/images/crafting-currency/binding.png', import.meta.url).href,
   whetstone: new URL('../../assets/images/crafting-currency/blacksmiths-whetstone.png', import.meta.url).href,
   scrap: new URL('../../assets/images/crafting-currency/armourers-scrap.png', import.meta.url).href,
   blessed: new URL('../../assets/images/crafting-currency/blessed-orb.png', import.meta.url).href,
@@ -90,7 +89,6 @@ const RAW_ICONS = [
   defineIcon('currency:annulment', { src: PNG_URLS.annulment, shortLabel: '剥离', badgeText: '剥', accent: '#c9a67d', tier: 'core' }),
   defineIcon('currency:divine', { src: PNG_URLS.divine, shortLabel: '神圣', badgeText: '神', accent: '#f0cf7b', tier: 'core' }),
   defineIcon('currency:fracturing', { src: PNG_URLS.fracturing, shortLabel: '破溃', badgeText: '破', accent: '#d6a554', tier: 'core' }),
-  defineIcon('currency:binding', { src: PNG_URLS.binding, shortLabel: '束缚', badgeText: '束', accent: '#c7a265', tier: 'core' }),
 
   // Quality, base & sockets
   defineIcon('currency:blacksmith-whetstone', { src: PNG_URLS.whetstone, shortLabel: '磨刀石', badgeText: '磨', accent: '#a8b0ba', tier: 'quality' }),
@@ -210,8 +208,7 @@ export const CURRENCY_LAYOUT_GROUPS = Object.freeze([
       'currency:exalted',
       'currency:annulment',
       'currency:divine',
-      'currency:fracturing',
-      'currency:binding'
+      'currency:fracturing'
     ])
   }),
   Object.freeze({

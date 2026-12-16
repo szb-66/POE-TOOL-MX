@@ -39,7 +39,7 @@ function hasAnyAffixCondition(groups) {
 function isMapProfileBlank(profile) {
   if (!profile || typeof profile !== 'object') return true
   if (profile.method && profile.method !== 'alchemy') return false
-  if (profile.binding?.enabled || profile.exalted?.enabled || profile.vaal?.enabled || profile.autoStash) return false
+  if (profile.exalted?.enabled || profile.vaal?.enabled || profile.autoStash) return false
   const match = profile.match || {}
   if ((match.blacklist || []).some(Boolean) || (match.requiredMods || []).some(Boolean) || (match.whitelist || []).some(Boolean)) return false
   const anyStat = [...Object.values(match.mandatoryStats || {}), ...Object.values(match.optionalStats || {})].some(s => s?.enabled)
@@ -54,7 +54,7 @@ function isPresetBlank(key, preset) {
     if (preset.moduleThree?.enabled || preset.moduleThree?.socket?.enabled || preset.moduleThree?.link?.enabled || preset.moduleThree?.color?.enabled) return false
     const m2 = preset.moduleTwo || {}
     if (m2.mode && m2.mode !== 'alteration') return false
-    if (m2.enableAugmentation || m2.enableRegal || m2.enableExalted || m2.enableBinding) return false
+    if (m2.enableAugmentation || m2.enableRegal || m2.enableExalted) return false
     return !hasAnyAffixCondition(m2.affixGroups)
   }
   if (key === 'essencePresets') {

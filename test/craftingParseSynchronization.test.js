@@ -117,7 +117,7 @@ print(json.dumps({"recovered": recovered, "recoveredCopies": recovered_copies, "
   assert.equal(result.failed.errorCode, 'ITEM_PARSE_INCOMPLETE')
 })
 
-test('词缀阶段结束后插槽阶段重读当前物品，不再沿用高阶点金前的插槽达标状态', () => {
+test('词缀阶段结束后插槽阶段重读当前物品，不再沿用词缀制作前的插槽达标状态', () => {
   const result = runPython(`
 import json
 import crafting_template as mod
@@ -1361,7 +1361,6 @@ test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插�
       scouring: { x: 5, y: 5 },
       transmutation: { x: 6, y: 6 },
       alchemy: { x: 7, y: 7 },
-      binding: { x: 8, y: 8 },
       chaos: { x: 9, y: 9 },
       jewellers: { x: 10, y: 10 },
       fusing: { x: 11, y: 11 },
@@ -1384,7 +1383,7 @@ test('装备全模式通货耗尽智能停止：词缀改造点金混沌、插�
   })
   const alchCfg = makeCfg({
     checkInitialItem: false,
-    moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true, affixGroups: [] },
+    moduleTwo: { enabled: true, mode: 'alchemy', affixGroups: [] },
     moduleThree: { enabled: false },
     moduleEldritch: { enabled: false }
   })
@@ -1463,11 +1462,11 @@ ok_aug_unchanged, _ = mod.augment_single_affix_if_needed({
 })
 aug_res = {"ok": ok_aug_unchanged, "failure": failures[-1] if failures else None}
 
-# 1c. 高阶点金模式：高阶点金耗尽时在重铸前拦截，不消耗重铸石
+# 1c. 点金模式：点金石耗尽时在重铸前拦截，不消耗重铸石
 mod.apply_runtime_config(alch_cfg)
 mod.is_running = True; mod.last_currency_error = None; failures.clear(); retries.clear(); applied.clear()
-real_stock.update({"scouring": 10, "binding": 0})
-mod.currency_remaining_counts.update({"scouring": 10, "binding": 0})
+real_stock.update({"scouring": 10, "alchemy": 0})
+mod.currency_remaining_counts.update({"scouring": 10, "alchemy": 0})
 ok_alch = mod.craft_affixes({"rarity": "稀有", "affixMatch": False})
 alch_res = {"ok": ok_alch, "applied": list(applied), "failure": failures[-1] if failures else None}
 
@@ -1494,7 +1493,7 @@ print(json.dumps({"altPre": alt_pre_res, "augUnchanged": aug_res, "alchPre": alc
   assert.equal(affixRun.alchPre.ok, false)
   assert.deepEqual(affixRun.alchPre.applied, [])
   assert.equal(affixRun.alchPre.failure.code, 'CURRENCY_DEPLETED')
-  assert.match(affixRun.alchPre.failure.reason, /高阶点金石已用完/)
+  assert.match(affixRun.alchPre.failure.reason, /点金石已用完/)
 
   assert.equal(affixRun.chaosUnchanged.ok, false)
   assert.deepEqual(affixRun.chaosUnchanged.applied, ['chaos'])

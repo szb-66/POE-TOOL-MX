@@ -21,6 +21,7 @@ import {
 } from '../../../shared/operationDelay.js'
 import { normalizeEmptySlotThreshold } from '../../../shared/inventorySettings.js'
 import {
+  CURRENCY_POSITION_KEYS,
   createDefaultInventorySettings,
   createEmptyCurrencyPositions,
   createEmptyItemPosition
@@ -64,9 +65,12 @@ import {
   normalizeWindowCloseBehavior
 } from '../../../shared/windowCloseBehavior.js'
 
+const VALID_CURRENCY_POSITION_KEYS = new Set(CURRENCY_POSITION_KEYS)
+
 function sanitizeCurrencyPositions(positions = {}) {
-  const { chisel, ...rest } = positions
-  return rest
+  return Object.fromEntries(
+    Object.entries(positions || {}).filter(([key]) => VALID_CURRENCY_POSITION_KEYS.has(key))
+  )
 }
 
 export const useSettingsStore = defineStore('settings', () => {

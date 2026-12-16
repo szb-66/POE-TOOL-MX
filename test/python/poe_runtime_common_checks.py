@@ -159,7 +159,7 @@ def test_crafting_and_map_rolling_apply_runtime_config():
         "batchConfig": {"enabled": False, "mode": "snapshot", "targets": [], "affixItemLevelRequirements": []},
         "crafting": {
             "checkInitialItem": True,
-            "affix": {"enabled": True, "mode": "alteration", "enableAugmentation": True, "enableRegal": False, "enableExalted": False, "enableBinding": False},
+            "affix": {"enabled": True, "mode": "alteration", "enableAugmentation": True, "enableRegal": False, "enableExalted": False},
             "socket": {"enabled": False, "socket": {"enabled": False, "count": 0}, "link": {"enabled": False, "count": 0}, "color": {"enabled": False, "red": 0, "green": 0, "blue": 0}},
             "eldritch": {"enabled": False, "currency": ""},
         },

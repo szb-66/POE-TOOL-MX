@@ -9,7 +9,7 @@ import { requireServerId } from './serverMode.js'
 
 const INTERNATIONAL_CURRENCY_NAMES = Object.freeze({
   alteration: 'Orb of Alteration', augmentation: 'Orb of Augmentation', regal: 'Regal Orb',
-  chaos: 'Chaos Orb', exalted: 'Exalted Orb', alchemy: 'Orb of Alchemy', binding: 'Orb of Binding',
+  chaos: 'Chaos Orb', exalted: 'Exalted Orb', alchemy: 'Orb of Alchemy',
   scouring: 'Orb of Scouring', transmutation: 'Orb of Transmutation', jewellers: "Jeweller's Orb",
   fusing: 'Orb of Fusing', chromic: 'Chromatic Orb', vaal: 'Vaal Orb', wisdom: 'Scroll of Wisdom',
   'lesser-eldritch-ember': 'Lesser Eldritch Ember', 'greater-eldritch-ember': 'Greater Eldritch Ember',
@@ -43,7 +43,7 @@ export function buildCraftingCurrencyPreflight(preset = {}) {
       currencies.push('alchemy', 'scouring', 'chaos')
       if (affix.enableExalted) currencies.push('exalted')
     } else if (mode === 'alchemy') {
-      currencies.push('scouring', affix.enableBinding ? 'binding' : 'alchemy')
+      currencies.push('scouring', 'alchemy')
     }
   }
 
@@ -68,7 +68,7 @@ export function buildMapCurrencyPreflight(mapConfig = {}) {
   const method = mapConfig.method || 'alchemy'
 
   if (method === 'alchemy') {
-    currencies.push('scouring', mapConfig.binding?.enabled ? 'binding' : 'alchemy')
+    currencies.push('scouring', 'alchemy')
   } else if (method === 'chaos') {
     currencies.push('scouring', 'alchemy', 'chaos')
   }

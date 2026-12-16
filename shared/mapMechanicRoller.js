@@ -13,12 +13,12 @@ export const MECHANIC_STRATEGIES = Object.freeze([
   Object.freeze({
     id: 'chaos',
     label: '混沌洗',
-    description: '已达标蓝/黄卡直接保护停机；白→点金（无点金自动用高阶点金），未达标蓝→重铸（无重铸自动用富豪升黄），未达标黄→点混沌石'
+    description: '已达标蓝/黄卡直接保护停机；白→点金，未达标蓝→重铸（无重铸自动用富豪升黄），未达标黄→点混沌石'
   }),
   Object.freeze({
     id: 'scour_alch',
     label: '重铸+点金洗',
-    description: '已达标蓝/黄卡直接保护停机；白→点金（无点金自动用高阶点金），未达标蓝/黄→点重铸石循环点金'
+    description: '已达标蓝/黄卡直接保护停机；白→点金，未达标蓝/黄→点重铸石循环点金'
   }),
   Object.freeze({
     id: 'alteration',
@@ -60,7 +60,6 @@ export const MECHANIC_CURRENCY_LABELS = Object.freeze({
   regal: '富豪石',
   exalted: '崇高石',
   vaal: '瓦尔宝珠',
-  binding: '高阶点金石',
   'orb-of-chance': '机会石'
 })
 
@@ -1710,12 +1709,7 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
 
   if (strategy === 'chaos' || strategy === 'scour_alch') {
     if (rarity === 'normal') {
-      return requireCurrencyWithFallback(
-        'alchemy',
-        '普通白色卡片，使用点金石升级为稀有',
-        'binding',
-        '普通白色卡片，缺少点金石，自动使用高阶点金石升级为稀有'
-      )
+      return requireCurrency('alchemy', '普通白色卡片，使用点金石升级为稀有')
     }
     if (rarity === 'magic') {
       if (strategy === 'chaos') {

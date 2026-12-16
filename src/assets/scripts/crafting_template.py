@@ -187,7 +187,7 @@ action_position = {"x": 0, "y": 0}
 crafting_kind = "general"
 crafting_options = {
     "checkInitialItem": True,
-    "affix": {"enabled": False, "mode": "alteration", "enableAugmentation": False, "enableRegal": False, "enableExalted": False, "enableBinding": False},
+    "affix": {"enabled": False, "mode": "alteration", "enableAugmentation": False, "enableRegal": False, "enableExalted": False},
     "socket": {"enabled": False, "socket": {"enabled": False, "count": 0}, "link": {"enabled": False, "count": 0}, "color": {"enabled": False, "red": 0, "green": 0, "blue": 0}},
     "eldritch": {"enabled": False, "currency": ""},
 }
@@ -262,7 +262,6 @@ def apply_runtime_config(config):
             "enableAugmentation": bool(raw_affix.get("enableAugmentation", False)),
             "enableRegal": bool(raw_affix.get("enableRegal", False)),
             "enableExalted": bool(raw_affix.get("enableExalted", False)),
-            "enableBinding": bool(raw_affix.get("enableBinding", False)),
         },
         "socket": {
             "enabled": bool(raw_socket.get("enabled", False)),
@@ -912,7 +911,7 @@ def craft_one_item(initial_item_result, affix_enabled, socket_enabled, eldritch_
     if affix_enabled and not craft_affixes(initial_item_result):
         return False
     if socket_enabled and affix_enabled:
-        # 高阶点金等词缀操作会改变插槽，不能沿用制作前的达标状态。
+        # 词缀操作可能改变插槽状态，不能沿用制作前的达标状态。
         latest_result = read_current_item(allow_unchanged_text=True)
         if not isinstance(latest_result, dict) or latest_result.get("error"):
             reason = latest_result.get("error") if isinstance(latest_result, dict) else "无效解析结果"
@@ -1103,8 +1102,6 @@ def craft_affixes(initial_result=None):
         return True
     affix_cfg = crafting_options.get("affix", {})
     mode = str(affix_cfg.get("mode") or "alteration")
-    alchemy_currency = "binding" if (mode == "alchemy" and affix_cfg.get("enableBinding")) else "alchemy"
-    alchemy_label = "高阶点金石" if alchemy_currency == "binding" else "点金石"
     check_initial = crafting_options.get("checkInitialItem", True) is not False
 
     try:
@@ -1181,7 +1178,7 @@ def craft_affixes(initial_result=None):
                 if not ensure_scouring_preprocessable(result):
                     return False
                 ensure_fn = globals().get("ensure_currency_available")
-                if mode == "alchemy" and callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn(alchemy_currency)):
+                if mode == "alchemy" and callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn("alchemy")):
                     return False
                 if mode == "chaos" and callable(ensure_fn) and (not ensure_fn("scouring") or not ensure_fn("alchemy")):
                     return False
@@ -1355,7 +1352,7 @@ def craft_affixes(initial_result=None):
                         return False
                     ensure_fn = globals().get("ensure_currency_available")
                     if callable(ensure_fn):
-                        if not ensure_fn("scouring") or not ensure_fn(alchemy_currency):
+                        if not ensure_fn("scouring") or not ensure_fn("alchemy"):
                             return False
                     print(f"[操作] 第 {iteration} 次 - 物品非普通 ({current_rarity})，使用重铸石")
                     if not apply_currency("scouring"):
@@ -1365,9 +1362,9 @@ def craft_affixes(initial_result=None):
                     used_scouring = True
                     consecutive_action_failures = 0
 
-                print(f"[操作] 第 {iteration} 次 - 使用{alchemy_label}")
-                if not apply_currency(alchemy_currency):
-                    if not handle_action_failure(f"[错误] 使用{alchemy_label}失败，跳过本次循环"):
+                print(f"[操作] 第 {iteration} 次 - 使用点金石")
+                if not apply_currency("alchemy"):
+                    if not handle_action_failure("[错误] 使用点金石失败，跳过本次循环"):
                         return False
                     continue
                 consecutive_action_failures = 0
@@ -1379,7 +1376,7 @@ def craft_affixes(initial_result=None):
                     return fail_item_runtime(f"读取当前物品失败：{error_msg}", error_code or "ITEM_READ_FAILED")
                 if read_result.get("unchanged"):
                     detector = globals().get("detect_depleted_currency")
-                    checked_currencies = ["scouring", alchemy_currency] if used_scouring else [alchemy_currency]
+                    checked_currencies = ["scouring", "alchemy"] if used_scouring else ["alchemy"]
                     if callable(detector) and detector(checked_currencies):
                         return False
                     if iteration % 10 == 0:

@@ -419,7 +419,7 @@ test('新安装、已有保存值和重置设置遵循兼容策略', async () =>
         chaosRecipePause: 'Alt+5',
         chaosRecipeStop: 'Alt+6'
       },
-      currencyPositions: { chaos: { x: 321, y: 654 } },
+      currencyPositions: { chaos: { x: 321, y: 654 }, binding: { x: 111, y: 222 }, chisel: { x: 9, y: 9 } },
       inventory: { startPos: { x: 101, y: 202 }, slotSize: { w: 33, h: 44 } },
       itemPosition: { x: 777, y: 888 },
       operationTimingVersion: 2,
@@ -452,6 +452,8 @@ test('新安装、已有保存值和重置设置遵循兼容策略', async () =>
     assert.equal('chaosRecipePause' in existing.globalShortcuts, false)
     assert.equal('chaosRecipeStop' in existing.globalShortcuts, false)
     assert.deepEqual(existing.currencyPositions.chaos, { x: 321, y: 654 })
+    assert.equal('binding' in existing.currencyPositions, false)
+    assert.equal('chisel' in existing.currencyPositions, false)
     assert.deepEqual(existing.inventory.startPos, { x: 101, y: 202 })
     assert.deepEqual(existing.inventory.slotSize, { w: 33, h: 44 })
     assert.deepEqual(existing.itemPosition, { x: 777, y: 888 })

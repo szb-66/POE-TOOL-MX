@@ -361,7 +361,7 @@ test('端到端热更收敛：parsePipe 与真实 crafting_template / map_rollin
     for (const req of [
       { kind: 'currency_identity', requestId: 1, currency: 'alchemy', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n◈点金石\n--------\n堆叠数量: 77 / 20', expectedNames: ['点金石'] },
       { kind: 'currency_identity', requestId: 2, currency: 'alchemy', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n热更点金\n--------\n堆叠数量: 5 / 20', expectedNames: ['点金石'] },
-      { kind: 'currency_identity', requestId: 3, currency: 'alchemy', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿高阶点金石\n--------\n堆叠数量: 5 / 20', expectedNames: ['点金石'] },
+      { kind: 'currency_identity', requestId: 3, currency: 'alchemy', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿点金石碎片\n--------\n堆叠数量: 5 / 20', expectedNames: ['点金石'] },
       { kind: 'currency_identity', requestId: 4, currency: 'chaos', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n◆加密混沌石\n--------\n堆叠数量: 5 / 20', expectedNames: ['混沌石'] },
       { kind: 'essence_identity', requestId: 5, itemLanguage: 'zh-CN', clipboard: '物品类别: 可堆叠通货\n稀 有 度: 通货\n◈贪婪之破空精华\n--------\n堆叠数量: 9 / 9' }
     ]) {
@@ -413,7 +413,7 @@ mod.send_copy_command = fake_copy
 clips[:] = [
     '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n◈点金石\\n--------\\n堆叠数量: 18 / 20',
     '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n热更前缀· 点金石 (热更后缀)\\n--------\\n堆叠数量: 12 / 20',
-    '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n✿高阶点金石\\n--------\\n堆叠数量: 5 / 20',
+    '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n✿点金石碎片\\n--------\\n堆叠数量: 5 / 20',
     '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n◆加密混沌石\\n--------\\n堆叠数量: 5 / 20',
     '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n热更点金\\n--------\\n堆叠数量: 3 / 20',
     '物品类别: 可堆叠通货\\n稀 有 度: 通货\\n◈贪婪之破空精华\\n--------\\n堆叠数量: 7 / 9',
@@ -422,7 +422,7 @@ clips[:] = [
 
 preflight_ok = mod.preflight_required_currencies()
 avail_ok = mod.verify_currency_available('alchemy')
-avail_reject_binding = mod.verify_currency_available('alchemy')
+avail_reject_shard = mod.verify_currency_available('alchemy')
 avail_reject_veiled = mod.verify_currency_available('chaos')
 quick_probe_ok = mod._quick_probe_currency_at_position('alchemy')
 essence_preflight_ok = mod.preflight_specialized_action()
@@ -431,7 +431,7 @@ essence_avail_ok = mod.verify_specialized_essence_available()
 print('TEST_RESULT ' + json.dumps({
     'preflight_ok': preflight_ok,
     'avail_ok': avail_ok,
-    'avail_reject_binding': avail_reject_binding,
+    'avail_reject_shard': avail_reject_shard,
     'avail_reject_veiled': avail_reject_veiled,
     'quick_probe_ok': quick_probe_ok,
     'essence_preflight_ok': essence_preflight_ok,
@@ -445,7 +445,7 @@ print('TEST_RESULT ' + json.dumps({
     assert.equal(craftingRun.finalResult.preflight_ok, true)
     assert.equal(craftingRun.finalResult.avail_ok.available, true)
     assert.equal(craftingRun.finalResult.avail_ok.remaining, 12)
-    assert.equal(craftingRun.finalResult.avail_reject_binding.depleted, true)
+    assert.equal(craftingRun.finalResult.avail_reject_shard.depleted, true)
     assert.equal(craftingRun.finalResult.avail_reject_veiled.depleted, true)
     assert.equal(craftingRun.finalResult.quick_probe_ok, true)
     assert.equal(craftingRun.finalResult.essence_preflight_ok, true)

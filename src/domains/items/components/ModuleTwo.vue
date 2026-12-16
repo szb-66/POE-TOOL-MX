@@ -23,7 +23,6 @@
           </span>
         </div>
         <div v-if="form.mode === 'chaos'" class="mode-options"><el-checkbox v-model="form.enableExalted" @change="commit">启用崇高石</el-checkbox></div>
-        <div v-if="form.mode === 'alchemy'" class="mode-options"><el-checkbox v-model="form.enableBinding" @change="commit">使用高阶点金石</el-checkbox></div>
       </template>
     </div>
     <AffixGoalEditor v-if="form.enabled" v-model="form.affixGroups" @change="commit" />

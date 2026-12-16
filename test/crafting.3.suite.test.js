@@ -334,14 +334,10 @@ test('圣玉结果可复现并参与预见、撤销、重做和重置', () => {
   assert.deepEqual(resetManualSession(dataset, applied.session).session.state, applied.session.initialState)
 })
 
-test('束缚石升级普通物品并生成不超过类型上限的完整四连', () => {
+test('已取消的高阶点金石/束缚石不再出现在模拟做装通货列表中', () => {
   const body = findBase((base) => base.itemClass === 'BodyArmour' && base.requiredLevel === 1, '缺少一级胸甲')
   const current = sessionFor(body, { itemLevel: 1, seed: 40 })
-  const result = applyManualCurrency(dataset, current, 'currency:binding')
-  assert.equal(result.session.state.rarity, 'rare')
-  assert.equal(result.session.state.sockets.length, 4)
-  assert.deepEqual(result.session.state.links, [result.session.state.sockets.map((socket) => socket.id)])
-  assert.ok(result.session.state.prefixes.length + result.session.state.suffixes.length >= 4)
+  assert.equal(currency(current, 'currency:binding'), undefined)
 })
 
 test('黑莫里根最大孔/最大连接复用孔位规则，并随历史、重置和预见完整流转', () => {

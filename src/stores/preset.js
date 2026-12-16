@@ -504,6 +504,7 @@ export const usePresetStore = defineStore('preset', () => {
       mapPresets.value = loadedMapPresets.map(preset => {
         const rawMap = preset?.map ? { ...preset.map } : {}
         if (rawMap.chisel) delete rawMap.chisel
+        if (rawMap.binding) delete rawMap.binding
         // 保留用户实际保存的黑白名单原文，不在加载时按服务器默认语言自动改写（避免国际服下中文词缀被自动转成英文）。
         return { ...preset, map: cleanMigratedMapConfig(rawMap) }
       })

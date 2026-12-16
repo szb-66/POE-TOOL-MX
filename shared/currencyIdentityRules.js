@@ -2,7 +2,7 @@
  * Purpose: 集中维护通货/精华身份判定规则与 Python 侧消费的声明式纯数据规则快照（可随分析规则包云端热更）。
  * Inputs: 物品剪贴板文本、通货 ID、期望名称集合与装饰符规则配置。
  * Outputs: 通货/精华精确判定结果（含堆叠数量）与可 JSON 序列化的纯数据规则快照。
- * Edge cases: 仅做精确名称匹配，绝不做宽松子串包含匹配，杜绝“高阶点金石/加密混沌石/碎片”等误匹配。
+ * Edge cases: 仅做精确名称匹配，绝不做宽松子串包含匹配，杜绝“点金石碎片/加密混沌石/混沌石碎片”等误匹配。
  */
 
 import {
@@ -24,7 +24,6 @@ export const DEFAULT_CN_CURRENCY_NAMES = Object.freeze({
   chaos: '混沌石',
   exalted: '崇高石',
   alchemy: '点金石',
-  binding: '高阶点金石',
   scouring: '重铸石',
   transmutation: '蜕变石',
   jewellers: '工匠石',

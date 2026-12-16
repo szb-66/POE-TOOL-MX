@@ -51,11 +51,6 @@
       "iconFile": "vaal.png"
     },
     {
-      "key": "binding",
-      "name": "高阶点金石",
-      "iconFile": "binding.png"
-    },
-    {
       "key": "orb-of-chance",
       "name": "机会石",
       "iconFile": "orb-of-chance.png"

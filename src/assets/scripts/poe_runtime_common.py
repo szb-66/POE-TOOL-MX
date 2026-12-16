@@ -62,7 +62,6 @@ CURRENCY_NAMES = {
     "chaos": "混沌石",
     "exalted": "崇高石",
     "alchemy": "点金石",
-    "binding": "高阶点金石",
     "scouring": "重铸石",
     "transmutation": "蜕变石",
     "jewellers": "工匠石",

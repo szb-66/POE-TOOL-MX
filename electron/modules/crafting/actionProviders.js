@@ -382,10 +382,6 @@ function sacredReason({ state, base }) {
   return ''
 }
 
-function bindingReason({ state }) {
-  return immutableEquipmentReason(state) || (state.rarity !== 'normal' ? '束缚石只能用于普通物品' : '')
-}
-
 function catalystReason({ state, base }, type, tainted = false) {
   if (!JEWELLERY_ITEM_CLASSES.includes(base.itemClass)) return '催化剂只能用于戒指、项链或腰带'
   if (state.mirrored) return '镜像物品不能被修改'
@@ -647,13 +643,6 @@ export function createCurrencyProviders() {
       state.baseStats = result.entries
       state.baseDefencePercentile = result.percentile
       return state
-    }),
-    currencyProvider('binding', '束缚石', '将普通物品升级为稀有物品，并生成最多四个相连插槽。', '未腐化、未镜像的普通物品', '生成四至六条随机稀有词缀；插槽结果忽略物品等级但仍受底材类型上限限制', false, (context) => !bindingReason(context), bindingReason, (context) => {
-      rollItem(context, 'rare')
-      const count = Math.min(4, context.base.socketLimit)
-      context.state.sockets = createSockets(count, context.base.requirements, context.rng)
-      context.state.links = count ? fullLinks(context.state.sockets) : []
-      return context.state
     }),
     currencyProvider('transmutation', '蜕变石', '将普通物品升级为魔法物品。', '仅普通、未腐化装备', '生成一至两条随机魔法词缀', false, ({ state }) => state.rarity === 'normal', () => '蜕变石仅能用于普通物品', (context) => rollItem(context, 'magic')),
     currencyProvider('alteration', '改造石', '重置魔法物品上的全部显式词缀。', '仅魔法、未腐化装备', '原有可变词缀被一至两条新词缀替换', true, ({ state }) => state.rarity === 'magic', () => '改造石仅能重铸魔法物品', (context) => rollItem(context, 'magic')),

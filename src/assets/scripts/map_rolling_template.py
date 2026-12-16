@@ -1453,12 +1453,6 @@ def process_single_map(initial_result, slot_x, slot_y):
             return False
         count = sum(1 for mod in detailed if isinstance(mod, dict) and mod.get("type") in ("prefix", "suffix"))
         return count > (9 if candidate.get("isCorrupted") else 6)
-    alchemy_currency = (
-        "binding"
-        if map_config.get("method") == "alchemy" and map_config.get("binding", {}).get("enabled")
-        else "alchemy"
-    )
-    alchemy_currency_name = "高阶点金石" if alchemy_currency == "binding" else "点金石"
     unchanged_streak = 0
 
     def evaluate_item(candidate):
@@ -1631,12 +1625,8 @@ def process_single_map(initial_result, slot_x, slot_y):
         # 1. 预处理与洗练前检查：
         # 1.1 普通物品先点金变成稀有
         if rarity == '普通':
-            if method == 'alchemy':
-                print(f"  > [操作] 使用{alchemy_currency_name}")
-                current_result = transition_currency(alchemy_currency)
-            else:
-                print("  > [操作] 使用点金石")
-                current_result = transition_currency("alchemy")
+            print("  > [操作] 使用点金石")
+            current_result = transition_currency("alchemy")
             if current_result.get("error"):
                 return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
             continue
@@ -1666,8 +1656,8 @@ def process_single_map(initial_result, slot_x, slot_y):
             print(f"  > [检查] 条件未满足 ({reason})，继续洗练")
             if method == 'alchemy':
                 if rarity in ['魔法', '稀有']:
-                    print(f"  > [操作] 状态{rarity}且不满足条件，重铸并{alchemy_currency_name}")
-                    current_result = transition_scour_and_alchemy(alchemy_currency)
+                    print(f"  > [操作] 状态{rarity}且不满足条件，重铸并点金石")
+                    current_result = transition_scour_and_alchemy("alchemy")
                     if current_result.get("error"):
                         return failed_map_result(current_result.get("error"), current_result.get("errorCode") or "MAP_REREAD_FAILED")
                     continue
@@ -1692,7 +1682,7 @@ def process_single_map(initial_result, slot_x, slot_y):
             if not eval_result["passed"]:
                 print(f"  > [检查] 崇高石补满后条件不再满足 ({eval_result.get('reason')})，继续洗练")
                 if method == 'alchemy':
-                    current_result = transition_scour_and_alchemy(alchemy_currency)
+                    current_result = transition_scour_and_alchemy("alchemy")
                 else:
                     current_result = transition_currency("chaos")
                 if current_result.get("error"):

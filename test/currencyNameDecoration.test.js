@@ -82,7 +82,7 @@ test('stripItemNameDecorations 清洗补丁首尾装饰符号与标签，同时�
   // 官方合法名称不受影响
   assert.equal(stripItemNameDecorations('裂隙碎片(夏乌拉)', { stripFullwidthBrackets: true }), '裂隙碎片(夏乌拉)')
   assert.equal(stripItemNameDecorations('军团长剑(碎片)', { stripFullwidthBrackets: true }), '军团长剑(碎片)')
-  assert.equal(stripItemNameDecorations('✿高阶点金石', { stripFullwidthBrackets: true }), '高阶点金石')
+  assert.equal(stripItemNameDecorations('✿点金石碎片', { stripFullwidthBrackets: true }), '点金石碎片')
   assert.equal(stripItemNameDecorations('◆加密混沌石', { stripFullwidthBrackets: true }), '加密混沌石')
   // 非通货必须保留官方【仿品】与【双眼】等全角方括号名称
   assert.equal(stripItemNameDecorations('猎首【仿品】'), '猎首【仿品】')
@@ -103,10 +103,10 @@ test('parseItemInfo 与国服查价模型正确解析带词缀补丁装饰符号
     assert.equal(model.identity.type, expectedName)
   }
 
-  // 防误匹配：高阶点金石与加密混沌石不会被清洗或匹配成点金石/混沌石
-  const binding = parseItemInfo(ALCHEMY_CLIPBOARD.replace('✿点金石', '✿高阶点金石'))
-  assert.equal(binding.name, '高阶点金石')
-  assert.equal(createPriceCheckModel(binding, cnCatalog).identity.type, '高阶点金石')
+  // 防误匹配：点金石碎片与加密混沌石不会被清洗或匹配成点金石/混沌石
+  const alchShard = parseItemInfo(ALCHEMY_CLIPBOARD.replace('✿点金石', '✿点金石碎片'))
+  assert.equal(alchShard.name, '点金石碎片')
+  assert.equal(createPriceCheckModel(alchShard, cnCatalog).identity.type, '点金石碎片')
 
   const veiledChaos = parseItemInfo(CHAOS_CLIPBOARD.replace('◆混沌石', '◆加密混沌石'))
   assert.equal(veiledChaos.name, '加密混沌石')
@@ -128,7 +128,7 @@ test('parseItemInfo 与国服查价模型正确解析带词缀补丁装饰符号
 test('国际服汉化还原正确清洗通货补丁装饰符号并还原为官方英文名，同时拦截未知通货', () => {
   const dictionary = createLocalizationDictionary([
     makeBaseEntry('Orb of Alchemy', '点金石'),
-    makeBaseEntry('Orb of Binding', '高阶点金石'),
+    makeBaseEntry('Alchemy Shard', '点金石碎片'),
     makeBaseEntry('Chaos Orb', '混沌石'),
     makeBaseEntry('Divine Orb', '神圣石')
   ])
@@ -137,7 +137,7 @@ test('国际服汉化还原正确清洗通货补丁装饰符号并还原为官�
     [ALCHEMY_CLIPBOARD, 'Orb of Alchemy'],
     [CHAOS_CLIPBOARD, 'Chaos Orb'],
     [DIVINE_CLIPBOARD, 'Divine Orb'],
-    [ALCHEMY_CLIPBOARD.replace('✿点金石', '【T1】✿高阶点金石★★'), 'Orb of Binding']
+    [ALCHEMY_CLIPBOARD.replace('✿点金石', '【T1】✿点金石碎片★★'), 'Alchemy Shard']
   ]) {
     const restored = dictionary.resolve(clipboard, { catalog: intlCatalog })
     const parsed = parseItemInfo(restored.text)
@@ -158,7 +158,7 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('poe_runtime_common', ${JSON.stringify(commonPyPath)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-expected = {'alchemy': ['Orb of Alchemy', '点金石'], 'chaos': ['Chaos Orb', '混沌石'], 'binding': ['Orb of Binding', '高阶点金石']}
+expected = {'alchemy': ['Orb of Alchemy', '点金石'], 'chaos': ['Chaos Orb', '混沌石']}
 print(json.dumps({
   'alch_ok': [
     mod.currency_identity_matches('alchemy', '✿点金石', expected),
@@ -166,8 +166,8 @@ print(json.dumps({
     mod.currency_identity_matches('alchemy', '★Orb of Alchemy★', expected),
   ],
   'alch_reject': [
-    mod.currency_identity_matches('alchemy', '✿高阶点金石', expected),
     mod.currency_identity_matches('alchemy', '✿点金石碎片', expected),
+    mod.currency_identity_matches('alchemy', '★Alchemy Shard★', expected),
   ],
   'chaos_ok': [
     mod.currency_identity_matches('chaos', '◆混沌石', expected),

@@ -37,7 +37,6 @@ CURRENCY_DISPLAY_NAMES = {
     "regal": "富豪石",
     "exalted": "崇高石",
     "vaal": "瓦尔宝珠",
-    "binding": "高阶点金石",
     "orb-of-chance": "机会石",
 }
 
@@ -2480,7 +2479,7 @@ def _merge_ocr_lines(
 
 _RARE_STRONG_CURRENCIES = frozenset({"chaos", "exalted"})
 _MAGIC_STRONG_CURRENCIES = frozenset({"alteration", "augmentation", "regal"})
-_NORMAL_STRONG_CURRENCIES = frozenset({"alchemy", "transmutation", "binding", "chance", "orb-of-chance"})
+_NORMAL_STRONG_CURRENCIES = frozenset({"alchemy", "transmutation", "chance", "orb-of-chance"})
 
 
 def resolve_rarity_with_currency_evidence(
@@ -2496,7 +2495,7 @@ def resolve_rarity_with_currency_evidence(
     PoE1 地图交互卡片下方的快捷通货栏由游戏引擎严格按真实稀有度生成：
     - 检出 chaos / exalted -> 强制 rare（绝不可能为 unique / magic / normal）
     - 检出 alteration / augmentation / regal -> 强制 magic
-    - 检出 alchemy / transmutation / binding / chance(orb-of-chance) -> 强制 normal
+    - 检出 alchemy / transmutation / chance(orb-of-chance) -> 强制 normal
     - 仅检出 scouring -> 传奇与白色不可重铸，仅可能为 rare 或 magic（绝不判 unique）
     - 未检出任何上述洗词通货（空栏或仅有 wisdom / vaal）-> 完全按校准后的标题颜色决定
     """
@@ -4025,12 +4024,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
 
     if strategy in ("chaos", "scour_alch"):
         if rarity == "normal":
-            return require_currency_with_fallback(
-                "alchemy",
-                "普通白色卡片，使用点金石升级为稀有",
-                "binding",
-                "普通白色卡片，缺少点金石，自动使用高阶点金石升级为稀有",
-            )
+            return require_currency("alchemy", "普通白色卡片，使用点金石升级为稀有")
         if rarity == "magic":
             if strategy == "chaos":
                 return require_currency_with_fallback(

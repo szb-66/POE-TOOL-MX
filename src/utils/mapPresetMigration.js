@@ -113,7 +113,6 @@ function normalizeRequiredMode(value) {
 function createRollingProfile(statKeys) {
   return {
     method: 'alchemy',
-    binding: { enabled: false },
     exalted: { enabled: false, timing: 'afterMatch' },
     vaal: { enabled: false, checkAfter: false },
     autoStash: false,
@@ -159,10 +158,10 @@ function migrateRollingProfile(rawProfile = {}, statKeys, { migrateLegacyHeistWh
     whitelist = []
   }
 
+  const { binding: _legacyBinding, ...restProfile } = rawProfile
   return {
     ...defaults,
-    ...rawProfile,
-    binding: { ...defaults.binding, ...(rawProfile.binding || {}) },
+    ...restProfile,
     exalted: {
       ...defaults.exalted,
       ...(rawProfile.exalted || {}),
@@ -192,7 +191,7 @@ export function createDefaultHeistConfig() {
 
 export function cleanMigratedHeistConfig(raw = {}) {
   const profile = migrateRollingProfile(raw, Object.values(HEIST_BASE_STATS), { migrateLegacyHeistWhitelist: true })
-  return { ...profile, binding: { enabled: false }, exalted: { enabled: false, timing: 'afterMatch' }, vaal: { enabled: false, checkAfter: false }, grid: { ...DEFAULT_GRID, ...(raw.grid || {}) } }
+  return { ...profile, exalted: { enabled: false, timing: 'afterMatch' }, vaal: { enabled: false, checkAfter: false }, grid: { ...DEFAULT_GRID, ...(raw.grid || {}) } }
 }
 
 export function createDefaultChartConfig() {

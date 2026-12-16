@@ -529,11 +529,11 @@ export function runEngineSmokeCheck(engine) {
       Boolean(alchOk?.matched) && alchOk?.normalizedName === '点金石' && alchOk?.stackSize === 10,
       '通货身份校验黄金样本（✿点金石）失败'
     )
-    const bindingReject = engine.evaluateCurrencyIdentity(
-      '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿高阶点金石\n--------\n堆叠数量: 10 / 20',
+    const shardReject = engine.evaluateCurrencyIdentity(
+      '物品类别: 可堆叠通货\n稀 有 度: 通货\n✿点金石碎片\n--------\n堆叠数量: 10 / 20',
       { currency: 'alchemy', expectedNames: ['点金石', 'Orb of Alchemy'] }
     )
-    assertSmoke(bindingReject && bindingReject.matched === false, '通货身份防误匹配自检（✿高阶点金石）失败')
+    assertSmoke(shardReject && shardReject.matched === false, '通货身份防误匹配自检（✿点金石碎片）失败')
   }
 
   if (typeof engine.getPythonRulesSnapshot === 'function') {

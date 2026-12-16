@@ -87,43 +87,42 @@ await (async () => {
   const CraftingCurrencyUsageLedger = _m0_CraftingCurrencyUsageLedger
 const source = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
 
-test('高阶点金石配置默认关闭并保留显式选择', () => {
-  assert.equal(normalizeModuleTwo({ mode: 'alchemy' }).enableBinding, false)
-  assert.equal(normalizeModuleTwo({ mode: 'alchemy', enableBinding: true }).enableBinding, true)
+test('已移除的高阶点金石旧预设字段会被安全过滤并回退普通点金石', () => {
+  const normalizedItem = normalizeModuleTwo({ mode: 'alchemy', enableBinding: true })
+  assert.equal('enableBinding' in normalizedItem, false)
 
   for (const profile of [
     createDefaultMapConfig(),
     createDefaultChartConfig(),
     cleanMigratedMapConfig({ method: 'alchemy' }),
-    cleanMigratedChartConfig({ method: 'alchemy' })
-  ]) assert.deepEqual(profile.binding, { enabled: false })
-
-  assert.deepEqual(cleanMigratedMapConfig({ binding: { enabled: true } }).binding, { enabled: true })
-  assert.deepEqual(cleanMigratedChartConfig({ binding: { enabled: true } }).binding, { enabled: true })
+    cleanMigratedChartConfig({ method: 'alchemy' }),
+    cleanMigratedMapConfig({ method: 'alchemy', binding: { enabled: true } }),
+    cleanMigratedChartConfig({ method: 'alchemy', binding: { enabled: true } })
+  ]) assert.equal('binding' in profile, false)
 })
 
-test('页面只在点金石模式显示高阶点金石选项', () => {
+test('物品与地图页面不再展示高阶点金石选项', () => {
   const itemView = source('../src/domains/items/components/ModuleTwo.vue')
   const mapView = source('../src/domains/map/MapView.vue')
   const mapHeader = source('../src/domains/map/components/MapRollingHeader.vue')
-  assert.match(itemView, /v-if="form\.mode === 'alchemy'"[\s\S]*?v-model="form\.enableBinding"[\s\S]*?使用高阶点金石/)
+  assert.doesNotMatch(itemView, /enableBinding|使用高阶点金石/)
   assert.match(mapView, /:show-currency-options="activeKind !== 'heist'"/)
-  assert.match(mapHeader, /v-if="showCurrencyOptions && profile\.method === 'alchemy'"[\s\S]*?:model-value="Boolean\(profile\.binding\?\.enabled\)"[\s\S]*?@update:model-value="updateBindingEnabled"[\s\S]*?使用高阶点金石/)
+  assert.doesNotMatch(mapHeader, /updateBindingEnabled|profile\.binding|使用高阶点金石/)
 })
 
-test('高阶点金石拥有独立坐标和中文名称', () => {
-  assert.equal(CURRENCY_POSITION_KEYS.includes('binding'), true)
-  assert.deepEqual(createEmptyCurrencyPositions().binding, { x: 0, y: 0 })
-  assert.equal(CURRENCY_NAMES.binding, '高阶点金石')
+test('通货坐标列表与名称映射不再包含已取消的高阶点金石', () => {
+  assert.equal(CURRENCY_POSITION_KEYS.includes('binding'), false)
+  assert.equal('binding' in createEmptyCurrencyPositions(), false)
+  assert.equal('binding' in CURRENCY_NAMES, false)
 })
 
-test('点金石模式预检在普通与高阶点金石之间二选一', () => {
+test('点金石模式预检与配置校验始终使用普通点金石并忽略旧字段', () => {
   assert.deepEqual(buildCraftingCurrencyPreflight({
     moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: true },
     moduleThree: { enabled: false }
-  }), ['wisdom', 'scouring', 'binding'])
+  }), ['wisdom', 'scouring', 'alchemy'])
   assert.deepEqual(buildCraftingCurrencyPreflight({
-    moduleTwo: { enabled: true, mode: 'alchemy', enableBinding: false },
+    moduleTwo: { enabled: true, mode: 'alchemy' },
     moduleThree: { enabled: false }
   }), ['wisdom', 'scouring', 'alchemy'])
   assert.deepEqual(buildCraftingCurrencyPreflight({
@@ -132,16 +131,14 @@ test('点金石模式预检在普通与高阶点金石之间二选一', () => {
   }), ['wisdom', 'alchemy', 'scouring', 'chaos'])
 
   assert.deepEqual(buildMapCurrencyPreflight({ method: 'alchemy', binding: { enabled: true } }), [
-    'wisdom', 'scouring', 'binding'
+    'wisdom', 'scouring', 'alchemy'
   ])
   assert.deepEqual(buildMapCurrencyPreflight({ method: 'chaos', binding: { enabled: true } }), [
     'wisdom', 'scouring', 'alchemy', 'chaos'
   ])
-})
 
-test('高阶点金石坐标缺失时使用结构化配置问题阻止启动', () => {
   const point = { x: 100, y: 200 }
-  const currencyPositions = { wisdom: point, scouring: point, alchemy: point }
+  const currencyPositions = { wisdom: point, scouring: point }
   const itemIssues = collectCraftingConfigurationIssues({
     itemPosition: point,
     currencyPositions,
@@ -152,8 +149,8 @@ test('高阶点金石坐标缺失时使用结构化配置问题阻止启动', ()
       moduleEldritch: { enabled: false }
     }
   }).issues
-  assert.equal(itemIssues.some(issue => issue.id === 'currency.binding' && issue.editorId === 'currency.binding'), true)
-  assert.equal(itemIssues.some(issue => issue.id === 'currency.alchemy'), false)
+  assert.equal(itemIssues.some(issue => issue.id === 'currency.alchemy' && issue.editorId === 'currency.alchemy'), true)
+  assert.equal(itemIssues.some(issue => issue.id === 'currency.binding'), false)
 
   const mapIssues = collectMapConfigurationIssues({
     inventory: { startPos: point, slotSize: { w: 40, h: 40 } },
@@ -161,14 +158,14 @@ test('高阶点金石坐标缺失时使用结构化配置问题阻止启动', ()
     stashTabSelection: { enabled: false },
     mapConfig: { method: 'alchemy', binding: { enabled: true } }
   }).issues
-  assert.equal(mapIssues.some(issue => issue.id === 'currency.binding' && issue.editorId === 'currency.binding'), true)
-  assert.equal(mapIssues.some(issue => issue.id === 'currency.alchemy'), false)
+  assert.equal(mapIssues.some(issue => issue.id === 'currency.alchemy' && issue.editorId === 'currency.alchemy'), true)
+  assert.equal(mapIssues.some(issue => issue.id === 'currency.binding'), false)
 })
 
-test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy', () => {
+test('运行配置与脚本模板在点金模式固定使用 alchemy', () => {
   const common = {
     globalShortcuts: { end: 'Alt+3' },
-    currencyPositions: { wisdom: { x: 1, y: 1 }, scouring: { x: 2, y: 2 }, alchemy: { x: 3, y: 3 }, binding: { x: 4, y: 4 } },
+    currencyPositions: { wisdom: { x: 1, y: 1 }, scouring: { x: 2, y: 2 }, alchemy: { x: 3, y: 3 } },
     operationDelayMs: 50,
     fixedTiming: {},
     filePaths: { itemInfoFile: 'item.txt', itemInfoResultFile: 'result.json' },
@@ -184,11 +181,11 @@ test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy'
     }
   })
   const itemTemplate = source('../src/assets/scripts/crafting_template.py')
-  assert.deepEqual(itemConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'binding'])
+  assert.deepEqual(itemConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'alchemy'])
   assert.equal(itemConfig.crafting.affix.mode, 'alchemy')
-  assert.equal(itemConfig.crafting.affix.enableBinding, true)
-  assert.match(itemTemplate, /alchemy_currency = "binding" if \(mode == "alchemy" and affix_cfg\.get\("enableBinding"\)\) else "alchemy"/)
-  assert.match(itemTemplate, /apply_currency\(alchemy_currency\)/)
+  assert.equal('enableBinding' in itemConfig.crafting.affix, false)
+  assert.doesNotMatch(itemTemplate, /enableBinding|"binding"/)
+  assert.match(itemTemplate, /apply_currency\("alchemy"\)/)
 
   const mapConfig = _shared_buildMapRollingRuntimeConfig({
     ...common,
@@ -196,19 +193,19 @@ test('生成脚本在点金模式使用 binding，混沌模式仍保留 alchemy'
     mapConfig: { ...createDefaultMapConfig(), method: 'alchemy', binding: { enabled: true } }
   })
   const mapTemplate = source('../src/assets/scripts/map_rolling_template.py')
-  assert.deepEqual(mapConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'binding'])
-  assert.equal(mapConfig.mapConfig.binding.enabled, true)
-  assert.equal((mapTemplate.match(/transition_(?:currency|scour_and_alchemy)\(alchemy_currency\)/g) || []).length, 3)
-  assert.equal((mapTemplate.match(/transition_(?:currency|scour_and_alchemy)\("alchemy"\)/g) || []).length, 2)
+  assert.deepEqual(mapConfig.requiredCurrencyTypes, ['wisdom', 'scouring', 'alchemy'])
+  assert.doesNotMatch(mapTemplate, /"binding"/)
+  assert.equal((mapTemplate.match(/transition_(?:currency|scour_and_alchemy)\("alchemy"\)/g) || []).length, 4)
 })
 
-test('消耗账本接受并累计高阶点金石', () => {
-  const ledger = new CraftingCurrencyUsageLedger({ createId: () => 'binding-session' })
-  ledger.begin({ mode: 'items', usageSessionId: 'binding-session' })
-  const snapshot = ledger.record({ event: 'crafting-currency-used', mode: 'items', currency: 'binding', amount: 1 }, {
-    usageSessionId: 'binding-session', mode: 'items'
+test('消耗账本自动忽略已移除的无效通货键', () => {
+  const ledger = new CraftingCurrencyUsageLedger({ createId: () => 'legacy-session' })
+  ledger.begin({ mode: 'items', usageSessionId: 'legacy-session' })
+  const result = ledger.record({ event: 'crafting-currency-used', mode: 'items', currency: 'binding', amount: 1 }, {
+    usageSessionId: 'legacy-session', mode: 'items'
   })
-  assert.deepEqual(snapshot.currencyUsage, { binding: 1 })
+  assert.equal(result, null)
+  assert.deepEqual(ledger.snapshot().currencyUsage, {})
 })
 })()
 
