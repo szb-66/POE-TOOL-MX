@@ -615,6 +615,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-stop'),
   probeMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-probe', payload),
   getMechanicRollerStatus: () => ipcRenderer.invoke('combat-mechanic-roll-status'),
+  prewarmMechanicRoller: () => ipcRenderer.invoke('combat-prewarm-mechanic-roller'),
   onMechanicRollerStatus: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('combat-mechanic-roll-status', listener)

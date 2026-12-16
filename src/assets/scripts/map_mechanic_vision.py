@@ -14,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any
 import unicodedata
@@ -91,6 +92,22 @@ _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _EN_PLURAL_NOUN_RE = re.compile(r"(item|exile|gem|monster|deck|thread|socket|wisp|flask|corpse|skeleton|card)s$", re.IGNORECASE)
 
 _OCR_ENGINE = None
+_TEXT_REC_INPUT_CLS = None
+_TEXT_REC_INPUT_LOADED = False
+_ICON_SCAN_EXECUTOR: ThreadPoolExecutor | None = None
+_ICON_SCAN_EXECUTOR_LOCK = threading.Lock()
+
+
+def _get_icon_scan_executor(workers: int) -> ThreadPoolExecutor:
+    global _ICON_SCAN_EXECUTOR
+    with _ICON_SCAN_EXECUTOR_LOCK:
+        if _ICON_SCAN_EXECUTOR is None:
+            pool_size = max(4, min(8, int(workers)))
+            _ICON_SCAN_EXECUTOR = ThreadPoolExecutor(
+                max_workers=pool_size,
+                thread_name_prefix="poe-currency-scan",
+            )
+        return _ICON_SCAN_EXECUTOR
 
 
 def resolve_affix_catalog_path() -> Path | None:
@@ -654,6 +671,8 @@ def detect_currency_icons_in_tray(
     frame_height: int,
     asset_dir_str: str | None = None,
     workers: int | None = None,
+    hint_icon_size: int | None = None,
+    priority_keys: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """在卡片下方通货托盘区域内检测全部可见通货图标及其精确坐标。"""
     if tray_bgr is None or tray_bgr.size == 0:
@@ -677,12 +696,25 @@ def detect_currency_icons_in_tray(
     if max_size < min_size:
         return []
 
-    coarse_step = max(2, int(round((max_size - min_size) / 6.0)))
-    coarse_sizes = list(range(min_size, max_size + 1, coarse_step))
-    if coarse_sizes[-1] != max_size:
-        coarse_sizes.append(max_size)
+    use_narrow_scale = (
+        hint_icon_size is not None
+        and min_size <= int(round(hint_icon_size)) <= max_size
+    )
+    if use_narrow_scale:
+        hint_sz = int(round(hint_icon_size))
+        coarse_sizes = [hint_sz]
+        coarse_step = 1
+    else:
+        coarse_step = max(2, int(round((max_size - min_size) / 6.0)))
+        coarse_sizes = list(range(min_size, max_size + 1, coarse_step))
+        if coarse_sizes[-1] != max_size:
+            coarse_sizes.append(max_size)
 
     templates = load_currency_templates(asset_dir_str)
+    if priority_keys:
+        prio = {str(k).strip().lower() for k in priority_keys if str(k or "").strip()}
+        if prio:
+            templates = tuple(sorted(templates, key=lambda item: (0 if item[0] in prio else 1)))
     workers = min(4, max(1, (os.cpu_count() or 1) // 2)) if workers is None else workers
 
     def scan_template(item: tuple[str, str, np.ndarray]) -> list[dict[str, Any]]:
@@ -768,6 +800,7 @@ def detect_currency_icons_in_tray(
                             "confidence": round(combined, 4),
                             "grayConfidence": round(float(gray_conf), 4),
                             "colorConfidence": round(float(color_conf), 4),
+                            "iconSize": int(fine_size),
                             "region": {
                                 "x": int(rx),
                                 "y": int(ry),
@@ -784,8 +817,8 @@ def detect_currency_icons_in_tray(
         return found_local
 
     if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            candidates = [cand for group in executor.map(scan_template, templates) for cand in group]
+        executor = _get_icon_scan_executor(workers)
+        candidates = [cand for group in executor.map(scan_template, templates) for cand in group]
     else:
         candidates = [cand for item in templates for cand in scan_template(item)]
 
@@ -1230,6 +1263,8 @@ def _refine_magic_header_top(
 def _extract_body_box(
     image_bgr: np.ndarray,
     coarse_box: tuple[int, int, int, int],
+    *,
+    ref_size: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """从粗轮廓中精确提取纯黑正文盒矩形 (x1, body_y1, x2, body_y2)。
 
@@ -1238,14 +1273,15 @@ def _extract_body_box(
     2. 只要行在 [sl, sr] 内覆盖率 >= 85% 即判为有效正文行；
     3. 允许跨过 <= 1.6% H 的正文内部细分隔线，将守卫行与词缀/未鉴定行合并为完整正文盒。
     """
-    img_h, img_w = image_bgr.shape[:2]
+    roi_h, roi_w = image_bgr.shape[:2]
+    img_w, img_h = ref_size if ref_size is not None else (roi_w, roi_h)
     x1, y1, x2, y2 = coarse_box
     pad_x = max(6, int(round(img_w * 0.008)))
     pad_y = max(6, int(round(img_h * 0.01)))
     rx1 = max(0, x1 - pad_x)
     ry1 = max(0, y1 - pad_y)
-    rx2 = min(img_w, x2 + pad_x)
-    ry2 = min(img_h, y2 + pad_y)
+    rx2 = min(roi_w, x2 + pad_x)
+    ry2 = min(roi_h, y2 + pad_y)
 
     roi = image_bgr[ry1:ry2, rx1:rx2]
     if roi.shape[0] < 20 or roi.shape[1] < 80:
@@ -1499,26 +1535,40 @@ def locate_mechanic_card(
     image_bgr: np.ndarray,
     *,
     anchor: tuple[float, float] | None = None,
+    roi_offset: tuple[int, int] = (0, 0),
+    full_frame_size: tuple[int, int] | None = None,
 ) -> dict[str, Any] | None:
-    """定位地图内特殊玩法卡片（保险箱/花园根须等），排除右上地图词缀与底部 HUD。"""
+    """定位地图内特殊玩法卡片（保险箱/花园根须等），支持局部追踪 ROI 并严格按全屏坐标排除 HUD。"""
     if image_bgr is None or image_bgr.size == 0:
         return None
-    full_h, full_w = image_bgr.shape[:2]
+    roi_h, roi_w = image_bgr.shape[:2]
+    ox = int(roi_offset[0]) if roi_offset else 0
+    oy = int(roi_offset[1]) if roi_offset else 0
+    if full_frame_size is not None:
+        full_w = max(roi_w + ox, int(full_frame_size[0]))
+        full_h = max(roi_h + oy, int(full_frame_size[1]))
+    else:
+        full_w, full_h = roi_w, roi_h
+
     scale = min(1.0, 1080.0 / max(1, full_h))
     if scale < 0.999:
         work = cv2.resize(
             image_bgr,
-            (int(round(full_w * scale)), int(round(full_h * scale))),
+            (max(1, int(round(roi_w * scale))), max(1, int(round(roi_h * scale)))),
             interpolation=cv2.INTER_AREA,
         )
     else:
         work = image_bgr
     wh, ww = work.shape[:2]
+    full_ww = max(1, int(round(full_w * scale)))
+    full_wh = max(1, int(round(full_h * scale)))
+    ox_s = ox * scale
+    oy_s = oy * scale
 
     dark_mask, text_mask, border_mask = _card_foreground_mask(work)
     combined = cv2.bitwise_or(dark_mask, text_mask)
-    k_h = cv2.getStructuringElement(cv2.MORPH_RECT, (max(17, ww // 85), 3))
-    k_v = cv2.getStructuringElement(cv2.MORPH_RECT, (5, max(5, wh // 180)))
+    k_h = cv2.getStructuringElement(cv2.MORPH_RECT, (max(17, full_ww // 85), 3))
+    k_v = cv2.getStructuringElement(cv2.MORPH_RECT, (5, max(5, full_wh // 180)))
     closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_h)
     closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_v)
 
@@ -1528,36 +1578,36 @@ def locate_mechanic_card(
     coarse_boxes: list[tuple[int, int, int, int]] = []
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < ww * 0.095 or w > ww * 0.72:
+        if w < full_ww * 0.095 or w > full_ww * 0.72:
             continue
-        if h < wh * 0.024 or h > wh * 0.85:
+        if h < full_wh * 0.024 or h > full_wh * 0.85:
             continue
-        cx = x + w / 2.0
-        cy = y + h / 2.0
+        cx = x + w / 2.0 + ox_s
+        cy = y + h / 2.0 + oy_s
         # 若粗轮廓因地面阴影拉大，先不过早按粗中心排除，交给 _extract_body_box 精确提取正文盒后再做 HUD 排除
-        if w <= ww * 0.42 and h <= wh * 0.55 and _is_in_hud_exclusion(cx, cy, x + w, ww, wh):
+        if w <= full_ww * 0.42 and h <= full_wh * 0.55 and _is_in_hud_exclusion(cx, cy, x + w + ox_s, full_ww, full_wh):
             continue
         coarse_boxes.append((x, y, x + w, y + h))
 
-    tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, ww // 28), max(22, wh // 36)))
+    tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, full_ww // 28), max(22, full_wh // 36)))
     t_closed = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, tk)
     t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for cnt in t_contours:
         x, y, w, h = cv2.boundingRect(cnt)
-        if w < max(48, int(ww * 0.035)) or h < max(12, int(wh * 0.012)):
+        if w < max(48, int(full_ww * 0.035)) or h < max(12, int(full_wh * 0.012)):
             continue
-        if _is_in_hud_exclusion(x + w / 2.0, y + h / 2.0, x + w, ww, wh):
+        if _is_in_hud_exclusion(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s, full_ww, full_wh):
             continue
         pad_x = max(54, int(round(w * 0.28)))
         pad_y = max(30, int(round(h * 0.35)))
         coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
 
-    anchor_scaled = (anchor[0] * scale, anchor[1] * scale) if anchor is not None else None
+    anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
     candidates: list[dict[str, Any]] = []
     seen_body_boxes: set[tuple[int, int, int, int]] = set()
 
     for coarse_box in coarse_boxes:
-        body_scaled = _extract_body_box(work, coarse_box)
+        body_scaled = _extract_body_box(work, coarse_box, ref_size=(full_ww, full_wh))
         if body_scaled is None:
             continue
         bx1, by1, bx2, by2 = body_scaled
@@ -1565,15 +1615,15 @@ def locate_mechanic_card(
         if box_key in seen_body_boxes:
             continue
         seen_body_boxes.add(box_key)
-        bcx, bcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
-        if _is_in_hud_exclusion(bcx, bcy, bx2, ww, wh):
+        bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
+        if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
             continue
 
-        # 映射正文盒到原始分辨率
+        # 映射正文盒到原始分辨率（局部 ROI 坐标系）
         fx1 = max(0, int(round(bx1 / scale)))
         f_body_y1 = max(0, int(round(by1 / scale)))
-        fx2 = min(full_w, int(round(bx2 / scale)))
-        fy2 = min(full_h, int(round(by2 / scale)))
+        fx2 = min(roi_w, int(round(bx2 / scale)))
+        fy2 = min(roi_h, int(round(by2 / scale)))
         fw = fx2 - fx1
         if fw < int(full_w * 0.10):
             continue
@@ -1636,10 +1686,10 @@ def locate_mechanic_card(
             ax, ay = anchor_scaled
             fy1_s = fy1 * scale
             dx = max(0.0, bx1 - ax, ax - bx2)
-            dy = max(0.0, fy1_s - ay, ay - (by2 + wh * 0.09))
+            dy = max(0.0, fy1_s - ay, ay - (by2 + full_wh * 0.09))
             dist = math.hypot(dx, dy)
-            distance_norm = dist / max(1.0, math.hypot(ww, wh))
-            if dist <= wh * 0.25:
+            distance_norm = dist / max(1.0, math.hypot(full_ww, full_wh))
+            if dist <= full_wh * 0.25:
                 score += 4.0 - distance_norm * 10.0
             else:
                 score -= distance_norm * 12.0
@@ -1666,18 +1716,18 @@ def locate_mechanic_card(
     body_top = best["bodyTop"]
     header_h = max(1, body_top - y1)
 
-    card_region = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
-    title_region = {"x": x1, "y": y1, "width": x2 - x1, "height": header_h}
-    body_region = {"x": x1, "y": body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
+    card_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": y2 - y1}
+    title_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": header_h}
+    body_region = {"x": ox + x1, "y": oy + body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
 
     tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
     tray_x1 = max(0, x1 - tray_pad_x)
-    tray_x2 = min(full_w, x2 + tray_pad_x)
+    tray_x2 = min(roi_w, x2 + tray_pad_x)
     tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
-    tray_y2 = min(full_h, y2 + int(round(full_h * 0.092)))
+    tray_y2 = min(roi_h, y2 + int(round(full_h * 0.092)))
     tray_region = {
-        "x": tray_x1,
-        "y": tray_y1,
+        "x": ox + tray_x1,
+        "y": oy + tray_y1,
         "width": max(1, tray_x2 - tray_x1),
         "height": max(1, tray_y2 - tray_y1),
     }
@@ -1693,23 +1743,74 @@ def locate_mechanic_card(
     }
 
 
-def get_ocr_engine(threads: int = 2):
+def get_ocr_engine(threads: int | None = None):
     """获取或初始化常驻 RapidOCR 引擎单例。"""
     global _OCR_ENGINE
     if _OCR_ENGINE is None:
         import rapidocr
         from rapidocr import RapidOCR
 
+        resolved_threads = (
+            min(8, max(4, (os.cpu_count() or 4) // 2))
+            if threads is None
+            else max(1, int(threads))
+        )
         model_root = str(Path(rapidocr.__file__).resolve().parent / "models")
         _OCR_ENGINE = RapidOCR(
             params={
                 "Global.model_root_dir": model_root,
                 "Det.limit_type": "max",
-                "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+                "EngineConfig.onnxruntime.intra_op_num_threads": resolved_threads,
                 "EngineConfig.onnxruntime.inter_op_num_threads": 1,
             }
         )
     return _OCR_ENGINE
+
+
+def _get_text_rec_input_cls():
+    global _TEXT_REC_INPUT_CLS, _TEXT_REC_INPUT_LOADED
+    if not _TEXT_REC_INPUT_LOADED:
+        _TEXT_REC_INPUT_LOADED = True
+        try:
+            from rapidocr.ch_ppocr_rec.typings import TextRecInput
+
+            _TEXT_REC_INPUT_CLS = TextRecInput
+        except Exception:
+            _TEXT_REC_INPUT_CLS = None
+    return _TEXT_REC_INPUT_CLS
+
+
+def _invoke_ocr_engine(engine: Any, prepared_rgb: np.ndarray) -> Any:
+    try:
+        return engine(prepared_rgb, use_cls=False)
+    except TypeError:
+        return engine(prepared_rgb)
+
+
+def warmup_ocr_engine(engine: Any) -> None:
+    """在常驻 worker 启动阶段预热 RapidOCR 的 Det 与 Rec ONNX Runtime 执行图编译。"""
+    if engine is None:
+        return
+    try:
+        dummy_bgr = np.full((48, 220, 3), 8, dtype=np.uint8)
+        cv2.putText(
+            dummy_bgr,
+            "Contains 6 Items 80%",
+            (10, 32),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (255, 136, 136),
+            1,
+            cv2.LINE_AA,
+        )
+        dummy_rgb = cv2.cvtColor(dummy_bgr, cv2.COLOR_BGR2RGB)
+        text_rec = getattr(engine, "text_rec", None)
+        rec_input_cls = _get_text_rec_input_cls()
+        if callable(text_rec) and rec_input_cls is not None:
+            text_rec(rec_input_cls([dummy_rgb]))
+        _invoke_ocr_engine(engine, dummy_rgb)
+    except Exception:
+        pass
 
 
 def _unpack_ocr_output(output: Any) -> tuple[list[Any], list[str], list[float]]:
@@ -1773,7 +1874,7 @@ def _ocr_region_lines(
         return []
     scale = min(2.0, max(1.0, 1950.0 / max(1, frame_height)))
     prepared_rgb, pad = _enhance_for_ocr(region_bgr, scale)
-    boxes, texts, scores = _unpack_ocr_output(engine(prepared_rgb))
+    boxes, texts, scores = _unpack_ocr_output(_invoke_ocr_engine(engine, prepared_rgb))
     h, w = region_bgr.shape[:2]
 
     blocks: list[dict[str, Any]] = []
@@ -1832,6 +1933,275 @@ def _ocr_region_lines(
     return lines
 
 
+def _segment_body_text_lines(
+    body_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    divider_y: int | None = None,
+) -> tuple[list[dict[str, int]], bool]:
+    """在 PoE 纯黑底卡片正文图像上按水平投影快速切分文本行，返回 (行框列表, 是否需回退 Det)。"""
+    if body_bgr is None or body_bgr.size == 0:
+        return [], False
+    bh, bw = body_bgr.shape[:2]
+    if bh < 10 or bw < 24:
+        return [], False
+
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    max_ch = np.maximum(np.maximum(b, g), r)
+
+    blue_text = (b >= 95) & ((b - r) >= 14) & ((b - g) >= 14)
+    red_text = (r >= 115) & ((r - g) >= 42) & ((r - b) >= 42)
+    green_noise = (g >= 80) & ((g - r) >= 16) & ((g - b) >= 6)
+    white_gray_text = (max_ch >= 88) & (~green_noise)
+    key_text = blue_text | red_text
+    fg = key_text | white_gray_text
+
+    # 剥离左右 2px 卡片外边框，避免竖边把多行正文粘连在一起
+    edge_x = min(3, max(1, bw // 80))
+    fg[:, :edge_x] = False
+    fg[:, bw - edge_x :] = False
+    if divider_y is not None and 0 <= divider_y < bh:
+        fg[max(0, divider_y - 2) : min(bh, divider_y + 3), :] = False
+
+    # 剥离贯穿全宽的极细水平分隔线（覆盖率 >= 62% 且非蓝/红字行）
+    row_cov = np.mean(fg, axis=1)
+    key_row_cov = np.mean(key_text, axis=1)
+    hr_rows = np.flatnonzero((row_cov >= 0.62) & (key_row_cov < 0.05))
+    if hr_rows.size > 0:
+        fg[hr_rows, :] = False
+
+    row_counts = np.count_nonzero(fg, axis=1)
+    min_row_px = max(2, int(round(frame_height * 0.0018)))
+    active_rows = np.flatnonzero(row_counts >= min_row_px)
+    total_key_px = int(np.count_nonzero(key_text))
+    if active_rows.size == 0:
+        return [], total_key_px >= 40
+
+    max_merge_gap = max(1, int(round(frame_height * 0.0016)))
+    raw_spans: list[tuple[int, int]] = []
+    start_y = int(active_rows[0])
+    prev_y = start_y
+    for row_idx in active_rows[1:]:
+        cur_y = int(row_idx)
+        if cur_y - prev_y <= max_merge_gap + 1:
+            prev_y = cur_y
+        else:
+            raw_spans.append((start_y, prev_y + 1))
+            start_y = cur_y
+            prev_y = cur_y
+    raw_spans.append((start_y, prev_y + 1))
+
+    min_line_h = max(6, int(round(frame_height * 0.006)))
+    max_line_h = max(26, int(round(frame_height * 0.030)))
+
+    # 若出现偏高行带（如极近行距偶发 1px 粘连），先尝试在明显低谷拆开，无法安全拆分则交给 Det 回退
+    split_spans: list[tuple[int, int]] = []
+    for y1, y2 in raw_spans:
+        h = y2 - y1
+        if h <= max_line_h:
+            split_spans.append((y1, y2))
+            continue
+        sub = row_counts[y1:y2]
+        peak = int(sub.max()) if sub.size else 0
+        valleys = np.flatnonzero(sub <= max(min_row_px, int(round(peak * 0.14))))
+        if valleys.size == 0:
+            return [], True
+        cur_start = y1
+        for v_off in valleys:
+            vy = y1 + int(v_off)
+            if vy - cur_start >= min_line_h and y2 - (vy + 1) >= min_line_h:
+                split_spans.append((cur_start, vy))
+                cur_start = vy + 1
+        split_spans.append((cur_start, y2))
+
+    bands: list[dict[str, int]] = []
+    covered_key_px = 0
+    min_line_w = max(6, int(round(frame_height * 0.005)))
+    for y1, y2 in split_spans:
+        h = y2 - y1
+        if h > max_line_h:
+            return [], True
+        if h < min_line_h:
+            if int(np.count_nonzero(key_text[y1:y2, :])) >= 20:
+                return [], True
+            continue
+        col_counts = np.count_nonzero(fg[y1:y2, :], axis=0)
+        cols = np.flatnonzero(col_counts >= 1)
+        if cols.size < min_line_w:
+            continue
+        x1 = int(cols[0])
+        x2 = int(cols[-1]) + 1
+        if x2 - x1 < min_line_w:
+            continue
+        bands.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
+        covered_key_px += int(np.count_nonzero(key_text[y1:y2, x1:x2]))
+
+    if not bands:
+        return [], total_key_px >= 40
+    if total_key_px >= 60 and covered_key_px < total_key_px * 0.72:
+        return [], True
+    return bands, False
+
+
+def _prepare_line_crop_for_rec(
+    body_bgr: np.ndarray,
+    band: dict[str, int],
+    *,
+    frame_height: int,
+) -> np.ndarray:
+    bh, bw = body_bgr.shape[:2]
+    pad_x = max(5, int(round(frame_height * 0.0045)))
+    pad_y = max(3, int(round(frame_height * 0.0028)))
+    cx1 = max(0, band["x1"] - pad_x)
+    cy1 = max(0, band["y1"] - pad_y)
+    cx2 = min(bw, band["x2"] + pad_x)
+    cy2 = min(bh, band["y2"] + pad_y)
+    crop = body_bgr[cy1:cy2, cx1:cx2]
+    ch, cw = crop.shape[:2]
+    # 1080p 小字号轻量上采样到 ~40px 行高，保证数字、小数点与百分号识别精度
+    if ch > 0 and ch < 36:
+        scale = min(2.0, 40.0 / float(ch))
+        if scale > 1.08:
+            crop = cv2.resize(
+                crop,
+                (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                interpolation=cv2.INTER_CUBIC,
+            )
+    b_pad_y = max(3, int(round(crop.shape[0] * 0.10)))
+    b_pad_x = max(8, int(round(crop.shape[0] * 0.22)))
+    padded = cv2.copyMakeBorder(crop, b_pad_y, b_pad_y, b_pad_x, b_pad_x, cv2.BORDER_CONSTANT, value=(8, 8, 8))
+    return cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+
+
+def _fast_ocr_body_lines(
+    engine: Any,
+    body_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    divider_y: int | None = None,
+    color_source_bgr: np.ndarray | None = None,
+    min_confidence: float = 0.45,
+) -> list[dict[str, Any]] | None:
+    """利用黑底水平切行 + RapidOCR text_rec 批量直认跳过 Det CNN，遇到粘连/异常自动返回 None 回退 Det。"""
+    text_rec = getattr(engine, "text_rec", None)
+    if not callable(text_rec):
+        return None
+    rec_input_cls = _get_text_rec_input_cls()
+    if rec_input_cls is None:
+        return None
+
+    bands, fallback_needed = _segment_body_text_lines(
+        body_bgr,
+        frame_height=frame_height,
+        divider_y=divider_y,
+    )
+    if fallback_needed:
+        return None
+    if not bands:
+        return []
+
+    crops = [_prepare_line_crop_for_rec(body_bgr, band, frame_height=frame_height) for band in bands]
+    try:
+        rec_out = text_rec(rec_input_cls(crops))
+    except Exception:
+        return None
+
+    txts = getattr(rec_out, "txts", None)
+    scores = getattr(rec_out, "scores", None)
+    if txts is None or len(txts) != len(bands):
+        return None
+    score_list = list(scores) if scores is not None and len(scores) == len(bands) else [1.0] * len(bands)
+
+    src_bgr = color_source_bgr if color_source_bgr is not None else body_bgr
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    key_text = ((b >= 95) & ((b - r) >= 14) & ((b - g) >= 14)) | ((r >= 115) & ((r - g) >= 42) & ((r - b) >= 42))
+
+    lines: list[dict[str, Any]] = []
+    for band, raw_txt, raw_score in zip(bands, txts, score_list):
+        x1, y1, x2, y2 = band["x1"], band["y1"], band["x2"], band["y2"]
+        cleaned = re.sub(r"\s+", " ", str(raw_txt or "")).strip()
+        try:
+            conf = float(raw_score)
+        except Exception:
+            conf = 0.0
+        if not cleaned or not math.isfinite(conf) or conf < min_confidence:
+            # 若该行有明显蓝/红文字像素却识别失败，立即回退 Det 防止漏行
+            if int(np.count_nonzero(key_text[y1:y2, x1:x2])) >= 45:
+                return None
+            continue
+        color = _classify_line_color(src_bgr[y1:y2, x1:x2])
+        lines.append(
+            {
+                "text": cleaned,
+                "confidence": round(max(0.0, min(1.0, conf)), 4),
+                "color": color,
+                "region": {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1},
+            }
+        )
+
+    if not lines and int(np.count_nonzero(key_text)) >= 45:
+        return None
+    return lines
+
+
+def _ocr_body_lines_adaptive(
+    engine: Any,
+    body_bgr: np.ndarray,
+    *,
+    frame_height: int,
+    divider_y: int | None = None,
+    color_source_bgr: np.ndarray | None = None,
+    min_confidence: float = 0.45,
+) -> tuple[list[dict[str, Any]], bool]:
+    """优先使用水平切行批量 text_rec，失败或自定义 mock 引擎时无缝回退完整 Det+Rec。"""
+    fast_lines = _fast_ocr_body_lines(
+        engine,
+        body_bgr,
+        frame_height=frame_height,
+        divider_y=divider_y,
+        color_source_bgr=color_source_bgr,
+        min_confidence=min_confidence,
+    )
+    if fast_lines is not None:
+        return fast_lines, True
+    return (
+        _ocr_region_lines(
+            engine,
+            body_bgr,
+            frame_height=frame_height,
+            min_confidence=min_confidence,
+        ),
+        False,
+    )
+
+
+def _count_red_status_line_bands(body_bgr: np.ndarray, frame_height: int) -> int:
+    """轻量统计正文区内鲜红状态文字行数（未鉴定=1行，未鉴定+已腐化=2行）。"""
+    if body_bgr is None or body_bgr.size == 0:
+        return 0
+    b = body_bgr[:, :, 0].astype(np.int16)
+    g = body_bgr[:, :, 1].astype(np.int16)
+    r = body_bgr[:, :, 2].astype(np.int16)
+    red_mask = (r >= 120) & ((r - g) >= 45) & ((r - b) >= 45)
+    row_counts = np.count_nonzero(red_mask, axis=1)
+    active = np.flatnonzero(row_counts >= max(2, int(round(frame_height * 0.0018))))
+    if active.size == 0:
+        return 0
+    gap_tol = max(2, int(round(frame_height * 0.003)))
+    bands = 1
+    prev = int(active[0])
+    for idx in active[1:]:
+        cur = int(idx)
+        if cur - prev > gap_tol + 1:
+            bands += 1
+        prev = cur
+    return bands
+
+
 def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
     """检测正文盒内部守卫提示与正式词缀之间的金色/银色细横分隔线。"""
     bh, bw = body_bgr.shape[:2]
@@ -1888,12 +2258,27 @@ def classify_body_lines(
     divider_y: int | None = None,
     icon_keys: set[str] | None = None,
 ) -> dict[str, Any]:
-    """对正文 OCR 行进行多语言（简/繁/英）分类：状态行、固有守卫行与正式词缀行。"""
+    """对正文 OCR 行进行多语言（简/繁/英）分类：状态行、固有守卫行与正式词缀行（同步保留词缀行坐标）。"""
     guard_lines: list[str] = []
     status_lines: list[str] = []
     affix_lines: list[str] = []
+    affix_line_items: list[dict[str, Any]] = []
     unidentified = "wisdom" in (icon_keys or set())
     corrupted = False
+
+    def _copy_region(raw_region: Any) -> dict[str, int] | None:
+        if not isinstance(raw_region, dict):
+            return None
+        try:
+            rx = int(raw_region["x"])
+            ry = int(raw_region["y"])
+            rw = int(raw_region["width"])
+            rh = int(raw_region["height"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if rw <= 0 or rh <= 0:
+            return None
+        return {"x": rx, "y": ry, "width": rw, "height": rh}
 
     for line in body_ocr or []:
         text = str(line.get("text") or "").strip()
@@ -1919,6 +2304,7 @@ def classify_body_lines(
         # 保险箱可洗的蓝字守卫词缀（如 Guarded by 1 Rogue Exiles / 被 3 个稀有怪物守护）保留进 affix_lines
         if _is_rollable_guard_affix(text) and not (above_divider and color != "blue"):
             affix_lines.append(text)
+            affix_line_items.append({"text": text, "region": _copy_region(region)})
             continue
         if above_divider or _is_guard_line(text, color=color):
             guard_lines.append(text)
@@ -1927,11 +2313,13 @@ def classify_body_lines(
             status_lines.append(text)
             continue
         affix_lines.append(text)
+        affix_line_items.append({"text": text, "region": _copy_region(region)})
 
     return {
         "guardLines": guard_lines,
         "statusLines": status_lines,
         "affixLines": affix_lines,
+        "affixLineItems": affix_line_items,
         "unidentified": unidentified,
         "corrupted": corrupted,
     }
@@ -2137,16 +2525,120 @@ def resolve_rarity_with_currency_evidence(
     return rarity
 
 
+def _recheck_bar_damaged_lines(
+    engine: Any,
+    raw_body_bgr: np.ndarray,
+    bar_mask: np.ndarray,
+    clean_lines: list[dict[str, Any]],
+    *,
+    frame_height: int,
+) -> list[dict[str, Any]]:
+    """若去血条后的单行识别质量疑似受损且与血条重叠，仅对受损单行在原图上批量补认对比，避免整卡双倍耗时。"""
+    if not clean_lines or bar_mask.size == 0:
+        return clean_lines
+    bh, bw = raw_body_bgr.shape[:2]
+    text_rec = getattr(engine, "text_rec", None)
+    rec_input_cls = _get_text_rec_input_cls() if callable(text_rec) else None
+
+    damaged: list[tuple[int, dict[str, Any], int, int, int, int]] = []
+    for idx, line in enumerate(clean_lines):
+        reg = line.get("region") or {}
+        x1 = max(0, int(reg.get("x", 0)))
+        y1 = max(0, int(reg.get("y", 0)))
+        x2 = min(bw, x1 + max(1, int(reg.get("width", 1))))
+        y2 = min(bh, y1 + max(1, int(reg.get("height", 1))))
+        if y2 <= y1 or x2 <= x1:
+            continue
+        if not bool(np.any(bar_mask[y1:y2, x1:x2])):
+            continue
+        conf = float(line.get("confidence") or 0.0)
+        quality = _score_ocr_line_quality(line)
+        if conf >= 0.80 or (conf >= 0.68 and quality >= 45.0):
+            continue
+        damaged.append((idx, line, x1, y1, x2, y2))
+
+    if not damaged:
+        return clean_lines
+
+    updated = list(clean_lines)
+    if callable(text_rec) and rec_input_cls is not None:
+        crops = [
+            _prepare_line_crop_for_rec(
+                raw_body_bgr,
+                {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+                frame_height=frame_height,
+            )
+            for _idx, _line, x1, y1, x2, y2 in damaged
+        ]
+        try:
+            rec_out = text_rec(rec_input_cls(crops))
+            txts = getattr(rec_out, "txts", None) or ()
+            scores = getattr(rec_out, "scores", None) or ()
+            if len(txts) == len(damaged):
+                score_list = list(scores) if len(scores) == len(damaged) else [0.0] * len(damaged)
+                for (idx, line, x1, y1, x2, y2), raw_txt, raw_sc in zip(damaged, txts, score_list):
+                    cleaned_txt = re.sub(r"\s+", " ", str(raw_txt or "")).strip()
+                    sc = float(raw_sc) if raw_sc is not None else 0.0
+                    if cleaned_txt and math.isfinite(sc) and sc >= 0.45:
+                        candidate_line = {
+                            "text": cleaned_txt,
+                            "confidence": round(max(0.0, min(1.0, sc)), 4),
+                            "color": line.get("color") or _classify_line_color(raw_body_bgr[y1:y2, x1:x2]),
+                            "region": dict(line.get("region") or {}),
+                        }
+                        if _score_ocr_line_quality(candidate_line) > _score_ocr_line_quality(line) + 0.5:
+                            updated[idx] = candidate_line
+        except Exception:
+            pass
+        return updated
+
+    for idx, line, x1, y1, x2, y2 in damaged:
+        pad_y = max(4, int(round(frame_height * 0.004)))
+        sy1 = max(0, y1 - pad_y)
+        sy2 = min(bh, y2 + pad_y)
+        strip_lines = _ocr_region_lines(engine, raw_body_bgr[sy1:sy2, :], frame_height=frame_height)
+        if not strip_lines:
+            continue
+        best_strip = max(strip_lines, key=_score_ocr_line_quality)
+        best_strip_reg = best_strip.get("region") or {}
+        candidate_line = {
+            **best_strip,
+            "region": {
+                "x": int(best_strip_reg.get("x", x1)),
+                "y": sy1 + int(best_strip_reg.get("y", 0)),
+                "width": int(best_strip_reg.get("width", x2 - x1)),
+                "height": int(best_strip_reg.get("height", y2 - y1)),
+            },
+        }
+        if _score_ocr_line_quality(candidate_line) > _score_ocr_line_quality(line) + 0.5:
+            updated[idx] = candidate_line
+    return updated
+
+
 def analyze_mechanic_frame(
     image_bgr: np.ndarray,
     *,
     anchor: tuple[float, float] | None = None,
     engine: Any = None,
     asset_dir_str: str | None = None,
+    include_title_ocr: bool = True,
+    fast_skip_body_ocr: bool = False,
+    roi_offset: tuple[int, int] = (0, 0),
+    full_frame_size: tuple[int, int] | None = None,
+    hint_icon_size: int | None = None,
 ) -> dict[str, Any]:
-    """端到端分析单帧画面：卡片定位 + 稀有度 + 未鉴定/已腐化 + 通货图标 + 正文 OCR 分类（含血条入侵去遮挡补跑）。"""
+    """端到端分析单帧画面：卡片定位 + 稀有度 + 未鉴定/已腐化 + 通货图标 + 正文 OCR 分类（含前置单次去血条与快路径）。"""
     t0 = time.perf_counter()
-    loc = locate_mechanic_card(image_bgr, anchor=anchor)
+    ox = int(roi_offset[0]) if roi_offset else 0
+    oy = int(roi_offset[1]) if roi_offset else 0
+    full_h = int(full_frame_size[1]) if full_frame_size is not None else image_bgr.shape[0]
+
+    loc = locate_mechanic_card(
+        image_bgr,
+        anchor=anchor,
+        roi_offset=(ox, oy),
+        full_frame_size=full_frame_size,
+    )
     locate_ms = (time.perf_counter() - t0) * 1000.0
     if loc is None:
         return {
@@ -2154,17 +2646,26 @@ def analyze_mechanic_frame(
             "metrics": {"locateMs": round(locate_ms, 2), "ocrMs": 0.0, "iconsMs": 0.0, "totalMs": round(locate_ms, 2)},
         }
 
-    full_h = image_bgr.shape[0]
     tr = loc["titleRegion"]
     br = loc["bodyRegion"]
     tray = loc["trayRegion"]
 
-    title_bgr = image_bgr[tr["y"] : tr["y"] + tr["height"], tr["x"] : tr["x"] + tr["width"]]
-    body_bgr = image_bgr[br["y"] : br["y"] + br["height"], br["x"] : br["x"] + br["width"]]
-    tray_bgr = image_bgr[tray["y"] : tray["y"] + tray["height"], tray["x"] : tray["x"] + tray["width"]]
+    # 局部 ROI 模式下将窗口坐标系还原为 image_bgr 内局部切片坐标
+    tr_lx, tr_ly = max(0, tr["x"] - ox), max(0, tr["y"] - oy)
+    br_lx, br_ly = max(0, br["x"] - ox), max(0, br["y"] - oy)
+    tray_lx, tray_ly = max(0, tray["x"] - ox), max(0, tray["y"] - oy)
+
+    title_bgr = image_bgr[tr_ly : tr_ly + tr["height"], tr_lx : tr_lx + tr["width"]]
+    body_bgr = image_bgr[br_ly : br_ly + br["height"], br_lx : br_lx + br["width"]]
+    tray_bgr = image_bgr[tray_ly : tray_ly + tray["height"], tray_lx : tray_lx + tray["width"]]
 
     t_icons = time.perf_counter()
-    raw_icons = detect_currency_icons_in_tray(tray_bgr, frame_height=full_h, asset_dir_str=asset_dir_str)
+    raw_icons = detect_currency_icons_in_tray(
+        tray_bgr,
+        frame_height=full_h,
+        asset_dir_str=asset_dir_str,
+        hint_icon_size=hint_icon_size,
+    )
     icons: list[dict[str, Any]] = []
     for item in raw_icons:
         ir = item["region"]
@@ -2179,32 +2680,112 @@ def analyze_mechanic_frame(
         )
     icons_ms = (time.perf_counter() - t_icons) * 1000.0
 
-    t_ocr = time.perf_counter()
-    ocr_engine = engine if engine is not None else get_ocr_engine()
-    title_ocr = _ocr_region_lines(ocr_engine, title_bgr, frame_height=full_h)
-    body_ocr = _ocr_region_lines(ocr_engine, body_bgr, frame_height=full_h)
+    icon_keys = {item["key"] for item in icons}
+    divider_y = _find_body_divider_y(body_bgr)
 
-    has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(body_bgr)
-    total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
-    abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
+    # 确定态零 OCR 快路径（仅在主洗词循环开启）：纯未鉴定卡与未腐化白卡无需正文 OCR
+    skipped_body_ocr = False
+    fast_unidentified = False
+    fast_normal = False
+    if fast_skip_body_ocr:
+        has_red_pixels = _has_red_status_pixels(body_bgr)
+        has_roll_currency = bool(
+            icon_keys & (_RARE_STRONG_CURRENCIES | _MAGIC_STRONG_CURRENCIES | _NORMAL_STRONG_CURRENCIES | {"scouring"})
+        )
+        if "wisdom" in icon_keys and not has_roll_currency and has_red_pixels:
+            # 仅在确认为单红行（纯未鉴定、无第二行“已腐化”）时走零 OCR 快路径
+            if _count_red_status_line_bands(body_bgr, full_h) == 1:
+                fast_unidentified = True
+                skipped_body_ocr = True
+        elif bool(icon_keys & _NORMAL_STRONG_CURRENCIES) and "wisdom" not in icon_keys and not has_red_pixels:
+            fast_normal = True
+            skipped_body_ocr = True
+
+    t_ocr = time.perf_counter()
+    title_ocr: list[dict[str, Any]] = []
+    body_ocr: list[dict[str, Any]] = []
     used_healthbar_suppression = False
-    if has_bar_intrusion or (abnormally_low_ocr and bool(np.any(bar_mask))):
-        clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
-        clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=full_h)
-        body_ocr = _merge_ocr_lines(body_ocr, clean_ocr)
-        used_healthbar_suppression = True
+    used_fast_rec = False
+
+    if not skipped_body_ocr or include_title_ocr:
+        ocr_engine = engine if engine is not None else get_ocr_engine()
+        if include_title_ocr:
+            title_ocr = _ocr_region_lines(ocr_engine, title_bgr, frame_height=full_h)
+        if not skipped_body_ocr:
+            has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(body_bgr)
+            if has_bar_intrusion:
+                # 前置单次去血条后再跑主 OCR，彻底消除召唤流双倍整卡 OCR 耗时
+                clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
+                clean_divider_y = _find_body_divider_y(clean_body)
+                if clean_divider_y is not None:
+                    divider_y = clean_divider_y
+                body_ocr, used_fast_rec = _ocr_body_lines_adaptive(
+                    ocr_engine,
+                    clean_body,
+                    frame_height=full_h,
+                    divider_y=divider_y,
+                    color_source_bgr=clean_body,
+                )
+                used_healthbar_suppression = True
+                total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
+                abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
+                if abnormally_low_ocr:
+                    raw_ocr = _ocr_region_lines(ocr_engine, body_bgr, frame_height=full_h)
+                    body_ocr = _merge_ocr_lines(raw_ocr, body_ocr)
+                else:
+                    body_ocr = _recheck_bar_damaged_lines(
+                        ocr_engine,
+                        body_bgr,
+                        bar_mask,
+                        body_ocr,
+                        frame_height=full_h,
+                    )
+            else:
+                body_ocr, used_fast_rec = _ocr_body_lines_adaptive(
+                    ocr_engine,
+                    body_bgr,
+                    frame_height=full_h,
+                    divider_y=divider_y,
+                    color_source_bgr=body_bgr,
+                )
+                total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
+                abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
+                if abnormally_low_ocr and bool(np.any(bar_mask)):
+                    clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
+                    clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=full_h)
+                    body_ocr = _merge_ocr_lines(body_ocr, clean_ocr)
+                    used_healthbar_suppression = True
     ocr_ms = (time.perf_counter() - t_ocr) * 1000.0
 
-    divider_y = _find_body_divider_y(body_bgr)
-    icon_keys = {item["key"] for item in icons}
-
     title_lines = [line["text"] for line in title_ocr]
-    classified = classify_body_lines(body_ocr, divider_y=divider_y, icon_keys=icon_keys)
-    guard_lines = classified["guardLines"]
-    status_lines = classified["statusLines"]
-    affix_lines = classified["affixLines"]
-    unidentified = classified["unidentified"]
-    corrupted = classified["corrupted"]
+    if skipped_body_ocr:
+        guard_lines: list[str] = []
+        status_lines: list[str] = ["未鉴定"] if fast_unidentified else []
+        affix_lines: list[str] = []
+        affix_line_items: list[dict[str, Any]] = []
+        unidentified = fast_unidentified
+        corrupted = False
+    else:
+        classified = classify_body_lines(body_ocr, divider_y=divider_y, icon_keys=icon_keys)
+        guard_lines = classified["guardLines"]
+        status_lines = classified["statusLines"]
+        affix_lines = classified["affixLines"]
+        affix_line_items = []
+        for item in classified.get("affixLineItems") or []:
+            reg = item.get("region")
+            abs_reg = (
+                {
+                    "x": int(br["x"]) + int(reg["x"]),
+                    "y": int(br["y"]) + int(reg["y"]),
+                    "width": int(reg["width"]),
+                    "height": int(reg["height"]),
+                }
+                if isinstance(reg, dict)
+                else None
+            )
+            affix_line_items.append({"text": item["text"], "region": abs_reg})
+        unidentified = classified["unidentified"]
+        corrupted = classified["corrupted"]
 
     if not unidentified and "wisdom" in icon_keys and _has_red_status_pixels(body_bgr):
         unidentified = True
@@ -2213,12 +2794,16 @@ def analyze_mechanic_frame(
     if detected_language == "unknown":
         detected_language = detect_card_language([*guard_lines, *status_lines, *title_lines])
 
-    rarity = resolve_rarity_with_currency_evidence(
-        loc["rarity"],
-        loc.get("rarityScores"),
-        icon_keys,
-        unidentified=unidentified,
-        corrupted=corrupted,
+    rarity = (
+        "normal"
+        if fast_normal
+        else resolve_rarity_with_currency_evidence(
+            loc["rarity"],
+            loc.get("rarityScores"),
+            icon_keys,
+            unidentified=unidentified,
+            corrupted=corrupted,
+        )
     )
 
     total_ms = (time.perf_counter() - t0) * 1000.0
@@ -2234,10 +2819,13 @@ def analyze_mechanic_frame(
         "corrupted": corrupted,
         "detectedLanguage": detected_language,
         "healthbarSuppressed": used_healthbar_suppression,
+        "fastBodyOcr": used_fast_rec,
+        "skippedBodyOcr": skipped_body_ocr,
         "titleLines": title_lines,
         "guardLines": guard_lines,
         "statusLines": status_lines,
         "affixLines": affix_lines,
+        "affixLineItems": affix_line_items,
         "bodyLines": [line["text"] for line in body_ocr],
         "currencies": icons,
         "currencyKeys": [item["key"] for item in icons],
@@ -2751,6 +3339,28 @@ def _build_adjacent_joined_candidates(affix_lines: list[str]) -> list[tuple[str,
     return pairs
 
 
+def _build_adjacent_joined_candidates_indexed(
+    indexed_lines: list[tuple[int, str]],
+) -> list[tuple[str, str, str, int, int]]:
+    if len(indexed_lines) < 2:
+        return []
+    texts = [text for _idx, text in indexed_lines]
+    exact_flags = [_line_matches_any_catalog_exact(text) for text in texts]
+    num_flags = [len(extract_numbers(text)) > 0 for text in texts]
+    pairs: list[tuple[str, str, str, int, int]] = []
+    for i in range(len(indexed_lines) - 1):
+        if exact_flags[i] or exact_flags[i + 1]:
+            continue
+        if num_flags[i] and num_flags[i + 1]:
+            continue
+        idx_a, line_a = indexed_lines[i]
+        idx_b, line_b = indexed_lines[i + 1]
+        joined = _join_adjacent_lines(line_a, line_b)
+        if joined:
+            pairs.append((joined, line_a, line_b, idx_a, idx_b))
+    return pairs
+
+
 def _try_layer1_on_line(
     line: str,
     *,
@@ -2910,10 +3520,10 @@ def _try_layer2_on_line(
 def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> dict[str, Any]:
     raw_keyword = str(rule.get("keyword") or "").strip()
     if not raw_keyword:
-        return {"matched": False, "line": "", "values": []}
+        return {"matched": False, "line": "", "values": [], "lineIndices": []}
     plain_norm_kw = normalize_match_text(_PARENTHESIZED_RANGE_RE.sub("", raw_keyword).replace("#", ""))
     if not plain_norm_kw:
-        return {"matched": False, "line": "", "values": []}
+        return {"matched": False, "line": "", "values": [], "lineIndices": []}
 
     operator = str(rule.get("operator") or "none").strip()
     threshold = rule.get("value")
@@ -2934,12 +3544,16 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
         else None
     )
 
-    lines = [str(line).strip() for line in (affix_lines or []) if str(line or "").strip()]
-    if not lines:
-        return {"matched": False, "line": "", "values": []}
+    indexed_lines = [
+        (idx, str(line).strip())
+        for idx, line in enumerate(affix_lines or [])
+        if str(line or "").strip()
+    ]
+    if not indexed_lines:
+        return {"matched": False, "line": "", "values": [], "lineIndices": []}
 
     # Pass 1: 单行第 1 层精确匹配
-    for line in lines:
+    for orig_idx, line in indexed_lines:
         hit = _try_layer1_on_line(
             line,
             catalog_records=catalog_records,
@@ -2951,12 +3565,12 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
             threshold_f=threshold_f,
         )
         if hit is not None:
-            return hit
+            return {**hit, "lineIndices": [orig_idx]}
 
-    joined_pairs = _build_adjacent_joined_candidates(lines)
+    joined_pairs = _build_adjacent_joined_candidates_indexed(indexed_lines)
 
     # Pass 2: 相邻 2 行折行拼接第 1 层精确匹配
-    for joined, _la, _lb in joined_pairs:
+    for joined, _la, _lb, idx_a, idx_b in joined_pairs:
         hit = _try_layer1_on_line(
             joined,
             catalog_records=catalog_records,
@@ -2968,10 +3582,10 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
             threshold_f=threshold_f,
         )
         if hit is not None:
-            return hit
+            return {**hit, "lineIndices": [idx_a, idx_b]}
 
     # Pass 3: 单行第 2 层血条遮挡容错匹配（优先完整覆盖）
-    for line in lines:
+    for orig_idx, line in indexed_lines:
         hit = _try_layer2_on_line(
             line,
             catalog_records=catalog_records,
@@ -2983,10 +3597,10 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
             allow_wrapped_half=False,
         )
         if hit is not None:
-            return hit
+            return {**hit, "lineIndices": [orig_idx]}
 
     # Pass 4: 相邻 2 行折行拼接第 2 层血条遮挡容错匹配
-    for joined, line_a, line_b in joined_pairs:
+    for joined, line_a, line_b, idx_a, idx_b in joined_pairs:
         hit = _try_layer2_on_line(
             joined,
             catalog_records=catalog_records,
@@ -2999,10 +3613,10 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
             allow_wrapped_half=False,
         )
         if hit is not None:
-            return hit
+            return {**hit, "lineIndices": [idx_a, idx_b]}
 
     # Pass 5: 超长折行词缀（>=18 字）仅剩半行存活时的单行残段兜底
-    for line in lines:
+    for orig_idx, line in indexed_lines:
         hit = _try_layer2_on_line(
             line,
             catalog_records=catalog_records,
@@ -3014,9 +3628,9 @@ def match_rule_against_lines(rule: dict[str, Any], affix_lines: list[str]) -> di
             allow_wrapped_half=True,
         )
         if hit is not None:
-            return hit
+            return {**hit, "lineIndices": [orig_idx]}
 
-    return {"matched": False, "line": "", "values": []}
+    return {"matched": False, "line": "", "values": [], "lineIndices": []}
 
 
 def _extract_target_groups(preset: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3068,12 +3682,70 @@ def _extract_target_groups(preset: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def _merge_affix_line_regions(
+    line_indices: list[int],
+    affix_line_items: list[dict[str, Any]] | None,
+) -> dict[str, int] | None:
+    if not line_indices or not affix_line_items:
+        return None
+    rects: list[dict[str, int]] = []
+    for idx in line_indices:
+        if 0 <= idx < len(affix_line_items):
+            reg = affix_line_items[idx].get("region")
+            if isinstance(reg, dict) and int(reg.get("width", 0)) > 0 and int(reg.get("height", 0)) > 0:
+                rects.append(reg)
+    if not rects:
+        return None
+    min_x = min(int(r["x"]) for r in rects)
+    min_y = min(int(r["y"]) for r in rects)
+    max_x = max(int(r["x"]) + int(r["width"]) for r in rects)
+    max_y = max(int(r["y"]) + int(r["height"]) for r in rects)
+    return {
+        "x": min_x,
+        "y": min_y,
+        "width": max(1, max_x - min_x),
+        "height": max(1, max_y - min_y),
+    }
+
+
+def _collect_deduped_matched_regions(matched_targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen_keys: set[tuple[Any, ...]] = set()
+    regions: list[dict[str, Any]] = []
+    for target in matched_targets:
+        reg = target.get("region")
+        if not isinstance(reg, dict):
+            continue
+        indices_key = tuple(sorted(int(i) for i in (target.get("lineIndices") or [])))
+        dedup_key = (
+            indices_key
+            if indices_key
+            else (int(reg["x"]), int(reg["y"]), int(reg["width"]), int(reg["height"]))
+        )
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        regions.append(
+            {
+                "x": int(reg["x"]),
+                "y": int(reg["y"]),
+                "width": int(reg["width"]),
+                "height": int(reg["height"]),
+                "text": str(target.get("line") or ""),
+                "keyword": str(target.get("keyword") or ""),
+                "lineIndices": list(indices_key),
+            }
+        )
+    regions.sort(key=lambda item: (item["y"], item["x"]))
+    return regions
+
+
 def evaluate_affix_rules(
     affix_lines: list[str],
     preset: dict[str, Any],
     *,
     rarity: str = "rare",
     unidentified: bool = False,
+    affix_line_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """评估当前词缀是否达标（全局黑名单一票否决；多组合之间 OR，组合内支持 AND/OR/至少N条）。"""
     empty = {
@@ -3083,6 +3755,7 @@ def evaluate_affix_rules(
         "matchedGroupName": "",
         "matchedTargets": [],
         "matchedGroups": [],
+        "matchedRegions": [],
         "matchedBlacklist": [],
     }
     if unidentified:
@@ -3116,15 +3789,19 @@ def evaluate_affix_rules(
         for rule in grp["rules"]:
             res = match_rule_against_lines(rule, affix_lines)
             if res["matched"]:
-                matched_targets.append(
-                    {
-                        "keyword": rule.get("keyword"),
-                        "operator": rule.get("operator", "none"),
-                        "value": rule.get("value"),
-                        "line": res["line"],
-                        "values": res["values"],
-                    }
-                )
+                line_indices = list(res.get("lineIndices") or [])
+                merged_region = _merge_affix_line_regions(line_indices, affix_line_items)
+                target_entry: dict[str, Any] = {
+                    "keyword": rule.get("keyword"),
+                    "operator": rule.get("operator", "none"),
+                    "value": rule.get("value"),
+                    "line": res["line"],
+                    "values": res["values"],
+                    "lineIndices": line_indices,
+                }
+                if merged_region is not None:
+                    target_entry["region"] = merged_region
+                matched_targets.append(target_entry)
         mode = grp["matchMode"]
         if mode == "all":
             required = len(grp["rules"])
@@ -3141,6 +3818,7 @@ def evaluate_affix_rules(
                     "matchedCount": len(matched_targets),
                     "requiredCount": required,
                     "matchedTargets": matched_targets,
+                    "matchedRegions": _collect_deduped_matched_regions(matched_targets),
                 }
             )
 
@@ -3155,6 +3833,7 @@ def evaluate_affix_rules(
             "requiredCount": first["requiredCount"],
             "matchedTargets": first["matchedTargets"],
             "matchedGroups": matched_groups,
+            "matchedRegions": first["matchedRegions"],
             "matchedBlacklist": [],
         }
 
@@ -3229,7 +3908,13 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
     smart_aug = bool(preset.get("smartAugment", True))
     apply_regal_on_match = bool(preset.get("applyRegalOnMatch", False))
     apply_vaal_on_match = bool(preset.get("applyVaalOnMatch", False))
-    evaluation = evaluate_affix_rules(affix_lines, preset, rarity=rarity, unidentified=False)
+    evaluation = evaluate_affix_rules(
+        affix_lines,
+        preset,
+        rarity=rarity,
+        unidentified=False,
+        affix_line_items=observation.get("affixLineItems"),
+    )
 
     def matched_fields() -> dict[str, Any]:
         return {
@@ -3237,6 +3922,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
             "matchedGroupName": evaluation.get("matchedGroupName") or "",
             "matchedTargets": evaluation.get("matchedTargets") or [],
             "matchedGroups": evaluation.get("matchedGroups") or [],
+            "matchedRegions": evaluation.get("matchedRegions") or [],
             "evaluation": evaluation,
         }
 

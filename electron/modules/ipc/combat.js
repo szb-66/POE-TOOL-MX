@@ -235,6 +235,11 @@ export function stopMechanicRollerAutomation(reason = 'shortcut') {
   return mechanicRollerManager.emergencyStop(reason)
 }
 
+export function prewarmMechanicRollerAutomation(options = {}) {
+  if (!mechanicRollerManager) return Promise.resolve({ success: false, prewarmed: false, skipped: true })
+  return mechanicRollerManager.prewarm(options)
+}
+
 export function updateCombatAutomationTiming(value = {}) {
   const normalized = normalizeAutomationTiming(value)
   const candidate = pythonAutomationTiming(normalized)
@@ -349,7 +354,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -362,6 +367,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         python,
         automationLock,
         feedbackOverlay: mechanicFeedbackOverlay,
+        ...(elevatedAutomation ? { elevatedAutomation } : {}),
         onStatus: payload => {
           const mainWindow = window?.getMainWindow?.()
           if (mainWindow && !mainWindow.isDestroyed()) {
@@ -637,6 +643,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   ipcMain.handle('combat-mechanic-roll-status', async () => {
     if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0, maxOperations: 100 }
     return mechanicRollerManager.getStatus()
+  })
+
+  ipcMain.handle('combat-prewarm-mechanic-roller', async () => {
+    if (!mechanicRollerManager) return { success: false, prewarmed: false, skipped: true }
+    return mechanicRollerManager.prewarm()
   })
 
   ipcMain.handle('combat-mechanic-feedback-ready', (event) => {

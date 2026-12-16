@@ -15,6 +15,7 @@ import * as itemParser from '../modules/item/parser.js'
 import * as itemMatcher from '../modules/item/matcher.js'
 import * as shortcutManager from '../modules/shortcuts/manager.js'
 import { registerIpcHandlers } from '../modules/ipc/index.js'
+import { prewarmMechanicRollerAutomation } from '../modules/ipc/combat.js'
 import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
 import { registerMarketLocalizationHandlers } from '../modules/marketLocalization/ipc.js'
 import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
@@ -187,6 +188,7 @@ export function schedulePostWindowServices({
         const result = shortcutManager.setScopeActive(game, { title, reason, processName })
         services.mapTrackerService?.setForeground(game)
         services.sanctumService?.setForeground(game)
+        services.mechanicFeedbackOverlay?.setGameForeground?.(game)
         services.syncLoadingFeedbackForeground()
         const normalizedTitle = String(title || '').toLocaleLowerCase()
         if (normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
@@ -217,6 +219,7 @@ export function schedulePostWindowServices({
         shortcutManager.setScopeAvailable(false)
         services.mapTrackerService?.setForeground(false)
         services.sanctumService?.setForeground(false)
+        services.mechanicFeedbackOverlay?.setGameForeground?.(false)
         services.syncLoadingFeedbackForeground({ available: false })
         const mainWindow = getMainWindow()
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -267,6 +270,9 @@ export function schedulePostWindowServices({
     }
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated')
+    }
+    if (!isShuttingDown()) {
+      void prewarmMechanicRollerAutomation({ primeOverlay: true }).catch(() => {})
     }
   })().catch((error) => {
     startupLog.record({

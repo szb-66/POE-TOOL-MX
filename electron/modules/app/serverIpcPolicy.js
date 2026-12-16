@@ -14,7 +14,7 @@ const READ_ONLY_CHANNELS = new Set([
   'get-file-paths', 'get-script-status', 'get-bag-stash-overlay-state',
   'combat-get-potion-status', 'combat-get-loop-status', 'combat-sample-pixel',
   'combat-update-potion-config', 'combat-update-loop-config',
-  'combat-mechanic-roll-status', 'combat-mechanic-roll-probe', 'combat-mechanic-feedback-ready',
+  'combat-mechanic-roll-status', 'combat-mechanic-roll-probe', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
   'stash-pickup-status', 'junfeng-status',
   'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',

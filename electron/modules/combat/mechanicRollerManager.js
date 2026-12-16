@@ -11,7 +11,10 @@ import {
   validateMechanicPreset
 } from '../../../shared/mapMechanicRoller.js'
 import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
-import { spawnOperationProcess as defaultSpawnOperation } from '../elevatedAutomation/index.js'
+import {
+  getElevatedAutomation as defaultGetElevatedAutomation,
+  spawnOperationProcess as defaultSpawnOperation
+} from '../elevatedAutomation/index.js'
 import { stopPythonProcess as defaultStopPythonProcess } from '../python/process.js'
 import { createEventLineParser } from '../python/pythonEventProcess.js'
 
@@ -49,6 +52,8 @@ export class MapMechanicRollerManager {
     python,
     automationLock = null,
     feedbackOverlay = null,
+    elevatedAutomation = defaultGetElevatedAutomation,
+    platform = process.platform,
     onStatus = () => {},
     resolveScriptPath = resolveMechanicRollerScriptPath,
     spawnOperation = defaultSpawnOperation,
@@ -59,6 +64,8 @@ export class MapMechanicRollerManager {
     this.python = python
     this.automationLock = automationLock
     this.feedbackOverlay = feedbackOverlay
+    this.elevatedAutomation = elevatedAutomation
+    this.platform = platform
     this.onStatus = onStatus
     this.resolveScriptPath = resolveScriptPath
     this.spawnOperation = spawnOperation
@@ -123,7 +130,13 @@ export class MapMechanicRollerManager {
   _emitStatus(extra = {}) {
     this.statusSeq += 1
     const payload = { ...this.getStatus(), ...extra }
-    if (payload.event === 'started' || payload.event === 'stopped' || (payload.event === 'error' && payload.status === 'idle')) {
+    const shouldNotifyOverlay = (
+      (payload.event === 'starting' && payload.coldStart === true)
+      || payload.event === 'started'
+      || payload.event === 'stopped'
+      || (payload.event === 'error' && payload.status === 'idle')
+    )
+    if (shouldNotifyOverlay) {
       const overlayPayload = this.emergencyStopShortcut && !payload.emergencyStopShortcut
         ? { ...payload, emergencyStopShortcut: this.emergencyStopShortcut }
         : payload
@@ -133,6 +146,67 @@ export class MapMechanicRollerManager {
       this.onStatus(payload)
     } catch {
       // 渲染层状态推送失败不阻断主进程流程
+    }
+  }
+
+  _resolveElevatedBroker() {
+    if (typeof this.elevatedAutomation === 'function') {
+      try {
+        return this.elevatedAutomation() || null
+      } catch {
+        return null
+      }
+    }
+    return this.elevatedAutomation || null
+  }
+
+  /**
+   * 零 UAC 安全预热：提前挂载状态悬浮窗，并仅在确认不会触发 Windows UAC 提权弹窗时后台预热常驻 Python worker。
+   */
+  async prewarm({ primeOverlay = true } = {}) {
+    if (primeOverlay && typeof this.feedbackOverlay?.prime === 'function') {
+      try {
+        this.feedbackOverlay.prime()
+      } catch {
+        // 浮窗预挂载异常不阻断预热
+      }
+    }
+    if (isAlive(this.worker) && this.workerReady) {
+      return { success: true, prewarmed: true, alreadyReady: true }
+    }
+    if (this.workerReadyPromise) {
+      return { success: true, prewarmed: true, inProgress: true }
+    }
+
+    const pythonPath = this.python?.detectPythonPath?.()
+    if (!pythonPath) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'python_unavailable' }
+    }
+
+    const broker = this._resolveElevatedBroker()
+    if (this.platform === 'win32' && broker) {
+      const hasActiveHost = Boolean(broker.hasActiveConnection?.())
+      if (!hasActiveHost) {
+        if (typeof broker.shouldUseElevatedHost !== 'function') {
+          return { success: true, prewarmed: false, skipped: true, reason: 'uac_unknown' }
+        }
+        let needElevated = true
+        try {
+          needElevated = await broker.shouldUseElevatedHost({ pythonPath })
+        } catch {
+          needElevated = true
+        }
+        if (needElevated !== false) {
+          return { success: true, prewarmed: false, skipped: true, reason: 'uac_required' }
+        }
+      }
+    }
+
+    try {
+      await this.ensureWorker()
+      return { success: true, prewarmed: true }
+    } catch (error) {
+      return { success: false, prewarmed: false, error: error?.message || String(error) }
     }
   }
 
@@ -318,7 +392,12 @@ export class MapMechanicRollerManager {
       if (event.decision) this.lastDecision = event.decision
       this._releaseLock()
       this._resolveStopWaiters()
-      this._emitStatus({ event: 'stopped' })
+      this._emitStatus({
+        event: 'stopped',
+        windowBounds: event.windowBounds || null,
+        cardScreenRegion: event.cardScreenRegion || null,
+        matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : []
+      })
     }
   }
 
@@ -402,6 +481,7 @@ export class MapMechanicRollerManager {
     }
 
     const myGeneration = ++this.runGeneration
+    const isColdStart = !(this.workerReady && isAlive(this.worker))
     this.rollCommandSent = false
     this.emergencyStopShortcut = String(payload.emergencyStopShortcut || '').trim()
     this.status = 'starting'
@@ -411,7 +491,14 @@ export class MapMechanicRollerManager {
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
-    this._emitStatus({ event: 'starting' })
+    if (!isColdStart) {
+      try {
+        this.feedbackOverlay?.clearHighlights?.()
+      } catch {
+        // 忽略清理残留高亮框异常
+      }
+    }
+    this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
       await this.ensureWorker()
@@ -494,6 +581,11 @@ export class MapMechanicRollerManager {
     const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     if (!wasActive) {
       this._releaseLock()
+      try {
+        this.feedbackOverlay?.clearHighlights?.()
+      } catch {
+        // ignore
+      }
       return { success: true, stopped: false, alreadyStopped: true }
     }
 

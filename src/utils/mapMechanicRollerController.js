@@ -44,6 +44,14 @@ export function createMapMechanicRollerController({
   let removeStatusListener = null
   let stoppedEventEpoch = 0
 
+  function prewarmMapMechanicRoller() {
+    try {
+      return Promise.resolve(combatApi?.prewarmMechanicRoller?.()).catch(() => null)
+    } catch {
+      return Promise.resolve(null)
+    }
+  }
+
   async function initMapMechanicRoller({ notifier: overrideNotifier = notifier } = {}) {
     ensureLanguage()
     const store = getStore()
@@ -62,6 +70,7 @@ export function createMapMechanicRollerController({
     } catch {
       // 非 Electron 或初始化阶段忽略
     }
+    void prewarmMapMechanicRoller()
   }
 
   function disposeMapMechanicRoller() {
@@ -172,6 +181,7 @@ export function createMapMechanicRollerController({
 
   return {
     initMapMechanicRoller,
+    prewarmMapMechanicRoller,
     disposeMapMechanicRoller,
     startMapMechanicRoller,
     stopMapMechanicRoller,

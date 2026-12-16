@@ -26,6 +26,7 @@ export {
 }
 
 export const initMapMechanicRoller = (...args) => defaultController.initMapMechanicRoller(...args)
+export const prewarmMapMechanicRoller = (...args) => defaultController.prewarmMapMechanicRoller(...args)
 export const disposeMapMechanicRoller = (...args) => defaultController.disposeMapMechanicRoller(...args)
 export const startMapMechanicRoller = (...args) => defaultController.startMapMechanicRoller(...args)
 export const stopMapMechanicRoller = (...args) => defaultController.stopMapMechanicRoller(...args)

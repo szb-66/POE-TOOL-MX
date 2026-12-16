@@ -36,6 +36,8 @@ import {
   MECHANIC_FEEDBACK_CHANNEL,
   MechanicFeedbackOverlayManager,
   buildMechanicFeedbackBanner,
+  computeMechanicOverlayLayout,
+  convertMatchedScreenRegionsToDip,
   mechanicFeedbackBounds
 } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import {
@@ -2780,6 +2782,660 @@ test('P1 #4 & P2 #6: 状态浮窗冷启动延迟就绪、hideTimer 推迟计时�
   })
   await controller.startMapMechanicRoller({ silent: true })
   assert.equal(capturedStartPayload.emergencyStopShortcut, 'Ctrl+Alt+0')
+
+  overlay.close()
+})
+
+test('Python 侧局部 ROI 追踪坐标换算、丢卡回退全图、快速切行 text_rec/Det 兜底、前置单次去血条、白卡零 OCR 与锁尺度缺通货回退', () => {
+  const pythonPerfAndFastPathCheck = `
+import sys, threading
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 2560, 1440
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def make_2k_card(lines, currencies, rarity='rare', cx=980, cy=420, green_bar=False):
+    img = np.full((H, W, 3), (26, 28, 32), dtype=np.uint8)
+    cw, hdr_h = 480, 42
+    body_h = 34 + len(lines) * 32 + 24
+    if rarity == 'rare':
+        cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (28, 42, 54), -1)
+        cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (70, 185, 225), 3)
+        title_col = (255, 255, 119)
+    else:
+        cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (48, 48, 48), -1)
+        cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (185, 185, 185), 3)
+        title_col = (210, 210, 210)
+    by1, by2 = cy + hdr_h, cy + hdr_h + body_h
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (8, 8, 8), -1)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 22)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 20)
+    draw.text((cx + 180, cy + 8), '鲜活根须', font=font_title, fill=title_col)
+    for idx, text in enumerate(lines):
+        col = (200, 200, 200) if (idx == 0 and rarity == 'rare' and '由' in text) else (136, 136, 255)
+        draw.text((cx + 28, by1 + 18 + idx * 32), text, font=font_body, fill=col)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    if green_bar:
+        # 绿血条放在词缀行上方间隙与边沿，既触发去血条检测又保留完整可读蓝字
+        gy = by1 + 18 + 2 * 32 - 8
+        cv2.rectangle(img, (cx + 90, gy), (cx + 350, gy + 6), (45, 210, 55), -1)
+    icon_h = 50
+    ty = by2 + 12
+    start_x = cx + (cw - len(currencies) * 64) // 2
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 64
+        cv2.rectangle(img, (ix - 6, ty - 6), (ix + iw + 6, ty + icon_h + 6), (14, 14, 16), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+    return img
+
+rare_lines = [
+    '由神圣动物守卫',
+    '额外包含 5 个通货物品',
+    '神圣动物生成率提高 92%',
+    '物品数量提高 48%',
+    '额外包含 2 个命运卡',
+]
+img_rare = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare')
+img_bar = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare', green_bar=True)
+img_white = make_2k_card(['被 3 群怪物守护'], ['alchemy', 'transmutation', 'binding', 'vaal'], 'normal')
+
+engine = v.get_ocr_engine()
+v.warmup_ocr_engine(engine)
+
+# 1. 全图 vs 局部追踪 ROI 定位坐标严格一致，且不把 ROI 宽高误判为全屏 HUD 排除
+full_obs = v.analyze_mechanic_frame(img_rare, engine=engine, include_title_ocr=True, fast_skip_body_ocr=False)
+assert full_obs['found'] is True
+cr = full_obs['cardRegion']
+roi_rect = mmr._compute_tracking_roi(cr, W, H)
+assert roi_rect is not None
+ox, oy, rw, rh = roi_rect
+roi_img = img_rare[oy:oy+rh, ox:ox+rw]
+icon_sz = full_obs['currencies'][0]['iconSize']
+anchor = (cr['x'] + cr['width'] / 2.0, cr['y'] + cr['height'] / 2.0)
+
+hot_obs = v.analyze_mechanic_frame(
+    roi_img,
+    anchor=anchor,
+    engine=engine,
+    include_title_ocr=False,
+    fast_skip_body_ocr=True,
+    roi_offset=(ox, oy),
+    full_frame_size=(W, H),
+    hint_icon_size=icon_sz,
+)
+assert hot_obs['found'] is True
+assert hot_obs['cardRegion'] == full_obs['cardRegion'], (hot_obs['cardRegion'], full_obs['cardRegion'])
+assert hot_obs['titleLines'] == [], 'include_title_ocr=False 应跳过标题 OCR'
+assert hot_obs['fastBodyOcr'] is True, '清晰黑底正文应走水平切行批量 text_rec 快路径'
+assert hot_obs['affixLines'] == full_obs['affixLines'], (hot_obs['affixLines'], full_obs['affixLines'])
+assert len(hot_obs['affixLineItems']) == len(hot_obs['affixLines'])
+assert all(item['region'] and item['region']['x'] >= cr['x'] for item in hot_obs['affixLineItems'])
+
+# 2. 自定义 mock 引擎（无 text_rec）自动无缝回退 Det+Rec 路径
+call_cnt = {'n': 0}
+def mock_det_only_engine(rgb):
+    call_cnt['n'] += 1
+    return ([[[[10, 10], [180, 10], [180, 32], [10, 32]], '神圣动物生成率提高 92%', 0.98]], None)
+fallback_obs = v.analyze_mechanic_frame(roi_img, anchor=anchor, engine=mock_det_only_engine, include_title_ocr=False, roi_offset=(ox, oy), full_frame_size=(W, H), hint_icon_size=icon_sz)
+assert fallback_obs['found'] is True and fallback_obs['fastBodyOcr'] is False and call_cnt['n'] == 1, (fallback_obs['fastBodyOcr'], call_cnt)
+
+# 3. 血条入侵前置单次去血条：只调用 1 次批量 text_rec，不翻倍跑整卡原图+去血条两遍
+rec_calls = {'n': 0}
+orig_text_rec = engine.text_rec
+class CountingEngine:
+    def __call__(self, img, **kw):
+        return engine(img, **kw)
+    def text_rec(self, inp):
+        rec_calls['n'] += 1
+        return orig_text_rec(inp)
+
+roi_bar = img_bar[oy:oy+rh, ox:ox+rw]
+bar_obs = v.analyze_mechanic_frame(
+    roi_bar,
+    anchor=anchor,
+    engine=CountingEngine(),
+    include_title_ocr=False,
+    fast_skip_body_ocr=True,
+    roi_offset=(ox, oy),
+    full_frame_size=(W, H),
+    hint_icon_size=icon_sz,
+)
+assert bar_obs['found'] is True and bar_obs['healthbarSuppressed'] is True
+assert rec_calls['n'] == 1, f'前置单次去血条只应跑 1 遍批量识别，实际 {rec_calls}'
+assert any('神圣动物生成率提高' in line for line in bar_obs['affixLines']), bar_obs['affixLines']
+
+# 4. 白卡零 OCR 快路径：跳过正文 OCR（ocrMs == 0 且 skippedBodyOcr=True），仍正确判 normal 并检出点金石
+white_obs = v.analyze_mechanic_frame(img_white, engine=CountingEngine(), include_title_ocr=False, fast_skip_body_ocr=True, hint_icon_size=icon_sz)
+assert white_obs['found'] is True and white_obs['skippedBodyOcr'] is True and white_obs['rarity'] == 'normal', white_obs
+assert white_obs['metrics']['ocrMs'] == 0.0 and 'alchemy' in white_obs['currencyKeys'], white_obs['metrics']
+
+# 5. 局部 ROI 丢卡自动回退全图 & 窄尺度缺通货回退全尺度扫描
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+img_moved = make_2k_card(rare_lines, ['chaos', 'scouring', 'exalted', 'vaal'], 'rare', cx=1500, cy=520)
+captured_rects = []
+def capturer(rect, grabber=None):
+    captured_rects.append(dict(rect))
+    src = img_rare if len(captured_rects) == 1 else img_moved
+    l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
+    return src[t:t+h, l:l+w]
+
+preset_hit = {
+    'strategy': 'chaos',
+    'targetGroups': [{
+        'id': 'g1', 'name': '双核', 'enabled': True, 'matchMode': 'all',
+        'rules': [
+            {'enabled': True, 'keyword': '神圣动物生成率提高', 'operator': '>=', 'value': 80},
+            {'enabled': True, 'keyword': '物品数量提高', 'operator': '>=', 'value': 40},
+        ]
+    }],
+    'blacklist': [],
+}
+# 构造第一帧未达标、第二帧卡片大幅平移导致 ROI 丢卡后自动回退全图并达标的场景
+img_miss = make_2k_card(['由神圣动物守卫', '额外包含 5 个通货物品'], ['chaos', 'scouring'], 'rare', cx=700, cy=380)
+step = {'n': 0}
+def capturer_move(rect, grabber=None):
+    captured_rects.append(dict(rect))
+    l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
+    src = img_miss if step['n'] == 0 else img_moved
+    return src[t:t+h, l:l+w]
+def on_click(_h, _r):
+    step['n'] += 1
+    return True
+
+captured_rects.clear()
+sess = mmr.MapMechanicRollerSession(
+    {'preset': preset_hit, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+    stop_event=threading.Event(),
+    engine=engine,
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (800, 450),
+    cursor_setter=lambda x, y: True,
+    click_sender=on_click,
+    frame_capturer=capturer_move,
+)
+sess._interruptible_sleep = lambda _sec: (True, None, None)
+res = sess.run_roll()
+assert res['stopCode'] == 'matched' and res['operations'] == 1, res
+assert any(r['width'] < W and r['height'] < H for r in captured_rects), f'应使用局部 ROI 截图: {captured_rects}'
+assert captured_rects[-1]['width'] == W and captured_rects[-1]['height'] == H, f'ROI 丢卡应自动回退全窗口截图: {captured_rects}'
+assert len(res['matchedScreenRegions']) == 2, res['matchedScreenRegions']
+assert all(r['left'] >= 1500 and r['top'] >= 520 for r in res['matchedScreenRegions']), res['matchedScreenRegions']
+
+# 6. 锁定通货图标尺度加速（窄尺度缺通货时自动回退全尺度找回）
+tray_reg = full_obs['trayRegion']
+tray_bgr = img_rare[tray_reg['y']:tray_reg['y']+tray_reg['height'], tray_reg['x']:tray_reg['x']+tray_reg['width']]
+wrong_hint_icons = v.detect_currency_icons_in_tray(tray_bgr, frame_height=H, hint_icon_size=40)
+assert len(wrong_hint_icons) == 0, f'错误窄尺度应检出空: {wrong_hint_icons}'
+rescanned = sess._rescan_tray_full_scale(img_rare, {**full_obs, 'currencies': [], 'currencyKeys': []}, roi_offset=(0, 0), full_h=H)
+assert rescanned is not None and 'chaos' in rescanned['currencyKeys'], rescanned['currencyKeys']
+
+print('PY_PERF_AND_FAST_PATH_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonPerfAndFastPathCheck], { encoding: 'utf8', timeout: 45000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_PERF_AND_FAST_PATH_OK')
+})
+
+test('Python 侧单条/多条/折行词缀 matchedScreenRegions 计算与补富豪/瓦尔收尾后坐标刷新及破坏清空', () => {
+  const pythonMatchedRegionsCheck = `
+import sys, threading
+import numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+# 1. 单条、多条与折行词缀外包框合并
+affix_items = [
+    {'text': '额外包含 5 个通货物品', 'region': {'x': 1020, 'y': 500, 'width': 220, 'height': 24}},
+    {'text': '神圣动物生成率', 'region': {'x': 1040, 'y': 532, 'width': 160, 'height': 24}},
+    {'text': '提高 92%', 'region': {'x': 1080, 'y': 560, 'width': 90, 'height': 24}},
+    {'text': '物品数量提高 48%', 'region': {'x': 1030, 'y': 592, 'width': 190, 'height': 24}},
+]
+affix_lines = [it['text'] for it in affix_items]
+preset = {
+    'strategy': 'alteration',
+    'applyRegalOnMatch': True,
+    'applyVaalOnMatch': False,
+    'targetGroups': [{
+        'id': 'g1', 'name': '双词缀', 'enabled': True, 'matchMode': 'all',
+        'rules': [
+            {'enabled': True, 'keyword': '神圣动物生成率提高 #%', 'operator': '>=', 'value': 80},
+            {'enabled': True, 'keyword': '物品数量提高 #%', 'operator': '>=', 'value': 40},
+        ]
+    }],
+    'blacklist': [],
+}
+ev = v.evaluate_affix_rules(affix_lines, preset, rarity='rare', affix_line_items=affix_items)
+assert ev['satisfied'] is True and len(ev['matchedRegions']) == 2, ev
+# 第一条命中跨 [1, 2] 两行，应合并为一个外包框 x=1040, y=532, width=160, height=(560+24)-532=52
+r0, r1 = ev['matchedRegions'][0], ev['matchedRegions'][1]
+assert r0['lineIndices'] == [1, 2] and r0['x'] == 1040 and r0['y'] == 532 and r0['width'] == 160 and r0['height'] == 52, r0
+assert r1['lineIndices'] == [3] and r1['x'] == 1030 and r1['y'] == 592 and r1['width'] == 190 and r1['height'] == 24, r1
+
+# 2. 补富豪后词条平移 -> 收尾后自动重匹配并刷新到新的屏幕物理坐标
+bounds = {'left': 100, 'top': 40, 'right': 2020, 'bottom': 1120}
+dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
+orig_analyze = mmr.analyze_mechanic_frame
+try:
+    call_i = {'n': 0}
+    def mock_regal_shift(_f, anchor=None, engine=None, **_kw):
+        call_i['n'] += 1
+        if call_i['n'] == 1:
+            return {
+                'found': True, 'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 120},
+                'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 80},
+                'rarity': 'magic', 'unidentified': False, 'corrupted': False,
+                'titleLines': [], 'guardLines': [], 'statusLines': [],
+                'affixLines': ['神圣动物生成率提高 92%', '物品数量提高 48%'],
+                'affixLineItems': [
+                    {'text': '神圣动物生成率提高 92%', 'region': {'x': 630, 'y': 350, 'width': 220, 'height': 24}},
+                    {'text': '物品数量提高 48%', 'region': {'x': 650, 'y': 380, 'width': 180, 'height': 24}},
+                ],
+                'currencies': [{'key': 'regal', 'name': '富豪石', 'confidence': 0.96, 'center': {'x': 720, 'y': 450}, 'region': {'x': 700, 'y': 430, 'width': 40, 'height': 40}}],
+                'currencyKeys': ['regal'], 'metrics': {},
+            }
+        # 富豪新增一行词缀使两条命中词缀整体下移 28px
+        return {
+            'found': True, 'cardRegion': {'x': 600, 'y': 286, 'width': 300, 'height': 148},
+            'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 94},
+            'rarity': 'rare', 'unidentified': False, 'corrupted': False,
+            'titleLines': [], 'guardLines': [], 'statusLines': [],
+            'affixLines': ['额外包含 1 个通货物品', '神圣动物生成率提高 92%', '物品数量提高 48%'],
+            'affixLineItems': [
+                {'text': '额外包含 1 个通货物品', 'region': {'x': 630, 'y': 350, 'width': 220, 'height': 24}},
+                {'text': '神圣动物生成率提高 92%', 'region': {'x': 630, 'y': 378, 'width': 220, 'height': 24}},
+                {'text': '物品数量提高 48%', 'region': {'x': 650, 'y': 408, 'width': 180, 'height': 24}},
+            ],
+            'currencies': [], 'currencyKeys': [], 'metrics': {},
+        }
+    mmr.analyze_mechanic_frame = mock_regal_shift
+    emitted = []
+    sess = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev_name, **kw: emitted.append((ev_name, kw)),
+        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (700, 360),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: dummy,
+    )
+    sess._interruptible_sleep = lambda _s: (True, None, None)
+    res = sess.run_roll()
+    assert res['stopCode'] == 'matched' and res['operations'] == 1
+    # 屏幕绝对坐标 = bounds.left(100)+x, bounds.top(40)+y -> y=378+40=418 和 y=408+40=448
+    assert len(res['matchedScreenRegions']) == 2
+    assert res['matchedScreenRegions'][0]['left'] == 730 and res['matchedScreenRegions'][0]['top'] == 418, res['matchedScreenRegions']
+    assert res['matchedScreenRegions'][1]['left'] == 750 and res['matchedScreenRegions'][1]['top'] == 448, res['matchedScreenRegions']
+
+    # 3. 补瓦尔腐化改变了卡片导致不再满足原规则 -> 清空 matchedScreenRegions，绝不画错位框
+    preset_vaal = {**preset, 'strategy': 'chaos', 'applyRegalOnMatch': False, 'applyVaalOnMatch': True}
+    call_v = {'n': 0}
+    def mock_vaal_brick(_f, anchor=None, engine=None, **_kw):
+        call_v['n'] += 1
+        if call_v['n'] == 1:
+            return {
+                'found': True, 'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 120},
+                'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 80},
+                'rarity': 'rare', 'unidentified': False, 'corrupted': False,
+                'titleLines': [], 'guardLines': [], 'statusLines': [],
+                'affixLines': ['神圣动物生成率提高 92%', '物品数量提高 48%'],
+                'affixLineItems': [
+                    {'text': '神圣动物生成率提高 92%', 'region': {'x': 630, 'y': 350, 'width': 220, 'height': 24}},
+                    {'text': '物品数量提高 48%', 'region': {'x': 650, 'y': 380, 'width': 180, 'height': 24}},
+                ],
+                'currencies': [{'key': 'vaal', 'name': '瓦尔宝珠', 'confidence': 0.96, 'center': {'x': 720, 'y': 450}, 'region': {'x': 700, 'y': 430, 'width': 40, 'height': 40}}],
+                'currencyKeys': ['vaal'], 'metrics': {},
+            }
+        return {
+            'found': True, 'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 120},
+            'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 80},
+            'rarity': 'rare', 'unidentified': False, 'corrupted': True,
+            'titleLines': [], 'guardLines': [], 'statusLines': ['已腐化'],
+            'affixLines': ['额外包含 1 个装备物品'],
+            'affixLineItems': [{'text': '额外包含 1 个装备物品', 'region': {'x': 630, 'y': 350, 'width': 220, 'height': 24}}],
+            'currencies': [], 'currencyKeys': [], 'metrics': {},
+        }
+    mmr.analyze_mechanic_frame = mock_vaal_brick
+    sess_v = mmr.MapMechanicRollerSession(
+        {'preset': preset_vaal, 'playSoundOnStop': False, 'operation_delay_ms': 1, 'afterClickDelayMs': 80, 'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1}},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev_name, **kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (700, 360),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda h, r: True,
+        frame_capturer=lambda rect, grabber=None: dummy,
+    )
+    sess_v._interruptible_sleep = lambda _s: (True, None, None)
+    res_v = sess_v.run_roll()
+    assert res_v['stopCode'] == 'matched' and res_v['matchedScreenRegions'] == [], res_v
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+print('PY_MATCHED_REGIONS_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonMatchedRegionsCheck], { encoding: 'utf8', timeout: 25000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MATCHED_REGIONS_OK')
+})
+
+test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prewarm() 门控与 IPC 策略放行', async () => {
+  // 1. serverIpcPolicy 放行 combat-prewarm-mechanic-roller
+  assert.equal(serverChannelFailure(serverContext('international'), 'combat-prewarm-mechanic-roller', false), null)
+  assert.equal(serverChannelFailure(serverContext('cn'), 'combat-prewarm-mechanic-roller', false), null)
+
+  // 2. buildMechanicFeedbackBanner 构造 starting 横幅
+  const startingBanner = buildMechanicFeedbackBanner({ event: 'starting', emergencyStopShortcut: 'F8' })
+  assert.equal(startingBanner.tone, 'starting')
+  assert.equal(startingBanner.badge, '初始化中')
+  assert.match(startingBanner.title, /F8/)
+  assert.ok(startingBanner.durationMs >= 20000)
+
+  // 3. prewarm() 零 UAC 门控：需提权且未连接时绝不触发 ensureWorker；已连接或普通权限时正常预热
+  let spawnCount = 0
+  let primeCount = 0
+  const makeFakeChild = () => {
+    const c = new EventEmitter()
+    c.pid = 9100 + spawnCount
+    c.killed = false
+    c.exitCode = null
+    c.stdin = new PassThrough()
+    c.stdout = new PassThrough()
+    c.stderr = new PassThrough()
+    c.kill = () => { c.killed = true; c.exitCode = 0; c.emit('close', 0) }
+    setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+    return c
+  }
+
+  // 3a. 需要 UAC 提权且尚未建立连接 -> 仅 prime 浮窗，绝不 spawn worker
+  {
+    spawnCount = 0
+    primeCount = 0
+    const mgr = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      feedbackOverlay: { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {} },
+      elevatedAutomation: {
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => true
+      },
+      platform: 'win32',
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => { spawnCount += 1; return makeFakeChild() },
+      stopProcess: async () => true
+    })
+    const res = await mgr.prewarm()
+    assert.equal(res.skipped, true)
+    assert.equal(res.reason, 'uac_required')
+    assert.equal(primeCount, 1, '即使跳过 worker 预热也应提前 prime 状态浮窗')
+    assert.equal(spawnCount, 0, '需 UAC 提权时绝不能静默拉起 worker')
+  }
+
+  // 3b. 游戏确认普通权限 (shouldUseElevatedHost === false) -> 安全后台预热 worker
+  {
+    spawnCount = 0
+    primeCount = 0
+    const overlayPayloads = []
+    let clearHighlightsCount = 0
+    const fakeChild = makeFakeChild()
+    fakeChild.stdin.on('data', chunk => {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        const msg = JSON.parse(line)
+        if (msg.cmd === 'roll') {
+          fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 50 })}\n`)
+        }
+      }
+    })
+    const mgr = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      feedbackOverlay: {
+        prime: () => { primeCount += 1 },
+        showForStatus: payload => overlayPayloads.push(payload),
+        clearHighlights: () => { clearHighlightsCount += 1 }
+      },
+      elevatedAutomation: {
+        hasActiveConnection: () => false,
+        shouldUseElevatedHost: async () => false
+      },
+      platform: 'win32',
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => { spawnCount += 1; return fakeChild },
+      stopProcess: async () => { fakeChild.kill(); return true }
+    })
+
+    const preRes = await mgr.prewarm()
+    assert.equal(preRes.success, true)
+    assert.equal(preRes.prewarmed, true)
+    assert.equal(spawnCount, 1)
+    assert.equal(mgr.getStatus().workerReady, true)
+
+    // 热启动：worker 已就绪 -> 不向浮窗发送 starting 横幅（避免闪两下），但清理旧高亮框，随后直接发 started
+    const warmStart = await mgr.start({ config: createDefaultMechanicRollerConfig('cn') })
+    assert.equal(warmStart.success, true)
+    assert.equal(clearHighlightsCount, 1)
+    assert.equal(overlayPayloads.some(p => p.event === 'starting'), false, '热启动不应闪 starting 横幅')
+    assert.equal(overlayPayloads.some(p => p.event === 'started'), true)
+    await mgr.cleanup()
+  }
+
+  // 3c. 冷启动：worker 未就绪 -> 立即向浮窗发送 starting(coldStart=true) 横幅
+  {
+    const overlayPayloads = []
+    const coldChild = new EventEmitter()
+    coldChild.pid = 9201
+    coldChild.killed = false
+    coldChild.exitCode = null
+    coldChild.stdin = new PassThrough()
+    coldChild.stdout = new PassThrough()
+    coldChild.stderr = new PassThrough()
+    coldChild.kill = () => { coldChild.killed = true; coldChild.exitCode = 0; coldChild.emit('close', 0) }
+    const mgr = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      feedbackOverlay: {
+        prime: () => {},
+        showForStatus: payload => overlayPayloads.push(payload),
+        clearHighlights: () => {}
+      },
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => coldChild,
+      stopProcess: async () => { coldChild.kill(); return true }
+    })
+
+    const startPromise = mgr.start({ config: createDefaultMechanicRollerConfig('cn'), emergencyStopShortcut: 'Alt+9' })
+    assert.equal(overlayPayloads.length, 1)
+    assert.equal(overlayPayloads[0].event, 'starting')
+    assert.equal(overlayPayloads[0].coldStart, true)
+    assert.equal(overlayPayloads[0].emergencyStopShortcut, 'Alt+9')
+
+    coldChild.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+    await startPromise
+    await mgr.cleanup()
+  }
+})
+
+test('达标屏幕原位词缀框选高亮、鼠标微颤防抖、移鼠立即消失及与顶栏横幅协同隐藏', () => {
+  const createdWindows = []
+  const timeouts = []
+  const intervals = []
+  let cursorPos = { x: 400, y: 400 }
+
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = null
+      this.shownInactive = 0
+      this.hidden = 0
+      this.closed = false
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => this.sentMessages.push({ channel, payload })
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) { this.bounds = b }
+    showInactive() { this.shownInactive += 1 }
+    hide() { this.hidden += 1 }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true; this.emit('closed') }
+  }
+
+  // 模拟 125% DPI 缩放 (2560x1440 物理 -> 2048x1152 DIP)
+  const fakeScreen = {
+    screenToDipRect: (_win, rect) => ({
+      x: Math.round(rect.x / 1.25),
+      y: Math.round(rect.y / 1.25),
+      width: Math.round(rect.width / 1.25),
+      height: Math.round(rect.height / 1.25)
+    }),
+    getCursorScreenPoint: () => ({ ...cursorPos }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 2048, height: 1112 } })
+  }
+
+  const gameBounds = { left: 0, top: 0, right: 2560, bottom: 1440 }
+  const matchedRegions = [
+    { left: 1000, top: 500, width: 250, height: 25, text: '神圣动物生成率提高 92%', keyword: '神圣动物生成率提高' },
+    { left: 1025, top: 540, width: 200, height: 25, text: '物品数量提高 48%', keyword: '物品数量提高' }
+  ]
+
+  // 验证物理坐标 -> DIP 换算与联合窗口布局
+  const dipRegions = convertMatchedScreenRegionsToDip(matchedRegions, fakeScreen, 'win32')
+  assert.equal(dipRegions.length, 2)
+  assert.equal(dipRegions[0].x, 800 - 8)
+  assert.equal(dipRegions[0].y, 400 - 4)
+  const layout = computeMechanicOverlayLayout(gameBounds, matchedRegions, fakeScreen, 'win32')
+  assert.equal(layout.highlightBoxes.length, 2)
+  assert.ok(layout.bounds.height > 400, '含高亮框时窗口应覆盖顶栏与命中词缀并集区域')
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: FakeBrowserWindow,
+    screenApi: fakeScreen,
+    resolveGameBounds: () => gameBounds,
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      timeouts.push(h)
+      return h
+    },
+    clearTimeoutFn: h => { if (h) h.cleared = true },
+    setIntervalFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      intervals.push(h)
+      return h
+    },
+    clearIntervalFn: h => { if (h) h.cleared = true }
+  })
+
+  // 场景 A：4.5s 横幅先结束（高亮框保持可见） -> 光标微颤 3px 不消失 -> 移动 >=14px 瞬间 hide()
+  overlay.prime()
+  const win = createdWindows[0]
+  overlay.markRendererReady(win.webContents)
+
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已命中双核',
+    operations: 6,
+    windowBounds: gameBounds,
+    matchedScreenRegions: matchedRegions
+  })
+
+  const firstPayload = win.sentMessages.at(-1).payload
+  assert.equal(firstPayload.bannerVisible, true)
+  assert.equal(firstPayload.highlightsVisible, true)
+  assert.equal(firstPayload.highlightBoxes.length, 2)
+  assert.equal(timeouts.length, 2, '应注册 4500ms 横幅定时器 + 80ms 光标基准稳定定时器')
+  assert.equal(intervals.length, 1, '应启动 50ms 光标轮询定时器')
+
+  // 80ms 内程序停泊尾波移动不误触（锚点会在 80ms 时重新采样）
+  cursorPos = { x: 460, y: 400 }
+  intervals[0].fn()
+  assert.equal(win.hidden, 0)
+  // 触发 80ms 稳定采样（此时新基准点为 460, 400）
+  timeouts[1].fn()
+
+  // 4.5s 顶部横幅倒计时到期：仅隐藏横幅，窗口不 hide，词缀高亮框继续保持可见！
+  timeouts[0].fn()
+  assert.equal(win.hidden, 0, '高亮框仍在展示时，横幅到期绝不能提前隐藏窗口')
+  const afterBannerPayload = win.sentMessages.at(-1).payload
+  assert.equal(afterBannerPayload.bannerVisible, false)
+  assert.equal(afterBannerPayload.highlightsVisible, true)
+
+  // 光标静止微颤 3px -> 防抖过滤不消失
+  cursorPos = { x: 463, y: 400 }
+  intervals[0].fn()
+  assert.equal(win.hidden, 0)
+
+  // 用户手动移动鼠标 16px (>= 14 DIP px) -> 高亮框熄灭且窗口立刻 hide()！
+  cursorPos = { x: 476, y: 400 }
+  intervals[0].fn()
+  assert.equal(win.hidden, 1, '横幅已结束且用户移鼠后应立刻隐藏窗口')
+  assert.equal(intervals[0].cleared, true, '消失后必须清理光标轮询定时器')
+
+  // 场景 B：用户 1s 内先移动鼠标 -> 词缀高亮框立刻熄灭并缩回顶栏尺寸，横幅播完 4.5s 后再 hide()
+  timeouts.length = 0
+  intervals.length = 0
+  cursorPos = { x: 500, y: 500 }
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已命中单核',
+    operations: 2,
+    windowBounds: gameBounds,
+    matchedScreenRegions: [matchedRegions[0]]
+  })
+  timeouts[1].fn() // 80ms anchor settled at (500, 500)
+  cursorPos = { x: 520, y: 500 } // move 20px while banner still showing
+  intervals[0].fn()
+  assert.equal(win.hidden, 1, '横幅仍在播放，不应提前 hide 窗口')
+  const afterMovePayload = win.sentMessages.at(-1).payload
+  assert.equal(afterMovePayload.bannerVisible, true)
+  assert.equal(afterMovePayload.highlightsVisible, false)
+  assert.deepEqual(afterMovePayload.highlightBoxes, [])
+  assert.equal(win.bounds.height, 82, '高亮框熄灭后应缩回顶部紧凑横幅窗口尺寸')
+
+  // 横幅到期后正常 hide
+  timeouts[0].fn()
+  assert.equal(win.hidden, 2)
+
+  // 场景 C：游戏切到后台失焦 -> 立即清除残留高亮框
+  timeouts.length = 0
+  intervals.length = 0
+  cursorPos = { x: 500, y: 500 }
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已命中',
+    operations: 1,
+    windowBounds: gameBounds,
+    matchedScreenRegions: [matchedRegions[0]]
+  })
+  overlay.setGameForeground(false)
+  assert.equal(win.sentMessages.at(-1).payload.highlightsVisible, false)
+  assert.equal(intervals[0].cleared, true)
 
   overlay.close()
 })

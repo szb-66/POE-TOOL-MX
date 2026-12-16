@@ -30,7 +30,7 @@
               type="danger"
               @click="handleStop"
             >
-              停止洗词
+              {{ store.status === 'starting' ? '取消初始化' : '停止洗词' }}
             </el-button>
             <el-button
               v-else
@@ -46,6 +46,14 @@
 
       <div v-if="store.lastError" class="status-banner">
         <el-alert type="error" :title="store.lastError" show-icon :closable="false" />
+      </div>
+      <div v-else-if="store.status === 'starting'" class="status-banner">
+        <el-alert
+          type="info"
+          title="正在初始化玩法洗词引擎…（首次加载 OCR 模型约需 2~3 秒，请保持鼠标停在目标卡片附近）"
+          show-icon
+          :closable="false"
+        />
       </div>
       <div v-else-if="store.lastStopReason && !store.running" class="status-banner">
         <el-alert
@@ -719,7 +727,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import {
@@ -734,6 +742,7 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
+  prewarmMapMechanicRoller,
   probeMapMechanicCard,
   startMapMechanicRoller,
   stopMapMechanicRoller
@@ -888,10 +897,14 @@ const enabledBlacklistCount = computed(() => (
 ))
 
 const statusLabel = computed(() => {
-  if (store.status === 'starting') return '正在启动'
+  if (store.status === 'starting') return '正在初始化引擎…'
   if (store.status === 'running') return '自动洗词中'
   if (store.status === 'stopping') return '正在停止'
   return store.workerReady ? '引擎就绪 · 待命' : '待命'
+})
+
+onMounted(() => {
+  void prewarmMapMechanicRoller()
 })
 
 const statusTagType = computed(() => {

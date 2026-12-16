@@ -1,7 +1,8 @@
 /**
- * 文件职责：在游戏窗口顶部呈现无焦点、鼠标穿透的玩法洗词状态反馈横幅（启动/达标/缺通货/拦截/停机）。
+ * 文件职责：在游戏窗口顶部呈现无焦点、鼠标穿透的玩法洗词状态反馈横幅（初始化/启动/达标/缺通货/拦截/停机），
+ * 并在达标时原位框选高亮屏幕上的命中词缀行，直至用户移动鼠标后立即消失。
  * 主要入口：mechanicFeedbackBounds、buildMechanicFeedbackBanner、MechanicFeedbackOverlayManager。
- * 边界：窗口不可聚焦且完全鼠标穿透，绝不抢占游戏焦点或阻挡操作；退出或清理时立即销毁不留残留窗口。
+ * 边界：窗口不可聚焦且完全鼠标穿透，绝不抢占游戏焦点或阻挡操作；退出、失焦或清理时立即销毁/清除不留残留。
  */
 
 import path from 'node:path'
@@ -13,12 +14,20 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OVERLAY_WIDTH = 540
 const OVERLAY_HEIGHT = 82
 const OVERLAY_TOP_MARGIN = 26
+const HIGHLIGHT_PAD_X = 8
+const HIGHLIGHT_PAD_Y = 4
+const HIGHLIGHT_OUTER_MARGIN = 24
+const HIGHLIGHT_RIGHT_BADGE_MARGIN = 72
+const DEFAULT_CURSOR_MOVE_THRESHOLD_DIP = 14
+const DEFAULT_CURSOR_POLL_INTERVAL_MS = 50
+const DEFAULT_CURSOR_ANCHOR_SETTLE_MS = 80
 
 export const MECHANIC_FEEDBACK_CHANNEL = 'combat-mechanic-feedback-updated'
 export const MECHANIC_FEEDBACK_READY_CHANNEL = 'combat-mechanic-feedback-ready'
 export const DEFAULT_EMERGENCY_STOP_SHORTCUT = 'Alt+3'
 
 export const MECHANIC_FEEDBACK_DURATIONS = Object.freeze({
+  starting: 25000,
   started: 1600,
   matched: 4500,
   alert: 5000,
@@ -46,8 +55,7 @@ function resolveFallbackDipArea(screenApi) {
   return null
 }
 
-export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process.platform) {
-  let targetArea = null
+function resolveTargetDipArea(gameBounds, screenApi, platform = process.platform) {
   if (gameBounds && typeof screenApi?.screenToDipRect === 'function') {
     const dip = physicalRectangleToDipBounds(
       gameBounds,
@@ -55,12 +63,14 @@ export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process
       rectangle => screenApi.screenToDipRect(null, rectangle)
     )
     if (dip && Number(dip.width) > 0 && Number(dip.height) > 0) {
-      targetArea = dip
+      return dip
     }
   }
-  if (!targetArea) {
-    targetArea = resolveFallbackDipArea(screenApi)
-  }
+  return resolveFallbackDipArea(screenApi)
+}
+
+export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process.platform) {
+  const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
   if (!targetArea) return null
 
   const width = Math.min(OVERLAY_WIDTH, Math.max(260, Math.round(Number(targetArea.width))))
@@ -70,6 +80,108 @@ export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process
     y: Math.round(Number(targetArea.y) + Math.min(OVERLAY_TOP_MARGIN, Math.max(0, Number(targetArea.height) - height))),
     width,
     height
+  }
+}
+
+export function convertMatchedScreenRegionsToDip(regions, screenApi, platform = process.platform) {
+  if (!Array.isArray(regions) || regions.length === 0) return []
+  const screenToDip = typeof screenApi?.screenToDipRect === 'function'
+    ? rectangle => screenApi.screenToDipRect(null, rectangle)
+    : rectangle => rectangle
+  const converted = []
+  for (const item of regions) {
+    if (!item || typeof item !== 'object') continue
+    const left = Number(item.left)
+    const top = Number(item.top)
+    const width = Number(item.width)
+    const height = Number(item.height)
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) continue
+    if (width <= 0 || height <= 0) continue
+    const dip = physicalRectangleToDipBounds(
+      { left, top, right: left + width, bottom: top + height },
+      platform,
+      screenToDip
+    )
+    if (!dip || dip.width <= 0 || dip.height <= 0) continue
+    converted.push({
+      x: Math.round(dip.x - HIGHLIGHT_PAD_X),
+      y: Math.round(dip.y - HIGHLIGHT_PAD_Y),
+      width: Math.max(12, Math.round(dip.width + HIGHLIGHT_PAD_X * 2)),
+      height: Math.max(12, Math.round(dip.height + HIGHLIGHT_PAD_Y * 2)),
+      text: String(item.text || ''),
+      keyword: String(item.keyword || '')
+    })
+  }
+  return converted
+}
+
+export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, screenApi, platform = process.platform) {
+  const bannerBounds = mechanicFeedbackBounds(gameBounds, screenApi, platform)
+  if (!bannerBounds) return null
+
+  const highlightDipRects = convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)
+  if (highlightDipRects.length === 0) {
+    return {
+      bounds: bannerBounds,
+      bannerBounds,
+      bannerRect: { x: 0, y: 0, width: bannerBounds.width, height: bannerBounds.height },
+      highlightBoxes: []
+    }
+  }
+
+  let minX = bannerBounds.x
+  let minY = bannerBounds.y
+  let maxX = bannerBounds.x + bannerBounds.width
+  let maxY = bannerBounds.y + bannerBounds.height
+
+  for (const rect of highlightDipRects) {
+    minX = Math.min(minX, rect.x - HIGHLIGHT_OUTER_MARGIN)
+    minY = Math.min(minY, rect.y - HIGHLIGHT_OUTER_MARGIN)
+    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxY = Math.max(maxY, rect.y + rect.height + HIGHLIGHT_OUTER_MARGIN)
+  }
+
+  const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
+  if (targetArea) {
+    const areaLeft = Math.round(Number(targetArea.x))
+    const areaTop = Math.round(Number(targetArea.y))
+    const areaRight = Math.round(Number(targetArea.x) + Number(targetArea.width))
+    const areaBottom = Math.round(Number(targetArea.y) + Number(targetArea.height))
+    minX = Math.max(areaLeft, minX)
+    minY = Math.max(areaTop, minY)
+    maxX = Math.min(areaRight, Math.max(maxX, bannerBounds.x + bannerBounds.width))
+    maxY = Math.min(areaBottom, Math.max(maxY, bannerBounds.y + bannerBounds.height))
+  }
+
+  const bounds = {
+    x: Math.round(minX),
+    y: Math.round(minY),
+    width: Math.max(bannerBounds.width, Math.round(maxX - minX)),
+    height: Math.max(bannerBounds.height, Math.round(maxY - minY))
+  }
+
+  const bannerRect = {
+    x: Math.round(bannerBounds.x - bounds.x),
+    y: Math.round(bannerBounds.y - bounds.y),
+    width: bannerBounds.width,
+    height: bannerBounds.height
+  }
+
+  const highlightBoxes = highlightDipRects.map((rect, idx) => ({
+    id: idx + 1,
+    x: Math.round(rect.x - bounds.x),
+    y: Math.round(rect.y - bounds.y),
+    width: rect.width,
+    height: rect.height,
+    text: rect.text,
+    keyword: rect.keyword
+  }))
+
+  return {
+    bounds,
+    bannerBounds,
+    bannerRect,
+    highlightBoxes
   }
 }
 
@@ -90,6 +202,18 @@ export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
     || options?.emergencyStopShortcut
     || DEFAULT_EMERGENCY_STOP_SHORTCUT
   ).trim() || DEFAULT_EMERGENCY_STOP_SHORTCUT
+
+  if (event === 'starting') {
+    return {
+      tone: 'starting',
+      badge: '初始化中',
+      title: `正在启动玩法洗词引擎，请稍候…（按 ${emergencyStopShortcut} 取消）`,
+      detail: '首次加载 OCR 识别模型约需 2~3 秒，请保持鼠标停在目标卡片附近',
+      stopCode: '',
+      operations,
+      durationMs: MECHANIC_FEEDBACK_DURATIONS.starting
+    }
+  }
 
   if (event === 'started') {
     return {
@@ -207,7 +331,12 @@ export class MechanicFeedbackOverlayManager {
     title = WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY,
     platform = process.platform,
     setTimeoutFn = setTimeout,
-    clearTimeoutFn = clearTimeout
+    clearTimeoutFn = clearTimeout,
+    setIntervalFn = setInterval,
+    clearIntervalFn = clearInterval,
+    cursorMoveThresholdDip = DEFAULT_CURSOR_MOVE_THRESHOLD_DIP,
+    cursorPollIntervalMs = DEFAULT_CURSOR_POLL_INTERVAL_MS,
+    cursorAnchorSettleMs = DEFAULT_CURSOR_ANCHOR_SETTLE_MS
   } = {}) {
     this.BrowserWindowClass = BrowserWindowClass
     this.screenApi = screenApi
@@ -217,11 +346,22 @@ export class MechanicFeedbackOverlayManager {
     this.platform = platform
     this.setTimeoutFn = setTimeoutFn
     this.clearTimeoutFn = clearTimeoutFn
+    this.setIntervalFn = setIntervalFn
+    this.clearIntervalFn = clearIntervalFn
+    this.cursorMoveThresholdDip = Math.max(4, Number(cursorMoveThresholdDip) || DEFAULT_CURSOR_MOVE_THRESHOLD_DIP)
+    this.cursorPollIntervalMs = Math.max(16, Number(cursorPollIntervalMs) || DEFAULT_CURSOR_POLL_INTERVAL_MS)
+    this.cursorAnchorSettleMs = Math.max(0, Number(cursorAnchorSettleMs ?? DEFAULT_CURSOR_ANCHOR_SETTLE_MS))
     this.window = null
     this.rendererReady = false
     this.snapshot = null
+    this.bannerBounds = null
     this.generation = 0
+    this.revision = 0
     this.hideTimer = null
+    this.cursorAnchorTimer = null
+    this.cursorPollTimer = null
+    this.cursorAnchorPoint = null
+    this.cursorAnchorSettled = false
   }
 
   prime() {
@@ -271,6 +411,8 @@ export class MechanicFeedbackOverlayManager {
     })
     window.on('closed', () => {
       if (this.window === window) {
+        this.cancelCursorMonitor()
+        this.cancelHideTimer()
         this.window = null
         this.rendererReady = false
       }
@@ -282,6 +424,133 @@ export class MechanicFeedbackOverlayManager {
     if (this.hideTimer !== null) {
       this.clearTimeoutFn(this.hideTimer)
       this.hideTimer = null
+    }
+  }
+
+  cancelCursorMonitor() {
+    if (this.cursorAnchorTimer !== null) {
+      this.clearTimeoutFn(this.cursorAnchorTimer)
+      this.cursorAnchorTimer = null
+    }
+    if (this.cursorPollTimer !== null) {
+      this.clearIntervalFn(this.cursorPollTimer)
+      this.cursorPollTimer = null
+    }
+    this.cursorAnchorPoint = null
+    this.cursorAnchorSettled = false
+  }
+
+  _readCursorPoint() {
+    if (typeof this.screenApi?.getCursorScreenPoint !== 'function') return null
+    try {
+      const pt = this.screenApi.getCursorScreenPoint()
+      if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) return null
+      return { x: Number(pt.x), y: Number(pt.y) }
+    } catch {
+      return null
+    }
+  }
+
+  _startCursorMoveMonitor(sessionId) {
+    this.cancelCursorMonitor()
+    const initial = this._readCursorPoint()
+    this.cursorAnchorPoint = initial
+    this.cursorAnchorSettled = this.cursorAnchorSettleMs <= 0
+
+    const pollTick = () => {
+      if (sessionId !== this.generation || !this.snapshot || !this.snapshot.highlightsVisible) {
+        this.cancelCursorMonitor()
+        return
+      }
+      if (!this.cursorAnchorSettled) return
+      const current = this._readCursorPoint()
+      if (!current) return
+      if (!this.cursorAnchorPoint) {
+        this.cursorAnchorPoint = current
+        return
+      }
+      const dist = Math.hypot(current.x - this.cursorAnchorPoint.x, current.y - this.cursorAnchorPoint.y)
+      if (dist >= this.cursorMoveThresholdDip) {
+        this._dismissHighlights(sessionId)
+      }
+    }
+
+    if (this.cursorAnchorSettleMs > 0) {
+      this.cursorAnchorTimer = this.setTimeoutFn(() => {
+        this.cursorAnchorTimer = null
+        if (sessionId !== this.generation || !this.snapshot || !this.snapshot.highlightsVisible) return
+        const settled = this._readCursorPoint()
+        if (settled) this.cursorAnchorPoint = settled
+        this.cursorAnchorSettled = true
+      }, this.cursorAnchorSettleMs)
+      this.cursorAnchorTimer?.unref?.()
+    }
+
+    this.cursorPollTimer = this.setIntervalFn(pollTick, this.cursorPollIntervalMs)
+    this.cursorPollTimer?.unref?.()
+  }
+
+  _dismissBannerOnly(sessionId) {
+    if (sessionId !== this.generation || !this.snapshot) return
+    this.cancelHideTimer()
+    if (!this.snapshot.highlightsVisible) {
+      this.hide(sessionId)
+      return
+    }
+    this.revision += 1
+    this.snapshot = {
+      ...this.snapshot,
+      revision: this.revision,
+      bannerVisible: false
+    }
+    const window = this.window
+    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+      window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+    }
+  }
+
+  _dismissHighlights(sessionId) {
+    if (sessionId && sessionId !== this.generation) return false
+    this.cancelCursorMonitor()
+    if (!this.snapshot || !this.snapshot.highlightsVisible) return false
+
+    // 若顶部横幅已播完，移鼠瞬间直接隐藏窗口
+    if (!this.snapshot.bannerVisible) {
+      return this.hide(sessionId || this.generation)
+    }
+
+    // 横幅仍在倒计时期间：立刻熄灭词缀高亮框并把窗口缩回顶部横幅尺寸，播完后按时 hide
+    const compactBounds = this.bannerBounds || this.snapshot.bounds
+    this.revision += 1
+    this.snapshot = {
+      ...this.snapshot,
+      revision: this.revision,
+      highlightsVisible: false,
+      highlightBoxes: [],
+      bounds: compactBounds,
+      bannerRect: {
+        x: 0,
+        y: 0,
+        width: compactBounds.width,
+        height: compactBounds.height
+      }
+    }
+    const window = this.window
+    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+      if (compactBounds) window.setBounds(compactBounds, false)
+      window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+    }
+    return true
+  }
+
+  clearHighlights() {
+    if (!this.snapshot?.highlightsVisible) return false
+    return this._dismissHighlights(this.generation)
+  }
+
+  setGameForeground(isGameForeground) {
+    if (isGameForeground === false && this.snapshot?.highlightsVisible) {
+      this._dismissHighlights(this.generation)
     }
   }
 
@@ -312,25 +581,42 @@ export class MechanicFeedbackOverlayManager {
     window.showInactive()
     this.cancelHideTimer()
     const sessionId = snapshot.id
-    this.hideTimer = this.setTimeoutFn(() => this.hide(sessionId), snapshot.durationMs)
-    this.hideTimer?.unref?.()
+    if (snapshot.highlightsVisible && Array.isArray(snapshot.highlightBoxes) && snapshot.highlightBoxes.length > 0) {
+      this.hideTimer = this.setTimeoutFn(() => this._dismissBannerOnly(sessionId), snapshot.durationMs)
+      this.hideTimer?.unref?.()
+      this._startCursorMoveMonitor(sessionId)
+    } else {
+      this.cancelCursorMonitor()
+      this.hideTimer = this.setTimeoutFn(() => this.hide(sessionId), snapshot.durationMs)
+      this.hideTimer?.unref?.()
+    }
     return true
   }
 
-  showBanner(banner, { gameBounds } = {}) {
+  showBanner(banner, { gameBounds, matchedScreenRegions = [] } = {}) {
     if (!banner || typeof banner !== 'object') return null
     const resolvedGameBounds = gameBounds !== undefined ? gameBounds : this.resolveGameBounds?.()
-    const bounds = mechanicFeedbackBounds(resolvedGameBounds, this.screenApi, this.platform)
-    if (!bounds) return null
+    const regionsForLayout = banner.tone === 'matched' ? matchedScreenRegions : []
+    const layout = computeMechanicOverlayLayout(resolvedGameBounds, regionsForLayout, this.screenApi, this.platform)
+    if (!layout) return null
     this.cancelHideTimer()
+    this.cancelCursorMonitor()
     const sessionId = ++this.generation
+    this.revision += 1
     const durationMs = Math.max(800, Number(banner.durationMs || MECHANIC_FEEDBACK_DURATIONS[banner.tone] || 4000))
+    const hasHighlights = layout.highlightBoxes.length > 0
+    this.bannerBounds = layout.bannerBounds
     this.snapshot = {
       id: sessionId,
+      revision: this.revision,
       visible: true,
+      bannerVisible: true,
+      highlightsVisible: hasHighlights,
+      highlightBoxes: layout.highlightBoxes,
+      bannerRect: layout.bannerRect,
       ...structuredClone(banner),
       durationMs,
-      bounds
+      bounds: layout.bounds
     }
     this.prime()
     this.publishCurrent()
@@ -346,13 +632,25 @@ export class MechanicFeedbackOverlayManager {
     ).trim() || DEFAULT_EMERGENCY_STOP_SHORTCUT
     const banner = buildMechanicFeedbackBanner(payload, { emergencyStopShortcut })
     if (!banner) return null
-    return this.showBanner(banner, options)
+    const resolvedGameBounds = options.gameBounds !== undefined
+      ? options.gameBounds
+      : (payload?.windowBounds || undefined)
+    const matchedScreenRegions = Array.isArray(options.matchedScreenRegions)
+      ? options.matchedScreenRegions
+      : (Array.isArray(payload?.matchedScreenRegions) ? payload.matchedScreenRegions : [])
+    return this.showBanner(banner, {
+      ...options,
+      gameBounds: resolvedGameBounds,
+      matchedScreenRegions
+    })
   }
 
   hide(sessionId) {
     if (sessionId && sessionId !== this.generation) return false
     this.cancelHideTimer()
+    this.cancelCursorMonitor()
     this.snapshot = null
+    this.bannerBounds = null
     const window = this.window
     if (window && !window.isDestroyed()) window.hide()
     return true
@@ -360,8 +658,10 @@ export class MechanicFeedbackOverlayManager {
 
   close() {
     this.cancelHideTimer()
+    this.cancelCursorMonitor()
     this.generation += 1
     this.snapshot = null
+    this.bannerBounds = null
     this.rendererReady = false
     const window = this.window
     this.window = null
