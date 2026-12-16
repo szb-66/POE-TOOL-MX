@@ -391,6 +391,14 @@ export class MapMechanicRollerManager {
       })
       return
     }
+    if (kind === 'triggered') {
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      this._emitStatus({
+        event: 'triggered',
+        point: event.point || null
+      })
+      return
+    }
     if (kind === 'error') {
       this.lastError = String(event.error || '玩法洗词执行错误')
       this._emitStatus({ event: 'error', error: this.lastError })

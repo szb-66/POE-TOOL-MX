@@ -3907,6 +3907,7 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
     smart_aug = bool(preset.get("smartAugment", True))
     apply_regal_on_match = bool(preset.get("applyRegalOnMatch", False))
     apply_vaal_on_match = bool(preset.get("applyVaalOnMatch", False))
+    auto_trigger_on_match = bool(preset.get("autoTriggerOnMatch", False))
     evaluation = evaluate_affix_rules(
         affix_lines,
         preset,
@@ -3922,17 +3923,24 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
             "matchedTargets": evaluation.get("matchedTargets") or [],
             "matchedGroups": evaluation.get("matchedGroups") or [],
             "matchedRegions": evaluation.get("matchedRegions") or [],
+            "autoTriggerOnMatch": auto_trigger_on_match,
             "evaluation": evaluation,
         }
 
     def matched_stop(missing_notes: list[str] | None = None) -> dict[str, Any]:
         base_reason = _format_matched_reason(evaluation)
         notes = [note for note in (missing_notes or []) if note]
-        note_suffix = f"（已按达标停止：{'、'.join(notes)}）" if notes else ""
+        note_suffix = (
+            f"（已按达标停止：{'、'.join(notes)}{'，未自动开启' if auto_trigger_on_match else ''}）"
+            if notes
+            else ""
+        )
         return {
             "action": "stop",
             "stop": True,
             "stopCode": "matched",
+            "autoTriggerBody": auto_trigger_on_match and not notes,
+            "missingPostMatchNotes": notes,
             "reason": f"{base_reason}{note_suffix}",
             **matched_fields(),
         }
@@ -3949,6 +3957,8 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
                     "postMatchAction": True,
                     "stopAfterClick": not apply_vaal_on_match,
                     "nextPostMatchCurrency": "vaal" if apply_vaal_on_match else "",
+                    "autoTriggerBody": auto_trigger_on_match,
+                    "missingPostMatchNotes": [],
                     "currency": "regal",
                     "currencyName": CURRENCY_DISPLAY_NAMES["regal"],
                     "target": currencies["regal"],
@@ -3971,6 +3981,8 @@ def decide_next_action(observation: dict[str, Any], preset: dict[str, Any]) -> d
                     "postMatchAction": True,
                     "stopAfterClick": True,
                     "nextPostMatchCurrency": "",
+                    "autoTriggerBody": auto_trigger_on_match and not missing_notes,
+                    "missingPostMatchNotes": list(missing_notes),
                     "currency": "vaal",
                     "currencyName": CURRENCY_DISPLAY_NAMES["vaal"],
                     "target": currencies["vaal"],

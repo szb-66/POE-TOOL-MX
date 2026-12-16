@@ -3811,3 +3811,380 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
   assert.match(combatViewSrc, /onActivated\(\(\) => \{[\s\S]*syncActiveTabFromRoute\(\)/)
   assert.match(featureRuntimeSrc, /shutdownMapMechanicRoller\(\)/)
 })
+
+test('洗出后自动开启（autoTriggerOnMatch）：配置默认值、持久化、JS/Python 决策透传与完整 Body 点击安全闭环', t => {
+  // 1. 默认预设、旧配置归一化与 Pinia Store 新建预设均为 false，开启后正确持久化
+  const defaultCfg = createDefaultMechanicRollerConfig('cn')
+  for (const preset of defaultCfg.presets) {
+    assert.equal(preset.autoTriggerOnMatch, false)
+  }
+  const legacyNormalized = normalizeMechanicRollerConfig({
+    presets: [
+      {
+        id: 'legacy-auto',
+        name: '旧预设',
+        strategy: 'chaos',
+        targetGroups: [{ id: 'g1', name: 'G1', enabled: true, matchMode: 'all', rules: [{ enabled: true, keyword: '生成率提高', operator: '>=', value: 80 }] }]
+      }
+    ]
+  })
+  assert.equal(legacyNormalized.presets[0].autoTriggerOnMatch, false)
+
+  const enabledNormalized = normalizeMechanicRollerConfig({
+    presets: [{ ...legacyNormalized.presets[0], autoTriggerOnMatch: true }]
+  })
+  assert.equal(enabledNormalized.presets[0].autoTriggerOnMatch, true)
+
+  const storageMap = new Map()
+  const prevStorage = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key)
+  }
+  t.after(() => {
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  })
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  const created = store.createPreset('自动开启测试方案')
+  assert.equal(created.autoTriggerOnMatch, false)
+  store.activePreset.autoTriggerOnMatch = true
+  store.persist()
+  const persisted = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  const savedPreset = persisted.presets.find(item => item.id === created.id)
+  assert.equal(savedPreset.autoTriggerOnMatch, true)
+
+  // 2. JS 侧 decideMechanicNextAction 达标分支透传 autoTriggerOnMatch / autoTriggerBody 与缺收尾通货保护
+  const basePreset = extra => ({
+    strategy: 'chaos',
+    smartAugment: true,
+    applyRegalOnMatch: false,
+    applyVaalOnMatch: false,
+    autoTriggerOnMatch: false,
+    targetGroups: [
+      {
+        id: 'g1',
+        name: '高生成率',
+        enabled: true,
+        matchMode: 'all',
+        rules: [{ enabled: true, keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }]
+      }
+    ],
+    blacklist: [],
+    ...extra
+  })
+  const matchedObs = {
+    found: true,
+    rarity: 'rare',
+    unidentified: false,
+    corrupted: false,
+    affixLines: ['神圣动物生成率提高 92%'],
+    currencies: makeCurrencies('chaos')
+  }
+  const dOff = decideMechanicNextAction(matchedObs, basePreset({ autoTriggerOnMatch: false }))
+  assert.equal(dOff.stopCode, 'matched')
+  assert.equal(dOff.autoTriggerOnMatch, false)
+  assert.equal(dOff.autoTriggerBody, false)
+
+  const dOn = decideMechanicNextAction(matchedObs, basePreset({ autoTriggerOnMatch: true }))
+  assert.equal(dOn.stopCode, 'matched')
+  assert.equal(dOn.autoTriggerOnMatch, true)
+  assert.equal(dOn.autoTriggerBody, true)
+
+  const dMissingVaal = decideMechanicNextAction(
+    matchedObs,
+    basePreset({ applyVaalOnMatch: true, autoTriggerOnMatch: true })
+  )
+  assert.equal(dMissingVaal.stopCode, 'matched')
+  assert.equal(dMissingVaal.autoTriggerOnMatch, true)
+  assert.equal(dMissingVaal.autoTriggerBody, false)
+  assert.match(dMissingVaal.reason, /未找到瓦尔宝珠/)
+  assert.match(dMissingVaal.reason, /未自动开启/)
+
+  const dVaalReady = decideMechanicNextAction(
+    { ...matchedObs, currencies: makeCurrencies('chaos', 'vaal') },
+    basePreset({ applyVaalOnMatch: true, autoTriggerOnMatch: true })
+  )
+  assert.equal(dVaalReady.action, 'click')
+  assert.equal(dVaalReady.currency, 'vaal')
+  assert.equal(dVaalReady.autoTriggerOnMatch, true)
+  assert.equal(dVaalReady.autoTriggerBody, true)
+
+  // 3. 前端 UI 契约：Tab 页开关与文案存在
+  const tabSrc = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.match(tabSrc, /activePreset\.autoTriggerOnMatch/)
+  assert.match(tabSrc, /洗出后自动开启/)
+  assert.match(tabSrc, /卡片正文（Body）区域/)
+
+  // 4. Python 侧：坐标计算、直接达标、关闭对比、maxOperations 不拦截、瓦尔后达标/洗砖/缺瓦尔、富豪+瓦尔缺瓦尔、动画丢帧重试
+  const pythonAutoTriggerCheck = `
+import sys, threading
+import numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as mmv
+import map_mechanic_roller as mmr
+
+bounds = {'left': 100, 'top': 40, 'right': 2020, 'bottom': 1120}
+dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+# 4.1 compute_body_trigger_point 精准落在 bodyRegion 中心偏中上，避开顶栏与底部通货栏，且无 bodyRegion 时回退 cardRegion
+pt_body = mmr.compute_body_trigger_point(
+    {
+        'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 100},
+        'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 140},
+    },
+    bounds,
+)
+# x = 100 + 600 + 150 = 850, y = 40 + 340 + 45 = 425
+assert pt_body == (850, 425), pt_body
+
+pt_small_body = mmr.compute_body_trigger_point(
+    {'bodyRegion': {'x': 600, 'y': 340, 'width': 200, 'height': 10}},
+    bounds,
+)
+# height=10 -> clamped to [344, 346], 340 + 4.5 = 344.5 -> 384/385
+assert 384 <= pt_small_body[1] <= 386, pt_small_body
+
+pt_fallback = mmr.compute_body_trigger_point(
+    {'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 100}},
+    bounds,
+)
+# x = 100 + 600 + 150 = 850, y = 40 + 300 + 58 = 398
+assert pt_fallback == (850, 398), pt_fallback
+
+# _compact_observation_for_event 保留 bodyRegion
+compact_obs = mmr._compact_observation_for_event({
+    'found': True,
+    'rarity': 'rare',
+    'cardRegion': {'x': 600, 'y': 300, 'width': 300, 'height': 120},
+    'bodyRegion': {'x': 600, 'y': 340, 'width': 300, 'height': 80},
+    'currencies': [],
+})
+assert compact_obs['bodyRegion'] == {'x': 600, 'y': 340, 'width': 300, 'height': 80}, compact_obs
+
+def make_preset(**extra):
+    return {
+        'strategy': 'chaos',
+        'smartAugment': True,
+        'applyRegalOnMatch': False,
+        'applyVaalOnMatch': False,
+        'autoTriggerOnMatch': False,
+        'targetGroups': [{
+            'id': 'g1', 'name': '高生成率', 'enabled': True, 'matchMode': 'all',
+            'rules': [{'enabled': True, 'keyword': '神圣动物生成率提高 #%', 'operator': '>=', 'value': 80}],
+        }],
+        'blacklist': [],
+        **extra,
+    }
+
+def make_obs(rarity='rare', affixes=None, currencies=None, body=None, card=None, corrupted=False):
+    affixes = affixes if affixes is not None else ['神圣动物生成率提高 92%']
+    body = body or {'x': 600, 'y': 340, 'width': 300, 'height': 100}
+    card = card or {'x': 600, 'y': 300, 'width': 300, 'height': 140}
+    cur_list = []
+    for idx, key in enumerate(currencies or []):
+        cur_list.append({
+            'key': key, 'name': mmv.CURRENCY_DISPLAY_NAMES.get(key, key), 'confidence': 0.96,
+            'center': {'x': 660 + idx * 50, 'y': 470},
+            'region': {'x': 640 + idx * 50, 'y': 450, 'width': 40, 'height': 40},
+        })
+    return {
+        'found': True,
+        'cardRegion': card,
+        'bodyRegion': body,
+        'rarity': rarity,
+        'unidentified': False,
+        'corrupted': corrupted,
+        'titleLines': [],
+        'guardLines': [],
+        'statusLines': ['已腐化'] if corrupted else [],
+        'affixLines': affixes,
+        'affixLineItems': [
+            {'text': line, 'region': {'x': body['x'] + 20, 'y': body['y'] + 10 + i * 28, 'width': 220, 'height': 24}}
+            for i, line in enumerate(affixes)
+        ],
+        'currencies': cur_list,
+        'currencyKeys': [c['key'] for c in cur_list],
+        'metrics': {},
+    }
+
+def run_session(preset_cfg, frames, *, max_operations=100, stop_on_mouse_move=True):
+    idx = {'n': 0}
+    cursor = [700, 360]
+    moves = []
+    clicks = []
+    events = []
+
+    def mock_analyze(_f, anchor=None, engine=None, **_kw):
+        i = min(idx['n'], len(frames) - 1)
+        idx['n'] += 1
+        return frames[i]
+
+    def set_c(x, y):
+        cursor[0], cursor[1] = x, y
+        moves.append((x, y))
+        return True
+
+    def click_fn(_h, _r):
+        clicks.append((cursor[0], cursor[1]))
+        return True
+
+    orig = mmr.analyze_mechanic_frame
+    mmr.analyze_mechanic_frame = mock_analyze
+    try:
+        sess = mmr.MapMechanicRollerSession(
+            {
+                'preset': preset_cfg,
+                'maxOperations': max_operations,
+                'stopOnMouseMove': stop_on_mouse_move,
+                'playSoundOnStop': False,
+                'operation_delay_ms': 1,
+                'afterClickDelayMs': 80,
+                'fixed_timing': {'button_hold_ms': 1, 'release_settle_ms': 1},
+            },
+            stop_event=threading.Event(),
+            engine=object(),
+            emit_fn=lambda ev, **kw: events.append((ev, kw)),
+            foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+            poe2_checker=lambda: (False, ''),
+            cursor_getter=lambda: (cursor[0], cursor[1]),
+            cursor_setter=set_c,
+            click_sender=click_fn,
+            frame_capturer=lambda rect, grabber=None: dummy,
+        )
+        sess._interruptible_sleep = lambda _s: (True, None, None)
+        res = sess.run_roll()
+        return res, moves, clicks, events, tuple(cursor)
+    finally:
+        mmr.analyze_mechanic_frame = orig
+
+# 4.2 autoTriggerOnMatch=False 时达标绝不多点一次 Body，保留 matchedScreenRegions
+res_off, moves_off, clicks_off, events_off, _ = run_session(
+    make_preset(autoTriggerOnMatch=False),
+    [make_obs(currencies=['chaos'])],
+)
+assert res_off['stopCode'] == 'matched', res_off
+assert res_off['autoTriggered'] is False, res_off
+assert clicks_off == [], f'关闭开关时绝不能点击 Body: {clicks_off}'
+assert len(res_off['matchedScreenRegions']) == 1, res_off['matchedScreenRegions']
+assert not any(ev == 'triggered' for ev, _ in events_off), events_off
+
+# 4.3 autoTriggerOnMatch=True 直接达标：精准点击 bodyRegion、不甩回停泊点、清空残框、reason 含自动点击开启
+res_on, moves_on, clicks_on, events_on, end_cursor_on = run_session(
+    make_preset(autoTriggerOnMatch=True),
+    [make_obs(currencies=['chaos'])],
+)
+assert res_on['stopCode'] == 'matched', res_on
+assert res_on['autoTriggered'] is True, res_on
+assert clicks_on == [(850, 425)], f'应精准点击 bodyRegion 中心偏上 (850, 425): {clicks_on}'
+assert end_cursor_on == (850, 425), f'点击开启后光标应留在卡片正文处，绝不甩回停泊点: {end_cursor_on}'
+assert moves_on == [(850, 425)], moves_on
+assert res_on['matchedScreenRegions'] == [], f'自动点击开启后应清空 matchedScreenRegions: {res_on}'
+assert '并已自动点击开启' in res_on['reason'], res_on['reason']
+assert any(ev == 'triggered' and kw.get('point') == {'x': 850, 'y': 425} for ev, kw in events_on), events_on
+
+# 4.4 达标触发不受 maxOperations 上限拦截（maxOperations=1：第 1 次混沌洗出目标后仍执行 Body 点击）
+res_max, _m, clicks_max, _e, _c = run_session(
+    make_preset(autoTriggerOnMatch=True),
+    [
+        make_obs(affixes=['额外包含 1 个装备物品'], currencies=['chaos']),
+        make_obs(affixes=['神圣动物生成率提高 95%'], currencies=['chaos']),
+    ],
+    max_operations=1,
+)
+assert res_max['stopCode'] == 'matched' and res_max['autoTriggered'] is True, res_max
+assert res_max['operations'] == 1, res_max
+assert len(clicks_max) == 2 and clicks_max[1] == (850, 425), clicks_max
+
+# 4.5 applyVaalOnMatch=True + autoTriggerOnMatch=True：瓦尔后仍达标 -> 用最新 bodyRegion 自动点击开启
+res_vaal_ok, _m, clicks_vaal_ok, _e, end_cursor_vaal = run_session(
+    make_preset(applyVaalOnMatch=True, autoTriggerOnMatch=True),
+    [
+        make_obs(
+            affixes=['神圣动物生成率提高 92%'],
+            currencies=['chaos', 'vaal'],
+            body={'x': 600, 'y': 340, 'width': 300, 'height': 100},
+        ),
+        # 瓦尔后增加一行并使 bodyRegion 下移变高
+        make_obs(
+            affixes=['神圣动物生成率提高 92%', '额外包含 2 个通货物品'],
+            currencies=[],
+            corrupted=True,
+            body={'x': 600, 'y': 360, 'width': 300, 'height': 120},
+            card={'x': 600, 'y': 320, 'width': 300, 'height': 160},
+        ),
+    ],
+)
+# 最新 bodyRegion: x = 100 + 600 + 150 = 850, y = 40 + 360 + 120 * 0.45 = 454
+assert res_vaal_ok['stopCode'] == 'matched' and res_vaal_ok['autoTriggered'] is True, res_vaal_ok
+assert len(clicks_vaal_ok) == 2 and clicks_vaal_ok[1] == (850, 454), clicks_vaal_ok
+assert end_cursor_vaal == (850, 454), end_cursor_vaal
+assert res_vaal_ok['matchedScreenRegions'] == [], res_vaal_ok
+assert '瓦尔宝珠' in res_vaal_ok['reason'] and '并已自动点击开启' in res_vaal_ok['reason'], res_vaal_ok['reason']
+
+# 4.6 applyVaalOnMatch=True + autoTriggerOnMatch=True：瓦尔洗砖不再达标 -> 绝不自动点击 Body
+res_vaal_brick, _m, clicks_vaal_brick, _e, _c = run_session(
+    make_preset(applyVaalOnMatch=True, autoTriggerOnMatch=True),
+    [
+        make_obs(affixes=['神圣动物生成率提高 92%'], currencies=['chaos', 'vaal']),
+        make_obs(affixes=['额外包含 1 个装备物品'], currencies=[], corrupted=True),
+    ],
+)
+assert res_vaal_brick['stopCode'] == 'matched' and res_vaal_brick['autoTriggered'] is False, res_vaal_brick
+assert len(clicks_vaal_brick) == 1, f'瓦尔洗砖后只应点过 1 次瓦尔，绝不能点击 Body: {clicks_vaal_brick}'
+assert '瓦尔腐化后词条已变更，未自动开启' in res_vaal_brick['reason'], res_vaal_brick['reason']
+
+# 4.7 applyVaalOnMatch=True + autoTriggerOnMatch=True 但缺少瓦尔宝珠 -> 安全拦截不自动开启并保留高亮框
+res_no_vaal, _m, clicks_no_vaal, _e, _c = run_session(
+    make_preset(applyVaalOnMatch=True, autoTriggerOnMatch=True),
+    [make_obs(affixes=['神圣动物生成率提高 92%'], currencies=['chaos'])],
+)
+assert res_no_vaal['stopCode'] == 'matched' and res_no_vaal['autoTriggered'] is False, res_no_vaal
+assert clicks_no_vaal == [], f'缺少瓦尔宝珠时绝不能自动开启: {clicks_no_vaal}'
+assert len(res_no_vaal['matchedScreenRegions']) == 1, res_no_vaal['matchedScreenRegions']
+assert '未找到瓦尔宝珠' in res_no_vaal['reason'] and '未自动开启' in res_no_vaal['reason'], res_no_vaal['reason']
+
+# 4.8 改造洗同时开启富豪+瓦尔+自动开启：富豪后缺少瓦尔宝珠 -> 安全拦截不自动开启并保留高亮框
+res_rv_no_vaal, _m, clicks_rv_no_vaal, _e, _c = run_session(
+    make_preset(strategy='alteration', applyRegalOnMatch=True, applyVaalOnMatch=True, autoTriggerOnMatch=True),
+    [
+        make_obs(rarity='magic', affixes=['神圣动物生成率提高 92%'], currencies=['regal', 'vaal']),
+        make_obs(rarity='rare', affixes=['神圣动物生成率提高 92%'], currencies=['chaos']),
+    ],
+)
+assert res_rv_no_vaal['stopCode'] == 'matched' and res_rv_no_vaal['autoTriggered'] is False, res_rv_no_vaal
+assert len(clicks_rv_no_vaal) == 1, clicks_rv_no_vaal
+assert len(res_rv_no_vaal['matchedScreenRegions']) == 1, res_rv_no_vaal['matchedScreenRegions']
+assert '未找到瓦尔宝珠，未自动开启' in res_rv_no_vaal['reason'], res_rv_no_vaal['reason']
+
+# 4.9 收尾刷新首帧偶发未检出卡片 -> 重试 1 帧成功定位并开启；若连续两帧均未检出则不盲点并提示
+res_retry_ok, _m, clicks_retry_ok, _e, _c = run_session(
+    make_preset(strategy='alteration', applyRegalOnMatch=True, autoTriggerOnMatch=True),
+    [
+        make_obs(rarity='magic', affixes=['神圣动物生成率提高 92%'], currencies=['regal']),
+        {'found': False, 'metrics': {}},
+        make_obs(rarity='rare', affixes=['神圣动物生成率提高 92%'], currencies=[], body={'x': 600, 'y': 350, 'width': 300, 'height': 100}),
+    ],
+)
+assert res_retry_ok['stopCode'] == 'matched' and res_retry_ok['autoTriggered'] is True, res_retry_ok
+assert len(clicks_retry_ok) == 2 and clicks_retry_ok[1] == (850, 435), clicks_retry_ok
+
+res_retry_miss, _m, clicks_retry_miss, _e, _c = run_session(
+    make_preset(strategy='alteration', applyRegalOnMatch=True, autoTriggerOnMatch=True),
+    [
+        make_obs(rarity='magic', affixes=['神圣动物生成率提高 92%'], currencies=['regal']),
+        {'found': False, 'metrics': {}},
+        {'found': False, 'metrics': {}},
+    ],
+)
+assert res_retry_miss['stopCode'] == 'matched' and res_retry_miss['autoTriggered'] is False, res_retry_miss
+assert len(clicks_retry_miss) == 1, f'未定位到卡片正文时绝不盲点: {clicks_retry_miss}'
+assert '未定位到卡片正文，未自动开启' in res_retry_miss['reason'], res_retry_miss['reason']
+
+print('PY_AUTO_TRIGGER_TESTS_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonAutoTriggerCheck], { encoding: 'utf8', timeout: 25000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_AUTO_TRIGGER_TESTS_OK')
+})

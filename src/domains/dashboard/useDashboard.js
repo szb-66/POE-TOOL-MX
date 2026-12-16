@@ -607,6 +607,19 @@ export function useDashboard({ openHelp = () => {} } = {}) {
             target.strategy = value
             mechanicRollerStore.persist()
           }
+        },
+        {
+          id: 'mechanic-auto-trigger',
+          type: 'switch',
+          label: '洗出自动开启',
+          value: Boolean(activePreset?.autoTriggerOnMatch),
+          disabled: disabled || !activePreset,
+          run: value => {
+            const target = mechanicRollerStore.activePreset
+            if (!target) return
+            target.autoTriggerOnMatch = Boolean(value)
+            mechanicRollerStore.persist()
+          }
         }
       ]
     }

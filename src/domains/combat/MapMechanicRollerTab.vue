@@ -199,7 +199,18 @@
                   <el-icon class="module-help"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </div>
-              <span class="hint">默认关闭；收尾通货仅单次点击，点击后直接按达标停机</span>
+              <div class="safety-item">
+                <el-switch
+                  v-model="activePreset.autoTriggerOnMatch"
+                  :disabled="store.running"
+                  @change="store.persist()"
+                />
+                <span class="safety-label">洗出后自动开启</span>
+                <el-tooltip content="开启后，洗出目标词缀（若同时开启补富豪/补瓦尔则先完成收尾且词缀仍达标）后自动左键点击卡片正文（Body）区域直接开启保险箱或激活玩法。" placement="top">
+                  <el-icon class="module-help"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </div>
+              <span class="hint">默认关闭；收尾通货仅单次点击，开启自动开启会在最终确认达标后左键点击正文直接触发</span>
             </div>
           </el-form-item>
 
@@ -705,7 +716,9 @@
                   ? `达标收尾 · 点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
                   : store.lastDecision.action === 'click'
                     ? `点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
-                    : (store.lastDecision.stopCode === 'matched' ? '达标停止' : '停止')
+                    : (store.lastDecision.stopCode === 'matched'
+                      ? (store.lastDecision.autoTriggerBody ? '达标自动开启' : '达标停止')
+                      : '停止')
               }}
             </el-tag>
             <el-tag v-if="store.lastDecision.matchedGroupName" size="small" type="success" effect="plain">

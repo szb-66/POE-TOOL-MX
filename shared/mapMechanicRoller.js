@@ -199,6 +199,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
       smartAugment: true,
       applyRegalOnMatch: false,
       applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
       targetGroups: [
         {
           id: 'group-harvest-high-spawn',
@@ -249,6 +250,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
       smartAugment: true,
       applyRegalOnMatch: false,
       applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
       targetGroups: [
         {
           id: 'group-box-extra',
@@ -410,6 +412,7 @@ export function normalizeMechanicPreset(raw = {}, index = 0) {
     smartAugment: raw?.smartAugment === undefined ? true : Boolean(raw.smartAugment),
     applyRegalOnMatch: Boolean(raw?.applyRegalOnMatch),
     applyVaalOnMatch: Boolean(raw?.applyVaalOnMatch),
+    autoTriggerOnMatch: Boolean(raw?.autoTriggerOnMatch),
     targetGroups,
     blacklist
   }
@@ -1606,6 +1609,7 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
   const smartAugment = preset?.smartAugment !== false
   const applyRegalOnMatch = Boolean(preset?.applyRegalOnMatch)
   const applyVaalOnMatch = Boolean(preset?.applyVaalOnMatch)
+  const autoTriggerOnMatch = Boolean(preset?.autoTriggerOnMatch)
   const evaluation = evaluateMechanicAffixes(affixLines, preset, { rarity, unidentified: false })
 
   const matchedBase = () => ({
@@ -1613,16 +1617,22 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
     matchedGroupName: evaluation.matchedGroupName,
     matchedTargets: evaluation.matchedTargets,
     matchedGroups: evaluation.matchedGroups,
+    autoTriggerOnMatch,
     evaluation
   })
 
   const buildMatchedStop = (missingNotes = []) => {
+    const notes = missingNotes.filter(Boolean)
     const baseReason = formatMatchedReason(evaluation)
-    const noteSuffix = missingNotes.length ? `（已按达标停止：${missingNotes.join('、')}）` : ''
+    const noteSuffix = notes.length
+      ? `（已按达标停止：${notes.join('、')}${autoTriggerOnMatch ? '，未自动开启' : ''}）`
+      : ''
     return {
       action: 'stop',
       stop: true,
       stopCode: 'matched',
+      autoTriggerBody: autoTriggerOnMatch && notes.length === 0,
+      missingPostMatchNotes: notes,
       reason: `${baseReason}${noteSuffix}`,
       ...matchedBase()
     }
@@ -1640,6 +1650,8 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
           postMatchAction: true,
           stopAfterClick: !applyVaalOnMatch,
           nextPostMatchCurrency: applyVaalOnMatch ? 'vaal' : '',
+          autoTriggerBody: autoTriggerOnMatch,
+          missingPostMatchNotes: [],
           currency: 'regal',
           currencyName: MECHANIC_CURRENCY_LABELS.regal,
           target: currencyMap.get('regal'),
@@ -1662,6 +1674,8 @@ export function decideMechanicNextAction(observation = {}, preset = {}) {
           postMatchAction: true,
           stopAfterClick: true,
           nextPostMatchCurrency: '',
+          autoTriggerBody: autoTriggerOnMatch && missingNotes.length === 0,
+          missingPostMatchNotes: [...missingNotes],
           currency: 'vaal',
           currencyName: MECHANIC_CURRENCY_LABELS.vaal,
           target: currencyMap.get('vaal'),

@@ -111,6 +111,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       smartAugment: true,
       applyRegalOnMatch: false,
       applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
       targetGroups: [
         {
           id: `group-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,

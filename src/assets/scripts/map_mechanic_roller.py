@@ -140,6 +140,59 @@ def compute_safe_park_point(
     return int(park_x), int(park_y)
 
 
+def compute_body_trigger_point(
+    obs: dict[str, Any] | None,
+    window_bounds: dict[str, int] | None,
+) -> tuple[int, int] | None:
+    """计算点击触发地图玩法的卡片正文（Body）屏幕物理坐标，精准落在正文区域内避开顶栏与底部通货栏。"""
+    if not isinstance(obs, dict) or not window_bounds:
+        return None
+    try:
+        win_l = int(window_bounds["left"])
+        win_t = int(window_bounds["top"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    br = obs.get("bodyRegion")
+    if isinstance(br, dict):
+        try:
+            bx = int(br["x"])
+            by = int(br["y"])
+            bw = int(br["width"])
+            bh = int(br["height"])
+            if bw > 0 and bh > 0:
+                rel_x = bx + bw * 0.5
+                margin = min(4.0, bh / 2.0)
+                rel_y = max(by + margin, min(by + bh - margin, by + bh * 0.45))
+                return int(round(win_l + rel_x)), int(round(win_t + rel_y))
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    cr = obs.get("cardRegion")
+    if isinstance(cr, dict):
+        try:
+            cx = int(cr["x"])
+            cy = int(cr["y"])
+            cw = int(cr["width"])
+            ch = int(cr["height"])
+            if cw > 0 and ch > 0:
+                rel_x = cx + cw * 0.5
+                rel_y = cy + ch * 0.58
+                return int(round(win_l + rel_x)), int(round(win_t + rel_y))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return None
+
+
+def _append_auto_trigger_note(reason: str) -> str:
+    base = str(reason or "已洗出目标词条").rstrip()
+    for suffix in ("并停止", "后停止"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return f"{base}，并已自动点击开启"
+
+
 def _is_cursor_near_card_or_tray(
     cursor: tuple[int, int] | None,
     card_region: dict[str, int] | None,
@@ -333,6 +386,8 @@ def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
         "missingCurrency": decision.get("missingCurrency") or "",
         "postMatchAction": bool(decision.get("postMatchAction")),
         "stopAfterClick": bool(decision.get("stopAfterClick")),
+        "autoTriggerOnMatch": bool(decision.get("autoTriggerOnMatch")),
+        "autoTriggerBody": bool(decision.get("autoTriggerBody")),
         "currency": decision.get("currency") or "",
         "currencyName": decision.get("currencyName") or "",
         "reason": decision.get("reason") or "",
@@ -368,6 +423,7 @@ def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
             for item in (obs.get("currencies") or [])
         ],
         "cardRegion": obs.get("cardRegion"),
+        "bodyRegion": obs.get("bodyRegion"),
         "metrics": obs.get("metrics") or {},
     }
 
@@ -640,6 +696,149 @@ class MapMechanicRollerSession:
             "currencyKeys": [item["key"] for item in icons],
         }
 
+    def _execute_auto_trigger_body(
+        self,
+        obs: dict[str, Any] | None,
+        window_bounds: dict[str, int] | None,
+    ) -> tuple[bool, dict[str, int] | None, str | None, str | None]:
+        """在完整安全守卫下左键点击卡片 Body 区域触发玩法，点击后保留光标在正文位置不回移停泊点。"""
+        point = compute_body_trigger_point(obs, window_bounds)
+        if point is None:
+            return False, None, "no_region", "未定位到卡片正文，未自动开启"
+        if self.stop_event.is_set():
+            return False, None, "user_stopped", "已手动停止"
+        if self._user_moved_mouse():
+            return False, None, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+        ok, _live_bounds, code, msg = self._check_environment()
+        if not ok:
+            return False, None, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+
+        trigger_abs_x, trigger_abs_y = point
+        self._move_cursor_programmatically(trigger_abs_x, trigger_abs_y)
+        time.sleep(self.operation_delay_sec)
+        if self.stop_event.is_set():
+            return False, None, "user_stopped", "已手动停止"
+        if self._user_moved_mouse():
+            return False, None, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+        ok, _live_bounds, code, msg = self._check_environment()
+        if not ok:
+            return False, None, code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
+
+        self.click_sender(self.button_hold_sec, self.release_settle_sec)
+        point_dict = {"x": trigger_abs_x, "y": trigger_abs_y}
+        self.emit("triggered", point=point_dict, operations=self.operations)
+        return True, point_dict, None, None
+
+    def _refresh_post_match_state(
+        self,
+        *,
+        tracked_card_region: dict[str, int] | None,
+        anchor: tuple[float, float] | None,
+        engine: Any,
+        grabber=None,
+        retry_on_not_found: bool = False,
+    ) -> dict[str, Any]:
+        """达标收尾通货（富豪/瓦尔）点击完成后，等待画面刷新并重定位卡片与最终命中词缀评估。"""
+        attempts = 2 if retry_on_not_found else 1
+        last_bounds: dict[str, int] | None = None
+        for attempt in range(attempts):
+            slept_ok, s_code, s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
+            if not slept_ok:
+                return {
+                    "interrupted": True,
+                    "stopCode": s_code or "user_stopped",
+                    "stopReason": s_msg or "已停止",
+                    "found": False,
+                    "satisfied": False,
+                    "regions": [],
+                    "cardScreen": None,
+                    "bounds": last_bounds,
+                    "rawObs": None,
+                    "compactObs": None,
+                }
+            ok, post_bounds, code, msg = self._check_environment()
+            if not ok or not post_bounds:
+                return {
+                    "interrupted": True,
+                    "stopCode": code or "focus_lost",
+                    "stopReason": msg or "游戏窗口失去焦点，已自动停止",
+                    "found": False,
+                    "satisfied": False,
+                    "regions": [],
+                    "cardScreen": None,
+                    "bounds": last_bounds,
+                    "rawObs": None,
+                    "compactObs": None,
+                }
+            last_bounds = dict(post_bounds)
+            use_roi_region = tracked_card_region if attempt == 0 else None
+            post_frame, post_offset, post_full_size, used_roi = self._capture_tracked_or_full(
+                post_bounds, use_roi_region, grabber=grabber
+            )
+            post_obs = _call_analyze_frame(
+                post_frame,
+                anchor=anchor if attempt == 0 else None,
+                engine=engine,
+                include_title_ocr=False,
+                fast_skip_body_ocr=False,
+                roi_offset=post_offset,
+                full_frame_size=post_full_size,
+                hint_icon_size=None,
+            )
+            if not post_obs.get("found") and used_roi:
+                post_frame = self._capture_window_frame(post_bounds, grabber=grabber)
+                post_obs = _call_analyze_frame(
+                    post_frame,
+                    anchor=anchor,
+                    engine=engine,
+                    include_title_ocr=False,
+                    fast_skip_body_ocr=False,
+                    roi_offset=(0, 0),
+                    full_frame_size=None,
+                    hint_icon_size=None,
+                )
+            if post_obs.get("found"):
+                compact_obs = _compact_observation_for_event(post_obs)
+                final_eval = evaluate_affix_rules(
+                    list(post_obs.get("affixLines") or []),
+                    self.preset,
+                    rarity=str(post_obs.get("rarity") or "rare"),
+                    unidentified=bool(post_obs.get("unidentified")),
+                    affix_line_items=post_obs.get("affixLineItems"),
+                )
+                card_screen = _to_screen_rect(post_obs.get("cardRegion"), post_bounds)
+                satisfied = bool(final_eval.get("satisfied"))
+                # 瓦尔腐化改变了卡片导致不再匹配原规则时不画错位框，仅保留顶部完成横幅
+                regions = (
+                    _to_screen_regions(final_eval.get("matchedRegions") or [], post_bounds)
+                    if satisfied
+                    else []
+                )
+                return {
+                    "interrupted": False,
+                    "stopCode": None,
+                    "stopReason": None,
+                    "found": True,
+                    "satisfied": satisfied,
+                    "regions": regions,
+                    "cardScreen": card_screen,
+                    "bounds": dict(post_bounds),
+                    "rawObs": post_obs,
+                    "compactObs": compact_obs,
+                }
+        return {
+            "interrupted": False,
+            "stopCode": None,
+            "stopReason": None,
+            "found": False,
+            "satisfied": False,
+            "regions": [],
+            "cardScreen": None,
+            "bounds": last_bounds,
+            "rawObs": None,
+            "compactObs": None,
+        }
+
     def _refresh_post_match_highlights(
         self,
         *,
@@ -648,54 +847,15 @@ class MapMechanicRollerSession:
         engine: Any,
         grabber=None,
     ) -> tuple[list[dict[str, Any]], dict[str, int] | None, dict[str, int] | None, dict[str, Any] | None]:
-        """达标收尾通货（富豪/瓦尔）点击完成后，等待画面刷新并重定位最终命中词缀坐标。"""
-        slept_ok, _s_code, _s_msg = self._interruptible_sleep(self.after_click_delay_ms / 1000.0)
-        if not slept_ok:
-            return [], None, None, None
-        ok, post_bounds, _code, _msg = self._check_environment()
-        if not ok or not post_bounds:
-            return [], None, None, None
-        post_frame, post_offset, post_full_size, used_roi = self._capture_tracked_or_full(
-            post_bounds, tracked_card_region, grabber=grabber
-        )
-        post_obs = _call_analyze_frame(
-            post_frame,
+        """兼容旧调用签名：返回刷新后的高亮框、卡片区域、窗口范围与精简观测。"""
+        state = self._refresh_post_match_state(
+            tracked_card_region=tracked_card_region,
             anchor=anchor,
             engine=engine,
-            include_title_ocr=False,
-            fast_skip_body_ocr=False,
-            roi_offset=post_offset,
-            full_frame_size=post_full_size,
-            hint_icon_size=None,
+            grabber=grabber,
+            retry_on_not_found=False,
         )
-        if not post_obs.get("found") and used_roi:
-            post_frame = self._capture_window_frame(post_bounds, grabber=grabber)
-            post_obs = _call_analyze_frame(
-                post_frame,
-                anchor=anchor,
-                engine=engine,
-                include_title_ocr=False,
-                fast_skip_body_ocr=False,
-                roi_offset=(0, 0),
-                full_frame_size=None,
-                hint_icon_size=None,
-            )
-        if not post_obs.get("found"):
-            return [], None, dict(post_bounds), None
-        compact_obs = _compact_observation_for_event(post_obs)
-        final_eval = evaluate_affix_rules(
-            list(post_obs.get("affixLines") or []),
-            self.preset,
-            rarity=str(post_obs.get("rarity") or "rare"),
-            unidentified=bool(post_obs.get("unidentified")),
-            affix_line_items=post_obs.get("affixLineItems"),
-        )
-        card_screen = _to_screen_rect(post_obs.get("cardRegion"), post_bounds)
-        if final_eval.get("satisfied"):
-            regions = _to_screen_regions(final_eval.get("matchedRegions") or [], post_bounds)
-            return regions, card_screen, dict(post_bounds), compact_obs
-        # 瓦尔腐化改变了卡片导致不再匹配原规则时不画错位框，仅保留顶部完成横幅
-        return [], card_screen, dict(post_bounds), compact_obs
+        return state["regions"], state["cardScreen"], state["bounds"], state["compactObs"]
 
     def run_probe(self) -> dict[str, Any]:
         """单次识别当前鼠标附近卡片并回显结果（绝不产生鼠标点击）。"""
@@ -752,6 +912,9 @@ class MapMechanicRollerSession:
         matched_screen_regions: list[dict[str, Any]] = []
         card_screen_region: dict[str, int] | None = None
         last_window_bounds: dict[str, int] | None = None
+        auto_triggered = False
+        triggered_point: dict[str, int] | None = None
+        auto_trigger_enabled = bool(self.preset.get("autoTriggerOnMatch", False))
         stop_code = "user_stopped"
         stop_reason = "已停止"
 
@@ -939,6 +1102,21 @@ class MapMechanicRollerSession:
                             last_window_bounds = dict(bounds)
                             card_screen_region = _to_screen_rect(cr, bounds)
                             matched_screen_regions = _to_screen_regions(decision.get("matchedRegions") or [], bounds)
+                            missing_notes = list(decision.get("missingPostMatchNotes") or [])
+                            if auto_trigger_enabled and not missing_notes:
+                                ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(obs, bounds)
+                                if ok_trig:
+                                    auto_triggered = True
+                                    triggered_point = trig_pt
+                                    matched_screen_regions = []
+                                    stop_reason = _append_auto_trigger_note(stop_reason)
+                                else:
+                                    note = (
+                                        abort_msg
+                                        if abort_msg and "未自动开启" in abort_msg
+                                        else f"{abort_msg or '已取消'}，未自动开启"
+                                    )
+                                    stop_reason = f"{stop_reason}（{note}）"
                         break
 
                     if decision.get("action") != "click" or not decision.get("target"):
@@ -996,7 +1174,7 @@ class MapMechanicRollerSession:
                         parkPoint={"x": park_x, "y": park_y},
                     )
 
-                    # 2b. 达标后收尾通货（富豪/瓦尔）单次点击语义：完成后刷新最终画面高亮坐标并直接按 matched 停机
+                    # 2b. 达标后收尾通货（富豪/瓦尔）单次点击语义：完成后刷新最终画面高亮坐标，必要时再安全自动点击 Body 开启
                     if is_post_match:
                         next_finisher = str(decision.get("nextPostMatchCurrency") or "").strip().lower()
                         done_reason = str(
@@ -1004,22 +1182,81 @@ class MapMechanicRollerSession:
                             or decision.get("reason")
                             or "已洗出目标词条并完成收尾"
                         )
-                        if decision.get("stopAfterClick", True) or not next_finisher:
+                        missing_notes = list(decision.get("missingPostMatchNotes") or [])
+
+                        def _finalize_post_match(
+                            base_done_reason: str,
+                            *,
+                            used_vaal: bool,
+                            allow_trigger: bool,
+                            fallback_card_region: dict[str, int] | None,
+                            fallback_win_bounds: dict[str, int],
+                        ) -> None:
+                            nonlocal stop_code, stop_reason, matched_screen_regions
+                            nonlocal card_screen_region, last_window_bounds, last_observation
+                            nonlocal auto_triggered, triggered_point
                             stop_code = "matched"
-                            stop_reason = done_reason
-                            refreshed_regions, refreshed_card, refreshed_bounds, refreshed_obs = (
-                                self._refresh_post_match_highlights(
-                                    tracked_card_region=tracked_card_region,
-                                    anchor=anchor,
-                                    engine=engine,
-                                    grabber=grabber,
-                                )
+                            refresh = self._refresh_post_match_state(
+                                tracked_card_region=tracked_card_region,
+                                anchor=anchor,
+                                engine=engine,
+                                grabber=grabber,
+                                retry_on_not_found=allow_trigger,
                             )
-                            matched_screen_regions = refreshed_regions
-                            card_screen_region = refreshed_card or _to_screen_rect(cr, bounds)
-                            last_window_bounds = refreshed_bounds or dict(bounds)
-                            if refreshed_obs is not None:
-                                last_observation = refreshed_obs
+                            card_screen_region = refresh["cardScreen"] or _to_screen_rect(
+                                fallback_card_region, fallback_win_bounds
+                            )
+                            last_window_bounds = refresh["bounds"] or dict(fallback_win_bounds)
+                            if refresh["compactObs"] is not None:
+                                last_observation = refresh["compactObs"]
+                            matched_screen_regions = refresh["regions"]
+                            stop_reason = base_done_reason
+
+                            if not allow_trigger:
+                                if auto_trigger_enabled and missing_notes and "未自动开启" not in stop_reason:
+                                    stop_reason = f"{stop_reason}（未自动开启）"
+                                return
+
+                            if refresh["interrupted"]:
+                                matched_screen_regions = []
+                                stop_reason = f"{base_done_reason}（{refresh['stopReason']}，未自动开启）"
+                                return
+                            if not refresh["found"]:
+                                matched_screen_regions = []
+                                stop_reason = f"{base_done_reason}（未定位到卡片正文，未自动开启）"
+                                return
+                            if not refresh["satisfied"]:
+                                matched_screen_regions = []
+                                if used_vaal:
+                                    stop_reason = f"{base_done_reason}（瓦尔腐化后词条已变更，未自动开启）"
+                                else:
+                                    stop_reason = f"{base_done_reason}（收尾后词条已变更，未自动开启）"
+                                return
+
+                            ok_trig, trig_pt, _abort_code, abort_msg = self._execute_auto_trigger_body(
+                                refresh["rawObs"], last_window_bounds
+                            )
+                            if ok_trig:
+                                auto_triggered = True
+                                triggered_point = trig_pt
+                                matched_screen_regions = []
+                                stop_reason = _append_auto_trigger_note(base_done_reason)
+                            else:
+                                note = (
+                                    abort_msg
+                                    if abort_msg and "未自动开启" in abort_msg
+                                    else f"{abort_msg or '已取消'}，未自动开启"
+                                )
+                                stop_reason = f"{base_done_reason}（{note}）"
+
+                        if decision.get("stopAfterClick", True) or not next_finisher:
+                            _finalize_post_match(
+                                done_reason,
+                                used_vaal=str(decision.get("currency") or "").strip().lower() == "vaal",
+                                allow_trigger=auto_trigger_enabled and not missing_notes,
+                                fallback_card_region=cr,
+                                fallback_win_bounds=bounds,
+                            )
                             break
 
                         # 改造洗同时开启「达标后补富豪」+「达标后补瓦尔」：等待富豪生效后仅补点一次瓦尔即停机
@@ -1085,24 +1322,21 @@ class MapMechanicRollerSession:
                                 point={"x": fin_x, "y": fin_y},
                                 parkPoint={"x": fin_park_x, "y": fin_park_y},
                             )
-                            stop_code = "matched"
-                            stop_reason = f"{done_reason.removesuffix('并停止')}，并已使用{fin_name}腐化后停止"
-                            refreshed_regions, refreshed_card, refreshed_bounds, refreshed_obs = (
-                                self._refresh_post_match_highlights(
-                                    tracked_card_region=tracked_card_region,
-                                    anchor=anchor,
-                                    engine=engine,
-                                    grabber=grabber,
-                                )
+                            done_vaal_reason = f"{done_reason.removesuffix('并停止')}，并已使用{fin_name}腐化后停止"
+                            _finalize_post_match(
+                                done_vaal_reason,
+                                used_vaal=next_finisher == "vaal",
+                                allow_trigger=auto_trigger_enabled,
+                                fallback_card_region=tracked_card_region or cr,
+                                fallback_win_bounds=bounds,
                             )
-                            matched_screen_regions = refreshed_regions
-                            card_screen_region = refreshed_card or _to_screen_rect(tracked_card_region or cr, bounds)
-                            last_window_bounds = refreshed_bounds or dict(bounds)
-                            if refreshed_obs is not None:
-                                last_observation = refreshed_obs
                         else:
                             stop_code = "matched"
-                            stop_reason = f"{done_reason}（未找到瓦尔宝珠）"
+                            stop_reason = (
+                                f"{done_reason}（未找到瓦尔宝珠，未自动开启）"
+                                if auto_trigger_enabled
+                                else f"{done_reason}（未找到瓦尔宝珠）"
+                            )
                             if next_obs.get("found"):
                                 fin_eval = evaluate_affix_rules(
                                     list(next_obs.get("affixLines") or []),
@@ -1152,6 +1386,8 @@ class MapMechanicRollerSession:
             windowBounds=last_window_bounds,
             cardScreenRegion=card_screen_region,
             matchedScreenRegions=matched_screen_regions if stop_code == "matched" else [],
+            autoTriggered=auto_triggered,
+            triggeredPoint=triggered_point,
         )
         return {
             "success": stop_code in ("matched", "user_stopped"),
@@ -1162,6 +1398,8 @@ class MapMechanicRollerSession:
             "windowBounds": last_window_bounds,
             "cardScreenRegion": card_screen_region,
             "matchedScreenRegions": matched_screen_regions if stop_code == "matched" else [],
+            "autoTriggered": auto_triggered,
+            "triggeredPoint": triggered_point,
         }
 
 
