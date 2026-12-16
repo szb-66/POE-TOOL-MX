@@ -58,12 +58,14 @@ export class MapTrackerService {
     server = null,
     now = () => Date.now(),
     trace = null,
+    onFeatureUsed = null,
     activePersistIntervalMs = ACTIVE_RUN_PERSIST_INTERVAL_MS
   } = {}) {
     this.repository = repository
     this.clientEvents = clientEvents
     this.priceAdapter = priceAdapter || createMapTrackerPriceAdapter({ server })
     this.now = now
+    this.onFeatureUsed = typeof onFeatureUsed === 'function' ? onFeatureUsed : null
     this.activePersistIntervalMs = Math.max(0, Number(activePersistIntervalMs) || 0)
     this.settings = normalizeMapTrackerSettings()
     this.machine = null
@@ -406,7 +408,10 @@ export class MapTrackerService {
 
   async processEvent(event, at) {
     if (!this.machine) return
-    this.machine.handleEvent(event, at)
+    const transition = this.machine.handleEvent(event, at)
+    if (transition?.action === 'started' && !event?.recovered) {
+      try { this.onFeatureUsed?.() } catch { /* ignore telemetry failure */ }
+    }
     this.invalidateSummary()
     await this.persistCurrentTransition({ forceActiveWrite: true })
     this.publish()

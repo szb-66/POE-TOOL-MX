@@ -1,6 +1,11 @@
 import { ipcMain } from 'electron'
 
-export function registerPuzzleHandlers(service) {
+export function registerPuzzleHandlers(service, { featureUsage = null } = {}) {
+  const recordLegacyLeagueUsage = (result) => {
+    if (result?.success === false) return result
+    try { featureUsage?.record?.({ featureId: 'legacy_league' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }
   ipcMain.handle('puzzle-pick-inventory-region', () => service.pickInventoryRegion())
   ipcMain.handle('puzzle-pick-atlas-region', () => service.pickAtlasRegion())
   ipcMain.handle('puzzle-pick-inventory-tab-point', (_event, page) => service.pickInventoryTabPoint(page))
@@ -10,9 +15,9 @@ export function registerPuzzleHandlers(service) {
   ipcMain.handle('puzzle-calibration-save', (_event, payload) => service.saveCalibration(payload || []))
   ipcMain.handle('puzzle-calibration-remove', (_event, id) => service.removeCalibration(id))
   ipcMain.handle('puzzle-calibration-reset', () => service.resetCalibration())
-  ipcMain.handle('puzzle-analyze', (_event, payload) => service.analyze(payload || {}))
-  ipcMain.handle('puzzle-probe-border-mods', (_event, payload) => service.probeBorderMods(payload || {}))
-  ipcMain.handle('puzzle-auto-placement-start', (_event, payload) => service.startAutoPlacement(payload || {}))
+  ipcMain.handle('puzzle-analyze', async (_event, payload) => recordLegacyLeagueUsage(await service.analyze(payload || {})))
+  ipcMain.handle('puzzle-probe-border-mods', async (_event, payload) => recordLegacyLeagueUsage(await service.probeBorderMods(payload || {})))
+  ipcMain.handle('puzzle-auto-placement-start', async (_event, payload) => recordLegacyLeagueUsage(await service.startAutoPlacement(payload || {})))
   ipcMain.handle('puzzle-auto-placement-stop', (_event, reason) => service.stopAutoPlacement(reason))
   ipcMain.handle('puzzle-stop-all', (_event, reason) => service.emergencyStop(reason || 'module-disabled'))
   ipcMain.handle('puzzle-auto-placement-status', () => service.getAutoPlacementStatus())

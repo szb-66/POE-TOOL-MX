@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { electronApi } from '../../api/electron.js'
 import { readPersistentTab, writePersistentTab } from '../../utils/tabPersistence.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from '../../utils/diagnostics.js'
+import { recordFeatureUsage } from '../../utils/featureUsage.js'
 import { affixDiffSignature } from './displayFormat.js'
 
 export const CRAFT_TABS = Object.freeze([
@@ -304,6 +305,7 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
       highlightDiff: false
     })
     await loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
+    recordFeatureUsage('craft_planner', { throttleMs: 30_000 })
     return view
   }
 
@@ -326,6 +328,7 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
       highlightDiff: false
     })
     await loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
+    recordFeatureUsage('craft_planner', { throttleMs: 30_000 })
     return { view, diagnostics }
   }
 
@@ -342,6 +345,7 @@ export const useCraftingStore = defineStore('crafting-simulator', () => {
       const prevIlvl = session.value?.itemLevel
       const view = await fn(sessionId.value)
       assignView(view)
+      if (view) recordFeatureUsage('craft_planner', { throttleMs: 30_000 })
       if (view && prevIlvl !== view.itemLevel) {
         void loadCatalog({ baseId: view.baseId, itemLevel: view.itemLevel })
       }

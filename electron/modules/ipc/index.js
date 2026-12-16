@@ -45,7 +45,7 @@ export function registerIpcHandlers(dependencies) {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
     poeCnAccount, stashPickup, junfeng, faustus, sanctum, analysisRules,
     interfaceDetection, automationLock, puzzle, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
-    applicationUpdate, feedback, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
+    applicationUpdate, feedback, featureUsage, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
 
   registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics })
@@ -64,15 +64,17 @@ export function registerIpcHandlers(dependencies) {
       if (key === 'priceCheck') priceCheck?.beginHotkeyCapture?.()
     }
   })
-  registerBagHandlers(python, window, fileWatcher, { interfaceDetection, automationLock, loadingFeedback, mapTracker, localizationRuntime: dependencies.localizationRuntime, templateDir: dependencies.templateDir })
+  registerBagHandlers(python, window, fileWatcher, { interfaceDetection, automationLock, loadingFeedback, mapTracker, localizationRuntime: dependencies.localizationRuntime, templateDir: dependencies.templateDir, featureUsage })
   registerCombatHandlers(python, window, fileWatcher, {
     clientEvents,
     automationLock,
     mechanicFeedbackOverlay,
-    elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null
+    elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
+    featureUsage
   })
   const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum, getMainWindow })
-  if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop })
+  if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage })
+  if (faustus && featureUsage) faustus.featureUsage = featureUsage
   if (faustus) registerFaustusHandlers(faustus, window, getMainWindow)
   registerConfigTransferHandlers({ getMainWindow })
   registerConfigurationGuideHandlers(window, { windowActivation })
@@ -84,24 +86,25 @@ export function registerIpcHandlers(dependencies) {
     diagnosticProviders: dependencies.diagnosticProviders,
     pythonLogBuffer: dependencies.pythonLogBuffer,
     session: dependencies.session,
-    userDataPath: dependencies.userDataPath
+    userDataPath: dependencies.userDataPath,
+    featureUsage
   })
   feedback?.setDiagnosticsBuilder?.(system?.buildSnapshot)
   registerFeedbackHandlers(feedback, { buildDiagnostics: system?.buildSnapshot, diagnostics, getMainWindow })
   if (applicationUpdate) registerApplicationUpdateHandlers(applicationUpdate, getMainWindow)
   if (crafting) registerCraftingHandlers(crafting)
-  if (chaosRecipe) registerChaosRecipeHandlers(chaosRecipe, window, { interfaceDetection, automationLock })
-  if (priceCheck) registerPriceCheckHandlers(priceCheck, { feedback, buildDiagnostics: system?.buildSnapshot })
+  if (chaosRecipe) registerChaosRecipeHandlers(chaosRecipe, window, { interfaceDetection, automationLock, featureUsage })
+  if (priceCheck) registerPriceCheckHandlers(priceCheck, { feedback, buildDiagnostics: system?.buildSnapshot, featureUsage })
   if (clientEvents) registerClientEventsHandlers(clientEvents)
   if (mapTracker) registerMapTrackerHandlers(mapTracker, { getMainWindow, overlay: mapTrackerOverlay, windowApi: window })
   if (poeCnAccount) registerPoeCnAccountHandlers(poeCnAccount, window)
-  if (dependencies.pobExport) registerPobExportHandlers(dependencies.pobExport)
-  if (dependencies.pobLauncher) registerPobLauncherHandlers(dependencies.pobLauncher, getMainWindow)
-  if (dependencies.pobAdvisor) registerPobAdvisorHandlers(dependencies.pobAdvisor, getMainWindow)
-  if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection })
-  if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection })
-  if (puzzle) registerPuzzleHandlers(puzzle)
-  if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow })
+  if (dependencies.pobExport) registerPobExportHandlers(dependencies.pobExport, { featureUsage })
+  if (dependencies.pobLauncher) registerPobLauncherHandlers(dependencies.pobLauncher, getMainWindow, { featureUsage })
+  if (dependencies.pobAdvisor) registerPobAdvisorHandlers(dependencies.pobAdvisor, getMainWindow, { featureUsage })
+  if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection, featureUsage })
+  if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection, featureUsage })
+  if (puzzle) registerPuzzleHandlers(puzzle, { featureUsage })
+  if (dependencies.stashValuation) registerStashValuationHandlers(dependencies.stashValuation, { getMainWindow, featureUsage })
   if (dependencies.valuableBases) registerValuableBasesHandlers(dependencies.valuableBases, { getMainWindow })
   return { system }
 }

@@ -110,6 +110,7 @@ export class DailyUsageService {
     dateStore = new DailyUsageDateStore({ userDataPath, config }),
     platform = process.platform,
     arch = process.arch,
+    getServerMode = null,
     fetchImpl = globalThis.fetch,
     now = () => Date.now(),
     scheduler = globalThis,
@@ -129,6 +130,7 @@ export class DailyUsageService {
       ? requestTimeoutMs
       : DEFAULT_REQUEST_TIMEOUT_MS
     this.timers = timers
+    this.getServerMode = typeof getServerMode === 'function' ? getServerMode : null
     this.payload = Object.freeze({
       app_version: String(appVersion || ''),
       platform: String(platform || ''),
@@ -283,6 +285,19 @@ export class DailyUsageService {
     return { serverDate: await extractServerDate(response) }
   }
 
+  buildPayload() {
+    if (typeof this.getServerMode !== 'function') return this.payload
+    try {
+      const serverMode = String(this.getServerMode() || '').trim().toLowerCase()
+      if (serverMode === 'cn' || serverMode === 'international') {
+        return { ...this.payload, server_mode: serverMode }
+      }
+    } catch {
+      // 忽略区服读取异常，回退默认载荷
+    }
+    return this.payload
+  }
+
   send(session, signal) {
     return this.fetch(
       feedbackApiUrl(this.config, '/usage'),
@@ -294,7 +309,7 @@ export class DailyUsageService {
           Authorization: `Bearer ${session.accessToken}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(this.payload)
+        body: JSON.stringify(this.buildPayload())
       }
     )
   }

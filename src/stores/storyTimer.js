@@ -2,6 +2,7 @@ import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
+import { recordFeatureUsage } from '@/utils/featureUsage'
 import {
   STORY_TIMER_PAUSE_REASON,
   STORY_TIMER_PAGE_ACTION,
@@ -144,6 +145,7 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     displayNow.value = runningSince.value
     persist()
     startTicker()
+    recordFeatureUsage('story_guide', { throttleMs: 30_000 })
     return { success: true }
   }
 
@@ -184,6 +186,7 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
       pauseReason.value = STORY_TIMER_PAUSE_REASON.background
       runningSince.value = null
       persist()
+      recordFeatureUsage('story_guide', { throttleMs: 30_000 })
       return { success: true, running: false, queued: true, reason: 'game-background' }
     }
     return { ...start(preset), running: status.value === STORY_TIMER_STATUS.running }

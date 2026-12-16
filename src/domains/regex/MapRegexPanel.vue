@@ -104,6 +104,7 @@ import { useRegexPresetStore } from './regexPresetStore.js'
 import { createDefaultMapRegexConfig, filterMapRegexAffixes, generateMapRegex, mapRegexLocalizationTexts, MAP_PRICE_CURRENCIES, MAP_RARITY_OPTIONS, MAP_REGEX_AFFIXES, MAP_REGEX_STATS, validateMapPriceRange } from './mapRegex.js'
 import { catalogDisplayText, useLocalizedCatalog } from '../../utils/localizedCatalog.js'
 import { currentServer } from '../../utils/serverContext.js'
+import { recordFeatureUsage } from '../../utils/featureUsage.js'
 import { localizedResultState } from './localizedRegex.js'
 
 const ModeButtons = defineComponent({
@@ -164,7 +165,11 @@ function removeAffix(id) {
 }
 async function copy() {
   if (!result.value.regex) return
-  try { await electronApi.clipboard.writeText(result.value.regex); ElMessage.success('地图正则已复制') }
+  try {
+    await electronApi.clipboard.writeText(result.value.regex)
+    recordFeatureUsage('regex_generator', { throttleMs: 10_000 })
+    ElMessage.success('地图正则已复制')
+  }
   catch (error) { ElMessage.error(`复制失败：${error?.message || '无法访问剪贴板'}`) }
 }
 async function reset() {

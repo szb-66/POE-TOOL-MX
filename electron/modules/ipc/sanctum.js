@@ -1,6 +1,16 @@
 import { ipcMain } from 'electron'
 
-export function registerSanctumHandlers(service, { getMainWindow, emergencyStop }) {
+const SANCTUM_USAGE_ACTIONS = new Set([
+  'startLive',
+  'rescan',
+  'rescanRoom',
+  'rescanEffects',
+  'readRunPanel',
+  'saveStrategy',
+  'setMarks'
+])
+
+export function registerSanctumHandlers(service, { getMainWindow, emergencyStop, featureUsage = null }) {
   const send = state => {
     const window = getMainWindow()
     if (window && !window.isDestroyed()) window.webContents.send('sanctum:state', state)
@@ -50,7 +60,11 @@ export function registerSanctumHandlers(service, { getMainWindow, emergencyStop 
     if (!control && (!window || window.isDestroyed() || event.sender !== window.webContents)) return { success: false, error: '圣所操作只允许主窗口调用' }
     try {
       if (!['getState', 'getCalibrationCollection', 'cancelCalibrationCollection', 'getEffectEvidence', 'getRoomEvidence', 'getControlState', 'setEnabled', 'setModuleEnabled', 'samples', 'stop'].includes(name)) service.assertEnabled()
-      return { success: true, data: name === 'moveControlOverlay' ? service.controlOverlay?.move(event.sender, args[0]) : await handler(...args) }
+      const data = name === 'moveControlOverlay' ? service.controlOverlay?.move(event.sender, args[0]) : await handler(...args)
+      if (SANCTUM_USAGE_ACTIONS.has(name)) {
+        try { featureUsage?.record?.({ featureId: 'sanctum_helper' }) } catch { /* ignore telemetry failure */ }
+      }
+      return { success: true, data }
     }
     catch (error) { return { success: false, error: String(error.message || '圣所操作失败').slice(0, 240) } }
   })

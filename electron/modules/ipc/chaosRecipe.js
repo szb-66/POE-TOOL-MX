@@ -16,7 +16,11 @@ const planMessage = (plan) => plan.kind === 'single'
 
 export function registerChaosRecipeHandlers(service, window, shared = {}) {
   const interfaceDetection = shared.interfaceDetection
+  const featureUsage = shared.featureUsage || null
   const control = service.control
+  const recordChaosRecipeUsage = () => {
+    try { featureUsage?.record?.({ featureId: 'chaos_recipe' }) } catch { /* ignore telemetry failure */ }
+  }
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))
@@ -29,7 +33,11 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
   }
 
   ipcMain.handle('chaos-recipe-list-tabs', invoke((league) => service.listTabs(league)))
-  ipcMain.handle('chaos-recipe-refresh', invoke((request) => service.refresh(request || {})))
+  ipcMain.handle('chaos-recipe-refresh', invoke(async (request) => {
+    const result = await service.refresh(request || {})
+    recordChaosRecipeUsage()
+    return result
+  }))
   ipcMain.handle('chaos-recipe-get-snapshot', invoke(() => service.getSnapshot()))
 
   ipcMain.handle('chaos-recipe-pick-grid-region', invoke(async () => {
@@ -78,15 +86,17 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
   }))
   ipcMain.handle('chaos-recipe-overlay-state', invoke(() => service.overlay.getState()))
 
-  ipcMain.handle('chaos-recipe-automation-start', invoke((request = {}) => {
+  ipcMain.handle('chaos-recipe-automation-start', invoke(async (request = {}) => {
     const plan = service.createPlan(request)
-    return service.automation.start(plan, {
+    const result = await service.automation.start(plan, {
       calibration: request.calibration,
       templates: request.templates,
-        matchThreshold: request.matchThreshold,
-        operationDelayMs: request.operationDelayMs,
-        fixedTiming: request.fixedTiming
+      matchThreshold: request.matchThreshold,
+      operationDelayMs: request.operationDelayMs,
+      fixedTiming: request.fixedTiming
     })
+    recordChaosRecipeUsage()
+    return result
   }))
   ipcMain.handle('chaos-recipe-automation-pause', invoke(() => service.automation.pause()))
   ipcMain.handle('chaos-recipe-automation-resume', invoke(() => service.automation.resume()))
@@ -139,6 +149,7 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('chaos-recipe-snapshot-updated', snapshot)
     }
+    recordChaosRecipeUsage()
     return snapshot
   }))
   ipcMain.handle('chaos-recipe-control-select-recipe', invoke((recipeId) => {
@@ -181,19 +192,21 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
       control?.sync()
     }
   }))
-  ipcMain.handle('chaos-recipe-control-action', invoke(() => {
+  ipcMain.handle('chaos-recipe-control-action', invoke(async () => {
     const status = service.automation.getStatus().status
     if (status === 'running') return service.automation.stop('overlay')
     if (status === 'paused') return service.automation.resume()
     const runtime = control?.runtime || {}
     const plan = service.createPlan(runtimePlanRequest(runtime))
-    return service.automation.start(plan, {
+    const result = await service.automation.start(plan, {
       calibration: runtime.calibration,
       templates: runtime.templates,
-        matchThreshold: runtime.matchThreshold,
-        operationDelayMs: runtime.operationDelayMs,
-        fixedTiming: runtime.fixedTiming
+      matchThreshold: runtime.matchThreshold,
+      operationDelayMs: runtime.operationDelayMs,
+      fixedTiming: runtime.fixedTiming
     })
+    recordChaosRecipeUsage()
+    return result
   }))
   ipcMain.handle('interface-detection-state', invoke(() => interfaceDetection?.getState() || {}))
   ipcMain.handle('interface-detection-update-config', invoke((runtime = {}) => {

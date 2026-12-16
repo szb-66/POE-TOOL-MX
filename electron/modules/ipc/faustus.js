@@ -20,6 +20,9 @@ const invoke = (getMainWindow, handler) => async (event, ...args) => {
 }
 
 export function registerFaustusHandlers(manager, window, getMainWindow) {
+  const recordFaustusUsage = () => {
+    try { manager?.featureUsage?.record?.({ featureId: 'faustus_helper' }) } catch { /* ignore telemetry failure */ }
+  }
   ipcMain.handle('faustus-status', invoke(getMainWindow, () => manager.getStatus()))
   ipcMain.handle('faustus-grid-pick', invoke(getMainWindow, async () => {
     const result = await window.pickScreenRegion({
@@ -40,7 +43,16 @@ export function registerFaustusHandlers(manager, window, getMainWindow) {
       displayPhysicalBounds: result.displayPhysicalBounds || null, capturedAt: new Date().toISOString()
     }
   }))
-  ipcMain.handle('faustus-start', invoke(getMainWindow, request => manager.start(normalizeFaustusStartRequest(request))))
+  ipcMain.handle('faustus-start', invoke(getMainWindow, async request => {
+    const result = await manager.start(normalizeFaustusStartRequest(request))
+    recordFaustusUsage()
+    return result
+  }))
   ipcMain.handle('faustus-stop', invoke(getMainWindow, reason => manager.stop(String(reason || 'user'))))
-  ipcMain.handle('faustus-dc-rate', invoke(getMainWindow, request => manager.fetchInternationalDcRate(normalizeFaustusDcRateRequest(request))))
+  ipcMain.handle('faustus-dc-rate', invoke(getMainWindow, async request => {
+    const normalized = normalizeFaustusDcRateRequest(request)
+    const result = await manager.fetchInternationalDcRate(normalized)
+    if (normalized?.force === true) recordFaustusUsage()
+    return result
+  }))
 }

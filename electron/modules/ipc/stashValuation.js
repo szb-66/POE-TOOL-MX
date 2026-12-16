@@ -3,7 +3,7 @@ import { CHAOS_ERROR_CODES, serializeChaosError } from '../chaosRecipe/errors.js
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerStashValuationHandlers(service, { getMainWindow } = {}) {
+export function registerStashValuationHandlers(service, { getMainWindow, featureUsage = null } = {}) {
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))
@@ -21,7 +21,11 @@ export function registerStashValuationHandlers(service, { getMainWindow } = {}) 
   ipcMain.handle('stash-valuation:get-state', invoke((payload) => service.getState(payload)))
   ipcMain.handle('stash-valuation:list-tabs', invoke((payload) => service.listTabs(payload)))
   ipcMain.handle('stash-valuation:refresh-prices', invoke((payload) => service.refreshPrices(payload)))
-  ipcMain.handle('stash-valuation:scan', invoke((payload) => service.scan(payload)))
+  ipcMain.handle('stash-valuation:scan', invoke(async (payload) => {
+    const result = await service.scan(payload)
+    try { featureUsage?.record?.({ featureId: 'stash_valuation' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }))
   ipcMain.handle('stash-valuation:cancel-scan', invoke(() => service.cancelScan()))
   ipcMain.handle('stash-valuation:save-preferences', invoke((payload) => service.savePreferences(payload)))
   ipcMain.handle('stash-valuation:set-override', invoke((payload) => service.setOverride(payload)))

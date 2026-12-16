@@ -359,7 +359,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -619,6 +619,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       const { scriptPath, configPath } = prepareFiles(fileWatcher, combatRuntimeConfig(config, portalTiming, createDefaultCombatAreaGate()), 'portal')
       const { child: _child, ...result } = await runOnce(pythonPath, scriptPath, 'portal', configPath)
       portalProcess = null
+      if (result?.success) {
+        try { featureUsage?.record?.({ featureId: 'combat_portal' }) } catch { /* ignore telemetry failure */ }
+      }
       return result
     } catch (error) {
       portalProcess = null
@@ -632,7 +635,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 
   ipcMain.handle('combat-mechanic-roll-start', async (_event, payload) => {
     if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
-    return mechanicRollerManager.start(payload)
+    const result = await mechanicRollerManager.start(payload)
+    if (result?.success) {
+      try { featureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
+    }
+    return result
   })
 
   ipcMain.handle('combat-mechanic-roll-stop', async () => {

@@ -5,7 +5,7 @@ import { reportPriceCheckError } from '../priceCheck/errorReport.js'
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerPriceCheckHandlers(service, { feedback = null, buildDiagnostics = null } = {}) {
+export function registerPriceCheckHandlers(service, { feedback = null, buildDiagnostics = null, featureUsage = null } = {}) {
   const broadcastCatalog = (snapshot) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send('price-check-catalog-updated', snapshot)
@@ -86,15 +86,21 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
   ipcMain.handle('price-check-habits-set-pin', invoke((payload) => service.setSelectionHabitPin(payload || {})))
   ipcMain.handle('price-check-habits-remove', invoke((payload) => service.removeSelectionHabit(payload || {})))
   ipcMain.handle('price-check-habits-reset', invoke((payload) => service.resetSelectionHabits(payload || {})))
-  ipcMain.handle('price-check-capture', invoke((request) => service.captureAndCheck({
-    league: String(request?.league || ''),
-    queryImmediately: request?.queryImmediately === true,
-    options: request?.options || {}
-  })))
-  ipcMain.handle('price-check-text', invoke((request) => {
+  ipcMain.handle('price-check-capture', invoke(async (request) => {
+    const result = await service.captureAndCheck({
+      league: String(request?.league || ''),
+      queryImmediately: request?.queryImmediately === true,
+      options: request?.options || {}
+    })
+    try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }))
+  ipcMain.handle('price-check-text', invoke(async (request) => {
     const text = String(request?.text || '')
     if (!text || text.length > 100000) throw new Error('请粘贴有效的物品文本（不超过 100000 字符）')
-    return service.check({ text, league: String(request?.league || ''), options: request?.options || {}, source: 'manual' })
+    const result = await service.check({ text, league: String(request?.league || ''), options: request?.options || {}, source: 'manual' })
+    try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+    return result
   }))
   ipcMain.handle('price-check-rerun', invoke((request) => service.rerun(request || {})))
   ipcMain.handle('price-check-load-more', invoke(() => service.loadMore()))

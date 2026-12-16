@@ -98,6 +98,7 @@ import { FeedbackCloudClient } from '../modules/feedback/cloudClient.js'
 import { FeedbackEventStreamClient } from '../modules/feedback/eventStream.js'
 import { FeedbackService } from '../modules/feedback/service.js'
 import { DailyUsageService } from '../modules/dailyUsage/service.js'
+import { FeatureUsageService } from '../modules/featureUsage/service.js'
 import { PresenceService } from '../modules/presence/service.js'
 import { LoadingFeedbackCoordinator } from '../modules/loadingFeedback/coordinator.js'
 import { LoadingFeedbackOverlayManager } from '../modules/loadingFeedback/overlay.js'
@@ -190,6 +191,7 @@ export async function createServices({
     feedbackService: null,
     feedbackEventStream: null,
     dailyUsageService: null,
+    featureUsageService: null,
     presenceService: null,
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
@@ -407,7 +409,16 @@ export async function createServices({
       auth: feedbackAuth,
       appVersion: applicationVersion,
       runtimeMode: 'packaged',
-      userDataPath: app.getPath('userData')
+      userDataPath: app.getPath('userData'),
+      getServerMode: () => serverMode.mode
+    })
+    container.featureUsageService = new FeatureUsageService({
+      config: FEEDBACK_CONFIG,
+      auth: feedbackAuth,
+      appVersion: applicationVersion,
+      runtimeMode: 'packaged',
+      userDataPath: app.getPath('userData'),
+      getServerMode: () => serverMode.mode
     })
     container.presenceService = new PresenceService({
       config: FEEDBACK_CONFIG,
@@ -812,7 +823,8 @@ export async function createServices({
     clientEvents: container.clientEventsService,
     priceAdapter: mapTrackerPriceAdapter,
     server: serverMode.server,
-    trace: startupTrace
+    trace: startupTrace,
+    onFeatureUsed: () => container.featureUsageService?.record({ featureId: 'map_tracker' })
   })
   container.mapTrackerOverlay = new MapTrackerOverlayManager({ service: container.mapTrackerService })
 

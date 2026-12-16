@@ -35,6 +35,7 @@ import { useRegexPresetStore } from './regexPresetStore.js'
 import { VENDOR_GROUPS as sourceGroups } from './vendorData.js'
 import { localizeVendorGroups } from './vendorLanguage.js'
 import { currentServer } from '../../utils/serverContext.js'
+import { recordFeatureUsage } from '../../utils/featureUsage.js'
 import { useLocalizedCatalog } from '../../utils/localizedCatalog.js'
 import { localizedResultState } from './localizedRegex.js'
 const localization = useLocalizedCatalog(localizeVendorGroups(sourceGroups, 'en').flatMap(group => group.options.map(item => item.localizationText)), { match: 'contains' })
@@ -67,7 +68,11 @@ onBeforeUnmount(flushVendorSave)
 
 async function copy() {
   if (!result.value.regex) return
-  try { await electronApi.clipboard.writeText(result.value.regex); ElMessage.success('商城正则已复制') }
+  try {
+    await electronApi.clipboard.writeText(result.value.regex)
+    recordFeatureUsage('regex_generator', { throttleMs: 10_000 })
+    ElMessage.success('商城正则已复制')
+  }
   catch (error) { ElMessage.error(`复制失败：${error?.message || '无法访问剪贴板'}`) }
 }
 async function reset() {

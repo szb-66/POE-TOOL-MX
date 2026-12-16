@@ -50,6 +50,7 @@ import { currentServer } from '../../utils/serverContext.js'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
+import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import { settingsRoute } from '@/router/settingsNavigation'
 import { newExportState, createExportController } from './exportState.js'
 
@@ -69,6 +70,7 @@ async function copyCode() {
   try {
     const result = await electronApi.clipboard.writeText(state.result.code)
     if (result?.success === false) throw new Error('复制失败，请手动选中导入码复制')
+    recordFeatureUsage('pob_export')
     ElMessage.success('PoB 导入码已复制')
   } catch { ElMessage.error('复制失败，请手动选中导入码复制') }
   finally { copying.value = false }

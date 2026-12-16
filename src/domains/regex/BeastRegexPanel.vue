@@ -58,6 +58,7 @@ import { MAP_PRICE_CURRENCIES, validateMapPriceRange } from './mapRegexConfig.js
 import { BEAST_REGEX_OPTIONS, createDefaultBeastRegexConfig, generateBeastRegex } from './beastRegex.js'
 import { catalogDisplayText, catalogSearchText, useLocalizedCatalog } from '../../utils/localizedCatalog.js'
 import { currentServer } from '../../utils/serverContext.js'
+import { recordFeatureUsage } from '../../utils/featureUsage.js'
 import { localizedResultState } from './localizedRegex.js'
 
 const store = useRegexPresetStore()
@@ -96,7 +97,11 @@ function toggle(id, mode) {
 }
 async function copy() {
   if (!result.value.regex) return
-  try { await electronApi.clipboard.writeText(result.value.regex); ElMessage.success('野兽正则已复制') }
+  try {
+    await electronApi.clipboard.writeText(result.value.regex)
+    recordFeatureUsage('regex_generator', { throttleMs: 10_000 })
+    ElMessage.success('野兽正则已复制')
+  }
   catch (error) { ElMessage.error(`复制失败：${error?.message || '无法访问剪贴板'}`) }
 }
 async function reset() {

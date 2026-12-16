@@ -13,7 +13,7 @@ const invoke = handler => async (_event, ...args) => {
   }
 }
 
-export function registerJunfengHandlers(manager, window, { interfaceDetection } = {}) {
+export function registerJunfengHandlers(manager, window, { interfaceDetection, featureUsage = null } = {}) {
   ipcMain.handle('junfeng-runtime-update', invoke(async runtime => {
     const candidate = { ...manager.runtime, ...(runtime || {}) }
     if (!candidate.enabled) {
@@ -43,7 +43,11 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection } 
     return manager.getStatus()
   }))
   ipcMain.handle('junfeng-preview', invoke(() => manager.preview()))
-  ipcMain.handle('junfeng-start', invoke(() => manager.start()))
+  ipcMain.handle('junfeng-start', invoke(async () => {
+    const result = await manager.start()
+    try { featureUsage?.record?.({ featureId: 'junfeng_pickup' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }))
   ipcMain.handle('junfeng-stop', invoke(() => manager.stop('user')))
   ipcMain.handle('junfeng-status', invoke(() => manager.getStatus()))
   ipcMain.handle('junfeng-pick-grid-region', invoke(async () => {

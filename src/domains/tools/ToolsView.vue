@@ -117,6 +117,7 @@ import { Delete, Edit, Plus, Rank, TopRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import {
   addToolSite,
   deleteToolSite,
@@ -211,6 +212,7 @@ async function confirmDelete(site) {
 }
 
 function openSite(site) {
+  recordFeatureUsage('community_tools')
   window.open(site.url, '_blank', 'noopener,noreferrer')
 }
 

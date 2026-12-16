@@ -131,6 +131,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     startupDiagnostics,
     applicationUpdate: services.applicationUpdate,
     feedback: services.feedbackService,
+    featureUsage: services.featureUsageService,
     failureEvidence: services.puzzleFailureEvidence,
     windowActivation: services.windowActivation,
     windowClose: services.applicationTray,

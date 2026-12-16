@@ -25,6 +25,7 @@ import { useMapMechanicRollerStore } from '../stores/mapMechanicRoller'
 import { validateStashTabSelection } from '../../shared/stashTabSelection.js'
 import { usePuzzleStore } from '../stores/puzzle.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
+import { recordFeatureUsage } from './featureUsage.js'
 import { getActiveMapRollingConfig } from './mapPresetMigration.js'
 import { isEmergencyCancellation } from './emergencyStopResult.js'
 import { validateMapRecovery } from './craftingRecovery.js'
@@ -291,6 +292,7 @@ async function startSpecializedCrafting(craftingKind, {
       return { ...(result || {}), success: false, error }
     }
     scriptStore.applyStatus({ status: 'running', ...result, craftingKind })
+    recordFeatureUsage(craftingKind === 'essence' ? 'item_craft_essence' : 'item_craft_harvest')
     ElMessage.success(craftingKind === 'essence' ? '精华制作已启动' : '花园工艺已启动')
     return { ...result, success: true, craftingKind }
   } catch (error) {
@@ -496,6 +498,7 @@ async function startGeneralCrafting({
 
     if (isSuccessfulScriptStart(result)) {
       scriptStore.applyStatus({ status: 'running', ...result })
+      recordFeatureUsage('item_craft_general')
       ElMessage.success('脚本执行成功')
       void reportDiagnosticRecovery('items', 'script_start')
       return { ...result, success: true, craftingKind }
@@ -679,6 +682,12 @@ export async function startMapRolling({
 
     if (isSuccessfulScriptStart(result)) {
       scriptStore.applyStatus({ status: 'running', ...result })
+      const featureId = targetKind === 'heist'
+        ? 'map_roll_heist'
+        : targetKind === 'chart'
+          ? 'legacy_league'
+          : 'map_roll_atlas'
+      recordFeatureUsage(featureId)
       ElMessage.success('地图洗练脚本执行成功')
       void reportDiagnosticRecovery('map', 'script_start')
       return { ...result, success: true }

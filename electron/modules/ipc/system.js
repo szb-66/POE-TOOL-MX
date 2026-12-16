@@ -66,7 +66,8 @@ export function registerSystemHandlers(
     diagnosticProviders = null,
     pythonLogBuffer = null,
     session = null,
-    userDataPath = null
+    userDataPath = null,
+    featureUsage = null
   } = options || {}
 
   const resolveUserDataPath = () => userDataPath || app.getPath('userData')
@@ -291,6 +292,19 @@ export function registerSystemHandlers(
   ipcMain.handle('system-record-diagnostic-event', async (_event, candidate) => (
     diagnosticEvents?.record(candidate) || { recorded: false, reason: 'store_unavailable' }
   ))
+  ipcMain.handle('system:record-feature-usage', (_event, payload = {}) => {
+    try {
+      if (!featureUsage || typeof featureUsage.record !== 'function') return { recorded: false }
+      const recorded = featureUsage.record({
+        featureId: payload?.featureId,
+        serverMode: payload?.serverMode,
+        count: payload?.count ?? 1
+      })
+      return { recorded: Boolean(recorded) }
+    } catch {
+      return { recorded: false }
+    }
+  })
   ipcMain.handle('system-diagnostic-capture-start', (_event, input) => (
     diagnosticEvents?.startCapture(input) || { success: false, errorCode: 'DIAGNOSTIC_CAPTURE_STORE_UNAVAILABLE' }
   ))

@@ -10,6 +10,7 @@ import {
   validatePotionAssist
 } from './combatConfig.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
+import { recordFeatureUsage } from './featureUsage.js'
 import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { canUseGameInput } from './serverContext.js'
 import { serverStorage } from '../../shared/serverStorage.js'
@@ -21,6 +22,10 @@ import {
 
 const COMBAT_RUNTIME_STORAGE_KEY = 'combatAssistRuntime'
 let removeStatusListener = null
+
+function trackCombatPotionUsage() {
+  if (typeof recordFeatureUsage === 'function') recordFeatureUsage('combat_potion')
+}
 
 function loadCombatRuntimeState() {
   try {
@@ -132,7 +137,10 @@ export async function startPotionAssist({ configurationGuideBypass = false, sile
   }
   store.applyStatus({ running: true, processId: result.processId, event: 'starting', areaGate: result.areaGate })
   saveCombatRuntimeState({ potionRunning: true })
-  if (!silent && !result.alreadyRunning) ElMessage.success('自动喝药已启动')
+  if (!silent && !result.alreadyRunning) {
+    ElMessage.success('自动喝药已启动')
+    trackCombatPotionUsage()
+  }
   void reportDiagnosticRecovery('combat', 'script_start')
   return true
 }
@@ -194,7 +202,10 @@ export async function startLoopAssist({ configurationGuideBypass = false, silent
   }
   store.applyStatus({ running: true, origin: 'loop', processId: result.processId, event: 'starting', areaGate: result.areaGate })
   saveCombatRuntimeState({ loopRunning: true })
-  if (!silent && !result.alreadyRunning) ElMessage.success('主动循环已启动')
+  if (!silent && !result.alreadyRunning) {
+    ElMessage.success('主动循环已启动')
+    trackCombatPotionUsage()
+  }
   void reportDiagnosticRecovery('combat', 'script_start')
   return true
 }
@@ -263,6 +274,7 @@ export async function startCombatAssist({ configurationGuideBypass = false, sile
   }
 
   saveCombatRuntimeState({ potionRunning: needPotion, loopRunning: needLoop })
+  if (needPotion || needLoop) trackCombatPotionUsage()
   if (!silent) ElMessage.success('战斗辅助已启动')
   return true
 }

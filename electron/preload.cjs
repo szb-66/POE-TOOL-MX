@@ -108,6 +108,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   previewDiagnostics: (payload) => ipcRenderer.invoke('system-preview-diagnostics', payload),
   exportDiagnostics: (payload) => ipcRenderer.invoke('system-export-diagnostics', payload),
   recordDiagnosticEvent: (event) => ipcRenderer.invoke('system-record-diagnostic-event', event),
+  recordFeatureUsage: (payload) => ipcRenderer.invoke('system:record-feature-usage', payload),
   startDiagnosticCapture: (input) => ipcRenderer.invoke('system-diagnostic-capture-start', input),
   getDiagnosticCaptureStatus: () => ipcRenderer.invoke('system-diagnostic-capture-status'),
   finishDiagnosticCapture: (input) => ipcRenderer.invoke('system-diagnostic-capture-finish', input),

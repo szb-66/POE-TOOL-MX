@@ -12,7 +12,7 @@ const invoke = handler => async (_event, ...args) => {
   }
 }
 
-export function registerStashPickupHandlers(manager, window, { interfaceDetection } = {}) {
+export function registerStashPickupHandlers(manager, window, { interfaceDetection, featureUsage = null } = {}) {
   ipcMain.handle('stash-pickup-runtime-update', invoke(async (runtime = {}) => {
     const enabled = runtime.enabled == null ? Boolean(manager.runtime.enabled) : Boolean(runtime.enabled)
     const candidate = { ...manager.runtime, ...(runtime || {}), enabled }
@@ -43,7 +43,11 @@ export function registerStashPickupHandlers(manager, window, { interfaceDetectio
     return manager.getStatus()
   }))
   ipcMain.handle('stash-pickup-preview', invoke(() => manager.preview()))
-  ipcMain.handle('stash-pickup-start', invoke(() => manager.start()))
+  ipcMain.handle('stash-pickup-start', invoke(async () => {
+    const result = await manager.start()
+    try { featureUsage?.record?.({ featureId: 'stash_pickup' }) } catch { /* ignore telemetry failure */ }
+    return result
+  }))
   ipcMain.handle('stash-pickup-stop', invoke(() => manager.stop('user')))
   ipcMain.handle('stash-pickup-status', invoke(() => manager.getStatus()))
   ipcMain.handle('stash-pickup-pick-grid-region', invoke(async () => {

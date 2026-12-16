@@ -1,7 +1,7 @@
 import { ipcMain, dialog } from 'electron'
 import { errorMessage } from '../pobLauncher/errors.js'
 
-export function registerPobLauncherHandlers(service, getMainWindow) {
+export function registerPobLauncherHandlers(service, getMainWindow, { featureUsage = null } = {}) {
   const pick = async () => {
     const result = await dialog.showOpenDialog(getMainWindow(), { title: '选择 PoeCharm 安装目录', properties: ['openDirectory', 'createDirectory'] })
     return result.canceled ? null : result.filePaths[0]
@@ -20,7 +20,13 @@ export function registerPobLauncherHandlers(service, getMainWindow) {
       const owner = getMainWindow()
       if (!owner || owner.isDestroyed() || event.sender !== owner.webContents ||
         event.senderFrame !== owner.webContents.mainFrame) return { success: false, error: '只允许主窗口操作 PoB 启动助手' }
-      try { return await operation(input) }
+      try {
+        const result = await operation(input)
+        if (name === 'start' && result?.success) {
+          try { featureUsage?.record?.({ featureId: 'pob_export' }) } catch { /* ignore telemetry failure */ }
+        }
+        return result
+      }
       catch (error) {
         service.report(error, 'ipc')
         return { success: false, error: `PoB 操作失败：${errorMessage(error)}`, state: service.snapshot() }

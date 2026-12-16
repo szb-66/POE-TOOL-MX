@@ -188,6 +188,7 @@ export class BagRuntimeController {
     this.automationLock = null
     this.loadingFeedback = null
     this.mapTracker = null
+    this.featureUsage = null
     this.localizationRuntime = null
     this.activeTemplateDir = ''
     this.disposeDetectionState = null
@@ -206,6 +207,7 @@ export class BagRuntimeController {
     this.automationLock = shared.automationLock
     this.loadingFeedback = shared.loadingFeedback
     this.mapTracker = shared.mapTracker
+    this.featureUsage = shared.featureUsage || null
     this.localizationRuntime = shared.localizationRuntime || null
     this.activeTemplateDir = shared.templateDir || ''
     this.disposeDetectionState?.()
@@ -221,6 +223,19 @@ export class BagRuntimeController {
         })
       }
     })
+  }
+
+  recordStashFeatureUsage() {
+    try {
+      const isAllflameOnly = Boolean(
+        this.latestConfig?.allflame_receiver_enabled &&
+        this.latestDetectionState?.allflameReceiverReady &&
+        !(this.latestConfig?.module_enabled && (this.latestDetectionState?.stashReady ?? this.latestDetectionState?.ready))
+      )
+      this.featureUsage?.record?.({ featureId: isAllflameOnly ? 'legacy_league' : 'bag_auto_stash' })
+    } catch {
+      // 功能统计失败不影响背包入库主流程
+    }
   }
 
   send(channel, payload = {}) {
@@ -717,6 +732,7 @@ export class BagRuntimeController {
         worker.cancelRun('user-stopped')
         return { success: false, canceled: true, error: '自动入库已取消' }
       }
+      this.recordStashFeatureUsage()
       return { success: true, processId: started.pid, worker: true }
     } catch (workerError) {
       console.warn('[自动入库] 常驻 Worker 启动失败，降级一次性子进程:', workerError?.message || workerError)
@@ -755,6 +771,7 @@ export class BagRuntimeController {
         }
       }
     })
+    this.recordStashFeatureUsage()
     return { success: true, processId: child.pid }
   }
 

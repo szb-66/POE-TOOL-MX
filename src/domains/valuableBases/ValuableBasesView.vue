@@ -585,6 +585,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { InfoFilled, Plus, Search, WarningFilled } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
+import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import { usePresetStore } from '@/stores/preset.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
@@ -681,6 +682,11 @@ const batchProgress = reactive({
 let unsubscribeBatchProgress = null
 let altCombosRequestSeq = 0
 let lastSyncedMarketRateSig = ''
+let interactionTrackingReady = false
+
+function markValuableBasesInteraction() {
+  recordFeatureUsage('valuable_bases', { throttleMs: 30_000 })
+}
 
 const isInternational = computed(() => (serverState.value.serverId || currentServer.id) === 'international')
 const serverLabel = computed(() => serverState.value.serverLabel || currentServer.label)
@@ -731,7 +737,12 @@ const filteredAltCombos = computed(() => {
 
 watch(filters, () => {
   currentPage.value = 1
+  if (interactionTrackingReady) markValuableBasesInteraction()
 }, { deep: true })
+
+watch([activeTab, altCategory, altQuery, altRarityMode], () => {
+  if (interactionTrackingReady) markValuableBasesInteraction()
+})
 
 watch(
   () => [poeAccountStore.status?.authenticated, poeAccountStore.status?.accountName, poeAccountStore.settings?.league],
@@ -821,6 +832,7 @@ function resetBaseFilters() {
 }
 
 async function openTradeUrl(url) {
+  markValuableBasesInteraction()
   try {
     const res = await electronApi.valuableBases.openTradeUrl(url)
     if (!res?.success) {
@@ -858,6 +870,7 @@ async function loadState() {
 }
 
 async function loadMarket({ force = false, clearLeagueOnFallback = false } = {}) {
+  if (force && interactionTrackingReady) markValuableBasesInteraction()
   loadingMarket.value = true
   marketError.value = ''
   pageError.value = ''
@@ -915,6 +928,7 @@ function retryLoadMarket() {
 }
 
 function onNinjaLeagueChange() {
+  markValuableBasesInteraction()
   leaguesFallback.value = false
   void loadMarket({ force: false })
 }
@@ -961,6 +975,7 @@ async function loadAltCombos() {
 }
 
 async function checkSingleBase(row) {
+  markValuableBasesInteraction()
   const next = new Set(checkingBaseIds.value)
   next.add(row.id)
   checkingBaseIds.value = next
@@ -984,6 +999,7 @@ async function checkSingleBase(row) {
 }
 
 async function checkSingleAltCombo(combo) {
+  markValuableBasesInteraction()
   const next = new Set(checkingAltIds.value)
   next.add(combo.id)
   checkingAltIds.value = next
@@ -1019,6 +1035,7 @@ async function startBatchCheck() {
     ? [...selectedAltComboIds.value]
     : filteredAltCombos.value.map((item) => item.id)
   if (!targetIds.length) return
+  markValuableBasesInteraction()
 
   batchProgress.running = true
   batchProgress.current = 0
@@ -1064,6 +1081,7 @@ async function cancelBatchCheck() {
 }
 
 function goCraftAltCombo(combo) {
+  markValuableBasesInteraction()
   try {
     // 若用户侧边栏禁用了「制作」模块，先自动启用避免被路由守卫拦截
     if (!featureModulesStore.isEnabled('items') && featureModulesStore.isSupported('items')) {
@@ -1095,6 +1113,7 @@ async function deleteCustomCombo(combo) {
 }
 
 function onCustomComboSaved(payload) {
+  markValuableBasesInteraction()
   if (payload?.list?.items) {
     altCombos.value = payload.list.items
   } else {
@@ -1125,6 +1144,7 @@ onMounted(async () => {
     loadMarket({ force: false }),
     loadAltCombos()
   ])
+  interactionTrackingReady = true
 })
 
 onUnmounted(() => {

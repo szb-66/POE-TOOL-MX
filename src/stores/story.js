@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext'
+import { recordFeatureUsage } from '@/utils/featureUsage'
 import { ensureSkillCatalogsLoaded } from '@/domains/story/skillCatalog'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useStoryTimerStore } from '@/stores/storyTimer'
@@ -121,6 +122,7 @@ export const useStoryStore = defineStore('story', () => {
     if (!chapter) return false
     viewedChapterId.value = chapter.id
     save({ sync: false })
+    recordFeatureUsage('story_guide', { throttleMs: 30_000 })
     return true
   }
 
@@ -131,6 +133,7 @@ export const useStoryStore = defineStore('story', () => {
     currentChapterId.value = chapter.id
     currentStepId.value = step.id
     save()
+    recordFeatureUsage('story_guide', { throttleMs: 30_000 })
   }
 
   function addStoryPreset(name, copyCurrent = false) {
@@ -340,6 +343,7 @@ export const useStoryStore = defineStore('story', () => {
 
   function move(direction) {
     selectEntry(moveStoryStep(chapters.value, currentStepId.value, direction))
+    recordFeatureUsage('story_guide', { throttleMs: 30_000 })
   }
 
   const previous = () => move(-1)
@@ -355,6 +359,7 @@ export const useStoryStore = defineStore('story', () => {
       { width, opacity }
     )
     overlayVisible.value = result?.success !== false
+    if (overlayVisible.value) recordFeatureUsage('story_guide', { throttleMs: 30_000 })
     return result
   }
 

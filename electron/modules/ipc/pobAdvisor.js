@@ -1,7 +1,7 @@
 import { ipcMain, shell } from 'electron'
 import { serializeAdvisorError } from '../pobAdvisor/runtime.js'
 
-export function registerPobAdvisorHandlers(service, getMainWindow) {
+export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null } = {}) {
   const operations = {
     status: () => service.getStatus(),
     analyze: input => service.analyze(input),
@@ -34,6 +34,9 @@ export function registerPobAdvisorHandlers(service, getMainWindow) {
       }
       try {
         const data = await operation(input)
+        if (name === 'analyze') {
+          try { featureUsage?.record?.({ featureId: 'pob_advisor' }) } catch { /* ignore telemetry failure */ }
+        }
         return { success: true, data }
       } catch (error) {
         return { success: false, error: serializeAdvisorError(error) }
