@@ -27,8 +27,11 @@ export function validateMarketCatalogSource(catalog, profile) {
   if (catalog?.schemaVersion !== 1 || !Array.isArray(catalog.rules) || !catalog.rules.length || catalog.rules.length > 100000)
     throw new Error('市集翻译词库格式无效')
   if (catalog.game !== 'poe1' || catalog.sourceLocale !== 'fr' || catalog.buildId !== profile.buildId
-    || catalog.gameVersion !== profile.gameVersion || catalog.executableSha256 !== profile.sha256)
-    throw new Error('市集翻译词库与兼容基准来源不匹配，请更新完整词库')
+    || catalog.gameVersion !== profile.gameVersion || catalog.executableSha256 !== profile.sha256) {
+    const catalogLabel = [catalog.gameVersion, catalog.buildId].filter(Boolean).join('/') || '未知'
+    const profileLabel = [profile.gameVersion, profile.buildId].filter(Boolean).join('/') || '未知'
+    throw new Error(`市集翻译词库与兼容基准来源不匹配（词库 ${catalogLabel}，运行组件基准 ${profileLabel}），请重新构建市集组件或更新完整桌面版`)
+  }
   if (catalog.localizationReleaseId !== undefined && (typeof catalog.localizationReleaseId !== 'string'
     || !/^[a-zA-Z0-9._-]{1,120}$/.test(catalog.localizationReleaseId))) throw new Error('市集翻译词库资源版本标识无效')
   for (const rule of catalog.rules) {

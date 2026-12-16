@@ -945,7 +945,7 @@ await (async () => {
 test('开发入口位于electron目录时仍从仓库根目录定位组件与公钥，安装版使用资源目录', () => {
   const servicesUrl = new URL('../electron/bootstrap/createServices.js', import.meta.url)
   const source = fs.readFileSync(servicesUrl, 'utf8')
-  const helperDecl = source.match(/const helperExecutable = [\s\S]*?\n  container\.localization = new LocalizationService\(\{[\s\S]*?\n  \}\)/)?.[0]
+  const helperDecl = source.match(/const helperExecutable = [\s\S]*?\n  container\.marketLocalization = new MarketLocalizationService\(\{[\s\S]*?\n  \}\)/)?.[0]
   assert.ok(helperDecl)
   const root = fileURLToPath(new URL('../', import.meta.url))
   for (const isPackaged of [false, true]) {
@@ -954,6 +954,7 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
     const scope = {
       container: {},
       LocalizationService: class { constructor(options) { Object.assign(this, options) } },
+      MarketLocalizationService: class { constructor(options) { Object.assign(this, options) } },
       serverMode: { mode: 'international', dataPath: () => 'unused' },
       app: { isPackaged, getAppPath: () => isPackaged ? path.join(resourcesPath, 'app.asar') : path.join(root, 'electron'), getPath: () => 'unused' },
       process: { resourcesPath, env: {} }, path, fileURLToPath, URL, servicesUrl: runtimeServicesUrl.href
@@ -961,6 +962,7 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
     runInNewContext(helperDecl.replaceAll('import.meta.url', 'servicesUrl'), scope)
     assert.equal(scope.container.localization.executable, path.join(isPackaged ? resourcesPath : path.join(root, '.runtime'), 'localization-helper', 'LocalizationHelper.exe'))
     assert.equal(scope.container.localization.publicKeyFile, fileURLToPath(new URL('../assets/localization-public-key.pem', runtimeServicesUrl)))
+    assert.equal(scope.container.marketLocalization.sourceProfilePath, isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', runtimeServicesUrl)))
   }
 })
 
@@ -995,6 +997,13 @@ test('分发校验要求自包含运行时、匹配schema、公钥和实际组�
   assert.throws(() => verifyLocalizationRuntime(root, { run: () => ({ status: 1 }) }), /自检失败/)
   metadata.schemaSha256 = '0'.repeat(64)
   fs.writeFileSync(path.join(helper, 'dependencies.json'), JSON.stringify(metadata))
+  assert.throws(() => verifyLocalizationRuntime(root, { run: success }), /指纹不一致/)
+  metadata.schemaSha256 = createHash('sha256').update('{}').digest('hex')
+  fs.writeFileSync(path.join(helper, 'dependencies.json'), JSON.stringify(metadata))
+  const sourceHelper = path.join(root, 'electron', 'native', 'localization-helper')
+  fs.mkdirSync(sourceHelper, { recursive: true })
+  fs.writeFileSync(path.join(sourceHelper, 'schema.json'), '{"version":7,"updated":true}')
+  fs.writeFileSync(path.join(sourceHelper, 'source-schema-cn.json'), '{}')
   assert.throws(() => verifyLocalizationRuntime(root, { run: success }), /指纹不一致/)
 })
 })()
@@ -1564,6 +1573,24 @@ test('同一词库版本简体与繁体可以往返切换，不跳过目标模�
   assert.equal(calls.filter(call => call === 'check').length, 2)
   assert.equal(calls.filter(call => call === 'download').length, 2)
   assert.deepEqual(requests[1].entries, [])
+})
+
+test('已应用旧版简体词库时再次切简体仍拉取线上新版并刷新来源版本', async t => {
+  const { service, keys, requests, fail } = await cachedCrossVersionFixture(t)
+  const first = await service.apply({ mode: 'simplified' })
+  assert.equal(first.resourceVersion, 'previous-version')
+  assert.equal(first.sourceGameVersion, '3.29.3b')
+  assert.match(first.resourceWarning, /已复用 3\.29\.3b 词库/)
+  const upgraded = buildRelease({ protocolVersion: 1, engineVersion: 1, gameVersion: '3.30.0b',
+    entries: [{ table: 'clientstrings', id: 'name', field: 'Text', en: 'Name', tw: '名稱', cn: '名称（新版）' }] }, keys.privateKey, { releaseId: 'release-3300b' })
+  fail(url => new Response(url.endsWith('/stable.json') ? JSON.stringify(upgraded.envelope) : upgraded.blobs.get(url.split('/').pop())))
+  const second = await service.apply({ mode: 'simplified' })
+  assert.equal(second.resourceVersion, 'release-3300b')
+  assert.equal(second.sourceGameVersion, '3.30.0b')
+  assert.equal(second.resourceWarning, '')
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].manifest.releaseId, 'release-3300b')
+  assert.equal(requests[1].entries[0].cn, '名称（新版）')
 })
 })()
 

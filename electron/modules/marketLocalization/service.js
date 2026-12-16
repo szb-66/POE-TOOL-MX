@@ -139,11 +139,11 @@ export class MarketHostClient {
 }
 
 export class MarketLocalizationService extends EventEmitter {
-  constructor({ executable, catalogPath, storageRoot, localization, serverId = 'cn', platform = process.platform,
+  constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
     processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
     super()
-    Object.assign(this, { executable, catalogPath, storageRoot, localization, serverId, platform, processProbe, hostFactory, setTimeoutFn, clearTimeoutFn, pollMs })
+    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, setTimeoutFn, clearTimeoutFn, pollMs })
     this.settingsPath = path.join(storageRoot, 'market-settings.json')
     this.state = { state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
     this.helperAvailable = null
@@ -198,9 +198,12 @@ export class MarketLocalizationService extends EventEmitter {
   async fileIdentities() {
     const root = path.dirname(this.executable)
     const files = [this.catalogPath, ...REQUIRED_RUNTIME_FILES.map(name => path.join(root, name))]
+    if (this.sourceProfilePath && await pathExistsAsync(this.sourceProfilePath)) files.push(this.sourceProfilePath)
     return (await Promise.all(files.map(fileIdentityAsync))).join('|')
   }
   async verifyRuntime() {
+    let profile
+    let profileHash
     try {
       const root = path.dirname(this.executable)
       const metadataPath = path.join(root, 'market-dependencies.json')
@@ -212,17 +215,41 @@ export class MarketLocalizationService extends EventEmitter {
         fsp.readFile(profilePath, 'utf8')
       ])
       const metadata = JSON.parse(metadataRaw)
-      const profile = JSON.parse(profileRaw)
+      profile = JSON.parse(profileRaw)
       if (metadata.protocolVersion !== 1 || !/^[a-f0-9]{64}$/.test(metadata.dllSha256 || '') || !/^[a-f0-9]{64}$/.test(metadata.profileSha256 || '')) {
         throw new Error('identity')
       }
-      const [dllHash, profileHash] = await Promise.all([
+      const [dllHash, currentProfileHash] = await Promise.all([
         hashFileAsync(path.join(root, 'MarketLocalizationHook.dll')),
         hashFileAsync(profilePath)
       ])
+      profileHash = currentProfileHash
       if (dllHash !== metadata.dllSha256 || profileHash !== metadata.profileSha256) throw new Error('identity')
-      return validateMarketStructureProfile(profile)
+      validateMarketStructureProfile(profile)
     } catch { throw unavailable('市集组件或兼容资料校验失败，请重新构建或安装完整桌面版') }
+
+    if (this.sourceProfilePath && await pathExistsAsync(this.sourceProfilePath)) {
+      let sourceHash
+      let sourceProfile
+      try {
+        const sourceStat = await fsp.stat(this.sourceProfilePath)
+        if (sourceStat.size > 256 * 1024) throw new Error('size')
+        const [hash, raw] = await Promise.all([
+          hashFileAsync(this.sourceProfilePath),
+          fsp.readFile(this.sourceProfilePath, 'utf8')
+        ])
+        sourceHash = hash
+        sourceProfile = JSON.parse(raw)
+      } catch {
+        throw unavailable('市集源码兼容基准读取失败，请检查仓库文件后重试')
+      }
+      if (sourceHash !== profileHash) {
+        const runtimeLabel = [profile.gameVersion, profile.buildId].filter(Boolean).join('/') || '未知'
+        const sourceLabel = [sourceProfile?.gameVersion, sourceProfile?.buildId].filter(Boolean).join('/') || '未知'
+        throw unavailable(`市集运行组件与当前源码兼容基准不一致（运行组件 ${runtimeLabel}，源码基准 ${sourceLabel}），请重新执行 npm run localization:build`)
+      }
+    }
+    return profile
   }
   initialize() {
     if (this.initializing) return this.initializing

@@ -12,7 +12,19 @@ export function verifyLocalizationRuntime(projectRoot, { run = spawnSync } = {})
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'dependencies.json'), 'utf8'))
   const schemaHash = createHash('sha256').update(fs.readFileSync(path.join(root, 'schema.json'))).digest('hex')
   const sourceSchemaHash = createHash('sha256').update(fs.readFileSync(path.join(root, 'source-schema-cn.json'))).digest('hex')
-  if (metadata.protocolVersion !== 1 || metadata.engineVersion !== 1 || metadata.schemaSha256 !== schemaHash || metadata.sourceSchemaSha256 !== sourceSchemaHash) throw new Error('汉化组件协议或资源结构指纹不一致，请重新构建组件')
+  const repoSchemaPath = path.join(projectRoot, 'electron', 'native', 'localization-helper', 'schema.json')
+  const repoSourceSchemaPath = path.join(projectRoot, 'electron', 'native', 'localization-helper', 'source-schema-cn.json')
+  const repoSchemaHash = fs.existsSync(repoSchemaPath)
+    ? createHash('sha256').update(fs.readFileSync(repoSchemaPath)).digest('hex')
+    : schemaHash
+  const repoSourceSchemaHash = fs.existsSync(repoSourceSchemaPath)
+    ? createHash('sha256').update(fs.readFileSync(repoSourceSchemaPath)).digest('hex')
+    : sourceSchemaHash
+  if (metadata.protocolVersion !== 1 || metadata.engineVersion !== 1
+    || metadata.schemaSha256 !== schemaHash || metadata.schemaSha256 !== repoSchemaHash
+    || metadata.sourceSchemaSha256 !== sourceSchemaHash || metadata.sourceSchemaSha256 !== repoSourceSchemaHash) {
+    throw new Error('汉化组件协议或资源结构指纹不一致，请重新构建组件')
+  }
   const publicKey = createPublicKey(fs.readFileSync(path.join(projectRoot, 'electron', 'assets', 'localization-public-key.pem')))
   if (publicKey.asymmetricKeyType !== 'ed25519') throw new Error('翻译资源发布公钥必须为 Ed25519')
   const result = run(path.join(root, 'LocalizationHelper.exe'), [], { input: `${JSON.stringify({ protocolVersion: 1, operation: 'self-test' })}\n`, encoding: 'utf8', windowsHide: true, timeout: 120000 })

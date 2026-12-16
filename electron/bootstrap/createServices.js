@@ -648,7 +648,8 @@ export async function createServices({
     localization: container.localization,
     storageRoot: serverMode.dataPath('localization'),
     executable: helperExecutable,
-    catalogPath: fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url))
+    catalogPath: fileURLToPath(new URL('../assets/market-localization/catalog.json', import.meta.url)),
+    sourceProfilePath: app.isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', import.meta.url))
   })
   const priceCheckSelectionHabits = new PriceCheckSelectionHabitStore({
     filePath: path.join(app.getPath('userData'), 'price-check-selection-habits.json')

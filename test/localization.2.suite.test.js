@@ -477,12 +477,38 @@ test('市集目录必须包含正确游戏、来源语言、Build、补丁及可
       if (missing) delete f.catalog[field]
       else f.catalog[field] = wrong
       fs.writeFileSync(f.catalogPath, JSON.stringify(f.catalog))
-      await assert.rejects(f.service.enable(), /词库与兼容基准来源不匹配/)
+      await assert.rejects(f.service.enable(), /词库与兼容基准来源不匹配.*运行组件基准 3\.30\.0b\/26694821.*重新构建市集组件或更新完整桌面版/)
       assert.equal(f.service.getStatus().enabled, false)
       assert.equal(f.timers.size, 0)
       assert.deepEqual(f.calls, [])
     }
   }
+})
+
+test('开发模式运行组件落后于源码兼容基准时明确提示重新构建而非误报词库不匹配', async t => {
+  const f = fixture(t)
+  const sourceProfilePath = path.join(path.dirname(f.catalogPath), 'source-compatibility.json')
+  const updatedProfile = {
+    schemaVersion: 1, game: 'poe1', buildId: '27317162', gameVersion: '3.30.0f', validatedInGame: true,
+    sha256: '184eea031b6afad671ced32cf037ce248d94ecbf2e451fef223b9d6a7283e8aa', ...marketStructureProof()
+  }
+  fs.writeFileSync(sourceProfilePath, JSON.stringify(updatedProfile))
+  fs.writeFileSync(f.catalogPath, JSON.stringify({
+    ...f.catalog, buildId: '27317162', gameVersion: '3.30.0f', executableSha256: updatedProfile.sha256
+  }))
+  const devService = new MarketLocalizationService({ ...f.options, sourceProfilePath })
+  t.after(() => devService.shutdown())
+  await assert.rejects(devService.enable(), /市集运行组件与当前源码兼容基准不一致（运行组件 3\.30\.0b\/26694821，源码基准 3\.30\.0f\/27317162），请重新执行 npm run localization:build/)
+  assert.equal(devService.getStatus().enabled, false)
+  assert.deepEqual(f.calls, [])
+
+  const runtimeProfilePath = path.join(path.dirname(f.catalogPath), 'market-compatibility.json')
+  const runtimeMetadataPath = path.join(path.dirname(f.catalogPath), 'market-dependencies.json')
+  fs.writeFileSync(runtimeProfilePath, JSON.stringify(updatedProfile))
+  const metadata = JSON.parse(fs.readFileSync(runtimeMetadataPath, 'utf8'))
+  metadata.profileSha256 = createHash('sha256').update(fs.readFileSync(runtimeProfilePath)).digest('hex')
+  fs.writeFileSync(runtimeMetadataPath, JSON.stringify(metadata))
+  assert.equal((await devService.enable()).state, 'waiting')
 })
 
 test('市集目录保留来源版本格式校验，无效版本标识均不启用', async t => {
