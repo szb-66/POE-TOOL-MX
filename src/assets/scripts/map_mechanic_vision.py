@@ -95,13 +95,17 @@ _OCR_ENGINE = None
 
 def resolve_affix_catalog_path() -> Path | None:
     """解析玩法双语词库 JSON 路径，兼容开发态、extraResources 与 asarUnpack 打包态。"""
-    candidates = [
-        _SCRIPT_DIR.parents[2] / "shared" / "mapMechanicAffixCatalog.json",
+    parents = _SCRIPT_DIR.parents
+    candidates: list[Path] = [
         _SCRIPT_DIR / "map_mechanic_affix_catalog.json",
-        _SCRIPT_DIR.parent / "map_mechanic_affix_catalog.json",
-        _SCRIPT_DIR.parent / "app.asar.unpacked" / "shared" / "mapMechanicAffixCatalog.json",
-        _SCRIPT_DIR.parents[2] / "map_mechanic_affix_catalog.json",
+        _SCRIPT_DIR / "shared" / "mapMechanicAffixCatalog.json",
     ]
+    if len(parents) > 0:
+        candidates.append(parents[0] / "map_mechanic_affix_catalog.json")
+        candidates.append(parents[0] / "app.asar.unpacked" / "shared" / "mapMechanicAffixCatalog.json")
+    if len(parents) > 2:
+        candidates.append(parents[2] / "shared" / "mapMechanicAffixCatalog.json")
+        candidates.append(parents[2] / "map_mechanic_affix_catalog.json")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -385,13 +389,16 @@ def detect_card_language(lines: list[str] | str) -> str:
 
 def resolve_currency_asset_dir() -> Path:
     """解析地图玩法通货图标目录，兼容开发态、asarUnpack 与 extraResources 打包态。"""
-    candidates = [
-        _SCRIPT_DIR.parents[2] / "electron" / "assets" / "map-mechanic-currency",
+    parents = _SCRIPT_DIR.parents
+    candidates: list[Path] = [
         _SCRIPT_DIR / "map-mechanic-currency",
-        _SCRIPT_DIR.parent / "map-mechanic-currency",
-        _SCRIPT_DIR.parent / "app.asar.unpacked" / "electron" / "assets" / "map-mechanic-currency",
-        _SCRIPT_DIR.parents[2] / "electron" / "assets" / "sanctum" / "currency",
     ]
+    if len(parents) > 0:
+        candidates.append(parents[0] / "map-mechanic-currency")
+        candidates.append(parents[0] / "app.asar.unpacked" / "electron" / "assets" / "map-mechanic-currency")
+    if len(parents) > 2:
+        candidates.append(parents[2] / "electron" / "assets" / "map-mechanic-currency")
+        candidates.append(parents[2] / "electron" / "assets" / "sanctum" / "currency")
     for candidate in candidates:
         if candidate.is_dir() and (candidate / "manifest.json").is_file():
             return candidate

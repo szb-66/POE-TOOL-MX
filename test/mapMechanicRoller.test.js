@@ -2301,6 +2301,17 @@ test('MechanicFeedbackOverlayManager 无焦点穿透浮窗、MapMechanicRollerMa
   assert.ok(startRes.status.statusSeq >= 1)
 
   child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+  assert.equal(createdWindows.length, 1)
+  const win = createdWindows[0]
+  // 渲染层挂载完成并握手就绪后才投递首帧并启动隐藏计时器
+  assert.equal(win.sentMessages.length, 0)
+  assert.equal(timers.length, 0)
+  overlay.markRendererReady(win.webContents)
+  assert.equal(win.sentMessages.length, 1)
+  assert.equal(win.sentMessages[0].channel, MECHANIC_FEEDBACK_CHANNEL)
+  assert.equal(win.sentMessages[0].payload.tone, 'started')
+  assert.equal(timers.length, 1)
+
   child.stdout.write(`EVENT ${JSON.stringify({
     event: 'stopped',
     stopCode: 'missing_currency',
@@ -2308,16 +2319,12 @@ test('MechanicFeedbackOverlayManager 无焦点穿透浮窗、MapMechanicRollerMa
     operations: 1
   })}\n`)
 
-  assert.equal(createdWindows.length, 1)
-  const win = createdWindows[0]
   assert.equal(win.title, WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY)
   assert.equal(win.options.focusable, false)
   assert.equal(win.options.skipTaskbar, true)
   assert.deepEqual(win.alwaysOnTopCalls[0], [true, 'screen-saver'])
   assert.deepEqual(win.ignoreMouseCalls[0], [true, { forward: true }])
   assert.equal(win.sentMessages.length, 2)
-  assert.equal(win.sentMessages[0].channel, MECHANIC_FEEDBACK_CHANNEL)
-  assert.equal(win.sentMessages[0].payload.tone, 'started')
   assert.equal(win.sentMessages[1].payload.tone, 'alert')
   assert.match(win.sentMessages[1].payload.title, /缺少对应通货（混沌石）/)
 
@@ -2425,4 +2432,354 @@ test('mapMechanicRollerService 收到 stopped 弹对应提示且启动响应不�
   assert.equal(toasts.length, 3)
 
   controller.disposeMapMechanicRoller()
+})
+
+test('P0 #2 & P2 #7: 浅层安装路径解析不越界抛 IndexError，且常驻 worker probe 异常捕获后保持存活', () => {
+  const pythonCheck = `
+import io, json, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_vision as mmv
+import map_mechanic_roller as mmr
+import sanctum_rewards as sr
+
+# 1. P0 #2: 模拟浅层安装目录（len(parents) == 2，如 D:\\流放助手\\resources）
+class ShallowPath(type(Path())):
+    pass
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    catalog_file = root / "map_mechanic_affix_catalog.json"
+    catalog_file.write_text("{}", encoding="utf-8")
+    currency_dir = root / "map-mechanic-currency"
+    currency_dir.mkdir()
+    (currency_dir / "manifest.json").write_text('{"entries":[]}', encoding="utf-8")
+
+    # 构造一个 parents 长度严格为 2 的路径代理，验证既优先命中同级目录，缺失时也绝不抛 IndexError
+    class ShallowScriptDir:
+        def __init__(self, real_dir: Path, shallow_parents: tuple[Path, ...]):
+            self._real = real_dir
+            self.parents = shallow_parents
+        def __truediv__(self, other):
+            return self._real / other
+
+    shallow_with_assets = ShallowScriptDir(root, (root.parent, Path(root.anchor)))
+    assert len(shallow_with_assets.parents) == 2
+    orig_dir = mmv._SCRIPT_DIR
+    try:
+        mmv._SCRIPT_DIR = shallow_with_assets
+        assert mmv.resolve_affix_catalog_path() == catalog_file
+        assert mmv.resolve_currency_asset_dir() == currency_dir
+
+        # 资源缺失时也不得抛 IndexError（catalog 返回 None，currency 抛 FileNotFoundError）
+        empty_dir = root / "isolated" / "empty_shallow"
+        empty_dir.mkdir(parents=True)
+        mmv._SCRIPT_DIR = ShallowScriptDir(empty_dir, (empty_dir.parent, Path(empty_dir.anchor)))
+        assert mmv.resolve_affix_catalog_path() is None
+        try:
+            mmv.resolve_currency_asset_dir()
+            raise AssertionError("expected FileNotFoundError")
+        except FileNotFoundError:
+            pass
+    finally:
+        mmv._SCRIPT_DIR = orig_dir
+
+    # sanctum_rewards 在浅层路径下也不得抛 IndexError
+    assert sr._resolve_currency_root().is_dir()
+
+# 2. P2 #7: 常驻 worker 处理 cmd=probe 抛出未预期异常时，返回 probe_result(success=False) 并保持 worker 存活处理后续指令
+emitted = []
+probe_calls = {"n": 0}
+
+class FakeSession:
+    def __init__(self, config, stop_event=None, engine=None):
+        self.config = config
+    def run_probe(self):
+        probe_calls["n"] += 1
+        if probe_calls["n"] == 1:
+            raise RuntimeError("simulated rapidocr crash")
+        return {"success": True, "observation": {"found": True, "rarity": "rare"}, "decision": {"action": "stop"}}
+
+stdin_lines = "\\n".join([
+    json.dumps({"cmd": "probe", "requestId": "req-err", "config": {}}),
+    json.dumps({"cmd": "probe", "requestId": "req-ok", "config": {}}),
+    json.dumps({"cmd": "shutdown"}),
+]) + "\\n"
+
+with patch.object(mmr, "get_ocr_engine", return_value=object()), \\
+     patch.object(mmr, "MapMechanicRollerSession", FakeSession), \\
+     patch.object(mmr, "emit", side_effect=lambda ev, **kw: emitted.append({"event": ev, **kw})), \\
+     patch.object(sys, "stdin", io.StringIO(stdin_lines)):
+    rc = mmr.run_worker_loop()
+
+assert rc == 0, rc
+probe_results = [e for e in emitted if e.get("event") == "probe_result"]
+assert len(probe_results) == 2, emitted
+assert probe_results[0]["requestId"] == "req-err"
+assert probe_results[0]["success"] is False
+assert "simulated rapidocr crash" in probe_results[0]["error"]
+assert probe_results[1]["requestId"] == "req-ok"
+assert probe_results[1]["success"] is True
+assert probe_results[1]["observation"]["rarity"] == "rare"
+
+print("PY_SHALLOW_AND_PROBE_RESILIENCE_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SHALLOW_AND_PROBE_RESILIENCE_OK')
+})
+
+test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放锁，stopping 宽限期拒绝 start/probe 重入', async () => {
+  // 场景 A：冷启动等待 worker ready 期间调用 stop()
+  {
+    const child = new EventEmitter()
+    child.pid = 7701
+    child.killed = false
+    child.exitCode = null
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+    const cmds = []
+    child.stdin.on('data', chunk => {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) cmds.push(JSON.parse(line))
+    })
+
+    const lock = new AutomationLock()
+    const manager = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      automationLock: lock,
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => child,
+      stopProcess: async () => { child.kill(); return true }
+    })
+
+    const startPromise = manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    assert.equal(manager.getStatus().status, 'starting')
+    assert.equal(lock.getState().locked, true)
+
+    // worker 尚未 ready，用户立即急停
+    const stopRes = await manager.stop('shortcut')
+    assert.equal(stopRes.success, true)
+    assert.equal(stopRes.stopped, true)
+    assert.equal(manager.getStatus().status, 'idle')
+    assert.equal(lock.getState().locked, false)
+
+    // 之后冷启动 worker 迟到就绪
+    child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+    const startRes = await startPromise
+    assert.equal(startRes.success, false)
+    assert.equal(startRes.cancelled, true)
+    assert.equal(cmds.some(c => c.cmd === 'roll'), false, '冷启动被 stop 后绝不能补发 roll 指令')
+    assert.equal(lock.getState().locked, false, '互斥锁必须保持已释放')
+    assert.equal(manager.getStatus().status, 'idle')
+
+    await manager.cleanup()
+  }
+
+  // 场景 B：stopping 宽限期内同步拦截并发 start() 与 probe()
+  {
+    const child = new EventEmitter()
+    child.pid = 7702
+    child.killed = false
+    child.exitCode = null
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+    const cmds = []
+    child.stdin.on('data', chunk => {
+      for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+        const msg = JSON.parse(line)
+        cmds.push(msg)
+        if (msg.cmd === 'roll') {
+          child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 50 })}\n`)
+        }
+        // 故意延迟响应 stop，让 manager 停留在 stopping 宽限期
+      }
+    })
+
+    const lock = new AutomationLock()
+    const manager = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'fake-python.exe' },
+      automationLock: lock,
+      resolveScriptPath: () => 'fake_script.py',
+      spawnOperation: () => {
+        setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+        return child
+      },
+      stopProcess: async () => { child.kill(); return true }
+    })
+
+    const started = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    assert.equal(started.success, true)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(manager.getStatus().status, 'running')
+
+    const stopPromise = manager.stop('user')
+    assert.equal(manager.getStatus().status, 'stopping')
+
+    const reenterStart = await manager.start({ config: createDefaultMechanicRollerConfig('cn') })
+    assert.equal(reenterStart.success, false)
+    assert.equal(reenterStart.busy, true)
+    assert.match(reenterStart.error, /正在停止/)
+
+    const reenterProbe = await manager.probe({ config: createDefaultMechanicRollerConfig('cn') })
+    assert.equal(reenterProbe.success, false)
+    assert.equal(reenterProbe.busy, true)
+    assert.match(reenterProbe.error, /正在停止/)
+
+    // 放行 worker stopped 完成停机
+    child.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '已手动停止', operations: 0 })}\n`)
+    const stopRes = await stopPromise
+    assert.equal(stopRes.success, true)
+    assert.equal(manager.getStatus().status, 'idle')
+    assert.equal(lock.getState().locked, false)
+
+    await manager.cleanup()
+  }
+})
+
+test('P1 #4 & P2 #6: 状态浮窗冷启动延迟就绪、hideTimer 推迟计时、提前隐藏取消与自定义急停热键透传', async () => {
+  const createdWindows = []
+  const timers = []
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = null
+      this.shownInactive = 0
+      this.hidden = 0
+      this.closed = false
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => this.sentMessages.push({ channel, payload })
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) { this.bounds = b }
+    showInactive() { this.shownInactive += 1 }
+    hide() { this.hidden += 1 }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true; this.emit('closed') }
+  }
+
+  const fakeScreen = {
+    screenToDipRect: (_win, rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } })
+  }
+
+  // 1. P2 #6: 自定义急停热键文案校验（缺省 Alt+3 / payload / options / resolver）
+  assert.equal(
+    buildMechanicFeedbackBanner({ event: 'started' }).title,
+    '玩法洗词已启动（按 Alt+3 急停）'
+  )
+  assert.equal(
+    buildMechanicFeedbackBanner({ event: 'started', emergencyStopShortcut: 'Ctrl+Shift+X' }).title,
+    '玩法洗词已启动（按 Ctrl+Shift+X 急停）'
+  )
+  assert.equal(
+    buildMechanicFeedbackBanner({ event: 'started' }, { emergencyStopShortcut: 'F10' }).title,
+    '玩法洗词已启动（按 F10 急停）'
+  )
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: FakeBrowserWindow,
+    screenApi: fakeScreen,
+    resolveGameBounds: () => ({ left: 0, top: 0, right: 1920, bottom: 1080 }),
+    resolveEmergencyStopShortcut: () => 'F9',
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeoutFn: handle => { if (handle) handle.cleared = true }
+  })
+
+  // 2. P1 #4: 冷启动期间未就绪时不发送、不提前消耗 hideTimer；连续更新覆盖仅投递最新帧
+  const firstId = overlay.showForStatus({ event: 'started' })
+  assert.ok(firstId)
+  assert.equal(createdWindows.length, 1)
+  const win = createdWindows[0]
+  assert.equal(win.sentMessages.length, 0, '渲染组件未挂载就绪前不应提前发送首帧')
+  assert.equal(win.shownInactive, 0, '渲染组件未挂载就绪前不应展示空白浮窗')
+  assert.equal(timers.length, 0, '未送达前不应启动 hideTimer')
+
+  // did-finish-load 晚于或早于懒加载组件挂载时，不绕过组件 ready 握手
+  win.webContents.emit('did-finish-load')
+  assert.equal(win.sentMessages.length, 0)
+  assert.equal(timers.length, 0)
+
+  // 非目标窗口 sender 握手被隔离忽略
+  assert.equal(overlay.markRendererReady({}), null)
+  assert.equal(win.sentMessages.length, 0)
+
+  // 冷启动尚未就绪时发生连续更新，最新快照覆盖旧快照
+  const secondId = overlay.showForStatus({ event: 'started', emergencyStopShortcut: 'Alt+9' })
+  assert.ok(secondId > firstId)
+  assert.equal(win.sentMessages.length, 0)
+  assert.equal(timers.length, 0)
+
+  // 组件挂载完成调用 markRendererReady -> 投递最新快照并此刻启动完整 hideTimer
+  const pulled = overlay.markRendererReady(win.webContents)
+  assert.equal(pulled.id, secondId)
+  assert.equal(pulled.title, '玩法洗词已启动（按 Alt+9 急停）')
+  assert.equal(win.sentMessages.length, 1)
+  assert.equal(win.sentMessages[0].payload.id, secondId)
+  assert.equal(win.shownInactive, 1)
+  assert.equal(timers.length, 1)
+  assert.equal(timers[0].ms, pulled.durationMs)
+
+  // 触发 resolveEmergencyStopShortcut('F9') 兜底
+  overlay.showForStatus({ event: 'started' })
+  assert.equal(win.sentMessages.at(-1).payload.title, '玩法洗词已启动（按 F9 急停）')
+  assert.equal(timers[0].cleared, true)
+  assert.equal(timers.length, 2)
+
+  // 3. 提前 hide() 取消尚未就绪的冷启动快照：窗口关闭后重新冷启动，在 ready 前调用 hide()
+  overlay.close()
+  const thirdId = overlay.showForStatus({ event: 'started' })
+  assert.ok(thirdId)
+  const win2 = createdWindows[1]
+  overlay.hide(thirdId)
+  assert.equal(overlay.markRendererReady(win2.webContents), null)
+  assert.equal(win2.sentMessages.length, 0)
+  assert.equal(timers.length, 2)
+
+  // 4. controller 启动透传 settings.globalShortcuts.end 给 startMechanicRoller
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  let capturedStartPayload = null
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      onMechanicRollerStatus: () => () => {},
+      getMechanicRollerStatus: async () => null,
+      startMechanicRoller: async payload => {
+        capturedStartPayload = payload
+        return { success: true, status: { status: 'starting', statusSeq: 1 } }
+      },
+      stopMechanicRoller: async () => ({ success: true, stopped: true })
+    },
+    getStore: () => store,
+    getSettings: () => ({
+      operationDelayMs: 40,
+      fixedTiming: {},
+      globalShortcuts: { end: 'Ctrl+Alt+0' }
+    }),
+    canUseGameInput: () => true
+  })
+  await controller.startMapMechanicRoller({ silent: true })
+  assert.equal(capturedStartPayload.emergencyStopShortcut, 'Ctrl+Alt+0')
+
+  overlay.close()
 })

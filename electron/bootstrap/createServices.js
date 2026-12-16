@@ -194,6 +194,7 @@ export async function createServices({
     loadingFeedbackOverlay: null,
     mechanicFeedbackOverlay: null,
     chaosAuth: null,
+    accountLeague: null,
     chaosStashClient: null,
     pobExport: null,
     pobLauncher: null,
@@ -457,7 +458,8 @@ export async function createServices({
   container.mechanicFeedbackOverlay = new MechanicFeedbackOverlayManager({
     BrowserWindowClass: BrowserWindow,
     screenApi: screen,
-    resolveGameBounds: () => container.lastGameWindowBounds
+    resolveGameBounds: () => container.lastGameWindowBounds,
+    resolveEmergencyStopShortcut: () => shortcutManager.getConfiguredShortcutForKey('end') || 'Alt+3'
   })
   container.loadingFeedback = new LoadingFeedbackCoordinator({
     publishApp: snapshot => {
@@ -879,6 +881,11 @@ export async function createServices({
     tradeClient: priceCheckClient,
     auth: chaosAuth,
     priceCheckService: container.priceCheckService,
+    getLeague: (realm = serverMode.server.id) => {
+      if (realm && realm !== serverMode.server.id) return ''
+      if (container.accountLeague !== null) return container.accountLeague
+      return String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+    },
     craftingService: container.craftingService,
     shell,
     fetchImpl: valuableBasesFetch

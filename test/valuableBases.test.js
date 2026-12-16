@@ -43,11 +43,14 @@ import {
   buildItemPresetPatchFromAltCombo
 } from '../src/domains/valuableBases/craftTransfer.js'
 import {
+  buildMarketRateSignature,
   computeEstimatedMargin,
   filterBaseMarketItems,
   formatPrimaryPrice,
+  formatSignedPriceDiff,
   formatValuableBasesError,
-  resolveMarketEmptyState
+  resolveMarketEmptyState,
+  shouldRefreshAltCombosAfterMarket
 } from '../src/domains/valuableBases/formatting.js'
 
 const CN_CATALOG = JSON.parse(readFileSync(new URL('../electron/modules/priceCheck/catalog.json', import.meta.url), 'utf8'))
@@ -732,4 +735,228 @@ test('前端异常文案与表格空状态判定：网络报错/主进程未就�
   assert.equal(filteredState.kind, 'filtered-empty')
   assert.equal(filteredState.showResetFilters, true)
   assert.match(filteredState.title, /当前筛选条件下暂无匹配底材/)
+})
+
+test('P0 #1: 真实 PoeCnAuthService.getStatus() 无 league 字段时，从赛季注入源/priceCheckService 读取并严格隔离双服赛季', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-p0-league-'))
+  try {
+    const searchCalls = []
+    const fakeTradeClient = {
+      getRecommendedDelayMs: () => 10,
+      search: async (league, payload) => {
+        searchCalls.push({ league, payload })
+        return { id: `q-${searchCalls.length}`, total: 2, result: ['id1'] }
+      },
+      fetch: async () => ({
+        result: [{ id: 'id1', listing: { price: { amount: 120, currency: 'chaos' }, account: { name: 'seller1' } }, item: { ilvl: 86 } }]
+      })
+    }
+
+    // 1. 国服真实 PoeCnAuthService.getStatus() 不含 league 字段，通过 getLeague / priceCheckService 读取 S28
+    let cnAccountLeague = 'S28'
+    const cnService = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cn-cache'),
+      customPresetsFile: path.join(tmpDir, 'cn-custom.json'),
+      tradeClient: fakeTradeClient,
+      auth: {
+        server: { id: 'cn' },
+        getStatus: () => ({ authenticated: true, mode: 'web', accountName: 'CnExile' })
+      },
+      priceCheckService: {
+        serverMode: () => 'cn',
+        catalog: CN_CATALOG,
+        getStatus: () => ({ league: 'S27' })
+      },
+      getLeague: (realm) => (realm === 'cn' ? cnAccountLeague : ''),
+      fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+    })
+    cnService.pricer.waitImpl = async () => {}
+
+    const cnState = await cnService.getState()
+    assert.equal(cnState.auth.authenticated, true)
+    assert.equal(cnState.auth.accountName, 'CnExile')
+    assert.equal(cnState.auth.league, 'S28')
+    assert.equal(cnState.defaultNinjaLeague, 'Mirage')
+    // 跨服请求 getState('international') 不得把国服 S28 泄漏给国际服
+    const crossState = await cnService.getState('international')
+    assert.equal(crossState.auth.league, '')
+    assert.equal(crossState.auth.authenticated, false)
+
+    // 单条裸底材核价
+    const baseQuote = await cnService.checkBaseMarketPrice({
+      entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: [] }
+    })
+    assert.equal(baseQuote.medianChaos, 120)
+    assert.equal(searchCalls.at(-1).league, 'S28')
+
+    // Tab 2 单条改造组合核价
+    const comboId = BUILTIN_ALT_PRESETS[0].id
+    const altQuote = await cnService.checkAltComboMarketPrice({ comboId, rarityMode: 'magic' })
+    assert.equal(altQuote.medianChaos, 120)
+    assert.equal(searchCalls.at(-1).league, 'S28')
+
+    // Tab 2 批量核价
+    const batchRes = await cnService.batchCheckAltCombos({ comboIds: [BUILTIN_ALT_PRESETS[0].id, BUILTIN_ALT_PRESETS[1].id] })
+    assert.equal(Object.keys(batchRes.results).length, 2)
+    assert.equal(searchCalls.at(-1).league, 'S28')
+
+    // 显式清空账号赛季后，不得回落旧的 priceCheckService('S27') 或 poe.ninja('Mirage')
+    cnAccountLeague = ''
+    const clearedState = await cnService.getState()
+    assert.equal(clearedState.auth.league, '')
+    await assert.rejects(
+      () => cnService.checkBaseMarketPrice({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: [] } }),
+      /选择国服赛季/
+    )
+
+    // 2. 国际服通过 priceCheckService.getStatus().league 读取 Mirage，且无须 auth.league 字段
+    const intlService = new ValuableBasesService({
+      server: { id: 'international' },
+      cacheDir: path.join(tmpDir, 'intl-cache'),
+      customPresetsFile: path.join(tmpDir, 'intl-custom.json'),
+      tradeClient: fakeTradeClient,
+      auth: {
+        server: { id: 'international' },
+        getStatus: () => ({ authenticated: false, mode: null, accountName: '' })
+      },
+      priceCheckService: {
+        serverMode: () => 'international',
+        catalog: EN_CATALOG,
+        getStatus: () => ({ league: 'Mirage' })
+      },
+      fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+    })
+    intlService.pricer.waitImpl = async () => {}
+
+    const intlState = await intlService.getState()
+    assert.equal(intlState.auth.league, 'Mirage')
+    await intlService.checkBaseMarketPrice({
+      entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: [] }
+    })
+    assert.equal(searchCalls.at(-1).league, 'Mirage')
+
+    // 3. 跨服错配保护：国际服服务绝不读取国服 priceCheckService('S28')；国服服务绝不读取国际服 priceCheckService('Mirage')
+    const mismatchedIntl = new ValuableBasesService({
+      server: { id: 'international' },
+      cacheDir: path.join(tmpDir, 'mis-intl'),
+      customPresetsFile: path.join(tmpDir, 'mis-intl.json'),
+      tradeClient: fakeTradeClient,
+      auth: { server: { id: 'international' }, getStatus: () => ({ authenticated: true, mode: 'web', accountName: 'IntlExile' }) },
+      priceCheckService: { serverMode: () => 'cn', catalog: CN_CATALOG, getStatus: () => ({ league: 'S28' }) },
+      fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+    })
+    assert.equal((await mismatchedIntl.getState()).auth.league, '')
+    assert.throws(() => mismatchedIntl.pricer.resolveLeagueAndAccount(), /选择国际服赛季/)
+    assert.throws(() => mismatchedIntl.pricer.resolveLeagueAndAccount('cn'), /跨服核价/)
+
+    const mismatchedCn = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'mis-cn'),
+      customPresetsFile: path.join(tmpDir, 'mis-cn.json'),
+      tradeClient: fakeTradeClient,
+      auth: { server: { id: 'cn' }, getStatus: () => ({ authenticated: true, mode: 'web', accountName: 'CnExile' }) },
+      priceCheckService: { serverMode: () => 'international', catalog: EN_CATALOG, getStatus: () => ({ league: 'Mirage' }) },
+      fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+    })
+    assert.equal((await mismatchedCn.getState()).auth.league, '')
+
+    // 4. 向后兼容回退：未注入 getLeague/priceCheckService 时仍兼容 auth.getStatus().league
+    const legacyService = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'legacy'),
+      customPresetsFile: path.join(tmpDir, 'legacy.json'),
+      tradeClient: fakeTradeClient,
+      auth: { getStatus: () => ({ authenticated: true, league: 'S29', accountName: 'LegacyUser' }) },
+      fetchImpl: async () => jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+    })
+    assert.equal((await legacyService.getState()).auth.league, 'S29')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('P2 #5: 亏损差价补负号格式化与国际服首屏行情汇率联动刷新防循环', async () => {
+  // 1. 正负/零/非法差价格式化
+  assert.equal(formatSignedPriceDiff(100, 180, 'auto'), '+100 C')
+  assert.equal(formatSignedPriceDiff(-100, 180, 'auto'), '-100 C')
+  assert.equal(formatSignedPriceDiff(-360, 180, 'auto'), '-2 D')
+  assert.equal(formatSignedPriceDiff(360, 180, 'auto'), '+2 D')
+  assert.equal(formatSignedPriceDiff(0, 180, 'auto'), '0 C')
+  assert.equal(formatSignedPriceDiff(Number.NaN, 180, 'auto'), '--')
+
+  const lossMargin = computeEstimatedMargin({ medianChaos: 80 }, { estimatedChaos: 200 }, 180)
+  assert.equal(lossMargin.diffChaos, -120)
+  assert.equal(lossMargin.profitable, false)
+  assert.equal(formatSignedPriceDiff(lossMargin.diffChaos, 180, 'auto'), '-120 C')
+
+  // 2. 国际服首屏并行加载竞态：listAltCombos 先于 fetchBaseMarket 返回静态兜底汇率，行情到达后应触发同步刷新且相同汇率不循环
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-p2-rates-'))
+  try {
+    const svc = new ValuableBasesService({
+      server: { id: 'international' },
+      cacheDir: path.join(tmpDir, 'cache'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      fetchImpl: async (url) => {
+        if (url.includes('/economy/leagues')) return jsonResponse([{ id: 'Mirage', name: 'Mirage' }])
+        if (url.includes('type=BaseType')) {
+          return jsonResponse({
+            lines: [{ name: 'Twilight Regalia', levelRequired: 86, variant: '', itemType: 'Body Armour', chaosValue: 200, listingCount: 25 }]
+          })
+        }
+        if (url.includes('type=ClusterJewel')) return jsonResponse({ lines: [] })
+        if (url.includes('type=Currency')) {
+          return jsonResponse({
+            core: { primary: 'chaos', rates: { divine: 1 / 220 } },
+            items: [
+              { id: 'alteration', name: 'Orb of Alteration' },
+              { id: 'augmentation', name: 'Orb of Augmentation' }
+            ],
+            lines: [
+              { id: 'alteration', primaryValue: 0.25 },
+              { id: 'augmentation', primaryValue: 0.05 }
+            ]
+          })
+        }
+        return jsonResponse({}, 404)
+      }
+    })
+
+    // 行情尚未返回时先调用 listAltCombos -> 静态兜底
+    const beforeMarket = await svc.listAltCombos()
+    assert.equal(beforeMarket.currencyPrices.source, 'fallback')
+    assert.equal(beforeMarket.currencyPrices.alterationChaos, 0.1)
+
+    // 行情返回真实汇率
+    const market = await svc.fetchBaseMarket()
+    assert.equal(shouldRefreshAltCombosAfterMarket(beforeMarket.currencyPrices, market), true)
+    const sig1 = buildMarketRateSignature(market)
+    assert.ok(sig1.length > 0)
+
+    // 联动刷新后采用 poe.ninja 真实汇率，期望成本同步变化
+    const afterMarket = await svc.listAltCombos()
+    assert.equal(afterMarket.currencyPrices.source, 'poe.ninja')
+    assert.equal(afterMarket.currencyPrices.alterationChaos, 0.25)
+    assert.equal(afterMarket.currencyPrices.augmentationChaos, 0.05)
+    assert.equal(afterMarket.currencyPrices.chaosPerDivine, 220)
+    assert.ok(afterMarket.items[0].estimate.estimatedChaos > beforeMarket.items[0].estimate.estimatedChaos)
+
+    // 汇率未变化时不再重复刷新（防止循环）
+    assert.equal(shouldRefreshAltCombosAfterMarket(afterMarket.currencyPrices, market), false)
+    // 切换赛季或汇率变动时再次触发刷新
+    assert.equal(
+      shouldRefreshAltCombosAfterMarket(afterMarket.currencyPrices, {
+        chaosPerDivine: 250,
+        currencyRates: { chaosPerDivine: 250, alterationChaos: 0.3, augmentationChaos: 0.05 }
+      }),
+      true
+    )
+    // 国服专属通货源不受 poe.ninja 国际服行情覆盖
+    assert.equal(
+      shouldRefreshAltCombosAfterMarket({ source: 'cn-currency', chaosPerDivine: 160, alterationChaos: 0.08, augmentationChaos: 0.02 }, market),
+      false
+    )
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
 })

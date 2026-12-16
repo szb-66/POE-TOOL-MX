@@ -9,9 +9,27 @@ import cv2
 import numpy as np
 
 
+def _resolve_currency_root() -> Path:
+    script_path = Path(__file__).resolve()
+    script_dir = script_path.parent
+    parents = script_path.parents
+    candidates: list[Path] = [
+        script_dir / 'sanctum' / 'currency',
+        script_dir / 'electron' / 'assets' / 'sanctum' / 'currency',
+    ]
+    if len(parents) > 1:
+        candidates.append(parents[1] / 'app.asar.unpacked' / 'electron' / 'assets' / 'sanctum' / 'currency')
+    if len(parents) > 3:
+        candidates.append(parents[3] / 'electron' / 'assets' / 'sanctum' / 'currency')
+    for candidate in candidates:
+        if candidate.is_dir() and (candidate / 'manifest.json').is_file():
+            return candidate
+    raise FileNotFoundError('未找到圣所通货图标资源目录 (electron/assets/sanctum/currency)')
+
+
 @lru_cache(maxsize=1)
 def templates():
-    root = Path(__file__).resolve().parents[3] / 'electron/assets/sanctum/currency'
+    root = _resolve_currency_root()
     catalog = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
     result = []
     for entry in catalog['entries']:
@@ -28,7 +46,7 @@ def templates():
 
 @lru_cache(maxsize=1)
 def currency_keys():
-    root = Path(__file__).resolve().parents[3] / 'electron/assets/sanctum/currency'
+    root = _resolve_currency_root()
     catalog = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
     return {entry['name']: entry['key'] for entry in catalog['entries']}
 

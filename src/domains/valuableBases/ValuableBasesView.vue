@@ -523,7 +523,7 @@
                   <template #default="{ row }">
                     <template v-if="marginFor(row)">
                       <div class="margin-cell mono-num" :class="marginFor(row).profitable ? 'is-profit' : 'is-loss'">
-                        <strong>{{ marginFor(row).diffChaos > 0 ? '+' : '' }}{{ formatPrimaryPrice(Math.abs(marginFor(row).diffChaos), effectiveChaosPerDivine, priceUnit) }}</strong>
+                        <strong>{{ formatSignedPriceDiff(marginFor(row).diffChaos, effectiveChaosPerDivine, priceUnit) }}</strong>
                         <span>{{ marginFor(row).roiPct > 0 ? '+' : '' }}{{ marginFor(row).roiPct }}%</span>
                       </div>
                     </template>
@@ -587,9 +587,11 @@ import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { usePresetStore } from '@/stores/preset.js'
 import { useFeatureModulesStore } from '@/stores/featureModules.js'
+import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
+  buildMarketRateSignature,
   computeEstimatedMargin,
   filterBaseMarketItems,
   formatChange7d,
@@ -597,13 +599,16 @@ import {
   formatPrimaryPrice,
   formatProbabilityPercent,
   formatSecondaryPrice,
+  formatSignedPriceDiff,
   formatValuableBasesError,
-  resolveMarketEmptyState
+  resolveMarketEmptyState,
+  shouldRefreshAltCombosAfterMarket
 } from './formatting.js'
 
 const router = useRouter()
 const presetStore = usePresetStore()
 const featureModulesStore = useFeatureModulesStore()
+const poeAccountStore = usePoeAccountStore()
 
 const activeTab = ref('bases')
 const priceUnit = ref('auto')
@@ -628,6 +633,7 @@ const marketMeta = reactive({
   fromCache: false,
   stale: false,
   chaosPerDivine: 0,
+  currencyRates: null,
   warnings: []
 })
 const refreshCooldown = ref(0)
@@ -673,13 +679,20 @@ const batchProgress = reactive({
 })
 
 let unsubscribeBatchProgress = null
+let altCombosRequestSeq = 0
+let lastSyncedMarketRateSig = ''
 
 const isInternational = computed(() => (serverState.value.serverId || currentServer.id) === 'international')
 const serverLabel = computed(() => serverState.value.serverLabel || currentServer.label)
-const authLeague = computed(() => serverState.value.auth?.league || '')
+const authAuthenticated = computed(() =>
+  Boolean(poeAccountStore.status?.authenticated || serverState.value.auth?.authenticated)
+)
+const authLeague = computed(() =>
+  String(poeAccountStore.settings?.league || serverState.value.auth?.league || '').trim()
+)
 const canMarketCheck = computed(() => {
   if (!authLeague.value) return false
-  return isInternational.value ? true : Boolean(serverState.value.auth?.authenticated)
+  return isInternational.value ? true : authAuthenticated.value
 })
 
 const effectiveChaosPerDivine = computed(() =>
@@ -719,6 +732,19 @@ const filteredAltCombos = computed(() => {
 watch(filters, () => {
   currentPage.value = 1
 }, { deep: true })
+
+watch(
+  () => [poeAccountStore.status?.authenticated, poeAccountStore.status?.accountName, poeAccountStore.settings?.league],
+  ([authenticated, accountName, league]) => {
+    if (!serverState.value?.auth) return
+    serverState.value.auth = {
+      ...serverState.value.auth,
+      authenticated: Boolean(authenticated),
+      accountName: String(accountName || ''),
+      league: String(league || '').trim()
+    }
+  }
+)
 
 function primaryBaseTitle(row) {
   return isInternational.value ? `${row.displayNameCn} · ${row.displayNameEn}` : row.displayNameCn
@@ -857,6 +883,7 @@ async function loadMarket({ force = false, clearLeagueOnFallback = false } = {})
     marketMeta.fromCache = Boolean(data.fromCache)
     marketMeta.stale = Boolean(data.stale)
     marketMeta.chaosPerDivine = Number(data.chaosPerDivine) || 0
+    marketMeta.currencyRates = data.currencyRates && typeof data.currencyRates === 'object' ? data.currencyRates : null
     marketMeta.warnings = Array.isArray(data.warnings) ? data.warnings : []
     leaguesFallback.value = Boolean(data.leaguesFallback)
     hasLoadedMarket.value = true
@@ -866,6 +893,7 @@ async function loadMarket({ force = false, clearLeagueOnFallback = false } = {})
     if (data.league && (!requestLeague || !selectedNinjaLeague.value || !ninjaLeagues.value.some((l) => l.id === selectedNinjaLeague.value))) {
       selectedNinjaLeague.value = data.league
     }
+    maybeSyncAltCombosWithMarket(data)
     if (data.cooldownRemainingSec > 0) {
       startCooldown(data.cooldownRemainingSec)
       ElMessage.info(`刷新过于频繁，请在 ${data.cooldownRemainingSec} 秒后重试`)
@@ -891,25 +919,44 @@ function onNinjaLeagueChange() {
   void loadMarket({ force: false })
 }
 
+function maybeSyncAltCombosWithMarket(marketData) {
+  if (!shouldRefreshAltCombosAfterMarket(altCurrencyPrices.value, marketData)) return
+  const sig = buildMarketRateSignature(marketData)
+  if (!sig || sig === lastSyncedMarketRateSig) return
+  lastSyncedMarketRateSig = sig
+  void loadAltCombos()
+}
+
 async function loadAltCombos() {
+  const reqSeq = ++altCombosRequestSeq
   loadingAltCombos.value = true
   try {
     const res = await electronApi.valuableBases.listAltCombos()
+    if (reqSeq !== altCombosRequestSeq) return
     if (res?.success && res.data) {
       altCombos.value = res.data.items || []
       altCurrencyPrices.value = res.data.currencyPrices || altCurrencyPrices.value
       if (Array.isArray(res.data.categories)) {
         altCategories.value = res.data.categories
       }
+      if (hasLoadedMarket.value) {
+        maybeSyncAltCombosWithMarket({
+          chaosPerDivine: marketMeta.chaosPerDivine,
+          currencyRates: marketMeta.currencyRates
+        })
+      }
     } else if (res && !res.success && !pageError.value) {
       pageError.value = formatValuableBasesError(res.error, '加载改造词缀组合失败')
     }
   } catch (error) {
+    if (reqSeq !== altCombosRequestSeq) return
     if (!pageError.value) {
       pageError.value = formatValuableBasesError(error, '加载改造词缀组合失败')
     }
   } finally {
-    loadingAltCombos.value = false
+    if (reqSeq === altCombosRequestSeq) {
+      loadingAltCombos.value = false
+    }
   }
 }
 
@@ -919,7 +966,7 @@ async function checkSingleBase(row) {
   checkingBaseIds.value = next
   delete baseQuoteErrors[row.id]
   try {
-    const res = await electronApi.valuableBases.checkBasePrice({ entry: row })
+    const res = await electronApi.valuableBases.checkBasePrice({ entry: row, league: authLeague.value })
     if (!res?.success) {
       baseQuoteErrors[row.id] = formatValuableBasesError(res?.error, '核价失败')
       ElMessage.warning(baseQuoteErrors[row.id])
@@ -944,7 +991,8 @@ async function checkSingleAltCombo(combo) {
   try {
     const res = await electronApi.valuableBases.checkAltComboPrice({
       comboId: combo.id,
-      rarityMode: altRarityMode.value
+      rarityMode: altRarityMode.value,
+      league: authLeague.value
     })
     if (!res?.success) {
       altQuoteErrors[combo.id] = formatValuableBasesError(res?.error, '核价失败')
@@ -981,7 +1029,8 @@ async function startBatchCheck() {
   try {
     const res = await electronApi.valuableBases.batchCheckAltCombos({
       comboIds: targetIds,
-      rarityMode: altRarityMode.value
+      rarityMode: altRarityMode.value,
+      league: authLeague.value
     })
     if (!res?.success) {
       ElMessage.warning(formatValuableBasesError(res?.error, '批量核价失败'))

@@ -37,6 +37,44 @@ export function formatSecondaryPrice(chaos, chaosPerDivine, unit = 'auto') {
   return formatDivineValue(c, rate)
 }
 
+export function formatSignedPriceDiff(diffChaos, chaosPerDivine, unit = 'auto') {
+  const num = Number(diffChaos)
+  if (!Number.isFinite(num)) return '--'
+  if (num === 0) return '0 C'
+  const formatted = formatPrimaryPrice(Math.abs(num), chaosPerDivine, unit)
+  if (formatted === '--') return '--'
+  return `${num > 0 ? '+' : '-'}${formatted}`
+}
+
+export function buildMarketRateSignature(marketData) {
+  if (!marketData || typeof marketData !== 'object') return ''
+  const rates = marketData.currencyRates || {}
+  const div = Number(rates.chaosPerDivine || marketData.chaosPerDivine) || 0
+  const alt = Number(rates.alterationChaos) || 0
+  const aug = Number(rates.augmentationChaos) || 0
+  if (!(div > 0 || alt > 0 || aug > 0)) return ''
+  return `${div.toFixed(4)}|${alt.toFixed(4)}|${aug.toFixed(4)}`
+}
+
+export function shouldRefreshAltCombosAfterMarket(currentCurrencyPrices, marketData) {
+  if (!marketData || typeof marketData !== 'object') return false
+  if (currentCurrencyPrices?.source === 'cn-currency') return false
+  const rates = marketData.currencyRates || {}
+  const nextDiv = Number(rates.chaosPerDivine || marketData.chaosPerDivine) || 0
+  const nextAlt = Number(rates.alterationChaos) || 0
+  const nextAug = Number(rates.augmentationChaos) || 0
+  if (!(nextDiv > 0 || nextAlt > 0 || nextAug > 0)) return false
+  if (currentCurrencyPrices?.source !== 'poe.ninja') return true
+  const curDiv = Number(currentCurrencyPrices?.chaosPerDivine) || 0
+  const curAlt = Number(currentCurrencyPrices?.alterationChaos) || 0
+  const curAug = Number(currentCurrencyPrices?.augmentationChaos) || 0
+  return (
+    (nextDiv > 0 && Math.abs(nextDiv - curDiv) > 1e-6) ||
+    (nextAlt > 0 && Math.abs(nextAlt - curAlt) > 1e-6) ||
+    (nextAug > 0 && Math.abs(nextAug - curAug) > 1e-6)
+  )
+}
+
 export function formatProbabilityPercent(prob) {
   const num = Number(prob)
   if (!Number.isFinite(num) || num <= 0) return '--'

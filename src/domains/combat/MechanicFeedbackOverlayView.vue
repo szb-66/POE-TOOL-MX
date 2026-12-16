@@ -92,12 +92,17 @@ function clearFadeTimer() {
 }
 
 function applyBanner(data, { staticPreview = false } = {}) {
-  clearFadeTimer()
-  isFading.value = false
   if (!data || data.visible === false) {
+    clearFadeTimer()
+    isFading.value = false
     banner.value = null
     return
   }
+  if (!staticPreview && banner.value && data.id != null && banner.value.id === data.id) {
+    return
+  }
+  clearFadeTimer()
+  isFading.value = false
   banner.value = { ...data }
   if (!staticPreview) {
     const duration = Math.max(800, Number(data.durationMs || 4000))
@@ -115,6 +120,13 @@ onMounted(() => {
   removeListener = electronApi.combat.onMechanicRollerFeedbackUpdated?.(data => {
     applyBanner(data)
   }) || null
+  if (!previewKey) {
+    void Promise.resolve(electronApi.combat.notifyMechanicRollerFeedbackReady?.())
+      .then(snapshot => {
+        if (snapshot) applyBanner(snapshot)
+      })
+      .catch(() => {})
+  }
 })
 
 onUnmounted(() => {

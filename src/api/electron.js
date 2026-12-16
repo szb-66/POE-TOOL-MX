@@ -891,6 +891,7 @@ const mockApi = {
     getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false, operations: 0, maxOperations: 100 }),
     onMechanicRollerStatus: () => () => {},
     onMechanicRollerFeedbackUpdated: () => () => {},
+    notifyMechanicRollerFeedbackReady: () => Promise.resolve(null),
     onStatus: () => () => {}
   },
   storyOverlay: {
@@ -1360,6 +1361,7 @@ export const electronApi = isElectron ? {
     getMechanicRollerStatus: () => window.electronAPI.getMechanicRollerStatus?.(),
     onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
     onMechanicRollerFeedbackUpdated: (callback) => window.electronAPI.onMechanicRollerFeedbackUpdated?.(callback) || (() => {}),
+    notifyMechanicRollerFeedbackReady: () => window.electronAPI.notifyMechanicRollerFeedbackReady?.() ?? Promise.resolve(null),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },
 

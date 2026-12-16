@@ -263,3 +263,12 @@ export function getRegisteredShortcuts() {
 export function getIntendedShortcuts() {
   return new Map(intendedShortcuts)
 }
+
+export function getConfiguredShortcutForKey(key) {
+  const target = String(key || '').trim()
+  if (!target) return ''
+  for (const [accelerator, entry] of intendedShortcuts.entries()) {
+    if (entry?.key === target) return accelerator
+  }
+  return ''
+}

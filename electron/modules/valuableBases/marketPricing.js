@@ -370,20 +370,35 @@ export class ValuableBasesMarketPricer {
     client,
     server,
     getAuthStatus = () => ({ authenticated: false, league: '', accountName: '' }),
+    getLeague = null,
     getCatalog = () => null,
     waitImpl = waitWithAbort
   }) {
     this.client = client
     this.server = server
     this.getAuthStatus = getAuthStatus
+    this.getLeague = getLeague
     this.getCatalog = getCatalog
     this.waitImpl = waitImpl
     this.batchAbortController = null
   }
 
-  resolveLeagueAndAccount() {
-    const auth = this.getAuthStatus?.() || {}
-    const league = String(auth.league || '').trim()
+  resolveLeagueAndAccount(options = {}) {
+    const opts = typeof options === 'string' ? { realm: options } : (options || {})
+    const targetRealm = String(opts.realm || this.server?.id || 'cn').trim() || 'cn'
+    if (this.server?.id && targetRealm !== this.server.id) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        `当前查价器区服为${this.server.label}，无法直接跨服核价`
+      )
+    }
+    const auth = this.getAuthStatus?.(targetRealm) || {}
+    const league = String(
+      opts.league ||
+      (typeof this.getLeague === 'function' ? this.getLeague(targetRealm) : '') ||
+      auth.league ||
+      ''
+    ).trim()
     if (!league) {
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.INVALID_REQUEST,
@@ -399,8 +414,8 @@ export class ValuableBasesMarketPricer {
     return { league, accountName: String(auth.accountName || '') }
   }
 
-  async executeTradeQuery(queryPayload, { chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
-    const { league, accountName } = this.resolveLeagueAndAccount()
+  async executeTradeQuery(queryPayload, { league: explicitLeague = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
+    const { league, accountName } = this.resolveLeagueAndAccount({ league: explicitLeague })
 
     const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
     if (searchWait > 1200) {
@@ -436,12 +451,12 @@ export class ValuableBasesMarketPricer {
     })
   }
 
-  async checkBaseEntry({ entry, chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
+  async checkBaseEntry({ entry, league = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
     const payload = buildBaseTradeQuery({ entry, serverId: this.server.id })
-    return await this.executeTradeQuery(payload, { chaosPerDivine, signal, onRateLimitWait })
+    return await this.executeTradeQuery(payload, { league, chaosPerDivine, signal, onRateLimitWait })
   }
 
-  async checkAltCombo({ combo, resolvedTargets = [], itemClass = '', rarityMode = 'magic', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
+  async checkAltCombo({ combo, resolvedTargets = [], itemClass = '', rarityMode = 'magic', league = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
     const catalog = this.getCatalog?.() || null
     const built = buildAltComboTradeQuery({
       combo,
@@ -451,7 +466,7 @@ export class ValuableBasesMarketPricer {
       rarityMode,
       itemClass
     })
-    const summary = await this.executeTradeQuery(built.payload, { chaosPerDivine, signal, onRateLimitWait })
+    const summary = await this.executeTradeQuery(built.payload, { league, chaosPerDivine, signal, onRateLimitWait })
     return {
       ...summary,
       rarityMode,
@@ -467,7 +482,7 @@ export class ValuableBasesMarketPricer {
     return true
   }
 
-  async runBatchAltChecks({ items = [], rarityMode = 'magic', chaosPerDivine = 0, onProgress } = {}) {
+  async runBatchAltChecks({ items = [], rarityMode = 'magic', league = '', chaosPerDivine = 0, onProgress } = {}) {
     this.cancelBatch()
     const controller = new AbortController()
     this.batchAbortController = controller
@@ -514,6 +529,7 @@ export class ValuableBasesMarketPricer {
             resolvedTargets: item.resolvedTargets,
             itemClass: item.itemClass,
             rarityMode,
+            league,
             chaosPerDivine,
             signal,
             onRateLimitWait: (waitSeconds) => {

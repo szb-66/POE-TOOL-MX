@@ -93,7 +93,11 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     sanctum: services.sanctumService,
     poeCnAccount: {
       auth: services.chaosAuth,
-      listLeagues: () => services.chaosStashClient.listLeagues()
+      listLeagues: () => services.chaosStashClient.listLeagues(),
+      setLeague: (league) => {
+        services.accountLeague = String(league || '').trim()
+        return services.accountLeague
+      }
     },
     pobExport: services.pobExport,
     pobLauncher: services.pobLauncher,

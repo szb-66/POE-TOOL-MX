@@ -15,6 +15,8 @@ const OVERLAY_HEIGHT = 82
 const OVERLAY_TOP_MARGIN = 26
 
 export const MECHANIC_FEEDBACK_CHANNEL = 'combat-mechanic-feedback-updated'
+export const MECHANIC_FEEDBACK_READY_CHANNEL = 'combat-mechanic-feedback-ready'
+export const DEFAULT_EMERGENCY_STOP_SHORTCUT = 'Alt+3'
 
 export const MECHANIC_FEEDBACK_DURATIONS = Object.freeze({
   started: 1600,
@@ -71,7 +73,7 @@ export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process
   }
 }
 
-export function buildMechanicFeedbackBanner(payload = {}) {
+export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
   if (!payload || typeof payload !== 'object') return null
   const event = String(payload.event || '').trim()
   const stopCode = String(payload.lastStopCode || payload.stopCode || '').trim()
@@ -83,12 +85,17 @@ export function buildMechanicFeedbackBanner(payload = {}) {
     || payload.decision?.matchedGroupName
     || ''
   ).trim()
+  const emergencyStopShortcut = String(
+    payload.emergencyStopShortcut
+    || options?.emergencyStopShortcut
+    || DEFAULT_EMERGENCY_STOP_SHORTCUT
+  ).trim() || DEFAULT_EMERGENCY_STOP_SHORTCUT
 
   if (event === 'started') {
     return {
       tone: 'started',
       badge: '已启动',
-      title: '玩法洗词已启动（按 Alt+3 急停）',
+      title: `玩法洗词已启动（按 ${emergencyStopShortcut} 急停）`,
       detail: '运行期间请勿移动鼠标，命中心仪词条后将自动停止',
       stopCode: '',
       operations,
@@ -196,6 +203,7 @@ export class MechanicFeedbackOverlayManager {
     BrowserWindowClass,
     screenApi,
     resolveGameBounds = () => null,
+    resolveEmergencyStopShortcut = () => DEFAULT_EMERGENCY_STOP_SHORTCUT,
     title = WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY,
     platform = process.platform,
     setTimeoutFn = setTimeout,
@@ -204,11 +212,13 @@ export class MechanicFeedbackOverlayManager {
     this.BrowserWindowClass = BrowserWindowClass
     this.screenApi = screenApi
     this.resolveGameBounds = resolveGameBounds
+    this.resolveEmergencyStopShortcut = resolveEmergencyStopShortcut
     this.title = title || WINDOW_TITLES.MECHANIC_ROLLER_FEEDBACK_OVERLAY
     this.platform = platform
     this.setTimeoutFn = setTimeoutFn
     this.clearTimeoutFn = clearTimeoutFn
     this.window = null
+    this.rendererReady = false
     this.snapshot = null
     this.generation = 0
     this.hideTimer = null
@@ -249,15 +259,21 @@ export class MechanicFeedbackOverlayManager {
     window.setIgnoreMouseEvents(true, { forward: true })
     window.setContentProtection?.(true)
     this.window = window
+    this.rendererReady = false
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
       void window.loadURL(`${devServerUrl}#/mechanic-feedback-overlay`)
     } else {
       void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/mechanic-feedback-overlay' })
     }
-    window.webContents.on('did-finish-load', () => this.publishCurrent())
+    window.webContents.on('did-start-loading', () => {
+      if (this.window === window) this.rendererReady = false
+    })
     window.on('closed', () => {
-      if (this.window === window) this.window = null
+      if (this.window === window) {
+        this.window = null
+        this.rendererReady = false
+      }
     })
     return window
   }
@@ -269,13 +285,35 @@ export class MechanicFeedbackOverlayManager {
     }
   }
 
+  markRendererReady(sender = null) {
+    const window = this.window
+    if (!window || window.isDestroyed()) return null
+    if (sender && window.webContents !== sender) return null
+    this.rendererReady = true
+    if (!this.snapshot) return null
+    this.publishCurrent()
+    return this.snapshot ? structuredClone(this.snapshot) : null
+  }
+
   publishCurrent() {
     const window = this.window
     const snapshot = this.snapshot
-    if (!window || window.isDestroyed() || !snapshot || window.webContents.isLoadingMainFrame()) return false
+    if (
+      !window
+      || window.isDestroyed()
+      || !snapshot
+      || !this.rendererReady
+      || window.webContents.isLoadingMainFrame()
+    ) {
+      return false
+    }
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
     window.showInactive()
+    this.cancelHideTimer()
+    const sessionId = snapshot.id
+    this.hideTimer = this.setTimeoutFn(() => this.hide(sessionId), snapshot.durationMs)
+    this.hideTimer?.unref?.()
     return true
   }
 
@@ -296,13 +334,17 @@ export class MechanicFeedbackOverlayManager {
     }
     this.prime()
     this.publishCurrent()
-    this.hideTimer = this.setTimeoutFn(() => this.hide(sessionId), durationMs)
-    this.hideTimer?.unref?.()
     return sessionId
   }
 
   showForStatus(payload, options = {}) {
-    const banner = buildMechanicFeedbackBanner(payload)
+    const emergencyStopShortcut = String(
+      payload?.emergencyStopShortcut
+      || options?.emergencyStopShortcut
+      || this.resolveEmergencyStopShortcut?.()
+      || DEFAULT_EMERGENCY_STOP_SHORTCUT
+    ).trim() || DEFAULT_EMERGENCY_STOP_SHORTCUT
+    const banner = buildMechanicFeedbackBanner(payload, { emergencyStopShortcut })
     if (!banner) return null
     return this.showBanner(banner, options)
   }
@@ -320,6 +362,7 @@ export class MechanicFeedbackOverlayManager {
     this.cancelHideTimer()
     this.generation += 1
     this.snapshot = null
+    this.rendererReady = false
     const window = this.window
     this.window = null
     if (window && !window.isDestroyed()) window.close()

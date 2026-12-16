@@ -36,6 +36,7 @@ export class ValuableBasesService extends EventEmitter {
     tradeClient = null,
     auth = null,
     priceCheckService = null,
+    getLeague = null,
     craftingService = null,
     shell = null,
     fetchImpl = fetch,
@@ -45,6 +46,7 @@ export class ValuableBasesService extends EventEmitter {
     this.server = getServer(server?.id || 'cn')
     this.auth = auth
     this.priceCheckService = priceCheckService
+    this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.craftingService = craftingService
     this.shell = shell
     this.now = now
@@ -59,11 +61,56 @@ export class ValuableBasesService extends EventEmitter {
       ? new ValuableBasesMarketPricer({
           client: tradeClient,
           server: this.server,
-          getAuthStatus: () => this.auth?.getStatus?.() || {},
+          getAuthStatus: (realm) => this.resolveEffectiveAuthStatus({ realm }),
+          getLeague: (realm) => this.resolveLeague('', realm),
           getCatalog: () => this.priceCheckService?.catalog || null
         })
       : null
     this.lastNinjaSnapshot = null
+  }
+
+  resolveLeague(explicitLeague = '', realm = this.server.id) {
+    const targetServerId = String(realm || this.server.id || 'cn').trim() || this.server.id
+    if (targetServerId !== this.server.id) return ''
+
+    const explicit = String(explicitLeague || '').trim()
+    if (explicit) return explicit
+
+    if (this.getLeague) {
+      const injected = String(this.getLeague(targetServerId) || '').trim()
+      if (injected) return injected
+    } else {
+      const pcServerId = typeof this.priceCheckService?.serverMode === 'function'
+        ? this.priceCheckService.serverMode()
+        : (this.priceCheckService?.client?.server?.id || '')
+      if (!pcServerId || pcServerId === targetServerId) {
+        const pcLeague = String(this.priceCheckService?.getStatus?.()?.league || '').trim()
+        if (pcLeague) return pcLeague
+      }
+    }
+
+    const authServerId = this.auth?.server?.id || ''
+    if (!authServerId || authServerId === targetServerId) {
+      const authLeague = String(this.auth?.getStatus?.()?.league || '').trim()
+      if (authLeague) return authLeague
+    }
+    return ''
+  }
+
+  resolveEffectiveAuthStatus({ league = '', realm = this.server.id } = {}) {
+    const targetServerId = String(realm || this.server.id || 'cn').trim() || this.server.id
+    if (targetServerId !== this.server.id) {
+      return { authenticated: false, league: '', accountName: '' }
+    }
+    const authServerId = this.auth?.server?.id || ''
+    const rawAuth = (!authServerId || authServerId === targetServerId)
+      ? (this.auth?.getStatus?.() || {})
+      : {}
+    return {
+      authenticated: Boolean(rawAuth.authenticated),
+      league: this.resolveLeague(league, targetServerId),
+      accountName: String(rawAuth.accountName || '')
+    }
   }
 
   onProgress(listener) {
@@ -112,13 +159,17 @@ export class ValuableBasesService extends EventEmitter {
     // 2. 国际服或国服缺失时补充 poe.ninja Currency 汇率
     const ninjaRates = this.lastNinjaSnapshot?.currencyRates
     if (ninjaRates) {
-      if (!(chaosPerDivine > 0) && ninjaRates.chaosPerDivine > 0) chaosPerDivine = ninjaRates.chaosPerDivine
+      if (!(chaosPerDivine > 0) && ninjaRates.chaosPerDivine > 0) {
+        chaosPerDivine = ninjaRates.chaosPerDivine
+        if (source === 'fallback') source = 'poe.ninja'
+      }
       if (!(alterationChaos > 0) && ninjaRates.alterationChaos > 0) {
         alterationChaos = ninjaRates.alterationChaos
         if (source === 'fallback') source = 'poe.ninja'
       }
       if (!(augmentationChaos > 0) && ninjaRates.augmentationChaos > 0) {
         augmentationChaos = ninjaRates.augmentationChaos
+        if (source === 'fallback') source = 'poe.ninja'
       }
     }
 
@@ -130,8 +181,8 @@ export class ValuableBasesService extends EventEmitter {
     }
   }
 
-  async getState() {
-    const auth = this.auth?.getStatus?.() || { authenticated: false, league: '', accountName: '' }
+  async getState(realm = this.server.id) {
+    const auth = this.resolveEffectiveAuthStatus({ realm })
     const leaguesMeta = await this.ninjaClient.listLeaguesDetailed().catch((error) => ({
       items: [{ id: 'Standard', name: 'Standard' }],
       fromFallback: true,
@@ -284,16 +335,17 @@ export class ValuableBasesService extends EventEmitter {
     })
   }
 
-  async checkBaseMarketPrice({ entry } = {}) {
+  async checkBaseMarketPrice({ entry, league = '' } = {}) {
     if (!this.pricer) throw new Error('市集查价客户端未就绪')
     const currencyPrices = await this.resolveCurrencyPrices()
     return await this.pricer.checkBaseEntry({
       entry,
+      league,
       chaosPerDivine: currencyPrices.chaosPerDivine
     })
   }
 
-  async checkAltComboMarketPrice({ comboId, rarityMode = 'magic' } = {}) {
+  async checkAltComboMarketPrice({ comboId, rarityMode = 'magic', league = '' } = {}) {
     if (!this.pricer) throw new Error('市集查价客户端未就绪')
     const listData = await this.listAltCombos()
     const target = listData.items.find((item) => item.id === comboId)
@@ -303,11 +355,12 @@ export class ValuableBasesService extends EventEmitter {
       resolvedTargets: target.resolvedTargets,
       itemClass: target.itemClass,
       rarityMode,
+      league,
       chaosPerDivine: listData.currencyPrices.chaosPerDivine
     })
   }
 
-  async batchCheckAltCombos({ comboIds = [], rarityMode = 'magic' } = {}) {
+  async batchCheckAltCombos({ comboIds = [], rarityMode = 'magic', league = '' } = {}) {
     if (!this.pricer) throw new Error('市集查价客户端未就绪')
     const listData = await this.listAltCombos()
     const idSet = new Set(Array.isArray(comboIds) ? comboIds : [])
@@ -322,6 +375,7 @@ export class ValuableBasesService extends EventEmitter {
     return await this.pricer.runBatchAltChecks({
       items: targets,
       rarityMode,
+      league,
       chaosPerDivine: listData.currencyPrices.chaosPerDivine,
       onProgress: (progress) => this.emit('progress', progress)
     })

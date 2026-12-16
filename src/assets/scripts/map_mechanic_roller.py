@@ -709,9 +709,15 @@ def run_worker_loop() -> int:
                     if active_thread is not None and active_thread.is_alive():
                         emit("probe_result", requestId=req_id, success=False, error="自动洗词正在运行中，请先停止后再调试")
                         continue
-                session = MapMechanicRollerSession(cmd_msg.get("config") or {}, stop_event=threading.Event(), engine=engine)
-                result = session.run_probe()
-                emit("probe_result", requestId=req_id, **result)
+                try:
+                    session = MapMechanicRollerSession(cmd_msg.get("config") or {}, stop_event=threading.Event(), engine=engine)
+                    result = session.run_probe()
+                    if isinstance(result, dict):
+                        emit("probe_result", requestId=req_id, **result)
+                    else:
+                        emit("probe_result", requestId=req_id, success=False, error="单次识别返回结果格式无效")
+                except Exception as exc:
+                    emit("probe_result", requestId=req_id, success=False, error=str(exc) or exc.__class__.__name__)
                 continue
             if cmd == "roll":
                 with worker_lock:

@@ -638,6 +638,10 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0, maxOperations: 100 }
     return mechanicRollerManager.getStatus()
   })
+
+  ipcMain.handle('combat-mechanic-feedback-ready', (event) => {
+    return mechanicFeedbackOverlay?.markRendererReady?.(event?.sender) || null
+  })
 }
 
 export async function cleanupCombatProcesses() {

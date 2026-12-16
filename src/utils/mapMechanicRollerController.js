@@ -83,9 +83,11 @@ export function createMapMechanicRollerController({
       return false
     }
     const stopEpochBeforeStart = stoppedEventEpoch
+    const emergencyStopShortcut = String(settings?.globalShortcuts?.end || '').trim() || 'Alt+3'
     const result = await combatApi.startMechanicRoller({
       config: JSON.parse(JSON.stringify(store.config)),
       preset: JSON.parse(JSON.stringify(preset)),
+      emergencyStopShortcut,
       automationTiming: {
         operationDelayMs: settings?.operationDelayMs,
         fixedTiming: settings?.fixedTiming

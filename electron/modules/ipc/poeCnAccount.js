@@ -26,7 +26,11 @@ export function registerPoeCnAccountHandlers(account, window) {
   register('poe-cn-account-token', invoke((token) => account.auth.setSessionToken(token)))
   register('poe-cn-account-logout', invoke(() => account.auth.logout()))
   register('poe-cn-account-list-leagues', invoke(() => account.listLeagues()))
-  register('poe-cn-account-set-league', invoke((league) => ({ league: String(league || '') })))
+  register('poe-cn-account-set-league', invoke((league) => {
+    const normalized = String(league || '').trim()
+    account.setLeague?.(normalized)
+    return { league: normalized }
+  }))
 
   account.auth.subscribe((status) => {
     const mainWindow = window.getMainWindow?.()

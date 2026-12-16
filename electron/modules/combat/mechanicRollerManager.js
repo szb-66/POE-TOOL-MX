@@ -74,6 +74,9 @@ export class MapMechanicRollerManager {
 
     this.status = 'idle' // idle | starting | running | stopping
     this.statusSeq = 0
+    this.runGeneration = 0
+    this.rollCommandSent = false
+    this.emergencyStopShortcut = ''
     this.operations = 0
     this.maxOperations = 100
     this.lastStopCode = ''
@@ -121,7 +124,10 @@ export class MapMechanicRollerManager {
     this.statusSeq += 1
     const payload = { ...this.getStatus(), ...extra }
     if (payload.event === 'started' || payload.event === 'stopped' || (payload.event === 'error' && payload.status === 'idle')) {
-      this._notifyFeedbackOverlay(payload)
+      const overlayPayload = this.emergencyStopShortcut && !payload.emergencyStopShortcut
+        ? { ...payload, emergencyStopShortcut: this.emergencyStopShortcut }
+        : payload
+      this._notifyFeedbackOverlay(overlayPayload)
     }
     try {
       this.onStatus(payload)
@@ -271,6 +277,7 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'started') {
+      if (this.status === 'stopping' || !this.rollCommandSent) return
       this.status = 'running'
       this.operations = 0
       if (Number.isFinite(Number(event.maxOperations))) this.maxOperations = Number(event.maxOperations)
@@ -302,6 +309,7 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'stopped') {
+      this.rollCommandSent = false
       this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
       this.lastStopCode = String(event.stopCode || '')
@@ -319,6 +327,8 @@ export class MapMechanicRollerManager {
     const wasReady = this.workerReady
     const rejectReady = this.rejectWorkerReady
     this._resetWorkerState()
+    this.runGeneration += 1
+    this.rollCommandSent = false
 
     if (!wasReady && rejectReady) {
       rejectReady(new Error(errorMessage || `玩法洗词工作进程异常退出（code=${code}）`))
@@ -372,6 +382,9 @@ export class MapMechanicRollerManager {
     if (this.status === 'running' || this.status === 'starting') {
       return { success: false, busy: true, error: '玩法洗词已在运行中' }
     }
+    if (this.status === 'stopping') {
+      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候重试' }
+    }
 
     let pythonConfig
     try {
@@ -388,6 +401,9 @@ export class MapMechanicRollerManager {
       this.lockHeld = true
     }
 
+    const myGeneration = ++this.runGeneration
+    this.rollCommandSent = false
+    this.emergencyStopShortcut = String(payload.emergencyStopShortcut || '').trim()
     this.status = 'starting'
     this.suppressNextStopFeedback = false
     this.operations = 0
@@ -399,6 +415,13 @@ export class MapMechanicRollerManager {
 
     try {
       await this.ensureWorker()
+      if (myGeneration !== this.runGeneration || this.status !== 'starting') {
+        if (this.status !== 'running' && this.status !== 'starting') {
+          this._releaseLock()
+        }
+        return { success: false, cancelled: true, error: '启动前已被停止' }
+      }
+      this.rollCommandSent = true
       this._writeCommand({
         cmd: 'roll',
         requestId: randomUUID(),
@@ -406,6 +429,13 @@ export class MapMechanicRollerManager {
       })
       return { success: true, status: this.getStatus() }
     } catch (error) {
+      this.rollCommandSent = false
+      if (myGeneration !== this.runGeneration) {
+        if (this.status !== 'running' && this.status !== 'starting') {
+          this._releaseLock()
+        }
+        return { success: false, cancelled: true, error: '启动前已被停止' }
+      }
       this.status = 'idle'
       this.lastError = error.message || '启动玩法洗词失败'
       this.lastStopCode = 'start_failed'
@@ -420,10 +450,21 @@ export class MapMechanicRollerManager {
     if (this.status === 'running' || this.status === 'starting') {
       return { success: false, busy: true, error: '玩法洗词正在运行中，请先停止后再单次识别' }
     }
+    if (this.status === 'stopping') {
+      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候再单次识别' }
+    }
     const normalized = normalizeMechanicRollerConfig(payload?.config || {})
     const preset = payload?.preset || getActiveMechanicPreset(normalized) || {}
+    const generationBeforeProbe = this.runGeneration
     try {
       await this.ensureWorker()
+      if (generationBeforeProbe !== this.runGeneration || this.status !== 'idle') {
+        return {
+          success: false,
+          busy: this.status !== 'idle',
+          error: this.status === 'stopping' ? '玩法洗词正在停止中，已取消本次识别' : '玩法洗词状态已变更，已取消本次识别'
+        }
+      }
       const requestId = randomUUID()
       return await new Promise(resolve => {
         const timer = setTimeout(() => {
@@ -458,6 +499,22 @@ export class MapMechanicRollerManager {
 
     const isShutdown = reason === 'shutdown'
     this.suppressNextStopFeedback = isShutdown
+    this.runGeneration += 1
+
+    // 若仍处于冷启动等待 worker 就绪且尚未下发 roll 指令，直接取消本次启动并释放锁，保留预热中的 worker
+    if (this.status === 'starting' && !this.rollCommandSent) {
+      this.status = 'idle'
+      if (!this.lastStopReason) {
+        this.lastStopCode = 'user_stopped'
+        this.lastStopReason = '已停止'
+      }
+      this._releaseLock()
+      this._resolveStopWaiters()
+      this._emitStatus({ event: 'stopped' })
+      this.suppressNextStopFeedback = false
+      return { success: true, stopped: true }
+    }
+
     this.status = 'stopping'
     let stoppedByWorker = false
     const stoppedPromise = new Promise(resolve => {
@@ -490,6 +547,7 @@ export class MapMechanicRollerManager {
       this._resetWorkerState()
     }
 
+    this.rollCommandSent = false
     if (!stoppedByWorker || this.status !== 'idle') {
       this.status = 'idle'
       if (!this.lastStopReason) {

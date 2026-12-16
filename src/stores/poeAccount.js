@@ -104,6 +104,11 @@ export const usePoeAccountStore = defineStore('poeAccount', () => {
   async function restore() {
     applyStatus(unwrap(await electronApi.poeAccount.restore()))
     if (status.value.authenticated) await loadLeagues()
+    if (settings.value.league) {
+      try {
+        await electronApi.poeAccount.setLeague?.(settings.value.league)
+      } catch { /* best-effort league sync to main process */ }
+    }
     return status.value
   }
 
