@@ -14,6 +14,7 @@
       </div>
       <ConfigurationGuideDialog />
       <OnboardingWizardDialog />
+      <ElevationBlockedDialog />
       <QuickCommandPalette />
     </template>
     <router-view v-else />
@@ -27,6 +28,7 @@ const MainLayout = defineAsyncComponent(() => import('./components/Layout/MainLa
 const TitleBar = defineAsyncComponent(() => import('./components/Layout/TitleBar.vue'))
 const ConfigurationGuideDialog = defineAsyncComponent(() => import('./domains/configurationGuide/ConfigurationGuideDialog.vue'))
 const OnboardingWizardDialog = defineAsyncComponent(() => import('./domains/onboarding/OnboardingWizardDialog.vue'))
+const ElevationBlockedDialog = defineAsyncComponent(() => import('./components/common/ElevationBlockedDialog.vue'))
 const QuickCommandPalette = defineAsyncComponent(() => import('./components/Layout/QuickCommandPalette.vue'))
 const ContextLoadingFeedback = defineAsyncComponent(() => import('./components/common/ContextLoadingFeedback.vue'))
 import { reportStartupEvent } from './utils/startupReporter'

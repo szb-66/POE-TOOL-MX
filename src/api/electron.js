@@ -536,6 +536,7 @@ const mockApi = {
   system: {
     detectGameDpi: () => Promise.resolve({ found: false, primaryScaleFactor: 1, error: '非 Electron 环境' }),
     onGameServerMismatchChanged: () => () => {},
+    onElevationBlocked: () => () => {},
     updateGameWindowTitles: (titles) => Promise.resolve({ success: true, titles }),
     updateGameWindowProcessNames: (processNames) => Promise.resolve({ success: true, processNames }),
     getStartupHealth: () => Promise.resolve({ checkedAt: new Date().toISOString(), items: [] }),
@@ -1030,6 +1031,7 @@ export const electronApi = isElectron ? {
   system: {
     detectGameDpi: (options) => window.electronAPI.detectGameDpi?.(options ? craftingIpcPayload(options) : undefined),
     onGameServerMismatchChanged: (callback) => window.electronAPI.onGameServerMismatchChanged?.(callback) || (() => {}),
+    onElevationBlocked: (callback) => window.electronAPI.onElevationBlocked?.(callback) || (() => {}),
     updateGameWindowTitles: (titles) => window.electronAPI.updateGameWindowTitles?.(craftingIpcPayload(titles)),
     updateGameWindowProcessNames: (processNames) => window.electronAPI.updateGameWindowProcessNames?.(craftingIpcPayload(processNames)),
     getStartupHealth: () => window.electronAPI.getStartupHealth?.(),

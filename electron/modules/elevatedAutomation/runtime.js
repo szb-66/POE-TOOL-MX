@@ -37,6 +37,12 @@ export function resolveElevatedHostPath({ isPackaged = false, resourcesPath = pr
     : path.resolve(moduleDir, '../../../src/assets/elevated-automation-host/host.py')
 }
 
+export function resolveElevatedLauncherPath({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
+  return isPackaged
+    ? path.join(resourcesPath || '', 'elevated-automation-host', 'launch_elevated_host.py')
+    : path.resolve(moduleDir, '../../../src/assets/elevated-automation-host/launch_elevated_host.py')
+}
+
 export function resolveElevatedResourceRoot({ isPackaged = false, resourcesPath = process.resourcesPath } = {}) {
   return isPackaged
     ? path.resolve(resourcesPath || '')

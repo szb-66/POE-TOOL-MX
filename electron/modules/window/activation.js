@@ -20,6 +20,7 @@ export const WINDOW_ACTIVATION_CODES = Object.freeze({
   GAME_NOT_FOUND: 'game-not-found',
   PYTHON_UNAVAILABLE: 'python-unavailable',
   PRIVILEGE_MISMATCH: 'privilege-mismatch',
+  ELEVATION_BLOCKED: 'elevation-blocked',
   FOCUS_REFUSED: 'focus-refused',
   TARGET_CHANGED: 'target-changed',
   MAIN_UNAVAILABLE: 'main-unavailable',
@@ -37,6 +38,7 @@ const GAME_FAILURE_MESSAGES = Object.freeze({
   [WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND]: '未找到同时匹配窗口名称和客户端进程的游戏窗口',
   [WINDOW_ACTIVATION_CODES.PYTHON_UNAVAILABLE]: '本机自动化运行环境不可用，无法激活游戏窗口',
   [WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH]: '游戏以管理员权限运行，请批准管理员授权以激活游戏窗口',
+  [WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED]: '管理员权限请求疑似被杀毒软件拦截，请切回流放助手查看解决方法，或尝试以管理员身份运行流放助手',
   [WINDOW_ACTIVATION_CODES.FOCUS_REFUSED]: '系统拒绝将游戏窗口切换到前台',
   [WINDOW_ACTIVATION_CODES.TARGET_CHANGED]: '游戏窗口在激活过程中已关闭或身份发生变化',
   [WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR]: '游戏窗口激活过程发生异常'
@@ -267,6 +269,9 @@ export async function activateWindowsGameWindow({
       } catch (error) {
         if (error?.code === 'ELEVATION_CANCELLED') {
           return { success: false, code: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH }
+        }
+        if (error?.code === 'ELEVATION_BLOCKED_BY_AV') {
+          return { success: false, code: WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED }
         }
         return { success: false, code: WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR }
       }

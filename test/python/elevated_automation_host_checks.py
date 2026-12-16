@@ -20,6 +20,7 @@ SCRIPTS_DIR = PROJECT_ROOT / "src" / "assets" / "scripts"
 sys.path.insert(0, str(HOST_DIR))
 
 import host  # noqa: E402
+import launch_elevated_host  # noqa: E402
 
 
 class InMemoryChannel:
@@ -255,6 +256,147 @@ def test_session_spawn_stdin_stdout_and_shutdown():
     assert exited and exited[0]["exitCode"] == 0, f"unexpected exit messages: {channel.sent}"
 
 
+def test_launch_elevated_host_selection_and_error_classification():
+    # 优先选取同目录 pythonw.exe 并使用 SW_SHOWNORMAL
+    exe, n_show = launch_elevated_host.select_target_executable(
+        r"C:\App\resources\python-runtime\python.exe",
+        is_file=lambda p: p.lower().endswith("pythonw.exe"),
+    )
+    assert exe.lower().endswith("pythonw.exe")
+    assert n_show == launch_elevated_host.SW_SHOWNORMAL
+
+    # 无 pythonw.exe 时回退 pythonPath 并使用 SW_HIDE
+    exe_fb, n_show_fb = launch_elevated_host.select_target_executable(
+        r"C:\App\resources\python-runtime\python.exe",
+        is_file=lambda p: p.lower().endswith("python.exe"),
+    )
+    assert exe_fb.lower().endswith("python.exe")
+    assert n_show_fb == launch_elevated_host.SW_HIDE
+
+    # 目标文件缺失（已被隔离）
+    missing_res = launch_elevated_host.launch_elevated_host(
+        r"C:\App\python.exe",
+        r"C:\App\host.py",
+        "eyJ0ZXN0IjoxfQ==",
+        is_file=lambda p: p.lower().endswith("python.exe"),
+    )
+    assert missing_res["ok"] is False
+    assert missing_res["reason"] == "FILE_MISSING"
+    assert missing_res["missingPath"] == r"C:\App\host.py"
+
+    captured_sei = {}
+
+    class FakeShell32:
+        def __init__(self, ok, h_process=0):
+            self.ok = ok
+            self.h_process = h_process
+
+        def ShellExecuteExW(self, sei_ptr):
+            sei = sei_ptr._obj
+            captured_sei["lpVerb"] = sei.lpVerb
+            captured_sei["lpFile"] = sei.lpFile
+            captured_sei["lpParameters"] = sei.lpParameters
+            captured_sei["lpDirectory"] = sei.lpDirectory
+            captured_sei["fMask"] = sei.fMask
+            captured_sei["nShow"] = sei.nShow
+            sei.hProcess = self.h_process
+            return 1 if self.ok else 0
+
+    class FakeKernel32:
+        def __init__(self, pid=4321, wait_result=258, exit_code=0):
+            self.pid = pid
+            self.wait_result = wait_result
+            self.exit_code = exit_code
+            self.closed = []
+
+        def GetProcessId(self, _handle):
+            return self.pid
+
+        def WaitForSingleObject(self, _handle, _ms):
+            return self.wait_result
+
+        def GetExitCodeProcess(self, _handle, code_ptr):
+            code_ptr._obj.value = self.exit_code
+            return 1
+
+        def CloseHandle(self, handle):
+            self.closed.append(handle)
+            return 1
+
+    # 1223 用户取消 UAC
+    cancelled = launch_elevated_host.launch_elevated_host(
+        r"C:\App\python.exe",
+        r"C:\App\host.py",
+        "YWJj",
+        is_file=lambda _p: True,
+        shell32=FakeShell32(False),
+        kernel32=FakeKernel32(),
+        get_last_error=lambda: 1223,
+        set_last_error=lambda _e: None,
+    )
+    assert cancelled == {"ok": False, "reason": "USER_CANCELLED", "winError": 1223}
+    assert captured_sei["lpVerb"] == "runas"
+    assert captured_sei["lpFile"].lower().endswith("pythonw.exe")
+    assert captured_sei["nShow"] == launch_elevated_host.SW_SHOWNORMAL
+    assert captured_sei["fMask"] == (
+        launch_elevated_host.SEE_MASK_NOCLOSEPROCESS
+        | launch_elevated_host.SEE_MASK_NOASYNC
+        | launch_elevated_host.SEE_MASK_FLAG_NO_UI
+    )
+
+    # Win32 5 / 225 杀软拦截
+    for code in (5, 225, 226, 577, 1260, 2, 3):
+        blocked = launch_elevated_host.launch_elevated_host(
+            r"C:\App\python.exe",
+            r"C:\App\host.py",
+            "YWJj",
+            is_file=lambda _p: True,
+            shell32=FakeShell32(False),
+            kernel32=FakeKernel32(),
+            get_last_error=lambda c=code: c,
+            set_last_error=lambda _e: None,
+        )
+        assert blocked == {"ok": False, "reason": "AV_BLOCKED", "winError": code}
+
+    # 80ms 内被杀软强杀退出
+    fk_killed = FakeKernel32(pid=7788, wait_result=0, exit_code=0xC0000005)
+    killed = launch_elevated_host.launch_elevated_host(
+        r"C:\App\python.exe",
+        r"C:\App\host.py",
+        "YWJj",
+        is_file=lambda _p: True,
+        shell32=FakeShell32(True, h_process=999),
+        kernel32=fk_killed,
+        get_last_error=lambda: 0,
+        set_last_error=lambda _e: None,
+        probe_ms=80,
+    )
+    assert killed == {
+        "ok": False,
+        "reason": "PROCESS_KILLED_EARLY",
+        "winError": 0,
+        "exitCode": 0xC0000005,
+        "processId": 7788,
+    }
+    assert fk_killed.closed == [999]
+
+    # 正常存活返回 processId 并关闭句柄
+    fk_ok = FakeKernel32(pid=8899, wait_result=258)
+    ok_res = launch_elevated_host.launch_elevated_host(
+        r"C:\App\python.exe",
+        r"C:\App\host.py",
+        "YWJj",
+        is_file=lambda _p: True,
+        shell32=FakeShell32(True, h_process=1001),
+        kernel32=fk_ok,
+        get_last_error=lambda: 0,
+        set_last_error=lambda _e: None,
+        probe_ms=80,
+    )
+    assert ok_res == {"ok": True, "processId": 8899}
+    assert fk_ok.closed == [1001]
+
+
 def main():
     test_descriptor_and_chinese_path()
     test_allowlist_and_env_guard()
@@ -262,6 +404,7 @@ def main():
     test_windows_job_failure_kills_process()
     test_verify_pipe_client()
     test_session_spawn_stdin_stdout_and_shutdown()
+    test_launch_elevated_host_selection_and_error_classification()
     print("elevated_automation_host_checks: OK")
     return 0
 

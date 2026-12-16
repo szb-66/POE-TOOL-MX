@@ -230,7 +230,7 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
     return await helper.request(pythonPath, action, { timeoutMs })
   } catch (error) {
     if (error instanceof ChaosRecipeError) throw error
-    if (['ELEVATION_CANCELLED', 'ELEVATED_BROKER_CLOSED', 'ELEVATED_RUNTIME_UNAVAILABLE'].includes(error?.code)) {
+    if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED', 'ELEVATED_RUNTIME_UNAVAILABLE'].includes(error?.code)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message)
     }
     try {
@@ -238,7 +238,7 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
       if (handled) return
     } catch (fallbackError) {
       if (fallbackError instanceof ChaosRecipeError) throw fallbackError
-      if (fallbackError?.code === 'ELEVATION_CANCELLED') {
+      if (fallbackError?.code === 'ELEVATION_CANCELLED' || fallbackError?.code === 'ELEVATION_BLOCKED_BY_AV') {
         throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError.message)
       }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, fallbackError?.message || fallbackMessage)

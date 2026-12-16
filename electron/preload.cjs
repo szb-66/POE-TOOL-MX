@@ -96,6 +96,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('game-server-mismatch-changed', listener)
     return () => ipcRenderer.removeListener('game-server-mismatch-changed', listener)
   },
+  onElevationBlocked: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('elevated-automation:blocked', listener)
+    return () => ipcRenderer.removeListener('elevated-automation:blocked', listener)
+  },
   updateGameWindowTitles: (titles) => ipcRenderer.invoke('system-update-game-window-titles', titles),
   updateGameWindowProcessNames: (processNames) => ipcRenderer.invoke('system-update-game-window-process-names', processNames),
   getStartupHealth: () => ipcRenderer.invoke('system-get-startup-health'),

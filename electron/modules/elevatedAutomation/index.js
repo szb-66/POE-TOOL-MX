@@ -1,4 +1,10 @@
 export {
+  ANTIVIRUS_PROCESS_RULES,
+  AV_SNAPSHOT_SCRIPT,
+  detectRunningAntivirus,
+  mapProcessNamesToAvNames
+} from './avDetector.js'
+export {
   ELEVATED_OPERATION_IDS,
   ElevatedAutomationBroker,
   ElevatedAutomationError,
@@ -6,13 +12,18 @@ export {
   createWindowsElevatedAutomation
 } from './broker.js'
 export { ElevatedPipeError, NamedPipeHostConnection, connectNamedPipeHost } from './pipeClient.js'
-export { probeCurrentProcessElevated, probeTargetGameElevation } from './privilege.js'
+export {
+  TARGET_GAME_ELEVATION_SCRIPT,
+  probeCurrentProcessElevated,
+  probeTargetGameElevation
+} from './privilege.js'
 export { RemoteElevatedChild } from './remoteChild.js'
 export {
+  ELEVATION_BLOCKED_BY_AV_MESSAGE,
   ElevatedRunAsError,
   buildRunAsInvocation,
   createSessionPipeName,
-  launchElevatedHostWithPowerShell
+  launchElevatedHost
 } from './runAs.js'
 export {
   SmartChildProxy,
@@ -21,6 +32,7 @@ export {
   getElevatedAutomation,
   resolveBundledScriptPath,
   resolveElevatedHostPath,
+  resolveElevatedLauncherPath,
   resolveElevatedResourceRoot,
   spawnOperationProcess
 } from './runtime.js'

@@ -107,6 +107,7 @@ import {
   configureElevatedAutomation,
   createWindowsElevatedAutomation,
   resolveElevatedHostPath,
+  resolveElevatedLauncherPath,
   resolveElevatedResourceRoot
 } from '../modules/elevatedAutomation/index.js'
 
@@ -229,6 +230,10 @@ export async function createServices({
   })
   container.gameWindowTitles.initialize()
 
+  const resolveAppDirectory = () => (
+    app.isPackaged ? path.dirname(process.execPath) : app.getAppPath()
+  )
+
   container.elevatedAutomation = createWindowsElevatedAutomation({
     resolveRuntime: async () => {
       const resolved = await pythonDetector.resolvePythonRuntimeAsync().catch(() => null)
@@ -237,8 +242,20 @@ export async function createServices({
       return {
         pythonPath,
         hostPath: resolveElevatedHostPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+        launcherPath: resolveElevatedLauncherPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
         resourceRoot: resolveElevatedResourceRoot({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
       }
+    },
+    onElevationBlocked: payload => {
+      const mainWindow = getMainWindow()
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+      mainWindow.webContents.send('elevated-automation:blocked', {
+        reason: String(payload?.reason || 'AV_BLOCKED'),
+        detectedAvNames: Array.isArray(payload?.detectedAvNames) ? payload.detectedAvNames : [],
+        appDirectory: resolveAppDirectory(),
+        ...(payload?.missingPath ? { missingPath: String(payload.missingPath) } : {}),
+        message: String(payload?.message || '管理员权限请求疑似被安全软件拦截')
+      })
     }
   })
   configureElevatedAutomation(container.elevatedAutomation)

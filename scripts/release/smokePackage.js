@@ -40,6 +40,7 @@ const required = [
   path.join(resourcesRoot, 'map_mechanic_affix_catalog.json'),
   path.join(resourcesRoot, 'price_copy_helper.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'host.py'),
+  path.join(resourcesRoot, 'elevated-automation-host', 'launch_elevated_host.py'),
   path.join(resourcesRoot, 'elevated-automation-host', 'activate_game_window.py'),
   ...globSync([
     'src/assets/scripts/sanctum_*.py',

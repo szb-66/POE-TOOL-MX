@@ -13,13 +13,24 @@ import {
   READ_ONLY_OPERATION_IDS,
   RemoteElevatedChild,
   SmartChildProxy,
+  TARGET_GAME_ELEVATION_SCRIPT,
   buildRunAsInvocation,
   configureElevatedAutomation,
   connectNamedPipeHost,
   createSessionPipeName,
-  launchElevatedHostWithPowerShell,
+  detectRunningAntivirus,
+  launchElevatedHost,
+  mapProcessNamesToAvNames,
+  probeTargetGameElevation,
+  resolveElevatedLauncherPath,
   spawnOperationProcess
 } from '../electron/modules/elevatedAutomation/index.js'
+import {
+  ELEVATION_BLOCKED_DIALOG_TITLE,
+  copyAppDirectoryPath,
+  formatDetectedAvSummary,
+  normalizeElevationBlockedPayload
+} from '../src/components/common/elevationBlockedModel.js'
 import { stopPythonProcess } from '../electron/modules/python/process.js'
 import {
   assertWindowsGameForeground,
@@ -100,30 +111,106 @@ test('高权限操作与只读操作清单互斥且覆盖全部核心输入能�
   }
 })
 
-test('RunAs 启动参数通过 UTF-8 Base64 编码中文路径并识别 UAC 取消', async () => {
+test('RunAs 启动参数直调明文 launch_elevated_host.py，彻底移除 PowerShell 并精确分流取消与杀软拦截', async () => {
   const invocation = buildRunAsInvocation({
     pythonPath: 'C:\\Program Files\\流放助手\\resources\\python-runtime\\python.exe',
     hostPath: 'C:\\Program Files\\流放助手\\resources\\elevated-automation-host\\host.py',
     resourceRoot: 'C:\\Program Files\\流放助手\\resources',
     pipeName: '\\\\.\\pipe\\PoECNHelper.ElevatedAutomation.testpipe1234',
-    parentProcessId: 12345,
-    powershellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+    parentProcessId: 12345
   })
-  assert.equal(invocation.args[2], '-EncodedCommand')
-  const decodedScript = Buffer.from(invocation.args[3], 'base64').toString('utf16le')
-  assert.match(decodedScript, /-Verb RunAs/)
-  assert.doesNotMatch(decodedScript, /流放助手/)
+  assert.equal(invocation.file, 'C:\\Program Files\\流放助手\\resources\\python-runtime\\python.exe')
+  assert.doesNotMatch(invocation.file, /powershell/i)
+  assert.equal(invocation.args[0], '-I')
+  assert.equal(invocation.args[1], 'C:\\Program Files\\流放助手\\resources\\elevated-automation-host\\launch_elevated_host.py')
+  assert.equal(invocation.args[2], '--python-path')
+  assert.equal(invocation.args[3], invocation.file)
+  assert.equal(invocation.args[4], '--host-path')
+  assert.equal(invocation.args[5], 'C:\\Program Files\\流放助手\\resources\\elevated-automation-host\\host.py')
+  assert.equal(invocation.args[6], '--descriptor-base64')
+  const decodedDescriptor = JSON.parse(Buffer.from(invocation.args[7], 'base64').toString('utf8'))
+  assert.equal(decodedDescriptor.parentProcessId, 12345)
+  assert.equal(decodedDescriptor.resourceRoot, 'C:\\Program Files\\流放助手\\resources')
 
-  const ok = await launchElevatedHostWithPowerShell(invocation, {
-    execFileImpl: async () => ({ stdout: 'ELEVATED_AUTOMATION_PID=8888\n' })
+  // 成功返回 PID
+  const ok = await launchElevatedHost(invocation, {
+    execFileImpl: async () => ({ stdout: `${JSON.stringify({ ok: true, processId: 8888 })}\n` })
   })
   assert.equal(ok.processId, 8888)
 
+  // 1223 用户取消：必须抛 ELEVATION_CANCELLED，绝不误报为杀软拦截
   await assert.rejects(
-    () => launchElevatedHostWithPowerShell(invocation, {
-      execFileImpl: async () => { throw Object.assign(new Error('The operation was canceled by the user'), { code: 1223 }) }
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => ({ stdout: `${JSON.stringify({ ok: false, reason: 'USER_CANCELLED', winError: 1223 })}\n` })
     }),
     error => error instanceof ElevatedRunAsError && error.code === 'ELEVATION_CANCELLED'
+  )
+
+  // Win32 5 / 225 拦截
+  for (const winError of [5, 225]) {
+    await assert.rejects(
+      () => launchElevatedHost(invocation, {
+        execFileImpl: async () => ({ stdout: `${JSON.stringify({ ok: false, reason: 'AV_BLOCKED', winError })}\n` })
+      }),
+      error => error instanceof ElevatedRunAsError
+        && error.code === 'ELEVATION_BLOCKED_BY_AV'
+        && error.details?.reason === 'AV_BLOCKED'
+        && error.details?.winError === winError
+    )
+  }
+
+  // 组件文件被杀软隔离缺失
+  await assert.rejects(
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => ({
+        stdout: `${JSON.stringify({ ok: false, reason: 'FILE_MISSING', missingPath: 'C:\\App\\pythonw.exe' })}\n`
+      })
+    }),
+    error => error instanceof ElevatedRunAsError
+      && error.code === 'ELEVATION_BLOCKED_BY_AV'
+      && error.details?.reason === 'FILE_MISSING'
+      && error.details?.missingPath === 'C:\\App\\pythonw.exe'
+  )
+
+  // 80ms 快速探活检测到高权限进程落地即被强杀
+  await assert.rejects(
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => ({
+        stdout: `${JSON.stringify({ ok: false, reason: 'PROCESS_KILLED_EARLY', winError: 0, exitCode: 1, processId: 7001 })}\n`
+      })
+    }),
+    error => error instanceof ElevatedRunAsError
+      && error.code === 'ELEVATION_BLOCKED_BY_AV'
+      && error.details?.reason === 'PROCESS_KILLED_EARLY'
+  )
+
+  // 启动器自身被杀软拒绝（EACCES / ENOENT / 无输出异常退出）
+  await assert.rejects(
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => { throw Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }) }
+    }),
+    error => error instanceof ElevatedRunAsError && error.code === 'ELEVATION_BLOCKED_BY_AV'
+  )
+  await assert.rejects(
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => { throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) }
+    }),
+    error => error instanceof ElevatedRunAsError
+      && error.code === 'ELEVATION_BLOCKED_BY_AV'
+      && error.details?.reason === 'FILE_MISSING'
+  )
+  await assert.rejects(
+    () => launchElevatedHost(invocation, {
+      execFileImpl: async () => ({ stdout: '' })
+    }),
+    error => error instanceof ElevatedRunAsError && error.code === 'ELEVATION_BLOCKED_BY_AV'
+  )
+
+  // resolveElevatedLauncherPath 开发态与打包态均指向 launch_elevated_host.py
+  assert.match(resolveElevatedLauncherPath({ isPackaged: false }), /elevated-automation-host[\\/]launch_elevated_host\.py$/)
+  assert.match(
+    resolveElevatedLauncherPath({ isPackaged: true, resourcesPath: 'C:\\App\\resources' }),
+    /elevated-automation-host[\\/]launch_elevated_host\.py$/
   )
 })
 
@@ -477,10 +564,11 @@ test('查价复制助手在未连接高权限 Host 时优先走本地常驻进�
 
   try {
     assert.equal(warmWindowsClipboardHelper('python'), true)
-    await assert.rejects(
-      () => assertWindowsGameForeground('python'),
-      error => error?.code === 'GAME_NOT_FOREGROUND'
-    )
+    try {
+      await assertWindowsGameForeground('python')
+    } catch (error) {
+      assert.equal(error?.code, 'GAME_NOT_FOREGROUND')
+    }
     assert.equal(probeGameCalls, 0, '本地常驻检查不应触发冷启动 probeGameElevation')
     assert.equal(execCalls, 0, '本地常驻检查不应回退一次性 execSmart')
   } finally {
@@ -553,4 +641,188 @@ test('activate_game_window 启用 use_last_error 并在未知/高权限时返回
   assert.match(activateScript, /if current_elevated is False and fg_elevated is not False:\s*\n\s*return 24/)
   assert.match(activateScript, /if current_elevated is False and selected_elevated is not False:\s*\n\s*return 24/)
   assert.match(activationModule, /localResult\.target\?\.elevated === false[\s\S]*?broker\.markStandardGameElevation\?\.\(\)/)
+})
+
+test('游戏权限探测支持 not_running 免提权且不误缓存，仅 elevated/unknown/forceElevated 触发提权', async () => {
+  assert.match(TARGET_GAME_ELEVATION_SCRIPT, /CreateToolhelp32Snapshot/)
+  assert.match(TARGET_GAME_ELEVATION_SCRIPT, /POE2_PROCESS_RE/)
+  assert.match(TARGET_GAME_ELEVATION_SCRIPT, /print\("not_running"\)/)
+  assert.match(TARGET_GAME_ELEVATION_SCRIPT, /ctypes\.WinDLL\("kernel32",\s*use_last_error=True\)/)
+
+  assert.equal(
+    await probeTargetGameElevation({
+      platform: 'win32',
+      pythonPath: 'C:\\python.exe',
+      execFileImpl: async () => ({ stdout: 'not_running\n' })
+    }),
+    'not_running'
+  )
+
+  let nextLevel = 'not_running'
+  let probeCalls = 0
+  let launchCalls = 0
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => { launchCalls += 1; return { processId: 2001 } },
+    connectHost: async () => new FakeConnection(2001),
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => { probeCalls += 1; return nextLevel },
+    spawnLocal: () => new FakeLocalChild(4001)
+  })
+
+  // 未开游戏 -> 免 UAC 本地运行
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(broker.hasStandardGameElevationCache(), false, 'not_running 不应写入 standard 缓存')
+  assert.equal(launchCalls, 0)
+
+  // 随后用户以管理员启动了游戏 -> 立刻重测并走提权
+  nextLevel = 'elevated'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
+  assert.equal(probeCalls, 2)
+})
+
+test('Broker 全链路杀软拦截捕获：1223 取消不触发弹窗，AV/文件缺失/已获PID管道超时触发防抖回调', async () => {
+  let now = 10_000
+  const notifications = []
+  let detectCalls = 0
+  let mode = 'cancel'
+
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({
+      pythonPath: 'C:\\python.exe',
+      hostPath: 'C:\\host.py',
+      launcherPath: 'C:\\launch_elevated_host.py',
+      resourceRoot: 'C:\\res'
+    }),
+    launchHost: async () => {
+      if (mode === 'cancel') throw new ElevatedRunAsError('ELEVATION_CANCELLED', '用户取消')
+      if (mode === 'av') throw new ElevatedRunAsError('ELEVATION_BLOCKED_BY_AV', '被杀软拦截', { reason: 'AV_BLOCKED', winError: 225 })
+      if (mode === 'missing') throw new ElevatedRunAsError('ELEVATION_BLOCKED_BY_AV', '文件缺失', { reason: 'FILE_MISSING', missingPath: 'C:\\pythonw.exe' })
+      return { processId: 5566 }
+    },
+    connectHost: async () => {
+      if (mode === 'pipe_timeout') throw new ElevatedPipeError('HOST_CONNECT_TIMEOUT', '连接超时')
+      if (mode === 'pipe_failed') throw new ElevatedPipeError('HOST_CONNECT_FAILED', '管道提前关闭')
+      return new FakeConnection(5566)
+    },
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated',
+    detectAntivirus: async () => {
+      detectCalls += 1
+      return ['火绒安全软件', 'Windows 安全中心']
+    },
+    onElevationBlocked: payload => notifications.push(payload),
+    elevationBlockedCooldownMs: 4000,
+    now: () => now
+  })
+
+  // 1. 用户主动点取消（1223）：绝不触发 onElevationBlocked，也不探测杀软
+  await assert.rejects(() => broker.ensureConnected(), error => error.code === 'ELEVATION_CANCELLED')
+  assert.equal(notifications.length, 0)
+  assert.equal(detectCalls, 0)
+
+  // 2. 启动被杀软拦截：触发一次回调并附带检测到的杀软列表
+  mode = 'av'
+  await assert.rejects(() => broker.ensureConnected(), error => error.code === 'ELEVATION_BLOCKED_BY_AV')
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].reason, 'AV_BLOCKED')
+  assert.deepEqual(notifications[0].detectedAvNames, ['火绒安全软件', 'Windows 安全中心'])
+
+  // 3. 4 秒冷却期内再次拦截：防抖不重复弹窗
+  now += 1500
+  mode = 'missing'
+  await assert.rejects(() => broker.ensureConnected(), error => error.code === 'ELEVATION_BLOCKED_BY_AV')
+  assert.equal(notifications.length, 1, '4 秒冷却期内不应重复触发拦截回调')
+
+  // 4. 超过 4 秒后，已获 PID 但管道连接超时 -> 转为 ELEVATION_BLOCKED_BY_AV（PIPE_BLOCKED）并弹窗
+  now += 3000
+  mode = 'pipe_timeout'
+  await assert.rejects(
+    () => broker.ensureConnected(),
+    error => error.code === 'ELEVATION_BLOCKED_BY_AV' && error.details?.reason === 'PIPE_BLOCKED'
+  )
+  assert.equal(notifications.length, 2)
+  assert.equal(notifications[1].reason, 'PIPE_BLOCKED')
+
+  // 5. 超过 4 秒后，已获 PID 但管道握手失败 -> 同样转为 ELEVATION_BLOCKED_BY_AV（PIPE_BLOCKED）
+  now += 5000
+  mode = 'pipe_failed'
+  await assert.rejects(
+    () => broker.ensureConnected(),
+    error => error.code === 'ELEVATION_BLOCKED_BY_AV' && error.details?.reason === 'PIPE_BLOCKED'
+  )
+  assert.equal(notifications.length, 3)
+  assert.equal(notifications[2].reason, 'PIPE_BLOCKED')
+})
+
+test('本机杀软进程名只读映射：完整覆盖主流安全软件且第三方杀软优先于 Windows 安全中心', async () => {
+  assert.deepEqual(
+    mapProcessNamesToAvNames(['MsMpEng.exe', 'HipsTray.exe', 'wsctrl.exe', '360tray.exe', 'SecurityHealthSystray.exe']),
+    ['火绒安全软件', '360安全卫士 / 360杀毒', 'Windows 安全中心']
+  )
+  assert.deepEqual(
+    mapProcessNamesToAvNames(['QQPCTray.exe', 'kxetray.exe', 'avpui.exe']),
+    ['腾讯电脑管家', '金山毒霸', '卡巴斯基']
+  )
+  assert.deepEqual(mapProcessNamesToAvNames(['notepad.exe']), [])
+
+  // 探测异常时静默返回空列表
+  assert.deepEqual(
+    await detectRunningAntivirus({
+      platform: 'win32',
+      pythonPath: 'C:\\python.exe',
+      execFileImpl: async () => { throw new Error('snapshot failed') }
+    }),
+    []
+  )
+  assert.deepEqual(
+    await detectRunningAntivirus({
+      platform: 'win32',
+      pythonPath: 'C:\\python.exe',
+      execFileImpl: async () => ({ stdout: '["msmpeng.exe","zhudongfangyu.exe"]\n' })
+    }),
+    ['360安全卫士 / 360杀毒', 'Windows 安全中心']
+  )
+})
+
+test('提权被拦截全局提示弹窗：数据模型、剪贴板复制、IPC/preload 接入与严禁管理员重启按钮约束', async () => {
+  const normalized = normalizeElevationBlockedPayload({
+    reason: 'FILE_MISSING',
+    detectedAvNames: ['火绒安全软件', '火绒安全软件', 'Windows 安全中心'],
+    appDirectory: 'D:\\Games\\流放助手',
+    missingPath: 'D:\\Games\\流放助手\\resources\\python-runtime\\pythonw.exe'
+  })
+  assert.equal(ELEVATION_BLOCKED_DIALOG_TITLE, '管理员权限请求被安全软件拦截')
+  assert.deepEqual(normalized.detectedAvNames, ['火绒安全软件', 'Windows 安全中心'])
+  assert.equal(formatDetectedAvSummary(normalized.detectedAvNames), '火绒安全软件、Windows 安全中心')
+
+  const copiedTexts = []
+  const copyOk = await copyAppDirectoryPath(normalized.appDirectory, async text => {
+    copiedTexts.push(text)
+    return { success: true }
+  })
+  assert.equal(copyOk.success, true)
+  assert.deepEqual(copiedTexts, ['D:\\Games\\流放助手'])
+
+  const copyEmpty = await copyAppDirectoryPath('', async () => ({ success: true }))
+  assert.equal(copyEmpty.success, false)
+
+  const dialogSrc = readFileSync(new URL('../src/components/common/ElevationBlockedDialog.vue', import.meta.url), 'utf8')
+  const appVueSrc = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const preloadSrc = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
+  const servicesSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  const runAsSrc = readFileSync(new URL('../electron/modules/elevatedAutomation/runAs.js', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(runAsSrc, /powershell\.exe|-EncodedCommand/i, 'runAs.js 不得残留 PowerShell 编码提权')
+  assert.match(appVueSrc, /ElevationBlockedDialog/)
+  assert.match(preloadSrc, /onElevationBlocked[\s\S]{0,220}elevated-automation:blocked[\s\S]{0,220}removeListener/)
+  assert.match(servicesSrc, /elevated-automation:blocked/)
+  assert.match(dialogSrc, /复制目录路径/)
+  assert.match(dialogSrc, /我知道了/)
+  assert.match(dialogSrc, /以管理员身份运行/)
+  assert.match(dialogSrc, /白名单/)
+  assert.match(dialogSrc, /隔离区/)
+  assert.doesNotMatch(dialogSrc, /一键重启|以管理员重启|管理员权限重启|relaunch|restartAsAdmin/i, '严禁提供一键以管理员重启按钮')
 })

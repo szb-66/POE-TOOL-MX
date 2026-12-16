@@ -1,10 +1,16 @@
 import { spawn as defaultSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 
+import { detectRunningAntivirus } from './avDetector.js'
 import { connectNamedPipeHost } from './pipeClient.js'
 import { probeCurrentProcessElevated, probeTargetGameElevation } from './privilege.js'
 import { RemoteElevatedChild } from './remoteChild.js'
-import { buildRunAsInvocation, createSessionPipeName, launchElevatedHostWithPowerShell } from './runAs.js'
+import {
+  ELEVATION_BLOCKED_BY_AV_MESSAGE,
+  buildRunAsInvocation,
+  createSessionPipeName,
+  launchElevatedHost
+} from './runAs.js'
 
 export const ELEVATED_OPERATION_IDS = Object.freeze([
   'window.activate-game',
@@ -84,6 +90,9 @@ export class ElevatedAutomationBroker {
     spawnLocal = defaultSpawn,
     probeCurrentElevated = probeCurrentProcessElevated,
     probeGameElevation = probeTargetGameElevation,
+    detectAntivirus = detectRunningAntivirus,
+    onElevationBlocked = null,
+    elevationBlockedCooldownMs = 4000,
     standardElevationCacheTtlMs = 3000,
     now = () => Date.now()
   } = {}) {
@@ -97,6 +106,9 @@ export class ElevatedAutomationBroker {
     this.spawnLocal = spawnLocal
     this.probeCurrentElevated = probeCurrentElevated
     this.probeGameElevation = probeGameElevation
+    this.detectAntivirus = detectAntivirus
+    this.onElevationBlocked = onElevationBlocked
+    this.elevationBlockedCooldownMs = Math.max(0, Number(elevationBlockedCooldownMs) || 0)
     this.standardElevationCacheTtlMs = Math.max(0, Number(standardElevationCacheTtlMs) || 0)
     this.now = now
 
@@ -107,6 +119,7 @@ export class ElevatedAutomationBroker {
     this.currentElevatedCache = null
     this.standardGameElevationExpiresAt = 0
     this.gameElevationPending = null
+    this.elevationBlockedNotifyUntil = 0
   }
 
   isElevatedOperation(operationId) {
@@ -175,7 +188,41 @@ export class ElevatedAutomationBroker {
       this.gameElevationPending = pending
     }
     const gameLevel = await this.gameElevationPending
-    return gameLevel !== 'standard'
+    return gameLevel !== 'standard' && gameLevel !== 'not_running'
+  }
+
+  async _notifyElevationBlocked({ reason = 'AV_BLOCKED', missingPath = '', message = ELEVATION_BLOCKED_BY_AV_MESSAGE, pythonPath = '' } = {}) {
+    if (typeof this.onElevationBlocked !== 'function') return
+    const currentNow = this.now()
+    if (this.elevationBlockedCooldownMs > 0 && currentNow < this.elevationBlockedNotifyUntil) {
+      return
+    }
+    this.elevationBlockedNotifyUntil = currentNow + this.elevationBlockedCooldownMs
+    let detectedAvNames = []
+    if (typeof this.detectAntivirus === 'function') {
+      try {
+        const detected = await this.detectAntivirus({
+          platform: this.platform,
+          pythonPath
+        })
+        if (Array.isArray(detected)) {
+          detectedAvNames = detected.map(item => String(item || '').trim()).filter(Boolean)
+        }
+      } catch {
+        // 杀软进程探测失败时静默降级为空列表，确保拦截提示弹窗正常弹出
+        detectedAvNames = []
+      }
+    }
+    try {
+      this.onElevationBlocked({
+        reason: String(reason || 'AV_BLOCKED'),
+        detectedAvNames,
+        ...(missingPath ? { missingPath: String(missingPath) } : {}),
+        message: String(message || ELEVATION_BLOCKED_BY_AV_MESSAGE)
+      })
+    } catch {
+      // 忽略通知回调异常，避免掩盖原始提权失败错误
+    }
   }
 
   async ensureConnected() {
@@ -191,19 +238,55 @@ export class ElevatedAutomationBroker {
         throw new ElevatedAutomationError('ELEVATED_RUNTIME_UNAVAILABLE', '内置高权限自动化运行时不完整')
       }
       const pipeName = this.createPipeName()
-      const launched = await this.launchHost({
-        pythonPath: runtime.pythonPath,
-        hostPath: runtime.hostPath,
-        resourceRoot: runtime.resourceRoot,
-        pipeName,
-        parentProcessId: this.parentProcessId
-      })
-      const connection = await this.connectHost({
-        pipeName,
-        expectedHostProcessId: launched.processId
-      })
-      this._attachConnection(connection)
-      return connection
+      let launched
+      try {
+        launched = await this.launchHost({
+          pythonPath: runtime.pythonPath,
+          hostPath: runtime.hostPath,
+          launcherPath: runtime.launcherPath,
+          resourceRoot: runtime.resourceRoot,
+          pipeName,
+          parentProcessId: this.parentProcessId
+        })
+      } catch (error) {
+        if (error?.code === 'ELEVATION_BLOCKED_BY_AV') {
+          await this._notifyElevationBlocked({
+            reason: error?.details?.reason || 'AV_BLOCKED',
+            missingPath: error?.details?.missingPath || '',
+            message: error.message,
+            pythonPath: runtime.pythonPath
+          })
+        }
+        throw error
+      }
+      try {
+        const connection = await this.connectHost({
+          pipeName,
+          expectedHostProcessId: launched.processId
+        })
+        this._attachConnection(connection)
+        return connection
+      } catch (error) {
+        if (launched?.processId && (error?.code === 'HOST_CONNECT_TIMEOUT' || error?.code === 'HOST_CONNECT_FAILED')) {
+          const blockedError = new ElevatedAutomationError(
+            'ELEVATION_BLOCKED_BY_AV',
+            ELEVATION_BLOCKED_BY_AV_MESSAGE,
+            {
+              reason: 'PIPE_BLOCKED',
+              processId: launched.processId,
+              pipeErrorCode: error.code,
+              pipeErrorMessage: error.message
+            }
+          )
+          await this._notifyElevationBlocked({
+            reason: 'PIPE_BLOCKED',
+            message: blockedError.message,
+            pythonPath: runtime.pythonPath
+          })
+          throw blockedError
+        }
+        throw error
+      }
     })()
 
     this.startupPromise = task
@@ -428,14 +511,16 @@ export class ElevatedAutomationBroker {
 
 export function createWindowsElevatedAutomation({
   resolveRuntime,
-  powershellPath,
   execFileImpl,
   connectTimeoutMs = 15_000,
   createConnection,
   createPipeName = createSessionPipeName,
   createRequestId = randomUUID,
   parentProcessId = process.pid,
-  platform = process.platform
+  platform = process.platform,
+  onElevationBlocked = null,
+  detectAntivirus = detectRunningAntivirus,
+  elevationBlockedCooldownMs = 4000
 } = {}) {
   return new ElevatedAutomationBroker({
     platform,
@@ -443,9 +528,12 @@ export function createWindowsElevatedAutomation({
     createPipeName,
     createRequestId,
     parentProcessId,
+    onElevationBlocked,
+    detectAntivirus,
+    elevationBlockedCooldownMs,
     launchHost: async descriptor => {
-      const invocation = buildRunAsInvocation({ ...descriptor, powershellPath })
-      return launchElevatedHostWithPowerShell(invocation, { execFileImpl })
+      const invocation = buildRunAsInvocation(descriptor)
+      return launchElevatedHost(invocation, { execFileImpl })
     },
     connectHost: options => connectNamedPipeHost({
       ...options,
