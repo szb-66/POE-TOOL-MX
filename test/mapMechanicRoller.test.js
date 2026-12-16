@@ -16,8 +16,11 @@ import {
   detectMechanicCardLanguage,
   detectMechanicTextLanguage,
   evaluateMechanicAffixes,
+  extractNumericValues,
   matchMechanicRule,
+  normalizeChineseQuantifierNumbers,
   normalizeMechanicRollerConfig,
+  resolveCatalogEntriesForMechanicKeyword,
   resolveMechanicEquivalentKeywords,
   toSimplifiedMechanicText,
   validateMechanicPreset
@@ -4217,4 +4220,286 @@ test('玩法洗词页面与帮助文档完整展示识别准确率优化设置�
   for (const settingName of requiredSettings) {
     assert.ok(combatHelpMatch[0].includes(settingName), `helpContent.js combat 主题缺少游戏设置提示原名：${settingName}`)
   }
+})
+
+test('JS 与 Python 双端中文量词（一个/一叠/两只）与英文单数冠词（a/an）# 模板等价匹配及 + 目标 快捷反查', () => {
+  // 1. JS 侧中文量词归一化与防误伤边界
+  assert.equal(normalizeChineseQuantifierNumbers('3 阶神圣动物掉落一个额外丝线'), '3 阶神圣动物掉落1个额外丝线')
+  assert.equal(normalizeChineseQuantifierNumbers('3 阶神圣动物额外掉落一叠未知命运卡'), '3 阶神圣动物额外掉落1叠未知命运卡')
+  assert.equal(normalizeChineseQuantifierNumbers('额外生成两只稀有 3 阶神圣动物'), '额外生成2只稀有 3 阶神圣动物')
+  assert.equal(normalizeChineseQuantifierNumbers('被一大群怪物守护'), '被一大群怪物守护')
+  assert.equal(normalizeChineseQuantifierNumbers('一般 唯一 同一 第一 一票否决'), '一般 唯一 同一 第一 一票否决')
+
+  // 2. JS 侧 # 模板匹配与数值门槛边界（中/英 + 跨语言）
+  const cnThreadLine = ['3 阶神圣动物掉落一个额外丝线']
+  const cnThreadRule = '3 阶神圣动物掉落 # 个额外丝线'
+  const hitNone = matchMechanicRule({ keyword: cnThreadRule, operator: 'none', value: 0 }, cnThreadLine)
+  assert.equal(hitNone.matched, true)
+  assert.equal(hitNone.matchLayer, 'exact_template')
+  assert.deepEqual(hitNone.values, [1])
+
+  assert.equal(matchMechanicRule({ keyword: cnThreadRule, operator: '>=', value: 1 }, cnThreadLine).matched, true)
+  assert.equal(matchMechanicRule({ keyword: cnThreadRule, operator: '=', value: 1 }, cnThreadLine).matched, true)
+  assert.equal(matchMechanicRule({ keyword: cnThreadRule, operator: '>=', value: 2 }, cnThreadLine).matched, false)
+
+  // 其它量词与英文单数冠词（含动词三单 drops）
+  const deckHit = matchMechanicRule(
+    { keyword: '3 阶神圣动物额外掉落 # 叠未知命运卡', operator: '>=', value: 1 },
+    ['3 阶神圣动物额外掉落一叠未知命运卡']
+  )
+  assert.equal(deckHit.matched, true)
+  assert.deepEqual(deckHit.values, [1])
+
+  const twoRareHit = matchMechanicRule(
+    { keyword: '额外生成 # 只稀有 3 阶神圣动物', operator: '=', value: 2 },
+    ['额外生成两只稀有 3 阶神圣动物']
+  )
+  assert.equal(twoRareHit.matched, true)
+  assert.deepEqual(twoRareHit.values, [2])
+
+  const enThreadRule = 'Tier 3 Sacred Fauna drop # additional Threads'
+  for (const enLine of [
+    'Tier 3 Sacred Fauna drop an additional Thread',
+    'Tier 3 Sacred Fauna drops an additional Thread'
+  ]) {
+    const enHit = matchMechanicRule({ keyword: enThreadRule, operator: '=', value: 1 }, [enLine])
+    assert.equal(enHit.matched, true, enLine)
+    assert.equal(enHit.matchLayer, 'exact_template')
+    assert.deepEqual(enHit.values, [1])
+    assert.equal(matchMechanicRule({ keyword: enThreadRule, operator: '>=', value: 2 }, [enLine]).matched, false)
+    // 跨语言：中文规则命中英文单数冠词
+    const crossHit = matchMechanicRule({ keyword: cnThreadRule, operator: '>=', value: 1 }, [enLine])
+    assert.equal(crossHit.matched, true)
+    assert.deepEqual(crossHit.values, [1])
+  }
+  assert.equal(
+    matchMechanicRule({ keyword: enThreadRule, operator: '>=', value: 1 }, cnThreadLine).matched,
+    true
+  )
+  const exileHit = matchMechanicRule(
+    { keyword: 'Guarded by # Rogue Exiles', operator: '=', value: 1 },
+    ['Guarded by a Rogue Exile']
+  )
+  assert.equal(exileHit.matched, true)
+  assert.deepEqual(exileHit.values, [1])
+
+  // 无数值词条的英文冠词与纯阶数防误提取
+  assert.deepEqual(extractNumericValues('Guarded by a stream of Monsters'), [])
+  assert.deepEqual(extractNumericValues('Guarded by a pack of Magic Monsters'), [])
+  assert.deepEqual(extractNumericValues('3 阶神圣动物掉落额外丝线'), [])
+  assert.deepEqual(extractNumericValues('3 阶神圣动物掉落一个额外丝线'), [1])
+  assert.deepEqual(extractNumericValues('Tier 3 Sacred Fauna drop an additional Thread'), [1])
+
+  // 3. + 目标 快捷反查与关键词反查词库
+  const cnCatalogHits = resolveCatalogEntriesForMechanicKeyword('3 阶神圣动物掉落一个额外丝线')
+  assert.equal(cnCatalogHits.length, 1)
+  assert.equal(cnCatalogHits[0].id, 'hr-t3-threads')
+
+  const extractedCn = extractMechanicRuleFromOcrLine('3 阶神圣动物掉落一个额外丝线', { language: 'zh-CN' })
+  assert.equal(extractedCn.matchedEntryId, 'hr-t3-threads')
+  assert.equal(extractedCn.keyword, '3 阶神圣动物掉落 # 个额外丝线')
+  assert.equal(extractedCn.operator, '>=')
+  assert.equal(extractedCn.value, 1)
+
+  const extractedEn = extractMechanicRuleFromOcrLine('Tier 3 Sacred Fauna drop an additional Thread', { language: 'en' })
+  assert.equal(extractedEn.matchedEntryId, 'hr-t3-threads')
+  assert.equal(extractedEn.keyword, 'Tier 3 Sacred Fauna drop # additional Threads')
+  assert.equal(extractedEn.operator, '>=')
+  assert.equal(extractedEn.value, 1)
+
+  const presetObj = {
+    targetGroups: [{ id: 'g1', name: '组合 1', enabled: true, matchMode: 'all', rules: [] }]
+  }
+  const appended = appendOcrLineToTargetGroup(presetObj, '3 阶神圣动物掉落一个额外丝线', { language: 'zh-CN' })
+  assert.equal(appended.ok, true)
+  assert.equal(presetObj.targetGroups[0].rules[0].keyword, '3 阶神圣动物掉落 # 个额外丝线')
+  assert.equal(presetObj.targetGroups[0].rules[0].value, 1)
+
+  // 4. Python 侧严格等价校验
+  const pyQuantifierCheck = `
+import sys
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+
+assert v.normalize_chinese_quantifier_numbers('3 阶神圣动物掉落一个额外丝线') == '3 阶神圣动物掉落1个额外丝线'
+assert v.normalize_chinese_quantifier_numbers('3 阶神圣动物额外掉落一叠未知命运卡') == '3 阶神圣动物额外掉落1叠未知命运卡'
+assert v.normalize_chinese_quantifier_numbers('被一大群怪物守护') == '被一大群怪物守护'
+assert v.normalize_chinese_quantifier_numbers('一般 唯一 同一 第一 一票否决') == '一般 唯一 同一 第一 一票否决'
+
+cn_rule = '3 阶神圣动物掉落 # 个额外丝线'
+en_rule = 'Tier 3 Sacred Fauna drop # additional Threads'
+cn_line = ['3 阶神圣动物掉落一个额外丝线']
+
+h0 = v.match_rule_against_lines({'keyword': cn_rule, 'operator': 'none', 'value': 0}, cn_line)
+assert h0['matched'] is True and h0['matchLayer'] == 'exact_template' and h0['values'] == [1.0], h0
+assert v.match_rule_against_lines({'keyword': cn_rule, 'operator': '>=', 'value': 1}, cn_line)['matched'] is True
+assert v.match_rule_against_lines({'keyword': cn_rule, 'operator': '=', 'value': 1}, cn_line)['matched'] is True
+assert v.match_rule_against_lines({'keyword': cn_rule, 'operator': '>=', 'value': 2}, cn_line)['matched'] is False
+
+for en_line in ['Tier 3 Sacred Fauna drop an additional Thread', 'Tier 3 Sacred Fauna drops an additional Thread']:
+    he = v.match_rule_against_lines({'keyword': en_rule, 'operator': '=', 'value': 1}, [en_line])
+    assert he['matched'] is True and he['matchLayer'] == 'exact_template' and he['values'] == [1.0], (en_line, he)
+    assert v.match_rule_against_lines({'keyword': en_rule, 'operator': '>=', 'value': 2}, [en_line])['matched'] is False
+    hc = v.match_rule_against_lines({'keyword': cn_rule, 'operator': '>=', 'value': 1}, [en_line])
+    assert hc['matched'] is True and hc['values'] == [1.0], hc
+
+assert v.match_rule_against_lines({'keyword': 'Guarded by # Rogue Exiles', 'operator': '=', 'value': 1}, ['Guarded by a Rogue Exile'])['matched'] is True
+assert v.extract_numbers('Guarded by a stream of Monsters') == []
+assert v.extract_numbers('3 阶神圣动物掉落额外丝线') == []
+assert v.extract_numbers('3 阶神圣动物掉落一个额外丝线') == [1.0]
+assert v.extract_numbers('Tier 3 Sacred Fauna drop an additional Thread') == [1.0]
+
+recs = v.resolve_catalog_records_for_keyword('3 阶神圣动物掉落一个额外丝线')
+assert len(recs) == 1 and recs[0]['id'] == 'hr-t3-threads', recs
+
+print('PY_QUANTIFIER_EQUIV_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pyQuantifierCheck], { encoding: 'utf8', timeout: 25000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_QUANTIFIER_EQUIV_OK')
+})
+
+test('Python 侧多色特殊词条（暗金/紫粉/深橙绯红/青色/亮白）首末行 RapidOCR 实跑与血条覆盖整行补认', () => {
+  const pySpecialColorsAndRecheck = `
+import sys
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+
+W, H = 1920, 1080
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+engine = v.get_ocr_engine()
+v.warmup_ocr_engine(engine)
+
+def make_special_card(line_specs, currencies=('chaos', 'scouring'), cx=640, cy=330):
+    # line_specs: list of (text, rgb_tuple)
+    img = np.full((H, W, 3), (42, 46, 52), dtype=np.uint8)
+    cw, hdr_h = 330, 52
+    line_step = 24
+    body_h = 22 + len(line_specs) * line_step + 14
+    # 稀有双行标题栏 + 金黄雕花边 + 顶/底贯穿水平框线
+    cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (24, 30, 36), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, cy + hdr_h), (72, 162, 210), 2)
+    cv2.rectangle(img, (cx + 4, cy + 4), (cx + 34, cy + hdr_h - 4), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx + cw - 34, cy + 4), (cx + cw - 4, cy + hdr_h - 4), (66, 152, 198), -1)
+    by1, by2 = cy + hdr_h, cy + hdr_h + body_h
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (10, 10, 10), -1)
+    # 卡片底边框线
+    cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 2), (76, 128, 158), -1)
+
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 18)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 16)
+    draw.text((cx + 110, cy + 5), '多节 植株', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 115, cy + 27), '野性根须', font=font_title, fill=(255, 255, 119))
+    for idx, (txt, rgb) in enumerate(line_specs):
+        draw.text((cx + 22, by1 + 14 + idx * line_step), txt, font=font_body, fill=rgb)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+    # 下方通货托盘（混沌石 + 重铸石）
+    icon_h = 38
+    ty = by2 + 10
+    start_x = cx + (cw - len(currencies) * 52) // 2
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 52
+        cv2.rectangle(img, (ix - 5, ty - 5), (ix + iw + 5, ty + icon_h + 5), (16, 16, 18), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi * (1.0 - alpha))
+    return img, by1, by2
+
+special_cases = [
+    ('gold', (178, 141, 76), '3 阶神圣动物掉落一个额外丝线'),
+    ('purple', (220, 120, 215), '3 阶神圣动物掉落一个额外丝线'),
+    ('red', (230, 88, 62), '3 阶神圣动物额外掉落一叠未知命运卡'),
+    ('cyan', (95, 210, 215), '3 阶神圣动物掉落一个额外丝线'),
+    ('white', (215, 215, 215), '3 阶神圣动物额外掉落一叠未知命运卡'),
+]
+
+# 1. 验证 5 种特殊颜色分别位于末行与首行时：均不漏行、不吞标题栏/通货托盘、不被误杀进 statusLines
+for color_name, rgb, special_txt in special_cases:
+    # 1a. 位于末行
+    lines_bot = [
+        ('神圣动物生成率提高 102%', (136, 136, 255)),
+        ('额外生成 6 只稀有 3 阶神圣动物', (136, 136, 255)),
+        (special_txt, rgb),
+    ]
+    img_bot, by1, by2 = make_special_card(lines_bot)
+    obs_bot = v.analyze_mechanic_frame(img_bot, engine=engine, include_title_ocr=False)
+    assert obs_bot['found'] is True, (color_name, 'bot')
+    assert obs_bot['bodyRegion']['y'] >= by1 - 5 and obs_bot['bodyRegion']['y'] <= by1 + 8, (color_name, 'bot top', obs_bot['bodyRegion'], by1)
+    assert obs_bot['bodyRegion']['y'] + obs_bot['bodyRegion']['height'] <= by2 + 10, (color_name, 'bot tray swallow', obs_bot['bodyRegion'], by2)
+    assert 'chaos' in obs_bot['currencyKeys'] and 'scouring' in obs_bot['currencyKeys'], (color_name, 'bot cur', obs_bot['currencyKeys'])
+    assert len(obs_bot['affixLines']) == 3, (color_name, 'bot affixes', obs_bot['affixLines'], obs_bot['statusLines'])
+    assert any(('丝线' in l or '命运卡' in l) for l in obs_bot['affixLines']), (color_name, 'bot missing special', obs_bot['affixLines'])
+
+    # 1b. 位于首行
+    lines_top = [
+        (special_txt, rgb),
+        ('神圣动物生成率提高 102%', (136, 136, 255)),
+        ('额外生成 6 只稀有 3 阶神圣动物', (136, 136, 255)),
+    ]
+    img_top, by1_t, by2_t = make_special_card(lines_top)
+    obs_top = v.analyze_mechanic_frame(img_top, engine=engine, include_title_ocr=False)
+    assert obs_top['found'] is True, (color_name, 'top')
+    assert obs_top['bodyRegion']['y'] >= by1_t - 5 and obs_top['bodyRegion']['y'] <= by1_t + 8, (color_name, 'top cut', obs_top['bodyRegion'], by1_t)
+    assert 'chaos' in obs_top['currencyKeys'] and 'scouring' in obs_top['currencyKeys'], (color_name, 'top cur', obs_top['currencyKeys'])
+    assert len(obs_top['affixLines']) == 3, (color_name, 'top affixes', obs_top['affixLines'], obs_top['statusLines'])
+    assert any(('丝线' in l or '命运卡' in l) for l in obs_top['affixLines']), (color_name, 'top missing special', obs_top['affixLines'])
+
+# 2. 验证 _classify_line_color 准确区分 6 种字体颜色
+for expected_col, rgb in [
+    ('blue', (136, 136, 255)),
+    ('gold', (178, 141, 76)),
+    ('purple', (220, 120, 215)),
+    ('cyan', (95, 210, 215)),
+    ('white', (215, 215, 215)),
+    ('red', (215, 52, 52)),
+]:
+    patch = np.full((24, 120, 3), (10, 10, 10), dtype=np.uint8)
+    patch[8:14, 20:100] = (rgb[2], rgb[1], rgb[0])  # BGR
+    assert v._classify_line_color(patch) == expected_col, (expected_col, v._classify_line_color(patch))
+
+# 3. 验证 _build_healthbar_suppressed_body 保护紧邻绿血条的暗金/紫色词缀笔画不被 fringe 啃噬
+bar_test = np.full((60, 240, 3), (10, 10, 10), dtype=np.uint8)
+bar_test[20:26, 40:180] = (45, 205, 55)     # 绿血条 (BGR)
+bar_test[26:32, 60:160] = (76, 141, 178)    # 紧贴血条下沿的暗金色文字笔画 (BGR)
+bar_test[14:20, 60:160] = (215, 120, 220)   # 紧贴血条上沿的紫粉色文字笔画 (BGR)
+has_bar, bar_mask, _ = v._detect_healthbar_intrusion(bar_test)
+assert has_bar is True
+cleaned = v._build_healthbar_suppressed_body(bar_test, bar_mask)
+assert np.all(cleaned[26:32, 60:160] == (76, 141, 178)), '暗金文字紧邻绿血条不应被 fringe 啃噬'
+assert np.all(cleaned[14:20, 60:160] == (215, 120, 220)), '紫粉文字紧邻绿血条不应被 fringe 啃噬'
+assert int(np.count_nonzero(cleaned[21:25, 45:175, 1] > 40)) == 0, '绿血条本体应被压暗清除'
+
+# 4. 验证 _recheck_bar_damaged_lines：血条横穿导致 clean_lines 整行消失后，从 raw_body_bgr 水平条带补认并合并回有效行
+raw_body = np.full((110, 320, 3), (10, 10, 10), dtype=np.uint8)
+pil_body = Image.fromarray(cv2.cvtColor(raw_body, cv2.COLOR_BGR2RGB))
+draw_b = ImageDraw.Draw(pil_body)
+font_b = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 16)
+draw_b.text((16, 12), '神圣动物生成率提高 102%', font=font_b, fill=(136, 136, 255))
+draw_b.text((16, 44), '3 阶神圣动物掉落一个额外丝线', font=font_b, fill=(178, 141, 76))
+draw_b.text((16, 76), '额外生成 6 只稀有 3 阶神圣动物', font=font_b, fill=(136, 136, 255))
+raw_body = cv2.cvtColor(np.array(pil_body), cv2.COLOR_RGB2BGR)
+
+# 构造覆盖第 2 行 (y=48..54) 的血条掩膜，但 clean_lines 缺失第 2 行
+sim_bar_mask = np.zeros((110, 320), dtype=bool)
+sim_bar_mask[48:54, 60:260] = True
+partial_clean_lines = [
+    {'text': '神圣动物生成率提高102%', 'confidence': 0.99, 'color': 'blue', 'region': {'x': 16, 'y': 12, 'width': 210, 'height': 20}},
+    {'text': '额外生成6只稀有3阶神圣动物', 'confidence': 0.99, 'color': 'blue', 'region': {'x': 16, 'y': 76, 'width': 250, 'height': 20}},
+]
+recovered = v._recheck_bar_damaged_lines(engine, raw_body, sim_bar_mask, partial_clean_lines, frame_height=1080)
+assert len(recovered) == 3, recovered
+assert any('丝线' in item['text'] for item in recovered), recovered
+assert recovered[0]['region']['y'] < recovered[1]['region']['y'] < recovered[2]['region']['y'], recovered
+
+print('PY_SPECIAL_COLORS_AND_RECHECK_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySpecialColorsAndRecheck], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SPECIAL_COLORS_AND_RECHECK_OK')
 })

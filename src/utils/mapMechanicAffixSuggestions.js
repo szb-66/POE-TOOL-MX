@@ -6,6 +6,7 @@ import {
   detectMechanicTextLanguage,
   extractNumericValues,
   matchCatalogEntryForOcrLine,
+  normalizeChineseQuantifierNumbers,
   normalizeMechanicText,
   resolveCatalogEntriesForMechanicKeyword,
   toSimplifiedMechanicText
@@ -387,7 +388,7 @@ function findMatchingCatalogEntry(line, preferredLanguage = '') {
 }
 
 function collapseOcrLineToHashPattern(line) {
-  const raw = String(line || '').trim().replace(/\s+/g, ' ')
+  const raw = normalizeChineseQuantifierNumbers(String(line || '').trim().replace(/\s+/g, ' '))
   if (!raw) return ''
   // 保留 "3 阶" / "Tier 3" 等固定阶数描述，将其余可变数值或范围折叠为 #，生成自然完整词条句
   const tierTokens = []

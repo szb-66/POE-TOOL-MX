@@ -78,6 +78,22 @@ const CJK_ONLY_RE = /[\u3400-\u9fff]+/gu
 const EN_WORD_RE = /[a-z]+/g
 const ASCII_LETTER_RE = /[a-zA-Z]/
 const EN_PLURAL_NOUN_RE = /(item|exile|gem|monster|deck|thread|socket|wisp|flask|corpse|skeleton|card)s$/i
+const EN_SINGULAR_VERB_RE = /(drop|spawn|contain|grant)$/i
+const EN_SINGULAR_ARTICLE_RE = /\b(?:an?)\s+(?:additional|extra|rogue|rare|magic|unique|currency|stacked|breach|legion|blight|ritual|betrayal|ultimatum|bestiary|abyss|expedition|incursion|wildwood|vaal|item|thread|deck|exile|socket|monster)\b/i
+const CN_QUANTIFIER_NUMBER_RE = /(?<![第统統唯同万萬百千亿億兆0-9])([一二两兩三四五六七八九]?十[一二三四五六七八九]?|[一二两兩三四五六七八九])(?=\s*(?:个|個|叠|疊|只|隻|名|位|条|條|次|件|把|组|組|群|张|張|颗|顆|枚|座|波|层|層|额外|額外))/g
+const CN_DIGIT_MAP = Object.freeze({
+  一: 1,
+  二: 2,
+  两: 2,
+  兩: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9
+})
 
 const TRAD_CHARS = [...String(catalog.traditionalToSimplified?.trad || '')]
 const SIMP_CHARS = [...String(catalog.traditionalToSimplified?.simp || '')]
@@ -501,6 +517,39 @@ export function validateMechanicRollerConfig(config = {}) {
 
 // ---------- 纯规则多语言归一化、完整 # 模板匹配、血条遮挡容错与策略决策（与 Python 侧保持严格等价语义） ----------
 
+function parseChineseSmallNumber(token) {
+  const s = String(token || '')
+  if (!s) return null
+  if (!s.includes('十')) {
+    return CN_DIGIT_MAP[s] ?? null
+  }
+  const [tensPart, onesPart] = s.split('十')
+  const tens = tensPart ? (CN_DIGIT_MAP[tensPart] ?? null) : 1
+  const ones = onesPart ? (CN_DIGIT_MAP[onesPart] ?? null) : 0
+  if (tens === null || ones === null) return null
+  return tens * 10 + ones
+}
+
+/**
+ * 仅在紧跟 PoE 数量量词或「额外」之前（且不跟在「第/统/唯/同/万/百」等非数量词前缀之后）时，
+ * 将中文数量词（如「一个」「一叠」「两只」）等价转为阿拉伯数字，避免误改「一般/一致/唯一/一大群」。
+ */
+export function normalizeChineseQuantifierNumbers(text) {
+  const raw = String(text || '')
+  if (!raw || !CJK_CHAR_RE.test(raw)) return raw
+  return raw.replace(CN_QUANTIFIER_NUMBER_RE, (match, numStr) => {
+    const val = parseChineseSmallNumber(numStr)
+    return val === null ? match : String(val)
+  })
+}
+
+function parseCapturedHashValue(token) {
+  const s = String(token || '').trim().toLowerCase()
+  if (!s) return Number.NaN
+  if (s === 'a' || s === 'an') return 1
+  return Number(s)
+}
+
 export function normalizeMechanicText(text) {
   const nfkc = String(text || '').normalize('NFKC')
   const simplified = toSimplifiedMechanicText(nfkc)
@@ -509,7 +558,7 @@ export function normalizeMechanicText(text) {
 
 function normalizeLineForTemplate(text) {
   const nfkc = String(text || '').normalize('NFKC')
-  const simplified = toSimplifiedMechanicText(nfkc).toLowerCase()
+  const simplified = normalizeChineseQuantifierNumbers(toSimplifiedMechanicText(nfkc)).toLowerCase()
   return simplified.replace(NON_DECIMAL_DOT_RE, '').replace(TEMPLATE_NOISE_RE, '')
 }
 
@@ -521,7 +570,9 @@ function normalizeTemplatePreservingHash(text) {
 }
 
 function extractCjkOnly(text) {
-  const simplified = toSimplifiedMechanicText(String(text || '').normalize('NFKC'))
+  const simplified = normalizeChineseQuantifierNumbers(
+    toSimplifiedMechanicText(String(text || '').normalize('NFKC'))
+  )
   const parts = simplified.match(CJK_ONLY_RE)
   return parts ? parts.join('') : ''
 }
@@ -540,18 +591,30 @@ function segmentToRegexSource(seg) {
   if (EN_PLURAL_NOUN_RE.test(seg)) {
     return `${escaped.slice(0, -1)}s?`
   }
+  if (EN_SINGULAR_VERB_RE.test(seg)) {
+    return `${escaped}s?`
+  }
   return escaped
 }
 
 function compileHashTemplateRegex(rawTemplate) {
-  const norm = normalizeTemplatePreservingHash(rawTemplate)
+  const rawNfkc = String(rawTemplate || '').normalize('NFKC').replace(PARENTHESIZED_RANGE_RE, '#')
+  const norm = normalizeTemplatePreservingHash(rawNfkc)
   if (!norm || !norm.includes('#')) return null
   const segments = norm.split('#')
   const nonEmptyChars = segments.join('')
   if (!nonEmptyChars) return null
+  const isEnglishCountTemplate = (
+    ASCII_LETTER_RE.test(norm)
+    && !/#\s*[%％]/.test(rawNfkc)
+    && !/\+\s*#/.test(rawNfkc)
+  )
+  const placeholder = isEnglishCountTemplate
+    ? '(?<!\\d)(\\d+(?:\\.\\d+)?|an?)(?!\\d)'
+    : '(?<!\\d)(\\d+(?:\\.\\d+)?)(?!\\d)'
   const source = segments
     .map(segmentToRegexSource)
-    .join('(?<!\\d)(\\d+(?:\\.\\d+)?)(?!\\d)')
+    .join(placeholder)
   return {
     normTemplate: norm,
     regex: new RegExp(source)
@@ -877,6 +940,21 @@ export function resolveCatalogEntriesForMechanicKeyword(keyword) {
     }
   }
 
+  // 兜底：若输入为带实际数值/中文量词/英文单数冠词的完整词条句（如「3 阶神圣动物掉落一个额外丝线」），反查精确 # 模板
+  const normLine = normalizeLineForTemplate(raw)
+  if (normLine) {
+    const regexHits = []
+    for (const rec of CROSS_LANG_INDEX.records) {
+      if (rec.hasValue && rec.compiledRegexes.some(item => item.regex.test(normLine))) {
+        regexHits.push(rec)
+        if (regexHits.length > 1) break
+      }
+    }
+    if (regexHits.length === 1) {
+      return regexHits
+    }
+  }
+
   return []
 }
 
@@ -906,7 +984,7 @@ export function resolveMechanicEquivalentKeywords(keyword) {
 }
 
 export function extractNumericValues(text) {
-  const raw = String(text || '')
+  const raw = normalizeChineseQuantifierNumbers(toSimplifiedMechanicText(String(text || '').normalize('NFKC')))
   if (!raw) return []
   const hasTier = TIER_NUMBER_RE.test(raw)
   TIER_NUMBER_RE.lastIndex = 0
@@ -916,6 +994,9 @@ export function extractNumericValues(text) {
     const values = maskedMatches.map(Number).filter(Number.isFinite)
     if (values.length > 0) return values
   }
+  if (EN_SINGULAR_ARTICLE_RE.test(withoutTier)) {
+    return [1]
+  }
   // 当行内只剩固定阶数数字（如 "3 阶" / "Tier 3"）而真实数值被遮挡缺失时，严禁把阶数当成词缀数值！
   if (hasTier) return []
   const matches = raw.match(NUMBER_RE)
@@ -924,7 +1005,7 @@ export function extractNumericValues(text) {
 }
 
 function extractAnchoredNumericValues(line, anchor = null) {
-  const raw = String(line || '')
+  const raw = normalizeChineseQuantifierNumbers(toSimplifiedMechanicText(String(line || '').normalize('NFKC')))
   if (!raw) return []
   const hasTier = TIER_NUMBER_RE.test(raw)
   TIER_NUMBER_RE.lastIndex = 0
@@ -940,6 +1021,7 @@ function extractAnchoredNumericValues(line, anchor = null) {
     }
   }
   if (!found.length) {
+    if (EN_SINGULAR_ARTICLE_RE.test(withoutTier)) return [1]
     return hasTier ? [] : extractNumericValues(raw)
   }
   if (found.length === 1 || !anchor || (!anchor.before && !anchor.after)) {
@@ -1203,7 +1285,7 @@ function tryLayer1OnLine(line, {
       for (const item of rec.compiledRegexes) {
         const m = item.regex.exec(normLine)
         if (m) {
-          const captured = m.slice(1).map(Number).filter(Number.isFinite)
+          const captured = m.slice(1).map(parseCapturedHashValue).filter(Number.isFinite)
           if (!checkNum || compareNumericValues(captured, operator, threshold)) {
             return { matched: true, line, values: captured, matchLayer: 'exact_template', matchedEntryId: rec.id }
           }
@@ -1225,7 +1307,7 @@ function tryLayer1OnLine(line, {
   if (!catalogRecords.length && customHashRegex) {
     const m = customHashRegex.regex.exec(normLine)
     if (m) {
-      const captured = m.slice(1).map(Number).filter(Number.isFinite)
+      const captured = m.slice(1).map(parseCapturedHashValue).filter(Number.isFinite)
       if (!checkNum || compareNumericValues(captured, operator, threshold)) {
         return { matched: true, line, values: captured, matchLayer: 'exact_template', matchedEntryId: '' }
       }
@@ -1349,7 +1431,7 @@ export function matchCatalogEntryForOcrLine(line) {
       for (const item of rec.compiledRegexes) {
         const m = item.regex.exec(normLine)
         if (m) {
-          const captured = m.slice(1).map(Number).filter(Number.isFinite)
+          const captured = m.slice(1).map(parseCapturedHashValue).filter(Number.isFinite)
           return { entry: rec.entry, values: captured, matchLayer: 'exact_template' }
         }
       }
