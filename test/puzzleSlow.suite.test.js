@@ -1104,7 +1104,7 @@ test('识别模板包含五类多方向尺度基准', () => {
 
 test('实时识别只校验标题与进程双重前台身份，确认后才截图', () => {
   const source = readFileSync(analyzer, 'utf8')
-  assert.match(source, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile"\)/)
+  assert.match(source, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile", "流亡黯道"\)/)
   assert.doesNotMatch(source, /def (?:find_game_window|focus_game_window)|SetForegroundWindow/)
   assert.match(source, /def window_matches_game\([\s\S]*window_process_name/)
   const focus = source.indexOf('if not is_game_foreground():')

@@ -17,7 +17,7 @@ def load_module(path):
 probe = load_module(sys.argv[1])
 
 # 安全预检常量与哨兵函数存在性
-assert probe.GAME_WINDOW_TITLES == ("流放之路", "Path of Exile")
+assert probe.GAME_WINDOW_TITLES == ("流放之路", "Path of Exile", "流亡黯道")
 assert probe.DEFAULT_COPY_TIMEOUT_MS >= 200
 assert callable(probe.require_game_foreground)
 assert callable(probe.move_cursor)

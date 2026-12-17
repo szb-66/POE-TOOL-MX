@@ -1530,7 +1530,7 @@ test('地图洗练启动时只校验游戏前台，再执行鼠标与复制操�
 
 test('地图洗练不再自行枚举和激活窗口，只保留标题与进程双重前台门禁', () => {
   const commonTemplate = readFileSync(new URL('../src/assets/scripts/poe_runtime_common.py', import.meta.url), 'utf8')
-  assert.match(commonTemplate, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile"\)/)
+  assert.match(commonTemplate, /GAME_WINDOW_TITLES = \("流放之路", "Path of Exile", "流亡黯道"\)/)
   assert.match(commonTemplate, /def inspect_window_match\([\s\S]*window_process_name[\s\S]*def window_matches_game\(hwnd\):[\s\S]*inspect_window_match\(hwnd\)/)
   assert.match(mapTemplate, /from poe_runtime_common import[\s\S]*GAME_WINDOW_TITLES[\s\S]*window_matches_game/)
   assert.doesNotMatch(mapTemplate, /def (?:find_game_window|focus_game_window)|SetForegroundWindow/)

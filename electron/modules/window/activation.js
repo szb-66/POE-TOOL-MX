@@ -142,8 +142,7 @@ export function refineUnmatchedActivationFailure({
   }
   return {
     success: false,
-    code: WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND,
-    message: DEFAULT_GAME_NOT_RUNNING_MESSAGE
+    code: WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND
   }
 }
 
