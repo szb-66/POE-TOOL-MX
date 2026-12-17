@@ -1052,19 +1052,19 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         serverMismatchStore.refresh({ force: true }),
         settingsStore.refreshGameDisplayMode()
       ])
-      if (scriptResult.status === 'fulfilled') scriptStore.applyStatus(scriptResult.value)
-      else scriptStore.applyStatus({ status: 'error', error: scriptResult.reason?.message || '脚本状态读取失败' })
+      if (scriptResult.status === 'fulfilled' && scriptResult.value) scriptStore.applyStatus(scriptResult.value)
+      else if (scriptResult.status === 'rejected') scriptStore.applyStatus({ status: 'error', error: scriptResult.reason?.message || '脚本状态读取失败' })
 
       if (combatResult.status === 'fulfilled') {
-        const combatStatus = combatResult.value
-        combatStore.applyStatus({ ...combatStatus, event: combatStatus.running ? 'running' : 'stopped' })
+        const combatStatus = combatResult.value || {}
+        combatStore.applyStatus({ ...combatStatus, event: combatStatus?.running ? 'running' : 'stopped' })
       } else {
         combatStore.applyStatus({ running: false, event: 'error', error: combatResult.reason?.message || '战斗辅助状态读取失败' })
       }
 
       if (loopResult.status === 'fulfilled') {
-        const loopStatus = loopResult.value
-        combatStore.applyStatus({ ...loopStatus, origin: 'loop', event: loopStatus.running ? 'running' : 'stopped' })
+        const loopStatus = loopResult.value || {}
+        combatStore.applyStatus({ ...loopStatus, origin: 'loop', event: loopStatus?.running ? 'running' : 'stopped' })
       } else {
         combatStore.applyStatus({ running: false, origin: 'loop', event: 'error', error: loopResult.reason?.message || '主动循环状态读取失败' })
       }

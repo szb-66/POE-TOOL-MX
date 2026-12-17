@@ -22,7 +22,7 @@ import {
   shortcutFailureSignature
 } from '../electron/modules/shortcuts/recoveryCoordinator.js'
 
-const readRepoFile = (relPath) => readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8')
+const readRepoFile = (relPath) => readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
 function createGlobalShortcutMock({ failSet = new Set(), unregisterThrowSet = new Set() } = {}) {
   const registered = new Map()
