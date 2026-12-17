@@ -1,8 +1,7 @@
 import {
   ACT1_START_AREA_ID,
   ACT1_START_MAX_LEVEL,
-  ACT10_FINALE_AREA_IDS,
-  ACT10_FINISH_AREA_IDS,
+  ACT10_FINISH_AREA_ID,
   getStoryAreaAct,
   normalizeStoryAreaId
 } from '../../shared/storyAreaCatalog.js'
@@ -62,6 +61,13 @@ export function normalizeStoryTimerSplits(splits) {
   return [...byAct.values()].sort((a, b) => a.act - b.act)
 }
 
+let fallbackRunSeq = 0
+
+export function createStoryTimerRunId(now = Date.now()) {
+  fallbackRunSeq += 1
+  return `story-run-${finiteNonNegative(now)}-${fallbackRunSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
+
 export function createEmptyStoryTimerState() {
   return {
     version: STORY_TIMER_VERSION,
@@ -70,6 +76,7 @@ export function createEmptyStoryTimerState() {
     elapsedMs: 0,
     runningSince: null,
     activePreset: null,
+    runId: '',
     currentAct: 0,
     maxActReached: 0,
     visitedAct10Finale: false,
@@ -81,16 +88,23 @@ export function createEmptyStoryTimerState() {
 
 export function normalizeStoryTimerHistory(history) {
   if (!Array.isArray(history)) return []
-  return history
-    .map(item => ({
-      id: String(item?.id || '').trim(),
+  const byId = new Map()
+  for (const item of history) {
+    const id = String(item?.id || '').trim()
+    const completedAt = finiteNonNegative(item?.completedAt)
+    const durationMs = finiteNonNegative(item?.durationMs)
+    if (!id || completedAt <= 0 || durationMs <= 0) continue
+    if (byId.has(id)) continue
+    byId.set(id, {
+      id,
       presetId: String(item?.presetId || '').trim(),
       presetName: String(item?.presetName || '').trim() || '未命名剧情预设',
-      completedAt: finiteNonNegative(item?.completedAt),
-      durationMs: finiteNonNegative(item?.durationMs),
+      completedAt,
+      durationMs,
       splits: normalizeStoryTimerSplits(item?.splits)
-    }))
-    .filter(item => item.id && item.completedAt > 0 && item.durationMs > 0)
+    })
+  }
+  return [...byId.values()]
     .sort((a, b) => b.completedAt - a.completedAt)
     .slice(0, STORY_TIMER_HISTORY_LIMIT)
 }
@@ -112,6 +126,7 @@ export function normalizeStoryTimerState(value = {}) {
     elapsedMs: finiteNonNegative(value.elapsedMs),
     runningSince: status === STORY_TIMER_STATUS.running ? finiteNonNegative(value.runningSince) || null : null,
     activePreset: normalizePreset(value.activePreset),
+    runId: status === STORY_TIMER_STATUS.idle ? '' : String(value.runId || '').trim(),
     currentAct: status === STORY_TIMER_STATUS.idle ? 0 : currentAct,
     maxActReached: status === STORY_TIMER_STATUS.idle ? 0 : maxActReached,
     visitedAct10Finale: status !== STORY_TIMER_STATUS.idle && value.visitedAct10Finale === true,
@@ -188,8 +203,8 @@ function latestCumulativeBeforeAct(splits, act) {
 
 /**
  * 防大号回剧情图误触开表：
- * 仅当计时浮窗开启 + 自动日志计时开启 + 当前处于 idle(elapsedMs === 0)
- * + 进入第一章绝望岩滩 (1_1_1) 且 areaLevel <= 3 时触发。
+ * 仅当计时浮窗开启 + 自动日志计时开启 + 进入第一章绝望岩滩 (1_1_1) 且 areaLevel <= 3，
+ * 且当前处于 idle(elapsedMs === 0) 或已完赛归档暂停态时触发开启新一轮计时。
  */
 export function shouldAutoStartStoryTimer({
   timerEnabled = false,
@@ -199,8 +214,11 @@ export function shouldAutoStartStoryTimer({
   areaLevel = null
 } = {}) {
   if (timerEnabled !== true || autoStartEnabled !== true) return false
-  if (state?.status !== STORY_TIMER_STATUS.idle) return false
-  if (finiteNonNegative(state?.elapsedMs) > 0) return false
+  const isCleanIdle = state?.status === STORY_TIMER_STATUS.idle && finiteNonNegative(state?.elapsedMs) === 0
+  const isCompletedArchived = state?.status === STORY_TIMER_STATUS.paused
+    && state?.pauseReason === STORY_TIMER_PAUSE_REASON.completed
+    && state?.completedArchived === true
+  if (!isCleanIdle && !isCompletedArchived) return false
   if (normalizeStoryAreaId(areaId) !== ACT1_START_AREA_ID) return false
   const level = Number(areaLevel)
   if (!Number.isFinite(level) || level < 1 || level > ACT1_START_MAX_LEVEL) return false
@@ -208,7 +226,7 @@ export function shouldAutoStartStoryTimer({
 }
 
 /**
- * 根据进图事件推进当前章号、记录 Act 1~10 分段（幂等不覆盖）及识别第十章完赛。
+ * 根据进图事件推进当前章号、记录 Act 1~10 分段（幂等不覆盖）及识别卡鲁海滩完赛。
  */
 export function applyStoryTimerAreaEvent(state, {
   areaId = '',
@@ -230,22 +248,14 @@ export function applyStoryTimerAreaEvent(state, {
   const splits = normalizeStoryTimerSplits(state.splits)
   let maxActReached = Math.max(normalizeActNumber(state.maxActReached), normalizeActNumber(state.currentAct))
   let currentAct = normalizeActNumber(state.currentAct) || maxActReached
-  let visitedAct10Finale = state.visitedAct10Finale === true
   let splitRecorded = null
   let completedRun = false
   let changed = false
 
   const elapsed = storyTimerElapsed(state, now)
 
-  if (ACT10_FINALE_AREA_IDS.includes(normalizedId)) {
-    if (!visitedAct10Finale) {
-      visitedAct10Finale = true
-      changed = true
-    }
-  }
-
-  // 第十章完赛检测：经过运河/食槽后返回奥瑞亚港或卡鲁海滩
-  if (canAutoComplete && visitedAct10Finale && ACT10_FINISH_AREA_IDS.includes(normalizedId)) {
+  // 第十章完赛检测：严格限定已进入过第十章区域且新进入 2_11_endgame_town（卡鲁海滩）
+  if (canAutoComplete && maxActReached >= 10 && normalizedId === ACT10_FINISH_AREA_ID) {
     if (!splits.some(item => item.act === 10)) {
       const prevCumulative = latestCumulativeBeforeAct(splits, 10)
       const finalElapsed = Math.max(elapsed, prevCumulative)
@@ -266,7 +276,6 @@ export function applyStoryTimerAreaEvent(state, {
         ...state,
         currentAct,
         maxActReached,
-        visitedAct10Finale,
         splits: normalizeStoryTimerSplits(splits)
       },
       changed: true,
@@ -309,7 +318,6 @@ export function applyStoryTimerAreaEvent(state, {
       ...state,
       currentAct,
       maxActReached,
-      visitedAct10Finale,
       splits: normalizeStoryTimerSplits(splits)
     },
     changed: true,

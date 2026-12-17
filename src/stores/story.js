@@ -38,11 +38,16 @@ export const useStoryStore = defineStore('story', () => {
   const areaEventCursor = createClientAreaEventCursor()
   let unsubscribeClientEvents = null
   let clientEventsDisposer = null
+  let clientSnapshotEpoch = 0
 
   const clientEventsReady = computed(() => Boolean(
     clientEventsStatus.value.enabled
     && clientEventsStatus.value.logPath
     && ['started', 'resyncing'].includes(clientEventsStatus.value.state)
+  ))
+  const shouldAutoConnectClientEvents = computed(() => Boolean(
+    settings.storyAutoAdvanceEnabled
+    || (settings.storyTimerOverlayEnabled && (settings.storyTimerAutoStartEnabled || settings.storyTimerAutoCompleteEnabled))
   ))
 
   const currentStoryPreset = computed(() =>
@@ -75,17 +80,18 @@ export const useStoryStore = defineStore('story', () => {
   const viewedSkillGroups = computed(() =>
     currentSkillPreset.value?.chapterSkills?.[viewedChapterIndex.value]?.skillGroups || []
   )
+  const contentSnapshot = computed(() => buildStorySnapshot(
+    chapters.value,
+    currentStepId.value,
+    currentSkillGroups.value,
+    {
+      currentChapterId: currentChapterId.value,
+      showRequiredLevel: settings.storyShowSkillRequiredLevel,
+      serverId: currentServer.id
+    }
+  ))
   const snapshot = computed(() => ({
-    ...buildStorySnapshot(
-      chapters.value,
-      currentStepId.value,
-      currentSkillGroups.value,
-      {
-        currentChapterId: currentChapterId.value,
-        showRequiredLevel: settings.storyShowSkillRequiredLevel,
-        serverId: currentServer.id
-      }
-    ),
+    ...contentSnapshot.value,
     modules: {
       story: settings.storyOverlayStoryEnabled,
       skills: settings.storyOverlaySkillsEnabled
@@ -414,6 +420,7 @@ export const useStoryStore = defineStore('story', () => {
   }
 
   function handleClientEventsSnapshot(snapshotData) {
+    clientSnapshotEpoch += 1
     applyClientStatus(snapshotData)
     const freshEvents = areaEventCursor.consume(snapshotData)
     for (const event of freshEvents) {
@@ -422,14 +429,14 @@ export const useStoryStore = defineStore('story', () => {
   }
 
   async function refreshClientEventsStatus() {
+    const requestEpoch = clientSnapshotEpoch
     try {
       const result = await electronApi.clientEvents.getStatus()
       const data = result?.success === false ? null : (result?.data ?? result)
-      if (data) {
+      // 若等待 getStatus() 期间已收到实时 onSnapshot 推送，绝不用较旧的拉取结果覆盖状态或水位线
+      if (data && requestEpoch === clientSnapshotEpoch) {
         applyClientStatus(data)
-        if (!areaEventCursor.initialized) {
-          areaEventCursor.prime(data)
-        }
+        areaEventCursor.prime(data)
       }
       return clientEventsStatus.value
     } catch {
@@ -437,19 +444,27 @@ export const useStoryStore = defineStore('story', () => {
     }
   }
 
+  function isClientEventsActiveOrStarting(status = clientEventsStatus.value) {
+    return status?.enabled === true
+      && ['started', 'resyncing', 'waiting', 'initializing'].includes(status?.state)
+  }
+
   async function ensureClientEventsListening() {
     await refreshClientEventsStatus()
-    if (clientEventsReady.value) {
-      return { success: true, status: clientEventsStatus.value }
+    if (isClientEventsActiveOrStarting(clientEventsStatus.value)) {
+      return {
+        success: clientEventsReady.value,
+        status: clientEventsStatus.value,
+        error: clientEventsReady.value ? '' : (clientEventsStatus.value.error || '正在等待定位 Client.txt')
+      }
     }
+    const requestEpoch = clientSnapshotEpoch
     try {
       const result = await electronApi.clientEvents.updateSettings({ enabled: true })
       const data = result?.success === false ? null : (result?.data ?? result)
-      if (data) {
+      if (data && requestEpoch === clientSnapshotEpoch) {
         applyClientStatus(data)
-        if (!areaEventCursor.initialized) {
-          areaEventCursor.prime(data)
-        }
+        areaEventCursor.prime(data)
       }
       return {
         success: clientEventsReady.value,
@@ -501,7 +516,7 @@ export const useStoryStore = defineStore('story', () => {
     if (settings.storyOverlaySkillsEnabled) {
       await ensureSkillCatalogsLoaded().catch(() => {})
     }
-    if (settings.storyAutoAdvanceEnabled || (settings.storyTimerOverlayEnabled && settings.storyTimerAutoStartEnabled)) {
+    if (shouldAutoConnectClientEvents.value) {
       void ensureClientEventsListening()
     }
     const result = await electronApi.storyOverlay.open(
@@ -544,6 +559,7 @@ export const useStoryStore = defineStore('story', () => {
     overlayVisible,
     clientEventsStatus,
     clientEventsReady,
+    shouldAutoConnectClientEvents,
     snapshot,
     hasOverlayModule,
     canCopySkillsToNextChapter,

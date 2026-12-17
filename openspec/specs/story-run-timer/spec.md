@@ -60,3 +60,18 @@
 #### Scenario: Foreground detection unavailable
 - **WHEN** 前台监视器不可用且后台停止已开启
 - **THEN** 系统退化为手动启停、显示警告且不中断当前计时
+
+### Requirement: Auto-start timer and record ten-act splits from Client.txt
+系统 SHALL 提供默认开启的「第一章自动开表与分段」与独立的「通关自动完赛（卡鲁海滩）」设置，利用 `Client.txt` 进图日志自动开表、记录第 1~10 章单章与累计分段用时并在通关进入卡鲁海滩后自动停表归档。
+
+#### Scenario: Prevent false auto-start on high-level characters
+- **WHEN** 计时浮窗与自动开表开启，且当前为空闲清零态或已完赛归档暂停态，玩家进入第一章绝望岩滩（`1_1_1` 且区域等级 `<= 3`）
+- **THEN** 系统自动生成新的 `runId` 并开始新一轮计时；高等级角色进入第六章狮眼守望、第九章赤红通道等任意其他区域不得误触发开表
+
+#### Scenario: Record idempotent act splits with checkpoint
+- **WHEN** 计时运行中首次跨入下一剧情章节
+- **THEN** 系统先执行 `checkpoint` 同步累计用时，再幂等记录上一章的单章净用时与累计用时；返回旧章买宝石或交任务不得覆盖已有分段也不得倒退当前章号
+
+#### Scenario: Auto-complete on Karui Shores and archive splits by runId
+- **WHEN** 本轮计时已推进至第十章且通关自动完赛开启，玩家首次进入卡鲁海滩（`2_11_endgame_town`）
+- **THEN** 系统记录第十章分段、自动停表并按 `runId` 幂等归档十章分段至历史记录；此前在饲槽或藏骸运河中途回奥瑞亚港（`2_10_town`）不得误触发完赛，历史弹窗可展开查看十章分段且兼容无分段旧记录

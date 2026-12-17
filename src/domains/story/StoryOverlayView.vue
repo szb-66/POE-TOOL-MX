@@ -110,9 +110,12 @@ const compactActText = computed(() => {
   if (state.timer.elapsedMs <= 0 && state.timer.status === 'idle') return ''
   return `第${act}章 ${formatCompactSplitDuration(state.timer.currentActElapsedMs)}`
 })
-const previousTokens = computed(() => tokenizeStoryStep(state.previous?.text || ''))
-const currentTokens = computed(() => tokenizeStoryStep(state.current?.text || ''))
-const nextTokens = computed(() => tokenizeStoryStep(state.next?.text || ''))
+const previousText = computed(() => state.previous?.text || '')
+const currentText = computed(() => state.current?.text || '')
+const nextText = computed(() => state.next?.text || '')
+const previousTokens = computed(() => tokenizeStoryStep(previousText.value))
+const currentTokens = computed(() => tokenizeStoryStep(currentText.value))
+const nextTokens = computed(() => tokenizeStoryStep(nextText.value))
 
 function tokenClass(token) {
   if (!token || token.type === STORY_STEP_TOKEN_TYPES.text) return 'step-token-text'

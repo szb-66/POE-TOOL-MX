@@ -98,12 +98,19 @@
                       :filter-method="handleAreaFilter"
                       :model-value="step.areaId || ''"
                       :placeholder="stepAreaPlaceholder(step)"
-                      @visible-change="onAreaSelectVisibleChange"
+                      @visible-change="onAreaSelectVisibleChange(step.id, $event)"
                       @change="updateStepArea(step, $event)"
                     >
-                      <el-option-group v-for="group in filteredStoryAreaGroups" :key="group.act" :label="group.label">
-                        <el-option v-for="area in group.options" :key="area.value" :label="area.label" :value="area.value" />
-                      </el-option-group>
+                      <template v-if="openAreaSelectStepId === step.id">
+                        <el-option-group v-for="group in filteredStoryAreaGroups" :key="group.act" :label="group.label">
+                          <el-option v-for="area in group.options" :key="area.value" :label="area.label" :value="area.value" />
+                        </el-option-group>
+                      </template>
+                      <el-option
+                        v-else-if="selectedAreaOption(step)"
+                        :label="selectedAreaOption(step).label"
+                        :value="selectedAreaOption(step).value"
+                      />
                     </el-select>
                     <el-radio
                       class="progress-selector"
@@ -160,6 +167,7 @@
             <div class="timer-checkboxes">
               <label><el-checkbox :model-value="settings.storyTimerPauseInBackground" @change="settings.updateStoryTimerPauseInBackground">游戏后台停止计时</el-checkbox></label>
               <label title="仅进入第一章绝望岩滩时自动开表，并自动记录第 1~10 章分段用时"><el-checkbox :model-value="settings.storyTimerAutoStartEnabled" @change="toggleAutoTimer">第一章自动开表与分段</el-checkbox></label>
+              <label title="第十章击败奇塔弗并进入卡鲁海滩后自动停表并归档记录"><el-checkbox :model-value="settings.storyTimerAutoCompleteEnabled" @change="toggleAutoComplete">通关自动完赛（卡鲁海滩）</el-checkbox></label>
             </div>
             <label class="timer-shortcut">启停快捷键 <KeyCaptureInput :model-value="settings.globalShortcuts.storyTimerToggle" @change="saveShortcut('storyTimerToggle', $event)" /></label>
           </div>
@@ -290,6 +298,7 @@ import { currentServer, canUseGameInput } from '@/utils/serverContext.js'
 import { catalogDisplayText, useLocalizedCatalog } from '@/utils/localizedCatalog.js'
 import {
   formatStoryActLabel,
+  formatStoryAreaLabel,
   getStoryAreaById,
   getStoryAreaSelectGroups,
   inferActNumberFromChapter,
@@ -312,7 +321,11 @@ const skillLocalization = useLocalizedCatalog(() => skillCatalog.skills.map(skil
 let viewUnmounted = false
 
 onMounted(async () => {
-  void story.refreshClientEventsStatus()
+  if (story.shouldAutoConnectClientEvents) {
+    void story.ensureClientEventsListening()
+  } else {
+    void story.refreshClientEventsStatus()
+  }
   try {
     const loaded = await loadSkillCatalog(currentServer.id)
     if (viewUnmounted) return
@@ -329,22 +342,21 @@ let saveTimer = null
 const dragPreview = ref(null)
 const historyVisible = ref(false)
 const stepInputRefs = {}
+const openAreaSelectStepId = ref(null)
 const areaSearchQuery = ref('')
-const allStoryAreaGroups = getStoryAreaSelectGroups()
+const allStoryAreaGroups = computed(() => getStoryAreaSelectGroups({ serverId: currentServer.id }))
 const filteredStoryAreaGroups = computed(() => {
   const keyword = areaSearchQuery.value.trim().toLowerCase()
-  if (!keyword) return allStoryAreaGroups
-  return allStoryAreaGroups
+  const groups = allStoryAreaGroups.value
+  if (!keyword) return groups
+  return groups
     .map(group => ({
       ...group,
       options: group.options.filter(opt => opt.searchText.includes(keyword) || opt.label.toLowerCase().includes(keyword))
     }))
     .filter(group => group.options.length > 0)
 })
-const showClientLogHint = computed(() => (
-  (settings.storyAutoAdvanceEnabled || (settings.storyTimerOverlayEnabled && settings.storyTimerAutoStartEnabled))
-  && !story.clientEventsReady
-))
+const showClientLogHint = computed(() => story.shouldAutoConnectClientEvents && !story.clientEventsReady)
 const displayedChapters = computed(() => orderPreviewItems('chapter', story.chapters))
 const displayedSteps = computed(() => orderPreviewItems('step', story.viewedChapter?.steps || []))
 const displayedSkillGroups = computed(() => orderPreviewItems('skill-group', story.viewedSkillGroups))
@@ -354,14 +366,32 @@ function handleAreaFilter(query) {
   areaSearchQuery.value = String(query || '')
 }
 
-function onAreaSelectVisibleChange(visible) {
-  if (!visible) areaSearchQuery.value = ''
+function onAreaSelectVisibleChange(stepId, visible) {
+  if (visible) {
+    openAreaSelectStepId.value = stepId
+    areaSearchQuery.value = ''
+  } else if (openAreaSelectStepId.value === stepId) {
+    openAreaSelectStepId.value = null
+    areaSearchQuery.value = ''
+  }
+}
+
+function selectedAreaOption(step) {
+  if (!step?.areaId) return null
+  const area = getStoryAreaById(step.areaId)
+  if (!area) return null
+  return {
+    value: area.id,
+    label: formatStoryAreaLabel(area, { serverId: currentServer.id })
+  }
 }
 
 function stepAreaPlaceholder(step) {
   const autoAreaId = inferStoryStepAreaId(step?.text, { act: viewedChapterAct.value })
   const area = autoAreaId ? getStoryAreaById(autoAreaId) : null
-  return area ? `自动：${area.name}` : '触发区域（自动识别）'
+  if (!area) return '触发区域（自动识别）'
+  const displayName = currentServer.id === 'international' ? `${area.name} / ${area.enName}` : area.name
+  return `自动：${displayName}`
 }
 
 function updateStepArea(step, areaId) {
@@ -385,6 +415,16 @@ async function toggleAutoTimer(enabled) {
     const result = await story.ensureClientEventsListening()
     if (!result.success && result.error) {
       ElMessage.info(`已开启日志自动开表；${result.error}`)
+    }
+  }
+}
+
+async function toggleAutoComplete(enabled) {
+  settings.updateStoryTimerAutoCompleteEnabled(enabled)
+  if (enabled && settings.storyTimerOverlayEnabled) {
+    const result = await story.ensureClientEventsListening()
+    if (!result.success && result.error) {
+      ElMessage.info(`已开启通关自动完赛；${result.error}`)
     }
   }
 }
@@ -619,6 +659,9 @@ async function toggleOverlay(visible) {
 
 function setOverlayModule(module, enabled) {
   settings.updateStoryOverlayModule(module, enabled)
+  if (module === 'timer' && enabled && (settings.storyTimerAutoStartEnabled || settings.storyTimerAutoCompleteEnabled)) {
+    void story.ensureClientEventsListening()
+  }
   if (!story.hasOverlayModule) ElMessage.info('请至少开启一个浮窗模块')
 }
 

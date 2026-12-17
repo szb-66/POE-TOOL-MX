@@ -5,6 +5,7 @@ import {
   BUILTIN_STORY_STANDARD_ID,
   createBuiltinSkillPresets,
   createBuiltinStoryPreset,
+  isUnmodifiedV1BuiltinStoryPreset,
   STORY_BUILTIN_SEED_VERSION
 } from '../domains/story/storyDefaultPresets.js'
 export const STORY_STORAGE_KEY = 'storyGuide:v1'
@@ -240,6 +241,23 @@ export function normalizeStoryData(raw) {
   }
 }
 
+function upgradeUntouchedV1StoryPresets(base) {
+  let changed = false
+  const storyPresets = base.storyPresets.map((preset, index) => {
+    if (![DEFAULT_STORY_PRESET_ID, BUILTIN_STORY_STANDARD_ID].includes(preset?.id)) return preset
+    if (!isUnmodifiedV1BuiltinStoryPreset(preset)) return preset
+    changed = true
+    const upgraded = createBuiltinStoryPreset(preset.id, preset.name)
+    return normalizeStoryPreset({
+      ...upgraded,
+      currentChapterId: preset.currentChapterId,
+      currentStepId: preset.currentStepId,
+      viewedChapterId: preset.viewedChapterId
+    }, index)
+  })
+  return changed ? { ...base, storyPresets } : base
+}
+
 export function readStoryData(storage = localStorage) {
   if (!storage?.getItem) return createEmptyStoryData()
   try {
@@ -251,8 +269,10 @@ export function readStoryData(storage = localStorage) {
       const parsed = JSON.parse(saved)
       base = normalizeStoryData(parsed)
       const seedVersion = Number(parsed?.builtinSeedVersion) || 0
-      if (seedVersion < STORY_BUILTIN_SEED_VERSION) {
+      if (seedVersion < 1) {
         base = applyBuiltinPresetSeed(base)
+      } else if (seedVersion < STORY_BUILTIN_SEED_VERSION) {
+        base = upgradeUntouchedV1StoryPresets(base)
       }
     }
     const rawContext = storage.getItem(STORY_CONTEXT_STORAGE_KEY)

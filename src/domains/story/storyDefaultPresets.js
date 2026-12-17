@@ -1,9 +1,29 @@
-export const STORY_BUILTIN_SEED_VERSION = 1
+export const STORY_BUILTIN_SEED_VERSION = 2
 
 export const BUILTIN_STORY_STANDARD_ID = 'builtin-story-standard'
 export const BUILTIN_SKILL_CASTER_ID = 'builtin-skill-caster'
 export const BUILTIN_SKILL_BOW_ID = 'builtin-skill-bow'
 export const BUILTIN_SKILL_MELEE_ID = 'builtin-skill-melee'
+
+const V1_BUILTIN_STORY_FINGERPRINTS = Object.freeze(new Set(['e06bda3f:5517']))
+
+function computeStoryChaptersFingerprint(chapters = []) {
+  const payload = (Array.isArray(chapters) ? chapters : [])
+    .map(chapter => `${chapter?.name || ''}\x1f${(Array.isArray(chapter?.steps) ? chapter.steps : []).map(step => step?.text || '').join('\x1e')}`)
+    .join('\x1d')
+  let hash = 2166136261
+  for (let i = 0; i < payload.length; i += 1) {
+    hash ^= payload.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${(hash >>> 0).toString(16).padStart(8, '0')}:${payload.length}`
+}
+
+export function isUnmodifiedV1BuiltinStoryPreset(preset) {
+  if (!preset || !Array.isArray(preset.chapters) || preset.chapters.length !== 10) return false
+  if (preset.chapters.some(ch => (ch?.steps || []).some(step => Boolean(step?.areaId)))) return false
+  return V1_BUILTIN_STORY_FINGERPRINTS.has(computeStoryChaptersFingerprint(preset.chapters))
+}
 
 const DEFAULT_STORY_CHAPTERS = Object.freeze([
   Object.freeze({
@@ -11,17 +31,18 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     name: '第一章 · 狮眼守望',
     steps: Object.freeze([
       Object.freeze({ areaId: '1_1_1', text: '绝望岩滩：一路向右跑，途中拿技能石并击杀西拉克进狮眼守望，领初始技能与宝石。' }),
-      Object.freeze({ areaId: '1_1_2', text: '暮光海滩：贴右上边缘直跑开 [开传送点]，直接进入海潮孤岛。' }),
+      Object.freeze({ areaId: '1_1_2', text: '暮光海滩：贴右上边缘直跑 [开传送点]，直接进入海潮孤岛。' }),
       Object.freeze({ areaId: '1_1_2a', text: '海潮孤岛：环岛绕圈击杀严寒之使拿医药箱，[回城/重登] 找奈莎领水银药剂与辅助石。' }),
       Object.freeze({ areaId: '1_1_3', text: '传暮光海滩进炙热盐沼：沿河道找齐 3 个恐喙鸟蛋（地形：多在鸟巢聚落），开封印进海潮地穴。' }),
-      Object.freeze({ areaId: '1_1_4_1', text: '海潮地穴：进图先开 [开传送点]，找岔路进水声之渊（地形：多在过桥反方向）击杀深渊巨蟹。' }),
+      Object.freeze({ areaId: '1_1_4_1', text: '海潮地穴：进图先 [开传送点]，找岔路进水声之渊（地形：多在过桥反方向）。' }),
+      Object.freeze({ areaId: '1_1_4_0', text: '水声之渊：一路深入击杀深渊巨蟹，[回城/重登] 准备回城交任务领天赋点。' }),
       Object.freeze({ areaId: '1_1_town', text: '[回城/重登] 找塔格拉交《黑渊危机》[+1天赋]，再传回海潮地穴过桥向右上进沉寂海崖。' }),
-      Object.freeze({ areaId: '1_1_5', text: '沉寂海崖：沿路开 [开传送点]（地形：看石堆旁小石块指路），穿碎岩山坡进禁灵之狱下层。' }),
-      Object.freeze({ areaId: '1_1_7_1', text: '禁灵之狱下层：开 [开传送点]，完成图内升华试炼 [普通试炼 1/6] 后上楼进禁灵之狱上层。' }),
-      Object.freeze({ areaId: '1_1_7_2', text: '禁灵之狱上层：穿典狱长宿舍击杀布鲁特斯，出门进监狱大门开 [开传送点] 再回城领位移技能。' }),
-      Object.freeze({ areaId: '1_1_8', text: '监狱大门：沿主路贴边找下坡进魅影船墓，进图先开 [开传送点]。' }),
+      Object.freeze({ areaId: '1_1_5', text: '沉寂海崖：沿路 [开传送点]（地形：看石堆旁小石块指路），穿碎岩山坡进禁灵之狱下层。' }),
+      Object.freeze({ areaId: '1_1_7_1', text: '禁灵之狱下层：先 [开传送点]，完成图内升华试炼 [普通试炼 1/6] 后上楼进禁灵之狱上层。' }),
+      Object.freeze({ areaId: '1_1_7_2', text: '禁灵之狱上层：穿典狱长宿舍击杀布鲁特斯，出门进监狱大门 [开传送点] 再回城领位移技能。' }),
+      Object.freeze({ areaId: '1_1_8', text: '监狱大门：沿主路贴边找下坡进魅影船墓，进图先 [开传送点]。' }),
       Object.freeze({ areaId: '1_1_9', text: '魅影船墓：进魅影船墓洞穴拿怨忿之眼（门口留传送门），出门就近击杀费尔船长。' }),
-      Object.freeze({ areaId: '1_1_11_1', text: '由船墓进怨忿之窟开 [开传送点]，[回城/重登] 找毕斯特交《被放逐的水手》[+1天赋] 并买 12 级核心技能。' }),
+      Object.freeze({ areaId: '1_1_11_1', text: '由船墓进怨忿之窟 [开传送点]，[回城/重登] 找毕斯特交《被放逐的水手》[+1天赋] 并买 12 级核心技能。' }),
       Object.freeze({ areaId: '1_1_11_2', text: '传怨忿之窟 → 怨忿之窟深处：击杀海妖莫薇儿，由右上出口进第二章。' })
     ])
   }),
@@ -30,17 +51,17 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     name: '第二章 · 森林营地',
     steps: Object.freeze([
       Object.freeze({ areaId: '1_2_1', text: '南部森林：沿右上方道路直达森林营地，进城补药剂后向东出门进前哨原野。' }),
-      Object.freeze({ areaId: '1_2_2', text: '前哨原野 → 危机叉路：沿主石路直奔危机叉路开 [开传送点]，先向北进罪孽之殿 1 层。' }),
-      Object.freeze({ areaId: '1_2_6_1', text: '罪孽之殿 1→2 层：1 层开 [开传送点]（地形：传送点微盘指向即 2 层口）；2 层做 [普通试炼 2/6] 杀菲恩，[回城/重登]。' }),
+      Object.freeze({ areaId: '1_2_2', text: '前哨原野 → 危机叉路：沿主石路直奔危机叉路 [开传送点]，先向北进罪孽之殿 1 层。' }),
+      Object.freeze({ areaId: '1_2_6_1', text: '罪孽之殿 1→2 层：1 层 [开传送点]（地形：传送点微盘指向即 2 层口）；2 层做 [普通试炼 2/6] 杀菲恩，[回城/重登]。' }),
       Object.freeze({ areaId: '1_2_4', text: '传危机叉路向东进河畔断桥：沿路到尽头击杀盗贼克雷顿（帮他+8%移速，全杀才拿天赋），[回城/重登]。' }),
       Object.freeze({ areaId: '1_2_5_1', text: '传危机叉路向南经堕道遗迹进寂静陵墓：1 楼做 [普通试炼 3/6]，2 楼拿黄金之手，[回城/重登] 交伊娜 [+1天赋 +2后悔]。' }),
-      Object.freeze({ areaId: '1_2_7', text: '西出城进河道：沿主路开 [开传送点]（地形：路边两根断柱处北上进湿地），继续沿路进西部密林。' }),
-      Object.freeze({ areaId: '1_2_9', text: '西部密林：沿石路开 [开传送点]，找火把岔路击杀阿莉亚（缺抗可帮她拿+15%全抗，否则击杀）。' }),
+      Object.freeze({ areaId: '1_2_7', text: '西出城进河道：沿主路 [开传送点]（地形：路边两根断柱处北上进湿地），继续沿路进西部密林。' }),
+      Object.freeze({ areaId: '1_2_9', text: '西部密林：沿石路 [开传送点]，找火把岔路击杀阿莉亚（缺抗可帮她拿+15%全抗，否则击杀）。' }),
       Object.freeze({ areaId: '1_2_10', text: '织网者巢穴：杀巨蛛之母拿魔符，再回西部密林石路尽头击杀阿特力队长拿奇术徽章开封路。' }),
       Object.freeze({ areaId: '1_1_town', text: '[切回第一章] 狮眼守望找毕斯特交《开路先锋》[+1天赋]，回二章找丝克交魔符领 18 级辅助石。' }),
-      Object.freeze({ areaId: '1_2_12', text: '传河道沿断柱向北进湿地：中间营地击杀欧克（帮他+40生命，全杀拿天赋），左上开 [开传送点]。' }),
+      Object.freeze({ areaId: '1_2_12', text: '传河道沿断柱向北进湿地：中间营地击杀欧克（帮他+40生命，全杀拿天赋），左上 [开传送点]。' }),
       Object.freeze({ areaId: '1_2_town', text: '[回城/重登] 找艾米尔交《与盗贼们打交道》[+1天赋]（全杀 3 盗贼可得；帮任一盗贼则少此 1 点）。' }),
-      Object.freeze({ areaId: '1_2_11', text: '传湿地开树根进瓦尔废墟：按 S 形拐弯穿出至北部密林开 [开传送点]，向左上进洞穴。' }),
+      Object.freeze({ areaId: '1_2_11', text: '传湿地开树根进瓦尔废墟：按 S 形拐弯穿出至北部密林 [开传送点]，向左上进洞穴。' }),
       Object.freeze({ areaId: '1_2_14_2', text: '洞穴 → 古金字塔：沿水路进金字塔（地形：各层楼梯多在入口对角），顶层杀瓦尔超灵进第三章。' })
     ])
   }),
@@ -49,17 +70,17 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     name: '第三章 · 萨恩营地',
     steps: Object.freeze([
       Object.freeze({ areaId: '1_3_1', text: '萨恩城废墟：沿左上方向直跑，救下克拉里萨后继续前行进入萨恩营地。' }),
-      Object.freeze({ areaId: '1_3_2', text: '贫民窟 → 火葬场：贴右墙穿过贫民窟进火葬场，开 [开传送点] 并完成 [普通试炼 4/6]。' }),
+      Object.freeze({ areaId: '1_3_2', text: '贫民窟 → 火葬场：贴右墙穿过贫民窟进火葬场，激活 [传送点] 并完成 [普通试炼 4/6]。' }),
       Object.freeze({ areaId: '1_3_3_1', text: '火葬场：击败派蒂拾取托尔曼的手镯，[回城/重登] 找克拉里萨换下水道钥匙。' }),
-      Object.freeze({ areaId: '1_3_10_1', text: '贫民窟 → 下水道：先找 1 个半身像再开 [开传送点]，后半段找齐余下 2 个半身像出至市集地带。' }),
-      Object.freeze({ areaId: '1_3_5', text: '市集地带：开 [开传送点]，顺路进黑石陵墓完成 [普通试炼 5/6]，再由市集地带进激战广场。' }),
-      Object.freeze({ areaId: '1_3_7', text: '激战广场：开 [开传送点]，在广场中央拾取丝带线轴，再向左上进不朽海港。' }),
+      Object.freeze({ areaId: '1_3_10_1', text: '贫民窟 → 下水道：先找 1 个半身像再 [开传送点]，后半段找齐余下 2 个半身像出至市集地带。' }),
+      Object.freeze({ areaId: '1_3_5', text: '市集地带：先 [开传送点]，顺路进黑石陵墓完成 [普通试炼 5/6]，再由市集地带进激战广场。' }),
+      Object.freeze({ areaId: '1_3_7', text: '激战广场：先 [开传送点]，在广场中央拾取丝带线轴，再向左上进不朽海港。' }),
       Object.freeze({ areaId: '1_3_9', text: '不朽海港：贴海边走到尽头找奇术之粉，[回城/重登] 找赫根交《维多里奥的秘宝》[+1天赋 +2后悔]。' }),
       Object.freeze({ areaId: '1_3_8_1', text: '传激战广场进日耀神殿 1→2 层：一次性交丝带线轴与奇术之粉给迪亚拉，换取炼狱之粉。' }),
-      Object.freeze({ areaId: '1_3_13', text: '传下水道烧毁暗影路障进乌旗守卫兵营：开 [开传送点]，向上击杀格拉维奇将军后进月影神殿 1 层。' }),
-      Object.freeze({ areaId: '1_3_14_1', text: '月影神殿 1→2 层：2 层开 [开传送点]（地形：沿单边手推车指路），击败派蒂拾取神塔之钥。' }),
+      Object.freeze({ areaId: '1_3_13', text: '传下水道烧毁暗影路障进乌旗守卫兵营：先 [开传送点]，向上击杀格拉维奇将军后进月影神殿 1 层。' }),
+      Object.freeze({ areaId: '1_3_14_1', text: '月影神殿 1→2 层：1 层 [开传送点]，上 2 层（地形：沿单边手推车指路），击败派蒂拾取神塔之钥。' }),
       Object.freeze({ areaId: '1_3_town', text: '[回城/重登] 找格里戈交《派蒂的宠物》[+1天赋]，找马拉莫领 28 级技能宝石。' }),
-      Object.freeze({ areaId: '1_3_15', text: '传乌旗守卫兵营进皇家花园：开 [开传送点]，先走左上做 [普通试炼 6/6]（可先做普通升华；缺石再进图书馆）。' }),
+      Object.freeze({ areaId: '1_3_15', text: '传乌旗守卫兵营进皇家花园：先 [开传送点]，左上做 [普通试炼 6/6]（可先普通升华；缺石再进图书馆）。' }),
       Object.freeze({ areaId: '1_3_18_1', text: '皇家花园右上用钥匙进神权之塔 → 上层神权之塔击杀神主（躲血雨进罩子），下楼经水道遗迹进第四章。' })
     ])
   }),
@@ -70,13 +91,12 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
       Object.freeze({ areaId: '1_4_1', text: '水道遗迹：沿水道直跑到统治者之殿（普通升华未做可先回萨恩完成），左下出门进干涸湖岸。' }),
       Object.freeze({ areaId: '1_4_2', text: '干涸湖岸：绕中上方寻找并击杀福尔拿迪虚瑞特旗帜，[回城/重登] 交旗帜开启矿坑封印。' }),
       Object.freeze({ areaId: '1_4_3_1', text: '漆黑矿坑 1→2 层：进 2 层优先找到并点击释放迪虚瑞特之魂，继续前行进水晶矿脉。' }),
-      Object.freeze({ areaId: '1_4_3_3', text: '水晶矿脉：直跑最深处开 [开传送点]，[回城/重登] 找塔苏尼交《不屈意志》[+1天赋 +2后悔] 并补 31~34 级宝石。' }),
+      Object.freeze({ areaId: '1_4_3_3', text: '水晶矿脉：直跑最深处 [开传送点]，[回城/重登] 找塔苏尼交《不屈意志》[+1天赋 +2后悔] 并补 31~34 级宝石。' }),
       Object.freeze({ areaId: '1_4_5_1', text: '传水晶矿脉进德瑞索的幻境：穿三连竞技场进大竞技场，击杀德瑞索拿渴望之眼，[回城/重登]。' }),
       Object.freeze({ areaId: '1_4_4_1', text: '传水晶矿脉进冈姆的幻境：沿岩浆桥深进冈姆的堡垒，击杀冈姆拿愤怒之眼，[回城/重登]。' }),
       Object.freeze({ areaId: '1_4_6_1', text: '传水晶矿脉交双眼给迪亚拉进巨兽沼泽：穿 1 层进 2 层，击败派蒂进入育灵之室。' }),
-      Object.freeze({ areaId: '1_4_6_3', text: '育灵之室：进图先开 [开传送点]，分别进三处器官门击杀德瑞、马雷格罗、薛朗拿三件器官。' }),
-      Object.freeze({ areaId: '1_4_town', text: '[回城] 找迪亚拉领 38 级核心辅助宝石，再传育灵之室交派蒂开启漆黑核心。' }),
-      Object.freeze({ areaId: '1_4_6_3', text: '育灵之室（漆黑核心）：击杀马拉凯（二阶段先打 3 颗心脏破无敌），[回城/重登] 向右上进奥瑞亚之道。' }),
+      Object.freeze({ areaId: '1_4_6_3', text: '育灵之室：先 [开传送点]，进三处器官门集齐器官后找室内派蒂进漆黑核心杀马拉凯（二阶段先打 3 心脏）。' }),
+      Object.freeze({ areaId: '1_4_town', text: '[回城/重登] 找迪亚拉完结《永恒梦魇》领 38 级核心辅助石，再向右上出门进奥瑞亚之道。' }),
       Object.freeze({ areaId: '1_4_7', text: '奥瑞亚之道：一路向上激活山巅传送装置前往奴隶深坑，进入第五章。' })
     ])
   }),
@@ -84,17 +104,16 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     key: 'act5',
     name: '第五章 · 狱卒之塔',
     steps: Object.freeze([
-      Object.freeze({ areaId: '1_5_1', text: '奴隶深坑：贴左侧向上开 [开传送点]，左下角击杀监工克洛后上楼梯进入狱卒之塔。' }),
+      Object.freeze({ areaId: '1_5_1', text: '奴隶深坑：贴左侧向上 [开传送点]，左下角击杀监工克洛后上楼梯进入狱卒之塔。' }),
       Object.freeze({ areaId: '1_5_town', text: '狱卒之塔：与拉妮对话领戒指/药剂，出城进入控制区（镇压地带）。' }),
       Object.freeze({ areaId: '1_5_2', text: '控制区：先在靠左实验室拿米亚斯表，再向右上击杀卡斯提克斯拿圣洁之眼，出门进奥瑞亚广场。' }),
-      Object.freeze({ areaId: '1_5_3', text: '奥瑞亚广场：贴右走开 [开传送点]，[回城/重登] 找薇伦塔交《为科学服务》[+1天赋]，再传回右上进圣堂高庭。' }),
-      Object.freeze({ areaId: '1_5_4', text: '圣堂高庭：绕行至广场最左侧开 [开传送点]，进入纯净圣殿（无罪之室）。' }),
+      Object.freeze({ areaId: '1_5_3', text: '奥瑞亚广场：贴右走 [开传送点]，[回城/重登] 找薇伦塔交《为科学服务》[+1天赋]，再传回右上进圣堂高庭。' }),
+      Object.freeze({ areaId: '1_5_4', text: '圣堂高庭：绕行至广场最左侧 [开传送点]，进入纯净圣殿（无罪之室）。' }),
       Object.freeze({ areaId: '1_5_5', text: '纯净圣殿：贴左墙走回字形路线直达尽头，击败阿瓦留斯与纯净之神（注意躲激光与弹幕）。' }),
-      Object.freeze({ areaId: '1_5_4b', text: '化作火海的高庭 → 广场遗迹：穿高庭至广场遗迹开 [开传送点]，向左下角入口进遗物圣所。' }),
+      Object.freeze({ areaId: '1_5_4b', text: '化作火海的高庭：穿过燃烧的高庭进入广场遗迹。' }),
+      Object.freeze({ areaId: '1_5_3b', text: '广场遗迹：先 [开传送点]，随后向左下角入口进入遗物圣所（跳过纯支线藏古堂）。' }),
       Object.freeze({ areaId: '1_5_7', text: '遗物圣所：沿外圈四角找齐 3 件奇塔弗的受难，[回城/重登] 找拉妮交《奇塔弗的受难》[+1天赋 +2后悔]。' }),
-      Object.freeze({ areaId: '1_5_3b', text: '传广场遗迹向左上直奔教堂顶楼（跳过纯支线藏古堂），一路冲到顶端迎战奇塔弗。' }),
-      Object.freeze({ areaId: '1_5_8', text: '教堂顶楼：击败奇塔弗触发剧情，注意 [全抗-30%]，及时回藏身处工艺台补抗性。' }),
-      Object.freeze({ areaId: '', text: '落至奥瑞亚码头找莉莉·罗斯对话启航，重返第六章狮眼守望。' })
+      Object.freeze({ areaId: '1_5_8', text: '教堂顶楼：传广场遗迹左上进顶楼迎战奇塔弗，战后 [全抗-30%]，补抗后找莉莉启航进第六章。' })
     ])
   }),
   Object.freeze({
@@ -102,56 +121,52 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     name: '第六章 · 狮眼守望',
     steps: Object.freeze([
       Object.freeze({ areaId: '2_6_town', text: '狮眼守望：向左进绝望岩滩清光全部怪物，[回城/重登] 找莉莉交《堕落之源》解锁全职业宝石购买。' }),
-      Object.freeze({ areaId: '2_6_2', text: '暮光海滩：贴右上边缘直跑开 [开传送点]，直接进入炙热盐沼。' }),
+      Object.freeze({ areaId: '2_6_2', text: '暮光海滩：贴右上边缘直跑 [开传送点]，直接进入炙热盐沼。' }),
       Object.freeze({ areaId: '2_6_4', text: '炙热盐沼：击杀耻辱女王拾取征服之眼，向右上出口进入卡鲁要塞。' }),
       Object.freeze({ areaId: '2_6_5', text: '卡鲁要塞：沿外圈进图克哈玛堡垒击杀图克哈玛（解锁万神殿），出门进入寂默山岭。' }),
-      Object.freeze({ areaId: '2_6_6', text: '寂默山岭：开 [开传送点]，[回城/重登] 找塔格拉交《战争之父》[+1天赋] 并按需购齐缺失宝石。' }),
-      Object.freeze({ areaId: '2_6_7_1', text: '传寂默山岭进禁灵之狱下层：开 [开传送点]，完成 [残酷试炼 1/3] 后上楼进薛朗之塔。' }),
-      Object.freeze({ areaId: '2_6_7_2', text: '薛朗之塔：一路上楼至顶层击杀薛朗与布鲁特斯，出门进监狱大门开 [开传送点]。' }),
+      Object.freeze({ areaId: '2_6_6', text: '寂默山岭：先 [开传送点]，[回城/重登] 找塔格拉交《战争之父》[+1天赋] 并按需购齐缺失宝石。' }),
+      Object.freeze({ areaId: '2_6_7_1', text: '传寂默山岭进禁灵之狱下层：先 [开传送点]，完成 [残酷试炼 1/3] 后上楼进薛朗之塔。' }),
+      Object.freeze({ areaId: '2_6_7_2', text: '薛朗之塔：一路上楼至顶层击杀薛朗与布鲁特斯，出门进监狱大门 [开传送点]。' }),
       Object.freeze({ areaId: '2_6_8', text: '监狱大门：沿下坡岔路进烈火饮者之谷击杀艾贝拉斯（万神殿），[回城/重登] 找毕斯特交《撕裂之神》[+1天赋]。' }),
-      Object.freeze({ areaId: '2_6_9', text: '传监狱大门沿主路进西部密林：顺石路穿至河道开 [开传送点]（地形：两根断柱处北上进湿地）。' }),
+      Object.freeze({ areaId: '2_6_9', text: '传监狱大门沿主路进西部密林：顺石路穿至河道 [开传送点]（地形：两根断柱处北上进湿地）。' }),
       Object.freeze({ areaId: '2_6_11', text: '湿地：向左上角进孵化池击杀傀儡女王瑞斯拉萨（药剂充能小神），[回城/重登] 找塔格拉交《傀儡女王》[+1天赋]。' }),
-      Object.freeze({ areaId: '2_6_12', text: '传河道沿主路右下进南部森林：开 [开传送点]，经怨忿之窟深处进入孤岛灯塔。' }),
-      Object.freeze({ areaId: '2_6_14', text: '孤岛灯塔：开 [开传送点]，沿海岸推两个燃料柱至圆盘点燃烽火，找维兰德乘船去惊海之王的海礁。' }),
-      Object.freeze({ areaId: '2_6_15', text: '惊海之王的海礁：开 [开传送点] 后沿单边绕至王座击杀惊海之王（免晕大神），乘船前往第七章。' })
+      Object.freeze({ areaId: '2_6_12', text: '传河道沿主路右下进南部森林：先 [开传送点]，经怨忿之窟深处进入孤岛灯塔。' }),
+      Object.freeze({ areaId: '2_6_14', text: '孤岛灯塔：先 [开传送点]，沿海岸推两个燃料柱至圆盘点燃烽火，找维兰德乘船去惊海之王的海礁。' }),
+      Object.freeze({ areaId: '2_6_15', text: '惊海之王的海礁：激活 [传送点] 后沿单边绕至王座击杀惊海之王（免晕大神），乘船前往第七章。' })
     ])
   }),
   Object.freeze({
     key: 'act7',
     name: '第七章 · 断桥营地',
     steps: Object.freeze([
-      Object.freeze({ areaId: '2_7_town', text: '河畔断桥 → 危机叉路：从断桥营地向左下跑穿河畔断桥，到危机叉路开 [开传送点]。' }),
-      Object.freeze({ areaId: '2_7_4', text: '危机叉路向南经堕道遗迹进寂静陵墓：开 [开传送点]，完成 [残酷试炼 2/3] 并点石棺进密室拿马雷格罗地图。' }),
-      Object.freeze({ areaId: '2_7_5_1', text: '[回城/重登] 传危机叉路向北进罪孽之殿 1 层：开 [开传送点]，放地图进马雷格罗的藏身处杀 BOSS 拿黑毒液。' }),
+      Object.freeze({ areaId: '2_7_town', text: '断桥营地 → 危机叉路：左下跑穿河畔断桥，到危机叉路 [开传送点]。' }),
+      Object.freeze({ areaId: '2_7_4', text: '危机叉路向南经堕道遗迹进寂静陵墓：先 [开传送点]，做 [残酷试炼 2/3] 并点石棺密室拿马雷格罗地图。' }),
+      Object.freeze({ areaId: '2_7_5_1', text: '[回城/重登] 传危机叉路向北进罪孽之殿 1 层：先 [开传送点]，放地图进马雷格罗的藏身处杀 BOSS 拿黑毒液。' }),
       Object.freeze({ areaId: '2_7_5_2', text: '罪孽之殿 1→2 层：交黑毒液换黑曜石钥匙（地形：传送点微盘指路下 2 层），做 [残酷试炼 3/3] 后进兽穴。' }),
-      Object.freeze({ areaId: '2_7_6', text: '兽穴 → 灰原：穿过兽穴到灰原开 [开传送点]，去旧营地击杀格鲁斯特（万神殿）拿护符，向右进北部密林。' }),
-      Object.freeze({ areaId: '2_7_8', text: '北部密林：开 [开传送点]，[回城/重登] 找艾米尔交《万面之主》[+1天赋]（此时可先完成残酷升华）。' }),
-      Object.freeze({ areaId: '2_7_9', text: '传北部密林向左进惊魂树洞：全图收齐 7 只萤火虫，并找到绝望之巢入口。' }),
-      Object.freeze({ areaId: '2_7_town', text: '绝望之巢：击杀绝望女王格鲁丝克（物理减伤小神），[回城/重登] 找艾米尔交《绝望女王》[+1天赋]。' }),
-      Object.freeze({ areaId: '2_7_10', text: '传北部密林向右上进堤道：开 [开传送点]，跑至瓦尔古城出口旁务必打开箱子拾取琪莎拉之星。' }),
-      Object.freeze({ areaId: '2_7_11', text: '瓦尔古城：进城中心开 [开传送点]（地形：四宫格贴边找中心缺口），[回城/重登] 交维兰德 [+1天赋 +2后悔]。' }),
+      Object.freeze({ areaId: '2_7_6', text: '兽穴 → 灰原：穿过兽穴到灰原 [开传送点]，去旧营地击杀格鲁斯特（万神殿）拿护符，向右进北部密林。' }),
+      Object.freeze({ areaId: '2_7_8', text: '北部密林：先 [开传送点]，[回城/重登] 找艾米尔交《万面之主》[+1天赋]（此时可先完成残酷升华）。' }),
+      Object.freeze({ areaId: '2_7_9', text: '传北部密林向左进惊魂树洞：收齐 7 只萤火虫并进绝望之巢杀格鲁丝克，[回城/重登] 交艾米尔 [+1天赋]。' }),
+      Object.freeze({ areaId: '2_7_10', text: '传北部密林向右上进堤道：先 [开传送点]，跑至瓦尔古城出口旁务必打开箱子拾取琪莎拉之星。' }),
+      Object.freeze({ areaId: '2_7_11', text: '瓦尔古城：进城中心 [开传送点]（地形：四宫格贴边找中心缺口），[回城/重登] 交维兰德 [+1天赋 +2后悔]。' }),
       Object.freeze({ areaId: '2_7_12_1', text: '传瓦尔古城交 7 只萤火虫给伊娜进坠欲之殿：下 1 层、2 层进入阿拉卡力神殿。' }),
-      Object.freeze({ areaId: '2_7_12_2', text: '坠欲之殿 2 层：击杀蜘蛛女神阿拉卡力（持续伤减免大神），注意躲避激光与紫球。' }),
-      Object.freeze({ areaId: '', text: '由神殿出口前往奇迹之墙（萨恩城墙），正式进入第八章萨恩营地。' })
+      Object.freeze({ areaId: '2_7_12_2', text: '坠欲之殿 2 层：击杀蜘蛛女神阿拉卡力（持续伤减免大神），注意躲避激光与紫球，出门进第八章奇迹之墙。' })
     ])
   }),
   Object.freeze({
     key: 'act8',
     name: '第八章 · 萨恩营地',
     steps: Object.freeze([
-      Object.freeze({ areaId: '2_8_1', text: '奇迹之墙（萨恩城墙）：贴城墙向上开 [开传送点]，沿高台前行进入萨恩营地。' }),
-      Object.freeze({ areaId: '2_8_2_1', text: '剧毒管道 → 德瑞的污水坑：沿水道击杀德瑞，上楼至下水道出口开 [开传送点]。' }),
+      Object.freeze({ areaId: '2_8_1', text: '奇迹之墙（萨恩城墙）：贴城墙向上 [开传送点]，沿高台前行进入萨恩营地。' }),
+      Object.freeze({ areaId: '2_8_2_1', text: '剧毒管道 → 德瑞的污水坑：沿水道击杀德瑞，上楼至下水道出口 [开传送点]。' }),
       Object.freeze({ areaId: '2_8_8', text: '中转码头：从出口向东进入，沿河岸拾取永恒十字架，去复活点竞技场护卫克拉里萨并击杀托尔曼。' }),
-      Object.freeze({ areaId: '2_8_9', text: '稻穗之门（谷物之门）：开 [开传送点]（地形：看门口守卫尸体方向），击杀古灵使徒军团进帝国平原。' }),
-      Object.freeze({ areaId: '2_8_10', text: '帝国平原：沿主石路开 [开传送点]，向右上进入日耀神殿 1 层开 [开传送点]。' }),
+      Object.freeze({ areaId: '2_8_9', text: '稻穗之门（谷物之门）：激活 [传送点]（地形：看门口守卫尸体方向），击杀古灵使徒军团进帝国平原。' }),
+      Object.freeze({ areaId: '2_8_10', text: '帝国平原：沿主石路 [开传送点]，向右上进入日耀神殿 1 层 [开传送点]。' }),
       Object.freeze({ areaId: '2_8_12_2', text: '日耀神殿 2 层：杀黎明拿太阳之球，[回城/重登] 交克拉里萨 [+1天赋 +2后悔]、交玛拉莫 [+1天赋]。' }),
-      Object.freeze({ areaId: '2_8_11', text: '传日耀神殿 1 层出门至日耀广场：开 [开传送点]，向左下穿过港湾大桥进入月影广场。' }),
-      Object.freeze({ areaId: '2_8_6', text: '月影广场：开 [开传送点]，先向右上进月影神殿 1→2 层击杀黄昏拿月亮之球，[回城/重登]。' }),
-      Object.freeze({ areaId: '2_8_5', text: '传月影广场向左下进古兵工厂（大浴场）：开 [开传送点]，完成 [无情试炼 1/3] 后向左进贵族花园。' }),
+      Object.freeze({ areaId: '2_8_11', text: '传日耀神殿 1 层出门至日耀广场：先 [开传送点]，向左下穿过港湾大桥进入月影广场。' }),
+      Object.freeze({ areaId: '2_8_6', text: '月影广场：先 [开传送点]，先向右上进月影神殿 1→2 层击杀黄昏拿月亮之球，[回城/重登]。' }),
+      Object.freeze({ areaId: '2_8_5', text: '传月影广场向左下进古兵工厂（大浴场）：先 [开传送点]，完成 [无情试炼 1/3] 后向左进贵族花园。' }),
       Object.freeze({ areaId: '2_8_4', text: '贵族花园 → 恐惧之池：一路向上进恐惧之池击杀尤格尔（反伤减免小神），[回城/重登] 找哈库交任务 [+1天赋]。' }),
-      Object.freeze({ areaId: '2_8_13', text: '传月影广场或日耀广场进港湾大桥：冲到桥中央激活天空神殿。' }),
-      Object.freeze({ areaId: '', text: '天空神殿：击败日耀女神与月影女神（双神交替阶段注意躲冰球与火柱）。' }),
-      Object.freeze({ areaId: '', text: '战后由桥头进赤红通道（血色水渠），前往第九章统治者之殿。' })
+      Object.freeze({ areaId: '2_8_13', text: '港湾大桥（天空神殿）：传日耀或月影广场冲至桥中激活神殿，击败双神后经赤红通道进第九章。' })
     ])
   }),
   Object.freeze({
@@ -159,33 +174,32 @@ const DEFAULT_STORY_CHAPTERS = Object.freeze([
     name: '第九章 · 统治者之殿',
     steps: Object.freeze([
       Object.freeze({ areaId: '2_9_1', text: '赤红通道（血色水渠）→ 统治者之殿：缺等级或抗性可在此刷到约 60 级，出城经斜坡进贫瘠之地。' }),
-      Object.freeze({ areaId: '2_9_3', text: '贫瘠之地（瓦斯提里沙漠）：开 [开传送点]，找枯木触发风暴拿风暴之瓶，[回城/重登] 换瓶装风暴。' }),
+      Object.freeze({ areaId: '2_9_3', text: '贫瘠之地（瓦斯提里沙漠）：先 [开传送点]，找枯木触发风暴拿风暴之瓶，[回城/重登] 换瓶装风暴。' }),
       Object.freeze({ areaId: '2_9_4', text: '传贫瘠之地进绿洲：沿外圈找沙坑击杀沙卡丽（毒免小神），[回城/重登] 找伊拉莎交《沙之女神》[+1天赋]。' }),
-      Object.freeze({ areaId: '2_9_5', text: '传贫瘠之地向右上进巨石丘陵：开 [开传送点]，先向右进沸水湖泊击杀沸血蜥蜴拿蜥蜴酸液，[回城/重登]。' }),
-      Object.freeze({ areaId: '2_9_7', text: '传巨石丘陵向左上进隧道：沿主路开 [开传送点]，务必完成传送点旁的 [无情试炼 2/3]，继续前行进采石场。' }),
-      Object.freeze({ areaId: '2_9_8', text: '采石场：先直奔中心开 [开传送点]，再向左上角进入风神裂口。' }),
-      Object.freeze({ areaId: '', text: '风神裂口：一路深入击杀琪拉与风暴女神格鲁坎（移速小神）拿塞赫玛之羽，[回城/重登] 交伊拉莎或塔苏尼 [+1天赋]。' }),
+      Object.freeze({ areaId: '2_9_5', text: '巨石丘陵：传贫瘠之地向右上进入，先 [开传送点]，随后向右进沸水湖泊。' }),
+      Object.freeze({ areaId: '2_9_6', text: '沸水湖泊：深入湖区击杀沸血蜥蜴拾取蜥蜴酸液，[回城/重登] 后传巨石丘陵。' }),
+      Object.freeze({ areaId: '2_9_7', text: '传巨石丘陵向左上进隧道：沿主路 [开传送点]，务必完成传送点旁的 [无情试炼 2/3]，继续前行进采石场。' }),
+      Object.freeze({ areaId: '2_9_8', text: '采石场：先直奔中心 [开传送点]，左上进风神裂口杀格鲁坎拿羽毛，[回城/重登] 交伊拉莎或塔苏尼 [+1天赋]。' }),
       Object.freeze({ areaId: '2_9_9', text: '传采石场向右上进精炼厂：贴边绕入厂房击杀阿杜斯将军拿塔尔斯粉尘，[回城/重登]。' }),
       Object.freeze({ areaId: '2_9_10_1', text: '传采石场找罪交酸液与粉尘，进入巨兽沼泽一路下行至育灵之室（腐化核心）。' }),
       Object.freeze({ areaId: '2_9_10_2', text: '育灵之室（腐化核心）：依次进三个传送门击杀德瑞、马雷格罗、薛朗，开启最终核心门。' }),
-      Object.freeze({ areaId: '', text: '击败堕落圣徒（三头恶兽），找莉莉·罗斯乘船前往第十章奥瑞亚港。' })
+      Object.freeze({ areaId: '2_9_10_2', text: '腐化核心终战：击败堕落圣徒（三头恶兽），找莉莉·罗斯乘船前往第十章奥瑞亚港。' })
     ])
   }),
   Object.freeze({
     key: 'act10',
     name: '第十章 · 奥瑞亚港',
     steps: Object.freeze([
-      Object.freeze({ areaId: '2_10_town', text: '奥瑞亚港出城上教堂顶楼：贴左侧清怪救下班农，出门下楼进入广场遗迹。' }),
-      Object.freeze({ areaId: '2_10_2', text: '广场遗迹（劫后广场）：优先向中心上方跑开 [开传送点]，随后向左上角进入藏古堂。' }),
+      Object.freeze({ areaId: '2_10_1', text: '奥瑞亚港出城上教堂顶楼：贴左侧清怪救下班农，出门下楼进入广场遗迹。' }),
+      Object.freeze({ areaId: '2_10_2', text: '广场遗迹（劫后广场）：优先向中心上方 [开传送点]，随后向左上角进入藏古堂。' }),
       Object.freeze({ areaId: '2_10_9', text: '藏古堂：完成最后一座试炼 [无情试炼 3/3]（跳过灵药支线），[回城/重登]。' }),
-      Object.freeze({ areaId: '2_10_3', text: '传广场遗迹向右上进化作火海的高庭：贴左墙穿过进入亵渎之间，进图先开 [开传送点]。' }),
+      Object.freeze({ areaId: '2_10_3', text: '传广场遗迹向右上进化作火海的高庭：贴左墙穿过进入亵渎之间，进图先 [开传送点]。' }),
       Object.freeze({ areaId: '2_10_4', text: '亵渎之间：按回字形贴左墙绕至尽头，击杀阿瓦留斯拾取纯净之杖，[回城/重登] 交班农。' }),
       Object.freeze({ areaId: '2_10_7', text: '传广场遗迹向左下进控制区：直奔右下建筑内击杀薇伦塔，[回城/重登] 找拉妮交《薇伦塔的复仇》[+1天赋]。' }),
       Object.freeze({ areaId: '', text: '[重要] 打奇塔弗前务必先回萨恩营地完成第三次无情升华，避免 [全抗-30%] 后暴毙。' }),
       Object.freeze({ areaId: '2_10_5', text: '传广场遗迹与左下角纯净之神对话开路，进入藏骸运河一路直行至饲槽。' }),
-      Object.freeze({ areaId: '2_10_6', text: '饲槽：沿线性路径推进至终点，进王座前检查血瓶与解流血/点燃词缀。' }),
-      Object.freeze({ areaId: '', text: '击败十章奇塔弗（注意躲地面红圈与全屏火浪），战后 [全抗-30%]。' }),
-      Object.freeze({ areaId: '2_10_town', text: '回奥瑞亚港找拉妮交《饥饿的终点》[+2天赋]，输入 /passives 确认 24 点剧情天赋全齐，进入异界。' })
+      Object.freeze({ areaId: '2_10_6', text: '饲槽：沿线性路径进王座（检查解流血/点燃），击败十章奇塔弗，战后 [全抗-30%]。' }),
+      Object.freeze({ areaId: '2_11_endgame_town', text: '进传送门至卡鲁海滩（或奥瑞亚港）找拉妮交《饥饿的终点》[+2天赋]，输入 /passives 确认 24 点天赋全齐。' })
     ])
   })
 ])

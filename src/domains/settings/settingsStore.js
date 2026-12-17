@@ -141,6 +141,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const storyTimerPauseInBackground = ref(true)
   const storyAutoAdvanceEnabled = ref(true)
   const storyTimerAutoStartEnabled = ref(true)
+  const storyTimerAutoCompleteEnabled = ref(true)
 
   // 背景历史记录
   const backgroundHistory = ref([])
@@ -474,6 +475,7 @@ export const useSettingsStore = defineStore('settings', () => {
         storyTimerPauseInBackground: storyTimerPauseInBackground.value,
         storyAutoAdvanceEnabled: storyAutoAdvanceEnabled.value,
         storyTimerAutoStartEnabled: storyTimerAutoStartEnabled.value,
+        storyTimerAutoCompleteEnabled: storyTimerAutoCompleteEnabled.value,
         backgroundHistory: backgroundHistory.value,
         combatAssist: combatAssist.value,
         stashTabSelection: stashTabSelection.value
@@ -563,6 +565,7 @@ export const useSettingsStore = defineStore('settings', () => {
         storyTimerPauseInBackground.value = data.storyTimerPauseInBackground !== false
         storyAutoAdvanceEnabled.value = data.storyAutoAdvanceEnabled !== false
         storyTimerAutoStartEnabled.value = data.storyTimerAutoStartEnabled !== false
+        storyTimerAutoCompleteEnabled.value = data.storyTimerAutoCompleteEnabled !== false
         const combatAssistMigrated = Boolean(
           data.combatAssist && typeof data.combatAssist === 'object' && (
             !Object.hasOwn(data.combatAssist, 'autoPauseInSafeZone') ||
@@ -625,6 +628,11 @@ export const useSettingsStore = defineStore('settings', () => {
     saveSettings()
   }
 
+  const updateStoryTimerAutoCompleteEnabled = (enabled) => {
+    storyTimerAutoCompleteEnabled.value = Boolean(enabled)
+    saveSettings()
+  }
+
   const defaultOverlaySettings = normalizeOverlaySettings()
 
   function resetSettings() {
@@ -672,6 +680,7 @@ export const useSettingsStore = defineStore('settings', () => {
     storyTimerPauseInBackground.value = true
     storyAutoAdvanceEnabled.value = true
     storyTimerAutoStartEnabled.value = true
+    storyTimerAutoCompleteEnabled.value = true
     backgroundHistory.value = []
     combatAssist.value = createDefaultCombatAssist()
     stashTabSelection.value = createDefaultStashTabSelection()
@@ -824,6 +833,7 @@ export const useSettingsStore = defineStore('settings', () => {
     storyTimerPauseInBackground,
     storyAutoAdvanceEnabled,
     storyTimerAutoStartEnabled,
+    storyTimerAutoCompleteEnabled,
     backgroundHistory,
     updateGlobalShortcuts,
     updateShortcutHealth,
@@ -861,6 +871,7 @@ export const useSettingsStore = defineStore('settings', () => {
     updateStoryTimerPauseInBackground,
     updateStoryAutoAdvanceEnabled,
     updateStoryTimerAutoStartEnabled,
+    updateStoryTimerAutoCompleteEnabled,
     removeHistoryItem,
     saveSettings,
     loadSettings,

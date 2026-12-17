@@ -309,8 +309,22 @@ The system SHALL initially place the story overlay at the top center, provide a 
 
 #### Scenario: Show timer only
 - **WHEN** 仅计时模块启用
-- **THEN** 系统显示紧凑计时浮窗且不显示冗余的计时模块名称；运行时仅突出显示累计时间，暂停或未开始时在时间下方显示对应状态
+- **THEN** 系统显示紧凑计时浮窗且不显示冗余的计时模块名称；运行时突出显示累计时间，若已追踪当前章号则在时间下方以紧凑单行展示当前章号与本章用时，暂停或未开始时在下方显示对应状态
 
 #### Scenario: Show timer with other modules
 - **WHEN** 计时模块与剧情或技能模块共同显示
-- **THEN** 计时栏不显示模块名称，以放大的累计时间为主要内容；运行时不显示“计时中”，暂停或未开始时显示对应状态
+- **THEN** 计时栏不显示模块名称，以放大的累计时间为主要内容；运行时不显示“计时中”，在已进入剧情章节时紧凑展示当前章号与本章用时，暂停或未开始时显示对应状态
+
+### Requirement: Auto-advance story steps from Client.txt area transitions
+系统 SHALL 支持基于 `Client.txt` 进图事件（`area-entered`）的顺向自动跳步功能（默认开启且可独立开关），并为步骤提供可选的触发区域绑定与基于所属章节的中英文地名自动匹配；手动上下步快捷键与步骤单选器 MUST 始终可用并可随时覆盖自动推进结果。
+
+#### Scenario: Advance sequentially without skipping branches or regressing
+- **WHEN** 自动跳步开启且收到新增实时 `area-entered` 事件（忽略初始化历史与恢复快照）
+- **THEN** 主城区域仅在紧邻下一步（`offset === 1`）绑定该主城时推进，非主城区域仅匹配紧邻下一步（或跳过不含试炼/天赋且无独立切图的中间提醒步匹配 `offset === 2`），且绝不倒退回已过步骤
+
+### Requirement: Render semantic step tags safely in the story overlay
+系统 SHALL 在剧情浮窗中将步骤纯文本中的天赋奖励、迷宫试炼、传送点、回城/切章动作、抗性警告与地形/方向提示切片为彩色语义标签和弱化提示文本，且 MUST 仅通过 Vue 文本插值渲染而不得使用 `v-html` 或改动底层纯文本存储。
+
+#### Scenario: Render mixed tags and terrain hints
+- **WHEN** 剧情步骤包含 `[+1天赋]`、`[普通试炼 1/6]`、`[开传送点]`、`[回城/重登]`、`[全抗-30%]` 或 `（地形：...）` 等中英文标记
+- **THEN** 浮窗以低开销静态样式将其渲染为高辨识度语义胶囊与弱化地形提示，原始文本字符完整保留且无 HTML 注入风险

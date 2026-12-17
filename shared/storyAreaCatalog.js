@@ -5,7 +5,8 @@
 export const ACT1_START_AREA_ID = '1_1_1'
 export const ACT1_START_MAX_LEVEL = 3
 export const ACT10_FINALE_AREA_IDS = Object.freeze(['2_10_5', '2_10_6'])
-export const ACT10_FINISH_AREA_IDS = Object.freeze(['2_10_town', '2_11_endgame_town'])
+export const ACT10_FINISH_AREA_ID = '2_11_endgame_town'
+export const ACT10_FINISH_AREA_IDS = Object.freeze([ACT10_FINISH_AREA_ID])
 
 export const STORY_ACT_NUMBERS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 
@@ -279,24 +280,33 @@ export function getStoryAreasByAct(act) {
   return AREAS_BY_ACT.get(Number(act)) || []
 }
 
-export function formatStoryActLabel(act) {
-  return CN_ACT_LABELS[Number(act)] || `第${act}章`
+export function formatStoryActLabel(act, { serverId = 'cn' } = {}) {
+  const num = Number(act)
+  if (serverId === 'international') {
+    return num === 11 ? 'Epilogue' : `Act ${num}`
+  }
+  return CN_ACT_LABELS[num] || `第${act}章`
 }
 
-export function formatStoryAreaLabel(entryOrId) {
+export function formatStoryAreaLabel(entryOrId, { serverId = 'cn' } = {}) {
   const entry = typeof entryOrId === 'string' ? getStoryAreaById(entryOrId) : entryOrId
   if (!entry) return ''
+  if (serverId === 'international') {
+    return `${formatStoryActLabel(entry.act, { serverId })} · ${entry.name} / ${entry.enName}`
+  }
   return `${formatStoryActLabel(entry.act)} · ${entry.name}`
 }
 
-export function getStoryAreaSelectGroups() {
+export function getStoryAreaSelectGroups({ serverId = 'cn' } = {}) {
   const acts = [...AREAS_BY_ACT.keys()].sort((a, b) => a - b)
   return acts.map(act => ({
     act,
-    label: CN_ACT_GROUP_TITLES[act] || formatStoryActLabel(act),
+    label: serverId === 'international'
+      ? `${formatStoryActLabel(act, { serverId })} · ${CN_ACT_GROUP_TITLES[act] || formatStoryActLabel(act)}`
+      : (CN_ACT_GROUP_TITLES[act] || formatStoryActLabel(act)),
     options: (AREAS_BY_ACT.get(act) || []).map(entry => ({
       value: entry.id,
-      label: formatStoryAreaLabel(entry),
+      label: formatStoryAreaLabel(entry, { serverId }),
       name: entry.name,
       enName: entry.enName,
       isTown: entry.isTown,
@@ -421,12 +431,32 @@ function findBestMatchInSegment(segment, candidates, { preferNonTown = true, pre
 }
 
 function detectExplicitOtherActTown(text) {
-  const match = String(text || '').match(/(?:切回|回到?|前往|去)\s*第\s*(10|[1-9]|[一二三四五六七八九十])\s*章/)
-  if (!match) return null
-  const token = match[1]
-  const act = CN_DIGIT_MAP[token] || Number(token)
-  if (!act || act < 1 || act > 10) return null
-  return getStoryTownByAct(act)?.id || null
+  const cnMatch = String(text || '').match(/(?:切回|回到?|前往|去)\s*第\s*(10|[1-9]|[一二三四五六七八九十])\s*章/)
+  if (cnMatch) {
+    const token = cnMatch[1]
+    const act = CN_DIGIT_MAP[token] || Number(token)
+    if (act >= 1 && act <= 10) return getStoryTownByAct(act)?.id || null
+  }
+  const enMatch = String(text || '').match(/(?:return|back|portal|go|warp|waypoint)\s+(?:to\s+)?act\s*(10|[1-9])\b/i)
+  if (enMatch) {
+    const act = Number(enMatch[1])
+    if (act >= 1 && act <= 10) return getStoryTownByAct(act)?.id || null
+  }
+  return null
+}
+
+const LEADING_TOWN_PATTERN = /^(?:\[(?:回城|重登|回城\/重登|重登\/回城|切回[^\]]+|town|logout|relog|town\/logout|logout\/town)\]|回城|return\s+to\s+town\b|back\s+to\s+town\b|portal\s+to\s+town\b|logout\b|relog\b)/i
+
+function extractEnglishDestinationSegment(segment) {
+  const value = String(segment || '').trim()
+  if (!value) return ''
+  const arrowParts = value.split(/\s*(?:->|→)\s*/)
+  if (arrowParts.length > 1) {
+    return arrowParts[arrowParts.length - 1]
+  }
+  const prepMatch = value.match(/\b(?:enter|into|to)\s+([^,.;:()[\]]+)$/i)
+  if (prepMatch) return prepMatch[1]
+  return ''
 }
 
 export function inferStoryStepAreaId(stepText, { act = null } = {}) {
@@ -441,11 +471,10 @@ export function inferStoryStepAreaId(stepText, { act = null } = {}) {
       ]
     : ALL_SEARCH_INDEX
 
-  // 1. 明确以回城/重登/切回他章开头
-  if (/^(?:\[(?:回城|重登|回城\/重登|重登\/回城|切回[^\]]+)\]|回城)/.test(text)) {
+  // 1. 明确以中/英文回城、重登或切回他章开头
+  if (LEADING_TOWN_PATTERN.test(text)) {
     const otherTown = detectExplicitOtherActTown(text)
     if (otherTown) return otherTown
-    // 若后文紧跟 “传X进Y” 则说明该步核心是传过去进图
     const warpTarget = text.match(/(?:传|由|从)[^，。,：:]+?(?:进|进入|前往|到)\s*([^，。,：:（(【\[]+)/)
     if (warpTarget) {
       const hit = findBestMatchInSegment(warpTarget[1], candidates, { preferNonTown: true, preferEarliest: true })
@@ -457,32 +486,45 @@ export function inferStoryStepAreaId(stepText, { act = null } = {}) {
     }
   }
 
-  // 2. 提取冒号前的主标题段（如 “传暮光海滩进炙热盐沼：...”、“贫民窟 → 火葬场：...”）
+  // 2. 提取冒号前的主标题段（兼容中文与英文步骤标题）
   const colonIdx = text.search(/[：:]/)
-  const header = colonIdx > 0 && colonIdx <= 34 ? text.slice(0, colonIdx) : ''
+  const header = colonIdx > 0 && colonIdx <= 48 ? text.slice(0, colonIdx) : ''
   if (header) {
-    // 处理 “传A进B” / “由A进B” / “从A向...进B” / “经A进B”
     const destMatch = header.match(/(?:进|进入|前往|直奔|上|下|至)\s*([^→\-]+)$/)
     if (destMatch) {
       const destHit = findBestMatchInSegment(destMatch[1], candidates, { preferNonTown: false, preferEarliest: true })
       if (destHit) return destHit.id
     }
+    const enDest = extractEnglishDestinationSegment(header)
+    if (enDest) {
+      const enDestHit = findBestMatchInSegment(enDest, candidates, { preferNonTown: false, preferEarliest: true })
+      if (enDestHit) return enDestHit.id
+    }
     const headerHit = findBestMatchInSegment(header, candidates, { preferNonTown: false, preferEarliest: true })
     if (headerHit) return headerHit.id
   }
 
-  // 3. 无冒号标题或标题未命中：先检查明确的“进/回/前往 + 地名”
+  // 3. 无冒号标题或标题未命中：先检查明确的中文/英文目的地介词与箭头
   const firstClause = text.split(/[，。,；;]/)[0] || text
   const clauseDest = firstClause.match(/(?:进|进入|前往|回|回到)\s*([^，。,；;（(【\[]+)/)
   if (clauseDest) {
     const hit = findBestMatchInSegment(clauseDest[1], candidates, { preferNonTown: false, preferEarliest: true })
     if (hit) return hit.id
   }
+  const enClauseDest = extractEnglishDestinationSegment(firstClause)
+  if (enClauseDest) {
+    const hit = findBestMatchInSegment(enClauseDest, candidates, { preferNonTown: false, preferEarliest: true })
+    if (hit) return hit.id
+  }
+  if (/\b(?:return\s+to\s+town|back\s+to\s+town|portal\s+to\s+town)\b/i.test(firstClause) && validAct) {
+    const town = getStoryTownByAct(validAct)
+    if (town) return town.id
+  }
 
   const fullHit = findBestMatchInSegment(text, candidates, { preferNonTown: true, preferEarliest: true })
   if (fullHit) return fullHit.id
 
-  // 4. 若限定章节未命中，尝试跨章兜底（仅处理像“回第一章狮眼守望”或未标章号场景）
+  // 4. 跨章城镇兜底
   if (validAct) {
     const otherTown = detectExplicitOtherActTown(text)
     if (otherTown) return otherTown
