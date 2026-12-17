@@ -14,6 +14,7 @@
     <div class="overlay-modules" :class="{ 'has-timer': state.timer.enabled, 'has-content': hasContent }">
       <section v-if="state.timer.enabled" class="timer-section">
         <strong>{{ formattedTimer }}</strong>
+        <span v-if="compactActText" class="timer-act">{{ compactActText }}</span>
         <span v-if="state.timer.status !== 'running'" class="timer-state">{{ timerStatusLabel }}</span>
       </section>
 
@@ -23,19 +24,30 @@
           <span class="direction">上一步</span>
           <span v-if="state.previous" class="step-text">
             <em v-if="state.previous.chapterId !== state.current.chapterId">{{ state.previous.chapterName }}</em>
-            {{ state.previous.text || '未填写步骤' }}
+            <template v-if="previousTokens.length">
+              <span v-for="(token, idx) in previousTokens" :key="idx" :class="tokenClass(token)">{{ token.label }}</span>
+            </template>
+            <template v-else>未填写步骤</template>
           </span>
           <span v-else class="boundary">已经是第一步</span>
         </div>
         <div class="step current">
           <span class="direction">当前步骤</span>
-          <span class="step-text">{{ state.current.text || '未填写步骤' }}</span>
+          <span class="step-text">
+            <template v-if="currentTokens.length">
+              <span v-for="(token, idx) in currentTokens" :key="idx" :class="tokenClass(token)">{{ token.label }}</span>
+            </template>
+            <template v-else>未填写步骤</template>
+          </span>
         </div>
         <div class="step neighbor">
           <span class="direction">下一步</span>
           <span v-if="state.next" class="step-text">
             <em v-if="state.next.chapterId !== state.current.chapterId">{{ state.next.chapterName }}</em>
-            {{ state.next.text || '未填写步骤' }}
+            <template v-if="nextTokens.length">
+              <span v-for="(token, idx) in nextTokens" :key="idx" :class="tokenClass(token)">{{ token.label }}</span>
+            </template>
+            <template v-else>未填写步骤</template>
           </span>
           <span v-else class="boundary">已经是最后一步</span>
         </div>
@@ -68,7 +80,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 import { electronApi } from '@/api/electron'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
 import { createStoryOverlayGeometryReporter } from './storyOverlayGeometry.js'
-import { formatStoryTimerDuration } from '@/utils/storyTimer'
+import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
+import { STORY_STEP_TOKEN_TYPES, tokenizeStoryStep } from '@/utils/storyStepTokens'
 
 const content = ref(null)
 const body = ref(null)
@@ -79,12 +92,33 @@ const state = reactive({
   next: null,
   chapter: null,
   modules: { story: true, skills: true },
-  timer: { enabled: false, status: 'idle', elapsedMs: 0 }
+  timer: { enabled: false, status: 'idle', pauseReason: '', elapsedMs: 0, currentAct: 0, currentActElapsedMs: 0, splitsCount: 0 }
 })
 const hasContent = computed(() => state.modules.story || state.modules.skills)
 const showDivider = computed(() => state.modules.story && state.modules.skills)
 const formattedTimer = computed(() => formatStoryTimerDuration(state.timer.elapsedMs))
-const timerStatusLabel = computed(() => state.timer.status === 'running' ? '计时中' : state.timer.status === 'paused' ? '已暂停' : '未开始')
+const timerStatusLabel = computed(() => {
+  if (state.timer.status === 'running') return '计时中'
+  if (state.timer.status === 'paused') {
+    return state.timer.pauseReason === 'completed' ? '已完成' : '已暂停'
+  }
+  return '未开始'
+})
+const compactActText = computed(() => {
+  const act = Number(state.timer.currentAct)
+  if (!Number.isInteger(act) || act < 1 || act > 10) return ''
+  if (state.timer.elapsedMs <= 0 && state.timer.status === 'idle') return ''
+  return `第${act}章 ${formatCompactSplitDuration(state.timer.currentActElapsedMs)}`
+})
+const previousTokens = computed(() => tokenizeStoryStep(state.previous?.text || ''))
+const currentTokens = computed(() => tokenizeStoryStep(state.current?.text || ''))
+const nextTokens = computed(() => tokenizeStoryStep(state.next?.text || ''))
+
+function tokenClass(token) {
+  if (!token || token.type === STORY_STEP_TOKEN_TYPES.text) return 'step-token-text'
+  if (token.type === STORY_STEP_TOKEN_TYPES.hint) return 'step-token-hint'
+  return ['step-token-pill', `step-token-${token.type}`]
+}
 const bodyStyle = computed(() => ({
   gridTemplateColumns: showDivider.value ? `${dividerRatio.value}fr ${1 - dividerRatio.value}fr` : '1fr'
 }))
@@ -113,7 +147,11 @@ function applyState(snapshot = {}) {
   state.timer = {
     enabled: snapshot.timer?.enabled === true,
     status: ['idle', 'running', 'paused'].includes(snapshot.timer?.status) ? snapshot.timer.status : 'idle',
-    elapsedMs: Math.max(0, Number(snapshot.timer?.elapsedMs) || 0)
+    pauseReason: typeof snapshot.timer?.pauseReason === 'string' ? snapshot.timer.pauseReason : '',
+    elapsedMs: Math.max(0, Number(snapshot.timer?.elapsedMs) || 0),
+    currentAct: Number.isInteger(Number(snapshot.timer?.currentAct)) ? Number(snapshot.timer.currentAct) : 0,
+    currentActElapsedMs: Math.max(0, Number(snapshot.timer?.currentActElapsedMs) || 0),
+    splitsCount: Math.max(0, Number(snapshot.timer?.splitsCount) || 0)
   }
   nextTick(scheduleGeometryReport)
 }
@@ -201,6 +239,7 @@ onBeforeUnmount(() => {
 .timer-section { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: var(--overlay-space-2); box-sizing: border-box; text-align: center; }
 .overlay-modules.has-content .timer-section { border-right: 1px solid rgba(255, 255, 255, .12); }
 .timer-section strong { font-family: Consolas, monospace; font-size: 22px; line-height: 1.15; color: color-mix(in srgb, var(--brand-color) 82%, white); }
+.timer-act { font-family: Consolas, monospace; font-size: 10px; line-height: 1.2; color: #c4cfe0; white-space: nowrap; }
 .timer-state { font-size: 10px; color: #a7afbf; }
 .overlay-body { position: relative; display: grid; gap: 0; align-items: start; }
 .story-divider-grip { position: absolute; top: 0; bottom: 0; z-index: 3; width: 14px; transform: translateX(-50%); cursor: ew-resize; touch-action: none; user-select: none; -webkit-app-region: no-drag; }
@@ -211,6 +250,14 @@ onBeforeUnmount(() => {
 .direction { white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .step-text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .step-text em { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-style: normal; font-size: 9px; background: color-mix(in srgb, var(--brand-color) 16%, var(--surface-2)); color: color-mix(in srgb, var(--brand-color) 72%, white); }
+.step-token-pill { display: inline-block; margin: 0 2px; padding: 0 5px; border: 1px solid transparent; border-radius: 4px; font-size: 0.9em; font-weight: 700; line-height: 1.3; vertical-align: baseline; text-shadow: none; }
+.step-token-passive { color: #ffe58f; background: rgba(212, 160, 23, .26); border-color: rgba(250, 204, 21, .58); }
+.step-token-trial { color: #7ee8fa; background: rgba(14, 165, 233, .22); border-color: rgba(56, 189, 248, .54); }
+.step-token-waypoint { color: #bae6fd; background: rgba(56, 189, 248, .14); border-color: rgba(125, 211, 252, .38); }
+.step-token-action { color: #fdba74; background: rgba(234, 88, 12, .22); border-color: rgba(251, 146, 60, .5); }
+.step-token-warning { color: #fda4af; background: rgba(225, 29, 72, .28); border-color: rgba(251, 113, 133, .64); }
+.step-token-hint { color: #9aa5b6; font-style: italic; font-weight: 400; text-shadow: none; }
+.step.neighbor .step-token-pill { padding: 0 4px; font-weight: 600; }
 .boundary { color: #727b8d; }
 .empty-state { padding: 24px 8px; text-align: center; font-size: 11px; color: #8790a0; }
 .skills-section { min-width: 0; padding: 5px var(--overlay-space-2) 1px; border-left: 1px solid rgba(255, 255, 255, .12); container-type: inline-size; }

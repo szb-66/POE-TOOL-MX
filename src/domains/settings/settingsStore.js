@@ -139,6 +139,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const storyOverlaySkillsEnabled = ref(true)
   const storyTimerOverlayEnabled = ref(false)
   const storyTimerPauseInBackground = ref(true)
+  const storyAutoAdvanceEnabled = ref(true)
+  const storyTimerAutoStartEnabled = ref(true)
 
   // 背景历史记录
   const backgroundHistory = ref([])
@@ -470,6 +472,8 @@ export const useSettingsStore = defineStore('settings', () => {
         storyOverlaySkillsEnabled: storyOverlaySkillsEnabled.value,
         storyTimerOverlayEnabled: storyTimerOverlayEnabled.value,
         storyTimerPauseInBackground: storyTimerPauseInBackground.value,
+        storyAutoAdvanceEnabled: storyAutoAdvanceEnabled.value,
+        storyTimerAutoStartEnabled: storyTimerAutoStartEnabled.value,
         backgroundHistory: backgroundHistory.value,
         combatAssist: combatAssist.value,
         stashTabSelection: stashTabSelection.value
@@ -557,6 +561,8 @@ export const useSettingsStore = defineStore('settings', () => {
         storyOverlaySkillsEnabled.value = data.storyOverlaySkillsEnabled !== false
         storyTimerOverlayEnabled.value = data.storyTimerOverlayEnabled === true
         storyTimerPauseInBackground.value = data.storyTimerPauseInBackground !== false
+        storyAutoAdvanceEnabled.value = data.storyAutoAdvanceEnabled !== false
+        storyTimerAutoStartEnabled.value = data.storyTimerAutoStartEnabled !== false
         const combatAssistMigrated = Boolean(
           data.combatAssist && typeof data.combatAssist === 'object' && (
             !Object.hasOwn(data.combatAssist, 'autoPauseInSafeZone') ||
@@ -609,6 +615,16 @@ export const useSettingsStore = defineStore('settings', () => {
     saveSettings()
   }
 
+  const updateStoryAutoAdvanceEnabled = (enabled) => {
+    storyAutoAdvanceEnabled.value = Boolean(enabled)
+    saveSettings()
+  }
+
+  const updateStoryTimerAutoStartEnabled = (enabled) => {
+    storyTimerAutoStartEnabled.value = Boolean(enabled)
+    saveSettings()
+  }
+
   const defaultOverlaySettings = normalizeOverlaySettings()
 
   function resetSettings() {
@@ -654,6 +670,8 @@ export const useSettingsStore = defineStore('settings', () => {
     storyOverlaySkillsEnabled.value = true
     storyTimerOverlayEnabled.value = false
     storyTimerPauseInBackground.value = true
+    storyAutoAdvanceEnabled.value = true
+    storyTimerAutoStartEnabled.value = true
     backgroundHistory.value = []
     combatAssist.value = createDefaultCombatAssist()
     stashTabSelection.value = createDefaultStashTabSelection()
@@ -804,6 +822,8 @@ export const useSettingsStore = defineStore('settings', () => {
     storyOverlaySkillsEnabled,
     storyTimerOverlayEnabled,
     storyTimerPauseInBackground,
+    storyAutoAdvanceEnabled,
+    storyTimerAutoStartEnabled,
     backgroundHistory,
     updateGlobalShortcuts,
     updateShortcutHealth,
@@ -839,6 +859,8 @@ export const useSettingsStore = defineStore('settings', () => {
     updateStoryShowSkillRequiredLevel,
     updateStoryOverlayModule,
     updateStoryTimerPauseInBackground,
+    updateStoryAutoAdvanceEnabled,
+    updateStoryTimerAutoStartEnabled,
     removeHistoryItem,
     saveSettings,
     loadSettings,

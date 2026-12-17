@@ -9,11 +9,16 @@ import {
   STORY_TIMER_STATUS,
   STORY_TIMER_STORAGE_KEY,
   appendStoryTimerHistory,
+  applyStoryTimerAreaEvent,
   checkpointStoryTimer,
   createEmptyStoryTimerState,
+  formatCompactSplitDuration,
   formatStoryTimerDuration,
+  getCurrentActElapsedMs,
   getStoryTimerPageAction,
+  normalizeStoryTimerSplits,
   restoreStoryTimerState,
+  shouldAutoStartStoryTimer,
   storyTimerElapsed
 } from '@/utils/storyTimer'
 
@@ -33,6 +38,11 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
   const elapsedMs = ref(initial.elapsedMs)
   const runningSince = ref(initial.runningSince)
   const activePreset = ref(initial.activePreset)
+  const currentAct = ref(initial.currentAct)
+  const maxActReached = ref(initial.maxActReached)
+  const visitedAct10Finale = ref(initial.visitedAct10Finale)
+  const splits = ref(initial.splits)
+  const completedArchived = ref(initial.completedArchived)
   const history = ref(initial.history)
   const PERSIST_INTERVAL_MS = 30000
   const displayNow = ref(Date.now())
@@ -46,12 +56,23 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     runningSince: runningSince.value
   }, displayNow.value))
   const formattedElapsed = computed(() => formatStoryTimerDuration(currentElapsedMs.value))
+  const currentActElapsedMs = computed(() => getCurrentActElapsedMs({
+    status: status.value,
+    elapsedMs: elapsedMs.value,
+    runningSince: runningSince.value,
+    currentAct: currentAct.value,
+    maxActReached: maxActReached.value,
+    splits: splits.value
+  }, displayNow.value))
+  const formattedCurrentActElapsed = computed(() => formatCompactSplitDuration(currentActElapsedMs.value))
   const awaitingForeground = computed(() => (
     status.value === STORY_TIMER_STATUS.paused && pauseReason.value === STORY_TIMER_PAUSE_REASON.background
   ))
   const statusLabel = computed(() => {
     if (status.value === STORY_TIMER_STATUS.running) return '计时中'
-    if (status.value === STORY_TIMER_STATUS.paused) return '已暂停'
+    if (status.value === STORY_TIMER_STATUS.paused) {
+      return pauseReason.value === STORY_TIMER_PAUSE_REASON.completed ? '已完成' : '已暂停'
+    }
     return '未开始'
   })
   const foregroundWarning = computed(() => {
@@ -69,6 +90,11 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
       elapsedMs: elapsedMs.value,
       runningSince: runningSince.value,
       activePreset: activePreset.value,
+      currentAct: currentAct.value,
+      maxActReached: maxActReached.value,
+      visitedAct10Finale: visitedAct10Finale.value,
+      splits: splits.value,
+      completedArchived: completedArchived.value,
       history: history.value
     }
   }
@@ -134,29 +160,32 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     }
   }
 
-  function start(preset) {
+  function start(preset, { now = Date.now() } = {}) {
     if (status.value === STORY_TIMER_STATUS.running) return { success: true }
     if (!settings.storyTimerOverlayEnabled) return { success: false, reason: 'feature-disabled' }
     if (!canStart()) return { success: false, reason: 'game-background' }
     bindPreset(preset)
+    if (pauseReason.value === STORY_TIMER_PAUSE_REASON.completed) {
+      completedArchived.value = false
+    }
     status.value = STORY_TIMER_STATUS.running
     pauseReason.value = ''
-    runningSince.value = Date.now()
+    runningSince.value = now
     displayNow.value = runningSince.value
-    persist()
+    persist(now)
     startTicker()
     recordFeatureUsage('story_guide', { throttleMs: 30_000 })
     return { success: true }
   }
 
-  function pause(reason = STORY_TIMER_PAUSE_REASON.manual) {
+  function pause(reason = STORY_TIMER_PAUSE_REASON.manual, { now = Date.now() } = {}) {
     if (status.value !== STORY_TIMER_STATUS.running) return false
-    checkpoint(Date.now())
+    checkpoint(now, { save: false })
     status.value = STORY_TIMER_STATUS.paused
     pauseReason.value = reason
     runningSince.value = null
     stopTicker()
-    persist()
+    persist(now)
     return true
   }
 
@@ -192,26 +221,99 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     return { ...start(preset), running: status.value === STORY_TIMER_STATUS.running }
   }
 
-  function reset() {
-    if (status.value === STORY_TIMER_STATUS.running) checkpoint(Date.now())
+  function archiveCurrentRun(now = Date.now()) {
     const durationMs = elapsedMs.value
-    if (durationMs > 0) {
-      history.value = appendStoryTimerHistory(history.value, {
-        id: `story-run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        presetId: activePreset.value?.id || '',
-        presetName: activePreset.value?.name || '未命名剧情预设',
-        completedAt: Date.now(),
-        durationMs
-      })
+    if (durationMs <= 0 || completedArchived.value) return false
+    history.value = appendStoryTimerHistory(history.value, {
+      id: `story-run-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      presetId: activePreset.value?.id || '',
+      presetName: activePreset.value?.name || '未命名剧情预设',
+      completedAt: now,
+      durationMs,
+      splits: normalizeStoryTimerSplits(splits.value)
+    })
+    completedArchived.value = true
+    return true
+  }
+
+  function handleAreaEntered({ areaId = '', areaLevel = null, preset = null, now = Date.now() } = {}) {
+    if (shouldAutoStartStoryTimer({
+      timerEnabled: settings.storyTimerOverlayEnabled,
+      autoStartEnabled: settings.storyTimerAutoStartEnabled,
+      state: stateData(),
+      areaId,
+      areaLevel
+    })) {
+      currentAct.value = 1
+      maxActReached.value = 1
+      visitedAct10Finale.value = false
+      splits.value = []
+      completedArchived.value = false
+      const result = start(preset, { now })
+      if (!result.success && result.reason === 'game-background') {
+        bindPreset(preset)
+        status.value = STORY_TIMER_STATUS.paused
+        pauseReason.value = STORY_TIMER_PAUSE_REASON.background
+        runningSince.value = null
+        displayNow.value = now
+        persist(now)
+        return { started: true, queued: true, splitRecorded: null, completedRun: false }
+      }
+      return { started: result.success === true, splitRecorded: null, completedRun: false }
     }
+
+    if (!settings.storyTimerAutoStartEnabled) {
+      return { started: false, splitRecorded: null, completedRun: false }
+    }
+
+    const result = applyStoryTimerAreaEvent(stateData(), { areaId, now, canAutoComplete: true })
+    if (!result.changed) {
+      return { started: false, splitRecorded: null, completedRun: false }
+    }
+
+    currentAct.value = result.state.currentAct
+    maxActReached.value = result.state.maxActReached
+    visitedAct10Finale.value = result.state.visitedAct10Finale
+    splits.value = result.state.splits
+
+    if (result.completedRun) {
+      if (status.value === STORY_TIMER_STATUS.running) {
+        checkpoint(now, { save: false })
+        status.value = STORY_TIMER_STATUS.paused
+        pauseReason.value = STORY_TIMER_PAUSE_REASON.completed
+        runningSince.value = null
+        stopTicker()
+      } else {
+        pauseReason.value = STORY_TIMER_PAUSE_REASON.completed
+      }
+      archiveCurrentRun(now)
+    }
+
+    persist(now)
+    return {
+      started: false,
+      splitRecorded: result.splitRecorded,
+      completedRun: result.completedRun
+    }
+  }
+
+  function reset() {
+    const now = Date.now()
+    if (status.value === STORY_TIMER_STATUS.running) checkpoint(now, { save: false })
+    archiveCurrentRun(now)
     status.value = STORY_TIMER_STATUS.idle
     pauseReason.value = ''
     elapsedMs.value = 0
     runningSince.value = null
     activePreset.value = null
-    displayNow.value = Date.now()
+    currentAct.value = 0
+    maxActReached.value = 0
+    visitedAct10Finale.value = false
+    splits.value = []
+    completedArchived.value = false
+    displayNow.value = now
     stopTicker()
-    persist()
+    persist(now)
   }
 
   function deleteHistory(id) {
@@ -261,9 +363,16 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     pauseReason,
     elapsedMs,
     activePreset,
+    currentAct,
+    maxActReached,
+    visitedAct10Finale,
+    splits,
+    completedArchived,
     history,
     currentElapsedMs,
     formattedElapsed,
+    currentActElapsedMs,
+    formattedCurrentActElapsed,
     awaitingForeground,
     statusLabel,
     foregroundWarning,
@@ -271,6 +380,7 @@ export const useStoryTimerStore = defineStore('storyTimer', () => {
     pause,
     toggle,
     toggleFromPage,
+    handleAreaEntered,
     reset,
     deleteHistory,
     dispose

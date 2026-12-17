@@ -20,7 +20,22 @@
       <el-col :xs="24" :lg="16" class="story-left-column"><el-card class="story-guide-panel" shadow="never">
         <div class="module-title-row story-module-title">
           <strong>剧情路线</strong>
-          <label class="module-switch">浮窗显示 <el-switch :model-value="settings.storyOverlayStoryEnabled" @change="setOverlayModule('story', $event)" /></label>
+          <div class="module-switches">
+            <el-button
+              v-if="showClientLogHint"
+              size="small"
+              text
+              type="warning"
+              class="client-log-hint-btn"
+              title="点击定位或选择游戏 Client.txt 以启用进图自动跳步与自动计时"
+              @click="handleConnectClientLog"
+            >未连接日志</el-button>
+            <label class="module-switch" title="根据 Client.txt 进图日志顺向自动推进剧情步骤">
+              进图自动跳步
+              <el-switch :model-value="settings.storyAutoAdvanceEnabled" @change="toggleAutoAdvance" />
+            </label>
+            <label class="module-switch">浮窗显示 <el-switch :model-value="settings.storyOverlayStoryEnabled" @change="setOverlayModule('story', $event)" /></label>
+          </div>
         </div>
         <div class="story-guide-layout">
           <aside class="chapter-directory">
@@ -74,7 +89,22 @@
                 >
                   <div class="step-title">
                     <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'step', step.id)" @dragend="clearDrag">⋮⋮</span>
-                    <span>步骤 {{ index + 1 }}</span>
+                    <span class="step-index-label">步骤 {{ index + 1 }}</span>
+                    <el-select
+                      class="step-area-select"
+                      size="small"
+                      filterable
+                      clearable
+                      :filter-method="handleAreaFilter"
+                      :model-value="step.areaId || ''"
+                      :placeholder="stepAreaPlaceholder(step)"
+                      @visible-change="onAreaSelectVisibleChange"
+                      @change="updateStepArea(step, $event)"
+                    >
+                      <el-option-group v-for="group in filteredStoryAreaGroups" :key="group.act" :label="group.label">
+                        <el-option v-for="area in group.options" :key="area.value" :label="area.label" :value="area.value" />
+                      </el-option-group>
+                    </el-select>
                     <el-radio
                       class="progress-selector"
                       :model-value="story.currentStepId"
@@ -114,7 +144,12 @@
         <div class="timer-content">
           <div class="timer-display">
             <span class="timer-value">{{ timer.formattedElapsed }}</span>
-            <span class="timer-status">{{ timer.statusLabel }}</span>
+            <div class="timer-meta">
+              <span class="timer-status">{{ timer.statusLabel }}</span>
+              <span v-if="timer.currentAct > 0 && (timer.currentElapsedMs > 0 || timer.status !== 'idle')" class="timer-act-split">
+                第{{ timer.currentAct }}章 {{ timer.formattedCurrentActElapsed }}
+              </span>
+            </div>
           </div>
           <div class="timer-actions">
             <el-button type="primary" :disabled="!(timer.status === 'running' || timer.awaitingForeground) && (!settings.storyTimerOverlayEnabled || !canUseGameInput('story'))" @click="toggleTimer">{{ timer.status === 'running' || timer.awaitingForeground ? '停止' : timer.currentElapsedMs > 0 ? '继续' : '开始' }}</el-button>
@@ -122,7 +157,10 @@
             <el-button @click="historyVisible = true">历史记录</el-button>
           </div>
           <div class="timer-settings">
-            <label><el-checkbox :model-value="settings.storyTimerPauseInBackground" @change="settings.updateStoryTimerPauseInBackground">游戏后台停止计时</el-checkbox></label>
+            <div class="timer-checkboxes">
+              <label><el-checkbox :model-value="settings.storyTimerPauseInBackground" @change="settings.updateStoryTimerPauseInBackground">游戏后台停止计时</el-checkbox></label>
+              <label title="仅进入第一章绝望岩滩时自动开表，并自动记录第 1~10 章分段用时"><el-checkbox :model-value="settings.storyTimerAutoStartEnabled" @change="toggleAutoTimer">第一章自动开表与分段</el-checkbox></label>
+            </div>
             <label class="timer-shortcut">启停快捷键 <KeyCaptureInput :model-value="settings.globalShortcuts.storyTimerToggle" @change="saveShortcut('storyTimerToggle', $event)" /></label>
           </div>
           <el-alert v-if="timer.foregroundWarning" class="timer-warning" :title="timer.foregroundWarning" type="warning" :closable="false" show-icon />
@@ -206,13 +244,30 @@
       </el-card></el-col>
     </el-row>
 
-    <el-dialog v-model="historyVisible" title="剧情计时历史" width="620px">
+    <el-dialog v-model="historyVisible" title="剧情计时历史" width="700px">
       <el-empty v-if="!timer.history.length" description="暂无历史记录" :image-size="72" />
-      <el-table v-else :data="timer.history" max-height="420">
-        <el-table-column prop="presetName" label="剧情预设" min-width="180" />
-        <el-table-column label="完成时间" min-width="180"><template #default="{ row }">{{ formatCompletedAt(row.completedAt) }}</template></el-table-column>
-        <el-table-column label="总用时" width="110"><template #default="{ row }">{{ formatDuration(row.durationMs) }}</template></el-table-column>
-        <el-table-column class-name="history-action-column" label="操作" width="96" align="center"><template #default="{ row }"><el-button text type="danger" @click="confirmDeleteHistory(row)">删除</el-button></template></el-table-column>
+      <el-table v-else :data="timer.history" row-key="id" max-height="460">
+        <el-table-column type="expand" width="42">
+          <template #default="{ row }">
+            <div class="history-splits-panel">
+              <div v-if="row.splits && row.splits.length" class="history-splits-grid">
+                <div v-for="split in row.splits" :key="split.act" class="history-split-item">
+                  <span class="split-act">{{ formatActLabel(split.act) }}</span>
+                  <span class="split-net" title="单章净用时">{{ formatCompactDuration(split.splitMs) }}</span>
+                  <span class="split-cum" title="累计用时">{{ formatDuration(split.cumulativeMs) }}</span>
+                </div>
+              </div>
+              <div v-else class="history-no-splits">无分段记录</div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="presetName" label="剧情预设" min-width="170" />
+        <el-table-column label="完成时间" min-width="168"><template #default="{ row }">{{ formatCompletedAt(row.completedAt) }}</template></el-table-column>
+        <el-table-column label="分段" width="74" align="center">
+          <template #default="{ row }">{{ row.splits?.length ? `${row.splits.length}/10` : '—' }}</template>
+        </el-table-column>
+        <el-table-column label="总用时" width="102"><template #default="{ row }">{{ formatDuration(row.durationMs) }}</template></el-table-column>
+        <el-table-column class-name="history-action-column" label="操作" width="88" align="center"><template #default="{ row }"><el-button text type="danger" @click="confirmDeleteHistory(row)">删除</el-button></template></el-table-column>
       </el-table>
     </el-dialog>
 
@@ -230,9 +285,16 @@ import { useStoryTimerStore } from '@/stores/storyTimer'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { commitGlobalShortcut } from '@/utils/scriptService'
-import { formatStoryTimerDuration } from '@/utils/storyTimer'
+import { formatCompactSplitDuration, formatStoryTimerDuration } from '@/utils/storyTimer'
 import { currentServer, canUseGameInput } from '@/utils/serverContext.js'
 import { catalogDisplayText, useLocalizedCatalog } from '@/utils/localizedCatalog.js'
+import {
+  formatStoryActLabel,
+  getStoryAreaById,
+  getStoryAreaSelectGroups,
+  inferActNumberFromChapter,
+  inferStoryStepAreaId
+} from '../../../shared/storyAreaCatalog.js'
 import {
   applySkillCatalogSelection,
   loadSkillCatalog,
@@ -250,6 +312,7 @@ const skillLocalization = useLocalizedCatalog(() => skillCatalog.skills.map(skil
 let viewUnmounted = false
 
 onMounted(async () => {
+  void story.refreshClientEventsStatus()
   try {
     const loaded = await loadSkillCatalog(currentServer.id)
     if (viewUnmounted) return
@@ -266,9 +329,81 @@ let saveTimer = null
 const dragPreview = ref(null)
 const historyVisible = ref(false)
 const stepInputRefs = {}
+const areaSearchQuery = ref('')
+const allStoryAreaGroups = getStoryAreaSelectGroups()
+const filteredStoryAreaGroups = computed(() => {
+  const keyword = areaSearchQuery.value.trim().toLowerCase()
+  if (!keyword) return allStoryAreaGroups
+  return allStoryAreaGroups
+    .map(group => ({
+      ...group,
+      options: group.options.filter(opt => opt.searchText.includes(keyword) || opt.label.toLowerCase().includes(keyword))
+    }))
+    .filter(group => group.options.length > 0)
+})
+const showClientLogHint = computed(() => (
+  (settings.storyAutoAdvanceEnabled || (settings.storyTimerOverlayEnabled && settings.storyTimerAutoStartEnabled))
+  && !story.clientEventsReady
+))
 const displayedChapters = computed(() => orderPreviewItems('chapter', story.chapters))
 const displayedSteps = computed(() => orderPreviewItems('step', story.viewedChapter?.steps || []))
 const displayedSkillGroups = computed(() => orderPreviewItems('skill-group', story.viewedSkillGroups))
+const viewedChapterAct = computed(() => inferActNumberFromChapter(story.viewedChapter?.name, story.viewedChapterIndex))
+
+function handleAreaFilter(query) {
+  areaSearchQuery.value = String(query || '')
+}
+
+function onAreaSelectVisibleChange(visible) {
+  if (!visible) areaSearchQuery.value = ''
+}
+
+function stepAreaPlaceholder(step) {
+  const autoAreaId = inferStoryStepAreaId(step?.text, { act: viewedChapterAct.value })
+  const area = autoAreaId ? getStoryAreaById(autoAreaId) : null
+  return area ? `自动：${area.name}` : '触发区域（自动识别）'
+}
+
+function updateStepArea(step, areaId) {
+  if (!story.viewedChapter || !step) return
+  story.setStepAreaId(story.viewedChapter.id, step.id, areaId || '')
+}
+
+async function toggleAutoAdvance(enabled) {
+  settings.updateStoryAutoAdvanceEnabled(enabled)
+  if (enabled) {
+    const result = await story.ensureClientEventsListening()
+    if (!result.success && result.error) {
+      ElMessage.info(`已开启进图自动跳步；${result.error}，手动快捷键仍可正常使用`)
+    }
+  }
+}
+
+async function toggleAutoTimer(enabled) {
+  settings.updateStoryTimerAutoStartEnabled(enabled)
+  if (enabled && settings.storyTimerOverlayEnabled) {
+    const result = await story.ensureClientEventsListening()
+    if (!result.success && result.error) {
+      ElMessage.info(`已开启日志自动开表；${result.error}`)
+    }
+  }
+}
+
+async function handleConnectClientLog() {
+  const ensureResult = await story.ensureClientEventsListening()
+  if (ensureResult.success) {
+    ElMessage.success('已自动连接 Client.txt 日志监听')
+    return
+  }
+  try {
+    const status = await story.selectClientLogFile()
+    if (status?.logPath) {
+      ElMessage.success('已选择并连接 Client.txt 日志监听')
+    }
+  } catch (error) {
+    ElMessage.warning(error?.message || '未能连接 Client.txt，可稍后在系统设置中配置')
+  }
+}
 
 function fetchSkillSuggestions(query, callback) {
   callback(searchSkillCatalog(skillCatalog.skills, query, 30, skillLocalization.aliases.value))
@@ -498,6 +633,14 @@ function formatDuration(durationMs) {
   return formatStoryTimerDuration(durationMs)
 }
 
+function formatCompactDuration(durationMs) {
+  return formatCompactSplitDuration(durationMs)
+}
+
+function formatActLabel(act) {
+  return formatStoryActLabel(act)
+}
+
 function formatCompletedAt(timestamp) {
   return new Date(timestamp).toLocaleString('zh-CN', { hour12: false })
 }
@@ -569,19 +712,31 @@ async function confirmDeleteGroup(group) {
 .chapter-details-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 12px; }
 .empty-details { align-items: center; justify-content: center; }
 .preset-panel-header { display: grid; gap: 9px; }
-.module-title-row, .module-switch { display: flex; align-items: center; }
+.module-title-row, .module-switch, .module-switches { display: flex; align-items: center; }
 .module-title-row { justify-content: space-between; gap: 12px; }
+.module-switches { gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 .module-switch { gap: 7px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
-.timer-content { display: grid; grid-template-columns: minmax(150px, .7fr) auto minmax(245px, 1fr); align-items: center; gap: 18px; }
+.client-log-hint-btn { padding: 0 4px; font-size: 12px; }
+.timer-content { display: grid; grid-template-columns: minmax(150px, .7fr) auto minmax(260px, 1fr); align-items: center; gap: 18px; }
 .timer-display { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .timer-value { color: var(--primary-color); font-family: Consolas, monospace; font-size: 28px; font-weight: 700; letter-spacing: 1px; }
+.timer-meta { display: flex; align-items: center; gap: 8px; }
 .timer-status { color: var(--text-secondary); font-size: 12px; }
+.timer-act-split { font-family: Consolas, monospace; font-size: 12px; color: var(--el-color-primary); background: var(--primary-light-9); padding: 1px 6px; border-radius: 4px; }
 .timer-actions { display: flex; gap: 8px; }
 .timer-actions :deep(.el-button + .el-button) { margin-left: 0; }
-.timer-settings { display: flex; flex-direction: column; gap: 8px; }
+.timer-settings { display: flex; flex-direction: column; gap: 6px; }
+.timer-checkboxes { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .timer-shortcut { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
 .timer-warning { grid-column: 1 / -1; }
 :deep(.history-action-column .cell) { overflow: visible; }
+.history-splits-panel { padding: 10px 18px; background: color-mix(in srgb, var(--surface-2) 35%, transparent); }
+.history-splits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; }
+.history-split-item { display: grid; grid-template-columns: 56px 1fr 1fr; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; background: color-mix(in srgb, var(--surface-1) 70%, transparent); font-size: 12px; }
+.split-act { font-weight: 600; color: var(--text-primary); }
+.split-net { font-family: Consolas, monospace; color: var(--primary-color); text-align: right; }
+.split-cum { font-family: Consolas, monospace; color: var(--text-secondary); text-align: right; }
+.history-no-splits { color: var(--text-placeholder); font-size: 12px; text-align: center; padding: 6px 0; }
 .preset-bar { gap: 6px; min-width: 0; }
 .preset-bar strong { margin-right: auto; white-space: nowrap; }
 .preset-bar :deep(.el-select) { min-width: 0; flex: 1; }
@@ -607,8 +762,9 @@ async function confirmDeleteGroup(group) {
 .step-item, .skill-group { border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; }
 .skill-group { cursor: pointer; }
 .step-item :deep(.el-textarea__inner), .skill-group :deep(.el-input__inner) { cursor: text; }
-.step-title { justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.step-title > span:nth-child(2) { flex: 1; font-weight: 600; }
+.step-title { justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.step-index-label { font-weight: 600; white-space: nowrap; }
+.step-area-select { width: 176px; flex: 1 1 150px; max-width: 220px; margin-right: auto; }
 .progress-selector { flex: 0 0 auto; margin-right: 0; }
 .progress-selector :deep(.el-radio__label) { padding-left: 5px; font-size: 12px; }
 .group-header { gap: 8px; margin-bottom: 10px; }

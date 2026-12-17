@@ -1,4 +1,5 @@
 import { serverStorage as localStorage } from '../../shared/serverStorage.js'
+import { isKnownStoryAreaId, normalizeStoryAreaId } from '../../shared/storyAreaCatalog.js'
 import { resolveSkillForServer, resolveSkillSlug } from '../domains/story/skillCatalog.js'
 import {
   BUILTIN_STORY_STANDARD_ID,
@@ -39,10 +40,13 @@ function normalizeName(value, fallback) {
 
 function normalizeStep(raw) {
   if (typeof raw === 'string') return { id: createStoryId('step'), text: raw }
-  return {
+  const step = {
     id: typeof raw?.id === 'string' && raw.id ? raw.id : createStoryId('step'),
     text: typeof raw?.text === 'string' ? raw.text : ''
   }
+  const areaId = normalizeStoryAreaId(raw?.areaId)
+  if (areaId && isKnownStoryAreaId(areaId)) step.areaId = areaId
+  return step
 }
 
 export function normalizeSkill(raw) {
@@ -313,7 +317,10 @@ export function writeStoryData(data, storage = localStorage) {
 }
 
 function cloneStep(step) {
-  return { id: createStoryId('step'), text: step.text }
+  const cloned = { id: createStoryId('step'), text: step.text }
+  const areaId = normalizeStoryAreaId(step?.areaId)
+  if (areaId && isKnownStoryAreaId(areaId)) cloned.areaId = areaId
+  return cloned
 }
 
 export function cloneSkillGroups(groups = []) {

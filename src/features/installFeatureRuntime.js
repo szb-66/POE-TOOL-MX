@@ -143,6 +143,7 @@ export function installFeatureRuntime({ router }) {
   }
   async function attachFaustus() { return { success: true } }
   async function attachMapTracker() { if (!featureDisposers.has('map-tracker')) setFeatureDisposer('map-tracker', mapTrackerStore.listen()); await mapTrackerStore.refresh(); return { success: true } }
+  async function attachStory() { if (!featureDisposers.has('story')) setFeatureDisposer('story', storyStore.listenClientEvents()); return { success: true } }
 
   const adapters = {
     sanctum: { isBusy: async () => (await loadSanctumStore()).busy, suspend: async () => (await loadSanctumStore()).suspend(), resume: async () => { await (await loadSanctumStore()).initialize(); return { success: true } } },
@@ -182,7 +183,15 @@ export function installFeatureRuntime({ router }) {
       },
       resume: attachCombat
     },
-    story: { isBusy: () => false, suspend: () => storyStore.hideOverlay(), resume: async () => ({ success: true }) },
+    story: {
+      isBusy: () => false,
+      suspend: async () => {
+        await storyStore.hideOverlay()
+        disposeFeature('story')
+        return { success: true }
+      },
+      resume: attachStory
+    },
     recipe: {
       isBusy: () => ['running', 'paused'].includes(chaosStore.automation.status),
       suspend: async () => { const result = await collectResults([() => electronApi.chaosRecipe.stopAutomation(), () => electronApi.chaosRecipe.closeOverlay(), () => chaosStore.syncRuntime({ enabled: false })]); if (result.success) disposeFeature('recipe'); return result },

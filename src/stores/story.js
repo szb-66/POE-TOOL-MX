@@ -6,6 +6,8 @@ import { recordFeatureUsage } from '@/utils/featureUsage'
 import { ensureSkillCatalogsLoaded } from '@/domains/story/skillCatalog'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useStoryTimerStore } from '@/stores/storyTimer'
+import { isKnownStoryAreaId, normalizeStoryAreaId } from '../../shared/storyAreaCatalog.js'
+import { createClientAreaEventCursor, findNextStoryStepForArea } from '@/utils/storyAutoAdvance'
 import {
   buildStoryFlow,
   buildStorySnapshot,
@@ -32,6 +34,16 @@ export const useStoryStore = defineStore('story', () => {
   const currentStoryPresetId = ref(initial.currentStoryPresetId)
   const currentSkillPresetId = ref(initial.currentSkillPresetId)
   const overlayVisible = ref(false)
+  const clientEventsStatus = ref({ enabled: false, state: 'stopped', logPath: '', error: '' })
+  const areaEventCursor = createClientAreaEventCursor()
+  let unsubscribeClientEvents = null
+  let clientEventsDisposer = null
+
+  const clientEventsReady = computed(() => Boolean(
+    clientEventsStatus.value.enabled
+    && clientEventsStatus.value.logPath
+    && ['started', 'resyncing'].includes(clientEventsStatus.value.state)
+  ))
 
   const currentStoryPreset = computed(() =>
     storyPresets.value.find(item => item.id === currentStoryPresetId.value) || storyPresets.value[0]
@@ -81,7 +93,11 @@ export const useStoryStore = defineStore('story', () => {
     timer: {
       enabled: settings.storyTimerOverlayEnabled,
       status: timer.status,
-      elapsedMs: timer.currentElapsedMs
+      pauseReason: timer.pauseReason,
+      elapsedMs: timer.currentElapsedMs,
+      currentAct: timer.currentAct,
+      currentActElapsedMs: timer.currentActElapsedMs,
+      splitsCount: timer.splits.length
     }
   }))
   const hasOverlayModule = computed(() => (
@@ -245,6 +261,20 @@ export const useStoryStore = defineStore('story', () => {
     return step
   }
 
+  function setStepAreaId(chapterId, stepId, areaId) {
+    const chapter = chapters.value.find(item => item.id === chapterId)
+    const step = chapter?.steps.find(item => item.id === stepId)
+    if (!chapter || !step) return false
+    const normalized = normalizeStoryAreaId(areaId)
+    if (normalized && isKnownStoryAreaId(normalized)) {
+      step.areaId = normalized
+    } else {
+      delete step.areaId
+    }
+    save({ sync: false })
+    return true
+  }
+
   function deleteStep(chapterId, stepId) {
     const oldFlow = buildStoryFlow(chapters.value)
     const removedFlowIndex = oldFlow.findIndex(item => item.step.id === stepId)
@@ -349,10 +379,130 @@ export const useStoryStore = defineStore('story', () => {
   const previous = () => move(-1)
   const next = () => move(1)
 
+  function applyClientStatus(snapshotData) {
+    if (!snapshotData || typeof snapshotData !== 'object') return
+    clientEventsStatus.value = {
+      enabled: snapshotData.enabled === true,
+      state: String(snapshotData.state || 'stopped'),
+      logPath: String(snapshotData.logPath || ''),
+      error: String(snapshotData.error || '')
+    }
+  }
+
+  function applyAreaEnteredEvent(event) {
+    if (!event || !event.areaId) return { advanced: false, timerResult: null }
+    let advanced = false
+    if (settings.storyAutoAdvanceEnabled) {
+      const match = findNextStoryStepForArea({
+        chapters: chapters.value,
+        currentStepId: currentStepId.value,
+        areaId: event.areaId
+      })
+      if (match?.entry) {
+        selectEntry(match.entry)
+        recordFeatureUsage('story_guide', { throttleMs: 30_000 })
+        advanced = true
+      }
+    }
+    const timerResult = timer.handleAreaEntered({
+      areaId: event.areaId,
+      areaLevel: event.areaLevel,
+      preset: currentStoryPreset.value,
+      now: event.now ?? Date.now()
+    })
+    return { advanced, timerResult }
+  }
+
+  function handleClientEventsSnapshot(snapshotData) {
+    applyClientStatus(snapshotData)
+    const freshEvents = areaEventCursor.consume(snapshotData)
+    for (const event of freshEvents) {
+      applyAreaEnteredEvent(event)
+    }
+  }
+
+  async function refreshClientEventsStatus() {
+    try {
+      const result = await electronApi.clientEvents.getStatus()
+      const data = result?.success === false ? null : (result?.data ?? result)
+      if (data) {
+        applyClientStatus(data)
+        if (!areaEventCursor.initialized) {
+          areaEventCursor.prime(data)
+        }
+      }
+      return clientEventsStatus.value
+    } catch {
+      return clientEventsStatus.value
+    }
+  }
+
+  async function ensureClientEventsListening() {
+    await refreshClientEventsStatus()
+    if (clientEventsReady.value) {
+      return { success: true, status: clientEventsStatus.value }
+    }
+    try {
+      const result = await electronApi.clientEvents.updateSettings({ enabled: true })
+      const data = result?.success === false ? null : (result?.data ?? result)
+      if (data) {
+        applyClientStatus(data)
+        if (!areaEventCursor.initialized) {
+          areaEventCursor.prime(data)
+        }
+      }
+      return {
+        success: clientEventsReady.value,
+        status: clientEventsStatus.value,
+        error: result?.success === false ? (result?.error?.message || '无法启用日志监听') : clientEventsStatus.value.error
+      }
+    } catch (error) {
+      return {
+        success: false,
+        status: clientEventsStatus.value,
+        error: error?.message || '无法启用日志监听'
+      }
+    }
+  }
+
+  async function selectClientLogFile() {
+    const result = await electronApi.clientEvents.selectLogFile()
+    if (result?.success === false) {
+      throw new Error(result.error?.message || '选择 Client.txt 失败')
+    }
+    const data = result?.data ?? result
+    if (data) {
+      applyClientStatus(data)
+      if (!data.enabled && data.logPath) {
+        await ensureClientEventsListening()
+      }
+    }
+    return clientEventsStatus.value
+  }
+
+  function listenClientEvents() {
+    if (clientEventsDisposer) return clientEventsDisposer
+    areaEventCursor.reset()
+    unsubscribeClientEvents = electronApi.clientEvents.onSnapshot(handleClientEventsSnapshot)
+    void refreshClientEventsStatus()
+    const dispose = () => {
+      if (clientEventsDisposer !== dispose) return
+      unsubscribeClientEvents?.()
+      unsubscribeClientEvents = null
+      clientEventsDisposer = null
+      areaEventCursor.reset()
+    }
+    clientEventsDisposer = dispose
+    return dispose
+  }
+
   async function showOverlay(width = settings.storyOverlayWidth, opacity = settings.storyOverlayOpacity) {
     if (!hasOverlayModule.value) return { success: false, error: '请至少开启一个浮窗模块' }
     if (settings.storyOverlaySkillsEnabled) {
       await ensureSkillCatalogsLoaded().catch(() => {})
+    }
+    if (settings.storyAutoAdvanceEnabled || (settings.storyTimerOverlayEnabled && settings.storyTimerAutoStartEnabled)) {
+      void ensureClientEventsListening()
     }
     const result = await electronApi.storyOverlay.open(
       JSON.parse(JSON.stringify(snapshot.value)),
@@ -392,6 +542,8 @@ export const useStoryStore = defineStore('story', () => {
     viewedChapterIndex,
     viewedSkillGroups,
     overlayVisible,
+    clientEventsStatus,
+    clientEventsReady,
     snapshot,
     hasOverlayModule,
     canCopySkillsToNextChapter,
@@ -410,6 +562,7 @@ export const useStoryStore = defineStore('story', () => {
     addChapter,
     deleteChapter,
     addStep,
+    setStepAreaId,
     deleteStep,
     reorderChapter,
     reorderStep,
@@ -421,6 +574,12 @@ export const useStoryStore = defineStore('story', () => {
     copyCurrentChapterSkillsToNext,
     previous,
     next,
+    applyAreaEnteredEvent,
+    handleClientEventsSnapshot,
+    refreshClientEventsStatus,
+    ensureClientEventsListening,
+    selectClientLogFile,
+    listenClientEvents,
     showOverlay,
     hideOverlay
   }
