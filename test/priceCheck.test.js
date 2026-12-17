@@ -45,6 +45,7 @@ import {
 } from '../electron/modules/priceCheck/uniqueItemSnapshot.js'
 import { SUPPORTED_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
 import { isPermanentLeagueName, resolvePriceCheckCategory } from '../shared/priceCheckMetadata.js'
+import { resolveDisplayDcRate } from '../src/utils/priceCheckSettings.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../electron/modules/priceCheck/overlayFocus.js'
 
 const catalogPath = path.resolve('electron/modules/priceCheck/catalog.json')
@@ -4060,4 +4061,68 @@ test('审查回归：宿主层兜底 manualDcRateOverride、采样持久化与�
   } finally {
     await rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('前端生效 D:C 徽章展示与后端 currentDcRate 4 级优先级完全一致（永久区手动填写即时生效）', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
+    catalog,
+    catalogStatus: status
+  })
+
+  // 1. 永久区手动填写 320（未勾选优先覆盖）：后端 updateSettings 立即返回 manual: 320，
+  //    且前端在 statusDcRate 为 null / unavailable / 残留挑战赛季 poecurrency.top 时均一致显示手动 320
+  service.updateRuntime({ enabled: true, league: '永久区' })
+  const updated = service.updateSettings({ manualDcRate: 320, manualDcRateOverride: false })
+  assert.equal(updated.dcRate.value, 320)
+  assert.equal(updated.dcRate.source, 'manual')
+  assert.equal(updated.dcRate.permanentLeague, true)
+
+  for (const staleStatus of [
+    null,
+    { value: null, source: 'unavailable', league: '永久区', permanentLeague: true },
+    { value: 185, source: 'poecurrency.top', league: 'S30赛季', permanentLeague: false }
+  ]) {
+    const shown = resolveDisplayDcRate({
+      statusDcRate: staleStatus,
+      league: '永久区',
+      manualDcRate: 320,
+      manualDcRateOverride: false
+    })
+    assert.equal(shown.value, 320)
+    assert.equal(shown.source, 'manual')
+    assert.equal(shown.permanentLeague, true)
+  }
+
+  // 2. 永久区存在本服采样记录且未勾选覆盖时，优先展示本服采样；勾选覆盖后切换手动值
+  const sampledStatus = { value: 345, source: 'trade-sample', league: '永久区', permanentLeague: true, updatedAt: '2026-12-17T12:00:00.000Z' }
+  const shownSample = resolveDisplayDcRate({
+    statusDcRate: sampledStatus,
+    league: '永久区',
+    manualDcRate: 320,
+    manualDcRateOverride: false
+  })
+  assert.equal(shownSample.value, 345)
+  assert.equal(shownSample.source, 'trade-sample')
+
+  const shownOverride = resolveDisplayDcRate({
+    statusDcRate: sampledStatus,
+    league: '永久区',
+    manualDcRate: 320,
+    manualDcRateOverride: true
+  })
+  assert.equal(shownOverride.value, 320)
+  assert.equal(shownOverride.source, 'manual')
+
+  // 3. 永久区未采样且手动值为 0 时，才显示 unavailable（“当前永久区未设置 D:C”）
+  const shownUnset = resolveDisplayDcRate({
+    statusDcRate: null,
+    league: '永久区',
+    manualDcRate: 0,
+    manualDcRateOverride: false
+  })
+  assert.equal(shownUnset.value, null)
+  assert.equal(shownUnset.source, 'unavailable')
 })

@@ -193,6 +193,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
@@ -214,15 +215,21 @@ const errorLogVisible = ref(false)
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
 const isPermanentLeague = computed(() => isPermanentLeagueName(account.settings.league))
+const effectiveDcRate = computed(() => resolveDisplayDcRate({
+  statusDcRate: store.dcRate,
+  league: account.settings.league,
+  manualDcRate: store.settings.manualDcRate,
+  manualDcRateOverride: store.settings.manualDcRateOverride
+}))
 const effectiveDcRateTagType = computed(() => {
-  const source = store.dcRate?.source
+  const source = effectiveDcRate.value?.source
   if (source === 'trade-sample') return 'success'
   if (source === 'manual') return 'warning'
   if (source === 'poecurrency.top') return 'info'
   return 'info'
 })
 const effectiveDcRateText = computed(() => {
-  const dc = store.dcRate
+  const dc = effectiveDcRate.value
   const val = Number(dc?.value)
   if (!(val > 0)) return isPermanentLeague.value ? '当前永久区未设置 D:C' : ''
   const sourceLabel = ({

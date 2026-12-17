@@ -1,3 +1,5 @@
+import { isPermanentLeagueName } from '../../shared/priceCheckMetadata.js'
+
 export const DEFAULT_PRICE_CHECK_SETTINGS = Object.freeze({
   enabled: false,
   queryImmediately: false,
@@ -34,4 +36,99 @@ export function normalizePriceCheckSettings(raw = {}) {
     if (allowed[key].has(raw[key])) normalized[key] = raw[key]
   }
   return normalized
+}
+
+/**
+ * 与主进程 PriceCheckService.currentDcRate() 保持完全一致的 4 级展示优先级，
+ * 确保在主进程状态回传前或刚切换赛季/修改手动值时，UI 生效徽章绝不与实际折算汇率矛盾。
+ */
+export function resolveDisplayDcRate({
+  statusDcRate = null,
+  league = '',
+  manualDcRate = 0,
+  manualDcRateOverride = false
+} = {}) {
+  const targetLeague = String(league || '').trim()
+  const permanentLeague = isPermanentLeagueName(targetLeague)
+  const manual = Number(manualDcRate)
+  const hasManual = Number.isFinite(manual) && manual > 0
+  const override = manualDcRateOverride === true
+
+  if (override && hasManual) {
+    return {
+      value: manual,
+      source: 'manual',
+      league: targetLeague,
+      permanentLeague,
+      updatedAt: null,
+      stale: false
+    }
+  }
+
+  const statusVal = Number(statusDcRate?.value)
+  const statusSource = String(statusDcRate?.source || '')
+  const statusLeague = String(statusDcRate?.league || '').trim()
+  if (
+    statusSource === 'trade-sample' &&
+    Number.isFinite(statusVal) &&
+    statusVal > 0 &&
+    (!statusLeague || !targetLeague || statusLeague === targetLeague)
+  ) {
+    return {
+      ...statusDcRate,
+      value: statusVal,
+      league: statusLeague || targetLeague,
+      permanentLeague
+    }
+  }
+
+  if (
+    !permanentLeague &&
+    statusSource === 'poecurrency.top' &&
+    Number.isFinite(statusVal) &&
+    statusVal > 0
+  ) {
+    return {
+      ...statusDcRate,
+      value: statusVal,
+      league: targetLeague || statusLeague,
+      permanentLeague: false
+    }
+  }
+
+  if (hasManual) {
+    return {
+      value: manual,
+      source: 'manual',
+      league: targetLeague,
+      permanentLeague,
+      updatedAt: null,
+      stale: false
+    }
+  }
+
+  if (
+    statusSource &&
+    statusSource !== 'unavailable' &&
+    statusSource !== 'manual' &&
+    !(permanentLeague && statusSource === 'poecurrency.top') &&
+    Number.isFinite(statusVal) &&
+    statusVal > 0
+  ) {
+    return {
+      ...statusDcRate,
+      value: statusVal,
+      league: statusLeague || targetLeague,
+      permanentLeague
+    }
+  }
+
+  return {
+    value: null,
+    source: 'unavailable',
+    league: targetLeague,
+    permanentLeague,
+    updatedAt: null,
+    stale: false
+  }
 }
