@@ -1657,6 +1657,7 @@ function loadAutomationManager() {
     spawn() { throw new Error('测试中禁止真实启动取件进程') },
     spawnOperationProcess({ pythonPath, scriptPath, args = [], fallbackSpawn }) { return fallbackSpawn(pythonPath, [scriptPath, ...args]) },
     fs: { existsSync: () => true, writeFileSync: () => {} },
+    writeTempJsonSync: (fw, name) => path.join(fw.getFilePaths().tempDir, name),
     path,
     moduleDir: '',
     pythonAutomationTiming: () => ({}),

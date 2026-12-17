@@ -12,6 +12,7 @@ import { normalizeJunfengProgress } from './progress.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OWNER = '君锋镇取出高亮'
@@ -200,10 +201,9 @@ export class JunfengHighlightManager {
   }
 
   writeConfig(overrides = {}) {
-    const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'junfeng_highlight_config.json')
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
-    fs.writeFileSync(configPath, JSON.stringify({
+    return writeTempJsonSync(this.fileWatcher, 'junfeng_highlight_config.json', {
       grid_region: normalizeJunfengRegion(overrides.gridRegion || this.runtime.gridRegion),
       grid: overrides.grid || this.runtime.grid || { columns: 12, rows: 11 },
       highlight_threshold: 0.95,
@@ -214,8 +214,7 @@ export class JunfengHighlightManager {
       ...(localizationSnapshot ? { localizationSnapshot } : {}),
       ...(pythonRules ? { pythonRules } : {}),
       ...pythonAutomationTiming(this.runtime)
-    }, null, 2), 'utf8')
-    return configPath
+    })
   }
 
   spawn(args, onEvent, pythonExe = this.pythonPath()) {

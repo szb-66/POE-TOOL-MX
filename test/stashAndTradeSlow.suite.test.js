@@ -91,6 +91,7 @@ function loadAutomationManager() {
     app: { isPackaged: false },
     spawn() { throw new Error('测试不应启动子进程') },
     fs: {},
+    writeTempJsonSync: (_fw, name) => name,
     path: {},
     moduleDir: '',
     CHAOS_ERROR_CODES: {

@@ -10,6 +10,7 @@ import { getServer } from '../../../shared/serverMode.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { createFaustusRuntimeLanguage } from './runtimeLanguage.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -207,11 +208,16 @@ export class FaustusManager {
   }
 
   writeConfig(config) {
-    const tempDir = this.fileWatcher?.getFilePaths?.().tempDir
-    if (!tempDir) throw new Error('浮士德临时目录不可用')
-    this.fileSystem.mkdirSync?.(tempDir, { recursive: true })
-    const configPath = path.join(tempDir, `faustus_repricing_${process.pid}.json`)
-    this.fileSystem.writeFileSync(configPath, JSON.stringify(config), 'utf8')
+    const configPath = writeTempJsonSync(
+      this.fileWatcher,
+      `faustus_repricing_${process.pid}.json`,
+      config,
+      {
+        fileSystem: this.fileSystem,
+        spaces: 0,
+        missingDirMessage: '浮士德临时目录不可用'
+      }
+    )
     this.configPath = configPath
     return configPath
   }

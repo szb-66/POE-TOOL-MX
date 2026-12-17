@@ -18,6 +18,7 @@ import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
 import { shouldRecordMechanicOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
 import { MapMechanicRollerManager } from '../combat/mechanicRollerManager.js'
+import { writeJsonFileSyncSafe } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTO_PAUSE_START_WAIT_MS = 800
@@ -110,14 +111,7 @@ async function ensureClientEventsForAutoPause({ waitMs = 0 } = {}) {
 }
 
 function writeJsonAtomically(filePath, value) {
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
-  try {
-    fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2), 'utf8')
-    fs.renameSync(temporaryPath, filePath)
-  } catch (error) {
-    try { fs.unlinkSync(temporaryPath) } catch { /* 临时文件可能尚未生成或已被移除 */ }
-    throw error
-  }
+  return writeJsonFileSyncSafe(filePath, value)
 }
 
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {

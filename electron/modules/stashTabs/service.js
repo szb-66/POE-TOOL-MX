@@ -4,6 +4,7 @@ import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 export const STASH_TAB_OCR_MODULES = Object.freeze(['rapidocr', 'onnxruntime', 'cv2', 'mss', 'numpy'])
@@ -29,10 +30,7 @@ function parseResult(output) {
 export function runStashTabSelector({ python, fileWatcher, mode, config }) {
   const pythonPath = python.detectPythonPathWithModules?.([...STASH_TAB_OCR_MODULES])
   if (!pythonPath) throw new Error('未找到具备 rapidocr、onnxruntime、cv2、mss、numpy 的 Python 3')
-  const filePaths = fileWatcher.getFilePaths()
-  fs.mkdirSync(filePaths.tempDir, { recursive: true })
-  const configPath = path.join(filePaths.tempDir, `stash_tab_selector_${mode}.json`)
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8')
+  const configPath = writeTempJsonSync(fileWatcher, `stash_tab_selector_${mode}.json`, config)
   return new Promise((resolve, reject) => {
     const child = mode === 'select'
       ? spawnOperationProcess({

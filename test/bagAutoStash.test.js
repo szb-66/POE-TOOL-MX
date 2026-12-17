@@ -1189,8 +1189,8 @@ test('协调器记录检测进程意外退出并透传 exitCode 到诊断事件'
   const bagIpc = readFileSync(new URL('../electron/modules/bag/sessionController.js', import.meta.url), 'utf8')
   assert.match(bagIpc, /exitCode: Number\.isFinite\(state\.exitCode\) \? state\.exitCode : null/)
   const store = readFileSync(new URL('../src/stores/bag.js', import.meta.url), 'utf8')
-  assert.match(store, /const metadata = Number\.isFinite\(exitCode\) \? \{ exitCode \} : null/)
-  assert.match(store, /reportDiagnosticFailure\('bag', 'script_runtime', \{\}, 'process_exit', metadata\)/)
+  assert.match(store, /if \(Number\.isFinite\(exitCode\)\) metadataEntries\.exitCode = exitCode/)
+  assert.match(store, /reportDiagnosticFailure\('bag', operation, diagnosticError, fallbackReason, metadata\)/)
 })
 
 test('协调器将退出证据持久化到结构化启动日志', () => {

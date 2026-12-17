@@ -8,6 +8,7 @@ import { OPERATION_DELAY, pythonAutomationTiming } from '../../../shared/operati
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from './slotHighlightWeights.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const OWNER = '仓库自动取件'
@@ -100,10 +101,9 @@ export class StashPickupManager {
   }
 
   writeConfig() {
-    const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'stash_pickup_config.json')
     const localizationSnapshot = this.localizationRuntime?.snapshot?.() || null
     const pythonRules = this.analysisRules?.getPythonRulesSnapshot?.() || localizationSnapshot?.pythonRules || null
-    fs.writeFileSync(configPath, JSON.stringify({
+    return writeTempJsonSync(this.fileWatcher, 'stash_pickup_config.json', {
       calibration: this.runtime.calibration || {},
       layout_confidence: 1.15,
       weights_path: this.weightsPath(),
@@ -114,8 +114,7 @@ export class StashPickupManager {
       ...(localizationSnapshot ? { localizationSnapshot } : {}),
       ...(pythonRules ? { pythonRules } : {}),
       ...pythonAutomationTiming(this.runtime)
-    }, null, 2), 'utf8')
-    return configPath
+    })
   }
 
   ensureReady({ requireForeground = true } = {}) {

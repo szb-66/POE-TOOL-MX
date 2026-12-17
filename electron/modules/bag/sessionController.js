@@ -33,6 +33,7 @@ import {
 import { normalizeEmptySlotThreshold } from '../../../shared/inventorySettings.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -140,9 +141,7 @@ function stopChild(child) {
 }
 
 function writeConfig(fileWatcher, name, config) {
-  const configPath = path.join(fileWatcher.getFilePaths().tempDir, name)
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8')
-  return configPath
+  return writeTempJsonSync(fileWatcher, name, config)
 }
 
 function bindCommonProcessLogging(child, label) {
@@ -918,7 +917,14 @@ export class BagRuntimeController {
         this.latestDetectionState = emptyDetectionState()
       }
       this.syncBagOverlay()
-      return { success: false, error: error.message }
+      return {
+        success: false,
+        error: error.message,
+        ...(error?.code ? { code: String(error.code) } : {}),
+        ...(error?.errorCode ? { errorCode: String(error.errorCode) } : {}),
+        ...(error?.failureCode ? { failureCode: String(error.failureCode) } : {}),
+        ...(error?.configurationIssueId ? { configurationIssueId: String(error.configurationIssueId) } : {})
+      }
     }
   }
 

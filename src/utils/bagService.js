@@ -108,7 +108,10 @@ export async function startBagDetection({ silent = false, overrides = {} } = {})
     bagStore.setDetectionStatus(true)
     bagStore.setStopReason('')
   } else {
-    bagStore.setStopReason(result?.error || '未知错误', result)
+    bagStore.setStopReason(result?.error || '未知错误', result || {}, {
+      operation: 'script_start',
+      fallbackReason: 'process_start_failed'
+    })
     if (!silent) ElMessage.error(`启动背包检测失败：${result?.error || '未知错误'}`)
   }
   if (result?.success && result.warnings?.length && !silent) ElMessage.warning(result.warnings.join('；'))
@@ -265,7 +268,7 @@ export async function startBagStash({ configurationGuideBypass = false } = {}) {
   try {
     const result = await electronApi.bag.startStash()
     if (!result?.success) {
-      bagStore.setStopReason(result?.error || '未知错误', result)
+      bagStore.setStopReason(result?.error || '未知错误', result || {}, { reportDiagnostic: false })
       if (!result?.configurationRequired) ElMessage.error(`启动入库失败：${result?.error || '未知错误'}`)
       void reportDiagnosticFailure('bag', 'automation', result, 'automation_failed')
       return result
@@ -363,7 +366,7 @@ export async function initBagAutomation({ restoreEnabled = true } = {}) {
       await startBagDetection({ silent: true })
     } catch (error) {
       bagStore.setDetectionStatus(false)
-      bagStore.setStopReason(error.message, error)
+      bagStore.setStopReason(error.message, error, { reportDiagnostic: false })
       void reportDiagnosticFailure('bag', 'detection', error, 'automation_failed')
     }
   }

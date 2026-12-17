@@ -8,6 +8,7 @@ import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 import { resolveStashGridLayout } from './layout.js'
 import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
 import { createEventLineParser, stopManagedChild } from '../python/pythonEventProcess.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -156,8 +157,7 @@ export class ChaosRecipeAutomationManager {
       match_threshold: Number(this.config.matchThreshold || 0.8),
       ...pythonAutomationTiming(this.config)
     }
-    const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'chaos_recipe_pick_config.json')
-    fs.writeFileSync(configPath, JSON.stringify(runtime, null, 2), 'utf8')
+    const configPath = writeTempJsonSync(this.fileWatcher, 'chaos_recipe_pick_config.json', runtime)
     const child = spawnOperationProcess({
       operationId: 'chaos-recipe.pickup',
       pythonPath: this.pythonPath(),

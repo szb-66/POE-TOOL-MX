@@ -11,6 +11,7 @@ import { InterfaceTitleRegistry as _m0__m0_InterfaceTitleRegistry } from '../ele
 import { createDetectionProcessDiagnostics as _m0__m0_createDetectionProcessDiagnostics } from '../electron/modules/interfaceDetection/processDiagnostics.js'
 import { createEventLineParser as _m0__m0_createEventLineParser, waitForDetectionStartup as _m0__m0_waitForDetectionStartup, describeDetectionExit as _m0__m0_describeDetectionExit } from '../electron/modules/bag/orchestrator.js'
 import { createStartupLogger as _m0__m0_createStartupLogger } from '../electron/modules/system/startupLog.js'
+import { writeTempJsonSync as _m0__m0_writeTempJsonSync } from '../electron/modules/watcher/tempJsonFile.js'
 import _m0__m1_test from 'node:test'
 import _m0__m1_assert from 'node:assert/strict'
 import { readFileSync as _m0__m1_readFileSync } from 'node:fs'
@@ -164,6 +165,7 @@ function fixture(t, spawnChild = () => fakeChild(), brokenLogger = false) {
     app: { getPath: () => directory, getAppPath: () => directory, isPackaged: false }, path,
     fs: { ...fs, existsSync: () => true }, InterfaceTitleRegistry,
     createDetectionProcessDiagnostics, createEventLineParser, waitForDetectionStartup, describeDetectionExit,
+    writeTempJsonSync: _m0__m0_writeTempJsonSync,
     structuredClone, setTimeout, clearTimeout, setImmediate, process, console: { log() {}, error() {} },
     spawn: (...args) => { const child = spawnChild(...args); children.push(child); return child }
   })
@@ -1043,9 +1045,11 @@ function coordinatorFixture() {
     templates = { 'sanctum-map': { png: 'map' }, 'sanctum-altar': { png: 'altar' } }
     set(key, value) { if (value) this.templates[key] = value; else delete this.templates[key] }
   }
+  const mockFs = { existsSync: () => true, writeFileSync: (_file, value) => writes.push(JSON.parse(value)) }
   const Coordinator = vm.runInNewContext(`${source}\nInterfaceDetectionCoordinator`, {
     app: { getPath: () => '.', getAppPath: () => '.', isPackaged: false }, path,
-    fs: { existsSync: () => true, writeFileSync: (_file, value) => writes.push(JSON.parse(value)) },
+    fs: mockFs,
+    writeTempJsonSync: (fw, name, data) => _m0__m0_writeTempJsonSync(fw, name, data, { fileSystem: mockFs }),
     InterfaceTitleRegistry: Registry, createEventLineParser, waitForDetectionStartup, describeDetectionExit, createDetectionProcessDiagnostics,
     structuredClone, setTimeout, clearTimeout, setImmediate, process: { env: {} }, console: { log() {}, error() {} },
     spawn: () => {

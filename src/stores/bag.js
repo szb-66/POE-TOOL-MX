@@ -127,20 +127,35 @@ export const useBagStore = defineStore('bag', () => {
       stashProgress.value = Number(payload.progress ?? stashProgress.value)
     }
   }
-  function setStopReason(reason = '', failure = {}) {
+  function setStopReason(reason = '', failure = {}, options = {}) {
     lastStopReason.value = String(reason)
-    const exitCode = Number(failure?.exitCode)
-    const metadata = Number.isFinite(exitCode) ? { exitCode } : null
+    const hasExitCode = failure?.exitCode !== null && failure?.exitCode !== undefined && failure?.exitCode !== ''
+    const exitCode = hasExitCode ? Number(failure.exitCode) : Number.NaN
+    const errorCode = String(failure?.errorCode || failure?.code || failure?.failureCode || '').trim()
+    const metadataEntries = {}
+    if (Number.isFinite(exitCode)) metadataEntries.exitCode = exitCode
+    if (errorCode) metadataEntries.errorCode = errorCode
+    const metadata = Object.keys(metadataEntries).length > 0 ? metadataEntries : null
     lastFailure.value = {
-      failureCode: String(failure.failureCode || failure.code || ''),
-      configurationIssueId: String(failure.configurationIssueId || ''),
-      configurationIssues: Array.isArray(failure.configurationIssues) ? failure.configurationIssues : []
+      failureCode: String(failure?.failureCode || failure?.code || ''),
+      configurationIssueId: String(failure?.configurationIssueId || ''),
+      configurationIssues: Array.isArray(failure?.configurationIssues) ? failure.configurationIssues : []
     }
     if (['', 'user-stopped', 'process-ended'].includes(lastStopReason.value)) {
       lastFailure.value = { failureCode: '', configurationIssueId: '', configurationIssues: [] }
-      void reportDiagnosticRecovery('bag', 'script_runtime')
-    } else {
-      void reportDiagnosticFailure('bag', 'script_runtime', {}, 'process_exit', metadata)
+      if (options.reportDiagnostic !== false) {
+        void reportDiagnosticRecovery('bag', options.operation || 'script_runtime')
+      }
+    } else if (options.reportDiagnostic !== false) {
+      const operation = options.operation || 'script_runtime'
+      const fallbackReason = options.fallbackReason || (operation === 'script_start' ? 'process_start_failed' : 'process_exit')
+      const diagnosticError = {
+        code: failure?.code || failure?.errorCode || failure?.failureCode || '',
+        errorCode: failure?.errorCode || '',
+        failureCode: failure?.failureCode || '',
+        message: String(failure?.error || failure?.message || lastStopReason.value || '')
+      }
+      void reportDiagnosticFailure('bag', operation, diagnosticError, fallbackReason, metadata)
     }
   }
   function resetRunStats() {

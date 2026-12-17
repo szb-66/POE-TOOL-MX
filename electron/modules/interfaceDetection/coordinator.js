@@ -12,6 +12,7 @@ import {
 import { InterfaceTitleRegistry } from './titleRegistry.js'
 import { createDetectionProcessDiagnostics } from './processDiagnostics.js'
 import { getSharedPythonLogBuffer } from '../system/diagnosticCollectors.js'
+import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver'])
@@ -338,9 +339,7 @@ export class InterfaceDetectionCoordinator {
   }
 
   writeConfig() {
-    const configPath = path.join(this.fileWatcher.getFilePaths().tempDir, 'interface_detection_config.json')
-    fs.writeFileSync(configPath, JSON.stringify(this.effectiveConfig(), null, 2), 'utf8')
-    return configPath
+    return writeTempJsonSync(this.fileWatcher, 'interface_detection_config.json', this.effectiveConfig())
   }
 
   async start() {
