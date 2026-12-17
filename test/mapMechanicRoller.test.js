@@ -4503,3 +4503,264 @@ print('PY_SPECIAL_COLORS_AND_RECHECK_OK')
   const output = execFileSync(PYTHON_EXE, ['-c', pySpecialColorsAndRecheck], { encoding: 'utf8', timeout: 60000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SPECIAL_COLORS_AND_RECHECK_OK')
 })
+
+test('Python 侧 4K(3840x2160) 宽词缀+暗金末行+通货托盘 RapidOCR 实跑：不截断、fastBodyOcr、4K坐标精准映射与速率事件', () => {
+  const py4kSuite = `
+import sys
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 3840, 2160
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+engine = v.get_ocr_engine()
+v.warmup_ocr_engine(engine)
+
+# 构造 4K 稀有卡片：双行标题 + 守卫行 + 4px厚分隔线 + 3条宽蓝字词缀 + 1条暗金特殊末行词缀 + 下方通货托盘
+img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
+cx, cy = 1280, 680
+cw, hdr_h = 560, 108
+by1 = cy + hdr_h
+# 守卫行 + 分隔线 + 4 条词缀，底部紧接底边框与通货托盘
+guard_y = by1 + 22
+div_y_draw = by1 + 74
+line_ys = [by1 + 98, by1 + 142, by1 + 186, by1 + 230]
+by2 = by1 + 284
+
+cv2.rectangle(img, (cx, cy), (cx + cw, by1), (24, 30, 36), -1)
+cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 4)
+cv2.rectangle(img, (cx + 8, cy + 8), (cx + 68, by1 - 8), (66, 152, 198), -1)
+cv2.rectangle(img, (cx + cw - 68, cy + 8), (cx + cw - 8, by1 - 8), (66, 152, 198), -1)
+cv2.rectangle(img, (cx, by1), (cx + cw, by2), (10, 10, 10), -1)
+# 4K 下 4px 厚内部金色分隔线（宽 70%，模拟真机花园卡片）
+cv2.rectangle(img, (cx + 84, div_y_draw), (cx + cw - 84, div_y_draw + 4), (72, 128, 168), -1)
+# 卡片底边框线
+cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 4), (76, 128, 158), -1)
+
+pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+draw = ImageDraw.Draw(pil_img)
+font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 34)
+font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 30)
+draw.text((cx + 190, cy + 12), '多节 植株', font=font_title, fill=(255, 255, 119))
+draw.text((cx + 200, cy + 56), '野性根须', font=font_title, fill=(255, 255, 119))
+draw.text((cx + 160, guard_y), '由神圣动物守卫', font=font_body, fill=(196, 196, 196))
+
+line_specs = [
+    ('神圣动物生成率提高 102%', (136, 136, 255), cx + 76),
+    ('额外生成 6 只稀有 3 阶神圣动物', (136, 136, 255), cx + 26),
+    ('神圣动物为稀有的几率提高 87%', (136, 136, 255), cx + 32),
+    ('3 阶神圣动物掉落一个额外丝线', (178, 141, 76), cx + 34),
+]
+for idx, (txt, rgb, lx) in enumerate(line_specs):
+    draw.text((lx, line_ys[idx]), txt, font=font_body, fill=rgb)
+img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+# 下方 4K 通货托盘（icon_h = 74px）
+icon_h = 74
+ty = by2 + 18
+currencies = ['chaos', 'scouring']
+start_x = cx + (cw - len(currencies) * 100) // 2
+for idx, key in enumerate(currencies):
+    art = templates[key]
+    iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+    scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+    ix = start_x + idx * 100
+    cv2.rectangle(img, (ix - 10, ty - 10), (ix + iw + 10, ty + icon_h + 10), (16, 16, 18), -1)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi_icon = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+    img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi_icon * (1.0 - alpha))
+
+# 1. 验证 4K 原图厚分隔线检测
+raw_div = v._find_body_divider_y(img[by1:by2, cx:cx+cw])
+assert raw_div is not None and abs(raw_div - (div_y_draw - by1)) <= 4, (raw_div, div_y_draw - by1)
+
+# 2. 全帧 4K 实跑 RapidOCR
+full_obs = v.analyze_mechanic_frame(img, engine=engine, include_title_ocr=False, fast_skip_body_ocr=True)
+assert full_obs['found'] is True
+assert full_obs['fastBodyOcr'] is True, f"4K 应走 ~1150p 归一化快速 text_rec 路径: {full_obs['metrics']}"
+assert full_obs['bodyRegion']['height'] >= 240, f"4K 不应把宽词缀行误判底边截断: {full_obs['bodyRegion']}"
+assert len(full_obs['affixLines']) == 4, full_obs['affixLines']
+assert any('额外生成6只' in l.replace(' ', '') for l in full_obs['affixLines']), full_obs['affixLines']
+assert any('丝线' in l for l in full_obs['affixLines']), full_obs['affixLines']
+assert full_obs['currencyKeys'] == ['chaos', 'scouring'], full_obs['currencyKeys']
+
+# 3. 4K 局部追踪 ROI + 锁定 4K iconSize + matchedRegions 4K 物理坐标映射校验
+cr = full_obs['cardRegion']
+roi_rect = mmr._compute_tracking_roi(cr, W, H)
+assert roi_rect is not None
+ox, oy, rw, rh = roi_rect
+locked_sz = mmr._extract_locked_icon_size(full_obs)
+assert locked_sz is not None and 60 <= locked_sz <= 86, locked_sz
+roi_obs = v.analyze_mechanic_frame(
+    img[oy:oy+rh, ox:ox+rw],
+    anchor=(cr['x'] + cr['width'] / 2.0, cr['y'] + cr['height'] / 2.0),
+    engine=engine,
+    include_title_ocr=False,
+    fast_skip_body_ocr=True,
+    roi_offset=(ox, oy),
+    full_frame_size=(W, H),
+    hint_icon_size=locked_sz,
+)
+assert roi_obs['found'] is True and roi_obs['fastBodyOcr'] is True
+assert len(roi_obs['affixLines']) == 4, roi_obs['affixLines']
+assert roi_obs['currencyKeys'] == ['chaos', 'scouring'], roi_obs['currencyKeys']
+
+preset = {
+    'strategy': 'chaos',
+    'targetGroups': [{
+        'id': 'g1', 'name': '4K双词', 'enabled': True, 'matchMode': 'all',
+        'rules': [
+            {'enabled': True, 'keyword': '额外生成 # 只稀有 3 阶神圣动物', 'operator': '>=', 'value': 6},
+            {'enabled': True, 'keyword': '3 阶神圣动物掉落一个额外丝线', 'operator': 'none', 'value': 0},
+        ]
+    }],
+    'blacklist': [],
+}
+ev = v.evaluate_affix_rules(roi_obs['affixLines'], preset, rarity=roi_obs['rarity'], affix_line_items=roi_obs['affixLineItems'])
+assert ev['satisfied'] is True and len(ev['matchedRegions']) == 2, ev
+reg_line2, reg_line4 = ev['matchedRegions'][0], ev['matchedRegions'][1]
+# 断言 4K 映射坐标准确落在第 2 行与第 4 行词缀的 4K 物理像素位置（绝不停留在 1150p 缩小坐标）
+assert abs(reg_line2['y'] - line_ys[1]) <= 18 and reg_line2['width'] >= 360 and reg_line2['height'] >= 22, (reg_line2, line_ys[1])
+assert abs(reg_line4['y'] - line_ys[3]) <= 18 and reg_line4['width'] >= 360 and reg_line4['height'] >= 22, (reg_line4, line_ys[3])
+assert reg_line2['x'] >= cx and reg_line2['x'] + reg_line2['width'] <= cx + cw + 6, reg_line2
+assert reg_line4['x'] >= cx and reg_line4['x'] + reg_line4['width'] <= cx + cw + 6, reg_line4
+
+print('PY_4K_OCR_AND_COORDS_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', py4kSuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_4K_OCR_AND_COORDS_OK')
+})
+
+test('Python 重绘探针抗托盘/地面动画/绿血条干扰、国际服 RTT 精准等待与洗词速率透传', async () => {
+  const pyRepaintProbe = `
+import sys, time, threading
+import cv2, numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+body_reg = {'x': 650, 'y': 400, 'width': 300, 'height': 140}
+tray_reg = {'x': 610, 'y': 535, 'width': 380, 'height': 100}
+obs = {'bodyRegion': body_reg, 'trayRegion': tray_reg}
+
+def make_frame(*, text_variant='old', tray_bright=20, bg_luma=10, green_bar=False):
+    img = np.full((H, W, 3), (30, 30, 30), dtype=np.uint8)
+    img[body_reg['y']:body_reg['y']+body_reg['height'], body_reg['x']:body_reg['x']+body_reg['width']] = (bg_luma, bg_luma, bg_luma)
+    # 模拟正文蓝字词缀（old vs new 不同行宽/位置）
+    if text_variant == 'old':
+        cv2.rectangle(img, (690, 425), (900, 441), (255, 136, 136), -1)
+        cv2.rectangle(img, (700, 465), (890, 481), (255, 136, 136), -1)
+    else:
+        cv2.rectangle(img, (680, 445), (920, 463), (255, 136, 136), -1)
+        cv2.rectangle(img, (685, 495), (915, 515), (76, 141, 178), -1)
+    if green_bar:
+        # 模拟路过召唤物绿血条横穿正文
+        cv2.rectangle(img, (680, 452), (880, 460), (42, 185, 55), -1)
+    # 模拟下方托盘区动态地面粒子与通货高亮剧烈波动
+    img[tray_reg['y']:tray_reg['y']+tray_reg['height'], tray_reg['x']:tray_reg['x']+tray_reg['width']] = (tray_bright, min(255, tray_bright + 40), 220)
+    return img
+
+before_frame = make_frame(text_variant='old', tray_bright=20, bg_luma=10)
+session_probe = mmr.MapMechanicRollerSession(
+    {'preset': {}, 'playSoundOnStop': False, 'afterClickDelayMs': 190},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (400, 400),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: True,
+    frame_capturer=lambda rect, grabber=None: before_frame[rect['top']:rect['top']+rect['height'], rect['left']:rect['left']+rect['width']],
+)
+before_thumb, repaint_rect = session_probe._extract_repaint_probe(before_frame, obs, bounds, (0, 0))
+assert before_thumb is not None and repaint_rect is not None
+# 1. 严格内缩在 bodyRegion 内，绝不包含 trayRegion
+assert repaint_rect['left'] > body_reg['x']
+assert repaint_rect['top'] > body_reg['y']
+assert repaint_rect['left'] + repaint_rect['width'] < body_reg['x'] + body_reg['width']
+assert repaint_rect['top'] + repaint_rect['height'] < body_reg['y'] + body_reg['height']
+assert repaint_rect['top'] + repaint_rect['height'] <= tray_reg['y'], (repaint_rect, tray_reg)
+
+# 2. 模拟国际服回包场景：前 160ms 内托盘疯狂闪烁 + 半透明黑底背景微波动(10->36) + 绿血条闪过，160ms 正文词缀真正刷新
+start_t = {'t': 0.0}
+sample_times = []
+def intl_capturer(rect, grabber=None):
+    elapsed_ms = (time.monotonic() - start_t['t']) * 1000.0
+    sample_times.append(elapsed_ms)
+    if elapsed_ms < 160.0:
+        cur = make_frame(text_variant='old', tray_bright=240, bg_luma=36, green_bar=(elapsed_ms >= 80.0))
+    else:
+        cur = make_frame(text_variant='new', tray_bright=240, bg_luma=36, green_bar=False)
+    l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
+    return cur[t:t+h, l:l+w]
+
+session_probe.frame_capturer = intl_capturer
+start_t['t'] = time.monotonic()
+ok, code, msg = session_probe._wait_after_click(
+    wait_ms=190,
+    clicked_currency='chaos',
+    before_thumb=before_thumb,
+    repaint_rect=repaint_rect,
+)
+elapsed_160 = (time.monotonic() - start_t['t']) * 1000.0
+assert ok is True and code is None, (ok, code, msg)
+assert elapsed_160 >= 155.0, f'不应被托盘/暗底/绿血条在 55ms 提前骗醒，实际仅等待 {elapsed_160:.1f}ms (samples={sample_times})'
+assert elapsed_160 < 255.0, f'160ms 正文重绘后应立即放行，实际耗时 {elapsed_160:.1f}ms'
+
+# 3. 模拟高延迟国际服回包（215ms 才刷新，略超 wait_ms=190ms）：触发顺延窗口并在 215ms 刷新后立刻放行，不等满 280ms
+def slow_intl_capturer(rect, grabber=None):
+    elapsed_ms = (time.monotonic() - start_t['t']) * 1000.0
+    cur = make_frame(text_variant='new' if elapsed_ms >= 215.0 else 'old', tray_bright=255, bg_luma=32)
+    l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
+    return cur[t:t+h, l:l+w]
+
+session_probe.frame_capturer = slow_intl_capturer
+start_t['t'] = time.monotonic()
+ok2, code2, msg2 = session_probe._wait_after_click(
+    wait_ms=190,
+    clicked_currency='chaos',
+    before_thumb=before_thumb,
+    repaint_rect=repaint_rect,
+)
+elapsed_215 = (time.monotonic() - start_t['t']) * 1000.0
+assert ok2 is True and code2 is None, (ok2, code2, msg2)
+assert elapsed_215 >= 210.0, f'应顺延等到 215ms 国际服回包落地，实际 {elapsed_215:.1f}ms'
+assert elapsed_215 < 310.0, f'215ms 刷新后应及时放行，实际 {elapsed_215:.1f}ms'
+
+print('PY_REPAINT_PROBE_INTL_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pyRepaintProbe], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_REPAINT_PROBE_INTL_OK')
+
+  // 验证 Manager、Pinia Store 与 Tab 模板对 rollsPerSecond / avgRoundMs 速率统计的贯通
+  const emitted = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    onStatus: payload => emitted.push(payload)
+  })
+  manager.status = 'running'
+  manager.rollCommandSent = true
+  manager._handleWorkerEvent({ event: 'clicked', operations: 4, rollsPerSecond: 3.4, avgRoundMs: 294.1, currency: 'chaos', currencyName: '混沌石' })
+  assert.equal(manager.getStatus().rollsPerSecond, 3.4)
+  assert.equal(manager.getStatus().avgRoundMs, 294.1)
+
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  store.applyStatus(emitted.at(-1))
+  assert.equal(store.operations, 4)
+  assert.equal(store.rollsPerSecond, 3.4)
+  assert.equal(store.avgRoundMs, 294.1)
+
+  manager._handleWorkerEvent({ event: 'started', maxOperations: 100 })
+  assert.equal(manager.getStatus().rollsPerSecond, 0)
+  store.applyStatus(emitted.at(-1))
+  assert.equal(store.rollsPerSecond, 0)
+
+  const tabSrc = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.match(tabSrc, /store\.operations >= 2 && store\.rollsPerSecond > 0/)
+  assert.match(tabSrc, /store\.rollsPerSecond\.toFixed\(1\)\s*\}\}\s*次\/秒/)
+})

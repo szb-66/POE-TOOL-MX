@@ -14,7 +14,7 @@
             </el-tooltip>
             <el-tag :type="statusTagType">{{ statusLabel }}</el-tag>
             <el-tag v-if="store.running || store.operations > 0" size="small" effect="plain" type="info">
-              已操作 {{ store.operations }} / {{ store.maxOperations }} 次
+              已操作 {{ store.operations }} / {{ store.maxOperations }} 次<template v-if="store.operations >= 2 && store.rollsPerSecond > 0"> · {{ store.rollsPerSecond.toFixed(1) }} 次/秒</template>
             </el-tag>
           </div>
           <div class="module-action">

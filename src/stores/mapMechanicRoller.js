@@ -44,6 +44,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const workerWarming = ref(false)
   const operations = ref(0)
   const maxOperations = ref(config.value.maxOperations)
+  const rollsPerSecond = ref(0)
+  const avgRoundMs = ref(0)
   const lastStopCode = ref('')
   const lastStopReason = ref('')
   const lastError = ref('')
@@ -303,6 +305,16 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     }
     if (Number.isFinite(Number(payload.operations))) operations.value = Number(payload.operations)
     if (Number.isFinite(Number(payload.maxOperations))) maxOperations.value = Number(payload.maxOperations)
+    if (payload.rollsPerSecond !== undefined && Number.isFinite(Number(payload.rollsPerSecond))) {
+      rollsPerSecond.value = Number(payload.rollsPerSecond)
+    } else if (payload.event === 'starting' || payload.event === 'started') {
+      rollsPerSecond.value = 0
+    }
+    if (payload.avgRoundMs !== undefined && Number.isFinite(Number(payload.avgRoundMs))) {
+      avgRoundMs.value = Number(payload.avgRoundMs)
+    } else if (payload.event === 'starting' || payload.event === 'started') {
+      avgRoundMs.value = 0
+    }
     if (payload.lastStopCode !== undefined) lastStopCode.value = String(payload.lastStopCode || '')
     if (payload.lastStopReason !== undefined) lastStopReason.value = String(payload.lastStopReason || '')
     if (payload.lastError !== undefined) lastError.value = String(payload.lastError || '')
@@ -342,6 +354,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     workerWarming,
     operations,
     maxOperations,
+    rollsPerSecond,
+    avgRoundMs,
     lastStopCode,
     lastStopReason,
     lastError,

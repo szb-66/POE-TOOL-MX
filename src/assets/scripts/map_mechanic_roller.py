@@ -258,6 +258,18 @@ def _observation_signature(
     return digest
 
 
+def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
+    """提取卡片正文文字前景特征图（32×16），屏蔽暗背景粒子浮动与路过绿血条干扰。"""
+    if patch_bgr is None or patch_bgr.size == 0 or patch_bgr.ndim != 3:
+        return None
+    g = patch_bgr[:, :, 1].astype(np.int16)
+    r = patch_bgr[:, :, 2].astype(np.int16)
+    gray = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2GRAY)
+    green_bar = (g >= 85) & ((g - r) >= 18)
+    fg = np.where((gray >= 52) & (~green_bar), gray, 0).astype(np.uint8)
+    return cv2.resize(fg, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
 def _compute_tracking_roi(
     card_region: dict[str, int] | None,
     win_w: int,
@@ -271,12 +283,12 @@ def _compute_tracking_roi(
     card_w = max(1, int(card_region.get("width", 0)))
     card_h = max(1, int(card_region.get("height", 0)))
 
-    pad_x = max(180, int(card_w * 0.45))
-    pad_top = max(180, int(win_h * 0.16))
-    pad_bottom = max(240, int(win_h * 0.22))
+    pad_x = max(140, int(card_w * 0.36), int(win_w * 0.055))
+    pad_top = max(140, int(win_h * 0.11))
+    pad_bottom = max(185, int(win_h * 0.165))
 
-    rx1 = max(0, card_x - pad_x)
-    ry1 = max(0, card_y - pad_top)
+    rx1 = (max(0, card_x - pad_x) // 4) * 4
+    ry1 = (max(0, card_y - pad_top) // 4) * 4
     rx2 = min(win_w, card_x + card_w + pad_x)
     ry2 = min(win_h, card_y + card_h + pad_bottom)
     rw = rx2 - rx1
@@ -561,31 +573,32 @@ class MapMechanicRollerSession:
         bounds: dict[str, int],
         roi_offset: tuple[int, int],
     ) -> tuple[np.ndarray | None, dict[str, int] | None]:
+        """仅提取卡片纯黑正文盒内缩区的文字前景特征（严禁包含下方通货托盘与外部动态地面）。"""
         br = obs.get("bodyRegion")
         if not br or frame is None or frame.size == 0:
             return None, None
-        tray = obs.get("trayRegion")
-        x1 = int(br["x"])
-        y1 = int(br["y"])
-        x2 = x1 + int(br["width"])
-        y2 = y1 + int(br["height"])
-        if isinstance(tray, dict) and int(tray.get("width", 0)) > 0 and int(tray.get("height", 0)) > 0:
-            x1 = min(x1, int(tray["x"]))
-            x2 = max(x2, int(tray["x"]) + int(tray["width"]))
-            y2 = max(y2, int(tray["y"]) + int(tray["height"]))
+        bw = int(br.get("width", 0))
+        bh = int(br.get("height", 0))
+        if bw < 16 or bh < 12:
+            return None, None
+        inset_x = min(max(6, int(round(bw * 0.06))), max(0, (bw - 16) // 2))
+        inset_y = min(max(3, int(round(bh * 0.05))), max(0, (bh - 12) // 2))
+        x1 = int(br["x"]) + inset_x
+        y1 = int(br["y"]) + inset_y
+        x2 = int(br["x"]) + bw - inset_x
+        y2 = int(br["y"]) + bh - inset_y
         ox, oy = int(roi_offset[0]), int(roi_offset[1])
         fh, fw = frame.shape[:2]
         lx1 = max(0, x1 - ox)
         ly1 = max(0, y1 - oy)
         lx2 = min(fw, x2 - ox)
         ly2 = min(fh, y2 - oy)
-        if lx2 - lx1 < 16 or ly2 - ly1 < 16:
+        if lx2 - lx1 < 16 or ly2 - ly1 < 12:
             return None, None
         patch = frame[ly1:ly2, lx1:lx2]
-        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-        if int(gray.max()) - int(gray.min()) < 8:
+        thumb = _compute_body_repaint_thumb(patch)
+        if thumb is None:
             return None, None
-        thumb = cv2.resize(gray, (24, 12), interpolation=cv2.INTER_AREA).astype(np.float32)
         screen_rect = {
             "left": int(bounds["left"]) + ox + lx1,
             "top": int(bounds["top"]) + oy + ly1,
@@ -603,7 +616,7 @@ class MapMechanicRollerSession:
         repaint_rect: dict[str, int] | None,
         grabber=None,
     ) -> tuple[bool, str | None, str | None]:
-        """点击通货后自适应等待画面重绘，避免盲等固定 190~280ms。"""
+        """点击通货后仅盯正文文字前景自适应等待重绘，兼顾国服极速响应与国际服 RTT 顺延防空跑。"""
         max_sec = max(0.05, wait_ms / 1000.0)
         if (
             before_thumb is None
@@ -613,14 +626,18 @@ class MapMechanicRollerSession:
             return self._interruptible_sleep(max_sec)
 
         start_t = time.monotonic()
-        deadline = start_t + max_sec
-        min_wait_ms = 95 if clicked_currency == "wisdom" else 55
+        base_deadline = start_t + max_sec
+        ext_max_sec = min(0.320, (wait_ms + 90) / 1000.0) if wait_ms >= 150 else max_sec
+        deadline = base_deadline
+        min_wait_ms = 85 if clicked_currency == "wisdom" else 45
         base_sec = min(max_sec, min_wait_ms / 1000.0)
         slept_ok, s_code, s_msg = self._interruptible_sleep(base_sec)
         if not slept_ok:
             return False, s_code, s_msg
 
-        while time.monotonic() < deadline:
+        got_valid_probe = False
+        extended = False
+        while True:
             if self.stop_event.is_set():
                 return False, "user_stopped", "已手动停止"
             if self._user_moved_mouse():
@@ -636,18 +653,23 @@ class MapMechanicRollerSession:
                 and probe_patch.shape[0] == repaint_rect["height"]
                 and probe_patch.shape[1] == repaint_rect["width"]
             ):
-                cur_gray = cv2.cvtColor(probe_patch, cv2.COLOR_BGR2GRAY)
-                cur_thumb = cv2.resize(cur_gray, (24, 12), interpolation=cv2.INTER_AREA).astype(np.float32)
-                mean_diff = float(np.mean(np.abs(cur_thumb - before_thumb)))
-                if mean_diff >= 3.0:
-                    settle_sec = min(0.015, max(0.0, deadline - time.monotonic()))
-                    if settle_sec > 0:
-                        return self._interruptible_sleep(settle_sec)
-                    return True, None, None
+                got_valid_probe = True
+                cur_thumb = _compute_body_repaint_thumb(probe_patch)
+                if cur_thumb is not None:
+                    mean_diff = float(np.mean(np.abs(cur_thumb - before_thumb)))
+                    if mean_diff >= 2.5:
+                        return self._interruptible_sleep(0.012)
 
+            now = time.monotonic()
+            if now >= deadline:
+                if not extended and got_valid_probe and ext_max_sec > max_sec:
+                    extended = True
+                    deadline = start_t + ext_max_sec
+                else:
+                    break
             remaining = deadline - time.monotonic()
             if remaining > 0:
-                time.sleep(min(0.016, remaining))
+                time.sleep(min(0.013, remaining))
         return True, None, None
 
     def _rescan_tray_full_scale(
@@ -917,6 +939,21 @@ class MapMechanicRollerSession:
         auto_trigger_enabled = bool(self.preset.get("autoTriggerOnMatch", False))
         stop_code = "user_stopped"
         stop_reason = "已停止"
+        roll_started_at = time.monotonic()
+
+        def _speed_metrics() -> dict[str, float]:
+            elapsed_sec = max(0.0, time.monotonic() - roll_started_at)
+            if self.operations >= 2 and elapsed_sec >= 0.05:
+                rps = round(self.operations / elapsed_sec, 1)
+                avg_ms = round((elapsed_sec * 1000.0) / self.operations, 1)
+            else:
+                rps = 0.0
+                avg_ms = 0.0
+            return {
+                "rollsPerSecond": rps,
+                "avgRoundMs": avg_ms,
+                "elapsedMs": round(elapsed_sec * 1000.0, 1),
+            }
 
         try:
             with mss_capture_context() as grabber:
@@ -1093,6 +1130,7 @@ class MapMechanicRollerSession:
                         maxOperations=self.max_operations,
                         observation=last_observation,
                         decision=compact_decision,
+                        **_speed_metrics(),
                     )
 
                     if decision.get("stop"):
@@ -1130,7 +1168,7 @@ class MapMechanicRollerSession:
                         stop_reason = f"已达到最大操作次数上限（{self.max_operations} 次），已自动停止"
                         break
 
-                    # 点击前提取轻量正文+托盘缩略图用于自适应等待重绘
+                    # 点击前提取轻量正文文字前景特征用于自适应等待重绘（不包含托盘与外部地面）
                     before_thumb, repaint_rect = self._extract_repaint_probe(frame, obs, bounds, roi_offset)
 
                     # 计算屏幕物理坐标的通货点击中心 + 防 Tooltip 遮挡的安全停泊点
@@ -1172,6 +1210,7 @@ class MapMechanicRollerSession:
                         postMatchAction=is_post_match,
                         point={"x": click_abs_x, "y": click_abs_y},
                         parkPoint={"x": park_x, "y": park_y},
+                        **_speed_metrics(),
                     )
 
                     # 2b. 达标后收尾通货（富豪/瓦尔）单次点击语义：完成后刷新最终画面高亮坐标，必要时再安全自动点击 Body 开启
@@ -1321,6 +1360,7 @@ class MapMechanicRollerSession:
                                 postMatchAction=True,
                                 point={"x": fin_x, "y": fin_y},
                                 parkPoint={"x": fin_park_x, "y": fin_park_y},
+                                **_speed_metrics(),
                             )
                             done_vaal_reason = f"{done_reason.removesuffix('并停止')}，并已使用{fin_name}腐化后停止"
                             _finalize_post_match(
@@ -1375,6 +1415,7 @@ class MapMechanicRollerSession:
         if self.play_sound:
             play_windows_beep("ok" if stop_code == "matched" else "error")
 
+        final_speed = _speed_metrics()
         self.emit(
             "stopped",
             stopCode=stop_code,
@@ -1388,6 +1429,7 @@ class MapMechanicRollerSession:
             matchedScreenRegions=matched_screen_regions if stop_code == "matched" else [],
             autoTriggered=auto_triggered,
             triggeredPoint=triggered_point,
+            **final_speed,
         )
         return {
             "success": stop_code in ("matched", "user_stopped"),
@@ -1400,6 +1442,7 @@ class MapMechanicRollerSession:
             "matchedScreenRegions": matched_screen_regions if stop_code == "matched" else [],
             "autoTriggered": auto_triggered,
             "triggeredPoint": triggered_point,
+            **final_speed,
         }
 
 

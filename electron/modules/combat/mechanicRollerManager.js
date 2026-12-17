@@ -87,6 +87,8 @@ export class MapMechanicRollerManager {
     this.emergencyStopShortcut = ''
     this.operations = 0
     this.maxOperations = 100
+    this.rollsPerSecond = 0
+    this.avgRoundMs = 0
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
@@ -108,6 +110,8 @@ export class MapMechanicRollerManager {
       processId: isAlive(this.worker) ? this.worker.pid : null,
       operations: this.operations,
       maxOperations: this.maxOperations,
+      rollsPerSecond: this.rollsPerSecond,
+      avgRoundMs: this.avgRoundMs,
       lastStopCode: this.lastStopCode,
       lastStopReason: this.lastStopReason,
       lastError: this.lastError,
@@ -368,6 +372,8 @@ export class MapMechanicRollerManager {
       if (this.status === 'stopping' || !this.rollCommandSent) return
       this.status = 'running'
       this.operations = 0
+      this.rollsPerSecond = 0
+      this.avgRoundMs = 0
       if (Number.isFinite(Number(event.maxOperations))) this.maxOperations = Number(event.maxOperations)
       this.lastStopCode = ''
       this.lastStopReason = ''
@@ -377,6 +383,8 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'progress') {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
+      if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       if (event.observation) this.lastObservation = event.observation
       if (event.decision) this.lastDecision = event.decision
       this._emitStatus({ event: 'progress', message: event.message || '' })
@@ -384,6 +392,8 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'clicked') {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
+      if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       this._emitStatus({
         event: 'clicked',
         currency: event.currency || '',
@@ -408,6 +418,8 @@ export class MapMechanicRollerManager {
       this.rollCommandSent = false
       this.status = 'idle'
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
+      if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       this.lastStopCode = String(event.stopCode || '')
       this.lastStopReason = String(event.reason || '')
       if (event.observation) this.lastObservation = event.observation
@@ -513,6 +525,8 @@ export class MapMechanicRollerManager {
     this.suppressNextStopFeedback = false
     this.operations = 0
     this.maxOperations = pythonConfig.maxOperations
+    this.rollsPerSecond = 0
+    this.avgRoundMs = 0
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''

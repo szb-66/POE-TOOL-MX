@@ -750,31 +750,52 @@ def detect_currency_icons_in_tray(
     """在卡片下方通货托盘区域内检测全部可见通货图标及其精确坐标。"""
     if tray_bgr is None or tray_bgr.size == 0:
         return []
-    height, width = tray_bgr.shape[:2]
+    orig_height, orig_width = tray_bgr.shape[:2]
+    if orig_height < 20 or orig_width < 20:
+        return []
+
+    # 4K / 高分屏下将通货托盘等比缩放到 1080p 等效尺度匹配模板，首帧与稳态大幅提速并复用模板缓存
+    tray_scale = 1.0
+    work_tray_bgr = tray_bgr
+    work_frame_h = int(frame_height)
+    work_hint_icon_size = hint_icon_size
+    if frame_height > 1440:
+        tray_scale = 1080.0 / float(frame_height)
+        scaled_w = max(20, int(round(orig_width * tray_scale)))
+        scaled_h = max(20, int(round(orig_height * tray_scale)))
+        if scaled_w < orig_width and scaled_h < orig_height:
+            work_tray_bgr = cv2.resize(tray_bgr, (scaled_w, scaled_h), interpolation=cv2.INTER_AREA)
+            work_frame_h = max(1, int(round(frame_height * tray_scale)))
+            if hint_icon_size is not None:
+                work_hint_icon_size = max(16, int(round(float(hint_icon_size) * tray_scale)))
+        else:
+            tray_scale = 1.0
+
+    height, width = work_tray_bgr.shape[:2]
     if height < 20 or width < 20:
         return []
 
-    gray = cv2.cvtColor(tray_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gray = cv2.cvtColor(work_tray_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
     if float(gray.max() - gray.min()) < 10.0:
         return []
     gray_sq = gray * gray
-    bgr_f = tray_bgr.astype(np.float32)
-    has_occlusion, occlusion_mask = _detect_tray_green_bar_occlusion(tray_bgr, frame_height)
+    bgr_f = work_tray_bgr.astype(np.float32)
+    has_occlusion, occlusion_mask = _detect_tray_green_bar_occlusion(work_tray_bgr, work_frame_h)
     valid_img = np.float32(~occlusion_mask) if has_occlusion else None
 
     # PoE 地图交互卡片下方快捷通货图标高度约占画面高度的 0.032 ~ 0.039（1080p: ~34-40px, 4K: ~68-78px）
-    expected = max(20, int(round(frame_height * 0.0355)))
+    expected = max(20, int(round(work_frame_h * 0.0355)))
     min_size = max(18, int(round(expected * 0.76)))
     max_size = min(height - 1, max(min_size + 4, int(round(expected * 1.26))))
     if max_size < min_size:
         return []
 
     use_narrow_scale = (
-        hint_icon_size is not None
-        and min_size <= int(round(hint_icon_size)) <= max_size
+        work_hint_icon_size is not None
+        and min_size <= int(round(work_hint_icon_size)) <= max_size
     )
     if use_narrow_scale:
-        hint_sz = int(round(hint_icon_size))
+        hint_sz = int(round(work_hint_icon_size))
         coarse_sizes = [hint_sz]
         coarse_step = 1
     else:
@@ -928,7 +949,19 @@ def detect_currency_icons_in_tray(
         ]
 
     accepted.sort(key=lambda item: item["region"]["x"])
-    return accepted[:10]
+    accepted = accepted[:10]
+    if tray_scale < 0.999 and accepted:
+        inv_sx = orig_width / float(width)
+        inv_sy = orig_height / float(height)
+        for item in accepted:
+            ir = item["region"]
+            rx = max(0, min(orig_width - 1, int(round(ir["x"] * inv_sx))))
+            ry = max(0, min(orig_height - 1, int(round(ir["y"] * inv_sy))))
+            rw = max(1, min(orig_width - rx, int(round(ir["width"] * inv_sx))))
+            rh = max(1, min(orig_height - ry, int(round(ir["height"] * inv_sy))))
+            item["region"] = {"x": rx, "y": ry, "width": rw, "height": rh}
+            item["iconSize"] = max(1, int(round(item["iconSize"] * inv_sy)))
+    return accepted
 
 
 def _is_in_hud_exclusion(cx: float, cy: float, x2: float, width: int, height: int) -> bool:
@@ -1733,32 +1766,75 @@ def _extract_body_box(
         > 0
     )
 
-    # 检测正文下方的卡片底水平边框线 / 托盘顶边作为底界硬上限（排除左右纯黑的正文内细分隔线）
+    # 检测正文下方的卡片底水平边框线 / 托盘顶边作为底界硬上限（严禁把宽词缀行或内部分隔线误判为底边框）
     text_no_icon = body_text_union & (~icon_block_mask)
+    non_text_bright = ((max_ch >= 55) & (~body_text_union) & (~text_halo) & (~bar_dil)) | icon_block_mask
+    l_nt_bright = np.mean(non_text_bright[:, sl : sl + side_w], axis=1)
+    r_nt_bright = np.mean(non_text_bright[:, sr - side_w : sr], axis=1)
+    side_nt_bright_min = np.minimum(l_nt_bright, r_nt_bright)
+
+    tray_gap_min = max(12, int(round(img_h * 0.013)))
+    lookahead_h = tray_gap_min + max(18, int(round(img_h * 0.020)))
+    all_text_counts = np.count_nonzero(text_no_icon[st:sb, bot_inner_l:bot_inner_r], axis=1)
+    all_nt_bright = np.mean(non_text_bright[st:sb, bot_inner_l:bot_inner_r], axis=1)
+    all_dark_cov = np.mean(max_ch[st:sb, sl:sr] <= 38, axis=1)
+    all_side_nt_min = side_nt_bright_min[st:sb]
+    body_text_row_flag = (all_text_counts >= 3) & (all_nt_bright < 0.10) & (all_side_nt_min < 0.45)
+
+    def _has_body_text_below(cand_y: int) -> bool:
+        """若 cand_y 下方紧接着仍存在属于同一纯黑正文盒（非图标块）的有效词缀文字行，绝不可在此截断。"""
+        rel_start = (cand_y + 1) - st
+        rel_end = min(sb - st, rel_start + lookahead_h)
+        if rel_end <= rel_start:
+            return False
+        below_rel = np.flatnonzero(body_text_row_flag[rel_start:rel_end])
+        if below_rel.size < 3:
+            return False
+        first_below_rel = rel_start + int(below_rel[0])
+        last_below_rel = rel_start + int(below_rel[-1])
+        below_text_px = int(np.sum(all_text_counts[rel_start:rel_end][below_rel]))
+        # 检查该下方文本区邻域是否被 2D 实心图标块/密集非文本亮区主导（排除正文内偶发微小亮斑）
+        win_s = max(rel_start, first_below_rel - 4)
+        win_e = min(sb - st, last_below_rel + 12)
+        icon_core_px = int(np.count_nonzero(icon_block_mask[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
+        win_bar_ratio = float(np.mean(bar_dil[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
+        if icon_core_px >= max(60, int(round(below_text_px * 0.45))) and win_bar_ratio < 0.08:
+            return False
+        # 确认下方文本行位于同一纯黑正文盒内（文字间存在纯黑行底，或正文两侧保持暗底）
+        dark_support_rows = int(
+            np.count_nonzero((all_dark_cov[rel_start:win_e] >= 0.50) & (all_side_nt_min[rel_start:win_e] < 0.30))
+        )
+        return dark_support_rows >= 2 and below_text_px >= 24
+
+    min_border_run = max(30, int(round((sr - sl) * 0.55)))
     hard_sb_cap = sb
     seen_body_text_rows = 0
     for cand_y in range(st, sb):
         if (
             int(np.count_nonzero(text_no_icon[cand_y, bot_inner_l:bot_inner_r])) >= 4
-            and float(side_bright_min[cand_y]) < 0.45
+            and float(side_nt_bright_min[cand_y]) < 0.45
         ):
             seen_body_text_rows += 1
         if seen_body_text_rows < 6:
             continue
-        dark_cov_y = float(np.mean(max_ch[cand_y, sl:sr] <= 38))
-        is_bottom_border_line = (
-            (float(row_bright_cov[cand_y]) >= 0.72 and float(side_bright_min[cand_y]) >= 0.45)
-            or (float(side_bright_min[cand_y]) >= 0.65 and dark_cov_y < 0.55)
+        dark_cov_y = float(all_dark_cov[cand_y - st])
+        is_non_text_border = float(side_nt_bright_min[cand_y]) >= 0.55 and dark_cov_y < 0.55
+        is_continuous_h_border = (
+            float(row_bright_cov[cand_y]) >= 0.72
+            and float(side_bright_min[cand_y]) >= 0.45
+            and _row_max_true_run(bright_no_bar[cand_y, sl:sr]) >= min_border_run
         )
-        if is_bottom_border_line:
-            hard_sb_cap = min(hard_sb_cap, cand_y + 1)
-            break
+        if not (is_non_text_border or is_continuous_h_border):
+            continue
+        if _has_body_text_below(cand_y):
+            continue
+        hard_sb_cap = min(hard_sb_cap, cand_y + 1)
+        break
 
-    non_text_bright = ((max_ch >= 55) & (~body_text_union) & (~text_halo) & (~bar_dil)) | icon_block_mask
-    bot_text_counts = np.count_nonzero(text_no_icon[st:hard_sb_cap, bot_inner_l:bot_inner_r], axis=1)
-    bot_nt_bright = np.mean(non_text_bright[st:hard_sb_cap, bot_inner_l:bot_inner_r], axis=1)
-    bot_side_min = side_bright_min[st:hard_sb_cap]
-    bot_text_rows = np.flatnonzero((bot_text_counts >= 3) & (bot_nt_bright < 0.10) & (bot_side_min < 0.50))
+    bot_text_counts = all_text_counts[: hard_sb_cap - st]
+    bot_nt_bright = all_nt_bright[: hard_sb_cap - st]
+    bot_side_nt_min = all_side_nt_min[: hard_sb_cap - st]
+    bot_text_rows = np.flatnonzero((bot_text_counts >= 3) & (bot_nt_bright < 0.10) & (bot_side_nt_min < 0.45))
     if bot_text_rows.size > 0:
         # 先按行内小间隙（<=2px）聚成单行文本簇，丢弃尾部孤立 <=2px 杂线（如紧贴卡角的细噪点）
         row_clusters: list[list[int]] = []
@@ -1775,7 +1851,6 @@ def _extract_body_box(
         filtered_bot_rows = [r_off for c in row_clusters for r_off in c]
 
         # 将正文文本行按较大空白间隙分组；若尾段与正文隔开且具 2D 通货图标块/密集非文本亮块特征，判为托盘剔除
-        tray_gap_min = max(12, int(round(img_h * 0.013)))
         text_groups: list[list[int]] = []
         for off_i in filtered_bot_rows:
             if text_groups and off_i - text_groups[-1][-1] <= tray_gap_min:
@@ -1797,7 +1872,10 @@ def _extract_body_box(
             win_bar_ratio = float(np.mean(bar_dil[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
             is_tray_tail = (
                 (icon_bright_rows >= 8 and tail_nt_px >= max(120, tail_text_px * 2) and win_bar_ratio < 0.08)
-                or (icon_core_px >= 80 and win_bar_ratio < 0.08)
+                or (
+                    icon_core_px >= max(80, int(round(tail_text_px * 0.10)))
+                    and win_bar_ratio < 0.08
+                )
             )
             if is_tray_tail:
                 text_groups.pop()
@@ -2484,12 +2562,12 @@ def _fast_ocr_body_lines(
         except Exception:
             conf = 0.0
         if not cleaned or not math.isfinite(conf) or conf < min_confidence:
-            # 紧贴底边角、不跨越正文中心线且极矮（<= 8px）的边角杂斑直接忽略，避免无谓触发整卡 Det 回退
+            # 紧贴底边角、不跨越正文中心线且较矮（<= 1.1% H）的边角杂斑直接忽略，避免无谓触发整卡 Det 回退
             bh_cur, bw_cur = body_bgr.shape[:2]
             is_tiny_corner_noise = (
-                (y2 - y1) <= max(8, int(round(frame_height * 0.008)))
+                (y2 - y1) <= max(12, int(round(frame_height * 0.011)))
                 and y2 >= bh_cur - max(5, int(round(frame_height * 0.005)))
-                and (x1 > bw_cur * 0.62 or x2 < bw_cur * 0.38)
+                and (x1 > bw_cur * 0.60 or x2 < bw_cur * 0.40)
             )
             if is_tiny_corner_noise:
                 continue
@@ -2567,7 +2645,7 @@ def _count_red_status_line_bands(body_bgr: np.ndarray, frame_height: int) -> int
 
 
 def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
-    """检测正文盒内部守卫提示与正式词缀之间的金色/银色细横分隔线。"""
+    """检测正文盒内部守卫提示与正式词缀之间的金色/银色细横分隔线（兼容 1080p/2K/4K 分隔线厚度）。"""
     bh, bw = body_bgr.shape[:2]
     if bh < 24 or bw < 80:
         return None
@@ -2578,12 +2656,29 @@ def _find_body_divider_y(body_bgr: np.ndarray) -> int | None:
     not_blue = (b - r) < 25
     mask = np.uint8(bright_line & not_blue)
     row_cov = mask.mean(axis=1)
-    for y in range(max(10, int(bh * 0.10)), min(bh - 10, int(bh * 0.72))):
+    y = max(10, int(bh * 0.10))
+    y_end = min(bh - 10, int(bh * 0.72))
+    max_thick = max(6, int(round(bh * 0.03)))
+    while y < y_end:
         if row_cov[y] >= 0.45:
-            above = float(row_cov[max(0, y - 4) : max(1, y - 1)].mean())
-            below = float(row_cov[min(bh - 1, y + 2) : min(bh, y + 5)].mean())
-            if above < 0.25 and below < 0.25:
-                return int(y)
+            band_end = y
+            while band_end + 1 < y_end and row_cov[band_end + 1] >= 0.38:
+                band_end += 1
+            band_thick = band_end - y + 1
+            if band_thick <= max_thick:
+                gap = max(1, band_thick // 2)
+                win = max(3, band_thick + 2)
+                above_s = max(0, y - gap - win)
+                above_e = max(above_s + 1, y - gap)
+                below_s = min(bh - 1, band_end + 1 + gap)
+                below_e = min(bh, below_s + win)
+                above = float(row_cov[above_s:above_e].mean())
+                below = float(row_cov[below_s:below_e].mean())
+                if above < 0.25 and below < 0.25:
+                    return int((y + band_end) // 2)
+            y = band_end + 1
+        else:
+            y += 1
     return None
 
 
@@ -3131,20 +3226,37 @@ def analyze_mechanic_frame(
     icons_ms = (time.perf_counter() - t_icons) * 1000.0
 
     icon_keys = {item["key"] for item in icons}
-    divider_y = _find_body_divider_y(body_bgr)
+
+    # 高分屏（2K/4K 等 full_h > 1260）正文与标题统一等比归一化到 ~1150p 黄金尺度做分隔线检测、切行与批量 text_rec，
+    # 识别后再将行框坐标精确映射回原始物理像素坐标系，消除 4K 大图 Det+Rec 退化并保证绿框高亮严丝合缝。
+    orig_bh, orig_bw = body_bgr.shape[:2]
+    ocr_scale = 1.0
+    work_body_bgr = body_bgr
+    work_frame_h = full_h
+    if full_h > 1260 and orig_bh >= 24 and orig_bw >= 48:
+        cand_scale = 1150.0 / float(full_h)
+        scaled_bw = max(24, int(round(orig_bw * cand_scale)))
+        scaled_bh = max(12, int(round(orig_bh * cand_scale)))
+        if scaled_bw < orig_bw and scaled_bh < orig_bh:
+            ocr_scale = cand_scale
+            work_body_bgr = cv2.resize(body_bgr, (scaled_bw, scaled_bh), interpolation=cv2.INTER_AREA)
+            work_frame_h = max(1, int(round(full_h * ocr_scale)))
+    work_bh, work_bw = work_body_bgr.shape[:2]
+
+    divider_y = _find_body_divider_y(work_body_bgr)
 
     # 确定态零 OCR 快路径（仅在主洗词循环开启）：纯未鉴定卡与未腐化白卡无需正文 OCR
     skipped_body_ocr = False
     fast_unidentified = False
     fast_normal = False
     if fast_skip_body_ocr:
-        has_red_pixels = _has_red_status_pixels(body_bgr)
+        has_red_pixels = _has_red_status_pixels(work_body_bgr)
         has_roll_currency = bool(
             icon_keys & (_RARE_STRONG_CURRENCIES | _MAGIC_STRONG_CURRENCIES | _NORMAL_STRONG_CURRENCIES | {"scouring"})
         )
         if "wisdom" in icon_keys and not has_roll_currency and has_red_pixels:
             # 仅在确认为单红行（纯未鉴定、无第二行“已腐化”）时走零 OCR 快路径
-            if _count_red_status_line_bands(body_bgr, full_h) == 1:
+            if _count_red_status_line_bands(work_body_bgr, work_frame_h) == 1:
                 fast_unidentified = True
                 skipped_body_ocr = True
         elif bool(icon_keys & _NORMAL_STRONG_CURRENCIES) and "wisdom" not in icon_keys and not has_red_pixels:
@@ -3160,19 +3272,27 @@ def analyze_mechanic_frame(
     if not skipped_body_ocr or include_title_ocr:
         ocr_engine = engine if engine is not None else get_ocr_engine()
         if include_title_ocr:
-            title_ocr = _ocr_region_lines(ocr_engine, title_bgr, frame_height=full_h)
+            work_title_bgr = title_bgr
+            title_frame_h = full_h
+            if ocr_scale < 0.999 and title_bgr.shape[0] >= 12 and title_bgr.shape[1] >= 24:
+                tw_s = max(16, int(round(title_bgr.shape[1] * ocr_scale)))
+                th_s = max(8, int(round(title_bgr.shape[0] * ocr_scale)))
+                if tw_s < title_bgr.shape[1] and th_s < title_bgr.shape[0]:
+                    work_title_bgr = cv2.resize(title_bgr, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+                    title_frame_h = work_frame_h
+            title_ocr = _ocr_region_lines(ocr_engine, work_title_bgr, frame_height=title_frame_h)
         if not skipped_body_ocr:
-            has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(body_bgr)
+            has_bar_intrusion, bar_mask, blue_px = _detect_healthbar_intrusion(work_body_bgr)
             if has_bar_intrusion:
                 # 前置单次去血条后再跑主 OCR，彻底消除召唤流双倍整卡 OCR 耗时
-                clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
+                clean_body = _build_healthbar_suppressed_body(work_body_bgr, bar_mask)
                 clean_divider_y = _find_body_divider_y(clean_body)
                 if clean_divider_y is not None:
                     divider_y = clean_divider_y
                 body_ocr, used_fast_rec = _ocr_body_lines_adaptive(
                     ocr_engine,
                     clean_body,
-                    frame_height=full_h,
+                    frame_height=work_frame_h,
                     divider_y=divider_y,
                     color_source_bgr=clean_body,
                 )
@@ -3180,29 +3300,29 @@ def analyze_mechanic_frame(
                 total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
                 abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
                 if abnormally_low_ocr:
-                    raw_ocr = _ocr_region_lines(ocr_engine, body_bgr, frame_height=full_h)
+                    raw_ocr = _ocr_region_lines(ocr_engine, work_body_bgr, frame_height=work_frame_h)
                     body_ocr = _merge_ocr_lines(raw_ocr, body_ocr)
                 else:
                     body_ocr = _recheck_bar_damaged_lines(
                         ocr_engine,
-                        body_bgr,
+                        work_body_bgr,
                         bar_mask,
                         body_ocr,
-                        frame_height=full_h,
+                        frame_height=work_frame_h,
                     )
             else:
                 body_ocr, used_fast_rec = _ocr_body_lines_adaptive(
                     ocr_engine,
-                    body_bgr,
-                    frame_height=full_h,
+                    work_body_bgr,
+                    frame_height=work_frame_h,
                     divider_y=divider_y,
-                    color_source_bgr=body_bgr,
+                    color_source_bgr=work_body_bgr,
                 )
                 total_chars = sum(len(str(line.get("text") or "").strip()) for line in body_ocr)
                 abnormally_low_ocr = blue_px >= 400 and (len(body_ocr) == 0 or total_chars < max(6, blue_px // 260))
                 if abnormally_low_ocr and bool(np.any(bar_mask)):
-                    clean_body = _build_healthbar_suppressed_body(body_bgr, bar_mask)
-                    clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=full_h)
+                    clean_body = _build_healthbar_suppressed_body(work_body_bgr, bar_mask)
+                    clean_ocr = _ocr_region_lines(ocr_engine, clean_body, frame_height=work_frame_h)
                     body_ocr = _merge_ocr_lines(body_ocr, clean_ocr)
                     used_healthbar_suppression = True
     ocr_ms = (time.perf_counter() - t_ocr) * 1000.0
@@ -3220,24 +3340,37 @@ def analyze_mechanic_frame(
         guard_lines = classified["guardLines"]
         status_lines = classified["statusLines"]
         affix_lines = classified["affixLines"]
+        inv_bx = (orig_bw / float(work_bw)) if (ocr_scale < 0.999 and work_bw > 0) else 1.0
+        inv_by = (orig_bh / float(work_bh)) if (ocr_scale < 0.999 and work_bh > 0) else 1.0
         affix_line_items = []
         for item in classified.get("affixLineItems") or []:
             reg = item.get("region")
-            abs_reg = (
-                {
-                    "x": int(br["x"]) + int(reg["x"]),
-                    "y": int(br["y"]) + int(reg["y"]),
-                    "width": int(reg["width"]),
-                    "height": int(reg["height"]),
-                }
-                if isinstance(reg, dict)
-                else None
-            )
+            if isinstance(reg, dict):
+                if ocr_scale < 0.999:
+                    mx1 = max(0, min(orig_bw - 1, int(round(int(reg["x"]) * inv_bx))))
+                    my1 = max(0, min(orig_bh - 1, int(round(int(reg["y"]) * inv_by))))
+                    mx2 = max(mx1 + 1, min(orig_bw, int(round((int(reg["x"]) + int(reg["width"])) * inv_bx))))
+                    my2 = max(my1 + 1, min(orig_bh, int(round((int(reg["y"]) + int(reg["height"])) * inv_by))))
+                    abs_reg = {
+                        "x": int(br["x"]) + mx1,
+                        "y": int(br["y"]) + my1,
+                        "width": mx2 - mx1,
+                        "height": my2 - my1,
+                    }
+                else:
+                    abs_reg = {
+                        "x": int(br["x"]) + int(reg["x"]),
+                        "y": int(br["y"]) + int(reg["y"]),
+                        "width": int(reg["width"]),
+                        "height": int(reg["height"]),
+                    }
+            else:
+                abs_reg = None
             affix_line_items.append({"text": item["text"], "region": abs_reg})
         unidentified = classified["unidentified"]
         corrupted = classified["corrupted"]
 
-    if not unidentified and "wisdom" in icon_keys and _has_red_status_pixels(body_bgr):
+    if not unidentified and "wisdom" in icon_keys and _has_red_status_pixels(work_body_bgr):
         unidentified = True
 
     detected_language = detect_card_language(affix_lines)
