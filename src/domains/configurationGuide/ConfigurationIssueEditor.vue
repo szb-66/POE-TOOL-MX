@@ -395,7 +395,8 @@ async function previewInventoryGrid() {
       durationMs: 2800
     })
     if (!result?.success) {
-      ElMessage.warning(result?.error || '无法预览背包网格，请先完成框选')
+      const errorMessage = typeof result?.error === 'string' ? result.error : result?.error?.message
+      ElMessage.warning(errorMessage || '无法预览背包网格，请先完成框选')
     }
   } catch (error) {
     ElMessage.error(error?.message || '预览背包网格失败')

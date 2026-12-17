@@ -679,7 +679,7 @@ class MapMechanicRollerSession:
             max_keep = 20
             existing = sorted(
                 (p for p in out_dir.glob("*.jpg") if p.is_file()),
-                key=lambda p: p.stat().st_mtime,
+                key=lambda p: (p.stat().st_mtime_ns, p.name),
                 reverse=True,
             )
             for stale in existing[max_keep:]:

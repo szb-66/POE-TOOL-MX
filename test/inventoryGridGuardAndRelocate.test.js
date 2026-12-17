@@ -20,6 +20,8 @@ import {
 } from '../src/domains/configurationGuide/configurationFailures.js'
 import { suspectedInventoryGridIssue } from '../src/domains/configurationGuide/configurationIssues.js'
 import { createInventoryGridPreviewController } from '../electron/modules/window/inventoryGridPreviewOverlay.js'
+import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
+import { serverContext } from '../shared/serverMode.js'
 
 const mapTemplatePath = fileURLToPath(new URL('../src/assets/scripts/map_rolling_template.py', import.meta.url))
 
@@ -372,4 +374,13 @@ test('背包网格预览叠层严禁 forward:true、正确执行物理到 DIP �
   await new Promise(resolve => setTimeout(resolve, 1150))
   assert.equal(win2.closed, true)
   assert.equal(controller.getInventoryGridPreviewWindow(), null)
+})
+
+test('国服与国际服 IPC 策略均放行 preview-inventory-grid 与 close-inventory-grid-preview 通道', () => {
+  const cn = serverContext('cn')
+  const intl = serverContext('international')
+  assert.equal(serverChannelFailure(cn, 'preview-inventory-grid', false, [{}]), null)
+  assert.equal(serverChannelFailure(intl, 'preview-inventory-grid', false, [{}]), null)
+  assert.equal(serverChannelFailure(cn, 'close-inventory-grid-preview', false, []), null)
+  assert.equal(serverChannelFailure(intl, 'close-inventory-grid-preview', false, []), null)
 })

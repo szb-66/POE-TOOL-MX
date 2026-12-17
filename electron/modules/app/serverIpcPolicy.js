@@ -18,7 +18,7 @@ const READ_ONLY_CHANNELS = new Set([
   'stash-pickup-status', 'junfeng-status',
   'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
-  'screen-picker-region-select', 'coordinate-picker-cancel', 'capture-bag-template',
+  'screen-picker-region-select', 'coordinate-picker-cancel', 'preview-inventory-grid', 'capture-bag-template',
   'select-overlay-background', 'import-overlay-background', 'set-devtools-visible', 'get-devtools-visible', 'open-debug-overlay'
 ])
 

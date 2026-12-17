@@ -27,7 +27,6 @@ import { installServerIpcPolicy as _m2_installServerIpcPolicy } from '../electro
 import { fileURLToPath as _m2_fileURLToPath } from 'node:url'
 import { createEventLineParser as _m2_createEventLineParser, createTailBuffer as _m2_createTailBuffer } from '../electron/modules/python/pythonEventProcess.js'
 import { writeJsonFileSyncSafe as _m2_writeJsonFileSyncSafe } from '../electron/modules/watcher/tempJsonFile.js'
-import { evaluateMechanicWatchAreaGate as _m2_evaluateMechanicWatchAreaGate } from '../electron/modules/combat/mechanicRollerManager.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import { createSectionDescriptorRegistry as _m3_createSectionDescriptorRegistry } from '../src/domains/settings/configTransfer/descriptors.js'
@@ -308,7 +307,6 @@ function createHarness(t, controller = null, options = {}) {
     createEventLineParser: _m2_createEventLineParser,
     createTailBuffer: _m2_createTailBuffer,
     writeJsonFileSyncSafe: _m2_writeJsonFileSyncSafe,
-    evaluateMechanicWatchAreaGate: _m2_evaluateMechanicWatchAreaGate,
     ...combatConfig, normalizeAutomationTiming, pythonAutomationTiming,
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
     spawnOperationProcess: ({ pythonPath, scriptPath, args = [], fallbackSpawn }) => fallbackSpawn(pythonPath, [scriptPath, ...args]),
