@@ -619,3 +619,55 @@ test('25 项核心子功能在 electron/ 与 src/ 中全部具备真实埋点接
     .filter(id => !corpus.includes(`'${id}'`))
   assert.deepEqual(missing, [])
 })
+
+test('FeatureUsageService persistNow 先等待 ensureLoaded，避免启动写盘覆写历史计数', async () => {
+  let releaseRead
+  const readDeferred = new Promise(resolve => { releaseRead = resolve })
+  const writes = []
+  const fakeStore = {
+    read: async () => {
+      await readDeferred
+      return new Map([
+        ['2026-12-17|cn|price_check', {
+          usageDate: '2026-12-17',
+          serverMode: 'cn',
+          featureId: 'price_check',
+          totalCount: 4,
+          syncedCount: 2
+        }]
+      ])
+    },
+    write: async (entries) => {
+      writes.push(new Map([...entries.entries()].map(([k, v]) => [k, { ...v }])))
+    }
+  }
+
+  const service = new FeatureUsageService({
+    config: { baseUrl: 'https://api.poetool.cn' },
+    auth: { getSession: async () => ({ accessToken: 'tok' }), invalidate() {} },
+    runtimeMode: 'packaged',
+    stateStore: fakeStore,
+    getServerMode: () => 'cn',
+    now: () => Date.parse('2026-12-17T08:00:00.000Z'),
+    scheduler: createFakeScheduler(),
+    timers: createFakeScheduler()
+  })
+
+  service.start()
+  service.record({ featureId: 'price_check', count: 1 })
+  const persistTask = service.persistNow()
+  await flushMicrotasks()
+  assert.equal(writes.length, 0)
+
+  releaseRead()
+  assert.equal(await persistTask, true)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].get('2026-12-17|cn|price_check'), {
+    usageDate: '2026-12-17',
+    serverMode: 'cn',
+    featureId: 'price_check',
+    totalCount: 5,
+    syncedCount: 2
+  })
+  await service.stop()
+})

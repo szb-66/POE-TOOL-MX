@@ -411,12 +411,16 @@ class StashTabSelector:
 
     def preview(self) -> dict[str, Any]:
         try:
-            rows = self.recognize(self.capture())
-            target_rows = exact_target_rows(rows, self.target_name) if self.target_name else []
-            return result(True, mode="preview", rows=rows, targetName=self.target_name,
-                          targetMatchCount=len(target_rows), uniqueTargetMatch=len(target_rows) == 1)
+            image = self.capture()
         except SelectorSafetyError as error:
             return error.payload
+        try:
+            rows = self.recognize(image)
+        except Exception as error:
+            return fail("ocr-failed", f"仓库页文字识别失败：{error}")
+        target_rows = exact_target_rows(rows, self.target_name) if self.target_name else []
+        return result(True, mode="preview", rows=rows, targetName=self.target_name,
+                      targetMatchCount=len(target_rows), uniqueTargetMatch=len(target_rows) == 1)
 
     def scroll_to_top(self) -> dict[str, Any]:
         previous = None

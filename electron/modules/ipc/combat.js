@@ -16,6 +16,7 @@ import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shar
 import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
+import { shouldRecordMechanicOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
 import { MapMechanicRollerManager } from '../combat/mechanicRollerManager.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -374,7 +375,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         feedbackOverlay: mechanicFeedbackOverlay,
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
         onStatus: payload => {
-          if (payload?.event === 'error') {
+          if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
             try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
           }
           const mainWindow = window?.getMainWindow?.()
@@ -653,7 +654,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   ipcMain.handle('combat-mechanic-roll-probe', async (_event, payload) => {
     if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
     const result = await mechanicRollerManager.probe(payload)
-    if (result?.success === false && !result?.busy) {
+    if (result?.success === false && shouldRecordMechanicOcrFailure(result)) {
       try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
     }
     return result

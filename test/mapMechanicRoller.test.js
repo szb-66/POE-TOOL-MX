@@ -4764,3 +4764,89 @@ print('PY_REPAINT_PROBE_INTL_OK')
   assert.match(tabSrc, /store\.operations >= 2 && store\.rollsPerSecond > 0/)
   assert.match(tabSrc, /store\.rollsPerSecond\.toFixed\(1\)\s*\}\}\s*次\/秒/)
 })
+
+test('Python 侧玩法洗词精确区分 OCR_FAILED 与非 OCR 故障（focus_lost / 截屏异常）', () => {
+  const pyOcrErrorCheck = `
+import sys, threading
+import numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_roller as mmr
+
+bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
+dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
+preset = {'strategy': 'chaos', 'targetGroups': [], 'blacklist': []}
+
+# 1. probe 游戏未在前台 -> focus_lost，不带 OCR_FAILED
+focus_sess = mmr.MapMechanicRollerSession(
+    {'preset': preset, 'playSoundOnStop': False},
+    stop_event=threading.Event(),
+    engine=object(),
+    foreground_reader=lambda: (False, '', 'not-foreground', '', None),
+    poe2_checker=lambda: (False, ''),
+)
+focus_res = focus_sess.run_probe()
+assert focus_res['success'] is False and focus_res['stopCode'] == 'focus_lost'
+assert focus_res.get('errorCode') is None
+
+orig_analyze = mmr.analyze_mechanic_frame
+try:
+    def boom_ocr(*_args, **_kwargs):
+        raise RuntimeError('onnxruntime inference failed')
+    mmr.analyze_mechanic_frame = boom_ocr
+
+    # 2. probe OCR 识别异常 -> errorCode == OCR_FAILED
+    probe_ocr_sess = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        engine=object(),
+        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (500, 500),
+        frame_capturer=lambda rect, grabber=None: dummy,
+    )
+    probe_ocr_res = probe_ocr_sess.run_probe()
+    assert probe_ocr_res['success'] is False and probe_ocr_res.get('errorCode') == 'OCR_FAILED', probe_ocr_res
+
+    # 3. run_roll OCR 识别异常 -> emit error 带 errorCode == OCR_FAILED / stopCode == ocr_failed
+    roll_events = []
+    roll_ocr_sess = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: roll_events.append((ev, kw)),
+        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (500, 500),
+        frame_capturer=lambda rect, grabber=None: dummy,
+    )
+    roll_ocr_res = roll_ocr_sess.run_roll()
+    assert roll_ocr_res['stopCode'] == 'ocr_failed', roll_ocr_res
+    err_ev = next(kw for ev, kw in roll_events if ev == 'error')
+    assert err_ev.get('errorCode') == 'OCR_FAILED', err_ev
+
+    # 4. run_roll 非 OCR 异常（截屏异常） -> emit error 带 errorCode == RUNTIME_ERROR
+    runtime_events = []
+    def boom_capture(_rect, grabber=None):
+        raise OSError('mss grab failed')
+    roll_cap_sess = mmr.MapMechanicRollerSession(
+        {'preset': preset, 'playSoundOnStop': False},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda ev, **kw: runtime_events.append((ev, kw)),
+        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (500, 500),
+        frame_capturer=boom_capture,
+    )
+    roll_cap_res = roll_cap_sess.run_roll()
+    assert roll_cap_res['stopCode'] == 'runtime_error', roll_cap_res
+    cap_err_ev = next(kw for ev, kw in runtime_events if ev == 'error')
+    assert cap_err_ev.get('errorCode') == 'RUNTIME_ERROR', cap_err_ev
+finally:
+    mmr.analyze_mechanic_frame = orig_analyze
+
+print('PY_MECHANIC_OCR_ERROR_CLASSIFY_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pyOcrErrorCheck], { encoding: 'utf8', timeout: 30000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MECHANIC_OCR_ERROR_CLASSIFY_OK')
+})

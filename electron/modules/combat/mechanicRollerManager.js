@@ -307,12 +307,12 @@ export class MapMechanicRollerManager {
     })
     child.on('error', error => {
       clearTimeout(readyTimer)
-      this._handleWorkerExit(child, -1, error?.message || '玩法洗词进程启动失败')
+      this._handleWorkerExit(child, -1, error?.message || '玩法洗词进程启动失败', String(error?.code || ''))
     })
     child.on('close', code => {
       clearTimeout(readyTimer)
       parseOutput.flush()
-      this._handleWorkerExit(child, code, '')
+      this._handleWorkerExit(child, code, '', '')
     })
 
     try {
@@ -411,7 +411,12 @@ export class MapMechanicRollerManager {
     }
     if (kind === 'error') {
       this.lastError = String(event.error || '玩法洗词执行错误')
-      this._emitStatus({ event: 'error', error: this.lastError })
+      this._emitStatus({
+        event: 'error',
+        error: this.lastError,
+        errorCode: String(event.errorCode || ''),
+        stopCode: String(event.stopCode || '')
+      })
       return
     }
     if (kind === 'stopped') {
@@ -435,7 +440,7 @@ export class MapMechanicRollerManager {
     }
   }
 
-  _handleWorkerExit(child, code, errorMessage) {
+  _handleWorkerExit(child, code, errorMessage, errorCode = '') {
     if (this.worker === child) this.worker = null
     const wasReady = this.workerReady
     const wasWarming = this.workerWarming
@@ -445,12 +450,18 @@ export class MapMechanicRollerManager {
     this.rollCommandSent = false
 
     if (!wasReady && rejectReady) {
-      rejectReady(new Error(errorMessage || `玩法洗词工作进程异常退出（code=${code}）`))
+      const readyError = new Error(errorMessage || `玩法洗词工作进程异常退出（code=${code}）`)
+      if (errorCode) readyError.code = errorCode
+      rejectReady(readyError)
     }
 
     for (const [reqId, waiter] of this.pendingProbes.entries()) {
       clearTimeout(waiter.timer)
-      waiter.resolve({ success: false, error: errorMessage || '工作进程已退出' })
+      waiter.resolve({
+        success: false,
+        errorCode: errorCode || 'WORKER_EXITED',
+        error: errorMessage || '工作进程已退出'
+      })
       this.pendingProbes.delete(reqId)
     }
 
@@ -566,9 +577,10 @@ export class MapMechanicRollerManager {
       this.lastError = error.message || '启动玩法洗词失败'
       this.lastStopCode = 'start_failed'
       this.lastStopReason = this.lastError
+      const errorCode = String(error?.code || 'START_FAILED')
       this._releaseLock()
-      this._emitStatus({ event: 'error', error: this.lastError })
-      return { success: false, error: this.lastError }
+      this._emitStatus({ event: 'error', error: this.lastError, errorCode, stopCode: 'start_failed' })
+      return { success: false, error: this.lastError, errorCode }
     }
   }
 
@@ -588,6 +600,8 @@ export class MapMechanicRollerManager {
         return {
           success: false,
           busy: this.status !== 'idle',
+          cancelled: true,
+          errorCode: 'CANCELLED',
           error: this.status === 'stopping' ? '玩法洗词正在停止中，已取消本次识别' : '玩法洗词状态已变更，已取消本次识别'
         }
       }
@@ -595,7 +609,7 @@ export class MapMechanicRollerManager {
       return await new Promise(resolve => {
         const timer = setTimeout(() => {
           this.pendingProbes.delete(requestId)
-          resolve({ success: false, error: '单次识别超时' })
+          resolve({ success: false, errorCode: 'OCR_TIMEOUT', error: '单次识别超时' })
         }, PROBE_TIMEOUT_MS)
         timer.unref?.()
         this.pendingProbes.set(requestId, { resolve, timer })
@@ -608,11 +622,15 @@ export class MapMechanicRollerManager {
         } catch (writeErr) {
           clearTimeout(timer)
           this.pendingProbes.delete(requestId)
-          resolve({ success: false, error: writeErr.message })
+          resolve({ success: false, errorCode: 'WORKER_WRITE_FAILED', error: writeErr.message })
         }
       })
     } catch (error) {
-      return { success: false, error: error.message || '单次识别失败' }
+      return {
+        success: false,
+        errorCode: String(error?.code || 'START_FAILED'),
+        error: error.message || '单次识别失败'
+      }
     }
   }
 

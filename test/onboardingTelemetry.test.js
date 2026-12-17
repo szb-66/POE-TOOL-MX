@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { createServer } from 'node:http'
 import {
   ALLOWED_ONBOARDING_DISPLAY_MODES,
@@ -24,6 +26,12 @@ import {
   OnboardingTelemetryStateStore,
   onboardingRetentionCutoffDate
 } from '../electron/modules/onboardingTelemetry/service.js'
+import {
+  shouldRecordMechanicOcrFailure,
+  shouldRecordStashTabOcrFailure
+} from '../electron/modules/onboardingTelemetry/ocrFailure.js'
+import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
+import { createDefaultMechanicRollerConfig } from '../shared/mapMechanicRoller.js'
 import { FeatureUsageService } from '../electron/modules/featureUsage/service.js'
 import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
@@ -110,6 +118,8 @@ test('onboardingTelemetryCatalog 严格对齐协议枚举与显示模式/物理�
   assert.equal(normalizeOnboardingDisplayMode('bad'), 'unknown')
 
   assert.equal(normalizeScreenResolution('3840x2160'), '3840x2160')
+  assert.equal(normalizeScreenResolution('800x600'), '800x600')
+  assert.equal(normalizeScreenResolution('99x99'), '')
   assert.equal(normalizeScreenResolution('bad-res'), '')
   assert.equal(normalizeOnboardingGameLanguage('zh-CN'), 'zh-CN')
   assert.equal(normalizeOnboardingGameLanguage('zh-Hans'), 'zh-Hans')
@@ -658,4 +668,287 @@ test('关键埋点集成：PriceCheckService 错误分类、WindowActivationServ
     }
   }), true)
   assert.deepEqual(calls, [{ event: 'onboarding_completed' }])
+})
+
+test('P1-1：detectAdministrator 返回 null 或部分字段缺失时不阻断 env 上报，后续补齐自动补报', async t => {
+  const dir = await makeTempDir(t, 'poe-onboarding-env-partial-')
+  const config = { baseUrl: 'https://telemetry.example.test' }
+  const sentBodies = []
+  let adminValue = null
+  const auth = {
+    getSession: async () => ({ uid: 'install-env-partial', accessToken: 'token-env' }),
+    invalidate() {}
+  }
+
+  const service = new OnboardingTelemetryService({
+    config,
+    auth,
+    clientVersion: '2.4.3',
+    runtimeMode: 'packaged',
+    userDataPath: dir,
+    envProvider: async () => ({
+      screen_resolution: '2560x1440',
+      game_language: 'zh-CN',
+      is_admin: adminValue,
+      display_mode: 'unknown'
+    }),
+    fetchImpl: async (_url, options) => {
+      sentBodies.push(JSON.parse(options.body))
+      return { ok: true, status: 200 }
+    },
+    now: () => Date.parse('2026-12-17T08:00:00.000Z'),
+    scheduler: createFakeScheduler(),
+    timers: createFakeScheduler()
+  })
+
+  // is_admin 为 null 时仍正常上报 screen_resolution、game_language 与 is_admin: null
+  assert.equal(await service.flush(), true)
+  assert.equal(sentBodies.length, 1)
+  assert.deepEqual(sentBodies[0].env, {
+    screen_resolution: '2560x1440',
+    game_language: 'zh-CN',
+    is_admin: null,
+    display_mode: 'unknown'
+  })
+
+  // 同日未变化不重报
+  assert.equal(await service.flush(), false)
+  assert.equal(sentBodies.length, 1)
+
+  // 后续获得真实 is_admin 布尔值时签名变化自动补报
+  adminValue = true
+  assert.equal(await service.flush(), true)
+  assert.equal(sentBodies.length, 2)
+  assert.deepEqual(sentBodies[1].env, {
+    screen_resolution: '2560x1440',
+    game_language: 'zh-CN',
+    is_admin: true,
+    display_mode: 'unknown'
+  })
+
+  // 仅有单一有效字段（如仅 game_language）时也允许上报并省略空字段
+  const partialBodies = []
+  const singleFieldService = new OnboardingTelemetryService({
+    config,
+    auth,
+    clientVersion: '2.4.3',
+    runtimeMode: 'packaged',
+    envProvider: async () => ({
+      screen_resolution: '',
+      game_language: 'en',
+      is_admin: null,
+      display_mode: 'unknown'
+    }),
+    fetchImpl: async (_url, options) => {
+      partialBodies.push(JSON.parse(options.body))
+      return { ok: true, status: 200 }
+    },
+    now: () => Date.parse('2026-12-17T08:10:00.000Z'),
+    scheduler: createFakeScheduler(),
+    timers: createFakeScheduler()
+  })
+  assert.equal(await singleFieldService.flush(), true)
+  assert.equal(partialBodies.length, 1)
+  assert.deepEqual(partialBodies[0].env, {
+    game_language: 'en',
+    is_admin: null,
+    display_mode: 'unknown'
+  })
+  assert.equal('screen_resolution' in partialBodies[0].env, false)
+})
+
+test('P1-7：persistNow 必须先等待 ensureLoaded，消除启动初期写盘覆写磁盘历史状态的竞态', async () => {
+  let releaseRead
+  const readDeferred = new Promise(resolve => { releaseRead = resolve })
+  const writes = []
+  const fakeStore = {
+    read: async () => {
+      await readDeferred
+      return {
+        milestones: new Map([
+          ['game_detected', { event: 'game_detected', occurredAt: '2026-12-16T01:00:00.000Z', synced: true }]
+        ]),
+        errors: new Map([
+          ['2026-12-17|RATE_LIMITED', { date: '2026-12-17', code: 'RATE_LIMITED', count: 2, syncedCount: 1 }]
+        ]),
+        env: {
+          current: {
+            screen_resolution: '2560x1440',
+            game_language: 'zh-CN',
+            is_admin: true,
+            display_mode: 'borderless'
+          },
+          lastReportedDate: '2026-12-17',
+          lastReportedSignature: '2.4.3|2560x1440|zh-CN|true|borderless'
+        }
+      }
+    },
+    write: async (snapshot) => {
+      writes.push({
+        milestones: new Map([...snapshot.milestones.entries()].map(([k, v]) => [k, { ...v }])),
+        errors: new Map([...snapshot.errors.entries()].map(([k, v]) => [k, { ...v }])),
+        env: structuredClone(snapshot.env)
+      })
+    }
+  }
+
+  const sentBodies = []
+  const service = new OnboardingTelemetryService({
+    config: { baseUrl: 'https://telemetry.example.test' },
+    auth: { getSession: async () => ({ uid: 'install-race', accessToken: 'tok-race' }), invalidate() {} },
+    clientVersion: '2.4.3',
+    runtimeMode: 'packaged',
+    stateStore: fakeStore,
+    fetchImpl: async (_url, options) => {
+      sentBodies.push(JSON.parse(options.body))
+      return { ok: true, status: 200 }
+    },
+    now: () => Date.parse('2026-12-17T08:00:00.000Z'),
+    scheduler: createFakeScheduler(),
+    timers: createFakeScheduler()
+  })
+
+  service.start()
+  // 磁盘尚未读完前触发里程碑与错误，并提前触发 persistNow（模拟定时写盘先于慢盘读完成）
+  service.recordMilestone('game_detected')
+  service.recordError('RATE_LIMITED')
+  service.recordError('SHORTCUT_FAILED')
+  const persistTask = service.persistNow()
+  await flushMicrotasks()
+
+  // 读盘完成前绝不能写入覆盖磁盘
+  assert.equal(writes.length, 0)
+
+  releaseRead()
+  assert.equal(await persistTask, true)
+  assert.equal(writes.length, 1)
+
+  // 磁盘历史 synced: true 完整保留，旧错误与新错误正确累加，历史 env 签名未丢失
+  assert.equal(writes[0].milestones.get('game_detected')?.synced, true)
+  assert.equal(writes[0].milestones.get('game_detected')?.occurredAt, '2026-12-16T01:00:00.000Z')
+  assert.deepEqual(writes[0].errors.get('2026-12-17|RATE_LIMITED'), {
+    date: '2026-12-17',
+    code: 'RATE_LIMITED',
+    count: 3,
+    syncedCount: 1
+  })
+  assert.deepEqual(writes[0].errors.get('2026-12-17|SHORTCUT_FAILED'), {
+    date: '2026-12-17',
+    code: 'SHORTCUT_FAILED',
+    count: 1,
+    syncedCount: 0
+  })
+  assert.equal(writes[0].env.lastReportedDate, '2026-12-17')
+  assert.equal(writes[0].env.lastReportedSignature, '2.4.3|2560x1440|zh-CN|true|borderless')
+
+  // 后续 flush 不会重复上报已同步的 game_detected 里程碑，也不会重报未变化的 env
+  assert.equal(await service.flush(), true)
+  assert.equal(sentBodies.length, 1)
+  assert.deepEqual(sentBodies[0].milestones, [])
+  assert.equal('env' in sentBodies[0], false)
+  assert.deepEqual(sentBodies[0].errors, [
+    { date: '2026-12-17', code: 'RATE_LIMITED', count: 3 },
+    { date: '2026-12-17', code: 'SHORTCUT_FAILED', count: 1 }
+  ])
+  await service.stop()
+})
+
+test('P1-6：combat 与 stashTabs 的 OCR_FAILED 埋点收窄，排除启动/环境/取消/杀软提权拦截', async () => {
+  // 1. 玩法洗词判定规则
+  assert.equal(shouldRecordMechanicOcrFailure({ event: 'error', errorCode: 'OCR_FAILED', stopCode: 'ocr_failed' }), true)
+  assert.equal(shouldRecordMechanicOcrFailure({ success: false, errorCode: 'OCR_TIMEOUT' }), true)
+  assert.equal(shouldRecordMechanicOcrFailure({ event: 'error', errorCode: 'ELEVATION_BLOCKED_BY_AV', stopCode: 'start_failed' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ event: 'error', errorCode: 'START_FAILED', stopCode: 'start_failed' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ event: 'error', errorCode: 'RUNTIME_ERROR', stopCode: 'runtime_error' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ event: 'error', error: '自动洗词已在运行中' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ success: false, stopCode: 'focus_lost', error: '游戏不在前台' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ success: false, stopCode: 'poe2_blocked', error: 'PoE2' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ success: false, busy: true, errorCode: 'OCR_FAILED' }), false)
+  assert.equal(shouldRecordMechanicOcrFailure({ success: false, cancelled: true, errorCode: 'CANCELLED' }), false)
+
+  // 2. 仓库页预览判定规则
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'ocr-failed', reason: 'OCR 异常' }), true)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'OCR_FAILED' }), true)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'game-not-foreground' }), false)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'display-environment-changed' }), false)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'dpi-environment-changed' }), false)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'selector-startup-failed' }), false)
+  assert.equal(shouldRecordStashTabOcrFailure({ success: false, code: 'ELEVATION_BLOCKED_BY_AV' }), false)
+  assert.equal(shouldRecordStashTabOcrFailure(Object.assign(new Error('av blocked'), { code: 'ELEVATION_BLOCKED_BY_AV' })), false)
+  assert.equal(shouldRecordStashTabOcrFailure(new Error('未找到具备 rapidocr 的 Python 3')), false)
+
+  // 3. MapMechanicRollerManager 透传 ELEVATION_BLOCKED_BY_AV（同步 start 失败与异步 probe 失败均不得误记为 OCR_FAILED）
+  const emittedStatuses = []
+  const syncBlockedManager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    resolveScriptPath: () => 'map_mechanic_roller.py',
+    onStatus: payload => emittedStatuses.push(payload),
+    spawnOperation: () => {
+      throw Object.assign(new Error('被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' })
+    }
+  })
+
+  const startRes = await syncBlockedManager.start({
+    config: createDefaultMechanicRollerConfig('cn')
+  })
+  assert.equal(startRes.success, false)
+  assert.equal(startRes.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+  const startErrStatus = emittedStatuses.find(item => item.event === 'error')
+  assert.equal(startErrStatus?.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+  assert.equal(shouldRecordMechanicOcrFailure(startErrStatus), false)
+
+  const asyncBlockedManager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    resolveScriptPath: () => 'map_mechanic_roller.py',
+    spawnOperation: () => {
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.killed = false
+      child.exitCode = null
+      child.kill = () => { child.killed = true; return true }
+      setImmediate(() => {
+        child.exitCode = 1
+        child.emit('error', Object.assign(new Error('被杀软拦截'), { code: 'ELEVATION_BLOCKED_BY_AV' }))
+      })
+      return child
+    }
+  })
+
+  const probeRes = await asyncBlockedManager.probe({ preset: {} })
+  assert.equal(probeRes.success, false)
+  assert.equal(probeRes.errorCode, 'ELEVATION_BLOCKED_BY_AV')
+  assert.equal(shouldRecordMechanicOcrFailure(probeRes), false)
+
+  // 4. MapMechanicRollerManager 透传 worker 发出的真实 OCR_FAILED（应记录 OCR_FAILED）
+  const ocrStatuses = []
+  let activeChild = null
+  const ocrManager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    resolveScriptPath: () => 'map_mechanic_roller.py',
+    onStatus: payload => ocrStatuses.push(payload),
+    spawnOperation: () => {
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.killed = false
+      child.exitCode = null
+      child.kill = () => { child.killed = true; child.exitCode = 0; return true }
+      activeChild = child
+      setImmediate(() => {
+        child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      })
+      return child
+    }
+  })
+
+  await ocrManager.ensureWorker()
+  activeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'error', stopCode: 'ocr_failed', errorCode: 'OCR_FAILED', error: 'RapidOCR 推理失败' })}\n`)
+  await flushMicrotasks()
+  const ocrErrStatus = ocrStatuses.find(item => item.event === 'error')
+  assert.equal(ocrErrStatus?.errorCode, 'OCR_FAILED')
+  assert.equal(shouldRecordMechanicOcrFailure(ocrErrStatus), true)
+  await ocrManager.cleanup()
 })

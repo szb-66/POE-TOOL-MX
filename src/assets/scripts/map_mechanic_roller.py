@@ -362,6 +362,10 @@ def _to_screen_regions(
     return out
 
 
+class MechanicOcrError(RuntimeError):
+    """OCR 引擎初始化或卡片文字识别阶段抛出的异常。"""
+
+
 def _call_analyze_frame(
     frame: np.ndarray,
     *,
@@ -386,7 +390,12 @@ def _call_analyze_frame(
             hint_icon_size=hint_icon_size,
         )
     except TypeError:
-        return analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
+        try:
+            return analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
+        except Exception as error:
+            raise MechanicOcrError(f"文字识别失败：{error}") from error
+    except Exception as error:
+        raise MechanicOcrError(f"文字识别失败：{error}") from error
 
 
 def _compact_decision_for_event(decision: dict[str, Any]) -> dict[str, Any]:
@@ -893,11 +902,14 @@ class MapMechanicRollerSession:
         with mss_capture_context() as grabber:
             frame = self._capture_window_frame(bounds, grabber=grabber)
 
-        engine = self.engine if self.engine is not None else get_ocr_engine()
-        obs = analyze_mechanic_frame(frame, anchor=anchor, engine=engine)
-        if not obs.get("found") and anchor is not None:
-            # 局部锚点未命中时回退一次全画面搜索，方便用户测试
-            obs = analyze_mechanic_frame(frame, anchor=None, engine=engine)
+        try:
+            engine = self.engine if self.engine is not None else get_ocr_engine()
+            obs = _call_analyze_frame(frame, anchor=anchor, engine=engine)
+            if not obs.get("found") and anchor is not None:
+                # 局部锚点未命中时回退一次全画面搜索，方便用户测试
+                obs = _call_analyze_frame(frame, anchor=None, engine=engine)
+        except Exception as error:
+            return {"success": False, "errorCode": "OCR_FAILED", "error": str(error) or "文字识别失败"}
         decision = decide_next_action(obs, self.preset)
         compact = _compact_observation_for_event(obs)
         return {
@@ -920,7 +932,7 @@ class MapMechanicRollerSession:
             anchor = (start_cursor[0] - int(bounds["left"]), start_cursor[1] - int(bounds["top"]))
 
         self.emit("started", maxOperations=self.max_operations, strategy=self.preset.get("strategy", "chaos"))
-        engine = self.engine if self.engine is not None else get_ocr_engine()
+        engine = self.engine
 
         not_found_streak = 0
         missing_currency_streak = 0
@@ -956,6 +968,11 @@ class MapMechanicRollerSession:
             }
 
         try:
+            if engine is None:
+                try:
+                    engine = get_ocr_engine()
+                except Exception as error:
+                    raise MechanicOcrError(f"OCR 引擎初始化失败：{error}") from error
             with mss_capture_context() as grabber:
                 while not self.stop_event.is_set():
                     if self._user_moved_mouse():
@@ -1407,10 +1424,26 @@ class MapMechanicRollerSession:
                     if not slept_ok:
                         stop_code, stop_reason = s_code or "user_stopped", s_msg or "已停止"
                         break
+        except MechanicOcrError as error:
+            stop_code = "ocr_failed"
+            stop_reason = f"自动洗词异常：{error}"
+            self.emit(
+                "error",
+                error=stop_reason,
+                stopCode=stop_code,
+                errorCode="OCR_FAILED",
+                operations=self.operations,
+            )
         except Exception as error:
             stop_code = "runtime_error"
             stop_reason = f"自动洗词异常：{error}"
-            self.emit("error", error=stop_reason, stopCode=stop_code, operations=self.operations)
+            self.emit(
+                "error",
+                error=stop_reason,
+                stopCode=stop_code,
+                errorCode="RUNTIME_ERROR",
+                operations=self.operations,
+            )
 
         if self.play_sound:
             play_windows_beep("ok" if stop_code == "matched" else "error")

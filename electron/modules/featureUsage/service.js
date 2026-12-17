@@ -393,7 +393,14 @@ export class FeatureUsageService {
     }
     if (!this.stateDirty) return this.persistPromise || Promise.resolve(false)
     const run = async () => {
+      if (!this.loaded) {
+        await this.ensureLoaded()
+      }
       while (this.stateDirty) {
+        if (this.persistTimer !== null) {
+          this.timers.clearTimeout(this.persistTimer)
+          this.persistTimer = null
+        }
         this.stateDirty = false
         try {
           await this.stateStore.write(this.entries)

@@ -37,7 +37,7 @@ export const ALLOWED_ONBOARDING_DISPLAY_MODES = new Set(ONBOARDING_DISPLAY_MODES
 
 export const MAX_DAILY_ONBOARDING_ERROR_COUNT = 100_000
 
-const RESOLUTION_PATTERN = /^\d{2,5}x\d{2,5}$/
+const RESOLUTION_PATTERN = /^\d{3,5}x\d{3,5}$/
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{2,8}){0,2}$/
 
 export function isValidOnboardingMilestoneEvent(event) {

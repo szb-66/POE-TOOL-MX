@@ -135,18 +135,34 @@ function sanitizeStoredEnvSnapshot(raw) {
   }
 }
 
-function isCompleteEnvSnapshot(env) {
+function hasReportableEnvSnapshot(env) {
+  if (!env || typeof env !== 'object') return false
   return Boolean(
-    env &&
-    normalizeScreenResolution(env.screen_resolution) &&
-    normalizeOnboardingGameLanguage(env.game_language) &&
-    typeof env.is_admin === 'boolean' &&
-    ALLOWED_ONBOARDING_DISPLAY_MODES.has(env.display_mode)
+    normalizeScreenResolution(env.screen_resolution) ||
+    normalizeOnboardingGameLanguage(env.game_language) ||
+    typeof env.is_admin === 'boolean' ||
+    (ALLOWED_ONBOARDING_DISPLAY_MODES.has(env.display_mode) && env.display_mode !== 'unknown')
   )
 }
 
+function buildEnvPayload(env) {
+  const payload = {
+    display_mode: ALLOWED_ONBOARDING_DISPLAY_MODES.has(env?.display_mode) ? env.display_mode : 'unknown'
+  }
+  const screenResolution = normalizeScreenResolution(env?.screen_resolution)
+  if (screenResolution) payload.screen_resolution = screenResolution
+  const gameLanguage = normalizeOnboardingGameLanguage(env?.game_language)
+  if (gameLanguage) payload.game_language = gameLanguage
+  payload.is_admin = typeof env?.is_admin === 'boolean' ? env.is_admin : null
+  return payload
+}
+
 function computeEnvSignature(clientVersion, env) {
-  return `${String(clientVersion || '')}|${env.screen_resolution}|${env.game_language}|${String(env.is_admin)}|${env.display_mode}`
+  const screenResolution = normalizeScreenResolution(env?.screen_resolution)
+  const gameLanguage = normalizeOnboardingGameLanguage(env?.game_language)
+  const adminPart = typeof env?.is_admin === 'boolean' ? String(env.is_admin) : 'unknown'
+  const displayMode = ALLOWED_ONBOARDING_DISPLAY_MODES.has(env?.display_mode) ? env.display_mode : 'unknown'
+  return `${String(clientVersion || '')}|${screenResolution}|${gameLanguage}|${adminPart}|${displayMode}`
 }
 
 export function onboardingRetentionCutoffDate(now = Date.now(), retentionDays = DEFAULT_RETENTION_DAYS) {
@@ -576,7 +592,7 @@ export class OnboardingTelemetryService {
   }
 
   shouldSendEnv(today = beijingDate(this.now())) {
-    if (!isCompleteEnvSnapshot(this.envCurrent)) return false
+    if (!hasReportableEnvSnapshot(this.envCurrent)) return false
     const signature = computeEnvSignature(this.clientVersion, this.envCurrent)
     return this.envLastReportedDate !== today || this.envLastReportedSignature !== signature
   }
@@ -659,7 +675,14 @@ export class OnboardingTelemetryService {
     }
     if (!this.stateDirty) return this.persistPromise || Promise.resolve(false)
     const run = async () => {
+      if (!this.loaded) {
+        await this.ensureLoaded()
+      }
       while (this.stateDirty) {
+        if (this.persistTimer !== null) {
+          this.timers.clearTimeout(this.persistTimer)
+          this.persistTimer = null
+        }
         this.stateDirty = false
         try {
           await this.stateStore.write({
@@ -734,12 +757,7 @@ export class OnboardingTelemetryService {
         ? {
             date: today,
             signature: computeEnvSignature(this.clientVersion, this.envCurrent),
-            payload: {
-              screen_resolution: this.envCurrent.screen_resolution,
-              game_language: this.envCurrent.game_language,
-              is_admin: this.envCurrent.is_admin,
-              display_mode: this.envCurrent.display_mode
-            }
+            payload: buildEnvPayload(this.envCurrent)
           }
         : null
 

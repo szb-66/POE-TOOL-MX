@@ -125,6 +125,30 @@ assert not focus_result["success"] and focus_result["code"] == "game-not-foregro
 assert losing_focus.fake_mouse.clicks == 0
 
 
+class OcrErrorPreviewSelector(SimulatedSelector):
+    def __init__(self):
+        super().__init__(["通货"])
+
+    def recognize(self, _image):
+        raise RuntimeError("mock rapidocr failure")
+
+
+ocr_error_preview = OcrErrorPreviewSelector().preview()
+assert not ocr_error_preview["success"] and ocr_error_preview["code"] == "ocr-failed"
+
+
+class FocusLostPreviewSelector(SimulatedSelector):
+    def __init__(self):
+        super().__init__(["通货"])
+
+    def capture(self):
+        raise selector.SelectorSafetyError(selector.fail("game-not-foreground", "游戏不在前台"))
+
+
+focus_lost_preview = FocusLostPreviewSelector().preview()
+assert not focus_lost_preview["success"] and focus_lost_preview["code"] == "game-not-foreground"
+
+
 def fixture_result(path):
     image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert image is not None

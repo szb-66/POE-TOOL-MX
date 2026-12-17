@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron'
+import { shouldRecordStashTabOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
 import { runStashTabSelector } from '../stashTabs/service.js'
 
 export function registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry = null } = {}) {
@@ -33,12 +34,14 @@ export function registerStashTabHandlers(python, window, fileWatcher, { onboardi
     try {
       if (!config.rootRegion) return { success: false, error: '请先框选根目录仓库列表区域' }
       const result = await runStashTabSelector({ python, fileWatcher, mode: 'preview', config })
-      if (result?.success === false) {
+      if (result?.success === false && shouldRecordStashTabOcrFailure(result)) {
         try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
       }
       return result
     } catch (error) {
-      try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+      if (shouldRecordStashTabOcrFailure(error)) {
+        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+      }
       return { success: false, error: error.message || String(error) }
     }
   })
