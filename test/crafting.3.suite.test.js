@@ -470,10 +470,10 @@ test('3.28 原始快照包含四类药剂来源并能解析三类词缀载荷', 
 test('全库联想返回药剂与珠宝且药剂不进入做装底材', async () => {
   const repository = new CraftingDataRepository()
   await repository.initialize()
-  const flask = repository.searchAffixSuggestions({ query: '回复速度', limit: 100 }).items
+  const flask = (await repository.searchAffixSuggestions({ query: '回复速度', limit: 100 })).items
   assert.ok(flask.some((entry) => /药剂/.test(entry.applicableLabel)))
   assert.ok(flask.some((entry) => entry.tiers.length > 1))
-  const jewel = repository.searchAffixSuggestions({ query: '最大生命', limit: 100 }).items
+  const jewel = (await repository.searchAffixSuggestions({ query: '最大生命', limit: 100 })).items
   assert.ok(jewel.some((entry) => /赤红珠宝|翠绿珠宝|钴蓝珠宝|三相珠宝/.test(entry.applicableLabel)))
   assert.ok(jewel.some((entry) => /之凝珠宝/.test(entry.applicableLabel)))
   assert.ok(jewel.some((entry) => /星团珠宝/.test(entry.applicableLabel)))
@@ -493,7 +493,7 @@ const effectFlaskPattern = '#% reduced Duration\n#% increased effect'
 test('国际服药剂多行词缀按任一行的中文效果联想，保存英文匹配条件', async () => {
   const repository = await localizedFlaskRepository()
   for (const query of ['效果提高', '生效时间缩短', '增加 #% 效果', 'reduced Duration']) {
-    const suggestion = repository.searchAffixSuggestions({ query, limit: 50 }).items.find(row => row.effectPattern === effectFlaskPattern)
+    const suggestion = (await repository.searchAffixSuggestions({ query, limit: 50 })).items.find(row => row.effectPattern === effectFlaskPattern)
     assert.ok(suggestion, `缺少药剂联想：${query}`)
     assert.equal(suggestion.displayName, '生效时间缩短 #%\n效果提高 #%')
     assert.match(suggestion.exampleText, /效果提高 25%/)
@@ -509,7 +509,7 @@ test('国际服药剂多行词缀按任一行的中文效果联想，保存英�
 test('国际服药剂阶级名称的简繁译名可联想同一效果组', async () => {
   const repository = await localizedFlaskRepository()
   for (const query of ['启蒙师', '业余者', '炼金的', '初學者', '涉獵者', '鍊金的', "Alchemist's"]) {
-    const { items } = repository.searchAffixSuggestions({ query })
+    const { items } = await repository.searchAffixSuggestions({ query })
     assert.ok(items.some(row => row.effectPattern === effectFlaskPattern), `缺少药剂名称联想：${query}`)
   }
 })
@@ -524,7 +524,7 @@ test('药剂三行效果中的连续两行译文也能联想，候选保留完�
   ]
   for (const [pattern, queries] of cases) {
     for (const query of queries) {
-      const suggestion = repository.searchAffixSuggestions({ query, limit: 50 }).items.find(row => row.effectPattern === pattern)
+      const suggestion = (await repository.searchAffixSuggestions({ query, limit: 50 })).items.find(row => row.effectPattern === pattern)
       assert.ok(suggestion, `缺少药剂组合译文联想：${query}`)
       assert.ok(suggestion.displayName.includes(query))
       assert.equal(suggestion.displayName.split('\n').length, 3)
@@ -1166,8 +1166,8 @@ test('国际服当前制作快照具有独立来源、英文底材词缀和完�
   assert.deepEqual(ironHat.requirements, { level: 1, strength: 9, dexterity: 0, intelligence: 0 })
   assert.ok(ironHat.tags.includes('str_armour'))
   assert.ok(dataset.bases.some(base => base.name === 'Divine Life Flask'))
-  assert.ok(repository.searchAffixSuggestions({ query: 'maximum Life', limit: 5 }).total > 0)
-  const clusterEnchant = repository.searchAffixSuggestions({ query: '召唤生物攻击和施法速度', limit: 20 }).items
+  assert.ok((await repository.searchAffixSuggestions({ query: 'maximum Life', limit: 5 })).total > 0)
+  const clusterEnchant = (await repository.searchAffixSuggestions({ query: '召唤生物攻击和施法速度', limit: 20 })).items
     .find(item => item.effectPattern === 'Added Small Passive Skills also grant: Minions have #% increased Attack and Cast Speed')
   assert.ok(clusterEnchant, '大星团的召唤生物攻击和施法速度附魔应可联想')
   assert.equal(clusterEnchant.sourceLabel, '附魔')

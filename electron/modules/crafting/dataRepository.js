@@ -94,6 +94,86 @@ function localizationFragments(value) {
 }
 
 const AFFIX_ALIAS_PATTERN = /[\u3400-\u9fff]/u
+const HAS_LATIN_PATTERN = /[A-Za-z]/
+const SYNTHETIC_TIER_NAME_PATTERN = /^T\d+\s+/
+const RANGE_PROBE_PATTERN = /\(\s*([+\-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+\-]?\d+(?:\.\d+)?)\s*\)/g
+const RANGE_FRAGMENT_PATTERN = /\(\s*[+\-]?\d+(?:\.\d+)?\s*[—–-]\s*[+\-]?\d+(?:\.\d+)?\s*\)/
+const DICTIONARY_BATCH_CHUNK_SIZE = 400
+const DICTIONARY_FALLBACK_CHUNK_SIZE = 40
+const AFFIX_BUILD_YIELD_EVERY = 300
+const EMPTY_ALIASES = Object.freeze([])
+const dictionaryHostCache = new WeakMap()
+
+function getDictionaryHostCache(dictionary) {
+  let cache = dictionaryHostCache.get(dictionary)
+  if (!cache) {
+    cache = {
+      localize: new Map(),
+      aliases: new Map()
+    }
+    dictionaryHostCache.set(dictionary, cache)
+  }
+  return cache
+}
+
+function yieldToEventLoop() {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+function buildRangeProbeCandidates(text) {
+  RANGE_PROBE_PATTERN.lastIndex = 0
+  if (!RANGE_PROBE_PATTERN.test(text)) return null
+  RANGE_PROBE_PATTERN.lastIndex = 0
+  const inRangeTokens = []
+  const inRangeProbed = text.replace(RANGE_PROBE_PATTERN, (full, minVal, maxVal) => {
+    const compactRange = `(${minVal}—${maxVal})`
+    const token = `${maxVal}${compactRange}`
+    inRangeTokens.push({ token, full })
+    return token
+  })
+  RANGE_PROBE_PATTERN.lastIndex = 0
+  const fallbackRanges = []
+  const fallbackProbed = text.replace(RANGE_PROBE_PATTERN, (full) => {
+    const token = String(987600 + fallbackRanges.length)
+    fallbackRanges.push({ token, full })
+    return token
+  })
+  return { inRangeProbed, inRangeTokens, fallbackProbed, fallbackRanges }
+}
+
+function isTranslatedText(source, translated) {
+  return Boolean(translated && translated !== source && AFFIX_ALIAS_PATTERN.test(translated))
+}
+
+function collectDisplayFragments(values) {
+  const unique = new Set()
+  for (const value of values) {
+    if (!value) continue
+    const source = String(value)
+    if (!HAS_LATIN_PATTERN.test(source) || AFFIX_ALIAS_PATTERN.test(source)) continue
+    for (const { text } of localizationFragments(source)) {
+      if (text && HAS_LATIN_PATTERN.test(text) && !AFFIX_ALIAS_PATTERN.test(text)) {
+        unique.add(text)
+      }
+    }
+  }
+  return [...unique]
+}
+
+function collectAliasFragments(values, { skipRangeFragments = false } = {}) {
+  const unique = new Set()
+  for (const value of values) {
+    if (!value) continue
+    const source = String(value)
+    if (!HAS_LATIN_PATTERN.test(source)) continue
+    for (const { text } of localizationFragments(source)) {
+      if (!text || !HAS_LATIN_PATTERN.test(text)) continue
+      if (skipRangeFragments && RANGE_FRAGMENT_PATTERN.test(text)) continue
+      unique.add(text)
+    }
+  }
+  return [...unique]
+}
 const isCraftableBase = (base) => Boolean(base) && !/Flask$/i.test(base.itemClass || '') && base.category !== '药剂'
 const CLUSTER_NOTABLE_CN_PATTERN = /^其中\s*1\s*个增加的天赋为/
 const CLUSTER_NOTABLE_EN_PATTERN = /^1 Added Passive Skill is /
@@ -482,48 +562,220 @@ export class CraftingDataRepository {
     return this.localizedDictionary
   }
 
+  _cachedLocalize(dictionary, text, locale = '') {
+    const source = String(text ?? '')
+    if (!dictionary || typeof dictionary.localize !== 'function' || !source || !HAS_LATIN_PATTERN.test(source)) {
+      return source
+    }
+    const cache = getDictionaryHostCache(dictionary).localize
+    const key = `${locale}\u0000${source}`
+    if (cache.has(key)) return cache.get(key)
+    const translated = locale ? dictionary.localize(source, { locale }) : dictionary.localize(source)
+    const normalized = typeof translated === 'string' ? translated : source
+    cache.set(key, normalized)
+    return normalized
+  }
+
+  _cachedAliasesFor(dictionary, text) {
+    const source = String(text ?? '')
+    if (!dictionary || typeof dictionary.aliasesFor !== 'function' || !source || !HAS_LATIN_PATTERN.test(source)) {
+      return EMPTY_ALIASES
+    }
+    const cache = getDictionaryHostCache(dictionary).aliases
+    if (cache.has(source)) return cache.get(source)
+    const aliases = dictionary.aliasesFor(source)
+    const normalized = Array.isArray(aliases) ? aliases : EMPTY_ALIASES
+    cache.set(source, normalized)
+    return normalized
+  }
+
+  _warmDictionaryLocalizeSync(dictionary, texts, locale = '') {
+    if (!dictionary || typeof dictionary.localize !== 'function' || !texts.length) return
+    const cache = getDictionaryHostCache(dictionary).localize
+    const missing = []
+    for (const raw of texts) {
+      const source = String(raw ?? '')
+      if (!source || !HAS_LATIN_PATTERN.test(source)) continue
+      const key = `${locale}\u0000${source}`
+      if (!cache.has(key)) missing.push(source)
+    }
+    if (!missing.length) return
+    const options = locale ? { locale } : undefined
+    if (typeof dictionary.localizeBatch === 'function') {
+      for (let offset = 0; offset < missing.length; offset += DICTIONARY_BATCH_CHUNK_SIZE) {
+        const chunk = missing.slice(offset, offset + DICTIONARY_BATCH_CHUNK_SIZE)
+        const results = options ? dictionary.localizeBatch(chunk, options) : dictionary.localizeBatch(chunk)
+        for (let i = 0; i < chunk.length; i += 1) {
+          const item = chunk[i]
+          const translated = Array.isArray(results) && typeof results[i] === 'string' ? results[i] : item
+          cache.set(`${locale}\u0000${item}`, translated)
+        }
+      }
+      return
+    }
+    for (const item of missing) {
+      const translated = options ? dictionary.localize(item, options) : dictionary.localize(item)
+      cache.set(`${locale}\u0000${item}`, typeof translated === 'string' ? translated : item)
+    }
+  }
+
+  async _warmDictionaryLocalizeAsync(dictionary, texts, locale = '') {
+    if (!dictionary || typeof dictionary.localize !== 'function' || !texts.length) return
+    const cache = getDictionaryHostCache(dictionary).localize
+    const missing = []
+    for (const raw of texts) {
+      const source = String(raw ?? '')
+      if (!source || !HAS_LATIN_PATTERN.test(source)) continue
+      const key = `${locale}\u0000${source}`
+      if (!cache.has(key)) missing.push(source)
+    }
+    if (!missing.length) return
+    const options = locale ? { locale } : undefined
+    if (typeof dictionary.localizeBatch === 'function') {
+      for (let offset = 0; offset < missing.length; offset += DICTIONARY_BATCH_CHUNK_SIZE) {
+        const chunk = missing.slice(offset, offset + DICTIONARY_BATCH_CHUNK_SIZE)
+        const results = options ? dictionary.localizeBatch(chunk, options) : dictionary.localizeBatch(chunk)
+        for (let i = 0; i < chunk.length; i += 1) {
+          const item = chunk[i]
+          const translated = Array.isArray(results) && typeof results[i] === 'string' ? results[i] : item
+          cache.set(`${locale}\u0000${item}`, translated)
+        }
+        if (offset + DICTIONARY_BATCH_CHUNK_SIZE < missing.length) await yieldToEventLoop()
+      }
+      return
+    }
+    for (let offset = 0; offset < missing.length; offset += DICTIONARY_FALLBACK_CHUNK_SIZE) {
+      const end = Math.min(missing.length, offset + DICTIONARY_FALLBACK_CHUNK_SIZE)
+      for (let i = offset; i < end; i += 1) {
+        const item = missing[i]
+        const translated = options ? dictionary.localize(item, options) : dictionary.localize(item)
+        cache.set(`${locale}\u0000${item}`, typeof translated === 'string' ? translated : item)
+      }
+      if (end < missing.length) await yieldToEventLoop()
+    }
+  }
+
+  async _warmDictionaryAliasesAsync(dictionary, texts) {
+    if (!dictionary || typeof dictionary.aliasesFor !== 'function' || !texts.length) return
+    const cache = getDictionaryHostCache(dictionary).aliases
+    const missing = []
+    for (const raw of texts) {
+      const source = String(raw ?? '')
+      if (!source || !HAS_LATIN_PATTERN.test(source) || cache.has(source)) continue
+      missing.push(source)
+    }
+    if (!missing.length) return
+    if (typeof dictionary.aliasesForBatch === 'function') {
+      for (let offset = 0; offset < missing.length; offset += DICTIONARY_BATCH_CHUNK_SIZE) {
+        const chunk = missing.slice(offset, offset + DICTIONARY_BATCH_CHUNK_SIZE)
+        const results = dictionary.aliasesForBatch(chunk)
+        for (let i = 0; i < chunk.length; i += 1) {
+          const aliases = Array.isArray(results) && Array.isArray(results[i]) ? results[i] : EMPTY_ALIASES
+          cache.set(chunk[i], aliases)
+        }
+        if (offset + DICTIONARY_BATCH_CHUNK_SIZE < missing.length) await yieldToEventLoop()
+      }
+      return
+    }
+    for (let offset = 0; offset < missing.length; offset += DICTIONARY_FALLBACK_CHUNK_SIZE) {
+      const end = Math.min(missing.length, offset + DICTIONARY_FALLBACK_CHUNK_SIZE)
+      for (let i = offset; i < end; i += 1) {
+        const item = missing[i]
+        const aliases = dictionary.aliasesFor(item)
+        cache.set(item, Array.isArray(aliases) ? aliases : EMPTY_ALIASES)
+      }
+      if (end < missing.length) await yieldToEventLoop()
+    }
+  }
+
+  _warmDictionaryForDisplaySync(dictionary, values) {
+    if (!dictionary) return
+    const locale = this.localizationLocale || 'cn'
+    const fragments = collectDisplayFragments(values)
+    if (!fragments.length) return
+    this._warmDictionaryLocalizeSync(dictionary, fragments, locale)
+    let unresolved = fragments.filter((text) => !isTranslatedText(text, this._cachedLocalize(dictionary, text, locale)))
+    if (locale === 'tw' && unresolved.length) {
+      this._warmDictionaryLocalizeSync(dictionary, unresolved, 'cn')
+      unresolved = unresolved.filter((text) => !isTranslatedText(text, this._cachedLocalize(dictionary, text, 'cn')))
+    }
+    if (unresolved.length) {
+      this._warmDictionaryLocalizeSync(dictionary, unresolved, '')
+    }
+  }
+
+  async _warmDictionaryProbeSetAsync(dictionary, texts, locale) {
+    if (!texts.length) return []
+    await this._warmDictionaryLocalizeAsync(dictionary, texts, locale)
+    let unresolved = texts.filter((text) => !isTranslatedText(text, this._cachedLocalize(dictionary, text, locale)))
+    if (locale === 'tw' && unresolved.length) {
+      await this._warmDictionaryLocalizeAsync(dictionary, unresolved, 'cn')
+      unresolved = unresolved.filter((text) => !isTranslatedText(text, this._cachedLocalize(dictionary, text, 'cn')))
+    }
+    if (unresolved.length) {
+      await this._warmDictionaryLocalizeAsync(dictionary, unresolved, '')
+      unresolved = unresolved.filter((text) => !isTranslatedText(text, this._cachedLocalize(dictionary, text, '')))
+    }
+    return unresolved
+  }
+
+  async _warmDictionaryForDisplayAsync(dictionary, values) {
+    if (!dictionary) return
+    const locale = this.localizationLocale || 'cn'
+    const fragments = collectDisplayFragments(values)
+    if (!fragments.length) return
+    const unresolved = await this._warmDictionaryProbeSetAsync(dictionary, fragments, locale)
+    if (!unresolved.length) return
+    const rangeCandidates = []
+    for (const text of unresolved) {
+      const probe = buildRangeProbeCandidates(text)
+      if (probe) rangeCandidates.push(probe)
+    }
+    if (!rangeCandidates.length) return
+    const inRangeSet = [...new Set(rangeCandidates.map((entry) => entry.inRangeProbed))]
+    await this._warmDictionaryProbeSetAsync(dictionary, inRangeSet, locale)
+    const fallbackSet = []
+    const fallbackSeen = new Set()
+    for (const entry of rangeCandidates) {
+      const localized = this._localizeWithDictionary(dictionary, entry.inRangeProbed)
+      if (localized && localized !== entry.inRangeProbed) continue
+      if (!fallbackSeen.has(entry.fallbackProbed)) {
+        fallbackSeen.add(entry.fallbackProbed)
+        fallbackSet.push(entry.fallbackProbed)
+      }
+    }
+    if (fallbackSet.length) {
+      await this._warmDictionaryProbeSetAsync(dictionary, fallbackSet, locale)
+    }
+  }
+
   _localizeWithDictionary(dictionary, text) {
     if (!dictionary || !text) return text
     const locale = this.localizationLocale || 'cn'
-    let translated = dictionary.localize(text, { locale })
-    if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+    let translated = this._cachedLocalize(dictionary, text, locale)
+    if (isTranslatedText(text, translated)) return translated
     if (locale === 'tw') {
-      translated = dictionary.localize(text, { locale: 'cn' })
-      if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+      translated = this._cachedLocalize(dictionary, text, 'cn')
+      if (isTranslatedText(text, translated)) return translated
     }
-    translated = dictionary.localize(text)
-    if (translated && translated !== text && AFFIX_ALIAS_PATTERN.test(translated)) return translated
+    translated = this._cachedLocalize(dictionary, text, '')
+    if (isTranslatedText(text, translated)) return translated
     return text
   }
 
   _localizeRangeWithDictionary(dictionary, text) {
-    const rangePattern = /\(\s*([+\-]?\d+(?:\.\d+)?)\s*[—–-]\s*([+\-]?\d+(?:\.\d+)?)\s*\)/g
-    if (!rangePattern.test(text)) return text
-    rangePattern.lastIndex = 0
-    const inRangeTokens = []
-    const inRangeProbed = text.replace(rangePattern, (full, minVal, maxVal) => {
-      const compactRange = `(${minVal}—${maxVal})`
-      const token = `${maxVal}${compactRange}`
-      inRangeTokens.push({ token, full })
-      return token
-    })
-    let localized = this._localizeWithDictionary(dictionary, inRangeProbed)
-    if (localized && localized !== inRangeProbed) {
-      for (const { token, full } of inRangeTokens) {
+    const probe = buildRangeProbeCandidates(text)
+    if (!probe) return text
+    let localized = this._localizeWithDictionary(dictionary, probe.inRangeProbed)
+    if (localized && localized !== probe.inRangeProbed) {
+      for (const { token, full } of probe.inRangeTokens) {
         localized = localized.replace(token, full)
       }
       return localized
     }
-    rangePattern.lastIndex = 0
-    const fallbackRanges = []
-    const fallbackProbed = text.replace(rangePattern, (full) => {
-      const token = String(987600 + fallbackRanges.length)
-      fallbackRanges.push({ token, full })
-      return token
-    })
-    localized = this._localizeWithDictionary(dictionary, fallbackProbed)
-    if (localized && localized !== fallbackProbed) {
-      for (const { token, full } of fallbackRanges) {
+    localized = this._localizeWithDictionary(dictionary, probe.fallbackProbed)
+    if (localized && localized !== probe.fallbackProbed) {
+      for (const { token, full } of probe.fallbackRanges) {
         localized = localized.replace(token, full)
       }
       return localized
@@ -535,7 +787,7 @@ export class CraftingDataRepository {
     const dictionary = this.getDictionary()
     if (!dictionary) return values.join(' ').toLocaleLowerCase('zh-CN')
     return values.flatMap(value => localizationFragments(value)
-      .flatMap(({ text }) => [text, ...dictionary.aliasesFor(text)]))
+      .flatMap(({ text }) => [text, ...this._cachedAliasesFor(dictionary, text)]))
       .join(' ').toLocaleLowerCase('zh-CN')
   }
 
@@ -729,14 +981,39 @@ export class CraftingDataRepository {
     return { items: filtered.slice(offset, offset + size), total: filtered.length, page: currentPage, pageSize: size, errors: [] }
   }
 
-  searchAffixSuggestions({ query = '', limit = 50 } = {}) {
-    this.refreshLocalization()
-    const dataset = this.getDataset()
-    const dictionary = this.getDictionary()
-    const fallbackChinese = this.server.id === 'international' && !dictionary && AFFIX_ALIAS_PATTERN.test(String(query))
-    if (this.affixSuggestionsCache?.dataset === dataset && this.affixSuggestionsCache.dictionary === dictionary) {
-      return selectAffixSuggestions(this.affixSuggestionsCache.rows, query, limit, { fallbackChinese })
+  _buildDedupSearchable(dictionary, rawTerms, aliasLookupTerms, extraTerms = [], { skipRangeFragments = false } = {}) {
+    const tokens = new Set()
+    const addToken = (value) => {
+      const normalized = String(value ?? '').trim()
+      if (normalized) tokens.add(normalized.toLocaleLowerCase('zh-CN'))
     }
+    for (const term of rawTerms) {
+      if (!term) continue
+      const source = String(term)
+      addToken(source)
+      if (dictionary && source.includes('\n')) {
+        for (const { text } of localizationFragments(source)) addToken(text)
+      }
+    }
+    if (dictionary) {
+      for (const term of aliasLookupTerms) {
+        if (!term) continue
+        const source = String(term)
+        if (!HAS_LATIN_PATTERN.test(source)) continue
+        for (const { text } of localizationFragments(source)) {
+          if (!text) continue
+          addToken(text)
+          if (!HAS_LATIN_PATTERN.test(text)) continue
+          if (skipRangeFragments && RANGE_FRAGMENT_PATTERN.test(text)) continue
+          for (const alias of this._cachedAliasesFor(dictionary, text)) addToken(alias)
+        }
+      }
+    }
+    for (const extra of extraTerms) addToken(extra)
+    return [...tokens].join(' ')
+  }
+
+  async _buildAffixSuggestionsRows(dataset, dictionary) {
     const profileLabels = new Map()
     dataset.bases.forEach((base) => {
       const label = base.categoryPath?.join(' / ') || ITEM_CLASS_LABELS[base.itemClass] || base.itemClass
@@ -744,12 +1021,13 @@ export class CraftingDataRepository {
     })
     Object.entries(PROFILE_LABELS).forEach(([profile, label]) => profileLabels.set(profile, label))
 
-    const rows = []
-    const addRow = (modifier, tiers, source, suffix = '') => {
+    const mergedDrafts = new Map()
+    const addDraft = (modifier, tiers, source, suffix = '') => {
       if (!tiers.length) return
       const pattern = effectPattern(modifier.effectKey || modifier.name || tiers[0]?.text)
       if (!pattern) return
       const sourceDomain = modifier.influences?.[0] || source
+      const sourceLabel = AFFIX_SOURCE_LABELS[sourceDomain] || sourceDomain
       const applicableLabel = profileLabels.get(modifier.modifierProfileId)
         || modifier.itemClasses?.map((itemClass) => ITEM_CLASS_LABELS[itemClass] || itemClass).join(' / ')
         || modifier.modifierProfileId
@@ -759,51 +1037,142 @@ export class CraftingDataRepository {
         requiredLevel: Number(tier.requiredLevel) || 1,
         text: tier.text
       }])).values()].filter((tier) => tier.tier > 0).sort((a, b) => a.tier - b.tier)
+      const tierSignature = normalizedTiers.map((tier) => `${tier.tier}:${tier.requiredLevel}:${effectPattern(tier.text)}`).join('|')
+      const key = `${pattern}\u0000${modifier.affixType}\u0000${tierSignature}`
+      let draft = mergedDrafts.get(key)
+      if (!draft) {
+        draft = {
+          key,
+          id: `${modifier.id}:${sourceDomain}${suffix}`,
+          modifierId: modifier.id,
+          effectPattern: pattern,
+          firstTierText: tiers[0]?.text || pattern,
+          affixType: modifier.affixType,
+          source: sourceDomain,
+          sourceLabels: new Set(),
+          profileId: modifier.modifierProfileId,
+          applicableLabels: new Set(),
+          tiers: normalizedTiers,
+          rawTerms: new Set(),
+          aliasLookupTerms: new Set(),
+          aliasFallbackTexts: new Set()
+        }
+        mergedDrafts.set(key, draft)
+      }
+      for (const label of String(sourceLabel || '').split(' / ')) {
+        if (label) draft.sourceLabels.add(label)
+      }
+      for (const label of String(applicableLabel || '').split(' / ')) {
+        if (label) draft.applicableLabels.add(label)
+      }
+      draft.rawTerms.add(pattern)
+      if (modifier.name) draft.rawTerms.add(modifier.name)
+      if (sourceLabel) draft.rawTerms.add(sourceLabel)
+      if (applicableLabel) draft.rawTerms.add(applicableLabel)
+      if (dictionary) {
+        draft.aliasLookupTerms.add(pattern)
+        if (modifier.name) draft.aliasLookupTerms.add(modifier.name)
+        if (sourceLabel && HAS_LATIN_PATTERN.test(sourceLabel)) draft.aliasLookupTerms.add(sourceLabel)
+        if (applicableLabel && HAS_LATIN_PATTERN.test(applicableLabel)) draft.aliasLookupTerms.add(applicableLabel)
+      }
+      for (const tier of tiers) {
+        const tierName = tier.name ? String(tier.name) : ''
+        const strippedTierName = tierName.replace(/^T\d+\s*/, '')
+        if (tierName) draft.rawTerms.add(tierName)
+        if (strippedTierName) draft.rawTerms.add(strippedTierName)
+        if (tier.text) draft.rawTerms.add(tier.text)
+        if (dictionary) {
+          if (tierName && !SYNTHETIC_TIER_NAME_PATTERN.test(tierName)) draft.aliasLookupTerms.add(tierName)
+          if (strippedTierName) draft.aliasLookupTerms.add(strippedTierName)
+          if (tier.text) draft.aliasLookupTerms.add(tier.text)
+        } else if (tier.text) {
+          draft.aliasFallbackTexts.add(tier.text)
+        }
+      }
+      for (const tag of modifier.displayTags ?? []) {
+        if (!tag?.label) continue
+        draft.rawTerms.add(tag.label)
+        if (dictionary) draft.aliasLookupTerms.add(tag.label)
+      }
+    }
+
+    const modifiers = dataset.modifiers ?? []
+    for (let index = 0; index < modifiers.length; index += 1) {
+      const modifier = modifiers[index]
+      addDraft(modifier, modifier.tiers ?? [], modifier.source)
+      if (modifier.craftedOptions?.length) addDraft(modifier, modifier.craftedOptions, 'crafted', ':crafted')
+      if (index > 0 && index % 1500 === 0) await yieldToEventLoop()
+    }
+
+    const hasClusterJewel = dataset.bases.some((base) => /Cluster_Jewel$/i.test(base.modifierProfileId || ''))
+      || modifiers.some((modifier) => /Cluster_Jewel$/i.test(modifier.modifierProfileId || ''))
+    const notableEntries = hasClusterJewel ? clusterNotableCatalogEntries() : []
+    const isInternational = this.server.id === 'international'
+
+    if (dictionary) {
+      const displayInputs = []
+      const aliasLookupAll = new Set()
+      for (const draft of mergedDrafts.values()) {
+        displayInputs.push(draft.effectPattern)
+        if (draft.firstTierText !== draft.effectPattern) displayInputs.push(draft.firstTierText)
+        for (const term of draft.aliasLookupTerms) aliasLookupAll.add(term)
+      }
+      if (isInternational) {
+        for (const notable of notableEntries) {
+          displayInputs.push(notable.en)
+          aliasLookupAll.add(notable.en)
+        }
+      }
+      await this._warmDictionaryForDisplayAsync(dictionary, displayInputs)
+      const aliasFragments = collectAliasFragments(aliasLookupAll, { skipRangeFragments: true })
+      await this._warmDictionaryAliasesAsync(dictionary, aliasFragments)
+    }
+
+    const merged = new Map()
+    let assembled = 0
+    for (const draft of mergedDrafts.values()) {
+      const pattern = draft.effectPattern
       const displayName = this.displayText(pattern)
       const patternAliases = this.affixAliasText(pattern)
       const fallbackDisplayName = patternAliases.find((alias) => alias.includes('#')) || patternAliases[0] || ''
-      const aliasText = (patternAliases.length ? patternAliases : this.affixAliasText(...tiers.map((tier) => tier.text)))
-        .join(' ').toLocaleLowerCase('zh-CN')
-      const searchable = [
-        ...[
-          displayName, pattern, modifier.name,
-          ...tiers.flatMap((tier) => [tier.name, String(tier.name || '').replace(/^T\d+\s*/, ''), tier.text]),
-          ...(modifier.displayTags ?? []).map((tag) => tag.label),
-          AFFIX_SOURCE_LABELS[sourceDomain] || sourceDomain, applicableLabel
-        ].map(value => this.searchText(value)),
-        aliasText
-      ].join(' ')
-      rows.push({
+      const aliasList = patternAliases.length
+        ? patternAliases
+        : (draft.aliasFallbackTexts.size ? this.affixAliasText(...draft.aliasFallbackTexts) : [])
+      const aliasText = [...new Set(aliasList.map((entry) => String(entry).toLocaleLowerCase('zh-CN')))].join(' ')
+      if (displayName) draft.rawTerms.add(displayName)
+      const searchable = this._buildDedupSearchable(
+        dictionary,
+        draft.rawTerms,
+        draft.aliasLookupTerms,
+        aliasText ? [aliasText] : [],
+        { skipRangeFragments: true }
+      )
+      merged.set(draft.key, {
         searchable,
         searchableFolded: searchable.replace(/的/g, ''),
         aliasText,
         displayPattern: dictionary ? displayName : '',
         fallbackDisplayName,
-        id: `${modifier.id}:${sourceDomain}${suffix}`,
-        modifierId: modifier.id,
+        id: draft.id,
+        modifierId: draft.modifierId,
         displayName,
         effectPattern: pattern,
         canonicalPattern: canonicalAffixPattern(pattern),
-        exampleText: this.displayText(tiers[0]?.text || pattern),
+        exampleText: this.displayText(draft.firstTierText),
         canonicalDisplayName: pattern,
-        affixType: modifier.affixType,
-        source: sourceDomain,
-        sourceLabel: AFFIX_SOURCE_LABELS[sourceDomain] || sourceDomain,
-        profileId: modifier.modifierProfileId,
-        applicableLabel,
-        tiers: normalizedTiers
+        affixType: draft.affixType,
+        source: draft.source,
+        sourceLabel: [...draft.sourceLabels].join(' / '),
+        profileId: draft.profileId,
+        applicableLabel: [...draft.applicableLabels].join(' / '),
+        tiers: draft.tiers
       })
+      assembled += 1
+      if (assembled % AFFIX_BUILD_YIELD_EVERY === 0) await yieldToEventLoop()
     }
 
-    dataset.modifiers.forEach((modifier) => {
-      addRow(modifier, modifier.tiers ?? [], modifier.source)
-      if (modifier.craftedOptions?.length) addRow(modifier, modifier.craftedOptions, 'crafted', ':crafted')
-    })
-    const hasClusterJewel = dataset.bases.some((base) => /Cluster_Jewel$/i.test(base.modifierProfileId || ''))
-      || dataset.modifiers.some((modifier) => /Cluster_Jewel$/i.test(modifier.modifierProfileId || ''))
-    if (hasClusterJewel) {
-      const isInternational = this.server.id === 'international'
-      for (const notable of clusterNotableCatalogEntries()) {
+    if (notableEntries.length) {
+      for (const notable of notableEntries) {
         const pattern = isInternational ? notable.en : notable.cn
         const localized = isInternational ? this.displayText(pattern) : notable.cn
         const displayName = isInternational && dictionary && !AFFIX_ALIAS_PATTERN.test(localized)
@@ -815,14 +1184,21 @@ export class CraftingDataRepository {
         const aliasText = (isInternational ? localizedAliases : notable.aliases).join(' ').toLocaleLowerCase('zh-CN')
         const applicableLabel = '星团珠宝'
         const sourceLabel = AFFIX_SOURCE_LABELS.clusterNotable
-        const searchable = [
-          ...[displayName, pattern, notable.cn, notable.en, sourceLabel, applicableLabel].map((value) => this.searchText(value)),
-          aliasText
-        ].join(' ')
+        const rawTerms = [displayName, pattern, notable.cn, notable.en, sourceLabel, applicableLabel]
+        const aliasLookupTerms = dictionary ? [pattern, notable.en] : []
+        const searchable = this._buildDedupSearchable(
+          dictionary,
+          rawTerms,
+          aliasLookupTerms,
+          aliasText ? [aliasText] : [],
+          { skipRangeFragments: true }
+        )
         const tiers = notable.requiredLevel
           ? [{ tier: 1, name: '核心天赋', requiredLevel: notable.requiredLevel, text: displayName }]
           : []
-        rows.push({
+        const tierSignature = tiers.map((tier) => `${tier.tier}:${tier.requiredLevel}:${effectPattern(tier.text)}`).join('|')
+        const key = `${pattern}\u0000${notable.affixType}\u0000${tierSignature}`
+        const row = {
           searchable,
           searchableFolded: searchable.replace(/的/g, ''),
           aliasText,
@@ -841,29 +1217,63 @@ export class CraftingDataRepository {
           profileId: 'Cluster_Jewel',
           applicableLabel,
           tiers
-        })
+        }
+        const current = merged.get(key)
+        if (!current) {
+          merged.set(key, row)
+        } else {
+          const labels = new Set(`${current.applicableLabel} / ${row.applicableLabel}`.split(' / ').filter(Boolean))
+          current.applicableLabel = [...labels].join(' / ')
+          current.sourceLabel = [...new Set(`${current.sourceLabel} / ${row.sourceLabel}`.split(' / ').filter(Boolean))].join(' / ')
+          current.searchable = `${current.searchable} ${row.searchable}`.trim()
+          current.searchableFolded = current.searchable.replace(/的/g, '')
+          current.aliasText = `${current.aliasText} ${row.aliasText}`.trim()
+          current.displayPattern ||= row.displayPattern
+          current.fallbackDisplayName ||= row.fallbackDisplayName
+        }
       }
     }
-    const merged = new Map()
-    rows.forEach((row) => {
-      const tierSignature = row.tiers.map((tier) => `${tier.tier}:${tier.requiredLevel}:${effectPattern(tier.text)}`).join('|')
-      const key = `${row.effectPattern}\u0000${row.affixType}\u0000${tierSignature}`
-      const current = merged.get(key)
-      if (!current) {
-        merged.set(key, row)
-        return
-      }
-      const labels = new Set(`${current.applicableLabel} / ${row.applicableLabel}`.split(' / ').filter(Boolean))
-      current.applicableLabel = [...labels].join(' / ')
-      current.sourceLabel = [...new Set(`${current.sourceLabel} / ${row.sourceLabel}`.split(' / ').filter(Boolean))].join(' / ')
-      current.searchable += `\n${row.searchable}`
-      current.searchableFolded += `\n${row.searchableFolded}`
-      current.aliasText = `${current.aliasText} ${row.aliasText}`.trim()
-      current.displayPattern ||= row.displayPattern
-      current.fallbackDisplayName ||= row.fallbackDisplayName
-    })
-    this.affixSuggestionsCache = { dataset, dictionary, rows: [...merged.values()] }
-    return selectAffixSuggestions(this.affixSuggestionsCache.rows, query, limit, { fallbackChinese })
+
+    return [...merged.values()]
+  }
+
+  async searchAffixSuggestions({ query = '', limit = 50 } = {}) {
+    this.refreshLocalization()
+    const dataset = this.getDataset()
+    const dictionary = this.getDictionary()
+    const locale = this.localizationLocale || null
+    const localizationEnabled = Boolean(this.localizationEnabled)
+    const fallbackChinese = this.server.id === 'international' && !dictionary && AFFIX_ALIAS_PATTERN.test(String(query))
+    if (
+      this.affixSuggestionsCache?.dataset === dataset
+      && this.affixSuggestionsCache.dictionary === dictionary
+      && this.affixSuggestionsCache.locale === locale
+      && this.affixSuggestionsCache.localizationEnabled === localizationEnabled
+    ) {
+      return selectAffixSuggestions(this.affixSuggestionsCache.rows, query, limit, { fallbackChinese })
+    }
+    let pending = this.affixSuggestionsPending
+    if (
+      !pending
+      || pending.dataset !== dataset
+      || pending.dictionary !== dictionary
+      || pending.locale !== locale
+      || pending.localizationEnabled !== localizationEnabled
+    ) {
+      const entry = { dataset, dictionary, locale, localizationEnabled, promise: null }
+      entry.promise = this._buildAffixSuggestionsRows(dataset, dictionary)
+        .then((rows) => {
+          this.affixSuggestionsCache = { dataset, dictionary, locale, localizationEnabled, rows }
+          return rows
+        })
+        .finally(() => {
+          if (this.affixSuggestionsPending === entry) this.affixSuggestionsPending = null
+        })
+      this.affixSuggestionsPending = entry
+      pending = entry
+    }
+    const rows = await pending.promise
+    return selectAffixSuggestions(rows, query, limit, { fallbackChinese })
   }
 
   resolveCatalogAffixType(condition) {
@@ -874,7 +1284,12 @@ export class CraftingDataRepository {
       this.refreshLocalization()
       const dataset = this.getDataset()
       const dictionary = this.getDictionary()
-      if (this.catalogAffixTypeCache?.dataset !== dataset || this.catalogAffixTypeCache?.dictionary !== dictionary) {
+      const locale = this.localizationLocale || null
+      if (
+        this.catalogAffixTypeCache?.dataset !== dataset
+        || this.catalogAffixTypeCache?.dictionary !== dictionary
+        || this.catalogAffixTypeCache?.locale !== locale
+      ) {
         const index = new Map()
         const register = (rawPattern, affixType) => {
           const normalized = effectPattern(rawPattern)
@@ -886,11 +1301,22 @@ export class CraftingDataRepository {
           }
           set.add(affixType)
         }
+        const uniquePatterns = new Set()
+        const entries = []
         for (const modifier of dataset.modifiers ?? []) {
           const affixType = modifier?.affixType
           if (affixType !== 'prefix' && affixType !== 'suffix') continue
           const pattern = effectPattern(modifier.effectKey || modifier.name || modifier.tiers?.[0]?.text || '')
           if (!pattern) continue
+          entries.push([pattern, affixType])
+          if (dictionary && HAS_LATIN_PATTERN.test(pattern) && !AFFIX_ALIAS_PATTERN.test(pattern)) {
+            uniquePatterns.add(pattern)
+          }
+        }
+        if (dictionary && uniquePatterns.size) {
+          this._warmDictionaryForDisplaySync(dictionary, [...uniquePatterns])
+        }
+        for (const [pattern, affixType] of entries) {
           register(pattern, affixType)
           const canonical = canonicalAffixPattern(pattern)
           if (canonical) register(canonical, affixType)
@@ -902,7 +1328,7 @@ export class CraftingDataRepository {
           register(notable.cn, notable.affixType)
           register(notable.en, notable.affixType)
         }
-        this.catalogAffixTypeCache = { dataset, dictionary, index }
+        this.catalogAffixTypeCache = { dataset, dictionary, locale, index }
       }
       const types = new Set()
       for (const candidate of expandAffixPatternsForMatching(condition)) {
@@ -916,42 +1342,122 @@ export class CraftingDataRepository {
     }
   }
 
-  searchEldritchImplicitSuggestions({ query = '', source = 'exarch', tier = 1, limit = 50 } = {}) {
+  async _buildEldritchSuggestionsRows(dataset, dictionary, selectedSource, selectedTier) {
+    const candidates = []
+    for (const family of dataset.eldritchImplicitFamilies ?? []) {
+      if (family.source !== selectedSource) continue
+      const tierEntry = family.tiers.find((entry) => entry.tier === selectedTier)
+      if (!tierEntry) continue
+      const itemClasses = family.itemClasses.filter((itemClass) => Number(tierEntry.weights?.[itemClass]) > 0)
+      if (!itemClasses.length) continue
+      const pattern = effectPattern(family.effectKey || tierEntry.text)
+      candidates.push({ family, tierEntry, itemClasses, pattern })
+    }
+
+    if (dictionary && candidates.length) {
+      const displayInputs = []
+      const aliasLookupAll = new Set()
+      for (const entry of candidates) {
+        displayInputs.push(entry.pattern)
+        if (entry.tierEntry.text && entry.tierEntry.text !== entry.pattern) {
+          displayInputs.push(entry.tierEntry.text)
+        }
+        aliasLookupAll.add(entry.pattern)
+        if (entry.tierEntry.text) aliasLookupAll.add(entry.tierEntry.text)
+      }
+      await this._warmDictionaryForDisplayAsync(dictionary, displayInputs)
+      const aliasFragments = collectAliasFragments(aliasLookupAll, { skipRangeFragments: true })
+      await this._warmDictionaryAliasesAsync(dictionary, aliasFragments)
+    }
+
+    const localizedActive = this.isLocalizationActive()
+    const rows = []
+    for (let index = 0; index < candidates.length; index += 1) {
+      const { family, tierEntry, itemClasses, pattern } = candidates[index]
+      const eldritchHint = { familyId: family.id, source: selectedSource }
+      const translatedName = this.displayText(pattern, { allowFallback: true, eldritch: eldritchHint })
+        || String(family.name || pattern.replaceAll('#', '')).replace(/\s+/g, ' ').trim()
+      const fallbackName = localizedActive ? '' : this.affixAliasText(pattern).find((alias) => alias.includes('#')) || ''
+      const displayName = fallbackName || translatedName
+      const displayPattern = localizedActive ? translatedName : fallbackName
+      const applicableLabel = itemClasses.map((itemClass) => ITEM_CLASS_LABELS[itemClass] || itemClass).join(' / ')
+      const searchable = this._buildDedupSearchable(
+        dictionary,
+        [displayName, pattern, tierEntry.text, applicableLabel],
+        dictionary ? [displayName, pattern, tierEntry.text, applicableLabel] : [],
+        [],
+        { skipRangeFragments: true }
+      )
+      const pair = findEldritchPair({ familyId: family.id, source: selectedSource, effectPattern: pattern })
+      rows.push({
+        searchable,
+        item: {
+          familyId: family.id,
+          ...(pair ? { canonicalKey: pair.canonicalKey } : {}),
+          displayName,
+          displayPattern,
+          effectPattern: pattern,
+          exampleText: this.displayText(tierEntry.text, { allowFallback: true, eldritch: eldritchHint }),
+          applicableLabel,
+          source: selectedSource,
+          tier: selectedTier
+        }
+      })
+      if (index > 0 && index % AFFIX_BUILD_YIELD_EVERY === 0) await yieldToEventLoop()
+    }
+    rows.sort((a, b) => a.item.displayName.localeCompare(b.item.displayName, 'zh-CN') || a.item.applicableLabel.localeCompare(b.item.applicableLabel, 'zh-CN'))
+    return rows
+  }
+
+  async searchEldritchImplicitSuggestions({ query = '', source = 'exarch', tier = 1, limit = 50 } = {}) {
     this.refreshLocalization()
     const dataset = this.getDataset()
+    const dictionary = this.getDictionary()
+    const locale = this.localizationLocale || null
+    const localizationEnabled = Boolean(this.localizationEnabled)
     const selectedSource = source === 'eater' ? 'eater' : 'exarch'
     const selectedTier = Math.max(1, Math.min(4, Math.trunc(Number(tier)) || 1))
+    const bucketKey = `${selectedSource}:${selectedTier}`
+
+    if (
+      !this.eldritchSuggestionsCache
+      || this.eldritchSuggestionsCache.dataset !== dataset
+      || this.eldritchSuggestionsCache.dictionary !== dictionary
+      || this.eldritchSuggestionsCache.locale !== locale
+      || this.eldritchSuggestionsCache.localizationEnabled !== localizationEnabled
+    ) {
+      this.eldritchSuggestionsCache = {
+        dataset,
+        dictionary,
+        locale,
+        localizationEnabled,
+        buckets: new Map(),
+        pending: new Map()
+      }
+    }
+
+    const cacheState = this.eldritchSuggestionsCache
+    let rows = cacheState.buckets.get(bucketKey)
+    if (!rows) {
+      let pending = cacheState.pending.get(bucketKey)
+      if (!pending) {
+        pending = this._buildEldritchSuggestionsRows(dataset, dictionary, selectedSource, selectedTier)
+          .then((built) => {
+            cacheState.buckets.set(bucketKey, built)
+            return built
+          })
+          .finally(() => {
+            if (cacheState.pending.get(bucketKey) === pending) cacheState.pending.delete(bucketKey)
+          })
+        cacheState.pending.set(bucketKey, pending)
+      }
+      rows = await pending
+    }
+
     const needle = String(query).trim().toLocaleLowerCase('zh-CN')
-    const items = (dataset.eldritchImplicitFamilies ?? []).flatMap((family) => {
-      if (family.source !== selectedSource) return []
-      const tierEntry = family.tiers.find((entry) => entry.tier === selectedTier)
-      if (!tierEntry) return []
-      const itemClasses = family.itemClasses.filter((itemClass) => Number(tierEntry.weights?.[itemClass]) > 0)
-      if (!itemClasses.length) return []
-      const pattern = effectPattern(family.effectKey || tierEntry.text)
-      const eldritchHint = { familyId: family.id, source: selectedSource }
-      const translatedName = this.displayText(pattern, { allowFallback: true, eldritch: eldritchHint }) || String(family.name || pattern.replaceAll('#', '')).replace(/\s+/g, ' ').trim()
-      const fallbackName = this.isLocalizationActive() ? '' : this.affixAliasText(pattern).find((alias) => alias.includes('#')) || ''
-      const displayName = fallbackName || translatedName
-      const displayPattern = this.isLocalizationActive() ? translatedName : fallbackName
-      const applicableLabel = itemClasses.map((itemClass) => ITEM_CLASS_LABELS[itemClass] || itemClass).join(' / ')
-      const searchable = this.searchText(displayName, pattern, tierEntry.text, applicableLabel)
-      const pair = findEldritchPair({ familyId: family.id, source: selectedSource, effectPattern: pattern })
-      return needle && !searchable.includes(needle) ? [] : [{
-        familyId: family.id,
-        ...(pair ? { canonicalKey: pair.canonicalKey } : {}),
-        displayName,
-        displayPattern,
-        effectPattern: pattern,
-        exampleText: this.displayText(tierEntry.text, { allowFallback: true, eldritch: eldritchHint }),
-        applicableLabel,
-        source: selectedSource,
-        tier: selectedTier
-      }]
-    })
-    items.sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN') || a.applicableLabel.localeCompare(b.applicableLabel, 'zh-CN'))
+    const matched = needle ? rows.filter((entry) => entry.searchable.includes(needle)) : rows
     const size = Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 50))
-    return { items: items.slice(0, size), total: items.length }
+    return { items: matched.slice(0, size).map((entry) => entry.item), total: matched.length }
   }
 
   resolveCrossServerConditions({ affixConditions = [], eldritchTargets = [] } = {}) {

@@ -367,22 +367,22 @@ const members = () => [modifier('头盔', { influences: ['shaper'] }), modifier(
   ]
 })]
 
-test('跨来源与数值合并，搜索任一成员返回完整组且限制按合并后计算', () => {
+test('跨来源与数值合并，搜索任一成员返回完整组且限制按合并后计算', async () => {
   const repository = repositoryFor([...members(), modifier('其他效果', { effectKey: '每秒再生 #% 魔力' })])
-  const merged = repository.searchAffixSuggestions({ query: '头盔' }).items[0]
+  const merged = (await repository.searchAffixSuggestions({ query: '头盔' })).items[0]
   assert.equal(merged.sourceLabel, '塑界者 / 救赎者')
   assert.equal(merged.applicableLabel, '装备 / 头盔 / 鞋子')
   assert.equal(merged.displayName, '每秒再生 # 魔力')
   for (const query of ['鞋子', '救赎者', '另一名称', '(8–10)']) {
-    assert.deepEqual(repository.searchAffixSuggestions({ query }).items, [merged])
+    assert.deepEqual((await repository.searchAffixSuggestions({ query })).items, [merged])
   }
-  const limited = repository.searchAffixSuggestions({ query: '每秒再生', limit: 1 })
+  const limited = await repository.searchAffixSuggestions({ query: '每秒再生', limit: 1 })
   assert.equal(limited.total, 2)
   assert.equal(limited.items.length, 1)
   assert.equal('searchable' in merged, false)
 })
 
-test('百分比、多行、前后缀、阶级和物等差异均不误合并', () => {
+test('百分比、多行、前后缀、阶级和物等差异均不误合并', async () => {
   const original = modifier('原始')
   const variants = [
     { effectKey: '每秒再生 #% 魔力' },
@@ -392,20 +392,20 @@ test('百分比、多行、前后缀、阶级和物等差异均不误合并', ()
     { tiers: original.tiers.map(t => ({ ...t, requiredLevel: t.requiredLevel + 1 })) },
     { tiers: original.tiers.map(t => ({ ...t, text: `${t.text}\n最大魔力提高 5%` })) }
   ]
-  const result = repositoryFor([original, ...variants.map((v, i) => modifier(`变体${i}`, v))]).searchAffixSuggestions()
+  const result = await repositoryFor([original, ...variants.map((v, i) => modifier(`变体${i}`, v))]).searchAffixSuggestions()
   assert.equal(result.total, 7)
   assert.ok(result.items.some(row => row.displayName === '每秒再生 #% 魔力'))
 })
 
-test('合并项保存重载、T 门槛匹配和物等检查与各原始项一致', () => {
-  const merged = repositoryFor(members()).searchAffixSuggestions().items[0]
+test('合并项保存重载、T 门槛匹配和物等检查与各原始项一致', async () => {
+  const merged = (await repositoryFor(members()).searchAffixSuggestions()).items[0]
   for (const minTier of [null, 1, 2]) {
     const condition = normalizeAffixCondition({ ...merged, kind: 'catalog', minTier })
     const config = normalizeModuleTwo({ affixGroups: [{ requiredAffixes: [condition] }] })
     const reloaded = normalizeModuleTwo(JSON.parse(JSON.stringify(config)))
     assert.deepEqual(reloaded, config)
     for (const member of members()) {
-      const old = normalizeAffixCondition({ ...repositoryFor([member]).searchAffixSuggestions().items[0], kind: 'catalog', minTier })
+      const old = normalizeAffixCondition({ ...(await repositoryFor([member]).searchAffixSuggestions()).items[0], kind: 'catalog', minTier })
       assert.deepEqual(affixConditionItemLevelRequirement(condition), affixConditionItemLevelRequirement(old))
       for (const tier of [0, 1, 2, 3]) {
         const item = { modifiers: [{ text: '每秒再生 7 魔力', tier }] }
@@ -420,7 +420,7 @@ test('合并项保存重载、T 门槛匹配和物等检查与各原始项一致
 test('内置每秒再生候选保留完整信息且不重复', async () => {
   const repository = new CraftingDataRepository()
   await repository.initialize()
-  const { items } = repository.searchAffixSuggestions({ query: '每秒再生', limit: 100 })
+  const { items } = await repository.searchAffixSuggestions({ query: '每秒再生', limit: 100 })
   assert.ok(items.some(row => row.sourceLabel.includes(' / ')))
   assert.ok(items.some(row => row.displayName.includes('%')))
   assert.ok(items.some(row => !row.displayName.includes('%')))
@@ -433,12 +433,12 @@ test('国际服汉化未应用或已失效时，简繁中文与英文联想仍�
   await repository.initialize()
 
   for (const query of ['最大生命', '火焰抗性', '移动速度', '移動速度']) {
-    const { items } = repository.searchAffixSuggestions({ query, limit: 100 })
+    const { items } = await repository.searchAffixSuggestions({ query, limit: 100 })
     assert.ok(items.length, `中文查询应返回候选：${query}`)
     assert.ok(items.every(row => row.effectPattern && !/[\u3400-\u9fff]/u.test(row.effectPattern)), `候选应保留规范效果模式：${query}`)
     assert.ok(items.some(row => /[\u3400-\u9fff]/u.test(row.displayPattern)), `中文候选应保留可见文本模式：${query}`)
   }
-  const movement = repository.searchAffixSuggestions({ query: '移动速度', limit: 100 }).items
+  const movement = (await repository.searchAffixSuggestions({ query: '移动速度', limit: 100 })).items
     .find(row => row.effectPattern === '#% increased Movement Speed')
   assert.ok(movement)
   const condition = normalizeAffixCondition({ ...movement, kind: 'catalog', effectPattern: movement.displayPattern, minTier: 1 })
@@ -446,14 +446,14 @@ test('国际服汉化未应用或已失效时，简繁中文与英文联想仍�
   assert.equal(matchAffixes({ modifiers: [{ text: visibleText, tier: 1 }] }, [{ requiredAffixes: [condition] }]).isMatch, true)
   const alias = repository.affixAliasesForTexts(['#% increased Movement Speed'])[0]
   assert.ok(alias.displayText.includes('移动速度'))
-  assert.ok(repository.searchAffixSuggestions({ query: 'maximum Life', limit: 100 }).items
+  assert.ok((await repository.searchAffixSuggestions({ query: 'maximum Life', limit: 100 })).items
     .some(row => row.effectPattern === '+# to maximum Life'))
 })
 
 test('词缀联想包含星团珠宝核心天赋（其中 1 个增加的天赋为XXX）且支持中英匹配与跨服转换', async () => {
   const cnRepo = new CraftingDataRepository()
   await cnRepo.initialize()
-  const cnSuggestion = cnRepo.searchAffixSuggestions({ query: '复兴', limit: 50 }).items
+  const cnSuggestion = (await cnRepo.searchAffixSuggestions({ query: '复兴', limit: 50 })).items
     .find(row => row.effectPattern === '其中 1 个增加的天赋为复兴')
   assert.ok(cnSuggestion, '国服词缀联想应包含“其中 1 个增加的天赋为复兴”')
   assert.equal(cnSuggestion.source, 'clusterNotable')
@@ -476,13 +476,13 @@ test('词缀联想包含星团珠宝核心天赋（其中 1 个增加的天赋�
   const runtime = new LocalizationRuntime({ serverId: 'international', entries: () => [], revision: () => '' })
   const intRepo = new CraftingDataRepository({ server: getServer('international'), localizationRuntime: runtime })
   await intRepo.initialize()
-  const intByZh = intRepo.searchAffixSuggestions({ query: '复兴', limit: 50 }).items
+  const intByZh = (await intRepo.searchAffixSuggestions({ query: '复兴', limit: 50 })).items
     .find(row => row.effectPattern === '1 Added Passive Skill is Renewal')
   assert.ok(intByZh, '国际服中文搜索应能联想到 Renewal 核心天赋')
   assert.equal(intByZh.displayName, '其中 1 个增加的天赋为复兴')
   assert.equal(intByZh.displayPattern, '其中 1 个增加的天赋为复兴')
 
-  const intByEn = intRepo.searchAffixSuggestions({ query: 'Renewal', limit: 50 }).items
+  const intByEn = (await intRepo.searchAffixSuggestions({ query: 'Renewal', limit: 50 })).items
     .find(row => row.effectPattern === '1 Added Passive Skill is Renewal')
   assert.ok(intByEn, '国际服英文搜索应能联想到 Renewal 核心天赋')
   assert.equal(intByEn.displayName, '1 Added Passive Skill is Renewal')

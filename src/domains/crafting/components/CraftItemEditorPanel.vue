@@ -204,6 +204,8 @@ const eldritchOptions = ref([])
 
 let affixTimer = null
 let eldritchTimer = null
+let eldritchSearchSequence = 0
+let isUnmounted = false
 
 const minItemLevel = computed(() => Math.max(1, Number(store.session?.base?.requiredLevel || 1)))
 const supportsQuality = computed(() => store.session?.base?.qualityType && store.session.base.qualityType !== 'none')
@@ -239,6 +241,8 @@ watch(() => [store.session?.stateVersion, store.editMode], () => {
 }, { immediate: true })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  eldritchSearchSequence += 1
   clearTimeout(affixTimer)
   clearTimeout(eldritchTimer)
 })
@@ -336,6 +340,7 @@ async function submitAddAffix() {
 }
 
 async function loadEldritchSuggestions(query = '') {
+  const request = ++eldritchSearchSequence
   loadingEldritch.value = true
   try {
     const res = await electronApi.crafting.searchEldritchImplicitSuggestions({
@@ -344,9 +349,10 @@ async function loadEldritchSuggestions(query = '') {
       tier: eldritchForm.tier,
       limit: 60
     })
+    if (isUnmounted || request !== eldritchSearchSequence) return
     eldritchOptions.value = res?.items ?? []
   } finally {
-    loadingEldritch.value = false
+    if (!isUnmounted && request === eldritchSearchSequence) loadingEldritch.value = false
   }
 }
 

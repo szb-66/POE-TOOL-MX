@@ -95,7 +95,7 @@ export function registerCraftingHandlers(service) {
   })
   ipcMain.handle('crafting-search-affix-suggestions', async (_event, input = {}) => {
     await service.initialize()
-    return service.repository.searchAffixSuggestions({ query: safeQuery(input.query), limit: Math.min(100, Number(input.limit) || 50) })
+    return await service.repository.searchAffixSuggestions({ query: safeQuery(input.query), limit: Math.min(100, Number(input.limit) || 50) })
   })
   ipcMain.handle('crafting-search-affix-aliases', async (_event, input = {}) => {
     const texts = Array.isArray(input.texts)
@@ -105,7 +105,7 @@ export function registerCraftingHandlers(service) {
   })
   ipcMain.handle('crafting-search-eldritch-implicit-suggestions', async (_event, input = {}) => {
     await service.initialize()
-    return service.searchEldritchImplicitSuggestions({
+    return await service.searchEldritchImplicitSuggestions({
       query: safeQuery(input.query),
       source: input.source === 'eater' ? 'eater' : 'exarch',
       tier: Math.max(1, Math.min(4, Math.trunc(Number(input.tier)) || 1)),

@@ -52,7 +52,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { electronApi } from '../../../api/electron.js'
 import { usePresetStore } from '../../../stores/preset.js'
 import { normalizeEldritchModule } from '../../../../shared/eldritchConfig.js'
@@ -63,6 +63,13 @@ const form = ref(normalizeEldritchModule(moduleEldritch.value))
 const options = ref([...form.value.targets])
 const loading = ref(false)
 let resolveSequence = 0
+let searchSequence = 0
+let isUnmounted = false
+onBeforeUnmount(() => {
+  isUnmounted = true
+  resolveSequence += 1
+  searchSequence += 1
+})
 const tierOptions = [
   { value: 1, label: 'T1 · 次级' },
   { value: 2, label: 'T2 · 高级' },
@@ -115,6 +122,7 @@ function commit() {
 }
 
 async function searchTargets(query = '') {
+  const request = ++searchSequence
   loading.value = true
   try {
     const result = await electronApi.crafting.searchEldritchImplicitSuggestions({
@@ -123,12 +131,13 @@ async function searchTargets(query = '') {
       tier: form.value.tier,
       limit: 100
     })
+    if (isUnmounted || request !== searchSequence) return
     const items = (result?.items ?? []).map((item) => ({ ...item, effectPattern: item.displayPattern || item.effectPattern }))
     options.value = mergeOptions(form.value.targets, items)
   } catch {
-    options.value = [...form.value.targets]
+    if (!isUnmounted && request === searchSequence) options.value = [...form.value.targets]
   } finally {
-    loading.value = false
+    if (!isUnmounted && request === searchSequence) loading.value = false
   }
 }
 

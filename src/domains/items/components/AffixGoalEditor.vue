@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import { electronApi } from '../../../api/electron.js'
 import AffixConditionRow from './AffixConditionRow.vue'
@@ -47,6 +47,13 @@ const cloneGroups = value => (Array.isArray(value) && value.length ? value : [cr
 const groups = ref(cloneGroups(props.modelValue))
 const collapsedGroupIds = ref(new Set())
 let resolveSequence = 0
+let suggestionSequence = 0
+let isUnmounted = false
+onBeforeUnmount(() => {
+  isUnmounted = true
+  resolveSequence += 1
+  suggestionSequence += 1
+})
 
 async function resolveCatalogDisplay() {
   const catalogRefs = []
@@ -130,7 +137,21 @@ function updateCondition(group, key, index, nextCondition) {
 }
 function removeCondition(group, key, index) { group[key].splice(index, 1); if (key === 'selectedAffixes') group.selectedCount = Math.max(1, Math.min(group.selectedCount, group.selectedAffixes.length || 1)); commit() }
 function selectSuggestion(group, key, index, suggestion) { const visiblePattern = suggestion.displayPattern || suggestion.effectPattern; group[key][index] = normalizeAffixCondition({ ...suggestion, enabled: group[key][index]?.enabled !== false, id: group[key][index]?.id || createAffixConfigId('condition'), kind: 'catalog', keyword: suggestion.displayName, effectPattern: visiblePattern, minTier: null }); commit() }
-async function fetchSuggestions(query, callback) { const keyword = String(query || '').trim(); if (!keyword) return callback([]); try { const result = await electronApi.crafting.searchAffixSuggestions({ query: keyword, limit: 50 }); callback((result?.items ?? []).map(item => ({ ...item, value: item.displayName }))) } catch { callback([]) } }
+async function fetchSuggestions(query, callback) {
+  const request = ++suggestionSequence
+  const keyword = String(query || '').trim()
+  if (!keyword) {
+    if (!isUnmounted) callback([])
+    return
+  }
+  try {
+    const result = await electronApi.crafting.searchAffixSuggestions({ query: keyword, limit: 50 })
+    if (isUnmounted || request !== suggestionSequence) return
+    callback((result?.items ?? []).map(item => ({ ...item, value: item.displayName })))
+  } catch {
+    if (!isUnmounted && request === suggestionSequence) callback([])
+  }
+}
 function addGroup() {
   groups.value.push(createDefaultAffixGroup(groups.value.length))
   commit()

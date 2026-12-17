@@ -486,8 +486,8 @@ test('天然基底隐式与古灵目标重叠时不误判，真实古灵副本�
 test('真实古灵目录按来源和 T1–T4 正权重返回稳定目标', async () => {
   const repository = new CraftingDataRepository({ builtinRoot })
   await repository.initialize()
-  const exarch = repository.searchEldritchImplicitSuggestions({ source: 'exarch', tier: 3, query: '', limit: 100 })
-  const eater = repository.searchEldritchImplicitSuggestions({ source: 'eater', tier: 3, query: '', limit: 100 })
+  const exarch = await repository.searchEldritchImplicitSuggestions({ source: 'exarch', tier: 3, query: '', limit: 100 })
+  const eater = await repository.searchEldritchImplicitSuggestions({ source: 'eater', tier: 3, query: '', limit: 100 })
   assert.ok(exarch.total > 0 && eater.total > 0)
   assert.ok(exarch.items.every((item) => item.source === 'exarch' && item.tier === 3 && item.familyId && item.effectPattern && item.applicableLabel))
   assert.ok(eater.items.every((item) => item.source === 'eater' && item.tier === 3))

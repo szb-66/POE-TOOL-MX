@@ -765,6 +765,49 @@ export function createLocalizationDictionary(entries = []) {
     }
     return [...aliasCache.get(key)]
   }
+  function aliasesForBatch(values = [], options = {}) {
+    if (!Array.isArray(values)) return []
+    const out = new Array(values.length)
+    for (let index = 0; index < values.length; index += 1) {
+      out[index] = aliasesFor(values[index], options)
+    }
+    return out
+  }
+  function localize(value, { locale, tables, ids } = {}) {
+    if (!locale) return aliasesFor(value).find(alias => cjk.test(alias)) || String(value || '')
+    if (locale === 'en') return String(value || '')
+    if (!['cn', 'tw'].includes(locale)) return String(value || '')
+    const text = compact(displayText(value))
+    const allowed = entry => (!ids?.length || ids.includes(entry.id)) && (!tables?.length || tables.some(table =>
+      new RegExp(`(?:^|[/\\\\])${escape(table)}(?:\\.datc?64)?$`, 'i').test(entry.table)))
+    const candidates = new Set()
+    const add = (entry, values = null, abstract = false) => {
+      if (!allowed(entry) || !entry[locale] || entry[locale] === entry.en) return
+      let localized
+      try { localized = abstract ? abstractTemplate(entry[locale]) : values ? render(entry[locale], values) : entry[locale] }
+      catch { return }
+      if (localized) candidates.add(localized)
+    }
+    for (const entry of abstractRows.get(abstractTemplate(text)) || []) {
+      if (compact(entry.en) === text) add(entry)
+      else if (text.includes('#')) add(entry, null, true)
+    }
+    for (const pattern of englishPatterns.get(patternKey(text)) || []) {
+      const match = text.match(pattern.expression)
+      if (!match || !allowed(pattern.entry)) continue
+      const values = numberValues(match, pattern.tokens)
+      if (values && statVariantApplies(pattern.entry, values) !== false) add(pattern.entry, values)
+    }
+    return candidates.size === 1 ? candidates.values().next().value : String(value || '')
+  }
+  function localizeBatch(values = [], options = {}) {
+    if (!Array.isArray(values)) return []
+    const out = new Array(values.length)
+    for (let index = 0; index < values.length; index += 1) {
+      out[index] = localize(values[index], options)
+    }
+    return out
+  }
   return {
     resolveMagicBaseName,
     toEnglish(value, { strict = false } = {}) {
@@ -773,6 +816,7 @@ export function createLocalizationDictionary(entries = []) {
       return translated
     },
     aliasesFor,
+    aliasesForBatch,
     searchTemplates() {
       return displayed.filter(entry => entry.kind === 'stat').map(entry => ({ en: entry.en, aliases: [entry.cn, entry.tw].filter(Boolean) }))
     },
@@ -785,33 +829,8 @@ export function createLocalizationDictionary(entries = []) {
       return [...english.keys()].filter(text => text.toLocaleLowerCase('en-US').includes(needle))
         .map(en => ({ en, aliases: aliasesFor(en) }))
     },
-    localize(value, { locale, tables, ids } = {}) {
-      if (!locale) return aliasesFor(value).find(alias => cjk.test(alias)) || String(value || '')
-      if (locale === 'en') return String(value || '')
-      if (!['cn', 'tw'].includes(locale)) return String(value || '')
-      const text = compact(displayText(value))
-      const allowed = entry => (!ids?.length || ids.includes(entry.id)) && (!tables?.length || tables.some(table =>
-        new RegExp(`(?:^|[/\\\\])${escape(table)}(?:\\.datc?64)?$`, 'i').test(entry.table)))
-      const candidates = new Set()
-      const add = (entry, values = null, abstract = false) => {
-        if (!allowed(entry) || !entry[locale] || entry[locale] === entry.en) return
-        let localized
-        try { localized = abstract ? abstractTemplate(entry[locale]) : values ? render(entry[locale], values) : entry[locale] }
-        catch { return }
-        if (localized) candidates.add(localized)
-      }
-      for (const entry of abstractRows.get(abstractTemplate(text)) || []) {
-        if (compact(entry.en) === text) add(entry)
-        else if (text.includes('#')) add(entry, null, true)
-      }
-      for (const pattern of englishPatterns.get(patternKey(text)) || []) {
-        const match = text.match(pattern.expression)
-        if (!match || !allowed(pattern.entry)) continue
-        const values = numberValues(match, pattern.tokens)
-        if (values && statVariantApplies(pattern.entry, values) !== false) add(pattern.entry, values)
-      }
-      return candidates.size === 1 ? candidates.values().next().value : String(value || '')
-    },
+    localize,
+    localizeBatch,
     resolve(source, { normalizeStatSigns = false, catalog = null, resolveStatAmbiguity = null, allowUnresolvedModifiers = false } = {}) {
       approximateMatches.clear()
       const lookupState = value => {
