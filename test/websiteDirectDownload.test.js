@@ -78,21 +78,27 @@ function createMockElement(initial = {}) {
   }
 }
 
-function createMockDom() {
+function createMockDom(siteConfig = loadSiteConfig()) {
+  const initialVersionTag = siteConfig.version
+  const initialPlainVersion = initialVersionTag.replace(/^v/i, '')
+  const initialInstaller = `PoE-CN-Helper-${initialPlainVersion}-win-x64-setup.exe`
+  const initialUrl = siteConfig.cnbDirectDownloadUrl
+  const initialChecksum = `Get-FileHash .\\${initialInstaller} -Algorithm SHA256`
+
   const downloadLinks = [
-    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } }),
-    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } }),
-    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } })
+    createMockElement({ attrs: { href: initialUrl } }),
+    createMockElement({ attrs: { href: initialUrl } }),
+    createMockElement({ attrs: { href: initialUrl } })
   ]
   const versionSpans = [
-    createMockElement({ textContent: 'v2.5.0' }),
-    createMockElement({ textContent: 'v2.5.0' })
+    createMockElement({ textContent: initialVersionTag }),
+    createMockElement({ textContent: initialVersionTag })
   ]
-  const timelineVersionPill = createMockElement({ textContent: 'v2.5.0' })
-  const installerEl = createMockElement({ textContent: 'PoE-CN-Helper-2.5.0-win-x64-setup.exe' })
-  const checksumCode = createMockElement({ textContent: 'Get-FileHash .\\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256' })
+  const timelineVersionPill = createMockElement({ textContent: initialVersionTag })
+  const installerEl = createMockElement({ textContent: initialInstaller })
+  const checksumCode = createMockElement({ textContent: initialChecksum })
   const copyChecksumBtn = createMockElement({
-    attrs: { 'data-copy': 'Get-FileHash .\\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256' }
+    attrs: { 'data-copy': initialChecksum }
   })
 
   const byId = {
@@ -247,7 +253,7 @@ test('parseLatestYml 与 URL 白名单严格拦截 XSS、命令注入、路径�
 test('syncLatestRelease 拉取新版本后安全更新全部下载链接、版本号与校验命令，不改时间线', async () => {
   const utils = loadReleaseUtils()
   const siteConfig = loadSiteConfig()
-  const dom = createMockDom()
+  const dom = createMockDom(siteConfig)
 
   let capturedUrl = null
   let capturedOptions = null
@@ -260,7 +266,7 @@ test('syncLatestRelease 拉取新版本后安全更新全部下载链接、版�
       return {
         ok: true,
         async text() {
-          return 'version: 2.6.0\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe\n'
+          return 'version: 2.7.0\npath: PoE-CN-Helper-2.7.0-win-x64-setup.exe\n'
         }
       }
     }
@@ -273,12 +279,12 @@ test('syncLatestRelease 拉取新版本后安全更新全部下载链接、版�
   assert.ok(capturedOptions.signal instanceof AbortSignal)
 
   const expectedUrl =
-    'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe'
-  const expectedChecksum = 'Get-FileHash .\\PoE-CN-Helper-2.6.0-win-x64-setup.exe -Algorithm SHA256'
+    'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.7.0/PoE-CN-Helper-2.7.0-win-x64-setup.exe'
+  const expectedChecksum = 'Get-FileHash .\\PoE-CN-Helper-2.7.0-win-x64-setup.exe -Algorithm SHA256'
 
   assert.deepEqual({ ...result }, {
-    version: '2.6.0',
-    path: 'PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    version: '2.7.0',
+    path: 'PoE-CN-Helper-2.7.0-win-x64-setup.exe',
     downloadUrl: expectedUrl
   })
   for (const link of dom.downloadLinks) {
@@ -286,24 +292,26 @@ test('syncLatestRelease 拉取新版本后安全更新全部下载链接、版�
     assert.equal(link.innerHtmlTouched, false)
   }
   for (const span of dom.versionSpans) {
-    assert.equal(span.textContent, 'v2.6.0')
+    assert.equal(span.textContent, 'v2.7.0')
     assert.equal(span.innerHtmlTouched, false)
   }
-  assert.equal(dom.installerEl.textContent, 'PoE-CN-Helper-2.6.0-win-x64-setup.exe')
+  assert.equal(dom.installerEl.textContent, 'PoE-CN-Helper-2.7.0-win-x64-setup.exe')
   assert.equal(dom.checksumCode.textContent, expectedChecksum)
   assert.equal(dom.copyChecksumBtn.getAttribute('data-copy'), expectedChecksum)
   assert.equal(dom.installerEl.innerHtmlTouched, false)
   assert.equal(dom.checksumCode.innerHtmlTouched, false)
-  assert.equal(dom.timelineVersionPill.textContent, 'v2.5.0')
+  assert.equal(dom.timelineVersionPill.textContent, siteConfig.version)
 })
 
 test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静默回退到默认静态直链', async () => {
   const utils = loadReleaseUtils()
   const siteConfig = loadSiteConfig()
   const initialUrl = siteConfig.cnbDirectDownloadUrl
+  const initialVersionTag = siteConfig.version
+  const initialInstaller = `PoE-CN-Helper-${initialVersionTag.replace(/^v/i, '')}-win-x64-setup.exe`
 
   // 1) 网络异常
-  const dom1 = createMockDom()
+  const dom1 = createMockDom(siteConfig)
   const res1 = await utils.syncLatestRelease({
     siteConfig,
     doc: dom1.doc,
@@ -313,10 +321,10 @@ test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静�
   })
   assert.equal(res1, null)
   assert.equal(dom1.downloadLinks[0].href, initialUrl)
-  assert.equal(dom1.versionSpans[0].textContent, 'v2.5.0')
+  assert.equal(dom1.versionSpans[0].textContent, initialVersionTag)
 
   // 2) HTTP 502
-  const dom2 = createMockDom()
+  const dom2 = createMockDom(siteConfig)
   const res2 = await utils.syncLatestRelease({
     siteConfig,
     doc: dom2.doc,
@@ -326,7 +334,7 @@ test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静�
   assert.equal(dom2.downloadLinks[0].href, initialUrl)
 
   // 3) 超时 AbortController 中断
-  const dom3 = createMockDom()
+  const dom3 = createMockDom(siteConfig)
   let aborted = false
   const res3 = await utils.syncLatestRelease({
     siteConfig,
@@ -345,7 +353,7 @@ test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静�
   assert.equal(dom3.downloadLinks[0].href, initialUrl)
 
   // 4) 恶意内容静默丢弃
-  const dom4 = createMockDom()
+  const dom4 = createMockDom(siteConfig)
   const res4 = await utils.syncLatestRelease({
     siteConfig,
     doc: dom4.doc,
@@ -358,7 +366,7 @@ test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静�
   })
   assert.equal(res4, null)
   assert.equal(dom4.downloadLinks[0].href, initialUrl)
-  assert.equal(dom4.installerEl.textContent, 'PoE-CN-Helper-2.5.0-win-x64-setup.exe')
+  assert.equal(dom4.installerEl.textContent, initialInstaller)
 })
 
 test('Nginx 配置收紧 CSP 为 connect-src self，并具备防 SSRF 白名单、resolver 与 5 分钟缓存', () => {
