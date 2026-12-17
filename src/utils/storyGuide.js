@@ -1,8 +1,15 @@
 import { serverStorage as localStorage } from '../../shared/serverStorage.js'
 import { resolveSkillForServer, resolveSkillSlug } from '../domains/story/skillCatalog.js'
+import {
+  BUILTIN_STORY_STANDARD_ID,
+  createBuiltinSkillPresets,
+  createBuiltinStoryPreset,
+  STORY_BUILTIN_SEED_VERSION
+} from '../domains/story/storyDefaultPresets.js'
 export const STORY_STORAGE_KEY = 'storyGuide:v1'
 export const STORY_CONTEXT_STORAGE_KEY = 'storyGuide:context:v1'
 export const STORY_VERSION = 2
+export { STORY_BUILTIN_SEED_VERSION }
 export const DEFAULT_STORY_PRESET_ID = 'default'
 export const DEFAULT_SKILL_PRESET_ID = 'default'
 export const SKILL_COLORS = ['red', 'green', 'blue', 'white']
@@ -127,6 +134,63 @@ export function createEmptyStoryData() {
   }
 }
 
+export function createDefaultStoryData() {
+  return normalizeStoryData({
+    version: STORY_VERSION,
+    storyPresets: [createBuiltinStoryPreset(DEFAULT_STORY_PRESET_ID)],
+    skillPresets: createBuiltinSkillPresets({ useDefaultForFirst: true }),
+    currentStoryPresetId: DEFAULT_STORY_PRESET_ID,
+    currentSkillPresetId: DEFAULT_SKILL_PRESET_ID
+  })
+}
+
+function isStoryPresetBlank(preset) {
+  return !Array.isArray(preset?.chapters) || preset.chapters.length === 0
+}
+
+function isSkillPresetBlank(preset) {
+  return !Array.isArray(preset?.chapterSkills) || preset.chapterSkills.every(slot => !slot?.skillGroups?.length)
+}
+
+function applyBuiltinPresetSeed(base) {
+  const storyPresets = base.storyPresets.slice()
+  const defaultStoryIndex = storyPresets.findIndex(item => item.id === DEFAULT_STORY_PRESET_ID)
+  if (defaultStoryIndex >= 0 && isStoryPresetBlank(storyPresets[defaultStoryIndex])) {
+    const existingName = storyPresets[defaultStoryIndex].name
+    const builtinStory = createBuiltinStoryPreset(
+      DEFAULT_STORY_PRESET_ID,
+      existingName && existingName !== '默认剧情' ? existingName : '默认剧情（十章开荒）'
+    )
+    storyPresets[defaultStoryIndex] = normalizeStoryPreset(builtinStory, defaultStoryIndex)
+  } else if (!storyPresets.some(item => item.id === BUILTIN_STORY_STANDARD_ID)) {
+    storyPresets.push(normalizeStoryPreset(createBuiltinStoryPreset(BUILTIN_STORY_STANDARD_ID, '默认剧情（十章开荒）'), storyPresets.length))
+  }
+
+  const skillPresets = base.skillPresets.slice()
+  const defaultSkillIndex = skillPresets.findIndex(item => item.id === DEFAULT_SKILL_PRESET_ID)
+  if (defaultSkillIndex >= 0 && isSkillPresetBlank(skillPresets[defaultSkillIndex])) {
+    const [firstBuiltin, ...restBuiltins] = createBuiltinSkillPresets({ useDefaultForFirst: true })
+    skillPresets[defaultSkillIndex] = normalizeSkillPreset(firstBuiltin, defaultSkillIndex)
+    for (const preset of restBuiltins) {
+      if (!skillPresets.some(item => item.id === preset.id)) {
+        skillPresets.push(normalizeSkillPreset(preset, skillPresets.length))
+      }
+    }
+  } else {
+    for (const preset of createBuiltinSkillPresets({ useDefaultForFirst: false })) {
+      if (!skillPresets.some(item => item.id === preset.id)) {
+        skillPresets.push(normalizeSkillPreset(preset, skillPresets.length))
+      }
+    }
+  }
+
+  return {
+    ...base,
+    storyPresets,
+    skillPresets
+  }
+}
+
 function migrateLegacyStoryData(raw) {
   const chapters = Array.isArray(raw?.chapters) ? raw.chapters : []
   return {
@@ -176,7 +240,17 @@ export function readStoryData(storage = localStorage) {
   if (!storage?.getItem) return createEmptyStoryData()
   try {
     const saved = storage.getItem(STORY_STORAGE_KEY)
-    const base = saved ? normalizeStoryData(JSON.parse(saved)) : createEmptyStoryData()
+    let base
+    if (!saved) {
+      base = createDefaultStoryData()
+    } else {
+      const parsed = JSON.parse(saved)
+      base = normalizeStoryData(parsed)
+      const seedVersion = Number(parsed?.builtinSeedVersion) || 0
+      if (seedVersion < STORY_BUILTIN_SEED_VERSION) {
+        base = applyBuiltinPresetSeed(base)
+      }
+    }
     const rawContext = storage.getItem(STORY_CONTEXT_STORAGE_KEY)
     if (!rawContext) return base
     const context = JSON.parse(rawContext)
@@ -215,6 +289,7 @@ export function writeStoryData(data, storage = localStorage) {
     const sharedStoryPresets = normalized.storyPresets.map(({ currentChapterId: _c, currentStepId: _s, viewedChapterId: _v, ...preset }) => preset)
     storage.setItem(STORY_STORAGE_KEY, JSON.stringify({
       version: STORY_VERSION,
+      builtinSeedVersion: STORY_BUILTIN_SEED_VERSION,
       storyPresets: sharedStoryPresets,
       skillPresets: normalized.skillPresets
     }))

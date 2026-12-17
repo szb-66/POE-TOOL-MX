@@ -239,9 +239,11 @@ function migrateStoryData(storage) {
 
   const cnContext = extractStoryContext(cnRaw)
   const intlContext = extractStoryContext(intlRaw, mergedStory.idRemap, mergedSkill.idRemap)
+  const builtinSeedVersion = Math.max(Number(cnRaw?.builtinSeedVersion) || 0, Number(intlRaw?.builtinSeedVersion) || 0)
 
   storage.setItem(cnKey, JSON.stringify({
     version: 2,
+    ...(builtinSeedVersion > 0 ? { builtinSeedVersion } : {}),
     storyPresets: mergedStory.merged || cnStoryList || intlStoryList || [],
     skillPresets: mergedSkill.merged || cnSkillList || intlSkillList || [],
     currentStoryPresetId: cnContext?.currentStoryPresetId || 'default',

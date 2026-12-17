@@ -1311,12 +1311,15 @@ test('老用户双服数据一次性幂等迁移：合并自定义与已改动�
   const intlDefaultEntry = mergedItems.find(p => p.name === '默认预设（国际服）')
   assert.equal(raw.getItem('server:international:currentItemPresetId'), intlDefaultEntry.id)
 
+  const mergedStoryRaw = JSON.parse(raw.getItem('storyGuide:v1'))
+  assert.deepEqual(mergedStoryRaw.storyPresets.map(p => p.id), ['default', 'intl_story_1'])
+
   const cnStorage = createServerStorage(raw, 'cn')
   const intlStorage = createServerStorage(raw, 'international')
   const loadedCnStory = readStoryData(cnStorage)
   const loadedIntlStory = readStoryData(intlStorage)
-  assert.equal(loadedCnStory.storyPresets.length, 2)
-  assert.equal(loadedIntlStory.storyPresets.length, 2)
+  assert.deepEqual(loadedCnStory.storyPresets.map(p => p.id), ['default', 'intl_story_1', 'builtin-story-standard'])
+  assert.deepEqual(loadedIntlStory.storyPresets.map(p => p.id), ['default', 'intl_story_1', 'builtin-story-standard'])
   assert.equal(loadedCnStory.currentStoryPresetId, 'default')
   assert.equal(loadedCnStory.storyPresets[0].currentStepId, 's2')
   assert.equal(loadedIntlStory.currentStoryPresetId, 'intl_story_1')

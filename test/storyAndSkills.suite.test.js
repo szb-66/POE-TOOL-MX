@@ -8,7 +8,9 @@ import _m1_assert from 'node:assert/strict'
 import { readFile as _m1_readFile } from 'node:fs/promises'
 import _m2_test from 'node:test'
 import _m2_assert from 'node:assert/strict'
-import { buildStoryFlow as _m2_buildStoryFlow, buildStorySnapshot as _m2_buildStorySnapshot, createSkillPreset as _m2_createSkillPreset, createStoryPreset as _m2_createStoryPreset, moveStoryStep as _m2_moveStoryStep, normalizeStoryData as _m2_normalizeStoryData, readStoryData as _m2_readStoryData, reorderItemsById as _m2_reorderItemsById, replaceChapterSkillGroups as _m2_replaceChapterSkillGroups, selectStoryEntryAfterRemoval as _m2_selectStoryEntryAfterRemoval, STORY_STORAGE_KEY as _m2_STORY_STORAGE_KEY, writeStoryData as _m2_writeStoryData } from '../src/utils/storyGuide.js'
+import { buildStoryFlow as _m2_buildStoryFlow, buildStorySnapshot as _m2_buildStorySnapshot, createDefaultStoryData as _m2_createDefaultStoryData, createSkillPreset as _m2_createSkillPreset, createStoryPreset as _m2_createStoryPreset, moveStoryStep as _m2_moveStoryStep, normalizeStoryData as _m2_normalizeStoryData, readStoryData as _m2_readStoryData, reorderItemsById as _m2_reorderItemsById, replaceChapterSkillGroups as _m2_replaceChapterSkillGroups, selectStoryEntryAfterRemoval as _m2_selectStoryEntryAfterRemoval, STORY_BUILTIN_SEED_VERSION as _m2_STORY_BUILTIN_SEED_VERSION, STORY_CONTEXT_STORAGE_KEY as _m2_STORY_CONTEXT_STORAGE_KEY, STORY_STORAGE_KEY as _m2_STORY_STORAGE_KEY, writeStoryData as _m2_writeStoryData } from '../src/utils/storyGuide.js'
+import { ensureSkillCatalogsLoaded as _m6_ensureSkillCatalogsLoaded, resolveSkillForServer as _m6_resolveSkillForServer } from '../src/domains/story/skillCatalog.js'
+import { BUILTIN_SKILL_BOW_ID as _m6_BUILTIN_SKILL_BOW_ID, BUILTIN_SKILL_CASTER_ID as _m6_BUILTIN_SKILL_CASTER_ID, BUILTIN_SKILL_MELEE_ID as _m6_BUILTIN_SKILL_MELEE_ID, BUILTIN_STORY_STANDARD_ID as _m6_BUILTIN_STORY_STANDARD_ID } from '../src/domains/story/storyDefaultPresets.js'
 import _m3_test from 'node:test'
 import _m3_assert from 'node:assert/strict'
 import _m3_fs from 'node:fs'
@@ -892,4 +894,249 @@ test('页面和状态源包含模块开关、后台提示及仅逐条删除历�
   assert.match(settings, /storyTimerOverlayEnabled\.value = data\.storyTimerOverlayEnabled === true/)
   assert.match(settings, /storyTimerPauseInBackground\.value = data\.storyTimerPauseInBackground !== false/)
 })
+})()
+
+// === Builtin Story & Skill Presets Verification ===
+await (async () => {
+  const test = _m2_test
+  const assert = _m2_assert
+  const readFileSync = _m0_readFileSync
+  const createDefaultStoryData = _m2_createDefaultStoryData
+  const createSkillPreset = _m2_createSkillPreset
+  const createStoryPreset = _m2_createStoryPreset
+  const readStoryData = _m2_readStoryData
+  const writeStoryData = _m2_writeStoryData
+  const STORY_STORAGE_KEY = _m2_STORY_STORAGE_KEY
+  const STORY_CONTEXT_STORAGE_KEY = _m2_STORY_CONTEXT_STORAGE_KEY
+  const STORY_BUILTIN_SEED_VERSION = _m2_STORY_BUILTIN_SEED_VERSION
+  const ensureSkillCatalogsLoaded = _m6_ensureSkillCatalogsLoaded
+  const resolveSkillForServer = _m6_resolveSkillForServer
+  const BUILTIN_STORY_STANDARD_ID = _m6_BUILTIN_STORY_STANDARD_ID
+  const BUILTIN_SKILL_CASTER_ID = _m6_BUILTIN_SKILL_CASTER_ID
+  const BUILTIN_SKILL_BOW_ID = _m6_BUILTIN_SKILL_BOW_ID
+  const BUILTIN_SKILL_MELEE_ID = _m6_BUILTIN_SKILL_MELEE_ID
+
+  function createMemoryStorage(initial = {}) {
+    const map = new Map(Object.entries(initial))
+    return {
+      getItem: key => (map.has(key) ? map.get(key) : null),
+      setItem: (key, value) => { map.set(key, String(value)) },
+      removeItem: key => { map.delete(key) },
+      _raw: map
+    }
+  }
+
+  test('内置十章剧情预设包含完整十章、全部24点天赋与12个迷宫试炼且适配浮窗粒度', () => {
+    const data = createDefaultStoryData()
+    assert.equal(data.storyPresets.length, 1)
+    const preset = data.storyPresets[0]
+    assert.equal(preset.id, 'default')
+    assert.equal(preset.chapters.length, 10)
+    assert.equal(preset.currentChapterId, preset.chapters[0].id)
+    assert.equal(preset.currentStepId, preset.chapters[0].steps[0].id)
+    assert.equal(preset.viewedChapterId, preset.chapters[0].id)
+
+    const chapterIds = new Set()
+    const stepIds = new Set()
+    let totalSteps = 0
+    const expectedPassivesByChapter = [2, 3, 2, 1, 2, 3, 3, 3, 2, 3]
+    const actualPassivesByChapter = []
+
+    for (const [index, chapter] of preset.chapters.entries()) {
+      assert.ok(chapter.id && !chapterIds.has(chapter.id), `章节 ID 重复: ${chapter.id}`)
+      chapterIds.add(chapter.id)
+      assert.ok(chapter.name.trim().length > 0 && chapter.name.length <= 20, `章节标题过长: ${chapter.name}`)
+      assert.ok(chapter.steps.length >= 10 && chapter.steps.length <= 15, `${chapter.name} 步数应在 10~15 之间，实际为 ${chapter.steps.length}`)
+      totalSteps += chapter.steps.length
+
+      let chapterPassives = 0
+      for (const step of chapter.steps) {
+        assert.ok(step.id && !stepIds.has(step.id), `步骤 ID 重复: ${step.id}`)
+        stepIds.add(step.id)
+        const text = step.text.trim()
+        assert.ok(text.length >= 12 && text.length <= 85, `步骤文案长度需适配 460px 浮窗（${chapter.name}: ${text.length}字）: ${text}`)
+        for (const match of text.matchAll(/\[\+(\d+)天赋[^\]]*\]/g)) {
+          chapterPassives += Number(match[1])
+        }
+      }
+      actualPassivesByChapter.push(chapterPassives)
+      assert.equal(chapterPassives, expectedPassivesByChapter[index], `${chapter.name} 天赋点数不符`)
+    }
+
+    assert.ok(totalSteps >= 115 && totalSteps <= 135, `总步数应在 115~135 之间，实际为 ${totalSteps}`)
+    assert.equal(actualPassivesByChapter.reduce((sum, n) => sum + n, 0), 24, '全剧情天赋点数必须恰好为 24 点')
+
+    const chapterTexts = preset.chapters.map(ch => ch.steps.map(s => s.text).join('\n'))
+    const expectedTrials = [
+      [0, '[普通试炼 1/6]'],
+      [1, '[普通试炼 2/6]'],
+      [1, '[普通试炼 3/6]'],
+      [2, '[普通试炼 4/6]'],
+      [2, '[普通试炼 5/6]'],
+      [2, '[普通试炼 6/6]'],
+      [5, '[残酷试炼 1/3]'],
+      [6, '[残酷试炼 2/3]'],
+      [6, '[残酷试炼 3/3]'],
+      [7, '[无情试炼 1/3]'],
+      [8, '[无情试炼 2/3]'],
+      [9, '[无情试炼 3/3]']
+    ]
+    for (const [chapterIndex, marker] of expectedTrials) {
+      assert.ok(chapterTexts[chapterIndex].includes(marker), `第 ${chapterIndex + 1} 章缺少试炼标记 ${marker}`)
+    }
+    const allText = chapterTexts.join('\n')
+    assert.equal((allText.match(/\[(?:普通|残酷|无情)试炼 \d+\/\d+\]/g) || []).length, 12, '试炼标记总数必须为 12 个')
+    assert.ok(chapterTexts[0].includes('水银药剂'), '第一章应提示水银药剂')
+    assert.ok(chapterTexts[4].includes('-30%'), '第五章末尾应提示全抗永久 -30%')
+    assert.ok(chapterTexts[5].includes('全职业宝石'), '第六章应提示莉莉解锁全职业宝石')
+    assert.ok(chapterTexts[9].includes('无情升华') && chapterTexts[9].includes('/passives'), '第十章应提示打奇塔弗前做无情升华与 /passives 核对')
+  })
+
+  test('三套内置技能预设每颗宝石均严格匹配双服词库、不超章节等级且可双服解析', async () => {
+    await ensureSkillCatalogsLoaded()
+    const cnCatalog = JSON.parse(readFileSync(new URL('../src/domains/story/skillCatalog.json', import.meta.url), 'utf8'))
+    const enCatalog = JSON.parse(readFileSync(new URL('../src/domains/story/skillCatalog.international.json', import.meta.url), 'utf8'))
+    const cnBySlug = new Map(cnCatalog.skills.map(skill => [skill.sourcePath.replace(/^\/cn\//, ''), skill]))
+    const enBySlug = new Map(enCatalog.skills.map(skill => [skill.sourcePath.replace(/^\/us\//, ''), skill]))
+
+    const data = createDefaultStoryData()
+    assert.deepEqual(data.skillPresets.map(p => p.id), ['default', BUILTIN_SKILL_BOW_ID, BUILTIN_SKILL_MELEE_ID])
+
+    const maxLevelByChapter = [12, 18, 28, 34, 38, 38, 38, 38, 38, 38]
+    const groupIds = new Set()
+    const skillIds = new Set()
+    let totalGems = 0
+
+    for (const preset of data.skillPresets) {
+      assert.equal(preset.chapterSkills.length, 10, `${preset.name} 必须包含 10 章技能`)
+      for (const [chapterIndex, slot] of preset.chapterSkills.entries()) {
+        assert.ok(slot.skillGroups.length >= 3, `${preset.name} 第 ${chapterIndex + 1} 章技能组过少`)
+        for (const group of slot.skillGroups) {
+          assert.ok(group.id && !groupIds.has(group.id), `技能组 ID 重复: ${group.id}`)
+          groupIds.add(group.id)
+          assert.ok(group.name.trim().length > 0 && group.skills.length > 0)
+          for (const skill of group.skills) {
+            assert.ok(skill.id && !skillIds.has(skill.id), `技能 ID 重复: ${skill.id}`)
+            skillIds.add(skill.id)
+            totalGems += 1
+
+            const cnGem = cnBySlug.get(skill.gemSlug)
+            const enGem = enBySlug.get(skill.gemSlug)
+            assert.ok(cnGem, `国服词库缺失宝石: ${skill.gemSlug}`)
+            assert.ok(enGem, `国际服词库缺失宝石: ${skill.gemSlug}`)
+            assert.equal(skill.gemId, cnGem.id, `${skill.gemSlug} gemId 不匹配`)
+            assert.equal(skill.name, cnGem.name, `${skill.gemSlug} 国服名称不匹配`)
+            assert.equal(skill.color, cnGem.color, `${skill.gemSlug} 颜色不匹配`)
+            assert.equal(skill.requiredLevel, cnGem.requiredLevel, `${skill.gemSlug} 需求等级不匹配`)
+            assert.equal(skill.kind, cnGem.kind, `${skill.gemSlug} 类型不匹配`)
+            assert.equal(enGem.id, cnGem.id, `${skill.gemSlug} 双服 gemId 不一致`)
+            assert.equal(enGem.requiredLevel, cnGem.requiredLevel, `${skill.gemSlug} 双服需求等级不一致`)
+            assert.ok(
+              skill.requiredLevel <= maxLevelByChapter[chapterIndex],
+              `${preset.name} 第 ${chapterIndex + 1} 章 ${skill.name}(Lv${skill.requiredLevel}) 超过上限 Lv${maxLevelByChapter[chapterIndex]}`
+            )
+
+            const resolvedCn = resolveSkillForServer(skill, 'cn')
+            const resolvedEn = resolveSkillForServer(skill, 'international')
+            assert.equal(resolvedCn.name, cnGem.name)
+            assert.equal(resolvedCn.requiredLevel, cnGem.requiredLevel)
+            assert.equal(resolvedEn.name, enGem.name)
+            assert.equal(resolvedEn.requiredLevel, enGem.requiredLevel)
+          }
+        }
+      }
+    }
+    assert.ok(totalGems > 300, `三套技能方案宝石总数过少: ${totalGems}`)
+
+    // 验证复制预设 ID 隔离
+    const storyCopy = createStoryPreset('十章副本', data.storyPresets[0])
+    const skillCopy = createSkillPreset('法系副本', data.skillPresets[0])
+    assert.notEqual(storyCopy.chapters[0].id, data.storyPresets[0].chapters[0].id)
+    assert.notEqual(skillCopy.chapterSkills[0].skillGroups[0].id, data.skillPresets[0].chapterSkills[0].skillGroups[0].id)
+  })
+
+  test('新用户开箱即用、老用户空白/自定义默认预设无损升级且删除后不复活', () => {
+    // 1. 新用户空存储：开箱即得内置十章与三套技能预设，且每次返回独立副本
+    const emptyStorage = createMemoryStorage()
+    const freshA = readStoryData(emptyStorage)
+    const freshB = readStoryData(emptyStorage)
+    assert.equal(freshA.storyPresets.length, 1)
+    assert.equal(freshA.storyPresets[0].chapters.length, 10)
+    assert.deepEqual(freshA.skillPresets.map(p => p.id), ['default', BUILTIN_SKILL_BOW_ID, BUILTIN_SKILL_MELEE_ID])
+    freshA.storyPresets[0].chapters[0].name = '临时改动'
+    assert.equal(freshB.storyPresets[0].chapters[0].name, '第一章 · 狮眼守望')
+
+    // 合并已有阅读进度上下文
+    const withContext = createMemoryStorage({
+      [STORY_CONTEXT_STORAGE_KEY]: JSON.stringify({
+        currentStoryPresetId: 'default',
+        currentSkillPresetId: BUILTIN_SKILL_BOW_ID,
+        progressByPresetId: {
+          default: {
+            currentChapterId: freshB.storyPresets[0].chapters[1].id,
+            currentStepId: freshB.storyPresets[0].chapters[1].steps[0].id,
+            viewedChapterId: freshB.storyPresets[0].chapters[2].id
+          }
+        }
+      })
+    })
+    const loadedWithContext = readStoryData(withContext)
+    assert.equal(loadedWithContext.currentSkillPresetId, BUILTIN_SKILL_BOW_ID)
+    assert.equal(loadedWithContext.storyPresets[0].currentChapterId, freshB.storyPresets[0].chapters[1].id)
+    assert.equal(loadedWithContext.storyPresets[0].viewedChapterId, freshB.storyPresets[0].chapters[2].id)
+
+    // 2. 老用户空白 default 升级：直接填满 default 剧情 + 3 套技能预设
+    const legacyBlankStorage = createMemoryStorage({
+      [STORY_STORAGE_KEY]: JSON.stringify({
+        version: 2,
+        storyPresets: [{ id: 'default', name: '默认剧情', chapters: [] }],
+        skillPresets: [{ id: 'default', name: '默认技能', chapterSkills: [] }]
+      })
+    })
+    const upgradedBlank = readStoryData(legacyBlankStorage)
+    assert.equal(upgradedBlank.storyPresets.length, 1)
+    assert.equal(upgradedBlank.storyPresets[0].id, 'default')
+    assert.equal(upgradedBlank.storyPresets[0].chapters.length, 10)
+    assert.deepEqual(upgradedBlank.skillPresets.map(p => p.id), ['default', BUILTIN_SKILL_BOW_ID, BUILTIN_SKILL_MELEE_ID])
+    assert.equal(upgradedBlank.skillPresets[0].chapterSkills.length, 10)
+
+    // 3. 老用户已自定义 default 升级：零覆盖，安全追加内置剧情与 3 套内置技能
+    const legacyCustomStorage = createMemoryStorage({
+      [STORY_STORAGE_KEY]: JSON.stringify({
+        version: 2,
+        storyPresets: [{
+          id: 'default',
+          name: '我的私房速通',
+          chapters: [{ id: 'my-c1', name: '自建第一章', steps: [{ id: 'my-s1', text: '自定义步骤' }] }]
+        }],
+        skillPresets: [{
+          id: 'default',
+          name: '我的自建技能',
+          chapterSkills: [{ skillGroups: [{ id: 'my-g1', name: '自建主技能', skills: [{ id: 'my-sk1', name: '火球', color: 'blue' }] }] }]
+        }]
+      })
+    })
+    const upgradedCustom = readStoryData(legacyCustomStorage)
+    assert.deepEqual(upgradedCustom.storyPresets.map(p => p.id), ['default', BUILTIN_STORY_STANDARD_ID])
+    assert.equal(upgradedCustom.storyPresets[0].name, '我的私房速通')
+    assert.equal(upgradedCustom.storyPresets[0].chapters[0].steps[0].text, '自定义步骤')
+    assert.equal(upgradedCustom.storyPresets[1].chapters.length, 10)
+
+    assert.deepEqual(
+      upgradedCustom.skillPresets.map(p => p.id),
+      ['default', BUILTIN_SKILL_CASTER_ID, BUILTIN_SKILL_BOW_ID, BUILTIN_SKILL_MELEE_ID]
+    )
+    assert.equal(upgradedCustom.skillPresets[0].name, '我的自建技能')
+    assert.equal(upgradedCustom.skillPresets[0].chapterSkills[0].skillGroups[0].skills[0].name, '火球')
+
+    // 4. 用户删除额外内置预设并保存后，builtinSeedVersion >= 1，再次读取不再复活
+    upgradedCustom.storyPresets = upgradedCustom.storyPresets.filter(p => p.id !== BUILTIN_STORY_STANDARD_ID)
+    upgradedCustom.skillPresets = upgradedCustom.skillPresets.filter(p => p.id === 'default')
+    assert.equal(writeStoryData(upgradedCustom, legacyCustomStorage), true)
+    assert.equal(JSON.parse(legacyCustomStorage.getItem(STORY_STORAGE_KEY)).builtinSeedVersion, STORY_BUILTIN_SEED_VERSION)
+
+    const reloaded = readStoryData(legacyCustomStorage)
+    assert.deepEqual(reloaded.storyPresets.map(p => p.id), ['default'])
+    assert.deepEqual(reloaded.skillPresets.map(p => p.id), ['default'])
+  })
 })()
