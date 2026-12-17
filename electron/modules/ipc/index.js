@@ -61,6 +61,7 @@ export function registerIpcHandlers(dependencies) {
   registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry)
   registerShortcutHandlers(shortcut, window, {
     onboardingTelemetry,
+    shortcutFailureTracker: dependencies.shortcutFailureTracker || null,
     onTriggered: (key) => {
       if (key === 'priceCheck') priceCheck?.beginHotkeyCapture?.()
     }

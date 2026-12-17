@@ -14,6 +14,7 @@ import { fileWatcher } from '../modules/watcher/fileWatcher.js'
 import * as itemParser from '../modules/item/parser.js'
 import * as itemMatcher from '../modules/item/matcher.js'
 import * as shortcutManager from '../modules/shortcuts/manager.js'
+import { createShortcutFailureTracker, createShortcutRetryController } from '../modules/shortcuts/recoveryCoordinator.js'
 import { registerIpcHandlers } from '../modules/ipc/index.js'
 import { prewarmMechanicRollerAutomation } from '../modules/ipc/combat.js'
 import { registerLocalizationHandlers } from '../modules/ipc/localization.js'
@@ -88,6 +89,11 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     }
   })
 
+  services.shortcutFailureTracker = services.shortcutFailureTracker || createShortcutFailureTracker({
+    onboardingTelemetry: services.onboardingTelemetryService,
+    diagnosticEvents: services.diagnosticEvents
+  })
+
   return registerIpcHandlers({
     server: serverMode.server,
     templateDir: serverMode.dataPath('templates'),
@@ -100,6 +106,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     itemParser,
     itemMatcher,
     shortcut: shortcutManager,
+    shortcutFailureTracker: services.shortcutFailureTracker,
     crafting: services.craftingService,
     chaosRecipe: services.chaosRecipeService,
     priceCheck: services.priceCheckService,
@@ -168,38 +175,99 @@ export function installSystemRecoveryHooks({
   isShuttingDown = () => false,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
-  reregisterDelayMs = 600
+  reregisterDelayMs = 600,
+  retryDelayMs = 1000
 } = {}) {
   let resumeTimer = null
+  let retryTimer = null
+
+  const broadcastScope = (extra = {}) => {
+    const mainWindow = resolveMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed?.()) {
+      mainWindow.webContents?.send?.('shortcut-scope-changed', {
+        ...(shortcuts?.getScopeState?.() || {}),
+        ...extra
+      })
+    }
+  }
+
+  const reportConfirmedFailure = (result) => {
+    const tracker = services?.shortcutFailureTracker
+    if (tracker && typeof tracker.recordConfirmedFailure === 'function') {
+      tracker.recordConfirmedFailure(result, { operation: 'shortcut_scope' })
+      return
+    }
+    try { services?.onboardingTelemetryService?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    void services?.diagnosticEvents?.record?.({
+      area: 'shortcuts',
+      operation: 'shortcut_scope',
+      outcome: 'failed',
+      reasonCode: 'shortcut_registration_failed',
+      metadata: { failed: result?.failed || [] }
+    })
+  }
+
+  const cancelRetry = () => {
+    if (retryTimer) {
+      clearTimer(retryTimer)
+      retryTimer = null
+    }
+  }
+
+  const isScopeActiveForRetry = (state) => {
+    if (!state || typeof state !== 'object') return true
+    if (state.captureSuspended) return false
+    return state.enabled === false || state.available === false || Boolean(state.gameForeground)
+  }
 
   const runPowerRecovery = () => {
     resumeTimer = null
+    cancelRetry()
     if (isShuttingDown()) return
     try {
       services?.priceCheckService?.invalidateParkedOverlay?.()
     } catch { /* 清理停泊浮窗失败不阻断快捷键恢复 */ }
     const result = shortcuts?.reregisterActive?.() || { success: true, failed: [] }
-    const mainWindow = resolveMainWindow?.()
-    if (mainWindow && !mainWindow.isDestroyed?.()) {
-      mainWindow.webContents?.send?.('shortcut-scope-changed', {
-        ...(shortcuts?.getScopeState?.() || {})
-      })
+    if (result.success) {
+      broadcastScope()
+      return
     }
-    if (!result.success) {
-      try { services?.onboardingTelemetryService?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
-      void services?.diagnosticEvents?.record?.({
-        area: 'shortcuts',
-        operation: 'shortcut_scope',
-        outcome: 'failed',
-        reasonCode: 'shortcut_registration_failed',
-        metadata: { failed: result.failed }
-      })
+
+    const scopeState = shortcuts?.getScopeState?.() || {}
+    const expectedRevision = scopeState.revision
+    const shouldRetry = retryDelayMs > 0 && isScopeActiveForRetry(scopeState)
+    if (!shouldRetry) {
+      broadcastScope({ retrying: false })
+      reportConfirmedFailure(result)
+      return
     }
+
+    // 休眠唤醒/解锁瞬间系统安全桌面可能尚未就绪，延迟自动重试一次；若自愈则不报错也不计入 SHORTCUT_FAILED
+    broadcastScope({ retrying: true })
+    retryTimer = setTimer(() => {
+      retryTimer = null
+      if (isShuttingDown()) return
+      const latestState = shortcuts?.getScopeState?.() || {}
+      if (!isScopeActiveForRetry(latestState)) return
+      if (expectedRevision !== undefined && latestState.revision !== undefined && latestState.revision !== expectedRevision) {
+        return
+      }
+      const retryResult = typeof shortcuts?.retryFailedShortcuts === 'function'
+        ? shortcuts.retryFailedShortcuts()
+        : (shortcuts?.reregisterActive?.() || { success: true, failed: [] })
+      if (retryResult?.skipped) return
+      broadcastScope({ retrying: false })
+      if (!retryResult.success) {
+        reportConfirmedFailure(retryResult)
+      }
+    }, retryDelayMs)
+    retryTimer?.unref?.()
   }
 
   const handlePowerResume = () => {
     if (isShuttingDown()) return
     if (resumeTimer) clearTimer(resumeTimer)
+    cancelRetry()
     if (reregisterDelayMs > 0) {
       resumeTimer = setTimer(runPowerRecovery, reregisterDelayMs)
       resumeTimer?.unref?.()
@@ -226,6 +294,7 @@ export function installSystemRecoveryHooks({
         clearTimer(resumeTimer)
         resumeTimer = null
       }
+      cancelRetry()
       powerMonitor?.removeListener?.('resume', handlePowerResume)
       powerMonitor?.removeListener?.('unlock-screen', handlePowerResume)
       app?.removeListener?.('child-process-gone', handleChildProcessGone)
@@ -271,6 +340,14 @@ export function schedulePostWindowServices({
 
   // 启动游戏前台监视器：门禁开启时仅在游戏窗口位于前台注册用户全局快捷键。
   // 放到窗口创建后的下一个事件循环，避免同步探测 Python 阻塞窗口显示。
+  const shortcutRetryController = createShortcutRetryController({
+    shortcuts: shortcutManager,
+    failureTracker: services.shortcutFailureTracker,
+    getMainWindow,
+    isShuttingDown,
+    defaultRetryDelayMs: 800
+  })
+  services.shortcutRetryController = shortcutRetryController
   let lastMismatchProbeAt = 0
   setImmediate(() => {
     services.foregroundWatcher = startForegroundWatcher({
@@ -294,36 +371,23 @@ export function schedulePostWindowServices({
             void ipcHandles?.system?.refreshGameDpi?.({ force: true }).catch(() => {})
           }
         }
-        const mainWindow = getMainWindow()
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('shortcut-scope-changed', {
-            ...shortcutManager.getScopeState()
-          })
-        }
-        if (!result.success) {
-          try { services.onboardingTelemetryService?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
-          void services.diagnosticEvents?.record({
-            area: 'shortcuts',
-            operation: 'shortcut_scope',
-            outcome: 'failed',
-            reasonCode: 'shortcut_registration_failed',
-            metadata: { failed: result.failed }
-          })
-        }
+        shortcutRetryController.handleScopeAttemptResult(result, {
+          operation: 'shortcut_scope',
+          allowRetry: Boolean(game)
+        })
       },
       onFailure: (error) => {
         services.lastGameWindowBounds = null
-        shortcutManager.setScopeAvailable(false)
+        shortcutRetryController.cancelPendingRetry()
+        const result = shortcutManager.setScopeAvailable(false)
         services.mapTrackerService?.setForeground(false)
         services.sanctumService?.setForeground(false)
         services.mechanicFeedbackOverlay?.setGameForeground?.(false)
         services.syncLoadingFeedbackForeground({ available: false })
-        const mainWindow = getMainWindow()
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('shortcut-scope-changed', {
-            ...shortcutManager.getScopeState()
-          })
-        }
+        shortcutRetryController.handleScopeAttemptResult(result, {
+          operation: 'shortcut_scope',
+          allowRetry: true
+        })
         void services.diagnosticEvents?.record({
           area: 'shortcuts',
           operation: 'shortcut_scope',

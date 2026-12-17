@@ -340,7 +340,10 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
           await electronApi.priceCheck.updateRuntime({ enabled: false })
           settings.value.enabled = false
           saveSettings()
-          throw new Error(`快捷键 ${shortcut} 注册失败，查价器已保持关闭`)
+          const detail = registration?.reason === 'invalid'
+            ? `快捷键 ${shortcut} 格式无效，请重新设置查价快捷键`
+            : `快捷键 ${shortcut} 可能被其他程序占用，查价器已保持关闭，请更换查价快捷键`
+          throw new Error(detail)
         }
       }
       settings.value.enabled = true

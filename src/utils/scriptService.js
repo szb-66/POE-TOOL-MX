@@ -18,7 +18,13 @@ import { probeMapMechanicCard, toggleMapMechanicRoller } from './mapMechanicRoll
 import { useStoryStore } from '../stores/story'
 import { useStoryTimerStore } from '../stores/storyTimer'
 import { validateShortcuts } from './shortcutValidator.js'
-import { dispatchShortcutAction, normalizeGlobalShortcutSettings } from './shortcutConfig.js'
+import {
+  createShortcutConflictNotifier,
+  dispatchShortcutAction,
+  formatShortcutFailureSummary,
+  normalizeGlobalShortcutSettings,
+  resolveShortcutConflicts
+} from './shortcutConfig.js'
 import { isSuccessfulScriptStart } from './scriptStartResult.js'
 import { usePriceCheckStore } from '../stores/priceCheck'
 import { useMapMechanicRollerStore } from '../stores/mapMechanicRoller'
@@ -51,6 +57,7 @@ let disposeShortcutScopeListener = null
 let disposeScriptStatusListener = null
 let disposeItemResultListener = null
 let emergencyStopPromise = null
+const shortcutConflictNotifier = createShortcutConflictNotifier()
 
 export function disposeShortcuts() {
   disposeShortcutListener?.()
@@ -61,10 +68,22 @@ export function disposeShortcuts() {
   disposeScriptStatusListener = null
   disposeItemResultListener?.()
   disposeItemResultListener = null
+  shortcutConflictNotifier.reset()
 }
 
-function formatShortcutError(result) {
-  return result?.failed?.map(item => item.accelerator).join('、') || '未知快捷键'
+function formatShortcutError(result, globalShortcuts = {}) {
+  return formatShortcutFailureSummary(result, globalShortcuts, { serverLabel: currentServer.label })
+}
+
+function notifyConfirmedShortcutConflicts(state, globalShortcuts = {}) {
+  if (!state || state.retrying === true) return
+  const conflicts = resolveShortcutConflicts(state, globalShortcuts, { serverLabel: currentServer.label })
+  if (!conflicts.length) return
+  const fresh = shortcutConflictNotifier.consumeNewConflicts(conflicts)
+  if (!fresh.length) return
+  const names = fresh.map(item => (item.key ? `${item.label} (${item.accelerator})` : item.accelerator)).join('、')
+  const actionHint = fresh.some(item => item.allowClear) ? '改键或清空' : '更换快捷键'
+  ElMessage.warning(`快捷键被其他程序占用：${names}。请前往「设置 → 快捷键设置」${actionHint}。`)
 }
 
 async function refreshDpiForAutomation(settingsStore) {
@@ -97,6 +116,7 @@ export async function initShortcuts() {
     disposeShortcutScopeListener = electronApi.shortcut.onScopeChanged((state) => {
       if (!state) return
       settingsStore.applyShortcutScopeState(state)
+      notifyConfirmedShortcutConflicts(state, settingsStore.globalShortcuts)
       // 前台/窗口 bounds 变化（含游戏内切换显示模式）时同步刷新显示模式与 DPI 状态
       void settingsStore.refreshGameDisplayMode({ force: Boolean(state.gameForeground) })
     }) || (() => {})
@@ -119,9 +139,13 @@ export async function initShortcuts() {
     })
     settingsStore.applyShortcutScopeState(result)
     if (!result?.success) {
-      const names = formatShortcutError(result)
+      const names = formatShortcutError(result, settingsStore.globalShortcuts)
+      const conflicts = resolveShortcutConflicts(result, settingsStore.globalShortcuts, { serverLabel: currentServer.label })
+      shortcutConflictNotifier.markNotified(conflicts)
       const health = settingsStore.shortcutHealth
-      const message = health.error || `全局快捷键注册失败：${names}`
+      const message = health.status === 'attention'
+        ? `部分快捷键被其他程序占用：${names}；其余快捷键可用，可在「设置 → 快捷键设置」中改键或清空`
+        : `全局快捷键被其他程序占用：${names}，可在「设置 → 快捷键设置」中改键`
       if (health.status === 'attention') ElMessage.warning(message)
       else ElMessage.error(message)
       void reportDiagnosticFailure('shortcuts', 'shortcut_registration', result, 'shortcut_registration_failed')
@@ -730,7 +754,7 @@ export async function stopCrafting() {
 /**
  * 更新快捷键注册
  */
-export async function updateShortcuts(candidateShortcuts = null) {
+export async function updateShortcuts(candidateShortcuts = null, { targetKey = '' } = {}) {
   const settingsStore = useSettingsStore()
   const shortcuts = normalizeGlobalShortcutSettings(candidateShortcuts || settingsStore.globalShortcuts)
 
@@ -745,13 +769,20 @@ export async function updateShortcuts(candidateShortcuts = null) {
     delete registeredShortcuts.mechanicRollStart
     delete registeredShortcuts.mechanicRollProbe
   }
-  const result = await electronApi.shortcut.initFromSettings(registeredShortcuts)
+  const initOptions = targetKey ? { targetKey } : undefined
+  const result = initOptions
+    ? await electronApi.shortcut.initFromSettings(registeredShortcuts, initOptions)
+    : await electronApi.shortcut.initFromSettings(registeredShortcuts)
   if (!result?.success) {
-    const names = formatShortcutError(result)
+    const names = formatShortcutError(result, shortcuts)
+    if (targetKey && result?.rolledBack === false) {
+      settingsStore.applyShortcutScopeState(result)
+      return result
+    }
     settingsStore.updateShortcutHealth({ ...result, error: `注册失败：${names}` })
-    throw new Error(`全局快捷键注册失败：${names}`)
+    throw new Error(`全局快捷键注册失败（可能被其他程序占用）：${names}`)
   }
-  settingsStore.updateShortcutHealth(result)
+  settingsStore.applyShortcutScopeState(result)
   return result
 }
 
@@ -759,7 +790,7 @@ export async function commitGlobalShortcut(key, value) {
   const settingsStore = useSettingsStore()
   const previous = normalizeGlobalShortcutSettings(settingsStore.globalShortcuts)
   const candidate = normalizeGlobalShortcutSettings({ ...settingsStore.globalShortcuts, [key]: value })
-  await updateShortcuts(candidate)
+  await updateShortcuts(candidate, { targetKey: key })
   settingsStore.updateGlobalShortcuts({ [key]: candidate[key] })
   try {
     if (key === 'priceCheck' && useFeatureModulesStore().isEnabled('price-check')) {

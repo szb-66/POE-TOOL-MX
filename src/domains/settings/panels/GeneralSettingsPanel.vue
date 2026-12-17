@@ -37,6 +37,22 @@
         <h3 class="section-title">快捷键设置</h3>
       </div>
       <el-card class="section-card">
+        <div
+          v-if="shortcutConflicts.length"
+          class="shortcut-conflict-banner"
+          role="alert"
+          data-testid="shortcut-conflict-banner"
+        >
+          <div class="shortcut-conflict-banner__head">
+            <span class="shortcut-conflict-banner__dot" aria-hidden="true" />
+            <strong class="shortcut-conflict-banner__title">
+              检测到 {{ shortcutConflicts.length }} 项快捷键注册冲突（其余快捷键正常生效）
+            </strong>
+          </div>
+          <div class="shortcut-conflict-banner__body">
+            冲突项：{{ conflictSummaryText }}。请在下方高亮项重新录入未被占用的快捷键，或点击「清空」停用不常用的功能热键。
+          </div>
+        </div>
         <el-form :model="settingsStore.globalShortcuts" label-width="120px" label-position="left">
           <el-form-item label="生效范围">
             <div class="shortcut-scope-control">
@@ -50,12 +66,28 @@
           </el-form-item>
           <el-row class="independent-short-fields app-grid" :gutter="16">
             <el-col v-for="field in shortcutFields" :key="field.key" :xs="24" :sm="12" :md="8">
-              <el-form-item :label="field.label">
-                <KeyCaptureInput
-                  :model-value="settingsStore.globalShortcuts[field.key]"
-                  :allow-empty="field.key !== 'end'"
-                  @change="handleShortcutsChange(field.key, $event)"
-                />
+              <el-form-item :label="field.label" :class="{ 'is-shortcut-conflict': Boolean(conflictFor(field.key)) }">
+                <div class="shortcut-field-control">
+                  <KeyCaptureInput
+                    :model-value="settingsStore.globalShortcuts[field.key]"
+                    :allow-empty="field.key !== 'end'"
+                    :invalid="Boolean(conflictFor(field.key))"
+                    @change="handleShortcutsChange(field.key, $event)"
+                  />
+                  <div
+                    v-if="conflictFor(field.key)"
+                    class="shortcut-conflict-note"
+                    :data-shortcut-conflict-key="field.key"
+                  >
+                    <span class="shortcut-conflict-note__text">{{ conflictFor(field.key).message }}</span>
+                    <button
+                      v-if="field.key !== 'end'"
+                      type="button"
+                      class="shortcut-conflict-clear"
+                      @click="handleShortcutsChange(field.key, '')"
+                    >一键清空</button>
+                  </div>
+                </div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -82,6 +114,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import ServerModeSettings from '../ServerModeSettings.vue'
 import AccountLeagueConfigurationField from '@/components/configuration/AccountLeagueConfigurationField.vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
@@ -102,8 +135,20 @@ const shortcutFields = Object.freeze([
   { key: 'mechanicRollProbe', label: '玩法单次识别' },
   { key: 'storyPrevious', label: '剧情上一步' },
   { key: 'storyNext', label: '剧情下一步' },
+  { key: 'storyTimerToggle', label: '剧情计时启停' },
   { key: 'priceCheck', label: `${currentServer.label}查价` }
 ])
+
+const shortcutConflicts = computed(() => settingsStore.shortcutConflicts || [])
+const conflictSummaryText = computed(() => (
+  shortcutConflicts.value
+    .map(item => (item.key ? `${item.label}（${item.accelerator}）` : item.accelerator))
+    .join('、')
+))
+
+function conflictFor(key) {
+  return settingsStore.shortcutConflictMap?.[key] || null
+}
 
 async function handleShortcutsChange(key, value) {
   try {
@@ -131,6 +176,82 @@ function handleOpenOnboarding() {
 <style scoped lang="less">
 .independent-short-fields {
   margin-bottom: 0;
+}
+
+.shortcut-conflict-banner {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: var(--el-border-radius-base);
+  border: 1px solid var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+  color: var(--text-primary);
+}
+
+.shortcut-conflict-banner__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.shortcut-conflict-banner__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--el-color-danger);
+  flex: 0 0 auto;
+}
+
+.shortcut-conflict-banner__title {
+  color: var(--el-color-danger);
+  font-size: var(--font-size-base);
+}
+
+.shortcut-conflict-banner__body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.shortcut-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.shortcut-conflict-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--el-color-danger);
+}
+
+.shortcut-conflict-note__text {
+  min-width: 0;
+}
+
+.shortcut-conflict-clear {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--el-color-danger-light-5);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-color-danger);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
+}
+
+.shortcut-conflict-clear:hover,
+.shortcut-conflict-clear:focus-visible {
+  background: var(--el-color-danger);
+  color: #fff;
+  outline: none;
 }
 
 .shortcut-scope-control {

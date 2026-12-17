@@ -1,15 +1,19 @@
 /**
- * Purpose: 注册全局快捷键相关的 IPC 处理器，支持前台作用域门禁
+ * Purpose: 注册全局快捷键相关的 IPC 处理器，支持前台作用域门禁、结构化冲突明细透传与会话级遥测去重
  * Inputs: shortcut (object) - 快捷键管理模块，window (object) - 窗口管理模块
  * Outputs: 注册 IPC 处理器和事件监听器，无返回值
  * Preconditions: 窗口已创建
- * Edge cases: 快捷键注册失败时返回失败状态；门禁开启且游戏未在前台时延迟注册；窗口不存在时静默处理
+ * Edge cases: 快捷键注册失败时返回失败状态与 failedDetails；门禁开启且游戏未在前台时延迟注册；窗口不存在时静默处理
  * Errors: 快捷键注册失败时返回错误状态，不抛出异常
  */
 
 import { ipcMain } from 'electron'
 
-export function registerShortcutHandlers(shortcut, window, { onTriggered = null, onboardingTelemetry = null } = {}) {
+export function registerShortcutHandlers(
+  shortcut,
+  window,
+  { onTriggered = null, onboardingTelemetry = null, shortcutFailureTracker = null } = {}
+) {
   const {
     registerConfiguredShortcut,
     unregisterConfiguredShortcut,
@@ -22,6 +26,41 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
   } = shortcut
   const { getMainWindow } = window
   let suspendedShortcuts = null
+  const localReportedFailures = new Map()
+
+  const broadcastScopeState = () => {
+    const mainWindow = getMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed?.() && typeof getScopeState === 'function') {
+      mainWindow.webContents?.send?.('shortcut-scope-changed', {
+        ...getScopeState(),
+        retrying: false
+      })
+    }
+  }
+
+  const recordShortcutFailure = (result, operation = 'shortcut_registration') => {
+    if (shortcutFailureTracker && typeof shortcutFailureTracker.recordConfirmedFailure === 'function') {
+      shortcutFailureTracker.recordConfirmedFailure(result, { operation, recordDiagnostics: false })
+      return
+    }
+    const details = Array.isArray(result?.failedDetails) && result.failedDetails.length > 0
+      ? result.failedDetails
+      : (Array.isArray(result?.failed) ? result.failed.map(acc => ({ key: '', accelerator: acc })) : [])
+    const normalized = details.length > 0
+      ? details
+      : [{ key: '', accelerator: String(result?.accelerator || 'unknown') }]
+    let hasNew = false
+    for (const item of normalized) {
+      const sig = `${String(item?.key || '')}::${String(item?.accelerator || '').toLowerCase()}`
+      if (!localReportedFailures.has(sig)) {
+        localReportedFailures.set(sig, true)
+        hasNew = true
+      }
+    }
+    if (hasNew) {
+      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    }
+  }
 
   const sendTriggered = (key) => {
     try {
@@ -39,14 +78,26 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
     if (['itemContextMenu', 'mapTrackerKills'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
     const result = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
     if (!result.success) {
-      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      recordShortcutFailure({
+        failed: result.failed || [result.accelerator || accelerator],
+        failedDetails: result.failedDetails || [{ key, accelerator: result.accelerator || accelerator, reason: result.reason || 'occupied' }]
+      })
     }
-    return { success: result.success, deferred: Boolean(result.deferred), error: result.error || '' }
+    broadcastScopeState()
+    return {
+      success: result.success,
+      deferred: Boolean(result.deferred),
+      error: result.error || '',
+      reason: result.reason || '',
+      failed: Array.isArray(result.failed) ? result.failed : (result.success ? [] : [result.accelerator || accelerator]),
+      failedDetails: Array.isArray(result.failedDetails) ? result.failedDetails : []
+    }
   })
 
   // IPC: 注销全局快捷键
   ipcMain.handle('unregister-global-shortcut', async (_event, accelerator) => {
     const result = unregisterConfiguredShortcut(accelerator)
+    broadcastScopeState()
     return { success: result.success }
   })
 
@@ -57,14 +108,18 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
       .filter(([, accelerator]) => Boolean(accelerator))
       .map(([key, accelerator]) => ({ key, accelerator, callback: () => sendTriggered(key) }))
     const rollbackOnFailure = options?.rollbackOnFailure !== false
-    const result = setConfiguredShortcuts(entries, { rollbackOnFailure })
+    const targetKey = typeof options?.targetKey === 'string' ? options.targetKey.trim() : ''
+    const result = targetKey
+      ? setConfiguredShortcuts(entries, { rollbackOnFailure, targetKey })
+      : setConfiguredShortcuts(entries, { rollbackOnFailure })
     if (!result.success) {
-      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      recordShortcutFailure(result)
     }
     return {
       ...getScopeState(),
       success: result.success,
       failed: result.failed,
+      failedDetails: Array.isArray(result.failedDetails) ? result.failedDetails : [],
       deferred: result.deferred,
       rolledBack: result.rolledBack
     }
@@ -74,9 +129,14 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
   ipcMain.handle('shortcut-set-scope-enabled', (_event, enabled) => {
     const result = setScopeEnabled(enabled)
     if (!result.success) {
-      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      recordShortcutFailure(result, 'shortcut_scope')
     }
-    return { success: result.success, failed: result.failed, ...getScopeState() }
+    return {
+      ...getScopeState(),
+      success: result.success,
+      failed: result.failed,
+      failedDetails: Array.isArray(result.failedDetails) ? result.failedDetails : []
+    }
   })
 
   // IPC: 查询当前快捷键门禁状态
@@ -99,11 +159,12 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
     if (typeof setCaptureSuspended === 'function') {
       const result = setCaptureSuspended(false)
       if (result?.failed?.length > 0) {
-        try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+        recordShortcutFailure(result, 'shortcut_scope')
       }
       const response = {
         success: result?.success !== false,
-        failed: Array.isArray(result?.failed) ? result.failed : []
+        failed: Array.isArray(result?.failed) ? result.failed : [],
+        failedDetails: Array.isArray(result?.failedDetails) ? result.failedDetails : []
       }
       if (Array.isArray(result?.deferred) && result.deferred.length > 0) {
         response.deferred = result.deferred
@@ -126,7 +187,7 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
       if (!registerGlobalShortcut(accelerator, callback)) failed.push(accelerator)
     })
     if (failed.length > 0) {
-      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      recordShortcutFailure({ failed }, 'shortcut_scope')
     }
     return { success: failed.length === 0, failed }
   })

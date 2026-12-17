@@ -2,7 +2,7 @@
   <div
     ref="root"
     class="key-capture"
-    :class="{ capturing, disabled }"
+    :class="{ capturing, disabled, invalid }"
     :tabindex="disabled ? -1 : 0"
     role="button"
     :aria-label="capturing ? '正在捕获按键' : '点击设置按键'"
@@ -33,7 +33,8 @@ const props = defineProps({
   mode: { type: String, default: 'shortcut' },
   placeholder: { type: String, default: '未设置' },
   disabled: { type: Boolean, default: false },
-  allowEmpty: { type: Boolean, default: true }
+  allowEmpty: { type: Boolean, default: true },
+  invalid: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:modelValue', 'change'])
 const capturing = ref(false)
@@ -101,6 +102,7 @@ onBeforeUnmount(() => {
 .key-capture:not(.disabled):hover { background: var(--surface-hover); border-color: var(--control-hover-border); }
 .key-capture:focus, .key-capture.capturing { border-color: var(--brand-color); }
 .key-capture.capturing { box-shadow: 0 0 0 2px var(--el-color-primary-light-8); }
+.key-capture.invalid:not(.capturing) { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .key-capture.disabled { cursor: not-allowed; opacity: .6; }
 .key-value { color: var(--el-text-color-primary); font-family: Consolas, monospace; }
 .capture-prompt { color: var(--el-color-primary); }

@@ -8,6 +8,7 @@ import {
   DEFAULT_GLOBAL_SHORTCUTS,
   mergeGlobalShortcutSettings,
   normalizeGlobalShortcutSettings,
+  resolveShortcutConflicts,
   resolveShortcutScopeHealth
 } from '@/utils/shortcutConfig'
 import {
@@ -79,6 +80,14 @@ function sanitizeCurrencyPositions(positions = {}) {
 export const useSettingsStore = defineStore('settings', () => {
   const globalShortcuts = ref({ ...DEFAULT_GLOBAL_SHORTCUTS })
   const shortcutHealth = ref({ status: 'pending', error: '', failed: [] })
+  const shortcutConflicts = ref([])
+  const shortcutConflictMap = computed(() => {
+    const map = {}
+    for (const conflict of shortcutConflicts.value) {
+      if (conflict?.key) map[conflict.key] = conflict
+    }
+    return map
+  })
   const shortcutScopeEnabled = ref(true)
   const shortcutScopeAvailable = ref(true)
   const gameForeground = ref(false)
@@ -198,6 +207,13 @@ export const useSettingsStore = defineStore('settings', () => {
       error: String(result.error || ''),
       failed: Array.isArray(result.failed) ? result.failed : []
     }
+    if (Array.isArray(result.failedDetails) || Array.isArray(result.failed)) {
+      shortcutConflicts.value = resolveShortcutConflicts(result, globalShortcuts.value, {
+        serverLabel: currentServer.label
+      })
+    } else if (shortcutHealth.value.status === 'ready') {
+      shortcutConflicts.value = []
+    }
   }
 
   function applyShortcutScopeState(state = {}) {
@@ -207,7 +223,16 @@ export const useSettingsStore = defineStore('settings', () => {
     if (typeof state.reason === 'string') shortcutScopeReason.value = state.reason
     if (typeof state.windowTitle === 'string') shortcutScopeWindowTitle.value = state.windowTitle
     if (typeof state.processName === 'string') shortcutScopeProcessName.value = state.processName
-    if (Array.isArray(state.failed)) updateShortcutHealth(resolveShortcutScopeHealth(state))
+    if (Array.isArray(state.failed)) {
+      updateShortcutHealth(resolveShortcutScopeHealth(state))
+      shortcutConflicts.value = resolveShortcutConflicts(state, globalShortcuts.value, {
+        serverLabel: currentServer.label
+      })
+    } else if (Array.isArray(state.failedDetails)) {
+      shortcutConflicts.value = resolveShortcutConflicts(state, globalShortcuts.value, {
+        serverLabel: currentServer.label
+      })
+    }
     return { ...state }
   }
 
@@ -725,6 +750,8 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function resetSettings() {
     globalShortcuts.value = { ...defaultGlobalShortcuts }
+    shortcutHealth.value = { status: 'pending', error: '', failed: [] }
+    shortcutConflicts.value = []
     shortcutScopeEnabled.value = true
     shortcutScopeAvailable.value = true
     gameForeground.value = false
@@ -879,6 +906,8 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     globalShortcuts,
     shortcutHealth,
+    shortcutConflicts,
+    shortcutConflictMap,
     shortcutScopeEnabled,
     shortcutScopeAvailable,
     gameForeground,

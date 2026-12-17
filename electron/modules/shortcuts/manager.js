@@ -1,11 +1,11 @@
 /**
  * Purpose: 全局快捷键管理模块，负责注册、注销和管理全局快捷键；
- *          支持“仅在游戏窗口前台时生效”的作用域门禁。
+ *          支持“仅在游戏窗口前台时生效”的作用域门禁、单键异常隔离、结构化冲突状态与瞬时失败定向重试。
  * Inputs: accelerator (string) - 快捷键组合，callback (function) - 回调函数
- * Outputs: 注册/注销结果（boolean）、作用域状态
+ * Outputs: 注册/注销结果（boolean / object）、作用域状态与结构化失败明细
  * Preconditions: Electron app 已初始化
- * Edge cases: 快捷键已注册时先注销再注册；作用域应用时隔离失败组合；门禁开启且游戏未在前台时不注册
- * Errors: 注册失败返回 false，不抛出异常
+ * Edge cases: 快捷键已注册时先安全注销再注册；作用域应用时单键隔离失败组合；门禁开启且游戏未在前台时不注册
+ * Errors: 注册/注销失败不抛出异常
  */
 
 import { globalShortcut } from 'electron'
@@ -30,14 +30,71 @@ let scopeProcessName = ''
 let captureSuspended = false
 // 最近一次实际注册尝试的结果。失焦只注销活动快捷键，不清除用户尚未看到的冲突结论。
 let lastScopeFailures = []
+let lastScopeFailedDetails = []
 let lastScopePartialFailure = false
+// 单调递增状态版本号，用于异步延迟重试识别是否被后续配置或作用域变化取代
+let stateRevision = 0
+
+const MODIFIER_GROUPS = Object.freeze({
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  commandorcontrol: 'ctrl',
+  cmdorctrl: 'ctrl',
+  alt: 'alt',
+  shift: 'shift',
+  super: 'meta',
+  meta: 'meta'
+})
+
+const VALID_SPECIAL_KEYS = new Set([
+  'space', 'enter', 'return', 'esc', 'escape', 'tab',
+  'up', 'down', 'left', 'right', 'pageup', 'pagedown', 'home', 'end', 'insert'
+])
+
+function isWellFormedAccelerator(value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  const parts = trimmed.split('+')
+  if (parts.some(part => !part.trim())) return false
+  const seenModifiers = new Set()
+  for (let i = 0; i < parts.length; i += 1) {
+    const token = parts[i].trim().toLowerCase()
+    const isLast = i === parts.length - 1
+    if (MODIFIER_GROUPS[token]) {
+      if (isLast) return false
+      const group = MODIFIER_GROUPS[token]
+      if (seenModifiers.has(group)) return false
+      seenModifiers.add(group)
+      continue
+    }
+    if (!isLast) return false
+    if (/^[a-z0-9]$/.test(token)) return true
+    if (/^f(?:[1-9]|1[0-9]|2[0-4])$/.test(token)) return true
+    if (/^num(?:pad)?[0-9]$/.test(token)) return true
+    if (VALID_SPECIAL_KEYS.has(token)) return true
+    return false
+  }
+  return false
+}
 
 function normalizeAccelerator(accelerator) {
   try {
     const normalized = toElectronAccelerator(accelerator)
-    return normalized ? String(normalized) : ''
+    const text = normalized ? String(normalized).trim() : ''
+    if (!text || !isWellFormedAccelerator(text)) return ''
+    return text
   } catch {
     return ''
+  }
+}
+
+function safeUnregister(accelerator) {
+  if (!accelerator) return
+  try {
+    globalShortcut.unregister(accelerator)
+  } catch {
+    /* 忽略单个已失效或平台拒绝的注销异常，避免影响其余快捷键 */
   }
 }
 
@@ -47,17 +104,21 @@ function shouldRegister() {
 
 function tryRegister(accelerator, callback) {
   try {
-    if (!serverInputAllowed(intendedShortcuts.get(accelerator)?.key) && intendedShortcuts.get(accelerator)?.key !== 'end') return true
+    const entry = intendedShortcuts.get(accelerator)
+    if (!serverInputAllowed(entry?.key) && entry?.key !== 'end') return true
     if (registeredShortcuts.has(accelerator)) {
-      globalShortcut.unregister(accelerator)
+      safeUnregister(accelerator)
     }
-    const success = globalShortcut.register(accelerator, () => { if (serverInputAllowed(intendedShortcuts.get(accelerator)?.key) || intendedShortcuts.get(accelerator)?.key === 'end') callback() })
+    const success = globalShortcut.register(accelerator, () => {
+      const current = intendedShortcuts.get(accelerator)
+      if (serverInputAllowed(current?.key) || current?.key === 'end') callback()
+    })
     if (success) {
       registeredShortcuts.set(accelerator, callback)
     } else {
       registeredShortcuts.delete(accelerator)
     }
-    return success
+    return Boolean(success)
   } catch {
     registeredShortcuts.delete(accelerator)
     return false
@@ -65,63 +126,129 @@ function tryRegister(accelerator, callback) {
 }
 
 function unregisterActive(accelerator) {
-  globalShortcut.unregister(accelerator)
+  safeUnregister(accelerator)
   registeredShortcuts.delete(accelerator)
 }
 
-function updateScopeRegistrationResult(failed = []) {
-  lastScopeFailures = [...failed]
+function cloneFailedDetails(details = []) {
+  return details.map(item => ({
+    key: String(item?.key || ''),
+    accelerator: String(item?.accelerator || ''),
+    reason: String(item?.reason || 'occupied')
+  }))
+}
+
+function updateScopeRegistrationResult(failedDetails = []) {
+  const normalizedDetails = cloneFailedDetails(failedDetails).filter(item => item.accelerator)
+  lastScopeFailedDetails = normalizedDetails
+  lastScopeFailures = normalizedDetails.map(item => item.accelerator)
   lastScopePartialFailure = lastScopeFailures.length > 0 && registeredShortcuts.size > 0
 }
 
+function removeFailureForAccelerator(accelerator) {
+  if (!accelerator || !lastScopeFailedDetails.length) return
+  const remaining = lastScopeFailedDetails.filter(item => item.accelerator !== accelerator)
+  if (remaining.length !== lastScopeFailedDetails.length) {
+    updateScopeRegistrationResult(remaining)
+  }
+}
+
 function applyScope() {
-  const failed = []
+  const failedDetails = []
   if (!shouldRegister()) {
     registeredShortcuts.forEach((_callback, accelerator) => {
-      globalShortcut.unregister(accelerator)
+      safeUnregister(accelerator)
     })
     registeredShortcuts.clear()
-    return failed
+    return { failed: [], failedDetails }
   }
 
   for (const [accelerator, entry] of intendedShortcuts) {
     if (registeredShortcuts.has(accelerator)) continue
     if (!tryRegister(accelerator, entry.callback)) {
-      failed.push(accelerator)
+      failedDetails.push({
+        key: String(entry?.key || ''),
+        accelerator,
+        reason: 'occupied'
+      })
     }
   }
-  updateScopeRegistrationResult(failed)
-  return failed
+  updateScopeRegistrationResult(failedDetails)
+  return {
+    failed: failedDetails.map(item => item.accelerator),
+    failedDetails
+  }
 }
 
 /**
  * 注册单个配置快捷键（如查价快捷键开关），受作用域门禁约束。
  */
 export function registerConfiguredShortcut(accelerator, key, callback) {
-  const normalized = normalizeAccelerator(accelerator)
-  if (!normalized) return { success: false, error: '无效快捷键' }
+  const raw = typeof accelerator === 'string' ? accelerator.trim() : ''
+  const normalizedKey = String(key || '')
+  const normalized = normalizeAccelerator(raw)
+  stateRevision += 1
+  if (!normalized) {
+    const detail = raw ? [{ key: normalizedKey, accelerator: raw, reason: 'invalid' }] : []
+    return {
+      success: false,
+      deferred: false,
+      accelerator: raw,
+      error: '无效快捷键',
+      reason: 'invalid',
+      failed: raw ? [raw] : [],
+      failedDetails: detail
+    }
+  }
+
+  // 若同一功能 key 此前绑定了不同快捷键，先清理旧绑定避免同功能残留双键
+  if (normalizedKey) {
+    for (const [existingAcc, existingEntry] of [...intendedShortcuts.entries()]) {
+      if (existingEntry?.key === normalizedKey && existingAcc !== normalized) {
+        intendedShortcuts.delete(existingAcc)
+        if (registeredShortcuts.has(existingAcc)) unregisterActive(existingAcc)
+        removeFailureForAccelerator(existingAcc)
+      }
+    }
+  }
+
   intendedShortcuts.set(normalized, {
-    key: String(key || ''),
+    key: normalizedKey,
     callback: typeof callback === 'function' ? callback : () => {}
   })
   if (!shouldRegister()) {
+    removeFailureForAccelerator(normalized)
     return { success: true, deferred: true, accelerator: normalized }
   }
   const success = tryRegister(normalized, intendedShortcuts.get(normalized).callback)
-  if (!success) intendedShortcuts.delete(normalized)
-  return { success, deferred: false, accelerator: normalized }
+  if (!success) {
+    intendedShortcuts.delete(normalized)
+    const detail = { key: normalizedKey, accelerator: normalized, reason: 'occupied' }
+    return {
+      success: false,
+      deferred: false,
+      accelerator: normalized,
+      reason: 'occupied',
+      failed: [normalized],
+      failedDetails: [detail]
+    }
+  }
+  removeFailureForAccelerator(normalized)
+  return { success: true, deferred: false, accelerator: normalized }
 }
 
 /**
- * 注销单个配置快捷键（如关闭查价模块），同时移除意图。
+ * 注销单个配置快捷键（如关闭查价模块），同时移除意图并清理残留冲突记录。
  */
 export function unregisterConfiguredShortcut(accelerator) {
   const normalized = normalizeAccelerator(accelerator)
+  stateRevision += 1
   if (!normalized) return { success: true }
   intendedShortcuts.delete(normalized)
   if (registeredShortcuts.has(normalized)) {
     unregisterActive(normalized)
   }
+  removeFailureForAccelerator(normalized)
   return { success: true }
 }
 
@@ -129,40 +256,57 @@ export function unregisterConfiguredShortcut(accelerator) {
  * 用一组配置快捷键替换全部意图（设置页保存、应用启动初始化）。
  * 设置页保存默认保持事务回滚；应用启动可选择保留部分成功注册和全部注册意图。
  */
-export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true } = {}) {
+export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true, targetKey = '' } = {}) {
   const previousIntended = new Map(intendedShortcuts)
   const previousRegistered = new Map(registeredShortcuts)
   const previousFailures = [...lastScopeFailures]
+  const previousFailedDetails = cloneFailedDetails(lastScopeFailedDetails)
   const previousPartialFailure = lastScopePartialFailure
+  stateRevision += 1
 
   registeredShortcuts.forEach((_callback, accelerator) => {
-    globalShortcut.unregister(accelerator)
+    safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   intendedShortcuts.clear()
 
   const candidates = []
+  const invalidDetails = []
   for (const entry of entries) {
     if (!entry || !entry.accelerator) continue
-    const normalized = normalizeAccelerator(entry.accelerator)
-    if (!normalized || intendedShortcuts.has(normalized)) continue
+    const raw = String(entry.accelerator).trim()
+    if (!raw) continue
+    const key = String(entry.key || '')
+    const normalized = normalizeAccelerator(raw)
+    if (!normalized) {
+      invalidDetails.push({ key, accelerator: raw, reason: 'invalid' })
+      continue
+    }
+    if (intendedShortcuts.has(normalized)) continue
     const callback = typeof entry.callback === 'function' ? entry.callback : () => {}
-    intendedShortcuts.set(normalized, { key: String(entry.key || ''), callback })
-    candidates.push({ normalized, callback })
+    intendedShortcuts.set(normalized, { key, callback })
+    candidates.push({ key, normalized, callback })
   }
 
-  const failed = []
+  const failedDetails = [...invalidDetails]
   const registrationAttempted = shouldRegister()
   if (registrationAttempted) {
-    for (const { normalized, callback } of candidates) {
-      if (!tryRegister(normalized, callback)) failed.push(normalized)
+    for (const { key, normalized, callback } of candidates) {
+      if (!tryRegister(normalized, callback)) {
+        failedDetails.push({ key, accelerator: normalized, reason: 'occupied' })
+      }
     }
   }
 
-  const rolledBack = failed.length > 0 && rollbackOnFailure
+  const failed = failedDetails.map(item => item.accelerator)
+  const normalizedTargetKey = String(targetKey || '').trim()
+  const targetFailed = normalizedTargetKey
+    ? failedDetails.some(item => item.key === normalizedTargetKey)
+    : failed.length > 0
+  const rolledBack = rollbackOnFailure && targetFailed
   if (rolledBack) {
     registeredShortcuts.forEach((_callback, accelerator) => {
-      globalShortcut.unregister(accelerator)
+      safeUnregister(accelerator)
     })
     registeredShortcuts.clear()
     intendedShortcuts.clear()
@@ -173,9 +317,10 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true 
       tryRegister(accelerator, callback)
     })
     lastScopeFailures = previousFailures
+    lastScopeFailedDetails = previousFailedDetails
     lastScopePartialFailure = previousPartialFailure
-  } else if (registrationAttempted) {
-    updateScopeRegistrationResult(failed)
+  } else if (registrationAttempted || invalidDetails.length > 0) {
+    updateScopeRegistrationResult(failedDetails)
   } else {
     // 配置已被替换，旧组合的冲突结论不再适用；进入游戏后会验证新组合。
     updateScopeRegistrationResult([])
@@ -184,6 +329,7 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true 
   return {
     success: failed.length === 0,
     failed,
+    failedDetails: cloneFailedDetails(failedDetails),
     rolledBack,
     deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
   }
@@ -194,8 +340,9 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true 
  */
 export function setScopeEnabled(enabled) {
   scopeEnabled = Boolean(enabled)
-  const failed = applyScope()
-  return { success: failed.length === 0, failed }
+  stateRevision += 1
+  const { failed, failedDetails } = applyScope()
+  return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
 }
 
 /**
@@ -203,13 +350,14 @@ export function setScopeEnabled(enabled) {
  */
 export function setScopeActive(active, details = {}) {
   scopeActive = Boolean(active)
+  stateRevision += 1
   if (details && typeof details === 'object') {
     if (typeof details.reason === 'string') scopeReason = details.reason
     if (typeof details.title === 'string') scopeWindowTitle = details.title
     if (typeof details.processName === 'string') scopeProcessName = details.processName
   }
-  const failed = applyScope()
-  return { success: failed.length === 0, failed }
+  const { failed, failedDetails } = applyScope()
+  return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
 }
 
 /**
@@ -217,8 +365,9 @@ export function setScopeActive(active, details = {}) {
  */
 export function setScopeAvailable(available) {
   scopeAvailable = Boolean(available)
-  const failed = applyScope()
-  return { success: failed.length === 0, failed }
+  stateRevision += 1
+  const { failed, failedDetails } = applyScope()
+  return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
 }
 
 /**
@@ -230,15 +379,67 @@ export function setCaptureSuspended(suspended) {
     return {
       success: true,
       failed: [],
+      failedDetails: [],
       deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
     }
   }
   captureSuspended = next
-  const failed = applyScope()
+  stateRevision += 1
+  const { failed, failedDetails } = applyScope()
   return {
     success: failed.length === 0,
     failed,
+    failedDetails: cloneFailedDetails(failedDetails),
     deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+  }
+}
+
+/**
+ * 仅对当前处于注册作用域内且尚未注册成功的意图快捷键执行一次定向重试，不打扰已正常生效的快捷键。
+ */
+export function retryFailedShortcuts() {
+  if (!shouldRegister()) {
+    return {
+      success: true,
+      skipped: true,
+      retried: [],
+      recovered: [],
+      failed: [],
+      failedDetails: []
+    }
+  }
+
+  const retried = []
+  const recovered = []
+  const failedDetails = []
+
+  // 保留此前因格式非法记录的失败项
+  for (const item of lastScopeFailedDetails) {
+    if (item.reason === 'invalid') failedDetails.push({ ...item })
+  }
+
+  for (const [accelerator, entry] of intendedShortcuts) {
+    if (registeredShortcuts.has(accelerator)) continue
+    retried.push(accelerator)
+    if (tryRegister(accelerator, entry.callback)) {
+      recovered.push(accelerator)
+    } else {
+      failedDetails.push({
+        key: String(entry?.key || ''),
+        accelerator,
+        reason: 'occupied'
+      })
+    }
+  }
+
+  updateScopeRegistrationResult(failedDetails)
+  return {
+    success: failedDetails.length === 0,
+    skipped: false,
+    retried,
+    recovered,
+    failed: failedDetails.map(item => item.accelerator),
+    failedDetails: cloneFailedDetails(failedDetails)
   }
 }
 
@@ -246,15 +447,16 @@ export function setCaptureSuspended(suspended) {
  * 强制注销并重新注册当前作用域下所有应激活的快捷键（用于系统休眠唤醒/锁屏解锁后恢复 OS 热键钩子）。
  */
 export function reregisterActive() {
+  stateRevision += 1
   registeredShortcuts.forEach((_callback, accelerator) => {
-    try { globalShortcut.unregister(accelerator) } catch { /* 忽略已失效句柄注销异常 */ }
+    safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   if (captureSuspended) {
-    return { success: true, failed: [], suspended: true }
+    return { success: true, failed: [], failedDetails: [], suspended: true }
   }
-  const failed = applyScope()
-  return { success: failed.length === 0, failed }
+  const { failed, failedDetails } = applyScope()
+  return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
 }
 
 export function getScopeState() {
@@ -269,7 +471,9 @@ export function getScopeState() {
     registered: [...registeredShortcuts.keys()],
     intended: [...intendedShortcuts.keys()],
     failed: [...lastScopeFailures],
-    partialFailure: lastScopePartialFailure
+    failedDetails: cloneFailedDetails(lastScopeFailedDetails),
+    partialFailure: lastScopePartialFailure,
+    revision: stateRevision
   }
 }
 
@@ -288,8 +492,9 @@ export function unregisterGlobalShortcut(accelerator) {
 
 export function unregisterAll() {
   captureSuspended = false
+  stateRevision += 1
   registeredShortcuts.forEach((_callback, accelerator) => {
-    globalShortcut.unregister(accelerator)
+    safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   intendedShortcuts.clear()
