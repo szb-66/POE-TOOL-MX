@@ -7,7 +7,8 @@ export const DEFAULT_PRICE_CHECK_SETTINGS = Object.freeze({
   collapseListings: false,
   autoLoadDistribution: true,
   initialSelection: 'auto',
-  manualDcRate: 0
+  manualDcRate: 0,
+  manualDcRateOverride: false
 })
 
 const allowed = {
@@ -26,7 +27,8 @@ export function normalizePriceCheckSettings(raw = {}) {
     autoLoadDistribution: raw.autoLoadDistribution !== false,
     manualDcRate: Number.isFinite(Number(raw.manualDcRate))
       ? Math.min(1_000_000, Math.max(0, Number(raw.manualDcRate)))
-      : 0
+      : 0,
+    manualDcRateOverride: raw.manualDcRateOverride === true
   }
   for (const key of Object.keys(allowed)) {
     if (allowed[key].has(raw[key])) normalized[key] = raw[key]

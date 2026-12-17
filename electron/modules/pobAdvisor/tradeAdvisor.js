@@ -7,6 +7,8 @@ import { PobAdvisorError } from './runtime.js'
 import {
   enrichSlotWeightsWithCurrentMods,
   extractEldritchImplicitsFromSlot,
+  filterRetainedModsForServer,
+  loadCnTradeCatalog,
   resolveActiveRetainedMods
 } from './slotMods.js'
 
@@ -970,13 +972,24 @@ export class TradeAdvisor {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, `未找到槽位 ${slotLabel(slotName)} 的权重分析数据`)
     }
     if (!Array.isArray(slotWeightEntry.currentMods) && slotInfo?.equipped) {
-      const [enriched] = await enrichSlotWeightsWithCurrentMods([slotWeightEntry], [slotInfo])
+      const [enriched] = await enrichSlotWeightsWithCurrentMods(
+        [slotWeightEntry],
+        [slotInfo],
+        { serverId: this.server?.id }
+      )
       if (enriched) {
         slotWeightEntry.currentMods = enriched.currentMods
       }
     }
 
-    const activeRetained = resolveActiveRetainedMods(slotWeightEntry, session.preferences?.retainedModsBySlot)
+    const rawActiveRetained = resolveActiveRetainedMods(slotWeightEntry, session.preferences?.retainedModsBySlot)
+    const cnCatalog = this.server?.id === 'cn'
+      ? await loadCnTradeCatalog().catch(() => null)
+      : null
+    const activeRetained = filterRetainedModsForServer(rawActiveRetained, {
+      serverId: this.server?.id,
+      cnCatalog
+    })
     const retainedSummary = activeRetained.map(m => ({
       modKey: m.modKey,
       textZh: m.textZh,

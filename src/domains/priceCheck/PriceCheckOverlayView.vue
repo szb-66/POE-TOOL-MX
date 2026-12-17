@@ -653,7 +653,7 @@ const canToggleName = computed(() => Boolean(
 const dcRateText = computed(() => {
   const rate = Number(state.value?.dcRate?.value)
   if (!(rate > 0)) return 'DC 暂不可用'
-  const source = ({ 'poecurrency.top': '第三方', manual: '手动' })[state.value.dcRate.source] || '缓存'
+  const source = ({ 'poecurrency.top': '第三方', manual: '手动', 'trade-sample': '本服采样' })[state.value.dcRate.source] || '缓存'
   return `1D ≈ ${rate}C · ${source}`
 })
 function formatRateLimit(error) {

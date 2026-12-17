@@ -133,6 +133,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   const result = ref(null)
   const overlayState = ref(null)
   const loading = ref(false)
+  const samplingDcRate = ref(false)
   const error = ref('')
   const failure = ref(null)
   const errorLog = ref({ startedAt: '', appVersion: '', server: '', count: 0, entries: [] })
@@ -149,6 +150,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
 
   const authenticated = computed(() => account.status.authenticated)
   const catalog = computed(() => status.value?.catalog || null)
+  const dcRate = computed(() => status.value?.dcRate || null)
   const league = computed(() => account.settings.league)
   const errorCount = computed(() => Math.max(
     Number(status.value?.errorCount) || 0,
@@ -161,7 +163,8 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     collapseListings: settings.value.collapseListings,
     autoLoadDistribution: settings.value.autoLoadDistribution,
     initialSelection: settings.value.initialSelection,
-    manualDcRate: settings.value.manualDcRate
+    manualDcRate: settings.value.manualDcRate,
+    manualDcRateOverride: settings.value.manualDcRateOverride
   }))
 
   function saveSettings() {
@@ -247,6 +250,24 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   async function resetHabits(payload = {}) {
     const snapshot = unwrap(await electronApi.priceCheck.resetHabits(payload))
     return applyHabitsSnapshot(snapshot)
+  }
+
+  async function sampleDcRate() {
+    samplingDcRate.value = true
+    try {
+      const data = unwrap(await electronApi.priceCheck.sampleDcRate({ league: league.value }))
+      if (data?.options) {
+        settingsRevision = Math.max(settingsRevision, Number(data.settingsRevision) || settingsRevision + 1)
+        settings.value = normalizePriceCheckSettings({ ...settings.value, ...data.options })
+        saveSettings()
+      }
+      if (data?.dcRate !== undefined) {
+        status.value = { ...(status.value || {}), dcRate: data.dcRate }
+      }
+      return data
+    } finally {
+      samplingDcRate.value = false
+    }
   }
 
   async function retryCatalog() {
@@ -347,6 +368,9 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
         const snapshot = unwrap(await electronApi.priceCheck.updateSettings({ [key]: candidate[key] }))
         settingsRevision = Math.max(settingsRevision, Number(snapshot.settingsRevision) || settingsRevision + 1)
         settings.value = candidate
+        if (snapshot?.dcRate !== undefined) {
+          status.value = { ...(status.value || {}), dcRate: snapshot.dcRate }
+        }
         saveSettings()
         error.value = ''
         failure.value = null
@@ -462,6 +486,9 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     })
     removeSettingsListener = electronApi.priceCheck.onSettingsChanged((snapshot) => {
       const revision = Number(snapshot?.settingsRevision) || 0
+      if (snapshot?.dcRate !== undefined) {
+        status.value = { ...(status.value || {}), dcRate: snapshot.dcRate }
+      }
       if (revision < settingsRevision || !snapshot?.options) return
       settingsRevision = revision
       settings.value = normalizePriceCheckSettings({ ...settings.value, ...snapshot.options })
@@ -493,7 +520,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   account.onLeagueChanged(async () => {
     clearResults()
     await electronApi.priceCheck.closeOverlay()
-    if (settings.value.enabled) await syncRuntime()
+    await syncRuntime()
   })
   account.onStatusChanged(async (nextStatus) => {
     if (nextStatus.authenticated) return
@@ -502,13 +529,13 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   })
 
   return {
-    status, settings, model, result, overlayState, loading, error, failure,
+    status, settings, model, result, overlayState, loading, samplingDcRate, error, failure,
     errorLog, errorLogLoading, errorCount,
     habits, habitsLoading,
-    authenticated, catalog, league, options,
+    authenticated, catalog, dcRate, league, options,
     saveSettings, clearResults, refreshStatus, refreshErrorLog, deleteErrorLogEntry,
     refreshHabits, setHabitLearningEnabled, setHabitPin, removeHabitEntry, resetHabits,
     syncRuntime, setEnabled,
-    updateSetting, retryCatalog, checkHoveredItem, rerun, loadMore, loadDistribution, listenOverlay
+    updateSetting, sampleDcRate, retryCatalog, checkHoveredItem, rerun, loadMore, loadDistribution, listenOverlay
   }
 })

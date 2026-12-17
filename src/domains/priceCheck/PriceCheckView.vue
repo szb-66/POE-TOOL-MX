@@ -106,14 +106,38 @@
           </el-select>
         </el-form-item>
         <el-form-item label="手动 DC 参考值">
-          <el-input-number
-            :model-value="store.settings.manualDcRate"
-            :min="0"
-            :max="1000000"
-            :step="10"
-            @change="value => changeSetting('manualDcRate', value)"
-          />
-          <span class="inline-hint">仅在第三方行情不可用时使用，0 表示不启用</span>
+          <div class="dc-rate-field">
+            <div class="dc-rate-controls">
+              <el-input-number
+                :model-value="store.settings.manualDcRate"
+                :min="0"
+                :max="1000000"
+                :step="10"
+                @change="value => changeSetting('manualDcRate', value)"
+              />
+              <el-checkbox
+                :model-value="store.settings.manualDcRateOverride"
+                :disabled="!(store.settings.manualDcRate > 0) && !store.settings.manualDcRateOverride"
+                @change="value => changeSetting('manualDcRateOverride', Boolean(value))"
+              >优先使用手动值</el-checkbox>
+              <el-button
+                v-if="currentServer.id === 'cn'"
+                size="small"
+                plain
+                :icon="Refresh"
+                :loading="store.samplingDcRate"
+                @click="sampleCurrentLeagueDcRate"
+              >按当前赛季采样 D:C</el-button>
+            </div>
+            <div class="dc-rate-meta">
+              <el-tag v-if="effectiveDcRateText" size="small" :type="effectiveDcRateTagType" effect="plain">
+                {{ effectiveDcRateText }}
+              </el-tag>
+              <span class="dc-rate-hint" :class="{ 'is-permanent': isPermanentLeague }">
+                {{ dcRateHintText }}
+              </span>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="合并重复挂单">
           <el-switch
@@ -167,7 +191,8 @@ import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard
 import { currentServer } from '../../utils/serverContext.js'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { QuestionFilled } from '@element-plus/icons-vue'
+import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
+import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
 import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
@@ -188,6 +213,43 @@ const errorLogVisible = ref(false)
 
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
+const isPermanentLeague = computed(() => isPermanentLeagueName(account.settings.league))
+const effectiveDcRateTagType = computed(() => {
+  const source = store.dcRate?.source
+  if (source === 'trade-sample') return 'success'
+  if (source === 'manual') return 'warning'
+  if (source === 'poecurrency.top') return 'info'
+  return 'info'
+})
+const effectiveDcRateText = computed(() => {
+  const dc = store.dcRate
+  const val = Number(dc?.value)
+  if (!(val > 0)) return isPermanentLeague.value ? '当前永久区未设置 D:C' : ''
+  const sourceLabel = ({
+    'trade-sample': '本服采样',
+    manual: '手动',
+    'poecurrency.top': '第三方当前赛季'
+  })[dc.source] || '缓存'
+  const leaguePart = dc.source === 'trade-sample' && dc.league ? ` · ${dc.league}` : ''
+  const timePart = dc.updatedAt ? ` · ${formatDcTime(dc.updatedAt)}` : ''
+  return `当前生效：1D ≈ ${val}C（${sourceLabel}${leaguePart}${timePart}）`
+})
+const dcRateHintText = computed(() => {
+  if (currentServer.id !== 'cn') {
+    return '0 表示不启用；填写后勾选“优先使用手动值”可按需覆盖自动换算'
+  }
+  if (isPermanentLeague.value) {
+    return '当前为永久区，poecurrency.top 仅提供当前赛季区自动行情，不会覆盖永久区；可点击“按当前赛季采样 D:C”或手动填写'
+  }
+  return 'poecurrency.top 自动行情仅对应当前赛季区；勾选“优先使用手动值”或点击采样可覆盖，0 表示不启用手动值'
+})
+function formatDcTime(iso) {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return ''
+  const dt = new Date(ms)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+}
 const priceCheckShortcutText = computed(() => appSettings.globalShortcuts.priceCheck || '未设置')
 const catalogText = computed(() => store.catalog ? `${store.catalog.gameVersion} · ${store.catalog.counts?.stats || 0} 词缀` : '不可用')
 const catalogTagType = computed(() => store.catalog?.degraded || store.catalog?.stale ? 'warning' : 'success')
@@ -229,6 +291,22 @@ async function changeSetting(key, value) {
   if (!result.success) ElMessage.error(result.error || '查价设置同步失败')
 }
 
+async function sampleCurrentLeagueDcRate() {
+  try {
+    const data = await store.sampleDcRate()
+    const value = data?.dcRate?.value
+    const sampleCount = data?.sampled?.sampleCount
+    const leagueName = data?.sampled?.league || leagueText.value
+    ElMessage.success(
+      sampleCount
+        ? `已采样「${leagueName}」D:C 比：1D ≈ ${value}C（有效样本 ${sampleCount} 条）`
+        : `已采样「${leagueName}」D:C 比：1D ≈ ${value}C`
+    )
+  } catch (error) {
+    ElMessage.error(error?.message || '采样当前赛季 D:C 失败')
+  }
+}
+
 async function retryCatalog() {
   try {
     await store.retryCatalog()
@@ -263,5 +341,10 @@ onMounted(() => {
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 .el-select { width: 280px; }
 .inline-hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
+.dc-rate-field { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.dc-rate-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.dc-rate-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }
+.dc-rate-hint { color: var(--el-text-color-secondary); font-size: 12px; }
+.dc-rate-hint.is-permanent { color: var(--el-color-warning); }
 .instructions { margin: 0 0 16px; padding-left: 22px; line-height: 1.9; }
 </style>

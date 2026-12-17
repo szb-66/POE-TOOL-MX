@@ -42,7 +42,8 @@ export function sanitizePriceCheckOptions(value = {}) {
     initialSelection: OPTION_VALUES.initialSelection.has(value.initialSelection) ? value.initialSelection : 'auto',
     manualDcRate: Number.isFinite(Number(value.manualDcRate))
       ? Math.min(1_000_000, Math.max(0, Number(value.manualDcRate)))
-      : 0
+      : 0,
+    manualDcRateOverride: value.manualDcRateOverride === true
   }
 }
 

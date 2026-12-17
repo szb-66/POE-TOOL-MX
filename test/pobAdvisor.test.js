@@ -50,6 +50,7 @@ import {
   enrichSlotWeightsWithCurrentMods,
   extractEldritchImplicitsFromSlot,
   extractRetainableModsForSlot,
+  filterRetainedModsForServer,
   loadCnTradeCatalog,
   loadEnglishTradeCatalog,
   parseSlotRawMods,
@@ -2938,4 +2939,57 @@ test('live Headless PoB never recommends Awakened upgrades for 20/20 normal supp
   } finally {
     await runtime.dispose()
   }
+})
+
+test('slotMods 在国服搜装时校验国服目录可查性并按槽位装备域消歧', async () => {
+  const [intlCatalog, cnCatalog] = await Promise.all([
+    loadEnglishTradeCatalog(),
+    loadCnTradeCatalog()
+  ])
+
+  // 1. 手套槽位上的攻速必须选全局 explicit.stat_681332047，而非武器本地 explicit.stat_210067635
+  const glovesSlot = {
+    slotName: 'Gloves',
+    equipped: true,
+    itemType: 'Gloves',
+    raw: `Rarity: RARE
+Test Gloves
+Warlock Gloves
+Implicits: 0
+16% increased Attack Speed
++250 to Accuracy Rating`
+  }
+  const glovesMods = extractRetainableModsForSlot(intlCatalog, glovesSlot, 'Gloves', cnCatalog, { serverId: 'cn' })
+  assert.equal(glovesMods.find(m => m.textEn.includes('Attack Speed'))?.statId, 'explicit.stat_681332047')
+  assert.equal(glovesMods.find(m => m.textEn.includes('Accuracy Rating'))?.statId, 'explicit.stat_803737631')
+
+  // 2. 武器槽位上的攻速必须选武器本地 explicit.stat_210067635
+  const swordSlot = {
+    slotName: 'Weapon 1',
+    equipped: true,
+    itemType: 'One Handed Sword',
+    raw: `Rarity: RARE
+Test Sword
+Jewelled Foil
+Implicits: 0
+24% increased Attack Speed`
+  }
+  const swordMods = extractRetainableModsForSlot(intlCatalog, swordSlot, 'One Handed Sword', cnCatalog, { serverId: 'cn' })
+  assert.equal(swordMods.find(m => m.textEn.includes('Attack Speed'))?.statId, 'explicit.stat_210067635')
+
+  // 3. 国服过滤不可查的国际服独有 ID，同时保留国服可查词缀
+  const fakeCnCatalog = {
+    provider: 'poe-cn',
+    stats: [
+      { key: 'intl-only', availability: 'international', matchers: ['Only Intl'], ids: { explicit: 'explicit.stat_intl_only' } },
+      { key: 'cn-ok', availability: 'both', matchers: ['Cn Ok'], ids: { explicit: 'explicit.stat_cn_ok' } }
+    ]
+  }
+  const filtered = filterRetainedModsForServer([
+    { modKey: 'm1', statId: 'explicit.stat_intl_only', queryIds: ['explicit.stat_intl_only'], queryable: true },
+    { modKey: 'm2', statId: 'explicit.stat_cn_ok', queryIds: ['explicit.stat_cn_ok', 'explicit.stat_intl_only'], queryable: true }
+  ], { serverId: 'cn', cnCatalog: fakeCnCatalog })
+  assert.equal(filtered.length, 1)
+  assert.equal(filtered[0].statId, 'explicit.stat_cn_ok')
+  assert.deepEqual(filtered[0].queryIds, ['explicit.stat_cn_ok'])
 })

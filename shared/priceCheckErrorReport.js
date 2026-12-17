@@ -127,6 +127,9 @@ export function formatPriceCheckErrorEntry(entry, index = 0, fallbackRules = nul
   }
   const headline = itemHeadline(entry)
   if (headline) lines.push(`- 物品：${headline}`)
+  if (Array.isArray(entry.details?.queriedStatIds) && entry.details.queriedStatIds.length) {
+    lines.push(`- 请求词缀 ID：${entry.details.queriedStatIds.join(', ')}`)
+  }
   lines.push('')
 
   if (entry.options && Object.keys(entry.options).length) {
@@ -253,12 +256,16 @@ export function buildPriceCheckFeedbackDraft(entry = {}, fallbackRules = null, c
   const itemBody = rawItemText || '（本次错误没有可用的物品原始文本）'
   const itemSection = `${itemHeader}\n${itemBody}`
 
+  const queriedStatIds = Array.isArray(safeEntry.details?.queriedStatIds)
+    ? safeEntry.details.queriedStatIds.filter(Boolean).slice(0, 16)
+    : []
   const fullHeaderLines = [
     rulesLine,
     envLine,
     stageLine,
     `错误信息：${truncateWithEllipsis(rawMessage, 300)}`,
-    ...(headline ? [`物品信息：${headline}`] : [])
+    ...(headline ? [`物品信息：${headline}`] : []),
+    ...(queriedStatIds.length ? [`请求词缀 ID：${queriedStatIds.join(', ')}`] : [])
   ]
   const fullCandidate = `${fullHeaderLines.join('\n')}\n\n${itemSection}`
 

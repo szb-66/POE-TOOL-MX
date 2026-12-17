@@ -64,6 +64,15 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
     return status
   }))
   ipcMain.handle('price-check-settings-update', invoke((patch) => broadcastSettings(service.updateSettings(patch || {}))))
+  ipcMain.handle('price-check-sample-dc-rate', invoke(async (request) => {
+    const result = await service.sampleLeagueDcRate({ league: String(request?.league || '') })
+    broadcastSettings({
+      options: result.options,
+      settingsRevision: result.settingsRevision,
+      dcRate: result.dcRate
+    })
+    return result
+  }))
   ipcMain.handle('price-check-catalog-retry', invoke(async () => broadcastCatalog(await service.refreshCatalog())))
   ipcMain.handle('price-check-error-log', invoke(() => service.getErrorLog()))
   ipcMain.handle('price-check-error-log-delete', invoke((id) => service.deleteErrorLogEntry(String(id || ''))))

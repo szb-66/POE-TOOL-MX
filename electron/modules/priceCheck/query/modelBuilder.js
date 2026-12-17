@@ -1,4 +1,4 @@
-import { resolveCatalogStat, resolveChartRegion } from '../catalogCore.js'
+import { resolveCatalogStat, resolveChartRegion, resolveItemLocalDomain } from '../catalogCore.js'
 import { CHART_SHAPES, resolveChartShape } from '../chartRegions.js'
 import { applyAutoSelection } from '../autoSelect.js'
 import { createPseudoStats } from '../pseudo.js'
@@ -224,6 +224,23 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   addStandalone(item.implicitMods, 'implicit')
   addStandalone(item.explicitMods, 'explicit')
   addStandalone(item.craftedMods, 'crafted')
+  const officialCategoryId = officialCategory?.category || ''
+  const isArmourLocalCategory = /^armour\.(?:chest|boots|gloves|helmet|shield)$/.test(officialCategoryId)
+  const isWeaponLocalCategory = officialCategoryId.startsWith('weapon.')
+  const categoryLocalDomain = isWeaponLocalCategory
+    ? 'weapon'
+    : (isArmourLocalCategory
+        ? 'armour'
+        : (officialCategoryId
+            ? 'none'
+            : resolveItemLocalDomain({ category })))
+  const itemLocalDomain = categoryLocalDomain && categoryLocalDomain !== 'none'
+    ? categoryLocalDomain
+    : (Number(item.attacksPerSecond) > 0 || Boolean(item.physicalDamage)
+        ? 'weapon'
+        : (Number(item.armour) > 0 || Number(item.evasion) > 0 || Number(item.energyShield) > 0 || Number(item.ward) > 0 || Number(item.block) > 0
+            ? 'armour'
+            : 'none'))
   for (const modifier of modifiers) {
     const type = tradeStatType(modifier.type)
     const lines = Array.isArray(modifier.lines) ? modifier.lines.filter(Boolean) : []
@@ -233,11 +250,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
       name: modifier.name,
       tags: modifier.tags,
       affixType: modifier.affixType || modifier.type,
-      localItem: Boolean(
-        Number(item.attacksPerSecond) || Number(item.armour) || Number(item.evasion) ||
-        Number(item.energyShield) || Number(item.ward) || Number(item.block) ||
-        /(?:弓|剑|斧|锤|权杖|法杖|匕首|爪|长杖|战杖|钓竿|胸甲|头盔|手套|鞋子|盾|药剂)/.test(category)
-      )
+      localDomain: itemLocalDomain,
+      localItem: itemLocalDomain !== 'none'
     }
     // The official veiled namespace is keyed by the hidden modifier name
     // (for example “艾尔雷恩的影匿”), not by the placeholder line “影匿前缀”.

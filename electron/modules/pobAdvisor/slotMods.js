@@ -1,6 +1,12 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadSharedTradeCatalog, resolveCatalogStat } from '../priceCheck/catalog.js'
+import {
+  isCatalogEntryAvailableForProvider,
+  isCatalogStatQueryable,
+  resolveItemLocalDomain,
+  resolveStatLocalDomain
+} from '../priceCheck/catalogCore.js'
 import { pobLocalizer } from './localizer.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -9,6 +15,7 @@ const CN_CATALOG_PATH = path.resolve(moduleDir, '../priceCheck/catalog.json')
 
 const catalogSuffixIndexCache = new WeakMap()
 const cnMatcherIndexCache = new WeakMap()
+const queryableStatIdSetCache = new WeakMap()
 
 const METADATA_LINE_RE = /^(?:Rarity:|Unique ID:|Item Level:|Quality:|Sockets:|LevelReq:|Implicits:|Armour:|ArmourBasePercentile:|Evasion:|EvasionBasePercentile:|Energy Shield:|EnergyShieldBasePercentile:|Ward:|WardBasePercentile:|Physical Damage:|Elemental Damage:|Chaos Damage:|Critical Strike Chance:|Attacks per Second:|Weapon Range:|Chance to Block:|Radius:|Limited to:|Note:|Talisman Tier:|Crafted:|Prefix:|Suffix:|League:|Variant:|Selected Variant:|Catalyst:|CatalystQuality:|Foil Unique|Corrupted$|Mirrored$|Split$|Unidentified$|Synthesised Item$|Fractured Item$|Shaper Item$|Elder Item$|Crusader Item$|Hunter Item$|Redeemer Item$|Warlord Item$|Searing Exarch Item$|Eater of Worlds Item$|Requires |-{4,})/i
 
@@ -325,12 +332,98 @@ export function extractEldritchImplicitsFromSlot(slot) {
   return out
 }
 
+function getQueryableStatIdSet(catalog) {
+  if (!catalog || typeof catalog !== 'object') return null
+  let idSet = queryableStatIdSetCache.get(catalog)
+  if (idSet) return idSet
+  idSet = new Set()
+  for (const entry of catalog.stats || []) {
+    if (!isCatalogEntryAvailableForProvider(catalog, entry)) continue
+    for (const rawIds of Object.values(entry.ids || {})) {
+      const ids = Array.isArray(rawIds) ? rawIds : [rawIds]
+      for (const id of ids) {
+        if (id && isCatalogStatQueryable(catalog, id)) idSet.add(id)
+      }
+    }
+  }
+  queryableStatIdSetCache.set(catalog, idSet)
+  return idSet
+}
+
+function resolveSlotLocalDomain(itemType = '', slotName = '') {
+  const typeText = String(itemType || '').trim()
+  const slotText = String(slotName || '').trim()
+  if (/quiver|flask|ring|amulet|belt|jewel|tincture/i.test(typeText)) return 'none'
+  if (typeText) {
+    const byType = resolveItemLocalDomain({ category: typeText })
+    if (byType) return byType
+  }
+  if (/^(?:Helmet|Body Armour|Gloves|Boots)$/i.test(slotText)) return 'armour'
+  if (/^Weapon\s*[12](?:\s+Swap)?$/i.test(slotText)) return 'weapon'
+  if (/^(?:Ring|Amulet|Belt|Flask|Jewel)/i.test(slotText)) return 'none'
+  return 'none'
+}
+
+function isCandidateCompatibleWithSlotDomain(candidate, localDomain, slotCategory = '') {
+  if (!candidate?.local) return true
+  if (localDomain === 'none') return false
+  const statDomain = resolveStatLocalDomain(candidate.id)
+  if (statDomain === 'any') return true
+  if (statDomain === 'shield') return /^(?:盾|盾牌|Shields?)$/i.test(slotCategory)
+  if (statDomain === 'staff') return /^(?:长杖|战杖|Staves|Staff|Warstaves|Warstaff)$/i.test(slotCategory)
+  return statDomain === localDomain
+}
+
+function pickBestSlotCandidate(candidates = [], { localDomain = 'none', slotCategory = '', allowedIdSet = null } = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return null
+  let pool = allowedIdSet
+    ? candidates.filter((candidate) => allowedIdSet.has(candidate.id))
+    : [...candidates]
+  if (!pool.length) return null
+
+  const compatible = pool.filter((candidate) => isCandidateCompatibleWithSlotDomain(candidate, localDomain, slotCategory))
+  if (compatible.length) pool = compatible
+
+  if (localDomain === 'weapon' || localDomain === 'armour') {
+    const domainLocal = pool.filter((candidate) => candidate.local && isCandidateCompatibleWithSlotDomain(candidate, localDomain, slotCategory))
+    if (domainLocal.length === 1) return domainLocal[0]
+    const globalMatches = pool.filter((candidate) => !candidate.local)
+    if (!domainLocal.length && globalMatches.length === 1) return globalMatches[0]
+  } else {
+    const globalMatches = pool.filter((candidate) => !candidate.local)
+    if (globalMatches.length) return globalMatches[0]
+  }
+  return pool[0]
+}
+
+export function filterRetainedModsForServer(retainedMods = [], { serverId = '', cnCatalog = null } = {}) {
+  if (!Array.isArray(retainedMods) || !retainedMods.length) return []
+  if (serverId !== 'cn' || !cnCatalog) return retainedMods
+  const cnQueryableIds = getQueryableStatIdSet(cnCatalog)
+  if (!cnQueryableIds || !cnQueryableIds.size) return retainedMods
+  const filtered = []
+  for (const mod of retainedMods) {
+    const rawIds = Array.isArray(mod.queryIds) && mod.queryIds.length
+      ? mod.queryIds
+      : (mod.statId ? [mod.statId] : [])
+    const validIds = rawIds.filter((id) => cnQueryableIds.has(id))
+    if (!validIds.length) continue
+    filtered.push({
+      ...mod,
+      statId: cnQueryableIds.has(mod.statId) ? mod.statId : validIds[0],
+      queryIds: validIds
+    })
+  }
+  return filtered
+}
+
 function getCnMatcherById(cnCatalog) {
   if (!cnCatalog) return null
   let index = cnMatcherIndexCache.get(cnCatalog)
   if (index) return index
   index = new Map()
   for (const entry of cnCatalog.stats || []) {
+    if (!isCatalogEntryAvailableForProvider(cnCatalog, entry)) continue
     const matcher = entry.matchers?.[0]
     if (!matcher) continue
     for (const rawIds of Object.values(entry.ids || {})) {
@@ -416,12 +509,16 @@ function buildCrossSourceQueryIds(catalog, primaryId, sourceType) {
   return ids
 }
 
-function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType) {
+function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType, options = {}) {
+  const { slotName = '', cnCatalog = null, serverId = '' } = options
+  const allowedIdSet = serverId === 'cn' && cnCatalog ? getQueryableStatIdSet(cnCatalog) : null
+
   // 1. Check pseudo overrides for explicit/fractured/crafted mods so movement speed, life, single resists, etc. match across mod domains
   if (sourceType !== 'implicit' && sourceType !== 'enchant') {
     for (const rule of PSEUDO_OVERRIDES) {
       const m = textEn.match(rule.re)
       if (m) {
+        if (allowedIdSet && !allowedIdSet.has(rule.id)) continue
         const val = rule.extractValue(m)
         const hasVal = Number.isFinite(val)
         return {
@@ -449,16 +546,22 @@ function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType) {
           ? ['fractured', 'explicit', 'crafted']
           : ['explicit', 'crafted', 'fractured', 'implicit']
 
-  const ctx = { category: itemType || '' }
+  const localDomain = resolveSlotLocalDomain(itemType, slotName)
+  const slotCategory = itemType || slotName || ''
+  const ctx = { category: slotCategory, localDomain }
   let matched = null
   for (const t of typeOrder) {
     const res = resolveCatalogStat(catalog, textEn, t, ctx)
-    if (res.match) {
+    if (res.match && (!allowedIdSet || allowedIdSet.has(res.match.id))) {
       matched = res.match
       break
     }
-    if (res.candidates?.length) {
-      matched = res.candidates[0]
+    const candidateList = res.candidates?.length
+      ? res.candidates
+      : (res.match ? [res.match] : [])
+    const picked = pickBestSlotCandidate(candidateList, { localDomain, slotCategory, allowedIdSet })
+    if (picked) {
+      matched = picked
       break
     }
   }
@@ -491,9 +594,12 @@ function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType) {
     defaultMin = isLowerBetter ? null : Math.floor((values[0] + values[1]) / 2)
   }
 
-  const queryIds = buildCrossSourceQueryIds(catalog, matched.id, sourceType)
+  let queryIds = buildCrossSourceQueryIds(catalog, matched.id, sourceType)
+  if (allowedIdSet) {
+    queryIds = queryIds.filter((id) => allowedIdSet.has(id))
+  }
   return {
-    statId: matched.id,
+    statId: queryIds.includes(matched.id) ? matched.id : (queryIds[0] || null),
     queryIds,
     rawValues: values,
     valueMultiplier: matched.valueMultiplier === -1 ? -1 : 1,
@@ -515,7 +621,7 @@ export async function loadCnTradeCatalog() {
 /**
  * Build interactive retainable mod entries for a single equipment slot.
  */
-export function extractRetainableModsForSlot(catalog, slot, itemTypeHint = '', cnCatalog = null) {
+export function extractRetainableModsForSlot(catalog, slot, itemTypeHint = '', cnCatalog = null, options = {}) {
   if (!slot || !slot.equipped) return []
   const itemType = itemTypeHint || slot.itemType || ''
   const parsed = parseSlotRawMods(slot)
@@ -523,7 +629,11 @@ export function extractRetainableModsForSlot(catalog, slot, itemTypeHint = '', c
   const items = []
 
   for (const mod of parsed) {
-    const resolved = resolveModAgainstCatalog(catalog, mod, itemType)
+    const resolved = resolveModAgainstCatalog(catalog, mod, itemType, {
+      slotName: slot.slotName || '',
+      cnCatalog,
+      serverId: options?.serverId || ''
+    })
     const { recommendedRetain, retainReason } = classifyRetainRecommendation(
       slot.slotName,
       mod.textEn,
@@ -586,7 +696,7 @@ export function extractRetainableModsForSlot(catalog, slot, itemTypeHint = '', c
 /**
  * Enrich slotWeights array with currentMods extracted from snapshot.slots.
  */
-export async function enrichSlotWeightsWithCurrentMods(slotWeights = [], snapshotSlots = []) {
+export async function enrichSlotWeightsWithCurrentMods(slotWeights = [], snapshotSlots = [], options = {}) {
   if (!Array.isArray(slotWeights) || !slotWeights.length) return slotWeights || []
   let catalog = null
   let cnCatalog = null
@@ -602,7 +712,7 @@ export async function enrichSlotWeightsWithCurrentMods(slotWeights = [], snapsho
   return slotWeights.map(entry => {
     const snapshotSlot = slotMap.get(entry.slotName)
     const currentMods = catalog && snapshotSlot
-      ? extractRetainableModsForSlot(catalog, snapshotSlot, entry.itemType, cnCatalog)
+      ? extractRetainableModsForSlot(catalog, snapshotSlot, entry.itemType, cnCatalog, options)
       : (entry.currentMods || [])
     return {
       ...entry,

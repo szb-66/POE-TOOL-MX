@@ -1410,9 +1410,11 @@ export function auditAutoSelectRules(catalog) {
     }
   }
 
+  const catalogProvider = String(catalog?.provider || '').trim()
   const missingRefs = []
   const missingCoreIds = []
   const checkRule = (scope, rule) => {
+    if (rule.providers && catalogProvider && !rule.providers.has(catalogProvider)) return
     const refs = rule.refs ? [...rule.refs] : (rule.ref ? [rule.ref] : [])
     for (const ref of refs) {
       if (!catalogRefs.has(ref)) missingRefs.push({ scope, id: rule.id || ref, ref })

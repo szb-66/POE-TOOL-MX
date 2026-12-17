@@ -457,10 +457,18 @@ export const HIGH_VALUE_STAT_RULES = Object.freeze([
       'stat_1220361974', // Enemies you Kill Explode (Physical)
       'stat_3295179224', // Enemies you Kill have #% chance to Explode (Physical)
       'stat_1776945532', // Explode Chaos
-      'stat_2360921519', // Explode Random Element
       'stat_1661253443', // Non-Vaal Strike Skills target # additional nearby Enemy
       'stat_1524679549',
       'stat_1884100040'
+    ]),
+    score: 95,
+    reason: '高价值机制/势力词缀'
+  },
+  {
+    id: 'tailwind-elusive-explode-international',
+    providers: new Set(['poe-international']),
+    coreIds: new Set([
+      'stat_2360921519' // Explode Random Element (international-only official stat)
     ]),
     score: 95,
     reason: '高价值机制/势力词缀'

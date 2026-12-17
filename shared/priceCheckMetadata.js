@@ -203,3 +203,12 @@ export function sanitizePriceCheckRarityFilter(value, fallbackContext = null) {
   if (allowed.has(value)) return value
   return createPriceCheckRarityFilter(fallbackContext)
 }
+
+const EXACT_EN_PERMANENT_LEAGUE_RE = /^(?:(?:SSF\s+)?(?:Standard|Hardcore)|(?:SSF\s+)?(?:Hardcore\s+)?Ruthless|Solo Self-Found)$/i
+const CN_PERMANENT_LEAGUE_RE = /(?:永久|标准区|标准模式|^标准$)/i
+
+export function isPermanentLeagueName(league) {
+  const text = String(league || '').trim()
+  if (!text) return false
+  return CN_PERMANENT_LEAGUE_RE.test(text) || EXACT_EN_PERMANENT_LEAGUE_RE.test(text)
+}

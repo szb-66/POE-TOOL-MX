@@ -15,7 +15,61 @@ const APT_STAT_MATCHER_COMMIT = '18a401efce4683a274978e3f41ce08ac8948732b'
 const SIDEKICK_POE1_ZH_STATS_URL = `https://raw.githubusercontent.com/Sidekick-Poe/Sidekick/${SIDEKICK_COMMIT}/data/poe1/zh/stats.json`
 const APT_POE1_EN_STATS_URL = `https://raw.githubusercontent.com/SnosMe/awakened-poe-trade/${APT_STAT_MATCHER_COMMIT}/renderer/public/data/en/stats.ndjson`
 const compactMatcher = (value) => String(value || '').replace(/\s+/g, ' ').trim()
-const isUsableMatcher = (value) => Boolean(value) && !/<[A-Z]{2}\d+>|}}/.test(value)
+const BROKEN_MARKUP_MATCHER_RE = /<[a-zA-Z][a-zA-Z0-9_]*>|\}/
+const isUsableMatcher = (value) => {
+  const matcher = compactMatcher(value)
+  return Boolean(matcher) && !BROKEN_MARKUP_MATCHER_RE.test(matcher)
+}
+const matcherCollisionKey = (value) => compactMatcher(value)
+  .replace(/\s*(?:\((?:Local|区域|Shields|护盾|Staves|长杖)\)|（(?:区域|护盾|长杖)）)\s*$/i, '')
+  .replace(/\d+(?:\.\d+)?/g, '#')
+  .replace(/[+-]#/g, '#')
+  .trim()
+
+function buildOfficialPrimaryIndex(stats = []) {
+  const index = new Map()
+  for (const entry of stats) {
+    const primary = compactMatcher(entry?.matchers?.[0])
+    if (!isUsableMatcher(primary)) continue
+    const key = matcherCollisionKey(primary)
+    if (!key) continue
+    for (const type of Object.keys(entry?.ids || {})) {
+      const bucketKey = `${type}\u0000${key}`
+      const owners = index.get(bucketKey) || new Set()
+      owners.add(entry)
+      index.set(bucketKey, owners)
+    }
+  }
+  return index
+}
+
+const placeholderCount = (value) => (String(value || '').match(/#/g) || []).length
+
+function isCrossStatPollutedAlias(entry, matcher, officialPrimaryIndex, equivalentIdsByEntry = null) {
+  const key = matcherCollisionKey(matcher)
+  if (!key) return false
+  const ownPrimary = compactMatcher(entry?.matchers?.[0])
+  const ownPrimaryKey = matcherCollisionKey(ownPrimary)
+  if (key === ownPrimaryKey) return false
+  // 0-占位符别名挂在带 # 占位符的词缀上（如「免疫晕眩」挂在「#% 几率避免被晕眩」上）
+  // 属于 PoE 100% 极值时的真实合法游戏文案，不属于第三方跨词缀污染。
+  if (placeholderCount(matcher) === 0 && placeholderCount(ownPrimary) > 0) return false
+  const ownEquivIds = equivalentIdsByEntry?.get(entry) || null
+  for (const [type, rawIds] of Object.entries(entry?.ids || {})) {
+    const owners = officialPrimaryIndex.get(`${type}\u0000${key}`)
+    if (!owners || !owners.size || owners.has(entry)) continue
+    const entryIds = Array.isArray(rawIds) ? rawIds : [rawIds]
+    for (const owner of owners) {
+      if (owner === entry) continue
+      if (Boolean(owner.local) !== Boolean(entry.local)) continue
+      const ownerIds = Array.isArray(owner.ids?.[type]) ? owner.ids[type] : [owner.ids?.[type]]
+      if (ownEquivIds && ownerIds.some((id) => ownEquivIds.has(id))) continue
+      if (ownerIds.some((id) => entryIds.includes(id))) continue
+      return true
+    }
+  }
+  return false
+}
 
 function unqueryableStatsForEntries(stats) {
   const ids = new Set(stats.flatMap((entry) => Object.values(entry.ids || {}).flat()))
@@ -244,10 +298,12 @@ export function mergeClipboardStatMatchers(catalog, definitions, convertText = (
   const byIdentity = new Map(next.stats.flatMap((entry) => Object.entries(entry.ids || {}).flatMap(([type, value]) =>
     (Array.isArray(value) ? value : [value]).map((id) => [`${type}\u0000${id}`, entry])
   )))
+  const officialPrimaryIndex = buildOfficialPrimaryIndex(next.stats)
   const missingOfficialIds = new Set()
   let linked = 0
   let aliasesAdded = 0
   let unusableMatchers = 0
+  let crossStatPollutedBlocked = 0
   for (const definition of definitions) {
     const matcher = compactMatcher(convertText(definition?.text))
     if (!isUsableMatcher(matcher)) {
@@ -263,6 +319,10 @@ export function mergeClipboardStatMatchers(catalog, definitions, convertText = (
         continue
       }
       hasOfficialId = true
+      if (isCrossStatPollutedAlias(entry, matcher, officialPrimaryIndex)) {
+        crossStatPollutedBlocked += 1
+        continue
+      }
       if (!entry.matchers.includes(matcher)) {
         entry.matchers.push(matcher)
         aliasesAdded += 1
@@ -282,7 +342,156 @@ export function mergeClipboardStatMatchers(catalog, definitions, convertText = (
       linked,
       aliasesAdded,
       missingOfficialIds: missingOfficialIds.size,
-      unusableMatchers
+      unusableMatchers,
+      crossStatPollutedBlocked
+    }
+  }
+}
+
+export function sanitizeBundledTradeCatalogs({ cnCatalog, intlCatalog }) {
+  if (!cnCatalog || !intlCatalog) {
+    throw new Error('sanitizeBundledTradeCatalogs 需要同时提供国服与国际服目录')
+  }
+  const nextCn = structuredClone(cnCatalog)
+  const nextIntl = structuredClone(intlCatalog)
+
+  // 1. 先从国服目录（含待移除的 international 条目）提取英文 APT negatedMatchers 补齐国际服目录
+  const englishNegatedByIdentity = new Map()
+  for (const entry of nextCn.stats || []) {
+    const englishNegated = (entry.negatedMatchers || [])
+      .map(compactMatcher)
+      .filter((matcher) => isUsableMatcher(matcher) && !/\p{Script=Han}/u.test(matcher))
+    if (!englishNegated.length) continue
+    for (const [type, rawIds] of Object.entries(entry.ids || {})) {
+      for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
+        const identity = `${type}\u0000${id}`
+        const set = englishNegatedByIdentity.get(identity) || new Set()
+        for (const matcher of englishNegated) set.add(matcher)
+        englishNegatedByIdentity.set(identity, set)
+      }
+    }
+  }
+
+  let intlBrokenMatchersRemoved = 0
+  let intlNegatedEntriesUpdated = 0
+  let intlNegatedMatchersAdded = 0
+  for (const entry of nextIntl.stats || []) {
+    const beforeLen = (entry.matchers || []).length
+    const cleanedMatchers = [...new Set((entry.matchers || []).map(compactMatcher).filter(isUsableMatcher))]
+    intlBrokenMatchersRemoved += Math.max(0, beforeLen - cleanedMatchers.length)
+    const primaryMatcher = cleanedMatchers[0] || ''
+    const primaryCollision = matcherCollisionKey(primaryMatcher)
+    const negatedSet = new Set((entry.negatedMatchers || []).map(compactMatcher).filter((matcher) => (
+      isUsableMatcher(matcher) && matcher !== primaryMatcher && matcherCollisionKey(matcher) !== primaryCollision
+    )))
+    const beforeNeg = negatedSet.size
+    for (const [type, rawIds] of Object.entries(entry.ids || {})) {
+      for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
+        const inherited = englishNegatedByIdentity.get(`${type}\u0000${id}`)
+        if (!inherited) continue
+        for (const matcher of inherited) {
+          // 官方主文案 matchers[0] 定义了该 stat ID 的正向方向，绝不能将其标记为 negatedMatcher
+          if (matcher === primaryMatcher || matcherCollisionKey(matcher) === primaryCollision) continue
+          if (!cleanedMatchers.includes(matcher)) cleanedMatchers.push(matcher)
+          negatedSet.add(matcher)
+        }
+      }
+    }
+    entry.matchers = cleanedMatchers
+    if (negatedSet.size) {
+      entry.negatedMatchers = [...negatedSet].filter((matcher) => entry.matchers.includes(matcher))
+      if (entry.negatedMatchers.length > beforeNeg) {
+        intlNegatedEntriesUpdated += 1
+        intlNegatedMatchersAdded += entry.negatedMatchers.length - beforeNeg
+      }
+    } else {
+      delete entry.negatedMatchers
+    }
+  }
+  const intlRetainedIds = new Set(nextIntl.stats.flatMap((entry) => Object.values(entry.ids || {}).flat()))
+  nextIntl.unqueryableStats = (nextIntl.unqueryableStats || []).filter((entry) => intlRetainedIds.has(entry.id))
+
+  // 2. 清洗国服目录：剔除 availability === 'international'、清除残缺标签与跨词缀污染别名
+  const cnInternationalRemoved = (nextCn.stats || []).filter((entry) => entry.availability === 'international').length
+  nextCn.stats = (nextCn.stats || []).filter((entry) => entry.availability !== 'international')
+
+  const equivalentIdsByEntry = new Map()
+  const entryById = new Map()
+  for (const entry of nextCn.stats) {
+    for (const rawIds of Object.values(entry.ids || {})) {
+      for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
+        entryById.set(id, entry)
+      }
+    }
+  }
+  for (const group of nextCn.statEquivalenceGroups || []) {
+    const memberIds = (group.ids || []).filter(Boolean)
+    const memberSet = new Set(memberIds)
+    for (const id of memberIds) {
+      const entry = entryById.get(id)
+      if (!entry) continue
+      const existing = equivalentIdsByEntry.get(entry) || new Set()
+      for (const otherId of memberSet) existing.add(otherId)
+      equivalentIdsByEntry.set(entry, existing)
+    }
+  }
+
+  const officialPrimaryIndex = buildOfficialPrimaryIndex(nextCn.stats)
+  let cnBrokenMatchersRemoved = 0
+  let cnPollutedAliasesRemoved = 0
+  const removedAliasSamples = []
+  for (const entry of nextCn.stats) {
+    const primary = compactMatcher(entry.matchers?.[0])
+    const cleaned = []
+    for (let i = 0; i < (entry.matchers || []).length; i += 1) {
+      const matcher = compactMatcher(entry.matchers[i])
+      if (!isUsableMatcher(matcher)) {
+        cnBrokenMatchersRemoved += 1
+        continue
+      }
+      if (i > 0 && matcher !== primary && isCrossStatPollutedAlias(entry, matcher, officialPrimaryIndex, equivalentIdsByEntry)) {
+        cnPollutedAliasesRemoved += 1
+        if (removedAliasSamples.length < 30) {
+          removedAliasSamples.push({
+            id: Object.values(entry.ids || {}).flat()[0] || entry.key,
+            primary,
+            removed: matcher
+          })
+        }
+        continue
+      }
+      if (!cleaned.includes(matcher)) cleaned.push(matcher)
+    }
+    entry.matchers = cleaned.length ? cleaned : (isUsableMatcher(primary) ? [primary] : [])
+    if (entry.negatedMatchers?.length) {
+      const matcherSet = new Set(entry.matchers)
+      const nextNeg = [...new Set(entry.negatedMatchers.map(compactMatcher).filter((m) => matcherSet.has(m)))]
+      if (nextNeg.length) entry.negatedMatchers = nextNeg
+      else delete entry.negatedMatchers
+    }
+  }
+  nextCn.stats = nextCn.stats.filter((entry) => entry.matchers.length > 0)
+
+  const cnRetainedIds = new Set(nextCn.stats.flatMap((entry) => Object.values(entry.ids || {}).flat()))
+  nextCn.statEquivalenceGroups = (nextCn.statEquivalenceGroups || [])
+    .map((group) => ({
+      ...group,
+      ids: (group.ids || []).filter((id) => cnRetainedIds.has(id))
+    }))
+    .filter((group) => group.ids.length >= 2)
+  nextCn.unqueryableStats = (nextCn.unqueryableStats || []).filter((entry) => cnRetainedIds.has(entry.id))
+
+  return {
+    cnCatalog: validateTradeCatalog(nextCn),
+    intlCatalog: validateTradeCatalog(nextIntl),
+    audit: {
+      cnInternationalRemoved,
+      cnBrokenMatchersRemoved,
+      cnPollutedAliasesRemoved,
+      intlBrokenMatchersRemoved,
+      intlNegatedEntriesUpdated,
+      intlNegatedMatchersAdded,
+      removedAliasSamples
     }
   }
 }
@@ -406,6 +615,24 @@ export async function refreshOfficialTradeCatalog({ baseCatalog, gameVersion, no
 
 async function main() {
   const [itemsFile, statsFile, outputFile, gameVersion] = process.argv.slice(2)
+  if (itemsFile === '--sanitize-bundled') {
+    const cnFile = statsFile || 'electron/modules/priceCheck/catalog.json'
+    const intlFile = outputFile || 'electron/modules/priceCheck/catalog.international.json'
+    const [cnRaw, intlRaw] = await Promise.all([
+      readFile(cnFile, 'utf8'),
+      readFile(intlFile, 'utf8')
+    ])
+    const { cnCatalog, intlCatalog, audit } = sanitizeBundledTradeCatalogs({
+      cnCatalog: JSON.parse(cnRaw),
+      intlCatalog: JSON.parse(intlRaw)
+    })
+    await Promise.all([
+      writeFile(cnFile, `${JSON.stringify(cnCatalog, null, 2)}\n`),
+      writeFile(intlFile, `${JSON.stringify(intlCatalog, null, 2)}\n`)
+    ])
+    console.log(JSON.stringify(audit, null, 2))
+    return
+  }
   if (itemsFile === '--official') {
     const inputOutputFile = statsFile
     const officialGameVersion = outputFile

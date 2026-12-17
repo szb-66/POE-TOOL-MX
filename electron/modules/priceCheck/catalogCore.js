@@ -20,9 +20,10 @@ export const VERSIONED_UNQUERYABLE_STATS = Object.freeze(
 )
 
 const compact = (value) => String(value || '').replace(/\s+/g, ' ').trim()
+const BROKEN_MARKUP_MATCHER_RE = /<[a-zA-Z][a-zA-Z0-9_]*>|\}/
 const isUsableMatcher = (value) => {
   const matcher = compact(value)
-  return Boolean(matcher) && !/<[A-Z]{2}\d+>|}}/.test(matcher)
+  return Boolean(matcher) && !BROKEN_MARKUP_MATCHER_RE.test(matcher)
 }
 const officialMatcherAliases = (value) => {
   const matcher = compact(value)
@@ -42,10 +43,78 @@ const MERGE_STRATEGIES = new Set(['sum', 'max'])
 const RESOLVER_ARRAY_FIELDS = ['categories', 'modifierNames', 'tagsAny', 'tagsAll', 'textIncludes']
 const catalogMatcherIndexes = new WeakMap()
 const catalogEquivalenceIndexes = new WeakMap()
-const LOCAL_ITEM_CATEGORY_PATTERN = /(?:弓|剑|斧|锤|权杖|法杖|匕首|爪|长杖|战杖|钓竿|胸甲|头盔|手套|鞋子|盾|药剂|Bow|Sword|Axe|Mace|Sceptre|Wand|Dagger|Claw|Staff|Warstaff|Fishing Rod|Body Armour|Helmet|Gloves|Boots|Shield|Flask)/i
+const catalogUnavailableStatIds = new WeakMap()
+const WEAPON_CATEGORY_PATTERN = /(?:弓|剑|细剑|斧|锤|权杖|短杖|法杖|匕首|爪|长杖|战杖|钓竿|鱼竿|武器|Bow|Sword|Rapier|Axe|Mace|Sceptre|Wand|Dagger|Claw|Staff|Warstaff|Fishing Rod|Weapon)/i
+const ARMOUR_CATEGORY_PATTERN = /(?:胸甲|头盔|头部|手套|鞋子|长靴|盾|Body Armour|Helmet|Gloves|Boots|Shield)/i
 const SHIELD_BLOCK_STAT = 'stat_4253454700'
-const SHIELD_BLOCK_MATCHER = '+#% Chance to Block (Shields)'
+const STAFF_BLOCK_STAT = 'stat_1001829678'
+const SHIELD_SUFFIX_PATTERN = /\s*(?:\((?:Shields|护盾)\)|（护盾）)\s*$/i
+const STAFF_SUFFIX_PATTERN = /\s*(?:\((?:Staves|长杖)\)|（长杖）)\s*$/i
 const SHIELD_CATEGORY_PATTERN = /^(?:盾|盾牌|Shields?)$/i
+const STAFF_CATEGORY_PATTERN = /^(?:长杖|战杖|Staves|Staff|Warstaves|Warstaff)$/i
+
+const WEAPON_LOCAL_STAT_SUFFIXES = new Set([
+  'stat_210067635',  // 攻击速度加快 #% (区域)
+  'stat_691932474',  // +# 命中值 (区域)
+  'stat_1940865751', // 附加 # - # 基础物理伤害 (区域)
+  'stat_3336890334', // 附加 # - # 基础闪电伤害 (区域)
+  'stat_1037193709', // 附加 # - # 基础冰霜伤害 (区域)
+  'stat_709508406',  // 附加 # - # 基础火焰伤害 (区域)
+  'stat_2223678961', // 附加 # - # 基础混沌伤害 (区域)
+  'stat_55876295',   // 物理攻击伤害的 #% 会转化为生命偷取 (区域)
+  'stat_3885634897', // 击中时有 #% 的几率使目标中毒 (区域)
+  'stat_669069897'   // 物理攻击伤害的 #% 转化为魔力偷取 (区域)
+])
+
+const ARMOUR_LOCAL_STAT_SUFFIXES = new Set([
+  'stat_4052037485', // +# 最大能量护盾 (区域)
+  'stat_4015621042', // 该装备的能量护盾提高 #% (区域)
+  'stat_3321629045', // 该装备的护甲与能量护盾提高 #% (区域)
+  'stat_1062208444', // 该装备的护甲提高 #% (区域)
+  'stat_124859000',  // 该装备的闪避值提高 #% (区域)
+  'stat_1999113824', // 该装备的闪避与能量护盾提高 #% (区域)
+  'stat_53045048',   // +# 点闪避值 (区域)
+  'stat_2451402625', // 该装备的护甲与闪避提高 #% (区域)
+  'stat_3484657501', // +# 护甲 (区域)
+  'stat_3523867985'  // 该装备的护甲、闪避和能量护盾提高 #% (区域)
+])
+
+export function isCatalogEntryAvailableForProvider(catalog, entry) {
+  if (!entry || typeof entry !== 'object') return false
+  const provider = compact(catalog?.provider)
+  const availability = compact(entry.availability)
+  if (!availability) return true
+  if (provider === 'poe-cn') return availability !== 'international'
+  if (provider === 'poe-international') return availability !== 'cn'
+  return true
+}
+
+export function resolveStatLocalDomain(statId) {
+  const raw = compact(statId)
+  const dot = raw.indexOf('.')
+  const suffix = dot >= 0 ? raw.slice(dot + 1) : raw
+  if (WEAPON_LOCAL_STAT_SUFFIXES.has(suffix)) return 'weapon'
+  if (ARMOUR_LOCAL_STAT_SUFFIXES.has(suffix)) return 'armour'
+  if (suffix === SHIELD_BLOCK_STAT) return 'shield'
+  if (suffix === STAFF_BLOCK_STAT) return 'staff'
+  return 'any'
+}
+
+export function resolveItemLocalDomain(context = {}) {
+  const explicit = compact(context?.localDomain)
+  if (explicit === 'weapon' || explicit === 'armour' || explicit === 'none' || explicit === 'any') {
+    return explicit
+  }
+  const category = compact(context?.category)
+  if (category) {
+    if (WEAPON_CATEGORY_PATTERN.test(category)) return 'weapon'
+    if (ARMOUR_CATEGORY_PATTERN.test(category)) return 'armour'
+    return 'none'
+  }
+  if (context?.localItem === true) return 'any'
+  if (context?.localItem === false) return 'none'
+  return ''
+}
 
 export function isTradeStatId(id, type = '') {
   const value = compact(id)
@@ -114,13 +183,43 @@ export function createStatEquivalenceGroups(payload) {
     .sort((a, b) => a.key.localeCompare(b.key, 'en'))
 }
 
-export function isCatalogStatQueryable(catalog, id, provider = catalog?.provider, gameVersion = catalog?.gameVersion) {
+function getUnavailableStatIdSet(catalog) {
+  if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.stats)) return null
+  let cached = catalogUnavailableStatIds.get(catalog)
+  if (cached) return cached
+  const available = new Set()
+  const all = new Set()
+  for (const entry of catalog.stats) {
+    const ok = isCatalogEntryAvailableForProvider(catalog, entry)
+    for (const rawIds of Object.values(entry?.ids || {})) {
+      for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
+        const identity = compact(id)
+        if (!identity) continue
+        all.add(identity)
+        if (ok) available.add(identity)
+      }
+    }
+  }
+  cached = new Set()
+  for (const id of all) {
+    if (!available.has(id)) cached.add(id)
+  }
+  catalogUnavailableStatIds.set(catalog, cached)
+  return cached
+}
+
+export function isCatalogStatQueryable(catalog, id, provider = catalog?.provider, gameVersion = catalog?.gameVersion, entry = null) {
   const identity = compact(id)
   if (!identity) return false
-  return !(catalog?.unqueryableStats || []).some((entry) => (
-    compact(entry?.provider) === compact(provider) &&
-    compact(entry?.gameVersion) === compact(gameVersion) &&
-    compact(entry?.id) === identity
+  if (entry && !isCatalogEntryAvailableForProvider(catalog, entry)) return false
+  if (!entry) {
+    const unavailable = getUnavailableStatIdSet(catalog)
+    if (unavailable?.has(identity)) return false
+  }
+  return !(catalog?.unqueryableStats || []).some((record) => (
+    compact(record?.provider) === compact(provider) &&
+    compact(record?.gameVersion) === compact(gameVersion) &&
+    compact(record?.id) === identity
   ))
 }
 
@@ -733,14 +832,46 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
       stats.push(record)
     }
   }
+  const officialPrimaryKeyOwners = new Map()
+  for (const record of stats) {
+    const primaryAliases = officialMatcherAliases(record.matchers?.[0] || '')
+    for (const { type, id } of statIds(record)) {
+      for (const alias of primaryAliases) {
+        const ownerKey = `${type}\u0000${matcherIndexKey(alias)}`
+        let owners = officialPrimaryKeyOwners.get(ownerKey)
+        if (!owners) {
+          owners = new Set()
+          officialPrimaryKeyOwners.set(ownerKey, owners)
+        }
+        owners.add(id)
+      }
+    }
+  }
+  const canMergeBaseAlias = (official, type, id, alias) => {
+    const ownerKey = `${type}\u0000${matcherIndexKey(alias)}`
+    const owners = officialPrimaryKeyOwners.get(ownerKey)
+    if (!owners || owners.has(id)) return true
+    // 若该别名已精确命中另一条官方词缀的主文案，且二者并非本地/全局同名对，则阻止第三方脏别名跨词缀污染
+    if (official.local) {
+      const siblingIds = [...owners]
+      const allSameLocalPair = siblingIds.every((otherId) => {
+        const other = byIdentity.get(`${type}\u0000${otherId}`)
+        return other && Boolean(other.local) !== Boolean(official.local)
+      })
+      if (allSameLocalPair) return true
+    }
+    return false
+  }
   for (const entry of baseCatalog.stats) {
-    const missingIds = {}
     for (const { type, id } of statIds(entry)) {
       const official = byIdentity.get(`${type}\u0000${id}`)
       if (official) {
+        const extraMatchers = entry.matchers
+          .map(compact)
+          .filter((matcher) => isUsableMatcher(matcher) && canMergeBaseAlias(official, type, id, matcher))
         official.matchers = [...new Set([
           ...official.matchers,
-          ...entry.matchers.map(compact).filter(isUsableMatcher)
+          ...extraMatchers
         ])]
         if (entry.negatedMatchers?.length) {
           official.negatedMatchers = [...new Set([
@@ -754,32 +885,22 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
         if (entry.merge) official.merge = entry.merge
         if (entry.resolver) official.resolver = deepClone(entry.resolver)
         if (entry.refs?.length) official.refs = [...new Set([...(official.refs || []), ...entry.refs.map(compact).filter(Boolean)])]
-      } else if (entry.availability === 'international' || entry.availability === 'both') {
-        missingIds[type] = id
-      }
-    }
-    if (Object.keys(missingIds).length) {
-      const matchers = entry.matchers.map(compact).filter(isUsableMatcher)
-      if (matchers.length) {
-        const { negatedMatchers: _negatedMatchers, ...clonedEntry } = deepClone(entry)
-        const negatedMatchers = entry.negatedMatchers?.map(compact).filter((matcher) => matchers.includes(matcher)) || []
-        stats.push({
-          ...clonedEntry,
-          matchers,
-          ...(negatedMatchers.length ? { negatedMatchers } : {}),
-          availability: 'international',
-          ids: missingIds
-        })
       }
     }
   }
   if (stats.length < 100) throw new Error('腾讯官方词缀目录记录数异常')
+  const retainedIdentities = new Set(stats.flatMap(statIds).map(({ type, id }) => `${type}\u0000${id}`))
+  const filteredUnqueryable = deepClone(baseCatalog.unqueryableStats || VERSIONED_UNQUERYABLE_STATS)
+    .filter((entry) => {
+      const type = compact(entry?.id).split('.')[0]
+      return retainedIdentities.has(`${type}\u0000${compact(entry?.id)}`)
+    })
   const catalog = validateTradeCatalog(enrichTradeCatalogChartRegions({
     ...deepClone(baseCatalog),
     schemaVersion: TRADE_CATALOG_SCHEMA_VERSION,
     provider: compact(baseCatalog.provider) || 'poe-cn',
     statEquivalenceGroups: [],
-    unqueryableStats: deepClone(baseCatalog.unqueryableStats || VERSIONED_UNQUERYABLE_STATS),
+    unqueryableStats: filteredUnqueryable,
     generatedAt: new Date(now).toISOString(),
     sources: ['腾讯国服官方 /api/trade/data/stats', ...(baseCatalog.sources || [])],
     itemCoverage: itemsPayload ? 'all' : baseCatalog.itemCoverage,
@@ -815,7 +936,9 @@ export function createCnOfficialTradeCatalog(
   )
   localized.catalog.provider = 'poe-cn'
   localized.catalog.statEquivalenceGroups = createStatEquivalenceGroups(cnStatsPayload)
+  const retainedIdentities = new Set(localized.catalog.stats.flatMap(statIds).map(({ type, id }) => `${type}\u0000${id}`))
   localized.catalog.unqueryableStats = deepClone(VERSIONED_UNQUERYABLE_STATS)
+    .filter((entry) => retainedIdentities.has(`${compact(entry?.id).split('.')[0]}\u0000${compact(entry?.id)}`))
   localized.catalog = validateTradeCatalog(localized.catalog)
   localized.status = {
     ...tradeCatalogStatus(localized.catalog, now),
@@ -842,6 +965,7 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
   catalog.pseudoRules = deepClone(baseCatalog?.pseudoRules?.length ? baseCatalog.pseudoRules : versioned.pseudoRules)
 
   const refsByIdentity = new Map()
+  const enNegatedByIdentity = new Map()
   const addRefs = (identity, refs) => {
     const values = (Array.isArray(refs) ? refs : [refs]).map(compact).filter(Boolean)
     if (!values.length) return
@@ -849,17 +973,51 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
     for (const ref of values) current.add(ref)
     refsByIdentity.set(identity, current)
   }
+  const addEnNegated = (identity, matchers) => {
+    const values = (Array.isArray(matchers) ? matchers : [])
+      .map(compact)
+      .filter((matcher) => isUsableMatcher(matcher) && !/[\u4e00-\u9fff]/.test(matcher))
+    if (!values.length) return
+    const current = enNegatedByIdentity.get(identity) || new Set()
+    for (const matcher of values) current.add(matcher)
+    enNegatedByIdentity.set(identity, current)
+  }
   for (const entry of baseCatalog?.stats || []) {
-    for (const { type, id } of statIds(entry)) addRefs(`${type}\u0000${id}`, entry.refs)
+    for (const { type, id } of statIds(entry)) {
+      addRefs(`${type}\u0000${id}`, entry.refs)
+      addEnNegated(`${type}\u0000${id}`, entry.negatedMatchers)
+    }
   }
   catalog.stats = (catalog.stats || []).map((entry) => {
     const refs = new Set((entry.refs || []).map(compact).filter(Boolean))
+    const primaryMatcher = compact(entry.matchers?.[0])
+    const primaryKey = matcherIndexKey(primaryMatcher)
+    const isPrimaryMatcher = (matcher) => (
+      Boolean(primaryMatcher) && (matcher === primaryMatcher || matcherIndexKey(matcher) === primaryKey)
+    )
+    const negated = new Set((entry.negatedMatchers || [])
+      .map(compact)
+      .filter((matcher) => isUsableMatcher(matcher) && !isPrimaryMatcher(matcher)))
     for (const { type, id } of statIds(entry)) {
       const inherited = refsByIdentity.get(`${type}\u0000${id}`)
       if (inherited) for (const ref of inherited) refs.add(ref)
+      const inheritedNegated = enNegatedByIdentity.get(`${type}\u0000${id}`)
+      if (inheritedNegated) {
+        for (const matcher of inheritedNegated) {
+          if (!isPrimaryMatcher(matcher)) negated.add(matcher)
+        }
+      }
     }
     if (!refs.size) for (const matcher of entry.matchers || []) refs.add(compact(matcher))
-    return refs.size ? { ...entry, refs: [...refs] } : entry
+    const mergedMatchers = negated.size
+      ? [...new Set([...(entry.matchers || []), ...negated])]
+      : entry.matchers
+    return {
+      ...entry,
+      ...(mergedMatchers !== entry.matchers ? { matchers: mergedMatchers } : {}),
+      ...(negated.size ? { negatedMatchers: [...negated] } : {}),
+      ...(refs.size ? { refs: [...refs] } : {})
+    }
   })
   return catalog
 }
@@ -911,7 +1069,7 @@ export function createLocalizedOfficialTradeCatalog(
     provider: 'official-localized',
     degraded: false,
     coverage: {
-      international: auditOfficialTradeCatalog(internationalStatsPayload, localized.catalog),
+      international: auditOfficialTradeCatalog(internationalStatsPayload, international.catalog),
       cn: auditOfficialTradeCatalog(cnStatsPayload, localized.catalog)
     }
   }
@@ -964,20 +1122,39 @@ function buildMatcherIndex(catalog) {
   let index = catalogMatcherIndexes.get(catalog)
   if (index) return index
   index = new Map()
-  const add = (entry, matcher, { shieldBlockAlias = false, valueless = false } = {}) => {
+  const add = (entry, matcher, {
+    shieldBlockAlias = false,
+    staffBlockAlias = false,
+    valueless = false,
+    officialPrimary = false
+  } = {}) => {
     const key = matcherIndexKey(matcher)
     const candidates = index.get(key) || []
-    candidates.push({ entry, matcher, shieldBlockAlias, valueless })
+    candidates.push({ entry, matcher, shieldBlockAlias, staffBlockAlias, valueless, officialPrimary })
     index.set(key, candidates)
   }
   for (const entry of catalog.stats || []) {
+    if (!isCatalogEntryAvailableForProvider(catalog, entry)) continue
+    const primaryAliases = new Set(officialMatcherAliases(entry.matchers?.[0] || ''))
     for (const matcher of entry.matchers || []) {
-      add(entry, matcher)
-      if (catalog.locale === 'en' && matcher === SHIELD_BLOCK_MATCHER) {
-        add(entry, '+#% Chance to Block', { shieldBlockAlias: true })
+      const normalizedMatcher = compact(matcher)
+      if (!isUsableMatcher(normalizedMatcher)) continue
+      const isPrimary = primaryAliases.has(normalizedMatcher)
+      add(entry, normalizedMatcher, { officialPrimary: isPrimary })
+      if (SHIELD_SUFFIX_PATTERN.test(normalizedMatcher)) {
+        const stripped = normalizedMatcher.replace(SHIELD_SUFFIX_PATTERN, '').trim()
+        if (isUsableMatcher(stripped)) {
+          add(entry, stripped, { shieldBlockAlias: true, officialPrimary: isPrimary })
+        }
       }
-      for (const expanded of expandCombinedClassStartingMatchers(matcher)) {
-        add(entry, expanded, { valueless: true })
+      if (STAFF_SUFFIX_PATTERN.test(normalizedMatcher)) {
+        const stripped = normalizedMatcher.replace(STAFF_SUFFIX_PATTERN, '').trim()
+        if (isUsableMatcher(stripped)) {
+          add(entry, stripped, { staffBlockAlias: true, officialPrimary: isPrimary })
+        }
+      }
+      for (const expanded of expandCombinedClassStartingMatchers(normalizedMatcher)) {
+        add(entry, expanded, { valueless: true, officialPrimary: isPrimary })
       }
     }
   }
@@ -1019,11 +1196,15 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
   const signedCandidates = []
   const category = compact(context.category)
   const isShield = SHIELD_CATEGORY_PATTERN.test(category)
+  const isStaff = STAFF_CATEGORY_PATTERN.test(category)
   const primaryArityByCandidate = new WeakMap()
-  const mayHaveSignedPlus = catalog.locale === 'en' && /-\d/.test(normalized)
+  const officialPrimaryById = new Set()
+  const mayHaveSignedPlus = /-\d/.test(normalized)
   let textMatchedOtherType = false
-  for (const { entry, matcher, shieldBlockAlias, valueless } of index.get(key) || []) {
+  for (const { entry, matcher, shieldBlockAlias, staffBlockAlias, valueless, officialPrimary } of index.get(key) || []) {
+    if (!isCatalogEntryAvailableForProvider(catalog, entry)) continue
     if (shieldBlockAlias && !isShield) continue
+    if (staffBlockAlias && !isStaff) continue
     const direct = normalized.match(matcherToRegExp(matcher))
     const match = direct || (mayHaveSignedPlus && matcher.includes('+#')
       ? normalized.match(matcherToRegExp(matcher, true)) : null)
@@ -1040,9 +1221,20 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
       : match.slice(1).map(Number).filter(Number.isFinite).map((value) => value * multiplier)
     const primaryArity = placeholderSignature(entry.matchers?.[0])
     for (const id of Array.isArray(rawIds) ? rawIds : [rawIds]) {
-      if (shieldBlockAlias && id !== type + '.' + SHIELD_BLOCK_STAT) continue
-      if (!isCatalogStatQueryable(catalog, id)) continue
+      if (shieldBlockAlias && id !== `${type}.${SHIELD_BLOCK_STAT}`) continue
+      if (staffBlockAlias && id !== `${type}.${STAFF_BLOCK_STAT}`) continue
+      // 非盾牌/非长杖物品不允许通过裸别名误配盾牌/长杖专属局部格挡词缀
+      if (!shieldBlockAlias && id === `${type}.${SHIELD_BLOCK_STAT}` && category && !isShield && !SHIELD_SUFFIX_PATTERN.test(normalized)) {
+        continue
+      }
+      if (!staffBlockAlias && id === `${type}.${STAFF_BLOCK_STAT}` && category && !isStaff && !STAFF_SUFFIX_PATTERN.test(normalized)) {
+        continue
+      }
+      if (!isCatalogStatQueryable(catalog, id, catalog?.provider, catalog?.gameVersion, entry)) continue
       const matches = direct ? candidates : signedCandidates
+      const localDomain = resolveStatLocalDomain(id)
+      const isLocal = shieldBlockAlias || staffBlockAlias || Boolean(entry.local) ||
+        localDomain === 'shield' || localDomain === 'staff'
       const candidate = {
         key: entry.key,
         label: candidateLabel(entry, id),
@@ -1055,8 +1247,10 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
         ref: entry.refs?.length === 1 ? entry.refs[0] : null,
         categories: [...(entry.categories || [])],
         merge: entry.merge || null,
-        local: shieldBlockAlias || Boolean(entry.local)
+        local: isLocal,
+        localDomain: isLocal ? localDomain : ''
       }
+      if (officialPrimary) officialPrimaryById.add(id)
       primaryArityByCandidate.set(candidate, primaryArity)
       matches.push(candidate)
     }
@@ -1066,14 +1260,23 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
     .sort((a, b) => a.id.localeCompare(b.id, 'en'))
   const hasLocalVariant = unique.some((candidate) => candidate.local)
   const hasGlobalVariant = unique.some((candidate) => !candidate.local)
-  const hasLocalContext = context.localItem != null || Boolean(category)
-  const localItem = context.localItem == null
-    ? LOCAL_ITEM_CATEGORY_PATTERN.test(category)
-    : Boolean(context.localItem)
-  const contextualCandidates = unique.length > 1 && hasLocalVariant && hasGlobalVariant && hasLocalContext
-    ? unique.filter((candidate) => candidate.local === localItem)
-    : []
-  let resolved = contextualCandidates.length === 1 ? contextualCandidates : unique
+  const itemLocalDomain = resolveItemLocalDomain(context)
+  let contextualCandidates = []
+  if (unique.length > 1 && hasLocalVariant && hasGlobalVariant && itemLocalDomain) {
+    const localMatchesDomain = (candidate) => {
+      if (!candidate.local) return false
+      if (candidate.localDomain === 'shield') return isShield
+      if (candidate.localDomain === 'staff') return isStaff
+      if (itemLocalDomain === 'none') return false
+      if (itemLocalDomain === 'any') return true
+      return candidate.localDomain === 'any' || candidate.localDomain === itemLocalDomain
+    }
+    const matchingLocals = unique.filter(localMatchesDomain)
+    contextualCandidates = matchingLocals.length > 0
+      ? matchingLocals
+      : unique.filter((candidate) => !candidate.local)
+  }
+  let resolved = contextualCandidates.length === 1 ? contextualCandidates : (contextualCandidates.length > 0 && contextualCandidates.length < unique.length ? contextualCandidates : unique)
   if (resolved.length > 1 && new Set(resolved.map((candidate) => String(candidate.matcher).replace(/\+#/g, '#'))).size === 1) {
     const textPlus = (normalized.match(/\+\d/g) || []).length
     const exactIds = new Set(matched
@@ -1099,6 +1302,19 @@ export function resolveCatalogStat(catalog, text, type = 'explicit', context = {
       .map((candidate) => compatibleById.get(candidate.id))
     if (arityCompatible.length > 0 && arityCompatible.length < resolved.length) {
       resolved = arityCompatible
+    }
+  }
+  // 官方原生主文案精确命中优先于第三方（Sidekick 等）扩展别名，避免脏别名引发伪歧义；
+  // 但保留 0-占位符 100% 极值真实合法候选（如「免疫晕眩」同时对应 #% 几率避免被晕眩）。
+  if (resolved.length > 1) {
+    const primaryExact = resolved.filter((candidate) => officialPrimaryById.has(candidate.id))
+    const hasExtremeZeroArityCandidate = resolved.some((candidate) => (
+      !officialPrimaryById.has(candidate.id) &&
+      placeholderSignature(candidate.matcher) === 0 &&
+      (primaryArityByCandidate.get(candidate) || 0) > 0
+    ))
+    if (primaryExact.length === 1 && !hasExtremeZeroArityCandidate) {
+      resolved = primaryExact
     }
   }
   let match = resolved.length === 1 ? resolved[0] : null

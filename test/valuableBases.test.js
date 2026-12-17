@@ -35,6 +35,7 @@ import {
   ValuableBasesMarketPricer,
   buildAltComboTradeQuery,
   buildBaseTradeQuery,
+  resolveTargetTradeStatFilters,
   summarizeMarketListings
 } from '../electron/modules/valuableBases/marketPricing.js'
 import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
@@ -959,4 +960,44 @@ test('P2 #5: 亏损差价补负号格式化与国际服首屏行情汇率联动�
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('底材核价旁路按武器/护甲/药剂分域消歧并在国服严格过滤 international 独有词缀', () => {
+  // 1. 手套（护甲域）上的攻速必须选全局 stat_681332047，不得误选武器本地 stat_210067635
+  const glovesAs = resolveTargetTradeStatFilters(
+    { groupId: 'IncreasedAttackSpeed', effectKey: '攻击速度加快 #%', minValues: [15] },
+    { catalog: CN_CATALOG, itemClass: 'Gloves' }
+  )
+  assert.equal(glovesAs[0]?.id, 'explicit.stat_681332047')
+
+  // 2. 武器（单手剑）上的攻速必须选武器本地 stat_210067635
+  const swordAs = resolveTargetTradeStatFilters(
+    { groupId: 'IncreasedAttackSpeed', effectKey: '攻击速度加快 #%', minValues: [25] },
+    { catalog: CN_CATALOG, itemClass: 'OneHandSword' }
+  )
+  assert.equal(swordAs[0]?.id, 'explicit.stat_210067635')
+
+  // 3. 胸甲（护甲域）上的护甲/能量护盾百分比选护甲本地 stat_4015621042
+  const chestEs = resolveTargetTradeStatFilters(
+    { groupId: 'DefencesPercent', effectKey: '该装备的能量护盾提高 #%', minValues: [100] },
+    { catalog: CN_CATALOG, itemClass: 'BodyArmour' }
+  )
+  assert.equal(chestEs[0]?.id, 'explicit.stat_4015621042')
+
+  // 4. 国服目录若人为混入 availability: 'international' 条目，resolveTargetTradeStatFilters 必须忽略
+  const syntheticCnCatalog = {
+    provider: 'poe-cn',
+    stats: [
+      { label: '国际服测试词缀 #', availability: 'international', matchers: ['国际服测试词缀 #'], ids: { explicit: 'explicit.stat_999111' } },
+      { label: '国服测试词缀 #', availability: 'both', matchers: ['国服测试词缀 #'], ids: { explicit: 'explicit.stat_999222' } }
+    ]
+  }
+  assert.deepEqual(
+    resolveTargetTradeStatFilters({ groupId: 'Test', effectKey: '国际服测试词缀 #' }, { catalog: syntheticCnCatalog, itemClass: 'Ring' }),
+    []
+  )
+  assert.equal(
+    resolveTargetTradeStatFilters({ groupId: 'Test', effectKey: '国服测试词缀 #' }, { catalog: syntheticCnCatalog, itemClass: 'Ring' })[0]?.id,
+    'explicit.stat_999222'
+  )
 })

@@ -25,6 +25,7 @@ import {
 import { PoeCnTradeClient } from '../electron/modules/priceCheck/client.js'
 import {
   buildPriceDistribution,
+  computeRobustDcSampleRate,
   PriceCheckService,
   summarizeListings
 } from '../electron/modules/priceCheck/service.js'
@@ -42,7 +43,7 @@ import {
   loadUniqueItemCatalog
 } from '../electron/modules/priceCheck/uniqueItemSnapshot.js'
 import { SUPPORTED_FORMAT_EXAMPLES } from '../test-support/supportedItemFormats.js'
-import { resolvePriceCheckCategory } from '../shared/priceCheckMetadata.js'
+import { isPermanentLeagueName, resolvePriceCheckCategory } from '../shared/priceCheckMetadata.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from '../electron/modules/priceCheck/overlayFocus.js'
 
 const catalogPath = path.resolve('electron/modules/priceCheck/catalog.json')
@@ -444,8 +445,9 @@ test('主进程从可信模型和目录重建等价变体', async () => {
 
 test('渲染进程不能将可信普通 stat 通过篡改文本提升为等价变体', async () => {
   const { catalog } = await loadTradeCatalog(catalogPath)
-  const resolution = resolveCatalogStat(catalog, '插槽中宝石被等级 25 的恢复辅助', 'crucible')
-  const ordinary = resolution.candidates[0]
+  const resolution = resolveCatalogStat(catalog, '+42% 火焰抗性', 'crafted')
+  const ordinary = resolution.match
+  assert.ok(ordinary)
   const trusted = {
     item: { category: '胸甲', rarity: '稀有' },
     identity: { name: '', type: '测试胸甲', nameEnabled: false },
@@ -453,13 +455,13 @@ test('渲染进程不能将可信普通 stat 通过篡改文本提升为等价�
     stats: [{
       ...ordinary,
       key: 'trusted-ordinary',
-      text: '插槽中宝石被等级 25 的恢复辅助',
+      text: '+42% 火焰抗性',
       enabled: true,
       sources: []
     }]
   }
   const submitted = structuredClone(trusted)
-  submitted.stats[0].text = '插入的技能石被 25 级的助力之风辅助 （等阶 1）'
+  submitted.stats[0].text = '法术伤害压制率 +12%'
 
   const clean = sanitizePriceCheckModel(submitted, catalog, trusted.item, trusted.item.category, trusted)
 
@@ -3601,4 +3603,318 @@ test('price check preserves official leading/trailing whitespace in trade query 
     modifiers: []
   }, patchedIntlCatalog)
   assert.equal(buildOfficialTradeQuery(monsterModel).query.type, 'Blood Stasis ')
+})
+
+test('国服目录严格隔离 international 独有词缀、清洗残缺标签并防止在线刷新回流', async () => {
+  const { catalog } = await loadTradeCatalog(catalogPath)
+  assert.equal(catalog.stats.some((entry) => entry.availability === 'international'), false)
+  assert.equal(
+    catalog.stats.some((entry) => (entry.matchers || []).some((m) => /<[a-zA-Z][a-zA-Z0-9_]*>|\}/.test(m))),
+    false,
+    '国服目录不得残留 <gemitem> 等残缺占位符标签'
+  )
+
+  // 运行时对人为注入的 availability: 'international' 条目同样严格隔离
+  const syntheticCatalog = {
+    schemaVersion: 5,
+    provider: 'poe-cn',
+    locale: 'zh-CN',
+    items: [],
+    stats: [
+      {
+        key: 'intl-only',
+        label: '国际服独有测试词缀',
+        availability: 'international',
+        matchers: ['国际服独有测试词缀 +#'],
+        ids: { explicit: 'explicit.stat_999000111' }
+      },
+      {
+        key: 'cn-ok',
+        label: '国服可用测试词缀',
+        availability: 'both',
+        matchers: ['国服可用测试词缀 +#'],
+        ids: { explicit: 'explicit.stat_999000222' }
+      }
+    ],
+    pseudoRules: [],
+    statEquivalenceGroups: [],
+    unqueryableStats: []
+  }
+  assert.equal(isCatalogStatQueryable(syntheticCatalog, 'explicit.stat_999000111'), false)
+  assert.equal(isCatalogStatQueryable(syntheticCatalog, 'explicit.stat_999000222'), true)
+  assert.equal(resolveCatalogStat(syntheticCatalog, '国际服独有测试词缀 +10', 'explicit').match, null)
+  assert.equal(resolveCatalogStat(syntheticCatalog, '国服可用测试词缀 +10', 'explicit').match?.id, 'explicit.stat_999000222')
+
+  // 在线 refreshCatalog (createOfficialTradeCatalog) 不得把缺失的 international 词条回流
+  const baseWithIntl = structuredClone(catalog)
+  baseWithIntl.stats.push({
+    key: 'intl-only',
+    label: '国际服独有测试词缀',
+    availability: 'international',
+    matchers: ['国际服独有测试词缀 +#'],
+    ids: { explicit: 'explicit.stat_999000111' }
+  })
+  const liveCnEntries = catalog.stats
+    .filter((entry) => entry.ids?.explicit)
+    .slice(0, 1200)
+    .map((entry) => ({
+      id: Array.isArray(entry.ids.explicit) ? entry.ids.explicit[0] : entry.ids.explicit,
+      text: entry.matchers[0],
+      type: 'explicit'
+    }))
+  const refreshed = createOfficialTradeCatalog(baseWithIntl, {
+    result: [{ label: 'Explicit', entries: liveCnEntries }]
+  })
+  assert.equal(refreshed.catalog.stats.some((s) => s.ids?.explicit === 'explicit.stat_999000111'), false)
+  assert.equal(refreshed.catalog.stats.some((s) => s.ids?.explicit === liveCnEntries[0].id), true)
+})
+
+test('武器/护甲/盾牌/长杖/药剂区域词缀精确分域与官方原生优先、国服负值与国际服 reduced 负向全覆盖', async () => {
+  const { catalog } = await loadTradeCatalog(catalogPath)
+  const { catalog: intlCatalog } = await loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))
+
+  // 1. 手套攻速/命中必须走全局，而非武器 local
+  const glovesModel = createPriceCheckModel(parseItemInfo(`物品类别: 手套
+稀 有 度: 稀有
+测试战手
+术士手套
+--------
+能量护盾: 82
+--------
+物品等级: 85
+--------
+攻击速度加快 16%
++320 命中值
+该装备的能量护盾提高 80%`), catalog)
+  assert.equal(glovesModel.stats.find((s) => s.type === 'explicit' && s.text.includes('攻击速度'))?.id, 'explicit.stat_681332047')
+  assert.equal(glovesModel.stats.find((s) => s.type === 'explicit' && s.text.includes('命中值'))?.id, 'explicit.stat_803737631')
+  assert.equal(glovesModel.stats.find((s) => s.type === 'explicit' && s.text.includes('能量护盾'))?.id, 'explicit.stat_4015621042')
+
+  // 2. 武器攻速走武器 local，武器护甲% 走全局
+  const weaponModel = createPriceCheckModel(parseItemInfo(`物品类别: 单手剑
+稀 有 度: 稀有
+测试宝剑
+宝石细剑
+--------
+物理伤害: 40-75
+每秒攻击次数: 1.85
+--------
+物品等级: 85
+--------
+攻击速度加快 20%
+护甲提高 30%`), catalog)
+  assert.equal(weaponModel.stats.find((s) => s.type === 'explicit' && s.text.includes('攻击速度'))?.id, 'explicit.stat_210067635')
+  assert.equal(weaponModel.stats.find((s) => s.type === 'explicit' && s.text.includes('护甲提高'))?.id, 'explicit.stat_2866361420')
+
+  // 3. 盾牌/长杖括号后缀剥离且严格限定装备类别
+  assert.equal(
+    resolveCatalogStat(catalog, '该装备 +6% 攻击格挡率', 'explicit', { category: '盾', localDomain: 'armour' }).match?.id,
+    'explicit.stat_4253454700'
+  )
+  assert.equal(
+    resolveCatalogStat(catalog, '该装备 +6% 攻击格挡率', 'explicit', { category: '手套', localDomain: 'armour' }).match,
+    null
+  )
+  assert.equal(
+    resolveCatalogStat(catalog, '持长杖时攻击伤害格挡几率 +18%', 'implicit', { category: '长杖', localDomain: 'weapon' }).match?.id,
+    'implicit.stat_1001829678'
+  )
+  assert.equal(
+    resolveCatalogStat(catalog, '持长杖时攻击伤害格挡几率 +18%', 'implicit', { category: '单手剑', localDomain: 'weapon' }).match,
+    null
+  )
+
+  // 4. 药剂不进入 localDomain，自身词缀正常命中且不误吸护甲/武器 local
+  const flaskModel = createPriceCheckModel(parseItemInfo(`物品类别: 功能药剂
+稀 有 度: 魔法
+药剂师的水银药剂
+--------
+物品等级: 84
+--------
+药剂充能获取提高 40%`), catalog)
+  assert.equal(flaskModel.unknownStats.length, 0)
+  assert.equal(flaskModel.stats.find((s) => s.text.includes('药剂充能获取'))?.id, 'explicit.stat_1452809865')
+
+  // 5. 国服 +# 负值词缀（卡兰德反转 / 赌神）正常匹配并保留负值
+  const negativeRes = resolveCatalogStat(catalog, '-25% 火焰抗性', 'explicit', { category: '戒指', localDomain: 'none' })
+  assert.equal(negativeRes.match?.id, 'explicit.stat_3372524247')
+  assert.deepEqual(negativeRes.match?.values, [-25])
+
+  // 6. 国际服目录补齐 negatedMatchers，reduced 词缀命中并输出负值乘数
+  const intlReducedMove = resolveCatalogStat(intlCatalog, '10% reduced Movement Speed', 'explicit', { category: 'Boots', localDomain: 'armour' })
+  assert.equal(intlReducedMove.match?.id, 'explicit.stat_2250533757')
+  assert.equal(intlReducedMove.match?.valueMultiplier, -1)
+  assert.deepEqual(intlReducedMove.match?.values, [-10])
+
+  const intlReducedAttr = resolveCatalogStat(intlCatalog, '20% reduced Attribute Requirements', 'explicit', { category: 'Body Armour', localDomain: 'armour' })
+  assert.equal(intlReducedAttr.match?.id, 'explicit.stat_3639275092')
+  assert.equal(intlReducedAttr.match?.valueMultiplier, -1)
+
+  // 7. 官方原生主文案优先于第三方扩展别名，同时 mergeClipboardStatMatchers 拦截跨词缀污染
+  const pollutedBase = {
+    schemaVersion: 5,
+    game: 'poe1',
+    provider: 'poe-cn',
+    locale: 'zh-CN',
+    gameVersion: '3.30.0',
+    generatedAt: new Date().toISOString(),
+    pseudoRuleVersion: catalog.pseudoRuleVersion,
+    pseudoRuleSource: catalog.pseudoRuleSource,
+    sources: [],
+    items: [],
+    stats: [
+      { key: 'a', label: '加快', matchers: ['每个狂怒球使攻击速度加快 #%'], ids: { explicit: 'explicit.stat_3548561213' } },
+      { key: 'b', label: '减慢', matchers: ['每个狂怒球使攻击速度减慢 #%'], ids: { explicit: 'explicit.stat_269590092' } }
+    ],
+    pseudoRules: [],
+    statEquivalenceGroups: [],
+    unqueryableStats: []
+  }
+  const merged = mergeClipboardStatMatchers(pollutedBase, [
+    { text: '每个狂怒球使攻击速度减慢 #%', tradeIds: ['explicit.stat_3548561213'] },
+    { text: '<gemitem>#}', tradeIds: ['explicit.stat_3548561213'] }
+  ])
+  assert.equal(merged.audit.crossStatPollutedBlocked, 1)
+  assert.equal(merged.audit.unusableMatchers, 1)
+  assert.equal(
+    merged.catalog.stats.find((s) => s.ids.explicit === 'explicit.stat_3548561213').matchers.includes('每个狂怒球使攻击速度减慢 #%'),
+    false
+  )
+})
+
+test('国服永久区与手动 D:C 汇率优先级、本服一键采样与国服报错可观测性', async () => {
+  // 1. 永久区判定
+  assert.equal(isPermanentLeagueName('永久区'), true)
+  assert.equal(isPermanentLeagueName('永久专家'), true)
+  assert.equal(isPermanentLeagueName('Standard'), true)
+  assert.equal(isPermanentLeagueName('Hardcore'), true)
+  assert.equal(isPermanentLeagueName('S30赛季'), false)
+  assert.equal(isPermanentLeagueName('Mirage'), false)
+
+  // 2. 采样中位数/众数稳健估算：去本人、按卖家去重、剔除极低钓鱼价与极端高价
+  const sampled = computeRobustDcSampleRate([
+    { listing: { account: { name: 'me' }, price: { amount: 10, currency: 'chaos' } } },
+    { listing: { account: { name: 'fixer1' }, price: { amount: 50, currency: 'chaos' } } },
+    { listing: { account: { name: 'fixer2' }, price: { amount: 60, currency: 'chaos' } } },
+    { listing: { account: { name: 's1' }, price: { amount: 240, currency: 'chaos' } } },
+    { listing: { account: { name: 's1' }, price: { amount: 245, currency: 'chaos' } } },
+    { listing: { account: { name: 's2' }, price: { amount: 250, currency: 'chaos' } } },
+    { listing: { account: { name: 's3' }, price: { amount: 255, currency: 'chaos' } } },
+    { listing: { account: { name: 's4' }, price: { amount: 260, currency: 'chaos' } } },
+    { listing: { account: { name: 's5' }, price: { amount: 265, currency: 'chaos' } } },
+    { listing: { account: { name: 'whale' }, price: { amount: 9999, currency: 'chaos' } } }
+  ], 'me')
+  assert.equal(sampled.value >= 240 && sampled.value <= 265, true, `稳健采样率应在 240-265 区间，实际 ${sampled.value}`)
+  assert.equal(sampled.sampleCount >= 4, true)
+
+  // 3. 赛季与手动 D:C 优先级 + 一键采样 + 国服 unknownStats / HTTP 400 可观测性
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  let autoDcCalls = 0
+  let force400 = false
+  const sampleSearchLeagues = []
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      getRecommendedDelayMs: () => 0,
+      clearCache() {},
+      search: async (league, query) => {
+        if (query?.query?.type === '神圣石') {
+          sampleSearchLeagues.push(league)
+          return { id: 'q-dc', total: 6, result: ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'] }
+        }
+        if (force400) {
+          const err = new Error('官方市集拒绝查询（HTTP 400）：Invalid query')
+          err.code = 'API_INCOMPATIBLE'
+          err.details = { status: 400 }
+          throw err
+        }
+        return { id: 'q-item', total: 0, result: [] }
+      },
+      fetch: async (queryId) => {
+        if (queryId === 'q-dc') {
+          return {
+            result: [
+              { id: 'd1', listing: { account: { name: 'f1' }, price: { amount: 120, currency: 'chaos' } } },
+              { id: 'd2', listing: { account: { name: 's1' }, price: { amount: 310, currency: 'chaos' } } },
+              { id: 'd3', listing: { account: { name: 's2' }, price: { amount: 320, currency: 'chaos' } } },
+              { id: 'd4', listing: { account: { name: 's3' }, price: { amount: 320, currency: 'chaos' } } },
+              { id: 'd5', listing: { account: { name: 's4' }, price: { amount: 330, currency: 'chaos' } } },
+              { id: 'd6', listing: { account: { name: 's5' }, price: { amount: 340, currency: 'chaos' } } }
+            ]
+          }
+        }
+        return { result: [] }
+      }
+    },
+    dcRateProvider: async () => {
+      autoDcCalls += 1
+      return { valid: true, chaosValue: 185, observedAt: new Date().toISOString() }
+    },
+    distributionWait: async () => {},
+    catalog,
+    catalogStatus: status
+  })
+  service.updateRuntime({ enabled: true, league: 'S30赛季' })
+
+  // 当前挑战赛季：未勾选 manualDcRateOverride 时，即使填了 manualDcRate，自动行情依然生效
+  service.updateSettings({ manualDcRate: 500, manualDcRateOverride: false })
+  await service.refreshDcRate('S30赛季')
+  assert.equal(autoDcCalls, 1)
+  assert.equal(service.currentDcRate('S30赛季').value, 185)
+  assert.equal(service.currentDcRate('S30赛季').source, 'poecurrency.top')
+
+  // 显式开启 manualDcRateOverride：手动值压过自动行情
+  service.updateSettings({ manualDcRate: 500, manualDcRateOverride: true })
+  assert.equal(service.currentDcRate('S30赛季').value, 500)
+  assert.equal(service.currentDcRate('S30赛季').source, 'manual')
+
+  // 切到永久区：不再调用 poecurrency.top，也不被当前赛季 185 覆盖
+  service.updateRuntime({ enabled: true, league: '永久区' })
+  service.updateSettings({ manualDcRate: 420, manualDcRateOverride: false })
+  await service.refreshDcRate('永久区')
+  assert.equal(autoDcCalls, 1, '永久区不应再请求 poecurrency.top')
+  assert.equal(service.currentDcRate('永久区').value, 420)
+  assert.equal(service.currentDcRate('永久区').source, 'manual')
+
+  // 永久区一键采样本服 D:C：写入采样结果并更新 manualDcRate
+  const sampleRes = await service.sampleLeagueDcRate({ league: '永久区' })
+  assert.deepEqual(sampleSearchLeagues, ['永久区'])
+  assert.equal(sampleRes.dcRate.source, 'trade-sample')
+  assert.equal(sampleRes.dcRate.value, 320)
+  assert.equal(service.currentDcRate('永久区').value, 320)
+  assert.equal(service.currentDcRate('永久区').source, 'trade-sample')
+
+  // 国服 unknownStats 记录到 errorLog
+  await service.check({
+    league: '永久区',
+    text: `物品类别: 戒指
+稀 有 度: 稀有
+测试戒指
+珊瑚戒指
+--------
+物品等级: 80
+--------
++50 最大生命
+这是一条完全虚构的未知国服测试词缀 +99`
+  })
+  assert.ok(service.getErrorLog().entries.some((entry) => entry.code === 'CN_STATS_PARTIAL'))
+
+  // HTTP 400 时将本次查询命中的 stat ID 列表摘要附入 errorLog
+  force400 = true
+  await assert.rejects(() => service.check({
+    league: '永久区',
+    options: { initialSelection: 'all' },
+    text: `物品类别: 戒指
+稀 有 度: 稀有
+测试戒指
+珊瑚戒指
+--------
+物品等级: 80
+--------
++50 最大生命`
+  }))
+  const badReqEntry = service.getErrorLog().entries.find((entry) => entry.code === 'API_INCOMPATIBLE')
+  assert.ok(badReqEntry)
+  assert.ok(Array.isArray(badReqEntry.details?.queriedStatIds) && badReqEntry.details.queriedStatIds.length > 0)
 })

@@ -519,6 +519,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPriceCheckStatus: () => ipcRenderer.invoke('price-check-status'),
   updatePriceCheckRuntime: (runtime) => ipcRenderer.invoke('price-check-runtime-update', runtime),
   updatePriceCheckSettings: (patch) => ipcRenderer.invoke('price-check-settings-update', patch),
+  samplePriceCheckDcRate: (request) => ipcRenderer.invoke('price-check-sample-dc-rate', request),
   retryPriceCheckCatalog: () => ipcRenderer.invoke('price-check-catalog-retry'),
   capturePriceCheckItem: (request) => ipcRenderer.invoke('price-check-capture', request),
   rerunPriceCheck: (request) => ipcRenderer.invoke('price-check-rerun', request),

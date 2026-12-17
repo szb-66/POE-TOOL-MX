@@ -1,5 +1,10 @@
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
+import {
+  isCatalogEntryAvailableForProvider,
+  isCatalogStatQueryable,
+  resolveStatLocalDomain
+} from '../priceCheck/catalogCore.js'
 
 const INFLUENCE_FILTER_KEY = Object.freeze({
   shaper: 'shaper_item',
@@ -10,18 +15,48 @@ const INFLUENCE_FILTER_KEY = Object.freeze({
   warlord: 'warlord_item'
 })
 
-const LOCAL_DEFENCE_GROUPS = new Set([
+const ARMOUR_LOCAL_CLASSES = new Set([
+  'BodyArmour', 'Body Armour', 'Helmet', 'Gloves', 'Boots', 'Shield',
+  '胸甲', '头盔', '手套', '鞋子', '盾', '盾牌'
+])
+
+const WEAPON_LOCAL_CLASSES = new Set([
+  'Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword',
+  'OneHandAxe', 'OneHandMace', 'Sceptre', 'Bow', 'Staff', 'Warstaff',
+  'TwoHandSword', 'TwoHandAxe', 'TwoHandMace', 'FishingRod',
+  '爪', '匕首', '符文匕首', '法杖', '单手剑', '细剑', '单手斧', '单手锤', '权杖',
+  '弓', '长杖', '战杖', '双手剑', '双手斧', '双手锤', '钓鱼竿', '鱼竿'
+])
+
+const ARMOUR_LOCAL_GROUPS = new Set([
   'BaseLocalDefences',
   'DefencesPercent',
   'DefencesPercentAndStunRecovery',
-  'BaseLocalDefencesAndLife',
+  'BaseLocalDefencesAndLife'
+])
+
+const WEAPON_LOCAL_GROUPS = new Set([
   'LocalPhysicalDamagePercent',
+  'LocalIncreasedPhysicalDamagePercentAndAccuracyRating',
   'LightningDamage',
   'ColdDamage',
   'FireDamage',
   'PhysicalDamage',
-  'IncreasedAttackSpeed'
+  'ChaosDamage',
+  'IncreasedAttackSpeed',
+  'Accuracy',
+  'LifeLeech',
+  'ManaLeech',
+  'PoisonChance'
 ])
+
+function resolveItemClassLocalDomain(itemClass = '') {
+  const value = String(itemClass || '').trim()
+  if (!value) return 'none'
+  if (ARMOUR_LOCAL_CLASSES.has(value)) return 'armour'
+  if (WEAPON_LOCAL_CLASSES.has(value)) return 'weapon'
+  return 'none'
+}
 
 const NEGATIVE_LINE_PATTERN = /(?:reduced duration|less duration|reduced effect|生效时间缩短|持续时间总降|效果降低)/i
 
@@ -43,22 +78,33 @@ function getCatalogStatIndex(catalog) {
   if (catalogIndexCache.has(catalog)) return catalogIndexCache.get(catalog)
   const index = new Map()
   for (const stat of catalog.stats || []) {
-    const explicitId = stat?.ids?.explicit
-    if (!explicitId) continue
+    if (!isCatalogEntryAvailableForProvider(catalog, stat)) continue
+    const rawExplicit = stat?.ids?.explicit
+    const explicitId = Array.isArray(rawExplicit) ? rawExplicit[0] : rawExplicit
+    if (!explicitId || !isCatalogStatQueryable(catalog, explicitId)) continue
+    const primaryMatcherKey = normalizeStatPattern(stat.matchers?.[0] || '')
     const entry = {
       id: explicitId,
       label: String(stat.label || ''),
-      local: Boolean(stat.local)
+      local: Boolean(stat.local),
+      statDomain: stat.local ? resolveStatLocalDomain(explicitId) : 'global',
+      primaryMatcherKey
     }
     const candidates = [stat.label, ...(stat.matchers || []), ...(stat.refs || [])]
     for (const candidate of candidates) {
       const key = normalizeStatPattern(candidate)
       if (!key) continue
+      const candidateItem = {
+        ...entry,
+        officialPrimary: Boolean(primaryMatcherKey) && key === primaryMatcherKey
+      }
       const bucket = index.get(key)
       if (bucket) {
-        if (!bucket.some((item) => item.id === entry.id)) bucket.push(entry)
+        const existing = bucket.find((item) => item.id === entry.id)
+        if (!existing) bucket.push(candidateItem)
+        else if (candidateItem.officialPrimary) existing.officialPrimary = true
       } else {
-        index.set(key, [entry])
+        index.set(key, [candidateItem])
       }
     }
   }
@@ -66,16 +112,27 @@ function getCatalogStatIndex(catalog) {
   return index
 }
 
-function pickBestStatCandidate(candidates = [], preferLocal = false) {
+function pickBestStatCandidate(candidates = [], { preferLocal = false, itemDomain = 'none' } = {}) {
   if (!candidates.length) return null
-  if (preferLocal) {
-    const localMatch = candidates.find((c) => c.local)
+  const primaryMatches = candidates.filter((c) => c.officialPrimary)
+  const pool = primaryMatches.length === 1 && candidates.length > 1 && candidates.every((c) => !c.local || c.officialPrimary)
+    ? primaryMatches
+    : candidates
+  const domainMatches = (candidate) => {
+    if (!candidate.local) return true
+    if (itemDomain === 'none') return false
+    if (candidate.statDomain === 'any') return true
+    return candidate.statDomain === itemDomain
+  }
+  if (preferLocal && itemDomain !== 'none') {
+    const localMatch = pool.find((c) => c.local && domainMatches(c))
     if (localMatch) return localMatch
   } else {
-    const globalMatch = candidates.find((c) => !c.local)
+    const globalMatch = pool.find((c) => !c.local)
     if (globalMatch) return globalMatch
   }
-  return candidates[0]
+  const compatible = pool.find(domainMatches)
+  return compatible || pool[0]
 }
 
 function extractLineMinValue(lineText = '') {
@@ -90,12 +147,13 @@ function extractLineMinValue(lineText = '') {
  */
 export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemClass = '' } = {}) {
   const index = getCatalogStatIndex(catalog)
-  const preferLocal = LOCAL_DEFENCE_GROUPS.has(resolvedTarget.groupId)
-    && !['Ring', 'Amulet', 'Belt', 'Quiver', 'Jewel', 'UtilityFlask', 'LifeFlask', 'ManaFlask'].includes(itemClass)
+  const itemDomain = resolveItemClassLocalDomain(itemClass)
+  const preferLocal = (itemDomain === 'armour' && ARMOUR_LOCAL_GROUPS.has(resolvedTarget.groupId))
+    || (itemDomain === 'weapon' && WEAPON_LOCAL_GROUPS.has(resolvedTarget.groupId))
 
   const tryExact = (pattern) => {
     const hits = index.get(normalizeStatPattern(pattern))
-    return hits?.length ? pickBestStatCandidate(hits, preferLocal) : null
+    return hits?.length ? pickBestStatCandidate(hits, { preferLocal, itemDomain }) : null
   }
 
   // 1. 优先尝试整体匹配（单行词缀或官方本身为多行复合 stat）
