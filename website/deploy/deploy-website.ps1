@@ -35,6 +35,7 @@ try {
     $remoteCmd = @"
 set -euo pipefail
 install -d -m 755 $remoteBase $remoteBase/releases $remoteRelease /var/www/certbot
+install -d -m 755 -o www-data -g www-data /var/cache/nginx/poe_website_latest
 tar -xzf $remoteArchive -C $remoteRelease
 chmod -R a+rX $remoteRelease
 rm -f $remoteArchive

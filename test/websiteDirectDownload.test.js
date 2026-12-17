@@ -1,0 +1,416 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+
+const repoRoot = path.resolve(import.meta.dirname, '..')
+const websiteDir = path.join(repoRoot, 'website')
+
+function extractAnchorsWithAttr(html, attrName) {
+  const regex = new RegExp(`<a\\b([^>]*\\b${attrName}\\b[^>]*)>([\\s\\S]*?)<\\/a>`, 'gi')
+  const matches = []
+  let m
+  while ((m = regex.exec(html)) !== null) {
+    const attrText = m[1]
+    const innerText = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    const attrs = {}
+    const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*"([^"]*)")?/g
+    let am
+    while ((am = attrRe.exec(attrText)) !== null) {
+      attrs[am[1]] = am[2] === undefined ? '' : am[2]
+    }
+    matches.push({ attrs, text: innerText })
+  }
+  return matches
+}
+
+function loadSiteConfig() {
+  const code = readFileSync(path.join(websiteDir, 'site-config.js'), 'utf8')
+  const sandbox = { window: {} }
+  vm.runInNewContext(code, sandbox, { filename: 'site-config.js' })
+  return sandbox.window.POETOOL_SITE_CONFIG
+}
+
+function loadReleaseUtils() {
+  const code = readFileSync(path.join(websiteDir, 'app.js'), 'utf8')
+  const sandbox = {
+    globalThis: {},
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout
+  }
+  sandbox.globalThis = sandbox
+  vm.runInNewContext(code, sandbox, { filename: 'app.js' })
+  return sandbox.__POE_WEBSITE_RELEASE_UTILS
+}
+
+function createMockElement(initial = {}) {
+  const attrs = new Map(Object.entries(initial.attrs || {}))
+  let innerHtmlTouched = false
+  return {
+    textContent: initial.textContent || '',
+    get innerHTML() {
+      return ''
+    },
+    set innerHTML(_v) {
+      innerHtmlTouched = true
+    },
+    get innerHtmlTouched() {
+      return innerHtmlTouched
+    },
+    setAttribute(name, value) {
+      attrs.set(name, String(value))
+    },
+    getAttribute(name) {
+      return attrs.has(name) ? attrs.get(name) : null
+    },
+    removeAttribute(name) {
+      attrs.delete(name)
+    },
+    get href() {
+      return attrs.get('href') || ''
+    },
+    set href(value) {
+      attrs.set('href', String(value))
+    }
+  }
+}
+
+function createMockDom() {
+  const downloadLinks = [
+    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } }),
+    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } }),
+    createMockElement({ attrs: { href: 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.5.0/PoE-CN-Helper-2.5.0-win-x64-setup.exe' } })
+  ]
+  const versionSpans = [
+    createMockElement({ textContent: 'v2.5.0' }),
+    createMockElement({ textContent: 'v2.5.0' })
+  ]
+  const timelineVersionPill = createMockElement({ textContent: 'v2.5.0' })
+  const installerEl = createMockElement({ textContent: 'PoE-CN-Helper-2.5.0-win-x64-setup.exe' })
+  const checksumCode = createMockElement({ textContent: 'Get-FileHash .\\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256' })
+  const copyChecksumBtn = createMockElement({
+    attrs: { 'data-copy': 'Get-FileHash .\\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256' }
+  })
+
+  const byId = {
+    installerFileName: installerEl,
+    checksumCode,
+    copyChecksumBtn
+  }
+
+  const doc = {
+    querySelectorAll(selector) {
+      if (selector === '[data-cnb-download-link]') return downloadLinks
+      if (selector === '[data-config-version]') return versionSpans
+      return []
+    },
+    getElementById(id) {
+      return byId[id] || null
+    }
+  }
+
+  return {
+    doc,
+    downloadLinks,
+    versionSpans,
+    timelineVersionPill,
+    installerEl,
+    checksumCode,
+    copyChecksumBtn
+  }
+}
+
+test('website 静态直链保底、发布页入口、时间线隔离与备案信息完整', () => {
+  const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+  const siteConfig = loadSiteConfig()
+  const html = readFileSync(path.join(websiteDir, 'index.html'), 'utf8')
+
+  const expectedInstaller = `PoE-CN-Helper-${pkg.version}-win-x64-setup.exe`
+  const expectedDirectUrl = `https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v${pkg.version}/${expectedInstaller}`
+
+  assert.equal(siteConfig.version, `v${pkg.version}`)
+  assert.equal(siteConfig.cnbReleasesUrl, 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases')
+  assert.equal(siteConfig.cnbDownloadBaseUrl, 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download')
+  assert.equal(siteConfig.cnbDirectDownloadUrl, expectedDirectUrl)
+  assert.equal(siteConfig.cnbLatestYmlUrl, '/latest.yml')
+
+  // 3 处主下载按钮默认直链 .exe 且不带 target="_blank"
+  const downloadBtns = extractAnchorsWithAttr(html, 'data-cnb-download-link')
+  assert.equal(downloadBtns.length, 3)
+  for (const btn of downloadBtns) {
+    assert.equal(btn.attrs.href, expectedDirectUrl)
+    assert.equal(btn.attrs.target, undefined)
+  }
+
+  // 页脚保留发布列表页入口并带 target="_blank" rel="noopener noreferrer"
+  const releasePageLinks = extractAnchorsWithAttr(html, 'data-cnb-link')
+  assert.equal(releasePageLinks.length, 1)
+  assert.equal(releasePageLinks[0].attrs.href, 'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases')
+  assert.equal(releasePageLinks[0].attrs.target, '_blank')
+  assert.equal(releasePageLinks[0].attrs.rel, 'noopener noreferrer')
+  assert.match(releasePageLinks[0].text, /CNB 镜像发布页/)
+
+  // 时间线中的固定版本徽章不得带 data-config-version，防止追新误改历史更新日志
+  const changelogSection = html.match(/<section[^>]*id="changelog"[\s\S]*?<\/section>/)?.[0] || ''
+  assert.ok(changelogSection.length > 0, '应存在更新历程 section')
+  assert.equal(changelogSection.includes('data-config-version'), false)
+  assert.match(changelogSection, new RegExp(`<span class="ver-pill ver-pill--latest">v${pkg.version.replace(/\./g, '\\.')}<\\/span>`))
+
+  // 备案信息保持原样
+  assert.match(html, /id="icpLink"[^>]*>[\s\S]*?闽ICP备2026048714号-1[\s\S]*?<\/a>/)
+  assert.match(html, /id="mpsText">闽公网安备35020602004073号<\/span>/)
+})
+
+test('parseLatestYml 正确解析顶层字段并忽略缩进与 releaseNotes 内容', () => {
+  const utils = loadReleaseUtils()
+  const sampleYaml = [
+    'version: 2.6.0',
+    'files:',
+    '  - url: PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    '    sha512: abcdef==',
+    '    size: 242259202',
+    'path: PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    "releaseDate: '2026-12-20T08:00:00.000Z'",
+    'releaseNotes: |-',
+    '  # 流放助手 v2.6.0',
+    '  version: 9.9.9',
+    '  path: PoE-CN-Helper-9.9.9-win-x64-setup.exe'
+  ].join('\r\n')
+
+  assert.deepEqual({ ...utils.parseLatestYml(sampleYaml) }, {
+    version: '2.6.0',
+    path: 'PoE-CN-Helper-2.6.0-win-x64-setup.exe'
+  })
+
+  const quotedPrerelease = [
+    "version: '2.6.1-rc.2'",
+    'path: "PoE-CN-Helper-2.6.1-rc.2-win-x64-setup.exe"'
+  ].join('\n')
+  assert.deepEqual({ ...utils.parseLatestYml(quotedPrerelease) }, {
+    version: '2.6.1-rc.2',
+    path: 'PoE-CN-Helper-2.6.1-rc.2-win-x64-setup.exe'
+  })
+})
+
+test('parseLatestYml 与 URL 白名单严格拦截 XSS、命令注入、路径穿越与非法外域', () => {
+  const utils = loadReleaseUtils()
+
+  const maliciousPayloads = [
+    // XSS 注入
+    'version: 2.6.0<script>alert(1)</script>\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'version: 2.6.0\npath: PoE-CN-Helper-2.6.0"><img src=x>-setup.exe',
+    // PowerShell 命令注入
+    'version: 2.6.0\npath: PoE-CN-Helper-2.6.0;calc.exe-setup.exe',
+    'version: 2.6.0\npath: PoE-CN-Helper-2.6.0$(whoami)-setup.exe',
+    'version: 2.6.0\npath: PoE-CN-Helper-2.6.0`whoami`-setup.exe',
+    // 路径穿越 / 斜杠 / 非预期后缀
+    'version: 2.6.0\npath: PoE-CN-Helper-..-setup.exe',
+    'version: 2.6.0\npath: ../../PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'version: 2.6.0/../evil\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'version: 2.6.0\npath: evil.exe',
+    'version: 2.6.0\npath: https://evil.com/PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'version: 2.6.0\npath: javascript:alert(1)',
+    // 缺失字段 / 重复顶层字段 / 超大体积
+    'version: 2.6.0\n',
+    'path: PoE-CN-Helper-2.6.0-win-x64-setup.exe\n',
+    'version: 2.6.0\nversion: 2.7.0\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    `version: 2.6.0\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe\n# ${'a'.repeat(300000)}`
+  ]
+
+  for (const payload of maliciousPayloads) {
+    assert.equal(utils.parseLatestYml(payload), null, `应拒绝恶意 payload: ${payload.slice(0, 80)}`)
+  }
+
+  // URL 白名单校验
+  assert.equal(
+    utils.isSafeCnbDownloadUrl(
+      'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe'
+    ),
+    true
+  )
+  const badUrls = [
+    'http://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'https://evil.com/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'https://cnb.cool.evil.com/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'https://cnb.cool:8443/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe?next=https://evil.com',
+    'javascript:alert(1)'
+  ]
+  for (const url of badUrls) {
+    assert.equal(utils.isSafeCnbDownloadUrl(url), false, `应拒绝非法 URL: ${url}`)
+  }
+})
+
+test('syncLatestRelease 拉取新版本后安全更新全部下载链接、版本号与校验命令，不改时间线', async () => {
+  const utils = loadReleaseUtils()
+  const siteConfig = loadSiteConfig()
+  const dom = createMockDom()
+
+  let capturedUrl = null
+  let capturedOptions = null
+  const result = await utils.syncLatestRelease({
+    siteConfig,
+    doc: dom.doc,
+    fetchImpl: async (url, options) => {
+      capturedUrl = url
+      capturedOptions = options
+      return {
+        ok: true,
+        async text() {
+          return 'version: 2.6.0\npath: PoE-CN-Helper-2.6.0-win-x64-setup.exe\n'
+        }
+      }
+    }
+  })
+
+  assert.equal(capturedUrl, '/latest.yml')
+  assert.equal(capturedOptions.method, 'GET')
+  assert.equal(capturedOptions.cache, 'no-cache')
+  assert.equal(capturedOptions.credentials, 'same-origin')
+  assert.ok(capturedOptions.signal instanceof AbortSignal)
+
+  const expectedUrl =
+    'https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe'
+  const expectedChecksum = 'Get-FileHash .\\PoE-CN-Helper-2.6.0-win-x64-setup.exe -Algorithm SHA256'
+
+  assert.deepEqual({ ...result }, {
+    version: '2.6.0',
+    path: 'PoE-CN-Helper-2.6.0-win-x64-setup.exe',
+    downloadUrl: expectedUrl
+  })
+  for (const link of dom.downloadLinks) {
+    assert.equal(link.href, expectedUrl)
+    assert.equal(link.innerHtmlTouched, false)
+  }
+  for (const span of dom.versionSpans) {
+    assert.equal(span.textContent, 'v2.6.0')
+    assert.equal(span.innerHtmlTouched, false)
+  }
+  assert.equal(dom.installerEl.textContent, 'PoE-CN-Helper-2.6.0-win-x64-setup.exe')
+  assert.equal(dom.checksumCode.textContent, expectedChecksum)
+  assert.equal(dom.copyChecksumBtn.getAttribute('data-copy'), expectedChecksum)
+  assert.equal(dom.installerEl.innerHtmlTouched, false)
+  assert.equal(dom.checksumCode.innerHtmlTouched, false)
+  assert.equal(dom.timelineVersionPill.textContent, 'v2.5.0')
+})
+
+test('syncLatestRelease 在网络失败、非 200、超时与恶意响应下静默回退到默认静态直链', async () => {
+  const utils = loadReleaseUtils()
+  const siteConfig = loadSiteConfig()
+  const initialUrl = siteConfig.cnbDirectDownloadUrl
+
+  // 1) 网络异常
+  const dom1 = createMockDom()
+  const res1 = await utils.syncLatestRelease({
+    siteConfig,
+    doc: dom1.doc,
+    fetchImpl: async () => {
+      throw new Error('ECONNRESET')
+    }
+  })
+  assert.equal(res1, null)
+  assert.equal(dom1.downloadLinks[0].href, initialUrl)
+  assert.equal(dom1.versionSpans[0].textContent, 'v2.5.0')
+
+  // 2) HTTP 502
+  const dom2 = createMockDom()
+  const res2 = await utils.syncLatestRelease({
+    siteConfig,
+    doc: dom2.doc,
+    fetchImpl: async () => ({ ok: false, status: 502, async text() { return 'Bad Gateway' } })
+  })
+  assert.equal(res2, null)
+  assert.equal(dom2.downloadLinks[0].href, initialUrl)
+
+  // 3) 超时 AbortController 中断
+  const dom3 = createMockDom()
+  let aborted = false
+  const res3 = await utils.syncLatestRelease({
+    siteConfig,
+    doc: dom3.doc,
+    timeoutMs: 30,
+    fetchImpl: (_url, options) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          aborted = true
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        })
+      })
+  })
+  assert.equal(aborted, true)
+  assert.equal(res3, null)
+  assert.equal(dom3.downloadLinks[0].href, initialUrl)
+
+  // 4) 恶意内容静默丢弃
+  const dom4 = createMockDom()
+  const res4 = await utils.syncLatestRelease({
+    siteConfig,
+    doc: dom4.doc,
+    fetchImpl: async () => ({
+      ok: true,
+      async text() {
+        return 'version: 2.9.0\npath: PoE-CN-Helper-2.9.0;rm -rf /-setup.exe\n'
+      }
+    })
+  })
+  assert.equal(res4, null)
+  assert.equal(dom4.downloadLinks[0].href, initialUrl)
+  assert.equal(dom4.installerEl.textContent, 'PoE-CN-Helper-2.5.0-win-x64-setup.exe')
+})
+
+test('Nginx 配置收紧 CSP 为 connect-src self，并具备防 SSRF 白名单、resolver 与 5 分钟缓存', () => {
+  const nginxConf = readFileSync(path.join(websiteDir, 'deploy', 'nginx-poetool-website.conf'), 'utf8')
+  const deployPs1 = readFileSync(path.join(websiteDir, 'deploy', 'deploy-website.ps1'), 'utf8')
+
+  // CSP 全部为 connect-src 'self'，不再包含 connect-src 'none' 或任意外域
+  assert.equal(nginxConf.includes("connect-src 'none'"), false)
+  const cspMatches = nginxConf.match(/add_header Content-Security-Policy "([^"]+)" always;/g) || []
+  assert.equal(cspMatches.length, 2)
+  for (const headerLine of cspMatches) {
+    assert.match(headerLine, /connect-src 'self';/)
+    assert.equal(headerLine.includes('https://'), false)
+  }
+
+  // 同源反代 /latest.yml、resolver、Origin 剥离、5 分钟缓存与内部 302 转发
+  assert.match(nginxConf, /proxy_cache_path\s+\/var\/cache\/nginx\/poe_website_latest\b/)
+  assert.match(nginxConf, /location\s*=\s*\/latest\.yml\s*\{/)
+  assert.match(nginxConf, /resolver\s+127\.0\.0\.53\b/)
+  assert.match(nginxConf, /proxy_set_header\s+Origin\s+"";/)
+  assert.match(nginxConf, /proxy_cache_valid\s+200\s+5m;/)
+  assert.match(nginxConf, /proxy_intercept_errors\s+on;/)
+  assert.match(nginxConf, /error_page\s+301\s+302\s+307\s*=\s*@cnb_latest_redirect;/)
+  assert.match(nginxConf, /location\s+@cnb_latest_redirect\s*\{\s*internal;/)
+  assert.match(nginxConf, /proxy_ssl_server_name\s+on;/)
+  assert.match(nginxConf, /proxy_ssl_verify\s+on;/)
+
+  // 提取 Nginx 重定向白名单正则并验证防 SSRF 效果
+  const regexMatch = nginxConf.match(/if \(\$cnb_redirect_url ~\* "([^"]+)"\)/)
+  assert.ok(regexMatch, '缺少 @cnb_latest_redirect 的 Location 白名单正则')
+  const redirectWhitelistRe = new RegExp(regexMatch[1], 'i')
+
+  assert.equal(redirectWhitelistRe.test('https://asset.cnb.cool/assets/t/3RbL1f32fAFmCjYjEAw5ovqWmKH'), true)
+  assert.equal(redirectWhitelistRe.test('https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/latest/download/latest.yml'), true)
+
+  const ssrfLocations = [
+    'http://asset.cnb.cool/assets/t/abc',
+    'https://evil.com/assets/t/abc',
+    'https://asset.cnb.cool.evil.com/assets/t/abc',
+    'https://asset.cnb.cool@evil.com/assets/t/abc',
+    'https://asset.cnb.cool:8443/assets/t/abc',
+    'https://127.0.0.1/latest.yml',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://asset.cnb.cool/assets/t/abc def',
+    ''
+  ]
+  for (const loc of ssrfLocations) {
+    assert.equal(redirectWhitelistRe.test(loc), false, `SSRF Location 不应被放行: ${loc}`)
+  }
+
+  // 部署脚本同步创建缓存目录并部署 nginx 配置
+  assert.match(deployPs1, /\/var\/cache\/nginx\/poe_website_latest/)
+  assert.match(deployPs1, /nginx-poetool-website\.conf/)
+  assert.match(deployPs1, /nginx -t && systemctl reload nginx/)
+})

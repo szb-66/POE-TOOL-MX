@@ -1,6 +1,246 @@
 (function () {
   "use strict";
 
+  const DEFAULT_CNB_RELEASES_URL = "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases";
+  const DEFAULT_CNB_DOWNLOAD_BASE_URL = "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download";
+  const DEFAULT_LATEST_YML_URL = "/latest.yml";
+  const LATEST_YML_TIMEOUT_MS = 5000;
+  const LATEST_YML_MAX_BYTES = 262144;
+  const SAFE_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+  const SAFE_INSTALLER_PATH_RE = /^PoE-CN-Helper-[0-9A-Za-z._-]+-setup\.exe$/;
+  const SAFE_CNB_DOWNLOAD_PATH_RE =
+    /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/-\/releases\/download\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\/PoE-CN-Helper-[0-9A-Za-z._-]+-setup\.exe$/;
+
+  function stripMatchingQuotes(raw) {
+    const trimmed = String(raw || "").trim();
+    if (trimmed.length >= 2) {
+      const first = trimmed[0];
+      const last = trimmed[trimmed.length - 1];
+      if ((first === "\"" && last === "\"") || (first === "'" && last === "'")) {
+        return trimmed.slice(1, -1);
+      }
+    }
+    return trimmed;
+  }
+
+  function isSafeVersion(version) {
+    return typeof version === "string" && SAFE_VERSION_RE.test(version);
+  }
+
+  function isSafeInstallerPath(installerPath) {
+    return (
+      typeof installerPath === "string" &&
+      SAFE_INSTALLER_PATH_RE.test(installerPath) &&
+      !installerPath.includes("..")
+    );
+  }
+
+  function isSafeCnbDownloadUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "https:") return false;
+      if (parsed.hostname.toLowerCase() !== "cnb.cool") return false;
+      if (parsed.port || parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+      if (parsed.pathname.includes("..")) return false;
+      return SAFE_CNB_DOWNLOAD_PATH_RE.test(parsed.pathname);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function resolveCnbDownloadBaseUrl(siteConfig) {
+    const cfg = siteConfig || {};
+    if (typeof cfg.cnbDownloadBaseUrl === "string" && cfg.cnbDownloadBaseUrl.trim()) {
+      return cfg.cnbDownloadBaseUrl.trim().replace(/\/+$/, "");
+    }
+    if (typeof cfg.cnbReleasesUrl === "string" && cfg.cnbReleasesUrl.trim()) {
+      return `${cfg.cnbReleasesUrl.trim().replace(/\/+$/, "")}/download`;
+    }
+    return DEFAULT_CNB_DOWNLOAD_BASE_URL;
+  }
+
+  function buildCnbDownloadUrl(version, installerPath, siteConfig) {
+    if (!isSafeVersion(version) || !isSafeInstallerPath(installerPath)) return null;
+    const baseUrl = resolveCnbDownloadBaseUrl(siteConfig);
+    const candidate = `${baseUrl}/v${version}/${installerPath}`;
+    return isSafeCnbDownloadUrl(candidate) ? candidate : null;
+  }
+
+  function parseLatestYml(yamlText) {
+    if (typeof yamlText !== "string" || yamlText.length === 0 || yamlText.length > LATEST_YML_MAX_BYTES) {
+      return null;
+    }
+
+    const lines = yamlText.replace(/\r\n?/g, "\n").split("\n");
+    let version = null;
+    let installerPath = null;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line || /^\s/.test(line) || line.startsWith("#")) continue;
+
+      const versionMatch = line.match(/^version:\s*(.+?)\s*$/);
+      if (versionMatch) {
+        if (version !== null) return null;
+        version = stripMatchingQuotes(versionMatch[1]);
+        continue;
+      }
+
+      const pathMatch = line.match(/^path:\s*(.+?)\s*$/);
+      if (pathMatch) {
+        if (installerPath !== null) return null;
+        installerPath = stripMatchingQuotes(pathMatch[1]);
+      }
+    }
+
+    if (!isSafeVersion(version) || !isSafeInstallerPath(installerPath)) {
+      return null;
+    }
+
+    return { version, path: installerPath };
+  }
+
+  function resolveLatestYmlRequestUrl(siteConfig) {
+    const cfg = siteConfig || {};
+    const raw = typeof cfg.cnbLatestYmlUrl === "string" ? cfg.cnbLatestYmlUrl.trim() : "";
+    const target = raw || DEFAULT_LATEST_YML_URL;
+    if (target.startsWith("/") && !target.startsWith("//")) {
+      return target;
+    }
+    try {
+      const baseOrigin =
+        typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null"
+          ? window.location.origin
+          : "";
+      if (!baseOrigin) return null;
+      const parsed = new URL(target, baseOrigin);
+      if (parsed.origin !== baseOrigin) return null;
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+      return parsed.href;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  function resolveStaticRelease(siteConfig) {
+    const cfg = siteConfig || {};
+    const plainVer = String(cfg.version || "").trim().replace(/^v/i, "");
+    if (!isSafeVersion(plainVer)) return null;
+    const installerPath = `PoE-CN-Helper-${plainVer}-win-x64-setup.exe`;
+    const explicitUrl = typeof cfg.cnbDirectDownloadUrl === "string" ? cfg.cnbDirectDownloadUrl.trim() : "";
+    const downloadUrl = isSafeCnbDownloadUrl(explicitUrl)
+      ? explicitUrl
+      : buildCnbDownloadUrl(plainVer, installerPath, cfg);
+    if (!downloadUrl) return null;
+    return { version: plainVer, path: installerPath, downloadUrl };
+  }
+
+  function applyReleaseMetadata(release, doc) {
+    if (!release || !doc) return false;
+    if (!isSafeVersion(release.version) || !isSafeInstallerPath(release.path)) return false;
+    if (!isSafeCnbDownloadUrl(release.downloadUrl)) return false;
+
+    const versionTag = `v${release.version}`;
+    const checksumCmd = `Get-FileHash .\\${release.path} -Algorithm SHA256`;
+
+    doc.querySelectorAll("[data-cnb-download-link]").forEach((el) => {
+      el.setAttribute("href", release.downloadUrl);
+      if (typeof el.removeAttribute === "function") {
+        el.removeAttribute("target");
+      }
+    });
+    doc.querySelectorAll("[data-config-version]").forEach((el) => {
+      el.textContent = versionTag;
+    });
+    const installerEl = doc.getElementById("installerFileName");
+    if (installerEl) installerEl.textContent = release.path;
+    const checksumCode = doc.getElementById("checksumCode");
+    if (checksumCode) checksumCode.textContent = checksumCmd;
+    const copyBtn = doc.getElementById("copyChecksumBtn");
+    if (copyBtn) copyBtn.setAttribute("data-copy", checksumCmd);
+
+    return true;
+  }
+
+  async function syncLatestRelease(options) {
+    const opts = options || {};
+    const siteConfig = opts.siteConfig || (typeof window !== "undefined" ? window.POETOOL_SITE_CONFIG : null) || {};
+    const doc = opts.doc || (typeof document !== "undefined" ? document : null);
+    const fetchImpl = opts.fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+    const timeoutMs =
+      typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 ? opts.timeoutMs : LATEST_YML_TIMEOUT_MS;
+
+    if (!doc || typeof fetchImpl !== "function") return null;
+
+    const requestUrl = resolveLatestYmlRequestUrl(siteConfig);
+    if (!requestUrl) return null;
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    let timerId = null;
+    if (controller) {
+      timerId = setTimeout(() => {
+        try {
+          controller.abort();
+        } catch (_e) {
+          // ignore abort errors
+        }
+      }, timeoutMs);
+    }
+
+    try {
+      const fetchOptions = {
+        method: "GET",
+        cache: "no-cache",
+        credentials: "same-origin"
+      };
+      if (controller) fetchOptions.signal = controller.signal;
+
+      const response = await fetchImpl(requestUrl, fetchOptions);
+      if (!response || !response.ok) return null;
+
+      const yamlText = await response.text();
+      const parsed = parseLatestYml(yamlText);
+      if (!parsed) return null;
+
+      const downloadUrl = buildCnbDownloadUrl(parsed.version, parsed.path, siteConfig);
+      if (!downloadUrl) return null;
+
+      const nextRelease = {
+        version: parsed.version,
+        path: parsed.path,
+        downloadUrl
+      };
+      if (!applyReleaseMetadata(nextRelease, doc)) return null;
+      return nextRelease;
+    } catch (_e) {
+      return null;
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+    }
+  }
+
+  const releaseUtils = Object.freeze({
+    SAFE_VERSION_RE,
+    SAFE_INSTALLER_PATH_RE,
+    LATEST_YML_TIMEOUT_MS,
+    parseLatestYml,
+    isSafeCnbDownloadUrl,
+    buildCnbDownloadUrl,
+    resolveStaticRelease,
+    resolveLatestYmlRequestUrl,
+    applyReleaseMetadata,
+    syncLatestRelease
+  });
+
+  if (typeof globalThis !== "undefined") {
+    globalThis.__POE_WEBSITE_RELEASE_UTILS = releaseUtils;
+  }
+
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return;
+  }
+
   const config = window.POETOOL_SITE_CONFIG || {};
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
@@ -14,27 +254,17 @@
   }
 
   /* ========================================================================
-     1. 站点配置注入
+     1. 站点配置注入与最新版本自动同步
      ======================================================================== */
   function applySiteConfig() {
-    if (config.version) {
-      const plainVer = String(config.version).replace(/^v/i, "");
-      const installer = `PoE-CN-Helper-${plainVer}-win-x64-setup.exe`;
-      const checksumCmd = `Get-FileHash .\\${installer} -Algorithm SHA256`;
-
-      document.querySelectorAll("[data-config-version]").forEach((el) => {
-        el.textContent = config.version;
-      });
-      const installerEl = document.getElementById("installerFileName");
-      if (installerEl) installerEl.textContent = installer;
-      const checksumCode = document.getElementById("checksumCode");
-      if (checksumCode) checksumCode.textContent = checksumCmd;
-      const copyBtn = document.getElementById("copyChecksumBtn");
-      if (copyBtn) copyBtn.setAttribute("data-copy", checksumCmd);
+    const staticRelease = resolveStaticRelease(config);
+    if (staticRelease) {
+      applyReleaseMetadata(staticRelease, document);
     }
 
-    if (config.cnbReleasesUrl) {
-      document.querySelectorAll("[data-cnb-link]").forEach((el) => { el.href = config.cnbReleasesUrl; });
+    const cnbReleasesUrl = config.cnbReleasesUrl || DEFAULT_CNB_RELEASES_URL;
+    if (cnbReleasesUrl) {
+      document.querySelectorAll("[data-cnb-link]").forEach((el) => { el.href = cnbReleasesUrl; });
     }
     if (config.githubReleasesUrl) {
       document.querySelectorAll("[data-github-release-link]").forEach((el) => { el.href = config.githubReleasesUrl; });
@@ -633,6 +863,7 @@
   }
 
   applySiteConfig();
+  window.__POE_LATEST_SYNC_PROMISE = syncLatestRelease({ siteConfig: config, doc: document });
   initCinematicEngine();
   initTiltCards();
   initScrollAndNav();
