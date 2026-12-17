@@ -23,6 +23,7 @@ export const MECHANIC_CARD_BUTTON_GAP_DIP = 7
 export const MECHANIC_CARD_MOVE_DEADZONE_DIP = 3
 export const MECHANIC_CARD_VIEWPORT_PADDING_DIP = 6
 export const MECHANIC_CARD_READY_FALLBACK_MS = 1500
+export const MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS = 2000
 
 export const MECHANIC_CARD_OVERLAY_STATE_CHANNEL = 'combat-mechanic-card-overlay-state'
 export const MECHANIC_CARD_OVERLAY_READY_CHANNEL = 'combat-mechanic-card-overlay-ready'
@@ -178,15 +179,18 @@ export function computeCardButtonDipBounds(
 export function shouldUpdateOverlayBounds(
   currentBounds,
   nextBounds,
-  deadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP
+  deadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP,
+  { ignoreSize = false } = {}
 ) {
   if (!nextBounds) return false
   if (!currentBounds) return true
   const dx = Math.abs(Math.round(nextBounds.x) - Math.round(currentBounds.x))
   const dy = Math.abs(Math.round(nextBounds.y) - Math.round(currentBounds.y))
+  if (dx >= deadzoneDip || dy >= deadzoneDip) return true
+  if (ignoreSize) return false
   const dw = Math.abs(Math.round(nextBounds.width) - Math.round(currentBounds.width))
   const dh = Math.abs(Math.round(nextBounds.height) - Math.round(currentBounds.height))
-  return dx >= deadzoneDip || dy >= deadzoneDip || dw > 0 || dh > 0
+  return dw > 0 || dh > 0
 }
 
 export class MechanicCardOverlayManager {
@@ -199,7 +203,9 @@ export class MechanicCardOverlayManager {
     maxSlots = MECHANIC_CARD_OVERLAY_MAX_SLOTS,
     buttonSize = MECHANIC_CARD_BUTTON_SIZE,
     moveDeadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP,
-    readyFallbackMs = MECHANIC_CARD_READY_FALLBACK_MS
+    readyFallbackMs = MECHANIC_CARD_READY_FALLBACK_MS,
+    transientTargetTtlMs = MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS,
+    now = () => Date.now()
   } = {}) {
     this.BrowserWindowClass = BrowserWindowClass
     this.screenApi = screenApi
@@ -213,6 +219,8 @@ export class MechanicCardOverlayManager {
     }
     this.moveDeadzoneDip = Math.max(1, Number(moveDeadzoneDip) || MECHANIC_CARD_MOVE_DEADZONE_DIP)
     this.readyFallbackMs = Math.max(0, Number(readyFallbackMs ?? MECHANIC_CARD_READY_FALLBACK_MS) || 0)
+    this.transientTargetTtlMs = Math.max(0, Number(transientTargetTtlMs ?? MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS) || 0)
+    this.now = typeof now === 'function' ? now : () => Date.now()
 
     this.enabled = false
     this.gameForeground = true
@@ -227,8 +235,12 @@ export class MechanicCardOverlayManager {
       readyFallbackTimer: null,
       visible: false,
       bounds: null,
+      appliedBounds: null,
       trackId: null,
       card: null,
+      lastTrackId: null,
+      lastCard: null,
+      lastCardAt: 0,
       snapshot: null
     }))
   }
@@ -310,6 +322,7 @@ export class MechanicCardOverlayManager {
         slot.window = null
         slot.rendererReady = false
         slot.visible = false
+        slot.appliedBounds = null
       }
     })
     return win
@@ -324,26 +337,60 @@ export class MechanicCardOverlayManager {
       return false
     }
     if (!slot.rendererReady || win.webContents.isLoadingMainFrame?.()) return false
-    if (slot.bounds) {
-      const current = typeof win.getBounds === 'function' ? win.getBounds() : null
-      if (!win.isVisible() || shouldUpdateOverlayBounds(current, slot.bounds, this.moveDeadzoneDip)) {
+    const wasVisible = Boolean(win.isVisible())
+    if (!wasVisible) {
+      if (this.platform === 'win32' && slot.bounds) {
+        // Electron/Chromium 在 Windows 上对 focusable:false 窗口执行 hide()->showInactive() 后，
+        // 子窗口 Chrome_RenderWidgetHostHWND 会保持隐藏，导致点击落在 Chrome_WidgetWin_1 上触发
+        // WM_MOUSEACTIVATE=MA_NOACTIVATEANDEAT(4) 吞掉左键按下；隐藏态预宽 1 DIP、showInactive 后
+        // 立刻落回目标 bounds 触发可见态 WM_SIZE，即可可靠恢复子窗口显隐且零焦点抢占。
+        win.setBounds({ ...slot.bounds, width: slot.bounds.width + 1 }, false)
+        win.webContents.send(MECHANIC_CARD_OVERLAY_STATE_CHANNEL, structuredClone(slot.snapshot))
+        win.showInactive()
         win.setBounds(slot.bounds, false)
+        slot.appliedBounds = { ...slot.bounds }
+        return true
+      }
+      if (slot.bounds) {
+        win.setBounds(slot.bounds, false)
+        slot.appliedBounds = { ...slot.bounds }
+      }
+      win.webContents.send(MECHANIC_CARD_OVERLAY_STATE_CHANNEL, structuredClone(slot.snapshot))
+      win.showInactive()
+      return true
+    }
+
+    if (slot.bounds) {
+      // 以最近一次下发的逻辑 bounds 作为基线，避免 Windows 高分屏（如 4K 175% DPI）下
+      // win.getBounds() 返回 OS 钳制尺寸（121×37 vs 120×34）导致每帧误触发 setBounds。
+      const referenceBounds = slot.appliedBounds || (typeof win.getBounds === 'function' ? win.getBounds() : null)
+      const shouldResizeOrMove = shouldUpdateOverlayBounds(
+        referenceBounds,
+        slot.bounds,
+        this.moveDeadzoneDip,
+        { ignoreSize: !slot.appliedBounds }
+      )
+      if (shouldResizeOrMove) {
+        win.setBounds(slot.bounds, false)
+        slot.appliedBounds = { ...slot.bounds }
       }
     }
     win.webContents.send(MECHANIC_CARD_OVERLAY_STATE_CHANNEL, structuredClone(slot.snapshot))
-    if (!win.isVisible()) {
-      win.showInactive()
-    }
     return true
   }
 
-  _hideSlot(slot, { clearCard = false } = {}) {
+  _hideSlot(slot, { clearCard = false, preserveRecentCard = false } = {}) {
     if (!slot) return
     slot.visible = false
     slot.snapshot = null
     if (clearCard) {
       slot.trackId = null
       slot.card = null
+      if (!preserveRecentCard) {
+        slot.lastTrackId = null
+        slot.lastCard = null
+        slot.lastCardAt = 0
+      }
     }
     if (slot.window && !slot.window.isDestroyed() && slot.window.isVisible()) {
       slot.window.hide()
@@ -357,8 +404,19 @@ export class MechanicCardOverlayManager {
       slot.bounds = { ...bounds }
     }
     slot.visible = true
-    if (card !== undefined) slot.card = card
-    if (trackId !== undefined) slot.trackId = trackId
+    if (card !== undefined) {
+      slot.card = card
+      if (card) {
+        slot.lastCard = card
+        slot.lastCardAt = this.now()
+      }
+    }
+    if (trackId !== undefined) {
+      slot.trackId = trackId
+      if (trackId !== null) {
+        slot.lastTrackId = trackId
+      }
+    }
     slot.snapshot = { ...snapshot, slotIndex: slot.slotIndex, visible: true }
     this._ensureSlotWindow(slot.slotIndex)
     return this._flushSlot(slot)
@@ -404,8 +462,13 @@ export class MechanicCardOverlayManager {
     // 洗词进行中由 setRollingState 独占管理按钮状态与位置，避免后台旧消息覆盖
     if (this.rolling) return
 
-    if (!foreground || !Array.isArray(cards) || cards.length === 0) {
-      this.hideAll({ clearCards: true })
+    if (!foreground) {
+      this.hideAll({ clearCards: true, preserveRecentCard: false })
+      return
+    }
+    if (!Array.isArray(cards) || cards.length === 0) {
+      // 游戏仍在前台时，监控可能因悬停通货 Tooltip 遮挡短暂漏检；保留短暂点击锚点缓存，防止在途点击落空。
+      this.hideAll({ clearCards: true, preserveRecentCard: true })
       return
     }
 
@@ -437,12 +500,12 @@ export class MechanicCardOverlayManager {
     for (const slot of this.slots) {
       const card = assignments.get(slot.slotIndex)
       if (!card) {
-        this._hideSlot(slot, { clearCard: true })
+        this._hideSlot(slot, { clearCard: true, preserveRecentCard: true })
         continue
       }
       const dipBounds = computeCardButtonDipBounds(card, effectiveBounds, this.screenApi, this.platform, this.buttonSize)
       if (!dipBounds) {
-        this._hideSlot(slot, { clearCard: true })
+        this._hideSlot(slot, { clearCard: true, preserveRecentCard: true })
         continue
       }
       this._showSlot(slot, {
@@ -592,21 +655,31 @@ export class MechanicCardOverlayManager {
   getSlotActionTarget(slotIndex) {
     const slot = Number.isInteger(slotIndex) ? this.slots[slotIndex] : this.slots[0]
     if (!slot) return null
+    const recentValid = Boolean(
+      !slot.card
+      && this.enabled
+      && this.gameForeground
+      && slot.lastCard
+      && this.transientTargetTtlMs > 0
+      && (this.now() - slot.lastCardAt) <= this.transientTargetTtlMs
+    )
+    const effectiveCard = slot.card || (recentValid ? slot.lastCard : null)
+    const effectiveTrackId = slot.card ? slot.trackId : (recentValid ? slot.lastTrackId : null)
     return {
       slotIndex: slot.slotIndex,
       running: this.rolling,
       visible: slot.visible,
-      trackId: slot.trackId,
-      anchor: slot.card?.anchor ? { ...slot.card.anchor } : null,
-      cardScreenRegion: slot.card?.cardScreenRegion ? { ...slot.card.cardScreenRegion } : null,
-      trayScreenRegion: slot.card?.trayScreenRegion ? { ...slot.card.trayScreenRegion } : null,
-      currencyBottomScreenY: slot.card?.currencyBottomScreenY ?? null
+      trackId: effectiveTrackId,
+      anchor: effectiveCard?.anchor ? { ...effectiveCard.anchor } : null,
+      cardScreenRegion: effectiveCard?.cardScreenRegion ? { ...effectiveCard.cardScreenRegion } : null,
+      trayScreenRegion: effectiveCard?.trayScreenRegion ? { ...effectiveCard.trayScreenRegion } : null,
+      currencyBottomScreenY: effectiveCard?.currencyBottomScreenY ?? null
     }
   }
 
-  hideAll({ clearCards = false } = {}) {
+  hideAll({ clearCards = false, preserveRecentCard = false } = {}) {
     for (const slot of this.slots) {
-      this._hideSlot(slot, { clearCard: clearCards })
+      this._hideSlot(slot, { clearCard: clearCards, preserveRecentCard })
     }
   }
 
@@ -618,8 +691,13 @@ export class MechanicCardOverlayManager {
       this._clearReadyFallbackTimer(slot)
       slot.visible = false
       slot.snapshot = null
+      slot.bounds = null
+      slot.appliedBounds = null
       slot.trackId = null
       slot.card = null
+      slot.lastTrackId = null
+      slot.lastCard = null
+      slot.lastCardAt = 0
       slot.rendererReady = false
       const win = slot.window
       slot.window = null

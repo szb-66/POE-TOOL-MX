@@ -350,6 +350,10 @@ export class MapMechanicRollerManager {
           return this.worker
         }
         forceElevated = true
+        // 升级到高权限 Worker 需重拉进程并可能触发 UAC，主动弹出初始化反馈避免游戏内看似无响应
+        if (this.status === 'starting') {
+          this._emitStatus({ event: 'starting', coldStart: true })
+        }
         // 干净退役普通权限旧 Worker，同时保留本次 start() 的 runGeneration / status / activeCardOverlaySlot / lockHeld
         await this._terminateWorker()
       } else {
@@ -555,11 +559,14 @@ export class MapMechanicRollerManager {
       anchor: target?.anchor || null,
       cardRegion: target?.cardScreenRegion || null
     })
-    if (!result?.success && result?.error && !result?.cancelled && this.statusSeq === seqBefore) {
+    const errorText = typeof result?.error === 'string'
+      ? result.error.trim()
+      : String(result?.error?.message || '').trim()
+    if (!result?.success && errorText && !result?.cancelled && this.statusSeq === seqBefore) {
       this._notifyFeedbackOverlay({
         event: 'error',
         status: 'idle',
-        error: result.error,
+        error: errorText,
         stopCode: result.busy ? 'busy' : 'start_failed'
       })
     }

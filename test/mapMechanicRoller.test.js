@@ -5978,3 +5978,150 @@ print(json.dumps({'ok': True, 'times': times}))
   assert.ok(parsed.times.bright_empty < 15.0)
   assert.ok(parsed.times.dark_empty < 15.0)
 })
+
+test('自动洗词悬浮按钮回归：win32 hide->showInactive 恢复可点击顺序、4K 175% DPI 尺寸钳制不反复 setBounds、瞬时漏检保活点击锚点与失败反馈', async () => {
+  const scaleFactor = 1.75
+  const screenApi = {
+    getPrimaryDisplay: () => ({
+      bounds: { x: 0, y: 0, width: 2195, height: 1235 },
+      workArea: { x: 0, y: 0, width: 2195, height: 1187 },
+      scaleFactor
+    }),
+    screenToDipRect: (_win, rect) => ({
+      x: Math.round(rect.x / scaleFactor),
+      y: Math.round(rect.y / scaleFactor),
+      width: Math.max(1, Math.round(rect.width / scaleFactor)),
+      height: Math.max(1, Math.round(rect.height / scaleFactor))
+    })
+  }
+
+  let fakeNow = 10000
+  const createdWindows = []
+  class DpiClampedCardWindow extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: 121, height: 37 }
+      this.visible = Boolean(options.show)
+      this.destroyed = false
+      this.ops = []
+      this.setBoundsCalls = []
+      this.ignoreMouseCalls = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isLoadingMainFrame: () => false,
+        send: () => {}
+      })
+      createdWindows.push(this)
+    }
+    setTitle(v) { this.title = v }
+    getTitle() { return this.title }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setContentProtection() {}
+    setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args) }
+    // 模拟 Windows 4K 175% DPI 下 Electron getBounds() 始终返回 OS 钳制后的 121×37 DIP
+    getBounds() { return { x: this.bounds.x, y: this.bounds.y, width: 121, height: 37 } }
+    setBounds(next) {
+      this.bounds = { ...this.bounds, ...next }
+      this.setBoundsCalls.push({ ...next, visibleAtCall: this.visible })
+      this.ops.push({ op: 'setBounds', width: next.width, height: next.height, x: next.x, y: next.y, visible: this.visible })
+    }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    show() { this.visible = true; this.ops.push({ op: 'show' }) }
+    showInactive() { this.visible = true; this.ops.push({ op: 'showInactive' }) }
+    hide() { this.visible = false; this.ops.push({ op: 'hide' }) }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    close() { this.destroyed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const cardOverlay = new MechanicCardOverlayManager({
+    BrowserWindowClass: DpiClampedCardWindow,
+    screenApi,
+    platform: 'win32',
+    readyFallbackMs: 0,
+    transientTargetTtlMs: 2000,
+    now: () => fakeNow
+  })
+  cardOverlay.setEnabled(true)
+
+  const winBounds4k = { left: 0, top: 0, right: 3840, bottom: 2160 }
+  const card = {
+    trackId: 77,
+    cardScreenRegion: { left: 2680, top: 820, width: 540, height: 390 },
+    trayScreenRegion: { left: 2620, top: 1210, width: 660, height: 110 },
+    currencyBottomScreenY: 1308,
+    anchor: { x: 2950, y: 1015 },
+    rarity: 'rare'
+  }
+
+  cardOverlay.updateDetectedCards({ cards: [card], windowBounds: winBounds4k, foreground: true })
+  const win = createdWindows[0]
+  cardOverlay.markRendererReady(win.webContents, 0)
+  assert.equal(win.isVisible(), true)
+  assert.equal(win.ignoreMouseCalls.length, 0, '严禁调用 setIgnoreMouseEvents')
+
+  // 1. 隐藏后再显示：win32 必须先在隐藏态预宽 1 DIP -> showInactive() -> 可见态立刻落回目标 bounds 触发 WM_SIZE 恢复子窗口
+  win.ops.length = 0
+  cardOverlay.updateDetectedCards({ cards: [], windowBounds: winBounds4k, foreground: true })
+  assert.equal(win.isVisible(), false)
+  // 瞬时漏检期间（TTL 内且游戏仍在前端），点击目标锚点必须保活不落空
+  const transientTarget = cardOverlay.getSlotActionTarget(0)
+  assert.deepEqual(transientTarget.anchor, { x: 2950, y: 1015 }, '瞬时漏检窗口内应保留最近点击锚点')
+  assert.equal(transientTarget.trackId, 77)
+
+  cardOverlay.updateDetectedCards({ cards: [card], windowBounds: winBounds4k, foreground: true })
+  assert.equal(win.isVisible(), true)
+  const hideIdx = win.ops.findIndex(item => item.op === 'hide')
+  const showIdx = win.ops.findIndex(item => item.op === 'showInactive')
+  assert.ok(hideIdx >= 0 && showIdx > hideIdx)
+  const preShowSet = win.ops[showIdx - 1]
+  const postShowSet = win.ops[showIdx + 1]
+  assert.equal(preShowSet.op, 'setBounds')
+  assert.equal(preShowSet.visible, false)
+  assert.equal(preShowSet.width, MECHANIC_CARD_BUTTON_SIZE.width + 1, 'showInactive 前应隐藏态预宽 1 DIP')
+  assert.equal(postShowSet.op, 'setBounds')
+  assert.equal(postShowSet.visible, true)
+  assert.equal(postShowSet.width, MECHANIC_CARD_BUTTON_SIZE.width, 'showInactive 后应立刻落回精确目标宽度触发可见态 WM_SIZE')
+  assert.equal(postShowSet.height, MECHANIC_CARD_BUTTON_SIZE.height)
+
+  // 2. 4K 175% DPI 下 win.getBounds() 返回 121×37 时，卡片未移动或 1~2px 抖动绝不能重复调用 setBounds
+  const callsAfterShow = win.setBoundsCalls.length
+  for (let i = 0; i < 5; i += 1) {
+    cardOverlay.updateDetectedCards({
+      cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + (i % 2) } }],
+      windowBounds: winBounds4k,
+      foreground: true
+    })
+  }
+  assert.equal(win.setBoundsCalls.length, callsAfterShow, '4K 175% DPI 尺寸钳制差值不得导致重复 setBounds')
+
+  // 超过 3 DIP 死区时仍正常更新位置（仅更新一次）
+  cardOverlay.updateDetectedCards({
+    cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + 20 } }],
+    windowBounds: winBounds4k,
+    foreground: true
+  })
+  assert.equal(win.setBoundsCalls.length, callsAfterShow + 1, '超过死区位移后应正常更新位置')
+
+  // 3. TTL 过期或切出游戏前台后，缓存锚点立即失效避免误点
+  cardOverlay.updateDetectedCards({ cards: [], windowBounds: winBounds4k, foreground: true })
+  fakeNow += 2500
+  assert.equal(cardOverlay.getSlotActionTarget(0).anchor, null, '超过 TTL 后瞬时锚点应失效')
+
+  cardOverlay.updateDetectedCards({ cards: [card], windowBounds: winBounds4k, foreground: true })
+  cardOverlay.setGameForeground(false)
+  assert.equal(cardOverlay.getSlotActionTarget(0).anchor, null, '游戏失焦后应立即清空锚点')
+
+  // 4. 校验前端按钮视图具备 pointerup/click 兜底与失败显式提示（不静默吞错）
+  const overlaySrc = readRepo('src/domains/combat/MechanicCardOverlayView.vue')
+  assert.match(overlaySrc, /@pointerdown\.stop\.prevent="handlePointerDown"/)
+  assert.match(overlaySrc, /@pointerup\.stop\.prevent="handlePointerUp"/)
+  assert.match(overlaySrc, /@click\.stop\.prevent="handleClick"/)
+  assert.match(overlaySrc, /extractResultError/)
+  assert.match(overlaySrc, /showInlineError/)
+
+  cardOverlay.close()
+})

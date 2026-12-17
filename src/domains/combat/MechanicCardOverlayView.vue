@@ -20,11 +20,14 @@
       class="mechanic-pill-btn"
       :class="{
         'is-running': isRunning,
-        'is-busy': clicking
+        'is-busy': clicking,
+        'is-error': Boolean(inlineError)
       }"
       :aria-label="buttonAriaLabel"
       :title="buttonTooltip"
       @pointerdown.stop.prevent="handlePointerDown"
+      @pointerup.stop.prevent="handlePointerUp"
+      @click.stop.prevent="handleClick"
     >
       <span class="btn-icon" aria-hidden="true">
         <svg v-if="isRunning" viewBox="0 0 16 16" fill="none">
@@ -77,24 +80,31 @@ const overlayState = ref({
   operations: 0
 })
 const clicking = ref(false)
+const inlineError = ref('')
 let disposeStateListener = null
+let clearErrorTimer = null
+let lastPointerDownAt = 0
+let lastTriggerAt = 0
 
 const isRunning = computed(() => overlayState.value.mode === 'running')
 const buttonVisible = computed(() => isPreviewMode.value || Boolean(overlayState.value.visible))
 
 const buttonLabel = computed(() => {
+  if (inlineError.value && !isRunning.value) return '无法启动'
   if (!isRunning.value) return '自动洗词'
   const ops = Math.max(0, Math.round(Number(overlayState.value.operations || 0)))
   return ops > 0 ? `停止 · ${ops}次` : '停止洗词'
 })
 
-const buttonTooltip = computed(() => (
-  isRunning.value ? '点击立即停止自动洗词' : '点击锁定此卡片开始自动洗词'
-))
+const buttonTooltip = computed(() => {
+  if (inlineError.value && !isRunning.value) return inlineError.value
+  return isRunning.value ? '点击立即停止自动洗词' : '点击锁定此卡片开始自动洗词'
+})
 
-const buttonAriaLabel = computed(() => (
-  isRunning.value ? `停止洗词，当前已操作 ${overlayState.value.operations || 0} 次` : '自动洗词'
-))
+const buttonAriaLabel = computed(() => {
+  if (inlineError.value && !isRunning.value) return inlineError.value
+  return isRunning.value ? `停止洗词，当前已操作 ${overlayState.value.operations || 0} 次` : '自动洗词'
+})
 
 function applyPreviewIfNeeded() {
   if (!isPreviewMode.value) return
@@ -109,18 +119,51 @@ function applyPreviewIfNeeded() {
   }
 }
 
+function clearInlineError() {
+  if (clearErrorTimer !== null) {
+    clearTimeout(clearErrorTimer)
+    clearErrorTimer = null
+  }
+  inlineError.value = ''
+}
+
+function showInlineError(message) {
+  const text = String(message || '').trim() || '启动自动洗词失败'
+  clearInlineError()
+  inlineError.value = text
+  clearErrorTimer = setTimeout(() => {
+    clearErrorTimer = null
+    inlineError.value = ''
+  }, 1800)
+}
+
+function extractResultError(result) {
+  if (!result || result.success !== false || result.cancelled) return ''
+  if (typeof result.error === 'string') return result.error.trim()
+  if (result.error && typeof result.error === 'object') {
+    return String(result.error.message || result.error.code || '').trim()
+  }
+  return '启动自动洗词失败'
+}
+
 function applyIncomingState(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return
   overlayState.value = {
     ...overlayState.value,
     ...snapshot
   }
+  if (snapshot.mode === 'running') {
+    clearInlineError()
+  }
   clicking.value = false
 }
 
 async function triggerAction() {
-  if (clicking.value) return
+  const now = Date.now()
+  if (clicking.value || (now - lastTriggerAt) < 160) return
+  lastTriggerAt = now
   if (isPreviewMode.value) {
+    clearInlineError()
     overlayState.value = {
       ...overlayState.value,
       mode: isRunning.value ? 'idle' : 'running',
@@ -129,8 +172,15 @@ async function triggerAction() {
     return
   }
   clicking.value = true
+  clearInlineError()
   try {
-    await electronApi.combat.clickMechanicCardOverlay({ slotIndex: slotIndex.value })
+    const result = await electronApi.combat.clickMechanicCardOverlay({ slotIndex: slotIndex.value })
+    const errMsg = extractResultError(result)
+    if (errMsg) {
+      showInlineError(errMsg)
+    }
+  } catch (error) {
+    showInlineError(error?.message || String(error) || '点击自动洗词失败')
   } finally {
     setTimeout(() => {
       clicking.value = false
@@ -140,6 +190,21 @@ async function triggerAction() {
 
 function handlePointerDown(event) {
   if (event.button === 0) {
+    lastPointerDownAt = Date.now()
+    void triggerAction()
+  }
+}
+
+function handlePointerUp(event) {
+  // 兜底：若驱动或系统异常丢失 pointerdown 而仅投递 pointerup，仍响应本次左键点击
+  if (event.button === 0 && (Date.now() - lastPointerDownAt) > 350) {
+    void triggerAction()
+  }
+}
+
+function handleClick(event) {
+  // 兜底：兼容键盘/辅助工具/合成点击，正常鼠标点击已由 pointerdown 触发并去重
+  if (event.detail === 0 || (Date.now() - lastPointerDownAt) > 350) {
     void triggerAction()
   }
 }
@@ -159,6 +224,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  clearInlineError()
   disposeStateListener?.()
   disposeStateListener = null
 })
@@ -323,6 +389,12 @@ onUnmounted(() => {
 
 .mechanic-pill-btn.is-busy {
   opacity: 0.84;
+}
+
+.mechanic-pill-btn.is-error {
+  border-color: rgba(242, 138, 86, 0.92);
+  background: linear-gradient(180deg, rgba(66, 36, 18, 0.97) 0%, rgba(36, 18, 10, 0.98) 100%);
+  color: #ffe3c9;
 }
 
 .btn-icon {

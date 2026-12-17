@@ -694,7 +694,20 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-mechanic-card-overlay-click', async (_event, payload = {}) => {
-    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
+    if (!mechanicRollerManager) {
+      const error = '玩法洗词服务未初始化'
+      try {
+        mechanicFeedbackOverlay?.showForStatus?.({
+          event: 'error',
+          status: 'idle',
+          error,
+          stopCode: 'start_failed'
+        })
+      } catch {
+        // ignore feedback overlay errors
+      }
+      return { success: false, error }
+    }
     const wasIdle = mechanicRollerManager.status === 'idle'
     const result = await mechanicRollerManager.handleCardOverlayClick(isPlainObject(payload) ? payload : {})
     if (wasIdle && result?.success) {

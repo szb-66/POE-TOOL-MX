@@ -2135,6 +2135,13 @@ def run_worker_loop() -> int:
                             session = MapMechanicRollerSession(cfg, stop_event=local_stop, engine=engine)
                             res = session.run_roll()
                             auto_trig = bool(isinstance(res, dict) and res.get("autoTriggered"))
+                        except Exception as exc:
+                            emit(
+                                "stopped",
+                                stopCode="runtime_error",
+                                reason=f"自动洗词异常退出：{exc}",
+                                operations=0,
+                            )
                         finally:
                             card_watcher.resume(
                                 clear_tracks=auto_trig,
