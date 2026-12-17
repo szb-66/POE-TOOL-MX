@@ -7,6 +7,37 @@ export const ADVISOR_OBJECTIVES = Object.freeze({
 export const MAX_CHARACTER_LEVEL = 100
 export const LEVEL_UP_GROUP_KEY = 'passive:levelUp'
 
+const AWAKENED_GEM_NAME_RE = /(?:^|\b)Awakened\b|[（(【]\s*强辅\s*[）)】]|强辅[·:：]|^觉醒[·:：]?.*辅助/iu
+
+export function isAwakenedGemName(name) {
+  const text = String(name || '').trim()
+  if (!text) return false
+  return AWAKENED_GEM_NAME_RE.test(text)
+}
+
+export function isAwakenedGemCard(card) {
+  if (!card || typeof card !== 'object') return false
+  if (card.subType === 'awakened') return true
+  const patch = card.patch
+  if (patch && (patch.type === 'upgradeGem' || patch.type === 'replaceGem')) {
+    if (isAwakenedGemName(patch.gemName)) return true
+  }
+  if (patch && (patch.type === 'replaceSupports' || patch.type === 'replaceSupportSet' || patch.type === 'replaceMainSupports' || patch.type === 'replaceSkillSupports')) {
+    if (Array.isArray(patch.supports) && patch.supports.some(s => isAwakenedGemName(s?.name || s?.gemName))) {
+      return true
+    }
+  }
+  if (card.category === 'gem' || (card.category === 'reference' && (card.subType === 'gem' || card.subType === 'supportSet'))) {
+    if (isAwakenedGemName(card.title) || isAwakenedGemName(card.subtitle)) return true
+  }
+  return false
+}
+
+export function filterAwakenedGemCards(cards = []) {
+  if (!Array.isArray(cards)) return []
+  return cards.filter(card => !isAwakenedGemCard(card))
+}
+
 /**
  * Compute how many level-up passive points remain before PoE 1's level cap (100).
  * Returns null when level is unknown/invalid, and 0 for level >= 100.
@@ -1117,7 +1148,7 @@ export function buildTopPriorityActions(report, maxCount = 3) {
 
   if (items.length < maxCount) {
     const level = report.snapshot?.summary?.level
-    const filteredOverview = filterPassiveCardsForLevel(report.overview || [], level)
+    const filteredOverview = filterAwakenedGemCards(filterPassiveCardsForLevel(report.overview || [], level))
     const grouped = groupRecommendations(filteredOverview)
     for (const grp of grouped) {
       if (items.length >= maxCount) break

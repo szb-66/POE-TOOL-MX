@@ -421,7 +421,7 @@
             <div class="group-title-col">
               <span class="group-name">输出</span>
               <span class="group-summary-text">
-                宝石与强辅升级、项链涂油与天赋树优化{{ isMaxLevel ? '（Lv.100 已隐藏升级加点）' : '' }}
+                技能宝石升级、项链涂油与天赋树优化{{ isMaxLevel ? '（Lv.100 已隐藏升级加点）' : '' }}
               </span>
             </div>
           </div>
@@ -1261,6 +1261,7 @@ import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import {
   buildTopPriorityActions,
+  filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   groupRecommendations,
   isMaxLevelCharacter,
@@ -1353,7 +1354,7 @@ const hasAttributeDeficit = computed(() =>
 )
 
 const overviewGroups = computed(() =>
-  groupRecommendations(filterPassiveCardsForLevel(report.value?.overview || [], characterLevel.value))
+  groupRecommendations(filterAwakenedGemCards(filterPassiveCardsForLevel(report.value?.overview || [], characterLevel.value)))
 )
 const defenseUpgradeGroups = computed(() =>
   overviewGroups.value.filter(g => {
@@ -1364,7 +1365,7 @@ const defenseUpgradeGroups = computed(() =>
 )
 
 const slotWeights = computed(() => report.value?.localOptimizations?.slotWeights || [])
-const gemGroups = computed(() => groupRecommendations(report.value?.localOptimizations?.gems || []))
+const gemGroups = computed(() => groupRecommendations(filterAwakenedGemCards(report.value?.localOptimizations?.gems || [])))
 const currentAnoint = computed(() => report.value?.localOptimizations?.anoints?.currentAnoint || '')
 const anointGroup = computed(() => groupRecommendations(report.value?.localOptimizations?.anoints?.items || [])[0] || null)
 const passiveGroups = computed(() =>
@@ -1373,7 +1374,14 @@ const passiveGroups = computed(() =>
   )
 )
 const passiveTreeMap = computed(() => report.value?.localOptimizations?.passives?.treeMap || null)
-const referenceDiff = computed(() => report.value?.referenceDiff || null)
+const referenceDiff = computed(() => {
+  const ref = report.value?.referenceDiff || null
+  if (!ref) return null
+  return {
+    ...ref,
+    items: filterAwakenedGemCards(ref.items || [])
+  }
+})
 const tradeResults = computed(() => report.value?.tradeResultsBySlot || {})
 const scannedSlotCount = computed(() => Object.keys(tradeResults.value || {}).length)
 
@@ -1602,7 +1610,6 @@ function categoryLabel(cat) {
 
 function gemTagLabel(subType) {
   if (subType === 'replaceSupport') return '辅助替换'
-  if (subType === 'awakened') return '强辅升级'
   return '等级/品质'
 }
 

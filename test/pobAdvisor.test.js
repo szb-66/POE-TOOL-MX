@@ -6,10 +6,14 @@ import test from 'node:test'
 import {
   ANIMATE_GUARDIAN_PRESETS,
   SPECTRE_CATALOG,
+  buildTopPriorityActions,
   createDefaultAdvisorPreferences,
+  filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   getRemainingLevelUpPoints,
   groupRecommendations,
+  isAwakenedGemCard,
+  isAwakenedGemName,
   isLevelUpPassiveCard,
   isMaxLevelCharacter,
   optimizationGroupKey,
@@ -895,12 +899,9 @@ test('live Headless PoB end-to-end analysis, reference diff, and bundle simulati
     const screened = await runtime.call('screenSlotUniques', { slotName: 'Gloves', objective: 'balanced', limit: 3 })
     assert.equal(screened.slotName, 'Gloves')
     assert.ok(Array.isArray(screened.candidates))
-    // Verify 3.28+/S31 drop-disabled legacy Awakened supports are never recommended
-    for (const gemCard of report.localOptimizations.gems || []) {
-      const targetGem = gemCard.patch?.gemName || ''
-      if (/^Awakened /i.test(targetGem)) {
-        assert.match(targetGem, /^Awakened (Empower|Enhance|Enlighten)/i, `不应推荐已移除的旧强辅：${targetGem}`)
-      }
+    // Verify NO Awakened support gems (including Empower/Enhance/Enlighten) are ever recommended
+    for (const gemCard of [...(report.localOptimizations.gems || []), ...(report.overview || [])]) {
+      assert.equal(isAwakenedGemCard(gemCard), false, `不应推荐任何已移除的强辅技能石：${gemCard.title} (${gemCard.patch?.gemName || ''})`)
     }
 
     const firstPatchCard = report.overview[0] || report.localOptimizations.anoints.items[0] || report.localOptimizations.gems[0]
@@ -2518,5 +2519,423 @@ test('aiExplainer prompt and cached session restoration enforce level 100 and at
     svc.dispose()
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('removed Awakened support gems are completely filtered across optimizers, referenceDiff, cache restore, Top 3, and AI prompt', async () => {
+  // 1. Name & card detectors
+  assert.equal(isAwakenedGemName('Awakened Minion Damage Support'), true)
+  assert.equal(isAwakenedGemName('Awakened Empower Support'), true)
+  assert.equal(isAwakenedGemName('强辅·召唤生物伤害'), true)
+  assert.equal(isAwakenedGemName('元素集中（强辅）'), true)
+  assert.equal(isAwakenedGemName('Minion Damage Support'), false)
+  assert.equal(isAwakenedGemName('Empower Support'), false)
+
+  const awakenedCards = [
+    {
+      id: 'gem:awakened:1:2:Awakened_Minion_Damage:5:20',
+      category: 'gem',
+      subType: 'awakened',
+      title: '升级为 强辅·召唤生物伤害 (5/20)',
+      subtitle: '召唤生物伤害 (20/20) → 强辅·召唤生物伤害 (5/20)',
+      score: 12,
+      passed: true,
+      delta: { dpsPct: 12.4, ehpPct: 0 },
+      patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Awakened Minion Damage Support', level: 5, quality: 20 }
+    },
+    {
+      id: 'gem:levelMax:1:3:Awakened_Elemental_Focus:5:20',
+      category: 'gem',
+      subType: 'levelMax',
+      title: '强辅：元素集中 升至 5/20',
+      subtitle: '强辅：元素集中 (2/0) → 强辅：元素集中 (5/20)',
+      score: 9,
+      passed: true,
+      delta: { dpsPct: 8.5, ehpPct: 0 },
+      patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 3, gemName: 'Awakened Elemental Focus Support', level: 5, quality: 20 }
+    }
+  ]
+  const regularGemCard = {
+    id: 'gem:level21:1:1:Arc:21:20',
+    category: 'gem',
+    subType: 'level21',
+    title: '电弧 升至 21/20',
+    subtitle: '电弧 (20/20) → 电弧 (21/20)',
+    score: 6.5,
+    passed: true,
+    delta: { dpsPct: 9.2, ehpPct: 0 },
+    patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 1, gemName: 'Arc', level: 21, quality: 20 }
+  }
+  assert.equal(awakenedCards.every(isAwakenedGemCard), true)
+  assert.equal(isAwakenedGemCard(regularGemCard), false)
+  assert.deepEqual(filterAwakenedGemCards([...awakenedCards, regularGemCard]).map(c => c.id), [regularGemCard.id])
+
+  // 2. runLocalOptimizers strips any Awakened upgrades/replacements while preserving regular gem upgrades
+  const baseMetrics = {
+    primaryDps: 1_000_000,
+    ehp: 50_000,
+    fireRes: 75,
+    coldRes: 75,
+    lightningRes: 75,
+    chaosRes: 30,
+    str: 150,
+    dex: 150,
+    int: 200,
+    reqStr: 111,
+    reqDex: 111,
+    reqInt: 155,
+    manaUnreserved: 120,
+    manaCost: 20
+  }
+  const afterMetrics = { ...baseMetrics, primaryDps: 1_120_000 }
+  const mockRuntime = {
+    async call(method) {
+      if (method === 'optimizeGems') {
+        return {
+          upgrades: [
+            {
+              kind: 'awakened',
+              groupIndex: 1,
+              groupLabel: 'Raise Zombie',
+              isMainGroup: true,
+              gemIndex: 2,
+              fromGem: 'Minion Damage Support',
+              toGem: 'Awakened Minion Damage Support',
+              fromLevel: 20,
+              fromQuality: 20,
+              toLevel: 5,
+              toQuality: 20,
+              before: baseMetrics,
+              after: afterMetrics,
+              delta: { dpsPct: 12, ehpPct: 0 },
+              patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Awakened Minion Damage Support', level: 5, quality: 20 }
+            },
+            {
+              kind: 'levelMax',
+              groupIndex: 1,
+              groupLabel: 'Raise Zombie',
+              isMainGroup: true,
+              gemIndex: 3,
+              fromGem: 'Awakened Elemental Focus Support',
+              toGem: 'Awakened Elemental Focus Support',
+              fromLevel: 1,
+              fromQuality: 0,
+              toLevel: 5,
+              toQuality: 20,
+              before: baseMetrics,
+              after: afterMetrics,
+              delta: { dpsPct: 9, ehpPct: 0 },
+              patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 3, gemName: 'Awakened Elemental Focus Support', level: 5, quality: 20 }
+            },
+            {
+              kind: 'level21',
+              groupIndex: 1,
+              groupLabel: 'Raise Zombie',
+              isMainGroup: true,
+              gemIndex: 1,
+              fromGem: 'Minion Damage Support',
+              toGem: 'Minion Damage Support',
+              fromLevel: 20,
+              fromQuality: 20,
+              toLevel: 21,
+              toQuality: 20,
+              before: baseMetrics,
+              after: { ...baseMetrics, primaryDps: 1_050_000 },
+              delta: { dpsPct: 5, ehpPct: 0 },
+              patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 1, gemName: 'Minion Damage Support', level: 21, quality: 20 }
+            },
+            {
+              kind: 'level21',
+              groupIndex: 1,
+              groupLabel: 'Raise Zombie',
+              isMainGroup: true,
+              gemIndex: 4,
+              fromGem: 'Empower Support',
+              toGem: 'Empower Support',
+              fromLevel: 3,
+              fromQuality: 20,
+              toLevel: 4,
+              toQuality: 20,
+              before: baseMetrics,
+              after: { ...baseMetrics, primaryDps: 1_080_000 },
+              delta: { dpsPct: 8, ehpPct: 0 },
+              patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 4, gemName: 'Empower Support', level: 4, quality: 20 }
+            }
+          ],
+          replacements: [
+            {
+              kind: 'replaceSupport',
+              groupIndex: 1,
+              groupLabel: 'Raise Zombie',
+              isMainGroup: true,
+              gemIndex: 5,
+              fromGem: 'Added Fire Damage Support',
+              toGem: 'Awakened Empower Support',
+              toLevel: 5,
+              toQuality: 20,
+              before: baseMetrics,
+              after: afterMetrics,
+              delta: { dpsPct: 11, ehpPct: 0 },
+              patch: { type: 'replaceGem', groupIndex: 1, gemIndex: 5, gemName: 'Awakened Empower Support', level: 5, quality: 20 }
+            }
+          ]
+        }
+      }
+      if (method === 'optimizeAnoints') return { currentAnoint: null, candidates: [] }
+      if (method === 'analyzePassiveNodes') return { masterySwaps: [], swaps: [], weakNodes: [], bestNextNodes: [], treeMap: null }
+      if (method === 'computeSlotStatWeights') return { slots: [] }
+      return {}
+    }
+  }
+  const optRes = await runLocalOptimizers(mockRuntime, { summary: { level: 95, mainSocketGroup: 1 }, metrics: baseMetrics, slots: [] })
+  assert.equal(optRes.gems.some(isAwakenedGemCard), false, 'runLocalOptimizers 不应输出任何强辅卡片')
+  assert.equal(optRes.gems.length, 2, '常规 21/20 与赋予 4/20 提升应正常保留')
+  assert.ok(optRes.gems.some(c => c.patch?.gemName === 'Empower Support' && /4\/20/.test(c.title)))
+  assert.ok(optRes.gems.some(c => c.patch?.gemName === 'Minion Damage Support' && /21\/20/.test(c.title)))
+
+  // 3. runReferenceDiff never recommends Awakened gem upgrades and downgrades Awakened supports in reference builds
+  let capturedBatchParams = null
+  const mockRefRuntime = {
+    async call(method, params) {
+      if (method === 'loadBuildXml') {
+        return {
+          summary: { level: 98, mainSocketGroup: 1 },
+          metrics: afterMetrics,
+          slots: [],
+          flasks: [],
+          jewels: [],
+          allocatedPassives: [],
+          skills: [{
+            index: 1,
+            isMain: true,
+            enabled: true,
+            gems: [
+              { gemIndex: 1, name: 'Raise Zombie', level: 21, quality: 20, enabled: true, isSupport: false },
+              { gemIndex: 2, name: 'Awakened Minion Damage Support', level: 5, quality: 20, enabled: true, isSupport: true },
+              { gemIndex: 3, name: 'Awakened Brutality Support', level: 5, quality: 20, enabled: true, isSupport: true }
+            ]
+          }]
+        }
+      }
+      if (method === 'evaluateReferenceDiffBatch') {
+        capturedBatchParams = params
+        return {
+          slotResults: [],
+          jewelResults: [],
+          mainSupportSwapResult: {
+            ok: true,
+            groupIndex: 1,
+            before: baseMetrics,
+            after: afterMetrics,
+            delta: { dpsPct: 7.5, ehpPct: 0 },
+            patch: { type: 'replaceSupports', groupIndex: 1, supports: params.mainSupportSwap?.supports || [] }
+          },
+          anointResult: null,
+          gemUpgradeResults: (params.gemUpgrades || []).map(g => ({
+            id: g.id,
+            ok: true,
+            before: baseMetrics,
+            after: afterMetrics,
+            delta: { dpsPct: 4.0, ehpPct: 0 },
+            patch: { type: 'upgradeGem', groupIndex: g.groupIndex, gemIndex: g.gemIndex, gemName: g.gemName, level: g.level, quality: g.quality }
+          }))
+        }
+      }
+      return {}
+    }
+  }
+  const refRes = await runReferenceDiff(mockRefRuntime, {
+    currentXml: '<PathOfBuilding/>',
+    currentSnapshot: {
+      summary: { level: 95, mainSocketGroup: 1 },
+      metrics: baseMetrics,
+      slots: [],
+      flasks: [],
+      jewels: [],
+      allocatedPassives: [],
+      skills: [{
+        index: 1,
+        isMain: true,
+        enabled: true,
+        gems: [
+          { gemIndex: 1, name: 'Raise Zombie', level: 20, quality: 20, enabled: true, isSupport: false },
+          { gemIndex: 2, name: 'Minion Damage Support', level: 20, quality: 20, enabled: true, isSupport: true },
+          { gemIndex: 3, name: 'Melee Physical Damage Support', level: 20, quality: 20, enabled: true, isSupport: true }
+        ]
+      }]
+    },
+    referenceXml: '<PathOfBuilding/>'
+  })
+  assert.equal(capturedBatchParams.gemUpgrades.some(g => isAwakenedGemName(g.gemName)), false, '参考对比宝石升级不应请求任何强辅')
+  assert.equal(capturedBatchParams.gemUpgrades.some(g => g.gemName === 'Raise Zombie' && g.level === 21), true, '常规主技能 21/20 参考升级应保留')
+  assert.equal(capturedBatchParams.mainSupportSwap.supports.some(s => isAwakenedGemName(s.name)), false, '参考辅助组合应自动去除强辅并转为常规辅助')
+  assert.equal(refRes.items.some(isAwakenedGemCard), false, '参考对比卡片绝不应包含强辅建议')
+
+  // 4. Top 3, AI fact summary, AI system prompt & persisted cache restore all enforce no-Awakened invariant
+  const top3 = buildTopPriorityActions({
+    snapshot: { summary: { level: 95 } },
+    diagnostics: { findings: [] },
+    overview: [...awakenedCards, regularGemCard]
+  }, 3)
+  assert.deepEqual(top3.map(i => i.id), [regularGemCard.id])
+
+  const legacyAwakenedSession = {
+    id: 'legacy-awk-session',
+    effectiveXml: '<PathOfBuilding/>',
+    sourceLabel: 'LegacyNecro',
+    profileKey: 'LegacyNecro',
+    preferences: createDefaultAdvisorPreferences(),
+    smartConfig: { assumptions: [], configOverrides: {}, activateUtilityFlasks: true },
+    snapshot: { summary: { level: 95, mainSocketGroup: 1 }, metrics: baseMetrics, slots: [], flasks: [], skills: [] },
+    diagnostics: { healthScore: 100, criticalCount: 0, warningCount: 0, findings: [] },
+    localOptimizations: {
+      gems: [...awakenedCards, regularGemCard],
+      anoints: { currentAnoint: null, items: [] },
+      passives: { items: [], weakNodes: [], bestNextNodes: [] },
+      slotWeights: []
+    },
+    referenceDiff: { items: [awakenedCards[0]] },
+    tradeResultsBySlot: {}
+  }
+
+  const facts = buildFactContextSummary(legacyAwakenedSession)
+  assert.equal(facts.topGemUpgrades.length, 1)
+  assert.equal(facts.topGemUpgrades[0].title, regularGemCard.title)
+  assert.equal(facts.referenceDiffTop.length, 0)
+
+  const aiPrompt = buildAiSystemPrompt(facts)
+  assert.match(aiPrompt, /新赛季已移除强辅技能石/)
+  assert.match(aiPrompt, /严禁.*推荐.*强辅/)
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-advisor-no-awakened-'))
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'pob-advisor-session.cn.json'),
+      JSON.stringify({ schemaVersion: 2, savedAt: '2026-12-01T10:00:00.000Z', session: legacyAwakenedSession, characterProfiles: {} })
+    )
+    const svc = new PobAdvisorService({
+      pobExport: null,
+      pobLauncher: null,
+      tradeClient: null,
+      priceCheckService: null,
+      auth: null,
+      userData: tmpDir,
+      server: { id: 'cn', label: '国服', language: 'zh' }
+    })
+    await svc.restorePersistedSessionIfNeeded()
+    assert.equal(svc.session.localOptimizations.gems.some(isAwakenedGemCard), false)
+    assert.equal(svc.session.localOptimizations.gems.length, 1)
+    assert.equal(svc.session.referenceDiff.items.length, 0)
+    const payload = svc.buildPublicSessionPayload()
+    assert.equal(payload.overview.some(isAwakenedGemCard), false)
+    assert.deepEqual(payload.overview.map(c => c.id), [regularGemCard.id])
+    svc.dispose()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('live Headless PoB never recommends Awakened upgrades for 20/20 normal supports or legacy socketed Awakened gems', { timeout: 90_000 }, async t => {
+  const pobDir = findInstalledPobForLiveTest()
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过实机强辅回归测试')
+    return
+  }
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+
+  const makeBuildXml = gemsXml => `<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+  <Build level="95" targetVersion="3_0" className="Witch" ascendClassName="Necromancer" mainSocketGroup="1"/>
+  <Tree activeSpec="1"><Spec title="Default" treeVersion="3_25" classId="3" ascendClassId="1" nodes="54447"/></Tree>
+  <Skills activeSkillSet="1">
+    <SkillSet id="1">
+      <Skill enabled="true" slot="Body Armour" mainActiveSkill="1" mainActiveSkillCalcs="1">
+        ${gemsXml}
+      </Skill>
+    </SkillSet>
+  </Skills>
+  <Items activeItemSet="1"><ItemSet id="1"/></Items>
+  <Config/>
+</PathOfBuilding>`
+
+  try {
+    // Case A: 20/20 normal supports that historically had Awakened counterparts + an unleveled active skill (19/14)
+    const normalXml = makeBuildXml(`
+        <Gem nameSpec="Arc" level="19" quality="14" enabled="true"/>
+        <Gem nameSpec="Elemental Focus" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Spell Echo" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Lightning Penetration" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Empower" level="3" quality="20" enabled="true"/>
+    `)
+    const snapNormal = await runtime.call('loadBuildXml', { xml: normalXml, autoSelectMainSkill: true })
+    assert.ok(snapNormal.metrics.primaryDps > 0, '常规构筑应正常计算出 DPS')
+    const optNormal = await runtime.call('optimizeGems', { groupIndex: snapNormal.summary.mainSocketGroup, objective: 'dps' })
+    const allNormalCandidates = [...(optNormal.upgrades || []), ...(optNormal.replacements || [])]
+    for (const cand of allNormalCandidates) {
+      assert.notEqual(cand.kind, 'awakened', `不应生成 awakened 类型建议：${cand.title}`)
+      assert.equal(isAwakenedGemName(cand.toGem), false, `不应推荐升级或替换为强辅：${cand.toGem}`)
+      assert.equal(isAwakenedGemName(cand.patch?.gemName), false, `patch 不应包含强辅：${cand.patch?.gemName}`)
+    }
+    assert.ok(
+      (optNormal.upgrades || []).some(u => u.fromGem === 'Arc' && (u.kind === 'levelMax' || u.kind === 'level21' || u.kind === 'quality20')),
+      '未满级普通技能石（Arc 19/14）仍应正常生成常规等级/品质提升建议'
+    )
+    assert.ok(
+      (optNormal.upgrades || []).some(u => u.fromGem === 'Empower' && u.toGem === 'Empower' && u.toLevel === 4),
+      '普通赋予 3/20 仍应正常生成升至 4/20 的常规建议'
+    )
+
+    // Case B: Minion build with 20/20 Minion Damage (exact gem from user screenshot)
+    const minionXml = makeBuildXml(`
+        <Gem nameSpec="Raise Zombie" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Minion Damage" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Melee Physical Damage" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Brutality" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Multistrike" level="20" quality="20" enabled="true"/>
+    `)
+    const snapMinion = await runtime.call('loadBuildXml', { xml: minionXml, autoSelectMainSkill: true })
+    assert.ok(snapMinion.metrics.primaryDps > 0, '召唤构筑应正常计算出 DPS')
+    const optMinion = await runtime.call('optimizeGems', { groupIndex: snapMinion.summary.mainSocketGroup, objective: 'dps' })
+    for (const cand of [...(optMinion.upgrades || []), ...(optMinion.replacements || [])]) {
+      assert.notEqual(cand.kind, 'awakened', `召唤构筑不应生成 awakened 类型建议：${cand.title}`)
+      assert.equal(isAwakenedGemName(cand.toGem), false, `召唤构筑不应推荐升级为强辅：${cand.toGem}`)
+    }
+    assert.ok(
+      (optMinion.upgrades || []).some(u => u.fromGem === 'Raise Zombie' && u.toLevel === 21),
+      '召唤构筑主技能仍应正常生成常规 21/20 提升建议'
+    )
+
+    // Case C: Legacy Standard build already socketing low-level Awakened supports (1/0 and 4/20)
+    const legacyAwakenedXml = makeBuildXml(`
+        <Gem nameSpec="Arc" level="20" quality="20" enabled="true"/>
+        <Gem nameSpec="Awakened Elemental Focus" level="1" quality="0" enabled="true"/>
+        <Gem nameSpec="Awakened Spell Echo" level="4" quality="20" enabled="true"/>
+        <Gem nameSpec="Lightning Penetration" level="20" quality="20" enabled="true"/>
+    `)
+    const snapLegacy = await runtime.call('loadBuildXml', { xml: legacyAwakenedXml, autoSelectMainSkill: true })
+    assert.ok(snapLegacy.metrics.primaryDps > 0, '插有旧版强辅的老存档导入与基础 DPS 计算应兼容不报错')
+    assert.equal(snapLegacy.skills[0].gems.some(g => g.name === 'Awakened Elemental Focus' && g.isAwakened), true)
+    const diagLegacy = runDiagnostics(snapLegacy)
+    assert.equal(
+      diagLegacy.findings.some(f => f.category === 'gems' && /Awakened|强辅/.test(f.detail)),
+      false,
+      '旧版强辅不应被误报未达 20/20'
+    )
+    const optLegacy = await runtime.call('optimizeGems', { groupIndex: snapLegacy.summary.mainSocketGroup, objective: 'dps' })
+    const allLegacyCandidates = [...(optLegacy.upgrades || []), ...(optLegacy.replacements || [])]
+    for (const cand of allLegacyCandidates) {
+      assert.notEqual(cand.kind, 'awakened', `旧存档不应生成 awakened 类型建议：${cand.title}`)
+      assert.equal(isAwakenedGemName(cand.toGem), false, `旧存档不应推荐升级/替换为强辅：${cand.toGem}`)
+      assert.equal(isAwakenedGemName(cand.fromGem), false, `旧存档已插强辅本身不应生成升级建议：${cand.fromGem} -> ${cand.toGem}`)
+    }
+    assert.ok(
+      (optLegacy.upgrades || []).some(u => u.fromGem === 'Arc' && u.toLevel === 21),
+      '旧存档中的常规 20/20 主动技能石仍应正常生成 21/20 提升建议'
+    )
+  } finally {
+    await runtime.dispose()
   }
 })

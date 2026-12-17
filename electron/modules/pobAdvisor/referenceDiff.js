@@ -1,4 +1,4 @@
-import { slotLabel } from '../../../shared/pobAdvisor.js'
+import { filterAwakenedGemCards, isAwakenedGemName, slotLabel } from '../../../shared/pobAdvisor.js'
 import { evaluateConstraints } from './constraintGuard.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { analyzeReferenceRepairability } from './craftSimulator.js'
@@ -17,6 +17,24 @@ function normalizeGemKey(name) {
     .replace(/\s+Support$/i, '')
     .trim()
     .toLowerCase()
+}
+
+function normalizeSupportForCurrentLeague(gem) {
+  const rawName = String(gem?.name || '').trim()
+  if (!isAwakenedGemName(rawName)) {
+    return {
+      name: rawName,
+      level: gem?.level,
+      quality: gem?.quality
+    }
+  }
+  const baseName = rawName.replace(/^Awakened\s+/i, '').trim()
+  const isExceptional = /^(Empower|Enhance|Enlighten)(\s+Support)?$/i.test(baseName)
+  return {
+    name: baseName,
+    level: isExceptional ? Math.min(Number(gem?.level) || 3, 3) : 20,
+    quality: Math.min(Number(gem?.quality) || 20, 20)
+  }
 }
 
 function flaskLabel(slotName) {
@@ -284,6 +302,8 @@ export async function runReferenceDiff(runtime, {
     for (const cg of curMain.gems || []) {
       const rg = refGemMap.get(normalizeGemKey(cg.name))
       if (!rg) continue
+      // Awakened support gems are removed in current league: never recommend upgrading into or leveling Awakened gems
+      if (isAwakenedGemName(rg.name) || isAwakenedGemName(cg.name)) continue
       const needsUpgrade = rg.name !== cg.name || rg.level > cg.level || rg.quality > cg.quality
       if (!needsUpgrade) continue
       const id = `ref-gem-${cg.gemIndex}-${rg.name}`
@@ -299,7 +319,9 @@ export async function runReferenceDiff(runtime, {
     }
 
     const curSupports = (curMain.gems || []).filter(g => g.isSupport && g.enabled && g.name)
-    const refSupports = (refMain.gems || []).filter(g => g.isSupport && g.enabled && g.name)
+    const refSupports = (refMain.gems || [])
+      .filter(g => g.isSupport && g.enabled && g.name)
+      .map(normalizeSupportForCurrentLeague)
     if (refSupports.length > 0) {
       const curSet = new Set(curSupports.map(g => normalizeGemKey(g.name)))
       const refSet = new Set(refSupports.map(g => normalizeGemKey(g.name)))
@@ -614,6 +636,8 @@ export async function runReferenceDiff(runtime, {
     return (b.score ?? 0) - (a.score ?? 0)
   })
 
+  const sanitizedItems = filterAwakenedGemCards(items)
+
   return {
     referenceSummary: refSnapshot.summary,
     referenceMetrics: refSnapshot.metrics,
@@ -624,6 +648,6 @@ export async function runReferenceDiff(runtime, {
       ? Number((((refSnapshot.metrics.ehp - currentSnapshot.metrics.ehp) / currentSnapshot.metrics.ehp) * 100).toFixed(1))
       : 0,
     passiveDiffs,
-    items
+    items: sanitizedItems
   }
 }

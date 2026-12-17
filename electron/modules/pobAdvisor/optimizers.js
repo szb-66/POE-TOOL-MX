@@ -1,4 +1,4 @@
-import { getRemainingLevelUpPoints } from '../../../shared/pobAdvisor.js'
+import { getRemainingLevelUpPoints, isAwakenedGemName } from '../../../shared/pobAdvisor.js'
 import { evaluateConstraints } from './constraintGuard.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { pobLocalizer } from './localizer.js'
@@ -44,9 +44,8 @@ function localizedGemTitle(item) {
   const groupTag = !isMain && item.groupLabel ? `[${pobLocalizer.skill(item.groupLabel)}] ` : ''
   if (item.kind === 'quality20') return `${groupTag}${fromZh} 品质升至 20%`
   if (item.kind === 'levelMax') return `${groupTag}${fromZh} 升至 ${item.toLevel}/20`
-  if (item.kind === 'level21') return `${groupTag}${fromZh} 升至 21/20`
+  if (item.kind === 'level21') return `${groupTag}${fromZh} 升至 ${item.toLevel || 21}/20`
   if (item.kind === 'quality23') return `${groupTag}${fromZh} 升至 ${item.toLevel}/23`
-  if (item.kind === 'awakened') return `${groupTag}升级为 ${toZh} (${item.toLevel}/${item.toQuality})`
   if (item.kind === 'replaceSupport') return `辅助替换：${fromZh} → ${toZh} (${item.toLevel || 20}/${item.toQuality ?? 20})`
   return `${groupTag}${toZh} (${item.toLevel}/${item.toQuality})`
 }
@@ -98,7 +97,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
   const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
 
   // 1. All-skill-group gem upgrades & protected support replacements
-  onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石与强辅提升…' })
+  onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石提升…' })
   const gemsRaw = await runtime.call('optimizeGems', {
     groupIndex: snapshot.summary.mainSocketGroup,
     objective
@@ -106,6 +105,9 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
 
   const gemCards = []
   for (const item of [...(gemsRaw.upgrades || []), ...(gemsRaw.replacements || [])]) {
+    if (item.kind === 'awakened' || isAwakenedGemName(item.toGem) || isAwakenedGemName(item.fromGem)) {
+      continue
+    }
     const check = evaluateConstraints({
       before: item.before,
       after: item.after,

@@ -1685,7 +1685,7 @@ local function serializeSkills(b)
 				isVaal = isVaal,
 				isReservation = isReservation,
 				isGuard = isGuard,
-				isAwakened = name:match("^Awakened ") ~= nil,
+				isAwakened = (gData and gData.tags and gData.tags.awakened == true) or (name:match("^Awakened ") ~= nil),
 			}
 		end
 		groups[#groups + 1] = {
@@ -2082,6 +2082,17 @@ local PROTECTED_UTILITY_SUPPORTS = {
 	["endurance charge on melee stun"] = true,
 }
 
+local function isAwakenedGem(gemData, nameSpec)
+	if gemData and gemData.tags and gemData.tags.awakened == true then
+		return true
+	end
+	local n = nameSpec or (gemData and gemData.name) or ""
+	if type(n) == "string" and n:match("^Awakened%s+") then
+		return true
+	end
+	return false
+end
+
 local function isProtectedUtilitySupport(gemName)
 	if type(gemName) ~= "string" or gemName == "" then return false end
 	local norm = gemName:lower():gsub("^awakened%s+", ""):gsub("%s+support$", ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -2121,7 +2132,7 @@ local function runOptimizeGems(b, params)
 	local upgrades = {}
 	local replacements = {}
 
-	-- 1. Level / Quality / Exceptional Awakened upgrades across ALL enabled socket groups
+	-- 1. Level / Quality upgrades across ALL enabled socket groups (Awakened supports removed in current league)
 	for gGroupIdx, group in ipairs(socketGroups) do
 		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
 		if group.enabled ~= false and not isSynthetic and group.gemList and #group.gemList > 0 then
@@ -2134,84 +2145,73 @@ local function runOptimizeGems(b, params)
 					local origGemData = gem.gemData
 					local origGemId = gem.gemId
 					local origNameSpec = gem.nameSpec or origGemData.name or ""
-					local isSupport = origGemData.grantedEffect and origGemData.grantedEffect.support == true
-					local maxNatLevel = origGemData.naturalMaxLevel or 20
-					local isExceptional = (origGemData.tags and origGemData.tags.exceptional == true)
-						or origNameSpec == "Empower Support" or origNameSpec == "Enhance Support" or origNameSpec == "Enlighten Support"
+					-- Legacy Standard builds may still socket removed Awakened supports: keep import/calc compatible,
+					-- but never generate upgrade recommendations targeting Awakened gems.
+					if not isAwakenedGem(origGemData, origNameSpec) then
+						local maxNatLevel = origGemData.naturalMaxLevel or 20
+						local isExceptional = (origGemData.tags and origGemData.tags.exceptional == true)
+							or origNameSpec == "Empower Support" or origNameSpec == "Enhance Support" or origNameSpec == "Enlighten Support"
 
-					local candidates = {}
-					if origQuality < 20 then
-						candidates[#candidates + 1] = { kind = "quality20", label = origNameSpec .. " 品质升至 20%", level = origLevel, quality = 20, gemData = origGemData }
-					end
-					if origLevel < maxNatLevel then
-						candidates[#candidates + 1] = { kind = "levelMax", label = origNameSpec .. " 升至 " .. maxNatLevel .. "/20", level = maxNatLevel, quality = math.max(origQuality, 20), gemData = origGemData }
-					end
-					if maxNatLevel == 20 and origLevel < 21 then
-						candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 21/20", level = 21, quality = math.max(origQuality, 20), gemData = origGemData }
-					elseif isExceptional and maxNatLevel == 3 and origLevel < 4 then
-						candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 4/20", level = 4, quality = math.max(origQuality, 20), gemData = origGemData }
-					end
-					if origQuality < 23 and origLevel >= maxNatLevel then
-						candidates[#candidates + 1] = { kind = "quality23", label = origNameSpec .. " 升至 " .. origLevel .. "/23", level = origLevel, quality = 23, gemData = origGemData }
-					end
-
-					-- Obtainable Exceptional Awakened gems (Empower / Enhance / Enlighten)
-					if isSupport and not origNameSpec:match("^Awakened ") then
-						local awkName = "Awakened " .. origNameSpec:gsub(" Support$", "") .. " Support"
-						local awkShort = "Awakened " .. origNameSpec
-						for _, gd in pairs(b.data.gems) do
-							local isObtainableAwakened = gd.tags and gd.tags.awakened and gd.tags.exceptional
-							if isObtainableAwakened and (gd.name == awkName or gd.name == awkShort or gd.name == ("Awakened " .. origNameSpec:gsub(" Support$", ""))) then
-								local awkLvl = gd.naturalMaxLevel or 5
-								candidates[#candidates + 1] = { kind = "awakened", label = "替换为强辅 " .. gd.name .. " (" .. awkLvl .. "/20)", level = awkLvl, quality = 20, gemData = gd }
-								break
-							end
+						local candidates = {}
+						if origQuality < 20 then
+							candidates[#candidates + 1] = { kind = "quality20", label = origNameSpec .. " 品质升至 20%", level = origLevel, quality = 20, gemData = origGemData }
 						end
-					end
+						if origLevel < maxNatLevel then
+							candidates[#candidates + 1] = { kind = "levelMax", label = origNameSpec .. " 升至 " .. maxNatLevel .. "/20", level = maxNatLevel, quality = math.max(origQuality, 20), gemData = origGemData }
+						end
+						if maxNatLevel == 20 and origLevel < 21 then
+							candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 21/20", level = 21, quality = math.max(origQuality, 20), gemData = origGemData }
+						elseif isExceptional and maxNatLevel == 3 and origLevel < 4 then
+							candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 4/20", level = 4, quality = math.max(origQuality, 20), gemData = origGemData }
+						end
+						if origQuality < 23 and origLevel >= maxNatLevel then
+							candidates[#candidates + 1] = { kind = "quality23", label = origNameSpec .. " 升至 " .. origLevel .. "/23", level = origLevel, quality = 23, gemData = origGemData }
+						end
 
-					for _, cand in ipairs(candidates) do
-						gem.level = cand.level
-						gem.quality = cand.quality
-						gem.gemData = cand.gemData
-						gem.gemId = cand.gemData.id
-						gem.nameSpec = cand.gemData.name
-						local ok, out = pcall(calcFunc, {}, useFullDPS)
-						gem.level = origLevel
-						gem.quality = origQuality
-						gem.gemData = origGemData
-						gem.gemId = origGemId
-						gem.nameSpec = origNameSpec
-						if ok and out then
-							local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
-							local delta = computeDelta(baseMetrics, after)
-							local sc = scoreMetricsDelta(delta, objective)
-							if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 then
-								upgrades[#upgrades + 1] = {
-									kind = cand.kind,
-									title = cand.label,
-									groupIndex = gGroupIdx,
-									groupLabel = groupLabel,
-									isMainGroup = isMainGroup,
-									gemIndex = gIdx,
-									fromGem = origNameSpec,
-									toGem = cand.gemData.name,
-									fromLevel = origLevel,
-									fromQuality = origQuality,
-									toLevel = cand.level,
-									toQuality = cand.quality,
-									score = tonumber(string.format("%.2f", sc)),
-									before = baseMetrics,
-									after = after,
-									delta = delta,
-									patch = {
-										type = "upgradeGem",
+						for _, cand in ipairs(candidates) do
+							gem.level = cand.level
+							gem.quality = cand.quality
+							gem.gemData = cand.gemData
+							gem.gemId = cand.gemData.id
+							gem.nameSpec = cand.gemData.name
+							local ok, out = pcall(calcFunc, {}, useFullDPS)
+							gem.level = origLevel
+							gem.quality = origQuality
+							gem.gemData = origGemData
+							gem.gemId = origGemId
+							gem.nameSpec = origNameSpec
+							if ok and out then
+								local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
+								local delta = computeDelta(baseMetrics, after)
+								local sc = scoreMetricsDelta(delta, objective)
+								if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 then
+									upgrades[#upgrades + 1] = {
+										kind = cand.kind,
+										title = cand.label,
 										groupIndex = gGroupIdx,
+										groupLabel = groupLabel,
+										isMainGroup = isMainGroup,
 										gemIndex = gIdx,
-										gemName = cand.gemData.name,
-										level = cand.level,
-										quality = cand.quality,
-									},
-								}
+										fromGem = origNameSpec,
+										toGem = cand.gemData.name,
+										fromLevel = origLevel,
+										fromQuality = origQuality,
+										toLevel = cand.level,
+										toQuality = cand.quality,
+										score = tonumber(string.format("%.2f", sc)),
+										before = baseMetrics,
+										after = after,
+										delta = delta,
+										patch = {
+											type = "upgradeGem",
+											groupIndex = gGroupIdx,
+											gemIndex = gIdx,
+											gemName = cand.gemData.name,
+											level = cand.level,
+											quality = cand.quality,
+										},
+									}
+								end
 							end
 						end
 					end
@@ -2229,7 +2229,7 @@ local function runOptimizeGems(b, params)
 		for gIdx, gem in ipairs(mainGroup.gemList) do
 			if gem.nameSpec then existingNames[gem.nameSpec] = true end
 			if gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect and gem.gemData.grantedEffect.support then
-				if not isProtectedUtilitySupport(gem.nameSpec or gem.gemData.name) then
+				if not isAwakenedGem(gem.gemData, gem.nameSpec) and not isProtectedUtilitySupport(gem.nameSpec or gem.gemData.name) then
 					supportIndices[#supportIndices + 1] = gIdx
 				end
 			end
@@ -2300,11 +2300,10 @@ local function runOptimizeGems(b, params)
 
 			for _, gd in pairs(b.data.gems) do
 				local ge = gd.grantedEffect
-				local isAwakened = (gd.tags and gd.tags.awakened == true) or (type(gd.name) == "string" and gd.name:match("^Awakened ") ~= nil)
-				local isObtainableAwakened = isAwakened and gd.tags and gd.tags.exceptional == true
+				local isAwakened = isAwakenedGem(gd, gd.name)
 				local allowGem = ge and ge.support and not (gd.tags and gd.tags.vaalgem)
 					and not existingNames[gd.name]
-					and ((not isAwakened) or isObtainableAwakened)
+					and not isAwakened
 				if allowGem then
 					local compatible = true
 					if activeEffect and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
@@ -2315,8 +2314,6 @@ local function runOptimizeGems(b, params)
 						if gd.name == "Empower Support" then
 							evalReplacementCandidate(gd, 3, 20)
 							evalReplacementCandidate(gd, 4, 20)
-						elseif isObtainableAwakened then
-							evalReplacementCandidate(gd, gd.naturalMaxLevel or 5, 20)
 						else
 							evalReplacementCandidate(gd, gd.naturalMaxLevel or 20, 20)
 						end
@@ -4040,9 +4037,14 @@ local function runEvaluateReferenceDiffBatch(b, params)
 			for _, sup in ipairs(params.mainSupportSwap.supports) do
 				local sName = sup.name or sup.gemName
 				local gd = findGemDataByName(b, sName)
-				if gd then
-					local lvl = tonumber(sup.level) or gd.naturalMaxLevel or 20
-					local qual = tonumber(sup.quality) or 20
+				if gd and isAwakenedGem(gd, sName) then
+					local fallbackName = tostring(sName or gd.name or ""):gsub("^Awakened%s+", "")
+					gd = findGemDataByName(b, fallbackName)
+				end
+				if gd and not isAwakenedGem(gd, gd.name) then
+					local maxNat = gd.naturalMaxLevel or 20
+					local lvl = math.min(tonumber(sup.level) or maxNat, maxNat)
+					local qual = math.min(tonumber(sup.quality) or 20, 20)
 					swappedList[#swappedList + 1] = {
 						nameSpec = gd.name,
 						gemData = gd,
@@ -4155,6 +4157,8 @@ local function runEvaluateReferenceDiffBatch(b, params)
 			end
 			if not targetGd then
 				gemUpgradeResults[#gemUpgradeResults + 1] = { id = gCand.id or idx, ok = false, error = "Unknown gem: " .. tostring(gCand.gemName) }
+			elseif isAwakenedGem(targetGd, gCand.gemName) or isAwakenedGem(origGemData, origNameSpec) then
+				gemUpgradeResults[#gemUpgradeResults + 1] = { id = gCand.id or idx, ok = false, error = "Awakened support gem recommendations are disabled" }
 			else
 				gem.gemData = targetGd
 				gem.gemId = targetGd.id

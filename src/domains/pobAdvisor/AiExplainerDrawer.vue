@@ -70,7 +70,7 @@
           v-model="question"
           type="textarea"
           :rows="2"
-          placeholder="追问：例如“为什么先换手套比先升强辅划算？”"
+          placeholder="追问：例如“为什么先换手套比先升 21 级宝石划算？”"
           @keydown.ctrl.enter="sendQuestion"
         />
         <el-button type="primary" :loading="store.aiLoading" :disabled="!question.trim() || !store.report" @click="sendQuestion">

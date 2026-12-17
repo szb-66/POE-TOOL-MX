@@ -84,16 +84,16 @@ function makeLevelUpCards() {
 test('multiple level-up passive cards merge into one aggregated group so Top 3 exposes other upgrade categories', () => {
   const levelUps = makeLevelUpCards()
   const gemCard = {
-    id: 'gem:awakened:1:2:Awakened_Minion_Damage:5:20',
+    id: 'gem:level21:1:2:Minion_Damage_Support:21:20',
     category: 'gem',
-    subType: 'awakened',
-    title: '升级为 强辅·召唤生物伤害 (5/20)',
-    subtitle: '召唤生物伤害 (20/20) → 强辅·召唤生物伤害 (5/20)',
+    subType: 'level21',
+    title: '召唤生物伤害 升至 21/20',
+    subtitle: '召唤生物伤害 (20/20) → 召唤生物伤害 (21/20)',
     score: 7.2,
     effectiveScore: 7.2,
     passed: true,
-    delta: { dpsPct: 12.0, ehpPct: 0 },
-    patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Awakened Minion Damage Support', level: 5, quality: 20 }
+    delta: { dpsPct: 4.8, ehpPct: 0 },
+    patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Minion Damage Support', level: 21, quality: 20 }
   }
   const anointCard = {
     id: 'anoint:55001:Death_Attunement',
@@ -365,6 +365,7 @@ test('pobAdvisor SFC layout enforces standalone AuraCombatConfigPanel placement,
   const summarySrc = readVue('src/domains/pobAdvisor/DiagnosticsSummary.vue')
   const auraSrc = readVue('src/domains/pobAdvisor/AuraCombatConfigPanel.vue')
   const recSrc = readVue('src/domains/pobAdvisor/UpgradeRecommendations.vue')
+  const aiSrc = readVue('src/domains/pobAdvisor/AiExplainerDrawer.vue')
 
   // AuraCombatConfigPanel is placed strictly between DiagnosticsSummary and UpgradeRecommendations
   const idxSummary = viewSrc.indexOf('<DiagnosticsSummary')
@@ -376,12 +377,18 @@ test('pobAdvisor SFC layout enforces standalone AuraCombatConfigPanel placement,
   assert.doesNotMatch(summarySrc, /光环与战斗配置/)
   assert.doesNotMatch(summarySrc, /最关键 3 条提升建议/)
 
-  // All 4 SFC templates compile cleanly with @vue/compiler-sfc
+  // Awakened support gems are removed in current league: UI copy must no longer mention "强辅"
+  assert.match(recSrc, /技能宝石升级、项链涂油与天赋树优化/)
+  assert.doesNotMatch(recSrc, /强辅/)
+  assert.doesNotMatch(aiSrc, /强辅/)
+
+  // All 5 SFC templates compile cleanly with @vue/compiler-sfc
   for (const [name, src] of [
     ['PobAdvisorView.vue', viewSrc],
     ['DiagnosticsSummary.vue', summarySrc],
     ['AuraCombatConfigPanel.vue', auraSrc],
-    ['UpgradeRecommendations.vue', recSrc]
+    ['UpgradeRecommendations.vue', recSrc],
+    ['AiExplainerDrawer.vue', aiSrc]
   ]) {
     const parsed = parseSfc(src, { filename: name })
     assert.equal(parsed.errors.length, 0, `${name} SFC parse errors: ${parsed.errors.map(e => e.message).join('; ')}`)

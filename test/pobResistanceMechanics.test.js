@@ -470,7 +470,7 @@ test('buildTopPriorityActions promotes critical redlines first, deduplicates upg
       { id: 'pas-lvlup', category: 'passive', subType: 'next', title: '升级加点推荐：野蛮之力', score: 99, passed: true, delta: { dpsPct: 20, ehpPct: 0 }, patch: { type: 'modifyNodes', addNodeIds: [123], removeNodeIds: [] } },
       { id: 'anoint-best', category: 'anoint', title: '项链涂油：炙热之心', score: 12, passed: true, delta: { dpsPct: 7.4, ehpPct: 1.2 }, patch: { type: 'setAnoint', nodeName: 'Ash, Frost and Storm' } },
       { id: 'anoint-alt', category: 'anoint', title: '项链涂油：次级方案', score: 9, passed: true, delta: { dpsPct: 5.0, ehpPct: 0 }, patch: { type: 'setAnoint', nodeName: 'Heart of Flame' } },
-      { id: 'gem-1', category: 'gem', title: '元素集中（强辅）升至 5/20', score: 8, passed: true, delta: { dpsPct: 5.8, ehpPct: 0 }, patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, level: 5, quality: 20 } },
+      { id: 'gem-1', category: 'gem', title: '元素集中 升至 21/20', score: 8, passed: true, delta: { dpsPct: 5.8, ehpPct: 0 }, patch: { type: 'upgradeGem', groupIndex: 1, gemIndex: 2, gemName: 'Elemental Focus Support', level: 21, quality: 20 } },
       { id: 'trade-1', category: 'trade', slotName: 'Ring 2', title: '魂火指环', priceText: '6 D', instantBuyout: true, score: 7, passed: true, delta: { dpsPct: 4.6, ehpPct: 6.2 }, patch: { type: 'equipItem', slotName: 'Ring 2', rawText: 'x' } }
     ]
   }

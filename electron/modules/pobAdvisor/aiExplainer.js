@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   ADVISOR_ERROR_CODES,
   MAX_CHARACTER_LEVEL,
+  filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   getRemainingLevelUpPoints,
   isMaxLevelCharacter
@@ -99,7 +100,7 @@ export function buildFactContextSummary(session) {
       manaUnreserved: Math.round(m.manaUnreserved || 0)
     },
     diagnostics: sanitizedDiagnostics,
-    topGemUpgrades: (session.localOptimizations?.gems || []).slice(0, 5).map(summarizeCard),
+    topGemUpgrades: filterAwakenedGemCards(session.localOptimizations?.gems || []).slice(0, 5).map(summarizeCard),
     topAnoints: (session.localOptimizations?.anoints?.items || []).slice(0, 5).map(summarizeCard),
     topPassives: eligiblePassives.slice(0, 5).map(summarizeCard),
     topSlotPotential: (session.localOptimizations?.slotWeights || []).slice(0, 5).map(s => ({
@@ -109,7 +110,7 @@ export function buildFactContextSummary(session) {
       topStats: (s.statWeights || []).slice(0, 4).map(w => w.label)
     })),
     verifiedTradeUpgrades: tradeTop.slice(0, 8),
-    referenceDiffTop: (session.referenceDiff?.items || []).slice(0, 6).map(summarizeCard)
+    referenceDiffTop: filterAwakenedGemCards(session.referenceDiff?.items || []).slice(0, 6).map(summarizeCard)
   }
 }
 
@@ -120,7 +121,8 @@ export function buildAiSystemPrompt(facts = {}) {
     '1. 下方 JSON 中的所有 DPS、EHP、抗性、宝石/涂油/天赋/市集装备提升百分比均由本地真实 PoB 引擎验算得出。',
     '2. 你只能基于这些已验算的事实数据做结构化解读、提升先后排序建议与机制答疑，严禁自行编造未出现在 JSON 中的具体 DPS/EHP 增量或不存在的装备挂单。',
     '3. 如果用户追问的问题超出了当前 PoB 验算数据范围（如跨体系转型），请明确区分“PoB 已验算结论”与“通用机制思路”。',
-    '4. 属性判定原则：力量/敏捷/智慧只要满足装备与技能石需求（当前值 >= 需求值）即为达标，“属性余量紧张”或刚好踩线不算构筑短板或缺陷，严禁将其列为优化短板或要求专门补属性；仅当属性确实低于需求值导致装备或宝石失效时才视为问题。'
+    '4. 属性判定原则：力量/敏捷/智慧只要满足装备与技能石需求（当前值 >= 需求值）即为达标，“属性余量紧张”或刚好踩线不算构筑短板或缺陷，严禁将其列为优化短板或要求专门补属性；仅当属性确实低于需求值导致装备或宝石失效时才视为问题。',
+    '4a. 强辅技能石已移除约束：《流放之路》新赛季已移除强辅技能石（觉醒辅助技能石 / Awakened Support Gems）。严禁在任何建议、排序或追问回复中推荐购买、替换或升级任何强辅技能石；宝石提升仅限普通技能石/辅助宝石的等级品质提升或常规辅助替换。'
   ]
 
   if (Array.isArray(facts?.metrics?.exemptResists) && facts.metrics.exemptResists.length > 0) {

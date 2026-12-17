@@ -6,6 +6,7 @@ import {
   ADVISOR_ERROR_CODES,
   ADVISOR_SCENARIOS,
   createDefaultAdvisorPreferences,
+  filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   getRemainingLevelUpPoints,
   normalizeBudget,
@@ -384,6 +385,19 @@ export class PobAdvisorService extends EventEmitter {
               }
             }
           }
+          // Strip any legacy cached Awakened support gem recommendations
+          if (Array.isArray(restored.localOptimizations?.gems)) {
+            restored.localOptimizations = {
+              ...restored.localOptimizations,
+              gems: filterAwakenedGemCards(restored.localOptimizations.gems)
+            }
+          }
+          if (Array.isArray(restored.referenceDiff?.items)) {
+            restored.referenceDiff = {
+              ...restored.referenceDiff,
+              items: filterAwakenedGemCards(restored.referenceDiff.items)
+            }
+          }
           this.session = restored
         }
         // Backfill character profile for older schemaVersion=1 cache files
@@ -736,13 +750,13 @@ export class PobAdvisorService extends EventEmitter {
       (session.localOptimizations?.passives?.items || []).filter(i => i.passed),
       level
     )
-    return [
+    return filterAwakenedGemCards([
       ...(session.referenceDiff?.items || []).filter(i => i.passed),
       ...tradeTopCards,
       ...(session.localOptimizations?.gems || []).filter(i => i.passed),
       ...(session.localOptimizations?.anoints?.items || []).filter(i => i.passed),
       ...eligiblePassives
-    ].sort((a, b) => {
+    ]).sort((a, b) => {
       const sa = a.effectiveScore ?? a.score ?? 0
       const sb = b.effectiveScore ?? b.score ?? 0
       if (sb !== sa) return sb - sa
