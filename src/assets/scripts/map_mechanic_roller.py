@@ -1651,6 +1651,59 @@ def _merge_watch_rois(
     return [(r[0], r[1], r[2], r[3]) for r in merged]
 
 
+def _is_cursor_near_watch_card(
+    cursor: tuple[int, int] | None,
+    card: dict[str, Any] | None,
+    window_bounds: dict[str, int] | None,
+) -> bool:
+    """判断鼠标是否位于玩法卡片、通货托盘或下方洗词按钮附近（用于冻结显示与位置，避免悬停导致按钮消失或抖动）。"""
+    if cursor is None or not isinstance(card, dict) or not window_bounds:
+        return False
+    cr = card.get("cardRegion")
+    if not isinstance(cr, dict):
+        return False
+    try:
+        win_l = int(window_bounds["left"])
+        win_t = int(window_bounds["top"])
+        win_h = max(1, int(window_bounds["bottom"]) - win_t)
+        cx, cy = int(cursor[0]), int(cursor[1])
+        card_x = int(cr["x"])
+        card_y = int(cr["y"])
+        card_w = max(1, int(cr["width"]))
+        card_h = max(1, int(cr["height"]))
+        currency_bottom_y = int(card.get("currencyBottomY") or (card_y + card_h))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+    pad_x = max(72, int(round(card_w * 0.25)))
+    pad_top = max(48, int(round(win_h * 0.045)))
+    base_bottom = max(card_y + card_h, currency_bottom_y)
+    pad_bottom = max(130, int(round(win_h * 0.11)))
+
+    left = win_l + card_x - pad_x
+    right = win_l + card_x + card_w + pad_x
+    top = win_t + card_y - pad_top
+    bottom = win_t + base_bottom + pad_bottom
+    return left <= cx <= right and top <= cy <= bottom
+
+
+def _cards_within_position_tolerance(
+    card_a: dict[str, Any],
+    card_b: dict[str, Any],
+    limit_px: int,
+) -> bool:
+    try:
+        ax = float(card_a["center"]["x"])
+        ay = float(card_a["center"]["y"])
+        bx = float(card_b["center"]["x"])
+        by = float(card_b["center"]["y"])
+        ab = float(card_a["currencyBottomY"])
+        bb = float(card_b["currencyBottomY"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return abs(ax - bx) < limit_px and abs(ay - by) < limit_px and abs(ab - bb) < limit_px
+
+
 class MechanicCardWatcher:
     """复用常驻 worker 进程的三档自适应后台卡片感知器（全程零 OCR、最多跟踪 2 张卡）。
 
@@ -1667,8 +1720,11 @@ class MechanicCardWatcher:
         poe2_checker=is_poe2_foreground,
         frame_capturer=capture_region_bgr,
         card_detector=detect_watchable_mechanic_cards,
+        cursor_getter=get_cursor_pos,
         max_cards: int = 2,
-        miss_hide_threshold: int = 2,
+        miss_hide_threshold: int = 5,
+        move_confirm_frames: int = 2,
+        position_deadzone_ratio: float = 0.011,
         idle_interval_sec: float = 0.36,
         background_interval_sec: float = 0.35,
         track_interval_sec: float = 0.135,
@@ -1679,8 +1735,11 @@ class MechanicCardWatcher:
         self.poe2_checker = poe2_checker
         self.frame_capturer = frame_capturer
         self.card_detector = card_detector
+        self.cursor_getter = cursor_getter
         self.max_cards = max(1, int(max_cards))
         self.miss_hide_threshold = max(1, int(miss_hide_threshold))
+        self.move_confirm_frames = max(1, int(move_confirm_frames))
+        self.position_deadzone_ratio = max(0.0, float(position_deadzone_ratio))
         self.idle_interval_sec = max(0.1, float(idle_interval_sec))
         self.background_interval_sec = max(0.1, float(background_interval_sec))
         self.track_interval_sec = max(0.05, float(track_interval_sec))
@@ -1821,9 +1880,14 @@ class MechanicCardWatcher:
         detected: list[dict[str, Any]],
         win_w: int,
         win_h: int,
+        *,
+        cursor: tuple[int, int] | None = None,
+        window_bounds: dict[str, int] | None = None,
     ) -> None:
         diag = math.hypot(max(1, win_w), max(1, win_h))
         match_dist_limit = max(180.0, diag * 0.14)
+        deadzone_px = max(14, int(round(win_h * self.position_deadzone_ratio)))
+        confirm_tol_px = max(deadzone_px * 2, int(round(win_h * 0.025)))
 
         unmatched_tracks = list(range(len(self.tracks)))
         unmatched_dets = list(range(len(detected)))
@@ -1844,17 +1908,53 @@ class MechanicCardWatcher:
                 continue
             matched_t.add(ti)
             matched_d.add(di)
-            self.tracks[ti]["card"] = detected[di]
-            self.tracks[ti]["missStreak"] = 0
+            track = self.tracks[ti]
+            det = detected[di]
+            track["missStreak"] = 0
+            frozen = _is_cursor_near_watch_card(cursor, track["card"], window_bounds)
+            if frozen or _cards_within_position_tolerance(det, track["card"], deadzone_px):
+                # 鼠标靠近卡片/按钮，或位移落在锁定位移死区内：冻结按钮几何位置，仅刷新无坐标副作用的元数据
+                track["pendingMove"] = None
+                track["pendingStreak"] = 0
+                if det.get("iconSize"):
+                    track["card"]["iconSize"] = det["iconSize"]
+                if det.get("currencyKeys"):
+                    track["card"]["currencyKeys"] = det["currencyKeys"]
+                continue
+
+            if self.move_confirm_frames <= 1:
+                track["card"] = det
+                track["pendingMove"] = None
+                track["pendingStreak"] = 0
+                continue
+
+            pending = track.get("pendingMove")
+            if pending is not None and _cards_within_position_tolerance(det, pending, confirm_tol_px):
+                streak = int(track.get("pendingStreak", 1)) + 1
+                track["pendingMove"] = det
+                track["pendingStreak"] = streak
+                if streak >= self.move_confirm_frames:
+                    track["card"] = det
+                    track["pendingMove"] = None
+                    track["pendingStreak"] = 0
+            else:
+                track["pendingMove"] = det
+                track["pendingStreak"] = 1
 
         surviving: list[dict[str, Any]] = []
         for ti, track in enumerate(self.tracks):
             if ti in matched_t:
                 surviving.append(track)
-            else:
-                track["missStreak"] = int(track.get("missStreak", 0)) + 1
-                if track["missStreak"] < self.miss_hide_threshold:
-                    surviving.append(track)
+                continue
+            track["pendingMove"] = None
+            track["pendingStreak"] = 0
+            if _is_cursor_near_watch_card(cursor, track["card"], window_bounds):
+                # 鼠标位于卡片/通货托盘/按钮热区内（悬停高亮或通货 Tooltip 遮挡）：冻结显示与位置不隐藏
+                surviving.append(track)
+                continue
+            track["missStreak"] = int(track.get("missStreak", 0)) + 1
+            if track["missStreak"] < self.miss_hide_threshold:
+                surviving.append(track)
 
         for di, det in enumerate(detected):
             if di in matched_d:
@@ -1863,7 +1963,15 @@ class MechanicCardWatcher:
                 break
             tid = self._next_track_id
             self._next_track_id += 1
-            surviving.append({"trackId": tid, "card": det, "missStreak": 0})
+            surviving.append(
+                {
+                    "trackId": tid,
+                    "card": det,
+                    "missStreak": 0,
+                    "pendingMove": None,
+                    "pendingStreak": 0,
+                }
+            )
 
         self.tracks = surviving[: self.max_cards]
         sizes = [
@@ -1997,7 +2105,11 @@ class MechanicCardWatcher:
         if _should_abort_emit():
             return self.idle_interval_sec
 
-        self._update_tracks(detected, win_w, win_h)
+        try:
+            cursor = self.cursor_getter() if callable(self.cursor_getter) else None
+        except Exception:
+            cursor = None
+        self._update_tracks(detected, win_w, win_h, cursor=cursor, window_bounds=bounds)
         screen_cards = [
             _watch_card_to_screen_payload(track["card"], bounds, track["trackId"])
             for track in self.tracks

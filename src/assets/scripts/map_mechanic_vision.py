@@ -1115,8 +1115,8 @@ def _card_foreground_mask(image_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray
     b = masks["b"]
     max_ch = masks["max_ch"]
 
-    # PoE 地图交互卡片正文盒为极深暗黑背景 (max_ch <= 38)
-    dark_bg = max_ch <= 38
+    # PoE 地图交互卡片正文盒为极深半透明暗黑背景（在亮沙地/技能特效叠加下亮度约 15~44）
+    dark_bg = max_ch <= 44
     blue_text = masks["blue_text"]
     # 全屏范围仅对严格鲜红字放行；暗金/橙/紫粉/青等彩色特殊词缀限定在极纯黑正文底（max_ch <= 24）邻域内纳入，
     # 且剥离长水平标题栏边框线，避免把金色/银色标题栏框或暗色地面场景误吸进 text_mask
@@ -1526,6 +1526,7 @@ def _extract_body_box(
     coarse_box: tuple[int, int, int, int],
     *,
     ref_size: tuple[int, int] | None = None,
+    _allow_expand: bool = True,
 ) -> tuple[int, int, int, int] | None:
     """从粗轮廓中精确提取纯黑正文盒矩形 (x1, body_y1, x2, body_y2)。
 
@@ -1560,8 +1561,8 @@ def _extract_body_box(
     bar_dil = cv2.dilate(np.uint8(health_bar_pix) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))) > 0
     blue_halo = (b >= 52) & ((b - r) >= 8) & ((b - g) >= 8)
 
-    # 纯黑正文盒像素（严格 <= 38）+ 局部暗底内的多色词缀文字与 1px 抗锯齿边缘 + 血条掩膜
-    dark_strict = max_ch <= 38
+    # 纯黑/半透明暗底正文盒像素（兼容亮沙地/技能特效透底至 <= 44）+ 局部暗底内的多色词缀文字与 1px 抗锯齿边缘 + 血条掩膜
+    dark_strict = max_ch <= 44
     near_dark_local = (
         cv2.dilate(
             np.uint8(dark_strict) * 255,
@@ -1771,6 +1772,23 @@ def _extract_body_box(
                 sl += trim_l
                 sr = sl + (trim_r - trim_l)
 
+    # 防止窄粗框（如侧边蓝色小地图/技能特效生成的 text_contour）横切卡片产出半截残卡并反向淘汰完整卡
+    hit_internal_left = rx1 > 0 and sl <= 2
+    hit_internal_right = rx2 < roi_w and sr >= roi.shape[1] - 2
+    if hit_internal_left or hit_internal_right:
+        if _allow_expand:
+            expand_x = max(48, int(round(img_w * 0.14)))
+            new_x1 = max(0, x1 - expand_x) if hit_internal_left else x1
+            new_x2 = min(roi_w, x2 + expand_x) if hit_internal_right else x2
+            if new_x1 < x1 or new_x2 > x2:
+                return _extract_body_box(
+                    image_bgr,
+                    (new_x1, y1, new_x2, y2),
+                    ref_size=ref_size,
+                    _allow_expand=False,
+                )
+        return None
+
     side_w = max(8, int(round((sr - sl) * 0.12)))
     left_v = max_ch[:, sl : sl + side_w].mean(axis=1)
     right_v = max_ch[:, sr - side_w : sr].mean(axis=1)
@@ -1949,9 +1967,17 @@ def _extract_body_box(
     bot_text_counts = all_text_counts[: hard_sb_cap - st]
     bot_nt_bright = all_nt_bright[: hard_sb_cap - st]
     bot_side_nt_min = all_side_nt_min[: hard_sb_cap - st]
-    bot_text_rows = np.flatnonzero((bot_text_counts >= 3) & (bot_nt_bright < 0.10) & (bot_side_nt_min < 0.45))
+    bot_row_bright = row_bright_cov[st:hard_sb_cap]
+    bot_side_bright_min = side_bright_min[st:hard_sb_cap]
+    bot_is_h_border = (bot_row_bright >= 0.72) & (bot_side_bright_min >= 0.45)
+    bot_text_rows = np.flatnonzero(
+        (bot_text_counts >= 3)
+        & (bot_nt_bright < 0.10)
+        & (bot_side_nt_min < 0.45)
+        & (~bot_is_h_border)
+    )
     if bot_text_rows.size > 0:
-        # 先按行内小间隙（<=2px）聚成单行文本簇，丢弃尾部孤立 <=2px 杂线（如紧贴卡角的细噪点）
+        # 先按行内小间隙（<=2px）聚成单行文本簇，丢弃首部顶边框残线与尾部孤立 <=2px 杂线
         row_clusters: list[list[int]] = []
         for off in bot_text_rows:
             off_i = int(off)
@@ -1961,6 +1987,8 @@ def _extract_body_box(
                 row_clusters.append([off_i])
         substantial_clusters = [c for c in row_clusters if (c[-1] - c[0] + 1) >= 4]
         if substantial_clusters:
+            while len(row_clusters) > 1 and (row_clusters[0][-1] - row_clusters[0][0] + 1) <= 2 and row_clusters[0][0] <= 5:
+                row_clusters.pop(0)
             while len(row_clusters) > 1 and (row_clusters[-1][-1] - row_clusters[-1][0] + 1) <= 2:
                 row_clusters.pop()
         filtered_bot_rows = [r_off for c in row_clusters for r_off in c]
@@ -1973,12 +2001,19 @@ def _extract_body_box(
             else:
                 text_groups.append([off_i])
         while len(text_groups) > 1:
+            if (text_groups[-2][-1] - text_groups[-2][0] + 1) < 4:
+                break
             tail = text_groups[-1]
             # 对称检查尾段上下各 ~22px 窗口（覆盖通货图标顶沿或底沿残边紧邻的实心图标主体）
+            # 若尾段下方出现贯穿全宽的卡片底边框线（含左右外沿），则截断向下窗口，防止卡外亮沙地/特效被误判为通货图标块
             pad_win = max(20, int(round(img_h * 0.021)))
             prev_end = text_groups[-2][-1] + 2
             win_s = max(prev_end, tail[0] - pad_win)
             win_e = min(len(bot_nt_bright), tail[-1] + pad_win)
+            for check_off in range(tail[-1] + 2, win_e):
+                if bool(bot_is_h_border[check_off]):
+                    win_e = check_off
+                    break
             tail_text_px = int(np.sum(bot_text_counts[tail[0] : tail[-1] + 1]))
             tail_nt_px = int(np.count_nonzero(non_text_bright[st + win_s : st + win_e, bot_inner_l:bot_inner_r]))
             icon_bright_rows = int(np.count_nonzero(bot_nt_bright[win_s:win_e] >= 0.10))
@@ -2066,7 +2101,7 @@ def _extract_body_box(
         return None
 
     t_cnt = int(np.count_nonzero(body_text_union[st:sb, sl:sr]))
-    dark_slice = max_ch[st:sb, sl:sr] <= 42
+    dark_slice = max_ch[st:sb, sl:sr] <= 48
     bar_slice = health_bar_pix[st:sb, sl:sr]
     dark_ratio = float(np.mean(dark_slice))
     non_bar_cnt = int(np.count_nonzero(~bar_slice))
@@ -2448,7 +2483,7 @@ def fast_screen_has_card_candidate(
     ch, cw = crop.shape[:2]
     b, g, r = cv2.split(crop)
     max_ch = cv2.max(cv2.max(b, g), r)
-    _, dark_u8 = cv2.threshold(max_ch, 38, 255, cv2.THRESH_BINARY_INV)
+    _, dark_u8 = cv2.threshold(max_ch, 44, 255, cv2.THRESH_BINARY_INV)
 
     # 极速文字前景掩膜：纯 uint8 SIMD 差值，无 int16 分配
     br_diff = cv2.subtract(b, r)

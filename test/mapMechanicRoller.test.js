@@ -44,7 +44,10 @@ import {
   mechanicFeedbackBounds
 } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import {
+  MECHANIC_CARD_BUTTON_GAP_DIP,
   MECHANIC_CARD_BUTTON_SIZE,
+  MECHANIC_CARD_CLICK_GUARD_MS,
+  MECHANIC_CARD_MOVE_DEADZONE_DIP,
   MECHANIC_CARD_OVERLAY_STATE_CHANNEL,
   MechanicCardOverlayManager,
   computeCardButtonDipBounds,
@@ -4984,16 +4987,22 @@ test('MechanicCardOverlayManager 4K DPI 坐标换算、死区防抖、双卡稳�
     rarity: 'magic'
   }
 
-  // 1. 4K 150% DPI 缩放精确换算：cardCenterX = (720+270)/1.5 = 660, x = 660 - 60 = 600; bottomY = 975/1.5 = 650, y = 650 + 7 = 657
+  // 1. 4K 150% DPI 缩放精确换算：cardCenterX = (720+270)/1.5 = 660, x = 660 - width/2; bottomY = 975/1.5 = 650, y = 650 + GAP
   const dipBounds = computeCardButtonDipBounds(cardLeft, winBounds4k, screenApi, 'win32')
   assert.deepEqual(dipBounds, {
-    x: 600,
-    y: 657,
+    x: 660 - Math.round(MECHANIC_CARD_BUTTON_SIZE.width / 2),
+    y: 650 + MECHANIC_CARD_BUTTON_GAP_DIP,
     width: MECHANIC_CARD_BUTTON_SIZE.width,
     height: MECHANIC_CARD_BUTTON_SIZE.height
   })
-  assert.equal(shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + 2, y: dipBounds.y + 1 }), false)
-  assert.equal(shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + 3 }), true)
+  assert.equal(
+    shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + MECHANIC_CARD_MOVE_DEADZONE_DIP - 1, y: dipBounds.y + 4 }),
+    false
+  )
+  assert.equal(
+    shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + MECHANIC_CARD_MOVE_DEADZONE_DIP }),
+    true
+  )
 
   // 2. 模拟 BrowserWindow 验证双槽位、死区、零 setIgnoreMouseEvents、运行态隐藏另一卡与点击锚点开洗/停洗
   const createdWindows = []
@@ -5036,7 +5045,8 @@ test('MechanicCardOverlayManager 4K DPI 坐标换算、死区防抖、双卡稳�
   const cardOverlay = new MechanicCardOverlayManager({
     BrowserWindowClass: FakeCardWindow,
     screenApi,
-    platform: 'win32'
+    platform: 'win32',
+    clickGuardMs: 0
   })
   cardOverlay.setEnabled(true)
   cardOverlay.updateDetectedCards({ cards: [cardLeft, cardRight], windowBounds: winBounds4k, foreground: true })
@@ -5223,7 +5233,7 @@ draw_synthetic_4k_card(no_tray_4k, 1020, 560, with_tray=False)
 draw_synthetic_4k_card(no_tray_4k, 2560, 600, with_tray=False)
 assert v.detect_watchable_mechanic_cards(no_tray_4k, max_cards=2) == []
 
-# 5. Watcher 三档与 1 帧漏检抗遮挡 / 连续 2 帧消失隐藏验证
+# 5. Watcher 三档与连续多帧漏检防抖隐藏（默认 5 帧）/ 失焦立即隐藏验证
 events = []
 bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}
 state = {'fg': True, 'cards': single_cards}
@@ -5233,18 +5243,21 @@ watcher = r.MechanicCardWatcher(
     poe2_checker=lambda: (False, ''),
     frame_capturer=lambda rect, grabber=None: np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8),
     card_detector=lambda frame, **kw: list(state['cards']),
+    cursor_getter=lambda: (50, 50),
 )
+assert watcher.miss_hide_threshold == 5
 # 档位 1 -> 检出卡片切档位 2
 wait1 = watcher.step()
 assert wait1 == watcher.track_interval_sec
 assert len(events) == 1 and len(events[-1][1]['cards']) == 1
 tid1 = events[-1][1]['cards'][0]['trackId']
-# 单帧偶发漏检（技能特效遮挡）保持按钮不闪断
+# 连续 4 帧漏检（技能特效遮挡）保持按钮不闪断
 state['cards'] = []
-wait2 = watcher.step()
-assert wait2 == watcher.track_interval_sec
-assert len(watcher.tracks) == 1 and watcher.tracks[0]['trackId'] == tid1
-# 连续第 2 帧漏检立即隐藏并回档位 1
+for _ in range(4):
+    wait_miss = watcher.step()
+    assert wait_miss == watcher.track_interval_sec
+    assert len(watcher.tracks) == 1 and watcher.tracks[0]['trackId'] == tid1
+# 连续第 5 帧漏检立即隐藏并回档位 1
 wait3 = watcher.step()
 assert wait3 == watcher.idle_interval_sec
 assert len(watcher.tracks) == 0 and len(events[-1][1]['cards']) == 0
@@ -5521,7 +5534,8 @@ test('P1-2 & P2-2 & P2-3: 冷启动取消解锁 cardOverlay.rolling、starting �
     BrowserWindowClass: FakeCardWin,
     screenApi,
     platform: 'win32',
-    readyFallbackMs: 0
+    readyFallbackMs: 0,
+    clickGuardMs: 0
   })
   cardOverlay.setEnabled(true)
 
@@ -6098,9 +6112,9 @@ test('自动洗词悬浮按钮回归：win32 hide->showInactive 恢复可点击�
   }
   assert.equal(win.setBoundsCalls.length, callsAfterShow, '4K 175% DPI 尺寸钳制差值不得导致重复 setBounds')
 
-  // 超过 3 DIP 死区时仍正常更新位置（仅更新一次）
+  // 超过 12 DIP 死区时仍正常更新位置（仅更新一次，4K 175% DPI 下 28px = 16 DIP）
   cardOverlay.updateDetectedCards({
-    cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + 20 } }],
+    cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + 28 } }],
     windowBounds: winBounds4k,
     foreground: true
   })
@@ -6124,4 +6138,307 @@ test('自动洗词悬浮按钮回归：win32 hide->showInactive 恢复可点击�
   assert.match(overlaySrc, /showInlineError/)
 
   cardOverlay.close()
+})
+
+test('玩法卡片按钮稳定化：增大尺寸与远离通货槽、鼠标热区冻结位置与显隐、按钮矩形内 260ms 防误触且不拦停机', async () => {
+  assert.deepEqual(MECHANIC_CARD_BUTTON_SIZE, { width: 146, height: 42 })
+  assert.ok(MECHANIC_CARD_BUTTON_GAP_DIP >= 16, '按钮需与通货图标保持明显间距')
+  assert.ok(MECHANIC_CARD_CLICK_GUARD_MS > 0 && MECHANIC_CARD_CLICK_GUARD_MS <= 300, '防误触保护期需 <= 300ms')
+
+  const scaleFactor = 1.75
+  const cursorDip = { x: 10, y: 10 }
+  const screenApi = {
+    getPrimaryDisplay: () => ({
+      bounds: { x: 0, y: 0, width: 2195, height: 1235 },
+      workArea: { x: 0, y: 0, width: 2195, height: 1187 },
+      scaleFactor
+    }),
+    screenToDipRect: (_win, rect) => ({
+      x: Math.round(rect.x / scaleFactor),
+      y: Math.round(rect.y / scaleFactor),
+      width: Math.max(1, Math.round(rect.width / scaleFactor)),
+      height: Math.max(1, Math.round(rect.height / scaleFactor))
+    }),
+    getCursorScreenPoint: () => ({ ...cursorDip })
+  }
+
+  let fakeNow = 20000
+  const createdWindows = []
+  class GuardedCardWindow extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 146, height: options.height ?? 42 }
+      this.visible = Boolean(options.show)
+      this.destroyed = false
+      this.setBoundsCalls = []
+      this.ignoreMouseCalls = []
+      this.sentMessages = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isLoadingMainFrame: () => false,
+        send: (channel, data) => this.sentMessages.push({ channel, data })
+      })
+      createdWindows.push(this)
+    }
+    setTitle(v) { this.title = v }
+    getTitle() { return this.title }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setContentProtection() {}
+    setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args) }
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next }; this.setBoundsCalls.push({ ...next }) }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    close() { this.destroyed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const cardOverlay = new MechanicCardOverlayManager({
+    BrowserWindowClass: GuardedCardWindow,
+    screenApi,
+    platform: 'win32',
+    readyFallbackMs: 0,
+    now: () => fakeNow
+  })
+  cardOverlay.setEnabled(true)
+
+  const winBounds4k = { left: 0, top: 0, right: 3840, bottom: 2160 }
+  const card = {
+    trackId: 88,
+    cardScreenRegion: { left: 1226, top: 582, width: 596, height: 148 },
+    trayScreenRegion: { left: 1166, top: 717, width: 716, height: 212 },
+    currencyBottomScreenY: 829,
+    anchor: { x: 1524, y: 656 },
+    rarity: 'normal'
+  }
+
+  // 1. 4K 175% DPI 按钮位置：居中于卡片，距通货底边至少 MECHANIC_CARD_BUTTON_GAP_DIP (18 DIP)
+  const expectedDip = computeCardButtonDipBounds(card, winBounds4k, screenApi, 'win32')
+  const currencyBottomDip = Math.round(829 / scaleFactor)
+  assert.equal(expectedDip.width, 146)
+  assert.equal(expectedDip.height, 42)
+  assert.ok(expectedDip.y >= currencyBottomDip + MECHANIC_CARD_BUTTON_GAP_DIP, '按钮必须远离通货图标')
+
+  cardOverlay.updateDetectedCards({ cards: [card], windowBounds: winBounds4k, foreground: true })
+  const win = createdWindows[0]
+  cardOverlay.markRendererReady(win.webContents, 0)
+  assert.equal(win.isVisible(), true)
+  assert.equal(win.ignoreMouseCalls.length, 0, '严禁调用 setIgnoreMouseEvents')
+
+  // 2. 按钮刚显示 260ms 内，点击被防误触吸收（不启动洗词，也不弹错误提示）
+  const written = []
+  const feedbackEvents = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    cardOverlay,
+    feedbackOverlay: { showForStatus: p => feedbackEvents.push(p), clearHighlights: () => {} },
+    resolveScriptPath: () => 'fake.py',
+    spawnOperation: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 90123,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: {
+          destroyed: false,
+          write: chunk => {
+            for (const line of String(chunk).split('\n').filter(Boolean)) written.push(JSON.parse(line))
+          }
+        },
+        kill: () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+      })
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return child
+    }
+  })
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+
+  assert.equal(cardOverlay.isSlotClickGuarded(0), true)
+  const guardedRes = await manager.handleCardOverlayClick({ slotIndex: 0 })
+  assert.equal(guardedRes.success, false)
+  assert.equal(guardedRes.guarded, true)
+  assert.equal(guardedRes.cancelled, true)
+  assert.equal(written.some(c => c.cmd === 'roll'), false, '防误触期内不得启动洗词')
+  assert.equal(feedbackEvents.length, 0, '防误触吸收点击不应弹出错误提示')
+
+  // 3. 鼠标靠近按钮或卡片时：即使收到空 cards 或位移更新，均冻结显隐与位置
+  fakeNow += MECHANIC_CARD_CLICK_GUARD_MS + 20
+  assert.equal(cardOverlay.isSlotClickGuarded(0), false)
+  cursorDip.x = expectedDip.x + 70
+  cursorDip.y = expectedDip.y + 18
+  const boundsCallsBeforeFreeze = win.setBoundsCalls.length
+  cardOverlay.updateDetectedCards({ cards: [], windowBounds: winBounds4k, foreground: true })
+  assert.equal(win.isVisible(), true, '鼠标靠近按钮时收到瞬时漏检必须冻结显示不消失')
+  cardOverlay.updateDetectedCards({
+    cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + 120 } }],
+    windowBounds: winBounds4k,
+    foreground: true
+  })
+  assert.equal(win.setBoundsCalls.length, boundsCallsBeforeFreeze, '鼠标靠近按钮时必须冻结位置不跳动')
+
+  // 鼠标离开卡片与按钮后，正常响应大幅移动并重新触发 260ms 防误触保护
+  cursorDip.x = 10
+  cursorDip.y = 10
+  cardOverlay.updateDetectedCards({
+    cards: [{ ...card, cardScreenRegion: { ...card.cardScreenRegion, left: card.cardScreenRegion.left + 120 } }],
+    windowBounds: winBounds4k,
+    foreground: true
+  })
+  assert.equal(win.setBoundsCalls.length, boundsCallsBeforeFreeze + 1, '鼠标离开后大幅位移应正常更新')
+  assert.equal(cardOverlay.isSlotClickGuarded(0), true, '按钮刚发生位置移动后应触发 260ms 防误触保护')
+
+  // 超过 260ms 后点击正常开洗，运行态点击立即停机不受防误触影响
+  fakeNow += MECHANIC_CARD_CLICK_GUARD_MS + 10
+  const startRes = await manager.handleCardOverlayClick({ slotIndex: 0 })
+  assert.equal(startRes.success, true)
+  assert.equal(cardOverlay.isSlotClickGuarded(0), false, '运行态永不拦截停机按钮点击')
+
+  // 游戏失焦即使鼠标停在按钮上也必须立即隐藏
+  cursorDip.x = win.bounds.x + 40
+  cursorDip.y = win.bounds.y + 20
+  cardOverlay.setRollingState({ running: false, autoTriggered: false })
+  cardOverlay.updateDetectedCards({ cards: [], windowBounds: winBounds4k, foreground: false })
+  assert.equal(win.isVisible(), false, '游戏失焦时不得因鼠标冻结残留按钮')
+
+  await manager.cleanup()
+  cardOverlay.close()
+})
+
+test('Python 侧复杂亮沙地单行卡片抗截断/防删正文与 Watcher 位置锁定、双帧确认、鼠标冻结回归', () => {
+  const pyCheck = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 1. 构造 4K 亮沙地 + 蓝色小地图线/技能特效 + 1行蓝字白卡（还原“原始根须 / 由神圣动物守卫”复杂场景）
+sand = np.full((2160, 3840, 3), (72, 118, 152), dtype=np.uint8)
+# 卡片左侧与下方叠加亮蓝小地图轮廓线和沙地高光块（此前会触发半卡截断与 is_tray_tail 误删唯一正文行）
+cv2.polylines(sand, [np.array([[1040, 620], [1130, 520], [1280, 790], [1160, 960]], dtype=np.int32)], False, (235, 165, 115), 5)
+cv2.rectangle(sand, (1240, 735), (1810, 860), (96, 142, 178), -1)
+
+x1, y1, card_w, hdr_h, body_h = 1230, 580, 592, 64, 86
+x2 = x1 + card_w
+by1 = y1 + hdr_h
+by2 = by1 + body_h
+sand[y1:by1, x1:x2] = (54, 54, 58)
+cv2.rectangle(sand, (x1, y1), (x2, y1 + 4), (195, 195, 200), -1)
+cv2.rectangle(sand, (x1, by1 - 4), (x2, by1), (195, 195, 200), -1)
+cv2.rectangle(sand, (x1 + 10, y1 + 10), (x1 + 54, by1 - 10), (165, 165, 170), -1)
+cv2.rectangle(sand, (x2 - 54, y1 + 10), (x2 - 10, by1 - 10), (165, 165, 170), -1)
+cv2.putText(sand, 'PRIMAL ROOTS', (x1 + 165, y1 + 44), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (220, 220, 225), 3, cv2.LINE_AA)
+# 半透明黑底（亮沙地透底后亮度约 34~42）+ 单行蓝字守卫行
+sand[by1:by2, x1:x2] = (34, 34, 38)
+cv2.rectangle(sand, (x1, by2 - 2), (x2, by2), (120, 120, 128), -1)
+cv2.putText(sand, 'Guarded by Sacred Fauna', (x1 + 115, by1 + 54), cv2.FONT_HERSHEY_SIMPLEX, 0.92, (255, 145, 145), 2, cv2.LINE_AA)
+# 单枚点金石通货槽
+orb_x = (x1 + x2) // 2 - 38
+orb_y = by2 + 16
+cv2.rectangle(sand, (orb_x - 10, orb_y - 10), (orb_x + 86, orb_y + 86), (14, 14, 16), -1)
+paste_rgba(sand, icon_map['alchemy'], orb_x, orb_y, 76)
+
+cards_pre = v.detect_watchable_mechanic_cards(sand, use_fast_prefilter=True)
+cards_full = v.detect_watchable_mechanic_cards(sand, use_fast_prefilter=False)
+assert len(cards_pre) == 1 and len(cards_full) == 1, (cards_pre, cards_full)
+assert abs(cards_pre[0]['cardRegion']['width'] - card_w) <= 32, f'不得截断半卡: {cards_pre[0]}'
+assert abs(cards_pre[0]['center']['x'] - cards_full[0]['center']['x']) <= 18, (cards_pre[0], cards_full[0])
+
+# 叠加 +6 亮度漂移（模拟技能光晕透底）仍稳定检出
+sand_bright = np.clip(sand.astype(np.int16) + 6, 0, 255).astype(np.uint8)
+cards_bright = v.detect_watchable_mechanic_cards(sand_bright, use_fast_prefilter=True)
+assert len(cards_bright) == 1, cards_bright
+
+# 2. MechanicCardWatcher：小幅漂移锁定、单帧异常跳变拦截、双帧确认才移动、鼠标热区冻结显隐与位置
+bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}
+base_card = cards_pre[0]
+def shift_card(c, dx, dy=0):
+    return {
+        **c,
+        'cardRegion': {**c['cardRegion'], 'x': c['cardRegion']['x'] + dx, 'y': c['cardRegion']['y'] + dy},
+        'trayRegion': {**c['trayRegion'], 'x': c['trayRegion']['x'] + dx, 'y': c['trayRegion']['y'] + dy},
+        'center': {'x': c['center']['x'] + dx, 'y': c['center']['y'] + dy},
+        'currencyBottomY': c['currencyBottomY'] + dy,
+    }
+
+events = []
+cursor_state = {'pos': (80, 80)}
+det_state = {'cards': [base_card]}
+watcher = r.MechanicCardWatcher(
+    emit_fn=lambda ev, **kw: events.append((ev, kw)),
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    frame_capturer=lambda rect, grabber=None: np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8),
+    card_detector=lambda frame, **kw: list(det_state['cards']),
+    cursor_getter=lambda: cursor_state['pos'],
+)
+watcher.step()
+assert len(events) == 1
+orig_anchor_x = events[-1][1]['cards'][0]['anchor']['x']
+
+# 2a. 小幅 14px 漂移（4K 下小于 24px 死区）-> 位置锁定，不发新 IPC
+det_state['cards'] = [shift_card(base_card, 14, 6)]
+watcher.step()
+assert len(events) == 1 and watcher.tracks[0]['card']['center']['x'] == base_card['center']['x']
+
+# 2b. 单帧 90px 异常跳变后下一帧恢复 -> 不移动按钮
+det_state['cards'] = [shift_card(base_card, 90, 0)]
+watcher.step()
+assert len(events) == 1 and watcher.tracks[0]['card']['center']['x'] == base_card['center']['x']
+det_state['cards'] = [base_card]
+watcher.step()
+assert len(events) == 1
+
+# 2c. 连续 2 帧一致大幅移动（真实镜头移动）-> 第 2 帧确认并更新
+moved_card = shift_card(base_card, 110, 0)
+det_state['cards'] = [moved_card]
+watcher.step()
+assert len(events) == 1
+watcher.step()
+assert len(events) == 2 and events[-1][1]['cards'][0]['anchor']['x'] == orig_anchor_x + 110
+
+# 2d. 鼠标移到卡片/通货槽/按钮附近 -> 冻结显示与位置（连续 8 帧漏检不隐藏、位移不跳动）
+cursor_state['pos'] = (moved_card['center']['x'], moved_card['currencyBottomY'] + 45)
+det_state['cards'] = []
+for _ in range(8):
+    watcher.step()
+assert len(watcher.tracks) == 1 and len(events) == 2, '鼠标热区内漏检不得隐藏按钮'
+det_state['cards'] = [shift_card(moved_card, 140, 0)]
+watcher.step()
+watcher.step()
+assert len(events) == 2 and watcher.tracks[0]['card']['center']['x'] == moved_card['center']['x'], '鼠标热区内不得移动按钮'
+
+# 2e. 鼠标移开且卡片确实消失 -> 连续 5 帧漏检后正常隐藏
+cursor_state['pos'] = (80, 80)
+det_state['cards'] = []
+for _ in range(4):
+    watcher.step()
+assert len(watcher.tracks) == 1
+watcher.step()
+assert len(watcher.tracks) == 0 and events[-1][1]['cards'] == []
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 30000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
 })

@@ -545,6 +545,10 @@ export class MapMechanicRollerManager {
       this._notifyFeedbackOverlay({ event: 'error', status: 'idle', error, stopCode: 'start_failed' })
       return { success: false, error }
     }
+    // 按钮刚显示或刚发生位置切换后的短时防误触保护（仅作用于按钮自身浮窗矩形，运行态停机永不拦截）
+    if (this.cardOverlay?.isSlotClickGuarded?.(slotIndex)) {
+      return { success: false, cancelled: true, guarded: true }
+    }
     const target = this.cardOverlay?.getSlotActionTarget?.(slotIndex) || null
     const liveEmergencyShortcut = this._resolveFeedbackEmergencyShortcut()
       || this.runtimeConfig.emergencyStopShortcut

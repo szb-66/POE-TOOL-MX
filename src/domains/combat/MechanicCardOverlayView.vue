@@ -1,5 +1,11 @@
 <template>
-  <div class="card-button-stage" :class="{ 'is-preview-demo': isPreviewMode }">
+  <div
+    class="card-button-stage"
+    :class="{ 'is-preview-demo': isPreviewMode }"
+    @pointerdown.stop.prevent
+    @pointerup.stop.prevent
+    @click.stop.prevent
+  >
     <div v-if="isPreviewMode" class="preview-mock-card" aria-hidden="true">
       <div class="preview-mock-header">原始根须</div>
       <div class="preview-mock-body">
@@ -85,6 +91,8 @@ let disposeStateListener = null
 let clearErrorTimer = null
 let lastPointerDownAt = 0
 let lastTriggerAt = 0
+let lastGuardRevision = 0
+let localClickGuardUntil = 0
 
 const isRunning = computed(() => overlayState.value.mode === 'running')
 const buttonVisible = computed(() => isPreviewMode.value || Boolean(overlayState.value.visible))
@@ -148,18 +156,25 @@ function extractResultError(result) {
 
 function applyIncomingState(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return
+  const nextGuardRev = Number(snapshot.guardRevision || 0)
+  const guardMs = Math.max(0, Math.min(300, Number(snapshot.clickGuardMs || 0)))
+  if (snapshot.mode === 'running') {
+    localClickGuardUntil = 0
+    clearInlineError()
+  } else if (nextGuardRev > lastGuardRevision && guardMs > 0) {
+    lastGuardRevision = nextGuardRev
+    localClickGuardUntil = Date.now() + guardMs
+  }
   overlayState.value = {
     ...overlayState.value,
     ...snapshot
-  }
-  if (snapshot.mode === 'running') {
-    clearInlineError()
   }
   clicking.value = false
 }
 
 async function triggerAction() {
   const now = Date.now()
+  if (!isPreviewMode.value && !isRunning.value && now < localClickGuardUntil) return
   if (clicking.value || (now - lastTriggerAt) < 160) return
   lastTriggerAt = now
   if (isPreviewMode.value) {
@@ -328,23 +343,23 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  width: 114px;
-  height: 30px;
-  padding: 0 10px;
+  gap: 6px;
+  width: 140px;
+  height: 38px;
+  padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(208, 171, 107, 0.78);
-  background: linear-gradient(180deg, rgba(38, 31, 22, 0.95) 0%, rgba(19, 16, 13, 0.97) 100%);
+  border: 1px solid rgba(208, 171, 107, 0.82);
+  background: linear-gradient(180deg, rgba(38, 31, 22, 0.96) 0%, rgba(19, 16, 13, 0.98) 100%);
   color: #f4e2bc;
   box-shadow:
-    0 3px 10px rgba(0, 0, 0, 0.62),
-    inset 0 1px 0 rgba(255, 234, 190, 0.24),
+    0 3px 10px rgba(0, 0, 0, 0.64),
+    inset 0 1px 0 rgba(255, 234, 190, 0.26),
     inset 0 -1px 0 rgba(0, 0, 0, 0.45);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
   line-height: 1;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.25px;
   white-space: nowrap;
   cursor: pointer;
   outline: none;
@@ -402,14 +417,14 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   color: #e9c479;
 }
 
 .mechanic-pill-btn.is-running .btn-icon {
-  width: 11px;
-  height: 11px;
+  width: 13px;
+  height: 13px;
   color: #ff7e6d;
 }
 

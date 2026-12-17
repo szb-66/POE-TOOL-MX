@@ -1,10 +1,10 @@
 /**
  * 文件职责：在检出有效通货托盘的地图玩法常驻卡片下方渲染极简暗金洗词胶囊悬浮窗（最多同时管理 2 个独立 slot）。
  * 性能与安全红线：
- * - 窗口仅包裹按钮自身尺寸（120×34 DIP），focusable: false，显示只用 showInactive()，绝不抢夺游戏前台焦点；
+ * - 窗口仅包裹按钮自身尺寸（146×42 DIP），focusable: false，显示只用 showInactive()，绝不抢夺游戏前台焦点；
  * - 严禁调用 setIgnoreMouseEvents(..., { forward: true })，杜绝 Windows WH_MOUSE_LL 全局鼠标钩子卡顿；
  * - 注册专属 WINDOW_TITLES 并配合 createOverlayWindowOptions + lockWindowTitle，确保 OBS 窗口采集隔离兼容；
- * - 坐标更新带 >= 3 DIP 位移死区防抖，按稳定 trackId 复用 slot 避免同屏双卡闪烁互换。
+ * - 坐标更新带 >= 12 DIP 位移死区防抖、鼠标热区冻结与仅限按钮矩形内的短时防误触保护，按稳定 trackId 复用 slot。
  */
 
 import { physicalRectangleToDipBounds } from '../window/coordinates.js'
@@ -17,13 +17,16 @@ import {
   lockWindowTitle
 } from '../window/createAppWindow.js'
 
-export const MECHANIC_CARD_BUTTON_SIZE = Object.freeze({ width: 120, height: 34 })
+export const MECHANIC_CARD_BUTTON_SIZE = Object.freeze({ width: 146, height: 42 })
 export const MECHANIC_CARD_OVERLAY_MAX_SLOTS = 2
-export const MECHANIC_CARD_BUTTON_GAP_DIP = 7
-export const MECHANIC_CARD_MOVE_DEADZONE_DIP = 3
+export const MECHANIC_CARD_BUTTON_GAP_DIP = 28
+export const MECHANIC_CARD_MOVE_DEADZONE_DIP = 12
 export const MECHANIC_CARD_VIEWPORT_PADDING_DIP = 6
 export const MECHANIC_CARD_READY_FALLBACK_MS = 1500
 export const MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS = 2000
+export const MECHANIC_CARD_CLICK_GUARD_MS = 260
+export const MECHANIC_CARD_CURSOR_BUTTON_PAD_DIP = 28
+export const MECHANIC_CARD_CURSOR_CARD_PAD_DIP = 36
 
 export const MECHANIC_CARD_OVERLAY_STATE_CHANNEL = 'combat-mechanic-card-overlay-state'
 export const MECHANIC_CARD_OVERLAY_READY_CHANNEL = 'combat-mechanic-card-overlay-ready'
@@ -135,27 +138,28 @@ export function computeCardButtonDipBounds(
   x = clampX(x)
   const clampedY = clampY(y)
 
-  // 通货托盘点击保护区：卡片贴近屏幕底部时，严禁被底边钳制上推回通货槽区域导致运行中误点“停止”自停
+  // 通货托盘点击保护区：卡片贴近屏幕底部时，严禁被底边钳制上推回通货槽区域导致误点游戏或运行中误点“停止”自停
   const avoidTop = trayDip
     ? Math.min(trayDip.y, bottomAnchorDipY - 24)
     : (cardDip.y + cardDip.height)
   const avoidBottom = Math.max(avoidTop + 1, trayDip ? Math.max(trayDip.y + trayDip.height, bottomAnchorDipY) : bottomAnchorDipY)
   const avoidLeft = trayDip ? trayDip.x : cardDip.x
   const avoidRight = trayDip ? (trayDip.x + trayDip.width) : (cardDip.x + cardDip.width)
+  const trayClearanceDip = 8
 
   const overlapsTray = (bx, by) => (
     bx < avoidRight
     && bx + width > avoidLeft
-    && by < avoidBottom + 2
+    && by < avoidBottom + trayClearanceDip
     && by + height > avoidTop
   )
 
-  if (hasViewportY && clampedY < bottomAnchorDipY + 2 && overlapsTray(x, clampedY)) {
+  if (hasViewportY && clampedY < bottomAnchorDipY + trayClearanceDip && overlapsTray(x, clampedY)) {
     const sideY = clampY(Math.round(avoidTop + Math.max(0, (avoidBottom - avoidTop - height) / 2)))
     const rightX = Math.round(avoidRight + MECHANIC_CARD_BUTTON_GAP_DIP)
     const leftX = Math.round(avoidLeft - width - MECHANIC_CARD_BUTTON_GAP_DIP)
     const topX = clampX(Math.round(cardDip.x + (cardDip.width - width) / 2))
-    const topY = Math.round(cardDip.y - height - 6)
+    const topY = Math.round(cardDip.y - height - MECHANIC_CARD_BUTTON_GAP_DIP)
 
     if ((!hasViewportX || rightX <= maxX) && !overlapsTray(rightX, sideY)) {
       x = rightX
@@ -205,6 +209,7 @@ export class MechanicCardOverlayManager {
     moveDeadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP,
     readyFallbackMs = MECHANIC_CARD_READY_FALLBACK_MS,
     transientTargetTtlMs = MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS,
+    clickGuardMs = MECHANIC_CARD_CLICK_GUARD_MS,
     now = () => Date.now()
   } = {}) {
     this.BrowserWindowClass = BrowserWindowClass
@@ -220,6 +225,7 @@ export class MechanicCardOverlayManager {
     this.moveDeadzoneDip = Math.max(1, Number(moveDeadzoneDip) || MECHANIC_CARD_MOVE_DEADZONE_DIP)
     this.readyFallbackMs = Math.max(0, Number(readyFallbackMs ?? MECHANIC_CARD_READY_FALLBACK_MS) || 0)
     this.transientTargetTtlMs = Math.max(0, Number(transientTargetTtlMs ?? MECHANIC_CARD_TRANSIENT_TARGET_TTL_MS) || 0)
+    this.clickGuardMs = Math.max(0, Math.min(300, Number(clickGuardMs ?? MECHANIC_CARD_CLICK_GUARD_MS) || 0))
     this.now = typeof now === 'function' ? now : () => Date.now()
 
     this.enabled = false
@@ -241,8 +247,62 @@ export class MechanicCardOverlayManager {
       lastTrackId: null,
       lastCard: null,
       lastCardAt: 0,
+      clickGuardUntil: 0,
+      guardRevision: 0,
       snapshot: null
     }))
+  }
+
+  _getCursorDipPoint() {
+    if (typeof this.screenApi?.getCursorScreenPoint !== 'function') return null
+    try {
+      const point = this.screenApi.getCursorScreenPoint()
+      const x = finiteNumber(point?.x)
+      const y = finiteNumber(point?.y)
+      if (x === null || y === null) return null
+      return { x, y }
+    } catch {
+      return null
+    }
+  }
+
+  _isCursorNearSlot(slot, cursorDip) {
+    if (!slot || !slot.visible || !cursorDip) return false
+    const { x: cx, y: cy } = cursorDip
+    const b = slot.appliedBounds || slot.bounds
+    if (b) {
+      const pad = MECHANIC_CARD_CURSOR_BUTTON_PAD_DIP
+      if (cx >= b.x - pad && cx <= b.x + b.width + pad && cy >= b.y - pad && cy <= b.y + b.height + pad) {
+        return true
+      }
+    }
+    const card = slot.card
+    if (!card) return false
+    const cardDip = toDipRect(card.cardScreenRegion, this.screenApi, this.platform)
+    const trayDip = toDipRect(card.trayScreenRegion, this.screenApi, this.platform)
+    if (!cardDip && !trayDip) return false
+    const left = Math.min(cardDip ? cardDip.x : Infinity, trayDip ? trayDip.x : Infinity)
+    const top = Math.min(cardDip ? cardDip.y : Infinity, trayDip ? trayDip.y : Infinity)
+    const right = Math.max(
+      cardDip ? (cardDip.x + cardDip.width) : -Infinity,
+      trayDip ? (trayDip.x + trayDip.width) : -Infinity
+    )
+    let bottom = Math.max(
+      cardDip ? (cardDip.y + cardDip.height) : -Infinity,
+      trayDip ? (trayDip.y + trayDip.height) : -Infinity
+    )
+    if (b) {
+      bottom = Math.max(bottom, b.y + b.height)
+    }
+    const pad = MECHANIC_CARD_CURSOR_CARD_PAD_DIP
+    return cx >= left - pad && cx <= right + pad && cy >= top - pad && cy <= bottom + pad
+  }
+
+  isSlotClickGuarded(slotIndex) {
+    if (this.rolling) return false
+    const slot = Number.isInteger(slotIndex) ? this.slots[slotIndex] : this.slots[0]
+    if (!slot || this.clickGuardMs <= 0) return false
+    return this.now() < Number(slot.clickGuardUntil || 0)
   }
 
   _clearReadyFallbackTimer(slot) {
@@ -339,6 +399,9 @@ export class MechanicCardOverlayManager {
     if (!slot.rendererReady || win.webContents.isLoadingMainFrame?.()) return false
     const wasVisible = Boolean(win.isVisible())
     if (!wasVisible) {
+      if (slot.snapshot.mode === 'idle' && this.clickGuardMs > 0) {
+        slot.clickGuardUntil = Math.max(slot.clickGuardUntil, this.now() + this.clickGuardMs)
+      }
       if (this.platform === 'win32' && slot.bounds) {
         // Electron/Chromium 在 Windows 上对 focusable:false 窗口执行 hide()->showInactive() 后，
         // 子窗口 Chrome_RenderWidgetHostHWND 会保持隐藏，导致点击落在 Chrome_WidgetWin_1 上触发
@@ -373,6 +436,9 @@ export class MechanicCardOverlayManager {
       if (shouldResizeOrMove) {
         win.setBounds(slot.bounds, false)
         slot.appliedBounds = { ...slot.bounds }
+        if (slot.snapshot.mode === 'idle' && this.clickGuardMs > 0) {
+          slot.clickGuardUntil = Math.max(slot.clickGuardUntil, this.now() + this.clickGuardMs)
+        }
       }
     }
     win.webContents.send(MECHANIC_CARD_OVERLAY_STATE_CHANNEL, structuredClone(slot.snapshot))
@@ -383,6 +449,7 @@ export class MechanicCardOverlayManager {
     if (!slot) return
     slot.visible = false
     slot.snapshot = null
+    slot.clickGuardUntil = 0
     if (clearCard) {
       slot.trackId = null
       slot.card = null
@@ -397,11 +464,18 @@ export class MechanicCardOverlayManager {
     }
   }
 
-  _showSlot(slot, { bounds, snapshot, card, trackId }) {
+  _showSlot(slot, { bounds, snapshot, card, trackId, freezeBounds = false }) {
     if (!slot || !bounds || !snapshot) return false
-    const shouldMove = !slot.visible || shouldUpdateOverlayBounds(slot.bounds, bounds, this.moveDeadzoneDip)
+    const wasVisible = slot.visible
+    const shouldMove = !freezeBounds && (!wasVisible || shouldUpdateOverlayBounds(slot.bounds, bounds, this.moveDeadzoneDip))
     if (shouldMove) {
       slot.bounds = { ...bounds }
+    }
+    if (snapshot.mode === 'idle' && this.clickGuardMs > 0 && (!wasVisible || shouldMove)) {
+      slot.clickGuardUntil = this.now() + this.clickGuardMs
+      slot.guardRevision += 1
+    } else if (snapshot.mode === 'running') {
+      slot.clickGuardUntil = 0
     }
     slot.visible = true
     if (card !== undefined) {
@@ -417,7 +491,13 @@ export class MechanicCardOverlayManager {
         slot.lastTrackId = trackId
       }
     }
-    slot.snapshot = { ...snapshot, slotIndex: slot.slotIndex, visible: true }
+    slot.snapshot = {
+      ...snapshot,
+      slotIndex: slot.slotIndex,
+      visible: true,
+      clickGuardMs: snapshot.mode === 'idle' ? this.clickGuardMs : 0,
+      guardRevision: slot.guardRevision
+    }
     this._ensureSlotWindow(slot.slotIndex)
     return this._flushSlot(slot)
   }
@@ -466,9 +546,15 @@ export class MechanicCardOverlayManager {
       this.hideAll({ clearCards: true, preserveRecentCard: false })
       return
     }
+    const cursorDip = this._getCursorDipPoint()
     if (!Array.isArray(cards) || cards.length === 0) {
-      // 游戏仍在前台时，监控可能因悬停通货 Tooltip 遮挡短暂漏检；保留短暂点击锚点缓存，防止在途点击落空。
-      this.hideAll({ clearCards: true, preserveRecentCard: true })
+      // 游戏仍在前台时，若鼠标正靠近某槽位按钮或卡片区域则冻结其显示与位置；其余槽位隐藏并保留短暂点击锚点缓存。
+      for (const slot of this.slots) {
+        if (this._isCursorNearSlot(slot, cursorDip)) {
+          continue
+        }
+        this._hideSlot(slot, { clearCard: true, preserveRecentCard: true })
+      }
       return
     }
 
@@ -490,33 +576,38 @@ export class MechanicCardOverlayManager {
       }
     }
 
-    // 2. 其余新卡按序分配空闲 slot
+    // 2. 其余新卡优先分配未被鼠标冻结的空闲 slot
     for (const card of unassignedCards) {
-      const freeSlot = this.slots.find(slot => !assignments.has(slot.slotIndex))
+      const freeSlot = this.slots.find(slot => !assignments.has(slot.slotIndex) && !this._isCursorNearSlot(slot, cursorDip))
+        || this.slots.find(slot => !assignments.has(slot.slotIndex))
       if (!freeSlot) break
       assignments.set(freeSlot.slotIndex, card)
     }
 
     for (const slot of this.slots) {
       const card = assignments.get(slot.slotIndex)
+      const cursorFrozen = this._isCursorNearSlot(slot, cursorDip)
       if (!card) {
+        if (cursorFrozen) continue
         this._hideSlot(slot, { clearCard: true, preserveRecentCard: true })
         continue
       }
       const dipBounds = computeCardButtonDipBounds(card, effectiveBounds, this.screenApi, this.platform, this.buttonSize)
       if (!dipBounds) {
+        if (cursorFrozen) continue
         this._hideSlot(slot, { clearCard: true, preserveRecentCard: true })
         continue
       }
       this._showSlot(slot, {
-        bounds: dipBounds,
-        card: structuredClone(card),
-        trackId: card.trackId ?? null,
+        bounds: cursorFrozen && slot.bounds ? slot.bounds : dipBounds,
+        card: cursorFrozen && slot.card ? slot.card : structuredClone(card),
+        trackId: cursorFrozen && slot.trackId !== null ? slot.trackId : (card.trackId ?? null),
+        freezeBounds: cursorFrozen,
         snapshot: {
           mode: 'idle',
           operations: 0,
-          trackId: card.trackId ?? null,
-          rarity: card.rarity || 'normal'
+          trackId: cursorFrozen && slot.trackId !== null ? slot.trackId : (card.trackId ?? null),
+          rarity: card.rarity || slot.card?.rarity || 'normal'
         }
       })
     }
@@ -698,6 +789,8 @@ export class MechanicCardOverlayManager {
       slot.lastTrackId = null
       slot.lastCard = null
       slot.lastCardAt = 0
+      slot.clickGuardUntil = 0
+      slot.guardRevision = 0
       slot.rendererReady = false
       const win = slot.window
       slot.window = null
