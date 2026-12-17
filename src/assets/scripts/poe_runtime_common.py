@@ -758,22 +758,266 @@ class ParentWatchdog:
         self._stopped.set()
 
 
-# --- 安全 mss 截图上下文封装 ---
+# --- 安全纯 SRCCOPY 截屏上下文封装（禁用 CAPTUREBLT，消除 Windows DWM 硬件光标闪动） ---
+
+WIN32_SRCCOPY = 0x00CC0020
+_DIB_RGB_COLORS = 0
+
+
+class _GdiBitmapInfoHeader(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _GdiBitmapInfo(ctypes.Structure):
+    _fields_ = [
+        ("bmiHeader", _GdiBitmapInfoHeader),
+        ("bmiColors", wintypes.DWORD * 3),
+    ]
+
+
+class GdiScreenShot:
+    """兼容 mss ScreenShot 接口（.bgra/.width/.height 与 numpy.array(shot)）的截图对象。"""
+
+    __slots__ = ("bgra", "left", "top", "width", "height")
+
+    def __init__(self, bgra, left, top, width, height):
+        self.bgra = bgra
+        self.left = int(left)
+        self.top = int(top)
+        self.width = int(width)
+        self.height = int(height)
+
+    @property
+    def size(self):
+        return (self.width, self.height)
+
+    def __array__(self, dtype=None, copy=None):
+        import numpy as np
+        arr = np.frombuffer(self.bgra, dtype=np.uint8).reshape(self.height, self.width, 4)
+        if dtype is not None:
+            return arr.astype(dtype, copy=True if copy is None else bool(copy))
+        return arr.copy() if copy else arr
+
+
+class Win32SrcCopyCapturer:
+    """Windows 纯 SRCCOPY（不含 CAPTUREBLT）GDI 截屏器。
+
+    - 仅使用 SRCCOPY (0x00CC0020)，避免 mss 默认 SRCCOPY|CAPTUREBLT 反复干预 DWM 光标层导致游戏鼠标闪动；
+    - 复用屏幕 DC 与按尺寸缓存的 top-down 32bpp DIBSection，退出或重建时严格归还 GDI 句柄。
+    """
+
+    ROP = WIN32_SRCCOPY
+
+    def __init__(self, *, user32=None, gdi32=None):
+        if sys.platform != "win32" and (user32 is None or gdi32 is None):
+            raise RuntimeError("Win32SrcCopyCapturer 仅支持 Windows")
+        self._user32 = user32 or ctypes.WinDLL("user32", use_last_error=True)
+        self._gdi32 = gdi32 or ctypes.WinDLL("gdi32", use_last_error=True)
+        if user32 is None and gdi32 is None:
+            self._configure_signatures()
+        self._srcdc = None
+        self._memdc = None
+        self._dib = None
+        self._old_obj = None
+        self._dib_bits = None
+        self._dib_array = None
+        self._region_size = None
+        self._bmi = _GdiBitmapInfo()
+        self._bmi.bmiHeader.biSize = ctypes.sizeof(_GdiBitmapInfoHeader)
+        self._bmi.bmiHeader.biPlanes = 1
+        self._bmi.bmiHeader.biBitCount = 32
+        self._bmi.bmiHeader.biCompression = 0
+
+    def _configure_signatures(self):
+        u = self._user32
+        g = self._gdi32
+        u.GetDC.argtypes = [wintypes.HWND]
+        u.GetDC.restype = wintypes.HDC
+        u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u.ReleaseDC.restype = ctypes.c_int
+        g.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        g.CreateCompatibleDC.restype = wintypes.HDC
+        g.DeleteDC.argtypes = [wintypes.HDC]
+        g.DeleteDC.restype = wintypes.BOOL
+        g.CreateDIBSection.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(_GdiBitmapInfo),
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p),
+            wintypes.HANDLE,
+            wintypes.DWORD,
+        ]
+        g.CreateDIBSection.restype = wintypes.HBITMAP
+        g.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        g.SelectObject.restype = wintypes.HGDIOBJ
+        g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        g.DeleteObject.restype = wintypes.BOOL
+        g.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]
+        g.BitBlt.restype = wintypes.BOOL
+        g.GdiFlush.argtypes = []
+        g.GdiFlush.restype = wintypes.BOOL
+
+    def _ensure_dc(self):
+        if self._srcdc and self._memdc:
+            return
+        self.close()
+        srcdc = self._user32.GetDC(0)
+        if not srcdc:
+            raise OSError("GetDC(0) 失败")
+        memdc = self._gdi32.CreateCompatibleDC(srcdc)
+        if not memdc:
+            self._user32.ReleaseDC(0, srcdc)
+            raise OSError("CreateCompatibleDC 失败")
+        self._srcdc = srcdc
+        self._memdc = memdc
+
+    def _release_dib(self):
+        if self._memdc and self._old_obj:
+            try:
+                self._gdi32.SelectObject(self._memdc, self._old_obj)
+            except Exception:
+                pass
+            self._old_obj = None
+        if self._dib:
+            try:
+                self._gdi32.DeleteObject(self._dib)
+            except Exception:
+                pass
+            self._dib = None
+        self._dib_bits = None
+        self._dib_array = None
+        self._region_size = None
+
+    def _ensure_dib(self, width, height):
+        if self._region_size == (width, height) and self._dib and self._dib_array is not None:
+            return
+        self._release_dib()
+        self._bmi.bmiHeader.biWidth = int(width)
+        self._bmi.bmiHeader.biHeight = -int(height)
+        bits = ctypes.c_void_p()
+        dib = self._gdi32.CreateDIBSection(
+            self._memdc,
+            ctypes.byref(self._bmi),
+            _DIB_RGB_COLORS,
+            ctypes.byref(bits),
+            None,
+            0,
+        )
+        if not dib or not bits.value:
+            if dib:
+                try:
+                    self._gdi32.DeleteObject(dib)
+                except Exception:
+                    pass
+            raise OSError(f"CreateDIBSection({width}x{height}) 失败")
+        old_obj = self._gdi32.SelectObject(self._memdc, dib)
+        if not old_obj:
+            try:
+                self._gdi32.DeleteObject(dib)
+            except Exception:
+                pass
+            raise OSError("SelectObject 失败")
+        size = int(width) * int(height) * 4
+        array_type = ctypes.c_char * size
+        self._dib = dib
+        self._old_obj = old_obj
+        self._dib_bits = bits
+        self._dib_array = ctypes.cast(bits, ctypes.POINTER(array_type)).contents
+        self._region_size = (width, height)
+
+    def grab(self, rect):
+        if not isinstance(rect, dict):
+            raise TypeError("rect 必须为字典")
+        left = int(rect.get("left", 0))
+        top = int(rect.get("top", 0))
+        if "width" in rect and "height" in rect:
+            width = int(rect["width"])
+            height = int(rect["height"])
+        else:
+            width = int(rect.get("right", 0)) - left
+            height = int(rect.get("bottom", 0)) - top
+        if width <= 0 or height <= 0:
+            raise ValueError(f"无效截屏区域: {width}x{height}")
+
+        for attempt in range(2):
+            self._ensure_dc()
+            self._ensure_dib(width, height)
+            ok = self._gdi32.BitBlt(
+                self._memdc, 0, 0, width, height,
+                self._srcdc, left, top, self.ROP,
+            )
+            if ok:
+                self._gdi32.GdiFlush()
+                return GdiScreenShot(bytearray(self._dib_array), left, top, width, height)
+            self.close()
+            if attempt == 1:
+                raise OSError(f"BitBlt(SRCCOPY) 失败: ({left},{top},{width}x{height})")
+        raise OSError("BitBlt(SRCCOPY) 失败")
+
+    def close(self):
+        self._release_dib()
+        if self._memdc:
+            try:
+                self._gdi32.DeleteDC(self._memdc)
+            except Exception:
+                pass
+            self._memdc = None
+        if self._srcdc:
+            try:
+                self._user32.ReleaseDC(0, self._srcdc)
+            except Exception:
+                pass
+            self._srcdc = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def create_screen_capturer():
+    """创建平台默认截屏器：Windows 下使用纯 SRCCOPY GDI 截屏器避免光标闪烁，其他平台回退 mss。"""
+    if sys.platform == "win32":
+        return Win32SrcCopyCapturer()
+    import mss
+    return mss.mss()
 
 
 @contextmanager
 def mss_capture_context(grabber=None):
-    """安全管理 mss.mss() 生命周期，确保退出时释放 GDI 句柄。"""
+    """安全管理截屏器生命周期，Windows 默认走纯 SRCCOPY GDI 截屏并确保退出时释放 GDI 句柄。"""
     if grabber is not None:
         yield grabber
         return
-    import mss
-    with mss.mss() as source:
+    with create_screen_capturer() as source:
         yield source
 
 
 def capture_region_bgr(rect, grabber=None):
-    """截取指定区域并返回连续 BGR numpy 数组，未传 grabber 时自动 with mss.mss() 释放句柄。"""
+    """截取指定区域并返回连续 BGR numpy 数组，未传 grabber 时自动释放 GDI 句柄。"""
     import numpy as np
     with mss_capture_context(grabber) as source:
         shot = source.grab(rect)

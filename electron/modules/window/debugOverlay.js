@@ -42,7 +42,8 @@ export function createDebugOverlayController({
     installExternalLinkPolicy(debugWindow.webContents, () => {})
     debugWindow.setAlwaysOnTop(true, 'screen-saver')
     loadAppRoute(debugWindow, { hash: '/debug-overlay' })
-    debugWindow.setIgnoreMouseEvents(true, { forward: true })
+    // 纯展示调试浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子。
+    debugWindow.setIgnoreMouseEvents(true, { forward: false })
 
     debugWindow.on('closed', () => {
       debugWindow = null

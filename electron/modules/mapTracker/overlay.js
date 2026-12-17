@@ -37,7 +37,16 @@ export class MapTrackerOverlayManager {
   }
   shouldShow() { return shouldShowMapTrackerOverlay(this.snapshot) }
   send() { if (this.loaded && this.window && !this.window.isDestroyed()) this.window.webContents.send('map-tracker:snapshot', this.snapshot) }
-  update(snapshot) { this.snapshot = structuredClone(snapshot); this.send(); if (this.shouldShow()) this.ensureWindow().showInactive(); else this.window?.hide() }
+  update(snapshot) {
+    this.snapshot = structuredClone(snapshot)
+    this.send()
+    if (this.shouldShow()) {
+      const win = this.ensureWindow()
+      if (!win.isVisible()) win.showInactive()
+    } else {
+      this.window?.hide()
+    }
+  }
   async control(action) {
     if (action === 'show') this.update(this.service.snapshot())
     else if (action === 'hide') this.window?.hide()

@@ -21,8 +21,10 @@ import unicodedata
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from poe_runtime_common import (  # noqa: E402
+    create_screen_capturer,
     is_excluded_poe2_process_name,
     is_excluded_poe2_window_title,
+    mss_capture_context,
     normalized_copied_item_name,
 )
 
@@ -1025,7 +1027,7 @@ class InterfaceMatcher:
 
     def _get_screen(self):
         if self._sct is None:
-            self._sct = mss.MSS()
+            self._sct = create_screen_capturer()
         return self._sct
 
     def _capture(self, region):
@@ -2455,7 +2457,7 @@ def _capture_inventory_grid(start_x, start_y, slot_width, slot_height):
     capture_height = int(round(slot_height * 5))
     if capture_width <= 0 or capture_height <= 0:
         raise RuntimeError("inventory-capture-invalid")
-    with mss.MSS() as screen:
+    with mss_capture_context() as screen:
         shot = screen.grab({
             "left": left, "top": top,
             "width": capture_width, "height": capture_height

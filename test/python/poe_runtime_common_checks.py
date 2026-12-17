@@ -260,12 +260,132 @@ def test_sanctum_calibration_webp():
         assert expected in keys, f"missing expected calibration key {expected}, got {sorted(keys)}"
 
 
+def test_win32_srccopy_capturer_excludes_captureblt_and_releases_handles():
+    import numpy as np
+
+    assert common.WIN32_SRCCOPY == 0x00CC0020
+    assert common.Win32SrcCopyCapturer.ROP == 0x00CC0020
+    assert (common.Win32SrcCopyCapturer.ROP & 0x40000000) == 0, "不得包含 CAPTUREBLT"
+
+    events = []
+    buffers = []
+    state = {
+        "next_dib": 100,
+        "fail_once": False,
+        "bitblt_rops": [],
+        "current_buf": None,
+    }
+
+    class FakeUser32:
+        def GetDC(self, hwnd):
+            events.append(("GetDC", hwnd))
+            return 11
+
+        def ReleaseDC(self, hwnd, hdc):
+            events.append(("ReleaseDC", hwnd, hdc))
+            return 1
+
+    class FakeGdi32:
+        def CreateCompatibleDC(self, hdc):
+            events.append(("CreateCompatibleDC", hdc))
+            return 22
+
+        def DeleteDC(self, hdc):
+            events.append(("DeleteDC", hdc))
+            return 1
+
+        def CreateDIBSection(self, hdc, bmi_ptr, usage, bits_ptr, section, offset):
+            header = bmi_ptr._obj.bmiHeader
+            width = int(header.biWidth)
+            height = abs(int(header.biHeight))
+            assert header.biHeight < 0, "DIB 应为 top-down（负 biHeight）"
+            buf = (ctypes.c_ubyte * (width * height * 4))()
+            for idx in range(0, len(buf), 4):
+                buf[idx] = 10      # B
+                buf[idx + 1] = 20  # G
+                buf[idx + 2] = 30  # R
+                buf[idx + 3] = 255
+            buffers.append(buf)
+            state["current_buf"] = buf
+            bits_ptr._obj.value = ctypes.addressof(buf)
+            state["next_dib"] += 1
+            dib = state["next_dib"]
+            events.append(("CreateDIBSection", width, height, dib))
+            return dib
+
+        def SelectObject(self, hdc, obj):
+            events.append(("SelectObject", hdc, obj))
+            return 999 if obj != 999 else obj
+
+        def DeleteObject(self, obj):
+            events.append(("DeleteObject", obj))
+            return 1
+
+        def BitBlt(self, dst_dc, dst_x, dst_y, width, height, src_dc, src_x, src_y, rop):
+            state["bitblt_rops"].append(rop)
+            events.append(("BitBlt", width, height, src_x, src_y, rop))
+            if state["fail_once"]:
+                state["fail_once"] = False
+                return 0
+            return 1
+
+        def GdiFlush(self):
+            events.append(("GdiFlush",))
+            return 1
+
+    cap = common.Win32SrcCopyCapturer(user32=FakeUser32(), gdi32=FakeGdi32())
+    with common.mss_capture_context(cap) as source:
+        shot1 = source.grab({"left": 10, "top": 20, "width": 4, "height": 3})
+        assert shot1.size == (4, 3)
+        arr1 = np.array(shot1)
+        assert arr1.shape == (3, 4, 4)
+        assert tuple(arr1[0, 0]) == (10, 20, 30, 255)
+
+        # 同尺寸第二次抓取应复用 DIB，不重新 CreateDIBSection
+        bgr = common.capture_region_bgr({"left": 10, "top": 20, "width": 4, "height": 3}, grabber=source)
+        assert bgr.shape == (3, 4, 3)
+        assert tuple(bgr[0, 0]) == (10, 20, 30)
+        assert sum(1 for e in events if e[0] == "CreateDIBSection") == 1
+
+        # 改变尺寸时应先恢复 old_obj 再删除旧 DIB
+        shot2 = source.grab({"left": 0, "top": 0, "right": 6, "bottom": 2})
+        assert shot2.size == (6, 2)
+        assert ("SelectObject", 22, 999) in events
+        assert ("DeleteObject", 101) in events
+
+        # BitBlt 失败一次时应自动重建 DC 并重试成功
+        state["fail_once"] = True
+        shot3 = source.grab({"left": 0, "top": 0, "width": 6, "height": 2})
+        assert shot3.size == (6, 2)
+
+    cap.close()
+    assert all(rop == 0x00CC0020 for rop in state["bitblt_rops"]), f"unexpected rops: {state['bitblt_rops']}"
+    assert ("GdiFlush",) in events
+    assert ("DeleteDC", 22) in events
+    assert ("ReleaseDC", 0, 11) in events
+
+    # 验证 Windows 下默认工厂与 bag_auto_stash_template 使用纯 SRCCOPY 截屏器
+    bag_source = (SCRIPTS_DIR / "bag_auto_stash_template.py").read_text(encoding="utf-8")
+    assert "mss.MSS(" not in bag_source, "bag_auto_stash_template.py 不得继续直接实例化 mss.MSS()"
+    if sys.platform == "win32":
+        with common.mss_capture_context() as default_src:
+            assert isinstance(default_src, common.Win32SrcCopyCapturer)
+        import bag_auto_stash_template
+        matcher = bag_auto_stash_template.InterfaceMatcher({})
+        try:
+            screen = matcher._get_screen()
+            assert isinstance(screen, common.Win32SrcCopyCapturer)
+        finally:
+            matcher.close()
+
+
 def main():
     test_win32_ctypes_signatures()
     test_price_copy_helper_access_denied_returns_24()
     test_combat_vk_key_scan_rejects_unmappable()
     test_foreground_watcher_reads_title_once_per_poll()
     test_stash_pickup_mss_context_closes()
+    test_win32_srccopy_capturer_excludes_captureblt_and_releases_handles()
     test_no_placeholders_or_bare_excepts_and_no_forbidden_tokens()
     test_crafting_and_map_rolling_apply_runtime_config()
     test_stash_tab_selector_temp_cleanup()

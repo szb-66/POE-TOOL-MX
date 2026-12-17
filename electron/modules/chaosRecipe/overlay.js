@@ -69,7 +69,8 @@ export class ChaosRecipeOverlayManager {
       lockWindowTitle(this.window, WINDOW_TITLES.CHAOS_RECIPE_OVERLAY)
       installExternalLinkPolicy(this.window.webContents, () => {})
       this.window.setAlwaysOnTop(true, 'screen-saver')
-      this.window.setIgnoreMouseEvents(true, { forward: true })
+      // 纯展示高亮浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子。
+      this.window.setIgnoreMouseEvents(true, { forward: false })
       const createdWindow = this.window
       createdWindow.on('closed', () => {
         if (this.window !== createdWindow) return

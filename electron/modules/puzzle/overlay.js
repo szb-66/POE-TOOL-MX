@@ -45,7 +45,8 @@ export class PuzzleOverlayManager {
       lockWindowTitle(window, windowTitle)
       window.setBounds(bounds, false)
       window.setAlwaysOnTop(true, 'screen-saver')
-      window.setIgnoreMouseEvents(true, { forward: true })
+      // 纯展示高亮浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子。
+      window.setIgnoreMouseEvents(true, { forward: false })
       this.windows.set(type, window)
       const devServerUrl = process.env.VITE_DEV_SERVER_URL
       if (process.env.NODE_ENV === 'development' && devServerUrl) {

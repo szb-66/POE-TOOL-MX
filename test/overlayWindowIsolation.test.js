@@ -539,3 +539,101 @@ test('PriceCheckOverlayManager 预热结束后真正隐藏停泊，并锁定独�
 
   manager.destroy()
 })
+
+test('纯展示浮窗使用 forward:false 鼠标穿透，避免额外挂载全局鼠标钩子', () => {
+  // 1. DebugOverlay 运行时验证
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+  const screen = {
+    getAllDisplays: () => [display],
+    getPrimaryDisplay: () => display,
+    getDisplayMatching: () => display,
+    getDisplayNearestPoint: () => display,
+    getCursorScreenPoint: () => ({ x: 0, y: 0 })
+  }
+  const debugCtrl = createDebugOverlayController({
+    BrowserWindow: FakeBrowserWindow,
+    screen,
+    installExternalLinkPolicy: () => {}
+  })
+  debugCtrl.createDebugWindow()
+  assert.equal(instances.length, 1)
+  const ignoreCalls = instances[0].calls.filter(([name]) => name === 'ignoreMouse')
+  assert.deepEqual(ignoreCalls, [['ignoreMouse', true, { forward: false }]])
+  debugCtrl.closeDebugWindow()
+
+  // 2. 源码审计：纯展示浮窗（debugOverlay / chaosRecipe / puzzle）不得使用 forward: true
+  for (const rel of [
+    'electron/modules/window/debugOverlay.js',
+    'electron/modules/chaosRecipe/overlay.js',
+    'electron/modules/puzzle/overlay.js'
+  ]) {
+    const content = readFileSync(path.join(repoRoot, rel), 'utf8')
+    assert.match(content, /setIgnoreMouseEvents\(\s*true\s*,\s*\{\s*forward:\s*false\s*\}\s*\)/, `${rel} 应使用 { forward: false }`)
+    assert.doesNotMatch(content, /setIgnoreMouseEvents\([^)]*forward:\s*true/, `${rel} 不应使用 { forward: true }`)
+  }
+})
+
+test('MapTrackerOverlayManager.update() 仅在窗口未显示时调用 showInactive()', () => {
+  const { FakeBrowserWindow, instances } = createFakeBrowserWindowClass()
+  const overlaySource = readFileSync(new URL('../electron/modules/mapTracker/overlay.js', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/^const moduleDir = .*$/m, "const moduleDir = '.'")
+    .replace(/export const /g, 'const ')
+    .replace('export class', 'class')
+
+  const display = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } }
+  const Manager = vm.runInNewContext(`${overlaySource}\nMapTrackerOverlayManager`, {
+    BrowserWindow: FakeBrowserWindow,
+    screen: {
+      getPrimaryDisplay: () => display,
+      getCursorScreenPoint: () => ({ x: 0, y: 0 })
+    },
+    path,
+    process: { ...process, env: {} },
+    structuredClone,
+    defaultMapTrackerOverlayBounds: () => ({ x: 100, y: 100, width: 240, height: 88 }),
+    shouldShowMapTrackerOverlay: (snapshot) => Boolean(snapshot?.show),
+    OverlayDragPassthroughController: class {
+      start() {}
+      stop() {}
+      setDragging() {}
+    },
+    OverlayDragSession: class {
+      constructor() { this.active = false }
+    },
+    isPointInCenteredOverlayDragHandle: () => false,
+    WINDOW_TITLES,
+    createOverlayWindowOptions,
+    lockWindowTitle
+  })
+
+  let listener = null
+  const manager = new Manager({
+    service: {
+      onSnapshot: (fn) => { listener = fn; return () => {} },
+      snapshot: () => ({ show: true, settings: { overlay: {} } }),
+      updateSettings: async () => {}
+    }
+  })
+
+  listener({ show: true, settings: { overlay: {} } })
+  assert.equal(instances.length, 1)
+  const win = instances[0]
+  assert.equal(win.isVisible(), true)
+  assert.equal(win.calls.filter(([name]) => name === 'showInactive').length, 1)
+
+  // 已可见状态下连续收到多次快照更新，不得重复调用 showInactive()
+  listener({ show: true, count: 2, settings: { overlay: {} } })
+  listener({ show: true, count: 3, settings: { overlay: {} } })
+  assert.equal(win.calls.filter(([name]) => name === 'showInactive').length, 1)
+
+  // 隐藏后再次显示，才重新调用 showInactive()
+  listener({ show: false, settings: { overlay: {} } })
+  assert.equal(win.isVisible(), false)
+  listener({ show: true, count: 4, settings: { overlay: {} } })
+  assert.equal(win.isVisible(), true)
+  assert.equal(win.calls.filter(([name]) => name === 'showInactive').length, 2)
+
+  manager.destroy()
+})
