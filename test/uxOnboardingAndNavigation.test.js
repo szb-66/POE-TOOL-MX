@@ -250,6 +250,7 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(wizard, /exile-open-onboarding/)
   assert.match(wizard, /<KeyCaptureInput[\s\S]*?:allow-empty="false"/)
   assert.match(wizard, /tab: 'general', section: 'account'/)
+  assert.match(wizard, /Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）/)
 
   // 契约 4：老用户静默跳过逻辑不触碰侧边栏配置
   assert.match(store, /skippedReason: 'existing-user'/)

@@ -153,6 +153,7 @@ test('切简体允许自动检测目录，单次提交完整任务并展示进�
   await flush()
   assert.deepEqual(view.buttons(), ['选择目录', '切简体', '切繁体', '恢复原版'])
   assert.equal(view.button('切简体').props.disabled, false)
+  assert.match(view.text(view.root), /仅支持 Steam 版国际服，国际服官网独立客户端暂不支持汉化与市集翻译/)
   assert.match(view.text(view.root), /等待检测/)
   assert.doesNotMatch(view.text(view.root), /一键汉化|预览匹配|检测并扫描|下载变化资源|完整性验证|已下载词库/)
   const request = view.button('切简体').props.onClick()
