@@ -52,6 +52,42 @@ function isBroadFallback(previousTokens, ownTokens) {
   return strictlyBroader
 }
 
+function hasMarkupHandler(handlers) {
+  return String(handlers || '').split(/\s+/).includes('markup')
+}
+
+function sameConditionTokens(left, right) {
+  return Boolean(left && right && left.length === right.length && left.every((token, index) => token === right[index]))
+}
+
+function handlerTransformSignature(handlers) {
+  const tokens = String(handlers || '').split(/\s+/).filter(Boolean)
+  const transforms = []
+  for (let index = 0; index < tokens.length; index++) {
+    const handler = tokens[index]
+    if (handler === 'reminderstring' || handler === 'canonical_stat') {
+      if (++index >= tokens.length) return null
+      continue
+    }
+    if (['canonical_line', 'markup'].includes(handler)) continue
+    const position = Number(tokens[++index])
+    if (!Number.isInteger(position) || position < 1) return null
+    transforms.push(`${handler}:${position}`)
+  }
+  return transforms.join(' ')
+}
+
+// PoE .csd files occasionally define sibling variants with the exact same condition
+// (e.g. `#` + `` vs `#` + `negate 1`, or `#` + `markup` vs `#` + ``).
+// They are parallel sign/display variants rather than mutually exclusive fallbacks.
+function isParallelSameCondition(previous, own, previousTokens, ownTokens) {
+  if (!sameConditionTokens(previousTokens, ownTokens)) return false
+  if (hasMarkupHandler(previous.handlers) !== hasMarkupHandler(own.handlers)) return true
+  const prevTransform = handlerTransformSignature(previous.handlers)
+  const ownTransform = handlerTransformSignature(own.handlers)
+  return prevTransform !== null && ownTransform !== null && prevTransform !== ownTransform
+}
+
 function matches(token, value) {
   if (token === '#') return true
   if (value === undefined) return null
@@ -118,9 +154,10 @@ function rawNumbers(captured, handlers) {
 export function statVariantApplies(entry, captured = new Map()) {
   const info = metadata(entry)
   if (!info) return true
-  const own = conditionTokens(info.variants[info.index].condition, info.ids.length)
+  const ownVariant = info.variants[info.index]
+  const own = conditionTokens(ownVariant.condition, info.ids.length)
   if (!own) return null
-  const values = rawNumbers(captured, info.variants[info.index].handlers)
+  const values = rawNumbers(captured, ownVariant.handlers)
   if (!values) return null
   // Constant, undisplayed switches are implied by this variant's literal text.
   own.forEach((token, index) => {
@@ -131,6 +168,7 @@ export function statVariantApplies(entry, captured = new Map()) {
   for (const previous of info.variants.slice(0, info.index)) {
     const prevTokens = conditionTokens(previous.condition, info.ids.length)
     if (isBroadFallback(prevTokens, own)) continue
+    if (isParallelSameCondition(previous, ownVariant, prevTokens, own)) continue
     const selected = evaluate(prevTokens, values)
     if (selected === true) return false
     if (selected === null) return null

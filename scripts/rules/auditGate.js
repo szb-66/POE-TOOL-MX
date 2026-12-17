@@ -49,8 +49,14 @@ fs.writeFileSync(path.join(outDir, 'gate-failures.json'), `${JSON.stringify(fail
 console.log(`[audit-gate] 词缀 ${stats.ok}/${stats.checked} 通过，传奇身份 ${uniques.ok}/${uniques.checked} 通过，用时 ${Math.round((Date.now() - started) / 1000)}s`)
 
 if (args.includes('--update-baseline')) {
-  fs.writeFileSync(baselineFile, `${JSON.stringify({ updatedAt: new Date().toISOString(), ...current }, null, 2)}\n`)
-  console.log(`[audit-gate] 已更新基线：${JSON.stringify(current)}`)
+  const snapshot = {
+    updatedAt: new Date().toISOString(),
+    statChecked: stats.checked,
+    uniqueChecked: uniques.checked,
+    ...current
+  }
+  fs.writeFileSync(baselineFile, `${JSON.stringify(snapshot, null, 2)}\n`)
+  console.log(`[audit-gate] 已更新基线：${JSON.stringify(snapshot)}`)
   process.exit(0)
 }
 const baseline = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : null

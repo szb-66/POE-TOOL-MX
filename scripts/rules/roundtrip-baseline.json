@@ -1,6 +1,8 @@
 {
-  "updatedAt": "2026-12-02T15:50:27.937Z",
-  "statFailures": 82,
+  "updatedAt": "2026-12-17T13:10:46.398Z",
+  "statChecked": 17807,
+  "uniqueChecked": 3796,
+  "statFailures": 90,
   "statBlocking": 0,
   "uniqueFailures": 2
 }

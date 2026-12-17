@@ -232,3 +232,43 @@ test('属性区未识别行只忽略并写入记录，不阻止查价', async ()
   assert.deepEqual(result.model.stats.filter((item) => item.type !== 'pseudo').map((item) => item.id), ['explicit.stat_3372524247'])
   assert.ok(service.getErrorLog().entries.some((entry) => entry.code === 'LOCALIZATION_LINES_IGNORED'))
 })
+
+test('同 .csd 块双 # 条件正负并列变体（negate 1）不再被首条 # 遮蔽，简繁负向词缀正确还原并映射负值', () => {
+  const dualVariants = [
+    { condition: '#', handlers: '', placeholders: ['%', '{0}'] },
+    { condition: '#', handlers: 'negate 1', placeholders: ['%', '{0}'] }
+  ]
+  const recentlyVariants = [
+    { condition: '#', handlers: 'reminderstring ReminderTextRecently', placeholders: ['%', '{0}'] },
+    { condition: '#', handlers: 'negate 1 reminderstring ReminderTextRecently', placeholders: ['%', '{0}'] }
+  ]
+  const entries = [
+    dat('baseitemtypes', 'Metadata/Items/Rings/Ring14', 'Name', 'Gold Ring', '金光戒指', '金光戒指'),
+    stat('spell_damage_+%_per_10_int', 'variant:0', '{0}% increased Spell Damage per 10 Intelligence', '每 10 点智慧会使法术伤害提高 {0}%', '每 10 智慧增加 {0}% 法術傷害', dualVariants),
+    stat('spell_damage_+%_per_10_int', 'variant:1', '{0}% reduced Spell Damage per 10 Intelligence', '每 10 点智慧会使法术伤害降低 {0}%', '每 10 智慧減少 {0}% 法術傷害', dualVariants),
+    stat('movement_speed_+%_if_enemy_killed_recently', 'variant:0', '{0}% increased Movement Speed if you\'ve Killed Recently', '若你近期内有击败敌人，则移动速度加快 {0}%', '若近期內有擊殺增加 {0}% 移動速度', recentlyVariants),
+    stat('movement_speed_+%_if_enemy_killed_recently', 'variant:1', '{0}% reduced Movement Speed if you\'ve Killed Recently', '若你近期内有击败敌人，则移动速度减慢 {0}%', '若近期內有擊殺減少 {0}% 移動速度', recentlyVariants),
+    stat('map_blight_monsters_take_+%_damage', 'variant:0', 'Blight Monsters in your Maps take {0}% increased Damage', '你地图中菌潮怪物受到的伤害提高 {0}%', '你地圖中的凋落怪物增加承受 {0}% 傷害', dualVariants),
+    stat('map_blight_monsters_take_+%_damage', 'variant:1', 'Blight Monsters in your Maps take {0}% reduced Damage', '你地图中菌潮怪物受到的伤害降低 {0}%', '你地圖中的凋落怪物減少承受 {0}% 傷害', dualVariants)
+  ]
+  const { service } = createFixture(entries)
+  const cases = [
+    ['{ 基底属性 }', '每 10 点智慧会使法术伤害降低 10%', 'implicit.stat_2818518881'],
+    ['{ 基底属性 }', '每 10 智慧減少 10% 法術傷害', 'implicit.stat_2818518881'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '每 10 点智慧会使法术伤害降低 10%', 'explicit.stat_2818518881'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '每 10 智慧減少 10% 法術傷害', 'explicit.stat_2818518881'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '若你近期内有击败敌人，则移动速度减慢 10%', 'explicit.stat_279227559'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '若近期內有擊殺減少 10% 移動速度', 'explicit.stat_279227559'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '你地图中菌潮怪物受到的伤害降低 10%', 'explicit.stat_3594607722'],
+    ['{ 前缀属性 "测试" (等阶：1) }', '你地圖中的凋落怪物減少承受 10% 傷害', 'explicit.stat_3594607722']
+  ]
+  for (const [header, line, expectedId] of cases) {
+    const text = `物品类别: 戒指\n稀 有 度: 稀有\n测试 之环\n金光戒指\n--------\n物品等级: 85\n--------\n${header}\n${line}\n`
+    const model = service.parse(text, { initialSelection: 'none' })
+    assert.deepEqual(model.unknownStats, [], `${line} 不应落入 unknownStats`)
+    const matched = model.stats.find((item) => item.id === expectedId)
+    assert.ok(matched, `${line} 应命中 ${expectedId}`)
+    assert.deepEqual(matched.values, [-10], `${line} 应按负向词缀换算为 -10`)
+    assert.equal(matched.valueMultiplier, -1)
+  }
+})

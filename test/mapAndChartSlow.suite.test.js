@@ -780,6 +780,40 @@ test('正负数handler、区间、!0和详细范围严格约束已适用模板',
   range.stats.variants[0].condition = '!0'
   assert.equal(statVariantApplies(range, new Map([['0', '0']])), false)
   assert.equal(statVariantApplies(range, new Map([['0', '-2']])), true)
+  const dualHashNegate = {
+    kind: 'stat',
+    table: 'metadata/statdescriptions/stat_descriptions.csd',
+    id: 'spell_damage_+%_per_10_int',
+    field: 'variant:1',
+    en: '{0}% reduced Spell Damage per 10 Intelligence',
+    cn: '每 10 点智慧会使法术伤害降低 {0}%',
+    tw: '每 10 智慧減少 {0}% 法術傷害',
+    stats: {
+      ids: ['spell_damage_+%_per_10_int'],
+      variants: [
+        { condition: '#', handlers: '', placeholders: ['%', '{0}'] },
+        { condition: '#', handlers: 'negate 1', placeholders: ['%', '{0}'] }
+      ]
+    }
+  }
+  assert.equal(statVariantApplies(dualHashNegate), true)
+  assert.equal(statVariantApplies(dualHashNegate, new Map([['0', '10']])), true)
+  const markupSibling = {
+    kind: 'stat',
+    table: 'metadata/statdescriptions/necropolis_stat_descriptions.csd',
+    id: 'necropolis_can_roll_exclusive_mods',
+    field: 'variant:1',
+    en: 'Armour can roll Haunted Modifiers',
+    cn: '护甲可以选取纠缠词缀',
+    stats: {
+      ids: ['necropolis_can_roll_exclusive_mods'],
+      variants: [
+        { condition: '#', handlers: 'markup', placeholders: [] },
+        { condition: '#', handlers: '', placeholders: [] }
+      ]
+    }
+  }
+  assert.equal(statVariantApplies(markupSibling), true)
 })
 
 test('不把不同stat、不同handler或未支持元数据的真实歧义伪装成单复数同义', () => {
