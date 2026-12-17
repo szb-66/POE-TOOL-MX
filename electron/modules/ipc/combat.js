@@ -39,6 +39,7 @@ let loopConfigPath = ''
 let loopConfigRevision = 0
 let latestLoopConfig = null
 let latestAutomationTiming = pythonAutomationTiming()
+let latestNormalizedAutomationTiming = normalizeAutomationTiming()
 let autoPauseInSafeZone = true
 let latestAreaGate = createDefaultCombatAreaGate()
 let mechanicRollerManager = null
@@ -261,6 +262,8 @@ export function updateCombatAutomationTiming(value = {}) {
       written.push([configPath, config])
     }
     latestAutomationTiming = candidate
+    latestNormalizedAutomationTiming = normalized
+    mechanicRollerManager?.updateAutomationTiming?.(normalized)
     if (targets.some(([configPath]) => configPath === potionConfigPath)) potionConfigRevision += 1
     if (targets.some(([configPath]) => configPath === loopConfigPath)) loopConfigRevision += 1
     return normalized
@@ -391,6 +394,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         })
       })
     : null
+  mechanicRollerManager?.updateAutomationTiming?.(latestNormalizedAutomationTiming)
 
   ipcMain.handle('combat-start-potion', async (_event, payload) => {
     if (!isPlainObject(payload) || !isPlainObject(payload.config)) {

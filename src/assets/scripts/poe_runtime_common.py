@@ -199,9 +199,15 @@ def ensure_utf8_stdio():
             pass
 
 
+_EMIT_LOCK = threading.Lock()
+
+
 def emit(event, **payload):
-    """输出统一格式的结构化 EVENT 行。"""
-    print("EVENT " + json.dumps({"event": event, **payload}, ensure_ascii=False), flush=True)
+    """输出统一格式的结构化 EVENT 行（线程安全单次原子写入）。"""
+    line = "EVENT " + json.dumps({"event": event, **payload}, ensure_ascii=False) + "\n"
+    with _EMIT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 class _Win32Api:

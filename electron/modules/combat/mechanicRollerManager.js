@@ -10,7 +10,10 @@ import {
   normalizeMechanicRollerConfig,
   validateMechanicPreset
 } from '../../../shared/mapMechanicRoller.js'
-import { pythonAutomationTiming } from '../../../shared/operationDelay.js'
+import {
+  normalizeAutomationTiming,
+  pythonAutomationTiming
+} from '../../../shared/operationDelay.js'
 import {
   getElevatedAutomation as defaultGetElevatedAutomation,
   spawnOperationProcess as defaultSpawnOperation
@@ -76,6 +79,8 @@ export class MapMechanicRollerManager {
     this.appInfo = appInfo
 
     this.worker = null
+    this.retiredWorkers = new WeakSet()
+    this.workerElevated = false
     this.workerReady = false
     this.workerWarming = false
     this.workerReadyPromise = null
@@ -102,6 +107,7 @@ export class MapMechanicRollerManager {
     this.suppressNextStopFeedback = false
 
     this.runtimeConfig = null
+    this.latestAutomationTiming = null
     this.watchDesired = false
     this.watchSent = null
     this.activeCardOverlaySlot = null
@@ -175,10 +181,67 @@ export class MapMechanicRollerManager {
     return this.elevatedAutomation || null
   }
 
+  _retireWorker(child) {
+    if (!child) return
+    this.retiredWorkers.add(child)
+    if (this.worker === child) {
+      this.worker = null
+      this.workerElevated = false
+    }
+  }
+
+  _isActiveWorker(child) {
+    return Boolean(child && this.worker === child && !this.retiredWorkers.has(child))
+  }
+
+  _isWorkerElevated(child = this.worker) {
+    if (!child) return false
+    if (typeof child.isRemoteElevated === 'boolean') return child.isRemoteElevated
+    if (typeof child.elevated === 'boolean') return child.elevated
+    return Boolean(this.workerElevated)
+  }
+
+  _assignWorkerElevationMarker(child, elevated) {
+    if (!child || typeof child !== 'object') return
+    // SmartChildProxy 通过原型 getter 动态暴露 isRemoteElevated，避免覆盖只读属性触发 TypeError
+    let proto = child
+    while (proto) {
+      const desc = Object.getOwnPropertyDescriptor(proto, 'isRemoteElevated')
+      if (desc) {
+        if (!desc.writable && !desc.set) return
+        break
+      }
+      proto = Object.getPrototypeOf(proto)
+    }
+    try {
+      child.isRemoteElevated = Boolean(elevated)
+    } catch {
+      // 忽略不可写对象赋值异常
+    }
+  }
+
+  _resolveFeedbackEmergencyShortcut() {
+    if (typeof this.feedbackOverlay?.resolveEmergencyStopShortcut !== 'function') return ''
+    try {
+      return String(this.feedbackOverlay.resolveEmergencyStopShortcut() || '').trim()
+    } catch {
+      return ''
+    }
+  }
+
+  _resolveEmergencyStopShortcut(explicit = '') {
+    const fromArg = String(explicit || '').trim()
+    if (fromArg) return fromArg
+    const fromOverlay = this._resolveFeedbackEmergencyShortcut()
+    if (fromOverlay) return fromOverlay
+    return String(this.runtimeConfig?.emergencyStopShortcut || '').trim()
+  }
+
   /**
    * 分层零 UAC 安全预热：
    * - prewarmWorker=false 时仅预挂载零鼠标钩子状态浮窗（供应用启动期使用，零 Python/ONNX CPU 与内存开销）；
-   * - prewarmWorker=true 时再在确认不会触发 Windows UAC 提权弹窗的前提下后台预热常驻 Python worker。
+   * - prewarmWorker=true 时，若游戏需要提权且尚未建立活跃提权连接，使用零 UAC 普通权限 fallbackSpawn 启动只读常驻预热 Worker
+   *   维持后台卡片 watch；若已有活跃提权连接或无需提权，则直接走常规通道启动。
    */
   async prewarm(options = {}) {
     const { primeOverlay = true, prewarmWorker = true } = isPlainObject(options) ? options : {}
@@ -206,28 +269,34 @@ export class MapMechanicRollerManager {
       return { success: false, prewarmed: false, skipped: true, reason: 'python_unavailable' }
     }
 
+    let readOnlyFallback = false
     const broker = this._resolveElevatedBroker()
     if (this.platform === 'win32' && broker) {
       const hasActiveHost = Boolean(broker.hasActiveConnection?.())
       if (!hasActiveHost) {
         if (typeof broker.shouldUseElevatedHost !== 'function') {
-          return { success: true, prewarmed: false, skipped: true, reason: 'uac_unknown' }
-        }
-        let needElevated = true
-        try {
-          needElevated = await broker.shouldUseElevatedHost({ pythonPath })
-        } catch {
-          needElevated = true
-        }
-        if (needElevated !== false) {
-          return { success: true, prewarmed: false, skipped: true, reason: 'uac_required' }
+          readOnlyFallback = true
+        } else {
+          let needElevated = true
+          try {
+            needElevated = await broker.shouldUseElevatedHost({ pythonPath })
+          } catch {
+            needElevated = true
+          }
+          if (needElevated !== false) {
+            readOnlyFallback = true
+          }
         }
       }
     }
 
     try {
-      await this.ensureWorker()
-      return { success: true, prewarmed: true }
+      await this.ensureWorker({ readOnlyFallback })
+      return {
+        success: true,
+        prewarmed: true,
+        ...(readOnlyFallback ? { readOnlyWatch: true } : {})
+      }
     } catch (error) {
       return { success: false, prewarmed: false, error: error?.message || String(error) }
     }
@@ -256,15 +325,38 @@ export class MapMechanicRollerManager {
     this.worker.stdin.write(line, 'utf8')
   }
 
-  async ensureWorker() {
-    if (isAlive(this.worker) && this.workerReady) return this.worker
+  async ensureWorker({ requireInputAccess = false, readOnlyFallback = false } = {}) {
     if (this.workerReadyPromise) {
       await this.workerReadyPromise
-      return this.worker
     }
 
     const pythonPath = this.python?.detectPythonPath?.()
     if (!pythonPath) throw new Error('未找到 Python 可执行文件')
+
+    const broker = this._resolveElevatedBroker()
+    let forceElevated = false
+
+    if (isAlive(this.worker) && this.workerReady) {
+      if (requireInputAccess && this.platform === 'win32' && broker && !this._isWorkerElevated(this.worker)) {
+        let needElevated = Boolean(broker.hasActiveConnection?.())
+        if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
+          try {
+            needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
+          } catch {
+            needElevated = false
+          }
+        }
+        if (!needElevated) {
+          return this.worker
+        }
+        forceElevated = true
+        // 干净退役普通权限旧 Worker，同时保留本次 start() 的 runGeneration / status / activeCardOverlaySlot / lockHeld
+        await this._terminateWorker()
+      } else {
+        return this.worker
+      }
+    }
+
     const scriptPath = this.resolveScriptPath(this.appInfo())
 
     this.workerReady = false
@@ -274,40 +366,72 @@ export class MapMechanicRollerManager {
       this.rejectWorkerReady = reject
     })
 
-    const child = this.spawnOperation({
-      operationId: 'combat.mechanic-roll',
-      pythonPath,
-      scriptPath,
-      args: ['--mode', 'worker'],
-      cwd: path.dirname(scriptPath),
-      env: {
-        ...process.env,
-        PYTHONIOENCODING: 'utf-8',
-        PYTHONUNBUFFERED: '1',
-        OC_DISABLE_DOT_ACCESS_WARNING: '1'
-      },
-      stdin: 'pipe',
-      fallbackSpawn: this.fallbackSpawn
-    })
+    const spawnEnv = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUNBUFFERED: '1',
+      OC_DISABLE_DOT_ACCESS_WARNING: '1'
+    }
+
+    let child
+    if (readOnlyFallback) {
+      child = this.fallbackSpawn(pythonPath, [scriptPath, '--mode', 'worker'], {
+        shell: false,
+        windowsHide: true,
+        cwd: path.dirname(scriptPath),
+        env: spawnEnv,
+        stdio: ['pipe', 'pipe', 'pipe']
+      })
+      this._assignWorkerElevationMarker(child, false)
+      this.workerElevated = false
+    } else {
+      const spawnResult = this.spawnOperation({
+        operationId: 'combat.mechanic-roll',
+        pythonPath,
+        scriptPath,
+        args: ['--mode', 'worker'],
+        cwd: path.dirname(scriptPath),
+        env: spawnEnv,
+        stdin: 'pipe',
+        ...(forceElevated ? { forceElevated: true } : {}),
+        fallbackSpawn: this.fallbackSpawn
+      })
+      child = spawnResult
+      const inferredElevated = Boolean(
+        spawnResult?.isRemoteElevated
+        || spawnResult?.elevated
+        || forceElevated
+        || broker?.hasActiveConnection?.()
+      )
+      if (typeof spawnResult?.isRemoteElevated !== 'boolean') {
+        this._assignWorkerElevationMarker(child, inferredElevated)
+      }
+      this.workerElevated = inferredElevated
+    }
+
     this.worker = child
     this._emitStatus({ event: 'warming' })
 
     const readyTimer = setTimeout(() => {
+      if (!this._isActiveWorker(child)) return
       if (!this.workerReady) {
         const err = new Error('玩法洗词引擎初始化超时（RapidOCR 启动超时）')
-        this.rejectWorkerReady?.(err)
+        const rejectReady = this.rejectWorkerReady
+        this._retireWorker(child)
         this._resetWorkerState()
+        rejectReady?.(err)
         void this._killWorker(child)
       }
     }, WORKER_READY_TIMEOUT_MS)
     readyTimer.unref?.()
 
     const parseOutput = createEventLineParser(
-      event => this._handleWorkerEvent(event, readyTimer),
+      event => this._handleWorkerEvent(child, event, readyTimer),
       () => {}
     )
     child.stdout?.on('data', parseOutput)
     child.stderr?.on('data', chunk => {
+      if (!this._isActiveWorker(child)) return
       const text = String(chunk || '').trim()
       // 忽略 RapidOCR INFO 日志，仅记录真实异常
       if (text && !/^\[INFO\]/m.test(text) && /Traceback|Error|Exception/i.test(text)) {
@@ -350,6 +474,19 @@ export class MapMechanicRollerManager {
     }
   }
 
+  /** 实时刷新自动化操作时序配置（供设置页修改延迟/固定时序后主进程即刻同步）。 */
+  updateAutomationTiming(value = null) {
+    const normalized = value ? normalizeAutomationTiming(value) : null
+    this.latestAutomationTiming = normalized
+    if (this.runtimeConfig) {
+      this.runtimeConfig = {
+        ...this.runtimeConfig,
+        automationTiming: normalized
+      }
+    }
+    return normalized
+  }
+
   /** 同步渲染层配置快照（总开关、卡片悬浮按钮开关、预设与时序），按需启停常驻 worker 后台卡片监控。 */
   syncRuntimeConfig(payload = {}) {
     if (!isPlainObject(payload)) {
@@ -361,6 +498,12 @@ export class MapMechanicRollerManager {
       ? Boolean(payload.autoDetectCardButton)
       : Boolean(normalized.autoDetectCardButton)
     const preset = payload.preset ? payload.preset : getActiveMechanicPreset(normalized)
+    const normalizedTiming = payload.automationTiming
+      ? normalizeAutomationTiming(payload.automationTiming)
+      : this.latestAutomationTiming
+    if (payload.automationTiming) {
+      this.latestAutomationTiming = normalizedTiming
+    }
 
     this.runtimeConfig = {
       enabled,
@@ -368,7 +511,7 @@ export class MapMechanicRollerManager {
       config: { ...normalized, enabled, autoDetectCardButton },
       preset,
       emergencyStopShortcut: String(payload.emergencyStopShortcut || this.emergencyStopShortcut || '').trim(),
-      automationTiming: payload.automationTiming || null
+      automationTiming: normalizedTiming || null
     }
     this.watchDesired = Boolean(enabled && autoDetectCardButton)
     try {
@@ -389,22 +532,38 @@ export class MapMechanicRollerManager {
       return this.stop('用户点击游戏内悬浮按钮停止')
     }
     if (this.status === 'stopping') {
-      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候重试' }
+      const error = '玩法洗词正在停止中，请稍候重试'
+      this._notifyFeedbackOverlay({ event: 'error', status: 'idle', error, stopCode: 'busy' })
+      return { success: false, busy: true, error }
     }
     if (!this.runtimeConfig || !this.runtimeConfig.enabled) {
-      return { success: false, error: '玩法洗词功能未开启' }
+      const error = '玩法洗词功能未开启'
+      this._notifyFeedbackOverlay({ event: 'error', status: 'idle', error, stopCode: 'start_failed' })
+      return { success: false, error }
     }
     const target = this.cardOverlay?.getSlotActionTarget?.(slotIndex) || null
-    return this.start({
+    const liveEmergencyShortcut = this._resolveFeedbackEmergencyShortcut()
+      || this.runtimeConfig.emergencyStopShortcut
+    const seqBefore = this.statusSeq
+    const result = await this.start({
       config: this.runtimeConfig.config,
       preset: this.runtimeConfig.preset,
-      emergencyStopShortcut: this.runtimeConfig.emergencyStopShortcut,
-      automationTiming: this.runtimeConfig.automationTiming,
+      emergencyStopShortcut: liveEmergencyShortcut,
+      automationTiming: this.runtimeConfig.automationTiming || this.latestAutomationTiming,
       triggerSource: 'card-overlay',
       slotIndex,
       anchor: target?.anchor || null,
       cardRegion: target?.cardScreenRegion || null
     })
+    if (!result?.success && result?.error && !result?.cancelled && this.statusSeq === seqBefore) {
+      this._notifyFeedbackOverlay({
+        event: 'error',
+        status: 'idle',
+        error: result.error,
+        stopCode: result.busy ? 'busy' : 'start_failed'
+      })
+    }
+    return result
   }
 
   _resetWorkerState() {
@@ -428,12 +587,16 @@ export class MapMechanicRollerManager {
     }
   }
 
-  _handleWorkerEvent(event = {}, readyTimer = null) {
+  _handleWorkerEvent(child, event = {}, readyTimer = null) {
+    if (!this._isActiveWorker(child)) return
     const kind = String(event.event || '')
     if (kind === 'ready') {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
       this.workerWarming = false
+      if (typeof child.isRemoteElevated === 'boolean') {
+        this.workerElevated = child.isRemoteElevated
+      }
       this.watchSent = null
       this.resolveWorkerReady?.(true)
       this.resolveWorkerReady = null
@@ -443,6 +606,7 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'cards_detected') {
+      if (this.status !== 'idle') return
       try {
         this.cardOverlay?.updateDetectedCards?.({
           cards: Array.isArray(event.cards) ? event.cards : [],
@@ -480,6 +644,17 @@ export class MapMechanicRollerManager {
       this.lastStopCode = ''
       this.lastStopReason = ''
       this.lastError = ''
+      if (
+        !this.activeRollAnchor
+        && isPlainObject(event.anchor)
+        && Number.isFinite(Number(event.anchor.x))
+        && Number.isFinite(Number(event.anchor.y))
+      ) {
+        this.activeRollAnchor = {
+          x: Math.round(Number(event.anchor.x)),
+          y: Math.round(Number(event.anchor.y))
+        }
+      }
       try {
         this.cardOverlay?.setRollingState?.({
           running: true,
@@ -600,7 +775,8 @@ export class MapMechanicRollerManager {
   }
 
   _handleWorkerExit(child, code, errorMessage, errorCode = '') {
-    if (this.worker === child) this.worker = null
+    if (!this._isActiveWorker(child)) return
+    this._retireWorker(child)
     const wasReady = this.workerReady
     const wasWarming = this.workerWarming
     const rejectReady = this.rejectWorkerReady
@@ -708,7 +884,7 @@ export class MapMechanicRollerManager {
     const myGeneration = ++this.runGeneration
     const isColdStart = !(this.workerReady && isAlive(this.worker))
     this.rollCommandSent = false
-    this.emergencyStopShortcut = String(payload.emergencyStopShortcut || '').trim()
+    this.emergencyStopShortcut = this._resolveEmergencyStopShortcut(payload.emergencyStopShortcut)
     this.activeCardOverlaySlot = Number.isInteger(payload.slotIndex) ? payload.slotIndex : null
     this.activeRollAnchor = pythonConfig.anchor || null
     this.activeRollCardRegion = pythonConfig.cardRegion || null
@@ -744,7 +920,7 @@ export class MapMechanicRollerManager {
     this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
-      await this.ensureWorker()
+      await this.ensureWorker({ requireInputAccess: true })
       if (myGeneration !== this.runGeneration || this.status !== 'starting') {
         if (this.status !== 'running' && this.status !== 'starting') {
           this._releaseLock()
@@ -854,6 +1030,14 @@ export class MapMechanicRollerManager {
     // 若仍处于冷启动等待 worker 就绪且尚未下发 roll 指令，直接取消本次启动并释放锁，保留预热中的 worker
     if (this.status === 'starting' && !this.rollCommandSent) {
       this.status = 'idle'
+      this.activeCardOverlaySlot = null
+      this.activeRollAnchor = null
+      this.activeRollCardRegion = null
+      try {
+        this.cardOverlay?.setRollingState?.({ running: false, autoTriggered: false })
+      } catch {
+        // ignore
+      }
       if (!this.lastStopReason) {
         this.lastStopCode = 'user_stopped'
         this.lastStopReason = '已停止'
@@ -892,9 +1076,9 @@ export class MapMechanicRollerManager {
 
     if (timedOut && isAlive(this.worker)) {
       const target = this.worker
-      await this._killWorker(target)
-      this.worker = null
+      this._retireWorker(target)
       this._resetWorkerState()
+      await this._killWorker(target)
     }
 
     this.rollCommandSent = false
@@ -925,12 +1109,16 @@ export class MapMechanicRollerManager {
   }
 
   async _terminateWorker() {
-    if (!isAlive(this.worker)) {
-      this.worker = null
+    const target = this.worker
+    if (!target) {
       this._resetWorkerState()
       return
     }
-    const target = this.worker
+    this._retireWorker(target)
+    this._resetWorkerState()
+    if (!isAlive(target)) {
+      return
+    }
     const closePromise = new Promise(resolve => {
       if (!isAlive(target) || typeof target.once !== 'function') {
         resolve()
@@ -943,17 +1131,17 @@ export class MapMechanicRollerManager {
         resolve()
       })
     })
-    try {
-      this._writeCommand({ cmd: 'shutdown' })
-    } catch {
-      // ignore
+    if (target.stdin && !target.stdin.destroyed) {
+      try {
+        target.stdin.write(`${JSON.stringify({ cmd: 'shutdown' })}\n`, 'utf8')
+      } catch {
+        // ignore
+      }
     }
     await closePromise
     if (isAlive(target)) {
       await this._killWorker(target)
     }
-    if (this.worker === target) this.worker = null
-    this._resetWorkerState()
   }
 
   /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */

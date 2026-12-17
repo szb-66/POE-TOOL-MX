@@ -22,6 +22,7 @@ export const MECHANIC_CARD_OVERLAY_MAX_SLOTS = 2
 export const MECHANIC_CARD_BUTTON_GAP_DIP = 7
 export const MECHANIC_CARD_MOVE_DEADZONE_DIP = 3
 export const MECHANIC_CARD_VIEWPORT_PADDING_DIP = 6
+export const MECHANIC_CARD_READY_FALLBACK_MS = 1500
 
 export const MECHANIC_CARD_OVERLAY_STATE_CHANNEL = 'combat-mechanic-card-overlay-state'
 export const MECHANIC_CARD_OVERLAY_READY_CHANNEL = 'combat-mechanic-card-overlay-ready'
@@ -120,15 +121,55 @@ export function computeCardButtonDipBounds(
   let y = Math.round(bottomAnchorDipY + MECHANIC_CARD_BUTTON_GAP_DIP)
 
   const viewportDip = toDipRect(windowBounds, screenApi, platform) || resolveFallbackViewportDip(screenApi)
-  if (viewportDip && viewportDip.width > width + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2) {
-    const minX = viewportDip.x + MECHANIC_CARD_VIEWPORT_PADDING_DIP
-    const maxX = viewportDip.x + viewportDip.width - width - MECHANIC_CARD_VIEWPORT_PADDING_DIP
-    x = Math.max(minX, Math.min(maxX, x))
-  }
-  if (viewportDip && viewportDip.height > height + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2) {
-    const minY = viewportDip.y + MECHANIC_CARD_VIEWPORT_PADDING_DIP
-    const maxY = viewportDip.y + viewportDip.height - height - MECHANIC_CARD_VIEWPORT_PADDING_DIP
-    y = Math.max(minY, Math.min(maxY, y))
+  const hasViewportX = Boolean(viewportDip && viewportDip.width > width + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2)
+  const hasViewportY = Boolean(viewportDip && viewportDip.height > height + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2)
+  const minX = hasViewportX ? viewportDip.x + MECHANIC_CARD_VIEWPORT_PADDING_DIP : -Infinity
+  const maxX = hasViewportX ? viewportDip.x + viewportDip.width - width - MECHANIC_CARD_VIEWPORT_PADDING_DIP : Infinity
+  const minY = hasViewportY ? viewportDip.y + MECHANIC_CARD_VIEWPORT_PADDING_DIP : -Infinity
+  const maxY = hasViewportY ? viewportDip.y + viewportDip.height - height - MECHANIC_CARD_VIEWPORT_PADDING_DIP : Infinity
+
+  const clampX = value => (hasViewportX ? Math.max(minX, Math.min(maxX, value)) : value)
+  const clampY = value => (hasViewportY ? Math.max(minY, Math.min(maxY, value)) : value)
+
+  x = clampX(x)
+  const clampedY = clampY(y)
+
+  // 通货托盘点击保护区：卡片贴近屏幕底部时，严禁被底边钳制上推回通货槽区域导致运行中误点“停止”自停
+  const avoidTop = trayDip
+    ? Math.min(trayDip.y, bottomAnchorDipY - 24)
+    : (cardDip.y + cardDip.height)
+  const avoidBottom = Math.max(avoidTop + 1, trayDip ? Math.max(trayDip.y + trayDip.height, bottomAnchorDipY) : bottomAnchorDipY)
+  const avoidLeft = trayDip ? trayDip.x : cardDip.x
+  const avoidRight = trayDip ? (trayDip.x + trayDip.width) : (cardDip.x + cardDip.width)
+
+  const overlapsTray = (bx, by) => (
+    bx < avoidRight
+    && bx + width > avoidLeft
+    && by < avoidBottom + 2
+    && by + height > avoidTop
+  )
+
+  if (hasViewportY && clampedY < bottomAnchorDipY + 2 && overlapsTray(x, clampedY)) {
+    const sideY = clampY(Math.round(avoidTop + Math.max(0, (avoidBottom - avoidTop - height) / 2)))
+    const rightX = Math.round(avoidRight + MECHANIC_CARD_BUTTON_GAP_DIP)
+    const leftX = Math.round(avoidLeft - width - MECHANIC_CARD_BUTTON_GAP_DIP)
+    const topX = clampX(Math.round(cardDip.x + (cardDip.width - width) / 2))
+    const topY = Math.round(cardDip.y - height - 6)
+
+    if ((!hasViewportX || rightX <= maxX) && !overlapsTray(rightX, sideY)) {
+      x = rightX
+      y = sideY
+    } else if ((!hasViewportX || leftX >= minX) && !overlapsTray(leftX, sideY)) {
+      x = leftX
+      y = sideY
+    } else if (topY >= minY && !overlapsTray(topX, topY)) {
+      x = topX
+      y = topY
+    } else {
+      y = clampedY
+    }
+  } else {
+    y = clampedY
   }
 
   return { x, y, width, height }
@@ -157,7 +198,8 @@ export class MechanicCardOverlayManager {
     platform = process.platform,
     maxSlots = MECHANIC_CARD_OVERLAY_MAX_SLOTS,
     buttonSize = MECHANIC_CARD_BUTTON_SIZE,
-    moveDeadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP
+    moveDeadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP,
+    readyFallbackMs = MECHANIC_CARD_READY_FALLBACK_MS
   } = {}) {
     this.BrowserWindowClass = BrowserWindowClass
     this.screenApi = screenApi
@@ -170,6 +212,7 @@ export class MechanicCardOverlayManager {
       height: Math.round(Number(buttonSize?.height || MECHANIC_CARD_BUTTON_SIZE.height))
     }
     this.moveDeadzoneDip = Math.max(1, Number(moveDeadzoneDip) || MECHANIC_CARD_MOVE_DEADZONE_DIP)
+    this.readyFallbackMs = Math.max(0, Number(readyFallbackMs ?? MECHANIC_CARD_READY_FALLBACK_MS) || 0)
 
     this.enabled = false
     this.gameForeground = true
@@ -181,12 +224,19 @@ export class MechanicCardOverlayManager {
       title: SLOT_TITLES[idx] || `${WINDOW_TITLES.MECHANIC_CARD_OVERLAY_0} ${idx + 1}`,
       window: null,
       rendererReady: false,
+      readyFallbackTimer: null,
       visible: false,
       bounds: null,
       trackId: null,
       card: null,
       snapshot: null
     }))
+  }
+
+  _clearReadyFallbackTimer(slot) {
+    if (!slot?.readyFallbackTimer) return
+    clearTimeout(slot.readyFallbackTimer)
+    slot.readyFallbackTimer = null
   }
 
   _ensureSlotWindow(slotIndex) {
@@ -236,15 +286,27 @@ export class MechanicCardOverlayManager {
     loadAppRoute(win, { hash: `/mechanic-card-overlay?slot=${slotIndex}` })
 
     win.webContents.on('did-start-loading', () => {
-      if (slot.window === win) slot.rendererReady = false
+      if (slot.window === win) {
+        this._clearReadyFallbackTimer(slot)
+        slot.rendererReady = false
+      }
     })
+    // 以 Vue 渲染组件挂载后的 markRendererReady 握手为主就绪信号，仅在 did-finish-load 后启动超时兜底避免空白闪烁
     win.webContents.once('did-finish-load', () => {
-      if (slot.window !== win || win.isDestroyed()) return
-      slot.rendererReady = true
-      this._flushSlot(slot)
+      if (slot.window !== win || win.isDestroyed() || slot.rendererReady) return
+      if (this.readyFallbackMs <= 0) return
+      this._clearReadyFallbackTimer(slot)
+      slot.readyFallbackTimer = setTimeout(() => {
+        slot.readyFallbackTimer = null
+        if (slot.window !== win || win.isDestroyed() || slot.rendererReady) return
+        slot.rendererReady = true
+        this._flushSlot(slot)
+      }, this.readyFallbackMs)
+      slot.readyFallbackTimer.unref?.()
     })
     win.on('closed', () => {
       if (slot.window === win) {
+        this._clearReadyFallbackTimer(slot)
         slot.window = null
         slot.rendererReady = false
         slot.visible = false
@@ -317,11 +379,17 @@ export class MechanicCardOverlayManager {
   }
 
   markRendererReady(sender = null, slotIndex = null) {
-    let target = Number.isInteger(slotIndex) ? this.slots[slotIndex] : null
-    if (!target && sender) {
+    let target = null
+    if (Number.isInteger(slotIndex)) {
+      const candidate = this.slots[slotIndex] || null
+      if (!candidate || !candidate.window || candidate.window.isDestroyed()) return null
+      if (sender && candidate.window.webContents !== sender) return null
+      target = candidate
+    } else if (sender) {
       target = this.slots.find(slot => slot.window && !slot.window.isDestroyed() && slot.window.webContents === sender) || null
     }
     if (!target) return null
+    this._clearReadyFallbackTimer(target)
     target.rendererReady = true
     this._flushSlot(target)
     return target.snapshot ? structuredClone(target.snapshot) : null
@@ -439,6 +507,17 @@ export class MechanicCardOverlayManager {
         this.hideAll({ clearCards: false })
         return
       }
+      const hasTargetHint = (
+        Number.isInteger(activeSlotIndex)
+        || Number.isInteger(this.activeRollingSlot)
+        || Boolean(anchor)
+        || Boolean(cardScreenRegion)
+      )
+      if (!hasTargetHint) {
+        // 双卡同屏通过快捷键启动且尚未拿到锚点或真实卡片框时，先隐藏待命按钮等待首帧 progress，避免误绑 slot 0 瞬移
+        this.hideAll({ clearCards: false })
+        return
+      }
       const targetSlot = this._resolveSlotForRoll({ activeSlotIndex, anchor, cardScreenRegion })
       if (!targetSlot) return
       this.activeRollingSlot = targetSlot.slotIndex
@@ -536,6 +615,7 @@ export class MechanicCardOverlayManager {
     this.rolling = false
     this.activeRollingSlot = null
     for (const slot of this.slots) {
+      this._clearReadyFallbackTimer(slot)
       slot.visible = false
       slot.snapshot = null
       slot.trackId = null

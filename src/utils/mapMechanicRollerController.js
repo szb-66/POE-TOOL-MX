@@ -44,8 +44,18 @@ export function createMapMechanicRollerController({
 } = {}) {
   let removeStatusListener = null
   let unsubscribeStore = null
+  let unsubscribeSettings = null
   let syncTimer = null
   let stoppedEventEpoch = 0
+
+  function getSettingsSyncSignature(settings = null) {
+    const s = settings || {}
+    return JSON.stringify({
+      end: String(s?.globalShortcuts?.end || '').trim(),
+      operationDelayMs: s?.operationDelayMs ?? null,
+      fixedTiming: s?.fixedTiming ?? null
+    })
+  }
 
   function buildRuntimeSyncPayload() {
     const store = getStore()
@@ -213,6 +223,17 @@ export function createMapMechanicRollerController({
         scheduleRuntimeSync()
       })
     }
+    const settings = getSettings?.()
+    if (!unsubscribeSettings && typeof settings?.$subscribe === 'function') {
+      let lastSettingsSig = getSettingsSyncSignature(settings)
+      unsubscribeSettings = settings.$subscribe(() => {
+        const nextSig = getSettingsSyncSignature(getSettings?.())
+        if (nextSig !== lastSettingsSig) {
+          lastSettingsSig = nextSig
+          scheduleRuntimeSync()
+        }
+      })
+    }
     try {
       const current = await combatApi?.getMechanicRollerStatus?.()
       if (current) store.applyStatus(current)
@@ -231,6 +252,8 @@ export function createMapMechanicRollerController({
     }
     unsubscribeStore?.()
     unsubscribeStore = null
+    unsubscribeSettings?.()
+    unsubscribeSettings = null
     removeStatusListener?.()
     removeStatusListener = null
   }

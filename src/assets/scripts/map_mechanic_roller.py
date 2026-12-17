@@ -290,8 +290,8 @@ def _compute_tracking_roi(
 
     rx1 = (max(0, card_x - pad_x) // 4) * 4
     ry1 = (max(0, card_y - pad_top) // 4) * 4
-    rx2 = min(win_w, card_x + card_w + pad_x)
-    ry2 = min(win_h, card_y + card_h + pad_bottom)
+    rx2 = min(win_w, ((card_x + card_w + pad_x + 3) // 4) * 4)
+    ry2 = min(win_h, ((card_y + card_h + pad_bottom + 3) // 4) * 4)
     rw = rx2 - rx1
     rh = ry2 - ry1
     if rw < 120 or rh < 120:
@@ -1018,12 +1018,25 @@ class MapMechanicRollerSession:
             self.expected_cursor = start_cursor
             self._mouse_stop_grace_until = 0.0
 
+        initial_screen_anchor: dict[str, int] | None = None
+        if self.explicit_anchor is not None:
+            initial_screen_anchor = {
+                "x": int(round(self.explicit_anchor[0])),
+                "y": int(round(self.explicit_anchor[1])),
+            }
+        elif start_cursor is not None:
+            initial_screen_anchor = {
+                "x": int(round(start_cursor[0])),
+                "y": int(round(start_cursor[1])),
+            }
+
         self.emit(
             "started",
             maxOperations=self.max_operations,
             strategy=self.preset.get("strategy", "chaos"),
             triggerSource=self.trigger_source or "hotkey",
             windowBounds=dict(bounds),
+            anchor=initial_screen_anchor,
         )
         engine = self.engine
 
@@ -1698,24 +1711,29 @@ class MechanicCardWatcher:
         self._thread.start()
 
     def set_enabled(self, enabled: bool, *, reset: bool = False) -> None:
-        should_emit_clear = False
+        next_enabled = bool(enabled)
         with self._state_lock:
-            next_enabled = bool(enabled)
             if next_enabled and not self._shutdown.is_set():
                 self._ensure_thread_locked()
             self._enabled = next_enabled
-            if reset or not next_enabled:
-                self.tracks.clear()
-                self._locked_icon_size = None
-                self._locked_win_h = 0
-                self._last_full_scan_at = 0.0
-                if not next_enabled and self._last_emitted_non_empty:
-                    should_emit_clear = True
-                    self._last_emitted_non_empty = False
-                    self._last_emitted_sig = ""
             self._wakeup.set()
-        if should_emit_clear:
-            self.emit("cards_detected", cards=[], windowBounds=None, foreground=False)
+        if reset or not next_enabled:
+            should_emit_clear = False
+            # 先等待在途 step() 结束，再清理共享 tracks 与签名状态，避免并发读写竞态或迟到残影事件
+            with self._step_lock:
+                with self._state_lock:
+                    self.tracks.clear()
+                    self._locked_icon_size = None
+                    self._locked_win_h = 0
+                    self._last_full_scan_at = 0.0
+                    self._last_emitted_sig = ""
+                    if not self._enabled and self._last_emitted_non_empty:
+                        should_emit_clear = True
+                        self._last_emitted_non_empty = False
+                    elif reset:
+                        self._last_emitted_non_empty = False
+            if should_emit_clear:
+                self.emit("cards_detected", cards=[], windowBounds=None, foreground=False)
 
     def pause(self) -> None:
         with self._state_lock:
@@ -1728,10 +1746,11 @@ class MechanicCardWatcher:
     def resume(self, *, clear_tracks: bool = False, cooldown_sec: float = 0.0) -> None:
         with self._state_lock:
             self._pause_count = max(0, self._pause_count - 1)
+            # 无条件清空去重签名，确保洗词/探测恢复监控后的首帧必向主进程补发全部可见卡片（恢复双卡另一侧按钮）
+            self._last_emitted_sig = ""
             if clear_tracks:
                 self.tracks.clear()
                 self._last_full_scan_at = 0.0
-                self._last_emitted_sig = ""
                 self._last_emitted_non_empty = False
             if cooldown_sec > 0.0:
                 self._cooldown_until = max(self._cooldown_until, time.monotonic() + float(cooldown_sec))
@@ -1855,15 +1874,32 @@ class MechanicCardWatcher:
         if sizes:
             self._locked_icon_size = int(round(float(np.median(sizes))))
 
-    def step(self, grabber=None) -> float:
+    def step(self, grabber=None, *, _require_enabled: bool = False) -> float:
         """执行一轮三档轻量检测并返回下一轮建议等待秒数。"""
+        with self._state_lock:
+            started_enabled = self._enabled
+            if self._pause_count > 0 or self._shutdown.is_set() or (_require_enabled and not self._enabled):
+                return self.idle_interval_sec
+
+        def _should_abort_emit() -> bool:
+            with self._state_lock:
+                return (
+                    self._pause_count > 0
+                    or self._shutdown.is_set()
+                    or ((_require_enabled or started_enabled) and not self._enabled)
+                )
+
         poe2, _poe2_title = self.poe2_checker()
         if poe2:
+            if _should_abort_emit():
+                return self.idle_interval_sec
             self._clear_and_hide(foreground=False)
             return self.background_interval_sec
 
         matched, _title, _reason, _pname, bounds = self.foreground_reader()
         if not matched or not bounds:
+            if _should_abort_emit():
+                return self.idle_interval_sec
             self._clear_and_hide(foreground=False)
             return self.background_interval_sec
 
@@ -1958,11 +1994,16 @@ class MechanicCardWatcher:
                         )
                     detected.extend(sub_cards)
 
+        if _should_abort_emit():
+            return self.idle_interval_sec
+
         self._update_tracks(detected, win_w, win_h)
         screen_cards = [
             _watch_card_to_screen_payload(track["card"], bounds, track["trackId"])
             for track in self.tracks
         ]
+        if _should_abort_emit():
+            return self.idle_interval_sec
         self._emit_cards_if_changed(screen_cards, bounds, foreground=True)
         return self.track_interval_sec if self.tracks else self.idle_interval_sec
 
@@ -1985,7 +2026,7 @@ class MechanicCardWatcher:
                         still_active = self._enabled and self._pause_count == 0 and not self._shutdown.is_set()
                     if still_active:
                         try:
-                            sleep_sec = self.step(grabber=grabber)
+                            sleep_sec = self.step(grabber=grabber, _require_enabled=True)
                         except Exception:
                             sleep_sec = self.idle_interval_sec
                 if not self._shutdown.is_set():

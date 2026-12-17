@@ -3193,9 +3193,11 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
     assert.equal(spawnCount, 0, 'prewarmWorker=false 绝不能拉起 Python worker')
   }
 
-  // 3a. prewarmWorker=true 时受零 UAC 门控：需提权且未连接时绝不触发 ensureWorker
+  // 3a. prewarmWorker=true 时受零 UAC 门控：需提权且未连接时绝不走提权 spawnOperation（零 UAC），
+  // 改以普通权限 fallbackSpawn 启动只读常驻预热 Worker 维持后台 watch
   {
     spawnCount = 0
+    let fallbackSpawnCount = 0
     primeCount = 0
     const mgr = new MapMechanicRollerManager({
       python: { detectPythonPath: () => 'fake-python.exe' },
@@ -3207,13 +3209,18 @@ test('冷启动 starting 横幅（热启动不重复闪）、零 UAC 安全 prew
       platform: 'win32',
       resolveScriptPath: () => 'fake_script.py',
       spawnOperation: () => { spawnCount += 1; return makeFakeChild() },
+      fallbackSpawn: () => { fallbackSpawnCount += 1; return makeFakeChild() },
       stopProcess: async () => true
     })
     const res = await mgr.prewarm({ primeOverlay: true, prewarmWorker: true })
-    assert.equal(res.skipped, true)
-    assert.equal(res.reason, 'uac_required')
-    assert.equal(primeCount, 1, '即使跳过 worker 预热也应提前 prime 状态浮窗')
-    assert.equal(spawnCount, 0, '需 UAC 提权时绝不能静默拉起 worker')
+    assert.equal(res.success, true)
+    assert.equal(res.prewarmed, true)
+    assert.equal(res.readOnlyWatch, true)
+    assert.equal(primeCount, 1, '即使走只读预热也应提前 prime 状态浮窗')
+    assert.equal(spawnCount, 0, '需 UAC 提权时绝不能静默调用提权 spawnOperation 弹 UAC')
+    assert.equal(fallbackSpawnCount, 1, '应通过零 UAC fallbackSpawn 启动只读常驻 watch Worker')
+    assert.equal(mgr.worker.isRemoteElevated, false)
+    await mgr.cleanup()
   }
 
   // 3b. 游戏确认普通权限 (shouldUseElevatedHost === false) 且 prewarmWorker=true -> 安全后台预热 worker
@@ -4749,9 +4756,11 @@ print('PY_REPAINT_PROBE_INTL_OK')
     python: { detectPythonPath: () => 'python' },
     onStatus: payload => emitted.push(payload)
   })
+  const fakeWorker = { pid: 12345, killed: false, exitCode: null }
+  manager.worker = fakeWorker
   manager.status = 'running'
   manager.rollCommandSent = true
-  manager._handleWorkerEvent({ event: 'clicked', operations: 4, rollsPerSecond: 3.4, avgRoundMs: 294.1, currency: 'chaos', currencyName: '混沌石' })
+  manager._handleWorkerEvent(fakeWorker, { event: 'clicked', operations: 4, rollsPerSecond: 3.4, avgRoundMs: 294.1, currency: 'chaos', currencyName: '混沌石' })
   assert.equal(manager.getStatus().rollsPerSecond, 3.4)
   assert.equal(manager.getStatus().avgRoundMs, 294.1)
 
@@ -4762,7 +4771,7 @@ print('PY_REPAINT_PROBE_INTL_OK')
   assert.equal(store.rollsPerSecond, 3.4)
   assert.equal(store.avgRoundMs, 294.1)
 
-  manager._handleWorkerEvent({ event: 'started', maxOperations: 100 })
+  manager._handleWorkerEvent(fakeWorker, { event: 'started', maxOperations: 100 })
   assert.equal(manager.getStatus().rollsPerSecond, 0)
   store.applyStatus(emitted.at(-1))
   assert.equal(store.rollsPerSecond, 0)
@@ -5273,4 +5282,699 @@ print(json.dumps({'ok': True, 'avg_empty_ms': round(avg_empty_ms, 2)}))
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
   assert.ok(parsed.avg_empty_ms < 15.0)
+})
+
+test('P0-1: 旧 Worker 迟到 close/error/残余 stdout 事件绝不污染新 Worker 状态、watch 与互斥锁', async () => {
+  const createdChildren = []
+  const overlayCards = []
+  const lock = new AutomationLock()
+
+  const makeChild = pid => {
+    const child = Object.assign(new EventEmitter(), {
+      pid,
+      killed: false,
+      exitCode: null,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: {
+        destroyed: false,
+        written: [],
+        write(chunk) {
+          for (const line of String(chunk).split('\n').filter(Boolean)) {
+            this.written.push(JSON.parse(line))
+          }
+        }
+      },
+      kill() {
+        // 故意延迟异步 close，模拟真实 OS 进程退出回调晚于新 Worker 启动到达
+        child.killed = true
+        child.exitCode = 0
+      }
+    })
+    createdChildren.push(child)
+    return child
+  }
+
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: lock,
+    cardOverlay: {
+      setEnabled() {},
+      updateDetectedCards: payload => overlayCards.push(payload),
+      setRollingState() {}
+    },
+    resolveScriptPath: () => 'fake_map_mechanic_roller.py',
+    spawnOperation: () => {
+      const child = makeChild(50000 + createdChildren.length)
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return child
+    },
+    stopProcess: async target => {
+      target.kill()
+      return true
+    }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+
+  const childA = await manager.ensureWorker()
+  assert.equal(manager.getStatus().workerReady, true)
+  assert.equal(childA.stdin.written.some(c => c.cmd === 'set_watch' && c.enabled === true), true)
+
+  // 退役旧 Worker A（暂不立即触发 close），随即拉起新 Worker B 并开始洗词
+  await manager._terminateWorker()
+  const startRes = await manager.start({ config: cfg, preset: cfg.presets[0] })
+  assert.equal(startRes.success, true)
+  const childB = manager.worker
+  assert.notEqual(childB, childA)
+  childB.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 50 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(manager.status, 'running')
+  assert.equal(manager.lockHeld, true)
+
+  // 旧 Worker A 此时冲刷残余 stdout 并触发迟到的 error + close
+  childA.stdout.write(`EVENT ${JSON.stringify({ event: 'cards_detected', cards: [{ trackId: 999 }] })}\n`)
+  childA.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'runtime_error', reason: 'stale' })}\n`)
+  childA.emit('error', new Error('stale worker error'))
+  childA.emit('close', 1)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // 新 Worker B 的运行态、workerReady、watchSent 与互斥锁必须完好无损
+  assert.equal(manager.worker, childB)
+  assert.equal(manager.getStatus().workerReady, true)
+  assert.equal(manager.status, 'running')
+  assert.equal(manager.lockHeld, true)
+  assert.equal(lock.owner, 'map-mechanic-roller')
+  assert.equal(overlayCards.length, 0, '旧 Worker 残余 cards_detected 必须被丢弃')
+
+  await manager.cleanup()
+})
+
+test('P0-2: 管理员游戏零 UAC 只读预热 Worker 及点击开洗自动退役升级提权 Worker 闭环', async () => {
+  const spawnOpCalls = []
+  const fallbackCalls = []
+  const lock = new AutomationLock()
+  let hasActiveHost = false
+  let needElevated = true
+
+  const makeMockChild = (pid, elevated = undefined) => {
+    const child = Object.assign(new EventEmitter(), {
+      pid,
+      killed: false,
+      exitCode: null,
+      ...(elevated !== undefined ? { elevated } : {}),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: {
+        destroyed: false,
+        written: [],
+        write(chunk) {
+          for (const line of String(chunk).split('\n').filter(Boolean)) {
+            this.written.push(JSON.parse(line))
+          }
+        }
+      },
+      kill() {
+        child.killed = true
+        child.exitCode = 0
+        setTimeout(() => child.emit('close', 0), 5)
+      }
+    })
+    setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 8)
+    return child
+  }
+
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: lock,
+    elevatedAutomation: {
+      hasActiveConnection: () => hasActiveHost,
+      shouldUseElevatedHost: async () => needElevated
+    },
+    platform: 'win32',
+    resolveScriptPath: () => 'fake_map_mechanic_roller.py',
+    spawnOperation: opts => {
+      spawnOpCalls.push(opts)
+      hasActiveHost = true
+      return makeMockChild(61000 + spawnOpCalls.length, true)
+    },
+    fallbackSpawn: (...args) => {
+      fallbackCalls.push(args)
+      return makeMockChild(60000 + fallbackCalls.length)
+    },
+    stopProcess: async target => {
+      target.kill()
+      return true
+    }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+
+  // 1. 路径 B：游戏以管理员运行且尚未连接提权 Host -> prewarm 零 UAC 走 fallbackSpawn 启动只读 watch Worker
+  const preRes = await manager.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(preRes.success, true)
+  assert.equal(preRes.prewarmed, true)
+  assert.equal(preRes.readOnlyWatch, true)
+  assert.equal(spawnOpCalls.length, 0, '预热期绝不能触发提权 spawnOperation 弹 UAC')
+  assert.equal(fallbackCalls.length, 1)
+  const readOnlyWorker = manager.worker
+  assert.equal(readOnlyWorker.isRemoteElevated, false)
+  assert.equal(readOnlyWorker.stdin.written.some(c => c.cmd === 'set_watch' && c.enabled === true), true)
+
+  // 2. 点击开洗（start）-> 自动退役普通权限旧 Worker，拉起提权新 Worker，保留 start() 状态并下发 roll + 恢复 watch
+  const startRes = await manager.start({
+    config: cfg,
+    preset: cfg.presets[0],
+    triggerSource: 'card-overlay',
+    slotIndex: 0,
+    anchor: { x: 1000, y: 700 }
+  })
+  assert.equal(startRes.success, true)
+  assert.equal(spawnOpCalls.length, 1, '开洗需要鼠标注入权限，应升级调用 spawnOperation')
+  assert.equal(spawnOpCalls[0].forceElevated, true)
+  assert.equal(readOnlyWorker.stdin.written.some(c => c.cmd === 'shutdown'), true, '旧只读 Worker 应收到 shutdown 并退役')
+  const elevatedWorker = manager.worker
+  assert.notEqual(elevatedWorker, readOnlyWorker)
+  assert.equal(elevatedWorker.isRemoteElevated, true)
+  assert.equal(manager.lockHeld, true)
+  assert.equal(elevatedWorker.stdin.written.some(c => c.cmd === 'set_watch' && c.enabled === true), true, '提权新 Worker ready 后应无缝恢复后台 watch')
+  assert.equal(elevatedWorker.stdin.written.some(c => c.cmd === 'roll'), true, '提权新 Worker 应立即执行本次 roll')
+
+  // 3. 已有活跃提权 Host 时再次预热/开洗直接复用提权 Worker，不重复重建
+  elevatedWorker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '达标', operations: 3 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const secondStart = await manager.start({ config: cfg, preset: cfg.presets[0] })
+  assert.equal(secondStart.success, true)
+  assert.equal(spawnOpCalls.length, 1, '已是提权 Worker 时直接复用，不得重复拉起')
+
+  await manager.cleanup()
+})
+
+test('P1-2 & P2-2 & P2-3: 冷启动取消解锁 cardOverlay.rolling、starting 拦 cards_detected、失败顶部反馈与双卡快捷键精准定位', async () => {
+  const scaleFactor = 1
+  const screenApi = {
+    getPrimaryDisplay: () => ({
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+      scaleFactor
+    }),
+    screenToDipRect: (_w, rect) => ({ ...rect })
+  }
+
+  class FakeCardWin extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 120, height: options.height ?? 34 }
+      this.visible = false
+      this.destroyed = false
+      this.sentMessages = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isLoadingMainFrame: () => false,
+        send: (channel, data) => this.sentMessages.push({ channel, data })
+      })
+    }
+    setTitle(v) { this.title = v }
+    getTitle() { return this.title }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setContentProtection() {}
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    close() { this.destroyed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const cardOverlay = new MechanicCardOverlayManager({
+    BrowserWindowClass: FakeCardWin,
+    screenApi,
+    platform: 'win32',
+    readyFallbackMs: 0
+  })
+  cardOverlay.setEnabled(true)
+
+  const winBounds = { left: 0, top: 0, right: 1920, bottom: 1080 }
+  const cardLeft = {
+    trackId: 11,
+    cardScreenRegion: { left: 320, top: 260, width: 320, height: 220 },
+    trayScreenRegion: { left: 290, top: 486, width: 380, height: 110 },
+    currencyBottomScreenY: 545,
+    anchor: { x: 480, y: 370 },
+    rarity: 'rare'
+  }
+  const cardRight = {
+    trackId: 22,
+    cardScreenRegion: { left: 1120, top: 280, width: 320, height: 220 },
+    trayScreenRegion: { left: 1090, top: 506, width: 380, height: 110 },
+    currencyBottomScreenY: 565,
+    anchor: { x: 1280, y: 390 },
+    rarity: 'rare'
+  }
+
+  cardOverlay.updateDetectedCards({ cards: [cardLeft, cardRight], windowBounds: winBounds, foreground: true })
+  const win0 = cardOverlay.slots[0].window
+  const win1 = cardOverlay.slots[1].window
+
+  // P2-4: did-finish-load 不抢先置 ready 显示空白窗；伪造 sender 的 markRendererReady 必须被拒绝
+  win0.webContents.emit('did-finish-load')
+  assert.equal(win0.isVisible(), false, 'did-finish-load 不应抢在 Vue ready 握手前显示空白窗')
+  const fakeSender = new EventEmitter()
+  assert.equal(cardOverlay.markRendererReady(fakeSender, 0), null, '不匹配的 sender 不得篡改 slot 0 就绪态')
+  assert.equal(cardOverlay.markRendererReady(win1.webContents, 0), null, 'slot 1 sender 传错 slotIndex=0 必须被拒绝')
+  assert.equal(win0.isVisible(), false)
+  cardOverlay.markRendererReady(win0.webContents, 0)
+  cardOverlay.markRendererReady(win1.webContents, 1)
+  assert.equal(win0.isVisible(), true)
+  assert.equal(win1.isVisible(), true)
+
+  // 1. P1-2: 冷启动期间点击卡片悬浮按钮后立刻 stop() -> cardOverlay.rolling 必须恢复 false 且后续 cards_detected 正常生效
+  let slowChild = null
+  const feedbackEvents = []
+  const lock = new AutomationLock()
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: lock,
+    cardOverlay,
+    feedbackOverlay: {
+      showForStatus: payload => feedbackEvents.push(payload),
+      clearHighlights: () => {},
+      resolveEmergencyStopShortcut: () => 'F7'
+    },
+    resolveScriptPath: () => 'fake_map_mechanic_roller.py',
+    spawnOperation: () => {
+      slowChild = Object.assign(new EventEmitter(), {
+        pid: 70001,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: { destroyed: false, write() {} },
+        kill() { slowChild.killed = true; slowChild.exitCode = 0; slowChild.emit('close', 0) }
+      })
+      return slowChild
+    }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+
+  const coldStartPromise = manager.handleCardOverlayClick({ slotIndex: 1 })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(manager.status, 'starting')
+  assert.equal(cardOverlay.rolling, true)
+
+  // starting 期间收到的 cards_detected 必须被拦截
+  manager._handleWorkerEvent(slowChild, { event: 'cards_detected', cards: [cardLeft], windowBounds: winBounds, foreground: true })
+  assert.equal(win0.isVisible(), false, 'starting 期 cards_detected 不应刷新 idle 按钮')
+
+  // 冷启动尚未发出 roll 时立即急停取消
+  const cancelRes = await manager.stop('user')
+  assert.equal(cancelRes.success, true)
+  assert.equal(cardOverlay.rolling, false, '冷启动取消后 cardOverlay.rolling 必须重置为 false')
+  assert.equal(manager.activeCardOverlaySlot, null)
+  assert.equal(manager.activeRollAnchor, null)
+  assert.equal(manager.activeRollCardRegion, null)
+
+  // 让 worker 就绪，coldStartPromise 安全返回 cancelled，随后 cards_detected 应正常恢复双卡显示
+  slowChild.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+  const coldStartRes = await coldStartPromise
+  assert.equal(coldStartRes.cancelled, true)
+  manager._handleWorkerEvent(slowChild, { event: 'cards_detected', cards: [cardLeft, cardRight], windowBounds: winBounds, foreground: true })
+  assert.equal(win0.isVisible(), true)
+  assert.equal(win1.isVisible(), true)
+
+  // 2. P2-2: 互斥锁被占用或规则无效时点击悬浮按钮，游戏内顶部应弹出错误提示
+  lock.acquire('other-automation')
+  feedbackEvents.length = 0
+  const busyRes = await manager.handleCardOverlayClick({ slotIndex: 0 })
+  assert.equal(busyRes.success, false)
+  assert.equal(busyRes.busy, true)
+  assert.equal(feedbackEvents.some(e => e.event === 'error' && e.stopCode === 'busy'), true, '互斥锁占用时应弹出游戏内错误反馈')
+  lock.release('other-automation')
+
+  // 3. P2-3: 双卡同屏快捷键启动时，started 带物理 anchor(靠近右侧卡) -> 精准直绑 slot 1 不误绑 slot 0
+  const hotkeyStart = await manager.start({ config: cfg, preset: cfg.presets[0] })
+  assert.equal(hotkeyStart.success, true)
+  assert.equal(manager.emergencyStopShortcut, 'F7', '缺省急停热键应实时回落 feedbackOverlay 配置')
+  // 若 started 未带 anchor，先隐藏待命按钮等待 progress，绝不盲猜 slot 0
+  cardOverlay.setRollingState({ running: true, operations: 0 })
+  assert.equal(win0.isVisible(), false, '无锚点时绝不首帧误绑 slot 0')
+  assert.equal(win1.isVisible(), false)
+  // 真实 started 带上右侧卡鼠标物理 anchor -> 立即精准锁定 slot 1
+  slowChild.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100, windowBounds: winBounds, anchor: { x: 1290, y: 400 } })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(win0.isVisible(), false)
+  assert.equal(win1.isVisible(), true, 'started 携带右侧卡 anchor 时应精准绑定 slot 1')
+  assert.equal(win1.sentMessages.at(-1).data.mode, 'running')
+
+  await manager.cleanup()
+})
+
+test('P1-4 & P2-1 & P2-4: 时序与急停热键实时同步、底部贴边按钮避让通货托盘与 createServices 注入外链策略', async () => {
+  // 1. P1-4: MapMechanicRollerManager.updateAutomationTiming + controller 监听 settingsStore 变更触发同步
+  const syncPayloads = []
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  const settingsSubscribers = []
+  const fakeSettings = {
+    globalShortcuts: { end: 'Alt+3' },
+    operationDelayMs: 40,
+    fixedTiming: { keyHoldMs: 15 },
+    $subscribe(cb) {
+      settingsSubscribers.push(cb)
+      return () => {
+        const idx = settingsSubscribers.indexOf(cb)
+        if (idx >= 0) settingsSubscribers.splice(idx, 1)
+      }
+    }
+  }
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      syncMechanicRollerRuntime: payload => {
+        syncPayloads.push(payload)
+        return Promise.resolve({ success: true, watchEnabled: false })
+      },
+      getMechanicRollerStatus: async () => null,
+      onMechanicRollerStatus: () => () => {},
+      prewarmMechanicRoller: async () => ({ success: true, prewarmed: false })
+    },
+    getStore: () => store,
+    getSettings: () => fakeSettings
+  })
+  await controller.initMapMechanicRoller()
+  const countAfterInit = syncPayloads.length
+  fakeSettings.operationDelayMs = 85
+  fakeSettings.globalShortcuts.end = 'F9'
+  for (const cb of settingsSubscribers) cb()
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.ok(syncPayloads.length > countAfterInit, 'settingsStore 时序/急停热键变更应触发 runtime 同步')
+  assert.equal(syncPayloads.at(-1).automationTiming.operationDelayMs, 85)
+  assert.equal(syncPayloads.at(-1).emergencyStopShortcut, 'F9')
+  controller.disposeMapMechanicRoller()
+
+  // 验证 manager.updateAutomationTiming 刷新 runtimeConfig 且点击悬浮按钮下发新时序
+  const written = []
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    resolveScriptPath: () => 'fake.py',
+    spawnOperation: () => {
+      const c = Object.assign(new EventEmitter(), {
+        pid: 80001,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: {
+          destroyed: false,
+          write: chunk => {
+            for (const line of String(chunk).split('\n').filter(Boolean)) written.push(JSON.parse(line))
+          }
+        },
+        kill: () => { c.killed = true; c.exitCode = 0; c.emit('close', 0) }
+      })
+      setTimeout(() => c.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return c
+    }
+  })
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  mgr.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0], automationTiming: { operationDelayMs: 40 } })
+  mgr.updateAutomationTiming({ operationDelayMs: 95, fixedTiming: { buttonHoldMs: 28 } })
+  await mgr.handleCardOverlayClick({ slotIndex: 0 })
+  const rollCmd = written.find(c => c.cmd === 'roll')
+  assert.equal(rollCmd.config.operation_delay_ms, 95)
+  assert.equal(rollCmd.config.fixed_timing.button_hold_ms, 28)
+  await mgr.cleanup()
+
+  // 2. P2-1: 卡片贴近屏幕底部时，悬浮按钮自动避让通货托盘（先右侧、次左侧、再标题栏正上方），绝不覆盖通货点击区
+  const screen1080 = {
+    getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 }),
+    screenToDipRect: (_w, rect) => ({ ...rect })
+  }
+  const win1080 = { left: 0, top: 0, right: 1920, bottom: 1080 }
+  const overlaps = (btn, tray) => (
+    btn.x < tray.left + tray.width
+    && btn.x + btn.width > tray.left
+    && btn.y < tray.top + tray.height
+    && btn.y + btn.height > tray.top
+  )
+
+  // 贴底居中 -> 避让到通货托盘右侧
+  const bottomCenterCard = {
+    cardScreenRegion: { left: 760, top: 680, width: 320, height: 280 },
+    trayScreenRegion: { left: 730, top: 965, width: 380, height: 95 },
+    currencyBottomScreenY: 1055
+  }
+  const rightBounds = computeCardButtonDipBounds(bottomCenterCard, win1080, screen1080, 'win32')
+  assert.equal(overlaps(rightBounds, bottomCenterCard.trayScreenRegion), false, '贴底居中卡片按钮不得覆盖通货托盘')
+  assert.ok(rightBounds.x >= bottomCenterCard.trayScreenRegion.left + bottomCenterCard.trayScreenRegion.width)
+
+  // 贴底且贴右 -> 右侧无空间自动避让到通货托盘左侧
+  const bottomRightCard = {
+    cardScreenRegion: { left: 1520, top: 680, width: 340, height: 280 },
+    trayScreenRegion: { left: 1490, top: 965, width: 400, height: 95 },
+    currencyBottomScreenY: 1055
+  }
+  const leftBounds = computeCardButtonDipBounds(bottomRightCard, win1080, screen1080, 'win32')
+  assert.equal(overlaps(leftBounds, bottomRightCard.trayScreenRegion), false, '贴底贴右卡片按钮应避让到托盘左侧')
+  assert.ok(leftBounds.x + leftBounds.width <= bottomRightCard.trayScreenRegion.left)
+
+  // 贴底且左右皆窄 -> 自动避让到卡片标题栏正上方
+  const narrowWin = { left: 0, top: 0, right: 500, bottom: 1080 }
+  const bottomFullWidthCard = {
+    cardScreenRegion: { left: 60, top: 680, width: 380, height: 280 },
+    trayScreenRegion: { left: 40, top: 965, width: 420, height: 95 },
+    currencyBottomScreenY: 1055
+  }
+  const topBounds = computeCardButtonDipBounds(bottomFullWidthCard, narrowWin, screen1080, 'win32')
+  assert.equal(overlaps(topBounds, bottomFullWidthCard.trayScreenRegion), false, '左右空间均不足时应避让到卡片标题栏正上方')
+  assert.ok(topBounds.y + topBounds.height <= bottomFullWidthCard.cardScreenRegion.top)
+
+  // 3. P2-4 源码核验：createServices 补传 installExternalLinkPolicy；map_mechanic_vision 无永假条件
+  const servicesSrc = readRepo('electron/bootstrap/createServices.js')
+  assert.match(servicesSrc, /new MechanicCardOverlayManager\(\{[\s\S]*installExternalLinkPolicy/)
+  const visionSrc = readRepo('src/assets/scripts/map_mechanic_vision.py')
+  assert.doesNotMatch(visionSrc, /hard_sb_cap\s*<\s*sb/)
+})
+
+test('P0-3 & P1-1 & P1-3: Python emit 原子锁、Watcher 启停互斥与 resume 双卡恢复、4K 暗黑普通白卡/中文未鉴定卡与抗干扰检出', () => {
+  const pyRegression = `
+import io, json, sys, time, threading
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+import poe_runtime_common as common
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+# 1. P0-3: emit() 多线程并发写 stdout 零行交错
+buf = io.StringIO()
+orig_stdout = sys.stdout
+sys.stdout = buf
+try:
+    def _spam(tid):
+        for i in range(40):
+            common.emit('ping', tid=tid, seq=i, text='中文事件载荷' * 4)
+    threads = [threading.Thread(target=_spam, args=(t,)) for t in range(4)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+finally:
+    sys.stdout = orig_stdout
+lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+assert len(lines) == 160, len(lines)
+for ln in lines:
+    assert ln.startswith('EVENT '), ln
+    parsed = json.loads(ln[6:])
+    assert parsed['event'] == 'ping'
+
+# 2. P0-3: set_enabled(False, reset=True) 等待在途 step() 结束，且 step() 末尾复核丢弃停用帧结果
+entered_step = threading.Event()
+release_step = threading.Event()
+watch_events = []
+bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}
+fake_card_a = {
+    'cardRegion': {'x': 600, 'y': 500, 'width': 500, 'height': 300},
+    'trayRegion': {'x': 560, 'y': 810, 'width': 580, 'height': 140},
+    'center': {'x': 850, 'y': 650},
+    'currencyBottomY': 910,
+    'iconSize': 64,
+    'rarity': 'rare',
+    'currencyKeys': ['chaos'],
+}
+fake_card_b = {
+    'cardRegion': {'x': 2200, 'y': 520, 'width': 500, 'height': 300},
+    'trayRegion': {'x': 2160, 'y': 830, 'width': 580, 'height': 140},
+    'center': {'x': 2450, 'y': 670},
+    'currencyBottomY': 930,
+    'iconSize': 64,
+    'rarity': 'rare',
+    'currencyKeys': ['chaos'],
+}
+blocking_once = {'active': True}
+def _detector(frame, **kw):
+    if blocking_once['active']:
+        blocking_once['active'] = False
+        entered_step.set()
+        release_step.wait(timeout=2.0)
+    return [fake_card_a, fake_card_b]
+
+watcher = r.MechanicCardWatcher(
+    emit_fn=lambda ev, **kw: watch_events.append((ev, kw)),
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    frame_capturer=lambda rect, grabber=None: np.zeros((32, 32, 3), dtype=np.uint8),
+    card_detector=_detector,
+    idle_interval_sec=0.1,
+    track_interval_sec=0.05,
+)
+watcher.set_enabled(True)
+assert entered_step.wait(timeout=2.0), 'watcher thread did not enter step()'
+disable_done = threading.Event()
+def _disable():
+    watcher.set_enabled(False, reset=True)
+    disable_done.set()
+t_dis = threading.Thread(target=_disable)
+t_dis.start()
+time.sleep(0.04)
+assert not disable_done.is_set(), 'set_enabled(False) 必须等待在途 step() 退出'
+release_step.set()
+t_dis.join(timeout=2.0)
+assert disable_done.is_set()
+assert watcher.tracks == [], '停用后 tracks 必须保持清空'
+assert all(len(kw.get('cards') or []) == 0 for _, kw in watch_events), f'在途停用帧不得发射非空残影: {watch_events}'
+watcher.stop()
+
+# 3. P1-1: 双卡同屏 pause + resume(clear_tracks=False) 无条件清空 _last_emitted_sig，首帧立即补发完整双卡
+resume_events = []
+watcher2 = r.MechanicCardWatcher(
+    emit_fn=lambda ev, **kw: resume_events.append((ev, kw)),
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    frame_capturer=lambda rect, grabber=None: np.zeros((32, 32, 3), dtype=np.uint8),
+    card_detector=lambda frame, **kw: [fake_card_a, fake_card_b],
+)
+watcher2.step()
+assert len(resume_events) == 1 and len(resume_events[-1][1]['cards']) == 2
+# 原地未移动镜头再跑一次，正常去重不重复发射
+watcher2.step()
+assert len(resume_events) == 1
+# 模拟洗完其中一张后 pause -> resume(clear_tracks=False) -> 首帧必补发双卡恢复另一张卡片按钮
+watcher2.pause()
+watcher2.resume(clear_tracks=False, cooldown_sec=0.0)
+assert watcher2._last_emitted_sig == ''
+watcher2.step()
+assert len(resume_events) == 2 and len(resume_events[-1][1]['cards']) == 2, resume_events
+
+# 4. P1-3: 4K 暗黑背景普通白卡 + 中文 3 字未鉴定卡 + 同 ROI 干扰框 + 4K 亮/暗无卡耗时 < 15ms
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 4a. 4K 全暗黑背景普通白卡（零红蓝字，仅白字守卫行 + alchemy/scouring 槽）
+white_dark = np.full((2160, 3840, 3), (14, 16, 18), dtype=np.uint8)
+cx, top_y, card_w, hdr_h, body_h = 1600, 620, 560, 64, 160
+x1, x2 = cx - card_w // 2, cx + card_w // 2
+by1, by2 = top_y + hdr_h, top_y + hdr_h + body_h
+white_dark[top_y:by1, x1:x2] = (52, 52, 54)
+cv2.rectangle(white_dark, (x1, top_y), (x2, top_y + 4), (195, 195, 195), -1)
+cv2.rectangle(white_dark, (x1, by1 - 4), (x2, by1), (195, 195, 195), -1)
+cv2.rectangle(white_dark, (x1 + 8, top_y + 8), (x1 + 52, by1 - 8), (165, 165, 165), -1)
+cv2.rectangle(white_dark, (x2 - 52, top_y + 8), (x2 - 8, by1 - 8), (165, 165, 165), -1)
+cv2.putText(white_dark, 'STRONGBOX', (x1 + 155, top_y + 44), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (220, 220, 220), 3, cv2.LINE_AA)
+white_dark[by1:by2, x1:x2] = (8, 8, 10)
+cv2.putText(white_dark, 'Guarded by packs of Monsters', (x1 + 70, by1 + 78), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (215, 215, 215), 2, cv2.LINE_AA)
+tray_y = by2 + 18
+for idx, key in enumerate(('alchemy', 'scouring')):
+    sx = cx - 90 + idx * 108
+    cv2.rectangle(white_dark, (sx - 10, tray_y - 10), (sx + 82, tray_y + 82), (16, 16, 18), -1)
+    paste_rgba(white_dark, icon_map[key], sx, tray_y, 72)
+white_cards = v.detect_watchable_mechanic_cards(white_dark, max_cards=2)
+assert len(white_cards) == 1 and white_cards[0]['rarity'] == 'normal', white_cards
+
+# 4b. 4K 全暗黑背景中文 3 字「未鉴定」（92px 宽红字）+ 知识卷轴槽
+unid_dark = np.full((2160, 3840, 3), (14, 16, 18), dtype=np.uint8)
+unid_dark[top_y:by1, x1:x2] = (18, 42, 68)
+cv2.rectangle(unid_dark, (x1, top_y), (x2, top_y + 4), (58, 168, 224), -1)
+cv2.rectangle(unid_dark, (x1, by1 - 4), (x2, by1), (58, 168, 224), -1)
+cv2.rectangle(unid_dark, (x1 + 10, top_y + 10), (x1 + 60, by1 - 10), (50, 155, 215), -1)
+cv2.rectangle(unid_dark, (x2 - 60, top_y + 10), (x2 - 10, by1 - 10), (50, 155, 215), -1)
+cv2.putText(unid_dark, 'RARE BOX', (x1 + 165, top_y + 44), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (115, 245, 255), 3, cv2.LINE_AA)
+unid_dark[by1:by2, x1:x2] = (8, 8, 10)
+cv2.rectangle(unid_dark, (cx - 46, by1 + 64), (cx - 22, by1 + 92), (35, 35, 215), 3)
+cv2.rectangle(unid_dark, (cx - 12, by1 + 64), (cx + 12, by1 + 92), (35, 35, 215), 3)
+cv2.rectangle(unid_dark, (cx + 22, by1 + 64), (cx + 46, by1 + 92), (35, 35, 215), 3)
+sx = cx - 36
+cv2.rectangle(unid_dark, (sx - 10, tray_y - 10), (sx + 82, tray_y + 82), (16, 16, 18), -1)
+paste_rgba(unid_dark, icon_map['wisdom'], sx, tray_y, 72)
+unid_cards = v.detect_watchable_mechanic_cards(unid_dark, max_cards=2)
+assert len(unid_cards) == 1 and 'wisdom' in unid_cards[0]['currencyKeys'], unid_cards
+
+# 4c. 同 ROI 高分无通货槽干扰框 + 双张有效玩法卡不被挤占
+crowd = np.full((2160, 3840, 3), 72, dtype=np.uint8)
+def draw_rare_card(canvas, cx_i, top_i, with_tray, lines_n=3):
+    w_i, hh_i, bh_i = 540, 66, 260
+    lx1, lx2 = cx_i - w_i // 2, cx_i + w_i // 2
+    lby1, lby2 = top_i + hh_i, top_i + hh_i + bh_i
+    canvas[top_i:lby1, lx1:lx2] = (18, 42, 68)
+    cv2.rectangle(canvas, (lx1, top_i), (lx2, top_i + 4), (58, 168, 224), -1)
+    cv2.rectangle(canvas, (lx1, lby1 - 4), (lx2, lby1), (58, 168, 224), -1)
+    cv2.rectangle(canvas, (lx1 + 10, top_i + 10), (lx1 + 60, lby1 - 10), (50, 155, 215), -1)
+    cv2.rectangle(canvas, (lx2 - 60, top_i + 10), (lx2 - 10, lby1 - 10), (50, 155, 215), -1)
+    cv2.putText(canvas, 'HARVEST ROOT', (lx1 + 130, top_i + 46), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (115, 245, 255), 3, cv2.LINE_AA)
+    canvas[lby1:lby2, lx1:lx2] = (8, 8, 10)
+    for i in range(lines_n):
+        cv2.putText(canvas, '85% increased Sacred Fauna spawn rate', (lx1 + 36, lby1 + 52 + i * 52), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 136, 136), 2, cv2.LINE_AA)
+    if with_tray:
+        ty = lby2 + 18
+        for idx, k in enumerate(('alchemy', 'scouring', 'chaos')):
+            sx_i = cx_i - 135 + idx * 100
+            cv2.rectangle(canvas, (sx_i - 10, ty - 10), (sx_i + 82, ty + 82), (16, 16, 18), -1)
+            paste_rgba(canvas, icon_map[k], sx_i, ty, 72)
+
+draw_rare_card(crowd, 1050, 560, with_tray=True, lines_n=3)
+draw_rare_card(crowd, 1640, 560, with_tray=False, lines_n=4)
+draw_rare_card(crowd, 2230, 560, with_tray=True, lines_n=3)
+crowd_cards = v.detect_watchable_mechanic_cards(crowd, max_cards=2)
+assert len(crowd_cards) == 2, crowd_cards
+
+# 4d. 4K 无卡亮图 & 4K 无卡暗图粗筛耗时均 < 15ms
+rng = np.random.default_rng(19)
+bright_empty = rng.integers(60, 185, (2160, 3840, 3), dtype=np.uint8)
+dark_empty = rng.integers(5, 34, (2160, 3840, 3), dtype=np.uint8)
+v.fast_screen_has_card_candidate(bright_empty)
+times = {}
+for label, frame in (('bright_empty', bright_empty), ('dark_empty', dark_empty)):
+    t0 = time.perf_counter()
+    for _ in range(5):
+        assert v.detect_watchable_mechanic_cards(frame) == []
+    avg_ms = (time.perf_counter() - t0) * 1000.0 / 5.0
+    assert avg_ms < 15.0, f'{label} 耗时超限: {avg_ms:.2f}ms'
+    times[label] = round(avg_ms, 2)
+
+print(json.dumps({'ok': True, 'times': times}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyRegression], { encoding: 'utf8', timeout: 45000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.ok(parsed.times.bright_empty < 15.0)
+  assert.ok(parsed.times.dark_empty < 15.0)
 })

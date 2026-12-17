@@ -84,6 +84,7 @@ import { PuzzleCalibrationRepository } from '../modules/puzzle/calibrationReposi
 import { PuzzleFailureEvidenceRepository } from '../modules/puzzle/failureEvidenceRepository.js'
 import { PuzzleOverlayManager } from '../modules/puzzle/overlay.js'
 import { WINDOW_TITLES } from '../modules/window/createAppWindow.js'
+import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
 import { RecognitionFeedbackOverlayManager } from '../modules/puzzle/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
 import { GameWindowTitleRegistry } from '../modules/system/gameWindowTitles.js'
@@ -548,7 +549,8 @@ export async function createServices({
   container.mechanicCardOverlay = new MechanicCardOverlayManager({
     BrowserWindowClass: BrowserWindow,
     screenApi: screen,
-    resolveGameBounds: () => container.lastGameWindowBounds
+    resolveGameBounds: () => container.lastGameWindowBounds,
+    installExternalLinkPolicy
   })
   container.loadingFeedback = new LoadingFeedbackCoordinator({
     publishApp: snapshot => {
