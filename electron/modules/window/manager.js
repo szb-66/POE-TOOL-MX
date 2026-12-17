@@ -30,8 +30,13 @@ export function activateGameWindow(source = 'window-manager') {
   })
 }
 
-export function describeGameActivationFailure(code) {
-  return windowActivation?.gameFailureMessage?.(code) || `无法激活游戏窗口（${code || 'unknown'}）`
+export function describeGameActivationFailure(codeOrResult) {
+  if (codeOrResult && typeof codeOrResult === 'object') {
+    const dynamicMessage = String(codeOrResult.message || '').trim()
+    if (dynamicMessage) return dynamicMessage
+    return windowActivation?.gameFailureMessage?.(codeOrResult) || `无法激活游戏窗口（${codeOrResult.code || 'unknown'}）`
+  }
+  return windowActivation?.gameFailureMessage?.(codeOrResult) || `无法激活游戏窗口（${codeOrResult || 'unknown'}）`
 }
 
 const craftingOverlay = createCraftingOverlayController({

@@ -47,6 +47,9 @@ import {
 } from '@/utils/dpiSettings'
 import {
   DEFAULT_GAME_WINDOW_PROCESS_NAMES,
+  GAME_WINDOW_DEFAULTS_SCHEMA_VERSION,
+  mergeBuiltinGameWindowProcessNames,
+  mergeBuiltinGameWindowTitles,
   normalizeGameWindowProcessNames,
   normalizeGameWindowTitles,
   validateGameWindowProcessNames,
@@ -111,6 +114,11 @@ export const useSettingsStore = defineStore('settings', () => {
   const dpiDetectionError = ref('')
   const gameDisplayMode = ref(null)
   const gameDisplayModeSupported = ref(false)
+  const gameDiagnosticReason = ref('')
+  const gameDiagnosticMessage = ref('')
+  const gameDiagnosticProcessName = ref('')
+  const gameDiagnosticWindowTitle = ref('')
+  const poe2Detected = ref(false)
   const effectiveDpi = computed(() => resolveEffectiveDpi({
     mode: dpiMode.value,
     manualScale: manualDpiScale.value,
@@ -351,48 +359,107 @@ export const useSettingsStore = defineStore('settings', () => {
     const found = Boolean(result?.found)
     gameDisplayMode.value = found ? (result.displayMode || null) : null
     gameDisplayModeSupported.value = found && Boolean(result.displayModeSupported)
+    if (!result || typeof result !== 'object') {
+      gameDiagnosticReason.value = ''
+      gameDiagnosticMessage.value = ''
+      gameDiagnosticProcessName.value = ''
+      gameDiagnosticWindowTitle.value = ''
+      poe2Detected.value = false
+      return
+    }
+    if (found) {
+      const hasMismatch = Boolean(result?.serverMismatch?.mismatch)
+      gameDiagnosticReason.value = hasMismatch ? 'server-mismatch' : ''
+      gameDiagnosticMessage.value = hasMismatch ? String(result.serverMismatch.message || '') : ''
+      gameDiagnosticProcessName.value = ''
+      gameDiagnosticWindowTitle.value = String(result.windowTitle || '')
+      poe2Detected.value = false
+      return
+    }
+    const reason = String(
+      result.diagnosticReason
+      || (result.poe2Detected ? 'poe2-unsupported' : (result?.serverMismatch?.mismatch ? 'server-mismatch' : ''))
+    )
+    gameDiagnosticReason.value = reason
+    gameDiagnosticMessage.value = String(result.error || result?.serverMismatch?.message || '')
+    gameDiagnosticProcessName.value = String(result.diagnosticProcessName || '')
+    gameDiagnosticWindowTitle.value = String(result.diagnosticWindowTitle || result?.serverMismatch?.windowTitle || '')
+    poe2Detected.value = Boolean(result.poe2Detected || reason === 'poe2-unsupported')
   }
 
-  async function refreshDpiScale() {
+  function applyDpiStateFromDetection(result) {
+    if (dpiMode.value !== DPI_MODE_AUTO || !result || typeof result !== 'object') return false
+    primaryDpiScale.value = normalizeDpiScale(result?.primaryScaleFactor, primaryDpiScale.value)
+    const detected = result?.found ? normalizeDpiScale(result.scaleFactor, null) : null
+    if (detected != null) {
+      detectedDpiScale.value = detected
+      lastDetectedDpiScale.value = detected
+      dpiWindowTitle.value = String(result.windowTitle || '')
+      dpiDetectionStatus.value = 'success'
+      dpiDetectionError.value = ''
+      return true
+    }
+    detectedDpiScale.value = null
+    dpiWindowTitle.value = ''
+    dpiDetectionStatus.value = 'error'
+    dpiDetectionError.value = result?.error || '未检测到运行中的《流放之路 1》客户端，请先启动游戏进入画面后再试'
+    return false
+  }
+
+  async function refreshDpiScale({ force = false, silent = false } = {}) {
     if (dpiMode.value !== DPI_MODE_AUTO) {
       return { success: true, skipped: true, scaleFactor: dpiScale.value, source: dpiSource.value }
     }
-    dpiDetectionStatus.value = 'detecting'
-    dpiDetectionError.value = ''
+    if (!silent) {
+      dpiDetectionStatus.value = 'detecting'
+      dpiDetectionError.value = ''
+    }
     try {
-      const result = await electronApi.system.detectGameDpi()
-      primaryDpiScale.value = normalizeDpiScale(result?.primaryScaleFactor, primaryDpiScale.value)
-      const detected = result?.found ? normalizeDpiScale(result.scaleFactor, null) : null
-      if (detected != null) {
-        detectedDpiScale.value = detected
-        lastDetectedDpiScale.value = detected
-        dpiWindowTitle.value = String(result.windowTitle || '')
-        dpiDetectionStatus.value = 'success'
+      const result = await electronApi.system.detectGameDpi(force ? { force: true } : undefined)
+      applyGameDisplayMode(result)
+      const matched = applyDpiStateFromDetection(result)
+      if (matched) {
         saveSettings()
-        return { success: true, scaleFactor: dpiScale.value, source: dpiSource.value, windowTitle: dpiWindowTitle.value }
+        return {
+          success: true,
+          scaleFactor: dpiScale.value,
+          source: dpiSource.value,
+          windowTitle: dpiWindowTitle.value,
+          result
+        }
       }
-      detectedDpiScale.value = null
-      dpiWindowTitle.value = ''
-      dpiDetectionStatus.value = 'error'
-      dpiDetectionError.value = result?.error || '未找到游戏窗口'
+      saveSettings()
+      return {
+        success: false,
+        scaleFactor: dpiScale.value,
+        source: dpiSource.value,
+        error: dpiDetectionError.value,
+        result
+      }
     } catch (error) {
+      applyGameDisplayMode(null)
       detectedDpiScale.value = null
       dpiWindowTitle.value = ''
       dpiDetectionStatus.value = 'error'
       dpiDetectionError.value = error?.message || '识别游戏 DPI 失败'
+      saveSettings()
+      return { success: false, scaleFactor: dpiScale.value, source: dpiSource.value, error: dpiDetectionError.value }
     }
-    saveSettings()
-    return { success: false, scaleFactor: dpiScale.value, source: dpiSource.value, error: dpiDetectionError.value }
   }
 
-  async function refreshGameDisplayMode() {
+  async function refreshGameDisplayMode({ force = false } = {}) {
     try {
-      const result = await electronApi.system.detectGameDpi()
+      const result = await electronApi.system.detectGameDpi(force ? { force: true } : undefined)
       applyGameDisplayMode(result)
+      if (dpiMode.value === DPI_MODE_AUTO) {
+        applyDpiStateFromDetection(result)
+      }
+      return result
     } catch (error) {
       // 游戏未运行或检测不可用时重置显示模式状态
       console.warn('[settingsStore] 刷新游戏显示模式失败:', error)
       applyGameDisplayMode(null)
+      return null
     }
   }
 
@@ -460,6 +527,7 @@ export const useSettingsStore = defineStore('settings', () => {
         harvestCraftButtonPosition: harvestCraftButtonPosition.value,
         gameWindowTitles: gameWindowTitles.value,
         gameWindowProcessNames: gameWindowProcessNames.value,
+        gameWindowDefaultsVersion: GAME_WINDOW_DEFAULTS_SCHEMA_VERSION,
         dpiScale: dpiScale.value,
         dpiMode: dpiMode.value,
         manualDpiScale: manualDpiScale.value,
@@ -541,8 +609,18 @@ export const useSettingsStore = defineStore('settings', () => {
         if (data.essenceItemPosition) essenceItemPosition.value = { ...data.essenceItemPosition }
         if (data.harvestItemPosition) harvestItemPosition.value = { ...data.harvestItemPosition }
         if (data.harvestCraftButtonPosition) harvestCraftButtonPosition.value = { ...data.harvestCraftButtonPosition }
-        gameWindowTitles.value = normalizeGameWindowTitles(data.gameWindowTitles || currentServer.windowTitles)
-        gameWindowProcessNames.value = normalizeGameWindowProcessNames(data.gameWindowProcessNames)
+        const storedWindowDefaultsVersion = Number(data.gameWindowDefaultsVersion) || 0
+        const mergedWindowTitles = mergeBuiltinGameWindowTitles(
+          normalizeGameWindowTitles(data.gameWindowTitles || currentServer.windowTitles),
+          { defaults: currentServer.windowTitles, schemaVersion: storedWindowDefaultsVersion }
+        )
+        gameWindowTitles.value = mergedWindowTitles.titles
+        const mergedWindowProcessNames = mergeBuiltinGameWindowProcessNames(
+          normalizeGameWindowProcessNames(data.gameWindowProcessNames),
+          { defaults: DEFAULT_GAME_WINDOW_PROCESS_NAMES, schemaVersion: storedWindowDefaultsVersion }
+        )
+        gameWindowProcessNames.value = mergedWindowProcessNames.processNames
+        const gameWindowDefaultsMigrated = mergedWindowTitles.migrated || mergedWindowProcessNames.migrated
         const dpiSettings = loadDpiSettings(data)
         dpiMode.value = dpiSettings.mode
         manualDpiScale.value = dpiSettings.manualScale
@@ -584,7 +662,7 @@ export const useSettingsStore = defineStore('settings', () => {
         )
         combatAssist.value = migrateLegacyCombatAssist(data.combatAssist)
         stashTabSelection.value = normalizeStashTabSelection(data.stashTabSelection)
-        if (operationTimingMigrated || storyOverlayLayout.migrated || shortcutSettingsMigrated || combatAssistMigrated) saveSettings()
+        if (operationTimingMigrated || storyOverlayLayout.migrated || shortcutSettingsMigrated || combatAssistMigrated || gameWindowDefaultsMigrated) saveSettings()
       }
     } catch (error) {
       console.warn('[settingsStore] 加载设置失败:', error)
@@ -673,6 +751,11 @@ export const useSettingsStore = defineStore('settings', () => {
     dpiDetectionError.value = ''
     gameDisplayMode.value = null
     gameDisplayModeSupported.value = false
+    gameDiagnosticReason.value = ''
+    gameDiagnosticMessage.value = ''
+    gameDiagnosticProcessName.value = ''
+    gameDiagnosticWindowTitle.value = ''
+    poe2Detected.value = false
     debugMode.value = false
     batchScanConfirmationSuppressed.value = false
     updateMode.value = UPDATE_MODE_MANUAL
@@ -826,6 +909,11 @@ export const useSettingsStore = defineStore('settings', () => {
     dpiDetectionError,
     gameDisplayMode,
     gameDisplayModeSupported,
+    gameDiagnosticReason,
+    gameDiagnosticMessage,
+    gameDiagnosticProcessName,
+    gameDiagnosticWindowTitle,
+    poe2Detected,
     refreshGameDisplayMode,
     debugMode,
     batchScanConfirmationSuppressed,

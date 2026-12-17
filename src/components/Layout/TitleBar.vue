@@ -272,11 +272,16 @@ async function refreshGameDetection() {
   if (refreshingGame.value) return
   refreshingGame.value = true
   try {
-    await Promise.allSettled([
-      settingsStore.refreshDpiScale(),
-      settingsStore.refreshGameDisplayMode(),
-      serverMismatchStore.refresh({ force: true })
-    ])
+    // 先强制失效 15s 缓存并同步窗口/DPI/显示模式/诊断结果，再复用最新区服状态，消除并发顺序竞态
+    const response = settingsStore.dpiMode === 'auto'
+      ? await settingsStore.refreshDpiScale({ force: true })
+      : await settingsStore.refreshGameDisplayMode({ force: true })
+    const raw = response?.result ?? response
+    if (raw?.serverMismatch) {
+      serverMismatchStore.applyStatus(raw.serverMismatch)
+    } else {
+      await serverMismatchStore.refresh({ force: true })
+    }
   } finally {
     refreshingGame.value = false
   }

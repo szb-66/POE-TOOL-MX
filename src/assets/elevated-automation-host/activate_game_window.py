@@ -10,6 +10,152 @@ import sys
 import time
 from ctypes import wintypes
 
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+POE2_TITLE_PATTERNS = (
+    re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
+    re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
+    re.compile(r"流放之路\s*2(?=$|[^\d])"),
+    re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
+)
+POE2_PROCESS_PATTERN = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
+DEFAULT_DIAGNOSTIC_TITLE_HINTS = ("流放之路", "path of exile", "流亡黯道")
+IGNORED_NON_GAME_PROCESSES = frozenset({
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "qqbrowser.exe",
+    "360se.exe",
+    "360chrome.exe",
+    "360chromex.exe",
+    "sogouexplorer.exe",
+    "ucbrowser.exe",
+    "liebao.exe",
+    "maxthon.exe",
+    "quark.exe",
+    "2345explorer.exe",
+    "iexplore.exe",
+    "bilibili.exe",
+    "potplayermini64.exe",
+    "potplayermini.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "douyu.exe",
+    "huya.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "wechat.exe",
+    "qq.exe",
+    "discord.exe",
+    "explorer.exe",
+    "electron.exe",
+    "poe-cn-helper.exe",
+    "流放助手.exe",
+})
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def is_poe2_title(title):
+    text = str(title or "").strip()
+    return bool(text) and any(pattern.search(text) for pattern in POE2_TITLE_PATTERNS)
+
+
+def is_poe2_process(name):
+    base = os.path.basename(str(name or "").strip())
+    return bool(base and POE2_PROCESS_PATTERN.match(base))
+
+
+def is_ignored_non_game_process(name):
+    base = os.path.basename(str(name or "").strip()).casefold()
+    return bool(base and base in IGNORED_NON_GAME_PROCESSES)
+
+
+def resolve_process_identity_with_fallback(pid, open_and_query, toolhelp_lookup):
+    """优先使用 OpenProcess+QueryFullProcessImageNameW，失败或为空时降级 Toolhelp32 免句柄查找。"""
+    if not pid:
+        return ("", "")
+    executable_path, process_name = open_and_query(pid)
+    if process_name:
+        return (executable_path, process_name)
+    fallback_name = str(toolhelp_lookup(pid) or "").strip()
+    if fallback_name:
+        return (executable_path, os.path.basename(fallback_name))
+    return (executable_path, "")
+
+
+def select_candidate_or_failure_code(
+    visible_windows,
+    titles,
+    process_names,
+    current_elevated,
+    is_elevated_fn,
+):
+    """纯函数窗口筛选与提权判定（便于单元测试覆盖 ACCESS_DENIED + Toolhelp32 降级路径）。"""
+    normalized_titles = tuple(str(v).strip() for v in titles if str(v).strip())
+    normalized_processes = tuple(os.path.basename(str(v).strip()).casefold() for v in process_names if str(v).strip())
+
+    def title_priority(title):
+        if is_poe2_title(title):
+            return len(normalized_titles)
+        folded = str(title or "").casefold()
+        for index, value in enumerate(normalized_titles):
+            if value.casefold() in folded:
+                return index
+        return len(normalized_titles)
+
+    candidates = []
+    poe2_matches = []
+    for item in visible_windows:
+        title = str(item.get("title") or "").strip()
+        process_name = os.path.basename(str(item.get("processName") or "").strip())
+        pid = int(item.get("pid") or 0)
+        minimized = bool(item.get("minimized"))
+        foreground = bool(item.get("foreground"))
+        area = max(0, int(item.get("area") or 0))
+        hwnd_value = int(item.get("hwnd") or 0)
+
+        if is_poe2_process(process_name) or (is_poe2_title(title) and not is_ignored_non_game_process(process_name)):
+            poe2_matches.append((minimized, not foreground, -area, title, process_name))
+            continue
+
+        prio = title_priority(title)
+        if prio >= len(normalized_titles) or process_name.casefold() not in normalized_processes:
+            continue
+        candidates.append((prio, minimized, not foreground, -area, hwnd_value, title, process_name, pid))
+
+    if not candidates:
+        if poe2_matches:
+            poe2_matches.sort(key=lambda entry: entry[:3])
+            _, _, _, poe2_title, poe2_proc = poe2_matches[0]
+            return (27, None, {"reason": "poe2-unsupported", "windowTitle": poe2_title, "processName": poe2_proc})
+        return (23, None, None)
+
+    candidates.sort(key=lambda entry: entry[:5])
+    selected = candidates[0]
+    selected_pid = selected[7]
+    selected_elevated = is_elevated_fn(selected_pid)
+    if current_elevated is False and selected_elevated is not False:
+        return (24, None, None)
+    return (0, selected, {"elevated": selected_elevated})
+
 
 def _configure_stdio():
     for stream in (sys.stdout, sys.stderr):
@@ -32,6 +178,7 @@ def main():
     a = ctypes.WinDLL("advapi32", use_last_error=True)
     titles = tuple(str(v).strip() for v in json.loads(sys.argv[1]) if str(v).strip())
     process_names = tuple(os.path.basename(str(v).strip()).casefold() for v in json.loads(sys.argv[2]) if str(v).strip())
+    diagnostic_title_hints = tuple({*(t.casefold() for t in titles if t), *DEFAULT_DIAGNOSTIC_TITLE_HINTS})
 
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -70,6 +217,12 @@ def main():
     k.OpenProcess.restype = wintypes.HANDLE
     k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k.Process32FirstW.restype = wintypes.BOOL
+    k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k.Process32NextW.restype = wintypes.BOOL
     k.CloseHandle.argtypes = [wintypes.HANDLE]
     k.CloseHandle.restype = wintypes.BOOL
 
@@ -78,41 +231,54 @@ def main():
     a.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     a.GetTokenInformation.restype = wintypes.BOOL
 
-    def identity(hwnd):
-        if not hwnd or not u.IsWindow(hwnd):
-            return ("", "", 0)
-        length = u.GetWindowTextLengthW(hwnd)
-        title_buffer = ctypes.create_unicode_buffer(length + 1)
-        u.GetWindowTextW(hwnd, title_buffer, length + 1)
-        pid = wintypes.DWORD()
-        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    toolhelp_cache = {"loaded": False, "map": {}}
+
+    def lookup_toolhelp_process_name(target_pid):
+        if not toolhelp_cache["loaded"]:
+            toolhelp_cache["loaded"] = True
+            snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            if snap and snap != INVALID_HANDLE_VALUE:
+                try:
+                    entry = PROCESSENTRY32W()
+                    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                    if k.Process32FirstW(snap, ctypes.byref(entry)):
+                        while True:
+                            exe_name = os.path.basename(str(entry.szExeFile or "").strip())
+                            if exe_name:
+                                toolhelp_cache["map"][int(entry.th32ProcessID)] = exe_name
+                            if not k.Process32NextW(snap, ctypes.byref(entry)):
+                                break
+                finally:
+                    k.CloseHandle(snap)
+        return toolhelp_cache["map"].get(int(target_pid), "")
+
+    def open_and_query_process(target_pid):
+        executable_path = ""
         process_name = ""
-        handle = k.OpenProcess(0x1000, False, pid.value) if pid.value else None
+        handle = k.OpenProcess(0x1000, False, target_pid) if target_pid else None
         if handle:
             try:
                 size = wintypes.DWORD(32768)
                 process_buffer = ctypes.create_unicode_buffer(size.value)
                 if k.QueryFullProcessImageNameW(handle, 0, process_buffer, ctypes.byref(size)):
-                    process_name = os.path.basename(process_buffer.value)
+                    executable_path = process_buffer.value
+                    process_name = os.path.basename(executable_path)
             finally:
                 k.CloseHandle(handle)
-        return (title_buffer.value, process_name, pid.value)
+        return (executable_path, process_name)
 
-    poe2_title_patterns = (
-        re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
-        re.compile(r"流放之路\s*[:：\-\s]*降[临臨]"),
-        re.compile(r"流放之路\s*2(?=$|[^\d])"),
-        re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
-    )
-    poe2_process_pattern = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
-
-    def is_poe2_title(title):
-        text = str(title or "").strip()
-        return bool(text) and any(pattern.search(text) for pattern in poe2_title_patterns)
-
-    def is_poe2_process(name):
-        base = os.path.basename(str(name or "").strip())
-        return bool(base and poe2_process_pattern.match(base))
+    def identity(hwnd):
+        if not hwnd or not u.IsWindow(hwnd):
+            return ("", "", "", 0)
+        length = u.GetWindowTextLengthW(hwnd)
+        title_buffer = ctypes.create_unicode_buffer(length + 1)
+        u.GetWindowTextW(hwnd, title_buffer, length + 1)
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        executable_path, process_name = resolve_process_identity_with_fallback(
+            pid.value, open_and_query_process, lookup_toolhelp_process_name
+        )
+        return (title_buffer.value, process_name, executable_path, pid.value)
 
     def title_priority(title):
         if is_poe2_title(title):
@@ -154,7 +320,7 @@ def main():
     current_elevated = is_elevated(os.getpid())
     foreground = u.GetForegroundWindow()
     if foreground and u.IsWindowVisible(foreground) and not u.IsIconic(foreground):
-        fg_title, fg_process, fg_pid = identity(foreground)
+        fg_title, fg_process, _, fg_pid = identity(foreground)
         if title_priority(fg_title) < len(titles) and not is_poe2_process(fg_process) and fg_process.casefold() in process_names:
             fg_elevated = is_elevated(fg_pid)
             if current_elevated is False and fg_elevated is not False:
@@ -163,22 +329,64 @@ def main():
             return 0
 
     candidates = []
+    diagnostic_candidates = []
+    poe2_candidates = []
+
+    def is_diagnostic_relevant(title, process_name):
+        if is_poe2_process(process_name) or is_poe2_title(title):
+            return True
+        if process_name and process_name.casefold() in process_names:
+            return True
+        folded = title.casefold()
+        return any(hint in folded for hint in diagnostic_title_hints)
 
     def visit(hwnd, _lparam):
         if not u.IsWindowVisible(hwnd):
             return True
-        title, process_name, pid = identity(hwnd)
-        if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names:
+        title, process_name, executable_path, pid = identity(hwnd)
+        stripped_title = title.strip()
+        if not stripped_title and not process_name:
             return True
         rect = wintypes.RECT()
         area = 0
         if u.GetWindowRect(hwnd, ctypes.byref(rect)):
             area = max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)
-        candidates.append((title_priority(title), bool(u.IsIconic(hwnd)), hwnd != foreground, -area, int(hwnd), title, process_name, pid))
+        minimized = bool(u.IsIconic(hwnd))
+        is_fg = hwnd == foreground
+
+        if is_diagnostic_relevant(stripped_title, process_name):
+            diagnostic_candidates.append({
+                "title": stripped_title,
+                "processName": process_name,
+                "executablePath": executable_path,
+                "foreground": is_fg,
+                "minimized": minimized,
+                "area": area,
+            })
+
+        if is_poe2_process(process_name) or (is_poe2_title(stripped_title) and not is_ignored_non_game_process(process_name)):
+            poe2_candidates.append((minimized, not is_fg, -area, stripped_title, process_name))
+            return True
+
+        if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names:
+            return True
+        candidates.append((title_priority(title), minimized, hwnd != foreground, -area, int(hwnd), title, process_name, pid))
         return True
 
     u.EnumWindows(callback_type(visit), 0)
     if not candidates:
+        payload = {"candidates": diagnostic_candidates}
+        if poe2_candidates:
+            poe2_candidates.sort(key=lambda item: item[:3])
+            _, _, _, poe2_title, poe2_proc = poe2_candidates[0]
+            payload.update({
+                "reason": "poe2-unsupported",
+                "windowTitle": poe2_title,
+                "processName": poe2_proc,
+            })
+            print(json.dumps(payload, ensure_ascii=False))
+            return 27
+        print(json.dumps(payload, ensure_ascii=False))
         return 23
     candidates.sort(key=lambda item: item[:5])
     _, _, _, _, hwnd_value, selected_title, selected_process, selected_pid = candidates[0]
@@ -209,7 +417,7 @@ def main():
         time.sleep(0.05)
     if u.GetForegroundWindow() != hwnd_value:
         return 25
-    actual_title, actual_process, _ = identity(hwnd)
+    actual_title, actual_process, _, _ = identity(hwnd)
     if title_priority(actual_title) >= len(titles) or actual_process.casefold() not in process_names:
         return 26
     print(json.dumps({"title": actual_title or selected_title, "processName": actual_process or selected_process, "elevated": selected_elevated}, ensure_ascii=False))

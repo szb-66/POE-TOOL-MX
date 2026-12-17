@@ -8,6 +8,7 @@ import {
   isGameWindowTitle as matchesGameWindowTitle
 } from '../../../shared/gameWindowTitles.js'
 import { detectGameServerMismatch } from '../../../shared/gameServerMismatch.js'
+import { diagnoseUnmatchedGameWindows } from '../../../shared/gameWindowDiagnostics.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -166,6 +167,61 @@ enum_windows_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LP
 user32.EnumWindows.argtypes = [enum_windows_proc, wintypes.LPARAM]
 user32.EnumWindows.restype = wintypes.BOOL
 
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+TH32CS_SNAPPROCESS = 0x00000002
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32FirstW.restype = wintypes.BOOL
+kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32NextW.restype = wintypes.BOOL
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+
+_toolhelp_map = None
+
+def lookup_toolhelp_process_name(target_pid):
+    global _toolhelp_map
+    if _toolhelp_map is None:
+        _toolhelp_map = {}
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap and snap != INVALID_HANDLE_VALUE:
+            try:
+                entry = PROCESSENTRY32W()
+                entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+                    while True:
+                        exe_name = str(entry.szExeFile or "").rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+                        if exe_name:
+                            _toolhelp_map[int(entry.th32ProcessID)] = exe_name
+                        if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                            break
+            finally:
+                kernel32.CloseHandle(snap)
+    return _toolhelp_map.get(int(target_pid), "")
+
 try:
     get_dpi_for_window = user32.GetDpiForWindow
     get_dpi_for_window.argtypes = [wintypes.HWND]
@@ -215,21 +271,18 @@ def visit(hwnd, _lparam):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     if pid.value:
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = wintypes.HANDLE
         process_handle = kernel32.OpenProcess(0x1000, False, pid.value)
         if process_handle:
-            image_size = wintypes.DWORD(32768)
-            image_buffer = ctypes.create_unicode_buffer(image_size.value)
-            kernel32.QueryFullProcessImageNameW.argtypes = [
-                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-            ]
-            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-            if kernel32.QueryFullProcessImageNameW(process_handle, 0, image_buffer, ctypes.byref(image_size)):
-                executable_path = image_buffer.value
-                process_name = executable_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle(process_handle)
+            try:
+                image_size = wintypes.DWORD(32768)
+                image_buffer = ctypes.create_unicode_buffer(image_size.value)
+                if kernel32.QueryFullProcessImageNameW(process_handle, 0, image_buffer, ctypes.byref(image_size)):
+                    executable_path = image_buffer.value
+                    process_name = executable_path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+            finally:
+                kernel32.CloseHandle(process_handle)
+        if not process_name:
+            process_name = lookup_toolhelp_process_name(pid.value)
     candidates.append({
         "title": title,
         "processName": process_name,
@@ -254,7 +307,8 @@ export async function detectGameDpi({
   platform = process.platform,
   gameWindowTitles = GAME_WINDOW_TITLE_PARTS,
   gameWindowProcessNames = DEFAULT_GAME_WINDOW_PROCESS_NAMES,
-  currentServerId = ''
+  currentServerId = '',
+  execFileImpl = execFileAsync
 } = {}) {
   if (platform !== 'win32') {
     return { found: false, error: '自动识别游戏 DPI 仅支持 Windows' }
@@ -264,7 +318,7 @@ export async function detectGameDpi({
   }
 
   try {
-    const { stdout } = await execFileAsync(pythonPath, ['-c', WINDOWS_DPI_PROBE], {
+    const { stdout } = await execFileImpl(pythonPath, ['-c', WINDOWS_DPI_PROBE], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000,
@@ -286,9 +340,19 @@ export async function detectGameDpi({
     )
     const dpi = Number(selected?.dpi)
     if (!selected) {
+      const diagnosis = diagnoseUnmatchedGameWindows({
+        candidates,
+        configuredTitles: gameWindowTitles,
+        configuredProcessNames: gameWindowProcessNames,
+        serverMismatch
+      })
       return {
         found: false,
-        error: serverMismatch?.mismatch ? serverMismatch.message : '未找到匹配的游戏窗口',
+        error: diagnosis.message,
+        diagnosticReason: diagnosis.reason,
+        diagnosticProcessName: diagnosis.processName,
+        diagnosticWindowTitle: diagnosis.windowTitle,
+        poe2Detected: Boolean(diagnosis.poe2Detected),
         ...(serverMismatch ? { serverMismatch } : {})
       }
     }
@@ -308,6 +372,10 @@ export async function detectGameDpi({
       windowTitle: selected.title,
       displayMode: displayMode.mode,
       displayModeSupported: displayMode.supported,
+      diagnosticReason: serverMismatch?.mismatch ? 'server-mismatch' : null,
+      diagnosticProcessName: '',
+      diagnosticWindowTitle: selected.title,
+      poe2Detected: false,
       ...(serverMismatch ? { serverMismatch } : {})
     }
   } catch (error) {

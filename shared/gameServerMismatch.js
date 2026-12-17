@@ -6,11 +6,23 @@ import {
 } from './gameWindowTitles.js'
 import { getServer, requireServerId } from './serverMode.js'
 
+const CN_ONLY_PROCESSES = new Set([
+  'pathofexile_x64tencent.exe',
+  'pathofexiletencent.exe'
+])
+
 const INTERNATIONAL_ONLY_PROCESSES = new Set([
   'pathofexilesteam.exe',
   'pathofexile_x64steam.exe',
   'pathofexileegs.exe',
-  'pathofexile_x64egs.exe'
+  'pathofexile_x64egs.exe',
+  'pathofexile_kg.exe',
+  'pathofexile_x64_kg.exe',
+  'pathofexile_x64kg.exe',
+  'pathofexile_x64garena.exe',
+  'pathofexilegarena.exe',
+  'pathofexiletw.exe',
+  'pathofexile_x64tw.exe'
 ])
 
 const POE2_PATH_PATTERNS = [
@@ -59,13 +71,14 @@ export function inferGameWindowServer(candidate, {
   if (executablePath && POE2_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return null
   if (!isGameWindowProcessName(processName, mergedProcesses)) return null
 
+  if (CN_ONLY_PROCESSES.has(processName)) return 'cn'
   if (INTERNATIONAL_ONLY_PROCESSES.has(processName)) return 'international'
   if (title.includes('流放之路')) return 'cn'
   if (executablePath) {
     if (CN_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'cn'
     if (INTERNATIONAL_PATH_PATTERNS.some(pattern => pattern.test(executablePath))) return 'international'
   }
-  if (lowerTitle.includes('path of exile')) return 'international'
+  if (lowerTitle.includes('path of exile') || title.includes('流亡黯道')) return 'international'
   return null
 }
 
@@ -127,6 +140,6 @@ export function detectGameServerMismatch({
     detectedServerLabel: detected.label,
     windowTitle: best.title,
     processName: best.processName,
-    message: `检测到正在运行${detected.label}游戏客户端，当前助手为${current.label}模式`
+    message: `检测到正在运行${detected.label}游戏客户端，当前助手为${current.label}模式，请在顶部切换区服`
   }
 }

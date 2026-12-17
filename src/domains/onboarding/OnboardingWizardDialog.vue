@@ -192,6 +192,7 @@ import { Check } from '@element-plus/icons-vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '@/utils/serverContext.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
+import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import { describeGameDisplayMode } from '../../../shared/gameDisplayMode.js'
@@ -226,6 +227,7 @@ const SERVER_OPTIONS = Object.freeze([
 const router = useRouter()
 const onboardingStore = useOnboardingStore()
 const settingsStore = useSettingsStore()
+const serverMismatchStore = useServerMismatchStore()
 const featureStore = useFeatureModulesStore()
 
 const desktop = Boolean(window.electronAPI)
@@ -262,25 +264,49 @@ const gameWindowCheck = computed(() => {
   if (checkingWindow.value || settingsStore.dpiDetectionStatus === 'detecting') {
     return { tone: 'idle', message: '正在检测游戏窗口与显示模式…', subtext: '' }
   }
-  const hasWindow = Boolean(settingsStore.dpiWindowTitle) || settingsStore.dpiDetectionStatus === 'success'
+  if (serverMismatchStore.mismatch) {
+    return {
+      tone: 'warning',
+      message: serverMismatchStore.message || '检测到正在运行其他区服游戏客户端，请在顶部切换区服',
+      subtext: serverMismatchStore.windowTitle ? `当前检测窗口：${serverMismatchStore.windowTitle}` : ''
+    }
+  }
+  if (settingsStore.poe2Detected || settingsStore.gameDiagnosticReason === 'poe2-unsupported') {
+    return {
+      tone: 'warning',
+      message: settingsStore.gameDiagnosticMessage || '检测到正在运行《流放之路 2 / 降临》，当前流放助手仅支持《流放之路 1》',
+      subtext: settingsStore.gameDiagnosticWindowTitle ? `当前检测窗口：${settingsStore.gameDiagnosticWindowTitle}` : ''
+    }
+  }
+  if (['cloud-game-unsupported', 'process-not-whitelisted'].includes(settingsStore.gameDiagnosticReason)) {
+    return {
+      tone: 'warning',
+      message: settingsStore.gameDiagnosticMessage || settingsStore.dpiDetectionError,
+      subtext: settingsStore.gameDiagnosticWindowTitle ? `当前检测窗口：${settingsStore.gameDiagnosticWindowTitle}` : ''
+    }
+  }
+  const hasWindow = settingsStore.dpiDetectionStatus === 'success'
+    || Boolean(settingsStore.dpiWindowTitle)
+    || Boolean(settingsStore.gameForeground)
   const displayDesc = describeGameDisplayMode(settingsStore.gameDisplayMode)
+  const windowLabel = settingsStore.dpiWindowTitle || settingsStore.shortcutScopeWindowTitle || 'Path of Exile'
   if (hasWindow && displayDesc?.status === 'attention') {
     return {
       tone: 'warning',
       message: displayDesc.text,
-      subtext: settingsStore.dpiWindowTitle ? `已识别窗口：${settingsStore.dpiWindowTitle}` : ''
+      subtext: windowLabel ? `已识别窗口：${windowLabel}` : ''
     }
   }
   if (hasWindow) {
     return {
       tone: 'success',
       message: displayDesc ? `已连接游戏窗口 · ${displayDesc.text}` : '已检测到游戏窗口，浮窗与快捷键已就绪',
-      subtext: `窗口：${settingsStore.dpiWindowTitle || 'Path of Exile'} · 缩放倍率 ${Math.round((settingsStore.dpiScale || 1) * 100)}%`
+      subtext: `窗口：${windowLabel} · 缩放倍率 ${Math.round((settingsStore.dpiScale || 1) * 100)}%`
     }
   }
   return {
     tone: 'idle',
-    message: '暂未检测到运行中的游戏客户端（可先完成向导，启动游戏后自动连接）',
+    message: '暂未检测到运行中的《流放之路 1》客户端（可先完成向导，启动游戏后自动连接）',
     subtext: '建议在游戏图像设置中使用「窗口全屏（无边框）」或「窗口模式」，避免游戏内浮窗被遮挡。'
   }
 })
@@ -348,10 +374,15 @@ async function refreshGameWindowCheck() {
   if (checkingWindow.value) return
   checkingWindow.value = true
   try {
-    await Promise.all([
-      settingsStore.refreshDpiScale(),
-      settingsStore.refreshGameDisplayMode()
-    ])
+    const response = settingsStore.dpiMode === 'auto'
+      ? await settingsStore.refreshDpiScale({ force: true })
+      : await settingsStore.refreshGameDisplayMode({ force: true })
+    const raw = response?.result ?? response
+    if (raw?.serverMismatch) {
+      serverMismatchStore.applyStatus(raw.serverMismatch)
+    } else {
+      await serverMismatchStore.refresh({ force: true })
+    }
   } finally {
     checkingWindow.value = false
   }

@@ -3,6 +3,9 @@ import path from 'node:path'
 import {
   DEFAULT_GAME_WINDOW_TITLES,
   DEFAULT_GAME_WINDOW_PROCESS_NAMES,
+  GAME_WINDOW_DEFAULTS_SCHEMA_VERSION,
+  mergeBuiltinGameWindowProcessNames,
+  mergeBuiltinGameWindowTitles,
   normalizeGameWindowProcessNames,
   normalizeGameWindowTitles,
   validateGameWindowProcessNames,
@@ -24,7 +27,8 @@ export class GameWindowTitleRegistry {
     this.environment = environment
     this.sleep = sleep
     this.filePath = path.join(String(userDataPath || ''), 'game-window-titles.json')
-    this.titles = [...defaultTitles]
+    this.defaultTitles = normalizeGameWindowTitles(defaultTitles)
+    this.titles = [...this.defaultTitles]
     this.processNames = [...DEFAULT_GAME_WINDOW_PROCESS_NAMES]
   }
 
@@ -33,9 +37,20 @@ export class GameWindowTitleRegistry {
     this.environment[GAME_WINDOW_TITLES_ENV] = this.filePath
     try {
       const payload = JSON.parse(this.fileSystem.readFileSync(this.filePath, 'utf8'))
-      const stored = Array.isArray(payload) ? { titles: payload } : payload
-      if (Array.isArray(stored?.titles)) this.titles = normalizeGameWindowTitles(stored.titles)
-      if (Array.isArray(stored?.processNames)) this.processNames = normalizeGameWindowProcessNames(stored.processNames)
+      const stored = Array.isArray(payload) ? { version: 1, titles: payload } : payload
+      const storedVersion = Number(stored?.version) || 0
+      if (Array.isArray(stored?.titles)) {
+        this.titles = mergeBuiltinGameWindowTitles(stored.titles, {
+          defaults: this.defaultTitles,
+          schemaVersion: storedVersion
+        }).titles
+      }
+      if (Array.isArray(stored?.processNames)) {
+        this.processNames = mergeBuiltinGameWindowProcessNames(stored.processNames, {
+          defaults: DEFAULT_GAME_WINDOW_PROCESS_NAMES,
+          schemaVersion: storedVersion
+        }).processNames
+      }
     } catch {
       // 首次启动或配置损坏：沿用默认列表，并在下方写回可读配置
     }
@@ -67,7 +82,7 @@ export class GameWindowTitleRegistry {
       this.fileSystem.writeFileSync(
         temporaryPath,
         `${JSON.stringify({
-          version: 2,
+          version: GAME_WINDOW_DEFAULTS_SCHEMA_VERSION,
           titles,
           processNames
         }, null, 2)}\n`,

@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None
 
 
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
+GAME_WINDOW_TITLES = ("流放之路", "Path of Exile", "流亡黯道")
 GAME_WINDOW_PROCESS_NAMES = (
     "PathOfExile.exe",
     "PathOfExile_x64.exe",
@@ -44,6 +44,15 @@ GAME_WINDOW_PROCESS_NAMES = (
     "PathOfExile_x64Steam.exe",
     "PathOfExileEGS.exe",
     "PathOfExile_x64EGS.exe",
+    "PathOfExile_x64Tencent.exe",
+    "PathOfExileTencent.exe",
+    "PathOfExile_KG.exe",
+    "PathOfExile_x64_KG.exe",
+    "PathOfExile_x64KG.exe",
+    "PathOfExile_x64Garena.exe",
+    "PathOfExileGarena.exe",
+    "PathOfExileTW.exe",
+    "PathOfExile_x64TW.exe",
 )
 _EXCLUDED_POE2_WINDOW_TITLE_PATTERNS = (
     re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
@@ -80,6 +89,8 @@ CURRENCY_NAMES = {
 }
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPPROCESS = 0x00000002
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _SYNCHRONIZE = 0x00100000
 _TOKEN_QUERY = 0x0008
 _TOKEN_ELEVATION = 20
@@ -210,6 +221,21 @@ def emit(event, **payload):
         sys.stdout.flush()
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
 class _Win32Api:
     """延迟初始化且完整声明 64 位 argtypes/restype 的 Win32 API 集合。"""
 
@@ -277,6 +303,12 @@ class _Win32Api:
             wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
         ]
         k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k.Process32FirstW.restype = wintypes.BOOL
+        k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k.Process32NextW.restype = wintypes.BOOL
         k.CloseHandle.argtypes = [wintypes.HANDLE]
         k.CloseHandle.restype = wintypes.BOOL
         k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -529,25 +561,56 @@ def window_process_id(hwnd):
         return 0
 
 
+def query_process_name_via_toolhelp(pid, api=None):
+    """通过 CreateToolhelp32Snapshot 免句柄按 PID 查找进程文件名（小写）。"""
+    resolved_api = get_win32_api() if api is None else api
+    if resolved_api is None or not pid:
+        return ""
+    target_pid = int(pid)
+    snapshot = None
+    try:
+        snapshot = resolved_api.kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+        if not snapshot or snapshot == _INVALID_HANDLE_VALUE:
+            return ""
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if resolved_api.kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                if int(entry.th32ProcessID) == target_pid:
+                    return str(entry.szExeFile or "").rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
+                if not resolved_api.kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    except Exception:
+        return ""
+    finally:
+        if snapshot and snapshot != _INVALID_HANDLE_VALUE:
+            try:
+                resolved_api.kernel32.CloseHandle(snapshot)
+            except Exception:
+                pass
+    return ""
+
+
 def query_process_image_name(pid):
-    """查询指定 PID 的可执行文件基础名（小写），失败返回空字符串。"""
+    """查询指定 PID 的可执行文件基础名（小写），句柄受限时自动降级 Toolhelp32 快照。"""
     api = get_win32_api()
     if api is None or not pid:
         return ""
     try:
         handle = api.kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not handle:
-            return ""
-        try:
-            size = wintypes.DWORD(32768)
-            buf = ctypes.create_unicode_buffer(size.value)
-            if api.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                return buf.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
-        finally:
-            api.kernel32.CloseHandle(handle)
+        if handle:
+            try:
+                size = wintypes.DWORD(32768)
+                buf = ctypes.create_unicode_buffer(size.value)
+                if api.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    name = buf.value.rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold()
+                    if name:
+                        return name
+            finally:
+                api.kernel32.CloseHandle(handle)
     except Exception:
-        return ""
-    return ""
+        pass
+    return query_process_name_via_toolhelp(pid, api=api)
 
 
 def window_process_name(hwnd):

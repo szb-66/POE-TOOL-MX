@@ -10,6 +10,15 @@ import path from 'node:path'
 import { execOperationProcess, getElevatedAutomation, resolveBundledScriptPath } from '../elevatedAutomation/index.js'
 import { selectGameWindowCandidate } from '../system/gameDpi.js'
 import { restoreWindowToForeground, restoreWindowsNativeWindowFocus } from './foregroundRestore.js'
+import { detectGameServerMismatch } from '../../../shared/gameServerMismatch.js'
+import {
+  DEFAULT_GAME_NOT_RUNNING_MESSAGE,
+  GAME_WINDOW_DIAGNOSTIC_REASONS,
+  POE2_UNSUPPORTED_MESSAGE,
+  diagnoseUnmatchedGameWindows,
+  formatCloudGameUnsupportedMessage,
+  formatProcessNotWhitelistedMessage
+} from '../../../shared/gameWindowDiagnostics.js'
 
 const WINDOWS_GAME_ACTIVATION_TIMEOUT_MS = 4000
 
@@ -18,6 +27,10 @@ export const WINDOW_ACTIVATION_CODES = Object.freeze({
   MAIN_ACTIVATED: 'main-activated',
   PLATFORM_SKIPPED: 'platform-skipped',
   GAME_NOT_FOUND: 'game-not-found',
+  POE2_UNSUPPORTED: 'poe2-unsupported',
+  SERVER_MISMATCH: 'server-mismatch',
+  CLOUD_GAME_UNSUPPORTED: 'cloud-game-unsupported',
+  PROCESS_NOT_WHITELISTED: 'process-not-whitelisted',
   PYTHON_UNAVAILABLE: 'python-unavailable',
   PRIVILEGE_MISMATCH: 'privilege-mismatch',
   ELEVATION_BLOCKED: 'elevation-blocked',
@@ -31,11 +44,16 @@ const WINDOWS_EXIT_CODE_MAP = Object.freeze({
   23: WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND,
   24: WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH,
   25: WINDOW_ACTIVATION_CODES.FOCUS_REFUSED,
-  26: WINDOW_ACTIVATION_CODES.TARGET_CHANGED
+  26: WINDOW_ACTIVATION_CODES.TARGET_CHANGED,
+  27: WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED
 })
 
 const GAME_FAILURE_MESSAGES = Object.freeze({
-  [WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND]: '未找到同时匹配窗口名称和客户端进程的游戏窗口',
+  [WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND]: DEFAULT_GAME_NOT_RUNNING_MESSAGE,
+  [WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED]: POE2_UNSUPPORTED_MESSAGE,
+  [WINDOW_ACTIVATION_CODES.SERVER_MISMATCH]: '检测到正在运行其他区服的游戏客户端，请在顶部切换区服后重试',
+  [WINDOW_ACTIVATION_CODES.CLOUD_GAME_UNSUPPORTED]: formatCloudGameUnsupportedMessage(),
+  [WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED]: formatProcessNotWhitelistedMessage(),
   [WINDOW_ACTIVATION_CODES.PYTHON_UNAVAILABLE]: '本机自动化运行环境不可用，无法激活游戏窗口',
   [WINDOW_ACTIVATION_CODES.PRIVILEGE_MISMATCH]: '游戏以管理员权限运行，请批准管理员授权以激活游戏窗口',
   [WINDOW_ACTIVATION_CODES.ELEVATION_BLOCKED]: '管理员权限请求疑似被杀毒软件拦截，请切回流放助手查看解决方法，或尝试以管理员身份运行流放助手',
@@ -44,9 +62,89 @@ const GAME_FAILURE_MESSAGES = Object.freeze({
   [WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR]: '游戏窗口激活过程发生异常'
 })
 
-// Purpose: 将稳定激活原因码转为用户可读中文；未知码保留受限原因值。
-export function gameActivationFailureMessage(code) {
-  return GAME_FAILURE_MESSAGES[code] || `无法激活游戏窗口（${code || 'unknown'}）`
+// Purpose: 将稳定激活原因码（或含动态诊断消息的结果对象）转为用户可读中文；未知码保留受限原因值。
+export function gameActivationFailureMessage(codeOrResult) {
+  if (codeOrResult && typeof codeOrResult === 'object') {
+    const dynamicMessage = String(codeOrResult.message || '').trim()
+    if (dynamicMessage) return dynamicMessage
+    const code = codeOrResult.code
+    return GAME_FAILURE_MESSAGES[code] || `无法激活游戏窗口（${code || 'unknown'}）`
+  }
+  return GAME_FAILURE_MESSAGES[codeOrResult] || `无法激活游戏窗口（${codeOrResult || 'unknown'}）`
+}
+
+function parseJsonObject(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function diagnosticReasonToActivationCode(reason, fallbackCode) {
+  if (reason === GAME_WINDOW_DIAGNOSTIC_REASONS.SERVER_MISMATCH) return WINDOW_ACTIVATION_CODES.SERVER_MISMATCH
+  if (reason === GAME_WINDOW_DIAGNOSTIC_REASONS.POE2_UNSUPPORTED) return WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED
+  if (reason === GAME_WINDOW_DIAGNOSTIC_REASONS.CLOUD_GAME_UNSUPPORTED) return WINDOW_ACTIVATION_CODES.CLOUD_GAME_UNSUPPORTED
+  if (reason === GAME_WINDOW_DIAGNOSTIC_REASONS.PROCESS_NOT_WHITELISTED) return WINDOW_ACTIVATION_CODES.PROCESS_NOT_WHITELISTED
+  return fallbackCode || WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND
+}
+
+export function refineUnmatchedActivationFailure({
+  code,
+  stdout = '',
+  titles = [],
+  processNames = [],
+  currentServerId = ''
+} = {}) {
+  if (code !== WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND && code !== WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED) {
+    return { success: false, code }
+  }
+  const payload = parseJsonObject(stdout)
+  const candidates = Array.isArray(payload?.candidates) ? payload.candidates : []
+  if (candidates.length > 0) {
+    const serverMismatch = currentServerId
+      ? detectGameServerMismatch({
+        candidates,
+        currentServerId,
+        processNames
+      })
+      : null
+    const diagnosis = diagnoseUnmatchedGameWindows({
+      candidates,
+      configuredTitles: titles,
+      configuredProcessNames: processNames,
+      serverMismatch
+    })
+    const refinedCode = diagnosticReasonToActivationCode(diagnosis.reason, code)
+    return {
+      success: false,
+      code: refinedCode,
+      message: diagnosis.message,
+      diagnostic: diagnosis
+    }
+  }
+  if (code === WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED) {
+    return {
+      success: false,
+      code: WINDOW_ACTIVATION_CODES.POE2_UNSUPPORTED,
+      message: POE2_UNSUPPORTED_MESSAGE,
+      diagnostic: {
+        reason: GAME_WINDOW_DIAGNOSTIC_REASONS.POE2_UNSUPPORTED,
+        message: POE2_UNSUPPORTED_MESSAGE,
+        windowTitle: String(payload?.windowTitle || '').trim(),
+        processName: String(payload?.processName || '').trim(),
+        poe2Detected: true
+      }
+    }
+  }
+  return {
+    success: false,
+    code: WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND,
+    message: DEFAULT_GAME_NOT_RUNNING_MESSAGE
+  }
 }
 
 // Purpose: 从候选窗口中选出同时匹配标题与进程白名单的目标；无匹配时返回 null。
@@ -66,36 +164,86 @@ function windowsGameActivationScript() {
   return String.raw`
 import ctypes, json, os, re, sys, time
 from ctypes import wintypes
-u = ctypes.windll.user32
-k = ctypes.windll.kernel32
+u = ctypes.WinDLL("user32", use_last_error=True)
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+a = ctypes.WinDLL("advapi32", use_last_error=True)
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
 titles = tuple(str(v).strip() for v in json.loads(sys.argv[1]) if str(v).strip())
 process_names = tuple(os.path.basename(str(v).strip()).casefold() for v in json.loads(sys.argv[2]) if str(v).strip())
+diagnostic_title_hints = tuple({*(t.casefold() for t in titles if t), "流放之路", "path of exile", "流亡黯道"})
 u.GetForegroundWindow.restype = wintypes.HWND
 u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 u.GetWindowThreadProcessId.restype = wintypes.DWORD
+k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 k.OpenProcess.restype = wintypes.HANDLE
 k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+k.Process32FirstW.restype = wintypes.BOOL
+k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+k.Process32NextW.restype = wintypes.BOOL
 k.CloseHandle.argtypes = [wintypes.HANDLE]
+a.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+a.OpenProcessToken.restype = wintypes.BOOL
+a.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+a.GetTokenInformation.restype = wintypes.BOOL
+
+_toolhelp_cache = {"loaded": False, "map": {}}
+def lookup_toolhelp(target_pid):
+    if not _toolhelp_cache["loaded"]:
+        _toolhelp_cache["loaded"] = True
+        snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap and snap != INVALID_HANDLE_VALUE:
+            try:
+                entry = PROCESSENTRY32W()
+                entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                if k.Process32FirstW(snap, ctypes.byref(entry)):
+                    while True:
+                        exe_name = os.path.basename(str(entry.szExeFile or "").strip())
+                        if exe_name: _toolhelp_cache["map"][int(entry.th32ProcessID)] = exe_name
+                        if not k.Process32NextW(snap, ctypes.byref(entry)): break
+            finally:
+                k.CloseHandle(snap)
+    return _toolhelp_cache["map"].get(int(target_pid), "")
 
 def identity(hwnd):
-    if not hwnd or not u.IsWindow(hwnd): return ("", "", 0)
+    if not hwnd or not u.IsWindow(hwnd): return ("", "", "", 0)
     length = u.GetWindowTextLengthW(hwnd)
     title_buffer = ctypes.create_unicode_buffer(length + 1)
     u.GetWindowTextW(hwnd, title_buffer, length + 1)
     pid = wintypes.DWORD()
     u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     process_name = ""
+    executable_path = ""
     handle = k.OpenProcess(0x1000, False, pid.value) if pid.value else None
     if handle:
         try:
             size = wintypes.DWORD(32768)
             process_buffer = ctypes.create_unicode_buffer(size.value)
             if k.QueryFullProcessImageNameW(handle, 0, process_buffer, ctypes.byref(size)):
-                process_name = os.path.basename(process_buffer.value)
+                executable_path = process_buffer.value
+                process_name = os.path.basename(executable_path)
         finally:
             k.CloseHandle(handle)
-    return (title_buffer.value, process_name, pid.value)
+    if not process_name and pid.value:
+        process_name = lookup_toolhelp(pid.value)
+    return (title_buffer.value, process_name, executable_path, pid.value)
 
 _poe2_title_patterns = (
     re.compile(r"(?:^|[^a-z0-9])path\s+of\s+exile\s*2(?=$|[^a-z0-9])", re.IGNORECASE),
@@ -104,6 +252,7 @@ _poe2_title_patterns = (
     re.compile(r"流亡黯道\s*2(?=$|[^\d])"),
 )
 _poe2_process_pattern = re.compile(r"^pathofexile2(?:[_-]?[a-z0-9]+)*(?:\.exe)?$", re.IGNORECASE)
+_ignored_non_game = frozenset({"chrome.exe","msedge.exe","firefox.exe","brave.exe","opera.exe","vivaldi.exe","qqbrowser.exe","360se.exe","360chrome.exe","360chromex.exe","bilibili.exe","electron.exe","poe-cn-helper.exe","流放助手.exe"})
 
 def is_poe2_title(title):
     text = str(title or "").strip()
@@ -122,44 +271,70 @@ def title_priority(title):
 
 TokenElevation = 20
 def is_elevated(pid):
+    if not pid: return None
+    ctypes.set_last_error(0)
     process = k.OpenProcess(0x1000, False, pid)
-    if not process: return None
+    if not process: return True if ctypes.get_last_error() == 5 else None
     token = wintypes.HANDLE()
     try:
-        if not ctypes.windll.advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)): return None
+        ctypes.set_last_error(0)
+        if not a.OpenProcessToken(process, 0x0008, ctypes.byref(token)):
+            return True if ctypes.get_last_error() == 5 else None
         elevated = wintypes.DWORD()
         needed = wintypes.DWORD()
-        ok = ctypes.windll.advapi32.GetTokenInformation(token, TokenElevation, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(needed))
+        ok = a.GetTokenInformation(token, TokenElevation, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(needed))
         return bool(elevated.value) if ok else None
     finally:
-        if token: k.CloseHandle(token)
+        if token and token.value: k.CloseHandle(token)
         k.CloseHandle(process)
 
+current_elevated = is_elevated(os.getpid())
 foreground = u.GetForegroundWindow()
 if foreground and u.IsWindowVisible(foreground) and not u.IsIconic(foreground):
-    fg_title, fg_process, fg_pid = identity(foreground)
+    fg_title, fg_process, _, fg_pid = identity(foreground)
     if title_priority(fg_title) < len(titles) and not is_poe2_process(fg_process) and fg_process.casefold() in process_names:
-        if is_elevated(fg_pid) is True and is_elevated(os.getpid()) is False: sys.exit(24)
-        print(json.dumps({"title": fg_title, "processName": fg_process}, ensure_ascii=False))
+        fg_elevated = is_elevated(fg_pid)
+        if current_elevated is False and fg_elevated is not False: sys.exit(24)
+        print(json.dumps({"title": fg_title, "processName": fg_process, "elevated": fg_elevated}, ensure_ascii=False))
         sys.exit(0)
 candidates = []
+diagnostic_candidates = []
+poe2_candidates = []
 callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 def visit(hwnd, _lparam):
     if not u.IsWindowVisible(hwnd): return True
-    title, process_name, pid = identity(hwnd)
-    if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names: return True
+    title, process_name, executable_path, pid = identity(hwnd)
+    stripped = title.strip()
     rect = wintypes.RECT()
     area = 0
     if u.GetWindowRect(hwnd, ctypes.byref(rect)):
         area = max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)
-    candidates.append((title_priority(title), bool(u.IsIconic(hwnd)), hwnd != foreground, -area, int(hwnd), title, process_name, pid))
+    minimized = bool(u.IsIconic(hwnd))
+    is_fg = hwnd == foreground
+    if is_poe2_process(process_name) or is_poe2_title(stripped) or (process_name and process_name.casefold() in process_names) or any(h in stripped.casefold() for h in diagnostic_title_hints):
+        diagnostic_candidates.append({"title": stripped, "processName": process_name, "executablePath": executable_path, "foreground": is_fg, "minimized": minimized, "area": area})
+    if is_poe2_process(process_name) or (is_poe2_title(stripped) and process_name.casefold() not in _ignored_non_game):
+        poe2_candidates.append((minimized, not is_fg, -area, stripped, process_name))
+        return True
+    if title_priority(title) >= len(titles) or is_poe2_process(process_name) or process_name.casefold() not in process_names: return True
+    candidates.append((title_priority(title), minimized, hwnd != foreground, -area, int(hwnd), title, process_name, pid))
     return True
 u.EnumWindows(callback_type(visit), 0)
-if not candidates: sys.exit(23)
+if not candidates:
+    payload = {"candidates": diagnostic_candidates}
+    if poe2_candidates:
+        poe2_candidates.sort(key=lambda item: item[:3])
+        _, _, _, poe2_title, poe2_proc = poe2_candidates[0]
+        payload.update({"reason": "poe2-unsupported", "windowTitle": poe2_title, "processName": poe2_proc})
+        print(json.dumps(payload, ensure_ascii=False))
+        sys.exit(27)
+    print(json.dumps(payload, ensure_ascii=False))
+    sys.exit(23)
 candidates.sort(key=lambda item: item[:5])
 _, _, _, _, hwnd_value, selected_title, selected_process, selected_pid = candidates[0]
 hwnd = wintypes.HWND(hwnd_value)
-if is_elevated(selected_pid) is True and is_elevated(os.getpid()) is False: sys.exit(24)
+selected_elevated = is_elevated(selected_pid)
+if current_elevated is False and selected_elevated is not False: sys.exit(24)
 
 current_thread = k.GetCurrentThreadId()
 foreground_thread = u.GetWindowThreadProcessId(foreground, None) if foreground else 0
@@ -177,9 +352,9 @@ finally:
 deadline = time.monotonic() + 2.0
 while time.monotonic() < deadline and u.GetForegroundWindow() != hwnd_value: time.sleep(0.05)
 if u.GetForegroundWindow() != hwnd_value: sys.exit(25)
-actual_title, actual_process, _ = identity(hwnd)
+actual_title, actual_process, _, _ = identity(hwnd)
 if actual_title != selected_title or actual_process.casefold() != selected_process.casefold(): sys.exit(26)
-print(json.dumps({"title": actual_title, "processName": actual_process}, ensure_ascii=False))
+print(json.dumps({"title": actual_title, "processName": actual_process, "elevated": selected_elevated}, ensure_ascii=False))
 `.trim()
 }
 
@@ -189,7 +364,15 @@ print(json.dumps({"title": actual_title, "processName": actual_process}, ensure_
  * Outputs: 始终 resolve 结构化结果；不抛出子进程错误。
  * Edge cases: Python 缺失、权限不匹配、目标变化、超时均失败关闭。
  */
-function runLocalWindowsGameActivation({ pythonPath, scriptPath, args, execFileImpl }) {
+function runLocalWindowsGameActivation({
+  pythonPath,
+  scriptPath,
+  args,
+  titles = [],
+  processNames = [],
+  currentServerId = '',
+  execFileImpl
+}) {
   return new Promise(resolve => {
     const finish = (result) => resolve(result)
     try {
@@ -208,10 +391,14 @@ function runLocalWindowsGameActivation({ pythonPath, scriptPath, args, execFileI
         },
         (error, stdout = '') => {
           if (error) {
-            return finish({
-              success: false,
-              code: WINDOWS_EXIT_CODE_MAP[Number(error.code)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
-            })
+            const rawCode = WINDOWS_EXIT_CODE_MAP[Number(error.code)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
+            return finish(refineUnmatchedActivationFailure({
+              code: rawCode,
+              stdout,
+              titles,
+              processNames,
+              currentServerId
+            }))
           }
           let target
           try { target = JSON.parse(String(stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
@@ -226,14 +413,15 @@ function runLocalWindowsGameActivation({ pythonPath, scriptPath, args, execFileI
 
 /**
  * Purpose: 通过内置脚本查找并激活 Windows 下的游戏窗口，必要时自动回退至提权自动化宿主。
- * Inputs: { pythonPath, titles, processNames, execFileImpl }
- * Outputs: Promise<{ success, code, target? }>
+ * Inputs: { pythonPath, titles, processNames, currentServerId, execFileImpl }
+ * Outputs: Promise<{ success, code, message?, diagnostic?, target? }>
  * Edge cases: 普通权限面对管理员游戏返回退出码 24 时，立即通过提权宿主重试而不缓存普通权限。
  */
 export async function activateWindowsGameWindow({
   pythonPath,
   titles,
   processNames,
+  currentServerId = '',
   execFileImpl = execFile
 } = {}) {
   if (!pythonPath || typeof execFileImpl !== 'function') {
@@ -258,10 +446,14 @@ export async function activateWindowsGameWindow({
         })
         if (!result) return null
         if (result.exitCode !== 0) {
-          return {
-            success: false,
-            code: WINDOWS_EXIT_CODE_MAP[Number(result.exitCode)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
-          }
+          const rawCode = WINDOWS_EXIT_CODE_MAP[Number(result.exitCode)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
+          return refineUnmatchedActivationFailure({
+            code: rawCode,
+            stdout: result.stdout,
+            titles,
+            processNames,
+            currentServerId
+          })
         }
         let target
         try { target = JSON.parse(String(result.stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
@@ -286,6 +478,9 @@ export async function activateWindowsGameWindow({
       pythonPath,
       scriptPath,
       args,
+      titles,
+      processNames,
+      currentServerId,
       execFileImpl
     })
     if (localResult.success) {
@@ -309,10 +504,14 @@ export async function activateWindowsGameWindow({
         { windowsHide: true, timeout: WINDOWS_GAME_ACTIVATION_TIMEOUT_MS, encoding: 'utf8' },
         (error, stdout = '') => {
           if (error) {
-            return finish({
-              success: false,
-              code: WINDOWS_EXIT_CODE_MAP[Number(error.code)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
-            })
+            const rawCode = WINDOWS_EXIT_CODE_MAP[Number(error.code)] || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR
+            return finish(refineUnmatchedActivationFailure({
+              code: rawCode,
+              stdout,
+              titles,
+              processNames,
+              currentServerId
+            }))
           }
           let target
           try { target = JSON.parse(String(stdout).trim() || '{}') } catch { /* 激活脚本退出码为 0，非 JSON 输出按空目标处理 */ }
@@ -334,6 +533,7 @@ export class WindowActivationService {
     gameWindowRegistry,
     getMainWindow = () => null,
     pythonPathProvider = () => '',
+    currentServerIdProvider = () => '',
     getFastForegroundContext = null,
     platform = process.platform,
     execFileImpl = execFile,
@@ -345,6 +545,7 @@ export class WindowActivationService {
     this.gameWindowRegistry = gameWindowRegistry
     this.getMainWindow = getMainWindow
     this.pythonPathProvider = pythonPathProvider
+    this.currentServerIdProvider = typeof currentServerIdProvider === 'function' ? currentServerIdProvider : () => ''
     this.getFastForegroundContext = getFastForegroundContext
     this.platform = platform
     this.execFileImpl = execFileImpl
@@ -352,17 +553,20 @@ export class WindowActivationService {
     this.restoreMainWindow = restoreMainWindow
     this.restoreWindowsMain = restoreWindowsMain
     this.onGameNotFound = typeof onGameNotFound === 'function' ? onGameNotFound : null
+    this.lastFailure = null
   }
 
-  // Outputs: Windows 返回受控成败码与可选目标摘要；非 Windows 返回安全跳过。
+  // Outputs: Windows 返回受控成败码、可选动态诊断消息与目标摘要；非 Windows 返回安全跳过。
   async activateGame({ source = 'unknown' } = {}) {
     if (this.platform !== 'win32') {
+      this.lastFailure = null
       return { success: true, code: WINDOW_ACTIVATION_CODES.PLATFORM_SKIPPED }
     }
     if (source === 'bag-auto-stash' && typeof this.getFastForegroundContext === 'function') {
       try {
         const fast = this.getFastForegroundContext()
         if (fast?.foreground === true && fast?.elevationVerified === true) {
+          this.lastFailure = null
           const target = limitedTarget(fast.target)
           return {
             success: true,
@@ -379,19 +583,39 @@ export class WindowActivationService {
       pythonPath: this.pythonPathProvider(),
       titles: this.gameWindowRegistry?.getTitles?.() || [],
       processNames: this.gameWindowRegistry?.getProcessNames?.() || [],
+      currentServerId: this.currentServerIdProvider?.() || '',
       execFileImpl: this.execFileImpl
     })
-    const response = { success: Boolean(result?.success), code: result?.code || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR }
-    if (!response.success && response.code === WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND) {
-      try { this.onGameNotFound?.({ source }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
+    const response = {
+      success: Boolean(result?.success),
+      code: result?.code || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR,
+      ...(result?.message ? { message: String(result.message) } : {}),
+      ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {})
+    }
+    if (response.success) {
+      this.lastFailure = null
+    } else {
+      this.lastFailure = {
+        code: response.code,
+        message: response.message || gameActivationFailureMessage(response.code)
+      }
+      if (response.code === WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND) {
+        try { this.onGameNotFound?.({ source }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
+      }
     }
     const target = limitedTarget(result?.target)
     if (target) response.target = target
     return response
   }
 
-  gameFailureMessage(code) {
-    return gameActivationFailureMessage(code)
+  gameFailureMessage(codeOrResult) {
+    if (codeOrResult && typeof codeOrResult === 'object') {
+      return gameActivationFailureMessage(codeOrResult)
+    }
+    if (typeof codeOrResult === 'string' && this.lastFailure?.code === codeOrResult && this.lastFailure?.message) {
+      return this.lastFailure.message
+    }
+    return gameActivationFailureMessage(codeOrResult)
   }
 
   // Outputs: 恢复主窗口的结构化结果；窗口不可用或两次聚焦失败时关闭返回失败。

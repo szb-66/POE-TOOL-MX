@@ -69,12 +69,16 @@ export function evaluateRuntime(runtime = {}) {
 export function evaluateGameWindow(gameDpi = {}) {
   if (gameDpi?.serverMismatch?.mismatch) {
     return item('game', '游戏窗口 / DPI', 'attention', gameDpi.serverMismatch.message, {
-      serverMismatch: gameDpi.serverMismatch
+      serverMismatch: gameDpi.serverMismatch,
+      diagnosticReason: 'server-mismatch'
     })
   }
   return gameDpi.found
     ? item('game', '游戏窗口 / DPI', 'ready', `${gameDpi.dpi || '未知'} DPI · ${gameDpi.scaleFactor || 1}x`)
-    : item('game', '游戏窗口 / DPI', 'attention', gameDpi.error || '未检测到游戏窗口')
+    : item('game', '游戏窗口 / DPI', 'attention', gameDpi.error || '未检测到游戏窗口', {
+      ...(gameDpi.diagnosticReason ? { diagnosticReason: gameDpi.diagnosticReason } : {}),
+      ...(gameDpi.poe2Detected ? { poe2Detected: true } : {})
+    })
 }
 
 export function evaluateGameDisplayMode(gameDpi = {}) {

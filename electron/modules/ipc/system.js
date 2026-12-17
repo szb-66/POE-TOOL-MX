@@ -41,7 +41,13 @@ function healthReasonCode(item) {
   if (item.id === 'administrator') return 'permission_denied'
   if (item.id === 'network') return 'network_unavailable'
   if (item.id === 'runtime') return 'runtime_unavailable'
-  if (item.id === 'game') return item.serverMismatch?.mismatch ? 'server_mismatch' : 'game_window_not_found'
+  if (item.id === 'game') {
+    if (item.serverMismatch?.mismatch || item.diagnosticReason === 'server-mismatch') return 'server_mismatch'
+    if (item.diagnosticReason === 'poe2-unsupported') return 'poe2_unsupported'
+    if (item.diagnosticReason === 'cloud-game-unsupported') return 'cloud_game_unsupported'
+    if (item.diagnosticReason === 'process-not-whitelisted') return 'process_not_whitelisted'
+    return 'game_window_not_found'
+  }
   if (item.id === 'gameDisplayMode') return 'unsupported_display_mode'
   return 'unavailable'
 }
@@ -127,9 +133,10 @@ export function registerSystemHandlers(
     }
     if (result?.found) {
       try {
-        onboardingTelemetry?.updateEnv?.({
-          display_mode: mapGameDpiDisplayMode(result.displayMode)
-        })
+        onboardingTelemetry?.updateEnv?.(
+          { display_mode: mapGameDpiDisplayMode(result.displayMode) },
+          { preserveKnownDisplayMode: true }
+        )
       } catch { /* ignore telemetry failure */ }
     }
     return { ...result, primaryScaleFactor }
@@ -281,6 +288,7 @@ export function registerSystemHandlers(
   ipcMain.handle('system-update-game-window-titles', async (_event, titles) => {
     try {
       const result = gameWindowTitles.update(titles)
+      detectDpi.invalidate()
       return { success: true, titles: result.titles, processNames: result.processNames }
     } catch (error) {
       return { success: false, error: error.message || String(error) }
@@ -289,6 +297,7 @@ export function registerSystemHandlers(
   ipcMain.handle('system-update-game-window-process-names', async (_event, processNames) => {
     try {
       const result = gameWindowTitles.updateProcessNames(processNames)
+      detectDpi.invalidate()
       return { success: true, titles: result.titles, processNames: result.processNames }
     } catch (error) {
       return { success: false, error: error.message || String(error) }

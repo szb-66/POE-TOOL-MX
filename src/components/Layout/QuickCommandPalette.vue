@@ -81,6 +81,7 @@ import { currentServer } from '@/utils/serverContext.js'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { enableFeatureModule } from '@/features/featureRuntime.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
+import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { useTheme } from '@/theme/useTheme.js'
 import { electronApi } from '@/api/electron'
 import { buildQuickCommandIndex, searchQuickCommands } from './quickCommandIndex.js'
@@ -88,6 +89,7 @@ import { buildQuickCommandIndex, searchQuickCommands } from './quickCommandIndex
 const router = useRouter()
 const featureStore = useFeatureModulesStore()
 const settingsStore = useSettingsStore()
+const serverMismatchStore = useServerMismatchStore()
 const { resolvedTheme, toggleTheme } = useTheme()
 
 const visible = ref(false)
@@ -245,10 +247,15 @@ async function executeCommand(command) {
   }
 
   if (action.type === 'refresh-status') {
-    await Promise.all([
-      settingsStore.refreshDpiScale(),
-      settingsStore.refreshGameDisplayMode()
-    ])
+    const response = settingsStore.dpiMode === 'auto'
+      ? await settingsStore.refreshDpiScale({ force: true })
+      : await settingsStore.refreshGameDisplayMode({ force: true })
+    const raw = response?.result ?? response
+    if (raw?.serverMismatch) {
+      serverMismatchStore.applyStatus(raw.serverMismatch)
+    } else {
+      await serverMismatchStore.refresh({ force: true })
+    }
     ElMessage.success('已刷新游戏窗口与状态检测')
     return
   }

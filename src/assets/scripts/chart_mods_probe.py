@@ -39,8 +39,8 @@ from poe_runtime_common import (  # noqa: E402
 ensure_utf8_stdio()
 
 
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
-GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")
+GAME_WINDOW_TITLES = ("流放之路", "Path of Exile", "流亡黯道")
+GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe", "PathOfExile_x64Tencent.exe", "PathOfExileTencent.exe", "PathOfExile_KG.exe", "PathOfExile_x64_KG.exe", "PathOfExile_x64KG.exe", "PathOfExile_x64Garena.exe", "PathOfExileGarena.exe", "PathOfExileTW.exe", "PathOfExile_x64TW.exe")
 DEFAULT_COPY_TIMEOUT_MS = 800
 DEFAULT_SETTLE_MS = 250
 DEFAULT_WAIT_TIMEOUT_MS = 1500

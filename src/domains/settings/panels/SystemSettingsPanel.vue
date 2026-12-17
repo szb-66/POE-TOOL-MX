@@ -236,6 +236,7 @@ import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard
 import GameWindowTitleSettings from '../GameWindowTitleSettings.vue'
 import ConfigTransferCard from '../configTransfer/ConfigTransferCard.vue'
 import { useSettingsStore } from '../settingsStore'
+import { useServerMismatchStore } from '@/stores/serverMismatch'
 import { useApplicationUpdateStore } from '@/stores/applicationUpdate'
 import { electronApi } from '@/api/electron'
 import { mapLabel } from '../../../../shared/mapTrackerLabels.js'
@@ -244,6 +245,7 @@ import { classifyArea } from '../../../../shared/mapTrackerAreaCatalog.js'
 const emit = defineEmits(['reset-all'])
 
 const settingsStore = useSettingsStore()
+const serverMismatchStore = useServerMismatchStore()
 const applicationUpdate = useApplicationUpdateStore()
 const { state: updateState, busy: updateBusy } = storeToRefs(applicationUpdate)
 
@@ -345,7 +347,10 @@ function getDpiStatusText() {
 }
 
 async function handleRefreshDpi() {
-  const result = await settingsStore.refreshDpiScale()
+  const result = await settingsStore.refreshDpiScale({ force: true })
+  if (result?.result?.serverMismatch) {
+    serverMismatchStore.applyStatus(result.result.serverMismatch)
+  }
   if (result.success) ElMessage.success(`已识别游戏 DPI：${Math.round(result.scaleFactor * 100)}%`)
   else ElMessage.warning(`${result.error}，继续使用${getDpiSourceText()} ${result.scaleFactor}`)
 }

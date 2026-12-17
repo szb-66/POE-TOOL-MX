@@ -311,15 +311,21 @@ export function useDashboard({ openHelp = () => {} } = {}) {
   const summary = computed(() => summarizeModules(modules.value))
   const healthItems = computed(() => {
     const shortcut = settingsStore.shortcutHealth
+    const hasSpecificDiagnostic = Boolean(
+      settingsStore.poe2Detected
+      || ['poe2-unsupported', 'cloud-game-unsupported', 'process-not-whitelisted'].includes(settingsStore.gameDiagnosticReason)
+    )
     const dpiStatus = serverMismatchStore.mismatch
       ? { status: 'attention', text: serverMismatchStore.message }
-      : settingsStore.dpiMode === 'manual'
-        ? { status: 'ready', text: `手动倍率 ${settingsStore.dpiScale}` }
-        : settingsStore.dpiDetectionStatus === 'success'
-          ? { status: 'ready', text: `已识别游戏窗口 · ${settingsStore.dpiScale}` }
-          : settingsStore.dpiDetectionStatus === 'detecting'
-            ? { status: 'pending', text: '正在识别游戏窗口 DPI' }
-            : { status: 'attention', text: settingsStore.dpiDetectionError || `使用回退倍率 ${settingsStore.dpiScale}` }
+      : hasSpecificDiagnostic
+        ? { status: 'attention', text: settingsStore.gameDiagnosticMessage || settingsStore.dpiDetectionError }
+        : settingsStore.dpiMode === 'manual'
+          ? { status: 'ready', text: `手动倍率 ${settingsStore.dpiScale}` }
+          : settingsStore.dpiDetectionStatus === 'success'
+            ? { status: 'ready', text: `已识别游戏窗口 · ${settingsStore.dpiScale}` }
+            : settingsStore.dpiDetectionStatus === 'detecting'
+              ? { status: 'pending', text: '正在识别游戏窗口 DPI' }
+              : { status: 'attention', text: settingsStore.dpiDetectionError || `使用回退倍率 ${settingsStore.dpiScale}` }
     const shortcutStatus = evaluateShortcutHealth({
       status: shortcut.status,
       error: shortcut.error,
@@ -330,8 +336,12 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     // 与 DPI 同源：跟随主窗口 focus 触发的 DPI 检测自动更新（显示模式探测与 DPI 模式无关）
     const displayModeStatus = settingsStore.dpiDetectionStatus === 'detecting'
       ? { status: 'pending', text: '正在识别游戏窗口' }
-      : describeGameDisplayMode(settingsStore.gameDisplayMode) ||
-        { status: 'attention', text: '未检测到游戏窗口，无法判断显示模式' }
+      : describeGameDisplayMode(settingsStore.gameDisplayMode)
+        || (hasSpecificDiagnostic && settingsStore.gameDiagnosticMessage
+          ? { status: 'attention', text: settingsStore.gameDiagnosticMessage }
+          : serverMismatchStore.mismatch && serverMismatchStore.message
+            ? { status: 'attention', text: serverMismatchStore.message }
+            : { status: 'attention', text: '未检测到游戏窗口，无法判断显示模式' })
     const extraHealth = startupHealth.value.filter(item => (
       !['runtime', 'game'].includes(item.id) && !(displayModeStatus && item.id === 'gameDisplayMode')
     ))

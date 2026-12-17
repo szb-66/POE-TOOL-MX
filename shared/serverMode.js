@@ -6,8 +6,8 @@ export function requireServerId(value = 'cn') {
 }
 
 const definitions = {
-  cn: { id: 'cn', label: '国服', language: 'zh-CN', origin: 'https://poe.game.qq.com', partition: 'persist:poe-cn-auth', provider: 'poe-cn', windowTitles: Object.freeze(['流放之路', 'Path of Exile']) },
-  international: { id: 'international', label: '国际服', language: 'en', origin: 'https://www.pathofexile.com', partition: 'persist:poe-international-auth', provider: 'poe-international', windowTitles: Object.freeze(['Path of Exile']) }
+  cn: { id: 'cn', label: '国服', language: 'zh-CN', origin: 'https://poe.game.qq.com', partition: 'persist:poe-cn-auth', provider: 'poe-cn', windowTitles: Object.freeze(['流放之路', 'Path of Exile', '流亡黯道']) },
+  international: { id: 'international', label: '国际服', language: 'en', origin: 'https://www.pathofexile.com', partition: 'persist:poe-international-auth', provider: 'poe-international', windowTitles: Object.freeze(['Path of Exile', '流亡黯道']) }
 }
 export const SERVERS = Object.freeze(Object.fromEntries(Object.entries(definitions).map(([id, value]) => [id, Object.freeze(value)])))
 export const getServer = (id = 'cn') => SERVERS[requireServerId(id)]

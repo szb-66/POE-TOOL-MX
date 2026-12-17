@@ -274,6 +274,7 @@ export async function createServices({
     gameWindowRegistry: container.gameWindowTitles,
     getMainWindow,
     pythonPathProvider: () => pythonDetector.detectPythonPath(),
+    currentServerIdProvider: () => serverMode.server.id,
     onGameNotFound: () => {
       try { container.onboardingTelemetryService?.recordError?.('GAME_NOT_DETECTED') } catch { /* ignore telemetry failure */ }
     },
@@ -805,7 +806,7 @@ export async function createServices({
         const activation = await container.windowActivation.activateGame({ source: 'price-check-capture' })
         if (!activation.success) {
           throw Object.assign(
-            new Error(container.windowActivation.gameFailureMessage(activation.code)),
+            new Error(activation.message || container.windowActivation.gameFailureMessage(activation)),
             activation.code ? { code: activation.code } : {}
           )
         }

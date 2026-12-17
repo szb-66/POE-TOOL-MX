@@ -54,10 +54,10 @@ CALIBRATION_SIMILARITY = 0.965
 LIVE_CAPTURE_ATTEMPTS = 3
 LIVE_CAPTURE_RETRY_SECONDS = 0.25
 RETRYABLE_CAPTURE_ERRORS = frozenset({"EMPTY_GRID_UNCERTAIN"})
-GAME_WINDOW_TITLES = ("流放之路", "Path of Exile")
+GAME_WINDOW_TITLES = ("流放之路", "Path of Exile", "流亡黯道")
 _game_window_titles_cache = GAME_WINDOW_TITLES
 _game_window_titles_mtime_ns = None
-GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe")
+GAME_WINDOW_PROCESS_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_x64Steam.exe", "PathOfExileEGS.exe", "PathOfExile_x64EGS.exe", "PathOfExile_x64Tencent.exe", "PathOfExileTencent.exe", "PathOfExile_KG.exe", "PathOfExile_x64_KG.exe", "PathOfExile_x64KG.exe", "PathOfExile_x64Garena.exe", "PathOfExileGarena.exe", "PathOfExileTW.exe", "PathOfExile_x64TW.exe")
 _game_window_process_names_cache = GAME_WINDOW_PROCESS_NAMES
 _game_window_process_names_mtime_ns = None
 

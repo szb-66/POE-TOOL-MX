@@ -595,7 +595,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       const pythonPath = python.detectPythonPath()
       if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-sample-pixel')
-      if (!activation.success) return { success: false, error: window.describeGameActivationFailure(activation.code), errorCode: activation.code }
+      if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
       const { scriptPath, configPath } = prepareFiles(fileWatcher, { point }, 'sample')
       const { child: _child, ...result } = await runOnce(pythonPath, scriptPath, 'sample', configPath)
       return result
@@ -619,7 +619,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       const pythonPath = python.detectPythonPath()
       if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-portal')
-      if (!activation.success) return { success: false, error: window.describeGameActivationFailure(activation.code), errorCode: activation.code }
+      if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
       const portalTiming = pythonAutomationTiming(payload.automationTiming)
       const { scriptPath, configPath } = prepareFiles(fileWatcher, combatRuntimeConfig(config, portalTiming, createDefaultCombatAreaGate()), 'portal')
       const { child: _child, ...result } = await runOnce(pythonPath, scriptPath, 'portal', configPath)

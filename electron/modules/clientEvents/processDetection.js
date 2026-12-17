@@ -45,7 +45,7 @@ export function detectClientProcesses({ platform = process.platform, execFileImp
       if (error) return resolve(null)
       const ids = []
       for (const line of String(output).split(/\r?\n/)) {
-        const match = line.match(/^"(PathOfExile(?:_x64)?(?:Steam|EGS)?\.exe)","(\d+)"/i)
+        const match = line.match(/^"(PathOfExile(?:_x64)?(?:Steam|EGS|Tencent|_?KG|Garena|TW)?\.exe)","(\d+)"/i)
         if (match) ids.push(Number(match[2]))
       }
       resolve(ids)

@@ -298,7 +298,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         const activation = await window.activateGameWindow('generated-automation')
         if (!activation.success) {
           if (mode === 'items') batchRecoveryStore.markAbnormal({ reason: '无法激活游戏窗口', code: activation.code })
-          return { success: false, error: window.describeGameActivationFailure(activation.code), errorCode: activation.code }
+          return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
         }
       }
 

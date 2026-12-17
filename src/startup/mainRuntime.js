@@ -98,13 +98,74 @@ async function startMainRuntime({ router }) {
     serverMismatchStore.applyStatus(state)
   }))
 
+  const syncGameWindowState = async ({ force = false, silent = false } = {}) => {
+    try {
+      const response = settingsStore.dpiMode === 'auto'
+        ? await settingsStore.refreshDpiScale({ force, silent })
+        : await settingsStore.refreshGameDisplayMode({ force })
+      const raw = response?.result ?? response
+      if (raw?.serverMismatch) {
+        serverMismatchStore.applyStatus(raw.serverMismatch)
+      } else {
+        await serverMismatchStore.refresh({ force })
+      }
+    } catch { /* ignore focus/background probe failure */ }
+  }
+
   const refreshGameWindowOnFocus = () => {
-    void serverMismatchStore.refresh({ force: true }).then(() => {
-      if (settingsStore.dpiMode === 'auto') void settingsStore.refreshDpiScale()
-    })
+    void syncGameWindowState({ force: true })
   }
   window.addEventListener('focus', refreshGameWindowOnFocus)
   addDisposer(() => window.removeEventListener('focus', refreshGameWindowOnFocus))
+
+  // 等待游戏连接期间、主窗口可见且未隐藏时，每 8 秒低频静默探测一次，真正实现“启动《流放之路》后自动连接”
+  const GAME_WAIT_POLL_INTERVAL_MS = 8000
+  let waitingPollInFlight = false
+  let waitingPollTimer = null
+  const isWaitingForGame = () => (
+    !settingsStore.gameForeground
+    && settingsStore.dpiDetectionStatus !== 'success'
+    && !settingsStore.gameDisplayMode
+  )
+  const stopWaitingPoll = () => {
+    if (waitingPollTimer !== null) {
+      clearInterval(waitingPollTimer)
+      waitingPollTimer = null
+    }
+  }
+  const runWaitingPollTick = async () => {
+    if (waitingPollInFlight) return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    if (!isWaitingForGame()) return
+    waitingPollInFlight = true
+    try {
+      await syncGameWindowState({ force: true, silent: true })
+    } finally {
+      waitingPollInFlight = false
+    }
+  }
+  const startWaitingPoll = () => {
+    if (waitingPollTimer !== null) return
+    waitingPollTimer = setInterval(() => {
+      void runWaitingPollTick()
+    }, GAME_WAIT_POLL_INTERVAL_MS)
+  }
+  const handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      startWaitingPoll()
+      if (isWaitingForGame()) void runWaitingPollTick()
+    } else {
+      stopWaitingPoll()
+    }
+  }
+  if (typeof document !== 'undefined') {
+    if (document.visibilityState === 'visible') startWaitingPoll()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    addDisposer(() => document.removeEventListener('visibilitychange', handleVisibilityChange))
+  } else {
+    startWaitingPoll()
+  }
+  addDisposer(stopWaitingPoll)
 
   // 先接收生命周期事件，再查询当前状态，避免同步期间漏掉进程事件。
   const accountStore = usePoeAccountStore()

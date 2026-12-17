@@ -97,8 +97,8 @@ export async function initShortcuts() {
     disposeShortcutScopeListener = electronApi.shortcut.onScopeChanged((state) => {
       if (!state) return
       settingsStore.applyShortcutScopeState(state)
-      // 前台/窗口 bounds 变化（含游戏内切换显示模式）时同步刷新游戏显示模式
-      void settingsStore.refreshGameDisplayMode()
+      // 前台/窗口 bounds 变化（含游戏内切换显示模式）时同步刷新显示模式与 DPI 状态
+      void settingsStore.refreshGameDisplayMode({ force: Boolean(state.gameForeground) })
     }) || (() => {})
   }
   void settingsStore.refreshGameDisplayMode()

@@ -3,7 +3,7 @@ import { deriveClientLogPath } from './settingsRepository.js'
 
 const COMMAND = String.raw`
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$names = @('PathOfExile.exe','PathOfExile_x64.exe','PathOfExileSteam.exe','PathOfExile_x64Steam.exe','PathOfExileEGS.exe','PathOfExile_x64EGS.exe')
+$names = @('PathOfExile.exe','PathOfExile_x64.exe','PathOfExileSteam.exe','PathOfExile_x64Steam.exe','PathOfExileEGS.exe','PathOfExile_x64EGS.exe','PathOfExile_x64Tencent.exe','PathOfExileTencent.exe','PathOfExile_KG.exe','PathOfExile_x64_KG.exe','PathOfExile_x64KG.exe','PathOfExile_x64Garena.exe','PathOfExileGarena.exe','PathOfExileTW.exe','PathOfExile_x64TW.exe')
 $game = Get-CimInstance Win32_Process | Where-Object { $names -contains $_.Name } | Select-Object -First 1
 if (-not $game) { exit 0 }
 $executablePath = [string]$game.ExecutablePath

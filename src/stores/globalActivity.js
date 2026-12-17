@@ -86,14 +86,58 @@ export function evaluateGameConnection(input = {}) {
     }
   }
 
+  const diagnosticReason = String(input.diagnosticReason || '').trim()
+  const diagnosticMessage = String(input.diagnosticMessage || input.dpiDetectionError || '').trim()
+  const diagnosticWindowTitle = String(input.diagnosticWindowTitle || windowTitle || '').trim()
+  const diagnosticProcessName = String(input.diagnosticProcessName || '').trim()
+
+  if (input.poe2Detected || diagnosticReason === 'poe2-unsupported') {
+    return {
+      tone: 'warning',
+      label: '不支持流放2',
+      detail: diagnosticMessage || '检测到正在运行《流放之路 2 / 降临》，当前流放助手仅支持《流放之路 1》',
+      actionRoute: { path: '/settings', query: { tab: 'system' } },
+      actionLabel: '窗口与识别设置',
+      displayModeLabel: '不适用（流放2）',
+      displayModeHint: '请启动《流放之路 1》客户端后点击刷新检测',
+      windowTitle: diagnosticWindowTitle
+    }
+  }
+
+  if (diagnosticReason === 'cloud-game-unsupported') {
+    return {
+      tone: 'warning',
+      label: '不支持云游戏',
+      detail: diagnosticMessage || `检测到云游戏或远程串流窗口${diagnosticProcessName ? `（${diagnosticProcessName}）` : ''}，流放助手需在本地运行《流放之路 1》客户端`,
+      actionRoute: { path: '/settings', query: { tab: 'system' } },
+      actionLabel: '窗口与识别设置',
+      displayModeLabel: '云游戏 / 串流',
+      displayModeHint: '请在本地运行《流放之路 1》客户端后重新检测',
+      windowTitle: diagnosticWindowTitle
+    }
+  }
+
+  if (diagnosticReason === 'process-not-whitelisted') {
+    return {
+      tone: 'warning',
+      label: '进程未在白名单',
+      detail: diagnosticMessage || `检测到标题匹配窗口但进程名${diagnosticProcessName ? `（${diagnosticProcessName}）` : ''}不在默认白名单，可在「设置 → 系统 → 游戏窗口名称」中添加`,
+      actionRoute: { path: '/settings', query: { tab: 'system' } },
+      actionLabel: '前往添加进程名',
+      displayModeLabel: '未授权进程',
+      displayModeHint: diagnosticProcessName ? `检测到进程：${diagnosticProcessName}` : '可在「设置 → 系统 → 游戏窗口名称」中添加该进程名',
+      windowTitle: diagnosticWindowTitle
+    }
+  }
+
   return {
     tone: 'idle',
     label: '等待游戏',
-    detail: '尚未检测到游戏窗口，启动《流放之路》后会自动连接',
+    detail: '尚未检测到游戏窗口，启动《流放之路 1》后会自动连接',
     actionRoute: { path: '/settings', query: { tab: 'system' } },
     actionLabel: '窗口与识别设置',
     displayModeLabel: '未检测到',
-    displayModeHint: '请确认游戏以窗口化或无边框全屏运行',
+    displayModeHint: '请确认游戏以窗口化或无边框全屏运行（仅支持《流放之路 1》）',
     windowTitle: ''
   }
 }
@@ -331,7 +375,12 @@ export const useGlobalActivityStore = defineStore('globalActivity', () => {
       dpiDetectionError: settings?.dpiDetectionError,
       gameForeground: settings?.gameForeground,
       gameDisplayMode: settings?.gameDisplayMode,
-      shortcutScopeWindowTitle: settings?.shortcutScopeWindowTitle
+      shortcutScopeWindowTitle: settings?.shortcutScopeWindowTitle,
+      diagnosticReason: settings?.gameDiagnosticReason,
+      diagnosticMessage: settings?.gameDiagnosticMessage,
+      diagnosticProcessName: settings?.gameDiagnosticProcessName,
+      diagnosticWindowTitle: settings?.gameDiagnosticWindowTitle,
+      poe2Detected: settings?.poe2Detected
     })
   })
 

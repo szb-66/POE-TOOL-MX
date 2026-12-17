@@ -664,20 +664,20 @@ test('主进程注册表原子更新固定共享文件并保留有序列表', t 
   assert.deepEqual(result.processNames, [...DEFAULT_GAME_WINDOW_PROCESS_NAMES])
   const saved = JSON.parse(readFileSync(environment[GAME_WINDOW_TITLES_ENV], 'utf8'))
   assert.deepEqual(saved, {
-    version: 2,
+    version: 3,
     titles: ['第二客户端', '第一客户端'],
     processNames: [...DEFAULT_GAME_WINDOW_PROCESS_NAMES]
   })
 })
 
-test('旧版配置缺少进程名时自动补齐默认列表', t => {
+test('旧版配置缺少进程名时自动补齐默认列表并增量合并新增默认标题', t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'poe-window-titles-legacy-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const filePath = path.join(directory, 'game-window-titles.json')
   writeFileSync(filePath, JSON.stringify({ version: 1, titles: ['流放之路', 'Path of Exile'] }), 'utf8')
   const registry = new GameWindowTitleRegistry({ userDataPath: directory })
   registry.initialize()
-  assert.deepEqual(registry.getTitles(), ['流放之路', 'Path of Exile'])
+  assert.deepEqual(registry.getTitles(), [...DEFAULT_GAME_WINDOW_TITLES])
   assert.deepEqual(registry.getProcessNames(), [...DEFAULT_GAME_WINDOW_PROCESS_NAMES])
 })
 

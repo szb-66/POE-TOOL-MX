@@ -221,7 +221,7 @@ export function createScreenPickerController({
       minimized
     ])
     if (!activation?.success) {
-      throw Object.assign(new Error(describeGameActivationFailure(activation?.code)), {
+      throw Object.assign(new Error(activation?.message || describeGameActivationFailure(activation || activation?.code)), {
         code: activation?.code || 'game-activation-unavailable'
       })
     }

@@ -284,10 +284,10 @@ export function schedulePostWindowServices({
         services.mechanicFeedbackOverlay?.setGameForeground?.(game)
         services.syncLoadingFeedbackForeground()
         const normalizedTitle = String(title || '').toLocaleLowerCase()
-        if (game || normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
+        if (game === true) {
           try { services.onboardingTelemetryService?.recordMilestone?.('game_detected') } catch { /* ignore telemetry failure */ }
         }
-        if (normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
+        if (game === true || normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile') || normalizedTitle.includes('流亡黯道')) {
           const now = Date.now()
           if (now - lastMismatchProbeAt >= 2000) {
             lastMismatchProbeAt = now
