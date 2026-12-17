@@ -55,6 +55,7 @@ from map_mechanic_vision import (  # noqa: E402
     detect_currency_icons_in_tray,
     detect_watchable_mechanic_cards,
     evaluate_affix_rules,
+    fast_screen_has_card_candidate,
     get_ocr_engine,
     load_currency_templates,
     locate_mechanic_cards,
@@ -393,6 +394,44 @@ def _to_screen_rect(region: dict[str, Any] | None, window_bounds: dict[str, int]
         return None
 
 
+def _screen_rect_to_window_card_region(
+    region: dict[str, Any] | None,
+    window_bounds: dict[str, int] | None,
+) -> dict[str, int] | None:
+    """将屏幕物理坐标卡片框（{left, top, width, height}）转换为窗口内相对卡片框（{x, y, width, height}）。"""
+    if not isinstance(region, dict) or not window_bounds:
+        return None
+    try:
+        win_l = int(window_bounds["left"])
+        win_t = int(window_bounds["top"])
+        win_w = max(1, int(window_bounds["right"]) - win_l)
+        win_h = max(1, int(window_bounds["bottom"]) - win_t)
+        rw = int(round(float(region["width"])))
+        rh = int(round(float(region["height"])))
+        if rw <= 0 or rh <= 0:
+            return None
+        if "left" in region and "top" in region:
+            rx = int(round(float(region["left"]))) - win_l
+            ry = int(round(float(region["top"]))) - win_t
+        elif "x" in region and "y" in region:
+            rx = int(round(float(region["x"])))
+            ry = int(round(float(region["y"])))
+        else:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    x1 = max(0, min(win_w - 1, rx))
+    y1 = max(0, min(win_h - 1, ry))
+    x2 = max(x1 + 1, min(win_w, rx + rw))
+    y2 = max(y1 + 1, min(win_h, ry + rh))
+    cw = x2 - x1
+    ch = y2 - y1
+    if cw < 24 or ch < 16:
+        return None
+    return {"x": x1, "y": y1, "width": cw, "height": ch}
+
+
 def _to_screen_regions(
     matched_regions: list[dict[str, Any]] | None,
     window_bounds: dict[str, int] | None,
@@ -648,6 +687,58 @@ class MapMechanicRollerSession:
             return frame, (0, 0), None, False
         frame = self._capture_window_frame(bounds, grabber=grabber)
         return frame, (0, 0), None, False
+
+    def _analyze_via_prefilter_rois(
+        self,
+        full_frame: np.ndarray,
+        *,
+        anchor: tuple[float, float] | None,
+        engine: Any,
+        include_title_ocr: bool,
+        fast_skip_body_ocr: bool,
+        hint_icon_size: int | None,
+    ) -> tuple[dict[str, Any] | None, np.ndarray | None, tuple[int, int], tuple[int, int] | None]:
+        """全窗口直检未命中时，复用 Watcher 同款 540p 预筛候选 ROI 逐一局部定位（消除 Watcher 与洗词启动差异）。"""
+        if full_frame is None or full_frame.size == 0:
+            return None, None, (0, 0), None
+        fh, fw = full_frame.shape[:2]
+        if fh < 120 or fw < 160:
+            return None, None, (0, 0), None
+        try:
+            has_cand, cand_rois = fast_screen_has_card_candidate(full_frame, full_frame_size=(fw, fh))
+        except Exception:
+            return None, None, (0, 0), None
+        if not has_cand or not cand_rois:
+            return None, None, (0, 0), None
+
+        if anchor is not None:
+            ax, ay = float(anchor[0]), float(anchor[1])
+            def _roi_anchor_dist(roi: tuple[int, int, int, int]) -> float:
+                rx1, ry1, rx2, ry2 = roi
+                dx = max(0.0, rx1 - ax, ax - rx2)
+                dy = max(0.0, ry1 - ay, ay - ry2)
+                return math.hypot(dx, dy)
+            ordered_rois = sorted(cand_rois, key=_roi_anchor_dist)
+        else:
+            ordered_rois = list(cand_rois)
+
+        for rx1, ry1, rx2, ry2 in ordered_rois:
+            sub = full_frame[ry1:ry2, rx1:rx2]
+            if sub.size == 0:
+                continue
+            cand_obs = _call_analyze_frame(
+                sub,
+                anchor=anchor,
+                engine=engine,
+                include_title_ocr=include_title_ocr,
+                fast_skip_body_ocr=fast_skip_body_ocr,
+                roi_offset=(rx1, ry1),
+                full_frame_size=(fw, fh),
+                hint_icon_size=hint_icon_size,
+            )
+            if cand_obs.get("found"):
+                return cand_obs, sub, (rx1, ry1), (fw, fh)
+        return None, None, (0, 0), None
 
     def _extract_repaint_probe(
         self,
@@ -1047,7 +1138,15 @@ class MapMechanicRollerSession:
         last_signature = ""
         last_observation: dict[str, Any] | None = None
         last_decision: dict[str, Any] | None = None
-        tracked_card_region: dict[str, int] | None = None
+        initial_window_card_region = _screen_rect_to_window_card_region(self.initial_card_region, bounds)
+        tracked_card_region: dict[str, int] | None = dict(initial_window_card_region) if initial_window_card_region else None
+        last_known_card_region: dict[str, int] | None = dict(initial_window_card_region) if initial_window_card_region else None
+        used_initial_roi = tracked_card_region is not None
+        last_round_diag: dict[str, Any] = {
+            "triggerSource": self.trigger_source or "hotkey",
+            "usedInitialRoi": used_initial_roi,
+            "hadExplicitAnchor": self.explicit_anchor is not None,
+        }
         locked_icon_size: int | None = None
         locked_win_h = 0
         matched_screen_regions: list[dict[str, Any]] = []
@@ -1095,6 +1194,7 @@ class MapMechanicRollerSession:
                     if locked_win_h and win_h != locked_win_h:
                         locked_icon_size = None
                         tracked_card_region = None
+                        last_known_card_region = None
 
                     frame, roi_offset, full_frame_size, used_tracking_roi = self._capture_tracked_or_full(
                         bounds, tracked_card_region, grabber=grabber
@@ -1125,10 +1225,14 @@ class MapMechanicRollerSession:
                         ) >= (roi_h_i - max(40, int(round(fh_i * 0.05))))
                         if hit_roi_top or hit_roi_left or hit_roi_right or hit_roi_bot or not obs.get("currencyKeys"):
                             roi_clipped_or_incomplete = True
+
+                    fallback_full_frame: np.ndarray | None = None if used_tracking_roi else frame
+                    fallback_stage = "tracking_roi" if used_tracking_roi else "full_direct"
                     if (not obs.get("found") or roi_clipped_or_incomplete) and used_tracking_roi:
                         # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退一次全窗口定位
                         tracked_card_region = None
                         full_frame = self._capture_window_frame(bounds, grabber=grabber)
+                        fallback_full_frame = full_frame
                         full_obs = _call_analyze_frame(
                             full_frame,
                             anchor=anchor,
@@ -1144,20 +1248,43 @@ class MapMechanicRollerSession:
                             roi_offset = (0, 0)
                             full_frame_size = None
                             obs = full_obs
+                            fallback_stage = "full_after_roi"
+
+                    if not obs.get("found") and fallback_full_frame is not None and fallback_full_frame.size > 0:
+                        # 全窗口直检未命中时，复用 Watcher 同款预筛候选 ROI 做局部精准定位，消除启动与监控路径差异
+                        pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
+                            fallback_full_frame,
+                            anchor=anchor,
+                            engine=engine,
+                            include_title_ocr=False,
+                            fast_skip_body_ocr=True,
+                            hint_icon_size=locked_icon_size,
+                        )
+                        if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
+                            frame = pf_sub
+                            roi_offset = pf_offset
+                            full_frame_size = pf_full_size
+                            obs = pf_obs
+                            fallback_stage = "prefilter_roi"
+
                     if not obs.get("found") and anchor is not None and (
                         self.operations == 0 or not_found_streak >= self.max_not_found_rounds - 1
                     ):
                         # 首帧光标略偏或连续丢卡最后一次重试时回退全图定位（仍严格排除右上 HUD）；
                         # 若由悬浮按钮显式锁卡（explicit_anchor 非空），仅当全图恰好存在 1 张卡片时允许放宽锚点，避免双卡串卡。
+                        search_frame = fallback_full_frame if fallback_full_frame is not None else frame
                         allow_anchorless = self.explicit_anchor is None
-                        if not allow_anchorless and frame is not None and frame.size > 0:
+                        if not allow_anchorless and search_frame is not None and search_frame.size > 0:
                             try:
-                                allow_anchorless = len(locate_mechanic_cards(frame, anchor=None, max_cards=2)) == 1
+                                full_cards = locate_mechanic_cards(search_frame, anchor=None, max_cards=2)
+                                if not full_cards:
+                                    full_cards = detect_watchable_mechanic_cards(search_frame, max_cards=2)
+                                allow_anchorless = len(full_cards) == 1
                             except Exception:
                                 allow_anchorless = False
-                        if allow_anchorless:
+                        if allow_anchorless and search_frame is not None and search_frame.size > 0:
                             obs = _call_analyze_frame(
-                                frame,
+                                search_frame,
                                 anchor=None,
                                 engine=engine,
                                 include_title_ocr=False,
@@ -1166,15 +1293,57 @@ class MapMechanicRollerSession:
                                 full_frame_size=None,
                                 hint_icon_size=locked_icon_size,
                             )
+                            if obs.get("found"):
+                                frame = search_frame
+                                roi_offset = (0, 0)
+                                full_frame_size = None
+                                fallback_stage = "anchorless_full"
+                            else:
+                                pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
+                                    search_frame,
+                                    anchor=None,
+                                    engine=engine,
+                                    include_title_ocr=False,
+                                    fast_skip_body_ocr=True,
+                                    hint_icon_size=locked_icon_size,
+                                )
+                                if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
+                                    frame = pf_sub
+                                    roi_offset = pf_offset
+                                    full_frame_size = pf_full_size
+                                    obs = pf_obs
+                                    fallback_stage = "anchorless_prefilter_roi"
 
                     if not obs.get("found"):
-                        tracked_card_region = None
                         not_found_streak += 1
+                        # 单帧偶发遮挡/重绘 miss 保留最近一次已知卡片局部 ROI，连续 2 轮以上未命中才彻底放开全窗口重搜
+                        tracked_card_region = (
+                            dict(last_known_card_region)
+                            if (not_found_streak == 1 and last_known_card_region is not None)
+                            else None
+                        )
+                        last_round_diag = {
+                            "triggerSource": self.trigger_source or "hotkey",
+                            "usedInitialRoi": used_initial_roi,
+                            "usedTrackingRoi": used_tracking_roi,
+                            "fallbackStage": fallback_stage,
+                            "notFoundStreak": not_found_streak,
+                            "operations": self.operations,
+                            "windowBounds": dict(bounds),
+                            "anchor": (
+                                {"x": int(round(anchor[0])), "y": int(round(anchor[1]))}
+                                if anchor is not None
+                                else None
+                            ),
+                            "frameShape": list(frame.shape[:2]) if frame is not None and frame.size > 0 else [],
+                            "locateMs": (obs.get("metrics") or {}).get("locateMs"),
+                        }
                         self.emit(
                             "progress",
                             operations=self.operations,
                             maxOperations=self.max_operations,
                             observation={"found": False, "metrics": obs.get("metrics") or {}},
+                            diagnostic=last_round_diag,
                             message=f"暂未检测到卡片（第 {not_found_streak}/{self.max_not_found_rounds} 次）",
                         )
                         if not_found_streak >= self.max_not_found_rounds:
@@ -1189,6 +1358,7 @@ class MapMechanicRollerSession:
                     not_found_streak = 0
                     cr = obs["cardRegion"]
                     tracked_card_region = cr
+                    last_known_card_region = dict(cr)
                     # 动态更新卡片追踪锚点（适应词条增减引起的卡片高度上下位移）
                     anchor = (cr["x"] + cr["width"] / 2.0, cr["y"] + cr["height"] / 2.0)
 
@@ -1607,6 +1777,7 @@ class MapMechanicRollerSession:
             matchedScreenRegions=matched_screen_regions if stop_code == "matched" else [],
             autoTriggered=auto_triggered,
             triggeredPoint=triggered_point,
+            diagnostic=last_round_diag if stop_code in ("card_lost", "ocr_failed", "runtime_error") else None,
             **final_speed,
         )
         return {
@@ -1620,6 +1791,7 @@ class MapMechanicRollerSession:
             "matchedScreenRegions": matched_screen_regions if stop_code == "matched" else [],
             "autoTriggered": auto_triggered,
             "triggeredPoint": triggered_point,
+            "diagnostic": last_round_diag if stop_code in ("card_lost", "ocr_failed", "runtime_error") else None,
             **final_speed,
         }
 

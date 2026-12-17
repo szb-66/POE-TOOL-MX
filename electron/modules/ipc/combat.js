@@ -411,7 +411,10 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
           isPackaged: Boolean(app?.isPackaged),
           resourcesPath: process.resourcesPath || '',
           appPath: typeof app?.getAppPath === 'function' ? app.getAppPath() : ''
-        })
+        }),
+        diagnosticLogPath: typeof app?.getPath === 'function'
+          ? path.join(app.getPath('userData'), 'logs', 'mechanic-roller-diagnostics.jsonl')
+          : ''
       })
     : null
   mechanicRollerManager?.updateAutomationTiming?.(latestNormalizedAutomationTiming)

@@ -2246,27 +2246,78 @@ def locate_mechanic_cards(
     oy_s = oy * scale
 
     dark_mask, text_mask, border_mask = _card_foreground_mask(work)
-    combined = cv2.bitwise_or(dark_mask, text_mask)
+    dark_conn = dark_mask
+    text_conn = text_mask
+    border_conn = border_mask
+    is_full_window_scan = ox == 0 and oy == 0 and full_frame_size is None
+    local_hud_rx = max(0, min(ww, int(round(full_ww * 0.855 - ox_s))))
+    local_hud_ry = max(0, min(wh, int(round(full_wh * 0.56 - oy_s))))
+    has_hud_overlap = local_hud_rx < ww and local_hud_ry > 0
+    if (is_full_window_scan and ww >= 160 and wh >= 120) or has_hud_overlap:
+        # 仅在用于连通聚类的副本上剥离最大化窗口外扩黑边（如 GetWindowRect left/top=-12）
+        # 与右上角已知固定地图词缀列表内侧（含局部 ROI 与其重叠的部分），彻底避免粘连塌缩或拉宽卡片。
+        dark_conn = dark_mask.copy()
+        text_conn = text_mask.copy()
+        border_conn = border_mask.copy()
+        if is_full_window_scan and ww >= 160 and wh >= 120:
+            edge_x = max(8, int(round(full_ww * 0.012)))
+            edge_top = max(12, int(round(full_wh * 0.035)))
+            edge_bot = max(16, int(round(full_wh * 0.14)))
+            for m in (dark_conn, text_conn, border_conn):
+                m[:, :edge_x] = 0
+                m[:, max(0, ww - edge_x) :] = 0
+                m[:edge_top, :] = 0
+                m[max(0, wh - edge_bot) :, :] = 0
+        if has_hud_overlap:
+            for m in (dark_conn, text_conn, border_conn):
+                m[:local_hud_ry, local_hud_rx:] = 0
+
+    combined = cv2.bitwise_or(dark_conn, text_conn)
     k_h = cv2.getStructuringElement(cv2.MORPH_RECT, (max(17, full_ww // 85), 3))
     k_v = cv2.getStructuringElement(cv2.MORPH_RECT, (5, max(5, full_wh // 180)))
     closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_h)
     closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_v)
 
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
 
-    # 构建粗候选框：1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H；超大暗区改用标题亮框子聚类）；
-    # 2) 蓝红正文文本簇补充种子（含窄幅中文 3 字「未鉴定」红字）
+    # 构建粗候选框：
+    # 0) 显式锚点局部紧致窗口（点击悬浮按钮/热键锁卡时天然隔离窗口黑框、小地图与右侧 HUD）；
+    # 1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H；超大暗区改用紧邻暗底的标题亮框子聚类）；
+    # 2) 暗底内紧致蓝/红/特殊字簇（彻底剥离亮地面小地图蓝线与技能特效污染）+ 全图文本簇兜底。
     coarse_boxes: list[tuple[int, int, int, int]] = []
+    if anchor_scaled is not None:
+        ax_s, ay_s = anchor_scaled
+        if -full_ww * 0.05 <= ax_s <= ww + full_ww * 0.05 and -full_wh * 0.05 <= ay_s <= wh + full_wh * 0.05:
+            half_w = max(140, int(round(full_ww * 0.19)))
+            up_h = max(120, int(round(full_wh * 0.17)))
+            dn_h = max(150, int(round(full_wh * 0.21)))
+            ax1 = max(0, int(round(ax_s - half_w)))
+            ay1 = max(0, int(round(ay_s - up_h)))
+            ax2 = min(ww, int(round(ax_s + half_w)))
+            ay2 = min(wh, int(round(ay_s + dn_h)))
+            if is_full_window_scan:
+                edge_x_a = max(8, int(round(full_ww * 0.010)))
+                ax1 = max(edge_x_a, ax1)
+                ax2 = min(ww - edge_x_a, ax2)
+                if ax_s < full_ww * 0.82 and ay_s < full_wh * 0.56:
+                    ax2 = min(ax2, max(ax1 + 40, int(round(full_ww * 0.855))))
+            if ax2 - ax1 >= 40 and ay2 - ay1 >= 30:
+                coarse_boxes.append((ax1, ay1, ax2, ay2))
+
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
         if w < full_ww * 0.095 or h < full_wh * 0.024:
             continue
         if w > full_ww * 0.72 or h > full_wh * 0.85:
-            # 暗黑地图导致整片地面连成超大暗轮廓：在该暗区内对亮标题框/边框做局部聚类提取卡片候选子框
-            sub_border = border_mask[y : y + h, x : x + w]
-            if cv2.countNonZero(sub_border) >= 40:
+            # 暗黑地图导致整片地面连成超大暗轮廓：仅保留紧邻暗底的亮标题框/边框做局部聚类提取卡片候选子框
+            sub_border = border_conn[y : y + h, x : x + w]
+            sub_dark = dark_conn[y : y + h, x : x + w]
+            sub_dark_dil = cv2.dilate(sub_dark, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+            sub_border_near = cv2.bitwise_and(sub_border, sub_dark_dil)
+            if cv2.countNonZero(sub_border_near) >= 40:
                 bk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(23, full_ww // 55), max(11, full_wh // 65)))
-                b_closed = cv2.morphologyEx(sub_border, cv2.MORPH_CLOSE, bk)
+                b_closed = cv2.morphologyEx(sub_border_near, cv2.MORPH_CLOSE, bk)
                 b_contours, _ = cv2.findContours(b_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 for bcnt in b_contours:
                     bx, by, bw_s, bh_s = cv2.boundingRect(bcnt)
@@ -2294,22 +2345,48 @@ def locate_mechanic_cards(
             continue
         coarse_boxes.append((x, y, x + w, y + h))
 
-    tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, full_ww // 28), max(22, full_wh // 36)))
-    t_closed = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, tk)
-    t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     min_text_w = max(20, int(full_ww * 0.013))
     min_text_h = max(8, int(full_wh * 0.008))
+
+    # 2a) 暗底内紧致文字簇：将亮沙地上的小地图蓝线与地面技能光效彻底过滤，防止与卡片粘连
+    dark_text_dil = cv2.dilate(dark_conn, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 7)))
+    text_on_dark = cv2.bitwise_and(text_conn, dark_text_dil)
+    if cv2.countNonZero(text_on_dark) >= 12:
+        tk_tight = cv2.getStructuringElement(cv2.MORPH_RECT, (max(29, full_ww // 45), max(16, full_wh // 48)))
+        td_closed = cv2.morphologyEx(text_on_dark, cv2.MORPH_CLOSE, tk_tight)
+        td_contours, _ = cv2.findContours(td_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in td_contours:
+            x, y, w, h = cv2.boundingRect(cnt)
+            if w < min_text_w or h < min_text_h:
+                continue
+            if _is_in_hud_exclusion(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s, full_ww, full_wh):
+                continue
+            pad_x = max(54, int(round(w * 0.28)), int(round(full_ww * 0.13)) if w < max(48, int(full_ww * 0.035)) else 0)
+            pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if w < max(48, int(full_ww * 0.035)) else 0)
+            coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
+
+    # 2b) 全图文本簇兜底（覆盖强光渗透导致正文底偏亮的极端帧）
+    tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, full_ww // 28), max(22, full_wh // 36)))
+    t_closed = cv2.morphologyEx(text_conn, cv2.MORPH_CLOSE, tk)
+    t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for cnt in t_contours:
         x, y, w, h = cv2.boundingRect(cnt)
         if w < min_text_w or h < min_text_h:
             continue
+        eff_w = w
         if _is_in_hud_exclusion(x + w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + w + ox_s, full_ww, full_wh):
-            continue
-        pad_x = max(54, int(round(w * 0.28)), int(round(full_ww * 0.13)) if w < max(48, int(full_ww * 0.035)) else 0)
-        pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if w < max(48, int(full_ww * 0.035)) else 0)
-        coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + w + pad_x), min(wh, y + h + pad_y)))
+            # 若宽文本簇仅因右端串到右侧 HUD 被拒，而左半部分仍在有效视野内，截断右端再尝试提取卡片
+            if (x + ox_s) < full_ww * 0.78 and (x + w + ox_s) > full_ww * 0.96:
+                clipped_x2 = min(ww, max(x + min_text_w, int(round(full_ww * 0.855 - ox_s))))
+                eff_w = clipped_x2 - x
+                if eff_w < min_text_w or _is_in_hud_exclusion(x + eff_w / 2.0 + ox_s, y + h / 2.0 + oy_s, x + eff_w + ox_s, full_ww, full_wh):
+                    continue
+            else:
+                continue
+        pad_x = max(54, int(round(eff_w * 0.28)), int(round(full_ww * 0.13)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
+        pad_y = max(30, int(round(h * 0.35)), int(round(full_wh * 0.08)) if eff_w < max(48, int(full_ww * 0.035)) else 0)
+        coarse_boxes.append((max(0, x - pad_x), max(0, y - pad_y), min(ww, x + eff_w + pad_x), min(wh, y + h + pad_y)))
 
-    anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
     candidates: list[dict[str, Any]] = []
     seen_body_boxes: set[tuple[int, int, int, int]] = set()
 
@@ -2318,13 +2395,25 @@ def locate_mechanic_cards(
         if body_scaled is None:
             continue
         bx1, by1, bx2, by2 = body_scaled
+        bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
+        if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
+            # 若正文盒仅因右扩并入右上地图词缀 HUD 被拒，而粗候选左侧仍在有效视野内，裁掉右侧 HUD 带重抽一次
+            hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
+            if (coarse_box[0] + ox_s) < full_ww * 0.78 and hud_cut > coarse_box[0] + 40:
+                clipped_cbox = (coarse_box[0], coarse_box[1], min(coarse_box[2], hud_cut), coarse_box[3])
+                retry_body = _extract_body_box(work[:, :hud_cut], clipped_cbox, ref_size=(full_ww, full_wh))
+                if retry_body is None:
+                    continue
+                bx1, by1, bx2, by2 = retry_body
+                bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
+                if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
+                    continue
+            else:
+                continue
         box_key = (bx1 // 4, by1 // 4, bx2 // 4, by2 // 4)
         if box_key in seen_body_boxes:
             continue
         seen_body_boxes.add(box_key)
-        bcx, bcy = (bx1 + bx2) / 2.0 + ox_s, (by1 + by2) / 2.0 + oy_s
-        if _is_in_hud_exclusion(bcx, bcy, bx2 + ox_s, full_ww, full_wh):
-            continue
 
         # 映射正文盒到原始分辨率（局部 ROI 坐标系）
         fx1 = max(0, int(round(bx1 / scale)))
@@ -2571,6 +2660,22 @@ def fast_screen_has_card_candidate(
     )
     chroma_text = cv2.bitwise_or(blue_u8, red_u8)
 
+    # 剥离最大化窗口左右外扩纯黑边（如 GetWindowRect left=-12）与右上角固定地图词缀列表内侧，
+    # 防止窗口黑边或右侧 HUD 将卡片拖入 _is_in_hud_exclusion(nx2 > 0.982) 误杀。
+    if full_frame_size is None or (w == full_w and h == full_h):
+        edge_x = max(4, int(round(sw * 0.012)))
+        hud_rx = min(cw, int(round(sw * 0.855)))
+        hud_ry = max(0, min(ch, int(round(sh * 0.56)) - y_lo))
+        dark_u8[:, :edge_x] = 0
+        if edge_x < cw:
+            dark_u8[:, max(0, cw - edge_x) :] = 0
+        chroma_text[:, :edge_x] = 0
+        if edge_x < cw:
+            chroma_text[:, max(0, cw - edge_x) :] = 0
+        if hud_ry > 0 and hud_rx < cw:
+            dark_u8[:hud_ry, hud_rx:] = 0
+            chroma_text[:hud_ry, hud_rx:] = 0
+
     raw_rois: list[tuple[int, int, int, int]] = []
     pad_x_min = max(72, int(round(full_w * 0.055)))
     pad_top_min = max(84, int(round(full_h * 0.095)))
@@ -2597,13 +2702,33 @@ def fast_screen_has_card_candidate(
         pb = max(pad_bot_min, min_pad_bot, int(round(fh * 0.40)))
         raw_rois.append((max(0, fx1 - px), max(0, fy1 - pt), min(w, fx2 + px), min(h, fy2 + pb)))
 
-    # 路径 1a：蓝/红词缀文字簇 + 局部暗底校验（覆盖蓝/黄/红未鉴定/腐化卡片，抗暗黑地图阴影合并）
+    # 路径 1a：蓝/红词缀文字簇 + 局部暗底校验（先做暗底内紧致聚类剥离亮地面小地图蓝线，再保留常规文本簇兜底）
     if cv2.countNonZero(chroma_text) >= 10:
+        min_tw = max(18, int(sw * 0.032))
+        min_th = max(5, int(sh * 0.010))
+        dark_dil = cv2.dilate(dark_u8, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 5)))
+        chroma_on_dark = cv2.bitwise_and(chroma_text, dark_dil)
+        if cv2.countNonZero(chroma_on_dark) >= 8:
+            tk_tight = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, sw // 45), max(9, sh // 48)))
+            td_closed = cv2.morphologyEx(chroma_on_dark, cv2.MORPH_CLOSE, tk_tight)
+            td_contours, _ = cv2.findContours(td_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in td_contours:
+                x, y, bw, bh = cv2.boundingRect(cnt)
+                if bw < min_tw or bh < min_th:
+                    continue
+                if _is_in_hud_exclusion(x + bw / 2.0, y + y_lo + bh / 2.0, x + bw, sw, sh):
+                    continue
+                dx1 = max(0, x - 6)
+                dy1 = max(0, y - 4)
+                dx2 = min(cw, x + bw + 6)
+                dy2 = min(ch, y + bh + 4)
+                area = max(1, (dx2 - dx1) * (dy2 - dy1))
+                if cv2.countNonZero(dark_u8[dy1:dy2, dx1:dx2]) / float(area) >= 0.16:
+                    _push_full_roi(x, y, bw, bh)
+
         tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(21, sw // 28), max(11, sh // 36)))
         t_closed = cv2.morphologyEx(chroma_text, cv2.MORPH_CLOSE, tk)
         t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        min_tw = max(18, int(sw * 0.032))
-        min_th = max(5, int(sh * 0.010))
         for cnt in t_contours:
             x, y, bw, bh = cv2.boundingRect(cnt)
             if bw < min_tw or bh < min_th:
@@ -2641,7 +2766,8 @@ def fast_screen_has_card_candidate(
             if cv2.countNonZero(dark_u8[dy1:dy2, dx1:dx2]) / float(area) >= 0.16:
                 _push_full_roi(x, y, bw, bh, min_pad_x=narrow_red_pad_x, min_pad_bot=narrow_red_pad_bot)
 
-    # 路径 2：紧凑暗黑正文盒 + 暗底内亮字校验；当暗黑地面导致暗区超限时，在暗区内对亮边框/白字做局部聚类提取候选子框
+    # 路径 2：紧凑暗黑正文盒 + 暗底内亮字校验；当暗黑地面导致暗区超限或右端跨界并入暗岩石时，
+    # 在暗区内对亮边框/白字做局部聚类提取候选子框
     if cv2.countNonZero(dark_u8) >= int(sw * sh * 0.002):
         kh = cv2.getStructuringElement(cv2.MORPH_RECT, (max(9, sw // 85), 3))
         kv = cv2.getStructuringElement(cv2.MORPH_RECT, (3, max(3, sh // 180)))
@@ -2662,7 +2788,8 @@ def fast_screen_has_card_candidate(
             x, y, bw, bh = cv2.boundingRect(cnt)
             if bw < min_dw or bh < min_dh:
                 continue
-            if bw <= max_dw and bh <= max_dh:
+            spans_right_edge_from_playfield = (x < sw * 0.78) and ((x + bw) > sw * 0.94)
+            if bw <= max_dw and bh <= max_dh and not spans_right_edge_from_playfield:
                 if _is_in_hud_exclusion(x + bw / 2.0, y + y_lo + bh / 2.0, x + bw, sw, sh):
                     continue
                 if bright_u8 is None:

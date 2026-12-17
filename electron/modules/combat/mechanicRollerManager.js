@@ -28,6 +28,8 @@ const WORKER_READY_TIMEOUT_MS = 25000
 const PROBE_TIMEOUT_MS = 18000
 const STOP_GRACE_MS = 1800
 const MECHANIC_SAFE_ZONE_IDS = new Set(['SanctumFoyer'])
+const DIAGNOSTIC_STOP_CODES = new Set(['card_lost', 'ocr_failed', 'runtime_error', 'start_failed'])
+const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
 
 /**
  * 基于 Client.txt 区域状态判定是否允许后台监控地图玩法卡片：
@@ -119,6 +121,7 @@ export class MapMechanicRollerManager {
     spawnOperation = defaultSpawnOperation,
     fallbackSpawn = defaultSpawn,
     stopProcess = defaultStopPythonProcess,
+    diagnosticLogPath = '',
     appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
   } = {}) {
     this.python = python
@@ -132,6 +135,7 @@ export class MapMechanicRollerManager {
     this.spawnOperation = spawnOperation
     this.fallbackSpawn = fallbackSpawn
     this.stopProcess = stopProcess
+    this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
     this.appInfo = appInfo
 
     this.worker = null
@@ -190,6 +194,28 @@ export class MapMechanicRollerManager {
       lastError: this.lastError,
       lastObservation: this.lastObservation,
       lastDecision: this.lastDecision
+    }
+  }
+
+  _appendDiagnosticRecord(record = {}) {
+    if (!this.diagnosticLogPath) return
+    try {
+      const dir = path.dirname(this.diagnosticLogPath)
+      fs.mkdirSync(dir, { recursive: true })
+      try {
+        const stat = fs.statSync(this.diagnosticLogPath)
+        if (stat.size >= MAX_DIAGNOSTIC_LOG_BYTES) {
+          const prev = fs.readFileSync(this.diagnosticLogPath, 'utf8')
+          const lines = prev.split('\n').filter(Boolean)
+          fs.writeFileSync(this.diagnosticLogPath, `${lines.slice(-120).join('\n')}\n`, 'utf8')
+        }
+      } catch {
+        // 文件尚不存在时忽略裁剪
+      }
+      const line = `${JSON.stringify({ timestamp: new Date().toISOString(), ...record })}\n`
+      fs.appendFileSync(this.diagnosticLogPath, line, 'utf8')
+    } catch {
+      // 诊断落盘失败不阻断主进程流程
     }
   }
 
@@ -862,9 +888,22 @@ export class MapMechanicRollerManager {
       this.lastStopReason = String(event.reason || '')
       if (event.observation) this.lastObservation = event.observation
       if (event.decision) this.lastDecision = event.decision
+      const stopAnchor = this.activeRollAnchor
+      const stopCardRegion = this.activeRollCardRegion
       this.activeCardOverlaySlot = null
       this.activeRollAnchor = null
       this.activeRollCardRegion = null
+      if (DIAGNOSTIC_STOP_CODES.has(this.lastStopCode)) {
+        this._appendDiagnosticRecord({
+          stopCode: this.lastStopCode,
+          reason: this.lastStopReason,
+          operations: this.operations,
+          anchor: stopAnchor,
+          cardRegion: stopCardRegion,
+          windowBounds: event.windowBounds || null,
+          diagnostic: event.diagnostic || null
+        })
+      }
       try {
         const shouldHideImmediately = (
           Boolean(event.autoTriggered)

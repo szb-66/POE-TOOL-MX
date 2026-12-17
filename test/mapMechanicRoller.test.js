@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -6739,4 +6740,241 @@ print(json.dumps({'ok': True}))
   const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 45000 })
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
+})
+
+test('最大化窗口 3864x2100 黑框+小地图蓝线+右侧HUD+绿紫特效下点击按钮首轮ROI衔接、预筛回退、负样本零误检及诊断落盘', async () => {
+  const pyCheck = `
+import json, sys, threading
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 1. 构造实机最大化窗口 3864x2100 (left=-12, top=-12, right=3852, bottom=2088)：
+#    四周 12px 窗口外纯黑框 + 右侧 12px 副屏深色边 + 顶部白色 Windows 标题栏 +
+#    右上角地图词缀面板 + 卡片左侧大片 Tab 小地图蓝线 + 左下方大片绿/紫/橙技能特效
+W, H = 3864, 2100
+bounds = {'left': -12, 'top': -12, 'right': 3852, 'bottom': 2088}
+canvas = np.zeros((H, W, 3), dtype=np.uint8)
+canvas[:, 3852:] = (30, 30, 30)
+# 主画面红褐沙地 + 顶部白色窗口标题栏
+canvas[12:2088, 12:3852] = (52, 82, 138)
+canvas[12:48, 12:3852] = (242, 242, 242)
+# 画面右下与右上大块暗影（此前会与 12px 黑框连通成全屏 100% 轮廓）
+canvas[48:2088, 3260:3852] = (14, 14, 18)
+canvas[1080:1680, 2550:3260] = (22, 24, 28)
+
+font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 34)
+font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 28)
+
+# 左侧 Tab 小地图蓝线（直接紧贴卡片左边）与大片绿/紫/橙技能特效
+cv2.polylines(canvas, [np.array([[1100, 620], [1820, 480], [2390, 820], [2020, 1260], [1480, 1180]], dtype=np.int32)], False, (235, 162, 138), 5)
+cv2.circle(canvas, (1860, 1240), 210, (92, 210, 115), -1)
+cv2.circle(canvas, (2140, 1160), 140, (210, 96, 198), -1)
+cv2.circle(canvas, (2060, 960), 110, (68, 142, 232), -1)
+
+# 右上角地图词缀面板蓝字
+pil_bg = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+draw_bg = ImageDraw.Draw(pil_bg)
+for i in range(8):
+    draw_bg.text((3290, 420 + i * 48), '怪物造成的 141% 额外物理伤害', font=font_body, fill=(136, 136, 255))
+neg_frame = cv2.cvtColor(np.array(pil_bg), cv2.COLOR_RGB2BGR)
+
+# 验证无卡负样本（含 12px 黑框 + 右上地图词缀 + 小地图蓝线 + 绿紫橙特效）严格 0 误检
+assert v.detect_watchable_mechanic_cards(neg_frame, max_cards=4) == [], '最大化窗口无卡负样本必须 0 误检'
+
+# 在靠近右侧地图词缀面板处绘制双行金标 4 行词条卡片 + 2 个通货格（模拟 pos4）
+pos_frame = neg_frame.copy()
+rx1, ry1, rcw, rhh, rbh = 2460, 710, 636, 108, 268
+rx2, rby1, rby2 = rx1 + rcw, ry1 + rhh, ry1 + rhh + rbh
+pos_frame[ry1:rby1, rx1:rx2] = (18, 42, 68)
+cv2.rectangle(pos_frame, (rx1, ry1), (rx2, ry1 + 6), (58, 168, 224), -1)
+cv2.rectangle(pos_frame, (rx1, rby1 - 6), (rx2, rby1), (58, 168, 224), -1)
+cv2.rectangle(pos_frame, (rx1 + 10, ry1 + 10), (rx1 + 68, rby1 - 10), (52, 155, 215), -1)
+cv2.rectangle(pos_frame, (rx2 - 68, ry1 + 10), (rx2 - 10, rby1 - 10), (52, 155, 215), -1)
+pos_frame[rby1:rby2, rx1:rx2] = (14, 14, 16)
+pil_p = Image.fromarray(cv2.cvtColor(pos_frame, cv2.COLOR_BGR2RGB))
+draw_p = ImageDraw.Draw(pil_p)
+draw_p.text((rx1 + 240, ry1 + 8), '歪曲 繁生', font=font_title, fill=(255, 255, 119))
+draw_p.text((rx1 + 246, ry1 + 54), '鲜活根须', font=font_title, fill=(255, 255, 119))
+for idx, line in enumerate([
+    '由神圣动物守卫',
+    '可生成活性、荒野和原始神圣动物',
+    '遭遇战完成时释放的荒林鬼灵提高 70%',
+    '神圣动物为魔法的几率提高 96%',
+    '神圣动物为稀有的几率提高 79%',
+]):
+    draw_p.text((rx1 + 36, rby1 + 14 + idx * 48), line, font=font_body, fill=(136, 136, 255))
+pos_frame = cv2.cvtColor(np.array(pil_p), cv2.COLOR_RGB2BGR)
+rcx = (rx1 + rx2) // 2
+for idx, key in enumerate(('chaos', 'scouring')):
+    ox = rcx - 88 + idx * 100
+    oy = rby2 + 22
+    cv2.rectangle(pos_frame, (ox - 10, oy - 10), (ox + 82, oy + 82), (14, 14, 16), -1)
+    paste_rgba(pos_frame, icon_map[key], ox, oy, 72)
+
+# 2. Watcher 在 3864x2100 下必须稳定检出该卡片
+watch = v.detect_watchable_mechanic_cards(pos_frame, max_cards=2)
+assert len(watch) == 1 and watch[0]['rarity'] == 'rare', f'Watcher 漏检: {watch}'
+assert set(watch[0]['currencyKeys']) >= {'chaos', 'scouring'}, watch[0]
+payload = r._watch_card_to_screen_payload(watch[0], bounds, track_id=7)
+
+# 校验屏幕负坐标 -> 窗口相对坐标转换正确
+win_cr = r._screen_rect_to_window_card_region(payload['cardScreenRegion'], bounds)
+assert win_cr is not None and abs(win_cr['x'] - watch[0]['cardRegion']['x']) <= 1 and abs(win_cr['y'] - watch[0]['cardRegion']['y']) <= 1, win_cr
+
+# 3. 模拟点击悬浮按钮启动 MapMechanicRollerSession.run_roll：
+#    验证首轮直接走 initial_card_region 局部 ROI 截取（宽高远小于 3864x2100），且正常执行洗词点击不报 card_lost
+capture_rects = []
+def _capturer(rect, grabber=None):
+    capture_rects.append(dict(rect))
+    lx = max(0, int(rect['left']) - bounds['left'])
+    ly = max(0, int(rect['top']) - bounds['top'])
+    rw, rh = int(rect['width']), int(rect['height'])
+    return np.ascontiguousarray(pos_frame[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+class _StubOcr:
+    def __call__(self, img, **kw):
+        return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '神圣动物为稀有的几率提高 79%', 0.99]], 0.0)
+
+stop_ev = threading.Event()
+events = []
+session = r.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'chaos',
+            'autoIdentify': True,
+            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的测试词缀', 'minValue': None}]}],
+            'blacklist': [],
+        },
+        'maxOperations': 3,
+        'stopOnMouseMove': False,
+        'afterClickDelayMs': 80,
+        'maxNotFoundRounds': 3,
+        'playSoundOnStop': False,
+        'triggerSource': 'card-overlay',
+        'anchor': payload['anchor'],
+        'cardRegion': payload['cardScreenRegion'],
+    },
+    stop_event=stop_ev,
+    engine=_StubOcr(),
+    emit_fn=lambda ev, **kw: events.append((ev, kw)),
+    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (payload['anchor']['x'], payload['currencyBottomScreenY'] + 49),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda hold, settle: stop_ev.set(),
+    frame_capturer=_capturer,
+)
+res = session.run_roll()
+assert res['stopCode'] == 'user_stopped' and res['operations'] == 1, res
+assert capture_rects and capture_rects[0]['width'] < W and capture_rects[0]['height'] < H, f'首轮未复用 initial_card_region 局部 ROI: {capture_rects[:2]}'
+
+# 4. 验证首帧偶发空白遮挡 miss 后，第 2 轮仍保留局部 ROI 并在恢复画面后精准续接不报 card_lost
+capture_calls = {'n': 0}
+def _flaky_capturer(rect, grabber=None):
+    capture_calls['n'] += 1
+    lx = max(0, int(rect['left']) - bounds['left'])
+    ly = max(0, int(rect['top']) - bounds['top'])
+    rw, rh = int(rect['width']), int(rect['height'])
+    # 第 1 轮（局部 ROI + 回退全屏）均返回空黑帧模拟瞬时特效遮挡，第 2 轮恢复真实卡片画面
+    src = neg_frame if capture_calls['n'] <= 2 else pos_frame
+    return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+stop_ev2 = threading.Event()
+session2 = r.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'chaos',
+            'autoIdentify': True,
+            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的测试词缀', 'minValue': None}]}],
+            'blacklist': [],
+        },
+        'maxOperations': 3,
+        'stopOnMouseMove': False,
+        'afterClickDelayMs': 80,
+        'maxNotFoundRounds': 3,
+        'playSoundOnStop': False,
+        'triggerSource': 'card-overlay',
+        'anchor': payload['anchor'],
+        'cardRegion': payload['cardScreenRegion'],
+    },
+    stop_event=stop_ev2,
+    engine=_StubOcr(),
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (payload['anchor']['x'], payload['currencyBottomScreenY'] + 49),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda hold, settle: stop_ev2.set(),
+    frame_capturer=_flaky_capturer,
+)
+session2._interruptible_sleep = lambda _sec: (True, None, None)
+res2 = session2.run_roll()
+assert res2['stopCode'] == 'user_stopped' and res2['operations'] == 1, res2
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 30000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+
+  // 5. MapMechanicRollerManager 异常停机（card_lost）诊断落盘验证
+  const diagDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-mech-diag-'))
+  const diagPath = path.join(diagDir, 'mechanic-roller-diagnostics.jsonl')
+  let childRef = null
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    diagnosticLogPath: diagPath,
+    resolveScriptPath: () => 'fake.py',
+    spawnOperation: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 93219,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: { destroyed: false, write: () => {} },
+        kill: () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+      })
+      childRef = child
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return child
+    }
+  })
+  try {
+    await manager.ensureWorker()
+    manager.status = 'running'
+    manager.rollCommandSent = true
+    manager.activeRollAnchor = { x: 2700, y: 900 }
+    manager.activeRollCardRegion = { left: 2448, top: 698, width: 636, height: 376 }
+    childRef.stdout.write(`EVENT ${JSON.stringify({
+      event: 'stopped',
+      stopCode: 'card_lost',
+      reason: '目标卡片连续多轮未检测到，已自动停止',
+      operations: 0,
+      diagnostic: { triggerSource: 'card-overlay', usedInitialRoi: true, notFoundStreak: 3 }
+    })}\n`)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(fs.existsSync(diagPath), true, 'card_lost 应写入诊断日志')
+    const lines = fs.readFileSync(diagPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0].stopCode, 'card_lost')
+    assert.equal(lines[0].anchor?.x, 2700)
+    assert.equal(lines[0].diagnostic?.usedInitialRoi, true)
+  } finally {
+    await manager.cleanup()
+    fs.rmSync(diagDir, { recursive: true, force: true })
+  }
 })
