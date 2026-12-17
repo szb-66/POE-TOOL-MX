@@ -44,6 +44,13 @@ import {
   mechanicFeedbackBounds
 } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
 import {
+  MECHANIC_CARD_BUTTON_SIZE,
+  MECHANIC_CARD_OVERLAY_STATE_CHANNEL,
+  MechanicCardOverlayManager,
+  computeCardButtonDipBounds,
+  shouldUpdateOverlayBounds
+} from '../electron/modules/combat/mechanicCardOverlay.js'
+import {
   createMapMechanicRollerController,
   notifyMechanicRollerStopped,
   resolveMechanicStopToast
@@ -4849,4 +4856,421 @@ print('PY_MECHANIC_OCR_ERROR_CLASSIFY_OK')
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pyOcrErrorCheck], { encoding: 'utf8', timeout: 30000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_MECHANIC_OCR_ERROR_CLASSIFY_OK')
+})
+
+test('autoDetectCardButton 默认开启、归一化持久化且前端控制器可联动同步与透传锚点', async () => {
+  const defCfg = createDefaultMechanicRollerConfig('cn')
+  assert.equal(defCfg.autoDetectCardButton, true)
+  assert.equal(normalizeMechanicRollerConfig({}).autoDetectCardButton, true)
+  assert.equal(normalizeMechanicRollerConfig({ autoDetectCardButton: false }).autoDetectCardButton, false)
+  assert.equal(normalizeMechanicRollerConfig({ autoDetectCardButton: true }).autoDetectCardButton, true)
+
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  assert.equal(store.config.autoDetectCardButton, true)
+  assert.equal(store.setAutoDetectCardButton(false), false)
+  assert.equal(store.config.autoDetectCardButton, false)
+  assert.equal(store.setAutoDetectCardButton(true), true)
+  assert.equal(store.config.autoDetectCardButton, true)
+
+  const syncCalls = []
+  const startCalls = []
+  const prewarmCalls = []
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      syncMechanicRollerRuntime: payload => {
+        syncCalls.push(payload)
+        return Promise.resolve({ success: true, watchEnabled: Boolean(payload.enabled && payload.autoDetectCardButton) })
+      },
+      startMechanicRoller: payload => {
+        startCalls.push(payload)
+        return Promise.resolve({ success: true, status: { status: 'starting', running: true } })
+      },
+      stopMechanicRoller: () => Promise.resolve({ success: true, stopped: true }),
+      prewarmMechanicRoller: opts => {
+        prewarmCalls.push(opts)
+        return Promise.resolve({ success: true, prewarmed: true })
+      },
+      shutdownMechanicRoller: () => Promise.resolve({ success: true }),
+      getMechanicRollerStatus: () => Promise.resolve({ status: 'idle', running: false }),
+      onMechanicRollerStatus: () => () => {}
+    },
+    getStore: () => store,
+    getSettings: () => ({ globalShortcuts: { end: 'Alt+3' }, operationDelayMs: 40 })
+  })
+
+  await controller.setMapMechanicRollerEnabled(true, { silent: true })
+  assert.ok(syncCalls.length >= 1)
+  assert.equal(syncCalls.at(-1).enabled, true)
+  assert.equal(syncCalls.at(-1).autoDetectCardButton, true)
+
+  await controller.setMapMechanicCardButtonEnabled(false, { silent: true })
+  assert.equal(store.config.autoDetectCardButton, false)
+  assert.equal(syncCalls.at(-1).autoDetectCardButton, false)
+
+  await controller.setMapMechanicCardButtonEnabled(true, { silent: true })
+  assert.equal(store.config.autoDetectCardButton, true)
+  assert.equal(syncCalls.at(-1).autoDetectCardButton, true)
+
+  const started = await controller.startMapMechanicRoller({
+    silent: true,
+    triggerSource: 'card-overlay',
+    slotIndex: 1,
+    anchor: { x: 2520, y: 710 },
+    cardRegion: { left: 2240, top: 520, width: 560, height: 380 }
+  })
+  assert.equal(started, true)
+  assert.equal(startCalls.length, 1)
+  assert.equal(startCalls[0].triggerSource, 'card-overlay')
+  assert.equal(startCalls[0].slotIndex, 1)
+  assert.deepEqual(startCalls[0].anchor, { x: 2520, y: 710 })
+  assert.deepEqual(startCalls[0].cardRegion, { left: 2240, top: 520, width: 560, height: 380 })
+
+  // 验证设置页与悬浮按钮路由、IPC 策略声明
+  const tabSrc = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.match(tabSrc, /游戏内卡片悬浮按钮/)
+  assert.match(tabSrc, /autoDetectCardButton/)
+  const overlaySrc = readRepo('src/domains/combat/MechanicCardOverlayView.vue')
+  assert.match(overlaySrc, /自动洗词/)
+  assert.match(overlaySrc, /停止洗词/)
+  assert.equal(serverChannelFailure(serverContext('international'), 'combat-mechanic-card-overlay-ready'), null)
+  assert.equal(
+    serverChannelFailure(serverContext('international'), 'combat-mechanic-roll-sync-runtime', false, [{ enabled: false }]),
+    null
+  )
+  controller.disposeMapMechanicRoller()
+})
+
+test('MechanicCardOverlayManager 4K DPI 坐标换算、死区防抖、双卡稳定槽位、零鼠标钩子与点击锚点开洗/停洗闭环', async () => {
+  const scaleFactor = 1.5
+  const screenApi = {
+    getPrimaryDisplay: () => ({
+      bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+      workArea: { x: 0, y: 0, width: 2560, height: 1400 },
+      scaleFactor
+    }),
+    screenToDipRect: (_win, rect) => ({
+      x: Math.round(rect.x / scaleFactor),
+      y: Math.round(rect.y / scaleFactor),
+      width: Math.max(1, Math.round(rect.width / scaleFactor)),
+      height: Math.max(1, Math.round(rect.height / scaleFactor))
+    })
+  }
+
+  const winBounds4k = { left: 0, top: 0, right: 3840, bottom: 2160 }
+  const cardLeft = {
+    trackId: 101,
+    cardScreenRegion: { left: 720, top: 480, width: 540, height: 390 },
+    trayScreenRegion: { left: 660, top: 864, width: 660, height: 198 },
+    currencyBottomScreenY: 975,
+    anchor: { x: 990, y: 675 },
+    rarity: 'rare'
+  }
+  const cardRight = {
+    trackId: 202,
+    cardScreenRegion: { left: 2250, top: 510, width: 540, height: 390 },
+    trayScreenRegion: { left: 2190, top: 894, width: 660, height: 198 },
+    currencyBottomScreenY: 1005,
+    anchor: { x: 2520, y: 705 },
+    rarity: 'magic'
+  }
+
+  // 1. 4K 150% DPI 缩放精确换算：cardCenterX = (720+270)/1.5 = 660, x = 660 - 60 = 600; bottomY = 975/1.5 = 650, y = 650 + 7 = 657
+  const dipBounds = computeCardButtonDipBounds(cardLeft, winBounds4k, screenApi, 'win32')
+  assert.deepEqual(dipBounds, {
+    x: 600,
+    y: 657,
+    width: MECHANIC_CARD_BUTTON_SIZE.width,
+    height: MECHANIC_CARD_BUTTON_SIZE.height
+  })
+  assert.equal(shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + 2, y: dipBounds.y + 1 }), false)
+  assert.equal(shouldUpdateOverlayBounds(dipBounds, { ...dipBounds, x: dipBounds.x + 3 }), true)
+
+  // 2. 模拟 BrowserWindow 验证双槽位、死区、零 setIgnoreMouseEvents、运行态隐藏另一卡与点击锚点开洗/停洗
+  const createdWindows = []
+  class FakeCardWindow extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width ?? 120, height: options.height ?? 34 }
+      this.visible = Boolean(options.show)
+      this.destroyed = false
+      this.setBoundsCalls = []
+      this.sentMessages = []
+      this.ignoreMouseCalls = []
+      this.showCalls = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isLoadingMainFrame: () => false,
+        send: (channel, data) => this.sentMessages.push({ channel, data })
+      })
+      createdWindows.push(this)
+    }
+    setTitle(v) { this.title = v }
+    getTitle() { return this.title }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setContentProtection() {}
+    setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args) }
+    getBounds() { return { ...this.bounds } }
+    setBounds(next) { this.bounds = { ...this.bounds, ...next }; this.setBoundsCalls.push({ ...this.bounds }) }
+    isVisible() { return this.visible }
+    isDestroyed() { return this.destroyed }
+    show() { this.visible = true; this.showCalls.push('show') }
+    showInactive() { this.visible = true; this.showCalls.push('showInactive') }
+    hide() { this.visible = false; this.showCalls.push('hide') }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    close() { this.destroyed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const cardOverlay = new MechanicCardOverlayManager({
+    BrowserWindowClass: FakeCardWindow,
+    screenApi,
+    platform: 'win32'
+  })
+  cardOverlay.setEnabled(true)
+  cardOverlay.updateDetectedCards({ cards: [cardLeft, cardRight], windowBounds: winBounds4k, foreground: true })
+  assert.equal(createdWindows.length, 2)
+  assert.equal(createdWindows[0].options.title, WINDOW_TITLES.MECHANIC_CARD_OVERLAY_0)
+  assert.equal(createdWindows[1].options.title, WINDOW_TITLES.MECHANIC_CARD_OVERLAY_1)
+  assert.equal(createdWindows[0].options.focusable, false)
+  assert.equal(createdWindows[0].ignoreMouseCalls.length, 0, '绝不得调用 setIgnoreMouseEvents 避免 WH_MOUSE_LL 钩子')
+  assert.equal(createdWindows[1].ignoreMouseCalls.length, 0)
+
+  cardOverlay.markRendererReady(createdWindows[0].webContents, 0)
+  cardOverlay.markRendererReady(createdWindows[1].webContents, 1)
+  assert.equal(createdWindows[0].isVisible(), true)
+  assert.equal(createdWindows[1].isVisible(), true)
+  assert.equal(createdWindows[0].showCalls.includes('show'), false, '只能用 showInactive 绝不抢焦点')
+  assert.equal(createdWindows[0].sentMessages.at(-1).channel, MECHANIC_CARD_OVERLAY_STATE_CHANNEL)
+  assert.equal(createdWindows[0].sentMessages.at(-1).data.mode, 'idle')
+
+  // 1px 抖动不触发 setBounds；4 DIP 移动才更新
+  const prevBoundsCount = createdWindows[0].setBoundsCalls.length
+  cardOverlay.updateDetectedCards({
+    cards: [
+      { ...cardLeft, cardScreenRegion: { ...cardLeft.cardScreenRegion, left: cardLeft.cardScreenRegion.left + 2 } },
+      cardRight
+    ],
+    windowBounds: winBounds4k,
+    foreground: true
+  })
+  assert.equal(createdWindows[0].setBoundsCalls.length, prevBoundsCount, '小于 3 DIP 死区不应重复 setBounds')
+
+  // 调换上报顺序仍按 trackId 稳定绑定原槽位
+  cardOverlay.updateDetectedCards({ cards: [cardRight, cardLeft], windowBounds: winBounds4k, foreground: true })
+  assert.equal(cardOverlay.getSlotActionTarget(0).trackId, 101)
+  assert.equal(cardOverlay.getSlotActionTarget(1).trackId, 202)
+
+  // 3. 与 MapMechanicRollerManager 闭环：同步配置触发 set_watch -> 点击 slot 1 携带右侧卡片 anchor 开洗 -> 隐藏 slot 0 -> 再次点击停止
+  const writtenCommands = []
+  let fakeChild = null
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    cardOverlay,
+    resolveScriptPath: () => 'fake_map_mechanic_roller.py',
+    spawnOperation: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 43210,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: {
+          destroyed: false,
+          write: chunk => {
+            for (const line of String(chunk).split('\n').filter(Boolean)) {
+              writtenCommands.push(JSON.parse(line))
+            }
+          }
+        },
+        kill: () => { child.killed = true; child.exitCode = 0 }
+      })
+      fakeChild = child
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 10)
+      return child
+    }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+  await manager.ensureWorker()
+  assert.ok(writtenCommands.some(c => c.cmd === 'set_watch' && c.enabled === true), 'worker 就绪后应自动发送 set_watch=true')
+
+  // 点击 slot 1（右侧卡片）开洗
+  const clickStartRes = await manager.handleCardOverlayClick({ slotIndex: 1 })
+  assert.equal(clickStartRes.success, true)
+  const rollCmd = writtenCommands.find(c => c.cmd === 'roll')
+  assert.ok(rollCmd)
+  assert.equal(rollCmd.config.triggerSource, 'card-overlay')
+  assert.deepEqual(rollCmd.config.anchor, { x: 2520, y: 705 })
+  assert.equal(createdWindows[0].isVisible(), false, '洗右侧卡时应暂时隐藏左侧未洗卡片按钮')
+  assert.equal(createdWindows[1].isVisible(), true)
+  assert.equal(createdWindows[1].sentMessages.at(-1).data.mode, 'running')
+
+  // worker 上报 started + clicked -> 按钮实时显示次数
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100, windowBounds: winBounds4k })}\n`)
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'clicked', operations: 5, windowBounds: winBounds4k, cardScreenRegion: cardRight.cardScreenRegion, currencyBottomScreenY: 1005 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(createdWindows[1].sentMessages.at(-1).data.operations, 5)
+
+  // 再次点击按钮立即停止洗词
+  const stopPromise = manager.handleCardOverlayClick({ slotIndex: 1 })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(writtenCommands.some(c => c.cmd === 'stop'))
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '已手动停止', operations: 5, autoTriggered: false })}\n`)
+  const stopRes = await stopPromise
+  assert.equal(stopRes.success, true)
+  assert.equal(createdWindows[1].sentMessages.at(-1).data.mode, 'idle', '非自动开启停机后恢复待命按钮')
+
+  // 模拟 autoTriggered 停机 -> 立即隐藏所有悬浮按钮
+  cardOverlay.setRollingState({ running: true, activeSlotIndex: 1, operations: 6 })
+  cardOverlay.setRollingState({ running: false, autoTriggered: true })
+  assert.equal(createdWindows[1].isVisible(), false, '自动点击开启后应立即隐藏悬浮按钮')
+
+  // 关闭卡片按钮开关 -> 下发 set_watch=false
+  manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: false, config: { ...cfg, autoDetectCardButton: false }, preset: cfg.presets[0] })
+  assert.ok(writtenCommands.some(c => c.cmd === 'set_watch' && c.enabled === false))
+
+  await manager.cleanup()
+})
+
+test('Python 4K 无卡极速粗筛、单卡/双卡检出、无通货槽零误报、Watcher 三档防抖与按钮启动移鼠宽限实跑验证', () => {
+  const pyCheck = `
+import json, sys, time, threading
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = (scaled[:, :, 3:4].astype(np.float32) / 255.0)
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    blended = scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha)
+    canvas[y:y+size, x:x+w] = np.clip(blended, 0, 255).astype(np.uint8)
+
+def draw_synthetic_4k_card(canvas, cx, top_y, with_tray=True):
+    card_w, hdr_h, body_h = 560, 68, 310
+    x1 = cx - card_w // 2
+    x2 = x1 + card_w
+    body_y1 = top_y + hdr_h
+    body_y2 = body_y1 + body_h
+    # 稀有暗金双线标题栏 + 亮黄文字特征
+    canvas[top_y:body_y1, x1:x2] = (18, 42, 68)
+    cv2.rectangle(canvas, (x1, top_y), (x2, top_y + 4), (58, 168, 224), -1)
+    cv2.rectangle(canvas, (x1, body_y1 - 4), (x2, body_y1), (58, 168, 224), -1)
+    cv2.rectangle(canvas, (x1 + 10, top_y + 10), (x1 + 60, body_y1 - 10), (50, 155, 215), -1)
+    cv2.rectangle(canvas, (x2 - 60, top_y + 10), (x2 - 10, body_y1 - 10), (50, 155, 215), -1)
+    cv2.putText(canvas, 'HARVEST ROOT', (x1 + 145, top_y + 48), cv2.FONT_HERSHEY_SIMPLEX, 1.15, (115, 245, 255), 3, cv2.LINE_AA)
+    # 纯黑正文盒 + 蓝紫词缀文字
+    canvas[body_y1:body_y2, x1:x2] = (8, 8, 10)
+    for idx, line in enumerate(['85% increased Sacred Fauna spawn rate', 'Sacred Fauna have 40% increased Pack Size', 'Contains 6 additional Items', '120% increased Item Rarity']):
+        cv2.putText(canvas, line, (x1 + 42, body_y1 + 62 + idx * 58), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 136, 136), 2, cv2.LINE_AA)
+    if with_tray:
+        tray_y = body_y2 + 18
+        for idx, key in enumerate(('alchemy', 'scouring', 'chaos')):
+            sx = cx - 135 + idx * 100
+            cv2.rectangle(canvas, (sx - 10, tray_y - 10), (sx + 82, tray_y + 82), (16, 16, 18), -1)
+            paste_rgba(canvas, icon_map[key], sx, tray_y, 72)
+
+# 1. 4K 无卡画面（亮图 & 暗黑图）粗筛均应 < 15ms 且返回 0 张
+rng = np.random.default_rng(7)
+no_card = rng.integers(55, 175, (2160, 3840, 3), dtype=np.uint8)
+v.fast_screen_has_card_candidate(no_card)  # warmup
+t0 = time.perf_counter()
+for _ in range(5):
+    assert v.detect_watchable_mechanic_cards(no_card) == []
+avg_empty_ms = (time.perf_counter() - t0) * 1000.0 / 5.0
+assert avg_empty_ms < 15.0, f'4K 无卡粗筛耗时过高: {avg_empty_ms:.2f}ms'
+
+# 2. 4K 单卡检出
+single_4k = np.full((2160, 3840, 3), 72, dtype=np.uint8)
+draw_synthetic_4k_card(single_4k, 1600, 620, with_tray=True)
+single_cards = v.detect_watchable_mechanic_cards(single_4k, max_cards=2)
+assert len(single_cards) == 1, single_cards
+assert single_cards[0]['currencyCount'] >= 1
+assert single_cards[0]['currencyBottomY'] > single_cards[0]['cardRegion']['y'] + single_cards[0]['cardRegion']['height']
+
+# 3. 4K 同屏左右双卡检出
+dual_4k = np.full((2160, 3840, 3), 72, dtype=np.uint8)
+draw_synthetic_4k_card(dual_4k, 1020, 560, with_tray=True)
+draw_synthetic_4k_card(dual_4k, 2560, 600, with_tray=True)
+dual_cards = v.detect_watchable_mechanic_cards(dual_4k, max_cards=2)
+assert len(dual_cards) == 2, dual_cards
+assert abs(dual_cards[0]['center']['x'] - 1020) < 40
+assert abs(dual_cards[1]['center']['x'] - 2560) < 40
+
+# 4. 无通货槽黑底文本干扰框（模拟装备 Tooltip / 怪物词缀框）返回 0 张（零误报）
+no_tray_4k = np.full((2160, 3840, 3), 72, dtype=np.uint8)
+draw_synthetic_4k_card(no_tray_4k, 1020, 560, with_tray=False)
+draw_synthetic_4k_card(no_tray_4k, 2560, 600, with_tray=False)
+assert v.detect_watchable_mechanic_cards(no_tray_4k, max_cards=2) == []
+
+# 5. Watcher 三档与 1 帧漏检抗遮挡 / 连续 2 帧消失隐藏验证
+events = []
+bounds = {'left': 0, 'top': 0, 'right': 3840, 'bottom': 2160}
+state = {'fg': True, 'cards': single_cards}
+watcher = r.MechanicCardWatcher(
+    emit_fn=lambda ev, **kw: events.append((ev, kw)),
+    foreground_reader=lambda: (state['fg'], 'Path of Exile', 'ok', 'PathOfExile.exe', bounds if state['fg'] else None),
+    poe2_checker=lambda: (False, ''),
+    frame_capturer=lambda rect, grabber=None: np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8),
+    card_detector=lambda frame, **kw: list(state['cards']),
+)
+# 档位 1 -> 检出卡片切档位 2
+wait1 = watcher.step()
+assert wait1 == watcher.track_interval_sec
+assert len(events) == 1 and len(events[-1][1]['cards']) == 1
+tid1 = events[-1][1]['cards'][0]['trackId']
+# 单帧偶发漏检（技能特效遮挡）保持按钮不闪断
+state['cards'] = []
+wait2 = watcher.step()
+assert wait2 == watcher.track_interval_sec
+assert len(watcher.tracks) == 1 and watcher.tracks[0]['trackId'] == tid1
+# 连续第 2 帧漏检立即隐藏并回档位 1
+wait3 = watcher.step()
+assert wait3 == watcher.idle_interval_sec
+assert len(watcher.tracks) == 0 and len(events[-1][1]['cards']) == 0
+# 检出后失焦（档位 0）立即隐藏
+state['cards'] = single_cards
+watcher.step()
+assert len(events[-1][1]['cards']) == 1
+state['fg'] = False
+wait4 = watcher.step()
+assert wait4 == watcher.background_interval_sec
+assert events[-1][1]['cards'] == [] and events[-1][1]['foreground'] is False
+
+# 6. card-overlay 触发启动初期移鼠宽限 + 首次程序移鼠后立刻恢复移鼠急停
+cursor_pos = {'p': (1000, 1020)}
+session = r.MapMechanicRollerSession(
+    {'preset': {}, 'stopOnMouseMove': True, 'mouseMoveThresholdPx': 28, 'triggerSource': 'card-overlay', 'anchor': {'x': 1000, 'y': 700}},
+    stop_event=threading.Event(),
+    cursor_getter=lambda: cursor_pos['p'],
+    cursor_setter=lambda x, y: (cursor_pos.__setitem__('p', (x, y)), True)[1],
+)
+session._mouse_stop_grace_until = time.monotonic() + 0.24
+session.expected_cursor = None
+cursor_pos['p'] = (1045, 1060)  # 启动宽限期内松手微移不误急停
+assert session._user_moved_mouse() is False
+# 程序首次移鼠点击通货后立即锁定基准，再大幅移鼠立刻急停
+session._move_cursor_programmatically(1000, 960)
+assert session._mouse_stop_grace_until == 0.0
+assert session._user_moved_mouse() is False
+cursor_pos['p'] = (1200, 960)
+assert session._user_moved_mouse() is True
+
+print(json.dumps({'ok': True, 'avg_empty_ms': round(avg_empty_ms, 2)}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 45000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+  assert.ok(parsed.avg_empty_ms < 15.0)
 })

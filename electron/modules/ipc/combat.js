@@ -360,7 +360,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, mechanicCardOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -373,6 +373,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         python,
         automationLock,
         feedbackOverlay: mechanicFeedbackOverlay,
+        cardOverlay: mechanicCardOverlay,
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
         onStatus: payload => {
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
@@ -676,6 +677,26 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 
   ipcMain.handle('combat-mechanic-feedback-ready', (event) => {
     return mechanicFeedbackOverlay?.markRendererReady?.(event?.sender) || null
+  })
+
+  ipcMain.handle('combat-mechanic-roll-sync-runtime', async (_event, payload = {}) => {
+    if (!mechanicRollerManager) return { success: false, watchEnabled: false }
+    return mechanicRollerManager.syncRuntimeConfig(isPlainObject(payload) ? payload : {})
+  })
+
+  ipcMain.handle('combat-mechanic-card-overlay-ready', (event, payload = {}) => {
+    const slotIndex = Number.isInteger(Number(payload?.slotIndex)) ? Number(payload.slotIndex) : null
+    return mechanicCardOverlay?.markRendererReady?.(event?.sender, slotIndex) || null
+  })
+
+  ipcMain.handle('combat-mechanic-card-overlay-click', async (_event, payload = {}) => {
+    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
+    const wasIdle = mechanicRollerManager.status === 'idle'
+    const result = await mechanicRollerManager.handleCardOverlayClick(isPlainObject(payload) ? payload : {})
+    if (wasIdle && result?.success) {
+      try { featureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
+    }
+    return result
   })
 }
 

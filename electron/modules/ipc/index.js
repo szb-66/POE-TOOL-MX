@@ -45,7 +45,7 @@ export function registerIpcHandlers(dependencies) {
     window, python, fileWatcher, itemParser, itemMatcher, shortcut, crafting, chaosRecipe, priceCheck,
     poeCnAccount, stashPickup, junfeng, faustus, sanctum, analysisRules,
     interfaceDetection, automationLock, puzzle, gameWindowTitles, diagnostics, startupDiagnostics, exitDiagnostics,
-    applicationUpdate, feedback, featureUsage, onboardingTelemetry, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
+    applicationUpdate, feedback, featureUsage, onboardingTelemetry, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, mechanicCardOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
 
   registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics })
@@ -70,6 +70,7 @@ export function registerIpcHandlers(dependencies) {
     clientEvents,
     automationLock,
     mechanicFeedbackOverlay,
+    mechanicCardOverlay,
     elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     featureUsage,
     onboardingTelemetry

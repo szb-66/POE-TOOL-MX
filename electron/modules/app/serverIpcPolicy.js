@@ -15,6 +15,7 @@ const READ_ONLY_CHANNELS = new Set([
   'combat-get-potion-status', 'combat-get-loop-status', 'combat-sample-pixel',
   'combat-update-potion-config', 'combat-update-loop-config',
   'combat-mechanic-roll-status', 'combat-mechanic-roll-probe', 'combat-mechanic-feedback-ready', 'combat-prewarm-mechanic-roller',
+  'combat-mechanic-card-overlay-ready',
   'stash-pickup-status', 'junfeng-status',
   'client-events-status', 'client-events-select-log', 'get-story-overlay-state', 'get-story-overlay-divider-ratio',
   'pick-screen-coordinate', 'screen-picker-region', 'screen-picker-context', 'coordinate-picker-select',
@@ -65,6 +66,7 @@ export function serverChannelFailure(context, channel, switching = false, args =
   }
   if (STOP.test(channel)) return null
   if (['sanctum:stop', 'sanctum:cancelCalibrationCollection', 'combat-mechanic-roll-shutdown'].includes(channel)) return null
+  if (channel === 'combat-mechanic-roll-sync-runtime' && (args[0]?.enabled === false || args[0]?.autoDetectCardButton === false)) return null
   if (['sanctum:setEnabled', 'sanctum:setModuleEnabled'].includes(channel) && args[0] === false) return null
   if (channel === 'map-tracker:overlay' && args[0] === 'hide') return null
   if (channel === 'map-tracker:settings' && args[0]?.enabled === false && Object.keys(args[0]).every(key => ['enabled', 'paused'].includes(key))) return null

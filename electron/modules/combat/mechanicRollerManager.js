@@ -52,6 +52,7 @@ export class MapMechanicRollerManager {
     python,
     automationLock = null,
     feedbackOverlay = null,
+    cardOverlay = null,
     elevatedAutomation = defaultGetElevatedAutomation,
     platform = process.platform,
     onStatus = () => {},
@@ -64,6 +65,7 @@ export class MapMechanicRollerManager {
     this.python = python
     this.automationLock = automationLock
     this.feedbackOverlay = feedbackOverlay
+    this.cardOverlay = cardOverlay
     this.elevatedAutomation = elevatedAutomation
     this.platform = platform
     this.onStatus = onStatus
@@ -98,6 +100,13 @@ export class MapMechanicRollerManager {
     this.stopWaiters = []
     this.lockHeld = false
     this.suppressNextStopFeedback = false
+
+    this.runtimeConfig = null
+    this.watchDesired = false
+    this.watchSent = null
+    this.activeCardOverlaySlot = null
+    this.activeRollAnchor = null
+    this.activeRollCardRegion = null
   }
 
   getStatus() {
@@ -323,12 +332,88 @@ export class MapMechanicRollerManager {
     return this.worker
   }
 
+  _syncWorkerWatch({ force = false } = {}) {
+    if (!this.workerReady || !isAlive(this.worker)) return false
+    const desired = Boolean(this.watchDesired)
+    if (!force && this.watchSent === desired) return true
+    try {
+      this._writeCommand({
+        cmd: 'set_watch',
+        requestId: randomUUID(),
+        enabled: desired,
+        reset: !desired
+      })
+      this.watchSent = desired
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** 同步渲染层配置快照（总开关、卡片悬浮按钮开关、预设与时序），按需启停常驻 worker 后台卡片监控。 */
+  syncRuntimeConfig(payload = {}) {
+    if (!isPlainObject(payload)) {
+      return { success: false, error: '玩法洗词运行时配置无效' }
+    }
+    const normalized = normalizeMechanicRollerConfig(payload.config || {})
+    const enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(normalized.enabled)
+    const autoDetectCardButton = payload.autoDetectCardButton !== undefined
+      ? Boolean(payload.autoDetectCardButton)
+      : Boolean(normalized.autoDetectCardButton)
+    const preset = payload.preset ? payload.preset : getActiveMechanicPreset(normalized)
+
+    this.runtimeConfig = {
+      enabled,
+      autoDetectCardButton,
+      config: { ...normalized, enabled, autoDetectCardButton },
+      preset,
+      emergencyStopShortcut: String(payload.emergencyStopShortcut || this.emergencyStopShortcut || '').trim(),
+      automationTiming: payload.automationTiming || null
+    }
+    this.watchDesired = Boolean(enabled && autoDetectCardButton)
+    try {
+      this.cardOverlay?.setEnabled?.(this.watchDesired)
+    } catch {
+      // 浮窗控制异常不阻断主进程
+    }
+    this._syncWorkerWatch()
+    return {
+      success: true,
+      watchEnabled: this.watchDesired
+    }
+  }
+
+  async handleCardOverlayClick(payload = {}) {
+    const slotIndex = Number.isInteger(Number(payload?.slotIndex)) ? Number(payload.slotIndex) : 0
+    if (this.status === 'running' || this.status === 'starting') {
+      return this.stop('用户点击游戏内悬浮按钮停止')
+    }
+    if (this.status === 'stopping') {
+      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候重试' }
+    }
+    if (!this.runtimeConfig || !this.runtimeConfig.enabled) {
+      return { success: false, error: '玩法洗词功能未开启' }
+    }
+    const target = this.cardOverlay?.getSlotActionTarget?.(slotIndex) || null
+    return this.start({
+      config: this.runtimeConfig.config,
+      preset: this.runtimeConfig.preset,
+      emergencyStopShortcut: this.runtimeConfig.emergencyStopShortcut,
+      automationTiming: this.runtimeConfig.automationTiming,
+      triggerSource: 'card-overlay',
+      slotIndex,
+      anchor: target?.anchor || null,
+      cardRegion: target?.cardScreenRegion || null
+    })
+  }
+
   _resetWorkerState() {
     this.workerReady = false
     this.workerWarming = false
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
+    this.watchSent = null
   }
 
   async _killWorker(target) {
@@ -349,10 +434,27 @@ export class MapMechanicRollerManager {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
       this.workerWarming = false
+      this.watchSent = null
       this.resolveWorkerReady?.(true)
       this.resolveWorkerReady = null
       this.rejectWorkerReady = null
+      this._syncWorkerWatch({ force: true })
       this._emitStatus({ event: 'ready' })
+      return
+    }
+    if (kind === 'cards_detected') {
+      try {
+        this.cardOverlay?.updateDetectedCards?.({
+          cards: Array.isArray(event.cards) ? event.cards : [],
+          windowBounds: event.windowBounds || null,
+          foreground: event.foreground !== false
+        })
+      } catch {
+        // 卡片浮窗更新异常不阻断 worker 事件流
+      }
+      return
+    }
+    if (kind === 'watch_ack') {
       return
     }
     if (kind === 'probe_result') {
@@ -378,6 +480,18 @@ export class MapMechanicRollerManager {
       this.lastStopCode = ''
       this.lastStopReason = ''
       this.lastError = ''
+      try {
+        this.cardOverlay?.setRollingState?.({
+          running: true,
+          operations: 0,
+          activeSlotIndex: this.activeCardOverlaySlot,
+          anchor: this.activeRollAnchor,
+          cardScreenRegion: this.activeRollCardRegion,
+          windowBounds: event.windowBounds || null
+        })
+      } catch {
+        // ignore
+      }
       this._emitStatus({ event: 'started' })
       return
     }
@@ -387,6 +501,22 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       if (event.observation) this.lastObservation = event.observation
       if (event.decision) this.lastDecision = event.decision
+      if (this.status === 'running' && event.cardScreenRegion) {
+        try {
+          this.cardOverlay?.setRollingState?.({
+            running: true,
+            operations: this.operations,
+            activeSlotIndex: this.activeCardOverlaySlot,
+            anchor: this.activeRollAnchor,
+            cardScreenRegion: event.cardScreenRegion,
+            trayScreenRegion: event.trayScreenRegion || null,
+            currencyBottomScreenY: event.currencyBottomScreenY ?? null,
+            windowBounds: event.windowBounds || null
+          })
+        } catch {
+          // ignore
+        }
+      }
       this._emitStatus({ event: 'progress', message: event.message || '' })
       return
     }
@@ -394,6 +524,22 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      if (this.status === 'running') {
+        try {
+          this.cardOverlay?.setRollingState?.({
+            running: true,
+            operations: this.operations,
+            activeSlotIndex: this.activeCardOverlaySlot,
+            anchor: this.activeRollAnchor,
+            cardScreenRegion: event.cardScreenRegion || this.activeRollCardRegion || null,
+            trayScreenRegion: event.trayScreenRegion || null,
+            currencyBottomScreenY: event.currencyBottomScreenY ?? null,
+            windowBounds: event.windowBounds || null
+          })
+        } catch {
+          // ignore
+        }
+      }
       this._emitStatus({
         event: 'clicked',
         currency: event.currency || '',
@@ -429,13 +575,26 @@ export class MapMechanicRollerManager {
       this.lastStopReason = String(event.reason || '')
       if (event.observation) this.lastObservation = event.observation
       if (event.decision) this.lastDecision = event.decision
+      this.activeCardOverlaySlot = null
+      this.activeRollAnchor = null
+      this.activeRollCardRegion = null
+      try {
+        this.cardOverlay?.setRollingState?.({
+          running: false,
+          operations: this.operations,
+          autoTriggered: Boolean(event.autoTriggered)
+        })
+      } catch {
+        // ignore
+      }
       this._releaseLock()
       this._resolveStopWaiters()
       this._emitStatus({
         event: 'stopped',
         windowBounds: event.windowBounds || null,
         cardScreenRegion: event.cardScreenRegion || null,
-        matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : []
+        matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : [],
+        autoTriggered: Boolean(event.autoTriggered)
       })
     }
   }
@@ -467,6 +626,14 @@ export class MapMechanicRollerManager {
 
     const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     this.status = 'idle'
+    this.activeCardOverlaySlot = null
+    this.activeRollAnchor = null
+    this.activeRollCardRegion = null
+    try {
+      this.cardOverlay?.setRollingState?.({ running: false, autoTriggered: true })
+    } catch {
+      // ignore
+    }
     this._releaseLock()
     this._resolveStopWaiters()
     if (wasRunning) {
@@ -488,6 +655,13 @@ export class MapMechanicRollerManager {
       throw new Error(validation.errors[0] || '玩法洗词规则配置无效')
     }
     const timing = pythonAutomationTiming(payload.automationTiming)
+    const triggerSource = String(payload.triggerSource || '').trim()
+    const anchor = isPlainObject(payload.anchor)
+      && Number.isFinite(Number(payload.anchor.x))
+      && Number.isFinite(Number(payload.anchor.y))
+      ? { x: Math.round(Number(payload.anchor.x)), y: Math.round(Number(payload.anchor.y)) }
+      : null
+    const cardRegion = isPlainObject(payload.cardRegion) ? payload.cardRegion : null
     return {
       preset,
       maxOperations: normalized.maxOperations,
@@ -498,6 +672,9 @@ export class MapMechanicRollerManager {
       maxMissingCurrencyRounds: normalized.maxMissingCurrencyRounds,
       maxStagnantRounds: normalized.maxStagnantRounds,
       playSoundOnStop: normalized.playSoundOnStop,
+      ...(triggerSource ? { triggerSource } : {}),
+      ...(anchor ? { anchor } : {}),
+      ...(cardRegion ? { cardRegion } : {}),
       ...timing
     }
   }
@@ -532,6 +709,9 @@ export class MapMechanicRollerManager {
     const isColdStart = !(this.workerReady && isAlive(this.worker))
     this.rollCommandSent = false
     this.emergencyStopShortcut = String(payload.emergencyStopShortcut || '').trim()
+    this.activeCardOverlaySlot = Number.isInteger(payload.slotIndex) ? payload.slotIndex : null
+    this.activeRollAnchor = pythonConfig.anchor || null
+    this.activeRollCardRegion = pythonConfig.cardRegion || null
     this.status = 'starting'
     this.suppressNextStopFeedback = false
     this.operations = 0
@@ -541,6 +721,19 @@ export class MapMechanicRollerManager {
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
+    if (this.activeCardOverlaySlot !== null) {
+      try {
+        this.cardOverlay?.setRollingState?.({
+          running: true,
+          operations: 0,
+          activeSlotIndex: this.activeCardOverlaySlot,
+          anchor: this.activeRollAnchor,
+          cardScreenRegion: this.activeRollCardRegion
+        })
+      } catch {
+        // ignore
+      }
+    }
     if (!isColdStart) {
       try {
         this.feedbackOverlay?.clearHighlights?.()
@@ -574,6 +767,14 @@ export class MapMechanicRollerManager {
         return { success: false, cancelled: true, error: '启动前已被停止' }
       }
       this.status = 'idle'
+      this.activeCardOverlaySlot = null
+      this.activeRollAnchor = null
+      this.activeRollCardRegion = null
+      try {
+        this.cardOverlay?.setRollingState?.({ running: false, autoTriggered: false })
+      } catch {
+        // ignore
+      }
       this.lastError = error.message || '启动玩法洗词失败'
       this.lastStopCode = 'start_failed'
       this.lastStopReason = this.lastError
@@ -699,6 +900,14 @@ export class MapMechanicRollerManager {
     this.rollCommandSent = false
     if (!stoppedByWorker || this.status !== 'idle') {
       this.status = 'idle'
+      this.activeCardOverlaySlot = null
+      this.activeRollAnchor = null
+      this.activeRollCardRegion = null
+      try {
+        this.cardOverlay?.setRollingState?.({ running: false, autoTriggered: false })
+      } catch {
+        // ignore
+      }
       if (!this.lastStopReason) {
         this.lastStopCode = 'user_stopped'
         this.lastStopReason = '已停止'
@@ -749,10 +958,17 @@ export class MapMechanicRollerManager {
 
   /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */
   async shutdown() {
+    this.watchDesired = false
     await this.stop('shutdown')
     await this._terminateWorker()
     try {
       this.feedbackOverlay?.hide?.()
+    } catch {
+      // ignore
+    }
+    try {
+      this.cardOverlay?.setEnabled?.(false)
+      this.cardOverlay?.hideAll?.({ clearCards: true })
     } catch {
       // ignore
     }
@@ -762,10 +978,16 @@ export class MapMechanicRollerManager {
   }
 
   async cleanup() {
+    this.watchDesired = false
     await this.stop('shutdown')
     await this._terminateWorker()
     try {
       this.feedbackOverlay?.close?.()
+    } catch {
+      // ignore
+    }
+    try {
+      this.cardOverlay?.close?.()
     } catch {
       // ignore
     }

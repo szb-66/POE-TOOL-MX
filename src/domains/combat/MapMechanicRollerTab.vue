@@ -122,6 +122,20 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="卡片悬浮按钮" class="card-overlay-toggle-item">
+          <div class="card-overlay-toggle-row">
+            <el-switch
+              :model-value="store.config.autoDetectCardButton"
+              :disabled="!inputEnabled"
+              aria-label="游戏内卡片悬浮按钮"
+              @change="handleToggleCardButton"
+            />
+            <span class="card-overlay-toggle-title">游戏内卡片悬浮按钮</span>
+            <span class="card-overlay-toggle-desc">
+              开启玩法洗词总开关且开启此项时，全屏自动识别常驻玩法卡片并在通货槽下方浮出洗词按钮（同屏最多 2 张，原快捷键触发与急停保留共存）
+            </span>
+          </div>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -786,9 +800,11 @@ import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
   prewarmMapMechanicRoller,
   probeMapMechanicCard,
+  setMapMechanicCardButtonEnabled,
   setMapMechanicRollerEnabled,
   startMapMechanicRoller,
-  stopMapMechanicRoller
+  stopMapMechanicRoller,
+  syncMapMechanicRollerRuntime
 } from '@/utils/mapMechanicRollerService'
 import {
   appendOcrLineToBlacklist,
@@ -959,6 +975,7 @@ const statusLabel = computed(() => {
 })
 
 function ensureEnabledPrewarm() {
+  void syncMapMechanicRollerRuntime()
   if (store.enabled && props.inputEnabled && !store.workerReady) {
     void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
   }
@@ -1004,6 +1021,10 @@ async function handleToggleEnabled(nextValue) {
   } finally {
     togglingEnabled.value = false
   }
+}
+
+async function handleToggleCardButton(nextValue) {
+  await setMapMechanicCardButtonEnabled(Boolean(nextValue))
 }
 
 async function handleStart() {
@@ -1593,6 +1614,30 @@ async function copyAffixLine(line) {
   margin-left: 6px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.card-overlay-toggle-item {
+  margin-bottom: 0;
+}
+
+.card-overlay-toggle-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  line-height: 1.5;
+}
+
+.card-overlay-toggle-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.card-overlay-toggle-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 @media (max-width: 900px) {

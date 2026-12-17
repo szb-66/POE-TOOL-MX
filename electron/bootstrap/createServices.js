@@ -107,6 +107,7 @@ import { formatPrimaryDisplayPhysicalResolution } from '../../shared/onboardingT
 import { LoadingFeedbackCoordinator } from '../modules/loadingFeedback/coordinator.js'
 import { LoadingFeedbackOverlayManager } from '../modules/loadingFeedback/overlay.js'
 import { MechanicFeedbackOverlayManager } from '../modules/combat/mechanicFeedbackOverlay.js'
+import { MechanicCardOverlayManager } from '../modules/combat/mechanicCardOverlay.js'
 import { LOADING_FEEDBACK_CHANNEL } from '../../shared/loadingFeedback.js'
 import {
   configureElevatedAutomation,
@@ -201,6 +202,7 @@ export async function createServices({
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
     mechanicFeedbackOverlay: null,
+    mechanicCardOverlay: null,
     chaosAuth: null,
     accountLeague: null,
     chaosStashClient: null,
@@ -542,6 +544,11 @@ export async function createServices({
     screenApi: screen,
     resolveGameBounds: () => container.lastGameWindowBounds,
     resolveEmergencyStopShortcut: () => shortcutManager.getConfiguredShortcutForKey('end') || 'Alt+3'
+  })
+  container.mechanicCardOverlay = new MechanicCardOverlayManager({
+    BrowserWindowClass: BrowserWindow,
+    screenApi: screen,
+    resolveGameBounds: () => container.lastGameWindowBounds
   })
   container.loadingFeedback = new LoadingFeedbackCoordinator({
     publishApp: snapshot => {

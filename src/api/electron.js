@@ -897,6 +897,10 @@ const mockApi = {
     onMechanicRollerStatus: () => () => {},
     onMechanicRollerFeedbackUpdated: () => () => {},
     notifyMechanicRollerFeedbackReady: () => Promise.resolve(null),
+    syncMechanicRollerRuntime: () => Promise.resolve({ success: false, watchEnabled: false }),
+    onMechanicCardOverlayState: () => () => {},
+    notifyMechanicCardOverlayReady: () => Promise.resolve(null),
+    clickMechanicCardOverlay: () => Promise.resolve({ success: false, error: '玩法洗词仅支持 Electron 桌面端' }),
     onStatus: () => () => {}
   },
   storyOverlay: {
@@ -1372,6 +1376,10 @@ export const electronApi = isElectron ? {
     onMechanicRollerStatus: (callback) => window.electronAPI.onMechanicRollerStatus?.(callback) || (() => {}),
     onMechanicRollerFeedbackUpdated: (callback) => window.electronAPI.onMechanicRollerFeedbackUpdated?.(callback) || (() => {}),
     notifyMechanicRollerFeedbackReady: () => window.electronAPI.notifyMechanicRollerFeedbackReady?.() ?? Promise.resolve(null),
+    syncMechanicRollerRuntime: (payload) => window.electronAPI.syncMechanicRollerRuntime?.(craftingIpcPayload(payload)) ?? Promise.resolve({ success: false, watchEnabled: false }),
+    onMechanicCardOverlayState: (callback) => window.electronAPI.onMechanicCardOverlayState?.(callback) || (() => {}),
+    notifyMechanicCardOverlayReady: (payload) => window.electronAPI.notifyMechanicCardOverlayReady?.(payload) ?? Promise.resolve(null),
+    clickMechanicCardOverlay: (payload) => window.electronAPI.clickMechanicCardOverlay?.(payload) ?? Promise.resolve({ success: false, error: '玩法洗词卡片按钮不可用' }),
     onStatus: (callback) => window.electronAPI.onCombatStatus?.(callback) || (() => {})
   },
 

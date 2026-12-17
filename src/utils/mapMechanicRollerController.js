@@ -43,7 +43,50 @@ export function createMapMechanicRollerController({
   ensureLanguage = () => {}
 } = {}) {
   let removeStatusListener = null
+  let unsubscribeStore = null
+  let syncTimer = null
   let stoppedEventEpoch = 0
+
+  function buildRuntimeSyncPayload() {
+    const store = getStore()
+    const settings = getSettings?.() || {}
+    const config = store?.config || {}
+    const preset = getActiveMechanicPreset(config)
+    const allowed = Boolean(canUseGameInput('combat'))
+    return {
+      enabled: Boolean(config.enabled) && allowed,
+      autoDetectCardButton: config.autoDetectCardButton !== false,
+      config: JSON.parse(JSON.stringify(config)),
+      preset: preset ? JSON.parse(JSON.stringify(preset)) : null,
+      emergencyStopShortcut: String(settings?.globalShortcuts?.end || '').trim() || 'Alt+3',
+      automationTiming: {
+        operationDelayMs: settings?.operationDelayMs,
+        fixedTiming: settings?.fixedTiming
+      }
+    }
+  }
+
+  function syncMapMechanicRollerRuntime() {
+    if (typeof combatApi?.syncMechanicRollerRuntime !== 'function') {
+      return Promise.resolve({ success: false, watchEnabled: false })
+    }
+    try {
+      return Promise.resolve(combatApi.syncMechanicRollerRuntime(buildRuntimeSyncPayload())).catch(() => ({
+        success: false,
+        watchEnabled: false
+      }))
+    } catch {
+      return Promise.resolve({ success: false, watchEnabled: false })
+    }
+  }
+
+  function scheduleRuntimeSync() {
+    if (syncTimer !== null) clearTimeout(syncTimer)
+    syncTimer = setTimeout(() => {
+      syncTimer = null
+      void syncMapMechanicRollerRuntime()
+    }, 60)
+  }
 
   function prewarmMapMechanicRoller(options = {}) {
     const store = getStore()
@@ -119,13 +162,38 @@ export function createMapMechanicRollerController({
       }
     }
     if (enabled) {
+      void syncMapMechanicRollerRuntime()
       void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
       if (!silent) overrideNotifier?.success?.('玩法洗词已开启，正在后台常驻加载识别模型')
       return true
     }
+    void syncMapMechanicRollerRuntime()
     await shutdownMapMechanicRoller()
     if (!silent) overrideNotifier?.info?.('玩法洗词已关闭，已释放识别模型并停用热键')
     return true
+  }
+
+  async function setMapMechanicCardButtonEnabled(nextEnabled, { silent = false, notifier: overrideNotifier = notifier } = {}) {
+    const enabled = Boolean(nextEnabled)
+    const store = getStore()
+    if (typeof store.setAutoDetectCardButton === 'function') {
+      store.setAutoDetectCardButton(enabled)
+    } else {
+      store.config.autoDetectCardButton = enabled
+      store.persist?.()
+    }
+    await syncMapMechanicRollerRuntime()
+    if (enabled && store?.config?.enabled && canUseGameInput('combat') && !store.workerReady) {
+      void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
+    }
+    if (!silent) {
+      overrideNotifier?.info?.(
+        enabled
+          ? '已开启游戏内卡片悬浮按钮（玩法洗词总开关开启时生效）'
+          : '已关闭游戏内卡片悬浮按钮（快捷键洗词仍可正常使用）'
+      )
+    }
+    return enabled
   }
 
   async function initMapMechanicRoller({ notifier: overrideNotifier = notifier } = {}) {
@@ -140,22 +208,41 @@ export function createMapMechanicRollerController({
         }
       }) || null
     }
+    if (!unsubscribeStore && typeof store?.$subscribe === 'function') {
+      unsubscribeStore = store.$subscribe(() => {
+        scheduleRuntimeSync()
+      })
+    }
     try {
       const current = await combatApi?.getMechanicRollerStatus?.()
       if (current) store.applyStatus(current)
     } catch {
       // 非 Electron 或初始化阶段忽略
     }
+    void syncMapMechanicRollerRuntime()
     const shouldPrewarmWorker = Boolean(store?.config?.enabled) && canUseGameInput('combat')
     void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: shouldPrewarmWorker })
   }
 
   function disposeMapMechanicRoller() {
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+    unsubscribeStore?.()
+    unsubscribeStore = null
     removeStatusListener?.()
     removeStatusListener = null
   }
 
-  async function startMapMechanicRoller({ silent = false, notifier: overrideNotifier = notifier } = {}) {
+  async function startMapMechanicRoller({
+    silent = false,
+    notifier: overrideNotifier = notifier,
+    triggerSource = '',
+    anchor = null,
+    cardRegion = null,
+    slotIndex = null
+  } = {}) {
     if (!canUseGameInput('combat')) {
       if (!silent) overrideNotifier?.warning?.('当前服务器暂未开放玩法洗词')
       return false
@@ -178,6 +265,10 @@ export function createMapMechanicRollerController({
       config: JSON.parse(JSON.stringify(store.config)),
       preset: JSON.parse(JSON.stringify(preset)),
       emergencyStopShortcut,
+      ...(triggerSource ? { triggerSource } : {}),
+      ...(anchor ? { anchor } : {}),
+      ...(cardRegion ? { cardRegion } : {}),
+      ...(Number.isInteger(slotIndex) ? { slotIndex } : {}),
       automationTiming: {
         operationDelayMs: settings?.operationDelayMs,
         fixedTiming: settings?.fixedTiming
@@ -277,6 +368,8 @@ export function createMapMechanicRollerController({
     prewarmMapMechanicRoller,
     shutdownMapMechanicRoller,
     setMapMechanicRollerEnabled,
+    setMapMechanicCardButtonEnabled,
+    syncMapMechanicRollerRuntime,
     disposeMapMechanicRoller,
     startMapMechanicRoller,
     stopMapMechanicRoller,

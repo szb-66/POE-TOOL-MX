@@ -155,6 +155,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     exitDiagnostics,
     loadingFeedback: services.loadingFeedback,
     mechanicFeedbackOverlay: services.mechanicFeedbackOverlay,
+    mechanicCardOverlay: services.mechanicCardOverlay,
     getMainWindow
   })
 }
@@ -207,6 +208,7 @@ export function schedulePostWindowServices({
         services.mapTrackerService?.setForeground(game)
         services.sanctumService?.setForeground(game)
         services.mechanicFeedbackOverlay?.setGameForeground?.(game)
+        services.mechanicCardOverlay?.setGameForeground?.(game)
         services.syncLoadingFeedbackForeground()
         const normalizedTitle = String(title || '').toLocaleLowerCase()
         if (game || normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
@@ -242,6 +244,7 @@ export function schedulePostWindowServices({
         services.mapTrackerService?.setForeground(false)
         services.sanctumService?.setForeground(false)
         services.mechanicFeedbackOverlay?.setGameForeground?.(false)
+        services.mechanicCardOverlay?.setGameForeground?.(false)
         services.syncLoadingFeedbackForeground({ available: false })
         const mainWindow = getMainWindow()
         if (mainWindow && !mainWindow.isDestroyed()) {

@@ -746,6 +746,7 @@ def detect_currency_icons_in_tray(
     workers: int | None = None,
     hint_icon_size: int | None = None,
     priority_keys: set[str] | list[str] | tuple[str, ...] | None = None,
+    stop_after_first: bool = False,
 ) -> list[dict[str, Any]]:
     """在卡片下方通货托盘区域内检测全部可见通货图标及其精确坐标。"""
     if tray_bgr is None or tray_bgr.size == 0:
@@ -910,7 +911,18 @@ def detect_currency_icons_in_tray(
                 ] = 0.0
         return found_local
 
-    if workers > 1:
+    if stop_after_first:
+        candidates = []
+        for item in templates:
+            found_group = scan_template(item)
+            if found_group:
+                candidates.extend(found_group)
+                if any(
+                    float(c.get("confidence") or 0.0) >= 0.88 and float(c.get("colorConfidence") or 0.0) >= 0.80
+                    for c in found_group
+                ):
+                    break
+    elif workers > 1:
         executor = _get_icon_scan_executor(workers)
         candidates = [cand for group in executor.map(scan_template, templates) for cand in group]
     else:
@@ -1943,16 +1955,88 @@ def _extract_body_box(
     return rx1 + sl, ry1 + st, rx1 + sr, ry1 + sb
 
 
-def locate_mechanic_card(
+def _card_boxes_overlap(
+    box_a: tuple[int, int, int, int],
+    box_b: tuple[int, int, int, int],
+) -> bool:
+    """判定两个卡片外框是否属于同一张卡片（IoU、中心邻近或大比例包含）。"""
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    aw = max(1, ax2 - ax1)
+    ah = max(1, ay2 - ay1)
+    bw = max(1, bx2 - bx1)
+    bh = max(1, by2 - by1)
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    if ix2 > ix1 and iy2 > iy1:
+        inter = float((ix2 - ix1) * (iy2 - iy1))
+        area_a = float(aw * ah)
+        area_b = float(bw * bh)
+        iou = inter / max(1.0, area_a + area_b - inter)
+        contain = inter / max(1.0, min(area_a, area_b))
+        if iou >= 0.20 or contain >= 0.55:
+            return True
+    acx = (ax1 + ax2) / 2.0
+    acy = (ay1 + ay2) / 2.0
+    bcx = (bx1 + bx2) / 2.0
+    bcy = (by1 + by2) / 2.0
+    return abs(acx - bcx) < max(aw, bw) * 0.52 and abs(acy - bcy) < max(ah, bh) * 0.52
+
+
+def _build_located_card_dict(
+    item: dict[str, Any],
+    *,
+    ox: int,
+    oy: int,
+    roi_w: int,
+    roi_h: int,
+    full_h: int,
+) -> dict[str, Any]:
+    x1, y1, x2, y2 = item["cardBox"]
+    body_top = item["bodyTop"]
+    header_h = max(1, body_top - y1)
+
+    card_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": y2 - y1}
+    title_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": header_h}
+    body_region = {"x": ox + x1, "y": oy + body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
+
+    tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
+    tray_x1 = max(0, x1 - tray_pad_x)
+    tray_x2 = min(roi_w, x2 + tray_pad_x)
+    tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
+    tray_y2 = min(roi_h, y2 + int(round(full_h * 0.092)))
+    tray_region = {
+        "x": ox + tray_x1,
+        "y": oy + tray_y1,
+        "width": max(1, tray_x2 - tray_x1),
+        "height": max(1, tray_y2 - tray_y1),
+    }
+
+    return {
+        "cardRegion": card_region,
+        "titleRegion": title_region,
+        "bodyRegion": body_region,
+        "trayRegion": tray_region,
+        "rarity": item["rarity"],
+        "rarityScores": item["rarityScores"],
+        "score": round(item["score"], 4),
+    }
+
+
+def locate_mechanic_cards(
     image_bgr: np.ndarray,
     *,
     anchor: tuple[float, float] | None = None,
     roi_offset: tuple[int, int] = (0, 0),
     full_frame_size: tuple[int, int] | None = None,
-) -> dict[str, Any] | None:
-    """定位地图内特殊玩法卡片（保险箱/花园根须等），支持局部追踪 ROI 并严格按全屏坐标排除 HUD。"""
+    max_cards: int = 2,
+) -> list[dict[str, Any]]:
+    """定位画面中的 1~N 张地图内特殊玩法卡片（支持同屏双卡片去重与局部追踪 ROI）。"""
     if image_bgr is None or image_bgr.size == 0:
-        return None
+        return []
+    limit = max(1, int(max_cards))
     roi_h, roi_w = image_bgr.shape[:2]
     ox = int(roi_offset[0]) if roi_offset else 0
     oy = int(roi_offset[1]) if roi_offset else 0
@@ -2118,41 +2202,338 @@ def locate_mechanic_card(
         )
 
     if not candidates:
-        return None
+        return []
 
-    best = max(candidates, key=lambda item: item["score"])
-    if anchor is not None and best["distanceNorm"] > 0.45:
-        return None
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    selected: list[dict[str, Any]] = []
+    for item in candidates:
+        if anchor is not None and item["distanceNorm"] > 0.45:
+            continue
+        if any(_card_boxes_overlap(item["cardBox"], kept["cardBox"]) for kept in selected):
+            continue
+        selected.append(item)
+        if len(selected) >= limit:
+            break
 
-    x1, y1, x2, y2 = best["cardBox"]
-    body_top = best["bodyTop"]
-    header_h = max(1, body_top - y1)
+    return [
+        _build_located_card_dict(item, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h)
+        for item in selected
+    ]
 
-    card_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": y2 - y1}
-    title_region = {"x": ox + x1, "y": oy + y1, "width": x2 - x1, "height": header_h}
-    body_region = {"x": ox + x1, "y": oy + body_top, "width": x2 - x1, "height": max(1, y2 - body_top)}
 
-    tray_pad_x = max(18, int(round((x2 - x1) * 0.10)))
-    tray_x1 = max(0, x1 - tray_pad_x)
-    tray_x2 = min(roi_w, x2 + tray_pad_x)
-    tray_y1 = max(0, y2 - max(6, int(round(full_h * 0.006))))
-    tray_y2 = min(roi_h, y2 + int(round(full_h * 0.092)))
-    tray_region = {
-        "x": ox + tray_x1,
-        "y": oy + tray_y1,
-        "width": max(1, tray_x2 - tray_x1),
-        "height": max(1, tray_y2 - tray_y1),
-    }
+def locate_mechanic_card(
+    image_bgr: np.ndarray,
+    *,
+    anchor: tuple[float, float] | None = None,
+    roi_offset: tuple[int, int] = (0, 0),
+    full_frame_size: tuple[int, int] | None = None,
+) -> dict[str, Any] | None:
+    """定位地图内特殊玩法卡片（保险箱/花园根须等），支持局部追踪 ROI 并严格按全屏坐标排除 HUD。"""
+    cards = locate_mechanic_cards(
+        image_bgr,
+        anchor=anchor,
+        roi_offset=roi_offset,
+        full_frame_size=full_frame_size,
+        max_cards=1,
+    )
+    return cards[0] if cards else None
 
-    return {
-        "cardRegion": card_region,
-        "titleRegion": title_region,
-        "bodyRegion": body_region,
-        "trayRegion": tray_region,
-        "rarity": best["rarity"],
-        "rarityScores": best["rarityScores"],
-        "score": round(best["score"], 4),
-    }
+
+def _merge_rois(
+    rois: list[tuple[int, int, int, int]],
+    *,
+    gap_px: int = 24,
+) -> list[tuple[int, int, int, int]]:
+    """合并相互重叠或紧邻的候选局部 ROI，减少重复计算。"""
+    if not rois:
+        return []
+    merged: list[list[int]] = []
+    for x1, y1, x2, y2 in sorted(rois, key=lambda r: (r[0], r[1])):
+        did_merge = False
+        for cur in merged:
+            if (
+                x1 <= cur[2] + gap_px
+                and x2 >= cur[0] - gap_px
+                and y1 <= cur[3] + gap_px
+                and y2 >= cur[1] - gap_px
+            ):
+                cur[0] = min(cur[0], x1)
+                cur[1] = min(cur[1], y1)
+                cur[2] = max(cur[2], x2)
+                cur[3] = max(cur[3], y2)
+                did_merge = True
+                break
+        if not did_merge:
+            merged.append([x1, y1, x2, y2])
+    return [(r[0], r[1], r[2], r[3]) for r in merged]
+
+
+def fast_screen_has_card_candidate(
+    image_bgr: np.ndarray,
+    *,
+    full_frame_size: tuple[int, int] | None = None,
+) -> tuple[bool, list[tuple[int, int, int, int]]]:
+    """540p 步进零拷贝极速粗筛（4K 下 [::4, ::4] 仅 960×540，无卡画面 < 8ms 短路返回）。
+
+    返回 (has_candidate, merged_full_rois)，每个 ROI 为原图坐标系 (x1, y1, x2, y2)。
+    """
+    if image_bgr is None or image_bgr.size == 0:
+        return False, []
+    h, w = image_bgr.shape[:2]
+    full_w, full_h = full_frame_size if full_frame_size is not None else (w, h)
+    if h < 120 or w < 160:
+        return False, []
+
+    step = max(1, h // 540)
+    small = image_bgr[::step, ::step]
+    sh, sw = small.shape[:2]
+
+    # 仅保留非顶/底 HUD 排除区的有效视野带（大幅削减像素量）
+    y_lo = max(0, int(sh * 0.10))
+    y_hi = min(sh, int(sh * 0.82))
+    x_hi = min(sw, int(sw * 0.985))
+    if y_hi - y_lo < 40 or x_hi < 80:
+        return False, []
+
+    crop = np.ascontiguousarray(small[y_lo:y_hi, :x_hi])
+    ch, cw = crop.shape[:2]
+    b, g, r = cv2.split(crop)
+    max_ch = cv2.max(cv2.max(b, g), r)
+    _, dark_u8 = cv2.threshold(max_ch, 38, 255, cv2.THRESH_BINARY_INV)
+
+    # 极速文字前景掩膜：纯 uint8 SIMD 差值，无 int16 分配
+    br_diff = cv2.subtract(b, r)
+    bg_diff = cv2.subtract(b, g)
+    blue_u8 = cv2.bitwise_and(
+        cv2.threshold(b, 99, 255, cv2.THRESH_BINARY)[1],
+        cv2.bitwise_and(
+            cv2.threshold(br_diff, 11, 255, cv2.THRESH_BINARY)[1],
+            cv2.threshold(bg_diff, 11, 255, cv2.THRESH_BINARY)[1],
+        ),
+    )
+    rg_diff = cv2.subtract(r, g)
+    rb_diff = cv2.subtract(r, b)
+    red_u8 = cv2.bitwise_and(
+        cv2.threshold(r, 134, 255, cv2.THRESH_BINARY)[1],
+        cv2.bitwise_and(
+            cv2.threshold(rg_diff, 69, 255, cv2.THRESH_BINARY)[1],
+            cv2.threshold(rb_diff, 69, 255, cv2.THRESH_BINARY)[1],
+        ),
+    )
+    chroma_text = cv2.bitwise_or(blue_u8, red_u8)
+
+    raw_rois: list[tuple[int, int, int, int]] = []
+    pad_x_min = max(72, int(round(full_w * 0.055)))
+    pad_top_min = max(84, int(round(full_h * 0.095)))
+    pad_bot_min = max(120, int(round(full_h * 0.145)))
+
+    def _push_full_roi(sx: int, sy: int, s_w: int, s_h: int) -> None:
+        fx1 = sx * step
+        fy1 = (sy + y_lo) * step
+        fx2 = min(w, (sx + s_w) * step)
+        fy2 = min(h, (sy + y_lo + s_h) * step)
+        fw = fx2 - fx1
+        fh = fy2 - fy1
+        px = max(pad_x_min, int(round(fw * 0.32)))
+        pt = max(pad_top_min, int(round(fh * 0.35)))
+        pb = max(pad_bot_min, int(round(fh * 0.40)))
+        raw_rois.append((max(0, fx1 - px), max(0, fy1 - pt), min(w, fx2 + px), min(h, fy2 + pb)))
+
+    # 路径 1：蓝/红词缀文字簇 + 局部暗底校验（覆盖蓝/黄/红未鉴定/腐化卡片，抗暗黑地图阴影合并）
+    if cv2.countNonZero(chroma_text) >= 10:
+        tk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(21, sw // 28), max(11, sh // 36)))
+        t_closed = cv2.morphologyEx(chroma_text, cv2.MORPH_CLOSE, tk)
+        t_contours, _ = cv2.findContours(t_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_tw = max(18, int(sw * 0.032))
+        min_th = max(5, int(sh * 0.010))
+        for cnt in t_contours:
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if bw < min_tw or bh < min_th:
+                continue
+            if _is_in_hud_exclusion(x + bw / 2.0, y + y_lo + bh / 2.0, x + bw, sw, sh):
+                continue
+            dx1 = max(0, x - 6)
+            dy1 = max(0, y - 4)
+            dx2 = min(cw, x + bw + 6)
+            dy2 = min(ch, y + bh + 4)
+            area = max(1, (dx2 - dx1) * (dy2 - dy1))
+            if cv2.countNonZero(dark_u8[dy1:dy2, dx1:dx2]) / float(area) >= 0.16:
+                _push_full_roi(x, y, bw, bh)
+
+    # 路径 2：紧凑暗黑正文盒 + 暗底内亮字校验（补充覆盖纯白卡仅含白字守卫提示的场景）
+    if cv2.countNonZero(dark_u8) >= int(sw * sh * 0.002):
+        kh = cv2.getStructuringElement(cv2.MORPH_RECT, (max(9, sw // 85), 3))
+        kv = cv2.getStructuringElement(cv2.MORPH_RECT, (3, max(3, sh // 180)))
+        d_closed = cv2.morphologyEx(dark_u8, cv2.MORPH_CLOSE, kh)
+        d_closed = cv2.morphologyEx(d_closed, cv2.MORPH_CLOSE, kv)
+        d_contours, _ = cv2.findContours(d_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        bright_u8 = None
+        min_dw = sw * 0.09
+        max_dw = sw * 0.45
+        min_dh = sh * 0.022
+        max_dh = sh * 0.62
+        for cnt in d_contours:
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if bw < min_dw or bw > max_dw or bh < min_dh or bh > max_dh:
+                continue
+            if _is_in_hud_exclusion(x + bw / 2.0, y + y_lo + bh / 2.0, x + bw, sw, sh):
+                continue
+            if bright_u8 is None:
+                _, bright_u8 = cv2.threshold(max_ch, 100, 255, cv2.THRESH_BINARY)
+            sub_bright = cv2.countNonZero(bright_u8[y : y + bh, x : x + bw])
+            if sub_bright >= 10:
+                _push_full_roi(x, y, bw, bh)
+
+    if not raw_rois:
+        return False, []
+    merged = _merge_rois(raw_rois, gap_px=max(24, int(round(full_w * 0.015))))
+    return True, merged
+
+
+def detect_watchable_mechanic_cards(
+    image_bgr: np.ndarray,
+    *,
+    roi_offset: tuple[int, int] = (0, 0),
+    full_frame_size: tuple[int, int] | None = None,
+    max_cards: int = 2,
+    hint_icon_size: int | None = None,
+    hint_currency_keys: list[str] | tuple[str, ...] | None = None,
+    use_fast_prefilter: bool = True,
+    asset_dir_str: str | None = None,
+) -> list[dict[str, Any]]:
+    """后台轻感知：全程零 OCR 检出 0~max_cards 张带有效通货托盘的常驻玩法卡片。
+
+    防误报硬门槛：卡片下方 trayRegion 必须检出至少 1 个有效通货图标，
+    彻底排除装备悬停 Tooltip、怪物词缀框、右侧地图词缀列表等非玩法面板。
+    """
+    if image_bgr is None or image_bgr.size == 0:
+        return []
+    limit = max(1, int(max_cards))
+    roi_h, roi_w = image_bgr.shape[:2]
+    ox = int(roi_offset[0]) if roi_offset else 0
+    oy = int(roi_offset[1]) if roi_offset else 0
+    if full_frame_size is not None:
+        full_w = max(roi_w + ox, int(full_frame_size[0]))
+        full_h = max(roi_h + oy, int(full_frame_size[1]))
+    else:
+        full_w, full_h = roi_w, roi_h
+
+    located: list[dict[str, Any]] = []
+    if use_fast_prefilter and ox == 0 and oy == 0 and full_frame_size is None:
+        has_cand, cand_rois = fast_screen_has_card_candidate(image_bgr, full_frame_size=(full_w, full_h))
+        if not has_cand:
+            return []
+        for rx1, ry1, rx2, ry2 in cand_rois:
+            sub = image_bgr[ry1:ry2, rx1:rx2]
+            if sub.size == 0:
+                continue
+            sub_cards = locate_mechanic_cards(
+                sub,
+                roi_offset=(rx1, ry1),
+                full_frame_size=(full_w, full_h),
+                max_cards=limit,
+            )
+            located.extend(sub_cards)
+    else:
+        located = locate_mechanic_cards(
+            image_bgr,
+            roi_offset=(ox, oy),
+            full_frame_size=(full_w, full_h),
+            max_cards=limit,
+        )
+
+    if not located:
+        return []
+
+    # 跨 ROI 去重并按分数降序排序，保留多出候选以防第一张无通货槽被剔除后漏掉有效卡片
+    located.sort(key=lambda item: float(item.get("score") or 0.0), reverse=True)
+    deduped: list[dict[str, Any]] = []
+    for card in located:
+        cr = card["cardRegion"]
+        box = (cr["x"], cr["y"], cr["x"] + cr["width"], cr["y"] + cr["height"])
+        if any(
+            _card_boxes_overlap(
+                box,
+                (
+                    k["cardRegion"]["x"],
+                    k["cardRegion"]["y"],
+                    k["cardRegion"]["x"] + k["cardRegion"]["width"],
+                    k["cardRegion"]["y"] + k["cardRegion"]["height"],
+                ),
+            )
+            for k in deduped
+        ):
+            continue
+        deduped.append(card)
+
+    watchable: list[dict[str, Any]] = []
+    default_prio = ("chaos", "alchemy", "scouring", "alteration", "wisdom", "transmutation", "vaal")
+    prio_keys = tuple(hint_currency_keys) if hint_currency_keys else default_prio
+    for card in deduped:
+        tray = card["trayRegion"]
+        lx1 = max(0, int(tray["x"]) - ox)
+        ly1 = max(0, int(tray["y"]) - oy)
+        lx2 = min(roi_w, lx1 + int(tray["width"]))
+        ly2 = min(roi_h, ly1 + int(tray["height"]))
+        if lx2 - lx1 < 20 or ly2 - ly1 < 20:
+            continue
+        tray_bgr = image_bgr[ly1:ly2, lx1:lx2]
+        raw_icons = detect_currency_icons_in_tray(
+            tray_bgr,
+            frame_height=full_h,
+            asset_dir_str=asset_dir_str,
+            hint_icon_size=hint_icon_size,
+            priority_keys=prio_keys,
+            stop_after_first=True,
+        )
+        if not raw_icons and hint_icon_size is not None:
+            raw_icons = detect_currency_icons_in_tray(
+                tray_bgr,
+                frame_height=full_h,
+                asset_dir_str=asset_dir_str,
+                hint_icon_size=None,
+                priority_keys=prio_keys,
+                stop_after_first=True,
+            )
+        # 硬门槛：至少检出 1 个有效通货图标
+        if not raw_icons:
+            continue
+
+        cr = card["cardRegion"]
+        icon_bottoms = [
+            int(tray["y"]) + int(item["region"]["y"]) + int(item["region"]["height"])
+            for item in raw_icons
+            if isinstance(item.get("region"), dict)
+        ]
+        icon_sizes = [
+            int(item.get("iconSize") or (item.get("region") or {}).get("height") or 0)
+            for item in raw_icons
+            if int(item.get("iconSize") or (item.get("region") or {}).get("height") or 0) >= 16
+        ]
+        currency_bottom_y = max(icon_bottoms) if icon_bottoms else (int(tray["y"]) + int(tray["height"]))
+        watchable.append(
+            {
+                "cardRegion": cr,
+                "bodyRegion": card["bodyRegion"],
+                "trayRegion": tray,
+                "currencyBottomY": int(currency_bottom_y),
+                "center": {
+                    "x": int(round(cr["x"] + cr["width"] / 2.0)),
+                    "y": int(round(cr["y"] + cr["height"] / 2.0)),
+                },
+                "rarity": card["rarity"],
+                "currencyCount": len(raw_icons),
+                "currencyKeys": [str(item["key"]) for item in raw_icons],
+                "iconSize": int(round(float(np.median(icon_sizes)))) if icon_sizes else None,
+                "score": card["score"],
+            }
+        )
+        if len(watchable) >= limit:
+            break
+
+    # 按横向位置从左到右稳定排序
+    watchable.sort(key=lambda item: (item["center"]["x"], item["center"]["y"]))
+    return watchable
 
 
 def get_ocr_engine(threads: int | None = None):

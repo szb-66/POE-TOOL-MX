@@ -1,0 +1,551 @@
+/**
+ * 文件职责：在检出有效通货托盘的地图玩法常驻卡片下方渲染极简暗金洗词胶囊悬浮窗（最多同时管理 2 个独立 slot）。
+ * 性能与安全红线：
+ * - 窗口仅包裹按钮自身尺寸（120×34 DIP），focusable: false，显示只用 showInactive()，绝不抢夺游戏前台焦点；
+ * - 严禁调用 setIgnoreMouseEvents(..., { forward: true })，杜绝 Windows WH_MOUSE_LL 全局鼠标钩子卡顿；
+ * - 注册专属 WINDOW_TITLES 并配合 createOverlayWindowOptions + lockWindowTitle，确保 OBS 窗口采集隔离兼容；
+ * - 坐标更新带 >= 3 DIP 位移死区防抖，按稳定 trackId 复用 slot 避免同屏双卡闪烁互换。
+ */
+
+import { physicalRectangleToDipBounds } from '../window/coordinates.js'
+import {
+  OVERLAY_PRELOAD_PATH,
+  WINDOW_TITLES,
+  createBaseWebPreferences,
+  createOverlayWindowOptions,
+  loadAppRoute,
+  lockWindowTitle
+} from '../window/createAppWindow.js'
+
+export const MECHANIC_CARD_BUTTON_SIZE = Object.freeze({ width: 120, height: 34 })
+export const MECHANIC_CARD_OVERLAY_MAX_SLOTS = 2
+export const MECHANIC_CARD_BUTTON_GAP_DIP = 7
+export const MECHANIC_CARD_MOVE_DEADZONE_DIP = 3
+export const MECHANIC_CARD_VIEWPORT_PADDING_DIP = 6
+
+export const MECHANIC_CARD_OVERLAY_STATE_CHANNEL = 'combat-mechanic-card-overlay-state'
+export const MECHANIC_CARD_OVERLAY_READY_CHANNEL = 'combat-mechanic-card-overlay-ready'
+export const MECHANIC_CARD_OVERLAY_CLICK_CHANNEL = 'combat-mechanic-card-overlay-click'
+
+const SLOT_TITLES = Object.freeze([
+  WINDOW_TITLES.MECHANIC_CARD_OVERLAY_0,
+  WINDOW_TITLES.MECHANIC_CARD_OVERLAY_1
+])
+
+function finiteNumber(value) {
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
+function toDipRect(physicalRect, screenApi, platform = process.platform) {
+  if (!physicalRect || typeof physicalRect !== 'object') return null
+  const left = finiteNumber(physicalRect.left)
+  const top = finiteNumber(physicalRect.top)
+  const width = finiteNumber(physicalRect.width)
+  const height = finiteNumber(physicalRect.height)
+  const right = finiteNumber(physicalRect.right) ?? (left !== null && width !== null ? left + width : null)
+  const bottom = finiteNumber(physicalRect.bottom) ?? (top !== null && height !== null ? top + height : null)
+  if (left === null || top === null || right === null || bottom === null) return null
+  if (right - left <= 0 || bottom - top <= 0) return null
+  const screenToDip = typeof screenApi?.screenToDipRect === 'function'
+    ? rectangle => screenApi.screenToDipRect(null, rectangle)
+    : rectangle => rectangle
+  return physicalRectangleToDipBounds({ left, top, right, bottom }, platform, screenToDip)
+}
+
+function resolveFallbackViewportDip(screenApi) {
+  if (!screenApi) return null
+  try {
+    if (typeof screenApi.getPrimaryDisplay === 'function') {
+      const primary = screenApi.getPrimaryDisplay()
+      const area = primary?.workArea || primary?.bounds
+      if (area && Number(area.width) > 0 && Number(area.height) > 0) {
+        return {
+          x: Math.round(Number(area.x || 0)),
+          y: Math.round(Number(area.y || 0)),
+          width: Math.round(Number(area.width)),
+          height: Math.round(Number(area.height))
+        }
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
+ * 将物理屏幕坐标系的卡片与通货槽位置换算为胶囊按钮的 DIP 窗口边界：
+ * - 水平居中于 cardScreenRegion；
+ * - 垂直位于 currencyBottomScreenY（或 trayScreenRegion 底边）正下方 7 DIP；
+ * - 钳制在游戏窗口可视 DIP 范围内，确保多缩放（100%/125%/150%/200%）精准贴合且不遮挡词缀正文。
+ */
+export function computeCardButtonDipBounds(
+  card,
+  windowBounds,
+  screenApi,
+  platform = process.platform,
+  size = MECHANIC_CARD_BUTTON_SIZE
+) {
+  if (!card || typeof card !== 'object') return null
+  const width = Math.max(80, Math.round(Number(size?.width || MECHANIC_CARD_BUTTON_SIZE.width)))
+  const height = Math.max(24, Math.round(Number(size?.height || MECHANIC_CARD_BUTTON_SIZE.height)))
+
+  const cardDip = toDipRect(card.cardScreenRegion, screenApi, platform)
+  if (!cardDip) return null
+
+  const trayDip = toDipRect(card.trayScreenRegion, screenApi, platform)
+  let bottomAnchorDipY = trayDip ? (trayDip.y + trayDip.height) : (cardDip.y + cardDip.height)
+
+  const currencyBottomPhysY = finiteNumber(card.currencyBottomScreenY)
+  if (currencyBottomPhysY !== null && card.cardScreenRegion) {
+    const physLeft = finiteNumber(card.cardScreenRegion.left) ?? 0
+    const physWidth = Math.max(4, finiteNumber(card.cardScreenRegion.width) ?? 40)
+    const bottomLineDip = toDipRect(
+      {
+        left: physLeft,
+        top: currencyBottomPhysY - 2,
+        right: physLeft + physWidth,
+        bottom: currencyBottomPhysY
+      },
+      screenApi,
+      platform
+    )
+    if (bottomLineDip) {
+      bottomAnchorDipY = bottomLineDip.y + bottomLineDip.height
+    }
+  }
+
+  let x = Math.round(cardDip.x + (cardDip.width - width) / 2)
+  let y = Math.round(bottomAnchorDipY + MECHANIC_CARD_BUTTON_GAP_DIP)
+
+  const viewportDip = toDipRect(windowBounds, screenApi, platform) || resolveFallbackViewportDip(screenApi)
+  if (viewportDip && viewportDip.width > width + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2) {
+    const minX = viewportDip.x + MECHANIC_CARD_VIEWPORT_PADDING_DIP
+    const maxX = viewportDip.x + viewportDip.width - width - MECHANIC_CARD_VIEWPORT_PADDING_DIP
+    x = Math.max(minX, Math.min(maxX, x))
+  }
+  if (viewportDip && viewportDip.height > height + MECHANIC_CARD_VIEWPORT_PADDING_DIP * 2) {
+    const minY = viewportDip.y + MECHANIC_CARD_VIEWPORT_PADDING_DIP
+    const maxY = viewportDip.y + viewportDip.height - height - MECHANIC_CARD_VIEWPORT_PADDING_DIP
+    y = Math.max(minY, Math.min(maxY, y))
+  }
+
+  return { x, y, width, height }
+}
+
+export function shouldUpdateOverlayBounds(
+  currentBounds,
+  nextBounds,
+  deadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP
+) {
+  if (!nextBounds) return false
+  if (!currentBounds) return true
+  const dx = Math.abs(Math.round(nextBounds.x) - Math.round(currentBounds.x))
+  const dy = Math.abs(Math.round(nextBounds.y) - Math.round(currentBounds.y))
+  const dw = Math.abs(Math.round(nextBounds.width) - Math.round(currentBounds.width))
+  const dh = Math.abs(Math.round(nextBounds.height) - Math.round(currentBounds.height))
+  return dx >= deadzoneDip || dy >= deadzoneDip || dw > 0 || dh > 0
+}
+
+export class MechanicCardOverlayManager {
+  constructor({
+    BrowserWindowClass,
+    screenApi,
+    resolveGameBounds = () => null,
+    installExternalLinkPolicy = () => {},
+    platform = process.platform,
+    maxSlots = MECHANIC_CARD_OVERLAY_MAX_SLOTS,
+    buttonSize = MECHANIC_CARD_BUTTON_SIZE,
+    moveDeadzoneDip = MECHANIC_CARD_MOVE_DEADZONE_DIP
+  } = {}) {
+    this.BrowserWindowClass = BrowserWindowClass
+    this.screenApi = screenApi
+    this.resolveGameBounds = resolveGameBounds
+    this.installExternalLinkPolicy = installExternalLinkPolicy
+    this.platform = platform
+    this.maxSlots = Math.max(1, Math.min(MECHANIC_CARD_OVERLAY_MAX_SLOTS, Number(maxSlots) || MECHANIC_CARD_OVERLAY_MAX_SLOTS))
+    this.buttonSize = {
+      width: Math.round(Number(buttonSize?.width || MECHANIC_CARD_BUTTON_SIZE.width)),
+      height: Math.round(Number(buttonSize?.height || MECHANIC_CARD_BUTTON_SIZE.height))
+    }
+    this.moveDeadzoneDip = Math.max(1, Number(moveDeadzoneDip) || MECHANIC_CARD_MOVE_DEADZONE_DIP)
+
+    this.enabled = false
+    this.gameForeground = true
+    this.rolling = false
+    this.activeRollingSlot = null
+    this.lastWindowBounds = null
+    this.slots = Array.from({ length: this.maxSlots }, (_, idx) => ({
+      slotIndex: idx,
+      title: SLOT_TITLES[idx] || `${WINDOW_TITLES.MECHANIC_CARD_OVERLAY_0} ${idx + 1}`,
+      window: null,
+      rendererReady: false,
+      visible: false,
+      bounds: null,
+      trackId: null,
+      card: null,
+      snapshot: null
+    }))
+  }
+
+  _ensureSlotWindow(slotIndex) {
+    const slot = this.slots[slotIndex]
+    if (!slot) return null
+    if (slot.window && !slot.window.isDestroyed()) return slot.window
+    if (!this.BrowserWindowClass || !this.screenApi) {
+      throw new Error('玩法洗词卡片按钮浮窗缺少 Electron 窗口依赖')
+    }
+
+    const initialBounds = slot.bounds || {
+      x: 0,
+      y: 0,
+      width: this.buttonSize.width,
+      height: this.buttonSize.height
+    }
+    const win = new this.BrowserWindowClass(createOverlayWindowOptions({
+      ...initialBounds,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      useContentSize: true,
+      show: false,
+      webPreferences: createBaseWebPreferences(OVERLAY_PRELOAD_PATH, {
+        backgroundThrottling: false
+      })
+    }, { title: slot.title, platform: this.platform }))
+
+    lockWindowTitle(win, slot.title)
+    this.installExternalLinkPolicy?.(win.webContents, () => {})
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setFocusable?.(false)
+    win.setContentProtection?.(true)
+    // 注意：绝不调用 setIgnoreMouseEvents(true, { forward: true })，避免 Windows WH_MOUSE_LL 全局鼠标钩子卡顿。
+
+    slot.window = win
+    slot.rendererReady = false
+    loadAppRoute(win, { hash: `/mechanic-card-overlay?slot=${slotIndex}` })
+
+    win.webContents.on('did-start-loading', () => {
+      if (slot.window === win) slot.rendererReady = false
+    })
+    win.webContents.once('did-finish-load', () => {
+      if (slot.window !== win || win.isDestroyed()) return
+      slot.rendererReady = true
+      this._flushSlot(slot)
+    })
+    win.on('closed', () => {
+      if (slot.window === win) {
+        slot.window = null
+        slot.rendererReady = false
+        slot.visible = false
+      }
+    })
+    return win
+  }
+
+  _flushSlot(slot) {
+    if (!slot) return false
+    const win = slot.window
+    if (!win || win.isDestroyed()) return false
+    if (!slot.visible || !slot.snapshot) {
+      if (win.isVisible()) win.hide()
+      return false
+    }
+    if (!slot.rendererReady || win.webContents.isLoadingMainFrame?.()) return false
+    if (slot.bounds) {
+      const current = typeof win.getBounds === 'function' ? win.getBounds() : null
+      if (!win.isVisible() || shouldUpdateOverlayBounds(current, slot.bounds, this.moveDeadzoneDip)) {
+        win.setBounds(slot.bounds, false)
+      }
+    }
+    win.webContents.send(MECHANIC_CARD_OVERLAY_STATE_CHANNEL, structuredClone(slot.snapshot))
+    if (!win.isVisible()) {
+      win.showInactive()
+    }
+    return true
+  }
+
+  _hideSlot(slot, { clearCard = false } = {}) {
+    if (!slot) return
+    slot.visible = false
+    slot.snapshot = null
+    if (clearCard) {
+      slot.trackId = null
+      slot.card = null
+    }
+    if (slot.window && !slot.window.isDestroyed() && slot.window.isVisible()) {
+      slot.window.hide()
+    }
+  }
+
+  _showSlot(slot, { bounds, snapshot, card, trackId }) {
+    if (!slot || !bounds || !snapshot) return false
+    const shouldMove = !slot.visible || shouldUpdateOverlayBounds(slot.bounds, bounds, this.moveDeadzoneDip)
+    if (shouldMove) {
+      slot.bounds = { ...bounds }
+    }
+    slot.visible = true
+    if (card !== undefined) slot.card = card
+    if (trackId !== undefined) slot.trackId = trackId
+    slot.snapshot = { ...snapshot, slotIndex: slot.slotIndex, visible: true }
+    this._ensureSlotWindow(slot.slotIndex)
+    return this._flushSlot(slot)
+  }
+
+  setEnabled(nextEnabled) {
+    this.enabled = Boolean(nextEnabled)
+    if (!this.enabled) {
+      this.hideAll({ clearCards: true })
+    }
+  }
+
+  setGameForeground(isForeground) {
+    this.gameForeground = Boolean(isForeground)
+    if (!this.gameForeground) {
+      this.hideAll({ clearCards: true })
+    }
+  }
+
+  markRendererReady(sender = null, slotIndex = null) {
+    let target = Number.isInteger(slotIndex) ? this.slots[slotIndex] : null
+    if (!target && sender) {
+      target = this.slots.find(slot => slot.window && !slot.window.isDestroyed() && slot.window.webContents === sender) || null
+    }
+    if (!target) return null
+    target.rendererReady = true
+    this._flushSlot(target)
+    return target.snapshot ? structuredClone(target.snapshot) : null
+  }
+
+  updateDetectedCards({ cards = [], windowBounds = null, foreground = true } = {}) {
+    if (windowBounds) this.lastWindowBounds = windowBounds
+    if (!this.enabled || !this.gameForeground) {
+      this.hideAll({ clearCards: true })
+      return
+    }
+    // 洗词进行中由 setRollingState 独占管理按钮状态与位置，避免后台旧消息覆盖
+    if (this.rolling) return
+
+    if (!foreground || !Array.isArray(cards) || cards.length === 0) {
+      this.hideAll({ clearCards: true })
+      return
+    }
+
+    const effectiveBounds = windowBounds || this.lastWindowBounds || this.resolveGameBounds?.() || null
+    const incoming = cards.slice(0, this.maxSlots)
+    const assignments = new Map() // slotIndex -> card
+    const unassignedCards = []
+
+    // 1. 优先复用已有相同 trackId 的 slot，避免同屏双卡闪烁互换
+    for (const card of incoming) {
+      const tid = card?.trackId ?? null
+      const matchedSlot = tid !== null
+        ? this.slots.find(slot => slot.trackId === tid && !assignments.has(slot.slotIndex))
+        : null
+      if (matchedSlot) {
+        assignments.set(matchedSlot.slotIndex, card)
+      } else {
+        unassignedCards.push(card)
+      }
+    }
+
+    // 2. 其余新卡按序分配空闲 slot
+    for (const card of unassignedCards) {
+      const freeSlot = this.slots.find(slot => !assignments.has(slot.slotIndex))
+      if (!freeSlot) break
+      assignments.set(freeSlot.slotIndex, card)
+    }
+
+    for (const slot of this.slots) {
+      const card = assignments.get(slot.slotIndex)
+      if (!card) {
+        this._hideSlot(slot, { clearCard: true })
+        continue
+      }
+      const dipBounds = computeCardButtonDipBounds(card, effectiveBounds, this.screenApi, this.platform, this.buttonSize)
+      if (!dipBounds) {
+        this._hideSlot(slot, { clearCard: true })
+        continue
+      }
+      this._showSlot(slot, {
+        bounds: dipBounds,
+        card: structuredClone(card),
+        trackId: card.trackId ?? null,
+        snapshot: {
+          mode: 'idle',
+          operations: 0,
+          trackId: card.trackId ?? null,
+          rarity: card.rarity || 'normal'
+        }
+      })
+    }
+  }
+
+  _resolveSlotForRoll({ activeSlotIndex = null, anchor = null, cardScreenRegion = null } = {}) {
+    if (Number.isInteger(activeSlotIndex) && this.slots[activeSlotIndex]) {
+      return this.slots[activeSlotIndex]
+    }
+    if (Number.isInteger(this.activeRollingSlot) && this.slots[this.activeRollingSlot]) {
+      return this.slots[this.activeRollingSlot]
+    }
+    const targetPoint = anchor || (cardScreenRegion
+      ? {
+          x: Number(cardScreenRegion.left || 0) + Number(cardScreenRegion.width || 0) / 2,
+          y: Number(cardScreenRegion.top || 0) + Number(cardScreenRegion.height || 0) / 2
+        }
+      : null)
+    if (targetPoint) {
+      let best = null
+      let bestDist = Infinity
+      for (const slot of this.slots) {
+        const ref = slot.card?.anchor
+        if (!ref) continue
+        const dist = Math.hypot(Number(ref.x) - Number(targetPoint.x), Number(ref.y) - Number(targetPoint.y))
+        if (dist < bestDist) {
+          bestDist = dist
+          best = slot
+        }
+      }
+      if (best) return best
+    }
+    return this.slots.find(slot => slot.visible) || this.slots[0] || null
+  }
+
+  setRollingState({
+    running = false,
+    operations = 0,
+    activeSlotIndex = null,
+    anchor = null,
+    cardScreenRegion = null,
+    trayScreenRegion = null,
+    currencyBottomScreenY = null,
+    windowBounds = null,
+    autoTriggered = false
+  } = {}) {
+    if (windowBounds) this.lastWindowBounds = windowBounds
+    if (running) {
+      this.rolling = true
+      if (!this.enabled || !this.gameForeground) {
+        this.hideAll({ clearCards: false })
+        return
+      }
+      const targetSlot = this._resolveSlotForRoll({ activeSlotIndex, anchor, cardScreenRegion })
+      if (!targetSlot) return
+      this.activeRollingSlot = targetSlot.slotIndex
+
+      // 洗词期间暂时隐藏另一张未洗卡片的按钮，防止误触
+      for (const slot of this.slots) {
+        if (slot.slotIndex !== targetSlot.slotIndex) {
+          this._hideSlot(slot, { clearCard: false })
+        }
+      }
+
+      const effectiveBounds = windowBounds || this.lastWindowBounds || this.resolveGameBounds?.() || null
+      const liveCard = cardScreenRegion
+        ? {
+            ...(targetSlot.card || {}),
+            cardScreenRegion,
+            trayScreenRegion: trayScreenRegion || targetSlot.card?.trayScreenRegion || null,
+            currencyBottomScreenY: currencyBottomScreenY ?? targetSlot.card?.currencyBottomScreenY ?? null,
+            anchor: anchor || targetSlot.card?.anchor || {
+              x: Math.round(Number(cardScreenRegion.left || 0) + Number(cardScreenRegion.width || 0) / 2),
+              y: Math.round(Number(cardScreenRegion.top || 0) + Number(cardScreenRegion.height || 0) / 2)
+            }
+          }
+        : targetSlot.card
+
+      const nextBounds = liveCard
+        ? computeCardButtonDipBounds(liveCard, effectiveBounds, this.screenApi, this.platform, this.buttonSize)
+        : targetSlot.bounds
+
+      if (!nextBounds) return
+      this._showSlot(targetSlot, {
+        bounds: nextBounds,
+        card: liveCard || targetSlot.card,
+        trackId: targetSlot.trackId,
+        snapshot: {
+          mode: 'running',
+          operations: Math.max(0, Number(operations || 0) || 0),
+          trackId: targetSlot.trackId,
+          rarity: liveCard?.rarity || 'normal'
+        }
+      })
+      return
+    }
+
+    // 停机 / 洗词结束
+    const prevSlotIdx = this.activeRollingSlot
+    this.rolling = false
+    this.activeRollingSlot = null
+
+    if (autoTriggered || !this.enabled || !this.gameForeground) {
+      this.hideAll({ clearCards: true })
+      return
+    }
+
+    // 正常达标或手动停机（未自动开启）：当前卡片按钮立即切回待命态，方便看一眼不满意继续洗
+    if (Number.isInteger(prevSlotIdx) && this.slots[prevSlotIdx]?.visible && this.slots[prevSlotIdx]?.bounds) {
+      const slot = this.slots[prevSlotIdx]
+      this._showSlot(slot, {
+        bounds: slot.bounds,
+        card: slot.card,
+        trackId: slot.trackId,
+        snapshot: {
+          mode: 'idle',
+          operations: 0,
+          trackId: slot.trackId,
+          rarity: slot.card?.rarity || 'normal'
+        }
+      })
+    }
+  }
+
+  getSlotActionTarget(slotIndex) {
+    const slot = Number.isInteger(slotIndex) ? this.slots[slotIndex] : this.slots[0]
+    if (!slot) return null
+    return {
+      slotIndex: slot.slotIndex,
+      running: this.rolling,
+      visible: slot.visible,
+      trackId: slot.trackId,
+      anchor: slot.card?.anchor ? { ...slot.card.anchor } : null,
+      cardScreenRegion: slot.card?.cardScreenRegion ? { ...slot.card.cardScreenRegion } : null,
+      trayScreenRegion: slot.card?.trayScreenRegion ? { ...slot.card.trayScreenRegion } : null,
+      currencyBottomScreenY: slot.card?.currencyBottomScreenY ?? null
+    }
+  }
+
+  hideAll({ clearCards = false } = {}) {
+    for (const slot of this.slots) {
+      this._hideSlot(slot, { clearCard: clearCards })
+    }
+  }
+
+  close() {
+    this.enabled = false
+    this.rolling = false
+    this.activeRollingSlot = null
+    for (const slot of this.slots) {
+      slot.visible = false
+      slot.snapshot = null
+      slot.trackId = null
+      slot.card = null
+      slot.rendererReady = false
+      const win = slot.window
+      slot.window = null
+      if (win && !win.isDestroyed()) {
+        win.close()
+      }
+    }
+  }
+}
