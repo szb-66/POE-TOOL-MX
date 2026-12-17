@@ -22,7 +22,6 @@ import { runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
 import { runLocalOptimizers } from './optimizers.js'
 import { runReferenceDiff } from './referenceDiff.js'
-import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { HeadlessPobRuntime, PobAdvisorError } from './runtime.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
 import { inferSmartConfig } from './smartConfig.js'
@@ -360,32 +359,10 @@ export class PobAdvisorService extends EventEmitter {
               slotWeights: await enrichSlotWeightsWithCurrentMods(rawWeights, restored.snapshot?.slots || [])
             }
           }
-          // Migrate legacy cached findings/passives:
-          // 1) Strip legacy "属性余量紧张" warning (sufficient attributes >= requirement are not a defect)
-          if (Array.isArray(restored.diagnostics?.findings)) {
-            const filteredFindings = restored.diagnostics.findings.filter(
-              f => !(f?.category === 'attributes' && f?.severity === 'warning') && f?.title !== '属性余量紧张'
-            )
-            if (filteredFindings.length !== restored.diagnostics.findings.length) {
-              const criticalCount = filteredFindings.filter(f => f?.severity === 'critical').length
-              const warningCount = filteredFindings.filter(f => f?.severity === 'warning').length
-              restored.diagnostics = {
-                ...restored.diagnostics,
-                findings: filteredFindings,
-                criticalCount,
-                warningCount,
-                healthScore: Math.max(10, Math.min(100, 100 - criticalCount * 22 - warningCount * 8))
-              }
-            }
-          }
-          // 1b) Backfill resistanceProfile & mechanics for cached sessions created before special-mechanic diagnostics
-          if (restored.diagnostics && !restored.diagnostics.resistanceProfile) {
-            const profile = analyzeResistanceProfile(restored.snapshot)
-            restored.diagnostics = {
-              ...restored.diagnostics,
-              resistanceProfile: profile,
-              mechanics: profile.mechanics
-            }
+          // Re-run latest diagnostics on cached snapshot so special-mechanic exemptions,
+          // attribute-sufficiency rules, health score, and findings are always up to date.
+          if (restored.snapshot && typeof restored.snapshot === 'object') {
+            restored.diagnostics = runDiagnostics(restored.snapshot)
           }
           const restoredLevel = restored.snapshot?.summary?.level
           const restoredRemPoints = getRemainingLevelUpPoints(restoredLevel)
@@ -689,7 +666,8 @@ export class PobAdvisorService extends EventEmitter {
     const diagnostics = runDiagnostics(snapshot)
     const localOptimizations = await runLocalOptimizers(this.runtime, snapshot, preferences, {
       signal,
-      onProgress: info => this.emitProgress(info)
+      onProgress: info => this.emitProgress(info),
+      resistanceProfile: diagnostics.resistanceProfile
     })
 
     const referenceDiff = referenceXml
@@ -703,6 +681,7 @@ export class PobAdvisorService extends EventEmitter {
           skillOverrides: effectiveSkillOverrides,
           minionConfig: luaMinionConfig,
           preferences,
+          resistanceProfile: diagnostics.resistanceProfile,
           signal,
           onProgress: info => this.emitProgress(info)
         })
@@ -1160,6 +1139,7 @@ export class PobAdvisorService extends EventEmitter {
       after: ev.after,
       delta: ev.delta,
       isReferenceReplacement: true,
+      options: { resistanceProfile: this.session.diagnostics?.resistanceProfile },
       preferences: this.session.preferences
     })
 

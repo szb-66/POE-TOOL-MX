@@ -191,15 +191,24 @@ export function evaluateConstraints({
     }
   }
 
-  // 3. Elemental resistance cap guard (skip resistances exempted by damage-taken shift / Doryani / Veil of the Night)
+  // 3. Elemental resistance cap guard (re-evaluate exemption on post-change `after`; intercept lost exemptions)
   const resGuard = resolveResistanceGuardContext(before, after, options)
   const resChecks = [
-    ['火抗', before.fireRes, before.fireResMax || 75, after.fireRes, after.fireResMax || 75, resGuard.exemptFire],
-    ['冰抗', before.coldRes, before.coldResMax || 75, after.coldRes, after.coldResMax || 75, resGuard.exemptCold],
-    ['闪抗', before.lightningRes, before.lightningResMax || 75, after.lightningRes, after.lightningResMax || 75, resGuard.exemptLightning]
+    ['火抗', before.fireRes, before.fireResMax || 75, after.fireRes, after.fireResMax || 75, resGuard.beforeExemptFire, resGuard.exemptFire],
+    ['冰抗', before.coldRes, before.coldResMax || 75, after.coldRes, after.coldResMax || 75, resGuard.beforeExemptCold, resGuard.exemptCold],
+    ['闪抗', before.lightningRes, before.lightningResMax || 75, after.lightningRes, after.lightningResMax || 75, resGuard.beforeExemptLightning, resGuard.exemptLightning]
   ]
-  for (const [label, bVal, bMax, aVal, aMax, exempt] of resChecks) {
-    if (exempt) continue
+  for (const [label, bVal, bMax, aVal, aMax, beforeExempt, afterExempt] of resChecks) {
+    if (afterExempt) continue
+    if (beforeExempt) {
+      if (aVal < aMax - 0.5) {
+        violations.push({
+          code: 'RES_UNCAP',
+          message: `失去抗性豁免机制后${label}未达上限（${Math.round(aVal)}% / ${Math.round(aMax)}%，缺 ${Math.ceil(aMax - aVal)}%）`
+        })
+      }
+      continue
+    }
     if (bVal >= bMax - 0.5 && aVal < aMax - 0.5) {
       violations.push({
         code: 'RES_UNCAP',
@@ -216,15 +225,27 @@ export function evaluateConstraints({
     warnings.push(`多里亚尼原型生效中：该方案使闪电抗性上升 ${Math.round(after.lightningRes - before.lightningRes)}%，可能削弱附近敌人降电抗收益`)
   }
 
-  // 4. Chaos resistance guard (skip CI / Tainted Pact / locked-zero / full-conversion exempted builds)
-  if (!resGuard.exemptChaos && !after.chaosInoculation && !before.chaosInoculation) {
-    if (before.chaosRes >= 74.5 && after.chaosRes < 74.5) {
-      violations.push({
-        code: 'CHAOS_RES_UNCAP',
-        message: `混沌抗性跌破满抗（${Math.round(after.chaosRes)}%）`
-      })
-    } else if (after.chaosRes < before.chaosRes - 8) {
-      warnings.push(`混沌抗性下降 ${Math.round(before.chaosRes - after.chaosRes)}%（当前 ${Math.round(after.chaosRes)}%）`)
+  // 4. Chaos resistance guard (skip only when post-change `after` remains exempted; intercept lost exemption)
+  if (!resGuard.exemptChaos && !after.chaosInoculation) {
+    const afterChaosMax = Number(after.chaosResMax) || 75
+    if (resGuard.beforeExemptChaos && !before.chaosInoculation) {
+      if (after.chaosRes < 0 || (resGuard.afterDivineFlesh && after.chaosRes < afterChaosMax - 0.5)) {
+        violations.push({
+          code: 'CHAOS_RES_UNCAP',
+          message: `失去混沌抗性豁免机制后混沌抗性不足（${Math.round(after.chaosRes)}%）`
+        })
+      } else if (after.chaosRes < 40) {
+        warnings.push(`失去混沌抗性豁免机制后混沌抗性偏低（当前 ${Math.round(after.chaosRes)}%）`)
+      }
+    } else if (!before.chaosInoculation) {
+      if (before.chaosRes >= 74.5 && after.chaosRes < 74.5) {
+        violations.push({
+          code: 'CHAOS_RES_UNCAP',
+          message: `混沌抗性跌破满抗（${Math.round(after.chaosRes)}%）`
+        })
+      } else if (after.chaosRes < before.chaosRes - 8) {
+        warnings.push(`混沌抗性下降 ${Math.round(before.chaosRes - after.chaosRes)}%（当前 ${Math.round(after.chaosRes)}%）`)
+      }
     }
   }
 

@@ -57,7 +57,7 @@ export function runDiagnostics(snapshot) {
   } else if (checkedEle.length > 0) {
     const lowOvercap = flags.curseImmune
       ? []
-      : checkedEle.filter(r => !r.overrideFixed && r.overCap < 15)
+      : checkedEle.filter(r => !r.overrideFixed && r.hasOverCap && r.overCap < 15)
     if (lowOvercap.length) {
       add(
         'warning',
@@ -88,14 +88,14 @@ export function runDiagnostics(snapshot) {
   }
 
   // 1b. Special-mechanic advisories for exempted / transformed elemental resistances
-  const hitOnlyNegEle = exemptEle.filter(r => r.exemptionMode === 'hit_only_conversion' && r.value < 0)
-  if (hitOnlyNegEle.length) {
+  const hitOnlyRiskEle = exemptEle.filter(r => r.exemptionMode === 'hit_only_conversion' && (r.value < 0 || r.dotRiskWarn || r.status === 'warn'))
+  if (hitOnlyRiskEle.length) {
     add(
       'warning',
       'defense',
       '击中已转伤但对应元素持续伤害仍有风险',
-      hitOnlyNegEle.map(r => `${r.nameZh} ${r.value}%（击中 100% 转换，但持续伤害仍有 ${r.dotRemainPct}% 未转）`).join('；'),
-      '击中不会因该负抗暴毙，但面对对应元素持续伤害地面/点燃/冰霜地面时需及时走位或通过万神殿/药剂减缓。'
+      hitOnlyRiskEle.map(r => `${r.nameZh} ${r.value}%（击中 100% 转换，但持续伤害仍有 ${r.dotRemainPct}% 未转）`).join('；'),
+      '击中不会因该低抗暴毙，但面对对应元素持续伤害地面/点燃/冰霜地面时需及时走位或通过万神殿/药剂减缓。'
     )
   }
 
@@ -140,14 +140,20 @@ export function runDiagnostics(snapshot) {
     )
   }
 
-  if (flags.veilOfTheNight || flags.replicaVeilOfTheNight) {
+  if (flags.veilOfTheNight) {
     add(
       'info',
       'defense',
-      `${flags.replicaVeilOfTheNight ? '仿品夜幕面纱' : '夜幕面纱'}锁零机制已生效`,
-      flags.replicaVeilOfTheNight
-        ? '混沌抗性被机制强制固定为 0%，已豁免未满红线。'
-        : '元素抗性被机制强制固定为 0%，已豁免未满红线。'
+      `${flags.veilOfTheNightItem ? '夜幕面纱' : '抗性锁零机制'}已生效`,
+      '元素抗性被机制强制固定为 0%，已豁免未满红线。'
+    )
+  }
+  if (flags.replicaVeilOfTheNight) {
+    add(
+      'info',
+      'defense',
+      `${flags.replicaVeilOfTheNightItem ? '仿品夜幕面纱' : '抗性锁零机制'}已生效`,
+      '混沌抗性被机制强制固定为 0%，已豁免未满红线。'
     )
   }
 

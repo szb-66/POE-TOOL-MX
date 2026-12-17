@@ -1,5 +1,5 @@
 <template>
-  <section v-if="report" ref="heroRef" class="hero-card">
+  <section v-if="report" class="hero-card">
     <!-- 顶部身份、健康度与主操作 -->
     <div class="hero-top">
       <div class="hero-identity">
@@ -130,7 +130,7 @@
         <div class="kpi-head"><span>防线与资源</span></div>
         <strong class="kpi-val">{{ defenseHighlightVal }}</strong>
         <span class="kpi-foot">
-          {{ defenseHighlightSub }} · 剩余魔力 {{ Math.round(metrics.manaUnreserved || 0) }}
+          <span :class="{ 'kpi-foot--danger': defenseHighlightIsDanger }">{{ defenseHighlightSub }}</span> · 剩余魔力 {{ Math.round(metrics.manaUnreserved || 0) }}
         </span>
       </div>
     </div>
@@ -393,7 +393,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { InfoFilled, MagicStick, Operation } from '@element-plus/icons-vue'
 import {
   ANIMATE_GUARDIAN_GLOVE_VAAL_CURSES,
@@ -404,7 +404,6 @@ import {
 import { usePobAdvisorStore } from './advisorStore.js'
 
 const store = usePobAdvisorStore()
-const heroRef = ref(null)
 
 const report = computed(() => store.report)
 const summary = computed(() => report.value?.snapshot?.summary || {})
@@ -544,13 +543,29 @@ const defenseHighlightVal = computed(() => {
   return `护甲 ${formatCompact(metrics.value.armour)}`
 })
 
+const hasAttrDeficit = computed(() => {
+  if ((diagnostics.value.findings || []).some(f => f.category === 'attributes' && f.severity === 'critical')) {
+    return true
+  }
+  const m = metrics.value
+  return (
+    (Number(m.reqStr) > 0 && Number(m.str) < Number(m.reqStr)) ||
+    (Number(m.reqDex) > 0 && Number(m.dex) < Number(m.reqDex)) ||
+    (Number(m.reqInt) > 0 && Number(m.int) < Number(m.reqInt))
+  )
+})
+
+const defenseHighlightIsDanger = computed(() =>
+  Math.round(metrics.value.spellSuppressionChance || 0) < 25 && hasAttrDeficit.value
+)
+
 const defenseHighlightSub = computed(() => {
   const supp = Math.round(metrics.value.spellSuppressionChance || 0)
   const atkBlk = Math.round(metrics.value.attackBlockChance || 0)
   const splBlk = Math.round(metrics.value.spellBlockChance || 0)
   if (supp >= 25 && supp < 100) return `差 ${100 - supp}% 满压`
   if (supp >= 100) return `格挡 ${atkBlk}/${splBlk}%`
-  return '属性需求达标'
+  return hasAttrDeficit.value ? '属性存在缺口' : '属性需求达标'
 })
 
 function applySpectrePreset(kind) {
@@ -882,6 +897,10 @@ function onToggleAssumption(item) {
   font-size: 11.5px;
   color: var(--text-secondary);
   line-height: 1.4;
+}
+.kpi-foot--danger {
+  color: var(--danger-color);
+  font-weight: 600;
 }
 
 /* 四抗 2x2 横向胶囊 + 容器查询防挤压 */

@@ -47,6 +47,10 @@ function normalizeLuaShiftMatrix(raw) {
   return hasAny ? matrix : null
 }
 
+function stripPobModTags(line) {
+  return String(line || '').replace(/^(?:\{[^}]+\}\s*)+/g, '').trim()
+}
+
 function collectEquipmentCorpus(snapshot) {
   const itemNames = []
   const modLines = []
@@ -63,7 +67,7 @@ function collectEquipmentCorpus(snapshot) {
       keystones.add(name)
     }
     for (const stat of p?.stats || []) {
-      const line = String(stat || '').trim()
+      const line = stripPobModTags(stat)
       if (line) modLines.push(line)
     }
   }
@@ -72,7 +76,7 @@ function collectEquipmentCorpus(snapshot) {
     if (slot?.name) itemNames.push(String(slot.name))
     if (slot?.nameZh) itemNames.push(String(slot.nameZh))
     for (const mod of slot?.mods || []) {
-      const line = String(mod || '').trim()
+      const line = stripPobModTags(mod)
       if (line) modLines.push(line)
     }
   }
@@ -80,7 +84,7 @@ function collectEquipmentCorpus(snapshot) {
     if (jewel?.name) itemNames.push(String(jewel.name))
     if (jewel?.nameZh) itemNames.push(String(jewel.nameZh))
     for (const mod of jewel?.mods || []) {
-      const line = String(mod || '').trim()
+      const line = stripPobModTags(mod)
       if (line) modLines.push(line)
     }
   }
@@ -89,7 +93,7 @@ function collectEquipmentCorpus(snapshot) {
     if (flask?.name) itemNames.push(String(flask.name))
     if (flask?.baseName) itemNames.push(String(flask.baseName))
     for (const mod of flask?.mods || []) {
-      const line = String(mod || '').trim()
+      const line = stripPobModTags(mod)
       if (line) modLines.push(line)
     }
   }
@@ -152,6 +156,13 @@ function checkAuraConditionMet(lineLower, corpus) {
   return false
 }
 
+function hasUnverifiedShiftCondition(lineLower) {
+  if (/\bif\s+\d+\s+.*\bequipped\b/i.test(lineLower)) return true
+  if (/\bwhile\s+(?:on\s+)?(?:low\s+life|full\s+life|low\s+energy\s+shield|full\s+energy\s+shield|channelling|moving|stationary|standing|leeching|fortified|phasing|elusive|dual\s+wielding|holding\s+a\s+shield)\b/i.test(lineLower)) return true
+  if (/\b(?:recently|when\s+hit|if\s+you(?:'ve|\s+have)\s+)/i.test(lineLower)) return true
+  return false
+}
+
 function inferShiftMatricesFromCorpus(corpus) {
   const hit = createIdentityShiftMatrix()
   const dot = createIdentityShiftMatrix()
@@ -171,9 +182,10 @@ function inferShiftMatricesFromCorpus(corpus) {
   let explicitTemperedByWarLine = false
 
   for (const rawLine of corpus.modLines) {
-    const clean = rawLine.replace(/^\{[^}]+\}/g, '').trim()
+    const clean = stripPobModTags(rawLine)
     const lower = clean.toLowerCase()
     if (!checkAuraConditionMet(lower, corpus)) continue
+    if (hasUnverifiedShiftCondition(lower)) continue
 
     // e.g. "30% of Cold and Lightning Damage taken as Fire Damage while affected by Purity of Fire"
     // e.g. "50% of Elemental Damage taken as Chaos Damage"
@@ -401,25 +413,31 @@ export function analyzeResistanceProfile(snapshot = {}) {
     /shavronne's wrappings|coruscating elixir|the ivory tower|薛朗的护身长袍|闪耀精华|象牙塔/i.test(itemCorpusLower)
   )
 
+  const hasUniformAllMaxOverride =
+    overrideResMax.fire != null &&
+    overrideResMax.fire === overrideResMax.cold &&
+    overrideResMax.fire === overrideResMax.lightning &&
+    overrideResMax.chaos != null &&
+    overrideResMax.chaos === overrideResMax.fire
+
   const replicaLoreweave = Boolean(
     /replica loreweave|仿品传道袍/i.test(itemCorpusLower) ||
-    (overrideResMax.fire != null && overrideResMax.fire < 75 && overrideResMax.fire === overrideResMax.cold && overrideResMax.fire === overrideResMax.lightning)
+    (!meldingOfTheFlesh && hasUniformAllMaxOverride && overrideResMax.fire < 75)
   )
   const loreweave = Boolean(
     !replicaLoreweave && (
       /loreweave|传道袍/i.test(itemCorpusLower) ||
-      (overrideResMax.fire != null && overrideResMax.fire >= 75 && overrideResMax.fire === overrideResMax.cold && overrideResMax.fire === overrideResMax.lightning)
+      (!meldingOfTheFlesh && hasUniformAllMaxOverride && overrideResMax.fire >= 75)
     )
   )
 
-  const veilOfTheNight = Boolean(
-    /veil of the night|夜幕面纱/i.test(itemCorpusLower) && !/replica veil of the night|仿品夜幕面纱/i.test(itemCorpusLower) ||
-    (overrideRes.fire === 0 && overrideRes.cold === 0 && overrideRes.lightning === 0)
-  )
-  const replicaVeilOfTheNight = Boolean(
-    /replica veil of the night|仿品夜幕面纱/i.test(itemCorpusLower) ||
-    overrideRes.chaos === 0
-  )
+  const replicaVeilOfTheNightItem = /replica veil of the night|仿品夜幕面纱/i.test(itemCorpusLower)
+  const veilOfTheNightItem = /veil of the night|夜幕面纱/i.test(itemCorpusLower) && !replicaVeilOfTheNightItem
+  const elementalLockedZero = overrideRes.fire === 0 && overrideRes.cold === 0 && overrideRes.lightning === 0
+  const chaosLockedZero = overrideRes.chaos === 0
+
+  const veilOfTheNight = Boolean(veilOfTheNightItem || elementalLockedZero)
+  const replicaVeilOfTheNight = Boolean(replicaVeilOfTheNightItem || chaosLockedZero)
 
   const valako = Boolean(
     luaMech.fireMaxResToColdLight ||
@@ -459,7 +477,8 @@ export function analyzeResistanceProfile(snapshot = {}) {
     const meta = ELEMENT_META[key]
     const val = num(m[meta.resField], 0)
     const max = num(m[meta.maxField], 75) || 75
-    const overCap = num(m[meta.overField], 0)
+    const hasOverCap = m[meta.overField] != null && Number.isFinite(Number(m[meta.overField]))
+    const overCap = hasOverCap ? num(m[meta.overField], 0) : 0
     const hitRemainPct = Math.max(0, Math.min(100, Math.round(num(hitShift[key]?.[key], 100))))
     const dotRemainPct = Math.max(0, Math.min(100, Math.round(num(dotShift[key]?.[key], 100))))
     const hitOut = summarizeShiftDestinations(hitShift[key], key)
@@ -471,6 +490,7 @@ export function analyzeResistanceProfile(snapshot = {}) {
     let badgeText = ''
     let noteText = ''
     let status = 'ok'
+    let dotRiskWarn = false
 
     if (key === 'lightning' && doryaniPrototype) {
       exempt = true
@@ -511,15 +531,18 @@ export function analyzeResistanceProfile(snapshot = {}) {
       exemptionMode = 'hit_only_conversion'
       badgeText = '击中转伤'
       exemptionReason = `${meta.nameZh.replace('抗性', '')}击中伤害已 100% 转出，但持续伤害仍有 ${dotRemainPct}% 未转换`
-      noteText = `击中转出 100% · 持续未转 ${dotRemainPct}%（留意元素持续地面）`
-      status = val < 0 ? 'warn' : 'exempt'
+      dotRiskWarn = val < 0 || (dotRemainPct >= 50 && val < Math.min(max, 50))
+      noteText = dotRiskWarn && val >= 0
+        ? `击中转出 100% · 持续未转 ${dotRemainPct}%（当前 ${Math.round(val)}% 偏低，留意持续地面）`
+        : `击中转出 100% · 持续未转 ${dotRemainPct}%（留意元素持续地面）`
+      status = dotRiskWarn ? 'warn' : 'exempt'
     } else {
       // Standard checked elemental resistance
       if (val < max) {
         status = 'danger'
         badgeText = `缺 ${Math.ceil(max - val)}%`
         noteText = `未达上限 ${Math.round(max)}%`
-      } else if (overCap < 15 && overrideRes[key] == null && !curseImmune) {
+      } else if (hasOverCap && overCap < 15 && overrideRes[key] == null && !curseImmune) {
         status = 'warn'
         badgeText = `溢出 +${Math.round(overCap)}`
         noteText = `已满 ${Math.round(max)}%，但溢出偏低（+${Math.round(overCap)}%）`
@@ -546,6 +569,7 @@ export function analyzeResistanceProfile(snapshot = {}) {
       value: Math.round(val),
       max: Math.round(max),
       overCap: Math.round(overCap),
+      hasOverCap,
       hitRemainPct,
       dotRemainPct,
       hitShiftOutPct: 100 - hitRemainPct,
@@ -557,6 +581,7 @@ export function analyzeResistanceProfile(snapshot = {}) {
       exempt,
       exemptionMode,
       exemptionReason,
+      dotRiskWarn,
       status,
       badgeText,
       noteText
@@ -588,7 +613,9 @@ export function analyzeResistanceProfile(snapshot = {}) {
   } else if (overrideRes.chaos === 0) {
     chaosExempt = true
     chaosExemptionMode = 'locked_zero'
-    chaosExemptionReason = '仿品夜幕面纱等机制将混沌抗性强制锁定为 0%'
+    chaosExemptionReason = replicaVeilOfTheNightItem
+      ? '仿品夜幕面纱将混沌抗性强制锁定为 0%'
+      : '抗性锁零机制将混沌抗性强制锁定为 0%'
     chaosStatus = 'exempt'
     chaosBadge = '锁零机制'
     chaosNote = '机制强制锁定混沌抗性为 0%，豁免未满红线'
@@ -763,13 +790,22 @@ export function analyzeResistanceProfile(snapshot = {}) {
       affected: ELEMENTAL_KEYS
     })
   }
-  if (veilOfTheNight || replicaVeilOfTheNight) {
+  if (veilOfTheNight) {
     mechanics.push({
       id: 'veil_of_the_night',
       tag: '锁零机制',
-      name: replicaVeilOfTheNight ? '仿品夜幕面纱' : '夜幕面纱',
-      detail: replicaVeilOfTheNight ? '混沌抗性强制固定为 0%' : '三元素抗性强制固定为 0%',
-      affected: replicaVeilOfTheNight ? ['chaos'] : ELEMENTAL_KEYS
+      name: veilOfTheNightItem ? '夜幕面纱' : '抗性锁零机制',
+      detail: '三元素抗性强制固定为 0%',
+      affected: ELEMENTAL_KEYS
+    })
+  }
+  if (replicaVeilOfTheNight) {
+    mechanics.push({
+      id: 'replica_veil_of_the_night',
+      tag: '锁零机制',
+      name: replicaVeilOfTheNightItem ? '仿品夜幕面纱' : '抗性锁零机制',
+      detail: '混沌抗性强制固定为 0%',
+      affected: ['chaos']
     })
   }
   if (fourthVow) {
@@ -845,6 +881,8 @@ export function analyzeResistanceProfile(snapshot = {}) {
       replicaLoreweave,
       veilOfTheNight,
       replicaVeilOfTheNight,
+      veilOfTheNightItem,
+      replicaVeilOfTheNightItem,
       valako,
       tasalio,
       wiseOak,
@@ -859,55 +897,105 @@ export function analyzeResistanceProfile(snapshot = {}) {
   }
 }
 
-/**
- * Lightweight extraction of exempted resistance keys from metrics/options for constraintGuard.js.
- */
-export function resolveResistanceGuardContext(before = {}, after = {}, options = {}) {
-  const profile = options?.resistanceProfile || before?.resistanceProfile || null
-  if (profile?.elements) {
-    const exempt = new Set(profile.exemptElementalKeys || [])
-    return {
-      exemptFire: exempt.has('fire'),
-      exemptCold: exempt.has('cold'),
-      exemptLightning: exempt.has('lightning'),
-      exemptChaos: Boolean(profile.exemptChaos),
-      doryaniPrototype: Boolean(profile.flags?.doryaniPrototype)
-    }
+function extractExemptFromProfile(profile) {
+  if (!profile?.elements) return null
+  const exempt = new Set(profile.exemptElementalKeys || [])
+  return {
+    exemptFire: exempt.has('fire'),
+    exemptCold: exempt.has('cold'),
+    exemptLightning: exempt.has('lightning'),
+    exemptChaos: Boolean(profile.exemptChaos),
+    doryaniPrototype: Boolean(profile.flags?.doryaniPrototype),
+    divineFlesh: Boolean(profile.flags?.divineFlesh)
   }
+}
 
-  const mech = before?.defenseMechanics || after?.defenseMechanics || null
-  if (!mech) {
-    return {
-      exemptFire: false,
-      exemptCold: false,
-      exemptLightning: false,
-      exemptChaos: Boolean(before?.chaosInoculation || after?.chaosInoculation),
-      doryaniPrototype: false
-    }
-  }
-
-  const explicitExempt = new Set(Array.isArray(mech.exemptResists) ? mech.exemptResists.map(k => String(k).toLowerCase()) : [])
+function extractExemptFromDefenseMechanics(metrics) {
+  const mech = metrics?.defenseMechanics
+  if (!mech || typeof mech !== 'object') return null
+  const explicitExempt = new Set(
+    Array.isArray(mech.exemptResists) ? mech.exemptResists.map(k => String(k).toLowerCase()) : []
+  )
   const hitShift = normalizeLuaShiftMatrix(mech.damageShift?.hit)
-  const isShiftExempt = key => {
+  const dotShift = normalizeLuaShiftMatrix(mech.damageShift?.dot)
+  const isEleExempt = key => {
     if (explicitExempt.has(key)) return true
     if (mech.overrideRes?.[key] === 0) return true
     if (hitShift && num(hitShift[key]?.[key], 100) <= 0.5) return true
     return false
   }
-
   const doryaniPrototype = Boolean(mech.ignoreLightningRes)
+  const chaosFullShift = Boolean(
+    hitShift && dotShift &&
+    num(hitShift.chaos?.chaos, 100) <= 0.5 &&
+    num(dotShift.chaos?.chaos, 100) <= 0.5
+  )
   return {
-    exemptFire: isShiftExempt('fire'),
-    exemptCold: isShiftExempt('cold'),
-    exemptLightning: doryaniPrototype || isShiftExempt('lightning'),
+    exemptFire: isEleExempt('fire'),
+    exemptCold: isEleExempt('cold'),
+    exemptLightning: doryaniPrototype || isEleExempt('lightning'),
     exemptChaos: Boolean(
-      before?.chaosInoculation ||
-      after?.chaosInoculation ||
+      metrics?.chaosInoculation ||
       explicitExempt.has('chaos') ||
       mech.overrideRes?.chaos === 0 ||
       mech.taintedPact ||
-      (hitShift && num(hitShift.chaos?.chaos, 100) <= 0.5)
+      chaosFullShift
     ),
-    doryaniPrototype
+    doryaniPrototype,
+    divineFlesh: Boolean(mech.divineFlesh)
+  }
+}
+
+function emptyGuardState(metrics) {
+  return {
+    exemptFire: false,
+    exemptCold: false,
+    exemptLightning: false,
+    exemptChaos: Boolean(metrics?.chaosInoculation),
+    doryaniPrototype: false,
+    divineFlesh: false
+  }
+}
+
+/**
+ * Resolve both pre-change (`before`) and post-change (`after`) resistance exemption contexts
+ * for constraintGuard.js. Post-change (`after`) takes authority when present so removing a
+ * mechanic item/keystone (Doryani, Veil, Tainted Pact, Tempered by War, etc.) is never bypassed.
+ */
+export function resolveResistanceGuardContext(before = {}, after = {}, options = {}) {
+  const beforeFromProfile = extractExemptFromProfile(options?.resistanceProfile || before?.resistanceProfile || null)
+  const beforeFromMech = extractExemptFromDefenseMechanics(before)
+  const beforeState = beforeFromProfile || beforeFromMech || emptyGuardState(before)
+
+  const afterFromProfile = extractExemptFromProfile(options?.afterResistanceProfile || after?.resistanceProfile || null)
+  const afterFromMech = extractExemptFromDefenseMechanics(after)
+
+  let afterState
+  if (afterFromProfile) {
+    afterState = afterFromProfile
+  } else if (afterFromMech) {
+    afterState = afterFromMech
+  } else {
+    // Fallback when caller only passed before-side resistanceProfile/defenseMechanics without after.defenseMechanics
+    afterState = {
+      ...beforeState,
+      exemptChaos: before?.chaosInoculation && !after?.chaosInoculation
+        ? false
+        : (beforeState.exemptChaos || Boolean(after?.chaosInoculation))
+    }
+  }
+
+  return {
+    exemptFire: afterState.exemptFire,
+    exemptCold: afterState.exemptCold,
+    exemptLightning: afterState.exemptLightning,
+    exemptChaos: afterState.exemptChaos,
+    beforeExemptFire: beforeState.exemptFire,
+    beforeExemptCold: beforeState.exemptCold,
+    beforeExemptLightning: beforeState.exemptLightning,
+    beforeExemptChaos: beforeState.exemptChaos,
+    doryaniPrototype: afterState.doryaniPrototype,
+    beforeDoryaniPrototype: beforeState.doryaniPrototype,
+    afterDivineFlesh: afterState.divineFlesh
   }
 }

@@ -30,11 +30,12 @@
           size="small"
           type="primary"
           :loading="store.analyzing"
-          :disabled="!canAnalyze"
-          @click="runAnalyze"
+          :disabled="store.analyzing || store.recalculating"
+          :title="!canAnalyze ? '当前来源需先补充构筑输入，点击展开切换面板' : ''"
+          @click="handleCompactReanalyze"
         >
           <el-icon v-if="!store.analyzing"><Refresh /></el-icon>
-          <span>{{ store.analyzing ? '诊断中…' : '重新诊断' }}</span>
+          <span>{{ store.analyzing ? '诊断中…' : (canAnalyze ? '重新诊断' : '补充并重新诊断') }}</span>
         </el-button>
 
         <span class="strip-meta">
@@ -391,6 +392,14 @@ const canAnalyze = computed(() => {
   if (sourceMode.value === 'code') return Boolean(pobCode.value.trim())
   return Boolean(selectedCharacter.value && selectedLeague.value)
 })
+
+function handleCompactReanalyze() {
+  if (!canAnalyze.value) {
+    sourceExpanded.value = true
+    return
+  }
+  runAnalyze()
+}
 
 function switchSource(mode) {
   sourceMode.value = mode

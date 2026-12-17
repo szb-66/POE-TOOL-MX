@@ -1,5 +1,6 @@
 import { slotLabel } from '../../../shared/pobAdvisor.js'
 import { evaluateConstraints } from './constraintGuard.js'
+import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { analyzeReferenceRepairability } from './craftSimulator.js'
 import { pobLocalizer } from './localizer.js'
 
@@ -155,10 +156,13 @@ export async function runReferenceDiff(runtime, {
   skillOverrides = [],
   minionConfig = null,
   preferences = {},
+  resistanceProfile = null,
   signal,
   onProgress
 }) {
   if (!referenceXml) return null
+  const resolvedResistanceProfile = resistanceProfile || (currentSnapshot ? analyzeResistanceProfile(currentSnapshot) : null)
+  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
 
   onProgress?.({ phase: 'reference', percent: 91, message: '正在解析参考 PoB 并批量借装试算全维度差距…' })
   const refSnapshotRaw = await runtime.call('loadBuildXml', {
@@ -348,6 +352,7 @@ export async function runReferenceDiff(runtime, {
         slotInfo: curSlot,
         isReferenceReplacement: true,
         allowUniqueReplacement: true,
+        options: guardOptions,
         preferences
       })
       const repairabilityTips = !check.passed
@@ -394,6 +399,7 @@ export async function runReferenceDiff(runtime, {
         delta: outcome.delta,
         isReferenceReplacement: true,
         allowUniqueReplacement: true,
+        options: guardOptions,
         preferences
       })
       if (check.score <= 0.15 && check.passed) continue
@@ -458,6 +464,7 @@ export async function runReferenceDiff(runtime, {
       delta: outcome.delta,
       isReferenceReplacement: true,
       allowUniqueReplacement: true,
+      options: guardOptions,
       preferences
     })
     if (check.score <= 0.2 && check.passed && !refJewel.isUnique) continue
@@ -500,6 +507,7 @@ export async function runReferenceDiff(runtime, {
       delta: supOutcome.delta,
       isReferenceReplacement: true,
       allowUniqueReplacement: true,
+      options: guardOptions,
       preferences
     })
     if (check.score > 0.25 || !check.passed) {
@@ -537,6 +545,7 @@ export async function runReferenceDiff(runtime, {
       delta: anointOutcome.delta,
       isReferenceReplacement: true,
       allowUniqueReplacement: true,
+      options: guardOptions,
       preferences
     })
     const refAnointZh = pobLocalizer.passive(anointNodeName)
@@ -570,6 +579,7 @@ export async function runReferenceDiff(runtime, {
       delta: gOut.delta,
       isReferenceReplacement: true,
       allowUniqueReplacement: true,
+      options: guardOptions,
       preferences
     })
     if (check.score <= 0.2 && check.passed) continue

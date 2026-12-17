@@ -248,6 +248,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.bundleError = ''
       this.selectedItems = []
       this.aiMessages = []
+      this.auraConfigOpen = false
       this.progressText = '正在初始化 PoB 引擎…'
       this.progressPercent = 4
       this.progressPhase = 'init'

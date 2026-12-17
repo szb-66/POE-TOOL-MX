@@ -36,28 +36,27 @@
     </div>
 
     <div class="primary-page__scroll primary-page__content">
-      <template v-if="activeTab === 'export'">
-        <div class="pob-export-wrap">
-          <PobLauncherPanel />
-          <PobExportPanel
-            source="self"
-            :authenticated="account.status.authenticated"
-            :account-name="account.status.accountName"
-            :preferred-league="account.settings.league"
-            @diagnose="handleDiagnose"
-          />
-          <PobExportPanel
-            source="other"
-            :authenticated="account.status.authenticated"
-            :account-name="account.status.accountName"
-            @diagnose="handleDiagnose"
-          />
-          <p class="note">角色数据以{{ currentServer.label }}官网为准。刚更换装备时，可切换区域后重新导出。导入后请核对数据，并自行设置战斗配置。</p>
-        </div>
-      </template>
+      <div v-show="activeTab === 'export'" class="pob-export-wrap">
+        <PobLauncherPanel />
+        <PobExportPanel
+          source="self"
+          :authenticated="account.status.authenticated"
+          :account-name="account.status.accountName"
+          :preferred-league="account.settings.league"
+          @diagnose="handleDiagnose"
+        />
+        <PobExportPanel
+          source="other"
+          :authenticated="account.status.authenticated"
+          :account-name="account.status.accountName"
+          @diagnose="handleDiagnose"
+        />
+        <p class="note">角色数据以{{ currentServer.label }}官网为准。刚更换装备时，可切换区域后重新导出。导入后请核对数据，并自行设置战斗配置。</p>
+      </div>
 
       <PobAdvisorView
-        v-else
+        v-if="hasVisitedAdvisor"
+        v-show="activeTab === 'advisor'"
         :active="activeTab === 'advisor'"
         :authenticated="account.status.authenticated"
         :account-name="account.status.accountName"
@@ -69,7 +68,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { DataAnalysis, Download } from '@element-plus/icons-vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -81,6 +80,13 @@ import PobLauncherPanel from './PobLauncherPanel.vue'
 const account = usePoeAccountStore()
 const advisorStore = usePobAdvisorStore()
 const activeTab = ref('export')
+const hasVisitedAdvisor = ref(false)
+
+watch(activeTab, tab => {
+  if (tab === 'advisor') {
+    hasVisitedAdvisor.value = true
+  }
+}, { immediate: true })
 
 function handleDiagnose(payload) {
   advisorStore.queueDiagnoseFromExport(payload)

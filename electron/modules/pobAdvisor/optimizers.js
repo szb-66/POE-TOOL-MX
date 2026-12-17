@@ -1,5 +1,6 @@
 import { getRemainingLevelUpPoints } from '../../../shared/pobAdvisor.js'
 import { evaluateConstraints } from './constraintGuard.js'
+import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { pobLocalizer } from './localizer.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
 
@@ -91,8 +92,10 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress } = {}) {
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null } = {}) {
   const objective = preferences?.objective || 'balanced'
+  const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
+  const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
 
   // 1. All-skill-group gem upgrades & protected support replacements
   onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石与强辅提升…' })
@@ -107,6 +110,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       before: item.before,
       after: item.after,
       delta: item.delta,
+      options: guardOptions,
       preferences
     })
     if (check.score <= 0.2 && check.passed) continue
@@ -154,6 +158,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       before: item.before,
       after: item.after,
       delta: item.delta,
+      options: guardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(item.nodeName)
@@ -197,6 +202,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       before: mSwap.before,
       after: mSwap.after,
       delta: mSwap.delta,
+      options: guardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(mSwap.nodeName)
@@ -235,6 +241,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       after: swap.after,
       delta: swap.delta,
       removedSynergyKeystones: removedSynergy,
+      options: guardOptions,
       preferences
     })
     const removeZh = pobLocalizer.passive(swap.removeNode)
@@ -313,6 +320,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       before: nextNode.before,
       after: nextNode.after,
       delta: nextNode.delta,
+      options: guardOptions,
       preferences
     })
     const nodeZh = pobLocalizer.passive(nextNode.nodeName)

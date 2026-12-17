@@ -76,7 +76,7 @@
               size="small"
               @click="handleCriticalAction(item)"
             >
-              {{ item.actionType === 'auraConfig' ? '调整光环' : '查看防御明细' }}
+              {{ criticalActionLabel(item) }}
             </el-button>
             <el-button
               v-else-if="canTravelToHideout(item.card)"
@@ -101,7 +101,7 @@
             <el-button
               v-else-if="item.selectable && item.card"
               size="small"
-              :type="store.selectedIds.has(item.id) ? 'primary' : 'primary'"
+              type="primary"
               :plain="!store.selectedIds.has(item.id)"
               @click="store.toggleSelectCard(item.card)"
             >
@@ -124,7 +124,7 @@
 
     <section class="accordion-stack">
       <!-- 分组 1：防御 -->
-      <div class="group-panel" :class="{ open: openGroups.defense }">
+      <div ref="defenseGroupRef" class="group-panel" :class="{ open: openGroups.defense }">
         <button type="button" class="group-trigger" @click="toggleSection('defense')">
           <div class="group-trigger-left">
             <span class="group-icon-box">
@@ -218,7 +218,7 @@
               <span class="sub-block-title">防御向高收益推荐（{{ defenseUpgradeGroups.length }}）</span>
             </div>
             <div class="card-list">
-              <div v-for="group in defenseUpgradeGroups" :key="group.groupKey" class="compact-card" :class="{ selected: store.selectedIds.has(group.primary.id) }">
+              <div v-for="group in defenseUpgradeGroups" :key="group.groupKey" class="compact-card" :class="{ selected: store.selectedIds.has(group.primary.id), intercepted: group.primary.passed === false }">
                 <div class="compact-card-left">
                   <el-checkbox
                     v-if="group.primary.patch"
@@ -227,8 +227,16 @@
                   />
                   <span class="summary-chip">{{ categoryLabel(group.primary.category) }}</span>
                   <div class="compact-card-body">
-                    <div class="compact-card-title">{{ group.primary.title }}</div>
+                    <div class="compact-card-title">
+                      {{ group.primary.title }}
+                      <span v-if="group.primary.priceText" class="price-inline">{{ group.primary.priceText }}</span>
+                      <span v-if="group.primary.instantBuyout" class="instant-inline">一口价</span>
+                    </div>
                     <div v-if="group.primary.subtitle" class="compact-card-sub">{{ group.primary.subtitle }}</div>
+                    <div v-if="group.primary.warnings?.length" class="warn-line">{{ group.primary.warnings.join('；') }}</div>
+                    <div v-if="group.primary.violations?.length" class="violation-line">
+                      {{ group.primary.violations.map(v => v.message).join('；') }}
+                    </div>
                   </div>
                 </div>
                 <div class="compact-card-right">
@@ -237,7 +245,18 @@
                     <span class="delta-pill" :class="deltaClass(group.primary.delta?.dpsPct)">DPS {{ fmtPct(group.primary.delta?.dpsPct) }}</span>
                   </div>
                   <el-button
-                    v-if="canLocatePassive(group.primary)"
+                    v-if="canTravelToHideout(group.primary)"
+                    size="small"
+                    plain
+                    type="primary"
+                    :loading="isTravellingCard(group.primary)"
+                    :disabled="Boolean(travellingCardId) && !isTravellingCard(group.primary)"
+                    @click="travelToHideout(group.primary)"
+                  >
+                    前往藏身处
+                  </el-button>
+                  <el-button
+                    v-else-if="canLocatePassive(group.primary)"
                     size="small"
                     plain
                     type="primary"
@@ -253,7 +272,7 @@
       </div>
 
       <!-- 分组 2：输出 -->
-      <div class="group-panel" :class="{ open: openGroups.offense }">
+      <div ref="offenseGroupRef" class="group-panel" :class="{ open: openGroups.offense }">
         <button type="button" class="group-trigger" @click="toggleSection('offense')">
           <div class="group-trigger-left">
             <span class="group-icon-box">
@@ -562,7 +581,7 @@
       </div>
 
       <!-- 分组 3：装备（装备/药剂/属性体检 + 市集换装试算 + 参考 PoB 抄作业） -->
-      <div class="group-panel" :class="{ open: openGroups.equipment }">
+      <div ref="equipmentGroupRef" class="group-panel" :class="{ open: openGroups.equipment }">
         <button type="button" class="group-trigger" @click="toggleSection('equipment')">
           <div class="group-trigger-left">
             <span class="group-icon-box">
@@ -830,13 +849,26 @@
                   >
                     <div class="diag-line">
                       多路召回：
-                      <span
+                      <template
                         v-for="(route, rIdx) in tradeResults[slot.slotName].diagnostics.routes || []"
                         :key="`${route.key}-${rIdx}`"
-                        class="diag-route-chip"
                       >
-                        {{ route.label || route.key }}（匹配 {{ route.totalMatched ?? 0 }} / 通过 {{ route.passed ?? 0 }}）
-                      </span>
+                        <button
+                          v-if="route.searchUrl"
+                          type="button"
+                          class="diag-route-chip diag-route-chip--link"
+                          title="点击在官方市集查看该路由筛选页"
+                          @click="openTrade(route.searchUrl)"
+                        >
+                          {{ route.label || route.key }}（匹配 {{ route.totalMatched ?? 0 }} / 通过 {{ route.passed ?? 0 }}）↗
+                        </button>
+                        <span
+                          v-else
+                          class="diag-route-chip"
+                        >
+                          {{ route.label || route.key }}（匹配 {{ route.totalMatched ?? 0 }} / 通过 {{ route.passed ?? 0 }}）
+                        </span>
+                      </template>
                     </div>
                     <div v-if="tradeResults[slot.slotName].diagnostics.violationSummary?.length" class="diag-line">
                       主要拦截：
@@ -1019,7 +1051,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { Aim, ArrowDown, Box, Lightning, Search, Warning } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
@@ -1035,6 +1067,9 @@ import { usePobAdvisorStore } from './advisorStore.js'
 import PassiveTreeLocatorDialog from './PassiveTreeLocatorDialog.vue'
 
 const store = usePobAdvisorStore()
+const defenseGroupRef = ref(null)
+const offenseGroupRef = ref(null)
+const equipmentGroupRef = ref(null)
 const showIntercepted = ref(false)
 const showDefenseOk = ref(false)
 const openGroups = reactive({
@@ -1172,6 +1207,14 @@ function toggleAllGroups() {
   openGroups.equipment = next
 }
 
+function criticalActionLabel(item) {
+  if (item?.actionType === 'auraConfig') return '调整光环'
+  const target = item?.actionTargetGroup || 'defense'
+  if (target === 'offense') return '查看输出明细'
+  if (target === 'equipment') return '查看装备明细'
+  return '查看防御明细'
+}
+
 function handleCriticalAction(item) {
   if (item.actionType === 'auraConfig') {
     store.auraConfigOpen = true
@@ -1179,6 +1222,14 @@ function handleCriticalAction(item) {
   }
   const target = item.actionTargetGroup || 'defense'
   openGroups[target] = true
+  nextTick(() => {
+    const refMap = {
+      defense: defenseGroupRef.value,
+      offense: offenseGroupRef.value,
+      equipment: equipmentGroupRef.value
+    }
+    refMap[target]?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 function canLocatePassive(card) {
@@ -2119,6 +2170,16 @@ async function openTrade(url) {
   border-radius: 4px;
   border: 1px solid var(--border-base);
   background: var(--surface-2, var(--bg-secondary));
+  color: inherit;
+  font: inherit;
+}
+.diag-route-chip--link {
+  cursor: pointer;
+  color: var(--el-color-primary);
+  &:hover {
+    border-color: var(--el-color-primary);
+    background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  }
 }
 .diag-violation-chip { color: var(--danger-color); }
 .price-inline {

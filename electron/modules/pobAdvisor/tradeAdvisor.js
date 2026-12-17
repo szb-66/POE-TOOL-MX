@@ -845,6 +845,7 @@ export class TradeAdvisor {
         slotInfo: slotInfo ? { ...slotInfo, hasUniqueMechanic: Boolean(slotWeightEntry?.hasUniqueMechanic || slotInfo?.hasUniqueMechanic) } : null,
         isTradeUpgrade: true,
         allowUniqueReplacement: true,
+        options: { resistanceProfile: session.diagnostics?.resistanceProfile },
         preferences: session.preferences
       })
       const wrapped = { outcome, check, variant: meta.variant }

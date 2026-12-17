@@ -442,7 +442,145 @@ local function serializeShiftTable(tbl)
 	return out
 end
 
-local function extractDefenseMechanics(player, ksSet, chaosInoculation)
+local function itemTextMatchesPattern(item, pattern)
+	if type(item) ~= "table" then return false end
+	local title = StripEscapes(item.title or item.name or ""):lower()
+	if title ~= "" and title:find(pattern, 1, false) then
+		return true
+	end
+	local lists = {
+		item.explicitModLines,
+		item.implicitModLines,
+		item.enchantModLines,
+		item.scourgeModLines,
+		item.crucibleModLines,
+	}
+	for _, list in ipairs(lists) do
+		if type(list) == "table" then
+			for _, entry in ipairs(list) do
+				local line = StripEscapes(type(entry) == "table" and (entry.line or "") or tostring(entry or "")):lower()
+				if line ~= "" and line:find(pattern, 1, false) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function inspectPlayerItemsForMechanics(player)
+	local taintedPact = false
+	local eternalDamnation = false
+	local itemList = player and player.itemList
+	if type(itemList) ~= "table" then
+		return taintedPact, eternalDamnation
+	end
+	for _, item in pairs(itemList) do
+		if type(item) == "table" then
+			if not taintedPact and (
+				itemTextMatchesPattern(item, "tainted pact")
+				or itemTextMatchesPattern(item, "taking chaos damage over time heals you instead while leeching life")
+			) then
+				taintedPact = true
+			end
+			if not eternalDamnation and (
+				itemTextMatchesPattern(item, "eternal damnation")
+				or itemTextMatchesPattern(item, "gain additional elemental damage reduction equal to half your chaos resistance")
+			) then
+				eternalDamnation = true
+			end
+		end
+	end
+	return taintedPact, eternalDamnation
+end
+
+local function itemMayAffectDefenseExemption(item)
+	if type(item) ~= "table" then return false end
+	local patterns = {
+		"taken as",
+		"resistance.-zero",
+		"resistances are zero",
+		"does not affect.-damage taken",
+		"chaos damage over time heals",
+		"doryani",
+		"veil of the night",
+		"tainted pact",
+		"mahuxotl",
+		"dawnbreaker",
+		"font of thunder",
+		"sublime vision",
+		"watcher's eye",
+		"eyes of the greatwolf",
+		"divine flesh",
+		"tempered by war",
+		"chaos inoculation",
+		"transcendence",
+		"cloak of flame",
+		"lightning coil",
+		"crystal vault",
+		"incandescent heart",
+		"taste of hate",
+		"avian twins",
+		"bound by destiny",
+		"rat cage",
+	}
+	for _, pat in ipairs(patterns) do
+		if itemTextMatchesPattern(item, pat) then
+			return true
+		end
+	end
+	return false
+end
+
+local function nodesMayAffectDefenseExemption(nodeSet)
+	if type(nodeSet) ~= "table" then return false end
+	for node in pairs(nodeSet) do
+		if type(node) == "table" then
+			if node.type == "Keystone" or node.type == "Socket" then
+				return true
+			end
+			local dn = (node.dn or ""):lower()
+			if dn:find("divine flesh", 1, true)
+				or dn:find("tempered by war", 1, true)
+				or dn:find("chaos inoculation", 1, true)
+				or dn:find("transcendence", 1, true) then
+				return true
+			end
+			if type(node.sd) == "table" then
+				for _, line in ipairs(node.sd) do
+					local lower = tostring(line or ""):lower()
+					if lower:find("taken as", 1, true)
+						or lower:find("chaos inoculation", 1, true)
+						or lower:find("divine flesh", 1, true)
+						or lower:find("tempered by war", 1, true)
+						or lower:find("resistances are zero", 1, true) then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function hasNonMeldingResistMaxOverride(modDB, modName)
+	if not modDB or type(modDB.Tabulate) ~= "function" then
+		return false
+	end
+	local ok, list = pcall(modDB.Tabulate, modDB, "OVERRIDE", nil, modName)
+	if not ok or type(list) ~= "table" then
+		return false
+	end
+	for _, entry in ipairs(list) do
+		local src = entry and entry.mod and tostring(entry.mod.source or "") or ""
+		if not src:find("Melding of the Flesh", 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function extractDefenseMechanics(player, output, ksSet, chaosInoculation)
 	local modDB = player and player.modDB or nil
 	local hitShift = player and serializeShiftTable(player.damageShiftTable) or nil
 	local dotShift = player and serializeShiftTable(player.damageOverTimeShiftTable) or nil
@@ -459,6 +597,7 @@ local function extractDefenseMechanics(player, ksSet, chaosInoculation)
 	local chaosDoesNotBypassES = false
 	local overrideRes = {}
 	local overrideResMax = {}
+	local taintedPact, eternalDamnation = inspectPlayerItemsForMechanics(player)
 
 	if modDB then
 		ignoreLightningRes = modDB:Flag(nil, "SelfIgnoreLightningResistance") == true
@@ -471,19 +610,36 @@ local function extractDefenseMechanics(player, ksSet, chaosInoculation)
 			or (num(modDB:Sum("BASE", nil, "FireMaxResConvertToLightning"), 0) > 0)
 		fireResToColdLight = (num(modDB:Sum("BASE", nil, "FireResConvertToCold"), 0) > 0)
 			or (num(modDB:Sum("BASE", nil, "FireResConvertToLightning"), 0) > 0)
-		local curseEffOnSelf = num(modDB:Sum("INC", nil, "CurseEffectOnSelf"), 0)
-		local hexEffOnSelf = num(modDB:Sum("INC", nil, "HexEffectOnSelf"), 0)
-		curseImmune = (modDB:Flag(nil, "CurseImmune") == true)
-			or (modDB:Flag(nil, "UnaffectedByCurses") == true)
-			or (curseEffOnSelf <= -100)
-			or (hexEffOnSelf <= -100)
-		chaosDoesNotBypassES = modDB:Flag(nil, "ChaosDamageDoesNotBypassEnergyShield") == true
 
+		-- Match PoB CalcDefence.lua:1655-1663 (CurseImmune / AvoidCurse / CurseEffectOnSelf MORE+INC)
+		local outCurseEff = (output and output.CurseEffectOnSelf ~= nil) and num(output.CurseEffectOnSelf, 100) or nil
+		local outCurseAvoid = (output and output.CurseAvoidChance ~= nil) and num(output.CurseAvoidChance, 0) or nil
+		local computedCurseEff = num(modDB:More(nil, "CurseEffectOnSelf"), 1) * (100 + num(modDB:Sum("INC", nil, "CurseEffectOnSelf"), 0))
+		curseImmune = (modDB:Flag(nil, "CurseImmune") == true)
+			or (outCurseEff ~= nil and outCurseEff <= 0)
+			or (outCurseAvoid ~= nil and outCurseAvoid >= 100)
+			or (computedCurseEff <= 0)
+
+		-- Match PoB CalcDefence.lua:2365 & ModParser.lua:4831,5251 (ChaosNotBypassEnergyShield)
+		chaosDoesNotBypassES = (modDB:Flag(nil, "ChaosNotBypassEnergyShield") == true)
+			or (num(modDB:Sum("BASE", nil, "ChaosEnergyShieldBypass"), 0) <= -100)
+			or (output and output.ChaosEnergyShieldBypass ~= nil and num(output.ChaosEnergyShieldBypass, 100) <= 0)
+
+		local ovChaosMax = modDB:Override(nil, "ChaosResistMax")
 		for _, pair in ipairs({ { "Fire", "fire" }, { "Cold", "cold" }, { "Lightning", "lightning" }, { "Chaos", "chaos" } }) do
 			local ov = modDB:Override(nil, pair[1] .. "Resist")
 			if ov ~= nil then overrideRes[pair[2]] = num(ov, 0) end
-			local ovMax = modDB:Override(nil, pair[1] .. "ResistMax")
-			if ovMax ~= nil then overrideResMax[pair[2]] = num(ovMax, 0) end
+			local modMaxName = pair[1] .. "ResistMax"
+			local ovMax = modDB:Override(nil, modMaxName)
+			if ovMax ~= nil then
+				-- PoB injects synthetic elem.."ResistMax" OVERRIDE for Melding of the Flesh (CalcDefence.lua:590);
+				-- do not expose Melding's synthetic override as a Loreweave max-res lock unless a real non-Melding override exists.
+				if pair[2] ~= "chaos" and meldingOfTheFlesh and ovChaosMax == nil and not hasNonMeldingResistMaxOverride(modDB, modMaxName) then
+					-- skip synthetic Melding override
+				else
+					overrideResMax[pair[2]] = num(ovMax, 0)
+				end
+			end
 		end
 	end
 
@@ -507,7 +663,9 @@ local function extractDefenseMechanics(player, ksSet, chaosInoculation)
 	if ignoreLightningRes or (overrideRes.lightning == 0) or (hitShift and hitShift.lightning and num(hitShift.lightning.lightning, 100) <= 0.5) then
 		addExempt("lightning")
 	end
-	if chaosInoculation or (overrideRes.chaos == 0) or (hitShift and hitShift.chaos and num(hitShift.chaos.chaos, 100) <= 0.5) then
+	local chaosFullShift = (hitShift and hitShift.chaos and num(hitShift.chaos.chaos, 100) <= 0.5)
+		and (dotShift and dotShift.chaos and num(dotShift.chaos.chaos, 100) <= 0.5)
+	if chaosInoculation or taintedPact or (overrideRes.chaos == 0) or chaosFullShift then
 		addExempt("chaos")
 	end
 
@@ -518,6 +676,8 @@ local function extractDefenseMechanics(player, ksSet, chaosInoculation)
 		divineFlesh = divineFlesh == true,
 		temperedByWar = temperedByWar == true,
 		transcendence = transcendence == true,
+		taintedPact = taintedPact == true,
+		eternalDamnation = eternalDamnation == true,
 		armourAppliesToLightning = armourAppliesToLightning,
 		armourAppliesToChaos = armourAppliesToChaos,
 		armourAppliesToFire = armourAppliesToFire,
@@ -530,6 +690,59 @@ local function extractDefenseMechanics(player, ksSet, chaosInoculation)
 		overrideResMax = overrideResMax,
 		exemptResists = exemptResists,
 	}
+end
+
+local function compactDefenseMechanics(dm)
+	if type(dm) ~= "table" then return nil end
+	local out = {
+		exemptResists = dm.exemptResists or {},
+	}
+	if dm.ignoreLightningRes then out.ignoreLightningRes = true end
+	if dm.divineFlesh then out.divineFlesh = true end
+	if dm.taintedPact then out.taintedPact = true end
+	if type(dm.overrideRes) == "table" and next(dm.overrideRes) ~= nil then
+		out.overrideRes = dm.overrideRes
+	end
+	return out
+end
+
+local function evalDefenseMechanicsForOverride(buildObj, override, ksSet)
+	local calcsMod = buildObj and buildObj.calcsTab and buildObj.calcsTab.calcs
+	if not calcsMod or not calcsMod.initEnv or not calcsMod.perform then
+		return nil
+	end
+	local okEnv, env = pcall(calcsMod.initEnv, buildObj, "CALCULATOR", override)
+	if not okEnv or not env then
+		return nil
+	end
+	env.triggerSourceCache = {}
+	local okPerf = pcall(calcsMod.perform, env)
+	if not okPerf or not env.player then
+		return nil
+	end
+	local p = env.player
+	local out = p.output or {}
+	local ci = false
+	if out.ChaosInoculation ~= nil then
+		ci = out.ChaosInoculation == true
+	elseif p.modDB then
+		ci = (p.modDB:Flag(nil, "ChaosInoculation") == true) or (num(out.Life, 0) == 1)
+	else
+		ci = (num(out.Life, 0) == 1) or (ksSet and ksSet["Chaos Inoculation"] == true)
+	end
+	return compactDefenseMechanics(extractDefenseMechanics(p, out, ksSet, ci))
+end
+
+local function exemptListEqual(a, b)
+	local la = type(a) == "table" and a or {}
+	local lb = type(b) == "table" and b or {}
+	if #la ~= #lb then return false end
+	local setA = {}
+	for _, k in ipairs(la) do setA[k] = true end
+	for _, k in ipairs(lb) do
+		if not setA[k] then return false end
+	end
+	return true
 end
 
 local function isResistExemptInMetrics(metrics, key)
@@ -734,7 +947,17 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 
 	local maxActiveSkillManaCost = computeMaxActiveSkillManaCost(player, output, mainSkillManaCost)
-	local defenseMechanics = extractDefenseMechanics(player, ksSet, chaosInoculation)
+	local defenseMechanics = nil
+	if ctx and ctx.defenseMechanics ~= nil then
+		defenseMechanics = ctx.defenseMechanics
+	elseif isMainOutput or (ctx and ctx.fullDefenseMechanics == true) then
+		defenseMechanics = extractDefenseMechanics(player, output, ksSet, chaosInoculation)
+	elseif ctx and ctx.overrideForDefense then
+		defenseMechanics = evalDefenseMechanicsForOverride(buildObj, ctx.overrideForDefense, ksSet)
+			or compactDefenseMechanics(extractDefenseMechanics(player, output, ksSet, chaosInoculation))
+	else
+		defenseMechanics = compactDefenseMechanics(extractDefenseMechanics(player, output, ksSet, chaosInoculation))
+	end
 
 	return {
 		activeDpsField = activeDpsField,
@@ -859,16 +1082,34 @@ local function isHardConstraintBroken(before, after, configuredSpectres, opts)
 			return true, "INT_DEFICIT"
 		end
 	end
-	-- 5. Elemental resistance cap break (skip resistances exempted by damage shift / Doryani / Veil of the Night)
+	-- 5. Resistance cap break (evaluate post-change `after` exemptions; block lost exemptions!)
 	if not opts.ignoreResists then
-		if not isResistExemptInMetrics(before, "fire") and before.fireRes >= before.fireResMax - 0.5 and after.fireRes < after.fireResMax - 0.5 then
-			return true, "FIRE_RES_UNCAP"
+		local function checkEleRes(key, bRes, bMax, aRes, aMax, code)
+			if isResistExemptInMetrics(after, key) then
+				return false
+			end
+			if isResistExemptInMetrics(before, key) then
+				if aRes < aMax - 0.5 then
+					return true, code
+				end
+				return false
+			end
+			if bRes >= bMax - 0.5 and aRes < aMax - 0.5 then
+				return true, code
+			end
+			return false
 		end
-		if not isResistExemptInMetrics(before, "cold") and before.coldRes >= before.coldResMax - 0.5 and after.coldRes < after.coldResMax - 0.5 then
-			return true, "COLD_RES_UNCAP"
-		end
-		if not isResistExemptInMetrics(before, "lightning") and before.lightningRes >= before.lightningResMax - 0.5 and after.lightningRes < after.lightningResMax - 0.5 then
-			return true, "LIGHTNING_RES_UNCAP"
+		local bFire, cFire = checkEleRes("fire", before.fireRes, before.fireResMax, after.fireRes, after.fireResMax, "FIRE_RES_UNCAP")
+		if bFire then return true, cFire end
+		local bCold, cCold = checkEleRes("cold", before.coldRes, before.coldResMax, after.coldRes, after.coldResMax, "COLD_RES_UNCAP")
+		if bCold then return true, cCold end
+		local bLight, cLight = checkEleRes("lightning", before.lightningRes, before.lightningResMax, after.lightningRes, after.lightningResMax, "LIGHTNING_RES_UNCAP")
+		if bLight then return true, cLight end
+		if not isResistExemptInMetrics(after, "chaos") and not after.chaosInoculation
+			and isResistExemptInMetrics(before, "chaos") and not before.chaosInoculation then
+			if after.chaosRes < 0 then
+				return true, "CHAOS_RES_UNCAP"
+			end
 		end
 	end
 	return false, nil
@@ -1875,6 +2116,7 @@ local function runOptimizeGems(b, params)
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local upgrades = {}
 	local replacements = {}
@@ -1940,7 +2182,7 @@ local function runOptimizeGems(b, params)
 						gem.gemId = origGemId
 						gem.nameSpec = origNameSpec
 						if ok and out then
-							local after = extractMetrics(out, b)
+							local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 							local delta = computeDelta(baseMetrics, after)
 							local sc = scoreMetricsDelta(delta, objective)
 							if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 then
@@ -2000,7 +2242,7 @@ local function runOptimizeGems(b, params)
 			local ok, out = pcall(calcFunc, {}, useFullDPS)
 			gem.enabled = true
 			if ok and out then
-				local withoutMetrics = extractMetrics(out, b)
+				local withoutMetrics = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 				local lossDelta = computeDelta(withoutMetrics, baseMetrics)
 				local contrib = scoreMetricsDelta(lossDelta, objective)
 				supportImpact[#supportImpact + 1] = { gIdx = gIdx, contrib = contrib, name = gem.nameSpec }
@@ -2024,7 +2266,7 @@ local function runOptimizeGems(b, params)
 				gem.quality = qual
 				local ok, out = pcall(calcFunc, {}, useFullDPS)
 				if ok and out then
-					local after = extractMetrics(out, b)
+					local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 					local delta = computeDelta(baseMetrics, after)
 					local sc = scoreMetricsDelta(delta, objective)
 					if sc > 1.0 then
@@ -2178,6 +2420,7 @@ local function runOptimizeAnoints(b, params)
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local protectSpectreLimit, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
 	local currentAnointHasSpectreLimit = nodeGrantsSpectreLimit(currentAnointNode)
@@ -2197,7 +2440,7 @@ local function runOptimizeAnoints(b, params)
 					end
 					local ok, out = pcall(calcFunc, override, useFullDPS)
 					if ok and out then
-						local after = extractMetrics(out, b)
+						local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 						local broken = isHardConstraintBroken(baseMetrics, after, configuredSpectres)
 						if not broken then
 							local delta = computeDelta(baseMetrics, after)
@@ -2453,8 +2696,23 @@ local function runAnalyzePassives(b, params)
 	b.spec:BuildAllDependsAndPaths()
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local protectSpectreLimit, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
+	local function buildPassiveCtx(removeSet, addSet)
+		local ctx = {}
+		if removeSet then ctx.removeNodes = removeSet end
+		if addSet then ctx.addNodes = addSet end
+		if nodesMayAffectDefenseExemption(removeSet) or nodesMayAffectDefenseExemption(addSet) then
+			local ov = {}
+			if removeSet then ov.removeNodes = removeSet end
+			if addSet then ov.addNodes = addSet end
+			ctx.overrideForDefense = ov
+		else
+			ctx.defenseMechanics = baseLightDM
+		end
+		return ctx
+	end
 
 	-- Track already-used mastery effects across the whole spec
 	local usedMasteryEffects = {}
@@ -2499,7 +2757,7 @@ local function runAnalyzePassives(b, params)
 					seenBranchKey[bKey] = true
 					local ok, out = pcall(calcFunc, { removeNodes = removeSet }, useFullDPS)
 					if ok and out then
-						local after = extractMetrics(out, b, { removeNodes = removeSet })
+						local after = extractMetrics(out, b, buildPassiveCtx(removeSet, nil))
 						-- Check core operational breaks (allow res/attr deficit to be checked later on full swap;
 						-- for standalone weakNodes disallow EB/mana/CI/BM/limits!)
 						local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true })
@@ -2566,7 +2824,7 @@ local function runAnalyzePassives(b, params)
 						local effectNode = buildMasteryEffectNode(b, node, effect)
 						local ok, out = pcall(calcFunc, { removeNodes = { [node] = true }, addNodes = { [effectNode] = true } }, useFullDPS)
 						if ok and out then
-							local after = extractMetrics(out, b)
+							local after = extractMetrics(out, b, buildPassiveCtx({ [node] = true }, { [effectNode] = true }))
 							if not isHardConstraintBroken(baseMetrics, after, configuredSpectres) then
 								local delta = computeDelta(baseMetrics, after)
 								local gainScore = scoreMetricsDelta(delta, objective)
@@ -2717,7 +2975,7 @@ local function runAnalyzePassives(b, params)
 							end
 							local ok, out = pcall(calcFunc, { addNodes = addSet }, useFullDPS)
 							if ok and out then
-								local after = extractMetrics(out, b, { addNodes = addSet })
+								local after = extractMetrics(out, b, buildPassiveCtx(nil, addSet))
 								if not isHardConstraintBroken(baseMetrics, after, configuredSpectres) then
 									local delta = computeDelta(baseMetrics, after)
 									local gainScore = scoreMetricsDelta(delta, objective)
@@ -2763,7 +3021,7 @@ local function runAnalyzePassives(b, params)
 				end
 				local ok, out = pcall(calcFunc, { addNodes = addSet }, useFullDPS)
 				if ok and out then
-					local after = extractMetrics(out, b, { addNodes = addSet })
+					local after = extractMetrics(out, b, buildPassiveCtx(nil, addSet))
 					if not isHardConstraintBroken(baseMetrics, after, configuredSpectres) then
 						local delta = computeDelta(baseMetrics, after)
 						local gainScore = scoreMetricsDelta(delta, objective)
@@ -2858,7 +3116,7 @@ local function runAnalyzePassives(b, params)
 
 		local ok, out = pcall(calcFunc, { removeNodes = branch.removeSet, addNodes = addSet }, useFullDPS)
 		if not ok or not out then return end
-		local after = extractMetrics(out, b, { removeNodes = branch.removeSet, addNodes = addSet })
+		local after = extractMetrics(out, b, buildPassiveCtx(branch.removeSet, addSet))
 		if isHardConstraintBroken(baseMetrics, after, configuredSpectres) then return end
 
 		local delta = computeDelta(baseMetrics, after)
@@ -3232,20 +3490,29 @@ local function classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 end
 
 local function computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
-	local fireGap = isResistExemptInMetrics(baseMetrics, "fire")
-		and 0
-		or math.max(0, math.ceil(math.min(baseMetrics.fireRes, emptyMetrics.fireResMax) - emptyMetrics.fireRes))
-	local coldGap = isResistExemptInMetrics(baseMetrics, "cold")
-		and 0
-		or math.max(0, math.ceil(math.min(baseMetrics.coldRes, emptyMetrics.coldResMax) - emptyMetrics.coldRes))
-	local lightGap = isResistExemptInMetrics(baseMetrics, "lightning")
-		and 0
-		or math.max(0, math.ceil(math.min(baseMetrics.lightningRes, emptyMetrics.lightningResMax) - emptyMetrics.lightningRes))
+	local function eleGapFor(key, bRes, eRes, eMax)
+		if isResistExemptInMetrics(emptyMetrics, key) then
+			return 0
+		end
+		if isResistExemptInMetrics(baseMetrics, key) then
+			return math.max(0, math.ceil(eMax - eRes))
+		end
+		return math.max(0, math.ceil(math.min(bRes, eMax) - eRes))
+	end
+	local fireGap = eleGapFor("fire", baseMetrics.fireRes, emptyMetrics.fireRes, emptyMetrics.fireResMax)
+	local coldGap = eleGapFor("cold", baseMetrics.coldRes, emptyMetrics.coldRes, emptyMetrics.coldResMax)
+	local lightGap = eleGapFor("lightning", baseMetrics.lightningRes, emptyMetrics.lightningRes, emptyMetrics.lightningResMax)
 	local totalEleResGap = fireGap + coldGap + lightGap
 
 	local chaosResGap = 0
-	if not baseMetrics.chaosInoculation and not isResistExemptInMetrics(baseMetrics, "chaos") and baseMetrics.chaosRes >= 0 then
-		chaosResGap = math.max(0, math.ceil(math.min(baseMetrics.chaosRes, emptyMetrics.chaosResMax) - emptyMetrics.chaosRes))
+	if not baseMetrics.chaosInoculation and not isResistExemptInMetrics(emptyMetrics, "chaos") then
+		if isResistExemptInMetrics(baseMetrics, "chaos") then
+			if emptyMetrics.chaosRes < 0 then
+				chaosResGap = math.ceil(-emptyMetrics.chaosRes)
+			end
+		elseif baseMetrics.chaosRes >= 0 then
+			chaosResGap = math.max(0, math.ceil(math.min(baseMetrics.chaosRes, emptyMetrics.chaosResMax) - emptyMetrics.chaosRes))
+		end
 	end
 
 	local baseStrDef = math.max(0, math.ceil(baseMetrics.reqStr - baseMetrics.str))
@@ -3320,6 +3587,8 @@ local function runComputeSlotWeights(b, params)
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
+	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local results = {}
 
@@ -3337,8 +3606,13 @@ local function runComputeSlotWeights(b, params)
 		if itemType == "" and emptyItem and emptyItem.type then
 			itemType = emptyItem.type
 		end
+		local emptyCtx = { defenseMechanics = baseLightDM }
+		if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
+			emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
+		end
 		local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
-		local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b) or baseMetrics
+		local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b, emptyCtx) or baseMetrics
+		local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
 		local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
 		local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
 		local slotGap = computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
@@ -3348,7 +3622,7 @@ local function runComputeSlotWeights(b, params)
 		local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
 		local compItem = new("Item"):Item(compRaw)
 		local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
-		local compMetrics = (okComp and compOut) and extractMetrics(compOut, b) or emptyMetrics
+		local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
 		local compDelta = computeDelta(compMetrics, baseMetrics)
 		local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
 
@@ -3361,7 +3635,7 @@ local function runComputeSlotWeights(b, params)
 				local testItem = new("Item"):Item(testRaw)
 				local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
 				if okTest and testOut then
-					local testMetrics = extractMetrics(testOut, b)
+					local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
 					local gainOverComp = computeDelta(compMetrics, testMetrics)
 					local gainScore = scoreMetricsDelta(gainOverComp, objective)
 					if gainScore > 0.15 then
@@ -3534,6 +3808,8 @@ local function runScreenSlotUniques(b, params)
 
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
+	local currentSlotMayAffectDM = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0 and itemMayAffectDefenseExemption(currentItem)
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local _, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
 
@@ -3563,7 +3839,10 @@ local function runScreenSlotUniques(b, params)
 							evalCount = evalCount + 1
 							local okCalc, out = pcall(calcFunc, { repSlotName = slotName, repItem = newItem }, useFullDPS)
 							if okCalc and out then
-								local after = extractMetrics(out, b)
+								local candCtx = (currentSlotMayAffectDM or itemMayAffectDefenseExemption(newItem))
+									and { overrideForDefense = { repSlotName = slotName, repItem = newItem } }
+									or { defenseMechanics = baseLightDM }
+								local after = extractMetrics(out, b, candCtx)
 								-- Allow res/attr differences (player can adjust via craft/other gear),
 								-- but block CI/BM/EB-mana/limit breaks
 								local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true })
@@ -3632,6 +3911,8 @@ local function runEvaluateReferenceDiffBatch(b, params)
 	local objective = params.objective or "balanced"
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
+	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 
 	-- 1. Equipment & Flask slot candidates
@@ -3642,6 +3923,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		if not slot then
 			slotResults[#slotResults + 1] = { id = cand.id or idx, slotName = slotName, ok = false, error = "Unknown slot" }
 		else
+			local curItem = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
 			local okItem, newItem = pcall(function()
 				local it = new("Item"):Item(cand.rawText)
 				if not it or not it.base then error("Unrecognized item base") end
@@ -3658,12 +3940,17 @@ local function runEvaluateReferenceDiffBatch(b, params)
 						toggledFlask = true
 					end
 				end
-				local okCalc, out = pcall(calcFunc, { repSlotName = slotName, repItem = newItem }, useFullDPS)
+				local override = { repSlotName = slotName, repItem = newItem }
+				local okCalc, out = pcall(calcFunc, override, useFullDPS)
+				local afterDM = baseLightDM
+				if okCalc and out and ((hasBaseExempt and itemMayAffectDefenseExemption(curItem)) or itemMayAffectDefenseExemption(newItem)) then
+					afterDM = evalDefenseMechanicsForOverride(b, override) or baseLightDM
+				end
 				if toggledFlask then
 					slot.active = origActive
 				end
 				if okCalc and out then
-					local after = extractMetrics(out, b)
+					local after = extractMetrics(out, b, { defenseMechanics = afterDM })
 					local delta = computeDelta(baseMetrics, after)
 					slotResults[#slotResults + 1] = {
 						id = cand.id or idx,
@@ -3701,6 +3988,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		if not slot then
 			jewelResults[#jewelResults + 1] = { id = jCand.id or idx, slotName = targetSlotName or "", ok = false, error = "No available jewel socket" }
 		else
+			local curJewel = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
 			local okItem, newItem = pcall(function()
 				local it = new("Item"):Item(jCand.rawText)
 				if not it or not it.base then error("Unrecognized jewel base") end
@@ -3708,9 +3996,13 @@ local function runEvaluateReferenceDiffBatch(b, params)
 				return it
 			end)
 			if okItem and newItem then
-				local okCalc, out = pcall(calcFunc, { repSlotName = targetSlotName, repItem = newItem }, useFullDPS)
+				local override = { repSlotName = targetSlotName, repItem = newItem }
+				local okCalc, out = pcall(calcFunc, override, useFullDPS)
 				if okCalc and out then
-					local after = extractMetrics(out, b)
+					local jCtx = ((hasBaseExempt and itemMayAffectDefenseExemption(curJewel)) or itemMayAffectDefenseExemption(newItem))
+						and { overrideForDefense = override }
+						or { defenseMechanics = baseLightDM }
+					local after = extractMetrics(out, b, jCtx)
 					local delta = computeDelta(baseMetrics, after)
 					jewelResults[#jewelResults + 1] = {
 						id = jCand.id or idx,
@@ -3775,7 +4067,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 				pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, group)
 			end
 			if okCalc and out then
-				local after = extractMetrics(out, b)
+				local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 				local delta = computeDelta(baseMetrics, after)
 				mainSupportSwapResult = {
 					ok = true,
@@ -3828,7 +4120,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 			}
 			local okCalc, out = pcall(calcFunc, override, useFullDPS)
 			if okCalc and out then
-				local after = extractMetrics(out, b)
+				local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 				local delta = computeDelta(baseMetrics, after)
 				anointResult = {
 					ok = true,
@@ -3872,7 +4164,7 @@ local function runEvaluateReferenceDiffBatch(b, params)
 				local okCalc, out = pcall(calcFunc, {}, useFullDPS)
 				gem.level, gem.quality, gem.gemData, gem.gemId, gem.nameSpec = origLevel, origQuality, origGemData, origGemId, origNameSpec
 				if okCalc and out then
-					local after = extractMetrics(out, b)
+					local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 					local delta = computeDelta(baseMetrics, after)
 					gemUpgradeResults[#gemUpgradeResults + 1] = {
 						id = gCand.id or idx,
@@ -3981,8 +4273,25 @@ function handlers.evaluateCandidateItems(params)
 	end
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local slotName = params.slotName
+	local slotObj = slotName and b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
+	local currentItem = slotObj and slotObj.selItemId and slotObj.selItemId > 0 and b.itemsTab.items[slotObj.selItemId] or nil
+	local slotChangesExemption = false
+	if baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0 then
+		if itemMayAffectDefenseExemption(currentItem) then
+			slotChangesExemption = true
+		elseif currentItem and currentItem.baseName then
+			local probeEmpty = new("Item"):Item("Rarity: RARE\nAdvisor Probe\n" .. currentItem.baseName .. "\nItem Level: 84\nImplicits: 0\n")
+			if probeEmpty and probeEmpty.base then
+				local emptyDM = evalDefenseMechanicsForOverride(b, { repSlotName = slotName, repItem = probeEmpty })
+				if emptyDM and not exemptListEqual(baseLightDM.exemptResists, emptyDM.exemptResists) then
+					slotChangesExemption = true
+				end
+			end
+		end
+	end
 	local results = {}
 
 	for _, cand in ipairs(params.candidates or {}) do
@@ -3993,9 +4302,13 @@ function handlers.evaluateCandidateItems(params)
 			return it
 		end)
 		if okItem and newItem then
-			local okCalc, out = pcall(calcFunc, { repSlotName = slotName, repItem = newItem }, useFullDPS)
+			local override = { repSlotName = slotName, repItem = newItem }
+			local okCalc, out = pcall(calcFunc, override, useFullDPS)
 			if okCalc and out then
-				local after = extractMetrics(out, b)
+				local candCtx = (slotChangesExemption or itemMayAffectDefenseExemption(newItem))
+					and { overrideForDefense = override }
+					or { defenseMechanics = baseLightDM }
+				local after = extractMetrics(out, b, candCtx)
 				results[#results + 1] = {
 					id = cand.id,
 					ok = true,
