@@ -17,6 +17,7 @@ const planMessage = (plan) => plan.kind === 'single'
 export function registerChaosRecipeHandlers(service, window, shared = {}) {
   const interfaceDetection = shared.interfaceDetection
   const featureUsage = shared.featureUsage || null
+  const onboardingTelemetry = shared.onboardingTelemetry || null
   const control = service.control
   const recordChaosRecipeUsage = () => {
     try { featureUsage?.record?.({ featureId: 'chaos_recipe' }) } catch { /* ignore telemetry failure */ }
@@ -25,6 +26,9 @@ export function registerChaosRecipeHandlers(service, window, shared = {}) {
     try {
       return ok(await handler(...args))
     } catch (error) {
+      if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+        try { onboardingTelemetry?.recordError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
+      }
       if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
         await service.expireSession().catch(() => service.clear())
       }

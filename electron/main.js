@@ -112,6 +112,7 @@ async function startApplication() {
   const ipcHandles = registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services })
   services.dailyUsageService?.start()
   services.featureUsageService?.start()
+  services.onboardingTelemetryService?.start()
   services.presenceService?.start()
 
   if (process.env.POE_DEV_SERVER_READY_FILE) {

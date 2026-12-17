@@ -1,7 +1,7 @@
 import { ipcMain, dialog } from 'electron'
 import { localizedSearchExpression } from '../localization/searchExpression.js'
 
-export function registerLocalizationHandlers(service, getMainWindow, runtime = null) {
+export function registerLocalizationHandlers(service, getMainWindow, runtime = null, onboardingTelemetry = null) {
   const operations = { status: () => service.getStatus(), scan: value => service.scan(value), check: () => service.check(), download: () => service.download(), apply: value => service.apply(value), restore: value => service.restore(value),
     catalog: input => {
       if (!Array.isArray(input?.texts) || input.texts.length > 2000 || input.texts.some(text => typeof text !== 'string' || text.length > 8192)) throw new Error('词库查询格式无效')
@@ -18,7 +18,12 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
       const owner = getMainWindow()
       if (!owner || owner.isDestroyed() || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { success: false, error: { code: 'LOCALIZATION_OWNER_REQUIRED', message: '仅允许主窗口操作游戏汉化' } }
       try { service.requireInternational(); return { success: true, data: await operation(input) } }
-      catch (error) { return { success: false, error: { code: error.code || 'LOCALIZATION_FAILED', message: error.message } } }
+      catch (error) {
+        if (error?.code === 'LOCALIZATION_UNAVAILABLE') {
+          try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
+        }
+        return { success: false, error: { code: error.code || 'LOCALIZATION_FAILED', message: error.message } }
+      }
     })
   }
   ipcMain.handle('localization:pick-directory', async event => {

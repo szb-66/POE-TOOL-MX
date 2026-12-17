@@ -44,7 +44,13 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
   ipcMain.handle('stop-bag-stash', async () => controller.stopBagStashAutomation())
   ipcMain.handle('bag-speed-profile-get', async () => controller.getSpeedProfile())
   ipcMain.handle('bag-speed-profile-reset', async () => controller.resetSpeedProfile())
-  ipcMain.handle('capture-bag-template', async (_event, type) => controller.captureBagTemplate(window, shared, type))
+  ipcMain.handle('capture-bag-template', async (_event, type) => {
+    const result = await controller.captureBagTemplate(window, shared, type)
+    if (result?.success) {
+      try { shared?.onboardingTelemetry?.recordMilestone?.('onboarding_completed') } catch { /* ignore telemetry failure */ }
+    }
+    return result
+  })
 }
 
 export async function cleanupBagProcesses() {

@@ -99,7 +99,11 @@ import { FeedbackEventStreamClient } from '../modules/feedback/eventStream.js'
 import { FeedbackService } from '../modules/feedback/service.js'
 import { DailyUsageService } from '../modules/dailyUsage/service.js'
 import { FeatureUsageService } from '../modules/featureUsage/service.js'
+import { OnboardingTelemetryService } from '../modules/onboardingTelemetry/service.js'
 import { PresenceService } from '../modules/presence/service.js'
+import { detectAdministrator } from '../modules/system/diagnostics.js'
+import { resolveEffectiveGameLanguage } from '../../shared/gameLanguage.js'
+import { formatPrimaryDisplayPhysicalResolution } from '../../shared/onboardingTelemetryCatalog.js'
 import { LoadingFeedbackCoordinator } from '../modules/loadingFeedback/coordinator.js'
 import { LoadingFeedbackOverlayManager } from '../modules/loadingFeedback/overlay.js'
 import { MechanicFeedbackOverlayManager } from '../modules/combat/mechanicFeedbackOverlay.js'
@@ -192,6 +196,7 @@ export async function createServices({
     feedbackEventStream: null,
     dailyUsageService: null,
     featureUsageService: null,
+    onboardingTelemetryService: null,
     presenceService: null,
     loadingFeedback: null,
     loadingFeedbackOverlay: null,
@@ -250,6 +255,7 @@ export async function createServices({
       }
     },
     onElevationBlocked: payload => {
+      try { container.onboardingTelemetryService?.recordError?.('ELEVATION_BLOCKED') } catch { /* ignore telemetry failure */ }
       const mainWindow = getMainWindow()
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
       mainWindow.webContents.send('elevated-automation:blocked', {
@@ -267,6 +273,9 @@ export async function createServices({
     gameWindowRegistry: container.gameWindowTitles,
     getMainWindow,
     pythonPathProvider: () => pythonDetector.detectPythonPath(),
+    onGameNotFound: () => {
+      try { container.onboardingTelemetryService?.recordError?.('GAME_NOT_DETECTED') } catch { /* ignore telemetry failure */ }
+    },
     getFastForegroundContext: () => {
       const scope = shortcutManager.getScopeState?.() || {}
       const detectState = container.interfaceDetection?.getState?.() || {}
@@ -412,13 +421,32 @@ export async function createServices({
       userDataPath: app.getPath('userData'),
       getServerMode: () => serverMode.mode
     })
+    container.onboardingTelemetryService = new OnboardingTelemetryService({
+      config: FEEDBACK_CONFIG,
+      auth: feedbackAuth,
+      clientVersion: applicationVersion,
+      runtimeMode: 'packaged',
+      userDataPath: app.getPath('userData'),
+      envProvider: async () => ({
+        screen_resolution: formatPrimaryDisplayPhysicalResolution(screen, process.platform),
+        game_language: resolveEffectiveGameLanguage({
+          serverId: serverMode.mode,
+          localizationStatus: container.localization?.getStatus?.() || null
+        }),
+        is_admin: await detectAdministrator().catch(() => null),
+        display_mode: 'unknown'
+      })
+    })
     container.featureUsageService = new FeatureUsageService({
       config: FEEDBACK_CONFIG,
       auth: feedbackAuth,
       appVersion: applicationVersion,
       runtimeMode: 'packaged',
       userDataPath: app.getPath('userData'),
-      getServerMode: () => serverMode.mode
+      getServerMode: () => serverMode.mode,
+      onRecorded: ({ featureId }) => {
+        container.onboardingTelemetryService?.recordMilestone?.('first_feature_success', { featureKey: featureId })
+      }
     })
     container.presenceService = new PresenceService({
       config: FEEDBACK_CONFIG,
@@ -711,6 +739,9 @@ export async function createServices({
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
     analysisRules: container.analysisRules,
+    onTelemetryError: (code) => {
+      container.onboardingTelemetryService?.recordError?.(code)
+    },
     selectionHabits: priceCheckSelectionHabits,
     localizationProvider: () => container.localization.getPriceCheckEntries(),
     localizationRevisionProvider: () => container.localization.getPriceCheckRevision(),
@@ -770,7 +801,12 @@ export async function createServices({
       }
       if (!foregroundReady) {
         const activation = await container.windowActivation.activateGame({ source: 'price-check-capture' })
-        if (!activation.success) throw new Error(container.windowActivation.gameFailureMessage(activation.code))
+        if (!activation.success) {
+          throw Object.assign(
+            new Error(container.windowActivation.gameFailureMessage(activation.code)),
+            activation.code ? { code: activation.code } : {}
+          )
+        }
       }
       return capturePoeItemText({
         clipboard,
@@ -885,7 +921,8 @@ export async function createServices({
         }]
       }),
       withHidden: operation => container.sanctumControlOverlay.withHidden(() => container.sanctumOverlay.withHidden(operation)),
-      detection: container.interfaceDetection
+      detection: container.interfaceDetection,
+      onOcrFailed: () => container.onboardingTelemetryService?.recordError?.('OCR_FAILED')
     }), container.automationLock)
     container.sanctumService.calibrationEditor = new SanctumCalibrationEditor({
       service: container.sanctumService,

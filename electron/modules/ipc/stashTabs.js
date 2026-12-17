@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import { runStashTabSelector } from '../stashTabs/service.js'
 
-export function registerStashTabHandlers(python, window, fileWatcher) {
+export function registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry = null } = {}) {
   ipcMain.handle('stash-tabs-pick-root-region', async () => {
     try {
       const picked = await window.pickScreenRegion({
@@ -32,8 +32,13 @@ export function registerStashTabHandlers(python, window, fileWatcher) {
   ipcMain.handle('stash-tabs-preview', async (_event, config = {}) => {
     try {
       if (!config.rootRegion) return { success: false, error: '请先框选根目录仓库列表区域' }
-      return await runStashTabSelector({ python, fileWatcher, mode: 'preview', config })
+      const result = await runStashTabSelector({ python, fileWatcher, mode: 'preview', config })
+      if (result?.success === false) {
+        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+      }
+      return result
     } catch (error) {
+      try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
       return { success: false, error: error.message || String(error) }
     }
   })

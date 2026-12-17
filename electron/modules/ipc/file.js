@@ -16,7 +16,7 @@ import { evaluateAlterationPlan, matchAffixes, matchEldritchImplicits, matchSock
 import { attachParseRequestId } from '../watcher/fileWatcher.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 
-export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null) {
+export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting = null, localizationRuntime = null, analysisRules = null, onboardingTelemetry = null) {
   const { getMainWindow, getOverlayWindow } = window
   const runRule = (name, builtinFn) => (...args) => (
     analysisRules && typeof analysisRules.call === 'function'
@@ -255,6 +255,11 @@ export function registerFileHandlers(fileWatcher, itemParser, itemMatcher, windo
       
       sendItemResult(currentResult, config)
     } catch (error) {
+      if (error?.code === 'LOCALIZATION_UNAVAILABLE') {
+        try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
+      } else if (error?.code === 'LOCALIZATION_UNRESOLVED' || error?.code === 'LOCALIZATION_HEADER_UNRESOLVED') {
+        try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNRESOLVED') } catch { /* ignore telemetry failure */ }
+      }
       writeCurrentParseResult({
         error: error.message,
         ...(error.code ? { errorCode: error.code } : {})

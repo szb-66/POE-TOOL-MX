@@ -9,7 +9,7 @@
 
 import { ipcMain } from 'electron'
 
-export function registerShortcutHandlers(shortcut, window, { onTriggered = null } = {}) {
+export function registerShortcutHandlers(shortcut, window, { onTriggered = null, onboardingTelemetry = null } = {}) {
   const {
     registerConfiguredShortcut,
     unregisterConfiguredShortcut,
@@ -37,6 +37,9 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
     const key = callbackId || accelerator
     if (['itemContextMenu', 'mapTrackerKills'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
     const result = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
+    if (!result.success) {
+      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    }
     return { success: result.success, deferred: Boolean(result.deferred), error: result.error || '' }
   })
 
@@ -54,6 +57,9 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
       .map(([key, accelerator]) => ({ key, accelerator, callback: () => sendTriggered(key) }))
     const rollbackOnFailure = options?.rollbackOnFailure !== false
     const result = setConfiguredShortcuts(entries, { rollbackOnFailure })
+    if (!result.success) {
+      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    }
     return {
       ...getScopeState(),
       success: result.success,
@@ -66,6 +72,9 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
   // IPC: 切换“仅在游戏窗口前台生效”开关
   ipcMain.handle('shortcut-set-scope-enabled', (_event, enabled) => {
     const result = setScopeEnabled(enabled)
+    if (!result.success) {
+      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    }
     return { success: result.success, failed: result.failed, ...getScopeState() }
   })
 
@@ -95,6 +104,9 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null 
     toRestore.forEach((callback, accelerator) => {
       if (!registerGlobalShortcut(accelerator, callback)) failed.push(accelerator)
     })
+    if (failed.length > 0) {
+      try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+    }
     return { success: failed.length === 0, failed }
   })
 }

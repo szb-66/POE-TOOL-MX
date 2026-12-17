@@ -164,8 +164,11 @@ export const GENERAL_TOPICS = Object.freeze([
     keywords: ['POEDB', 'Grinding Gear Games', '腾讯', '数据来源'], blocks: [paragraph('做装、物品名称和美术快照包含来自 POEDB 与 Path of Exile 的公开数据。本项目由社区维护，与 Grinding Gear Games、腾讯或相关运营方无隶属关系。未验证的规则会明确禁用或标注为社区估计。')]
   },
   {
-    id: 'about-privacy', category: 'about', title: '隐私、许可与联系方式', summary: '本地数据、非商业声明和作者联系方式。',
-    keywords: ['隐私', 'GPL', '非商业', 'bilibili', 'QQ'], blocks: [paragraph('账号会话和配置仅保存在本机对应数据目录，诊断不会自动上传。本工具完全免费，仅供个人、非商业参考。项目使用 GPL-3.0-or-later 许可证。'), paragraph('作者信息：bilibili 这条鱼i；QQ 1123051973。')]
+    id: 'about-privacy', category: 'about', title: '隐私、许可与联系方式', summary: '本地数据、匿名统计范围、非商业声明和作者联系方式。',
+    keywords: ['隐私', '匿名统计', '统计', 'GPL', '非商业', 'bilibili', 'QQ'], blocks: [
+      paragraph('账号会话和配置仅保存在本机对应数据目录，诊断报告不会自动上传。正式版会基于随机匿名安装标识上报极简使用统计，用于改进上手体验与稳定性，包含：每日活跃与 25 项功能触发次数、在线心跳状态、新手上手里程碑（首次检测到游戏、完成引导配置、首次成功使用功能）、匿名错误枚举计数（汉化不可用/无法解析、热键注册失败、交易限流、区服错配、未检测到游戏、查价失败、OCR 失败、提权被拦截）以及基础运行环境参数（主显示器物理分辨率、游戏语言、是否管理员、游戏显示模式）；绝不采集物品文本、日志、本地路径、IP 或游戏账号信息。'),
+      paragraph('本工具完全免费，仅供个人、非商业参考。项目使用 GPL-3.0-or-later 许可证。作者信息：bilibili 这条鱼i；QQ 1123051973。')
+    ]
   }
 ])
 

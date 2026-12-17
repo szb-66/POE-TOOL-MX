@@ -26,6 +26,7 @@ import { validateStashTabSelection } from '../../shared/stashTabSelection.js'
 import { usePuzzleStore } from '../stores/puzzle.js'
 import { reportDiagnosticFailure, reportDiagnosticRecovery } from './diagnostics.js'
 import { recordFeatureUsage } from './featureUsage.js'
+import { recordOnboardingCompleted } from './onboardingTelemetry.js'
 import { getActiveMapRollingConfig } from './mapPresetMigration.js'
 import { isEmergencyCancellation } from './emergencyStopResult.js'
 import { validateMapRecovery } from './craftingRecovery.js'
@@ -776,5 +777,6 @@ export async function commitGlobalShortcut(key, value) {
     }
     throw error
   }
+  recordOnboardingCompleted()
   return candidate[key]
 }

@@ -23,6 +23,10 @@ import {
 import { createStartupHealth } from '../system/health.js'
 import { exportDiagnosticsFile } from '../system/diagnosticExport.js'
 import { sanitizeStartupReport } from '../system/startupEvent.js'
+import {
+  formatPrimaryDisplayPhysicalResolution,
+  mapGameDpiDisplayMode
+} from '../../../shared/onboardingTelemetryCatalog.js'
 
 const HEALTH_OPERATIONS = {
   platform: 'platform_check', userData: 'user_data_check', administrator: 'administrator_check',
@@ -67,7 +71,8 @@ export function registerSystemHandlers(
     pythonLogBuffer = null,
     session = null,
     userDataPath = null,
-    featureUsage = null
+    featureUsage = null,
+    onboardingTelemetry = null
   } = options || {}
 
   const resolveUserDataPath = () => userDataPath || app.getPath('userData')
@@ -99,6 +104,9 @@ export function registerSystemHandlers(
     ])
     if (signature === lastMismatchSignature) return
     lastMismatchSignature = signature
+    if (mismatch.mismatch) {
+      try { onboardingTelemetry?.recordError?.('SERVER_MISMATCH') } catch { /* ignore telemetry failure */ }
+    }
     const mainWindow = getMainWindow?.()
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('game-server-mismatch-changed', mismatch)
@@ -114,15 +122,32 @@ export function registerSystemHandlers(
       currentServerId: effectiveServer?.id || effectiveServer?.mode || ''
     })
     if (result?.serverMismatch) emitServerMismatch(result.serverMismatch)
+    if (result?.found || result?.serverMismatch?.detectedServerId) {
+      try { onboardingTelemetry?.recordMilestone?.('game_detected') } catch { /* ignore telemetry failure */ }
+    }
+    if (result?.found) {
+      try {
+        onboardingTelemetry?.updateEnv?.({
+          display_mode: mapGameDpiDisplayMode(result.displayMode)
+        })
+      } catch { /* ignore telemetry failure */ }
+    }
     return { ...result, primaryScaleFactor }
   }, { cacheDurationMs: 15000 })
   const refreshGameDpi = (refreshOptions = {}) => {
     if (refreshOptions?.force) detectDpi.invalidate()
     return detectDpi()
   }
-  screen.on?.('display-metrics-changed', () => detectDpi.invalidate())
-  screen.on?.('display-added', () => detectDpi.invalidate())
-  screen.on?.('display-removed', () => detectDpi.invalidate())
+  const handleDisplayChanged = () => {
+    detectDpi.invalidate()
+    try {
+      const resolution = formatPrimaryDisplayPhysicalResolution(screen, process.platform)
+      if (resolution) onboardingTelemetry?.updateEnv?.({ screen_resolution: resolution })
+    } catch { /* ignore telemetry failure */ }
+  }
+  screen.on?.('display-metrics-changed', handleDisplayChanged)
+  screen.on?.('display-added', handleDisplayChanged)
+  screen.on?.('display-removed', handleDisplayChanged)
   const collectEnvironment = async () => {
     const displays = displaySnapshot()
     const [administrator, runtime, gameDpi] = await Promise.all([
@@ -300,6 +325,18 @@ export function registerSystemHandlers(
         serverMode: payload?.serverMode,
         count: payload?.count ?? 1
       })
+      return { recorded: Boolean(recorded) }
+    } catch {
+      return { recorded: false }
+    }
+  })
+  ipcMain.handle('system:record-onboarding-milestone', (_event, payload = {}) => {
+    try {
+      if (!onboardingTelemetry || typeof onboardingTelemetry.recordMilestone !== 'function') {
+        return { recorded: false }
+      }
+      if (payload?.event !== 'onboarding_completed') return { recorded: false }
+      const recorded = onboardingTelemetry.recordMilestone('onboarding_completed')
       return { recorded: Boolean(recorded) }
     } catch {
       return { recorded: false }

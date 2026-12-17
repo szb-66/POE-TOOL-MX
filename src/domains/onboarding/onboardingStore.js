@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { disableFeatureModule, enableFeatureModule } from '@/features/featureRuntime.js'
+import { recordOnboardingCompleted } from '@/utils/onboardingTelemetry.js'
 import {
   DEFAULT_PLAYSTYLE_PACK_IDS,
   ONBOARDING_STORAGE_VERSION,
@@ -159,6 +160,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
       skippedReason: 'completed',
       selectedPackIds: chosen
     }, storage)
+    recordOnboardingCompleted()
     visible.value = false
     manualOpen.value = false
     return {

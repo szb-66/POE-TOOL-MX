@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import { serializePobError } from '../pobExport/errors.js'
 
-export function registerPobExportHandlers(service, { featureUsage = null } = {}) {
+export function registerPobExportHandlers(service, { featureUsage = null, onboardingTelemetry = null } = {}) {
   for (const [channel, method] of [['pob-export-list-characters', 'listCharacters'], ['pob-export-build', 'exportBuild']]) {
     ipcMain.handle(channel, async (_event, input) => {
       try {
@@ -11,7 +11,12 @@ export function registerPobExportHandlers(service, { featureUsage = null } = {})
         }
         return { success: true, data }
       }
-      catch (error) { return { success: false, error: serializePobError(error) } }
+      catch (error) {
+        if (error?.code === 'RATE_LIMITED') {
+          try { onboardingTelemetry?.recordError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
+        }
+        return { success: false, error: serializePobError(error) }
+      }
     })
   }
 }

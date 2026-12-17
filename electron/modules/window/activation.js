@@ -339,7 +339,8 @@ export class WindowActivationService {
     execFileImpl = execFile,
     activateWindowsGame = activateWindowsGameWindow,
     restoreMainWindow = restoreWindowToForeground,
-    restoreWindowsMain = restoreWindowsNativeWindowFocus
+    restoreWindowsMain = restoreWindowsNativeWindowFocus,
+    onGameNotFound = null
   } = {}) {
     this.gameWindowRegistry = gameWindowRegistry
     this.getMainWindow = getMainWindow
@@ -350,6 +351,7 @@ export class WindowActivationService {
     this.activateWindowsGame = activateWindowsGame
     this.restoreMainWindow = restoreMainWindow
     this.restoreWindowsMain = restoreWindowsMain
+    this.onGameNotFound = typeof onGameNotFound === 'function' ? onGameNotFound : null
   }
 
   // Outputs: Windows 返回受控成败码与可选目标摘要；非 Windows 返回安全跳过。
@@ -380,6 +382,9 @@ export class WindowActivationService {
       execFileImpl: this.execFileImpl
     })
     const response = { success: Boolean(result?.success), code: result?.code || WINDOW_ACTIVATION_CODES.ACTIVATION_ERROR }
+    if (!response.success && response.code === WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND) {
+      try { this.onGameNotFound?.({ source }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
+    }
     const target = limitedTarget(result?.target)
     if (target) response.target = target
     return response

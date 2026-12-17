@@ -22,6 +22,7 @@ import { registerAnalysisRulesHandlers } from '../modules/ipc/analysisRules.js'
 import { createEmergencyStopCoordinator } from '../modules/ipc/emergencyStop.js'
 import { startForegroundWatcher } from '../modules/system/foregroundWatcher.js'
 import { registerUniqueItemImageProtocol } from '../modules/priceCheck/uniqueItemSnapshot.js'
+import { resolveEffectiveGameLanguage } from '../../shared/gameLanguage.js'
 
 const bootstrapDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -39,7 +40,7 @@ function resolveForegroundWatcherScriptPath(app) {
 export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) {
   const { serverMode, startupLog, startupDiagnostics, exitDiagnostics } = lifecycle
 
-  registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime)
+  registerLocalizationHandlers(services.localization, getMainWindow, services.localizationRuntime, services.onboardingTelemetryService)
   registerMarketLocalizationHandlers(services.marketLocalization, getMainWindow, ipcMain)
   if (services.analysisRules) registerAnalysisRulesHandlers(services.analysisRules, { ipcMain, BrowserWindow })
 
@@ -53,7 +54,17 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     mapTracker: services.mapTrackerService,
     sanctum: services.sanctumService
   })
+  const syncOnboardingGameLanguage = () => {
+    try {
+      const gameLanguage = resolveEffectiveGameLanguage({
+        serverId: serverMode.mode,
+        localizationStatus: services.localization?.getStatus?.() || null
+      })
+      services.onboardingTelemetryService?.updateEnv?.({ game_language: gameLanguage })
+    } catch { /* ignore telemetry failure */ }
+  }
   const synchronizeLocalization = () => {
+    syncOnboardingGameLanguage()
     if (localizationRevision === services.localization.getActiveRevision()) return
     localizationRevision = services.localization.getActiveRevision()
     services.priceCheckService.clear()
@@ -71,6 +82,11 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     }
   }
   services.localization.on('state', synchronizeLocalization)
+  services.clientEventsService?.onSnapshot?.((snapshot) => {
+    if (snapshot?.gameState === 'in-game') {
+      try { services.onboardingTelemetryService?.recordMilestone?.('game_detected') } catch { /* ignore telemetry failure */ }
+    }
+  })
 
   return registerIpcHandlers({
     server: serverMode.server,
@@ -132,6 +148,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     applicationUpdate: services.applicationUpdate,
     feedback: services.feedbackService,
     featureUsage: services.featureUsageService,
+    onboardingTelemetry: services.onboardingTelemetryService,
     failureEvidence: services.puzzleFailureEvidence,
     windowActivation: services.windowActivation,
     windowClose: services.applicationTray,
@@ -192,6 +209,9 @@ export function schedulePostWindowServices({
         services.mechanicFeedbackOverlay?.setGameForeground?.(game)
         services.syncLoadingFeedbackForeground()
         const normalizedTitle = String(title || '').toLocaleLowerCase()
+        if (game || normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
+          try { services.onboardingTelemetryService?.recordMilestone?.('game_detected') } catch { /* ignore telemetry failure */ }
+        }
         if (normalizedTitle.includes('流放之路') || normalizedTitle.includes('path of exile')) {
           const now = Date.now()
           if (now - lastMismatchProbeAt >= 2000) {
@@ -206,6 +226,7 @@ export function schedulePostWindowServices({
           })
         }
         if (!result.success) {
+          try { services.onboardingTelemetryService?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
           void services.diagnosticEvents?.record({
             area: 'shortcuts',
             operation: 'shortcut_scope',

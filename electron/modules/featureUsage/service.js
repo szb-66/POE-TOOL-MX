@@ -163,13 +163,15 @@ export class FeatureUsageService {
     maxBatchSize = DEFAULT_MAX_BATCH_SIZE,
     retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
     retryMaxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS,
-    retentionDays = DEFAULT_RETENTION_DAYS
+    retentionDays = DEFAULT_RETENTION_DAYS,
+    onRecorded = null
   }) {
     this.config = config
     this.auth = auth
     this.appVersion = String(appVersion || '')
     this.runtimeMode = runtimeMode
     this.getServerMode = typeof getServerMode === 'function' ? getServerMode : () => 'cn'
+    this.onRecorded = typeof onRecorded === 'function' ? onRecorded : null
     this.stateStore = stateStore
     this.fetch = fetchImpl
     this.now = now
@@ -300,6 +302,11 @@ export class FeatureUsageService {
     this.stateDirty = true
     this.schedulePersist()
     if (this.started) this.scheduleDebounceFlush()
+    try {
+      this.onRecorded?.({ featureId, serverMode: resolvedServerMode, count: increment })
+    } catch {
+      // 联动回调失败不影响功能使用统计主流程
+    }
     return true
   }
 

@@ -3,13 +3,16 @@ import { CHAOS_ERROR_CODES, serializeChaosError } from '../chaosRecipe/errors.js
 
 const ok = (data = {}) => ({ success: true, data })
 
-export function registerStashValuationHandlers(service, { getMainWindow, featureUsage = null } = {}) {
+export function registerStashValuationHandlers(service, { getMainWindow, featureUsage = null, onboardingTelemetry = null } = {}) {
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))
     } catch (error) {
       if (error?.name === 'AbortError') {
         return { success: false, error: { code: 'SCAN_CANCELLED', message: error.message || '已取消扫描', details: {} } }
+      }
+      if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+        try { onboardingTelemetry?.recordError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
       }
       if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
         await service.auth?.expire?.().catch(() => {})

@@ -1,8 +1,14 @@
 import { ipcMain } from 'electron'
 
-export function registerPuzzleHandlers(service, { featureUsage = null } = {}) {
+export function registerPuzzleHandlers(service, { featureUsage = null, onboardingTelemetry = null } = {}) {
   const recordLegacyLeagueUsage = (result) => {
-    if (result?.success === false) return result
+    if (result?.success === false) {
+      const code = String(result?.error?.code || '')
+      if (code === 'BORDER_PROBE_FAILED' || /OCR/i.test(code)) {
+        try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
+      }
+      return result
+    }
     try { featureUsage?.record?.({ featureId: 'legacy_league' }) } catch { /* ignore telemetry failure */ }
     return result
   }

@@ -109,6 +109,7 @@ export function createApplicationLifecycle({
       () => services?.marketLocalization?.shutdown(),
       () => services?.dailyUsageService?.stop(),
       () => services?.featureUsageService?.stop(),
+      () => services?.onboardingTelemetryService?.stop(),
       () => services?.presenceService?.stop(),
       () => services?.applicationTray?.dispose(),
       () => services?.chaosRecipeService?.automation?.cleanup(),

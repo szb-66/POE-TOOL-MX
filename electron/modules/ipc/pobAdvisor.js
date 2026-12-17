@@ -1,7 +1,7 @@
 import { ipcMain, shell } from 'electron'
 import { serializeAdvisorError } from '../pobAdvisor/runtime.js'
 
-export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null } = {}) {
+export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null, onboardingTelemetry = null } = {}) {
   const operations = {
     status: () => service.getStatus(),
     analyze: input => service.analyze(input),
@@ -39,6 +39,9 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
         }
         return { success: true, data }
       } catch (error) {
+        if (error?.code === 'RATE_LIMITED' || error?.code === 'TRADE_RATE_LIMITED') {
+          try { onboardingTelemetry?.recordError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
+        }
         return { success: false, error: serializeAdvisorError(error) }
       }
     })

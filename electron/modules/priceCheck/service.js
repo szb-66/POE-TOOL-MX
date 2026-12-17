@@ -231,11 +231,13 @@ export class PriceCheckService {
     selectionHabits = null,
     analysisRules = null,
     now = () => Date.now(),
-    distributionWait = waitForDistributionBatch
+    distributionWait = waitForDistributionBatch,
+    onTelemetryError = null
   }) {
     this.auth = auth
     this.client = client
     this.analysisRules = analysisRules
+    this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
     this.baseCatalog = catalog
     this.catalog = this.buildEffectiveCatalog(catalog)
     this.catalogStatus = catalogStatus
@@ -384,7 +386,28 @@ export class PriceCheckService {
         if (entry?.id) error.priceCheckErrorEntryId = entry.id
       }
     } catch { /* 冻结的错误对象不影响记录 */ }
+    this.reportFailureTelemetry(stage, error)
     return entry
+  }
+
+  reportFailureTelemetry(stage, error) {
+    if (!this.onTelemetryError || !error || error?.name === 'AbortError') return
+    if (stage === 'stat-match' || stage === 'localization-partial') return
+    const code = String(error?.code || '')
+    if (code === 'PRICE_CHECK_DISABLED' || code === 'CANCELED') return
+    // 已由窗口激活或提权代理记入 GAME_NOT_DETECTED / ELEVATION_BLOCKED，避免重复计入查价失败
+    if (code === 'game-not-found' || code === 'elevation-blocked' || code === 'ELEVATION_BLOCKED_BY_AV') return
+    try {
+      if (code === 'LOCALIZATION_UNAVAILABLE') {
+        this.onTelemetryError('LOCALIZATION_UNAVAILABLE')
+      } else if (code === 'LOCALIZATION_UNRESOLVED' || code === 'LOCALIZATION_HEADER_UNRESOLVED') {
+        this.onTelemetryError('LOCALIZATION_UNRESOLVED')
+      } else if (code === CHAOS_ERROR_CODES.RATE_LIMITED) {
+        this.onTelemetryError('RATE_LIMITED')
+      } else {
+        this.onTelemetryError('PRICE_CHECK_FAILED')
+      }
+    } catch { /* 匿名错误统计不影响查价主流程 */ }
   }
 
   getErrorLog() {
@@ -1427,6 +1450,7 @@ export class PriceCheckService {
             })
             throw error
           }
+          try { this.onTelemetryError?.('RATE_LIMITED') } catch { /* ignore telemetry failure */ }
           this.refreshLatestResult(latest)
           latest.rateLimit = errorSnapshot(error, CHAOS_ERROR_CODES.RATE_LIMITED)
           latest.updatedAt = new Date().toISOString()

@@ -165,8 +165,9 @@ export function parseSanctumRoomTexts(texts, catalog, currencyIcons = [], ocr = 
 }
 
 export class SanctumLiveDriver {
-  constructor({ catalog, withHidden, captureWindows = () => [], makeClient = options => new SanctumNativeClient(options), wait = delay, detection = null, clientEvents = null, windowActivation = null, recognitionWorkers = 2, ocrThreads = 2 }) {
+  constructor({ catalog, withHidden, captureWindows = () => [], makeClient = options => new SanctumNativeClient(options), wait = delay, detection = null, clientEvents = null, windowActivation = null, recognitionWorkers = 2, ocrThreads = 2, onOcrFailed = null }) {
     Object.assign(this, { catalog, withHidden, makeClient, wait, detection, clientEvents, windowActivation })
+    this.onOcrFailed = typeof onOcrFailed === 'function' ? onOcrFailed : null
     this.recognitionWorkers = recognitionWorkers; this.ocrThreads = ocrThreads
     this.listeners = new Set(); this.client = null; this.latest = null; this.profile = null
     this.captureWindows = captureWindows
@@ -507,6 +508,7 @@ export class SanctumLiveDriver {
             signal.throwIfAborted(); this.assertLog()
             if (isSafetyError(error)) throw error
             target.stage=postprocessed?'ocr-failed':'postprocess-failed'; target.reason=isStepTimeout(error)?postprocessed?'效果文字识别超时':'效果图片处理超时':error.message
+            if (postprocessed) { try { this.onOcrFailed?.() } catch { /* ignore telemetry failure */ } }
             processed++; reportEffect(targetId,target.reason,error.code)
           })
           const tracked = job.finally(()=>onTaskProgress({kind:'analyzed',targetId,failed:target.stage !== 'matched'}))
@@ -870,6 +872,7 @@ export class SanctumLiveDriver {
       frozenData?.releaseQueued?.(); if (frozenData) frozenData.png = undefined
       signal.throwIfAborted(); this.assertLog()
       const postFailed = Boolean(data.frozenFrame && !frozenData)
+      if (!postFailed) { try { this.onOcrFailed?.() } catch { /* ignore telemetry failure */ } }
       textPatch = {detailsStatus:'failed',rawText:'',readStages:{...(postFailed ? {locate:isStepTimeout(error)?'timeout':'failed'} : {}),ocr:postFailed?'skipped':isStepTimeout(error)?'timeout':'failed',parse:'failed'},
         captureMetrics:frozenData?.captureMetrics || data.captureMetrics,
         failureReason:postFailed ? isStepTimeout(error)?'图片处理超时':'图片处理失败' : isStepTimeout(error)?'文字识别超时':'截图文字识别失败',

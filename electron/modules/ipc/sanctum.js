@@ -10,7 +10,12 @@ const SANCTUM_USAGE_ACTIONS = new Set([
   'setMarks'
 ])
 
-export function registerSanctumHandlers(service, { getMainWindow, emergencyStop, featureUsage = null }) {
+const SANCTUM_CALIBRATION_MILESTONE_ACTIONS = new Set([
+  'captureCalibration',
+  'saveCalibrationCollection'
+])
+
+export function registerSanctumHandlers(service, { getMainWindow, emergencyStop, featureUsage = null, onboardingTelemetry = null }) {
   const send = state => {
     const window = getMainWindow()
     if (window && !window.isDestroyed()) window.webContents.send('sanctum:state', state)
@@ -63,6 +68,9 @@ export function registerSanctumHandlers(service, { getMainWindow, emergencyStop,
       const data = name === 'moveControlOverlay' ? service.controlOverlay?.move(event.sender, args[0]) : await handler(...args)
       if (SANCTUM_USAGE_ACTIONS.has(name)) {
         try { featureUsage?.record?.({ featureId: 'sanctum_helper' }) } catch { /* ignore telemetry failure */ }
+      }
+      if (SANCTUM_CALIBRATION_MILESTONE_ACTIONS.has(name)) {
+        try { onboardingTelemetry?.recordMilestone?.('onboarding_completed') } catch { /* ignore telemetry failure */ }
       }
       return { success: true, data }
     }
