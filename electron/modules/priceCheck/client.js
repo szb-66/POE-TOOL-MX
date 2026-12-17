@@ -5,6 +5,19 @@ import { encodeTradeQueryId } from './queryId.js'
 const ORIGIN = 'https://poe.game.qq.com'
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
 const CACHE_TTL_MS = 15_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+
+function combineRequestSignal(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Number(timeoutMs)
+    : DEFAULT_REQUEST_TIMEOUT_MS
+  const timeoutSignal = AbortSignal.timeout(effectiveTimeout)
+  if (!signal) return timeoutSignal
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([signal, timeoutSignal])
+  }
+  return signal
+}
 
 function retryAfterDetails(headers, now) {
   const raw = String(headers?.get?.('retry-after') || '').trim()
@@ -129,11 +142,14 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
 }
 
 export class PoeCnTradeClient {
-  constructor({ session, now = () => Date.now(), server = getServer() }) {
+  constructor({ session, now = () => Date.now(), server = getServer(), requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS }) {
     this.server = server
     this.origin = server.origin
     this.session = session
     this.now = now
+    this.requestTimeoutMs = Number.isFinite(Number(requestTimeoutMs)) && Number(requestTimeoutMs) > 0
+      ? Number(requestTimeoutMs)
+      : DEFAULT_REQUEST_TIMEOUT_MS
     this.cache = new Map()
     this.blockedUntil = new Map()
     this.rateLimitState = new Map()
@@ -230,7 +246,7 @@ export class PoeCnTradeClient {
       response = await this.session.fetch(`${this.origin}${path}`, {
         method,
         cache: 'no-store',
-        signal: signal || AbortSignal.timeout(15000),
+        signal: combineRequestSignal(signal, this.requestTimeoutMs),
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
@@ -242,6 +258,9 @@ export class PoeCnTradeClient {
       })
     } catch (error) {
       if (error?.name === 'AbortError') throw error
+      if (error?.name === 'TimeoutError') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `连接${this.server.label}交易接口超时，请稍后重试`)
+      }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${this.server.label}交易接口：${error.message}`)
     }
     const now = this.now()

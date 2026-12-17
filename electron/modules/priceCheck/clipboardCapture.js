@@ -88,6 +88,7 @@ export class WindowsClipboardInputHelper {
         }
         this.rejectAll(reason instanceof Error ? reason : new Error('复制助手进程已退出'))
       }
+      child.stdin?.on?.('error', onStop)
       child.once('error', onStop)
       child.once('close', () => onStop())
       child.unref?.()

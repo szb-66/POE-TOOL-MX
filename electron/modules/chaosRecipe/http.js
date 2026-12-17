@@ -2,6 +2,19 @@ import { getServer, SERVERS } from '../../../shared/serverMode.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from './errors.js'
 
 const LOGIN_HTML_PATTERN = /<title>流放之路<\/title>|需要登录|\/login\?redir=|<title>[^<]*(?:log in|sign in)[^<]*<\/title>/i
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+
+function combineRequestSignal(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Number(timeoutMs)
+    : DEFAULT_REQUEST_TIMEOUT_MS
+  const timeoutSignal = AbortSignal.timeout(effectiveTimeout)
+  if (!signal) return timeoutSignal
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([signal, timeoutSignal])
+  }
+  return signal
+}
 
 function retryAfterSeconds(headers) {
   const raw = headers?.get?.('retry-after')
@@ -11,7 +24,7 @@ function retryAfterSeconds(headers) {
   return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : 60
 }
 
-export async function requestPoeCnJson(session, url, { signal, headers = {}, method = 'GET', body } = {}) {
+export async function requestPoeCnJson(session, url, { signal, headers = {}, method = 'GET', body, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
   const origin = new URL(url).origin
   const matchedServer = Object.values(SERVERS).find(server => server.origin === origin)
   const serverLabel = matchedServer?.label || '官网'
@@ -32,10 +45,14 @@ export async function requestPoeCnJson(session, url, { signal, headers = {}, met
       method,
       ...(body === undefined ? {} : { body }),
       cache: 'no-store',
-      signal: signal || AbortSignal.timeout(15000),
+      signal: combineRequestSignal(signal, timeoutMs),
       headers: defaultHeaders
     })
   } catch (error) {
+    if (error?.name === 'AbortError' && signal?.aborted) throw error
+    if (error?.name === 'TimeoutError') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `连接${serverLabel}网站超时，请稍后重试`)
+    }
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${serverLabel}网站：${error.message}`)
   }
 

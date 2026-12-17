@@ -95,7 +95,9 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
     const toRestore = suspendedShortcuts
     suspendedShortcuts = null
     const scope = getScopeState?.() || {}
-    const shouldRegisterNow = !scope.scopeEnabled || !scope.scopeAvailable || scope.gameForeground
+    const scopeEnabled = scope.enabled ?? scope.scopeEnabled
+    const scopeAvailable = scope.available ?? scope.scopeAvailable
+    const shouldRegisterNow = !scopeEnabled || !scopeAvailable || scope.gameForeground
     if (!shouldRegisterNow) {
       // 门禁开启且游戏未在前台时，绝不绕过前台门禁强行恢复全局注册
       return { success: true, failed: [], deferred: [...toRestore.keys()] }

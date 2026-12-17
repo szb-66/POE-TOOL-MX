@@ -13,6 +13,7 @@ import {
   dialog,
   globalShortcut,
   nativeImage,
+  powerMonitor,
   protocol,
   net,
   screen,
@@ -129,7 +130,7 @@ async function startApplication() {
   }
 
   lifecycle.createApplicationWindow()
-  schedulePostWindowServices({ app, BrowserWindow, protocol, net, lifecycle, services, ipcHandles })
+  schedulePostWindowServices({ app, BrowserWindow, powerMonitor, protocol, net, lifecycle, services, ipcHandles })
   lifecycle.registerAppLifecycleHooks()
 }
 

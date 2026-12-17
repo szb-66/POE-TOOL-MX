@@ -144,6 +144,7 @@ export function createApplicationLifecycle({
       },
       cleanupBagProcesses,
       () => services?.foregroundWatcher?.stop(),
+      () => services?.systemRecovery?.dispose?.(),
       () => services?.loadingFeedback?.close(),
       pythonManager.cleanup,
       () => services?.elevatedAutomation?.shutdown(),

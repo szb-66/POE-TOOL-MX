@@ -1223,6 +1223,10 @@ export class PriceCheckService {
     return { destroyed: true }
   }
 
+  invalidateParkedOverlay() {
+    return Boolean(this.overlay?.invalidateParkedWindow?.())
+  }
+
   currentQuerySource() {
     this.assertEnabled()
     this.syncLocalizationRevision()

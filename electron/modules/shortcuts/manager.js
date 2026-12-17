@@ -219,6 +219,18 @@ export function setScopeAvailable(available) {
   return { success: failed.length === 0, failed }
 }
 
+/**
+ * 强制注销并重新注册当前作用域下所有应激活的快捷键（用于系统休眠唤醒/锁屏解锁后恢复 OS 热键钩子）。
+ */
+export function reregisterActive() {
+  registeredShortcuts.forEach((_callback, accelerator) => {
+    try { globalShortcut.unregister(accelerator) } catch { /* 忽略已失效句柄注销异常 */ }
+  })
+  registeredShortcuts.clear()
+  const failed = applyScope()
+  return { success: failed.length === 0, failed }
+}
+
 export function getScopeState() {
   return {
     enabled: scopeEnabled,

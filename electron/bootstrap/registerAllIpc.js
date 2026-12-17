@@ -160,9 +160,84 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
   })
 }
 
+export function installSystemRecoveryHooks({
+  app = null,
+  powerMonitor = null,
+  shortcuts = shortcutManager,
+  services = null,
+  getMainWindow: resolveMainWindow = getMainWindow,
+  isShuttingDown = () => false,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+  reregisterDelayMs = 600
+} = {}) {
+  let resumeTimer = null
+
+  const runPowerRecovery = () => {
+    resumeTimer = null
+    if (isShuttingDown()) return
+    try {
+      services?.priceCheckService?.invalidateParkedOverlay?.()
+    } catch { /* 清理停泊浮窗失败不阻断快捷键恢复 */ }
+    const result = shortcuts?.reregisterActive?.() || { success: true, failed: [] }
+    const mainWindow = resolveMainWindow?.()
+    if (mainWindow && !mainWindow.isDestroyed?.()) {
+      mainWindow.webContents?.send?.('shortcut-scope-changed', {
+        ...(shortcuts?.getScopeState?.() || {})
+      })
+    }
+    if (!result.success) {
+      try { services?.onboardingTelemetryService?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      void services?.diagnosticEvents?.record?.({
+        area: 'shortcuts',
+        operation: 'shortcut_scope',
+        outcome: 'failed',
+        reasonCode: 'shortcut_registration_failed',
+        metadata: { failed: result.failed }
+      })
+    }
+  }
+
+  const handlePowerResume = () => {
+    if (isShuttingDown()) return
+    if (resumeTimer) clearTimer(resumeTimer)
+    if (reregisterDelayMs > 0) {
+      resumeTimer = setTimer(runPowerRecovery, reregisterDelayMs)
+      resumeTimer?.unref?.()
+    } else {
+      runPowerRecovery()
+    }
+  }
+
+  const handleChildProcessGone = (_event, details = {}) => {
+    if (isShuttingDown()) return
+    if (String(details?.type || '').toLowerCase() !== 'gpu') return
+    try {
+      services?.priceCheckService?.invalidateParkedOverlay?.()
+    } catch { /* GPU 重启后清理停泊浮窗失败不影响主进程 */ }
+  }
+
+  powerMonitor?.on?.('resume', handlePowerResume)
+  powerMonitor?.on?.('unlock-screen', handlePowerResume)
+  app?.on?.('child-process-gone', handleChildProcessGone)
+
+  return {
+    dispose() {
+      if (resumeTimer) {
+        clearTimer(resumeTimer)
+        resumeTimer = null
+      }
+      powerMonitor?.removeListener?.('resume', handlePowerResume)
+      powerMonitor?.removeListener?.('unlock-screen', handlePowerResume)
+      app?.removeListener?.('child-process-gone', handleChildProcessGone)
+    }
+  }
+}
+
 export function schedulePostWindowServices({
   app,
   BrowserWindow,
+  powerMonitor = null,
   protocol,
   net,
   lifecycle,
@@ -261,6 +336,15 @@ export function schedulePostWindowServices({
         })
       }
     })
+  })
+
+  services.systemRecovery = installSystemRecoveryHooks({
+    app,
+    powerMonitor,
+    shortcuts: shortcutManager,
+    services,
+    getMainWindow,
+    isShuttingDown
   })
 
   // 等待窗口加载完成后再通知渲染进程初始化快捷键，避免渲染端尚未准备好

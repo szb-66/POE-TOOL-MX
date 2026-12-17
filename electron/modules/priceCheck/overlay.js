@@ -24,6 +24,15 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const CURSOR_POLL_MS = 80
 const CURSOR_LEAVE_DELAY_MS = 160
 const NATIVE_PRIME_DELAY_MS = 16
+const RENDER_HANDSHAKE_TIMEOUT_MS = 1500
+
+function safeSetTimeout(callback, delayMs) {
+  return typeof setTimeout === 'function' ? setTimeout(callback, delayMs) : null
+}
+
+function safeClearTimeout(timer) {
+  if (timer && typeof clearTimeout === 'function') clearTimeout(timer)
+}
 
 function lockPriceCheckOverlayHeight(window, area) {
   const width = Math.max(1, Math.round(area.width))
@@ -34,16 +43,29 @@ function lockPriceCheckOverlayHeight(window, area) {
 }
 
 export class PriceCheckOverlayManager {
-  constructor({ sizeController = null, restoreGameFocus = async () => false, focusSession = null, onClose = null, commandLine = null } = {}) {
+  constructor({
+    sizeController = null,
+    restoreGameFocus = async () => false,
+    focusSession = null,
+    onClose = null,
+    commandLine = null,
+    renderTimeoutMs = RENDER_HANDSHAKE_TIMEOUT_MS
+  } = {}) {
     this.window = null
     this.snapshot = null
     this.onClose = typeof onClose === 'function' ? onClose : null
     this.commandLine = commandLine
+    this.renderTimeoutMs = Number.isFinite(Number(renderTimeoutMs)) && Number(renderTimeoutMs) > 0
+      ? Number(renderTimeoutMs)
+      : RENDER_HANDSHAKE_TIMEOUT_MS
     this.ignoreNextBlur = false
     this.cursorMonitor = null
     this.cursorAnchor = null
     this.cursorEnteredWindow = false
     this.cursorOutsideSince = 0
+    this.renderWatchdog = null
+    this.renderRecoveryAttempts = 0
+    this.recoveringRender = false
     this.ready = false
     this.contentRendered = false
     this.loadingRendered = false
@@ -59,6 +81,45 @@ export class PriceCheckOverlayManager {
       load: loadPriceCheckOverlaySize,
       save: savePriceCheckOverlaySize
     })
+  }
+
+  clearRenderWatchdog() {
+    safeClearTimeout(this.renderWatchdog)
+    this.renderWatchdog = null
+  }
+
+  isWindowHealthy(window = this.window) {
+    if (!window || window.isDestroyed?.()) return false
+    const contents = window.webContents
+    if (!contents || contents.isDestroyed?.() || contents.isCrashed?.()) return false
+    return true
+  }
+
+  resetWindow(targetWindow = this.window, { clearSnapshot = false } = {}) {
+    if (!targetWindow || this.window !== targetWindow) return false
+    const presentation = this.presentation
+    this.clearRenderWatchdog()
+    this.stopCursorMonitor()
+    this.statePublisher.dispose()
+    this.window = null
+    this.presentation = null
+    this.ready = false
+    this.contentRendered = false
+    this.loadingRendered = false
+    this.rendererMounted = false
+    this.pendingShowCursor = null
+    if (clearSnapshot) this.snapshot = null
+    try {
+      if (presentation) presentation.destroy()
+      else if (!targetWindow.isDestroyed?.()) targetWindow.destroy?.()
+    } catch { /* 旧窗口可能已销毁，忽略清理异常 */ }
+    return true
+  }
+
+  invalidateParkedWindow() {
+    if (!this.window) return false
+    if (this.presentation?.isInteractive() || this.pendingShowCursor) return false
+    return this.resetWindow(this.window, { clearSnapshot: true })
   }
 
   stopCursorMonitor() {
@@ -103,6 +164,9 @@ export class PriceCheckOverlayManager {
   }
 
   ensureWindow(cursor, area) {
+    if (this.window && !this.isWindowHealthy(this.window)) {
+      this.resetWindow(this.window, { clearSnapshot: false })
+    }
     if (this.window && !this.window.isDestroyed()) return false
     const { width, height } = this.sizeController.resolve(area)
     const bounds = getPriceCheckOverlayBounds(cursor, area, width)
@@ -140,14 +204,31 @@ export class PriceCheckOverlayManager {
     })
     window.on('closed', () => {
       this.sizeController.flush()
+      this.clearRenderWatchdog()
       this.stopCursorMonitor()
-      if (this.window === window) this.window = null
-      if (this.window === null) this.presentation = null
-      this.ready = false
-      this.contentRendered = false
-      this.loadingRendered = false
-      this.rendererMounted = false
-      this.pendingShowCursor = null
+      if (this.window === window) {
+        this.window = null
+        this.presentation = null
+        this.ready = false
+        this.contentRendered = false
+        this.loadingRendered = false
+        this.rendererMounted = false
+        this.pendingShowCursor = null
+      }
+    })
+    window.on('hide', () => {
+      if (this.window === window) this.presentation?.syncHidden?.()
+    })
+    window.webContents?.on?.('render-process-gone', () => {
+      if (this.window === window) this.resetWindow(window, { clearSnapshot: false })
+    })
+    window.webContents?.on?.('unresponsive', () => {
+      if (this.window === window) this.resetWindow(window, { clearSnapshot: false })
+    })
+    window.webContents?.on?.('did-fail-load', (_event, errorCode, _errorDescription, _validatedURL, isMainFrame = true) => {
+      if (isMainFrame !== false && Number(errorCode) !== -3 && this.window === window) {
+        this.resetWindow(window, { clearSnapshot: false })
+      }
     })
     window.on('blur', () => {
       setTimeout(() => {
@@ -202,13 +283,18 @@ export class PriceCheckOverlayManager {
   }
 
   showPreparedWindow(cursor) {
-    if (!this.window || this.window.isDestroyed() || !this.ready || (!this.contentRendered && !this.loadingRendered)) return
+    if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered)) return
     if (!this.presentation?.reveal(this.displayGeneration, { focus: this.contentRendered })) return
-    if (this.contentRendered) this.pendingShowCursor = null
+    if (this.contentRendered) {
+      this.pendingShowCursor = null
+      this.clearRenderWatchdog()
+    }
     this.startCursorMonitor(cursor)
   }
 
   create(snapshot, { reposition = true } = {}) {
+    if (!this.recoveringRender) this.renderRecoveryAttempts = 0
+    this.clearRenderWatchdog()
     this.snapshot = structuredClone(snapshot)
     const cursor = screen.getCursorScreenPoint()
     const positionCursor = (reposition && this.consumeHotkeyCursor()) || cursor
@@ -233,18 +319,53 @@ export class PriceCheckOverlayManager {
     if (!display.needsReveal) this.startCursorMonitor(cursor)
     this.publish()
     if (this.loadingRendered && this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
+    if (this.pendingShowCursor) this.scheduleRenderWatchdog(this.displayGeneration, { reposition })
     return true
   }
 
+  scheduleRenderWatchdog(generation, { reposition = true } = {}) {
+    this.clearRenderWatchdog()
+    if (!(this.renderTimeoutMs > 0) || !this.pendingShowCursor || !this.snapshot) return
+    const watchedWindow = this.window
+    const timer = safeSetTimeout(() => {
+      if (this.renderWatchdog === timer) this.renderWatchdog = null
+      if (
+        this.window !== watchedWindow ||
+        this.displayGeneration !== generation ||
+        this.contentRendered ||
+        !this.pendingShowCursor ||
+        !this.snapshot
+      ) return
+      if (this.renderRecoveryAttempts < 1) {
+        this.renderRecoveryAttempts += 1
+        const snapshot = structuredClone(this.snapshot)
+        this.resetWindow(watchedWindow, { clearSnapshot: false })
+        this.recoveringRender = true
+        try {
+          this.create(snapshot, { reposition })
+        } finally {
+          this.recoveringRender = false
+        }
+        return
+      }
+      if (this.isWindowHealthy(watchedWindow) && this.ready) {
+        this.contentRendered = true
+        this.showPreparedWindow(this.pendingShowCursor)
+      }
+    }, this.renderTimeoutMs)
+    timer?.unref?.()
+    this.renderWatchdog = timer
+  }
+
   markLoadingReady(contents) {
-    if (!this.window || this.window.isDestroyed() || this.window.webContents !== contents || this.rendererMounted) return false
+    if (!this.isWindowHealthy(this.window) || this.window.webContents !== contents || this.rendererMounted) return false
     this.loadingRendered = true
     if (this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
     return true
   }
 
   markRendered(contents, generation) {
-    if (!this.window || this.window.isDestroyed() || this.window.webContents !== contents) return false
+    if (!this.isWindowHealthy(this.window) || this.window.webContents !== contents) return false
     this.rendererMounted = true
     this.loadingRendered = false
     if (!Number.isSafeInteger(generation) || generation !== this.displayGeneration) {
@@ -252,6 +373,8 @@ export class PriceCheckOverlayManager {
       return false
     }
     this.contentRendered = true
+    this.renderRecoveryAttempts = 0
+    this.clearRenderWatchdog()
     contents.setBackgroundThrottling(true)
     if (this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
     return true
@@ -263,12 +386,14 @@ export class PriceCheckOverlayManager {
   }
 
   publish() {
-    if (!this.window || this.window.isDestroyed() || !this.snapshot) return
+    if (!this.isWindowHealthy(this.window) || !this.snapshot) return
     const window = this.window
     const snapshot = structuredClone(this.snapshot)
     const generation = this.displayGeneration
     this.statePublisher.publish(window.webContents, () => {
-      if (this.window === window && !window.isDestroyed()) window.webContents.send('price-check-overlay-state', snapshot, { generation })
+      if (this.window === window && this.isWindowHealthy(window)) {
+        window.webContents.send('price-check-overlay-state', snapshot, { generation })
+      }
     })
   }
 
@@ -289,16 +414,20 @@ export class PriceCheckOverlayManager {
 
   close(reason = PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM) {
     const restoreFocus = this.focusSession.consumeRestoreRequest(reason)
+    this.clearRenderWatchdog()
+    this.renderRecoveryAttempts = 0
     this.stopCursorMonitor()
     this.statePublisher.dispose()
     this.sizeController.flush()
     this.contentRendered = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
-    if (this.window && !this.window.isDestroyed()) {
+    if (this.isWindowHealthy(this.window)) {
       this.window.webContents.setBackgroundThrottling(true)
       this.presentation?.park()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
+    } else if (this.window) {
+      this.resetWindow(this.window, { clearSnapshot: false })
     }
     this.snapshot = null
     try { this.onClose?.(reason) } catch { /* 关闭回调异常不影响浮窗回收 */ }
@@ -310,6 +439,8 @@ export class PriceCheckOverlayManager {
   }
 
   destroy() {
+    this.clearRenderWatchdog()
+    this.renderRecoveryAttempts = 0
     this.stopCursorMonitor()
     this.statePublisher.dispose()
     this.sizeController.flush()

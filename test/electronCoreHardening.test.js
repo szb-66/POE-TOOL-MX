@@ -240,7 +240,7 @@ test('shortcut IPC 结束捕获时尊重前台门禁且已删除死通道转发'
   const onChannels = []
   const registered = new Map([['F2', () => {}]])
   const reRegistered = []
-  const scopeState = { scopeEnabled: true, scopeAvailable: true, gameForeground: false }
+  const scopeState = { enabled: true, available: true, gameForeground: false }
 
   const sandbox = {
     ipcMain: {

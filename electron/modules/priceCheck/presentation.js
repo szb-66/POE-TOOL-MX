@@ -32,7 +32,26 @@ export class PriceCheckOverlayPresentation {
     return true
   }
 
+  isNativeVisible() {
+    if (this.destroyed) return false
+    if (typeof this.window?.isVisible === 'function') {
+      return Boolean(this.window.isVisible())
+    }
+    return this.visible
+  }
+
+  syncHidden() {
+    if (this.destroyed) return false
+    this.visible = false
+    this.interactive = false
+    return true
+  }
+
   beginDisplay({ focus = true } = {}) {
+    if (this.visible && !this.isNativeVisible()) {
+      this.visible = false
+      this.interactive = false
+    }
     if (!focus) {
       this.window.setFocusable(false)
       this.window.setIgnoreMouseEvents(true)
@@ -41,18 +60,25 @@ export class PriceCheckOverlayPresentation {
     this.generation += 1
     return {
       generation: this.generation,
-      needsReveal: !(this.interactive && this.visible)
+      needsReveal: !(this.interactive && this.visible && this.isNativeVisible())
     }
   }
 
   reveal(generation, { focus = true } = {}) {
     if (this.destroyed || generation !== this.generation) return false
-    if (this.interactive && focus && this.visible) return true
+    const nativelyVisible = this.isNativeVisible()
+    if (!nativelyVisible) {
+      this.visible = false
+    }
+    if (this.interactive && focus && this.visible && nativelyVisible) {
+      this.window.setAlwaysOnTop?.(true, 'screen-saver')
+      return true
+    }
     this.window.setFocusable(focus)
     this.window.setIgnoreMouseEvents(!focus)
     this.window.setOpacity(1)
-    if (!this.visible) {
-      this.window.setAlwaysOnTop?.(true, 'screen-saver')
+    this.window.setAlwaysOnTop?.(true, 'screen-saver')
+    if (!this.visible || !nativelyVisible) {
       setWindowVisibilityImmediately(this.window, true, this.commandLine)
       this.visible = true
     }
@@ -80,7 +106,7 @@ export class PriceCheckOverlayPresentation {
   }
 
   isVisible() {
-    return this.visible && !this.destroyed
+    return this.visible && this.isNativeVisible() && !this.destroyed
   }
 
   destroy() {

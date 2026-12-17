@@ -58,20 +58,32 @@ def main():
         global is_running
         is_running = False
 
+    def _poll_once():
+        global _last_foreground_state
+        game, title, reason, process_name, bounds = foreground_game_state()
+        foreground_state = (game, reason, process_name, bounds)
+        if foreground_state != _last_foreground_state:
+            _last_foreground_state = foreground_state
+            emit("foreground", game=game, title=title, reason=reason, processName=process_name, bounds=bounds)
+
     watchdog = ParentWatchdog(on_exit=_stop, watch_parent_pid=True, watch_stdin=True).start()
     try:
-        game, title, reason, process_name, bounds = foreground_game_state()
-        _last_foreground_state = (game, reason, process_name, bounds)
-        emit("foreground", game=game, title=title, reason=reason, processName=process_name, bounds=bounds)
+        try:
+            _poll_once()
+        except BrokenPipeError:
+            return 0
+        except Exception as exc:
+            print(f"foreground_watcher initial poll error: {exc}", file=sys.stderr, flush=True)
         while is_running:
             time.sleep(POLL_INTERVAL_SECONDS)
             if not is_running:
                 break
-            game, title, reason, process_name, bounds = foreground_game_state()
-            foreground_state = (game, reason, process_name, bounds)
-            if foreground_state != _last_foreground_state:
-                _last_foreground_state = foreground_state
-                emit("foreground", game=game, title=title, reason=reason, processName=process_name, bounds=bounds)
+            try:
+                _poll_once()
+            except BrokenPipeError:
+                break
+            except Exception as exc:
+                print(f"foreground_watcher poll error: {exc}", file=sys.stderr, flush=True)
     finally:
         watchdog.stop()
     return 0
