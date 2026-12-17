@@ -47,6 +47,7 @@
         </div>
       </section>
       <DiagnosticsSummary />
+      <AuraCombatConfigPanel />
       <UpgradeRecommendations />
       <BundlePreviewBar />
       <AiExplainerDrawer />
@@ -60,6 +61,7 @@ import { Loading } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 import AiExplainerDrawer from './AiExplainerDrawer.vue'
+import AuraCombatConfigPanel from './AuraCombatConfigPanel.vue'
 import BuildSourceBar from './BuildSourceBar.vue'
 import BundlePreviewBar from './BundlePreviewBar.vue'
 import DiagnosticsSummary from './DiagnosticsSummary.vue'

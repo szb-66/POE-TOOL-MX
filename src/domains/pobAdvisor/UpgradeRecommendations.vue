@@ -7,106 +7,176 @@
       <div class="section-header">
         <div class="section-title">
           <el-icon class="section-title-icon"><Aim /></el-icon>
-          <span>最关键 3 条建议</span>
+          <span>最关键 {{ topActionsHeadingCount }} 条建议</span>
         </div>
         <span class="section-sub">优先展示构筑红线，其次按 PoB 实算综合收益排序 · 勾选可组合试算</span>
       </div>
 
-      <div v-if="!topActions.length" class="empty-tip">
+      <div v-if="!resolvedTopActions.length" class="empty-tip">
         当前构筑基础维度已非常完善，可展开下方「装备」分组执行市集换装试算，或导入「参考 PoB」进一步挖掘高阶提升。
       </div>
 
       <div v-else class="top3-list">
         <div
-          v-for="item in topActions"
-          :key="item.id"
-          class="action-card"
+          v-for="item in resolvedTopActions"
+          :key="item.groupKey || item.id"
+          class="action-card-shell"
           :class="{
             'is-critical': item.critical,
-            'is-selected': item.selectable && store.selectedIds.has(item.id)
+            'is-selected': item.selectable && item.activeCard && store.selectedIds.has(item.activeCard.id),
+            'is-expanded': item.isMergedLevelUp && isExpanded('top:levelUp')
           }"
         >
-          <div class="action-left">
-            <el-checkbox
-              v-if="item.selectable && item.card"
-              :model-value="store.selectedIds.has(item.id)"
-              class="action-checkbox"
-              @change="() => store.toggleSelectCard(item.card)"
-            />
-            <span v-else class="action-checkbox-spacer" />
+          <div class="action-card-main">
+            <div class="action-left">
+              <el-checkbox
+                v-if="item.selectable && item.activeCard"
+                :model-value="store.selectedIds.has(item.activeCard.id)"
+                class="action-checkbox"
+                @change="() => store.toggleSelectCard(item.activeCard)"
+              />
+              <span v-else class="action-checkbox-spacer" />
 
-            <span class="rank-badge">
-              <el-icon v-if="item.critical"><Warning /></el-icon>
-              <template v-else>{{ item.rank }}</template>
-            </span>
+              <span class="rank-badge">
+                <el-icon v-if="item.critical"><Warning /></el-icon>
+                <template v-else>{{ item.rank }}</template>
+              </span>
 
-            <div class="action-body">
-              <div class="action-meta-line">
-                <span class="action-cat">{{ item.categoryLabel }}</span>
-                <span v-if="item.costLabel" class="action-cost">{{ item.costLabel }}</span>
+              <div class="action-body">
+                <div class="action-meta-line">
+                  <span class="action-cat">{{ item.categoryLabel }}</span>
+                  <span v-if="item.costLabel" class="action-cost">{{ item.costLabel }}</span>
+                  <span v-if="item.isMergedLevelUp" class="levelup-count-pill">
+                    共 {{ item.levelUpOptions.length }} 个加点方案
+                  </span>
+                  <button
+                    v-if="item.isMergedLevelUp"
+                    type="button"
+                    class="levelup-toggle-btn"
+                    :aria-expanded="isExpanded('top:levelUp')"
+                    @click="toggleGroup('top:levelUp')"
+                  >
+                    <span>{{ isExpanded('top:levelUp') ? '收起备选方案' : '展开备选方案' }}</span>
+                    <el-icon class="levelup-chevron" :class="{ open: isExpanded('top:levelUp') }"><ArrowDown /></el-icon>
+                  </button>
+                </div>
+                <div class="action-title">{{ item.title }}</div>
+                <div v-if="item.desc" class="action-desc">{{ item.desc }}</div>
+                <div v-if="item.activeCard?.warnings?.length" class="action-warn">
+                  {{ item.activeCard.warnings.join('；') }}
+                </div>
               </div>
-              <div class="action-title">{{ item.title }}</div>
-              <div v-if="item.desc" class="action-desc">{{ item.desc }}</div>
-              <div v-if="item.card?.warnings?.length" class="action-warn">
-                {{ item.card.warnings.join('；') }}
+            </div>
+
+            <div class="action-right">
+              <div class="delta-group">
+                <template v-if="item.critical">
+                  <span class="delta-pill danger">红线缺口</span>
+                </template>
+                <template v-else-if="isInfoOnlyCard(item.activeCard)">
+                  <span class="delta-pill neu">差异参考</span>
+                </template>
+                <template v-else>
+                  <span v-if="Math.abs(item.dpsPct) >= 0.05" class="delta-pill" :class="deltaClass(item.dpsPct)">
+                    DPS {{ fmtPct(item.dpsPct) }}
+                  </span>
+                  <span v-if="Math.abs(item.ehpPct) >= 0.05" class="delta-pill" :class="deltaClass(item.ehpPct)">
+                    EHP {{ fmtPct(item.ehpPct) }}
+                  </span>
+                </template>
               </div>
+
+              <el-button
+                v-if="item.critical"
+                size="small"
+                @click="handleCriticalAction(item)"
+              >
+                {{ criticalActionLabel(item) }}
+              </el-button>
+              <el-button
+                v-else-if="canTravelToHideout(item.activeCard)"
+                size="small"
+                type="primary"
+                plain
+                :loading="isTravellingCard(item.activeCard)"
+                :disabled="Boolean(travellingCardId) && !isTravellingCard(item.activeCard)"
+                @click="travelToHideout(item.activeCard)"
+              >
+                前往藏身处
+              </el-button>
+              <el-button
+                v-else-if="canLocatePassive(item.activeCard)"
+                size="small"
+                type="primary"
+                plain
+                @click="openPassiveLocator(item.activeCard)"
+              >
+                查看位置
+              </el-button>
+              <el-button
+                v-else-if="item.selectable && item.activeCard"
+                size="small"
+                type="primary"
+                :plain="!store.selectedIds.has(item.activeCard.id)"
+                @click="store.toggleSelectCard(item.activeCard)"
+              >
+                {{ store.selectedIds.has(item.activeCard.id) ? '已选入试算' : '加入试算' }}
+              </el-button>
             </div>
           </div>
 
-          <div class="action-right">
-            <div class="delta-group">
-              <template v-if="item.critical">
-                <span class="delta-pill danger">红线缺口</span>
-              </template>
-              <template v-else-if="isInfoOnlyCard(item.card)">
-                <span class="delta-pill neu">差异参考</span>
-              </template>
-              <template v-else>
-                <span v-if="Math.abs(item.dpsPct) >= 0.05" class="delta-pill" :class="deltaClass(item.dpsPct)">
-                  DPS {{ fmtPct(item.dpsPct) }}
-                </span>
-                <span v-if="Math.abs(item.ehpPct) >= 0.05" class="delta-pill" :class="deltaClass(item.ehpPct)">
-                  EHP {{ fmtPct(item.ehpPct) }}
-                </span>
-              </template>
+          <div v-if="item.isMergedLevelUp && isExpanded('top:levelUp')" class="levelup-drawer">
+            <div class="levelup-drawer-head">
+              <span>全部备选升级加点方案（按综合收益排序，切换后将同步用于组合试算）</span>
             </div>
-
-            <el-button
-              v-if="item.critical"
-              size="small"
-              @click="handleCriticalAction(item)"
-            >
-              {{ criticalActionLabel(item) }}
-            </el-button>
-            <el-button
-              v-else-if="canTravelToHideout(item.card)"
-              size="small"
-              type="primary"
-              plain
-              :loading="isTravellingCard(item.card)"
-              :disabled="Boolean(travellingCardId) && !isTravellingCard(item.card)"
-              @click="travelToHideout(item.card)"
-            >
-              前往藏身处
-            </el-button>
-            <el-button
-              v-else-if="canLocatePassive(item.card)"
-              size="small"
-              type="primary"
-              plain
-              @click="openPassiveLocator(item.card)"
-            >
-              查看位置
-            </el-button>
-            <el-button
-              v-else-if="item.selectable && item.card"
-              size="small"
-              type="primary"
-              :plain="!store.selectedIds.has(item.id)"
-              @click="store.toggleSelectCard(item.card)"
-            >
-              {{ store.selectedIds.has(item.id) ? '已选入试算' : '加入试算' }}
-            </el-button>
+            <div class="levelup-option-list">
+              <div
+                v-for="(opt, optIdx) in item.levelUpOptions"
+                :key="opt.id"
+                class="levelup-option-row"
+                :class="{ active: opt.id === item.activeCard?.id }"
+              >
+                <div class="levelup-option-left">
+                  <span class="levelup-opt-index">{{ optIdx + 1 }}</span>
+                  <span class="action-cost">需 {{ optionPointCost(opt) }} 点</span>
+                  <div class="levelup-option-body">
+                    <div class="levelup-option-title">{{ opt.title }}</div>
+                    <div v-if="opt.subtitle" class="levelup-option-sub">{{ opt.subtitle }}</div>
+                  </div>
+                </div>
+                <div class="levelup-option-right">
+                  <div class="delta-group">
+                    <span v-if="Math.abs(Number(opt.delta?.dpsPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.dpsPct)">
+                      DPS {{ fmtPct(opt.delta?.dpsPct) }}
+                    </span>
+                    <span v-if="Math.abs(Number(opt.delta?.ehpPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.ehpPct)">
+                      EHP {{ fmtPct(opt.delta?.ehpPct) }}
+                    </span>
+                  </div>
+                  <el-button
+                    v-if="canLocatePassive(opt)"
+                    size="small"
+                    link
+                    type="primary"
+                    @click="openPassiveLocator(opt)"
+                  >
+                    查看位置
+                  </el-button>
+                  <span v-if="opt.id === item.activeCard?.id" class="levelup-active-badge">
+                    <el-icon><Check /></el-icon>
+                    <span>当前选用</span>
+                  </span>
+                  <el-button
+                    v-else
+                    size="small"
+                    plain
+                    @click="onSelectLevelUpOption(opt, item.levelUpOptions)"
+                  >
+                    切换选用
+                  </el-button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -218,52 +288,122 @@
               <span class="sub-block-title">防御向高收益推荐（{{ defenseUpgradeGroups.length }}）</span>
             </div>
             <div class="card-list">
-              <div v-for="group in defenseUpgradeGroups" :key="group.groupKey" class="compact-card" :class="{ selected: store.selectedIds.has(group.primary.id), intercepted: group.primary.passed === false }">
-                <div class="compact-card-left">
-                  <el-checkbox
-                    v-if="group.primary.patch"
-                    :model-value="store.selectedIds.has(group.primary.id)"
-                    @change="() => store.toggleSelectCard(group.primary)"
-                  />
-                  <span class="summary-chip">{{ categoryLabel(group.primary.category) }}</span>
-                  <div class="compact-card-body">
-                    <div class="compact-card-title">
-                      {{ group.primary.title }}
-                      <span v-if="group.primary.priceText" class="price-inline">{{ group.primary.priceText }}</span>
-                      <span v-if="group.primary.instantBuyout" class="instant-inline">一口价</span>
+              <div v-for="group in defenseUpgradeGroups" :key="group.groupKey" class="group-shell">
+                <div
+                  class="compact-card"
+                  :class="{
+                    selected: store.selectedIds.has(resolveGroupActiveCard(group).id),
+                    intercepted: resolveGroupActiveCard(group).passed === false
+                  }"
+                >
+                  <div class="compact-card-left">
+                    <el-checkbox
+                      v-if="resolveGroupActiveCard(group).patch"
+                      :model-value="store.selectedIds.has(resolveGroupActiveCard(group).id)"
+                      @change="() => store.toggleSelectCard(resolveGroupActiveCard(group))"
+                    />
+                    <span class="summary-chip">{{ group.isLevelUpGroup ? '升级加点' : categoryLabel(resolveGroupActiveCard(group).category) }}</span>
+                    <div class="compact-card-body">
+                      <div class="compact-card-title">
+                        {{ resolveGroupActiveCard(group).title }}
+                        <span v-if="group.isLevelUpGroup && groupOptions(group).length >= 2" class="levelup-count-pill">
+                          共 {{ groupOptions(group).length }} 个加点方案
+                        </span>
+                        <span v-if="resolveGroupActiveCard(group).priceText" class="price-inline">{{ resolveGroupActiveCard(group).priceText }}</span>
+                        <span v-if="resolveGroupActiveCard(group).instantBuyout" class="instant-inline">一口价</span>
+                      </div>
+                      <div v-if="resolveGroupActiveCard(group).subtitle" class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
+                      <div v-if="resolveGroupActiveCard(group).warnings?.length" class="warn-line">{{ resolveGroupActiveCard(group).warnings.join('；') }}</div>
+                      <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
+                        {{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
+                      </div>
+                      <button
+                        v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
+                        type="button"
+                        class="levelup-toggle-btn alt-inline-toggle"
+                        :aria-expanded="isExpanded('def:levelUp')"
+                        @click="toggleGroup('def:levelUp')"
+                      >
+                        <span>{{ isExpanded('def:levelUp') ? '收起备选方案' : '展开全部加点方案' }}</span>
+                        <el-icon class="levelup-chevron" :class="{ open: isExpanded('def:levelUp') }"><ArrowDown /></el-icon>
+                      </button>
                     </div>
-                    <div v-if="group.primary.subtitle" class="compact-card-sub">{{ group.primary.subtitle }}</div>
-                    <div v-if="group.primary.warnings?.length" class="warn-line">{{ group.primary.warnings.join('；') }}</div>
-                    <div v-if="group.primary.violations?.length" class="violation-line">
-                      {{ group.primary.violations.map(v => v.message).join('；') }}
+                  </div>
+                  <div class="compact-card-right">
+                    <div class="delta-group">
+                      <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
+                      <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
                     </div>
+                    <el-button
+                      v-if="canTravelToHideout(resolveGroupActiveCard(group))"
+                      size="small"
+                      plain
+                      type="primary"
+                      :loading="isTravellingCard(resolveGroupActiveCard(group))"
+                      :disabled="Boolean(travellingCardId) && !isTravellingCard(resolveGroupActiveCard(group))"
+                      @click="travelToHideout(resolveGroupActiveCard(group))"
+                    >
+                      前往藏身处
+                    </el-button>
+                    <el-button
+                      v-else-if="canLocatePassive(resolveGroupActiveCard(group))"
+                      size="small"
+                      plain
+                      type="primary"
+                      @click="openPassiveLocator(resolveGroupActiveCard(group))"
+                    >
+                      查看位置
+                    </el-button>
                   </div>
                 </div>
-                <div class="compact-card-right">
-                  <div class="delta-group">
-                    <span class="delta-pill" :class="deltaClass(group.primary.delta?.ehpPct)">EHP {{ fmtPct(group.primary.delta?.ehpPct) }}</span>
-                    <span class="delta-pill" :class="deltaClass(group.primary.delta?.dpsPct)">DPS {{ fmtPct(group.primary.delta?.dpsPct) }}</span>
+
+                <div v-if="group.isLevelUpGroup && groupOptions(group).length >= 2 && isExpanded('def:levelUp')" class="alt-list">
+                  <div
+                    v-for="(opt, optIdx) in groupOptions(group)"
+                    :key="opt.id"
+                    class="levelup-option-row levelup-option-row--alt"
+                    :class="{ active: opt.id === resolveGroupActiveCard(group).id }"
+                  >
+                    <div class="levelup-option-left">
+                      <span class="levelup-opt-index">{{ optIdx + 1 }}</span>
+                      <span class="action-cost">需 {{ optionPointCost(opt) }} 点</span>
+                      <div class="levelup-option-body">
+                        <div class="levelup-option-title">{{ opt.title }}</div>
+                        <div v-if="opt.subtitle" class="levelup-option-sub">{{ opt.subtitle }}</div>
+                      </div>
+                    </div>
+                    <div class="levelup-option-right">
+                      <div class="delta-group">
+                        <span v-if="Math.abs(Number(opt.delta?.ehpPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.ehpPct)">
+                          EHP {{ fmtPct(opt.delta?.ehpPct) }}
+                        </span>
+                        <span v-if="Math.abs(Number(opt.delta?.dpsPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.dpsPct)">
+                          DPS {{ fmtPct(opt.delta?.dpsPct) }}
+                        </span>
+                      </div>
+                      <el-button
+                        v-if="canLocatePassive(opt)"
+                        size="small"
+                        link
+                        type="primary"
+                        @click="openPassiveLocator(opt)"
+                      >
+                        查看位置
+                      </el-button>
+                      <span v-if="opt.id === resolveGroupActiveCard(group).id" class="levelup-active-badge">
+                        <el-icon><Check /></el-icon>
+                        <span>当前选用</span>
+                      </span>
+                      <el-button
+                        v-else
+                        size="small"
+                        plain
+                        @click="onSelectLevelUpOption(opt, groupOptions(group))"
+                      >
+                        切换选用
+                      </el-button>
+                    </div>
                   </div>
-                  <el-button
-                    v-if="canTravelToHideout(group.primary)"
-                    size="small"
-                    plain
-                    type="primary"
-                    :loading="isTravellingCard(group.primary)"
-                    :disabled="Boolean(travellingCardId) && !isTravellingCard(group.primary)"
-                    @click="travelToHideout(group.primary)"
-                  >
-                    前往藏身处
-                  </el-button>
-                  <el-button
-                    v-else-if="canLocatePassive(group.primary)"
-                    size="small"
-                    plain
-                    type="primary"
-                    @click="openPassiveLocator(group.primary)"
-                  >
-                    查看位置
-                  </el-button>
                 </div>
               </div>
             </div>
@@ -475,7 +615,7 @@
                 天赋树深度优化（{{ passiveGroups.length }}）
               </span>
               <span class="section-sub">
-                {{ isMaxLevel ? 'Lv.100 满级角色已隐藏升级加点，仅展示 0 点专精切换与等价改点' : '专精切换 / 多步寻路 / 分支重组，按目标合并' }}
+                {{ isMaxLevel ? 'Lv.100 满级角色已隐藏升级加点，仅展示 0 点专精切换与等价改点' : '专精切换 / 升级加点（合并展示） / 分支重组，按目标合并' }}
               </span>
             </div>
             <div v-if="!passiveGroups.length" class="empty-mini">
@@ -488,30 +628,45 @@
                 <div
                   class="compact-card"
                   :class="{
-                    selected: store.selectedIds.has(group.primary.id),
-                    intercepted: !group.primary.passed,
-                    'tradeoff-card': isSoftTradeoff(group.primary)
+                    selected: store.selectedIds.has(resolveGroupActiveCard(group).id),
+                    intercepted: !resolveGroupActiveCard(group).passed,
+                    'tradeoff-card': isSoftTradeoff(resolveGroupActiveCard(group))
                   }"
                 >
                   <div class="compact-card-left">
                     <el-checkbox
-                      :model-value="store.selectedIds.has(group.primary.id)"
-                      @change="() => store.toggleSelectCard(group.primary)"
+                      :model-value="store.selectedIds.has(resolveGroupActiveCard(group).id)"
+                      @change="() => store.toggleSelectCard(resolveGroupActiveCard(group))"
                     />
-                    <span class="summary-chip" :class="group.primary.subType === 'mastery' ? 'warn' : 'info'">
-                      {{ passiveSubTypeLabel(group.primary) }}
+                    <span class="summary-chip" :class="resolveGroupActiveCard(group).subType === 'mastery' ? 'warn' : 'info'">
+                      {{ passiveSubTypeLabel(resolveGroupActiveCard(group)) }}
                     </span>
                     <div class="compact-card-body">
-                      <div class="compact-card-title">{{ group.primary.title }}</div>
-                      <div class="compact-card-sub">{{ group.primary.subtitle }}</div>
-                      <div v-if="group.primary.warnings?.length" :class="isSoftTradeoff(group.primary) ? 'warn-tradeoff' : 'warn-line'">
-                        {{ group.primary.warnings.join('；') }}
+                      <div class="compact-card-title">
+                        {{ resolveGroupActiveCard(group).title }}
+                        <span v-if="group.isLevelUpGroup && groupOptions(group).length >= 2" class="levelup-count-pill">
+                          共 {{ groupOptions(group).length }} 个加点方案
+                        </span>
                       </div>
-                      <div v-if="group.primary.violations?.length" class="violation-line">
-                        约束提示：{{ group.primary.violations.map(v => v.message).join('；') }}
+                      <div class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
+                      <div v-if="resolveGroupActiveCard(group).warnings?.length" :class="isSoftTradeoff(resolveGroupActiveCard(group)) ? 'warn-tradeoff' : 'warn-line'">
+                        {{ resolveGroupActiveCard(group).warnings.join('；') }}
                       </div>
+                      <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
+                        约束提示：{{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
+                      </div>
+                      <button
+                        v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
+                        type="button"
+                        class="levelup-toggle-btn alt-inline-toggle"
+                        :aria-expanded="isExpanded(`pas:${group.groupKey}`)"
+                        @click="toggleGroup(`pas:${group.groupKey}`)"
+                      >
+                        <span>{{ isExpanded(`pas:${group.groupKey}`) ? '收起备选方案' : '展开全部加点方案' }}</span>
+                        <el-icon class="levelup-chevron" :class="{ open: isExpanded(`pas:${group.groupKey}`) }"><ArrowDown /></el-icon>
+                      </button>
                       <el-button
-                        v-if="group.alternatives.length"
+                        v-else-if="group.alternatives.length"
                         link
                         size="small"
                         type="primary"
@@ -524,22 +679,71 @@
                   </div>
                   <div class="compact-card-right">
                     <div class="delta-group">
-                      <span class="delta-pill" :class="deltaClass(group.primary.delta?.dpsPct)">DPS {{ fmtPct(group.primary.delta?.dpsPct) }}</span>
-                      <span class="delta-pill" :class="deltaClass(group.primary.delta?.ehpPct)">EHP {{ fmtPct(group.primary.delta?.ehpPct) }}</span>
+                      <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.dpsPct)">DPS {{ fmtPct(resolveGroupActiveCard(group).delta?.dpsPct) }}</span>
+                      <span class="delta-pill" :class="deltaClass(resolveGroupActiveCard(group).delta?.ehpPct)">EHP {{ fmtPct(resolveGroupActiveCard(group).delta?.ehpPct) }}</span>
                     </div>
                     <el-button
-                      v-if="canLocatePassive(group.primary)"
+                      v-if="canLocatePassive(resolveGroupActiveCard(group))"
                       size="small"
                       type="primary"
                       plain
-                      @click="openPassiveLocator(group.primary)"
+                      @click="openPassiveLocator(resolveGroupActiveCard(group))"
                     >
                       查看位置
                     </el-button>
                   </div>
                 </div>
 
-                <div v-if="group.alternatives.length && isExpanded(`pas:${group.groupKey}`)" class="alt-list">
+                <div v-if="group.isLevelUpGroup && groupOptions(group).length >= 2 && isExpanded(`pas:${group.groupKey}`)" class="alt-list">
+                  <div
+                    v-for="(opt, optIdx) in groupOptions(group)"
+                    :key="opt.id"
+                    class="levelup-option-row levelup-option-row--alt"
+                    :class="{ active: opt.id === resolveGroupActiveCard(group).id }"
+                  >
+                    <div class="levelup-option-left">
+                      <span class="levelup-opt-index">{{ optIdx + 1 }}</span>
+                      <span class="action-cost">需 {{ optionPointCost(opt) }} 点</span>
+                      <div class="levelup-option-body">
+                        <div class="levelup-option-title">{{ opt.title }}</div>
+                        <div v-if="opt.subtitle" class="levelup-option-sub">{{ opt.subtitle }}</div>
+                      </div>
+                    </div>
+                    <div class="levelup-option-right">
+                      <div class="delta-group">
+                        <span v-if="Math.abs(Number(opt.delta?.dpsPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.dpsPct)">
+                          DPS {{ fmtPct(opt.delta?.dpsPct) }}
+                        </span>
+                        <span v-if="Math.abs(Number(opt.delta?.ehpPct) || 0) >= 0.05" class="delta-pill" :class="deltaClass(opt.delta?.ehpPct)">
+                          EHP {{ fmtPct(opt.delta?.ehpPct) }}
+                        </span>
+                      </div>
+                      <el-button
+                        v-if="canLocatePassive(opt)"
+                        size="small"
+                        link
+                        type="primary"
+                        @click="openPassiveLocator(opt)"
+                      >
+                        查看位置
+                      </el-button>
+                      <span v-if="opt.id === resolveGroupActiveCard(group).id" class="levelup-active-badge">
+                        <el-icon><Check /></el-icon>
+                        <span>当前选用</span>
+                      </span>
+                      <el-button
+                        v-else
+                        size="small"
+                        plain
+                        @click="onSelectLevelUpOption(opt, groupOptions(group))"
+                      >
+                        切换选用
+                      </el-button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-else-if="!group.isLevelUpGroup && group.alternatives.length && isExpanded(`pas:${group.groupKey}`)" class="alt-list">
                   <div
                     v-for="alt in group.alternatives"
                     :key="alt.id"
@@ -1052,7 +1256,7 @@
 
 <script setup>
 import { computed, nextTick, reactive, ref } from 'vue'
-import { Aim, ArrowDown, Box, Lightning, Search, Warning } from '@element-plus/icons-vue'
+import { Aim, ArrowDown, Box, Check, Lightning, Search, Warning } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import {
@@ -1061,6 +1265,8 @@ import {
   groupRecommendations,
   isMaxLevelCharacter,
   partitionDiagnosticsByGroup,
+  resolveActiveLevelUpCard,
+  resolveUpgradeDisplayMeta,
   slotLabel
 } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
@@ -1091,6 +1297,39 @@ const characterLevel = computed(() => report.value?.snapshot?.summary?.level)
 const isMaxLevel = computed(() => isMaxLevelCharacter(characterLevel.value))
 
 const topActions = computed(() => buildTopPriorityActions(report.value, 3))
+const topActionsHeadingCount = computed(() =>
+  topActions.value.length > 0 && topActions.value.length < 3 ? topActions.value.length : 3
+)
+const resolvedTopActions = computed(() =>
+  topActions.value.map(item => {
+    if (item.kind !== 'upgrade' || !item.isLevelUpGroup) {
+      return {
+        ...item,
+        activeCard: item.card || null,
+        isMergedLevelUp: false,
+        levelUpOptions: []
+      }
+    }
+    const options = Array.isArray(item.options) && item.options.length
+      ? item.options
+      : (item.card ? [item.card] : [])
+    const activeCard = resolveActiveLevelUpCard(options, store.activeLevelUpOptionId) || item.card
+    const meta = resolveUpgradeDisplayMeta(activeCard)
+    return {
+      ...item,
+      activeCard,
+      isMergedLevelUp: options.length >= 2,
+      levelUpOptions: options,
+      categoryLabel: meta.categoryLabel,
+      costLabel: meta.costLabel,
+      title: activeCard?.title || item.title,
+      desc: activeCard?.subtitle || item.desc,
+      dpsPct: Number(activeCard?.delta?.dpsPct) || 0,
+      ehpPct: Number(activeCard?.delta?.ehpPct) || 0,
+      selectable: Boolean(activeCard?.patch)
+    }
+  })
+)
 const partitionedFindings = computed(() => partitionDiagnosticsByGroup(diagnostics.value?.findings || []))
 
 const defenseFindings = computed(() => partitionedFindings.value.defense)
@@ -1261,6 +1500,25 @@ function toggleGroup(key) {
 
 function isExpanded(key) {
   return Boolean(expandedGroups[key])
+}
+
+function groupOptions(group) {
+  if (!group?.primary) return []
+  return [group.primary, ...(Array.isArray(group.alternatives) ? group.alternatives : [])].filter(Boolean)
+}
+
+function resolveGroupActiveCard(group) {
+  if (!group) return null
+  if (!group.isLevelUpGroup) return group.primary
+  return resolveActiveLevelUpCard(groupOptions(group), store.activeLevelUpOptionId) || group.primary
+}
+
+function optionPointCost(card) {
+  return Math.max(1, Number(card?.pointCost) || card?.patch?.addNodeIds?.length || 1)
+}
+
+function onSelectLevelUpOption(opt, options = []) {
+  store.selectLevelUpOption(opt, options)
 }
 
 function visibleTradeCards(slotName) {
@@ -1505,15 +1763,11 @@ async function openTrade(url) {
   flex-direction: column;
   gap: 10px;
 }
-.action-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 13px 15px;
+.action-card-shell {
   border-radius: 8px;
   border: 1px solid var(--border-base);
   background: var(--surface-2, var(--bg-secondary));
+  overflow: hidden;
   transition: border-color 0.15s ease, background-color 0.15s ease;
   &:hover {
     border-color: var(--control-hover-border, var(--border-base));
@@ -1522,9 +1776,20 @@ async function openTrade(url) {
     border-color: color-mix(in srgb, var(--danger-color) 42%, transparent);
     background: linear-gradient(90deg, color-mix(in srgb, var(--danger-color) 11%, transparent) 0%, var(--surface-2, var(--bg-secondary)) 45%);
   }
+  &.is-selected,
+  &.is-expanded {
+    border-color: color-mix(in srgb, var(--brand-color) 55%, var(--border-base));
+  }
   &.is-selected {
     border-color: var(--brand-color);
   }
+}
+.action-card-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 15px;
 }
 .action-left {
   display: flex;
@@ -1557,7 +1822,7 @@ async function openTrade(url) {
   border: 1px solid color-mix(in srgb, var(--brand-color) 38%, transparent);
   color: var(--brand-color);
 }
-.action-card.is-critical .rank-badge {
+.action-card-shell.is-critical .rank-badge {
   background: color-mix(in srgb, var(--danger-color) 14%, transparent);
   border-color: color-mix(in srgb, var(--danger-color) 42%, transparent);
   color: var(--danger-color);
@@ -1579,7 +1844,7 @@ async function openTrade(url) {
   font-weight: 600;
   color: var(--text-secondary);
 }
-.action-card.is-critical .action-cat {
+.action-card-shell.is-critical .action-cat {
   color: var(--danger-color);
 }
 .action-cost {
@@ -1588,6 +1853,146 @@ async function openTrade(url) {
   padding: 0 6px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--warning-color) 13%, transparent);
+  white-space: nowrap;
+}
+.levelup-count-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-color);
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--brand-color) 36%, transparent);
+  background: color-mix(in srgb, var(--brand-color) 12%, transparent);
+  white-space: nowrap;
+}
+.levelup-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--brand-color);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  &:hover {
+    background: color-mix(in srgb, var(--brand-color) 12%, transparent);
+  }
+}
+.alt-inline-toggle {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding-left: 2px;
+}
+.levelup-chevron {
+  font-size: 12px;
+  transition: transform 0.18s ease;
+  &.open {
+    transform: rotate(180deg);
+  }
+}
+.levelup-drawer {
+  border-top: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
+  padding: 10px 15px 12px 58px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.levelup-drawer-head {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.levelup-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.levelup-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--bg-secondary));
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  &.active {
+    border-color: color-mix(in srgb, var(--brand-color) 52%, transparent);
+    background: color-mix(in srgb, var(--brand-color) 8%, var(--surface-2, var(--bg-secondary)));
+  }
+}
+.levelup-option-row--alt {
+  background: var(--surface-1, var(--bg-primary));
+}
+.levelup-option-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.levelup-opt-index {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-numeric, monospace);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: var(--surface-1, var(--bg-primary));
+  border: 1px solid var(--border-base);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.levelup-option-row.active .levelup-opt-index {
+  color: var(--brand-color);
+  border-color: color-mix(in srgb, var(--brand-color) 42%, transparent);
+  background: color-mix(in srgb, var(--brand-color) 14%, transparent);
+}
+.levelup-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.levelup-option-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.levelup-option-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.levelup-option-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.levelup-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--brand-color);
+  border: 1px solid color-mix(in srgb, var(--brand-color) 40%, transparent);
+  background: color-mix(in srgb, var(--brand-color) 13%, transparent);
+  white-space: nowrap;
 }
 .action-title {
   font-size: 14px;
@@ -2217,7 +2622,7 @@ async function openTrade(url) {
 }
 
 @media (max-width: 960px) {
-  .action-card {
+  .action-card-main {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
@@ -2225,6 +2630,18 @@ async function openTrade(url) {
   .action-right {
     justify-content: space-between;
     padding-left: 66px;
+    flex-wrap: wrap;
+  }
+  .levelup-drawer {
+    padding: 10px 14px 12px 14px;
+  }
+  .levelup-option-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .levelup-option-right {
+    justify-content: flex-end;
     flex-wrap: wrap;
   }
   .compact-card {

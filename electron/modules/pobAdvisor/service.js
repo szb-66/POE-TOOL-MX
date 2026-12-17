@@ -756,12 +756,17 @@ export class PobAdvisorService extends EventEmitter {
     const profileKey = this.resolveProfileKey(s)
     const overview = this.buildOverviewList(s)
 
+    const manualSkillOverrideCount = (s.skillOverrides || []).filter(o => !o?.auto).length
+    const manualConfigOverrideCount = Object.keys(s.userConfigOverrides || {}).length
+    const customCombatOverrideCount = manualConfigOverrideCount + manualSkillOverrideCount + (s.hasCustomMinionConfig ? 1 : 0)
+
     return {
       sessionId: s.id,
       analyzedAt: s.analyzedAt || '',
       restoredFromCache: Boolean(s.restoredFromCache),
       preservedUserConfig: Boolean(s.preservedUserConfig),
       hasCustomCombatConfig: Boolean(profileKey && this.hasSavedCharacterProfile(this.characterProfiles[profileKey])),
+      customCombatOverrideCount,
       sourceLabel: s.sourceLabel,
       sourceWarnings: s.sourceWarnings,
       league: s.league,

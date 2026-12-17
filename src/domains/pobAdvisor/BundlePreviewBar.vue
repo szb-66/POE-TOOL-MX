@@ -11,6 +11,7 @@
           :key="item.id"
           size="small"
           closable
+          disable-transitions
           @close="store.toggleSelectCard(item)"
         >
           {{ item.title }}

@@ -417,7 +417,7 @@ test('groupRecommendations merges cards for the same optimization point with hig
     { id: 'g3', category: 'gem', score: 20, passed: true, delta: { dpsPct: 33.4 }, patch: { type: 'replaceGem', groupIndex: 1, gemIndex: 4 } },
     { id: 'p1', category: 'passive', score: 10.4, passed: true, delta: { ehpPct: 26.1 }, patch: { type: 'modifyNodes', removeNodeIds: [11], addNodeIds: [99] } },
     { id: 'p2', category: 'passive', score: 10.4, passed: true, delta: { ehpPct: 26.1 }, patch: { type: 'modifyNodes', removeNodeIds: [22], addNodeIds: [99] } },
-    { id: 'p3', category: 'passive', score: 10.2, passed: true, delta: { ehpPct: 25.5 }, patch: { type: 'modifyNodes', removeNodeIds: [], addNodeIds: [99] } },
+    { id: 'p3', category: 'passive', score: 10.2, passed: true, delta: { ehpPct: 25.5 }, patch: { type: 'modifyNodes', removeNodeIds: [33], addNodeIds: [99] } },
     { id: 'a1', category: 'anoint', score: 9, passed: true, delta: { dpsPct: 15 }, patch: { type: 'setAnoint', nodeName: 'Whispers of Doom' } },
     { id: 'a2', category: 'anoint', score: 6, passed: true, delta: { dpsPct: 10 }, patch: { type: 'setAnoint', nodeName: 'Tranquility' } }
   ])

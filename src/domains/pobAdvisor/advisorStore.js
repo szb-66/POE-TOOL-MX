@@ -1,7 +1,7 @@
 import { markRaw } from 'vue'
 import { defineStore } from 'pinia'
-import { electronApi } from '@/api/electron.js'
-import { ANIMATE_GUARDIAN_SLOTS, createDefaultAdvisorPreferences, sanitizeRetainedModsBySlot } from '../../../shared/pobAdvisor.js'
+import { electronApi } from '../../api/electron.js'
+import { ANIMATE_GUARDIAN_SLOTS, createDefaultAdvisorPreferences, isLevelUpPassiveCard, sanitizeRetainedModsBySlot } from '../../../shared/pobAdvisor.js'
 
 function wrapReportReadonlyBranches(report) {
   if (!report || typeof report !== 'object') return report
@@ -143,6 +143,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     tradeScanningTop: false,
     tradeError: '',
     auraConfigOpen: false,
+    activeLevelUpOptionId: '',
     aiDrawerOpen: false,
     aiLoading: false,
     aiError: '',
@@ -247,6 +248,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.bundleResult = null
       this.bundleError = ''
       this.selectedItems = []
+      this.activeLevelUpOptionId = ''
       this.aiMessages = []
       this.auraConfigOpen = false
       this.progressText = '正在初始化 PoB 引擎…'
@@ -306,6 +308,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.errorDetails = []
       this.bundleResult = null
       this.selectedItems = []
+      this.activeLevelUpOptionId = ''
       this.progressText = '正在按新配置重算 PoB…'
       this.progressPercent = 8
       this.progressPhase = 'loading'
@@ -525,12 +528,40 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           id: card.id,
           title: card.title,
           category: card.category,
+          subType: card.subType || '',
           priceText: card.priceText || '',
-          patch: card.patch
+          patch: markRaw(card.patch)
         })
       }
       this.bundleResult = null
       this.bundleError = ''
+    },
+
+    selectLevelUpOption(card, allOptions = []) {
+      if (!card?.id) return
+      this.activeLevelUpOptionId = card.id
+      const optionIds = new Set((Array.isArray(allOptions) ? allOptions : []).map(opt => opt?.id).filter(Boolean))
+      const hadSelectedOption = this.selectedItems.some(item =>
+        optionIds.has(item.id) || isLevelUpPassiveCard(item)
+      )
+      if (hadSelectedOption && card.patch) {
+        const remaining = this.selectedItems.filter(item =>
+          !optionIds.has(item.id) &&
+          !isLevelUpPassiveCard(item) &&
+          !this.patchesConflict(item.patch, card.patch)
+        )
+        remaining.push({
+          id: card.id,
+          title: card.title,
+          category: card.category,
+          subType: card.subType || '',
+          priceText: card.priceText || '',
+          patch: markRaw(card.patch)
+        })
+        this.selectedItems = remaining
+        this.bundleResult = null
+        this.bundleError = ''
+      }
     },
 
     patchesConflict(patchA, patchB) {

@@ -5,6 +5,7 @@ export const ADVISOR_OBJECTIVES = Object.freeze({
 })
 
 export const MAX_CHARACTER_LEVEL = 100
+export const LEVEL_UP_GROUP_KEY = 'passive:levelUp'
 
 /**
  * Compute how many level-up passive points remain before PoE 1's level cap (100).
@@ -730,6 +731,9 @@ export function resolveAnimateGuardianRawItems(slotItemIdMap = {}, options = {})
 }
 
 export function optimizationGroupKey(card) {
+  if (isLevelUpPassiveCard(card)) {
+    return LEVEL_UP_GROUP_KEY
+  }
   const patch = card?.patch
   if (!patch) {
     if (card?.subType === 'mastery' && card?.nodeId != null) {
@@ -820,6 +824,7 @@ export function groupRecommendations(cards = []) {
     const [primary, ...alternatives] = sorted
     result.push({
       groupKey,
+      isLevelUpGroup: groupKey === LEVEL_UP_GROUP_KEY,
       primary,
       alternatives
     })
@@ -863,7 +868,17 @@ export function partitionDiagnosticsByGroup(findings = []) {
   return groups
 }
 
-function resolveUpgradeDisplayMeta(card) {
+export function resolveActiveLevelUpCard(options = [], activeId = '') {
+  const list = Array.isArray(options) ? options.filter(Boolean) : []
+  if (!list.length) return null
+  if (activeId) {
+    const matched = list.find(item => item.id === activeId)
+    if (matched) return matched
+  }
+  return list[0]
+}
+
+export function resolveUpgradeDisplayMeta(card) {
   const cat = card?.category
   if (cat === 'trade') {
     const slotText = card.slotName ? slotLabel(card.slotName) : '装备'
@@ -888,17 +903,19 @@ function resolveUpgradeDisplayMeta(card) {
     }
   }
   if (cat === 'passive') {
+    const isLevelUp = isLevelUpPassiveCard(card)
+    const pointCost = Math.max(1, Number(card.pointCost) || card.patch?.addNodeIds?.length || 1)
     const subMap = {
       mastery: '0 点专精切换',
       branchSwap: `退 ${card.pointsFreed || 2} 点重组`,
       swap: '1 换 1 改点',
-      multiNext: `需 ${card.pointCost || 2} 点`,
-      next: '升级加点'
+      multiNext: `需 ${pointCost} 点`,
+      next: `需 ${pointCost} 点`
     }
     return {
       group: (Number(card?.delta?.ehpPct) || 0) > (Number(card?.delta?.dpsPct) || 0) * 1.5 ? 'defense' : 'offense',
-      categoryLabel: '输出 · 天赋树优化',
-      costLabel: subMap[card.subType] || ''
+      categoryLabel: isLevelUp ? '天赋 · 升级加点' : '输出 · 天赋树优化',
+      costLabel: subMap[card.subType] || (isLevelUp ? `需 ${pointCost} 点` : '')
     }
   }
   if (cat === 'reference') {
@@ -912,6 +929,156 @@ function resolveUpgradeDisplayMeta(card) {
     group: 'offense',
     categoryLabel: '综合优化',
     costLabel: ''
+  }
+}
+
+/**
+ * Build a concise, single-line-friendly summary for the standalone collapsible
+ * "光环与战斗配置" module when collapsed.
+ */
+export function buildAuraCombatSummary(report) {
+  const toggleableSkills = Array.isArray(report?.toggleableSkills) ? report.toggleableSkills : []
+  const assumptions = Array.isArray(report?.assumptions) ? report.assumptions : []
+  const minionConfig = report?.minionConfig || {}
+  const metrics = report?.snapshot?.metrics || {}
+  const skills = Array.isArray(report?.snapshot?.skills) ? report.snapshot.skills : []
+
+  const isActiveSkill = sk => Boolean(sk && sk.enabled && sk.mode !== 'off')
+  const skillPriority = sk => {
+    if (sk.isReservation && (!sk.isVaal || sk.mode === 'both' || sk.mode === 'normalOnly')) return 0
+    if (sk.isVaal && sk.mode === 'vaalOnly') return 1
+    return 2
+  }
+  const enabledSkills = toggleableSkills
+    .filter(isActiveSkill)
+    .sort((a, b) => skillPriority(a) - skillPriority(b))
+
+  const formatSkillLabel = sk => {
+    const base = String(sk.nameZh || sk.name || '').trim()
+    if (!base) return ''
+    if (sk.isVaal && sk.mode === 'vaalOnly') return `${base}(仅瓦尔)`
+    return base
+  }
+  const enabledSkillNames = enabledSkills.map(formatSkillLabel).filter(Boolean)
+  const hasReservationOrVaal = enabledSkills.some(sk => sk.isReservation || sk.isVaal)
+  const skillUnitLabel = hasReservationOrVaal ? '光环' : '技能'
+  let auraText = ''
+  if (enabledSkillNames.length > 0) {
+    const shown = enabledSkillNames.slice(0, 3).join(' / ')
+    const extra = enabledSkillNames.length - 3
+    auraText = `已启用 ${enabledSkillNames.length} 个${skillUnitLabel}：${shown}${extra > 0 ? ` +${extra}` : ''}`
+  }
+
+  const allConditionPills = []
+  let activeExtraConditionCount = 0
+
+  for (const item of assumptions) {
+    if (!item || !item.key) continue
+    if (item.key === 'enemyIsBoss') {
+      const isBoss = item.value === 'Pinnacle'
+      allConditionPills.push({
+        key: item.key,
+        label: isBoss ? '终局 Boss' : '常规刷图',
+        tone: isBoss ? 'info' : 'neutral'
+      })
+      continue
+    }
+    if (item.key === 'activateUtilityFlasks') {
+      if (item.value) {
+        activeExtraConditionCount++
+        allConditionPills.push({
+          key: item.key,
+          label: '功能药剂开启',
+          tone: 'ok'
+        })
+      } else if (item.reason === '手动设置') {
+        allConditionPills.push({
+          key: item.key,
+          label: '功能药剂已关',
+          tone: 'warn'
+        })
+      }
+      continue
+    }
+    if (item.value) {
+      activeExtraConditionCount++
+      allConditionPills.push({
+        key: item.key,
+        label: String(item.label || item.key),
+        tone: 'neutral'
+      })
+    }
+  }
+
+  const spectreCount = Array.isArray(minionConfig.spectres) ? minionConfig.spectres.filter(Boolean).length : 0
+  const agEnabled = Boolean(minionConfig.animateGuardian?.enabled)
+  const agEquippedCount = agEnabled
+    ? Object.values(minionConfig.animateGuardian?.items || {}).filter(Boolean).length
+    : 0
+  const agItemCount = agEnabled
+    ? (agEquippedCount > 0 ? agEquippedCount : (minionConfig.animateGuardian?.gloveVaalCurse ? 1 : 0))
+    : 0
+
+  if (spectreCount > 0) {
+    allConditionPills.push({
+      key: 'spectres',
+      label: `灵体 ${spectreCount} 只`,
+      tone: 'ok'
+    })
+  }
+  if (agItemCount > 0) {
+    allConditionPills.push({
+      key: 'animateGuardian',
+      label: `幻化守卫 ${agItemCount} 件`,
+      tone: 'ok'
+    })
+  }
+
+  const hasSpectreGem = skills.some(g =>
+    g?.enabled && (g.gems || []).some(gem => gem?.enabled && /^Raise Spectre/i.test(gem.name || ''))
+  )
+  const hasAgGem = skills.some(g =>
+    g?.enabled && (g.gems || []).some(gem => gem?.enabled && /^Animate Guardian/i.test(gem.name || ''))
+  )
+  const needsMinionAttention = (hasSpectreGem && spectreCount === 0) || (hasAgGem && agItemCount === 0)
+
+  const maxVisibleConditions = 4
+  const conditionPills = allConditionPills.slice(0, maxVisibleConditions)
+  const overflowConditions = allConditionPills.slice(maxVisibleConditions)
+
+  const manualAssumptionCount = assumptions.filter(a => a?.reason === '手动设置').length
+  const overrideCount = typeof report?.customCombatOverrideCount === 'number'
+    ? Math.max(0, Math.floor(report.customCombatOverrideCount))
+    : manualAssumptionCount
+  const hasCustomConfig = Boolean(report?.hasCustomCombatConfig) || overrideCount > 0
+  const customBadgeText = overrideCount > 0
+    ? `已调整 ${overrideCount} 项`
+    : (hasCustomConfig ? '已自定义配置' : '')
+
+  const hasManaOverflow = !metrics.bloodMagic && Number(metrics.manaUnreserved ?? 0) < 0
+  const isEmptyFallback = enabledSkillNames.length === 0 &&
+    activeExtraConditionCount === 0 &&
+    spectreCount === 0 &&
+    agItemCount === 0
+  const fallbackText = toggleableSkills.length > 0
+    ? '当前光环已全部关闭，未启用额外战斗增益'
+    : '未启用常驻光环与额外战斗增益'
+
+  return {
+    auraCount: enabledSkillNames.length,
+    totalToggleableCount: toggleableSkills.length,
+    auraText,
+    auraFullText: enabledSkillNames.join(' / '),
+    hasManaOverflow,
+    conditionPills,
+    extraConditionCount: overflowConditions.length,
+    extraConditionLabels: overflowConditions.map(c => c.label),
+    overrideCount,
+    hasCustomConfig,
+    customBadgeText,
+    needsMinionAttention,
+    isEmptyFallback,
+    fallbackText
   }
 }
 
@@ -956,6 +1123,8 @@ export function buildTopPriorityActions(report, maxCount = 3) {
       if (items.length >= maxCount) break
       const card = grp?.primary
       if (!card || card.passed === false) continue
+      const passedAlternatives = (grp.alternatives || []).filter(alt => alt && alt.passed !== false)
+      const options = [card, ...passedAlternatives]
       const meta = resolveUpgradeDisplayMeta(card)
       const rankNum = String(items.length + 1).padStart(2, '0')
       items.push({
@@ -966,7 +1135,10 @@ export function buildTopPriorityActions(report, maxCount = 3) {
         selectable: Boolean(card.patch),
         group: meta.group,
         groupKey: grp.groupKey,
-        alternativesCount: grp.alternatives?.length || 0,
+        isLevelUpGroup: Boolean(grp.isLevelUpGroup),
+        options,
+        alternatives: passedAlternatives,
+        alternativesCount: passedAlternatives.length,
         categoryLabel: meta.categoryLabel,
         costLabel: meta.costLabel,
         title: card.title,
