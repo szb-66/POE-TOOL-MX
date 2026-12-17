@@ -1,11 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { createPinia, setActivePinia } from 'pinia'
 import { createServer as createViteServer } from 'vite'
+import { createBuiltinStoryPreset as createV1BuiltinStoryPreset } from './fixtures/storyDefaultPresetsV1.js'
 import {
   STORY_AREA_CATALOG,
   STORY_AREA_BY_ID,
@@ -259,18 +257,9 @@ test('内置十章预设消除“开 [开传送点]”重复、修正游戏事�
   assert.equal(plan.imported[0].chapters[9].steps.at(-1).areaId, '2_11_endgame_town')
 })
 
-test('内置种子版本 v1 -> v2 平滑升级未修改的默认预设，绝不覆盖用户自定义修改且不复活已删预设', async () => {
-  // 从 git 历史提取真实 v1 (cdbc1331) 内置预设用于迁移回归测试
-  const v1Source = execFileSync('git', ['show', 'cdbc1331:src/domains/story/storyDefaultPresets.js'], { encoding: 'utf8' })
-  const tmpFile = path.join(tmpdir(), `poe_v1_story_preset_${process.pid}_${Date.now()}.mjs`)
-  writeFileSync(tmpFile, v1Source, 'utf8')
-  let v1Preset
-  try {
-    const mod = await import(`file:///${tmpFile.replace(/\\/g, '/')}`)
-    v1Preset = mod.createBuiltinStoryPreset('default', '默认剧情（十章开荒）')
-  } finally {
-    try { unlinkSync(tmpFile) } catch {}
-  }
+test('内置种子版本 v1 -> v2 平滑升级未修改的默认预设，绝不覆盖用户自定义修改且不复活已删预设', () => {
+  // 使用静态提取的真实 v1 (cdbc1331) 内置预设夹具，确保浅克隆 CI 环境下独立通过
+  const v1Preset = createV1BuiltinStoryPreset('default', '默认剧情（十章开荒）')
 
   // 1. 未修改的 v1 默认预设 -> 平滑升级到 v2（含 areaId 与地名修正）
   const untouchedStorage = createMemoryStorage({
