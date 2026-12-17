@@ -44,6 +44,18 @@ function buildOfficialPrimaryIndex(stats = []) {
 }
 
 const placeholderCount = (value) => (String(value || '').match(/#/g) || []).length
+const NEGATIVE_POLARITY_WORD_RE = /\b(?:reduced|less|slower|shorter|decreased|fewer|lower|lose)\b/i
+const POSITIVE_POLARITY_WORD_RE = /\b(?:increased|more|faster|longer|greater|higher|gain)\b/i
+function hasSameEnglishPolarity(primaryMatcher, candidateMatcher) {
+  const p = compactMatcher(primaryMatcher)
+  const c = compactMatcher(candidateMatcher)
+  if (!p || !c) return false
+  const pNeg = NEGATIVE_POLARITY_WORD_RE.test(p)
+  const pPos = POSITIVE_POLARITY_WORD_RE.test(p)
+  const cNeg = NEGATIVE_POLARITY_WORD_RE.test(c)
+  const cPos = POSITIVE_POLARITY_WORD_RE.test(c)
+  return (pNeg && !pPos && cNeg && !cPos) || (pPos && !pNeg && cPos && !cNeg)
+}
 
 function isCrossStatPollutedAlias(entry, matcher, officialPrimaryIndex, equivalentIdsByEntry = null) {
   const key = matcherCollisionKey(matcher)
@@ -381,8 +393,14 @@ export function sanitizeBundledTradeCatalogs({ cnCatalog, intlCatalog }) {
     intlBrokenMatchersRemoved += Math.max(0, beforeLen - cleanedMatchers.length)
     const primaryMatcher = cleanedMatchers[0] || ''
     const primaryCollision = matcherCollisionKey(primaryMatcher)
+    const isInvalidNegation = (matcher) => (
+      !isUsableMatcher(matcher) ||
+      matcher === primaryMatcher ||
+      matcherCollisionKey(matcher) === primaryCollision ||
+      hasSameEnglishPolarity(primaryMatcher, matcher)
+    )
     const negatedSet = new Set((entry.negatedMatchers || []).map(compactMatcher).filter((matcher) => (
-      isUsableMatcher(matcher) && matcher !== primaryMatcher && matcherCollisionKey(matcher) !== primaryCollision
+      !isInvalidNegation(matcher)
     )))
     const beforeNeg = negatedSet.size
     for (const [type, rawIds] of Object.entries(entry.ids || {})) {
@@ -390,8 +408,8 @@ export function sanitizeBundledTradeCatalogs({ cnCatalog, intlCatalog }) {
         const inherited = englishNegatedByIdentity.get(`${type}\u0000${id}`)
         if (!inherited) continue
         for (const matcher of inherited) {
-          // 官方主文案 matchers[0] 定义了该 stat ID 的正向方向，绝不能将其标记为 negatedMatcher
-          if (matcher === primaryMatcher || matcherCollisionKey(matcher) === primaryCollision) continue
+          // 官方主文案 matchers[0] 定义了该 stat ID 的正向方向，同极性旧措辞别名也不能标为 negatedMatcher
+          if (isInvalidNegation(matcher)) continue
           if (!cleanedMatchers.includes(matcher)) cleanedMatchers.push(matcher)
           negatedSet.add(matcher)
         }

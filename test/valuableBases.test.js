@@ -1000,4 +1000,35 @@ test('底材核价旁路按武器/护甲/药剂分域消歧并在国服严格过
     resolveTargetTradeStatFilters({ groupId: 'Test', effectKey: '国服测试词缀 #' }, { catalog: syntheticCnCatalog, itemClass: 'Ring' })[0]?.id,
     'explicit.stat_999222'
   )
+
+  // 5. P1-3：英文复数 itemClass（Staves / Warstaves / Body Armours / Helmets / Shields）正确分域
+  assert.equal(
+    resolveTargetTradeStatFilters(
+      { groupId: 'IncreasedAttackSpeed', effectKey: '#% increased Attack Speed', minValues: [20] },
+      { catalog: EN_CATALOG, itemClass: 'Staves' }
+    )[0]?.id,
+    'explicit.stat_210067635'
+  )
+  assert.equal(
+    resolveTargetTradeStatFilters(
+      { groupId: 'IncreasedAttackSpeed', effectKey: '#% increased Attack Speed', minValues: [20] },
+      { catalog: EN_CATALOG, itemClass: 'Warstaves' }
+    )[0]?.id,
+    'explicit.stat_210067635'
+  )
+  assert.equal(
+    resolveTargetTradeStatFilters(
+      { groupId: 'DefencesPercent', effectKey: '#% increased Energy Shield', minValues: [100] },
+      { catalog: EN_CATALOG, itemClass: 'Body Armours' }
+    )[0]?.id,
+    'explicit.stat_4015621042'
+  )
+
+  // 6. P2-3：国际服命中 negatedMatchers（reduced 词缀）时正确生成 { max: -n } 而非 { min: n }
+  const reducedAttr = resolveTargetTradeStatFilters(
+    { groupId: 'AttributeRequirements', effectKey: '#% reduced Attribute Requirements', minValues: [18] },
+    { catalog: EN_CATALOG, itemClass: 'Body Armours' }
+  )
+  assert.equal(reducedAttr[0]?.id, 'explicit.stat_3639275092')
+  assert.deepEqual(reducedAttr[0]?.value, { max: -18 })
 })

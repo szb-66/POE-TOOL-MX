@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
@@ -298,6 +300,7 @@ export class PriceCheckService {
     appVersion = '',
     errorLog = null,
     selectionHabits = null,
+    sampledDcRateFile = '',
     analysisRules = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
@@ -326,7 +329,9 @@ export class PriceCheckService {
     this.appVersion = String(appVersion || '')
     this.errorLog = errorLog || createPriceCheckErrorLog()
     this.selectionHabits = selectionHabits || new PriceCheckSelectionHabitStore({ now })
+    this.sampledDcRateFile = String(sampledDcRateFile || '').trim()
     this.habitsListeners = new Set()
+    this.dcRateListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
     this.now = now
@@ -351,6 +356,7 @@ export class PriceCheckService {
     this.dcRateAttemptedAt = 0
     this.dcRatePending = null
     this.sampledDcRates = new Map()
+    this.loadSampledDcRates()
     this.dcSamplePending = new Map()
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
@@ -369,8 +375,74 @@ export class PriceCheckService {
     const raw = value && typeof value === 'object' ? value : {}
     return {
       ...base,
-      autoLoadDistribution: raw.autoLoadDistribution !== false
+      autoLoadDistribution: raw.autoLoadDistribution !== false,
+      manualDcRateOverride: typeof base?.manualDcRateOverride === 'boolean'
+        ? base.manualDcRateOverride
+        : raw.manualDcRateOverride === true
     }
+  }
+
+  onDcRateChanged(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.dcRateListeners.add(listener)
+    return () => this.dcRateListeners.delete(listener)
+  }
+
+  notifyDcRateChanged(snapshot) {
+    for (const listener of this.dcRateListeners) {
+      try { listener(snapshot) } catch { /* 广播回调异常不影响主流程 */ }
+    }
+  }
+
+  loadSampledDcRates() {
+    if (!this.sampledDcRateFile) return
+    try {
+      if (!fs.existsSync(this.sampledDcRateFile)) return
+      const parsed = JSON.parse(fs.readFileSync(this.sampledDcRateFile, 'utf8'))
+      const entries = parsed?.leagues && typeof parsed.leagues === 'object' ? parsed.leagues : {}
+      for (const [league, record] of Object.entries(entries)) {
+        const key = String(league || '').trim()
+        const value = Number(record?.value)
+        if (!key || !Number.isFinite(value) || value <= 0) continue
+        this.sampledDcRates.set(key, {
+          value,
+          source: 'trade-sample',
+          league: key,
+          permanentLeague: isPermanentLeagueName(key),
+          updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : null,
+          sampleCount: Number.isFinite(Number(record.sampleCount)) ? Number(record.sampleCount) : undefined,
+          rawSampleCount: Number.isFinite(Number(record.rawSampleCount)) ? Number(record.rawSampleCount) : undefined,
+          trimmedCount: Number.isFinite(Number(record.trimmedCount)) ? Number(record.trimmedCount) : undefined,
+          usedOfflineFallback: Boolean(record.usedOfflineFallback),
+          stale: false
+        })
+      }
+    } catch { /* 持久化文件损坏时降级为空缓存 */ }
+  }
+
+  persistSampledDcRates() {
+    if (!this.sampledDcRateFile) return
+    try {
+      fs.mkdirSync(path.dirname(this.sampledDcRateFile), { recursive: true })
+      const leagues = {}
+      for (const [league, record] of this.sampledDcRates.entries()) {
+        if (league && Number(record?.value) > 0) leagues[league] = record
+      }
+      const payload = JSON.stringify({
+        version: 1,
+        server: this.serverMode(),
+        updatedAt: new Date(this.now()).toISOString(),
+        leagues
+      }, null, 2)
+      const tmpPath = `${this.sampledDcRateFile}.tmp`
+      fs.writeFileSync(tmpPath, `${payload}\n`, 'utf8')
+      fs.renameSync(tmpPath, this.sampledDcRateFile)
+    } catch { /* 落盘失败不阻断采样主流程 */ }
+  }
+
+  clearSampledDcRates() {
+    this.sampledDcRates.clear()
+    this.persistSampledDcRates()
   }
 
   serverMode() {
@@ -424,7 +496,6 @@ export class PriceCheckService {
     this.controller?.abort()
     this.controller = null
     this.client.clearCache()
-    this.sampledDcRates.clear()
     this.latest = null
     this.lastItemText = ''
     this.updateOverlay({ status: 'idle', model: null, query: null, result: null })
@@ -686,6 +757,8 @@ export class PriceCheckService {
   }
 
   updateRuntime(runtime = {}) {
+    const prevLeague = this.runtime.league
+    const prevPermanent = isPermanentLeagueName(prevLeague)
     const enabled = Boolean(runtime.enabled)
     const hasOptions = runtime.options && typeof runtime.options === 'object'
     const hasShortcut = Object.prototype.hasOwnProperty.call(runtime, 'shortcut')
@@ -699,10 +772,20 @@ export class PriceCheckService {
     if (enabled) {
       this.overlay?.prepare?.()
       this.scheduleWarmUp()
-      this.updateOverlay({ shortcut: this.runtime.shortcut, dcRate: this.currentDcRate() })
+      const overlayLeague = this.latest?.league || this.runtime.league
+      this.updateOverlay({ shortcut: this.runtime.shortcut, dcRate: this.currentDcRate(overlayLeague) })
     } else {
       this.clear()
       this.destroyOverlay()
+    }
+    const nextLeague = this.runtime.league
+    if (
+      nextLeague &&
+      !isPermanentLeagueName(nextLeague) &&
+      this.dcRateProvider &&
+      (!this.dcRate?.value || prevPermanent)
+    ) {
+      void this.refreshDcRate(nextLeague)
     }
     return this.getStatus()
   }
@@ -819,10 +902,11 @@ export class PriceCheckService {
     this.settingsRevision += 1
     if (this.latest) this.refreshLatestResult()
     const dcRate = this.currentDcRate()
+    const overlayLeague = this.latest?.league || this.runtime.league
     this.updateOverlay({
       options: structuredClone(this.runtime.options),
       settingsRevision: this.settingsRevision,
-      dcRate,
+      dcRate: this.currentDcRate(overlayLeague),
       ...(this.latest ? { result: this.latest.result } : {})
     })
     return {
@@ -883,9 +967,9 @@ export class PriceCheckService {
     if (isPermanentLeagueName(targetLeague)) {
       return this.currentDcRate(targetLeague)
     }
+    if (this.dcRatePending) return this.dcRatePending
     const oneHour = 60 * 60 * 1000
     if (Date.now() - this.dcRateAttemptedAt < oneHour) return this.currentDcRate(targetLeague)
-    if (this.dcRatePending) return this.dcRatePending
     this.dcRateAttemptedAt = Date.now()
     this.dcRatePending = Promise.resolve()
       .then(() => this.dcRateProvider?.())
@@ -905,7 +989,9 @@ export class PriceCheckService {
       .finally(() => { this.dcRatePending = null })
     const snapshot = await this.dcRatePending
     if (this.latest) this.refreshLatestResult()
-    this.updateOverlay({ dcRate: snapshot, ...(this.latest ? { result: this.latest.result } : {}) })
+    const overlayLeague = this.latest?.league || targetLeague
+    this.updateOverlay({ dcRate: this.currentDcRate(overlayLeague), ...(this.latest ? { result: this.latest.result } : {}) })
+    this.notifyDcRateChanged(this.currentDcRate(this.runtime.league || targetLeague))
     return snapshot
   }
 
@@ -935,6 +1021,7 @@ export class PriceCheckService {
         filters: {
           trade_filters: {
             filters: {
+              collapse: { option: 'true' },
               price: { option: 'chaos' }
             }
           }
@@ -1000,6 +1087,7 @@ export class PriceCheckService {
         stale: false
       }
       this.sampledDcRates.set(targetLeague, sampledEntry)
+      this.persistSampledDcRates()
       // 用户主动点击按赛季采样时自动取消手动强覆盖，使最新采样结果立即生效
       if (this.runtime.options?.manualDcRateOverride) {
         this.runtime.options = this.sanitizeOptions({
@@ -1010,10 +1098,11 @@ export class PriceCheckService {
       }
       if (this.latest) this.refreshLatestResult()
       const activeDcRate = this.currentDcRate(targetLeague)
+      const overlayLeague = this.latest?.league || targetLeague
       this.updateOverlay({
         options: structuredClone(this.runtime.options),
         settingsRevision: this.settingsRevision,
-        dcRate: activeDcRate,
+        dcRate: this.currentDcRate(overlayLeague),
         ...(this.latest ? { result: this.latest.result } : {})
       })
       return {

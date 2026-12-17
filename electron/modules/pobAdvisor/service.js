@@ -352,12 +352,19 @@ export class PobAdvisorService extends EventEmitter {
             restoredFromCache: true,
             analyzedAt: saved.analyzedAt || raw.savedAt || ''
           }
-          // Backfill retainable currentMods for cached sessions created before slotMods existed
+          // Backfill or re-resolve retainable currentMods when missing or cached under another server
           const rawWeights = restored.localOptimizations?.slotWeights
-          if (Array.isArray(rawWeights) && rawWeights.some(s => !Array.isArray(s.currentMods))) {
+          const activeServerId = this.server?.id || ''
+          if (Array.isArray(rawWeights) && rawWeights.some(s => (
+            !Array.isArray(s.currentMods) || (activeServerId && s.currentModsServerId !== activeServerId)
+          ))) {
             restored.localOptimizations = {
               ...restored.localOptimizations,
-              slotWeights: await enrichSlotWeightsWithCurrentMods(rawWeights, restored.snapshot?.slots || [])
+              slotWeights: await enrichSlotWeightsWithCurrentMods(
+                rawWeights,
+                restored.snapshot?.slots || [],
+                { serverId: activeServerId }
+              )
             }
           }
           // Re-run latest diagnostics on cached snapshot so special-mechanic exemptions,
@@ -681,7 +688,8 @@ export class PobAdvisorService extends EventEmitter {
     const localOptimizations = await runLocalOptimizers(this.runtime, snapshot, preferences, {
       signal,
       onProgress: info => this.emitProgress(info),
-      resistanceProfile: diagnostics.resistanceProfile
+      resistanceProfile: diagnostics.resistanceProfile,
+      serverId: this.server?.id || ''
     })
 
     const referenceDiff = referenceXml

@@ -103237,9 +103237,6 @@
       "availability": "international",
       "refs": [
         "Nearby Enemies are Hindered, with #% reduced Movement Speed"
-      ],
-      "negatedMatchers": [
-        "Nearby Enemies are Hindered, with #% reduced Movement Speed"
       ]
     },
     {
@@ -134555,9 +134552,6 @@
       },
       "availability": "international",
       "refs": [
-        "Nearby Enemies have #% reduced Stun and Block Recovery"
-      ],
-      "negatedMatchers": [
         "Nearby Enemies have #% reduced Stun and Block Recovery"
       ]
     },

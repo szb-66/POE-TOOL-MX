@@ -752,6 +752,7 @@ export async function createServices({
       container.onboardingTelemetryService?.recordError?.(code)
     },
     selectionHabits: priceCheckSelectionHabits,
+    sampledDcRateFile: serverMode.dataPath('price-check-dc-samples.json'),
     localizationProvider: () => container.localization.getPriceCheckEntries(),
     localizationRevisionProvider: () => container.localization.getPriceCheckRevision(),
     localizationStatusProvider: () => container.localization?.getStatus?.() || null,

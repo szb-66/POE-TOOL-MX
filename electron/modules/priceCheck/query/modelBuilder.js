@@ -234,7 +234,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
         : (officialCategoryId
             ? 'none'
             : resolveItemLocalDomain({ category })))
-  const itemLocalDomain = categoryLocalDomain && categoryLocalDomain !== 'none'
+  const itemLocalDomain = categoryLocalDomain
     ? categoryLocalDomain
     : (Number(item.attacksPerSecond) > 0 || Boolean(item.physicalDamage)
         ? 'weapon'

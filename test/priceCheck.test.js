@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import {
   applyCatalogPatch,
@@ -3917,4 +3918,146 @@ test('国服永久区与手动 D:C 汇率优先级、本服一键采样与国服
   const badReqEntry = service.getErrorLog().entries.find((entry) => entry.code === 'API_INCOMPATIBLE')
   assert.ok(badReqEntry)
   assert.ok(Array.isArray(badReqEntry.details?.queriedStatIds) && badReqEntry.details.queriedStatIds.length > 0)
+})
+
+test('审查回归：宿主层兜底 manualDcRateOverride、采样持久化与切回赛季自动刷新、在线刷新保留极值别名及复数类别与同极性清理', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+  const { catalog: intlCatalog } = await loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))
+
+  // 1. P0-2：模拟旧云端分析规则包剥离 manualDcRateOverride 时，宿主层 sanitizeOptions 仍兜底保留
+  const legacyRuleService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer: () => {} },
+    client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    analysisRules: {
+      call: (method, arg) => {
+        if (method === 'sanitizePriceCheckOptions') {
+          const base = sanitizePriceCheckOptions(arg)
+          delete base.manualDcRateOverride
+          return base
+        }
+        return undefined
+      }
+    }
+  })
+  const legacyUpdated = legacyRuleService.updateSettings({ manualDcRate: 300, manualDcRateOverride: true })
+  assert.equal(legacyUpdated.options.manualDcRateOverride, true)
+  assert.equal(legacyRuleService.currentDcRate('S30赛季').source, 'manual')
+  assert.equal(legacyRuleService.currentDcRate('S30赛季').value, 300)
+
+  // 2. P1-2：模拟国服全量在线 refreshCatalog 后，18 条 0-占位符极值别名与长杖格挡别名全部保留
+  const groupsByType = new Map()
+  for (const s of catalog.stats) {
+    for (const [type, raw] of Object.entries(s.ids || {})) {
+      const id = Array.isArray(raw) ? raw[0] : raw
+      if (!groupsByType.has(type)) groupsByType.set(type, [])
+      groupsByType.get(type).push({ id, text: s.matchers[0], type })
+    }
+  }
+  const livePayload = { result: [...groupsByType.entries()].map(([type, entries]) => ({ label: type, entries })) }
+  const liveRefreshed = createOfficialTradeCatalog(catalog, livePayload).catalog
+  const liveById = new Map()
+  for (const s of liveRefreshed.stats) {
+    for (const raw of Object.values(s.ids || {})) {
+      for (const id of Array.isArray(raw) ? raw : [raw]) liveById.set(id, s.matchers)
+    }
+  }
+  assert.ok(liveById.get('explicit.stat_4262448838')?.includes('免疫晕眩'))
+  assert.ok(liveById.get('explicit.stat_1618589784')?.includes('免疫流血'))
+  assert.ok(liveById.get('explicit.stat_4053951709')?.includes('不会中毒'))
+  assert.ok(liveById.get('explicit.stat_2503377690')?.includes('立即回复'))
+  assert.ok(liveById.get('explicit.stat_1001829678')?.includes('持长杖时攻击伤害格挡几率 #%'))
+
+  // 3. P1-3：英文复数 Staves / Warstaves 正确识别为 weapon 域
+  assert.equal(
+    resolveCatalogStat(intlCatalog, '20% increased Attack Speed', 'explicit', { category: 'Staves' }).match?.id,
+    'explicit.stat_210067635'
+  )
+  assert.equal(
+    resolveCatalogStat(intlCatalog, '20% increased Attack Speed', 'explicit', { category: 'Warstaves' }).match?.id,
+    'explicit.stat_210067635'
+  )
+
+  // 4. P2-2：箭袋等明确非本地类别即使带防御头部属性也不会误退回 armour 域
+  const quiverModel = createPriceCheckModel({
+    rarity: '稀有',
+    category: '箭袋',
+    name: '测试箭袋',
+    baseName: '宽矢箭袋',
+    armour: 12,
+    modifiers: [{ type: 'explicit', text: '攻击速度加快 12%' }]
+  }, catalog)
+  assert.equal(quiverModel.stats.find((s) => s.type === 'explicit')?.id, 'explicit.stat_681332047')
+
+  // 5. P2-4：国际服目录同极性历史 APT negatedMatchers 已清理
+  for (const id of ['explicit.stat_607839150', 'explicit.stat_3169825297']) {
+    const entry = intlCatalog.stats.find((s) => Object.values(s.ids || {}).flat().includes(id))
+    assert.equal(entry?.negatedMatchers, undefined, `${id} 不应保留同极性 negatedMatchers`)
+  }
+
+  // 6. P1-4 + P2-1：采样查询携带 collapse: true、持久化落盘与重启恢复、clear() 不清空、永久区切回挑战赛季自动拉取并广播
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'poe-dc-sample-'))
+  const sampleFile = path.join(tmpDir, 'dc-samples.json')
+  try {
+    const sampleQueries = []
+    let autoRefreshCalls = 0
+    const broadcasts = []
+    const makeSvc = () => new PriceCheckService({
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+      client: {
+        server: { id: 'cn', label: '国服' },
+        getRecommendedDelayMs: () => 0,
+        clearCache() {},
+        search: async (_league, query) => {
+          sampleQueries.push(query)
+          return { id: 'q-dc-persist', total: 4, result: ['a', 'b', 'c', 'd'] }
+        },
+        fetch: async () => ({
+          result: [
+            { id: 'a', listing: { account: { name: 's1' }, price: { amount: 300, currency: 'chaos' } } },
+            { id: 'b', listing: { account: { name: 's2' }, price: { amount: 310, currency: 'chaos' } } },
+            { id: 'c', listing: { account: { name: 's3' }, price: { amount: 315, currency: 'chaos' } } },
+            { id: 'd', listing: { account: { name: 's4' }, price: { amount: 320, currency: 'chaos' } } }
+          ]
+        })
+      },
+      dcRateProvider: async () => {
+        autoRefreshCalls += 1
+        return { valid: true, chaosValue: 190, observedAt: new Date().toISOString() }
+      },
+      distributionWait: async () => {},
+      sampledDcRateFile: sampleFile,
+      catalog,
+      catalogStatus: status
+    })
+
+    const svc1 = makeSvc()
+    svc1.onDcRateChanged((snapshot) => broadcasts.push(snapshot))
+    svc1.updateRuntime({ enabled: true, league: '永久区' })
+    await svc1.sampleLeagueDcRate({ league: '永久区' })
+    assert.equal(sampleQueries[0]?.query?.filters?.trade_filters?.filters?.collapse?.option, 'true')
+    assert.equal(svc1.currentDcRate('永久区').value, 315)
+
+    // clear() 及临时关闭查价器后采样记录仍保留
+    svc1.updateRuntime({ enabled: false, league: '永久区' })
+    svc1.updateRuntime({ enabled: true, league: '永久区' })
+    assert.equal(svc1.currentDcRate('永久区').value, 315)
+    assert.equal(svc1.currentDcRate('永久区').source, 'trade-sample')
+
+    // 重启后新实例自动从磁盘恢复永久区采样记录
+    const svc2 = makeSvc()
+    assert.equal(svc2.currentDcRate('永久区').value, 315)
+    assert.equal(svc2.currentDcRate('永久区').source, 'trade-sample')
+
+    // 从永久区切回挑战赛季：updateRuntime 自动异步触发 refreshDcRate 并广播给主窗口
+    svc1.updateRuntime({ enabled: true, league: 'S30赛季' })
+    await svc1.dcRatePending
+    assert.equal(autoRefreshCalls, 1)
+    assert.equal(svc1.currentDcRate('S30赛季').value, 190)
+    assert.equal(svc1.currentDcRate('S30赛季').source, 'poecurrency.top')
+    assert.ok(broadcasts.some((snap) => snap?.value === 190 && snap?.source === 'poecurrency.top'))
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true })
+  }
 })

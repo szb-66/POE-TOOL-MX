@@ -25,6 +25,14 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
     return snapshot
   }
   service.onHabitsChanged?.((snapshot) => broadcastHabits(snapshot))
+  service.onDcRateChanged?.((dcRate) => {
+    const status = service.getStatus()
+    broadcastSettings({
+      options: status.options,
+      settingsRevision: status.settingsRevision,
+      dcRate: dcRate || status.dcRate
+    })
+  })
   const invoke = (handler) => async (_event, ...args) => {
     try {
       return ok(await handler(...args))

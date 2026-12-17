@@ -971,14 +971,20 @@ export class TradeAdvisor {
     if (!slotWeightEntry) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, `未找到槽位 ${slotLabel(slotName)} 的权重分析数据`)
     }
-    if (!Array.isArray(slotWeightEntry.currentMods) && slotInfo?.equipped) {
+    const activeServerId = this.server?.id || ''
+    const needsCurrentModsResolve = (
+      !Array.isArray(slotWeightEntry.currentMods) ||
+      (activeServerId && slotWeightEntry.currentModsServerId !== activeServerId)
+    )
+    if (needsCurrentModsResolve && slotInfo?.equipped) {
       const [enriched] = await enrichSlotWeightsWithCurrentMods(
         [slotWeightEntry],
         [slotInfo],
-        { serverId: this.server?.id }
+        { serverId: activeServerId }
       )
       if (enriched) {
         slotWeightEntry.currentMods = enriched.currentMods
+        if (activeServerId) slotWeightEntry.currentModsServerId = activeServerId
       }
     }
 

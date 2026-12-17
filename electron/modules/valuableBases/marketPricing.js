@@ -16,14 +16,21 @@ const INFLUENCE_FILTER_KEY = Object.freeze({
 })
 
 const ARMOUR_LOCAL_CLASSES = new Set([
-  'BodyArmour', 'Body Armour', 'Helmet', 'Gloves', 'Boots', 'Shield',
-  '胸甲', '头盔', '手套', '鞋子', '盾', '盾牌'
+  'BodyArmour', 'Body Armour', 'Body Armours', 'Helmet', 'Helmets', 'Gloves', 'Boots', 'Shield', 'Shields',
+  '胸甲', '头盔', '头部', '手套', '鞋子', '长靴', '盾', '盾牌'
 ])
 
 const WEAPON_LOCAL_CLASSES = new Set([
-  'Claw', 'Dagger', 'RuneDagger', 'Wand', 'OneHandSword', 'ThrustingOneHandSword',
-  'OneHandAxe', 'OneHandMace', 'Sceptre', 'Bow', 'Staff', 'Warstaff',
-  'TwoHandSword', 'TwoHandAxe', 'TwoHandMace', 'FishingRod',
+  'Claw', 'Claws', 'Dagger', 'Daggers', 'RuneDagger', 'Rune Dagger', 'Rune Daggers',
+  'Wand', 'Wands', 'OneHandSword', 'One Hand Sword', 'One Hand Swords', 'One Handed Sword', 'One Handed Swords',
+  'ThrustingOneHandSword', 'Thrusting One Hand Sword', 'Thrusting One Hand Swords',
+  'OneHandAxe', 'One Hand Axe', 'One Hand Axes', 'One Handed Axe', 'One Handed Axes',
+  'OneHandMace', 'One Hand Mace', 'One Hand Maces', 'One Handed Mace', 'One Handed Maces',
+  'Sceptre', 'Sceptres', 'Bow', 'Bows', 'Staff', 'Staves', 'Warstaff', 'Warstaves',
+  'TwoHandSword', 'Two Hand Sword', 'Two Hand Swords', 'Two Handed Sword', 'Two Handed Swords',
+  'TwoHandAxe', 'Two Hand Axe', 'Two Hand Axes', 'Two Handed Axe', 'Two Handed Axes',
+  'TwoHandMace', 'Two Hand Mace', 'Two Hand Maces', 'Two Handed Mace', 'Two Handed Maces',
+  'FishingRod', 'Fishing Rod', 'Fishing Rods',
   '爪', '匕首', '符文匕首', '法杖', '单手剑', '细剑', '单手斧', '单手锤', '权杖',
   '弓', '长杖', '战杖', '双手剑', '双手斧', '双手锤', '钓鱼竿', '鱼竿'
 ])
@@ -83,6 +90,9 @@ function getCatalogStatIndex(catalog) {
     const explicitId = Array.isArray(rawExplicit) ? rawExplicit[0] : rawExplicit
     if (!explicitId || !isCatalogStatQueryable(catalog, explicitId)) continue
     const primaryMatcherKey = normalizeStatPattern(stat.matchers?.[0] || '')
+    const negatedKeys = new Set(
+      (stat.negatedMatchers || []).map(normalizeStatPattern).filter(Boolean)
+    )
     const entry = {
       id: explicitId,
       label: String(stat.label || ''),
@@ -94,15 +104,20 @@ function getCatalogStatIndex(catalog) {
     for (const candidate of candidates) {
       const key = normalizeStatPattern(candidate)
       if (!key) continue
+      const isNegated = negatedKeys.has(key)
       const candidateItem = {
         ...entry,
-        officialPrimary: Boolean(primaryMatcherKey) && key === primaryMatcherKey
+        officialPrimary: Boolean(primaryMatcherKey) && key === primaryMatcherKey,
+        negated: isNegated
       }
       const bucket = index.get(key)
       if (bucket) {
         const existing = bucket.find((item) => item.id === entry.id)
         if (!existing) bucket.push(candidateItem)
-        else if (candidateItem.officialPrimary) existing.officialPrimary = true
+        else {
+          if (candidateItem.officialPrimary) existing.officialPrimary = true
+          if (isNegated) existing.negated = true
+        }
       } else {
         index.set(key, [candidateItem])
       }
@@ -156,16 +171,21 @@ export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemCla
     return hits?.length ? pickBestStatCandidate(hits, { preferLocal, itemDomain }) : null
   }
 
+  const buildStatFilter = (hit, minVal) => {
+    if (!Number.isFinite(minVal) || !(minVal > 0)) return { id: hit.id }
+    return {
+      id: hit.id,
+      value: hit.negated ? { max: -minVal } : { min: minVal }
+    }
+  }
+
   // 1. 优先尝试整体匹配（单行词缀或官方本身为多行复合 stat）
   const wholeMatch = tryExact(resolvedTarget.effectKey)
     || tryExact(resolvedTarget.cnEffectKey)
     || tryExact(resolvedTarget.enEffectKey)
   if (wholeMatch) {
     const minVal = resolvedTarget.minValues?.[0]
-    return [{
-      id: wholeMatch.id,
-      ...(Number.isFinite(minVal) && minVal > 0 ? { value: { min: minVal } } : {})
-    }]
+    return [buildStatFilter(wholeMatch, minVal)]
   }
 
   // 2. 多行词缀拆行解析（跳过纯负面效果行，如药剂「生效时间缩短 #%」）
@@ -184,10 +204,7 @@ export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemCla
     const hit = (cnLine ? tryExact(cnLine) : null) || (enLine ? tryExact(enLine) : null)
     if (!hit) continue
     const minVal = extractLineMinValue(textLines[i] || '') ?? resolvedTarget.minValues?.[i] ?? null
-    filters.push({
-      id: hit.id,
-      ...(Number.isFinite(minVal) && minVal > 0 ? { value: { min: minVal } } : {})
-    })
+    filters.push(buildStatFilter(hit, minVal))
   }
 
   return filters

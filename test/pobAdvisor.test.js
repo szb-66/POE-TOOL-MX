@@ -2992,4 +2992,39 @@ Implicits: 0
   assert.equal(filtered.length, 1)
   assert.equal(filtered[0].statId, 'explicit.stat_cn_ok')
   assert.deepEqual(filtered[0].queryIds, ['explicit.stat_cn_ok'])
+
+  // 4. P0-1：国际服 reduced 词缀命中 negatedMatchers 时不发生双重取反，正数展示并在查询中生成 { max: -15 }
+  const amuletSlot = {
+    slotName: 'Amulet',
+    equipped: true,
+    itemType: 'Amulet',
+    raw: `Rarity: RARE
+Test Amulet
+Citrine Amulet
+Implicits: 0
+15% reduced Skill Effect Duration`
+  }
+  const amuletMods = extractRetainableModsForSlot(intlCatalog, amuletSlot, 'Amulet', cnCatalog, { serverId: 'international' })
+  const reducedDur = amuletMods.find(m => /reduced Skill Effect Duration/i.test(m.textEn))
+  assert.ok(reducedDur, '应解析出 reduced Skill Effect Duration')
+  assert.equal(reducedDur.valueMultiplier, -1)
+  assert.equal(reducedDur.currentValue, 15)
+  assert.equal(reducedDur.defaultMin, 15)
+  const queryWithReduced = buildWeightedTradeQuery({
+    slotWeightEntry: { slotName: 'Amulet', itemType: 'Amulet', statWeights: [] },
+    retainedMods: [{ ...reducedDur, min: reducedDur.defaultMin }]
+  })
+  const durFilters = queryWithReduced.query.stats
+    .flatMap(g => g.filters || [])
+    .filter(f => reducedDur.queryIds.includes(f.id))
+  assert.ok(durFilters.length >= 1)
+  assert.deepEqual(durFilters[0].value, { max: -15 })
+
+  // 5. P1-5：enrichSlotWeightsWithCurrentMods 记录 currentModsServerId 供跨服切换校验
+  const [enrichedCn] = await enrichSlotWeightsWithCurrentMods(
+    [{ slotName: 'Gloves', itemType: 'Gloves', statWeights: [] }],
+    [glovesSlot],
+    { serverId: 'cn' }
+  )
+  assert.equal(enrichedCn.currentModsServerId, 'cn')
 })

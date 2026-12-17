@@ -251,7 +251,15 @@ function formatDcTime(iso) {
   return `${pad(dt.getHours())}:${pad(dt.getMinutes())}`
 }
 const priceCheckShortcutText = computed(() => appSettings.globalShortcuts.priceCheck || '未设置')
-const catalogText = computed(() => store.catalog ? `${store.catalog.gameVersion} · ${store.catalog.counts?.stats || 0} 词缀` : '不可用')
+const catalogVersionLabel = computed(() => {
+  const raw = String(store.catalog?.gameVersion || '').trim()
+  if (!raw) return '内置目录'
+  if (raw === 'live') return '官网实时快照'
+  return raw
+})
+const catalogText = computed(() => store.catalog
+  ? `${catalogVersionLabel.value} · ${store.catalog.counts?.stats || 0} 词缀`
+  : '不可用')
 const catalogTagType = computed(() => store.catalog?.degraded || store.catalog?.stale ? 'warning' : 'success')
 const catalogStateText = computed(() => store.catalog?.degraded
   ? '当前使用内置交易目录'

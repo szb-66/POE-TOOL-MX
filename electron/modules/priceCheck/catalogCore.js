@@ -44,7 +44,7 @@ const RESOLVER_ARRAY_FIELDS = ['categories', 'modifierNames', 'tagsAny', 'tagsAl
 const catalogMatcherIndexes = new WeakMap()
 const catalogEquivalenceIndexes = new WeakMap()
 const catalogUnavailableStatIds = new WeakMap()
-const WEAPON_CATEGORY_PATTERN = /(?:弓|剑|细剑|斧|锤|权杖|短杖|法杖|匕首|爪|长杖|战杖|钓竿|鱼竿|武器|Bow|Sword|Rapier|Axe|Mace|Sceptre|Wand|Dagger|Claw|Staff|Warstaff|Fishing Rod|Weapon)/i
+const WEAPON_CATEGORY_PATTERN = /(?:弓|剑|细剑|斧|锤|权杖|短杖|法杖|匕首|爪|长杖|战杖|钓竿|鱼竿|武器|Bow|Sword|Rapier|Axe|Mace|Sceptre|Wand|Dagger|Claw|Staves|Staff|Warstaves|Warstaff|Fishing Rod|Weapon)/i
 const ARMOUR_CATEGORY_PATTERN = /(?:胸甲|头盔|头部|手套|鞋子|长靴|盾|Body Armour|Helmet|Gloves|Boots|Shield)/i
 const SHIELD_BLOCK_STAT = 'stat_4253454700'
 const STAFF_BLOCK_STAT = 'stat_1001829678'
@@ -851,15 +851,28 @@ export function createOfficialTradeCatalog(baseCatalog, payload, now = Date.now(
     const ownerKey = `${type}\u0000${matcherIndexKey(alias)}`
     const owners = officialPrimaryKeyOwners.get(ownerKey)
     if (!owners || owners.has(id)) return true
-    // 若该别名已精确命中另一条官方词缀的主文案，且二者并非本地/全局同名对，则阻止第三方脏别名跨词缀污染
-    if (official.local) {
-      const siblingIds = [...owners]
-      const allSameLocalPair = siblingIds.every((otherId) => {
-        const other = byIdentity.get(`${type}\u0000${otherId}`)
-        return other && Boolean(other.local) !== Boolean(official.local)
-      })
-      if (allSameLocalPair) return true
+    // 0-占位符极值别名挂在带 # 的数值词缀上（如「免疫晕眩」挂在「#% 几率避免被晕眩」上）属于 PoE 真实合法文案
+    if (placeholderSignature(alias) === 0 && placeholderSignature(official.matchers?.[0] || '') > 0) {
+      return true
     }
+    // 盾牌/长杖格挡词缀去掉 (护盾)/(长杖) 括号后缀后的自身别名应保留
+    const statSuffix = id.includes('.') ? id.slice(id.indexOf('.') + 1) : id
+    if (statSuffix === SHIELD_BLOCK_STAT || statSuffix === STAFF_BLOCK_STAT) {
+      const stripBlockQualifier = (value) => compact(value)
+        .replace(SHIELD_SUFFIX_PATTERN, '')
+        .replace(STAFF_SUFFIX_PATTERN, '')
+        .trim()
+      if (matcherIndexKey(stripBlockQualifier(alias)) === matcherIndexKey(stripBlockQualifier(official.matchers?.[0] || ''))) {
+        return true
+      }
+    }
+    // 若该别名命中另一条官方词缀主文案，但二者是双向本地/全局同名对，则允许合并
+    const siblingIds = [...owners]
+    const allSameLocalPair = siblingIds.every((otherId) => {
+      const other = byIdentity.get(`${type}\u0000${otherId}`)
+      return other && Boolean(other.local) !== Boolean(official.local)
+    })
+    if (allSameLocalPair) return true
     return false
   }
   for (const entry of baseCatalog.stats) {
@@ -988,23 +1001,38 @@ export function applyInternationalPseudoRules(catalog, baseCatalog = null) {
       addEnNegated(`${type}\u0000${id}`, entry.negatedMatchers)
     }
   }
+  const NEGATIVE_POLARITY_WORD_RE = /\b(?:reduced|less|slower|shorter|decreased|fewer|lower|lose)\b/i
+  const POSITIVE_POLARITY_WORD_RE = /\b(?:increased|more|faster|longer|greater|higher|gain)\b/i
+  const hasSamePolarity = (primary, candidate) => {
+    if (!primary || !candidate) return false
+    const pNeg = NEGATIVE_POLARITY_WORD_RE.test(primary)
+    const pPos = POSITIVE_POLARITY_WORD_RE.test(primary)
+    const cNeg = NEGATIVE_POLARITY_WORD_RE.test(candidate)
+    const cPos = POSITIVE_POLARITY_WORD_RE.test(candidate)
+    return (pNeg && !pPos && cNeg && !cPos) || (pPos && !pNeg && cPos && !cNeg)
+  }
   catalog.stats = (catalog.stats || []).map((entry) => {
     const refs = new Set((entry.refs || []).map(compact).filter(Boolean))
     const primaryMatcher = compact(entry.matchers?.[0])
     const primaryKey = matcherIndexKey(primaryMatcher)
-    const isPrimaryMatcher = (matcher) => (
-      Boolean(primaryMatcher) && (matcher === primaryMatcher || matcherIndexKey(matcher) === primaryKey)
+    const isInvalidNegation = (matcher) => (
+      !isUsableMatcher(matcher) ||
+      (Boolean(primaryMatcher) && (
+        matcher === primaryMatcher ||
+        matcherIndexKey(matcher) === primaryKey ||
+        hasSamePolarity(primaryMatcher, matcher)
+      ))
     )
     const negated = new Set((entry.negatedMatchers || [])
       .map(compact)
-      .filter((matcher) => isUsableMatcher(matcher) && !isPrimaryMatcher(matcher)))
+      .filter((matcher) => !isInvalidNegation(matcher)))
     for (const { type, id } of statIds(entry)) {
       const inherited = refsByIdentity.get(`${type}\u0000${id}`)
       if (inherited) for (const ref of inherited) refs.add(ref)
       const inheritedNegated = enNegatedByIdentity.get(`${type}\u0000${id}`)
       if (inheritedNegated) {
         for (const matcher of inheritedNegated) {
-          if (!isPrimaryMatcher(matcher)) negated.add(matcher)
+          if (!isInvalidNegation(matcher)) negated.add(matcher)
         }
       }
     }

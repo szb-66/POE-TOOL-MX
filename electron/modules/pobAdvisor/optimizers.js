@@ -91,7 +91,7 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null } = {}) {
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '' } = {}) {
   const objective = preferences?.objective || 'balanced'
   const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
   const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
@@ -388,7 +388,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
         ? pobLocalizer.itemName(slot.itemName)
         : (slot.itemName ? pobLocalizer.itemName(slot.itemName) : pobLocalizer.itemName(slot.baseName))
     })),
-    snapshot.slots || []
+    snapshot.slots || [],
+    { serverId }
   )
 
   const localizedTreeMap = localizeTreeMap(passiveRaw.treeMap)

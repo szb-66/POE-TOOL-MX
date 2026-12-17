@@ -579,19 +579,23 @@ function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType, opt
     }
   }
 
+  const valueMultiplier = matched.valueMultiplier === -1 ? -1 : 1
   const values = Array.isArray(matched.values) ? matched.values.filter(Number.isFinite) : []
+  // 命中 negatedMatchers 时 catalogCore 返回负值与 valueMultiplier=-1，
+  // 此处统一转正数绝对值作为展示与下限基准，再由 tradeAdvisor.buildRetainedStatFilter 统一取负生成 { max: -n }。
+  const normalizedValues = valueMultiplier === -1 ? values.map(v => Math.abs(v)) : values
   const isLowerBetter = /second Cooldown|reduced Mana Cost|reduced Attribute Requirements/i.test(textEn)
   let currentValue = null
   let defaultMin = null
   let hasValue = false
-  if (values.length === 1) {
+  if (normalizedValues.length === 1) {
     hasValue = true
-    currentValue = Number(values[0])
+    currentValue = Number(normalizedValues[0])
     defaultMin = isLowerBetter ? null : currentValue
-  } else if (values.length === 2) {
+  } else if (normalizedValues.length === 2) {
     hasValue = true
-    currentValue = Math.round(((values[0] + values[1]) / 2) * 10) / 10
-    defaultMin = isLowerBetter ? null : Math.floor((values[0] + values[1]) / 2)
+    currentValue = Math.round(((normalizedValues[0] + normalizedValues[1]) / 2) * 10) / 10
+    defaultMin = isLowerBetter ? null : Math.floor((normalizedValues[0] + normalizedValues[1]) / 2)
   }
 
   let queryIds = buildCrossSourceQueryIds(catalog, matched.id, sourceType)
@@ -602,7 +606,7 @@ function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType, opt
     statId: queryIds.includes(matched.id) ? matched.id : (queryIds[0] || null),
     queryIds,
     rawValues: values,
-    valueMultiplier: matched.valueMultiplier === -1 ? -1 : 1,
+    valueMultiplier,
     hasValue: hasValue && !isLowerBetter,
     currentValue,
     defaultMin,
@@ -709,6 +713,7 @@ export async function enrichSlotWeightsWithCurrentMods(slotWeights = [], snapsho
     catalog = null
   }
   const slotMap = new Map((snapshotSlots || []).map(s => [s.slotName, s]))
+  const resolvedServerId = String(options?.serverId || '')
   return slotWeights.map(entry => {
     const snapshotSlot = slotMap.get(entry.slotName)
     const currentMods = catalog && snapshotSlot
@@ -716,7 +721,8 @@ export async function enrichSlotWeightsWithCurrentMods(slotWeights = [], snapsho
       : (entry.currentMods || [])
     return {
       ...entry,
-      currentMods
+      currentMods,
+      ...(resolvedServerId ? { currentModsServerId: resolvedServerId } : {})
     }
   })
 }
