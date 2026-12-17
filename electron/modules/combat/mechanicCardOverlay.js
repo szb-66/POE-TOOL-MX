@@ -652,7 +652,8 @@ export class MechanicCardOverlayManager {
     trayScreenRegion = null,
     currencyBottomScreenY = null,
     windowBounds = null,
-    autoTriggered = false
+    autoTriggered = false,
+    hideImmediately = false
   } = {}) {
     if (windowBounds) this.lastWindowBounds = windowBounds
     if (running) {
@@ -721,7 +722,7 @@ export class MechanicCardOverlayManager {
     this.rolling = false
     this.activeRollingSlot = null
 
-    if (autoTriggered || !this.enabled || !this.gameForeground) {
+    if (autoTriggered || hideImmediately || !this.enabled || !this.gameForeground) {
       this.hideAll({ clearCards: true })
       return
     }

@@ -34,7 +34,10 @@ import {
   effectiveGameLanguage,
   setGameLanguageContext
 } from '../src/utils/gameLanguageState.js'
-import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
+import {
+  MapMechanicRollerManager,
+  evaluateMechanicWatchAreaGate
+} from '../electron/modules/combat/mechanicRollerManager.js'
 import {
   MECHANIC_FEEDBACK_CHANNEL,
   MechanicFeedbackOverlayManager,
@@ -5246,7 +5249,12 @@ watcher = r.MechanicCardWatcher(
     cursor_getter=lambda: (50, 50),
 )
 assert watcher.miss_hide_threshold == 5
-# 档位 1 -> 检出卡片切档位 2
+assert watcher.show_confirm_frames == 3
+# 档位 1 -> 连续 2 帧仅进入待确认快速复核档（不弹按钮），第 3 帧稳定一致才晋升并切档位 2
+wait_c1 = watcher.step()
+assert wait_c1 == watcher.confirm_interval_sec and len(events) == 0
+wait_c2 = watcher.step()
+assert wait_c2 == watcher.confirm_interval_sec and len(events) == 0
 wait1 = watcher.step()
 assert wait1 == watcher.track_interval_sec
 assert len(events) == 1 and len(events[-1][1]['cards']) == 1
@@ -5261,9 +5269,10 @@ for _ in range(4):
 wait3 = watcher.step()
 assert wait3 == watcher.idle_interval_sec
 assert len(watcher.tracks) == 0 and len(events[-1][1]['cards']) == 0
-# 检出后失焦（档位 0）立即隐藏
+# 再次连续 3 帧检出后失焦（档位 0）立即隐藏
 state['cards'] = single_cards
-watcher.step()
+for _ in range(3):
+    watcher.step()
 assert len(events[-1][1]['cards']) == 1
 state['fg'] = False
 wait4 = watcher.step()
@@ -5880,7 +5889,8 @@ watcher2 = r.MechanicCardWatcher(
     frame_capturer=lambda rect, grabber=None: np.zeros((32, 32, 3), dtype=np.uint8),
     card_detector=lambda frame, **kw: [fake_card_a, fake_card_b],
 )
-watcher2.step()
+for _ in range(3):
+    watcher2.step()
 assert len(resume_events) == 1 and len(resume_events[-1][1]['cards']) == 2
 # 原地未移动镜头再跑一次，正常去重不重复发射
 watcher2.step()
@@ -6391,6 +6401,10 @@ watcher = r.MechanicCardWatcher(
     card_detector=lambda frame, **kw: list(det_state['cards']),
     cursor_getter=lambda: cursor_state['pos'],
 )
+# 需连续 3 帧同一位置一致才晋升显示（1~2 帧偶发误检绝不弹按钮）
+watcher.step()
+watcher.step()
+assert len(events) == 0 and len(watcher.tracks) == 0
 watcher.step()
 assert len(events) == 1
 orig_anchor_x = events[-1][1]['cards'][0]['anchor']['x']
@@ -6439,6 +6453,290 @@ assert len(watcher.tracks) == 0 and events[-1][1]['cards'] == []
 print(json.dumps({'ok': True}))
 `
   const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 30000 })
+  const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+  assert.equal(parsed.ok, true)
+})
+
+test('Client.txt 区域门控：城镇/藏身处/兽园/读条禁用卡片监控并立即隐藏按钮，进图恢复且丢卡停机不残留按钮', async () => {
+  // 1. 区域判定纯函数覆盖各类安全区、读条、掉线与战斗地图
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'HideoutForest' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: '1_1_town' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: '2_11_endgame_town' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'HeistHub' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'Menagerie' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'SanctumFoyer' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'loading', areaId: 'MapWorldsDunes' }).allowed, false)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'disconnected', areaId: '' }).allowed, false)
+
+  const dunesGate = evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'MapWorldsDunes' })
+  assert.equal(dunesGate.allowed, true)
+  assert.equal(dunesGate.reason, 'map')
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'in-game', areaId: 'VaalSideArea' }).allowed, true)
+  // 未配置日志或暂未识别区域时放行，由视觉多帧硬结构校验守护
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'stopped', gameState: 'unknown', areaId: '' }).allowed, true)
+  assert.equal(evaluateMechanicWatchAreaGate({ clientState: 'started', gameState: 'unknown', areaId: '' }).allowed, true)
+
+  // 2. MapMechanicRollerManager 联动：安全区停扫 + 拦截迟到 cards_detected + 进图恢复 + card_lost 停机立即隐藏
+  const written = []
+  const overlayEnabledHistory = []
+  const overlayUpdates = []
+  const rollingStates = []
+  let childRef = null
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    cardOverlay: {
+      setEnabled: value => overlayEnabledHistory.push(Boolean(value)),
+      updateDetectedCards: payload => overlayUpdates.push(payload),
+      setRollingState: payload => rollingStates.push(payload),
+      hideAll: () => {},
+      close: () => {}
+    },
+    resolveScriptPath: () => 'fake.py',
+    spawnOperation: () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 93210,
+        killed: false,
+        exitCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: {
+          destroyed: false,
+          write: chunk => {
+            for (const line of String(chunk).split('\n').filter(Boolean)) written.push(JSON.parse(line))
+          }
+        },
+        kill: () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+      })
+      childRef = child
+      setTimeout(() => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`), 5)
+      return child
+    }
+  })
+
+  await manager.ensureWorker()
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+  cfg.autoDetectCardButton = true
+  const syncInMap = manager.syncRuntimeConfig({ enabled: true, autoDetectCardButton: true, config: cfg, preset: cfg.presets[0] })
+  assert.equal(syncInMap.watchEnabled, true)
+  assert.equal(written.at(-1).cmd, 'set_watch')
+  assert.equal(written.at(-1).enabled, true)
+
+  // 回到藏身处：立即停扫（reset: true）+ 禁用卡片浮窗 + 拦截迟到 cards_detected
+  const hideoutRes = manager.setAreaWatchAllowed(false, { reason: 'hideout', areaId: 'HideoutForest', areaName: '苍翠藏身处' })
+  assert.equal(hideoutRes.watchEnabled, false)
+  assert.equal(overlayEnabledHistory.at(-1), false)
+  assert.equal(written.at(-1).cmd, 'set_watch')
+  assert.equal(written.at(-1).enabled, false)
+  assert.equal(written.at(-1).reset, true)
+
+  const beforeUpdates = overlayUpdates.length
+  childRef.stdout.write(`EVENT ${JSON.stringify({ event: 'cards_detected', cards: [{ trackId: 1 }], foreground: true })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(overlayUpdates.length, beforeUpdates, '安全区内不得透传迟到 cards_detected 弹出按钮')
+
+  // 进入异界地图：自动恢复监控与浮窗
+  const mapRes = manager.setAreaWatchAllowed(true, dunesGate)
+  assert.equal(mapRes.watchEnabled, true)
+  assert.equal(overlayEnabledHistory.at(-1), true)
+  assert.equal(written.at(-1).cmd, 'set_watch')
+  assert.equal(written.at(-1).enabled, true)
+
+  childRef.stdout.write(`EVENT ${JSON.stringify({ event: 'cards_detected', cards: [{ trackId: 2 }], foreground: true })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(overlayUpdates.length, beforeUpdates + 1, '进图后应正常透传已确认卡片')
+
+  // 洗词因 card_lost 停止时，必须透传 hideImmediately: true 立即隐藏按钮避免幽灵残留
+  manager.status = 'running'
+  manager.rollCommandSent = true
+  childRef.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'card_lost', reason: '目标卡片连续多轮未检测到，已自动停止', operations: 1 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rollingStates.at(-1).running, false)
+  assert.equal(rollingStates.at(-1).hideImmediately, true)
+
+  await manager.cleanup()
+})
+
+test('Python 侧负样本零误检、红褐沙地三行未鉴定卡、双行金标 5 行词条抗截断及 Watcher 三帧确认回归', () => {
+  const pyCheck = `
+import json, sys, threading
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 1. 构造红褐亮沙地背景（BGR=(55, 88, 152)，此前会误触发 red_text 与 solid_red_bar 导致卡片被拉宽并截断！）
+H, W = 1080, 1920
+sand_bg = np.full((H, W, 3), (55, 88, 152), dtype=np.uint8)
+font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 18)
+font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 16)
+
+# 1a. 正样本 A：红褐沙地 + 魔法蓝单行标题 + 「由神圣动物守卫」+ 红色「未鉴定」+ 知识卷轴
+unid_img = sand_bg.copy()
+x1, y1, cw, hh, bh = 1280, 230, 270, 34, 78
+x2, by1, by2 = x1 + cw, y1 + hh, y1 + hh + bh
+unid_img[y1:by1, x1:x2] = (54, 34, 24)
+cv2.rectangle(unid_img, (x1, y1), (x2, y1 + 3), (185, 118, 92), -1)
+cv2.rectangle(unid_img, (x1, by1 - 3), (x2, by1), (185, 118, 92), -1)
+cv2.rectangle(unid_img, (x1 + 6, y1 + 6), (x1 + 32, by1 - 6), (170, 110, 88), -1)
+cv2.rectangle(unid_img, (x2 - 32, y1 + 6), (x2 - 6, by1 - 6), (170, 110, 88), -1)
+unid_img[by1:by2, x1:x2] = (14, 14, 16)
+pil = Image.fromarray(cv2.cvtColor(unid_img, cv2.COLOR_BGR2RGB))
+draw = ImageDraw.Draw(pil)
+draw.text((x1 + 98, y1 + 6), '鲜活根须', font=font_title, fill=(136, 136, 255))
+draw.text((x1 + 78, by1 + 12), '由神圣动物守卫', font=font_body, fill=(136, 136, 255))
+draw.text((x1 + 110, by1 + 46), '未鉴定', font=font_body, fill=(215, 42, 42))
+unid_img = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+orb_x, orb_y = (x1 + x2) // 2 - 20, by2 + 10
+cv2.rectangle(unid_img, (orb_x - 6, orb_y - 6), (orb_x + 46, orb_y + 46), (14, 14, 16), -1)
+paste_rgba(unid_img, icon_map['wisdom'], orb_x, orb_y, 38)
+
+w_unid = v.detect_watchable_mechanic_cards(unid_img, max_cards=2)
+assert len(w_unid) == 1 and w_unid[0]['rarity'] == 'magic' and 'wisdom' in w_unid[0]['currencyKeys'], w_unid
+assert abs(w_unid[0]['cardRegion']['width'] - cw) <= 24, f'红褐沙地不得拉宽未鉴定卡片: {w_unid[0]}'
+
+# 1b. 正样本 B：红褐沙地 + 双行金色标题「畸形 草木 / 鲜活根须」+ 5 行满宽蓝字词条 + 混沌石/重铸石
+rare_img = sand_bg.copy()
+rx1, ry1, rcw, rhh, rbh = 1220, 78, 336, 54, 162
+rx2, rby1, rby2 = rx1 + rcw, ry1 + rhh, ry1 + rhh + rbh
+rare_img[ry1:rby1, rx1:rx2] = (18, 42, 68)
+cv2.rectangle(rare_img, (rx1, ry1), (rx2, ry1 + 3), (58, 168, 224), -1)
+cv2.rectangle(rare_img, (rx1, rby1 - 3), (rx2, rby1), (58, 168, 224), -1)
+cv2.rectangle(rare_img, (rx1 + 6, ry1 + 6), (rx1 + 38, rby1 - 6), (52, 155, 215), -1)
+cv2.rectangle(rare_img, (rx2 - 38, ry1 + 6), (rx2 - 6, rby1 - 6), (52, 155, 215), -1)
+rare_img[rby1:rby2, rx1:rx2] = (14, 14, 16)
+pil_r = Image.fromarray(cv2.cvtColor(rare_img, cv2.COLOR_BGR2RGB))
+draw_r = ImageDraw.Draw(pil_r)
+draw_r.text((rx1 + 126, ry1 + 4), '畸形 草木', font=font_title, fill=(255, 255, 119))
+draw_r.text((rx1 + 132, ry1 + 27), '鲜活根须', font=font_title, fill=(255, 255, 119))
+rare_body_lines = [
+    '由神圣动物守卫',
+    '神圣动物生成率提高 103%',
+    '遭遇战完成时，区域内受荒林鬼灵',
+    '影响的怪物数量提高 102%',
+    '神圣动物受到 4411 个额外荒林鬼灵影响',
+    '神圣动物掉落的命能数量提高 105%',
+]
+for idx, line in enumerate(rare_body_lines):
+    draw_r.text((rx1 + 14, rby1 + 8 + idx * 24), line, font=font_body, fill=(136, 136, 255))
+rare_img = cv2.cvtColor(np.array(pil_r), cv2.COLOR_RGB2BGR)
+rcx = (rx1 + rx2) // 2
+for idx, key in enumerate(('chaos', 'scouring')):
+    ox = rcx - 48 + idx * 56
+    oy = rby2 + 12
+    cv2.rectangle(rare_img, (ox - 6, oy - 6), (ox + 44, oy + 44), (14, 14, 16), -1)
+    paste_rgba(rare_img, icon_map[key], ox, oy, 38)
+
+w_rare = v.detect_watchable_mechanic_cards(rare_img, max_cards=2)
+assert len(w_rare) == 1 and w_rare[0]['rarity'] == 'rare', w_rare
+assert set(w_rare[0]['currencyKeys']) >= {'chaos', 'scouring'}, w_rare
+assert abs(w_rare[0]['cardRegion']['height'] - (rhh + rbh)) <= 24, f'双行金色标题 5 行词条不得被截断: {w_rare[0]}'
+
+# 1c. 洗词过程中从矮未鉴定卡展开为高双行金标卡：tracking_roi 必须完整包住新卡不跟丢
+roi_rect = r._compute_tracking_roi(w_unid[0]['cardRegion'], W, H)
+assert roi_rect is not None
+tox, toy, trw, trh = roi_rect
+assert toy <= ry1 and tox <= rx1 and tox + trw >= rx2, f'tracking_roi 应容纳卡片向上展开: {roi_rect}'
+sub_rare = rare_img[toy:toy+trh, tox:tox+trw]
+anchor_unid = (w_unid[0]['center']['x'], w_unid[0]['center']['y'])
+loc_after = v.locate_mechanic_card(sub_rare, anchor=anchor_unid, roi_offset=(tox, toy), full_frame_size=(W, H))
+assert loc_after is not None and loc_after['rarity'] == 'rare', loc_after
+
+# 2. 全套负样本回归（误检必须严格为 0！）
+# 2a. 空旷红褐沙地 + 蓝色小地图线 + 多色技能特效
+neg_empty = sand_bg.copy()
+cv2.polylines(neg_empty, [np.array([[420, 260], [680, 180], [920, 460], [640, 720]], dtype=np.int32)], False, (235, 165, 120), 3)
+for cx, cy, col in [(700, 400, (80, 215, 250)), (860, 350, (240, 140, 130)), (620, 480, (60, 60, 225)), (980, 440, (210, 110, 215))]:
+    cv2.circle(neg_empty, (cx, cy), 34, col, -1)
+assert v.detect_watchable_mechanic_cards(neg_empty, max_cards=4) == []
+
+# 2b. 左移的无标题地图词缀面板 + 任务追踪面板（开背包场景）
+neg_panels = sand_bg.copy()
+neg_panels[240:480, 760:1050] = (14, 14, 16)
+pil_p = Image.fromarray(cv2.cvtColor(neg_panels, cv2.COLOR_BGR2RGB))
+draw_p = ImageDraw.Draw(pil_p)
+for idx, txt in enumerate(['怪物造成的 141% 额外物理伤害视为闪电伤害', '传奇首领的伤害提高 32%', '区域内物品掉落数量提高 25%', '怪物群规模扩大 39%']):
+    draw_p.text((776, 256 + idx * 30), txt, font=font_body, fill=(136, 136, 255))
+draw_p.text((776, 510), '起源者之丝缕', font=font_body, fill=(235, 195, 120))
+draw_p.text((776, 536), '探索位于不同舆图半区的记忆宝库 (3/4)', font=font_body, fill=(235, 235, 235))
+neg_panels = cv2.cvtColor(np.array(pil_p), cv2.COLOR_RGB2BGR)
+assert v.locate_mechanic_cards(neg_panels, max_cards=4) == []
+assert v.detect_watchable_mechanic_cards(neg_panels, max_cards=4) == []
+
+# 2c. 城镇/藏身处通货仓库页 + 装备悬停 Tooltip 下方偏置通货格
+neg_town = np.full((H, W, 3), (34, 40, 48), dtype=np.uint8)
+cv2.rectangle(neg_town, (40, 140), (540, 780), (14, 14, 16), -1)
+for idx, k in enumerate(('wisdom', 'transmutation', 'alchemy', 'scouring', 'chaos', 'vaal')):
+    gx = 80 + (idx % 3) * 130
+    gy = 200 + (idx // 3) * 120
+    cv2.rectangle(neg_town, (gx - 6, gy - 6), (gx + 44, gy + 44), (10, 10, 12), -1)
+    paste_rgba(neg_town, icon_map[k], gx, gy, 38)
+# 装备 Tooltip + 偏置角落的通货格
+neg_town[250:282, 740:1080] = (18, 42, 68)
+cv2.rectangle(neg_town, (740, 250), (1080, 253), (58, 168, 224), -1)
+cv2.rectangle(neg_town, (740, 279), (1080, 282), (58, 168, 224), -1)
+cv2.rectangle(neg_town, (746, 255), (772, 277), (50, 155, 215), -1)
+cv2.rectangle(neg_town, (1048, 255), (1074, 277), (50, 155, 215), -1)
+neg_town[282:430, 740:1080] = (8, 8, 10)
+cv2.putText(neg_town, '+82 to maximum Life', (780, 340), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 140, 140), 1, cv2.LINE_AA)
+cv2.rectangle(neg_town, (1030, 442), (1078, 488), (12, 12, 14), -1)
+paste_rgba(neg_town, icon_map['chaos'], 1036, 446, 38)
+assert v.detect_watchable_mechanic_cards(neg_town, max_cards=4) == []
+
+# 3. Watcher 连续多帧确认（断帧清零）+ 鼠标冻结上限防幽灵按钮永久卡死
+bounds = {'left': 0, 'top': 0, 'right': W, 'bottom': H}
+events = []
+cursor = {'pos': (40, 40)}
+det_state = {'cards': [w_rare[0]]}
+watcher = r.MechanicCardWatcher(
+    emit_fn=lambda ev, **kw: events.append((ev, kw)),
+    foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    frame_capturer=lambda rect, grabber=None: np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8),
+    card_detector=lambda frame, **kw: list(det_state['cards']),
+    cursor_getter=lambda: cursor['pos'],
+    show_confirm_frames=3,
+    miss_hide_threshold=5,
+    max_cursor_freeze_misses=6,
+)
+# 2 帧检出后断 1 帧 -> 必须清零计数，绝不误弹
+watcher.step()
+watcher.step()
+assert len(events) == 0
+det_state['cards'] = []
+watcher.step()
+assert len(events) == 0 and len(watcher._pending_tracks) == 0
+# 重新连续 3 帧稳定一致 -> 晋升显示
+det_state['cards'] = [w_rare[0]]
+watcher.step()
+watcher.step()
+assert len(events) == 0
+watcher.step()
+assert len(events) == 1 and len(watcher.tracks) == 1
+# 鼠标停在按钮热区：6 帧内冻结保活，超过冻结上限 + 5 帧漏检门槛后安全释放不永久滞留
+cursor['pos'] = (w_rare[0]['center']['x'], w_rare[0]['currencyBottomY'] + 30)
+det_state['cards'] = []
+for _ in range(6):
+    watcher.step()
+assert len(watcher.tracks) == 1, '冻结上限内应保持显示'
+for _ in range(5):
+    watcher.step()
+assert len(watcher.tracks) == 0 and events[-1][1]['cards'] == [], '超过冻结上限后应安全隐藏防幽灵按钮'
+
+print(json.dumps({'ok': True}))
+`
+  const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 45000 })
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
 })

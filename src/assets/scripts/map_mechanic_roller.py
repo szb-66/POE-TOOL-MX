@@ -57,6 +57,7 @@ from map_mechanic_vision import (  # noqa: E402
     evaluate_affix_rules,
     get_ocr_engine,
     load_currency_templates,
+    locate_mechanic_cards,
     resolve_rarity_with_currency_evidence,
     warmup_ocr_engine,
 )
@@ -284,9 +285,9 @@ def _compute_tracking_roi(
     card_w = max(1, int(card_region.get("width", 0)))
     card_h = max(1, int(card_region.get("height", 0)))
 
-    pad_x = max(140, int(card_w * 0.36), int(win_w * 0.055))
-    pad_top = max(140, int(win_h * 0.11))
-    pad_bottom = max(185, int(win_h * 0.165))
+    pad_x = max(160, int(card_w * 0.55), int(win_w * 0.08))
+    pad_top = max(210, int(win_h * 0.22))
+    pad_bottom = max(210, int(win_h * 0.19))
 
     rx1 = (max(0, card_x - pad_x) // 4) * 4
     ry1 = (max(0, card_y - pad_top) // 4) * 4
@@ -1108,14 +1109,28 @@ class MapMechanicRollerSession:
                         full_frame_size=full_frame_size,
                         hint_icon_size=locked_icon_size,
                     )
-                    if not obs.get("found") and used_tracking_roi:
-                        # 局部 ROI 未检出卡片时立即回退一次全窗口定位，确保追踪稳定性零退化
+                    roi_clipped_or_incomplete = False
+                    if obs.get("found") and used_tracking_roi and full_frame_size is not None:
+                        cr_roi = obs.get("cardRegion") or {}
+                        ox_i, oy_i = int(roi_offset[0]), int(roi_offset[1])
+                        roi_h_i, roi_w_i = frame.shape[:2]
+                        fw_i, fh_i = int(full_frame_size[0]), int(full_frame_size[1])
+                        hit_roi_top = oy_i > 0 and (int(cr_roi.get("y", oy_i)) - oy_i) <= 12
+                        hit_roi_left = ox_i > 0 and (int(cr_roi.get("x", ox_i)) - ox_i) <= 12
+                        hit_roi_right = (ox_i + roi_w_i) < fw_i and (
+                            int(cr_roi.get("x", ox_i)) + int(cr_roi.get("width", 0)) - ox_i
+                        ) >= (roi_w_i - 12)
+                        hit_roi_bot = (oy_i + roi_h_i) < fh_i and (
+                            int(cr_roi.get("y", oy_i)) + int(cr_roi.get("height", 0)) - oy_i
+                        ) >= (roi_h_i - max(40, int(round(fh_i * 0.05))))
+                        if hit_roi_top or hit_roi_left or hit_roi_right or hit_roi_bot or not obs.get("currencyKeys"):
+                            roi_clipped_or_incomplete = True
+                    if (not obs.get("found") or roi_clipped_or_incomplete) and used_tracking_roi:
+                        # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退一次全窗口定位
                         tracked_card_region = None
-                        frame = self._capture_window_frame(bounds, grabber=grabber)
-                        roi_offset = (0, 0)
-                        full_frame_size = None
-                        obs = _call_analyze_frame(
-                            frame,
+                        full_frame = self._capture_window_frame(bounds, grabber=grabber)
+                        full_obs = _call_analyze_frame(
+                            full_frame,
                             anchor=anchor,
                             engine=engine,
                             include_title_ocr=False,
@@ -1124,20 +1139,33 @@ class MapMechanicRollerSession:
                             full_frame_size=None,
                             hint_icon_size=locked_icon_size,
                         )
-                    if not obs.get("found") and anchor is not None and self.explicit_anchor is None and (
+                        if full_obs.get("found") or not obs.get("found"):
+                            frame = full_frame
+                            roi_offset = (0, 0)
+                            full_frame_size = None
+                            obs = full_obs
+                    if not obs.get("found") and anchor is not None and (
                         self.operations == 0 or not_found_streak >= self.max_not_found_rounds - 1
                     ):
-                        # 首帧光标略偏或连续丢卡最后一次重试时回退全图定位（仍严格排除右上 HUD），防止鉴定后卡片伸缩跟丢
-                        obs = _call_analyze_frame(
-                            frame,
-                            anchor=None,
-                            engine=engine,
-                            include_title_ocr=False,
-                            fast_skip_body_ocr=True,
-                            roi_offset=(0, 0),
-                            full_frame_size=None,
-                            hint_icon_size=locked_icon_size,
-                        )
+                        # 首帧光标略偏或连续丢卡最后一次重试时回退全图定位（仍严格排除右上 HUD）；
+                        # 若由悬浮按钮显式锁卡（explicit_anchor 非空），仅当全图恰好存在 1 张卡片时允许放宽锚点，避免双卡串卡。
+                        allow_anchorless = self.explicit_anchor is None
+                        if not allow_anchorless and frame is not None and frame.size > 0:
+                            try:
+                                allow_anchorless = len(locate_mechanic_cards(frame, anchor=None, max_cards=2)) == 1
+                            except Exception:
+                                allow_anchorless = False
+                        if allow_anchorless:
+                            obs = _call_analyze_frame(
+                                frame,
+                                anchor=None,
+                                engine=engine,
+                                include_title_ocr=False,
+                                fast_skip_body_ocr=True,
+                                roi_offset=(0, 0),
+                                full_frame_size=None,
+                                hint_icon_size=locked_icon_size,
+                            )
 
                     if not obs.get("found"):
                         tracked_card_region = None
@@ -1722,10 +1750,13 @@ class MechanicCardWatcher:
         card_detector=detect_watchable_mechanic_cards,
         cursor_getter=get_cursor_pos,
         max_cards: int = 2,
+        show_confirm_frames: int = 3,
         miss_hide_threshold: int = 5,
+        max_cursor_freeze_misses: int = 18,
         move_confirm_frames: int = 2,
         position_deadzone_ratio: float = 0.011,
         idle_interval_sec: float = 0.36,
+        confirm_interval_sec: float = 0.11,
         background_interval_sec: float = 0.35,
         track_interval_sec: float = 0.135,
         second_card_rescan_sec: float = 0.90,
@@ -1737,10 +1768,13 @@ class MechanicCardWatcher:
         self.card_detector = card_detector
         self.cursor_getter = cursor_getter
         self.max_cards = max(1, int(max_cards))
+        self.show_confirm_frames = max(1, int(show_confirm_frames))
         self.miss_hide_threshold = max(1, int(miss_hide_threshold))
+        self.max_cursor_freeze_misses = max(self.miss_hide_threshold, int(max_cursor_freeze_misses))
         self.move_confirm_frames = max(1, int(move_confirm_frames))
         self.position_deadzone_ratio = max(0.0, float(position_deadzone_ratio))
         self.idle_interval_sec = max(0.1, float(idle_interval_sec))
+        self.confirm_interval_sec = max(0.05, float(confirm_interval_sec))
         self.background_interval_sec = max(0.1, float(background_interval_sec))
         self.track_interval_sec = max(0.05, float(track_interval_sec))
         self.second_card_rescan_sec = max(0.3, float(second_card_rescan_sec))
@@ -1756,6 +1790,7 @@ class MechanicCardWatcher:
         self._cooldown_until = 0.0
 
         self.tracks: list[dict[str, Any]] = []
+        self._pending_tracks: list[dict[str, Any]] = []
         self._next_track_id = 1
         self._locked_icon_size: int | None = None
         self._locked_win_h = 0
@@ -1782,6 +1817,7 @@ class MechanicCardWatcher:
             with self._step_lock:
                 with self._state_lock:
                     self.tracks.clear()
+                    self._pending_tracks.clear()
                     self._locked_icon_size = None
                     self._locked_win_h = 0
                     self._last_full_scan_at = 0.0
@@ -1809,6 +1845,7 @@ class MechanicCardWatcher:
             self._last_emitted_sig = ""
             if clear_tracks:
                 self.tracks.clear()
+                self._pending_tracks.clear()
                 self._last_full_scan_at = 0.0
                 self._last_emitted_non_empty = False
             if cooldown_sec > 0.0:
@@ -1863,6 +1900,7 @@ class MechanicCardWatcher:
     def _clear_and_hide(self, *, foreground: bool) -> None:
         had_tracks = bool(self.tracks)
         self.tracks.clear()
+        self._pending_tracks.clear()
         self._locked_icon_size = None
         self._locked_win_h = 0
         self._last_full_scan_at = 0.0
@@ -1911,6 +1949,7 @@ class MechanicCardWatcher:
             track = self.tracks[ti]
             det = detected[di]
             track["missStreak"] = 0
+            track["cursorMissStreak"] = 0
             frozen = _is_cursor_near_watch_card(cursor, track["card"], window_bounds)
             if frozen or _cards_within_position_tolerance(det, track["card"], deadzone_px):
                 # 鼠标靠近卡片/按钮，或位移落在锁定位移死区内：冻结按钮几何位置，仅刷新无坐标副作用的元数据
@@ -1949,30 +1988,80 @@ class MechanicCardWatcher:
             track["pendingMove"] = None
             track["pendingStreak"] = 0
             if _is_cursor_near_watch_card(cursor, track["card"], window_bounds):
-                # 鼠标位于卡片/通货托盘/按钮热区内（悬停高亮或通货 Tooltip 遮挡）：冻结显示与位置不隐藏
-                surviving.append(track)
-                continue
+                # 鼠标位于卡片/通货托盘/按钮热区内（悬停高亮或通货 Tooltip 遮挡）：冻结显示与位置，
+                # 但附带上限防止卡片早已关闭/走远时按钮永久滞留
+                c_miss = int(track.get("cursorMissStreak", 0)) + 1
+                track["cursorMissStreak"] = c_miss
+                if c_miss <= self.max_cursor_freeze_misses:
+                    surviving.append(track)
+                    continue
+            else:
+                track["cursorMissStreak"] = 0
             track["missStreak"] = int(track.get("missStreak", 0)) + 1
             if track["missStreak"] < self.miss_hide_threshold:
                 surviving.append(track)
 
+        # 新候选必须连续 show_confirm_frames 帧在同一位置稳定检出才晋升显示，杜绝单帧偶发误检弹按钮
+        next_pending: list[dict[str, Any]] = []
+        used_pending: set[int] = set()
         for di, det in enumerate(detected):
             if di in matched_d:
                 continue
-            if len(surviving) >= self.max_cards:
-                break
-            tid = self._next_track_id
-            self._next_track_id += 1
-            surviving.append(
-                {
-                    "trackId": tid,
-                    "card": det,
-                    "missStreak": 0,
-                    "pendingMove": None,
-                    "pendingStreak": 0,
-                }
-            )
+            if self.show_confirm_frames <= 1:
+                if len(surviving) >= self.max_cards:
+                    break
+                tid = self._next_track_id
+                self._next_track_id += 1
+                surviving.append(
+                    {
+                        "trackId": tid,
+                        "card": det,
+                        "missStreak": 0,
+                        "cursorMissStreak": 0,
+                        "pendingMove": None,
+                        "pendingStreak": 0,
+                    }
+                )
+                continue
 
+            best_pi = -1
+            best_dist = float("inf")
+            for pi, ptrack in enumerate(self._pending_tracks):
+                if pi in used_pending:
+                    continue
+                if not _cards_within_position_tolerance(det, ptrack["card"], confirm_tol_px):
+                    continue
+                pc = ptrack["card"]["center"]
+                dc = det["center"]
+                dist = math.hypot(dc["x"] - pc["x"], dc["y"] - pc["y"])
+                if dist < best_dist:
+                    best_dist = dist
+                    best_pi = pi
+
+            if best_pi >= 0:
+                used_pending.add(best_pi)
+                seen_streak = int(self._pending_tracks[best_pi].get("seenStreak", 1)) + 1
+            else:
+                seen_streak = 1
+
+            if seen_streak >= self.show_confirm_frames:
+                if len(surviving) < self.max_cards:
+                    tid = self._next_track_id
+                    self._next_track_id += 1
+                    surviving.append(
+                        {
+                            "trackId": tid,
+                            "card": det,
+                            "missStreak": 0,
+                            "cursorMissStreak": 0,
+                            "pendingMove": None,
+                            "pendingStreak": 0,
+                        }
+                    )
+            else:
+                next_pending.append({"card": det, "seenStreak": seen_streak})
+
+        self._pending_tracks = next_pending[: self.max_cards * 2]
         self.tracks = surviving[: self.max_cards]
         sizes = [
             int(t["card"]["iconSize"])
@@ -2018,6 +2107,7 @@ class MechanicCardWatcher:
         if self._locked_win_h and self._locked_win_h != win_h:
             self._locked_icon_size = None
             self.tracks.clear()
+            self._pending_tracks.clear()
         self._locked_win_h = win_h
 
         now = time.monotonic()
@@ -2117,7 +2207,11 @@ class MechanicCardWatcher:
         if _should_abort_emit():
             return self.idle_interval_sec
         self._emit_cards_if_changed(screen_cards, bounds, foreground=True)
-        return self.track_interval_sec if self.tracks else self.idle_interval_sec
+        if self.tracks:
+            return self.track_interval_sec
+        if self._pending_tracks:
+            return self.confirm_interval_sec
+        return self.idle_interval_sec
 
     def _run_loop(self) -> None:
         with mss_capture_context() as grabber:

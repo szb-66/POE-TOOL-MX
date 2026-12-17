@@ -727,12 +727,12 @@ def _has_dark_currency_slot(
         ring_mask &= ~occlusion_mask[oy1:oy2, ox1:ox2]
     ring_pixels = tray_gray[oy1:oy2, ox1:ox2][ring_mask]
     if ring_pixels.size < 12:
-        return True
+        return False
     # 图标匹配置信度越高（如悬停金/白亮框、技能光效擦边导致外圈变亮但图标 NCC 极高），自适应放宽外圈亮度上限
     if combined >= 0.92 and color_conf >= 0.86:
-        max_ring_luma = 155.0
+        max_ring_luma = 148.0
     elif combined >= 0.88 and color_conf >= 0.80:
-        max_ring_luma = 125.0
+        max_ring_luma = 120.0
     else:
         max_ring_luma = 82.0
     return float(np.percentile(ring_pixels, 50)) <= max_ring_luma
@@ -1561,7 +1561,9 @@ def _extract_body_box(
     bar_dil = cv2.dilate(np.uint8(health_bar_pix) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))) > 0
     blue_halo = (b >= 52) & ((b - r) >= 8) & ((b - g) >= 8)
 
-    # 纯黑/半透明暗底正文盒像素（兼容亮沙地/技能特效透底至 <= 44）+ 局部暗底内的多色词缀文字与 1px 抗锯齿边缘 + 血条掩膜
+    # 纯黑/半透明暗底正文盒像素（兼容亮沙地/技能特效透底至 <= 44）+ 局部暗底内的多色词缀文字与 1px 抗锯齿边缘 + 正文内血条补洞
+    # 关键防泄漏约束：正文内任意文字（蓝/红/金/橙/紫/青/白）与横穿血条均只允许在暗底邻域内参与构造正文盒，
+    # 彻底杜绝卡片外侧红褐色沙地（误命中 red_text / solid_red_bar）或小地图蓝线粘连拉宽卡片并截断下半词缀行！
     dark_strict = max_ch <= 44
     near_dark_local = (
         cv2.dilate(
@@ -1570,7 +1572,24 @@ def _extract_body_box(
         )
         > 0
     )
-    text_in_dark = (blue_text | red_text | (body_text_union & near_dark_local)) & (~health_bar_pix)
+    near_dark_text = (
+        cv2.dilate(
+            np.uint8(dark_strict) * 255,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (11, 9)),
+        )
+        > 0
+    )
+    vertical_dark_bridge = (
+        cv2.dilate(
+            np.uint8(dark_strict) * 255,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (3, 19)),
+        )
+        > 0
+    )
+    text_in_dark = (
+        ((blue_text | red_text) & near_dark_text)
+        | (body_text_union & near_dark_local)
+    ) & (~health_bar_pix)
     text_dil1 = (
         cv2.dilate(
             np.uint8(text_in_dark) * 255,
@@ -1578,9 +1597,10 @@ def _extract_body_box(
         )
         > 0
     )
-    text_halo = blue_halo | (text_dil1 & (max_ch >= 39) & (max_ch <= 165) & (~health_bar_pix))
+    text_halo = (blue_halo & near_dark_text) | (text_dil1 & (max_ch >= 39) & (max_ch <= 165) & (~health_bar_pix))
+    bar_in_body = bar_dil & vertical_dark_bridge
 
-    body_pix = dark_strict | text_in_dark | text_halo | bar_dil
+    body_pix = dark_strict | text_in_dark | text_halo | bar_in_body
     h_kernel_w = min(max(24, int(round(img_w * 0.018))), max(19, roi.shape[1] // 9))
     h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_kernel_w, 1))
     filled = cv2.morphologyEx(np.uint8(body_pix) * 255, cv2.MORPH_CLOSE, h_kernel) > 0
@@ -1772,18 +1792,24 @@ def _extract_body_box(
                 sl += trim_l
                 sr = sl + (trim_r - trim_l)
 
-    # 防止窄粗框（如侧边蓝色小地图/技能特效生成的 text_contour）横切卡片产出半截残卡并反向淘汰完整卡
+    # 防止窄/矮粗框（如侧边蓝色小地图/技能特效生成的 text_contour）横切或腰斩卡片产出半截残卡并反向淘汰完整卡；
+    # 全暗背景兜底分支（used_header_anchor=True）的 sb 此时仅为向下搜索上限，留待后文按末行词缀收敛，不判为底边截断。
     hit_internal_left = rx1 > 0 and sl <= 2
     hit_internal_right = rx2 < roi_w and sr >= roi.shape[1] - 2
-    if hit_internal_left or hit_internal_right:
+    hit_internal_top = (not used_header_anchor) and ry1 > 0 and st <= 2
+    hit_internal_bottom = (not used_header_anchor) and ry2 < roi_h and sb >= roi.shape[0] - 2
+    if hit_internal_left or hit_internal_right or hit_internal_top or hit_internal_bottom:
         if _allow_expand:
             expand_x = max(48, int(round(img_w * 0.14)))
+            expand_y = max(64, int(round(img_h * 0.22)))
             new_x1 = max(0, x1 - expand_x) if hit_internal_left else x1
             new_x2 = min(roi_w, x2 + expand_x) if hit_internal_right else x2
-            if new_x1 < x1 or new_x2 > x2:
+            new_y1 = max(0, y1 - expand_y) if hit_internal_top else y1
+            new_y2 = min(roi_h, y2 + expand_y) if hit_internal_bottom else y2
+            if new_x1 < x1 or new_x2 > x2 or new_y1 < y1 or new_y2 > y2:
                 return _extract_body_box(
                     image_bgr,
-                    (new_x1, y1, new_x2, y2),
+                    (new_x1, new_y1, new_x2, new_y2),
                     ref_size=ref_size,
                     _allow_expand=False,
                 )
@@ -2178,6 +2204,7 @@ def _build_located_card_dict(
         "trayRegion": tray_region,
         "rarity": item["rarity"],
         "rarityScores": item["rarityScores"],
+        "headerQuality": item.get("headerQuality") or {},
         "score": round(item["score"], 4),
     }
 
@@ -2337,18 +2364,47 @@ def locate_mechanic_cards(
         edge_span = max(1, hdr_slice.shape[0] // 4)
         hdr_top_edge = float(np.max(hdr_row_cov[:edge_span]))
         hdr_bot_edge = float(np.max(hdr_row_cov[-edge_span:]))
-        rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
-        # 排除无真实卡片标题框线的非卡片面板（例如打开背包后左移的地图词缀列表）
-        if hdr_top_edge < 0.55 and hdr_bot_edge < 0.55 and rarity_conf < 0.50:
-            continue
-
+        s_slice = border_mask[s_band_scaled_y1:by1, bx1:bx2] > 0
+        if s_slice.size > 0:
+            s_row_cov = np.mean(s_slice, axis=1)
+            s_span = max(1, s_slice.shape[0] // 4)
+            s_top_edge = float(np.max(s_row_cov[:s_span]))
+            s_bot_edge = float(np.max(s_row_cov[-s_span:]))
+        else:
+            s_top_edge = hdr_top_edge
+            s_bot_edge = hdr_bot_edge
+        hdr_max_ch = np.max(work[fy1_scaled:by1, bx1:bx2], axis=2)
+        hdr_bright_cov = np.mean(hdr_max_ch >= 48, axis=1)
+        hdr_bright_top = float(np.max(hdr_bright_cov[:edge_span]))
+        hdr_bright_bot = float(np.max(hdr_bright_cov[-edge_span:]))
         hdr_side_w = max(8, int(round((bx2 - bx1) * 0.14)))
         hdr_side_min = min(
             float(np.mean(hdr_slice[:, :hdr_side_w])),
             float(np.mean(hdr_slice[:, max(0, hdr_slice.shape[1] - hdr_side_w) :])),
         )
+        # 校验标题栏内部中段存在暗底板（真卡标题栏内部为暗底衬托亮文字，mid_dark ~0.65~0.85；
+        # 彻底排除纯亮沙地/亮地面整块命中 gold_border 被当成假标题栏）
+        mid_py = max(1, hdr_max_ch.shape[0] // 5)
+        mid_px = max(4, hdr_max_ch.shape[1] // 6)
+        hdr_mid_max = hdr_max_ch[
+            mid_py : max(mid_py + 1, hdr_max_ch.shape[0] - mid_py),
+            mid_px : max(mid_px + 1, hdr_max_ch.shape[1] - mid_px),
+        ]
+        hdr_mid_dark = float(np.mean(hdr_mid_max <= 105)) if hdr_mid_max.size > 0 else 0.0
+        rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
+        # 严格排除无真实卡片标题框线的非卡片面板（如打开背包后左移的地图词缀列表、任务面板、聊天框、空地暗影）：
+        # 真实 PoE 玩法卡片标题栏必然同时具备贯穿水平边框线与内部暗色标题底板，不可仅凭灰白/黄土色块绕过。
+        has_header_h_border = max(hdr_top_edge, hdr_bot_edge) >= 0.55 and (
+            min(hdr_top_edge, hdr_bot_edge) >= 0.30
+            or min(s_top_edge, s_bot_edge) >= 0.45
+            or (hdr_bright_top >= 0.55 and hdr_bright_bot >= 0.55 and hdr_side_min >= 0.08)
+        )
+        if not has_header_h_border or hdr_mid_dark < 0.25:
+            continue
 
         body_dark_ratio = float(np.mean(dark_mask[by1:by2, bx1:bx2] > 0))
+        if body_dark_ratio < 0.35:
+            continue
         body_text_ratio = float(np.mean(text_mask[by1:by2, bx1:bx2] > 0))
         body_text_count = int(np.count_nonzero(text_mask[by1:by2, bx1:bx2]))
         score = (
@@ -2380,6 +2436,15 @@ def locate_mechanic_cards(
                 "bodyTop": f_body_y1,
                 "rarity": rarity,
                 "rarityScores": rarity_scores,
+                "headerQuality": {
+                    "topEdge": round(hdr_top_edge, 4),
+                    "botEdge": round(hdr_bot_edge, 4),
+                    "brightTop": round(hdr_bright_top, 4),
+                    "brightBot": round(hdr_bright_bot, 4),
+                    "sideMin": round(hdr_side_min, 4),
+                    "borderRatio": round(hdr_border_ratio, 4),
+                    "bodyDarkRatio": round(body_dark_ratio, 4),
+                },
                 "score": float(score),
                 "distanceNorm": round(distance_norm, 4),
             }
@@ -2736,7 +2801,7 @@ def detect_watchable_mechanic_cards(
             asset_dir_str=asset_dir_str,
             hint_icon_size=hint_icon_size,
             priority_keys=prio_keys,
-            stop_after_first=True,
+            stop_after_first=False,
         )
         if not raw_icons and hint_icon_size is not None:
             raw_icons = detect_currency_icons_in_tray(
@@ -2745,22 +2810,63 @@ def detect_watchable_mechanic_cards(
                 asset_dir_str=asset_dir_str,
                 hint_icon_size=None,
                 priority_keys=prio_keys,
-                stop_after_first=True,
+                stop_after_first=False,
             )
-        # 硬门槛：至少检出 1 个有效通货图标
-        if not raw_icons:
+        # 硬门槛 1：至少检出 1 个高置信度有效通货图标（且不超过合理玩法快捷栏上限 7 个）
+        if not raw_icons or len(raw_icons) > 7:
+            continue
+        cr = card["cardRegion"]
+        body_bottom_y = int(cr["y"]) + int(cr["height"])
+        card_cx = int(cr["x"]) + int(cr["width"]) / 2.0
+        min_gap_y = -max(10, int(round(full_h * 0.009)))
+        max_gap_y = max(48, int(round(full_h * 0.058)))
+        valid_icons: list[dict[str, Any]] = []
+        for item in raw_icons:
+            reg = item.get("region")
+            if not isinstance(reg, dict):
+                continue
+            conf = float(item.get("confidence") or 0.0)
+            col_conf = float(item.get("colorConfidence") or 0.0)
+            if conf < 0.87 or col_conf < 0.80:
+                continue
+            abs_x = int(tray["x"]) + int(reg["x"])
+            abs_y = int(tray["y"]) + int(reg["y"])
+            iw = int(reg["width"])
+            ih = int(reg["height"])
+            gap_y = abs_y - body_bottom_y
+            if gap_y < min_gap_y or gap_y > max_gap_y:
+                continue
+            ic_cx = abs_x + iw / 2.0
+            # 通货图标必须落在卡片水平投影范围内（允许微小外探）
+            if ic_cx < int(cr["x"]) - iw * 0.35 or ic_cx > int(cr["x"]) + int(cr["width"]) + iw * 0.35:
+                continue
+            valid_icons.append({**item, "_absX": abs_x, "_absY": abs_y, "_iw": iw, "_ih": ih})
+        if not valid_icons:
+            continue
+        # 硬门槛 2：通货组整体必须水平居中于卡片正下方（彻底过滤装备 Tooltip 下方偏置的背包/仓库通货格）
+        group_left = min(item["_absX"] for item in valid_icons)
+        group_right = max(item["_absX"] + item["_iw"] for item in valid_icons)
+        group_cx = (group_left + group_right) / 2.0
+        max_center_dx = max(28.0, float(cr["width"]) * 0.28)
+        if abs(group_cx - card_cx) > max_center_dx:
+            continue
+        # 硬门槛 3：标题栏左右边框与正文暗底结构同时达标
+        hq = card.get("headerQuality") or {}
+        if float(hq.get("bodyDarkRatio") or 0.0) < 0.38:
+            continue
+        if float(hq.get("borderRatio") or 0.0) < 0.12:
+            continue
+        if float(hq.get("sideMin") or 0.0) < 0.06 and min(float(hq.get("topEdge") or 0.0), float(hq.get("botEdge") or 0.0)) < 0.55:
             continue
 
-        cr = card["cardRegion"]
         icon_bottoms = [
-            int(tray["y"]) + int(item["region"]["y"]) + int(item["region"]["height"])
-            for item in raw_icons
-            if isinstance(item.get("region"), dict)
+            int(item["_absY"]) + int(item["_ih"])
+            for item in valid_icons
         ]
         icon_sizes = [
-            int(item.get("iconSize") or (item.get("region") or {}).get("height") or 0)
-            for item in raw_icons
-            if int(item.get("iconSize") or (item.get("region") or {}).get("height") or 0) >= 16
+            int(item.get("iconSize") or item["_ih"] or 0)
+            for item in valid_icons
+            if int(item.get("iconSize") or item["_ih"] or 0) >= 16
         ]
         currency_bottom_y = max(icon_bottoms) if icon_bottoms else (int(tray["y"]) + int(tray["height"]))
         watchable.append(
@@ -2774,8 +2880,8 @@ def detect_watchable_mechanic_cards(
                     "y": int(round(cr["y"] + cr["height"] / 2.0)),
                 },
                 "rarity": card["rarity"],
-                "currencyCount": len(raw_icons),
-                "currencyKeys": [str(item["key"]) for item in raw_icons],
+                "currencyCount": len(valid_icons),
+                "currencyKeys": [str(item["key"]) for item in valid_icons],
                 "iconSize": int(round(float(np.median(icon_sizes)))) if icon_sizes else None,
                 "score": card["score"],
             }

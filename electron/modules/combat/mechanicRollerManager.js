@@ -14,6 +14,7 @@ import {
   normalizeAutomationTiming,
   pythonAutomationTiming
 } from '../../../shared/operationDelay.js'
+import { classifyArea } from '../../../shared/mapTrackerAreaCatalog.js'
 import {
   getElevatedAutomation as defaultGetElevatedAutomation,
   spawnOperationProcess as defaultSpawnOperation
@@ -26,6 +27,61 @@ const LOCK_OWNER = 'map-mechanic-roller'
 const WORKER_READY_TIMEOUT_MS = 25000
 const PROBE_TIMEOUT_MS = 18000
 const STOP_GRACE_MS = 1800
+const MECHANIC_SAFE_ZONE_IDS = new Set(['SanctumFoyer'])
+
+/**
+ * 基于 Client.txt 区域状态判定是否允许后台监控地图玩法卡片：
+ * - 城镇、藏身处、圣域前厅（含兽园等 town 类型）、读条中、掉线：禁止监控并立刻清空悬浮按钮；
+ * - 地图、附属区域、Boss、剧情野外战斗区：允许监控；
+ * - Client.txt 尚未就绪或暂未识别区域：默认放行，交由视觉端严格结构+连续多帧确认兜底。
+ */
+export function evaluateMechanicWatchAreaGate({
+  clientState = 'stopped',
+  gameState = 'unknown',
+  areaId = ''
+} = {}) {
+  if (!['started', 'resyncing'].includes(clientState)) {
+    return { allowed: true, reason: 'log-unavailable', areaId: '', areaName: '' }
+  }
+  if (gameState === 'disconnected') {
+    return { allowed: false, reason: 'disconnected', areaId: '', areaName: '' }
+  }
+  if (gameState === 'loading') {
+    const area = areaId ? classifyArea(areaId) : null
+    return {
+      allowed: false,
+      reason: 'loading',
+      areaId: area?.areaId || String(areaId || '').trim(),
+      areaName: area?.areaName || ''
+    }
+  }
+  const normalizedAreaId = String(areaId || '').trim()
+  if (gameState === 'in-game' && normalizedAreaId) {
+    const area = classifyArea(normalizedAreaId)
+    const compactId = normalizedAreaId.replace(/\s+/g, '')
+    const isSafeZone = (
+      area.type === 'town'
+      || area.type === 'hideout'
+      || MECHANIC_SAFE_ZONE_IDS.has(area.areaId)
+      || MECHANIC_SAFE_ZONE_IDS.has(compactId)
+    )
+    if (isSafeZone) {
+      return {
+        allowed: false,
+        reason: area.type === 'hideout' ? 'hideout' : 'town',
+        areaId: area.areaId,
+        areaName: area.areaName || '安全区'
+      }
+    }
+    return {
+      allowed: true,
+      reason: area.type || 'combat',
+      areaId: area.areaId,
+      areaName: area.areaName || ''
+    }
+  }
+  return { allowed: true, reason: 'area-unknown', areaId: '', areaName: '' }
+}
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -109,6 +165,8 @@ export class MapMechanicRollerManager {
     this.runtimeConfig = null
     this.latestAutomationTiming = null
     this.watchDesired = false
+    this.areaWatchAllowed = true
+    this.areaWatchGate = { allowed: true, reason: 'area-unknown', areaId: '', areaName: '' }
     this.watchSent = null
     this.activeCardOverlaySlot = null
     this.activeRollAnchor = null
@@ -460,9 +518,13 @@ export class MapMechanicRollerManager {
     return this.worker
   }
 
+  isWatchEffectivelyEnabled() {
+    return Boolean(this.watchDesired && this.areaWatchAllowed)
+  }
+
   _syncWorkerWatch({ force = false } = {}) {
     if (!this.workerReady || !isAlive(this.worker)) return false
-    const desired = Boolean(this.watchDesired)
+    const desired = this.isWatchEffectivelyEnabled()
     if (!force && this.watchSent === desired) return true
     try {
       this._writeCommand({
@@ -475,6 +537,42 @@ export class MapMechanicRollerManager {
       return true
     } catch {
       return false
+    }
+  }
+
+  /** 根据 Client.txt 区域门控实时启停后台卡片监控（城镇/藏身处/读条立即停扫并隐藏按钮）。 */
+  setAreaWatchAllowed(allowed, gate = null) {
+    const nextAllowed = Boolean(allowed)
+    const prevEffective = this.isWatchEffectivelyEnabled()
+    this.areaWatchAllowed = nextAllowed
+    if (isPlainObject(gate)) {
+      this.areaWatchGate = {
+        allowed: nextAllowed,
+        reason: String(gate.reason || (nextAllowed ? 'combat' : 'safe-zone')),
+        areaId: String(gate.areaId || ''),
+        areaName: String(gate.areaName || '')
+      }
+    } else {
+      this.areaWatchGate = {
+        allowed: nextAllowed,
+        reason: nextAllowed ? 'combat' : 'safe-zone',
+        areaId: '',
+        areaName: ''
+      }
+    }
+    const nextEffective = this.isWatchEffectivelyEnabled()
+    if (prevEffective !== nextEffective || !nextEffective) {
+      try {
+        this.cardOverlay?.setEnabled?.(nextEffective)
+      } catch {
+        // 浮窗控制异常不阻断主进程
+      }
+      this._syncWorkerWatch()
+    }
+    return {
+      allowed: this.areaWatchAllowed,
+      watchEnabled: nextEffective,
+      gate: { ...this.areaWatchGate }
     }
   }
 
@@ -518,15 +616,18 @@ export class MapMechanicRollerManager {
       automationTiming: normalizedTiming || null
     }
     this.watchDesired = Boolean(enabled && autoDetectCardButton)
+    const effectiveWatch = this.isWatchEffectivelyEnabled()
     try {
-      this.cardOverlay?.setEnabled?.(this.watchDesired)
+      this.cardOverlay?.setEnabled?.(effectiveWatch)
     } catch {
       // 浮窗控制异常不阻断主进程
     }
     this._syncWorkerWatch()
     return {
       success: true,
-      watchEnabled: this.watchDesired
+      watchEnabled: effectiveWatch,
+      watchDesired: this.watchDesired,
+      areaWatchAllowed: this.areaWatchAllowed
     }
   }
 
@@ -617,7 +718,7 @@ export class MapMechanicRollerManager {
       return
     }
     if (kind === 'cards_detected') {
-      if (this.status !== 'idle') return
+      if (this.status !== 'idle' || !this.isWatchEffectivelyEnabled()) return
       try {
         this.cardOverlay?.updateDetectedCards?.({
           cards: Array.isArray(event.cards) ? event.cards : [],
@@ -765,10 +866,17 @@ export class MapMechanicRollerManager {
       this.activeRollAnchor = null
       this.activeRollCardRegion = null
       try {
+        const shouldHideImmediately = (
+          Boolean(event.autoTriggered)
+          || this.lastStopCode === 'card_lost'
+          || this.lastStopCode === 'focus_lost'
+          || this.lastStopCode === 'poe2_blocked'
+        )
         this.cardOverlay?.setRollingState?.({
           running: false,
           operations: this.operations,
-          autoTriggered: Boolean(event.autoTriggered)
+          autoTriggered: Boolean(event.autoTriggered),
+          hideImmediately: shouldHideImmediately
         })
       } catch {
         // ignore
