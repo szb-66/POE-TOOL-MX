@@ -58,7 +58,7 @@
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-forged btn-sm" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe">
+        <a class="btn btn-forged btn-sm" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.1/PoE-CN-Helper-2.6.1-win-x64-setup.exe">
           立即下载
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
@@ -125,7 +125,7 @@
             <div class="emblem-medallion" title="流放助手">
               <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章">
             </div>
-            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.6.0</span></p>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.6.1</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
@@ -138,7 +138,7 @@
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
-            <a class="btn btn-forged btn-lg" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe">
+            <a class="btn btn-forged btn-lg" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.1/PoE-CN-Helper-2.6.1-win-x64-setup.exe">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
@@ -540,8 +540,8 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3>流放助手 <span data-config-version>v2.6.0</span></h3>
-                <code id="installerFileName">PoE-CN-Helper-2.6.0-win-x64-setup.exe</code>
+                <h3>流放助手 <span data-config-version>v2.6.1</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.6.1-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
                 首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。
@@ -549,7 +549,7 @@
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.0/PoE-CN-Helper-2.6.0-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.1/PoE-CN-Helper-2.6.1-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
               <a class="btn btn-iron" data-github-release-link href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
@@ -559,8 +559,8 @@
           </div>
 
           <div class="checksum-bar">
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.6.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.6.0-win-x64-setup.exe -Algorithm SHA256">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.6.1-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.6.1-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>
@@ -586,7 +586,27 @@
             <div class="timeline-card is-open">
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
-                  <span class="ver-pill ver-pill--latest">v2.6.0</span>
+                  <span class="ver-pill ver-pill--latest">v2.6.1</span>
+                  <span class="timeline-summary">窗口检测加固、全局热键自愈与冲突管理、词缀联想与一键入库修复</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>加固游戏窗口检测全链路：修复先开助手后开游戏缓存竞态并新增 8 秒待连接自动检测，新增 Toolhelp32 免句柄降级提权、多区服白名单扩充及 PoE 2 / 区服错配 / 云游戏精细提示。</li>
+                  <li>升级全局快捷键自愈与冲突管理：前后台切屏与休眠唤醒瞬时失败自动延迟重试自愈，设置页新增冲突高亮与一键清空、消除反复切屏弹窗打扰。</li>
+                  <li>根治做装模拟词缀联想在国际服汉化沙箱下的卡死与崩溃；优化一键入库 12×5 浮点网格对齐、尾帧复核阈值分离与光标安全停靠位置。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.6.0</span>
                   <span class="timeline-summary">十章开荒攻略与自动跳步、玩法洗词提速与 PoB 光环配置</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
