@@ -1982,14 +1982,171 @@ def can_use_direct_click(config, pre_screen_summary):
     return True
 
 
-def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=None):
-    if width <= 0 or height <= 0:
+NATIVE_INVENTORY_COLUMNS = 12
+NATIVE_INVENTORY_ROWS = 5
+DEFAULT_EMPTY_SLOT_THRESHOLD = 0.98
+DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD = 0.85
+
+
+def _normalize_inventory_region(region):
+    if isinstance(region, (tuple, list)) and len(region) == 4:
+        try:
+            raw_left, raw_top, raw_right, raw_bottom = [float(v) for v in region]
+        except (TypeError, ValueError):
+            return None
+        left, right = (raw_left, raw_right) if raw_left <= raw_right else (raw_right, raw_left)
+        top, bottom = (raw_top, raw_bottom) if raw_top <= raw_bottom else (raw_bottom, raw_top)
+        if all(math.isfinite(v) for v in (left, top, right, bottom)) and right > left and bottom > top:
+            return (left, top, right, bottom)
+        return None
+    if not isinstance(region, dict):
+        return None
+    try:
+        if all(key in region for key in ("left", "top", "right", "bottom")):
+            raw_left = float(region["left"])
+            raw_top = float(region["top"])
+            raw_right = float(region["right"])
+            raw_bottom = float(region["bottom"])
+            left, right = (raw_left, raw_right) if raw_left <= raw_right else (raw_right, raw_left)
+            top, bottom = (raw_top, raw_bottom) if raw_top <= raw_bottom else (raw_bottom, raw_top)
+        elif all(key in region for key in ("x", "y", "width", "height")):
+            left = float(region["x"])
+            top = float(region["y"])
+            right = left + float(region["width"])
+            bottom = top + float(region["height"])
+        else:
+            return None
+        if all(math.isfinite(v) for v in (left, top, right, bottom)) and right > left and bottom > top:
+            return (left, top, right, bottom)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _resolve_inventory_grid(inventory):
+    inv = inventory if isinstance(inventory, dict) else {}
+    start = inv.get("startPos") if isinstance(inv.get("startPos"), dict) else {}
+    slot = inv.get("slotSize") if isinstance(inv.get("slotSize"), dict) else {}
+    try:
+        start_x = int(start.get("x", 0))
+    except (TypeError, ValueError):
+        start_x = 0
+    try:
+        start_y = int(start.get("y", 0))
+    except (TypeError, ValueError):
+        start_y = 0
+    try:
+        slot_w = int(slot.get("w", 0))
+    except (TypeError, ValueError):
+        slot_w = 0
+    try:
+        slot_h = int(slot.get("h", 0))
+    except (TypeError, ValueError):
+        slot_h = 0
+    region = _normalize_inventory_region(inv.get("region"))
+    if region is not None:
+        left, top, right, bottom = region
+        cell_w = (right - left) / float(NATIVE_INVENTORY_COLUMNS)
+        cell_h = (bottom - top) / float(NATIVE_INVENTORY_ROWS)
+        if slot_w <= 0:
+            slot_w = max(1, int(round(cell_w)))
+        if slot_h <= 0:
+            slot_h = max(1, int(round(cell_h)))
+        if start_x == 0 and start_y == 0:
+            start_x = int(round(left + cell_w * 0.5))
+            start_y = int(round(top + cell_h * 0.5))
+    return {
+        "start_x": start_x,
+        "start_y": start_y,
+        "slot_w": slot_w,
+        "slot_h": slot_h,
+        "region": region,
+    }
+
+
+def _compute_inventory_slot_center(grid, column, row):
+    region = grid.get("region") if isinstance(grid, dict) else None
+    if region is not None:
+        left, top, right, bottom = region
+        x = int(round(left + (float(column) + 0.5) * (right - left) / float(NATIVE_INVENTORY_COLUMNS)))
+        y = int(round(top + (float(row) + 0.5) * (bottom - top) / float(NATIVE_INVENTORY_ROWS)))
+        return x, y
+    return (
+        int(grid["start_x"] + column * grid["slot_w"]),
+        int(grid["start_y"] + row * grid["slot_h"]),
+    )
+
+
+def _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=None):
+    normalized = _normalize_inventory_region(region)
+    if normalized is not None:
+        r_left, r_top, r_right, r_bottom = normalized
+        return (
+            int(round(r_left)),
+            int(round(r_top)),
+            int(round(r_right)),
+            int(round(r_bottom)),
+        )
+    if slot_width <= 0 or slot_height <= 0:
+        return None
+    left = int(round(start_x - slot_width / 2.0))
+    top = int(round(start_y - slot_height / 2.0))
+    right = int(round(left + slot_width * NATIVE_INVENTORY_COLUMNS))
+    bottom = int(round(top + slot_height * NATIVE_INVENTORY_ROWS))
+    return (left, top, right, bottom)
+
+
+def _resolve_tail_empty_threshold(config):
+    model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
+    raw = model_config.get("tailThreshold", model_config.get("tail_threshold"))
+    if raw is not None:
+        try:
+            value = float(raw)
+            if math.isfinite(value) and 0.0 < value <= 1.0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD
+
+
+def compute_inventory_park_position(start_x, start_y, width, height, region=None):
+    bounds = _resolve_inventory_bounds(start_x, start_y, width, height, region=region)
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    grid_w = right - left
+    grid_h = bottom - top
+    if grid_w <= 0 or grid_h <= 0:
+        return None
+    cell_w = grid_w / float(NATIVE_INVENTORY_COLUMNS)
+    cell_h = grid_h / float(NATIVE_INVENTORY_ROWS)
+    gap_y = max(24, int(round(cell_h * 0.9)))
+    # 优先停靠在原生 12×5 背包上方偏右的空白装饰区（避开左侧扩充背包与中上方 5 瓶药剂槽），
+    # 同时严格留在当前显示器水平区间 [left, right] 内，避免负坐标副屏误甩回主屏。
+    park_x = int(round(right - max(12.0, cell_w * 0.75)))
+    park_x = max(left, min(right, park_x))
+    has_top_space = (top < 0) or (top >= max(32, gap_y + 8))
+    if has_top_space:
+        park_y = int(round(top - gap_y))
+    else:
+        park_y = int(round(bottom + gap_y))
+    return (park_x, park_y)
+
+
+def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=None, region=None):
+    bounds = _resolve_inventory_bounds(start_x, start_y, width, height, region=region)
+    if bounds is None:
         return False
-    left = int(round(start_x - width / 2.0))
-    top = int(round(start_y - height / 2.0))
-    right = int(round(left + width * 12))
-    bottom = int(round(top + height * 5))
-    margin = max(12, width // 2)
+    left, top, right, bottom = bounds
+    grid_w = right - left
+    grid_h = bottom - top
+    if grid_w <= 0 or grid_h <= 0:
+        return False
+    cell_w = grid_w / float(NATIVE_INVENTORY_COLUMNS)
+    cell_h = grid_h / float(NATIVE_INVENTORY_ROWS)
+    margin_x = max(12, int(round(cell_w / 2.0)))
+    margin_y = max(12, int(round(cell_h / 2.0)))
+    left_guard = left - max(margin_x, int(round(cell_w * 2.2)))
     current = None
     native = getattr(controller, "_native_input", None)
     if native is not None:
@@ -2003,15 +2160,13 @@ def _park_cursor_outside_inventory(start_x, start_y, width, height, controller=N
             current = None
     if current is not None:
         cx, cy = current
-        inside = (left - margin) <= cx <= (right + margin) and (top - margin) <= cy <= (bottom + margin)
+        inside = left_guard <= cx <= (right + margin_x) and (top - margin_y) <= cy <= (bottom + margin_y)
         if not inside:
             return False
-    if left < 0 or left >= max(32, width):
-        park_x = left - max(24, width)
-        park_y = top
-    else:
-        park_x = max(8, left)
-        park_y = top - max(24, height) if (top < 0 or top >= max(32, height)) else 8
+    park_pos = compute_inventory_park_position(start_x, start_y, width, height, region=region)
+    if park_pos is None:
+        return False
+    park_x, park_y = park_pos
     if sys.platform == "win32":
         if not is_game_foreground():
             return False
@@ -2069,7 +2224,15 @@ def _run_direct_click_native_phase(
     total_slots,
     stats,
     adaptive,
+    region=None,
 ):
+    grid = {
+        "start_x": start_x,
+        "start_y": start_y,
+        "slot_w": width,
+        "slot_h": height,
+        "region": _normalize_inventory_region(region),
+    }
     clicked_slots = []
     consecutive_empty_slots = 0
     early_stopped = False
@@ -2097,8 +2260,7 @@ def _run_direct_click_native_phase(
             continue
         stats["emptySlots"] += consecutive_empty_slots
         consecutive_empty_slots = 0
-        x = start_x + column * width
-        y = start_y + row * height
+        x, y = _compute_inventory_slot_center(grid, column, row)
         if not _move_slot(controller, x, y):
             if not is_running:
                 return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
@@ -2118,19 +2280,23 @@ def _run_direct_click_native_phase(
             adaptive.record_direct_click_success()
         emit_progress(stats, total_slots)
 
-    # 尾帧截屏复核：如发现此前应被点走的格子仍有残留，触发 AIMD 退避并至多补点 1 轮。
+    # 尾帧截屏复核：采用独立容错阈值（默认 0.85 且 argmax == empty），如发现此前应被点走的格子仍有残留，触发 AIMD 退避并至多补点 1 轮。
     if clicked_slots:
         if not is_running:
             return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
         if not is_game_foreground():
             return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-        _park_cursor_outside_inventory(start_x, start_y, width, height, controller)
+        _park_cursor_outside_inventory(start_x, start_y, width, height, controller, region=grid["region"])
         time.sleep(max(DIRECT_CLICK_TAIL_SETTLE_MIN_SECONDS, STASH_SETTLE_SECONDS * 3.0))
         if not is_running:
             return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
         if not is_game_foreground():
             return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-        tail_empty, tail_summary = classify_inventory_empty_slots(config)
+        tail_threshold = _resolve_tail_empty_threshold(config)
+        tail_model_config = dict(config.get("emptySlotModel") or {})
+        tail_model_config["threshold"] = tail_threshold
+        tail_config = {**config, "emptySlotModel": tail_model_config}
+        tail_empty, tail_summary = classify_inventory_empty_slots(tail_config)
         if tail_summary.get("mode") == "model":
             residual = [slot for slot in clicked_slots if slot not in tail_empty]
             if residual:
@@ -2143,8 +2309,7 @@ def _run_direct_click_native_phase(
                         return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
                     if not is_game_foreground():
                         return False, "game-not-foreground", early_stopped, tail_retries, consecutive_empty_slots
-                    x = start_x + column * width
-                    y = start_y + row * height
+                    x, y = _compute_inventory_slot_center(grid, column, row)
                     if not _move_slot(controller, x, y, delay_seconds=retry_delay):
                         if not is_running:
                             return False, runtime_stop_reason or "user-stopped", early_stopped, tail_retries, consecutive_empty_slots
@@ -2177,10 +2342,9 @@ def run_stash(config):
         controller.adaptive_controller = adaptive
         controller.rate_limiter = TransferRateLimiter()
     inventory = config.get("inventory", {})
-    start = inventory.get("startPos", {})
-    slot = inventory.get("slotSize", {})
-    start_x, start_y = int(start.get("x", 0)), int(start.get("y", 0))
-    width, height = int(slot.get("w", 0)), int(slot.get("h", 0))
+    grid = _resolve_inventory_grid(inventory)
+    start_x, start_y = grid["start_x"], grid["start_y"]
+    width, height = grid["slot_w"], grid["slot_h"]
     rules = config.get("blacklist", [])
     force_unique_stash = bool(config.get("force_unique_stash", False))
     item_footprints = inventory.get("itemFootprints", {})
@@ -2194,8 +2358,8 @@ def run_stash(config):
     pre_screen_summary = {"mode": "fallback"}
     try:
         weights_path = str((config.get("emptySlotModel") or {}).get("weightsPath") or "")
-        if speed_mode == "adaptive" and weights_path and width > 0 and height > 0:
-            _park_cursor_outside_inventory(start_x, start_y, width, height, controller)
+        if speed_mode == "adaptive" and weights_path and ((grid["region"] is not None) or (width > 0 and height > 0)):
+            _park_cursor_outside_inventory(start_x, start_y, width, height, controller, region=grid["region"])
             if not is_running:
                 return abort(runtime_stop_reason or "user-stopped", stats)
             if not is_game_foreground():
@@ -2229,6 +2393,7 @@ def run_stash(config):
                 ok, reason, early_stopped, tail_retries, consecutive_empty_slots = _run_direct_click_native_phase(
                     config, controller, phase, start_x, start_y, width, height,
                     model_empty_slots, empty_slot_threshold, total_slots, stats, adaptive,
+                    region=grid["region"],
                 )
                 if not ok:
                     return abort(reason, stats)
@@ -2275,8 +2440,7 @@ def run_stash(config):
                     emit_progress(stats, total_slots)
                     continue
 
-                x = start_x + column * width
-                y = start_y + row * height
+                x, y = _compute_inventory_slot_center(grid, column, row)
                 copy_status = "unreadable"
                 handled_item = None
                 slot_expected_non_empty = (phase_index == 0 and pre_screen_summary.get("mode") == "model" and (column, row) not in model_empty_slots)
@@ -2449,12 +2613,14 @@ def _scan_item(target, parsed, fingerprint, catalog, footprint=None, selectable=
 EMPTY_SLOT_MODEL_LABELS = ("highlighted", "dimmed", "empty")
 
 
-def _capture_inventory_grid(start_x, start_y, slot_width, slot_height):
+def _capture_inventory_grid(start_x, start_y, slot_width, slot_height, region=None):
     ensure_scan_vision_dependencies()
-    left = int(round(start_x - slot_width / 2.0))
-    top = int(round(start_y - slot_height / 2.0))
-    capture_width = int(round(slot_width * 12))
-    capture_height = int(round(slot_height * 5))
+    bounds = _resolve_inventory_bounds(start_x, start_y, slot_width, slot_height, region=region)
+    if bounds is None:
+        raise RuntimeError("inventory-capture-invalid")
+    left, top, right, bottom = bounds
+    capture_width = right - left
+    capture_height = bottom - top
     if capture_width <= 0 or capture_height <= 0:
         raise RuntimeError("inventory-capture-invalid")
     with mss_capture_context() as screen:
@@ -2480,10 +2646,14 @@ def select_high_confidence_empty_slots(probabilities, threshold):
     return skipped
 
 
-def classify_inventory_empty_slots(config, capture_image=None, classifier_factory=None):
+def classify_inventory_empty_slots(config, capture_image=None, classifier_factory=None, threshold_override=None):
     ensure_scan_vision_dependencies()
     model_config = config.get("emptySlotModel", {}) if isinstance(config, dict) else {}
-    threshold = float(model_config.get("threshold", 0.98))
+    threshold = float(
+        threshold_override
+        if threshold_override is not None
+        else model_config.get("threshold", DEFAULT_EMPTY_SLOT_THRESHOLD)
+    )
     summary = {
         "mode": "fallback", "modelVersion": "", "threshold": threshold,
         "skippedModelEmpty": 0, "skippedOccupied": 0,
@@ -2500,13 +2670,25 @@ def classify_inventory_empty_slots(config, capture_image=None, classifier_factor
         classifier = (classifier_factory or load_classifier)(weights_path)
         summary["modelVersion"] = str(getattr(classifier, "version", "") or "")
         inventory = config.get("inventory", {})
-        start = inventory.get("startPos", {})
-        slot = inventory.get("slotSize", {})
-        image = (capture_image or _capture_inventory_grid)(
-            int(start.get("x", 0)), int(start.get("y", 0)),
-            int(slot.get("w", 0)), int(slot.get("h", 0)))
+        grid = _resolve_inventory_grid(inventory)
+        if capture_image is None:
+            image = _capture_inventory_grid(
+                grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                region=grid["region"],
+            )
+        else:
+            try:
+                image = capture_image(
+                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                    region=grid["region"],
+                )
+            except TypeError:
+                image = capture_image(
+                    grid["start_x"], grid["start_y"], grid["slot_w"], grid["slot_h"],
+                )
         _probabilities, skipped = classify_empty_slots(
-            image, 12, 5, classifier, empty_threshold=threshold, order="column-major"
+            image, NATIVE_INVENTORY_COLUMNS, NATIVE_INVENTORY_ROWS, classifier,
+            empty_threshold=threshold, order="column-major",
         )
         summary.update({
             "mode": "model", "skippedModelEmpty": len(skipped), "fallbackReason": ""
@@ -2562,11 +2744,10 @@ def run_inventory_scan(config):
         emit("inventory-scan-error", code="GAME_NOT_FOREGROUND", reason="无法聚焦游戏窗口")
         return 1
     inventory = config.get("inventory", {})
-    start = inventory.get("startPos", {})
-    slot = inventory.get("slotSize", {})
-    start_x, start_y = int(start.get("x", 0)), int(start.get("y", 0))
-    width, height = int(slot.get("w", 0)), int(slot.get("h", 0))
-    if min(start_x, start_y, width, height) <= 0:
+    grid = _resolve_inventory_grid(inventory)
+    start_x, start_y = grid["start_x"], grid["start_y"]
+    width, height = grid["slot_w"], grid["slot_h"]
+    if grid["region"] is None and min(start_x, start_y, width, height) <= 0:
         emit("inventory-scan-error", code="INVENTORY_GRID_INVALID", reason="请先配置背包网格")
         return 1
     scan_id = str(uuid.uuid4())
@@ -2607,7 +2788,8 @@ def run_inventory_scan(config):
                          skippedOccupied=skipped, skippedModelEmpty=skipped_model_empty)
                     continue
                 target = {"column": column, "row": row}
-                if not controller.move(start_x + column * width, start_y + row * height):
+                slot_x, slot_y = _compute_inventory_slot_center(grid, column, row)
+                if not controller.move(slot_x, slot_y):
                     emit("inventory-scan-error", code="POINTER_MOVE_FAILED", reason=f"无法定位第 {column + 1} 列第 {row + 1} 行")
                     return 1
                 copy_status, text = controller.copy_item_text(clear_first=True)

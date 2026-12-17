@@ -88,10 +88,15 @@ export const canUseDirectClickStash = ({
   !hasEnabledBlacklistRules(blacklist)
 )
 
+export const DEFAULT_EMPTY_SLOT_THRESHOLD = 0.98
+export const DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD = 0.85
+
 export const buildStashRunSnapshot = (latestConfig = {}, {
   localizationSnapshot = null,
   itemFootprints = {},
   emptySlotWeightsPath = '',
+  emptySlotThreshold = DEFAULT_EMPTY_SLOT_THRESHOLD,
+  tailEmptySlotThreshold = DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD,
   statisticsCollectionActive = false,
   environmentKey = 'default',
   adaptiveProfile = null
@@ -107,8 +112,10 @@ export const buildStashRunSnapshot = (latestConfig = {}, {
     ...(frozen.inventory || {}),
     itemFootprints
   }
+  const threshold = Number.isFinite(Number(emptySlotThreshold)) ? Number(emptySlotThreshold) : DEFAULT_EMPTY_SLOT_THRESHOLD
+  const tailThreshold = Number.isFinite(Number(tailEmptySlotThreshold)) ? Number(tailEmptySlotThreshold) : DEFAULT_TAIL_EMPTY_SLOT_THRESHOLD
   frozen.emptySlotModel = emptySlotWeightsPath
-    ? { weightsPath: String(emptySlotWeightsPath), threshold: 0.98 }
-    : { weightsPath: '', threshold: 0.98 }
+    ? { weightsPath: String(emptySlotWeightsPath), threshold, tailThreshold }
+    : { weightsPath: '', threshold, tailThreshold }
   return frozen
 }

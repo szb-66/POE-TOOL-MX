@@ -30,7 +30,7 @@ import {
   normalizeOperationDelay,
   pythonAutomationTiming
 } from '../../../shared/operationDelay.js'
-import { normalizeEmptySlotThreshold } from '../../../shared/inventorySettings.js'
+import { normalizeEmptySlotThreshold, normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 import { itemFootprintRegistry } from '../items/footprintRegistry.js'
 import { resolveSlotHighlightWeightsPath } from '../stashPickup/slotHighlightWeights.js'
 import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
@@ -77,7 +77,23 @@ export function detectionFingerprint(config = {}) {
   })
 }
 
+export function resolveNormalizedInventoryRegion(region) {
+  const direct = normalizeInventoryRegion(region)
+  if (direct) return direct
+  if (!region || typeof region !== 'object') return null
+  const x = Number(region.x)
+  const y = Number(region.y)
+  const width = Number(region.width)
+  const height = Number(region.height)
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null
+  return normalizeInventoryRegion({ left: x, top: y, right: x + width, bottom: y + height })
+}
+
 export function buildBagRuntimeConfigPayload(config = {}) {
+  const rawInventory = { ...(config.inventory || {}) }
+  const normalizedRegion = resolveNormalizedInventoryRegion(rawInventory.region)
+  if (normalizedRegion) rawInventory.region = normalizedRegion
+  else delete rawInventory.region
   return {
     module_enabled: Boolean(config.moduleEnabled),
     allflame_receiver_enabled: Boolean(config.allflameReceiverEnabled),
@@ -96,7 +112,7 @@ export function buildBagRuntimeConfigPayload(config = {}) {
     },
     match_threshold: Number(config.matchThreshold ?? 0.8),
     inventory: {
-      ...(config.inventory || {}),
+      ...rawInventory,
       emptySlotThreshold: normalizeEmptySlotThreshold(config.inventory?.emptySlotThreshold),
       layout: config.inventory?.layout || {}
     },
@@ -779,18 +795,34 @@ export class BagRuntimeController {
     const automationGate = this.automationLock?.acquire('批量背包扫描') || { success: true }
     if (!automationGate.success) return Promise.resolve(automationGate)
     const inventory = config.inventory || {}
-    const configured = [inventory.startPos?.x, inventory.startPos?.y, inventory.slotSize?.w, inventory.slotSize?.h]
+    const region = resolveNormalizedInventoryRegion(inventory.region)
+    const legacyConfigured = [inventory.startPos?.x, inventory.startPos?.y, inventory.slotSize?.w, inventory.slotSize?.h]
       .every(value => Number.isFinite(Number(value)) && Number(value) > 0)
+    const configured = Boolean(region) || legacyConfigured
     if (!configured) {
       this.automationLock?.release('批量背包扫描')
       return Promise.resolve({ success: false, error: '请先配置背包网格', errorCode: 'INVENTORY_GRID_INVALID' })
     }
 
+    const startX = Number.isFinite(Number(inventory.startPos?.x)) && (legacyConfigured || !region)
+      ? Number(inventory.startPos.x)
+      : Math.round(region.left + (region.right - region.left) / 24)
+    const startY = Number.isFinite(Number(inventory.startPos?.y)) && (legacyConfigured || !region)
+      ? Number(inventory.startPos.y)
+      : Math.round(region.top + (region.bottom - region.top) / 10)
+    const slotW = Number.isFinite(Number(inventory.slotSize?.w)) && Number(inventory.slotSize.w) > 0
+      ? Number(inventory.slotSize.w)
+      : Math.round((region.right - region.left) / 12)
+    const slotH = Number.isFinite(Number(inventory.slotSize?.h)) && Number(inventory.slotSize.h) > 0
+      ? Number(inventory.slotSize.h)
+      : Math.round((region.bottom - region.top) / 5)
+
     const frozenConfig = {
       localizationSnapshot: this.localizationRuntime?.snapshot(),
       inventory: {
-        startPos: { x: Number(inventory.startPos.x), y: Number(inventory.startPos.y) },
-        slotSize: { w: Number(inventory.slotSize.w), h: Number(inventory.slotSize.h) },
+        startPos: { x: startX, y: startY },
+        slotSize: { w: slotW, h: slotH },
+        ...(region ? { region } : {}),
         itemFootprints: itemFootprintRegistry.snapshot()
       },
       emptySlotModel: {
