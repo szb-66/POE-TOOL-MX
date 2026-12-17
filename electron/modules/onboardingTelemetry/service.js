@@ -831,6 +831,7 @@ export class OnboardingTelemetryService {
     let session = await this.auth.getSession({ signal })
     if (signal.aborted || !session?.accessToken) return false
     const payload = {
+      runtime_mode: 'packaged',
       client_version: this.clientVersion,
       milestones: batch.milestones,
       errors: batch.errors.map(({ date, code, count }) => ({ date, code, count }))

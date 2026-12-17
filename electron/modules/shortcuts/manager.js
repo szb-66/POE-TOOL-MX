@@ -26,6 +26,8 @@ let scopeAvailable = true
 let scopeReason = ''
 let scopeWindowTitle = ''
 let scopeProcessName = ''
+// 快捷键录制暂挂标记：录制期间跳过所有全局注册（包括休眠/解锁后的 reregisterActive 与作用域变更）
+let captureSuspended = false
 // 最近一次实际注册尝试的结果。失焦只注销活动快捷键，不清除用户尚未看到的冲突结论。
 let lastScopeFailures = []
 let lastScopePartialFailure = false
@@ -40,7 +42,7 @@ function normalizeAccelerator(accelerator) {
 }
 
 function shouldRegister() {
-  return !scopeEnabled || !scopeAvailable || scopeActive
+  return !captureSuspended && (!scopeEnabled || !scopeAvailable || scopeActive)
 }
 
 function tryRegister(accelerator, callback) {
@@ -220,6 +222,27 @@ export function setScopeAvailable(available) {
 }
 
 /**
+ * 切换快捷键录制暂挂状态；开启时立即注销已注册的全局快捷键并阻止期间重注，关闭时按当前门禁恢复。
+ */
+export function setCaptureSuspended(suspended) {
+  const next = Boolean(suspended)
+  if (captureSuspended === next) {
+    return {
+      success: true,
+      failed: [],
+      deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+    }
+  }
+  captureSuspended = next
+  const failed = applyScope()
+  return {
+    success: failed.length === 0,
+    failed,
+    deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+  }
+}
+
+/**
  * 强制注销并重新注册当前作用域下所有应激活的快捷键（用于系统休眠唤醒/锁屏解锁后恢复 OS 热键钩子）。
  */
 export function reregisterActive() {
@@ -227,6 +250,9 @@ export function reregisterActive() {
     try { globalShortcut.unregister(accelerator) } catch { /* 忽略已失效句柄注销异常 */ }
   })
   registeredShortcuts.clear()
+  if (captureSuspended) {
+    return { success: true, failed: [], suspended: true }
+  }
   const failed = applyScope()
   return { success: failed.length === 0, failed }
 }
@@ -236,6 +262,7 @@ export function getScopeState() {
     enabled: scopeEnabled,
     available: scopeAvailable,
     gameForeground: scopeActive,
+    captureSuspended,
     reason: scopeReason,
     windowTitle: scopeWindowTitle,
     processName: scopeProcessName,
@@ -260,6 +287,7 @@ export function unregisterGlobalShortcut(accelerator) {
 }
 
 export function unregisterAll() {
+  captureSuspended = false
   registeredShortcuts.forEach((_callback, accelerator) => {
     globalShortcut.unregister(accelerator)
   })

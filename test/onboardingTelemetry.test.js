@@ -247,6 +247,7 @@ test('里程碑每台安装只报一次：失败不标记、2xx 后标记且重�
   assert.equal(secondAttempt, true)
   assert.equal(sentBodies.length, 2)
   assert.deepEqual(sentBodies[1], {
+    runtime_mode: 'packaged',
     client_version: '2.4.3',
     milestones: [
       { event: 'game_detected', occurred_at: '2026-12-17T02:00:00.000Z' },
@@ -548,6 +549,7 @@ test('离线缓存重启补报 + 401 刷新令牌重试 + 本地 HTTP 端点端�
   assert.equal(requests[0].authorization, 'Bearer tok-1')
   assert.equal(requests[1].authorization, 'Bearer tok-2')
   assert.deepEqual(requests[1].body, {
+    runtime_mode: 'packaged',
     client_version: '2.4.3',
     milestones: [
       { event: 'game_detected', occurred_at: '2026-12-17T06:00:00.000Z' }

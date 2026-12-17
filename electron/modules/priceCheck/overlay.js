@@ -200,21 +200,21 @@ export class PriceCheckOverlayManager {
     this.loadingRendered = false
     this.rendererMounted = false
     window.on('will-resize', (_event, newBounds) => {
+      if (this.window !== window) return
       this.sizeController.queueUserResize(newBounds)
     })
     window.on('closed', () => {
+      if (this.window !== window) return
       this.sizeController.flush()
       this.clearRenderWatchdog()
       this.stopCursorMonitor()
-      if (this.window === window) {
-        this.window = null
-        this.presentation = null
-        this.ready = false
-        this.contentRendered = false
-        this.loadingRendered = false
-        this.rendererMounted = false
-        this.pendingShowCursor = null
-      }
+      this.window = null
+      this.presentation = null
+      this.ready = false
+      this.contentRendered = false
+      this.loadingRendered = false
+      this.rendererMounted = false
+      this.pendingShowCursor = null
     })
     window.on('hide', () => {
       if (this.window === window) this.presentation?.syncHidden?.()
@@ -231,7 +231,9 @@ export class PriceCheckOverlayManager {
       }
     })
     window.on('blur', () => {
+      if (this.window !== window) return
       setTimeout(() => {
+        if (this.window !== window) return
         if (!this.presentation?.isInteractive()) return
         if (this.ignoreNextBlur) {
           this.ignoreNextBlur = false

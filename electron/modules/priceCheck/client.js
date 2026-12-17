@@ -12,11 +12,37 @@ function combineRequestSignal(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     ? Number(timeoutMs)
     : DEFAULT_REQUEST_TIMEOUT_MS
   const timeoutSignal = AbortSignal.timeout(effectiveTimeout)
-  if (!signal) return timeoutSignal
+  if (!signal) return { signal: timeoutSignal, timeoutSignal }
   if (typeof AbortSignal.any === 'function') {
-    return AbortSignal.any([signal, timeoutSignal])
+    return { signal: AbortSignal.any([signal, timeoutSignal]), timeoutSignal }
   }
-  return signal
+  return { signal, timeoutSignal }
+}
+
+function readResponseText(response, requestSignal) {
+  if (!requestSignal) return response.text()
+  if (requestSignal.aborted) {
+    return Promise.reject(requestSignal.reason || new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      try { void response.body?.cancel?.().catch?.(() => {}) } catch { /* 忽略取消响应流异常 */ }
+      reject(requestSignal.reason || new DOMException('Aborted', 'AbortError'))
+    }
+    requestSignal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve()
+      .then(() => response.text())
+      .then(
+        (text) => {
+          requestSignal.removeEventListener('abort', onAbort)
+          resolve(text)
+        },
+        (error) => {
+          requestSignal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+  })
 }
 
 function retryAfterDetails(headers, now) {
@@ -36,8 +62,7 @@ function retryAfterDetails(headers, now) {
     : { retryAfter, retryAt: now + retryAfter * 1000 }
 }
 
-async function parseJsonResponse(response, now, serverLabel = '国服') {
-  const text = await response.text()
+function parseJsonResponse(response, text, now, serverLabel = '国服') {
   if (response.status === 401 || LOGIN_HTML_PATTERN.test(text)) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, `${serverLabel}登录会话已失效`)
   }
@@ -241,12 +266,15 @@ export class PoeCnTradeClient {
           ? 'whisper'
           : 'other'
     this.assertNotRateLimited(group)
+    const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, this.requestTimeoutMs)
     let response
+    let now
+    let text
     try {
       response = await this.session.fetch(`${this.origin}${path}`, {
         method,
         cache: 'no-store',
-        signal: combineRequestSignal(signal, this.requestTimeoutMs),
+        signal: requestSignal,
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
@@ -256,17 +284,18 @@ export class PoeCnTradeClient {
         },
         body: body == null ? undefined : JSON.stringify(body)
       })
+      now = this.now()
+      this.recordRateLimitHeaders(group, response?.headers, now)
+      text = await readResponseText(response, requestSignal)
     } catch (error) {
-      if (error?.name === 'AbortError') throw error
-      if (error?.name === 'TimeoutError') {
+      if (error?.name === 'AbortError' && signal?.aborted) throw error
+      if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
         throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `连接${this.server.label}交易接口超时，请稍后重试`)
       }
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${this.server.label}交易接口：${error.message}`)
     }
-    const now = this.now()
-    this.recordRateLimitHeaders(group, response?.headers, now)
     try {
-      return await parseJsonResponse(response, now, this.server.label)
+      return parseJsonResponse(response, text, now, this.server.label)
     } catch (error) {
       const retryAt = Number(error?.details?.retryAt)
       if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED && Number.isFinite(retryAt)) {

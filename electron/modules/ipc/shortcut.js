@@ -15,6 +15,7 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
     unregisterConfiguredShortcut,
     setConfiguredShortcuts,
     setScopeEnabled,
+    setCaptureSuspended,
     getScopeState,
     registerGlobalShortcut,
     unregisterGlobalShortcut
@@ -84,6 +85,10 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
   })
 
   ipcMain.handle('begin-shortcut-capture', () => {
+    if (typeof setCaptureSuspended === 'function') {
+      setCaptureSuspended(true)
+      return { success: true }
+    }
     if (suspendedShortcuts) return { success: true }
     suspendedShortcuts = new Map(shortcut.getRegisteredShortcuts())
     suspendedShortcuts.forEach((_callback, accelerator) => unregisterGlobalShortcut(accelerator))
@@ -91,6 +96,20 @@ export function registerShortcutHandlers(shortcut, window, { onTriggered = null,
   })
 
   ipcMain.handle('end-shortcut-capture', () => {
+    if (typeof setCaptureSuspended === 'function') {
+      const result = setCaptureSuspended(false)
+      if (result?.failed?.length > 0) {
+        try { onboardingTelemetry?.recordError?.('SHORTCUT_FAILED') } catch { /* ignore telemetry failure */ }
+      }
+      const response = {
+        success: result?.success !== false,
+        failed: Array.isArray(result?.failed) ? result.failed : []
+      }
+      if (Array.isArray(result?.deferred) && result.deferred.length > 0) {
+        response.deferred = result.deferred
+      }
+      return response
+    }
     if (!suspendedShortcuts) return { success: true, failed: [] }
     const toRestore = suspendedShortcuts
     suspendedShortcuts = null

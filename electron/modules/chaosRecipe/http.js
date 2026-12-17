@@ -9,11 +9,37 @@ function combineRequestSignal(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     ? Number(timeoutMs)
     : DEFAULT_REQUEST_TIMEOUT_MS
   const timeoutSignal = AbortSignal.timeout(effectiveTimeout)
-  if (!signal) return timeoutSignal
+  if (!signal) return { signal: timeoutSignal, timeoutSignal }
   if (typeof AbortSignal.any === 'function') {
-    return AbortSignal.any([signal, timeoutSignal])
+    return { signal: AbortSignal.any([signal, timeoutSignal]), timeoutSignal }
   }
-  return signal
+  return { signal, timeoutSignal }
+}
+
+function readResponseText(response, requestSignal) {
+  if (!requestSignal) return response.text()
+  if (requestSignal.aborted) {
+    return Promise.reject(requestSignal.reason || new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      try { void response.body?.cancel?.().catch?.(() => {}) } catch { /* 忽略取消响应流异常 */ }
+      reject(requestSignal.reason || new DOMException('Aborted', 'AbortError'))
+    }
+    requestSignal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve()
+      .then(() => response.text())
+      .then(
+        (text) => {
+          requestSignal.removeEventListener('abort', onAbort)
+          resolve(text)
+        },
+        (error) => {
+          requestSignal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+  })
 }
 
 function retryAfterSeconds(headers) {
@@ -39,24 +65,26 @@ export async function requestPoeCnJson(session, url, { signal, headers = {}, met
       : { 'User-Agent': 'OAuth exile-helper/1.0.0 (contact: local-desktop-app)' }),
     ...headers
   }
+  const { signal: requestSignal, timeoutSignal } = combineRequestSignal(signal, timeoutMs)
   let response
+  let text
   try {
     response = await session.fetch(url, {
       method,
       ...(body === undefined ? {} : { body }),
       cache: 'no-store',
-      signal: combineRequestSignal(signal, timeoutMs),
+      signal: requestSignal,
       headers: defaultHeaders
     })
+    text = await readResponseText(response, requestSignal)
   } catch (error) {
     if (error?.name === 'AbortError' && signal?.aborted) throw error
-    if (error?.name === 'TimeoutError') {
+    if (error?.name === 'TimeoutError' || (timeoutSignal.aborted && !signal?.aborted)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `连接${serverLabel}网站超时，请稍后重试`)
     }
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${serverLabel}网站：${error.message}`)
   }
 
-  const text = await response.text()
   if (response.status === 401 || LOGIN_HTML_PATTERN.test(text)) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, `${serverLabel}登录会话已失效`)
   }
