@@ -797,8 +797,13 @@ def detect_currency_icons_in_tray(
     )
     if use_narrow_scale:
         hint_sz = int(round(work_hint_icon_size))
+        # 优先扫上轮锁定的 hint_sz（命中 >=0.90 即刻短路返回），未命中再扩到 hint_sz±3 配合 fine±2
+        # 覆盖 hint_sz±5（4K 等效 ±10px），兼顾极速单尺与跨通货尺寸差兼容。
+        coarse_step = 2
         coarse_sizes = [hint_sz]
-        coarse_step = 1
+        for cand_sz in (max(min_size, hint_sz - 3), min(max_size, hint_sz + 3)):
+            if cand_sz not in coarse_sizes:
+                coarse_sizes.append(cand_sz)
     else:
         coarse_step = max(2, int(round((max_size - min_size) / 6.0)))
         coarse_sizes = list(range(min_size, max_size + 1, coarse_step))
@@ -909,6 +914,8 @@ def detect_currency_icons_in_tray(
                     max(0, py - size // 2) : py + size // 2 + 1,
                     max(0, px - tw // 2) : px + tw // 2 + 1,
                 ] = 0.0
+            if use_narrow_scale and any(float(c.get("confidence") or 0.0) >= 0.90 for c in found_local):
+                break
         return found_local
 
     if stop_after_first:
@@ -2244,12 +2251,208 @@ def locate_mechanic_cards(
     full_wh = max(1, int(round(full_h * scale)))
     ox_s = ox * scale
     oy_s = oy * scale
+    is_full_window_scan = ox == 0 and oy == 0 and full_frame_size is None
+    anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
+
+    def _compute_anchor_box() -> tuple[int, int, int, int] | None:
+        if anchor_scaled is None:
+            return None
+        ax_s, ay_s = anchor_scaled
+        if not (-full_ww * 0.05 <= ax_s <= ww + full_ww * 0.05 and -full_wh * 0.05 <= ay_s <= wh + full_wh * 0.05):
+            return None
+        half_w = max(140, int(round(full_ww * 0.19)))
+        up_h = max(120, int(round(full_wh * 0.17)))
+        dn_h = max(150, int(round(full_wh * 0.21)))
+        ax1 = max(0, int(round(ax_s - half_w)))
+        ay1 = max(0, int(round(ay_s - up_h)))
+        ax2 = min(ww, int(round(ax_s + half_w)))
+        ay2 = min(wh, int(round(ay_s + dn_h)))
+        if is_full_window_scan:
+            edge_x_a = max(8, int(round(full_ww * 0.010)))
+            ax1 = max(edge_x_a, ax1)
+            ax2 = min(ww - edge_x_a, ax2)
+            if ax_s < full_ww * 0.82 and ay_s < full_wh * 0.56:
+                ax2 = min(ax2, max(ax1 + 40, int(round(full_ww * 0.855))))
+        if ax2 - ax1 < 40 or ay2 - ay1 < 30:
+            return None
+        return (ax1, ay1, ax2, ay2)
+
+    def _evaluate_body_candidate(
+        bx1: int,
+        by1: int,
+        bx2: int,
+        by2: int,
+        dm: np.ndarray,
+        tm: np.ndarray,
+        bm: np.ndarray,
+        *,
+        m_ox: int = 0,
+        m_oy: int = 0,
+    ) -> dict[str, Any] | None:
+        fx1 = max(0, int(round(bx1 / scale)))
+        f_body_y1 = max(0, int(round(by1 / scale)))
+        fx2 = min(roi_w, int(round(bx2 / scale)))
+        fy2 = min(roi_h, int(round(by2 / scale)))
+        fw = fx2 - fx1
+        if fw < int(full_w * 0.10):
+            return None
+
+        single_h = max(20, int(round(full_h * 0.0295)))
+        double_h = max(36, int(round(full_h * 0.0505)))
+        s_y1 = _refine_magic_header_top(image_bgr, fx1, fx2, f_body_y1, single_h, full_h)
+        if f_body_y1 - s_y1 < 14:
+            return None
+
+        s_band_scaled_y1 = max(0, int(round(s_y1 * scale)))
+        ml_x1 = max(0, bx1 - m_ox)
+        ml_x2 = min(bm.shape[1], bx2 - m_ox)
+        ml_by1 = max(0, by1 - m_oy)
+        ml_by2 = min(bm.shape[0], by2 - m_oy)
+        ml_sy1 = max(0, s_band_scaled_y1 - m_oy)
+        if ml_x2 <= ml_x1 or ml_by1 <= ml_sy1 or ml_by2 <= ml_by1:
+            return None
+
+        hdr_border_ratio = float(np.mean(bm[ml_sy1:ml_by1, ml_x1:ml_x2] > 0))
+        if hdr_border_ratio < 0.08:
+            return None
+
+        single_band_bgr = image_bgr[s_y1:f_body_y1, fx1:fx2]
+        rarity, rarity_scores = _classify_header_band_rarity(single_band_bgr)
+        if _is_double_line_header(image_bgr, fx1, fx2, f_body_y1, single_h, double_h, rarity):
+            fy1 = max(0, f_body_y1 - double_h)
+            rarity, rarity_scores = _classify_header_band_rarity(image_bgr[fy1:f_body_y1, fx1:fx2])
+        else:
+            fy1 = s_y1
+
+        fy1_scaled = max(0, int(round(fy1 * scale)))
+        ml_fy1 = max(0, fy1_scaled - m_oy)
+        hdr_slice = bm[ml_fy1:ml_by1, ml_x1:ml_x2] > 0
+        if hdr_slice.size == 0:
+            return None
+        hdr_row_cov = np.mean(hdr_slice, axis=1)
+        edge_span = max(1, hdr_slice.shape[0] // 4)
+        hdr_top_edge = float(np.max(hdr_row_cov[:edge_span]))
+        hdr_bot_edge = float(np.max(hdr_row_cov[-edge_span:]))
+        s_slice = bm[ml_sy1:ml_by1, ml_x1:ml_x2] > 0
+        if s_slice.size > 0:
+            s_row_cov = np.mean(s_slice, axis=1)
+            s_span = max(1, s_slice.shape[0] // 4)
+            s_top_edge = float(np.max(s_row_cov[:s_span]))
+            s_bot_edge = float(np.max(s_row_cov[-s_span:]))
+        else:
+            s_top_edge = hdr_top_edge
+            s_bot_edge = hdr_bot_edge
+        hdr_max_ch = np.max(work[fy1_scaled:by1, bx1:bx2], axis=2)
+        hdr_bright_cov = np.mean(hdr_max_ch >= 48, axis=1)
+        hdr_bright_top = float(np.max(hdr_bright_cov[:edge_span]))
+        hdr_bright_bot = float(np.max(hdr_bright_cov[-edge_span:]))
+        hdr_side_w = max(8, int(round((bx2 - bx1) * 0.14)))
+        hdr_side_min = min(
+            float(np.mean(hdr_slice[:, :hdr_side_w])),
+            float(np.mean(hdr_slice[:, max(0, hdr_slice.shape[1] - hdr_side_w) :])),
+        )
+        mid_py = max(1, hdr_max_ch.shape[0] // 5)
+        mid_px = max(4, hdr_max_ch.shape[1] // 6)
+        hdr_mid_max = hdr_max_ch[
+            mid_py : max(mid_py + 1, hdr_max_ch.shape[0] - mid_py),
+            mid_px : max(mid_px + 1, hdr_max_ch.shape[1] - mid_px),
+        ]
+        hdr_mid_dark = float(np.mean(hdr_mid_max <= 105)) if hdr_mid_max.size > 0 else 0.0
+        rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
+        has_header_h_border = max(hdr_top_edge, hdr_bot_edge) >= 0.55 and (
+            min(hdr_top_edge, hdr_bot_edge) >= 0.30
+            or min(s_top_edge, s_bot_edge) >= 0.45
+            or (hdr_bright_top >= 0.55 and hdr_bright_bot >= 0.55 and hdr_side_min >= 0.08)
+        )
+        if not has_header_h_border or hdr_mid_dark < 0.25:
+            return None
+
+        body_dark_ratio = float(np.mean(dm[ml_by1:ml_by2, ml_x1:ml_x2] > 0))
+        if body_dark_ratio < 0.35:
+            return None
+        body_text_ratio = float(np.mean(tm[ml_by1:ml_by2, ml_x1:ml_x2] > 0))
+        body_text_count = int(np.count_nonzero(tm[ml_by1:ml_by2, ml_x1:ml_x2]))
+        score = (
+            body_dark_ratio * 3.5
+            + min(body_text_ratio * 24.0, 2.5)
+            + min(body_text_count / 3500.0, 1.8)
+            + min(hdr_border_ratio * 3.5, 2.0)
+            + rarity_conf * 2.5
+            + max(hdr_top_edge, hdr_bot_edge) * 2.0
+            + min(hdr_side_min * 3.0, 1.0)
+        )
+
+        distance_norm = 0.0
+        if anchor_scaled is not None:
+            ax, ay = anchor_scaled
+            fy1_s = fy1 * scale
+            dx = max(0.0, bx1 - ax, ax - bx2)
+            dy = max(0.0, fy1_s - ay, ay - (by2 + full_wh * 0.09))
+            dist = math.hypot(dx, dy)
+            distance_norm = dist / max(1.0, math.hypot(full_ww, full_wh))
+            if dist <= full_wh * 0.25:
+                score += 4.0 - distance_norm * 10.0
+            else:
+                score -= distance_norm * 12.0
+
+        return {
+            "cardBox": (fx1, fy1, fx2, fy2),
+            "bodyTop": f_body_y1,
+            "rarity": rarity,
+            "rarityScores": rarity_scores,
+            "headerQuality": {
+                "topEdge": round(hdr_top_edge, 4),
+                "botEdge": round(hdr_bot_edge, 4),
+                "brightTop": round(hdr_bright_top, 4),
+                "brightBot": round(hdr_bright_bot, 4),
+                "sideMin": round(hdr_side_min, 4),
+                "borderRatio": round(hdr_border_ratio, 4),
+                "bodyDarkRatio": round(body_dark_ratio, 4),
+            },
+            "score": float(score),
+            "distanceNorm": round(distance_norm, 4),
+        }
+
+    anchor_box = _compute_anchor_box()
+    # 单卡追踪/锚点极速直达路径：仅对锚点紧致子窗口做 1 次局部正文盒提取 + 卡片自身区域前景掩膜校验，
+    # 命中近锚点有效卡片即刻返回，跳过全图/全 ROI 前景掩膜、4 套形态学聚类与多次冗余提取（实测提速 6~20 倍）。
+    if limit == 1 and anchor_box is not None:
+        fast_body = _extract_body_box(work, anchor_box, ref_size=(full_ww, full_wh))
+        if fast_body is not None:
+            fbx1, fby1, fbx2, fby2 = fast_body
+            fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+            if _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                hud_cut = min(ww, int(round(full_ww * 0.842 - ox_s)))
+                if (anchor_box[0] + ox_s) < full_ww * 0.78 and hud_cut > anchor_box[0] + 40:
+                    clipped_ab = (anchor_box[0], anchor_box[1], min(anchor_box[2], hud_cut), anchor_box[3])
+                    fast_body = _extract_body_box(work[:, :hud_cut], clipped_ab, ref_size=(full_ww, full_wh))
+                else:
+                    fast_body = None
+            if fast_body is not None:
+                fbx1, fby1, fbx2, fby2 = fast_body
+                fbcx, fbcy = (fbx1 + fbx2) / 2.0 + ox_s, (fby1 + fby2) / 2.0 + oy_s
+                if not _is_in_hud_exclusion(fbcx, fbcy, fbx2 + ox_s, full_ww, full_wh):
+                    max_hdr_s = max(32, int(round(full_wh * 0.070)))
+                    sub_y1 = max(0, fby1 - max_hdr_s)
+                    sub_x1 = max(0, fbx1 - 4)
+                    sub_x2 = min(ww, fbx2 + 4)
+                    sub_y2 = min(wh, fby2 + 4)
+                    if sub_x2 > sub_x1 and sub_y2 > sub_y1:
+                        loc_dm, loc_tm, loc_bm = _card_foreground_mask(work[sub_y1:sub_y2, sub_x1:sub_x2])
+                        fast_cand = _evaluate_body_candidate(
+                            fbx1, fby1, fbx2, fby2, loc_dm, loc_tm, loc_bm, m_ox=sub_x1, m_oy=sub_y1
+                        )
+                        if fast_cand is not None and fast_cand["distanceNorm"] <= 0.16:
+                            return [
+                                _build_located_card_dict(
+                                    fast_cand, ox=ox, oy=oy, roi_w=roi_w, roi_h=roi_h, full_h=full_h
+                                )
+                            ]
 
     dark_mask, text_mask, border_mask = _card_foreground_mask(work)
     dark_conn = dark_mask
     text_conn = text_mask
     border_conn = border_mask
-    is_full_window_scan = ox == 0 and oy == 0 and full_frame_size is None
     local_hud_rx = max(0, min(ww, int(round(full_ww * 0.855 - ox_s))))
     local_hud_ry = max(0, min(wh, int(round(full_wh * 0.56 - oy_s))))
     has_hud_overlap = local_hud_rx < ww and local_hud_ry > 0
@@ -2279,31 +2482,14 @@ def locate_mechanic_cards(
     closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_v)
 
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    anchor_scaled = ((anchor[0] - ox) * scale, (anchor[1] - oy) * scale) if anchor is not None else None
 
     # 构建粗候选框：
-    # 0) 显式锚点局部紧致窗口（点击悬浮按钮/热键锁卡时天然隔离窗口黑框、小地图与右侧 HUD）；
+    # 0) 显式锚点局部紧致窗口（热键锁卡时天然隔离窗口黑框、小地图与右侧 HUD）；
     # 1) 常规暗底+文本轮廓（放宽合并阴影高度上限至 0.85H；超大暗区改用紧邻暗底的标题亮框子聚类）；
     # 2) 暗底内紧致蓝/红/特殊字簇（彻底剥离亮地面小地图蓝线与技能特效污染）+ 全图文本簇兜底。
     coarse_boxes: list[tuple[int, int, int, int]] = []
-    if anchor_scaled is not None:
-        ax_s, ay_s = anchor_scaled
-        if -full_ww * 0.05 <= ax_s <= ww + full_ww * 0.05 and -full_wh * 0.05 <= ay_s <= wh + full_wh * 0.05:
-            half_w = max(140, int(round(full_ww * 0.19)))
-            up_h = max(120, int(round(full_wh * 0.17)))
-            dn_h = max(150, int(round(full_wh * 0.21)))
-            ax1 = max(0, int(round(ax_s - half_w)))
-            ay1 = max(0, int(round(ay_s - up_h)))
-            ax2 = min(ww, int(round(ax_s + half_w)))
-            ay2 = min(wh, int(round(ay_s + dn_h)))
-            if is_full_window_scan:
-                edge_x_a = max(8, int(round(full_ww * 0.010)))
-                ax1 = max(edge_x_a, ax1)
-                ax2 = min(ww - edge_x_a, ax2)
-                if ax_s < full_ww * 0.82 and ay_s < full_wh * 0.56:
-                    ax2 = min(ax2, max(ax1 + 40, int(round(full_ww * 0.855))))
-            if ax2 - ax1 >= 40 and ay2 - ay1 >= 30:
-                coarse_boxes.append((ax1, ay1, ax2, ay2))
+    if anchor_box is not None:
+        coarse_boxes.append(anchor_box)
 
     for cnt in contours:
         x, y, w, h = cv2.boundingRect(cnt)
@@ -2415,129 +2601,9 @@ def locate_mechanic_cards(
             continue
         seen_body_boxes.add(box_key)
 
-        # 映射正文盒到原始分辨率（局部 ROI 坐标系）
-        fx1 = max(0, int(round(bx1 / scale)))
-        f_body_y1 = max(0, int(round(by1 / scale)))
-        fx2 = min(roi_w, int(round(bx2 / scale)))
-        fy2 = min(roi_h, int(round(by2 / scale)))
-        fw = fx2 - fx1
-        if fw < int(full_w * 0.10):
-            continue
-
-        # 单行标题栏固定几何比例 (~0.029 * H)，双行标题栏 (~0.050 * H)；魔法蓝卡优先锁定真实顶蓝框线
-        single_h = max(20, int(round(full_h * 0.0295)))
-        double_h = max(36, int(round(full_h * 0.0505)))
-        s_y1 = _refine_magic_header_top(image_bgr, fx1, fx2, f_body_y1, single_h, full_h)
-        if f_body_y1 - s_y1 < 14:
-            continue
-
-        # 校验紧贴正文盒上方的标题栏存在明显的 PoE 装饰框/文字特征
-        s_band_scaled_y1 = max(0, int(round(s_y1 * scale)))
-        hdr_border_ratio = float(np.mean(border_mask[s_band_scaled_y1:by1, bx1:bx2] > 0))
-        if hdr_border_ratio < 0.08:
-            continue
-
-        single_band_bgr = image_bgr[s_y1:f_body_y1, fx1:fx2]
-        rarity, rarity_scores = _classify_header_band_rarity(single_band_bgr)
-        if _is_double_line_header(image_bgr, fx1, fx2, f_body_y1, single_h, double_h, rarity):
-            fy1 = max(0, f_body_y1 - double_h)
-            rarity, rarity_scores = _classify_header_band_rarity(image_bgr[fy1:f_body_y1, fx1:fx2])
-        else:
-            fy1 = s_y1
-
-        fy1_scaled = max(0, int(round(fy1 * scale)))
-        hdr_slice = border_mask[fy1_scaled:by1, bx1:bx2] > 0
-        if hdr_slice.size == 0:
-            continue
-        hdr_row_cov = np.mean(hdr_slice, axis=1)
-        edge_span = max(1, hdr_slice.shape[0] // 4)
-        hdr_top_edge = float(np.max(hdr_row_cov[:edge_span]))
-        hdr_bot_edge = float(np.max(hdr_row_cov[-edge_span:]))
-        s_slice = border_mask[s_band_scaled_y1:by1, bx1:bx2] > 0
-        if s_slice.size > 0:
-            s_row_cov = np.mean(s_slice, axis=1)
-            s_span = max(1, s_slice.shape[0] // 4)
-            s_top_edge = float(np.max(s_row_cov[:s_span]))
-            s_bot_edge = float(np.max(s_row_cov[-s_span:]))
-        else:
-            s_top_edge = hdr_top_edge
-            s_bot_edge = hdr_bot_edge
-        hdr_max_ch = np.max(work[fy1_scaled:by1, bx1:bx2], axis=2)
-        hdr_bright_cov = np.mean(hdr_max_ch >= 48, axis=1)
-        hdr_bright_top = float(np.max(hdr_bright_cov[:edge_span]))
-        hdr_bright_bot = float(np.max(hdr_bright_cov[-edge_span:]))
-        hdr_side_w = max(8, int(round((bx2 - bx1) * 0.14)))
-        hdr_side_min = min(
-            float(np.mean(hdr_slice[:, :hdr_side_w])),
-            float(np.mean(hdr_slice[:, max(0, hdr_slice.shape[1] - hdr_side_w) :])),
-        )
-        # 校验标题栏内部中段存在暗底板（真卡标题栏内部为暗底衬托亮文字，mid_dark ~0.65~0.85；
-        # 彻底排除纯亮沙地/亮地面整块命中 gold_border 被当成假标题栏）
-        mid_py = max(1, hdr_max_ch.shape[0] // 5)
-        mid_px = max(4, hdr_max_ch.shape[1] // 6)
-        hdr_mid_max = hdr_max_ch[
-            mid_py : max(mid_py + 1, hdr_max_ch.shape[0] - mid_py),
-            mid_px : max(mid_px + 1, hdr_max_ch.shape[1] - mid_px),
-        ]
-        hdr_mid_dark = float(np.mean(hdr_mid_max <= 105)) if hdr_mid_max.size > 0 else 0.0
-        rarity_conf = max(rarity_scores.values()) if rarity_scores else 0.0
-        # 严格排除无真实卡片标题框线的非卡片面板（如打开背包后左移的地图词缀列表、任务面板、聊天框、空地暗影）：
-        # 真实 PoE 玩法卡片标题栏必然同时具备贯穿水平边框线与内部暗色标题底板，不可仅凭灰白/黄土色块绕过。
-        has_header_h_border = max(hdr_top_edge, hdr_bot_edge) >= 0.55 and (
-            min(hdr_top_edge, hdr_bot_edge) >= 0.30
-            or min(s_top_edge, s_bot_edge) >= 0.45
-            or (hdr_bright_top >= 0.55 and hdr_bright_bot >= 0.55 and hdr_side_min >= 0.08)
-        )
-        if not has_header_h_border or hdr_mid_dark < 0.25:
-            continue
-
-        body_dark_ratio = float(np.mean(dark_mask[by1:by2, bx1:bx2] > 0))
-        if body_dark_ratio < 0.35:
-            continue
-        body_text_ratio = float(np.mean(text_mask[by1:by2, bx1:bx2] > 0))
-        body_text_count = int(np.count_nonzero(text_mask[by1:by2, bx1:bx2]))
-        score = (
-            body_dark_ratio * 3.5
-            + min(body_text_ratio * 24.0, 2.5)
-            + min(body_text_count / 3500.0, 1.8)
-            + min(hdr_border_ratio * 3.5, 2.0)
-            + rarity_conf * 2.5
-            + max(hdr_top_edge, hdr_bot_edge) * 2.0
-            + min(hdr_side_min * 3.0, 1.0)
-        )
-
-        distance_norm = 0.0
-        if anchor_scaled is not None:
-            ax, ay = anchor_scaled
-            fy1_s = fy1 * scale
-            dx = max(0.0, bx1 - ax, ax - bx2)
-            dy = max(0.0, fy1_s - ay, ay - (by2 + full_wh * 0.09))
-            dist = math.hypot(dx, dy)
-            distance_norm = dist / max(1.0, math.hypot(full_ww, full_wh))
-            if dist <= full_wh * 0.25:
-                score += 4.0 - distance_norm * 10.0
-            else:
-                score -= distance_norm * 12.0
-
-        candidates.append(
-            {
-                "cardBox": (fx1, fy1, fx2, fy2),
-                "bodyTop": f_body_y1,
-                "rarity": rarity,
-                "rarityScores": rarity_scores,
-                "headerQuality": {
-                    "topEdge": round(hdr_top_edge, 4),
-                    "botEdge": round(hdr_bot_edge, 4),
-                    "brightTop": round(hdr_bright_top, 4),
-                    "brightBot": round(hdr_bright_bot, 4),
-                    "sideMin": round(hdr_side_min, 4),
-                    "borderRatio": round(hdr_border_ratio, 4),
-                    "bodyDarkRatio": round(body_dark_ratio, 4),
-                },
-                "score": float(score),
-                "distanceNorm": round(distance_norm, 4),
-            }
-        )
+        cand = _evaluate_body_candidate(bx1, by1, bx2, by2, dark_mask, text_mask, border_mask)
+        if cand is not None:
+            candidates.append(cand)
 
     if not candidates:
         return []
@@ -3029,7 +3095,7 @@ def get_ocr_engine(threads: int | None = None):
         from rapidocr import RapidOCR
 
         resolved_threads = (
-            min(4, max(2, (os.cpu_count() or 4) // 4))
+            min(6, max(2, (os.cpu_count() or 4) // 3))
             if threads is None
             else max(1, int(threads))
         )
@@ -3672,10 +3738,19 @@ def _detect_healthbar_intrusion(body_bgr: np.ndarray) -> tuple[bool, np.ndarray,
     if body_bgr is None or body_bgr.size == 0:
         return False, np.zeros((0, 0), dtype=bool), 0
     masks = _compute_body_color_masks(body_bgr)
-    green_px = int(np.count_nonzero(masks["green_bar"]))
-    red_bar_px = int(np.count_nonzero(masks["solid_red_bar"]))
+    green_bar = masks["green_bar"]
+    red_bar = masks["solid_red_bar"]
     bar_mask = masks["health_bar_pix"]
-    has_intrusion = green_px >= 18 or red_bar_px >= 40
+    # 剥离正文盒最底边 4px 卡片下框外沿偶发漏入的绿色地面/光环像素，避免误触发整卡去血条与 Det 回退
+    bh = body_bgr.shape[0]
+    if bh >= 36:
+        edge_bot = 4
+        inner_green_px = int(np.count_nonzero(green_bar[:-edge_bot, :]))
+        inner_red_px = int(np.count_nonzero(red_bar[:-edge_bot, :]))
+    else:
+        inner_green_px = int(np.count_nonzero(green_bar))
+        inner_red_px = int(np.count_nonzero(red_bar))
+    has_intrusion = inner_green_px >= 18 or inner_red_px >= 40
     return has_intrusion, bar_mask, int(np.count_nonzero(masks["body_text_union"]))
 
 

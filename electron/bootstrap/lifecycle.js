@@ -164,8 +164,6 @@ export function createApplicationLifecycle({
     if (services) services.loadingFeedbackOverlay = null
     services?.mechanicFeedbackOverlay?.close()
     if (services) services.mechanicFeedbackOverlay = null
-    services?.mechanicCardOverlay?.close()
-    if (services) services.mechanicCardOverlay = null
 
     const mainWindow = getMainWindow()
     const auxiliaryWindows = BrowserWindow.getAllWindows()

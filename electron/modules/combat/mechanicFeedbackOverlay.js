@@ -328,13 +328,17 @@ export function buildMechanicFeedbackBanner(payload = {}, options = {}) {
 
   if (stopCode === 'missing_currency') {
     const missingText = reason || '缺少对应通货'
+    const detectedNames = Array.isArray(payload.lastObservation?.currencies)
+      ? payload.lastObservation.currencies.map(item => String(item?.name || item?.key || '').trim()).filter(Boolean)
+      : []
+    const detectedNote = detectedNames.length > 0 ? `（当前托盘可见：${detectedNames.join('、')}）` : ''
     return {
       tone: 'alert',
       badge: '缺少通货',
       title: `玩法洗词已停止：${missingText}`,
       detail: operations > 0
-        ? `本次已操作 ${operations} 次，请补充背包对应通货后重新启动`
-        : '请确认背包已携带对应通货，且卡片下方通货栏清晰可见',
+        ? `本次已操作 ${operations} 次，请补充背包对应通货后重新启动${detectedNote}`
+        : `请确认背包已携带对应通货，且卡片下方通货栏清晰可见${detectedNote}`,
       stopCode,
       operations,
       durationMs: MECHANIC_FEEDBACK_DURATIONS.alert

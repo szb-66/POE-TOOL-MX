@@ -17,10 +17,7 @@ import { spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
 import { shouldRecordMechanicOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
-import {
-  MapMechanicRollerManager,
-  evaluateMechanicWatchAreaGate
-} from '../combat/mechanicRollerManager.js'
+import { MapMechanicRollerManager } from '../combat/mechanicRollerManager.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const AUTO_PAUSE_START_WAIT_MS = 800
@@ -145,22 +142,6 @@ function writeActiveConfigsWithAreaGate(nextGate) {
   }
 }
 
-function readMechanicWatchAreaGate() {
-  const snapshot = clientEventsService?.snapshot?.() || null
-  const context = clientEventsService?.currentContext?.() || null
-  return evaluateMechanicWatchAreaGate({
-    clientState: snapshot?.state || 'stopped',
-    gameState: snapshot?.gameState || 'unknown',
-    areaId: context?.areaId || ''
-  })
-}
-
-function syncMechanicWatchAreaGate() {
-  const gate = readMechanicWatchAreaGate()
-  mechanicRollerManager?.setAreaWatchAllowed?.(gate.allowed, gate)
-  return gate
-}
-
 function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
   const nextGate = readAreaGate(autoPauseInSafeZone)
   const changed = !areaGatesEqual(latestAreaGate, nextGate)
@@ -171,7 +152,6 @@ function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
   if (changed || forceEmit) {
     sendStatus(processTools?.window, { event: 'area-gate', areaGate: nextGate })
   }
-  syncMechanicWatchAreaGate()
   return nextGate
 }
 
@@ -383,7 +363,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
   })
 }
 
-export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, mechanicCardOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
+export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
   processTools = { python, window, fileWatcher }
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
@@ -396,7 +376,6 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         python,
         automationLock,
         feedbackOverlay: mechanicFeedbackOverlay,
-        cardOverlay: mechanicCardOverlay,
         ...(elevatedAutomation ? { elevatedAutomation } : {}),
         onStatus: payload => {
           if (payload?.event === 'error' && shouldRecordMechanicOcrFailure(payload)) {
@@ -418,7 +397,6 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       })
     : null
   mechanicRollerManager?.updateAutomationTiming?.(latestNormalizedAutomationTiming)
-  syncMechanicWatchAreaGate()
 
   ipcMain.handle('combat-start-potion', async (_event, payload) => {
     if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
@@ -708,44 +686,9 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   })
 
   ipcMain.handle('combat-mechanic-roll-sync-runtime', async (_event, payload = {}) => {
-    if (!mechanicRollerManager) return { success: false, watchEnabled: false }
+    if (!mechanicRollerManager) return { success: false }
     const normalizedPayload = isPlainObject(payload) ? payload : {}
-    if (normalizedPayload.enabled && normalizedPayload.autoDetectCardButton !== false && clientEventsService?.ensureStarted) {
-      const snap = clientEventsService.snapshot?.()
-      if (!snap?.enabled || !['started', 'resyncing'].includes(snap.state)) {
-        void Promise.resolve().then(() => clientEventsService.ensureStarted()).catch(() => null)
-      }
-    }
-    syncMechanicWatchAreaGate()
     return mechanicRollerManager.syncRuntimeConfig(normalizedPayload)
-  })
-
-  ipcMain.handle('combat-mechanic-card-overlay-ready', (event, payload = {}) => {
-    const slotIndex = Number.isInteger(Number(payload?.slotIndex)) ? Number(payload.slotIndex) : null
-    return mechanicCardOverlay?.markRendererReady?.(event?.sender, slotIndex) || null
-  })
-
-  ipcMain.handle('combat-mechanic-card-overlay-click', async (_event, payload = {}) => {
-    if (!mechanicRollerManager) {
-      const error = '玩法洗词服务未初始化'
-      try {
-        mechanicFeedbackOverlay?.showForStatus?.({
-          event: 'error',
-          status: 'idle',
-          error,
-          stopCode: 'start_failed'
-        })
-      } catch {
-        // ignore feedback overlay errors
-      }
-      return { success: false, error }
-    }
-    const wasIdle = mechanicRollerManager.status === 'idle'
-    const result = await mechanicRollerManager.handleCardOverlayClick(isPlainObject(payload) ? payload : {})
-    if (wasIdle && result?.success) {
-      try { featureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
-    }
-    return result
   })
 }
 

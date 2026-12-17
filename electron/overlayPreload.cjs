@@ -67,10 +67,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startStashPickup: () => ipcRenderer.invoke('stash-pickup-start'),
   stopStashPickup: () => ipcRenderer.invoke('stash-pickup-stop'),
   startJunfeng: () => ipcRenderer.invoke('junfeng-start'),
-  stopJunfeng: () => ipcRenderer.invoke('junfeng-stop'),
-
-  // 玩法洗词卡片悬浮按钮
-  onMechanicCardOverlayState: (callback) => subscribe('combat-mechanic-card-overlay-state', (_event, data) => callback(data)),
-  notifyMechanicCardOverlayReady: (payload) => ipcRenderer.invoke('combat-mechanic-card-overlay-ready', payload),
-  clickMechanicCardOverlay: (payload) => ipcRenderer.invoke('combat-mechanic-card-overlay-click', payload)
+  stopJunfeng: () => ipcRenderer.invoke('junfeng-stop')
 })

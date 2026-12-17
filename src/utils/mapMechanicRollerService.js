@@ -33,7 +33,6 @@ export const initMapMechanicRoller = (...args) => defaultController.initMapMecha
 export const prewarmMapMechanicRoller = (...args) => defaultController.prewarmMapMechanicRoller(...args)
 export const shutdownMapMechanicRoller = (...args) => defaultController.shutdownMapMechanicRoller(...args)
 export const setMapMechanicRollerEnabled = (...args) => defaultController.setMapMechanicRollerEnabled(...args)
-export const setMapMechanicCardButtonEnabled = (...args) => defaultController.setMapMechanicCardButtonEnabled(...args)
 export const syncMapMechanicRollerRuntime = (...args) => defaultController.syncMapMechanicRollerRuntime(...args)
 export const disposeMapMechanicRoller = (...args) => defaultController.disposeMapMechanicRoller(...args)
 export const startMapMechanicRoller = (...args) => defaultController.startMapMechanicRoller(...args)

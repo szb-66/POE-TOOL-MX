@@ -819,6 +819,7 @@ class Win32SrcCopyCapturer:
     """
 
     ROP = WIN32_SRCCOPY
+    _MAX_DIB_CACHE = 4
 
     def __init__(self, *, user32=None, gdi32=None):
         if sys.platform != "win32" and (user32 is None or gdi32 is None):
@@ -834,6 +835,7 @@ class Win32SrcCopyCapturer:
         self._dib_bits = None
         self._dib_array = None
         self._region_size = None
+        self._dib_cache = {}
         self._bmi = _GdiBitmapInfo()
         self._bmi.bmiHeader.biSize = ctypes.sizeof(_GdiBitmapInfoHeader)
         self._bmi.bmiHeader.biPlanes = 1
@@ -893,20 +895,57 @@ class Win32SrcCopyCapturer:
             except Exception:
                 pass
             self._old_obj = None
-        if self._dib:
+        released = set()
+        for entry in list(self._dib_cache.values()):
+            dib_handle = entry[0]
+            if dib_handle and dib_handle not in released:
+                released.add(dib_handle)
+                try:
+                    self._gdi32.DeleteObject(dib_handle)
+                except Exception:
+                    pass
+        self._dib_cache.clear()
+        if self._dib and self._dib not in released:
             try:
                 self._gdi32.DeleteObject(self._dib)
             except Exception:
                 pass
-            self._dib = None
+        self._dib = None
         self._dib_bits = None
         self._dib_array = None
         self._region_size = None
 
     def _ensure_dib(self, width, height):
-        if self._region_size == (width, height) and self._dib and self._dib_array is not None:
+        size_key = (int(width), int(height))
+        if self._region_size == size_key and self._dib and self._dib_array is not None:
             return
-        self._release_dib()
+        cached = self._dib_cache.get(size_key)
+        if cached is not None:
+            dib, bits, dib_array = cached
+            if not self._gdi32.SelectObject(self._memdc, dib):
+                raise OSError("SelectObject 失败")
+            # 移至缓存末尾维持 LRU 顺序
+            self._dib_cache.pop(size_key, None)
+            self._dib_cache[size_key] = cached
+            self._dib = dib
+            self._dib_bits = bits
+            self._dib_array = dib_array
+            self._region_size = size_key
+            return
+
+        if len(self._dib_cache) >= self._MAX_DIB_CACHE:
+            evict_key = next(iter(self._dib_cache))
+            evict_dib, _, _ = self._dib_cache.pop(evict_key)
+            if evict_dib == self._dib and self._memdc and self._old_obj:
+                try:
+                    self._gdi32.SelectObject(self._memdc, self._old_obj)
+                except Exception:
+                    pass
+            try:
+                self._gdi32.DeleteObject(evict_dib)
+            except Exception:
+                pass
+
         self._bmi.bmiHeader.biWidth = int(width)
         self._bmi.bmiHeader.biHeight = -int(height)
         bits = ctypes.c_void_p()
@@ -925,20 +964,23 @@ class Win32SrcCopyCapturer:
                 except Exception:
                     pass
             raise OSError(f"CreateDIBSection({width}x{height}) 失败")
-        old_obj = self._gdi32.SelectObject(self._memdc, dib)
-        if not old_obj:
+        prev_obj = self._gdi32.SelectObject(self._memdc, dib)
+        if not prev_obj:
             try:
                 self._gdi32.DeleteObject(dib)
             except Exception:
                 pass
             raise OSError("SelectObject 失败")
+        if not self._old_obj:
+            self._old_obj = prev_obj
         size = int(width) * int(height) * 4
         array_type = ctypes.c_char * size
+        dib_array = ctypes.cast(bits, ctypes.POINTER(array_type)).contents
+        self._dib_cache[size_key] = (dib, bits, dib_array)
         self._dib = dib
-        self._old_obj = old_obj
         self._dib_bits = bits
-        self._dib_array = ctypes.cast(bits, ctypes.POINTER(array_type)).contents
-        self._region_size = (width, height)
+        self._dib_array = dib_array
+        self._region_size = size_key
 
     def grab(self, rect):
         if not isinstance(rect, dict):

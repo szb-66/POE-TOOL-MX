@@ -20,7 +20,6 @@ import { createScreenPickerController } from '../electron/modules/window/screenP
 import { LoadingFeedbackOverlayManager } from '../electron/modules/loadingFeedback/overlay.js'
 import { RecognitionFeedbackOverlayManager } from '../electron/modules/puzzle/recognitionFeedbackOverlay.js'
 import { MechanicFeedbackOverlayManager } from '../electron/modules/combat/mechanicFeedbackOverlay.js'
-import { MechanicCardOverlayManager } from '../electron/modules/combat/mechanicCardOverlay.js'
 import { SanctumOverlay } from '../electron/modules/sanctum/overlay.js'
 import { SanctumControlOverlay } from '../electron/modules/sanctum/controlOverlay.js'
 import { PoeCnAuthService } from '../electron/modules/chaosRecipe/auth.js'
@@ -300,30 +299,6 @@ test('主窗口与全部窗口控制器均按规范设置标题、工具窗样�
           platform: 'win32'
         })
         mgr.prime()
-        mgr.close()
-      }
-    },
-    {
-      name: 'mechanicCardOverlaySlot0',
-      expectedTitle: WINDOW_TITLES.MECHANIC_CARD_OVERLAY_0,
-      run(FakeBrowserWindow) {
-        const mgr = new MechanicCardOverlayManager({
-          BrowserWindowClass: FakeBrowserWindow,
-          screenApi: screen,
-          platform: 'win32'
-        })
-        mgr.setEnabled(true)
-        mgr.updateDetectedCards({
-          cards: [{
-            trackId: 1,
-            cardScreenRegion: { left: 600, top: 300, width: 320, height: 210 },
-            trayScreenRegion: { left: 580, top: 508, width: 360, height: 70 },
-            currencyBottomScreenY: 556,
-            anchor: { x: 760, y: 405 }
-          }],
-          windowBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
-          foreground: true
-        })
         mgr.close()
       }
     },

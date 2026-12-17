@@ -65,7 +65,6 @@ export function createMapMechanicRollerController({
     const allowed = Boolean(canUseGameInput('combat'))
     return {
       enabled: Boolean(config.enabled) && allowed,
-      autoDetectCardButton: config.autoDetectCardButton !== false,
       config: JSON.parse(JSON.stringify(config)),
       preset: preset ? JSON.parse(JSON.stringify(preset)) : null,
       emergencyStopShortcut: String(settings?.globalShortcuts?.end || '').trim() || 'Alt+3',
@@ -78,15 +77,14 @@ export function createMapMechanicRollerController({
 
   function syncMapMechanicRollerRuntime() {
     if (typeof combatApi?.syncMechanicRollerRuntime !== 'function') {
-      return Promise.resolve({ success: false, watchEnabled: false })
+      return Promise.resolve({ success: false })
     }
     try {
       return Promise.resolve(combatApi.syncMechanicRollerRuntime(buildRuntimeSyncPayload())).catch(() => ({
-        success: false,
-        watchEnabled: false
+        success: false
       }))
     } catch {
-      return Promise.resolve({ success: false, watchEnabled: false })
+      return Promise.resolve({ success: false })
     }
   }
 
@@ -181,29 +179,6 @@ export function createMapMechanicRollerController({
     await shutdownMapMechanicRoller()
     if (!silent) overrideNotifier?.info?.('玩法洗词已关闭，已释放识别模型并停用热键')
     return true
-  }
-
-  async function setMapMechanicCardButtonEnabled(nextEnabled, { silent = false, notifier: overrideNotifier = notifier } = {}) {
-    const enabled = Boolean(nextEnabled)
-    const store = getStore()
-    if (typeof store.setAutoDetectCardButton === 'function') {
-      store.setAutoDetectCardButton(enabled)
-    } else {
-      store.config.autoDetectCardButton = enabled
-      store.persist?.()
-    }
-    await syncMapMechanicRollerRuntime()
-    if (enabled && store?.config?.enabled && canUseGameInput('combat') && !store.workerReady) {
-      void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
-    }
-    if (!silent) {
-      overrideNotifier?.info?.(
-        enabled
-          ? '已开启游戏内卡片悬浮按钮（玩法洗词总开关开启时生效）'
-          : '已关闭游戏内卡片悬浮按钮（快捷键洗词仍可正常使用）'
-      )
-    }
-    return enabled
   }
 
   async function initMapMechanicRoller({ notifier: overrideNotifier = notifier } = {}) {
@@ -391,7 +366,6 @@ export function createMapMechanicRollerController({
     prewarmMapMechanicRoller,
     shutdownMapMechanicRoller,
     setMapMechanicRollerEnabled,
-    setMapMechanicCardButtonEnabled,
     syncMapMechanicRollerRuntime,
     disposeMapMechanicRoller,
     startMapMechanicRoller,

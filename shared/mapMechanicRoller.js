@@ -329,7 +329,6 @@ export function createDefaultMechanicRollerConfig(languageOrServerOrOptions = 'c
   return {
     schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
     enabled: false,
-    autoDetectCardButton: true,
     activePresetId: presets[0].id,
     maxOperations: 100,
     stopOnMouseMove: true,
@@ -457,9 +456,6 @@ export function normalizeMechanicRollerConfig(raw = {}, languageOrServerOrOption
   return {
     schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
     enabled: raw?.enabled === undefined ? defaults.enabled : Boolean(raw.enabled),
-    autoDetectCardButton: raw?.autoDetectCardButton === undefined
-      ? defaults.autoDetectCardButton
-      : Boolean(raw.autoDetectCardButton),
     activePresetId,
     maxOperations: clampInteger(raw?.maxOperations, defaults.maxOperations, 1, 2000),
     stopOnMouseMove: raw?.stopOnMouseMove === undefined ? defaults.stopOnMouseMove : Boolean(raw.stopOnMouseMove),

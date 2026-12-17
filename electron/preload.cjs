@@ -639,13 +639,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   notifyMechanicRollerFeedbackReady: () => ipcRenderer.invoke('combat-mechanic-feedback-ready'),
   syncMechanicRollerRuntime: (payload) => ipcRenderer.invoke('combat-mechanic-roll-sync-runtime', payload),
-  onMechanicCardOverlayState: (callback) => {
-    const listener = (_event, data) => callback(data)
-    ipcRenderer.on('combat-mechanic-card-overlay-state', listener)
-    return () => ipcRenderer.removeListener('combat-mechanic-card-overlay-state', listener)
-  },
-  notifyMechanicCardOverlayReady: (payload) => ipcRenderer.invoke('combat-mechanic-card-overlay-ready', payload),
-  clickMechanicCardOverlay: (payload) => ipcRenderer.invoke('combat-mechanic-card-overlay-click', payload),
   onCombatStatus: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('combat-status', listener)

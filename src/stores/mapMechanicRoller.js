@@ -94,13 +94,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     return config.value.enabled
   }
 
-  function setAutoDetectCardButton(nextEnabled) {
-    usingUntouchedDefaults = false
-    config.value.autoDetectCardButton = Boolean(nextEnabled)
-    persist()
-    return config.value.autoDetectCardButton
-  }
-
   function setWorkerWarming(nextWarming) {
     workerWarming.value = Boolean(nextWarming)
   }
@@ -375,7 +368,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     persist,
     updateConfig,
     setEnabled,
-    setAutoDetectCardButton,
     setWorkerWarming,
     selectPreset,
     createPreset,

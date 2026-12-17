@@ -117,12 +117,6 @@ const routes = [
     meta: { noLayout: true }
   },
   {
-    path: '/mechanic-card-overlay',
-    name: 'MechanicCardOverlay',
-    component: () => import('../domains/combat/MechanicCardOverlayView.vue'),
-    meta: { noLayout: true }
-  },
-  {
     path: '/settings',
     name: 'Settings',
     component: pageLoaders['/settings']
