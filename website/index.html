@@ -3,34 +3,55 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>流放助手 · 自用工具站 — 面向《流放之路》的开源桌面效率工具</title>
-  <meta name="description" content="流放助手（自用工具站，poetool.cn）是一款个人开源、免费使用的《流放之路》Windows 桌面效率工具，支持国服与国际服双服切换、悬停查价、离线做装模拟、自动洗图、极速入库、PoB 启动与 Steam 汉化。">
-  <meta name="theme-color" content="#0b0e13">
+  <title>流放助手 · 自用工具站（poetool.cn）— 《流放之路》暗黑效率工具箱</title>
+  <meta name="description" content="流放助手（自用工具站，poetool.cn）是面向《流放之路》国服与国际服的免费开源桌面效率工具，支持悬停查价、PoB 构筑诊断、自动洗图与玩法洗词、装备打造模拟、剧情浮窗与 Steam 国际服汉化。">
+  <meta name="theme-color" content="#070709">
   <link rel="icon" type="image/png" href="assets/logo.png">
+
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="site-header" id="top">
+  <div class="stone-grain" aria-hidden="true"></div>
+  <div class="cursor-torch" id="cursorTorch" aria-hidden="true"></div>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+  <!-- 随滚动旋转浮动的氛围道具装饰（宽屏留白处，首屏外渐现，不遮挡内容） -->
+  <div class="floating-relics" id="floatingRelics" aria-hidden="true">
+    <div class="relic-orb relic-orb--1" data-float-speed="0.14" data-rotate-speed="0.05">
+      <img id="layerOrbGold" src="assets/layers-processed/orb-gold.webp" alt="">
+    </div>
+    <div class="relic-orb relic-orb--2" data-float-speed="-0.11" data-rotate-speed="-0.06">
+      <img id="layerOrbPurple" src="assets/layers-processed/orb-purple.webp" alt="">
+    </div>
+    <div class="relic-orb relic-orb--3" data-float-speed="0.13" data-rotate-speed="0.04">
+      <img id="layerOrbPotion" src="assets/layers-processed/orb-potion.webp" alt="">
+    </div>
+  </div>
+
+  <!-- 顶部导航 -->
+  <header class="site-header" id="siteHeader">
     <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="流放助手 · 自用工具站">
-        <img class="brand-logo" src="assets/logo.png" width="36" height="36" alt="流放助手 Logo">
+      <a class="brand" href="#top" aria-label="流放助手 poetool.cn">
+        <span class="brand-crest">
+          <img class="brand-logo" src="assets/logo.png" width="36" height="36" alt="流放助手 Logo">
+        </span>
         <span class="brand-text">
           <span class="brand-title">流放助手</span>
-          <span class="brand-sub">自用工具站 · poetool.cn</span>
+          <span class="brand-sub">POETOOL.CN</span>
         </span>
       </a>
 
       <nav class="main-nav" id="mainNav" aria-label="主导航">
-        <a href="#features">核心功能</a>
-        <a href="#preview">界面预览</a>
-        <a href="#quickstart">快速上手</a>
-        <a href="#faq">常见问题</a>
-        <a href="#compliance">隐私与合规</a>
+        <a class="nav-link" href="#features">核心功能</a>
+        <a class="nav-link" href="#showcase">视觉演示</a>
+        <a class="nav-link" href="#download">下载上手</a>
+        <a class="nav-link" href="#changelog">更新历程</a>
+        <a class="nav-link" href="#faq">常见问题</a>
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-primary btn-sm" id="headerDownloadLink" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
-          国内下载 (CNB)
+        <a class="btn btn-forged btn-sm" data-cnb-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
+          立即下载
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
           <span></span>
@@ -42,494 +63,715 @@
   </header>
 
   <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="container hero-grid">
+    <!-- ====================================================================
+         第一屏：多层深度视差史诗首屏（远景天空 -> 山脉 -> 遗迹 -> 雾气 -> 角色 -> 前景岩石 -> 余烬粒子）
+         ==================================================================== -->
+    <section class="hero" id="top">
+      <div class="hero-parallax-stage" id="heroParallaxStage" aria-hidden="true">
+        <!-- Layer 0: 远景血月天穹 -->
+        <div class="p-layer p-layer--sky" data-depth-x="12" data-depth-y="6" data-scroll-rate="0.08">
+          <img class="p-img p-img--sky" id="layerBgSky" src="assets/layers-processed/bg-sky.webp" alt="">
+        </div>
+
+        <!-- Layer 1: 远景暗黑山脉城堡 -->
+        <div class="p-layer p-layer--mountains" data-depth-x="24" data-depth-y="10" data-scroll-rate="0.16">
+          <img class="p-img p-img--bottom" id="layerBgMountains" src="assets/layers-processed/bg-mountains.webp" alt="">
+        </div>
+
+        <!-- Layer 2: 中景哥特残垣 -->
+        <div class="p-layer p-layer--ruins" data-depth-x="40" data-depth-y="16" data-scroll-rate="0.24">
+          <img class="p-img p-img--bottom" id="layerMidRuins" src="assets/layers-processed/mid-ruins.webp" alt="">
+        </div>
+
+        <!-- Layer 3: 动态横向飘动雾气层（双层错速） -->
+        <div class="p-layer p-layer--fog" data-depth-x="52" data-depth-y="14" data-scroll-rate="0.18">
+          <div class="fog-drift fog-drift--a">
+            <img class="p-img p-img--fog" id="layerFxFogA" src="assets/layers-processed/fx-fog.webp" alt="">
+          </div>
+          <div class="fog-drift fog-drift--b">
+            <img class="p-img p-img--fog" id="layerFxFogB" src="assets/layers-processed/fx-fog.webp" alt="">
+          </div>
+        </div>
+
+        <!-- Layer 4: 核心角色立绘（原生透明 + 火光背晕 + 呼吸微浮） -->
+        <div class="p-layer p-layer--character" data-depth-x="62" data-depth-y="22" data-scroll-rate="0.28">
+          <div class="character-breathe">
+            <div class="character-aura" aria-hidden="true"></div>
+            <img class="p-img p-img--character" id="layerHeroCharacter" src="assets/layers-processed/hero-character.webp" alt="">
+          </div>
+        </div>
+
+        <!-- Layer 5: 前景暗岩战地剪影（最大位移纵深感） -->
+        <div class="p-layer p-layer--rocks" data-depth-x="96" data-depth-y="30" data-scroll-rate="0.42">
+          <img class="p-img p-img--bottom" id="layerFgRocks" src="assets/layers-processed/fg-rocks.webp" alt="">
+        </div>
+      </div>
+
+      <div class="hero-vignette" aria-hidden="true"></div>
+      <canvas class="hero-particles" id="heroParticles" aria-hidden="true"></canvas>
+
+      <div class="container hero-stage">
         <div class="hero-copy">
-          <div class="eyebrow-row">
-            <span class="badge badge-gold" id="versionBadge">v2.5.0 最新版</span>
-            <span class="badge">Windows 10/11 x64</span>
-            <span class="badge">国服 / 国际服</span>
-            <span class="badge">GPL-3.0 开源免费</span>
+          <!-- 徽章发光脉冲组件 -->
+          <div class="hero-emblem-wrap hero-anim hero-anim-1" id="heroEmblemWrap">
+            <div class="emblem-medallion" title="流放助手">
+              <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章">
+            </div>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.5.0</span></p>
           </div>
 
-          <h1 class="hero-title">
-            把重复操作交给工具，<br>
-            把时间留给<span class="accent-text">刷图与构筑</span>
+          <h1 class="hero-title hero-anim hero-anim-2">
+            把重复操作交给工具<br>
+            把时间留给<span class="hero-title-accent">刷图与构筑</span>
           </h1>
 
-          <p class="hero-lead">
-            <strong>流放助手</strong>是面向《流放之路》（PoE 1）的免费个人开源桌面效率工具。整合悬停查价、手动作装模拟（支持装备导入与实时属性计算）、自动洗图、极速清包入库、战斗辅助、PoB 启动与 Steam 国际服汉化，单包内置运行环境，开箱即用。
+          <p class="hero-subtitle hero-anim hero-anim-3">
+            面向《流放之路》国服与国际服的免费开源桌面效率工具。
           </p>
 
-          <div class="hero-cta">
-            <a class="btn btn-primary" id="heroCnbLink" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+          <div class="hero-actions hero-anim hero-anim-4">
+            <a class="btn btn-forged btn-lg" data-cnb-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
-              国内直连下载（CNB 加速）
+              立即下载
             </a>
-            <a class="btn btn-secondary" id="heroGithubLink" href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
+            <a class="btn btn-iron btn-lg" data-github-repo-link href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0112 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.25 10.25 0 0022 12.26C22 6.58 17.52 2 12 2z"/>
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
               </svg>
-              GitHub Releases
+              GitHub 源码
             </a>
           </div>
-
-          <p class="hero-download-meta">
-            <code id="installerFileName">PoE-CN-Helper-2.5.0-win-x64-setup.exe</code>
-            <span class="meta-sep" aria-hidden="true">·</span>
-            <span>内置运行环境</span>
-            <span class="meta-sep" aria-hidden="true">·</span>
-            <span>全局急停 <code>Alt+3</code></span>
-          </p>
-
-          <div class="download-trust" aria-label="下载与安装安心指引">
-            <div class="trust-card">
-              <span class="trust-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                  <path d="M9 12l2 2 4-4"/>
-                </svg>
-              </span>
-              <div class="trust-body">
-                <strong>GPL-3.0 开源免费</strong>
-                <p>GitHub / CNB 源码全公开，无收费广告，账号与配置仅保存本机。</p>
-              </div>
-            </div>
-
-            <div class="trust-card">
-              <span class="trust-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                  <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/>
-                </svg>
-              </span>
-              <div class="trust-body">
-                <strong>CNB 国内直连加速下载</strong>
-                <p>国内镜像免代理直连满速，同步提供 <code>SHA256SUMS.txt</code> 核验。</p>
-              </div>
-            </div>
-
-            <div class="trust-card trust-card--guide">
-              <span class="trust-icon trust-icon--warn" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                  <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
-                  <path d="M12 9v4M12 17h.01"/>
-                </svg>
-              </span>
-              <div class="trust-body">
-                <div class="trust-title-row">
-                  <strong>Windows SmartScreen 蓝屏误报放行指引</strong>
-                  <a class="trust-link" id="smartscreenFaqLink" href="#faq-smartscreen">查看原理与校验 →</a>
-                </div>
-                <p>个人开源项目未购商业签名，首次运行若遇蓝色拦截弹窗，依次点击 <span class="step-flow"><span class="step-pill">更多信息</span><span class="step-arrow" aria-hidden="true">→</span><span class="step-pill">仍要运行</span></span> 即可正常安装。</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="hero-visual">
-          <div class="window-frame">
-            <div class="window-bar">
-              <div class="window-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
-              </div>
-              <span class="window-title" id="heroStageTitle">流放主页 · 一键开刷与模块总览</span>
-              <span class="window-pill" id="heroStageIndex">实机截图 1/4</span>
-            </div>
-            <button class="window-stage" id="heroPreviewBtn" type="button" aria-label="点击放大查看当前截图">
-              <img id="heroPreviewImg" src="assets/dashboard.png" alt="流放助手 v2.4.0 流放主页深色界面截图" width="1440" height="810">
-              <span class="zoom-hint">点击查看大图</span>
-            </button>
-            <div class="window-caption">
-              <span class="caption-dot" aria-hidden="true"></span>
-              <p id="heroStageDesc">一键启动日常刷图伴随，集中掌控背包存取、战斗喝药、查价与运行环境状态。</p>
-            </div>
-            <div class="window-switcher" role="tablist" aria-label="切换软件界面预览">
-              <button class="switch-tab is-active" type="button" role="tab" aria-selected="true"
-                data-index="1/4"
-                data-src="assets/dashboard.png"
-                data-title="流放主页 · 一键开刷与模块总览"
-                data-desc="一键启动日常刷图伴随，集中掌控背包存取、战斗喝药、查价与运行环境状态。"
-                data-alt="流放助手 v2.4.0 流放主页深色界面截图">
-                <span class="switch-tab-title">流放主页</span>
-                <span class="switch-tab-sub">一键开刷</span>
-              </button>
-              <button class="switch-tab" type="button" role="tab" aria-selected="false"
-                data-index="2/4"
-                data-src="assets/crafting.png"
-                data-title="手动作装模拟器 · 实时 DPS 与全工艺"
-                data-desc="v2.4.0 全面重塑：支持 Ctrl+C 导入装备、实时属性/DPS 计算与全套通货工艺演练。"
-                data-alt="流放助手 v2.4.0 手动作装模拟器界面截图">
-                <span class="switch-tab-title">做装模拟</span>
-                <span class="switch-tab-sub">工艺演练</span>
-              </button>
-              <button class="switch-tab" type="button" role="tab" aria-selected="false"
-                data-index="3/4"
-                data-src="assets/map.png"
-                data-title="自动洗图 · 黑白名单与概率参考"
-                data-desc="覆盖异界地图与契约蓝图，内置 T11–T16 与 T17 灾厄图基底数值概率参考条。"
-                data-alt="流放助手 v2.4.0 自动洗图界面截图">
-                <span class="switch-tab-title">自动洗图</span>
-                <span class="switch-tab-sub">概率参考</span>
-              </button>
-              <button class="switch-tab" type="button" role="tab" aria-selected="false"
-                data-index="4/4"
-                data-src="assets/localization.png"
-                data-title="Steam 国际服汉化 · 一键切简繁"
-                data-desc="国际服模式内置自动版本检测、一键切换简繁/还原原版与游戏内市集翻译开关。"
-                data-alt="流放助手 v2.4.0 Steam 国际服游戏汉化界面截图">
-                <span class="switch-tab-title">Steam 汉化</span>
-                <span class="switch-tab-sub">国际服直通</span>
-              </button>
-            </div>
-          </div>
-          <div class="hero-scene-strip">
-            <span>常用场景：悬停查价 · 自动洗图 · 一键入库 · 手动作装 · Steam 汉化</span>
-            <a class="scene-more-link" href="#features">全部核心功能 ↓</a>
-          </div>
         </div>
       </div>
+
+      <a class="scroll-cue" href="#features" aria-label="向下探索核心功能">
+        <span></span>
+      </a>
     </section>
 
-    <!-- Notice strip -->
-    <section class="notice-strip" aria-label="项目性质说明">
-      <div class="container notice-inner">
-        <span class="notice-tag">开源免责声明</span>
-        <p>
-          本站点为个人维护的开源工具展示与下载说明页，与 Grinding Gear Games、腾讯或《流放之路》官方运营方无隶属关系。软件完全免费开源，不包含任何付费或商业服务；部分效率功能涉及键鼠交互，请在使用前自行了解并遵守游戏服务条款。
-        </p>
+    <!-- ====================================================================
+         第二屏：精简三项铭牌 + 核心功能展示厅（3D 倾斜高光卡片 + 电影感景深转场）
+         ==================================================================== -->
+    <section class="section section--features" id="features">
+      <div class="section-bg-parallax" id="featuresBgLayer" aria-hidden="true">
+        <img id="layerSectionBg" src="assets/layers-processed/section-bg-features.webp" alt="">
       </div>
-    </section>
 
-    <!-- Core Features -->
-    <section class="section" id="features">
       <div class="container">
-        <div class="section-head">
+        <div class="tri-stats reveal-cinematic" data-reveal aria-label="核心特性概览">
+          <div class="tri-stat">
+            <span class="tri-num">25+</span>
+            <span class="tri-label">效率模块</span>
+          </div>
+          <div class="tri-stat">
+            <span class="tri-num">双服</span>
+            <span class="tri-label">国服与国际服</span>
+          </div>
+          <div class="tri-stat">
+            <span class="tri-num">GPL-3.0</span>
+            <span class="tri-label">完全开源免费</span>
+          </div>
+        </div>
+
+        <div class="section-head reveal-cinematic" data-reveal>
+          <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
           <p class="section-kicker">CORE MODULES</p>
-          <h2 class="section-title">覆盖日常刷图、做装与交易的核心工具箱</h2>
-          <p class="section-desc">
-            所有模块均支持按需显示或隐藏，游戏内浮窗不遮挡视野，每一步自动化操作前自动校验窗口前台与就绪状态。
-          </p>
+          <h2 class="section-title">一站式瓦尔克拉斯效率工具箱</h2>
+          <p class="section-desc">按需启停，游戏内半透明浮窗随叫随到。</p>
         </div>
 
-        <div class="feature-grid">
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/>
-              </svg>
-            </div>
-            <h3>装备打造与手动作装模拟</h3>
-            <p>支持单件与背包批量自动点通货，覆盖改造、增幅、富豪、混沌、点金、精华、花园、古灵及孔链色；内置模拟器支持 <code>Ctrl+C</code> 装备导入导出与实时属性计算。</p>
-            <ul class="card-tags">
-              <li>星团天赋词缀联想</li>
-              <li>Ctrl+C 导入与实时 DPS</li>
-              <li>历史撤销 / 重做</li>
-            </ul>
-          </article>
+        <div class="feature-tabs reveal-cinematic reveal-delay-1" role="tablist" aria-label="核心功能切换" data-reveal>
+          <button class="feature-tab is-active" type="button" role="tab" aria-selected="true" data-tab="trade">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M11 8v6M8 11h6"/>
+            </svg>
+            <span class="feature-tab-label">悬停查价</span>
+          </button>
 
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
-              </svg>
-            </div>
-            <h3>自动洗图与仓库存取</h3>
-            <p>支持异界图与契约蓝图按黑白名单、必出词缀与概率参考自动洗练；背包开启仓库自动浮出极速入库按钮，带黑名单与限流保护。</p>
-            <ul class="card-tags">
-              <li>T11–T17 词缀参考</li>
-              <li>君锋镇自动取件</li>
-              <li>刷图计时统计</li>
-            </ul>
-          </article>
+          <button class="feature-tab" type="button" role="tab" aria-selected="false" data-tab="pob">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+            </svg>
+            <span class="feature-tab-label">PoB 诊断</span>
+          </button>
 
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/>
-              </svg>
-            </div>
-            <h3>悬停查价与市集交易</h3>
-            <p>游戏内指向装备按快捷键直接浮窗查看官方市集挂单，支持装备、宝石、命运卡、通货及秽生传奇；支持浮士德分段批量改价与商城配方。</p>
-            <ul class="card-tags">
-              <li>国服 / 国际服查价</li>
-              <li>D/C 汇率换算</li>
-              <li>绝不代发私聊代买</li>
-            </ul>
-          </article>
+          <button class="feature-tab" type="button" role="tab" aria-selected="false" data-tab="maproll">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M9 20l-5-2.5V5.5L9 8m0 12l6-3m-6 3V8m6 9l5 2.5V7.5L15 5m0 12V5m0 0L9 8"/>
+            </svg>
+            <span class="feature-tab-label">自动洗词</span>
+          </button>
 
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              </svg>
-            </div>
-            <h3>战斗辅助与安全区感知</h3>
-            <p>整合生命/魔力自动补药、主动循环按键与一键回城。回到城镇、藏身处、过图加载或按下修饰键时自动暂停，进图自动恢复。</p>
-            <ul class="card-tags">
-              <li>安全区自动暂停</li>
-              <li>独立按需提权</li>
-              <li>全局急停保护</li>
-            </ul>
-          </article>
+          <button class="feature-tab" type="button" role="tab" aria-selected="false" data-tab="craft">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/>
+            </svg>
+            <span class="feature-tab-label">装备打造</span>
+          </button>
 
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
-                <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
-              </svg>
-            </div>
-            <h3>圣所规划、PoB 与正则工具</h3>
-            <p>识别圣所房间、奖励与祝福诅咒并推荐路线；一键导出角色构筑码并内置中文 PoB 安装启动器；附带剧情浮窗与 250 字符正则生成器。</p>
-            <ul class="card-tags">
-              <li>中文 PoB 一键更新</li>
-              <li>剧情攻略计时浮窗</li>
-              <li>商城 / 地图 / 野兽正则</li>
-            </ul>
-          </article>
+          <button class="feature-tab" type="button" role="tab" aria-selected="false" data-tab="farming">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <span class="feature-tab-label">剧情与刷图</span>
+          </button>
 
-          <article class="feature-card">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <circle cx="12" cy="12" r="9"/>
-                <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>
-              </svg>
-            </div>
-            <h3>双服切换与 Steam 汉化</h3>
-            <p>国服与国际服配置、赛季与坐标完全隔离。国际服模式下内置 Steam 一键切简体/官方繁体/还原原版与游戏内市集翻译开关。</p>
-            <ul class="card-tags">
-              <li>自动备份原文件</li>
-              <li>游戏内市集翻译</li>
-              <li>云端规则热更新</li>
-            </ul>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Visual Preview -->
-    <section class="section section-alt" id="preview">
-      <div class="container">
-        <div class="section-head">
-          <p class="section-kicker">INTERFACE</p>
-          <h2 class="section-title">清晰直观的桌面端界面</h2>
-          <p class="section-desc">支持浅色与深色主题自由切换，侧边栏可自定义精简，每个页面右上角自带场景帮助。</p>
+          <button class="feature-tab" type="button" role="tab" aria-selected="false" data-tab="i18n">
+            <svg class="feature-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>
+            </svg>
+            <span class="feature-tab-label">Steam 汉化</span>
+          </button>
         </div>
 
-        <div class="gallery-grid">
-          <figure class="gallery-card">
-            <button class="gallery-trigger" type="button" data-zoom-src="assets/dashboard.png" data-zoom-caption="流放主页：一键开刷快捷启动台、今日刷图追踪、系统环境自检与模块状态总览">
-              <img src="assets/dashboard.png" alt="流放助手 v2.4.0 流放主页预览" loading="lazy" width="1440" height="810">
-            </button>
-            <figcaption>
-              <strong>流放主页与一键开刷</strong>
-              <span>集中启停刷图伴随模块，实时查看运行环境与刷图节奏</span>
-            </figcaption>
-          </figure>
+        <div class="feature-stage gothic-frame reveal-mask" data-reveal>
+          <!-- Tab 1: 悬停查价 -->
+          <article class="feature-panel is-active" data-panel="trade">
+            <div class="panel-copy">
+              <h3 class="panel-title">悬停查价与市集交易</h3>
+              <p class="panel-lead">
+                指着物品按快捷键即刻查看官方市集挂单与汇率换算，同时支持浮士德分段改价、国际服仓库估价与高价底材榜。
+              </p>
+            </div>
 
-          <figure class="gallery-card">
-            <button class="gallery-trigger" type="button" data-zoom-src="assets/crafting.png" data-zoom-caption="手动作装模拟器：支持 Ctrl+C 装备导入导出、实时属性/DPS 计算与全工艺历史回溯">
-              <img src="assets/crafting.png" alt="流放助手 v2.4.0 手动作装模拟器预览" loading="lazy" width="1440" height="810">
-            </button>
-            <figcaption>
-              <strong>手动作装模拟器</strong>
-              <span>支持装备导入与实时 DPS 计算，零成本演练通货、精华、化石与古灵工艺</span>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card">
-            <button class="gallery-trigger" type="button" data-zoom-src="assets/map.png" data-zoom-caption="自动洗图：支持异界地图与契约蓝图，内置 T11–T16 / T17 基底数值概率参考与黑白名单规则">
-              <img src="assets/map.png" alt="流放助手 v2.4.0 自动洗图预览" loading="lazy" width="1280" height="720">
-            </button>
-            <figcaption>
-              <strong>自动洗图与概率参考</strong>
-              <span>异界地图与契约蓝图按规则自动洗练，支持崇高补满、瓦尔与达标存仓</span>
-            </figcaption>
-          </figure>
-
-          <figure class="gallery-card">
-            <button class="gallery-trigger" type="button" data-zoom-src="assets/localization.png" data-zoom-caption="Steam 国际服游戏汉化：自动检测游戏版本并备份原文件，一键切换简体/繁体与市集翻译">
-              <img src="assets/localization.png" alt="流放助手 v2.4.0 Steam 国际服游戏汉化预览" loading="lazy" width="1440" height="810">
-            </button>
-            <figcaption>
-              <strong>Steam 国际服一键汉化</strong>
-              <span>跨版本保留语言选择并自动备份原文件，内置游戏内市集翻译开关</span>
-            </figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <!-- Quick Start & Requirements -->
-    <section class="section" id="quickstart">
-      <div class="container split-layout">
-        <div class="panel">
-          <p class="section-kicker">QUICK START</p>
-          <h2 class="section-title-sm">3 分钟快速上手</h2>
-          <ol class="step-list">
-            <li>
-              <span class="step-num">01</span>
-              <div>
-                <strong>下载并安装</strong>
-                <p>从 CNB 国内镜像或 GitHub Releases 下载 <code>PoE-CN-Helper-*-win-x64-setup.exe</code>，双击安装即可，无需手动装 Python 或 Node.js。</p>
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>市集与仓库估价</span>
+                <span>1D ≈ 148C</span>
               </div>
-            </li>
-            <li>
-              <span class="step-num">02</span>
-              <div>
-                <strong>切换游戏窗口模式</strong>
-                <p>在《流放之路》画面设置中改为 <strong>窗口化</strong> 或 <strong>无边框窗口</strong>（暂不支持独占全屏）。</p>
+              <div class="mock-body">
+                <div class="sim-grid-2">
+                  <div class="sim-box">
+                    <div class="sim-box-title"><span>仓库资产盘点</span><span class="stat-up">+18.4 D</span></div>
+                    <div class="sim-stat-row"><span>通货与碎片</span><span class="stat-up">168.5 D</span></div>
+                    <div class="sim-stat-row"><span>高价底材与命运卡</span><span class="stat-warn">31.8 D</span></div>
+                  </div>
+                  <div class="sim-box">
+                    <div class="sim-box-title"><span>浮士德批量改价</span><span class="stat-warn">跳过锁定</span></div>
+                    <div class="sim-stat-row"><span>≥ 5 D 挂单</span><span class="stat-up">保留 92%</span></div>
+                    <div class="sim-stat-row"><span>≤ 25 C 滞销品</span><span class="stat-bad">低价取出</span></div>
+                  </div>
+                </div>
               </div>
-            </li>
-            <li>
-              <span class="step-num">03</span>
-              <div>
-                <strong>选择区服与急停快捷键</strong>
-                <p>在「设置 → 通用」选择国服或国际服，确认全局紧急停止快捷键（默认 <code>Alt+3</code>）顺手且无冲突。</p>
-              </div>
-            </li>
-            <li>
-              <span class="step-num">04</span>
-              <div>
-                <strong>按需框选校准并试跑</strong>
-                <p>准备用哪个模块再校准对应区域，首次使用建议先用低价值物品小规模试跑确认位置精准。</p>
-              </div>
-            </li>
-          </ol>
-        </div>
+            </div>
+          </article>
 
-        <div class="panel">
-          <p class="section-kicker">ENVIRONMENT</p>
-          <h2 class="section-title-sm">运行环境与校验</h2>
-          <dl class="spec-list">
-            <div class="spec-row">
-              <dt>操作系统</dt>
-              <dd>Windows 10 / Windows 11（64 位）</dd>
+          <!-- Tab 2: PoB 构筑诊断 -->
+          <article class="feature-panel" data-panel="pob">
+            <div class="panel-copy">
+              <h3 class="panel-title">PoB 构筑诊断与一键启动</h3>
+              <p class="panel-lead">
+                自动拉取角色并调用本地 PoB 引擎精确算伤，定位抗性与输出短板，直接联动官方市集试算换装收益。
+              </p>
             </div>
-            <div class="spec-row">
-              <dt>支持客户端</dt>
-              <dd>《流放之路》国服、国际服（含 Steam）</dd>
-            </div>
-            <div class="spec-row">
-              <dt>显示与缩放</dt>
-              <dd>窗口化 / 无边框窗口，支持 100%–200% DPI 与多屏</dd>
-            </div>
-            <div class="spec-row">
-              <dt>暂不支持</dt>
-              <dd>32 位 Windows、ARM64、macOS、Linux、独占全屏</dd>
-            </div>
-            <div class="spec-row">
-              <dt>应用内更新</dt>
-              <dd>支持在「设置 → 系统」自由切换 CNB 与 GitHub 更新源</dd>
-            </div>
-          </dl>
 
-          <div class="checksum-box">
-            <div class="checksum-head">
-              <span>可选：PowerShell 校验安装包 SHA-256</span>
-              <button class="copy-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256">
-                复制命令
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>构筑诊断报告 · Lv.97 锐眼</span>
+                <span>精确重算</span>
+              </div>
+              <div class="mock-body">
+                <div class="sim-grid-2">
+                  <div class="sim-box">
+                    <div class="sim-box-title"><span>核心面板</span><span>当前</span></div>
+                    <div class="sim-stat-row"><span>总输出 DPS</span><span class="stat-up">28.4M</span></div>
+                    <div class="sim-stat-row"><span>有效生命 EHP</span><span class="stat-warn">46,200</span></div>
+                    <div class="sim-stat-row"><span>混沌抗性</span><span class="stat-bad">14%</span></div>
+                  </div>
+                  <div class="sim-box">
+                    <div class="sim-box-title"><span>市集寻装试算</span><span class="stat-up">4.5 D</span></div>
+                    <div class="sim-stat-row"><span>换装 EHP 增量</span><span class="stat-up">+19.6%</span></div>
+                    <div class="sim-stat-row"><span>换装 DPS 增量</span><span class="stat-up">+6.8%</span></div>
+                    <div class="sim-stat-row"><span>涂油推荐收益</span><span class="stat-up">+8.4%</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Tab 3: 自动洗图与玩法洗词 -->
+          <article class="feature-panel" data-panel="maproll">
+            <div class="panel-copy">
+              <h3 class="panel-title">自动洗图与玩法洗词</h3>
+              <p class="panel-lead">
+                按黑白名单与 T11–T17 概率参考自动洗异界图与契约蓝图，更支持保险箱、花园根须全屏识别卡片与原位高亮开洗。
+              </p>
+            </div>
+
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>玩法洗词 · 命中原位高亮</span>
+                <span>点金 / 混沌 / 改造</span>
+              </div>
+              <div class="mock-body">
+                <div class="roller-mod-list">
+                  <div class="roller-mod is-hit">
+                    <span>包含额外 3 件通货物品</span>
+                    <span class="roller-tag roller-tag--hit">目标命中</span>
+                  </div>
+                  <div class="roller-mod is-hit">
+                    <span>复生附近怪物且数量 +45%</span>
+                    <span class="roller-tag roller-tag--hit">白名单放行</span>
+                  </div>
+                  <div class="roller-mod is-hit">
+                    <span>无禁用词缀 · 已原位框选停机</span>
+                    <span class="roller-tag roller-tag--hit">达标</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Tab 4: 装备打造与做装模拟 -->
+          <article class="feature-panel" data-panel="craft">
+            <div class="panel-copy">
+              <h3 class="panel-title">装备打造与手动作装模拟</h3>
+              <p class="panel-lead">
+                支持单件与背包批量自动点通货，并内置支持 Ctrl+C 双向导入与实时 DPS 计算的离线做装模拟器（国服）。
+              </p>
+            </div>
+
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>手动作装工作台 · ilvl 86 脊弓</span>
+                <span>离线零消耗</span>
+              </div>
+              <div class="mock-body">
+                <div class="craft-orb-grid">
+                  <div class="craft-orb-chip"><img src="assets/currency/chaos.png" alt="混沌石"><span>混沌石</span></div>
+                  <div class="craft-orb-chip"><img src="assets/currency/alteration.png" alt="改造石"><span>改造石</span></div>
+                  <div class="craft-orb-chip"><img src="assets/currency/exalted.png" alt="崇高石"><span>崇高石</span></div>
+                  <div class="craft-orb-chip"><img src="assets/currency/orb-of-annulment.png" alt="剥离石"><span>剥离石</span></div>
+                  <div class="craft-orb-chip"><img src="assets/currency/divine-orb.png" alt="神圣石"><span>神圣石</span></div>
+                  <div class="craft-orb-chip"><img src="assets/currency/vaal.png" alt="瓦尔宝珠"><span>瓦尔宝珠</span></div>
+                </div>
+                <div class="craft-log-box">
+                  <span>支持精华、化石、花园、古灵、希内科拉之锁与快照回溯</span>
+                  <strong>估算 DPS: 1,284.0</strong>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Tab 5: 剧情攻略与刷图伴随 -->
+          <article class="feature-panel" data-panel="farming">
+            <div class="panel-copy">
+              <h3 class="panel-title">开荒剧情、圣所与刷图伴随</h3>
+              <p class="panel-lead">
+                内置十章开荒攻略与三套技能预设浮窗，整合圣所路线推荐、极速一键入库、君锋镇取件与安全区自动暂停喝药。
+              </p>
+            </div>
+
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>实机截图 · 流放主页与一键开刷</span>
+                <span>点击放大</span>
+              </div>
+              <button class="mock-screenshot-btn" type="button"
+                data-zoom-src="assets/screenshots/dashboard.png"
+                data-zoom-caption="流放主页：一键开刷启动台、今日刷图追踪与存取/战斗伴随总览">
+                <img src="assets/screenshots/dashboard.png" alt="流放助手流放主页实机界面截图" width="1440" height="810">
+                <span class="zoom-pill">查看大图</span>
               </button>
             </div>
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
+          </article>
+
+          <!-- Tab 6: Steam 国际服汉化 -->
+          <article class="feature-panel" data-panel="i18n">
+            <div class="panel-copy">
+              <h3 class="panel-title">双服隔离与 Steam 国际服汉化</h3>
+              <p class="panel-lead">
+                国服与国际服配置完全隔离；内置游戏汉化与游戏内市集翻译专为 Steam 国际服打造，自动备份原文件，一键切换简繁或还原。
+              </p>
+            </div>
+
+            <div class="mock-window tilt-card" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="mock-titlebar">
+                <div class="mock-dots"><span></span><span></span><span></span></div>
+                <span>实机截图 · Steam 国际服游戏汉化</span>
+                <span>仅支持 Steam</span>
+              </div>
+              <button class="mock-screenshot-btn" type="button"
+                data-zoom-src="assets/screenshots/localization.png"
+                data-zoom-caption="Steam 国际服游戏汉化：自动检测版本并备份原文件，一键切换简体/繁体与市集翻译">
+                <img src="assets/screenshots/localization.png" alt="流放助手 Steam 国际服游戏汉化实机界面截图" width="1440" height="810">
+                <span class="zoom-pill">查看大图</span>
+              </button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         第三屏：展示型动态视觉舞台（悬停切换 + 3D 倾斜反光 + 扫描光效）
+         ==================================================================== -->
+    <section class="section" id="showcase">
+      <div class="container">
+        <div class="section-head reveal-cinematic" data-reveal>
+          <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
+          <p class="section-kicker">IN-GAME OVERLAY SHOWCASE</p>
+          <h2 class="section-title">悬停即显，毫秒洞悉市集行情</h2>
+          <p class="section-desc">鼠标划过下方经典装备，预览游戏内浮窗联动效果。</p>
+        </div>
+
+        <div class="showcase-stage gothic-frame reveal-mask" data-reveal>
+          <div class="showcase-relics" role="tablist" aria-label="切换展示物品">
+            <button class="relic-card is-active" type="button" data-showcase="mageblood" data-rarity="unique">
+              <span class="relic-icon"><img src="assets/items/mageblood.png" alt="魔血"></span>
+              <span class="relic-info">
+                <strong class="rarity-unique">魔血</strong>
+                <span>重革腰带 · 传奇</span>
+              </span>
+            </button>
+
+            <button class="relic-card" type="button" data-showcase="spinebow" data-rarity="rare">
+              <span class="relic-icon"><img src="assets/items/spine-bow.png" alt="灾厄断弦"></span>
+              <span class="relic-info">
+                <strong class="rarity-rare">灾厄断弦</strong>
+                <span>脊弓 · 破裂三 T1</span>
+              </span>
+            </button>
+
+            <button class="relic-card" type="button" data-showcase="awakened" data-rarity="gem">
+              <span class="relic-icon"><img src="assets/items/awakened-multistrike.png" alt="觉醒：多重打击"></span>
+              <span class="relic-info">
+                <strong class="rarity-gem">觉醒：多重打击</strong>
+                <span>5 级 / 20% 品质</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="showcase-pair">
+            <!-- 原味 PoE 物品悬浮框（3D 倾斜） -->
+            <div class="poe-tooltip tilt-card" id="showcaseTooltip" data-rarity="unique" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="scan-beam" aria-hidden="true"></div>
+              <div id="showcaseTooltipInner"></div>
+            </div>
+
+            <!-- 浮现查价结果卡片（3D 倾斜） -->
+            <div class="price-overlay tilt-card" id="showcaseOverlay" data-tilt>
+              <div class="tilt-glare" aria-hidden="true"></div>
+              <div class="po-head">
+                <span class="po-head-title">
+                  <img src="assets/logo.png" width="18" height="18" alt="">
+                  流放助手 · 悬停查价浮窗
+                </span>
+                <span class="po-rate-pill">
+                  <img src="assets/currency/divine-orb.png" alt="">
+                  <span>1D ≈ 148C</span>
+                </span>
+              </div>
+
+              <div class="po-summary">
+                <div class="po-est-value" id="showcasePrice">--</div>
+                <div class="po-match-meta" id="showcaseMeta">--</div>
+              </div>
+
+              <div class="po-listings" id="showcaseRows"></div>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- FAQ -->
-    <section class="section section-alt" id="faq">
+    <!-- ====================================================================
+         第四屏：下载与三分钟上手
+         ==================================================================== -->
+    <section class="section section--obsidian" id="download">
       <div class="container">
-        <div class="section-head">
+        <div class="section-head reveal-cinematic" data-reveal>
+          <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
+          <p class="section-kicker">DOWNLOAD &amp; QUICK START</p>
+          <h2 class="section-title">下载即用，三分钟开刷</h2>
+          <p class="section-desc">Windows 10/11 64 位单包内置运行环境，支持窗口化与无边框窗口。</p>
+        </div>
+
+        <div class="steps-strip reveal-cinematic reveal-delay-1" data-reveal>
+          <div class="step-card tilt-card" data-tilt>
+            <div class="tilt-glare" aria-hidden="true"></div>
+            <span class="step-rune">I</span>
+            <strong>下载安装</strong>
+            <p>内置全部依赖，无需额外装环境</p>
+          </div>
+          <div class="step-card tilt-card" data-tilt>
+            <div class="tilt-glare" aria-hidden="true"></div>
+            <span class="step-rune">II</span>
+            <strong>窗口化游戏</strong>
+            <p>支持 1080p–4K、多屏与系统缩放</p>
+          </div>
+          <div class="step-card tilt-card" data-tilt>
+            <div class="tilt-glare" aria-hidden="true"></div>
+            <span class="step-rune">III</span>
+            <strong>选择区服</strong>
+            <p>国服 / 国际服独立保存，急停 Alt+3</p>
+          </div>
+          <div class="step-card tilt-card" data-tilt>
+            <div class="tilt-glare" aria-hidden="true"></div>
+            <span class="step-rune">IV</span>
+            <strong>按需校准</strong>
+            <p>用到哪个模块再引导框选对应区域</p>
+          </div>
+        </div>
+
+        <div class="download-vault gothic-frame reveal-cinematic reveal-delay-2" data-reveal>
+          <div class="vault-main">
+            <div>
+              <div class="vault-title-row">
+                <h3>流放助手 <span data-config-version>v2.5.0</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.5.0-win-x64-setup.exe</code>
+              </div>
+              <p class="vault-note">
+                首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。
+                <a href="#faq-smartscreen" id="smartscreenGuideLink">查看说明 →</a>
+              </p>
+            </div>
+            <div class="vault-actions">
+              <a class="btn btn-forged" data-cnb-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">
+                国内直连下载（CNB）
+              </a>
+              <a class="btn btn-iron" data-github-release-link href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
+                GitHub Releases
+              </a>
+            </div>
+          </div>
+
+          <div class="checksum-bar">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.5.0-win-x64-setup.exe -Algorithm SHA256">
+              复制 SHA-256 校验命令
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         第五屏：版本历程时间线
+         ==================================================================== -->
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-head reveal-cinematic" data-reveal>
+          <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
+          <p class="section-kicker">RELEASE CHRONICLES</p>
+          <h2 class="section-title">版本更新历程</h2>
+          <p class="section-desc">整理自仓库真实发布日志，点击版本展开详情。</p>
+        </div>
+
+        <div class="timeline reveal-cinematic reveal-delay-1" data-reveal>
+          <article class="timeline-item timeline-item--latest">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card is-open">
+              <button class="timeline-toggle" type="button" aria-expanded="true">
+                <span class="timeline-head-left">
+                  <span class="ver-pill ver-pill--latest">v2.5.0</span>
+                  <span class="timeline-summary">地图玩法自动洗词、高价底材榜与十章开荒预设</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>新增保险箱与花园根须全屏识别卡片、悬浮一键洗词及命中词缀原位高亮。</li>
+                  <li>新增双服高价装备底材与改造词缀速查，内置十章开荒剧情与三套技能预设。</li>
+                  <li>改版 PoB 构筑诊断并联动市集寻装，优化一键入库启动速度与查价稳定性。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.4.0</span>
+                  <span class="timeline-summary">手动作装模拟器全面重塑与云端规则热更升级</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>手动作装模拟器支持游戏内 Ctrl+C 双向导入、实时属性与 DPS 计算及完整工艺还原。</li>
+                  <li>兼容词缀补丁装饰符清洗，常用识别规则接入云端零重启热更新。</li>
+                  <li>增强国际服汉化查价的忆境底材与重名传奇识别准确度。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.3.0</span>
+                  <span class="timeline-summary">本地 PoB 构筑提升顾问、规则热更新与一键开刷</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>新增本地 PoB 构筑提升顾问，支持宝石、涂油、天赋与市集换装性价比推荐。</li>
+                  <li>推出云端分析规则热更新与查价选词习惯自动学习。</li>
+                  <li>新增首页一键开刷启动台、全局快捷命令面板与 3 步新手向导。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.2.0</span>
+                  <span class="timeline-summary">国际服仓库资产统计与浮士德低价自动取出</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>国际服接入 poe.ninja 行情一键盘点仓库资产，支持 D/C 切换与历史对比。</li>
+                  <li>浮士德改价新增低价阈值自动取出与连续无缝分段降价。</li>
+                  <li>大幅精简安装包体积并升级本地配置容错保护。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.0.0</span>
+                  <span class="timeline-summary">双服隔离架构、Steam 国际服汉化与安全区暂停</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li>正式引入国服 / 国际服双服切换，账号、赛季与校准配置独立隔离。</li>
+                  <li>支持 Steam 国际服一键简繁汉化、自动备份还原与游戏内市集翻译。</li>
+                  <li>默认普通权限运行，战斗辅助新增城镇与藏身处安全区自动暂停。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         第六屏：常见问题 FAQ
+         ==================================================================== -->
+    <section class="section section--obsidian" id="faq">
+      <div class="container">
+        <div class="section-head reveal-cinematic" data-reveal>
+          <div class="gothic-divider" aria-hidden="true"><span class="gothic-diamond"></span></div>
           <p class="section-kicker">FAQ</p>
           <h2 class="section-title">常见问题</h2>
+          <p class="section-desc">关于安装放行、双服边界与隐私安全的解答。</p>
         </div>
 
-        <div class="faq-list">
-          <details class="faq-item" id="faq-smartscreen" open>
-            <summary>为什么首次安装可能弹出 Windows SmartScreen 提示？</summary>
-            <p>流放助手是个人免费开源项目，尚未购买商业代码签名证书，新版本安装包在 Windows 上可能触发 SmartScreen 未知发布者提醒。请确保仅从 CNB 官方镜像或 GitHub Releases 下载，并可配合 <code>SHA256SUMS.txt</code> 核对校验值后点击“更多信息 → 仍要运行”。</p>
+        <div class="faq-grid reveal-cinematic reveal-delay-1" data-reveal>
+          <details class="faq-item" id="faq-smartscreen">
+            <summary>为什么首次安装会弹出 Windows SmartScreen 蓝色提示？</summary>
+            <div class="faq-answer">
+              本软件为个人开源免费项目（GPL-3.0-or-later），尚未购买商业签名证书。请仅从 CNB 官方镜像或 GitHub Releases 下载，并配合同目录 <code>SHA256SUMS.txt</code> 校验哈希后，点击「更多信息 → 仍要运行」继续安装。
+            </div>
           </details>
 
           <details class="faq-item">
-            <summary>更换显示器、修改缩放比例或分辨率后点偏了怎么办？</summary>
-            <p>先确认游戏为窗口化或无边框窗口模式，然后在「设置 → 自动操作 / 界面识别」中重新框选并校准对应区域即可恢复精准定位。</p>
+            <summary>国际服支持哪些功能？游戏汉化支持非 Steam 客户端吗？</summary>
+            <div class="faq-answer">
+              切换国际服后，查价、做装、洗图与玩法洗词、存取、战斗、十章剧情、正则、配方、浮士德、圣所、仓库估价与 PoB 构筑诊断均可使用（离线做装模拟与过期赛季为国服专属）。注意：<strong>内置游戏汉化与游戏内市集翻译仅支持 Steam 版国际服客户端</strong>。
+            </div>
           </details>
 
           <details class="faq-item">
-            <summary>个人配置和登录凭证会上传到服务器吗？</summary>
-            <p>不会。所有配置、预设与会话 Cookie 仅保存在本机 <code>%APPDATA%\流放助手</code> 目录下。即使用户主动导出诊断包，也会自动对账号、Cookie、邮箱、IP 与本地完整路径进行脱敏处理。</p>
+            <summary>换屏、改分辨率或调缩放后点歪了怎么办？</summary>
+            <div class="faq-answer">
+              请先确认游戏处于<strong>窗口化</strong>或<strong>无边框窗口</strong>（暂不支持独占全屏），再到「设置 → 自动操作 / 界面识别」重新框选校准对应区域即可。
+            </div>
           </details>
 
           <details class="faq-item">
-            <summary>国际服支持哪些功能？如何开启 Steam 汉化？</summary>
-            <p>在「设置 → 通用」切换至国际服并重启后，查价、做装、洗图、存取（含君锋镇）、战斗、剧情、正则、配方、浮士德、圣所与 PoB 导出均可使用（离线做装模拟与过期赛季为国服专属），侧边栏还会出现「游戏汉化」入口。</p>
+            <summary>账号凭证会上传吗？查价会代发私聊或代买吗？</summary>
+            <div class="faq-answer">
+              不会。登录态与配置仅保存在本机 <code>%APPDATA%\流放助手</code>，导出诊断包也会自动脱敏敏感字段；悬停查价仅展示官方挂单与复制私聊文本，绝不代发私聊或代买，且随时可按 <code>Alt+3</code> 全局急停。
+            </div>
           </details>
-        </div>
-      </div>
-    </section>
 
-    <!-- Privacy & Open Source -->
-    <section class="section" id="compliance">
-      <div class="container">
-        <div class="compliance-card">
-          <div>
-            <p class="section-kicker">PRIVACY &amp; LICENSE</p>
-            <h2 class="section-title-sm">隐私原则、开源协议与站点声明</h2>
-            <p class="compliance-text">
-              本项目依据 <strong>GNU GPL-3.0-or-later</strong> 开源协议发布，源代码托管于 GitHub 与 CNB，欢迎查阅与审计。本网站（<code>poetool.cn</code>）为纯静态个人非交互式工具介绍页，不提供用户注册、登录、评论、信息发布或任何商业交易功能，不收集访客个人敏感信息。
-            </p>
-          </div>
-          <div class="compliance-links">
-            <a class="btn btn-secondary btn-sm" href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">查看 GitHub 源码</a>
-            <a class="btn btn-secondary btn-sm" href="https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer">GPL-3.0 协议</a>
-            <a class="btn btn-secondary btn-sm" href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">CNB 发布页</a>
-          </div>
+          <details class="faq-item">
+            <summary>游戏小更新后需要重装软件吗？</summary>
+            <div class="faq-answer">
+              多数词缀与底材变动无需重装。流放助手支持分析规则云端热更新（经 Ed25519 离线验签并在隔离沙箱运行，异常自动回退内置规则），在软件内点击「检查规则更新」即可零重启生效。
+            </div>
+          </details>
         </div>
       </div>
     </section>
   </main>
 
+  <!-- 页脚与合规备案 -->
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-brand-line">
-        <span>© 2026 流放助手 · 自用工具站（poetool.cn）</span>
-        <span class="sep" aria-hidden="true">·</span>
-        <span>个人开源项目 · GPL-3.0-or-later</span>
+    <div class="container">
+      <div class="footer-links">
+        <a data-github-repo-link href="https://github.com/szb-66/POE-TOOL-MX" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+        <a data-cnb-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases" target="_blank" rel="noopener noreferrer">CNB 镜像下载</a>
+        <a data-license-link href="https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer">GPL-3.0 协议</a>
       </div>
 
       <p class="footer-disclaimer">
-        非官方社区工具，与 Grinding Gear Games、腾讯及《流放之路》运营方无隶属关系。软件按“现状”免费提供，使用前请遵守对应游戏服务条款。
+        © 2026 流放助手 · 自用工具站（poetool.cn）· 个人免费开源社区工具，本网站为纯静态个人非交互式工具介绍页，与 Grinding Gear Games、腾讯及《流放之路》官方运营方无隶属关系。部分效率功能涉及键鼠交互，请自行遵守对应游戏服务条款。
       </p>
 
-      <!-- 合规备案展示区（首页底部居中） -->
       <div class="footer-filing" aria-label="网站备案信息">
         <a class="filing-link" id="icpLink" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
           闽ICP备2026048714号-1
         </a>
-        <!-- 公安联网备案审批通过后，在 site-config.js 中填入 mpsRecord.code 与 mpsRecord.label 即可自动显示 -->
-        <span class="filing-sep is-hidden" id="mpsSep" aria-hidden="true">|</span>
-        <a class="filing-link filing-mps is-hidden" id="mpsLink" href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer">
-          <img class="mps-icon" src="assets/police-filing.png" width="18" height="20" alt="">
-          <span id="mpsText"></span>
+        <span class="filing-sep" aria-hidden="true">|</span>
+        <a class="filing-link" id="mpsLink" href="https://beian.mps.gov.cn/#/query/webSearch?code=35020602004073" target="_blank" rel="noopener noreferrer">
+          <img class="mps-icon" src="assets/police-filing.png" width="17" height="19" alt="">
+          <span id="mpsText">闽公网安备35020602004073号</span>
         </a>
       </div>
     </div>
   </footer>
 
-  <!-- Lightbox Modal -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="大图预览" hidden>
+  <!-- 实机截图大图灯箱 -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="实机界面大图预览" hidden>
     <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
     <div class="lightbox-dialog">
       <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭大图预览">×</button>
-      <img id="lightboxImg" alt="">
+      <img id="lightboxImg" src="" alt="">
       <p class="lightbox-caption" id="lightboxCaption"></p>
     </div>
   </div>
+
+  <!-- 返回顶部 -->
+  <button class="back-to-top" id="backToTop" type="button" aria-label="返回顶部">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+      <path d="M18 15l-6-6-6 6"/>
+    </svg>
+  </button>
+
+  <div class="toast-banner" id="toastBanner" role="status" aria-live="polite"></div>
 
   <script src="site-config.js" defer></script>
   <script src="app.js" defer></script>
