@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -604,9 +605,91 @@ class MapMechanicRollerSession:
         self.explicit_anchor = _parse_explicit_anchor(self.config.get("anchor"))
         self.trigger_source = str(self.config.get("triggerSource") or "").strip().lower()
         self.initial_card_region = self.config.get("cardRegion") if isinstance(self.config.get("cardRegion"), dict) else None
+        self.diagnostic_dir = str(self.config.get("diagnosticDir") or "").strip()
         self._mouse_stop_grace_until: float = 0.0
         self._prefetched_roi_frame: tuple[np.ndarray, tuple[int, int], tuple[int, int]] | None = None
         self.operations = 0
+
+    def _save_failure_roi_snapshot(
+        self,
+        frame: np.ndarray | None,
+        *,
+        stop_code: str,
+        roi_offset: tuple[int, int] = (0, 0),
+        card_region: dict[str, int] | None = None,
+        tray_region: dict[str, int] | None = None,
+        anchor: tuple[float, float] | None = None,
+        operations: int = 0,
+    ) -> str | None:
+        """在 card_lost / missing_currency 停机时自动保存裁剪后的失败帧 ROI（限量 20 张、带时间戳、自动清理旧文件）。"""
+        if not self.diagnostic_dir or frame is None or frame.size == 0:
+            return None
+        try:
+            out_dir = Path(self.diagnostic_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            fh, fw = frame.shape[:2]
+            ox, oy = int(roi_offset[0]), int(roi_offset[1])
+
+            # 计算包含卡片 + 通货托盘 + 周围特效上下文的紧凑 ROI
+            boxes: list[tuple[int, int, int, int]] = []
+            for reg in (card_region, tray_region):
+                if isinstance(reg, dict) and int(reg.get("width", 0)) > 0 and int(reg.get("height", 0)) > 0:
+                    lx = int(reg["x"]) - ox
+                    ly = int(reg["y"]) - oy
+                    boxes.append((lx, ly, lx + int(reg["width"]), ly + int(reg["height"])))
+            if boxes:
+                pad_x = max(120, int(round(fw * 0.08)))
+                pad_top = max(80, int(round(fh * 0.06)))
+                pad_bot = max(180, int(round(fh * 0.14)))
+                cx1 = max(0, min(b[0] for b in boxes) - pad_x)
+                cy1 = max(0, min(b[1] for b in boxes) - pad_top)
+                cx2 = min(fw, max(b[2] for b in boxes) + pad_x)
+                cy2 = min(fh, max(b[3] for b in boxes) + pad_bot)
+            elif anchor is not None:
+                ax, ay = int(round(anchor[0])) - ox, int(round(anchor[1])) - oy
+                half_w = min(fw // 2, 560)
+                half_h = min(fh // 2, 420)
+                cx1 = max(0, ax - half_w)
+                cy1 = max(0, ay - half_h)
+                cx2 = min(fw, ax + half_w)
+                cy2 = min(fh, ay + half_h)
+            else:
+                cx1, cy1, cx2, cy2 = 0, 0, fw, fh
+
+            crop = frame[cy1:cy2, cx1:cx2] if (cx2 - cx1 >= 64 and cy2 - cy1 >= 64) else frame
+            ch, cw = crop.shape[:2]
+            max_w, max_h = 1280, 960
+            if cw > max_w or ch > max_h:
+                scale = min(max_w / float(cw), max_h / float(ch))
+                crop = cv2.resize(
+                    crop,
+                    (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
+
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            safe_code = "".join(ch for ch in str(stop_code or "fail") if ch.isalnum() or ch in ("_", "-")) or "fail"
+            file_path = out_dir / f"{stamp}_{safe_code}_op{int(operations)}.jpg"
+            ok, encoded = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            if not ok:
+                return None
+            file_path.write_bytes(encoded.tobytes())
+
+            # 自动清理超出限量的旧失败快照，默认最多保留最近 20 张
+            max_keep = 20
+            existing = sorted(
+                (p for p in out_dir.glob("*.jpg") if p.is_file()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for stale in existing[max_keep:]:
+                try:
+                    stale.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            return str(file_path)
+        except Exception:
+            return None
 
     def _move_cursor_programmatically(self, x: int, y: int) -> bool:
         """程序主动移动鼠标，并同步刷新预期基准坐标，避免触发用户手动移鼠误停。"""
@@ -916,7 +999,9 @@ class MapMechanicRollerSession:
         tray_bgr = frame[ly : ly + int(tray["height"]), lx : lx + int(tray["width"])]
         if tray_bgr.size == 0:
             return None
-        raw_icons = detect_currency_icons_in_tray(tray_bgr, frame_height=full_h, hint_icon_size=None)
+        raw_icons = detect_currency_icons_in_tray(
+            tray_bgr, frame_height=full_h, hint_icon_size=None, fx_fallback=True
+        )
         icons: list[dict[str, Any]] = []
         for item in raw_icons:
             ir = item["region"]
@@ -1376,11 +1461,58 @@ class MapMechanicRollerSession:
                                     fallback_stage = "anchorless_prefilter_roi"
 
                     if not obs.get("found"):
+                        # 战斗技能特效瞬时遮挡多帧容错：准备报 card_lost 前补做 2 帧短间隔（~55ms）全窗复核，任一帧命中即立刻恢复
+                        if not_found_streak + 1 >= self.max_not_found_rounds:
+                            burst_aborted = False
+                            for _burst_idx in range(2):
+                                burst_ok, b_code, b_msg = self._interruptible_sleep(0.055)
+                                if not burst_ok:
+                                    stop_code, stop_reason = b_code or "user_stopped", b_msg or "已停止"
+                                    burst_aborted = True
+                                    break
+                                burst_frame = self._capture_window_frame(bounds, grabber=grabber)
+                                burst_obs = _call_analyze_frame(
+                                    burst_frame,
+                                    anchor=anchor,
+                                    engine=engine,
+                                    include_title_ocr=False,
+                                    fast_skip_body_ocr=True,
+                                    roi_offset=(0, 0),
+                                    full_frame_size=None,
+                                    hint_icon_size=None,
+                                )
+                                if not burst_obs.get("found") and burst_frame is not None and burst_frame.size > 0:
+                                    pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
+                                        burst_frame,
+                                        anchor=anchor,
+                                        engine=engine,
+                                        include_title_ocr=False,
+                                        fast_skip_body_ocr=True,
+                                        hint_icon_size=None,
+                                    )
+                                    if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
+                                        frame = pf_sub
+                                        roi_offset = pf_offset
+                                        full_frame_size = pf_full_size
+                                        obs = pf_obs
+                                        fallback_stage = "card_lost_fx_burst_prefilter"
+                                        break
+                                if burst_obs.get("found"):
+                                    frame = burst_frame
+                                    roi_offset = (0, 0)
+                                    full_frame_size = None
+                                    obs = burst_obs
+                                    fallback_stage = "card_lost_fx_burst"
+                                    break
+                            if burst_aborted:
+                                break
+
+                    if not obs.get("found"):
                         not_found_streak += 1
-                        # 单帧偶发遮挡/重绘 miss 保留最近一次已知卡片局部 ROI，连续 2 轮以上未命中才彻底放开全窗口重搜
+                        # 连续 2 帧以内的瞬时特效遮挡保留最近一次已知卡片局部 ROI，连续 3 轮以上未命中才放开全窗口重搜
                         tracked_card_region = (
                             dict(last_known_card_region)
-                            if (not_found_streak == 1 and last_known_card_region is not None)
+                            if (not_found_streak <= 2 and last_known_card_region is not None)
                             else None
                         )
                         last_round_diag = {
@@ -1408,6 +1540,18 @@ class MapMechanicRollerSession:
                             message=f"暂未检测到卡片（第 {not_found_streak}/{self.max_not_found_rounds} 次）",
                         )
                         if not_found_streak >= self.max_not_found_rounds:
+                            snap_frame = fallback_full_frame if fallback_full_frame is not None else frame
+                            snap_offset = (0, 0) if fallback_full_frame is not None else roi_offset
+                            snap_path = self._save_failure_roi_snapshot(
+                                snap_frame,
+                                stop_code="card_lost",
+                                roi_offset=snap_offset,
+                                card_region=last_known_card_region,
+                                anchor=anchor,
+                                operations=self.operations,
+                            )
+                            if snap_path:
+                                last_round_diag["failureSnapshotPath"] = snap_path
                             stop_code, stop_reason = "card_lost", "目标卡片连续多轮未检测到，已自动停止"
                             break
                         slept_ok, s_code, s_msg = self._interruptible_sleep(0.18)
@@ -1431,7 +1575,10 @@ class MapMechanicRollerSession:
 
                     decision = decide_next_action(obs, self.preset)
 
-                    # 疑似缺失通货时，若当前走了窄尺度或局部 ROI，立刻回退全尺度（局部 ROI 时同步抓取全窗口）复核，杜绝跨通货尺寸差或 ROI 截断误报缺通货
+                    # 疑似缺失通货时，严禁单帧定生死：
+                    # 1) 当前帧全尺度+边缘抗光效复核 + 若为局部 ROI 立刻补全窗口复核；
+                    # 2) 进入停机临界轮（missing_currency_streak + 1 >= max_missing_currency_rounds）时，
+                    #    额外做 2 帧短间隔（~45ms）突发多帧复核（连同常规重试共 5 帧），任一帧命中即立刻恢复继续洗词！
                     if decision.get("stop") and decision.get("stopCode") == "missing_currency":
                         if locked_icon_size is not None:
                             rescanned_obs = self._rescan_tray_full_scale(
@@ -1474,6 +1621,58 @@ class MapMechanicRollerSession:
                                 if locked_icon_size is not None:
                                     locked_win_h = win_h
                                 decision = decide_next_action(obs, self.preset)
+                        if (
+                            decision.get("stop")
+                            and decision.get("stopCode") == "missing_currency"
+                            and missing_currency_streak + 1 >= self.max_missing_currency_rounds
+                        ):
+                            current_cursor = self.cursor_getter()
+                            if _is_cursor_near_card_or_tray(current_cursor, cr, bounds):
+                                park_x, park_y = compute_safe_park_point(cr, bounds)
+                                self._move_cursor_programmatically(park_x, park_y)
+                            burst_aborted = False
+                            for burst_i in range(2):
+                                burst_ok, b_code, b_msg = self._interruptible_sleep(0.045)
+                                if not burst_ok:
+                                    stop_code, stop_reason = b_code or "user_stopped", b_msg or "已停止"
+                                    burst_aborted = True
+                                    break
+                                if burst_i == 0 and last_known_card_region is not None:
+                                    b_frame, b_off, b_full_sz, _b_used = self._capture_tracked_or_full(
+                                        bounds, last_known_card_region, grabber=grabber
+                                    )
+                                else:
+                                    b_frame, b_off, b_full_sz = self._capture_window_frame(bounds, grabber=grabber), (0, 0), None
+                                b_obs = _call_analyze_frame(
+                                    b_frame,
+                                    anchor=anchor,
+                                    engine=engine,
+                                    include_title_ocr=False,
+                                    fast_skip_body_ocr=True,
+                                    roi_offset=b_off,
+                                    full_frame_size=b_full_sz,
+                                    hint_icon_size=None,
+                                )
+                                if not b_obs.get("found"):
+                                    continue
+                                b_dec = decide_next_action(b_obs, self.preset)
+                                if not (b_dec.get("stop") and b_dec.get("stopCode") == "missing_currency"):
+                                    frame = b_frame
+                                    roi_offset = b_off
+                                    full_frame_size = b_full_sz
+                                    used_tracking_roi = b_full_sz is not None
+                                    obs = b_obs
+                                    cr = obs["cardRegion"]
+                                    tracked_card_region = cr
+                                    last_known_card_region = dict(cr)
+                                    anchor = (cr["x"] + cr["width"] / 2.0, cr["y"] + cr["height"] / 2.0)
+                                    locked_icon_size = _extract_locked_icon_size(obs)
+                                    if locked_icon_size is not None:
+                                        locked_win_h = win_h
+                                    decision = b_dec
+                                    break
+                            if burst_aborted:
+                                break
 
                     last_observation = _compact_observation_for_event(obs)
                     compact_decision = _compact_decision_for_event(decision)
@@ -1531,6 +1730,17 @@ class MapMechanicRollerSession:
                                 break
                             continue
 
+                        snap_path = self._save_failure_roi_snapshot(
+                            frame,
+                            stop_code="missing_currency",
+                            roi_offset=roi_offset,
+                            card_region=obs.get("cardRegion"),
+                            tray_region=obs.get("trayRegion"),
+                            anchor=anchor,
+                            operations=self.operations,
+                        )
+                        if snap_path:
+                            last_round_diag["failureSnapshotPath"] = snap_path
                         self.emit(
                             "progress",
                             operations=self.operations,

@@ -2135,7 +2135,7 @@ try:
         frame_capturer=lambda rect, grabber=None: dummy_frame,
     )
     res_b = sess_b.run_roll()
-    assert res_b["stopCode"] == "missing_currency" and step_b["n"] == 3 and res_b["operations"] == 0, (res_b, step_b)
+    assert res_b["stopCode"] == "missing_currency" and step_b["n"] == 5 and res_b["operations"] == 0, (res_b, step_b)
 
     # 3.3 点击 wisdom 鉴定等待 >= 280ms 且 operations>=1 连续丢卡最后一次回退 anchor=None 全图定位找回卡片
     step_c = {"n": 0}
@@ -6051,4 +6051,199 @@ print(json.dumps({'ok': True, 'caps': state['caps'], 'full_rescans': cropped_cal
   const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 45000 })
   const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
   assert.equal(parsed.ok, true)
+})
+
+test('战斗光影特效抗干扰回归：亮漂移防分隔线腰斩、绿色/橙色光效通货边缘匹配、多帧突发复核与失败ROI限量留证', async () => {
+  const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-mech-snaps-'))
+  try {
+    const pyCheck = `
+import json, os, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, 'src/assets/scripts'))})
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+import map_mechanic_vision as v
+import map_mechanic_roller as r
+
+templates = v.load_currency_templates()
+icon_map = {k: art for k, _name, art in templates}
+
+def paste_rgba(canvas, rgba, x, y, size):
+    w = max(8, int(round(size * rgba.shape[1] / rgba.shape[0])))
+    scaled = cv2.resize(rgba, (w, size), interpolation=cv2.INTER_AREA)
+    alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+    roi = canvas[y:y+size, x:x+w].astype(np.float32)
+    canvas[y:y+size, x:x+w] = np.clip(scaled[:, :, :3].astype(np.float32) * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
+
+# 构造 4K 稀有双行 5 行词条卡（含守卫行下方金色分隔线 dy≈178）
+W, H = 3864, 2100
+bounds = {'left': -12, 'top': -12, 'right': 3852, 'bottom': 2088}
+bg = np.full((H, W, 3), (48, 72, 118), dtype=np.uint8)
+rx1, ry1, rcw, rhh, rbh = 2220, 640, 650, 106, 312
+rx2, rby1, rby2 = rx1 + rcw, ry1 + rhh, ry1 + rhh + rbh
+bg[ry1:rby1, rx1:rx2] = (18, 42, 68)
+cv2.rectangle(bg, (rx1, ry1), (rx2, ry1 + 6), (58, 168, 224), -1)
+cv2.rectangle(bg, (rx1, rby1 - 6), (rx2, rby1), (58, 168, 224), -1)
+cv2.rectangle(bg, (rx1 + 10, ry1 + 10), (rx1 + 68, rby1 - 10), (52, 155, 215), -1)
+cv2.rectangle(bg, (rx2 - 68, ry1 + 10), (rx2 - 10, rby1 - 10), (52, 155, 215), -1)
+bg[rby1:rby2, rx1:rx2] = (18, 18, 22)
+# 还原 PoE 稀有卡「由神圣动物守卫」下方的金色水平分隔线 (dy=178)
+cv2.rectangle(bg, (rx1 + 24, ry1 + 176), (rx2 - 24, ry1 + 181), (58, 128, 162), -1)
+font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 34)
+font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 28)
+pil = Image.fromarray(cv2.cvtColor(bg, cv2.COLOR_BGR2RGB))
+draw = ImageDraw.Draw(pil)
+draw.text((rx1 + 245, ry1 + 8), '野性 橡木', font=font_title, fill=(255, 255, 119))
+draw.text((rx1 + 250, ry1 + 52), '原始根须', font=font_title, fill=(255, 255, 119))
+draw.text((rx1 + 225, ry1 + 124), '由神圣动物守卫', font=font_body, fill=(136, 136, 255))
+for idx, ln in enumerate([
+    '额外生成 6 只稀有 3 阶神圣动物',
+    '遭遇战完成时释放的荒林鬼灵提高 78%',
+    '神圣动物受到 2997 个额外荒林鬼灵影响',
+    '神圣动物掉落的命能数量提高 105%',
+]):
+    draw.text((rx1 + 32, ry1 + 196 + idx * 52), ln, font=font_body, fill=(136, 136, 255))
+clean_frame = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+rcx = (rx1 + rx2) // 2
+for idx, (k, sz) in enumerate([('chaos', 70), ('scouring', 66)]):
+    ox = rcx - 88 + idx * 102
+    oy = rby2 + 20
+    cv2.rectangle(clean_frame, (ox - 10, oy - 10), (ox + 82, oy + 82), (14, 14, 16), -1)
+    paste_rgba(clean_frame, icon_map[k], ox, oy, sz)
+
+anchor_local = (rcx, ry1 + (rhh + rbh) // 2)
+class _StubOcr:
+    def __call__(self, img, **kw):
+        return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '神圣动物掉落的命能数量提高 105%', 0.99]], 0.0)
+stub_ocr = _StubOcr()
+
+# 1. 亮度 +15 / +30 漂移与通货区绿色/橙色大片技能光效均不得腰斩卡片或漏检混沌石
+for label, aug in [
+    ('add15', np.clip(clean_frame.astype(np.int16) + 15, 0, 255).astype(np.uint8)),
+    ('add30', np.clip(clean_frame.astype(np.int16) + 30, 0, 255).astype(np.uint8)),
+    ('tray_green_fx', cv2.addWeighted(clean_frame, 1.0, cv2.circle(np.zeros_like(clean_frame), (rcx, rby2 + 60), 140, (60, 220, 90), -1), 0.40, 0)),
+    ('tray_orange_fx', cv2.addWeighted(clean_frame, 1.0, cv2.circle(np.zeros_like(clean_frame), (rcx, rby2 + 60), 140, (40, 140, 245), -1), 0.40, 0)),
+    ('lower_green_fx', cv2.addWeighted(clean_frame, 1.0, cv2.circle(np.zeros_like(clean_frame), (rcx, ry1 + 290), 170, (70, 210, 90), -1), 0.25, 0)),
+]:
+    obs = v.analyze_mechanic_frame(aug, anchor=anchor_local, engine=stub_ocr, include_title_ocr=False, fast_skip_body_ocr=True)
+    assert obs['found'] is True and obs['rarity'] == 'rare', (label, obs)
+    assert 'chaos' in obs['currencyKeys'], (label, obs['currencyKeys'], obs['cardRegion'])
+    assert obs['cardRegion']['height'] >= 280, (label, obs['cardRegion'])
+
+# 2. 纯背景 + 大片绿/橙/白特效无卡负样本仍严格 0 误检
+neg_fx = np.full((H, W, 3), (48, 72, 118), dtype=np.uint8)
+cv2.circle(neg_fx, (rcx, ry1 + 220), 260, (65, 220, 95), -1)
+cv2.circle(neg_fx, (rcx + 300, ry1 + 320), 220, (45, 145, 245), -1)
+assert v.detect_watchable_mechanic_cards(neg_fx, max_cards=4) == []
+
+# 3. 突发多帧复核：前 2 帧通货被完全遮挡、第 3 帧恢复 -> 突发复核命中混沌石并正常点击，不误报 missing_currency
+occluded_tray = clean_frame.copy()
+occluded_tray[rby2 + 4:rby2 + 120, rx1:rx2] = (120, 235, 130)
+burst_calls = {'n': 0, 'clicked': 0}
+def _burst_capturer(rect, grabber=None):
+    burst_calls['n'] += 1
+    src = occluded_tray if burst_calls['n'] <= 2 else clean_frame
+    lx = max(0, int(rect['left']) - bounds['left'])
+    ly = max(0, int(rect['top']) - bounds['top'])
+    rw, rh = int(rect['width']), int(rect['height'])
+    return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+stop_ev = threading.Event()
+sess = r.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'chaos',
+            'autoIdentify': True,
+            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
+            'blacklist': [],
+        },
+        'maxOperations': 2,
+        'stopOnMouseMove': False,
+        'afterClickDelayMs': 80,
+        'maxMissingCurrencyRounds': 1,
+        'playSoundOnStop': False,
+        'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
+    },
+    stop_event=stop_ev,
+    engine=stub_ocr,
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda hold, settle: (burst_calls.__setitem__('clicked', burst_calls['clicked'] + 1), stop_ev.set()),
+    frame_capturer=_burst_capturer,
+)
+sess._interruptible_sleep = lambda _sec: (True, None, None)
+res = sess.run_roll()
+assert res['stopCode'] == 'user_stopped' and res['operations'] == 1, (res, burst_calls)
+
+# 4. 真实持续缺通货停机 -> 自动保存失败帧 ROI 截图并严格限量保留 <= 20 张
+snap_dir = ${JSON.stringify(snapDir)}
+for i in range(22):
+    p = Path(snap_dir) / f'20260101_0000{i:02d}_000_old_op0.jpg'
+    p.write_bytes(b'old')
+    os.utime(p, (1700000000 + i, 1700000000 + i))
+
+def _always_missing_capturer(rect, grabber=None):
+    lx = max(0, int(rect['left']) - bounds['left'])
+    ly = max(0, int(rect['top']) - bounds['top'])
+    rw, rh = int(rect['width']), int(rect['height'])
+    return np.ascontiguousarray(occluded_tray[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+sess2 = r.MapMechanicRollerSession(
+    {
+        'preset': {
+            'strategy': 'chaos',
+            'autoIdentify': True,
+            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
+            'blacklist': [],
+        },
+        'maxOperations': 2,
+        'stopOnMouseMove': False,
+        'afterClickDelayMs': 80,
+        'maxMissingCurrencyRounds': 1,
+        'playSoundOnStop': False,
+        'diagnosticDir': snap_dir,
+        'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
+    },
+    stop_event=threading.Event(),
+    engine=stub_ocr,
+    emit_fn=lambda ev, **kw: None,
+    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+    poe2_checker=lambda: (False, ''),
+    cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda hold, settle: None,
+    frame_capturer=_always_missing_capturer,
+)
+sess2._interruptible_sleep = lambda _sec: (True, None, None)
+res2 = sess2.run_roll()
+assert res2['stopCode'] == 'missing_currency', res2
+snap_path = (res2.get('diagnostic') or {}).get('failureSnapshotPath')
+assert snap_path and Path(snap_path).is_file(), res2.get('diagnostic')
+saved_img = cv2.imread(snap_path)
+assert saved_img is not None and saved_img.shape[0] <= 960 and saved_img.shape[1] <= 1280, saved_img.shape
+jpgs = list(Path(snap_dir).glob('*.jpg'))
+assert len(jpgs) <= 20, len(jpgs)
+
+print(json.dumps({'ok': True, 'snap': os.path.basename(snap_path), 'kept': len(jpgs)}))
+`
+    const out = execFileSync(PYTHON_EXE, ['-c', pyCheck], { encoding: 'utf8', timeout: 45000 })
+    const parsed = JSON.parse(out.trim().split(/\r?\n/).at(-1))
+    assert.equal(parsed.ok, true)
+    assert.ok(parsed.kept <= 20)
+
+    // 5. MapMechanicRollerManager 将 diagnosticDir 注入 Python roll config
+    const diagLogPath = path.join(snapDir, 'mechanic-roller-diagnostics.jsonl')
+    const mgr = new MapMechanicRollerManager({
+      python: { detectPythonPath: () => 'python' },
+      diagnosticLogPath: diagLogPath
+    })
+    const cfg = createDefaultMechanicRollerConfig('cn')
+    const pyCfg = mgr._buildPythonConfig({ config: cfg, preset: cfg.presets[0] })
+    assert.equal(pyCfg.diagnosticDir, path.join(snapDir, 'mechanic-roller-failures'))
+  } finally {
+    fs.rmSync(snapDir, { recursive: true, force: true })
+  }
 })

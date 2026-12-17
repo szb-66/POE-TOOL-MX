@@ -730,6 +730,9 @@ export class MapMechanicRollerManager {
       ? { x: Math.round(Number(payload.anchor.x)), y: Math.round(Number(payload.anchor.y)) }
       : null
     const cardRegion = isPlainObject(payload.cardRegion) ? payload.cardRegion : null
+    const diagnosticDir = this.diagnosticLogPath
+      ? path.join(path.dirname(this.diagnosticLogPath), 'mechanic-roller-failures')
+      : ''
     return {
       preset,
       maxOperations: normalized.maxOperations,
@@ -740,6 +743,7 @@ export class MapMechanicRollerManager {
       maxMissingCurrencyRounds: normalized.maxMissingCurrencyRounds,
       maxStagnantRounds: normalized.maxStagnantRounds,
       playSoundOnStop: normalized.playSoundOnStop,
+      ...(diagnosticDir ? { diagnosticDir } : {}),
       ...(triggerSource ? { triggerSource } : {}),
       ...(anchor ? { anchor } : {}),
       ...(cardRegion ? { cardRegion } : {}),
