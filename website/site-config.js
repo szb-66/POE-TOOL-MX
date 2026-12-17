@@ -7,6 +7,7 @@ window.POETOOL_SITE_CONFIG = {
   cnbLatestYmlUrl: "/latest.yml",
   githubReleasesUrl: "https://github.com/szb-66/POE-TOOL-MX/releases/latest",
   githubRepoUrl: "https://github.com/szb-66/POE-TOOL-MX",
+  bilibiliUrl: "https://space.bilibili.com/268636758",
   licenseUrl: "https://github.com/szb-66/POE-TOOL-MX/blob/master/LICENSE.md",
   icpRecord: {
     label: "闽ICP备2026048714号-1",

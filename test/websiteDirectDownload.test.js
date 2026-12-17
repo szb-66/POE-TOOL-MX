@@ -159,6 +159,25 @@ test('website 静态直链保底、发布页入口、时间线隔离与备案信
   assert.equal(releasePageLinks[0].attrs.rel, 'noopener noreferrer')
   assert.match(releasePageLinks[0].text, /CNB 镜像发布页/)
 
+  // B 站个人主页配置干净无追踪参数，且顶栏/移动端菜单与页脚入口安全属性完整
+  assert.equal(siteConfig.bilibiliUrl, 'https://space.bilibili.com/268636758')
+  const bilibiliLinks = extractAnchorsWithAttr(html, 'data-bilibili-link')
+  assert.equal(bilibiliLinks.length, 2)
+  for (const link of bilibiliLinks) {
+    assert.equal(link.attrs.href, 'https://space.bilibili.com/268636758')
+    assert.equal(link.attrs.target, '_blank')
+    assert.equal(link.attrs.rel, 'noopener noreferrer')
+    assert.equal(link.attrs.style, undefined)
+    assert.match(link.text, /B站主页/)
+  }
+
+  // 严格遵守生产级 CSP：禁止内联 style 属性与内联脚本文本
+  assert.equal(/\sstyle\s*=/i.test(html), false, 'index.html 不得包含内联 style 属性')
+  const inlineScripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(
+    (m) => !/\bsrc\s*=/i.test(m[1]) || m[2].trim().length > 0
+  )
+  assert.equal(inlineScripts.length, 0, 'index.html 不得包含内联脚本')
+
   // 时间线中的固定版本徽章不得带 data-config-version，防止追新误改历史更新日志
   const changelogSection = html.match(/<section[^>]*id="changelog"[\s\S]*?<\/section>/)?.[0] || ''
   assert.ok(changelogSection.length > 0, '应存在更新历程 section')
@@ -421,4 +440,57 @@ test('Nginx 配置收紧 CSP 为 connect-src self，并具备防 SSRF 白名单�
   assert.match(deployPs1, /\/var\/cache\/nginx\/poe_website_latest/)
   assert.match(deployPs1, /nginx-poetool-website\.conf/)
   assert.match(deployPs1, /nginx -t && systemctl reload nginx/)
+})
+
+test('B 站主页链接白名单校验与 [data-bilibili-link] 动态绑定安全有效', () => {
+  const utils = loadReleaseUtils()
+  const fallbackUrl = 'https://space.bilibili.com/268636758'
+
+  // 合法 B 站 HTTPS 链接放行
+  assert.equal(utils.isSafeBilibiliUrl('https://space.bilibili.com/268636758'), true)
+  assert.equal(utils.isSafeBilibiliUrl('https://space.bilibili.com/268636758/video'), true)
+  assert.equal(utils.isSafeBilibiliUrl('https://www.bilibili.com/video/BV1xx411c7mD'), true)
+
+  // 非法协议、外域、凭据、端口、路径穿越与空路径严格拦截
+  const invalidUrls = [
+    'http://space.bilibili.com/268636758',
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'https://evil.com/268636758',
+    'https://space.bilibili.com.evil.com/268636758',
+    'https://space.bilibili.com@evil.com/268636758',
+    'https://space.bilibili.com:8443/268636758',
+    'https://space.bilibili.com/',
+    'https://space.bilibili.com/../268636758',
+    'https://space.bilibili.com/268636758\n',
+    '',
+    null
+  ]
+  for (const url of invalidUrls) {
+    assert.equal(utils.isSafeBilibiliUrl(url), false, `应拒绝非法 B 站 URL: ${String(url)}`)
+  }
+
+  // 合法配置同步更新全部 [data-bilibili-link] 且不触碰 innerHTML
+  const navLink = createMockElement({ attrs: { href: fallbackUrl } })
+  const footerLink = createMockElement({ attrs: { href: fallbackUrl } })
+  const doc = {
+    querySelectorAll(selector) {
+      return selector === '[data-bilibili-link]' ? [navLink, footerLink] : []
+    }
+  }
+
+  const updated = utils.applyBilibiliLinks({ bilibiliUrl: 'https://space.bilibili.com/268636758/video' }, doc)
+  assert.equal(updated, true)
+  for (const el of [navLink, footerLink]) {
+    assert.equal(el.href, 'https://space.bilibili.com/268636758/video')
+    assert.equal(el.getAttribute('target'), '_blank')
+    assert.equal(el.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(el.innerHtmlTouched, false)
+  }
+
+  // 恶意配置静默拦截，保留既有安全 href
+  const rejected = utils.applyBilibiliLinks({ bilibiliUrl: 'javascript:alert(1)' }, doc)
+  assert.equal(rejected, false)
+  assert.equal(navLink.href, 'https://space.bilibili.com/268636758/video')
+  assert.equal(footerLink.href, 'https://space.bilibili.com/268636758/video')
 })

@@ -10,6 +10,7 @@
   const SAFE_INSTALLER_PATH_RE = /^PoE-CN-Helper-[0-9A-Za-z._-]+-setup\.exe$/;
   const SAFE_CNB_DOWNLOAD_PATH_RE =
     /^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/-\/releases\/download\/v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\/PoE-CN-Helper-[0-9A-Za-z._-]+-setup\.exe$/;
+  const SAFE_BILIBILI_HOSTS = new Set(["space.bilibili.com", "www.bilibili.com", "bilibili.com"]);
 
   function stripMatchingQuotes(raw) {
     const trimmed = String(raw || "").trim();
@@ -47,6 +48,38 @@
     } catch (_e) {
       return false;
     }
+  }
+
+  function isSafeBilibiliUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return false;
+    if (/[\r\n\u0000-\u001f]/.test(rawUrl)) return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || /\s/.test(trimmed) || trimmed.includes("..")) return false;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:") return false;
+      if (parsed.port || parsed.username || parsed.password) return false;
+      if (!SAFE_BILIBILI_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+      if (parsed.pathname.includes("..")) return false;
+      return parsed.pathname.length > 1;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function applyBilibiliLinks(siteConfig, doc) {
+    const cfg = siteConfig || {};
+    if (!doc || typeof cfg.bilibiliUrl !== "string") return false;
+    const candidate = cfg.bilibiliUrl.trim();
+    if (!isSafeBilibiliUrl(candidate)) return false;
+
+    const links = doc.querySelectorAll("[data-bilibili-link]");
+    links.forEach((el) => {
+      el.setAttribute("href", candidate);
+      el.setAttribute("target", "_blank");
+      el.setAttribute("rel", "noopener noreferrer");
+    });
+    return links.length > 0;
   }
 
   function resolveCnbDownloadBaseUrl(siteConfig) {
@@ -226,10 +259,12 @@
     LATEST_YML_TIMEOUT_MS,
     parseLatestYml,
     isSafeCnbDownloadUrl,
+    isSafeBilibiliUrl,
     buildCnbDownloadUrl,
     resolveStaticRelease,
     resolveLatestYmlRequestUrl,
     applyReleaseMetadata,
+    applyBilibiliLinks,
     syncLatestRelease
   });
 
@@ -272,6 +307,7 @@
     if (config.githubRepoUrl) {
       document.querySelectorAll("[data-github-repo-link]").forEach((el) => { el.href = config.githubRepoUrl; });
     }
+    applyBilibiliLinks(config, document);
     if (config.licenseUrl) {
       document.querySelectorAll("[data-license-link]").forEach((el) => { el.href = config.licenseUrl; });
     }
