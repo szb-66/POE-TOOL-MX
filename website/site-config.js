@@ -1,5 +1,5 @@
 window.POETOOL_SITE_CONFIG = {
-  version: "v2.4.2",
+  version: "v2.5.0",
   cnbReleasesUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases",
   githubReleasesUrl: "https://github.com/szb-66/POE-TOOL-MX/releases/latest",
   icpRecord: {
