@@ -24,6 +24,7 @@ export const WINDOW_TITLES = Object.freeze({
   BAG_STASH_OVERLAY: '流放助手 - 背包入库悬浮窗',
   DEBUG_OVERLAY: '流放助手 - 调试悬浮窗',
   SCREEN_PICKER: '流放助手 - 屏幕选取',
+  INVENTORY_GRID_PREVIEW_OVERLAY: '流放助手 - 背包网格预览悬浮窗',
   MAP_TRACKER_OVERLAY: '流放助手 - 地图追踪悬浮窗',
   CHAOS_RECIPE_OVERLAY: '流放助手 - 商城配方高亮悬浮窗',
   CHAOS_RECIPE_CONTROL_OVERLAY: '流放助手 - 仓库控制悬浮窗',

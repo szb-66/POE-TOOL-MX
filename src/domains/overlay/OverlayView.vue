@@ -265,7 +265,7 @@ function applyStructuredScriptEvent(line) {
     stopTermination.value = 'abnormal'
     recoveryCheckpoint.value = event.recovery || recoveryCheckpoint.value
     failureDetail.value = event.configurationIssueId ? {
-      failureCode: String(event.failureCode || ''),
+      failureCode: String(event.failureCode || event.code || ''),
       configurationIssueId: String(event.configurationIssueId || ''),
       currency: String(event.currency || ''),
       expected: String(event.expected || ''),
@@ -594,7 +594,7 @@ onMounted(async () => {
       recoveryCheckpoint.value = data.recovery || recoveryCheckpoint.value
       if (data.configurationIssueId) {
         failureDetail.value = {
-          failureCode: String(data.failureCode || ''),
+          failureCode: String(data.failureCode || data.errorCode || ''),
           configurationIssueId: String(data.configurationIssueId || ''),
           currency: String(data.currency || ''),
           expected: String(data.expected || ''),

@@ -928,7 +928,23 @@ def wait_for_parse_result(request_id=None):
 def get_slot_position(col, row):
     # 列优先遍历
     # col: 0-11, row: 0-4
-    # 计算实际像素坐标
+    # 存在原始 region 时按浮点比例直接插值每格中心，消除整数步长跨 12 列的累积漂移
+    cols = max(1, int(grid_config.get("cols", 12) or 12))
+    rows = max(1, int(grid_config.get("rows", 5) or 5))
+    region = grid_config.get("region")
+    if isinstance(region, dict):
+        try:
+            left = float(region["left"])
+            top = float(region["top"])
+            right = float(region["right"])
+            bottom = float(region["bottom"])
+            if right > left and bottom > top:
+                x = round(left + (col + 0.5) * (right - left) / cols)
+                y = round(top + (row + 0.5) * (bottom - top) / rows)
+                return int(x), int(y)
+        except (KeyError, TypeError, ValueError):
+            pass
+    # 无 region 的存量旧配置无缝回退原 startPos + col * slotSize 计算
     x = grid_config['startX'] + col * grid_config['offsetX']
     y = grid_config['startY'] + row * grid_config['offsetY']
     return int(x), int(y)
@@ -1058,16 +1074,23 @@ def completed_map_result(qualified=False):
 def failed_map_result(reason, code="MAP_PROCESSING_FAILED"):
     return {"status": "failed", "reason": reason, "code": code}
 
-def fail_map_runtime(reason, code="MAP_PROCESSING_FAILED"):
+def fail_map_runtime(reason, code="MAP_PROCESSING_FAILED", configuration_issue_id=None):
     global is_running, fatal_error_reason, current_recovery_checkpoint
     fatal_error_reason = reason
     is_running = False
     release_all_keys()
-    print("EVENT " + json.dumps({
-        "event": "crafting-runtime-stopped", "mode": "map",
-        "termination": "abnormal", "code": code, "reason": reason,
+    payload = {
+        "event": "crafting-runtime-stopped",
+        "mode": "map",
+        "termination": "abnormal",
+        "code": code,
+        "failureCode": code,
+        "reason": reason,
         "recovery": current_recovery_checkpoint
-    }, ensure_ascii=False), flush=True)
+    }
+    if configuration_issue_id:
+        payload["configurationIssueId"] = str(configuration_issue_id)
+    print("EVENT " + json.dumps(payload, ensure_ascii=False), flush=True)
     print(f"[停止] {reason}")
     play_error_sound()
     return False
@@ -1295,11 +1318,18 @@ def start_map_rolling():
                 print("[提示] 检测到传奇地图，跳过")
             else:
                 error_text = str(result.get("error") or "")
-                reason = error_text if error_text.startswith(f"当前{target_label}") else f"当前{target_label}解析失败：{error_text}"
-                fail_map_runtime(
-                    reason,
-                    result.get("errorCode") or "MAP_PARSE_FAILED"
-                )
+                error_code = str(result.get("errorCode") or "MAP_PARSE_FAILED")
+                is_localization_error = error_code.startswith("LOCALIZATION_")
+                if is_localization_error:
+                    reason = error_text if error_text.startswith(f"当前{target_label}") else f"当前{target_label}解析失败：{error_text}"
+                    fail_map_runtime(reason, error_code)
+                else:
+                    base_reason = error_text if error_text.startswith(f"当前{target_label}") else f"当前{target_label}解析失败：{error_text}"
+                    reason = f"{base_reason}（可能是背包网格位置偏移或格内放入了非{target_label}物品，请核对后重新定位背包网格）"
+                    try:
+                        fail_map_runtime(reason, error_code, configuration_issue_id="inventory.grid")
+                    except TypeError:
+                        fail_map_runtime(reason, error_code)
                 break
             if result.get("error"):
                 current_row += 1
@@ -1338,6 +1368,37 @@ def start_map_rolling():
             current_col += 1
                 
     if fatal_error_reason:
+        return False
+
+    if is_running and processed_count == 0:
+        empty_reason = (
+            f"未在背包中找到可处理的{target_label}，请确认已打开右侧原生 12×5 背包并放入待洗{target_label}；"
+            "若已放入仍未识别，可能是背包网格坐标已偏移，请重新定位背包网格"
+        )
+        fail_fn = globals().get("fail_map_runtime")
+        if callable(fail_fn):
+            try:
+                fail_fn(empty_reason, "MAP_NOT_FOUND_IN_INVENTORY", configuration_issue_id="inventory.grid")
+            except TypeError:
+                fail_fn(empty_reason, "MAP_NOT_FOUND_IN_INVENTORY")
+        else:
+            fatal_error_reason = empty_reason
+            is_running = False
+            release_all_keys()
+            print("EVENT " + json.dumps({
+                "event": "crafting-runtime-stopped",
+                "mode": "map",
+                "termination": "abnormal",
+                "code": "MAP_NOT_FOUND_IN_INVENTORY",
+                "failureCode": "MAP_NOT_FOUND_IN_INVENTORY",
+                "configurationIssueId": "inventory.grid",
+                "reason": empty_reason,
+                "recovery": current_recovery_checkpoint
+            }, ensure_ascii=False), flush=True)
+            print(f"[停止] {empty_reason}")
+            err_sound = globals().get("play_error_sound")
+            if callable(err_sound):
+                err_sound()
         return False
 
     print(f"[完成] {target_label}洗练结束，共处理 {processed_count} 张")

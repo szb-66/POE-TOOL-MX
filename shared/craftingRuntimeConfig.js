@@ -2,7 +2,7 @@ import {
   normalizeAutomationTiming,
   pythonAutomationTiming
 } from './operationDelay.js'
-import { normalizeEmptySlotThreshold } from './inventorySettings.js'
+import { normalizeEmptySlotThreshold, normalizeInventoryRegion } from './inventorySettings.js'
 import {
   buildCraftingCurrencyPreflight,
   buildMapCurrencyPreflight,
@@ -152,7 +152,10 @@ function normalizeBatchConfig(batchConfig, affixItemLevelRequirements) {
             slotSize: {
               w: Math.floor(Number(batchConfig.inventory?.slotSize?.w) || 0),
               h: Math.floor(Number(batchConfig.inventory?.slotSize?.h) || 0)
-            }
+            },
+            ...(normalizeInventoryRegion(batchConfig.inventory?.region)
+              ? { region: normalizeInventoryRegion(batchConfig.inventory.region) }
+              : {})
           }
         }
       : {
@@ -352,6 +355,7 @@ export function buildMapRollingRuntimeConfig(config = {}) {
   const safeCurrencyPositions = normalizeCurrencyPositions(currencyPositions)
 
   const grid = mapConfig.grid || {}
+  const inventoryRegion = normalizeInventoryRegion(inventory?.region)
   const finalGridConfig = {
     rows: grid.rows || 5,
     cols: grid.cols || 12,
@@ -359,6 +363,7 @@ export function buildMapRollingRuntimeConfig(config = {}) {
     startY: inventory?.startPos?.y || 0,
     offsetX: inventory?.slotSize?.w || 0,
     offsetY: inventory?.slotSize?.h || 0,
+    ...(inventoryRegion ? { region: inventoryRegion } : {}),
     emptySlotThreshold: normalizeEmptySlotThreshold(inventory?.emptySlotThreshold)
   }
 

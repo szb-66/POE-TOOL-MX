@@ -46,6 +46,12 @@
     .coordinate-picker__tip span {
       color: #d1d5db;
       font-size: 13px;
+      max-width: 560px;
+      line-height: 1.45;
+    }
+    .coordinate-picker__tip span.is-error {
+      color: #fde68a;
+      font-weight: 500;
     }
     .coordinate-picker__tip button {
       align-self: center;
@@ -72,6 +78,10 @@
       pointer-events: none;
       box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.2);
       z-index: 1;
+    }
+    .coordinate-picker__selection.is-invalid {
+      border-color: #f59e0b;
+      background-color: rgba(245, 158, 11, 0.14);
     }
   </style>
 </head>
@@ -100,7 +110,7 @@
       const PURPOSE_TITLES = {
         'puzzle-inventory': '框选完整的 6×10 碎片仓库',
         'puzzle-atlas': '框选完整的 3×3 海图区',
-        'bag-inventory': '框选完整的 12×5 背包',
+        'bag-inventory': '框选右侧原生 12×5（60 格）背包',
         'faustus-grid': '框选完整的 12×12 浮士德市集网格',
         'junfeng-grid': '框选完整的 12×11 君锋镇奖励网格'
       }
@@ -108,10 +118,13 @@
       const PURPOSE_HINTS = {
         'puzzle-inventory': '贴近仓库网格外边框，从左上角拖到右下角，包含全部 60 格',
         'puzzle-atlas': '贴近海图网格外边框，从左上角拖到右下角，包含完整九格',
-        'bag-inventory': '贴近背包网格外边框，从左上角拖到右下角，包含全部 60 格',
+        'bag-inventory': '仅框选右侧原生 12×5（60 格）背包外框，请勿包含国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选，按 Esc 取消',
         'faustus-grid': '贴近浮士德市集网格外边框，从左上角拖到右下角，包含全部 144 格，按 Esc 取消',
         'junfeng-grid': '贴近君锋镇奖励网格外边框，从左上角拖到右下角，包含全部 132 格，按 Esc 取消'
       }
+
+      const BAG_SLOT_ASPECT_MIN = 0.88
+      const BAG_SLOT_ASPECT_MAX = 1.12
 
       const pickerEl = document.getElementById('picker')
       const selectionEl = document.getElementById('selection')
@@ -149,10 +162,30 @@
         }
       }
 
+      function inspectBagGridAspect(region) {
+        if (context.purpose !== 'bag-inventory') return { valid: true, message: '', slotW: 0, slotH: 0, ratio: 1 }
+        const size = getPhysicalSize(region)
+        if (size.width <= 0 || size.height <= 0) return { valid: false, message: '', slotW: 0, slotH: 0, ratio: 0 }
+        const slotW = size.width / 12
+        const slotH = size.height / 5
+        const ratio = slotH > 0 ? slotW / slotH : 0
+        if (ratio < BAG_SLOT_ASPECT_MIN || ratio > BAG_SLOT_ASPECT_MAX) {
+          return {
+            valid: false,
+            slotW,
+            slotH,
+            ratio,
+            message: '单格宽高比例异常（当前约 ' + Math.round(slotW) + '×' + Math.round(slotH) + '，比例 ' + ratio.toFixed(2) + '），请仅框选右侧原生 12×5 背包，勿包含国服左侧额外小背包或上方装备栏'
+          }
+        }
+        return { valid: true, message: '', slotW, slotH, ratio }
+      }
+
       function isSelectionValid(region) {
         const size = getPhysicalSize(region)
         const min = context.minimumSize || { width: 20, height: 10 }
-        return size.width >= min.width && size.height >= min.height
+        if (size.width < min.width || size.height < min.height) return false
+        return inspectBagGridAspect(region).valid
       }
 
       function getDefaultHint() {
@@ -175,13 +208,17 @@
         const region = getNormalizedSelection()
         if (!region) {
           selectionEl.style.display = 'none'
+          selectionEl.classList.remove('is-invalid')
+          hintEl.classList.remove('is-error')
           hintEl.textContent = getDefaultHint()
           confirmBtn.disabled = true
           return
         }
         const size = getPhysicalSize(region)
-        const valid = isSelectionValid(region)
         const min = context.minimumSize || { width: 20, height: 10 }
+        const sizeEnough = size.width >= min.width && size.height >= min.height
+        const aspect = inspectBagGridAspect(region)
+        const valid = sizeEnough && aspect.valid
         const grid = context.grid || REGION_GRIDS[context.purpose] || null
 
         selectionEl.style.display = 'block'
@@ -189,14 +226,24 @@
         selectionEl.style.top = region.top + 'px'
         selectionEl.style.width = (region.right - region.left) + 'px'
         selectionEl.style.height = (region.bottom - region.top) + 'px'
+        const aspectInvalid = sizeEnough && !aspect.valid
+        selectionEl.classList.toggle('is-invalid', aspectInvalid)
+        hintEl.classList.toggle('is-error', aspectInvalid)
         if (grid) {
+          const lineColor = aspectInvalid ? 'rgba(245,158,11,.85)' : 'rgba(34,211,238,.8)'
           selectionEl.style.backgroundSize = (100 / grid.columns) + '% ' + (100 / grid.rows) + '%'
-          selectionEl.style.backgroundImage = 'linear-gradient(to right, rgba(34,211,238,.8) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,.8) 1px, transparent 1px)'
+          selectionEl.style.backgroundImage = 'linear-gradient(to right, ' + lineColor + ' 1px, transparent 1px), linear-gradient(to bottom, ' + lineColor + ' 1px, transparent 1px)'
         } else {
           selectionEl.style.backgroundSize = ''
           selectionEl.style.backgroundImage = ''
         }
-        hintEl.textContent = size.width + ' × ' + size.height + ' 物理像素' + (valid ? '，按 Enter 或点击确认' : '，最小 ' + min.width + ' × ' + min.height)
+        if (aspectInvalid) {
+          hintEl.textContent = aspect.message
+        } else if (context.purpose === 'bag-inventory' && valid) {
+          hintEl.textContent = size.width + ' × ' + size.height + ' 物理像素（单格约 ' + Math.round(aspect.slotW) + '×' + Math.round(aspect.slotH) + '），请确认青色网格线与原生 12×5 格子对齐，按 Enter 或点击确认'
+        } else {
+          hintEl.textContent = size.width + ' × ' + size.height + ' 物理像素' + (valid ? '，按 Enter 或点击确认' : '，最小 ' + min.width + ' × ' + min.height)
+        }
         confirmBtn.disabled = !valid || submitting
       }
 

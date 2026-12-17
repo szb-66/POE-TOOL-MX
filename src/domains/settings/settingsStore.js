@@ -19,7 +19,7 @@ import {
   normalizeFixedTiming,
   normalizeOperationDelay
 } from '../../../shared/operationDelay.js'
-import { normalizeEmptySlotThreshold } from '../../../shared/inventorySettings.js'
+import { normalizeEmptySlotThreshold, normalizeInventoryRegion } from '../../../shared/inventorySettings.js'
 import {
   CURRENCY_POSITION_KEYS,
   createDefaultInventorySettings,
@@ -160,13 +160,19 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function updateInventorySettings(settings) {
-    inventory.value = {
+    const nextRegion = settings && Object.prototype.hasOwnProperty.call(settings, 'region')
+      ? normalizeInventoryRegion(settings.region)
+      : normalizeInventoryRegion(inventory.value.region)
+    const next = {
       ...inventory.value,
       ...settings,
       emptySlotThreshold: normalizeEmptySlotThreshold(
         settings?.emptySlotThreshold ?? inventory.value.emptySlotThreshold
       )
     }
+    if (nextRegion) next.region = nextRegion
+    else delete next.region
+    inventory.value = next
     saveSettings()
     if ('emptySlotThreshold' in (settings || {})) {
       electronApi.bag.updateEmptySlotThreshold(inventory.value.emptySlotThreshold)?.catch(error => {
@@ -519,11 +525,15 @@ export const useSettingsStore = defineStore('settings', () => {
           currencyPositions.value = sanitizeCurrencyPositions(currencyPositions.value)
         }
         if (data.inventory) {
-          inventory.value = {
+          const loadedRegion = normalizeInventoryRegion(data.inventory.region)
+          const loadedInventory = {
             ...inventory.value,
             ...data.inventory,
             emptySlotThreshold: normalizeEmptySlotThreshold(data.inventory.emptySlotThreshold)
           }
+          if (loadedRegion) loadedInventory.region = loadedRegion
+          else delete loadedInventory.region
+          inventory.value = loadedInventory
         }
         if (data.itemPosition) {
           itemPosition.value = { ...data.itemPosition }

@@ -259,6 +259,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   pickScreenCoordinate: () => ipcRenderer.invoke('pick-screen-coordinate'),
   pickScreenRegion: (options) => ipcRenderer.invoke('screen-picker-region', options),
+  previewInventoryGrid: (options) => ipcRenderer.invoke('preview-inventory-grid', options),
+  closeInventoryGridPreview: () => ipcRenderer.invoke('close-inventory-grid-preview'),
   pickPuzzleInventoryRegion: () => ipcRenderer.invoke('puzzle-pick-inventory-region'),
   pickPuzzleAtlasRegion: () => ipcRenderer.invoke('puzzle-pick-atlas-region'),
   pickPuzzleInventoryTabPoint: (page) => ipcRenderer.invoke('puzzle-pick-inventory-tab-point', page),

@@ -10,6 +10,7 @@ import { createBagOverlayController } from './bagOverlay.js'
 import { createStoryOverlayController } from './storyOverlay.js'
 import { createScreenPickerController } from './screenPicker.js'
 import { createDebugOverlayController } from './debugOverlay.js'
+import { createInventoryGridPreviewController } from './inventoryGridPreviewOverlay.js'
 
 let windowActivation = null
 
@@ -65,6 +66,7 @@ const debugOverlay = createDebugOverlayController({
 })
 
 let screenPicker = null
+let inventoryGridPreview = null
 
 const mainWindowController = createMainWindowController({
   BrowserWindow,
@@ -74,11 +76,19 @@ const mainWindowController = createMainWindowController({
   saveWindowState,
   onMainWindowClosed: () => {
     screenPicker?.cancelCoordinatePicker()
+    inventoryGridPreview?.closeInventoryGridPreview()
     craftingOverlay.closeOverlayWindow()
     storyOverlay.closeStoryOverlayWindow()
     bagOverlay.closeBagStashOverlayWindow()
     debugOverlay.closeDebugWindow()
   }
+})
+
+inventoryGridPreview = createInventoryGridPreviewController({
+  BrowserWindow,
+  screen,
+  installExternalLinkPolicy,
+  getMainWindow: () => mainWindowController.getMainWindow()
 })
 
 screenPicker = createScreenPickerController({
@@ -149,3 +159,9 @@ export const {
   closeDebugWindow,
   getDebugWindow
 } = debugOverlay
+
+export const {
+  previewInventoryGrid,
+  closeInventoryGridPreview,
+  getInventoryGridPreviewWindow
+} = inventoryGridPreview

@@ -534,7 +534,7 @@ test('设置页通过框选换算首格中心坐标', () => {
     readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8'),
     readFileSync(new URL('../src/domains/settings/panels/AutomationSettingsPanel.vue', import.meta.url), 'utf8')
   ].join('\n')
-  assert.match(view, /deriveInventoryGridFromRegion/)
+  assert.match(view, /validateInventoryGridRegion|deriveInventoryGridFromRegion/)
 })
 })()
 

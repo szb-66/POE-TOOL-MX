@@ -631,6 +631,19 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
     if min(start_x, start_y, slot_w, slot_h) <= 0 or not selected_categories:
         return fail_item_runtime("自动扫包批量制作缺少有效的背包网格或目标类别", "BATCH_CONFIG_INVALID")
 
+    region = inventory.get("region") if isinstance(inventory.get("region"), dict) else None
+    region_box = None
+    if region is not None:
+        try:
+            r_left = float(region["left"])
+            r_top = float(region["top"])
+            r_right = float(region["right"])
+            r_bottom = float(region["bottom"])
+            if r_right > r_left and r_bottom > r_top:
+                region_box = (r_left, r_top, r_right, r_bottom)
+        except (KeyError, TypeError, ValueError):
+            region_box = None
+
     occupied = set()
     batch_auto_scan_total = 0
     for col in range(12):
@@ -639,8 +652,13 @@ def run_auto_scan_batch(affix_enabled, socket_enabled, eldritch_enabled):
                 return False
             if (col, row) in occupied:
                 continue
-            pos_x = start_x + col * slot_w
-            pos_y = start_y + row * slot_h
+            if region_box is not None:
+                r_left, r_top, r_right, r_bottom = region_box
+                pos_x = int(round(r_left + (col + 0.5) * (r_right - r_left) / 12.0))
+                pos_y = int(round(r_top + (row + 0.5) * (r_bottom - r_top) / 5.0))
+            else:
+                pos_x = start_x + col * slot_w
+                pos_y = start_y + row * slot_h
             item_position = {"x": pos_x, "y": pos_y}
             if not move_mouse(pos_x, pos_y):
                 if not is_running:

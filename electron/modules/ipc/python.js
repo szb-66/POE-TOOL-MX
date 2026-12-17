@@ -326,6 +326,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
       let stdoutLineBuffer = ''
       let runtimeError = ''
       let runtimeErrorCode = null
+      let runtimeFailureCode = ''
+      let runtimeConfigurationIssueId = ''
       let latestRecovery = null
       let latestMapStats = null
       let scriptTermination = null
@@ -471,6 +473,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
           scriptTermination = 'abnormal'
           latestRecovery = scriptEvent.recovery || latestRecovery
           runtimeErrorCode = scriptEvent.code || runtimeErrorCode
+          runtimeFailureCode = scriptEvent.failureCode || scriptEvent.code || runtimeFailureCode
+          runtimeConfigurationIssueId = scriptEvent.configurationIssueId || runtimeConfigurationIssueId
           runtimeError = scriptEvent.reason || (scriptEvent.event === 'stash-tab-selection-failed'
             ? '仓库页自动选择失败'
             : scriptEvent.event === 'currency-preflight-failed'
@@ -623,6 +627,8 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
             batchMode,
             termination,
             errorCode: termination === 'abnormal' ? runtimeErrorCode : null,
+            failureCode: termination === 'abnormal' ? (runtimeFailureCode || runtimeErrorCode || '') : '',
+            configurationIssueId: termination === 'abnormal' ? runtimeConfigurationIssueId : '',
             error: termination === 'abnormal' ? runtimeError : null,
             recovery: latestRecovery,
             ...currencyUsageLedger.snapshot(),

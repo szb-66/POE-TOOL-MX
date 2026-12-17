@@ -25,7 +25,9 @@
       v-else-if="issue.editorId === 'inventory.grid'"
       :inventory="settings.inventory"
       :loading="picking === issue.editorId"
+      :previewing="previewingInventoryGrid"
       @pick="pickInventoryGrid"
+      @preview="previewInventoryGrid"
     />
 
     <TemplateCaptureConfigurationField
@@ -226,7 +228,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
@@ -238,7 +240,7 @@ import { usePresetStore } from '@/stores/preset'
 import { useBatchCraftingStore } from '@/stores/batchCrafting'
 import { useMapTrackerStore } from '@/stores/mapTracker'
 import { CURRENCY_NAMES } from '@/utils/constants'
-import { deriveInventoryGridFromRegion } from '../../../shared/inventorySettings.js'
+import { validateInventoryGridRegion } from '../../../shared/inventorySettings.js'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
 import { HEIST_BASE_STATS, MAP_BASE_STATS, createDefaultHeistConfig, createDefaultMapConfig } from '@/utils/mapPresetMigration'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
@@ -268,6 +270,7 @@ const presets = usePresetStore()
 const batchCrafting = useBatchCraftingStore()
 const mapTracker = useMapTrackerStore()
 const picking = ref('')
+const previewingInventoryGrid = ref(false)
 const combatDraft = ref(JSON.parse(JSON.stringify(settings.combatAssist)))
 const combatResources = [
   { key: 'health', label: '生命药剂' },
@@ -357,6 +360,7 @@ async function pickInventoryGrid() {
   if (picking.value) return
   picking.value = props.issue.editorId
   try {
+    void electronApi.window.closeInventoryGridPreview?.()
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
       minimumSize: { width: 240, height: 100 },
@@ -364,17 +368,39 @@ async function pickInventoryGrid() {
     })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '框选背包网格失败')
-    const grid = deriveInventoryGridFromRegion(result.selectedRegion)
-    if (!grid) throw new Error('选区无法换算背包网格，请重新框选')
+    const validation = validateInventoryGridRegion(result.selectedRegion)
+    if (!validation.valid || !validation.grid) {
+      throw new Error(validation.error || '选区无法换算背包网格，请重新框选')
+    }
+    const { grid } = validation
     const response = await updateBagRuntimeConfig({
-      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize }
+      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region }
     })
     if (!response?.success) throw new Error(response?.error || '保存背包网格失败')
+    ElMessage.success(`已框选背包网格：首格 (${grid.startPos.x}, ${grid.startPos.y})，单格 ${grid.slotSize.w}×${grid.slotSize.h}`)
     configured()
   } catch (error) {
     ElMessage.error(error?.message || '框选背包网格失败')
   } finally {
     picking.value = ''
+  }
+}
+
+async function previewInventoryGrid() {
+  if (previewingInventoryGrid.value) return
+  previewingInventoryGrid.value = true
+  try {
+    const result = await electronApi.window.previewInventoryGrid({
+      inventory: settings.inventory,
+      durationMs: 2800
+    })
+    if (!result?.success) {
+      ElMessage.warning(result?.error || '无法预览背包网格，请先完成框选')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '预览背包网格失败')
+  } finally {
+    previewingInventoryGrid.value = false
   }
 }
 
@@ -541,6 +567,10 @@ watch(
 
 onMounted(() => {
   if (props.issue.editorId === 'shop.stash-tabs' && chaos.auth.authenticated && chaos.league) void loadShopTabs()
+})
+
+onUnmounted(() => {
+  void electronApi.window.closeInventoryGridPreview?.()
 })
 </script>
 

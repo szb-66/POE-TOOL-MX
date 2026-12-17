@@ -1,5 +1,5 @@
 import { normalizeAutomationTiming } from './operationDelay.js'
-import { INVENTORY_LAYOUT, normalizeEmptySlotThreshold } from './inventorySettings.js'
+import { INVENTORY_LAYOUT, normalizeEmptySlotThreshold, normalizeInventoryRegion } from './inventorySettings.js'
 
 export { INVENTORY_LAYOUT }
 
@@ -221,6 +221,9 @@ export function buildBagRuntimeConfig(bagSettings, settings) {
         w: finiteNumber(settings?.inventory?.slotSize?.w, 0),
         h: finiteNumber(settings?.inventory?.slotSize?.h, 0)
       },
+      ...(normalizeInventoryRegion(settings?.inventory?.region)
+        ? { region: normalizeInventoryRegion(settings.inventory.region) }
+        : {}),
       emptySlotThreshold: normalizeEmptySlotThreshold(settings?.inventory?.emptySlotThreshold),
       layout: bag.inventoryLayout
     }

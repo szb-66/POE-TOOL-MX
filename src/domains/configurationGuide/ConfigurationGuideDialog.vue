@@ -102,6 +102,7 @@ import {
   collectCraftingConfigurationIssues,
   collectMapConfigurationIssues,
   suspectedCurrencyIssue,
+  suspectedInventoryGridIssue,
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from './configurationIssues.js'
@@ -154,8 +155,16 @@ function collectOverlayConfiguration(moduleId) {
     })
   }
   const kind = presets.mapRollingKind
-  const preset = kind === 'chart' ? presets.currentChartPreset : presets.currentMapPreset
-  const stored = kind === 'chart' ? preset?.chart : preset?.map
+  const preset = kind === 'chart'
+    ? presets.currentChartPreset
+    : kind === 'heist'
+      ? presets.currentHeistPreset
+      : presets.currentMapPreset
+  const stored = kind === 'chart'
+    ? preset?.chart
+    : kind === 'heist'
+      ? preset?.heist
+      : preset?.map
   const mapConfig = stored
     ? getActiveMapRollingConfig(kind === 'chart' ? {} : stored, kind === 'chart' ? stored : null, kind)
     : null
@@ -168,23 +177,28 @@ function collectOverlayConfiguration(moduleId) {
 }
 
 function openOverlayCorrectionGuide(request = {}) {
+  const focusIssueId = String(request.focusIssueId || '')
+  const isCurrencyIssue = focusIssueId.startsWith('currency.')
+  const isInventoryGridIssue = focusIssueId === 'inventory.grid'
   if (![CONFIGURATION_MODULES.items, CONFIGURATION_MODULES.map].includes(request.moduleId) ||
       request.actionId !== CONFIGURATION_ACTIONS.start ||
-      !String(request.focusIssueId || '').startsWith('currency.')) return
+      (!isCurrencyIssue && !isInventoryGridIssue)) return
   if (store.visible || store.busy) {
     void electronApi.configurationGuide.returnToOverlay()
     return
   }
-  const currency = request.focusIssueId.slice('currency.'.length)
+  const forcedIssue = isInventoryGridIssue
+    ? suspectedInventoryGridIssue(request.moduleId, request.actionId)
+    : suspectedCurrencyIssue(request.moduleId, request.actionId, focusIssueId.slice('currency.'.length))
   store.open({
     moduleId: request.moduleId,
     actionId: request.actionId,
-    title: '重新定位制作通货',
+    title: isInventoryGridIssue ? '重新定位背包网格' : '重新定位制作通货',
     actionLabel: '返回浮窗',
     returnToSource: true,
     source: 'crafting-overlay',
-    focusIssueId: request.focusIssueId,
-    forcedIssues: [suspectedCurrencyIssue(request.moduleId, request.actionId, currency)],
+    focusIssueId,
+    forcedIssues: [forcedIssue],
     collect: () => collectOverlayConfiguration(request.moduleId),
     execute: () => electronApi.configurationGuide.returnToOverlay(),
     onCancel: () => electronApi.configurationGuide.returnToOverlay()

@@ -119,15 +119,27 @@ function currencyIssue(moduleId, actionId, currency, state = 'missing') {
   )
 }
 
-function inventoryGridIssue(moduleId, actionId, inventory) {
+function inventoryGridIssue(moduleId, actionId, inventory, state = 'missing') {
+  if (state === 'suspect') {
+    return issue(
+      moduleId,
+      actionId,
+      'inventory.grid',
+      'region',
+      '背包网格',
+      '疑似背包网格位置偏移或未对齐：请仅框选右侧原生 12×5（60 格）背包外框，不要包含国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选',
+      'inventory.grid',
+      'suspect'
+    )
+  }
   const startMissing = !isConfiguredPoint(inventory?.startPos)
   const slotMissing = !Number.isFinite(Number(inventory?.slotSize?.w)) || Number(inventory.slotSize.w) <= 0 ||
     !Number.isFinite(Number(inventory?.slotSize?.h)) || Number(inventory.slotSize.h) <= 0
   const message = startMissing && slotMissing
-    ? '背包首格坐标未配置，背包单格宽高未配置；请打开游戏背包后一键框选完整的 12×5 背包区域'
+    ? '背包首格坐标未配置，背包单格宽高未配置；请打开游戏背包后仅框选右侧原生 12×5（60 格）背包外框，勿包含国服左侧额外小背包'
     : startMissing
-      ? '背包首格坐标未配置，请重新框选游戏中的 12×5 背包区域'
-      : '背包单格宽高未配置，请重新框选游戏中的 12×5 背包区域'
+      ? '背包首格坐标未配置，请仅框选右侧原生 12×5（60 格）背包外框，勿包含国服左侧额外小背包'
+      : '背包单格宽高未配置，请仅框选右侧原生 12×5（60 格）背包外框，勿包含国服左侧额外小背包'
   return issue(moduleId, actionId, 'inventory.grid', 'region', '背包网格', message, 'inventory.grid')
 }
 
@@ -422,4 +434,8 @@ export function collectConfigurationIssues(moduleId, actionId, context = {}) {
 
 export function suspectedCurrencyIssue(moduleId, actionId, currency) {
   return currencyIssue(moduleId, actionId, currency, 'suspect')
+}
+
+export function suspectedInventoryGridIssue(moduleId, actionId) {
+  return inventoryGridIssue(moduleId, actionId, null, 'suspect')
 }

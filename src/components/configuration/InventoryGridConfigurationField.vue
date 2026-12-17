@@ -1,9 +1,23 @@
 <template>
   <div class="inventory-grid-configuration-field">
-    <el-button type="primary" :loading="loading" :disabled="disabled" @click="$emit('pick')">
-      {{ configured ? '重新框选背包网格' : '框选背包网格' }}
-    </el-button>
-    <span class="summary" :class="{ 'summary--empty': !configured }">{{ summary }}</span>
+    <div class="inventory-grid-configuration-field__controls">
+      <el-button type="primary" :loading="loading" :disabled="disabled" @click="$emit('pick')">
+        {{ configured ? '重新框选背包网格' : '框选背包网格' }}
+      </el-button>
+      <el-button
+        v-if="configured"
+        plain
+        :loading="previewing"
+        :disabled="disabled || loading"
+        @click="$emit('preview')"
+      >
+        预览网格
+      </el-button>
+      <span class="summary" :class="{ 'summary--empty': !configured }">{{ summary }}</span>
+    </div>
+    <p class="inventory-grid-configuration-field__hint">
+      仅框选右侧原生 12×5（60 格）背包外框，请勿框入国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选。
+    </p>
   </div>
 </template>
 
@@ -13,10 +27,11 @@ import { computed } from 'vue'
 const props = defineProps({
   inventory: { type: Object, default: () => ({}) },
   loading: { type: Boolean, default: false },
+  previewing: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false }
 })
 
-defineEmits(['pick'])
+defineEmits(['pick', 'preview'])
 
 const configured = computed(() => (
   (Number(props.inventory?.startPos?.x) !== 0 || Number(props.inventory?.startPos?.y) !== 0) &&
@@ -31,9 +46,23 @@ const summary = computed(() => configured.value
 <style scoped lang="less">
 .inventory-grid-configuration-field {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.inventory-grid-configuration-field__controls {
+  display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
+}
+
+.inventory-grid-configuration-field__hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .summary {

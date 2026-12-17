@@ -681,6 +681,8 @@ const mockApi = {
     onDevToolsVisibilityChanged: () => () => { },
     pickScreenCoordinate: () => Promise.resolve({ canceled: true }),
     pickScreenRegion: () => Promise.resolve({ canceled: true }),
+    previewInventoryGrid: () => Promise.resolve({ success: false, error: '当前环境不支持网格预览' }),
+    closeInventoryGridPreview: () => Promise.resolve({ success: true }),
     moveOverlay: () => { },
   },
   puzzle: {
@@ -1145,6 +1147,8 @@ export const electronApi = isElectron ? {
     onDevToolsVisibilityChanged: (callback) => window.electronAPI.onDevToolsVisibilityChanged?.(callback) || (() => {}),
     pickScreenCoordinate: () => window.electronAPI.pickScreenCoordinate?.(),
     pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(options),
+    previewInventoryGrid: (options) => window.electronAPI.previewInventoryGrid?.(options),
+    closeInventoryGridPreview: () => window.electronAPI.closeInventoryGridPreview?.(),
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag))
   },
   puzzle: {

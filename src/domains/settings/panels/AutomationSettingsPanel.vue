@@ -8,12 +8,12 @@
       <el-card class="section-card">
         <el-form :model="settingsStore.inventory" label-width="120px" label-position="left">
           <el-row class="app-grid" :gutter="16">
-            <el-col :span="12">
+            <el-col :span="24">
               <el-form-item class="spaced-field">
                 <template #label>
                   <span class="label-with-help">
                     背包网格
-                    <el-tooltip content="框选游戏中完整的 12×5 原生背包网格，自动换算首格中心与单格宽高" placement="top">
+                    <el-tooltip content="仅框选右侧原生 12×5（60 格）背包外框，请勿包含国服左侧额外小背包或上方装备栏；自动换算首格中心、单格宽高与精确区域" placement="top">
                       <el-icon class="help-icon" tabindex="0" aria-label="背包网格说明"><QuestionFilled /></el-icon>
                     </el-tooltip>
                   </span>
@@ -21,7 +21,9 @@
                 <InventoryGridConfigurationField
                   :inventory="settingsStore.inventory"
                   :loading="bagGridPicking"
+                  :previewing="bagGridPreviewing"
                   @pick="handlePickBagGrid"
+                  @preview="handlePreviewBagGrid"
                 />
               </el-form-item>
             </el-col>
@@ -185,20 +187,21 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { onUnmounted, ref } from 'vue'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import InventoryGridConfigurationField from '@/components/configuration/InventoryGridConfigurationField.vue'
 import { useSettingsStore } from '../settingsStore'
 import { CURRENCY_NAMES } from '../../../utils/constants'
 import { FIXED_TIMING } from '../../../../shared/operationDelay.js'
-import { EMPTY_SLOT_THRESHOLD, deriveInventoryGridFromRegion } from '../../../../shared/inventorySettings.js'
+import { EMPTY_SLOT_THRESHOLD, validateInventoryGridRegion } from '../../../../shared/inventorySettings.js'
 import { electronApi } from '@/api/electron'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
 
 const settingsStore = useSettingsStore()
 const coordinatePickingTarget = ref('')
 const bagGridPicking = ref(false)
+const bagGridPreviewing = ref(false)
 
 const TIMING_FIELD_LABELS = {
   modifierSettleMs: '组合键稳定',
@@ -295,6 +298,7 @@ async function handlePickBagGrid() {
   if (bagGridPicking.value) return
   bagGridPicking.value = true
   try {
+    void electronApi.window.closeInventoryGridPreview?.()
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
       minimumSize: { width: 240, height: 100 },
@@ -302,15 +306,17 @@ async function handlePickBagGrid() {
     })
     if (!result || result.canceled) return
     if (result.success === false) throw new Error(result.error?.message || '框选背包网格失败')
-    const grid = deriveInventoryGridFromRegion(result.selectedRegion)
-    if (!grid) {
-      ElMessage.error('选区无法换算背包网格，请重新框选')
+    const validation = validateInventoryGridRegion(result.selectedRegion)
+    if (!validation.valid || !validation.grid) {
+      ElMessage.error(validation.error || '选区无法换算背包网格，请重新框选')
       return
     }
+    const { grid } = validation
     const candidate = {
       ...settingsStore.inventory,
       startPos: { ...grid.startPos },
-      slotSize: { ...grid.slotSize }
+      slotSize: { ...grid.slotSize },
+      region: { ...grid.region }
     }
     const commitResult = await updateBagRuntimeConfig({ inventory: candidate })
     if (!commitResult.success) {
@@ -324,6 +330,28 @@ async function handlePickBagGrid() {
     bagGridPicking.value = false
   }
 }
+
+async function handlePreviewBagGrid() {
+  if (bagGridPreviewing.value) return
+  bagGridPreviewing.value = true
+  try {
+    const result = await electronApi.window.previewInventoryGrid({
+      inventory: settingsStore.inventory,
+      durationMs: 2800
+    })
+    if (!result?.success) {
+      ElMessage.warning(result?.error || '无法预览背包网格，请先完成框选')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '预览背包网格失败')
+  } finally {
+    bagGridPreviewing.value = false
+  }
+}
+
+onUnmounted(() => {
+  void electronApi.window.closeInventoryGridPreview?.()
+})
 
 async function handleOperationDelayChange(value) {
   const result = await settingsStore.updateOperationDelay(value)

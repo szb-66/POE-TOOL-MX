@@ -60,7 +60,9 @@ const DEFAULT_ISSUE_BY_FAILURE = Object.freeze({
   FINAL_VERIFICATION_FAILED: 'puzzle.atlas-region',
   REGION_GEOMETRY_CHANGED: 'puzzle.inventory-region',
   REGION_INVALID: 'puzzle.inventory-region',
-  TEMPLATE_MATCH_FAILED: 'template.inventory-title'
+  TEMPLATE_MATCH_FAILED: 'template.inventory-title',
+  MAP_PARSE_FAILED: 'inventory.grid',
+  MAP_NOT_FOUND_IN_INVENTORY: 'inventory.grid'
 })
 
 const ACTIONS_BY_MODULE = Object.freeze({
@@ -78,7 +80,7 @@ const ACTIONS_BY_MODULE = Object.freeze({
 function issueBelongsToAction(moduleId, actionId, issueId) {
   if (!ACTIONS_BY_MODULE[moduleId]?.has(actionId)) return false
   if (moduleId === 'items') {
-    return issueId === 'item.position' || issueId.startsWith('currency.') || issueId.startsWith('preset.items') || issueId === 'stash-tab.currency'
+    return issueId === 'item.position' || issueId === 'inventory.grid' || issueId.startsWith('currency.') || issueId.startsWith('preset.items') || issueId === 'stash-tab.currency'
   }
   if (moduleId === 'map') {
     return issueId === 'inventory.grid' || issueId.startsWith('currency.') || issueId === 'preset.map' || issueId === 'stash-tab.currency'
