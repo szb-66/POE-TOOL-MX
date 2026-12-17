@@ -835,3 +835,148 @@ export function groupRecommendations(cards = []) {
   })
   return result
 }
+
+const FINDING_CATEGORY_GROUP_MAP = Object.freeze({
+  defense: 'defense',
+  resource: 'defense',
+  offense: 'offense',
+  gems: 'offense',
+  attributes: 'equipment',
+  gear: 'equipment',
+  flask: 'equipment'
+})
+
+export function resolveFindingGroup(finding) {
+  if (finding?.group === 'defense' || finding?.group === 'offense' || finding?.group === 'equipment') {
+    return finding.group
+  }
+  return FINDING_CATEGORY_GROUP_MAP[finding?.category] || 'defense'
+}
+
+export function partitionDiagnosticsByGroup(findings = []) {
+  const groups = { defense: [], offense: [], equipment: [] }
+  for (const item of Array.isArray(findings) ? findings : []) {
+    if (!item) continue
+    const g = resolveFindingGroup(item)
+    groups[g].push(item)
+  }
+  return groups
+}
+
+function resolveUpgradeDisplayMeta(card) {
+  const cat = card?.category
+  if (cat === 'trade') {
+    const slotText = card.slotName ? slotLabel(card.slotName) : '装备'
+    return {
+      group: 'equipment',
+      categoryLabel: `装备 · ${slotText}市集换装`,
+      costLabel: [card.priceText, card.instantBuyout ? '一口价' : ''].filter(Boolean).join(' · ')
+    }
+  }
+  if (cat === 'anoint') {
+    return {
+      group: 'offense',
+      categoryLabel: '输出 · 项链涂油',
+      costLabel: card.oilCostLabel || ''
+    }
+  }
+  if (cat === 'gem') {
+    return {
+      group: 'offense',
+      categoryLabel: card.isMainGroup === false ? '输出 · 辅助技能组宝石' : '输出 · 主技能宝石',
+      costLabel: card.subType === 'replaceSupport' ? '辅助替换' : '确定性升级'
+    }
+  }
+  if (cat === 'passive') {
+    const subMap = {
+      mastery: '0 点专精切换',
+      branchSwap: `退 ${card.pointsFreed || 2} 点重组`,
+      swap: '1 换 1 改点',
+      multiNext: `需 ${card.pointCost || 2} 点`,
+      next: '升级加点'
+    }
+    return {
+      group: (Number(card?.delta?.ehpPct) || 0) > (Number(card?.delta?.dpsPct) || 0) * 1.5 ? 'defense' : 'offense',
+      categoryLabel: '输出 · 天赋树优化',
+      costLabel: subMap[card.subType] || ''
+    }
+  }
+  if (cat === 'reference') {
+    return {
+      group: 'equipment',
+      categoryLabel: '装备 · 参考 PoB 抄作业',
+      costLabel: '参考对比'
+    }
+  }
+  return {
+    group: 'offense',
+    categoryLabel: '综合优化',
+    costLabel: ''
+  }
+}
+
+/**
+ * Build the prioritized Top N (default 3) actionable recommendations for the hero view:
+ * 1. Critical diagnostic redlines always come first.
+ * 2. Remaining slots are filled with highest-impact deduplicated PoB-verified upgrades.
+ */
+export function buildTopPriorityActions(report, maxCount = 3) {
+  if (!report || maxCount <= 0) return []
+  const items = []
+  const findings = Array.isArray(report.diagnostics?.findings) ? report.diagnostics.findings : []
+  const criticals = findings.filter(f => f && f.severity === 'critical')
+
+  for (let i = 0; i < criticals.length && items.length < maxCount; i++) {
+    const f = criticals[i]
+    const group = resolveFindingGroup(f)
+    const groupZh = group === 'defense' ? '防御' : (group === 'offense' ? '输出' : '装备')
+    items.push({
+      kind: 'finding',
+      id: `critical:${i}:${f.title}`,
+      rank: '!',
+      critical: true,
+      selectable: false,
+      group,
+      categoryLabel: `${groupZh} · 严重红线`,
+      costLabel: '第一优先级',
+      title: f.title,
+      desc: f.detail || f.suggestion || '',
+      suggestion: f.suggestion || '',
+      actionType: f.actionType || 'openGroup',
+      actionTargetGroup: group,
+      finding: f
+    })
+  }
+
+  if (items.length < maxCount) {
+    const level = report.snapshot?.summary?.level
+    const filteredOverview = filterPassiveCardsForLevel(report.overview || [], level)
+    const grouped = groupRecommendations(filteredOverview)
+    for (const grp of grouped) {
+      if (items.length >= maxCount) break
+      const card = grp?.primary
+      if (!card || card.passed === false) continue
+      const meta = resolveUpgradeDisplayMeta(card)
+      const rankNum = String(items.length + 1).padStart(2, '0')
+      items.push({
+        kind: 'upgrade',
+        id: card.id,
+        rank: rankNum,
+        critical: false,
+        selectable: Boolean(card.patch),
+        group: meta.group,
+        groupKey: grp.groupKey,
+        alternativesCount: grp.alternatives?.length || 0,
+        categoryLabel: meta.categoryLabel,
+        costLabel: meta.costLabel,
+        title: card.title,
+        desc: card.subtitle || (Array.isArray(card.mods) ? card.mods.slice(0, 3).join(' · ') : ''),
+        dpsPct: Number(card.delta?.dpsPct) || 0,
+        ehpPct: Number(card.delta?.ehpPct) || 0,
+        card
+      })
+    }
+  }
+
+  return items
+}

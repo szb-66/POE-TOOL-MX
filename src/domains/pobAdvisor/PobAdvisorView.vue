@@ -4,7 +4,7 @@
       <h2>{{ store.statusError ? 'PoB 引擎状态检测受限' : '尚未检测到本地 Path of Building（Portable）' }}</h2>
       <p v-if="store.statusError">{{ store.statusError }}</p>
       <p v-else>
-        为确保伤害（DPS）、有效生命（EHP）、抗性、属性与触发档位 100% 与 PoB 引擎一致，构筑提升推荐会在后台静默调用本地 PoB 计算引擎（无需手动启动 PoB 窗口），不做近似估算。
+        为确保伤害（DPS）、有效生命（EHP）、抗性、属性与触发档位 100% 与 PoB 引擎一致，构筑诊断会在后台静默调用本地 PoB 计算引擎（无需手动启动 PoB 窗口），不做近似估算。
       </p>
       <div class="onboarding-actions">
         <el-button v-if="!store.statusError" type="primary" @click="$emit('go-install-pob')">前往「角色导出与启动」一键安装 / 关联 PoB</el-button>
@@ -139,17 +139,22 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .advisor-container {
-  padding-bottom: 24px;
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+  padding-bottom: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 .compute-status-bar {
   position: sticky;
   top: 8px;
   z-index: 20;
-  margin-top: 12px;
   padding: 12px 16px;
   border-radius: 10px;
   border: 1px solid var(--el-color-primary-light-5);
-  background: var(--bg-primary);
+  background: var(--surface-1, var(--bg-primary));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
   display: flex;
   flex-direction: column;
@@ -194,7 +199,7 @@ onBeforeUnmount(() => {
   padding: 26px 24px;
   border: 1px solid var(--border-base);
   border-radius: 10px;
-  background: var(--bg-primary);
+  background: var(--surface-1, var(--bg-primary));
   h2 { margin: 0 0 8px; font-size: 17px; }
   p { margin: 0 0 16px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
 }

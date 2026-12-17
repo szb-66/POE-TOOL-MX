@@ -88,6 +88,11 @@ export function buildFactContextSummary(session) {
       life: Math.round(m.life || 0),
       energyShield: Math.round(m.energyShield || 0),
       resists: `${Math.round(m.fireRes || 0)}/${Math.round(m.coldRes || 0)}/${Math.round(m.lightningRes || 0)}/混沌${Math.round(m.chaosRes || 0)}`,
+      exemptResists: [
+        ...(session.diagnostics?.resistanceProfile?.exemptElementalKeys || []),
+        ...(session.diagnostics?.resistanceProfile?.exemptChaos ? ['chaos'] : [])
+      ],
+      specialDefenseMechanics: (session.diagnostics?.resistanceProfile?.mechanics || []).map(item => `${item.name}（${item.detail}）`),
       suppression: Math.round(m.spellSuppressionChance || 0),
       hitChance: Number((m.hitChance || 0).toFixed(1)),
       physMaxHit: Math.round(m.physMaxHit || 0),
@@ -117,6 +122,12 @@ export function buildAiSystemPrompt(facts = {}) {
     '3. 如果用户追问的问题超出了当前 PoB 验算数据范围（如跨体系转型），请明确区分“PoB 已验算结论”与“通用机制思路”。',
     '4. 属性判定原则：力量/敏捷/智慧只要满足装备与技能石需求（当前值 >= 需求值）即为达标，“属性余量紧张”或刚好踩线不算构筑短板或缺陷，严禁将其列为优化短板或要求专门补属性；仅当属性确实低于需求值导致装备或宝石失效时才视为问题。'
   ]
+
+  if (Array.isArray(facts?.metrics?.exemptResists) && facts.metrics.exemptResists.length > 0) {
+    rules.push(
+      `4b. 特殊抗性机制豁免：当前构筑已触发特殊防御机制（${(facts.metrics.specialDefenseMechanics || []).join('；')}），已豁免抗性：${facts.metrics.exemptResists.join('、')}。严禁将这些已豁免抗性（即使为负值）误判为构筑红线或建议补满它们。`
+    )
+  }
 
   if (facts?.character?.isMaxLevel) {
     rules.push(

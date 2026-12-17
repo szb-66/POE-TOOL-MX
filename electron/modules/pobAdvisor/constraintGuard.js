@@ -1,4 +1,5 @@
 import { ADVISOR_OBJECTIVES, normalizeObjective } from '../../../shared/pobAdvisor.js'
+import { resolveResistanceGuardContext } from './resistanceMechanics.js'
 
 export const SYNERGY_SCORE_THRESHOLD = 5.0
 export const SYNERGY_MECHANIC_PENALTY = 3.0
@@ -190,13 +191,15 @@ export function evaluateConstraints({
     }
   }
 
-  // 3. Elemental resistance cap guard (do not break already-capped resists)
+  // 3. Elemental resistance cap guard (skip resistances exempted by damage-taken shift / Doryani / Veil of the Night)
+  const resGuard = resolveResistanceGuardContext(before, after, options)
   const resChecks = [
-    ['火抗', before.fireRes, before.fireResMax || 75, after.fireRes, after.fireResMax || 75],
-    ['冰抗', before.coldRes, before.coldResMax || 75, after.coldRes, after.coldResMax || 75],
-    ['闪抗', before.lightningRes, before.lightningResMax || 75, after.lightningRes, after.lightningResMax || 75]
+    ['火抗', before.fireRes, before.fireResMax || 75, after.fireRes, after.fireResMax || 75, resGuard.exemptFire],
+    ['冰抗', before.coldRes, before.coldResMax || 75, after.coldRes, after.coldResMax || 75, resGuard.exemptCold],
+    ['闪抗', before.lightningRes, before.lightningResMax || 75, after.lightningRes, after.lightningResMax || 75, resGuard.exemptLightning]
   ]
-  for (const [label, bVal, bMax, aVal, aMax] of resChecks) {
+  for (const [label, bVal, bMax, aVal, aMax, exempt] of resChecks) {
+    if (exempt) continue
     if (bVal >= bMax - 0.5 && aVal < aMax - 0.5) {
       violations.push({
         code: 'RES_UNCAP',
@@ -209,9 +212,12 @@ export function evaluateConstraints({
       })
     }
   }
+  if (resGuard.doryaniPrototype && Number(after.lightningRes) > Number(before.lightningRes) + 15) {
+    warnings.push(`多里亚尼原型生效中：该方案使闪电抗性上升 ${Math.round(after.lightningRes - before.lightningRes)}%，可能削弱附近敌人降电抗收益`)
+  }
 
-  // 4. Chaos resistance guard (for non-CI builds)
-  if (!after.chaosInoculation && !before.chaosInoculation) {
+  // 4. Chaos resistance guard (skip CI / Tainted Pact / locked-zero / full-conversion exempted builds)
+  if (!resGuard.exemptChaos && !after.chaosInoculation && !before.chaosInoculation) {
     if (before.chaosRes >= 74.5 && after.chaosRes < 74.5) {
       violations.push({
         code: 'CHAOS_RES_UNCAP',

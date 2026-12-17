@@ -142,6 +142,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     tradeScanningSlot: '',
     tradeScanningTop: false,
     tradeError: '',
+    auraConfigOpen: false,
     aiDrawerOpen: false,
     aiLoading: false,
     aiError: '',

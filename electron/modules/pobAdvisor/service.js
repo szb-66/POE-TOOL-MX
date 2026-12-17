@@ -22,6 +22,7 @@ import { runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
 import { runLocalOptimizers } from './optimizers.js'
 import { runReferenceDiff } from './referenceDiff.js'
+import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { HeadlessPobRuntime, PobAdvisorError } from './runtime.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
 import { inferSmartConfig } from './smartConfig.js'
@@ -377,7 +378,15 @@ export class PobAdvisorService extends EventEmitter {
               }
             }
           }
-          // 2) Strip legacy level-up passive cards for max-level (or over-remaining-level) characters
+          // 1b) Backfill resistanceProfile & mechanics for cached sessions created before special-mechanic diagnostics
+          if (restored.diagnostics && !restored.diagnostics.resistanceProfile) {
+            const profile = analyzeResistanceProfile(restored.snapshot)
+            restored.diagnostics = {
+              ...restored.diagnostics,
+              resistanceProfile: profile,
+              mechanics: profile.mechanics
+            }
+          }
           const restoredLevel = restored.snapshot?.summary?.level
           const restoredRemPoints = getRemainingLevelUpPoints(restoredLevel)
           if (restoredRemPoints !== null && restored.localOptimizations?.passives) {

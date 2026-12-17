@@ -419,6 +419,128 @@ local function nodeModBaseSum(node, modName)
 	return total
 end
 
+local function serializeShiftTable(tbl)
+	if type(tbl) ~= "table" then return nil end
+	local dmgTypes = {
+		{ poB = "Physical", key = "physical" },
+		{ poB = "Fire", key = "fire" },
+		{ poB = "Cold", key = "cold" },
+		{ poB = "Lightning", key = "lightning" },
+		{ poB = "Chaos", key = "chaos" },
+	}
+	local out = {}
+	for _, src in ipairs(dmgTypes) do
+		local srcRow = tbl[src.poB]
+		if type(srcRow) == "table" then
+			local row = {}
+			for _, dst in ipairs(dmgTypes) do
+				row[dst.key] = num(srcRow[dst.poB], 0)
+			end
+			out[src.key] = row
+		end
+	end
+	return out
+end
+
+local function extractDefenseMechanics(player, ksSet, chaosInoculation)
+	local modDB = player and player.modDB or nil
+	local hitShift = player and serializeShiftTable(player.damageShiftTable) or nil
+	local dotShift = player and serializeShiftTable(player.damageOverTimeShiftTable) or nil
+
+	local ignoreLightningRes = false
+	local meldingOfTheFlesh = false
+	local armourAppliesToLightning = 0
+	local armourAppliesToChaos = 0
+	local armourAppliesToFire = 0
+	local armourDoesNotApplyToPhys = false
+	local fireMaxResToColdLight = false
+	local fireResToColdLight = false
+	local curseImmune = false
+	local chaosDoesNotBypassES = false
+	local overrideRes = {}
+	local overrideResMax = {}
+
+	if modDB then
+		ignoreLightningRes = modDB:Flag(nil, "SelfIgnoreLightningResistance") == true
+		meldingOfTheFlesh = modDB:Flag(nil, "ElementalResistMaxIsHighestResistMax") == true
+		armourAppliesToLightning = num(modDB:Sum("BASE", nil, "ArmourAppliesToLightningDamageTaken"), 0)
+		armourAppliesToChaos = num(modDB:Sum("BASE", nil, "ArmourAppliesToChaosDamageTaken"), 0)
+		armourAppliesToFire = num(modDB:Sum("BASE", nil, "ArmourAppliesToFireDamageTaken"), 0)
+		armourDoesNotApplyToPhys = modDB:Flag(nil, "ArmourDoesNotApplyToPhysicalDamageTaken") == true
+		fireMaxResToColdLight = (num(modDB:Sum("BASE", nil, "FireMaxResConvertToCold"), 0) > 0)
+			or (num(modDB:Sum("BASE", nil, "FireMaxResConvertToLightning"), 0) > 0)
+		fireResToColdLight = (num(modDB:Sum("BASE", nil, "FireResConvertToCold"), 0) > 0)
+			or (num(modDB:Sum("BASE", nil, "FireResConvertToLightning"), 0) > 0)
+		local curseEffOnSelf = num(modDB:Sum("INC", nil, "CurseEffectOnSelf"), 0)
+		local hexEffOnSelf = num(modDB:Sum("INC", nil, "HexEffectOnSelf"), 0)
+		curseImmune = (modDB:Flag(nil, "CurseImmune") == true)
+			or (modDB:Flag(nil, "UnaffectedByCurses") == true)
+			or (curseEffOnSelf <= -100)
+			or (hexEffOnSelf <= -100)
+		chaosDoesNotBypassES = modDB:Flag(nil, "ChaosDamageDoesNotBypassEnergyShield") == true
+
+		for _, pair in ipairs({ { "Fire", "fire" }, { "Cold", "cold" }, { "Lightning", "lightning" }, { "Chaos", "chaos" } }) do
+			local ov = modDB:Override(nil, pair[1] .. "Resist")
+			if ov ~= nil then overrideRes[pair[2]] = num(ov, 0) end
+			local ovMax = modDB:Override(nil, pair[1] .. "ResistMax")
+			if ovMax ~= nil then overrideResMax[pair[2]] = num(ovMax, 0) end
+		end
+	end
+
+	local divineFlesh = (ksSet and ksSet["Divine Flesh"] == true)
+		or (hitShift and hitShift.fire and hitShift.cold and hitShift.lightning
+			and num(hitShift.fire.chaos, 0) >= 49 and num(hitShift.cold.chaos, 0) >= 49 and num(hitShift.lightning.chaos, 0) >= 49)
+	local temperedByWar = (ksSet and ksSet["Tempered by War"] == true)
+	local transcendence = (ksSet and ksSet["Transcendence"] == true)
+		or (armourAppliesToFire > 0 and armourDoesNotApplyToPhys)
+
+	local exemptResists = {}
+	local function addExempt(k)
+		exemptResists[#exemptResists + 1] = k
+	end
+	if (overrideRes.fire == 0) or (hitShift and hitShift.fire and num(hitShift.fire.fire, 100) <= 0.5) then
+		addExempt("fire")
+	end
+	if (overrideRes.cold == 0) or (hitShift and hitShift.cold and num(hitShift.cold.cold, 100) <= 0.5) then
+		addExempt("cold")
+	end
+	if ignoreLightningRes or (overrideRes.lightning == 0) or (hitShift and hitShift.lightning and num(hitShift.lightning.lightning, 100) <= 0.5) then
+		addExempt("lightning")
+	end
+	if chaosInoculation or (overrideRes.chaos == 0) or (hitShift and hitShift.chaos and num(hitShift.chaos.chaos, 100) <= 0.5) then
+		addExempt("chaos")
+	end
+
+	return {
+		damageShift = (hitShift or dotShift) and { hit = hitShift, dot = dotShift } or nil,
+		ignoreLightningRes = ignoreLightningRes,
+		meldingOfTheFlesh = meldingOfTheFlesh,
+		divineFlesh = divineFlesh == true,
+		temperedByWar = temperedByWar == true,
+		transcendence = transcendence == true,
+		armourAppliesToLightning = armourAppliesToLightning,
+		armourAppliesToChaos = armourAppliesToChaos,
+		armourAppliesToFire = armourAppliesToFire,
+		armourDoesNotApplyToPhys = armourDoesNotApplyToPhys,
+		fireMaxResToColdLight = fireMaxResToColdLight,
+		fireResToColdLight = fireResToColdLight,
+		curseImmune = curseImmune,
+		chaosDoesNotBypassES = chaosDoesNotBypassES,
+		overrideRes = overrideRes,
+		overrideResMax = overrideResMax,
+		exemptResists = exemptResists,
+	}
+end
+
+local function isResistExemptInMetrics(metrics, key)
+	local dm = metrics and metrics.defenseMechanics
+	if not dm or type(dm.exemptResists) ~= "table" then return false end
+	for _, k in ipairs(dm.exemptResists) do
+		if k == key then return true end
+	end
+	return false
+end
+
 local function extractMetrics(output, buildObj, ctx)
 	output = output or {}
 	local fullDps = num(output.FullDPS, 0)
@@ -612,6 +734,7 @@ local function extractMetrics(output, buildObj, ctx)
 	end
 
 	local maxActiveSkillManaCost = computeMaxActiveSkillManaCost(player, output, mainSkillManaCost)
+	local defenseMechanics = extractDefenseMechanics(player, ksSet, chaosInoculation)
 
 	return {
 		activeDpsField = activeDpsField,
@@ -683,6 +806,7 @@ local function extractMetrics(output, buildObj, ctx)
 		chaosInoculation = chaosInoculation,
 		eldritchBattery = eldritchBattery,
 		bloodMagic = bloodMagic,
+		defenseMechanics = defenseMechanics,
 	}
 end
 
@@ -735,15 +859,15 @@ local function isHardConstraintBroken(before, after, configuredSpectres, opts)
 			return true, "INT_DEFICIT"
 		end
 	end
-	-- 5. Elemental resistance cap break (unless explicitly skipped)
+	-- 5. Elemental resistance cap break (skip resistances exempted by damage shift / Doryani / Veil of the Night)
 	if not opts.ignoreResists then
-		if before.fireRes >= before.fireResMax - 0.5 and after.fireRes < after.fireResMax - 0.5 then
+		if not isResistExemptInMetrics(before, "fire") and before.fireRes >= before.fireResMax - 0.5 and after.fireRes < after.fireResMax - 0.5 then
 			return true, "FIRE_RES_UNCAP"
 		end
-		if before.coldRes >= before.coldResMax - 0.5 and after.coldRes < after.coldResMax - 0.5 then
+		if not isResistExemptInMetrics(before, "cold") and before.coldRes >= before.coldResMax - 0.5 and after.coldRes < after.coldResMax - 0.5 then
 			return true, "COLD_RES_UNCAP"
 		end
-		if before.lightningRes >= before.lightningResMax - 0.5 and after.lightningRes < after.lightningResMax - 0.5 then
+		if not isResistExemptInMetrics(before, "lightning") and before.lightningRes >= before.lightningResMax - 0.5 and after.lightningRes < after.lightningResMax - 0.5 then
 			return true, "LIGHTNING_RES_UNCAP"
 		end
 	end
@@ -3108,13 +3232,19 @@ local function classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 end
 
 local function computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
-	local fireGap = math.max(0, math.ceil(math.min(baseMetrics.fireRes, emptyMetrics.fireResMax) - emptyMetrics.fireRes))
-	local coldGap = math.max(0, math.ceil(math.min(baseMetrics.coldRes, emptyMetrics.coldResMax) - emptyMetrics.coldRes))
-	local lightGap = math.max(0, math.ceil(math.min(baseMetrics.lightningRes, emptyMetrics.lightningResMax) - emptyMetrics.lightningRes))
+	local fireGap = isResistExemptInMetrics(baseMetrics, "fire")
+		and 0
+		or math.max(0, math.ceil(math.min(baseMetrics.fireRes, emptyMetrics.fireResMax) - emptyMetrics.fireRes))
+	local coldGap = isResistExemptInMetrics(baseMetrics, "cold")
+		and 0
+		or math.max(0, math.ceil(math.min(baseMetrics.coldRes, emptyMetrics.coldResMax) - emptyMetrics.coldRes))
+	local lightGap = isResistExemptInMetrics(baseMetrics, "lightning")
+		and 0
+		or math.max(0, math.ceil(math.min(baseMetrics.lightningRes, emptyMetrics.lightningResMax) - emptyMetrics.lightningRes))
 	local totalEleResGap = fireGap + coldGap + lightGap
 
 	local chaosResGap = 0
-	if baseMetrics.chaosRes >= 0 then
+	if not baseMetrics.chaosInoculation and not isResistExemptInMetrics(baseMetrics, "chaos") and baseMetrics.chaosRes >= 0 then
 		chaosResGap = math.max(0, math.ceil(math.min(baseMetrics.chaosRes, emptyMetrics.chaosResMax) - emptyMetrics.chaosRes))
 	end
 

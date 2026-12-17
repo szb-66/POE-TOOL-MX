@@ -1,44 +1,76 @@
 <template>
-  <div class="pob-page primary-page primary-page__scroll primary-page__content">
-    <header class="page-heading">
-      <h1>POB</h1>
-      <p>管理本地中文 PoB、导出{{ currentServer.label }}角色构筑码，并基于本地 PoB 真实引擎进行构筑短板诊断与性价比提升推荐。</p>
-    </header>
+  <div class="pob-page primary-page primary-page--column">
+    <div class="primary-page__tabs pob-tab-bar">
+      <el-tabs v-model="activeTab" class="pob-tabs">
+        <el-tab-pane name="export">
+          <template #label>
+            <span class="tab-label">
+              <el-icon><Download /></el-icon>
+              <span>角色导出与启动</span>
+            </span>
+          </template>
+        </el-tab-pane>
+        <el-tab-pane name="advisor">
+          <template #label>
+            <span class="tab-label">
+              <el-icon><DataAnalysis /></el-icon>
+              <span>构筑诊断与优化</span>
+            </span>
+          </template>
+        </el-tab-pane>
+      </el-tabs>
 
-    <el-tabs v-model="activeTab" class="pob-tabs">
-      <el-tab-pane label="角色导出与启动" name="export">
-        <PobLauncherPanel />
-        <PobExportPanel
-          source="self"
-          :authenticated="account.status.authenticated"
-          :account-name="account.status.accountName"
-          :preferred-league="account.settings.league"
-          @diagnose="handleDiagnose"
-        />
-        <PobExportPanel
-          source="other"
-          :authenticated="account.status.authenticated"
-          :account-name="account.status.accountName"
-          @diagnose="handleDiagnose"
-        />
-        <p class="note">角色数据以官网为准。刚更换装备时，可切换区域后重新导出。导入后请核对数据，并自行设置战斗配置。</p>
-      </el-tab-pane>
+      <div v-if="activeTab === 'advisor' && advisorStore.status.loaded" class="tab-bar-status">
+        <span
+          class="engine-pill"
+          :class="{ ready: advisorStore.status.pobInstalled }"
+        >
+          <span class="engine-dot" />
+          <span>
+            {{ advisorStore.status.pobInstalled
+              ? `PoB ${advisorStore.status.pobVersion || '已就绪'} 后台就绪`
+              : '未检测到本地 PoB' }}
+          </span>
+        </span>
+      </div>
+    </div>
 
-      <el-tab-pane label="构筑提升推荐" name="advisor">
-        <PobAdvisorView
-          :active="activeTab === 'advisor'"
-          :authenticated="account.status.authenticated"
-          :account-name="account.status.accountName"
-          :preferred-league="account.settings.league"
-          @go-install-pob="activeTab = 'export'"
-        />
-      </el-tab-pane>
-    </el-tabs>
+    <div class="primary-page__scroll primary-page__content">
+      <template v-if="activeTab === 'export'">
+        <div class="pob-export-wrap">
+          <PobLauncherPanel />
+          <PobExportPanel
+            source="self"
+            :authenticated="account.status.authenticated"
+            :account-name="account.status.accountName"
+            :preferred-league="account.settings.league"
+            @diagnose="handleDiagnose"
+          />
+          <PobExportPanel
+            source="other"
+            :authenticated="account.status.authenticated"
+            :account-name="account.status.accountName"
+            @diagnose="handleDiagnose"
+          />
+          <p class="note">角色数据以{{ currentServer.label }}官网为准。刚更换装备时，可切换区域后重新导出。导入后请核对数据，并自行设置战斗配置。</p>
+        </div>
+      </template>
+
+      <PobAdvisorView
+        v-else
+        :active="activeTab === 'advisor'"
+        :authenticated="account.status.authenticated"
+        :account-name="account.status.accountName"
+        :preferred-league="account.settings.league"
+        @go-install-pob="activeTab = 'export'"
+      />
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref } from 'vue'
+import { DataAnalysis, Download } from '@element-plus/icons-vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
 import PobAdvisorView from '../pobAdvisor/PobAdvisorView.vue'
@@ -57,11 +89,56 @@ function handleDiagnose(payload) {
 </script>
 
 <style scoped lang="less">
-.pob-page { color: var(--text-primary); background: var(--bg-secondary); }
-.page-heading { margin-bottom: 16px; }
-h1 { margin: 0 0 8px; font-size: 25px; }
-p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-.pob-tabs { margin-top: 6px; }
+.pob-page {
+  color: var(--text-primary);
+  background: var(--app-bg, var(--bg-secondary));
+}
+.pob-tab-bar {
+  justify-content: space-between;
+}
+.tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.tab-bar-status {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--bg-secondary));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.engine-pill.ready {
+  border-color: color-mix(in srgb, var(--success-color) 38%, transparent);
+  background: color-mix(in srgb, var(--success-color) 13%, transparent);
+  color: var(--success-color);
+}
+.engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pob-export-wrap {
+  max-width: 1180px;
+  margin: 0 auto;
+}
 .export-panel + .export-panel { margin-top: 20px; }
-.note { margin-top: 20px; }
+.note {
+  margin: 20px 0 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
 </style>

@@ -1,4 +1,15 @@
 import { pobLocalizer } from './localizer.js'
+import { analyzeResistanceProfile } from './resistanceMechanics.js'
+
+const CATEGORY_TO_GROUP = Object.freeze({
+  defense: 'defense',
+  resource: 'defense',
+  offense: 'offense',
+  gems: 'offense',
+  attributes: 'equipment',
+  gear: 'equipment',
+  flask: 'equipment'
+})
 
 export function runDiagnostics(snapshot) {
   const m = snapshot?.metrics || {}
@@ -7,63 +18,228 @@ export function runDiagnostics(snapshot) {
   const skills = snapshot?.skills || []
   const findings = []
 
-  const add = (severity, category, title, detail, suggestion = '') => {
-    findings.push({ severity, category, title, detail, suggestion })
+  const add = (severity, category, title, detail, suggestion = '', extra = {}) => {
+    findings.push({
+      severity,
+      category,
+      group: extra.group || CATEGORY_TO_GROUP[category] || 'defense',
+      title,
+      detail,
+      suggestion,
+      ...(extra.actionType ? { actionType: extra.actionType } : {})
+    })
   }
 
-  // 1. Elemental Resistances
-  const eleChecks = [
-    { name: '火焰抗性', val: m.fireRes, max: m.fireResMax || 75, over: m.fireResOverCap },
-    { name: '冰霜抗性', val: m.coldRes, max: m.coldResMax || 75, over: m.coldResOverCap },
-    { name: '闪电抗性', val: m.lightningRes, max: m.lightningResMax || 75, over: m.lightningResOverCap }
-  ]
-  const uncappedEle = eleChecks.filter(r => r.val < r.max)
+  const resistanceProfile = analyzeResistanceProfile(snapshot)
+  const { elements, flags, mechanics } = resistanceProfile
+
+  // 1. Elemental Resistances (special-mechanic aware)
+  const eleList = [elements.fire, elements.cold, elements.lightning]
+  const checkedEle = eleList.filter(r => !r.exempt)
+  const exemptEle = eleList.filter(r => r.exempt)
+
+  const uncappedEle = checkedEle.filter(r => r.value < r.max)
   if (uncappedEle.length) {
+    const eleSuggestion = (flags.valako || flags.tasalio) && uncappedEle.some(r => r.key !== 'fire')
+      ? '酋长抗性联动已生效，优先堆叠火焰抗性 / 最大火焰抗性即可同步补足冰/闪抗。'
+      : (flags.doryaniPrototype
+          ? '优先通过戒指/手套/工艺台补满缺口元素抗性（注意避开增加闪电抗性的词缀）。'
+          : (flags.meldingOfTheFlesh
+              ? '梅尔丁之肉带来高额全抗惩罚，优先通过戒指/药剂/星团补满所有非豁免元素抗性。'
+              : '优先通过戒指/腰带/工艺台或药剂补满元素抗性，这是防止暴毙的第一优先级。'))
     add(
       'critical',
       'defense',
       '元素抗性未达上限',
-      uncappedEle.map(r => `${r.name} ${Math.round(r.val)}% / ${Math.round(r.max)}%（差 ${Math.ceil(r.max - r.val)}%）`).join('；'),
-      '优先通过戒指/腰带/工艺台或药剂补满元素抗性，这是防止暴毙的第一优先级。'
+      uncappedEle.map(r => `${r.nameZh} ${r.value}% / ${r.max}%（差 ${Math.ceil(r.max - r.value)}%）`).join('；'),
+      eleSuggestion
     )
-  } else {
-    const lowOvercap = eleChecks.filter(r => r.over < 15)
+  } else if (checkedEle.length > 0) {
+    const lowOvercap = flags.curseImmune
+      ? []
+      : checkedEle.filter(r => !r.overrideFixed && r.overCap < 15)
     if (lowOvercap.length) {
       add(
         'warning',
         'defense',
         '元素抗性溢出偏低',
-        lowOvercap.map(r => `${r.name} 仅溢出 ${Math.round(r.over)}%`).join('；'),
+        lowOvercap.map(r => `${r.nameZh} 仅溢出 ${r.overCap}%`).join('；'),
         '遇到元素要害诅咒或曝晒图词缀时可能掉抗，建议留出 15%~30% 溢出。'
       )
     } else {
-      add('ok', 'defense', '元素抗性已满且留有余量', `火 ${Math.round(m.fireRes)}% / 冰 ${Math.round(m.coldRes)}% / 闪 ${Math.round(m.lightningRes)}%`)
+      const checkedSummary = checkedEle.map(r => `${r.shortZh.replace('抗', '')} ${r.value}%`).join(' / ')
+      const exemptNote = exemptEle.length
+        ? `（${exemptEle.map(r => `${r.shortZh}已豁免`).join('、')}）`
+        : ''
+      add(
+        'ok',
+        'defense',
+        '元素抗性已满且留有余量',
+        `${checkedSummary}${exemptNote}`
+      )
     }
+  } else if (exemptEle.length > 0) {
+    add(
+      'info',
+      'defense',
+      '三元素抗性均受特殊机制豁免',
+      exemptEle.map(r => `${r.nameZh}：${r.exemptionReason}`).join('；')
+    )
   }
 
-  // 2. Chaos Resistance
-  if (!m.chaosInoculation) {
-    if (m.chaosRes < 0) {
-      add(
-        'critical',
-        'defense',
-        `混沌抗性为负（${Math.round(m.chaosRes)}%）`,
-        '高阶异界图与 T17 中混沌伤害极易瞬秒负混抗角色。',
-        '建议在戒指、鞋、头盔或紫晶药剂上至少补至 20%~75%。'
-      )
-    } else if (m.chaosRes < 40) {
+  // 1b. Special-mechanic advisories for exempted / transformed elemental resistances
+  const hitOnlyNegEle = exemptEle.filter(r => r.exemptionMode === 'hit_only_conversion' && r.value < 0)
+  if (hitOnlyNegEle.length) {
+    add(
+      'warning',
+      'defense',
+      '击中已转伤但对应元素持续伤害仍有风险',
+      hitOnlyNegEle.map(r => `${r.nameZh} ${r.value}%（击中 100% 转换，但持续伤害仍有 ${r.dotRemainPct}% 未转）`).join('；'),
+      '击中不会因该负抗暴毙，但面对对应元素持续伤害地面/点燃/冰霜地面时需及时走位或通过万神殿/药剂减缓。'
+    )
+  }
+
+  const highConvNegEle = exemptEle.filter(r => r.exemptionMode === 'hit_full_dot_high' && r.value < 0)
+  if (highConvNegEle.length) {
+    add(
+      'info',
+      'defense',
+      '高比例承伤转换已生效（豁免负抗红线）',
+      highConvNegEle.map(r => `${r.nameZh} ${r.value}%（击中 100% 转出，持续伤害已转出 ${r.dotShiftOutPct}%，残留 ${r.dotRemainPct}%）`).join('；'),
+      '核心抗性只需堆高承接转换的目标抗性，战斗中轻微留意残留的持续地面即可。'
+    )
+  }
+
+  const fullConvEle = exemptEle.filter(r => r.exemptionMode === 'full_conversion')
+  if (fullConvEle.length) {
+    add(
+      'info',
+      'defense',
+      `已识别全额承伤转换（${fullConvEle.map(r => r.shortZh).join('/')}自动豁免）`,
+      fullConvEle.map(r => `${r.nameZh} ${r.value}%：${r.exemptionReason}`).join('；'),
+      '换装与市集寻装已自动忽略已豁免抗性缺口，请将词缀预算集中到承接伤害的目标抗性上。'
+    )
+  }
+
+  if (flags.doryaniPrototype) {
+    if (Number(m.armour || 0) > 0 && Number(m.armour) < 20000) {
       add(
         'warning',
         'defense',
-        `混沌抗性偏低（${Math.round(m.chaosRes)}%）`,
+        `多里亚尼原型护甲偏低（${Math.round(m.armour).toLocaleString()}）`,
+        '多里亚尼的原型依靠护甲替代闪电抗性减免闪电击中伤害，护甲偏低时承受高额电击风险较大。',
+        '建议通过坚定光环、花岗岩药剂或高护甲防具将护甲拉升至 30,000 以上。'
+      )
+    }
+    add(
+      'info',
+      'defense',
+      '多里亚尼的原型已生效（负电抗豁免）',
+      `当前闪电抗性 ${elements.lightning.value}%，护甲 ${Math.round(m.armour || 0).toLocaleString()} 承接闪电击中伤害。`,
+      '注意护甲不减免闪电持续伤害（如法力虹吸怪），遭遇时请优先规避。'
+    )
+  }
+
+  if (flags.veilOfTheNight || flags.replicaVeilOfTheNight) {
+    add(
+      'info',
+      'defense',
+      `${flags.replicaVeilOfTheNight ? '仿品夜幕面纱' : '夜幕面纱'}锁零机制已生效`,
+      flags.replicaVeilOfTheNight
+        ? '混沌抗性被机制强制固定为 0%，已豁免未满红线。'
+        : '元素抗性被机制强制固定为 0%，已豁免未满红线。'
+    )
+  }
+
+  if (flags.meldingOfTheFlesh) {
+    const sharedCap = Math.max(elements.fire.max, elements.cold.max, elements.lightning.max)
+    if (sharedCap <= 78) {
+      add(
+        'warning',
+        'defense',
+        `梅尔丁之肉共享最大抗性偏低（${sharedCap}%）`,
+        '梅尔丁之肉带来 -70%~-80% 全抗惩罚，若最高最大元素抗性未明显拉高则性价比不足。',
+        '建议通过单系纯洁光环（如冰/火/雷纯洁）+ 盾牌/天赋/珠宝将单一元素最大抗性堆至 85%~90%。'
+      )
+    }
+  }
+
+  if (flags.wiseOak) {
+    add(
+      'info',
+      'defense',
+      '已装备智者橡木（The Wise Oak）',
+      '未封顶元素抗性最高/最低项会直接影响穿透与减伤效果，调抗换装时留意三抗未封顶数值平衡。'
+    )
+  }
+
+  // 2. Chaos Resistance (CI / Divine Flesh / Fourth Vow / Tainted Pact / Eternal Damnation / Shavronne aware)
+  const chaos = elements.chaos
+  if (flags.chaosInoculation) {
+    add(
+      'ok',
+      'defense',
+      '混沌免疫（CI）已生效',
+      chaos.noteText
+    )
+  } else if (chaos.exemptionMode === 'tainted_pact') {
+    add(
+      'info',
+      'defense',
+      `污秽契约已生效（混沌抗性 ${chaos.value}% 豁免红线）`,
+      '生命偷取期间混沌持续伤害会转为回复生命，但混沌击中伤害仍正常生效。',
+      '请确保实战偷取覆盖率不断档，并留意高额混沌击中承伤。'
+    )
+  } else if (chaos.exempt) {
+    add('info', 'defense', `混沌抗性已按特殊机制豁免（${chaos.badgeText}）`, chaos.noteText)
+  } else if (flags.divineFlesh) {
+    if (chaos.value < chaos.max) {
+      add(
+        'critical',
+        'defense',
+        `神圣血肉下混沌抗性未达上限（${chaos.value}% / ${chaos.max}%）`,
+        `神圣血肉将 50% 元素伤害转为混沌伤害，混沌抗性尚差 ${Math.ceil(chaos.max - chaos.value)}% 会直接放大所有元素承伤。`,
+        '第一优先级通过戒指/鞋/头盔/星团补满混沌抗性至最大上限。'
+      )
+    } else {
+      add('ok', 'defense', `神圣血肉混沌抗性已满（${chaos.value}% / ${chaos.max}%）`, '承接 50% 元素转混伤害的防线已达标。')
+    }
+  } else if (chaos.value < 0) {
+    const detail = flags.chaosDoesNotBypassES
+      ? '虽有防穿盾机制保护生命，但负混沌抗性在高阶异界图与 T17 中仍会导致能量护盾被混沌伤害瞬间击穿。'
+      : '高阶异界图与 T17 中混沌伤害极易瞬秒负混抗角色。'
+    const tip = flags.eternalDamnation
+      ? '永恒诅咒生效中，补高混沌抗性还可同步获得高额额外元素减伤，建议优先补至满抗。'
+      : '建议在戒指、鞋、头盔或紫晶药剂上至少补至 20%~75%。'
+    add('critical', 'defense', `混沌抗性为负（${chaos.value}%）`, detail, tip)
+  } else if (flags.eternalDamnation && chaos.value < chaos.max) {
+    add(
+      'warning',
+      'defense',
+      `永恒诅咒下混沌抗性未满（${chaos.value}% / ${chaos.max}%）`,
+      '永恒诅咒会将混沌抗性的一半转化为额外元素减伤，未满混抗会同时损失大量全元素坦度。',
+      '换装与药剂优先把混沌抗性补满至上限。'
+    )
+  } else if (chaos.value < 40) {
+    if (flags.fourthVow && Number(m.armour || 0) >= 25000) {
+      add(
+        'info',
+        'defense',
+        `第四誓言护甲承接混沌击中（混抗 ${chaos.value}%）`,
+        `当前护甲 ${Math.round(m.armour).toLocaleString()} 可有效减免混沌击中，但混沌持续伤害（中毒/腐蚀地面）不受护甲减免。`,
+        '若常刷高阶毒伤/腐蚀图，仍建议顺带补高混沌抗性。'
+      )
+    } else {
+      add(
+        'warning',
+        'defense',
+        `混沌抗性偏低（${chaos.value}%）`,
         '当前混沌抗性尚未达到舒适区间，面对混沌怪群存在猝死风险。',
         '换装时优先选择带混沌抗性的后缀。'
       )
-    } else {
-      add('ok', 'defense', `混沌抗性良好（${Math.round(m.chaosRes)}%）`, '混沌伤害承压能力达标。')
     }
   } else {
-    add('ok', 'defense', '混沌免疫（CI）已生效', `当前能量护盾 ${Math.round(m.energyShield).toLocaleString()}`)
+    add('ok', 'defense', `混沌抗性良好（${chaos.value}%）`, '混沌伤害承压能力达标。')
   }
 
   // 3. Attribute Requirements (only flag genuine deficits where current < requirement; tight margin >= 0 is not a defect)
@@ -114,20 +290,23 @@ export function runDiagnostics(snapshot) {
     const effNote = `PoB 当前识别到的魔力保留效能：+${Math.round(m.manaEfficiency || 0)}%（总魔力 ${Math.round(m.mana || 0)}，已保留 ${Math.round(m.manaReservedPct || 0)}%）。`
     const hint = activeVaalAuras.length
       ? `检测到瓦尔光环「${activeVaalAuras.join('、')}」开启了常驻保留；若仅白嫖瓦尔技能，请在上方切换为“仅用瓦尔”。也可展开魔力保留明细核对启蒙/古灵/星团保留是否生效。`
-      : '可在上方「光环与战斗技能开关」中关闭不常驻的光环，并对照「魔力保留明细」核对启蒙、头盔古灵、星团珠宝或专精保留词缀。'
-    add('critical', 'resource', `魔力保留溢出（剩余 ${Math.round(m.manaUnreserved)}）`, `当前勾选开启的光环超过了 100% 魔力上限。${effNote}`, hint)
+      : '可在上方「光环与战斗配置」中关闭不常驻的光环，并对照「魔力保留明细」核对启蒙、头盔古灵、星团珠宝或专精保留词缀。'
+    add('critical', 'resource', `魔力保留溢出（剩余 ${Math.round(m.manaUnreserved)}）`, `当前勾选开启的光环超过了 100% 魔力上限。${effNote}`, hint, { actionType: 'auraConfig' })
   } else if (!m.bloodMagic && !m.eldritchBattery && m.manaCost > 0 && m.manaUnreserved < m.manaCost) {
-    add('warning', 'resource', `未保留魔力低于主技能蓝耗（${Math.round(m.manaUnreserved)} < ${Math.round(m.manaCost)}）`, '实战可能出现卡蓝无法施放主技能的情况。', '通过戒指 -魔力消耗工艺台词缀、补保留或调整光环开关解决。')
+    add('warning', 'resource', `未保留魔力低于主技能蓝耗（${Math.round(m.manaUnreserved)} < ${Math.round(m.manaCost)}）`, '实战可能出现卡蓝无法施放主技能的情况。', '通过戒指 -魔力消耗工艺台词缀、补保留或调整光环开关解决。', { actionType: 'auraConfig' })
   }
 
   // 7. Physical Max Hit
   if (m.physMaxHit > 0 && m.physMaxHit < 10000) {
+    const physTip = flags.transcendence
+      ? '超然（Transcendence）使护甲不再减免物理伤害，请通过物理转元素承伤、耐力球与防御光环补足物理承伤。'
+      : '可考虑补充物理转元素承伤、护甲/耐力球或防御光环。'
     add(
       'warning',
       'defense',
       `物理单次最大承伤偏低（${Math.round(m.physMaxHit).toLocaleString()}）`,
       '面对高额物理猛击（如塑界者猛击/T17 物理怪）抗风险能力较弱。',
-      '可考虑补充物理转元素承伤、护甲/耐力球或防御光环。'
+      physTip
     )
   }
 
@@ -135,7 +314,7 @@ export function runDiagnostics(snapshot) {
   const amulet = slots.find(s => s.slotName === 'Amulet')
   if (amulet?.equipped && (!amulet.anoints || amulet.anoints.length === 0)) {
     const amuletTitle = amulet.nameZh || pobLocalizer.itemName(amulet.name || amulet.baseName)
-    add('warning', 'gear', '项链尚未涂油（Anoint）', `当前项链「${amuletTitle}」未检测到涂油天赋。`, '可在下方「天赋与涂油」中查看 PoB 全量试算的最高性价比涂油方案。')
+    add('warning', 'gear', '项链尚未涂油（Anoint）', `当前项链「${amuletTitle}」未检测到涂油天赋。`, '可在「输出」分组中查看 PoB 全量试算的最优涂油方案。')
   }
 
   // 9. Flask quality & duplicate mods
@@ -180,19 +359,21 @@ export function runDiagnostics(snapshot) {
     }
   }
 
-  const order = { critical: 0, warning: 1, ok: 2 }
-  findings.sort((a, b) => order[a.severity] - order[b.severity])
+  const order = { critical: 0, warning: 1, info: 2, ok: 3 }
+  findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9))
+  const criticalCount = findings.filter(f => f.severity === 'critical').length
+  const warningCount = findings.filter(f => f.severity === 'warning').length
   const healthScore = Math.max(
     10,
-    Math.min(
-      100,
-      100 - findings.filter(f => f.severity === 'critical').length * 22 - findings.filter(f => f.severity === 'warning').length * 8
-    )
+    Math.min(100, 100 - criticalCount * 22 - warningCount * 8)
   )
+
   return {
     healthScore,
-    criticalCount: findings.filter(f => f.severity === 'critical').length,
-    warningCount: findings.filter(f => f.severity === 'warning').length,
+    criticalCount,
+    warningCount,
+    resistanceProfile,
+    mechanics,
     findings
   }
 }
