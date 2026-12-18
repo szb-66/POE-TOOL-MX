@@ -21,6 +21,21 @@ const HEADER_PROPERTY_KEY_RE = /^(?:##\s*)?(?:物品类别|物品种类|物品�
 
 const mercenaryClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:地图碎片|地圖碎片)|Item Class\s*:\s*Map Fragments)$/
 const mercenaryName = /^(?:佣兵凭证|傭兵契約書|Mercenary Warrant)$/
+const capturedBeastClass = /^(?:(?:物品类别|物品种类|物品種類|物品類別)\s*[:：]\s*(?:可堆叠通货|通货|可堆疊通貨|通貨|物品化魔物|已捕获野兽)|Item Class\s*:\s*(?:Stackable Currency|Currency|Itemised Monsters))$/i
+const capturedBeastGenus = /^(?:属类|屬類|Genus)\s*[:：]/i
+const capturedBeastGroupOrFamily = /^(?:组别|組別|Group|科目|科類|Family)\s*[:：]/i
+const capturedBeastInstruction = /(?:右键点击后加入你的猎魔笔记|右鍵點擊後加入你的獵魔筆記|點擊右鍵以將此加入你的狩獵誌|Right-click to add this to your bestiary)/i
+
+function isCapturedBeastLines(lines) {
+  const headerEnd = lines.indexOf('--------')
+  if (headerEnd < 0) return false
+  const header = lines.slice(0, headerEnd)
+  if (!header.some((line) => capturedBeastClass.test(line))) return false
+  const body = lines.slice(headerEnd + 1)
+  return (body.some((line) => capturedBeastGenus.test(line)) &&
+    body.some((line) => capturedBeastGroupOrFamily.test(line))) ||
+    body.some((line) => capturedBeastInstruction.test(line))
+}
 
 function mercenaryVoucherName(header) {
   if (!header.some(line => mercenaryClass.test(line))) return ''
@@ -111,6 +126,7 @@ export function parseItemInfo(clipboardText) {
   const firstSectionEnd = lines.indexOf('--------', headerEnd + 1)
   const slotLineIndex = headerEnd >= 0 && firstSectionEnd === headerEnd + 2 ? headerEnd + 1 : -1
   const mercenaryVoucher = parseMercenaryVoucher(lines)
+  const isCapturedBeast = isCapturedBeastLines(lines)
   const heist = parseHeistMetadata(lines)
   const logbook = parseLogbookMetadata(lines)
   
@@ -411,7 +427,7 @@ export function parseItemInfo(clipboardText) {
     }
 
     // Stackable currency and divination card body lines are descriptions/instructions, not equipment modifiers.
-    if (['通货', '可堆叠通货', '通貨', '可堆疊通貨', '命运卡', '命運卡'].includes(itemInfo.category) && !identityHeaderOpen) {
+    if ((isCapturedBeast || ['通货', '可堆叠通货', '通貨', '可堆疊通貨', '命运卡', '命運卡'].includes(itemInfo.category)) && !identityHeaderOpen) {
       if (/^物品等级[：:]/.test(line)) itemInfo.level = Number(line.match(/\d+/)?.[0]) || 0
       if (/^(?:##\s*)?品质[：:]/.test(line)) itemInfo.quality = Number(line.match(/\d+/)?.[0]) || 0
       if (line === '已腐化' || line === '二次腐化' || line === '二次汙染' || line === '二次污染' || line === 'Twice Corrupted') itemInfo.isCorrupted = true
@@ -832,8 +848,10 @@ export function parseItemInfo(clipboardText) {
   const affixBearingRarity = ['魔法', '稀有'].includes(itemInfo.rarity.replace(/\s/g, ''))
   const hasStructuredMods = itemInfo.modifiers.length > 0 || itemInfo.detailedMods.length > 0
   const hasAnyMods = hasStructuredMods || itemInfo.explicitMods.length > 0
-  itemInfo.affixFormatUnsupported = (sawAffixHeader && !hasStructuredMods) ||
+  itemInfo.affixFormatUnsupported = !isCapturedBeast && (
+    (sawAffixHeader && !hasStructuredMods) ||
     (affixBearingRarity && !itemInfo.isUnidentified && !hasAnyMods)
+  )
   const average = (range) => range ? (Number(range.min) + Number(range.max)) / 2 : 0
   itemInfo.physicalDps = itemInfo.attacksPerSecond
     ? Math.round(average(itemInfo.physicalDamage) * itemInfo.attacksPerSecond * 100) / 100
@@ -849,6 +867,9 @@ export function parseItemInfo(clipboardText) {
   if (mercenaryVoucher) {
     itemInfo.category = '地图碎片'
     itemInfo.name = mercenaryVoucher.name
+  }
+  if (isCapturedBeast) {
+    itemInfo.category = '已捕获野兽'
   }
   if (heist) {
     itemInfo.category = heist.category

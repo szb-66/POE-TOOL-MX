@@ -36,6 +36,8 @@ import {
 } from './constants.js'
 import {
   createMercenarySkillGroups,
+  isCatalogMonsterBaseType,
+  isCatalogTypeOnlyUnique,
   resolveCatalogQueryIdentity,
   resolveDirectMapBaseType,
   resolveFoulbornUniqueName,
@@ -157,11 +159,19 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   const copiedBaseType = specialIdentity?.type || mercenaryWarrant?.type || visceraBaseType || (isChart
     ? chartRegion.type
     : (isMap ? (directMapBaseType || (catalog?.locale === 'en' ? 'Map' : '地图')) : resolveNonUniqueBaseType(item, catalog)))
-  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !/^(?:退化|殘存\s*|Vestigial\s+)/.test(copiedBaseType)
+  const isStackableCurrencyLike = !category || ['通货', '可堆叠通货', '通貨', '可堆疊通貨'].includes(category)
+  const isMonsterBeast = officialCategory?.category === 'monster.beast' || (
+    isStackableCurrencyLike && !specialIdentity && !mercenaryWarrant && !isViscera && !isChart && !isMap &&
+    isCatalogMonsterBaseType(catalog, copiedBaseType, identityDiscriminator)
+  )
+  const effectiveCategory = isMonsterBeast ? '已捕获野兽' : category
+  const effectiveOfficialCategory = isMonsterBeast ? resolvePriceCheckCategory('已捕获野兽') : officialCategory
+  const baseType = !isMap && !isChart && !specialIdentity && !mercenaryWarrant && !isViscera && !isMonsterBeast && !/^(?:退化|殘存\s*|Vestigial\s+)/.test(copiedBaseType)
     ? resolveUniqueCatalogBaseType(item, catalog, copiedBaseType)
     : copiedBaseType
   const isClusterJewel = /^(?:大型|中型|小型)星团珠宝$/.test(baseType)
-  const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified)
+  const isTypeOnlyUnique = isMonsterBeast || isCatalogTypeOnlyUnique(item, catalog, baseType, identityDiscriminator)
+  const fixedIdentity = rarity === '传奇' && (!isMap || !item.isUnidentified) && !isTypeOnlyUnique
     ? (item.isMutated
       ? resolveFoulbornUniqueName(item, catalog, baseType)
       : resolveUniqueCatalogName(item, catalog, baseType, identityDiscriminator))
@@ -224,7 +234,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   addStandalone(item.implicitMods, 'implicit')
   addStandalone(item.explicitMods, 'explicit')
   addStandalone(item.craftedMods, 'crafted')
-  const officialCategoryId = officialCategory?.category || ''
+  const officialCategoryId = effectiveOfficialCategory?.category || ''
   const isArmourLocalCategory = /^armour\.(?:chest|boots|gloves|helmet|shield)$/.test(officialCategoryId)
   const isWeaponLocalCategory = officialCategoryId.startsWith('weapon.')
   const categoryLocalDomain = isWeaponLocalCategory
@@ -246,7 +256,7 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     const lines = Array.isArray(modifier.lines) ? modifier.lines.filter(Boolean) : []
     const text = modifier.text || lines.join('\n') || ''
     const context = {
-      category,
+      category: effectiveCategory,
       name: modifier.name,
       tags: modifier.tags,
       affixType: modifier.affixType || modifier.type,
@@ -429,18 +439,18 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
   const hasCorruptedImplicit = modifiers.some((modifier) => modifier.sourceSubtype === 'corrupted')
   const stateContext = {
     rarity,
-    category: officialCategory?.category || '',
+    category: effectiveOfficialCategory?.category || '',
     hasCorruptedImplicit
   }
   const queryIdentity = resolveCatalogQueryIdentity(catalog, {
     name: fixedIdentity,
     type: baseType,
     discriminator: identityDiscriminator,
-    category: officialCategory?.category
+    category: effectiveOfficialCategory?.category
   })
   const model = {
     item: {
-      category,
+      category: effectiveCategory,
       rarity,
       name: safeText(item.name),
       baseType: safeText(mercenaryWarrant ? item.name : (isChart ? item.baseName : baseType)),
@@ -479,8 +489,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
         : (isChart ? { displayName: chartRegion.displayName }
           : (fixedIdentity && fixedIdentity !== safeText(item.name) ? { displayName: safeText(item.name) } : {}))),
       ...(identityDiscriminator ? { discriminator: identityDiscriminator } : {}),
-      category: officialCategory?.category || '',
-      categoryLabel: officialCategory?.categoryLabel || category,
+      category: effectiveOfficialCategory?.category || '',
+      categoryLabel: effectiveOfficialCategory?.categoryLabel || effectiveCategory,
       nameEnabled: true
     },
     flags: {
@@ -493,8 +503,8 @@ export function createPriceCheckModel(item, catalog, options = {}, mercenaryReso
     facts,
     rarityFilter: createPriceCheckRarityFilter({
       rarity,
-      category: officialCategory?.category || '',
-      hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(officialCategory?.category)
+      category: effectiveOfficialCategory?.category || '',
+      hasIdentityDiscriminator: IDENTITY_DISCRIMINATORS.has(effectiveOfficialCategory?.category)
     }),
     stateFilters: createPriceCheckStateFilters(facts, stateContext),
     properties,

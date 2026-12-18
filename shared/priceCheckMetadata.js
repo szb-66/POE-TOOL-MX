@@ -101,6 +101,7 @@ const PRICE_CHECK_CATEGORY_ENTRIES = Object.freeze([
   [['命运卡'], 'card', '命运卡'],
   [['内脏'], 'viscera', '内脏'],
   [['通货'], 'currency', '通货'],
+  [['已捕获野兽', '物品化魔物'], 'monster.beast', '已捕获野兽'],
   [['酊剂'], 'tincture', '酊剂'],
   [['先祖秘藏日志', '探险日志'], 'logbook', '先祖秘藏日志'],
   [['赏金猎人装备'], 'heistequipment.heistweapon', '赏金猎人装备'],

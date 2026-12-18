@@ -228,6 +228,56 @@ export function createMercenarySkillGroups(item, catalog, resolver) {
 }
 
 /**
+ * 判断官方交易目录中该底材是否对应纯怪物/野兽（category === 'monster', unique !== true）条目，
+ * 且不存在同名通货条目。用于国际服汉化还原剥离野兽正文行后，仍把 Item Class: Stackable Currency
+ * 准确归类为已捕获野兽（monster.beast），避免误发 category: currency。
+ */
+export function isCatalogMonsterBaseType(catalog, baseType, discriminator = '') {
+  const type = safeText(baseType)
+  const disc = safeText(discriminator)
+  const items = Array.isArray(catalog?.items) ? catalog.items : []
+  if (!type || !items.length) return false
+  let hasMonster = false
+  for (const entry of items) {
+    if (safeText(entry?.discriminator) !== disc) continue
+    const entryBase = safeText(entry?.baseType || entry?.type)
+    if (entryBase !== type) continue
+    if (entry?.unique !== true && entry?.category === 'monster') hasMonster = true
+    if (entry?.category === 'currency') return false
+  }
+  return hasMonster
+}
+
+/**
+ * 部分游戏内显示为“传奇”的单行物品（如传奇已捕获野兽“黑羽之莫丽根” / "Black Mórrigan"），
+ * 在官方交易目录中只有 type（unique: false，无独立的 name 字段）。
+ * 若向官方交易接口同时提交 query.name，会触发 HTTP 400: Unknown item name。
+ */
+export function isCatalogTypeOnlyUnique(item, catalog, baseType, discriminator = '') {
+  const rawName = safeText(item?.name)
+  const type = safeText(baseType)
+  const disc = safeText(discriminator)
+  if (!rawName || !type || item?.isUnidentified || item?.isMutated || item?.rarity?.replace(/\s/g, '') !== '传奇') {
+    return false
+  }
+  if (safeText(item?.baseName) && safeText(item?.baseName) !== rawName) return false
+  if (rawName !== type) return false
+  const items = Array.isArray(catalog?.items) ? catalog.items : []
+  if (!items.length) return false
+  let hasNonUniqueType = false
+  for (const entry of items) {
+    if (safeText(entry?.discriminator) !== disc) continue
+    const entryBase = safeText(entry?.baseType || entry?.type)
+    if (entry?.unique === true) {
+      if (entryBase === type) return false
+    } else if (entryBase === type) {
+      hasNonUniqueType = true
+    }
+  }
+  return hasNonUniqueType
+}
+
+/**
  * 传奇物品的名称在官方目录中通常唯一。当复制的底材因显示前缀或译名漂移而不在目录中时，
  * 若该传奇名只对应一个官方底材，则采用目录底材，避免整件物品因底材文本差异无法查价。
  */
