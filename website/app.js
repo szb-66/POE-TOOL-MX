@@ -563,6 +563,7 @@
     if (isTouchDevice || isReducedMotion) return;
 
     document.querySelectorAll("[data-tilt]").forEach((card) => {
+      const lift = card.dataset.tilt === "press" ? "" : " translateZ(6px)";
       card.addEventListener("pointermove", (e) => {
         if (isReducedMotion) return;
         const rect = card.getBoundingClientRect();
@@ -570,7 +571,7 @@
         const py = (e.clientY - rect.top) / rect.height;
         const rotateY = (px - 0.5) * 9;
         const rotateX = (0.5 - py) * 7;
-        card.style.transform = `perspective(960px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) translateZ(6px)`;
+        card.style.transform = `perspective(960px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg)${lift}`;
         card.style.setProperty("--glare-x", `${(px * 100).toFixed(1)}%`);
         card.style.setProperty("--glare-y", `${(py * 100).toFixed(1)}%`);
       });

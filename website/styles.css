@@ -1135,7 +1135,7 @@ button.feature-point:hover, .feature-point[aria-pressed="true"] {
   background: #0b0a0d;
   overflow: hidden;
   cursor: zoom-in;
-  transition: border-color .3s;
+  transition: border-color .3s, transform .28s var(--ease-out);
 }
 .preview:hover { border-color: var(--gold-bright); }
 .preview-frame { display: block; overflow: hidden; aspect-ratio: 16/10; }
@@ -1936,6 +1936,7 @@ button.feature-point:hover, .feature-point[aria-pressed="true"] {
     transform: none !important;
   }
 
+  .preview { transform: none !important; }
   .cursor-torch { display: none !important; }
   .p-layer, .relic-orb, .section-bg-parallax { transform: none !important; }
 }
