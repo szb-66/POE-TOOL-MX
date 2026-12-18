@@ -30,6 +30,7 @@
 | `assets/police-filing.png` | `website/assets/police-filing.png` | 公安联网备案标识图标 |
 | `assets/screenshots/dashboard.png` | `website/assets/dashboard.png` | 流放助手桌面端「流放主页与一键开刷」实机截图 |
 | `assets/screenshots/localization.png` | `website/assets/localization.png` | 流放助手桌面端「Steam 国际服游戏汉化」实机截图 |
+| `assets/screenshots/` 其余 19 张 | v2.6.1 本地构建的前端页面 | Chrome 空白配置、未登录、无游戏连接，仅展示界面和配置入口 |
 | `assets/currency/*.png` | `src/assets/images/crafting-currency/*.png` | 展示用《流放之路》通货图标（神圣石、混沌石、崇高石、瓦尔宝珠、改造石、剥离石），游戏素材版权归 Grinding Gear Games 所有 |
 
 ## 3. 《流放之路》官方物品图标（展示区本地化）

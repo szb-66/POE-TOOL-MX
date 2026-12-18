@@ -627,6 +627,7 @@
 
     window.addEventListener("scroll", onScroll, { passive: true });
     onScroll();
+    if (window.ResizeObserver) new ResizeObserver(onScroll).observe(document.body);
 
     if (backToTop) {
       backToTop.addEventListener("click", () => {
@@ -660,30 +661,58 @@
     const tabs = Array.from(document.querySelectorAll(".feature-tab"));
     const panels = Array.from(document.querySelectorAll(".feature-panel"));
 
-    function activate(tab) {
-      const id = tab.getAttribute("data-tab");
-      tabs.forEach((t) => {
-        const active = t === tab;
-        t.classList.toggle("is-active", active);
-        t.setAttribute("aria-selected", String(active));
+    const hover = window.matchMedia("(hover: hover) and (pointer: fine)");
+
+    function bindSelection(button, select) {
+      let timer;
+      button.addEventListener("pointerenter", (event) => {
+        if (hover.matches && event.pointerType === "mouse") timer = setTimeout(select, 140);
       });
-      panels.forEach((p) => p.classList.toggle("is-active", p.getAttribute("data-panel") === id));
+      button.addEventListener("pointerleave", () => clearTimeout(timer));
+      button.addEventListener("click", select);
     }
 
-    tabs.forEach((tab, idx) => {
-      tab.addEventListener("click", () => activate(tab));
-      tab.addEventListener("keydown", (e) => {
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          const n = tabs[(idx + 1) % tabs.length];
-          n.focus();
-          activate(n);
-        } else if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          const p = tabs[(idx - 1 + tabs.length) % tabs.length];
-          p.focus();
-          activate(p);
+    function activate(index) {
+      tabs.forEach((tab, i) => {
+        const active = i === index;
+        tab.tabIndex = active ? 0 : -1;
+        tab.classList.toggle("is-active", active);
+        tab.setAttribute("aria-selected", String(active));
+        panels[i].classList.toggle("is-active", active);
+      });
+    }
+
+    tabs.forEach((tab, index) => {
+      bindSelection(tab, () => activate(index));
+      tab.addEventListener("keydown", (event) => {
+        const columns = getComputedStyle(tab.parentElement).gridTemplateColumns.split(" ").length;
+        const targets = {
+          ArrowRight: index + 1, ArrowLeft: index - 1,
+          ArrowDown: index + columns, ArrowUp: index - columns,
+          Home: 0, End: tabs.length - 1
+        };
+        if (!Object.hasOwn(targets, event.key)) return;
+        event.preventDefault();
+        const next = (targets[event.key] + tabs.length) % tabs.length;
+        activate(next);
+        tabs[next].focus();
+      });
+    });
+
+    panels.forEach((panel) => {
+      const points = panel.querySelectorAll("[data-shot]");
+      const img = panel.querySelector("img");
+      const caption = panel.querySelector(".preview-label span");
+      points.forEach((point) => {
+        function select() {
+          if (point.getAttribute("aria-pressed") === "true") return;
+          points.forEach((other) => other.setAttribute("aria-pressed", String(point === other)));
+          img.src = point.dataset.shot;
+          img.alt = caption.textContent = point.dataset.caption;
+          if (!isReducedMotion) img.animate([{opacity: 0}, {opacity: 1}], 320);
         }
+        bindSelection(point, select);
+        point.addEventListener("focus", select);
       });
     });
   }
@@ -835,6 +864,7 @@
         if (!card) return;
         const open = card.classList.toggle("is-open");
         btn.setAttribute("aria-expanded", String(open));
+        card.querySelector(".timeline-body").inert = !open;
       });
     });
 
@@ -868,34 +898,23 @@
     const lightboxClose = document.getElementById("lightboxClose");
     const lightboxBackdrop = document.getElementById("lightboxBackdrop");
 
-    function openLightbox(src, caption) {
-      if (!lightbox || !lightboxImg) return;
-      lightboxImg.src = src;
-      lightboxImg.alt = caption || "实机界面预览";
-      if (lightboxCaption) lightboxCaption.textContent = caption || "";
-      lightbox.hidden = false;
-      document.body.classList.add("is-modal-open");
-    }
-
-    function closeLightbox() {
-      if (!lightbox) return;
-      lightbox.hidden = true;
-      document.body.classList.remove("is-modal-open");
-    }
-
-    document.querySelectorAll("[data-zoom-src]").forEach((t) => {
-      t.addEventListener("click", () => {
-        const src = t.getAttribute("data-zoom-src");
-        const cap = t.getAttribute("data-zoom-caption");
-        if (src) openLightbox(src, cap);
+    const scale = lightbox.querySelector(".lightbox-scale");
+    scale.addEventListener("click", () => {
+      scale.setAttribute("aria-pressed", String(scale.getAttribute("aria-pressed") !== "true"));
+    });
+    document.querySelectorAll(".preview").forEach((button) => {
+      button.addEventListener("click", () => {
+        const img = button.querySelector("img");
+        lightboxImg.src = img.src;
+        lightboxImg.alt = lightboxCaption.textContent = img.alt;
+        scale.setAttribute("aria-pressed", "false");
+        lightbox.showModal();
+        document.body.classList.add("is-modal-open");
       });
     });
-
-    if (lightboxClose) lightboxClose.addEventListener("click", closeLightbox);
-    if (lightboxBackdrop) lightboxBackdrop.addEventListener("click", closeLightbox);
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && lightbox && !lightbox.hidden) closeLightbox();
-    });
+    lightboxClose.addEventListener("click", () => lightbox.close());
+    lightboxBackdrop.addEventListener("click", () => lightbox.close());
+    lightbox.addEventListener("close", () => document.body.classList.remove("is-modal-open"));
   }
 
   applySiteConfig();
