@@ -88,6 +88,7 @@ test('onboardingTelemetryCatalog 严格对齐协议枚举与显示模式/物理�
     'LOCALIZATION_UNAVAILABLE',
     'LOCALIZATION_UNRESOLVED',
     'SHORTCUT_FAILED',
+    'SHORTCUT_TRIGGER_FAILED',
     'RATE_LIMITED',
     'SERVER_MISMATCH',
     'GAME_NOT_DETECTED',
@@ -95,7 +96,7 @@ test('onboardingTelemetryCatalog 严格对齐协议枚举与显示模式/物理�
     'OCR_FAILED',
     'ELEVATION_BLOCKED'
   ])
-  assert.equal(ALLOWED_ONBOARDING_ERROR_CODES.size, 9)
+  assert.equal(ALLOWED_ONBOARDING_ERROR_CODES.size, 10)
 
   assert.deepEqual(ONBOARDING_DISPLAY_MODES, ['windowed', 'borderless', 'fullscreen', 'unknown'])
   assert.equal(ALLOWED_ONBOARDING_DISPLAY_MODES.size, 4)

@@ -61,10 +61,25 @@ export const mergeGlobalShortcutSettings = (saved = {}) => {
   return merged
 }
 
-export const dispatchShortcutAction = (id, handlers) => {
-  const handler = handlers?.[id]
-  if (typeof handler !== 'function') return false
-  handler()
+export const dispatchShortcutAction = (id, handlers, reportFailure) => {
+  const handler = handlers && Object.hasOwn(handlers, id) ? handlers[id] : null
+  if (typeof handler !== 'function') {
+    reportFailure?.('handler_missing')
+    return false
+  }
+  // 业务结果（包括 false、失败对象和引导弹窗）不代表触发异常。仅观察逃出处理函数的异常。
+  const onException = error => {
+    if (error === 'cancel' || error === 'close' || error?.name === 'AbortError' ||
+        error?.canceled || error?.cancelled || error?.success === false ||
+        ['EMERGENCY_STOPPED', 'ERR_CANCELED', 'ABORT_ERR'].includes(error?.code || error?.error?.code)) return
+    reportFailure?.('handler_exception')
+  }
+  try {
+    const result = handler()
+    if (result?.then) Promise.resolve(result).catch(onException)
+  } catch (error) {
+    onException(error)
+  }
   return true
 }
 

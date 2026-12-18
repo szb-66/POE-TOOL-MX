@@ -1,5 +1,13 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
+function deliverShortcut(callback, key, id) {
+  const report = reason => {
+    if (!Number.isSafeInteger(id) || !['handler_missing', 'handler_exception', 'dispatch_failed'].includes(reason)) return
+    try { void ipcRenderer.invoke('diagnostic-shortcut-trigger', id, reason).catch(() => {}) } catch { /* 窗口正在关闭 */ }
+  }
+  try { callback(key, report) } catch { report('dispatch_failed') }
+}
+
 // 暴露安全的API给渲染进程
 contextBridge.exposeInMainWorld('electronAPI', {
   marketLocalization: {
@@ -196,7 +204,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickStashTabRootRegion: () => ipcRenderer.invoke('stash-tabs-pick-root-region'),
   previewStashTabs: (config) => ipcRenderer.invoke('stash-tabs-preview', config),
   onShortcutTriggered: (callback) => {
-    const listener = (_event, accelerator) => callback(accelerator)
+    const listener = (_event, key, id) => deliverShortcut(callback, key, id)
     ipcRenderer.on('shortcut-triggered', listener)
     return () => ipcRenderer.removeListener('shortcut-triggered', listener)
   },

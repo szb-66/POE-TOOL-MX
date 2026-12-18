@@ -19,6 +19,7 @@ import {
   normalizeScreenResolution
 } from '../../../shared/onboardingTelemetryCatalog.js'
 import { beijingDate } from '../dailyUsage/service.js'
+import { isShortcutTriggerReason, sanitizeShortcutTriggerEvent } from './shortcutTrigger.js'
 import { detectionFeature, probeGameDetection, sanitizeDetectionEvent } from './gameDetection.js'
 import {
   FEEDBACK_CONFIG,
@@ -40,16 +41,16 @@ const DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_MS = 1_200
 const DEFAULT_MAX_ERROR_BATCH_SIZE = 50
 const DEFAULT_RETRY_BASE_DELAY_MS = 60_000
 const DEFAULT_RETRY_MAX_DELAY_MS = 30 * 60_000
-const MAX_DETECTION_EVENTS = 1000
-const MAX_DETECTION_BATCH = 50
+const MAX_QUEUED_EVENTS = 1000
+const MAX_EVENT_BATCH = 50
 const MAX_BODY_BYTES = 32 * 1024
 
-function detectionQueue(items) {
+function eventQueue(items, sanitize = sanitizeDetectionEvent) {
   const queue = new Map()
   for (const item of items) {
-    const event = sanitizeDetectionEvent(item)
+    const event = sanitize(item)
     if (event) queue.set(event.event_id, event)
-    if (queue.size >= MAX_DETECTION_EVENTS) break
+    if (queue.size >= MAX_QUEUED_EVENTS) break
   }
   return queue
 }
@@ -197,6 +198,7 @@ export class OnboardingTelemetryStateStore {
       milestones: new Map(),
       errors: new Map(),
       gameDetectionEvents: new Map(),
+      shortcutTriggerEvents: new Map(),
       env: { current: null, lastReportedDate: null, lastReportedSignature: null }
     }
     try {
@@ -245,7 +247,8 @@ export class OnboardingTelemetryStateStore {
       return {
         milestones,
         errors,
-        gameDetectionEvents: detectionQueue(Array.isArray(parsed.gameDetectionEvents) ? parsed.gameDetectionEvents : []),
+        shortcutTriggerEvents: eventQueue(Array.isArray(parsed.shortcutTriggerEvents) ? parsed.shortcutTriggerEvents : [], sanitizeShortcutTriggerEvent),
+        gameDetectionEvents: eventQueue(Array.isArray(parsed.gameDetectionEvents) ? parsed.gameDetectionEvents : []),
         env: {
           current: sanitizeStoredEnvSnapshot(rawEnv.current),
           lastReportedDate,
@@ -257,7 +260,7 @@ export class OnboardingTelemetryStateStore {
     }
   }
 
-  async write({ milestones, errors, env, gameDetectionEvents = new Map() } = {}) {
+  async write({ milestones, errors, env, gameDetectionEvents = new Map(), shortcutTriggerEvents = new Map() } = {}) {
     const serializedMilestones = {}
     const milestoneIterable = milestones instanceof Map
       ? milestones.values()
@@ -292,7 +295,8 @@ export class OnboardingTelemetryStateStore {
         version: 1,
         milestones: serializedMilestones,
         errors: serializedErrors,
-        gameDetectionEvents: [...detectionQueue(gameDetectionEvents.values()).values()],
+        shortcutTriggerEvents: [...eventQueue(shortcutTriggerEvents.values(), sanitizeShortcutTriggerEvent).values()],
+        gameDetectionEvents: [...eventQueue(gameDetectionEvents.values()).values()],
         env: {
           current: sanitizedEnvCurrent,
           lastReportedDate,
@@ -358,13 +362,17 @@ export class OnboardingTelemetryService {
     this.milestones = new Map()
     this.errors = new Map()
     this.gameDetectionEvents = new Map()
+    this.shortcutTriggerEvents = new Map()
     this.detectionProbe = detectionProbe
     this.probing = new Set()
     this.probeQueue = []
     this.activeProbes = 0
-    this.detectionRetryTimer = null
-    this.detectionRetryAt = 0
-    this.detectionFailures = 0
+    // 旧服务端可能分别拒绝新错误码或明细字段，各自退避以免阻塞历史流量。
+    this.extensionRetries = {
+      game_detection_events: { timer: null, at: 0, failures: 0 },
+      shortcut_trigger_events: { timer: null, at: 0, failures: 0 },
+      triggerCounts: { timer: null, at: 0, failures: 0 }
+    }
     this.envCurrent = {
       screen_resolution: '',
       game_language: '',
@@ -443,8 +451,14 @@ export class OnboardingTelemetryService {
             }
           }
 
+          if (diskState?.shortcutTriggerEvents instanceof Map) {
+            this.shortcutTriggerEvents = eventQueue([
+              ...diskState.shortcutTriggerEvents.values(), ...this.shortcutTriggerEvents.values()
+            ], sanitizeShortcutTriggerEvent)
+          }
+
           if (diskState?.gameDetectionEvents instanceof Map) {
-            this.gameDetectionEvents = detectionQueue([
+            this.gameDetectionEvents = eventQueue([
               ...diskState.gameDetectionEvents.values(), ...this.gameDetectionEvents.values()
             ])
           }
@@ -520,10 +534,23 @@ export class OnboardingTelemetryService {
     return true
   }
 
+  recordShortcutTriggerFailure(key, reason) {
+    // 明细满队列或版本格式异常时，仍保留日累计。
+    if (!isShortcutTriggerReason(reason) || !this.recordError('SHORTCUT_TRIGGER_FAILED')) return false
+    if (this.shortcutTriggerEvents.size >= MAX_QUEUED_EVENTS) return false
+    const event = sanitizeShortcutTriggerEvent({
+      event_id: randomUUID(), occurred_at: new Date(this.now()).toISOString(),
+      client_version: this.clientVersion, feature_key: key, reason
+    })
+    if (!event) return false
+    this.shortcutTriggerEvents.set(event.event_id, event)
+    return true
+  }
+
   recordGameNotDetected(context = {}) {
     if (!this.recordError('GAME_NOT_DETECTED')) return false
     // 队列满时保留未确认记录，汇总计数不受影响。探测中断时磁盘占位保留 unknown。
-    if (this.gameDetectionEvents.size >= MAX_DETECTION_EVENTS) return false
+    if (this.gameDetectionEvents.size >= MAX_QUEUED_EVENTS) return false
     const event = sanitizeDetectionEvent({
       event_id: randomUUID(), occurred_at: new Date(this.now()).toISOString(),
       client_version: this.clientVersion, feature_key: detectionFeature(context.source)
@@ -667,23 +694,38 @@ export class OnboardingTelemetryService {
     return this.envLastReportedDate !== today || this.envLastReportedSignature !== signature
   }
 
-  pendingDetections() {
-    if (this.now() < this.detectionRetryAt) return []
+  deferExtension(retry, legacy = false) {
+    const delay = legacy ? this.retryMaxDelayMs
+      : Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** retry.failures)
+    retry.failures = Math.min(10, retry.failures + 1)
+    retry.at = this.now() + delay
+    if (!this.started) return
+    if (retry.timer !== null) this.scheduler.clearTimeout(retry.timer)
+    retry.timer = this.scheduler.setTimeout(() => {
+      retry.timer = null
+      if (this.started) void this.flush()
+    }, delay)
+    retry.timer?.unref?.()
+  }
+
+  pendingEvents(field, queue) {
+    if (!queue.size || this.now() < this.extensionRetries[field].at) return []
     const batch = []
-    let bytes = Buffer.byteLength(this.serializeBatch({ milestones: [], errors: [], events: [] }))
-    for (const event of this.gameDetectionEvents.values()) {
+    let bytes = Buffer.byteLength(this.serializeBatch({ milestones: [], errors: [], field, events: [] }))
+    for (const event of queue.values()) {
       if (this.probing.has(event.event_id)) continue
       bytes += Buffer.byteLength(JSON.stringify(event)) + (batch.length ? 1 : 0)
       if (bytes >= MAX_BODY_BYTES) break
       batch.push(event)
-      if (batch.length >= MAX_DETECTION_BATCH) break
+      if (batch.length >= MAX_EVENT_BATCH) break
     }
     return batch
   }
 
   hasPendingData(today = beijingDate(this.now())) {
     return (
-      this.pendingDetections().length > 0 ||
+      this.pendingEvents('game_detection_events', this.gameDetectionEvents).length > 0 ||
+      this.pendingEvents('shortcut_trigger_events', this.shortcutTriggerEvents).length > 0 ||
       this.getDirtyMilestones().length > 0 ||
       this.getDirtyErrors().length > 0 ||
       this.shouldSendEnv(today)
@@ -774,6 +816,7 @@ export class OnboardingTelemetryService {
             milestones: this.milestones,
             errors: this.errors,
             gameDetectionEvents: this.gameDetectionEvents,
+            shortcutTriggerEvents: this.shortcutTriggerEvents,
             env: {
               current: this.envCurrent,
               lastReportedDate: this.envLastReportedDate,
@@ -818,24 +861,37 @@ export class OnboardingTelemetryService {
     while (true) {
       const today = beijingDate(this.now())
       const dirtyMilestones = this.getDirtyMilestones()
-      const dirtyErrors = this.getDirtyErrors()
+      const allErrors = this.getDirtyErrors()
       const includeEnv = this.shouldSendEnv(today)
+      const standard = allErrors.filter(entry => entry.code !== 'SHORTCUT_TRIGGER_FAILED')
+      const countRetry = this.extensionRetries.triggerCounts
+      const sendingTriggerCounts = !standard.length && !dirtyMilestones.length && !includeEnv &&
+        allErrors.length > 0 && this.now() >= countRetry.at
+      const dirtyErrors = sendingTriggerCounts ? allErrors : standard
 
       if (dirtyMilestones.length === 0 && dirtyErrors.length === 0 && !includeEnv) {
         if (this.stateDirty) await this.persistNow()
         // 旧接口可能拒绝新字段，单独提交以免阻塞原有里程碑、错误计数和环境数据。
-        const events = this.pendingDetections()
+        let field = 'game_detection_events'
+        let queue = this.gameDetectionEvents
+        let events = this.pendingEvents(field, queue)
+        if (!events.length) {
+          field = 'shortcut_trigger_events'
+          queue = this.shortcutTriggerEvents
+          events = this.pendingEvents(field, queue)
+        }
+        const retry = this.extensionRetries[field]
         if (!events.length) {
           this.retryAttempt = 0
           return syncedAny
         }
         const result = await this.sendBatchWithTimeout({
-          milestones: [], errors: [], events
+          milestones: [], errors: [], field, events
         }, timeoutMs)
         const accepted = new Set(result?.acceptedIds || [])
         let removed = 0
         for (const event of events) {
-          if (accepted.has(event.event_id) && this.gameDetectionEvents.delete(event.event_id)) removed++
+          if (accepted.has(event.event_id) && queue.delete(event.event_id)) removed++
         }
         if (removed) {
           syncedAny = true
@@ -844,30 +900,19 @@ export class OnboardingTelemetryService {
         }
         if (removed !== events.length) {
           // 超出服务端补传期限的未确认项不能长期挡住新事件。
-          if (result?.acceptedIds && this.gameDetectionEvents.size > events.length - removed) {
+          if (result?.acceptedIds && queue.size > events.length - removed) {
             for (const event of events) {
-              if (this.gameDetectionEvents.delete(event.event_id)) this.gameDetectionEvents.set(event.event_id, event)
+              if (queue.delete(event.event_id)) queue.set(event.event_id, event)
             }
             this.stateDirty = true
             await this.persistNow()
           }
           // 未返回逐条确认的旧服务端也可能返回 2xx，不能立即重发。
-          const delay = result?.legacy ? this.retryMaxDelayMs
-            : Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** this.detectionFailures)
-          this.detectionFailures = Math.min(10, this.detectionFailures + 1)
-          this.detectionRetryAt = this.now() + delay
-          if (this.started) {
-            if (this.detectionRetryTimer !== null) this.scheduler.clearTimeout(this.detectionRetryTimer)
-            this.detectionRetryTimer = this.scheduler.setTimeout(() => {
-              this.detectionRetryTimer = null
-              if (this.started) void this.flush()
-            }, delay)
-            this.detectionRetryTimer?.unref?.()
-          }
-          return syncedAny
+          this.deferExtension(retry, result?.legacy)
+        } else {
+          retry.failures = 0
+          retry.at = 0
         }
-        this.detectionFailures = 0
-        this.detectionRetryAt = 0
         if (!drainAll) return syncedAny
         continue
       }
@@ -900,10 +945,19 @@ export class OnboardingTelemetryService {
 
       if (!ok) {
         if (this.stateDirty) await this.persistNow()
+        if (sendingTriggerCounts) {
+          this.deferExtension(countRetry)
+          if (drainAll) continue
+          return syncedAny
+        }
         if (this.started) this.scheduleRetry()
         return false
       }
 
+      if (sendingTriggerCounts) {
+        countRetry.at = 0
+        countRetry.failures = 0
+      }
       syncedAny = true
       this.retryAttempt = 0
       if (this.retryTimer !== null) {
@@ -968,7 +1022,7 @@ export class OnboardingTelemetryService {
     if (batch.env) {
       payload.env = batch.env
     }
-    if (batch.events) payload.game_detection_events = batch.events
+    if (batch.events) payload[batch.field] = batch.events
     return JSON.stringify(payload)
   }
 
@@ -987,8 +1041,10 @@ export class OnboardingTelemetryService {
     if (!batch.events || !response?.ok) return Boolean(response?.ok)
     try {
       const data = await response.json()
-      if (Array.isArray(data?.acceptedGameDetectionEventIds)) {
-        return { acceptedIds: data.acceptedGameDetectionEventIds.filter(id => typeof id === 'string') }
+      const ids = batch.field === 'shortcut_trigger_events'
+        ? data?.acceptedShortcutTriggerEventIds : data?.acceptedGameDetectionEventIds
+      if (Array.isArray(ids)) {
+        return { acceptedIds: ids.filter(id => typeof id === 'string') }
       }
     } catch { /* 旧接口空响应不代表逐条确认 */ }
     return { legacy: true }
@@ -1011,9 +1067,9 @@ export class OnboardingTelemetryService {
   }
 
   clearTimers() {
-    if (this.detectionRetryTimer !== null) {
-      this.scheduler.clearTimeout(this.detectionRetryTimer)
-      this.detectionRetryTimer = null
+    for (const retry of Object.values(this.extensionRetries)) {
+      if (retry.timer !== null) this.scheduler.clearTimeout(retry.timer)
+      retry.timer = null
     }
     if (this.startupTimer !== null) {
       this.scheduler.clearTimeout(this.startupTimer)

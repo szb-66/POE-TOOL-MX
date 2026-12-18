@@ -62,14 +62,41 @@ export function registerShortcutHandlers(
     }
   }
 
+  // 只在失败时回传序号和枚举。保留有限的最近分发记录，淘汰或缺少回执均不推断失败。
+  const recentTriggers = new Map()
+  let sequence = 0
+  ipcMain.handle('diagnostic-shortcut-trigger', (event, id, reason) => {
+    if (!['handler_missing', 'handler_exception', 'dispatch_failed'].includes(reason)) return
+    const trigger = recentTriggers.get(id)
+    if (trigger && event.sender === getMainWindow()?.webContents) trigger(reason)
+  })
+
   const sendTriggered = (key) => {
-    try {
-      onTriggered?.(key)
-    } catch { /* 主进程即时钩子失败不阻断渲染层分发 */ }
-    const mainWindow = getMainWindow()
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('shortcut-triggered', key)
+    const id = ++sequence
+    let reported = false
+    const fail = reason => {
+      if (reported) return
+      reported = true
+      recentTriggers.delete(id)
+      try { onboardingTelemetry?.recordShortcutTriggerFailure?.(key, reason) } catch { /* 不影响原有分发 */ }
     }
+    try {
+      const hook = onTriggered?.(key)
+      if (hook?.then) Promise.resolve(hook).catch(() => fail('dispatch_failed'))
+    } catch { fail('dispatch_failed') }
+    try {
+      const mainWindow = getMainWindow()
+      const target = mainWindow?.webContents
+      if (!mainWindow || mainWindow.isDestroyed() || !target || target.isDestroyed?.() || target.isCrashed?.()) {
+        fail('target_unavailable')
+        return
+      }
+      if (!reported && onboardingTelemetry?.recordShortcutTriggerFailure) {
+        if (recentTriggers.size >= 512) recentTriggers.delete(recentTriggers.keys().next().value)
+        recentTriggers.set(id, fail)
+      }
+      target.send('shortcut-triggered', key, id)
+    } catch { fail('dispatch_failed') }
   }
 
   // IPC: 注册全局快捷键

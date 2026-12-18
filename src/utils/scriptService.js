@@ -160,7 +160,7 @@ export async function initShortcuts() {
 
   // 监听快捷键触发事件
   if (!disposeShortcutListener) {
-    disposeShortcutListener = electronApi.shortcut.onTriggered((accelerator) => {
+    disposeShortcutListener = electronApi.shortcut.onTriggered((accelerator, reportFailure) => {
       const featureId = shortcutFeatureId(accelerator)
       if (featureId && (!useFeatureModulesStore().isEnabled(featureId) || !canUseGameInput(featureId))) return
       dispatchShortcutAction(accelerator, {
@@ -179,7 +179,7 @@ export async function initShortcuts() {
           if (result?.reason === 'feature-disabled') ElMessage.warning('请先开启计时浮窗模块')
         },
         priceCheck: startPriceCheck,
-      })
+      }, reportFailure)
     }) || (() => {})
   }
 
