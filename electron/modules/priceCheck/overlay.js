@@ -97,6 +97,7 @@ export class PriceCheckOverlayManager {
 
   resetWindow(targetWindow = this.window, { clearSnapshot = false } = {}) {
     if (!targetWindow || this.window !== targetWindow) return false
+    this.focusSession.reset()
     const presentation = this.presentation
     this.clearRenderWatchdog()
     this.stopCursorMonitor()
@@ -133,7 +134,9 @@ export class PriceCheckOverlayManager {
   startCursorMonitor(anchor) {
     this.stopCursorMonitor()
     this.cursorAnchor = { ...anchor }
+    const round = this.focusSession.round
     this.cursorMonitor = setInterval(() => {
+      if (round !== this.focusSession.round) return
       if (!this.window || this.window.isDestroyed() || !this.cursorAnchor) {
         this.stopCursorMonitor()
         return
@@ -205,6 +208,7 @@ export class PriceCheckOverlayManager {
     })
     window.on('closed', () => {
       if (this.window !== window) return
+      this.focusSession.reset()
       this.sizeController.flush()
       this.clearRenderWatchdog()
       this.stopCursorMonitor()
@@ -232,8 +236,9 @@ export class PriceCheckOverlayManager {
     })
     window.on('blur', () => {
       if (this.window !== window) return
+      const round = this.focusSession.round
       setTimeout(() => {
-        if (this.window !== window) return
+        if (this.window !== window || round !== this.focusSession.round) return
         if (!this.presentation?.isInteractive()) return
         if (this.ignoreNextBlur) {
           this.ignoreNextBlur = false
@@ -286,7 +291,10 @@ export class PriceCheckOverlayManager {
 
   showPreparedWindow(cursor) {
     if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered)) return
+    const round = this.focusSession.round
     if (!this.presentation?.reveal(this.displayGeneration, { focus: this.contentRendered })) return
+    if (round !== this.focusSession.round || round?.closed || !this.presentation?.isVisible()) return
+    this.focusSession.markShown()
     if (this.contentRendered) {
       this.pendingShowCursor = null
       this.clearRenderWatchdog()
@@ -314,6 +322,8 @@ export class PriceCheckOverlayManager {
     }
     const display = this.presentation.beginDisplay()
     this.focusSession.begin()
+    this.ignoreNextBlur = false
+    if (!display.needsReveal) this.focusSession.markShown()
     this.displayGeneration = display.generation
     this.contentRendered = false
     this.window.webContents.setBackgroundThrottling(false)
@@ -408,13 +418,17 @@ export class PriceCheckOverlayManager {
   preserveForExternalAction() {
     this.ignoreNextBlur = true
     this.focusSession.preserveForExternalAction()
-    setTimeout(() => { this.ignoreNextBlur = false }, 1500)
+    const round = this.focusSession.round
+    setTimeout(() => {
+      if (round === this.focusSession.round) this.ignoreNextBlur = false
+    }, 1500)
   }
   setOnClose(listener) {
     this.onClose = typeof listener === 'function' ? listener : null
   }
 
   close(reason = PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM) {
+    const round = this.focusSession.round
     const restoreFocus = this.focusSession.consumeRestoreRequest(reason)
     this.clearRenderWatchdog()
     this.renderRecoveryAttempts = 0
@@ -435,12 +449,13 @@ export class PriceCheckOverlayManager {
     try { this.onClose?.(reason) } catch { /* 关闭回调异常不影响浮窗回收 */ }
     if (restoreFocus) {
       void Promise.resolve()
-        .then(() => this.restoreGameFocus())
+        .then(() => round === this.focusSession.round && this.restoreGameFocus())
         .catch(() => false)
     }
   }
 
   destroy() {
+    this.focusSession.reset()
     this.clearRenderWatchdog()
     this.renderRecoveryAttempts = 0
     this.stopCursorMonitor()

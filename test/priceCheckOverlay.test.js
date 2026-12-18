@@ -408,17 +408,23 @@ test('查价浮窗焦点会话抑制外部动作并保证每次显示最多恢�
   const reasons = PRICE_CHECK_OVERLAY_CLOSE_REASONS
   const session = new PriceCheckOverlayFocusSession()
 
+  assert.equal(session.consumeRestoreRequest(reasons.USER_DISMISS), false)
   session.begin()
+  assert.equal(session.consumeRestoreRequest(reasons.USER_DISMISS), false)
+  session.begin()
+  session.markShown()
   assert.equal(session.consumeRestoreRequest(reasons.USER_DISMISS), true)
   assert.equal(session.consumeRestoreRequest(reasons.POINTER_LEAVE), false)
 
   session.begin()
+  session.markShown()
   session.preserveForExternalAction()
   assert.equal(session.consumeRestoreRequest(reasons.POINTER_LEAVE), false)
 
   session.begin()
+  session.markShown()
   assert.equal(session.consumeRestoreRequest(reasons.BLUR), false)
-  assert.equal(session.consumeRestoreRequest(reasons.POINTER_LEAVE), true)
+  assert.equal(session.consumeRestoreRequest(reasons.POINTER_LEAVE), false)
 })
 
 test('Windows 游戏聚焦仅在脚本成功验证目标前台后返回成功', async () => {

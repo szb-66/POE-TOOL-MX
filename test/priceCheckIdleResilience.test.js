@@ -141,6 +141,102 @@ function createOverlayHarness({ renderTimeoutMs = 1500, deferClosedEvent = false
   return { manager, instances, timers, intervals, flushTimersByDelay }
 }
 
+function focusHarness() {
+  const { manager, flushTimersByDelay } = createOverlayHarness()
+  const restores = []
+  manager.restoreGameFocus = () => restores.push(manager.window.isVisible())
+  const render = () => manager.markRendered(manager.window.webContents, manager.displayGeneration)
+  const prepare = () => {
+    manager.prepare()
+    manager.window.emit('ready-to-show')
+    flushTimersByDelay(16)
+  }
+  return { manager, restores, render, prepare, flushTimersByDelay }
+}
+
+test('启动清理、透明预热、未渲染和原生显示失败均不归还游戏焦点', async () => {
+  const { manager, restores, render, flushTimersByDelay } = focusHarness()
+  const dismiss = async () => {
+    manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+    await Promise.resolve()
+    assert.deepEqual(restores, [])
+  }
+  await dismiss()
+  manager.prepare()
+  manager.window.emit('ready-to-show')
+  assert.equal(manager.window.isVisible(), true)
+  await dismiss()
+  flushTimersByDelay(16)
+  manager.create({})
+  const stale = manager.displayGeneration
+  await dismiss()
+  assert.equal(manager.markRendered(manager.window.webContents, stale), false)
+  manager.create({})
+  manager.window.showInactive = () => {}
+  render()
+  assert.equal(manager.window.isVisible(), false)
+  await dismiss()
+  manager.create({})
+  manager.presentation.reveal = () => false
+  render()
+  await dismiss()
+})
+
+test('外部操作和渲染进程退出后清理旧窗不归还游戏焦点', async () => {
+  const { manager, restores, render, prepare } = focusHarness()
+  prepare()
+  manager.create({})
+  render()
+  manager.preserveForExternalAction()
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.POINTER_LEAVE)
+  await Promise.resolve()
+  assert.deepEqual(restores, [])
+  manager.create({})
+  render()
+  manager.window.webContents.emit('render-process-gone')
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+  await Promise.resolve()
+  assert.deepEqual(restores, [])
+})
+
+test('查价窗口首次关闭结束本轮，正常显示和复用可见窗口都只在隐藏后归还一次焦点', async () => {
+  const { manager, restores, render, prepare } = focusHarness()
+  const reasons = PRICE_CHECK_OVERLAY_CLOSE_REASONS
+  prepare()
+  for (const [reason, expectedCount] of [
+    [reasons.BLUR, 0], [reasons.SYSTEM, 0], [reasons.EXTERNAL_ACTION, 0],
+    [reasons.USER_DISMISS, 1], [reasons.POINTER_LEAVE, 2]
+  ]) {
+    manager.create({})
+    render()
+    if (reason === reasons.POINTER_LEAVE) manager.create({})
+    assert.equal(manager.window.isVisible(), true)
+    manager.close(reason)
+    manager.close(reasons.USER_DISMISS)
+    await Promise.resolve()
+    assert.equal(restores.length, expectedCount)
+  }
+  assert.deepEqual(restores, [false, false])
+})
+
+test('复用同一窗口时旧失焦回调和异步恢复请求不能干扰新一轮查价', async () => {
+  const { manager, restores, render, prepare, flushTimersByDelay } = focusHarness()
+  prepare()
+  manager.create({})
+  render()
+  manager.window.emit('blur')
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+  manager.create({})
+  render()
+  flushTimersByDelay(0)
+  await Promise.resolve()
+  assert.equal(manager.window.isVisible(), true)
+  assert.deepEqual(restores, [])
+  manager.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+  await Promise.resolve()
+  assert.deepEqual(restores, [false])
+})
+
 test('查价悬浮窗在 render-process-gone、isCrashed、unresponsive、did-fail-load 后自动销毁并在下次查价重建', () => {
   const { manager, instances, flushTimersByDelay } = createOverlayHarness()
 

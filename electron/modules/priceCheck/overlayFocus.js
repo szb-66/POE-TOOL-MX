@@ -17,21 +17,30 @@ export function shouldRestoreGameFocus(reason) {
 
 export class PriceCheckOverlayFocusSession {
   constructor() {
-    this.begin()
+    this.reset()
+  }
+
+  reset() {
+    this.round = null
   }
 
   begin() {
-    this.externalAction = false
-    this.restoreRequested = false
+    this.round = { shown: false, externalAction: false, closed: false }
+  }
+
+  markShown() {
+    if (this.round && !this.round.closed) this.round.shown = true
   }
 
   preserveForExternalAction() {
-    this.externalAction = true
+    if (this.round) this.round.externalAction = true
   }
 
   consumeRestoreRequest(reason) {
-    if (this.externalAction || this.restoreRequested || !shouldRestoreGameFocus(reason)) return false
-    this.restoreRequested = true
-    return true
+    const round = this.round
+    if (!round || round.closed) return false
+    // 首次关闭即结束本轮，即使该原因不需要归还焦点。
+    round.closed = true
+    return round.shown && !round.externalAction && shouldRestoreGameFocus(reason)
   }
 }
