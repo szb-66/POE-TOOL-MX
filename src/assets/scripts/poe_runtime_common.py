@@ -106,6 +106,37 @@ _LEADING_PAREN_RE = re.compile(r"^[（(]([^（）()]*)[）)]\s*")
 _TRAILING_PAREN_RE = re.compile(r"\s*[（(]([^（）()]*)[）)]$")
 _LEADING_FULLWIDTH_TAG_RE = re.compile(r"^【[^【】]*】\s*")
 _TRAILING_FULLWIDTH_TAG_RE = re.compile(r"\s*【[^【】]*】$")
+_PRICE_UNIT_PATTERN = (
+    r"(?:divine|exalted|mirror|chaos|fusing|chisel|regret|chrom|scour|regal|alch|fuse|vaal|"
+    r"alt|alc|div|gcp|jew|mir|rmb|ex|[cdemr]|"
+    r"混沌|神圣|神聖|崇高|魔镜|魔鏡|镜|鏡|瓦尔|瓦爾|点金|點金|改造|链结|鏈結|元|块|塊)"
+)
+_PRICE_NUM_PATTERN = r"\d+(?:\.\d+)?[kKwW万萬]?"
+_PRICE_PER_UNIT_PATTERN = r"(?:\s*[/／]\s*(?:个|個|颗|顆|组|組|张|張|把|件|瓶|枚|each|stack|ea))?"
+_PRICE_BODY_PATTERN = (
+    r"(?:[¥￥$]\s*\d+(?:\.\d+)?(?:\s*[-~～]\s*[¥￥$]?\s*\d+(?:\.\d+)?)?(?:\s*(?:元|块|塊|rmb|r))?|"
+    + _PRICE_NUM_PATTERN
+    + r"(?:\s*(?:"
+    + _PRICE_UNIT_PATTERN
+    + r")?\s*[-~～]\s*"
+    + _PRICE_NUM_PATTERN
+    + r")?\s*"
+    + _PRICE_UNIT_PATTERN
+    + r")"
+    + _PRICE_PER_UNIT_PATTERN
+)
+_TRAILING_DELIMITED_PRICE_RE = re.compile(
+    r"\s*[=＝≈~～]\s*(?:约|約)?\s*" + _PRICE_BODY_PATTERN + r"$",
+    re.IGNORECASE,
+)
+_LEADING_PRICE_PAREN_RE = re.compile(
+    r"^[（(]\s*(?:[=＝≈~～]|约|約)?\s*" + _PRICE_BODY_PATTERN + r"\s*[）)]\s*",
+    re.IGNORECASE,
+)
+_TRAILING_PRICE_PAREN_RE = re.compile(
+    r"\s*[（(]\s*(?:[=＝≈~～]|约|約)?\s*" + _PRICE_BODY_PATTERN + r"\s*[）)]$",
+    re.IGNORECASE,
+)
 _EXTRA_DECORATION_CHARS = frozenset("*※•·‧・")
 _EDGE_VARIATION_CHARS = frozenset("\ufe0e\ufe0f")
 DEFAULT_DECORATION_RULES = {
@@ -115,6 +146,7 @@ DEFAULT_DECORATION_RULES = {
     "stripDecoratedParens": True,
     "stripFullwidthBracketsForCurrency": True,
     "stripPrivateUseArea": True,
+    "stripPriceAnnotations": True,
     "extraLeadingLiterals": (),
     "extraTrailingLiterals": (),
 }
@@ -125,6 +157,7 @@ def _resolve_decoration_rules(decoration_rules=None):
         return (
             _EXTRA_DECORATION_CHARS,
             _EDGE_VARIATION_CHARS,
+            True,
             True,
             True,
             True,
@@ -152,6 +185,8 @@ def _resolve_decoration_rules(decoration_rules=None):
     strip_fw_currency = strip_fw_currency if isinstance(strip_fw_currency, bool) else True
     strip_pua = decoration_rules.get("stripPrivateUseArea", True)
     strip_pua = strip_pua if isinstance(strip_pua, bool) else True
+    strip_price = decoration_rules.get("stripPriceAnnotations", True)
+    strip_price = strip_price if isinstance(strip_price, bool) else True
 
     def _clean_literals(raw):
         if not isinstance(raw, (list, tuple)):
@@ -171,6 +206,7 @@ def _resolve_decoration_rules(decoration_rules=None):
         strip_parens,
         strip_fw_currency,
         strip_pua,
+        strip_price,
         _clean_literals(decoration_rules.get("extraLeadingLiterals")),
         _clean_literals(decoration_rules.get("extraTrailingLiterals")),
     )
@@ -1193,6 +1229,7 @@ def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decorati
         strip_parens,
         strip_fw_currency,
         strip_pua,
+        strip_price,
         leading_literals,
         trailing_literals,
     ) = _resolve_decoration_rules(decoration_rules)
@@ -1210,6 +1247,10 @@ def normalized_copied_item_name(actual, strip_fullwidth_brackets=False, decorati
         if allow_fullwidth:
             next_val = _LEADING_FULLWIDTH_TAG_RE.sub("", next_val)
             next_val = _TRAILING_FULLWIDTH_TAG_RE.sub("", next_val)
+        if strip_price:
+            next_val = _LEADING_PRICE_PAREN_RE.sub("", next_val)
+            next_val = _TRAILING_PRICE_PAREN_RE.sub("", next_val)
+            next_val = _TRAILING_DELIMITED_PRICE_RE.sub("", next_val)
         for literal in leading_literals:
             if next_val.startswith(literal):
                 next_val = next_val[len(literal):].lstrip()

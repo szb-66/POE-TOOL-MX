@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { pythonPath } from './helpers/python.js'
 import { stripItemNameDecorations } from '../shared/itemNameDecoration.js'
+import { evaluateCurrencyIdentity } from '../shared/currencyIdentityRules.js'
 import { parseItemInfo } from '../electron/modules/item/parser.js'
 import { createPriceCheckModel } from '../electron/modules/priceCheck/query/modelBuilder.js'
 import { createLocalizationDictionary } from '../electron/modules/localization/text.js'
@@ -15,6 +16,7 @@ const intlCatalog = JSON.parse(readFileSync(new URL('../electron/modules/priceCh
 const pythonExe = pythonPath
 const commonPyPath = fileURLToPath(new URL('../src/assets/scripts/poe_runtime_common.py', import.meta.url))
 const faustusPyPath = fileURLToPath(new URL('../src/assets/scripts/faustus_market_repricing.py', import.meta.url))
+const bagPyPath = fileURLToPath(new URL('../src/assets/scripts/bag_auto_stash_template.py', import.meta.url))
 
 function runPythonJson(code) {
   const out = execFileSync(pythonExe, ['-c', code], {
@@ -211,4 +213,171 @@ print(json.dumps({
   assert.deepEqual(faustusResult.dropdown, ['chaos', 'divine'])
   assert.equal(faustusResult.chaos_only, 'chaos')
   assert.equal(faustusResult.divine_only, 'divine')
+})
+
+test('价格补丁尾缀与价格括号在 JS 与 Python 双端清洗一致且不误伤官方物品与碎片/加密通货', () => {
+  const positiveCases = [
+    ['重铸石=0.06C', true, '重铸石'],
+    ['点金石 = 0.08c', true, '点金石'],
+    ['神圣石=1.5D', true, '神圣石'],
+    ['神圣石=180c', true, '神圣石'],
+    ['神圣石=1~2D', true, '神圣石'],
+    ['神圣石=1.2D~1.5D', true, '神圣石'],
+    ['神圣石=1.2-1.5D', true, '神圣石'],
+    ['重铸石=0.06C/个', true, '重铸石'],
+    ['重铸石=0.06C/ea', true, '重铸石'],
+    ['猎首=2神圣', false, '猎首'],
+    ['混沌石=10混沌', true, '混沌石'],
+    ['卡兰德的魔镜=0.5镜', true, '卡兰德的魔镜'],
+    ['重铸石＝0.06C', true, '重铸石'],
+    ['混沌石≈1C', true, '混沌石'],
+    ['神圣石=¥5.5', true, '神圣石'],
+    ['神圣石=5.5元', true, '神圣石'],
+    ['神圣石=1.5kC', true, '神圣石'],
+    ['重铸石(0.06C)', true, '重铸石'],
+    ['神圣石（180c）', true, '神圣石'],
+    ['(0.06C)重铸石', true, '重铸石'],
+    ['★重铸石=0.06C★', true, '重铸石'],
+    ['【T3】重铸石=0.06C', true, '重铸石'],
+    ['重铸石=0.06C[T3]', true, '重铸石'],
+    ['Divine Orb=150c', true, 'Divine Orb'],
+    ['Orb of Scouring (0.06C)', true, 'Orb of Scouring'],
+    ['猎首【仿品】=20D', false, '猎首【仿品】']
+  ]
+
+  const preserveCases = [
+    ['裂隙碎片(夏乌拉)', true, '裂隙碎片(夏乌拉)'],
+    ['军团长剑(碎片)', true, '军团长剑(碎片)'],
+    ['地图(16阶)', false, '地图(16阶)'],
+    ['地图（16阶）', false, '地图（16阶）'],
+    ['Map (Tier 16)', false, 'Map (Tier 16)'],
+    ['猎首【仿品】', false, '猎首【仿品】'],
+    ['【双眼】异味格林', false, '【双眼】异味格林'],
+    ['点金石碎片=0.01C', true, '点金石碎片'],
+    ['加密混沌石=5C', true, '加密混沌石'],
+    ['混沌石碎片(0.05C)', true, '混沌石碎片'],
+    ['=0.06C', true, '=0.06C']
+  ]
+
+  const allCases = [...positiveCases, ...preserveCases]
+  for (const [input, stripFw, expected] of allCases) {
+    assert.equal(
+      stripItemNameDecorations(input, { stripFullwidthBrackets: stripFw }),
+      expected,
+      `JS stripItemNameDecorations 失败: ${input}`
+    )
+  }
+
+  // 可通过规则开关显式关闭价格尾缀清洗
+  assert.equal(
+    stripItemNameDecorations('重铸石=0.06C', {
+      stripFullwidthBrackets: true,
+      rules: { stripPriceAnnotations: false }
+    }),
+    '重铸石=0.06C'
+  )
+
+  // JS 通货身份校验 + 物品解析 + 查价模型 + 国际服汉化还原
+  const scouringClipboard = `物品类别: 可堆叠通货
+稀 有 度: 通货
+重铸石=0.06C
+--------
+堆叠数量: 120 / 30`
+  const scouringIdentity = evaluateCurrencyIdentity(scouringClipboard, {
+    currency: 'scouring',
+    expectedNames: ['重铸石', 'Orb of Scouring']
+  })
+  assert.equal(scouringIdentity.matched, true)
+  assert.equal(scouringIdentity.rawName, '重铸石=0.06C')
+  assert.equal(scouringIdentity.normalizedName, '重铸石')
+  assert.equal(scouringIdentity.stackSize, 120)
+
+  const alchShardIdentity = evaluateCurrencyIdentity(
+    scouringClipboard.replace('重铸石=0.06C', '点金石碎片=0.01C'),
+    { currency: 'alchemy', expectedNames: ['点金石', 'Orb of Alchemy'] }
+  )
+  assert.equal(alchShardIdentity.matched, false)
+  assert.equal(alchShardIdentity.normalizedName, '点金石碎片')
+
+  const veiledChaosIdentity = evaluateCurrencyIdentity(
+    scouringClipboard.replace('重铸石=0.06C', '加密混沌石=5C'),
+    { currency: 'chaos', expectedNames: ['混沌石', 'Chaos Orb'] }
+  )
+  assert.equal(veiledChaosIdentity.matched, false)
+  assert.equal(veiledChaosIdentity.normalizedName, '加密混沌石')
+
+  const parsedScouring = parseItemInfo(scouringClipboard)
+  assert.equal(parsedScouring.name, '重铸石')
+  assert.equal(createPriceCheckModel(parsedScouring, cnCatalog).identity.type, '重铸石')
+
+  const dictionary = createLocalizationDictionary([
+    makeBaseEntry('Orb of Scouring', '重铸石'),
+    makeBaseEntry('Alchemy Shard', '点金石碎片')
+  ])
+  const restoredScouring = dictionary.resolve(scouringClipboard, { catalog: intlCatalog })
+  assert.equal(parseItemInfo(restoredScouring.text).name, 'Orb of Scouring')
+
+  // Python 双端一致性：poe_runtime_common + faustus_market_repricing + bag_auto_stash_template
+  const pyOut = execFileSync(pythonExe, ['-c', `import importlib.util, json, sys
+sys.dont_write_bytecode = True
+payload = json.load(sys.stdin)
+
+def load_mod(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+common = load_mod('poe_runtime_common', payload['commonPyPath'])
+faustus = load_mod('faustus_market_repricing', payload['faustusPyPath'])
+bag = load_mod('bag_auto_stash_template', payload['bagPyPath'])
+
+cleaned = [common.normalized_copied_item_name(text, strip_fullwidth_brackets=fw) for text, fw in payload['cases']]
+disabled = common.normalized_copied_item_name('重铸石=0.06C', strip_fullwidth_brackets=True, decoration_rules={'stripPriceAnnotations': False})
+expected = {'scouring': ['Orb of Scouring', '重铸石'], 'alchemy': ['Orb of Alchemy', '点金石'], 'chaos': ['Chaos Orb', '混沌石']}
+scour_local = common.evaluate_currency_identity_local(payload['scouringClipboard'], 'scouring', currency_expected_names=expected)
+shard_reject = common.currency_identity_matches('alchemy', '点金石碎片=0.01C', expected)
+veiled_reject = common.currency_identity_matches('chaos', '加密混沌石=5C', expected)
+
+faustus_cands = [
+    {'text': '混沌石=1C', 'score': 0.99, 'box': [[0,0],[10,0],[10,10],[0,10]]},
+    {'text': '神圣石=180C', 'score': 0.99, 'box': [[0,20],[10,20],[10,30],[0,30]]},
+    {'text': '加密混沌石=5C', 'score': 0.99, 'box': [[0,40],[10,40],[10,50],[0,50]]},
+]
+bag.apply_runtime_localization_snapshot({})
+bag_scour = bag.parse_item_header(payload['scouringClipboard'])
+bag_replica = bag.parse_item_header('物品类别: 腰带\\n稀 有 度: 传奇\\n猎首【仿品】=20D\\n皮革腰带\\n--------\\n物品等级: 85')
+
+print(json.dumps({
+    'cleaned': cleaned,
+    'disabled': disabled,
+    'scour_local': scour_local,
+    'shard_reject': shard_reject,
+    'veiled_reject': veiled_reject,
+    'faustus_dropdown': faustus.find_dropdown_currencies(faustus_cands),
+    'bag_scour_name': bag_scour.get('name') if isinstance(bag_scour, dict) else None,
+    'bag_replica_name': bag_replica.get('name') if isinstance(bag_replica, dict) else None,
+}, ensure_ascii=False))`], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    input: JSON.stringify({
+      commonPyPath,
+      faustusPyPath,
+      bagPyPath,
+      scouringClipboard,
+      cases: allCases.map(([text, fw]) => [text, fw])
+    })
+  })
+  const pyResult = JSON.parse(pyOut.trim())
+
+  assert.deepEqual(pyResult.cleaned, allCases.map(([, , expected]) => expected))
+  assert.equal(pyResult.disabled, '重铸石=0.06C')
+  assert.equal(pyResult.scour_local.matched, true)
+  assert.equal(pyResult.scour_local.normalizedName, '重铸石')
+  assert.equal(pyResult.scour_local.stackSize, 120)
+  assert.equal(pyResult.shard_reject, false)
+  assert.equal(pyResult.veiled_reject, false)
+  assert.deepEqual(pyResult.faustus_dropdown, ['chaos', 'divine'])
+  assert.equal(pyResult.bag_scour_name, '重铸石')
+  assert.equal(pyResult.bag_replica_name, '猎首【仿品】')
 })
