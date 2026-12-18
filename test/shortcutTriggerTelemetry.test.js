@@ -99,14 +99,17 @@ test('只有接收后明确的分发或处理异常才计数，跨进程多处�
   state.hook = () => false
   state.main = null
   fire()
+  state.main = { isDestroyed: () => true, get webContents() { throw Error('Object has been destroyed') } }
+  fire()
   state.main = { isDestroyed: () => false, webContents: { send: () => { throw Error('private') } } }
   fire()
   await setImmediate()
   assert.deepEqual([...service.shortcutTriggerEvents.values()].map(e => e.reason), [
-    'dispatch_failed', 'handler_exception', 'handler_exception', 'dispatch_failed', 'target_unavailable', 'dispatch_failed'
+    'dispatch_failed', 'handler_exception', 'handler_exception', 'dispatch_failed',
+    'target_unavailable', 'target_unavailable', 'dispatch_failed'
   ])
   await service.flush()
-  assert.deepEqual(requests[0].errors, [{ date: '2026-12-18', code: 'SHORTCUT_TRIGGER_FAILED', count: 6 }])
+  assert.deepEqual(requests[0].errors, [{ date: '2026-12-18', code: 'SHORTCUT_TRIGGER_FAILED', count: 7 }])
   assert.doesNotMatch(JSON.stringify(requests), /private|F2/)
 })
 

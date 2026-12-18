@@ -68,7 +68,9 @@ export function registerShortcutHandlers(
   ipcMain.handle('diagnostic-shortcut-trigger', (event, id, reason) => {
     if (!['handler_missing', 'handler_exception', 'dispatch_failed'].includes(reason)) return
     const trigger = recentTriggers.get(id)
-    if (trigger && event.sender === getMainWindow()?.webContents) trigger(reason)
+    if (!trigger) return
+    const mainWindow = getMainWindow()
+    if (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) trigger(reason)
   })
 
   const sendTriggered = (key) => {
@@ -86,8 +88,9 @@ export function registerShortcutHandlers(
     } catch { fail('dispatch_failed') }
     try {
       const mainWindow = getMainWindow()
-      const target = mainWindow?.webContents
-      if (!mainWindow || mainWindow.isDestroyed() || !target || target.isDestroyed?.() || target.isCrashed?.()) {
+      // Electron 窗口销毁后，仅访问 webContents 属性就可能抛错。
+      const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
+      if (!target || target.isDestroyed?.() || target.isCrashed?.()) {
         fail('target_unavailable')
         return
       }
