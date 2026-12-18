@@ -8,6 +8,37 @@ import { fileURLToPath } from 'node:url'
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 let activeBroker = null
 
+export const ELEVATED_HOST_PREFERRED_PYTHON_MODULES = Object.freeze([
+  'cv2',
+  'mss',
+  'numpy',
+  'pynput',
+  'pyperclip',
+  'rapidocr',
+  'onnxruntime'
+])
+
+/**
+ * 为高权限自动化 Host 解析 Python 解释器：优先选用具备完整视觉/OCR/输入依赖的运行时，
+ * 避免 Host 以缺少 cv2/rapidocr 的系统 Python 启动后导致玩法洗词等受管脚本导入失败。
+ */
+export async function resolveElevatedAutomationPythonPath(pythonDetector) {
+  if (!pythonDetector) return null
+  if (typeof pythonDetector.resolvePythonRuntimeAsync === 'function') {
+    const full = await pythonDetector
+      .resolvePythonRuntimeAsync([...ELEVATED_HOST_PREFERRED_PYTHON_MODULES])
+      .catch(() => null)
+    if (full?.ready && full?.path) return full.path
+    const basic = await pythonDetector.resolvePythonRuntimeAsync().catch(() => null)
+    if (basic?.ready && basic?.path) return basic.path
+  }
+  return (
+    pythonDetector.detectPythonPathWithModules?.([...ELEVATED_HOST_PREFERRED_PYTHON_MODULES])
+    || pythonDetector.detectPythonPath?.()
+    || null
+  )
+}
+
 export function configureElevatedAutomation(broker) {
   activeBroker = broker || null
   return activeBroker

@@ -26,11 +26,13 @@ export {
   launchElevatedHost
 } from './runAs.js'
 export {
+  ELEVATED_HOST_PREFERRED_PYTHON_MODULES,
   SmartChildProxy,
   configureElevatedAutomation,
   execOperationProcess,
   getElevatedAutomation,
   resolveBundledScriptPath,
+  resolveElevatedAutomationPythonPath,
   resolveElevatedHostPath,
   resolveElevatedLauncherPath,
   resolveElevatedResourceRoot,

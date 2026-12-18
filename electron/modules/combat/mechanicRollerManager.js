@@ -28,6 +28,19 @@ const PROBE_TIMEOUT_MS = 18000
 const STOP_GRACE_MS = 1800
 const DIAGNOSTIC_STOP_CODES = new Set(['card_lost', 'missing_currency', 'ocr_failed', 'runtime_error', 'start_failed'])
 const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
+export const MECHANIC_ROLLER_PYTHON_MODULES = Object.freeze([
+  'cv2',
+  'mss',
+  'numpy',
+  'onnxruntime',
+  'rapidocr'
+])
+
+function buildMissingMechanicPythonError(runtime = null) {
+  const detail = String(runtime?.error || '').trim()
+  if (detail) return detail
+  return `未找到具备 ${MECHANIC_ROLLER_PYTHON_MODULES.join('、')} 的 Python 3 运行时`
+}
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -258,6 +271,24 @@ export class MapMechanicRollerManager {
     return String(this.runtimeConfig?.emergencyStopShortcut || '').trim()
   }
 
+  async _resolvePythonRuntime() {
+    if (typeof this.python?.resolvePythonRuntimeAsync === 'function') {
+      const runtime = await this.python.resolvePythonRuntimeAsync([...MECHANIC_ROLLER_PYTHON_MODULES])
+      if (runtime?.ready && runtime?.path) {
+        return { path: runtime.path, error: '' }
+      }
+      return { path: null, error: buildMissingMechanicPythonError(runtime) }
+    }
+    if (typeof this.python?.detectPythonPathWithModules === 'function') {
+      const found = this.python.detectPythonPathWithModules([...MECHANIC_ROLLER_PYTHON_MODULES])
+      if (found) return { path: found, error: '' }
+      return { path: null, error: buildMissingMechanicPythonError() }
+    }
+    const found = this.python?.detectPythonPath?.()
+    if (found) return { path: found, error: '' }
+    return { path: null, error: '未找到 Python 可执行文件' }
+  }
+
   /**
    * 分层零 UAC 安全预热：
    * - prewarmWorker=false 时仅预挂载零鼠标钩子状态浮窗（供应用启动期使用，零 Python/ONNX CPU 与内存开销）；
@@ -285,9 +316,15 @@ export class MapMechanicRollerManager {
       return { success: true, prewarmed: true, inProgress: true }
     }
 
-    const pythonPath = this.python?.detectPythonPath?.()
+    const { path: pythonPath, error: pythonError } = await this._resolvePythonRuntime()
     if (!pythonPath) {
-      return { success: false, prewarmed: false, skipped: true, reason: 'python_unavailable' }
+      return {
+        success: false,
+        prewarmed: false,
+        skipped: true,
+        reason: 'python_unavailable',
+        ...(pythonError ? { error: pythonError } : {})
+      }
     }
 
     let readOnlyFallback = false
@@ -351,8 +388,8 @@ export class MapMechanicRollerManager {
       await this.workerReadyPromise
     }
 
-    const pythonPath = this.python?.detectPythonPath?.()
-    if (!pythonPath) throw new Error('未找到 Python 可执行文件')
+    const { path: pythonPath, error: pythonError } = await this._resolvePythonRuntime()
+    if (!pythonPath) throw new Error(pythonError || '未找到 Python 可执行文件')
 
     const broker = this._resolveElevatedBroker()
     let forceElevated = false
@@ -549,6 +586,7 @@ export class MapMechanicRollerManager {
       if (readyTimer) clearTimeout(readyTimer)
       this.workerReady = true
       this.workerWarming = false
+      this.lastError = ''
       if (typeof child.isRemoteElevated === 'boolean') {
         this.workerElevated = child.isRemoteElevated
       }
@@ -681,7 +719,7 @@ export class MapMechanicRollerManager {
     this.rollCommandSent = false
 
     if (!wasReady && rejectReady) {
-      const readyError = new Error(errorMessage || `玩法洗词工作进程异常退出（code=${code}）`)
+      const readyError = new Error(errorMessage || this.lastError || `玩法洗词工作进程异常退出（code=${code}）`)
       if (errorCode) readyError.code = errorCode
       rejectReady(readyError)
     }

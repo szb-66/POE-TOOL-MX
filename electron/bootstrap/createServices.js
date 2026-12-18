@@ -112,6 +112,7 @@ import { LOADING_FEEDBACK_CHANNEL } from '../../shared/loadingFeedback.js'
 import {
   configureElevatedAutomation,
   createWindowsElevatedAutomation,
+  resolveElevatedAutomationPythonPath,
   resolveElevatedHostPath,
   resolveElevatedLauncherPath,
   resolveElevatedResourceRoot
@@ -245,8 +246,7 @@ export async function createServices({
   container.elevatedAutomation = createWindowsElevatedAutomation({
     standardElevationCacheTtlMs: 30000,
     resolveRuntime: async () => {
-      const resolved = await pythonDetector.resolvePythonRuntimeAsync().catch(() => null)
-      const pythonPath = resolved?.path || pythonDetector.detectPythonPath()
+      const pythonPath = await resolveElevatedAutomationPythonPath(pythonDetector)
       if (!pythonPath) return null
       return {
         pythonPath,

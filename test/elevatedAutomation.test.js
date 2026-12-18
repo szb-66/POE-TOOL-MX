@@ -1,10 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 
 import {
+  ELEVATED_HOST_PREFERRED_PYTHON_MODULES,
   ELEVATED_OPERATION_IDS,
   ElevatedAutomationBroker,
   ElevatedPipeError,
@@ -22,9 +25,11 @@ import {
   launchElevatedHost,
   mapProcessNamesToAvNames,
   probeTargetGameElevation,
+  resolveElevatedAutomationPythonPath,
   resolveElevatedLauncherPath,
   spawnOperationProcess
 } from '../electron/modules/elevatedAutomation/index.js'
+import { resolveWorktreePreparedRuntimePath } from '../electron/modules/python/detector.js'
 import {
   ELEVATION_BLOCKED_DIALOG_TITLE,
   copyAppDirectoryPath,
@@ -825,4 +830,60 @@ test('提权被拦截全局提示弹窗：数据模型、剪贴板复制、IPC/p
   assert.match(dialogSrc, /白名单/)
   assert.match(dialogSrc, /隔离区/)
   assert.doesNotMatch(dialogSrc, /一键重启|以管理员重启|管理员权限重启|relaunch|restartAsAdmin/i, '严禁提供一键以管理员重启按钮')
+})
+
+test('高权限 Host Python 解析优先选择完整视觉/OCR/输入依赖运行时，且 worktree 正确回指主仓库内置运行时', async () => {
+  // 1. resolveElevatedAutomationPythonPath 优先请求完整模块集（含 cv2/rapidocr/onnxruntime）
+  const calls = []
+  const fullPath = await resolveElevatedAutomationPythonPath({
+    resolvePythonRuntimeAsync: async modules => {
+      calls.push(modules ? [...modules] : [])
+      if (modules?.includes('cv2')) {
+        return { ready: true, path: 'C:\\bundled\\python.exe' }
+      }
+      return { ready: true, path: 'C:\\Python311\\python.exe' }
+    }
+  })
+  assert.equal(fullPath, 'C:\\bundled\\python.exe')
+  assert.deepEqual(calls, [[...ELEVATED_HOST_PREFERRED_PYTHON_MODULES]])
+
+  // 2. 当完整依赖运行时不存在时，安全回退到基础 Python 以保证轻量提权操作可用
+  const fallbackCalls = []
+  const fallbackPath = await resolveElevatedAutomationPythonPath({
+    resolvePythonRuntimeAsync: async modules => {
+      fallbackCalls.push(modules ? [...modules] : [])
+      if (modules?.length) return { ready: false, path: null }
+      return { ready: true, path: 'C:\\Python311\\python.exe' }
+    }
+  })
+  assert.equal(fallbackPath, 'C:\\Python311\\python.exe')
+  assert.deepEqual(fallbackCalls, [[...ELEVATED_HOST_PREFERRED_PYTHON_MODULES], []])
+
+  // 3. createServices.js 静态契约：elevatedAutomation 必须经由 resolveElevatedAutomationPythonPath 解析
+  const servicesSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(servicesSrc, /resolveElevatedAutomationPythonPath\(pythonDetector\)/)
+
+  // 4. resolveWorktreePreparedRuntimePath：支持 git worktree（含 commondir），普通仓库返回 null
+  const tmpBase = mkdtempSync(path.join(os.tmpdir(), 'poe-worktree-rt-'))
+  try {
+    const mainRepo = path.join(tmpBase, 'main-repo')
+    const wtMeta = path.join(mainRepo, '.git', 'worktrees', 'feat-a')
+    const worktreeDir = path.join(tmpBase, 'wt-feat-a')
+    mkdirSync(wtMeta, { recursive: true })
+    mkdirSync(worktreeDir, { recursive: true })
+    writeFileSync(path.join(wtMeta, 'commondir'), '../..\n', 'utf8')
+    writeFileSync(path.join(worktreeDir, '.git'), `gitdir: ${wtMeta}\n`, 'utf8')
+
+    assert.equal(
+      resolveWorktreePreparedRuntimePath(worktreeDir),
+      path.join(mainRepo, '.runtime', 'python-runtime', 'python.exe')
+    )
+    assert.equal(
+      resolveWorktreePreparedRuntimePath(mainRepo),
+      null,
+      '普通仓库 .git 为目录，不应返回重复的 worktree 候选路径'
+    )
+  } finally {
+    rmSync(tmpBase, { recursive: true, force: true })
+  }
 })

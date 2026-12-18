@@ -14,6 +14,33 @@ import { fileURLToPath } from 'node:url'
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(moduleDir, '../../..')
 const preparedRuntimePath = path.join(projectRoot, '.runtime', 'python-runtime', 'python.exe')
+
+export function resolveWorktreePreparedRuntimePath(root = projectRoot) {
+  try {
+    const dotGitPath = path.join(root, '.git')
+    if (!fs.statSync(dotGitPath).isFile()) return null
+    const raw = fs.readFileSync(dotGitPath, 'utf8')
+    const match = raw.match(/^\s*gitdir:\s*(.+?)\s*$/mi)
+    if (!match) return null
+    const gitDir = path.resolve(root, match[1].trim())
+    const commondirPath = path.join(gitDir, 'commondir')
+    let commonGitDir = null
+    if (fs.existsSync(commondirPath)) {
+      const commonRel = fs.readFileSync(commondirPath, 'utf8').trim()
+      if (commonRel) commonGitDir = path.resolve(gitDir, commonRel)
+    } else if (path.basename(path.dirname(gitDir)).toLowerCase() === 'worktrees') {
+      commonGitDir = path.resolve(gitDir, '../..')
+    }
+    if (!commonGitDir || path.basename(commonGitDir).toLowerCase() !== '.git') return null
+    const mainRepoRoot = path.dirname(commonGitDir)
+    if (path.resolve(mainRepoRoot).toLowerCase() === path.resolve(root).toLowerCase()) return null
+    return path.join(mainRepoRoot, '.runtime', 'python-runtime', 'python.exe')
+  } catch {
+    return null
+  }
+}
+
+const worktreePreparedRuntimePath = resolveWorktreePreparedRuntimePath(projectRoot)
 const runtimeCache = new Map()
 const runtimePending = new Map()
 const verifiedRuntimeByMode = new Map()
@@ -171,6 +198,7 @@ function candidateList() {
   const candidates = [
     override && { path: override, source: 'override' },
     { path: preparedRuntimePath, source: 'prepared' },
+    worktreePreparedRuntimePath && { path: worktreePreparedRuntimePath, source: 'prepared' },
     { path: 'python3', source: 'system' },
     { path: 'python', source: 'system' },
     ...commonPythonPaths().map((pythonPath) => ({ path: pythonPath, source: 'system' }))
@@ -189,6 +217,7 @@ async function candidateListAsync() {
   const candidates = [
     override && { path: override, source: 'override' },
     { path: preparedRuntimePath, source: 'prepared' },
+    worktreePreparedRuntimePath && { path: worktreePreparedRuntimePath, source: 'prepared' },
     { path: 'python3', source: 'system' },
     { path: 'python', source: 'system' },
     ...commonPaths.map((pythonPath) => ({ path: pythonPath, source: 'system' }))

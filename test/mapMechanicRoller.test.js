@@ -36,8 +36,10 @@ import {
   setGameLanguageContext
 } from '../src/utils/gameLanguageState.js'
 import {
+  MECHANIC_ROLLER_PYTHON_MODULES,
   MapMechanicRollerManager
 } from '../electron/modules/combat/mechanicRollerManager.js'
+import * as pythonDetector from '../electron/modules/python/detector.js'
 import {
   MECHANIC_FEEDBACK_CHANNEL,
   MechanicFeedbackOverlayManager,
@@ -6245,5 +6247,143 @@ print(json.dumps({'ok': True, 'snap': os.path.basename(snap_path), 'kept': len(j
     assert.equal(pyCfg.diagnosticDir, path.join(snapDir, 'mechanic-roller-failures'))
   } finally {
     fs.rmSync(snapDir, { recursive: true, force: true })
+  }
+})
+
+test('玩法洗词 Python 运行时解析强校验 cv2/OCR 依赖，缺失时不回退无 cv2 解释器，就绪后清除残留 lastError', async () => {
+  assert.deepEqual(
+    [...MECHANIC_ROLLER_PYTHON_MODULES].sort(),
+    ['cv2', 'mss', 'numpy', 'onnxruntime', 'rapidocr']
+  )
+
+  // 1. 存在 resolvePythonRuntimeAsync 时：必须携带完整依赖列表；缺失时绝不回退到 detectPythonPath()
+  const requestedAsync = []
+  let detectFallbackCalled = 0
+  let spawnCount = 0
+  const missingMgr = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async modules => {
+        requestedAsync.push([...modules])
+        return { ready: false, found: false, path: null, error: '未找到满足依赖的 Python 3（已检查 2 个候选）' }
+      },
+      detectPythonPath: () => {
+        detectFallbackCalled += 1
+        return 'C:\\Python311\\python.exe'
+      }
+    },
+    elevatedAutomation: null,
+    spawnOperation: () => {
+      spawnCount += 1
+      throw new Error('should not spawn')
+    },
+    fallbackSpawn: () => {
+      spawnCount += 1
+      throw new Error('should not spawn')
+    }
+  })
+
+  const prewarmMissing = await missingMgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(prewarmMissing.success, false)
+  assert.equal(prewarmMissing.skipped, true)
+  assert.equal(prewarmMissing.reason, 'python_unavailable')
+  assert.match(prewarmMissing.error, /未找到满足依赖的 Python 3/)
+  assert.deepEqual(requestedAsync[0], [...MECHANIC_ROLLER_PYTHON_MODULES])
+  assert.equal(detectFallbackCalled, 0, 'resolvePythonRuntimeAsync 缺失依赖时绝不能回退到无校验 detectPythonPath')
+  assert.equal(spawnCount, 0)
+
+  await assert.rejects(
+    () => missingMgr.ensureWorker(),
+    /未找到满足依赖的 Python 3/
+  )
+  assert.equal(detectFallbackCalled, 0)
+  assert.equal(spawnCount, 0)
+
+  // 2. 仅存在 detectPythonPathWithModules 时：同样校验模块且不回退无校验 detectPythonPath
+  const requestedSync = []
+  const syncMissingMgr = new MapMechanicRollerManager({
+    python: {
+      detectPythonPathWithModules: modules => {
+        requestedSync.push([...modules])
+        return null
+      },
+      detectPythonPath: () => {
+        detectFallbackCalled += 1
+        return 'C:\\Python311\\python.exe'
+      }
+    },
+    elevatedAutomation: null
+  })
+  await assert.rejects(
+    () => syncMissingMgr.ensureWorker(),
+    /cv2.*rapidocr|未找到具备/
+  )
+  assert.deepEqual(requestedSync[0], [...MECHANIC_ROLLER_PYTHON_MODULES])
+  assert.equal(detectFallbackCalled, 0)
+
+  // 3. 解析到满足依赖的 Python 后正常启动，且收到 ready 时清空历史 lastError
+  const spawnedPythons = []
+  const okMgr = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async modules => {
+        assert.deepEqual(modules, [...MECHANIC_ROLLER_PYTHON_MODULES])
+        return { ready: true, found: true, path: 'C:\\runtime\\python.exe', source: 'prepared' }
+      },
+      detectPythonPath: () => 'C:\\Python311\\python.exe'
+    },
+    elevatedAutomation: null,
+    resolveScriptPath: () => 'fake_map_mechanic_roller.py',
+    spawnOperation: ({ pythonPath }) => {
+      spawnedPythons.push(pythonPath)
+      const child = new EventEmitter()
+      child.pid = 7788
+      child.killed = false
+      child.exitCode = null
+      child.stdin = new PassThrough()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.kill = () => {
+        child.killed = true
+        child.exitCode = 0
+        child.emit('close', 0)
+        return true
+      }
+      queueMicrotask(() => {
+        child.stdout.write('EVENT {"event":"ready"}\n')
+      })
+      return child
+    }
+  })
+  okMgr.lastError = 'stale startup error'
+  await okMgr.ensureWorker()
+  assert.deepEqual(spawnedPythons, ['C:\\runtime\\python.exe'])
+  assert.equal(okMgr.getStatus().workerReady, true)
+  assert.equal(okMgr.getStatus().lastError, '')
+  await okMgr.shutdown()
+})
+
+test('真实内置 python-runtime 端到端验证：解析到含 cv2 运行时并成功拉起 map_mechanic_roller.py worker', async (t) => {
+  t.after(() => {
+    pythonDetector.configurePythonRuntime({ isPackaged: false, resourcesPath: process.resourcesPath || '', env: process.env })
+    pythonDetector.resetPythonRuntimeCache()
+  })
+  pythonDetector.configurePythonRuntime({ isPackaged: false, resourcesPath: '', env: {} })
+
+  const resolved = await pythonDetector.resolvePythonRuntimeAsync([...MECHANIC_ROLLER_PYTHON_MODULES])
+  assert.equal(resolved.ready, true, `预期找到包含 cv2/OCR 依赖的内置运行时，实际: ${JSON.stringify(resolved)}`)
+  assert.equal(resolved.source, 'prepared')
+  assert.match(resolved.path, /[\\/]\.runtime[\\/]python-runtime[\\/]python\.exe$/i)
+
+  const mgr = new MapMechanicRollerManager({
+    python: pythonDetector,
+    elevatedAutomation: null
+  })
+  try {
+    const prewarmRes = await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+    assert.equal(prewarmRes.success, true, `预期 worker 预热成功，实际: ${JSON.stringify(prewarmRes)}`)
+    assert.equal(prewarmRes.prewarmed, true)
+    assert.equal(mgr.getStatus().workerReady, true)
+    assert.equal(mgr.getStatus().lastError, '')
+  } finally {
+    await mgr.shutdown()
   }
 })
