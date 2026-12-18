@@ -9,6 +9,7 @@ import { detectionFeature, probeGameDetection } from '../electron/modules/onboar
 import { configureElevatedAutomation } from '../electron/modules/elevatedAutomation/index.js'
 import { WindowActivationService } from '../electron/modules/window/activation.js'
 import { pythonPath } from './helpers/python.js'
+import { DEFAULT_GAME_WINDOW_PROCESS_NAMES as known } from '../shared/gameWindowTitles.js'
 
 const timestamp = '2026-12-18T04:00:00.000Z'
 function harness(options = {}) {
@@ -53,15 +54,21 @@ test('普通及提权代理的未检测结果异步记录来源，等待探针�
   await service.flush()
   assert.deepEqual(requests[0].errors.map(e => [e.code, e.count]), [['GAME_NOT_DETECTED', 2], ['OCR_FAILED', 1]])
   assert.equal(requests.length, 1)
-  resolveProbe({ process_match: 'matched', window_state: 'minimized', pid: 123, title: 'private' })
+  resolveProbe({
+    process_match: 'matched', window_state: 'minimized', pid: 123, title: 'private',
+    candidate_process_names: ['private.exe', 'PathOfExile.exe', 'PATHOFEXILE.EXE', 'PathOfExileTencent.exe']
+  })
   await setImmediate()
   await service.flush()
   const events = requests[1].game_detection_events
   assert.deepEqual(events.map(e => e.feature_key), ['price_check_close', 'price_check'])
   assert.deepEqual(events[0], {
     event_id: events[0].event_id, occurred_at: timestamp, client_version: '2.6.1',
-    feature_key: 'price_check_close', process_match: 'matched', window_state: 'minimized'
+    feature_key: 'price_check_close', process_match: 'matched', window_state: 'minimized',
+    candidate_process_names: ['PathOfExile.exe', 'PathOfExileTencent.exe']
   })
+  assert.deepEqual(events[1].candidate_process_names, events[0].candidate_process_names)
+  assert.doesNotMatch(JSON.stringify(requests[0]), /candidate_process_names/)
   assert.match(events[0].event_id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/)
   assert.doesNotMatch(JSON.stringify(requests), /private|pid/)
 })
@@ -89,6 +96,7 @@ test('关闭统计不启动探针，超时或异常只记录未知', async () =>
   await service.flush()
   assert.equal(calls, 1)
   const event = requests[1].game_detection_events[0]
+  assert.equal('candidate_process_names' in event, false)
   assert.deepEqual([event.feature_key, event.process_match, event.window_state], ['unknown', 'unknown', 'unknown'])
 })
 
@@ -96,22 +104,34 @@ test('离线明细跨版本保留，逐批确认仅移除本批明确接受的 I
   const dir = await mkdtemp(join(tmpdir(), 'poe-detection-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const stateStore = new OnboardingTelemetryStateStore({ userDataPath: dir })
-  const offline = harness({ stateStore, fetchImpl: async () => { throw new Error('offline') } })
+  const offline = harness({ stateStore, fetchImpl: async () => { throw new Error('offline') },
+    detectionProbe: async () => ({
+      process_match: 'mismatch', window_state: 'hidden', candidate_process_names: ['private.exe', ...known]
+    })
+  })
   for (let i = 0; i < 51; i++) offline.service.recordGameNotDetected({ source: 'private' })
   await setImmediate()
   await offline.service.flush()
   const disk = JSON.parse(await readFile(stateStore.filePath, 'utf8'))
   assert.equal(disk.gameDetectionEvents.length, 51)
+  assert.deepEqual(disk.gameDetectionEvents[0].candidate_process_names, known.slice(0, 8))
   assert.doesNotMatch(JSON.stringify(disk), /private/)
   const ids = disk.gameDetectionEvents.map(e => e.event_id)
   disk.gameDetectionEvents[0].path = 'private'
   disk.gameDetectionEvents[0].window_state = 'private'
+  disk.gameDetectionEvents[1].candidate_process_names = ['C:\\private\\PathOfExile.exe', 'PathOfExileSteam.exe']
+  delete disk.gameDetectionEvents[2].candidate_process_names
+  disk.gameDetectionEvents[3].candidate_process_names = []
   await writeFile(stateStore.filePath, JSON.stringify(disk))
   const partial = harness({ stateStore, clientVersion: '2.7.0', fetchImpl: async (_, { body }) => {
     assert.doesNotMatch(body, /private/)
     return { ok: true, json: async () => ({ acceptedGameDetectionEventIds: [ids[0], ids[0], ids[50], 1] }) }
   } })
   await partial.service.flush()
+  const restored = (await stateStore.read()).gameDetectionEvents
+  assert.deepEqual(restored.get(ids[1]).candidate_process_names, ['PathOfExileSteam.exe'])
+  assert.equal('candidate_process_names' in restored.get(ids[2]), false)
+  assert.deepEqual(restored.get(ids[3]).candidate_process_names, [])
   const remaining = [ids[50], ...ids.slice(1, 50)]
   assert.deepEqual([...partial.service.gameDetectionEvents.keys()], remaining)
   const restarted = harness({ stateStore, clientVersion: '2.7.1' })
@@ -148,5 +168,40 @@ test('旧服务端不确认时明细退避，不影响后续汇总，恢复后�
 test('Windows 探针从进程快照识别自身，即使无可见窗口也能匹配', { skip: process.platform !== 'win32' }, async () => {
   const result = await probeGameDetection({ pythonPath, processNames: [process.execPath] })
   assert.equal(result?.process_match, 'matched')
-  assert.deepEqual(Object.keys(result).sort(), ['process_match', 'window_state'])
+  assert.ok(Array.isArray(result.candidate_process_names))
+  assert.ok(result.candidate_process_names.every(name => known.some(n => n.toLowerCase() === name.toLowerCase())))
+})
+
+test('探针只输出内置游戏名，保留区服不符状态，区分空数组与未获取', async () => {
+  const probe = names => probeGameDetection({ pythonPath }, (_, args, opts, done) =>
+    done(null, JSON.stringify({
+      process_match: 'mismatch', window_state: 'background', candidate_process_names: names,
+      pid: 1, title: 'private', executablePath: 'private'
+    })))
+  const result = await probe([
+    'PathOfExileLauncher.exe', 'PathOfExileHelper.exe', 'PathOfExile2.exe', 'PathOfExileKG.exe',
+    'PathOfExile.exe --private', '/private/PathOfExile.exe', 'PathOfExile.exe\n', 'PathOfExile_KG.exe',
+    'x'.repeat(125) + '.exe', null, 1, {}, 'PATHOFEXILESTEAM.EXE', 'PathOfExileSteam.exe'
+  ])
+  assert.deepEqual(result, {
+    process_match: 'mismatch', window_state: 'background', candidate_process_names: ['PATHOFEXILESTEAM.EXE']
+  })
+  assert.deepEqual((await probe([])).candidate_process_names, [])
+  assert.equal('candidate_process_names' in await probe(undefined), false)
+  assert.equal('candidate_process_names' in await probe('PathOfExile.exe'), false)
+})
+
+test('按含外层字段的 UTF-8 请求字节数提前分批，所有事件只确认一次', async () => {
+  const { service, requests } = harness()
+  for (let i = 0; i < 50; i++) service.recordGameNotDetected()
+  await setImmediate()
+  // 模拟未来外层字段扩展，当前 15 个内置名即使取最长 8 个也不足以触发上限。
+  const serialize = service.serializeBatch.bind(service)
+  service.serializeBatch = batch => JSON.stringify({ ...JSON.parse(serialize(batch)), extra: '测'.repeat(9000) })
+  const ids = [...service.gameDetectionEvents.keys()]
+  await service.flush()
+  const batches = requests.filter(p => p.game_detection_events)
+  assert.ok(batches.length > 1)
+  assert.deepEqual(batches.flatMap(p => p.game_detection_events.map(e => e.event_id)), ids)
+  assert.equal(service.gameDetectionEvents.size, 0)
 })

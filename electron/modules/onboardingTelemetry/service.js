@@ -549,7 +549,8 @@ export class OnboardingTelemetryService {
         this.startNextProbe()
         if (!this.probing.delete(id) || !this.gameDetectionEvents.has(id) || !this.isEnabled()) return
         this.gameDetectionEvents.set(id, sanitizeDetectionEvent({
-          ...event, process_match: result?.process_match, window_state: result?.window_state
+          ...event, process_match: result?.process_match, window_state: result?.window_state,
+          candidate_process_names: result?.candidate_process_names
         }))
         this.stateDirty = true
         this.schedulePersist()
@@ -669,8 +670,12 @@ export class OnboardingTelemetryService {
   pendingDetections() {
     if (this.now() < this.detectionRetryAt) return []
     const batch = []
+    let bytes = Buffer.byteLength(this.serializeBatch({ milestones: [], errors: [], events: [] }))
     for (const event of this.gameDetectionEvents.values()) {
-      if (!this.probing.has(event.event_id)) batch.push(event)
+      if (this.probing.has(event.event_id)) continue
+      bytes += Buffer.byteLength(JSON.stringify(event)) + (batch.length ? 1 : 0)
+      if (bytes >= MAX_BODY_BYTES) break
+      batch.push(event)
       if (batch.length >= MAX_DETECTION_BATCH) break
     }
     return batch
@@ -953,9 +958,7 @@ export class OnboardingTelemetryService {
     }
   }
 
-  async sendBatchAttempt(batch, signal) {
-    let session = await this.auth.getSession({ signal })
-    if (signal.aborted || !session?.accessToken) return false
+  serializeBatch(batch) {
     const payload = {
       runtime_mode: 'packaged',
       client_version: this.clientVersion,
@@ -966,7 +969,13 @@ export class OnboardingTelemetryService {
       payload.env = batch.env
     }
     if (batch.events) payload.game_detection_events = batch.events
-    const body = JSON.stringify(payload)
+    return JSON.stringify(payload)
+  }
+
+  async sendBatchAttempt(batch, signal) {
+    let session = await this.auth.getSession({ signal })
+    if (signal.aborted || !session?.accessToken) return false
+    const body = this.serializeBatch(batch)
     if (Buffer.byteLength(body, 'utf8') >= MAX_BODY_BYTES) return false
     let response = await this.postOnboarding(session.accessToken, body, signal)
     if (response?.status === 401) {
