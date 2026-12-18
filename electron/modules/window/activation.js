@@ -578,10 +578,12 @@ export class WindowActivationService {
         // 快路径状态读取异常时回退标准激活
       }
     }
+    const pythonPath = this.pythonPathProvider()
+    const processNames = this.gameWindowRegistry?.getProcessNames?.() || []
     const result = await this.activateWindowsGame({
-      pythonPath: this.pythonPathProvider(),
+      pythonPath,
       titles: this.gameWindowRegistry?.getTitles?.() || [],
-      processNames: this.gameWindowRegistry?.getProcessNames?.() || [],
+      processNames,
       currentServerId: this.currentServerIdProvider?.() || '',
       execFileImpl: this.execFileImpl
     })
@@ -599,7 +601,7 @@ export class WindowActivationService {
         message: response.message || gameActivationFailureMessage(response.code)
       }
       if (response.code === WINDOW_ACTIVATION_CODES.GAME_NOT_FOUND) {
-        try { this.onGameNotFound?.({ source }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
+        try { this.onGameNotFound?.({ source, pythonPath, processNames }) } catch { /* 遥测回调失败不影响窗口激活主流程 */ }
       }
     }
     const target = limitedTarget(result?.target)

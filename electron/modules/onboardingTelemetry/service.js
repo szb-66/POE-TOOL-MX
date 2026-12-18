@@ -19,6 +19,7 @@ import {
   normalizeScreenResolution
 } from '../../../shared/onboardingTelemetryCatalog.js'
 import { beijingDate } from '../dailyUsage/service.js'
+import { detectionFeature, probeGameDetection, sanitizeDetectionEvent } from './gameDetection.js'
 import {
   FEEDBACK_CONFIG,
   FEEDBACK_SERVICE_ID,
@@ -39,6 +40,19 @@ const DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_MS = 1_200
 const DEFAULT_MAX_ERROR_BATCH_SIZE = 50
 const DEFAULT_RETRY_BASE_DELAY_MS = 60_000
 const DEFAULT_RETRY_MAX_DELAY_MS = 30 * 60_000
+const MAX_DETECTION_EVENTS = 1000
+const MAX_DETECTION_BATCH = 50
+const MAX_BODY_BYTES = 32 * 1024
+
+function detectionQueue(items) {
+  const queue = new Map()
+  for (const item of items) {
+    const event = sanitizeDetectionEvent(item)
+    if (event) queue.set(event.event_id, event)
+    if (queue.size >= MAX_DETECTION_EVENTS) break
+  }
+  return queue
+}
 
 function onboardingOriginHash(config = FEEDBACK_CONFIG) {
   let source = ''
@@ -182,6 +196,7 @@ export class OnboardingTelemetryStateStore {
     const empty = {
       milestones: new Map(),
       errors: new Map(),
+      gameDetectionEvents: new Map(),
       env: { current: null, lastReportedDate: null, lastReportedSignature: null }
     }
     try {
@@ -230,6 +245,7 @@ export class OnboardingTelemetryStateStore {
       return {
         milestones,
         errors,
+        gameDetectionEvents: detectionQueue(Array.isArray(parsed.gameDetectionEvents) ? parsed.gameDetectionEvents : []),
         env: {
           current: sanitizeStoredEnvSnapshot(rawEnv.current),
           lastReportedDate,
@@ -241,7 +257,7 @@ export class OnboardingTelemetryStateStore {
     }
   }
 
-  async write({ milestones, errors, env } = {}) {
+  async write({ milestones, errors, env, gameDetectionEvents = new Map() } = {}) {
     const serializedMilestones = {}
     const milestoneIterable = milestones instanceof Map
       ? milestones.values()
@@ -276,6 +292,7 @@ export class OnboardingTelemetryStateStore {
         version: 1,
         milestones: serializedMilestones,
         errors: serializedErrors,
+        gameDetectionEvents: [...detectionQueue(gameDetectionEvents.values()).values()],
         env: {
           current: sanitizedEnvCurrent,
           lastReportedDate,
@@ -300,6 +317,7 @@ export class OnboardingTelemetryService {
     runtimeMode,
     userDataPath = '',
     envProvider = null,
+    detectionProbe = probeGameDetection,
     stateStore = userDataPath ? new OnboardingTelemetryStateStore({ userDataPath, config }) : null,
     fetchImpl = globalThis.fetch,
     now = () => Date.now(),
@@ -339,6 +357,14 @@ export class OnboardingTelemetryService {
 
     this.milestones = new Map()
     this.errors = new Map()
+    this.gameDetectionEvents = new Map()
+    this.detectionProbe = detectionProbe
+    this.probing = new Set()
+    this.probeQueue = []
+    this.activeProbes = 0
+    this.detectionRetryTimer = null
+    this.detectionRetryAt = 0
+    this.detectionFailures = 0
     this.envCurrent = {
       screen_resolution: '',
       game_language: '',
@@ -417,6 +443,12 @@ export class OnboardingTelemetryService {
             }
           }
 
+          if (diskState?.gameDetectionEvents instanceof Map) {
+            this.gameDetectionEvents = detectionQueue([
+              ...diskState.gameDetectionEvents.values(), ...this.gameDetectionEvents.values()
+            ])
+          }
+
           if (diskState?.env) {
             if (!this.envLastReportedDate && diskState.env.lastReportedDate) {
               this.envLastReportedDate = diskState.env.lastReportedDate
@@ -486,6 +518,43 @@ export class OnboardingTelemetryService {
     this.schedulePersist()
     if (this.started) this.scheduleDebounceFlush()
     return true
+  }
+
+  recordGameNotDetected(context = {}) {
+    if (!this.recordError('GAME_NOT_DETECTED')) return false
+    // 队列满时保留未确认记录，汇总计数不受影响。探测中断时磁盘占位保留 unknown。
+    if (this.gameDetectionEvents.size >= MAX_DETECTION_EVENTS) return false
+    const event = sanitizeDetectionEvent({
+      event_id: randomUUID(), occurred_at: new Date(this.now()).toISOString(),
+      client_version: this.clientVersion, feature_key: detectionFeature(context.source)
+    })
+    if (!event) return false
+    const id = event.event_id
+    this.gameDetectionEvents.set(id, event)
+    this.probing.add(id)
+    this.probeQueue.push({ id, event, context })
+    this.startNextProbe()
+    return true
+  }
+
+  startNextProbe() {
+    if (this.activeProbes >= 4 || !this.probeQueue.length) return
+    const { id, event, context } = this.probeQueue.shift()
+    this.activeProbes++
+    void Promise.resolve()
+      .then(() => this.isEnabled() && this.detectionProbe(context))
+      .catch(() => null)
+      .then(result => {
+        this.activeProbes--
+        this.startNextProbe()
+        if (!this.probing.delete(id) || !this.gameDetectionEvents.has(id) || !this.isEnabled()) return
+        this.gameDetectionEvents.set(id, sanitizeDetectionEvent({
+          ...event, process_match: result?.process_match, window_state: result?.window_state
+        }))
+        this.stateDirty = true
+        this.schedulePersist()
+        if (this.started) this.scheduleDebounceFlush()
+      })
   }
 
   recordError(code, { count = 1 } = {}) {
@@ -597,8 +666,19 @@ export class OnboardingTelemetryService {
     return this.envLastReportedDate !== today || this.envLastReportedSignature !== signature
   }
 
+  pendingDetections() {
+    if (this.now() < this.detectionRetryAt) return []
+    const batch = []
+    for (const event of this.gameDetectionEvents.values()) {
+      if (!this.probing.has(event.event_id)) batch.push(event)
+      if (batch.length >= MAX_DETECTION_BATCH) break
+    }
+    return batch
+  }
+
   hasPendingData(today = beijingDate(this.now())) {
     return (
+      this.pendingDetections().length > 0 ||
       this.getDirtyMilestones().length > 0 ||
       this.getDirtyErrors().length > 0 ||
       this.shouldSendEnv(today)
@@ -688,6 +768,7 @@ export class OnboardingTelemetryService {
           await this.stateStore.write({
             milestones: this.milestones,
             errors: this.errors,
+            gameDetectionEvents: this.gameDetectionEvents,
             env: {
               current: this.envCurrent,
               lastReportedDate: this.envLastReportedDate,
@@ -736,9 +817,54 @@ export class OnboardingTelemetryService {
       const includeEnv = this.shouldSendEnv(today)
 
       if (dirtyMilestones.length === 0 && dirtyErrors.length === 0 && !includeEnv) {
-        this.retryAttempt = 0
         if (this.stateDirty) await this.persistNow()
-        return syncedAny
+        // 旧接口可能拒绝新字段，单独提交以免阻塞原有里程碑、错误计数和环境数据。
+        const events = this.pendingDetections()
+        if (!events.length) {
+          this.retryAttempt = 0
+          return syncedAny
+        }
+        const result = await this.sendBatchWithTimeout({
+          milestones: [], errors: [], events
+        }, timeoutMs)
+        const accepted = new Set(result?.acceptedIds || [])
+        let removed = 0
+        for (const event of events) {
+          if (accepted.has(event.event_id) && this.gameDetectionEvents.delete(event.event_id)) removed++
+        }
+        if (removed) {
+          syncedAny = true
+          this.stateDirty = true
+          await this.persistNow()
+        }
+        if (removed !== events.length) {
+          // 超出服务端补传期限的未确认项不能长期挡住新事件。
+          if (result?.acceptedIds && this.gameDetectionEvents.size > events.length - removed) {
+            for (const event of events) {
+              if (this.gameDetectionEvents.delete(event.event_id)) this.gameDetectionEvents.set(event.event_id, event)
+            }
+            this.stateDirty = true
+            await this.persistNow()
+          }
+          // 未返回逐条确认的旧服务端也可能返回 2xx，不能立即重发。
+          const delay = result?.legacy ? this.retryMaxDelayMs
+            : Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** this.detectionFailures)
+          this.detectionFailures = Math.min(10, this.detectionFailures + 1)
+          this.detectionRetryAt = this.now() + delay
+          if (this.started) {
+            if (this.detectionRetryTimer !== null) this.scheduler.clearTimeout(this.detectionRetryTimer)
+            this.detectionRetryTimer = this.scheduler.setTimeout(() => {
+              this.detectionRetryTimer = null
+              if (this.started) void this.flush()
+            }, delay)
+            this.detectionRetryTimer?.unref?.()
+          }
+          return syncedAny
+        }
+        this.detectionFailures = 0
+        this.detectionRetryAt = 0
+        if (!drainAll) return syncedAny
+        continue
       }
 
       const milestoneSnapshot = dirtyMilestones.map(entry => ({
@@ -839,7 +965,9 @@ export class OnboardingTelemetryService {
     if (batch.env) {
       payload.env = batch.env
     }
+    if (batch.events) payload.game_detection_events = batch.events
     const body = JSON.stringify(payload)
+    if (Buffer.byteLength(body, 'utf8') >= MAX_BODY_BYTES) return false
     let response = await this.postOnboarding(session.accessToken, body, signal)
     if (response?.status === 401) {
       this.auth.invalidate()
@@ -847,7 +975,14 @@ export class OnboardingTelemetryService {
       if (signal.aborted || !session?.accessToken) return false
       response = await this.postOnboarding(session.accessToken, body, signal)
     }
-    return Boolean(response?.ok)
+    if (!batch.events || !response?.ok) return Boolean(response?.ok)
+    try {
+      const data = await response.json()
+      if (Array.isArray(data?.acceptedGameDetectionEventIds)) {
+        return { acceptedIds: data.acceptedGameDetectionEventIds.filter(id => typeof id === 'string') }
+      }
+    } catch { /* 旧接口空响应不代表逐条确认 */ }
+    return { legacy: true }
   }
 
   postOnboarding(accessToken, body, signal) {
@@ -867,6 +1002,10 @@ export class OnboardingTelemetryService {
   }
 
   clearTimers() {
+    if (this.detectionRetryTimer !== null) {
+      this.scheduler.clearTimeout(this.detectionRetryTimer)
+      this.detectionRetryTimer = null
+    }
     if (this.startupTimer !== null) {
       this.scheduler.clearTimeout(this.startupTimer)
       this.startupTimer = null
@@ -891,6 +1030,8 @@ export class OnboardingTelemetryService {
 
   async stop() {
     this.started = false
+    this.probeQueue.length = 0
+    this.probing.clear()
     this.clearTimers()
     if (!this.isEnabled()) return false
 

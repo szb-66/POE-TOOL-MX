@@ -275,9 +275,7 @@ export async function createServices({
     getMainWindow,
     pythonPathProvider: () => pythonDetector.detectPythonPath(),
     currentServerIdProvider: () => serverMode.server.id,
-    onGameNotFound: () => {
-      try { container.onboardingTelemetryService?.recordError?.('GAME_NOT_DETECTED') } catch { /* ignore telemetry failure */ }
-    },
+    onGameNotFound: context => container.onboardingTelemetryService?.recordGameNotDetected(context),
     getFastForegroundContext: () => {
       const scope = shortcutManager.getScopeState?.() || {}
       const detectState = container.interfaceDetection?.getState?.() || {}
