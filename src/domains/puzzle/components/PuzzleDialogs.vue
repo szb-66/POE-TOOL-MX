@@ -1,6 +1,6 @@
 <template>
   <div>
-    <el-dialog v-model="borderModDialogVisible" :title="borderModDialogTitle" width="620px" destroy-on-close>
+    <el-dialog class="page-form-dialog" v-model="borderModDialogVisible" :title="borderModDialogTitle" width="min(620px, 94vw)" destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="边缘词缀">
           <el-select
@@ -33,7 +33,7 @@
 
     <PuzzleCalibrationWizard v-model="guidedVisibleModel" />
 
-    <el-dialog v-model="calibrationDialogModel" title="海图本机校准素材管理" width="680px">
+    <el-dialog class="page-form-dialog" v-model="calibrationDialogModel" title="海图本机校准素材管理" width="min(680px, 94vw)">
       <el-empty v-if="!calibrationSamples.length" description="尚未保存校准素材" :image-size="72" />
       <el-table v-else :data="calibrationSamples" max-height="420">
         <el-table-column label="图块" width="76">

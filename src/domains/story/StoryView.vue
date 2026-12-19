@@ -3,11 +3,21 @@
     <template #toolbar>
       <div class="overlay-toggle">
         <div class="overlay-toggle__controls">
-          <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
-          <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
-          <label>浮窗宽度 <el-input-number size="small" :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
-          <label>透明度 <el-input-number size="small" :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
+          <el-popover placement="bottom" :width="260" trigger="click">
+            <template #reference><el-button size="small">快捷键与外观</el-button></template>
+            <div class="overlay-options">
+              <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
+              <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
+              <label>浮窗宽度 <el-input-number size="small" :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
+              <label>透明度 <el-input-number size="small" :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
+            </div>
+          </el-popover>
         </div>
+        <el-button-group size="small" class="story-jumps">
+          <el-button @click="routePanel.scrollIntoView()">路线</el-button>
+          <el-button @click="timerPanel.$el.scrollIntoView()">计时</el-button>
+          <el-button @click="skillsPanel.$el.scrollIntoView()">技能</el-button>
+        </el-button-group>
         <div class="overlay-toggle__switch">
           <span class="overlay-toggle__switch-label">游戏浮窗</span>
           <el-switch size="small" :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
@@ -18,7 +28,7 @@
     <el-alert v-if="skillLocalization.error.value" :title="skillLocalization.error.value" type="warning" :closable="false" />
     <el-row class="story-workspace app-grid" :gutter="16">
       <el-col :xs="24" :lg="16" class="story-left-column"><el-card class="story-guide-panel" shadow="never">
-        <div class="module-title-row story-module-title">
+        <div ref="routePanel" class="module-title-row story-module-title">
           <strong>剧情路线</strong>
           <div class="module-switches">
             <el-button
@@ -71,7 +81,7 @@
               >
                 <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'chapter', chapter.id)" @dragend="clearDrag"><el-icon><Rank /></el-icon></span>
                 <span class="chapter-order">{{ index + 1 }}</span>
-                <span class="chapter-name">{{ chapter.name || '未命名章节' }}</span>
+                <span class="chapter-name" :title="chapter.name">{{ chapter.name || '未命名章节' }}</span>
                 <span v-if="chapter.id === story.currentChapterId" class="progress-dot" title="当前进度章节"></span>
               </div>
             </div>
@@ -148,7 +158,7 @@
         </div>
       </el-card>
 
-      <el-card class="story-timer-panel" shadow="never">
+      <el-card ref="timerPanel" class="story-timer-panel" shadow="never">
         <template #header>
           <div class="module-title-row">
             <strong>流程计时</strong>
@@ -178,11 +188,11 @@
             </div>
             <label class="timer-shortcut">启停快捷键 <KeyCaptureInput :model-value="settings.globalShortcuts.storyTimerToggle" @change="saveShortcut('storyTimerToggle', $event)" /></label>
           </div>
-          <el-alert v-if="timer.foregroundWarning" class="timer-warning" :title="timer.foregroundWarning" type="warning" :closable="false" show-icon />
+          <el-alert v-if="timer.foregroundWarning && (settings.storyTimerOverlayEnabled || timer.awaitingForeground || timer.status === 'running')" class="timer-warning" :title="timer.foregroundWarning" type="warning" :closable="false" show-icon />
         </div>
       </el-card></el-col>
 
-      <el-col :xs="24" :lg="8"><el-card class="skills-panel" shadow="never">
+      <el-col :xs="24" :lg="8"><el-card ref="skillsPanel" class="skills-panel" shadow="never">
           <template #header>
             <div class="preset-panel-header">
               <PresetBar
@@ -266,7 +276,7 @@
       </el-card></el-col>
     </el-row>
 
-    <el-dialog v-model="historyVisible" title="剧情计时历史" width="700px">
+    <el-dialog class="page-form-dialog" v-model="historyVisible" title="剧情计时历史" width="min(700px, 94vw)">
       <el-empty v-if="!timer.history.length" description="暂无历史记录" :image-size="72" />
       <el-table v-else :data="timer.history" row-key="id" max-height="460">
         <el-table-column type="expand" width="42">
@@ -351,6 +361,9 @@ const timer = useStoryTimerStore()
 const settings = useSettingsStore()
 let saveTimer = null
 const dragPreview = ref(null)
+const routePanel = ref(null)
+const timerPanel = ref(null)
+const skillsPanel = ref(null)
 const historyVisible = ref(false)
 const stepInputRefs = {}
 const openAreaSelectStepId = ref(null)
@@ -735,7 +748,13 @@ async function confirmDeleteGroup(group) {
 .overlay-toggle { width: 100%; gap: 10px 16px; flex-wrap: wrap; justify-content: space-between; }
 .overlay-toggle__controls, .overlay-toggle__switch { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
 .overlay-toggle label, .overlay-toggle__switch-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-regular); white-space: nowrap; }
-.overlay-toggle :deep(.el-input-number) { width: 108px; }
+.overlay-options { display: grid; gap: 12px; }
+.overlay-options label { display: grid; grid-template-columns: 62px auto 14px; align-items: center; gap: 5px; }
+.overlay-options :deep(.el-input-number) { width: 108px; }
+.story-jumps { display: none; }
+.story-timer-panel :deep(.el-card__header), .skills-panel :deep(.el-card__header) { padding: 10px 12px; }
+.story-timer-panel :deep(.el-card__body) { padding: 12px; }
+
 .story-workspace { min-height: 0; flex: 1; align-items: stretch; overflow: hidden; }
 .story-workspace > .el-col { display: flex; min-height: 0; }
 .story-workspace > .el-col > .el-card { width: 100%; height: 100%; overflow: hidden; }
@@ -764,7 +783,7 @@ async function confirmDeleteGroup(group) {
 .chapter-details-header :deep(.el-input) { min-width: 0; flex: 1; }
 .chapter-details-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 12px; }
 .empty-details { align-items: center; justify-content: center; }
-.preset-panel-header { display: grid; gap: 9px; }
+.preset-panel-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .module-title-row, .module-switch, .module-switches { display: flex; align-items: center; }
 .module-title-row { justify-content: space-between; gap: 12px; }
 .module-switches { gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
@@ -796,11 +815,11 @@ async function confirmDeleteGroup(group) {
 .preset-bar :deep(.el-button + .el-button) { margin-left: 0; }
 .chapter-preset-bar { margin-bottom: 10px; }
 .add-chapter-button { width: 100%; margin-top: 10px; }
-.panel-header { justify-content: space-between; gap: 10px; }
+.panel-header { justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
 .level-toggle { gap: 7px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .chapter-list, .step-list, .skill-groups, .skills-list { display: flex; flex-direction: column; gap: 10px; }
 .add-skill-group-button { width: 100%; }
-.chapter-item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border-base); border-radius: 6px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+.chapter-item { display: flex; align-items: center; gap: 5px; padding: 6px; border: 1px solid var(--border-base); border-radius: 6px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
 .chapter-item:hover { border-color: var(--control-hover-border); background: var(--surface-hover); }
 .step-item.active { border-color: var(--primary-color); background: var(--el-color-primary-light-9); }
 .chapter-item.active { border-color: var(--primary-color); background: var(--el-color-primary-light-8); box-shadow: inset 3px 0 0 var(--primary-color); }
@@ -808,7 +827,7 @@ async function confirmDeleteGroup(group) {
 .chapter-item.progress:not(.active) { border-color: var(--el-color-success-light-5); }
 .progress-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-success); box-shadow: 0 0 0 3px var(--el-color-success-light-8); }
 .chapter-order { flex: 0 0 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: var(--el-fill-color-light); }
-.chapter-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chapter-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drag-handle { display: inline-flex; align-items: center; flex: 0 0 auto; color: var(--el-text-color-placeholder); cursor: grab; user-select: none; padding: 3px; }
 .drag-handle:active { cursor: grabbing; }
 .chapter-item.dragging, .step-item.dragging, .skill-group.dragging { opacity: .45; }
@@ -835,15 +854,20 @@ async function confirmDeleteGroup(group) {
 .empty-group { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 8px; }
 .add-step-row { margin-top: 10px; }
 .add-step-row :deep(.el-button) { width: 100%; }
-@media (max-width: 1100px) {
+@media (max-width: 1199px) {
+  .story-jumps { display: inline-flex; }
+  .chapter-directory { position: sticky; top: 0; max-height: min(64vh, 510px); }
+  .story-guide-layout .chapter-directory { overflow-y: auto; }
+  .overlay-toggle__controls { gap: 6px; }
+  .timer-content { gap: 8px; }
+
   .story-page :deep(.primary-page__body) { overflow-y: auto; }
   .story-workspace { min-height: auto; flex: 0 0 auto; overflow: visible; }
   .story-workspace > .el-col > .el-card { height: auto; overflow: visible; }
   .story-workspace > .story-left-column > .story-guide-panel { height: auto; flex: 0 0 auto; }
   .story-guide-panel :deep(.el-card__body),
   .skills-panel :deep(.el-card__body) { flex: 0 0 auto; overflow: visible; }
-  .story-guide-layout { flex: 0 0 auto; grid-template-rows: auto; }
-  .chapter-directory,
+  .story-guide-layout { flex: 0 0 auto; grid-template-rows: auto; grid-template-columns: 212px minmax(0, 1fr); }
   .chapter-details-scroll { overflow: visible; }
   .skills-panel { min-height: 0; }
   .timer-content { grid-template-columns: minmax(150px, .7fr) auto minmax(245px, 1fr); }
@@ -851,6 +875,7 @@ async function confirmDeleteGroup(group) {
 @media (max-width: 720px) {
   .overlay-toggle { justify-content: flex-start; }
   .story-guide-layout { grid-template-columns: 1fr; }
+  .chapter-directory { position: static; }
   .timer-content { grid-template-columns: 1fr; }
   .timer-actions { justify-content: center; }
 }

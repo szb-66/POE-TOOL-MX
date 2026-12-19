@@ -1,5 +1,6 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="activeLegacyTab"
     class="puzzle-page"
     :tabs="PUZZLE_TABS"
@@ -7,7 +8,12 @@
     @tab-change="handleLegacyTabChange"
   >
     <template #tabs-extra>
-      <el-tag size="small" effect="plain">S30 过期赛季归档</el-tag>
+      <el-button-group v-if="activeLegacyTab === 's30-chart'" size="small" aria-label="海图快速定位">
+        <el-button @click="page.setScrollTop()">区域</el-button>
+        <el-button @click="inventory.$el.scrollIntoView()">碎片仓库</el-button>
+        <el-button @click="solution.$el.scrollIntoView()">方案</el-button>
+      </el-button-group>
+      <el-tag v-else size="small" effect="plain">S30 过期赛季归档</el-tag>
     </template>
 
     <template v-if="activeLegacyTab === 's30-chart'">
@@ -16,6 +22,7 @@
       <el-row class="workspace app-grid" :gutter="16">
         <el-col :xs="24" :lg="12">
           <PuzzleInventoryCard
+            ref="inventory"
             :type-options="typeOptions"
             :solution-feedback="solutionFeedback"
             @open-guided-calibration="guidedCalibrationVisible = true"
@@ -24,6 +31,7 @@
         </el-col>
         <el-col :xs="24" :lg="12">
           <PuzzleSolutionCard
+            ref="solution"
             :type-options="typeOptions"
             :solution-feedback="solutionFeedback"
             @edit-border-mod="handleEditBorderMod"
@@ -68,6 +76,9 @@ const LEGACY_TABS = ['s30-chart', 's30-chart-rolling', 's30-allflame']
 const activeLegacyTab = ref(readPersistentTab(LEGACY_TAB_STORAGE_KEY, LEGACY_TABS, 's30-chart'))
 const guidedCalibrationVisible = ref(false)
 const calibrationDialogVisible = ref(false)
+const page = ref(null)
+const inventory = ref(null)
+const solution = ref(null)
 const dialogsRef = ref(null)
 
 const { counts, result } = storeToRefs(store)
@@ -99,6 +110,7 @@ const solutionFeedback = computed(() => {
 })
 
 function handleLegacyTabChange(tab) {
+  page.value?.setScrollTop()
   activeLegacyTab.value = writePersistentTab(LEGACY_TAB_STORAGE_KEY, tab, LEGACY_TABS, 's30-chart')
 }
 
@@ -123,7 +135,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.workspace { align-items: stretch; }
+.workspace { align-items: stretch; margin-top: 12px; }
+.workspace :deep(.el-card__header), .workspace :deep(.el-card__body) { padding: 12px 14px; }
 .workspace > .el-col { display: flex; }
 .workspace > .el-col > :deep(.el-card) { width: 100%; flex: 1; }
 </style>

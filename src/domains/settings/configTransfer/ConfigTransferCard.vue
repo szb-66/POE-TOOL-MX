@@ -16,7 +16,7 @@
       show-icon
     />
 
-    <el-dialog v-model="exportVisible" title="导出配置" width="min(920px, 92vw)" destroy-on-close>
+    <el-dialog class="page-form-dialog" v-model="exportVisible" title="导出配置" width="min(920px, 92vw)" destroy-on-close>
       <div class="transfer-quick-actions">
         <el-button @click="selectAllTransferContent">全部选择</el-button>
         <el-button @click="clearExportSelection">清空</el-button>
@@ -70,7 +70,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importVisible" title="导入配置" width="min(960px, 94vw)" destroy-on-close>
+    <el-dialog class="page-form-dialog" v-model="importVisible" title="导入配置" width="min(960px, 94vw)" destroy-on-close>
       <template v-if="openedImport">
         <div class="import-source-summary">
           <div><span>文件</span><strong>{{ openedImport.fileName }}</strong></div>

@@ -1,11 +1,13 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="tab"
     class="sanctum-page"
     :tabs="SANCTUM_TABS"
   >
     <template #tabs-extra>
-      <el-tag size="small">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
+      <el-button v-if="tab === 'floor'" size="small" type="primary" :loading="store.state.running" :disabled="store.readOnly || store.busy || button.disabled || !store.state.liveCaptureAvailable" @click="perform('startLive')">{{ button.label }}</el-button>
+      <el-tag size="small" v-if="tab !== 'floor' || store.state.running">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
       <label for="sanctum-enabled" class="sanctum-enable-label">启用圣所</label>
       <el-switch id="sanctum-enabled" size="small" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
     </template>
@@ -15,22 +17,22 @@
     <el-alert v-if="store.state.restoredFromSave" :title="`${sanctumSavedLabel(store.state.savedAt)}；已恢复保存结果，游戏进度变化后请再次采集更新`" type="info" :closable="false" />
     <el-alert v-if="store.state.overlayRestoreWarning" :title="store.state.overlayRestoreWarning" type="warning" :closable="false" />
     <el-alert v-if="positionUnconfirmed" title="本次识别未确定当前房间；地图已更新但不标注位置。请重新采集，或打开房间详情点击“设为当前位置”。" type="warning" :closable="false" show-icon />
-    <el-alert v-if="!store.state.enabled" title="圣所已关闭，开启后可采集和编辑；已有结果仍可查看。" type="info" :closable="false" />
+    <div v-if="!store.state.enabled" class="setup-hint">圣所已关闭，开启后可采集和编辑；已有结果仍可查看。</div>
 
     <template v-if="tab === 'floor'">
-        <div class="summary-grid">
+        <div v-if="floor" class="summary-grid">
           <article><span>当前楼层</span><strong>{{ visibleIdentity ? `第 ${floor.floorNumber ?? '?'} 层` : '待确认' }}</strong></article>
           <article><span>区域等级</span><strong>{{ visibleIdentity ? floor.areaLevel ?? '未知' : '待确认' }}</strong></article>
           <article><span>当前位置</span><strong>{{ visibleIdentity ? floor.initialSelection ? '选择首个房间' : floor.currentRoomId || '待确认' : '待确认' }}</strong></article>
           <article><span>当前策略</span><strong>{{ SANCTUM_PRESETS[store.state.strategy.preset]?.label || '待确认' }}</strong></article>
         </div>
         <div class="section-heading"><div class="toolbar">
-          <el-button type="primary" :loading="store.state.running" :disabled="store.readOnly || store.busy || button.disabled || !store.state.liveCaptureAvailable" @click="perform('startLive')">{{ button.label }}</el-button>
-          <el-button :disabled="store.readOnly || store.busy" @click="perform('resetRun')">重置本轮</el-button><el-button link @click="openCalibration">识别校准</el-button>
+          <el-button link type="primary" @click="openCalibration">识别校准</el-button>
+          <el-button link :disabled="store.readOnly || store.busy" @click="perform('resetRun')">重置本轮</el-button>
         </div><small>停止快捷键：{{ settings.globalShortcuts.end || '未设置' }}</small></div>
-        <div v-if="missingCalibration.length || !store.state.liveCaptureAvailable" class="setup-hint"><span>{{ !store.state.liveCaptureAvailable ? '采集服务未就绪，请检查应用运行状态' : `待配置：${missingCalibration.join('、')}` }}</span><el-button link type="primary" @click="openCalibration">前往校准</el-button></div>
-        <div v-else-if="!visibleIdentity" class="setup-hint"><span>打开圣所地图后开始采集，楼层与等级由游戏日志确认。</span><router-link to="/settings">配置游戏日志</router-link></div>
-        <div v-if="store.state.progress || store.state.reason" class="capture-progress" role="status">{{ store.state.running || store.state.captureDraining ? sanctumProgressText(store.state.progress) || '正在准备采集' : store.state.reason }}<el-progress v-if="store.state.running && progressPercent !== null" :percentage="progressPercent" :show-text="false" /></div>
+        <div v-if="store.state.enabled && (missingCalibration.length || !store.state.liveCaptureAvailable)" class="setup-hint"><span>{{ !store.state.liveCaptureAvailable ? '采集服务未就绪，请检查应用运行状态' : `待配置：${missingCalibration.join('、')}` }}</span></div>
+        <div v-else-if="store.state.enabled && !visibleIdentity" class="setup-hint"><span>打开圣所地图后开始采集，楼层与等级由游戏日志确认。</span><router-link to="/settings">配置游戏日志</router-link></div>
+        <div v-if="store.state.running || store.state.captureDraining || (store.state.reason && store.state.reason !== errorMessage)" class="capture-progress" role="status">{{ store.state.running || store.state.captureDraining ? sanctumProgressText(store.state.progress) || '正在准备采集' : store.state.reason }}<el-progress v-if="store.state.running && progressPercent !== null" :percentage="progressPercent" :show-text="false" /></div>
         <el-collapse v-if="store.state.floor?.captureDiagnostics?.length" class="sanctum-collapse">
           <el-collapse-item title="本次采集记录" name="diagnostics">
             <p v-for="(entry, index) in store.state.floor.captureDiagnostics" :key="index">{{ sanctumProgressText({ stage: entry.stage }) }} · {{ { started:'开始', complete:'完成', failed:'失败', partial:'部分完成', stopped:'停止' }[entry.outcome] }}<span v-if="Number.isFinite(entry.elapsedMs)"> · {{ entry.elapsedMs }}ms</span><span v-if="Number.isFinite(entry.remainingMs)"> · 剩余 {{ entry.remainingMs }}ms</span><span v-if="entry.reason"> · {{ entry.reason }}</span></p>
@@ -39,7 +41,7 @@
         <div class="floor-layout">
           <el-card shadow="never" class="map-panel"><template #header><div class="section-heading"><b>楼层地图</b><small>{{ rooms.length ? `${rooms.length} 个房间` : '等待采集' }}</small></div></template>
             <div v-if="rooms.length" class="map-scroll"><svg class="floor-map" :style="{ minWidth: `${display.minWidth}px` }" :viewBox="display.viewBox" role="group" aria-label="圣所楼层房间与连线"><SanctumMapGraph :rooms="display.rooms" :lines="display.lines" interactive :selected-id="selectedId" marker-id="sanctum-page-arrow" @select="selectRoom" /></svg></div>
-            <el-empty v-else description="打开圣所地图，开始采集房间与路线" /><SanctumMapLegend v-if="rooms.length" /><small v-if="rooms.length">点击房间查看详情；地图较宽时可横向滚动</small>
+            <el-empty v-else :image-size="56" description="打开圣所地图，开始采集房间与路线" /><SanctumMapLegend v-if="rooms.length" /><small v-if="rooms.length">点击房间查看详情；地图较宽时可横向滚动</small>
           </el-card>
           <aside><el-card shadow="never"><template #header>推荐路线</template>
             <el-alert v-if="historyRoute" :title="`${sanctumSavedLabel(historyRoute.savedAt)}；${historyRoute.incomplete ? '状态识别不完整，路线按当时已识别信息评估' : '再次采集可更新路线'}`" type="info" :closable="false" show-icon />
@@ -75,7 +77,7 @@
           </el-card></aside>
         </div>
         <SanctumRunObservation :state="store.state" :disabled="store.readOnly || store.busy || !identity" :action="perform" @review="openEffectReview($event,store.state.floor)" @manage-rules="openEffectRules" />
-        <el-drawer :model-value="Boolean(selectedRoom)" title="房间详情" size="min(720px, 100vw)" append-to-body @close="selectedId = ''"><SanctumRoomDetails v-if="selectedRoom" :key="`${floor.runId}:${floor.floorId}:${selectedId}`" :room="selectedRoom" :floor="floor" /></el-drawer>
+        <el-drawer :model-value="Boolean(selectedRoom)" title="房间详情" size="min(720px, 94vw)" append-to-body @close="selectedId = ''"><SanctumRoomDetails v-if="selectedRoom" :key="`${floor.runId}:${floor.floorId}:${selectedId}`" :room="selectedRoom" :floor="floor" /></el-drawer>
     </template>
     <SanctumStrategy v-else-if="tab === 'strategy'" />
     <SanctumRecognitionCalibration v-else />
@@ -115,6 +117,8 @@ const SANCTUM_TABS = [
   { name: 'calibration', label: '识别校准' }
 ]
 const tab = ref('floor'), selectedId = ref('')
+const page = ref(null)
+watch(tab, () => page.value?.setScrollTop(), { flush: 'post' })
 const openReadIssues = ref(['read-issues'])
 const openUnknownInfo = ref(['unknown'])
 function openCalibration() { tab.value = 'calibration' }
@@ -141,6 +145,17 @@ onMounted(() => perform('getState'))
 </script>
 <style scoped lang="less">
 @import './sanctumSection.less';
+.summary-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 8px;
+  gap: 8px;
+  article { padding: 10px 12px; }
+  strong { margin-top: 4px; font-size: 15px; }
+}
+.section-heading .toolbar { margin: 0 0 8px; }
+.section-heading .toolbar .el-button { margin-left: 0; }
+.floor-layout :deep(.el-card__header) { padding: 12px 14px; }
+.floor-layout :deep(.el-card__body) { padding: 14px; }
 .sanctum-enable-label { font-size: 13px; color: var(--text-regular); white-space: nowrap; }
 .sanctum-page { h2 { margin: 0; } header p { margin: 6px 0 0; } }
 .floor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 16px; margin-bottom: 16px; }

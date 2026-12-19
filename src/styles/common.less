@@ -67,7 +67,7 @@ body {
 }
 
 // 长表单页将帮助入口放进固定顶栏，避免悬浮按钮遮挡右侧输入框。
-.primary-page:is(.combat-page, .map-page, .items-page, .regex-page, .craft-page, .recipe-page) {
+.primary-page:is(.combat-page, .map-page, .items-page, .regex-page, .craft-page, .recipe-page, .story-page, .tools-page, .puzzle-page, .settings-page) {
   position: relative;
 
   > .primary-page__tabs, > .primary-page__toolbar-bar { padding-right: 62px; }
@@ -305,4 +305,14 @@ html.business-overlay-theme #app {
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
   }
+}
+
+// 留出标题与操作栏，长表单只滚动内容区。
+.el-dialog.page-form-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+  margin-block: 4vh;
+  > .el-dialog__header, > .el-dialog__footer { flex: none; }
+  > .el-dialog__body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px 6px; }
 }

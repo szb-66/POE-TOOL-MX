@@ -6,15 +6,7 @@
         重新配置
       </el-button>
     </div>
-    <el-alert
-      v-else-if="!regionMetadata"
-      title="首次使用请先框选完整的 6×10 碎片仓库。"
-      description="标定两个仓库页签后，点击识别按钮会自动切换并读取两页。"
-      type="info"
-      show-icon
-      :closable="false"
-      class="status-alert"
-    />
+    <p v-else-if="!regionMetadata" class="region-guide">首次使用请先框选完整的 6×10 碎片仓库。标定两个页签后可自动识别两页。</p>
 
     <el-row class="configuration-grid app-grid" :gutter="16">
       <el-col v-for="config in regionConfigs" :key="config.type" :xs="24" :md="12" class="configuration-column">
@@ -41,22 +33,16 @@
           </div>
           <el-collapse-transition>
             <div v-show="regionExpanded[config.type]" class="configuration-body">
-              <div class="preview-shell">
+              <div v-if="config.preview" class="preview-shell">
                 <div
-                  v-if="config.preview"
                   class="preview-stage"
                   :style="{ '--columns': config.columns, '--rows': config.rows, '--preview-aspect': config.aspect, '--preview-width': `${config.aspect * 220}px` }"
                 >
                   <img :src="config.preview" :alt="`${config.label}截图预览`">
                   <i class="preview-grid" />
                 </div>
-                <el-empty
-                  v-else
-                  :description="config.metadata ? '预览不可用，请重新框选' : '等待截图'"
-                  :image-size="72"
-                  class="preview-empty"
-                />
               </div>
+              <small v-else-if="config.metadata">预览不可用，请重新框选</small>
               <small v-if="config.type === 'inventory' && regionMetadata">
                 {{ config.text }} · 网格对齐：{{ gridAlignmentLabel }}<template v-if="gridAlignmentWarning">，建议重新框选</template> · {{ config.state?.message }}
               </small>
@@ -271,12 +257,13 @@ function tabPointText(page) {
 </script>
 
 <style scoped lang="less">
-.status-alert { margin-top: var(--spacing-md); }
+.region-guide { margin: 0 0 10px; font-size: 13px; color: var(--text-secondary); }
+.status-alert { margin-bottom: 10px; }
 .status-alert--action { display: flex; align-items: center; gap: 10px; }
 .status-alert--action :deep(.el-alert) { min-width: 0; flex: 1; }
 .region-line { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); margin: 12px 0; font-size: 13px; color: var(--el-text-color-secondary); }
 .region-line span { color: var(--el-color-primary); }
-.configuration-grid { margin-top: 14px; }
+.configuration-grid { margin-top: 0; }
 .configuration-column { display: flex; }
 .configuration-card { box-sizing: border-box; width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--el-color-warning-light-5); border-radius: 9px; background: var(--el-bg-color); }
 .configuration-card.ready { border-color: var(--el-color-success-light-5); }
@@ -284,13 +271,12 @@ function tabPointText(page) {
 .configuration-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .configuration-actions > .el-button + .el-button { margin-left: 0; }
 .configuration-body { padding-top: 8px; }
-.configuration-card small { display: block; overflow: hidden; margin-top: 7px; color: var(--el-text-color-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.configuration-card small { display: block; margin-top: 7px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
 .tab-point-settings { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; }
 .tab-point-settings span { display: inline-flex; align-items: center; gap: 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 .preview-shell { display: grid; min-height: 236px; padding: 8px; place-items: center; overflow: auto; box-sizing: border-box; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--surface-2, var(--bg-tertiary)); color: var(--el-text-color-secondary); }
 .preview-stage { position: relative; width: min(100%, var(--preview-width)); aspect-ratio: var(--preview-aspect); }
 .preview-stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.preview-empty { width: 100%; padding: 12px 0; :deep(.el-empty__description p) { margin: 0; font-size: 12px; } }
 .preview-grid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, rgba(34,211,238,.75) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,.75) 1px, transparent 1px); background-size: calc(100% / var(--columns)) calc(100% / var(--rows)); }
 .count-strip { display: grid; grid-template-columns: repeat(6, minmax(100px, 1fr)); gap: 16px; margin: 16px 0; }
 .count-card { display: grid; grid-template-columns: 32px 1fr auto; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); color: var(--el-color-success); }

@@ -249,7 +249,7 @@
         </el-row>
       </div>
 
-      <el-dialog v-model="captureDialogVisible" title="开始诊断会话" width="440px" :close-on-click-modal="false">
+      <el-dialog class="page-form-dialog" v-model="captureDialogVisible" title="开始诊断会话" width="440px" :close-on-click-modal="false">
         <el-form label-position="top">
           <el-form-item label="受影响模块" required>
             <el-select v-model="captureArea" placeholder="请选择模块" filterable style="width: 100%">
@@ -278,12 +278,10 @@
         </template>
       </el-dialog>
 
-      <el-dialog
+      <el-dialog class="page-form-dialog diagnostic-preview-dialog"
         v-model="diagnosticPreviewVisible"
         title="将随反馈上传的诊断内容（已脱敏）"
         width="min(760px, 92vw)"
-        top="6vh"
-        class="diagnostic-preview-dialog"
       >
         <div class="preview-toolbar">
           <div class="preview-tier-info">

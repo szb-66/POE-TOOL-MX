@@ -13,7 +13,9 @@
         <el-autocomplete
           v-model="searchQuery"
           :fetch-suggestions="querySearchSettings"
-          :trigger-on-focus="false"
+          aria-label="搜索设置项"
+          :trigger-on-focus="true"
+          :debounce="120"
           value-key="title"
           placeholder="搜索设置项…"
           clearable
@@ -90,7 +92,7 @@ import { electronApi } from '@/api/electron'
 import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { SETTINGS_TABS, resolveSettingsTab } from '@/router/settingsNavigation'
 import { resetApplicationSettings } from './settingsReset.js'
-import { resolveSettingsSectionTarget, searchSettingsItems } from './settingsSearchIndex.js'
+import { SETTINGS_SEARCH_ITEMS, resolveSettingsSectionTarget, searchSettingsItems } from './settingsSearchIndex.js'
 import GeneralSettingsPanel from './panels/GeneralSettingsPanel.vue'
 const InterfaceDetectionSettings = defineAsyncComponent(() => import('./InterfaceDetectionSettings.vue'))
 const StashTabSelectionSettings = defineAsyncComponent(() => import('./StashTabSelectionSettings.vue'))
@@ -158,7 +160,7 @@ function focusSettingSection(sectionId, attempt = 0) {
     if (attempt < 25) locateTimer = setTimeout(() => focusSettingSection(sectionId, attempt + 1), 60)
     return
   }
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
   target.classList.remove('is-section-highlighted')
   void target.offsetWidth
   target.classList.add('is-section-highlighted')
@@ -170,8 +172,11 @@ function focusSettingSection(sectionId, attempt = 0) {
   }, 2000)
 }
 
+const quickSections = ['account', 'shortcuts', 'updates', 'config-transfer', 'client-logs', 'interface-detection']
+const quickSettings = quickSections.map(id => SETTINGS_SEARCH_ITEMS.find(item => item.sectionId === id)).filter(Boolean)
+
 function querySearchSettings(queryString, callback) {
-  callback(searchSettingsItems(queryString, { limit: 8 }))
+  callback(queryString.trim() ? searchSettingsItems(queryString, { limit: 8 }) : quickSettings)
 }
 
 function handleSelectSearchItem(item) {
@@ -246,7 +251,7 @@ async function handleReset() {
 
 <style scoped lang="less">
 .settings-page {
-  .settings-search-box { width: 220px; flex-shrink: 0; }
+  .settings-search-box { width: clamp(152px, 19vw, 220px); flex-shrink: 0; }
   .settings-search-box .el-autocomplete { width: 100%; }
 
   .settings-content-inner {
@@ -257,7 +262,8 @@ async function handleReset() {
       padding-left: var(--spacing-xs);
       .section-title { font-size: var(--font-size-md); font-weight: 600; color: var(--text-primary); margin: 0; }
     }
-    :deep(.section-card) { margin-bottom: var(--spacing-lg); }
+    :deep(.settings-section-anchor) { scroll-margin-top: 12px; }
+    :deep(.section-card) { margin-bottom: 14px; }
     :deep(.settings-panel) { min-width: 0; }
     :deep(.label-with-help) { display: inline-flex; align-items: center; gap: 6px; }
     :deep(.help-icon) {
@@ -283,8 +289,8 @@ async function handleReset() {
     background: var(--surface-1, var(--bg-primary));
     box-shadow: inset 0 1px rgba(255, 255, 255, .025);
   }
-  :deep(.el-form-item) { margin-bottom: 24px; }
-  :deep(.el-card__body) { padding: 24px; }
+  :deep(.el-form-item) { margin-bottom: 16px; }
+  :deep(.el-card__body) { padding: 16px; }
   :deep(.settings-panel--automation .section-card .el-form > .el-form-item:last-child),
   :deep(.settings-panel--system .section-card .el-form > .el-form-item:last-child),
   :deep(.settings-panel--automation .section-card .el-form > .app-grid:last-child .el-form-item) { margin-bottom: 0; }
@@ -300,6 +306,8 @@ async function handleReset() {
   a { display: flex; align-items: center; gap: 5px; color: var(--el-color-primary); text-decoration: none; }
 }
 
+:global(.settings-search-popper.el-popper) { min-width: min(320px, 86vw); }
+:global(.settings-search-popper .el-autocomplete-suggestion__wrap) { max-height: min(360px, 58vh); }
 :global(.settings-search-popper .settings-search-option) { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; line-height: 1.35; }
 :global(.settings-search-popper .settings-search-option__head) { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 :global(.settings-search-popper .settings-search-option__title) { font-size: 13px; font-weight: 600; color: var(--text-primary); }
@@ -312,6 +320,9 @@ async function handleReset() {
   100% { box-shadow: 0 0 0 0 rgba(197, 164, 109, 0); }
 }
 
+@media (max-width: 960px) {
+  .settings-page :deep(.primary-page__tabs .el-tabs__item.is-top) { padding-inline: 8px; }
+}
 @media (max-width: 760px) {
   .settings-page {
     .settings-content { padding: 15px; }

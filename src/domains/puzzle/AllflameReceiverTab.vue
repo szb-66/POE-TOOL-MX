@@ -1,20 +1,10 @@
 <template>
   <div class="allflame-receiver-tab">
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      class="legacy-season-note"
-      title="S30“永火之咒”赛季玩法归档"
-      description="本功能统一收纳于“过期赛季”中，默认关闭，开启后持续检测永火接收舱与背包，并共用游戏内自动入库按钮；背包格子布局、物品黑名单与传奇强入规则继续复用“存取 → 入库”中的配置。"
-    />
-
     <el-card class="section-card" shadow="never">
       <template #header>
         <div class="card-header-row">
           <div class="card-title-group">
             <strong>永火接收舱一键入库</strong>
-            <el-tag size="small" type="info">S30 过期赛季</el-tag>
           </div>
           <el-button v-if="bagModuleEnabled" size="small" plain @click="goToBagRules">
             前往存取配置入库规则
@@ -22,6 +12,7 @@
         </div>
       </template>
 
+      <p class="receiver-hint">开启后持续检测永火接收舱与背包，共用「存取 → 入库」的按钮、背包布局、黑名单和传奇强入规则。</p>
       <el-form label-width="120px" label-position="left">
         <el-form-item>
           <template #label>
@@ -197,4 +188,5 @@ function goToBagRules() {
     min-width: 0;
   }
 }
+.receiver-hint { margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); }
 </style>

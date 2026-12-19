@@ -1,19 +1,22 @@
 <template>
   <section class="game-localization">
-    <el-alert title="仅支持 Steam 版国际服，国际服官网独立客户端暂不支持汉化与市集翻译" type="info" :closable="false" />
-    <p>退出游戏后，点击“切简体”自动检测版本、更新所需资源并应用；点击“切繁体”直接使用游戏自带的官方繁体资源，无需联网。</p>
+    <header class="localization-heading">
+      <strong>Steam 国际服汉化</strong>
+      <span>仅支持 Steam 版国际服，国际服官网独立客户端暂不支持汉化与市集翻译</span>
+    </header>
     <el-alert v-if="!desktop" title="请在流放助手桌面版中使用游戏汉化" type="info" :closable="false" />
     <el-alert v-if="state.error || error" :title="state.error || error" type="error" :closable="false" />
     <el-alert v-if="state.mappingWarning" :title="state.mappingWarning" type="warning" :closable="false" />
     <el-alert v-if="state.resourceWarning" :title="state.resourceWarning" type="warning" :closable="false" />
-    <el-alert v-if="desktop && !state.helperAvailable" title="未找到游戏资源读写组件，请重启助手；仍不可用时请重新安装完整桌面版。" type="warning" :closable="false" />
-    <el-card>
+    <el-alert v-if="desktop && !busy && !state.helperAvailable && !state.error && !error" title="未找到游戏资源读写组件，请重启助手；仍不可用时请重新安装完整桌面版。" type="warning" :closable="false" />
+    <el-card shadow="never">
       <el-form label-position="top">
         <el-form-item label="Steam 游戏安装目录">
           <div class="directory-row"><el-input v-model="gameDirectory" :disabled="busy" placeholder="留空自动检测，或选择 Steam 库中的 Path of Exile 文件夹" /><el-button :disabled="busy || !desktop" @click="pickDirectory">选择目录</el-button></div>
           <el-select v-if="state.games?.length > 1" v-model="gameDirectory" :disabled="busy" placeholder="选择已检测到的游戏"><el-option v-for="game in state.games" :key="game.gameDirectory" :label="game.gameDirectory" :value="game.gameDirectory" /></el-select>
         </el-form-item>
       </el-form>
+      <p class="mode-guide"><strong>切换前请退出游戏。</strong>简体自动检测版本并更新资源，繁体使用游戏自带资源，无需联网。</p>
       <div class="actions">
         <el-button type="primary" :loading="busy && targetMode === 'simplified'" :disabled="busy || !desktop || !state.helperAvailable" @click="run('apply', input('simplified'))">切简体</el-button>
         <el-button :loading="busy && targetMode === 'traditional'" :disabled="busy || !desktop || !state.helperAvailable" @click="run('apply', input('traditional'))">切繁体</el-button>
@@ -35,7 +38,7 @@
           <dt>简体 / 繁体 / 英文</dt><dd>{{ counts.simplified }} / {{ counts.traditional ?? 0 }} / {{ counts.english ?? 0 }}</dd>
         </template>
       </dl>
-      <p>助手会保留语言选择并备份应用前的文件。游戏更新后，再点击所需的语言按钮即可复用兼容词库重新应用，无需每次上传新词库。简体模式中未匹配的内容保留繁体或英文。</p>
+      <p>应用前自动备份并保留语言选择。游戏更新后，重新点击语言按钮即可复用兼容词库。简体未匹配内容保留繁体或英文。</p>
     </el-card>
   </section>
 </template>
@@ -69,6 +72,7 @@ let disposed = false
 function receive(next) {
   if (disposed) return
   const directoryChanged = state.value.gameDirectory !== next.gameDirectory
+  if (!next.error && !next.busy && (next.mode || next.scan?.applied)) error.value = ''
   state.value = next
   if (next.gameDirectory && (!gameDirectory.value || directoryChanged)) gameDirectory.value = next.gameDirectory
 }
@@ -84,10 +88,20 @@ async function run(operation, payload) {
   finally { if (!disposed) { waiting.value = false; pendingMode.value = null; pendingOperation.value = '' } }
 }
 async function pickDirectory() {
-  try { const response = await electronApi.localization.pickDirectory(); if (!response?.success) throw new Error(response?.error?.message || '无法选择目录'); if (!response.canceled) gameDirectory.value = response.gameDirectory }
-  catch (reason) { error.value = reason.message }
+  try {
+    const response = await electronApi.localization.pickDirectory()
+    if (!response?.success) throw new Error(response?.error?.message || '无法选择目录')
+    if (!response.canceled) {
+      gameDirectory.value = response.gameDirectory
+      error.value = ''
+    }
+  } catch (reason) { error.value = reason.message }
 }
-function receiveMarket(next) { if (!disposed) marketState.value = next }
+function receiveMarket(next) {
+  if (disposed) return
+  if (!next.busy && (next.state === 'active' || next.autoEnabled !== marketState.value.autoEnabled)) marketError.value = ''
+  marketState.value = next
+}
 async function runMarket(operation) {
   if (marketWaiting.value || (operation === 'enable' && (marketState.value.autoEnabled || busy.value))) return
   marketWaiting.value = true; marketError.value = ''
@@ -109,15 +123,21 @@ onBeforeUnmount(() => { disposed = true; unsubscribe?.(); unsubscribeMarket?.() 
 </script>
 
 <style scoped lang="less">
-.game-localization { width: 100%; }
-p { color: var(--text-secondary); line-height: 1.7; }
-.el-alert { margin: 12px 0; }
+.game-localization { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.localization-heading { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.localization-heading span { color: var(--text-secondary); font-size: 12px; }
+.game-localization :deep(.el-card__body) { padding: 16px; }
+.game-localization :deep(.el-form-item) { margin-bottom: 12px; }
+.directory-row + .el-select { margin-top: 8px; }
+.mode-guide strong { color: var(--text-primary); }
+p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
+.el-card .el-alert { margin-top: 10px; }
 .directory-row { display: flex; width: 100%; gap: 12px; }
-.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
 .actions .el-button { margin-left: 0; }
-.market-translation-row { display: flex; align-items: center; gap: 16px; margin-top: 20px; }
-.market-notice { margin: 4px 0 0; font-size: 13px; }
-dl { display: grid; grid-template-columns: 140px 1fr; gap: 10px; margin-top: 24px; }
+.market-translation-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-base); }
+.market-notice { color: var(--el-color-warning-dark-2); margin: 4px 0 0; font-size: 13px; }
+dl { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 8px 16px; margin: 12px 0; padding: 12px; background: var(--el-fill-color-light); border-radius: 8px; font-size: 13px; }
 dt { color: var(--text-secondary); }
 dd { margin: 0; overflow-wrap: anywhere; }
 </style>

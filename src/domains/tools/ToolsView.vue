@@ -1,15 +1,17 @@
 <template>
   <PrimaryPageShell class="tools-page" help-page-id="tools">
     <template #toolbar>
-      <span class="tools-toolbar-summary">共 {{ sites.length }} 个常用站点 · 支持拖拽卡片调整顺序</span>
+      <el-input v-model="query" class="site-search" clearable :prefix-icon="Search"
+        placeholder="搜索名称、网址或用途" aria-label="搜索站点" @keydown.esc="query = ''" />
       <div class="tools-toolbar-actions">
+        <span class="tools-toolbar-summary">{{ keyword ? `找到 ${visibleSites.length} 个` : `共 ${sites.length} 个 · 拖动手柄排序` }}</span>
         <el-button type="primary" size="small" :icon="Plus" @click="openCreateDialog">添加站点</el-button>
       </div>
     </template>
 
-    <el-row v-if="sites.length" class="site-grid app-grid" :gutter="16" aria-label="工具站列表">
+    <el-row v-if="visibleSites.length" class="site-grid app-grid" :gutter="16" aria-label="工具站列表">
       <el-col
-        v-for="(site, index) in sites"
+        v-for="{ site, index } in visibleSites"
         :key="site.id"
         :xs="24"
         :sm="12"
@@ -22,7 +24,7 @@
           tabindex="0"
           :aria-label="`打开 ${site.name}`"
           @click="openSite(site)"
-          @keydown.enter.prevent="openSite(site)"
+          @keydown.enter.self.prevent="openSite(site)"
           @dragover.prevent="previewDrop(index)"
           @drop.prevent.stop="finishDrag(index)"
         >
@@ -38,7 +40,7 @@
 
           <div class="site-content">
             <div class="site-title-row">
-              <h2>{{ site.name }}</h2>
+              <h2 :title="site.name">{{ site.name }}</h2>
               <div class="site-actions" @click.stop @keydown.stop>
                 <el-tooltip content="拖动排序" placement="top">
                   <button
@@ -60,7 +62,7 @@
                 </el-tooltip>
               </div>
             </div>
-            <p class="site-description">{{ site.description || '暂无描述' }}</p>
+            <p v-if="site.description" class="site-description" :title="site.description">{{ site.description }}</p>
             <div class="site-footer">
               <span class="site-url" :title="site.url">{{ site.url }}</span>
               <el-button text type="primary" size="small" :icon="TopRight" @click.stop="openSite(site)">打开</el-button>
@@ -70,11 +72,14 @@
       </el-col>
     </el-row>
 
+    <el-empty v-else-if="keyword" :image-size="64" description="未找到匹配的站点">
+      <el-button @click="query = ''">清空搜索</el-button>
+    </el-empty>
     <el-empty v-else description="还没有站点">
       <el-button type="primary" :icon="Plus" @click="openCreateDialog">添加第一个站点</el-button>
     </el-empty>
 
-    <el-dialog
+    <el-dialog class="page-form-dialog"
       v-model="dialogVisible"
       :title="editingId ? '编辑站点' : '添加站点'"
       width="min(560px, 92vw)"
@@ -105,8 +110,8 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
-import { Delete, Edit, Plus, Rank, TopRight } from '@element-plus/icons-vue'
+import { computed, reactive, ref } from 'vue'
+import { Delete, Edit, Plus, Rank, Search, TopRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { recordFeatureUsage } from '@/utils/featureUsage.js'
@@ -122,6 +127,13 @@ import {
 
 const emptyForm = () => ({ name: '', url: '', description: '', imageUrl: '' })
 const sites = ref(loadToolSites())
+const query = ref('')
+const keyword = computed(() => query.value.trim().toLowerCase())
+// 保留完整列表中的下标，筛选后拖动仍操作正确的站点。
+const visibleSites = computed(() => sites.value
+  .map((site, index) => ({ site, index }))
+  .filter(({ site }) => [site.name, site.url, site.description].some(value =>
+    String(value || '').toLowerCase().includes(keyword.value))))
 const dialogVisible = ref(false)
 const editingId = ref('')
 const form = reactive(emptyForm())
@@ -182,6 +194,7 @@ function submitForm() {
   }
   if (!commit(result.sites)) return
 
+  query.value = ''
   imageIndexes[result.site.id] = 0
   dialogVisible.value = false
   ElMessage.success(editingId.value ? '站点已更新' : '站点已添加')
@@ -251,6 +264,7 @@ function clearDrag() {
     var(--bg-secondary);
 }
 
+.site-search { width: min(300px, 42%); }
 .tools-toolbar-summary {
   color: var(--text-secondary);
   font-size: 13px;
@@ -274,9 +288,9 @@ function clearDrag() {
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 132px;
+  min-height: 116px;
   box-sizing: border-box;
-  padding: 16px;
+  padding: 12px;
   border: 1px solid var(--border-base);
   border-radius: 8px;
   background: var(--surface-1, var(--bg-primary));
@@ -298,10 +312,10 @@ function clearDrag() {
 
 .site-image {
   display: grid;
-  flex: 0 0 58px;
-  width: 58px;
-  height: 58px;
-  margin-right: 14px;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  margin-right: 10px;
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--border-lighter);
@@ -318,6 +332,7 @@ function clearDrag() {
 .site-title-row { min-width: 0; justify-content: space-between; gap: 8px; }
 .site-title-row h2 { overflow: hidden; margin: 0; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .site-actions { flex: 0 0 auto; gap: 2px; }
+.site-actions .el-button { margin-left: 0; }
 
 .icon-action {
   display: grid;
@@ -340,8 +355,8 @@ function clearDrag() {
 .site-description {
   display: -webkit-box;
   overflow: hidden;
-  min-height: 36px;
-  margin: 9px 0 7px;
+  min-height: 32px;
+  margin: 5px 0;
   color: var(--text-regular);
   font-size: 13px;
   line-height: 18px;

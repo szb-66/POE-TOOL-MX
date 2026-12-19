@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="open" title="管理已记住的纠正" width="min(900px, 96vw)" append-to-body @close="emit('close')">
+  <el-dialog class="page-form-dialog" :model-value="open" title="管理已记住的纠正" width="min(900px, 96vw)" append-to-body @close="emit('close')">
     <p>规则保存在本机，按原文精确匹配。修改会更新当前有效状态及下次识别，历史记录保留当时结果。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-alert v-if="stale" title="纠正规则已更新，请刷新后再修改。当前草稿未保存。" type="info" :closable="false" />

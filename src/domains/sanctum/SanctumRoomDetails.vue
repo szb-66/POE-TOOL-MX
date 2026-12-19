@@ -1,6 +1,6 @@
 <template>
 <section class="sanctum-section">
-          <el-card  shadow="never">
+          <el-card shadow="never" class="room-panel">
             <template #header><div class="section-heading"><b>{{ roomTitle(selectedRoom) }}</b><el-tag>{{ selectedId }}</el-tag></div></template>
 
             <p v-if="selectedRoom.previousCapture">上次采集结果 · {{ selectedRoom.failureReason || '本次采集中' }}</p>
@@ -35,7 +35,7 @@
             </div>
             <el-button :disabled="store.readOnly || roomDraft.rewards.length >= 20" @click="roomDraft.rewards.push({ currency: '', quantity: null, timing: 'unknown', groupId:'offer' })">添加奖励修正</el-button>
             </div>
-            <div class="toolbar">
+            <div class="toolbar room-actions">
               <el-button :disabled="store.readOnly || store.state.running || store.state.captureDraining" @click="perform('rescanRoom', { id: selectedId, runId: store.state.floor.runId, floorId: store.state.floor.floorId, revision: store.state.floor.revision })">重扫此房间</el-button>
               <el-button v-if="editing" type="primary" @click="perform('correctRoom', selectedId, roomDraft)" :disabled="store.readOnly || store.busy || !store.state.floor?.identityConfirmed">保存修正</el-button>
               <el-button @click="perform('setCurrentRoom', { id: selectedId, runId: store.state.floor.runId, floorId: store.state.floor.floorId, revision: store.state.floor.revision })" :disabled="store.readOnly || store.busy || !store.state.floor?.identityConfirmed">设为当前位置</el-button>
@@ -78,4 +78,9 @@ watch(editing, value => { if (value) selectRoom(props.room) })
 <style scoped lang="less">
 @import "./sanctumSection.less";
 .room-sources a { margin-right: 8px; }
+.room-panel { border: 0; overflow: visible; }
+.room-panel :deep(.el-card__header) { padding: 0 0 10px; }
+.room-panel :deep(.el-card__body) { padding: 0; }
+.room-actions { position: sticky; bottom: 0; background: var(--el-bg-color); padding: 10px 0; border-top: 1px solid var(--border-base); z-index: 1; }
+.room-actions .el-button { margin-left: 0; }
 </style>

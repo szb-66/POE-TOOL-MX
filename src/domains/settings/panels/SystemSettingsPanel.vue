@@ -11,14 +11,9 @@
             <div class="update-settings">
               <el-radio-group :model-value="settingsStore.updateSource" :disabled="updateBusy" @change="handleUpdateSourceChange">
                 <el-radio-button value="cnb">CNB（国内推荐）</el-radio-button>
-                <el-radio-button value="github">GitHub</el-radio-button>
+                <el-radio-button value="github">GitHub Release</el-radio-button>
               </el-radio-group>
-              <span class="hint-text">当前来源：{{ settingsStore.updateSource === 'cnb' ? 'CNB 国内镜像' : 'GitHub Release' }}；失败后可手动切换并重试。</span>
-            </div>
-          </el-form-item>
-          <el-form-item label="检查策略">
-            <div class="update-settings">
-              <span class="hint-text">启动后与运行期间每 2 小时静默检查新版本；切回主窗口或系统唤醒距上次检查满 30 分钟时自动复检。发现新版本仅轻量提示，绝不后台自动下载。</span>
+              <span class="hint-text">下载失败时可切换来源重试。</span>
             </div>
           </el-form-item>
           <el-form-item label="版本状态">
@@ -68,6 +63,11 @@
                   @click="handleInstallUpdate"
                 >立即安装</el-button>
               </div>
+            </div>
+          </el-form-item>
+          <el-form-item label="检查策略">
+            <div class="update-settings">
+              <span class="hint-text">启动后与运行期间每 2 小时静默检查新版本；切回主窗口或系统唤醒距上次检查满 30 分钟时自动复检。发现新版本仅轻量提示，绝不后台自动下载。</span>
             </div>
           </el-form-item>
           <el-form-item v-if="updateState.releaseNotes" label="发布说明">

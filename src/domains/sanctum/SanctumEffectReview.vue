@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="Boolean(selection)" title="核对并纠正状态" width="min(900px, 96vw)" append-to-body @close="emit('close')">
+  <el-dialog class="page-form-dialog" :model-value="Boolean(selection)" title="核对并纠正状态" width="min(900px, 96vw)" append-to-body @close="emit('close')">
     <p v-if="loading">正在读取识别记录…</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <template v-if="review">

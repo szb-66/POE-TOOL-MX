@@ -298,14 +298,14 @@ test('市集翻译位于语言按钮下方，开关保持后台偏好且不展�
 
 test('市集开关等待提交时禁止重复操作，失败保持原偏好并显示原因', async t => {
   const calls = []
-  let finishEnable
+  let finishEnable, emitMarket
   const initial = { helperAvailable: true, state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false }
   const view = mountSettings({
     status: async () => ({ success: true, data: { helperAvailable: true, mode: 'simplified' } }),
     onState: () => () => {}
   }, {
     status: async () => ({ success: true, data: initial }),
-    onState: () => () => {},
+    onState: callback => { emitMarket = callback; return () => {} },
     enable: () => { calls.push('enable'); return new Promise(resolve => { finishEnable = resolve }) }
   })
   t.after(() => view.app.unmount())
@@ -322,6 +322,13 @@ test('市集开关等待提交时禁止重复操作，失败保持原偏好并�
   assert.equal(toggle().props['model-value'], false)
   assert.equal(toggle().props.disabled, false)
   assert.match(view.text(view.root), /市集组件尚未安装/)
+  emitMarket(initial)
+  await Vue.nextTick()
+  assert.match(view.text(view.root), /市集组件尚未安装/)
+  emitMarket({ ...initial, state: 'active', autoEnabled: true, enabled: true })
+  await Vue.nextTick()
+  assert.equal(toggle().props['model-value'], true)
+  assert.doesNotMatch(view.text(view.root), /市集组件尚未安装/)
 })
 })()
 

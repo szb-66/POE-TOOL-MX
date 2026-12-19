@@ -1,8 +1,8 @@
 <template>
-  <el-dialog
+  <el-dialog class="page-form-dialog"
     :model-value="modelValue"
     title="校准本机素材"
-    width="760px"
+    width="min(760px, 94vw)"
     :destroy-on-close="false"
     @update:model-value="emit('update:modelValue', $event)"
   >
