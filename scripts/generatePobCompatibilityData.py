@@ -176,6 +176,10 @@ def generate():
     pob = snapshot['pob']
     for entry in pob['bases']:
         entry['en'] = canonical_base(entry['en'])
+    pob['uniques'] = [
+        entry for entry in pob['uniques']
+        if not entry['en'].strip().startswith(('Item Class:', 'Rarity:'))
+    ]
     for entry in pob['uniques']:
         entry['en'] = entry['en'].strip()
         entry['base'] = canonical_base(entry['base'])

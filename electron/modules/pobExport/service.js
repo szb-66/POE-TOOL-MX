@@ -13,8 +13,8 @@ function required(value, label) {
 }
 
 export class PobExportService {
-  constructor({ session, auth, request = requestPoeCnJson, convert = convertInWorker, server = getServer() }) {
-    Object.assign(this, { session, auth, request, convert, server })
+  constructor({ session, auth, request = requestPoeCnJson, convert = convertInWorker, server = getServer(), analysisRules = null }) {
+    Object.assign(this, { session, auth, request, convert, server, analysisRules })
     this.generation = 0
     auth.subscribe?.(() => { this.generation++ })
   }
@@ -94,7 +94,16 @@ export class PobExportService {
     if (items?.character?.name !== name || items?.character?.league !== league) {
       throw new PobExportError('CHARACTER_MISMATCH', '官网返回的角色与选择不一致，请重新加载')
     }
-    const result = await this.convert({ items, passiveSkills, language: this.server.language })
+    const pobExportPatch = typeof this.analysisRules?.getPobExportPatchSnapshot === 'function'
+      ? this.analysisRules.getPobExportPatchSnapshot()
+      : null
+    const convertInput = {
+      items,
+      passiveSkills,
+      language: this.server.language,
+      ...(pobExportPatch ? { pobExportPatch } : {})
+    }
+    const result = await this.convert(convertInput)
     this.assertCurrent(generation)
     return { ...result, character: { ...character, level: items.character.level }, generatedAt: new Date().toISOString() }
   }

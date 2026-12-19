@@ -300,15 +300,15 @@
     },
     {
       "path": "electron/assets/crafting-data/dataset.json",
-      "sha256": "9dd68609ce01eda4e185823f72904f37221e0359609c5ba0b7ec01d92f32643e"
+      "sha256": "14466d4c1d28239968428ce00d44e1b48a865ae9adf19b9046fe39e1544ebfce"
     },
     {
       "path": "electron/modules/priceCheck/catalog.json",
-      "sha256": "3054dffbcbec4537e0000b118c268eebb0110483e507ce408e4c8f72addc5d0f"
+      "sha256": "15ba590bafe9a35a272026edaaaff02fcdc962d28165f0cbeada58d291f54f68"
     },
     {
       "path": "src/domains/story/skillCatalog.json",
-      "sha256": "870d9723004bd6866daad5bb4b17798a3e2ed1a404a74238fa849ca1a4a48882"
+      "sha256": "f756994a7fa2ec7faf6a27899b6dbf7638422743528663ba7c629b1618e21571"
     },
     {
       "path": "electron/assets/unique-items-raw/3.29/pages/unique-items-fea31768dcaebbae.html.gz",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "90bd8fe296443cb2c557e91f2784dbb38b9ee60ff0183953e74c318548185fbb"
+      "sha256": "445d272cdc1e0ccc694e8a7f9f05e53297ec5968be61747b339f19068fb6be40"
     }
   ],
   "categories": {
@@ -441,9 +441,9 @@
       "unsupported": 0
     },
     "indexableSupports": {
-      "total": 743,
-      "covered": 365,
-      "added": 378,
+      "total": 902,
+      "covered": 444,
+      "added": 458,
       "missing": 0,
       "conflict": 0,
       "unsupported": 0
@@ -513,20 +513,20 @@
       "unsupported": 0
     },
     "skillSources": {
-      "total": 6,
+      "total": 18,
       "covered": 0,
       "added": 0,
       "missing": 0,
       "conflict": 0,
-      "unsupported": 6
+      "unsupported": 18
     },
     "stats": {
-      "total": 61960,
-      "covered": 9840,
-      "added": 42435,
+      "total": 61506,
+      "covered": 9845,
+      "added": 42182,
       "missing": 0,
-      "conflict": 7477,
-      "unsupported": 2208
+      "conflict": 7348,
+      "unsupported": 2131
     },
     "strings": {
       "total": 6,
@@ -553,12 +553,12 @@
       "unsupported": 0
     },
     "tradeStats": {
-      "total": 12438,
+      "total": 10953,
       "covered": 0,
       "added": 0,
       "missing": 0,
       "conflict": 0,
-      "unsupported": 12438
+      "unsupported": 10953
     },
     "transfiguredSkills": {
       "total": 215,
@@ -569,10 +569,10 @@
       "unsupported": 0
     },
     "uniques": {
-      "total": 1444,
+      "total": 1443,
       "covered": 1365,
-      "added": 74,
-      "missing": 5,
+      "added": 78,
+      "missing": 0,
       "conflict": 0,
       "unsupported": 0
     },
@@ -864,7 +864,7 @@
   ],
   "details": {
     "path": "coverage-details.json.gz",
-    "sha256": "b2687f236263ae74ffe2c192b75e76e0b73ef411a3c808f549ad1a037896ad40",
-    "entries": 84881
+    "sha256": "0dd7161b10d29b73931cd0b92b0103c8a656f8690f924be3f60202b90e608a38",
+    "entries": 83112
   }
 }

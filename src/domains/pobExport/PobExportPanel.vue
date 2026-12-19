@@ -25,7 +25,13 @@
         </el-form-item>
       </div>
       <p v-if="state.loaded && !state.characters.length" class="hint">该账号没有可导出的{{ currentServer.label }} PoE 1 角色。</p>
-      <el-alert v-if="state.error" :title="state.error" type="error" :closable="false" show-icon />
+      <el-alert v-if="state.error" :title="state.error" type="error" :closable="false" show-icon>
+        <template v-if="groupedError.blockingIssues.length">
+          <div class="error-section-label">以下项阻断了本次导出（未识别装备/数据）：</div>
+          <ul><li v-for="issue in groupedError.blockingIssues" :key="issue">{{ issue }}</li></ul>
+          <p v-if="groupedError.workaroundHint" class="error-workaround">{{ groupedError.workaroundHint }}</p>
+        </template>
+      </el-alert>
       <div class="export-row">
         <el-button type="primary" :loading="state.busy === 'export'" :disabled="!state.character || Boolean(state.busy) || !canLoad" @click="controller.exportBuild()">导出 PoB</el-button>
         <span v-if="state.busy === 'export'" class="hint">正在获取角色并转换构筑…</span>
@@ -38,8 +44,8 @@
           <span class="hint">生成于 {{ new Date(state.result.generatedAt).toLocaleString('zh-CN') }}</span>
         </div>
       </template>
-      <el-alert v-if="state.warnings.length" class="warnings" :title="state.result ? '导入后需要核对' : '需要核对的数据'" type="warning" :closable="false" show-icon>
-        <ul><li v-for="warning in state.warnings" :key="warning">{{ warning }}</li></ul>
+      <el-alert v-if="visibleWarnings.length" class="warnings" :title="state.result ? '导入后需要核对' : '未翻译词缀提醒（不阻断导出，导入后建议核对）'" type="warning" :closable="false" show-icon>
+        <ul><li v-for="warning in visibleWarnings" :key="warning">{{ warning }}</li></ul>
       </el-alert>
     </el-form>
   </section>
@@ -53,6 +59,7 @@ import { electronApi } from '@/api/electron.js'
 import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import { settingsRoute } from '@/router/settingsNavigation'
 import { newExportState, createExportController } from './exportState.js'
+import { groupPobExportErrors } from './errorGrouping.js'
 
 const props = defineProps({ source: { type: String, required: true }, authenticated: Boolean, accountName: { type: String, default: '' }, preferredLeague: { type: String, default: '' } })
 defineEmits(['diagnose'])
@@ -61,6 +68,12 @@ const controller = createExportController(state, { api: electronApi.pobExport, s
 const canLoad = computed(() => props.source === 'self' ? props.authenticated : Boolean(state.forumId.trim()))
 const leagues = computed(() => [...new Set(state.characters.map(c => c.league))])
 const characters = computed(() => state.characters.filter(c => c.league === state.league))
+const groupedError = computed(() => groupPobExportErrors({
+  warnings: state.warnings,
+  blockingIssues: state.blockingIssues,
+  nonBlockingWarnings: state.nonBlockingWarnings
+}))
+const visibleWarnings = computed(() => state.result ? state.warnings : groupedError.value.nonBlockingWarnings)
 const copying = ref(false)
 watch(() => [props.authenticated, props.accountName], () => controller.invalidate(true), { flush: 'sync' })
 onBeforeUnmount(controller.dispose)
@@ -90,6 +103,8 @@ p, .hint { margin: 0; color: var(--text-secondary); font-size: 13px; line-height
 .el-select { width: 100%; }
 .export-row { margin: 4px 0 18px; }
 .warnings { margin-top: 18px; }
+.error-section-label { margin-top: 6px; font-size: 12px; font-weight: 600; }
+.error-workaround { margin: 6px 0 0; font-size: 12px; line-height: 1.6; opacity: 0.92; }
 ul { margin: 6px 0; padding-left: 18px; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
 @media (max-width: 760px) { .selection-row { grid-template-columns: 1fr; gap: 0; } }
 </style>

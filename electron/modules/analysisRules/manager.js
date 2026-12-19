@@ -9,6 +9,10 @@ import {
   verifyRulesEnvelope
 } from '../../../shared/analysisRulesProtocol.js'
 import { sanitizePythonRulesSnapshot } from '../../../shared/currencyIdentityRules.js'
+import {
+  createEmptyPobExportPatchSnapshot,
+  sanitizePobExportPatchSnapshot
+} from '../../../shared/pobExportPatchRules.js'
 import * as defaultBuiltinEngine from './engineEntry.js'
 import defaultBuiltinMeta from './builtinMeta.json' with { type: 'json' }
 import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
@@ -547,6 +551,22 @@ export class AnalysisRulesManager extends EventEmitter {
       return sanitizePythonRulesSnapshot(this.callOptional('getPythonRulesSnapshot'))
     } catch {
       return sanitizePythonRulesSnapshot(null)
+    }
+  }
+
+  getPobExportPatchSnapshot() {
+    try {
+      const snapshot = sanitizePobExportPatchSnapshot(this.callOptional('getPobExportPatchSnapshot'))
+      const meta = this.getVersionSummary()
+      return {
+        ...snapshot,
+        ruleVersion: `${meta.source}:${meta.releaseId}:${meta.ruleSeq}`
+      }
+    } catch {
+      return {
+        ...createEmptyPobExportPatchSnapshot(),
+        ruleVersion: 'builtin:fallback:0'
+      }
     }
   }
 

@@ -3,29 +3,33 @@ import { pobIdentities } from './compatibility.js'
 
 const categories = ['amulets', 'belts', 'bodyArmours', 'boots', 'flasks', 'gloves', 'helmets', 'jewels', 'quivers', 'rings', 'shields', 'tinctures', 'weapons']
 const slotCategories = { Amulet: ['amulets'], Belt: ['belts'], BodyArmour: ['bodyArmours'], Boots: ['boots'], Gloves: ['gloves'], Helm: ['helmets'], Ring: ['rings'], Ring2: ['rings'], Flask: ['flasks', 'tinctures'], Weapon: ['weapons'], Weapon2: ['weapons'], Offhand: ['weapons', 'shields', 'quivers'], Offhand2: ['weapons', 'shields', 'quivers'] }
-const byBase = new Map()
 Object.assign(slotCategories, {
   Ring3: ['rings'], BrequelGrafts: ['grafts'], BrequelGrafts2: ['grafts'],
   VisceraHead: ['viscera'], VisceraBody: ['viscera'], VisceraArm: ['viscera'], VisceraLeg: ['viscera']
 })
 const canonicalBase = name => name.replace('Maelström Staff', 'Maelstrom Staff')
-for (const category of categories) {
-  for (const base of DATA[category]) {
-    for (const name of new Set([base.zh, base.en])) {
-      if (!byBase.has(name)) byBase.set(name, [])
-      byBase.get(name).push({ ...base, en: canonicalBase(base.en), category: base.itemType === 'Graft' ? 'grafts' : base.itemType === 'Viscera' ? 'viscera' : category })
+export function buildBaseIndex(data = DATA) {
+  const index = new Map()
+  for (const category of categories) {
+    for (const base of data[category] || []) {
+      for (const name of new Set([base.zh, base.en])) {
+        if (!index.has(name)) index.set(name, [])
+        index.get(name).push({ ...base, en: canonicalBase(base.en), category: base.itemType === 'Graft' ? 'grafts' : base.itemType === 'Viscera' ? 'viscera' : category })
+      }
     }
   }
+  return index
 }
+const byBase = buildBaseIndex(DATA)
 const gemNames = new Set(pobIdentities.gemNames)
 export const hasChinese = value => /\p{Script=Han}/u.test(value || '')
 export const modFields = ['enchantMods', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods', 'crucibleMods', 'mutatedMods', 'utilityMods', 'scourgeMods']
 export const itemLabel = item => [item.name, item.baseType].filter(Boolean).join(' ') || '无名称物品'
 export const isEquipment = item => !['MainInventory', 'ExpandedMainInventory', 'Trinket'].includes(item.inventoryId) && !['赏金猎人饰品', 'THIEFS_TRINKET', "Thief's Trinket"].includes(item.baseType)
 
-export function resolveItemIdentity(item, basic) {
+export function resolveItemIdentity(item, basic, baseIndex = byBase) {
   const allowed = item.abyssJewel || !item.inventoryId ? ['jewels'] : slotCategories[item.inventoryId]
-  const bases = (byBase.get(item.baseType) || []).filter(b => !allowed || allowed.includes(b.category))
+  const bases = (baseIndex.get(item.baseType) || []).filter(b => !allowed || allowed.includes(b.category))
   if (!bases.length) return { error: `未识别底材：${itemLabel(item)}` }
   if ([3, 9, 10].includes(item.frameType)) {
     const mutated = basic.mutatedUniqueNameTranslator.parseZh(item.name || '')

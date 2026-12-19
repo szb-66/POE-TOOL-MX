@@ -260,8 +260,27 @@
 
     <el-alert v-if="charError" :title="charError" type="error" :closable="false" show-icon class="mt-12" />
     <el-alert v-if="store.error" :title="store.error" type="error" :closable="false" show-icon class="mt-12">
-      <ul v-if="store.errorDetails?.length" class="error-details-list">
+      <template v-if="groupedStoreError.blockingIssues.length">
+        <div class="error-section-label">以下项阻断了本次导出（未识别装备/数据）：</div>
+        <ul class="error-details-list">
+          <li v-for="detail in groupedStoreError.blockingIssues" :key="detail">{{ detail }}</li>
+        </ul>
+        <p v-if="groupedStoreError.workaroundHint" class="error-workaround">{{ groupedStoreError.workaroundHint }}</p>
+      </template>
+      <ul v-else-if="store.errorDetails?.length && !groupedStoreError.nonBlockingWarnings.length" class="error-details-list">
         <li v-for="detail in store.errorDetails" :key="detail">{{ detail }}</li>
+      </ul>
+    </el-alert>
+    <el-alert
+      v-if="store.error && groupedStoreError.nonBlockingWarnings.length"
+      title="以下词缀未找到中文映射（不阻断导出，导入后建议核对 PoB 计算）"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="mt-12"
+    >
+      <ul class="error-details-list">
+        <li v-for="detail in groupedStoreError.nonBlockingWarnings" :key="detail">{{ detail }}</li>
       </ul>
     </el-alert>
   </section>
@@ -274,6 +293,7 @@ import { electronApi } from '@/api/electron.js'
 import { settingsRoute } from '@/router/settingsNavigation'
 import { currentServer } from '@/utils/serverContext.js'
 import { usePobAdvisorStore } from './advisorStore.js'
+import { groupPobExportErrors } from '../pobExport/errorGrouping.js'
 
 const props = defineProps({
   authenticated: Boolean,
@@ -282,6 +302,11 @@ const props = defineProps({
 })
 
 const store = usePobAdvisorStore()
+const groupedStoreError = computed(() => groupPobExportErrors({
+  warnings: store.errorDetails,
+  blockingIssues: store.blockingErrorDetails,
+  nonBlockingWarnings: store.nonBlockingErrorDetails
+}))
 
 const CLASS_ZH_MAP = {
   Witch: '女巫', Necromancer: '死灵师', Occultist: '秘术家', Elementalist: '元素使',
@@ -650,6 +675,17 @@ onMounted(() => {
 .merge-select { width: 240px; }
 .ref-input { flex: 1; min-width: 240px; }
 .mt-12 { margin-top: 12px; }
+.error-section-label {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.error-workaround {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.92;
+}
 .error-details-list {
   margin: 6px 0 0;
   padding-left: 18px;

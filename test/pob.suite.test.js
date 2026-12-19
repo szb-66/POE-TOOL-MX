@@ -3,10 +3,11 @@ import _m0_assert from 'node:assert/strict'
 import { inflateSync as _m0_inflateSync } from 'node:zlib'
 import { load as _m0_load } from 'cheerio'
 import { convertBuild as _m0_convertBuild } from '../electron/modules/pobExport/converter.js'
-import { convertInWorker as _m0_convertInWorker } from '../electron/modules/pobExport/workerClient.js'
+import { convertInWorker as _m0_convertInWorker, getWorkerRuntimeMeta as _m0_getWorkerRuntimeMeta } from '../electron/modules/pobExport/workerClient.js'
 import { PobExportService as _m0_PobExportService } from '../electron/modules/pobExport/service.js'
 import { requestPoeCnJson as _m0_requestPoeCnJson } from '../electron/modules/chaosRecipe/http.js'
 import { buildFixture as _m0_buildFixture } from './fixtures/pobExport.js'
+import { groupPobExportErrors as _m0_groupPobExportErrors } from '../src/domains/pobExport/errorGrouping.js'
 import _m1_test from 'node:test'
 import _m1_assert from 'node:assert/strict'
 import { readFileSync as _m1_readFileSync } from 'node:fs'
@@ -63,9 +64,11 @@ await (async () => {
   const load = _m0_load
   const convertBuild = _m0_convertBuild
   const convertInWorker = _m0_convertInWorker
+  const getWorkerRuntimeMeta = _m0_getWorkerRuntimeMeta
   const PobExportService = _m0_PobExportService
   const requestPoeCnJson = _m0_requestPoeCnJson
   const buildFixture = _m0_buildFixture
+  const groupPobExportErrors = _m0_groupPobExportErrors
 const decode = code => inflateSync(Buffer.from(code.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString('utf8')
 
 test('英文 API 保留原文且不产生假翻译警告，之后国服转换仍正常', () => {
@@ -240,6 +243,177 @@ test('共享 HTTP 请求支持表单 POST 并保留 GET 默认行为', async () 
   assert.equal(requests[0].method, 'GET')
   assert.equal(requests[1].body, 'realm=pc')
 })
+
+test('3.30 新传奇（贪婪之暗/血肉帷幕/万古之剑/叛教者之祸）与工单 5 条词缀全量无警告转换', () => {
+  const f = buildFixture()
+  f.items.items.push(
+    {
+      id: 'covetous-dark',
+      frameType: 3,
+      name: '贪婪之暗',
+      baseType: '刺眼钩',
+      typeLine: '刺眼钩',
+      ilvl: 85,
+      inventoryId: 'Weapon2',
+      explicitMods: [
+        '你施加的[Blind|致盲]为永久效果',
+        '[Blind|致盲]一个未被致盲的稀有或传奇敌人时，获得一个随机神龛增益，持续 15 秒',
+        '赋予 30 级 [HeraldOfTheBreach::30|虫群之捷]',
+        '受到稀有深渊珠宝影响时，你受到的元素异常状态的持续时间缩短 53%',
+        '副手装备魔法武器时，击中伤害为幸运'
+      ]
+    },
+    {
+      id: 'veil-of-flesh',
+      frameType: 3,
+      name: '血肉帷幕',
+      baseType: '无情之面',
+      typeLine: '无情之面',
+      ilvl: 84,
+      inventoryId: 'Helm',
+      explicitMods: [
+        '获得等同于所消耗生命的苦血',
+        '苦血上限等同于你的生命上限'
+      ]
+    },
+    {
+      id: 'sword-of-ages',
+      frameType: 3,
+      name: '万古之剑',
+      baseType: '精致之刃',
+      typeLine: '精致之刃',
+      ilvl: 85,
+      inventoryId: 'Offhand2',
+      explicitMods: [
+        '使用位移攻击时触发 20 级时空幻影',
+        '赋予 20 级 时空幻影'
+      ]
+    },
+    {
+      id: 'bane-apostate',
+      frameType: 3,
+      name: '叛教者之祸',
+      baseType: '审判长杖',
+      typeLine: '审判长杖',
+      ilvl: 85,
+      inventoryId: 'Offhand',
+      explicitMods: [
+        '赋予 20 级 猎巫人之柴堆'
+      ]
+    }
+  )
+  f.passiveSkills.items[0].explicitMods = [
+    '用 123620 枚金币纪念 卡斯皮罗 范围内的天赋被 永恒帝国 抑制',
+    '赞美 4820 名被 神主阿瓦留斯 转化的新信徒 范围内的天赋被 圣堂武僧 抑制',
+    '以 夏巴夸亚 的名义用 1234 名祭品之血浸染 范围内的天赋被 瓦尔 抑制',
+    '获得 拉凯尔塔 麾下 12345 名武士的领导权 范围内的天赋被 卡鲁 抑制',
+    '在 迪虚瑞特 的阿卡拉中指派 1234 名德卡拉的服务 范围内的天赋被 马拉克斯 抑制',
+    '赋予 20 级 [Determination::20|坚定]',
+    '致盲的持续时间缩短 25%'
+  ]
+  const result = convertBuild(f)
+  assert.deepEqual(result.warnings, [])
+  const xmlText = decode(result.code)
+  assert.match(xmlText, /The Covetous Dark\nEye Gouger/)
+  assert.match(xmlText, /Blind you inflict is permanent/)
+  assert.match(xmlText, /Gain a random Shrine Buff for 15 seconds when you Blind a non-Blinded Rare or Unique Enemy/)
+  assert.match(xmlText, /Grants Level 30 Herald of the Hive Skill/)
+  assert.match(xmlText, /53% reduced Duration of Elemental Ailments on You while affected by a Rare Abyss Jewel/)
+  assert.match(xmlText, /Damage with Hits is Lucky while your Offhand is Magic/)
+  assert.match(xmlText, /Veil of Flesh\nCallous Mask/)
+  assert.match(xmlText, /Gain Bitterblood equal to Life spent/)
+  assert.match(xmlText, /Maximum Bitterblood is equal to your Maximum Life/)
+  assert.match(xmlText, /The Sword of Ages\nExquisite Blade/)
+  assert.match(xmlText, /Trigger level 20 Temporal Mirage on using a Movement Attack/)
+  assert.match(xmlText, /Bane of the Apostate\nJudgement Staff/)
+  assert.match(xmlText, /Grants Level 20 Witchhunter&apos;s Pyre/)
+  assert.match(xmlText, /Commissioned 123620 coins to commemorate Caspiro\nPassives in radius are Conquered by the Eternal Empire/)
+  assert.match(xmlText, /Carved to glorify 4820 new faithful converted by High Templar Avarius\nPassives in radius are Conquered by the Templars/)
+  assert.match(xmlText, /Bathed in the blood of 1234 sacrificed in the name of Xibaqua\nPassives in radius are Conquered by the Vaal/)
+  assert.match(xmlText, /Commanded leadership over 12345 warriors under Rakiata\nPassives in radius are Conquered by the Karui/)
+  assert.match(xmlText, /Denoted service of 1234 dekhara in the akhara of Deshret\nPassives in radius are Conquered by the Maraketh/)
+  assert.match(xmlText, /Grants Level 20 Determination Skill/)
+  assert.match(xmlText, /25% reduced Blind duration/)
+})
+
+test('导出失败分离阻断项与未翻译词缀警告，前端分组工具输出新传奇绕过提示', () => {
+  const f = buildFixture()
+  f.items.items.push({
+    id: 'unknown-unique',
+    frameType: 3,
+    name: '不存在的赛季新传奇',
+    baseType: '刺眼钩',
+    typeLine: '刺眼钩',
+    ilvl: 85,
+    inventoryId: 'Weapon2',
+    explicitMods: ['完全未知的测试词缀文案']
+  })
+  let caught = null
+  try {
+    convertBuild(f)
+  } catch (err) {
+    caught = err
+  }
+  assert.ok(caught)
+  assert.equal(caught.code, 'CONVERSION_FAILED')
+  assert.ok(caught.details.blockingIssues.some(x => x.includes('未识别传奇身份') && x.includes('不存在的赛季新传奇')))
+  assert.ok(caught.details.nonBlockingWarnings.some(x => x.includes('完全未知的测试词缀文案')))
+  const grouped = groupPobExportErrors(caught.details)
+  assert.equal(grouped.hasUnrecognizedEquipment, true)
+  assert.match(grouped.workaroundHint, /放入背包/)
+  assert.equal(grouped.blockingIssues.length, 1)
+  assert.equal(grouped.nonBlockingWarnings.length, 1)
+})
+
+test('Worker 复用与补丁指纹缓存：相同补丁不重复构建，热更补丁即刻生效且不修改本地静态词库', async () => {
+  const f = buildFixture()
+  f.items.items.push({
+    id: 'hotfix-unique',
+    frameType: 3,
+    name: '虚构热更奇爪',
+    baseType: '刺眼钩',
+    typeLine: '刺眼钩',
+    ilvl: 85,
+    inventoryId: 'Weapon2',
+    explicitMods: ['虚构热更专属词缀使最大生命提高 42%', '虚构热更别名词缀 18%']
+  })
+  const patch = {
+    schemaVersion: 1,
+    ruleVersion: 'cloud:test-hotfix:1',
+    addOrReplaceData: {
+      weapons: [
+        {
+          zh: '刺眼钩',
+          en: 'Eye Gouger',
+          uniques: [{ zh: '虚构热更奇爪', en: 'Fictional Hotfix Claw' }]
+        }
+      ]
+    },
+    stats: [
+      { zh: '虚构热更专属词缀使最大生命提高 {0}%', en: '{0}% increased maximum Life' }
+    ],
+    textReplacements: [
+      { from: '虚构热更别名词缀', to: '虚构热更专属词缀使最大生命提高' }
+    ]
+  }
+  // 无补丁时被拦截
+  await assert.rejects(() => convertInWorker(f), err => err.code === 'CONVERSION_FAILED' && err.details.warnings.some(w => w.includes('虚构热更奇爪')))
+  // 带云端补丁时成功导出
+  const res1 = await convertInWorker({ ...f, pobExportPatch: patch })
+  assert.deepEqual(res1.warnings, [])
+  const xml1 = decode(res1.code)
+  assert.match(xml1, /Fictional Hotfix Claw\nEye Gouger/)
+  assert.match(xml1, /42% increased maximum Life/)
+  assert.match(xml1, /18% increased maximum Life/)
+  const metaAfter1 = await getWorkerRuntimeMeta()
+  // 相同补丁指纹二次转换零重建
+  const res2 = await convertInWorker({ ...f, pobExportPatch: { ...patch, ruleVersion: 'cloud:test-hotfix:2' } })
+  assert.deepEqual(res2.warnings, [])
+  const metaAfter2 = await getWorkerRuntimeMeta()
+  assert.equal(metaAfter2.buildCount, metaAfter1.buildCount)
+  // 切回无补丁时恢复基线，不污染本地静态词库
+  await assert.rejects(() => convertInWorker(f), err => err.code === 'CONVERSION_FAILED')
+})
 })()
 
 // === Merged from pobExportCoverage.test.js ===
@@ -362,6 +536,8 @@ test('全部国服角色物品目录都有映射或具体的上游限制与排�
   assert.deepEqual(entries.filter(x => ['missing', 'conflict'].includes(x.status)), [])
   assert.deepEqual(entries.filter(x => x.status === 'unsupported').map(x => x.zh), ['赏金猎人饰品', '血肉嫁接'])
   assert.equal(report.categories.grafts.covered, 16)
+  assert.equal(report.categories.uniques.missing, 0)
+  assert.deepEqual(details.filter(x => x.category === 'uniques' && x.en.startsWith('Item Class:')), [])
   for (const [category, counts] of Object.entries(report.categories)) {
     assert.equal(counts.total, counts.covered + counts.added + counts.missing + counts.conflict + counts.unsupported, category)
   }

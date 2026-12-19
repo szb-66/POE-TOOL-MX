@@ -179,6 +179,26 @@
       "zh": "司炉的索伏之嫁接",
       "en": "Stoking Xophgraft",
       "source": "https://poedb.tw/cn/Stoking_Xophgraft"
+    },
+    {
+      "zh": "贪婪之暗",
+      "en": "The Covetous Dark",
+      "source": "https://poedb.tw/cn/The_Covetous_Dark；market-localization/catalog.json 贪婪之暗 刺眼钩；PoB 2.68.1 Data/Uniques/claw.lua"
+    },
+    {
+      "zh": "血肉帷幕",
+      "en": "Veil of Flesh",
+      "source": "https://poedb.tw/cn/Veil_of_Flesh；market-localization/catalog.json 血肉帷幕 无情之面；PoB 2.68.1 Data/Uniques/helmet.lua"
+    },
+    {
+      "zh": "万古之剑",
+      "en": "The Sword of Ages",
+      "source": "https://poedb.tw/cn/The_Sword_of_Ages；market-localization/catalog.json 万古之剑 精致之刃；PoB 2.68.1 Data/Uniques/sword.lua"
+    },
+    {
+      "zh": "叛教者之祸",
+      "en": "Bane of the Apostate",
+      "source": "https://poedb.tw/cn/Bane_of_the_Apostate；market-localization/catalog.json 叛教者之祸 审判长杖；PoB 2.68.1 Data/Uniques/staff.lua"
     }
   ],
   "properties": [
@@ -217,6 +237,62 @@
     {
       "zh": "赞美 {0} 名被 神主多米纳斯 转化的新信徒 范围内的天赋被 圣堂武僧 抑制",
       "en": "Carved to glorify {0} new faithful converted by High Templar Dominus\nPassives in radius are Conquered by the Templars"
+    },
+    {
+      "zh": "你施加的致盲为永久效果",
+      "en": "Blind you inflict is permanent"
+    },
+    {
+      "zh": "致盲一个未被致盲的稀有或传奇敌人时，获得一个随机神龛增益，持续 {0} 秒",
+      "en": "Gain a random Shrine Buff for {0} seconds when you Blind a non-Blinded Rare or Unique Enemy"
+    },
+    {
+      "zh": "副手装备魔法武器时，击中伤害为幸运",
+      "en": "Damage with Hits is Lucky while your Offhand is Magic"
+    },
+    {
+      "zh": "近战暴击时触发 {0} 级月陨",
+      "en": "Trigger Level {0} Moonfall on Melee Critical Strike"
+    },
+    {
+      "zh": "获得等同于所消耗生命的苦血",
+      "en": "Gain Bitterblood equal to Life spent"
+    },
+    {
+      "zh": "苦血上限等同于你的生命上限",
+      "en": "Maximum Bitterblood is equal to your Maximum Life"
+    },
+    {
+      "zh": "使用位移攻击时触发 {0} 级时空幻影",
+      "en": "Trigger level {0} Temporal Mirage on using a Movement Attack"
+    },
+    {
+      "zh": "赋予 {0} 级时空幻影技能",
+      "en": "Grants Level {0} Temporal Mirage Skill"
+    },
+    {
+      "zh": "赋予 {0} 级 时空幻影",
+      "en": "Grants Level {0} Temporal Mirage Skill"
+    },
+    {
+      "zh": "赋予 {0} 级猎巫人之柴堆技能",
+      "en": "Grants Level {0} Witchhunter's Pyre"
+    },
+    {
+      "zh": "赋予 {0} 级 猎巫人之柴堆",
+      "en": "Grants Level {0} Witchhunter's Pyre"
+    },
+    {
+      "zh": "赋予 {0} 级 虫群之捷",
+      "en": "Grants Level {0} Herald of the Hive Skill"
+    },
+    {
+      "zh": "受到稀有深渊珠宝影响时，你受到的元素异常状态的持续时间缩短 {0}%",
+      "en": "{0}% reduced Duration of Elemental Ailments on You while affected by a Rare Abyss Jewel"
+    },
+    {
+      "zh": "用 {0} 枚金币纪念 卡斯皮罗 范围内的天赋被 永恒帝国 抑制",
+      "en": "Commissioned {0} coins to commemorate Caspiro\nPassives in radius are Conquered by the Eternal Empire"
     }
   ],
   "extraUniques": [

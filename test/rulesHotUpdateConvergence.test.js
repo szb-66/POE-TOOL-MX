@@ -23,6 +23,10 @@ import { AnalysisRulesManager } from '../electron/modules/analysisRules/manager.
 import { handlePipeParseRequest } from '../electron/modules/python/parsePipe.js'
 import { FaustusManager } from '../electron/modules/faustus/manager.js'
 import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
+import { PobExportService } from '../electron/modules/pobExport/service.js'
+import { convertInWorker, getWorkerRuntimeMeta } from '../electron/modules/pobExport/workerClient.js'
+import { buildFixture as buildPobFixture } from './fixtures/pobExport.js'
+import { inflateSync } from 'node:zlib'
 import { getServer } from '../shared/serverMode.js'
 import { bundleAnalysisEngine } from '../scripts/rules/packAndSign.js'
 
@@ -146,7 +150,8 @@ function wrapLegacyV230Code(baseBundleCode) {
     stripItemNameDecorations: true,
     evaluateCurrencyIdentity: true,
     evaluateEssenceIdentity: true,
-    getPythonRulesSnapshot: true
+    getPythonRulesSnapshot: true,
+    getPobExportPatchSnapshot: true
   };
   for (var i = 0; i < keys.length; i += 1) {
     if (!optional[keys[i]]) legacy[keys[i]] = baseEngine[keys[i]];
@@ -283,6 +288,11 @@ test('双向兼容性：新规则包保持 ENGINE_API_VERSION=1 及 28 个必需
     const pyRules = manager.getPythonRulesSnapshot()
     assert.equal(pyRules.schemaVersion, 1)
     assert.equal(pyRules.decoration.stripPrivateUseArea, true)
+
+    const pobPatch = manager.getPobExportPatchSnapshot()
+    assert.equal(pobPatch.schemaVersion, 1)
+    assert.deepEqual(pobPatch.addOrReplaceData, {})
+    assert.deepEqual(pobPatch.stats, [])
 
     // 仍维持 cloud 状态，未触发熔断
     assert.equal(manager.getStatus().source, 'cloud')
@@ -644,6 +654,125 @@ print(json.dumps({
     assert.equal(bagPyResult.intl_hotfix_orb.unresolvedLocalizedName, undefined)
 
     locRuntime.dispose()
+  } finally {
+    fs.rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('云端 analysisRules 下发 PoB 导出增量补丁：PobExportService 无需修改本地静态词库即可识别新传奇与新词缀并命中 Worker 缓存', async () => {
+  const baseCode = await getBundleCode()
+  const hotCode = `${baseCode}
+;(function () {
+  var baseEngine = globalThis.__ANALYSIS_ENGINE__;
+  globalThis.__ANALYSIS_ENGINE__ = Object.assign({}, baseEngine, {
+    getPobExportPatchSnapshot: function () {
+      return {
+        schemaVersion: 1,
+        addOrReplaceData: {
+          weapons: [
+            {
+              zh: '刺眼钩',
+              en: 'Eye Gouger',
+              uniques: [
+                { zh: '云端热更虚构传奇爪', en: 'Cloud Hotfix Fictional Claw' }
+              ]
+            }
+          ]
+        },
+        stats: [
+          { zh: '云端热更虚构词缀使最大能量护盾提高 {0}%', en: '{0}% increased maximum Energy Shield' }
+        ],
+        textReplacements: [
+          { from: '云端热更简写护盾', to: '云端热更虚构词缀使最大能量护盾提高' }
+        ]
+      };
+    }
+  });
+})();`
+
+  const userDataDir = createTempDir()
+  try {
+    const { privateKey, publicKey } = createKeyPair()
+    const release = buildSignedRulesRelease(
+      {
+        code: hotCode,
+        catalogPatches: {
+          cn: createEmptyServerCatalogPatch(),
+          international: createEmptyServerCatalogPatch()
+        },
+        releaseId: '20261219-pob-hotfix-test',
+        ruleSeq: 2026121901,
+        minAppVersion: '2.2.0',
+        gameVersion: '3.30.0',
+        notes: '单测：云端热更 PoB 导出新传奇与词缀'
+      },
+      privateKey
+    )
+    const baseUrl = 'https://rules.pob-hotfix.test'
+    const manager = new AnalysisRulesManager({
+      userDataDir,
+      appVersion: '2.6.2',
+      baseUrl,
+      publicKeyPem: publicKey,
+      fetchImpl: createReleaseFetch(baseUrl, release),
+      builtinMeta: { engineApiVersion: 1, releaseId: 'builtin-2.6.2', ruleSeq: 1, gameVersion: '3.30.0' }
+    })
+    manager.init()
+
+    const fixture = buildPobFixture()
+    fixture.items.items.push({
+      id: 'cloud-hotfix-claw',
+      frameType: 3,
+      name: '云端热更虚构传奇爪',
+      baseType: '刺眼钩',
+      typeLine: '刺眼钩',
+      ilvl: 86,
+      inventoryId: 'Weapon2',
+      explicitMods: [
+        '云端热更虚构词缀使最大能量护盾提高 33%',
+        '云端热更简写护盾 12%'
+      ]
+    })
+
+    const request = async (_session, url) => {
+      if (url.endsWith('get-characters')) return [{ name: '测试角色', league: '测试赛季', level: 90, class: 'Occultist', realm: 'pc' }]
+      if (url.endsWith('get-items')) return fixture.items
+      if (url.endsWith('get-passive-skills')) return fixture.passiveSkills
+      throw new Error(`unexpected url: ${url}`)
+    }
+    const auth = { getStatus: () => ({ authenticated: true, accountName: 'fixture-self' }), subscribe: () => () => {} }
+    const service = new PobExportService({
+      auth,
+      session: {},
+      request,
+      convert: convertInWorker,
+      server: getServer('cn'),
+      analysisRules: manager
+    })
+
+    // 未更新云端规则前，内置空补丁无法识别该虚构新传奇，导出被阻断
+    await assert.rejects(
+      () => service.exportBuild({ source: 'self', character: '测试角色', league: '测试赛季' }),
+      err => err.code === 'CONVERSION_FAILED' && err.details.warnings.some(w => w.includes('云端热更虚构传奇爪'))
+    )
+
+    // 热更云端规则后，不修改本地 compatibility.json 即可成功导出
+    const status = await manager.checkForUpdates({ manual: true })
+    assert.equal(status.source, 'cloud')
+    assert.equal(status.status, 'updated')
+
+    const exported1 = await service.exportBuild({ source: 'self', character: '测试角色', league: '测试赛季' })
+    assert.deepEqual(exported1.warnings, [])
+    const xml1 = inflateSync(Buffer.from(exported1.code.replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString('utf8')
+    assert.match(xml1, /Cloud Hotfix Fictional Claw\nEye Gouger/)
+    assert.match(xml1, /33% increased maximum Energy Shield/)
+    assert.match(xml1, /12% increased maximum Energy Shield/)
+
+    const meta1 = await getWorkerRuntimeMeta()
+    const exported2 = await service.exportBuild({ source: 'self', character: '测试角色', league: '测试赛季' })
+    assert.deepEqual(exported2.warnings, [])
+    const meta2 = await getWorkerRuntimeMeta()
+    assert.equal(meta2.buildCount, meta1.buildCount)
   } finally {
     fs.rmSync(userDataDir, { recursive: true, force: true })
   }

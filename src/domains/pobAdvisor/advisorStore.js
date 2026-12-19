@@ -134,6 +134,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     progressStartedAt: 0,
     error: '',
     errorDetails: [],
+    blockingErrorDetails: [],
+    nonBlockingErrorDetails: [],
     report: null,
     selectedItems: [],
     bundleLoading: false,
@@ -244,6 +246,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.analyzing = true
       this.error = ''
       this.errorDetails = []
+      this.blockingErrorDetails = []
+      this.nonBlockingErrorDetails = []
       this.tradeError = ''
       this.bundleResult = null
       this.bundleError = ''
@@ -276,6 +280,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '构筑分析失败'
             this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
+            this.blockingErrorDetails = Array.isArray(res?.error?.details?.blockingIssues) ? res.error.details.blockingIssues : []
+            this.nonBlockingErrorDetails = Array.isArray(res?.error?.details?.nonBlockingWarnings) ? res.error.details.nonBlockingWarnings : []
           }
           return false
         }
@@ -306,6 +312,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.recalculating = true
       this.error = ''
       this.errorDetails = []
+      this.blockingErrorDetails = []
+      this.nonBlockingErrorDetails = []
       this.bundleResult = null
       this.selectedItems = []
       this.activeLevelUpOptionId = ''
@@ -319,6 +327,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           if (res?.error?.code !== 'CANCELLED') {
             this.error = res?.error?.message || '重算失败'
             this.errorDetails = Array.isArray(res?.error?.details?.warnings) ? res.error.details.warnings : []
+            this.blockingErrorDetails = Array.isArray(res?.error?.details?.blockingIssues) ? res.error.details.blockingIssues : []
+            this.nonBlockingErrorDetails = Array.isArray(res?.error?.details?.nonBlockingWarnings) ? res.error.details.nonBlockingWarnings : []
           }
           return false
         }

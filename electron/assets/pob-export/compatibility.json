@@ -300,15 +300,15 @@
     },
     {
       "path": "electron/assets/crafting-data/dataset.json",
-      "sha256": "9dd68609ce01eda4e185823f72904f37221e0359609c5ba0b7ec01d92f32643e"
+      "sha256": "14466d4c1d28239968428ce00d44e1b48a865ae9adf19b9046fe39e1544ebfce"
     },
     {
       "path": "electron/modules/priceCheck/catalog.json",
-      "sha256": "3054dffbcbec4537e0000b118c268eebb0110483e507ce408e4c8f72addc5d0f"
+      "sha256": "15ba590bafe9a35a272026edaaaff02fcdc962d28165f0cbeada58d291f54f68"
     },
     {
       "path": "src/domains/story/skillCatalog.json",
-      "sha256": "870d9723004bd6866daad5bb4b17798a3e2ed1a404a74238fa849ca1a4a48882"
+      "sha256": "f756994a7fa2ec7faf6a27899b6dbf7638422743528663ba7c629b1618e21571"
     },
     {
       "path": "electron/assets/unique-items-raw/3.29/pages/unique-items-fea31768dcaebbae.html.gz",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "90bd8fe296443cb2c557e91f2784dbb38b9ee60ff0183953e74c318548185fbb"
+      "sha256": "445d272cdc1e0ccc694e8a7f9f05e53297ec5968be61747b339f19068fb6be40"
     }
   ],
   "data": {
@@ -910,6 +910,28 @@
           {
             "zh": "不眨之眼",
             "en": "The Unblinking Eye"
+          }
+        ]
+      },
+      {
+        "zh": "无情之面",
+        "en": "Callous Mask",
+        "uniques": [
+          {
+            "zh": "怨恨之眼",
+            "en": "Eye of Malice"
+          },
+          {
+            "zh": "风暴拘束",
+            "en": "The Tempest's Binding"
+          },
+          {
+            "zh": "风雪释放",
+            "en": "The Tempest's Liberation"
+          },
+          {
+            "zh": "血肉帷幕",
+            "en": "Veil of Flesh"
           }
         ]
       },
@@ -2111,6 +2133,54 @@
         ]
       },
       {
+        "zh": "精致之刃",
+        "en": "Exquisite Blade",
+        "uniques": [
+          {
+            "zh": "裁肉者",
+            "en": "Fleshrender"
+          },
+          {
+            "zh": "破天者",
+            "en": "Skysunder"
+          },
+          {
+            "zh": "万古之剑",
+            "en": "The Sword of Ages"
+          }
+        ]
+      },
+      {
+        "zh": "审判长杖",
+        "en": "Judgement Staff",
+        "uniques": [
+          {
+            "zh": "阿兹里的统治",
+            "en": "Atziri's Rule"
+          },
+          {
+            "zh": "霸权时代",
+            "en": "Hegemony's Era"
+          },
+          {
+            "zh": "誓约",
+            "en": "Pledge of Hands"
+          },
+          {
+            "zh": "灰色尖椎",
+            "en": "The Grey Spire"
+          },
+          {
+            "zh": "玫瑰遗产",
+            "en": "Legacy of the Rose"
+          },
+          {
+            "zh": "叛教者之祸",
+            "en": "Bane of the Apostate"
+          }
+        ]
+      },
+      {
         "zh": "帝国长杖",
         "en": "Imperial Staff",
         "uniques": [
@@ -2183,6 +2253,20 @@
           {
             "zh": "碎潮者",
             "en": "Tidebreaker"
+          }
+        ]
+      },
+      {
+        "zh": "刺眼钩",
+        "en": "Eye Gouger",
+        "uniques": [
+          {
+            "zh": "精华收割器",
+            "en": "Essentia Sanguis"
+          },
+          {
+            "zh": "贪婪之暗",
+            "en": "The Covetous Dark"
           }
         ]
       },
@@ -2423,6 +2507,10 @@
         "en": "Added Chaos Damage Support"
       },
       {
+        "zh": "附加混沌伤害（辅）",
+        "en": "Added Chaos Damage Support"
+      },
+      {
         "zh": "附加冰霜伤害",
         "en": "Added Cold Damage Support"
       },
@@ -2432,6 +2520,10 @@
       },
       {
         "zh": "附加火焰伤害",
+        "en": "Added Fire Damage Support"
+      },
+      {
+        "zh": "附加火焰伤害（辅）",
         "en": "Added Fire Damage Support"
       },
       {
@@ -2447,7 +2539,15 @@
         "en": "Additional Accuracy Support"
       },
       {
+        "zh": "额外命中（辅）",
+        "en": "Additional Accuracy Support"
+      },
+      {
         "zh": "陷阱冷却",
+        "en": "Advanced Traps Support"
+      },
+      {
+        "zh": "陷阱冷却（辅）",
         "en": "Advanced Traps Support"
       },
       {
@@ -2475,6 +2575,10 @@
         "en": "Arcane Surge Support"
       },
       {
+        "zh": "秘术增强（辅）",
+        "en": "Arcane Surge Support"
+      },
+      {
         "zh": "大法师",
         "en": "Archmage Support"
       },
@@ -2495,6 +2599,10 @@
         "en": "Awakened Arrow Nova Support"
       },
       {
+        "zh": "蛊咒（强辅）",
+        "en": "Awakened Hextouch Support"
+      },
+      {
         "zh": "弩炮图腾",
         "en": "Ballista Totem Support"
       },
@@ -2508,6 +2616,10 @@
       },
       {
         "zh": "诅咒光环",
+        "en": "Blasphemy Support"
+      },
+      {
+        "zh": "诅咒光环（辅）",
         "en": "Blasphemy Support"
       },
       {
@@ -2527,6 +2639,14 @@
         "en": "Blind Support"
       },
       {
+        "zh": "致盲（辅）",
+        "en": "Blind Support"
+      },
+      {
+        "zh": "减少格挡几率（辅）",
+        "en": "Block Chance Reduction Support"
+      },
+      {
         "zh": "嗜血",
         "en": "Bloodlust Support"
       },
@@ -2543,11 +2663,23 @@
         "en": "Brutality Support"
       },
       {
+        "zh": "残暴（辅）",
+        "en": "Brutality Support"
+      },
+      {
         "zh": "增加燃烧伤害",
         "en": "Burning Damage Support"
       },
       {
+        "zh": "增加燃烧伤害（辅）",
+        "en": "Burning Damage Support"
+      },
+      {
         "zh": "暴击时施放",
+        "en": "Cast On Critical Strike Support"
+      },
+      {
+        "zh": "暴击时施放（辅）",
         "en": "Cast On Critical Strike Support"
       },
       {
@@ -2567,11 +2699,23 @@
         "en": "Cast on Melee Kill Support"
       },
       {
+        "zh": "近战击败时施放（辅）",
+        "en": "Cast on Melee Kill Support"
+      },
+      {
         "zh": "受伤时施放",
         "en": "Cast when Damage Taken Support"
       },
       {
+        "zh": "受伤时施放（辅）",
+        "en": "Cast when Damage Taken Support"
+      },
+      {
         "zh": "晕眩时施放",
+        "en": "Cast when Stunned Support"
+      },
+      {
+        "zh": "晕眩时施放（辅）",
         "en": "Cast when Stunned Support"
       },
       {
@@ -2591,7 +2735,15 @@
         "en": "Chain Support"
       },
       {
+        "zh": "连锁（辅）",
+        "en": "Chain Support"
+      },
+      {
         "zh": "几率流血",
+        "en": "Chance to Bleed Support"
+      },
+      {
+        "zh": "几率流血（辅）",
         "en": "Chance to Bleed Support"
       },
       {
@@ -2603,7 +2755,15 @@
         "en": "Chance to Flee Support"
       },
       {
+        "zh": "几率逃跑（辅）",
+        "en": "Chance to Flee Support"
+      },
+      {
         "zh": "低阶毒化",
+        "en": "Chance to Poison Support"
+      },
+      {
+        "zh": "低阶毒化（辅）",
         "en": "Chance to Poison Support"
       },
       {
@@ -2623,7 +2783,15 @@
         "en": "Cluster Traps Support"
       },
       {
+        "zh": "散弹陷阱（辅）",
+        "en": "Cluster Traps Support"
+      },
+      {
         "zh": "冰霜穿透",
+        "en": "Cold Penetration Support"
+      },
+      {
+        "zh": "冰霜穿透（辅）",
         "en": "Cold Penetration Support"
       },
       {
@@ -2631,7 +2799,15 @@
         "en": "Cold to Fire Support"
       },
       {
+        "zh": "寒冰转烈焰（辅）",
+        "en": "Cold to Fire Support"
+      },
+      {
         "zh": "几率点燃",
+        "en": "Combustion Support"
+      },
+      {
+        "zh": "几率点燃（辅）",
         "en": "Combustion Support"
       },
       {
@@ -2651,11 +2827,19 @@
         "en": "Controlled Destruction Support"
       },
       {
+        "zh": "精准破坏（辅）",
+        "en": "Controlled Destruction Support"
+      },
+      {
         "zh": "腐化战吼",
         "en": "Corrupting Cry Support"
       },
       {
         "zh": "毒化",
+        "en": "Critical Strike Affliction Support"
+      },
+      {
+        "zh": "毒化（辅）",
         "en": "Critical Strike Affliction Support"
       },
       {
@@ -2683,7 +2867,15 @@
         "en": "Culling Strike Support"
       },
       {
+        "zh": "终结（辅）",
+        "en": "Culling Strike Support"
+      },
+      {
         "zh": "诅咒之地",
+        "en": "Cursed Ground Support"
+      },
+      {
+        "zh": "诅咒之地（辅）",
         "en": "Cursed Ground Support"
       },
       {
@@ -2695,7 +2887,15 @@
         "en": "Deadly Ailments Support"
       },
       {
+        "zh": "致命异常状态（辅）",
+        "en": "Deadly Ailments Support"
+      },
+      {
         "zh": "腐蚀",
+        "en": "Decay Support"
+      },
+      {
+        "zh": "腐蚀（辅）",
         "en": "Decay Support"
       },
       {
@@ -2715,6 +2915,10 @@
         "en": "Efficacy Support"
       },
       {
+        "zh": "效能（辅）",
+        "en": "Efficacy Support"
+      },
+      {
         "zh": "元素大军",
         "en": "Elemental Army Support"
       },
@@ -2723,7 +2927,15 @@
         "en": "Elemental Damage with Attacks Support"
       },
       {
+        "zh": "武器元素伤害（辅）",
+        "en": "Elemental Damage with Attacks Support"
+      },
+      {
         "zh": "元素集中",
+        "en": "Elemental Focus Support"
+      },
+      {
+        "zh": "元素集中（辅）",
         "en": "Elemental Focus Support"
       },
       {
@@ -2735,7 +2947,19 @@
         "en": "Elemental Proliferation Support"
       },
       {
+        "zh": "元素扩散（辅）",
+        "en": "Elemental Proliferation Support"
+      },
+      {
+        "zh": "赋予（辅）",
+        "en": "Empower Support"
+      },
+      {
         "zh": "近战击晕获得耐力球",
+        "en": "Endurance Charge on Melee Stun Support"
+      },
+      {
+        "zh": "近战击晕获得耐力球（辅）",
         "en": "Endurance Charge on Melee Stun Support"
       },
       {
@@ -2743,11 +2967,23 @@
         "en": "Energy Leech Support"
       },
       {
+        "zh": "增幅（辅）",
+        "en": "Enhance Support"
+      },
+      {
+        "zh": "启蒙（辅）",
+        "en": "Enlighten Support"
+      },
+      {
         "zh": "恒祝",
         "en": "Eternal Blessing Support"
       },
       {
         "zh": "神圣驱逐",
+        "en": "Excommunicate Support"
+      },
+      {
+        "zh": "神圣驱逐（辅）",
         "en": "Excommunicate Support"
       },
       {
@@ -2791,6 +3027,10 @@
         "en": "Fire Penetration Support"
       },
       {
+        "zh": "火焰穿透（辅）",
+        "en": "Fire Penetration Support"
+      },
+      {
         "zh": "裂地",
         "en": "Fissure Support"
       },
@@ -2812,6 +3052,10 @@
       },
       {
         "zh": "分裂",
+        "en": "Fork Support"
+      },
+      {
+        "zh": "分裂（辅）",
         "en": "Fork Support"
       },
       {
@@ -2839,11 +3083,19 @@
         "en": "Generosity Support"
       },
       {
+        "zh": "和善（辅）",
+        "en": "Generosity Support"
+      },
+      {
         "zh": "暴食",
         "en": "Gluttony Support"
       },
       {
         "zh": "高阶多重投射",
+        "en": "Greater Multiple Projectiles Support"
+      },
+      {
+        "zh": "高阶多重投射（辅）",
         "en": "Greater Multiple Projectiles Support"
       },
       {
@@ -2867,6 +3119,10 @@
         "en": "Hex Bloom Support"
       },
       {
+        "zh": "魔蛊绽放（辅）",
+        "en": "Hex Bloom Support"
+      },
+      {
         "zh": "蛊咒",
         "en": "Hextouch Support"
       },
@@ -2879,7 +3135,15 @@
         "en": "Hypothermia Support"
       },
       {
+        "zh": "急冻（辅）",
+        "en": "Hypothermia Support"
+      },
+      {
         "zh": "霜咬",
+        "en": "Ice Bite Support"
+      },
+      {
+        "zh": "霜咬（辅）",
         "en": "Ice Bite Support"
       },
       {
@@ -2887,8 +3151,20 @@
         "en": "Ignite Proliferation Support"
       },
       {
+        "zh": "点燃扩散（辅）",
+        "en": "Ignite Proliferation Support"
+      },
+      {
         "zh": "献祭",
         "en": "Immolate Support"
+      },
+      {
+        "zh": "献祭（辅）",
+        "en": "Immolate Support"
+      },
+      {
+        "zh": "穿刺（辅）",
+        "en": "Impale Support"
       },
       {
         "zh": "末日将至",
@@ -2907,7 +3183,15 @@
         "en": "Increased Critical Damage Support"
       },
       {
+        "zh": "提高暴击伤害（辅）",
+        "en": "Increased Critical Damage Support"
+      },
+      {
         "zh": "提高暴击几率",
+        "en": "Increased Critical Strikes Support"
+      },
+      {
+        "zh": "提高暴击几率（辅）",
         "en": "Increased Critical Strikes Support"
       },
       {
@@ -2923,7 +3207,15 @@
         "en": "Infused Channelling Support"
       },
       {
+        "zh": "灌能吟唱（辅）",
+        "en": "Infused Channelling Support"
+      },
+      {
         "zh": "闪电支配",
+        "en": "Innervate Support"
+      },
+      {
+        "zh": "闪电支配（辅）",
         "en": "Innervate Support"
       },
       {
@@ -2939,7 +3231,15 @@
         "en": "Iron Grip Support"
       },
       {
+        "zh": "钢铁之握（辅）",
+        "en": "Iron Grip Support"
+      },
+      {
         "zh": "钢铁意志",
+        "en": "Iron Will Support"
+      },
+      {
+        "zh": "钢铁意志（辅）",
         "en": "Iron Will Support"
       },
       {
@@ -2948,6 +3248,10 @@
       },
       {
         "zh": "物品稀有度增幅",
+        "en": "Item Rarity Support"
+      },
+      {
+        "zh": "物品稀有度增幅（辅）",
         "en": "Item Rarity Support"
       },
       {
@@ -2964,6 +3268,10 @@
       },
       {
         "zh": "持续时间总降(辅)",
+        "en": "Less Duration Support"
+      },
+      {
+        "zh": "持续时间总降（辅）",
         "en": "Less Duration Support"
       },
       {
@@ -2987,7 +3295,15 @@
         "en": "Life Gain on Hit Support"
       },
       {
+        "zh": "击中生命回复（辅）",
+        "en": "Life Gain on Hit Support"
+      },
+      {
         "zh": "生命偷取",
+        "en": "Life Leech Support"
+      },
+      {
+        "zh": "生命偷取（辅）",
         "en": "Life Leech Support"
       },
       {
@@ -2996,6 +3312,10 @@
       },
       {
         "zh": "闪电穿透",
+        "en": "Lightning Penetration Support"
+      },
+      {
+        "zh": "闪电穿透（辅）",
         "en": "Lightning Penetration Support"
       },
       {
@@ -3019,6 +3339,10 @@
         "en": "Mana Leech Support"
       },
       {
+        "zh": "魔力偷取（辅）",
+        "en": "Mana Leech Support"
+      },
+      {
         "zh": "法铸箭矢",
         "en": "Manaforged Arrows Support"
       },
@@ -3035,6 +3359,10 @@
         "en": "Melee Physical Damage Support"
       },
       {
+        "zh": "近战物理伤害（辅）",
+        "en": "Melee Physical Damage Support"
+      },
+      {
         "zh": "近战伤害扩散",
         "en": "Melee Splash Support"
       },
@@ -3047,7 +3375,15 @@
         "en": "Minefield Support"
       },
       {
+        "zh": "地雷网（辅）",
+        "en": "Minefield Support"
+      },
+      {
         "zh": "召唤生物伤害",
+        "en": "Minion Damage Support"
+      },
+      {
+        "zh": "召唤生物伤害（辅）",
         "en": "Minion Damage Support"
       },
       {
@@ -3059,6 +3395,10 @@
         "en": "Minion Life Support"
       },
       {
+        "zh": "召唤生物生命（辅）",
+        "en": "Minion Life Support"
+      },
+      {
         "zh": "神圣宗派（辅）",
         "en": "Communion Support"
       },
@@ -3067,7 +3407,15 @@
         "en": "Minion Speed Support"
       },
       {
+        "zh": "召唤生物速度（辅）",
+        "en": "Minion Speed Support"
+      },
+      {
         "zh": "幻影射手",
+        "en": "Mirage Archer Support"
+      },
+      {
+        "zh": "幻影射手（辅）",
         "en": "Mirage Archer Support"
       },
       {
@@ -3084,6 +3432,10 @@
       },
       {
         "zh": "多重陷阱",
+        "en": "Multiple Traps Support"
+      },
+      {
+        "zh": "多重陷阱（辅）",
         "en": "Multiple Traps Support"
       },
       {
@@ -3115,11 +3467,19 @@
         "en": "Physical to Lightning Support"
       },
       {
+        "zh": "物理转闪电（辅）",
+        "en": "Physical to Lightning Support"
+      },
+      {
         "zh": "投射物穿透",
         "en": "Pierce Support"
       },
       {
         "zh": "穿透",
+        "en": "Pierce Support"
+      },
+      {
+        "zh": "穿透（辅）",
         "en": "Pierce Support"
       },
       {
@@ -3136,6 +3496,10 @@
       },
       {
         "zh": "暴击获得暴击球",
+        "en": "Power Charge On Critical Support"
+      },
+      {
+        "zh": "暴击获得暴击球（辅）",
         "en": "Power Charge On Critical Support"
       },
       {
@@ -3179,6 +3543,10 @@
         "en": "Ruthless Support"
       },
       {
+        "zh": "无情（辅）",
+        "en": "Ruthless Support"
+      },
+      {
         "zh": "圣洁鬼灵",
         "en": "Sacred Wisps Support"
       },
@@ -3211,6 +3579,10 @@
         "en": "Slower Projectiles Support"
       },
       {
+        "zh": "投射物减速（辅）",
+        "en": "Slower Projectiles Support"
+      },
+      {
         "zh": "多重范围施法",
         "en": "Spell Cascade Support"
       },
@@ -3220,6 +3592,10 @@
       },
       {
         "zh": "施法回响",
+        "en": "Spell Echo Support"
+      },
+      {
+        "zh": "施法回响（辅）",
         "en": "Spell Echo Support"
       },
       {
@@ -3243,6 +3619,10 @@
         "en": "Stun Support"
       },
       {
+        "zh": "击晕（辅）",
+        "en": "Stun Support"
+      },
+      {
         "zh": "眩晕（辅）",
         "en": "Stun Support"
       },
@@ -3256,6 +3636,10 @@
       },
       {
         "zh": "极速腐化",
+        "en": "Swift Affliction Support"
+      },
+      {
+        "zh": "极速腐化（辅）",
         "en": "Swift Affliction Support"
       },
       {
@@ -3279,6 +3663,10 @@
         "en": "Trap and Mine Damage Support"
       },
       {
+        "zh": "陷阱及地雷伤害（辅）",
+        "en": "Trap and Mine Damage Support"
+      },
+      {
         "zh": "陷阱和地雷伤害",
         "en": "Trap and Mine Damage Support"
       },
@@ -3295,6 +3683,10 @@
         "en": "Unbound Ailments Support"
       },
       {
+        "zh": "异常爆发（辅）",
+        "en": "Unbound Ailments Support"
+      },
+      {
         "zh": "释出",
         "en": "Unleash Support"
       },
@@ -3307,11 +3699,23 @@
         "en": "Vicious Projectiles Support"
       },
       {
+        "zh": "邪恶投掷（辅）",
+        "en": "Vicious Projectiles Support"
+      },
+      {
         "zh": "猛毒",
         "en": "Vile Toxins Support"
       },
       {
+        "zh": "猛毒（辅）",
+        "en": "Vile Toxins Support"
+      },
+      {
         "zh": "虚空操纵",
+        "en": "Void Manipulation Support"
+      },
+      {
+        "zh": "虚空操纵（辅）",
         "en": "Void Manipulation Support"
       },
       {
@@ -6537,326 +6941,6 @@
       {
         "zh": "激流奔涌",
         "en": "Surging Torrent"
-      },
-      {
-        "zh": "附加混沌伤害（辅）",
-        "en": "Added Chaos Damage Support"
-      },
-      {
-        "zh": "附加火焰伤害（辅）",
-        "en": "Added Fire Damage Support"
-      },
-      {
-        "zh": "额外命中（辅）",
-        "en": "Additional Accuracy Support"
-      },
-      {
-        "zh": "赋予（辅）",
-        "en": "Empower Support"
-      },
-      {
-        "zh": "增幅（辅）",
-        "en": "Enhance Support"
-      },
-      {
-        "zh": "启蒙（辅）",
-        "en": "Enlighten Support"
-      },
-      {
-        "zh": "秘术增强（辅）",
-        "en": "Arcane Surge Support"
-      },
-      {
-        "zh": "诅咒光环（辅）",
-        "en": "Blasphemy Support"
-      },
-      {
-        "zh": "致盲（辅）",
-        "en": "Blind Support"
-      },
-      {
-        "zh": "减少格挡几率（辅）",
-        "en": "Block Chance Reduction Support"
-      },
-      {
-        "zh": "残暴（辅）",
-        "en": "Brutality Support"
-      },
-      {
-        "zh": "暴击时施放（辅）",
-        "en": "Cast On Critical Strike Support"
-      },
-      {
-        "zh": "受伤时施放（辅）",
-        "en": "Cast when Damage Taken Support"
-      },
-      {
-        "zh": "近战击败时施放（辅）",
-        "en": "Cast on Melee Kill Support"
-      },
-      {
-        "zh": "晕眩时施放（辅）",
-        "en": "Cast when Stunned Support"
-      },
-      {
-        "zh": "连锁（辅）",
-        "en": "Chain Support"
-      },
-      {
-        "zh": "几率流血（辅）",
-        "en": "Chance to Bleed Support"
-      },
-      {
-        "zh": "几率逃跑（辅）",
-        "en": "Chance to Flee Support"
-      },
-      {
-        "zh": "几率点燃（辅）",
-        "en": "Combustion Support"
-      },
-      {
-        "zh": "散弹陷阱（辅）",
-        "en": "Cluster Traps Support"
-      },
-      {
-        "zh": "冰霜穿透（辅）",
-        "en": "Cold Penetration Support"
-      },
-      {
-        "zh": "寒冰转烈焰（辅）",
-        "en": "Cold to Fire Support"
-      },
-      {
-        "zh": "精准破坏（辅）",
-        "en": "Controlled Destruction Support"
-      },
-      {
-        "zh": "终结（辅）",
-        "en": "Culling Strike Support"
-      },
-      {
-        "zh": "诅咒之地（辅）",
-        "en": "Cursed Ground Support"
-      },
-      {
-        "zh": "蛊咒（强辅）",
-        "en": "Awakened Hextouch Support"
-      },
-      {
-        "zh": "急冻（辅）",
-        "en": "Hypothermia Support"
-      },
-      {
-        "zh": "致命异常状态（辅）",
-        "en": "Deadly Ailments Support"
-      },
-      {
-        "zh": "腐蚀（辅）",
-        "en": "Decay Support"
-      },
-      {
-        "zh": "效能（辅）",
-        "en": "Efficacy Support"
-      },
-      {
-        "zh": "元素集中（辅）",
-        "en": "Elemental Focus Support"
-      },
-      {
-        "zh": "元素扩散（辅）",
-        "en": "Elemental Proliferation Support"
-      },
-      {
-        "zh": "近战击晕获得耐力球（辅）",
-        "en": "Endurance Charge on Melee Stun Support"
-      },
-      {
-        "zh": "神圣驱逐（辅）",
-        "en": "Excommunicate Support"
-      },
-      {
-        "zh": "火焰穿透（辅）",
-        "en": "Fire Penetration Support"
-      },
-      {
-        "zh": "分裂（辅）",
-        "en": "Fork Support"
-      },
-      {
-        "zh": "霜咬（辅）",
-        "en": "Ice Bite Support"
-      },
-      {
-        "zh": "和善（辅）",
-        "en": "Generosity Support"
-      },
-      {
-        "zh": "高阶多重投射（辅）",
-        "en": "Greater Multiple Projectiles Support"
-      },
-      {
-        "zh": "魔蛊绽放（辅）",
-        "en": "Hex Bloom Support"
-      },
-      {
-        "zh": "点燃扩散（辅）",
-        "en": "Ignite Proliferation Support"
-      },
-      {
-        "zh": "献祭（辅）",
-        "en": "Immolate Support"
-      },
-      {
-        "zh": "穿刺（辅）",
-        "en": "Impale Support"
-      },
-      {
-        "zh": "增加燃烧伤害（辅）",
-        "en": "Burning Damage Support"
-      },
-      {
-        "zh": "提高暴击伤害（辅）",
-        "en": "Increased Critical Damage Support"
-      },
-      {
-        "zh": "提高暴击几率（辅）",
-        "en": "Increased Critical Strikes Support"
-      },
-      {
-        "zh": "钢铁之握（辅）",
-        "en": "Iron Grip Support"
-      },
-      {
-        "zh": "钢铁意志（辅）",
-        "en": "Iron Will Support"
-      },
-      {
-        "zh": "物品稀有度增幅（辅）",
-        "en": "Item Rarity Support"
-      },
-      {
-        "zh": "低阶毒化（辅）",
-        "en": "Chance to Poison Support"
-      },
-      {
-        "zh": "击中生命回复（辅）",
-        "en": "Life Gain on Hit Support"
-      },
-      {
-        "zh": "生命偷取（辅）",
-        "en": "Life Leech Support"
-      },
-      {
-        "zh": "闪电穿透（辅）",
-        "en": "Lightning Penetration Support"
-      },
-      {
-        "zh": "魔力偷取（辅）",
-        "en": "Mana Leech Support"
-      },
-      {
-        "zh": "近战物理伤害（辅）",
-        "en": "Melee Physical Damage Support"
-      },
-      {
-        "zh": "地雷网（辅）",
-        "en": "Minefield Support"
-      },
-      {
-        "zh": "召唤生物伤害（辅）",
-        "en": "Minion Damage Support"
-      },
-      {
-        "zh": "召唤生物生命（辅）",
-        "en": "Minion Life Support"
-      },
-      {
-        "zh": "召唤生物速度（辅）",
-        "en": "Minion Speed Support"
-      },
-      {
-        "zh": "幻影射手（辅）",
-        "en": "Mirage Archer Support"
-      },
-      {
-        "zh": "施法回响（辅）",
-        "en": "Spell Echo Support"
-      },
-      {
-        "zh": "多重陷阱（辅）",
-        "en": "Multiple Traps Support"
-      },
-      {
-        "zh": "闪电支配（辅）",
-        "en": "Innervate Support"
-      },
-      {
-        "zh": "邪恶投掷（辅）",
-        "en": "Vicious Projectiles Support"
-      },
-      {
-        "zh": "物理转闪电（辅）",
-        "en": "Physical to Lightning Support"
-      },
-      {
-        "zh": "穿透（辅）",
-        "en": "Pierce Support"
-      },
-      {
-        "zh": "毒化（辅）",
-        "en": "Critical Strike Affliction Support"
-      },
-      {
-        "zh": "暴击获得暴击球（辅）",
-        "en": "Power Charge On Critical Support"
-      },
-      {
-        "zh": "极速腐化（辅）",
-        "en": "Swift Affliction Support"
-      },
-      {
-        "zh": "持续时间总降（辅）",
-        "en": "Less Duration Support"
-      },
-      {
-        "zh": "无情（辅）",
-        "en": "Ruthless Support"
-      },
-      {
-        "zh": "投射物减速（辅）",
-        "en": "Slower Projectiles Support"
-      },
-      {
-        "zh": "灌能吟唱（辅）",
-        "en": "Infused Channelling Support"
-      },
-      {
-        "zh": "击晕（辅）",
-        "en": "Stun Support"
-      },
-      {
-        "zh": "陷阱及地雷伤害（辅）",
-        "en": "Trap and Mine Damage Support"
-      },
-      {
-        "zh": "陷阱冷却（辅）",
-        "en": "Advanced Traps Support"
-      },
-      {
-        "zh": "异常爆发（辅）",
-        "en": "Unbound Ailments Support"
-      },
-      {
-        "zh": "猛毒（辅）",
-        "en": "Vile Toxins Support"
-      },
-      {
-        "zh": "虚空操纵（辅）",
-        "en": "Void Manipulation Support"
-      },
-      {
-        "zh": "武器元素伤害（辅）",
-        "en": "Elemental Damage with Attacks Support"
       }
     ],
     "transfiguredSkills": [
@@ -6896,6 +6980,10 @@
         "en": "Added Chaos Damage"
       },
       {
+        "zh": "附加混沌伤害（辅）",
+        "en": "Added Chaos Damage"
+      },
+      {
         "zh": "附加冰霜伤害(辅)",
         "en": "Added Cold Damage"
       },
@@ -6905,6 +6993,10 @@
       },
       {
         "zh": "附加火焰伤害(辅)",
+        "en": "Added Fire Damage"
+      },
+      {
+        "zh": "附加火焰伤害（辅）",
         "en": "Added Fire Damage"
       },
       {
@@ -6920,7 +7012,15 @@
         "en": "Additional Accuracy"
       },
       {
+        "zh": "额外命中（辅）",
+        "en": "Additional Accuracy"
+      },
+      {
         "zh": "陷阱冷却(辅)",
+        "en": "Advanced Traps"
+      },
+      {
+        "zh": "陷阱冷却（辅）",
         "en": "Advanced Traps"
       },
       {
@@ -6957,6 +7057,10 @@
       },
       {
         "zh": "秘术增强(辅)",
+        "en": "Arcane Surge"
+      },
+      {
+        "zh": "秘术增强（辅）",
         "en": "Arcane Surge"
       },
       {
@@ -7088,6 +7192,10 @@
         "en": "Awakened Hextouch"
       },
       {
+        "zh": "蛊咒（强辅）",
+        "en": "Awakened Hextouch"
+      },
+      {
         "zh": "增大范围（强辅）",
         "en": "Awakened Increased Area of Effect"
       },
@@ -7164,6 +7272,10 @@
         "en": "Blasphemy"
       },
       {
+        "zh": "诅咒光环（辅）",
+        "en": "Blasphemy"
+      },
+      {
         "zh": "链爆地雷（辅）",
         "en": "Blastchain Mine"
       },
@@ -7184,11 +7296,19 @@
         "en": "Blind"
       },
       {
+        "zh": "致盲（辅）",
+        "en": "Blind"
+      },
+      {
         "zh": "减少格挡几率",
         "en": "Block Chance Reduction"
       },
       {
         "zh": "减少格挡几率(辅)",
+        "en": "Block Chance Reduction"
+      },
+      {
+        "zh": "减少格挡几率（辅）",
         "en": "Block Chance Reduction"
       },
       {
@@ -7228,11 +7348,23 @@
         "en": "Brutality"
       },
       {
+        "zh": "残暴（辅）",
+        "en": "Brutality"
+      },
+      {
         "zh": "增加燃烧伤害(辅)",
         "en": "Burning Damage"
       },
       {
+        "zh": "增加燃烧伤害（辅）",
+        "en": "Burning Damage"
+      },
+      {
         "zh": "暴击时施放(辅)",
+        "en": "Cast On Critical Strike"
+      },
+      {
+        "zh": "暴击时施放（辅）",
         "en": "Cast On Critical Strike"
       },
       {
@@ -7252,6 +7384,10 @@
         "en": "Cast on Melee Kill"
       },
       {
+        "zh": "近战击败时施放（辅）",
+        "en": "Cast on Melee Kill"
+      },
+      {
         "zh": "结界破碎时释放",
         "en": "Cast on Ward Break"
       },
@@ -7264,7 +7400,15 @@
         "en": "Cast when Damage Taken"
       },
       {
+        "zh": "受伤时施放（辅）",
+        "en": "Cast when Damage Taken"
+      },
+      {
         "zh": "晕眩时施放(辅)",
+        "en": "Cast when Stunned"
+      },
+      {
+        "zh": "晕眩时施放（辅）",
         "en": "Cast when Stunned"
       },
       {
@@ -7284,7 +7428,15 @@
         "en": "Chain"
       },
       {
+        "zh": "连锁（辅）",
+        "en": "Chain"
+      },
+      {
         "zh": "几率流血(辅)",
+        "en": "Chance to Bleed"
+      },
+      {
+        "zh": "几率流血（辅）",
         "en": "Chance to Bleed"
       },
       {
@@ -7300,7 +7452,15 @@
         "en": "Chance to Flee"
       },
       {
+        "zh": "几率逃跑（辅）",
+        "en": "Chance to Flee"
+      },
+      {
         "zh": "低阶毒化(辅)",
+        "en": "Chance to Poison"
+      },
+      {
+        "zh": "低阶毒化（辅）",
         "en": "Chance to Poison"
       },
       {
@@ -7320,7 +7480,15 @@
         "en": "Cluster Traps"
       },
       {
+        "zh": "散弹陷阱（辅）",
+        "en": "Cluster Traps"
+      },
+      {
         "zh": "冰霜穿透(辅)",
+        "en": "Cold Penetration"
+      },
+      {
+        "zh": "冰霜穿透（辅）",
         "en": "Cold Penetration"
       },
       {
@@ -7328,7 +7496,15 @@
         "en": "Cold to Fire"
       },
       {
+        "zh": "寒冰转烈焰（辅）",
+        "en": "Cold to Fire"
+      },
+      {
         "zh": "几率点燃(辅)",
+        "en": "Combustion"
+      },
+      {
+        "zh": "几率点燃（辅）",
         "en": "Combustion"
       },
       {
@@ -7364,6 +7540,10 @@
         "en": "Controlled Destruction"
       },
       {
+        "zh": "精准破坏（辅）",
+        "en": "Controlled Destruction"
+      },
+      {
         "zh": "冷却回复",
         "en": "Cooldown Recovery"
       },
@@ -7377,6 +7557,10 @@
       },
       {
         "zh": "毒化(辅)",
+        "en": "Critical Strike Affliction"
+      },
+      {
+        "zh": "毒化（辅）",
         "en": "Critical Strike Affliction"
       },
       {
@@ -7420,7 +7604,15 @@
         "en": "Culling Strike"
       },
       {
+        "zh": "终结（辅）",
+        "en": "Culling Strike"
+      },
+      {
         "zh": "诅咒之地辅助",
+        "en": "Cursed Ground"
+      },
+      {
+        "zh": "诅咒之地（辅）",
         "en": "Cursed Ground"
       },
       {
@@ -7432,7 +7624,15 @@
         "en": "Deadly Ailments"
       },
       {
+        "zh": "致命异常状态（辅）",
+        "en": "Deadly Ailments"
+      },
+      {
         "zh": "腐蚀(辅)",
+        "en": "Decay"
+      },
+      {
+        "zh": "腐蚀（辅）",
         "en": "Decay"
       },
       {
@@ -7476,6 +7676,10 @@
         "en": "Efficacy"
       },
       {
+        "zh": "效能（辅）",
+        "en": "Efficacy"
+      },
+      {
         "zh": "古神亵渎",
         "en": "Eldritch Blasphemy"
       },
@@ -7492,7 +7696,15 @@
         "en": "Elemental Damage with Attacks"
       },
       {
+        "zh": "武器元素伤害（辅）",
+        "en": "Elemental Damage with Attacks"
+      },
+      {
         "zh": "元素集中(辅)",
+        "en": "Elemental Focus"
+      },
+      {
+        "zh": "元素集中（辅）",
         "en": "Elemental Focus"
       },
       {
@@ -7508,6 +7720,10 @@
         "en": "Elemental Proliferation"
       },
       {
+        "zh": "元素扩散（辅）",
+        "en": "Elemental Proliferation"
+      },
+      {
         "zh": "赋予",
         "en": "Empower"
       },
@@ -7516,7 +7732,15 @@
         "en": "Empower"
       },
       {
+        "zh": "赋予（辅）",
+        "en": "Empower"
+      },
+      {
         "zh": "近战击晕获得耐力球(辅)",
+        "en": "Endurance Charge on Melee Stun"
+      },
+      {
+        "zh": "近战击晕获得耐力球（辅）",
         "en": "Endurance Charge on Melee Stun"
       },
       {
@@ -7532,11 +7756,19 @@
         "en": "Enhance"
       },
       {
+        "zh": "增幅（辅）",
+        "en": "Enhance"
+      },
+      {
         "zh": "启蒙",
         "en": "Enlighten"
       },
       {
         "zh": "启蒙(辅)",
+        "en": "Enlighten"
+      },
+      {
+        "zh": "启蒙（辅）",
         "en": "Enlighten"
       },
       {
@@ -7549,6 +7781,10 @@
       },
       {
         "zh": "神圣驱逐(辅）",
+        "en": "Excommunicate"
+      },
+      {
+        "zh": "神圣驱逐（辅）",
         "en": "Excommunicate"
       },
       {
@@ -7592,6 +7828,10 @@
         "en": "Fire Penetration"
       },
       {
+        "zh": "火焰穿透（辅）",
+        "en": "Fire Penetration"
+      },
+      {
         "zh": "裂地",
         "en": "Fissure"
       },
@@ -7621,6 +7861,10 @@
       },
       {
         "zh": "分裂(辅)",
+        "en": "Fork"
+      },
+      {
+        "zh": "分裂（辅）",
         "en": "Fork"
       },
       {
@@ -7657,6 +7901,10 @@
       },
       {
         "zh": "和善(辅)",
+        "en": "Generosity"
+      },
+      {
+        "zh": "和善（辅）",
         "en": "Generosity"
       },
       {
@@ -7709,6 +7957,10 @@
       },
       {
         "zh": "高阶多重投射(辅)",
+        "en": "Greater Multiple Projectiles"
+      },
+      {
+        "zh": "高阶多重投射（辅）",
         "en": "Greater Multiple Projectiles"
       },
       {
@@ -7768,6 +8020,10 @@
         "en": "Hex Bloom"
       },
       {
+        "zh": "魔蛊绽放（辅）",
+        "en": "Hex Bloom"
+      },
+      {
         "zh": "魔蛊通道",
         "en": "Hexpass"
       },
@@ -7804,7 +8060,15 @@
         "en": "Hypothermia"
       },
       {
+        "zh": "急冻（辅）",
+        "en": "Hypothermia"
+      },
+      {
         "zh": "霜咬(辅)",
+        "en": "Ice Bite"
+      },
+      {
+        "zh": "霜咬（辅）",
         "en": "Ice Bite"
       },
       {
@@ -7812,8 +8076,20 @@
         "en": "Ignite Proliferation"
       },
       {
+        "zh": "点燃扩散（辅）",
+        "en": "Ignite Proliferation"
+      },
+      {
         "zh": "献祭(辅)",
         "en": "Immolate"
+      },
+      {
+        "zh": "献祭（辅）",
+        "en": "Immolate"
+      },
+      {
+        "zh": "穿刺（辅）",
+        "en": "Impale"
       },
       {
         "zh": "末日将至（辅）",
@@ -7832,7 +8108,15 @@
         "en": "Increased Critical Damage"
       },
       {
+        "zh": "提高暴击伤害（辅）",
+        "en": "Increased Critical Damage"
+      },
+      {
         "zh": "提高暴击几率(辅)",
+        "en": "Increased Critical Strikes"
+      },
+      {
+        "zh": "提高暴击几率（辅）",
         "en": "Increased Critical Strikes"
       },
       {
@@ -7852,7 +8136,15 @@
         "en": "Infused Channelling"
       },
       {
+        "zh": "灌能吟唱（辅）",
+        "en": "Infused Channelling"
+      },
+      {
         "zh": "闪电支配(辅)",
+        "en": "Innervate"
+      },
+      {
+        "zh": "闪电支配（辅）",
         "en": "Innervate"
       },
       {
@@ -7884,7 +8176,15 @@
         "en": "Iron Grip"
       },
       {
+        "zh": "钢铁之握（辅）",
+        "en": "Iron Grip"
+      },
+      {
         "zh": "钢铁意志(辅)",
+        "en": "Iron Will"
+      },
+      {
+        "zh": "钢铁意志（辅）",
         "en": "Iron Will"
       },
       {
@@ -7897,6 +8197,10 @@
       },
       {
         "zh": "物品稀有度增幅(辅)",
+        "en": "Item Rarity"
+      },
+      {
+        "zh": "物品稀有度增幅（辅）",
         "en": "Item Rarity"
       },
       {
@@ -7917,6 +8221,10 @@
       },
       {
         "zh": "持续时间总降(辅)",
+        "en": "Less Duration"
+      },
+      {
+        "zh": "持续时间总降（辅）",
         "en": "Less Duration"
       },
       {
@@ -7952,7 +8260,15 @@
         "en": "Life Gain on Hit"
       },
       {
+        "zh": "击中生命回复（辅）",
+        "en": "Life Gain on Hit"
+      },
+      {
         "zh": "生命偷取(辅)",
+        "en": "Life Leech"
+      },
+      {
+        "zh": "生命偷取（辅）",
         "en": "Life Leech"
       },
       {
@@ -7961,6 +8277,10 @@
       },
       {
         "zh": "闪电穿透(辅)",
+        "en": "Lightning Penetration"
+      },
+      {
+        "zh": "闪电穿透（辅）",
         "en": "Lightning Penetration"
       },
       {
@@ -7992,6 +8312,10 @@
         "en": "Mana Leech"
       },
       {
+        "zh": "魔力偷取（辅）",
+        "en": "Mana Leech"
+      },
+      {
         "zh": "法铸箭矢（辅）",
         "en": "Manaforged Arrows"
       },
@@ -8008,6 +8332,10 @@
         "en": "Melee Physical Damage"
       },
       {
+        "zh": "近战物理伤害（辅）",
+        "en": "Melee Physical Damage"
+      },
+      {
         "zh": "近战伤害扩散(辅)",
         "en": "Melee Splash"
       },
@@ -8020,7 +8348,15 @@
         "en": "Minefield"
       },
       {
+        "zh": "地雷网（辅）",
+        "en": "Minefield"
+      },
+      {
         "zh": "召唤生物伤害(辅)",
+        "en": "Minion Damage"
+      },
+      {
+        "zh": "召唤生物伤害（辅）",
         "en": "Minion Damage"
       },
       {
@@ -8029,6 +8365,10 @@
       },
       {
         "zh": "召唤生物生命(辅)",
+        "en": "Minion Life"
+      },
+      {
+        "zh": "召唤生物生命（辅）",
         "en": "Minion Life"
       },
       {
@@ -8044,7 +8384,15 @@
         "en": "Minion Speed"
       },
       {
+        "zh": "召唤生物速度（辅）",
+        "en": "Minion Speed"
+      },
+      {
         "zh": "幻影射手(辅)",
+        "en": "Mirage Archer"
+      },
+      {
+        "zh": "幻影射手（辅）",
         "en": "Mirage Archer"
       },
       {
@@ -8061,6 +8409,10 @@
       },
       {
         "zh": "多重陷阱(辅)",
+        "en": "Multiple Traps"
+      },
+      {
+        "zh": "多重陷阱（辅）",
         "en": "Multiple Traps"
       },
       {
@@ -8116,11 +8468,19 @@
         "en": "Physical to Lightning"
       },
       {
+        "zh": "物理转闪电（辅）",
+        "en": "Physical to Lightning"
+      },
+      {
         "zh": "投射物穿透",
         "en": "Pierce"
       },
       {
         "zh": "穿透(辅)",
+        "en": "Pierce"
+      },
+      {
+        "zh": "穿透（辅）",
         "en": "Pierce"
       },
       {
@@ -8137,6 +8497,10 @@
       },
       {
         "zh": "暴击获得暴击球(辅)",
+        "en": "Power Charge On Critical"
+      },
+      {
+        "zh": "暴击获得暴击球（辅）",
         "en": "Power Charge On Critical"
       },
       {
@@ -8184,6 +8548,10 @@
         "en": "Ruthless"
       },
       {
+        "zh": "无情（辅）",
+        "en": "Ruthless"
+      },
+      {
         "zh": "圣洁鬼灵（辅）",
         "en": "Sacred Wisps"
       },
@@ -8224,6 +8592,10 @@
         "en": "Slower Projectiles"
       },
       {
+        "zh": "投射物减速（辅）",
+        "en": "Slower Projectiles"
+      },
+      {
         "zh": "多重范围施法(辅)",
         "en": "Spell Cascade"
       },
@@ -8233,6 +8605,10 @@
       },
       {
         "zh": "施法回响(辅)",
+        "en": "Spell Echo"
+      },
+      {
+        "zh": "施法回响（辅）",
         "en": "Spell Echo"
       },
       {
@@ -8260,6 +8636,10 @@
         "en": "Stun"
       },
       {
+        "zh": "击晕（辅）",
+        "en": "Stun"
+      },
+      {
         "zh": "眩晕",
         "en": "Stun"
       },
@@ -8277,6 +8657,10 @@
       },
       {
         "zh": "极速腐化(辅)",
+        "en": "Swift Affliction"
+      },
+      {
+        "zh": "极速腐化（辅）",
         "en": "Swift Affliction"
       },
       {
@@ -8308,6 +8692,10 @@
         "en": "Trap and Mine Damage"
       },
       {
+        "zh": "陷阱及地雷伤害（辅）",
+        "en": "Trap and Mine Damage"
+      },
+      {
         "zh": "陷阱和地雷伤害",
         "en": "Trap and Mine Damage"
       },
@@ -8321,6 +8709,10 @@
       },
       {
         "zh": "异常爆发(辅)",
+        "en": "Unbound Ailments"
+      },
+      {
+        "zh": "异常爆发（辅）",
         "en": "Unbound Ailments"
       },
       {
@@ -8360,11 +8752,23 @@
         "en": "Vicious Projectiles"
       },
       {
+        "zh": "邪恶投掷（辅）",
+        "en": "Vicious Projectiles"
+      },
+      {
         "zh": "猛毒(辅)",
         "en": "Vile Toxins"
       },
       {
+        "zh": "猛毒（辅）",
+        "en": "Vile Toxins"
+      },
+      {
         "zh": "虚空操纵(辅)",
+        "en": "Void Manipulation"
+      },
+      {
+        "zh": "虚空操纵（辅）",
         "en": "Void Manipulation"
       },
       {
@@ -21104,10 +21508,6 @@
         "en": "Can't use Flask in Fifth Slot"
       },
       {
-        "zh": "不能偷取",
-        "en": "Cannot Leech"
-      },
-      {
         "zh": "不能偷取怪物",
         "en": "Cannot Leech from Monsters"
       },
@@ -24588,6 +24988,10 @@
         "en": "Regenerate {0} of Energy Shield per second while on Low Life"
       },
       {
+        "zh": "低血时每秒回复 {0}% 能量护盾",
+        "en": "Regenerate {0}% of maximum Energy Shield per second while on Low Life"
+      },
+      {
         "zh": "低血时法术伤害总增 {0}%",
         "en": "{0}% more Spell Damage when on Low Life"
       },
@@ -25614,10 +26018,6 @@
       {
         "zh": "你具有能量护盾时生命不会改变",
         "en": "Your Life cannot change while you have Energy Shield"
-      },
-      {
-        "zh": "你冰冻时不会被感电",
-        "en": "You cannot be Shocked while Frozen"
       },
       {
         "zh": "你冻结、感电、点燃敌人时，每秒再生 {0}% 魔力和能量护盾，持续 {1} 秒",
@@ -27544,10 +27944,6 @@
         "en": "Projectiles Pierce an additional Target while you have Phasing"
       },
       {
-        "zh": "你在迷踪效果时投射物穿透所有目标",
-        "en": "Projectiles Pierce all Targets while you have Phasing"
-      },
-      {
         "zh": "你在迷踪状态下{0} 闪避值",
         "en": "{0} to Evasion Rating while you have Phasing"
       },
@@ -27936,22 +28332,6 @@
         "en": "Heist Contracts found in your Maps are {0}% more likely to require level 5 Jobs"
       },
       {
-        "zh": "你地图中掉落的圣甲虫为伏击圣甲虫的机率增加 {0}%",
-        "en": "Scarabs found in your Maps have {0}% increased chance to be Ambush Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为制图圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Cartography Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为卡尔葛圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Kalguuran Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：丰收的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Harvest Scarabs"
-      },
-      {
         "zh": "你地图中掉落的圣甲虫为圣甲虫：兽猎的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Bestiary Scarabs"
       },
@@ -27964,16 +28344,8 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Betrayal Scarabs"
       },
       {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：命运的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Divination Scarabs"
-      },
-      {
         "zh": "你地图中掉落的圣甲虫为圣甲虫：探险的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Expedition Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：支配的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Domination Scarabs"
       },
       {
         "zh": "你地图中掉落的圣甲虫为圣甲虫：深渊的机率增加 {0}%",
@@ -27984,44 +28356,16 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Incursion Scarabs"
       },
       {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：精髓的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Essence Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：谵妄的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Delirium Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为圣甲虫：超越的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Beyond Scarabs"
-      },
-      {
         "zh": "你地图中掉落的圣甲虫为战乱圣甲虫的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Legion Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为泰坦圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Titanic Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫为硫酸圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Sulphite Scarabs"
       },
       {
         "zh": "你地图中掉落的圣甲虫为祭祀圣甲虫的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Ritual Scarabs"
       },
       {
-        "zh": "你地图中掉落的圣甲虫为苦痛圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Torment Scarabs"
-      },
-      {
         "zh": "你地图中掉落的圣甲虫为通牒圣甲虫的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Ultimatum Scarabs"
-      },
-      {
-        "zh": "你地图中掉落的圣甲虫有更高机率为罕见的品种",
-        "en": "Scarabs found in your Maps are more likely to be less common varieties"
       },
       {
         "zh": "你地图中掉落的最后通牒雕刻，增加 {0}% 机率为传奇物品",
@@ -28792,14 +29136,6 @@
         "en": "Beyond Demons in your Maps have {0}% reduced chance to be followers of Beidat"
       },
       {
-        "zh": "你地图中的超越恶魔，增加 {0}% 机率为克塔什的信徒",
-        "en": "Beyond Demons in your Maps have {0}% increased chance to be followers of K'tash"
-      },
-      {
-        "zh": "你地图中的超越恶魔，增加 {0}% 机率为戈沃的信徒",
-        "en": "Beyond Demons in your Maps have {0}% increased chance to be followers of Ghorr"
-      },
-      {
         "zh": "你地图中的超越恶魔，增加 {0}% 机率为贝达特的信徒",
         "en": "Beyond Demons in your Maps have {0}% increased chance to be followers of Beidat"
       },
@@ -29472,10 +29808,6 @@
         "en": "Skills granted by your Passive Tree are Supported by level {0} High-Impact Mine"
       },
       {
-        "zh": "你天赋树赋予的技能由 {0} 级的高阶多重投射辅助",
-        "en": "Skills granted by your Passive Tree are Supported by level {0} Greater Multiple Projectiles"
-      },
-      {
         "zh": "你天赋树赋予的技能由 {0} 级的魔力偷取辅助",
         "en": "Skills granted by your Passive Tree are Supported by level {0} Mana Leech"
       },
@@ -29945,10 +30277,6 @@
       {
         "zh": "你头盔中镶嵌的技能由 {0} 级的霜咬辅助",
         "en": "Skills Socketed in your Helmet are Supported by level {0} Ice Bite"
-      },
-      {
-        "zh": "你头盔中镶嵌的技能由 {0} 级的高阶多重投射辅助",
-        "en": "Skills Socketed in your Helmet are Supported by level {0} Greater Multiple Projectiles"
       },
       {
         "zh": "你头盔中镶嵌的技能由 {0} 级的魔力偷取辅助",
@@ -31009,6 +31337,10 @@
       {
         "zh": "你施加的点燃造成混沌伤害而非火焰伤害",
         "en": "Ignite you inflict deals Chaos Damage instead of Fire Damage"
+      },
+      {
+        "zh": "你施加的致盲为永久效果",
+        "en": "Blind you inflict is permanent"
       },
       {
         "zh": "你施加的诅咒无视诅咒上限",
@@ -33967,10 +34299,6 @@
         "en": "Your Maps have no chance to contain Smuggler's Caches"
       },
       {
-        "zh": "你的地图不会掉落圣甲虫：丰收",
-        "en": "Scarabs found in your Maps cannot be Harvest Scarabs"
-      },
-      {
         "zh": "你的地图不会掉落圣甲虫：凋落",
         "en": "Scarabs found in your Maps cannot be Blight Scarabs"
       },
@@ -33985,10 +34313,6 @@
       {
         "zh": "你的地图不会掉落圣甲虫：裂痕",
         "en": "Scarabs found in your Maps cannot be Breach Scarabs"
-      },
-      {
-        "zh": "你的地图不会掉落圣甲虫：谵妄",
-        "en": "Scarabs found in your Maps cannot be Delirium Scarabs"
       },
       {
         "zh": "你的地图不会掉落战乱圣甲虫",
@@ -34015,20 +34339,12 @@
         "en": "{0}% increased chance for your Maps to contain Memory Tears (Tier 16+)"
       },
       {
-        "zh": "你的地图中找到的圣甲虫更有可能为稀有类型",
-        "en": "Scarabs found in your Maps are more likely to be less common varieties"
-      },
-      {
         "zh": "你的地图中找到的物品有{0}%的几率被腐化",
         "en": "Found Items have {0}% chance to drop Corrupted in Area"
       },
       {
         "zh": "你的地图中捕获的红色野兽有 {0}% 机率获得 1 个词缀，使其在血腥神坛献祭时有一定机率不会被消耗",
         "en": "Red Beasts captured in your Maps have a {0}% chance to gain a Modifier that provides a chance to not be consumed when sacrificed at the Blood Altar"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为亚硫酸圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Sulphite Scarabs"
       },
       {
         "zh": "你的地图中掉落的圣甲虫为仪式圣甲虫的几率提高 {0}%",
@@ -34043,34 +34359,6 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Legion Scarabs"
       },
       {
-        "zh": "你的地图中掉落的圣甲虫为制图者圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Cartography Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为卡古兰圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Kalguuran Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为庄园圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Harvest Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为强袭圣甲虫的几率提高 {0}%",
-        "en": "Scarabs found in your Maps have {0}% increased chance to be Ambush Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为惊悸迷雾圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Delirium Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为支配圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Domination Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为泰坦圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Titanic Scarabs"
-      },
-      {
         "zh": "你的地图中掉落的圣甲虫为深渊圣甲虫的几率提高 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Abyss Scarabs"
       },
@@ -34079,16 +34367,8 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Bestiary Scarabs"
       },
       {
-        "zh": "你的地图中掉落的圣甲虫为神恩圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Divination Scarabs"
-      },
-      {
         "zh": "你的地图中掉落的圣甲虫为穿越圣甲虫的几率提高 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Incursion Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为精华圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Essence Scarabs"
       },
       {
         "zh": "你的地图中掉落的圣甲虫为背叛者圣甲虫的几率提高 {0}%",
@@ -34099,16 +34379,8 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Ultimatum Scarabs"
       },
       {
-        "zh": "你的地图中掉落的圣甲虫为苦痛圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Torment Scarabs"
-      },
-      {
         "zh": "你的地图中掉落的圣甲虫为菌潮圣甲虫的几率提高 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Blight Scarabs"
-      },
-      {
-        "zh": "你的地图中掉落的圣甲虫为超越圣甲虫的几率提高 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Beyond Scarabs"
       },
       {
         "zh": "你的地图中掉落的蓝图增加{0}%",
@@ -37435,6 +37707,10 @@
         "en": "Gain Arcane Surge when you use a Movement Skill"
       },
       {
+        "zh": "使用位移攻击时触发 {0} 级时空幻影",
+        "en": "Trigger level {0} Temporal Mirage on using a Movement Attack"
+      },
+      {
         "zh": "使用你的武器的攻击附加相当于武器",
         "en": "Attacks using your Weapons have Added Physical Damage equal"
       },
@@ -39461,10 +39737,6 @@
       {
         "zh": "偷取生命时，被辅助技能的伤害降低 {0}",
         "en": "Supported Skills deal {0} reduced Damage while Leeching Life"
-      },
-      {
-        "zh": "偷取生命等同 {0}% 图腾使用的技能造成之伤害",
-        "en": "{0}% of Damage Leeched as Life for Skills used by Totems"
       },
       {
         "zh": "偷取生命达满血(非保留部分)停止偷取时，有 {0}% 的几率获得猛攻，持续 4 秒",
@@ -50107,6 +50379,10 @@
         "en": "Off Hand Physical damage@{0} – {1}"
       },
       {
+        "zh": "副手装备魔法武器时，击中伤害为幸运",
+        "en": "Damage with Hits is Lucky while your Offhand is Magic"
+      },
+      {
         "zh": "副手造成额外余震几率@{0}%",
         "en": "Off hand additional Aftershock chance@{0}%"
       },
@@ -51139,6 +51415,10 @@
         "en": "{0}% reduced Precursor Tablets found in Area"
       },
       {
+        "zh": "区域内找到的圣甲虫为强袭圣甲虫的几率提高 {0}%",
+        "en": "Scarabs found in Area have {0}% increased chance to be Ambush Scarabs"
+      },
+      {
         "zh": "区域内找到的物品有 {0} 的几率在掉落时腐化",
         "en": "Found Items have {0} chance to drop Corrupted in Area"
       },
@@ -51191,12 +51471,8 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Ritual Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为丰收圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Harvest Scarabs"
-      },
-      {
-        "zh": "区域内掉落的圣甲虫为伏击圣甲虫的机率增加 {0}%",
-        "en": "Scarabs found in your Maps have {0}% increased chance to be Ambush Scarabs"
+        "zh": "区域内掉落的圣甲虫为亚硫酸圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Sulphite Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为先驱圣甲虫的几率提高 {0}%",
@@ -51211,20 +51487,24 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Blight Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为制图圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Cartography Scarabs"
+        "zh": "区域内掉落的圣甲虫为制图者圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Cartography Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为卡尔葛圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Kalguuran Scarabs"
+        "zh": "区域内掉落的圣甲虫为卡古兰圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Kalguuran Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为反叛圣甲虫的机率增加 {0}%",
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Betrayal Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为命运圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Divination Scarabs"
+        "zh": "区域内掉落的圣甲虫为庄园圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Harvest Scarabs"
+      },
+      {
+        "zh": "区域内掉落的圣甲虫为惊悸迷雾圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Delirium Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为战乱圣甲虫的机率增加 {0}%",
@@ -51235,12 +51515,12 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Expedition Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为支配圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Domination Scarabs"
+        "zh": "区域内掉落的圣甲虫为支配圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Domination Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为泰坦圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Titanic Scarabs"
+        "zh": "区域内掉落的圣甲虫为泰坦圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Titanic Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为深渊圣甲虫的机率增加 {0}%",
@@ -51251,8 +51531,8 @@
         "en": "Scarabs dropped in Area have {0}% increased chance to be Anarchy Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为硫酸圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Sulphite Scarabs"
+        "zh": "区域内掉落的圣甲虫为神恩圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Divination Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为祭祀圣甲虫的机率增加 {0}%",
@@ -51263,24 +51543,20 @@
         "en": "Scarabs dropped in your Maps have {0}% increased chance to be Incursion Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为精髓圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Essence Scarabs"
+        "zh": "区域内掉落的圣甲虫为精华圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Essence Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为苦痛圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Torment Scarabs"
+        "zh": "区域内掉落的圣甲虫为苦痛圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Torment Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为裂隙圣甲虫的几率提高 {0}%",
         "en": "Scarabs dropped in Area have {0}% increased chance to be Breach Scarabs"
       },
       {
-        "zh": "区域内掉落的圣甲虫为谵妄圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Delirium Scarabs"
-      },
-      {
-        "zh": "区域内掉落的圣甲虫为超越圣甲虫的机率增加 {0}%",
-        "en": "Scarabs dropped in your Maps have {0}% increased chance to be Beyond Scarabs"
+        "zh": "区域内掉落的圣甲虫为超越圣甲虫的几率提高 {0}%",
+        "en": "Scarabs dropped in Area have {0}% increased chance to be Beyond Scarabs"
       },
       {
         "zh": "区域内掉落的圣甲虫为通牒圣甲虫的机率增加 {0}%",
@@ -52723,10 +52999,6 @@
         "en": "Area contains an additional guarded Vaal Vessel"
       },
       {
-        "zh": "区域含有 1 个额外走私者的秘宝",
-        "en": "Area contains an additional Smuggler's Cache"
-      },
-      {
         "zh": "区域含有 1 个额外魔法怪物群",
         "en": "Area contains an additional Magic Monster pack"
       },
@@ -52865,10 +53137,6 @@
       {
         "zh": "区域有 +{0}% 机率含有 1 个通谍事件",
         "en": "Your Maps have +{0}% chance to contain an Ultimatum Encounter"
-      },
-      {
-        "zh": "区域有 1 个额外随机圣甲虫效果",
-        "en": "Area has an additional random Scarab effect"
       },
       {
         "zh": "区域有 {0}% 的几率额外包含四个深渊",
@@ -55897,6 +56165,10 @@
       {
         "zh": "受到稀有深渊珠宝影响时，你受到的元素异常状态的持续时间延长 {0}%",
         "en": "{0}% increased Duration of Elemental Ailments on You while affected by a Rare Abyss Jewel"
+      },
+      {
+        "zh": "受到稀有深渊珠宝影响时，你受到的元素异常状态的持续时间缩短 {0}%",
+        "en": "{0}% reduced Duration of Elemental Ailments on You while affected by a Rare Abyss Jewel"
       },
       {
         "zh": "受到精准影响时，+{0}% 暴击伤害加成",
@@ -64547,10 +64819,6 @@
         "en": "During initial Duration, can be hit by your Projectiles up to {0} times"
       },
       {
-        "zh": "在副手增加 {0}% 对敌人冰缓持续时间",
-        "en": "{0}% increased Chill Duration on Enemies when in Off Hand"
-      },
-      {
         "zh": "在副手时，对敌人冰缓的持续时间缩短 {0}",
         "en": "{0} reduced Chill Duration on Enemies when in Off Hand"
       },
@@ -66509,14 +66777,6 @@
       {
         "zh": "地图中找到的圣甲虫不会是军团圣甲虫",
         "en": "Scarabs found in your Maps cannot be Legion Scarabs"
-      },
-      {
-        "zh": "地图中找到的圣甲虫不会是庄园圣甲虫",
-        "en": "Scarabs found in your Maps cannot be Harvest Scarabs"
-      },
-      {
-        "zh": "地图中找到的圣甲虫不会是惊悸迷雾圣甲虫",
-        "en": "Scarabs found in your Maps cannot be Delirium Scarabs"
       },
       {
         "zh": "地图中找到的圣甲虫不会是深渊圣甲虫",
@@ -71611,10 +71871,6 @@
         "en": "Projectiles Pierce an additional Target while you have Phasing"
       },
       {
-        "zh": "处于【迷踪】状态时，投射物贯穿所有目标",
-        "en": "Projectiles Pierce all Targets while you have Phasing"
-      },
-      {
         "zh": "处于低能量护盾状态时，以护甲的 {0}% 防守",
         "en": "Defend with {0}% of Armour while on Low Energy Shield"
       },
@@ -76195,10 +76451,6 @@
         "en": "{0} of Damage Leeched as Mana against Frozen Enemies"
       },
       {
-        "zh": "对冰冻敌人攻击时附加 {0} 至 {1} 物理伤害",
-        "en": "Adds {0} to {1} Physical Damage to Attacks against Frozen Enemies"
-      },
-      {
         "zh": "对冰冻的敌人扑杀",
         "en": "Culling Strike against Frozen Enemies"
       },
@@ -77625,10 +77877,6 @@
       {
         "zh": "对点燃且护甲完全破损的敌人造成重度晕眩时施加威吓",
         "en": "Intimidates Ignited Fully Armour Broken Enemies on Heavy Stun"
-      },
-      {
-        "zh": "对点燃敌人攻击时附加 {0} 至 {1} 火焰伤害",
-        "en": "Adds {0} to {1} Fire Damage to Attacks against Ignited Enemies"
       },
       {
         "zh": "对点燃敌人的击中物理伤害和异常状态伤害提高 {0}",
@@ -79119,10 +79367,6 @@
         "en": "Left ring slot: {0}% increased Skill Effect Duration"
       },
       {
-        "zh": "左戒指栏位：增加 {0}% 魔力恢复率",
-        "en": "Left ring slot: {0}% increased Mana Regeneration Rate"
-      },
-      {
         "zh": "左戒指栏位：当你点燃敌人时，余烬缠身他们 {0} 秒",
         "en": "Left Ring slot: Cover Enemies in Ash for {0} seconds when you Ignite them"
       },
@@ -79157,10 +79401,6 @@
       {
         "zh": "左戒指栏位：闪避值 +{0}",
         "en": "Left ring slot: +{0} to Evasion Rating"
-      },
-      {
-        "zh": "左戒指栏位：魔力回复速度加快 {0}%",
-        "en": "Left ring slot: {0}% increased Mana Regeneration Rate"
       },
       {
         "zh": "左戒指栏位：魔力回复速度提高 {0}",
@@ -83621,10 +83861,6 @@
       {
         "zh": "当耐力球达上限时，你获得瓦尔冥约",
         "en": "You have Vaal Pact while at maximum Endurance Charges"
-      },
-      {
-        "zh": "当能量护盾归零时增加 {0}% 伤害",
-        "en": "{0}% increased Damage while you have no Energy Shield"
       },
       {
         "zh": "当能量护盾归零时，伤害提高 {0}%",
@@ -95543,6 +95779,10 @@
         "en": "Socketed Gems have {0} Critical Strike Chance"
       },
       {
+        "zh": "插入的技能石受到 {0} 级的【炎军】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Infernal Legion (Random Support Gem)"
+      },
+      {
         "zh": "插入的技能石受到 {0} 级的【迅整】辅助",
         "en": "Socketed Gems are Supported by Level {0} Swift Assembly (Random Support Gem)"
       },
@@ -96307,10 +96547,6 @@
         "en": "Socketed Non-Channelling Bow Skills are Triggered by Snipe"
       },
       {
-        "zh": "插入的非持续吟唱型弓类技能由狙击触发 插入的触发型弓类技能获得 0.05 秒冷却时间",
-        "en": "Socketed Non-Channelling Bow Skills are Triggered by Snipe Socketed Triggered Bow Skills gain a 0.05 second Cooldown"
-      },
-      {
         "zh": "插入的魔蛊技能产生的诅咒效果总降 {0}%",
         "en": "{0}% less Effect of Curses from Socketed Hex Skills"
       },
@@ -96367,56 +96603,12 @@
         "en": "Socketed Gems are Supported by Level {0} Expert Retaliation (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的元素扩散辅助",
-        "en": "Socketed Gems are Supported by Level {0} Elemental Proliferation"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的元素穿透辅助",
-        "en": "Socketed Gems are Supported by Level {0} Elemental Penetration"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的元素集中辅助",
-        "en": "Socketed Gems are Supported by Level {0} Elemental Focus"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的先祖怒嚎辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ancestral Call"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的冰冷穿透辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cold Penetration"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的击中时标记辅助",
         "en": "Socketed Gems are Supported by Level {0} Mark On Hit (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的击中生命回复辅助",
-        "en": "Socketed Gems are Supported by Level {0} Life Gain On Hit"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的击杀召唤幻影辅助",
-        "en": "Socketed Gems are Supported by Level {0} Summon Phantasm"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的分裂辅助",
-        "en": "Socketed Gems are supported by Level {0} Fork"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的创伤辅助",
         "en": "Socketed Gems are Supported by Level {0} Trauma (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的受伤时施放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cast when Damage Taken"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的召唤物生命辅助",
-        "en": "Socketed Gems are Supported by Level {0} Minion Life"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的和善辅助",
-        "en": "Socketed Gems are Supported by Level {0} Generosity"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的咒术绽放辅助",
@@ -96425,26 +96617,6 @@
       {
         "zh": "插槽中宝石被等级 {0} 的地雷网辅助",
         "en": "Socketed Gems are Supported by Level {0} Minefield (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的增加暴击伤害辅助",
-        "en": "Socketed Gems are supported by Level {0} Increased Critical Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的增加暴击率辅助",
-        "en": "Socketed Gems are Supported by Level {0} Increased Critical Strikes"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的增大范围辅助",
-        "en": "Socketed Gems are Supported by Level {0} Increased Area of Effect"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的多重图腾辅助",
-        "en": "Socketed Gems are Supported by Level {0} Multiple Totems"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的多重打击辅助",
-        "en": "Socketed Gems are supported by Level {0} Multistrike"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的夜刃辅助",
@@ -96459,212 +96631,40 @@
         "en": "Socketed Gems are Supported by Level {0} Locus Mine (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的寒冰刺骨辅助",
-        "en": "Socketed Gems are Supported by Level {0} Bonechill"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的寒冰转烈焰辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cold to Fire"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的引导时施放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cast While Channelling"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的快速投射辅助",
-        "en": "Socketed Gems are supported by Level {0} Faster Projectiles"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的快速攻击辅助",
-        "en": "Socketed Gems are Supported by Level {0} Faster Attacks"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的快速施放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Faster Casting"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的急冻辅助",
-        "en": "Socketed Gems are Supported by Level {0} Hypothermia"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的投射物减速辅助",
-        "en": "Socketed Gems are Supported by Level {0} Slower Projectiles"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的拳霸辅助",
         "en": "Socketed Gems are Supported by Level {0} Fist of War (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的持续时间延长辅助",
-        "en": "Socketed Gems are Supported by Level {0} More Duration"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的持续时间缩短辅助",
-        "en": "Socketed Gems are Supported by Level {0} Less Duration"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的效能辅助",
-        "en": "Socketed Gems are Supported by Level {0} Efficacy"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的无边异能辅助",
-        "en": "Socketed Gems are Supported by Level {0} Unbound Ailments"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的晕眩时施放辅助",
-        "en": "Socketed Gems are supported by Level {0} Cast when Stunned"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的暴击苦痛辅助",
-        "en": "Socketed Gems are Supported by Level {0} Critical Strike Affliction"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的暴击获得暴击球辅助",
-        "en": "Socketed Gems are Supported by Level {0} Power Charge On Critical Strike"
+        "zh": "插槽中宝石被等级 {0} 的晶坠辅助",
+        "en": "Socketed Gems are Supported by Level {0} Pierce"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的末日厄运辅助",
         "en": "Socketed Gems are Supported by Level {0} Impending Doom"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的机率中毒辅助",
-        "en": "Socketed Gems are Supported by Level {0} Chance to Poison"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的机率流血辅助",
-        "en": "Socketed Gems are Supported by Level {0} Chance To Bleed"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的机率逃跑辅助",
-        "en": "Socketed Gems are supported by Level {0} Chance to Flee"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的死亡时施放辅助",
-        "en": "Socketed Gems are supported by Level {0} Cast on Death"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的残暴辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ruthless"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的残虐辅助",
-        "en": "Socketed Gems are Supported by Level {0} Brutality"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的气势辅助",
-        "en": "Socketed Gems are Supported by Level {0} Momentum"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的永恒祝福辅助",
         "en": "Socketed Gems are Supported by Level {0} Eternal Blessing (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的法术图腾辅助",
-        "en": "Socketed Gems are Supported by Level {0} Spell Totem"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的活跃闪电辅助",
         "en": "Socketed Gems are Supported by Level {0} Living Lightning"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的点燃扩散辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ignite Proliferation"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的炼狱军团辅助",
-        "en": "Socketed Gems are Supported by Level {0} Infernal Legion"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的烈焰之木辅助",
         "en": "Socketed Gems are Supported by Level {0} Flamewood"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的燃烧伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Burning Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的燃烧辅助",
-        "en": "Socketed Gems are Supported by Level {0} Combustion"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的物品数量增幅辅助",
-        "en": "Socketed Gems are Supported by Level {0} Item Rarity"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的物品稀有度增幅辅助",
-        "en": "Socketed Gems are Supported by Level {0} Item Rarity"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的牺牲辅助",
-        "en": "Socketed Gems are Supported by Level {0} Immolate"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的献祭辅助",
         "en": "Socketed Gems are Supported by Level {0} Sacrifice (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的生命偷取辅助",
-        "en": "Socketed Gems are supported by Level {0} Life Leech"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的瘫痪辅助",
-        "en": "Socketed Gems are Supported by Level {0} Maim"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的盛怒辅助",
-        "en": "Socketed Gems are Supported by Level {0} Rage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的砲塔图腾辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ballista Totem"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的磨炼辅助",
-        "en": "Socketed Gems are Supported by Level {0} Pulverise"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的神圣妖精辅助",
-        "en": "Socketed Gems are Supported by Level {0} Divine Blessing"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的神圣祝福辅助",
-        "en": "Socketed Gems are Supported by Level {0} Divine Blessing"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的秘能波动辅助",
-        "en": "Socketed Gems are Supported by Level {0} Arcane Surge"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的秘能爆发辅助",
-        "en": "Socketed Gems are Supported by Level {0} Spell Cascade"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的穿刺辅助",
-        "en": "Socketed Gems are Supported by Level {0} Impale"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的穿透辅助",
         "en": "Socketed Gems are Supported by Level {0} Pierce"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的箭矢新星辅助",
-        "en": "Socketed Gems are Supported by Level {0} Arrow Nova"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的精确辅助",
         "en": "Socketed Gems are Supported by Level {0} Pinpoint (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的肉盾辅助",
-        "en": "Socketed Gems are Supported by Level {0} Meat Shield"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的致盲辅助",
-        "en": "Socketed Gems are supported by Level {0} Blind"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的虐待辅助",
-        "en": "Socketed Gems are Supported by Level {0} Sadism"
       },
       {
         "zh": "插槽中宝石被等级 {0} 的诅咒地面辅助",
@@ -96675,104 +96675,12 @@
         "en": "Socketed Gems are Supported by Level {0} Swiftbrand (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的近战伤害扩散辅助",
-        "en": "Socketed Gems are supported by Level {0} Melee Splash"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的近战击晕获得耐力球辅助",
-        "en": "Socketed Gems are Supported by Level {0} Endurance Charge on Melee Stun"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的近战击杀时施放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cast On Melee Kill"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的近战物理伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Melee Physical Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的返回投射物辅助",
-        "en": "Socketed Gems are Supported by Level {0} Returning Projectiles"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的连锁辅助",
-        "en": "Socketed Gems are Supported by Level {0} Chain"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的酷寒之系辅助",
-        "en": "Socketed Gems are Supported by Level {0} Frigid Bond"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的钢铁意志辅助",
-        "en": "Socketed Gems are Supported by Level {0} Iron Will"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的闪电穿透辅助",
-        "en": "Socketed Gems are Supported by Level {0} Lightning Penetration"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的附加冰冷伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Added Cold Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的附加混沌伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Added Chaos Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的附加火焰伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Added Fire Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的附加闪电伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Added Lightning Damage"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的陷阱冷却辅助",
-        "en": "Socketed Gems are Supported by Level {0} Advanced Traps"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的陷阱辅助",
-        "en": "Socketed Gems are Supported by Level {0} Trap"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的集中效应辅助",
-        "en": "Socketed Gems are Supported by Level {0} Concentrated Effect"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的零点射击辅助",
         "en": "Socketed Gems are Supported by Level {0} Point Blank (Random Support Gem)"
       },
       {
-        "zh": "插槽中宝石被等级 {0} 的霜咬辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ice Bite"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的额外命中辅助",
-        "en": "Socketed Gems are supported by Level {0} Additional Accuracy"
-      },
-      {
         "zh": "插槽中宝石被等级 {0} 的高能地雷辅助",
         "en": "Socketed Gems are Supported by Level {0} High-Impact Mine (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的高阶齐射辅助",
-        "en": "Socketed Gems are Supported by Level {0} Greater Volley"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的魔力偷取辅助",
-        "en": "Socketed Gems are Supported by Level {0} Mana Leech"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的魔造箭矢辅助",
-        "en": "Socketed Gems are Supported by Level {0} Manaforged Arrows"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 的齐射辅助",
-        "en": "Socketed Gems are Supported by Level {0} Volley"
-      },
-      {
-        "zh": "插槽中宝石被等级 {0} 精准破坏辅助",
-        "en": "Socketed Gems are Supported by Level {0} Controlled Destruction"
       },
       {
         "zh": "插槽中宝石造成两倍伤害",
@@ -96841,10 +96749,6 @@
       {
         "zh": "插槽中的力量宝石 +{0}% 品质",
         "en": "+{0}% to Quality of Socketed Strength Gems"
-      },
-      {
-        "zh": "插槽中的宝石会被等级 {0} 的专注引导辅助",
-        "en": "Socketed Gems are Supported by Level {0} Focused Channelling"
       },
       {
         "zh": "插槽中的宝石受 {0} 级投射物归返辅助",
@@ -97547,104 +97451,16 @@
         "en": "Socketed Gems are Supported by Level {0} Volley (Random Support Gem)"
       },
       {
-        "zh": "插槽中的宝石被等级 {0} 的亢奋辅助",
-        "en": "Socketed Gems are Supported by Level {0} Innervate"
-      },
-      {
-        "zh": "插槽中的宝石被等级 {0} 的机率流血辅助",
-        "en": "Socketed Gems are supported by Level {0} Chance to Bleed"
-      },
-      {
-        "zh": "插槽中的宝石被等级 {0} 的残酷辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cruelty"
-      },
-      {
-        "zh": "插槽中的宝石被等级 {0} 的活栓辅助",
-        "en": "Socketed Gems are Supported by Level {0} Lifetap"
-      },
-      {
-        "zh": "插槽中的宝石被等级 {0} 的罪恶毒素辅助",
-        "en": "Socketed Gems are Supported by Level {0} Vile Toxins"
-      },
-      {
-        "zh": "插槽中的宝石被等级 {0} 的释放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Unleash"
-      },
-      {
         "zh": "插槽中的宝石被等级 {0} 的释紧急诏令辅助",
         "en": "Socketed Gems are Supported by Level {0} Urgent Orders (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中的宝石被等级1的高阶施放回响辅助",
-        "en": "Socketed Gems are Supported by Level 1 Greater Spell Echo"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的和平辅助",
-        "en": "Socketed Gems are Supported by Level {0} Generosity"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的多重投射物辅助",
-        "en": "Socketed Gems are Supported by Level {0} Multiple Projectiles"
       },
       {
         "zh": "插槽中的宝石被等级{0}的异界诅咒光环辅助",
         "en": "Socketed Gems are Supported by Level {0} Blasphemy (Random Support Gem)"
       },
       {
-        "zh": "插槽中的宝石被等级{0}的放逐辅助",
-        "en": "Socketed Gems are Supported by Level {0} Unleash"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的暴食辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ruthless"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的瓦尔牺牲辅助",
-        "en": "Socketed Gems are Supported by Level {0} Immolate"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的磁能辅助",
-        "en": "Socketed Gems are Supported by Level {0} Efficacy"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的裂隙辅助",
-        "en": "Socketed Gems are supported by Level {0} Fork"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的霜法辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ice Bite"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的骨刺辅助",
-        "en": "Socketed Gems are Supported by Level {0} Impale"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶先祖怒嚎辅助",
-        "en": "Socketed Gems are Supported by Level {0} Ancestral Call"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶分裂辅助",
-        "en": "Socketed Gems are supported by Level {0} Fork"
-      },
-      {
         "zh": "插槽中的宝石被等级{0}的高阶力量紊乱辅助",
         "en": "Socketed Gems are Supported by Level {0} Kinetic Instability (Random Support Gem)"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶多重打击辅助",
-        "en": "Socketed Gems are supported by Level {0} Multistrike"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶秘能爆发辅助",
-        "en": "Socketed Gems are Supported by Level {0} Greater Spell Cascade"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶连锁辅助",
-        "en": "Socketed Gems are Supported by Level {0} Chain"
-      },
-      {
-        "zh": "插槽中的宝石被等级{0}的高阶释放辅助",
-        "en": "Socketed Gems are Supported by Level {0} Unleash"
       },
       {
         "zh": "插槽中的宝石造成 {0} 至 {1} 额外火焰伤害",
@@ -97783,10 +97599,6 @@
         "en": "+{0}% to Quality of Socketed Melee Gems"
       },
       {
-        "zh": "插槽中的重击宝石被等级 25 的地破辅助",
-        "en": "Socketed Slam Gems are Supported by Level 25 Earthbreaker"
-      },
-      {
         "zh": "插槽中的闪电宝石 +{0}% 品质",
         "en": "+{0}% to Quality of Socketed Lightning Gems"
       },
@@ -97825,10 +97637,6 @@
       {
         "zh": "插槽中陷阱或地雷宝石等级 +{0}",
         "en": "+{0} to Level of Socketed Trap or Mine Gems"
-      },
-      {
-        "zh": "插槽中非引导施放的弓技能被狙击触发 插槽中触发型弓技能有 0.05 秒冷却时间",
-        "en": "Socketed Non-Channelling Bow Skills are Triggered by Snipe Socketed Triggered Bow Skills gain a 0.05 second Cooldown"
       },
       {
         "zh": "插槽中魔像技能击中时有 {0}% 机率嘲讽",
@@ -97885,6 +97693,10 @@
       {
         "zh": "插槽内的技能石被等级 {0} 的【弹幕】辅助",
         "en": "Socketed Gems are Supported by Level {0} Barrage (Random Support Gem)"
+      },
+      {
+        "zh": "插槽内的技能石被等级 {0} 的【箭之新星】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Arrow Nova (Random Support Gem)"
       },
       {
         "zh": "插槽内的技能造成的攻击总伤害额外提高 {0}",
@@ -99427,10 +99239,6 @@
         "en": "This Skill's Cooldown does not recover during its effect"
       },
       {
-        "zh": "效果持续时间内立即获得生命和魔力偷取",
-        "en": "Life and Mana Leech are instant during effect"
-      },
-      {
         "zh": "效果持续时间内获得不洁之力",
         "en": "Unholy Might during Effect"
       },
@@ -99501,10 +99309,6 @@
       {
         "zh": "效果持续时间内，{0}% 闪电伤害偷取生命",
         "en": "{0}% of Lightning Damage Leeched as Life during Effect"
-      },
-      {
-        "zh": "效果持续时间内，{0}% 闪电伤害偷取魔力",
-        "en": "{0}% of Lightning Damage Leeched as Mana during Effect"
       },
       {
         "zh": "效果持续时间内，你可以施加 {0} 个额外的诅咒",
@@ -102815,10 +102619,6 @@
         "en": "{0}% less minimum Physical Attack damage with Critical Hits"
       },
       {
-        "zh": "暴击时产生奉献地面",
-        "en": "Creates Consecrated Ground on Critical Strike"
-      },
-      {
         "zh": "暴击时会获得暴击球",
         "en": "Gain a Power Charge on Critical Strike"
       },
@@ -104007,10 +103807,6 @@
         "en": "Skills Chain an additional time while at maximum Frenzy Charges"
       },
       {
-        "zh": "最大狂怒球时，攻击造成敌人中毒",
-        "en": "While at maximum Frenzy Charges, Attacks Poison Enemies"
-      },
-      {
         "zh": "最大狙击层数 +{0}",
         "en": "+{0} to maximum Snipe Stages"
       },
@@ -104433,10 +104229,6 @@
       {
         "zh": "月影护身符",
         "en": "Lunar Amulets"
-      },
-      {
-        "zh": "有 1 个额外固定词缀",
-        "en": "Has an additional Implicit Mod"
       },
       {
         "zh": "有 1 颗双手剑的熔火天赋树 若此词缀被移除，熔火天赋树也会被移除",
@@ -109771,30 +109563,6 @@
         "en": "This Spell deals {0} to {1}, plus {2} of your maximum Life, as base Fire Damage"
       },
       {
-        "zh": "此物品上宝石被等级 {0} 的元素伤害攻击辅助",
-        "en": "Socketed Gems are supported by Level {0} Elemental Damage with Attacks"
-      },
-      {
-        "zh": "此物品上宝石被等级 {0} 的召唤物伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Minion Damage"
-      },
-      {
-        "zh": "此物品上宝石被等级 {0} 的召唤物速度辅助",
-        "en": "Socketed Gems are Supported by Level {0} Minion Speed"
-      },
-      {
-        "zh": "此物品上宝石被等级 {0} 的散弹陷阱辅助",
-        "en": "Socketed Gems are Supported by Level {0} Cluster Trap"
-      },
-      {
-        "zh": "此物品上宝石被等级 {0} 的暴击时施放辅助",
-        "en": "Socketed Gems are supported by Level {0} Cast On Critical Strike"
-      },
-      {
-        "zh": "此物品上宝石被等级 {0} 的陷阱及地雷伤害辅助",
-        "en": "Socketed Gems are Supported by Level {0} Trap And Mine Damage"
-      },
-      {
         "zh": "此物品上捷光环宝石等级 +{0}",
         "en": "+{0} to Level of Socketed Herald Gems"
       },
@@ -109809,6 +109577,10 @@
       {
         "zh": "此物品上的技能石元素总伤害额外提高 {0}",
         "en": "Socketed Gems deal {0} more Elemental Damage"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的 低阶多重投射 辅助",
+        "en": "Socketed Gems are Supported by Level {0} Multiple Projectiles (Random Support Gem)"
       },
       {
         "zh": "此物品上的技能石受到 {0} 级的 击中附加诅咒 辅助",
@@ -109839,6 +109611,10 @@
         "en": "Socketed Gems are Supported by Level {0} Ranged Attack Totem"
       },
       {
+        "zh": "此物品上的技能石受到 {0} 级的 齐射 辅助",
+        "en": "Socketed Gems are Supported by Level {0} Volley (Random Support Gem)"
+      },
+      {
         "zh": "此物品上的技能石受到 {0} 级的【充能陷阱】辅助",
         "en": "Socketed Gems are Supported by Level {0} Charged Traps (Random Support Gem)"
       },
@@ -109851,16 +109627,44 @@
         "en": "Socketed Gems are Supported by Level {0} Inspiration (Random Support Gem)"
       },
       {
+        "zh": "此物品上的技能石受到 {0} 级的【尖刺战杖】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Impale (Random Support Gem)"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的【弩炮图腾】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Ballista Totem (Random Support Gem)"
+      },
+      {
         "zh": "此物品上的技能石受到 {0} 级的【强化版击中附加诅咒】辅助",
         "en": "Socketed Gems are Supported by Level {0} Awakened Curse On Hit"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的【怒火】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Rage (Random Support Gem)"
       },
       {
         "zh": "此物品上的技能石受到 {0} 级的【狂怒饕餮】辅助",
         "en": "Socketed Gems are Supported by Level {0} Feeding Frenzy (Random Support Gem)"
       },
       {
+        "zh": "此物品上的技能石受到 {0} 级的【穿刺】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Impale (Random Support Gem)"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的【粉碎】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Pulverise (Random Support Gem)"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的【肉盾】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Meat Shield (Random Support Gem)"
+      },
+      {
         "zh": "此物品上的技能石受到 {0} 级的【近战】辅助",
         "en": "Socketed Gems are Supported by Level {0} Close Combat (Random Support Gem)"
+      },
+      {
+        "zh": "此物品上的技能石受到 {0} 级的【链爆地雷】辅助",
+        "en": "Socketed Gems are Supported by Level {0} Blastchain Mine (Random Support Gem)"
       },
       {
         "zh": "此物品上的技能石受到 {0} 级的【震波】辅助",
@@ -110347,14 +110151,6 @@
         "en": "+{0} to Level of Socketed Gems"
       },
       {
-        "zh": "此物品插槽中宝石被等级 {0} 的护体辅助",
-        "en": "Socketed Gems are Supported by Level {0} Fortify"
-      },
-      {
-        "zh": "此物品插槽中宝石被等级 {0} 的连锁爆破地雷辅助",
-        "en": "Socketed Gems are Supported by Level {0} Blastchain Mine"
-      },
-      {
         "zh": "此物品插槽中宝石造成 {0}% 更多持续伤害",
         "en": "Socketed Gems deal {0}% more Damage over Time"
       },
@@ -110407,16 +110203,8 @@
         "en": "+{0} to Level of Socketed Vaal Gems"
       },
       {
-        "zh": "此物品插槽中的宝石由等级 {0} 的击退辅助",
-        "en": "Socketed Gems are Supported by Level {0} Knockback"
-      },
-      {
         "zh": "此物品插槽中移动宝石等级 +{0}",
         "en": "+{0} to Level of Socketed Movement Gems"
-      },
-      {
-        "zh": "此物品插槽中诅咒宝石由等级 {0} 诅咒光环辅助",
-        "en": "Socketed Gems are Supported by Level {0} Blasphemy"
       },
       {
         "zh": "此物品插槽中诅咒宝石等级 +{0}",
@@ -114839,10 +114627,6 @@
         "en": "Gain {0} Life per Bleeding Enemy Hit"
       },
       {
-        "zh": "每个击中被嘲讽的敌人，获得 {0} 魔力",
-        "en": "Gain {0} Mana per Taunted Enemy Hit"
-      },
-      {
         "zh": "每个刀刃可使法术暴击率提高 {0}",
         "en": "{0} increased Critical Strike Chance for each blade"
       },
@@ -117285,10 +117069,6 @@
       {
         "zh": "每击中一个敌人，获得 {0} 生命",
         "en": "Grants {0} Life per Enemy Hit"
-      },
-      {
-        "zh": "每击中一个敌人，获得 {0} 生命和魔力",
-        "en": "Grants {0} Life and Mana per Enemy Hit"
       },
       {
         "zh": "每击中一个敌人，获得 {0} 魔力",
@@ -121843,10 +121623,6 @@
         "en": "More Stun Buildup every fourth use@{0}%"
       },
       {
-        "zh": "每等级增加 {0}% 元素伤害",
-        "en": "{0}% increased Elemental Damage per Level"
-      },
-      {
         "zh": "每等级增加 {0}% 全域暴击率",
         "en": "{0}% increased Global Critical Strike Chance per Level"
       },
@@ -121861,18 +121637,6 @@
       {
         "zh": "每等级有 {0} 物理伤害转化为混沌伤害",
         "en": "{0} of Physical Damage Converted to Chaos Damage per Level"
-      },
-      {
-        "zh": "每等级每次击杀获得 {0} 生命",
-        "en": "Gain {0} Life on Kill per Level"
-      },
-      {
-        "zh": "每等级每次击杀获得 {0} 能量护盾",
-        "en": "Gain {0} Energy Shield on Kill per Level"
-      },
-      {
-        "zh": "每等级每次击杀获得 {0} 魔力",
-        "en": "Gain {0} Mana on Kill per Level"
       },
       {
         "zh": "每等级每秒回复 {0} 生命",
@@ -130443,6 +130207,10 @@
         "en": "Biostatic Rings"
       },
       {
+        "zh": "用 {0} 枚金币纪念 卡斯皮罗 范围内的天赋被 永恒帝国 抑制",
+        "en": "Commissioned {0} coins to commemorate Caspiro\nPassives in radius are Conquered by the Eternal Empire"
+      },
+      {
         "zh": "用 {0} 枚金币纪念切特斯",
         "en": "Commissioned {0} coins to commemorate Chitus"
       },
@@ -132275,6 +132043,10 @@
         "en": "Allocates Oath of Spring if you have the matching modifier on Forbidden Flame"
       },
       {
+        "zh": "禁断之火上有匹配的词缀则配置 暗影",
+        "en": "Allocates Opportunistic if you have the matching modifier on Forbidden Flame"
+      },
+      {
         "zh": "禁断之火上有匹配的词缀则配置 暗影之血",
         "en": "Allocates Shadowed Blood if you have the matching modifier on Forbidden Flame"
       },
@@ -132929,6 +132701,10 @@
       {
         "zh": "禁断之肉上有匹配的词缀则配置 春日誓言",
         "en": "Allocates Oath of Spring if you have the matching modifier on Forbidden Flesh"
+      },
+      {
+        "zh": "禁断之肉上有匹配的词缀则配置 暗影",
+        "en": "Allocates Opportunistic if you have the matching modifier on Forbidden Flesh"
       },
       {
         "zh": "禁断之肉上有匹配的词缀则配置 暗影之血",
@@ -135043,6 +134819,10 @@
         "en": "Arrows gain Critical Hit Chance as they travel farther, up to"
       },
       {
+        "zh": "箭矢穿透一个额外目标",
+        "en": "Arrows Pierce an additional Target"
+      },
+      {
         "zh": "箭矢穿透所有目标",
         "en": "Arrows Pierce all Targets"
       },
@@ -136937,6 +136717,10 @@
       {
         "zh": "致盲一个敌人",
         "en": "Blinds Enemies"
+      },
+      {
+        "zh": "致盲一个未被致盲的稀有或传奇敌人时，获得一个随机神龛增益，持续 {0} 秒",
+        "en": "Gain a random Shrine Buff for {0} seconds when you Blind a non-Blinded Rare or Unique Enemy"
       },
       {
         "zh": "致盲不影响你的光线范围",
@@ -142647,10 +142431,6 @@
         "en": "With at least 40 Intelligence in Radius, Projectiles gain radius as they travel farther, up to a maximum of +{0} metre to radius"
       },
       {
-        "zh": "若范围内含 40 智慧，火球投射物爆炸范围将随着飞行距离提升，最多增加 {0}% 范围",
-        "en": "With at least 40 Intelligence in Radius, Fireball Projectiles gain Area as they travel farther, up to {0}% increased Area of Effect"
-      },
-      {
         "zh": "若范围内含 40 智慧，熔岩翻腾造成 {0}% 更多伤害",
         "en": "With at least 40 Intelligence in Radius, Rolling Magma deals {0}% more Damage"
       },
@@ -145017,6 +144797,10 @@
       {
         "zh": "苦痛爬行者击中时有 {0}% 的几率施加 {1} 秒死亡凋零",
         "en": "Agony Crawler has {0}% chance to inflict Withered for {1} seconds on Hit"
+      },
+      {
+        "zh": "苦血上限等同于你的生命上限",
+        "en": "Maximum Bitterblood is equal to your Maximum Life"
       },
       {
         "zh": "苦难共磨",
@@ -147439,84 +147223,12 @@
         "en": "Grants Level {0} Frostbolt Skill"
       },
       {
-        "zh": "获得 {0} 级的【冰霜闪现】技能",
-        "en": "Grants Level {0} Frostblink Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【冲刺】技能",
-        "en": "Grants Level {0} Dash Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【召唤巨石魔像】",
-        "en": "Grants Level {0} Summon Stone Golem Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【复仇】",
-        "en": "Grants Level {0} Vengeance Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【威吓战吼】",
-        "en": "Grants Level {0} Intimidating Cry Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【幻象传送】",
-        "en": "Grants Level {0} Illusory Warp Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【捕熊陷阱】",
-        "en": "Grants Level {0} Bear Trap Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【烙印喷涌】",
-        "en": "Grants Level {0} Brandsurge Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【狙击】技能",
-        "en": "Grants Level {0} Snipe Skill"
-      },
-      {
-        "zh": "获得 {0} 级的【疯狂之拥】技能",
-        "en": "Grants Level {0} Embrace Madness Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【元素之愈】",
-        "en": "Grants Level {0} Gluttony of Elements Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【元素净化】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Purity of Elements Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【冰风暴】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Icestorm Skill"
-      },
-      {
         "zh": "获得 {0} 级的主动技能【冻伤】，且可被此道具上的技能石辅助",
         "en": "Grants Level {0} Frostbite Skill"
       },
       {
-        "zh": "获得 {0} 级的主动技能【坚决战吼】",
-        "en": "Grants Level {0} Enduring Cry Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【多里亚尼之触】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Doryani's Touch Skill"
-      },
-      {
         "zh": "获得 {0} 级的主动技能【奋锐光环】",
         "en": "Grants Level {0} Zealotry Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【威吓战吼】",
-        "en": "Grants Level {0} Intimidating Cry Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【嫉妒】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Envy Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【寒冰之捷】",
-        "en": "Grants Level {0} Herald of Ice Skill"
       },
       {
         "zh": "获得 {0} 级的主动技能【尊严】",
@@ -147527,80 +147239,16 @@
         "en": "Grants Level {0} Malevolence Skill"
       },
       {
-        "zh": "获得 {0} 级的主动技能【惩击】",
-        "en": "Grants Level {0} Smite Skill"
-      },
-      {
         "zh": "获得 {0} 级的主动技能【投射物要害】，且可被此道具上的技能石辅助",
         "en": "Grants Level {0} Projectile Weakness Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【活力】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Vitality Skill"
       },
       {
         "zh": "获得 {0} 级的主动技能【深渊战吼】",
         "en": "Grants Level {0} Abyssal Cry Skill"
       },
       {
-        "zh": "获得 {0} 级的主动技能【清晰】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Clarity Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【激励战吼】",
-        "en": "Grants Level {0} Rallying Cry Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【灰烬之捷】",
-        "en": "Grants Level {0} Herald of Ash Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【灼热光线】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Scorching Ray Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【猫之势】",
-        "en": "Grants Level {0} Aspect of the Cat Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【瓦尔冰霜净化】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Vaal Impurity of Ice Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【瓦尔火焰净化】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Vaal Impurity of Fire Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【瓦尔闪电净化】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Vaal Impurity of Lightning Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【精准】，且可被此道具上的技能石辅助",
-        "en": "Grants Level {0} Precision Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【蛛之势】",
-        "en": "Grants Level {0} Aspect of the Spider Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【蟹之势】",
-        "en": "Grants Level {0} Aspect of the Crab Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【诱饵图腾】",
-        "en": "Grants Level {0} Decoy Totem Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【闪电之捷】",
-        "en": "Grants Level {0} Herald of Thunder Skill"
-      },
-      {
         "zh": "获得 {0} 级的主动技能【闪电传送】，且可被此道具上的技能石辅助",
         "en": "Grants Level {0} Lightning Warp Skill"
-      },
-      {
-        "zh": "获得 {0} 级的主动技能【鸟之势】",
-        "en": "Grants Level {0} Aspect of the Avian Skill"
       },
       {
         "zh": "获得 {0} 级的召唤兽化之爪",
@@ -147625,14 +147273,6 @@
       {
         "zh": "获得 {0} 级的海王之势技能",
         "en": "Grants Level {0} Aspect of the Brine King Skill"
-      },
-      {
-        "zh": "获得 {0} 级的的主动技能【召唤石化雕像】",
-        "en": "Grants Level {0} Petrification Statue Skill"
-      },
-      {
-        "zh": "获得 {0} 级的的主动技能【血脉奉献】",
-        "en": "Grants Level {0} Blood Offering Skill"
       },
       {
         "zh": "获得 {0} 级的野蛮藤壶",
@@ -147915,42 +147555,6 @@
         "en": "Gain Cold Thorns Damage equal to {0}% of your maximum Mana"
       },
       {
-        "zh": "获得召唤方位神谕技能",
-        "en": "Grants Summon Harbinger of Directions Skill"
-      },
-      {
-        "zh": "获得召唤时间神谕技能",
-        "en": "Grants Summon Harbinger of Time Skill"
-      },
-      {
-        "zh": "获得召唤秘能神谕技能",
-        "en": "Grants Summon Harbinger of the Arcane Skill"
-      },
-      {
-        "zh": "获得召唤高阶专注神谕技能",
-        "en": "Grants Summon Greater Harbinger of Focus Skill"
-      },
-      {
-        "zh": "获得召唤高阶方位神谕技能",
-        "en": "Grants Summon Greater Harbinger of Directions Skill"
-      },
-      {
-        "zh": "获得召唤高阶时间神谕技能",
-        "en": "Grants Summon Greater Harbinger of Time Skill"
-      },
-      {
-        "zh": "获得召唤高阶残暴神谕技能",
-        "en": "Grants Summon Greater Harbinger of Brutality Skill"
-      },
-      {
-        "zh": "获得召唤高阶秘能神谕技能",
-        "en": "Grants Summon Greater Harbinger of the Arcane Skill"
-      },
-      {
-        "zh": "获得召唤高阶风暴神谕技能",
-        "en": "Grants Summon Greater Harbinger of Storms Skill"
-      },
-      {
         "zh": "获得吸收球而不暴击球",
         "en": "Gain Absorption Charges instead of Power Charges"
       },
@@ -148001,10 +147605,6 @@
       {
         "zh": "获得总能量护盾上限@{0}",
         "en": "Total Maximum Energy Shield granted@{0}"
-      },
-      {
-        "zh": "获得技能等级 {0} 的多里亚尼之触",
-        "en": "Grants Level {0} Doryani's Touch Skill"
       },
       {
         "zh": "获得护体时护甲提高 {0}",
@@ -148463,6 +148063,10 @@
         "en": "Gain Stun Threshold equal to the lowest of Evasion and Armour on your Helmet"
       },
       {
+        "zh": "获得等同于所消耗生命的苦血",
+        "en": "Gain Bitterblood equal to Life spent"
+      },
+      {
         "zh": "获得等同于攻击击中溢出几率 {0}% 的额外暴击几率",
         "en": "Gain additional Critical Hit Chance equal to {0}% of excess chance to Hit with Attacks"
       },
@@ -148511,64 +148115,8 @@
         "en": "Gain {0}% of maximum Mana as Extra maximum Energy Shield"
       },
       {
-        "zh": "获得等级 20 的召唤凶猛之爪技能",
-        "en": "Grants Level 20 Summon Bestial Ursa Skill"
-      },
-      {
-        "zh": "获得等级 20 的召唤凶猛恐喙鸟技能",
-        "en": "Grants Level 20 Summon Bestial Rhoa Skill"
-      },
-      {
-        "zh": "获得等级 20 的召唤凶猛蟒蛇技能",
-        "en": "Grants Level 20 Summon Bestial Snake Skill"
-      },
-      {
-        "zh": "获得等级 {0} 冰霜之捷技能",
-        "en": "Grants Level {0} Herald of Ice Skill"
-      },
-      {
-        "zh": "获得等级 {0} 坚决战吼技能",
-        "en": "Grants Level {0} Enduring Cry Skill"
-      },
-      {
-        "zh": "获得等级 {0} 激励战吼技能",
-        "en": "Grants Level {0} Rallying Cry Skill"
-      },
-      {
-        "zh": "获得等级 {0} 灰烬之捷技能",
-        "en": "Grants Level {0} Herald of Ash Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的傲猫祝福技能",
-        "en": "Grants Level {0} Aspect of the Cat Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的元素之愈技能",
-        "en": "Grants Level {0} Gluttony of Elements Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的元素净化技能",
-        "en": "Grants Level {0} Purity of Elements Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的冬潮烙印技能",
-        "en": "Grants Level {0} Wintertide Brand Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的冰风暴技能",
-        "en": "Grants Level {0} Icestorm Skill"
-      },
-      {
         "zh": "获得等级 {0} 的冻伤技能",
         "en": "Grants Level {0} Frostbite Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的剑刃风暴技能",
-        "en": "Grants Level {0} Icestorm Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的召唤巨石魔像技能",
-        "en": "Grants Level {0} Summon Stone Golem Skill"
       },
       {
         "zh": "获得等级 {0} 的召唤德瑞肖像技能 被召唤时插槽中咒术诅咒技能被德瑞肖像触发 来自插槽技能的咒术可以套用 5 个额外诅咒 20% 更少插槽中咒术技能的效果",
@@ -148579,58 +148127,6 @@
         "en": "Grants Level {0} Summon Doedre's Effigy Skill Socketed Hex Curse Skills are Triggered by Doedre's Effigy when Summoned Hexes from Socketed Skills can apply 5 additional Curses"
       },
       {
-        "zh": "获得等级 {0} 的号召技能",
-        "en": "Grants Level {0} Convocation Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的君主意志技能",
-        "en": "Grants Level {0} Will of the Lords Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的咒死技能",
-        "en": "Grants Level {0} Death Wish Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的嗜血技能",
-        "en": "Grants Level {0} Thirst for Blood Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的复仇技能",
-        "en": "Grants Level {0} Vengeance Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的女王之欲技能",
-        "en": "Grants Level {0} Queen's Demand Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的巢裔之捷技能",
-        "en": "Grants Level {0} Herald of the Hive Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的平静",
-        "en": "Grants level {0} Pacify"
-      },
-      {
-        "zh": "获得等级 {0} 的平静技能",
-        "en": "Grants level {0} Pacify"
-      },
-      {
-        "zh": "获得等级 {0} 的幻影传送技能",
-        "en": "Grants Level {0} Illusory Warp Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的幻步技能",
-        "en": "Grants Level {0} Dash Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的忌妒技能",
-        "en": "Grants Level {0} Envy Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的恫吓战吼技能",
-        "en": "Grants Level {0} Intimidating Cry Skill"
-      },
-      {
         "zh": "获得等级 {0} 的恶意技能",
         "en": "Grants Level {0} Malevolence Skill"
       },
@@ -148639,132 +148135,24 @@
         "en": "Grants Level {0} Battlemage's Cry Skill"
       },
       {
-        "zh": "获得等级 {0} 的拥抱疯魔技能",
-        "en": "Grants Level {0} Embrace Madness Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的捕熊陷阱技能",
-        "en": "Grants Level {0} Bear Trap Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的无极赤炎技能",
-        "en": "Grants Level {0} Approaching Flames Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的毒蛛祝福技能",
-        "en": "Grants Level {0} Aspect of the Spider Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的活力技能",
-        "en": "Grants Level {0} Vitality Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的清晰技能",
-        "en": "Grants Level {0} Clarity Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的炽灼奔流技能",
-        "en": "Grants Level {0} Scorching Ray Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的烙印波动技能",
-        "en": "Grants Level {0} Brandsurge Skill"
-      },
-      {
         "zh": "获得等级 {0} 的狂热技能",
         "en": "Grants Level {0} Zealotry Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的狙击技能",
-        "en": "Grants Level {0} Snipe Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的瓦尔．不净之冰技能",
-        "en": "Grants Level {0} Vaal Impurity of Ice Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的瓦尔．不净之火技能",
-        "en": "Grants Level {0} Vaal Impurity of Fire Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的瓦尔．不净之雷技能",
-        "en": "Grants Level {0} Vaal Impurity of Lightning Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的石化雕像技能",
-        "en": "Grants Level {0} Petrification Statue Skill"
       },
       {
         "zh": "获得等级 {0} 的禁咒",
         "en": "Grants level {0} Affliction"
       },
       {
-        "zh": "获得等级 {0} 的粉碎之拳技能",
-        "en": "Grants Level {0} Crushing Fist Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的精准技能",
-        "en": "Grants Level {0} Precision Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的苦行印记",
-        "en": "Grants level {0} Penance Mark"
-      },
-      {
-        "zh": "获得等级 {0} 的苦行印记技能",
-        "en": "Grants level {0} Penance Mark"
-      },
-      {
-        "zh": "获得等级 {0} 的萎灭技能",
-        "en": "Grants Level {0} Blight Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的蟹将祝福技能",
-        "en": "Grants Level {0} Aspect of the Crab Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的血祭圣礼技能",
-        "en": "Grants Level {0} Blood Sacrament Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的贪婪技能",
-        "en": "Grants Level {0} Ravenous Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的错乱技能",
-        "en": "Grants Level {0} Unhinge Skill"
+        "zh": "获得等级 {0} 的禁咒技能",
+        "en": "Grants level {0} Affliction"
       },
       {
         "zh": "获得等级 {0} 的闪电传送技能",
         "en": "Grants Level {0} Lightning Warp Skill"
       },
       {
-        "zh": "获得等级 {0} 的雷鸣重击技能",
-        "en": "Grants Level {0} Smite Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的霜涟之瞬技能",
-        "en": "Grants Level {0} Frostblink Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的飞羽祝福技能",
-        "en": "Grants Level {0} Aspect of the Avian Skill"
-      },
-      {
         "zh": "获得等级 {0} 的骄傲技能",
         "en": "Grants Level {0} Pride Skill"
-      },
-      {
-        "zh": "获得等级 {0} 的鲜血奉献技能",
-        "en": "Grants Level {0} Blood Offering Skill"
-      },
-      {
-        "zh": "获得等级 {0} 诱饵图腾技能",
-        "en": "Grants Level {0} Decoy Totem Skill"
-      },
-      {
-        "zh": "获得等级 {0} 闪电之捷技能",
-        "en": "Grants Level {0} Herald of Thunder Skill"
       },
       {
         "zh": "获得等级{0}的炽炎灼视",
@@ -148845,10 +148233,6 @@
       {
         "zh": "获得连击时，获得一个额外连击",
         "en": "When you gain Combo, gain an additional Combo"
-      },
-      {
-        "zh": "获得钢之呼唤",
-        "en": "Grants Call of Steel"
       },
       {
         "zh": "获得错乱效果",
@@ -150921,10 +150305,6 @@
       {
         "zh": "被击中时 +{0} 承受闪电伤害",
         "en": "+{0} Lightning Damage taken from Hits"
-      },
-      {
-        "zh": "被击中时 {0}% 机率产生感电地面",
-        "en": "{0}% chance to create Shocked Ground when Hit"
       },
       {
         "zh": "被击中时 {0}% 机率制造一团烟雾",
@@ -167951,10 +167331,6 @@
         "en": "Regenerate {0}% of Life per second while on Low Life"
       },
       {
-        "zh": "贫血时每秒回复 {0}% 能量护盾",
-        "en": "Regenerate {0}% of Energy Shield per second while on Low Life"
-      },
-      {
         "zh": "贫血时立即恢复",
         "en": "Instant Recovery when on Low Life"
       },
@@ -168015,6 +167391,26 @@
         "en": "Scion: {0} to All Attributes"
       },
       {
+        "zh": "赋予 {0} 级 时空幻影",
+        "en": "Grants Level {0} Temporal Mirage Skill"
+      },
+      {
+        "zh": "赋予 {0} 级 猎巫人之柴堆",
+        "en": "Grants Level {0} Witchhunter's Pyre"
+      },
+      {
+        "zh": "赋予 {0} 级 虫群之捷",
+        "en": "Grants Level {0} Herald of the Hive Skill"
+      },
+      {
+        "zh": "赋予 {0} 级时空幻影技能",
+        "en": "Grants Level {0} Temporal Mirage Skill"
+      },
+      {
+        "zh": "赋予 {0} 级猎巫人之柴堆技能",
+        "en": "Grants Level {0} Witchhunter's Pyre"
+      },
+      {
         "zh": "赋予{0}级闪电净化光环",
         "en": "Grants Level {0} Purity of Lightning Aura"
       },
@@ -168037,10 +167433,6 @@
       {
         "zh": "赋予格挡几率降低 {0}%",
         "en": "Grants {0}% reduced Block chance"
-      },
-      {
-        "zh": "赋予等级 {0} 的生猛藤壶",
-        "en": "Grants Level {0} Savage Barnacle"
       },
       {
         "zh": "赋予额外投射物的词缀改为使被辅助技能的投射物每可获得一个投射物就从地形额外连锁一次",
@@ -169453,6 +168845,10 @@
       {
         "zh": "近战暴击时触发 {0} 级星辰坠落",
         "en": "Trigger Level {0} Starfall on Melee Critical Strike"
+      },
+      {
+        "zh": "近战暴击时触发 {0} 级月陨",
+        "en": "Trigger Level {0} Moonfall on Melee Critical Strike"
       },
       {
         "zh": "近战暴击时触发元素表现",
@@ -175213,10 +174609,6 @@
       {
         "zh": "镶嵌于你的头盔中的技能会受到等级 {0} 的霜咬辅助",
         "en": "Skills Socketed in your Helmet are Supported by level {0} Ice Bite"
-      },
-      {
-        "zh": "镶嵌于你的头盔中的技能会受到等级 {0} 的高阶多重投射辅助",
-        "en": "Skills Socketed in your Helmet are Supported by level {0} Greater Multiple Projectiles"
       },
       {
         "zh": "镶嵌于你的头盔中的技能会受到等级 {0} 的魔刃辅助",

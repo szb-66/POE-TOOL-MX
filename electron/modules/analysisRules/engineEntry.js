@@ -1,4 +1,5 @@
 import catalogPatches from './catalogPatches.json' with { type: 'json' }
+import pobExportPatches from './pobExportPatches.json' with { type: 'json' }
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
 import {
   evaluateAlterationPlan,
@@ -42,9 +43,14 @@ import {
   evaluateEssenceIdentity,
   getPythonRulesSnapshot
 } from '../../../shared/currencyIdentityRules.js'
+import { sanitizePobExportPatchSnapshot } from '../../../shared/pobExportPatchRules.js'
 
 export const ENGINE_API_VERSION = 1
 export const DEFAULT_CATALOG_PATCHES = catalogPatches
+
+function getPobExportPatchSnapshot() {
+  return sanitizePobExportPatchSnapshot(pobExportPatches)
+}
 
 export {
   parseItemInfo,
@@ -78,5 +84,6 @@ export {
   stripItemNameDecorations,
   evaluateCurrencyIdentity,
   evaluateEssenceIdentity,
-  getPythonRulesSnapshot
+  getPythonRulesSnapshot,
+  getPobExportPatchSnapshot
 }

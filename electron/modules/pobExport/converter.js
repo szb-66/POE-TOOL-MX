@@ -1,37 +1,76 @@
 import { deflateSync } from 'node:zlib'
-import { pobIdentities } from './compatibility.js'
+import { applyPobExportPatchToData, pobIdentities } from './compatibility.js'
 import { DATA as POB_DATA } from 'cn-poe-utils/data/pob'
 import { internationalPobContext, resolveInternationalItemIdentity } from './internationalCompatibility.js'
 import { TranslatorFactory } from 'cn-poe-utils/translator/zh2en'
 import { transform } from 'cn-poe-utils/building'
 import { PobExportError } from './errors.js'
-import { resolveItemIdentity, normalizeAndInspect, checkTranslatedGem, preserveExtraMods, inspectBuilding, hasChinese, isEquipment } from './integrity.js'
+import { buildBaseIndex, resolveItemIdentity, normalizeAndInspect, checkTranslatedGem, preserveExtraMods, inspectBuilding, hasChinese, isEquipment } from './integrity.js'
 import { guardStatTemplates } from './templateSafety.js'
 import { withGemNameVariants, withReferenceFallback, withSupportNameVariants, clientModFallback, stripClientReferences } from './clientText.js'
+import { computePobExportPatchFingerprint } from '../../../shared/pobExportPatchRules.js'
 
-const factory = new TranslatorFactory()
-guardStatTemplates(factory.getBasicTranslator())
-for (const [category, method] of [['anointed', 'transAnointed'], ['ascendant', 'transAscendant'], ['keystones', 'transKeystone']]) {
-  const ambiguous = new Set(pobIdentities.passiveConflicts[category])
+let activeRuntime = null
+let runtimeBuildCount = 0
+
+function createConverterRuntime(rawPatch, fingerprint) {
+  const patch = applyPobExportPatchToData(rawPatch)
+  const factory = new TranslatorFactory()
   const basic = factory.getBasicTranslator()
-  const original = basic[method].bind(basic)
-  basic[method] = name => ambiguous.has(name) ? undefined : original(name)
+  guardStatTemplates(basic)
+  for (const [category, method] of [['anointed', 'transAnointed'], ['ascendant', 'transAscendant'], ['keystones', 'transKeystone']]) {
+    const ambiguous = new Set(pobIdentities.passiveConflicts[category])
+    const original = basic[method].bind(basic)
+    basic[method] = name => ambiguous.has(name) ? undefined : original(name)
+  }
+  // The client writes support gems with full-width parentheses while the fixed
+  // data mostly uses half-width ones; retry the name in both forms.
+  basic.transSkill = withGemNameVariants(basic.transSkill.bind(basic))
+  basic.transIndexableSupports = withSupportNameVariants(basic.transIndexableSupports.bind(basic))
+  const translateMod = basic.transMod.bind(basic)
+  const translateModWithReferences = withReferenceFallback(text => {
+    // Some upstream allocation templates embed the passive name literally, so
+    // they bypass transAnointed and require the same ambiguity check here.
+    const allocation = text.match(/^(?:配置|分配)\s*(.+)$/u)
+    if (allocation && pobIdentities.passiveConflicts.anointed.includes(allocation[1])) return undefined
+    return translateMod(text)
+  })
+  const textReplacements = patch.textReplacements || []
+  basic.transMod = text => translateModWithReferences(text) ?? clientModFallback(text, {
+    translate: translateModWithReferences,
+    transSkill: basic.transSkill,
+    textReplacements
+  })
+  const byBase = buildBaseIndex()
+  runtimeBuildCount += 1
+  return { fingerprint, factory, basic, byBase, textReplacements }
 }
-const basicTranslator = factory.getBasicTranslator()
-// The client writes support gems with full-width parentheses while the fixed
-// data mostly uses half-width ones; retry the name in both forms.
-basicTranslator.transSkill = withGemNameVariants(basicTranslator.transSkill.bind(basicTranslator))
-basicTranslator.transIndexableSupports = withSupportNameVariants(basicTranslator.transIndexableSupports.bind(basicTranslator))
-const translateMod = basicTranslator.transMod.bind(basicTranslator)
-const translateModWithReferences = withReferenceFallback(text => {
-  // Some upstream allocation templates embed the passive name literally, so
-  // they bypass transAnointed and require the same ambiguity check here.
-  const allocation = text.match(/^(?:配置|分配)\s*(.+)$/u)
-  if (allocation && pobIdentities.passiveConflicts.anointed.includes(allocation[1])) return undefined
-  return translateMod(text)
-})
-basicTranslator.transMod = text => translateModWithReferences(text) ?? clientModFallback(text)
-const fail = (message, warnings = []) => { throw new PobExportError('CONVERSION_FAILED', message, { warnings: [...new Set(warnings)] }) }
+
+function ensureConverterRuntime(rawPatch) {
+  const fingerprint = computePobExportPatchFingerprint(rawPatch)
+  if (!activeRuntime || activeRuntime.fingerprint !== fingerprint) {
+    activeRuntime = createConverterRuntime(rawPatch, fingerprint)
+  }
+  return activeRuntime
+}
+
+export function getActiveConverterRuntimeMeta() {
+  return {
+    fingerprint: activeRuntime?.fingerprint || null,
+    buildCount: runtimeBuildCount
+  }
+}
+
+const fail = (message, warnings = [], extra = {}) => {
+  const details = { warnings: [...new Set(warnings)] }
+  if (Array.isArray(extra.blockingIssues) && extra.blockingIssues.length) {
+    details.blockingIssues = [...new Set(extra.blockingIssues)]
+  }
+  if (Array.isArray(extra.nonBlockingWarnings) && extra.nonBlockingWarnings.length) {
+    details.nonBlockingWarnings = [...new Set(extra.nonBlockingWarnings)]
+  }
+  throw new PobExportError('CONVERSION_FAILED', message, details)
+}
 const escapeXml = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 
 function escapeStrings(object, seen = new Set()) {
@@ -64,8 +103,9 @@ export function convertBuild(input) {
   const identities = international || pobIdentities
   items.items = items.items.filter(isEquipment)
   const warnings = international ? ['国际服导出使用独立 PoB 2.68.1 数据，请使用 PoB 2.68.1 或更高版本导入。'] : []
-  const translator = factory.getJsonTranslator()
-  const basic = factory.getBasicTranslator()
+  const runtime = ensureConverterRuntime(input.pobExportPatch)
+  const translator = runtime.factory.getJsonTranslator()
+  const basic = runtime.basic
   // 英文 API 已是 PoB 的输入语言，只让中文片段进入翻译器，保留共用的预处理和完整性检查。
   const englishMethods = {}
   if (input.language === 'en') {
@@ -79,7 +119,7 @@ export function convertBuild(input) {
   }
   const transItem = translator.transItem.bind(translator)
   translator.transItem = item => {
-    const identity = international ? resolveInternationalItemIdentity(item) : resolveItemIdentity(item, basic)
+    const identity = international ? resolveInternationalItemIdentity(item) : resolveItemIdentity(item, basic, runtime.byBase)
     if (identity.error) issues.push(identity.error)
     // Scope identity resolution to this item; recursive abyss jewels restore the
     // parent resolver on return. The factory and template engine remain reusable.
@@ -121,7 +161,7 @@ export function convertBuild(input) {
     }
     const ascendancies = identities.classes[passive.character]?.ascendancies
     if (!ascendancies || passive.ascendancy < 0 || passive.ascendancy > ascendancies.length) issues.push('升华职业数据无效')
-    if (issues.length) fail('角色存在未识别或不完整数据，无法完整导出', [...issues, ...warnings])
+    if (issues.length) fail('角色存在未识别或不完整数据，无法完整导出', [...issues, ...warnings], { blockingIssues: issues, nonBlockingWarnings: warnings })
     const building = transform(items, passive)
     // Upstream creates an empty skill group when an abyss jewel precedes a gem.
     building.skills.skillSet.skills = building.skills.skillSet.skills.filter(group => group.gems.length)
@@ -131,7 +171,7 @@ export function convertBuild(input) {
     // The serializer defaults to 3.28; select the independently loaded realm tree.
     if (building.tree.spec.treeVersion === '3_28') building.tree.spec.treeVersion = international?.treeVersion || '3_30'
     inspectBuilding(building, items, passive, expectedNodes, issues, identities)
-    if (issues.length) fail('构筑转换后数据不完整，未生成导入码', [...issues, ...warnings])
+    if (issues.length) fail('构筑转换后数据不完整，未生成导入码', [...issues, ...warnings], { blockingIssues: issues, nonBlockingWarnings: warnings })
     if (building.tree.spec.treeVersion !== (international?.treeVersion || '3_30')) warnings.push('该角色使用特殊天赋树，请在 PoB 中核对天赋版本。')
     if (passive.hashes_ex.length) warnings.push('星团珠宝节点由官网扩展节点换算，导入后请核对星团配置。')
     if (warnings.some(w => /untranslated|未识别词缀/.test(w))) warnings.push('未识别词缀已保留原文，可能影响 PoB 计算，请在导入后核对。')
@@ -141,7 +181,7 @@ export function convertBuild(input) {
     return { code: deflateSync(Buffer.from(xml, 'utf8')).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'), warnings: [...new Set(warnings)] }
   } catch (error) {
     if (error instanceof PobExportError) throw error
-    fail('角色数据转换失败，可能包含当前版本不支持的装备、技能或天赋', [...issues, ...warnings])
+    fail('角色数据转换失败，可能包含当前版本不支持的装备、技能或天赋', [...issues, ...warnings], { blockingIssues: issues, nonBlockingWarnings: warnings })
   } finally {
     POB_DATA.tree.classes = originalTree.classes
     POB_DATA.tree.jewelSlots = originalTree.jewelSlots
@@ -303,7 +343,7 @@ function stripReferencesOnItemMods(item) {
   }
 }
 
-export function translateOfficialItemToPobText(officialItem, { language = 'zh-CN', slotName = '' } = {}) {
+export function translateOfficialItemToPobText(officialItem, { language = 'zh-CN', slotName = '', pobExportPatch = null } = {}) {
   if (!officialItem || typeof officialItem !== 'object') {
     return { ok: false, text: '', complete: false, warnings: ['物品数据为空'] }
   }
@@ -316,8 +356,9 @@ export function translateOfficialItemToPobText(officialItem, { language = 'zh-CN
   const warnings = []
   const issues = []
   normalizeOfficialItemMods(item, issues)
-  const translator = factory.getJsonTranslator()
-  const basic = factory.getBasicTranslator()
+  const runtime = ensureConverterRuntime(pobExportPatch)
+  const translator = runtime.factory.getJsonTranslator()
+  const basic = runtime.basic
   const englishMethods = {}
   const originalWarn = console.warn
   const originalTransName = basic.transNameAndBaseType
@@ -338,7 +379,7 @@ export function translateOfficialItemToPobText(officialItem, { language = 'zh-CN
         ? resolveInternationalItemIdentity(item)
         : { name: item.name || (item.frameType === 2 ? 'Item' : ''), baseType: item.baseType || '' }
     } else {
-      identity = resolveItemIdentity(item, basic)
+      identity = resolveItemIdentity(item, basic, runtime.byBase)
     }
     if (identity.error) issues.push(identity.error)
     basic.transNameAndBaseType = identity.error ? originalTransName : () => identity

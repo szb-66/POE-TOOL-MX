@@ -1,9 +1,11 @@
-export const newExportState = () => ({ forumId: '', characters: [], league: '', character: '', busy: '', loaded: false, result: null, error: '', warnings: [] })
+export const newExportState = () => ({ forumId: '', characters: [], league: '', character: '', busy: '', loaded: false, result: null, error: '', warnings: [], blockingIssues: [], nonBlockingWarnings: [] })
 
 function unwrap(response) {
   if (response?.success) return response.data
   const error = new Error(response?.error?.message || 'PoB 导出操作失败，请重试')
   error.warnings = response?.error?.details?.warnings || []
+  error.blockingIssues = response?.error?.details?.blockingIssues || []
+  error.nonBlockingWarnings = response?.error?.details?.nonBlockingWarnings || []
   throw error
 }
 
@@ -12,7 +14,7 @@ export function createExportController(state, { api, source, preferredLeague = (
   let disposed = false
   function invalidate(clearCharacters = false) {
     revision++
-    Object.assign(state, { busy: '', result: null, error: '', warnings: [] })
+    Object.assign(state, { busy: '', result: null, error: '', warnings: [], blockingIssues: [], nonBlockingWarnings: [] })
     if (clearCharacters) Object.assign(state, { characters: [], league: '', character: '', loaded: false })
   }
   function setForumId(value) { invalidate(true); state.forumId = value }
@@ -30,6 +32,8 @@ export function createExportController(state, { api, source, preferredLeague = (
       if (!disposed && request === revision) {
         state.error = error.message
         state.warnings = error.warnings || []
+        state.blockingIssues = error.blockingIssues || []
+        state.nonBlockingWarnings = error.nonBlockingWarnings || []
       }
     } finally {
       if (!disposed && request === revision) state.busy = ''

@@ -42,7 +42,8 @@ export const OPTIONAL_ENGINE_EXPORTS = Object.freeze([
   'stripItemNameDecorations',
   'evaluateCurrencyIdentity',
   'evaluateEssenceIdentity',
-  'getPythonRulesSnapshot'
+  'getPythonRulesSnapshot',
+  'getPobExportPatchSnapshot'
 ])
 
 // 全量词库/目录构建方法接收数万条条目，给予独立的批处理超时上限；
@@ -541,6 +542,22 @@ export function runEngineSmokeCheck(engine) {
     assertSmoke(
       Boolean(pyRules && typeof pyRules === 'object' && pyRules.schemaVersion === 1 && pyRules.decoration && typeof pyRules.decoration === 'object'),
       'Python 声明式规则快照结构无效'
+    )
+  }
+
+  if (typeof engine.getPobExportPatchSnapshot === 'function') {
+    const pobPatch = engine.getPobExportPatchSnapshot()
+    assertSmoke(
+      Boolean(
+        pobPatch &&
+        typeof pobPatch === 'object' &&
+        pobPatch.schemaVersion === 1 &&
+        pobPatch.addOrReplaceData &&
+        typeof pobPatch.addOrReplaceData === 'object' &&
+        Array.isArray(pobPatch.stats) &&
+        Array.isArray(pobPatch.textReplacements)
+      ),
+      'PoB 导出增量补丁快照结构无效'
     )
   }
 
