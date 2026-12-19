@@ -1,7 +1,33 @@
 import { markRaw } from 'vue'
 import { defineStore } from 'pinia'
 import { electronApi } from '../../api/electron.js'
-import { ANIMATE_GUARDIAN_SLOTS, createDefaultAdvisorPreferences, isLevelUpPassiveCard, sanitizeRetainedModsBySlot } from '../../../shared/pobAdvisor.js'
+import {
+  ANIMATE_GUARDIAN_SLOTS,
+  compareCardsBySortMode,
+  createDefaultAdvisorPreferences,
+  isLevelUpPassiveCard,
+  normalizeSortMode,
+  sanitizeRetainedModsBySlot
+} from '../../../shared/pobAdvisor.js'
+
+const SORT_MODE_STORAGE_KEY = 'pobAdvisor.sortMode'
+
+function loadSavedSortMode() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return normalizeSortMode(window.localStorage.getItem(SORT_MODE_STORAGE_KEY))
+    }
+  } catch { /* ignore storage errors */ }
+  return 'max_upgrade'
+}
+
+function saveSortMode(mode) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SORT_MODE_STORAGE_KEY, normalizeSortMode(mode))
+    }
+  } catch { /* ignore storage errors */ }
+}
 
 function wrapReportReadonlyBranches(report) {
   if (!report || typeof report !== 'object') return report
@@ -15,7 +41,7 @@ function wrapReportReadonlyBranches(report) {
   }
 }
 
-function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsBySlot = {}, updatedSlotNames = []) {
+function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsBySlot = {}, updatedSlotNames = [], sortMode = 'max_upgrade') {
   const updatedSet = new Set((updatedSlotNames || []).filter(Boolean))
   const retained = (Array.isArray(currentOverview) ? currentOverview : []).filter(card => {
     if (!card) return false
@@ -37,12 +63,7 @@ function mergeTradeResultsIntoOverview(currentOverview = [], nextTradeResultsByS
     }
   }
 
-  const merged = [...retained, ...added].sort((a, b) => {
-    const sa = Number(a?.effectiveScore ?? a?.score ?? 0)
-    const sb = Number(b?.effectiveScore ?? b?.score ?? 0)
-    if (sb !== sa) return sb - sa
-    return Number(b?.score ?? 0) - Number(a?.score ?? 0)
-  })
+  const merged = [...retained, ...added].sort((a, b) => compareCardsBySortMode(a, b, sortMode))
   return markRaw(merged)
 }
 
@@ -125,7 +146,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       aiConfig: { enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hasApiKey: false }
     },
     statusError: '',
-    preferences: createDefaultAdvisorPreferences(),
+    sortMode: loadSavedSortMode(),
+    preferences: {
+      ...createDefaultAdvisorPreferences(),
+      sortMode: loadSavedSortMode()
+    },
     analyzing: false,
     recalculating: false,
     progressText: '',
@@ -177,6 +202,16 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     }
   },
   actions: {
+    setSortMode(mode) {
+      const next = normalizeSortMode(mode)
+      this.sortMode = next
+      this.preferences = {
+        ...this.preferences,
+        sortMode: next
+      }
+      saveSortMode(next)
+    },
+
     syncMinionDraftFromReport(report = this.report) {
       this.minionDraft = normalizeMinionDraftFromConfig(report?.minionConfig)
     },
@@ -211,6 +246,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           this.preferences = {
             ...this.preferences,
             ...(lastReport.preferences || {}),
+            sortMode: this.sortMode,
             retainedModsBySlot: sanitizeRetainedModsBySlot(lastReport.preferences?.retainedModsBySlot)
           }
           this.syncMinionDraftFromReport(lastReport)
@@ -289,6 +325,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.preferences = {
           ...this.preferences,
           ...(res.data.preferences || {}),
+          sortMode: this.sortMode,
           retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
         }
         this.syncMinionDraftFromReport(res.data)
@@ -336,6 +373,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         this.preferences = {
           ...this.preferences,
           ...(res.data.preferences || {}),
+          sortMode: this.sortMode,
           retainedModsBySlot: sanitizeRetainedModsBySlot(res.data.preferences?.retainedModsBySlot)
         }
         this.syncMinionDraftFromReport(res.data)
@@ -440,6 +478,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const tradePrefs = {
         budgetDivine: this.preferences.budgetDivine,
         objective: this.preferences.objective,
+        sortMode: this.sortMode,
         tradeOnlineStatus: this.preferences.tradeOnlineStatus,
         retainedModsBySlot
       }
@@ -463,7 +502,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           ...this.report,
           preferences: { ...(this.report.preferences || {}), ...tradePrefs },
           tradeResultsBySlot: nextTradeResultsBySlot,
-          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, [slotName])
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, [slotName], this.sortMode)
         }
         return true
       } catch (err) {
@@ -482,6 +521,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       const tradePrefs = {
         budgetDivine: this.preferences.budgetDivine,
         objective: this.preferences.objective,
+        sortMode: this.sortMode,
         tradeOnlineStatus: this.preferences.tradeOnlineStatus,
         retainedModsBySlot: { ...(this.preferences.retainedModsBySlot || {}) }
       }
@@ -507,7 +547,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           ...this.report,
           preferences: { ...(this.report.preferences || {}), ...tradePrefs },
           tradeResultsBySlot: nextTradeResultsBySlot,
-          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, updatedSlots)
+          overview: mergeTradeResultsIntoOverview(this.report.overview, nextTradeResultsBySlot, updatedSlots, this.sortMode)
         }
         return true
       } catch (err) {

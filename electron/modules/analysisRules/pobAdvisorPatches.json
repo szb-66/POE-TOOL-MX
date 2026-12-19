@@ -27,5 +27,6 @@
     "items": {},
     "stats": {}
   },
-  "diagnosticThresholds": {}
+  "diagnosticThresholds": {},
+  "baselinePrices": {}
 }

@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
   ADVISOR_ERROR_CODES,
   ADVISOR_SCENARIOS,
+  compareCardsBySortMode,
   createDefaultAdvisorPreferences,
   filterAwakenedGemCards,
   filterPassiveCardsForLevel,
@@ -12,6 +13,7 @@ import {
   normalizeBudget,
   normalizeObjective,
   normalizeScenario,
+  normalizeSortMode,
   resolveAnimateGuardianEffects,
   resolveAnimateGuardianRawItems,
   sanitizeRetainedModsBySlot
@@ -25,6 +27,7 @@ import {
 import { AiExplainerService } from './aiExplainer.js'
 import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
 import { applyAdvisorConstraintPatches, evaluateConstraints } from './constraintGuard.js'
+import { applyAdvisorBaselinePricePatches, CostEstimator } from './costEstimator.js'
 import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
 import { runLocalOptimizers } from './optimizers.js'
@@ -48,6 +51,10 @@ export class PobAdvisorService extends EventEmitter {
     pobLauncher,
     tradeClient,
     priceCheckService,
+    craftingService = null,
+    poeNinjaPriceProvider = null,
+    internationalDcRateService = null,
+    stashValuationService = null,
     auth,
     userData,
     server = getServer(),
@@ -65,11 +72,21 @@ export class PobAdvisorService extends EventEmitter {
     this.runtime = runtime || new HeadlessPobRuntime({
       getPobLauncherState: () => this.resolveLauncherState()
     })
+    this.costEstimator = new CostEstimator({
+      server,
+      priceCheckService,
+      craftingService,
+      poeNinjaPriceProvider,
+      internationalDcRateService,
+      stashValuationService,
+      getLeague: () => this.session?.league || ''
+    })
     this.tradeAdvisor = new TradeAdvisor({
       tradeClient,
       priceCheckService,
       auth,
-      server
+      server,
+      costEstimator: this.costEstimator
     })
     this.aiExplainer = new AiExplainerService({ userData })
     this.session = null
@@ -109,6 +126,7 @@ export class PobAdvisorService extends EventEmitter {
     pobLocalizer.applyPatchOverrides(sanitized.localizationOverrides, nextFingerprint)
     applyAdvisorConstraintPatches(sanitized.disruptiveAddKeystones, nextFingerprint)
     applyAdvisorDiagnosticPatches(sanitized.diagnosticThresholds, nextFingerprint)
+    applyAdvisorBaselinePricePatches(sanitized.baselinePrices, nextFingerprint)
     return true
   }
 
@@ -647,6 +665,7 @@ export class PobAdvisorService extends EventEmitter {
     return {
       objective: normalizeObjective(input.objective || defaults.objective),
       scenario: normalizeScenario(input.scenario || defaults.scenario),
+      sortMode: normalizeSortMode(input.sortMode || defaults.sortMode),
       budgetDivine: normalizeBudget(input.budgetDivine !== undefined ? input.budgetDivine : defaults.budgetDivine),
       tradeOnlineStatus: ['instant', 'online', 'any'].includes(input.tradeOnlineStatus) ? input.tradeOnlineStatus : 'instant',
       includeIntercepted: Boolean(input.includeIntercepted),
@@ -757,6 +776,9 @@ export class PobAdvisorService extends EventEmitter {
     signal
   }) {
     this.emitProgress({ phase: 'loading', percent: 12, message: '正在启动本地 Headless PoB 并加载角色数据…' })
+
+    // Zero-blocking background cache check (only refreshes silently if missing or >24h stale)
+    void this.costEstimator?.warmCacheIfStale?.(league)
 
     await this.syncLuaRulePatchesIfNeeded({ signal })
 
@@ -874,7 +896,9 @@ export class PobAdvisorService extends EventEmitter {
       signal,
       onProgress: info => this.emitProgress(info),
       resistanceProfile: diagnostics.resistanceProfile,
-      serverId: this.server?.id || ''
+      serverId: this.server?.id || '',
+      costEstimator: this.costEstimator,
+      league
     })
 
     const referenceDiff = referenceXml
@@ -931,16 +955,17 @@ export class PobAdvisorService extends EventEmitter {
     return this.buildPublicSessionPayload()
   }
 
-  buildOverviewList(session = this.session) {
+  buildOverviewList(session = this.session, { sortMode = null } = {}) {
     if (!session) return []
+    const effectiveSortMode = normalizeSortMode(sortMode || session.preferences?.sortMode)
     const tradeTopCards = []
     for (const slotResult of Object.values(session.tradeResultsBySlot || {})) {
       const recs = Array.isArray(slotResult?.recommended) ? slotResult.recommended : []
       const passedTop = recs.filter(i => i && i.passed).slice(0, 2)
       tradeTopCards.push(...passedTop)
     }
-    // Pass all constraint-passed candidates across categories (including scanned trade Top 2 per slot)
-    // so the UI can group by optimization point and rank uniformly by real score.
+    // Pass all constraint-passed candidates across categories (including self-crafts & scanned trade Top 2 per slot)
+    // so the UI can group by optimization point and rank uniformly by real score or value-per-divine.
     const level = session.snapshot?.summary?.level
     const eligiblePassives = filterPassiveCardsForLevel(
       (session.localOptimizations?.passives?.items || []).filter(i => i.passed),
@@ -948,16 +973,12 @@ export class PobAdvisorService extends EventEmitter {
     )
     return filterAwakenedGemCards([
       ...(session.referenceDiff?.items || []).filter(i => i.passed),
+      ...(session.localOptimizations?.selfCrafts || []).filter(i => i.passed),
       ...tradeTopCards,
       ...(session.localOptimizations?.gems || []).filter(i => i.passed),
       ...(session.localOptimizations?.anoints?.items || []).filter(i => i.passed),
       ...eligiblePassives
-    ]).sort((a, b) => {
-      const sa = a.effectiveScore ?? a.score ?? 0
-      const sb = b.effectiveScore ?? b.score ?? 0
-      if (sb !== sa) return sb - sa
-      return (b.score ?? 0) - (a.score ?? 0)
-    })
+    ]).sort((a, b) => compareCardsBySortMode(a, b, effectiveSortMode))
   }
 
   buildPublicSessionPayload() {

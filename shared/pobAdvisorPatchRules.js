@@ -11,6 +11,48 @@ export const DEFAULT_DIAGNOSTIC_THRESHOLDS = Object.freeze({
   triggerOverspeedToleranceRatio: 0.92
 })
 
+export const DEFAULT_BASELINE_PRICES = Object.freeze({
+  dcRate: 150,
+  oils: Object.freeze({
+    ClearOil: 0.5,
+    SepiaOil: 0.5,
+    AmberOil: 1,
+    VerdantOil: 1,
+    TealOil: 1,
+    AzureOil: 1.5,
+    IndigoOil: 3,
+    VioletOil: 4,
+    CrimsonOil: 6,
+    BlackOil: 10,
+    OpalescentOil: 18,
+    SilverOil: 55,
+    GoldenOil: 90,
+    TaintedOil: 45,
+    ReflectiveOil: 85
+  }),
+  currencies: Object.freeze({
+    chaos: 1,
+    divine: 150,
+    exalted: 15,
+    vaal: 1,
+    gcp: 2,
+    regret: 1,
+    scouring: 0.5,
+    alchemy: 0.2,
+    regal: 0.5,
+    lesserEmber: 1.5,
+    greaterEmber: 4,
+    grandEmber: 12,
+    lesserIchor: 1.5,
+    greaterIchor: 4,
+    grandIchor: 12,
+    harvestResSwap: 4
+  })
+})
+
+const VALID_OIL_KEYS = new Set(Object.keys(DEFAULT_BASELINE_PRICES.oils))
+const VALID_CURRENCY_KEYS = new Set(Object.keys(DEFAULT_BASELINE_PRICES.currencies))
+
 const DIAGNOSTIC_THRESHOLD_BOUNDS = Object.freeze({
   physMaxHitLow: { min: 1000, max: 500000 },
   eleMaxHitLow: { min: 1000, max: 500000 },
@@ -175,6 +217,42 @@ function sanitizeDiagnosticThresholds(raw) {
   return out
 }
 
+function sanitizePositivePrice(raw, min = 0.01, max = 100000) {
+  if (raw === undefined || raw === null || raw === '') return null
+  const val = Number(raw)
+  if (!Number.isFinite(val) || val < min || val > max) return null
+  return Number(val.toFixed(4))
+}
+
+function sanitizeBaselinePrices(raw) {
+  const out = {}
+  if (!isPlainObject(raw)) return out
+  const dcRate = sanitizePositivePrice(raw.dcRate, 10, 10000)
+  if (dcRate != null) out.dcRate = dcRate
+
+  if (isPlainObject(raw.oils)) {
+    const oils = {}
+    for (const [key, val] of Object.entries(raw.oils)) {
+      if (!VALID_OIL_KEYS.has(key)) continue
+      const cleaned = sanitizePositivePrice(val, 0.01, 50000)
+      if (cleaned != null) oils[key] = cleaned
+    }
+    if (Object.keys(oils).length > 0) out.oils = oils
+  }
+
+  if (isPlainObject(raw.currencies)) {
+    const currencies = {}
+    for (const [key, val] of Object.entries(raw.currencies)) {
+      if (!VALID_CURRENCY_KEYS.has(key)) continue
+      const cleaned = sanitizePositivePrice(val, 0.01, 50000)
+      if (cleaned != null) currencies[key] = cleaned
+    }
+    if (Object.keys(currencies).length > 0) out.currencies = currencies
+  }
+
+  return out
+}
+
 export function createEmptyPobAdvisorPatchSnapshot() {
   return {
     schemaVersion: POB_ADVISOR_PATCH_SCHEMA_VERSION,
@@ -190,7 +268,8 @@ export function createEmptyPobAdvisorPatchSnapshot() {
       items: {},
       stats: {}
     },
-    diagnosticThresholds: {}
+    diagnosticThresholds: {},
+    baselinePrices: {}
   }
 }
 
@@ -218,7 +297,8 @@ export function sanitizePobAdvisorPatchSnapshot(raw) {
     }),
     disruptiveAddKeystones: sanitizeDisruptiveAddKeystones(raw.disruptiveAddKeystones),
     localizationOverrides: sanitizeLocalizationOverrides(raw.localizationOverrides),
-    diagnosticThresholds: sanitizeDiagnosticThresholds(raw.diagnosticThresholds)
+    diagnosticThresholds: sanitizeDiagnosticThresholds(raw.diagnosticThresholds),
+    baselinePrices: sanitizeBaselinePrices(raw.baselinePrices)
   }
 
   const ruleVersion = cleanString(raw.ruleVersion, 160)
@@ -243,7 +323,15 @@ export function isEmptyPobAdvisorPatch(snapshot) {
     section => snapshot.localizationOverrides?.[section] && Object.keys(snapshot.localizationOverrides[section]).length > 0
   )
   const hasThresholds = snapshot.diagnosticThresholds && Object.keys(snapshot.diagnosticThresholds).length > 0
-  return !hasCoreUniques && !hasPatterns && !hasProtected && !hasBlacklisted && !hasKeystones && !hasLoc && !hasThresholds
+  const bp = snapshot.baselinePrices
+  const hasBaselinePrices = Boolean(
+    bp && typeof bp === 'object' && (
+      bp.dcRate != null ||
+      (bp.oils && Object.keys(bp.oils).length > 0) ||
+      (bp.currencies && Object.keys(bp.currencies).length > 0)
+    )
+  )
+  return !hasCoreUniques && !hasPatterns && !hasProtected && !hasBlacklisted && !hasKeystones && !hasLoc && !hasThresholds && !hasBaselinePrices
 }
 
 function canonicalStringify(value) {
@@ -265,7 +353,8 @@ export function computePobAdvisorPatchFingerprint(snapshot) {
     blacklistedCandidateSupports: normalized.blacklistedCandidateSupports,
     disruptiveAddKeystones: normalized.disruptiveAddKeystones,
     localizationOverrides: normalized.localizationOverrides,
-    diagnosticThresholds: normalized.diagnosticThresholds
+    diagnosticThresholds: normalized.diagnosticThresholds,
+    baselinePrices: normalized.baselinePrices
   })
 }
 
@@ -274,5 +363,23 @@ export function resolveDiagnosticThresholds(overrides = null) {
   return {
     ...DEFAULT_DIAGNOSTIC_THRESHOLDS,
     ...cleaned
+  }
+}
+
+export function resolveBaselinePrices(overrides = null) {
+  const cleaned = sanitizeBaselinePrices(overrides)
+  const dcRate = cleaned.dcRate ?? cleaned.currencies?.divine ?? DEFAULT_BASELINE_PRICES.dcRate
+  const currencies = {
+    ...DEFAULT_BASELINE_PRICES.currencies,
+    ...(cleaned.currencies || {}),
+    divine: cleaned.currencies?.divine ?? dcRate
+  }
+  return {
+    dcRate,
+    oils: {
+      ...DEFAULT_BASELINE_PRICES.oils,
+      ...(cleaned.oils || {})
+    },
+    currencies
   }
 }

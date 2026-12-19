@@ -1,26 +1,10 @@
 import { getRemainingLevelUpPoints, isAwakenedGemName } from '../../../shared/pobAdvisor.js'
-import { evaluateConstraints } from './constraintGuard.js'
+import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { CostEstimator, formatOilRecipeZh } from './costEstimator.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { pobLocalizer } from './localizer.js'
+import { runSelfCraftProbe } from './selfCraftAdvisor.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
-
-const OIL_LABELS = {
-  ClearOil: '清澈圣油',
-  SepiaOil: '琥珀圣油',
-  AmberOil: '翠绿圣油',
-  VerdantOil: '靛蓝圣油',
-  TealOil: '青色圣油',
-  AzureOil: '蔚蓝圣油',
-  IndigoOil: '绀青圣油',
-  VioletOil: '紫色圣油',
-  CrimsonOil: '猩红圣油',
-  BlackOil: '漆黑圣油',
-  OpalescentOil: '乳白圣油',
-  SilverOil: '白银圣油',
-  GoldenOil: '黄金圣油',
-  TaintedOil: '污秽圣油',
-  ReflectiveOil: '反射圣油'
-}
 
 const OIL_COST_TIER_LABELS = {
   low: '低成本圣油',
@@ -29,8 +13,7 @@ const OIL_COST_TIER_LABELS = {
 }
 
 function formatRecipe(recipe) {
-  if (!Array.isArray(recipe) || !recipe.length) return ''
-  return recipe.map(oil => OIL_LABELS[oil] || oil).join(' + ')
+  return formatOilRecipeZh(recipe)
 }
 
 function buildItemId(prefix, parts) {
@@ -91,10 +74,11 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '' } = {}) {
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', costEstimator = null, league = '' } = {}) {
   const objective = preferences?.objective || 'balanced'
   const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
   const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
+  const estimator = costEstimator || new CostEstimator()
 
   // 1. All-skill-group gem upgrades & protected support replacements
   onProgress?.({ phase: 'gems', percent: 38, message: '正在用 PoB 试算全技能组宝石提升…' })
@@ -129,7 +113,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     } else {
       subtitleParts.push(`${fromZh} (${item.fromLevel}/${item.fromQuality}) → ${toZh} (${item.toLevel}/${item.toQuality})`)
     }
-    gemCards.push({
+    const gemCost = estimator.estimateGemUpgradeCost(item, { league })
+    gemCards.push(attachValueMetrics({
       id: buildItemId('gem', [item.kind, item.groupIndex, item.gemIndex, item.toGem, item.toLevel, item.toQuality]),
       category: 'gem',
       subType: item.kind,
@@ -138,6 +123,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       isMainGroup,
       title: localizedGemTitle(item),
       subtitle: subtitleParts.join(' · '),
+      costEstimate: gemCost,
+      costDisplayText: gemCost.displayText,
       delta: item.delta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
@@ -146,7 +133,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       violations: check.violations,
       warnings: check.warnings,
       patch: item.patch
-    })
+    }, null, { totalCostDivine: gemCost.divine }))
   }
   gemCards.sort(sortByPassedAndEffectiveScore)
 
@@ -166,20 +153,25 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     const nodeZh = pobLocalizer.passive(item.nodeName)
     const oilCostTier = item.oilCostTier || ''
     const oilCostLabel = OIL_COST_TIER_LABELS[oilCostTier] || ''
-    anointCards.push({
+    const anointCost = estimator.estimateAnointCost(item.recipe || [], { league })
+    const recipeText = anointCost.recipeSummary || (formatRecipe(item.recipe) ? `配方：${formatRecipe(item.recipe)}` : '')
+    anointCards.push(attachValueMetrics({
       id: buildItemId('anoint', [item.nodeId, item.nodeName]),
       category: 'anoint',
       title: `项链涂油：${nodeZh}`,
       subtitle: [
         currentAnointZh ? `替换当前「${currentAnointZh}」` : '当前未涂油',
-        formatRecipe(item.recipe) ? `配方：${formatRecipe(item.recipe)}` : '',
-        oilCostLabel
+        recipeText,
+        !anointCost.recipeSummary ? oilCostLabel : ''
       ].filter(Boolean).join(' · '),
       stats: (item.stats || []).map(s => pobLocalizer.modLine(s)),
       recipe: item.recipe || [],
       recipeLabel: formatRecipe(item.recipe),
+      recipeSummary: anointCost.recipeSummary || '',
       oilCostTier,
       oilCostLabel,
+      costEstimate: anointCost,
+      costDisplayText: anointCost.displayText,
       delta: item.delta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
@@ -188,7 +180,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       violations: check.violations,
       warnings: check.warnings,
       patch: item.patch
-    })
+    }, null, { totalCostDivine: anointCost.divine }))
   }
   anointCards.sort(sortByPassedAndEffectiveScore)
 
@@ -210,7 +202,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     const nodeZh = pobLocalizer.passive(mSwap.nodeName)
     const oldStatsZh = (mSwap.oldStats || []).map(s => pobLocalizer.modLine(s))
     const newStatsZh = (mSwap.newStats || []).map(s => pobLocalizer.modLine(s))
-    passiveCards.push({
+    const masteryCost = estimator.estimatePassiveCost({ subType: 'mastery', patch: mSwap.patch }, { league })
+    passiveCards.push(attachValueMetrics({
       id: buildItemId('passive-mastery', [mSwap.nodeId, mSwap.effectId]),
       category: 'passive',
       subType: 'mastery',
@@ -222,6 +215,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       subtitle: oldStatsZh.length
         ? `0 天赋点消耗 · 原效果：${oldStatsZh[0]}`
         : '0 天赋点消耗 · 同轮盘专精切换',
+      costEstimate: masteryCost,
+      costDisplayText: masteryCost.displayText,
       delta: mSwap.delta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
@@ -230,7 +225,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       violations: check.violations,
       warnings: check.warnings,
       patch: mSwap.patch
-    })
+    }, null, { totalCostDivine: masteryCost.divine }))
   }
 
   // 3b. Single-node swaps & multi-point branch reorganization (including soft synergy tradeoffs)
@@ -276,7 +271,12 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     const addIds = swap.patch?.addNodeIds || []
     const targetNodeId = addIds.length ? addIds[addIds.length - 1] : null
 
-    passiveCards.push({
+    const swapCost = estimator.estimatePassiveCost({
+      subType: isMulti ? 'branchSwap' : 'swap',
+      pointsFreed,
+      patch: swap.patch
+    }, { league })
+    passiveCards.push(attachValueMetrics({
       id: buildItemId('passive-swap', [...(swap.patch?.removeNodeIds || []), ...addIds]),
       category: 'passive',
       subType: isMulti ? 'branchSwap' : 'swap',
@@ -290,6 +290,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
         ? `天赋分支重组（退 ${pointsFreed} 点 → 点「${addZh}」）`
         : `天赋改点：退「${removeZh}」→ 点「${addZh}」`,
       subtitle: subtitleParts.join(' · '),
+      costEstimate: swapCost,
+      costDisplayText: swapCost.displayText,
       delta: swap.delta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
@@ -298,7 +300,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       violations: check.violations,
       warnings: check.warnings,
       patch: targetNodeId != null ? { ...swap.patch, targetNodeId } : swap.patch
-    })
+    }, null, { totalCostDivine: swapCost.divine }))
   }
 
   // 3c. 1~4 step BFS multi-point upgrade paths (notables, jewel sockets, unallocated masteries)
@@ -347,7 +349,12 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     if (statsZh.length) subtitleParts.push(statsZh.slice(0, 2).join('；'))
     else subtitleParts.push(isMultiStep ? `${pointCost} 步可达高价值大点` : '相邻可达高性价比天赋点')
 
-    passiveCards.push({
+    const nextCost = estimator.estimatePassiveCost({
+      subType: isMultiStep ? 'multiNext' : 'next',
+      pointCost,
+      patch: nextNode.patch
+    }, { league })
+    passiveCards.push(attachValueMetrics({
       id: buildItemId('passive-next', [nextNode.nodeId, nextNode.effectId || '']),
       category: 'passive',
       subType: isMultiStep ? 'multiNext' : 'next',
@@ -359,6 +366,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       targetNodeId: nextNode.nodeId,
       title,
       subtitle: subtitleParts.join(' · '),
+      costEstimate: nextCost,
+      costDisplayText: nextCost.displayText,
       delta: nextNode.delta,
       score: check.score,
       effectiveScore: check.effectiveScore ?? check.score,
@@ -367,7 +376,7 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       violations: check.violations,
       warnings: check.warnings,
       patch: nextNode.patch
-    })
+    }, null, { totalCostDivine: nextCost.divine }))
   }
   passiveCards.sort(sortByPassedAndEffectiveScore)
 
@@ -392,6 +401,23 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     { serverId }
   )
 
+  // 5. Low-cost self-craft probe on currently equipped non-corrupted Rare gear
+  onProgress?.({ phase: 'selfCraft', percent: 93, message: '正在用 PoB 探测当前装备低成本工艺与古灵自改空间…' })
+  let selfCraftResult = { items: [], bySlot: {}, intercepted: [], evaluatedCount: 0 }
+  try {
+    selfCraftResult = await runSelfCraftProbe(runtime, {
+      snapshot,
+      slotWeights: localizedSlots,
+      preferences,
+      resistanceProfile: resolvedResistanceProfile,
+      costEstimator: estimator,
+      league,
+      signal
+    })
+  } catch (err) {
+    if (err?.code === 'CANCELLED' || err?.name === 'AbortError') throw err
+  }
+
   const localizedTreeMap = localizeTreeMap(passiveRaw.treeMap)
 
   return {
@@ -408,6 +434,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
       masterySwaps: passiveRaw.masterySwaps || [],
       treeMap: localizedTreeMap
     },
+    selfCrafts: selfCraftResult.items || [],
+    selfCraftBySlot: selfCraftResult.bySlot || {},
     slotWeights: localizedSlots
   }
 }

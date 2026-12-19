@@ -737,15 +737,44 @@ export function evaluateConstraints({
   }
 }
 
-export function attachValueMetrics(item, priceDivine) {
+export const MIN_VALUE_PER_DIVINE_COST = 0.05
+export const HIGH_ROI_LOW_COST_MAX_DIVINE = 0.15
+export const HIGH_ROI_LOW_COST_MIN_SCORE = 2.0
+
+export function attachValueMetrics(item, priceDivine, options = {}) {
   const safePrice = Number(priceDivine)
   const validPrice = Number.isFinite(safePrice) && safePrice > 0 ? safePrice : null
-  const valuePerDivine = validPrice && item.score > 0
-    ? Number((item.score / validPrice).toFixed(2))
+  const rawCraft = Number(options?.craftCostDivine)
+  const craftCostDivine = Number.isFinite(rawCraft) && rawCraft > 0 ? Number(rawCraft.toFixed(4)) : 0
+  const explicitTotal = options?.totalCostDivine !== undefined && options?.totalCostDivine !== null
+    ? Number(options.totalCostDivine)
     : null
+  let totalCostDivine = null
+  if (explicitTotal !== null && Number.isFinite(explicitTotal) && explicitTotal >= 0) {
+    totalCostDivine = Number(explicitTotal.toFixed(4))
+  } else if (validPrice != null) {
+    totalCostDivine = Number((validPrice + craftCostDivine).toFixed(4))
+  } else if (craftCostDivine > 0) {
+    totalCostDivine = craftCostDivine
+  }
+
+  const effScore = Number(item?.effectiveScore ?? item?.score) || 0
+  const valuePerDivine = totalCostDivine != null && effScore > 0
+    ? Number((effScore / Math.max(totalCostDivine, MIN_VALUE_PER_DIVINE_COST)).toFixed(2))
+    : null
+  const isHighRoiLowCost = Boolean(
+    totalCostDivine != null &&
+    totalCostDivine <= HIGH_ROI_LOW_COST_MAX_DIVINE &&
+    effScore >= HIGH_ROI_LOW_COST_MIN_SCORE
+  )
+
   return {
     ...item,
     priceDivine: validPrice,
-    valuePerDivine
+    listingPriceDivine: validPrice,
+    craftCostDivine,
+    totalCostDivine,
+    valuePerDivine,
+    isHighRoiLowCost
   }
 }

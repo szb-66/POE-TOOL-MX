@@ -5,11 +5,25 @@
          =================================================================== -->
     <section class="top3-section">
       <div class="section-header">
-        <div class="section-title">
-          <el-icon class="section-title-icon"><Aim /></el-icon>
-          <span>最关键 {{ topActionsHeadingCount }} 条建议</span>
+        <div class="section-header-left">
+          <div class="section-title">
+            <el-icon class="section-title-icon"><Aim /></el-icon>
+            <span>最关键 {{ topActionsHeadingCount }} 条建议</span>
+          </div>
+          <span class="section-sub">
+            {{ store.sortMode === 'value_per_divine' ? '优先展示构筑红线，其次按每 D 性价比排序 · 勾选可组合试算' : '优先展示构筑红线，其次按 PoB 实算极限提升排序 · 勾选可组合试算' }}
+          </span>
         </div>
-        <span class="section-sub">优先展示构筑红线，其次按 PoB 实算综合收益排序 · 勾选可组合试算</span>
+        <div class="sort-mode-switch" aria-label="排序模式切换">
+          <el-radio-group
+            :model-value="store.sortMode"
+            size="small"
+            @update:model-value="store.setSortMode"
+          >
+            <el-radio-button value="max_upgrade">极限提升</el-radio-button>
+            <el-radio-button value="value_per_divine">每 D 性价比</el-radio-button>
+          </el-radio-group>
+        </div>
       </div>
 
       <el-empty
@@ -49,6 +63,13 @@
                 <div class="action-meta-line">
                   <span class="action-cat">{{ item.categoryLabel }}</span>
                   <span v-if="item.costLabel" class="action-cost">{{ item.costLabel }}</span>
+                  <span
+                    v-if="!item.critical && formatValuePerDivine(item.activeCard)"
+                    class="roi-badge"
+                    :class="{ 'roi-badge--hot': Boolean(item.activeCard?.isHighRoiLowCost) }"
+                  >
+                    {{ formatValuePerDivine(item.activeCard) }}
+                  </span>
                   <span v-if="item.isMergedLevelUp" class="levelup-count-pill">
                     共 {{ item.levelUpOptions.length }} 个加点方案
                   </span>
@@ -313,8 +334,15 @@
                         <span v-if="group.isLevelUpGroup && groupOptions(group).length >= 2" class="levelup-count-pill">
                           共 {{ groupOptions(group).length }} 个加点方案
                         </span>
-                        <span v-if="resolveGroupActiveCard(group).priceText" class="price-inline">{{ resolveGroupActiveCard(group).priceText }}</span>
+                        <span v-if="cardCostLabel(resolveGroupActiveCard(group))" class="price-inline">{{ cardCostLabel(resolveGroupActiveCard(group)) }}</span>
                         <span v-if="resolveGroupActiveCard(group).instantBuyout" class="instant-inline">一口价</span>
+                        <span
+                          v-if="formatValuePerDivine(resolveGroupActiveCard(group))"
+                          class="roi-badge"
+                          :class="{ 'roi-badge--hot': Boolean(resolveGroupActiveCard(group)?.isHighRoiLowCost) }"
+                        >
+                          {{ formatValuePerDivine(resolveGroupActiveCard(group)) }}
+                        </span>
                       </div>
                       <div v-if="resolveGroupActiveCard(group).subtitle" class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
                       <div v-if="resolveGroupActiveCard(group).warnings?.length" class="warn-line">{{ resolveGroupActiveCard(group).warnings.join('；') }}</div>
@@ -484,7 +512,17 @@
                   />
                   <span class="summary-chip ok">最优涂油</span>
                   <div class="compact-card-body">
-                    <div class="compact-card-title">{{ anointGroup.primary.title }}</div>
+                    <div class="compact-card-title">
+                      {{ anointGroup.primary.title }}
+                      <span v-if="cardCostLabel(anointGroup.primary)" class="price-inline">{{ cardCostLabel(anointGroup.primary) }}</span>
+                      <span
+                        v-if="formatValuePerDivine(anointGroup.primary)"
+                        class="roi-badge"
+                        :class="{ 'roi-badge--hot': Boolean(anointGroup.primary?.isHighRoiLowCost) }"
+                      >
+                        {{ formatValuePerDivine(anointGroup.primary) }}
+                      </span>
+                    </div>
                     <div class="compact-card-sub">{{ anointGroup.primary.subtitle }}</div>
                     <div v-if="anointGroup.primary.stats?.length" class="item-mods">
                       <span v-for="(s, idx) in anointGroup.primary.stats" :key="idx" class="mod-chip">{{ s }}</span>
@@ -525,7 +563,17 @@
                     />
                     <span class="summary-chip">备选</span>
                     <div class="compact-card-body">
-                      <div class="compact-card-title">{{ alt.title }}</div>
+                      <div class="compact-card-title">
+                        {{ alt.title }}
+                        <span v-if="cardCostLabel(alt)" class="price-inline">{{ cardCostLabel(alt) }}</span>
+                        <span
+                          v-if="formatValuePerDivine(alt)"
+                          class="roi-badge"
+                          :class="{ 'roi-badge--hot': Boolean(alt?.isHighRoiLowCost) }"
+                        >
+                          {{ formatValuePerDivine(alt) }}
+                        </span>
+                      </div>
                       <div class="compact-card-sub">{{ alt.subtitle }}</div>
                     </div>
                   </div>
@@ -562,7 +610,17 @@
                       {{ gemTagLabel(group.primary.subType) }}
                     </span>
                     <div class="compact-card-body">
-                      <div class="compact-card-title">{{ group.primary.title }}</div>
+                      <div class="compact-card-title">
+                        {{ group.primary.title }}
+                        <span v-if="cardCostLabel(group.primary)" class="price-inline">{{ cardCostLabel(group.primary) }}</span>
+                        <span
+                          v-if="formatValuePerDivine(group.primary)"
+                          class="roi-badge"
+                          :class="{ 'roi-badge--hot': Boolean(group.primary?.isHighRoiLowCost) }"
+                        >
+                          {{ formatValuePerDivine(group.primary) }}
+                        </span>
+                      </div>
                       <div class="compact-card-sub">{{ group.primary.subtitle }}</div>
                       <div v-if="group.primary.warnings?.length" class="warn-line">{{ group.primary.warnings.join('；') }}</div>
                       <div v-if="group.primary.violations?.length" class="violation-line">约束提示：{{ group.primary.violations.map(v => v.message).join('；') }}</div>
@@ -654,6 +712,14 @@
                         {{ resolveGroupActiveCard(group).title }}
                         <span v-if="group.isLevelUpGroup && groupOptions(group).length >= 2" class="levelup-count-pill">
                           共 {{ groupOptions(group).length }} 个加点方案
+                        </span>
+                        <span v-if="cardCostLabel(resolveGroupActiveCard(group))" class="price-inline">{{ cardCostLabel(resolveGroupActiveCard(group)) }}</span>
+                        <span
+                          v-if="formatValuePerDivine(resolveGroupActiveCard(group))"
+                          class="roi-badge"
+                          :class="{ 'roi-badge--hot': Boolean(resolveGroupActiveCard(group)?.isHighRoiLowCost) }"
+                        >
+                          {{ formatValuePerDivine(resolveGroupActiveCard(group)) }}
                         </span>
                       </div>
                       <div class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
@@ -886,6 +952,15 @@
                     class="trade-budget-input"
                   />
                 </div>
+                <el-radio-group
+                  :model-value="store.sortMode"
+                  size="small"
+                  class="trade-sort-switch"
+                  @update:model-value="store.setSortMode"
+                >
+                  <el-radio-button value="max_upgrade">极限提升</el-radio-button>
+                  <el-radio-button value="value_per_divine">每 D 性价比</el-radio-button>
+                </el-radio-group>
                 <el-checkbox v-model="showIntercepted" size="small">显示被硬约束拦截的潜在好胚子</el-checkbox>
               </div>
               <span v-if="store.progressText && (store.tradeScanningSlot || store.tradeScanningTop)" class="scan-status">
@@ -1038,6 +1113,51 @@
                   </div>
                 </div>
 
+                <!-- 当前装备低成本自改对照条（与市集买成品同屏比价） -->
+                <div
+                  v-if="selfCraftForSlot(slot.slotName)"
+                  class="self-craft-compare-bar"
+                  :class="{ selected: store.selectedIds.has(selfCraftForSlot(slot.slotName).id) }"
+                >
+                  <div class="self-craft-left">
+                    <el-checkbox
+                      :model-value="store.selectedIds.has(selfCraftForSlot(slot.slotName).id)"
+                      @change="() => store.toggleSelectCard(selfCraftForSlot(slot.slotName))"
+                    />
+                    <span class="self-craft-tag">当前装备自改</span>
+                    <div class="self-craft-text">
+                      <span class="self-craft-main">
+                        <strong>{{ selfCraftForSlot(slot.slotName).costDisplayText || '低成本' }}</strong> 改造：{{ selfCraftStepsText(selfCraftForSlot(slot.slotName)) }}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="self-craft-right">
+                    <div class="delta-group">
+                      <span
+                        v-if="Math.abs(Number(selfCraftForSlot(slot.slotName).delta?.dpsPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(selfCraftForSlot(slot.slotName).delta?.dpsPct)"
+                      >
+                        DPS {{ fmtPct(selfCraftForSlot(slot.slotName).delta?.dpsPct) }}
+                      </span>
+                      <span
+                        v-if="Math.abs(Number(selfCraftForSlot(slot.slotName).delta?.ehpPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(selfCraftForSlot(slot.slotName).delta?.ehpPct)"
+                      >
+                        EHP {{ fmtPct(selfCraftForSlot(slot.slotName).delta?.ehpPct) }}
+                      </span>
+                    </div>
+                    <span
+                      v-if="formatValuePerDivine(selfCraftForSlot(slot.slotName))"
+                      class="roi-badge"
+                      :class="{ 'roi-badge--hot': Boolean(selfCraftForSlot(slot.slotName)?.isHighRoiLowCost) }"
+                    >
+                      {{ formatValuePerDivine(selfCraftForSlot(slot.slotName)) }}
+                    </span>
+                  </div>
+                </div>
+
                 <!-- 已扫描的市集在售挂单验算结果 -->
                 <div v-if="tradeResults[slot.slotName]" class="trade-result-box">
                   <div class="trade-result-meta">
@@ -1122,8 +1242,15 @@
                         <div class="compact-card-body">
                           <div class="compact-card-title">
                             {{ card.title }}
-                            <span class="price-inline">{{ card.priceText }}</span>
+                            <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
                             <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
+                            <span
+                              v-if="formatValuePerDivine(card)"
+                              class="roi-badge"
+                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            >
+                              {{ formatValuePerDivine(card) }}
+                            </span>
                           </div>
                           <div v-if="card.craftingSteps?.length" class="craft-steps-row">
                             <span class="craft-steps-caption">推荐改造：</span>
@@ -1281,6 +1408,7 @@ import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import {
   buildTopPriorityActions,
+  compareCardsBySortMode,
   filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   groupRecommendations,
@@ -1326,7 +1454,7 @@ const activeMechanics = computed(() => resistanceProfile.value?.mechanics || dia
 const characterLevel = computed(() => report.value?.snapshot?.summary?.level)
 const isMaxLevel = computed(() => isMaxLevelCharacter(characterLevel.value))
 
-const topActions = computed(() => buildTopPriorityActions(report.value, 3))
+const topActions = computed(() => buildTopPriorityActions(report.value, 3, { sortMode: store.sortMode }))
 const topActionsHeadingCount = computed(() =>
   topActions.value.length > 0 && topActions.value.length < 3 ? topActions.value.length : 3
 )
@@ -1383,7 +1511,10 @@ const hasAttributeDeficit = computed(() =>
 )
 
 const overviewGroups = computed(() =>
-  groupRecommendations(filterAwakenedGemCards(filterPassiveCardsForLevel(report.value?.overview || [], characterLevel.value)))
+  groupRecommendations(
+    filterAwakenedGemCards(filterPassiveCardsForLevel(report.value?.overview || [], characterLevel.value)),
+    { sortMode: store.sortMode }
+  )
 )
 const defenseUpgradeGroups = computed(() =>
   overviewGroups.value.filter(g => {
@@ -1394,12 +1525,30 @@ const defenseUpgradeGroups = computed(() =>
 )
 
 const slotWeights = computed(() => report.value?.localOptimizations?.slotWeights || [])
-const gemGroups = computed(() => groupRecommendations(filterAwakenedGemCards(report.value?.localOptimizations?.gems || [])))
+const selfCraftBySlot = computed(() => {
+  const explicit = report.value?.localOptimizations?.selfCraftBySlot
+  if (explicit && typeof explicit === 'object' && Object.keys(explicit).length > 0) {
+    return explicit
+  }
+  const map = {}
+  for (const item of report.value?.localOptimizations?.selfCrafts || []) {
+    if (item?.slotName && item.passed !== false && !map[item.slotName]) {
+      map[item.slotName] = item
+    }
+  }
+  return map
+})
+const gemGroups = computed(() =>
+  groupRecommendations(filterAwakenedGemCards(report.value?.localOptimizations?.gems || []), { sortMode: store.sortMode })
+)
 const currentAnoint = computed(() => report.value?.localOptimizations?.anoints?.currentAnoint || '')
-const anointGroup = computed(() => groupRecommendations(report.value?.localOptimizations?.anoints?.items || [])[0] || null)
+const anointGroup = computed(() =>
+  groupRecommendations(report.value?.localOptimizations?.anoints?.items || [], { sortMode: store.sortMode })[0] || null
+)
 const passiveGroups = computed(() =>
   groupRecommendations(
-    filterPassiveCardsForLevel(report.value?.localOptimizations?.passives?.items || [], characterLevel.value)
+    filterPassiveCardsForLevel(report.value?.localOptimizations?.passives?.items || [], characterLevel.value),
+    { sortMode: store.sortMode }
   )
 )
 const passiveTreeMap = computed(() => report.value?.localOptimizations?.passives?.treeMap || null)
@@ -1558,8 +1707,33 @@ function onSelectLevelUpOption(opt, options = []) {
   store.selectLevelUpOption(opt, options)
 }
 
+function selfCraftForSlot(slotName) {
+  return selfCraftBySlot.value?.[slotName] || null
+}
+
+function selfCraftStepsText(card) {
+  if (!card) return ''
+  if (Array.isArray(card.craftingSteps) && card.craftingSteps.length) {
+    return card.craftingSteps.map(s => s.label).join(' + ')
+  }
+  return card.subtitle || card.title || ''
+}
+
+function cardCostLabel(card) {
+  if (!card) return ''
+  return card.costDisplayText || card.costEstimate?.displayText || card.priceText || ''
+}
+
+function formatValuePerDivine(card) {
+  const val = Number(card?.valuePerDivine)
+  if (!Number.isFinite(val) || val <= 0) return ''
+  if (val >= 100) return `+${Math.round(val)}% / D`
+  return `+${val.toFixed(1)}% / D`
+}
+
 function visibleTradeCards(slotName) {
-  const list = tradeResults.value?.[slotName]?.recommended || []
+  const raw = tradeResults.value?.[slotName]?.recommended || []
+  const list = [...raw].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
   return isExpanded(`trade:${slotName}`) ? list.slice(0, 6) : list.slice(0, 1)
 }
 
@@ -1633,7 +1807,7 @@ function referenceSubTypeLabel(card) {
 }
 
 function categoryLabel(cat) {
-  const map = { gem: '宝石', anoint: '涂油', passive: '天赋', reference: '抄作业', trade: '市集装备' }
+  const map = { gem: '宝石', anoint: '涂油', passive: '天赋', reference: '抄作业', trade: '市集装备', selfCraft: '低成本自改' }
   return map[cat] || cat
 }
 
@@ -1772,10 +1946,87 @@ async function openTrade(url) {
 }
 .section-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+.section-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.sort-mode-switch,
+.trade-sort-switch {
+  flex-shrink: 0;
+}
+.roi-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-numeric, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand-color);
+  border: 1px solid color-mix(in srgb, var(--brand-color) 32%, transparent);
+  background: color-mix(in srgb, var(--brand-color) 10%, transparent);
+  white-space: nowrap;
+}
+.roi-badge--hot {
+  color: var(--success-color);
+  border-color: color-mix(in srgb, var(--success-color) 40%, transparent);
+  background: color-mix(in srgb, var(--success-color) 13%, transparent);
+}
+.self-craft-compare-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--success-color) 36%, var(--border-base));
+  background: color-mix(in srgb, var(--success-color) 7%, var(--surface-1, var(--bg-primary)));
+  transition: border-color 0.15s ease;
+  &.selected {
+    border-color: var(--brand-color);
+  }
+}
+.self-craft-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.self-craft-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 15%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.self-craft-text {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+  min-width: 0;
+}
+.self-craft-main strong {
+  color: var(--warning-color);
+  font-weight: 600;
+}
+.self-craft-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .section-title {
   display: inline-flex;

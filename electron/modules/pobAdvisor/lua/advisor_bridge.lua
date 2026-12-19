@@ -6525,63 +6525,80 @@ function handlers.evaluatePatches(params)
 end
 
 function handlers.evaluateCandidateItems(params)
-	local xml = params.xml or currentBuildXml
-	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-		flushBuild()
+	local b = nil
+	if params.useCurrentBuild == true and currentBuildXml then
+		b = getBuild()
+	end
+	if not b then
+		local xml = params.xml or currentBuildXml
+		if not xml then error("No build loaded") end
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
+		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
+			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
+			flushBuild()
+		end
 	end
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
-	local slotName = params.slotName
-	local slotObj = slotName and b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
-	local currentItem = slotObj and slotObj.selItemId and slotObj.selItemId > 0 and b.itemsTab.items[slotObj.selItemId] or nil
-	local slotChangesExemption = false
-	if baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0 then
-		if itemMayAffectDefenseExemption(currentItem) then
-			slotChangesExemption = true
-		elseif currentItem and currentItem.baseName then
-			local probeEmpty = new("Item"):Item("Rarity: RARE\nAdvisor Probe\n" .. currentItem.baseName .. "\nItem Level: 84\nImplicits: 0\n")
-			if probeEmpty and probeEmpty.base then
-				local emptyDM = evalDefenseMechanicsForOverride(b, { repSlotName = slotName, repItem = probeEmpty })
-				if emptyDM and not exemptListEqual(baseLightDM.exemptResists, emptyDM.exemptResists) then
-					slotChangesExemption = true
+	local defaultSlotName = params.slotName
+	local exemptionCache = {}
+
+	local function checkSlotChangesExemption(targetSlot)
+		if not targetSlot or targetSlot == "" then return false end
+		if exemptionCache[targetSlot] ~= nil then return exemptionCache[targetSlot] end
+		local changes = false
+		if baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0 then
+			local slotObj = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[targetSlot]
+			local currentItem = slotObj and slotObj.selItemId and slotObj.selItemId > 0 and b.itemsTab.items[slotObj.selItemId] or nil
+			if itemMayAffectDefenseExemption(currentItem) then
+				changes = true
+			elseif currentItem and currentItem.baseName then
+				local probeEmpty = new("Item"):Item("Rarity: RARE\nAdvisor Probe\n" .. currentItem.baseName .. "\nItem Level: 84\nImplicits: 0\n")
+				if probeEmpty and probeEmpty.base then
+					local emptyDM = evalDefenseMechanicsForOverride(b, { repSlotName = targetSlot, repItem = probeEmpty })
+					if emptyDM and not exemptListEqual(baseLightDM.exemptResists, emptyDM.exemptResists) then
+						changes = true
+					end
 				end
 			end
 		end
+		exemptionCache[targetSlot] = changes
+		return changes
 	end
+
 	local results = {}
 
 	for _, cand in ipairs(params.candidates or {}) do
+		local targetSlot = cand.slotName or defaultSlotName
 		local okItem, newItem = pcall(function()
 			local it = new("Item"):Item(cand.rawText)
 			if not it or not it.base then error("Unrecognized item base") end
 			it:NormaliseQuality()
 			return it
 		end)
-		if okItem and newItem then
-			local override = { repSlotName = slotName, repItem = newItem }
+		if okItem and newItem and targetSlot and targetSlot ~= "" then
+			local override = { repSlotName = targetSlot, repItem = newItem }
 			local okCalc, out = pcall(calcFunc, override, useFullDPS)
 			if okCalc and out then
-				local candCtx = (slotChangesExemption or itemMayAffectDefenseExemption(newItem))
+				local candCtx = (checkSlotChangesExemption(targetSlot) or itemMayAffectDefenseExemption(newItem))
 					and { overrideForDefense = override }
 					or { defenseMechanics = baseLightDM }
 				local after = extractMetrics(out, b, candCtx)
 				results[#results + 1] = {
 					id = cand.id,
+					slotName = targetSlot,
 					ok = true,
 					before = baseMetrics,
 					after = after,
 					delta = computeDelta(baseMetrics, after),
 				}
 			else
-				results[#results + 1] = { id = cand.id, ok = false, error = tostring(out) }
+				results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(out) }
 			end
 		else
-			results[#results + 1] = { id = cand.id, ok = false, error = tostring(newItem) }
+			results[#results + 1] = { id = cand.id, slotName = targetSlot, ok = false, error = tostring(newItem or "Missing slotName") }
 		end
 	end
 	return { before = baseMetrics, results = results }

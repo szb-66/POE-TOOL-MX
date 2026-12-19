@@ -18,7 +18,7 @@ const ALL_ELE_RES_RE = /^\+(\d+)% to all Elemental Resistances$/i
 
 const METADATA_FOOTER_RE = /^(?:Corrupted|Mirrored|Split|Unidentified|Synthesised Item|Fractured Item|Shaper Item|Elder Item|Crusader Item|Hunter Item|Redeemer Item|Warlord Item|Searing Exarch Item|Eater of Worlds Item|Note:.*)$/i
 
-function stripTags(line) {
+export function stripTags(line) {
   let text = String(line || '').trim()
   const tags = new Set()
   while (text.startsWith('{')) {
@@ -30,7 +30,7 @@ function stripTags(line) {
   return { text, tags }
 }
 
-function parsePobRawSections(rawText) {
+export function parsePobRawSections(rawText) {
   const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n')
   const implicitsIdx = lines.findIndex(l => /^Implicits:\s*\d+/i.test(l.trim()))
   if (implicitsIdx < 0) {
@@ -80,7 +80,7 @@ function parsePobRawSections(rawText) {
   }
 }
 
-function rebuildPobRaw({ headerLines, implicitEntries, explicitEntries, footerLines }) {
+export function rebuildPobRaw({ headerLines, implicitEntries, explicitEntries, footerLines }) {
   const out = [
     ...headerLines,
     `Implicits: ${implicitEntries.length}`,
@@ -631,7 +631,7 @@ const ARMOUR_SLOTS = ['Helmet', 'Body Armour', 'Gloves', 'Boots', 'Weapon 2']
 const JEWELLERY_SLOTS = ['Amulet', 'Ring 1', 'Ring 2', 'Belt']
 const WEAPON_SLOTS = ['Weapon 1', 'Weapon 2']
 
-const BENCH_CRAFTS = [
+export const BENCH_CRAFTS = [
   // --- Suffixes: Resistances ---
   { id: 'res_fire', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+35% to Fire Resistance', labelZh: '+35% 火焰抗性', conflictRe: /^\+\d+% to Fire Resistance$/i, tags: ['fireRes'] },
   { id: 'res_cold', affix: 'suffix', slots: ALL_GEAR_SLOTS, mod: '+35% to Cold Resistance', labelZh: '+35% 冰霜抗性', conflictRe: /^\+\d+% to Cold Resistance$/i, tags: ['coldRes'] },
@@ -680,7 +680,7 @@ const BENCH_CRAFTS = [
   { id: 'inc_dmg_gloves_jewellery', affix: 'prefix', slots: ['Gloves', 'Ring 1', 'Ring 2', 'Amulet'], mod: '17% increased Damage', labelZh: '+17% 伤害', conflictRe: /^\d+% increased Damage$/i, statKeywords: ['damage'] }
 ]
 
-function applyBenchCraft(rawText, craftEntry, craftability) {
+export function applyBenchCraft(rawText, craftEntry, craftability) {
   const sections = parsePobRawSections(rawText)
   if (sections.implicitsIdx < 0) return null
 
@@ -722,6 +722,7 @@ function applyBenchCraft(rawText, craftEntry, craftability) {
     rawText: updatedRaw,
     step: {
       type: 'bench',
+      craftId: craftEntry.id,
       affix: craftEntry.affix,
       replacedExisting: Boolean(craftability.hasExistingCraft),
       mod: craftEntry.mod,
@@ -730,7 +731,7 @@ function applyBenchCraft(rawText, craftEntry, craftability) {
   }
 }
 
-function canUseAffix(craftability, affix) {
+export function canUseAffix(craftability, affix) {
   if (affix === 'prefix') return craftability.openPrefixes > 0
   if (affix === 'suffix') return craftability.openSuffixes > 0
   return false

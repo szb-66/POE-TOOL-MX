@@ -626,13 +626,14 @@ export async function createServices({
     analysisRules: container.analysisRules,
     onStatusChange: () => container.chaosControlOverlay?.sync()
   })
+  const sharedInternationalDcRateService = serverMode.mode === 'international'
+    ? new InternationalDcRateService({
+        server: serverMode.server,
+        cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json')
+      })
+    : null
   container.faustusManager = new FaustusManager({
-    dcRateService: serverMode.mode === 'international'
-      ? new InternationalDcRateService({
-          server: serverMode.server,
-          cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json')
-        })
-      : null,
+    dcRateService: sharedInternationalDcRateService,
     server: serverMode.server,
     analysisRules: container.analysisRules,
     localizationProvider: () => container.localization?.getActiveEntries() || [],
@@ -984,6 +985,10 @@ export async function createServices({
     pobLauncher: container.pobLauncher,
     tradeClient: priceCheckClient,
     priceCheckService: container.priceCheckService,
+    craftingService: container.craftingService,
+    poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
+    internationalDcRateService: sharedInternationalDcRateService,
+    stashValuationService: container.stashValuationService,
     auth: chaosAuth,
     userData: app.getPath('userData'),
     server: serverMode.server,

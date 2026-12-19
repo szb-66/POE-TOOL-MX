@@ -1,6 +1,7 @@
-import { ADVISOR_ERROR_CODES, normalizeBudget, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
+import { CostEstimator, extractDcRateValue } from './costEstimator.js'
 import { generateCraftedVariants } from './craftSimulator.js'
 import { pobLocalizer } from './localizer.js'
 import { PobAdvisorError } from './runtime.js'
@@ -545,11 +546,31 @@ export function sortByMaxUpgrade(a, b) {
   const scoreDiff = sb - sa
   if (Math.abs(scoreDiff) > 0.1) return scoreDiff
 
-  const pa = a.priceDivine ?? Number.POSITIVE_INFINITY
-  const pb = b.priceDivine ?? Number.POSITIVE_INFINITY
+  const pa = a.totalCostDivine ?? a.priceDivine ?? Number.POSITIVE_INFINITY
+  const pb = b.totalCostDivine ?? b.priceDivine ?? Number.POSITIVE_INFINITY
   if (pa !== pb) return pa - pb
 
   return (b.score ?? -Infinity) - (a.score ?? -Infinity)
+}
+
+export function sortByValuePerDivine(a, b) {
+  if (Boolean(a.completeTranslation) !== Boolean(b.completeTranslation)) {
+    return Number(Boolean(b.completeTranslation)) - Number(Boolean(a.completeTranslation))
+  }
+  const hasA = a.valuePerDivine != null && Number.isFinite(Number(a.valuePerDivine))
+  const hasB = b.valuePerDivine != null && Number.isFinite(Number(b.valuePerDivine))
+  if (hasA !== hasB) return Number(hasB) - Number(hasA)
+  if (hasA && hasB) {
+    const vDiff = Number(b.valuePerDivine) - Number(a.valuePerDivine)
+    if (Math.abs(vDiff) > 0.05) return vDiff
+  }
+  return sortByMaxUpgrade(a, b)
+}
+
+export function sortTradeCandidates(list = [], sortMode = 'max_upgrade') {
+  const mode = normalizeSortMode(sortMode)
+  const comparator = mode === 'value_per_divine' ? sortByValuePerDivine : sortByMaxUpgrade
+  return [...(Array.isArray(list) ? list : [])].sort(comparator)
 }
 
 export function formatPriceLabel(price) {
@@ -629,11 +650,15 @@ function pickBetterVariantOutcome(currentBest, candidate) {
 }
 
 export class TradeAdvisor {
-  constructor({ tradeClient, priceCheckService, auth, server }) {
+  constructor({ tradeClient, priceCheckService, auth, server, costEstimator = null }) {
     this.tradeClient = tradeClient
     this.priceCheckService = priceCheckService
     this.auth = auth
     this.server = server
+    this.costEstimator = costEstimator || new CostEstimator({
+      server,
+      priceCheckService
+    })
   }
 
   resolveLeague(explicitLeague) {
@@ -646,10 +671,15 @@ export class TradeAdvisor {
     return ''
   }
 
-  resolveDcRate() {
+  resolveDcRate(explicitLeague = '') {
     const status = this.priceCheckService?.getStatus?.()
-    const candidate = Number(status?.dcRate || status?.exchangeRate?.chaosPerDivine)
-    return Number.isFinite(candidate) && candidate > 0 ? candidate : 150
+    const direct = extractDcRateValue(status?.dcRate) ?? extractDcRateValue(status?.exchangeRate?.chaosPerDivine)
+    if (direct) return direct
+    if (typeof this.costEstimator?.resolveDcRate === 'function') {
+      const estimated = extractDcRateValue(this.costEstimator.resolveDcRate(explicitLeague))
+      if (estimated) return estimated
+    }
+    return 150
   }
 
   async executeSearchAndFetch({
@@ -888,6 +918,13 @@ export class TradeAdvisor {
         .join(' · ')
       const effectiveScore = check.effectiveScore ?? check.score
       const hideoutToken = String(entry?.listing?.hideout_token || '')
+      const listingPriceText = formatPriceLabel(price)
+      const totalCost = this.costEstimator.estimateListingTotalCost({
+        priceDivine,
+        listingPriceText,
+        craftingSteps,
+        league: session.league || ''
+      })
 
       const card = attachValueMetrics({
         id: `trade:${slotName}:${listingId}`,
@@ -900,8 +937,11 @@ export class TradeAdvisor {
         slotName,
         slotLabel: slotLabel(slotName),
         title: rawTitle || pobLocalizer.itemName(translated.baseType),
-        subtitle: `${formatPriceLabel(price)}${entry?.listing?.account?.name ? ` · 卖家 ${entry.listing.account.name}` : ''}`,
-        priceText: formatPriceLabel(price),
+        subtitle: `${totalCost.costDisplayText || listingPriceText}${entry?.listing?.account?.name ? ` · 卖家 ${entry.listing.account.name}` : ''}`,
+        priceText: listingPriceText,
+        costDisplayText: totalCost.costDisplayText || listingPriceText,
+        craftCostChaos: totalCost.craftCostChaos,
+        craftCost: totalCost.craftCost,
         whisper: String(entry?.listing?.whisper || ''),
         instantBuyout: Boolean(hideoutToken) || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
         indexed: String(entry?.listing?.indexed || ''),
@@ -922,7 +962,10 @@ export class TradeAdvisor {
           slotName,
           rawText: variant.rawText
         }
-      }, priceDivine)
+      }, priceDivine, {
+        craftCostDivine: totalCost.craftCostDivine,
+        totalCostDivine: totalCost.totalCostDivine
+      })
 
       if (card.passed) {
         if (card.score > 0.2) {
@@ -1312,8 +1355,8 @@ export class TradeAdvisor {
       r.passed = passedByRoute[r.key] || 0
     }
 
-    // Strict max-upgrade sorting (valuePerDivine is display-only)
-    recommended.sort(sortByMaxUpgrade)
+    const sortMode = normalizeSortMode(session.preferences?.sortMode)
+    recommended.sort(sortMode === 'value_per_divine' ? sortByValuePerDivine : sortByMaxUpgrade)
     intercepted.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
 
     const violationSummary = Object.entries(violationCounts)

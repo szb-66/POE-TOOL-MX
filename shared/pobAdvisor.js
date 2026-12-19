@@ -4,6 +4,15 @@ export const ADVISOR_OBJECTIVES = Object.freeze({
   ehp: { id: 'ehp', label: '生存抗揍', dpsWeight: 0.25, ehpWeight: 0.75 }
 })
 
+export const ADVISOR_SORT_MODES = Object.freeze({
+  max_upgrade: { id: 'max_upgrade', label: '极限提升' },
+  value_per_divine: { id: 'value_per_divine', label: '每 D 性价比' }
+})
+
+export function normalizeSortMode(mode) {
+  return ADVISOR_SORT_MODES[mode] ? mode : 'max_upgrade'
+}
+
 export const MAX_CHARACTER_LEVEL = 100
 export const LEVEL_UP_GROUP_KEY = 'passive:levelUp'
 
@@ -189,6 +198,7 @@ export function createDefaultAdvisorPreferences() {
   return {
     objective: 'balanced',
     scenario: 'pinnacle',
+    sortMode: 'max_upgrade',
     budgetDivine: 10,
     tradeOnlineStatus: 'instant',
     includeIntercepted: false,
@@ -828,12 +838,49 @@ export function optimizationGroupKey(card) {
   return `card:${card.id}`
 }
 
+export function compareCardsBySortMode(a, b, sortMode = 'max_upgrade') {
+  const mode = normalizeSortMode(sortMode)
+  if (Boolean(b?.passed !== false) !== Boolean(a?.passed !== false)) {
+    return Number(Boolean(b?.passed !== false)) - Number(Boolean(a?.passed !== false))
+  }
+
+  const scoreA = Number(a?.effectiveScore ?? a?.score ?? 0)
+  const scoreB = Number(b?.effectiveScore ?? b?.score ?? 0)
+  const costA = a?.totalCostDivine != null
+    ? Number(a.totalCostDivine)
+    : (a?.priceDivine != null ? Number(a.priceDivine) : Number.POSITIVE_INFINITY)
+  const costB = b?.totalCostDivine != null
+    ? Number(b.totalCostDivine)
+    : (b?.priceDivine != null ? Number(b.priceDivine) : Number.POSITIVE_INFINITY)
+
+  if (mode === 'value_per_divine') {
+    const hasValA = a?.valuePerDivine != null && Number.isFinite(Number(a.valuePerDivine))
+    const hasValB = b?.valuePerDivine != null && Number.isFinite(Number(b.valuePerDivine))
+    if (hasValA !== hasValB) return Number(hasValB) - Number(hasValA)
+    if (hasValA && hasValB) {
+      const vDiff = Number(b.valuePerDivine) - Number(a.valuePerDivine)
+      if (Math.abs(vDiff) > 0.05) return vDiff
+    }
+    if (Math.abs(scoreB - scoreA) > 0.05) return scoreB - scoreA
+    if (costA !== costB) return costA - costB
+    return (Number(b?.score) || 0) - (Number(a?.score) || 0)
+  }
+
+  if (scoreB !== scoreA) return scoreB - scoreA
+  if ((Number(b?.score) || 0) !== (Number(a?.score) || 0)) {
+    return (Number(b?.score) || 0) - (Number(a?.score) || 0)
+  }
+  if (costA !== costB) return costA - costB
+  return (Number(b?.delta?.dpsPct) || 0) - (Number(a?.delta?.dpsPct) || 0)
+}
+
 /**
  * Group recommendations targeting the same optimization point (same gem slot,
  * same anoint slot, same mastery, same target passive node, or same gear/flask/jewel slot).
- * Each group exposes the highest-gain primary card and collapses secondary alternatives.
+ * Each group exposes the highest-gain (or highest value-per-divine) primary card and collapses secondary alternatives.
  */
-export function groupRecommendations(cards = []) {
+export function groupRecommendations(cards = [], options = {}) {
+  const sortMode = normalizeSortMode(options?.sortMode)
   const groups = new Map()
   for (const card of cards) {
     if (!card) continue
@@ -842,16 +889,9 @@ export function groupRecommendations(cards = []) {
     groups.get(key).push(card)
   }
 
-  const rankScore = card => Number(card?.effectiveScore ?? card?.score ?? 0)
   const result = []
   for (const [groupKey, list] of groups.entries()) {
-    const sorted = [...list].sort((a, b) => {
-      if (Boolean(b.passed) !== Boolean(a.passed)) return Number(b.passed) - Number(a.passed)
-      const diff = rankScore(b) - rankScore(a)
-      if (diff !== 0) return diff
-      if ((b.score ?? 0) !== (a.score ?? 0)) return (b.score ?? 0) - (a.score ?? 0)
-      return (b.delta?.dpsPct ?? 0) - (a.delta?.dpsPct ?? 0)
-    })
+    const sorted = [...list].sort((a, b) => compareCardsBySortMode(a, b, sortMode))
     const [primary, ...alternatives] = sorted
     result.push({
       groupKey,
@@ -861,14 +901,7 @@ export function groupRecommendations(cards = []) {
     })
   }
 
-  result.sort((a, b) => {
-    if (Boolean(b.primary.passed) !== Boolean(a.primary.passed)) {
-      return Number(b.primary.passed) - Number(a.primary.passed)
-    }
-    const diff = rankScore(b.primary) - rankScore(a.primary)
-    if (diff !== 0) return diff
-    return (b.primary.score ?? 0) - (a.primary.score ?? 0)
-  })
+  result.sort((a, b) => compareCardsBySortMode(a.primary, b.primary, sortMode))
   return result
 }
 
@@ -911,26 +944,37 @@ export function resolveActiveLevelUpCard(options = [], activeId = '') {
 
 export function resolveUpgradeDisplayMeta(card) {
   const cat = card?.category
-  if (cat === 'trade') {
+  if (cat === 'selfCraft') {
     const slotText = card.slotName ? slotLabel(card.slotName) : '装备'
     return {
       group: 'equipment',
+      categoryLabel: `装备 · ${slotText}低成本自改`,
+      costLabel: card.costDisplayText || card.costEstimate?.displayText || '低成本自改'
+    }
+  }
+  if (cat === 'trade') {
+    const slotText = card.slotName ? slotLabel(card.slotName) : '装备'
+    const priceDisplay = card.costDisplayText || card.priceText
+    return {
+      group: 'equipment',
       categoryLabel: `装备 · ${slotText}市集换装`,
-      costLabel: [card.priceText, card.instantBuyout ? '一口价' : ''].filter(Boolean).join(' · ')
+      costLabel: [priceDisplay, card.instantBuyout ? '一口价' : ''].filter(Boolean).join(' · ')
     }
   }
   if (cat === 'anoint') {
     return {
       group: 'offense',
       categoryLabel: '输出 · 项链涂油',
-      costLabel: card.oilCostLabel || ''
+      costLabel: card.costDisplayText || card.costEstimate?.displayText || card.oilCostLabel || ''
     }
   }
   if (cat === 'gem') {
+    const estCost = card.costDisplayText || card.costEstimate?.displayText || ''
+    const baseTag = card.subType === 'replaceSupport' ? '辅助替换' : '确定性升级'
     return {
       group: 'offense',
       categoryLabel: card.isMainGroup === false ? '输出 · 辅助技能组宝石' : '输出 · 主技能宝石',
-      costLabel: card.subType === 'replaceSupport' ? '辅助替换' : '确定性升级'
+      costLabel: estCost || baseTag
     }
   }
   if (cat === 'passive') {
@@ -943,10 +987,12 @@ export function resolveUpgradeDisplayMeta(card) {
       multiNext: `需 ${pointCost} 点`,
       next: `需 ${pointCost} 点`
     }
+    const baseCost = subMap[card.subType] || (isLevelUp ? `需 ${pointCost} 点` : '')
+    const estCost = card.costDisplayText || card.costEstimate?.displayText || ''
     return {
       group: (Number(card?.delta?.ehpPct) || 0) > (Number(card?.delta?.dpsPct) || 0) * 1.5 ? 'defense' : 'offense',
       categoryLabel: isLevelUp ? '天赋 · 升级加点' : '输出 · 天赋树优化',
-      costLabel: subMap[card.subType] || (isLevelUp ? `需 ${pointCost} 点` : '')
+      costLabel: (!isLevelUp && estCost) ? estCost : baseCost
     }
   }
   if (cat === 'reference') {
@@ -1136,8 +1182,9 @@ export function buildAuraCombatSummary(report) {
  * 1. Critical diagnostic redlines always come first.
  * 2. Remaining slots are filled with highest-impact deduplicated PoB-verified upgrades.
  */
-export function buildTopPriorityActions(report, maxCount = 3) {
+export function buildTopPriorityActions(report, maxCount = 3, options = {}) {
   if (!report || maxCount <= 0) return []
+  const sortMode = normalizeSortMode(options?.sortMode)
   const items = []
   const findings = Array.isArray(report.diagnostics?.findings) ? report.diagnostics.findings : []
   const criticals = findings.filter(f => f && f.severity === 'critical')
@@ -1167,7 +1214,7 @@ export function buildTopPriorityActions(report, maxCount = 3) {
   if (items.length < maxCount) {
     const level = report.snapshot?.summary?.level
     const filteredOverview = filterAwakenedGemCards(filterPassiveCardsForLevel(report.overview || [], level))
-    const grouped = groupRecommendations(filteredOverview)
+    const grouped = groupRecommendations(filteredOverview, { sortMode })
     for (const grp of grouped) {
       if (items.length >= maxCount) break
       const card = grp?.primary
@@ -1190,6 +1237,8 @@ export function buildTopPriorityActions(report, maxCount = 3) {
         alternativesCount: passedAlternatives.length,
         categoryLabel: meta.categoryLabel,
         costLabel: meta.costLabel,
+        valuePerDivine: card.valuePerDivine ?? null,
+        isHighRoiLowCost: Boolean(card.isHighRoiLowCost),
         title: card.title,
         desc: card.subtitle || (Array.isArray(card.mods) ? card.mods.slice(0, 3).join(' · ') : ''),
         dpsPct: Number(card.delta?.dpsPct) || 0,
