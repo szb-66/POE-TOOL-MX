@@ -257,6 +257,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   disarmOverlayOutsideClickClose: () => ipcRenderer.invoke('disarm-overlay-outside-click-close'),
   toggleAlwaysOnTop: () => ipcRenderer.invoke('window-toggle-always-on-top'),
   isAlwaysOnTop: () => ipcRenderer.invoke('window-is-always-on-top'),
+  getWindowState: () => ipcRenderer.invoke('window-get-state'),
+  syncWindowTheme: (payload) => ipcRenderer.invoke('window-sync-theme', payload),
   setDevToolsVisible: (visible) => ipcRenderer.invoke('set-devtools-visible', visible),
   getDevToolsVisible: () => ipcRenderer.invoke('get-devtools-visible'),
   onDevToolsVisibilityChanged: (callback) => {
@@ -308,6 +310,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, isMaximized) => callback(isMaximized)
     ipcRenderer.on('window-maximized', listener)
     return () => ipcRenderer.removeListener('window-maximized', listener)
+  },
+  onWindowStateChanged: (callback) => {
+    const listener = (_event, state) => callback(state)
+    ipcRenderer.on('window-state-changed', listener)
+    return () => ipcRenderer.removeListener('window-state-changed', listener)
   },
   // 调试覆盖层
   openDebugOverlay: () => ipcRenderer.invoke('open-debug-overlay'),

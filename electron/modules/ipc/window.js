@@ -102,6 +102,19 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return false
   })
 
+  ipcMain.handle('window-get-state', () => (
+    window.getMainWindowChromeState?.() || { isMaximized: false, isFullScreen: false }
+  ))
+
+  ipcMain.handle('window-sync-theme', (event, payload = {}) => {
+    const mainWindow = getMainWindow()
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return { success: false }
+    }
+    const result = window.syncMainWindowTheme?.(payload)
+    return { success: true, ...result }
+  })
+
   ipcMain.handle('set-devtools-visible', (event, visible) => {
     return { visible: window.setDevToolsVisible(Boolean(visible)) }
   })

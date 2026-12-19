@@ -1,4 +1,5 @@
 import { themeController } from './useTheme.js'
+import { clearMainWindowChromeClasses } from './mainWindowChrome.js'
 
 export const MAIN_WINDOW_THEME_CLASS = 'main-window-theme'
 export const SHARED_DARK_THEME_CLASS = 'app-dark-theme'
@@ -25,6 +26,7 @@ export function resolveWindowTheme(route) {
 }
 
 let currentRoute
+let lastSyncedNativeThemeKey = ''
 const unsubscribe = themeController.subscribe(() => {
   if (currentRoute) syncMainWindowTheme(currentRoute)
 })
@@ -34,10 +36,24 @@ export function syncMainWindowTheme(route) {
   currentRoute = route
   const theme = resolveWindowTheme(route)
   const root = document.documentElement
-  const dark = theme === 'overlay' || (theme === 'main' && themeController.snapshot().resolved === 'dark')
+  const snapshot = themeController.snapshot()
+  const dark = theme === 'overlay' || (theme === 'main' && snapshot.resolved === 'dark')
   root.classList.toggle(SHARED_DARK_THEME_CLASS, dark)
   root.classList.toggle('app-light-theme', theme === 'main' && !dark)
   root.classList.toggle(MAIN_WINDOW_THEME_CLASS, theme === 'main')
   root.classList.toggle(BUSINESS_OVERLAY_THEME_CLASS, theme === 'overlay')
+  if (theme === 'main') {
+    const resolved = dark ? 'dark' : 'light'
+    const preference = snapshot.preference || 'system'
+    const key = `${preference}:${resolved}`
+    if (key !== lastSyncedNativeThemeKey && typeof window !== 'undefined' && typeof window.electronAPI?.syncWindowTheme === 'function') {
+      lastSyncedNativeThemeKey = key
+      void Promise.resolve(window.electronAPI.syncWindowTheme({ preference, resolved })).catch(() => {
+        if (lastSyncedNativeThemeKey === key) lastSyncedNativeThemeKey = ''
+      })
+    }
+  } else {
+    clearMainWindowChromeClasses(root)
+  }
   return theme
 }

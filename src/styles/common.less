@@ -251,6 +251,15 @@ body {
   margin-bottom: 0;
 }
 
+html.main-window-theme {
+  --window-corner-radius: 8px;
+}
+
+html.main-window-theme.window-is-maximized,
+html.main-window-theme.window-is-fullscreen {
+  --window-corner-radius: 0px;
+}
+
 html.main-window-theme,
 html.main-window-theme body,
 html.main-window-theme #app {
@@ -258,6 +267,28 @@ html.main-window-theme #app {
   color: var(--text-primary);
   font-family: var(--font-ui);
   color-scheme: var(--theme-color-scheme, dark);
+}
+
+html.main-window-theme body {
+  border-radius: var(--window-corner-radius);
+  overflow: hidden;
+}
+
+html.main-window-theme #app,
+html.main-window-theme .app-root.main-window {
+  background: var(--app-bg);
+  border-radius: var(--window-corner-radius);
+  overflow: hidden;
+  clip-path: inset(0 round var(--window-corner-radius));
+}
+
+html.main-window-theme #app-loading,
+html.main-window-theme #app-boot-fallback,
+html.main-window-theme .el-overlay,
+html.main-window-theme .el-loading-mask.is-fullscreen {
+  border-radius: var(--window-corner-radius);
+  overflow: hidden;
+  clip-path: inset(0 round var(--window-corner-radius));
 }
 
 html:is(.app-dark-theme, .app-light-theme) body {

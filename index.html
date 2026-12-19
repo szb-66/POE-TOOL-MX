@@ -28,6 +28,14 @@
       :root { --startup-bg: #F5F4F1; --startup-text: #514C43; --startup-border: #C9C4B9; --startup-brand: #806025; }
       :root[data-startup-theme="dark"] { --startup-bg: #0E1013; --startup-text: #AEB4BD; --startup-border: #2C333D; --startup-brand: #C5A46D; }
       html[data-startup-window="main"], html[data-startup-window="main"] body { background: var(--app-bg, var(--startup-bg)); }
+      html[data-startup-window="main"] { --window-corner-radius: 8px; }
+      html[data-startup-window="main"].window-is-maximized,
+      html[data-startup-window="main"].window-is-fullscreen { --window-corner-radius: 0px; }
+      html[data-startup-window="main"] #app-loading {
+        border-radius: var(--window-corner-radius, 8px);
+        overflow: hidden;
+        clip-path: inset(0 round var(--window-corner-radius, 8px));
+      }
       html[data-startup-window="standalone"]:not([data-startup-price-check="true"]) #app-loading { display: none; }
       html[data-startup-price-check="true"] #app-loading {
         background: #0E1013;

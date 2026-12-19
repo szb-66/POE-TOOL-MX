@@ -12,10 +12,38 @@ import {
 } from './createAppWindow.js'
 import { dispatchReloadAction, getReloadAction } from './refreshShortcut.js'
 
+export const MAIN_WINDOW_BACKGROUND_COLORS = Object.freeze({
+  dark: '#0E1013',
+  light: '#F5F4F1'
+})
+
+export function resolveMainWindowBackgroundColor(theme) {
+  return theme === 'light' ? MAIN_WINDOW_BACKGROUND_COLORS.light : MAIN_WINDOW_BACKGROUND_COLORS.dark
+}
+
+export function normalizeThemePreference(preference) {
+  return preference === 'light' || preference === 'dark' || preference === 'system' ? preference : 'system'
+}
+
+export function normalizeResolvedTheme(theme) {
+  return theme === 'light' ? 'light' : 'dark'
+}
+
+export function resolveMainWindowChromeState(win) {
+  if (!win || win.isDestroyed?.()) {
+    return { isMaximized: false, isFullScreen: false }
+  }
+  return {
+    isMaximized: Boolean(win.isMaximized?.()),
+    isFullScreen: Boolean(win.isFullScreen?.())
+  }
+}
+
 export function createMainWindowController({
   BrowserWindow,
   screen,
   nativeImage,
+  nativeTheme = null,
   loadWindowState,
   saveWindowState,
   onMainWindowClosed = () => {},
@@ -23,6 +51,8 @@ export function createMainWindowController({
   clearTimer = clearTimeout
 }) {
   let mainWindow = null
+  let currentResolvedTheme = 'dark'
+  let lastBroadcastChromeState = null
 
   function getMainWindow() {
     return mainWindow
@@ -71,6 +101,75 @@ export function createMainWindowController({
     return minimized.then(() => Boolean(mainWindow === win && !win.isDestroyed() && win.isMinimized()))
   }
 
+  function getMainWindowChromeState() {
+    return resolveMainWindowChromeState(mainWindow)
+  }
+
+  function broadcastChromeState(win = mainWindow, { force = false, explicitMaximized = null } = {}) {
+    if (!win || win.isDestroyed?.()) return null
+    const state = resolveMainWindowChromeState(win)
+    if (typeof explicitMaximized === 'boolean') {
+      state.isMaximized = explicitMaximized
+    }
+    const unchanged = Boolean(
+      !force
+      && lastBroadcastChromeState
+      && lastBroadcastChromeState.isMaximized === state.isMaximized
+      && lastBroadcastChromeState.isFullScreen === state.isFullScreen
+    )
+    if (unchanged) return state
+    const previousMaximized = lastBroadcastChromeState?.isMaximized
+    lastBroadcastChromeState = state
+    if (!win.webContents?.isDestroyed?.()) {
+      win.webContents.send('window-state-changed', state)
+      if (force || typeof explicitMaximized === 'boolean' || previousMaximized !== state.isMaximized) {
+        win.webContents.send('window-maximized', state.isMaximized)
+      }
+    }
+    return state
+  }
+
+  function refreshWindowSurface(win = mainWindow) {
+    if (!win || win.isDestroyed?.()) return
+    const bgColor = resolveMainWindowBackgroundColor(currentResolvedTheme)
+    if (typeof win.setBackgroundColor === 'function') {
+      win.setBackgroundColor(bgColor)
+    }
+  }
+
+  function syncMainWindowTheme({ preference = 'system', resolved = 'dark' } = {}) {
+    const normalizedPreference = normalizeThemePreference(preference)
+    const normalizedResolved = normalizeResolvedTheme(resolved)
+    const themeChanged = currentResolvedTheme !== normalizedResolved
+    currentResolvedTheme = normalizedResolved
+
+    if (nativeTheme && typeof nativeTheme === 'object' && 'themeSource' in nativeTheme) {
+      try {
+        if (nativeTheme.themeSource !== normalizedPreference) {
+          nativeTheme.themeSource = normalizedPreference
+        }
+      } catch (error) {
+        console.warn('[main-window] 同步原生主题源失败:', error?.message || error)
+      }
+    }
+
+    refreshWindowSurface(mainWindow)
+
+    if (themeChanged) {
+      try {
+        saveWindowState({ theme: normalizedResolved })
+      } catch (error) {
+        console.warn('[main-window] 保存窗口主题失败:', error?.message || error)
+      }
+    }
+
+    return {
+      preference: normalizedPreference,
+      resolved: normalizedResolved,
+      backgroundColor: resolveMainWindowBackgroundColor(normalizedResolved)
+    }
+  }
+
   function createMainWindow({
     beforeLoad = null,
     diagnosticFailLoad = false,
@@ -78,6 +177,8 @@ export function createMainWindowController({
   } = {}) {
     const state = loadWindowState()
     const icon = resolveAppIcon(nativeImage)
+    currentResolvedTheme = normalizeResolvedTheme(state.theme)
+    lastBroadcastChromeState = null
 
     const defaultWidth = 1200
     const defaultHeight = 800
@@ -97,8 +198,11 @@ export function createMainWindowController({
       minHeight,
       title: WINDOW_TITLES.MAIN,
       frame: false,
+      thickFrame: true,
+      roundedCorners: true,
+      hasShadow: true,
       show: false, // 等首帧启动占位已解析主题再显示，避免亮色偏好先闪深色底。
-      backgroundColor: '#0E1013',
+      backgroundColor: resolveMainWindowBackgroundColor(currentResolvedTheme),
       icon,
       webPreferences: createBaseWebPreferences(MAIN_PRELOAD_PATH)
     }
@@ -126,6 +230,7 @@ export function createMainWindowController({
       if (state.isMaximized) openingWindow.maximize()
       if (state.isFullScreen) openingWindow.setFullScreen(true)
       openingWindow.show()
+      broadcastChromeState(openingWindow, { force: true })
     })
     beforeLoad?.(mainWindow)
 
@@ -156,6 +261,9 @@ export function createMainWindowController({
 
     mainWindow.webContents.on('devtools-opened', () => notifyDevToolsVisibility(true))
     mainWindow.webContents.on('devtools-closed', () => notifyDevToolsVisibility(false))
+    mainWindow.webContents.on('did-finish-load', () => {
+      broadcastChromeState(openingWindow, { force: true })
+    })
 
     // 置顶可在隐藏时恢复；最大化和全屏在 ready-to-show 后恢复。
     if (state.alwaysOnTop) {
@@ -177,7 +285,8 @@ export function createMainWindowController({
         const newState = {
           isMaximized,
           isFullScreen,
-          alwaysOnTop: mainWindow.isAlwaysOnTop()
+          alwaysOnTop: mainWindow.isAlwaysOnTop(),
+          theme: currentResolvedTheme
         }
 
         // 仅在非最大化、非全屏且尺寸不小于最小窗口尺寸时，保存尺寸和位置
@@ -195,14 +304,18 @@ export function createMainWindowController({
     }
 
     const debouncedSaveState = () => {
+      broadcastChromeState(mainWindow)
       clearTimer(resizeTimeout)
       resizeTimeout = setTimer(saveState, 500)
     }
 
     mainWindow.on('resize', debouncedSaveState)
+    mainWindow.on('resized', () => {
+      broadcastChromeState(mainWindow)
+    })
     mainWindow.on('move', debouncedSaveState)
     mainWindow.on('maximize', () => {
-      mainWindow.webContents.send('window-maximized', true)
+      broadcastChromeState(mainWindow, { force: true, explicitMaximized: true })
       saveState()
     })
     mainWindow.on('unmaximize', () => {
@@ -214,11 +327,27 @@ export function createMainWindowController({
           bounds.height < minHeight ? defaultHeight : bounds.height
         )
       }
-      mainWindow.webContents.send('window-maximized', false)
+      refreshWindowSurface(mainWindow)
+      broadcastChromeState(mainWindow, { force: true, explicitMaximized: false })
       saveState()
     })
-    mainWindow.on('enter-full-screen', saveState)
-    mainWindow.on('leave-full-screen', saveState)
+    mainWindow.on('enter-full-screen', () => {
+      broadcastChromeState(mainWindow, { force: true })
+      saveState()
+    })
+    mainWindow.on('leave-full-screen', () => {
+      refreshWindowSurface(mainWindow)
+      broadcastChromeState(mainWindow, { force: true })
+      saveState()
+    })
+    mainWindow.on('restore', () => {
+      refreshWindowSurface(mainWindow)
+      broadcastChromeState(mainWindow, { force: true })
+    })
+    mainWindow.on('show', () => {
+      refreshWindowSurface(mainWindow)
+      broadcastChromeState(mainWindow)
+    })
     mainWindow.on('always-on-top-changed', saveState)
 
     loadAppRoute(mainWindow, { diagnosticFailLoad })
@@ -232,6 +361,7 @@ export function createMainWindowController({
     mainWindow.on('closed', () => {
       clearTimer(resizeTimeout)
       resizeTimeout = null
+      lastBroadcastChromeState = null
       mainWindow = null
       onMainWindowClosed()
     })
@@ -242,6 +372,8 @@ export function createMainWindowController({
   return {
     createMainWindow,
     getMainWindow,
+    getMainWindowChromeState,
+    syncMainWindowTheme,
     setDevToolsVisible,
     getDevToolsVisible,
     toggleDevTools,

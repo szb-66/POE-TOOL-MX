@@ -175,7 +175,13 @@
       <button class="control-btn" type="button" title="最小化" aria-label="最小化" @click="minimizeWindow">
         <el-icon><Minus /></el-icon>
       </button>
-      <button class="control-btn" type="button" title="最大化" aria-label="最大化" @click="maximizeWindow">
+      <button
+        class="control-btn"
+        type="button"
+        :title="isMaximized ? '还原' : '最大化'"
+        :aria-label="isMaximized ? '还原' : '最大化'"
+        @click="maximizeWindow"
+      >
         <el-icon><FullScreen /></el-icon>
       </button>
       <button class="control-btn close-btn" type="button" title="关闭" aria-label="关闭" @click="closeWindow">
@@ -192,6 +198,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Close, FullScreen, Minus, Moon, Refresh, Search, Sunny, Top } from '@element-plus/icons-vue'
 import { useTheme } from '../../theme/useTheme'
+import { useMainWindowChrome } from '../../theme/mainWindowChrome'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext.js'
 import { settingsRoute } from '@/router/settingsNavigation'
@@ -215,6 +222,7 @@ import ReleaseNotesContent from '@/components/common/ReleaseNotesContent.vue'
 import appLogo from '@/assets/images/LOGO-dark.png'
 
 const { resolvedTheme, toggleTheme } = useTheme()
+const { isMaximized } = useMainWindowChrome()
 const router = useRouter()
 const isAlwaysOnTop = ref(false)
 const gamePopoverVisible = ref(false)

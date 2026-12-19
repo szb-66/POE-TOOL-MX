@@ -1,7 +1,7 @@
 /**
  * Purpose: 窗口管理模块门面，统一装配主窗口、制作浮窗、背包浮窗、剧情浮窗、屏幕框选器与调试浮窗，保持导出签名 100% 兼容。
  */
-import { BrowserWindow, screen, nativeImage, desktopCapturer } from 'electron'
+import { BrowserWindow, screen, nativeImage, nativeTheme, desktopCapturer } from 'electron'
 import {
   getDisplayPhysicalBounds,
   hasUsefulPixelVariance,
@@ -83,6 +83,7 @@ const mainWindowController = createMainWindowController({
   BrowserWindow,
   screen,
   nativeImage,
+  nativeTheme,
   loadWindowState,
   saveWindowState,
   onMainWindowClosed: () => {
@@ -115,6 +116,8 @@ screenPicker = createScreenPickerController({
 export const {
   createMainWindow,
   getMainWindow,
+  getMainWindowChromeState,
+  syncMainWindowTheme,
   setDevToolsVisible,
   getDevToolsVisible,
   toggleDevTools,

@@ -34,6 +34,7 @@ const ContextLoadingFeedback = defineAsyncComponent(() => import('./components/c
 import { reportStartupEvent } from './utils/startupReporter'
 import { markMainRuntimeSettled } from './startup/readiness'
 import { resolveWindowTheme, syncMainWindowTheme } from './theme/mainWindowTheme'
+import { installMainWindowChromeSync } from './theme/mainWindowChrome'
 import { MAIN_VIEW_KEEP_ALIVE_MAX, resolveExcludedKeepAliveNames } from './router/keepAlive'
 import { useFeatureModulesStore } from './stores/featureModules'
 import { useOnboardingStore } from './domains/onboarding/onboardingStore'
@@ -41,6 +42,7 @@ import { useOnboardingStore } from './domains/onboarding/onboardingStore'
 const route = useRoute()
 const router = useRouter()
 let runtimeDispose = null
+let chromeDispose = null
 let runtimeGeneration = 0
 
 const appThemeClass = computed(() => `${resolveWindowTheme(route)}-window`)
@@ -56,6 +58,7 @@ if (import.meta.hot) {
 
 onMounted(() => {
   if (route.meta.noLayout) return
+  chromeDispose = installMainWindowChromeSync()
   const onboardingStore = useOnboardingStore()
   const existingProfileBeforeRuntime = onboardingStore.hasExistingUserProfile()
   if (!window.electronAPI) {
@@ -86,6 +89,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   runtimeGeneration += 1
+  chromeDispose?.()
+  chromeDispose = null
   runtimeDispose?.()
   runtimeDispose = null
 })
