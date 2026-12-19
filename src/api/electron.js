@@ -741,7 +741,7 @@ const mockApi = {
     getSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
     resetSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
     captureTemplate: () => Promise.reject(new Error('非 Electron 环境')),
-    autoCaptureTemplates: () => Promise.resolve({ success: false, error: '仅桌面客户端支持一键截取标题模板' }),
+    titleCapture: () => Promise.resolve({ success: false, error: '仅桌面客户端支持一键截取标题模板' }),
     getOverlayState: () => Promise.resolve(null),
     onOverlayState: () => () => {},
     moveOverlay: () => {},
@@ -1212,7 +1212,8 @@ export const electronApi = isElectron ? {
     getSpeedProfile: () => window.electronAPI.getBagSpeedProfile?.(),
     resetSpeedProfile: () => window.electronAPI.resetBagSpeedProfile?.(),
     captureTemplate: (type) => window.electronAPI.captureBagTemplate?.(type),
-    autoCaptureTemplates: (types) => window.electronAPI.autoCaptureBagTemplates?.(craftingIpcPayload(types)),
+    titleCapture: request => window.electronAPI.titleCapture?.(craftingIpcPayload(request))
+      ?? Promise.resolve({ success: false, error: '请重启助手后使用标题预览' }),
     getOverlayState: () => window.electronAPI.getBagStashOverlayState?.(),
     onOverlayState: (callback) => window.electronAPI.onBagStashOverlayState?.(callback) || (() => {}),
     moveOverlay: (drag) => window.electronAPI.moveBagStashOverlay?.(craftingIpcPayload(drag)),

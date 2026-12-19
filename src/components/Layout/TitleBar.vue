@@ -7,7 +7,7 @@
         class="server-badge"
         :class="`server-badge--${currentServer.id}`"
         type="button"
-        :title="`当前为${currentServer.label}模式，点击前往设置切换`"
+        :title="`当前为${currentServer.label}模式，点击切换区服`"
         @click="openServerSettings"
       >{{ currentServer.label }}</button>
 
@@ -57,7 +57,7 @@
             <el-button size="small" :icon="Refresh" :loading="refreshingGame" @click="refreshGameDetection">
               刷新检测
             </el-button>
-            <el-button size="small" type="primary" plain @click="goToRoute(gameConnection.actionRoute)">
+            <el-button size="small" type="primary" plain @click="gameConnection.action === 'switch-server' ? openServerSettings() : goToRoute(gameConnection.actionRoute)">
               {{ gameConnection.actionLabel }}
             </el-button>
           </div>
@@ -250,7 +250,8 @@ const {
 } = storeToRefs(globalActivity)
 
 function openServerSettings() {
-  void router.push(settingsRoute('general'))
+  gamePopoverVisible.value = false
+  window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
 }
 
 function openCommandPalette() {

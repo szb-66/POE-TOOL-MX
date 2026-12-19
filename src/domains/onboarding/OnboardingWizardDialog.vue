@@ -5,17 +5,18 @@
     width="min(640px, 94vw)"
     :close-on-click-modal="false"
     :show-close="false"
+    :close-on-press-escape="!switchingServer && !submitting"
     append-to-body
     @update:model-value="handleDialogToggle"
   >
     <template #header>
       <div class="wizard-header">
         <div class="wizard-title-group">
-          <span class="wizard-kicker">首次启动</span>
-          <h2 class="wizard-title">确认你的游戏区服</h2>
+          <span class="wizard-kicker">{{ onboardingStore.manualOpen ? '游戏区服' : '首次启动' }}</span>
+          <h2 class="wizard-title">{{ onboardingStore.manualOpen ? '切换游戏区服' : '确认你的游戏区服' }}</h2>
           <p class="wizard-subtitle">不同区服拥有独立的市集、账号与适配能力，全部常规功能默认开放。</p>
         </div>
-        <el-button text size="small" class="wizard-skip-btn" @click="handleSkip">
+        <el-button text size="small" :disabled="switchingServer || submitting" class="wizard-skip-btn" @click="handleSkip">
           {{ onboardingStore.completed ? '关闭' : '稍后再说' }}
         </el-button>
       </div>
@@ -29,6 +30,7 @@
             :key="option.id"
             type="button"
             class="server-card"
+            :disabled="switchingServer || submitting"
             :class="{ 'is-selected': selectedServerId === option.id }"
             @click="selectedServerId = option.id"
           >
@@ -45,14 +47,14 @@
         </div>
 
         <div v-if="needsServerSwitch" class="server-switch-notice" role="status">
-          已选择 <strong>{{ selectedServerLabel }}</strong>，切换区服将重启流放助手以加载对应数据与配置，重启后直接进入首页。
+          已选择 <strong>{{ selectedServerLabel }}</strong>，确认后将停止当前任务并重启助手，加载该区服的数据与配置。
         </div>
       </section>
     </div>
 
     <template #footer>
       <div class="wizard-footer">
-        <span class="footer-hint">顶部状态栏或「设置 → 通用」随时可切换区服</span>
+        <span class="footer-hint">点击左上角区服标签可随时切换</span>
 
         <div class="wizard-footer-right">
           <el-button
@@ -71,7 +73,7 @@
             :disabled="switchingServer"
             @click="finishWizard"
           >
-            确认并进入
+            {{ onboardingStore.manualOpen ? '保持当前区服' : '确认并进入' }}
           </el-button>
         </div>
       </div>
@@ -143,6 +145,7 @@ async function handleSwitchServer() {
 
 async function finishWizard() {
   if (submitting.value || switchingServer.value) return
+  if (onboardingStore.manualOpen) return handleSkip()
   submitting.value = true
   try {
     const result = await onboardingStore.completeOnboarding({ router })

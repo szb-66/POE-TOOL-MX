@@ -331,7 +331,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBagSpeedProfile: () => ipcRenderer.invoke('bag-speed-profile-get'),
   resetBagSpeedProfile: () => ipcRenderer.invoke('bag-speed-profile-reset'),
   captureBagTemplate: (type) => ipcRenderer.invoke('capture-bag-template', type),
-  autoCaptureBagTemplates: (types) => ipcRenderer.invoke('capture-bag-templates-auto', types),
+  titleCapture: (request) => ipcRenderer.invoke('capture-bag-templates-auto', request),
   onBagDetectionMatch: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('bag-detection-match', listener)

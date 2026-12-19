@@ -180,7 +180,7 @@ test('globalActivity: 游戏连接状态正确区分区服不匹配、独占全�
   })
   assert.equal(mismatch.tone, 'warning')
   assert.equal(mismatch.label, '区服不匹配')
-  assert.equal(mismatch.actionRoute.query.tab, 'general')
+  assert.equal(mismatch.action, 'switch-server')
 
   const exclusive = evaluateGameConnection({
     gameDisplayMode: 'exclusive',

@@ -419,9 +419,7 @@ test('生命周期接线、门禁与渲染层轻量提示契约完备', () => {
   assert.doesNotMatch(updateService, /checkForUpdatesAndNotify|new Notification|showMessageBox|setAlwaysOnTop/)
   assert.match(titleBar, /update-entry-dot/)
   assert.match(titleBar, /发现新版本 v/)
-  assert.match(settingsPanel, /每 2 小时/)
-  assert.match(settingsPanel, /30 分钟/)
-  assert.match(settingsPanel, /绝不后台自动下载/)
+  assert.doesNotMatch(settingsPanel, /检查策略|每 2 小时|30 分钟/)
 
   // 国服与国际服均放行 update- 系列通道
   for (const serverId of ['cn', 'international']) {

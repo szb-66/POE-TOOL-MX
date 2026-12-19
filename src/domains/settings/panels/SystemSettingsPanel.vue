@@ -65,11 +65,6 @@
               </div>
             </div>
           </el-form-item>
-          <el-form-item label="检查策略">
-            <div class="update-settings">
-              <span class="hint-text">启动后与运行期间每 2 小时静默检查新版本；切回主窗口或系统唤醒距上次检查满 30 分钟时自动复检。发现新版本仅轻量提示，绝不后台自动下载。</span>
-            </div>
-          </el-form-item>
           <el-form-item v-if="updateState.releaseNotes" label="发布说明">
             <ReleaseNotesContent class="update-release-notes" :source="updateState.releaseNotes" />
           </el-form-item>

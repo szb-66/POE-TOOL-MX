@@ -9,7 +9,7 @@ export const SETTINGS_TAB_LABELS = Object.freeze({
 })
 
 export const SETTINGS_SECTION_ANCHORS = Object.freeze({
-  general: Object.freeze(['server-mode', 'appearance', 'account', 'shortcuts', 'onboarding']),
+  general: Object.freeze(['server-mode', 'appearance', 'account', 'shortcuts']),
   automation: Object.freeze(['item-positions', 'currency-positions', 'inventory-grid', 'timing']),
   detection: Object.freeze(['interface-detection', 'stash-tabs']),
   overlay: Object.freeze(['overlay-appearance']),
@@ -22,10 +22,10 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'general.server-mode',
     title: '游戏服务器 / 区服切换',
-    description: '切换国服或国际服模式并重启生效',
+    description: '打开左上角区服选择，确认切换后重启助手',
     tab: 'general',
     sectionId: 'server-mode',
-    keywords: ['区服', '国服', '国际服', '服务器', '切服', 'server', 'qufu', 'qf']
+    keywords: ['区服', '国服', '国际服', '服务器', '切服', '新手引导', '新手向导', 'server', 'qufu', 'qf']
   },
   {
     id: 'general.appearance',
@@ -50,14 +50,6 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
     tab: 'general',
     sectionId: 'shortcuts',
     keywords: ['快捷键', '热键', '急停', '紧急停止', '前台生效', '生效范围', '查价快捷键', '一键回城', 'shortcut', 'hotkey', 'kuaijiejian', 'kjj', 'jiting']
-  },
-  {
-    id: 'general.onboarding',
-    title: '新手上手向导',
-    description: '重新打开 3 步新手引导，调整区服与常用玩法包',
-    tab: 'general',
-    sectionId: 'onboarding',
-    keywords: ['新手引导', '新手向导', '玩法包', '引导', '向导', 'onboarding', 'guide', 'xinshou', 'xiangdao']
   },
   {
     id: 'automation.inventory-grid',
@@ -94,7 +86,7 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'detection.interface-detection',
     title: '游戏界面检测',
-    description: '框选仓库与背包标题模板及匹配阈值，供自动入库与配方识别使用',
+    description: '预览并保存仓库与背包标题模板，设置匹配阈值，供自动入库与配方识别使用',
     tab: 'detection',
     sectionId: 'interface-detection',
     keywords: ['界面识别', '界面检测', '仓库标题', '背包标题', '模板', '匹配阈值', 'detection', 'template', 'jiemian', 'shibie']
@@ -110,7 +102,7 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'overlay.overlay-appearance',
     title: '覆盖层外观与查价预览',
-    description: '设置游戏内浮窗背景图片/视频、模糊度、遮罩透明度并预览效果',
+    description: '选择纯色或上传自定义图片、视频、模糊度、遮罩透明度并预览效果',
     tab: 'overlay',
     sectionId: 'overlay-appearance',
     keywords: ['覆盖层', '浮窗', '悬浮窗', '背景', '背景模糊', '透明度', '查价预览', 'overlay', 'fuchuang', 'fugai', 'beijing']
@@ -118,7 +110,7 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'system.updates',
     title: '应用更新与下载源',
-    description: '选择 CNB 或 GitHub 下载源、查看自动检查策略并检查新版本',
+    description: '选择 CNB 或 GitHub 下载源、手动检查新版本',
     tab: 'system',
     sectionId: 'updates',
     keywords: ['更新', '应用更新', '下载源', '检查更新', '自动更新', 'cnb', 'github', 'update', 'gengxin', 'gx']

@@ -2350,7 +2350,7 @@ def run_stash(config):
     item_footprints = inventory.get("itemFootprints", {})
     scan_phases = build_scan_phases(inventory)
     total_slots = sum(1 for phase in scan_phases for target in phase if not target["excluded"])
-    empty_slot_threshold = max(1, min(60, int(inventory.get("emptySlotThreshold", 3))))
+    empty_slot_threshold = max(1, min(60, int(inventory.get("emptySlotThreshold", 5))))
     consecutive_empty_slots = 0
     direct_click_used = False
     tail_retries = 0

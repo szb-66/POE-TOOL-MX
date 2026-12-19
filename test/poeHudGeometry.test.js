@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import {
   estimateNativeInventoryGrid,
   estimateOrbSamplePoints,
@@ -422,4 +422,48 @@ test('ConfigurationIssueEditor: 混沌配方启用时自动定位仓库网格会
     /if\s*\(\s*props\.issue\.moduleId\s*===\s*'shop'\s*&&\s*chaos\.settings\.enabled\s*\)\s*\{\s*await\s+chaos\.syncRuntime\(\)\s*\}/,
     '当混沌配方已启用时，自动定位仓库网格后必须同步 chaosRecipe 后台运行时'
   )
+})
+
+test('一键截取在确认前不写盘，重试、取消和错误目标均不能覆盖原模板', async t => {
+  const { BagRuntimeController } = await import('../electron/modules/bag/sessionController.js')
+  const root = await mkdtemp(path.join(os.tmpdir(), 'title-capture-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const controller = new BagRuntimeController({ app: { getPath: () => root, isPackaged: true } })
+  let reloads = 0
+  controller.reloadDetectionForTemplateChange = async () => { reloads++ }
+  const bounds = { left: 0, top: 0, width: 1920, height: 1080, right: 1920, bottom: 1080 }
+  const templateDir = path.join(root, 'templates')
+  await mkdir(templateDir)
+  for (const [type, file] of [['stashTitle', 'stash_title.png'], ['inventoryTitle', 'inventory_title.png']]) {
+    const original = path.join(templateDir, file)
+    await writeFile(original, 'original')
+    let count = 0
+    const window = {
+      capturePhysicalRegions: async regions => ({
+        success: true,
+        items: { [type]: { png: Buffer.from('image-' + ++count), selectedRegion: regions[type], displayPhysicalBounds: bounds } }
+      })
+    }
+    const run = (action, token, target = type) => controller.handleTitleCapture(window, { templateDir }, {},
+      { action, token, type: target }, async () => ({ success: true, clientRect: bounds }))
+    const first = await run('preview')
+    assert.match(first.previewUrl, /^data:image\/png;base64,/)
+    await run('discard', first.token)
+    assert.equal((await run('confirm', first.token)).success, false)
+    const expired = await run('preview')
+    controller.pendingTitle.time -= 301000
+    assert.equal((await run('confirm', expired.token)).success, false)
+    const second = await run('preview')
+    const last = await run('preview')
+    controller.stashWorkerRunActive = true
+    assert.equal((await run('confirm', last.token)).success, false)
+    controller.stashWorkerRunActive = false
+    assert.equal((await run('confirm', second.token)).success, false)
+    assert.equal((await run('confirm', last.token, type === 'stashTitle' ? 'inventoryTitle' : 'stashTitle')).success, false)
+    assert.equal(readFileSync(original, 'utf8'), 'original')
+    assert.equal((await run('confirm', last.token)).success, true)
+    assert.equal(readFileSync(original, 'utf8'), 'image-4')
+    assert.equal((await run('confirm', last.token)).success, false)
+  }
+  assert.equal(reloads, 2)
 })

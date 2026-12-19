@@ -11,9 +11,8 @@
             <el-form :model="effectiveOverlaySettings" label-width="120px" label-position="left">
               <el-form-item label="背景模式">
                 <el-radio-group :model-value="effectiveBackgroundMode" @change="handleBackgroundModeChange">
-                  <el-radio-button value="default">默认背景</el-radio-button>
-                  <el-radio-button value="none">无背景</el-radio-button>
-                  <el-radio-button value="custom">自定义背景</el-radio-button>
+                  <el-radio-button value="none">纯色</el-radio-button>
+                  <el-radio-button value="custom">自定义</el-radio-button>
                 </el-radio-group>
               </el-form-item>
 
@@ -33,14 +32,14 @@
                 >
                   <el-icon class="drop-icon"><UploadFilled /></el-icon>
                   <strong>拖拽图片或视频到此处</strong>
-                  <span>或点击选择文件</span>
+                  <span>{{ settingsStore.overlaySettings.backgroundPath ? '点击更换文件' : '点击上传，上传前保持纯色' }}</span>
                   <small v-if="settingsStore.overlaySettings.backgroundPath" :title="settingsStore.overlaySettings.backgroundPath">
                     {{ settingsStore.overlaySettings.backgroundPath }}
                   </small>
                 </div>
               </el-form-item>
 
-              <el-form-item label="背景模糊">
+              <el-form-item v-if="effectiveBackgroundMode === 'custom'" label="背景模糊">
                 <el-slider
                   :model-value="settingsStore.overlaySettings.blur"
                   :min="0"
@@ -241,8 +240,7 @@ function handleBackgroundModeChange(mode) {
   pendingCustomMode.value = false
   settingsStore.updateOverlaySettings({
     ...settingsStore.overlaySettings,
-    backgroundMode: mode,
-    backgroundPath: ''
+    backgroundMode: mode
   })
 }
 

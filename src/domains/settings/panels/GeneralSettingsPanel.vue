@@ -1,9 +1,5 @@
 <template>
   <div class="settings-tab-panel settings-panel settings-panel--general">
-    <div class="settings-section-anchor" data-setting-section="server-mode">
-      <ServerModeSettings />
-    </div>
-
     <div class="settings-section-anchor" data-setting-section="appearance">
       <div class="section-header">
         <h3 class="section-title">外观</h3>
@@ -96,28 +92,11 @@
         </el-form>
       </el-card>
     </div>
-
-    <!-- 新手引导 -->
-    <div class="settings-section-anchor" data-setting-section="onboarding">
-      <div class="section-header">
-        <h3 class="section-title">新手引导</h3>
-      </div>
-      <el-card class="section-card">
-        <div class="onboarding-entry-row">
-          <div class="onboarding-entry-copy">
-            <strong class="onboarding-entry-title">新手上手向导</strong>
-            <span class="hint-text">随时重新打开首次启动弹窗，快速确认或切换当前游戏区服。</span>
-          </div>
-          <el-button @click="handleOpenOnboarding">重新打开新手上手向导</el-button>
-        </div>
-      </el-card>
-    </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import ServerModeSettings from '../ServerModeSettings.vue'
 import AccountLeagueConfigurationField from '@/components/configuration/AccountLeagueConfigurationField.vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '../../../utils/serverContext.js'
@@ -170,9 +149,6 @@ async function handleShortcutScopeToggle(enabled) {
   ElMessage.success(enabled ? '快捷键已限制为游戏窗口前台生效' : '快捷键已改为全局生效')
 }
 
-function handleOpenOnboarding() {
-  window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
-}
 </script>
 
 <style scoped lang="less">
@@ -266,25 +242,5 @@ function handleOpenOnboarding() {
   .hint-text {
     flex-basis: 100%;
   }
-}
-
-.onboarding-entry-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.onboarding-entry-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.onboarding-entry-title {
-  color: var(--text-primary);
-  font-size: var(--font-size-base);
 }
 </style>

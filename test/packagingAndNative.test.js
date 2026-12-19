@@ -58,19 +58,18 @@ test('package.json 依赖与打包瘦身规则保持一致', () => {
   assert.ok(helperResource.filter.includes('!*.xml'))
 })
 
-test('校准示例图与遮罩背景已压缩为 WebP 且无旧 PNG 残留', () => {
+test('校准示例图保留 WebP，内置背景已移除', () => {
   const ex1 = path.join(projectRoot, 'src/assets/images/sanctum-calibration/example-1.webp')
   const ex2 = path.join(projectRoot, 'src/assets/images/sanctum-calibration/example-2.webp')
   const bg = path.join(projectRoot, 'src/assets/images/遮罩背景.webp')
 
-  assert.ok(existsSync(ex1) && existsSync(ex2) && existsSync(bg))
+  assert.ok(existsSync(ex1) && existsSync(ex2) && !existsSync(bg))
   assert.ok(!existsSync(ex1.replace(/\.webp$/, '.png')))
   assert.ok(!existsSync(ex2.replace(/\.webp$/, '.png')))
   assert.ok(!existsSync(bg.replace(/\.webp$/, '.png')))
 
   const calTotal = statSync(ex1).size + statSync(ex2).size
   assert.ok(calTotal < 512 * 1024, `校准图总大小超标: ${calTotal}`)
-  assert.ok(statSync(bg).size < 400 * 1024, `遮罩背景大小超标: ${statSync(bg).size}`)
 })
 
 test('C#/C++ 原生源码与构建脚本缺陷已修复', () => {

@@ -28,7 +28,7 @@
             <div class="settings-search-option">
               <div class="settings-search-option__head">
                 <span class="settings-search-option__title">{{ item.title }}</span>
-                <span class="settings-search-option__tab">{{ item.tabLabel }}</span>
+                <span class="settings-search-option__tab">{{ item.sectionId === 'server-mode' ? '左上角' : item.tabLabel }}</span>
               </div>
               <div class="settings-search-option__desc">{{ item.description }}</div>
             </div>
@@ -182,6 +182,10 @@ function querySearchSettings(queryString, callback) {
 function handleSelectSearchItem(item) {
   if (!item) return
   searchQuery.value = ''
+  if (item.sectionId === 'server-mode') {
+    window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
+    return
+  }
   const target = resolveSettingsSectionTarget(item.tab, item.sectionId) || { tab: item.tab, sectionId: item.sectionId }
   const nextTab = writePersistentTab(SETTINGS_TAB_STORAGE_KEY, target.tab, SETTINGS_TABS, 'general')
   visitedTabs.add(nextTab)
@@ -208,6 +212,13 @@ function handleTabChange(tab) {
 watch(() => [route.query.tab, route.query.section], ([tab, section]) => {
   if (route.path !== '/settings') return
   const resolvedTarget = resolveSettingsSectionTarget(resolveSettingsTab(tab), typeof section === 'string' ? section : '')
+  if (resolvedTarget?.sectionId === 'server-mode') {
+    window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
+    const query = { ...route.query }
+    delete query.section
+    void router.replace({ path: route.path, query, hash: route.hash })
+    return
+  }
   const requestedTab = resolvedTarget?.tab || resolveSettingsTab(tab)
   if (requestedTab) {
     visitedTabs.add(requestedTab)

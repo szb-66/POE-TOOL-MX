@@ -372,7 +372,7 @@ test('监听清理、防抖刷盘、NaN 定时器防护与 WebP / exile-media �
 
   const overlayContentSrc = readFileSync(new URL('../src/domains/overlay/components/OverlayContent.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(overlayContentSrc, /window\.ipcRenderer/)
-  assert.match(overlayContentSrc, /遮罩背景\.webp/)
+  assert.doesNotMatch(overlayContentSrc, /遮罩背景\.webp/)
   assert.match(overlayContentSrc, /exile-media:\/\/backgrounds\//)
 
   const sanctumCalSrc = readFileSync(new URL('../src/domains/sanctum/SanctumCalibrationCollection.vue', import.meta.url), 'utf8')

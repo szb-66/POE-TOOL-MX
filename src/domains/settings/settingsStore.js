@@ -489,6 +489,10 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function updateOverlaySettings(settings) {
+    // 早期版本可能只有当前文件，没有历史记录。改用纯色时仍可在历史中找回。
+    if (settings?.backgroundMode === 'none' && overlaySettings.value.backgroundPath) {
+      addToHistory({ path: overlaySettings.value.backgroundPath })
+    }
     overlaySettings.value = normalizeOverlaySettings({ ...overlaySettings.value, ...settings })
     
     // Add to history if path is valid and not already at the top

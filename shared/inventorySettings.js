@@ -1,7 +1,7 @@
 export const EMPTY_SLOT_THRESHOLD = Object.freeze({
   min: 1,
   max: 60,
-  default: 3
+  default: 5
 })
 
 export const INVENTORY_LAYOUT = Object.freeze({
@@ -20,6 +20,7 @@ export const INVENTORY_SLOT_ASPECT_RATIO = Object.freeze({
 })
 
 export function normalizeEmptySlotThreshold(value) {
+  if (value == null || value === '' || typeof value === 'boolean') return EMPTY_SLOT_THRESHOLD.default
   const number = Number(value)
   if (!Number.isFinite(number)) return EMPTY_SLOT_THRESHOLD.default
   return Math.min(EMPTY_SLOT_THRESHOLD.max, Math.max(EMPTY_SLOT_THRESHOLD.min, Math.trunc(number)))

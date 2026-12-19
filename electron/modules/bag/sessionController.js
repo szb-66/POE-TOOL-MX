@@ -4,6 +4,7 @@
  * Outputs: 可实例化的 BagRuntimeController 类，供薄 IPC 绑定层直接委派。
  */
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -214,6 +215,7 @@ export class BagRuntimeController {
     this.latestDetectionState = emptyDetectionState()
     this.session = new BagStateMachine()
     this.bagOverlayDrag = new OverlayDragSession()
+    this.pendingTitle = null
     this.templateSizeCache = new Map()
   }
 
@@ -1141,65 +1143,35 @@ export class BagRuntimeController {
       })
       if (result?.canceled) return { success: false, canceled: true, error: result.error || '' }
       if (result?.success === false) return { success: false, error: result.error?.message || '框选失败' }
-      const templateDir = shared.templateDir || path.join(this.app.getPath('userData'), 'templates')
-      const targetPath = savePngAtomically(templateDir, type, result.png, fs, this.app.isPackaged)
-      this.templateSizeCache.delete(targetPath)
-      const region = expandSearchRegion(result.selectedRegion, result.displayPhysicalBounds)
-      this.updateRuntimeTemplate(type, targetPath, region)
-      let reloaded = false
-      let reloadError = ''
-      try {
-        reloaded = await this.reloadDetectionForTemplateChange()
-      } catch (error) {
-        reloadError = error.message
-      }
-      const userDataPath = this.app.getPath('userData')
-      const relativeToTemplates = path.relative(path.join(userDataPath, 'templates'), targetPath)
-      const relativeToServers = path.relative(path.join(userDataPath, 'servers'), targetPath)
-      let mediaUrl = ''
-      if (!relativeToTemplates.startsWith('..') && !path.isAbsolute(relativeToTemplates)) {
-        mediaUrl = buildLocalMediaUrl('templates', relativeToTemplates)
-      } else if (!relativeToServers.startsWith('..') && !path.isAbsolute(relativeToServers)) {
-        const parts = relativeToServers.split(/[\\/]+/)
-        if (parts.length === 3 && parts[1] === 'templates') {
-          mediaUrl = buildLocalMediaUrl('templates', `${parts[0]}/${parts[2]}`)
-        }
-      }
-      return {
-        success: true,
-        path: targetPath,
-        mediaUrl,
-        version: Date.now(),
-        reloaded,
-        reloadError,
-        region,
-        metadata: {
-          displayId: result.displayId,
-          scaleFactor: result.scaleFactor,
-          displayPhysicalSize: {
-            width: result.displayPhysicalBounds.width,
-            height: result.displayPhysicalBounds.height
-          },
-          templateSize: result.templateSize,
-          selectedRegion: result.selectedRegion,
-          capturedAt: new Date().toISOString()
-        }
-      }
+      this.pendingTitle = null
+      return await this.saveTitleCapture(shared, { type, item: result, time: Date.now() })
     } catch (error) {
       return { success: false, error: error.message }
     }
   }
 
-  async autoCaptureBagTemplates(window, shared, python, requestedTypes = ['stashTitle', 'inventoryTitle']) {
+  async handleTitleCapture(window, shared, python, request = {}, getBounds = getGameClientPhysicalBounds) {
     try {
+      const { action, type, token } = request
+      if (!['stashTitle', 'inventoryTitle'].includes(type)) throw new Error('不支持的标题类型')
+      if (action === 'discard') {
+        if (token && this.pendingTitle?.token === token) this.pendingTitle = null
+        return { success: true }
+      }
       if (this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.()) {
         throw new Error('入库进行中，暂时不能替换模板')
       }
-      const allowed = new Set(['stashTitle', 'inventoryTitle'])
-      const types = [...new Set((Array.isArray(requestedTypes) ? requestedTypes : [requestedTypes]).filter(t => allowed.has(t)))]
-      if (!types.length) throw new Error('仅支持一键截取仓库标题或背包标题模板')
-
-      const boundsResult = await getGameClientPhysicalBounds({
+      if (action === 'confirm') {
+        const pending = this.pendingTitle
+        if (!pending || pending.type !== type || pending.token !== token || Date.now() - pending.time > 300000) {
+          throw new Error('预览已失效，请重新截取')
+        }
+        this.pendingTitle = null
+        return await this.saveTitleCapture(shared, pending)
+      }
+      if (action !== 'preview') throw new Error('请先预览标题')
+      this.pendingTitle = null
+      const boundsResult = await getBounds({
         pythonPath: python?.detectPythonPath?.(),
         gameWindowTitles: shared?.gameWindowTitles?.getTitles?.(),
         gameWindowProcessNames: shared?.gameWindowTitles?.getProcessNames?.(),
@@ -1217,11 +1189,7 @@ export class BagRuntimeController {
         return { success: false, error: '游戏窗口尺寸异常，无法推算标题区域' }
       }
 
-      const regionsByKey = {}
-      for (const type of types) {
-        regionsByKey[type] = estimated[type]
-      }
-      const capturedRaw = await window.capturePhysicalRegions(regionsByKey, { activateGame: true })
+      const capturedRaw = await window.capturePhysicalRegions({ [type]: estimated[type] }, { activateGame: true })
       if (!capturedRaw?.success) {
         return {
           success: false,
@@ -1230,68 +1198,62 @@ export class BagRuntimeController {
         }
       }
 
-      const templateDir = shared.templateDir || path.join(this.app.getPath('userData'), 'templates')
-      const userDataPath = this.app.getPath('userData')
-      const nowVersion = Date.now()
-      const captured = {}
-
-      for (const type of types) {
-        const item = capturedRaw.items?.[type]
-        if (!item?.png) continue
-        const targetPath = savePngAtomically(templateDir, type, item.png, fs, this.app.isPackaged)
-        this.templateSizeCache.delete(targetPath)
-        const region = expandSearchRegion(item.selectedRegion, item.displayPhysicalBounds)
-        this.updateRuntimeTemplate(type, targetPath, region)
-
-        const relativeToTemplates = path.relative(path.join(userDataPath, 'templates'), targetPath)
-        const relativeToServers = path.relative(path.join(userDataPath, 'servers'), targetPath)
-        let mediaUrl = ''
-        if (!relativeToTemplates.startsWith('..') && !path.isAbsolute(relativeToTemplates)) {
-          mediaUrl = buildLocalMediaUrl('templates', relativeToTemplates)
-        } else if (!relativeToServers.startsWith('..') && !path.isAbsolute(relativeToServers)) {
-          const parts = relativeToServers.split(/[\\/]+/)
-          if (parts.length === 3 && parts[1] === 'templates') {
-            mediaUrl = buildLocalMediaUrl('templates', `${parts[0]}/${parts[2]}`)
-          }
-        }
-        captured[type] = {
-          success: true,
-          path: targetPath,
-          mediaUrl,
-          version: nowVersion,
-          region,
-          metadata: {
-            displayId: item.displayId,
-            scaleFactor: item.scaleFactor,
-            displayPhysicalSize: {
-              width: item.displayPhysicalBounds.width,
-              height: item.displayPhysicalBounds.height
-            },
-            templateSize: item.templateSize,
-            selectedRegion: item.selectedRegion,
-            capturedAt: new Date().toISOString()
-          }
-        }
-      }
-
-      let reloaded = false
-      let reloadError = ''
-      try {
-        reloaded = await this.reloadDetectionForTemplateChange()
-      } catch (error) {
-        reloadError = error.message
-      }
-
-      return {
-        success: true,
-        clientRect: boundsResult.clientRect,
-        captured,
-        reloaded,
-        reloadError
-      }
+      const item = capturedRaw.items?.[type]
+      if (!item?.png?.length) throw new Error('未截取到标题，请重试或手动框选')
+      const pending = { type, item, token: randomUUID(), time: Date.now() }
+      this.pendingTitle = pending
+      return { success: true, token: pending.token, previewUrl: 'data:image/png;base64,' + item.png.toString('base64') }
     } catch (error) {
       return { success: false, error: error.message }
     }
+  }
+
+  async saveTitleCapture(shared, { type, item, time }) {
+    const templateDir = shared.templateDir || path.join(this.app.getPath('userData'), 'templates')
+    const userDataPath = this.app.getPath('userData')
+    const nowVersion = Date.now()
+    const region = expandSearchRegion(item.selectedRegion, item.displayPhysicalBounds)
+    const targetPath = savePngAtomically(templateDir, type, item.png, fs, this.app.isPackaged)
+    this.templateSizeCache.delete(targetPath)
+    this.updateRuntimeTemplate(type, targetPath, region)
+
+    const relativeToTemplates = path.relative(path.join(userDataPath, 'templates'), targetPath)
+    const relativeToServers = path.relative(path.join(userDataPath, 'servers'), targetPath)
+    let mediaUrl = ''
+    if (!relativeToTemplates.startsWith('..') && !path.isAbsolute(relativeToTemplates)) {
+      mediaUrl = buildLocalMediaUrl('templates', relativeToTemplates)
+    } else if (!relativeToServers.startsWith('..') && !path.isAbsolute(relativeToServers)) {
+      const parts = relativeToServers.split(/[\\/]+/)
+      if (parts.length === 3 && parts[1] === 'templates') {
+        mediaUrl = buildLocalMediaUrl('templates', `${parts[0]}/${parts[2]}`)
+      }
+    }
+    const captured = {
+      success: true,
+      reloaded: false,
+      reloadError: '',
+      path: targetPath,
+      mediaUrl,
+      version: nowVersion,
+      region,
+      metadata: {
+        displayId: item.displayId,
+        scaleFactor: item.scaleFactor,
+        displayPhysicalSize: {
+          width: item.displayPhysicalBounds.width,
+          height: item.displayPhysicalBounds.height
+        },
+        templateSize: item.templateSize,
+        selectedRegion: item.selectedRegion,
+        capturedAt: new Date(time).toISOString()
+      }
+    }
+    try {
+      captured.reloaded = await this.reloadDetectionForTemplateChange()
+    } catch (error) {
+      captured.reloadError = error.message
+    }
+    return captured
   }
 
   async cleanupBagProcesses() {

@@ -68,7 +68,7 @@ test('设置搜索支持中文、英文、拼音简写与多词过滤并按相�
 
   const onboardingMatches = searchSettingsItems('新手')
   assert.equal(onboardingMatches[0]?.tab, 'general')
-  assert.equal(onboardingMatches[0]?.sectionId, 'onboarding')
+  assert.equal(onboardingMatches[0]?.sectionId, 'server-mode')
 
   const currencyMatches = searchSettingsItems('改造石')
   assert.equal(currencyMatches[0]?.tab, 'automation')
@@ -82,14 +82,14 @@ test('设置搜索支持中文、英文、拼音简写与多词过滤并按相�
   assert.ok(limited.length <= 3)
 
   assert.deepEqual(resolveSettingsSectionTarget('system', 'danger-zone'), { tab: 'system', sectionId: 'danger-zone' })
-  assert.deepEqual(resolveSettingsSectionTarget('', 'onboarding'), { tab: 'general', sectionId: 'onboarding' })
+  assert.deepEqual(resolveSettingsSectionTarget('', 'onboarding'), null)
   assert.equal(resolveSettingsSectionTarget('general', 'not-exists'), null)
 })
 
 test('各设置面板与 SettingsView 完整声明所有约定 data-setting-section 锚点', () => {
   const expectedByFile = {
     '../src/domains/settings/panels/GeneralSettingsPanel.vue': [
-      'server-mode', 'appearance', 'account', 'shortcuts', 'onboarding'
+      'appearance', 'account', 'shortcuts'
     ],
     '../src/domains/settings/panels/AutomationSettingsPanel.vue': [
       'item-positions', 'currency-positions', 'inventory-grid', 'timing'
@@ -130,12 +130,12 @@ test('SettingsView 移除顶栏红色重置按钮并接入设置搜索与 query 
   assert.match(settingsView, /resetApplicationSettings\(\{/)
 })
 
-test('GeneralSettingsPanel 提供新手引导入口且通过自定义事件解耦 onboardingStore', () => {
-  const general = source('../src/domains/settings/panels/GeneralSettingsPanel.vue')
-  assert.match(general, /data-setting-section="onboarding"/)
-  assert.match(general, /重新打开新手上手向导/)
-  assert.match(general, /window\.dispatchEvent\(new CustomEvent\('exile-open-onboarding'\)\)/)
-  assert.doesNotMatch(general, /onboardingStore/)
+test('区服选择由标题栏和设置搜索直接打开，通用面板无重复入口', () => {
+  assert.doesNotMatch(source('../src/domains/settings/panels/GeneralSettingsPanel.vue'), /ServerModeSettings|新手引导/)
+  assert.equal(searchSettingsItems('切服')[0]?.sectionId, 'server-mode')
+  for (const file of ['../src/components/Layout/TitleBar.vue', '../src/domains/settings/SettingsView.vue']) {
+    assert.match(source(file), /exile-open-onboarding/)
+  }
 })
 
 test('SystemSettingsPanel 完成游戏日志联动玩家化、事件表默认折叠与底部危险操作隔离', () => {

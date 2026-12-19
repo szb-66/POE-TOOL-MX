@@ -160,7 +160,7 @@ foreground_failure_emitted = False
 crafting_operation_session_id = f"map-{os.getpid()}-{time.time_ns()}"
 stash_tab_selection = {"enabled": False}
 stash_tab_selector_path = resolve_sibling_script(__file__, "stash_tab_selector.py")
-grid_config = {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 3}
+grid_config = {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 5}
 map_config = {}
 recovery_config = {}
 current_recovery_checkpoint = None
@@ -216,7 +216,7 @@ def apply_runtime_config(config):
     python_rules = dict(raw_py_rules) if isinstance(raw_py_rules, dict) else {}
     stash_tab_selection = dict(cfg.get("stashTabSelection") or {"enabled": False})
 
-    grid_config = dict(cfg.get("gridConfig") or {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 3})
+    grid_config = dict(cfg.get("gridConfig") or {"rows": 5, "cols": 12, "startX": 0, "startY": 0, "offsetX": 0, "offsetY": 0, "emptySlotThreshold": 5})
     map_config = dict(cfg.get("mapConfig") or {})
     recovery_config = dict(cfg.get("recoveryConfig") or {})
 
@@ -1261,7 +1261,7 @@ def start_map_rolling():
     current_col = int(recovery_config.get("col", 0)) if recovery_config else 0
     current_row = int(recovery_config.get("row", 0)) if recovery_config else 0
     consecutive_empty_slots = 0
-    empty_slot_threshold = max(1, min(60, int(grid_config.get('emptySlotThreshold', 3))))
+    empty_slot_threshold = max(1, min(60, int(grid_config.get('emptySlotThreshold', 5))))
     
     # 从第一个格子开始，按列优先顺序处理
     while is_running and current_col < grid_config['cols']:

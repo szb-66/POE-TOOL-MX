@@ -179,7 +179,6 @@
 <script setup>
 import { computed, watch } from 'vue'
 import { Close } from '@element-plus/icons-vue'
-import defaultBg from '@/assets/images/遮罩背景.webp'
 import { electronApi } from '@/api/electron'
 import { createOverlayDrag } from '@/utils/useOverlayDrag'
 import { normalizeOverlaySettings, overlayBackgroundMedia } from '../../../../shared/overlayBackground.js'
@@ -200,7 +199,7 @@ const props = defineProps({
   settings: {
     type: Object,
     default: () => ({
-      backgroundMode: 'default',
+      backgroundMode: 'none',
       backgroundPath: '',
       blur: 4,
       maskOpacity: 0.5
@@ -315,15 +314,12 @@ function formatBackgroundPath(filePath) {
 }
 
 const formattedBackgroundPath = computed(() => {
-  if (effectiveSettings.value.backgroundMode === 'default') return defaultBg
   return formatBackgroundPath(effectiveSettings.value.backgroundPath)
 })
 
 const backgroundStyle = computed(() => {
   const style = { filter: `blur(${effectiveSettings.value.blur}px)` }
-  const path = effectiveSettings.value.backgroundPath
-  const isVideoFile = backgroundMedia.value === 'video'
-  if (backgroundMedia.value === 'default' || (path && !isVideoFile)) {
+  if (backgroundMedia.value === 'image') {
     style.backgroundImage = `url("${formattedBackgroundPath.value}")`
   }
   return style

@@ -18,14 +18,6 @@ const settingTarget = (definition) => Object.freeze({
 
 export const SETTINGS_QUICK_TARGETS = Object.freeze([
   settingTarget({
-    id: 'settings:server-mode',
-    title: '切换游戏区服',
-    subtitle: '国服与国际服切换与重启',
-    tab: 'general',
-    section: 'server-mode',
-    keywords: Object.freeze(['qufu', 'qf', '区服', '国服', '国际服', '服务器', 'server', 'mode'])
-  }),
-  settingTarget({
     id: 'settings:appearance',
     title: '外观与深浅主题',
     subtitle: '主窗口跟随系统、亮色或暗色主题',
@@ -48,14 +40,6 @@ export const SETTINGS_QUICK_TARGETS = Object.freeze([
     tab: 'general',
     section: 'shortcuts',
     keywords: Object.freeze(['kuaijiejian', 'kjj', 'rekey', '快捷键', '热键', '急停', '按键', 'shortcut', 'hotkey'])
-  }),
-  settingTarget({
-    id: 'settings:onboarding',
-    title: '新手引导与玩法包',
-    subtitle: '在通用设置底部重新进入新手上手向导',
-    tab: 'general',
-    section: 'onboarding',
-    keywords: Object.freeze(['xinshou', 'yindao', '新手', '向导', '玩法包', 'onboarding'])
   }),
   settingTarget({
     id: 'settings:item-positions',
@@ -291,12 +275,12 @@ export function buildQuickCommandIndex({
       id: 'action:open-onboarding',
       category: 'action',
       categoryLabel: CATEGORY_LABEL_MAP.action,
-      title: '重新打开新手向导',
-      subtitle: '重新确认游戏区服、常用玩法包与急停快捷键',
-      badge: '3 步引导',
+      title: '切换游戏区服',
+      subtitle: '选择国服或国际服，确认后重启助手',
+      badge: '左上角区服标签',
       route: null,
       action: { type: 'open-onboarding' },
-      keywords: ['xinshou', 'xs', 'xiangdao', 'xd', '新手', '向导', '引导', '玩法包', 'onboarding', 'wizard'],
+      keywords: ['xinshou', 'xs', 'xiangdao', 'xd', '新手向导', '切服', '区服', '国服', '国际服', '服务器', 'server', 'qufu', 'qf', 'onboarding', 'wizard'],
       priority: 18,
       disabledFeature: false
     },
@@ -305,7 +289,7 @@ export function buildQuickCommandIndex({
       category: 'action',
       categoryLabel: CATEGORY_LABEL_MAP.action,
       title: '管理侧边栏功能模块',
-      subtitle: '打开「更多功能」弹窗增删侧边栏入口或恢复默认玩法包',
+      subtitle: '打开「更多功能」弹窗增删侧边栏入口或恢复默认布局',
       badge: '',
       route: null,
       action: { type: 'open-more-features' },

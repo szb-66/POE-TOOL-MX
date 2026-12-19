@@ -22,8 +22,8 @@ export function evaluateGameConnection(input = {}) {
       tone: 'warning',
       label: '区服不匹配',
       detail: String(input.mismatchMessage || '').trim() || `检测到${input.detectedServerLabel || '其他区服'}游戏窗口，建议切换助手区服`,
-      actionRoute: { path: '/settings', query: { tab: 'general' } },
-      actionLabel: '前往切换区服',
+      action: 'switch-server',
+      actionLabel: '切换区服',
       displayModeLabel,
       displayModeHint: displayModeInfo?.text || '',
       windowTitle

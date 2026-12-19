@@ -1015,7 +1015,7 @@ await (async () => {
   const resolveOverlayBackgroundDrop = _m5_resolveOverlayBackgroundDrop
 test('旧覆盖层背景设置会迁移为显式模式', () => {
   assert.equal(normalizeOverlaySettings({ backgroundPath: 'C:\\bg.webp' }).backgroundMode, OVERLAY_BACKGROUND_MODES.custom)
-  assert.equal(normalizeOverlaySettings({ backgroundPath: '' }).backgroundMode, OVERLAY_BACKGROUND_MODES.default)
+  assert.equal(normalizeOverlaySettings({ backgroundPath: '' }).backgroundMode, OVERLAY_BACKGROUND_MODES.none)
 })
 
 test('无背景和默认背景不保留无效的自定义路径', () => {
@@ -1023,11 +1023,11 @@ test('无背景和默认背景不保留无效的自定义路径', () => {
     normalizeOverlaySettings({ backgroundMode: 'none', backgroundPath: 'C:\\old.png', blur: 2, maskOpacity: 0.3 }),
     { backgroundMode: 'none', backgroundPath: '', blur: 2, maskOpacity: 0.3 }
   )
-  assert.equal(normalizeOverlaySettings({ backgroundMode: 'custom', backgroundPath: '' }).backgroundMode, 'default')
+  assert.equal(normalizeOverlaySettings({ backgroundMode: 'custom', backgroundPath: '' }).backgroundMode, 'none')
 })
 
-test('背景媒体决策区分默认、无背景、图片和视频', () => {
-  assert.equal(overlayBackgroundMedia({ backgroundMode: 'default' }), 'default')
+test('背景媒体决策将原默认背景降为纯色并识别图片和视频', () => {
+  assert.equal(overlayBackgroundMedia({ backgroundMode: 'default' }), 'none')
   assert.equal(overlayBackgroundMedia({ backgroundMode: 'none' }), 'none')
   assert.equal(overlayBackgroundMedia({ backgroundMode: 'custom', backgroundPath: 'D:\\bg.PNG' }), 'image')
   assert.equal(overlayBackgroundMedia({ backgroundMode: 'custom', backgroundPath: 'D:\\bg.webm' }), 'video')

@@ -225,11 +225,9 @@ test('quickCommandIndex 聚合功能、设置契约锚点与全局动作并正�
 
   // 校验全部约定设置锚点契约
   const expectedAnchors = [
-    'general:server-mode',
     'general:appearance',
     'general:account',
     'general:shortcuts',
-    'general:onboarding',
     'automation:item-positions',
     'automation:currency-positions',
     'automation:inventory-grid',
@@ -263,6 +261,7 @@ test('quickCommandIndex 聚合功能、设置契约锚点与全局动作并正�
   assert.equal(searchQuickCommands(cnCommands, '急停')[0]?.id, 'action:emergency-stop')
   assert.equal(searchQuickCommands(cnCommands, '新手向导')[0]?.id, 'action:open-onboarding')
 
+  assert.equal(searchQuickCommands(intlCommands, '切服')[0]?.id, 'action:open-onboarding')
   const themeMatches = searchQuickCommands(cnCommands, '主题')
   assert.ok(themeMatches.some(item => item.id === 'action:toggle-theme'))
   assert.ok(themeMatches.some(item => item.id === 'settings:appearance'))
@@ -290,7 +289,7 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(wizard, /确认你的游戏区服/)
   assert.match(wizard, /确认并进入/)
   assert.match(wizard, /切换至\$\{selectedServerLabel\}并重启/)
-  assert.match(wizard, /顶部状态栏或「设置 → 通用」随时可切换区服/)
+  assert.match(wizard, /点击左上角区服标签可随时切换/)
   assert.match(wizard, /Steam 国际服客户端/)
   assert.doesNotMatch(wizard, /官网独立客户端/)
   assert.match(wizard, /Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）/)

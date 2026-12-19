@@ -596,9 +596,11 @@ print(json.dumps(moves))
 }
 
 test('连续空格阈值使用默认值、取整并限制在 1–60', () => {
-  assert.deepEqual(EMPTY_SLOT_THRESHOLD, { min: 1, max: 60, default: 3 })
-  assert.equal(normalizeEmptySlotThreshold(undefined), 3)
-  assert.equal(normalizeEmptySlotThreshold('invalid'), 3)
+  assert.deepEqual(EMPTY_SLOT_THRESHOLD, { min: 1, max: 60, default: 5 })
+  assert.equal(normalizeEmptySlotThreshold(undefined), 5)
+  assert.equal(normalizeEmptySlotThreshold('invalid'), 5)
+  assert.equal(normalizeEmptySlotThreshold(null), 5)
+  assert.equal(normalizeEmptySlotThreshold(3), 3)
   assert.equal(normalizeEmptySlotThreshold(0), 1)
   assert.equal(normalizeEmptySlotThreshold(8.9), 8)
   assert.equal(normalizeEmptySlotThreshold(99), 60)

@@ -1,5 +1,4 @@
 export const OVERLAY_BACKGROUND_MODES = Object.freeze({
-  default: 'default',
   none: 'none',
   custom: 'custom'
 })
@@ -8,7 +7,6 @@ export const OVERLAY_BACKGROUND_EXTENSIONS = Object.freeze([
   'jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'webm', 'ogg', 'mov'
 ])
 
-const VALID_MODES = new Set(Object.values(OVERLAY_BACKGROUND_MODES))
 const SUPPORTED_EXTENSIONS = new Set(OVERLAY_BACKGROUND_EXTENSIONS)
 const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'ogg', 'mov'])
 
@@ -28,13 +26,9 @@ export function isOverlayBackgroundVideo(filePath) {
 
 export function normalizeOverlaySettings(value = {}) {
   const backgroundPath = typeof value?.backgroundPath === 'string' ? value.backgroundPath.trim() : ''
-  let backgroundMode = VALID_MODES.has(value?.backgroundMode)
-    ? value.backgroundMode
-    : (backgroundPath ? OVERLAY_BACKGROUND_MODES.custom : OVERLAY_BACKGROUND_MODES.default)
-
-  if (backgroundMode === OVERLAY_BACKGROUND_MODES.custom && !backgroundPath) {
-    backgroundMode = OVERLAY_BACKGROUND_MODES.default
-  }
+  // 早期配置仅保存文件路径。原内置背景和缺少文件的自定义模式均显示纯色。
+  const custom = value?.backgroundMode === OVERLAY_BACKGROUND_MODES.custom || !value?.backgroundMode
+  const backgroundMode = custom && backgroundPath ? OVERLAY_BACKGROUND_MODES.custom : OVERLAY_BACKGROUND_MODES.none
 
   return {
     backgroundMode,
@@ -47,7 +41,6 @@ export function normalizeOverlaySettings(value = {}) {
 export function overlayBackgroundMedia(settings = {}) {
   const normalized = normalizeOverlaySettings(settings)
   if (normalized.backgroundMode === OVERLAY_BACKGROUND_MODES.none) return 'none'
-  if (normalized.backgroundMode === OVERLAY_BACKGROUND_MODES.default) return 'default'
   return isOverlayBackgroundVideo(normalized.backgroundPath) ? 'video' : 'image'
 }
 

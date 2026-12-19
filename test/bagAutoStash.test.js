@@ -1539,7 +1539,7 @@ spec = importlib.util.spec_from_file_location("bag", ${JSON.stringify(scriptPath
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 text = "Item Class: Currency\\nRarity: Currency\\nChaos Orb\\n--------"
-statuses = iter([("copied", text), ("empty", ""), ("empty", ""), ("empty", ""), ("empty", "")])
+statuses = iter([("copied", text)] + [("empty", "")] * 5)
 class Matcher:
     valid = True
     def __init__(self, config): pass
@@ -1563,6 +1563,7 @@ print(json.dumps({"code": code, "clicks": Controller.clicks}))
   const summary = JSON.parse(lines.pop())
   const completed = JSON.parse(lines.at(-1).slice(6))
   assert.deepEqual(summary, { code: 0, clicks: 1 })
+  assert.equal(completed.emptySlots, 5)
   assert.equal('failedSlots' in completed, false)
   assert.equal(completed.stashedSlots, 1)
 })

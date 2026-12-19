@@ -13,9 +13,9 @@
           type="primary"
           :loading="autoCapturing"
           :disabled="capturing"
-          @click="autoCaptureTemplate"
+          @click="dialogOpen = true"
         >
-          按游戏窗口一键截取
+          一键截取…
         </el-button>
         <el-button
           :type="supportsAutoCapture ? 'default' : 'primary'"
@@ -28,6 +28,34 @@
         </el-button>
       </div>
     </div>
+
+    <el-dialog v-if="supportsAutoCapture" v-model="dialogOpen" append-to-body
+      :title="label" width="min(460px, 92vw)" align-center
+      :close-on-click-modal="false" :close-on-press-escape="!autoCapturing"
+      :show-close="!autoCapturing" @close="discardPreview">
+      <div class="capture-review">
+        <strong>请先在游戏中打开{{ target.panel }}，让{{ target.side }}顶部标题完整可见。</strong>
+        <div>目标文字 · {{ target.title }}</div>
+        <p v-if="!candidate">保持游戏窗口可见，关闭遮挡标题的菜单。点击下方按钮后，助手会切到游戏截取标题并返回预览。</p>
+        <template v-else>
+          <div class="capture-review__image">
+            <span>本次实际截图 · 尚未保存</span>
+            <img :src="candidate.previewUrl" :alt="label + '本次截图'"
+              @load="imageReady = true" @error="captureError = '预览加载失败，请重新截取'" />
+          </div>
+          <p>请核对标题文字。若截到技能图标、物品或空白，请重新截取，或取消后手动框选。</p>
+        </template>
+        <el-alert v-if="captureError" type="warning" :closable="false" :title="captureError" />
+      </div>
+      <template #footer>
+        <el-button :disabled="autoCapturing" @click="dialogOpen = false">取消</el-button>
+        <el-button :type="candidate ? 'default' : 'primary'" :disabled="autoCapturing" @click="captureTitle('preview')">
+          {{ candidate || captureError ? '重新截取' : '已打开，开始截取' }}
+        </el-button>
+        <el-button v-if="candidate" type="primary" :loading="autoCapturing" :disabled="!imageReady"
+          @click="captureTitle('confirm')">{{ configured ? '确认覆盖' : '确认保存' }}</el-button>
+      </template>
+    </el-dialog>
 
     <img
       v-if="previewUrl && !previewLoadFailed"
@@ -57,7 +85,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { resolveTemplatePreviewUrl } from './templatePreviewUrl.js'
@@ -136,26 +164,49 @@ async function captureTemplate() {
   }
 }
 
-async function autoCaptureTemplate() {
+const dialogOpen = ref(false)
+const candidate = ref(null)
+const captureError = ref('')
+const imageReady = ref(false)
+const target = computed(() => props.type === 'stashTitle'
+  ? { panel: '仓库', side: '左侧', title: '仓库 / STASH' }
+  : { panel: '背包', side: '右侧', title: '背包 / INVENTORY' })
+
+function discardPreview() {
+  if (candidate.value) {
+    void electronApi.bag.titleCapture({ action: 'discard', type: props.type, token: candidate.value.token }).catch(() => {})
+  }
+  candidate.value = null
+  imageReady.value = false
+  captureError.value = ''
+}
+onBeforeUnmount(discardPreview)
+watch(() => props.type, () => { dialogOpen.value = false })
+
+async function captureTitle(action) {
   if (autoCapturing.value || capturing.value || !supportsAutoCapture.value) return
+  if (action === 'preview') discardPreview()
   autoCapturing.value = true
+  captureError.value = ''
+  const type = props.type
   try {
-    const result = await electronApi.bag.autoCaptureTemplates([props.type])
-    if (!result?.success) {
-      return ElMessage.warning(result?.error?.message || result?.error || '一键截取失败，请先打开《流放之路 1》仓库与背包界面')
+    const result = await electronApi.bag.titleCapture({ action, type, token: candidate.value?.token })
+    if (!result?.success) throw new Error(result?.error?.message || result?.error || '截取失败，请重试')
+    if (type !== props.type || !dialogOpen.value) return
+    if (action === 'preview') {
+      candidate.value = result
+      return
     }
-    const item = result.captured?.[props.type]
-    if (!item?.path) {
-      return ElMessage.warning('未截取到有效标题图像，请确认游戏中已打开对应界面或改用手动框选')
-    }
-    store.applyTemplateCapture(props.type, item)
-    version.value = item.version || Date.now()
-    if (result.reloadError) ElMessage.warning(`模板已保存，但检测器重载失败：${result.reloadError}`)
-    else ElMessage.success(`已自动截取${props.label}，请核对下方缩略图是否清晰`)
+    candidate.value = null
+    store.applyTemplateCapture(type, result)
+    version.value = result.version || Date.now()
+    dialogOpen.value = false
+    if (result.reloadError) ElMessage.warning('模板已保存，但检测器重载失败：' + result.reloadError)
+    else ElMessage.success('已保存' + props.label)
     syncBagDetectionAfterTemplateChange()
     emit('configured')
   } catch (error) {
-    ElMessage.error(error?.message || '一键截取标题模板失败')
+    captureError.value = error?.message || '截取失败，请重试'
   } finally {
     autoCapturing.value = false
   }
@@ -169,6 +220,17 @@ function updateRegion(key, value) {
 </script>
 
 <style scoped>
+.capture-review { display: grid; gap: 12px; line-height: 1.6; }
+.capture-review p { margin: 0; color: var(--el-text-color-regular); }
+.capture-review__image {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 12px;
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+}
+.capture-review__image img { max-width: 100%; max-height: 18vh; object-fit: contain; }
 .template-capture-field {
   min-width: 0;
   box-sizing: border-box;
@@ -184,6 +246,7 @@ function updateRegion(key, value) {
 .template-capture-field__actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
 }
