@@ -26,6 +26,7 @@ import {
 import { evaluateCombatStatus } from '../src/domains/dashboard/dashboardStatus.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const PYTHON_EXE = process.env.POE_TEST_PYTHON || 'python'
 const readSource = relativePath => fs.readFileSync(path.join(ROOT, relativePath), 'utf8')
 
 test('默认配置启用安全区自动暂停且默认关闭生命/魔力，旧配置平滑迁移', () => {
@@ -298,10 +299,29 @@ test('Python 战斗脚本在 paused_by_area=True 时完全暂停触发，切回 
   const configPath = path.join(tempDir, 'loop_config.json')
   try {
     const pythonCheck = `
-import importlib.util, json, threading, time
+import copy, importlib.util, json, os, threading, time
 spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+
+def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(step)
+    assert predicate(), f"等待超时 ({timeout}s): {desc}"
+
+def write_config(path, data):
+    prev_mtime_ns = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp_path, path)
+    cur_mtime_ns = os.stat(path).st_mtime_ns
+    if cur_mtime_ns <= prev_mtime_ns:
+        bumped = prev_mtime_ns + 10_000_000
+        os.utime(path, ns=(bumped, bumped))
 
 sent = []
 events = []
@@ -315,20 +335,23 @@ cfg = {
     "paused_by_area": True,
     "loop": {"tickMs": 15, "items": [{"id": "flask1", "key": "2", "intervalMs": 200, "enabled": True}]}
 }
-with open(cfg_path, "w", encoding="utf-8") as f:
-    json.dump(cfg, f)
+write_config(cfg_path, cfg)
 
-t = threading.Thread(target=mod.run_loop, args=(cfg, cfg_path), daemon=True)
+t = threading.Thread(target=mod.run_loop, args=(copy.deepcopy(cfg), cfg_path), daemon=True)
 t.start()
-time.sleep(0.12)
+wait_until(lambda: any(e == "area_pause" and p.get("paused") is True for e, p in events), desc="run_loop 进入安全区暂停")
+time.sleep(0.05)
 assert sent == [], f"安全区暂停期间不应发键: {sent}"
 
-cfg["paused_by_area"] = False
-with open(cfg_path, "w", encoding="utf-8") as f:
-    json.dump(cfg, f)
-time.sleep(0.12)
+resumed_cfg = copy.deepcopy(cfg)
+resumed_cfg["paused_by_area"] = False
+write_config(cfg_path, resumed_cfg)
+wait_until(
+    lambda: any(e == "area_pause" and p.get("paused") is False for e, p in events) and len(sent) >= 1,
+    desc="run_loop 切回战斗区并恢复发键"
+)
 mod.stop_running()
-t.join(timeout=2)
+t.join(timeout=3)
 
 assert len(sent) >= 1 and sent[0] == "2", f"切回战斗区后应立即恢复发键: {sent}"
 pause_events = [p["paused"] for e, p in events if e == "area_pause"]
@@ -337,6 +360,8 @@ assert pause_events[:2] == [True, False], f"应按顺序上报暂停与恢复事
 # 同时验证 run_potion 在 paused_by_area=True 时不读像素也不发键，False 后立即触发
 potion_sent = []
 pixel_reads = []
+potion_events = []
+mod.emit = lambda event, **payload: potion_events.append((event, payload))
 mod.read_pixel = lambda pt: (pixel_reads.append(pt), {"r": 10, "g": 10, "b": 10})[1]
 mod.send_sequence = lambda keys, **kwargs: (potion_sent.extend(keys), len(keys))[1]
 potion_cfg_path = cfg_path + ".potion.json"
@@ -350,24 +375,29 @@ potion_cfg = {
         "mana": {"enabled": False}
     }
 }
-with open(potion_cfg_path, "w", encoding="utf-8") as f:
-    json.dump(potion_cfg, f)
+write_config(potion_cfg_path, potion_cfg)
 
-t2 = threading.Thread(target=mod.run_potion, args=(potion_cfg, potion_cfg_path), daemon=True)
+t2 = threading.Thread(target=mod.run_potion, args=(copy.deepcopy(potion_cfg), potion_cfg_path), daemon=True)
 t2.start()
-time.sleep(0.1)
+wait_until(lambda: any(e == "area_pause" and p.get("paused") is True for e, p in potion_events), desc="run_potion 进入安全区暂停")
+time.sleep(0.05)
 assert pixel_reads == [] and potion_sent == [], f"安全区暂停期间不应采样或喝药: {pixel_reads}, {potion_sent}"
 
-potion_cfg["paused_by_area"] = False
-with open(potion_cfg_path, "w", encoding="utf-8") as f:
-    json.dump(potion_cfg, f)
-time.sleep(0.1)
+resumed_potion_cfg = copy.deepcopy(potion_cfg)
+resumed_potion_cfg["paused_by_area"] = False
+write_config(potion_cfg_path, resumed_potion_cfg)
+wait_until(
+    lambda: any(e == "area_pause" and p.get("paused") is False for e, p in potion_events) and len(pixel_reads) >= 1 and len(potion_sent) >= 1,
+    desc="run_potion 切回战斗区并恢复采样喝药"
+)
 mod.stop_running()
-t2.join(timeout=2)
+t2.join(timeout=3)
 assert len(pixel_reads) >= 1 and potion_sent[:1] == ["1"], f"切回战斗区后应立即采样并喝药: {pixel_reads}, {potion_sent}"
+potion_pause_events = [p["paused"] for e, p in potion_events if e == "area_pause"]
+assert potion_pause_events[:2] == [True, False], f"run_potion 应按顺序上报暂停与恢复事件: {potion_pause_events}"
 print("OK")
 `
-    const output = execFileSync('python', ['-c', pythonCheck], { encoding: 'utf8', timeout: 10000 })
+    const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })
     assert.equal(output.trim(), 'OK')
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
@@ -380,10 +410,18 @@ test('Python 战斗脚本在按住 Alt/Ctrl/Win 时暂缓被动喝药与主动�
   const potionPath = path.join(tempDir, 'potion.json')
   try {
     const pythonCheck = `
-import importlib.util, json, threading, time
+import copy, importlib.util, json, threading, time
 spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+
+def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(step)
+    assert predicate(), f"等待超时 ({timeout}s): {desc}"
 
 # 1. is_blocking_modifier_pressed 精确拦截 Alt/Ctrl/Win，放行 Shift
 assert mod.is_blocking_modifier_pressed(lambda vk: 0x8000 if vk == 0x12 else 0) is True   # Alt
@@ -410,8 +448,13 @@ mod.is_game_foreground = lambda: True
 alt_held = {"value": True}
 mod.is_blocking_modifier_pressed = lambda reader=None: alt_held["value"]
 loop_sent = []
+loop_events = []
 loop_errors = []
-mod.emit = lambda event, **payload: loop_errors.append(payload) if event == "error" else None
+def _loop_emit(event, **payload):
+    loop_events.append((event, payload))
+    if event == "error":
+        loop_errors.append(payload)
+mod.emit = _loop_emit
 orig_send = mod.send_sequence
 mod.send_sequence = lambda keys, **kwargs: (loop_sent.extend(keys), len(keys))[1]
 
@@ -419,23 +462,29 @@ loop_cfg = {"paused_by_area": False, "loop": {"tickMs": 15, "items": [{"id": "a"
 with open(r"${loopPath}", "w", encoding="utf-8") as f:
     json.dump(loop_cfg, f)
 
-t = threading.Thread(target=mod.run_loop, args=(loop_cfg, r"${loopPath}"), daemon=True)
+t = threading.Thread(target=mod.run_loop, args=(copy.deepcopy(loop_cfg), r"${loopPath}"), daemon=True)
 t.start()
-time.sleep(0.1)
+wait_until(lambda: any(e == "focus" and p.get("active") is True for e, p in loop_events), desc="run_loop 进入主循环")
+time.sleep(0.05)
 assert loop_sent == [] and loop_errors == [], f"按住 Alt 期间循环不应发键或报错: {loop_sent}, {loop_errors}"
 
 alt_held["value"] = False
-time.sleep(0.1)
+wait_until(lambda: len(loop_sent) >= 1, desc="松开 Alt 后 run_loop 恢复发键")
 mod.stop_running()
-t.join(timeout=2)
+t.join(timeout=3)
 assert len(loop_sent) >= 1 and loop_sent[0] == "d", f"松开 Alt 后循环应恢复发键: {loop_sent}"
 assert loop_errors == [], f"不应触发任何错误: {loop_errors}"
 
 # 4. run_potion 按住 Alt 期间不触发喝药也不报错，松开 Alt 后立即恢复喝药
 alt_held["value"] = True
 potion_sent = []
+potion_events = []
 potion_errors = []
-mod.emit = lambda event, **payload: potion_errors.append(payload) if event == "error" else None
+def _potion_emit(event, **payload):
+    potion_events.append((event, payload))
+    if event == "error":
+        potion_errors.append(payload)
+mod.emit = _potion_emit
 mod.read_pixel = lambda pt: {"r": 10, "g": 10, "b": 10}
 mod.send_sequence = lambda keys, **kwargs: (potion_sent.extend(keys), len(keys))[1]
 
@@ -452,20 +501,21 @@ potion_cfg = {
 with open(r"${potionPath}", "w", encoding="utf-8") as f:
     json.dump(potion_cfg, f)
 
-t2 = threading.Thread(target=mod.run_potion, args=(potion_cfg, r"${potionPath}"), daemon=True)
+t2 = threading.Thread(target=mod.run_potion, args=(copy.deepcopy(potion_cfg), r"${potionPath}"), daemon=True)
 t2.start()
-time.sleep(0.1)
+wait_until(lambda: any(e == "focus" and p.get("active") is True for e, p in potion_events), desc="run_potion 进入主循环")
+time.sleep(0.05)
 assert potion_sent == [] and potion_errors == [], f"按住 Alt 期间被动喝药不应发键或报错: {potion_sent}, {potion_errors}"
 
 alt_held["value"] = False
-time.sleep(0.1)
+wait_until(lambda: len(potion_sent) >= 1, desc="松开 Alt 后 run_potion 恢复喝药")
 mod.stop_running()
-t2.join(timeout=2)
+t2.join(timeout=3)
 assert len(potion_sent) >= 1 and potion_sent[0] == "1", f"松开 Alt 后被动喝药应立即触发: {potion_sent}"
 assert potion_errors == [], f"不应触发任何错误: {potion_errors}"
 print("OK")
 `
-    const output = execFileSync('python', ['-c', pythonCheck], { encoding: 'utf8', timeout: 10000 })
+    const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })
     assert.equal(output.trim(), 'OK')
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
@@ -551,10 +601,18 @@ test('Python 自动喝药支持血蓝独立限流、未发键不扣配额、硬�
   const potionPath = path.join(tempDir, 'potion.json')
   try {
     const pythonCheck = `
-import importlib.util, json, sys, threading, time
+import copy, importlib.util, json, sys, threading, time
 spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+
+def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(step)
+    assert predicate(), f"等待超时 ({timeout}s): {desc}"
 
 # 1. RateLimiter 两阶段 check/record：仅 record 计入配额，未实际发键不触发保护
 limiter = mod.RateLimiter(2, 500)
@@ -601,14 +659,13 @@ cfg = {
 with open(r"${potionPath}", "w", encoding="utf-8") as f:
     json.dump(cfg, f)
 
-t = threading.Thread(target=mod.run_potion, args=(cfg, r"${potionPath}"), daemon=True)
+t = threading.Thread(target=mod.run_potion, args=(copy.deepcopy(cfg), r"${potionPath}"), daemon=True)
 t.start()
-time.sleep(0.08)
-assert any(e == "protected" and p.get("resource") == "mana" for e, p in events), f"蓝药应先进入频率保护: {events}"
+wait_until(lambda: any(e == "protected" and p.get("resource") == "mana" for e, p in events), desc="蓝药进入频率保护")
 health_drop["low"] = True
-time.sleep(0.08)
+wait_until(lambda: "1" in sent, desc="蓝药保护期间血药独立触发")
 mod.stop_running()
-t.join(timeout=2)
+t.join(timeout=3)
 assert "1" in sent, f"蓝药进入频率保护期间，血药必须依然立即触发: sent={sent}, events={events}"
 
 # 3. send_sequence 在 Windows 下附带硬件扫描码发送 press/release
@@ -628,13 +685,20 @@ if sys.platform == "win32":
     assert captured[0][1] > 0 and captured[1][1] == captured[0][1], f"Windows 应携带非零硬件扫描码: {captured}"
 
 # 4. _sleep_remaining 在本轮已超时时不叠加额外等待
-t0 = time.monotonic()
-mod._sleep_remaining(t0 - 0.1, 20)
-elapsed_ms = (time.monotonic() - t0) * 1000
-assert elapsed_ms < 15, f"超时轮次不应再额外 sleep: {elapsed_ms:.2f}ms"
+sleep_calls = []
+orig_sleep = mod.time.sleep
+mod.time.sleep = lambda sec: sleep_calls.append(sec)
+try:
+    t0 = time.monotonic()
+    mod._sleep_remaining(t0 - 0.1, 20)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+finally:
+    mod.time.sleep = orig_sleep
+assert sleep_calls == [], f"超时轮次不应再额外 sleep: {sleep_calls}"
+assert elapsed_ms < 50, f"超时轮次耗时异常: {elapsed_ms:.2f}ms"
 print("OK")
 `
-    const output = execFileSync('python', ['-c', pythonCheck], { encoding: 'utf8', timeout: 10000 })
+    const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })
     assert.equal(output.trim(), 'OK')
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
