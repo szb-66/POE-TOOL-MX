@@ -759,8 +759,11 @@ export function attachValueMetrics(item, priceDivine, options = {}) {
   }
 
   const effScore = Number(item?.effectiveScore ?? item?.score) || 0
-  const valuePerDivine = totalCostDivine != null && effScore > 0
-    ? Number((effScore / Math.max(totalCostDivine, MIN_VALUE_PER_DIVINE_COST)).toFixed(2))
+  const rawValuePerDivine = totalCostDivine != null && effScore > 0
+    ? effScore / Math.max(totalCostDivine, MIN_VALUE_PER_DIVINE_COST)
+    : null
+  const valuePerDivine = rawValuePerDivine != null
+    ? Number(rawValuePerDivine.toFixed(rawValuePerDivine >= 0.05 ? 2 : 4))
     : null
   const isHighRoiLowCost = Boolean(
     totalCostDivine != null &&

@@ -14,6 +14,7 @@ import {
   normalizeObjective,
   normalizeScenario,
   normalizeSortMode,
+  parsePriceTextToDivine,
   resolveAnimateGuardianEffects,
   resolveAnimateGuardianRawItems,
   sanitizeRetainedModsBySlot
@@ -26,7 +27,7 @@ import {
 } from '../../../shared/pobAdvisorPatchRules.js'
 import { AiExplainerService } from './aiExplainer.js'
 import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
-import { applyAdvisorConstraintPatches, evaluateConstraints } from './constraintGuard.js'
+import { applyAdvisorConstraintPatches, attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { applyAdvisorBaselinePricePatches, CostEstimator } from './costEstimator.js'
 import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
@@ -555,6 +556,64 @@ export class PobAdvisorService extends EventEmitter {
               ...restored.referenceDiff,
               items: filterAwakenedGemCards(restored.referenceDiff.items)
             }
+          }
+          // Backfill totalCostDivine / costDisplayText / valuePerDivine for legacy cached trade listings
+          const hydrateTradeBucket = (bucket, league = '') => {
+            if (!bucket || typeof bucket !== 'object') return bucket
+            const bucketDcRate = Number(bucket.dcRate) > 0
+              ? Number(bucket.dcRate)
+              : this.costEstimator.resolveDcRate(league)
+            const hydrateCard = (card) => {
+              if (!card || typeof card !== 'object') return card
+              const hasRoi = Number(card.valuePerDivine) > 0
+              const hasTotalCost = Number(card.totalCostDivine) > 0
+              const hasCraftSteps = Array.isArray(card.craftingSteps) && card.craftingSteps.length > 0
+              const needsCraftCost = hasCraftSteps && !(Number(card.craftCostChaos) > 0)
+              if (hasRoi && hasTotalCost && !needsCraftCost) {
+                return card.dcRate ? card : { ...card, dcRate: bucketDcRate }
+              }
+              const listingDivine = Number(card.listingPriceDivine ?? card.priceDivine) > 0
+                ? Number(card.listingPriceDivine ?? card.priceDivine)
+                : parsePriceTextToDivine(card.priceText || card.costDisplayText, bucketDcRate)
+              const totalCost = this.costEstimator.estimateListingTotalCost({
+                priceDivine: listingDivine,
+                listingPriceText: card.priceText || card.costDisplayText || '',
+                craftingSteps: hasCraftSteps ? card.craftingSteps : [],
+                league
+              })
+              return attachValueMetrics({
+                ...card,
+                costDisplayText: card.costDisplayText && !needsCraftCost
+                  ? card.costDisplayText
+                  : (totalCost.costDisplayText || card.priceText || ''),
+                craftCostChaos: totalCost.craftCostChaos,
+                craftCost: totalCost.craftCost,
+                dcRate: totalCost.dcRate || bucketDcRate
+              }, listingDivine, {
+                craftCostDivine: totalCost.craftCostDivine,
+                totalCostDivine: totalCost.totalCostDivine
+              })
+            }
+            return {
+              ...bucket,
+              dcRate: bucketDcRate,
+              recommended: Array.isArray(bucket.recommended) ? bucket.recommended.map(hydrateCard) : bucket.recommended,
+              intercepted: Array.isArray(bucket.intercepted) ? bucket.intercepted.map(hydrateCard) : bucket.intercepted
+            }
+          }
+          if (restored.tradeResultsBySlot && typeof restored.tradeResultsBySlot === 'object') {
+            const hydratedSlots = {}
+            for (const [k, v] of Object.entries(restored.tradeResultsBySlot)) {
+              hydratedSlots[k] = hydrateTradeBucket(v, restored.league || '')
+            }
+            restored.tradeResultsBySlot = hydratedSlots
+          }
+          if (restored.watchersEyeResultsByCombo && typeof restored.watchersEyeResultsByCombo === 'object') {
+            const hydratedWe = {}
+            for (const [k, v] of Object.entries(restored.watchersEyeResultsByCombo)) {
+              hydratedWe[k] = hydrateTradeBucket(v, restored.league || '')
+            }
+            restored.watchersEyeResultsByCombo = hydratedWe
           }
           this.session = restored
         }

@@ -63,13 +63,19 @@
                 <div class="action-meta-line">
                   <span class="action-cat">{{ item.categoryLabel }}</span>
                   <span v-if="item.costLabel" class="action-cost">{{ item.costLabel }}</span>
-                  <span
-                    v-if="!item.critical && formatValuePerDivine(item.activeCard)"
-                    class="roi-badge"
-                    :class="{ 'roi-badge--hot': Boolean(item.activeCard?.isHighRoiLowCost) }"
+                  <el-tooltip
+                    v-if="!item.critical && resolveRoiInfo(item.activeCard)"
+                    :content="resolveRoiInfo(item.activeCard).tooltip"
+                    placement="top"
+                    :show-after="180"
                   >
-                    {{ formatValuePerDivine(item.activeCard) }}
-                  </span>
+                    <span
+                      class="roi-badge cursor-help"
+                      :class="{ 'roi-badge--hot': resolveRoiInfo(item.activeCard).isHot }"
+                    >
+                      {{ resolveRoiInfo(item.activeCard).shortText }}
+                    </span>
+                  </el-tooltip>
                   <span v-if="item.isMergedLevelUp" class="levelup-count-pill">
                     共 {{ item.levelUpOptions.length }} 个加点方案
                   </span>
@@ -336,13 +342,19 @@
                         </span>
                         <span v-if="cardCostLabel(resolveGroupActiveCard(group))" class="price-inline">{{ cardCostLabel(resolveGroupActiveCard(group)) }}</span>
                         <span v-if="resolveGroupActiveCard(group).instantBuyout" class="instant-inline">一口价</span>
-                        <span
-                          v-if="formatValuePerDivine(resolveGroupActiveCard(group))"
-                          class="roi-badge"
-                          :class="{ 'roi-badge--hot': Boolean(resolveGroupActiveCard(group)?.isHighRoiLowCost) }"
+                        <el-tooltip
+                          v-if="resolveRoiInfo(resolveGroupActiveCard(group))"
+                          :content="resolveRoiInfo(resolveGroupActiveCard(group)).tooltip"
+                          placement="top"
+                          :show-after="180"
                         >
-                          {{ formatValuePerDivine(resolveGroupActiveCard(group)) }}
-                        </span>
+                          <span
+                            class="roi-badge cursor-help"
+                            :class="{ 'roi-badge--hot': resolveRoiInfo(resolveGroupActiveCard(group)).isHot }"
+                          >
+                            {{ resolveRoiInfo(resolveGroupActiveCard(group)).shortText }}
+                          </span>
+                        </el-tooltip>
                       </div>
                       <div v-if="resolveGroupActiveCard(group).subtitle" class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
                       <div v-if="resolveGroupActiveCard(group).warnings?.length" class="warn-line">{{ resolveGroupActiveCard(group).warnings.join('；') }}</div>
@@ -515,13 +527,19 @@
                     <div class="compact-card-title">
                       {{ anointGroup.primary.title }}
                       <span v-if="cardCostLabel(anointGroup.primary)" class="price-inline">{{ cardCostLabel(anointGroup.primary) }}</span>
-                      <span
-                        v-if="formatValuePerDivine(anointGroup.primary)"
-                        class="roi-badge"
-                        :class="{ 'roi-badge--hot': Boolean(anointGroup.primary?.isHighRoiLowCost) }"
+                      <el-tooltip
+                        v-if="resolveRoiInfo(anointGroup.primary)"
+                        :content="resolveRoiInfo(anointGroup.primary).tooltip"
+                        placement="top"
+                        :show-after="180"
                       >
-                        {{ formatValuePerDivine(anointGroup.primary) }}
-                      </span>
+                        <span
+                          class="roi-badge cursor-help"
+                          :class="{ 'roi-badge--hot': resolveRoiInfo(anointGroup.primary).isHot }"
+                        >
+                          {{ resolveRoiInfo(anointGroup.primary).shortText }}
+                        </span>
+                      </el-tooltip>
                     </div>
                     <div class="compact-card-sub">{{ anointGroup.primary.subtitle }}</div>
                     <div v-if="anointGroup.primary.stats?.length" class="item-mods">
@@ -566,13 +584,19 @@
                       <div class="compact-card-title">
                         {{ alt.title }}
                         <span v-if="cardCostLabel(alt)" class="price-inline">{{ cardCostLabel(alt) }}</span>
-                        <span
-                          v-if="formatValuePerDivine(alt)"
-                          class="roi-badge"
-                          :class="{ 'roi-badge--hot': Boolean(alt?.isHighRoiLowCost) }"
+                        <el-tooltip
+                          v-if="resolveRoiInfo(alt)"
+                          :content="resolveRoiInfo(alt).tooltip"
+                          placement="top"
+                          :show-after="180"
                         >
-                          {{ formatValuePerDivine(alt) }}
-                        </span>
+                          <span
+                            class="roi-badge cursor-help"
+                            :class="{ 'roi-badge--hot': resolveRoiInfo(alt).isHot }"
+                          >
+                            {{ resolveRoiInfo(alt).shortText }}
+                          </span>
+                        </el-tooltip>
                       </div>
                       <div class="compact-card-sub">{{ alt.subtitle }}</div>
                     </div>
@@ -613,13 +637,19 @@
                       <div class="compact-card-title">
                         {{ group.primary.title }}
                         <span v-if="cardCostLabel(group.primary)" class="price-inline">{{ cardCostLabel(group.primary) }}</span>
-                        <span
-                          v-if="formatValuePerDivine(group.primary)"
-                          class="roi-badge"
-                          :class="{ 'roi-badge--hot': Boolean(group.primary?.isHighRoiLowCost) }"
+                        <el-tooltip
+                          v-if="resolveRoiInfo(group.primary)"
+                          :content="resolveRoiInfo(group.primary).tooltip"
+                          placement="top"
+                          :show-after="180"
                         >
-                          {{ formatValuePerDivine(group.primary) }}
-                        </span>
+                          <span
+                            class="roi-badge cursor-help"
+                            :class="{ 'roi-badge--hot': resolveRoiInfo(group.primary).isHot }"
+                          >
+                            {{ resolveRoiInfo(group.primary).shortText }}
+                          </span>
+                        </el-tooltip>
                       </div>
                       <div class="compact-card-sub">{{ group.primary.subtitle }}</div>
                       <div v-if="group.primary.warnings?.length" class="warn-line">{{ group.primary.warnings.join('；') }}</div>
@@ -714,13 +744,19 @@
                           共 {{ groupOptions(group).length }} 个加点方案
                         </span>
                         <span v-if="cardCostLabel(resolveGroupActiveCard(group))" class="price-inline">{{ cardCostLabel(resolveGroupActiveCard(group)) }}</span>
-                        <span
-                          v-if="formatValuePerDivine(resolveGroupActiveCard(group))"
-                          class="roi-badge"
-                          :class="{ 'roi-badge--hot': Boolean(resolveGroupActiveCard(group)?.isHighRoiLowCost) }"
+                        <el-tooltip
+                          v-if="resolveRoiInfo(resolveGroupActiveCard(group))"
+                          :content="resolveRoiInfo(resolveGroupActiveCard(group)).tooltip"
+                          placement="top"
+                          :show-after="180"
                         >
-                          {{ formatValuePerDivine(resolveGroupActiveCard(group)) }}
-                        </span>
+                          <span
+                            class="roi-badge cursor-help"
+                            :class="{ 'roi-badge--hot': resolveRoiInfo(resolveGroupActiveCard(group)).isHot }"
+                          >
+                            {{ resolveRoiInfo(resolveGroupActiveCard(group)).shortText }}
+                          </span>
+                        </el-tooltip>
                       </div>
                       <div class="compact-card-sub">{{ resolveGroupActiveCard(group).subtitle }}</div>
                       <div v-if="resolveGroupActiveCard(group).warnings?.length" :class="isSoftTradeoff(resolveGroupActiveCard(group)) ? 'warn-tradeoff' : 'warn-line'">
@@ -1121,16 +1157,27 @@
                             {{ card.title }}
                             <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
                             <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
-                            <span
-                              v-if="formatValuePerDivine(card)"
-                              class="roi-badge"
-                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            <el-tooltip
+                              v-if="resolveRoiInfo(card, watchersEyeResults[combo.comboId]?.dcRate)"
+                              :content="resolveRoiInfo(card, watchersEyeResults[combo.comboId]?.dcRate).tooltip"
+                              placement="top"
+                              :show-after="180"
                             >
-                              {{ formatValuePerDivine(card) }}
-                            </span>
+                              <span
+                                class="roi-badge cursor-help"
+                                :class="{ 'roi-badge--hot': resolveRoiInfo(card, watchersEyeResults[combo.comboId]?.dcRate).isHot }"
+                              >
+                                {{ resolveRoiInfo(card, watchersEyeResults[combo.comboId]?.dcRate).shortText }}
+                              </span>
+                            </el-tooltip>
                           </div>
                           <div class="item-mods">
-                            <span v-for="(m, mIdx) in (card.mods || []).slice(0, 6)" :key="mIdx" class="mod-chip">{{ m }}</span>
+                            <span
+                              v-for="(m, mIdx) in (card.mods || []).slice(0, 6)"
+                              :key="mIdx"
+                              class="mod-chip"
+                              :class="modChipClass(m)"
+                            >{{ m }}</span>
                           </div>
                           <div v-if="card.warnings?.length" class="warn-line">{{ card.warnings.join('；') }}</div>
                         </div>
@@ -1316,16 +1363,27 @@
                             {{ card.title }}
                             <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
                             <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
-                            <span
-                              v-if="formatValuePerDivine(card)"
-                              class="roi-badge"
-                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            <el-tooltip
+                              v-if="resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate)"
+                              :content="resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).tooltip"
+                              placement="top"
+                              :show-after="180"
                             >
-                              {{ formatValuePerDivine(card) }}
-                            </span>
+                              <span
+                                class="roi-badge cursor-help"
+                                :class="{ 'roi-badge--hot': resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).isHot }"
+                              >
+                                {{ resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).shortText }}
+                              </span>
+                            </el-tooltip>
                           </div>
                           <div class="item-mods">
-                            <span v-for="(m, mIdx) in (card.mods || []).slice(0, 5)" :key="mIdx" class="mod-chip">{{ m }}</span>
+                            <span
+                              v-for="(m, mIdx) in (card.mods || []).slice(0, 5)"
+                              :key="mIdx"
+                              class="mod-chip"
+                              :class="modChipClass(m)"
+                            >{{ m }}</span>
                           </div>
                         </div>
                       </div>
@@ -1596,13 +1654,19 @@
                         EHP {{ fmtPct(selfCraftForSlot(slot.slotName).delta?.ehpPct) }}
                       </span>
                     </div>
-                    <span
-                      v-if="formatValuePerDivine(selfCraftForSlot(slot.slotName))"
-                      class="roi-badge"
-                      :class="{ 'roi-badge--hot': Boolean(selfCraftForSlot(slot.slotName)?.isHighRoiLowCost) }"
+                    <el-tooltip
+                      v-if="resolveRoiInfo(selfCraftForSlot(slot.slotName))"
+                      :content="resolveRoiInfo(selfCraftForSlot(slot.slotName)).tooltip"
+                      placement="top"
+                      :show-after="180"
                     >
-                      {{ formatValuePerDivine(selfCraftForSlot(slot.slotName)) }}
-                    </span>
+                      <span
+                        class="roi-badge cursor-help"
+                        :class="{ 'roi-badge--hot': resolveRoiInfo(selfCraftForSlot(slot.slotName)).isHot }"
+                      >
+                        {{ resolveRoiInfo(selfCraftForSlot(slot.slotName)).shortText }}
+                      </span>
+                    </el-tooltip>
                   </div>
                 </div>
 
@@ -1692,20 +1756,41 @@
                             {{ card.title }}
                             <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
                             <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
-                            <span
-                              v-if="formatValuePerDivine(card)"
-                              class="roi-badge"
-                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            <el-tooltip
+                              v-if="resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate)"
+                              :content="resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).tooltip"
+                              placement="top"
+                              :show-after="180"
                             >
-                              {{ formatValuePerDivine(card) }}
-                            </span>
+                              <span
+                                class="roi-badge cursor-help"
+                                :class="{ 'roi-badge--hot': resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).isHot }"
+                              >
+                                {{ resolveRoiInfo(card, tradeResults[slot.slotName]?.dcRate).shortText }}
+                              </span>
+                            </el-tooltip>
                           </div>
                           <div v-if="card.craftingSteps?.length" class="craft-steps-row">
-                            <span class="craft-steps-caption">推荐改造：</span>
-                            <span v-for="(step, sIdx) in card.craftingSteps" :key="sIdx" class="mod-chip">{{ step.label }}</span>
+                            <span class="craft-steps-caption">需手动改造：</span>
+                            <span
+                              v-for="(step, sIdx) in card.craftingSteps"
+                              :key="sIdx"
+                              class="craft-step-chip"
+                              :class="craftStepTypeClass(step)"
+                              :title="craftStepTooltip(step)"
+                            >
+                              <span class="craft-step-dot" aria-hidden="true" />
+                              <span>{{ step.label }}</span>
+                            </span>
                           </div>
                           <div class="item-mods">
-                            <span v-for="(m, mIdx) in (card.mods || []).slice(0, 5)" :key="mIdx" class="mod-chip">{{ m }}</span>
+                            <span
+                              v-for="(m, mIdx) in (card.mods || []).slice(0, 5)"
+                              :key="mIdx"
+                              class="mod-chip"
+                              :class="modChipClass(m)"
+                              :title="isCraftedModLine(m) ? '装备当前已附带的工艺台词缀（可按需洗除或替换）' : ''"
+                            >{{ m }}</span>
                           </div>
                           <div v-if="card.warnings?.length" class="warn-line">{{ card.warnings.join('；') }}</div>
                         </div>
@@ -1876,19 +1961,35 @@
                             {{ card.bundleSwap.label }}
                           </el-tag>
                           <span v-if="cardCostLabel(card)" class="price-inline">{{ cardCostLabel(card) }}</span>
-                          <span
-                            v-if="formatValuePerDivine(card)"
-                            class="roi-badge"
-                            :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                          <el-tooltip
+                            v-if="resolveRoiInfo(card)"
+                            :content="resolveRoiInfo(card).tooltip"
+                            placement="top"
+                            :show-after="180"
                           >
-                            {{ formatValuePerDivine(card) }}
-                          </span>
+                            <span
+                              class="roi-badge cursor-help"
+                              :class="{ 'roi-badge--hot': resolveRoiInfo(card).isHot }"
+                            >
+                              {{ resolveRoiInfo(card).shortText }}
+                            </span>
+                          </el-tooltip>
                         </div>
                         <div v-if="card.subtitle" class="compact-card-sub">{{ card.subtitle }}</div>
 
                         <!-- 工艺自救微调步骤明细 -->
-                        <div v-if="card.craftRescued && card.craftingSteps?.length" class="ref-rescue-row">
-                          <span class="ref-rescue-text">微调步骤：{{ card.rescueSummary || card.craftingSteps.map(s => s.label).join(' + ') }}</span>
+                        <div v-if="card.craftRescued && card.craftingSteps?.length" class="ref-rescue-row craft-steps-row">
+                          <span class="craft-steps-caption">需手动改造：</span>
+                          <span
+                            v-for="(step, sIdx) in card.craftingSteps"
+                            :key="sIdx"
+                            class="craft-step-chip"
+                            :class="craftStepTypeClass(step)"
+                            :title="craftStepTooltip(step)"
+                          >
+                            <span class="craft-step-dot" aria-hidden="true" />
+                            <span>{{ step.label }}</span>
+                          </span>
                           <el-tooltip
                             v-if="card.originalViolations?.length"
                             :content="`原单换拦截：${card.originalViolations.map(v => v.message).join('；')}（微调后已全部通过硬约束）`"
@@ -2001,6 +2102,7 @@ import {
   isMaxLevelCharacter,
   partitionDiagnosticsByGroup,
   resolveActiveLevelUpCard,
+  resolveCardRoiDisplay,
   resolveUpgradeDisplayMeta,
   slotLabel
 } from '../../../shared/pobAdvisor.js'
@@ -2405,11 +2507,40 @@ function cardCostLabel(card) {
   return card.costDisplayText || card.costEstimate?.displayText || card.priceText || ''
 }
 
-function formatValuePerDivine(card) {
-  const val = Number(card?.valuePerDivine)
-  if (!Number.isFinite(val) || val <= 0) return ''
-  if (val >= 100) return `+${Math.round(val)}% / D`
-  return `+${val.toFixed(1)}% / D`
+function resolveRoiInfo(card, fallbackDcRate = null) {
+  if (!card) return null
+  return resolveCardRoiDisplay(card, {
+    dcRate: fallbackDcRate || card.dcRate || card.costEstimate?.dcRate || card.craftCost?.dcRate || undefined,
+    objective: store.preferences?.objective || report.value?.preferences?.objective || 'balanced'
+  })
+}
+
+function formatValuePerDivine(card, fallbackDcRate = null) {
+  return resolveRoiInfo(card, fallbackDcRate)?.shortText || ''
+}
+
+function craftStepTypeClass(step) {
+  const type = String(step?.type || '').toLowerCase()
+  if (type === 'eldritch') return 'craft-step-chip--eldritch'
+  if (type === 'harvest') return 'craft-step-chip--harvest'
+  if (type === 'bench') return 'craft-step-chip--bench'
+  return ''
+}
+
+function craftStepTooltip(step) {
+  const type = String(step?.type || '').toLowerCase()
+  if (type === 'eldritch') return '买回后需手动使用古灵余烬/溶液重洗基底隐式词缀'
+  if (type === 'harvest') return '买回后需手动前往庄园工艺台转换元素抗性'
+  if (type === 'bench') return '买回后需手动在藏身处工艺台附魔（若已有工艺词缀需先洗除）'
+  return '买回装备后需手动执行的改造步骤'
+}
+
+function isCraftedModLine(modText) {
+  return /^\s*\[工艺\]/.test(String(modText || ''))
+}
+
+function modChipClass(modText) {
+  return isCraftedModLine(modText) ? 'mod-chip--crafted' : ''
 }
 
 function visibleTradeCards(slotName) {
@@ -2713,15 +2844,16 @@ async function openTrade(url) {
   font-family: var(--font-numeric, monospace);
   font-size: 11px;
   font-weight: 600;
-  color: var(--brand-color);
-  border: 1px solid color-mix(in srgb, var(--brand-color) 32%, transparent);
-  background: color-mix(in srgb, var(--brand-color) 10%, transparent);
+  color: var(--success-color);
+  border: 1px solid color-mix(in srgb, var(--success-color) 32%, transparent);
+  background: color-mix(in srgb, var(--success-color) 10%, transparent);
   white-space: nowrap;
 }
 .roi-badge--hot {
   color: var(--success-color);
-  border-color: color-mix(in srgb, var(--success-color) 40%, transparent);
-  background: color-mix(in srgb, var(--success-color) 13%, transparent);
+  font-weight: 700;
+  border-color: color-mix(in srgb, var(--success-color) 52%, transparent);
+  background: color-mix(in srgb, var(--success-color) 18%, transparent);
 }
 .self-craft-compare-bar {
   display: flex;
@@ -3643,7 +3775,45 @@ async function openTrade(url) {
   color: var(--brand-color);
 }
 .craft-steps-row, .item-mods { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 3px; align-items: center; }
-.craft-steps-caption { font-size: 11.5px; color: var(--text-secondary); }
+.craft-steps-row {
+  margin-top: 4px;
+  margin-bottom: 1px;
+}
+.craft-steps-caption {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pob-craft-accent, #56B6CC);
+  white-space: nowrap;
+}
+.craft-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--pob-craft-bg, rgba(86, 182, 204, 0.13));
+  border: 1px solid var(--pob-craft-border, rgba(86, 182, 204, 0.38));
+  color: var(--pob-craft-text, #8AD7E8);
+  line-height: 1.35;
+}
+.craft-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pob-craft-accent, #56B6CC);
+  flex-shrink: 0;
+}
+.craft-step-chip--eldritch .craft-step-dot {
+  background: var(--pob-craft-dot-eldritch, #56B6CC);
+}
+.craft-step-chip--bench .craft-step-dot {
+  background: var(--pob-craft-dot-bench, #709CC6);
+}
+.craft-step-chip--harvest .craft-step-dot {
+  background: var(--pob-craft-dot-harvest, #5BB89A);
+}
 .mod-chip {
   font-size: 11.5px;
   padding: 2px 6px;
@@ -3651,6 +3821,12 @@ async function openTrade(url) {
   background: var(--surface-1, var(--bg-primary));
   border: 1px solid var(--border-base);
   color: var(--text-secondary);
+}
+.mod-chip--crafted {
+  background: var(--pob-crafted-native-bg, rgba(112, 156, 198, 0.08));
+  border-style: dashed;
+  border-color: var(--pob-crafted-native-border, rgba(112, 156, 198, 0.34));
+  color: var(--pob-crafted-native-text, #84BBD0);
 }
 .intercepted-title { font-size: 12px; font-weight: 600; color: var(--danger-color); margin-top: 4px; }
 .cursor-help { cursor: help; }

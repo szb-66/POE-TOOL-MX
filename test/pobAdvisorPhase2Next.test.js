@@ -10,6 +10,8 @@ import {
   compareCardsBySortMode,
   groupRecommendations,
   normalizeSortMode,
+  parsePriceTextToDivine,
+  resolveCardRoiDisplay,
   resolveUpgradeDisplayMeta
 } from '../shared/pobAdvisor.js'
 import {
@@ -609,4 +611,224 @@ test('Phase2-4: Combined listing + craft total cost and Max-Upgrade vs Value-per
 
   assert.ok(compareCardsBySortMode(strongSelfCraft, expensiveTrade, 'value_per_divine') < 0)
   assert.ok(compareCardsBySortMode(expensiveTrade, strongSelfCraft, 'max_upgrade') < 0)
+})
+
+// ===========================================================================
+// 5. Real TradeAdvisor 10D~35D / 80C / 120D ROI formatting, legacy cache
+//    hydration, and dual-mode (max_upgrade & value_per_divine) stability
+// ===========================================================================
+test('Phase2-5: Real TradeAdvisor 10D-35D/80C/120D listings keep precise non-empty ROI in all sort modes and hydrate legacy caches', async () => {
+  // (a) Direct TradeAdvisor.evaluateListingBatch output reproducing screenshot-2 real listings
+  const advisor = new TradeAdvisor({
+    tradeClient: {},
+    priceCheckService: { getStatus: () => ({ dcRate: { value: 150, source: 'sampled' } }) },
+    auth: {},
+    server: { id: 'cn', label: '国服', language: 'zh-CN' }
+  })
+
+  const makeEntry = (id, name, baseType, amount, currency, explicitMods = [], craftedMods = []) => ({
+    id,
+    listing: {
+      price: { amount, currency },
+      hideout_token: `tok_${id}`,
+      method: 'psapi',
+      account: { name: `seller_${id}` }
+    },
+    item: {
+      name,
+      baseType,
+      typeLine: baseType,
+      frameType: 2,
+      ilvl: 85,
+      explicitMods,
+      craftedMods
+    }
+  })
+
+  const listingRecords = [
+    {
+      entry: makeEntry('l_10d', 'Dread Vise', 'Dragonscale Gauntlets', 10, 'divine', ['+123 to maximum Life', '+13% chance to Suppress Spell Damage']),
+      sourceKind: 'rare',
+      routeKey: 'rare_main',
+      queryId: 'q1'
+    },
+    {
+      entry: makeEntry('l_20d', 'Woe Grip', 'Hydrascale Gauntlets', 20, 'divine', ['+117 to maximum Life', '+48% to Cold Resistance']),
+      sourceKind: 'rare',
+      routeKey: 'rare_main',
+      queryId: 'q1'
+    },
+    {
+      entry: makeEntry('l_35d', 'Chimeric Talons', 'Goliath Gauntlets', 35, 'divine', ['+129 to maximum Life', '+48 to Strength']),
+      sourceKind: 'rare',
+      routeKey: 'rare_main',
+      queryId: 'q1'
+    },
+    {
+      entry: makeEntry('l_80c', 'Budget Grip', 'Dragonscale Gauntlets', 80, 'chaos', ['+85 to maximum Life', '+35% to Fire Resistance']),
+      sourceKind: 'rare',
+      routeKey: 'rare_main',
+      queryId: 'q1'
+    },
+    {
+      entry: makeEntry('l_120d', 'Mirror Tier Grip', 'Titan Gauntlets', 120, 'divine', ['+140 to maximum Life', '+45% to Lightning Resistance']),
+      sourceKind: 'rare',
+      routeKey: 'rare_main',
+      queryId: 'q1'
+    }
+  ]
+
+  const deltaByListing = {
+    l_10d: { dpsPct: 0.2, ehpPct: 12.6 }, // balanced score = 5.16 => 0.52/D
+    l_20d: { dpsPct: 0.7, ehpPct: 11.2 }, // balanced score = 4.90 => 0.25/D (or ~0.24 with craft)
+    l_35d: { dpsPct: 1.8, ehpPct: 8.5 }, // balanced score = 4.48 => 0.13/D
+    l_80c: { dpsPct: 3.2, ehpPct: 6.0 }, // balanced score = 4.32, 80C/150 = 0.533D => ~8.1/D
+    l_120d: { dpsPct: 0.8, ehpPct: 1.0 } // balanced score = 0.88, 120D => 0.0073/D (must NOT round to 0!)
+  }
+
+  const fakeRuntime = {
+    async call(method, payload) {
+      assert.equal(method, 'evaluateCandidateItems')
+      return {
+        results: payload.candidates.map(c => {
+          const baseId = String(c.id).split('::craft::')[0]
+          const delta = deltaByListing[baseId] || { dpsPct: 0, ehpPct: 0 }
+          return {
+            id: c.id,
+            ok: true,
+            before: { fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 10, fireResMax: 75, coldResMax: 75, lightningResMax: 75 },
+            after: { fireRes: 75, coldRes: 75, lightningRes: 75, chaosRes: 10, fireResMax: 75, coldResMax: 75, lightningResMax: 75 },
+            delta
+          }
+        })
+      }
+    }
+  }
+
+  const mockSession = {
+    league: 'S28',
+    effectiveXml: '<PathOfBuilding/>',
+    smartConfig: { configOverrides: {}, activateUtilityFlasks: true },
+    snapshot: { summary: { mainSocketGroup: 1, mainActiveSkill: 1 } },
+    diagnostics: { resistanceProfile: null },
+    preferences: { objective: 'balanced', sortMode: 'max_upgrade' }
+  }
+
+  const batch = await advisor.evaluateListingBatch({
+    runtime: fakeRuntime,
+    session: mockSession,
+    slotName: 'Gloves',
+    slotInfo: { slotName: 'Gloves', rarity: 'RARE', raw: '' },
+    slotWeightEntry: { slotName: 'Gloves', statWeights: [], slotGap: null },
+    listingRecords,
+    dcRate: 150
+  })
+
+  assert.equal(batch.recommended.length, 5, '全部 5 件正收益挂单均应进入推荐列表')
+
+  const byId = Object.fromEntries(batch.recommended.map(c => [c.listingId, c]))
+  for (const id of ['l_10d', 'l_20d', 'l_35d', 'l_80c', 'l_120d']) {
+    const card = byId[id]
+    assert.ok(card, `挂单 ${id} 应存在`)
+    assert.ok(card.valuePerDivine > 0, `挂单 ${id} 的 valuePerDivine 必须大于 0，实际=${card.valuePerDivine}`)
+    const roi = resolveCardRoiDisplay(card, { dcRate: 150, objective: 'balanced' })
+    assert.ok(roi && roi.shortText, `挂单 ${id} 的性价比徽章文本不可为空`)
+    assert.ok(!/\+0\.0%/.test(roi.shortText), `挂单 ${id} 不可四舍五入为 +0.0%：${roi.shortText}`)
+    assert.ok(roi.tooltip.includes('综合提升') && roi.tooltip.includes('总成本'), `挂单 ${id} 应生成完整悬停明细`)
+  }
+
+  // Verify exact precision ranges for screenshot-2 cases
+  const roi10 = resolveCardRoiDisplay(byId.l_10d, { dcRate: 150 })
+  const roi20 = resolveCardRoiDisplay(byId.l_20d, { dcRate: 150 })
+  const roi35 = resolveCardRoiDisplay(byId.l_35d, { dcRate: 150 })
+  const roi80c = resolveCardRoiDisplay(byId.l_80c, { dcRate: 150 })
+  const roi120 = resolveCardRoiDisplay(byId.l_120d, { dcRate: 150 })
+
+  assert.equal(roi10.shortText, '性价比 +0.52%/D')
+  assert.equal(roi20.shortText, '性价比 +0.25%/D')
+  assert.equal(roi35.shortText, '性价比 +0.13%/D')
+  assert.match(roi80c.shortText, /^性价比 \+8\.\d%\/D$/)
+  assert.match(roi80c.tooltip, /每 10C/)
+  assert.equal(roi120.shortText, '性价比 +0.007%/D')
+
+  // Verify both max_upgrade & value_per_divine keep non-empty ROI on every card
+  const sortedMax = sortTradeCandidates(batch.recommended, 'max_upgrade')
+  const sortedRoi = sortTradeCandidates(batch.recommended, 'value_per_divine')
+  assert.equal(sortedMax[0].listingId, 'l_10d')
+  assert.equal(sortedRoi[0].listingId, 'l_80c')
+  for (const list of [sortedMax, sortedRoi]) {
+    assert.ok(list.every(c => Boolean(resolveCardRoiDisplay(c)?.shortText)))
+  }
+
+  // (b) Frontend fallback: card missing valuePerDivine & priceDivine still derives ROI from priceText + delta
+  assert.equal(parsePriceTextToDivine('10 D', 150), 10)
+  assert.equal(parsePriceTextToDivine('80 C', 160), 0.5)
+  assert.equal(parsePriceTextToDivine('20 D（含 36C 工艺改造）', 150), 20)
+  const fallbackRoi = resolveCardRoiDisplay({
+    title: 'Dread Vise · 腾龙鳞手套',
+    priceText: '10 D',
+    delta: { dpsPct: 0.2, ehpPct: 12.6 }
+  }, { dcRate: 150, objective: 'balanced' })
+  assert.equal(fallbackRoi.shortText, '性价比 +0.52%/D')
+
+  // (c) Legacy persisted session hydration backfills valuePerDivine & costDisplayText with craft cost
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pob-roi-cache-'))
+  try {
+    const cacheFile = path.join(tmpDir, 'pob-advisor-session.cn.json')
+    fs.writeFileSync(cacheFile, JSON.stringify({
+      schemaVersion: 2,
+      savedAt: '2026-12-19T00:00:00Z',
+      session: {
+        id: 'legacy-session',
+        league: 'S28',
+        effectiveXml: '<PathOfBuilding/>',
+        snapshot: { summary: { level: 95 }, metrics: {}, slots: [] },
+        diagnostics: { findings: [] },
+        localOptimizations: { slotWeights: [], gems: [] },
+        tradeResultsBySlot: {
+          Gloves: {
+            slotName: 'Gloves',
+            totalMatched: 100,
+            recommended: [
+              {
+                id: 'trade:Gloves:legacy1',
+                title: 'Sol Palm · 腾龙鳞手套',
+                priceText: '10 D',
+                score: 4.9,
+                effectiveScore: 4.9,
+                passed: true,
+                delta: { dpsPct: 0.3, ehpPct: 11.8 },
+                craftingSteps: [
+                  { type: 'eldritch', label: '古灵重洗：法术伤害压制率 +5%' },
+                  { type: 'bench', craftId: 'life_general', label: '工艺台：召唤生物伤害 +22%（空前缀）' }
+                ]
+              }
+            ],
+            intercepted: []
+          }
+        }
+      }
+    }), 'utf8')
+
+    const svc = new PobAdvisorService({
+      pobExport: {},
+      pobLauncher: {},
+      tradeClient: {},
+      priceCheckService: { getStatus: () => ({ dcRate: { value: 150 } }) },
+      auth: {},
+      userData: tmpDir,
+      server: { id: 'cn', label: '国服', language: 'zh-CN' }
+    })
+    await svc.restorePersistedSessionIfNeeded()
+    const hydrated = svc.session?.tradeResultsBySlot?.Gloves?.recommended?.[0]
+    assert.ok(hydrated, '应恢复缓存的手套挂单')
+    assert.ok(hydrated.valuePerDivine > 0, '旧缓存恢复后应自动补齐 valuePerDivine')
+    assert.ok(hydrated.craftCostChaos > 0, '旧缓存恢复后应自动补齐改造费')
+    assert.match(hydrated.costDisplayText, /10 D（含 .+ 工艺改造）/)
+    const hydratedRoi = resolveCardRoiDisplay(hydrated)
+    assert.match(hydratedRoi.shortText, /^性价比 \+0\.4\d%\/D$/)
+    assert.match(hydratedRoi.tooltip, /改造约/)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

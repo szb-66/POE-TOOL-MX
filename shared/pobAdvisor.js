@@ -9,8 +9,178 @@ export const ADVISOR_SORT_MODES = Object.freeze({
   value_per_divine: { id: 'value_per_divine', label: '每 D 性价比' }
 })
 
+export const MIN_ROI_COST_DIVINE = 0.05
+
 export function normalizeSortMode(mode) {
   return ADVISOR_SORT_MODES[mode] ? mode : 'max_upgrade'
+}
+
+/**
+ * Parse a human-readable PoE price string (e.g. "10 D", "80 C", "约 2.5D",
+ * "10 D（含 38C 工艺改造）") into an approximate Divine Orb cost.
+ */
+export function parsePriceTextToDivine(priceText, dcRate = 150) {
+  const raw = String(priceText || '').trim()
+  if (!raw) return null
+  const rate = Number(dcRate) > 0 ? Number(dcRate) : 150
+  // Take primary listing price before any parenthetical craft breakdown
+  const primary = raw.split(/[（(]/)[0].trim()
+  const match = primary.match(/(\d+(?:\.\d+)?)\s*(d(?:iv(?:ine)?)?|c(?:haos)?|e(?:xa(?:lted)?)?|mirror|神圣石?|混沌石?|崇高石?|镜子|点金石?)\b/i) ||
+    primary.match(/(\d+(?:\.\d+)?)\s*(D|C|E|神圣石?|混沌石?|崇高石?|镜子|点金石?)/)
+  if (!match) return null
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount <= 0) return null
+  const unit = String(match[2] || '').toLowerCase()
+  if (unit === 'd' || unit.startsWith('div') || unit.startsWith('神圣')) {
+    return Number(amount.toFixed(4))
+  }
+  if (unit === 'c' || unit.startsWith('chaos') || unit.startsWith('混沌')) {
+    return Number((amount / rate).toFixed(4))
+  }
+  if (unit === 'e' || unit.startsWith('exa') || unit.startsWith('崇高')) {
+    return Number(((amount * 15) / rate).toFixed(4))
+  }
+  if (unit.startsWith('点金')) {
+    return Number(((amount * 0.2) / rate).toFixed(4))
+  }
+  if (unit === 'mirror' || unit.startsWith('镜子')) {
+    return Number((amount * 700).toFixed(2))
+  }
+  return null
+}
+
+function formatRoiMetricValue(val) {
+  if (!Number.isFinite(val) || val <= 0) return ''
+  if (val >= 100) return String(Math.round(val))
+  if (val >= 1) return val.toFixed(1)
+  if (val >= 0.01) return val.toFixed(2)
+  if (val >= 0.001) return val.toFixed(3)
+  return '<0.01'
+}
+
+function formatCompactDivine(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  if (n >= 10) return `${Number(n.toFixed(1))} D`
+  return `${Number(n.toFixed(2))} D`
+}
+
+function formatCompactChaos(val) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  if (n >= 10) return `${Math.round(n)} C`
+  return `${Number(n.toFixed(1))} C`
+}
+
+/**
+ * Resolve stable ROI (gain per Divine Orb) display metadata for any recommendation or trade card.
+ * Works across both "max_upgrade" and "value_per_divine" modes, preserves small high-price
+ * precision (e.g. +0.52%/D, +0.13%/D, +0.007%/D) without rounding to 0.0%, and gracefully
+ * backfills ROI from price/delta when loading legacy cached cards.
+ */
+export function resolveCardRoiDisplay(card, options = {}) {
+  if (!card || typeof card !== 'object') return null
+  const rate = Number(options?.dcRate || card?.dcRate || card?.costEstimate?.dcRate || card?.craftCost?.dcRate) > 0
+    ? Number(options?.dcRate || card?.dcRate || card?.costEstimate?.dcRate || card?.craftCost?.dcRate)
+    : 150
+  const objective = normalizeObjective(options?.objective || card?.objective || 'balanced')
+  const pref = ADVISOR_OBJECTIVES[objective]
+
+  let effScore = Number(card.effectiveScore ?? card.score)
+  if (!Number.isFinite(effScore) || effScore <= 0) {
+    const dpsPct = Number(card.delta?.dpsPct) || 0
+    const ehpPct = Number(card.delta?.ehpPct) || 0
+    const derived = Number((dpsPct * pref.dpsWeight + ehpPct * pref.ehpWeight).toFixed(2))
+    effScore = derived > 0 ? derived : 0
+  }
+
+  const craftCostDivine = Number(card.craftCostDivine) > 0
+    ? Number(card.craftCostDivine)
+    : (Number(card.craftCostChaos) > 0 ? Number((Number(card.craftCostChaos) / rate).toFixed(4)) : 0)
+  const craftCostChaos = Number(card.craftCostChaos) > 0
+    ? Number(card.craftCostChaos)
+    : (craftCostDivine > 0 ? Number((craftCostDivine * rate).toFixed(1)) : 0)
+
+  let listingDivine = Number(card.listingPriceDivine ?? card.priceDivine)
+  if (!Number.isFinite(listingDivine) || listingDivine <= 0) {
+    listingDivine = parsePriceTextToDivine(card.priceText || card.costDisplayText || card.costEstimate?.displayText, rate)
+  }
+
+  let totalCostDivine = Number(card.totalCostDivine)
+  if (!Number.isFinite(totalCostDivine) || totalCostDivine <= 0) {
+    if (Number.isFinite(listingDivine) && listingDivine > 0) {
+      totalCostDivine = Number((listingDivine + craftCostDivine).toFixed(4))
+    } else if (Number(card.costEstimate?.divine) > 0) {
+      totalCostDivine = Number(card.costEstimate.divine)
+    } else if (craftCostDivine > 0) {
+      totalCostDivine = craftCostDivine
+    } else {
+      totalCostDivine = null
+    }
+  }
+
+  let valuePerDivine = Number(card.valuePerDivine)
+  if (!Number.isFinite(valuePerDivine) || valuePerDivine <= 0) {
+    if (totalCostDivine != null && totalCostDivine > 0 && effScore > 0) {
+      const denom = Math.max(totalCostDivine, MIN_ROI_COST_DIVINE)
+      const raw = effScore / denom
+      valuePerDivine = Number(raw.toFixed(raw >= 0.05 ? 2 : 4))
+    } else {
+      return null
+    }
+  }
+
+  const formatted = formatRoiMetricValue(valuePerDivine)
+  if (!formatted) return null
+  const signedMetric = formatted.startsWith('<') ? `+<0.01%/D` : `+${formatted}%/D`
+  const shortText = `性价比 ${signedMetric}`
+
+  const rawPriceText = String(card.priceText || card.costDisplayText || card.costEstimate?.displayText || '').trim()
+  const isChaosPriced = /(?:^|\s)\d+(?:\.\d+)?\s*(?:c\b|C\b|混沌)/.test(rawPriceText.split(/[（(]/)[0]) &&
+    !/(?:^|\s)\d+(?:\.\d+)?\s*(?:d\b|D\b|神圣)/.test(rawPriceText.split(/[（(]/)[0])
+
+  const tooltipParts = []
+  if (effScore > 0) {
+    const dpsVal = card.delta?.dpsPct != null ? Number(card.delta.dpsPct) : null
+    const ehpVal = card.delta?.ehpPct != null ? Number(card.delta.ehpPct) : null
+    const deltaDetail = (dpsVal != null || ehpVal != null)
+      ? `（DPS ${dpsVal >= 0 ? '+' : ''}${(dpsVal || 0).toFixed(1)}% / EHP ${ehpVal >= 0 ? '+' : ''}${(ehpVal || 0).toFixed(1)}%）`
+      : ''
+    tooltipParts.push(`综合提升 +${effScore.toFixed(2)}%${deltaDetail}`)
+  }
+
+  if (totalCostDivine != null && totalCostDivine > 0) {
+    const totalChaos = Number((totalCostDivine * rate).toFixed(1))
+    if (listingDivine != null && listingDivine > 0 && craftCostChaos > 0) {
+      const baseLabel = card.priceText || formatCompactDivine(listingDivine)
+      tooltipParts.push(`总成本约 ${formatCompactDivine(totalCostDivine)}（挂单 ${baseLabel} + 改造约 ${formatCompactChaos(craftCostChaos)}）`)
+    } else if (isChaosPriced || totalCostDivine < 0.75) {
+      const chaosLabel = formatCompactChaos(totalChaos)
+      tooltipParts.push(`总成本约 ${rawPriceText || chaosLabel}（按 ${Math.round(rate)}C=1D 折算约 ${formatCompactDivine(totalCostDivine)}）`)
+    } else {
+      tooltipParts.push(`总成本 ${card.costDisplayText || card.priceText || formatCompactDivine(totalCostDivine)}`)
+    }
+
+    const per10C = effScore > 0 && totalChaos > 0 ? (effScore / Math.max(totalChaos, rate * MIN_ROI_COST_DIVINE)) * 10 : null
+    const per10CText = (isChaosPriced || totalCostDivine < 1) && per10C != null && per10C > 0
+      ? `（约每 10C +${formatRoiMetricValue(per10C)}%）`
+      : ''
+    const floorHint = totalCostDivine < MIN_ROI_COST_DIVINE ? '，极低成本按 0.05D 下限防失真' : ''
+    tooltipParts.push(`每 1D 综合提升 ${signedMetric.replace('/D', '')}${per10CText}${floorHint}`)
+  } else {
+    tooltipParts.push(`每 1D 综合提升 ${signedMetric.replace('/D', '')}`)
+  }
+
+  return {
+    valuePerDivine,
+    formattedValue: formatted,
+    compactText: signedMetric,
+    shortText,
+    tooltip: tooltipParts.join(' · '),
+    isHot: Boolean(card.isHighRoiLowCost),
+    totalCostDivine,
+    effScore
+  }
 }
 
 export const MAX_CHARACTER_LEVEL = 100

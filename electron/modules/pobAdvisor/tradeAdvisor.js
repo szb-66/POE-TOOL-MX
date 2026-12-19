@@ -145,14 +145,24 @@ export function resolveTradeCategoryForSlot(slotName, itemType, slotWeightEntry 
 
 export function normalizeListingPriceToDivine(price, dcRate = 150) {
   const amount = Number(price?.amount)
-  const currency = String(price?.currency || '').toLowerCase()
+  const currency = String(price?.currency || '').trim().toLowerCase()
   if (!Number.isFinite(amount) || amount <= 0 || !currency) return null
   const rate = Number(dcRate) > 0 ? Number(dcRate) : 150
-  if (currency === 'divine' || currency === 'div') return Number(amount.toFixed(2))
-  if (currency === 'chaos' || currency === 'c') return Number((amount / rate).toFixed(3))
-  if (currency === 'exalted' || currency === 'exa') return Number((amount * 15 / rate).toFixed(3))
-  if (currency === 'alch' || currency === 'alchemy') return Number((amount * 0.2 / rate).toFixed(4))
-  if (currency === 'mirror') return Number((amount * 700).toFixed(1))
+  if (currency === 'divine' || currency === 'div' || currency === 'd' || currency === '神圣' || currency === '神圣石') {
+    return Number(amount.toFixed(2))
+  }
+  if (currency === 'chaos' || currency === 'c' || currency === '混沌' || currency === '混沌石') {
+    return Number((amount / rate).toFixed(4))
+  }
+  if (currency === 'exalted' || currency === 'exa' || currency === 'e' || currency === '崇高' || currency === '崇高石') {
+    return Number((amount * 15 / rate).toFixed(4))
+  }
+  if (currency === 'alch' || currency === 'alchemy' || currency === '点金' || currency === '点金石') {
+    return Number((amount * 0.2 / rate).toFixed(4))
+  }
+  if (currency === 'mirror' || currency === '镜子' || currency === '卡兰德的魔镜') {
+    return Number((amount * 700).toFixed(1))
+  }
   return null
 }
 
@@ -957,6 +967,7 @@ export class TradeAdvisor {
         costDisplayText: totalCost.costDisplayText || listingPriceText,
         craftCostChaos: totalCost.craftCostChaos,
         craftCost: totalCost.craftCost,
+        dcRate: totalCost.dcRate || dcRate,
         whisper: String(entry?.listing?.whisper || ''),
         instantBuyout: Boolean(hideoutToken) || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
         indexed: String(entry?.listing?.indexed || ''),
@@ -1722,6 +1733,7 @@ export class TradeAdvisor {
           subtitle: `${totalCost.costDisplayText || listingPriceText}${entry?.listing?.account?.name ? ` · 卖家 ${entry.listing.account.name}` : ''}`,
           priceText: listingPriceText,
           costDisplayText: totalCost.costDisplayText || listingPriceText,
+          dcRate: totalCost.dcRate || dcRate,
           whisper: String(entry?.listing?.whisper || ''),
           instantBuyout: Boolean(hideoutToken) || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
           indexed: String(entry?.listing?.indexed || ''),
