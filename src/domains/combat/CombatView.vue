@@ -99,6 +99,12 @@
                   </div>
                 </template>
 
+                <CalibrationVisualExample
+                  :guide-key="resource.key === 'health' ? 'combat.potion.health' : 'combat.potion.mana'"
+                  compact
+                  class="combat-guide"
+                />
+
                 <el-form label-width="120px" label-position="left">
                   <el-form-item label="检测坐标">
                     <div class="position-row">
@@ -231,6 +237,7 @@
               重新配置
             </el-button>
           </div>
+          <CalibrationVisualExample guide-key="combat.portal.position" compact class="combat-guide" />
           <el-form label-width="150px" label-position="left">
             <el-form-item label="全局触发快捷键">
               <KeyCaptureInput :model-value="shortcuts.portal" @change="saveShortcut('portal', $event)" />
@@ -289,6 +296,7 @@ import {
 } from '@/utils/combatConfig.js'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import KeySequenceCapture from '@/components/common/KeySequenceCapture.vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import { collectCombatConfigurationIssues, CONFIGURATION_ACTIONS, CONFIGURATION_MODULES } from '@/domains/configurationGuide/configurationIssues.js'
 import { configurationIssueFromFailure } from '@/domains/configurationGuide/configurationFailures.js'
@@ -687,6 +695,7 @@ async function saveShortcut(key, value) {
 .position-row { gap: 8px; flex-wrap: wrap; }
 .sample-result-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .combat-coordinate-field { width: auto; }
+.combat-guide { margin-bottom: 14px; }
 .card-title { justify-content: space-between; width: 100%; }
 .resource-grid { margin: 0; }
 .resource-grid > .el-col { display: flex; }

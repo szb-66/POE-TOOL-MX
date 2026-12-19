@@ -1137,9 +1137,9 @@ export class BagRuntimeController {
       assertBagTemplateTarget(type)
       const label = TEMPLATE_LABELS[type] || '标题模板'
       const TEMPLATE_PICKER_HINTS = {
-        stashTitle: '请先在游戏中打开仓库界面，拖动框选左侧顶部的固定“仓库 / STASH”标题文字，勿框下方页签与物品格，按 Esc 取消',
-        inventoryTitle: '请先在游戏中打开背包界面（默认按 I），拖动框选右侧顶部的固定“背包 / INVENTORY”标题文字，勿框下方装备栏，按 Esc 取消',
-        junfengRewardTitle: '请先在游戏中打开君锋镇异界冒险的地图物品收获面板（非普通仓库或排图圆盘），拖动框选该收获面板顶部的固定标题文字，按 Esc 取消',
+        stashTitle: '请先在游戏中打开仓库界面，拖动框选左侧顶部的固定“仓库”（国际服英文为 STASH）标题牌，勿框下方页签与物品格，按 Esc 取消',
+        inventoryTitle: '请先在游戏中打开背包界面（默认按 I），拖动框选右侧顶部的固定“道具”（国际服英文为 INVENTORY）标题牌，勿框下方装备栏，按 Esc 取消',
+        junfengRewardTitle: '请先在游戏中打开君锋镇异界冒险的地图物品收获面板（非普通仓库或排图圆盘），拖动框选顶部“奖励”标题区域，按 Esc 取消',
         allflameReceiverTitle: '请先在游戏中打开永火接收舱界面，拖动框选接收舱顶部的固定标题文字，勿框下方格子，按 Esc 取消'
       }
       const result = await window.pickScreenRegion({

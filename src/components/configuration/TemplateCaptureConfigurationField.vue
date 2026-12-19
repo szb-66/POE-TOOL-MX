@@ -40,7 +40,7 @@
         <div class="capture-review__reference">
           <div class="capture-review__reference-head">
             <span>真实游戏标题参考 · {{ target.title }}</span>
-            <small>国际服实图，国服同位置显示「{{ target.cnTitle }}」</small>
+            <small>中文实机示例（国际服英文为 {{ target.enTitle }}）</small>
           </div>
           <div class="capture-review__reference-frame">
             <img :src="target.exampleImage" :alt="`${label}真实游戏示例`" />
@@ -125,9 +125,9 @@ const GUIDE_KEY_MAP = Object.freeze({
   allflameReceiverTitle: 'template.allflame-receiver-title'
 })
 const PANEL_OPEN_TIPS = Object.freeze({
-  stashTitle: '请先在游戏中打开仓库界面，再截取或框选左侧顶部“仓库 / STASH”标题牌。',
-  inventoryTitle: '请先在游戏中打开背包界面（默认按 I），再截取或框选右侧顶部“背包 / INVENTORY”标题牌。',
-  junfengRewardTitle: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再手动框选该收获面板顶部的固定标题文字。',
+  stashTitle: '请先在游戏中打开仓库界面，再截取或框选左侧顶部“仓库”（国际服英文为 STASH）标题牌。',
+  inventoryTitle: '请先在游戏中打开背包界面（默认按 I），再截取或框选右侧顶部“道具”（国际服英文为 INVENTORY）标题牌。',
+  junfengRewardTitle: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再手动框选顶部“奖励”标题区域。',
   allflameReceiverTitle: '请先在游戏内打开“永火接收舱”界面，再手动框选接收舱顶部的固定标题文字。'
 })
 
@@ -202,8 +202,8 @@ const legacyTitleCaptureHost = computed(() =>
   typeof window.electronAPI.titleCapture !== 'function'
 )
 const target = computed(() => props.type === 'stashTitle'
-  ? { panel: '仓库', side: '左侧', title: '仓库 / STASH', cnTitle: '仓库', exampleImage: stashTitleExample }
-  : { panel: '背包', side: '右侧', title: '背包 / INVENTORY', cnTitle: '背包', exampleImage: inventoryTitleExample })
+  ? { panel: '仓库', side: '左侧', title: '仓库 / STASH', enTitle: 'STASH', exampleImage: stashTitleExample }
+  : { panel: '背包', side: '右侧', title: '道具 / INVENTORY', enTitle: 'INVENTORY', exampleImage: inventoryTitleExample })
 
 function discardPreview() {
   if (candidate.value) {
@@ -279,7 +279,6 @@ function updateRegion(key, value) {
 .capture-review__reference-frame {
   position: relative;
   width: 100%;
-  aspect-ratio: 480 / 118;
   overflow: hidden;
   border-radius: 6px;
   border: 1px solid var(--border-base);
@@ -288,19 +287,18 @@ function updateRegion(key, value) {
 .capture-review__reference-frame img {
   display: block;
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  height: auto;
 }
 .capture-review__reference-box {
   position: absolute;
-  left: 32.41%;
-  top: 40.91%;
-  width: 35.19%;
-  height: 22.73%;
+  left: 32.31%;
+  top: 40.24%;
+  width: 35.39%;
+  height: 23.58%;
   box-sizing: border-box;
-  border: 2px dashed var(--success-color);
+  border: 2px dashed #22c55e;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  background: rgba(34, 197, 94, 0.14);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
 }
 .capture-review__image {

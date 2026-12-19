@@ -25,19 +25,19 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
   'template.inventory-title': Object.freeze({
     id: 'template.inventory-title',
     diagram: 'inventory-title',
-    title: '背包顶部静态标题参考',
-    why: '请先在游戏中打开背包界面（默认按 I），只框右侧顶部固定不变的“背包 / INVENTORY”标题文字来判断面板是否打开；若框入下方装备栏或物品格，换装后就会识别失败。',
-    doLabel: '正确：仅框顶部“背包”固定标题牌',
+    title: '背包顶部「道具」标题参考',
+    why: '请先在游戏中打开背包界面（默认按 I），只框右侧顶部固定不变的“道具”标题牌（国际服英文为 INVENTORY）来判断面板是否打开；若框入下方装备栏或物品格，换装后就会识别失败。',
+    doLabel: '正确：仅框顶部“道具”（INVENTORY）固定标题牌',
     dontLabel: '勿框：下方装备栏与背包物品格',
     supportsAutoLocate: true
   }),
   'template.junfeng-reward-title': Object.freeze({
     id: 'template.junfeng-reward-title',
     diagram: 'junfeng-reward-title',
-    title: '君锋镇异界冒险地图物品收获面板标题示意',
-    why: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再框选该收获面板顶部的固定标题文字，用于确认收获面板已打开。',
-    doLabel: '正确：收获面板顶部固定标题文字',
-    dontLabel: '勿框：下方 12×11 物品格或排图圆盘界面',
+    title: '君锋镇异界冒险地图物品收获面板「奖励」标题参考',
+    why: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再框选顶部“奖励”标题区域，用于确认收获面板已打开。',
+    doLabel: '正确：收获面板顶部“奖励”标题牌',
+    dontLabel: '勿框：下方 -1- 页签、12×11 物品格或排图圆盘',
     supportsAutoLocate: false
   }),
   'template.allflame-receiver-title': Object.freeze({
@@ -70,10 +70,10 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
   'junfeng.grid': Object.freeze({
     id: 'junfeng.grid',
     diagram: 'junfeng-grid',
-    title: '君锋镇异界冒险地图物品收获面板 12×11 网格示意',
+    title: '君锋镇异界冒险地图物品收获面板 12×11 网格参考',
     why: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”，紧贴下方 12×11（132 格）物品收获格子总外框从左上角拖到右下角。',
     doLabel: '正确：紧贴收获面板 12×11 物品格总外框',
-    dontLabel: '勿框：顶部标题栏、按钮区或外围边框',
+    dontLabel: '勿框：顶部“奖励”标题、-1- 页签或底部按钮区',
     supportsAutoLocate: false
   }),
   'stash-tab.currency': Object.freeze({

@@ -66,6 +66,7 @@
         <h3 class="section-title">物品坐标</h3>
       </div>
       <el-card class="section-card">
+        <CalibrationVisualExample guide-key="item.position" compact class="section-guide" />
         <el-form :model="settingsStore.itemPosition" label-width="120px" label-position="left">
           <el-form-item label="待制作装备">
             <div class="item-position-control">
@@ -89,6 +90,7 @@
         <h3 class="section-title">通货坐标</h3>
       </div>
       <el-card class="section-card">
+        <CalibrationVisualExample guide-key="currency.alteration" compact class="section-guide" />
         <el-form :model="settingsStore.currencyPositions" label-width="120px" label-position="left">
           <div class="currency-position-grid">
             <div v-for="(pos, key) in settingsStore.currencyPositions" :key="key" class="currency-position-item">
@@ -193,6 +195,7 @@
 <script setup>
 import { onUnmounted, ref } from 'vue'
 import { QuestionFilled } from '@element-plus/icons-vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import InventoryGridConfigurationField from '@/components/configuration/InventoryGridConfigurationField.vue'
 import { useSettingsStore } from '../settingsStore'
@@ -396,6 +399,10 @@ async function handleFixedTimingChange(key, value) {
 <style scoped lang="less">
 .spaced-field :deep(.el-form-item__content) {
   column-gap: 10px;
+}
+
+.section-guide {
+  margin-bottom: 14px;
 }
 
 .item-position-control {

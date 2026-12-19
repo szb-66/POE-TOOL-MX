@@ -79,7 +79,18 @@
     >
       <div class="grid-review">
         <strong>{{ openTip }}</strong>
-        <p v-if="!candidate">点击下方按钮后，助手会按当前游戏窗口推算仓库格子区域并截取真实画面叠加 12×12 绿线预览，确认对齐后再保存。</p>
+        <div v-if="!candidate" class="grid-review__reference">
+          <div class="grid-review__reference-head">
+            <span>目标区域参考 · {{ kind === 'folder' ? '文件夹内 12×12 仓库页' : '普通 12×12 仓库页' }}</span>
+            <small>中文实机示例；绿框仅贴格子外框，红框为页签禁区</small>
+          </div>
+          <div class="grid-review__reference-frame" :class="{ 'is-folder': kind === 'folder' }">
+            <img :src="referenceVisual.src" :alt="referenceVisual.alt" />
+            <span class="grid-review__reference-dont" :style="referenceVisual.dontBox" aria-hidden="true" />
+            <span class="grid-review__reference-do" :style="referenceVisual.doBox" aria-hidden="true" />
+          </div>
+          <p>点击下方按钮后，助手会按当前游戏窗口推算仓库格子区域并截取真实画面叠加 12×12 绿线预览，确认对齐后再保存。</p>
+        </div>
         <template v-else>
           <div class="grid-review__capture">
             <div class="grid-review__capture-head">
@@ -114,6 +125,23 @@ import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
 import { estimateStashGridRegion } from '../../../shared/poeHudGeometry.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
+import stashGridRootExample from '@/assets/images/title-calibration/stash-grid-root-example.webp'
+import stashGridFolderExample from '@/assets/images/title-calibration/stash-grid-folder-example.webp'
+
+const STASH_GRID_REFERENCE = Object.freeze({
+  root: {
+    src: stashGridRootExample,
+    alt: '普通仓库页（文件夹外）12×12 网格中文实机参考示例',
+    doBox: { left: '2.29%', top: '7.57%', width: '95.43%', height: '89.43%' },
+    dontBox: { left: '1.22%', top: '1.71%', width: '97.56%', height: '5.00%' }
+  },
+  folder: {
+    src: stashGridFolderExample,
+    alt: '文件夹内仓库页 12×12 网格中文实机参考示例',
+    doBox: { left: '2.29%', top: '11.64%', width: '95.43%', height: '85.75%' },
+    dontBox: { left: '1.22%', top: '1.64%', width: '97.56%', height: '9.32%' }
+  }
+})
 
 const props = defineProps({
   label: { type: String, required: true },
@@ -141,6 +169,7 @@ const guideKey = computed(() => {
   return props.kind === 'folder' ? 'stash-grid.folder' : 'stash-grid.root'
 })
 const canAutoLocate = computed(() => props.showAutoLocate && props.kind !== 'junfeng')
+const referenceVisual = computed(() => (props.kind === 'folder' ? STASH_GRID_REFERENCE.folder : STASH_GRID_REFERENCE.root))
 const gridSpec = computed(() => props.kind === 'junfeng' ? { cols: 12, rows: 11 } : { cols: 12, rows: 12 })
 const openTip = computed(() => {
   if (props.kind === 'junfeng') {
@@ -288,6 +317,7 @@ async function captureSavedGridPreview() {
   max-width: 460px;
 }
 .grid-inline-preview__head,
+.grid-review__reference-head,
 .grid-review__capture-head {
   display: flex;
   flex-wrap: wrap;
@@ -325,6 +355,7 @@ async function captureSavedGridPreview() {
   line-height: 1.6;
   p { margin: 0; color: var(--el-text-color-regular); }
 }
+.grid-review__reference,
 .grid-review__capture {
   display: grid;
   gap: 8px;
@@ -332,5 +363,40 @@ async function captureSavedGridPreview() {
   border: 1px solid var(--border-base);
   border-radius: 8px;
   background: var(--el-fill-color-light);
+}
+.grid-review__reference-frame {
+  position: relative;
+  width: 100%;
+  max-width: 280px;
+  margin: 0 auto;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}
+.grid-review__reference-dont {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed #ef4444;
+  border-radius: 3px;
+  background: rgba(239, 68, 68, 0.16);
+}
+.grid-review__reference-do {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #22c55e;
+  border-radius: 3px;
+  background-color: rgba(34, 197, 94, 0.08);
+  background-size: calc(100% / 12) calc(100% / 12);
+  background-image:
+    linear-gradient(to right, rgba(34, 197, 94, 0.78) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 197, 94, 0.78) 1px, transparent 1px);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
 }
 </style>

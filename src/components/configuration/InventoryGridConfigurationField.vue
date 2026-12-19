@@ -86,7 +86,7 @@
         <div v-if="!candidate" class="grid-review__reference">
           <div class="grid-review__reference-head">
             <span>目标区域参考 · 右侧原生 12×5（60 格）</span>
-            <small>国际服实图；国服请避开左侧扩展小包</small>
+            <small>中文实机示例；国服请同时避开左侧扩展小包</small>
           </div>
           <div class="grid-review__reference-frame">
             <img :src="inventoryGridExample" alt="原生 12×5 背包真实参考示例" />
@@ -142,7 +142,7 @@
 import { computed, ref, watch } from 'vue'
 import { electronApi } from '@/api/electron'
 import { estimateNativeInventoryGrid } from '../../../shared/poeHudGeometry.js'
-import { resolveInventoryRegion } from '../../../shared/inventorySettings.js'
+import { resolveInventoryPreviewRegion } from '../../../shared/inventorySettings.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 import inventoryGridExample from '@/assets/images/title-calibration/inventory-grid-example.webp'
 
@@ -255,7 +255,7 @@ async function captureSavedGridPreview() {
   capturingPreview.value = true
   inlinePreviewError.value = ''
   try {
-    const region = resolveInventoryRegion(props.inventory)
+    const region = resolveInventoryPreviewRegion(props.inventory)
     if (!region) throw new Error('当前背包网格坐标无效，请重新框选')
     const shot = await electronApi.window.captureRegionPreview?.({
       region,
@@ -402,7 +402,6 @@ async function captureSavedGridPreview() {
   width: 100%;
   max-width: 340px;
   margin: 0 auto;
-  aspect-ratio: 440 / 373;
   overflow: hidden;
   border-radius: 6px;
   border: 1px solid var(--border-base);
@@ -411,33 +410,32 @@ async function captureSavedGridPreview() {
   img {
     display: block;
     width: 100%;
-    height: 100%;
-    object-fit: cover;
+    height: auto;
   }
 }
 
 .grid-review__reference-dont {
   position: absolute;
-  left: 4%;
-  top: 1.5%;
-  width: 92%;
-  height: 42%;
+  left: 4.00%;
+  top: 1.87%;
+  width: 92.40%;
+  height: 45.50%;
   box-sizing: border-box;
-  border: 1.5px dashed var(--danger-color);
+  border: 1.5px dashed #ef4444;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--danger-color) 14%, transparent);
+  background: rgba(239, 68, 68, 0.16);
 }
 
 .grid-review__reference-do {
   position: absolute;
-  left: 1.82%;
-  top: 47.86%;
-  width: 95.45%;
-  height: 46.88%;
+  left: 2.40%;
+  top: 49.35%;
+  width: 95.28%;
+  height: 46.36%;
   box-sizing: border-box;
-  border: 2px solid var(--success-color);
+  border: 2px solid #22c55e;
   border-radius: 3px;
-  background-color: color-mix(in srgb, var(--success-color) 10%, transparent);
+  background-color: rgba(34, 197, 94, 0.08);
   background-size: calc(100% / 12) calc(100% / 5);
   background-image:
     linear-gradient(to right, rgba(34, 197, 94, 0.78) 1px, transparent 1px),
