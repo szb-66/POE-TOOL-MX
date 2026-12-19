@@ -35,7 +35,7 @@ export function createDefaultCombatAssist() {
         ...DEFAULT_RESOURCE,
         point: { x: 0, y: 0 },
         threshold: 60,
-        keys: []
+        keys: ['1']
       },
       mana: {
         ...DEFAULT_RESOURCE,

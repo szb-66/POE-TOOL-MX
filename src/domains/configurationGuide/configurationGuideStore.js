@@ -40,6 +40,8 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
       : `配置完成并${request.value?.actionLabel || '继续'}`
   })
   const completeSubtitle = computed(() => {
+    const custom = pending?.resolveCompleteSubtitle?.()
+    if (custom) return custom
     if (request.value?.completeSubtitle) return request.value.completeSubtitle
     if (request.value?.closeOnly) return '点击下方“完成”关闭弹窗，回到游戏后再触发操作。'
     return '点击下方按钮重新校验并继续。'
@@ -80,6 +82,9 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
       execute: !closeOnly && typeof options.execute === 'function' ? options.execute : null,
       onComplete: typeof options.onComplete === 'function' ? options.onComplete : null,
       onCancel: typeof options.onCancel === 'function' ? options.onCancel : null,
+      resolveCompleteSubtitle: typeof options.completeSubtitle === 'function'
+        ? () => safeLabel(options.completeSubtitle(), '')
+        : null,
       forcedIssues: forced
     }
     resolvedForcedIds.clear()
@@ -90,7 +95,7 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
       title: safeLabel(options.title, '完成自动化配置'),
       actionLabel: safeLabel(options.actionLabel, '继续'),
       continueLabel: safeLabel(options.continueLabel, ''),
-      completeSubtitle: safeLabel(options.completeSubtitle, ''),
+      completeSubtitle: typeof options.completeSubtitle === 'string' ? safeLabel(options.completeSubtitle, '') : '',
       closeOnly,
       returnToSource: Boolean(options.returnToSource),
       source: safeLabel(options.source, 'main')

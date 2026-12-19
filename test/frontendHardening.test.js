@@ -72,8 +72,8 @@ test('preset.js: 单键 JSON 损坏仅降级该键并保留其余 14 个键，�
   setActivePinia(createPinia())
   const store = usePresetStore()
 
-  // 损坏的 itemPresets 降级为默认，未损坏的 mapPresets 完整保留
-  assert.equal(store.itemPresets.length, 1)
+  // 损坏的 itemPresets 降级为默认预设集（含默认预设与内置社区预设），未损坏的 mapPresets 完整保留
+  assert.equal(store.itemPresets.length, 3)
   assert.equal(store.itemPresets[0].id, 'default')
   assert.equal(store.mapPresets.length, 1)
   assert.equal(store.mapPresets[0].id, 'map_keep')

@@ -28,6 +28,11 @@ import {
   normalizeItemCraftingKind,
   normalizeSpecializedPreset
 } from '../utils/specializedCraftingPreset.js'
+import {
+  createBuiltinItemPresets,
+  createBuiltinMapPresets,
+  mergeMissingBuiltinPresets
+} from '../utils/builtinCommunityPresets.js'
 
 let specializedPresetIdSequence = 0
 
@@ -343,6 +348,29 @@ export const usePresetStore = defineStore('preset', () => {
     }
   }
 
+  function importBuiltinPresets(type) {
+    if (type === 'item') {
+      const merged = mergeMissingBuiltinPresets(itemPresets.value, createBuiltinItemPresets())
+      if (merged.addedCount > 0) {
+        itemPresets.value = merged.presets.map(normalizeItemPreset)
+        savePresets('item')
+      }
+      return merged
+    }
+    if (type === 'map') {
+      const merged = mergeMissingBuiltinPresets(mapPresets.value, createBuiltinMapPresets())
+      if (merged.addedCount > 0) {
+        mapPresets.value = merged.presets.map(preset => ({
+          ...preset,
+          map: cleanMigratedMapConfig(preset?.map || {})
+        }))
+        savePresets('map')
+      }
+      return merged
+    }
+    return { presets: [], added: [], addedCount: 0 }
+  }
+
   const DOMAIN_WRITERS = {
     item: () => {
       safeWriteItem('itemPresets', JSON.stringify(itemPresets.value))
@@ -444,7 +472,7 @@ export const usePresetStore = defineStore('preset', () => {
       itemPresets.value = loaded
       migratedDomains.add('item')
     } else {
-      itemPresets.value = [createDefaultItemPreset()]
+      itemPresets.value = [createDefaultItemPreset(), ...createBuiltinItemPresets()]
     }
 
     if (savedCurrentItemId) {
@@ -512,7 +540,10 @@ export const usePresetStore = defineStore('preset', () => {
         migratedDomains.add('map')
       }
     } else {
-      mapPresets.value = [{ id: 'default', name: '默认预设', map: createDefaultMapConfig() }]
+      mapPresets.value = [
+        { id: 'default', name: '默认预设', map: createDefaultMapConfig() },
+        ...createBuiltinMapPresets()
+      ]
     }
     if (!mapPresets.value.length) {
       mapPresets.value = [{ id: 'default', name: '默认预设', map: createDefaultMapConfig() }]
@@ -637,6 +668,7 @@ export const usePresetStore = defineStore('preset', () => {
     updateCurrentMapPreset,
     updateCurrentChartPreset,
     updateCurrentHeistPreset,
+    importBuiltinPresets,
     savePresets,
     loadPresets
   }

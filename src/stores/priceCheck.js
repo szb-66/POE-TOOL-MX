@@ -308,7 +308,8 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     return collectPriceCheckConfigurationIssues({
       actionId,
       authenticated: authenticated.value,
-      league: league.value
+      league: league.value,
+      shortcut: appSettings.globalShortcuts.priceCheck
     })
   }
 
@@ -325,9 +326,20 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
           moduleId: CONFIGURATION_MODULES.priceCheck,
           actionId: CONFIGURATION_ACTIONS.enable,
           title: '完成查价配置',
-          actionLabel: '启用',
+          continueLabel: '完成',
+          closeOnly: true,
+          completeSubtitle: () => {
+            const shortcut = appSettings.globalShortcuts.priceCheck || '查价快捷键'
+            return `配置已完成，回到游戏将鼠标悬停在物品上按 ${shortcut} 即可查价。`
+          },
           collect: () => collectConfiguration(CONFIGURATION_ACTIONS.enable),
-          execute: () => setEnabled(true, { configurationGuideBypass: true })
+          onComplete: async () => {
+            await setEnabled(true, { configurationGuideBypass: true })
+            const shortcut = appSettings.globalShortcuts.priceCheck || '查价快捷键'
+            if (typeof globalThis.ElMessage?.success === 'function') {
+              globalThis.ElMessage.success(`配置已完成，回到游戏将鼠标悬停在物品上按 ${shortcut} 即可查价`)
+            }
+          }
         })
       }
     }

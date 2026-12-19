@@ -51,6 +51,13 @@ export function registerBagHandlers(python, window, fileWatcher, shared = {}) {
     }
     return result
   })
+  ipcMain.handle('capture-bag-templates-auto', async (_event, types) => {
+    const result = await controller.autoCaptureBagTemplates(window, shared, python, types)
+    if (result?.success) {
+      try { shared?.onboardingTelemetry?.recordMilestone?.('onboarding_completed') } catch { /* ignore telemetry failure */ }
+    }
+    return result
+  })
 }
 
 export async function cleanupBagProcesses() {

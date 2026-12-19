@@ -9,10 +9,12 @@ import {
   featureGroupById
 } from '../src/features/featureCatalog.js'
 import {
+  DEFAULT_COLLAPSED_FEATURE_IDS,
   DEFAULT_PLAYSTYLE_PACK_IDS,
   ONBOARDING_STORAGE_KEY,
   ONBOARDING_STORAGE_VERSION,
   PLAYSTYLE_PACKS,
+  computeDefaultDisabledFeatureIds,
   computeDisabledFeatureIdsForPacks,
   computeEnabledNavigationPreview,
   detectExistingUserProfile,
@@ -104,6 +106,19 @@ test('onboardingModel 状态读写、规范化与损坏数据回退', () => {
   const broken = createMemoryStorage({ [ONBOARDING_STORAGE_KEY]: '{invalid' })
   assert.equal(readOnboardingState(broken).completed, false)
   assert.equal(normalizeOnboardingState({ version: 99, completed: true }).completed, false)
+})
+
+test('onboardingModel 默认开放完整侧边栏，仅将过期赛季（puzzle）收纳在「更多」中', () => {
+  const catalog = availableFeatureCatalog()
+  assert.deepEqual(DEFAULT_COLLAPSED_FEATURE_IDS, ['puzzle'])
+
+  // 国服：仅 puzzle 默认收纳在「更多」中，其余常规功能全部开放展示
+  const cnCapabilities = serverContext('cn').capabilities
+  assert.deepEqual(computeDefaultDisabledFeatureIds(catalog, { capabilities: cnCapabilities }), ['puzzle'])
+
+  // 国际服：puzzle 本身不支持，默认禁用列表应为空，所有支持功能全部开放
+  const intlCapabilities = serverContext('international').capabilities
+  assert.deepEqual(computeDefaultDisabledFeatureIds(catalog, { capabilities: intlCapabilities }), [])
 })
 
 test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过滤', () => {
@@ -246,11 +261,13 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(palette, /\.key-capture, \.sequence-editor/)
   assert.match(palette, /tag === 'INPUT' \|\| tag === 'TEXTAREA'/)
 
-  // 契约 2：新手向导重新打开事件与不可清空急停键
+  // 契约 2：新手向导瘦身为 2 步自检（确认区服 + 急停/窗口/Client.txt）、重新打开事件与不可清空急停键
   assert.match(wizard, /exile-open-onboarding/)
   assert.match(wizard, /<KeyCaptureInput[\s\S]*?:allow-empty="false"/)
   assert.match(wizard, /tab: 'general', section: 'account'/)
   assert.match(wizard, /Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）/)
+  assert.match(wizard, /Client\.txt/)
+  assert.doesNotMatch(wizard, /PLAYSTYLE_PACKS/)
 
   // 契约 4：老用户静默跳过逻辑不触碰侧边栏配置
   assert.match(store, /skippedReason: 'existing-user'/)
@@ -262,9 +279,9 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(sidebar, /exile-open-command-palette/)
   assert.doesNotMatch(sidebar, /\b\w*Filled\b/)
 
-  // 更多功能弹窗支持搜索、tagline 展示与恢复默认玩法包
+  // 更多功能弹窗支持搜索、tagline 展示与恢复默认侧边栏
   assert.match(moreDialog, /feature\.tagline/)
-  assert.match(moreDialog, /一键恢复默认玩法包/)
+  assert.match(moreDialog, /恢复默认侧边栏/)
   assert.match(moreDialog, /searchQuery/)
 
   // App.vue 异步挂载向导与命令面板，并在运行前采样老用户痕迹

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-  <title>流放助手 - 背包网格预览悬浮窗</title>
+  <title>流放助手 - 校准预览悬浮窗</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -30,10 +30,10 @@
       transform: translateX(-50%);
       max-width: calc(100vw - 16px);
       padding: 4px 12px;
-      border: 1px solid rgba(34, 211, 238, 0.78);
+      border: 1px solid rgba(16, 185, 129, 0.85);
       border-radius: 999px;
-      background: rgba(15, 23, 42, 0.88);
-      color: #ecfeff;
+      background: rgba(15, 23, 42, 0.9);
+      color: #ecfdf5;
       font-size: 12px;
       font-weight: 500;
       line-height: 1.4;
@@ -52,19 +52,30 @@
 </head>
 <body>
   <div class="preview-root">
-    <div id="banner" class="preview-banner">原生 12×5 背包网格预览（按 Esc 立即关闭）</div>
+    <div id="banner" class="preview-banner">校准预览（按 Esc 立即关闭）</div>
     <canvas id="gridCanvas" class="preview-canvas"></canvas>
   </div>
   <script>
     (() => {
       const ctxData = window.inventoryGridPreviewContext || {}
+      const mode = ctxData.mode || 'grid'
       const cols = Math.max(1, Number(ctxData.cols) || 12)
       const rows = Math.max(1, Number(ctxData.rows) || 5)
       const durationSec = ((Math.max(1000, Number(ctxData.durationMs) || 2800)) / 1000).toFixed(1).replace(/\.0$/, '')
       const bannerEl = document.getElementById('banner')
       if (bannerEl) {
-        const sizeLabel = ctxData.slotSizeText ? ` · 单格 ${ctxData.slotSizeText}` : ''
-        bannerEl.textContent = `原生 ${cols}×${rows} 背包网格预览${sizeLabel}（约 ${durationSec} 秒后自动关闭 · 按 Esc 关闭）`
+        if (mode === 'points') {
+          const title = ctxData.title || '采样标点预览'
+          bannerEl.textContent = `${title}（约 ${durationSec} 秒后自动关闭 · 按 Esc 关闭）`
+        } else if (mode === 'region') {
+          const title = ctxData.title || '选区范围预览'
+          const sizeLabel = ctxData.slotSizeText ? ` · ${ctxData.slotSizeText}` : ''
+          bannerEl.textContent = `${title}${sizeLabel}（约 ${durationSec} 秒后自动关闭 · 按 Esc 关闭）`
+        } else {
+          const title = ctxData.title || `原生 ${cols}×${rows} 背包网格预览`
+          const sizeLabel = ctxData.slotSizeText ? ` · 单格 ${ctxData.slotSizeText}` : ''
+          bannerEl.textContent = `${title}${sizeLabel}（约 ${durationSec} 秒后自动关闭 · 按 Esc 关闭）`
+        }
       }
 
       const canvas = document.getElementById('gridCanvas')
@@ -78,66 +89,118 @@
       if (!g) return
       g.scale(dpr, dpr)
 
+      if (mode === 'points') {
+        const points = Array.isArray(ctxData.points) ? ctxData.points : []
+        for (const pt of points) {
+          const cx = Number(pt.x) || 0
+          const cy = Number(pt.y) || 0
+          const color = pt.color || '#10b981'
+
+          // 外圈瞄准环 + 十字准星（静态无动画）
+          g.strokeStyle = '#0f172a'
+          g.lineWidth = 4
+          g.beginPath()
+          g.arc(cx, cy, 14, 0, Math.PI * 2)
+          g.stroke()
+
+          g.strokeStyle = color
+          g.lineWidth = 2.5
+          g.beginPath()
+          g.arc(cx, cy, 14, 0, Math.PI * 2)
+          g.moveTo(cx - 22, cy)
+          g.lineTo(cx - 6, cy)
+          g.moveTo(cx + 6, cy)
+          g.lineTo(cx + 22, cy)
+          g.moveTo(cx, cy - 22)
+          g.lineTo(cx, cy - 6)
+          g.moveTo(cx, cy + 6)
+          g.lineTo(cx, cy + 22)
+          g.stroke()
+
+          g.fillStyle = color
+          g.beginPath()
+          g.arc(cx, cy, 3.5, 0, Math.PI * 2)
+          g.fill()
+
+          const text = pt.label ? `${pt.label} (${pt.rawX}, ${pt.rawY})` : `(${pt.rawX}, ${pt.rawY})`
+          g.font = '600 12px "Segoe UI Variable", "Microsoft YaHei UI", sans-serif'
+          const tw = g.measureText(text).width
+          const pillW = tw + 16
+          const pillH = 22
+          const pillX = Math.max(6, Math.min(width - pillW - 6, cx - pillW / 2))
+          const pillY = Math.min(height - pillH - 4, cy + 22)
+          g.fillStyle = 'rgba(15, 23, 42, 0.92)'
+          g.fillRect(pillX, pillY, pillW, pillH)
+          g.strokeStyle = color
+          g.lineWidth = 1.2
+          g.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1)
+          g.fillStyle = '#f8fafc'
+          g.textAlign = 'center'
+          g.textBaseline = 'middle'
+          g.fillText(text, pillX + pillW / 2, pillY + pillH / 2 + 0.5)
+        }
+        return
+      }
+
       const rect = ctxData.gridRect || { x: 14, y: 38, width: Math.max(12, width - 28), height: Math.max(12, height - 52) }
       const x = Number(rect.x) || 0
       const y = Number(rect.y) || 0
       const w = Math.max(1, Number(rect.width) || 1)
       const h = Math.max(1, Number(rect.height) || 1)
 
-      // 半透明底色 + 网格边界
-      g.fillStyle = 'rgba(34, 211, 238, 0.12)'
+      g.fillStyle = 'rgba(16, 185, 129, 0.13)'
       g.fillRect(x, y, w, h)
 
-      // 内部分割线
-      g.strokeStyle = 'rgba(34, 211, 238, 0.78)'
-      g.lineWidth = 1
-      g.beginPath()
-      for (let c = 1; c < cols; c += 1) {
-        const lx = Math.round(x + (w * c) / cols) + 0.5
-        g.moveTo(lx, y)
-        g.lineTo(lx, y + h)
+      if (mode === 'grid' && (cols > 1 || rows > 1)) {
+        g.strokeStyle = 'rgba(16, 185, 129, 0.78)'
+        g.lineWidth = 1
+        g.beginPath()
+        for (let c = 1; c < cols; c += 1) {
+          const lx = Math.round(x + (w * c) / cols) + 0.5
+          g.moveTo(lx, y)
+          g.lineTo(lx, y + h)
+        }
+        for (let r = 1; r < rows; r += 1) {
+          const ly = Math.round(y + (h * r) / rows) + 0.5
+          g.moveTo(x, ly)
+          g.lineTo(x + w, ly)
+        }
+        g.stroke()
       }
-      for (let r = 1; r < rows; r += 1) {
-        const ly = Math.round(y + (h * r) / rows) + 0.5
-        g.moveTo(x, ly)
-        g.lineTo(x + w, ly)
-      }
-      g.stroke()
 
-      // 外边框高亮
-      g.strokeStyle = '#22d3ee'
-      g.lineWidth = 2
+      g.strokeStyle = '#10b981'
+      g.lineWidth = 2.5
       g.strokeRect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2))
 
-      // 60 个格心圆点，首格与末格用高对比标注方便核对起止方向
-      const totalSlots = cols * rows
-      for (let c = 0; c < cols; c += 1) {
-        for (let r = 0; r < rows; r += 1) {
-          const cx = x + ((c + 0.5) * w) / cols
-          const cy = y + ((r + 0.5) * h) / rows
-          const isFirst = c === 0 && r === 0
-          const isLast = c === cols - 1 && r === rows - 1
-
-          if (isFirst || isLast) {
-            const radius = Math.max(8, Math.min(12, Math.min(w / cols, h / rows) * 0.28))
-            g.fillStyle = isFirst ? '#10b981' : '#f59e0b'
-            g.beginPath()
-            g.arc(cx, cy, radius, 0, Math.PI * 2)
-            g.fill()
-            g.strokeStyle = '#0f172a'
-            g.lineWidth = 1.5
-            g.stroke()
-
-            g.fillStyle = '#ffffff'
-            g.font = 'bold 11px "Segoe UI", "Microsoft YaHei UI", sans-serif'
-            g.textAlign = 'center'
-            g.textBaseline = 'middle'
-            g.fillText(isFirst ? '1' : String(totalSlots), cx, cy + 0.5)
-          } else {
-            g.fillStyle = 'rgba(236, 254, 255, 0.92)'
-            g.beginPath()
-            g.arc(cx, cy, 2.5, 0, Math.PI * 2)
-            g.fill()
+      if (mode === 'grid' && (cols > 1 || rows > 1)) {
+        const totalSlots = cols * rows
+        const showInnerDots = totalSlots <= 64
+        for (let c = 0; c < cols; c += 1) {
+          for (let r = 0; r < rows; r += 1) {
+            const cx = x + ((c + 0.5) * w) / cols
+            const cy = y + ((r + 0.5) * h) / rows
+            const isFirst = c === 0 && r === 0
+            const isLast = c === cols - 1 && r === rows - 1
+            if (isFirst || isLast) {
+              const radius = Math.max(8, Math.min(12, Math.min(w / cols, h / rows) * 0.28))
+              g.fillStyle = isFirst ? '#10b981' : '#f59e0b'
+              g.beginPath()
+              g.arc(cx, cy, radius, 0, Math.PI * 2)
+              g.fill()
+              g.strokeStyle = '#0f172a'
+              g.lineWidth = 1.5
+              g.stroke()
+              g.fillStyle = '#ffffff'
+              g.font = 'bold 11px "Segoe UI", "Microsoft YaHei UI", sans-serif'
+              g.textAlign = 'center'
+              g.textBaseline = 'middle'
+              g.fillText(isFirst ? '1' : String(totalSlots), cx, cy + 0.5)
+            } else if (showInnerDots) {
+              g.fillStyle = 'rgba(236, 253, 245, 0.92)'
+              g.beginPath()
+              g.arc(cx, cy, 2.5, 0, Math.PI * 2)
+              g.fill()
+            }
           }
         }
       }

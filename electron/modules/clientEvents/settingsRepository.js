@@ -7,12 +7,22 @@ export function sanitizeClientEventSettings(value = {}) {
 }
 
 export class ClientEventSettingsRepository {
-  constructor(filePath) { this.filePath = path.resolve(filePath); this.value = null }
+  constructor(filePath) { this.filePath = path.resolve(filePath); this.value = null; this.persisted = false }
   async get() {
     if (!this.value) {
-      try { this.value = sanitizeClientEventSettings(JSON.parse(await readFile(this.filePath, 'utf8'))) } catch { this.value = sanitizeClientEventSettings() }
+      try {
+        this.value = sanitizeClientEventSettings(JSON.parse(await readFile(this.filePath, 'utf8')))
+        this.persisted = true
+      } catch {
+        this.value = sanitizeClientEventSettings()
+        this.persisted = false
+      }
     }
     return structuredClone(this.value)
+  }
+  async hasSavedSettings() {
+    await this.get()
+    return this.persisted === true
   }
   async save(patch = {}) {
     this.value = sanitizeClientEventSettings({ ...(await this.get()), ...patch })
@@ -20,6 +30,7 @@ export class ClientEventSettingsRepository {
     const temporary = `${this.filePath}.tmp`
     await writeFile(temporary, JSON.stringify(this.value, null, 2), 'utf8')
     await rename(temporary, this.filePath)
+    this.persisted = true
     return structuredClone(this.value)
   }
 }

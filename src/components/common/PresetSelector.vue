@@ -10,7 +10,13 @@
     @create="handleAddPreset"
     @rename="handleEditPresetName"
     @delete="handleDeletePreset"
-  />
+  >
+    <template v-if="supportsBuiltinImport" #extra>
+      <el-button plain @click="handleImportBuiltinPresets">
+        导入推荐预设
+      </el-button>
+    </template>
+  </PresetBar>
 </template>
 
 <script setup>
@@ -99,6 +105,16 @@ const currentPresetId = computed({
 })
 
 const currentPreset = computed(() => presetAccess.value.current)
+const supportsBuiltinImport = computed(() => ['item', 'map'].includes(props.type))
+
+function handleImportBuiltinPresets() {
+  const result = presetStore.importBuiltinPresets(props.type)
+  if (result.addedCount > 0) {
+    ElMessage.success(`已导入 ${result.addedCount} 套 3.30 推荐预设：${result.added.map(p => p.name).join('、')}`)
+  } else {
+    ElMessage.info('当前已包含全部内置推荐预设')
+  }
+}
 
 function handlePresetChange() {
   // 切换逻辑已通过 computed setter 处理

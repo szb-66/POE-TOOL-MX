@@ -342,7 +342,24 @@ export class ClientEventsService {
       const settings = this.settingsWrites.then(() => generation === this.generation ? this.settings.get() : null)
       this.settingsWrites = settings.catch(() => {})
       const pending = (async () => {
-        const stored = await settings
+        let stored = await settings
+        if (generation !== this.generation) return this.snapshot()
+        if (stored && !stored.enabled && typeof this.settings?.hasSavedSettings === 'function') {
+          const alreadyConfigured = await this.settings.hasSavedSettings().catch(() => true)
+          if (!alreadyConfigured && generation === this.generation) {
+            const detected = await Promise.resolve().then(() => this.detectPath?.()).catch(() => '')
+            if (detected && path.basename(String(detected)).toLowerCase() === 'client.txt') {
+              try {
+                if ((await stat(detected)).isFile() && generation === this.generation) {
+                  const saved = await this.saveSettings({ enabled: true, logPath: detected }, generation)
+                  if (saved) stored = saved
+                }
+              } catch {
+                // 探测路径不可读时保持关闭，不阻塞启动流程
+              }
+            }
+          }
+        }
         if (generation !== this.generation) return this.snapshot()
         await this.startSettings(stored, generation)
         if (generation !== this.generation) return this.snapshot()

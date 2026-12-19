@@ -8,7 +8,13 @@
     @create="addPreset"
     @rename="renamePreset"
     @delete="deletePreset"
-  />
+  >
+    <template #extra>
+      <el-button plain @click="importBuiltinPresets">
+        导入推荐预设
+      </el-button>
+    </template>
+  </PresetBar>
 </template>
 
 <script setup>
@@ -46,5 +52,14 @@ function renamePreset() {
 function deletePreset() {
   ElMessageBox.confirm(`确定删除预设“${current.value.name}”吗？`, '删除正则预设', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
     .then(() => store.remove(props.kind, currentId.value)).catch(() => {})
+}
+
+function importBuiltinPresets() {
+  const result = store.importBuiltinPresets(props.kind)
+  if (result.addedCount > 0) {
+    ElMessage.success(`已导入 ${result.addedCount} 套 3.30 推荐正则预设：${result.added.map(p => p.name).join('、')}`)
+  } else {
+    ElMessage.info('当前已包含全部内置推荐预设')
+  }
 }
 </script>

@@ -12,6 +12,7 @@ import {
 } from '../../shared/mapMechanicRoller.js'
 import { serverStorage } from '../../shared/serverStorage.js'
 import { effectiveGameLanguage } from '../utils/gameLanguageState.js'
+import { mergeMissingBuiltinPresets } from '../utils/builtinCommunityPresets.js'
 
 function loadStoredConfig(language = effectiveGameLanguage.value) {
   try {
@@ -181,6 +182,16 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value.presets = defaults
     config.value.activePresetId = defaults[0].id
     persist()
+  }
+
+  function importBuiltinPresets(language = effectiveGameLanguage.value) {
+    const defaults = createDefaultMechanicRollerPresets(language)
+    const merged = mergeMissingBuiltinPresets(config.value.presets, defaults)
+    if (merged.addedCount > 0) {
+      config.value.presets = merged.presets
+      persist()
+    }
+    return merged
   }
 
   function addTargetGroup(presetId = config.value.activePresetId, name = '') {
@@ -375,6 +386,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     renamePreset,
     deletePreset,
     resetToDefaultPresets,
+    importBuiltinPresets,
     addTargetGroup,
     duplicateTargetGroup,
     removeTargetGroup,

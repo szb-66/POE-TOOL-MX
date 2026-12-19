@@ -1105,7 +1105,7 @@ test('战斗 collector 按当前动作区分坐标、按键与选择项', () => 
   ])
 })
 
-test('商店要求账号赛季仓库页模板与选中页校准，查价不要求快捷键', () => {
+test('商店要求账号赛季仓库页模板与选中页校准，开启查价要求快捷键且捕获不重复阻断', () => {
   const shop = collectShopConfigurationIssues({ authenticated: false, league: '', selectedTabs: [], templates: {} })
   assert.deepEqual(ids(shop), [
     'account.poe-cn', 'account.league', 'template.stash-title',
@@ -1115,7 +1115,9 @@ test('商店要求账号赛季仓库页模板与选中页校准，查价不要�
     authenticated: true, league: 'S1', selectedTabs: [{ id: '1' }], missingCalibrations: ['folder'], templates
   })
   assert.deepEqual(ids(calibrated), ['stash-grid.folder'])
-  assert.equal(collectPriceCheckConfigurationIssues({ authenticated: true, league: 'S1', shortcut: '' }).ok, true)
+  assert.deepEqual(ids(collectPriceCheckConfigurationIssues({ authenticated: true, league: 'S1', shortcut: '' })), ['shortcut.price-check'])
+  assert.equal(collectPriceCheckConfigurationIssues({ authenticated: true, league: 'S1', shortcut: 'Ctrl+D' }).ok, true)
+  assert.equal(collectPriceCheckConfigurationIssues({ actionId: CONFIGURATION_ACTIONS.capture, authenticated: true, league: 'S1', shortcut: '' }).ok, true)
 })
 
 test('拼图只把当前动作需要的区域和页签当作配置问题', () => {

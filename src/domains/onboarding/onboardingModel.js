@@ -3,6 +3,14 @@ import { availableFeatureCatalog } from '../../features/featureCatalog.js'
 export const ONBOARDING_STORAGE_KEY = 'onboarding:v1'
 export const ONBOARDING_STORAGE_VERSION = 1
 
+/**
+ * 全新安装默认仅将过期赛季收纳在侧边栏「更多」中，
+ * 其余当前区服支持的常规功能模块均默认在侧边栏展示。
+ */
+export const DEFAULT_COLLAPSED_FEATURE_IDS = Object.freeze(['puzzle'])
+
+const DEFAULT_COLLAPSED_SET = new Set(DEFAULT_COLLAPSED_FEATURE_IDS)
+
 export const PLAYSTYLE_PACKS = Object.freeze([
   Object.freeze({
     id: 'daily-farming',
@@ -210,6 +218,22 @@ export function collectFeatureIdsForPacks(selectedPackIds = DEFAULT_PLAYSTYLE_PA
     for (const featureId of pack.featureIds) enabled.add(featureId)
   }
   return enabled
+}
+
+/**
+ * 计算全新安装或恢复默认侧边栏时应收纳到「更多」中的功能 ID 列表。
+ * 自动过滤当前区服不支持的功能，避免跨服残留无效禁用项。
+ */
+export function computeDefaultDisabledFeatureIds(
+  catalog = availableFeatureCatalog(),
+  options = {}
+) {
+  const disabled = []
+  for (const feature of catalog) {
+    if (!resolveFeatureSupported(feature, options)) continue
+    if (DEFAULT_COLLAPSED_SET.has(feature.id)) disabled.push(feature.id)
+  }
+  return disabled
 }
 
 /**

@@ -269,6 +269,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickScreenRegion: (options) => ipcRenderer.invoke('screen-picker-region', options),
   previewInventoryGrid: (options) => ipcRenderer.invoke('preview-inventory-grid', options),
   closeInventoryGridPreview: () => ipcRenderer.invoke('close-inventory-grid-preview'),
+  previewCalibration: (options) => ipcRenderer.invoke('window-preview-calibration', options),
+  closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),
+  getGameClientBounds: () => ipcRenderer.invoke('window-get-game-client-bounds'),
   pickPuzzleInventoryRegion: () => ipcRenderer.invoke('puzzle-pick-inventory-region'),
   pickPuzzleAtlasRegion: () => ipcRenderer.invoke('puzzle-pick-atlas-region'),
   pickPuzzleInventoryTabPoint: (page) => ipcRenderer.invoke('puzzle-pick-inventory-tab-point', page),
@@ -329,6 +332,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBagSpeedProfile: () => ipcRenderer.invoke('bag-speed-profile-get'),
   resetBagSpeedProfile: () => ipcRenderer.invoke('bag-speed-profile-reset'),
   captureBagTemplate: (type) => ipcRenderer.invoke('capture-bag-template', type),
+  autoCaptureBagTemplates: (types) => ipcRenderer.invoke('capture-bag-templates-auto', types),
   onBagDetectionMatch: (callback) => {
     const listener = (_event, data) => callback(data)
     ipcRenderer.on('bag-detection-match', listener)

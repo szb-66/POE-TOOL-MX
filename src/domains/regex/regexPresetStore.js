@@ -8,6 +8,12 @@ import {
   migrateLegacyVendorPresets
 } from './vendorConfig.js'
 import { cleanMapRegexPresets, createDefaultMapRegexPreset } from './mapRegexConfig.js'
+import {
+  createBuiltinBeastRegexPresets,
+  createBuiltinMapRegexPresets,
+  createBuiltinVendorRegexPresets,
+  mergeMissingBuiltinPresets
+} from '../../utils/builtinCommunityPresets.js'
 
 export const REGEX_STORAGE_KEYS = Object.freeze({
   vendorPresets: 'vendorRegexPresets',
@@ -64,11 +70,16 @@ export const useRegexPresetStore = defineStore('regexPresets', () => {
         return
       }
       const legacy = localStorage.getItem('shopPresets')
-      vendorPresets.value = legacy ? migrateLegacyVendorPresets(JSON.parse(legacy)) : [createDefaultVendorPreset()]
-      currentVendorPresetId.value = currentFrom(vendorPresets.value, localStorage.getItem('currentShopPresetId'))
-      saveVendor()
+      if (legacy) {
+        vendorPresets.value = migrateLegacyVendorPresets(JSON.parse(legacy))
+        currentVendorPresetId.value = currentFrom(vendorPresets.value, localStorage.getItem('currentShopPresetId'))
+        saveVendor()
+        return
+      }
+      vendorPresets.value = [createDefaultVendorPreset(), ...createBuiltinVendorRegexPresets()]
+      currentVendorPresetId.value = 'default'
     } catch {
-      vendorPresets.value = [createDefaultVendorPreset()]
+      vendorPresets.value = [createDefaultVendorPreset(), ...createBuiltinVendorRegexPresets()]
       currentVendorPresetId.value = 'default'
     }
   }
@@ -76,10 +87,12 @@ export const useRegexPresetStore = defineStore('regexPresets', () => {
   function loadMap() {
     try {
       const saved = localStorage.getItem(REGEX_STORAGE_KEYS.mapPresets)
-      mapRegexPresets.value = saved ? cleanMapRegexPresets(JSON.parse(saved)) : [createDefaultMapRegexPreset()]
+      mapRegexPresets.value = saved
+        ? cleanMapRegexPresets(JSON.parse(saved))
+        : [createDefaultMapRegexPreset(), ...createBuiltinMapRegexPresets()]
       currentMapRegexPresetId.value = currentFrom(mapRegexPresets.value, localStorage.getItem(REGEX_STORAGE_KEYS.mapCurrent))
     } catch {
-      mapRegexPresets.value = [createDefaultMapRegexPreset()]
+      mapRegexPresets.value = [createDefaultMapRegexPreset(), ...createBuiltinMapRegexPresets()]
       currentMapRegexPresetId.value = 'default'
     }
   }
@@ -127,12 +140,29 @@ export const useRegexPresetStore = defineStore('regexPresets', () => {
     save()
   }
 
+  function importBuiltinPresets(kind) {
+    const state = stateFor(kind)
+    const builtins = kind === 'beast'
+      ? createBuiltinBeastRegexPresets()
+      : kind === 'map'
+        ? createBuiltinMapRegexPresets()
+        : createBuiltinVendorRegexPresets()
+    const merged = mergeMissingBuiltinPresets(state.presets.value, builtins)
+    if (merged.addedCount > 0) {
+      state.presets.value = merged.presets
+      save()
+    }
+    return merged
+  }
+
   try {
     const saved = localStorage.getItem(REGEX_STORAGE_KEYS.beastPresets)
-    beastRegexPresets.value = cleanBeastRegexPresets(saved ? JSON.parse(saved) : null)
+    beastRegexPresets.value = saved
+      ? cleanBeastRegexPresets(JSON.parse(saved))
+      : [createDefaultBeastRegexPreset(), ...createBuiltinBeastRegexPresets()]
     currentBeastRegexPresetId.value = currentFrom(beastRegexPresets.value, localStorage.getItem(REGEX_STORAGE_KEYS.beastCurrent))
   } catch {
-    beastRegexPresets.value = [createDefaultBeastRegexPreset()]
+    beastRegexPresets.value = [createDefaultBeastRegexPreset(), ...createBuiltinBeastRegexPresets()]
   }
 
   loadVendor()
@@ -152,6 +182,7 @@ export const useRegexPresetStore = defineStore('regexPresets', () => {
     remove,
     switchTo,
     update,
+    importBuiltinPresets,
     save
   }
 })

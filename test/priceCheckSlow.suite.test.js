@@ -467,6 +467,7 @@ test('查价启用与捕获的配置引导使用当前服务器账号和赛季',
   const { currentServer } = await server.ssrLoadModule('/src/utils/serverContext.js')
   const { usePriceCheckStore } = await server.ssrLoadModule('/src/stores/priceCheck.js')
   const { usePoeAccountStore } = await server.ssrLoadModule('/src/stores/poeAccount.js')
+  const { useSettingsStore } = await server.ssrLoadModule('/src/domains/settings/settingsStore.js')
   const { useFeatureModulesStore } = await server.ssrLoadModule('/src/stores/featureModules.js')
   const { useConfigurationGuideStore } = await server.ssrLoadModule('/src/domains/configurationGuide/configurationGuideStore.js')
   const { configurationIssueFromFailure } = await server.ssrLoadModule('/src/domains/configurationGuide/configurationFailures.js')
@@ -478,6 +479,7 @@ test('查价启用与捕获的配置引导使用当前服务器账号和赛季',
     useFeatureModulesStore().enable('price-check')
     const priceCheck = usePriceCheckStore()
     const account = usePoeAccountStore()
+    const appSettings = useSettingsStore()
     const guide = useConfigurationGuideStore()
     const label = currentServer.label
 
@@ -492,13 +494,17 @@ test('查价启用与捕获的配置引导使用当前服务器账号和赛季',
     assert.equal(priceCheck.settings.enabled, false)
     assert.deepEqual(guide.issues.map(issue => [issue.title, issue.message]), [
       [`${label}账号`, `请先登录${label}官网账号`],
-      [`${label}赛季`, `请先选择当前游玩的${label}赛季`]
+      [`${label}赛季`, `请先选择当前游玩的${label}赛季`],
+      ['查价快捷键', '还未设置查价快捷键，请先录入一个游戏内顺手的快捷键（例如 Ctrl+D）']
     ])
-    assert.deepEqual(guide.issues.map(issue => issue.editorId), ['account.poe-cn', 'account.league'])
+    assert.deepEqual(guide.issues.map(issue => issue.editorId), ['account.poe-cn', 'account.league', 'shortcut.price-check'])
     account.status = { authenticated: true, accountName: 'test-account' }
     guide.refresh()
-    assert.deepEqual(guide.issues.map(issue => issue.title), [`${label}赛季`])
+    assert.deepEqual(guide.issues.map(issue => issue.title), [`${label}赛季`, '查价快捷键'])
     account.settings.league = 'test-league'
+    guide.refresh()
+    assert.deepEqual(guide.issues.map(issue => issue.title), ['查价快捷键'])
+    appSettings.globalShortcuts.priceCheck = 'Ctrl+D'
     guide.refresh()
     assert.equal(guide.remainingCount, 0)
     guide.clear()

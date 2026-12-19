@@ -11,8 +11,8 @@
       >
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
-      <el-button size="small" :loading="restoringDefault" @click="restoreDefaultPlaystyle">
-        一键恢复默认玩法包
+      <el-button size="small" :loading="restoringDefault" @click="restoreDefaultSidebar">
+        恢复默认侧边栏
       </el-button>
     </div>
 
@@ -80,8 +80,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Box, Coin, Connection, DataAnalysis, DataLine, DocumentChecked, FirstAidKit, Guide, MapLocation, Minus, Notebook, Operation, Plus, PriceTag, Search, SetUp, ShoppingBag, SuitcaseLine } from '@element-plus/icons-vue'
 import { useFeatureModulesStore } from '@/stores/featureModules'
 import { disableFeatureModule, enableFeatureModule, isFeatureRuntimeBusy } from '@/features/featureRuntime.js'
-import { DEFAULT_PLAYSTYLE_PACK_IDS, computeDisabledFeatureIdsForPacks } from '@/domains/onboarding/onboardingModel.js'
-import { applyPlaystylePacks } from '@/domains/onboarding/onboardingStore.js'
+import { computeDefaultDisabledFeatureIds } from '@/domains/onboarding/onboardingModel.js'
+import { applyDefaultFeatureLayout } from '@/domains/onboarding/onboardingStore.js'
 
 const props = defineProps({ modelValue: { type: Boolean, default: false } })
 const emit = defineEmits(['update:modelValue'])
@@ -150,9 +150,9 @@ async function addFeature(feature) {
   } finally { pendingId.value = '' }
 }
 
-async function restoreDefaultPlaystyle() {
+async function restoreDefaultSidebar() {
   if (restoringDefault.value || pendingId.value) return
-  const targetDisabled = computeDisabledFeatureIdsForPacks(DEFAULT_PLAYSTYLE_PACK_IDS, featureStore.catalog, {
+  const targetDisabled = computeDefaultDisabledFeatureIds(featureStore.catalog, {
     isSupported: id => featureStore.isSupported(id)
   })
   const busyFeatures = []
@@ -164,9 +164,9 @@ async function restoreDefaultPlaystyle() {
   }
   try {
     const message = busyFeatures.length
-      ? `将恢复为「日常刷图推荐」默认侧边栏组合，并安全停止正在运行的：${busyFeatures.join('、')}。是否继续？`
-      : '将侧边栏恢复为「日常刷图推荐」默认核心功能组合（其余功能可随时重新添加），是否继续？'
-    await ElMessageBox.confirm(message, '恢复默认玩法包', {
+      ? `将展示当前区服全部常规功能（仅收纳「过期赛季」），并安全停止正在运行的：${busyFeatures.join('、')}。是否继续？`
+      : '将侧边栏恢复为默认完整布局（展示全部常规功能，仅将「过期赛季」收纳在「更多」），是否继续？'
+    await ElMessageBox.confirm(message, '恢复默认侧边栏', {
       type: busyFeatures.length ? 'warning' : 'info',
       confirmButtonText: '恢复默认',
       cancelButtonText: '取消'
@@ -177,11 +177,11 @@ async function restoreDefaultPlaystyle() {
 
   restoringDefault.value = true
   try {
-    const result = await applyPlaystylePacks(DEFAULT_PLAYSTYLE_PACK_IDS, { featureStore, router })
+    const result = await applyDefaultFeatureLayout({ featureStore, router })
     if (result.warnings.length) {
       ElMessage.warning(result.warnings.join('；'))
     } else {
-      ElMessage.success('已恢复为「日常刷图推荐」默认功能组合')
+      ElMessage.success('已恢复默认完整侧边栏布局')
     }
   } finally {
     restoringDefault.value = false

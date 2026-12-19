@@ -48,7 +48,14 @@ export function registerIpcHandlers(dependencies) {
     applicationUpdate, feedback, featureUsage, onboardingTelemetry, failureEvidence, windowActivation, windowClose, loadingFeedback, mechanicFeedbackOverlay, clientEvents, mapTracker, mapTrackerOverlay, getMainWindow
   } = dependencies
 
-  registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics })
+  registerWindowHandlers(window, {
+    windowActivation,
+    windowClose,
+    exitDiagnostics,
+    python,
+    gameWindowTitles,
+    server: dependencies.server
+  })
   if (loadingFeedback) registerLoadingFeedbackHandlers(loadingFeedback, getMainWindow)
   registerPythonHandlers(python, window, fileWatcher, {
     server: dependencies.server,
@@ -66,7 +73,18 @@ export function registerIpcHandlers(dependencies) {
       if (key === 'priceCheck') priceCheck?.beginHotkeyCapture?.()
     }
   })
-  registerBagHandlers(python, window, fileWatcher, { interfaceDetection, automationLock, loadingFeedback, mapTracker, localizationRuntime: dependencies.localizationRuntime, templateDir: dependencies.templateDir, featureUsage, onboardingTelemetry })
+  registerBagHandlers(python, window, fileWatcher, {
+    interfaceDetection,
+    automationLock,
+    loadingFeedback,
+    mapTracker,
+    localizationRuntime: dependencies.localizationRuntime,
+    templateDir: dependencies.templateDir,
+    featureUsage,
+    onboardingTelemetry,
+    gameWindowTitles,
+    server: dependencies.server
+  })
   registerCombatHandlers(python, window, fileWatcher, {
     clientEvents,
     automationLock,

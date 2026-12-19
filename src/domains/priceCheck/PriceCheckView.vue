@@ -25,10 +25,73 @@
         </div>
       </template>
       <el-row class="status-grid app-grid" :gutter="16">
-        <el-col :xs="24" :sm="12" :md="6"><div><span>账号</span><strong>{{ authText }}</strong></div></el-col>
-        <el-col :xs="24" :sm="12" :md="6"><div><span>全局赛季</span><strong>{{ leagueText }}</strong></div></el-col>
-        <el-col :xs="24" :sm="12" :md="6"><div><span>快捷键</span><strong>{{ priceCheckShortcutText }}</strong></div></el-col>
-        <el-col :xs="24" :sm="12" :md="6"><div><span>交易目录</span><strong>{{ catalogText }}</strong></div></el-col>
+        <el-col :xs="24" :sm="12" :md="6">
+          <div class="status-cell">
+            <span class="status-label">账号</span>
+            <div class="status-inline">
+              <strong>{{ authText }}</strong>
+              <el-button
+                v-if="!account.status.authenticated"
+                size="small"
+                type="primary"
+                plain
+                @click="openAccountLoginGuide"
+              >
+                登录账号
+              </el-button>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="24" :sm="12" :md="6">
+          <div class="status-cell">
+            <span class="status-label">全局赛季</span>
+            <el-select
+              v-if="account.leagues.length > 0"
+              class="status-league-select"
+              size="small"
+              :model-value="account.settings.league"
+              :loading="account.loadingLeagues"
+              placeholder="选择赛季"
+              @change="handleLeagueChange"
+            >
+              <el-option
+                v-for="item in account.leagues"
+                :key="item.id"
+                :label="item.name || item.id"
+                :value="item.id"
+              />
+            </el-select>
+            <div v-else class="status-inline">
+              <strong>{{ leagueText }}</strong>
+              <el-button
+                v-if="account.status.authenticated"
+                size="small"
+                plain
+                :loading="account.loadingLeagues"
+                @click="refreshLeagues"
+              >
+                加载赛季
+              </el-button>
+            </div>
+          </div>
+        </el-col>
+        <el-col :xs="24" :sm="12" :md="6">
+          <div class="status-cell">
+            <span class="status-label">查价快捷键</span>
+            <KeyCaptureInput
+              class="status-shortcut-input"
+              :model-value="appSettings.globalShortcuts.priceCheck"
+              placeholder="点击录入快捷键"
+              @change="savePriceCheckShortcut"
+            />
+          </div>
+        </el-col>
+        <el-col :xs="24" :sm="12" :md="6">
+          <div class="status-cell">
+            <span class="status-label">交易目录</span>
+            <strong>{{ catalogText }}</strong>
+          </div>
+        </el-col>
       </el-row>
       <div class="analysis-rules-strip">
         <AnalysisRulesStatusCard compact />
@@ -47,9 +110,6 @@
         :loading="store.loading"
         @click="retryCatalog"
       >重试官方目录</el-button>
-      <el-button class="settings-link" type="primary" plain @click="$router.push(settingsRoute('general'))">
-        前往账号与快捷键设置
-      </el-button>
       <div v-if="store.error" class="price-check-error configuration-correction-alert">
         <el-alert :title="store.error" type="error" :closable="false" show-icon />
         <el-button v-if="priceCorrectionIssue" type="warning" plain @click="openPriceCorrection">
@@ -159,9 +219,9 @@
         <el-col :xs="24" :md="8"><el-card>
       <template #header><strong>使用说明与诊断</strong></template>
       <ol class="instructions">
-        <li>在设置页登录{{ currentServer.label }}账号并选择全局赛季。</li>
-        <li v-if="appSettings.globalShortcuts.priceCheck">开启查价器后，将鼠标悬停在游戏物品上，按 {{ priceCheckShortcutText }}。</li>
-        <li v-else>当前未设置查价快捷键；可保持查价器启用，并前往设置页录入快捷键后使用。</li>
+        <li>在上方运行状态卡片直接登录{{ currentServer.label }}账号、选择全局赛季并录入查价快捷键。</li>
+        <li v-if="appSettings.globalShortcuts.priceCheck">开启查价器后，将鼠标悬停在游戏物品上，按 {{ priceCheckShortcutText }} 即可查价。</li>
+        <li v-else>点击上方快捷键输入框录制顺手的查价快捷键（如 Ctrl+D），开启查价器后悬停物品按键即可使用。</li>
         <li>助手发送 Ctrl+C 读取物品详细文本；“立即查价”关闭时，请在浮窗确认条件后点击“搜索”。</li>
       </ol>
       <p class="muted">查价报错会记录在“运行状态”卡片的“错误记录”入口中，可一键复制报错信息和物品完整文本。</p>
@@ -184,6 +244,7 @@ import ManualPriceCheckPanel from './ManualPriceCheckPanel.vue'
 import PriceCheckErrorLogDialog from './PriceCheckErrorLogDialog.vue'
 import PriceCheckHabitsCard from './PriceCheckHabitsCard.vue'
 import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard.vue'
+import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -194,7 +255,8 @@ import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpConten
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { usePoeAccountStore } from '@/stores/poeAccount'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
-import { settingsRoute } from '@/router/settingsNavigation'
+import { commitGlobalShortcut } from '@/utils/scriptService'
+import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { collectPriceCheckConfigurationIssues, CONFIGURATION_ACTIONS, CONFIGURATION_MODULES } from '@/domains/configurationGuide/configurationIssues.js'
 import { configurationIssueFromFailure } from '@/domains/configurationGuide/configurationFailures.js'
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
@@ -326,10 +388,56 @@ async function retryCatalog() {
   }
 }
 
+function openAccountLoginGuide() {
+  runWithConfigurationGuide({
+    moduleId: CONFIGURATION_MODULES.priceCheck,
+    actionId: CONFIGURATION_ACTIONS.capture,
+    title: `登录${currentServer.label}官网账号`,
+    continueLabel: '完成',
+    closeOnly: true,
+    completeSubtitle: '账号与赛季已就绪，点击“完成”关闭弹窗即可返回查价页。',
+    collect: () => collectPriceCheckConfigurationIssues({
+      actionId: CONFIGURATION_ACTIONS.capture,
+      authenticated: account.status.authenticated,
+      league: account.settings.league
+    })
+  })
+}
+
+async function handleLeagueChange(leagueId) {
+  try {
+    await account.setLeague(leagueId)
+    ElMessage.success(`全局赛季已切换为 ${leagueText.value}`)
+  } catch (error) {
+    ElMessage.error(error?.message || '切换赛季失败')
+  }
+}
+
+async function refreshLeagues() {
+  try {
+    await account.refreshLeagues()
+  } catch (error) {
+    ElMessage.error(error?.message || '加载赛季列表失败')
+  }
+}
+
+async function savePriceCheckShortcut(value) {
+  try {
+    const saved = await commitGlobalShortcut('priceCheck', value)
+    await store.syncRuntime({ shortcut: saved || '' }).catch(() => {})
+    ElMessage.success(saved ? `查价快捷键已设置为 ${saved}` : '查价快捷键已清空')
+  } catch (error) {
+    ElMessage.error(error?.message || '更新查价快捷键失败')
+  }
+}
+
 onMounted(() => {
   store.refreshStatus().catch(() => {})
   store.refreshErrorLog().catch(() => {})
   store.refreshHabits().catch(() => {})
+  if (account.status.authenticated && account.leagues.length === 0) {
+    account.refreshLeagues().catch(() => {})
+  }
 })
 </script>
 
@@ -341,14 +449,17 @@ onMounted(() => {
 .manual-query-panel { margin-top: 16px; }
 .card-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .muted { color: var(--el-text-color-secondary); }
-.status-grid div { display: flex; flex-direction: column; gap: 5px; }
-.status-grid span { color: var(--el-text-color-secondary); font-size: 13px; }
+.status-grid .status-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.status-grid .status-label { color: var(--el-text-color-secondary); font-size: 13px; }
+.status-grid .status-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; }
+.status-league-select { width: 100%; max-width: 200px; }
+.status-shortcut-input { max-width: 200px; }
 .analysis-rules-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter, var(--border-base)); }
 .catalog-warning, .settings-link { margin-top: 16px; }
 .price-check-error { margin-top: 16px; }
 .configuration-correction-alert { display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
-.el-select { width: 280px; }
+.price-check-content .el-form .el-select { width: 280px; }
 .inline-hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
 .dc-rate-field { display: flex; flex-direction: column; gap: 8px; width: 100%; }
 .dc-rate-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }

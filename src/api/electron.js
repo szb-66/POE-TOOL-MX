@@ -683,6 +683,9 @@ const mockApi = {
     pickScreenRegion: () => Promise.resolve({ canceled: true }),
     previewInventoryGrid: () => Promise.resolve({ success: false, error: '当前环境不支持网格预览' }),
     closeInventoryGridPreview: () => Promise.resolve({ success: true }),
+    previewCalibration: () => Promise.resolve({ success: false, error: '当前环境不支持校准预览' }),
+    closeCalibrationPreview: () => Promise.resolve({ success: true }),
+    getGameClientBounds: () => Promise.resolve({ success: false, code: 'ELECTRON_REQUIRED', error: '请先启动《流放之路 1》并置于桌面可见状态' }),
     moveOverlay: () => { },
   },
   puzzle: {
@@ -737,6 +740,7 @@ const mockApi = {
     getSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
     resetSpeedProfile: () => Promise.resolve({ success: true, environmentKey: 'default', profile: null }),
     captureTemplate: () => Promise.reject(new Error('非 Electron 环境')),
+    autoCaptureTemplates: () => Promise.resolve({ success: false, error: '仅桌面客户端支持一键截取标题模板' }),
     getOverlayState: () => Promise.resolve(null),
     onOverlayState: () => () => {},
     moveOverlay: () => {},
@@ -1146,6 +1150,9 @@ export const electronApi = isElectron ? {
     pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(options),
     previewInventoryGrid: (options) => window.electronAPI.previewInventoryGrid?.(options),
     closeInventoryGridPreview: () => window.electronAPI.closeInventoryGridPreview?.(),
+    previewCalibration: (options) => window.electronAPI.previewCalibration?.(craftingIpcPayload(options)),
+    closeCalibrationPreview: () => window.electronAPI.closeCalibrationPreview?.(),
+    getGameClientBounds: () => window.electronAPI.getGameClientBounds?.(),
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag))
   },
   puzzle: {
@@ -1202,6 +1209,7 @@ export const electronApi = isElectron ? {
     getSpeedProfile: () => window.electronAPI.getBagSpeedProfile?.(),
     resetSpeedProfile: () => window.electronAPI.resetBagSpeedProfile?.(),
     captureTemplate: (type) => window.electronAPI.captureBagTemplate?.(type),
+    autoCaptureTemplates: (types) => window.electronAPI.autoCaptureBagTemplates?.(craftingIpcPayload(types)),
     getOverlayState: () => window.electronAPI.getBagStashOverlayState?.(),
     onOverlayState: (callback) => window.electronAPI.onBagStashOverlayState?.(callback) || (() => {}),
     moveOverlay: (drag) => window.electronAPI.moveBagStashOverlay?.(craftingIpcPayload(drag)),

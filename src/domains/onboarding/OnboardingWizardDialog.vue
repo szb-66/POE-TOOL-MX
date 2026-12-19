@@ -11,7 +11,7 @@
     <template #header>
       <div class="wizard-header">
         <div class="wizard-title-group">
-          <span class="wizard-kicker">新手快速上手</span>
+          <span class="wizard-kicker">首次启动自检</span>
           <h2 class="wizard-title">{{ currentStepMeta.title }}</h2>
           <p class="wizard-subtitle">{{ currentStepMeta.subtitle }}</p>
         </div>
@@ -71,52 +71,8 @@
         </div>
       </section>
 
-      <!-- 步骤 2：挑选常用玩法包 -->
-      <section v-else-if="onboardingStore.step === 1" class="wizard-panel" aria-label="挑选常用玩法">
-        <div class="pack-list">
-          <button
-            v-for="pack in playstylePackCards"
-            :key="pack.id"
-            type="button"
-            class="pack-card"
-            :class="{ 'is-selected': draftPackIds.includes(pack.id) }"
-            :aria-pressed="draftPackIds.includes(pack.id)"
-            @click="togglePack(pack.id)"
-          >
-            <div class="pack-card-head">
-              <div class="pack-title-row">
-                <span class="pack-check" :class="{ 'is-checked': draftPackIds.includes(pack.id) }">
-                  <el-icon v-if="draftPackIds.includes(pack.id)"><Check /></el-icon>
-                </span>
-                <span class="pack-title">{{ pack.title }}</span>
-                <span class="pack-badge">{{ pack.badge }}</span>
-              </div>
-              <span class="pack-count">{{ pack.visibleFeatures.length }} 项</span>
-            </div>
-            <p class="pack-desc">{{ pack.description }}</p>
-            <div class="pack-chips">
-              <span v-for="feature in pack.visibleFeatures" :key="feature.id" class="pack-chip">
-                {{ feature.label }}
-              </span>
-            </div>
-          </button>
-        </div>
-
-        <div class="pack-preview-bar">
-          <div class="preview-summary">
-            侧边栏将展示 <strong>{{ previewNavigationFeatures.length }}</strong> 个核心功能，其余随时可在「更多」中启用
-          </div>
-          <div v-if="previewNavigationFeatures.length" class="preview-names">
-            {{ previewNavigationFeatures.map(item => item.label).join(' · ') }}
-          </div>
-          <div v-else class="preview-names is-muted">
-            未勾选玩法包时仅保留首页与设置，稍后可在侧边栏「更多」中按需添加。
-          </div>
-        </div>
-      </section>
-
-      <!-- 步骤 3：安全急停与游戏画面自检 -->
-      <section v-else class="wizard-panel" aria-label="确认安全急停与游戏画面">
+      <!-- 步骤 2：运行环境自检 -->
+      <section v-else class="wizard-panel" aria-label="运行环境自检">
         <div class="safety-card">
           <div class="safety-card-content">
             <div class="safety-card-title">全局紧急停止快捷键</div>
@@ -137,7 +93,7 @@
           <div class="safety-card-content">
             <div class="safety-card-title-row">
               <span class="status-dot" :class="`is-${gameWindowCheck.tone}`" />
-              <span class="safety-card-title">游戏窗口与显示模式检测</span>
+              <span class="safety-card-title">《流放之路 1》窗口与显示模式检测</span>
             </div>
             <p class="safety-card-desc">{{ gameWindowCheck.message }}</p>
             <p v-if="gameWindowCheck.subtext" class="safety-card-subtext">{{ gameWindowCheck.subtext }}</p>
@@ -145,6 +101,27 @@
           <div class="safety-card-control">
             <el-button size="small" :loading="checkingWindow" @click="refreshGameWindowCheck">
               重新检测
+            </el-button>
+          </div>
+        </div>
+
+        <div class="safety-card" :class="`is-${clientLogCheck.tone}`">
+          <div class="safety-card-content">
+            <div class="safety-card-title-row">
+              <span class="status-dot" :class="`is-${clientLogCheck.tone}`" />
+              <span class="safety-card-title">Client.txt 游戏日志监听</span>
+            </div>
+            <p class="safety-card-desc">{{ clientLogCheck.message }}</p>
+            <p v-if="clientLogCheck.subtext" class="safety-card-subtext safety-card-path" :title="clientLogCheck.subtext">
+              {{ clientLogCheck.subtext }}
+            </p>
+          </div>
+          <div class="safety-card-control safety-card-control--group">
+            <el-button size="small" :loading="checkingClientLog" :disabled="!desktop" @click="refreshClientLogCheck({ autoEnable: true })">
+              自动探测
+            </el-button>
+            <el-button size="small" plain :disabled="!desktop || checkingClientLog" @click="handleSelectClientLog">
+              手动选择
             </el-button>
           </div>
         </div>
@@ -157,14 +134,14 @@
           <el-button v-if="onboardingStore.step > 0" :disabled="submitting" @click="onboardingStore.step -= 1">
             上一步
           </el-button>
-          <span v-else class="footer-hint">后续随时可在「设置 → 通用」或 Ctrl+K 中重新打开</span>
+          <span v-else class="footer-hint">全部常规功能已默认开放，后续随时可在「设置 → 通用」重新打开</span>
         </div>
 
         <div class="wizard-footer-right">
-          <template v-if="onboardingStore.step < 2">
+          <template v-if="onboardingStore.step < 1">
             <el-button
               type="primary"
-              :disabled="onboardingStore.step === 0 && needsServerSwitch"
+              :disabled="needsServerSwitch"
               @click="goNextStep"
             >
               下一步
@@ -188,25 +165,28 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check } from '@element-plus/icons-vue'
 import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
+import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useServerMismatchStore } from '@/stores/serverMismatch'
-import { useFeatureModulesStore } from '@/stores/featureModules'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import { describeGameDisplayMode } from '../../../shared/gameDisplayMode.js'
-import {
-  DEFAULT_PLAYSTYLE_PACK_IDS,
-  PLAYSTYLE_PACKS,
-  computeEnabledNavigationPreview
-} from './onboardingModel.js'
 import { useOnboardingStore } from './onboardingStore.js'
 
 const STEPS = Object.freeze([
-  { key: 'server', shortLabel: '确认区服', title: '确认你的游戏区服', subtitle: '不同区服拥有独立的市集、账号与适配能力，请先确认你正在游玩的区服。' },
-  { key: 'packs', shortLabel: '挑选玩法', title: '挑选你常用的玩法', subtitle: '按日常习惯精简侧边栏，避免功能过载；未勾选的模块随时可在「更多」中开启。' },
-  { key: 'safety', shortLabel: '安全确认', title: '确认急停键与游戏画面', subtitle: '牢记急停快捷键并确保游戏处于无边框/窗口模式，即可安心开刷。' }
+  {
+    key: 'server',
+    shortLabel: '确认区服',
+    title: '确认你的游戏区服',
+    subtitle: '不同区服拥有独立的市集、账号与适配能力；全部常规功能均默认开放，无需逐个挑选。'
+  },
+  {
+    key: 'environment',
+    shortLabel: '运行环境自检',
+    title: '运行环境自检',
+    subtitle: '确认急停热键、游戏窗口模式与 Client.txt 日志自动挂接，进入页面后按需使用即可。'
+  }
 ])
 
 const SERVER_OPTIONS = Object.freeze([
@@ -214,13 +194,13 @@ const SERVER_OPTIONS = Object.freeze([
     id: 'cn',
     title: '国服',
     description: '腾讯 WeGame / 国服简体中文客户端',
-    highlights: ['完整支持查价、做装、洗图、极速存仓与混沌配方', '开箱即用简体中文词缀与预设库']
+    highlights: ['完整支持查价、做装、洗图、极速存仓、刷图计时与混沌配方', '内置 3.30 简体中文词库与主流社区通用预设']
   },
   {
     id: 'international',
     title: '国际服',
-    description: '官方 / Steam 国际服客户端',
-    highlights: ['Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）', '支持国际服仓库资产 poe.ninja 实时估价']
+    description: 'Steam / 官网独立客户端',
+    highlights: ['Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）', '支持国际服仓库资产 poe.ninja 实时估价与跨语言词缀预设']
   }
 ])
 
@@ -228,13 +208,13 @@ const router = useRouter()
 const onboardingStore = useOnboardingStore()
 const settingsStore = useSettingsStore()
 const serverMismatchStore = useServerMismatchStore()
-const featureStore = useFeatureModulesStore()
 
 const desktop = Boolean(window.electronAPI)
 const selectedServerId = ref(currentServer.id)
 const switchingServer = ref(false)
-const draftPackIds = ref([...onboardingStore.selectedPackIds])
 const checkingWindow = ref(false)
+const checkingClientLog = ref(false)
+const clientLogStatus = ref(null)
 const submitting = ref(false)
 
 const currentStepMeta = computed(() => STEPS[onboardingStore.step] || STEPS[0])
@@ -242,27 +222,9 @@ const needsServerSwitch = computed(() => selectedServerId.value !== currentServe
 const selectedServerLabel = computed(() => selectedServerId.value === 'international' ? '国际服' : '国服')
 const emergencyStopShortcut = computed(() => settingsStore.globalShortcuts?.end || 'Alt+3')
 
-const playstylePackCards = computed(() => {
-  return PLAYSTYLE_PACKS.map(pack => {
-    const visibleFeatures = pack.featureIds
-      .map(id => featureStore.catalog.find(item => item.id === id))
-      .filter(item => item && featureStore.isSupported(item.id))
-    return {
-      ...pack,
-      visibleFeatures
-    }
-  })
-})
-
-const previewNavigationFeatures = computed(() => computeEnabledNavigationPreview(
-  draftPackIds.value,
-  featureStore.catalog,
-  { isSupported: id => featureStore.isSupported(id) }
-))
-
 const gameWindowCheck = computed(() => {
   if (checkingWindow.value || settingsStore.dpiDetectionStatus === 'detecting') {
-    return { tone: 'idle', message: '正在检测游戏窗口与显示模式…', subtext: '' }
+    return { tone: 'idle', message: '正在检测《流放之路 1》窗口与显示模式…', subtext: '' }
   }
   if (serverMismatchStore.mismatch) {
     return {
@@ -306,37 +268,76 @@ const gameWindowCheck = computed(() => {
   }
   return {
     tone: 'idle',
-    message: '暂未检测到运行中的《流放之路 1》客户端（可先完成向导，启动游戏后自动连接）',
+    message: '暂未检测到运行中的《流放之路 1》客户端（可先完成自检，启动游戏后自动连接）',
     subtext: '建议在游戏图像设置中使用「窗口全屏（无边框）」或「窗口模式」，避免游戏内浮窗被遮挡。'
+  }
+})
+
+const clientLogCheck = computed(() => {
+  if (!desktop) {
+    return {
+      tone: 'idle',
+      message: '桌面版启动后会自动探测游戏目录下的 Client.txt 并开启监听',
+      subtext: '用于「刷图记录」与「喝药安全区自动暂停」。'
+    }
+  }
+  if (checkingClientLog.value) {
+    return { tone: 'idle', message: '正在探测 Client.txt 游戏日志并同步监听状态…', subtext: '' }
+  }
+  const st = clientLogStatus.value
+  if (st?.enabled && ['started', 'resyncing'].includes(st.state)) {
+    return {
+      tone: 'success',
+      message: '已就绪 · 刷图记录与喝药安全区自动暂停开箱可用',
+      subtext: st.logPath || ''
+    }
+  }
+  if (st?.enabled && st.state === 'waiting') {
+    return {
+      tone: 'idle',
+      message: '已开启自动监听，启动《流放之路 1》后将自动连接 Client.txt',
+      subtext: st.logPath || '也可点击右侧「手动选择」直接定位游戏 logs\\Client.txt。'
+    }
+  }
+  if (st?.error) {
+    return {
+      tone: 'warning',
+      message: `日志监听暂未就绪：${st.error}`,
+      subtext: '启动游戏后点击「自动探测」，或手动选择游戏目录 logs\\Client.txt。'
+    }
+  }
+  return {
+    tone: 'idle',
+    message: '暂未探测到运行中的游戏日志（启动游戏后自动挂接，也可手动选择）',
+    subtext: '开启后「刷图记录」与「进入安全区自动暂停喝药」将自动生效。'
   }
 })
 
 watch(() => onboardingStore.visible, (open) => {
   if (!open) return
   selectedServerId.value = currentServer.id
-  draftPackIds.value = onboardingStore.selectedPackIds.length
-    ? [...onboardingStore.selectedPackIds]
-    : [...DEFAULT_PLAYSTYLE_PACK_IDS]
+  if (onboardingStore.step === 1 && desktop) {
+    void runEnvironmentChecks()
+  }
 })
 
 watch(() => onboardingStore.step, (nextStep) => {
-  if (nextStep === 2 && onboardingStore.visible && desktop) {
-    void refreshGameWindowCheck()
+  if (nextStep === 1 && onboardingStore.visible && desktop) {
+    void runEnvironmentChecks()
   }
 })
 
-function togglePack(packId) {
-  if (draftPackIds.value.includes(packId)) {
-    draftPackIds.value = draftPackIds.value.filter(id => id !== packId)
-  } else {
-    draftPackIds.value = [...draftPackIds.value, packId]
+function goNextStep() {
+  if (onboardingStore.step < 1) {
+    onboardingStore.step += 1
   }
 }
 
-function goNextStep() {
-  if (onboardingStore.step < 2) {
-    onboardingStore.step += 1
-  }
+async function runEnvironmentChecks() {
+  await Promise.allSettled([
+    refreshGameWindowCheck(),
+    refreshClientLogCheck({ autoEnable: true })
+  ])
 }
 
 async function handleSwitchServer() {
@@ -388,19 +389,57 @@ async function refreshGameWindowCheck() {
   }
 }
 
+async function refreshClientLogCheck({ autoEnable = false } = {}) {
+  if (!desktop || checkingClientLog.value) return
+  checkingClientLog.value = true
+  try {
+    const statusRes = await electronApi.clientEvents.getStatus()
+    const current = statusRes?.data || statusRes || null
+    clientLogStatus.value = current
+    if (autoEnable && (!current?.enabled || !['started', 'resyncing'].includes(current?.state))) {
+      const enabledRes = await electronApi.clientEvents.updateSettings({ enabled: true })
+      const updated = enabledRes?.data || enabledRes || null
+      if (updated && typeof updated === 'object') {
+        clientLogStatus.value = updated
+      }
+    }
+  } catch {
+    // 忽略非桌面环境或探测异常，保持温和状态文案
+  } finally {
+    checkingClientLog.value = false
+  }
+}
+
+async function handleSelectClientLog() {
+  if (!desktop || checkingClientLog.value) return
+  checkingClientLog.value = true
+  try {
+    const selectRes = await electronApi.clientEvents.selectLogFile()
+    if (selectRes?.success === false) {
+      ElMessage.error(selectRes?.error?.message || '选择 Client.txt 失败')
+      return
+    }
+    const enableRes = await electronApi.clientEvents.updateSettings({ enabled: true })
+    clientLogStatus.value = enableRes?.data || enableRes || clientLogStatus.value
+    if (clientLogStatus.value?.state === 'started') {
+      ElMessage.success('Client.txt 日志监听已就绪')
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || '选择 Client.txt 失败')
+  } finally {
+    checkingClientLog.value = false
+  }
+}
+
 async function finishWizard({ openAccountSettings = false } = {}) {
   if (submitting.value) return
   submitting.value = true
   try {
-    const result = await onboardingStore.completeOnboarding({
-      packIds: draftPackIds.value,
-      applyPacks: true,
-      router
-    })
+    const result = await onboardingStore.completeOnboarding({ router })
     if (result.warnings?.length) {
       ElMessage.warning(result.warnings.join('；'))
     } else {
-      ElMessage.success('新手向导已完成，侧边栏已按你的玩法整理完毕')
+      ElMessage.success('环境自检已完成，可直接开始使用各功能')
     }
     if (openAccountSettings) {
       await router.push({ path: '/settings', query: { tab: 'general', section: 'account' } })
@@ -477,7 +516,7 @@ onUnmounted(() => {
 
 .wizard-stepper {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
   list-style: none;
   margin: 14px 0 0;
@@ -531,7 +570,7 @@ onUnmounted(() => {
 }
 
 .wizard-body {
-  min-height: 240px;
+  min-height: 230px;
 }
 
 .server-card-grid {
@@ -548,7 +587,7 @@ onUnmounted(() => {
   background: var(--surface-2, var(--bg-secondary));
   color: var(--text-primary);
   cursor: pointer;
-  transition: border-color .15s ease, background-color .15s ease, transform .15s ease;
+  transition: border-color .15s ease, background-color .15s ease;
 
   &:hover {
     border-color: var(--control-hover-border, var(--brand-color));
@@ -617,144 +656,18 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
-.pack-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.pack-card {
-  width: 100%;
-  text-align: left;
-  padding: 13px 14px;
-  border-radius: var(--border-radius-md);
-  border: 1px solid var(--border-base);
-  background: var(--surface-2, var(--bg-secondary));
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color .15s ease, background-color .15s ease;
-
-  &:hover {
-    background: var(--surface-hover, var(--bg-secondary));
-  }
-
-  &.is-selected {
-    border-color: var(--brand-color);
-    background: color-mix(in srgb, var(--brand-color) 10%, var(--surface-2, var(--bg-secondary)));
-  }
-}
-
-.pack-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pack-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pack-check {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  border: 1px solid var(--border-base);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  color: var(--brand-on-color, #15110a);
-
-  &.is-checked {
-    border-color: var(--brand-color);
-    background: var(--brand-color);
-  }
-}
-
-.pack-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.pack-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--brand-color) 14%, transparent);
-  color: var(--brand-color);
-}
-
-.pack-count {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.pack-desc {
-  margin: 6px 0 8px 26px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-
-.pack-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: 26px;
-}
-
-.pack-chip {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--border-base);
-  background: var(--surface-1, var(--bg-primary));
-  color: var(--text-regular);
-}
-
-.pack-preview-bar {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border-radius: var(--border-radius-sm);
-  border: 1px solid var(--border-base);
-  background: var(--surface-1, var(--bg-primary));
-}
-
-.preview-summary {
-  font-size: 12px;
-  color: var(--text-primary);
-
-  strong {
-    color: var(--brand-color);
-  }
-}
-
-.preview-names {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
-
-  &.is-muted {
-    font-style: italic;
-  }
-}
-
 .safety-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 16px;
+  padding: 13px 16px;
   border-radius: var(--border-radius-md);
   border: 1px solid var(--border-base);
   background: var(--surface-2, var(--bg-secondary));
 
   & + & {
-    margin-top: 12px;
+    margin-top: 10px;
   }
 
   &.is-success {
@@ -817,8 +730,20 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 
+.safety-card-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .safety-card-control {
   flex: 0 0 auto;
+
+  &--group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
 }
 
 .wizard-footer {

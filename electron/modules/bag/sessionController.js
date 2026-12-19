@@ -22,6 +22,8 @@ import { stopPythonProcess } from '../python/process.js'
 import { createTailBuffer } from '../python/pythonEventProcess.js'
 import { buildLocalMediaUrl } from '../window/localMediaProtocol.js'
 import { expandSearchRegion, getDisplayPhysicalBounds } from '../window/coordinates.js'
+import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
+import { estimatePanelTitleRegions } from '../../../shared/poeHudGeometry.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { getBagOverlayDragBounds } from '../window/bagOverlay.js'
 import { validateTemplateCaptureEnvironment } from '../../../shared/bagConfig.js'
@@ -1182,6 +1184,110 @@ export class BagRuntimeController {
           selectedRegion: result.selectedRegion,
           capturedAt: new Date().toISOString()
         }
+      }
+    } catch (error) {
+      return { success: false, error: error.message }
+    }
+  }
+
+  async autoCaptureBagTemplates(window, shared, python, requestedTypes = ['stashTitle', 'inventoryTitle']) {
+    try {
+      if (this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.()) {
+        throw new Error('入库进行中，暂时不能替换模板')
+      }
+      const allowed = new Set(['stashTitle', 'inventoryTitle'])
+      const types = [...new Set((Array.isArray(requestedTypes) ? requestedTypes : [requestedTypes]).filter(t => allowed.has(t)))]
+      if (!types.length) throw new Error('仅支持一键截取仓库标题或背包标题模板')
+
+      const boundsResult = await getGameClientPhysicalBounds({
+        pythonPath: python?.detectPythonPath?.(),
+        gameWindowTitles: shared?.gameWindowTitles?.getTitles?.(),
+        gameWindowProcessNames: shared?.gameWindowTitles?.getProcessNames?.(),
+        currentServerId: shared?.server?.id || shared?.server?.mode || ''
+      })
+      if (!boundsResult?.success || !boundsResult.clientRect) {
+        return {
+          success: false,
+          code: boundsResult?.code || 'GAME_NOT_FOUND',
+          error: boundsResult?.error || '请先启动《流放之路 1》并置于桌面可见状态'
+        }
+      }
+      const estimated = estimatePanelTitleRegions(boundsResult.clientRect)
+      if (!estimated) {
+        return { success: false, error: '游戏窗口尺寸异常，无法推算标题区域' }
+      }
+
+      const regionsByKey = {}
+      for (const type of types) {
+        regionsByKey[type] = estimated[type]
+      }
+      const capturedRaw = await window.capturePhysicalRegions(regionsByKey, { activateGame: true })
+      if (!capturedRaw?.success) {
+        return {
+          success: false,
+          code: capturedRaw?.code || 'AUTO_CAPTURE_FAILED',
+          error: capturedRaw?.error || '一键截取标题模板失败'
+        }
+      }
+
+      const templateDir = shared.templateDir || path.join(this.app.getPath('userData'), 'templates')
+      const userDataPath = this.app.getPath('userData')
+      const nowVersion = Date.now()
+      const captured = {}
+
+      for (const type of types) {
+        const item = capturedRaw.items?.[type]
+        if (!item?.png) continue
+        const targetPath = savePngAtomically(templateDir, type, item.png, fs, this.app.isPackaged)
+        this.templateSizeCache.delete(targetPath)
+        const region = expandSearchRegion(item.selectedRegion, item.displayPhysicalBounds)
+        this.updateRuntimeTemplate(type, targetPath, region)
+
+        const relativeToTemplates = path.relative(path.join(userDataPath, 'templates'), targetPath)
+        const relativeToServers = path.relative(path.join(userDataPath, 'servers'), targetPath)
+        let mediaUrl = ''
+        if (!relativeToTemplates.startsWith('..') && !path.isAbsolute(relativeToTemplates)) {
+          mediaUrl = buildLocalMediaUrl('templates', relativeToTemplates)
+        } else if (!relativeToServers.startsWith('..') && !path.isAbsolute(relativeToServers)) {
+          const parts = relativeToServers.split(/[\\/]+/)
+          if (parts.length === 3 && parts[1] === 'templates') {
+            mediaUrl = buildLocalMediaUrl('templates', `${parts[0]}/${parts[2]}`)
+          }
+        }
+        captured[type] = {
+          success: true,
+          path: targetPath,
+          mediaUrl,
+          version: nowVersion,
+          region,
+          metadata: {
+            displayId: item.displayId,
+            scaleFactor: item.scaleFactor,
+            displayPhysicalSize: {
+              width: item.displayPhysicalBounds.width,
+              height: item.displayPhysicalBounds.height
+            },
+            templateSize: item.templateSize,
+            selectedRegion: item.selectedRegion,
+            capturedAt: new Date().toISOString()
+          }
+        }
+      }
+
+      let reloaded = false
+      let reloadError = ''
+      try {
+        reloaded = await this.reloadDetectionForTemplateChange()
+      } catch (error) {
+        reloadError = error.message
+      }
+
+      return {
+        success: true,
+        clientRect: boundsResult.clientRect,
+        captured,
+        reloaded,
+        reloadError
       }
     } catch (error) {
       return { success: false, error: error.message }

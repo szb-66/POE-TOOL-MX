@@ -71,6 +71,8 @@
     >
       <template v-if="!compact">删除</template>
     </el-button>
+
+    <slot name="extra" />
   </div>
 </template>
 

@@ -9,6 +9,7 @@ import {
 } from '../../../shared/gameWindowTitles.js'
 import { detectGameServerMismatch } from '../../../shared/gameServerMismatch.js'
 import { diagnoseUnmatchedGameWindows } from '../../../shared/gameWindowDiagnostics.js'
+import { normalizeGameClientRect } from '../../../shared/poeHudGeometry.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -114,6 +115,15 @@ import json
 from ctypes import wintypes
 
 user32 = ctypes.windll.user32
+try:
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+except Exception:
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
 user32.GetForegroundWindow.restype = wintypes.HWND
 foreground = user32.GetForegroundWindow()
 candidates = []
@@ -128,6 +138,10 @@ user32.IsIconic.argtypes = [wintypes.HWND]
 user32.IsIconic.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ClientToScreen.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -247,6 +261,22 @@ def visit(hwnd, _lparam):
         window_rect = {
             "left": rect.left, "top": rect.top, "right": rect.right, "bottom": rect.bottom
         }
+    client_rect = None
+    crect = wintypes.RECT()
+    if user32.GetClientRect(hwnd, ctypes.byref(crect)):
+        cw = crect.right - crect.left
+        ch = crect.bottom - crect.top
+        if cw > 0 and ch > 0:
+            origin = wintypes.POINT(0, 0)
+            if user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+                client_rect = {
+                    "left": int(origin.x),
+                    "top": int(origin.y),
+                    "right": int(origin.x + cw),
+                    "bottom": int(origin.y + ch),
+                    "width": int(cw),
+                    "height": int(ch)
+                }
     monitor_rect = None
     try:
         monitor = user32.MonitorFromWindow(hwnd, 2)
@@ -293,6 +323,7 @@ def visit(hwnd, _lparam):
         "dpi": dpi,
         "style": int(style),
         "windowRect": window_rect,
+        "clientRect": client_rect,
         "monitorRect": monitor_rect,
         "notificationState": int(notification_state)
     })
@@ -365,11 +396,14 @@ export async function detectGameDpi({
       }
     }
     const displayMode = classifyGameDisplayMode(selected)
+    const clientRect = normalizeGameClientRect(selected.clientRect || selected.windowRect)
     return {
       found: true,
       dpi,
       scaleFactor: Number((dpi / 96).toFixed(4)),
       windowTitle: selected.title,
+      minimized: Boolean(selected.minimized),
+      ...(clientRect ? { clientRect } : {}),
       displayMode: displayMode.mode,
       displayModeSupported: displayMode.supported,
       diagnosticReason: serverMismatch?.mismatch ? 'server-mismatch' : null,
@@ -380,5 +414,40 @@ export async function detectGameDpi({
     }
   } catch (error) {
     return { found: false, error: `识别游戏窗口 DPI 失败：${error.message}` }
+  }
+}
+
+export const GAME_CLIENT_NOT_FOUND_MESSAGE = '请先启动《流放之路 1》并置于桌面可见状态'
+
+export async function getGameClientPhysicalBounds(options = {}) {
+  const result = await detectGameDpi(options)
+  if (!result?.found) {
+    if (result?.poe2Detected || result?.diagnosticReason === 'poe2-unsupported') {
+      return {
+        success: false,
+        code: 'POE2_UNSUPPORTED',
+        error: result.error || '当前流放助手仅支持《流放之路 1》'
+      }
+    }
+    return {
+      success: false,
+      code: 'GAME_NOT_FOUND',
+      error: GAME_CLIENT_NOT_FOUND_MESSAGE
+    }
+  }
+  if (result.minimized || !result.clientRect) {
+    return {
+      success: false,
+      code: 'GAME_WINDOW_MINIMIZED',
+      error: '检测到游戏窗口已最小化或尺寸异常，请先还原《流放之路 1》并置于桌面可见状态'
+    }
+  }
+  return {
+    success: true,
+    clientRect: result.clientRect,
+    windowTitle: result.windowTitle || '',
+    displayMode: result.displayMode || null,
+    scaleFactor: result.scaleFactor || 1,
+    dpi: result.dpi || 96
   }
 }

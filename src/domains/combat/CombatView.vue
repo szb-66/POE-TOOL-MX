@@ -102,6 +102,12 @@
                         @update:model-value="config.potion[resource.key].point = $event"
                         @pick="pickCoordinate(resource.key)"
                       />
+                      <el-button
+                        plain
+                        :loading="autoLocatingTarget === resource.key"
+                        :disabled="Boolean(pickingTarget)"
+                        @click="autoLocateOrb(resource)"
+                      >自动定位</el-button>
                       <el-button :loading="samplingTarget === resource.key" @click="samplePixel(resource)">读取颜色</el-button>
                     </div>
                   </el-form-item>
@@ -183,6 +189,14 @@
             </div>
             <div class="loop-add-row">
               <el-button @click="addLoopItem">添加按键</el-button>
+              <el-button
+                v-if="config.loop.items.length === 0"
+                plain
+                type="primary"
+                @click="fillUtilityFlaskLoopTemplate"
+              >
+                填入 2~5 功能药循环模板
+              </el-button>
             </div>
           </div>
         </el-card>
@@ -226,6 +240,12 @@
                   @update:model-value="config.portal.clickPoint = $event"
                   @pick="pickCoordinate('portal')"
                 />
+                <el-button
+                  plain
+                  :loading="autoLocatingTarget === 'portal'"
+                  :disabled="Boolean(pickingTarget)"
+                  @click="autoLocatePortalCenter"
+                >取屏幕中心</el-button>
               </div>
             </el-form-item>
             <el-form-item label="开启后等待">
@@ -271,6 +291,7 @@ import {
   stopCombatAssist,
   syncRunningCombatAssist
 } from '@/utils/combatService'
+import { estimateOrbSamplePoints, estimatePortalClickPoint } from '../../../shared/poeHudGeometry.js'
 
 const route = useRoute()
 const settingsStore = useSettingsStore()
@@ -301,6 +322,7 @@ onActivated(() => {
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const pickingTarget = ref('')
+const autoLocatingTarget = ref('')
 const samplingTarget = ref('')
 const samples = reactive({})
 
@@ -502,6 +524,85 @@ function applySuggestedThreshold(resourceKey) {
   }
 }
 
+async function autoLocateOrb(resource) {
+  if (autoLocatingTarget.value || pickingTarget.value) return
+  autoLocatingTarget.value = resource.key
+  try {
+    const result = await electronApi.window.getGameClientBounds?.()
+    if (!result?.success || !result.clientRect) {
+      ElMessage.warning(result?.error?.message || result?.error || '请先启动《流放之路 1》并置于桌面可见状态')
+      return
+    }
+    const points = estimateOrbSamplePoints(result.clientRect)
+    const pt = points?.[resource.key]
+    if (!pt) {
+      ElMessage.warning('游戏窗口尺寸异常，无法自动定位')
+      return
+    }
+    config.potion[resource.key].point = pt
+    void electronApi.window.previewCalibration?.({
+      mode: 'points',
+      title: `${resource.label}自动定位预览`,
+      points: [{ x: pt.x, y: pt.y, label: resource.label, color: resource.key === 'health' ? '#ef4444' : '#3b82f6' }],
+      durationMs: 2800
+    })
+    ElMessage.success(`已自动定位${resource.label}检测点 (${pt.x}, ${pt.y})`)
+    await samplePixel(resource)
+  } catch (error) {
+    ElMessage.error(`自动定位失败：${error?.message || error}`)
+  } finally {
+    autoLocatingTarget.value = ''
+  }
+}
+
+async function autoLocatePortalCenter() {
+  if (autoLocatingTarget.value || pickingTarget.value) return
+  autoLocatingTarget.value = 'portal'
+  try {
+    const result = await electronApi.window.getGameClientBounds?.()
+    if (!result?.success || !result.clientRect) {
+      ElMessage.warning(result?.error?.message || result?.error || '请先启动《流放之路 1》并置于桌面可见状态')
+      return
+    }
+    const pt = estimatePortalClickPoint(result.clientRect)
+    if (!pt) {
+      ElMessage.warning('游戏窗口尺寸异常，无法推算屏幕中心位置')
+      return
+    }
+    config.portal.clickPoint = pt
+    void electronApi.window.previewCalibration?.({
+      mode: 'points',
+      title: '传送门点击位置预览',
+      points: [{ x: pt.x, y: pt.y, label: '传送门点击点', color: '#10b981' }],
+      durationMs: 2800
+    })
+    ElMessage.success(`已定位游戏窗口中心传送门位置 (${pt.x}, ${pt.y})`)
+  } catch (error) {
+    ElMessage.error(`定位屏幕中心失败：${error?.message || error}`)
+  } finally {
+    autoLocatingTarget.value = ''
+  }
+}
+
+function fillUtilityFlaskLoopTemplate() {
+  const now = Date.now()
+  const template = [
+    { key: '2', intervalMs: 4500 },
+    { key: '3', intervalMs: 4800 },
+    { key: '4', intervalMs: 5000 },
+    { key: '5', intervalMs: 5200 }
+  ]
+  for (let i = 0; i < template.length; i += 1) {
+    config.loop.items.push({
+      id: `loop-tpl-${now}-${i + 1}`,
+      key: template[i].key,
+      intervalMs: template[i].intervalMs,
+      enabled: !combatStore.active
+    })
+  }
+  ElMessage.success('已填入 2~5 功能药循环模板，可按实际药剂持续时间微调间隔')
+}
+
 function addLoopItem() {
   config.loop.items.push({
     id: `loop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -582,7 +683,7 @@ async function saveShortcut(key, value) {
 .frequency-form :deep(.el-form-item) { margin-bottom: 12px; }
 .loop-list { display: grid; gap: 10px; }
 .loop-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.loop-add-row { display: flex; justify-content: flex-start; }
+.loop-add-row { display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 8px; }
 .loop-key { min-width: 110px; }
 .loop-row :deep(.el-input-number) { width: 130px; }
 .module-error { margin-bottom: 12px; }

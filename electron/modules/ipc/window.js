@@ -12,8 +12,9 @@ import { saveWindowState } from '../window/state.js'
 import { importOverlayBackgroundAsync } from '../window/backgroundImport.js'
 import { OverlayDragSession } from '../window/overlayDrag.js'
 import { batchRecoveryStore } from '../crafting/batchRecovery.js'
+import { getGameClientPhysicalBounds } from '../system/gameDpi.js'
 
-export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics } = {}) {
+export function registerWindowHandlers(window, { windowActivation, windowClose, exitDiagnostics, python, gameWindowTitles, server } = {}) {
   const { getMainWindow, getOverlayWindow, closeOverlayWindow, armOverlayOutsideClickClose, disarmOverlayOutsideClickClose } = window
   const craftingOverlayDrag = new OverlayDragSession()
   const storyOverlayDrag = new OverlayDragSession()
@@ -123,6 +124,23 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
 
   ipcMain.handle('close-inventory-grid-preview', () => {
     return window.closeInventoryGridPreview?.() || { success: true }
+  })
+
+  ipcMain.handle('window-preview-calibration', (_event, options) => {
+    return window.previewCalibrationOverlay?.(options) || { success: false, error: '校准预览叠层不可用' }
+  })
+
+  ipcMain.handle('window-close-calibration-preview', () => {
+    return window.closeInventoryGridPreview?.() || { success: true }
+  })
+
+  ipcMain.handle('window-get-game-client-bounds', async () => {
+    return getGameClientPhysicalBounds({
+      pythonPath: python?.detectPythonPath?.(),
+      gameWindowTitles: gameWindowTitles?.getTitles?.(),
+      gameWindowProcessNames: gameWindowTitles?.getProcessNames?.(),
+      currentServerId: server?.id || server?.mode || ''
+    })
   })
 
   ipcMain.handle('screen-picker-context', (event) => {

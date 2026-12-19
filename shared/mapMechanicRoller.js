@@ -210,7 +210,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
   return [
     {
       id: 'preset-harvest-roots',
-      name: '花园根须（示例）',
+      name: '庄园根须（高生成率/规模稀有度）',
       strategy: 'chaos',
       smartAugment: true,
       applyRegalOnMatch: false,
@@ -261,7 +261,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
     },
     {
       id: 'preset-strongbox',
-      name: '保险箱（示例）',
+      name: '通用保险箱（额外物品/高数量）',
       strategy: 'scour_alch',
       smartAugment: true,
       applyRegalOnMatch: false,
@@ -316,6 +316,75 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
         },
         {
           id: 'ban-freeze',
+          enabled: true,
+          keyword: pat('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
+        }
+      ]
+    },
+    {
+      id: 'preset-strongbox-currency-diviner',
+      name: '通货/命运卡保险箱（复制+额外物品）',
+      strategy: 'scour_alch',
+      smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
+      targetGroups: [
+        {
+          id: 'group-diviner-extra-quant',
+          name: '额外物品 + 高数量',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 2,
+          rules: [
+            {
+              id: 'rule-diviner-extra-items',
+              enabled: true,
+              keyword: pat('sb-additional-items', language === 'en' ? 'Contains # additional Items' : '内含 # 个额外物品'),
+              operator: '>=',
+              value: 4
+            },
+            {
+              id: 'rule-diviner-quantity',
+              enabled: true,
+              keyword: pat('sb-quantity', language === 'en' ? '#% increased Quantity of Contained Items' : '内含物品的数量提高 #%'),
+              operator: '>=',
+              value: 45
+            }
+          ]
+        },
+        {
+          id: 'group-diviner-cards',
+          name: '通货或传奇命运卡',
+          enabled: true,
+          matchMode: 'any',
+          minMatches: 1,
+          rules: [
+            {
+              id: 'rule-diviner-currency-card',
+              enabled: true,
+              keyword: pat('sb-diviner-currency', language === 'en' ? 'Contains additional Divination Cards that give Currency' : '内含可以兑换通货的命运卡'),
+              operator: 'none',
+              value: 0
+            },
+            {
+              id: 'rule-diviner-unique-card',
+              enabled: true,
+              keyword: pat('sb-diviner-unique', language === 'en' ? 'Contains additional Divination Cards that give Unique Items' : '内含可以兑换传奇物品的命运卡'),
+              operator: 'none',
+              value: 0
+            }
+          ]
+        }
+      ],
+      blacklist: [
+        {
+          id: 'ban-diviner-detonate-dead',
+          enabled: true,
+          keyword: pat('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
+        },
+        {
+          id: 'ban-diviner-freeze',
           enabled: true,
           keyword: pat('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
         }

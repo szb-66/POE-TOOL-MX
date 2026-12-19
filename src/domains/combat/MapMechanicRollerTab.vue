@@ -158,7 +158,13 @@
             @duplicate="handleDuplicatePreset"
             @rename="handleRenamePreset"
             @delete="handleDeletePreset"
-          />
+          >
+            <template #extra>
+              <el-button size="small" plain :disabled="store.running" @click="handleImportBuiltinPresets">
+                导入推荐预设
+              </el-button>
+            </template>
+          </PresetBar>
         </div>
       </template>
 
@@ -799,6 +805,12 @@ import {
 } from '@/utils/mapMechanicAffixSuggestions'
 import { useGameLanguage } from '@/utils/gameLanguageState'
 import { electronApi } from '@/api/electron'
+import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
+import {
+  collectMechanicRollerConfigurationIssues,
+  CONFIGURATION_ACTIONS,
+  CONFIGURATION_MODULES
+} from '@/domains/configurationGuide/configurationIssues.js'
 
 const props = defineProps({
   inputEnabled: {
@@ -1000,15 +1012,70 @@ const rarityTagType = computed(() => {
 
 async function handleToggleEnabled(nextValue) {
   if (togglingEnabled.value) return
+  const enable = Boolean(nextValue)
+  if (enable) {
+    const check = collectMechanicRollerConfigurationIssues({
+      actionId: CONFIGURATION_ACTIONS.enable,
+      shortcut: settingsStore.globalShortcuts.mechanicRollStart
+    })
+    if (!check.ok) {
+      runWithConfigurationGuide({
+        moduleId: CONFIGURATION_MODULES.mechanicRoller,
+        actionId: CONFIGURATION_ACTIONS.enable,
+        title: '完成玩法洗词快捷键配置',
+        continueLabel: '完成并启用',
+        closeOnly: true,
+        completeSubtitle: () => {
+          const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
+          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词，或点击「单次识别测试」检验 OCR 效果。`
+        },
+        collect: () => collectMechanicRollerConfigurationIssues({
+          actionId: CONFIGURATION_ACTIONS.enable,
+          shortcut: settingsStore.globalShortcuts.mechanicRollStart
+        }),
+        onComplete: async () => {
+          togglingEnabled.value = true
+          try {
+            await setMapMechanicRollerEnabled(true)
+          } finally {
+            togglingEnabled.value = false
+          }
+        }
+      })
+      return
+    }
+  }
   togglingEnabled.value = true
   try {
-    await setMapMechanicRollerEnabled(Boolean(nextValue))
+    await setMapMechanicRollerEnabled(enable)
   } finally {
     togglingEnabled.value = false
   }
 }
 
 async function handleStart() {
+  const check = collectMechanicRollerConfigurationIssues({
+    actionId: CONFIGURATION_ACTIONS.start,
+    shortcut: settingsStore.globalShortcuts.mechanicRollStart
+  })
+  if (!check.ok) {
+    runWithConfigurationGuide({
+      moduleId: CONFIGURATION_MODULES.mechanicRoller,
+      actionId: CONFIGURATION_ACTIONS.start,
+      title: '完成玩法洗词快捷键配置',
+      continueLabel: '完成',
+      closeOnly: true,
+      completeSubtitle: () => {
+        const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
+        return `热键已就绪，回到游戏将鼠标移到目标卡片附近按 ${key} 即可开始自动洗词（也可先点击「单次识别测试」）。`
+      },
+      collect: () => collectMechanicRollerConfigurationIssues({
+        actionId: CONFIGURATION_ACTIONS.start,
+        shortcut: settingsStore.globalShortcuts.mechanicRollStart
+      })
+    })
+    return
+  }
   await startMapMechanicRoller()
 }
 
@@ -1077,6 +1144,15 @@ async function handleDeletePreset() {
     ElMessage.success('已删除方案')
   } catch {
     // 用户取消
+  }
+}
+
+function handleImportBuiltinPresets() {
+  const result = store.importBuiltinPresets(effectiveGameLanguage.value)
+  if (result.addedCount > 0) {
+    ElMessage.success(`已导入 ${result.addedCount} 套推荐方案：${result.added.map(p => p.name).join('、')}`)
+  } else {
+    ElMessage.info('当前已包含全部内置推荐方案')
   }
 }
 

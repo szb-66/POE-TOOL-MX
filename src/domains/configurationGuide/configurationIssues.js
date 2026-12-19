@@ -13,6 +13,7 @@ export const CONFIGURATION_MODULES = Object.freeze({
   stashPickup: 'stash-pickup',
   junfeng: 'junfeng',
   combat: 'combat',
+  mechanicRoller: 'mechanic-roller',
   shop: 'shop',
   priceCheck: 'price-check',
   puzzle: 'puzzle',
@@ -390,7 +391,38 @@ export function collectShopConfigurationIssues(context = {}) {
 export function collectPriceCheckConfigurationIssues(context = {}) {
   const moduleId = CONFIGURATION_MODULES.priceCheck
   const actionId = context.actionId || CONFIGURATION_ACTIONS.enable
-  return createConfigurationCheck(accountIssues(moduleId, actionId, context), context)
+  const issues = accountIssues(moduleId, actionId, context)
+  const shouldCheckShortcut = actionId === CONFIGURATION_ACTIONS.enable || context.requireShortcut === true
+  if (shouldCheckShortcut && !text(context.shortcut)) {
+    issues.push(issue(
+      moduleId,
+      actionId,
+      'shortcut.price-check',
+      'key',
+      '查价快捷键',
+      '还未设置查价快捷键，请先录入一个游戏内顺手的快捷键（例如 Ctrl+D）',
+      'shortcut.price-check'
+    ))
+  }
+  return createConfigurationCheck(issues, context)
+}
+
+export function collectMechanicRollerConfigurationIssues(context = {}) {
+  const moduleId = CONFIGURATION_MODULES.mechanicRoller
+  const actionId = context.actionId || CONFIGURATION_ACTIONS.enable
+  const issues = []
+  if (!text(context.shortcut)) {
+    issues.push(issue(
+      moduleId,
+      actionId,
+      'shortcut.mechanic-roll-start',
+      'key',
+      '玩法洗词启停热键',
+      '还未设置玩法洗词启停热键，请先录入一个游戏内顺手的快捷键（例如 Alt+R 或 F6）',
+      'shortcut.mechanic-roll-start'
+    ))
+  }
+  return createConfigurationCheck(issues, context)
 }
 
 export function collectPuzzleConfigurationIssues(context = {}) {
@@ -426,6 +458,7 @@ export function collectConfigurationIssues(moduleId, actionId, context = {}) {
   if (moduleId === CONFIGURATION_MODULES.stashPickup) return collectStashPickupConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.junfeng) return collectJunfengConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.combat) return collectCombatConfigurationIssues(scoped)
+  if (moduleId === CONFIGURATION_MODULES.mechanicRoller) return collectMechanicRollerConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.shop) return collectShopConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.priceCheck) return collectPriceCheckConfigurationIssues(scoped)
   if (moduleId === CONFIGURATION_MODULES.puzzle) return collectPuzzleConfigurationIssues(scoped)

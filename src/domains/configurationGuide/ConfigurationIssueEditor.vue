@@ -1,6 +1,7 @@
 <template>
   <div class="configuration-issue-editor">
     <template v-if="currencyKey">
+      <CalibrationVisualExample :guide-key="issue.editorId" />
       <CoordinateConfigurationField
         :model-value="settings.currencyPositions[currencyKey]"
         :loading="picking === issue.editorId"
@@ -11,28 +12,35 @@
       />
     </template>
 
-    <CoordinateConfigurationField
-      v-else-if="issue.editorId === 'item.position'"
-      :model-value="settings.itemPosition"
-      :loading="picking === issue.editorId"
-      show-pick-text
-      pick-text="抓取物品坐标"
-      @update:model-value="saveItemPosition"
-      @pick="pickPoint('item')"
-    />
+    <template v-else-if="issue.editorId === 'item.position'">
+      <CalibrationVisualExample guide-key="item.position" />
+      <CoordinateConfigurationField
+        :model-value="settings.itemPosition"
+        :loading="picking === issue.editorId"
+        show-pick-text
+        pick-text="抓取物品坐标"
+        @update:model-value="saveItemPosition"
+        @pick="pickPoint('item')"
+      />
+    </template>
 
     <InventoryGridConfigurationField
       v-else-if="issue.editorId === 'inventory.grid'"
       :inventory="settings.inventory"
       :loading="picking === issue.editorId"
       :previewing="previewingInventoryGrid"
+      :auto-locating="autoLocating === 'inventory.grid'"
+      show-guide
+      show-auto-locate
       @pick="pickInventoryGrid"
       @preview="previewInventoryGrid"
+      @auto-locate="autoLocateInventoryGrid"
     />
 
     <TemplateCaptureConfigurationField
       v-else-if="templateDefinition"
       v-bind="templateDefinition"
+      show-guide
       @configured="configured"
     />
 
@@ -45,10 +53,17 @@
       <StashGridConfigurationField
         v-for="entry in visibleStashCalibrations"
         :key="entry.key"
+        :kind="entry.key"
         :label="entry.label"
         :calibration="interfaceStore.stashGridCalibration[entry.key]"
         :loading="picking === `stash-grid.${entry.key}`"
+        :auto-locating="autoLocating === `stash-grid.${entry.key}`"
+        :previewing="previewingStashGrid === entry.key"
+        show-guide
+        show-auto-locate
         @pick="pickStashGrid(entry.key)"
+        @auto-locate="autoLocateStashGrid(entry.key)"
+        @preview="previewStashGrid(entry.key)"
       />
     </template>
 
@@ -65,6 +80,19 @@
       v-else-if="issue.editorId === 'account.poe-cn' || issue.editorId === 'account.league'"
       @configured="configured"
     />
+
+    <div v-else-if="shortcutEditorMeta" class="shortcut-issue-editor">
+      <el-form label-width="120px" label-position="left">
+        <el-form-item :label="shortcutEditorMeta.label">
+          <KeyCaptureInput
+            :model-value="settings.globalShortcuts[shortcutEditorMeta.key]"
+            :placeholder="shortcutEditorMeta.placeholder"
+            @change="saveShortcutIssue"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="shortcut-issue-editor__hint">{{ shortcutEditorMeta.hint }}</p>
+    </div>
 
     <div v-else-if="issue.editorId === 'map-tracker.client-log'" class="configuration-issue-editor__row">
       <el-button :loading="picking === issue.editorId" @click="enableClientLog">自动检测并启用</el-button>
@@ -84,7 +112,7 @@
 
     <div v-else-if="issue.editorId.startsWith('combat.')" class="combat-editor">
       <template v-if="issue.editorId === 'combat.potion' || issue.editorId.startsWith('combat.potion.') || issue.editorId === 'combat.items'">
-        <el-card v-for="resource in combatResources" :key="resource.key" shadow="never">
+        <el-card v-for="resource in visibleCombatResources" :key="resource.key" shadow="never">
           <template #header>
             <div class="configuration-issue-editor__row">
               <strong>{{ resource.label }}</strong>
@@ -94,16 +122,32 @@
               />
             </div>
           </template>
+          <CalibrationVisualExample
+            :guide-key="`combat.potion.${resource.key}`"
+            compact
+            class="combat-editor__guide"
+          />
           <el-form label-width="100px" label-position="left">
             <el-form-item label="检测坐标">
-              <CoordinateConfigurationField
-                :model-value="combatDraft.potion[resource.key].point"
-                :loading="picking === `combat.${resource.key}`"
-                show-pick-text
-                pick-text="抓取"
-                @update:model-value="value => saveCombatResource(resource.key, { point: value })"
-                @pick="pickCombatPoint(resource.key)"
-              />
+              <div class="configuration-issue-editor__row">
+                <CoordinateConfigurationField
+                  :model-value="combatDraft.potion[resource.key].point"
+                  :loading="picking === `combat.${resource.key}`"
+                  show-pick-text
+                  pick-text="手动抓取"
+                  @update:model-value="value => saveCombatResource(resource.key, { point: value })"
+                  @pick="pickCombatPoint(resource.key)"
+                />
+                <el-button
+                  type="primary"
+                  plain
+                  :loading="autoLocating === `combat.${resource.key}`"
+                  :disabled="Boolean(picking)"
+                  @click="autoLocateCombatOrb(resource.key)"
+                >
+                  按游戏窗口自动定位并预览
+                </el-button>
+              </div>
             </el-form-item>
             <el-form-item label="按键序列">
               <KeySequenceCapture
@@ -136,25 +180,39 @@
         <el-button type="primary" plain @click="addLoopItem">添加循环按键</el-button>
       </template>
 
-      <el-form v-if="issue.editorId.startsWith('combat.portal')" label-width="130px" label-position="left">
-        <el-form-item label="开启传送门按键">
-          <KeyCaptureInput
-            :model-value="combatDraft.portal.openKey"
-            mode="action"
-            @change="value => saveCombatPortal({ openKey: value })"
-          />
-        </el-form-item>
-        <el-form-item label="传送门点击位置">
-          <CoordinateConfigurationField
-            :model-value="combatDraft.portal.clickPoint"
-            :loading="picking === 'combat.portal'"
-            show-pick-text
-            pick-text="抓取"
-            @update:model-value="value => saveCombatPortal({ clickPoint: value })"
-            @pick="pickCombatPoint('portal')"
-          />
-        </el-form-item>
-      </el-form>
+      <template v-if="issue.editorId.startsWith('combat.portal')">
+        <CalibrationVisualExample guide-key="combat.portal.position" compact />
+        <el-form label-width="130px" label-position="left">
+          <el-form-item label="开启传送门按键">
+            <KeyCaptureInput
+              :model-value="combatDraft.portal.openKey"
+              mode="action"
+              @change="value => saveCombatPortal({ openKey: value })"
+            />
+          </el-form-item>
+          <el-form-item label="传送门点击位置">
+            <div class="configuration-issue-editor__row">
+              <CoordinateConfigurationField
+                :model-value="combatDraft.portal.clickPoint"
+                :loading="picking === 'combat.portal'"
+                show-pick-text
+                pick-text="手动抓取"
+                @update:model-value="value => saveCombatPortal({ clickPoint: value })"
+                @pick="pickCombatPoint('portal')"
+              />
+              <el-button
+                type="primary"
+                plain
+                :loading="autoLocating === 'combat.portal'"
+                :disabled="Boolean(picking)"
+                @click="autoLocatePortalPoint"
+              >
+                按游戏窗口自动定位并预览
+              </el-button>
+            </div>
+          </el-form-item>
+        </el-form>
+      </template>
     </div>
 
     <el-alert
@@ -241,8 +299,17 @@ import { useBatchCraftingStore } from '@/stores/batchCrafting'
 import { useMapTrackerStore } from '@/stores/mapTracker'
 import { CURRENCY_NAMES } from '@/utils/constants'
 import { validateInventoryGridRegion } from '../../../shared/inventorySettings.js'
+import {
+  estimateNativeInventoryGrid,
+  estimateOrbSamplePoints,
+  estimatePortalClickPoint,
+  estimateStashGridRegion
+} from '../../../shared/poeHudGeometry.js'
 import { updateBagRuntimeConfig } from '@/utils/bagService'
+import { commitGlobalShortcut } from '@/utils/scriptService'
+import { sampleCombatPixel } from '@/utils/combatService'
 import { HEIST_BASE_STATS, MAP_BASE_STATS, createDefaultHeistConfig, createDefaultMapConfig } from '@/utils/mapPresetMigration'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
 import InventoryGridConfigurationField from '@/components/configuration/InventoryGridConfigurationField.vue'
 import TemplateCaptureConfigurationField from '@/components/configuration/TemplateCaptureConfigurationField.vue'
@@ -270,12 +337,38 @@ const presets = usePresetStore()
 const batchCrafting = useBatchCraftingStore()
 const mapTracker = useMapTrackerStore()
 const picking = ref('')
+const autoLocating = ref('')
 const previewingInventoryGrid = ref(false)
+const previewingStashGrid = ref('')
 const combatDraft = ref(JSON.parse(JSON.stringify(settings.combatAssist)))
 const combatResources = [
   { key: 'health', label: '生命药剂' },
   { key: 'mana', label: '魔力药剂' }
 ]
+const visibleCombatResources = computed(() => {
+  if (props.issue.editorId.startsWith('combat.potion.health')) {
+    return combatResources.filter(item => item.key === 'health')
+  }
+  if (props.issue.editorId.startsWith('combat.potion.mana')) {
+    return combatResources.filter(item => item.key === 'mana')
+  }
+  return combatResources
+})
+const SHORTCUT_EDITORS = Object.freeze({
+  'shortcut.price-check': {
+    key: 'priceCheck',
+    label: '查价快捷键',
+    placeholder: '建议设置如 Ctrl+D 或 Alt+D',
+    hint: '录入后点击底部“完成”，回到游戏将鼠标悬停在物品上按该快捷键即可查价。'
+  },
+  'shortcut.mechanic-roll-start': {
+    key: 'mechanicRollStart',
+    label: '洗词启停热键',
+    placeholder: '建议设置如 Alt+R 或 F6',
+    hint: '录入后可在游戏内将鼠标移至保险箱或花园根须卡片附近按该热键启动/停止自动洗词。'
+  }
+})
+const shortcutEditorMeta = computed(() => SHORTCUT_EDITORS[props.issue.editorId] || null)
 const templateDefinitions = {
   'template.stash-title': { type: 'stashTitle', regionKey: 'stashRegion', label: '仓库标题模板' },
   'template.inventory-title': { type: 'inventoryTitle', regionKey: 'inventoryRegion', label: '背包标题模板' },
@@ -402,6 +495,183 @@ async function previewInventoryGrid() {
     ElMessage.error(error?.message || '预览背包网格失败')
   } finally {
     previewingInventoryGrid.value = false
+  }
+}
+
+async function fetchGameClientRect() {
+  const result = await electronApi.window.getGameClientBounds?.()
+  if (!result?.success || !result.clientRect) {
+    const msg = typeof result?.error === 'string'
+      ? result.error
+      : (result?.error?.message || '请先启动《流放之路 1》并置于桌面可见状态')
+    ElMessage.warning(msg)
+    return null
+  }
+  return result
+}
+
+async function autoLocateInventoryGrid() {
+  if (autoLocating.value || picking.value) return
+  autoLocating.value = 'inventory.grid'
+  try {
+    const bounds = await fetchGameClientRect()
+    if (!bounds) return
+    const grid = estimateNativeInventoryGrid(bounds.clientRect)
+    if (!grid) {
+      ElMessage.warning('游戏窗口尺寸异常，无法推算原生 12×5 背包网格，请改用手动框选')
+      return
+    }
+    const response = await updateBagRuntimeConfig({
+      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region }
+    })
+    if (!response?.success) throw new Error(response?.error || '保存背包网格失败')
+    void electronApi.window.previewInventoryGrid?.({
+      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region },
+      durationMs: 2800
+    })
+    ElMessage.success(`已按游戏窗口自动定位 12×5 背包网格（单格 ${grid.slotSize.w}×${grid.slotSize.h}），请在游戏画面核对绿框`)
+    configured()
+  } catch (error) {
+    ElMessage.error(error?.message || '自动定位背包网格失败')
+  } finally {
+    autoLocating.value = ''
+  }
+}
+
+async function autoLocateStashGrid(key) {
+  if (autoLocating.value || picking.value) return
+  autoLocating.value = `stash-grid.${key}`
+  try {
+    const bounds = await fetchGameClientRect()
+    if (!bounds) return
+    const estimated = estimateStashGridRegion(bounds.clientRect, key)
+    if (!estimated) {
+      ElMessage.warning('游戏窗口尺寸异常，无法推算仓库网格，请改用手动框选')
+      return
+    }
+    interfaceStore.setStashGridCalibration(key, {
+      left: estimated.left,
+      top: estimated.top,
+      right: estimated.right,
+      bottom: estimated.bottom,
+      scaleFactor: bounds.scaleFactor || 1,
+      capturedAt: new Date().toISOString()
+    })
+    const label = key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览'
+    void electronApi.window.previewCalibration?.({
+      mode: 'grid',
+      region: estimated,
+      cols: 12,
+      rows: 12,
+      title: label,
+      durationMs: 2800
+    })
+    ElMessage.success(`已按游戏窗口自动定位${key === 'folder' ? '文件夹内' : '普通'}仓库网格，请在游戏画面核对绿框`)
+    configured()
+  } catch (error) {
+    ElMessage.error(error?.message || '自动定位仓库网格失败')
+  } finally {
+    autoLocating.value = ''
+  }
+}
+
+async function previewStashGrid(key) {
+  if (previewingStashGrid.value) return
+  const calibration = interfaceStore.stashGridCalibration?.[key]
+  if (!calibration) return
+  previewingStashGrid.value = key
+  try {
+    const result = await electronApi.window.previewCalibration?.({
+      mode: 'grid',
+      region: calibration,
+      cols: 12,
+      rows: 12,
+      title: key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览',
+      durationMs: 2800
+    })
+    if (!result?.success) {
+      ElMessage.warning(result?.error?.message || result?.error || '无法预览仓库网格')
+    }
+  } finally {
+    previewingStashGrid.value = ''
+  }
+}
+
+async function autoLocateCombatOrb(resourceKey) {
+  if (autoLocating.value || picking.value) return
+  autoLocating.value = `combat.${resourceKey}`
+  try {
+    const bounds = await fetchGameClientRect()
+    if (!bounds) return
+    const points = estimateOrbSamplePoints(bounds.clientRect)
+    const pt = points?.[resourceKey]
+    if (!pt) {
+      ElMessage.warning('游戏窗口尺寸异常，无法推算采样点，请改用手动抓取')
+      return
+    }
+    await saveCombatResource(resourceKey, { point: pt })
+    const label = resourceKey === 'health' ? '生命球采样点' : '魔力球采样点'
+    void electronApi.window.previewCalibration?.({
+      mode: 'points',
+      title: `${label}自动定位预览`,
+      points: [{ x: pt.x, y: pt.y, label, color: resourceKey === 'health' ? '#ef4444' : '#3b82f6' }],
+      durationMs: 2800
+    })
+    let sampleSuffix = ''
+    try {
+      const sample = await sampleCombatPixel(pt)
+      if (sample?.success && sample.color) {
+        const channel = resourceKey === 'health' ? `红=${sample.color.r}` : `蓝=${sample.color.b}`
+        sampleSuffix = `（实测 ${channel}）`
+      }
+    } catch { /* 游戏未前台时跳过采样 */ }
+    ElMessage.success(`已自动定位${label} (${pt.x}, ${pt.y})${sampleSuffix}`)
+  } catch (error) {
+    ElMessage.error(error?.message || '自动定位检测点失败')
+  } finally {
+    autoLocating.value = ''
+  }
+}
+
+async function autoLocatePortalPoint() {
+  if (autoLocating.value || picking.value) return
+  autoLocating.value = 'combat.portal'
+  try {
+    const bounds = await fetchGameClientRect()
+    if (!bounds) return
+    const pt = estimatePortalClickPoint(bounds.clientRect)
+    if (!pt) {
+      ElMessage.warning('游戏窗口尺寸异常，无法推算传送门点击点')
+      return
+    }
+    await saveCombatPortal({ clickPoint: pt })
+    void electronApi.window.previewCalibration?.({
+      mode: 'points',
+      title: '传送门点击位置预览',
+      points: [{ x: pt.x, y: pt.y, label: '传送门点击点', color: '#10b981' }],
+      durationMs: 2800
+    })
+    ElMessage.success(`已自动定位传送门点击位置 (${pt.x}, ${pt.y})`)
+  } catch (error) {
+    ElMessage.error(error?.message || '自动定位传送门位置失败')
+  } finally {
+    autoLocating.value = ''
+  }
+}
+
+async function saveShortcutIssue(value) {
+  const meta = shortcutEditorMeta.value
+  if (!meta) return
+  try {
+    const saved = await commitGlobalShortcut(meta.key, value)
+    if (saved) {
+      ElMessage.success(`${meta.label}已设置为 ${saved}`)
+      configured()
+    } else {
+      ElMessage.info(`${meta.label}已清空`)
+    }
+  } catch (error) {
+    ElMessage.error(error?.message || `设置${meta.label}失败`)
   }
 }
 
@@ -572,13 +842,16 @@ onMounted(() => {
 
 onUnmounted(() => {
   void electronApi.window.closeInventoryGridPreview?.()
+  void electronApi.window.closeCalibrationPreview?.()
 })
 </script>
 
 <style scoped>
 .configuration-issue-editor { display: grid; gap: 14px; }
 .configuration-issue-editor__row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.combat-editor, .preset-editor, .batch-category-editor { display: grid; gap: 14px; }
+.combat-editor, .preset-editor, .batch-category-editor, .shortcut-issue-editor { display: grid; gap: 14px; }
+.combat-editor__guide { margin-bottom: 12px; }
+.shortcut-issue-editor__hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
 .batch-category-editor :deep(.el-checkbox-group) { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .batch-category-editor :deep(.el-checkbox) { margin-right: 0; }
 .combat-loop-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

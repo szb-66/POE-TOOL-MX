@@ -6,6 +6,7 @@ import { recordOnboardingCompleted } from '@/utils/onboardingTelemetry.js'
 import {
   DEFAULT_PLAYSTYLE_PACK_IDS,
   ONBOARDING_STORAGE_VERSION,
+  computeDefaultDisabledFeatureIds,
   computeDisabledFeatureIdsForPacks,
   detectExistingUserProfile,
   readOnboardingState,
@@ -20,10 +21,7 @@ function safeLocalStorage() {
   }
 }
 
-export async function applyPlaystylePacks(packIds, { featureStore = useFeatureModulesStore(), router = null } = {}) {
-  const disabledIds = computeDisabledFeatureIdsForPacks(packIds, featureStore.catalog, {
-    isSupported: id => featureStore.isSupported(id)
-  })
+async function applyDisabledFeatureIds(disabledIds, { featureStore = useFeatureModulesStore(), router = null } = {}) {
   const disabledSet = new Set(disabledIds)
   const warnings = []
 
@@ -45,6 +43,20 @@ export async function applyPlaystylePacks(packIds, { featureStore = useFeatureMo
   }
 
   return { disabledFeatureIds: disabledIds, warnings }
+}
+
+export async function applyDefaultFeatureLayout({ featureStore = useFeatureModulesStore(), router = null } = {}) {
+  const disabledIds = computeDefaultDisabledFeatureIds(featureStore.catalog, {
+    isSupported: id => featureStore.isSupported(id)
+  })
+  return applyDisabledFeatureIds(disabledIds, { featureStore, router })
+}
+
+export async function applyPlaystylePacks(packIds, { featureStore = useFeatureModulesStore(), router = null } = {}) {
+  const disabledIds = computeDisabledFeatureIdsForPacks(packIds, featureStore.catalog, {
+    isSupported: id => featureStore.isSupported(id)
+  })
+  return applyDisabledFeatureIds(disabledIds, { featureStore, router })
 }
 
 export const useOnboardingStore = defineStore('onboarding', () => {
@@ -119,11 +131,8 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
 
   function openManual({ startStep = 0 } = {}) {
-    step.value = Math.max(0, Math.min(2, Number(startStep) || 0))
+    step.value = Math.max(0, Math.min(1, Number(startStep) || 0))
     manualOpen.value = true
-    if (!selectedPackIds.value.length) {
-      selectedPackIds.value = [...DEFAULT_PLAYSTYLE_PACK_IDS]
-    }
     visible.value = true
   }
 
@@ -144,21 +153,19 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
 
   async function completeOnboarding({
-    packIds = selectedPackIds.value,
-    applyPacks = true,
+    applyDefaultLayout = !manualOpen.value,
     router = null,
     storage = safeLocalStorage()
   } = {}) {
-    const chosen = Array.isArray(packIds) ? [...packIds] : [...DEFAULT_PLAYSTYLE_PACK_IDS]
     let applyResult = { disabledFeatureIds: [], warnings: [] }
-    if (applyPacks) {
-      applyResult = await applyPlaystylePacks(chosen, { router })
+    if (applyDefaultLayout) {
+      applyResult = await applyDefaultFeatureLayout({ router })
     }
     persistState({
       completed: true,
       completedAt: new Date().toISOString(),
       skippedReason: 'completed',
-      selectedPackIds: chosen
+      selectedPackIds: []
     }, storage)
     recordOnboardingCompleted()
     visible.value = false
