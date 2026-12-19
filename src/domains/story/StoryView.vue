@@ -2,12 +2,16 @@
   <PrimaryPageShell class="story-page" scroll="locked" help-page-id="story">
     <template #toolbar>
       <div class="overlay-toggle">
-        <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
-        <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
-        <label>浮窗宽度 <el-input-number :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
-        <label>透明度 <el-input-number :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
-        <span class="overlay-toggle__switch-label">游戏浮窗</span>
-        <el-switch :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
+        <div class="overlay-toggle__controls">
+          <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
+          <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
+          <label>浮窗宽度 <el-input-number size="small" :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
+          <label>透明度 <el-input-number size="small" :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
+        </div>
+        <div class="overlay-toggle__switch">
+          <span class="overlay-toggle__switch-label">游戏浮窗</span>
+          <el-switch size="small" :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
+        </div>
       </div>
     </template>
 
@@ -728,9 +732,10 @@ async function confirmDeleteGroup(group) {
 
 <style scoped lang="less">
 .panel-header, .overlay-toggle, .group-header, .skill-row, .step-title, .level-toggle, .preset-bar { display: flex; align-items: center; }
-.overlay-toggle { width: 100%; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
-.overlay-toggle label, .overlay-toggle__switch-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-regular); }
-.overlay-toggle :deep(.el-input-number) { width: 118px; }
+.overlay-toggle { width: 100%; gap: 10px 16px; flex-wrap: wrap; justify-content: space-between; }
+.overlay-toggle__controls, .overlay-toggle__switch { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.overlay-toggle label, .overlay-toggle__switch-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-regular); white-space: nowrap; }
+.overlay-toggle :deep(.el-input-number) { width: 108px; }
 .story-workspace { min-height: 0; flex: 1; align-items: stretch; overflow: hidden; }
 .story-workspace > .el-col { display: flex; min-height: 0; }
 .story-workspace > .el-col > .el-card { width: 100%; height: 100%; overflow: hidden; }

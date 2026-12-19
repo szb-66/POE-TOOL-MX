@@ -67,36 +67,121 @@ body {
 }
 
 .primary-page__tabs {
+  --el-tabs-header-height: 45px;
   display: flex;
-  flex: 0 0 auto;
-  align-items: center;
+  flex: 0 0 46px;
+  height: 46px;
+  box-sizing: border-box;
+  align-items: stretch;
+  justify-content: space-between;
   gap: var(--spacing-md);
   min-width: 0;
   padding: 0 20px;
   border-bottom: 1px solid var(--border-base);
-  background: var(--bg-primary);
+  background: var(--surface-1, var(--bg-primary));
 }
 
-.primary-page__tabs > .el-tabs {
-  flex: 1;
+.primary-page__tabs > .el-tabs,
+.primary-page__el-tabs {
+  flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
 }
 
 .primary-page__tabs-extra {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  height: 100%;
+
+  > * {
+    margin-top: 0;
+    margin-bottom: 0;
+  }
 }
 
-.primary-page__tabs .el-tabs__header {
+.primary-page .primary-page__tabs .el-tabs__header {
   margin: 0;
+  height: 100%;
+}
+
+.primary-page .primary-page__tabs .el-tabs__nav-wrap,
+.primary-page .primary-page__tabs .el-tabs__nav-scroll,
+.primary-page .primary-page__tabs .el-tabs__nav {
+  height: 100%;
+  margin-bottom: 0;
 }
 
 /* 外层页签栏已经提供底部分隔线，避免与 Element Plus 默认底线叠成粗线。 */
-.primary-page__tabs .el-tabs__nav-wrap::after {
+.primary-page .primary-page__tabs .el-tabs__nav-wrap::after {
   display: none;
+}
+
+.primary-page .primary-page__tabs .el-tabs__item {
+  height: 45px;
+  line-height: 45px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.primary-page .primary-page__tabs .el-tabs--top .el-tabs__item.is-top:nth-child(2) {
+  padding-left: 0;
+}
+
+.primary-page .primary-page__tabs .el-tabs--top .el-tabs__item.is-top:last-child {
+  padding-right: 0;
+}
+
+.primary-page .primary-page__tabs .el-tabs__item.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.primary-page .primary-page__tabs .el-tabs__active-bar {
+  height: 2px;
+  bottom: 0;
+  background-color: var(--brand-color);
+}
+
+.primary-page__tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: inherit;
+}
+
+.primary-page__tab-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+
+  &.is-primary {
+    background: var(--el-color-success);
+  }
+
+  &.is-danger {
+    background: var(--el-color-danger);
+  }
+}
+
+.primary-page__toolbar-bar {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 46px;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
 }
 
 .primary-page__scroll {
@@ -175,8 +260,9 @@ html:is(.app-dark-theme, .app-light-theme) {
 
 html.main-window-theme {
   .primary-page { color: var(--text-primary); background: var(--app-bg); }
-  .primary-page__tabs {
-    border-color: var(--border-base);
+  .primary-page__tabs,
+  .primary-page__toolbar-bar {
+    border-bottom: 1px solid var(--border-base);
     background: var(--surface-1);
     box-shadow: inset 0 1px rgba(255, 255, 255, .025);
   }

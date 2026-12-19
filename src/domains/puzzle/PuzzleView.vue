@@ -1,12 +1,11 @@
 <template>
-  <PrimaryPageShell class="puzzle-page" help-page-id="puzzle">
-    <template #tabs>
-      <el-tabs v-model="activeLegacyTab" class="legacy-season-tabs" @tab-change="handleLegacyTabChange">
-        <el-tab-pane label="S30 海图" name="s30-chart" />
-        <el-tab-pane label="S30 海图制作" name="s30-chart-rolling" />
-        <el-tab-pane label="S30 永火接收舱" name="s30-allflame" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeLegacyTab"
+    class="puzzle-page"
+    :tabs="PUZZLE_TABS"
+    help-page-id="puzzle"
+    @tab-change="handleLegacyTabChange"
+  >
     <template #tabs-extra>
       <el-tag size="small" effect="plain">S30 过期赛季归档</el-tag>
     </template>
@@ -59,6 +58,11 @@ import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { usePuzzleStore } from '../../stores/puzzle.js'
 
 const store = usePuzzleStore()
+const PUZZLE_TABS = [
+  { name: 's30-chart', label: 'S30 海图' },
+  { name: 's30-chart-rolling', label: 'S30 海图制作' },
+  { name: 's30-allflame', label: 'S30 永火接收舱' }
+]
 const LEGACY_TAB_STORAGE_KEY = 'legacySeason.activeTab'
 const LEGACY_TABS = ['s30-chart', 's30-chart-rolling', 's30-allflame']
 const activeLegacyTab = ref(readPersistentTab(LEGACY_TAB_STORAGE_KEY, LEGACY_TABS, 's30-chart'))
@@ -119,7 +123,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.legacy-season-tabs { width: 100%; }
 .workspace { align-items: stretch; }
 .workspace > .el-col { display: flex; }
 .workspace > .el-col > :deep(.el-card) { width: 100%; flex: 1; }

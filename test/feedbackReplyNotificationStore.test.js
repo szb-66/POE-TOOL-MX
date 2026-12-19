@@ -190,9 +190,10 @@ test('通知点击可直达我的反馈并选中对应会话，未读红点分�
   assert.match(feedback, /<h3 id="feedback-title">问题反馈<\/h3>/, '内部标题不挂红点')
   assert.match(feedback, /const pendingId = String\(route\.query\.feedbackId \|\| ''\)/, '列表就绪后兜底重试选中')
   const settingsView = readFileSync(new URL('../src/domains/settings/SettingsView.vue', import.meta.url), 'utf8')
-  assert.match(settingsView, /feedback-tab-label/)
-  assert.match(settingsView, /feedbackRepliesStore\.unreadCount > 0/)
-  assert.match(settingsView, /feedback-unread-dot/)
+  const pageShell = readFileSync(new URL('../src/components/Layout/PrimaryPageShell.vue', import.meta.url), 'utf8')
+  assert.match(settingsView, /name:\s*'feedback'[\s\S]*?dot:\s*feedbackRepliesStore\.unreadCount > 0/)
+  assert.match(settingsView, /dotTone:\s*'danger'/)
+  assert.match(pageShell, /primary-page__tab-dot/)
 })
 
 async function withViteServer(t) {

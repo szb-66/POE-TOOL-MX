@@ -1,11 +1,10 @@
 <template>
-  <PrimaryPageShell class="map-page" help-page-id="map">
-    <template #tabs>
-      <el-tabs v-model="activeKind" class="kind-tabs">
-        <el-tab-pane label="异界地图" name="atlas" />
-        <el-tab-pane label="契约蓝图" name="heist" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeKind"
+    class="map-page"
+    :tabs="MAP_TABS"
+    help-page-id="map"
+  >
 
     <el-alert v-if="!canUseGameInput('map')" title="当前服务器暂未开放地图制作。" type="info" :closable="false" class="map-server-alert" />
     <el-row class="map-content app-grid" :gutter="16"><el-col :span="24">
@@ -54,6 +53,10 @@ import { commitGlobalShortcut, startMapRolling } from '@/utils/scriptService'
 import MapRollingHeader from './components/MapRollingHeader.vue'
 import MapRollingProfilePanel from './components/MapRollingProfilePanel.vue'
 
+const MAP_TABS = [
+  { name: 'atlas', label: '异界地图' },
+  { name: 'heist', label: '契约蓝图' }
+]
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
@@ -158,6 +161,5 @@ onBeforeUnmount(flushPresetSave)
 </script>
 
 <style scoped lang="less">
-.kind-tabs { width: 100%; }
 .map-server-alert { margin-bottom: 16px; }
 </style>

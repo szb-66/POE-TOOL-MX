@@ -1,8 +1,9 @@
 <template>
   <PrimaryPageShell class="tools-page" help-page-id="tools">
     <template #toolbar>
+      <span class="tools-toolbar-summary">共 {{ sites.length }} 个常用站点 · 支持拖拽卡片调整顺序</span>
       <div class="tools-toolbar-actions">
-        <el-button type="primary" :icon="Plus" @click="openCreateDialog">添加站点</el-button>
+        <el-button type="primary" size="small" :icon="Plus" @click="openCreateDialog">添加站点</el-button>
       </div>
     </template>
 
@@ -250,10 +251,15 @@ function clearDrag() {
     var(--bg-secondary);
 }
 
+.tools-toolbar-summary {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .tools-toolbar-actions {
   display: flex;
-  justify-content: flex-end;
-  width: 100%;
+  align-items: center;
+  gap: 8px;
 }
 
 .site-grid {

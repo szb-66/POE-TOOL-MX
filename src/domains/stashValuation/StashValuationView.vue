@@ -1,19 +1,18 @@
 <template>
   <PrimaryPageShell class="stash-valuation-page">
     <template v-if="store.isInternational" #toolbar>
-      <div class="heading-controls">
-        <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" class="rate-badge mono-num">
-          1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
-        </el-tag>
-        <el-radio-group
-          :model-value="store.preferences.displayUnit"
-          size="small"
-          @change="onUnitChange"
-        >
-          <el-radio-button value="divine">按 D 显示</el-radio-button>
-          <el-radio-button value="chaos">按 C 显示</el-radio-button>
-        </el-radio-group>
-      </div>
+      <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="rate-badge mono-num">
+        1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
+      </el-tag>
+      <span v-else class="toolbar-placeholder">国际服仓库资产估值</span>
+      <el-radio-group
+        :model-value="store.preferences.displayUnit"
+        size="small"
+        @change="onUnitChange"
+      >
+        <el-radio-button value="divine">按 D 显示</el-radio-button>
+        <el-radio-button value="chaos">按 C 显示</el-radio-button>
+      </el-radio-group>
     </template>
 
         <el-alert
@@ -445,12 +444,9 @@ async function onStartScan() {
 </script>
 
 <style scoped lang="less">
-.heading-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  width: 100%;
-  gap: 10px;
+.toolbar-placeholder {
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 .rate-badge {

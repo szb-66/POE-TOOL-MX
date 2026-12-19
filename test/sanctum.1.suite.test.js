@@ -1854,7 +1854,8 @@ test('页面三个同级页签，旧 IPC 与预加载入口已删除', () => {
   const source = fs.readFileSync('src/domains/sanctum/SanctumView.vue','utf8')
   const {descriptor,errors} = parse(source)
   assert.deepEqual(errors,[])
-  assert.deepEqual([...descriptor.template.content.matchAll(/<el-tab-pane label="([^"]+)"/g)].map(m=>m[1]),['楼层规划','路线策略','识别校准'])
+  const scriptContent = descriptor.scriptSetup?.content || ''
+  assert.deepEqual([...scriptContent.matchAll(/label:\s*'([^']+)'/g)].slice(0, 3).map(m=>m[1]),['楼层规划','路线策略','识别校准'])
   assert.match(source,/function openCalibration\(\) \{ tab.value = 'calibration' \}/)
   const actions = []
   const script = fs.readFileSync('electron/modules/ipc/sanctum.js','utf8')

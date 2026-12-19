@@ -1,18 +1,13 @@
 <template>
-  <PrimaryPageShell class="sanctum-page">
-    <template #tabs>
-      <el-tabs v-model="tab" class="sanctum-tabs">
-        <el-tab-pane label="楼层规划" name="floor" />
-        <el-tab-pane label="路线策略" name="strategy" />
-        <el-tab-pane label="识别校准" name="calibration" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="tab"
+    class="sanctum-page"
+    :tabs="SANCTUM_TABS"
+  >
     <template #tabs-extra>
-      <div class="toolbar">
-        <el-tag size="small">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
-        <label for="sanctum-enabled" class="sanctum-enable-label">启用圣所</label>
-        <el-switch id="sanctum-enabled" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
-      </div>
+      <el-tag size="small">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
+      <label for="sanctum-enabled" class="sanctum-enable-label">启用圣所</label>
+      <el-switch id="sanctum-enabled" size="small" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
     </template>
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
@@ -114,6 +109,11 @@ function openEffectReview(source,sourceFloor) {
   const target=effectEvidenceTargets(sourceFloor).find(target=>target.targetId === source.targetId && (!source.evidenceId || target.evidenceId === source.evidenceId))
   effectSelection.value=target?.previousCapture?.binding || {runId:target?.runId || sourceFloor?.runId,floorId:target?.floorId || sourceFloor?.floorId,targetId:source.targetId,evidenceId:source.evidenceId || target?.evidenceId}
 }
+const SANCTUM_TABS = [
+  { name: 'floor', label: '楼层规划' },
+  { name: 'strategy', label: '路线策略' },
+  { name: 'calibration', label: '识别校准' }
+]
 const tab = ref('floor'), selectedId = ref('')
 const openReadIssues = ref(['read-issues'])
 const openUnknownInfo = ref(['unknown'])
@@ -141,7 +141,6 @@ onMounted(() => perform('getState'))
 </script>
 <style scoped lang="less">
 @import './sanctumSection.less';
-.sanctum-tabs { width: 100%; }
 .sanctum-enable-label { font-size: 13px; color: var(--text-regular); white-space: nowrap; }
 .sanctum-page { h2 { margin: 0; } header p { margin: 6px 0 0; } }
 .floor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 16px; margin-bottom: 16px; }

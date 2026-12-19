@@ -1,34 +1,13 @@
 <template>
   <PrimaryPageShell
     ref="settingsShellRef"
+    v-model:active-tab="activeTab"
     class="settings-page"
-    tabs-class="settings-tab-bar"
+    :tabs="settingsTabs"
     content-class="settings-content"
     :help-topics="helpTopics"
+    @tab-change="handleTabChange"
   >
-    <template #tabs>
-      <el-tabs v-model="activeTab" class="settings-tabs" @tab-change="handleTabChange">
-        <el-tab-pane label="通用" name="general" />
-        <el-tab-pane label="自动操作" name="automation" />
-        <el-tab-pane label="界面识别" name="detection" />
-        <el-tab-pane label="覆盖层" name="overlay" />
-        <el-tab-pane label="系统" name="system" />
-        <el-tab-pane name="feedback">
-          <template #label>
-            <span class="feedback-tab-label">
-              问题反馈
-              <span
-                v-if="feedbackRepliesStore.unreadCount > 0"
-                class="feedback-unread-dot"
-                role="img"
-                aria-label="反馈有新回复"
-              />
-            </span>
-          </template>
-        </el-tab-pane>
-        <el-tab-pane label="关于" name="about" />
-      </el-tabs>
-    </template>
     <template #tabs-extra>
       <div class="settings-search-box">
         <el-autocomplete
@@ -93,7 +72,7 @@
 </template>
 
 <script setup>
-import { defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Search, TopRight } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
@@ -135,6 +114,21 @@ const priceCheckStore = usePriceCheckStore()
 const feedbackRepliesStore = useFeedbackRepliesStore()
 
 const SETTINGS_TAB_STORAGE_KEY = 'settings.activeTab'
+const settingsTabs = computed(() => [
+  { name: 'general', label: '通用' },
+  { name: 'automation', label: '自动操作' },
+  { name: 'detection', label: '界面识别' },
+  { name: 'overlay', label: '覆盖层' },
+  { name: 'system', label: '系统' },
+  {
+    name: 'feedback',
+    label: '问题反馈',
+    dot: feedbackRepliesStore.unreadCount > 0,
+    dotTone: 'danger',
+    dotLabel: '反馈有新回复'
+  },
+  { name: 'about', label: '关于' }
+])
 const activeTab = ref(readPersistentTab(SETTINGS_TAB_STORAGE_KEY, SETTINGS_TABS, 'general'))
 const visitedTabs = reactive(new Set([activeTab.value]))
 const settingsShellRef = ref(null)
@@ -252,12 +246,8 @@ async function handleReset() {
 
 <style scoped lang="less">
 .settings-page {
-  :deep(.settings-tab-bar) {
-    .settings-search-box { width: 220px; flex-shrink: 0; }
-    .settings-search-box .el-autocomplete { width: 100%; }
-    .feedback-tab-label { display: inline-flex; align-items: center; }
-    .feedback-unread-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--el-color-danger); }
-  }
+  .settings-search-box { width: 220px; flex-shrink: 0; }
+  .settings-search-box .el-autocomplete { width: 100%; }
 
   .settings-content-inner {
     width: 100%;

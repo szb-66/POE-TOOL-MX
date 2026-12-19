@@ -1,26 +1,10 @@
 <template>
-  <PrimaryPageShell class="combat-page" help-page-id="combat">
-    <template #tabs>
-      <el-tabs v-model="activeTab" class="combat-tabs">
-        <el-tab-pane name="potion">
-          <template #label>
-            <span class="tab-label">
-              <span>喝药</span>
-              <span v-if="combatStore.active" class="tab-dot" />
-            </span>
-          </template>
-        </el-tab-pane>
-        <el-tab-pane label="回城" name="portal" />
-        <el-tab-pane name="mechanic">
-          <template #label>
-            <span class="tab-label">
-              <span>玩法洗词</span>
-              <span v-if="mechanicRollerStore.enabled || mechanicRollerStore.running" class="tab-dot" />
-            </span>
-          </template>
-        </el-tab-pane>
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeTab"
+    class="combat-page"
+    :tabs="combatTabs"
+    help-page-id="combat"
+  >
 
       <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
 
@@ -295,6 +279,11 @@ const combatStore = useCombatStore()
 const mechanicRollerStore = useMapMechanicRollerStore()
 const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
 const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
+const combatTabs = computed(() => [
+  { name: 'potion', label: '喝药', dot: Boolean(combatStore.active), dotTone: 'primary' },
+  { name: 'portal', label: '回城' },
+  { name: 'mechanic', label: '玩法洗词', dot: Boolean(mechanicRollerStore.enabled || mechanicRollerStore.running), dotTone: 'primary' }
+])
 
 function syncActiveTabFromRoute() {
   const normalized = String(route.query?.tab || '')
@@ -537,25 +526,8 @@ async function saveShortcut(key, value) {
 </script>
 
 <style scoped lang="less">
-.combat-tabs {
-  width: 100%;
-}
-
 .server-alert {
   margin-bottom: 14px;
-}
-
-.tab-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--el-color-success);
 }
 
 .module-header, .module-title, .card-title, .module-action, .position-row, .safe-zone-row {

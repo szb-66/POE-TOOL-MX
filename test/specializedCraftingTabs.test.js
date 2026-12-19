@@ -121,7 +121,7 @@ test('制作页公开三个可记忆 Tab，精华坐标随预设而花园按钮�
     readFile('src/domains/dashboard/useDashboard.js', 'utf8'),
     readFile('src/utils/craftingRestart.js', 'utf8')
   ])
-  for (const label of ['通用', '精华', '花园工艺']) assert.match(view, new RegExp(`label="${label}"`))
+  for (const label of ['通用', '精华', '花园工艺']) assert.match(view, new RegExp(`label:\\s*'${label}'`))
   assert.match(view, /itemCraftingKind/)
   assert.match(panel, /currentEssencePreset/)
   assert.match(panel, /essencePosition/)

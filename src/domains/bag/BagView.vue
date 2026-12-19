@@ -1,11 +1,11 @@
 <template>
-  <PrimaryPageShell class="bag-page" help-page-id="bag">
-    <template #tabs>
-      <el-tabs v-model="activeTab" class="storage-tabs" @tab-change="handleStorageTabChange">
-        <el-tab-pane label="入库" name="inbound" />
-        <el-tab-pane label="取件" name="pickup" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeTab"
+    class="bag-page"
+    :tabs="BAG_TABS"
+    help-page-id="bag"
+    @tab-change="handleStorageTabChange"
+  >
 
     <template v-if="activeTab === 'inbound'">
       <div class="section-header"><h3 class="section-title">背包安全入库</h3></div>
@@ -429,6 +429,10 @@ const junfengStore = useJunfengStore()
 const interfaceStore = useInterfaceDetectionStore()
 const settingsStore = useSettingsStore()
 const STORAGE_TAB_STORAGE_KEY = 'storage.activeTab'
+const BAG_TABS = [
+  { name: 'inbound', label: '入库' },
+  { name: 'pickup', label: '取件' }
+]
 const STORAGE_TABS = ['inbound', 'pickup']
 const activeTab = ref(readPersistentTab(STORAGE_TAB_STORAGE_KEY, STORAGE_TABS, 'inbound'))
 const calibrationOptions = [
@@ -711,7 +715,6 @@ async function handleStopStash() {
 </script>
 
 <style scoped lang="less">
-.storage-tabs { width: 100%; }
 .section-header { margin: 0 0 var(--spacing-sm) var(--spacing-xs); }
 .section-header--actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .calibration-actions { display: flex; align-items: center; gap: 8px; }

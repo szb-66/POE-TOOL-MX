@@ -1,12 +1,10 @@
 <template>
-  <PrimaryPageShell class="items-page" help-page-id="items">
-    <template #tabs>
-      <el-tabs v-model="activeKind" class="kind-tabs">
-        <el-tab-pane label="通用" name="general" />
-        <el-tab-pane label="精华" name="essence" />
-        <el-tab-pane label="花园工艺" name="harvest" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeKind"
+    class="items-page"
+    :tabs="ITEM_TABS"
+    help-page-id="items"
+  >
 
     <el-alert v-if="!canUseGameInput('items')" title="当前服务器暂未开放物品制作，可先配置预设与词缀。" type="info" :closable="false" class="items-server-alert" />
     <el-row class="app-grid" :gutter="16"><el-col :span="24">
@@ -36,6 +34,11 @@ import { usePresetStore } from '@/stores/preset'
 import { useScriptStore } from '@/stores/script'
 import { canUseGameInput } from '@/utils/serverContext.js'
 
+const ITEM_TABS = [
+  { name: 'general', label: '通用' },
+  { name: 'essence', label: '精华' },
+  { name: 'harvest', label: '花园工艺' }
+]
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
 const activeKind = computed({ get: () => presetStore.itemCraftingKind, set: value => presetStore.setItemCraftingKind(value) })
@@ -54,7 +57,6 @@ const eldritchRuntimeText = computed(() => {
 </script>
 
 <style scoped lang="less">
-.kind-tabs { width: 100%; }
 .items-server-alert { margin-bottom: var(--spacing-md); }
 .eldritch-runtime { margin-bottom: var(--spacing-md); }
 .module-section { margin-bottom: var(--spacing-md); padding: var(--spacing-lg); border: 1px solid var(--border-base); border-radius: 8px; background: var(--bg-primary); box-shadow: none; }

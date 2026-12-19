@@ -1,11 +1,9 @@
 <template>
-  <PrimaryPageShell class="valuable-bases-page">
-    <template #tabs>
-      <el-tabs v-model="activeTab" class="vb-tabs">
-        <el-tab-pane label="高价底材榜" name="bases" />
-        <el-tab-pane label="高价改造词缀组合" name="alt-combos" />
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeTab"
+    class="valuable-bases-page"
+    :tabs="VALUABLE_BASES_TABS"
+  >
     <template #tabs-extra>
       <div class="heading-controls">
         <el-tag type="info" effect="plain" size="small">
@@ -612,6 +610,10 @@ const presetStore = usePresetStore()
 const featureModulesStore = useFeatureModulesStore()
 const poeAccountStore = usePoeAccountStore()
 
+const VALUABLE_BASES_TABS = [
+  { name: 'bases', label: '高价底材榜' },
+  { name: 'alt-combos', label: '高价改造词缀组合' }
+]
 const activeTab = ref('bases')
 const priceUnit = ref('auto')
 const pageError = ref('')
@@ -1155,10 +1157,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.vb-tabs {
-  width: 100%;
-}
-
 .heading-controls {
   display: flex;
   align-items: center;
@@ -1180,10 +1178,6 @@ onUnmounted(() => {
 
 .source-notice__action {
   margin-left: auto;
-}
-
-.vb-tabs :deep(.el-tabs__header) {
-  margin-bottom: 12px;
 }
 
 .toolbar-card {

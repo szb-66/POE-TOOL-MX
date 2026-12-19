@@ -1087,7 +1087,7 @@ test('抽屉默认展开唯一主题并保持只读展示', () => {
 
 test('设置关于分类展示真实版本与项目链接', () => {
   const settings = source('src/domains/settings/SettingsView.vue')
-  assert.match(settings, /<el-tab-pane label="关于" name="about" \/>/)
+  assert.match(settings, /name:\s*'about',\s*label:\s*'关于'/)
   assert.match(settings, /v-show="activeTab === 'about'"/)
   assert.match(settings, /packageConfig\.version/)
   assert.match(settings, /target="_blank" rel="noreferrer"/)
@@ -1560,8 +1560,8 @@ test('正则页默认商城并提供地图标签、固定结果栏和 250 字符
   const vendor = source('src/domains/regex/VendorRegexPanel.vue')
   const map = source('src/domains/regex/MapRegexPanel.vue')
   const result = source('src/domains/regex/RegexResultCard.vue')
-  assert.match(view, /label="商城" name="vendor"/)
-  assert.match(view, /label="地图" name="map"/)
+  assert.match(view, /name:\s*'vendor',\s*label:\s*'商城'/)
+  assert.match(view, /name:\s*'map',\s*label:\s*'地图'/)
   assert.match(view, /readPersistentTab\('regexActiveTab', TABS, 'vendor'\)/)
   assert.match(vendor, /position: sticky/)
   assert.doesNotMatch(vendor, /三连孔色|二连孔色|指定连接颜色|exactColors|threeLinks|twoLinks/)

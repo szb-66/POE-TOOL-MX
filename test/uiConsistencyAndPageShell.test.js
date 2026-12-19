@@ -47,7 +47,7 @@ test('PrimaryPageShell: 完整编译并暴露标准插槽、锁高模式与滚�
   const source = readRepo('src/components/Layout/PrimaryPageShell.vue')
   assert.match(source, /scroll:\s*\{\s*type:\s*String,\s*default:\s*'auto'/)
   assert.match(source, /helpPageId:/)
-  assert.match(source, /<slot name="tabs"/)
+  assert.match(source, /<slot[^>]*name="tabs"/)
   assert.match(source, /<slot name="tabs-extra"/)
   assert.match(source, /<slot name="toolbar"/)
   assert.match(source, /defineExpose\(\{\s*scrollEl,\s*contentEl,\s*setScrollTop,\s*openHelp\s*\}\)/)
@@ -88,9 +88,30 @@ test('页面框架统一性: 全部 19 个一级主窗口路由页均接入 Prim
   }
 
   // 重点回归校验：无历史布局反模式
-  const bag = readRepo('src/domains/bag/BagView.vue')
-  assert.doesNotMatch(bag, /:deep\(\.el-tabs__/, 'BagView 不应再克隆覆写 .el-tabs__* 样式')
-  assert.match(bag, /<template #tabs>/, 'BagView 应使用 PrimaryPageShell 吸顶 #tabs')
+  const TOP_TAB_ROUTE_VIEWS = [
+    'src/domains/items/ItemsView.vue',
+    'src/domains/bag/BagView.vue',
+    'src/domains/sanctum/SanctumView.vue',
+    'src/domains/map/MapView.vue',
+    'src/domains/combat/CombatView.vue',
+    'src/domains/regex/RegexView.vue',
+    'src/domains/valuableBases/ValuableBasesView.vue',
+    'src/domains/puzzle/PuzzleView.vue',
+    'src/domains/pobExport/PobExportView.vue',
+    'src/domains/settings/SettingsView.vue'
+  ]
+  for (const relPath of TOP_TAB_ROUTE_VIEWS) {
+    const content = readRepo(relPath)
+    assert.match(content, /<PrimaryPageShell[\s\S]*?:tabs="/, `${relPath} 必须通过 PrimaryPageShell 声明式 :tabs 渲染顶层页签`)
+    assert.match(content, /<PrimaryPageShell[\s\S]*?v-model:active-tab="/, `${relPath} 必须使用 v-model:active-tab 绑定当前顶层页签`)
+    assert.doesNotMatch(content, /<el-tabs\b/, `${relPath} 不应直接手写顶层 <el-tabs>`)
+    assert.doesNotMatch(content, /:deep\(\.el-tabs__/, `${relPath} 不应残留顶层 .el-tabs__* 样式覆写`)
+  }
+
+  const shell = readRepo('src/components/Layout/PrimaryPageShell.vue')
+  assert.doesNotMatch(shell, /<el-icon\b/, 'PrimaryPageShell 顶层页签栏应保持纯文字无图标规范')
+  const commonLess = readRepo('src/styles/common.less')
+  assert.match(commonLess, /\.primary-page__tabs\s*\{[\s\S]*?height:\s*46px;[\s\S]*?padding:\s*0 20px;/, '顶层 Tab 栏必须锁定 46px 高度与 20px 左右内边距')
 
   const settings = readRepo('src/domains/settings/SettingsView.vue')
   assert.doesNotMatch(settings, /<el-scrollbar\b/, 'SettingsView 应统一使用 PrimaryPageShell 原生滚动区')

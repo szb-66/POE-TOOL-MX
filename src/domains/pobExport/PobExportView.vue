@@ -1,25 +1,9 @@
 <template>
-  <PrimaryPageShell class="pob-page" tabs-class="pob-tab-bar">
-    <template #tabs>
-      <el-tabs v-model="activeTab" class="pob-tabs">
-        <el-tab-pane name="export">
-          <template #label>
-            <span class="tab-label">
-              <el-icon><Download /></el-icon>
-              <span>角色导出与启动</span>
-            </span>
-          </template>
-        </el-tab-pane>
-        <el-tab-pane name="advisor">
-          <template #label>
-            <span class="tab-label">
-              <el-icon><DataAnalysis /></el-icon>
-              <span>构筑诊断与优化</span>
-            </span>
-          </template>
-        </el-tab-pane>
-      </el-tabs>
-    </template>
+  <PrimaryPageShell
+    v-model:active-tab="activeTab"
+    class="pob-page"
+    :tabs="POB_TABS"
+  >
     <template #tabs-extra>
       <div v-if="activeTab === 'advisor' && advisorStore.status.loaded" class="tab-bar-status">
         <span
@@ -68,7 +52,6 @@
 
 <script setup>
 import { ref, watch } from 'vue'
-import { DataAnalysis, Download } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -77,6 +60,10 @@ import { usePobAdvisorStore } from '../pobAdvisor/advisorStore.js'
 import PobExportPanel from './PobExportPanel.vue'
 import PobLauncherPanel from './PobLauncherPanel.vue'
 
+const POB_TABS = [
+  { name: 'export', label: '角色导出与启动' },
+  { name: 'advisor', label: '构筑诊断与优化' }
+]
 const account = usePoeAccountStore()
 const advisorStore = usePobAdvisorStore()
 const activeTab = ref('export')
@@ -98,15 +85,6 @@ function handleDiagnose(payload) {
 .pob-page {
   color: var(--text-primary);
   background: var(--app-bg, var(--bg-secondary));
-}
-.pob-tab-bar {
-  justify-content: space-between;
-}
-.tab-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
 }
 .tab-bar-status {
   display: flex;

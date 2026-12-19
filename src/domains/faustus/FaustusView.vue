@@ -1,9 +1,11 @@
 <template>
   <PrimaryPageShell class="faustus-page">
     <template #toolbar>
-      <el-alert class="faustus-top-alert" type="warning" :closable="false" show-icon title="开始前请确认游戏已打开目标浮士德市集页。本功能不会寻找 NPC、切换页签或自动重试提交。" />
-      <el-tag :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
+      <span class="faustus-toolbar-summary">浮士德通货市集自动取货与摆卖</span>
+      <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
     </template>
+
+    <el-alert class="faustus-top-alert" type="warning" :closable="false" show-icon title="开始前请确认游戏已打开目标浮士德市集页。本功能不会寻找 NPC、切换页签或自动重试提交。" />
 
         <el-row class="app-grid content-grid" :gutter="16">
           <el-col :xs="24" :lg="9">
@@ -476,9 +478,10 @@ onUnmounted(() => {
 
 <style scoped lang="less">
 .card-header, .config-card-title, .config-step__heading, .run-controls { display: flex; align-items: center; }
-.faustus-top-alert { flex: 1; min-width: 260px; }
+.faustus-toolbar-summary { color: var(--text-secondary); font-size: 13px; }
+.faustus-top-alert { margin-bottom: 16px; }
 .muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
-.content-grid { margin-top: 16px; }
+.content-grid { margin-top: 0; }
 .card-header, .config-card-title, .config-step__heading { justify-content: space-between; gap: 12px; }
 .card-header__sub { margin-left: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .config-card-title span { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
