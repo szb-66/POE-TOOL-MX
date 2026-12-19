@@ -75,7 +75,24 @@
       </article>
 
       <article class="kpi-card is-highlight" @click="$emit('select-tab', 'loot')">
-        <span class="kpi-label">{{ rangePrefix }}{{ hasAnyCost ? '累计净收益' : '累计收益' }}</span>
+        <span class="kpi-label">
+          <span>{{ rangePrefix }}{{ hasAnyCost ? '累计净收益' : '累计收益' }}</span>
+          <el-tooltip
+            :content="totalProfitTooltip"
+            placement="top"
+            :show-after="120"
+            popper-class="map-profit-help-tooltip"
+          >
+            <el-icon
+              class="kpi-help-icon"
+              tabindex="0"
+              :aria-label="`${rangePrefix}${hasAnyCost ? '累计净收益' : '累计收益'}统计说明`"
+              @click.stop
+            >
+              <QuestionFilled />
+            </el-icon>
+          </el-tooltip>
+        </span>
         <strong class="kpi-value mono-num" :class="profitColorClass(primaryTotalChaos)">
           {{ formatMoney(primaryTotalChaos, moneyOpts({ signed: primaryTotalChaos !== 0 })) }}
         </strong>
@@ -88,7 +105,24 @@
       </article>
 
       <article class="kpi-card" @click="$emit('select-tab', 'maps')">
-        <span class="kpi-label">每张图平均{{ hasAnyCost ? '净赚' : '收益' }}</span>
+        <span class="kpi-label">
+          <span>每张图平均{{ hasAnyCost ? '净赚' : '收益' }}</span>
+          <el-tooltip
+            :content="avgProfitTooltip"
+            placement="top"
+            :show-after="120"
+            popper-class="map-profit-help-tooltip"
+          >
+            <el-icon
+              class="kpi-help-icon"
+              tabindex="0"
+              :aria-label="`每张图平均${hasAnyCost ? '净赚' : '收益'}统计说明`"
+              @click.stop
+            >
+              <QuestionFilled />
+            </el-icon>
+          </el-tooltip>
+        </span>
         <strong class="kpi-value mono-num" :class="profitColorClass(primaryAvgChaos)">
           {{ panel.count > 0 ? formatMoney(primaryAvgChaos, moneyOpts({ signed: primaryAvgChaos !== 0 })) : '—' }}
         </strong>
@@ -121,6 +155,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { QuestionFilled } from '@element-plus/icons-vue'
 import { mapLabel } from '../../../../shared/mapTrackerLabels.js'
 import {
   formatDuration,
@@ -146,6 +181,16 @@ defineEmits(['focus-run', 'select-tab'])
 
 const primaryTotalChaos = computed(() => (props.hasAnyCost ? props.panel.netChaos : props.panel.grossChaos) || 0)
 const primaryAvgChaos = computed(() => (props.hasAnyCost ? props.panel.avgNetChaos : props.panel.avgGrossChaos) || 0)
+const totalProfitTooltip = computed(() => (
+  props.hasAnyCost
+    ? '通过一键入库识别入库物品，并结合行情或自定义单价汇总总价值，再扣除所选时段的单图成本。'
+    : '通过一键入库识别入库物品，并结合行情或自定义单价汇总所选时段的总价值。'
+))
+const avgProfitTooltip = computed(() => (
+  props.hasAnyCost
+    ? '通过一键入库识别并归属到各张地图的入库物品价值，结合行情或自定义单价扣除单图成本后除以已完成刷图张数。'
+    : '通过一键入库识别并归属到各张地图的入库物品价值，结合行情或自定义单价计算后除以已完成刷图张数。'
+))
 const liveStripClass = computed(() => ({
   'is-active': Boolean(props.activeRunSummary),
   'is-paused': Boolean(props.activeRunSummary && props.paused),
@@ -292,8 +337,48 @@ function profitColorClass(value) {
 }
 
 .kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
+  line-height: 1.4;
   color: var(--text-secondary);
+}
+
+.kpi-help-icon {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: help;
+  opacity: 0.78;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+
+  &:hover,
+  &:focus-visible {
+    opacity: 1;
+    color: var(--brand-color);
+    outline: none;
+  }
+}
+
+:global(.map-profit-help-tooltip.el-popper),
+:global(.map-profit-help-tooltip.el-popper.is-dark),
+:global(.map-profit-help-tooltip.el-popper.is-light) {
+  max-width: 280px;
+  padding: 8px 11px;
+  line-height: 1.55;
+  white-space: normal;
+  background: var(--surface-2, #1c2129);
+  color: var(--text-primary, #f2efe8);
+  border: 1px solid var(--border-base, #2c333d);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+:global(.map-profit-help-tooltip.el-popper > .el-popper__arrow::before),
+:global(.map-profit-help-tooltip.el-popper.is-dark > .el-popper__arrow::before),
+:global(.map-profit-help-tooltip.el-popper.is-light > .el-popper__arrow::before) {
+  background: var(--surface-2, #1c2129);
+  border-color: var(--border-base, #2c333d);
 }
 
 .kpi-value {

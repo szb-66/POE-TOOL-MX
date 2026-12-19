@@ -388,3 +388,24 @@ test('紧急停止暂停跟踪器且已彻底清理旧的鼠标掉落监听死�
   assert.doesNotMatch(broker, /map-tracker\.loot-click/)
   assert.doesNotMatch(main, /MapTrackerHold|mapTrackerHold|map_tracker_hold/)
 })
+
+test('刷图收益与每张图平均收益指标卡提供小问号悬停口径说明', () => {
+  const liveStrip = source('src/domains/mapTracker/components/MapTrackerLiveStrip.vue')
+  const drawer = source('src/domains/mapTracker/MapTrackerDrawer.vue')
+
+  for (const [label, content] of [['MapTrackerLiveStrip', liveStrip], ['MapTrackerDrawer', drawer]]) {
+    assert.match(content, /import\s*\{\s*QuestionFilled\s*\}\s*from\s*'@element-plus\/icons-vue'/, `${label} 应引入 QuestionFilled 图标`)
+    assert.match(content, /<el-tooltip[\s\S]*?:content="totalProfitTooltip"[\s\S]*?popper-class="map-profit-help-tooltip"/, `${label} 累计收益应提供 el-tooltip 说明`)
+    assert.match(content, /<el-tooltip[\s\S]*?:content="avgProfitTooltip"[\s\S]*?popper-class="map-profit-help-tooltip"/, `${label} 每张图平均收益应提供 el-tooltip 说明`)
+    assert.match(content, /通过一键入库识别/, `${label} 说明文案应明确通过一键入库识别入库物品`)
+    assert.match(content, /行情或自定义单价/, `${label} 说明文案应准确表述结合行情或自定义单价计算价值`)
+    assert.match(content, /单图成本/, `${label} 净收益口径应准确体现扣除单图成本`)
+    assert.match(content, /\.map-profit-help-tooltip\.el-popper[\s\S]*?\.el-popper__arrow::before/, `${label} 应统一深浅色气泡与箭头样式`)
+  }
+
+  // 卡片本身可点击切换页签，问号图标必须阻止点击冒泡
+  const stopClickCount = (liveStrip.match(/class="kpi-help-icon"[\s\S]*?@click\.stop/g) || []).length
+  assert.equal(stopClickCount, 2, '两张收益卡片的小问号图标均应阻止点击冒泡')
+  assert.doesNotMatch(liveStrip, /class="kpi-help-icon"[^>]*\btitle=/, '不得使用原生 title 属性替代 el-tooltip')
+  assert.doesNotMatch(drawer, /class="summary-help-icon"[^>]*\btitle=/, '不得使用原生 title 属性替代 el-tooltip')
+})

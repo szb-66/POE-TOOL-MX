@@ -43,7 +43,19 @@
           <strong class="mono-num">{{ historySummary.count }} <small>张</small></strong>
         </div>
         <div class="summary-cell">
-          <span>累计收益</span>
+          <span class="summary-label">
+            <span>累计收益</span>
+            <el-tooltip
+              :content="totalProfitTooltip"
+              placement="top"
+              :show-after="120"
+              popper-class="map-profit-help-tooltip"
+            >
+              <el-icon class="summary-help-icon" tabindex="0" aria-label="累计收益统计说明">
+                <QuestionFilled />
+              </el-icon>
+            </el-tooltip>
+          </span>
           <strong class="mono-num" :class="profitClass(hasHistoryCost ? historySummary.netChaos : historySummary.grossChaos)">
             {{ formatMoney(hasHistoryCost ? historySummary.netChaos : historySummary.grossChaos, moneyOpts({ signed: true })) }}
           </strong>
@@ -52,7 +64,19 @@
           </small>
         </div>
         <div class="summary-cell">
-          <span>每张均收益</span>
+          <span class="summary-label">
+            <span>每张均收益</span>
+            <el-tooltip
+              :content="avgProfitTooltip"
+              placement="top"
+              :show-after="120"
+              popper-class="map-profit-help-tooltip"
+            >
+              <el-icon class="summary-help-icon" tabindex="0" aria-label="每张均收益统计说明">
+                <QuestionFilled />
+              </el-icon>
+            </el-tooltip>
+          </span>
           <strong class="mono-num" :class="profitClass(hasHistoryCost ? historySummary.avgNetChaos : historySummary.avgGrossChaos)">
             {{ historySummary.count > 0 ? formatMoney(hasHistoryCost ? historySummary.avgNetChaos : historySummary.avgGrossChaos, moneyOpts({ signed: hasHistoryCost, autoSmallChaos: true })) : '—' }}
           </strong>
@@ -165,6 +189,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { QuestionFilled } from '@element-plus/icons-vue'
 import { mapLabel } from '../../../shared/mapTrackerLabels.js'
 import { electronApi } from '@/api/electron.js'
 import { useMapTrackerStore } from '@/stores/mapTracker.js'
@@ -202,6 +227,16 @@ const dateShortcuts = [
 
 const historySummary = computed(() => store.history.summary || null)
 const hasHistoryCost = computed(() => (historySummary.value?.costChaos || 0) > 0)
+const totalProfitTooltip = computed(() => (
+  hasHistoryCost.value
+    ? '通过一键入库识别并归属到各张地图的入库物品，结合行情或自定义单价汇总总价值，再扣除当前筛选结果的单图成本。'
+    : '通过一键入库识别并归属到各张地图的入库物品，结合行情或自定义单价汇总当前筛选结果的总价值。'
+))
+const avgProfitTooltip = computed(() => (
+  hasHistoryCost.value
+    ? '通过一键入库识别并归属到各张地图的入库物品价值，结合行情或自定义单价扣除单图成本后除以筛选范围内的刷图张数。'
+    : '通过一键入库识别并归属到各张地图的入库物品价值，结合行情或自定义单价计算后除以筛选范围内的刷图张数。'
+))
 
 const moneyOpts = (extra = {}) => ({
   unit: store.displayUnit,
@@ -366,7 +401,30 @@ async function exportCsv() {
 
   > span {
     font-size: 12px;
+    line-height: 1.4;
     color: var(--text-secondary);
+  }
+
+  .summary-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .summary-help-icon {
+    font-size: 13px;
+    color: var(--text-secondary);
+    cursor: help;
+    opacity: 0.78;
+    flex-shrink: 0;
+    transition: opacity 0.15s ease, color 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+      opacity: 1;
+      color: var(--brand-color);
+      outline: none;
+    }
   }
 
   > strong {
@@ -384,6 +442,26 @@ async function exportCsv() {
     font-size: 11.5px;
     color: var(--text-secondary);
   }
+}
+
+:global(.map-profit-help-tooltip.el-popper),
+:global(.map-profit-help-tooltip.el-popper.is-dark),
+:global(.map-profit-help-tooltip.el-popper.is-light) {
+  max-width: 280px;
+  padding: 8px 11px;
+  line-height: 1.55;
+  white-space: normal;
+  background: var(--surface-2, #1c2129);
+  color: var(--text-primary, #f2efe8);
+  border: 1px solid var(--border-base, #2c333d);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+:global(.map-profit-help-tooltip.el-popper > .el-popper__arrow::before),
+:global(.map-profit-help-tooltip.el-popper.is-dark > .el-popper__arrow::before),
+:global(.map-profit-help-tooltip.el-popper.is-light > .el-popper__arrow::before) {
+  background: var(--surface-2, #1c2129);
+  border-color: var(--border-base, #2c333d);
 }
 
 .expanded-history {
