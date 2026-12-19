@@ -160,6 +160,45 @@ export function formatValuableBasesError(error, fallback = '操作失败，请�
   return raw
 }
 
+export function classifyMarketQuoteError(error, fallback = '核价失败') {
+  const code = String(error?.code || error?.error?.code || '').trim().toUpperCase()
+  const message = formatValuableBasesError(error, fallback)
+  if (code === 'SESSION_EXPIRED' || /登录|会话已失效|POESESSID/i.test(message)) {
+    return {
+      code: code || 'SESSION_EXPIRED',
+      kind: 'auth',
+      badge: '需登录',
+      message,
+      needsLogin: true
+    }
+  }
+  if (code === 'RATE_LIMITED' || /频率|限流|429/i.test(message)) {
+    return {
+      code: code || 'RATE_LIMITED',
+      kind: 'rate-limit',
+      badge: '请求限流',
+      message,
+      needsLogin: false
+    }
+  }
+  if (code === 'NETWORK_ERROR' || /超时|无法连接|网络/i.test(message)) {
+    return {
+      code: code || 'NETWORK_ERROR',
+      kind: 'network',
+      badge: '网络异常',
+      message,
+      needsLogin: false
+    }
+  }
+  return {
+    code: code || 'CHECK_FAILED',
+    kind: 'error',
+    badge: '查询失败',
+    message,
+    needsLogin: false
+  }
+}
+
 export function resolveMarketEmptyState({
   loading = false,
   error = '',

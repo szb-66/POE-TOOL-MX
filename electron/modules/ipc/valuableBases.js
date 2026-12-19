@@ -34,6 +34,8 @@ export function registerValuableBasesHandlers(service, { getMainWindow, onboardi
   ipcMain.handle('valuable-bases:batch-check-alt-combos', invoke((payload) => service.batchCheckAltCombos(payload)))
   ipcMain.handle('valuable-bases:cancel-batch-check', invoke(() => service.cancelBatchCheck()))
   ipcMain.handle('valuable-bases:open-trade-url', invoke((url) => service.openTradeUrl(url)))
+  ipcMain.handle('valuable-bases:open-base-trade', invoke((payload) => service.openBaseTrade(payload)))
+  ipcMain.handle('valuable-bases:open-alt-combo-trade', invoke((payload) => service.openAltComboTrade(payload)))
 
   service.onProgress((progress) => {
     const mainWindow = getMainWindow?.()

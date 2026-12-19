@@ -485,7 +485,9 @@ const mockApi = {
     checkAltComboPrice: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持官方市集实时核价' } }),
     batchCheckAltCombos: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持官方市集批量核价' } }),
     cancelBatchCheck: () => Promise.resolve({ success: true, data: { cancelled: false } }),
-    openTradeUrl: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持打开外部市集链接' } }),
+    openTradeUrl: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持打开内置市集窗口' } }),
+    openBaseTrade: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持打开内置市集窗口' } }),
+    openAltComboTrade: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持打开内置市集窗口' } }),
     onBatchProgress: () => () => {}
   },
   localization: {
@@ -1530,6 +1532,8 @@ export const electronApi = isElectron ? {
       batchCheckAltCombos: (payload) => invoke('batchCheckAltCombos', craftingIpcPayload(payload)),
       cancelBatchCheck: () => invoke('cancelBatchCheck'),
       openTradeUrl: (url) => invoke('openTradeUrl', String(url || '')),
+      openBaseTrade: (payload) => invoke('openBaseTrade', craftingIpcPayload(payload)),
+      openAltComboTrade: (payload) => invoke('openAltComboTrade', craftingIpcPayload(payload)),
       onBatchProgress: (callback) => window.electronAPI.onValuableBasesBatchProgress?.(callback) || (() => {})
     }
   })()

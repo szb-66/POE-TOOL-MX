@@ -122,7 +122,7 @@ export function registerIpcHandlers(dependencies) {
   if (poeCnAccount) registerPoeCnAccountHandlers(poeCnAccount, window)
   if (dependencies.pobExport) registerPobExportHandlers(dependencies.pobExport, { featureUsage, onboardingTelemetry })
   if (dependencies.pobLauncher) registerPobLauncherHandlers(dependencies.pobLauncher, getMainWindow, { featureUsage })
-  if (dependencies.pobAdvisor) registerPobAdvisorHandlers(dependencies.pobAdvisor, getMainWindow, { featureUsage, onboardingTelemetry })
+  if (dependencies.pobAdvisor) registerPobAdvisorHandlers(dependencies.pobAdvisor, getMainWindow, { featureUsage, onboardingTelemetry, openTradeWindow: dependencies.openTradeWindow })
   if (stashPickup) registerStashPickupHandlers(stashPickup, window, { interfaceDetection, featureUsage })
   if (junfeng) registerJunfengHandlers(junfeng, window, { interfaceDetection, featureUsage })
   if (puzzle) registerPuzzleHandlers(puzzle, { featureUsage, onboardingTelemetry })

@@ -287,7 +287,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="本服实价核价" min-width="180">
+                <el-table-column label="本服实价核价" min-width="196">
                   <template #default="{ row }">
                     <div v-if="baseQuotes[row.id]" class="market-quote-cell">
                       <template v-if="baseQuotes[row.id].sampleCount > 0">
@@ -301,21 +301,55 @@
                           </template>
                         </span>
                       </template>
-                      <span v-else class="muted">当前无在线挂单</span>
+                      <span v-else-if="baseQuotes[row.id].totalListings > 0" class="quote-sub mono-num">
+                        共 {{ baseQuotes[row.id].totalListings }} 条（暂无有效标价）
+                      </span>
+                      <span v-else class="muted">当前无在售挂单</span>
                       <el-button
-                        v-if="baseQuotes[row.id].tradeUrl"
                         link
                         type="primary"
                         size="small"
-                        @click="openTradeUrl(baseQuotes[row.id].tradeUrl)"
+                        :loading="openingBaseTradeIds.has(row.id)"
+                        @click="openBaseTrade(row)"
                       >
                         打开市集
                       </el-button>
                     </div>
-                    <span v-else-if="baseQuoteErrors[row.id]" class="quote-error" :title="baseQuoteErrors[row.id]">
-                      {{ baseQuoteErrors[row.id] }}
-                    </span>
-                    <span v-else class="muted">未核价</span>
+                    <div v-else-if="baseQuoteErrors[row.id]" class="quote-error-cell">
+                      <div class="quote-error-cell__head">
+                        <el-tag
+                          size="small"
+                          effect="plain"
+                          :type="baseQuoteErrors[row.id].kind === 'rate-limit' ? 'warning' : 'danger'"
+                        >
+                          {{ baseQuoteErrors[row.id].badge }}
+                        </el-tag>
+                        <el-button
+                          v-if="baseQuoteErrors[row.id].needsLogin"
+                          link
+                          type="primary"
+                          size="small"
+                          @click="goAccountSettings"
+                        >
+                          去登录
+                        </el-button>
+                      </div>
+                      <span class="quote-error" :title="baseQuoteErrors[row.id].message">
+                        {{ baseQuoteErrors[row.id].message }}
+                      </span>
+                    </div>
+                    <div v-else class="market-quote-cell">
+                      <span class="muted">未核价</span>
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        :loading="openingBaseTradeIds.has(row.id)"
+                        @click="openBaseTrade(row)"
+                      >
+                        打开市集
+                      </el-button>
+                    </div>
                   </template>
                 </el-table-column>
 
@@ -485,28 +519,62 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="本服实价" min-width="165">
+                <el-table-column label="本服实价" min-width="185">
                   <template #default="{ row }">
                     <div v-if="altQuotes[row.id]" class="market-quote-cell">
                       <template v-if="altQuotes[row.id].sampleCount > 0">
                         <strong class="mono-num quote-main">中位 {{ formatQuotePrice(altQuotes[row.id]) }}</strong>
                         <span class="quote-sub mono-num">共 {{ altQuotes[row.id].totalListings }} 条</span>
                       </template>
+                      <span v-else-if="altQuotes[row.id].totalListings > 0" class="quote-sub mono-num">
+                        共 {{ altQuotes[row.id].totalListings }} 条（暂无有效标价）
+                      </span>
                       <span v-else class="muted">无在售挂单</span>
                       <el-button
-                        v-if="altQuotes[row.id].tradeUrl"
                         link
                         type="primary"
                         size="small"
-                        @click="openTradeUrl(altQuotes[row.id].tradeUrl)"
+                        :loading="openingAltTradeIds.has(row.id)"
+                        @click="openAltComboTrade(row)"
                       >
                         打开市集
                       </el-button>
                     </div>
-                    <span v-else-if="altQuoteErrors[row.id]" class="quote-error" :title="altQuoteErrors[row.id]">
-                      {{ altQuoteErrors[row.id] }}
-                    </span>
-                    <span v-else class="muted">点击核价</span>
+                    <div v-else-if="altQuoteErrors[row.id]" class="quote-error-cell">
+                      <div class="quote-error-cell__head">
+                        <el-tag
+                          size="small"
+                          effect="plain"
+                          :type="altQuoteErrors[row.id].kind === 'rate-limit' ? 'warning' : 'danger'"
+                        >
+                          {{ altQuoteErrors[row.id].badge }}
+                        </el-tag>
+                        <el-button
+                          v-if="altQuoteErrors[row.id].needsLogin"
+                          link
+                          type="primary"
+                          size="small"
+                          @click="goAccountSettings"
+                        >
+                          去登录
+                        </el-button>
+                      </div>
+                      <span class="quote-error" :title="altQuoteErrors[row.id].message">
+                        {{ altQuoteErrors[row.id].message }}
+                      </span>
+                    </div>
+                    <div v-else class="market-quote-cell">
+                      <span class="muted">点击核价</span>
+                      <el-button
+                        link
+                        type="primary"
+                        size="small"
+                        :loading="openingAltTradeIds.has(row.id)"
+                        @click="openAltComboTrade(row)"
+                      >
+                        打开市集
+                      </el-button>
+                    </div>
                   </template>
                 </el-table-column>
 
@@ -582,6 +650,7 @@ import CustomAltComboDialog from './CustomAltComboDialog.vue'
 import { applyAltComboToPresetStore } from './craftTransfer.js'
 import {
   buildMarketRateSignature,
+  classifyMarketQuoteError,
   computeEstimatedMargin,
   filterBaseMarketItems,
   formatChange7d,
@@ -647,6 +716,7 @@ const currentPage = ref(1)
 const pageSize = ref(50)
 
 const checkingBaseIds = ref(new Set())
+const openingBaseTradeIds = ref(new Set())
 const baseQuotes = reactive({})
 const baseQuoteErrors = reactive({})
 
@@ -660,6 +730,7 @@ const altCategory = ref('all')
 const altRarityMode = ref('magic')
 const selectedAltComboIds = ref([])
 const checkingAltIds = ref(new Set())
+const openingAltTradeIds = ref(new Set())
 const altQuotes = reactive({})
 const altQuoteErrors = reactive({})
 const customDialogVisible = ref(false)
@@ -735,6 +806,11 @@ watch(filters, () => {
 
 watch([activeTab, altCategory, altQuery, altRarityMode], () => {
   if (interactionTrackingReady) markValuableBasesInteraction()
+})
+
+watch(altRarityMode, () => {
+  for (const key of Object.keys(altQuotes)) delete altQuotes[key]
+  for (const key of Object.keys(altQuoteErrors)) delete altQuoteErrors[key]
 })
 
 watch(
@@ -824,15 +900,52 @@ function resetBaseFilters() {
   currentPage.value = 1
 }
 
-async function openTradeUrl(url) {
+async function openBaseTrade(row) {
   markValuableBasesInteraction()
+  const next = new Set(openingBaseTradeIds.value)
+  next.add(row.id)
+  openingBaseTradeIds.value = next
   try {
-    const res = await electronApi.valuableBases.openTradeUrl(url)
+    const res = await electronApi.valuableBases.openBaseTrade({
+      entry: row,
+      league: authLeague.value,
+      tradeUrl: baseQuotes[row.id]?.tradeUrl || ''
+    })
     if (!res?.success) {
-      ElMessage.warning(res?.error?.message || '无法打开市集链接')
+      const classified = classifyMarketQuoteError(res?.error, '无法打开市集页面')
+      ElMessage.warning(classified.message)
     }
   } catch (error) {
-    ElMessage.warning(formatValuableBasesError(error, '无法打开市集链接'))
+    ElMessage.warning(formatValuableBasesError(error, '无法打开市集页面'))
+  } finally {
+    const after = new Set(openingBaseTradeIds.value)
+    after.delete(row.id)
+    openingBaseTradeIds.value = after
+  }
+}
+
+async function openAltComboTrade(combo) {
+  markValuableBasesInteraction()
+  const next = new Set(openingAltTradeIds.value)
+  next.add(combo.id)
+  openingAltTradeIds.value = next
+  try {
+    const res = await electronApi.valuableBases.openAltComboTrade({
+      comboId: combo.id,
+      rarityMode: altRarityMode.value,
+      league: authLeague.value,
+      tradeUrl: altQuotes[combo.id]?.tradeUrl || ''
+    })
+    if (!res?.success) {
+      const classified = classifyMarketQuoteError(res?.error, '无法打开市集页面')
+      ElMessage.warning(classified.message)
+    }
+  } catch (error) {
+    ElMessage.warning(formatValuableBasesError(error, '无法打开市集页面'))
+  } finally {
+    const after = new Set(openingAltTradeIds.value)
+    after.delete(combo.id)
+    openingAltTradeIds.value = after
   }
 }
 
@@ -976,14 +1089,18 @@ async function checkSingleBase(row) {
   try {
     const res = await electronApi.valuableBases.checkBasePrice({ entry: row, league: authLeague.value })
     if (!res?.success) {
-      baseQuoteErrors[row.id] = formatValuableBasesError(res?.error, '核价失败')
-      ElMessage.warning(baseQuoteErrors[row.id])
+      delete baseQuotes[row.id]
+      const classified = classifyMarketQuoteError(res?.error, '核价失败')
+      baseQuoteErrors[row.id] = classified
+      ElMessage.warning(classified.message)
       return
     }
     baseQuotes[row.id] = res.data
   } catch (error) {
-    baseQuoteErrors[row.id] = formatValuableBasesError(error, '核价失败')
-    ElMessage.warning(baseQuoteErrors[row.id])
+    delete baseQuotes[row.id]
+    const classified = classifyMarketQuoteError(error, '核价失败')
+    baseQuoteErrors[row.id] = classified
+    ElMessage.warning(classified.message)
   } finally {
     const after = new Set(checkingBaseIds.value)
     after.delete(row.id)
@@ -1004,14 +1121,18 @@ async function checkSingleAltCombo(combo) {
       league: authLeague.value
     })
     if (!res?.success) {
-      altQuoteErrors[combo.id] = formatValuableBasesError(res?.error, '核价失败')
-      ElMessage.warning(altQuoteErrors[combo.id])
+      delete altQuotes[combo.id]
+      const classified = classifyMarketQuoteError(res?.error, '核价失败')
+      altQuoteErrors[combo.id] = classified
+      ElMessage.warning(classified.message)
       return
     }
     altQuotes[combo.id] = res.data
   } catch (error) {
-    altQuoteErrors[combo.id] = formatValuableBasesError(error, '核价失败')
-    ElMessage.warning(altQuoteErrors[combo.id])
+    delete altQuotes[combo.id]
+    const classified = classifyMarketQuoteError(error, '核价失败')
+    altQuoteErrors[combo.id] = classified
+    ElMessage.warning(classified.message)
   } finally {
     const after = new Set(checkingAltIds.value)
     after.delete(combo.id)
@@ -1052,7 +1173,8 @@ async function startBatchCheck() {
       delete altQuoteErrors[id]
     }
     for (const [id, err] of Object.entries(data.errors || {})) {
-      altQuoteErrors[id] = err?.message || '核价失败'
+      delete altQuotes[id]
+      altQuoteErrors[id] = classifyMarketQuoteError(err, '核价失败')
     }
     if (data.cancelled) {
       ElMessage.info(`已取消批量核价（已完成 ${data.completed}/${data.total} 条）`)
@@ -1128,7 +1250,8 @@ onMounted(async () => {
       delete altQuoteErrors[progress.lastResult.id]
     }
     if (progress.lastError?.id && progress.lastError.error) {
-      altQuoteErrors[progress.lastError.id] = progress.lastError.error.message || '核价失败'
+      delete altQuotes[progress.lastError.id]
+      altQuoteErrors[progress.lastError.id] = classifyMarketQuoteError(progress.lastError.error, '核价失败')
     }
   })
 
@@ -1409,6 +1532,19 @@ onUnmounted(() => {
 .quote-sub {
   color: var(--text-secondary);
   font-size: 11px;
+}
+
+.quote-error-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.quote-error-cell__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .quote-error {

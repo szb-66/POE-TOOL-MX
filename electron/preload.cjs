@@ -520,7 +520,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ['checkAltComboPrice', 'valuable-bases:check-alt-combo-price'],
     ['batchCheckAltCombos', 'valuable-bases:batch-check-alt-combos'],
     ['cancelBatchCheck', 'valuable-bases:cancel-batch-check'],
-    ['openTradeUrl', 'valuable-bases:open-trade-url']
+    ['openTradeUrl', 'valuable-bases:open-trade-url'],
+    ['openBaseTrade', 'valuable-bases:open-base-trade'],
+    ['openAltComboTrade', 'valuable-bases:open-alt-combo-trade']
   ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
   onValuableBasesBatchProgress: (callback) => {
     const listener = (_event, payload) => callback(payload)

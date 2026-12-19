@@ -287,6 +287,7 @@ export class PriceCheckService {
     catalogStatus,
     overlay = null,
     shell = null,
+    openTradeWindow = null,
     captureClipboard = null,
     warmClipboardCapture = null,
     disposeClipboardCapture = null,
@@ -316,6 +317,7 @@ export class PriceCheckService {
     this.catalogStatus = catalogStatus
     this.overlay = overlay
     this.shell = shell
+    this.openTradeWindow = typeof openTradeWindow === 'function' ? openTradeWindow : null
     this.captureClipboard = captureClipboard
     this.warmClipboardCapture = warmClipboardCapture
     this.disposeClipboardCapture = disposeClipboardCapture
@@ -1885,7 +1887,11 @@ export class PriceCheckService {
     const url = `${this.client?.origin || POE_CN_TRADE_ORIGIN}/trade/search/${encodeURIComponent(this.latest.league)}/${queryId}`
     this.overlay?.preserveForExternalAction?.()
     try {
-      await this.shell.openExternal(url)
+      if (this.openTradeWindow) {
+        await this.openTradeWindow(url)
+      } else {
+        await this.shell.openExternal(url)
+      }
     } catch (error) {
       this.recordFailure?.('official', error, {
         league: this.latest.league, options: this.latest.options, model: this.latest.model, source: 'rerun'

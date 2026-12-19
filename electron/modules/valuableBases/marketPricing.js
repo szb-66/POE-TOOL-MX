@@ -1,19 +1,25 @@
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { PRICE_CHECK_CLASSIC_INFLUENCES } from '../../../shared/priceCheckMetadata.js'
 import { encodeTradeQueryId } from '../priceCheck/queryId.js'
 import {
   isCatalogEntryAvailableForProvider,
   isCatalogStatQueryable,
   resolveStatLocalDomain
 } from '../priceCheck/catalogCore.js'
+import { getValuableBaseMapper } from './baseMapper.js'
 
-const INFLUENCE_FILTER_KEY = Object.freeze({
-  shaper: 'shaper_item',
-  elder: 'elder_item',
-  crusader: 'crusader_item',
-  redeemer: 'redeemer_item',
-  hunter: 'hunter_item',
-  warlord: 'warlord_item'
-})
+const INFLUENCE_STAT_ID = Object.freeze(Object.fromEntries(
+  PRICE_CHECK_CLASSIC_INFLUENCES.map(({ key, statId }) => [key, statId])
+))
+
+/**
+ * 解析当前区服官方市集的默认在线状态过滤：
+ * - 国服（poe.game.qq.com）仅支持 `securable`（立即购买），旧版 `online` 会返回 0 挂单；
+ * - 国际服使用 `available`（即刻购买 + 在线面对面交易），避免遗漏异步直购挂单。
+ */
+export function resolveTradeStatusOption(serverId = 'cn') {
+  return serverId === 'cn' ? 'securable' : 'available'
+}
 
 const ARMOUR_LOCAL_CLASSES = new Set([
   'BodyArmour', 'Body Armour', 'Body Armours', 'Helmet', 'Helmets', 'Gloves', 'Boots', 'Shield', 'Shields',
@@ -68,6 +74,23 @@ function resolveItemClassLocalDomain(itemClass = '') {
 const NEGATIVE_LINE_PATTERN = /(?:reduced duration|less duration|reduced effect|生效时间缩短|持续时间总降|效果降低)/i
 
 const catalogIndexCache = new WeakMap()
+const catalogEquivalenceCache = new WeakMap()
+
+function getCatalogExplicitEquivalenceMap(catalog) {
+  if (!catalog || typeof catalog !== 'object') return new Map()
+  if (catalogEquivalenceCache.has(catalog)) return catalogEquivalenceCache.get(catalog)
+  const map = new Map()
+  for (const group of catalog.statEquivalenceGroups || []) {
+    if (group?.type !== 'explicit' || !Array.isArray(group.ids)) continue
+    const queryable = group.ids.filter((id) => isCatalogStatQueryable(catalog, id))
+    if (queryable.length <= 1) continue
+    for (const id of queryable) {
+      map.set(id, queryable)
+    }
+  }
+  catalogEquivalenceCache.set(catalog, map)
+  return map
+}
 
 function normalizeStatPattern(text = '') {
   return String(text || '')
@@ -157,11 +180,23 @@ function extractLineMinValue(lineText = '') {
   return singleMatch ? Number(singleMatch[1]) : null
 }
 
+function resolveFilterMinValue(pattern = '', minValues = []) {
+  const normalized = normalizeStatPattern(pattern)
+  const placeholderCount = (normalized.match(/#/g) || []).length
+  const finite = Array.isArray(minValues) ? minValues.filter((v) => Number.isFinite(v)) : []
+  // 官方 Trade API 对双占位范围点伤词缀（如「附加 # - # 基础闪电伤害」）按均值过滤
+  if (placeholderCount === 2 && finite.length >= 2 && finite[0] > 0 && finite[1] >= finite[0]) {
+    return Math.floor((finite[0] + finite[1]) / 2)
+  }
+  return finite[0] ?? null
+}
+
 /**
  * 将解析后的改造目标词缀转换为官方 Trade stat filter 列表。
  */
 export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemClass = '' } = {}) {
   const index = getCatalogStatIndex(catalog)
+  const equivalenceMap = getCatalogExplicitEquivalenceMap(catalog)
   const itemDomain = resolveItemClassLocalDomain(itemClass)
   const preferLocal = (itemDomain === 'armour' && ARMOUR_LOCAL_GROUPS.has(resolvedTarget.groupId))
     || (itemDomain === 'weapon' && WEAPON_LOCAL_GROUPS.has(resolvedTarget.groupId))
@@ -172,19 +207,23 @@ export function resolveTargetTradeStatFilters(resolvedTarget, { catalog, itemCla
   }
 
   const buildStatFilter = (hit, minVal) => {
-    if (!Number.isFinite(minVal) || !(minVal > 0)) return { id: hit.id }
+    const equivalentIds = equivalenceMap.get(hit.id)
+    const value = Number.isFinite(minVal) && minVal > 0
+      ? (hit.negated ? { max: -minVal } : { min: minVal })
+      : undefined
     return {
       id: hit.id,
-      value: hit.negated ? { max: -minVal } : { min: minVal }
+      ...(value ? { value } : {}),
+      ...(equivalentIds?.length > 1 ? { equivalentIds } : {})
     }
   }
 
   // 1. 优先尝试整体匹配（单行词缀或官方本身为多行复合 stat）
-  const wholeMatch = tryExact(resolvedTarget.effectKey)
-    || tryExact(resolvedTarget.cnEffectKey)
-    || tryExact(resolvedTarget.enEffectKey)
+  const matchedPattern = [resolvedTarget.effectKey, resolvedTarget.cnEffectKey, resolvedTarget.enEffectKey]
+    .find((pattern) => Boolean(pattern && tryExact(pattern)))
+  const wholeMatch = matchedPattern ? tryExact(matchedPattern) : null
   if (wholeMatch) {
-    const minVal = resolvedTarget.minValues?.[0]
+    const minVal = resolveFilterMinValue(matchedPattern, resolvedTarget.minValues)
     return [buildStatFilter(wholeMatch, minVal)]
   }
 
@@ -227,25 +266,34 @@ export function buildBaseTradeQuery({ entry, serverId = 'cn' } = {}) {
   const typeFilters = {
     rarity: { option: 'nonunique' }
   }
-  if (Number(entry.itemLevel) > 0) {
-    typeFilters.ilvl = { min: Math.trunc(Number(entry.itemLevel)) }
-  }
 
   const miscFilters = {
     corrupted: { option: 'false' }
   }
-  const influences = Array.isArray(entry.influences) ? entry.influences : []
-  for (const inf of influences) {
-    const key = INFLUENCE_FILTER_KEY[String(inf).toLowerCase()]
-    if (key) miscFilters[key] = { option: 'true' }
+  if (Number(entry.itemLevel) > 0) {
+    miscFilters.ilvl = { min: Math.trunc(Number(entry.itemLevel)) }
   }
 
   const statFilters = []
+  const seenStatIds = new Set()
+  const influences = Array.isArray(entry.influences) ? entry.influences : []
+  for (const inf of influences) {
+    const statId = INFLUENCE_STAT_ID[String(inf).toLowerCase()]
+    if (statId && !seenStatIds.has(statId)) {
+      seenStatIds.add(statId)
+      statFilters.push({ id: statId })
+    }
+  }
+
   if (entry.kind === 'clusterJewel') {
-    if (entry.enchantOptionId != null && String(entry.enchantOptionId).trim()) {
+    let enchantOption = entry.enchantOptionId != null ? String(entry.enchantOptionId).trim() : ''
+    if (!enchantOption && entry.enchantTextEn) {
+      const mapper = getValuableBaseMapper()
+      enchantOption = mapper.enchantOptionByEnText?.get(String(entry.enchantTextEn).trim().toLowerCase()) || ''
+    }
+    if (enchantOption) {
       statFilters.push({
-        id: 'enchant.stat_3948993189',
-        value: { option: Number(entry.enchantOptionId) || String(entry.enchantOptionId) }
+        id: `enchant.stat_3948993189|${enchantOption}`
       })
     }
     if (Number(entry.passiveCount) > 0) {
@@ -259,7 +307,7 @@ export function buildBaseTradeQuery({ entry, serverId = 'cn' } = {}) {
 
   return {
     query: {
-      status: { option: 'online' },
+      status: { option: resolveTradeStatusOption(serverId) },
       type: typeName,
       stats: [{ type: 'and', filters: statFilters }],
       filters: {
@@ -311,19 +359,41 @@ export function buildAltComboTradeQuery({
   const typeFilters = {
     rarity: { option: rarityOption }
   }
+  const miscFilters = {
+    corrupted: { option: 'false' }
+  }
   if (Number(combo?.minItemLevel) > 0) {
-    typeFilters.ilvl = { min: Math.trunc(Number(combo.minItemLevel)) }
+    miscFilters.ilvl = { min: Math.trunc(Number(combo.minItemLevel)) }
+  }
+
+  const andFilters = []
+  const countGroups = []
+  for (const filter of statFilters) {
+    if (Array.isArray(filter.equivalentIds) && filter.equivalentIds.length > 1) {
+      countGroups.push({
+        type: 'count',
+        value: { min: 1 },
+        filters: filter.equivalentIds.map((id) => (
+          filter.value ? { id, value: filter.value } : { id }
+        ))
+      })
+    } else {
+      andFilters.push(filter.value ? { id: filter.id, value: filter.value } : { id: filter.id })
+    }
   }
 
   return {
     payload: {
       query: {
-        status: { option: 'online' },
+        status: { option: resolveTradeStatusOption(serverId) },
         type: typeName,
-        stats: [{ type: 'and', filters: statFilters }],
+        stats: [
+          { type: 'and', filters: andFilters },
+          ...countGroups
+        ],
         filters: {
           type_filters: { filters: typeFilters },
-          misc_filters: { filters: { corrupted: { option: 'false' } } }
+          misc_filters: { filters: miscFilters }
         }
       },
       sort: { price: 'asc' }
@@ -489,7 +559,7 @@ export class ValuableBasesMarketPricer {
     return { league, accountName: String(auth.accountName || '') }
   }
 
-  async executeTradeQuery(queryPayload, { league: explicitLeague = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
+  async createTradeSearch(queryPayload, { league: explicitLeague = '', signal, onRateLimitWait } = {}) {
     const { league, accountName } = this.resolveLeagueAndAccount({ league: explicitLeague })
 
     const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
@@ -499,16 +569,39 @@ export class ValuableBasesMarketPricer {
     }
 
     const searchResult = await this.client.search(league, queryPayload, { signal })
+    if (!searchResult || typeof searchResult !== 'object' || (!Array.isArray(searchResult.result) && typeof searchResult.result !== 'object')) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易搜索响应结构无效`)
+    }
     const queryId = encodeTradeQueryId(searchResult?.id)
     const tradeUrl = `${this.server.origin}/trade/search/${encodeURIComponent(league)}/${queryId}`
     const ids = Array.isArray(searchResult?.result)
       ? searchResult.result.slice(0, 10)
-      : (searchResult?.result && typeof searchResult.result === 'object'
-          ? Object.keys(searchResult.result).slice(0, 10)
-          : [])
+      : Object.keys(searchResult.result).slice(0, 10)
+
+    return {
+      league,
+      accountName,
+      queryId,
+      tradeUrl,
+      searchResult,
+      ids
+    }
+  }
+
+  async executeTradeQuery(queryPayload, { league: explicitLeague = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {
+    const { accountName, queryId, tradeUrl, searchResult, ids } = await this.createTradeSearch(queryPayload, {
+      league: explicitLeague,
+      signal,
+      onRateLimitWait
+    })
 
     if (!ids.length) {
-      return summarizeMarketListings([], { accountName, chaosPerDivine, total: Number(searchResult?.total) || 0, tradeUrl })
+      const emptySummary = summarizeMarketListings([], { accountName, chaosPerDivine, total: Number(searchResult?.total) || 0, tradeUrl })
+      return {
+        ...emptySummary,
+        queryId,
+        unpricedOnly: false
+      }
     }
 
     const fetchWait = this.client.getRecommendedDelayMs?.('fetch') || 0
@@ -518,12 +611,37 @@ export class ValuableBasesMarketPricer {
     }
 
     const fetched = await this.client.fetch(queryId, ids, { signal })
-    return summarizeMarketListings(fetched?.result || [], {
+    const summary = summarizeMarketListings(fetched?.result || [], {
       accountName,
       chaosPerDivine,
       total: Number(searchResult?.total) || ids.length,
       tradeUrl
     })
+    return {
+      ...summary,
+      queryId,
+      unpricedOnly: summary.totalListings > 0 && summary.sampleCount === 0
+    }
+  }
+
+  async createBaseTradeUrl({ entry, league = '', signal } = {}) {
+    const payload = buildBaseTradeQuery({ entry, serverId: this.server.id })
+    const { queryId, tradeUrl } = await this.createTradeSearch(payload, { league, signal })
+    return { queryId, tradeUrl }
+  }
+
+  async createAltComboTradeUrl({ combo, resolvedTargets = [], itemClass = '', rarityMode = 'magic', league = '', signal } = {}) {
+    const catalog = this.getCatalog?.() || null
+    const built = buildAltComboTradeQuery({
+      combo,
+      resolvedTargets,
+      catalog,
+      serverId: this.server.id,
+      rarityMode,
+      itemClass
+    })
+    const { queryId, tradeUrl } = await this.createTradeSearch(built.payload, { league, signal })
+    return { queryId, tradeUrl }
   }
 
   async checkBaseEntry({ entry, league = '', chaosPerDivine = 0, signal, onRateLimitWait } = {}) {

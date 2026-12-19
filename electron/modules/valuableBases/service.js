@@ -22,6 +22,7 @@ import {
   searchAltCraftableBases
 } from './altCostEstimator.js'
 import { ValuableBasesMarketPricer } from './marketPricing.js'
+import { isAllowedOfficialTradeUrl } from '../window/tradeBrowserWindow.js'
 
 const DEFAULT_FALLBACK_CURRENCY_PRICES = Object.freeze({
   alterationChaos: 0.1,
@@ -41,6 +42,7 @@ export class ValuableBasesService extends EventEmitter {
     craftingService = null,
     cnPriceDbProvider = null,
     shell = null,
+    openTradeWindow = null,
     fetchImpl = fetch,
     now = () => Date.now()
   } = {}) {
@@ -52,6 +54,7 @@ export class ValuableBasesService extends EventEmitter {
     this.craftingService = craftingService
     this.cnPriceDbProvider = cnPriceDbProvider
     this.shell = shell
+    this.openTradeWindow = typeof openTradeWindow === 'function' ? openTradeWindow : null
     this.now = now
 
     this.ninjaClient = new ValuableBasesNinjaClient({
@@ -436,11 +439,45 @@ export class ValuableBasesService extends EventEmitter {
 
   async openTradeUrl(url) {
     const raw = String(url || '').trim()
-    if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(raw)) {
+    if (!isAllowedOfficialTradeUrl(raw)) {
       throw new Error('仅允许打开官方市集链接')
     }
+    if (this.openTradeWindow) {
+      return await this.openTradeWindow(raw)
+    }
     await this.shell?.openExternal?.(raw)
-    return { opened: true, url: raw }
+    return { opened: true, url: raw, mode: 'external' }
+  }
+
+  async openBaseTrade({ entry, league = '', tradeUrl = '' } = {}) {
+    const existing = String(tradeUrl || '').trim()
+    if (existing && isAllowedOfficialTradeUrl(existing)) {
+      return await this.openTradeUrl(existing)
+    }
+    if (!this.pricer) throw new Error('市集查价客户端未就绪')
+    const created = await this.pricer.createBaseTradeUrl({ entry, league })
+    const opened = await this.openTradeUrl(created.tradeUrl)
+    return { ...opened, queryId: created.queryId, tradeUrl: created.tradeUrl }
+  }
+
+  async openAltComboTrade({ comboId, rarityMode = 'magic', league = '', tradeUrl = '' } = {}) {
+    const existing = String(tradeUrl || '').trim()
+    if (existing && isAllowedOfficialTradeUrl(existing)) {
+      return await this.openTradeUrl(existing)
+    }
+    if (!this.pricer) throw new Error('市集查价客户端未就绪')
+    const listData = await this.listAltCombos()
+    const target = listData.items.find((item) => item.id === comboId)
+    if (!target || !target.valid) throw new Error('未找到对应的有效改造组合')
+    const created = await this.pricer.createAltComboTradeUrl({
+      combo: target,
+      resolvedTargets: target.resolvedTargets,
+      itemClass: target.itemClass,
+      rarityMode,
+      league
+    })
+    const opened = await this.openTradeUrl(created.tradeUrl)
+    return { ...opened, queryId: created.queryId, tradeUrl: created.tradeUrl }
   }
 }
 

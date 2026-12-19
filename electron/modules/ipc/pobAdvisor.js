@@ -1,7 +1,14 @@
 import { ipcMain, shell } from 'electron'
 import { serializeAdvisorError } from '../pobAdvisor/runtime.js'
 
-export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null, onboardingTelemetry = null } = {}) {
+export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsage = null, onboardingTelemetry = null, openTradeWindow = null } = {}) {
+  const openOfficialTrade = async (text) => {
+    if (typeof openTradeWindow === 'function') {
+      return await openTradeWindow(text)
+    }
+    await shell.openExternal(text)
+    return { opened: true, url: text, mode: 'external' }
+  }
   const operations = {
     status: () => service.getStatus(),
     analyze: input => service.analyze(input),
@@ -16,7 +23,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
       if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(text)) {
         throw new Error('仅允许打开官方市集链接')
       }
-      await shell.openExternal(text)
+      await openOfficialTrade(text)
       return { opened: true, url: text, isShortLink: Boolean(resolved?.isShortLink) }
     },
     'open-reference-trade': async input => {
@@ -25,7 +32,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
       if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(text)) {
         throw new Error('仅允许打开官方市集链接')
       }
-      await shell.openExternal(text)
+      await openOfficialTrade(text)
       return { opened: true, url: text, isShortLink: Boolean(resolved?.isShortLink) }
     },
     'cancel-trade': () => { service.cancelTradeScan(); return { cancelled: true } },
@@ -39,7 +46,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
       if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(text)) {
         throw new Error('仅允许打开官方市集链接')
       }
-      await shell.openExternal(text)
+      await openOfficialTrade(text)
       return { opened: true }
     }
   }

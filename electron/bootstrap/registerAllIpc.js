@@ -126,6 +126,7 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     pobExport: services.pobExport,
     pobLauncher: services.pobLauncher,
     pobAdvisor: services.pobAdvisor,
+    openTradeWindow: services.tradeBrowserWindow ? (url) => services.tradeBrowserWindow.open(url) : null,
     stashPickup: services.stashPickup,
     junfeng: services.junfengHighlight,
     faustus: services.faustusManager,

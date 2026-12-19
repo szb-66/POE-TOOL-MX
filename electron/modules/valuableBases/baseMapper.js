@@ -127,6 +127,7 @@ function buildMapperFromAssets({
   const baseById = new Map()
   const enchantByOption = new Map()
   const enchantByEnText = new Map()
+  const enchantOptionByEnText = new Map()
 
   try {
     const cnDs = JSON.parse(fs.readFileSync(cnDatasetPath, 'utf8'))
@@ -189,6 +190,9 @@ function buildMapperFromAssets({
         if (enClean && !enchantByEnText.has(enClean)) {
           enchantByEnText.set(enClean, cnClean)
         }
+        if (enClean && option && !enchantOptionByEnText.has(enClean)) {
+          enchantOptionByEnText.set(enClean, String(option))
+        }
       }
     }
   } catch {
@@ -200,7 +204,8 @@ function buildMapperFromAssets({
     baseByCn,
     baseById,
     enchantByOption,
-    enchantByEnText
+    enchantByEnText,
+    enchantOptionByEnText
   }
 }
 

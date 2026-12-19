@@ -36,15 +36,20 @@ import {
   buildAltComboTradeQuery,
   buildBaseTradeQuery,
   resolveTargetTradeStatFilters,
+  resolveTradeStatusOption,
   summarizeMarketListings
 } from '../electron/modules/valuableBases/marketPricing.js'
 import { ValuableBasesService } from '../electron/modules/valuableBases/service.js'
+import { TradeBrowserWindowManager, isAllowedOfficialTradeUrl } from '../electron/modules/window/tradeBrowserWindow.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../electron/modules/chaosRecipe/errors.js'
 import {
   applyAltComboToPresetStore,
   buildItemPresetPatchFromAltCombo
 } from '../src/domains/valuableBases/craftTransfer.js'
 import {
   buildMarketRateSignature,
+  classifyMarketQuoteError,
   computeEstimatedMargin,
   filterBaseMarketItems,
   formatPrimaryPrice,
@@ -381,28 +386,77 @@ test('自定义改造组合持久化 CRUD 与非法同侧校验', async () => {
   }
 })
 
-test('官方市集查询 payload 构建：裸底材/势力/星团及全量 23 条改造组合在双服 catalog 中均可生成有效 stat filter', () => {
-  // 1. 势力底材查询（国服中文 type + 国际服英文 type）
+test('官方市集查询 payload 构建：裸底材/势力/星团及全量 23 条改造组合在双服 catalog 中均可生成有效 type 与 stat filter', () => {
+  const cnBaseTypes = new Set((CN_CATALOG.items || []).map((i) => i.baseType).filter(Boolean))
+  const enBaseTypes = new Set((EN_CATALOG.items || []).map((i) => i.baseType).filter(Boolean))
+  const collectStatIds = (catalog, type) => {
+    const ids = new Set()
+    for (const s of catalog.stats || []) {
+      const raw = s?.ids?.[type]
+      for (const id of Array.isArray(raw) ? raw : (raw ? [raw] : [])) ids.add(id)
+    }
+    return ids
+  }
+  const cnExplicitIds = collectStatIds(CN_CATALOG, 'explicit')
+  const enExplicitIds = collectStatIds(EN_CATALOG, 'explicit')
+  const cnPseudoIds = collectStatIds(CN_CATALOG, 'pseudo')
+  const enPseudoIds = collectStatIds(EN_CATALOG, 'pseudo')
+  const cnEnchantIds = collectStatIds(CN_CATALOG, 'enchant')
+  const enEnchantIds = collectStatIds(EN_CATALOG, 'enchant')
+
+  // 0. 区服 status.option 规范：国服 securable，国际服 available
+  assert.equal(resolveTradeStatusOption('cn'), 'securable')
+  assert.equal(resolveTradeStatusOption('international'), 'available')
+
+  // 1. 势力底材查询（国服中文 type + 国际服英文 type；ilvl 在 misc_filters；六势力走 pseudo stat）
+  const allInfluences = ['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord']
   const cnBaseQuery = buildBaseTradeQuery({
     serverId: 'cn',
-    entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: ['shaper', 'elder'] }
+    entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: allInfluences }
   })
+  assert.equal(cnBaseQuery.query.status.option, 'securable')
   assert.equal(cnBaseQuery.query.type, '暮光法衣')
-  assert.equal(cnBaseQuery.query.filters.type_filters.filters.ilvl.min, 86)
-  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.shaper_item.option, 'true')
-  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.elder_item.option, 'true')
+  assert.equal(cnBaseTypes.has(cnBaseQuery.query.type), true)
+  assert.equal(cnBaseQuery.query.filters.type_filters.filters.ilvl, undefined)
+  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.ilvl.min, 86)
+  assert.equal(cnBaseQuery.query.filters.misc_filters.filters.shaper_item, undefined)
+  for (const inf of allInfluences) {
+    const id = `pseudo.pseudo_has_${inf}_influence`
+    assert.ok(cnBaseQuery.query.stats[0].filters.some((f) => f.id === id), `缺少势力过滤 ${id}`)
+    assert.equal(cnPseudoIds.has(id), true, `CN_CATALOG 应包含 ${id}`)
+    assert.equal(enPseudoIds.has(id), true, `EN_CATALOG 应包含 ${id}`)
+  }
 
-  // 2. 星团珠宝查询
+  // 2. 星团珠宝查询（官方管道格式 enchant.stat_3948993189|<opt>，以及无 optionId 时按英文附魔反查）
   const clusterQuery = buildBaseTradeQuery({
     serverId: 'international',
     entry: { kind: 'clusterJewel', baseTypeCn: '大型星团珠宝', baseTypeEn: 'Large Cluster Jewel', itemLevel: 84, passiveCount: 12, enchantOptionId: '17' }
   })
+  assert.equal(clusterQuery.query.status.option, 'available')
   assert.equal(clusterQuery.query.type, 'Large Cluster Jewel')
+  assert.equal(enBaseTypes.has(clusterQuery.query.type), true)
+  assert.equal(clusterQuery.query.filters.misc_filters.filters.ilvl.min, 84)
   assert.equal(clusterQuery.query.stats[0].filters.length, 2)
-  assert.equal(clusterQuery.query.stats[0].filters[0].id, 'enchant.stat_3948993189')
+  assert.equal(clusterQuery.query.stats[0].filters[0].id, 'enchant.stat_3948993189|17')
+  assert.equal(cnEnchantIds.has('enchant.stat_3948993189|17'), true)
+  assert.equal(enEnchantIds.has('enchant.stat_3948993189|17'), true)
+  assert.equal(clusterQuery.query.stats[0].filters[1].id, 'enchant.stat_3086156145')
   assert.equal(clusterQuery.query.stats[0].filters[1].value.min, 12)
 
-  // 3. 全量 23 条改造组合双服 Trade stat ID 映射
+  const clusterByTextQuery = buildBaseTradeQuery({
+    serverId: 'cn',
+    entry: {
+      kind: 'clusterJewel',
+      baseTypeCn: '大型星团珠宝',
+      baseTypeEn: 'Large Cluster Jewel',
+      itemLevel: 84,
+      passiveCount: 12,
+      enchantTextEn: 'Minions deal 10% increased Damage'
+    }
+  })
+  assert.equal(clusterByTextQuery.query.stats[0].filters[0].id, 'enchant.stat_3948993189|17')
+
+  // 3. 全量 23 条改造组合双服 Trade type 与 stat ID 精确全量校验
   const cnDs = loadCraftingDatasetSync('cn')
   const enDs = loadCraftingDatasetSync('international')
   for (const preset of BUILTIN_ALT_PRESETS) {
@@ -422,12 +476,59 @@ test('官方市集查询 payload 构建：裸底材/势力/星团及全量 23 �
       serverId: 'international',
       itemClass: enEst.base.itemClass
     })
+    assert.equal(cnBuilt.unresolvedTargets.length, 0, `国服存在未解析目标词缀: ${preset.id}`)
+    assert.equal(enBuilt.unresolvedTargets.length, 0, `国际服存在未解析目标词缀: ${preset.id}`)
     assert.ok(cnBuilt.statFilters.length >= preset.targets.length, `国服 stat 映射缺失: ${preset.id}`)
     assert.ok(enBuilt.statFilters.length >= preset.targets.length, `国际服 stat 映射缺失: ${preset.id}`)
+    assert.equal(cnBuilt.payload.query.status.option, 'securable', `国服应使用 securable: ${preset.id}`)
+    assert.equal(enBuilt.payload.query.status.option, 'available', `国际服应使用 available: ${preset.id}`)
     assert.equal(cnBuilt.payload.query.type, preset.baseNameCn)
     assert.equal(enBuilt.payload.query.type, preset.baseNameEn)
+    assert.equal(cnBaseTypes.has(cnBuilt.payload.query.type), true, `国服官方目录缺失底材 ${preset.baseNameCn}`)
+    assert.equal(enBaseTypes.has(enBuilt.payload.query.type), true, `国际服官方目录缺失底材 ${preset.baseNameEn}`)
     assert.equal(cnBuilt.payload.query.filters.type_filters.filters.rarity.option, 'magic')
+    assert.equal(cnBuilt.payload.query.filters.type_filters.filters.ilvl, undefined)
+    assert.equal(cnBuilt.payload.query.filters.misc_filters.filters.ilvl.min, preset.minItemLevel)
+    assert.equal(enBuilt.payload.query.filters.misc_filters.filters.ilvl.min, preset.minItemLevel)
+
+    // 校验生成的 query.stats 内所有 filter.id 均 100% 存在于官方目录 explicit 词缀集合
+    const allCnQueryFilters = cnBuilt.payload.query.stats.flatMap((g) => g.filters || [])
+    const allEnQueryFilters = enBuilt.payload.query.stats.flatMap((g) => g.filters || [])
+    assert.ok(allCnQueryFilters.length >= preset.targets.length, `国服 query.stats 为空: ${preset.id}`)
+    assert.ok(allEnQueryFilters.length >= preset.targets.length, `国际服 query.stats 为空: ${preset.id}`)
+    for (const f of allCnQueryFilters) {
+      assert.equal(cnExplicitIds.has(f.id), true, `国服官方目录不存在 stat ID ${f.id} (${preset.id})`)
+    }
+    for (const f of allEnQueryFilters) {
+      assert.equal(enExplicitIds.has(f.id), true, `国际服官方目录不存在 stat ID ${f.id} (${preset.id})`)
+    }
   }
+
+  // 4. 双数值点伤（脊弓 T1 闪电点伤）按官方均值过滤，等价词缀（药剂效果/法压）生成 count(min:1) 组
+  const bowPreset = BUILTIN_ALT_PRESETS.find((p) => p.id === 'builtin:spine-bow-t1-lightning')
+  const bowBuilt = buildAltComboTradeQuery({
+    combo: bowPreset,
+    resolvedTargets: estimateAlterationCost({ dataset: cnDs, ...bowPreset }).resolvedTargets,
+    catalog: CN_CATALOG,
+    serverId: 'cn',
+    itemClass: 'Bow'
+  })
+  assert.equal(bowBuilt.statFilters[0].id, 'explicit.stat_3336890334')
+  assert.equal(bowBuilt.statFilters[0].value.min, 288)
+
+  const flaskPreset = BUILTIN_ALT_PRESETS.find((p) => p.id === 'builtin:quicksilver-flask-effect-ms')
+  const flaskBuilt = buildAltComboTradeQuery({
+    combo: flaskPreset,
+    resolvedTargets: estimateAlterationCost({ dataset: cnDs, ...flaskPreset }).resolvedTargets,
+    catalog: CN_CATALOG,
+    serverId: 'cn',
+    itemClass: 'UtilityFlask'
+  })
+  const countGroup = flaskBuilt.payload.query.stats.find((g) => g.type === 'count')
+  assert.ok(countGroup, '药剂「效果提高 #%」存在等价 stat ID，应生成 count(min:1) 过滤组')
+  assert.equal(countGroup.value.min, 1)
+  assert.ok(countGroup.filters.some((f) => f.id === 'explicit.stat_2448920197'))
+  assert.ok(countGroup.filters.some((f) => f.id === 'explicit.stat_3529940209'))
 })
 
 test('市集挂单中位数汇总、批量核价限流队列与中途取消机制', async () => {
@@ -1031,4 +1132,231 @@ test('底材核价旁路按武器/护甲/药剂分域消歧并在国服严格过
   )
   assert.equal(reducedAttr[0]?.id, 'explicit.stat_3639275092')
   assert.deepEqual(reducedAttr[0]?.value, { max: -18 })
+})
+
+test('核价错误防御：鉴权失败/限流/网络异常绝不伪装为 0 挂单，且明确区分无挂单与有挂单无标价', async () => {
+  const mkPricer = (searchImpl, fetchImpl = async () => ({ result: [] }), authStatus = { authenticated: true, league: 'S31赛季', accountName: 'CnExile' }) =>
+    new ValuableBasesMarketPricer({
+      client: { getRecommendedDelayMs: () => 0, search: searchImpl, fetch: fetchImpl },
+      server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' },
+      getAuthStatus: () => authStatus,
+      getCatalog: () => CN_CATALOG,
+      waitImpl: async () => {}
+    })
+
+  // 1. 未登录 / 会话失效必须抛出 SESSION_EXPIRED
+  const unauthPricer = mkPricer(async () => ({ id: 'q1', total: 0, result: [] }), undefined, { authenticated: false, league: 'S31赛季', accountName: '' })
+  await assert.rejects(
+    () => unauthPricer.checkBaseEntry({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86 } }),
+    (err) => err?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED
+  )
+
+  // 2. 429 限流必须透传 RATE_LIMITED，不得吞掉成 0 挂单
+  const rateLimitedPricer = mkPricer(async () => {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.RATE_LIMITED, '国服交易接口已限制请求频率，请在 12 秒后重试', { retryAfter: 12 })
+  })
+  await assert.rejects(
+    () => rateLimitedPricer.checkBaseEntry({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86 } }),
+    (err) => err?.code === CHAOS_ERROR_CODES.RATE_LIMITED
+  )
+
+  // 3. 网络异常必须透传 NETWORK_ERROR
+  const networkErrPricer = mkPricer(async () => {
+    throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, '连接国服交易接口超时')
+  })
+  await assert.rejects(
+    () => networkErrPricer.checkBaseEntry({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86 } }),
+    (err) => err?.code === CHAOS_ERROR_CODES.NETWORK_ERROR
+  )
+
+  // 4. 真实 0 挂单 vs 有挂单但无有效标价
+  const zeroPricer = mkPricer(async () => ({ id: 'zero123', total: 0, result: [] }))
+  const zeroRes = await zeroPricer.checkBaseEntry({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86 } })
+  assert.equal(zeroRes.totalListings, 0)
+  assert.equal(zeroRes.sampleCount, 0)
+  assert.equal(zeroRes.unpricedOnly, false)
+  assert.equal(zeroRes.queryId, 'zero123')
+
+  const unpricedPricer = mkPricer(
+    async () => ({ id: 'unpriced1', total: 5, result: ['a1'] }),
+    async () => ({ result: [{ id: 'a1', listing: { account: { name: 'other' } }, item: { ilvl: 86 } }] })
+  )
+  const unpricedRes = await unpricedPricer.checkBaseEntry({ entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86 } })
+  assert.equal(unpricedRes.totalListings, 5)
+  assert.equal(unpricedRes.sampleCount, 0)
+  assert.equal(unpricedRes.unpricedOnly, true)
+
+  // 5. 前端错误分类助手校验
+  assert.deepEqual(
+    classifyMarketQuoteError({ code: 'SESSION_EXPIRED', message: '国服登录会话已失效' }),
+    { code: 'SESSION_EXPIRED', kind: 'auth', badge: '需登录', message: '国服登录会话已失效', needsLogin: true }
+  )
+  assert.equal(classifyMarketQuoteError({ code: 'RATE_LIMITED', message: '限流' }).kind, 'rate-limit')
+  assert.equal(classifyMarketQuoteError({ code: 'NETWORK_ERROR', message: '连接超时' }).kind, 'network')
+  assert.equal(classifyMarketQuoteError({ code: 'API_INCOMPATIBLE', message: 'HTTP 400' }).kind, 'error')
+})
+
+test('共享登录态内置市集窗口：复用已登录 session、顶栏支持复制与外部打开、未核价自动建搜索直达结果页', async () => {
+  assert.equal(isAllowedOfficialTradeUrl('https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/abc123'), true)
+  assert.equal(isAllowedOfficialTradeUrl('https://www.pathofexile.com/trade/search/Mirage/xyz999'), true)
+  assert.equal(isAllowedOfficialTradeUrl('https://evil.example.com/trade/search/S31/abc123'), false)
+
+  const sharedSession = { id: 'persist:poe-cn-auth' }
+  const createdWindows = []
+  let copiedText = ''
+  let externalUrl = ''
+  let builtMenuTemplate = null
+
+  class FakeBrowserWindow {
+    constructor(options) {
+      this.options = options
+      this.destroyed = false
+      this.minimized = false
+      this.shown = false
+      this.focused = false
+      this.loadedUrls = []
+      this.listeners = new Map()
+      this.menu = null
+      this.webContents = {
+        getURL: () => this.loadedUrls.at(-1) || '',
+        setWindowOpenHandler: (fn) => { this.windowOpenHandler = fn },
+        on: (ev, fn) => {
+          const list = this.listeners.get(ev) || []
+          list.push(fn)
+          this.listeners.set(ev, list)
+        },
+        canGoBack: () => true,
+        goBack: () => { this.wentBack = true },
+        canGoForward: () => true,
+        goForward: () => { this.wentForward = true },
+        reload: () => { this.reloaded = true }
+      }
+      createdWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    isMinimized() { return this.minimized }
+    restore() { this.minimized = false }
+    show() { this.shown = true }
+    focus() { this.focused = true }
+    setTitle(t) { this.title = t }
+    setMenu(m) { this.menu = m }
+    on() {}
+    once(ev, fn) {
+      if (ev === 'closed') this.onClosed = fn
+    }
+    async loadURL(url) { this.loadedUrls.push(url) }
+    close() {
+      this.destroyed = true
+      this.onClosed?.()
+    }
+  }
+
+  const manager = new TradeBrowserWindowManager({
+    BrowserWindow: FakeBrowserWindow,
+    Menu: {
+      buildFromTemplate: (tpl) => {
+        builtMenuTemplate = tpl
+        return { template: tpl }
+      }
+    },
+    clipboard: { writeText: (t) => { copiedText = t } },
+    shell: { openExternal: async (u) => { externalUrl = u } },
+    session: sharedSession,
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' }
+  })
+
+  // 1. 首次打开：绑定共享 session + 安全 webPreferences + 顶栏工具菜单
+  const firstOpen = await manager.open('https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q111')
+  assert.equal(firstOpen.opened, true)
+  assert.equal(firstOpen.mode, 'in-app')
+  assert.equal(firstOpen.reused, false)
+  assert.equal(createdWindows.length, 1)
+  assert.equal(createdWindows[0].options.webPreferences.session, sharedSession)
+  assert.equal(createdWindows[0].options.webPreferences.sandbox, true)
+  assert.equal(createdWindows[0].options.webPreferences.contextIsolation, true)
+  assert.equal(createdWindows[0].options.webPreferences.nodeIntegration, false)
+  assert.equal(createdWindows[0].shown, true)
+  assert.equal(createdWindows[0].loadedUrls[0], 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q111')
+
+  // 触发顶栏菜单的复制链接和外部浏览器打开
+  builtMenuTemplate.find((item) => item.label === '复制市集链接').click()
+  assert.equal(copiedText, 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q111')
+  builtMenuTemplate.find((item) => item.label === '外部浏览器打开').click()
+  assert.equal(externalUrl, 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q111')
+
+  // 2. 再次打开：复用已有内置市集窗口
+  const secondOpen = await manager.open('https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q222')
+  assert.equal(secondOpen.reused, true)
+  assert.equal(createdWindows.length, 1)
+  assert.equal(createdWindows[0].loadedUrls.at(-1), 'https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q222')
+
+  // 3. 拦截非法外链
+  await assert.rejects(() => manager.open('https://phishing.example.com/trade/search/S31/q1'), /仅允许打开官方市集链接/)
+
+  // 4. ValuableBasesService.openAltComboTrade & openBaseTrade：未核价自动建搜索拿 queryId 直达；已核价复用 tradeUrl 不重复发 search
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-open-trade-'))
+  try {
+    const searchCalls = []
+    const svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async (league, payload) => {
+          searchCalls.push({ league, payload })
+          return { id: `autoQ${searchCalls.length}`, total: 3, result: ['id1'] }
+        }
+      },
+      auth: { server: { id: 'cn' }, getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+      priceCheckService: { serverMode: () => 'cn', catalog: CN_CATALOG, getStatus: () => ({ league: 'S31赛季' }) },
+      openTradeWindow: (url) => manager.open(url),
+      fetchImpl: async () => jsonResponse([{ id: 'Covens', name: 'Covens' }])
+    })
+    svc.pricer.waitImpl = async () => {}
+
+    // 未核价直接打开改造组合市集 -> 自动发 search(securable) 拿 queryId 并用内置窗口打开
+    const autoAlt = await svc.openAltComboTrade({ comboId: BUILTIN_ALT_PRESETS[0].id, rarityMode: 'magic' })
+    assert.equal(searchCalls.length, 1)
+    assert.equal(searchCalls[0].payload.query.status.option, 'securable')
+    assert.equal(autoAlt.queryId, 'autoQ1')
+    assert.equal(autoAlt.mode, 'in-app')
+    assert.match(autoAlt.tradeUrl, /\/trade\/search\/S31%E8%B5%9B%E5%AD%A3\/autoQ1$/)
+
+    // 已有缓存 tradeUrl -> 直接打开内置窗口，不再发 search
+    const cachedOpen = await svc.openAltComboTrade({
+      comboId: BUILTIN_ALT_PRESETS[0].id,
+      tradeUrl: autoAlt.tradeUrl
+    })
+    assert.equal(searchCalls.length, 1)
+    assert.equal(cachedOpen.url, autoAlt.tradeUrl)
+
+    // 未核价直接打开底材榜市集
+    const autoBase = await svc.openBaseTrade({
+      entry: { kind: 'baseType', baseTypeCn: '暮光法衣', baseTypeEn: 'Twilight Regalia', itemLevel: 86, influences: ['shaper'] }
+    })
+    assert.equal(searchCalls.length, 2)
+    assert.equal(searchCalls[1].payload.query.filters.misc_filters.filters.ilvl.min, 86)
+    assert.equal(autoBase.queryId, 'autoQ2')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+
+  // 5. PriceCheckService.openOfficial() 同样优先走共享登录态内置市集窗口
+  const openedByPc = []
+  const pcService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+    client: { origin: 'https://poe.game.qq.com', server: { id: 'cn' }, clearCache: () => {} },
+    catalog: CN_CATALOG,
+    catalogStatus: {},
+    shell: { openExternal: async () => { throw new Error('should not use external shell when openTradeWindow provided') } },
+    openTradeWindow: async (url) => { openedByPc.push(url); return { opened: true } }
+  })
+  pcService.runtime.enabled = true
+  pcService.latest = { league: 'S31赛季', result: { queryId: 'pcQ88' } }
+  await pcService.openOfficial()
+  assert.deepEqual(openedByPc, ['https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/pcQ88'])
+
+  manager.close()
+  assert.equal(manager.window, null)
 })

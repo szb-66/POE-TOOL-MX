@@ -85,7 +85,8 @@ import { PuzzleAnalysisService } from '../modules/puzzle/service.js'
 import { PuzzleCalibrationRepository } from '../modules/puzzle/calibrationRepository.js'
 import { PuzzleFailureEvidenceRepository } from '../modules/puzzle/failureEvidenceRepository.js'
 import { PuzzleOverlayManager } from '../modules/puzzle/overlay.js'
-import { WINDOW_TITLES } from '../modules/window/createAppWindow.js'
+import { WINDOW_TITLES, resolveAppIcon } from '../modules/window/createAppWindow.js'
+import { TradeBrowserWindowManager } from '../modules/window/tradeBrowserWindow.js'
 import { installExternalLinkPolicy } from '../modules/window/externalLinks.js'
 import { RecognitionFeedbackOverlayManager } from '../modules/puzzle/recognitionFeedbackOverlay.js'
 import { getDisplayPhysicalBounds } from '../modules/window/coordinates.js'
@@ -166,6 +167,7 @@ export async function createServices({
     craftingService: null,
     chaosRecipeService: null,
     poeCnSession: null,
+    tradeBrowserWindow: null,
     interfaceDetection: null,
     automationLock: null,
     chaosControlOverlay: null,
@@ -490,6 +492,19 @@ export async function createServices({
 
   const poeCnSession = session.fromPartition(serverMode.server.partition)
   container.poeCnSession = poeCnSession
+  container.tradeBrowserWindow = new TradeBrowserWindowManager({
+    BrowserWindow,
+    Menu,
+    clipboard,
+    shell,
+    session: poeCnSession,
+    server: serverMode.server,
+    icon: resolveAppIcon(nativeImage)
+  })
+  const openTradeWindow = (url) => container.tradeBrowserWindow.open(url)
+  app.once('will-quit', () => {
+    container.tradeBrowserWindow?.close?.()
+  })
 
   let analysisRulesPublicKeyPem
   if (process.env.ANALYSIS_RULES_PUBLIC_KEY_FILE) {
@@ -838,6 +853,7 @@ export async function createServices({
     },
     overlay: priceCheckOverlay,
     shell,
+    openTradeWindow,
     warmClipboardCapture: () => {
       const pythonPath = pythonDetector.detectPythonPath()
       if (pythonPath) warmWindowsClipboardHelper(pythonPath)
@@ -1023,6 +1039,7 @@ export async function createServices({
     craftingService: container.craftingService,
     cnPriceDbProvider: sharedCnPriceDbProvider,
     shell,
+    openTradeWindow,
     fetchImpl: valuableBasesFetch
   })
   app.once('will-quit', () => {
