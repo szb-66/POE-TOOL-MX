@@ -366,18 +366,32 @@ export class ClientEventsService {
     // Keep this promise for the entire first recovery/poll even after it resolves.
     const processes = this.probeProcesses(true)
     let starting = true
+    let rolledBack = false
+    const isActive = () => !rolledBack && generation === this.generation
     const tailer = new this.Tailer({ filePath: logPath, intervalMs: 150,
-      onLine: (line, metadata) => { if (generation === this.generation) this.acceptLine(line, metadata) },
+      onLine: (line, metadata) => { if (isActive()) this.acceptLine(line, metadata) },
       onRecovery: entries => {
-        if (generation !== this.generation) return
+        if (!isActive()) return
         const operation = () => this.recover(entries, starting ? processes : undefined, generation)
         return starting && this.trace ? this.trace.measure('client-log-recovery', operation) : operation()
       },
-      onState: state => { if (generation === this.generation) this.setState(state) }
+      onState: state => { if (isActive()) this.setState(state) }
     })
     this.tailer = tailer
-    await tailer.start()
-    if (generation !== this.generation) { tailer.stop(); return false }
+    try {
+      await tailer.start()
+    } catch (error) {
+      rolledBack = true
+      if (this.tailer === tailer) this.tailer = null
+      try { tailer.stop?.() } catch { /* ignore tailer stop failure during rollback */ }
+      throw error
+    }
+    if (generation !== this.generation) {
+      rolledBack = true
+      if (this.tailer === tailer) this.tailer = null
+      try { tailer.stop?.() } catch { /* ignore tailer stop failure on superseded generation */ }
+      return false
+    }
     if (this.processProvider) {
       await this.pollProcess(processes)
       if (generation !== this.generation) return false

@@ -174,6 +174,37 @@ export function createInventoryGridPreviewController({
       : (rect) => rect
   }
 
+  function normalizeDipRect(area) {
+    if (!area || typeof area !== 'object') return null
+    const x = Number(area.x)
+    const y = Number(area.y)
+    const width = Number(area.width)
+    const height = Number(area.height)
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null
+    return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }
+  }
+
+  function resolveDisplayDipBounds(dipPoint, requiredPoints = []) {
+    const display = typeof screen?.getDisplayNearestPoint === 'function'
+      ? screen.getDisplayNearestPoint(dipPoint)
+      : (typeof screen?.getPrimaryDisplay === 'function' ? screen.getPrimaryDisplay() : null)
+    const workArea = normalizeDipRect(display?.workArea)
+    const fullBounds = normalizeDipRect(display?.bounds)
+    if (!workArea) return fullBounds
+    if (fullBounds && requiredPoints.some(pt => (
+      pt.x < workArea.x || pt.x >= workArea.x + workArea.width ||
+      pt.y < workArea.y || pt.y >= workArea.y + workArea.height
+    ))) {
+      return fullBounds
+    }
+    return workArea
+  }
+
+  function clampCoordinateToRange(value, size, min, span) {
+    if (size >= span) return min
+    return Math.min(Math.max(value, min), min + span - size)
+  }
+
   function previewCalibrationOverlay(options = {}) {
     const mode = ['grid', 'region', 'points'].includes(options?.mode) ? options.mode : 'grid'
     const durationMs = clampDurationMs(options?.durationMs)
@@ -191,27 +222,37 @@ export function createInventoryGridPreviewController({
       const maxY = Math.max(...points.map(p => p.y)) + POINT_BOX_RADIUS_PX
       const physicalRegion = { left: minX, top: minY, right: maxX, bottom: maxY }
       const dipBounds = physicalRectangleToDipBounds(physicalRegion, platform, screenToDip)
-      const windowBounds = {
-        x: dipBounds.x - 40,
-        y: dipBounds.y - PADDING_TOP_DIP,
-        width: Math.max(280, dipBounds.width + 80),
-        height: Math.max(110, dipBounds.height + PADDING_TOP_DIP + 28)
-      }
-      const mappedPoints = points.map(pt => {
-        const ptDip = physicalRectangleToDipBounds(
+      const dipPoints = points.map(pt => ({
+        ...pt,
+        dip: physicalRectangleToDipBounds(
           { left: pt.x, top: pt.y, right: pt.x + 1, bottom: pt.y + 1 },
           platform,
           screenToDip
         )
-        return {
-          x: ptDip.x - windowBounds.x,
-          y: ptDip.y - windowBounds.y,
-          rawX: pt.x,
-          rawY: pt.y,
-          label: pt.label,
-          color: pt.color
-        }
-      })
+      }))
+      const width = Math.max(280, dipBounds.width + 80)
+      const height = Math.max(110, dipBounds.height + PADDING_TOP_DIP + 28)
+      const centerX = dipBounds.x + dipBounds.width / 2
+      const centerY = dipBounds.y + dipBounds.height / 2
+      let x = Math.round(centerX - width / 2)
+      let y = Math.round(dipBounds.y - PADDING_TOP_DIP)
+      const displayArea = resolveDisplayDipBounds(
+        { x: Math.round(centerX), y: Math.round(centerY) },
+        dipPoints.map(item => item.dip)
+      )
+      if (displayArea) {
+        x = clampCoordinateToRange(x, width, displayArea.x, displayArea.width)
+        y = clampCoordinateToRange(y, height, displayArea.y, displayArea.height)
+      }
+      const windowBounds = { x, y, width, height }
+      const mappedPoints = dipPoints.map(({ dip, x: rawX, y: rawY, label, color }) => ({
+        x: dip.x - windowBounds.x,
+        y: dip.y - windowBounds.y,
+        rawX,
+        rawY,
+        label,
+        color
+      }))
       const context = {
         mode: 'points',
         title: String(options?.title || '自动定位采样点预览').slice(0, 60),

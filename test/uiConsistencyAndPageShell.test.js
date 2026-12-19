@@ -116,6 +116,12 @@ test('页面框架统一性: 全部 19 个一级主窗口路由页均接入 Prim
   const settings = readRepo('src/domains/settings/SettingsView.vue')
   assert.doesNotMatch(settings, /<el-scrollbar\b/, 'SettingsView 应统一使用 PrimaryPageShell 原生滚动区')
   assert.doesNotMatch(settings, /!important/, 'SettingsView 不应保留历史 !important')
+  assert.doesNotMatch(settings, /\.settings-tab-bar\b/, 'SettingsView 不应残留已废弃的 .settings-tab-bar 选择器')
+  assert.match(
+    settings,
+    /@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.settings-search-box\s*\{\s*width:\s*160px;\s*\}/,
+    'SettingsView 窄屏媒体查询应直接作用于 .settings-search-box 缩窄搜索框'
+  )
 
   const story = readRepo('src/domains/story/StoryView.vue')
   assert.match(story, /<PrimaryPageShell[^>]*scroll="locked"/, 'StoryView 应使用锁高模式防止双滚动条')

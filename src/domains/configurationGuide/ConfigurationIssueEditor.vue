@@ -557,6 +557,9 @@ async function autoLocateStashGrid(key) {
       scaleFactor: bounds.scaleFactor || 1,
       capturedAt: new Date().toISOString()
     })
+    if (props.issue.moduleId === 'shop' && chaos.settings.enabled) {
+      await chaos.syncRuntime()
+    }
     const label = key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览'
     void electronApi.window.previewCalibration?.({
       mode: 'grid',

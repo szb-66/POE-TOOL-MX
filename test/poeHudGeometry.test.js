@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import {
   estimateNativeInventoryGrid,
@@ -255,4 +256,170 @@ test('国服与国际服 IPC 策略均放行窗口客户区边界、校准预览
     assert.equal(serverChannelFailure(cn, channel, false, []), null, `国服应放行 ${channel}`)
     assert.equal(serverChannelFailure(intl, channel, false, []), null, `国际服应放行 ${channel}`)
   }
+})
+
+function decodePreviewContext(win) {
+  const arg = (win?.options?.webPreferences?.additionalArguments || [])
+    .find(item => typeof item === 'string' && item.startsWith('--inventory-grid-preview-context='))
+  assert.ok(arg, '预览窗口应通过 additionalArguments 传入上下文')
+  const raw = arg.slice('--inventory-grid-preview-context='.length)
+  return JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+}
+
+test('previewCalibrationOverlay points 模式按显示器边界居中钳制且十字准星保持 0px 绝对坐标精度', () => {
+  const created = []
+  class FakeBrowserWindow {
+    constructor(options) {
+      this.options = options
+      this.destroyed = false
+      this.listeners = new Map()
+      this.webContents = { isDestroyed: () => this.destroyed }
+      created.push(this)
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setIgnoreMouseEvents() {}
+    setBounds() {}
+    showInactive() {}
+    loadFile() {}
+    isDestroyed() { return this.destroyed }
+    once(event, fn) { this.listeners.set(`once:${event}`, fn) }
+    on(event, fn) { this.listeners.set(`on:${event}`, fn) }
+    close() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.listeners.get('on:closed')?.()
+    }
+  }
+
+  // 模拟 4K 200% 缩放（物理 3840x2160 -> DIP 1920x1080，workArea 高度 1040）
+  const controller = createInventoryGridPreviewController({
+    BrowserWindow: FakeBrowserWindow,
+    screen: {
+      screenToDipRect: (_w, rect) => ({
+        x: Math.round(rect.x / 2),
+        y: Math.round(rect.y / 2),
+        width: Math.max(1, Math.round(rect.width / 2)),
+        height: Math.max(1, Math.round(rect.height / 2))
+      }),
+      getDisplayNearestPoint: () => ({
+        workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 }
+      })
+    },
+    installExternalLinkPolicy: () => {},
+    getMainWindow: () => null,
+    platform: 'win32'
+  })
+
+  // 1. 4K 右下魔力球采样点 (3612, 1924) -> DIP (1806, 962)
+  const rightOrb = controller.previewCalibrationOverlay({
+    mode: 'points',
+    points: [{ x: 3612, y: 1924, label: '魔力球采样点', color: '#3b82f6' }],
+    durationMs: 1000
+  })
+  assert.equal(rightOrb.success, true)
+  assert.equal(rightOrb.bounds.width, 280)
+  assert.ok(rightOrb.bounds.x >= 0 && rightOrb.bounds.x + rightOrb.bounds.width <= 1920, '右缘标点预览窗口不得超出屏幕右边界')
+  assert.ok(rightOrb.bounds.y >= 0 && rightOrb.bounds.y + rightOrb.bounds.height <= 1040, '预览窗口不得超出工作区底边界')
+  const rightCtx = decodePreviewContext(created[0])
+  assert.equal(rightOrb.bounds.x + rightCtx.points[0].x, 1806, '右缘标点绝对 DIP X 必须 0px 偏差')
+  assert.equal(rightOrb.bounds.y + rightCtx.points[0].y, 962, '右缘标点绝对 DIP Y 必须 0px 偏差')
+
+  // 2. 4K 左下生命球采样点 (228, 1924) -> DIP (114, 962)
+  const leftOrb = controller.previewCalibrationOverlay({
+    mode: 'points',
+    points: [{ x: 228, y: 1924, label: '生命球采样点', color: '#ef4444' }],
+    durationMs: 1000
+  })
+  assert.equal(leftOrb.success, true)
+  assert.equal(leftOrb.bounds.x, 0, '左缘标点预览窗口应钳制在屏幕左缘内')
+  const leftCtx = decodePreviewContext(created[1])
+  assert.equal(leftOrb.bounds.x + leftCtx.points[0].x, 114, '左缘标点绝对 DIP X 必须 0px 偏差')
+  assert.equal(leftOrb.bounds.y + leftCtx.points[0].y, 962, '左缘标点绝对 DIP Y 必须 0px 偏差')
+
+  // 3. 标点位于任务栏区域（超出 workArea 但在 bounds 内）时回退至 full bounds，不裁掉标点
+  const taskbarPt = controller.previewCalibrationOverlay({
+    mode: 'points',
+    points: [{ x: 3612, y: 2110, label: '底缘点', color: '#10b981' }],
+    durationMs: 1000
+  })
+  assert.equal(taskbarPt.success, true)
+  assert.ok(taskbarPt.bounds.y + taskbarPt.bounds.height <= 1080)
+  const taskbarCtx = decodePreviewContext(created[2])
+  assert.equal(taskbarPt.bounds.x + taskbarCtx.points[0].x, 1806)
+  assert.equal(taskbarPt.bounds.y + taskbarCtx.points[0].y, 1055)
+  assert.ok(taskbarCtx.points[0].y >= 0 && taskbarCtx.points[0].y <= taskbarPt.bounds.height)
+
+  controller.closeInventoryGridPreview()
+})
+
+test('ClientEventsService attachTailer 启动异常时回滚清理 this.tailer 且不中断后续自动重探测', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'poe-client-rollback-'))
+  const logFile = path.join(root, 'Client.txt')
+  const settingsFile = path.join(root, 'client-events-settings.json')
+
+  let attempt = 0
+  let stoppedBrokenCount = 0
+  class FlakyTailer {
+    constructor(options) { this.options = options }
+    async start() {
+      attempt += 1
+      if (attempt === 1) {
+        throw new Error('simulated transient start failure')
+      }
+      this.options.onState({ state: 'started' })
+    }
+    stop() {
+      stoppedBrokenCount += 1
+      // 模拟 stop() 触发 onState('stopped')，验证回滚门控不会污染 waiting 状态
+      this.options.onState({ state: 'stopped' })
+    }
+  }
+
+  let logReady = false
+  const repo = new ClientEventSettingsRepository(settingsFile)
+  const svc = new ClientEventsService({
+    settings: repo,
+    detectPath: async () => (logReady ? logFile : ''),
+    Tailer: FlakyTailer,
+    detectRetryIntervalMs: 25
+  })
+
+  const initial = await svc.initialize()
+  assert.equal(initial.state, 'waiting')
+  assert.equal(svc.tailer, null)
+
+  await writeFile(logFile, '', 'utf8')
+  logReady = true
+
+  await new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => reject(new Error('首次启动失败回滚后未能在后续重探测中自动恢复')), 2000)
+    const unsubscribe = svc.onSnapshot(snap => {
+      if (snap.state === 'started' && snap.logPath === logFile) {
+        clearTimeout(deadline)
+        unsubscribe()
+        resolve()
+      }
+    })
+  })
+
+  assert.equal(attempt, 2, '首次 tailer.start() 抛错后应继续重探测并在第 2 次成功挂接')
+  assert.equal(stoppedBrokenCount, 1, '失败的 tailer 应在回滚阶段被安全 stop()')
+  assert.equal((await svc.getStatus()).state, 'started')
+  await svc.stop(false)
+})
+
+test('ConfigurationIssueEditor: 混沌配方启用时自动定位仓库网格会同步后台运行时', () => {
+  const editorPath = new URL('../src/domains/configurationGuide/ConfigurationIssueEditor.vue', import.meta.url)
+  assert.equal(existsSync(editorPath), true)
+  const source = readFileSync(editorPath, 'utf8')
+  const fnMatch = source.match(/async function autoLocateStashGrid\([\s\S]*?\n\}/)
+  assert.ok(fnMatch, '应存在 autoLocateStashGrid 函数')
+  assert.match(fnMatch[0], /interfaceStore\.setStashGridCalibration\(/, '应先保存共享仓库网格校准')
+  assert.match(
+    fnMatch[0],
+    /if\s*\(\s*props\.issue\.moduleId\s*===\s*'shop'\s*&&\s*chaos\.settings\.enabled\s*\)\s*\{\s*await\s+chaos\.syncRuntime\(\)\s*\}/,
+    '当混沌配方已启用时，自动定位仓库网格后必须同步 chaosRecipe 后台运行时'
+  )
 })

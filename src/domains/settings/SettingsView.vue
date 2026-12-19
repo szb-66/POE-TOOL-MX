@@ -315,7 +315,8 @@ async function handleReset() {
 @media (max-width: 760px) {
   .settings-page {
     .settings-content { padding: 15px; }
-    .settings-tab-bar { padding: 0 12px; gap: 8px; .settings-search-box { width: 160px; } }
+    .settings-search-box { width: 160px; }
+    :deep(.primary-page__tabs) { padding: 0 12px; gap: 8px; }
     :deep(.el-card__body) { padding: 18px; }
   }
 }
