@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using LibBundle3;
 
@@ -25,15 +26,10 @@ public static class NativeBundleValidation {
             relative.Any(character => character < 32 || character == ':' || character == '\0') ||
             relative.Split('/').Any(part => part.Length == 0 || part is "." or ".." || part.EndsWith(' ') || part.EndsWith('.'))) throw new InvalidDataException("Invalid relative bundle path");
     }
-    private static void NoLinks(string path) {
-        for (FileSystemInfo? current = File.Exists(path) ? new FileInfo(path) : new DirectoryInfo(path); current != null;
-            current = current is FileInfo file ? file.Directory : ((DirectoryInfo)current).Parent) {
-            if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Linked bundle path is unsupported");
-        }
-    }
+    private static void NoLinks(string path) => PathSafety.RequireOrdinaryPath(path);
     public static FileStream OpenRead(string path) {
         NoLinks(Path.GetFullPath(path));
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         try { ValidateEnvelope(stream); stream.Position = 0; return stream; }
         catch { stream.Dispose(); throw; }
     }
@@ -169,9 +165,32 @@ public static class NativeBundleValidation {
             writer.Write(1); writer.Write(42UL); writer.Write(bundle); writer.Write(offset); writer.Write(size);
             writer.Write(0); writer.Write(Envelope([])); writer.Flush(); return body.ToArray();
         }
+        string? junctionPath = null;
         try {
             var file = Path.Combine(root, "valid.bundle.bin"); File.WriteAllBytes(file, Envelope([1, 2, 3]));
             using (var stream = OpenRead(file)) Require(stream.Position == 0, "Validated stream must be rewound");
+            // Read-only scan/validation must coexist with external handles that allow shared read/write access.
+            using (var external = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            using (var shared = OpenRead(file)) Require(shared.Position == 0, "Shared read stream must succeed");
+            Require(PathSafety.ClassifyReparseTag(PathSafety.IoReparseTagWof) == ReparseKind.Allowed, "WOF reparse tag should be allowed");
+            Require(PathSafety.ClassifyReparseTag(PathSafety.IoReparseTagSymlink) == ReparseKind.Link, "Symlink tag should be classified as Link");
+            Require(PathSafety.ClassifyReparseTag(PathSafety.IoReparseTagMountPoint) == ReparseKind.Link, "Mount point tag should be classified as Link");
+            Require(PathSafety.ClassifyReparseTag(0x9000001Au) == ReparseKind.UnsupportedReparsePoint, "Unknown/cloud reparse tag should be rejected");
+            if (OperatingSystem.IsWindows()) {
+                var realDir = Path.Combine(root, "real-bundles");
+                Directory.CreateDirectory(realDir);
+                File.WriteAllBytes(Path.Combine(realDir, "linked.bundle.bin"), Envelope([1, 2, 3]));
+                junctionPath = Path.Combine(root, "linked-bundles");
+                using (var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionPath}\" \"{realDir}\"") { CreateNoWindow = true, UseShellExecute = false })) {
+                    mklink?.WaitForExit(5000);
+                }
+                if (Directory.Exists(junctionPath)) {
+                    bool blocked = false;
+                    try { OpenRead(Path.Combine(junctionPath, "linked.bundle.bin")); }
+                    catch (UserError error) when (error.ReasonCode == "reparse_link_unsupported") { blocked = true; }
+                    Require(blocked, "Directory junction must throw classified UserError");
+                }
+            }
             Reject(() => EnvelopeCase(bytes => BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(60), 1_000_000)));
             Reject(() => EnvelopeCase(bytes => BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(36), int.MaxValue)));
             Reject(() => EnvelopeCase(bytes => BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(20), 99)));
@@ -207,8 +226,11 @@ public static class NativeBundleValidation {
             Reject(() => ValidateDirectory([], 0, 1));
             byte[] splitUtf8 = [0,0,0,0, 1,0,0,0, 0xe4,0, 0,0,0,0, 1,0,0,0, 0xb8,0xad,0];
             ValidateDirectory(splitUtf8, 0, splitUtf8.Length);
-            return 26;
+            return 32;
         } finally {
+            if (junctionPath != null && Directory.Exists(junctionPath)) {
+                try { Directory.Delete(junctionPath, false); } catch { /* Best effort cleanup of test junction. */ }
+            }
             if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("bundle-validation-", StringComparison.Ordinal)) {
                 if (OperatingSystem.IsWindows()) Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(root, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
                 else Directory.Delete(root, true);

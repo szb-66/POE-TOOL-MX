@@ -423,7 +423,12 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
       sourceGameVersion: localizationRaw.sourceGameVersion ?? null,
       entryCount: Number(localizationRaw.entryCount) || 0,
       busy: Boolean(localizationRaw.busy),
-      error: localizationRaw.error || null
+      error: localizationRaw.error || null,
+      lastPhase: localizationRaw.lastPhase || null,
+      lastErrorCode: localizationRaw.lastErrorCode || null,
+      lastErrorReasonCode: localizationRaw.lastErrorReasonCode || null,
+      lastErrorType: localizationRaw.lastErrorType || null,
+      lastErrorAt: localizationRaw.lastErrorAt || null
     } : null,
     marketLocalization: marketRaw ? {
       supported: typeof marketRaw.supported === 'boolean' ? marketRaw.supported : null,

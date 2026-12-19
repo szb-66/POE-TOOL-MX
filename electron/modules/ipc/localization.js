@@ -22,7 +22,15 @@ export function registerLocalizationHandlers(service, getMainWindow, runtime = n
         if (error?.code === 'LOCALIZATION_UNAVAILABLE') {
           try { onboardingTelemetry?.recordError?.('LOCALIZATION_UNAVAILABLE') } catch { /* ignore telemetry failure */ }
         }
-        return { success: false, error: { code: error.code || 'LOCALIZATION_FAILED', message: error.message } }
+        return {
+          success: false,
+          error: {
+            code: error.code || 'LOCALIZATION_FAILED',
+            message: error.message,
+            ...(error?.reasonCode ? { reasonCode: error.reasonCode } : {}),
+            ...(error?.phase ? { phase: error.phase } : {})
+          }
+        }
       }
     })
   }

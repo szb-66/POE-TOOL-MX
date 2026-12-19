@@ -18,7 +18,7 @@ import { generateKeyPairSync as _m2_generateKeyPairSync, createHash as _m2_creat
 import { buildRelease as _m2_buildRelease } from '../shared/localizationProtocol.js'
 import { LocalizationDownloader as _m2_LocalizationDownloader, localizationBaseUrl as _m2_localizationBaseUrl } from '../electron/modules/localization/downloader.js'
 import { LocalizationService as _m2_LocalizationService } from '../electron/modules/localization/service.js'
-import { LocalizationHelperClient as _m2_LocalizationHelperClient } from '../electron/modules/localization/helperClient.js'
+import { LocalizationHelperClient as _m2_LocalizationHelperClient, sanitizeHelperStderr as _m2_sanitizeHelperStderr, parseHelperStderrMeta as _m2_parseHelperStderrMeta } from '../electron/modules/localization/helperClient.js'
 import { createInstalledLocalizationVerifier as _m2_createInstalledLocalizationVerifier, localizationInstallationRoot as _m2_localizationInstallationRoot } from '../electron/modules/localization/installedState.js'
 import { inspectSteamGame as _m2_inspectSteamGame, parseValveKeyValues as _m2_parseValveKeyValues, assertSteamWritable as _m2_assertSteamWritable, probeGameProcesses as _m2_probeGameProcesses } from '../electron/modules/localization/steam.js'
 import { serverChannelFailure as _m2_serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
@@ -817,6 +817,125 @@ test('原生组件使用固定命令与JSONL协议，拒绝不完整结果、重
   output = []
   await assert.rejects(client.run('scan', {}), /未返回完整结果/)
 })
+
+test('LocalizationHelperClient 采集脱敏 stderr 与结构化错误载荷且不泄露本地路径', async t => {
+  const sanitized = _m2_sanitizeHelperStderr('[scan] InvalidDataException reasonCode=reparse_link_unsupported at C:\\Users\\SecretPlayer\\Steam\\Path of Exile\\Bundles2\\_.index.bin and \\\\Server01\\Games\\poe')
+  assert.doesNotMatch(sanitized, /SecretPlayer|Server01|Bundles2/i)
+  assert.match(sanitized, /\[path\]/)
+  const parsed = _m2_parseHelperStderrMeta('[scan] UserError reasonCode=reparse_link_unsupported hresult=0x80131500')
+  assert.equal(parsed.phase, 'scan')
+  assert.equal(parsed.errorType, 'UserError')
+  assert.equal(parsed.reasonCode, 'reparse_link_unsupported')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-helper-diag-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const executable = path.join(root, 'helper.exe')
+  fs.writeFileSync(executable, '')
+  const client = new LocalizationHelperClient({ executable, spawnImpl: () => {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => {}
+    child.stdin = new Writable({ write(_chunk, _enc, cb) { cb() }, final(cb) {
+      setImmediate(() => {
+        child.stderr.write('[scan] UserError reasonCode=reparse_link_unsupported C:\\Users\\Alice\\PoE\\Bundles2\\_.index.bin\n')
+        child.stderr.write('x'.repeat(6000))
+        child.stdout.write(`${JSON.stringify({
+          protocolVersion: 1,
+          type: 'result',
+          success: false,
+          error: {
+            code: 'LOCALIZATION_FAILED',
+            message: '游戏或缓存路径包含符号链接或目录联接，为防止误改原盘文件已阻止操作；请将游戏安装到普通本地磁盘目录',
+            reasonCode: 'reparse_link_unsupported',
+            phase: 'scan',
+            errorType: 'UserError'
+          }
+        })}\n`)
+        child.emit('close', 1)
+      })
+      cb()
+    } })
+    return child
+  } })
+
+  let caught = null
+  try {
+    await client.run('scan', { gameDirectory: 'C:\\Users\\Alice\\PoE' })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught)
+  assert.equal(caught.code, 'LOCALIZATION_FAILED')
+  assert.equal(caught.reasonCode, 'reparse_link_unsupported')
+  assert.equal(caught.phase, 'scan')
+  assert.equal(caught.errorType, 'UserError')
+  assert.equal(caught.exitCode, 1)
+  assert.ok(caught.stderrSummary && caught.stderrSummary.length <= 240)
+  assert.doesNotMatch(caught.stderrSummary, /Alice|Bundles2/i)
+})
+
+test('LocalizationService 失败时写入 diagnosticEvents 与主进程日志，成功后清理并记录恢复', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-loc-service-diag-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const recordedEvents = []
+  const loggedErrors = []
+  let shouldFail = true
+  const service = new LocalizationService({
+    serverId: 'international',
+    storageRoot: root,
+    discover: async () => [],
+    inspect: dir => ({ gameDirectory: dir, indexPath: path.join(dir, 'Bundles2', '_.index.bin'), manifestPath: path.join(dir, '..', '..', 'appmanifest_238960.acf'), buildId: '1', stateFlags: 4, appId: '238960' }),
+    assertWritable: async dir => ({ gameDirectory: dir, indexPath: path.join(dir, 'Bundles2', '_.index.bin'), manifestPath: path.join(dir, '..', '..', 'appmanifest_238960.acf'), buildId: '1', stateFlags: 4, appId: '238960' }),
+    helper: {
+      available: () => true,
+      async run(op) {
+        if (shouldFail) {
+          throw Object.assign(new Error('游戏英文文本校验未通过'), {
+            code: 'LOCALIZATION_FAILED',
+            reasonCode: 'dat_probe_mismatch',
+            phase: op,
+            errorType: 'InvalidDataException',
+            exitCode: 1,
+            stderrSummary: '[scan] InvalidDataException reasonCode=dat_probe_mismatch'
+          })
+        }
+        return { gameVersion: '3.30.0f', applied: false, baseline: { ready: true, reason: '' } }
+      }
+    },
+    diagnosticEvents: { record: event => { recordedEvents.push(event); return Promise.resolve({ recorded: true }) } },
+    logger: { error: (phase, message, err) => loggedErrors.push({ phase, message, err }) },
+    now: () => new Date('2026-12-19T08:30:00.000Z')
+  })
+
+  await assert.rejects(service.scan({ gameDirectory: 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile' }), /游戏英文文本校验未通过/)
+  const failedStatus = service.getStatus()
+  assert.equal(failedStatus.lastPhase, 'scan')
+  assert.equal(failedStatus.lastErrorCode, 'LOCALIZATION_FAILED')
+  assert.equal(failedStatus.lastErrorReasonCode, 'dat_probe_mismatch')
+  assert.equal(failedStatus.lastErrorType, 'InvalidDataException')
+  assert.equal(failedStatus.lastErrorAt, '2026-12-19T08:30:00.000Z')
+  assert.equal(recordedEvents.length, 1)
+  assert.equal(recordedEvents[0].area, 'localization')
+  assert.equal(recordedEvents[0].operation, 'localization_sync')
+  assert.equal(recordedEvents[0].outcome, 'failed')
+  assert.equal(recordedEvents[0].reasonCode, 'data_invalid')
+  assert.equal(recordedEvents[0].stageCode, 'parsing')
+  assert.deepEqual(recordedEvents[0].metadata, { errorCode: 'dat_probe_mismatch', exitCode: 1 })
+  assert.equal(loggedErrors.length, 1)
+  assert.equal(loggedErrors[0].phase, 'localization')
+  assert.match(loggedErrors[0].message, /dat_probe_mismatch/)
+
+  shouldFail = false
+  const okStatus = await service.scan({ gameDirectory: 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile' })
+  assert.equal(okStatus.lastPhase, 'scan')
+  assert.equal(okStatus.lastErrorCode, null)
+  assert.equal(okStatus.lastErrorReasonCode, null)
+  assert.equal(okStatus.lastErrorType, null)
+  assert.equal(okStatus.lastErrorAt, null)
+  assert.equal(recordedEvents.length, 2)
+  assert.equal(recordedEvents[1].outcome, 'recovered')
+})
 })()
 
 // === Merged from localizationDisplayText.test.js ===
@@ -953,7 +1072,8 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
     const resourcesPath = path.join(root, 'dist-electron', 'win-unpacked', 'resources')
     const runtimeServicesUrl = isPackaged ? pathToFileURL(path.join(resourcesPath, 'app.asar', 'electron', 'bootstrap', 'createServices.js')) : servicesUrl
     const scope = {
-      container: {},
+      container: { diagnosticEvents: { record: () => {} } },
+      startupLog: { error: () => {} },
       LocalizationService: class { constructor(options) { Object.assign(this, options) } },
       MarketLocalizationService: class { constructor(options) { Object.assign(this, options) } },
       serverMode: { mode: 'international', dataPath: () => 'unused' },
@@ -963,6 +1083,8 @@ test('开发入口位于electron目录时仍从仓库根目录定位组件与公
     runInNewContext(helperDecl.replaceAll('import.meta.url', 'servicesUrl'), scope)
     assert.equal(scope.container.localization.executable, path.join(isPackaged ? resourcesPath : path.join(root, '.runtime'), 'localization-helper', 'LocalizationHelper.exe'))
     assert.equal(scope.container.localization.publicKeyFile, fileURLToPath(new URL('../assets/localization-public-key.pem', runtimeServicesUrl)))
+    assert.equal(scope.container.localization.diagnosticEvents, scope.container.diagnosticEvents)
+    assert.equal(scope.container.localization.logger, scope.startupLog)
     assert.equal(scope.container.marketLocalization.sourceProfilePath, isPackaged ? null : fileURLToPath(new URL('../native/market-localization/compatibility.json', runtimeServicesUrl)))
   }
 })

@@ -722,7 +722,9 @@ export async function createServices({
     configPath: path.join(app.getPath('documents'), 'My Games', 'Path of Exile', 'production_Config.ini'),
     baseUrl: process.env.LOCALIZATION_RESOURCE_BASE_URL || 'https://api.poetool.cn',
     allowLoopbackHttp: process.env.LOCALIZATION_ALLOW_LOOPBACK_HTTP === '1',
-    publicKeyFile: process.env.LOCALIZATION_PUBLIC_KEY_FILE || fileURLToPath(new URL('../assets/localization-public-key.pem', import.meta.url))
+    publicKeyFile: process.env.LOCALIZATION_PUBLIC_KEY_FILE || fileURLToPath(new URL('../assets/localization-public-key.pem', import.meta.url)),
+    diagnosticEvents: container.diagnosticEvents,
+    logger: startupLog
   })
   container.marketLocalization = new MarketLocalizationService({
     serverId: serverMode.mode,

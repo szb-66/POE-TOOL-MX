@@ -403,9 +403,7 @@ internal sealed partial class MarketHost : IDisposable {
     private static bool SamePath(string a, string b) => string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
     private static void OrdinaryPath(string filename) {
         if (!File.Exists(filename) && !Directory.Exists(filename)) throw new UserError("市集组件所需文件不存在");
-        for (FileSystemInfo? current = File.Exists(filename) ? new FileInfo(filename) : new DirectoryInfo(filename); current != null;
-             current = current is FileInfo file ? file.Directory : ((DirectoryInfo)current).Parent)
-            if ((current.Attributes & FileAttributes.ReparsePoint) != 0) throw new UserError("市集组件不支持目录链接或重解析路径");
+        PathSafety.RequireOrdinaryPath(filename, marketMode: true);
     }
     private static void RequireX64Image(string path) {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

@@ -33,6 +33,7 @@ import {
   setPythonLogBuffer
 } from '../electron/modules/python/process.js'
 import { LocalizationService } from '../electron/modules/localization/service.js'
+import { DiagnosticEventStore } from '../electron/modules/system/diagnosticEventStore.js'
 
 test('Schema v4 常量与扩展模块/事件白名单完整', () => {
   assert.equal(DIAGNOSTICS_SCHEMA_VERSION, 4)
@@ -521,6 +522,67 @@ test('LocalizationService.getStatus 返回 serverId 且 collectSubsystemStatuses
     assert.equal(snapshot.subsystems.localization.serverId, 'international')
     assert.equal(snapshot.subsystems.marketLocalization.status, 'error')
     assert.equal(snapshot.subsystems.marketLocalization.error, '市集翻译初始化失败')
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('collectSubsystemStatuses 与 createDiagnosticsSnapshot 导出汉化脱敏失败字段并接入 DiagnosticEventStore', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'poe-diag-loc-failure-'))
+  try {
+    const store = new DiagnosticEventStore({
+      userDataPath: root,
+      appVersion: '2.6.2',
+      sessionId: '22222222-2222-4222-8222-222222222222'
+    })
+    const service = new LocalizationService({
+      serverId: 'international',
+      storageRoot: path.join(root, 'loc'),
+      discover: async () => [],
+      inspect: dir => ({ gameDirectory: dir, indexPath: path.join(dir, 'Bundles2', '_.index.bin'), manifestPath: path.join(dir, '..', '..', 'appmanifest_238960.acf'), buildId: '1', stateFlags: 4, appId: '238960' }),
+      assertWritable: async dir => ({ gameDirectory: dir, indexPath: path.join(dir, 'Bundles2', '_.index.bin'), manifestPath: path.join(dir, '..', '..', 'appmanifest_238960.acf'), buildId: '1', stateFlags: 4, appId: '238960' }),
+      helper: {
+        available: () => true,
+        async run() {
+          throw Object.assign(new Error('游戏或缓存路径包含符号链接或目录联接，为防止误改原盘文件已阻止操作；请将游戏安装到普通本地磁盘目录'), {
+            code: 'LOCALIZATION_FAILED',
+            reasonCode: 'reparse_link_unsupported',
+            phase: 'scan',
+            errorType: 'UserError',
+            exitCode: 1
+          })
+        }
+      },
+      diagnosticEvents: store,
+      now: () => new Date('2026-12-19T08:45:00.000Z')
+    })
+
+    await assert.rejects(service.scan({ gameDirectory: 'D:\\SteamLibrary\\steamapps\\common\\Path of Exile' }), /符号链接或目录联接/)
+    const eventDoc = await store.read()
+    assert.equal(eventDoc.events.length, 1)
+    assert.equal(eventDoc.events[0].area, 'localization')
+    assert.equal(eventDoc.events[0].operation, 'localization_sync')
+    assert.equal(eventDoc.events[0].reasonCode, 'invalid_configuration')
+    assert.deepEqual(eventDoc.events[0].metadata, { errorCode: 'reparse_link_unsupported', exitCode: 1 })
+
+    const collected = await collectSubsystemStatuses({ localization: service })
+    assert.equal(collected.localization.lastPhase, 'scan')
+    assert.equal(collected.localization.lastErrorCode, 'LOCALIZATION_FAILED')
+    assert.equal(collected.localization.lastErrorReasonCode, 'reparse_link_unsupported')
+    assert.equal(collected.localization.lastErrorType, 'UserError')
+    assert.equal(collected.localization.lastErrorAt, '2026-12-19T08:45:00.000Z')
+
+    const snapshot = createDiagnosticsSnapshot({
+      tier: 'basic',
+      subsystems: collected,
+      recentEvents: eventDoc.events
+    })
+    assert.equal(snapshot.subsystems.localization.lastPhase, 'scan')
+    assert.equal(snapshot.subsystems.localization.lastErrorCode, 'LOCALIZATION_FAILED')
+    assert.equal(snapshot.subsystems.localization.lastErrorReasonCode, 'reparse_link_unsupported')
+    assert.equal(snapshot.subsystems.localization.lastErrorType, 'UserError')
+    assert.equal(snapshot.subsystems.localization.lastErrorAt, '2026-12-19T08:45:00.000Z')
+    assert.ok(snapshot.findings.some(f => f.area === 'localization' && f.operation === 'localization_sync' && f.reasonCode === 'invalid_configuration'))
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

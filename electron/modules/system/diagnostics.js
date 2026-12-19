@@ -615,7 +615,12 @@ function sanitizeSubsystems(subsystems = {}) {
       sourceGameVersion: safeShortString(loc.sourceGameVersion, 60),
       entryCount: safeNonNegativeInt(loc.entryCount) ?? 0,
       busy: Boolean(loc.busy),
-      error: loc.error ? redactDiagnosticText(String(loc.error)).slice(0, 240) : null
+      error: loc.error ? redactDiagnosticText(String(loc.error)).slice(0, 240) : null,
+      lastPhase: safeShortString(loc.lastPhase, 40),
+      lastErrorCode: safeShortString(loc.lastErrorCode, 80),
+      lastErrorReasonCode: safeShortString(loc.lastErrorReasonCode, 80),
+      lastErrorType: safeShortString(loc.lastErrorType, 80),
+      lastErrorAt: safeIsoTimestamp(loc.lastErrorAt)
     } : null,
     marketLocalization: market ? {
       supported: typeof market.supported === 'boolean' ? market.supported : null,

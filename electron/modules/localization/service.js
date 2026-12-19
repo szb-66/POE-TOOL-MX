@@ -6,8 +6,66 @@ import { LocalizationHelperClient } from './helperClient.js'
 import { assertSteamWritable, discoverSteamGames, inspectSteamGame } from './steam.js'
 import { createInstalledLocalizationVerifier } from './installedState.js'
 
+const SAFE_DIAGNOSTIC_TOKEN = /^[a-z0-9][a-z0-9._:-]{0,63}$/i
+
+function safeDiagnosticToken(value) {
+  const token = typeof value === 'string' ? value.trim() : ''
+  return SAFE_DIAGNOSTIC_TOKEN.test(token) ? token : null
+}
+
+function inferLocalizationReasonCode(errorCode) {
+  switch (errorCode) {
+    case 'CODEC_UNAVAILABLE': return 'codec_unavailable'
+    case 'LOCALIZATION_HELPER_UNAVAILABLE': return 'helper_unavailable'
+    case 'LOCALIZATION_RESOURCE_UNAVAILABLE': return 'resource_unavailable'
+    case 'LOCALIZATION_HELPER_TIMEOUT': return 'helper_timeout'
+    case 'LOCALIZATION_HELPER_SPAWN_FAILED': return 'helper_spawn_failed'
+    default: return 'unknown_failure'
+  }
+}
+
+function mapLocalizationDiagnosticReason(reasonCode, errorCode) {
+  switch (reasonCode) {
+    case 'access_denied': return 'permission_denied'
+    case 'read_only_filesystem':
+    case 'unsupported_volume':
+    case 'disk_full': return 'directory_unwritable'
+    case 'io_error':
+    case 'file_locked': return 'write_failed'
+    case 'dat_probe_mismatch':
+    case 'dat_schema_mismatch':
+    case 'bundle_format_invalid':
+    case 'candidate_readback_mismatch':
+    case 'data_invalid': return 'data_invalid'
+    case 'codec_unavailable':
+    case 'helper_unavailable':
+    case 'helper_spawn_failed': return 'runtime_unavailable'
+    case 'reparse_link_unsupported':
+    case 'reparse_point_unsupported':
+    case 'localization_user_error': return 'invalid_configuration'
+    case 'resource_unavailable': return 'network_unavailable'
+    case 'helper_timeout':
+    case 'helper_no_result':
+    case 'helper_protocol_error':
+    case 'helper_incomplete_response':
+    case 'helper_stdin_broken':
+    case 'helper_response_too_large': return 'process_exit'
+    default:
+      if (errorCode === 'LOCALIZATION_RESOURCE_UNAVAILABLE') return 'network_unavailable'
+      if (errorCode === 'CODEC_UNAVAILABLE' || errorCode === 'LOCALIZATION_HELPER_UNAVAILABLE') return 'runtime_unavailable'
+      return 'unknown_failure'
+  }
+}
+
+function mapLocalizationDiagnosticStage(phase) {
+  if (phase === 'check' || phase === 'download') return 'network'
+  if (phase === 'scan') return 'parsing'
+  if (phase === 'apply' || phase === 'restore') return 'persistence'
+  return 'unknown'
+}
+
 export class LocalizationService extends EventEmitter {
-  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverSteamGames, inspect = inspectSteamGame, assertWritable = assertSteamWritable, verifyInstalled = createInstalledLocalizationVerifier(), ...options } = {}) {
+  constructor({ storageRoot, executable, configPath, serverId = 'cn', downloader, helper, discover = discoverSteamGames, inspect = inspectSteamGame, assertWritable = assertSteamWritable, verifyInstalled = createInstalledLocalizationVerifier(), diagnosticEvents = null, logger = null, now = () => new Date(), ...options } = {}) {
     super()
     this.storageRoot = storageRoot
     this.serverId = serverId
@@ -18,12 +76,15 @@ export class LocalizationService extends EventEmitter {
     this.inspect = inspect
     this.assertWritable = assertWritable
     this.verifyInstalled = verifyInstalled
+    this.diagnosticEvents = diagnosticEvents
+    this.logger = logger
+    this.now = now
     const startupObjects = new Map()
     this.activeCandidate = serverId === 'international' ? this.downloader.load('active.json', startupObjects) : null
     this.active = null
     this.ready = serverId === 'international' ? this.downloader.load('ready.json', startupObjects) : null
     this.pending = null
-    this.state = { supported: serverId === 'international', busy: false, closing: false, phase: '', mode: null, preferredMode: null, targetMode: null, gameDirectory: '', games: [], scan: null, update: null, progress: null, error: '', resourceWarning: '', mappingState: 'none', mappingWarning: '' }
+    this.state = { supported: serverId === 'international', busy: false, closing: false, phase: '', mode: null, preferredMode: null, targetMode: null, gameDirectory: '', games: [], scan: null, update: null, progress: null, error: '', lastPhase: null, lastErrorCode: null, lastErrorReasonCode: null, lastErrorType: null, lastErrorAt: null, resourceWarning: '', mappingState: 'none', mappingWarning: '' }
     let settings = {}
     try { settings = JSON.parse(fs.readFileSync(path.join(storageRoot, 'settings.json'), 'utf8')) } catch { /* 首次使用不扫描、不联网 */ }
     this.state.gameDirectory = String(settings.gameDirectory || '')
@@ -76,6 +137,56 @@ export class LocalizationService extends EventEmitter {
   }
   publish(patch = {}) { Object.assign(this.state, patch); const state = this.getStatus(); this.emit('state', state); return state }
   requireInternational() { if (this.serverId !== 'international') throw new Error('游戏汉化仅适用于国际服 Steam 客户端') }
+  recordOperationSuccess(completedPhase) {
+    const safePhase = safeDiagnosticToken(completedPhase)
+    this.publish({
+      lastPhase: safePhase,
+      lastErrorCode: null,
+      lastErrorReasonCode: null,
+      lastErrorType: null,
+      lastErrorAt: null
+    })
+    if (this.diagnosticEvents?.record) {
+      void Promise.resolve(this.diagnosticEvents.record({
+        area: 'localization',
+        operation: 'localization_sync',
+        outcome: 'recovered',
+        stageCode: mapLocalizationDiagnosticStage(safePhase)
+      })).catch(() => { /* 诊断落盘失败不影响汉化主流程 */ })
+    }
+  }
+  recordOperationFailure(fallbackPhase, error) {
+    const failedPhase = safeDiagnosticToken(error?.phase) || safeDiagnosticToken(this.state.phase) || safeDiagnosticToken(fallbackPhase) || 'unknown'
+    const errorCode = safeDiagnosticToken(error?.code) || 'LOCALIZATION_FAILED'
+    const reasonCode = safeDiagnosticToken(error?.reasonCode) || inferLocalizationReasonCode(errorCode)
+    const errorType = safeDiagnosticToken(error?.errorType) || safeDiagnosticToken(error?.name) || 'Error'
+    const timestamp = this.now().toISOString()
+    this.publish({
+      error: error.message,
+      lastPhase: failedPhase,
+      lastErrorCode: errorCode,
+      lastErrorReasonCode: reasonCode,
+      lastErrorType: errorType,
+      lastErrorAt: timestamp
+    })
+    const summary = `[${failedPhase}] code=${errorCode} reasonCode=${reasonCode} errorType=${errorType}${error?.stderrSummary ? ` stderr=${error.stderrSummary}` : ''}`
+    try {
+      this.logger?.error?.('localization', summary, error)
+    } catch { /* 日志写入失败不影响错误返回 */ }
+    if (this.diagnosticEvents?.record) {
+      void Promise.resolve(this.diagnosticEvents.record({
+        area: 'localization',
+        operation: 'localization_sync',
+        outcome: 'failed',
+        reasonCode: mapLocalizationDiagnosticReason(reasonCode, errorCode),
+        stageCode: mapLocalizationDiagnosticStage(failedPhase),
+        metadata: {
+          errorCode: reasonCode || errorCode,
+          ...(Number.isInteger(error?.exitCode) ? { exitCode: error.exitCode } : {})
+        }
+      })).catch(() => { /* 诊断落盘失败不影响错误返回 */ })
+    }
+  }
   async perform(phase, action) {
     this.requireInternational()
     if (this.state.closing) throw new Error('助手正在退出或重启，暂不接受新的汉化操作')
@@ -85,7 +196,8 @@ export class LocalizationService extends EventEmitter {
       try {
         this.publish({ phase, progress: null, error: '' })
         await action()
-      } catch (error) { this.publish({ error: error.message }); throw error }
+        this.recordOperationSuccess(this.state.phase || phase)
+      } catch (error) { this.recordOperationFailure(phase, error); throw error }
       finally { this.publish({ busy: false, phase: '', targetMode: null }) }
       return this.getStatus()
     })

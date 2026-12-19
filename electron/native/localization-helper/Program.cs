@@ -13,12 +13,15 @@ public static class Program {
     public static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--market-host") return MarketHost.Run();
         Console.InputEncoding = new UTF8Encoding(false); Console.OutputEncoding = new UTF8Encoding(false);
+        string phase = "init";
         try {
             string line = Console.ReadLine() ?? throw new InvalidDataException("Missing request");
             if (line.Length > 128 * 1024 * 1024) throw new InvalidDataException("Request too large");
             var request = JsonNode.Parse(line)!.AsObject();
             if (request["protocolVersion"]?.GetValue<int>() != 1) throw new InvalidDataException("Unsupported protocol");
-            object data = request["operation"]?.GetValue<string>() switch {
+            string? op = request["operation"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(op) && Regex.IsMatch(op, @"^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant)) phase = op;
+            object data = op switch {
                 "scan" => Scan(request),
                 "self-test" => SelfTest(),
                 "export" => Export(request),
@@ -28,15 +31,71 @@ public static class Program {
             };
             Console.WriteLine(JsonSerializer.Serialize(new { protocolVersion = 1, type = "result", success = true, data }, Json)); return 0;
         } catch (Exception error) {
-            // Exceptions may contain complete local paths; expose only stable messages.
-            var code = error is DllNotFoundException ? "CODEC_UNAVAILABLE" : "LOCALIZATION_FAILED";
-            var message = error is UserError user ? user.Message : "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件";
-            Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
-            Console.WriteLine(JsonSerializer.Serialize(new { protocolVersion = 1, type = "result", success = false, error = new { code, message } }, Json)); return 1;
+            // Exceptions may contain complete local paths; expose only classified, path-free diagnostics.
+            var classified = ClassifyError(error, phase);
+            Console.Error.WriteLine($"[{classified.Phase}] {classified.ErrorType} reasonCode={classified.ReasonCode} hresult=0x{error.HResult:x8}");
+            Console.WriteLine(JsonSerializer.Serialize(new {
+                protocolVersion = 1,
+                type = "result",
+                success = false,
+                error = new {
+                    code = classified.Code,
+                    message = classified.Message,
+                    reasonCode = classified.ReasonCode,
+                    phase = classified.Phase,
+                    errorType = classified.ErrorType
+                }
+            }, Json)); return 1;
         }
     }
+    internal sealed record ClassifiedError(string Code, string Message, string ReasonCode, string Phase, string ErrorType);
+    internal static ClassifiedError ClassifyError(Exception error, string phase) {
+        string safePhase = !string.IsNullOrWhiteSpace(phase) && Regex.IsMatch(phase, @"^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant) ? phase : "unknown";
+        string errorType = error.GetType().Name;
+        if (error is UserError user) {
+            return new("LOCALIZATION_FAILED", user.Message, user.ReasonCode, safePhase, nameof(UserError));
+        }
+        if (error is DllNotFoundException) {
+            return new("CODEC_UNAVAILABLE", "缺少游戏资源解压组件依赖，请重新安装完整桌面版后重试", "codec_unavailable", safePhase, errorType);
+        }
+        if (error is UnauthorizedAccessException) {
+            return new("LOCALIZATION_FAILED", "访问游戏目录或汉化缓存权限不足，请检查目录是否只读或受系统保护，并以管理员权限重试", "access_denied", safePhase, errorType);
+        }
+        if (error is DriveNotFoundException) {
+            return new("LOCALIZATION_FAILED", "无法访问游戏所在磁盘卷（可能是网络共享盘或特殊虚拟卷），无法安全替换游戏文件", "unsupported_volume", safePhase, errorType);
+        }
+        if (error is IOException) {
+            int win32 = error.HResult & 0xFFFF;
+            return win32 switch {
+                0x0020 or 0x0021 => new("LOCALIZATION_FAILED", "游戏资源文件正被其他程序占用（例如游戏、Steam 或后台更新服务），请关闭相关程序后重试", "file_locked", safePhase, errorType),
+                0x0013 => new("LOCALIZATION_FAILED", "游戏所在磁盘处于只读或还原保护状态，无法写入汉化文件", "read_only_filesystem", safePhase, errorType),
+                0x0027 or 0x0070 => new("LOCALIZATION_FAILED", "游戏或缓存所在磁盘空间不足，请清理空间后重试", "disk_full", safePhase, errorType),
+                _ => new("LOCALIZATION_FAILED", "读写游戏文件失败（可能被占用、处于只读保护或连接中断），请检查磁盘状态后重试", "io_error", safePhase, errorType)
+            };
+        }
+        if (error is InvalidDataException) {
+            string msg = error.Message ?? "";
+            if (msg is "DAT full-string probe mismatch" or "DAT replacement readback mismatch") {
+                return new("LOCALIZATION_FAILED", "游戏英文文本校验未通过（客户端可能已预装第三方汉化或版本异常），请先在 Steam 验证游戏文件完整性还原为纯净 Steam 国际服客户端后重试", "dat_probe_mismatch", safePhase, errorType);
+            }
+            if (msg.StartsWith("DAT ", StringComparison.Ordinal)) {
+                return new("LOCALIZATION_FAILED", "游戏文本表结构与当前汉化组件版本不匹配（游戏可能未更新或已被第三方修改），请在 Steam 验证游戏文件完整性并更新流放助手后重试", "dat_schema_mismatch", safePhase, errorType);
+            }
+            if (msg == "Candidate readback mismatch") {
+                return new("LOCALIZATION_FAILED", "汉化补丁生成后回读校验失败，未修改游戏文件；请重试或查看本机诊断", "candidate_readback_mismatch", safePhase, errorType);
+            }
+            if (msg.Contains("bundle", StringComparison.OrdinalIgnoreCase) || msg.Contains("index", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Directory path", StringComparison.Ordinal)) {
+                return new("LOCALIZATION_FAILED", "游戏资源索引或资源包格式校验失败（文件可能损坏或被第三方修改），请先在 Steam 验证游戏文件完整性后重试", "bundle_format_invalid", safePhase, errorType);
+            }
+            return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "data_invalid", safePhase, errorType);
+        }
+        return new("LOCALIZATION_FAILED", "游戏资源读取或格式校验失败，请查看本机诊断并验证游戏文件", "unexpected_error", safePhase, errorType);
+    }
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    internal static string HashFile(string file) { using var stream = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
+    internal static string HashFile(string file) {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
     internal static BundleIndex Open(string game, bool paths = true, string? indexPath = null) {
         string bundles = Path.Combine(game, "Bundles2");
         return new BundleIndex(new MemoryStream(NativeBundleValidation.ReadIndex(indexPath ?? Path.Combine(bundles, "_.index.bin"))), false, paths, new ReadOnlyFactory(bundles));
@@ -80,7 +139,32 @@ public static class Program {
             int length = Oodle.Compress(data, compressed); var result = new byte[size];
             if (Oodle.Decompress(compressed.AsSpan(0,length), result) != size || !data.AsSpan().SequenceEqual(result)) throw new InvalidDataException("Codec roundtrip failed");
         }
-        return new { passed = true, codecCases = 6, dataCases = LocalizationDataSelfTest.Run(), bundleCases=NativeBundleValidation.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")), transaction = GameTransaction.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")) };
+        return new { passed = true, codecCases = 6, errorCases = ErrorClassificationSelfTest(), dataCases = LocalizationDataSelfTest.Run(), bundleCases=NativeBundleValidation.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")), transaction = GameTransaction.SelfTest(Path.Combine(Path.GetTempPath(),"poe-localization-selftest")) };
+    }
+    private static int ErrorClassificationSelfTest() {
+        var cases = new (Exception Error, string Phase, string ExpectedCode, string ExpectedReason)[] {
+            (new UserError("链接目录", "reparse_link_unsupported"), "scan", "LOCALIZATION_FAILED", "reparse_link_unsupported"),
+            (new DllNotFoundException("oo2core.dll"), "scan", "CODEC_UNAVAILABLE", "codec_unavailable"),
+            (new UnauthorizedAccessException(@"C:\SecretUser\denied"), "apply", "LOCALIZATION_FAILED", "access_denied"),
+            (new DriveNotFoundException(@"Z:\"), "apply", "LOCALIZATION_FAILED", "unsupported_volume"),
+            (new IOException("locked", unchecked((int)0x80070020)), "scan", "LOCALIZATION_FAILED", "file_locked"),
+            (new IOException("readonly", unchecked((int)0x80070013)), "apply", "LOCALIZATION_FAILED", "read_only_filesystem"),
+            (new IOException("full", unchecked((int)0x80070070)), "apply", "LOCALIZATION_FAILED", "disk_full"),
+            (new IOException("other"), "apply", "LOCALIZATION_FAILED", "io_error"),
+            (new InvalidDataException("DAT full-string probe mismatch"), "scan", "LOCALIZATION_FAILED", "dat_probe_mismatch"),
+            (new InvalidDataException("DAT schema row size does not match file"), "scan", "LOCALIZATION_FAILED", "dat_schema_mismatch"),
+            (new InvalidDataException("Truncated bundle header"), "scan", "LOCALIZATION_FAILED", "bundle_format_invalid"),
+            (new InvalidDataException("Candidate readback mismatch"), "apply", "LOCALIZATION_FAILED", "candidate_readback_mismatch"),
+            (new InvalidOperationException(@"C:\Users\Sensitive\path"), "restore", "LOCALIZATION_FAILED", "unexpected_error")
+        };
+        foreach (var item in cases) {
+            var classified = ClassifyError(item.Error, item.Phase);
+            if (classified.Code != item.ExpectedCode || classified.ReasonCode != item.ExpectedReason || classified.Phase != item.Phase)
+                throw new InvalidDataException($"Error classification mismatch for {item.ExpectedReason}");
+            if (classified.Message.Contains("SecretUser", StringComparison.Ordinal) || classified.Message.Contains("Sensitive", StringComparison.Ordinal))
+                throw new InvalidDataException("Error classification leaked local path");
+        }
+        return cases.Length;
     }
     internal static void Progress(string phase,int completed,int total) => Console.WriteLine(JsonSerializer.Serialize(new{protocolVersion=1,type="progress",phase,completed,total},Json));
     internal static string GameVersion(string game) {
@@ -163,7 +247,9 @@ public static class Program {
     }
     private static object Restore(JsonObject request) { var snapshot=Transaction(request).Restore();var result=JsonSerializer.SerializeToNode(snapshot,Json)!.AsObject();result["restored"]=true;result["resourceVersion"]=snapshot.ReleaseId;return result; }
 }
-public sealed class UserError(string message) : Exception(message);
+public sealed class UserError(string message, string reasonCode = "localization_user_error") : Exception(message) {
+    public string ReasonCode { get; } = reasonCode;
+}
 internal class ReadOnlyFactory(string root) : DriveBundleFactory(root) {
     public override Bundle GetBundle(LibBundle3.Records.BundleRecord record) => new(NativeBundleValidation.OpenRead(NativeBundleValidation.Resolve(BaseDirectory,record.Path)), false, record);
     public override Stream CreateBundle(string path) => throw new InvalidOperationException("Read-only scan");

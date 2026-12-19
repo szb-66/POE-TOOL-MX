@@ -139,14 +139,13 @@ public sealed partial class GameTransaction {
         return owner != null && SamePath(owner, game) ? root : scoped;
     }
 
-    private static string Hash(string file) { using var stream = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
+    private static string Hash(string file) {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
     private static bool Within(string root, string value) => Path.GetFullPath(value).StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-    private static void RequireOrdinaryPath(string path) {
-        for (FileSystemInfo? info = File.Exists(path) ? new FileInfo(path) : new DirectoryInfo(path); info != null; info = info is FileInfo f ? f.Directory : ((DirectoryInfo)info).Parent) {
-            if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0) throw new UserError("游戏或缓存路径含目录链接，无法安全替换");
-        }
-    }
+    private static void RequireOrdinaryPath(string path) => PathSafety.RequireOrdinaryPath(path);
     private static string Value(string text, string key) {
         var match = Regex.Match(text, "\"" + Regex.Escape(key) + "\"\\s+\"([^\"]*)\"", RegexOptions.CultureInvariant);
         return match.Success ? match.Groups[1].Value : "";
@@ -376,7 +375,13 @@ public sealed partial class GameTransaction {
         if (allFiles.Length == 0 || allFiles.Any(file => !file.EndsWith(".bundle.bin", StringComparison.OrdinalIgnoreCase))) throw new UserError("补丁候选包含无效资源文件");
         long required = new FileInfo(candidate).Length + new FileInfo(index).Length;
         foreach (var file in allFiles) { RequireOrdinaryPath(file); required = checked(required + new FileInfo(file).Length); }
-        if (new DriveInfo(Path.GetPathRoot(index)!).AvailableFreeSpace < required + 8 * 1024 * 1024) throw new UserError("游戏所在磁盘空间不足，未替换任何文件");
+        long availableFreeSpace;
+        try {
+            availableFreeSpace = new DriveInfo(Path.GetPathRoot(index)!).AvailableFreeSpace;
+        } catch (Exception error) when (error is ArgumentException or DriveNotFoundException or IOException or UnauthorizedAccessException) {
+            throw new UserError("无法读取游戏所在磁盘可用空间（可能是网络共享盘或特殊虚拟卷），无法安全替换游戏文件", "unsupported_volume");
+        }
+        if (availableFreeSpace < required + 8 * 1024 * 1024) throw new UserError("游戏所在磁盘空间不足，未替换任何文件", "disk_full");
         var destination = Path.Combine(game, "Bundles2", "PoEHelper", generation);
         if (Directory.Exists(destination)) throw new UserError("补丁事务标识已存在，请重新生成候选");
         RequireOrdinaryPath(destination);
