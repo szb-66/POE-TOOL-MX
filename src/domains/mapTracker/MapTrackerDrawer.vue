@@ -8,14 +8,14 @@
   >
     <div class="tracker-drawer">
       <div class="drawer-header-bar">
-        <el-form class="filters" inline @submit.prevent="search">
+        <el-form class="filters" inline @submit.prevent="applyFilters">
           <el-form-item label="地图">
             <el-input
               v-model="filters.map"
               clearable
               placeholder="输入地图名或区域 ID"
-              @keyup.enter="search"
-              @clear="search"
+              @keyup.enter="applyFilters"
+              @clear="applyFilters"
             />
           </el-form-item>
           <el-form-item label="日期">
@@ -27,10 +27,10 @@
               end-placeholder="结束日期"
               value-format="YYYY-MM-DD"
               :shortcuts="dateShortcuts"
-              @change="search"
+              @change="applyFilters"
             />
           </el-form-item>
-          <el-button type="primary" :loading="loading" @click="search">筛选</el-button>
+          <el-button type="primary" :loading="loading" @click="applyFilters">筛选</el-button>
           <el-button @click="resetFilters">重置</el-button>
         </el-form>
         <el-button :disabled="store.history.total === 0" @click="exportCsv">导出当前筛选 CSV</el-button>
@@ -150,12 +150,13 @@
       </el-table>
 
       <el-pagination
-        v-model:current-page="filters.page"
-        v-model:page-size="filters.pageSize"
+        :current-page="filters.page"
+        :page-size="filters.pageSize"
         layout="total, sizes, prev, pager, next"
         :total="store.history.total"
         :page-sizes="[15, 25, 50, 100]"
-        @change="search"
+        @update:current-page="onPageChange"
+        @update:page-size="onPageSizeChange"
       />
     </div>
   </el-drawer>
@@ -226,26 +227,41 @@ function queryInput() {
   }
 }
 
+let querySeq = 0
+
 async function load() {
+  const seq = ++querySeq
   loading.value = true
   try {
-    await Promise.all([store.refresh(), store.query(queryInput())])
+    const [, result] = await Promise.all([store.refresh(), store.query(queryInput())])
+    if (seq !== querySeq) return
+    if (result?.page && result.page !== filters.page) filters.page = result.page
   } catch (error) {
-    ElMessage.error(error.message)
+    if (seq !== querySeq) return
+    ElMessage.error(error?.message || '加载历史战绩失败')
   } finally {
-    loading.value = false
+    if (seq === querySeq) loading.value = false
   }
 }
 
 async function search() {
+  const seq = ++querySeq
   loading.value = true
   try {
-    await store.query(queryInput())
+    const result = await store.query(queryInput())
+    if (seq !== querySeq) return
+    if (result?.page && result.page !== filters.page) filters.page = result.page
   } catch (error) {
-    ElMessage.error(error.message)
+    if (seq !== querySeq) return
+    ElMessage.error(error?.message || '筛选历史战绩失败')
   } finally {
-    loading.value = false
+    if (seq === querySeq) loading.value = false
   }
+}
+
+function applyFilters() {
+  filters.page = 1
+  void search()
 }
 
 function resetFilters() {
@@ -254,6 +270,25 @@ function resetFilters() {
   dateRange.value = []
   void search()
 }
+
+function onPageChange(nextPage) {
+  if (nextPage === filters.page) return
+  filters.page = nextPage
+  void search()
+}
+
+function onPageSizeChange(nextSize) {
+  if (nextSize === filters.pageSize) return
+  filters.pageSize = nextSize
+  filters.page = 1
+  void search()
+}
+
+watch(() => store.history, (next) => {
+  if (next?.page && next.page !== filters.page) {
+    filters.page = next.page
+  }
+}, { flush: 'sync' })
 
 watch(() => store.snapshot.historyRevision, () => {
   if (props.modelValue) void search()

@@ -1936,4 +1936,356 @@ test('v1 旧版含黑名单异界图与海图预设升级后保留黑名单优�
   const freshAtlas = _m7_createDefaultMapConfig()
   assert.equal(freshAtlas.match.listPriority, 'whitelist')
 })
+
+test('历史战绩 36 条数据验证后端分页、每页条数、筛选、越界页码自动回退与删空尾页回退', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'map-pagination-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repository = new MapTrackerRepository(root)
+  const service = new _m9_MapTrackerService({ repository })
+  const maps = [
+    { areaId: 'MapWorldsCrimsonTemple', areaName: '玫红神殿', mapTier: 16, areaLevel: 83 },
+    { areaId: 'MapWorldsCemetery', areaName: '晨曦墓地', mapTier: 16, areaLevel: 83 },
+    { areaId: 'MapWorldsSanctuary', areaName: '没落圣所', mapTier: 17, areaLevel: 84 }
+  ]
+  const baseMs = Date.parse('2026-09-10T12:00:00.000Z')
+  const runs = Array.from({ length: 36 }, (_, idx) => {
+    const meta = maps[idx % maps.length]
+    const startedAt = new Date(baseMs - (idx + 1) * 600000).toISOString()
+    const endedAt = new Date(baseMs - (idx + 1) * 600000 + 240000).toISOString()
+    return _m9_createMapRun({
+      id: `run-${String(idx + 1).padStart(2, '0')}`,
+      ...meta,
+      startedAt,
+      endedAt,
+      activeDurationMs: 240000,
+      costChaos: 40 + (idx % 3) * 10,
+      manualAdjustments: [{ id: `adj-${idx + 1}`, label: '掉落收益', chaosValue: 100 + idx * 10, quantity: 1 }],
+      deaths: idx % 2,
+      portalsUsed: 1 + (idx % 3)
+    })
+  })
+  const shard = repository.shardPath(runs[0])
+  await mkdir(path.dirname(shard), { recursive: true })
+  await writeFile(shard, JSON.stringify({ schemaVersion: 1, runs }))
+
+  const expectedGrossChaos = runs.reduce((sum, r) => sum + r.manualAdjustments[0].chaosValue, 0)
+  const expectedCostChaos = runs.reduce((sum, r) => sum + r.costChaos, 0)
+  const expectedNetChaos = expectedGrossChaos - expectedCostChaos
+
+  // 1. 默认每页 25 条：第 1 页 25 条、第 2 页 11 条，合并无重复且统计一致
+  const p1 = await service.query({ page: 1, pageSize: 25 })
+  const p2 = await service.query({ page: 2, pageSize: 25 })
+  assert.equal(p1.total, 36)
+  assert.equal(p1.page, 1)
+  assert.equal(p1.pageSize, 25)
+  assert.equal(p1.items.length, 25)
+  assert.equal(p1.summary.count, 36)
+  assert.equal(p1.summary.grossChaos, expectedGrossChaos)
+  assert.equal(p1.summary.costChaos, expectedCostChaos)
+  assert.equal(p1.summary.netChaos, expectedNetChaos)
+
+  assert.equal(p2.total, 36)
+  assert.equal(p2.page, 2)
+  assert.equal(p2.items.length, 11)
+  assert.equal(p2.summary.count, 36)
+  assert.equal(p2.summary.grossChaos, expectedGrossChaos)
+  assert.equal(p2.summary.netChaos, expectedNetChaos)
+  const mergedIds = new Set([...p1.items, ...p2.items].map(r => r.id))
+  assert.equal(mergedIds.size, 36)
+
+  // 2. 切换每页 15 条（15 / 15 / 6）与每页 50 条（36）
+  const s15p1 = await service.query({ page: 1, pageSize: 15 })
+  const s15p2 = await service.query({ page: 2, pageSize: 15 })
+  const s15p3 = await service.query({ page: 3, pageSize: 15 })
+  assert.deepEqual([s15p1.items.length, s15p2.items.length, s15p3.items.length], [15, 15, 6])
+  assert.equal(s15p3.total, 36)
+  assert.equal(s15p3.summary.count, 36)
+
+  const s50 = await service.query({ page: 1, pageSize: 50 })
+  assert.equal(s50.items.length, 36)
+  assert.equal(s50.total, 36)
+  assert.equal(s50.page, 1)
+
+  // 3. 地图筛选与统计同步收敛
+  const filtered = await service.query({ map: '玫红神殿', page: 1, pageSize: 25 })
+  assert.equal(filtered.total, 12)
+  assert.equal(filtered.items.length, 12)
+  assert.equal(filtered.summary.count, 12)
+
+  // 4. 越界页码自动钳制到末页，不返回空表格
+  const overflow = await service.query({ page: 9, pageSize: 25 })
+  assert.equal(overflow.page, 2)
+  assert.equal(overflow.items.length, 11)
+  assert.equal(overflow.total, 36)
+  const repoOverflow = await repository.query({ page: 9, pageSize: 25 })
+  assert.equal(repoOverflow.page, 2)
+  assert.equal(repoOverflow.items.length, 11)
+
+  // 5. 删空第 2 页全部 11 条后，继续请求第 2 页自动回退至有效末页（第 1 页）且返回 25 条
+  for (const run of p2.items) {
+    await repository.deleteRun(run.id)
+  }
+  const afterDeleteLastPage = await service.query({ page: 2, pageSize: 25 })
+  assert.equal(afterDeleteLastPage.total, 25)
+  assert.equal(afterDeleteLastPage.page, 1)
+  assert.equal(afterDeleteLastPage.items.length, 25)
+  const repoAfterDeleteLastPage = await repository.query({ page: 2, pageSize: 25 })
+  assert.equal(repoAfterDeleteLastPage.total, 25)
+  assert.equal(repoAfterDeleteLastPage.page, 1)
+  assert.equal(repoAfterDeleteLastPage.items.length, 25)
+
+  // 6. 全部清空后继续请求第 2 页仍返回第 1 页空列表
+  for (const run of p1.items) {
+    await repository.deleteRun(run.id)
+  }
+  const afterClearAll = await service.query({ page: 2, pageSize: 25 })
+  assert.equal(afterClearAll.total, 0)
+  assert.equal(afterClearAll.page, 1)
+  assert.equal(afterClearAll.items.length, 0)
+})
+
+test('历史战绩抽屉 Vue 组件用 36 条数据验证翻页、切换每页条数不双发查询与删空尾页自动回退', async t => {
+  const Vue = _m11_Vue
+  let allRuns = Array.from({ length: 36 }, (_, idx) => ({
+    id: `drawer-run-${idx + 1}`,
+    areaId: idx % 2 === 0 ? 'MapWorldsCrimsonTemple' : 'MapWorldsSanctuary',
+    areaName: idx % 2 === 0 ? 'MapWorldsCrimsonTemple' : 'MapWorldsSanctuary',
+    mapTier: idx % 2 === 0 ? 16 : 17,
+    areaLevel: idx % 2 === 0 ? 83 : 84,
+    startedAt: new Date(Date.parse('2026-09-10T12:00:00.000Z') - (idx + 1) * 300000).toISOString(),
+    endedAt: new Date(Date.parse('2026-09-10T12:00:00.000Z') - (idx + 1) * 300000 + 180000).toISOString(),
+    activeDurationMs: 180000,
+    lootCount: 20 + idx,
+    grossChaos: 300 + idx * 5,
+    costChaos: 50,
+    netChaos: 250 + idx * 5,
+    deaths: 0,
+    portalsUsed: 1,
+    endReason: 'hideout',
+    items: []
+  }))
+  const queryCalls = []
+  const store = Vue.reactive({
+    snapshot: { historyRevision: 1 },
+    displayUnit: 'chaos',
+    chaosPerDivine: 185,
+    history: { items: [], total: 0, page: 1, pageSize: 25, errors: [], summary: null },
+    refresh: async () => {},
+    query: async (input = {}) => {
+      queryCalls.push({ ...input })
+      const pageSize = Math.min(100, Math.max(1, Number(input.pageSize) || 25))
+      const total = allRuns.length
+      const totalPages = Math.max(1, Math.ceil(total / pageSize))
+      const page = Math.min(totalPages, Math.max(1, Number(input.page) || 1))
+      const items = allRuns.slice((page - 1) * pageSize, page * pageSize)
+      const totalLoot = allRuns.reduce((s, r) => s + r.lootCount, 0)
+      const grossChaos = allRuns.reduce((s, r) => s + r.grossChaos, 0)
+      const costChaos = allRuns.reduce((s, r) => s + r.costChaos, 0)
+      const result = {
+        items,
+        total,
+        page,
+        pageSize,
+        errors: [],
+        summary: {
+          count: total,
+          totalLoot,
+          totalDurationMs: total * 180000,
+          averageDurationMs: 180000,
+          grossChaos,
+          costChaos,
+          netChaos: grossChaos - costChaos,
+          avgGrossChaos: total > 0 ? grossChaos / total : 0,
+          avgNetChaos: total > 0 ? (grossChaos - costChaos) / total : 0,
+          chaosPerHour: 5000,
+          netChaosPerHour: 4000,
+          chaosPerDivine: 185
+        }
+      }
+      store.history = result
+      return result
+    }
+  })
+
+  const source = _m11_readFileSync(new URL('../src/domains/mapTracker/MapTrackerDrawer.vue', import.meta.url), 'utf8')
+  const { descriptor } = _m11_parse(source)
+  const compiled = _m11_compileScript(descriptor, { id: 'drawer-pagination-test', inlineTemplate: true, genDefaultAs: 'component' }).content
+    .replace(/import \{([^}]+)\} from ["']vue["'];?/g, (_, names) => `const {${names.replace(/\s+as\s+/g, ':')}} = Vue;`)
+    .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, '')
+  const StubPass = { setup: (_, { attrs, slots }) => () => Vue.h('div', attrs, slots.default?.()) }
+  const formatters = await import('../src/domains/mapTracker/formatters.js')
+  let drawerEmit = null
+  const ElDrawerStub = {
+    props: ['modelValue', 'title', 'size'],
+    emits: ['update:modelValue', 'open'],
+    setup(props, { emit, slots }) {
+      drawerEmit = emit
+      Vue.watch(() => props.modelValue, (open) => {
+        if (open) emit('open')
+      })
+      return () => Vue.h('div', { 'data-slot': 'el-drawer' }, slots.default?.())
+    }
+  }
+  let paginationProps = null
+  let paginationEmit = null
+  const ElPaginationStub = {
+    props: ['total', 'currentPage', 'pageSize', 'pageSizes', 'layout'],
+    emits: ['update:current-page', 'update:page-size', 'change'],
+    setup(props, { emit }) {
+      paginationProps = props
+      paginationEmit = emit
+      // 模拟 Element Plus 分页组件：total 缩减导致当前页越界时回退页码，并触发 change
+      const pageCount = Vue.computed(() => Math.max(1, Math.ceil((props.total || 0) / (props.pageSize || 25))))
+      Vue.watch(pageCount, (val) => {
+        if (props.currentPage > val) emit('update:current-page', val)
+      })
+      Vue.watch([() => props.currentPage, () => props.pageSize], ([page, size]) => {
+        emit('change', page, size)
+      }, { flush: 'post' })
+      return () => Vue.h('div', { 'data-slot': 'el-pagination' }, `共 ${props.total} 条 · 第 ${props.currentPage} / ${pageCount.value} 页`)
+    }
+  }
+  const ElTableStub = {
+    props: ['data', 'rowKey'],
+    setup(props, { slots }) {
+      return () => {
+        const columns = slots.default?.() || []
+        const actionColumn = columns.find(v => v?.props?.label === '操作')
+        return Vue.h('table', {}, [
+          Vue.h('tbody', {}, (props.data || []).map((row) =>
+            Vue.h('tr', { key: row.id, 'data-row-id': row.id }, [
+              Vue.h('td', {}, row.id),
+              Vue.h('td', {}, actionColumn?.children?.default?.({ row }) || null)
+            ])
+          ))
+        ])
+      }
+    }
+  }
+  const ElButtonStub = {
+    setup(_, { attrs, slots }) {
+      return () => Vue.h('button', attrs, slots.default?.())
+    }
+  }
+  const scope = {
+    Vue,
+    ElMessage: { success: () => {}, error: () => {} },
+    ElMessageBox: { confirm: async () => 'confirm' },
+    useMapTrackerStore: () => store,
+    electronApi: {
+      mapTracker: {
+        remove: async (id) => {
+          allRuns = allRuns.filter(r => r.id !== id)
+          return { success: true }
+        },
+        exportCsv: async () => ({ success: true, data: { count: allRuns.length } })
+      }
+    },
+    MapTrackerRunLootList: StubPass,
+    mapLabel,
+    ...formatters
+  }
+  const component = new Function(...Object.keys(scope), `${compiled}; return component`)(...Object.values(scope))
+  const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
+  const renderer = Vue.createRenderer({
+    createElement: type => node(type), createText: text => node('text', text), createComment: text => node('comment', text),
+    setText: (target, text) => { target.text = text }, setElementText: (target, text) => { target.text = text; target.children = [] },
+    patchProp: (target, key, previous, value) => { target.props[key] = value },
+    insert(target, parent, anchor) {
+      if (target.parent) target.parent.children.splice(target.parent.children.indexOf(target), 1)
+      target.parent = parent
+      const index = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(index < 0 ? parent.children.length : index, 0, target)
+    },
+    remove(target) { if (target.parent) target.parent.children.splice(target.parent.children.indexOf(target), 1) },
+    parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
+  })
+  const open = Vue.ref(false)
+  const root = node('root')
+  const app = renderer.createApp({ setup: () => () => Vue.h(component, { modelValue: open.value }) })
+  app.directive('loading', {})
+  app.component('ElDrawer', ElDrawerStub)
+  app.component('ElForm', StubPass)
+  app.component('ElFormItem', StubPass)
+  app.component('ElInput', StubPass)
+  app.component('ElDatePicker', StubPass)
+  app.component('ElButton', ElButtonStub)
+  app.component('ElAlert', StubPass)
+  app.component('ElTable', ElTableStub)
+  app.component('ElTableColumn', StubPass)
+  app.component('ElPagination', ElPaginationStub)
+  app.mount(root)
+  t.after(() => app.unmount())
+  const flatten = target => [target, ...target.children.flatMap(flatten)]
+  const text = target => target.text + target.children.map(text).join('')
+  const tbodyRows = () => {
+    const tbody = flatten(root).find(n => n.type === 'tbody')
+    return tbody ? tbody.children.filter(n => n.type === 'tr') : []
+  }
+  const flush = async () => { await new Promise(r => setImmediate(r)); await Vue.nextTick(); await new Promise(r => setImmediate(r)) }
+
+  // 1. 打开抽屉 -> 默认第 1 页，每页 25 条，只发 1 次请求，渲染 25 行
+  open.value = true
+  await flush()
+  assert.ok(drawerEmit)
+  assert.equal(queryCalls.length, 1)
+  assert.equal(tbodyRows().length, 25)
+  assert.equal(paginationProps.total, 36)
+  assert.equal(paginationProps.currentPage, 1)
+  assert.equal(paginationProps.pageSize, 25)
+  assert.match(text(root), /共 36 条 · 第 1 \/ 2 页/)
+
+  // 2. 翻到第 2 页 -> 渲染剩余 11 行
+  paginationEmit('update:current-page', 2)
+  await flush()
+  assert.equal(tbodyRows().length, 11)
+  assert.equal(paginationProps.currentPage, 2)
+  assert.match(text(root), /共 36 条 · 第 2 \/ 2 页/)
+
+  // 3. 模拟切换每页 15 条（同时触发 update:page-size 与 update:current-page=1）-> 只发 1 次请求，渲染 15 行
+  const callsBeforeSize15 = queryCalls.length
+  paginationEmit('update:page-size', 15)
+  paginationEmit('update:current-page', 1)
+  await flush()
+  assert.equal(queryCalls.length - callsBeforeSize15, 1)
+  assert.equal(tbodyRows().length, 15)
+  assert.equal(paginationProps.currentPage, 1)
+  assert.equal(paginationProps.pageSize, 15)
+  assert.match(text(root), /共 36 条 · 第 1 \/ 3 页/)
+
+  // 4. 翻到第 3 页 -> 渲染 6 行
+  paginationEmit('update:current-page', 3)
+  await flush()
+  assert.equal(tbodyRows().length, 6)
+  assert.equal(paginationProps.currentPage, 3)
+
+  // 5. 在第 3 页切换每页 50 条（总页数从 3 缩至 1，触发 update:page-size 与 update:current-page=1）-> 只发 1 次请求，渲染全部 36 行
+  const callsBeforeSize50 = queryCalls.length
+  paginationEmit('update:page-size', 50)
+  paginationEmit('update:current-page', 1)
+  await flush()
+  assert.equal(queryCalls.length - callsBeforeSize50, 1)
+  assert.equal(tbodyRows().length, 36)
+  assert.equal(paginationProps.currentPage, 1)
+  assert.equal(paginationProps.pageSize, 50)
+
+  // 6. 切回每页 25 条、剩余 26 条并翻到第 2 页（仅 1 条记录），删除该条后自动回退到第 1 页且不重复查询
+  allRuns = allRuns.slice(0, 26)
+  paginationEmit('update:page-size', 25)
+  await flush()
+  paginationEmit('update:current-page', 2)
+  await flush()
+  assert.equal(tbodyRows().length, 1)
+  assert.equal(paginationProps.currentPage, 2)
+  const deleteButton = flatten(tbodyRows()[0]).find(n => n.type === 'button')
+  assert.ok(deleteButton?.props?.onClick)
+  const callsBeforeDelete = queryCalls.length
+  await deleteButton.props.onClick()
+  await flush()
+  assert.equal(queryCalls.length - callsBeforeDelete, 1)
+  assert.equal(paginationProps.total, 25)
+  assert.equal(paginationProps.currentPage, 1)
+  assert.equal(tbodyRows().length, 25)
+  assert.match(text(root), /共 25 条 · 第 1 \/ 1 页/)
+})
 })()

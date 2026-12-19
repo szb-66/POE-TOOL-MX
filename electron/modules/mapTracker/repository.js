@@ -355,7 +355,8 @@ export class MapTrackerRepository {
   async query(filters = {}) {
     const { runs, errors } = await this.all(filters)
     const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 25))
-    const page = Math.max(1, Number(filters.page) || 1)
+    const totalPages = Math.max(1, Math.ceil(runs.length / pageSize))
+    const page = Math.min(totalPages, Math.max(1, Number(filters.page) || 1))
     return {
       items: runs.slice((page - 1) * pageSize, page * pageSize),
       total: runs.length,

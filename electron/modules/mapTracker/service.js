@@ -703,8 +703,9 @@ export class MapTrackerService {
     const { runs, errors } = await this.repository.all(filters)
     const { enriched, errors: lootErrors, chaosPerDivine } = await this.enrichRunsWithValuation(runs)
     const pageSize = Math.min(100, Math.max(1, Number(filters.pageSize) || 25))
-    const page = Math.max(1, Number(filters.page) || 1)
     const totalCount = enriched.length
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
+    const page = Math.min(totalPages, Math.max(1, Number(filters.page) || 1))
     const totalDurationMs = enriched.reduce((sum, run) => sum + (run.activeDurationMs || 0), 0)
     const totalGrossChaos = Number(enriched.reduce((sum, run) => sum + (run.grossChaos || 0), 0).toFixed(2))
     const totalCostChaos = Number(enriched.reduce((sum, run) => sum + (run.costChaos || 0), 0).toFixed(2))
