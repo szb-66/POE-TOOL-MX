@@ -70,12 +70,14 @@ export const useApplicationUpdateStore = defineStore('applicationUpdate', () => 
 
   function startupCheck() {
     if (startupCheckPromise) return startupCheckPromise
-    startupCheckPromise = check().catch(() => null)
+    startupCheckPromise = check({ trigger: 'startup' }).catch(() => null)
     return startupCheckPromise
   }
 
-  async function check() {
-    const result = await electronApi.update.check()
+  async function check(options) {
+    const result = options === undefined
+      ? await electronApi.update.check()
+      : await electronApi.update.check(options)
     applyState(result?.state)
     return result
   }

@@ -16,13 +16,9 @@
               <span class="hint-text">当前来源：{{ settingsStore.updateSource === 'cnb' ? 'CNB 国内镜像' : 'GitHub Release' }}；失败后可手动切换并重试。</span>
             </div>
           </el-form-item>
-          <el-form-item label="更新模式">
+          <el-form-item label="检查策略">
             <div class="update-settings">
-              <el-radio-group :model-value="settingsStore.updateMode" @change="handleUpdateModeChange">
-                <el-radio-button value="manual">手动更新</el-radio-button>
-                <el-radio-button value="automatic">自动检查与下载</el-radio-button>
-              </el-radio-group>
-              <span class="hint-text">每次启动都会立即后台检查；自动模式还会每 6 小时检查并自动下载。</span>
+              <span class="hint-text">启动后与运行期间每 2 小时静默检查新版本；切回主窗口或系统唤醒距上次检查满 30 分钟时自动复检。发现新版本仅轻量提示，绝不后台自动下载。</span>
             </div>
           </el-form-item>
           <el-form-item label="版本状态">
@@ -367,12 +363,6 @@ async function handleDebugModeChange(enabled) {
     settingsStore.updateDebugMode(previous)
     ElMessage.error(error?.message || '切换调试模式失败')
   }
-}
-
-async function handleUpdateModeChange(mode) {
-  const result = await settingsStore.updateApplicationUpdateMode(mode)
-  if (!result.success) ElMessage.error(result.error)
-  else applicationUpdate.applyState({ ...(result.state || {}), mode: settingsStore.updateMode })
 }
 
 async function handleUpdateSourceChange(source) {

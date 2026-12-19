@@ -1083,7 +1083,7 @@ export const electronApi = isElectron ? {
   update: {
     getState: () => window.electronAPI.getApplicationUpdateState?.(),
     configure: (input) => window.electronAPI.configureApplicationUpdate?.(craftingIpcPayload(input)),
-    check: () => window.electronAPI.checkApplicationUpdate?.(),
+    check: (options) => window.electronAPI.checkApplicationUpdate?.(options ? craftingIpcPayload(options) : undefined),
     download: () => window.electronAPI.downloadApplicationUpdate?.(),
     restartAndInstall: () => window.electronAPI.restartAndInstallApplicationUpdate?.(),
     acknowledgeInstalled: () => window.electronAPI.acknowledgeInstalledApplicationUpdate?.(),

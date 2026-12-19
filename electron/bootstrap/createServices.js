@@ -368,6 +368,7 @@ export async function createServices({
     updater: autoUpdater,
     currentVersion: app.getVersion(),
     isPackaged: updateSupported,
+    waitForConfigure: true,
     cleanup: cleanupApplicationResourcesOnce,
     markCleanupComplete: () => shutdownController.markCleanupComplete(),
     requestShutdown: () => app.quit(),

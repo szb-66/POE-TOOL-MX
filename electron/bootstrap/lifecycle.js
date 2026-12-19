@@ -433,6 +433,7 @@ export function createApplicationLifecycle({
     })
     window.on('focus', () => services?.syncLoadingFeedbackForeground?.())
     window.on('blur', () => services?.syncLoadingFeedbackForeground?.())
+    services?.applicationUpdate?.attachMainWindow?.(window)
     startupLog.record({ phase: 'main-window', outcome: 'succeeded', reasonCode: 'none' })
     if (developmentFaultEnabled('--diagnostic-crash-renderer')) {
       window.webContents.once('did-finish-load', () => {

@@ -20,7 +20,10 @@ export function registerApplicationUpdateHandlers(service, getMainWindow) {
     if (!UPDATE_SOURCES.has(input?.source)) throw new Error('不支持的更新来源')
     return service.configure({ mode: input.mode, source: input.source })
   }))
-  ipcMain.handle('update-check', guarded(() => service.check()))
+  ipcMain.handle('update-check', guarded((input = {}) => {
+    const trigger = input?.trigger === 'startup' ? 'startup' : 'manual'
+    return service.check({ automatic: trigger === 'startup', trigger })
+  }))
   ipcMain.handle('update-download', guarded(() => service.download()))
   ipcMain.handle('update-restart-install', guarded(() => service.restartAndInstall()))
   ipcMain.handle('update-acknowledge-installed', guarded(() => service.acknowledgeInstalledUpdate()))

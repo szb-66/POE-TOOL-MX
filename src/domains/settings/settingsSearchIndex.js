@@ -118,7 +118,7 @@ const RAW_SETTINGS_SEARCH_ITEMS = [
   {
     id: 'system.updates',
     title: '应用更新与下载源',
-    description: '选择 CNB 或 GitHub 下载源、更新模式并检查新版本',
+    description: '选择 CNB 或 GitHub 下载源、查看自动检查策略并检查新版本',
     tab: 'system',
     sectionId: 'updates',
     keywords: ['更新', '应用更新', '下载源', '检查更新', '自动更新', 'cnb', 'github', 'update', 'gengxin', 'gx']

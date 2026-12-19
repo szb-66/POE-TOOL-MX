@@ -155,7 +155,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getApplicationUpdateState: () => ipcRenderer.invoke('update-get-state'),
   configureApplicationUpdate: (input) => ipcRenderer.invoke('update-configure', input),
-  checkApplicationUpdate: () => ipcRenderer.invoke('update-check'),
+  checkApplicationUpdate: (options) => ipcRenderer.invoke('update-check', options),
   downloadApplicationUpdate: () => ipcRenderer.invoke('update-download'),
   restartAndInstallApplicationUpdate: () => ipcRenderer.invoke('update-restart-install'),
   acknowledgeInstalledApplicationUpdate: () => ipcRenderer.invoke('update-acknowledge-installed'),

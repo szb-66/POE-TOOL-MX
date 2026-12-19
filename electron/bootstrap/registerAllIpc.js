@@ -407,6 +407,7 @@ export function schedulePostWindowServices({
     getMainWindow,
     isShuttingDown
   })
+  services.applicationUpdate?.attachPowerMonitor?.(powerMonitor)
 
   // 等待窗口加载完成后再通知渲染进程初始化快捷键，避免渲染端尚未准备好
   const mainWindow = getMainWindow()

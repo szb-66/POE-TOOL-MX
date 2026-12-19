@@ -524,33 +524,39 @@ test('下载失败保留可用版本并允许直接重试', async () => {
   assert.equal(updater.downloadCalls, 2)
 })
 
-test('自动模式仅安排周期检查，切换手动后清理定时器', async () => {
+test('默认手动模式与自动模式均安排带 unref 的周期检查，dispose 后清理定时器', async () => {
   const { service, updater, scheduler } = createService()
   updater.checkImplementation = async () => updater.emit('update-not-available', { version: '1.0.2' })
-  service.configure({ mode: 'automatic' })
-  assert.equal(scheduler.timeouts.size, 0)
-  assert.equal([...scheduler.intervals.values()][0].delay, 60)
-  await [...scheduler.intervals.values()][0].callback()
-  assert.equal(updater.checkCalls, 1)
   service.configure({ mode: 'manual' })
+  assert.equal(scheduler.intervals.size, 0)
+  assert.equal(scheduler.timeouts.size, 1)
+  const firstTimer = [...scheduler.timeouts.values()][0]
+  assert.ok(firstTimer.delay >= 60)
+  await firstTimer.callback()
+  assert.equal(updater.checkCalls, 1)
+  assert.equal(updater.autoDownload, false)
+  service.configure({ mode: 'automatic' })
+  assert.equal(scheduler.timeouts.size, 1)
+  assert.equal(updater.autoDownload, false)
+  service.dispose()
   assert.equal(scheduler.timeouts.size, 0)
   assert.equal(scheduler.intervals.size, 0)
-  assert.equal(updater.autoDownload, false)
 })
 
-test('自动周期检查发现新版本后下载但不安装', async () => {
+test('后台周期检查发现新版本后仅提示可用状态，绝不自动下载或安装', async () => {
   const { service, updater, scheduler } = createService()
   updater.checkImplementation = async () => {
-    updater.emit('update-available', { version: '1.0.3' })
-    if (updater.autoDownload) {
-      updater.emit('download-progress', { percent: 50, transferred: 50, total: 100 })
-      updater.emit('update-downloaded', { version: '1.0.3' })
-    }
+    assert.equal(updater.autoDownload, false)
+    updater.emit('update-available', { version: '1.0.3', releaseNotes: '修复 A' })
   }
   service.configure({ mode: 'automatic' })
-  await [...scheduler.intervals.values()][0].callback()
-  assert.equal(service.snapshot().status, 'downloaded')
+  await [...scheduler.timeouts.values()][0].callback()
+  assert.equal(service.snapshot().status, 'available')
+  assert.equal(service.snapshot().availableVersion, '1.0.3')
+  assert.equal(updater.autoDownload, false)
+  assert.equal(updater.downloadCalls, 0)
   assert.equal(updater.installCalls, 0)
+  service.dispose()
 })
 
 test('重复检查会返回 busy 且不启动第二个请求', async () => {

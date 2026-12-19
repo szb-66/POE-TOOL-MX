@@ -131,11 +131,15 @@
       <button
         v-if="updateEntryVisible"
         class="update-entry"
+        :class="`is-${updateEntryTone}`"
         type="button"
         :disabled="updateEntryDisabled"
-        :title="updateEntryText"
+        :title="updateEntryTooltip"
         @click="handleUpdateEntry"
-      >{{ updateEntryText }}</button>
+      >
+        <span class="update-entry-dot" aria-hidden="true" />
+        <span class="update-entry-text">{{ updateEntryText }}</span>
+      </button>
     </div>
 
     <div class="window-controls">
@@ -298,12 +302,27 @@ const updateEntryVisible = computed(() => ['available', 'downloading', 'download
 const updateEntryDisabled = computed(() => (
   updateEntryActionPending.value || ['downloading', 'installing'].includes(updateState.value.status)
 ))
+const updateEntryTone = computed(() => ({
+  available: 'available',
+  downloading: 'progress',
+  downloaded: 'ready',
+  installing: 'progress'
+})[updateState.value.status] || 'available')
 const updateEntryText = computed(() => ({
   available: `发现新版本 v${updateState.value.availableVersion}`,
   downloading: `下载中 ${Math.round(updateState.value.progress?.percent || 0)}%`,
   downloaded: '更新已就绪，点击安装',
   installing: '正在准备安装…'
 })[updateState.value.status] || '')
+const updateEntryTooltip = computed(() => {
+  if (updateState.value.status === 'available') {
+    return `发现新版本 v${updateState.value.availableVersion}（点击查看更新内容并决定是否下载）`
+  }
+  if (updateState.value.status === 'downloaded') {
+    return `新版本 v${updateState.value.availableVersion} 已下载完成，点击重启并安装`
+  }
+  return updateEntryText.value
+})
 
 async function handleUpdateEntry() {
   try {
@@ -524,27 +543,71 @@ onMounted(async () => {
   }
 
   .update-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    max-width: 200px;
+    min-width: 0;
     margin-left: 2px;
-    padding: 2px 8px;
-    border: 1px solid color-mix(in srgb, var(--brand-color) 45%, transparent);
+    padding: 0 8px;
+    border: 1px solid var(--border-base);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--brand-color) 12%, transparent);
-    color: var(--brand-color);
+    background: var(--surface-2);
+    color: var(--text-regular);
     font: inherit;
     font-size: 11px;
-    line-height: 16px;
+    line-height: 1;
     white-space: nowrap;
     cursor: pointer;
     transition: color .15s ease, background-color .15s ease, border-color .15s ease;
 
+    .update-entry-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--brand-color);
+      flex-shrink: 0;
+    }
+
+    .update-entry-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    &.is-available {
+      border-color: color-mix(in srgb, var(--brand-color) 42%, var(--border-base));
+      color: var(--text-primary);
+
+      .update-entry-dot { background: var(--brand-color); }
+    }
+
+    &.is-ready {
+      border-color: color-mix(in srgb, var(--el-color-success) 45%, var(--border-base));
+      color: var(--text-primary);
+
+      .update-entry-dot { background: var(--el-color-success); }
+    }
+
+    &.is-progress {
+      color: var(--text-secondary);
+
+      .update-entry-dot { background: var(--brand-color); }
+    }
+
     &:hover:not(:disabled) {
       color: var(--text-primary);
-      background: color-mix(in srgb, var(--brand-color) 22%, transparent);
+      background: var(--surface-hover);
       border-color: var(--brand-color);
     }
 
+    &.is-ready:hover:not(:disabled) {
+      border-color: var(--el-color-success);
+    }
+
     &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: 1px; }
-    &:disabled { cursor: default; opacity: .8; }
+    &:disabled { cursor: default; opacity: .82; }
   }
 }
 
