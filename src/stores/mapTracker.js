@@ -77,7 +77,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   const priceStatus = computed(() => snapshot.value.priceStatus || initial().priceStatus)
   const displayUnit = computed(() => valuation.value.displayUnit === 'chaos' ? 'chaos' : 'divine')
   const chaosPerDivine = computed(() =>
-    Number(snapshot.value.summary?.chaosPerDivine || valuation.value.manualChaosPerDivine || priceStatus.value.chaosPerDivine || 0)
+    Number(snapshot.value.summary?.chaosPerDivine || priceStatus.value.chaosPerDivine || 0)
   )
 
   function apply(value) {

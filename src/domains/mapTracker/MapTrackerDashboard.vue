@@ -11,11 +11,11 @@
         />
         <template v-if="store.enabled">
           <span v-if="store.chaosPerDivine > 0" class="rate-pill mono-num" :title="rateTooltip">
-            {{ store.valuation.manualChaosPerDivine > 0 ? '手动汇率 ' : '' }}1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
+            1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
             <small v-if="priceUpdatedAge">· {{ priceUpdatedAge }}</small>
           </span>
           <span v-else class="rate-pill is-warning" :title="store.priceStatus.reason || rateTooltip">
-            {{ store.priceStatus.updatedAt ? (store.priceStatus.reason ? '特殊区 · 支持自定义汇率' : '汇率待更新') : (store.valuation.league || !store.isInternational ? '行情未拉取' : '未选赛季') }}
+            {{ store.priceStatus.updatedAt ? (store.priceStatus.reason ? '特殊区 · 暂无自动汇率' : '汇率待更新') : (store.valuation.league || !store.isInternational ? '行情未拉取' : '未选赛季') }}
           </span>
           <el-button
             size="small"
@@ -217,7 +217,7 @@ const priceUpdatedAge = computed(() => formatRelativeAge(store.priceStatus.updat
 const rateTooltip = computed(() => (
   store.isInternational
     ? '行情来源：poe.ninja（与仓库资产共用缓存）'
-    : '行情来源：国服价格库（清洗后大宗通货快照 + 匿名查价聚合，支持手动覆盖单价与汇率）'
+    : '行情来源：国服价格库（自动获取当前挑战赛季 D:C 汇率与通货快照，支持按需调整单个物品单价）'
 ))
 
 const tabOptions = computed(() => [

@@ -260,7 +260,7 @@ export class PoeCnTradeClient {
   async request(path, { method = 'GET', body, signal } = {}) {
     const group = path.includes('/fetch/')
       ? 'fetch'
-      : path.includes('/search/')
+      : (path.includes('/search/') || path.includes('/exchange/'))
         ? 'search'
         : path.includes('/whisper')
           ? 'whisper'
@@ -315,6 +315,21 @@ export class PoeCnTradeClient {
     encodeTradeQueryId(value?.id)
     if (!value.result || typeof value.result !== 'object') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}交易搜索响应缺少查询编号或结果`)
+    }
+    this.cache.set(cacheKey, { createdAt: this.now(), value })
+    return structuredClone(value)
+  }
+
+  async exchange(league, query, { signal } = {}) {
+    const safeLeague = String(league || '').trim()
+    if (!safeLeague || safeLeague.length > 80) throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请选择有效${this.server.label}赛季`)
+    const cacheKey = JSON.stringify(['exchange', safeLeague, query])
+    const cached = this.cache.get(cacheKey)
+    if (cached && this.now() - cached.createdAt < CACHE_TTL_MS) return structuredClone(cached.value)
+    const value = await this.request(`/api/trade/exchange/${encodeURIComponent(safeLeague)}`, { method: 'POST', body: query, signal })
+    encodeTradeQueryId(value?.id)
+    if (!value.result || typeof value.result !== 'object') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}通货交易搜索响应缺少查询编号或结果`)
     }
     this.cache.set(cacheKey, { createdAt: this.now(), value })
     return structuredClone(value)

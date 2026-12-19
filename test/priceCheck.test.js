@@ -2967,27 +2967,48 @@ test('稀有弓底材被国服拒绝时停止请求并显示具体底材', async
   assert.equal(calls, 1)
 })
 
-test('DC 行情一小时内只刷新一次并在自动源失效时使用手动值', async () => {
+test('DC 行情按 15 分钟 TTL 缓存、忽略历史手动 DC 配置，并在失败后按短冷却可重试', async () => {
   const { catalog, status } = await loadTradeCatalog(catalogPath)
+  let now = Date.parse('2026-12-20T01:00:00Z')
   let calls = 0
+  let shouldFail = true
   const service = new PriceCheckService({
-    auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer: () => {} },
-    client: { clearCache() {} },
+    auth: { getStatus: () => ({ authenticated: false }), registerCacheClearer: () => {} },
+    client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
     catalog,
     catalogStatus: status,
+    now: () => now,
     dcRateProvider: async () => {
       calls += 1
-      return { valid: true, chaosValue: 1248, observedAt: '2026-07-30T01:00:00Z' }
+      if (shouldFail) throw new Error('temporary network error')
+      return { valid: true, chaosValue: 393.5, source: 'cn-price-db', observedAt: '2026-12-20T01:00:00Z' }
     }
   })
-  service.updateRuntime({ enabled: true, options: { manualDcRate: 1250 } })
-  assert.equal(service.currentDcRate().value, 1250)
-  assert.equal(service.currentDcRate().source, 'manual')
-  await service.refreshDcRate()
-  await service.refreshDcRate()
+  // 历史配置里带有 manualDcRate / manualDcRateOverride 时一律平滑忽略
+  service.updateRuntime({ enabled: true, league: 'S31赛季', options: { manualDcRate: 1250, manualDcRateOverride: true } })
+  assert.equal(service.runtime.options.manualDcRate, undefined)
+  assert.equal(service.runtime.options.manualDcRateOverride, undefined)
+  assert.equal(service.currentDcRate('S31赛季').source, 'unavailable')
+
+  // 首次失败静默降级，不抛错、不污染 errorLog，且 60 秒后可自动重试（不锁死 1 小时）
+  await service.refreshDcRate('S31赛季')
   assert.equal(calls, 1)
-  assert.equal(service.currentDcRate().value, 1248)
-  assert.equal(service.currentDcRate().source, 'poecurrency.top')
+  assert.equal(service.currentDcRate('S31赛季').source, 'unavailable')
+  assert.equal(service.getErrorLog().count, 0)
+
+  // 失败冷却内不重复打接口
+  now += 30 * 1000
+  await service.refreshDcRate('S31赛季')
+  assert.equal(calls, 1)
+
+  // 超过 60 秒失败冷却后自动重试成功
+  shouldFail = false
+  now += 35 * 1000
+  await service.refreshDcRate('S31赛季')
+  await service.refreshDcRate('S31赛季')
+  assert.equal(calls, 2)
+  assert.equal(service.currentDcRate('S31赛季').value, 393.5)
+  assert.equal(service.currentDcRate('S31赛季').source, 'cn-price-db')
 })
 
 test('查价服务关闭时拒绝查询并销毁浮层与清理缓存', async () => {
@@ -3859,33 +3880,27 @@ test('国服永久区与手动 D:C 汇率优先级、本服一键采样与国服
   })
   service.updateRuntime({ enabled: true, league: 'S30赛季' })
 
-  // 当前挑战赛季：未勾选 manualDcRateOverride 时，即使填了 manualDcRate，自动行情依然生效
-  service.updateSettings({ manualDcRate: 500, manualDcRateOverride: false })
+  // 当前挑战赛季：历史 manualDcRate / manualDcRateOverride 一律忽略，自动行情直接生效
+  service.updateSettings({ manualDcRate: 500, manualDcRateOverride: true })
   await service.refreshDcRate('S30赛季')
   assert.equal(autoDcCalls, 1)
   assert.equal(service.currentDcRate('S30赛季').value, 185)
-  assert.equal(service.currentDcRate('S30赛季').source, 'poecurrency.top')
+  assert.equal(service.currentDcRate('S30赛季').source, 'cn-price-db')
 
-  // 显式开启 manualDcRateOverride：手动值压过自动行情
-  service.updateSettings({ manualDcRate: 500, manualDcRateOverride: true })
-  assert.equal(service.currentDcRate('S30赛季').value, 500)
-  assert.equal(service.currentDcRate('S30赛季').source, 'manual')
-
-  // 切到永久区：不再调用 poecurrency.top，也不被当前赛季 185 覆盖
+  // 切到永久区：不再调用挑战赛季价格库，自动静默使用本服市集采样（不被当前赛季 185 或历史手动值覆盖）
   service.updateRuntime({ enabled: true, league: '永久区' })
-  service.updateSettings({ manualDcRate: 420, manualDcRateOverride: false })
+  if (service.dcRatePending) await service.dcRatePending
+  service.updateSettings({ manualDcRate: 420, manualDcRateOverride: true })
   await service.refreshDcRate('永久区')
-  assert.equal(autoDcCalls, 1, '永久区不应再请求 poecurrency.top')
-  assert.equal(service.currentDcRate('永久区').value, 420)
-  assert.equal(service.currentDcRate('永久区').source, 'manual')
-
-  // 永久区一键采样本服 D:C：写入采样结果并更新 manualDcRate
-  const sampleRes = await service.sampleLeagueDcRate({ league: '永久区' })
+  assert.equal(autoDcCalls, 1, '永久区不应再请求挑战赛季价格库')
   assert.deepEqual(sampleSearchLeagues, ['永久区'])
-  assert.equal(sampleRes.dcRate.source, 'trade-sample')
-  assert.equal(sampleRes.dcRate.value, 320)
   assert.equal(service.currentDcRate('永久区').value, 320)
   assert.equal(service.currentDcRate('永久区').source, 'trade-sample')
+
+  // 显式调用本服采样同样返回 320
+  const sampleRes = await service.sampleLeagueDcRate({ league: '永久区' })
+  assert.equal(sampleRes.dcRate.source, 'trade-sample')
+  assert.equal(sampleRes.dcRate.value, 320)
 
   // 国服 unknownStats 记录到 errorLog
   await service.check({
@@ -3921,11 +3936,11 @@ test('国服永久区与手动 D:C 汇率优先级、本服一键采样与国服
   assert.ok(Array.isArray(badReqEntry.details?.queriedStatIds) && badReqEntry.details.queriedStatIds.length > 0)
 })
 
-test('审查回归：宿主层兜底 manualDcRateOverride、采样持久化与切回赛季自动刷新、在线刷新保留极值别名及复数类别与同极性清理', async () => {
+test('审查回归：宿主层剥离历史手动 DC 字段、采样持久化与切回赛季自动刷新、在线刷新保留极值别名及复数类别与同极性清理', async () => {
   const { catalog, status } = await loadTradeCatalog(catalogPath)
   const { catalog: intlCatalog } = await loadTradeCatalog(path.resolve('electron/modules/priceCheck/catalog.international.json'))
 
-  // 1. P0-2：模拟旧云端分析规则包剥离 manualDcRateOverride 时，宿主层 sanitizeOptions 仍兜底保留
+  // 1. P0-2：即使旧云端分析规则包仍返回 manualDcRate / manualDcRateOverride，宿主层 sanitizeOptions 也必须彻底剥离
   const legacyRuleService = new PriceCheckService({
     auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer: () => {} },
     client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
@@ -3934,18 +3949,17 @@ test('审查回归：宿主层兜底 manualDcRateOverride、采样持久化与�
     analysisRules: {
       call: (method, arg) => {
         if (method === 'sanitizePriceCheckOptions') {
-          const base = sanitizePriceCheckOptions(arg)
-          delete base.manualDcRateOverride
-          return base
+          return sanitizePriceCheckOptions(arg)
         }
         return undefined
       }
     }
   })
   const legacyUpdated = legacyRuleService.updateSettings({ manualDcRate: 300, manualDcRateOverride: true })
-  assert.equal(legacyUpdated.options.manualDcRateOverride, true)
-  assert.equal(legacyRuleService.currentDcRate('S30赛季').source, 'manual')
-  assert.equal(legacyRuleService.currentDcRate('S30赛季').value, 300)
+  assert.equal(legacyUpdated.options.manualDcRate, undefined)
+  assert.equal(legacyUpdated.options.manualDcRateOverride, undefined)
+  assert.equal(legacyRuleService.currentDcRate('S30赛季').source, 'unavailable')
+  assert.equal(legacyRuleService.currentDcRate('S30赛季').value, null)
 
   // 2. P1-2：模拟国服全量在线 refreshCatalog 后，18 条 0-占位符极值别名与长杖格挡别名全部保留
   const groupsByType = new Map()
@@ -4056,73 +4070,171 @@ test('审查回归：宿主层兜底 manualDcRateOverride、采样持久化与�
     await svc1.dcRatePending
     assert.equal(autoRefreshCalls, 1)
     assert.equal(svc1.currentDcRate('S30赛季').value, 190)
-    assert.equal(svc1.currentDcRate('S30赛季').source, 'poecurrency.top')
-    assert.ok(broadcasts.some((snap) => snap?.value === 190 && snap?.source === 'poecurrency.top'))
+    assert.equal(svc1.currentDcRate('S30赛季').source, 'cn-price-db')
+    assert.ok(broadcasts.some((snap) => snap?.value === 190 && snap?.source === 'cn-price-db'))
   } finally {
     await rm(tmpDir, { recursive: true, force: true })
   }
 })
 
-test('前端生效 D:C 徽章展示与后端 currentDcRate 4 级优先级完全一致（永久区手动填写即时生效）', async () => {
+test('前端生效 D:C 徽章展示与后端纯自动 currentDcRate 完全一致（历史手动值不再覆盖自动汇率）', async () => {
   const { catalog, status } = await loadTradeCatalog(catalogPath)
   const service = new PriceCheckService({
-    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    auth: { getStatus: () => ({ authenticated: false, accountName: '' }), registerCacheClearer: () => {} },
     client: { server: { id: 'cn', label: '国服' }, clearCache() {} },
     catalog,
     catalogStatus: status
   })
 
-  // 1. 永久区手动填写 320（未勾选优先覆盖）：后端 updateSettings 立即返回 manual: 320，
-  //    且前端在 statusDcRate 为 null / unavailable / 残留挑战赛季 poecurrency.top 时均一致显示手动 320
+  // 1. 永久区即使旧配置带有 manualDcRate，后端和前端均平滑忽略，返回 unavailable（绝不泄漏挑战赛季 cn-price-db）
   service.updateRuntime({ enabled: true, league: '永久区' })
-  const updated = service.updateSettings({ manualDcRate: 320, manualDcRateOverride: false })
-  assert.equal(updated.dcRate.value, 320)
-  assert.equal(updated.dcRate.source, 'manual')
+  const updated = service.updateSettings({ manualDcRate: 320, manualDcRateOverride: true })
+  assert.equal(updated.dcRate.value, null)
+  assert.equal(updated.dcRate.source, 'unavailable')
   assert.equal(updated.dcRate.permanentLeague, true)
 
   for (const staleStatus of [
     null,
     { value: null, source: 'unavailable', league: '永久区', permanentLeague: true },
-    { value: 185, source: 'poecurrency.top', league: 'S30赛季', permanentLeague: false }
+    { value: 393.5, source: 'cn-price-db', league: 'S31赛季', permanentLeague: false }
   ]) {
     const shown = resolveDisplayDcRate({
       statusDcRate: staleStatus,
       league: '永久区',
       manualDcRate: 320,
-      manualDcRateOverride: false
+      manualDcRateOverride: true
     })
-    assert.equal(shown.value, 320)
-    assert.equal(shown.source, 'manual')
+    assert.equal(shown.value, null)
+    assert.equal(shown.source, 'unavailable')
     assert.equal(shown.permanentLeague, true)
   }
 
-  // 2. 永久区存在本服采样记录且未勾选覆盖时，优先展示本服采样；勾选覆盖后切换手动值
+  // 2. 永久区存在本服自动采样记录时，正常展示本服采样；历史手动值绝不覆盖
   const sampledStatus = { value: 345, source: 'trade-sample', league: '永久区', permanentLeague: true, updatedAt: '2026-12-17T12:00:00.000Z' }
   const shownSample = resolveDisplayDcRate({
     statusDcRate: sampledStatus,
     league: '永久区',
     manualDcRate: 320,
-    manualDcRateOverride: false
+    manualDcRateOverride: true
   })
   assert.equal(shownSample.value, 345)
   assert.equal(shownSample.source, 'trade-sample')
 
-  const shownOverride = resolveDisplayDcRate({
-    statusDcRate: sampledStatus,
-    league: '永久区',
-    manualDcRate: 320,
+  // 3. 国服 S31赛季 命中价格库时直接展示价格库汇率
+  const s31Shown = resolveDisplayDcRate({
+    statusDcRate: { value: 393.5, source: 'cn-price-db', league: 'S31赛季', updatedAt: '2026-12-19T20:32:11.142Z' },
+    league: 'S31赛季',
+    manualDcRate: 999,
     manualDcRateOverride: true
   })
-  assert.equal(shownOverride.value, 320)
-  assert.equal(shownOverride.source, 'manual')
+  assert.equal(s31Shown.value, 393.5)
+  assert.equal(s31Shown.source, 'cn-price-db')
 
-  // 3. 永久区未采样且手动值为 0 时，才显示 unavailable（“当前永久区未设置 D:C”）
-  const shownUnset = resolveDisplayDcRate({
-    statusDcRate: null,
-    league: '永久区',
-    manualDcRate: 0,
-    manualDcRateOverride: false
+  // 4. 国际服 Standard 赛季允许展示 poe.ninja 自动汇率
+  const intlShown = resolveDisplayDcRate({
+    statusDcRate: { value: 215, source: 'poe.ninja', league: 'Standard', updatedAt: '2026-12-20T01:00:00.000Z' },
+    league: 'Standard',
+    serverId: 'international'
   })
-  assert.equal(shownUnset.value, null)
-  assert.equal(shownUnset.source, 'unavailable')
+  assert.equal(intlShown.value, 215)
+  assert.equal(intlShown.source, 'poe.ninja')
+})
+
+test('全自动 D:C 汇率：S31赛季优先国服价格库、并发单飞去重、官方通货交易所 /exchange 兜底与静默容错', async () => {
+  const { catalog, status } = await loadTradeCatalog(catalogPath)
+
+  // 1. 并发单飞去重 + S31赛季命中价格库，不落到官方市集采样
+  let providerCalls = 0
+  let exchangeCalls = 0
+  const svc1 = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      exchange: async () => {
+        exchangeCalls += 1
+        return { id: 'ex-unused', result: {} }
+      }
+    },
+    catalog,
+    catalogStatus: status,
+    dcRateProvider: async (league) => {
+      providerCalls += 1
+      await new Promise((r) => setTimeout(r, 20))
+      return { valid: true, chaosValue: 393.5, source: 'cn-price-db', league, observedAt: '2026-12-19T20:32:11.142Z' }
+    }
+  })
+  const [r1, r2, r3] = await Promise.all([
+    svc1.refreshDcRate('S31赛季'),
+    svc1.refreshDcRate('S31赛季'),
+    svc1.refreshDcRate('S31赛季')
+  ])
+  assert.equal(providerCalls, 1, '同一区服+赛季并发刷新必须 single-flight 去重为 1 次请求')
+  assert.equal(exchangeCalls, 0, '命中价格库时不应再请求官方市集')
+  assert.equal(r1.value, 393.5)
+  assert.equal(r2.value, 393.5)
+  assert.equal(r3.source, 'cn-price-db')
+
+  // 2. 价格库暂时失败时，自动静默回退到官方通货交易所 /api/trade/exchange（解析 listing.offers）
+  const exchangeBodies = []
+  const svc2 = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      getRecommendedDelayMs: () => 0,
+      exchange: async (_league, body) => {
+        exchangeBodies.push(body)
+        return {
+          id: 'ex-s31',
+          total: 5,
+          result: {
+            o1: { id: 'o1', listing: { account: { name: 'a1' }, offers: [{ exchange: { currency: 'chaos', amount: 390 }, item: { currency: 'divine', amount: 1 } }] } },
+            o2: { id: 'o2', listing: { account: { name: 'a2' }, offers: [{ exchange: { currency: 'chaos', amount: 790 }, item: { currency: 'divine', amount: 2 } }] } },
+            o3: { id: 'o3', listing: { account: { name: 'a3' }, offers: [{ exchange: { currency: 'chaos', amount: 400 }, item: { currency: 'divine', amount: 1 } }] } },
+            o4: { id: 'o4', listing: { account: { name: 'a4' }, offers: [{ exchange: { currency: 'chaos', amount: 402 }, item: { currency: 'divine', amount: 1 } }] } },
+            o5: { id: 'o5', listing: { account: { name: 'me' }, offers: [{ exchange: { currency: 'chaos', amount: 10 }, item: { currency: 'divine', amount: 1 } }] } }
+          }
+        }
+      }
+    },
+    catalog,
+    catalogStatus: status,
+    distributionWait: async () => {},
+    dcRateProvider: async () => { throw new Error('price db offline') }
+  })
+  const fallbackRate = await svc2.refreshDcRate('S31赛季')
+  assert.equal(exchangeBodies.length, 1)
+  assert.deepEqual(exchangeBodies[0]?.query?.have, ['chaos'])
+  assert.deepEqual(exchangeBodies[0]?.query?.want, ['divine'])
+  assert.equal(exchangeBodies[0]?.engine, 'new')
+  assert.equal(fallbackRate.source, 'trade-sample')
+  assert.equal(fallbackRate.value, 400)
+  assert.equal(svc2.getErrorLog().count, 0)
+
+  // 3. 价格库与市集均无挂单时，后台 refreshDcRate 静默返回 unavailable，不抛错、不弹「手动填写参考值」
+  const svc3 = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'me' }), registerCacheClearer: () => {} },
+    client: {
+      server: { id: 'cn', label: '国服' },
+      clearCache() {},
+      getRecommendedDelayMs: () => 0,
+      exchange: async () => ({ id: 'ex-empty', total: 0, result: {} }),
+      search: async () => ({ id: 's-empty', total: 0, result: [] }),
+      fetch: async () => ({ result: [] })
+    },
+    catalog,
+    catalogStatus: status,
+    distributionWait: async () => {},
+    dcRateProvider: async () => null
+  })
+  const silentRes = await svc3.refreshDcRate('S31赛季')
+  assert.equal(silentRes.source, 'unavailable')
+  assert.equal(silentRes.value, null)
+  assert.equal(svc3.getErrorLog().count, 0)
+  // 非静默直接采样报错文案中不得包含「手动填写」
+  await assert.rejects(
+    () => svc3.sampleLeagueDcRate({ league: 'S31赛季' }),
+    (err) => !String(err?.message || '').includes('手动填写')
+  )
 })

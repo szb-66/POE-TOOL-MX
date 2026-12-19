@@ -6,14 +6,13 @@ const PREVIEW_OPTIONS = {
   currency: 'chaos_divine',
   collapseListings: false,
   autoLoadDistribution: true,
-  initialSelection: 'auto',
-  manualDcRate: 168
+  initialSelection: 'auto'
 }
 
 const PREVIEW_STATE = {
   status: 'ready-to-query',
   league: '当前赛季（预览）',
-  dcRate: { value: 168, source: 'manual' },
+  dcRate: { value: 168, source: 'cn-price-db' },
   model: {
     item: {
       name: '意志交锋',

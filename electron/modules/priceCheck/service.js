@@ -34,6 +34,8 @@ import {
 const DISTRIBUTION_REQUEST_INTERVAL_MS = 1000
 const HOTKEY_CAPTURE_TTL_MS = 3000
 const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
+const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
+const DC_RATE_FAILURE_COOLDOWN_MS = 60 * 1000
 
 function createSentinelCaptureError() {
   const error = new ChaosRecipeError(
@@ -108,21 +110,48 @@ function medianSorted(values) {
   return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2
 }
 
+function extractEntryChaosPerDivine(entry) {
+  const offers = Array.isArray(entry?.listing?.offers) ? entry.listing.offers : []
+  if (offers.length > 0) {
+    let best = null
+    for (const offer of offers) {
+      const exchangeCurrency = String(offer?.exchange?.currency || '').trim().toLowerCase()
+      const itemCurrency = String(offer?.item?.currency || '').trim().toLowerCase()
+      const exchangeAmount = Number(offer?.exchange?.amount)
+      const itemAmount = Number(offer?.item?.amount)
+      if (exchangeCurrency !== 'chaos' || itemCurrency !== 'divine') continue
+      if (!Number.isFinite(exchangeAmount) || exchangeAmount <= 0) continue
+      if (!Number.isFinite(itemAmount) || itemAmount <= 0) continue
+      const unitChaos = exchangeAmount / itemAmount
+      if (Number.isFinite(unitChaos) && unitChaos > 0 && (best === null || unitChaos < best)) {
+        best = unitChaos
+      }
+    }
+    if (best !== null) return best
+  }
+  const price = entry?.listing?.price
+  const amount = Number(price?.amount)
+  const currency = String(price?.currency || '').trim().toLowerCase()
+  if (Number.isFinite(amount) && amount > 0 && currency === 'chaos') {
+    return amount
+  }
+  return null
+}
+
 /**
- * 从官方市集神圣石（混沌标价）挂单样本中稳健计算代表 D:C 汇率：
- * 1. 按卖家去重并排除自身挂单；
- * 2. 跳过底部明显钓鱼/摆设低价，并按中位锚点剔除极端离群值；
- * 3. 取核心区间中位数作为代表值。
+ * 从官方市集神圣石（混沌标价或通货交易所挂单）样本中稳健计算代表 D:C 汇率：
+ * 1. 同时兼容 /api/trade/exchange（listing.offers）与 /api/trade/search（listing.price）；
+ * 2. 按卖家去重并排除自身挂单；
+ * 3. 跳过底部明显钓鱼/摆设低价，并按中位锚点剔除极端离群值；
+ * 4. 取核心区间中位数作为代表值。
  */
 export function computeRobustDcSampleRate(entries = [], accountName = '') {
   const unique = new Map()
   for (const entry of Array.isArray(entries) ? entries : []) {
-    const price = entry?.listing?.price
-    const amount = Number(price?.amount)
-    const currency = String(price?.currency || '').trim().toLowerCase()
+    const amount = extractEntryChaosPerDivine(entry)
     const account = entry?.listing?.account || {}
     const seller = String(account.name || account.lastCharacterName || entry?.id || '')
-    if (!Number.isFinite(amount) || amount <= 0 || currency !== 'chaos') continue
+    if (!Number.isFinite(amount) || amount <= 0) continue
     if (accountName && account.name === accountName) continue
     if (seller && unique.has(seller)) continue
     if (seller) unique.set(seller, amount)
@@ -292,6 +321,7 @@ export class PriceCheckService {
     warmClipboardCapture = null,
     disposeClipboardCapture = null,
     dcRateProvider = null,
+    cachedDcRateReader = null,
     catalogRefresher = null,
     localizationProvider = () => [],
     localizationRevisionProvider = () => '',
@@ -322,6 +352,7 @@ export class PriceCheckService {
     this.warmClipboardCapture = warmClipboardCapture
     this.disposeClipboardCapture = disposeClipboardCapture
     this.dcRateProvider = dcRateProvider
+    this.cachedDcRateReader = typeof cachedDcRateReader === 'function' ? cachedDcRateReader : null
     this.catalogRefresher = catalogRefresher
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
@@ -357,6 +388,9 @@ export class PriceCheckService {
     this.dcRate = null
     this.dcRateAttemptedAt = 0
     this.dcRatePending = null
+    this.dcRateInFlight = new Map()
+    this.dcRateFetchState = new Map()
+    this.autoDcRatesByLeague = new Map()
     this.sampledDcRates = new Map()
     this.loadSampledDcRates()
     this.dcSamplePending = new Map()
@@ -375,13 +409,13 @@ export class PriceCheckService {
   sanitizeOptions(value = {}) {
     const base = this.callRule('sanitizePriceCheckOptions', value)
     const raw = value && typeof value === 'object' ? value : {}
-    return {
+    const sanitized = {
       ...base,
-      autoLoadDistribution: raw.autoLoadDistribution !== false,
-      manualDcRateOverride: typeof base?.manualDcRateOverride === 'boolean'
-        ? base.manualDcRateOverride
-        : raw.manualDcRateOverride === true
+      autoLoadDistribution: raw.autoLoadDistribution !== false
     }
+    delete sanitized.manualDcRate
+    delete sanitized.manualDcRateOverride
+    return sanitized
   }
 
   onDcRateChanged(listener) {
@@ -411,12 +445,29 @@ export class PriceCheckService {
           source: 'trade-sample',
           league: key,
           permanentLeague: isPermanentLeagueName(key),
+          isolatedLeague: this.serverMode() === 'cn' && isChallengeCurrencyIsolatedLeague(key),
           updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : null,
           sampleCount: Number.isFinite(Number(record.sampleCount)) ? Number(record.sampleCount) : undefined,
           rawSampleCount: Number.isFinite(Number(record.rawSampleCount)) ? Number(record.rawSampleCount) : undefined,
           trimmedCount: Number.isFinite(Number(record.trimmedCount)) ? Number(record.trimmedCount) : undefined,
           usedOfflineFallback: Boolean(record.usedOfflineFallback),
           stale: false
+        })
+      }
+      const autoEntries = parsed?.autoLeagues && typeof parsed.autoLeagues === 'object' ? parsed.autoLeagues : {}
+      for (const [league, record] of Object.entries(autoEntries)) {
+        const key = String(league || '').trim()
+        const value = Number(record?.value)
+        const source = String(record?.source || '').trim()
+        if (!key || !Number.isFinite(value) || value <= 0 || !source || source === 'manual') continue
+        this.autoDcRatesByLeague.set(key, {
+          value,
+          source,
+          league: key,
+          permanentLeague: isPermanentLeagueName(key),
+          isolatedLeague: this.serverMode() === 'cn' && isChallengeCurrencyIsolatedLeague(key),
+          updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : null,
+          stale: true
         })
       }
     } catch { /* 持久化文件损坏时降级为空缓存 */ }
@@ -430,16 +481,28 @@ export class PriceCheckService {
       for (const [league, record] of this.sampledDcRates.entries()) {
         if (league && Number(record?.value) > 0) leagues[league] = record
       }
+      const autoLeagues = {}
+      for (const [league, record] of this.autoDcRatesByLeague.entries()) {
+        if (league && Number(record?.value) > 0 && record?.source && record.source !== 'manual') {
+          autoLeagues[league] = {
+            value: record.value,
+            source: record.source,
+            league,
+            updatedAt: record.updatedAt || null
+          }
+        }
+      }
       const payload = JSON.stringify({
-        version: 1,
+        version: 2,
         server: this.serverMode(),
         updatedAt: new Date(this.now()).toISOString(),
-        leagues
+        leagues,
+        autoLeagues
       }, null, 2)
       const tmpPath = `${this.sampledDcRateFile}.tmp`
       fs.writeFileSync(tmpPath, `${payload}\n`, 'utf8')
       fs.renameSync(tmpPath, this.sampledDcRateFile)
-    } catch { /* 落盘失败不阻断采样主流程 */ }
+    } catch { /* 落盘失败不阻断自动汇率主流程 */ }
   }
 
   clearSampledDcRates() {
@@ -762,8 +825,6 @@ export class PriceCheckService {
   }
 
   updateRuntime(runtime = {}) {
-    const prevLeague = this.runtime.league
-    const prevPermanent = isPermanentLeagueName(prevLeague)
     const enabled = Boolean(runtime.enabled)
     const hasOptions = runtime.options && typeof runtime.options === 'object'
     const hasShortcut = Object.prototype.hasOwnProperty.call(runtime, 'shortcut')
@@ -784,13 +845,8 @@ export class PriceCheckService {
       this.destroyOverlay()
     }
     const nextLeague = this.runtime.league
-    if (
-      nextLeague &&
-      !isPermanentLeagueName(nextLeague) &&
-      this.dcRateProvider &&
-      (!this.dcRate?.value || prevPermanent)
-    ) {
-      void this.refreshDcRate(nextLeague)
+    if (nextLeague) {
+      this.maybeTriggerBackgroundDcRefresh(nextLeague)
     }
     return this.getStatus()
   }
@@ -860,6 +916,9 @@ export class PriceCheckService {
 
   getStatus() {
     this.syncLocalizationRevision()
+    if (this.runtime.league) {
+      this.maybeTriggerBackgroundDcRefresh(this.runtime.league)
+    }
     return {
       enabled: this.runtime.enabled,
       league: this.runtime.league,
@@ -930,109 +989,293 @@ export class PriceCheckService {
     }
   }
 
+  isIsolatedDcLeague(league = this.runtime.league) {
+    if (this.serverMode() === 'international') return false
+    return isChallengeCurrencyIsolatedLeague(league)
+  }
+
+  dcRateKey(league = this.runtime.league) {
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    return `${this.serverMode()}:${targetLeague || '__default__'}`
+  }
+
+  canSampleOfficialTradeDc() {
+    const authStatus = this.auth?.getStatus?.() || {}
+    if (!authStatus.authenticated) return false
+    return typeof this.client?.exchange === 'function'
+      || (typeof this.client?.search === 'function' && typeof this.client?.fetch === 'function')
+  }
+
+  maybeTriggerBackgroundDcRefresh(league = this.runtime.league) {
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    if (!targetLeague || typeof this.dcRateProvider !== 'function') return
+    const isolatedLeague = this.isIsolatedDcLeague(targetLeague)
+    if (isolatedLeague) {
+      if (!this.canSampleOfficialTradeDc()) return
+      const existing = this.sampledDcRates.get(targetLeague)
+      const state = this.dcRateFetchState.get(this.dcRateKey(targetLeague))
+      if (existing?.value > 0 && (!state || this.now() - state.fetchedAt < DC_RATE_SUCCESS_TTL_MS)) return
+      if (state?.failedAt && this.now() - state.failedAt < DC_RATE_FAILURE_COOLDOWN_MS) return
+      void this.refreshDcRate(targetLeague)
+      return
+    }
+    const state = this.dcRateFetchState.get(this.dcRateKey(targetLeague))
+    const now = this.now()
+    if (state?.fetchedAt && now - state.fetchedAt < DC_RATE_SUCCESS_TTL_MS) return
+    if (state?.failedAt && now - state.failedAt < DC_RATE_FAILURE_COOLDOWN_MS) return
+    void this.refreshDcRate(targetLeague)
+  }
+
   currentDcRate(league = this.runtime.league) {
     const targetLeague = String(league || this.runtime.league || '').trim()
     const permanentLeague = isPermanentLeagueName(targetLeague)
-    const isolatedLeague = isChallengeCurrencyIsolatedLeague(targetLeague)
-    const manual = Number(this.runtime.options?.manualDcRate)
-    const manualOverride = this.runtime.options?.manualDcRateOverride === true
-    if (manualOverride && manual > 0) {
+    const isolatedLeague = this.isIsolatedDcLeague(targetLeague)
+    const isInternational = this.serverMode() === 'international'
+
+    if (isolatedLeague) {
+      const sampled = targetLeague ? this.sampledDcRates.get(targetLeague) : null
+      if (sampled?.value > 0) {
+        return {
+          ...structuredClone(sampled),
+          league: targetLeague,
+          permanentLeague,
+          isolatedLeague: true
+        }
+      }
       return {
-        value: manual,
-        source: 'manual',
+        value: null,
+        source: 'unavailable',
         league: targetLeague,
         permanentLeague,
-        isolatedLeague,
+        isolatedLeague: true,
         updatedAt: null,
         stale: false
       }
     }
-    const sampled = targetLeague ? this.sampledDcRates.get(targetLeague) : null
-    if (sampled?.value > 0) {
-      return structuredClone(sampled)
-    }
-    if (!isolatedLeague && this.dcRate?.value > 0) {
+
+    // 1. 优先当前赛季自动行情（国服价格库 / poe.ninja）
+    const leagueAuto = targetLeague ? this.autoDcRatesByLeague.get(targetLeague) : null
+    if (leagueAuto?.value > 0 && !leagueAuto.stale) {
       return {
-        ...structuredClone(this.dcRate),
+        ...structuredClone(leagueAuto),
         league: targetLeague,
-        permanentLeague: false,
+        permanentLeague,
         isolatedLeague: false
       }
     }
-    return manual > 0
-      ? {
-          value: manual,
-          source: 'manual',
-          league: targetLeague,
-          permanentLeague,
-          isolatedLeague,
-          updatedAt: null,
-          stale: false
-        }
-      : {
-          value: null,
-          source: 'unavailable',
-          league: targetLeague,
-          permanentLeague,
-          isolatedLeague,
-          updatedAt: null,
-          stale: false
-        }
-  }
-
-  async refreshDcRate(league = this.runtime.league) {
-    const targetLeague = String(league || this.runtime.league || '').trim()
-    // 国服挑战赛季自动行情仅提供当前标准挑战赛季区，永久 / 专家 / 无情 / 独狼等特殊区跳过自动拉取避免误覆盖或污染冷却
-    if (isChallengeCurrencyIsolatedLeague(targetLeague)) {
-      return this.currentDcRate(targetLeague)
+    if (this.dcRate?.value > 0 && (!isInternational || !this.dcRate.league || !targetLeague || this.dcRate.league === targetLeague)) {
+      return {
+        ...structuredClone(this.dcRate),
+        league: targetLeague || this.dcRate.league || '',
+        permanentLeague,
+        isolatedLeague: false
+      }
     }
-    if (this.dcRatePending) return this.dcRatePending
-    const oneHour = 60 * 60 * 1000
-    if (Date.now() - this.dcRateAttemptedAt < oneHour) return this.currentDcRate(targetLeague)
-    this.dcRateAttemptedAt = Date.now()
-    this.dcRatePending = Promise.resolve()
-      .then(() => this.dcRateProvider?.(targetLeague))
-      .then((record) => {
-        const value = Number(record?.chaosValue)
-        if (record?.valid && value > 0) {
-          this.dcRate = {
-            value,
-            source: String(record.source || 'poecurrency.top'),
-            updatedAt: record.observedAt || new Date().toISOString(),
-            stale: false
+    if (this.cachedDcRateReader) {
+      try {
+        const cached = this.cachedDcRateReader(targetLeague)
+        const cachedValue = Number(cached?.chaosValue ?? cached?.value)
+        if (cached && cached.valid !== false && Number.isFinite(cachedValue) && cachedValue > 0) {
+          return {
+            value: cachedValue,
+            source: String(cached.source || (isInternational ? 'poe.ninja' : 'cn-price-db')),
+            league: targetLeague,
+            permanentLeague,
+            isolatedLeague: false,
+            updatedAt: cached.observedAt || cached.updatedAt || null,
+            stale: Boolean(cached.stale)
           }
         }
-        return this.currentDcRate(targetLeague)
-      })
-      .catch(() => this.currentDcRate(targetLeague))
-      .finally(() => { this.dcRatePending = null })
-    const snapshot = await this.dcRatePending
-    if (this.latest) this.refreshLatestResult()
-    const overlayLeague = this.latest?.league || targetLeague
-    this.updateOverlay({ dcRate: this.currentDcRate(overlayLeague), ...(this.latest ? { result: this.latest.result } : {}) })
-    this.notifyDcRateChanged(this.currentDcRate(this.runtime.league || targetLeague))
-    return snapshot
+      } catch { /* 同步预读失败忽略 */ }
+    }
+
+    // 2. 自动行情未就绪时，回退本赛季官方市集自动采样
+    const sampled = targetLeague ? this.sampledDcRates.get(targetLeague) : null
+    if (sampled?.value > 0) {
+      return {
+        ...structuredClone(sampled),
+        league: targetLeague,
+        permanentLeague,
+        isolatedLeague: false
+      }
+    }
+
+    // 3. 兜底最近一次有效持久化自动汇率（标记 stale）
+    if (leagueAuto?.value > 0) {
+      return {
+        ...structuredClone(leagueAuto),
+        league: targetLeague,
+        permanentLeague,
+        isolatedLeague: false,
+        stale: true
+      }
+    }
+
+    return {
+      value: null,
+      source: 'unavailable',
+      league: targetLeague,
+      permanentLeague,
+      isolatedLeague: false,
+      updatedAt: null,
+      stale: false
+    }
   }
 
-  async sampleLeagueDcRate({ league = '' } = {}) {
+  async refreshDcRate(league = this.runtime.league, { force = false, allowTradeSampleFallback = true } = {}) {
+    const targetLeague = String(league || this.runtime.league || '').trim()
+    const key = this.dcRateKey(targetLeague)
+    const isolatedLeague = this.isIsolatedDcLeague(targetLeague)
+    const hasAutoProvider = typeof this.dcRateProvider === 'function'
+    const canFallbackSample = allowTradeSampleFallback && hasAutoProvider && Boolean(targetLeague) && this.canSampleOfficialTradeDc()
+
+    if (this.dcRateInFlight.has(key)) {
+      return this.dcRateInFlight.get(key)
+    }
+
+    const now = this.now()
+    const state = this.dcRateFetchState.get(key)
+    if (!force && state) {
+      if (state.fetchedAt > 0 && now - state.fetchedAt < DC_RATE_SUCCESS_TTL_MS) {
+        return this.currentDcRate(targetLeague)
+      }
+      if (state.failedAt > 0 && now - state.failedAt < DC_RATE_FAILURE_COOLDOWN_MS) {
+        return this.currentDcRate(targetLeague)
+      }
+    }
+
+    // 国服隔离赛季（永久 / 专家 / 无情 / 独狼）：严禁调用挑战赛季价格库，也不污染挑战赛季冷却；
+    // 仅在已登录且允许兜底采样时静默尝试本服官方市集自动采样。
+    if (isolatedLeague) {
+      if (!canFallbackSample) {
+        return this.currentDcRate(targetLeague)
+      }
+      const task = (async () => {
+        try {
+          const sampled = await this.sampleLeagueDcRate({ league: targetLeague, silent: true })
+          const completedAt = this.now()
+          if (sampled?.dcRate?.value > 0) {
+            this.dcRateFetchState.set(key, { fetchedAt: completedAt, failedAt: 0 })
+          } else {
+            this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt: completedAt })
+          }
+        } catch {
+          this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt: this.now() })
+        }
+        return this.currentDcRate(targetLeague)
+      })().finally(() => {
+        this.dcRateInFlight.delete(key)
+        if (this.dcRatePending === task) this.dcRatePending = null
+      })
+      this.dcRateInFlight.set(key, task)
+      this.dcRatePending = task
+      return task
+    }
+
+    if (!hasAutoProvider) {
+      return this.currentDcRate(targetLeague)
+    }
+
+    const task = (async () => {
+      let resolved = false
+      const startedAt = this.now()
+      try {
+        const record = await this.dcRateProvider(targetLeague, { force })
+        const value = Number(record?.chaosValue ?? record?.value)
+        if (record?.valid !== false && Number.isFinite(value) && value > 0) {
+          const source = String(record.source || (this.serverMode() === 'international' ? 'poe.ninja' : 'cn-price-db'))
+          const updatedAt = record.observedAt || record.updatedAt || new Date(this.now()).toISOString()
+          const entry = {
+            value,
+            source,
+            league: targetLeague,
+            permanentLeague: isPermanentLeagueName(targetLeague),
+            isolatedLeague: false,
+            updatedAt,
+            stale: false
+          }
+          this.dcRate = entry
+          if (targetLeague) {
+            this.autoDcRatesByLeague.set(targetLeague, entry)
+            this.persistSampledDcRates()
+          }
+          this.dcRateAttemptedAt = startedAt
+          this.dcRateFetchState.set(key, { fetchedAt: this.now(), failedAt: 0 })
+          resolved = true
+        }
+      } catch {
+        // 静默容错：自动行情源异常时自动进入市集采样兜底或沿用缓存
+      }
+
+      if (!resolved && canFallbackSample) {
+        try {
+          const sampled = await this.sampleLeagueDcRate({ league: targetLeague, silent: true })
+          if (sampled?.dcRate?.value > 0) {
+            this.dcRateFetchState.set(key, { fetchedAt: this.now(), failedAt: 0 })
+            resolved = true
+          }
+        } catch {
+          // 静默容错
+        }
+      }
+
+      if (!resolved) {
+        this.dcRateFetchState.set(key, { fetchedAt: 0, failedAt: this.now() })
+      }
+
+      const snapshot = this.currentDcRate(targetLeague)
+      if (this.latest) this.refreshLatestResult()
+      const overlayLeague = this.latest?.league || targetLeague
+      this.updateOverlay({ dcRate: this.currentDcRate(overlayLeague), ...(this.latest ? { result: this.latest.result } : {}) })
+      this.notifyDcRateChanged(this.currentDcRate(this.runtime.league || targetLeague))
+      return snapshot
+    })().finally(() => {
+      this.dcRateInFlight.delete(key)
+      if (this.dcRatePending === task) this.dcRatePending = null
+    })
+
+    this.dcRateInFlight.set(key, task)
+    this.dcRatePending = task
+    return task
+  }
+
+  async sampleLeagueDcRate({ league = '', silent = false } = {}) {
     const targetLeague = String(league || this.runtime.league || '').trim()
     const serverLabel = this.client?.server?.label || '国服'
     if (!targetLeague) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先在「设置 → 账号与赛季」选择目标${serverLabel}赛季后再采样 D:C 比`)
+      if (silent) return null
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先在「设置 → 账号与赛季」选择目标${serverLabel}赛季后再获取 D:C 比`)
     }
     const authStatus = this.auth?.getStatus?.() || {}
     if (!authStatus.authenticated) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${serverLabel}账号后再采样当前赛季 D:C 比`)
+      if (silent) return null
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${serverLabel}账号后再获取当前赛季 D:C 比`)
     }
-    if (typeof this.client?.search !== 'function' || typeof this.client?.fetch !== 'function') {
+    const supportsExchange = typeof this.client?.exchange === 'function'
+    const supportsSearch = typeof this.client?.search === 'function' && typeof this.client?.fetch === 'function'
+    if (!supportsExchange && !supportsSearch) {
+      if (silent) return null
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前查价客户端不支持市集汇率采样')
     }
 
-    const existingTask = this.dcSamplePending.get(targetLeague)
-    if (existingTask) return existingTask
+    const sampleKey = this.dcRateKey(targetLeague)
+    const existingTask = this.dcSamplePending.get(sampleKey)
+    if (existingTask) {
+      if (silent) return existingTask.catch(() => null)
+      return existingTask
+    }
 
     const divineType = this.serverMode() === 'international' ? 'Divine Orb' : '神圣石'
-    const buildQuery = (statusOption) => ({
+    const buildExchangeQuery = (statusOption) => ({
+      query: {
+        status: { option: statusOption },
+        have: ['chaos'],
+        want: ['divine']
+      },
+      sort: { have: 'asc' },
+      engine: 'new'
+    })
+    const buildSearchQuery = (statusOption) => ({
       query: {
         status: { option: statusOption },
         type: divineType,
@@ -1049,12 +1292,44 @@ export class PriceCheckService {
       sort: { price: 'asc' }
     })
 
-    const fetchSamplesForStatus = async (statusOption) => {
+    const fetchExchangeEntries = async (statusOption) => {
+      if (!supportsExchange) return []
       const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
       if (searchWait > 1200) {
         await this.distributionWait(searchWait)
       }
-      const search = await this.client.search(targetLeague, buildQuery(statusOption))
+      const res = await this.client.exchange(targetLeague, buildExchangeQuery(statusOption))
+      if (res?.result && !Array.isArray(res.result) && typeof res.result === 'object') {
+        const values = Object.values(res.result).filter((entry) => entry && typeof entry === 'object')
+        if (values.length > 0 && values.some((entry) => entry.listing)) {
+          return values.slice(0, 20)
+        }
+      }
+      const ids = resultIds(res).slice(0, 20)
+      if (!ids.length || typeof this.client?.fetch !== 'function') return []
+      const entries = []
+      const firstBatch = ids.slice(0, 10)
+      const firstWait = this.client.getRecommendedDelayMs?.('fetch') || 0
+      if (firstWait > 450) await this.distributionWait(firstWait)
+      const firstFetched = await this.client.fetch(res.id, firstBatch)
+      entries.push(...(firstFetched?.result || []).filter(Boolean))
+      const secondBatch = ids.slice(10, 20)
+      if (secondBatch.length) {
+        const secondWait = Math.max(450, this.client.getRecommendedDelayMs?.('fetch') || 0)
+        await this.distributionWait(secondWait)
+        const secondFetched = await this.client.fetch(res.id, secondBatch)
+        entries.push(...(secondFetched?.result || []).filter(Boolean))
+      }
+      return entries
+    }
+
+    const fetchSamplesForStatus = async (statusOption) => {
+      if (!supportsSearch) return []
+      const searchWait = this.client.getRecommendedDelayMs?.('search') || 0
+      if (searchWait > 1200) {
+        await this.distributionWait(searchWait)
+      }
+      const search = await this.client.search(targetLeague, buildSearchQuery(statusOption))
       const ids = resultIds(search).slice(0, 20)
       if (!ids.length) return []
       const entries = []
@@ -1077,20 +1352,62 @@ export class PriceCheckService {
     const task = (async () => {
       const accountName = String(authStatus.accountName || '')
       let usedOfflineFallback = false
-      let entries = await fetchSamplesForStatus('available')
-      let computed = computeRobustDcSampleRate(entries, accountName)
-      if (!computed || computed.rawSampleCount < 3) {
-        usedOfflineFallback = true
-        const fallbackEntries = await fetchSamplesForStatus('any')
-        const fallbackComputed = computeRobustDcSampleRate(fallbackEntries, accountName)
-        if (fallbackComputed && (!computed || fallbackComputed.rawSampleCount > computed.rawSampleCount)) {
-          computed = fallbackComputed
+      let computed = null
+      let lastFatalError = null
+
+      // 1. 优先使用官方通货交易所接口 /api/trade/exchange/{league}（POE 3.25+ 主流通货挂单入口）
+      if (supportsExchange) {
+        try {
+          const exchangeEntries = await fetchExchangeEntries('online')
+          computed = computeRobustDcSampleRate(exchangeEntries, accountName)
+          if (!computed || computed.rawSampleCount < 3) {
+            usedOfflineFallback = true
+            const offlineExchangeEntries = await fetchExchangeEntries('any')
+            const offlineComputed = computeRobustDcSampleRate(offlineExchangeEntries, accountName)
+            if (offlineComputed && (!computed || offlineComputed.rawSampleCount > computed.rawSampleCount)) {
+              computed = offlineComputed
+            }
+          }
+        } catch (error) {
+          if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED || error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+            lastFatalError = error
+          }
         }
       }
+
+      // 2. 兜底普通市集搜索 /api/trade/search/{league}
+      if (!lastFatalError && supportsSearch && (!computed || computed.rawSampleCount < 3)) {
+        try {
+          const searchEntries = await fetchSamplesForStatus('available')
+          const searchComputed = computeRobustDcSampleRate(searchEntries, accountName)
+          if (searchComputed && (!computed || searchComputed.rawSampleCount > computed.rawSampleCount)) {
+            computed = searchComputed
+            usedOfflineFallback = false
+          }
+          if (!computed || computed.rawSampleCount < 3) {
+            usedOfflineFallback = true
+            const fallbackEntries = await fetchSamplesForStatus('any')
+            const fallbackComputed = computeRobustDcSampleRate(fallbackEntries, accountName)
+            if (fallbackComputed && (!computed || fallbackComputed.rawSampleCount > computed.rawSampleCount)) {
+              computed = fallbackComputed
+            }
+          }
+        } catch (error) {
+          if (error?.code === CHAOS_ERROR_CODES.RATE_LIMITED || error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+            lastFatalError = error
+          }
+        }
+      }
+
+      if (lastFatalError) {
+        if (silent) return null
+        throw lastFatalError
+      }
       if (!computed || !(computed.value > 0)) {
+        if (silent) return null
         throw new ChaosRecipeError(
           CHAOS_ERROR_CODES.INVALID_REQUEST,
-          `未在「${targetLeague}」官方市集查到足够的神圣石混沌价挂单，请稍后重试或手动填写参考值`
+          `未在「${targetLeague}」官方市集查到足够的神圣石混沌价挂单，请稍后重试`
         )
       }
       const sampledEntry = {
@@ -1098,6 +1415,7 @@ export class PriceCheckService {
         source: 'trade-sample',
         league: targetLeague,
         permanentLeague: isPermanentLeagueName(targetLeague),
+        isolatedLeague: this.isIsolatedDcLeague(targetLeague),
         updatedAt: new Date(this.now()).toISOString(),
         sampleCount: computed.sampleCount,
         rawSampleCount: computed.rawSampleCount,
@@ -1107,14 +1425,6 @@ export class PriceCheckService {
       }
       this.sampledDcRates.set(targetLeague, sampledEntry)
       this.persistSampledDcRates()
-      // 用户主动点击按赛季采样时自动取消手动强覆盖，使最新采样结果立即生效
-      if (this.runtime.options?.manualDcRateOverride) {
-        this.runtime.options = this.sanitizeOptions({
-          ...this.runtime.options,
-          manualDcRateOverride: false
-        })
-        this.settingsRevision += 1
-      }
       if (this.latest) this.refreshLatestResult()
       const activeDcRate = this.currentDcRate(targetLeague)
       const overlayLeague = this.latest?.league || targetLeague
@@ -1124,6 +1434,7 @@ export class PriceCheckService {
         dcRate: this.currentDcRate(overlayLeague),
         ...(this.latest ? { result: this.latest.result } : {})
       })
+      this.notifyDcRateChanged(this.currentDcRate(this.runtime.league || targetLeague))
       return {
         dcRate: activeDcRate,
         sampled: structuredClone(sampledEntry),
@@ -1131,10 +1442,11 @@ export class PriceCheckService {
         settingsRevision: this.settingsRevision
       }
     })().finally(() => {
-      this.dcSamplePending.delete(targetLeague)
+      this.dcSamplePending.delete(sampleKey)
     })
 
-    this.dcSamplePending.set(targetLeague, task)
+    this.dcSamplePending.set(sampleKey, task)
+    if (silent) return task.catch(() => null)
     return task
   }
 
@@ -1415,7 +1727,7 @@ export class PriceCheckService {
           : undefined
       }
       this.createOverlay(state, { reposition })
-      void this.refreshDcRate(league)
+      void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     }
     if (execute === false || (currentModel.identityPrecision?.requiresConsent && !currentModel.identityPrecision.allowNameOnly)) {
@@ -1437,7 +1749,7 @@ export class PriceCheckService {
         catalog: this.catalogStatus,
         auth: this.auth.getStatus()
       }, { reposition })
-      void this.refreshDcRate(league)
+      void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     }
     let query
@@ -1509,7 +1821,7 @@ export class PriceCheckService {
       }
       this.reportStandardObservation(this.latest)
       this.updateOverlay({ status: 'ready', ...this.latest, dcRate: this.currentDcRate(league), catalog: this.catalogStatus, auth: this.auth.getStatus() })
-      void this.refreshDcRate(league)
+      void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     } catch (error) {
       if (error?.name === 'AbortError') throw error

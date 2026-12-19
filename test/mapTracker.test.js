@@ -172,7 +172,7 @@ test('国际服 poe.ninja 适配器估价与国服预留适配器自定义单价
   assert.equal(decorated.unitChaos, 160)
   assert.equal(decorated.confidence, 'exact')
 
-  // 国服预留接口：默认 unpriced，但配置 overrides + manualChaosPerDivine 后可完整计价
+  // 国服预留接口：默认 unpriced，但配置单品 overrides 并由自动行情提供 D:C 汇率后可完整计价（历史 manualChaosPerDivine 绝不覆盖自动汇率）
   const cnAdapter = new CnPlaceholderPriceAdapter()
   assert.equal(cnAdapter.getStatus().available, false)
   assert.equal(cnAdapter.getStatus().provider, 'cn-placeholder')
@@ -182,12 +182,14 @@ test('国际服 poe.ninja 适配器估价与国服预留适配器自定义单价
   const summary = buildDashboardSummary({
     runs: [{ id: 'r1', areaName: '致命岩滩', mapTier: 16, startedAt: '2026-09-07T10:00:00.000Z', endedAt: '2026-09-07T10:02:00.000Z', activeDurationMs: 120_000 }],
     stashEvents: [cnEvent],
+    priceStatus: { chaosPerDivine: 200 },
     valuation: {
-      manualChaosPerDivine: 200,
+      manualChaosPerDivine: 999,
       overrides: { [cnEvent.valuationKey]: { chaosValue: 200 } }
     },
     now: Date.parse('2026-09-07T10:05:00.000Z')
   })
+  assert.equal(summary.chaosPerDivine, 200)
   assert.equal(summary.windows.today.grossChaos, 400)
   assert.equal(summary.windows.today.grossDivine, 2)
 })

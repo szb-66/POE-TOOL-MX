@@ -77,6 +77,15 @@
             <span class="status-label">交易目录</span>
             <strong>{{ catalogText }}</strong>
           </div>
+          <div class="status-cell">
+            <span class="status-label">D:C 汇率</span>
+            <div class="status-inline">
+              <strong class="dc-rate-readonly">{{ effectiveDcRateSummary }}</strong>
+              <span v-if="effectiveDcRateSourceLabel" class="dc-rate-source">
+                {{ effectiveDcRateSourceLabel }}
+              </span>
+            </div>
+          </div>
         </div>
         <div v-if="catalogIssue" class="configuration-correction-alert">
           <el-alert :title="catalogIssue" type="warning" :closable="false" show-icon />
@@ -139,40 +148,6 @@
             <el-option label="无" value="none" />
           </el-select>
         </el-form-item>
-        <el-form-item label="手动 DC 参考值">
-          <div class="dc-rate-field">
-            <div class="dc-rate-controls">
-              <el-input-number
-                :model-value="store.settings.manualDcRate"
-                :min="0"
-                :max="1000000"
-                :step="10"
-                @change="value => changeSetting('manualDcRate', value)"
-              />
-              <el-checkbox
-                :model-value="store.settings.manualDcRateOverride"
-                :disabled="!(store.settings.manualDcRate > 0) && !store.settings.manualDcRateOverride"
-                @change="value => changeSetting('manualDcRateOverride', Boolean(value))"
-              >优先使用手动值</el-checkbox>
-              <el-button
-                v-if="currentServer.id === 'cn'"
-                size="small"
-                plain
-                :icon="Refresh"
-                :loading="store.samplingDcRate"
-                @click="sampleCurrentLeagueDcRate"
-              >按当前赛季采样 D:C</el-button>
-            </div>
-            <div class="dc-rate-meta">
-              <el-tag v-if="effectiveDcRateText" size="small" :type="effectiveDcRateTagType" effect="plain">
-                {{ effectiveDcRateText }}
-              </el-tag>
-              <span class="dc-rate-hint" :class="{ 'is-permanent': isPermanentLeague }">
-                {{ dcRateHintText }}
-              </span>
-            </div>
-          </div>
-        </el-form-item>
         <el-form-item label="合并重复挂单">
           <el-switch
             :model-value="store.settings.collapseListings"
@@ -222,9 +197,7 @@ import KeyCaptureInput from '@/components/common/KeyCaptureInput.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
-import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
-import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
+import { QuestionFilled } from '@element-plus/icons-vue'
 import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
@@ -247,50 +220,29 @@ const statusReadError = ref('')
 
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
-const isPermanentLeague = computed(() => isPermanentLeagueName(account.settings.league))
-const isIsolatedLeague = computed(() => isChallengeCurrencyIsolatedLeague(account.settings.league))
 const effectiveDcRate = computed(() => resolveDisplayDcRate({
   statusDcRate: store.dcRate,
   league: account.settings.league,
-  manualDcRate: store.settings.manualDcRate,
-  manualDcRateOverride: store.settings.manualDcRateOverride
+  serverId: currentServer.id
 }))
-const effectiveDcRateTagType = computed(() => {
-  const source = effectiveDcRate.value?.source
-  if (source === 'trade-sample') return 'success'
-  if (source === 'manual') return 'warning'
-  if (source === 'cn-price-db' || source === 'poecurrency.top') return 'info'
-  return 'info'
+const effectiveDcRateSummary = computed(() => {
+  const val = Number(effectiveDcRate.value?.value)
+  if (val > 0) return `1 D ≈ ${val} C`
+  if (!account.settings.league) return '待选择赛季'
+  return '自动获取中'
 })
-const effectiveDcRateText = computed(() => {
+const effectiveDcRateSourceLabel = computed(() => {
   const dc = effectiveDcRate.value
   const val = Number(dc?.value)
-  if (!(val > 0)) {
-    if (isPermanentLeague.value) return '当前永久区未设置 D:C'
-    if (isIsolatedLeague.value) return '当前特殊赛季未设置 D:C'
-    return ''
-  }
+  if (!(val > 0)) return ''
   const sourceLabel = ({
-    'trade-sample': '本服采样',
-    manual: '手动',
     'cn-price-db': '国服价格库',
-    'poecurrency.top': '第三方当前赛季'
-  })[dc.source] || '缓存'
-  const leaguePart = dc.source === 'trade-sample' && dc.league ? ` · ${dc.league}` : ''
+    'poe.ninja': 'poe.ninja',
+    'trade-sample': '本服采样',
+    'poecurrency.top': '自动行情'
+  })[dc.source] || '自动'
   const timePart = dc.updatedAt ? ` · ${formatDcTime(dc.updatedAt)}` : ''
-  return `当前生效：1D ≈ ${val}C（${sourceLabel}${leaguePart}${timePart}）`
-})
-const dcRateHintText = computed(() => {
-  if (currentServer.id !== 'cn') {
-    return '0 表示不启用；填写后勾选“优先使用手动值”可按需覆盖自动换算'
-  }
-  if (isPermanentLeague.value) {
-    return '当前为永久区，国服价格库仅提供当前挑战赛季自动行情，不会覆盖永久区；可点击“按当前赛季采样 D:C”或手动填写'
-  }
-  if (isIsolatedLeague.value) {
-    return '当前为特殊赛季，国服价格库仅提供当前挑战赛季自动行情，不会覆盖当前赛季；可点击“按当前赛季采样 D:C”或手动填写'
-  }
-  return '国服价格库自动行情仅对应当前挑战赛季；勾选“优先使用手动值”或点击采样可覆盖，0 表示不启用手动值'
+  return `${sourceLabel}${timePart}`
 })
 function formatDcTime(iso) {
   const ms = Date.parse(iso)
@@ -359,22 +311,6 @@ async function toggleEnabled(enabled) {
 async function changeSetting(key, value) {
   const result = await store.updateSetting(key, value)
   if (!result.success) ElMessage.error(result.error || '查价设置同步失败')
-}
-
-async function sampleCurrentLeagueDcRate() {
-  try {
-    const data = await store.sampleDcRate()
-    const value = data?.dcRate?.value
-    const sampleCount = data?.sampled?.sampleCount
-    const leagueName = data?.sampled?.league || leagueText.value
-    ElMessage.success(
-      sampleCount
-        ? `已采样「${leagueName}」D:C 比：1D ≈ ${value}C（有效样本 ${sampleCount} 条）`
-        : `已采样「${leagueName}」D:C 比：1D ≈ ${value}C`
-    )
-  } catch (error) {
-    ElMessage.error(error?.message || '采样当前赛季 D:C 失败')
-  }
 }
 
 async function retryCatalog() {
@@ -448,12 +384,14 @@ onMounted(() => {
 .price-check-toolbar-left { display: flex; align-items: center; gap: 8px; }
 .page-heading__help { color: var(--el-text-color-secondary); cursor: help; }
 .shortcut-label { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--border-base); color: var(--text-secondary); font-size: 13px; }
-.status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; overflow-wrap: anywhere; }
+.status-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; overflow-wrap: anywhere; }
 
 .muted { color: var(--el-text-color-secondary); }
 .status-grid .status-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .status-grid .status-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .status-grid .status-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; }
+.dc-rate-readonly { font-variant-numeric: tabular-nums; }
+.dc-rate-source { font-size: 12px; color: var(--el-text-color-secondary); }
 .status-league-select { width: 100%; max-width: 200px; }
 .status-shortcut-input { width: clamp(150px, 18vw, 200px); }
 .analysis-rules-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter, var(--border-base)); }
@@ -461,10 +399,8 @@ onMounted(() => {
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 .price-check-content .el-form .el-select { width: 280px; }
 .inline-hint { display: block; flex-basis: 100%; line-height: 1.6; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
-.dc-rate-field { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-.dc-rate-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
-.dc-rate-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }
-.dc-rate-hint { color: var(--el-text-color-secondary); font-size: 12px; }
-.dc-rate-hint.is-permanent { color: var(--el-color-warning); }
 .instructions { margin: 0 0 16px; padding-left: 22px; line-height: 1.9; }
+@media (max-width: 960px) {
+  .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

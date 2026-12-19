@@ -9,9 +9,7 @@ export const DEFAULT_PRICE_CHECK_SETTINGS = Object.freeze({
   currency: 'any',
   collapseListings: false,
   autoLoadDistribution: true,
-  initialSelection: 'auto',
-  manualDcRate: 0,
-  manualDcRateOverride: false
+  initialSelection: 'auto'
 })
 
 const allowed = {
@@ -27,11 +25,7 @@ export function normalizePriceCheckSettings(raw = {}) {
     enabled: raw.enabled === true,
     queryImmediately: raw.queryImmediately === true,
     collapseListings: raw.collapseListings === true,
-    autoLoadDistribution: raw.autoLoadDistribution !== false,
-    manualDcRate: Number.isFinite(Number(raw.manualDcRate))
-      ? Math.min(1_000_000, Math.max(0, Number(raw.manualDcRate)))
-      : 0,
-    manualDcRateOverride: raw.manualDcRateOverride === true
+    autoLoadDistribution: raw.autoLoadDistribution !== false
   }
   for (const key of Object.keys(allowed)) {
     if (allowed[key].has(raw[key])) normalized[key] = raw[key]
@@ -39,42 +33,58 @@ export function normalizePriceCheckSettings(raw = {}) {
   return normalized
 }
 
+const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
+
 /**
- * 与主进程 PriceCheckService.currentDcRate() 保持完全一致的 4 级展示优先级，
- * 确保在主进程状态回传前或刚切换赛季/修改手动值时，UI 生效徽章绝不与实际折算汇率矛盾。
+ * 与主进程 PriceCheckService.currentDcRate() 保持完全一致的纯自动展示优先级，
+ * 平滑忽略任何历史遗留的手动 DC 字段，确保绝不被旧配置覆盖自动汇率。
  */
 export function resolveDisplayDcRate({
   statusDcRate = null,
   league = '',
-  manualDcRate = 0,
-  manualDcRateOverride = false
+  serverId = ''
 } = {}) {
   const targetLeague = String(league || '').trim()
+  const isInternational = String(serverId || '').trim().toLowerCase() === 'international'
   const permanentLeague = isPermanentLeagueName(targetLeague)
-  const isolatedLeague = isChallengeCurrencyIsolatedLeague(targetLeague)
-  const manual = Number(manualDcRate)
-  const hasManual = Number.isFinite(manual) && manual > 0
-  const override = manualDcRateOverride === true
-
-  if (override && hasManual) {
-    return {
-      value: manual,
-      source: 'manual',
-      league: targetLeague,
-      permanentLeague,
-      isolatedLeague,
-      updatedAt: null,
-      stale: false
-    }
-  }
+  const isolatedLeague = !isInternational && isChallengeCurrencyIsolatedLeague(targetLeague)
 
   const statusVal = Number(statusDcRate?.value)
   const statusSource = String(statusDcRate?.source || '')
   const statusLeague = String(statusDcRate?.league || '').trim()
+  const hasValidStatus = Number.isFinite(statusVal) && statusVal > 0
+
   if (
+    hasValidStatus &&
+    !isolatedLeague &&
+    CHALLENGE_AUTO_DC_SOURCES.has(statusSource)
+  ) {
+    return {
+      ...statusDcRate,
+      value: statusVal,
+      league: targetLeague || statusLeague,
+      permanentLeague,
+      isolatedLeague: false
+    }
+  }
+
+  if (
+    hasValidStatus &&
+    statusSource === 'poe.ninja' &&
+    (!statusLeague || !targetLeague || statusLeague === targetLeague)
+  ) {
+    return {
+      ...statusDcRate,
+      value: statusVal,
+      league: statusLeague || targetLeague,
+      permanentLeague,
+      isolatedLeague: false
+    }
+  }
+
+  if (
+    hasValidStatus &&
     statusSource === 'trade-sample' &&
-    Number.isFinite(statusVal) &&
-    statusVal > 0 &&
     (!statusLeague || !targetLeague || statusLeague === targetLeague)
   ) {
     return {
@@ -86,42 +96,13 @@ export function resolveDisplayDcRate({
     }
   }
 
-  const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
-
   if (
-    !isolatedLeague &&
-    CHALLENGE_AUTO_DC_SOURCES.has(statusSource) &&
-    Number.isFinite(statusVal) &&
-    statusVal > 0
-  ) {
-    return {
-      ...statusDcRate,
-      value: statusVal,
-      league: targetLeague || statusLeague,
-      permanentLeague: false,
-      isolatedLeague: false
-    }
-  }
-
-  if (hasManual) {
-    return {
-      value: manual,
-      source: 'manual',
-      league: targetLeague,
-      permanentLeague,
-      isolatedLeague,
-      updatedAt: null,
-      stale: false
-    }
-  }
-
-  if (
+    hasValidStatus &&
     statusSource &&
     statusSource !== 'unavailable' &&
     statusSource !== 'manual' &&
     !(isolatedLeague && CHALLENGE_AUTO_DC_SOURCES.has(statusSource)) &&
-    Number.isFinite(statusVal) &&
-    statusVal > 0
+    (!statusLeague || !targetLeague || statusLeague === targetLeague)
   ) {
     return {
       ...statusDcRate,

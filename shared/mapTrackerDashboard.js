@@ -527,10 +527,8 @@ function aggregateWindow(completedRuns, resolvedEntries, start, end, bucketMs, c
   }
 }
 
-export function resolveEffectiveChaosPerDivine({ priceStatus = null, valuation = null } = {}) {
-  return positiveFinite(valuation?.manualChaosPerDivine)
-    || positiveFinite(priceStatus?.chaosPerDivine)
-    || 0
+export function resolveEffectiveChaosPerDivine({ priceStatus = null } = {}) {
+  return positiveFinite(priceStatus?.chaosPerDivine) || 0
 }
 
 export function buildDashboardSummary({

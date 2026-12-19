@@ -176,7 +176,7 @@ async function submitManual() {
     ? amount * chaosPerDivine.value
     : amount
   if (!(chaosValue > 0)) {
-    ElMessage.warning('当前无有效 D:C 汇率，请切换为 C 或先设置汇率')
+    ElMessage.warning('当前无有效自动 D:C 汇率，请切换为 C 或先刷新行情')
     return
   }
   savingManual.value = true

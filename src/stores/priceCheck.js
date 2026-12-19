@@ -162,9 +162,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     currency: settings.value.currency,
     collapseListings: settings.value.collapseListings,
     autoLoadDistribution: settings.value.autoLoadDistribution,
-    initialSelection: settings.value.initialSelection,
-    manualDcRate: settings.value.manualDcRate,
-    manualDcRateOverride: settings.value.manualDcRateOverride
+    initialSelection: settings.value.initialSelection
   }))
 
   function saveSettings() {
@@ -178,7 +176,14 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   }
 
   async function refreshStatus() {
-    status.value = unwrap(await electronApi.priceCheck.getStatus())
+    const next = unwrap(await electronApi.priceCheck.getStatus())
+    const prevDc = status.value?.dcRate
+    const nextDcVal = Number(next?.dcRate?.value)
+    const prevDcVal = Number(prevDc?.value)
+    const keepPrevDc = !(Number.isFinite(nextDcVal) && nextDcVal > 0)
+      && Number.isFinite(prevDcVal) && prevDcVal > 0
+      && (!prevDc?.league || !next?.league || prevDc.league === next.league)
+    status.value = keepPrevDc ? { ...next, dcRate: prevDc } : next
     return status.value
   }
 

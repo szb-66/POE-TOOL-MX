@@ -382,24 +382,38 @@ test('永久区 / 专家 / 无情严格隔离挑战赛季通货快照', () => {
   // 永久区自身的众包条目仍应正常加载
   assert.equal(permCatalog.indexes.uniques['猎首::皮革腰带'][0].chaosValue, 28000)
 
-  // 前端展示优先级同样屏蔽永久区 cn-price-db
+  // 前端展示优先级同样屏蔽永久区 cn-price-db，且平滑忽略历史手动值
   const permDisplay = resolveDisplayDcRate({
     statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
     league: '永久区',
     manualDcRate: 520,
-    manualDcRateOverride: false
+    manualDcRateOverride: true
   })
-  assert.equal(permDisplay.source, 'manual')
-  assert.equal(permDisplay.value, 520)
+  assert.equal(permDisplay.source, 'unavailable')
+  assert.equal(permDisplay.value, null)
 
   const challengeDisplay = resolveDisplayDcRate({
     statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
     league: 'S31赛季',
     manualDcRate: 520,
-    manualDcRateOverride: false
+    manualDcRateOverride: true
   })
   assert.equal(challengeDisplay.source, 'cn-price-db')
   assert.equal(challengeDisplay.value, 395)
+
+  // 快照 divineChaosRate 缺失时，从 currency.items 中的神圣石回退解析；itemsByLeague 支持 S31 <-> S31赛季 归一化
+  const fallbackCatalog = buildCnPriceCatalogFromSnapshot({
+    ...SAMPLE_SNAPSHOT,
+    currency: {
+      ...SAMPLE_SNAPSHOT.currency,
+      divineChaosRate: 0
+    },
+    itemsByLeague: {
+      S31: SAMPLE_SNAPSHOT.itemsByLeague['S31赛季']
+    }
+  }, { league: 'S31赛季' })
+  assert.equal(fallbackCatalog.chaosPerDivine, 395)
+  assert.ok(fallbackCatalog.indexes.uniques['猎首::皮革腰带']?.length > 0)
 })
 
 test('匿名查价观测上报器：三层纯净度门禁、分布升级防重与零 PII 硬断言', async () => {
@@ -925,7 +939,7 @@ test('盲审回归 P0-1：非标准赛季（永久 / 专家 / 无情 / 独狼）
     assert.equal(pcService.currentDcRate('S31赛季（专家）').source, 'unavailable')
     assert.equal(pcService.currentDcRate('S31赛季（无情）').source, 'unavailable')
 
-    // 前端 resolveDisplayDcRate 同步拦截专家/无情区的挑战赛季自动汇率
+    // 前端 resolveDisplayDcRate 同步拦截专家/无情区的挑战赛季自动汇率，且忽略历史手动值
     const uiHcDisplay = resolveDisplayDcRate({
       statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
       league: 'S31赛季（专家）',
@@ -934,14 +948,14 @@ test('盲审回归 P0-1：非标准赛季（永久 / 专家 / 无情 / 独狼）
     })
     assert.equal(uiHcDisplay.source, 'unavailable')
     assert.equal(uiHcDisplay.value, null)
-    const uiHcManual = resolveDisplayDcRate({
+    const uiHcLegacyManual = resolveDisplayDcRate({
       statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
       league: 'S31赛季（无情）',
       manualDcRate: 610,
-      manualDcRateOverride: false
+      manualDcRateOverride: true
     })
-    assert.equal(uiHcManual.source, 'manual')
-    assert.equal(uiHcManual.value, 610)
+    assert.equal(uiHcLegacyManual.source, 'unavailable')
+    assert.equal(uiHcLegacyManual.value, null)
   } finally {
     await rm(tmpDir, { recursive: true, force: true })
   }

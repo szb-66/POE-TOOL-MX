@@ -810,10 +810,27 @@ export async function createServices({
     client: priceCheckClient,
     catalog: tradeCatalogBundle.catalog,
     catalogStatus: tradeCatalogBundle.status,
-    dcRateProvider: async (league = '') => {
-      if (serverMode.mode === 'international') return null
+    dcRateProvider: async (league = '', { force = false } = {}) => {
+      if (serverMode.mode === 'international') {
+        if (!sharedInternationalDcRateService) return null
+        const targetLeague = String(league || '').trim()
+        const rate = await sharedInternationalDcRateService.fetchRate({
+          league: targetLeague,
+          force: Boolean(force)
+        })
+        const chaosValue = Number(rate?.rawChaosPerDivine || rate?.chaosPerDivine)
+        if (Number.isFinite(chaosValue) && chaosValue > 0) {
+          return {
+            valid: true,
+            chaosValue,
+            observedAt: rate.updatedAt || new Date().toISOString(),
+            source: 'poe.ninja'
+          }
+        }
+        return null
+      }
       if (sharedCnPriceDbProvider) {
-        const summary = await sharedCnPriceDbProvider.fetchCurrencySummary({ league, force: false })
+        const summary = await sharedCnPriceDbProvider.fetchCurrencySummary({ league, force: Boolean(force) })
         if (!summary.isolated && summary.divineChaosRate > 0) {
           return {
             valid: true,
@@ -827,6 +844,18 @@ export async function createServices({
       await container.craftingService.initializePrices()
       const snapshot = await container.craftingService.prices.refresh()
       return snapshot.records.find((record) => record.resourceId === 'currency:divine') || null
+    },
+    cachedDcRateReader: (league = '') => {
+      if (serverMode.mode !== 'cn' || !sharedCnPriceDbProvider) return null
+      const summary = sharedCnPriceDbProvider.getCachedCurrencySummarySync?.(league)
+      if (!summary || summary.isolated || !(summary.divineChaosRate > 0)) return null
+      return {
+        valid: true,
+        chaosValue: summary.divineChaosRate,
+        observedAt: summary.cleanedAt || null,
+        source: 'cn-price-db',
+        stale: Boolean(summary.isStale)
+      }
     },
     catalogRefresher: async () => {
       if (serverMode.mode === 'international') {
@@ -908,6 +937,12 @@ export async function createServices({
     getLeagues: () => {
       const league = container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
       return league ? [{ id: league, name: league }] : []
+    },
+    getFallbackDcRate: (league = '') => {
+      const resolved = String(league || container.accountLeague || container.priceCheckService?.getStatus?.()?.league || '').trim()
+      const dc = container.priceCheckService?.currentDcRate?.(resolved)
+      const val = Number(dc?.value)
+      return Number.isFinite(val) && val > 0 ? val : 0
     },
     localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
     localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''

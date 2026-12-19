@@ -108,29 +108,13 @@
           </div>
         </div>
         <p v-if="store.priceStatus.updatedAt" class="mono-num">
-          已加载 {{ store.priceStatus.itemCount }} 条行情 · {{ store.priceStatus.chaosPerDivine > 0 ? `1 D ≈ ${Math.round(store.priceStatus.chaosPerDivine)} C` : '当前赛季未套用自动 D:C' }} · 更新于 {{ formatDateTime(store.priceStatus.updatedAt) }}
+          已加载 {{ store.priceStatus.itemCount }} 条行情 · {{ store.priceStatus.chaosPerDivine > 0 ? `自动汇率 1 D ≈ ${Math.round(store.priceStatus.chaosPerDivine)} C` : '当前赛季暂未获取到自动 D:C' }} · 更新于 {{ formatDateTime(store.priceStatus.updatedAt) }}
         </p>
         <p v-else>
           {{ store.isInternational
-            ? '选择当前赛季后点击「刷新行情」，无需登录官网账号即可拉取 poe.ninja 实时物价（与仓库资产共用缓存）。'
-            : '点击「刷新行情」即可拉取国服价格库快照（与仓库资产共用缓存），永久区可下方自定义 D:C 汇率。' }}
+            ? '选择当前赛季后点击「刷新行情」，无需登录官网账号即可自动拉取 poe.ninja 实时物价与 D:C 汇率（与仓库资产共用缓存）。'
+            : '点击「刷新行情」即可自动拉取国服价格库快照与当前挑战赛季 D:C 汇率（与仓库资产共用缓存）。' }}
         </p>
-
-        <div class="form-row">
-          <label>手动 D:C 汇率</label>
-          <div class="row-control">
-            <el-input-number
-              v-model="manualRateInput"
-              :min="0"
-              :max="100000"
-              :precision="1"
-              :step="10"
-              size="small"
-              controls-position="right"
-            />
-            <el-button size="small" :disabled="store.busy" @click="saveManualRate">保存</el-button>
-          </div>
-        </div>
 
         <div class="form-row">
           <label>默认显示单位</label>
@@ -210,7 +194,6 @@ const logBusy = ref(false)
 const leagueInput = ref('')
 const defaultCostInput = ref(0)
 const minUnitChaosInput = ref(0)
-const manualRateInput = ref(0)
 
 const logState = computed(() => ({
   started: '监听中',
@@ -233,7 +216,6 @@ function syncLocalInputs() {
   leagueInput.value = store.valuation.league || ''
   defaultCostInput.value = Number(store.valuation.defaultMapCostChaos) || 0
   minUnitChaosInput.value = Number(store.valuation.minUnitChaos) || 0
-  manualRateInput.value = Number(store.valuation.manualChaosPerDivine) || 0
 }
 
 watch(() => store.valuation, syncLocalInputs, { immediate: true, deep: true })
@@ -310,13 +292,6 @@ async function saveMinUnitChaos() {
   await act(
     () => store.updateValuation({ minUnitChaos: Number(minUnitChaosInput.value) || 0 }),
     '已更新低价过滤阈值'
-  )
-}
-
-async function saveManualRate() {
-  await act(
-    () => store.updateValuation({ manualChaosPerDivine: Number(manualRateInput.value) || 0 }),
-    '已保存 D:C 汇率'
   )
 }
 

@@ -29,6 +29,46 @@ function isSupportedChallengeCurrencyScope(currency) {
   return !scope || scope === 'current_challenge'
 }
 
+function normalizeLeagueLookupKey(league) {
+  return String(league || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/赛季$/u, '')
+}
+
+function findLeagueBucket(itemsByLeague, targetLeague) {
+  if (!targetLeague || !itemsByLeague || typeof itemsByLeague !== 'object') return null
+  if (itemsByLeague[targetLeague] && typeof itemsByLeague[targetLeague] === 'object') {
+    return itemsByLeague[targetLeague]
+  }
+  const normalizedTarget = normalizeLeagueLookupKey(targetLeague)
+  if (!normalizedTarget) return null
+  for (const [key, bucket] of Object.entries(itemsByLeague)) {
+    if (!bucket || typeof bucket !== 'object') continue
+    if (normalizeLeagueLookupKey(key) === normalizedTarget) return bucket
+  }
+  return null
+}
+
+export function resolveSnapshotDivineChaosRate(currency = {}, dictionary = getCnPriceNameDictionary()) {
+  const direct = positiveFinite(currency?.divineChaosRate)
+  if (direct) return direct
+  const rawItems = Array.isArray(currency?.items) ? currency.items : []
+  for (const item of rawItems) {
+    const chaosValue = positiveFinite(item?.chaos)
+    if (!chaosValue) continue
+    const rawName = String(item?.name || '').trim()
+    const rawEn = normalizeNameKey(item?.engname)
+    if (rawName === '神圣石' || rawEn === 'divine orb') return chaosValue
+    const resolved = dictionary?.resolveAliases?.({ name: item?.name, engname: item?.engname })
+    if (resolved && (normalizeNameKey(resolved.officialEn) === 'divine orb' || resolved.displayName === '神圣石')) {
+      return chaosValue
+    }
+  }
+  return 0
+}
+
 export function cnPriceSnapshotUrl(config = FEEDBACK_CONFIG) {
   return `${feedbackBaseUrl(config)}${SNAPSHOT_PATH}`
 }
@@ -137,7 +177,7 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     if (!isSupportedChallengeCurrencyScope(currency)) {
       resolvedWarnings.push(`国服通货快照作用域（${String(currency.scope || '').trim()}）不匹配当前挑战赛季，已跳过自动通货价格`)
     } else {
-      chaosPerDivine = positiveFinite(currency.divineChaosRate) || 0
+      chaosPerDivine = resolveSnapshotDivineChaosRate(currency, dictionary)
       if (currency.isStale) {
         resolvedWarnings.push('国服通货行情源暂未刷新，当前展示最近一次清洗快照')
       }
@@ -201,9 +241,7 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
     resolvedWarnings.push(`当前赛季「${targetLeague}」不套用挑战赛季通货行情，仅加载本赛季众包价格`)
   }
 
-  const leagueBucket = targetLeague && snapshot?.itemsByLeague && typeof snapshot.itemsByLeague === 'object'
-    ? snapshot.itemsByLeague[targetLeague]
-    : null
+  const leagueBucket = findLeagueBucket(snapshot?.itemsByLeague, targetLeague)
   const rawLeagueEntries = Array.isArray(leagueBucket?.entries) ? leagueBucket.entries : []
   const stashEntries = []
   for (const raw of rawLeagueEntries) {
@@ -331,6 +369,30 @@ export class CnPriceDbProvider extends PriceProvider {
 
   getCachedSnapshotSync() {
     return this.cachedEnvelope?.snapshot || null
+  }
+
+  getCachedCurrencySummarySync(league = '') {
+    const targetLeague = String(league || '').trim()
+    if (isChallengeCurrencyIsolatedLeague(targetLeague)) return null
+    const snapshot = this.cachedEnvelope?.snapshot
+    if (!snapshot || typeof snapshot !== 'object') return null
+    const currency = snapshot.currency || {}
+    if (!isSupportedChallengeCurrencyScope(currency)) return null
+    const divineChaosRate = resolveSnapshotDivineChaosRate(currency, this.dictionary)
+    if (!(divineChaosRate > 0)) return null
+    return {
+      isolated: false,
+      league: targetLeague,
+      divineChaosRate,
+      cleanedAt: String(currency.cleanedAt || snapshot.generatedAt || ''),
+      upstreamUpdatedAt: String(currency.upstreamUpdatedAt || ''),
+      staleSeconds: finiteNumber(currency.staleSeconds, 0) || 0,
+      isStale: Boolean(currency.isStale),
+      items: Array.isArray(currency.items) ? currency.items : [],
+      fetchedAt: Number(this.cachedEnvelope?.fetchedAt) || 0,
+      fromCache: true,
+      warnings: []
+    }
   }
 
   getCachedCatalogSync(league = '') {
@@ -536,7 +598,7 @@ export class CnPriceDbProvider extends PriceProvider {
     return {
       isolated: false,
       league: targetLeague,
-      divineChaosRate: positiveFinite(currency.divineChaosRate) || 0,
+      divineChaosRate: resolveSnapshotDivineChaosRate(currency, this.dictionary),
       cleanedAt: String(currency.cleanedAt || result.snapshot?.generatedAt || ''),
       upstreamUpdatedAt: String(currency.upstreamUpdatedAt || ''),
       staleSeconds: finiteNumber(currency.staleSeconds, 0) || 0,

@@ -264,12 +264,14 @@ export class InternationalPoeNinjaPriceAdapter {
 export class CnPriceDbAdapter {
   constructor({
     priceProvider,
-    getLeagues = () => []
+    getLeagues = () => [],
+    getFallbackDcRate = () => 0
   } = {}) {
     this.serverId = 'cn'
     this.provider = 'cn-price-db'
     this.priceProvider = priceProvider
     this.getLeagues = typeof getLeagues === 'function' ? getLeagues : () => []
+    this.getFallbackDcRate = typeof getFallbackDcRate === 'function' ? getFallbackDcRate : () => 0
     this.league = ''
     this.catalog = null
     this.refreshing = false
@@ -285,16 +287,19 @@ export class CnPriceDbAdapter {
       (Number(stats.mapEntryCount) || 0) +
       (Number(stats.clusterEntryCount) || 0)
     )
+    const activeLeague = this.league || this.catalog?.league || ''
+    const catalogRate = positiveFinite(this.catalog?.chaosPerDivine) || 0
+    const fallbackRate = !catalogRate ? (positiveFinite(this.getFallbackDcRate(activeLeague)) || 0) : 0
     return {
       serverId: this.serverId,
       provider: this.provider,
       available: true,
       reason: this.catalog?.isolatedLeague
-        ? '当前为永久/特殊区，不套用挑战赛季通货行情，支持手动设置 D:C 与单价'
+        ? '当前为永久/特殊区，不套用挑战赛季通货行情，将自动尝试本服汇率或按物品单价计价'
         : '',
-      league: this.league || this.catalog?.league || '',
+      league: activeLeague,
       updatedAt: this.catalog?.updatedAt || null,
-      chaosPerDivine: positiveFinite(this.catalog?.chaosPerDivine) || 0,
+      chaosPerDivine: catalogRate || fallbackRate,
       itemCount: totalEntries,
       warnings: Array.isArray(this.catalog?.warnings) ? [...this.catalog.warnings] : [],
       refreshing: this.refreshing,
@@ -426,6 +431,7 @@ export function createMapTrackerPriceAdapter({
   server = getServer('cn'),
   priceProvider = null,
   getLeagues = () => [],
+  getFallbackDcRate = () => 0,
   localizationEntriesProvider = () => [],
   localizationRevisionProvider = () => '',
   fetchImpl = globalThis.fetch
@@ -442,7 +448,8 @@ export function createMapTrackerPriceAdapter({
   if (priceProvider) {
     return new CnPriceDbAdapter({
       priceProvider,
-      getLeagues
+      getLeagues,
+      getFallbackDcRate
     })
   }
   return new CnPlaceholderPriceAdapter()

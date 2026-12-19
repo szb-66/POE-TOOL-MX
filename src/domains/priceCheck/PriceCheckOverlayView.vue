@@ -56,9 +56,6 @@
             <el-option label="无" value="none" />
           </el-select>
         </label>
-        <label>手动 DC
-          <el-input-number :model-value="queryOptions.manualDcRate" class="setting-number" size="small" :min="0" :controls="false" @update:model-value="setNumericField(queryOptions, 'manualDcRate', $event)" @change="syncSetting('manualDcRate')" />
-        </label>
         <label class="check-label"><input v-model="queryOptions.collapseListings" type="checkbox" @change="syncSetting('collapseListings')" /> 合并重复挂单</label>
         <label class="check-label" title="关闭后切换到价格分布时保留首轮样本，可按需手动继续抓取以降低限流风险"><input v-model="queryOptions.autoLoadDistribution" type="checkbox" @change="syncSetting('autoLoadDistribution')" /> 分布自动抓满</label>
       </section>
@@ -577,7 +574,6 @@ const queryOptions = reactive({
   collapseListings: false,
   autoLoadDistribution: true,
   initialSelection: 'auto',
-  manualDcRate: 0,
   ...(props.previewMode && props.previewOptions ? clonePreviewInput(props.previewOptions) : {})
 })
 let removeListener
@@ -653,7 +649,7 @@ const canToggleName = computed(() => Boolean(
 const dcRateText = computed(() => {
   const rate = Number(state.value?.dcRate?.value)
   if (!(rate > 0)) return 'DC 暂不可用'
-  const source = ({ 'cn-price-db': '价格库', 'poecurrency.top': '第三方', manual: '手动', 'trade-sample': '本服采样' })[state.value.dcRate.source] || '缓存'
+  const source = ({ 'cn-price-db': '价格库', 'poe.ninja': 'poe.ninja', 'poecurrency.top': '自动', 'trade-sample': '本服采样' })[state.value.dcRate.source] || '缓存'
   return `1D ≈ ${rate}C · ${source}`
 })
 function formatRateLimit(error) {
