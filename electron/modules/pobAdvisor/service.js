@@ -18,6 +18,7 @@ import {
 } from '../../../shared/pobAdvisor.js'
 import { getServer } from '../../../shared/serverMode.js'
 import { AiExplainerService } from './aiExplainer.js'
+import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
 import { evaluateConstraints } from './constraintGuard.js'
 import { runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
@@ -45,13 +46,15 @@ export class PobAdvisorService extends EventEmitter {
     auth,
     userData,
     server = getServer(),
-    runtime = null
+    runtime = null,
+    linkFetchImpl = null
   }) {
     super()
     this.pobExport = pobExport
     this.pobLauncher = pobLauncher
     this.userData = userData
     this.server = server
+    this.linkFetchImpl = linkFetchImpl
     this.runtime = runtime || new HeadlessPobRuntime({
       getPobLauncherState: () => this.resolveLauncherState()
     })
@@ -186,16 +189,31 @@ export class PobAdvisorService extends EventEmitter {
     return resolved
   }
 
-  resolveMainSocketGroupByName(skillName, snapshot = null) {
+  resolveMainSkillSelectionByName(skillName, snapshot = null) {
     const target = String(skillName || '').trim().toLowerCase()
     if (!target || !Array.isArray(snapshot?.skills)) return null
+    for (const g of snapshot.skills) {
+      if (!g.enabled) continue
+      const matchedSub = (g.activeSkills || []).find(sub =>
+        String(sub?.name || '').trim().toLowerCase() === target
+      )
+      if (matchedSub) {
+        return { mainSocketGroup: g.index, mainActiveSkill: matchedSub.index || 1 }
+      }
+    }
     const found = snapshot.skills.find(g =>
       g.enabled && (
+        String(g.activeSkillName || '').trim().toLowerCase() === target ||
         String(g.label || '').trim().toLowerCase() === target ||
         (g.gems || []).some(gem => !gem.isSupport && gem.enabled && String(gem.name || '').trim().toLowerCase() === target)
       )
     )
-    return found ? found.index : null
+    return found ? { mainSocketGroup: found.index, mainActiveSkill: found.mainActiveSkill || null } : null
+  }
+
+  resolveMainSocketGroupByName(skillName, snapshot = null) {
+    const matched = this.resolveMainSkillSelectionByName(skillName, snapshot)
+    return matched ? matched.mainSocketGroup : null
   }
 
   resolveProfileKey(session) {
@@ -435,7 +453,7 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async resolveSourceXml(input, pobDir) {
+  async resolveSourceXml(input, pobDir, { signal } = {}) {
     const mode = input?.source || 'self'
     if (mode === 'localBuild') {
       const xml = await readLocalBuild(pobDir, input.localBuildPath)
@@ -443,14 +461,36 @@ export class PobAdvisorService extends EventEmitter {
       return { xml, label, profileKey: label, warnings: [], league: input.league || '' }
     }
     if (mode === 'code') {
-      const xml = decodePobCode(input.code)
+      const pobExportPatch = typeof this.pobExport?.analysisRules?.getPobExportPatchSnapshot === 'function'
+        ? this.pobExport.analysisRules.getPobExportPatchSnapshot()
+        : null
+      const resolved = await resolveBuildCodeOrLink(input.code, {
+        signal,
+        pobExportPatch,
+        ...(typeof this.linkFetchImpl === 'function' ? { fetchImpl: this.linkFetchImpl } : {})
+      })
       const charName = String(input.character || '').trim()
-      const league = String(input.league || '').trim()
+      const league = String(resolved.league || input.league || '').trim()
       if (charName) {
         const label = league ? `${charName} (${league})` : charName
-        return { xml, label, profileKey: label, warnings: [], league }
+        return {
+          xml: resolved.xml,
+          label,
+          profileKey: label,
+          warnings: resolved.warnings || [],
+          league,
+          ...(resolved.character ? { character: resolved.character } : {})
+        }
       }
-      return { xml, label: '导入的 PoB 构筑', profileKey: '', warnings: [], league }
+      const label = resolved.label || '导入的 PoB 构筑'
+      return {
+        xml: resolved.xml,
+        label,
+        profileKey: resolved.profileKey || '',
+        warnings: resolved.warnings || [],
+        league,
+        ...(resolved.character ? { character: resolved.character } : {})
+      }
     }
     // self or other: fetch live character via existing pobExport
     const exported = await this.pobExport.exportBuild({
@@ -471,13 +511,21 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  async resolveOptionalXml(source, pobDir) {
+  async resolveOptionalXml(source, pobDir, { signal } = {}) {
     if (!source) return ''
     if (source.type === 'localBuild' && source.localBuildPath) {
       return await readLocalBuild(pobDir, source.localBuildPath)
     }
     if (source.type === 'code' && source.code && String(source.code).trim()) {
-      return decodePobCode(source.code)
+      const pobExportPatch = typeof this.pobExport?.analysisRules?.getPobExportPatchSnapshot === 'function'
+        ? this.pobExport.analysisRules.getPobExportPatchSnapshot()
+        : null
+      const resolved = await resolveBuildCodeOrLink(source.code, {
+        signal,
+        pobExportPatch,
+        ...(typeof this.linkFetchImpl === 'function' ? { fetchImpl: this.linkFetchImpl } : {})
+      })
+      return resolved.xml
     }
     return ''
   }
@@ -501,7 +549,7 @@ export class PobAdvisorService extends EventEmitter {
       if (!group.enabled) continue
       for (const gem of group.gems || []) {
         if (gem.isSupport || !gem.name) continue
-        if (!gem.isReservation && !gem.isVaal && !gem.isGuard) continue
+        if (!gem.isReservation && !gem.isVaal && !gem.isGuard && !gem.isOffering) continue
         let mode = 'off'
         if (gem.enabled) {
           if (gem.isVaal) {
@@ -526,6 +574,7 @@ export class PobAdvisorService extends EventEmitter {
           isVaal: Boolean(gem.isVaal),
           isReservation: Boolean(gem.isReservation),
           isGuard: Boolean(gem.isGuard),
+          isOffering: Boolean(gem.isOffering),
           enabled: Boolean(gem.enabled),
           enableGlobal1: Boolean(gem.enableGlobal1),
           enableGlobal2: Boolean(gem.enableGlobal2),
@@ -584,6 +633,7 @@ export class PobAdvisorService extends EventEmitter {
     preferences,
     configOverrides = {},
     mainSocketGroup = null,
+    mainActiveSkill = null,
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
@@ -602,6 +652,7 @@ export class PobAdvisorService extends EventEmitter {
       xml: effectiveXml,
       autoSelectMainSkill: !mainSocketGroup,
       mainSocketGroup,
+      mainActiveSkill: mainSocketGroup ? mainActiveSkill : null,
       skillOverrides: Array.isArray(skillOverrides) ? skillOverrides : [],
       minionConfig: luaMinionConfig
     }, { signal })
@@ -612,18 +663,16 @@ export class PobAdvisorService extends EventEmitter {
       normalizedMinionConfig.spectres = [...initialSnapshotRaw.spectreList]
     }
 
-    // Resolve mainSocketGroup by saved manualMainSkillName when refreshing the same character
+    // Resolve mainSocketGroup + mainActiveSkill by explicit request or saved manualMainSkillName when refreshing
     let resolvedMainGroup = mainSocketGroup || initialSnapshotRaw.summary.mainSocketGroup
-    let resolvedMainActiveSkill = (!mainSocketGroup && initialSnapshotRaw.summary?.mainActiveSkill)
-      ? initialSnapshotRaw.summary.mainActiveSkill
-      : null
+    let resolvedMainActiveSkill = mainSocketGroup
+      ? (mainActiveSkill || initialSnapshotRaw.summary?.mainActiveSkill || null)
+      : (initialSnapshotRaw.summary?.mainActiveSkill || null)
     if (!mainSocketGroup && manualMainSkillName) {
-      const matchedGroup = this.resolveMainSocketGroupByName(manualMainSkillName, initialSnapshotRaw)
-      if (matchedGroup) {
-        resolvedMainGroup = matchedGroup
-        if (matchedGroup !== initialSnapshotRaw.summary.mainSocketGroup) {
-          resolvedMainActiveSkill = null
-        }
+      const matched = this.resolveMainSkillSelectionByName(manualMainSkillName, initialSnapshotRaw)
+      if (matched) {
+        resolvedMainGroup = matched.mainSocketGroup
+        resolvedMainActiveSkill = matched.mainActiveSkill
       }
     }
 
@@ -832,19 +881,20 @@ export class PobAdvisorService extends EventEmitter {
     }
     pobLocalizer.attachPoeCharmDir(env.pobDir)
 
+    const isLinkImport = input?.source === 'code' && isBuildUrlInput(input?.code)
     this.emitProgress({
       phase: 'export',
       percent: 5,
       message: input?.source === 'self' || input?.source === 'other'
         ? '正在从官网获取角色最新装备、技能与天赋…'
-        : '正在解析构筑数据…'
+        : (isLinkImport ? '正在从构筑链接获取角色与 PoB 数据…' : '正在解析构筑数据…')
     })
-    const primary = await this.resolveSourceXml(input, env.pobDir)
+    const primary = await this.resolveSourceXml(input, env.pobDir, { signal })
     if (signal.aborted) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '分析已取消')
     }
-    const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env.pobDir)
-    const referenceXml = await this.resolveOptionalXml(input.referenceSource, env.pobDir)
+    const configSourceXml = await this.resolveOptionalXml(input.preserveConfigSource, env.pobDir, { signal })
+    const referenceXml = await this.resolveOptionalXml(input.referenceSource, env.pobDir, { signal })
 
     let effectiveXml = primary.xml
     let hasSavedConfig = hasNonEmptyConfig(effectiveXml)
@@ -944,6 +994,7 @@ export class PobAdvisorService extends EventEmitter {
       preferences,
       configOverrides: mergedConfigOverrides,
       mainSocketGroup: input.mainSocketGroup || null,
+      mainActiveSkill: input.mainActiveSkill || null,
       manualMainSkillName,
       skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
       savedSkillRules,
@@ -1005,11 +1056,22 @@ export class PobAdvisorService extends EventEmitter {
 
     const nextPrefs = this.sanitizePreferences({ ...this.session.preferences, ...(patch.preferences || {}) })
     const nextOverrides = { ...this.session.userConfigOverrides, ...(patch.configOverrides || {}) }
-    const nextMainGroup = patch.mainSocketGroup || this.session.snapshot.summary.mainSocketGroup
+    const currentMainGroup = this.session.snapshot.summary.mainSocketGroup
+    const currentMainActive = this.session.snapshot.summary.mainActiveSkill || null
+    const nextMainGroup = patch.mainSocketGroup || currentMainGroup
+    const groupChanged = Boolean(patch.mainSocketGroup && Number(patch.mainSocketGroup) !== Number(currentMainGroup))
+    const nextMainActiveSkill = patch.mainActiveSkill !== undefined
+      ? (Number(patch.mainActiveSkill) >= 1 ? Math.floor(Number(patch.mainActiveSkill)) : null)
+      : (groupChanged ? null : currentMainActive)
     let nextManualMainSkillName = this.session.manualMainSkillName || ''
-    if (patch.mainSocketGroup) {
-      const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === patch.mainSocketGroup)
-      if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
+    if (patch.mainSocketGroup || patch.mainActiveSkill !== undefined) {
+      const pickedGroup = (this.session.snapshot?.skills || []).find(g => g.index === nextMainGroup)
+      const pickedSub = pickedGroup && nextMainActiveSkill
+        ? (pickedGroup.activeSkills || []).find(sub => sub.index === nextMainActiveSkill)
+        : null
+      if (pickedSub?.name) nextManualMainSkillName = pickedSub.name
+      else if (pickedGroup?.activeSkillName) nextManualMainSkillName = pickedGroup.activeSkillName
+      else if (pickedGroup?.label) nextManualMainSkillName = pickedGroup.label
     }
     let nextSkillOverrides = [...(this.session.skillOverrides || [])]
     if (Array.isArray(patch.skillOverrides)) {
@@ -1051,6 +1113,7 @@ export class PobAdvisorService extends EventEmitter {
       preferences: nextPrefs,
       configOverrides: nextOverrides,
       mainSocketGroup: nextMainGroup,
+      mainActiveSkill: nextMainActiveSkill,
       manualMainSkillName: nextManualMainSkillName,
       skillOverrides: nextSkillOverrides,
       minionConfig: nextMinionConfig,

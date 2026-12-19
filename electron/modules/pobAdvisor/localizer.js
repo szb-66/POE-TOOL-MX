@@ -35,14 +35,23 @@ const CLASS_ZH = {
   Guardian: '守护者',
   Scion: '贵族',
   Ascendant: '升华使徒',
+  Reliquarian: '守藏者',
+  Luminary: '光明使者',
   None: '未升华'
 }
 
 const DPS_FIELD_ZH = {
   FullDPS: '综合总 DPS',
   CombinedDPS: '综合 DPS',
-  MinionDPS: '召唤物综合 DPS',
+  MinionDPS: '召唤物总 DPS',
   TotalDPS: '击中 DPS'
+}
+
+const PLACEHOLDER_ITEM_NAME_RE = /^(?:item|new item|rare item|magic item)$/i
+
+export function isPlaceholderItemName(name) {
+  const trimmed = String(name || '').trim()
+  return !trimmed || PLACEHOLDER_ITEM_NAME_RE.test(trimmed)
 }
 
 const ITEM_SECTIONS = [
@@ -247,14 +256,34 @@ export class PobChineseLocalizer {
 
   itemName(en) {
     const raw = String(en || '').trim()
-    if (!raw) return ''
+    if (!raw || PLACEHOLDER_ITEM_NAME_RE.test(raw)) return ''
     const key = normalizeKey(raw)
     if (this.base.items.has(key)) return this.base.items.get(key)
     if (this.charmItems.has(key)) return this.charmItems.get(key)
-    // Often PoB title is "UniqueName, BaseType" or "RareName BaseType"
+    // Often PoB title is "UniqueName, BaseType" or placeholder "Item, BaseType"
     if (raw.includes(',')) {
-      const parts = raw.split(',').map(p => this.itemName(p.trim()))
+      const rawParts = raw.split(',').map(p => p.trim()).filter(Boolean)
+      if (rawParts.length >= 2 && isPlaceholderItemName(rawParts[0])) {
+        return this.itemName(rawParts.slice(1).join(', '))
+      }
+      const parts = rawParts.map(p => this.itemName(p)).filter(Boolean)
       return parts.join(' · ')
+    }
+    return raw
+  }
+
+  cleanDisplayItemName(rawName, baseName = '', baseNameZh = '') {
+    const fallbackBase = baseNameZh || this.itemName(baseName) || String(baseName || '').trim()
+    const raw = String(rawName || '').trim()
+    if (!raw || isPlaceholderItemName(raw)) {
+      return fallbackBase
+    }
+    if (raw.includes(',')) {
+      const rawParts = raw.split(',').map(p => p.trim()).filter(Boolean)
+      if (rawParts.length >= 2 && isPlaceholderItemName(rawParts[0])) {
+        const rest = rawParts.slice(1).join(', ')
+        return fallbackBase || this.itemName(rest) || rest
+      }
     }
     return raw
   }
@@ -317,6 +346,12 @@ export class PobChineseLocalizer {
     for (const group of localized.skills || []) {
       group.labelZh = this.skill(group.label)
       group.slotZh = group.slot ? this.slotName(group.slot) : ''
+      if (group.activeSkillName) {
+        group.activeSkillNameZh = this.skill(group.activeSkillName)
+      }
+      for (const sub of group.activeSkills || []) {
+        sub.nameZh = this.skill(sub.name)
+      }
       for (const gem of group.gems || []) {
         gem.nameZh = this.skill(gem.name)
       }
@@ -324,7 +359,9 @@ export class PobChineseLocalizer {
     for (const slot of localized.slots || []) {
       slot.slotLabel = this.slotName(slot.slotName)
       slot.baseNameZh = this.itemName(slot.baseName)
-      slot.nameZh = slot.isUnique ? this.itemName(slot.name) : (slot.name || slot.baseNameZh)
+      slot.nameZh = slot.isUnique
+        ? (this.itemName(slot.name) || slot.baseNameZh)
+        : this.cleanDisplayItemName(slot.name, slot.baseName, slot.baseNameZh)
       slot.anointsZh = (slot.anoints || []).map(a => this.passive(a))
       slot.modsZh = (slot.mods || []).map(m => this.modLine(m))
     }

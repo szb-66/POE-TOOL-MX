@@ -17,6 +17,7 @@ function collectStructuredCorpus(snapshot) {
   const offensiveMods = []
   const enabledSkills = []
   const mainGroupSkills = []
+  const mainGroupGemNames = []
   const passiveNames = []
 
   for (const slot of snapshot?.slots || []) {
@@ -61,7 +62,10 @@ function collectStructuredCorpus(snapshot) {
       if (gem?.enabled !== false && gem?.name) {
         const name = String(gem.name)
         enabledSkills.push(name)
-        if (group.isMain) mainGroupSkills.push(name)
+        if (group.isMain) {
+          mainGroupSkills.push(name)
+          mainGroupGemNames.push(name)
+        }
       }
     }
   }
@@ -76,6 +80,7 @@ function collectStructuredCorpus(snapshot) {
   return {
     skillsText,
     mainSkillsText,
+    mainGroupGemNames,
     modsText,
     namesText,
     passivesText,
@@ -156,6 +161,97 @@ function detectWitherSource(c) {
   return false
 }
 
+function detectRageSource(snapshot, c) {
+  const m = snapshot?.metrics || {}
+  const maxFromMetrics = Number(m.maximumRage)
+  const defaultRage = Number.isFinite(maxFromMetrics) && maxFromMetrics >= 1 ? Math.floor(maxFromMetrics) : 30
+  if (m.canGainRage === true) {
+    return { hasRage: true, defaultRage, maxRage: Math.max(30, defaultRage) }
+  }
+  const hasRageSkill = /\brage(?:\s+support)?\b|\bberserk\b|\bvengeful cry\b|\brage vortex\b/i.test(c.skillsText)
+  const hasRagePassive = /\bcrave the slaughter\b|\brite of ruin\b|\bwar bringer\b|\bchainbreaker\b|\bvengeful commander\b|\bberserking\b/i.test(c.passivesText)
+  const hasRageMod = /(?:gain|grants?)\s+(?:\d+\s+)?rage\s+on\s+(?:melee\s+|attack\s+)?hit|rage\s+on\s+(?:melee\s+|attack\s+)?hit|regenerate\s+[\d.]+\s+rage\s+per\s+second|gain\s+\d+\s+rage\s+when\s+you\s+warcry|inherent\s+loss\s+of\s+rage|kaom's spirit|redblade banner/i.test(`${c.modsText}\n${c.namesText}`)
+  if (m.canGainRage === false) {
+    // Respect PoB Lua negative signal unless explicit rage mod/skill exists on secondary setup
+    const hasExplicit = hasRageSkill || hasRageMod
+    return { hasRage: hasExplicit, defaultRage, maxRage: Math.max(30, defaultRage) }
+  }
+  const hasRage = hasRageSkill || hasRagePassive || hasRageMod
+  return { hasRage, defaultRage, maxRage: Math.max(30, defaultRage) }
+}
+
+function detectTrinitySource(c) {
+  // Strictly match elemental Trinity / Greater Trinity — NEVER Unholy Trinity (不洁三体不吃元素三体共鸣)
+  return (c.mainGroupGemNames || []).some(name =>
+    /^(?:greater\s+)?trinity(?:\s+support)?$/i.test(String(name || '').trim())
+  )
+}
+
+function detectFortifySource(snapshot, c) {
+  const m = snapshot?.metrics || {}
+  if (m.canFortify === true) return true
+  if (/\bfortify(?:\s+support)?\b|\bvigilant strike\b/i.test(c.skillsText)) return true
+  if (/\bfortitude\b|\boverlord\b/i.test(c.passivesText)) return true
+  if (
+    /fortify\s+on\s+melee\s+hit|melee\s+hits\s+(?:have\s+[^\n]*chance\s+to\s+)?fortify|fortification\s+on\s+melee\s+hit|you\s+have\s+\d+\s+fortification|gain\s+\d+\s+fortification|grants?\s+fortify|kingmaker/i.test(`${c.modsText}\n${c.namesText}`)
+  ) {
+    return true
+  }
+  return false
+}
+
+function detectElusiveSource(snapshot, c) {
+  const m = snapshot?.metrics || {}
+  if (m.canBeElusive === true) return true
+  if (/\bnightblade(?:\s+support)?\b|\bwithering step\b/i.test(c.skillsText)) return true
+  if (/\bmistwalker\b|\bno witnesses\b|\bfrom the shadows\b/i.test(c.passivesText)) return true
+  if (/(?:gain|grants?)\s+elusive|elusive\s+on\s+(?:critical\s+strike|kill)|chance\s+to\s+gain\s+elusive/i.test(c.modsText)) {
+    return true
+  }
+  return false
+}
+
+function detectTailwindSource(c) {
+  if (/\bgathering winds\b/i.test(c.passivesText)) return true
+  if (/(?:you\s+have|gain|grants?)\s+tailwind|tailwind\s+(?:on\s+critical\s+strike|if\s+you\s+have\s+dealt\s+a\s+critical)/i.test(c.modsText)) {
+    return true
+  }
+  return false
+}
+
+function detectLeechSources(snapshot, c) {
+  const m = snapshot?.metrics || {}
+  const combined = `${c.modsText}\n${c.passivesText}`
+  const hasLifeLeech =
+    m.hasLifeLeech === true ||
+    Number(m.lifeLeechRate) > 0 ||
+    /\blife leech(?:\s+support)?\b/i.test(c.skillsText) ||
+    /leeched\s+as\s+life|\bbrutal fervour\b|\blust for carnage\b|\bvitality void\b/i.test(combined)
+  const hasEsLeech =
+    m.hasEsLeech === true ||
+    Number(m.esLeechRate) > 0 ||
+    /\benergy leech(?:\s+support)?\b/i.test(c.skillsText) ||
+    /leeched\s+as\s+energy\s+shield|\bghost reaver\b|\bsoul drinker\b|\bethereal feast\b|\blight eater\b|\bvoracious\b/i.test(combined)
+  const hasManaLeech =
+    m.hasManaLeech === true ||
+    Number(m.manaLeechRate) > 0 ||
+    /\bmana leech(?:\s+support)?\b/i.test(c.skillsText) ||
+    /leeched\s+as\s+mana|\bessence sap\b|\bspirit void\b|\bfuel the fight\b|\bclever thief\b/i.test(combined)
+  return {
+    hasLeech: hasLifeLeech || hasEsLeech || hasManaLeech,
+    hasLifeLeech,
+    hasEsLeech,
+    hasManaLeech
+  }
+}
+
+function detectFeedingFrenzySource(c) {
+  return (
+    /\bfeeding frenzy(?:\s+support)?\b/i.test(c.skillsText) ||
+    /grants?\s+feeding\s+frenzy|minions\s+have\s+feeding\s+frenzy/i.test(c.modsText)
+  )
+}
+
 export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConfig = false, userOverrides = {} } = {}) {
   const normalizedScenario = normalizeScenario(scenario)
   const scenarioInfo = ADVISOR_SCENARIOS[normalizedScenario]
@@ -223,6 +319,26 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
       detect: () => /onslaught|silver flask|graceful assault|perserverance|perseverance/i.test(corpus)
     },
     {
+      key: 'buffFortification',
+      label: '护体',
+      detect: () => detectFortifySource(snapshot, c)
+    },
+    {
+      key: 'buffElusive',
+      label: '灵巧',
+      detect: () => detectElusiveSource(snapshot, c)
+    },
+    {
+      key: 'buffTailwind',
+      label: '顺风',
+      detect: () => detectTailwindSource(c)
+    },
+    {
+      key: 'feedingFrenzyFeedingFrenzyActive',
+      label: '狂噬 Buff',
+      detect: () => detectFeedingFrenzySource(c)
+    },
+    {
       key: 'conditionEnemyChilled',
       label: '敌人冰缓',
       detect: () => detectChillSource(snapshot, c)
@@ -254,22 +370,118 @@ export function inferSmartConfig(snapshot, { scenario = 'pinnacle', hasSavedConf
     }
   }
 
-  // Wither stacks detector (only when build actually has a Wither source)
+  // 4. Leeching state (syncs generic conditionLeeching + specific Life / ES / Mana leech flags)
+  const leech = detectLeechSources(snapshot, c)
+  const existingAnyLeech = Boolean(
+    existingConfig.conditionLeeching ||
+    existingConfig.conditionLeechingLife ||
+    existingConfig.conditionLeechingEnergyShield ||
+    existingConfig.conditionLeechingMana
+  )
+  const hasExplicitLeech = userOverrides.conditionLeeching !== undefined
+  const leechActive = hasExplicitLeech
+    ? Boolean(userOverrides.conditionLeeching)
+    : (hasSavedConfig ? existingAnyLeech : leech.hasLeech)
+  if (leechActive || leech.hasLeech || existingAnyLeech || hasExplicitLeech) {
+    inferred.conditionLeeching = leechActive
+    if (leech.hasLifeLeech || existingConfig.conditionLeechingLife || userOverrides.conditionLeechingLife !== undefined) {
+      inferred.conditionLeechingLife = userOverrides.conditionLeechingLife !== undefined
+        ? Boolean(userOverrides.conditionLeechingLife)
+        : leechActive
+    }
+    if (leech.hasEsLeech || existingConfig.conditionLeechingEnergyShield || userOverrides.conditionLeechingEnergyShield !== undefined) {
+      inferred.conditionLeechingEnergyShield = userOverrides.conditionLeechingEnergyShield !== undefined
+        ? Boolean(userOverrides.conditionLeechingEnergyShield)
+        : leechActive
+    }
+    if (leech.hasManaLeech || existingConfig.conditionLeechingMana || userOverrides.conditionLeechingMana !== undefined) {
+      inferred.conditionLeechingMana = userOverrides.conditionLeechingMana !== undefined
+        ? Boolean(userOverrides.conditionLeechingMana)
+        : leechActive
+    }
+    const leechTags = []
+    if (leech.hasLifeLeech) leechTags.push('生命')
+    if (leech.hasEsLeech) leechTags.push('护盾')
+    if (leech.hasManaLeech) leechTags.push('魔力')
+    assumptions.push({
+      key: 'conditionLeeching',
+      label: leechTags.length ? `偷取中（${leechTags.join('/')}）` : '偷取中',
+      type: 'boolean',
+      value: leechActive,
+      reason: hasExplicitLeech
+        ? '手动设置'
+        : (hasSavedConfig ? '沿用存档配置' : '检测到生命/护盾/魔力偷取来源')
+    })
+  }
+
+  // 5. Rage stacks (only when build actually has a Rage source)
+  const rageInfo = detectRageSource(snapshot, c)
+  const hasExplicitRage = userOverrides.multiplierRage !== undefined
+  const rageStacks = hasExplicitRage
+    ? Math.max(0, Math.floor(Number(userOverrides.multiplierRage) || 0))
+    : (hasSavedConfig && existingConfig.multiplierRage != null
+      ? Math.max(0, Math.floor(Number(existingConfig.multiplierRage) || 0))
+      : (rageInfo.hasRage && !hasSavedConfig ? rageInfo.defaultRage : 0))
+  if (rageStacks > 0 || rageInfo.hasRage || hasExplicitRage || Number(existingConfig.multiplierRage) > 0) {
+    inferred.multiplierRage = rageStacks
+    assumptions.push({
+      key: 'multiplierRage',
+      label: `盛怒 (${rageStacks})`,
+      shortLabel: '盛怒',
+      type: 'number',
+      value: rageStacks > 0,
+      numericValue: rageStacks,
+      numericOn: rageInfo.defaultRage,
+      min: 0,
+      max: Math.max(50, rageInfo.maxRage, rageStacks),
+      reason: hasExplicitRage ? '手动设置' : (hasSavedConfig ? '沿用存档配置' : '检测到获怒来源')
+    })
+  }
+
+  // 6. Trinity Resonance (strictly Trinity / Greater Trinity — never Unholy Trinity)
+  const hasTrinity = detectTrinitySource(c)
+  const hasExplicitResonance = userOverrides.configResonanceCount !== undefined
+  const resonanceCount = hasExplicitResonance
+    ? Math.max(0, Math.min(50, Math.floor(Number(userOverrides.configResonanceCount) || 0)))
+    : (hasSavedConfig && existingConfig.configResonanceCount != null
+      ? Math.max(0, Math.min(50, Math.floor(Number(existingConfig.configResonanceCount) || 0)))
+      : (hasTrinity && !hasSavedConfig ? 50 : 0))
+  if (resonanceCount > 0 || hasTrinity || hasExplicitResonance || Number(existingConfig.configResonanceCount) > 0) {
+    inferred.configResonanceCount = resonanceCount
+    assumptions.push({
+      key: 'configResonanceCount',
+      label: `三体共鸣 (${resonanceCount})`,
+      shortLabel: '三体共鸣',
+      type: 'number',
+      value: resonanceCount > 0,
+      numericValue: resonanceCount,
+      numericOn: 50,
+      min: 0,
+      max: 50,
+      reason: hasExplicitResonance ? '手动设置' : (hasSavedConfig ? '沿用存档配置' : '主技能连接三体辅助')
+    })
+  }
+
+  // 7. Wither stacks detector (only when build actually has a Wither source)
   const hasWither = detectWitherSource(c)
   const hasExplicitWither = userOverrides.multiplierWitheredStackCount !== undefined
   const witherStacks = hasExplicitWither
-    ? Number(userOverrides.multiplierWitheredStackCount)
+    ? Math.max(0, Math.min(15, Math.floor(Number(userOverrides.multiplierWitheredStackCount) || 0)))
     : (hasSavedConfig && existingConfig.multiplierWitheredStackCount
-      ? Number(existingConfig.multiplierWitheredStackCount)
+      ? Math.max(0, Math.min(15, Math.floor(Number(existingConfig.multiplierWitheredStackCount) || 0)))
       : (hasWither && !hasSavedConfig ? 10 : 0))
   if (witherStacks > 0 || hasWither || hasExplicitWither) {
     inferred.multiplierWitheredStackCount = witherStacks
     assumptions.push({
       key: 'multiplierWitheredStackCount',
       label: `枯萎层数 (${witherStacks})`,
-      type: 'boolean',
+      shortLabel: '枯萎层数',
+      type: 'number',
       value: witherStacks > 0,
+      numericValue: witherStacks,
       numericOn: 10,
+      min: 0,
+      max: 15,
       reason: hasExplicitWither ? '手动设置' : (hasSavedConfig ? '沿用存档配置' : '检测到凋零/枯萎机制')
     })
   }

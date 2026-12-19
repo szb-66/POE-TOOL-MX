@@ -431,11 +431,31 @@ export function runDiagnostics(snapshot) {
     )
   }
 
-  // 8. Amulet Anoint check
+  // 8. Amulet Anoint check (distinguish Corrupted Amulets / Talismans requiring Tainted Oil & strip placeholder 'Item')
   const amulet = slots.find(s => s.slotName === 'Amulet')
   if (amulet?.equipped && (!amulet.anoints || amulet.anoints.length === 0)) {
-    const amuletTitle = amulet.nameZh || pobLocalizer.itemName(amulet.name || amulet.baseName)
-    add('warning', 'gear', '项链尚未涂油（Anoint）', `当前项链「${amuletTitle}」未检测到涂油天赋。`, '可在「输出」分组中查看 PoB 全量试算的最优涂油方案。')
+    const cleanedName = pobLocalizer.cleanDisplayItemName(amulet.nameZh || amulet.name, amulet.baseName, amulet.baseNameZh)
+    const amuletTitle = cleanedName || amulet.baseNameZh || pobLocalizer.itemName(amulet.baseName) || '当前项链'
+    const isTalisman = Boolean(amulet.isTalisman) || /\btalisman\b|魔符/i.test(`${amulet.baseName || ''} ${amulet.baseNameZh || ''} ${amulet.name || ''} ${amulet.raw || ''}`)
+    const isCorrupted = Boolean(amulet.corrupted) || /^\s*corrupted\s*$/im.test(amulet.raw || '')
+    if (isTalisman || isCorrupted) {
+      const kindLabel = isTalisman ? '腐化魔符' : '已腐化项链'
+      add(
+        'warning',
+        'gear',
+        `${kindLabel}尚未涂油（需污秽圣油）`,
+        `当前${kindLabel}「${amuletTitle}」未检测到涂油天赋。`,
+        '已腐化项链 / 魔符无法直接使用常规圣油涂油，需额外消耗 1 瓶「污秽圣油（Tainted Oil）」方可涂油；可在「输出」分组中查看 PoB 全量试算的最优涂油方案。'
+      )
+    } else {
+      add(
+        'warning',
+        'gear',
+        '项链尚未涂油（Anoint）',
+        `当前项链「${amuletTitle}」未检测到涂油天赋。`,
+        '可在「输出」分组中查看 PoB 全量试算的最优涂油方案。'
+      )
+    }
   }
 
   // 9. Flask quality & duplicate mods (exempt Tinctures & Mageblood permanent Magic Utility Flasks)

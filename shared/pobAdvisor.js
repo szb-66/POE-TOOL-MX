@@ -977,8 +977,9 @@ export function buildAuraCombatSummary(report) {
   const isActiveSkill = sk => Boolean(sk && sk.enabled && sk.mode !== 'off')
   const skillPriority = sk => {
     if (sk.isReservation && (!sk.isVaal || sk.mode === 'both' || sk.mode === 'normalOnly')) return 0
-    if (sk.isVaal && sk.mode === 'vaalOnly') return 1
-    return 2
+    if (sk.isOffering) return 1
+    if (sk.isVaal && sk.mode === 'vaalOnly') return 2
+    return 3
   }
   const enabledSkills = toggleableSkills
     .filter(isActiveSkill)

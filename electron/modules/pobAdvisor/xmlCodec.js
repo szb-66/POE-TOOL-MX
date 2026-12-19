@@ -7,13 +7,19 @@ import { PobAdvisorError } from './runtime.js'
 export function decodePobCode(input) {
   const raw = String(input || '').trim()
   if (!raw) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请提供有效的 PoB 构筑码或 XML')
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请提供有效的 PoB 构筑码、XML 或构筑分享链接')
   }
   if (raw.startsWith('<')) {
     if (!/<PathOfBuilding[\s>]/i.test(raw)) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, 'XML 内容不是有效的 Path of Building 构筑文件')
     }
     return raw
+  }
+  if (/^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?:pobb\.in|poe\.ninja|poedb\.tw|maxroll\.gg|pob\.codes|pastebin\.com|rentry\.co)\/)/i.test(raw)) {
+    throw new PobAdvisorError(
+      ADVISOR_ERROR_CODES.XML_INVALID,
+      '检测到构筑链接输入，请使用支持链接导入的入口（支持 pobb.in、poe.ninja 角色页/短链等白名单链接）或直接粘贴 PoB 构筑码'
+    )
   }
   const normalized = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
   try {
@@ -24,7 +30,7 @@ export function decodePobCode(input) {
     }
     return xml
   } catch (error) {
-    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, `无法解析 PoB 构筑码：${error.message}`)
+    throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, `无法解析 PoB 构筑码：请确认内容为完整的 PoB 导入码或支持的构筑链接（${error.message}）`)
   }
 }
 

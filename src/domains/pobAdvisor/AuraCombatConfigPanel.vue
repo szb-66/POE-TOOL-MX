@@ -90,15 +90,16 @@
         </div>
       </div>
 
-      <!-- 光环 / 魔力保留 / 瓦尔技能开关 -->
+      <!-- 光环 / 魔力保留 / 奉献 / 瓦尔技能开关 -->
       <div v-if="toggleableSkills.length" class="config-sub-panel">
-        <div class="sub-panel-title">光环、保留与瓦尔技能开关（关闭未常驻光环或切换“仅用瓦尔”即可避免误报爆蓝）</div>
+        <div class="sub-panel-title">光环、保留、奉献与瓦尔技能开关（关闭未常驻光环、切换奉献或“仅用瓦尔”即可实时重算）</div>
         <div class="aura-grid">
           <div v-for="sk in toggleableSkills" :key="sk.key" class="aura-item">
             <div class="aura-meta">
               <strong>{{ sk.nameZh || sk.name }}</strong>
               <span class="aura-slot">{{ sk.slotZh || '未装备' }} · {{ sk.level }}/{{ sk.quality }}</span>
               <el-tag v-if="sk.isVaal" size="small" type="warning" effect="plain">瓦尔</el-tag>
+              <el-tag v-else-if="sk.isOffering" size="small" type="success" effect="plain">奉献</el-tag>
               <el-tag v-else-if="sk.isReservation" size="small" type="info" effect="plain">保留</el-tag>
             </div>
             <div class="aura-control">
@@ -291,17 +292,48 @@
 
       <!-- 战斗条件开关 -->
       <div class="config-sub-panel">
-        <div class="sub-panel-title">战斗条件假设（点击即可切换并重算）</div>
-        <div class="assumptions-chips">
-          <el-check-tag
-            v-for="item in report.assumptions || []"
-            :key="item.key"
-            :checked="item.type === 'select' ? item.value === 'Pinnacle' : Boolean(item.value)"
-            :title="item.reason"
-            @change="() => onToggleAssumption(item)"
+        <div class="sub-panel-title with-help">
+          <span>战斗条件假设（点击即可切换或调整数值并重算）</span>
+          <el-tooltip
+            content="仅对构筑具备真实来源的机制（如盛怒、三体共鸣、护体、灵巧、顺风、偷取、狂噬等）展示并自动推导默认值；默认按终局 Boss 口径计算，与 poe.ninja 刷图面板存在正常差异。"
+            placement="top"
+            :show-after="150"
           >
-            {{ item.label }}
-          </el-check-tag>
+            <el-icon class="panel-help-icon" tabindex="0" aria-label="战斗配置口径说明"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </div>
+        <div class="assumptions-chips">
+          <template v-for="item in report.assumptions || []" :key="item.key">
+            <div v-if="item.type === 'number'" class="numeric-assumption-item">
+              <el-check-tag
+                :checked="Boolean(item.value)"
+                :title="item.reason"
+                @change="() => onToggleAssumption(item)"
+              >
+                {{ item.value ? (item.shortLabel || item.label) : item.label }}
+              </el-check-tag>
+              <el-input-number
+                v-if="item.value"
+                :model-value="Number(item.numericValue ?? item.numericOn ?? 0)"
+                size="small"
+                class="assumption-num-input"
+                :min="item.min ?? 0"
+                :max="item.max ?? 100"
+                :step="item.key === 'configResonanceCount' ? 5 : (item.key === 'multiplierRage' ? 5 : 1)"
+                controls-position="right"
+                :disabled="store.recalculating || store.analyzing"
+                @change="val => onChangeNumericAssumption(item, val)"
+              />
+            </div>
+            <el-check-tag
+              v-else
+              :checked="item.type === 'select' ? item.value === 'Pinnacle' : Boolean(item.value)"
+              :title="item.reason"
+              @change="() => onToggleAssumption(item)"
+            >
+              {{ item.label }}
+            </el-check-tag>
+          </template>
         </div>
       </div>
       </div>
@@ -311,7 +343,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { Operation } from '@element-plus/icons-vue'
+import { Operation, QuestionFilled } from '@element-plus/icons-vue'
 import {
   ANIMATE_GUARDIAN_GLOVE_VAAL_CURSES,
   ANIMATE_GUARDIAN_PRESETS,
@@ -431,14 +463,25 @@ function onToggleAssumption(item) {
     })
     return
   }
-  if (item.key === 'multiplierWitheredStackCount') {
+  if (item.type === 'number' || item.key === 'multiplierWitheredStackCount') {
     store.recalculate({
-      configOverrides: { multiplierWitheredStackCount: item.value ? 0 : (item.numericOn || 10) }
+      configOverrides: { [item.key]: item.value ? 0 : (item.numericOn || 10) }
     })
     return
   }
   store.recalculate({
     configOverrides: { [item.key]: !item.value }
+  })
+}
+
+function onChangeNumericAssumption(item, value) {
+  if (store.recalculating || store.analyzing) return
+  const num = Number(value)
+  if (!Number.isFinite(num)) return
+  const clamped = Math.max(item.min ?? 0, Math.min(item.max ?? 100, Math.floor(num)))
+  if (clamped === Number(item.numericValue)) return
+  store.recalculate({
+    configOverrides: { [item.key]: clamped }
   })
 }
 </script>
@@ -641,6 +684,23 @@ function onToggleAssumption(item) {
 }
 .sub-panel-title { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }
 .sub-panel-title.no-mb { margin-bottom: 0; }
+.sub-panel-title.with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.panel-help-icon {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: help;
+  opacity: 0.8;
+  &:hover,
+  &:focus-visible {
+    opacity: 1;
+    color: var(--brand-color);
+    outline: none;
+  }
+}
 .minion-panel {
   display: flex;
   flex-direction: column;
@@ -755,6 +815,14 @@ function onToggleAssumption(item) {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.numeric-assumption-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.assumption-num-input {
+  width: 82px;
 }
 
 @media (max-width: 1040px) {

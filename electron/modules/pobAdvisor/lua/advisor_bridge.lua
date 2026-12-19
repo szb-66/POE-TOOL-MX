@@ -840,14 +840,71 @@ local function resolveResistMax(elem, output, modDB, maxResistCap, isMainOutput)
 	return 75
 end
 
+local SINGLE_ONLY_MINION_SKILLS = {
+	["animate guardian"] = true,
+	["summon reaper"] = true,
+	["summon skitterbots"] = true,
+	["herald of agony"] = true,
+}
+
+local function isSingleOnlyMinionSkill(skillName)
+	if type(skillName) ~= "string" or skillName == "" then return false end
+	local lower = skillName:lower():gsub("^vaal%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if SINGLE_ONLY_MINION_SKILLS[lower] then return true end
+	if lower:match("^summon reaper of ") then return true end
+	return false
+end
+
+local function resolveEffectiveMinionCount(output, buildObj, player, activeMinionLimit)
+	local mainSkillObj = player and player.mainSkill or nil
+	local mainGroupObj = buildObj and buildObj.skillsTab and buildObj.skillsTab.socketGroupList and buildObj.skillsTab.socketGroupList[buildObj.mainSocketGroup or 1] or nil
+	if not mainSkillObj and mainGroupObj and type(mainGroupObj.displaySkillList) == "table" then
+		local aIdx = tonumber(mainGroupObj.mainActiveSkill) or 1
+		mainSkillObj = mainGroupObj.displaySkillList[aIdx] or mainGroupObj.displaySkillList[1]
+	end
+	local activeName = mainSkillObj and mainSkillObj.activeEffect and mainSkillObj.activeEffect.grantedEffect and mainSkillObj.activeEffect.grantedEffect.name or ""
+	if isSingleOnlyMinionSkill(activeName) then
+		return 1, activeMinionLimit
+	end
+	local limit = math.floor(num(activeMinionLimit, 0))
+	if limit <= 0 and mainSkillObj and mainSkillObj.minion and mainSkillObj.minion.minionData and mainSkillObj.minion.minionData.limit then
+		local limName = mainSkillObj.minion.minionData.limit
+		local outLim = math.floor(num(output and output[limName], 0))
+		if outLim > 0 then
+			limit = outLim
+		elseif mainSkillObj.skillModList then
+			local baseLim = num(mainSkillObj.skillModList:Sum("BASE", mainSkillObj.skillCfg, limName), 0)
+			local moreLim = num(mainSkillObj.skillModList:More(mainSkillObj.skillCfg, "ActiveMinionLimit"), 1)
+			limit = math.floor(baseLim * moreLim)
+		end
+	end
+	local gemCount = 1
+	if mainSkillObj and mainSkillObj.activeEffect and mainSkillObj.activeEffect.srcInstance then
+		local c = tonumber(mainSkillObj.activeEffect.srcInstance.count)
+		if c and c > 1 then
+			gemCount = math.floor(c)
+		end
+	end
+	local effective = 1
+	if gemCount > 1 then
+		effective = (limit > 0 and limit < gemCount) and limit or gemCount
+	elseif limit > 1 then
+		effective = limit
+	end
+	return math.max(1, effective), math.max(0, limit)
+end
+
 local function extractMetrics(output, buildObj, ctx)
 	output = output or {}
+	local player = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.player or nil
 	local fullDps = num(output.FullDPS, 0)
 	local combinedDps = num(output.CombinedDPS, 0)
 	local totalDps = num(output.TotalDPS, 0)
 	local totalDotDps = num(output.TotalDotDPS, 0)
 	local minionCombined = output.Minion and num(output.Minion.CombinedDPS, num(output.Minion.TotalDPS, 0)) or 0
-	local minionLimit = num(output.ActiveMinionLimit, 0)
+	local rawMinionLimit = num(output.ActiveMinionLimit, 0)
+	local minionCount, minionLimit = resolveEffectiveMinionCount(output, buildObj, player, rawMinionLimit)
+	local minionTotalDps = minionCombined * minionCount
 	local spectreLimit = num(output.ActiveSpectreLimit, 0)
 	local configuredSpectreCount = (buildObj and type(buildObj.spectreList) == "table") and #buildObj.spectreList or 0
 	local playerDps = combinedDps > 0 and combinedDps or (totalDps + totalDotDps)
@@ -856,16 +913,15 @@ local function extractMetrics(output, buildObj, ctx)
 	if fullDps > 0 then
 		activeDpsField = "FullDPS"
 		primaryDps = fullDps
-	elseif minionCombined > playerDps then
+	elseif minionTotalDps > playerDps then
 		activeDpsField = "MinionDPS"
-		primaryDps = minionCombined
+		primaryDps = minionTotalDps
 	end
 	local ehp = num(output.TotalEHP, 0)
 	if ehp == math.huge or ehp > 1e12 then
 		ehp = num(output.Life, 0) + num(output.EnergyShield, 0)
 	end
 
-	local player = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.player or nil
 	local isMainOutput = (buildObj and buildObj.calcsTab and output == buildObj.calcsTab.mainOutput) == true
 	local mainSkillManaCost = 0
 	local triggerRate = num(output.SkillTriggerRate_used, num(output.TriggerRateCap, 0))
@@ -1076,6 +1132,13 @@ local function extractMetrics(output, buildObj, ctx)
 	local chaosHitAvg = num(offOut and offOut.ChaosHitAverage, 0)
 	local mainCanChill = nil
 	local mainCanShock = nil
+	local canGainRage = nil
+	local maximumRage = num(output.MaximumRage, 0)
+	local canBeElusive = nil
+	local canFortify = nil
+	local hasLifeLeech = (lifeLeechRateVal > 0) or (num(output.LifeLeech, 0) > 0) or (num(output.LifeLeechInstant, 0) > 0)
+	local hasEsLeech = (esLeechRateVal > 0) or (num(output.EnergyShieldLeech, 0) > 0) or (num(output.EnergyShieldLeechInstant, 0) > 0)
+	local hasManaLeech = (manaLeechRateVal > 0) or (num(output.ManaLeech, 0) > 0) or (num(output.ManaLeechInstant, 0) > 0)
 	if isMainOutput then
 		local mainSkillObj = player and player.mainSkill or nil
 		local activeFlags = (activeDpsField == "MinionDPS" and mainSkillObj and mainSkillObj.minion and mainSkillObj.minion.mainSkill and mainSkillObj.minion.mainSkill.skillFlags)
@@ -1093,6 +1156,26 @@ local function extractMetrics(output, buildObj, ctx)
 		mainCanShock = (activeFlags ~= nil and activeFlags.shock == true)
 			or (num(offOut and offOut.ShockEffectMod, 0) > 0 and (lightningHitAvg > 0 or shockChance > 0))
 			or (shockChance > 0 and lightningHitAvg > 0)
+		if mainModDB then
+			canGainRage = (mainModDB:Flag(nil, "Condition:CanGainRage") == true)
+				or (num(mainModDB:Sum("BASE", nil, "RageRegen"), 0) > 0)
+				or (mainSkillObj and mainSkillObj.skillModList and mainSkillObj.skillModList:Flag(mainSkillObj.skillCfg, "Condition:CanGainRage") == true)
+				or false
+			if maximumRage <= 0 and canGainRage then
+				local baseMaxRage = num(mainModDB:Sum("BASE", nil, "MaximumRage"), 30)
+				local moreMaxRage = num(mainModDB:More(nil, "MaximumRage"), 1)
+				maximumRage = math.max(30, math.floor(baseMaxRage * moreMaxRage))
+			end
+			canBeElusive = (mainModDB:Flag(nil, "Condition:CanBeElusive") == true)
+				or (mainSkillObj and mainSkillObj.skillModList and mainSkillObj.skillModList:Flag(mainSkillObj.skillCfg, "Condition:CanBeElusive") == true)
+				or false
+			canFortify = (mainModDB:Flag(nil, "Fortified") == true)
+				or (mainModDB:Flag(nil, "Condition:Fortified") == true)
+				or (num(mainModDB:Sum("BASE", nil, "MinimumFortification"), 0) > 0)
+				or (num(mainModDB:Sum("BASE", nil, "MeleeHitChanceToFortify"), 0) > 0)
+				or (mainSkillObj and mainSkillObj.skillModList and num(mainSkillObj.skillModList:Sum("BASE", mainSkillObj.skillCfg, "MeleeHitChanceToFortify"), 0) > 0)
+				or false
+		end
 	end
 
 	return {
@@ -1101,6 +1184,8 @@ local function extractMetrics(output, buildObj, ctx)
 		fullDps = fullDps,
 		combinedDps = combinedDps,
 		minionDps = minionCombined,
+		minionTotalDps = minionTotalDps,
+		minionCount = minionCount,
 		activeMinionLimit = minionLimit,
 		spectreLimit = spectreLimit,
 		configuredSpectreCount = configuredSpectreCount,
@@ -1175,6 +1260,13 @@ local function extractMetrics(output, buildObj, ctx)
 		chaosHitAverage = chaosHitAvg,
 		mainCanChill = mainCanChill,
 		mainCanShock = mainCanShock,
+		canGainRage = canGainRage,
+		maximumRage = maximumRage,
+		canBeElusive = canBeElusive,
+		canFortify = canFortify,
+		hasLifeLeech = hasLifeLeech,
+		hasEsLeech = hasEsLeech,
+		hasManaLeech = hasManaLeech,
 		chaosInoculation = chaosInoculation,
 		eldritchBattery = eldritchBattery,
 		bloodMagic = bloodMagic,
@@ -1773,6 +1865,11 @@ local function serializeSlots(b)
 			rarity = item and item.rarity or "",
 			isUnique = item ~= nil and (item.rarity == "UNIQUE" or item.rarity == "RELIC"),
 			corrupted = item and item.corrupted == true or false,
+			isTalisman = item ~= nil and (
+				(item.base and item.base.subType == "Talisman")
+				or (tostring(item.baseName or ""):find("Talisman", 1, true) ~= nil)
+				or (tostring(item.raw or ""):find("Talisman Tier:", 1, true) ~= nil)
+			) or false,
 			searing = itemHasSearing(item),
 			tangled = itemHasTangled(item),
 			hasSpecialInfluence = itemHasSpecialInfluence(item),
@@ -2016,6 +2113,11 @@ local function serializeSkills(b)
 			local isVaal = (gData and gData.vaalGem == true) or (name:match("^Vaal ") ~= nil)
 			local isReservation = (not isSupport) and (isGemReservation(ge, name) or isGemReservation(ge2, name))
 			local isGuard = (not isSupport) and (gemHasSkillType(ge, "Guard") or gemHasSkillType(ge2, "Guard"))
+			local isOffering = (not isSupport) and (
+				gemHasSkillType(ge, "Offering")
+				or gemHasSkillType(ge2, "Offering")
+				or (name == "Bone Offering" or name == "Flesh Offering" or name == "Spirit Offering" or name == "Blood Offering")
+			)
 			local isItemGranted = isSourceGroup or (gData == nil and gem.grantedEffect ~= nil)
 			local isExceptional = (gData and gData.tags and gData.tags.exceptional == true) or false
 			local maxLevel = resolveGemNaturalMaxLevel(gData, ge, name)
@@ -2029,6 +2131,7 @@ local function serializeSkills(b)
 				level = num(gem.level, maxLevel),
 				maxLevel = maxLevel,
 				quality = num(gem.quality, 0),
+				count = num(gem.count, 1),
 				enabled = gem.enabled ~= false,
 				enableGlobal1 = gem.enableGlobal1 ~= false,
 				enableGlobal2 = gem.enableGlobal2 == true,
@@ -2036,10 +2139,25 @@ local function serializeSkills(b)
 				isVaal = isVaal,
 				isReservation = isReservation,
 				isGuard = isGuard,
+				isOffering = isOffering,
 				isItemGranted = isItemGranted,
 				isExceptional = isExceptional,
 				isAwakened = (gData and gData.tags and gData.tags.awakened == true) or (name:match("^Awakened ") ~= nil),
 			}
+		end
+		local activeSkills = {}
+		if type(group.displaySkillList) == "table" then
+			for aIdx, dSk in ipairs(group.displaySkillList) do
+				local ge = dSk and dSk.activeEffect and dSk.activeEffect.grantedEffect
+				local skName = (ge and ge.name) or (dSk and dSk.activeEffect and dSk.activeEffect.srcInstance and dSk.activeEffect.srcInstance.nameSpec) or ""
+				if skName ~= "" then
+					activeSkills[#activeSkills + 1] = {
+						index = aIdx,
+						name = skName,
+						isItemGranted = isSourceGroup or (dSk.activeEffect and dSk.activeEffect.srcInstance and dSk.activeEffect.srcInstance.gemData == nil) or false,
+					}
+				end
+			end
 		end
 		local mainActIdx = tonumber(group.mainActiveSkill) or 1
 		local selectedActive = group.displaySkillList and (group.displaySkillList[mainActIdx] or group.displaySkillList[1])
@@ -2049,6 +2167,7 @@ local function serializeSkills(b)
 			label = (group.label and group.label ~= "" and group.label) or selectedActiveName or activeName or ("技能组 #" .. idx),
 			activeSkillName = selectedActiveName or activeName or "",
 			mainActiveSkill = mainActIdx,
+			activeSkills = activeSkills,
 			source = group.source or "",
 			hasCwdt = hasCwdt,
 			slot = group.slot or "",
@@ -2067,9 +2186,13 @@ local function serializeConfig(b)
 	local keys = {
 		"enemyIsBoss", "useFrenzyCharges", "usePowerCharges", "useEnduranceCharges",
 		"buffOnslaught", "buffUnholyMight", "buffTailwind", "buffElusive",
+		"buffFortification", "overrideFortification",
+		"multiplierRage", "configResonanceCount", "configUnholyResonanceCount",
+		"feedingFrenzyFeedingFrenzyActive",
 		"conditionEnemyShocked", "conditionEnemyChilled", "conditionEnemyIgnited",
 		"conditionEnemyIntimidated", "conditionEnemyUnnerved", "conditionEnemyCoveredInAsh",
-		"multiplierWitheredStackCount", "conditionEnemyCursed", "conditionLeeching",
+		"multiplierWitheredStackCount", "conditionEnemyCursed",
+		"conditionLeeching", "conditionLeechingLife", "conditionLeechingEnergyShield", "conditionLeechingMana",
 		"conditionFullLife", "conditionLowLife", "conditionOnConsecratedGround",
 		"customMods"
 	}
@@ -4121,6 +4244,82 @@ local function isProbeAllowedForSlot(probe, slotName, itemType)
 	return true
 end
 
+local CORE_MECHANIC_UNIQUES = {
+	["nimis"] = "投射物随机方向发射并返回，构筑核心机制戒指",
+	["kalandra's touch"] = "镜像复制另一枚戒指的全部词缀",
+	["ashes of the stars"] = "提供全技能宝石等级与品质的核心机制项链",
+	["aegis aurora"] = "格挡时按护甲回复能量护盾的核心防御盾牌",
+	["heatshiver"] = "冰缓/冻结额外附加高额火焰伤害的核心头盔",
+	["fury valve"] = "额外投射物转化为分裂机制的核心项链",
+	["kikazaru"] = "大幅降低自身所受诅咒效果的核心机制戒指",
+	["soul mantle"] = "提供额外图腾、自带法术图腾与自诅咒的核心胸甲",
+	["darkness enthroned"] = "双深渊珠宝槽并大幅增幅珠宝效果的核心腰带",
+	["defiance of destiny"] = "受击前优先回复缺失生命的核心防猝死项链",
+	["nebulis"] = "按最大冰/电抗性提供巨额元素增伤的核心武器",
+	["kaom's heart"] = "以无孔换取巨额基础最大生命的核心胸甲",
+	["the annihilating light"] = "牺牲抗性换取元素技能三倍伤害的核心长杖",
+	["coward's legacy"] = "满血亦视作低血（配合苦痛灵曲）的核心腰带",
+	["widowhail"] = "巨幅增幅箭袋全部词缀效果的核心弓",
+	["ungil's harmony"] = "提供高额全局暴击率并锁非暴伤的核心项链",
+	["ancient skull"] = "召唤物暴击触发低语大幅增伤与攻速的核心头盔",
+	["svalinn"] = "幸运格挡与格挡触发插槽法术的核心盾牌",
+	["rathpith globe"] = "按最大生命提供高额法术伤害与暴击的核心盾牌",
+	["void battery"] = "+1 最大暴击球并按暴击球提供巨额法伤的核心法杖",
+	["ralakesh's impatience"] = "常驻视作满暴击/狂怒/耐力球的核心鞋子",
+	["badge of the brotherhood"] = "最大狂怒球等于最大暴击球的核心机制项链",
+	["malachai's loop"] = "+2 最大暴击球上限的核心盾牌",
+	["replica alberon's warpath"] = "力量堆叠转化为巨额混沌点伤的核心鞋子",
+	["the iron fortress"] = "力量提供格挡与额外近战伤害的核心胸甲",
+	["crown of eyes"] = "法术增伤按 150% 作用于攻击伤害的核心头盔",
+	["the ivory tower"] = "保留生命转护盾且混沌伤优先扣魔力的核心胸甲",
+	["shavronne's wrappings"] = "混沌伤害无法穿透能量护盾的低血核心胸甲",
+	["ephemeral edge"] = "按最大能量护盾提供巨额闪电点伤的核心武器",
+	["mageblood"] = "左侧魔法功能药剂常驻生效的核心腰带",
+	["headhunter"] = "击杀稀有怪窃取词缀的核心刷图腰带",
+	["chains of command"] = "击杀召唤幻化守卫武器的核心召唤胸甲",
+	["arakaali's fang"] = "击杀召唤蜘蛛的核心召唤武器",
+	["death's oath"] = "常驻死亡光环混沌持续伤害的核心胸甲",
+	["doryani's prototype"] = "附近敌人电抗等于自身电抗且护甲承接电击的核心胸甲",
+	["mahuxotl's machination"] = "内置神圣血肉等多基石联动的核心盾牌",
+	["the fourth vow"] = "护甲同时减免混沌击中伤害的核心胸甲",
+	["cloak of flame"] = "高额物理伤害转为火焰承伤的核心胸甲",
+	["lightning coil"] = "高额物理伤害转为闪电承伤的核心胸甲",
+	["dialla's malefaction"] = "按插槽颜色提供宝石等级与品质的核心胸甲",
+	["crystallised omniscience"] = "三属性转化为全知并换取元素穿透与抗性的核心项链",
+	["original sin"] = "全元素伤转为混沌伤且附近敌人混抗归零的核心戒指",
+	["the squire"] = "副手 3 孔辅助主手单手武器技能的核心盾牌",
+	["dawnbreaker"] = "高比例物理与冰电承伤转为火焰的核心盾牌",
+	["sandstorm visage"] = "法术基础暴击率等于主手武器暴击率的核心头盔",
+	["indigon"] = "按近期耗蓝大幅增幅法术伤害的核心头盔",
+	["perseverance"] = "按护甲与闪避较低值提供攻击增伤并常驻猛攻的核心腰带",
+	["replica dragonfang's flight"] = "+3 指定技能宝石等级与保留效能的核心项链",
+	["skin of the lords"] = "提供+2 宝石等级、全局防御与随机基石的核心胸甲",
+	["skin of the loyal"] = "提供全局宝石等级与 100% 全局防御的核心胸甲",
+	["betrayal's sting"] = "额外施加双倍中毒层数的核心机制戒指",
+	["leper's alms"] = "反射异常状态并放大流血/中毒持续的核心盾牌",
+}
+
+local function lookupCoreMechanicUnique(currentItem)
+	if not currentItem then return nil end
+	local candidates = {}
+	if type(currentItem.title) == "string" and currentItem.title ~= "" then
+		candidates[#candidates + 1] = currentItem.title
+	end
+	if type(currentItem.name) == "string" and currentItem.name ~= "" then
+		candidates[#candidates + 1] = currentItem.name
+		local beforeComma = currentItem.name:match("^([^,]+),")
+		if beforeComma then candidates[#candidates + 1] = beforeComma end
+	end
+	for _, rawName in ipairs(candidates) do
+		local norm = StripEscapes(rawName):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		norm = norm:gsub("^foulborn%s+", "")
+		if CORE_MECHANIC_UNIQUES[norm] then
+			return CORE_MECHANIC_UNIQUES[norm]
+		end
+	end
+	return nil
+end
+
 local UNIQUE_MECHANIC_PATTERNS = {
 	"triggers? ",
 	"grants level %d+",
@@ -4135,6 +4334,31 @@ local UNIQUE_MECHANIC_PATTERNS = {
 	"maximum .*charges",
 	"minimum .*charges",
 	"gain .*charge",
+	"count as having maximum number of",
+	"your maximum .* charges is equal to",
+	"reflects your other ring",
+	"projectiles return",
+	"projectiles split",
+	"additional projectiles.*split",
+	"quality of all skill gems",
+	"level of all skill gems",
+	"recover .* on block",
+	"chance to block .* is lucky",
+	"effect of bonuses gained from your equipped quiver",
+	"increased effect of .*quiver",
+	"abyssal sockets?",
+	"effect of socketed abyss jewels",
+	"triple damage",
+	"before being hit",
+	"reduced effect of curses on you",
+	"as extra .* damage",
+	"damage cannot bypass energy shield",
+	"armour also applies to ",
+	"leftmost %d+ magic utility flasks",
+	"modifiers to spell damage also apply to attack damage",
+	"your critical strikes do not deal extra damage",
+	"sacrifice .* of your life",
+	"has no sockets",
 	"explode",
 	"nearby enemies",
 	"nearby allies",
@@ -4178,6 +4402,10 @@ local UNIQUE_MECHANIC_PATTERNS = {
 local function classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 	if not currentItem or not (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC") then
 		return false, ""
+	end
+	local coreReason = lookupCoreMechanicUnique(currentItem)
+	if coreReason then
+		return true, "核心机制暗金：" .. coreReason
 	end
 	if baseMetrics and emptyMetrics then
 		if baseMetrics.chaosInoculation ~= emptyMetrics.chaosInoculation

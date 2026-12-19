@@ -35,18 +35,23 @@
 
       <div class="hero-actions">
         <el-select
-          :model-value="summary.mainSocketGroup"
+          :model-value="selectedMainSkillKey"
           size="small"
           class="skill-select"
           :disabled="store.recalculating"
           @change="onChangeMainSkill"
         >
           <el-option
-            v-for="group in activeSkillGroups"
-            :key="group.index"
-            :label="`主技能：${group.labelZh || group.label}${group.slotZh ? ` (${group.slotZh})` : ''}`"
-            :value="group.index"
-          />
+            v-for="opt in mainSkillOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          >
+            <div class="skill-opt-row">
+              <span class="skill-opt-name">{{ opt.shortLabel }}</span>
+              <span v-if="opt.meta" class="skill-opt-meta">{{ opt.meta }}</span>
+            </div>
+          </el-option>
         </el-select>
         <el-button size="small" type="primary" plain @click="store.aiDrawerOpen = true">
           <el-icon><MagicStick /></el-icon>
@@ -73,11 +78,26 @@
       <div class="kpi-card">
         <div class="kpi-head">
           <span>有效输出（{{ metrics.activeDpsFieldZh || metrics.activeDpsField }}）</span>
+          <el-tooltip :content="dpsScopeTooltip" placement="top" :show-after="150" effect="dark">
+            <el-icon class="kpi-help-icon" tabindex="0" aria-label="计算口径说明"><QuestionFilled /></el-icon>
+          </el-tooltip>
         </div>
         <strong class="kpi-val brand">{{ formatCompact(metrics.primaryDps) }}</strong>
         <span class="kpi-foot">
-          <template v-if="metrics.activeDpsField === 'MinionDPS' && metrics.activeMinionLimit > 0">
-            单只召唤物 DPS · 上限 {{ Math.round(metrics.activeMinionLimit) }} 只
+          <template v-if="metrics.activeDpsField === 'MinionDPS'">
+            <el-tooltip
+              v-if="minionDisplayCount > 1"
+              :content="`单只召唤物 DPS：${Math.round(singleMinionDps).toLocaleString()} × ${minionDisplayCount} 只 = 总 DPS ${Math.round(metrics.primaryDps || 0).toLocaleString()}`"
+              placement="bottom"
+              :show-after="150"
+            >
+              <span class="minion-dps-breakdown">
+                单只 {{ formatCompact(singleMinionDps) }} × {{ minionDisplayCount }} 只
+              </span>
+            </el-tooltip>
+            <template v-else>
+              召唤物 DPS（单只）
+            </template>
           </template>
           <template v-else-if="metrics.totalDotDps > metrics.totalDps && metrics.totalDotDps > 0">
             持续伤害为主 · 命中 {{ (metrics.hitChance || 0).toFixed(1) }}%
@@ -136,7 +156,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { InfoFilled, MagicStick } from '@element-plus/icons-vue'
+import { InfoFilled, MagicStick, QuestionFilled } from '@element-plus/icons-vue'
 import { buildTopPriorityActions } from '../../../shared/pobAdvisor.js'
 import { usePobAdvisorStore } from './advisorStore.js'
 
@@ -159,8 +179,63 @@ const effectiveWarningCount = computed(() => {
 })
 
 const activeSkillGroups = computed(() =>
-  (report.value?.snapshot?.skills || []).filter(g => g.enabled && g.gems?.length)
+  (report.value?.snapshot?.skills || []).filter(g => g.enabled && ((g.activeSkills && g.activeSkills.length) || (g.gems && g.gems.length)))
 )
+
+const mainSkillOptions = computed(() => {
+  const options = []
+  for (const group of activeSkillGroups.value) {
+    const subs = Array.isArray(group.activeSkills) && group.activeSkills.length > 0
+      ? group.activeSkills
+      : [{ index: group.mainActiveSkill || 1, name: group.activeSkillName || group.label, nameZh: group.activeSkillNameZh || group.labelZh }]
+    const isMulti = subs.length > 1
+    for (const sub of subs) {
+      const subName = sub.nameZh || sub.name || group.labelZh || group.label
+      const slotPart = group.slotZh ? ` (${group.slotZh})` : ''
+      const metaParts = []
+      if (group.slotZh) metaParts.push(group.slotZh)
+      if (isMulti) metaParts.push(`子技能 #${sub.index}`)
+      else if (sub.isItemGranted) metaParts.push('装备自带')
+      options.push({
+        value: `${group.index}:${sub.index || 1}`,
+        groupIndex: group.index,
+        mainActiveSkill: sub.index || 1,
+        label: `主技能：${subName}${slotPart}`,
+        shortLabel: subName,
+        meta: metaParts.join(' · ')
+      })
+    }
+  }
+  return options
+})
+
+const selectedMainSkillKey = computed(() => {
+  const gIdx = summary.value.mainSocketGroup || 1
+  const aIdx = summary.value.mainActiveSkill || 1
+  const key = `${gIdx}:${aIdx}`
+  if (mainSkillOptions.value.some(opt => opt.value === key)) return key
+  const sameGroup = mainSkillOptions.value.find(opt => opt.groupIndex === gIdx)
+  return sameGroup ? sameGroup.value : key
+})
+
+const minionDisplayCount = computed(() => {
+  const count = Number(metrics.value.minionCount || metrics.value.activeMinionLimit || 1)
+  return Number.isFinite(count) && count > 1 ? Math.round(count) : 1
+})
+
+const singleMinionDps = computed(() => {
+  const explicitSingle = Number(metrics.value.minionDps)
+  if (Number.isFinite(explicitSingle) && explicitSingle > 0) return explicitSingle
+  const total = Number(metrics.value.primaryDps) || 0
+  return minionDisplayCount.value > 0 ? total / minionDisplayCount.value : total
+})
+
+const dpsScopeTooltip = computed(() => {
+  const enemyAssump = (report.value?.assumptions || []).find(a => a?.key === 'enemyIsBoss')
+  const isPinnacle = enemyAssump ? enemyAssump.value === 'Pinnacle' : (report.value?.preferences?.scenario !== 'mapping')
+  const targetLabel = isPinnacle ? '终局首领（Pinnacle Boss）' : '常规刷图'
+  return `当前按「${targetLabel}」抗性与减伤口径结合已启用战斗条件计算（可在下方战斗配置面板中切换）。poe.ninja 面板常默认刷图目标、满球或全技能 FullDPS，数值存在差异属正常现象。`
+})
 
 const ringCircumference = Number((2 * Math.PI * 24).toFixed(1))
 const ringOffset = computed(() => {
@@ -287,8 +362,12 @@ function formatCompact(value) {
   return Math.round(n).toLocaleString()
 }
 
-function onChangeMainSkill(groupIndex) {
-  store.recalculate({ mainSocketGroup: groupIndex })
+function onChangeMainSkill(selectionKey) {
+  const [gStr, aStr] = String(selectionKey || '').split(':')
+  const groupIndex = Number(gStr)
+  const mainActiveSkill = Number(aStr) || 1
+  if (!Number.isFinite(groupIndex) || groupIndex < 1) return
+  store.recalculate({ mainSocketGroup: groupIndex, mainActiveSkill })
 }
 </script>
 
@@ -429,7 +508,22 @@ function onChangeMainSkill(groupIndex) {
   flex-shrink: 0;
 }
 .skill-select {
-  width: 205px;
+  width: 224px;
+}
+.skill-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.skill-opt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skill-opt-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 /* 特殊防御机制条 */
@@ -500,8 +594,28 @@ function onChangeMainSkill(groupIndex) {
   padding: 10px 12px;
 }
 .kpi-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   color: var(--text-secondary);
+}
+.kpi-help-icon {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: help;
+  opacity: 0.8;
+  transition: opacity 0.15s ease, color 0.15s ease;
+  &:hover,
+  &:focus-visible {
+    opacity: 1;
+    color: var(--brand-color);
+    outline: none;
+  }
+}
+.minion-dps-breakdown {
+  border-bottom: 1px dashed color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  cursor: help;
 }
 .kpi-val {
   font-family: var(--font-numeric, monospace);

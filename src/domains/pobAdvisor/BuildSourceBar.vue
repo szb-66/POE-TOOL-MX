@@ -78,7 +78,7 @@
       <div class="primary-flow">
         <template v-if="sourceMode === 'self'">
           <div v-if="!authenticated" class="login-guide">
-            <span>尚未登录{{ currentServer.label }}官网账号，登录后即可直接选择角色一键诊断（也可以改用下方本地 PoB 存档或粘贴 PoB 码）。</span>
+            <span>尚未登录{{ currentServer.label }}官网账号，登录后即可直接选择角色一键诊断（也可以改用下方本地 PoB 存档、粘贴 PoB 码或构筑链接）。</span>
             <el-button size="small" type="primary" plain @click="$router.push(settingsRoute('general'))">前往登录</el-button>
           </div>
           <div v-else class="pick-row">
@@ -157,7 +157,7 @@
               v-model="pobCode"
               type="textarea"
               :rows="2"
-              placeholder="粘贴 PoB / PoeCharm 构筑导入码，或完整 XML"
+              placeholder="粘贴 PoB 构筑码、pobb.in 链接或 poe.ninja 角色页链接（也支持完整 XML）"
             />
             <el-button type="primary" :loading="store.analyzing" :disabled="!canAnalyze" @click="runAnalyze">
               {{ store.analyzing ? '后台诊断中…' : (store.recalculating ? '后台重算中…' : '一键智能诊断与推荐') }}
@@ -174,7 +174,7 @@
             本地 PoB 存档 ({{ store.status.localBuilds.length }})
           </el-button>
           <el-button link size="small" :type="sourceMode === 'other' ? 'primary' : ''" @click="switchSource('other')">他人角色</el-button>
-          <el-button link size="small" :type="sourceMode === 'code' ? 'primary' : ''" @click="switchSource('code')">粘贴 PoB 码</el-button>
+          <el-button link size="small" :type="sourceMode === 'code' ? 'primary' : ''" @click="switchSource('code')">PoB 码 / 链接</el-button>
         </div>
 
         <el-button link size="small" @click="showAdvanced = !showAdvanced">
@@ -247,7 +247,7 @@
               v-model="referenceCode"
               size="small"
               class="ref-input"
-              placeholder="粘贴大佬作业 PoB 导入码"
+              placeholder="粘贴参考 PoB 码、pobb.in 或 poe.ninja 链接"
               clearable
             />
             <el-select v-else v-model="referenceLocalBuildPath" size="small" filterable placeholder="选择参考存档" class="merge-select">
@@ -315,7 +315,7 @@ const CLASS_ZH_MAP = {
   Duelist: '决斗者', Slayer: '处刑者', Gladiator: '卫士', Champion: '冠军',
   Marauder: '野蛮人', Juggernaut: '勇士', Berserker: '暴徒', Chieftain: '酋长',
   Templar: '圣堂武僧', Inquisitor: '判官', Hierophant: '圣宗', Guardian: '守护者',
-  Scion: '贵族', Ascendant: '升华使徒'
+  Scion: '贵族', Ascendant: '升华使徒', Reliquarian: '守藏者', Luminary: '光明使者'
 }
 function classZh(name) {
   return CLASS_ZH_MAP[name] || name || ''
