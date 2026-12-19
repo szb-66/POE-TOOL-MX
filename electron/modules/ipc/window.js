@@ -118,14 +118,6 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return window.pickScreenRegion(options)
   })
 
-  ipcMain.handle('preview-inventory-grid', (_event, options) => {
-    return window.previewInventoryGrid?.(options) || { success: false, error: '背包网格预览不可用' }
-  })
-
-  ipcMain.handle('close-inventory-grid-preview', () => {
-    return window.closeInventoryGridPreview?.() || { success: true }
-  })
-
   ipcMain.handle('window-preview-calibration', (_event, options) => {
     return window.previewCalibrationOverlay?.(options) || { success: false, error: '校准预览叠层不可用' }
   })

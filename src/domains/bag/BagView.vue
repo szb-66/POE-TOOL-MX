@@ -281,7 +281,6 @@
                     show-auto-locate
                     @pick="calibrateStashPickupGrid(entry.key)"
                     @commit-auto-locate="payload => handleAutoLocateStashPickupGrid(entry.key, payload)"
-                    @preview="previewStashPickupGrid(entry.key)"
                   />
                 </div>
               </el-form>
@@ -669,20 +668,6 @@ function handleAutoLocateStashPickupGrid(key, payload) {
     capturedAt: new Date().toISOString()
   })
   ElMessage.success(`已保存${key === 'folder' ? '文件夹内' : '普通'}仓库网格校准`)
-}
-
-async function previewStashPickupGrid(key) {
-  const calibration = interfaceStore.stashGridCalibration?.[key]
-  if (!calibration) return
-  const result = await electronApi.window.previewCalibration?.({
-    mode: 'grid',
-    region: calibration,
-    cols: 12,
-    rows: 12,
-    title: key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览',
-    durationMs: 2800
-  })
-  if (!result?.success) ElMessage.warning(result?.error?.message || result?.error || '无法预览仓库网格')
 }
 
 async function previewJunfeng() {

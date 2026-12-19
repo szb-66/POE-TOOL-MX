@@ -21,12 +21,10 @@
                 <InventoryGridConfigurationField
                   :inventory="settingsStore.inventory"
                   :loading="bagGridPicking"
-                  :previewing="bagGridPreviewing"
                   :auto-locating="bagGridAutoLocating"
                   show-guide
                   show-auto-locate
                   @pick="handlePickBagGrid"
-                  @preview="handlePreviewBagGrid"
                   @commit-auto-locate="handleAutoLocateBagGrid"
                 />
               </el-form-item>
@@ -195,7 +193,7 @@
 </template>
 
 <script setup>
-import { onUnmounted, ref } from 'vue'
+import { ref } from 'vue'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import CoordinateConfigurationField from '@/components/configuration/CoordinateConfigurationField.vue'
@@ -210,7 +208,6 @@ import { updateBagRuntimeConfig } from '@/utils/bagService'
 const settingsStore = useSettingsStore()
 const coordinatePickingTarget = ref('')
 const bagGridPicking = ref(false)
-const bagGridPreviewing = ref(false)
 const bagGridAutoLocating = ref(false)
 
 const TIMING_FIELD_LABELS = {
@@ -308,7 +305,6 @@ async function handlePickBagGrid() {
   if (bagGridPicking.value) return
   bagGridPicking.value = true
   try {
-    void electronApi.window.closeInventoryGridPreview?.()
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
       minimumSize: { width: 240, height: 100 },
@@ -363,29 +359,6 @@ async function handleAutoLocateBagGrid(grid) {
     bagGridAutoLocating.value = false
   }
 }
-
-async function handlePreviewBagGrid() {
-  if (bagGridPreviewing.value) return
-  bagGridPreviewing.value = true
-  try {
-    const result = await electronApi.window.previewInventoryGrid({
-      inventory: settingsStore.inventory,
-      durationMs: 2800
-    })
-    if (!result?.success) {
-      const errorMessage = typeof result?.error === 'string' ? result.error : result?.error?.message
-      ElMessage.warning(errorMessage || '无法预览背包网格，请先完成框选')
-    }
-  } catch (error) {
-    ElMessage.error(error?.message || '预览背包网格失败')
-  } finally {
-    bagGridPreviewing.value = false
-  }
-}
-
-onUnmounted(() => {
-  void electronApi.window.closeInventoryGridPreview?.()
-})
 
 async function handleOperationDelayChange(value) {
   const result = await settingsStore.updateOperationDelay(value)

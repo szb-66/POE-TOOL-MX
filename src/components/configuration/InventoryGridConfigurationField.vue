@@ -42,15 +42,6 @@
           >
             画面网格预览
           </el-button>
-          <el-button
-            v-if="configured"
-            plain
-            :loading="previewing"
-            :disabled="disabled || loading || autoLocating || capturingPreview"
-            @click="$emit('preview')"
-          >
-            游戏内闪框预览
-          </el-button>
         </div>
       </div>
 
@@ -165,14 +156,13 @@ import inventoryGridExample from '@/assets/images/title-calibration/inventory-gr
 const props = defineProps({
   inventory: { type: Object, default: () => ({}) },
   loading: { type: Boolean, default: false },
-  previewing: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   showGuide: { type: Boolean, default: false },
   showAutoLocate: { type: Boolean, default: false },
   autoLocating: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['pick', 'preview', 'auto-locate', 'commit-auto-locate'])
+const emit = defineEmits(['pick', 'auto-locate', 'commit-auto-locate'])
 
 const dialogOpen = ref(false)
 const capturingPreview = ref(false)

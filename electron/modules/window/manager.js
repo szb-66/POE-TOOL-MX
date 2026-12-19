@@ -172,7 +172,6 @@ export const {
 } = debugOverlay
 
 export const {
-  previewInventoryGrid,
   previewCalibrationOverlay,
   closeInventoryGridPreview,
   getInventoryGridPreviewWindow

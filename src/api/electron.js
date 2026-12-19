@@ -682,8 +682,6 @@ const mockApi = {
     onDevToolsVisibilityChanged: () => () => { },
     pickScreenCoordinate: () => Promise.resolve({ canceled: true }),
     pickScreenRegion: () => Promise.resolve({ canceled: true }),
-    previewInventoryGrid: () => Promise.resolve({ success: false, error: '当前环境不支持网格预览' }),
-    closeInventoryGridPreview: () => Promise.resolve({ success: true }),
     previewCalibration: () => Promise.resolve({ success: false, error: '当前环境不支持校准预览' }),
     closeCalibrationPreview: () => Promise.resolve({ success: true }),
     captureRegionPreview: () => Promise.resolve({ success: false, error: '当前环境不支持画面网格预览' }),
@@ -1151,9 +1149,7 @@ export const electronApi = isElectron ? {
     getDevToolsVisible: () => window.electronAPI.getDevToolsVisible?.(),
     onDevToolsVisibilityChanged: (callback) => window.electronAPI.onDevToolsVisibilityChanged?.(callback) || (() => {}),
     pickScreenCoordinate: () => window.electronAPI.pickScreenCoordinate?.(),
-    pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(options),
-    previewInventoryGrid: (options) => window.electronAPI.previewInventoryGrid?.(options),
-    closeInventoryGridPreview: () => window.electronAPI.closeInventoryGridPreview?.(),
+    pickScreenRegion: (options) => window.electronAPI.pickScreenRegion?.(craftingIpcPayload(options)),
     previewCalibration: (options) => window.electronAPI.previewCalibration?.(craftingIpcPayload(options)),
     closeCalibrationPreview: () => window.electronAPI.closeCalibrationPreview?.(),
     captureRegionPreview: (options) => typeof window.electronAPI.captureRegionPreview === 'function'
@@ -1206,7 +1202,7 @@ export const electronApi = isElectron ? {
   },
 
   bag: {
-    startDetection: (config) => window.electronAPI.startBagDetection?.(config),
+    startDetection: (config) => window.electronAPI.startBagDetection?.(craftingIpcPayload(config)),
     stopDetection: () => window.electronAPI.stopBagDetection?.(),
     startStash: () => window.electronAPI.startBagStash?.(),
     stopStash: () => window.electronAPI.stopBagStash?.(),

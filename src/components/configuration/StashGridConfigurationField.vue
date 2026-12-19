@@ -36,15 +36,6 @@
           >
             画面网格预览
           </el-button>
-          <el-button
-            v-if="configured && canAutoLocate"
-            plain
-            :loading="previewing"
-            :disabled="disabled || loading || autoLocating || capturingPreview"
-            @click="$emit('preview')"
-          >
-            游戏内闪框预览
-          </el-button>
         </div>
       </div>
 
@@ -164,11 +155,10 @@ const props = defineProps({
   kind: { type: String, default: 'root' },
   showGuide: { type: Boolean, default: false },
   showAutoLocate: { type: Boolean, default: false },
-  autoLocating: { type: Boolean, default: false },
-  previewing: { type: Boolean, default: false }
+  autoLocating: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['pick', 'auto-locate', 'preview', 'commit-auto-locate'])
+const emit = defineEmits(['pick', 'auto-locate', 'commit-auto-locate'])
 
 const dialogOpen = ref(false)
 const capturingPreview = ref(false)

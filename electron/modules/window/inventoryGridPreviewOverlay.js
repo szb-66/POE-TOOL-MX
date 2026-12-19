@@ -308,24 +308,7 @@ export function createInventoryGridPreviewController({
     return openPreviewWindow({ windowBounds, context, durationMs, region })
   }
 
-  function previewInventoryGrid(options = {}) {
-    const inventory = options?.inventory || options
-    const region = resolveInventoryPreviewRegion(inventory)
-    if (!region) {
-      return { success: false, error: '尚未配置有效的背包网格，无法预览' }
-    }
-    return previewCalibrationOverlay({
-      mode: 'grid',
-      region,
-      cols: INVENTORY_LAYOUT.nativeColumns,
-      rows: INVENTORY_LAYOUT.rows,
-      title: options?.title || '',
-      durationMs: options?.durationMs
-    })
-  }
-
   return {
-    previewInventoryGrid,
     previewCalibrationOverlay,
     closeInventoryGridPreview,
     getInventoryGridPreviewWindow: () => previewWindow

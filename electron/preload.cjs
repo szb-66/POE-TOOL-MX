@@ -266,8 +266,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   pickScreenCoordinate: () => ipcRenderer.invoke('pick-screen-coordinate'),
   pickScreenRegion: (options) => ipcRenderer.invoke('screen-picker-region', options),
-  previewInventoryGrid: (options) => ipcRenderer.invoke('preview-inventory-grid', options),
-  closeInventoryGridPreview: () => ipcRenderer.invoke('close-inventory-grid-preview'),
   previewCalibration: (options) => ipcRenderer.invoke('window-preview-calibration', options),
   closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),
   captureRegionPreview: (options) => ipcRenderer.invoke('window-capture-region-preview', options),

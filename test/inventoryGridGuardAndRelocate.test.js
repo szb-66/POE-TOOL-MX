@@ -265,7 +265,7 @@ test('configurationFailures、sanitizeOverlayGuideRequest 与 ConfigurationGuide
   assert.match(dialogSource, /重新定位背包网格/)
 })
 
-test('背包网格预览叠层严禁 forward:true、正确执行物理到 DIP 换算并自动定时与 Esc 清理', async () => {
+test('校准预览叠层严禁 forward:true、正确执行物理到 DIP 换算并自动定时与 Esc 清理', async () => {
   const createdWindows = []
   const mainListeners = new Map()
   const fakeMainWindow = {
@@ -331,17 +331,16 @@ test('背包网格预览叠层严禁 forward:true、正确执行物理到 DIP �
     platform: 'win32'
   })
 
-  // 未配置时返回明确错误
-  const bad = controller.previewInventoryGrid({ inventory: { startPos: { x: 0, y: 0 }, slotSize: { w: 0, h: 0 } } })
+  // 未配置有效区域时返回明确错误
+  const bad = controller.previewCalibrationOverlay({ mode: 'grid', region: { left: 0, top: 0, right: 0, bottom: 0 } })
   assert.equal(bad.success, false)
 
   // 正常预览
-  const res = controller.previewInventoryGrid({
-    inventory: {
-      startPos: { x: 1725, y: 815 },
-      slotSize: { w: 70, h: 70 },
-      region: { left: 1690, top: 780, right: 2530, bottom: 1130 }
-    },
+  const res = controller.previewCalibrationOverlay({
+    mode: 'grid',
+    region: { left: 1690, top: 780, right: 2530, bottom: 1130 },
+    cols: 12,
+    rows: 5,
     durationMs: 1200
   })
   assert.equal(res.success, true)
@@ -365,8 +364,11 @@ test('背包网格预览叠层严禁 forward:true、正确执行物理到 DIP �
   assert.equal(mainListeners.has('before-input-event'), false)
 
   // 自动关闭定时器校验（1000ms 下限）
-  const res2 = controller.previewInventoryGrid({
-    inventory: { startPos: { x: 1725, y: 815 }, slotSize: { w: 70, h: 70 } },
+  const res2 = controller.previewCalibrationOverlay({
+    mode: 'grid',
+    region: { left: 1690, top: 780, right: 2530, bottom: 1130 },
+    cols: 12,
+    rows: 5,
     durationMs: 1000
   })
   assert.equal(res2.success, true)
@@ -376,11 +378,17 @@ test('背包网格预览叠层严禁 forward:true、正确执行物理到 DIP �
   assert.equal(controller.getInventoryGridPreviewWindow(), null)
 })
 
-test('国服与国际服 IPC 策略均放行 preview-inventory-grid 与 close-inventory-grid-preview 通道', () => {
+test('国服与国际服 IPC 策略均放行画面网格预览与校准预览叠层通道，且废弃闪框预览通道已清理', () => {
   const cn = serverContext('cn')
   const intl = serverContext('international')
-  assert.equal(serverChannelFailure(cn, 'preview-inventory-grid', false, [{}]), null)
-  assert.equal(serverChannelFailure(intl, 'preview-inventory-grid', false, [{}]), null)
-  assert.equal(serverChannelFailure(cn, 'close-inventory-grid-preview', false, []), null)
-  assert.equal(serverChannelFailure(intl, 'close-inventory-grid-preview', false, []), null)
+  assert.equal(serverChannelFailure(cn, 'window-capture-region-preview', false, [{}]), null)
+  assert.equal(serverChannelFailure(intl, 'window-capture-region-preview', false, [{}]), null)
+  assert.equal(serverChannelFailure(cn, 'window-preview-calibration', false, [{}]), null)
+  assert.equal(serverChannelFailure(intl, 'window-preview-calibration', false, [{}]), null)
+  assert.equal(serverChannelFailure(cn, 'window-close-calibration-preview', false, []), null)
+  assert.equal(serverChannelFailure(intl, 'window-close-calibration-preview', false, []), null)
+  const preloadSrc = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8')
+  const windowIpcSrc = readFileSync(new URL('../electron/modules/ipc/window.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(preloadSrc, /preview-inventory-grid|close-inventory-grid-preview/)
+  assert.doesNotMatch(windowIpcSrc, /preview-inventory-grid|close-inventory-grid-preview/)
 })

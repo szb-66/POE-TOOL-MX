@@ -129,10 +129,13 @@ test('校准示例图保留 WebP，内置背景已移除', () => {
   assert.match(invGridSrc, /resolveInventoryPreviewRegion/)
   assert.match(invGridSrc, /captureRegionPreview/)
   assert.match(invGridSrc, /画面网格预览/)
+  assert.doesNotMatch(invGridSrc, /游戏内闪框预览/)
   assert.match(stashGridSrc, /stash-grid-root-example\.webp/)
   assert.match(stashGridSrc, /stash-grid-folder-example\.webp/)
   assert.match(stashGridSrc, /君锋镇异界冒险的地图物品收获面板/)
   assert.match(stashGridSrc, /captureRegionPreview/)
+  assert.match(stashGridSrc, /画面网格预览/)
+  assert.doesNotMatch(stashGridSrc, /游戏内闪框预览/)
   assert.doesNotMatch(thirdPartyNotices, /AffinitySetUp\.jpg|AsyncTrade_ListItem\.png|界面校准参考示例图/)
 })
 

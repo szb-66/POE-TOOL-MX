@@ -28,12 +28,10 @@
       v-else-if="issue.editorId === 'inventory.grid'"
       :inventory="settings.inventory"
       :loading="picking === issue.editorId"
-      :previewing="previewingInventoryGrid"
       :auto-locating="autoLocating === 'inventory.grid'"
       show-guide
       show-auto-locate
       @pick="pickInventoryGrid"
-      @preview="previewInventoryGrid"
       @auto-locate="autoLocateInventoryGrid"
     />
 
@@ -58,12 +56,10 @@
         :calibration="interfaceStore.stashGridCalibration[entry.key]"
         :loading="picking === `stash-grid.${entry.key}`"
         :auto-locating="autoLocating === `stash-grid.${entry.key}`"
-        :previewing="previewingStashGrid === entry.key"
         show-guide
         show-auto-locate
         @pick="pickStashGrid(entry.key)"
         @auto-locate="autoLocateStashGrid(entry.key)"
-        @preview="previewStashGrid(entry.key)"
       />
     </template>
 
@@ -340,8 +336,6 @@ const batchCrafting = useBatchCraftingStore()
 const mapTracker = useMapTrackerStore()
 const picking = ref('')
 const autoLocating = ref('')
-const previewingInventoryGrid = ref(false)
-const previewingStashGrid = ref('')
 const combatDraft = ref(JSON.parse(JSON.stringify(settings.combatAssist)))
 const combatResources = [
   { key: 'health', label: '生命药剂' },
@@ -455,7 +449,6 @@ async function pickInventoryGrid() {
   if (picking.value) return
   picking.value = props.issue.editorId
   try {
-    void electronApi.window.closeInventoryGridPreview?.()
     const result = await electronApi.window.pickScreenRegion({
       purpose: 'bag-inventory',
       minimumSize: { width: 240, height: 100 },
@@ -478,25 +471,6 @@ async function pickInventoryGrid() {
     ElMessage.error(error?.message || '框选背包网格失败')
   } finally {
     picking.value = ''
-  }
-}
-
-async function previewInventoryGrid() {
-  if (previewingInventoryGrid.value) return
-  previewingInventoryGrid.value = true
-  try {
-    const result = await electronApi.window.previewInventoryGrid({
-      inventory: settings.inventory,
-      durationMs: 2800
-    })
-    if (!result?.success) {
-      const errorMessage = typeof result?.error === 'string' ? result.error : result?.error?.message
-      ElMessage.warning(errorMessage || '无法预览背包网格，请先完成框选')
-    }
-  } catch (error) {
-    ElMessage.error(error?.message || '预览背包网格失败')
-  } finally {
-    previewingInventoryGrid.value = false
   }
 }
 
@@ -572,28 +546,6 @@ async function autoLocateStashGrid(key, payload = null) {
     ElMessage.error(error?.message || '自动定位仓库网格失败')
   } finally {
     autoLocating.value = ''
-  }
-}
-
-async function previewStashGrid(key) {
-  if (previewingStashGrid.value) return
-  const calibration = interfaceStore.stashGridCalibration?.[key]
-  if (!calibration) return
-  previewingStashGrid.value = key
-  try {
-    const result = await electronApi.window.previewCalibration?.({
-      mode: 'grid',
-      region: calibration,
-      cols: 12,
-      rows: 12,
-      title: key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览',
-      durationMs: 2800
-    })
-    if (!result?.success) {
-      ElMessage.warning(result?.error?.message || result?.error || '无法预览仓库网格')
-    }
-  } finally {
-    previewingStashGrid.value = ''
   }
 }
 
@@ -841,7 +793,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  void electronApi.window.closeInventoryGridPreview?.()
   void electronApi.window.closeCalibrationPreview?.()
 })
 </script>
