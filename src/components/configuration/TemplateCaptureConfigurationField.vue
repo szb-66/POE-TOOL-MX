@@ -1,35 +1,45 @@
 <template>
-  <div class="template-capture-field">
-    <CalibrationVisualExample
-      v-if="showGuide && guideKey"
-      :guide-key="guideKey"
-      class="template-capture-field__guide"
-    />
-    <div class="template-capture-field__header">
-      <strong>{{ label }}</strong>
-      <div class="template-capture-field__actions">
-        <el-button
-          v-if="supportsAutoCapture"
-          type="primary"
-          :loading="autoCapturing"
-          :disabled="capturing"
-          @click="dialogOpen = true"
-        >
-          一键截取…
-        </el-button>
-        <el-button
-          :type="supportsAutoCapture ? 'default' : 'primary'"
-          :plain="supportsAutoCapture"
-          :loading="capturing"
-          :disabled="autoCapturing"
-          @click="captureTemplate"
-        >
-          {{ configured ? '手动重新框选' : '手动框选' }}
-        </el-button>
+  <div class="template-capture-field" :class="{ 'is-unconfigured': !configured }">
+    <div class="template-capture-field__top">
+      <div class="template-capture-field__main">
+        <div class="template-capture-field__header">
+          <div class="template-capture-field__title-group">
+            <strong>{{ label }}</strong>
+            <el-tag :type="configured ? 'success' : 'warning'" size="small">
+              {{ configured ? '已校准' : '未校准' }}
+            </el-tag>
+          </div>
+          <div class="template-capture-field__actions">
+            <el-button
+              v-if="supportsAutoCapture"
+              type="primary"
+              :loading="autoCapturing"
+              :disabled="capturing"
+              @click="dialogOpen = true"
+            >
+              一键截取…
+            </el-button>
+            <el-button
+              :type="supportsAutoCapture ? 'default' : 'primary'"
+              :plain="supportsAutoCapture"
+              :loading="capturing"
+              :disabled="autoCapturing"
+              @click="captureTemplate"
+            >
+              {{ configured ? '手动重新框选' : '手动框选' }}
+            </el-button>
+          </div>
+        </div>
+        <p v-if="panelOpenTip" class="template-capture-field__open-tip">{{ panelOpenTip }}</p>
       </div>
-    </div>
 
-    <p v-if="panelOpenTip" class="template-capture-field__open-tip">{{ panelOpenTip }}</p>
+      <CalibrationVisualExample
+        v-if="showGuide && guideKey"
+        :guide-key="guideKey"
+        variant="thumb"
+        class="template-capture-field__thumb"
+      />
+    </div>
 
     <el-dialog v-if="supportsAutoCapture" v-model="dialogOpen" append-to-body
       :title="label" width="min(460px, 92vw)" align-center
@@ -74,19 +84,19 @@
       </template>
     </el-dialog>
 
-    <img
-      v-if="previewUrl && !previewLoadFailed"
-      :src="previewUrl"
-      :alt="`${label}预览`"
-      class="template-capture-field__preview"
-      @load="previewLoadFailed = false"
-      @error="previewLoadFailed = true"
-    />
-    <el-empty
-      v-else
-      :description="previewLoadFailed ? '模板图片加载失败，请重新框选' : '尚未配置模板'"
-      :image-size="48"
-    />
+    <div v-if="previewUrl && !previewLoadFailed" class="template-capture-field__preview-box">
+      <span class="template-capture-field__preview-label">当前已保存模板</span>
+      <img
+        :src="previewUrl"
+        :alt="`${label}预览`"
+        class="template-capture-field__preview"
+        @load="previewLoadFailed = false"
+        @error="previewLoadFailed = true"
+      />
+    </div>
+    <div v-else class="template-capture-field__empty">
+      <span>{{ previewLoadFailed ? '模板图片加载失败，请重新框选' : '尚未配置模板，点击上方按钮截取后将在此展示预览' }}</span>
+    </div>
 
     <div class="template-capture-field__region">
       <el-input-number
@@ -312,17 +322,43 @@ function updateRegion(key, value) {
 .capture-review__image img { max-width: 100%; max-height: 18vh; object-fit: contain; }
 .template-capture-field {
   min-width: 0;
+  display: grid;
+  gap: 10px;
   box-sizing: border-box;
-  padding: 14px;
-  border: 1px solid var(--border-base);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--surface-2) 56%, var(--surface-1));
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2, var(--bg-secondary)) 68%, var(--surface-1, var(--bg-primary)));
+
+  &.is-unconfigured {
+    border-left: 3px solid var(--warning-color, #e6a23c);
+    background: color-mix(in srgb, var(--warning-color, #e6a23c) 6%, var(--surface-2, var(--bg-secondary)));
+  }
 }
-.template-capture-field__guide {
-  margin-bottom: 12px;
+.template-capture-field__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.template-capture-field__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.template-capture-field__title-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.template-capture-field__thumb {
+  align-self: center;
 }
 .template-capture-field__open-tip {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-secondary);
@@ -335,12 +371,40 @@ function updateRegion(key, value) {
   justify-content: space-between;
   gap: 8px;
 }
+.template-capture-field__actions .el-button + .el-button {
+  margin-left: 0;
+}
+.template-capture-field__preview-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-1, var(--bg-primary)) 82%, transparent);
+}
+.template-capture-field__preview-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
 .template-capture-field__preview {
   display: block;
   max-width: 100%;
-  height: 72px;
-  margin: 14px auto;
+  height: 56px;
+  margin: 0 auto;
   object-fit: contain;
+}
+.template-capture-field__empty {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-1, var(--bg-primary)) 65%, transparent);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+@media (max-width: 560px) {
+  .template-capture-field__top {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 .template-capture-field__region {
   display: grid;

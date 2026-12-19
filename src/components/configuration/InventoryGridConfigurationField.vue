@@ -1,49 +1,65 @@
 <template>
-  <div class="inventory-grid-configuration-field">
-    <CalibrationVisualExample v-if="showGuide" guide-key="inventory.grid" />
+  <div class="inventory-grid-configuration-field" :class="{ 'is-unconfigured': !configured }">
+    <div class="inventory-grid-field-row">
+      <div class="inventory-grid-field-main">
+        <div class="inventory-grid-field-head">
+          <strong class="inventory-grid-field-title">原生 12×5 背包网格</strong>
+          <el-tag :type="configured ? 'success' : 'warning'" size="small">
+            {{ configured ? '已校准' : '未校准' }}
+          </el-tag>
+          <span v-if="configured" class="summary">{{ summary }}</span>
+        </div>
 
-    <p class="inventory-grid-configuration-field__open-tip">
-      请先在游戏中打开<strong>背包界面（默认按 I）</strong>，确保右侧原生 12×5（60 格）背包完整可见且无遮挡，勿框入国服左侧扩展小背包或上方装备栏。
-    </p>
+        <p class="inventory-grid-configuration-field__open-tip">
+          请先在游戏中打开<strong>背包界面（默认按 I）</strong>，确保右侧原生 12×5（60 格）背包完整可见，勿框入国服左侧小包或上方装备栏。
+        </p>
 
-    <div class="inventory-grid-configuration-field__controls">
-      <el-button
-        v-if="showAutoLocate"
-        type="primary"
-        :loading="autoLocating || capturingPreview"
-        :disabled="disabled || loading"
-        @click="openAutoLocateDialog"
-      >
-        {{ configured ? '一键重新定位…' : '一键定位背包网格…' }}
-      </el-button>
-      <el-button
-        :type="showAutoLocate ? 'default' : 'primary'"
-        :plain="showAutoLocate"
-        :loading="loading"
-        :disabled="disabled || autoLocating || capturingPreview"
-        @click="$emit('pick')"
-      >
-        {{ configured ? '手动重新框选' : '手动框选背包网格' }}
-      </el-button>
-      <el-button
-        v-if="configured"
-        plain
-        :loading="capturingPreview"
-        :disabled="disabled || loading || autoLocating"
-        @click="captureSavedGridPreview"
-      >
-        画面网格预览
-      </el-button>
-      <el-button
-        v-if="configured"
-        plain
-        :loading="previewing"
-        :disabled="disabled || loading || autoLocating || capturingPreview"
-        @click="$emit('preview')"
-      >
-        游戏内闪框预览
-      </el-button>
-      <span class="summary" :class="{ 'summary--empty': !configured }">{{ summary }}</span>
+        <div class="inventory-grid-configuration-field__controls">
+          <el-button
+            v-if="showAutoLocate"
+            type="primary"
+            :loading="autoLocating || capturingPreview"
+            :disabled="disabled || loading"
+            @click="openAutoLocateDialog"
+          >
+            {{ configured ? '一键重新定位…' : '一键定位背包网格…' }}
+          </el-button>
+          <el-button
+            :type="showAutoLocate ? 'default' : 'primary'"
+            :plain="showAutoLocate"
+            :loading="loading"
+            :disabled="disabled || autoLocating || capturingPreview"
+            @click="$emit('pick')"
+          >
+            {{ configured ? '手动重新框选' : '手动框选背包网格' }}
+          </el-button>
+          <el-button
+            v-if="configured"
+            plain
+            :loading="capturingPreview"
+            :disabled="disabled || loading || autoLocating"
+            @click="captureSavedGridPreview"
+          >
+            画面网格预览
+          </el-button>
+          <el-button
+            v-if="configured"
+            plain
+            :loading="previewing"
+            :disabled="disabled || loading || autoLocating || capturingPreview"
+            @click="$emit('preview')"
+          >
+            游戏内闪框预览
+          </el-button>
+        </div>
+      </div>
+
+      <CalibrationVisualExample
+        v-if="showGuide"
+        guide-key="inventory.grid"
+        variant="thumb"
+        class="inventory-grid-field-thumb"
+      />
     </div>
 
     <div v-if="configured && savedPreview" class="grid-inline-preview">
@@ -283,8 +299,48 @@ async function captureSavedGridPreview() {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--surface-2, var(--bg-secondary)) 68%, var(--surface-1, var(--bg-primary)));
+
+  &.is-unconfigured {
+    border-left: 3px solid var(--warning-color, #e6a23c);
+    background: color-mix(in srgb, var(--warning-color, #e6a23c) 6%, var(--surface-2, var(--bg-secondary)));
+  }
+}
+
+.inventory-grid-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.inventory-grid-field-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.inventory-grid-field-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inventory-grid-field-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.inventory-grid-field-thumb {
+  align-self: center;
 }
 
 .inventory-grid-configuration-field__open-tip {
@@ -303,15 +359,22 @@ async function captureSavedGridPreview() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+
+  .el-button + .el-button {
+    margin-left: 0;
+  }
 }
 
 .summary {
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12px;
 }
 
-.summary--empty {
-  color: var(--warning-color);
+@media (max-width: 520px) {
+  .inventory-grid-field-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .grid-inline-preview {

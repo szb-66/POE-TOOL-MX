@@ -1,7 +1,6 @@
 <template>
   <div class="configuration-issue-editor">
     <template v-if="currencyKey">
-      <CalibrationVisualExample :guide-key="issue.editorId" />
       <CoordinateConfigurationField
         :model-value="settings.currencyPositions[currencyKey]"
         :loading="picking === issue.editorId"
@@ -10,10 +9,10 @@
         @update:model-value="saveCurrency"
         @pick="pickPoint('currency')"
       />
+      <CalibrationVisualExample :guide-key="issue.editorId" variant="strip" />
     </template>
 
     <template v-else-if="issue.editorId === 'item.position'">
-      <CalibrationVisualExample guide-key="item.position" />
       <CoordinateConfigurationField
         :model-value="settings.itemPosition"
         :loading="picking === issue.editorId"
@@ -22,6 +21,7 @@
         @update:model-value="saveItemPosition"
         @pick="pickPoint('item')"
       />
+      <CalibrationVisualExample guide-key="item.position" variant="strip" />
     </template>
 
     <InventoryGridConfigurationField
@@ -124,11 +124,6 @@
               />
             </div>
           </template>
-          <CalibrationVisualExample
-            :guide-key="`combat.potion.${resource.key}`"
-            compact
-            class="combat-editor__guide"
-          />
           <el-form label-width="100px" label-position="left">
             <el-form-item label="检测坐标">
               <div class="configuration-issue-editor__row">
@@ -158,6 +153,11 @@
               />
             </el-form-item>
           </el-form>
+          <CalibrationVisualExample
+            :guide-key="`combat.potion.${resource.key}`"
+            variant="strip"
+            class="combat-editor__guide"
+          />
         </el-card>
       </template>
 
@@ -183,7 +183,6 @@
       </template>
 
       <template v-if="issue.editorId.startsWith('combat.portal')">
-        <CalibrationVisualExample guide-key="combat.portal.position" compact />
         <el-form label-width="130px" label-position="left">
           <el-form-item label="开启传送门按键">
             <KeyCaptureInput
@@ -214,6 +213,7 @@
             </div>
           </el-form-item>
         </el-form>
+        <CalibrationVisualExample guide-key="combat.portal.position" variant="strip" />
       </template>
     </div>
 
@@ -850,7 +850,7 @@ onUnmounted(() => {
 .configuration-issue-editor { display: grid; gap: 14px; }
 .configuration-issue-editor__row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .combat-editor, .preset-editor, .batch-category-editor, .shortcut-issue-editor { display: grid; gap: 14px; }
-.combat-editor__guide { margin-bottom: 12px; }
+.combat-editor__guide { margin-top: 8px; }
 .shortcut-issue-editor__hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
 .batch-category-editor :deep(.el-checkbox-group) { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .batch-category-editor :deep(.el-checkbox) { margin-right: 0; }

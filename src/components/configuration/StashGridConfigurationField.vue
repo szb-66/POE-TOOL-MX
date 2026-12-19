@@ -1,46 +1,59 @@
 <template>
-  <div class="stash-grid-field-wrap">
-    <CalibrationVisualExample v-if="showGuide && guideKey" :guide-key="guideKey" />
-    <p v-if="openTip" class="stash-grid-field__open-tip">{{ openTip }}</p>
-    <div class="stash-grid-field">
-      <el-button
-        v-if="canAutoLocate"
-        type="primary"
-        :loading="autoLocating || capturingPreview"
-        :disabled="disabled || loading"
-        @click="openAutoLocateDialog"
-      >
-        {{ configured ? '一键重新定位…' : '一键定位并预览…' }}
-      </el-button>
-      <el-button
-        :type="canAutoLocate ? 'default' : 'primary'"
-        :plain="canAutoLocate"
-        :loading="loading"
-        :disabled="disabled || autoLocating || capturingPreview"
-        @click="$emit('pick')"
-      >
-        {{ configured ? '手动重新框选' : '手动框选' }}{{ label }}
-      </el-button>
-      <el-button
-        v-if="configured"
-        plain
-        :loading="capturingPreview"
-        :disabled="disabled || loading || autoLocating"
-        @click="captureSavedGridPreview"
-      >
-        画面网格预览
-      </el-button>
-      <el-button
-        v-if="configured && canAutoLocate"
-        plain
-        :loading="previewing"
-        :disabled="disabled || loading || autoLocating || capturingPreview"
-        @click="$emit('preview')"
-      >
-        游戏内闪框预览
-      </el-button>
-      <el-tag :type="configured ? 'success' : 'info'">{{ configured ? '已校准' : '未校准' }}</el-tag>
-      <span v-if="configured" class="stash-grid-field__summary">{{ summary }}</span>
+  <div class="stash-grid-field-wrap" :class="{ 'is-unconfigured': !configured }">
+    <div class="stash-grid-field-row">
+      <div class="stash-grid-field-main">
+        <div class="stash-grid-field__head">
+          <strong class="stash-grid-field__title">{{ label }}</strong>
+          <el-tag :type="configured ? 'success' : 'warning'" size="small">{{ configured ? '已校准' : '未校准' }}</el-tag>
+          <span v-if="configured" class="stash-grid-field__summary">{{ summary }}</span>
+        </div>
+        <p v-if="openTip" class="stash-grid-field__open-tip">{{ openTip }}</p>
+        <div class="stash-grid-field">
+          <el-button
+            v-if="canAutoLocate"
+            type="primary"
+            :loading="autoLocating || capturingPreview"
+            :disabled="disabled || loading"
+            @click="openAutoLocateDialog"
+          >
+            {{ configured ? '一键重新定位…' : '一键定位并预览…' }}
+          </el-button>
+          <el-button
+            :type="canAutoLocate ? 'default' : 'primary'"
+            :plain="canAutoLocate"
+            :loading="loading"
+            :disabled="disabled || autoLocating || capturingPreview"
+            @click="$emit('pick')"
+          >
+            {{ configured ? '手动重新框选' : '手动框选' }}
+          </el-button>
+          <el-button
+            v-if="configured"
+            plain
+            :loading="capturingPreview"
+            :disabled="disabled || loading || autoLocating"
+            @click="captureSavedGridPreview"
+          >
+            画面网格预览
+          </el-button>
+          <el-button
+            v-if="configured && canAutoLocate"
+            plain
+            :loading="previewing"
+            :disabled="disabled || loading || autoLocating || capturingPreview"
+            @click="$emit('preview')"
+          >
+            游戏内闪框预览
+          </el-button>
+        </div>
+      </div>
+
+      <CalibrationVisualExample
+        v-if="showGuide && guideKey"
+        :guide-key="guideKey"
+        variant="thumb"
+        class="stash-grid-field__thumb"
+      />
     </div>
 
     <div v-if="configured && savedPreview" class="grid-inline-preview">
@@ -303,10 +316,52 @@ async function captureSavedGridPreview() {
 </script>
 
 <style scoped lang="less">
-.stash-grid-field-wrap { display: grid; gap: 8px; }
+.stash-grid-field-wrap {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2, var(--bg-secondary)) 68%, var(--surface-1, var(--bg-primary)));
+
+  &.is-unconfigured {
+    border-left: 3px solid var(--warning-color, #e6a23c);
+    background: color-mix(in srgb, var(--warning-color, #e6a23c) 6%, var(--surface-2, var(--bg-secondary)));
+  }
+}
+.stash-grid-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.stash-grid-field-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.stash-grid-field__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stash-grid-field__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
 .stash-grid-field__open-tip { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
 .stash-grid-field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.stash-grid-field__summary { color: var(--text-secondary); font-size: 13px; }
+.stash-grid-field .el-button + .el-button { margin-left: 0; }
+.stash-grid-field__summary { color: var(--text-secondary); font-size: 12px; }
+.stash-grid-field__thumb { align-self: center; }
+@media (max-width: 520px) {
+  .stash-grid-field-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
 .grid-inline-preview {
   display: grid;
   gap: 8px;

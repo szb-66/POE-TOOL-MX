@@ -117,6 +117,12 @@ test('校准示例图保留 WebP，内置背景已移除', () => {
   for (const name of coreCalibrationExamples) {
     assert.ok(visualSrc.includes(name), `CalibrationVisualExample.vue 应引用 ${name}`)
   }
+  assert.match(visualSrc, /calibration-lightbox-dialog/)
+  assert.match(visualSrc, /append-to-body/)
+  assert.match(visualSrc, /variant/)
+  assert.match(fieldSrc, /variant="thumb"/)
+  assert.match(invGridSrc, /variant="thumb"/)
+  assert.match(stashGridSrc, /variant="thumb"/)
   assert.match(invGridSrc, /打开.*背包界面/)
   assert.match(invGridSrc, /resolveInventoryPreviewRegion/)
   assert.match(invGridSrc, /captureRegionPreview/)

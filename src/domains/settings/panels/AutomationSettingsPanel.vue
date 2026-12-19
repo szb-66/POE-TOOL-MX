@@ -66,21 +66,23 @@
         <h3 class="section-title">物品坐标</h3>
       </div>
       <el-card class="section-card">
-        <CalibrationVisualExample guide-key="item.position" compact class="section-guide" />
-        <el-form :model="settingsStore.itemPosition" label-width="120px" label-position="left">
-          <el-form-item label="待制作装备">
-            <div class="item-position-control">
-              <CoordinateConfigurationField
-                :model-value="settingsStore.itemPosition"
-                :loading="coordinatePickingTarget === 'item:primary'"
-                :disabled="Boolean(coordinatePickingTarget) && coordinatePickingTarget !== 'item:primary'"
-                @update:model-value="updateItemPosition($event)"
-                @pick="handlePickItemCoordinate"
-              />
-              <span class="hint-text">单件做装时装备在通货页或背包里的位置；也可在做装页或引导弹窗中直接抓取。</span>
-            </div>
-          </el-form-item>
-        </el-form>
+        <div class="item-position-row">
+          <el-form :model="settingsStore.itemPosition" label-width="120px" label-position="left" class="item-position-form">
+            <el-form-item label="待制作装备">
+              <div class="item-position-control">
+                <CoordinateConfigurationField
+                  :model-value="settingsStore.itemPosition"
+                  :loading="coordinatePickingTarget === 'item:primary'"
+                  :disabled="Boolean(coordinatePickingTarget) && coordinatePickingTarget !== 'item:primary'"
+                  @update:model-value="updateItemPosition($event)"
+                  @pick="handlePickItemCoordinate"
+                />
+                <span class="hint-text">单件做装时装备在通货页或背包里的位置；也可在做装页或引导弹窗中直接抓取。</span>
+              </div>
+            </el-form-item>
+          </el-form>
+          <CalibrationVisualExample guide-key="item.position" variant="thumb" />
+        </div>
       </el-card>
     </div>
 
@@ -90,7 +92,6 @@
         <h3 class="section-title">通货坐标</h3>
       </div>
       <el-card class="section-card">
-        <CalibrationVisualExample guide-key="currency.alteration" compact class="section-guide" />
         <el-form :model="settingsStore.currencyPositions" label-width="120px" label-position="left">
           <div class="currency-position-grid">
             <div v-for="(pos, key) in settingsStore.currencyPositions" :key="key" class="currency-position-item">
@@ -106,6 +107,7 @@
             </div>
           </div>
         </el-form>
+        <CalibrationVisualExample guide-key="currency.alteration" variant="strip" class="section-guide section-guide--footer" />
       </el-card>
     </div>
 
@@ -402,7 +404,26 @@ async function handleFixedTimingChange(key, value) {
 }
 
 .section-guide {
-  margin-bottom: 14px;
+  margin-top: 14px;
+}
+
+.item-position-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.item-position-form {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+@media (max-width: 680px) {
+  .item-position-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 .item-position-control {

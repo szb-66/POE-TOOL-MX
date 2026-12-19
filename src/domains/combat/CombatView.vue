@@ -99,12 +99,6 @@
                   </div>
                 </template>
 
-                <CalibrationVisualExample
-                  :guide-key="resource.key === 'health' ? 'combat.potion.health' : 'combat.potion.mana'"
-                  compact
-                  class="combat-guide"
-                />
-
                 <el-form label-width="120px" label-position="left">
                   <el-form-item label="检测坐标">
                     <div class="position-row">
@@ -175,6 +169,11 @@
                     </div>
                   </el-form-item>
                 </el-form>
+                <CalibrationVisualExample
+                  :guide-key="resource.key === 'health' ? 'combat.potion.health' : 'combat.potion.mana'"
+                  variant="strip"
+                  class="combat-guide"
+                />
               </el-card>
             </el-col>
           </el-row>
@@ -237,7 +236,6 @@
               重新配置
             </el-button>
           </div>
-          <CalibrationVisualExample guide-key="combat.portal.position" compact class="combat-guide" />
           <el-form label-width="150px" label-position="left">
             <el-form-item label="全局触发快捷键">
               <KeyCaptureInput :model-value="shortcuts.portal" @change="saveShortcut('portal', $event)" />
@@ -268,6 +266,7 @@
               <span class="unit">毫秒后点击传送门</span>
             </el-form-item>
           </el-form>
+          <CalibrationVisualExample guide-key="combat.portal.position" variant="strip" class="combat-guide" />
         </el-card>
       </template>
 
@@ -695,7 +694,7 @@ async function saveShortcut(key, value) {
 .position-row { gap: 8px; flex-wrap: wrap; }
 .sample-result-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .combat-coordinate-field { width: auto; }
-.combat-guide { margin-bottom: 14px; }
+.combat-guide { margin-top: 10px; }
 .card-title { justify-content: space-between; width: 100%; }
 .resource-grid { margin: 0; }
 .resource-grid > .el-col { display: flex; }

@@ -3,11 +3,10 @@
     <div class="section-header"><h3 class="section-title">仓库页识别</h3></div>
     <el-card class="section-card">
       <el-alert
-        title="首版仅支持根目录仓库页，且只用于物品制作和地图制作自动选择通货页。请先在游戏中打开仓库并展开左侧根目录仓库页签列表，框选“图标 + 名称”内容区，排除滚动条与外围边框。"
+        title="首版仅支持根目录仓库页，用于做装与洗图前自动切到通货页。请先在游戏中打开仓库并展开左侧根目录页签列表。"
         type="info"
         :closable="false"
       />
-      <CalibrationVisualExample guide-key="stash-tab.currency" compact class="stash-guide" />
       <el-form label-width="140px" label-position="left" class="stash-form">
         <el-form-item label="自动选择仓库页">
           <el-switch
@@ -24,13 +23,21 @@
           >由我判断当前列表是否可滚动</el-checkbox>
         </el-form-item>
         <el-form-item label="根目录列表区域">
-          <el-button type="primary" :loading="picking" @click="pickRegion">
-            {{ config.rootRegion ? '重新框选' : '框选区域' }}
-          </el-button>
-          <el-button :loading="previewing" :disabled="!config.rootRegion" @click="preview">
-            识别当前列表
-          </el-button>
-          <span class="region-summary">{{ regionSummary }}</span>
+          <div class="root-region-row">
+            <div class="root-region-controls">
+              <el-tag :type="config.rootRegion ? 'success' : 'warning'" size="small">
+                {{ config.rootRegion ? '已校准' : '未校准' }}
+              </el-tag>
+              <el-button type="primary" :loading="picking" @click="pickRegion">
+                {{ config.rootRegion ? '重新框选' : '框选区域' }}
+              </el-button>
+              <el-button :loading="previewing" :disabled="!config.rootRegion" @click="preview">
+                识别当前列表
+              </el-button>
+              <span v-if="config.rootRegion" class="region-summary">{{ regionSummary }}</span>
+            </div>
+            <CalibrationVisualExample guide-key="stash-tab.currency" variant="strip" class="stash-guide" />
+          </div>
         </el-form-item>
       </el-form>
 
@@ -156,9 +163,12 @@ function mappedLabels(keys = []) {
 .section-header { margin: 0 0 var(--spacing-sm) var(--spacing-xs); }
 .section-title { margin: 0; font-size: var(--font-size-md); font-weight: 600; }
 .section-card { margin-bottom: var(--spacing-lg); box-shadow: none; border: 1px solid var(--border-base); }
-.stash-guide { margin-top: 14px; }
+.stash-guide { margin-top: 8px; max-width: 560px; }
 .stash-form { margin-top: 16px; }
-.region-summary { margin-left: 12px; color: var(--text-secondary); font-size: 13px; }
+.root-region-row { display: grid; gap: 6px; width: 100%; }
+.root-region-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.root-region-controls .el-button + .el-button { margin-left: 0; }
+.region-summary { color: var(--text-secondary); font-size: 12px; }
 .mapping-title { margin: 4px 0 12px; font-weight: 600; }
 .mapping-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
 .mapping-grid :deep(.el-input-group__prepend) { box-sizing: border-box; width: 120px; flex: 0 0 120px; justify-content: center; }

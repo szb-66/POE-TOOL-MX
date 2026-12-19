@@ -107,12 +107,20 @@
                         <span class="config-step__eyebrow">识别范围</span>
                         <h3>市集网格校准</h3>
                       </div>
-                      <el-tag v-if="store.config.gridCalibration" type="success" size="small">已校准</el-tag>
+                      <el-tag :type="store.config.gridCalibration ? 'success' : 'warning'" size="small">
+                        {{ store.config.gridCalibration ? '已校准' : '未校准' }}
+                      </el-tag>
                     </div>
-                    <p class="muted">请先在游戏中打开浮士德市集界面，框选完整的 12×12 市集网格区域。该区域独立保存，不复用普通仓库坐标。</p>
-                    <CalibrationVisualExample guide-key="faustus.grid" compact />
-                    <div class="calibration-actions">
-                      <el-button :loading="store.busy" :disabled="store.running" @click="runAction(store.calibrateGrid)">选择网格区域</el-button>
+                    <div class="faustus-grid-row">
+                      <div class="faustus-grid-main">
+                        <p class="muted">请先在游戏中打开浮士德市集界面，框选完整的 12×12 市集网格区域。该区域独立保存，不复用普通仓库坐标。</p>
+                        <div class="calibration-actions">
+                          <el-button type="primary" :loading="store.busy" :disabled="store.running" @click="runAction(store.calibrateGrid)">
+                            {{ store.config.gridCalibration ? '重新框选网格区域' : '选择网格区域' }}
+                          </el-button>
+                        </div>
+                      </div>
+                      <CalibrationVisualExample guide-key="faustus.grid" variant="thumb" />
                     </div>
                   </div>
                 </section>
@@ -543,7 +551,10 @@ onUnmounted(() => {
 .dc-rate-auto__league { flex: 1; min-width: 0; }
 .dc-rate-auto__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
 .dc-rate-auto__meta--error { color: var(--el-color-warning); }
-.calibration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.faustus-grid-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 8px; }
+.faustus-grid-main { flex: 1 1 auto; min-width: 0; }
+.faustus-grid-main .muted { margin-top: 0; }
+.calibration-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .calibration-actions .el-button { margin-left: 0; }
 .band-guide { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
 .band-guide strong { color: var(--text-primary); font-weight: 600; }
