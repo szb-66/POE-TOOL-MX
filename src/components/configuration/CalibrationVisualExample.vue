@@ -43,7 +43,7 @@
           <el-icon><ZoomIn /></el-icon>
         </span>
       </span>
-      <span class="calibration-thumb-label">示例 · 放大</span>
+      <span class="calibration-thumb-label">示例</span>
     </button>
 
     <!-- 模式 2：紧凑辅助参考条（低高度单行从属参考，点击缩略图或按钮查看高清标注大图） -->
@@ -93,7 +93,7 @@
 
       <div class="calibration-strip__body">
         <div class="calibration-strip__title">
-          <span class="calibration-strip__eyebrow">参考示例</span>
+          <span class="calibration-strip__eyebrow">示例</span>
           <strong>{{ meta.title }}</strong>
         </div>
         <p class="calibration-strip__hint">{{ meta.doLabel }} · {{ meta.dontLabel }}</p>
@@ -255,10 +255,10 @@ const REAL_VISUALS = Object.freeze({
     src: stashGridRootExample,
     alt: '流放之路 1 文件夹外普通仓库页 12×12 网格中文实机示例',
     shape: 'square',
-    doBox: { left: '2.29%', top: '7.57%', width: '95.43%', height: '89.43%' },
-    dontBox: { left: '1.22%', top: '1.71%', width: '97.56%', height: '5.00%' },
+    doBox: { left: '2.39%', top: '7.41%', width: '94.81%', height: '88.70%' },
+    dontBox: { left: '1.22%', top: '2.00%', width: '97.25%', height: '4.58%' },
     grid: { cols: 12, rows: 12 },
-    caption: '中文实机示例 · 绿框紧贴普通仓库格子外框（12×12 / 24×24 共用外框）'
+    caption: '中文实机示例 · 绿框紧贴普通仓库 12×12 格子外框（24×24 共用外框）'
   },
   'stash-grid-folder': {
     src: stashGridFolderExample,

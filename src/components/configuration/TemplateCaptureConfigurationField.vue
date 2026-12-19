@@ -97,17 +97,6 @@
     <div v-else class="template-capture-field__empty">
       <span>{{ previewLoadFailed ? '模板图片加载失败，请重新框选' : '尚未配置模板，点击上方按钮截取后将在此展示预览' }}</span>
     </div>
-
-    <div class="template-capture-field__region">
-      <el-input-number
-        v-for="key in regionKeys"
-        :key="key"
-        :model-value="region[key]"
-        :controls="false"
-        :placeholder="key"
-        @change="value => updateRegion(key, value)"
-      />
-    </div>
   </div>
 </template>
 
@@ -154,7 +143,6 @@ const capturing = ref(false)
 const autoCapturing = ref(false)
 const version = ref('')
 const previewLoadFailed = ref(false)
-const regionKeys = ['left', 'top', 'right', 'bottom']
 const supportsAutoCapture = computed(() => AUTO_CAPTURE_TYPES.has(props.type))
 const guideKey = computed(() => GUIDE_KEY_MAP[props.type] || '')
 const panelOpenTip = computed(() => PANEL_OPEN_TIPS[props.type] || '')
@@ -253,12 +241,6 @@ async function captureTitle(action) {
   } finally {
     autoCapturing.value = false
   }
-}
-
-function updateRegion(key, value) {
-  store.setTemplateRegion(props.type, { ...region.value, [key]: Number(value) || 0 })
-  syncBagDetectionAfterTemplateChange()
-  emit('configured')
 }
 </script>
 
@@ -405,18 +387,5 @@ function updateRegion(key, value) {
     flex-direction: column;
     align-items: flex-start;
   }
-}
-.template-capture-field__region {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-.template-capture-field__region :deep(.el-input-number) {
-  width: 100%;
-  min-width: 0;
-}
-@media (max-width: 680px) {
-  .template-capture-field__region { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

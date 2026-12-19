@@ -145,8 +145,8 @@ const STASH_GRID_REFERENCE = Object.freeze({
   root: {
     src: stashGridRootExample,
     alt: '普通仓库页（文件夹外）12×12 网格中文实机参考示例',
-    doBox: { left: '2.29%', top: '7.57%', width: '95.43%', height: '89.43%' },
-    dontBox: { left: '1.22%', top: '1.71%', width: '97.56%', height: '5.00%' }
+    doBox: { left: '2.39%', top: '7.41%', width: '94.81%', height: '88.70%' },
+    dontBox: { left: '1.22%', top: '2.00%', width: '97.25%', height: '4.58%' }
   },
   folder: {
     src: stashGridFolderExample,
