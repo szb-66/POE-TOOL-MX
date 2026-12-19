@@ -126,6 +126,256 @@ function isCwdtGroup(group) {
   return (group.gems || []).some(g => g?.enabled !== false && /cast when damage taken|受伤时施放/i.test(`${g.name || ''} ${g.nameZh || ''}`))
 }
 
+const KNOWN_HEX_NAMES = new Set([
+  'assassin\'s mark', // kept in MARK set below
+  'conductivity', 'despair', 'elemental weakness', 'enfeeble',
+  'flammability', 'frostbite', 'punishment', 'temporal chains', 'vulnerability'
+])
+
+const KNOWN_MARK_NAMES = new Set([
+  'alchemist\'s mark', 'assassin\'s mark', 'poacher\'s mark', 'sniper\'s mark', 'warlord\'s mark'
+])
+
+function canonicalizeCurseName(rawName) {
+  const cleaned = String(rawName || '').trim().replace(/^Vaal\s+/i, '')
+  if (!cleaned) return ''
+  return cleaned
+}
+
+function buildFallbackCurseProfile(snapshot) {
+  const m = snapshot?.metrics || {}
+  const slots = snapshot?.slots || []
+  const skills = snapshot?.skills || []
+
+  let hasAnathema = false
+  for (const s of slots) {
+    if (!s || s.equipped === false) continue
+    const text = `${s.name || ''} ${s.nameZh || ''} ${(s.mods || []).join(' ')} ${s.raw || ''}`
+    if (/\banathema\b|curse limit is equal to your maximum power charges/i.test(text)) {
+      hasAnathema = true
+      break
+    }
+  }
+
+  let limit = Number(m.curseLimit || 0)
+  if (!Number.isFinite(limit) || limit <= 0) limit = 1
+  if (hasAnathema && limit <= 1) {
+    limit = Math.max(3, Number(m.powerChargesMax || 3))
+  }
+
+  const seen = new Map()
+  const addCurse = (name, isMark, source) => {
+    const canon = canonicalizeCurseName(name)
+    if (!canon) return
+    const key = canon.toLowerCase()
+    if (!seen.has(key)) {
+      seen.set(key, { name: canon, isMark: Boolean(isMark), source })
+    }
+  }
+
+  for (const grp of skills) {
+    if (!grp || grp.enabled === false || grp.slotEnabled === false) continue
+    if (/^Advisor\s/i.test(String(grp.label || ''))) continue
+    for (const gem of grp.gems || []) {
+      if (!gem || gem.enabled === false || gem.isSupport) continue
+      const lower = canonicalizeCurseName(gem.name).toLowerCase()
+      if (KNOWN_MARK_NAMES.has(lower)) {
+        addCurse(gem.name, true, 'skill')
+      } else if (KNOWN_HEX_NAMES.has(lower) && lower !== 'assassin\'s mark') {
+        addCurse(gem.name, false, 'skill')
+      }
+    }
+  }
+
+  for (const slot of slots) {
+    if (!slot || slot.equipped === false) continue
+    const lines = [...(slot.mods || []), ...String(slot.raw || '').split(/\r?\n/)]
+    for (const line of lines) {
+      const mHit = String(line || '').match(/Curse Enemies with (?:Level \d+ )?([A-Za-z' ]+?)\s+on\s+(?:Hit|Block|Kill)/i)
+      if (mHit && mHit[1]) {
+        const cName = mHit[1].trim()
+        const lower = cName.toLowerCase()
+        addCurse(cName, KNOWN_MARK_NAMES.has(lower), 'item')
+      }
+    }
+  }
+
+  return {
+    limit: Math.floor(limit),
+    curseLimitIsPowerCharges: hasAnathema,
+    noCurseLimit: false,
+    activeCurses: [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+}
+
+function parseFlaskSections(flask) {
+  const enchantOrImplicit = [
+    ...(Array.isArray(flask?.enchantMods) ? flask.enchantMods : []),
+    ...(Array.isArray(flask?.implicitMods) ? flask.implicitMods : [])
+  ]
+  const explicit = Array.isArray(flask?.mods) ? [...flask.mods] : []
+
+  if (enchantOrImplicit.length === 0 && typeof flask?.raw === 'string' && flask.raw.trim()) {
+    const lines = flask.raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    const impIdx = lines.findIndex(l => /^Implicits:\s*\d+/i.test(l))
+    if (impIdx >= 0) {
+      const impCount = Number(lines[impIdx].match(/^Implicits:\s*(\d+)/i)?.[1] || 0)
+      const body = lines.slice(impIdx + 1)
+      let seenImp = 0
+      const parsedExplicit = []
+      for (const rawLine of body) {
+        if (/^(?:Corrupted|Mirrored|Split|Note:|-+)$/i.test(rawLine)) continue
+        const isEnchantTag = /^\{enchant\}/i.test(rawLine)
+        const clean = rawLine.replace(/^(?:\{[^}]+\})+/g, '').trim()
+        if (!clean) continue
+        if (seenImp < impCount) {
+          seenImp += 1
+          enchantOrImplicit.push(clean)
+        } else if (isEnchantTag) {
+          enchantOrImplicit.push(clean)
+        } else {
+          parsedExplicit.push(clean)
+        }
+      }
+      if (explicit.length === 0 && parsedExplicit.length > 0) {
+        explicit.push(...parsedExplicit)
+      }
+    }
+  }
+  return { enchantOrImplicit, explicit }
+}
+
+function hasFlaskModData(flask) {
+  if (!flask) return false
+  if (Array.isArray(flask.mods) && flask.mods.length > 0) return true
+  if (Array.isArray(flask.enchantMods) && flask.enchantMods.length > 0) return true
+  if (Array.isArray(flask.implicitMods) && flask.implicitMods.length > 0) return true
+  return typeof flask.raw === 'string' && flask.raw.trim().length > 0
+}
+
+function inspectMagebloodFlaskMods(flask) {
+  if (!hasFlaskModData(flask)) {
+    return { hasEnkindlingEffect: true, has25EffectPrefix: true, skippedEmptyStub: true }
+  }
+  const { enchantOrImplicit, explicit } = parseFlaskSections(flask)
+  let maxEnchantEffect = 0
+  for (const line of enchantOrImplicit) {
+    const m = String(line || '').match(/(\d+)%\s+increased\s+effect/i)
+    if (m) maxEnchantEffect = Math.max(maxEnchantEffect, Number(m[1]) || 0)
+  }
+  let maxExplicitEffect = 0
+  for (const line of explicit) {
+    const m = String(line || '').match(/(\d+)%\s+increased\s+effect/i)
+    if (m) {
+      const val = Number(m[1]) || 0
+      // Fallback for synthetic JS fixtures that put Enkindling Orb enchant in flask.mods without raw/enchantMods
+      if (val >= 60 && enchantOrImplicit.length === 0) {
+        maxEnchantEffect = Math.max(maxEnchantEffect, val)
+      } else {
+        maxExplicitEffect = Math.max(maxExplicitEffect, val)
+      }
+    }
+  }
+  return {
+    hasEnkindlingEffect: maxEnchantEffect >= 60,
+    has25EffectPrefix: maxExplicitEffect >= 25
+  }
+}
+
+function detectFreezeImmunity(snapshot) {
+  const m = snapshot?.metrics || {}
+  if (m.freezeImmune === true || Number(m.freezeAvoidChance || 0) >= 100) return true
+  if (m.actionSpeedCannotBeSlowed === true || Number(m.minimumActionSpeed || 0) >= 100) return true
+
+  for (const grp of snapshot?.skills || []) {
+    if (!grp || grp.enabled === false || grp.slotEnabled === false) continue
+    for (const gem of grp.gems || []) {
+      if (!gem || gem.enabled === false) continue
+      if (/^(?:Vaal\s+)?(?:Purity of Elements|Arctic Armour)$/i.test(String(gem.name || '').trim())) {
+        return true
+      }
+    }
+  }
+
+  for (const p of snapshot?.allocatedPassives || []) {
+    const text = `${p?.name || ''} ${(p?.stats || []).join(' ')}`
+    if (/\bUnstoppable\b|\bOne Step Ahead\b|cannot be frozen|immune to freeze|unaffected by freeze|action speed cannot be modified to below/i.test(text)) {
+      return true
+    }
+  }
+
+  const freezeTextRe = /(?:^|\n)\s*(?:cannot be frozen|immune to freeze|unaffected by freeze|action speed cannot be modified to below base value)\s*(?:$|\n)|kaom's roots|garb of the ephemeral|dream fragments|wanderlust|alpha's howl|the stampede/i
+  for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || [])]) {
+    if (!s || s.equipped === false) continue
+    const text = [s.name || '', ...(s.mods || []), s.raw || ''].join('\n')
+    if (freezeTextRe.test(text)) return true
+  }
+
+  const flaskFreezeRe = /grants immunity to freeze|immunity to freeze|removes freeze|cannot be frozen|of thawing|of the penguin|of melting|of heat\b/i
+  for (const f of snapshot?.flasks || []) {
+    if (!f) continue
+    const text = `${f.name || ''} ${(f.mods || []).join(' ')} ${f.raw || ''}`
+    if (flaskFreezeRe.test(text)) return true
+  }
+
+  return false
+}
+
+function detectCorruptedBloodImmunity(snapshot) {
+  const m = snapshot?.metrics || {}
+  if (m.corruptedBloodImmune === true) return true
+
+  const cbRe = /corrupted blood cannot be inflicted|immune to corrupted blood|unaffected by corrupted blood/i
+  for (const p of snapshot?.allocatedPassives || []) {
+    const text = `${p?.name || ''} ${(p?.stats || []).join(' ')}`
+    if (cbRe.test(text)) return true
+  }
+  for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || [])]) {
+    if (!s || s.equipped === false) continue
+    const text = `${s.name || ''} ${(s.mods || []).join(' ')} ${s.raw || ''}`
+    if (cbRe.test(text)) return true
+  }
+
+  const flaskCbRe = /corrupted blood|immunity to bleeding|removes bleeding|of staunching|of sealing|of alleviation|of assuaging|of allaying|of quelling/i
+  for (const f of snapshot?.flasks || []) {
+    if (!f) continue
+    const text = `${f.name || ''} ${(f.mods || []).join(' ')} ${f.raw || ''}`
+    if (flaskCbRe.test(text)) return true
+  }
+
+  return false
+}
+
+function hasConstantSelfBurnSkill(snapshot) {
+  for (const grp of snapshot?.skills || []) {
+    if (!grp || grp.enabled === false || grp.slotEnabled === false) continue
+    for (const gem of grp.gems || []) {
+      if (!gem || gem.enabled === false) continue
+      if (/^(?:Vaal\s+)?Righteous Fire$/i.test(String(gem.name || '').trim())) {
+        return true
+      }
+    }
+  }
+  for (const s of snapshot?.slots || []) {
+    if (!s || s.equipped === false) continue
+    if (/\bDeath's Oath\b/i.test(`${s.name || ''} ${s.raw || ''}`)) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasSpecialSustainExemption(snapshot) {
+  const ks = (snapshot?.metrics?.allocatedKeystones || []).map(k => String(k || '').toLowerCase())
+  if (ks.includes('the agnostic') || ks.includes('eternal youth')) return true
+  const specialRe = /tainted pact|dissolution of the flesh/i
+  for (const s of [...(snapshot?.slots || []), ...(snapshot?.jewels || [])]) {
+    if (!s || s.equipped === false) continue
+    if (specialRe.test(`${s.name || ''} ${s.raw || ''}`)) return true
+  }
+  return false
+}
+
 export function runDiagnostics(snapshot) {
   const m = snapshot?.metrics || {}
   const slots = snapshot?.slots || []
@@ -458,14 +708,15 @@ export function runDiagnostics(snapshot) {
     }
   }
 
-  // 9. Flask quality & duplicate mods (exempt Tinctures & Mageblood permanent Magic Utility Flasks)
+  // 9. Flask quality, Mageblood optimization & duplicate mods (exempt Tinctures & Mageblood permanent Magic Utility Flasks)
   const magebloodCount = getMagebloodPermanentFlaskCount(slots)
   const orderedFlasks = flasks
     .map((f, idx) => ({ flask: f, order: parseFlaskSlotOrder(f?.slotName, idx) }))
     .sort((a, b) => a.order - b.order)
   let magebloodApplied = 0
   const lowQualityFlasks = []
-  for (const { flask: f } of orderedFlasks) {
+  const magebloodSuboptimal = []
+  for (const { flask: f, order } of orderedFlasks) {
     if (!f) continue
     if (isTinctureFlask(f)) continue
     let magebloodExempt = false
@@ -473,6 +724,14 @@ export function runDiagnostics(snapshot) {
       magebloodApplied += 1
       if (magebloodApplied <= magebloodCount) {
         magebloodExempt = true
+        const mbCheck = inspectMagebloodFlaskMods(f)
+        const missing = []
+        if (!mbCheck.hasEnkindlingEffect) missing.push('缺 60%~70% 点燃附魔')
+        if (!mbCheck.has25EffectPrefix) missing.push('缺 25% 效果前缀')
+        if (missing.length) {
+          const flaskLabel = f.baseNameZh || pobLocalizer.itemName(f.baseName) || f.baseName || `药水 ${order}`
+          magebloodSuboptimal.push(`${flaskLabel}（槽位 ${order}：${missing.join('、')}）`)
+        }
       }
     }
     if (!magebloodExempt && Number(f.quality ?? 0) < 20) {
@@ -486,6 +745,15 @@ export function runDiagnostics(snapshot) {
       `${lowQualityFlasks.length} 瓶药剂未打满 20% 品质`,
       lowQualityFlasks.map(f => `${f.baseNameZh || pobLocalizer.itemName(f.baseName)} (${f.quality}%)`).join('、'),
       '使用玻璃弹珠打满品质可免费延长药剂持续时间。'
+    )
+  }
+  if (magebloodSuboptimal.length) {
+    add(
+      'warning',
+      'flask',
+      `法血常驻药水未洗满效果（${magebloodSuboptimal.length} / ${Math.min(magebloodApplied, magebloodCount)} 瓶）`,
+      magebloodSuboptimal.join('；'),
+      '法师之血常驻魔法功能药剂无视「不充能」与「持续时间缩短」负面词缀，建议用点燃宝珠附魔 60%~70% 效果提高，并用改造石洗出 25% 效果提高前缀，单瓶最高可额外白嫖 +95% 药水效果。'
     )
   }
   const modCounts = new Map()
@@ -535,6 +803,194 @@ export function runDiagnostics(snapshot) {
             : `${label} (${g.level}/${g.maxLevel}级, ${g.quality}%)`
         }).join('、'),
         '优先补齐品质或等级，通常是成本最低的确定性提升。'
+      )
+    }
+  }
+
+  // 11. Curse Limit Overflow (Hex + Mark conflict audit; Anathema & NoCurseLimit aware)
+  const curseProfile = snapshot?.curseProfile || buildFallbackCurseProfile(snapshot)
+  if (curseProfile && !curseProfile.noCurseLimit) {
+    const activeCurses = Array.isArray(curseProfile.activeCurses) ? curseProfile.activeCurses : []
+    const activeMarks = activeCurses.filter(c => c.isMark)
+    const curseLimit = Math.max(1, Math.floor(Number(curseProfile.limit || m.curseLimit || 1)))
+    if (activeMarks.length >= 2 && activeMarks.length === activeCurses.length) {
+      const markLabels = activeMarks.map(c => pobLocalizer.skill(c.name) || c.name)
+      add(
+        'warning',
+        'offense',
+        `同时启用了 ${activeMarks.length} 个印记技能（互斥顶掉）`,
+        `当前已启用多个印记：${markLabels.join('、')}，单个敌人同时最多只能承受 1 个印记（提高诅咒上限也无法令多个印记共存）。`,
+        '请只保留 1 个主力印记（若其中某个印记仅用于特定 Boss 机制切换，可在 PoB 技能栏临时取消勾选避免混淆）。'
+      )
+    } else if (activeCurses.length > curseLimit) {
+      const curseLabels = activeCurses.map(c => pobLocalizer.skill(c.name) || c.name)
+      const limitNote = curseProfile.curseLimitIsPowerCharges ? '（由咒逐之环最大暴击球数决定）' : ''
+      add(
+        'warning',
+        'offense',
+        `敌方诅咒数量超出上限（${activeCurses.length} / ${curseLimit}）`,
+        `当前已启用 ${activeCurses.length} 个作用于敌人的诅咒/印记：${curseLabels.join('、')}，超过当前诅咒上限 ${curseLimit}${limitNote}，实战中多余诅咒会互相顶掉。`,
+        '建议通过「天语（Whispers of Doom）」涂油/天赋、古灵/势力胸甲「可额外施加 1 个诅咒」词缀或「咒逐之环（Anathema）」补足诅咒上限，或精简多余诅咒插槽。'
+      )
+    } else if (activeMarks.length >= 2) {
+      const markLabels = activeMarks.map(c => pobLocalizer.skill(c.name) || c.name)
+      add(
+        'warning',
+        'offense',
+        `同时启用了 ${activeMarks.length} 个印记技能（互斥顶掉）`,
+        `当前已启用印记：${markLabels.join('、')}，单个敌人同时最多只能承受 1 个印记。`,
+        '请只保留 1 个主力印记，其余插槽可更换为诅咒（Hex）或其他功能技能。'
+      )
+    }
+  }
+
+  // 12. Constant Net Degeneration Warning (primary health pool net regen < -20; leech-covered Blood Rage exempt)
+  const isCiBuild = flags.chaosInoculation || (m.life != null && Number(m.life) <= 10)
+  const lifeVal = Number(m.life || 0)
+  const lifeUnresVal = Number(m.lifeUnreserved ?? lifeVal)
+  const esVal = Number(m.energyShield || 0)
+  const isEsPrimaryBuild = isCiBuild ||
+    (esVal >= 2500 && esVal >= lifeVal * 2) ||
+    (lifeVal > 0 && lifeUnresVal <= lifeVal * 0.55 && esVal >= 2000)
+  const hasSelfBurn = hasConstantSelfBurnSkill(snapshot)
+  const specialSustainExempt = hasSpecialSustainExemption(snapshot)
+
+  if (isEsPrimaryBuild) {
+    if (m.netEsRegen != null && Number(m.netEsRegen) < -20) {
+      const netEs = Number(m.netEsRegen)
+      const esLeech = Number(m.esLeechRate || 0)
+      const coveredByLeech = !hasSelfBurn && (esLeech >= Math.abs(netEs) || specialSustainExempt)
+      if (!coveredByLeech) {
+        const sev = (hasSelfBurn && netEs < -100 && esLeech < Math.abs(netEs)) ? 'critical' : 'warning'
+        add(
+          sev,
+          'defense',
+          `护盾常驻净秒回为负（${Math.round(netEs)} / 秒）`,
+          `当前护盾承伤池处于持续净掉盾状态${hasSelfBurn ? '（检测到正火/自伤光环常驻燃烧）' : ''}，实战脱战或走位期间护盾将持续流失。`,
+          '建议提高最大对应抗性、补充能量护盾每秒回复 / 狂热誓言（Zealot\'s Oath）或调整自伤技能开关。'
+        )
+      }
+    }
+  } else if (m.netLifeRegen != null && Number(m.netLifeRegen) < -20) {
+    const netLife = Number(m.netLifeRegen)
+    const lifeLeech = Number(m.lifeLeechRate || 0)
+    const coveredByLeech = !hasSelfBurn && (lifeLeech >= Math.abs(netLife) || specialSustainExempt)
+    if (!coveredByLeech) {
+      const sev = (hasSelfBurn && netLife < -100 && lifeLeech < Math.abs(netLife)) ? 'critical' : 'warning'
+      add(
+        sev,
+        'defense',
+        `生命常驻净秒回为负（${Math.round(netLife)} / 秒）`,
+        `当前生命池处于持续净掉血状态${hasSelfBurn ? '（检测到正火/自伤光环常驻燃烧）' : ''}，无偷取覆盖时生命将持续流失。`,
+        '建议拉高最大火焰/对应抗性、补充生命每秒回复（装备/天赋/活力光环/专精）或检查自伤技能配置。'
+      )
+    }
+  }
+
+  // 13. Elemental / Chaos Max Hit Check (Lv >= 80, aggregated into at most 1 finding)
+  const charLevel = Number(snapshot?.summary?.level || 0)
+  if (charLevel >= 80) {
+    const lowMaxHitParts = []
+    let lowestMaxHit = Infinity
+    let hasLowEle = false
+    let hasLowChaos = false
+
+    const eleMaxHitSpecs = [
+      { key: 'fire', label: '火焰', val: Number(m.fireMaxHit || 0), inf: Boolean(m.fireMaxHitInfinite) },
+      { key: 'cold', label: '冰霜', val: Number(m.coldMaxHit || 0), inf: Boolean(m.coldMaxHitInfinite) },
+      { key: 'lightning', label: '闪电', val: Number(m.lightningMaxHit || 0), inf: Boolean(m.lightningMaxHitInfinite) }
+    ]
+    const lowEleParts = []
+    for (const spec of eleMaxHitSpecs) {
+      if (elements[spec.key]?.exempt || spec.inf) continue
+      if (spec.val > 0 && spec.val < 12000) {
+        hasLowEle = true
+        if (spec.val < lowestMaxHit) lowestMaxHit = spec.val
+        lowEleParts.push(`${spec.label} ${Math.round(spec.val).toLocaleString()}`)
+      }
+    }
+    if (lowEleParts.length) {
+      lowMaxHitParts.push(`元素承伤偏低：${lowEleParts.join(' / ')}（建议 ≥ 12,000）`)
+    }
+
+    const chaosMaxVal = Number(m.chaosMaxHit || 0)
+    if (!flags.chaosInoculation && !elements.chaos?.exempt && !m.chaosMaxHitInfinite && chaosMaxVal > 0 && chaosMaxVal < 6000) {
+      hasLowChaos = true
+      if (chaosMaxVal < lowestMaxHit) lowestMaxHit = chaosMaxVal
+      lowMaxHitParts.push(`混沌承伤偏低：${Math.round(chaosMaxVal).toLocaleString()}（建议 ≥ 6,000）`)
+    }
+
+    if (lowMaxHitParts.length) {
+      const titleScope = hasLowEle && hasLowChaos
+        ? '元素与混沌单次最大承伤偏低'
+        : (hasLowEle ? '元素单次最大承伤偏低' : '混沌单次最大承伤偏低')
+      add(
+        'warning',
+        'defense',
+        `${titleScope}（最低 ${Math.round(lowestMaxHit).toLocaleString()}）`,
+        lowMaxHitParts.join('；'),
+        '高阶异界图与终局首领技能容易直接突破过低的一击线，建议优先提升生命/护盾总量、最大抗性、满额法术压制或混沌抗性。'
+      )
+    }
+
+    // 14. Gentle Ailment & Corrupted Blood Immunity Advisories (Lv >= 80, info-only, 0 score penalty)
+    if (!detectFreezeImmunity(snapshot)) {
+      add(
+        'info',
+        'defense',
+        '未检测到常驻冰冻免疫来源',
+        'PoB 当前未检出 100% 避免元素异常/冰冻、免疫冰冻、行动速度保底或解冻药剂（若已在游戏内启用「惊海之王」万神殿免冻可忽略）。',
+        '可启用升级后的「惊海之王」万神殿、鞋子工艺「无法被冰冻」、开启「极地装甲 / 元素净化」，或配置风暴笼罩 + 100% 避免感电。'
+      )
+    }
+    if (!detectCorruptedBloodImmunity(snapshot)) {
+      add(
+        'info',
+        'defense',
+        '未检测到腐化之血（CB）免疫或解除手段',
+        '当前珠宝、专精与药水栏均未检出「无法被施加腐化之血」或解流血/腐化之血药水。',
+        '建议低成本挑选 1 颗带「无法被施加腐化之血」腐化基底的珠宝、点出防护专精，或在药剂后缀洗出解流血/腐化之血。'
+      )
+    }
+  }
+
+  // 15. Empty Jewel Sockets & Cluster Jewel Redundant Small Passives Audit
+  const jewelAudit = snapshot?.jewelAudit || null
+  const emptySockets = Array.isArray(jewelAudit?.emptySockets) ? jewelAudit.emptySockets : []
+  if (emptySockets.length) {
+    const emptyDesc = emptySockets.map(s => {
+      if (s.kind === 'abyssal') {
+        const parentZh = pobLocalizer.slotName(s.parentSlot || '') || s.parentSlot || '装备'
+        const itemLabel = pobLocalizer.cleanDisplayItemName(s.itemName, s.baseName) || s.itemName || ''
+        return `${parentZh}${itemLabel ? `「${itemLabel}」` : ''}空深渊孔`
+      }
+      return s.kind === 'cluster' ? `星团子珠宝孔 (#${s.nodeId})` : `天赋珠宝孔 (#${s.nodeId})`
+    })
+    add(
+      'warning',
+      'gear',
+      `检测到 ${emptySockets.length} 个空置珠宝孔`,
+      emptyDesc.join('、'),
+      '已点亮的天赋/星团珠宝孔或装备深渊孔未镶嵌珠宝会白白浪费词缀与天赋点，请及时补插合适珠宝或退回多余点数。'
+    )
+  }
+
+  const redundantClusters = Array.isArray(jewelAudit?.redundantClusters) ? jewelAudit.redundantClusters : []
+  if (redundantClusters.length) {
+    const totalSaved = redundantClusters.reduce((acc, c) => acc + Math.max(0, Number(c.savedPoints || 0)), 0)
+    if (totalSaved > 0) {
+      const clusterDesc = redundantClusters.map(c => {
+        const sizeZh = c.clusterSize === 'Large' ? '大型星团' : (c.clusterSize === 'Medium' ? '中型星团' : '星团')
+        const notablesZh = (c.notableNames || []).slice(0, 3).map(n => pobLocalizer.passive(n) || n)
+        const notablePart = notablesZh.length ? `（${notablesZh.join('/')}）` : ''
+        return `${sizeZh}${notablePart}可省 ${c.savedPoints} 点`
+      })
+      add(
+        'warning',
+        'gear',
+        `星团珠宝存在 ${totalSaved} 个冗余过路小点可无损省下`,
+        clusterDesc.join('；'),
+        '经天赋图连通性校验，退回上述星团背面闭合或悬空的冗余过路小点后，所有已点亮星团大点与子珠宝插槽仍完全连通，可直接省出天赋点投入更高收益节点。'
       )
     }
   }

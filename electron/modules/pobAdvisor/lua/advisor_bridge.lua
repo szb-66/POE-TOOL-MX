@@ -944,7 +944,11 @@ local function extractMetrics(output, buildObj, ctx)
 			manaEfficiency = num(player.modDB:Sum("INC", nil, "ManaReservationEfficiency", "ReservationEfficiency"), 0)
 		end
 		if curseLimit <= 0 and player.modDB then
-			curseLimit = num(player.modDB:Sum("BASE", nil, "EnemyCurseLimit"), 0)
+			if player.modDB:Flag(nil, "CurseLimitIsMaximumPowerCharges") then
+				curseLimit = num(output.PowerChargesMax, num(player.modDB:Sum("BASE", nil, "PowerChargesMax"), 3))
+			else
+				curseLimit = num(player.modDB:Sum("BASE", nil, "EnemyCurseLimit"), 0)
+			end
 		end
 		if brandLimit <= 0 and player.modDB then
 			brandLimit = num(player.modDB:Sum("BASE", nil, "ActiveBrandLimit"), 0)
@@ -1122,9 +1126,36 @@ local function extractMetrics(output, buildObj, ctx)
 	local netEsRegenVal = output.NetEnergyShieldRegen ~= nil and num(output.NetEnergyShieldRegen, esRegenVal) or esRegenVal
 	local manaRegenVal = num(output.ManaRegenRecovery, num(output.ManaRegen, 0))
 	local netManaRegenVal = output.NetManaRegen ~= nil and num(output.NetManaRegen, manaRegenVal) or manaRegenVal
+	local lifeDegenVal = num(output.LifeDegen, 0)
+	local esDegenVal = num(output.EnergyShieldDegen, 0)
+	local totalBuildDegenVal = num(output.TotalBuildDegen, 0)
 	local lifeLeechRateVal = num(output.LifeLeechGainRate, num(output.LifeLeechRate, 0))
 	local esLeechRateVal = num(output.EnergyShieldLeechGainRate, num(output.EnergyShieldLeechRate, 0))
 	local manaLeechRateVal = num(output.ManaLeechGainRate, num(output.ManaLeechRate, 0))
+
+	local freezeAvoidChance = num(output.FreezeAvoidChance, 0)
+	local minimumActionSpeed = 0
+	local freezeImmune = false
+	local actionSpeedCannotBeSlowed = false
+	local corruptedBloodImmune = (output.CorruptedBloodImmunity == true)
+	if isMainOutput then
+		if mainModDB then
+			minimumActionSpeed = num(mainModDB:Max(nil, "MinimumActionSpeed"), 0)
+			actionSpeedCannotBeSlowed = (minimumActionSpeed >= 100)
+			corruptedBloodImmune = corruptedBloodImmune or (mainModDB:Flag(nil, "CorruptedBloodImmune") == true)
+			freezeImmune = (mainModDB:Flag(nil, "FreezeImmune") == true)
+				or (mainModDB:Flag(nil, "ElementalAilmentImmune") == true)
+				or (mainModDB:Flag(nil, "UnaffectedByFreeze") == true)
+				or actionSpeedCannotBeSlowed
+		end
+		if freezeAvoidChance >= 100 then
+			freezeImmune = true
+		elseif output.SelfFreezeDuration ~= nil and num(output.SelfFreezeDuration, 100) <= 0 then
+			freezeImmune = true
+		elseif output.SelfFreezeEffect ~= nil and num(output.SelfFreezeEffect, 100) <= 0 then
+			freezeImmune = true
+		end
+	end
 
 	local offOut = (activeDpsField == "MinionDPS" and type(output.Minion) == "table" and output.Minion) or output
 	local coldHitAvg = num(offOut and offOut.ColdHitAverage, 0)
@@ -1237,6 +1268,10 @@ local function extractMetrics(output, buildObj, ctx)
 		coldMaxHit = num(output.ColdMaximumHitTaken, 0),
 		lightningMaxHit = num(output.LightningMaximumHitTaken, 0),
 		chaosMaxHit = num(output.ChaosMaximumHitTaken, 0),
+		fireMaxHitInfinite = (output.FireMaximumHitTaken == math.huge),
+		coldMaxHitInfinite = (output.ColdMaximumHitTaken == math.huge),
+		lightningMaxHitInfinite = (output.LightningMaximumHitTaken == math.huge),
+		chaosMaxHitInfinite = (output.ChaosMaximumHitTaken == math.huge),
 		str = num(output.Str, 0),
 		dex = num(output.Dex, 0),
 		int = num(output.Int, 0),
@@ -1252,6 +1287,14 @@ local function extractMetrics(output, buildObj, ctx)
 		netEsRegen = netEsRegenVal,
 		manaRegen = manaRegenVal,
 		netManaRegen = netManaRegenVal,
+		lifeDegen = lifeDegenVal,
+		esDegen = esDegenVal,
+		totalBuildDegen = totalBuildDegenVal,
+		freezeAvoidChance = freezeAvoidChance,
+		freezeImmune = freezeImmune,
+		minimumActionSpeed = minimumActionSpeed,
+		actionSpeedCannotBeSlowed = actionSpeedCannotBeSlowed,
+		corruptedBloodImmune = corruptedBloodImmune,
 		lifeLeechRate = lifeLeechRateVal,
 		esLeechRate = esLeechRateVal,
 		manaLeechRate = manaLeechRateVal,
@@ -1890,9 +1933,20 @@ local function serializeFlasks(b)
 		local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
 		local item = slot and slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
 		if item then
+			local enchantMods = {}
+			for _, line in ipairs(item.enchantModLines or {}) do
+				local t = StripEscapes(line.line or "")
+				if t ~= "" then enchantMods[#enchantMods + 1] = t end
+			end
+			local implicitMods = {}
+			for _, line in ipairs(item.implicitModLines or {}) do
+				local t = StripEscapes(line.line or "")
+				if t ~= "" then implicitMods[#implicitMods + 1] = t end
+			end
 			local mods = {}
 			for _, line in ipairs(item.explicitModLines or {}) do
-				mods[#mods + 1] = StripEscapes(line.line or "")
+				local t = StripEscapes(line.line or "")
+				if t ~= "" then mods[#mods + 1] = t end
 			end
 			flasks[#flasks + 1] = {
 				slotName = slotName,
@@ -1904,6 +1958,8 @@ local function serializeFlasks(b)
 				quality = num(item.quality, 0),
 				rarity = item.rarity or "",
 				isUnique = (item.rarity == "UNIQUE" or item.rarity == "RELIC"),
+				enchantMods = enchantMods,
+				implicitMods = implicitMods,
 				mods = mods,
 				raw = item.raw or "",
 			}
@@ -2344,6 +2400,349 @@ local function serializeManaReservations(b)
 	return rows
 end
 
+local function serializeCurseProfile(b)
+	local env = b and b.calcsTab and b.calcsTab.mainEnv or nil
+	local player = env and env.player or nil
+	local modDB = player and player.modDB or nil
+	local output = (b and b.calcsTab and b.calcsTab.mainOutput) or (player and player.output) or {}
+	local configInput = (env and env.configInput) or (b and b.configTab and b.configTab.input) or {}
+
+	local curseLimitIsPowerCharges = (modDB and modDB:Flag(nil, "CurseLimitIsMaximumPowerCharges") == true) or false
+	local noCurseLimit = (modDB and (modDB:Flag(nil, "NoCurseLimit") == true or modDB:Flag(nil, "CursesIgnoreHexLimit") == true)) or false
+	local limit = num(output.EnemyCurseLimit, 0)
+	if limit <= 0 and modDB then
+		if curseLimitIsPowerCharges then
+			limit = num(output.PowerChargesMax, num(modDB:Sum("BASE", nil, "PowerChargesMax"), 3))
+		else
+			limit = num(modDB:Sum("BASE", nil, "EnemyCurseLimit"), 1)
+		end
+	end
+	if limit <= 0 then limit = 1 end
+
+	local seen = {}
+	local activeCurses = {}
+	local function addCurse(name, isMark, source)
+		if type(name) ~= "string" or name == "" then return end
+		local key = name:lower()
+		if seen[key] then return end
+		seen[key] = true
+		activeCurses[#activeCurses + 1] = {
+			name = name,
+			isMark = isMark == true,
+			source = source or "skill",
+		}
+	end
+
+	-- 1. Enabled enemy-targeting curses/marks from activeSkillList (includes active gems & item on-hit curses)
+	if player and type(player.activeSkillList) == "table" then
+		for _, activeSkill in ipairs(player.activeSkillList) do
+			local sg = activeSkill and activeSkill.socketGroup
+			local isSynthetic = sg and type(sg.label) == "string" and sg.label:match("^Advisor ") ~= nil
+			local groupOk = (not sg) or (sg.enabled ~= false and sg.slotEnabled ~= false)
+			if activeSkill and groupOk and not isSynthetic and type(activeSkill.buffList) == "table" then
+				local isMark = activeSkill.skillTypes and SkillType and activeSkill.skillTypes[SkillType.Mark] == true or false
+				local isAura = activeSkill.skillTypes and SkillType and activeSkill.skillTypes[SkillType.Aura] == true or false
+				local ignoreHexLimit = (not isMark) and (
+					(modDB and modDB:Flag(activeSkill.skillCfg, "CursesIgnoreHexLimit") == true)
+					or (activeSkill.skillData and activeSkill.skillData.ignoreHexLimit == true)
+				)
+				local selfOnlyAura = isAura and (
+					(modDB and modDB:Flag(nil, "SelfAurasOnlyAffectYou") == true)
+					or (activeSkill.skillModList and activeSkill.skillModList:Flag(activeSkill.skillCfg, "SelfAurasAffectYouAndLinkedTarget") == true)
+				)
+				local srcType = (sg and type(sg.source) == "string" and sg.source ~= "") and "item" or "skill"
+				for _, buff in ipairs(activeSkill.buffList) do
+					if buff and (buff.type == "Curse" or buff.type == "CurseBuff") and type(buff.name) == "string" and buff.name ~= "" then
+						local boTKey = "balanceOfTerrorSelfCast" .. buff.name:gsub(" ", "")
+						local skipBoT = (not isMark) and (configInput[boTKey] == true)
+						if not skipBoT and not ignoreHexLimit and not selfOnlyAura then
+							addCurse(buff.name, isMark, srcType)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 2. ExtraCurse list mods (e.g. flask curse auras), strictly excluding self-curses (applyToPlayer == true, e.g. Soul Mantle)
+	if modDB and b and b.data and b.data.skills then
+		for _, value in ipairs(modDB:List(nil, "ExtraCurse") or {}) do
+			if type(value) == "table" and not value.applyToPlayer and value.skillId then
+				local ge = b.data.skills[value.skillId]
+				if ge and type(ge.name) == "string" and ge.name ~= "" then
+					local isMark = ge.skillTypes and SkillType and ge.skillTypes[SkillType.Mark] == true or false
+					addCurse(ge.name, isMark, "mod")
+				end
+			end
+		end
+	end
+
+	table.sort(activeCurses, function(a, b2) return a.name < b2.name end)
+	return {
+		limit = math.floor(limit),
+		curseLimitIsPowerCharges = curseLimitIsPowerCharges,
+		noCurseLimit = noCurseLimit,
+		activeCurses = activeCurses,
+	}
+end
+
+local function isClusterJewelIncEffect(jewel)
+	if not jewel then return false end
+	if jewel.jewelData and num(jewel.jewelData.clusterJewelIncEffect, 0) > 0 then
+		return true
+	end
+	for _, list in ipairs({ jewel.explicitModLines, jewel.implicitModLines, jewel.enchantModLines }) do
+		if type(list) == "table" then
+			for _, line in ipairs(list) do
+				local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or "")):lower()
+				if text:find("increased effect of small passive skills", 1, true) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function findRedundantSmallPassivesInSubgraph(subGraph, allocNodes, parentSocketId)
+	if not subGraph or type(subGraph.nodes) ~= "table" or not subGraph.entranceNode then
+		return nil
+	end
+	local entrance = subGraph.entranceNode
+	if not entrance or not entrance.id or not allocNodes[entrance.id] then
+		return nil
+	end
+
+	local clusterNodeSet = {}
+	local allocInCluster = {}
+	for _, node in ipairs(subGraph.nodes) do
+		if node and node.id then
+			clusterNodeSet[node.id] = node
+			if allocNodes[node.id] then
+				allocInCluster[node.id] = node
+			end
+		end
+	end
+
+	-- Required nodes: entrance + all allocated Notables, Sockets, Keystones,
+	-- plus any allocated node connecting out of this cluster (other than parentSocket).
+	local requiredSet = { [entrance.id] = true }
+	local nonEntranceRequiredCount = 0
+	local notableNames = {}
+	for nid, node in pairs(allocInCluster) do
+		local isReq = (nid == entrance.id)
+			or (node.type == "Notable")
+			or (node.type == "Socket")
+			or (node.type == "Keystone")
+		if not isReq then
+			for _, linked in ipairs(node.linked or {}) do
+				if linked and linked.id and linked.id ~= parentSocketId and not clusterNodeSet[linked.id] and allocNodes[linked.id] then
+					isReq = true
+					break
+				end
+			end
+		end
+		if isReq then
+			if not requiredSet[nid] then
+				requiredSet[nid] = true
+				nonEntranceRequiredCount = nonEntranceRequiredCount + 1
+			end
+			if node.type == "Notable" and node.dn and node.dn ~= "" then
+				notableNames[#notableNames + 1] = node.dn
+			end
+		end
+	end
+	if nonEntranceRequiredCount < 1 then
+		return nil
+	end
+
+	local removable = {}
+	for nid, node in pairs(allocInCluster) do
+		if node.type == "Normal" and not requiredSet[nid] then
+			removable[#removable + 1] = node
+		end
+	end
+	if #removable == 0 or #removable > 12 then
+		return nil
+	end
+	table.sort(removable, function(a, b2) return (tonumber(a.id) or 0) < (tonumber(b2.id) or 0) end)
+
+	local totalRequired = 0
+	for _ in pairs(requiredSet) do totalRequired = totalRequired + 1 end
+
+	local function allRequiredConnected(allowedSet)
+		local visited = { [entrance.id] = true }
+		local queue = { entrance }
+		local head = 1
+		local reqReached = 1
+		while head <= #queue do
+			local cur = queue[head]
+			head = head + 1
+			for _, nb in ipairs(cur.linked or {}) do
+				if nb and nb.id and allowedSet[nb.id] and not visited[nb.id] then
+					visited[nb.id] = true
+					if requiredSet[nb.id] then
+						reqReached = reqReached + 1
+					end
+					queue[#queue + 1] = nb
+				end
+			end
+		end
+		return reqReached == totalRequired
+	end
+
+	-- Exact minimum-keep search: find smallest subset of `removable` needed to connect all `requiredSet`.
+	local chosenKeep = nil
+	local function searchKeep(startIdx, needCount, currentAllowed)
+		if needCount == 0 then
+			if allRequiredConnected(currentAllowed) then
+				chosenKeep = {}
+				for k, v in pairs(currentAllowed) do
+					if v then chosenKeep[k] = true end
+				end
+				return true
+			end
+			return false
+		end
+		local maxStart = #removable - needCount + 1
+		for i = startIdx, maxStart do
+			local rNode = removable[i]
+			currentAllowed[rNode.id] = true
+			if searchKeep(i + 1, needCount - 1, currentAllowed) then
+				return true
+			end
+			currentAllowed[rNode.id] = nil
+		end
+		return false
+	end
+
+	local baseAllowed = {}
+	for rid in pairs(requiredSet) do baseAllowed[rid] = true end
+
+	for k = 0, #removable - 1 do
+		if searchKeep(1, k, baseAllowed) then
+			break
+		end
+	end
+	if not chosenKeep then
+		return nil
+	end
+
+	local redundantIds = {}
+	for _, rNode in ipairs(removable) do
+		if not chosenKeep[rNode.id] then
+			redundantIds[#redundantIds + 1] = rNode.id
+		end
+	end
+	if #redundantIds == 0 then
+		return nil
+	end
+	table.sort(notableNames)
+	return {
+		savedPoints = #redundantIds,
+		redundantNodeIds = redundantIds,
+		notableNames = notableNames,
+	}
+end
+
+local function serializeJewelAudit(b)
+	local emptySockets = {}
+	local redundantClusters = {}
+	if not b or not b.itemsTab or not b.itemsTab.slots then
+		return { emptySockets = emptySockets, redundantClusters = redundantClusters }
+	end
+
+	-- 1. Allocated passive tree & cluster sub-socket jewel sockets with no jewel equipped
+	if b.spec and b.spec.allocNodes then
+		for nodeId, node in pairs(b.spec.allocNodes) do
+			if node and node.type == "Socket" then
+				local slotName = "Jewel " .. tostring(nodeId)
+				local slot = b.itemsTab.slots[slotName]
+				local itemId = (slot and slot.selItemId and slot.selItemId > 0) and slot.selItemId
+					or (b.spec.jewels and b.spec.jewels[nodeId] or 0)
+				local item = (itemId and itemId > 0 and b.itemsTab.items) and b.itemsTab.items[itemId] or nil
+				if not item then
+					emptySockets[#emptySockets + 1] = {
+						kind = (node.expansionJewel ~= nil) and "cluster" or "tree",
+						slotName = slotName,
+						nodeId = nodeId,
+						name = node.dn or "Jewel Socket",
+					}
+				end
+			end
+		end
+	end
+
+	-- 2. Abyssal sockets on equipped gear (verified against PoB item.abyssalSocketCount & ItemsTab Abyssal Socket slots)
+	local abyssalParentSlots = { "Belt", "Helmet", "Gloves", "Boots", "Body Armour", "Weapon 1", "Weapon 2" }
+	for _, parentSlotName in ipairs(abyssalParentSlots) do
+		local pSlot = b.itemsTab.slots[parentSlotName]
+		local pItem = pSlot and pSlot.selItemId and pSlot.selItemId > 0 and b.itemsTab.items[pSlot.selItemId] or nil
+		local abCount = pItem and math.floor(num(pItem.abyssalSocketCount, 0)) or 0
+		if pItem and abCount > 0 then
+			for i = 1, abCount do
+				local abSlotName = parentSlotName .. " Abyssal Socket " .. tostring(i)
+				local abSlot = b.itemsTab.slots[abSlotName]
+				local abItem = abSlot and abSlot.selItemId and abSlot.selItemId > 0 and b.itemsTab.items[abSlot.selItemId] or nil
+				if abSlot and not abItem then
+					emptySockets[#emptySockets + 1] = {
+						kind = "abyssal",
+						slotName = abSlotName,
+						parentSlot = parentSlotName,
+						itemName = StripEscapes(pItem.title or pItem.name or pItem.baseName or ""),
+						baseName = StripEscapes(pItem.baseName or ""),
+					}
+				end
+			end
+		end
+	end
+
+	table.sort(emptySockets, function(a, b2) return tostring(a.slotName) < tostring(b2.slotName) end)
+
+	-- 3. Large / Medium Cluster Jewel redundant small passive pathing audit (graph connectivity proof)
+	if b.spec and type(b.spec.subGraphs) == "table" and b.spec.allocNodes then
+		for sgKey, subGraph in pairs(b.spec.subGraphs) do
+			local parentSocket = subGraph and subGraph.parentSocket
+			local parentSocketId = parentSocket and parentSocket.id
+			local jewel = nil
+			if parentSocketId then
+				if type(b.spec.GetSocketedJewel) == "function" then
+					jewel = b.spec:GetSocketedJewel(parentSocketId)
+				elseif b.spec.jewels and b.spec.jewels[parentSocketId] then
+					jewel = b.itemsTab.items[b.spec.jewels[parentSocketId]]
+				end
+			end
+			if jewel and jewel.clusterJewel and jewel.clusterJewel.size ~= "Small" and not isClusterJewelIncEffect(jewel) then
+				local res = findRedundantSmallPassivesInSubgraph(subGraph, b.spec.allocNodes, parentSocketId)
+				if res and res.savedPoints >= 1 then
+					local skillName = ""
+					if jewel.clusterJewel.skills and jewel.clusterJewelSkill and jewel.clusterJewel.skills[jewel.clusterJewelSkill] then
+						skillName = jewel.clusterJewel.skills[jewel.clusterJewelSkill].name or ""
+					end
+					redundantClusters[#redundantClusters + 1] = {
+						subGraphId = sgKey,
+						parentSocketId = parentSocketId,
+						clusterSize = jewel.clusterJewel.size,
+						jewelName = StripEscapes(jewel.title or jewel.name or jewel.baseName or ""),
+						baseName = StripEscapes(jewel.baseName or ""),
+						clusterSkill = skillName,
+						totalNodes = num(jewel.clusterJewelNodeCount, #subGraph.nodes),
+						savedPoints = res.savedPoints,
+						redundantNodeIds = res.redundantNodeIds,
+						notableNames = res.notableNames,
+					}
+				end
+			end
+		end
+	end
+	table.sort(redundantClusters, function(a, b2) return (tonumber(a.parentSocketId) or 0) < (tonumber(b2.parentSocketId) or 0) end)
+
+	return {
+		emptySockets = emptySockets,
+		redundantClusters = redundantClusters,
+	}
+end
+
 local function buildSnapshot(b)
 	local output = b.calcsTab and b.calcsTab.mainOutput or {}
 	local skills = serializeSkills(b)
@@ -2392,6 +2791,8 @@ local function buildSnapshot(b)
 		slots = serializeSlots(b),
 		flasks = serializeFlasks(b),
 		jewels = serializeJewels(b),
+		curseProfile = serializeCurseProfile(b),
+		jewelAudit = serializeJewelAudit(b),
 		allocatedPassives = serializeAllocatedPassives(b),
 		config = serializeConfig(b),
 	}
@@ -4061,6 +4462,9 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_124859000", line = "90% increased Evasion Rating", value = 90, label = "底材闪避百分比", scope = "armourOrShield" },
 	{ id = "explicit.stat_4052037485", line = "+80 to maximum Energy Shield", value = 80, label = "底材能量护盾", scope = "armourOrShield" },
 	{ id = "explicit.stat_4015621042", line = "90% increased Energy Shield", value = 90, label = "底材护盾百分比", scope = "armourOrShield" },
+	{ id = "explicit.stat_2866361420", line = "20% increased Armour", value = 20, label = "全局护甲百分比", scope = "globalArmourEva" },
+	{ id = "explicit.stat_2106365538", line = "20% increased Evasion Rating", value = 20, label = "全局闪避百分比", scope = "globalArmourEva" },
+	{ id = "explicit.stat_2748665614", line = "10% increased maximum Mana", value = 10, label = "最大魔力百分比", scope = "manaPct" },
 
 	-- Resistances, Max Resistances, Suppression, Block, Regen, Mana, Utility
 	{ id = "pseudo.pseudo_total_elemental_resistance", line = "+30% to all Elemental Resistances", value = 90, label = "总元素抗性" },
@@ -4081,12 +4485,17 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_3741323227", line = "25% increased Flask Effect Duration", value = 25, label = "药剂持续时间", scope = "beltOnly" },
 	{ id = "explicit.stat_1452809865", line = "25% increased Flask Charges gained", value = 25, label = "药剂充能获取", scope = "beltOnly" },
 	{ id = "explicit.stat_644456512", line = "15% reduced Flask Charges used", value = 15, label = "药剂充能消耗降低", scope = "beltOnly" },
+	{ id = "explicit.stat_1004011302", line = "15% increased Cooldown Recovery Rate", value = 15, label = "冷却回复速率", scope = "cdrSlot" },
 
 	-- Attributes & Accuracy
 	{ id = "pseudo.pseudo_total_strength", line = "+45 to Strength", value = 45, label = "力量" },
 	{ id = "pseudo.pseudo_total_dexterity", line = "+45 to Dexterity", value = 45, label = "敏捷" },
 	{ id = "pseudo.pseudo_total_intelligence", line = "+45 to Intelligence", value = 45, label = "智慧" },
 	{ id = "pseudo.pseudo_total_all_attributes", line = "+25 to all Attributes", value = 25, label = "全属性", scope = "allAttr" },
+	{ id = "explicit.stat_734614379", line = "10% increased Strength", value = 10, label = "力量百分比", scope = "attrPct" },
+	{ id = "explicit.stat_4139681126", line = "10% increased Dexterity", value = 10, label = "敏捷百分比", scope = "attrPct" },
+	{ id = "explicit.stat_656461285", line = "10% increased Intelligence", value = 10, label = "智慧百分比", scope = "attrPct" },
+	{ id = "explicit.stat_3143208761", line = "10% increased Attributes", value = 10, label = "全属性百分比", scope = "attrPct" },
 	{ id = "explicit.stat_803737631", line = "+350 to Accuracy Rating", value = 350, label = "命中值", scope = "accuracy" },
 
 	-- Speed & Critical Strikes
@@ -4125,12 +4534,16 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_2231156303", line = "30% increased Lightning Damage", value = 30, label = "闪电伤害", scope = "eleIncDamage" },
 	{ id = "explicit.stat_736967255", line = "30% increased Chaos Damage", value = 30, label = "混沌伤害", scope = "eleIncDamage" },
 
-	-- Damage over Time Multipliers
+	-- Damage over Time Multipliers & Faster Ailments
 	{ id = "explicit.stat_3988349707", line = "+25% to Damage over Time Multiplier", value = 25, label = "持续伤害加成", scope = "dotMulti" },
 	{ id = "explicit.stat_3382807662", line = "+25% to Fire Damage over Time Multiplier", value = 25, label = "火焰持续伤害加成", scope = "eleDotMulti" },
 	{ id = "explicit.stat_1950806024", line = "+25% to Cold Damage over Time Multiplier", value = 25, label = "冰霜持续伤害加成", scope = "eleDotMulti" },
 	{ id = "explicit.stat_4055307827", line = "+25% to Chaos Damage over Time Multiplier", value = 25, label = "混沌持续伤害加成", scope = "eleDotMulti" },
 	{ id = "explicit.stat_1314617696", line = "+25% to Physical Damage over Time Multiplier", value = 25, label = "物理持续伤害加成", scope = "eleDotMulti" },
+	{ id = "explicit.stat_538241406", line = "Damaging Ailments deal damage 12% faster", value = 12, label = "伤害异常加速", scope = "ailmentFaster" },
+	{ id = "explicit.stat_2907156609", line = "Poisons you inflict deal Damage 15% faster", value = 15, label = "中毒伤害加速", scope = "poisonFaster" },
+	{ id = "explicit.stat_2443492284", line = "Ignites you inflict deal Damage 15% faster", value = 15, label = "点燃伤害加速", scope = "igniteFaster" },
+	{ id = "explicit.stat_3828375170", line = "Bleeding you inflict deals Damage 15% faster", value = 15, label = "流血伤害加速", scope = "bleedFaster" },
 
 	-- Gem Levels
 	{ id = "explicit.stat_4283407333", line = "+1 to Level of all Skill Gems", value = 1, label = "全技能宝石等级", scope = "amuletOnly" },
@@ -4147,6 +4560,8 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_4226189338", line = "+1 to Level of all Chaos Spell Skill Gems", value = 1, label = "混沌法术技能石等级", scope = "casterWeaponOrShield" },
 	{ id = "explicit.stat_2162097452", line = "+2 to Level of all Minion Skill Gems", value = 2, label = "召唤生物技能石等级", scope = "helmetOnly" },
 	{ id = "explicit.stat_2162097452", line = "+1 to Level of all Minion Skill Gems", value = 1, label = "召唤生物技能石等级", scope = "minionWeaponOrShield" },
+	{ id = "explicit.stat_2843100721", line = "+1 to Level of Socketed Gems", value = 1, label = "插槽内宝石等级", scope = "socketedGemsSlot" },
+	{ id = "explicit.stat_2027269580", line = "+2 to Level of Socketed Bow Gems", value = 2, label = "插槽内弓类宝石等级", scope = "bowOnly" },
 
 	-- Minion Specific
 	{ id = "explicit.stat_1589917703", line = "Minions deal 60% increased Damage", value = 60, label = "召唤生物伤害", scope = "minionSlot" },
@@ -4208,6 +4623,16 @@ local function isProbeAllowedForSlot(probe, slotName, itemType)
 	local isAttackWeapon = isWeaponSlot and (ATTACK_WEAPON_TYPES[itemType] == true)
 
 	if scope == "armourOrShield" then return isArmour4 or isShield end
+	if scope == "globalArmourEva" then return isAmulet or isBelt end
+	if scope == "manaPct" then return isAmulet or isRing or isBelt or slotName == "Body Armour" end
+	if scope == "attrPct" then return isAmulet or isBelt or slotName == "Body Armour" end
+	if scope == "cdrSlot" then return isBelt or slotName == "Boots" end
+	if scope == "ailmentFaster" then return slotName == "Boots" or slotName == "Gloves" or isBelt or isAmulet or isQuiver end
+	if scope == "poisonFaster" then return slotName == "Boots" or slotName == "Gloves" or isRing or isAmulet or isAttackWeapon end
+	if scope == "igniteFaster" then return slotName == "Boots" or slotName == "Gloves" or isRing or isAmulet or isBelt or isCasterWeapon end
+	if scope == "bleedFaster" then return slotName == "Boots" or slotName == "Gloves" or isAmulet or isQuiver or isAttackWeapon end
+	if scope == "bowOnly" then return isBow end
+	if scope == "socketedGemsSlot" then return isBow or itemType == "Staff" or itemType == "Warstaff" or slotName == "Body Armour" end
 	if scope == "globalEs" then return not (isArmour4 or isShield) end
 	if scope == "lifePct" then return isBelt or slotName == "Body Armour" or isAmulet end
 	if scope == "esPct" then return isAmulet or isBelt or isRing end

@@ -92,6 +92,7 @@ function getCatalogSuffixIndex(catalog) {
 function cleanModText(line) {
   return String(line || '')
     .replace(/\[[^[\]|]*\|([^[\]]*)\]/gu, '$1')
+    .replace(/\[([^[\]|]+)\]/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -509,6 +510,30 @@ function buildCrossSourceQueryIds(catalog, primaryId, sourceType) {
   return ids
 }
 
+function buildCatalogFallbackModTexts(textEn) {
+  const candidates = [textEn]
+  const raw = String(textEn || '').trim()
+  if (!raw) return candidates
+
+  // Singular/plural and wording normalizations observed on 3.30 official trade exports
+  if (/^Has (\d+) Abyssal Socket$/i.test(raw)) {
+    candidates.push(raw.replace(/^Has (\d+) Abyssal Socket$/i, 'Has $1 Abyssal Sockets'))
+  }
+  if (/^Projectiles Pierce an additional Target$/i.test(raw)) {
+    candidates.push('Projectiles Pierce 1 additional Targets')
+  }
+  if (/^Non-Vaal Strike Skills target (\d+) additional nearby Enemies$/i.test(raw)) {
+    candidates.push(raw.replace(/^Non-Vaal Strike Skills target (\d+) additional nearby Enemies$/i, 'Non-Vaal Strike Skills target $1 additional nearby Enemy'))
+  }
+  if (/^Trigger a Socketed Spell when you Use a Skill, with a (\d+(?:\.\d+)?) second Cooldown$/i.test(raw)) {
+    candidates.push(raw.replace(
+      /^Trigger a Socketed Spell when you Use a Skill, with a (\d+(?:\.\d+)?) second Cooldown$/i,
+      'Trigger a Socketed Spell on Using a Skill, with a $1 second Cooldown Spells Triggered this way have 150% more Cost'
+    ))
+  }
+  return candidates
+}
+
 function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType, options = {}) {
   const { slotName = '', cnCatalog = null, serverId = '' } = options
   const allowedIdSet = serverId === 'cn' && cnCatalog ? getQueryableStatIdSet(cnCatalog) : null
@@ -549,21 +574,25 @@ function resolveModAgainstCatalog(catalog, { textEn, sourceType }, itemType, opt
   const localDomain = resolveSlotLocalDomain(itemType, slotName)
   const slotCategory = itemType || slotName || ''
   const ctx = { category: slotCategory, localDomain }
+  const textCandidates = buildCatalogFallbackModTexts(textEn)
   let matched = null
-  for (const t of typeOrder) {
-    const res = resolveCatalogStat(catalog, textEn, t, ctx)
-    if (res.match && (!allowedIdSet || allowedIdSet.has(res.match.id))) {
-      matched = res.match
-      break
+  for (const candidateText of textCandidates) {
+    for (const t of typeOrder) {
+      const res = resolveCatalogStat(catalog, candidateText, t, ctx)
+      if (res.match && (!allowedIdSet || allowedIdSet.has(res.match.id))) {
+        matched = res.match
+        break
+      }
+      const candidateList = res.candidates?.length
+        ? res.candidates
+        : (res.match ? [res.match] : [])
+      const picked = pickBestSlotCandidate(candidateList, { localDomain, slotCategory, allowedIdSet })
+      if (picked) {
+        matched = picked
+        break
+      }
     }
-    const candidateList = res.candidates?.length
-      ? res.candidates
-      : (res.match ? [res.match] : [])
-    const picked = pickBestSlotCandidate(candidateList, { localDomain, slotCategory, allowedIdSet })
-    if (picked) {
-      matched = picked
-      break
-    }
+    if (matched) break
   }
 
   if (!matched) {
