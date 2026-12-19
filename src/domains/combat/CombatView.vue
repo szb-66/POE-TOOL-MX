@@ -1,10 +1,20 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="activeTab"
     class="combat-page"
     :tabs="combatTabs"
     help-page-id="combat"
   >
+
+      <template #tabs-extra>
+        <el-button v-if="mechanicRollerStore.running" type="danger" @click="stopMapMechanicRoller()">
+          {{ mechanicRollerStore.status === 'starting' ? '取消洗词初始化' : '停止洗词' }}
+        </el-button>
+        <el-tag v-if="combatStore.active" :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
+        <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止喝药</el-button>
+        <el-button v-else-if="activeTab === 'potion'" type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始喝药</el-button>
+      </template>
 
       <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
 
@@ -17,11 +27,10 @@
                 <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
-                <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
               </div>
               <div class="module-action">
-                <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止</el-button>
-                <el-button v-else type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始</el-button>
+                <el-button text @click="passive.$el.scrollIntoView()">被动喝药</el-button>
+                <el-button text @click="loop.$el.scrollIntoView()">主动喝药</el-button>
               </div>
             </div>
           </template>
@@ -37,7 +46,6 @@
             <el-alert type="info" :title="combatStore.areaGate.warning" show-icon :closable="false" />
           </div>
 
-          <div class="subsection-title">安全区保护</div>
           <div class="safe-zone-row">
             <el-switch v-model="config.autoPauseInSafeZone" />
             <span class="safe-zone-label">进入安全区自动暂停</span>
@@ -69,7 +77,7 @@
           </el-form>
         </el-card>
 
-        <el-card shadow="never" class="section-card combat-module" data-module="passive-potion">
+        <el-card shadow="never" class="section-card combat-module" data-module="passive-potion" ref="passive">
           <template #header>
             <div class="module-header">
               <div class="module-title">
@@ -166,7 +174,7 @@
           </el-row>
         </el-card>
 
-        <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
+        <el-card shadow="never" class="section-card combat-module" data-module="active-potion" ref="loop">
           <template #header>
             <div class="module-header">
               <div class="module-title">
@@ -270,6 +278,7 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useCombatStore } from '@/stores/combat'
 import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { electronApi } from '@/api/electron'
+import { stopMapMechanicRoller } from '@/utils/mapMechanicRollerService'
 import MapMechanicRollerTab from './MapMechanicRollerTab.vue'
 import { canUseGameInput } from '@/utils/serverContext.js'
 import { commitGlobalShortcut } from '@/utils/scriptService'
@@ -300,6 +309,10 @@ const combatStore = useCombatStore()
 const mechanicRollerStore = useMapMechanicRollerStore()
 const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
 const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
+const page = ref(null)
+const passive = ref(null)
+const loop = ref(null)
+watch(activeTab, () => page.value?.setScrollTop())
 const combatTabs = computed(() => [
   { name: 'potion', label: '喝药', dot: Boolean(combatStore.active), dotTone: 'primary' },
   { name: 'portal', label: '回城' },
@@ -678,9 +691,14 @@ async function saveShortcut(key, value) {
 .resource-grid { margin: 0; }
 .resource-grid > .el-col { display: flex; }
 .resource-grid .el-card { width: 100%; }
-.section-card { margin-bottom: 18px; }
+.section-card { margin-bottom: 12px; }
+.section-card :deep(.el-card__header) { padding: 10px 16px; }
+.section-card :deep(.el-card__body) { padding: 14px 16px; }
 .subsection-title { margin-bottom: 12px; font-weight: 600; }
-.frequency-form :deep(.el-form-item) { margin-bottom: 12px; }
+.frequency-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.frequency-form :deep(.el-form-item) { margin: 0; display: block; }
+.frequency-form :deep(.el-form-item__label) { height: auto; line-height: 1.5; margin-bottom: 4px; }
+.frequency-form :deep(.el-input-number) { width: min(150px, 75%); }
 .loop-list { display: grid; gap: 10px; }
 .loop-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .loop-add-row { display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 8px; }

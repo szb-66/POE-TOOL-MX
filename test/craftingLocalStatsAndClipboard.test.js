@@ -29,7 +29,8 @@ import { ManualSessionManager } from '../electron/modules/crafting/manualSession
 import {
   CURRENCY_ICON_MAP,
   CURRENCY_LAYOUT_GROUPS,
-  getCurrencyIcon
+  getCurrencyIcon,
+  materialIconSrc
 } from '../src/domains/crafting/currencyIcons.js'
 
 const cnDataset = normalizeCraftingDataset(
@@ -469,6 +470,36 @@ describe('manual/itemEditor 自由捏胚子', () => {
 })
 
 describe('currencyIcons 图标与固定槽位映射', () => {
+  test('双服精华、化石、共振器、通货与工艺消耗均解析到独立的本地 PNG', async () => {
+    const materialIds = new Set(Object.keys(CURRENCY_ICON_MAP))
+    for (const dataset of [cnDataset, enDataset]) {
+      for (const modifier of dataset.modifiers.filter(entry => entry.source === 'essence')) {
+        for (const tier of modifier.tiers) {
+          if (tier.sourceItem) materialIds.add(`essence:${tier.sourceItem.id}`)
+        }
+      }
+      for (const craft of dataset.crafts) {
+        for (const cost of craft.cost || []) {
+          assert.ok(materialIconSrc(cost.resourceId), `未映射 ${cost.resourceName} (${cost.resourceId})`)
+          if (/^(fossil|resonator):/.test(cost.resourceId)) materialIds.add(cost.resourceId)
+        }
+      }
+    }
+    for (const [prefix, count] of [['essence:', 106], ['fossil:', 25], ['resonator:', 4]]) {
+      assert.equal([...materialIds].filter(id => id.startsWith(prefix)).length, count)
+    }
+    const urls = new Set()
+    for (const id of materialIds) {
+      const src = materialIconSrc(id)
+      assert.match(src, /\.png$/, id)
+      const bytes = await readFile(fileURLToPath(src))
+      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', id)
+      assert.ok(!urls.has(src), `不同材料误用相同图片: ${id}`)
+      urls.add(src)
+    }
+    assert.equal(materialIconSrc('essence:unknown'), '')
+  })
+
   test('所有 PNG 映射指向真实存在文件，无 PNG 项提供合法 SVG 兜底且布局组包含全部通货', () => {
     assert.equal(CURRENCY_LAYOUT_GROUPS.length, 5)
     for (const [id, icon] of Object.entries(CURRENCY_ICON_MAP)) {

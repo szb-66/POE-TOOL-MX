@@ -77,7 +77,7 @@ async function resolveCatalogDisplay() {
     catalogRefs.forEach((refItem, idx) => {
       const resolved = result.affixConditions[idx]
       const current = groups.value[refItem.groupIndex]?.[refItem.key]?.[refItem.index]
-      if (!resolved || !current || current.id !== refItem.condition.id) return
+      if (!resolved || current !== refItem.condition) return
       if (
         resolved.effectPattern !== current.effectPattern
         || resolved.keyword !== current.keyword
@@ -182,7 +182,16 @@ function removeGroup(index) {
 .column-header .count-selector { margin-left: auto; font-size: var(--font-size-xs); font-weight: normal; }
 :deep(.affix-condition-row) { display: grid; grid-template-columns: auto minmax(0, 1fr) 170px auto; align-items: center; gap: var(--spacing-sm); margin-bottom: var(--spacing-sm); }
 .add-group { width: 100%; }
-:global(.affix-suggestion-popper .el-autocomplete-suggestion__wrap), :global(.affix-tier-popper .el-select-dropdown__wrap) { max-height: min(420px, 60vh) !important; overflow-y: auto !important; overscroll-behavior: contain; scrollbar-gutter: stable; }
+:global(.affix-suggestion-popper.el-popper) { width: min(620px, calc(100vw - 32px)); }
+:global(.affix-suggestion-popper .el-autocomplete-suggestion) { min-width: 0 !important; }
+:global(.affix-suggestion-popper .el-autocomplete-suggestion__wrap),
+:global(.affix-tier-popper .el-select-dropdown__wrap) {
+  max-height: min(420px, var(--affix-list-height, 40vh)) !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  box-sizing: border-box;
+}
 :global(.affix-suggestion-popper .el-scrollbar__bar.is-vertical), :global(.affix-tier-popper .el-scrollbar__bar.is-vertical) { opacity: 1; }
 :global(.affix-suggestion-popper .el-autocomplete-suggestion li) { height: auto; min-height: 58px; padding: 9px 14px; border-left: 3px solid transparent; line-height: 1.45; white-space: normal; transition: background-color var(--el-transition-duration-fast), border-color var(--el-transition-duration-fast); }
 :global(.affix-suggestion-popper .el-autocomplete-suggestion li:hover), :global(.affix-suggestion-popper .el-autocomplete-suggestion li.highlighted), :global(.affix-tier-popper .el-select-dropdown__item:hover), :global(.affix-tier-popper .el-select-dropdown__item.is-hovering) { border-left-color: var(--el-color-primary); background-color: var(--el-color-primary-light-9) !important; }

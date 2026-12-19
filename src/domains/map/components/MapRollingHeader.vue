@@ -6,6 +6,8 @@
           <label class="form-label">预设</label>
           <PresetSelector :type="presetType" />
         </div>
+      </div>
+      <div class="header-group header-group--actions">
         <div class="form-item">
           <label class="form-label">洗图方法</label>
           <el-select :model-value="profile.method" class="form-select" @update:model-value="updateMethod">
@@ -13,11 +15,8 @@
             <el-option label="混沌石" value="chaos" />
           </el-select>
         </div>
-      </div>
-
-      <div class="header-group header-group--actions">
         <div class="form-item">
-          <label class="form-label">开始</label>
+          <label class="form-label">启动键</label>
           <KeyCaptureInput
             :model-value="shortcuts.mapStart"
             class="form-input-short"
@@ -201,9 +200,9 @@ const listPriority = computed(() => (
 .map-header {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  margin-bottom: 18px;
-  padding: 16px 20px;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
   border: 1px solid var(--border-base);
   border-radius: 8px;
   background: var(--bg-primary);
@@ -214,15 +213,17 @@ const listPriority = computed(() => (
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 20px;
+  gap: 8px 20px;
 }
 
 .header-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 18px;
+  gap: 8px 12px;
 }
+
+.header-group--actions { flex: 1 1 640px; }
 
 .form-item {
   display: flex;
@@ -237,7 +238,7 @@ const listPriority = computed(() => (
 }
 
 .form-select {
-  width: 112px;
+  width: 100px;
 }
 
 .form-input-short {
@@ -245,7 +246,8 @@ const listPriority = computed(() => (
 }
 
 .start-button {
-  min-width: 84px;
+  min-width: 68px;
+  margin-left: auto;
 }
 
 .header-options-row {
@@ -253,8 +255,8 @@ const listPriority = computed(() => (
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 18px;
-  padding-top: 12px;
+  gap: 8px 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-base);
 }
 

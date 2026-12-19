@@ -60,7 +60,8 @@
               >
                 <span class="slot-icon-frame">
                   <img
-                    :src="slot.icon.src || slot.icon.fallbackSrc"
+                    v-if="slot.icon.src"
+                    :src="slot.icon.src"
                     :alt="slot.name"
                     class="slot-icon-img"
                   />
@@ -103,6 +104,7 @@
             @mouseleave="onHoverLeave"
           >
             <div class="craft-card-head">
+              <img v-if="materialIconSrc('essence:' + essence.id)" :src="materialIconSrc('essence:' + essence.id)" class="material-icon" alt="" />
               <strong>{{ essence.displayName || essence.name }}</strong>
               <i class="card-tag">{{ essence.essenceTier === 8 ? '特殊 T8' : `T${essence.essenceTier}` }}</i>
             </div>
@@ -167,7 +169,7 @@
             </div>
             <p class="mod-highlight">{{ craft.displayEffect || craft.effect }}</p>
             <div class="craft-card-foot">
-              <small class="cost-line">消耗：{{ formatCosts(craft.cost) }}</small>
+              <small class="cost-line">消耗：<MaterialCosts :costs="craft.cost" /></small>
               <small v-if="!craft.canApply" class="reason-line">{{ craft.unavailableReason }}</small>
             </div>
           </button>
@@ -180,11 +182,13 @@
         <div class="resonator-builder">
           <el-radio-group v-model="resonatorSockets" size="small">
             <el-radio-button v-for="res in store.fossils.resonators" :key="res.id" :value="res.sockets">
+              <img v-if="materialIconSrc('resonator:' + res.id)" :src="materialIconSrc('resonator:' + res.id)" class="socket-icon" :alt="res.name" />
               {{ res.sockets }} 孔
             </el-radio-button>
           </el-radio-group>
           <div class="fossil-slots">
             <span v-for="slot in resonatorSockets" :key="slot" :class="{ filled: selectedFossils[slot - 1] }">
+              <img v-if="selectedFossils[slot - 1]" :src="materialIconSrc('fossil:' + selectedFossils[slot - 1].id)" class="socket-icon" alt="" />
               {{ selectedFossils[slot - 1]?.name || '空孔' }}
             </span>
           </div>
@@ -217,6 +221,7 @@
             @mouseleave="onHoverLeave"
           >
             <div class="craft-card-head">
+              <img v-if="materialIconSrc('fossil:' + fossil.id)" :src="materialIconSrc('fossil:' + fossil.id)" class="material-icon" alt="" />
               <strong>{{ fossil.name }}</strong>
               <i class="card-tag">{{ fossil.special ? '特殊' : '权重' }}</i>
             </div>
@@ -262,7 +267,7 @@
             </div>
             <p class="card-desc">{{ craft.consequences }}</p>
             <div class="craft-card-foot">
-              <small class="cost-line">{{ formatCosts(craft.cost) }}</small>
+              <small class="cost-line"><MaterialCosts :costs="craft.cost" /></small>
               <small v-if="!craft.canApply" class="reason-line">{{ craft.unavailableReason }}</small>
             </div>
           </button>
@@ -291,7 +296,7 @@
             @mouseenter="onHoverEnter($event, 'eldritch', craft.id, craft)"
             @mouseleave="onHoverLeave"
           >
-            <img :src="iconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
+            <img v-if="materialIconSrc(craft.id)" :src="materialIconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
             <div class="icon-card-body">
               <div class="craft-card-head">
                 <strong>{{ craft.name }}</strong>
@@ -341,7 +346,7 @@
             @mouseenter="onHoverEnter($event, 'veiled', craft.id, craft)"
             @mouseleave="onHoverLeave"
           >
-            <img :src="iconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
+            <img v-if="materialIconSrc(craft.id)" :src="materialIconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
             <div class="icon-card-body">
               <div class="craft-card-head">
                 <strong>{{ craft.name }}</strong>
@@ -434,7 +439,7 @@
             @mouseenter="onHoverEnter($event, 'influence', craft.id, craft)"
             @mouseleave="onHoverLeave"
           >
-            <img :src="iconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
+            <img v-if="materialIconSrc(craft.id)" :src="materialIconSrc(craft.id)" :alt="craft.name" class="card-orb-icon" />
             <div class="icon-card-body">
               <div class="craft-card-head">
                 <strong>{{ craft.name }}</strong>
@@ -554,7 +559,7 @@
         <p v-else-if="hoveredMeta.effect" class="gt-desc">{{ hoveredMeta.effect }}</p>
 
         <div class="gt-meta">
-          <div v-if="hoveredMeta.cost?.length"><b>消耗：</b>{{ formatCosts(hoveredMeta.cost) }}</div>
+          <div v-if="hoveredMeta.cost?.length"><b>消耗：</b><MaterialCosts :costs="hoveredMeta.cost" /></div>
           <div v-if="hoveredMeta.requirements"><b>条件：</b>{{ hoveredMeta.requirements }}</div>
           <div v-if="hoveredMeta.consequences"><b>结果：</b>{{ hoveredMeta.consequences }}</div>
           <div v-if="hoveredMeta.replacesExisting">
@@ -618,9 +623,10 @@
 </template>
 
 <script setup>
+import MaterialCosts from './MaterialCosts.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useCraftingStore } from '../craftingStore.js'
-import { CURRENCY_LAYOUT_GROUPS, getCurrencyIcon } from '../currencyIcons.js'
+import { CURRENCY_LAYOUT_GROUPS, getCurrencyIcon, materialIconSrc } from '../currencyIcons.js'
 import { formatDps } from '../displayFormat.js'
 import {
   INFLUENCE_LABELS,
@@ -630,7 +636,6 @@ import {
   beastCategoryLabel,
   benchKindLabel,
   eldritchSourceLabel,
-  formatCosts,
   formatPercent,
   rarityLabel,
   vaalOutcomeLabel
@@ -685,10 +690,6 @@ function tabLabel(name, count) {
   return count ? `${name} (${count})` : name
 }
 
-function iconSrc(id) {
-  const icon = getCurrencyIcon(id)
-  return icon.src || icon.fallbackSrc
-}
 
 function influenceLabel(influence) {
   return store.influence?.influenceLabels?.[influence] || INFLUENCE_LABELS[influence] || influence
@@ -820,9 +821,11 @@ function onHoverEnter(event, domain, actionId, item, payload = {}) {
   clearTimeout(previewTimer)
   const targetEl = event.currentTarget
   const canPreview = domain !== 'fossil-info' && Boolean(item?.canApply)
-  const icon = (domain === 'currency' || domain === 'eldritch' || domain === 'influence' || domain === 'veiled')
-    ? getCurrencyIcon(actionId)
-    : null
+  const iconId = {
+    essence: 'essence:' + actionId,
+    'fossil-info': 'fossil:' + actionId,
+    fossil: 'resonator:' + selectedResonator.value?.id
+  }[domain] || actionId
 
   hoveredEl.value = targetEl
   hoveredMeta.value = {
@@ -839,7 +842,7 @@ function onHoverEnter(event, domain, actionId, item, payload = {}) {
     requiresVaal: item.requiresVaal,
     probabilityModel: item.probabilityModel,
     unavailableReason: item.unavailableReason,
-    iconSrc: icon ? (icon.src || icon.fallbackSrc) : '',
+    iconSrc: materialIconSrc(iconId),
     canPreview
   }
 
@@ -1282,10 +1285,15 @@ defineExpose({ resetForSession })
 .prob-line { font-size: 11px; color: var(--brand-color); }
 .reason-line { font-size: 11px; color: var(--el-color-danger); }
 
+.material-icon { width: 32px; height: 32px; flex: none; object-fit: contain; }
+.material-icon + strong { flex: 1; }
+.socket-icon { width: 22px; height: 22px; object-fit: contain; vertical-align: middle; }
+.resonator-builder :deep(.el-radio-button__inner) { padding: 4px 7px; }
+
 /* Resonator */
 .resonator-builder {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
@@ -1296,6 +1304,8 @@ defineExpose({ resetForSession })
   .selection-reason { grid-column: 1 / -1; color: var(--el-color-danger); font-size: 11px; }
 }
 .fossil-slots {
+  grid-row: 2;
+  grid-column: 1 / -1;
   display: flex;
   gap: 5px;
   flex-wrap: wrap;

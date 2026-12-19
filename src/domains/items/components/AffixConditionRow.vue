@@ -1,5 +1,5 @@
 <template>
-  <div class="affix-condition-row" :class="{ 'is-disabled': condition.enabled === false }">
+  <div ref="row" class="affix-condition-row" :class="{ 'is-disabled': condition.enabled === false }">
     <el-switch
       :model-value="condition.enabled !== false"
       size="small"
@@ -7,6 +7,10 @@
       @update:model-value="updateEnabled"
     />
     <el-autocomplete
+      :placement="placement"
+      :popper-style="{ '--affix-list-height': listHeight }"
+      @focus="trackViewport"
+      @blur="stopTracking"
       :model-value="condition.keyword"
       :placeholder="placeholder"
       :fetch-suggestions="fetchSuggestions"
@@ -15,7 +19,7 @@
       popper-class="affix-suggestion-popper"
       @update:model-value="updateKeyword"
       @select="emit('select', $event)"
-      @change="emit('change')"
+      @change="commitKeyword"
     >
       <template #default="{ item }">
         <div class="suggestion-option">
@@ -55,7 +59,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
 import { affixTierItemLevelLabel } from '../../../../shared/affixConfig.js'
 
@@ -73,25 +77,47 @@ const tierOptions = computed(() => !isCatalog.value || isClusterNotable.value ? 
   ? props.condition.tiers
   : Array.from({ length: 20 }, (_, index) => ({ tier: index + 1, name: `T${index + 1}` })))
 
+const row = ref(null)
+const placement = ref('bottom-start')
+const listHeight = ref('40vh')
+
+function measureViewport() {
+  const rect = row.value?.getBoundingClientRect()
+  if (!rect) return
+  const above = rect.top
+  const below = document.documentElement.clientHeight - rect.bottom
+  placement.value = above > below ? 'top-start' : 'bottom-start'
+  // 留出箭头、边框与窗口边距，限制实际可滚动的容器。
+  listHeight.value = Math.max(0, Math.floor(Math.max(above, below) - 32)) + 'px'
+}
+
+function trackViewport() {
+  measureViewport()
+  window.addEventListener('resize', measureViewport)
+  window.addEventListener('scroll', measureViewport, true)
+}
+
+function stopTracking() {
+  window.removeEventListener('resize', measureViewport)
+  window.removeEventListener('scroll', measureViewport, true)
+}
+onBeforeUnmount(stopTracking)
+
 function updateKeyword(value) {
-  const changedCatalogText = props.condition.kind === 'catalog' && value !== props.condition.keyword
-  const next = {
-    ...props.condition,
-    keyword: value,
-    displayName: value
-  }
-  if (changedCatalogText) {
-    next.kind = 'keyword'
-    next.effectPattern = ''
-    next.affixType = ''
-    next.source = ''
-    next.sourceLabel = ''
-    next.profileId = ''
-    next.applicableLabel = ''
-    next.minTier = null
-    next.tiers = []
-  }
-  emit('update:condition', next)
+  const { id, enabled, keyword, kind } = props.condition
+  if (value === keyword && kind === 'catalog') return
+  // 手动录入与清空都脱离目录，不能带回旧的跨服标识、阶级或物等。
+  emit('update:condition', {
+    id, enabled, kind: 'keyword', keyword: value, displayName: value,
+    effectPattern: '', affixType: '', source: '', sourceLabel: '',
+    profileId: '', applicableLabel: '', minTier: null, tiers: []
+  })
+}
+
+function commitKeyword(value) {
+  // Element Plus 的清空按钮会先触发 change，再触发 autocomplete 的模型更新。
+  if (value === '') updateKeyword('')
+  emit('change')
 }
 
 function updateEnabled(value) {

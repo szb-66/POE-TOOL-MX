@@ -82,7 +82,7 @@
       />
     </el-card>
 
-    <div class="modifiers-section">
+    <div ref="modifiers" class="modifiers-section">
       <el-card class="section-card modifier-card">
         <template #header>
           <div class="card-header">
@@ -515,10 +515,15 @@ function affixTypeLabel(type) {
   if (type === 'suffix') return '后缀'
   return '前缀 / 后缀'
 }
+
+const modifiers = ref(null)
+defineExpose({ scrollToModifiers: () => modifiers.value?.scrollIntoView({ block: 'start' }) })
 </script>
 
 <style scoped lang="less">
-.profile-content { display: flex; flex-direction: column; gap: 20px; }
+.section-card :deep(.el-card__header) { padding: 10px 16px; font-weight: 600; }
+.section-card :deep(.el-card__body) { padding: 12px 16px; }
+.profile-content { display: flex; flex-direction: column; gap: 12px; }
 .section-card { border: 1px solid var(--border-base); border-radius: 8px; box-shadow: inset 0 1px rgba(255, 255, 255, .025); }
 .card-header, .card-header-title, .column-header, .condition-row, .modifier-item, .count-select, .required-mode-controls { display: flex; align-items: center; }
 .card-header { gap: 8px; min-height: 24px; }
@@ -530,10 +535,10 @@ function affixTypeLabel(type) {
 .required-mode-select { width: 92px; }
 .required-count-input { width: 62px; }
 .unit-label { color: var(--text-secondary); font-size: 12px; }
-.base-content { display: flex; gap: 20px; }
+.base-content { display: flex; gap: 12px; }
 .modifiers-section { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.base-column { flex: 1; padding: 16px; border-radius: 4px; background: var(--bg-secondary); }
-.column-header { gap: 8px; margin-bottom: 16px; color: var(--text-primary); font-weight: 500; }
+.base-column { flex: 1; min-width: 0; padding: 12px; border-radius: 4px; background: var(--bg-secondary); }
+.column-header { min-height: 24px; gap: 8px; margin-bottom: 8px; color: var(--text-primary); font-weight: 500; }
 .count-select { gap: 8px; margin-left: auto; font-size: 12px; font-weight: normal; }
 .count-select :deep(.el-input-number) { width: 60px; }
 .conditions-list, .modifier-list { display: flex; flex-direction: column; gap: 8px; }
@@ -551,6 +556,12 @@ function affixTypeLabel(type) {
 .add-btn { justify-content: flex-start; margin-top: 8px; padding-left: 0; }
 @media (max-width: 1180px) { .modifiers-section { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) {
+  .base-column { padding: 10px; }
+  .condition-row { gap: 6px; }
+  .number-input { width: 84px; }
+  .condition-row :deep(.el-checkbox__label) { white-space: normal; line-height: 1.2; font-size: 13px; }
+}
+@media (max-width: 730px) {
   .base-content { flex-direction: column; }
   .modifiers-section { grid-template-columns: minmax(0, 1fr); }
 }
