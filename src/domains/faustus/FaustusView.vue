@@ -1,11 +1,34 @@
 <template>
-  <PrimaryPageShell class="faustus-page">
+  <PrimaryPageShell ref="page" class="faustus-page">
     <template #toolbar>
-      <span class="faustus-toolbar-summary">浮士德通货市集自动取货与摆卖</span>
-      <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
+      <div class="run-controls">
+        <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
+        <span v-if="store.state.total" class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total }}</span>
+        <el-button link type="primary" @click="page.setScrollTop()">基础配置</el-button>
+        <el-button link type="primary" @click="pricing.scrollIntoView({ block: 'start' })">价格分段</el-button>
+      </div>
+      <div class="run-controls">
+        <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
+        <el-tooltip :content="startBlockedReason" :disabled="!startBlockedReason" placement="bottom-end">
+          <span :tabindex="startBlockedReason ? 0 : -1">
+            <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" @click="runAction(store.start)">开始执行</el-button>
+          </span>
+        </el-tooltip>
+      </div>
     </template>
 
-    <el-alert class="faustus-top-alert" type="warning" :closable="false" show-icon title="开始前请确认游戏已打开目标浮士德市集页。本功能不会寻找 NPC、切换页签或自动重试提交。" />
+    <div class="run-guide">
+      <span v-if="startBlockedReason && !store.running" class="start-blocked-reason">{{ startBlockedReason }}</span>
+      <span>开始前请打开浮士德市集目标页。不会寻找 NPC、切换页签或自动重试提交。</span>
+    </div>
+    <el-alert
+      v-if="lastRunFailureNotice"
+      class="validation-alert"
+      :type="store.state.status === 'failed' ? 'error' : 'warning'"
+      :closable="false"
+      show-icon
+      :title="lastRunFailureNotice"
+    />
 
         <el-row class="app-grid content-grid" :gutter="16">
           <el-col :xs="24" :lg="9">
@@ -104,7 +127,7 @@
                         @change="onToggleAutoWithdraw"
                       />
                     </div>
-                    <p class="muted">支持配置多条策略同时生效；满足任一策略（类型命中且旧价 ≤ 阈值）时先关闭价格窗口再 Ctrl + 左键取出，优先级高于价格分段，未命中则继续改价。</p>
+                    <p class="muted">命中任一策略（类型匹配且旧价 ≤ 阈值）时，先关闭价格窗口再 Ctrl + 左键取出。其余按分段改价。</p>
                     <div class="withdraw-rules">
                       <div
                         v-for="(rule, index) in store.config.autoWithdraw.rules"
@@ -193,7 +216,7 @@
           <el-col :xs="24" :lg="15">
             <el-card shadow="never">
               <template #header>
-                <div class="card-header">
+                <div ref="pricing" class="card-header">
                   <div>
                     <strong>价格分段</strong>
                     <span class="card-header__sub">连续无缝衔接 · 编辑后按起始价自动排序</span>
@@ -202,7 +225,7 @@
                 </div>
               </template>
 
-              <p class="band-guide">中间各段上限会自动衔接下一段起始价（无需手算混沌石/神圣石换算）；“按原价 %”为保留比例，例如填 <strong>80%</strong> 表示打 8 折（100 → 80）。</p>
+              <p class="band-guide">上限自动衔接下一段起始价。按原价 <strong>80%</strong> 即打 8 折（100 → 80）。</p>
 
               <el-alert
                 v-if="store.withdrawOverlapHint"
@@ -213,7 +236,7 @@
                 :title="store.withdrawOverlapHint"
               />
 
-              <el-empty v-if="!store.config.bands.length" :description="emptyBandsDescription" />
+              <el-empty :image-size="48" v-if="!store.config.bands.length" :description="emptyBandsDescription" />
               <div v-else class="band-list">
                 <div
                   v-for="(band, index) in store.config.bands"
@@ -299,27 +322,6 @@
                   </div>
                 </div>
               </div>
-              <el-alert v-if="!store.validation.valid" class="validation-alert" type="error" :closable="false" :title="validationSummary" />
-            </el-card>
-          </el-col>
-
-          <el-col :span="24">
-            <el-card shadow="never">
-              <template #header><strong>运行控制</strong></template>
-              <div class="run-controls">
-                <el-button type="primary" :loading="store.busy" :disabled="Boolean(startBlockedReason)" :title="startBlockedReason" @click="runAction(store.start)">开始执行</el-button>
-                <span v-if="startBlockedReason" class="start-blocked-reason">{{ startBlockedReason }}</span>
-                <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
-                <span class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total || 0 }}</span>
-              </div>
-              <el-alert
-                v-if="lastRunFailureNotice"
-                class="validation-alert"
-                :type="store.state.status === 'failed' ? 'error' : 'warning'"
-                :closable="false"
-                show-icon
-                :title="lastRunFailureNotice"
-              />
             </el-card>
           </el-col>
 
@@ -396,6 +398,8 @@ const logEmptyText = computed(() => (
     ? '当前筛选条件下暂无结果'
     : '本次运行暂无结果'
 ))
+const page = ref(null)
+const pricing = ref(null)
 const statusLabel = computed(() => FAUSTUS_STAGE_LABELS[store.state.stage] || ({ idle: '空闲', preparing: '正在准备改价', running: '运行中', stopping: '停止中', stopped: '已停止', completed: '已完成', failed: '失败' }[store.state.status] || store.state.status))
 const validationSummary = computed(() => store.validation.errors
   .map(item => formatFaustusValidationError(item, store.config))
@@ -416,7 +420,7 @@ const lastRunFailureNotice = computed(() => {
 const emptyBandsDescription = computed(() => (
   store.config.autoWithdraw?.enabled
     ? '当前为纯清仓模式：仅自动取出低价物品，如需改价请点击“添加分段”'
-    : '请至少添加一个价格分段，或在左侧开启“低价自动取出”'
+    : '请至少添加一个价格分段，或开启“低价自动取出”'
 ))
 const withdrawGlobalError = computed(() => {
   const err = store.validation.errors.find(item => item.field === 'autoWithdraw.rules')
@@ -451,7 +455,7 @@ function nextBandBoundText(index) {
   if (!next || !String(next.start || '').trim()) return '待下一段填写起始价'
   return `${next.start} ${currencyLabel(next.rangeCurrency)}`
 }
-function fieldError(field) { return store.validation.errors.find(item => item.field === field) ? '请输入有效的正数比例' : '' }
+function fieldError(field) { return String(store.config[field] ?? '').trim() && store.validation.errors.find(item => item.field === field) ? '请输入有效的正数比例' : '' }
 function withdrawRuleError(ruleId) {
   const err = store.validation.errors.find(item => item.field?.startsWith('autoWithdraw.rules.') && item.bandId === ruleId)
   return err ? formatFaustusValidationError(err, store.config) : ''
@@ -478,16 +482,16 @@ onUnmounted(() => {
 
 <style scoped lang="less">
 .card-header, .config-card-title, .config-step__heading, .run-controls { display: flex; align-items: center; }
-.faustus-toolbar-summary { color: var(--text-secondary); font-size: 13px; }
-.faustus-top-alert { margin-bottom: 16px; }
+.run-guide { display: grid; gap: 4px; margin-bottom: 10px; color: var(--text-secondary); font-size: 12px; }
+.card-header { scroll-margin-top: 16px; }
 .muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .content-grid { margin-top: 0; }
 .card-header, .config-card-title, .config-step__heading { justify-content: space-between; gap: 12px; }
 .card-header__sub { margin-left: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .config-card-title span { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .config-flow { display: flex; flex-direction: column; }
-.config-step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 2px 0 22px; }
-.config-step + .config-step { padding-top: 22px; border-top: 1px solid var(--border-base); }
+.config-step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 2px 0 12px; }
+.config-step + .config-step { padding-top: 12px; border-top: 1px solid var(--border-base); }
 .config-step:last-child { padding-bottom: 2px; }
 .config-step__index { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--brand-color) 48%, var(--border-base)); border-radius: 8px; background: color-mix(in srgb, var(--brand-color) 8%, transparent); color: var(--brand-color); font-size: 11px; font-weight: 700; letter-spacing: .04em; }
 .config-step__body { min-width: 0; }
@@ -525,7 +529,7 @@ onUnmounted(() => {
 .band-guide strong { color: var(--text-primary); font-weight: 600; }
 .overlap-alert { margin-bottom: 12px; }
 .band-list { overflow-x: auto; }
-.band-row { display: grid; grid-template-columns: 28px minmax(175px, 1.05fr) max-content minmax(195px, 1.15fr) auto; grid-template-rows: auto auto; align-items: center; gap: 8px 10px; min-width: 580px; padding: 12px 0; border-bottom: 1px solid var(--border-base); }
+.band-row { display: grid; grid-template-columns: 28px minmax(175px, 1.05fr) max-content minmax(195px, 1.15fr) auto; grid-template-rows: auto auto; align-items: center; gap: 8px 10px; min-width: 510px; padding: 12px 0; border-bottom: 1px solid var(--border-base); }
 .band-order { grid-column: 1; grid-row: 1 / 3; color: var(--text-secondary); text-align: center; font-weight: 600; }
 .band-start-group, .band-max-group { display: grid; grid-template-columns: minmax(76px, 1fr) 92px; gap: 6px; min-width: 0; }
 .band-start-group { grid-column: 2; grid-row: 1; }
@@ -539,9 +543,10 @@ onUnmounted(() => {
 .band-retain-hint { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .band-output-currency { grid-column: 4; grid-row: 2; width: 100%; }
 .band-actions { grid-column: 5; grid-row: 1 / 3; display: flex; white-space: nowrap; }
-.validation-alert { margin-top: 14px; }
+.validation-alert { margin-bottom: 12px; }
 .run-controls { flex-wrap: wrap; gap: 10px; }
-.start-blocked-reason { color: var(--el-color-warning); font-size: 13px; }
+.run-controls .el-button { margin-left: 0; }
+.start-blocked-reason { color: var(--text-primary); font-size: 13px; }
 .emergency-stop-hint { color: var(--text-secondary); font-size: 13px; }
 .emergency-stop-hint kbd { margin-left: 4px; padding: 2px 7px; border: 1px solid var(--border-base); border-bottom-width: 2px; border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
 @media (max-width: 520px) { .config-step { grid-template-columns: 1fr; } .config-step__index { margin-bottom: -2px; } .calibration-actions { flex-direction: column; } .calibration-actions .el-button { width: 100%; } .withdraw-inputs { grid-template-columns: 1fr; } }

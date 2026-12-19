@@ -1,21 +1,20 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="activeTab"
     class="pob-page"
     :tabs="POB_TABS"
   >
     <template #tabs-extra>
-      <div v-if="activeTab === 'advisor' && advisorStore.status.loaded" class="tab-bar-status">
-        <span
-          class="engine-pill"
-          :class="{ ready: advisorStore.status.pobInstalled }"
-        >
+      <el-button-group v-if="activeTab === 'export'" size="small" aria-label="快速定位">
+        <el-button @click="page.setScrollTop()">启动器</el-button>
+        <el-button @click="selfPanel.$el.scrollIntoView()">我的角色</el-button>
+        <el-button @click="otherPanel.$el.scrollIntoView()">他人角色</el-button>
+      </el-button-group>
+      <div v-else-if="advisorStore.status.loaded && advisorStore.status.pobInstalled && !advisorStore.statusError" class="tab-bar-status">
+        <span class="engine-pill ready">
           <span class="engine-dot" />
-          <span>
-            {{ advisorStore.status.pobInstalled
-              ? `PoB ${advisorStore.status.pobVersion || '已就绪'} 后台就绪`
-              : '未检测到本地 PoB' }}
-          </span>
+          <span>PoB {{ advisorStore.status.pobVersion }} 后台就绪</span>
         </span>
       </div>
     </template>
@@ -23,6 +22,7 @@
       <div v-show="activeTab === 'export'" class="pob-export-wrap">
         <PobLauncherPanel />
         <PobExportPanel
+          ref="selfPanel"
           source="self"
           :authenticated="account.status.authenticated"
           :account-name="account.status.accountName"
@@ -30,6 +30,7 @@
           @diagnose="handleDiagnose"
         />
         <PobExportPanel
+          ref="otherPanel"
           source="other"
           :authenticated="account.status.authenticated"
           :account-name="account.status.accountName"
@@ -51,7 +52,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -66,10 +67,14 @@ const POB_TABS = [
 ]
 const account = usePoeAccountStore()
 const advisorStore = usePobAdvisorStore()
+const page = ref(null)
+const selfPanel = ref(null)
+const otherPanel = ref(null)
 const activeTab = ref('export')
 const hasVisitedAdvisor = ref(false)
 
 watch(activeTab, tab => {
+  nextTick(() => page.value?.setScrollTop())
   if (tab === 'advisor') {
     hasVisitedAdvisor.value = true
   }
@@ -115,11 +120,17 @@ function handleDiagnose(payload) {
   background: currentColor;
 }
 .pob-export-wrap {
-  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.export-panel + .export-panel { margin-top: 20px; }
+.export-panel { scroll-margin-top: 12px; }
+@media (min-width: 1100px) {
+  .pob-export-wrap { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .launcher-panel, .note { grid-column: 1 / -1; }
+}
 .note {
-  margin: 20px 0 0;
+  margin: 0;
   color: var(--text-secondary);
   font-size: 12.5px;
   line-height: 1.7;

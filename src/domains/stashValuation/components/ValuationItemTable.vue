@@ -250,13 +250,14 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="96" align="right">
+      <el-table-column label="操作" width="96" align="right" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-popover
               trigger="click"
               placement="left"
-              :width="240"
+              :width="268"
+              :fallback-placements="['top-end', 'bottom-end', 'right']"
               @show="prepareOverrideDraft(row)"
             >
               <template #reference>
@@ -264,6 +265,7 @@
               </template>
               <div class="override-popover">
                 <div class="override-popover__title">手动覆盖单价</div>
+                <div class="override-popover__name">{{ row.zhName || row.name }}</div>
                 <div class="override-popover__row">
                   <el-input-number
                     v-model="overrideDraftValue"
@@ -684,6 +686,8 @@ async function onCheckSingleSell(row) {
   font-size: 13px;
   font-weight: 600;
 }
+
+.override-popover__name { overflow-wrap: anywhere; color: var(--text-secondary); font-size: 12px; }
 
 .override-popover__row {
   display: flex;

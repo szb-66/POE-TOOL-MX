@@ -1,15 +1,17 @@
 <template>
   <section class="launcher-panel" aria-labelledby="pob-launcher-heading" :aria-busy="busy">
-    <div class="launcher-heading"><h2 id="pob-launcher-heading">PoB 快速启动</h2><span>安装、更新与启动 PoeCharm 中文版</span></div>
-    <div class="launcher-actions">
-      <el-button v-if="activeOperation === 'install'" type="danger" :disabled="!canStop" @click="stop">{{ stopping ? '正在停止…' : '停止' }}</el-button>
-      <el-button v-else type="primary" :disabled="busy || ready || !state.supported" @click="perform('install')">安装</el-button>
-      <el-button v-if="activeOperation === 'update'" type="danger" :disabled="!canStop" @click="stop">{{ stopping ? '正在停止…' : '停止' }}</el-button>
-      <el-button v-else :disabled="busy || !ready || !state.supported" @click="perform('update')">更新</el-button>
-      <el-button type="success" :disabled="busy || !ready || !state.supported" @click="perform('start')">启动</el-button>
+    <div class="launcher-top">
+      <div class="launcher-heading"><h2 id="pob-launcher-heading">PoB 快速启动</h2></div>
+      <div class="launcher-actions">
+        <el-button v-if="activeOperation === 'install'" type="danger" :disabled="!canStop" @click="stop">{{ stopping ? '正在停止…' : '停止' }}</el-button>
+        <el-button v-else type="primary" :disabled="busy || ready || !state.supported" @click="perform('install')">安装</el-button>
+        <el-button v-if="activeOperation === 'update'" type="danger" :disabled="!canStop" @click="stop">{{ stopping ? '正在停止…' : '停止' }}</el-button>
+        <el-button v-else :disabled="busy || !ready || !state.supported" @click="perform('update')">更新</el-button>
+        <el-button type="success" :disabled="busy || !ready || !state.supported" @click="perform('start')">启动</el-button>
+      </div>
     </div>
-    <label for="pob-launcher-directory">PoeCharm 目录</label>
     <div class="directory-row">
+      <label for="pob-launcher-directory">PoeCharm 目录</label>
       <el-input id="pob-launcher-directory" v-model="directory" :disabled="busy || !state.supported" placeholder="请选择本地 PoeCharm 目录，或输入后按回车保存" @keyup.enter="saveDirectory" />
       <el-button v-if="directory.trim() !== state.directory" :disabled="busy || !state.supported" @click="saveDirectory">保存</el-button>
       <el-button :disabled="busy || !state.supported" @click="perform('pickDirectory')">选择目录</el-button>
@@ -123,13 +125,14 @@ onUnmounted(() => unsubscribe?.())
 </script>
 
 <style scoped lang="less">
-.launcher-panel { padding: 22px; margin-bottom: 24px; border: 1px solid var(--border-base); border-radius: 10px; background: var(--bg-primary); }
-.launcher-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; h2 { margin: 0; font-size: 18px; } span { font-size: 12px; color: var(--text-secondary); } }
-.launcher-actions { display: flex; gap: 10px; margin-bottom: 18px; .el-button { margin-left: 0; min-width: 80px; } }
-label { display: block; font-size: 13px; margin-bottom: 8px; }
-.directory-row { display: flex; gap: 10px; .el-input { flex: 1; min-width: 180px; } .el-button { margin-left: 0; } }
-.component-status { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 16px; font-size: 13px; small { margin-left: 8px; color: var(--text-secondary); } }
-.hint { margin: 12px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
+.launcher-panel { padding: 14px 16px; border: 1px solid var(--border-base); border-radius: 10px; background: var(--bg-primary); }
+.launcher-top, .directory-row, .launcher-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.launcher-top { justify-content: space-between; margin-bottom: 12px; }
+.launcher-heading h2 { margin: 0; font-size: 16px; }
+.launcher-panel .el-button { margin-left: 0; }
+.directory-row { font-size: 13px; .el-input { flex: 1; min-width: 160px; } }
+.component-status { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 10px; font-size: 13px; small { margin-left: 8px; color: var(--text-secondary); } }
+.hint { margin: 6px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
 .status-message { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .progress, .el-alert { margin-top: 16px; }
 .launcher-alert :deep(.el-alert__title) { line-height: 1.6; overflow-wrap: anywhere; }

@@ -351,7 +351,7 @@ test('手动停止、普通错误和重置会清除断点并忽略迟到事件',
 })
 
 test('商城页面和控制浮窗为满包暂停提供明确续取提示', () => {
-  const panel = readFileSync(new URL('../src/domains/shop/ChaosRecipePanel.vue', import.meta.url), 'utf8')
+  const panel = readFileSync(new URL('../src/domains/shop/RecipeView.vue', import.meta.url), 'utf8')
   const control = readFileSync(new URL('../electron/modules/chaosRecipe/controlOverlay.js', import.meta.url), 'utf8')
   assert.match(panel, /automation\.code === 'INVENTORY_FULL'[\s\S]*清空背包后继续/)
   assert.match(control, /inventoryFull[\s\S]*背包空间不足，请清空背包后继续/)

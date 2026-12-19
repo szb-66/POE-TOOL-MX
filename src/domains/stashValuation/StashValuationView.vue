@@ -4,7 +4,6 @@
       <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="rate-badge mono-num">
         1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
       </el-tag>
-      <span v-else class="toolbar-placeholder">国际服仓库资产估值</span>
       <el-radio-group
         :model-value="store.preferences.displayUnit"
         size="small"
@@ -13,6 +12,31 @@
         <el-radio-button value="divine">按 D 显示</el-radio-button>
         <el-radio-button value="chaos">按 C 显示</el-radio-button>
       </el-radio-group>
+      <div v-if="store.auth.authenticated && store.league" class="status-bar__actions">
+        <el-button
+          v-if="store.scanning"
+          type="danger"
+          plain
+          @click="store.cancelScan"
+        >
+          取消扫描
+        </el-button>
+        <el-button
+          :loading="store.refreshingPrices"
+          :disabled="store.scanning"
+          @click="onRefreshPrices"
+        >
+          刷新行情
+        </el-button>
+        <el-button
+          v-if="!store.scanning"
+          type="primary"
+          :disabled="store.refreshingPrices"
+          @click="onStartScan"
+        >
+          刷新仓库并估价
+        </el-button>
+      </div>
     </template>
 
         <el-alert
@@ -50,40 +74,14 @@
                   行情更新：{{ formatTime(store.priceStatus.updatedAt) }}
                 </span>
               </div>
-              <div class="status-bar__actions">
+              <div v-if="!store.auth.authenticated || !store.league" class="status-bar__actions">
                 <el-button
-                  v-if="!store.auth.authenticated || !store.league"
                   type="primary"
                   plain
                   @click="goAccountSettings"
                 >
                   前往账号与赛季设置
                 </el-button>
-                <template v-else>
-                  <el-button
-                    v-if="store.scanning"
-                    type="danger"
-                    plain
-                    @click="store.cancelScan"
-                  >
-                    取消扫描
-                  </el-button>
-                  <el-button
-                    :loading="store.refreshingPrices"
-                    :disabled="store.scanning"
-                    @click="onRefreshPrices"
-                  >
-                    仅刷新行情
-                  </el-button>
-                  <el-button
-                    type="primary"
-                    :loading="store.scanning"
-                    :disabled="store.refreshingPrices"
-                    @click="onStartScan"
-                  >
-                    刷新仓库并估价
-                  </el-button>
-                </template>
               </div>
             </div>
 
@@ -112,14 +110,14 @@
             <el-card shadow="never" class="tab-selector-card" :class="{ 'is-collapsed': !tabsExpanded }">
               <template #header>
                 <div class="tab-selector-header">
-                  <div class="tab-selector-header__left" @click="tabsExpanded = !tabsExpanded">
-                    <strong>统计仓库页选择</strong>
+                  <button type="button" class="tab-selector-header__left" :aria-expanded="tabsExpanded" @click="tabsExpanded = !tabsExpanded">
+                    <strong>统计仓库页</strong>
                     <el-tag size="small" effect="plain">
                       已选 {{ selectedSupportedCount }} 页
-                      <template v-if="supportedTabsCount > 0"> / 共 {{ supportedTabsCount }} 个受支持页</template>
+                      <template v-if="supportedTabsCount > 0"> / 共 {{ supportedTabsCount }} 页可用</template>
                     </el-tag>
-                    <el-button text size="small">{{ tabsExpanded ? '收起' : '展开选择' }}</el-button>
-                  </div>
+                    <span class="selector-toggle">{{ tabsExpanded ? '收起' : '展开选择' }}</span>
+                  </button>
                   <div class="tab-selector-header__actions">
                     <el-button size="small" :loading="store.loadingTabs" :disabled="store.scanning" @click="onLoadTabs">
                       {{ store.tabs.length ? '刷新仓库页列表' : '拉取仓库页列表' }}
@@ -178,7 +176,7 @@
             </el-card>
 
             <!-- 4 列资产总览 KPI 卡 -->
-            <el-row class="app-grid kpi-grid" :gutter="16">
+            <el-row v-if="store.latestSnapshot" class="app-grid kpi-grid" :gutter="16">
               <el-col :xs="24" :sm="12" :lg="6">
                 <el-card shadow="never" class="kpi-card kpi-card--primary">
                   <div class="kpi-card__label">
@@ -212,15 +210,6 @@
                 <el-card shadow="never" class="kpi-card">
                   <div class="kpi-card__label">
                     <span>粗估参考总值</span>
-                    <el-switch
-                      :model-value="store.preferences.excludeEstimated"
-                      size="small"
-                      inline-prompt
-                      active-text="排除"
-                      inactive-text="计入"
-                      aria-label="总价排除仅供参考项"
-                      @change="onToggleExcludeEstimated"
-                    />
                   </div>
                   <div class="kpi-card__value mono-num" :class="{ 'is-muted-value': store.preferences.excludeEstimated }">
                     {{ formatPrimary(store.summary.estimatedChaos) }}
@@ -276,7 +265,19 @@
                   快照对比 ({{ store.snapshots.length }})
                 </el-radio-button>
               </el-radio-group>
-              <div class="view-switcher-meta muted">
+              <div class="estimate-choice muted">
+                粗估参考项
+                <el-switch
+                  :model-value="store.preferences.excludeEstimated"
+                  size="small"
+                  inline-prompt
+                  active-text="排除"
+                  inactive-text="计入"
+                  aria-label="总价排除仅供参考项"
+                  @change="onToggleExcludeEstimated"
+                />
+              </div>
+              <div v-if="store.summary.unpricedCount || store.summary.overriddenCount || store.summary.excludedCount" class="view-switcher-meta muted">
                 <span v-if="store.summary.unpricedCount > 0">未计价 {{ store.summary.unpricedCount }} 种</span>
                 <span v-if="store.summary.overriddenCount > 0">· 手动改价 {{ store.summary.overriddenCount }} 种</span>
                 <span v-if="store.summary.excludedCount > 0">· 已剔除 {{ store.summary.excludedCount }} 种</span>
@@ -289,10 +290,8 @@
               <ValuationBreakdownPanel v-else-if="store.activeView === 'breakdown'" />
               <ValuationSnapshotDiffPanel v-else />
             </template>
-            <el-card v-else shadow="never">
-              <el-empty description="尚未进行过仓库资产盘点，点击上方「刷新仓库并估价」开始统计。">
-                <el-button type="primary" :loading="store.scanning" @click="onStartScan">立即开始盘点</el-button>
-              </el-empty>
+            <el-card v-else-if="!store.scanning" shadow="never">
+              <span class="muted">选好仓库页后，点击顶部「刷新仓库并估价」开始盘点。</span>
             </el-card>
           </template>
         </template>
@@ -444,10 +443,8 @@ async function onStartScan() {
 </script>
 
 <style scoped lang="less">
-.toolbar-placeholder {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
+.estimate-choice { display: flex; align-items: center; gap: 6px; }
+.status-bar__actions .el-button { margin-left: 0; }
 
 .rate-badge {
   font-weight: 600;
@@ -455,7 +452,8 @@ async function onStartScan() {
 
 .status-bar-card,
 .tab-selector-card {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
+  :deep(.el-card__header), :deep(.el-card__body) { padding: 12px 14px; }
 }
 
 .tab-selector-card.is-collapsed {
@@ -517,7 +515,13 @@ async function onStartScan() {
   gap: 10px;
 }
 
+.selector-toggle { color: var(--el-color-primary); font-size: 12px; }
 .tab-selector-header__left {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  border: 0;
+  font: inherit;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -530,6 +534,8 @@ async function onStartScan() {
   align-items: center;
   gap: 8px;
 }
+
+.tab-selector-header__actions .el-button { margin-left: 0; }
 
 .tab-grid {
   display: flex;

@@ -2,16 +2,11 @@
   <el-drawer
     v-model="store.aiDrawerOpen"
     title="AI 构筑解读与追问（可选 BYOK）"
-    size="440px"
+    size="min(460px, 96vw)"
     destroy-on-close
   >
     <div class="ai-drawer">
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        title="所有 DPS / EHP / 抗性数值均严格取自本地 PoB 验算结果，AI 仅负责路线总结与机制答疑，API Key 仅加密保存在本机。"
-      />
+      <p class="ai-hint">数值来自本地 PoB。AI 仅解读构筑，API Key 加密保存在本机。</p>
 
       <el-collapse v-model="configExpanded" class="mt-12">
         <el-collapse-item title="模型接口配置（兼容 OpenAI / DeepSeek / 本地 Ollama）" name="cfg">
@@ -52,7 +47,7 @@
 
       <div class="chat-box">
         <div v-if="!store.aiMessages.length" class="chat-empty">
-          点击上方按钮，让模型基于当前 PoB 验算报告总结最合理的提升先后顺序，或在下方直接追问构筑机制问题。
+          生成提升建议，或在下方输入问题，按 Ctrl + Enter 发送。
         </div>
         <div
           v-for="(msg, idx) in store.aiMessages"
@@ -157,13 +152,15 @@ async function sendQuestion() {
 </script>
 
 <style scoped lang="less">
-.ai-drawer { display: flex; flex-direction: column; height: 100%; }
+.ai-hint { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.ai-drawer { display: flex; flex-direction: column; min-height: 100%; }
 .mt-12 { margin-top: 12px; }
 .mt-8 { margin-top: 8px; }
 .cfg-actions { display: flex; gap: 8px; }
 .quick-row { margin-top: 12px; }
 .chat-box {
-  flex: 1;
+  flex: 1 0 120px;
+  max-height: 48vh;
   overflow-y: auto;
   margin: 12px 0;
   padding: 10px;
@@ -184,5 +181,5 @@ async function sendQuestion() {
 .chat-msg.user { border-color: var(--el-color-primary-light-5); }
 .msg-role { font-size: 11.5px; color: var(--text-secondary); margin-bottom: 4px; }
 .msg-content { font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
-.input-row { display: flex; gap: 8px; align-items: flex-end; }
+.input-row { position: sticky; bottom: 0; background: var(--el-drawer-bg-color); display: flex; gap: 8px; align-items: flex-end; }
 </style>

@@ -4,10 +4,10 @@
       <h2>{{ store.statusError ? 'PoB 引擎状态检测受限' : '尚未检测到本地 Path of Building（Portable）' }}</h2>
       <p v-if="store.statusError">{{ store.statusError }}</p>
       <p v-else>
-        为确保伤害（DPS）、有效生命（EHP）、抗性、属性与触发档位 100% 与 PoB 引擎一致，构筑诊断会在后台静默调用本地 PoB 计算引擎（无需手动启动 PoB 窗口），不做近似估算。
+        构筑诊断使用本地 PoB 计算伤害、生存和触发档位。安装或关联后即可使用，无需手动启动。
       </p>
       <div class="onboarding-actions">
-        <el-button v-if="!store.statusError" type="primary" @click="$emit('go-install-pob')">前往「角色导出与启动」一键安装 / 关联 PoB</el-button>
+        <el-button v-if="!store.statusError" type="primary" @click="$emit('go-install-pob')">安装或关联 PoB</el-button>
         <el-button @click="store.refreshStatus()">重新检测</el-button>
       </div>
     </section>
@@ -196,7 +196,7 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 .onboarding-card {
-  padding: 26px 24px;
+  padding: 18px;
   border: 1px solid var(--border-base);
   border-radius: 10px;
   background: var(--surface-1, var(--bg-primary));

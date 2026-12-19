@@ -91,15 +91,15 @@ async function copyCode() {
 </script>
 
 <style scoped lang="less">
-.export-panel { padding: 22px; border: 1px solid var(--border-base); border-radius: 10px; background: var(--bg-primary); }
+.export-panel { padding: 16px; border: 1px solid var(--border-base); border-radius: 10px; background: var(--bg-primary); }
 header, .account-row, .export-row, .result-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-header { justify-content: space-between; margin-bottom: 20px; }
-h2 { margin: 0 0 6px; font-size: 17px; }
+header { justify-content: space-between; margin-bottom: 12px; }
+h2 { margin: 0 0 6px; font-size: 16px; }
 p, .hint { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
-.account-row { margin-bottom: 20px; align-items: flex-end; }
+.account-row { margin-bottom: 12px; align-items: flex-end; }
 .account-row .el-form-item { flex: 1; min-width: 220px; margin: 0; }
 .account-row .el-button + .el-button { margin-left: 0; }
-.selection-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.selection-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .el-select { width: 100%; }
 .export-row { margin: 4px 0 18px; }
 .warnings { margin-top: 18px; }

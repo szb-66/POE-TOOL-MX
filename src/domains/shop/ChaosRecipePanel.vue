@@ -1,23 +1,6 @@
 <template>
   <div class="chaos-panel">
     <el-alert v-if="readOnly" title="当前服务器暂未开放游戏内配方控制。" type="info" :closable="false" />
-    <el-card class="block">
-      <template #header><span>游戏内商店配方控制</span></template>
-      <el-form label-width="130px">
-        <el-form-item label="是否开启">
-          <el-switch
-            :model-value="store.settings.enabled"
-            :disabled="readOnly"
-            active-text="开启"
-            inactive-text="关闭"
-            @change="toggleEnabled"
-          />
-          <span class="muted inline-hint">开启后，仓库和道具背包同时打开时显示游戏内按钮组</span>
-        </el-form-item>
-        <div class="muted">取件速度统一使用“设置 → 自动操作”中的全局时序。</div>
-      </el-form>
-    </el-card>
-
     <div v-if="store.error" class="block configuration-correction-alert">
       <el-alert
         :title="`${store.error.code}：${store.error.message}`"
@@ -30,19 +13,17 @@
       </el-button>
     </div>
 
-    <el-card class="block">
-      <template #header>
-        <div class="card-header">
-          <span>{{ currentServer.label }}账号</span>
+    <el-card shadow="never">
+      <div class="card-header">
+        <div class="auth-actions">
+          <strong>{{ currentServer.label }}账号</strong>
           <el-tag :type="store.auth.authenticated ? 'success' : 'info'">
-            {{ store.auth.authenticated ? `已登录 · ${store.auth.accountName}` : '未登录' }}
+            {{ store.auth.authenticated ? store.auth.accountName : '未登录' }}
           </el-tag>
         </div>
-      </template>
-      <div class="auth-actions">
         <el-button type="primary" plain @click="$router.push(settingsRoute('general'))">前往账号设置</el-button>
-        <span class="muted">账号和赛季已收拢到设置页，正则工具不需要账号。</span>
       </div>
+      <p class="muted">开启后，同时打开仓库与背包即可看到配方按钮。取件速度沿用「设置 → 自动操作」的全局时序。</p>
     </el-card>
 
     <template v-if="store.auth.authenticated">
@@ -73,14 +54,6 @@
                 允许已鉴定装备（完整套装可能只产出 1 个对应通货）
               </el-checkbox>
             </el-form-item>
-            <el-button
-              type="primary"
-              :loading="store.busy"
-              :disabled="!store.league || !store.settings.selectedTabIds.length"
-              @click="store.refresh"
-            >
-              刷新仓库并计算
-            </el-button>
           </el-form>
         </el-card>
 
@@ -219,13 +192,6 @@
           <span v-else-if="activeRecipe" class="muted">
             将取出已勾选的 {{ store.activeSelectedItemIds.length }} 件{{ activeRecipe.label }}候选
           </span>
-          <el-button v-if="store.automation.status === 'running'" @click="store.pauseAutomation">暂停</el-button>
-          <el-button v-if="store.automation.status === 'paused'" type="primary" @click="store.resumeAutomation">
-            {{ store.automation.code === 'INVENTORY_FULL'
-              ? '清空背包后继续'
-              : `已切换到“${store.automation.tabName}”，继续` }}
-          </el-button>
-          <el-button v-if="['running', 'paused'].includes(store.automation.status)" @click="store.stopAutomation">紧急停止</el-button>
         </div>
 
         <el-progress
@@ -345,16 +311,6 @@ function openShopCorrection(failure) {
   })
 }
 
-async function toggleEnabled(enabled) {
-  try {
-    const result = await store.setEnabled(enabled)
-    if (result?.configurationRequired) return
-    ElMessage.success(enabled ? '商店配方游戏内控制已开启' : '商店配方游戏内控制已关闭')
-  } catch (error) {
-    ElMessage.error(error.message)
-  }
-}
-
 async function calibrateStashGrid(key) {
   try { await store.calibrate(key) } catch (error) { ElMessage.error(error.message) }
 }
@@ -362,8 +318,9 @@ async function calibrateStashGrid(key) {
 </script>
 
 <style scoped lang="less">
-.chaos-panel { padding-top: 4px; }
-.block { margin-top: 16px; }
+.chaos-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.chaos-panel .block .block { margin-top: 12px; }
+.chaos-panel p { margin: 8px 0 0; }
 .card-header, .auth-actions, .calibration-row, .automation-controls, .missing-list {
   display: flex;
   align-items: center;
@@ -410,7 +367,7 @@ async function calibrateStashGrid(key) {
 .summary-item span { margin-top: 4px; color: var(--text-secondary); font-size: 12px; }
 .summary-item.primary { border-color: var(--el-color-primary); color: var(--el-color-primary); }
 .automation-controls label { display: flex; align-items: center; gap: 8px; }
-.inline-hint { margin-left: 12px; }
+
 .configuration-correction-alert { display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 @media (max-width: 900px) {

@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
-    width="860px"
+    width="min(860px, 94vw)"
     top="5vh"
     class="passive-locator-dialog"
     :title="dialogTitle"
@@ -819,7 +819,7 @@ watch(
 .locator-canvas {
   position: relative;
   width: 100%;
-  height: 480px;
+  height: clamp(280px, 54vh, 480px);
   border-radius: 10px;
   border: 1px solid var(--border-base);
   overflow: hidden;

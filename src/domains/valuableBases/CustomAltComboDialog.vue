@@ -4,6 +4,7 @@
     title="新增自定义改造词缀组合"
     width="min(760px, 94vw)"
     class="custom-alt-dialog"
+    top="4vh"
     append-to-body
     @update:model-value="emit('update:modelValue', $event)"
   >
@@ -409,7 +410,11 @@ watch(() => props.modelValue, (open) => {
 </script>
 
 <style scoped lang="less">
+.dialog-body > * { flex-shrink: 0; }
 .dialog-body {
+  max-height: calc(92vh - 136px);
+  overflow-y: auto;
+  padding: 2px 8px 2px 2px;
   display: flex;
   flex-direction: column;
   gap: 14px;

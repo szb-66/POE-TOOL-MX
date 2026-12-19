@@ -21,29 +21,19 @@
       </div>
     </template>
 
-        <!-- 行情来源说明 -->
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          class="source-notice"
-        >
-          <template #default>
-            <div class="source-notice__body">
-              <span>参考价来自 poe.ninja 国际服实时行情，国服实价请点击「本服核价」查看。</span>
-              <el-button
-                v-if="!canMarketCheck"
-                link
-                type="primary"
-                size="small"
-                class="source-notice__action"
-                @click="goAccountSettings"
-              >
-                前往账号与赛季设置 →
-              </el-button>
-            </div>
-          </template>
-        </el-alert>
+        <div class="source-notice__body">
+          <span>poe.ninja 提供国际服参考价，实际售价请用「本服核价」查询。</span>
+          <el-button
+            v-if="!canMarketCheck"
+            link
+            type="primary"
+            size="small"
+            class="source-notice__action"
+            @click="goAccountSettings"
+          >
+            前往账号与赛季设置 →
+          </el-button>
+        </div>
 
         <el-alert
           v-if="pageError"
@@ -236,7 +226,7 @@
                     </div>
                   </el-empty>
                 </template>
-                <el-table-column label="底材名称" min-width="260">
+                <el-table-column label="底材名称" min-width="220">
                   <template #default="{ row }">
                     <div class="base-name-cell">
                       <img v-if="row.icon" :src="row.icon" alt="" class="base-icon" loading="lazy" />
@@ -249,6 +239,25 @@
                         </div>
                       </div>
                     </div>
+                  </template>
+                </el-table-column>
+
+                <el-table-column label="poe.ninja 参考价" width="136" align="right">
+                  <template #default="{ row }">
+                    <div class="price-cell mono-num">
+                      <strong class="price-cell__primary">
+                        {{ formatPrimaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
+                      </strong>
+                      <span v-if="formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit)" class="price-cell__sub">
+                        {{ formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
+                      </span>
+                    </div>
+                  </template>
+                </el-table-column>
+
+                <el-table-column label="物等" width="68" align="center">
+                  <template #default="{ row }">
+                    <span class="ilvl-badge mono-num">{{ row.itemLevel || '--' }}</span>
                   </template>
                 </el-table-column>
 
@@ -265,25 +274,6 @@
                       >
                         {{ isInternational ? `${inf.cn} / ${inf.en}` : inf.cn }}
                       </el-tag>
-                    </div>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="物等" width="76" align="center">
-                  <template #default="{ row }">
-                    <span class="ilvl-badge mono-num">{{ row.itemLevel || '--' }}</span>
-                  </template>
-                </el-table-column>
-
-                <el-table-column label="poe.ninja 参考价" width="150" align="right">
-                  <template #default="{ row }">
-                    <div class="price-cell mono-num">
-                      <strong class="price-cell__primary">
-                        {{ formatPrimaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
-                      </strong>
-                      <span v-if="formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit)" class="price-cell__sub">
-                        {{ formatSecondaryPrice(row.chaosValue, effectiveChaosPerDivine, priceUnit) }}
-                      </span>
                     </div>
                   </template>
                 </el-table-column>
@@ -1164,11 +1154,9 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.source-notice {
-  margin-bottom: 12px;
-}
-
 .source-notice__body {
+  margin-bottom: 8px;
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1256,6 +1244,12 @@ onUnmounted(() => {
 
 .compact-select--wide {
   width: 170px;
+}
+
+@media (max-width: 900px) {
+  .filter-bar { gap: 8px; }
+  .compact-select { width: 104px; }
+  .compact-select--wide { width: 136px; }
 }
 
 .custom-chaos-input {
