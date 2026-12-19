@@ -147,6 +147,15 @@ PoEDB 页面和 Path of Exile 官方交易目录仅作为开发期数据/美术�
 - 识别样本由用户提供，裁剪范围与缺失的环境信息记录在 `test/fixtures/sanctum/supplied-samples.json`；首领图形模板的具体来源见 `src/assets/sanctum/README.md`。
 - 运行时解析、回放和评分不请求上述站点。已核对数据和未支持效果分别标记，不将旧赛季或 PTR 数据自动当成当前规则。
 
+## Path of Exile 标题校准参考示例图
+
+以下两张离线 WebP 示例图仅用于桌面端「游戏界面检测」中指导用户核对仓库与背包顶部标题牌位置，运行时不请求外部站点；《流放之路》游戏界面与美术版权归 Grinding Gear Games 所有：
+
+| 本地文件路径 | 原始公开来源 URL | SHA-256 | 说明 |
+| --- | --- | --- | --- |
+| `src/assets/images/title-calibration/stash-title-example.webp` | `https://web.poecdn.com/public/news/2020-11-04/AffinitySetUp.jpg` | `ad55e86123ed6d8cf2be0ce23b26293818b68192af9b7296bdd92f566983e2e3` | 官方新闻图裁切的左侧仓库顶部标题牌（英文 `STASH`） |
+| `src/assets/images/title-calibration/inventory-title-example.webp` | `https://www.poewiki.net/images/4/4a/AsyncTrade_ListItem.png` | `0921109ffcc25aa83364f611da7288baafa30cbc400a8458e13e37fe3c49b3a2` | 社区维基 `poewiki.net` 实图裁切的右侧背包顶部标题牌（英文 `INVENTORY`） |
+
 ## PoB 启动助手的 ZIP 依赖及下载来源
 
 - yauzl 2.10.0：MIT，https://github.com/thejoshwolfe/yauzl ，用于解压前检查归档路径和文件类型（含构建期内置运行时准备）。

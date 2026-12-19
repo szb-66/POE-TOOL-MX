@@ -211,8 +211,9 @@ function handleTabChange(tab) {
 
 watch(() => [route.query.tab, route.query.section], ([tab, section]) => {
   if (route.path !== '/settings') return
-  const resolvedTarget = resolveSettingsSectionTarget(resolveSettingsTab(tab), typeof section === 'string' ? section : '')
-  if (resolvedTarget?.sectionId === 'server-mode') {
+  const rawSection = typeof section === 'string' ? section.trim() : ''
+  const resolvedTarget = resolveSettingsSectionTarget(resolveSettingsTab(tab), rawSection)
+  if (resolvedTarget?.sectionId === 'server-mode' || rawSection === 'onboarding') {
     window.dispatchEvent(new CustomEvent('exile-open-onboarding'))
     const query = { ...route.query }
     delete query.section

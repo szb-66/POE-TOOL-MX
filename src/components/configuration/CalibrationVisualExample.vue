@@ -27,32 +27,25 @@
         <text x="140" y="96" text-anchor="middle" class="svg-pill-text">✓ 原生 12×5</text>
       </svg>
 
-      <!-- 2. 仓库标题模板 -->
-      <svg v-else-if="meta.diagram === 'stash-title'" viewBox="0 0 240 132" class="calibration-svg">
-        <rect x="14" y="4" width="212" height="124" rx="6" class="svg-panel" />
-        <!-- 顶部静态标题正确区 -->
-        <rect x="64" y="11" width="112" height="26" rx="4" class="svg-zone-do" />
-        <text x="120" y="28" text-anchor="middle" class="svg-title-text">✓ 仓库 / STASH</text>
-        <!-- 页签栏与物品格误框区 -->
-        <rect x="24" y="44" width="192" height="76" rx="4" class="svg-zone-dont" />
-        <rect x="30" y="50" width="38" height="12" rx="2" class="svg-slot-muted" />
-        <rect x="72" y="50" width="38" height="12" rx="2" class="svg-slot-muted" />
-        <rect x="114" y="50" width="38" height="12" rx="2" class="svg-slot-muted" />
-        <rect x="30" y="68" width="180" height="46" rx="2" class="svg-slot-muted" />
-        <text x="120" y="96" text-anchor="middle" class="svg-label-dont">✕ 勿框下方页签与物品格</text>
-      </svg>
+      <!-- 2. 仓库标题模板（真实 POE1 游戏标题实图 + 精准选区标注） -->
+      <div v-else-if="meta.diagram === 'stash-title'" class="calibration-real-title">
+        <div class="calibration-real-title__frame">
+          <img :src="stashTitleExample" alt="流放之路 1 仓库顶部标题真实界面示例" />
+          <span class="calibration-real-title__do" title="目标标题文字区域" />
+          <span class="calibration-real-title__dont" title="勿框下方页签栏" />
+        </div>
+        <span class="calibration-real-title__caption">国际服实图 · 绿框为标题牌（国服显示「仓库」）</span>
+      </div>
 
-      <!-- 3. 背包标题模板 -->
-      <svg v-else-if="meta.diagram === 'inventory-title'" viewBox="0 0 240 132" class="calibration-svg">
-        <rect x="14" y="4" width="212" height="124" rx="6" class="svg-panel" />
-        <rect x="60" y="11" width="120" height="26" rx="4" class="svg-zone-do" />
-        <text x="120" y="28" text-anchor="middle" class="svg-title-text">✓ 背包 / INVENTORY</text>
-        <rect x="24" y="44" width="192" height="76" rx="4" class="svg-zone-dont" />
-        <rect x="44" y="52" width="28" height="28" rx="2" class="svg-slot-muted" />
-        <rect x="96" y="52" width="44" height="32" rx="2" class="svg-slot-muted" />
-        <rect x="164" y="52" width="32" height="28" rx="2" class="svg-slot-muted" />
-        <text x="120" y="106" text-anchor="middle" class="svg-label-dont">✕ 勿框下方装备栏与背包格</text>
-      </svg>
+      <!-- 3. 背包标题模板（真实 POE1 游戏标题实图 + 精准选区标注） -->
+      <div v-else-if="meta.diagram === 'inventory-title'" class="calibration-real-title">
+        <div class="calibration-real-title__frame">
+          <img :src="inventoryTitleExample" alt="流放之路 1 背包顶部标题真实界面示例" />
+          <span class="calibration-real-title__do" title="目标标题文字区域" />
+          <span class="calibration-real-title__dont" title="勿框下方装备栏与页签" />
+        </div>
+        <span class="calibration-real-title__caption">国际服实图 · 绿框为标题牌（国服显示「背包」）</span>
+      </div>
 
       <!-- 4. 普通仓库页网格 -->
       <svg v-else-if="meta.diagram === 'stash-grid-root'" viewBox="0 0 240 132" class="calibration-svg">
@@ -171,6 +164,8 @@
 <script setup>
 import { computed } from 'vue'
 import { resolveCalibrationGuideMeta } from './calibrationGuideMeta.js'
+import stashTitleExample from '@/assets/images/title-calibration/stash-title-example.webp'
+import inventoryTitleExample from '@/assets/images/title-calibration/inventory-title-example.webp'
 
 const props = defineProps({
   guideKey: { type: String, required: true },
@@ -208,6 +203,61 @@ const meta = computed(() => resolveCalibrationGuideMeta(props.guideKey))
   width: 100%;
   height: auto;
   border-radius: var(--border-radius-sm);
+}
+
+.calibration-real-title {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.calibration-real-title__frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 480 / 118;
+  overflow: hidden;
+  border-radius: var(--border-radius-sm);
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.calibration-real-title__do {
+  position: absolute;
+  left: 32.41%;
+  top: 40.91%;
+  width: 35.19%;
+  height: 22.73%;
+  box-sizing: border-box;
+  border: 2px dashed var(--success-color);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+
+.calibration-real-title__dont {
+  position: absolute;
+  left: 2%;
+  right: 2%;
+  bottom: 2%;
+  height: 24%;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--danger-color);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--danger-color) 14%, transparent);
+}
+
+.calibration-real-title__caption {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  text-align: center;
 }
 
 .svg-panel {

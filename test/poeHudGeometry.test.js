@@ -60,6 +60,13 @@ test('poeHudGeometry: 仓库网格、标题区、血蓝球采样点与传送门�
     assert.ok(titles?.stashTitle && titles?.inventoryTitle, `${label} 应推算双标题区`)
     assert.ok(titles.stashTitle.bottom < rootStash.top, `${label} 仓库标题区必须在仓库网格上方`)
     assert.ok(titles.inventoryTitle.left > client.left + client.width * 0.5, `${label} 背包标题区应右锚定`)
+    const s = client.height / 1080
+    assert.equal(titles.stashTitle.top, Math.round(client.top + 54 * s), `${label} 标题区顶缘应对准金色标题牌而非上方装饰徽章`)
+    assert.equal(titles.stashTitle.bottom, Math.round(client.top + 84 * s), `${label} 标题区底缘应紧贴标题牌下缘`)
+    assert.equal(titles.stashTitle.left, Math.round(client.left + 235 * s), `${label} 仓库标题区左缘应居中对准 STASH/仓库 牌`)
+    assert.equal(titles.stashTitle.right, Math.round(client.left + 425 * s), `${label} 仓库标题区右缘应居中对准 STASH/仓库 牌`)
+    assert.equal(titles.inventoryTitle.left, Math.round(client.right - 425 * s), `${label} 背包标题区左缘应右锚定对准 INVENTORY/背包 牌`)
+    assert.equal(titles.inventoryTitle.right, Math.round(client.right - 235 * s), `${label} 背包标题区右缘应右锚定对准 INVENTORY/背包 牌`)
 
     const orbs = estimateOrbSamplePoints(rect)
     assert.ok(orbs?.health && orbs?.mana, `${label} 应推算血蓝球采样点`)
@@ -446,6 +453,9 @@ test('一键截取在确认前不写盘，重试、取消和错误目标均不�
     }
     const run = (action, token, target = type) => controller.handleTitleCapture(window, { templateDir }, {},
       { action, token, type: target }, async () => ({ success: true, clientRect: bounds }))
+    assert.equal((await controller.handleTitleCapture(window, { templateDir }, {}, [type])).success, false, '旧版数组入参必须被拒绝且不写盘')
+    assert.equal((await controller.handleTitleCapture(window, { templateDir }, {}, null)).success, false, '空入参必须返回结构化错误而非抛异常')
+    assert.equal(readFileSync(original, 'utf8'), 'original')
     const first = await run('preview')
     assert.match(first.previewUrl, /^data:image\/png;base64,/)
     await run('discard', first.token)

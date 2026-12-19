@@ -61,15 +61,32 @@ test('package.json 依赖与打包瘦身规则保持一致', () => {
 test('校准示例图保留 WebP，内置背景已移除', () => {
   const ex1 = path.join(projectRoot, 'src/assets/images/sanctum-calibration/example-1.webp')
   const ex2 = path.join(projectRoot, 'src/assets/images/sanctum-calibration/example-2.webp')
+  const stashEx = path.join(projectRoot, 'src/assets/images/title-calibration/stash-title-example.webp')
+  const invEx = path.join(projectRoot, 'src/assets/images/title-calibration/inventory-title-example.webp')
   const bg = path.join(projectRoot, 'src/assets/images/遮罩背景.webp')
 
-  assert.ok(existsSync(ex1) && existsSync(ex2) && !existsSync(bg))
+  assert.ok(existsSync(ex1) && existsSync(ex2) && existsSync(stashEx) && existsSync(invEx) && !existsSync(bg))
   assert.ok(!existsSync(ex1.replace(/\.webp$/, '.png')))
   assert.ok(!existsSync(ex2.replace(/\.webp$/, '.png')))
+  assert.ok(!existsSync(stashEx.replace(/\.webp$/, '.png')))
+  assert.ok(!existsSync(invEx.replace(/\.webp$/, '.png')))
   assert.ok(!existsSync(bg.replace(/\.webp$/, '.png')))
 
   const calTotal = statSync(ex1).size + statSync(ex2).size
   assert.ok(calTotal < 512 * 1024, `校准图总大小超标: ${calTotal}`)
+  const titleCalTotal = statSync(stashEx).size + statSync(invEx).size
+  assert.ok(titleCalTotal < 64 * 1024, `标题示例图总大小超标: ${titleCalTotal}`)
+
+  const apiSrc = readText('src/api/electron.js')
+  const fieldSrc = readText('src/components/configuration/TemplateCaptureConfigurationField.vue')
+  const visualSrc = readText('src/components/configuration/CalibrationVisualExample.vue')
+  assert.match(apiSrc, /typeof window\.electronAPI\.titleCapture === 'function'/)
+  assert.doesNotMatch(apiSrc, /autoCaptureBagTemplates/)
+  assert.match(fieldSrc, /stash-title-example\.webp/)
+  assert.match(fieldSrc, /inventory-title-example\.webp/)
+  assert.match(fieldSrc, /legacyTitleCaptureHost/)
+  assert.match(visualSrc, /stash-title-example\.webp/)
+  assert.match(visualSrc, /inventory-title-example\.webp/)
 })
 
 test('C#/C++ 原生源码与构建脚本缺陷已修复', () => {

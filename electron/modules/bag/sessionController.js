@@ -1152,6 +1152,9 @@ export class BagRuntimeController {
 
   async handleTitleCapture(window, shared, python, request = {}, getBounds = getGameClientPhysicalBounds) {
     try {
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        throw new Error('接口版本不一致，请重启助手后重试')
+      }
       const { action, type, token } = request
       if (!['stashTitle', 'inventoryTitle'].includes(type)) throw new Error('不支持的标题类型')
       if (action === 'discard') {

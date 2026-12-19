@@ -5,7 +5,7 @@
  * 几何基准（1920×1080 物理像素客户区，缩放因子 s = clientHeight / 1080）：
  * - 右侧原生 12×5 背包面板右锚定：距右缘 18·s，宽 630·s，高 262.5·s，顶缘 588·s（单格 52.5×52.5·s，天然避开国服左侧扩展小包与上方装备栏）
  * - 左侧仓库网格左锚定：距左缘 16·s，宽 632·s，高 632·s；普通仓库顶缘 128·s，文件夹内仓库因多一排子页签下移至 158·s
- * - 顶部面板标题文字：左侧仓库标题 x=[240·s, 420·s] y=[20·s, 56·s]；右侧背包标题 x=[right-420·s, right-240·s] y=[20·s, 56·s]
+ * - 顶部面板标题文字：左侧仓库标题牌 x=[235·s, 425·s] y=[54·s, 84·s]；右侧背包标题牌 x=[right-425·s, right-235·s] y=[54·s, 84·s]（避开上方 y<50·s 装饰徽章与下方页签/装备栏）
  * - 底部左右血蓝球：左锚定生命球 / 右锚定魔力球，约 58% 液面高度偏内侧稳定纯色采样点（x 距边缘 114·s，y 距底缘 118·s）
  * - 角色传送门点击点：客户区水平居中、垂直 45% 位置
  */
@@ -120,20 +120,20 @@ export function estimatePanelTitleRegions(clientRect) {
   const client = normalizeGameClientRect(clientRect)
   if (!client) return null
   const scale = client.height / POE_HUD_REFERENCE_HEIGHT
-  const titleTop = client.top + 20 * scale
-  const titleBottom = client.top + 56 * scale
+  const titleTop = client.top + 54 * scale
+  const titleBottom = client.top + 84 * scale
 
   const stashTitle = clampRegionToClient({
-    left: client.left + 240 * scale,
+    left: client.left + 235 * scale,
     top: titleTop,
-    right: client.left + 420 * scale,
+    right: client.left + 425 * scale,
     bottom: titleBottom
   }, client)
 
   const inventoryTitle = clampRegionToClient({
-    left: client.right - 420 * scale,
+    left: client.right - 425 * scale,
     top: titleTop,
-    right: client.right - 240 * scale,
+    right: client.right - 235 * scale,
     bottom: titleBottom
   }, client)
 

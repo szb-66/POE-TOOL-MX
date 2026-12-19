@@ -35,8 +35,23 @@
       :show-close="!autoCapturing" @close="discardPreview">
       <div class="capture-review">
         <strong>请先在游戏中打开{{ target.panel }}，让{{ target.side }}顶部标题完整可见。</strong>
-        <div>目标文字 · {{ target.title }}</div>
-        <p v-if="!candidate">保持游戏窗口可见，关闭遮挡标题的菜单。点击下方按钮后，助手会切到游戏截取标题并返回预览。</p>
+        <div class="capture-review__reference">
+          <div class="capture-review__reference-head">
+            <span>真实游戏标题参考 · {{ target.title }}</span>
+            <small>国际服实图，国服同位置显示「{{ target.cnTitle }}」</small>
+          </div>
+          <div class="capture-review__reference-frame">
+            <img :src="target.exampleImage" :alt="`${label}真实游戏示例`" />
+            <span class="capture-review__reference-box" aria-hidden="true" />
+          </div>
+        </div>
+        <el-alert
+          v-if="legacyTitleCaptureHost"
+          type="warning"
+          :closable="false"
+          title="当前预览窗口运行的是旧版主进程，暂不支持先预览再保存；请先使用“手动框选”，或重启助手后再用“一键截取”。"
+        />
+        <p v-else-if="!candidate">保持游戏窗口可见，关闭遮挡标题的菜单。点击下方按钮后，助手会切到游戏截取标题并返回预览。</p>
         <template v-else>
           <div class="capture-review__image">
             <span>本次实际截图 · 尚未保存</span>
@@ -49,10 +64,10 @@
       </div>
       <template #footer>
         <el-button :disabled="autoCapturing" @click="dialogOpen = false">取消</el-button>
-        <el-button :type="candidate ? 'default' : 'primary'" :disabled="autoCapturing" @click="captureTitle('preview')">
+        <el-button :type="candidate ? 'default' : 'primary'" :disabled="autoCapturing || legacyTitleCaptureHost" @click="captureTitle('preview')">
           {{ candidate || captureError ? '重新截取' : '已打开，开始截取' }}
         </el-button>
-        <el-button v-if="candidate" type="primary" :loading="autoCapturing" :disabled="!imageReady"
+        <el-button v-if="candidate" type="primary" :loading="autoCapturing" :disabled="!imageReady || legacyTitleCaptureHost"
           @click="captureTitle('confirm')">{{ configured ? '确认覆盖' : '确认保存' }}</el-button>
       </template>
     </el-dialog>
@@ -90,6 +105,8 @@ import { electronApi } from '@/api/electron'
 import { useInterfaceDetectionStore } from '@/stores/interfaceDetection'
 import { resolveTemplatePreviewUrl } from './templatePreviewUrl.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
+import stashTitleExample from '@/assets/images/title-calibration/stash-title-example.webp'
+import inventoryTitleExample from '@/assets/images/title-calibration/inventory-title-example.webp'
 
 const props = defineProps({
   type: { type: String, required: true },
@@ -168,9 +185,14 @@ const dialogOpen = ref(false)
 const candidate = ref(null)
 const captureError = ref('')
 const imageReady = ref(false)
+const legacyTitleCaptureHost = computed(() =>
+  typeof window !== 'undefined' &&
+  Boolean(window.electronAPI) &&
+  typeof window.electronAPI.titleCapture !== 'function'
+)
 const target = computed(() => props.type === 'stashTitle'
-  ? { panel: '仓库', side: '左侧', title: '仓库 / STASH' }
-  : { panel: '背包', side: '右侧', title: '背包 / INVENTORY' })
+  ? { panel: '仓库', side: '左侧', title: '仓库 / STASH', cnTitle: '仓库', exampleImage: stashTitleExample }
+  : { panel: '背包', side: '右侧', title: '背包 / INVENTORY', cnTitle: '背包', exampleImage: inventoryTitleExample })
 
 function discardPreview() {
   if (candidate.value) {
@@ -222,6 +244,54 @@ function updateRegion(key, value) {
 <style scoped>
 .capture-review { display: grid; gap: 12px; line-height: 1.6; }
 .capture-review p { margin: 0; color: var(--el-text-color-regular); }
+.capture-review__reference {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+.capture-review__reference-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.capture-review__reference-head small {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.capture-review__reference-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 480 / 118;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+}
+.capture-review__reference-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.capture-review__reference-box {
+  position: absolute;
+  left: 32.41%;
+  top: 40.91%;
+  width: 35.19%;
+  height: 22.73%;
+  box-sizing: border-box;
+  border: 2px dashed var(--success-color);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
 .capture-review__image {
   display: grid;
   justify-items: center;

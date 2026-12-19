@@ -1212,8 +1212,9 @@ export const electronApi = isElectron ? {
     getSpeedProfile: () => window.electronAPI.getBagSpeedProfile?.(),
     resetSpeedProfile: () => window.electronAPI.resetBagSpeedProfile?.(),
     captureTemplate: (type) => window.electronAPI.captureBagTemplate?.(type),
-    titleCapture: request => window.electronAPI.titleCapture?.(craftingIpcPayload(request))
-      ?? Promise.resolve({ success: false, error: '请重启助手后使用标题预览' }),
+    titleCapture: request => typeof window.electronAPI.titleCapture === 'function'
+      ? window.electronAPI.titleCapture(craftingIpcPayload(request))
+      : Promise.resolve({ success: false, error: '当前预览窗口运行旧版主进程，请重启助手后使用标题预览，或改用“手动框选”' }),
     getOverlayState: () => window.electronAPI.getBagStashOverlayState?.(),
     onOverlayState: (callback) => window.electronAPI.onBagStashOverlayState?.(callback) || (() => {}),
     moveOverlay: (drag) => window.electronAPI.moveBagStashOverlay?.(craftingIpcPayload(drag)),
