@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createPinia, setActivePinia } from 'pinia'
 import { serverContext } from '../shared/serverMode.js'
+import { useOnboardingStore } from '../src/domains/onboarding/onboardingStore.js'
+import { useFeatureModulesStore } from '../src/stores/featureModules.js'
+import { readFeatureModuleState } from '../src/features/featureModuleRepository.js'
 import {
   FEATURE_CATALOG,
   FEATURE_GROUPS,
@@ -19,6 +23,7 @@ import {
   computeEnabledNavigationPreview,
   detectExistingUserProfile,
   normalizeOnboardingState,
+  onboardingStorageKeyForServer,
   readOnboardingState,
   saveOnboardingState
 } from '../src/domains/onboarding/onboardingModel.js'
@@ -106,6 +111,25 @@ test('onboardingModel 状态读写、规范化与损坏数据回退', () => {
   const broken = createMemoryStorage({ [ONBOARDING_STORAGE_KEY]: '{invalid' })
   assert.equal(readOnboardingState(broken).completed, false)
   assert.equal(normalizeOnboardingState({ version: 99, completed: true }).completed, false)
+
+  // 切服重启免二次弹窗：同时落盘当前服与目标服状态，跨服重启直接读取已完成
+  const crossServerStorage = createMemoryStorage()
+  assert.equal(onboardingStorageKeyForServer('cn'), ONBOARDING_STORAGE_KEY)
+  assert.equal(onboardingStorageKeyForServer('international'), `server:international:${ONBOARDING_STORAGE_KEY}`)
+  assert.equal(
+    saveOnboardingState({
+      version: ONBOARDING_STORAGE_VERSION,
+      completed: true,
+      completedAt: '2026-12-19T00:00:00.000Z',
+      skippedReason: 'completed',
+      selectedPackIds: []
+    }, crossServerStorage, { serverIds: ['cn', 'international'] }),
+    true
+  )
+  assert.equal(readOnboardingState(crossServerStorage, { serverId: 'cn' }).completed, true)
+  assert.equal(readOnboardingState(crossServerStorage, { serverId: 'international' }).completed, true)
+  assert.ok(crossServerStorage.getItem(ONBOARDING_STORAGE_KEY))
+  assert.ok(crossServerStorage.getItem(`server:international:${ONBOARDING_STORAGE_KEY}`))
 })
 
 test('onboardingModel 默认开放完整侧边栏，仅将过期赛季（puzzle）收纳在「更多」中', () => {
@@ -261,16 +285,30 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(palette, /\.key-capture, \.sequence-editor/)
   assert.match(palette, /tag === 'INPUT' \|\| tag === 'TEXTAREA'/)
 
-  // 契约 2：新手向导瘦身为 2 步自检（确认区服 + 急停/窗口/Client.txt）、重新打开事件与不可清空急停键
+  // 契约 2：首次启动弹窗精简为单步「确认你的游戏区服」，无步骤条与第 2 步环境自检，切服前先落盘完成防二次弹窗
   assert.match(wizard, /exile-open-onboarding/)
-  assert.match(wizard, /<KeyCaptureInput[\s\S]*?:allow-empty="false"/)
-  assert.match(wizard, /tab: 'general', section: 'account'/)
+  assert.match(wizard, /确认你的游戏区服/)
+  assert.match(wizard, /确认并进入/)
+  assert.match(wizard, /切换至\$\{selectedServerLabel\}并重启/)
+  assert.match(wizard, /顶部状态栏或「设置 → 通用」随时可切换区服/)
+  assert.match(wizard, /Steam 国际服客户端/)
+  assert.doesNotMatch(wizard, /官网独立客户端/)
   assert.match(wizard, /Steam 版支持一键汉化与市集翻译（官网客户端暂不支持）/)
-  assert.match(wizard, /Client\.txt/)
+  assert.doesNotMatch(wizard, /wizard-stepper/)
+  assert.doesNotMatch(wizard, /KeyCaptureInput/)
+  assert.doesNotMatch(wizard, /运行环境自检/)
+  assert.doesNotMatch(wizard, /完成后去登录官网账号/)
   assert.doesNotMatch(wizard, /PLAYSTYLE_PACKS/)
+  assert.ok(
+    wizard.indexOf('onboardingStore.prepareServerSwitch') >= 0
+    && wizard.indexOf('onboardingStore.prepareServerSwitch') < wizard.indexOf('window.electronAPI.switchServerMode'),
+    '切服重启前必须先落盘当前与目标区服的 onboarding 已完成状态'
+  )
 
-  // 契约 4：老用户静默跳过逻辑不触碰侧边栏配置
+  // 契约 4：老用户静默跳过逻辑不触碰侧边栏配置，openManual 步数钳制为 0
   assert.match(store, /skippedReason: 'existing-user'/)
+  assert.match(store, /function openManual\([\s\S]*?step\.value = 0/)
+  assert.match(store, /async function prepareServerSwitch\(/)
 
   // 侧边栏动态按 group 分组、速搜入口与无 Filled 图标约束
   assert.match(sidebar, /FEATURE_GROUPS/)
@@ -289,4 +327,77 @@ test('跨模块事件契约、按键录制防干扰、侧边栏动态分组与 A
   assert.match(appVue, /QuickCommandPalette = defineAsyncComponent/)
   assert.match(appVue, /hasExistingUserProfile\(\)/)
   assert.match(appVue, /evaluateStartupPrompt/)
+})
+
+test('onboardingStore 运行时行为：openManual 步数钳制为 0，切服预落盘双服完成状态与默认收纳过期赛季防二次弹窗', async t => {
+  const storage = createMemoryStorage()
+  const originalLocalStorage = globalThis.localStorage
+  globalThis.localStorage = storage
+  t.after(() => {
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+  })
+
+  setActivePinia(createPinia())
+  const store = useOnboardingStore()
+  const featureStore = useFeatureModulesStore()
+
+  // 1. 全新用户首次启动弹窗打开在 step 0
+  const firstPrompt = store.evaluateStartupPrompt({ storage, serverId: 'cn' })
+  assert.deepEqual(firstPrompt, { shouldShow: true, reason: 'new-user' })
+  assert.equal(store.visible, true)
+  assert.equal(store.step, 0)
+
+  // 2. openManual 传入任意 startStep 均钳制为 0
+  store.openManual({ startStep: 2 })
+  assert.equal(store.step, 0)
+  assert.equal(store.manualOpen, true)
+  store.manualOpen = false
+
+  // 3. 首次启动在国服选择切换到国际服并重启：先落盘双服已完成 + 默认仅收纳 puzzle
+  const prep = await store.prepareServerSwitch({
+    currentServerId: 'cn',
+    targetServerId: 'international',
+    storage,
+    featureStore,
+    featureStorage: storage
+  })
+  assert.equal(prep.success, true)
+  assert.deepEqual(prep.serverIds, ['cn', 'international'])
+  assert.equal(store.completed, true)
+  assert.equal(readOnboardingState(storage, { serverId: 'cn' }).completed, true)
+  assert.equal(readOnboardingState(storage, { serverId: 'international' }).completed, true)
+  assert.deepEqual(readFeatureModuleState(storage).disabledFeatureIds, ['puzzle'])
+
+  // 4. 模拟切服重启进入国际服：evaluateStartupPrompt 直接跳过，绝不二次弹窗
+  setActivePinia(createPinia())
+  const restartedStore = useOnboardingStore()
+  const secondPrompt = restartedStore.evaluateStartupPrompt({ storage, serverId: 'international' })
+  assert.deepEqual(secondPrompt, { shouldShow: false, reason: 'already-completed' })
+  assert.equal(restartedStore.visible, false)
+
+  // 5. 反向测试：全新用户若从国际服切换到国服，也会在 featureModules:v1 中预收纳目标国服的 puzzle
+  const reverseStorage = createMemoryStorage()
+  globalThis.localStorage = reverseStorage
+  setActivePinia(createPinia())
+  const reverseStore = useOnboardingStore()
+  const intlCatalog = availableFeatureCatalog()
+  const intlCaps = serverContext('international').capabilities
+  const fakeIntlFeatureStore = {
+    catalog: intlCatalog,
+    isSupported: id => intlCaps[id]?.available !== false,
+    isEnabled: id => intlCaps[id]?.available !== false,
+    disable: () => false,
+    enable: () => false
+  }
+  await reverseStore.prepareServerSwitch({
+    currentServerId: 'international',
+    targetServerId: 'cn',
+    storage: reverseStorage,
+    featureStore: fakeIntlFeatureStore,
+    featureStorage: reverseStorage
+  })
+  assert.equal(readOnboardingState(reverseStorage, { serverId: 'cn' }).completed, true)
+  assert.equal(readOnboardingState(reverseStorage, { serverId: 'international' }).completed, true)
+  assert.deepEqual(readFeatureModuleState(reverseStorage).disabledFeatureIds, ['puzzle'])
 })

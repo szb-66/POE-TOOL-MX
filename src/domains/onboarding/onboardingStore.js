@@ -1,8 +1,12 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import { useFeatureModulesStore } from '@/stores/featureModules'
-import { disableFeatureModule, enableFeatureModule } from '@/features/featureRuntime.js'
-import { recordOnboardingCompleted } from '@/utils/onboardingTelemetry.js'
+import { useFeatureModulesStore } from '../../stores/featureModules.js'
+import { disableFeatureModule, enableFeatureModule } from '../../features/featureRuntime.js'
+import { readFeatureModuleState, saveFeatureModuleState } from '../../features/featureModuleRepository.js'
+import { currentServer } from '../../utils/serverContext.js'
+import { recordOnboardingCompleted } from '../../utils/onboardingTelemetry.js'
+import { serverContext } from '../../../shared/serverMode.js'
+import { serverStorage } from '../../../shared/serverStorage.js'
 import {
   DEFAULT_PLAYSTYLE_PACK_IDS,
   ONBOARDING_STORAGE_VERSION,
@@ -60,7 +64,7 @@ export async function applyPlaystylePacks(packIds, { featureStore = useFeatureMo
 }
 
 export const useOnboardingStore = defineStore('onboarding', () => {
-  const initial = readOnboardingState(safeLocalStorage())
+  const initial = readOnboardingState(safeLocalStorage(), { serverId: currentServer.id })
   const visible = ref(false)
   const step = ref(0)
   const completed = ref(initial.completed)
@@ -71,7 +75,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   )
   const manualOpen = ref(false)
 
-  function persistState(patch = {}, storage = safeLocalStorage()) {
+  function persistState(patch = {}, storage = safeLocalStorage(), { serverIds = null } = {}) {
     const next = {
       version: ONBOARDING_STORAGE_VERSION,
       completed: patch.completed ?? completed.value,
@@ -85,7 +89,10 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     if (next.selectedPackIds.length || patch.selectedPackIds) {
       selectedPackIds.value = next.selectedPackIds.length ? next.selectedPackIds : [...DEFAULT_PLAYSTYLE_PACK_IDS]
     }
-    saveOnboardingState(next, storage)
+    const targetServers = Array.isArray(serverIds) && serverIds.length
+      ? serverIds
+      : [currentServer.id]
+    saveOnboardingState(next, storage, { serverIds: targetServers })
     return next
   }
 
@@ -93,8 +100,8 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     return detectExistingUserProfile(storage)
   }
 
-  function evaluateStartupPrompt({ existingProfileDetected, storage = safeLocalStorage() } = {}) {
-    const stored = readOnboardingState(storage)
+  function evaluateStartupPrompt({ existingProfileDetected, storage = safeLocalStorage(), serverId = currentServer.id } = {}) {
+    const stored = readOnboardingState(storage, { serverId })
     completed.value = stored.completed
     completedAt.value = stored.completedAt
     skippedReason.value = stored.skippedReason
@@ -118,7 +125,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         completedAt: new Date().toISOString(),
         skippedReason: 'existing-user',
         selectedPackIds: []
-      }, storage)
+      }, storage, { serverIds: [serverId] })
       visible.value = false
       return { shouldShow: false, reason: 'existing-user' }
     }
@@ -131,7 +138,8 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
 
   function openManual({ startStep = 0 } = {}) {
-    step.value = Math.max(0, Math.min(1, Number(startStep) || 0))
+    void startStep
+    step.value = 0
     manualOpen.value = true
     visible.value = true
   }
@@ -155,7 +163,8 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   async function completeOnboarding({
     applyDefaultLayout = !manualOpen.value,
     router = null,
-    storage = safeLocalStorage()
+    storage = safeLocalStorage(),
+    serverIds = null
   } = {}) {
     let applyResult = { disabledFeatureIds: [], warnings: [] }
     if (applyDefaultLayout) {
@@ -166,12 +175,56 @@ export const useOnboardingStore = defineStore('onboarding', () => {
       completedAt: new Date().toISOString(),
       skippedReason: 'completed',
       selectedPackIds: []
-    }, storage)
+    }, storage, { serverIds })
     recordOnboardingCompleted()
     visible.value = false
     manualOpen.value = false
     return {
       success: true,
+      disabledFeatureIds: applyResult.disabledFeatureIds,
+      warnings: applyResult.warnings
+    }
+  }
+
+  async function prepareServerSwitch({
+    targetServerId,
+    currentServerId = currentServer.id,
+    applyDefaultLayout = !manualOpen.value,
+    router = null,
+    storage = safeLocalStorage(),
+    featureStore = null,
+    featureStorage = serverStorage
+  } = {}) {
+    const involvedServers = [...new Set([currentServerId, targetServerId].filter(Boolean))]
+    let applyResult = { disabledFeatureIds: [], warnings: [] }
+
+    if (applyDefaultLayout) {
+      const activeFeatureStore = featureStore || useFeatureModulesStore()
+      applyResult = await applyDefaultFeatureLayout({ featureStore: activeFeatureStore, router })
+      if (targetServerId && targetServerId !== currentServerId) {
+        const targetDisabledIds = computeDefaultDisabledFeatureIds(activeFeatureStore.catalog, {
+          capabilities: serverContext(targetServerId).capabilities
+        })
+        if (targetDisabledIds.length) {
+          const currentPersisted = readFeatureModuleState(featureStorage)
+          const mergedIds = [...new Set([...currentPersisted.disabledFeatureIds, ...targetDisabledIds])]
+          saveFeatureModuleState({ version: 1, disabledFeatureIds: mergedIds }, featureStorage)
+          applyResult = { ...applyResult, disabledFeatureIds: mergedIds }
+        }
+      }
+    }
+
+    persistState({
+      completed: true,
+      completedAt: new Date().toISOString(),
+      skippedReason: 'completed',
+      selectedPackIds: []
+    }, storage, { serverIds: involvedServers })
+    recordOnboardingCompleted()
+
+    return {
+      success: true,
+      serverIds: involvedServers,
       disabledFeatureIds: applyResult.disabledFeatureIds,
       warnings: applyResult.warnings
     }
@@ -190,6 +243,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     openManual,
     skipOnboarding,
     close,
-    completeOnboarding
+    completeOnboarding,
+    prepareServerSwitch
   }
 })

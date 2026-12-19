@@ -95,7 +95,6 @@ test('P0-1: createCachedGameDpiDetector 缓存与 invalidate 配合 force:true �
 test('P0-1: 前端刷新入口与主进程 IPC 全部消除缓存竞态与状态割裂，并启用待连接低频轮询', () => {
   const settingsStore = readRepo('src/domains/settings/settingsStore.js')
   const titleBar = readRepo('src/components/Layout/TitleBar.vue')
-  const onboarding = readRepo('src/domains/onboarding/OnboardingWizardDialog.vue')
   const systemPanel = readRepo('src/domains/settings/panels/SystemSettingsPanel.vue')
   const palette = readRepo('src/components/Layout/QuickCommandPalette.vue')
   const mainRuntime = readRepo('src/startup/mainRuntime.js')
@@ -113,9 +112,7 @@ test('P0-1: 前端刷新入口与主进程 IPC 全部消除缓存竞态与状态
   assert.match(titleBar, /refreshGameDisplayMode\(\{\s*force:\s*true\s*\}\)/)
   assert.doesNotMatch(titleBar, /Promise\.allSettled\(\[\s*settingsStore\.refreshDpiScale\(\)/)
 
-  // 新手向导、设置页、命令面板均传 force: true，且新手向导第 3 步认 gameForeground
-  assert.match(onboarding, /refreshDpiScale\(\{\s*force:\s*true\s*\}\)/)
-  assert.match(onboarding, /settingsStore\.gameForeground/)
+  // 设置页、命令面板均传 force: true
   assert.match(systemPanel, /refreshDpiScale\(\{\s*force:\s*true\s*\}\)/)
   assert.match(palette, /refreshDpiScale\(\{\s*force:\s*true\s*\}\)/)
 

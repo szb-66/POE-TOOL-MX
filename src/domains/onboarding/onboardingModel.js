@@ -180,22 +180,50 @@ export function normalizeOnboardingState(value) {
   }
 }
 
-export function readOnboardingState(storage) {
-  if (!storage || typeof storage.getItem !== 'function') return createEmptyOnboardingState()
-  try {
-    const raw = storage.getItem(ONBOARDING_STORAGE_KEY)
-    if (raw == null) return createEmptyOnboardingState()
-    return normalizeOnboardingState(JSON.parse(raw))
-  } catch {
-    return createEmptyOnboardingState()
-  }
+export function onboardingStorageKeyForServer(serverId = 'cn') {
+  return serverId && serverId !== 'cn'
+    ? `server:${serverId}:${ONBOARDING_STORAGE_KEY}`
+    : ONBOARDING_STORAGE_KEY
 }
 
-export function saveOnboardingState(state, storage) {
+export function readOnboardingState(storage, { serverId = null } = {}) {
+  if (!storage || typeof storage.getItem !== 'function') return createEmptyOnboardingState()
+  const keys = [ONBOARDING_STORAGE_KEY]
+  if (serverId) {
+    const scopedKey = onboardingStorageKeyForServer(serverId)
+    if (!keys.includes(scopedKey)) keys.push(scopedKey)
+  }
+  let fallback = null
+  for (const key of keys) {
+    try {
+      const raw = storage.getItem(key)
+      if (raw == null) continue
+      const normalized = normalizeOnboardingState(JSON.parse(raw))
+      if (normalized.completed) return normalized
+      if (!fallback) fallback = normalized
+    } catch {
+      // 忽略损坏的持久化项，继续回退检查其余键
+    }
+  }
+  return fallback || createEmptyOnboardingState()
+}
+
+export function saveOnboardingState(state, storage, { serverIds = null } = {}) {
   if (!storage || typeof storage.setItem !== 'function') return false
   const normalized = normalizeOnboardingState(state)
+  const payload = JSON.stringify(normalized)
+  const keys = new Set([ONBOARDING_STORAGE_KEY])
+  if (Array.isArray(serverIds)) {
+    for (const serverId of serverIds) {
+      if (typeof serverId === 'string' && serverId.trim()) {
+        keys.add(onboardingStorageKeyForServer(serverId.trim()))
+      }
+    }
+  }
   try {
-    storage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(normalized))
+    for (const key of keys) {
+      storage.setItem(key, payload)
+    }
     return true
   } catch {
     return false

@@ -144,24 +144,103 @@ test('ClientEventsService 全新用户自动探测并挂接 Client.txt，用户�
     stop() { this.options.onState({ state: 'stopped' }) }
   }
 
-  // 1. 全新用户（无 settings 文件）且自动探测到有效 Client.txt -> 自动启用监听
+  // 1. 全新用户（无 settings 文件）且自动探测到有效 Client.txt -> 默认 enabled: true 并自动启用监听
   const repo1 = new ClientEventSettingsRepository(settingsFile)
   const svc1 = new ClientEventsService({ settings: repo1, detectPath: async () => logFile, Tailer: FakeTailer })
   const status1 = await svc1.initialize()
   assert.equal(status1.enabled, true)
   assert.equal(status1.logPath, logFile)
   assert.equal(status1.state, 'started')
+  assert.equal(svc1.detectTimer, null)
 
-  // 2. 用户显式关闭后，重启不应再强行自动开启
+  // 2. 用户显式关闭后，重启不应再强行自动开启，也不调度后台重探测
   await svc1.updateSettings({ enabled: false })
   await svc1.stop(false)
 
+  let detectCallsAfterDisable = 0
   const repo2 = new ClientEventSettingsRepository(settingsFile)
-  const svc2 = new ClientEventsService({ settings: repo2, detectPath: async () => logFile, Tailer: FakeTailer })
+  const svc2 = new ClientEventsService({
+    settings: repo2,
+    detectPath: async () => { detectCallsAfterDisable += 1; return logFile },
+    Tailer: FakeTailer,
+    detectRetryIntervalMs: 25
+  })
   const status2 = await svc2.initialize()
   assert.equal(status2.enabled, false)
   assert.equal(status2.state, 'stopped')
+  assert.equal(detectCallsAfterDisable, 0)
+  assert.equal(svc2.detectTimer, null)
   await svc2.stop(false)
+})
+
+test('ClientEventsService 先开助手后开游戏时后台自动探测挂接 Client.txt，stop 时彻底清理定时器', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'poe-client-delayed-'))
+  const logFile = path.join(root, 'Client.txt')
+  const settingsFile = path.join(root, 'client-events-settings.json')
+
+  let gameStarted = false
+  class FakeTailer {
+    constructor(options) { this.options = options }
+    async start() { this.options.onState({ state: 'started' }) }
+    stop() { this.options.onState({ state: 'stopped' }) }
+  }
+
+  const repo = new ClientEventSettingsRepository(settingsFile)
+  const svc = new ClientEventsService({
+    settings: repo,
+    detectPath: async () => (gameStarted ? logFile : ''),
+    Tailer: FakeTailer,
+    detectRetryIntervalMs: 25
+  })
+
+  const snapshots = []
+  svc.onSnapshot(snap => snapshots.push(snap))
+
+  // 1. 先开助手（游戏未启动）：默认 enabled: true，进入 waiting 并开启后台定时重探测
+  const initial = await svc.initialize()
+  assert.equal(initial.enabled, true)
+  assert.equal(initial.logPath, '')
+  assert.equal(initial.state, 'waiting')
+  assert.ok(svc.detectTimer, 'waiting 状态应安排后台轻量重探测定时器')
+
+  // 2. 模拟用户稍后启动游戏并生成 Client.txt -> 后台定时器自动探测挂接进入 started
+  await writeFile(logFile, '', 'utf8')
+  gameStarted = true
+
+  await new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => reject(new Error('等待后台自动挂接 Client.txt 超时')), 2000)
+    const unsubscribe = svc.onSnapshot(snap => {
+      if (snap.state === 'started' && snap.logPath === logFile) {
+        clearTimeout(deadline)
+        unsubscribe()
+        resolve()
+      }
+    })
+  })
+
+  const attached = await svc.getStatus()
+  assert.equal(attached.enabled, true)
+  assert.equal(attached.state, 'started')
+  assert.equal(attached.logPath, logFile)
+  assert.equal(svc.detectTimer, null, '成功挂接后应停止后台重探测定时器')
+  assert.equal((await repo.get()).logPath, logFile, '探测到的 Client.txt 路径应落盘持久化')
+  assert.ok(snapshots.some(snap => snap.state === 'started' && snap.logPath === logFile))
+
+  await svc.stop(false)
+  assert.equal(svc.detectTimer, null)
+
+  // 3. waiting 状态直接 stop() 时应彻底清理定时器且不再触发后续探测
+  const waitingSvc = new ClientEventsService({
+    settings: new ClientEventSettingsRepository(path.join(root, 'waiting-only.json')),
+    detectPath: async () => '',
+    Tailer: FakeTailer,
+    detectRetryIntervalMs: 25
+  })
+  const waitingStatus = await waitingSvc.initialize()
+  assert.equal(waitingStatus.state, 'waiting')
+  assert.ok(waitingSvc.detectTimer)
+  await waitingSvc.stop(false)
+  assert.equal(waitingSvc.detectTimer, null)
 })
 
 test('国服与国际服 IPC 策略均放行窗口客户区边界、校准预览与一键标题截取通道', () => {

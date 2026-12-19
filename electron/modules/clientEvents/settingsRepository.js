@@ -2,8 +2,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export function sanitizeClientEventSettings(value = {}) {
-  const logPath = path.basename(String(value.logPath || '')).toLowerCase() === 'client.txt' ? path.resolve(String(value.logPath)) : ''
-  return { version: 1, enabled: value.enabled === true, logPath }
+  const source = value && typeof value === 'object' ? value : {}
+  const logPath = path.basename(String(source.logPath || '')).toLowerCase() === 'client.txt' ? path.resolve(String(source.logPath)) : ''
+  const enabled = typeof source.enabled === 'boolean' ? source.enabled : true
+  return { version: 1, enabled, logPath }
 }
 
 export class ClientEventSettingsRepository {

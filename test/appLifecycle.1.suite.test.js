@@ -1445,10 +1445,14 @@ test('初始化失败后可重试，修复路径后恢复监听', async () => {
   await service.stop(false)
 })
 
-test('设置默认关闭且只接受 Client.txt 路径', async () => {
+test('设置未显式关闭时默认开启自动探测，显式关闭持久化保留且只接受 Client.txt 路径', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'poe-client-settings-'))
-  const repository = new ClientEventSettingsRepository(path.join(root, 'settings.json'))
-  assert.equal((await repository.get()).enabled, false)
+  const file = path.join(root, 'settings.json')
+  const repository = new ClientEventSettingsRepository(file)
+  assert.equal((await repository.get()).enabled, true)
+  assert.equal((await repository.save({ enabled: false })).enabled, false)
+  const reloaded = new ClientEventSettingsRepository(file)
+  assert.equal((await reloaded.get()).enabled, false)
   assert.equal((await repository.save({ enabled: true, logPath: path.join(root, 'other.log') })).logPath, '')
   assert.equal(deriveClientLogPath('C:\\Games\\Path of Exile\\PathOfExile.exe'), 'C:\\Games\\Path of Exile\\logs\\Client.txt')
 })

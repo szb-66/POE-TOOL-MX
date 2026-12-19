@@ -106,7 +106,7 @@
         <div class="onboarding-entry-row">
           <div class="onboarding-entry-copy">
             <strong class="onboarding-entry-title">新手上手向导</strong>
-            <span class="hint-text">随时重新选择游戏区服、常用玩法包，并快速核对全局急停键与游戏显示模式。</span>
+            <span class="hint-text">随时重新打开首次启动弹窗，快速确认或切换当前游戏区服。</span>
           </div>
           <el-button @click="handleOpenOnboarding">重新打开新手上手向导</el-button>
         </div>

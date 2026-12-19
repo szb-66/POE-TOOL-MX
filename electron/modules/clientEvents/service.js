@@ -6,7 +6,7 @@ import { parseClientLogLine } from './parser.js'
 import { ProcessProbeError } from './processDetection.js'
 
 export class ClientEventsService {
-  constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null } = {}) {
+  constructor({ settings, selectFile, detectPath = async () => '', processProvider = null, processPresenceProvider = async () => null, Tailer = ClientLogTailer, now = () => new Date().toISOString(), trace = null, logger = null, detectRetryIntervalMs = 5000 } = {}) {
     this.settings = settings
     this.selectFile = selectFile
     this.detectPath = detectPath
@@ -16,6 +16,7 @@ export class ClientEventsService {
     this.processPresenceProvider = processPresenceProvider
     this.trace = trace
     this.logger = logger
+    this.detectRetryIntervalMs = Math.max(20, Number(detectRetryIntervalMs) || 5000)
     this.probeErrors = new Map()
     this.probeDiagnostics = new Map()
     this.initializationPromise = null
@@ -25,6 +26,8 @@ export class ClientEventsService {
     this.processProbe = null
     this.processTimer = null
     this.processPoll = null
+    this.detectTimer = null
+    this.detectPoll = null
     this.processId = null
     this.generation = 0
     this.tailer = null
@@ -299,6 +302,90 @@ export class ClientEventsService {
     void pending.then(() => { if (this.settingsPending === pending) this.settingsPending = null }, () => { if (this.settingsPending === pending) this.settingsPending = null })
     return pending
   }
+  clearDetectTimer() {
+    if (this.detectTimer) clearTimeout(this.detectTimer)
+    this.detectTimer = null
+  }
+  scheduleDetectPoll(generation) {
+    if (generation !== this.generation || !this.status.enabled || this.tailer || this.detectTimer) return
+    this.detectTimer = setTimeout(async () => {
+      this.detectTimer = null
+      if (generation !== this.generation || !this.status.enabled || this.tailer) return
+      try {
+        await this.pollDetectPath(generation)
+      } catch {
+        // 后台重探测异常不破坏 waiting 状态，等待下次重探测
+      } finally {
+        if (generation === this.generation && this.status.enabled && !this.tailer) {
+          this.scheduleDetectPoll(generation)
+        }
+      }
+    }, this.detectRetryIntervalMs)
+    this.detectTimer.unref?.()
+  }
+  async pollDetectPath(generation = this.generation) {
+    if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+    if (this.detectPoll) return this.detectPoll
+    const pending = (async () => {
+      let detected = ''
+      try {
+        detected = await this.detectPath?.() || ''
+      } catch {
+        return false
+      }
+      if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+      if (!detected || path.basename(String(detected)).toLowerCase() !== 'client.txt') return false
+      const resolved = path.resolve(String(detected))
+      try {
+        if (!(await stat(resolved)).isFile()) return false
+      } catch {
+        return false
+      }
+      if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+      let logPath = resolved
+      if (this.settings?.save) {
+        const saved = await this.saveSettings({ logPath: resolved }, generation)
+        if (generation !== this.generation || !this.status.enabled || this.tailer) return false
+        if (saved?.logPath) logPath = saved.logPath
+      }
+      this.status = { ...this.status, enabled: true, logPath, error: '' }
+      await this.attachTailer(logPath, generation)
+      if (generation !== this.generation) return false
+      this.publish()
+      return true
+    })()
+    this.detectPoll = pending
+    try {
+      return await pending
+    } finally {
+      if (this.detectPoll === pending) this.detectPoll = null
+    }
+  }
+  async attachTailer(logPath, generation) {
+    this.clearDetectTimer()
+    // Keep this promise for the entire first recovery/poll even after it resolves.
+    const processes = this.probeProcesses(true)
+    let starting = true
+    const tailer = new this.Tailer({ filePath: logPath, intervalMs: 150,
+      onLine: (line, metadata) => { if (generation === this.generation) this.acceptLine(line, metadata) },
+      onRecovery: entries => {
+        if (generation !== this.generation) return
+        const operation = () => this.recover(entries, starting ? processes : undefined, generation)
+        return starting && this.trace ? this.trace.measure('client-log-recovery', operation) : operation()
+      },
+      onState: state => { if (generation === this.generation) this.setState(state) }
+    })
+    this.tailer = tailer
+    await tailer.start()
+    if (generation !== this.generation) { tailer.stop(); return false }
+    if (this.processProvider) {
+      await this.pollProcess(processes)
+      if (generation !== this.generation) return false
+      this.scheduleProcessPoll(generation)
+    }
+    starting = false
+    return true
+  }
   async startSettings(stored, generation) {
     this.status = { ...this.status, enabled: stored.enabled, state: 'initializing', error: '' }
     this.publish()
@@ -311,28 +398,13 @@ export class ClientEventsService {
     }
     this.status = { ...this.status, enabled: stored.enabled, logPath, error: '' }
     if (stored.enabled && logPath) {
-      // Keep this promise for the entire first recovery/poll even after it resolves.
-      const processes = this.probeProcesses(true)
-      let starting = true
-      const tailer = new this.Tailer({ filePath: logPath, intervalMs: 150,
-        onLine: (line, metadata) => { if (generation === this.generation) this.acceptLine(line, metadata) },
-        onRecovery: entries => {
-          if (generation !== this.generation) return
-          const operation = () => this.recover(entries, starting ? processes : undefined, generation)
-          return starting && this.trace ? this.trace.measure('client-log-recovery', operation) : operation()
-        },
-        onState: state => { if (generation === this.generation) this.setState(state) }
-      })
-      this.tailer = tailer
-      await tailer.start()
-      if (generation !== this.generation) { tailer.stop(); return this.snapshot() }
-      if (this.processProvider) {
-        await this.pollProcess(processes)
-        if (generation !== this.generation) return this.snapshot()
-        this.scheduleProcessPoll(generation)
-      }
-      starting = false
-    } else this.status.state = stored.enabled ? 'waiting' : 'stopped'
+      const attached = await this.attachTailer(logPath, generation)
+      if (!attached || generation !== this.generation) return this.snapshot()
+    } else {
+      this.status.state = stored.enabled ? 'waiting' : 'stopped'
+      if (stored.enabled) this.scheduleDetectPoll(generation)
+      else this.clearDetectTimer()
+    }
     return this.publish()
   }
   initialize() {
@@ -342,24 +414,7 @@ export class ClientEventsService {
       const settings = this.settingsWrites.then(() => generation === this.generation ? this.settings.get() : null)
       this.settingsWrites = settings.catch(() => {})
       const pending = (async () => {
-        let stored = await settings
-        if (generation !== this.generation) return this.snapshot()
-        if (stored && !stored.enabled && typeof this.settings?.hasSavedSettings === 'function') {
-          const alreadyConfigured = await this.settings.hasSavedSettings().catch(() => true)
-          if (!alreadyConfigured && generation === this.generation) {
-            const detected = await Promise.resolve().then(() => this.detectPath?.()).catch(() => '')
-            if (detected && path.basename(String(detected)).toLowerCase() === 'client.txt') {
-              try {
-                if ((await stat(detected)).isFile() && generation === this.generation) {
-                  const saved = await this.saveSettings({ enabled: true, logPath: detected }, generation)
-                  if (saved) stored = saved
-                }
-              } catch {
-                // 探测路径不可读时保持关闭，不阻塞启动流程
-              }
-            }
-          }
-        }
+        const stored = await settings
         if (generation !== this.generation) return this.snapshot()
         await this.startSettings(stored, generation)
         if (generation !== this.generation) return this.snapshot()
@@ -394,7 +449,9 @@ export class ClientEventsService {
     this.generation++
     this.ensurePending = null
     this.processProbe = null; this.processPoll = null
+    this.detectPoll = null
     this.probeErrors.clear()
+    this.clearDetectTimer()
     if (this.processTimer) clearTimeout(this.processTimer)
     this.processTimer = null; this.processId = null
     this.tailer?.stop(); this.tailer = null
