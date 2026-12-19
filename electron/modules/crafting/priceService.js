@@ -1,5 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { FEEDBACK_CONFIG } from '../feedback/config.js'
+import { cnPriceSnapshotUrl } from '../cnPriceDb/cnPriceDbProvider.js'
 import { normalizePriceRecord, stableCraftingId } from './model.js'
 
 const CACHE_TTL_MS = 60 * 60 * 1000
@@ -55,7 +57,39 @@ export function priceHealth(record, now = Date.now()) {
   return { valid: true, reason: '', warning: record.warning || (record.error ? record.errorInfo || 'API 标记为 OCR 异常' : '') }
 }
 
+export function normalizeCnSnapshotPrices(payload) {
+  const currency = payload?.currency || payload || {}
+  const rawItems = Array.isArray(currency.items) ? currency.items : []
+  const observedAt = String(currency.cleanedAt || payload?.generatedAt || new Date().toISOString())
+  return rawItems
+    .filter((item) => item && (item.name || item.engname))
+    .map((item, index) => {
+      const chaosValue = Number(item.chaos)
+      const invalidReasons = []
+      if (!observedAt) invalidReasons.push('价格时间缺失')
+      if (!(Number.isFinite(chaosValue) && chaosValue > 0)) invalidReasons.push('通货均价缺失或非正数')
+      return {
+        ...normalizePriceRecord({
+          resourceId: resourceIdFor({ item_name: item.name, engname: item.engname }),
+          itemName: item.name || item.engname,
+          sellAverage: Number.isFinite(chaosValue) && chaosValue > 0 ? chaosValue : 0,
+          priceField: 'sell_avg',
+          currencyUnit: 'c',
+          observedAt: observedAt || 'invalid',
+          error: invalidReasons.length > 0,
+          errorInfo: invalidReasons.join('；')
+        }, index),
+        source: 'cn-price-db',
+        validationError: invalidReasons.join('；'),
+        warning: currency.isStale ? '国服价格库上游数据暂未刷新' : ''
+      }
+    })
+}
+
 export function normalizeSummaryPrices(payload) {
+  if (payload && !Array.isArray(payload) && (Number(payload.schemaVersion) === 1 || Array.isArray(payload.currency?.items))) {
+    return normalizeCnSnapshotPrices(payload)
+  }
   return flattenSummary(payload).filter((item) => item.item_name || item.itemName || item.engname).map((item, index) => {
     const observedAt = item.latest_datetime ?? item.observedAt
     const sellAverage = Number(item.sell_avg ?? item.sellAverage)
@@ -149,9 +183,19 @@ export function estimateResources(resources, prices, overrides = {}) {
 }
 
 export class CraftingPriceService {
-  constructor({ storageRoot, fetchImpl = fetch, now = () => Date.now(), getRequiredResources = () => [], logger = console }) {
+  constructor({
+    storageRoot,
+    fetchImpl = fetch,
+    cnPriceDbProvider = null,
+    config = FEEDBACK_CONFIG,
+    now = () => Date.now(),
+    getRequiredResources = () => [],
+    logger = console
+  }) {
     this.storageRoot = storageRoot
     this.fetchImpl = fetchImpl
+    this.cnPriceDbProvider = cnPriceDbProvider
+    this.config = config
     this.now = now
     this.getRequiredResources = getRequiredResources
     this.logger = logger
@@ -190,24 +234,31 @@ export class CraftingPriceService {
 
   async refresh({ force = false } = {}) {
     if (!force && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) return this.getSnapshot()
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 12000)
-    try {
-      const response = await this.fetchImpl('https://poecurrency.top/api/summary?version=1', { signal: controller.signal })
-      if (!response.ok) throw new Error(`价格服务返回 HTTP ${response.status}`)
-      const nextRecords = filterCraftingPrices(normalizeSummaryPrices(await response.json()), this.getRequiredResources())
-      const previousValid = usableRemoteCount(this.relevantRecords(), this.now())
-      const nextValid = usableRemoteCount(nextRecords, this.now())
-      const suspiciousThreshold = Math.max(1, Math.floor(previousValid * 0.3))
-      if (previousValid > 0 && nextValid < previousValid && nextValid <= suspiciousThreshold) {
-        throw new Error(`价格服务有效价格异常（${previousValid} → ${nextValid}），已保留上次有效缓存`)
-      }
-      if (!nextRecords.length || nextValid === 0) throw new Error('价格服务没有返回有效价格，已保留上次有效缓存')
-      this.records = nextRecords
-      this.fetchedAt = this.now()
-      await writeFile(this.cacheFile, JSON.stringify({ fetchedAt: this.fetchedAt, records: this.records }, null, 2))
-      return this.getSnapshot()
-    } finally { clearTimeout(timer) }
+    let rawNormalized
+    if (this.cnPriceDbProvider && typeof this.cnPriceDbProvider.fetchCurrencySummary === 'function') {
+      const summary = await this.cnPriceDbProvider.fetchCurrencySummary({ force })
+      rawNormalized = normalizeCnSnapshotPrices(summary)
+    } else {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 12000)
+      try {
+        const response = await this.fetchImpl(cnPriceSnapshotUrl(this.config), { signal: controller.signal })
+        if (!response.ok) throw new Error(`价格服务返回 HTTP ${response.status}`)
+        rawNormalized = normalizeSummaryPrices(await response.json())
+      } finally { clearTimeout(timer) }
+    }
+    const nextRecords = filterCraftingPrices(rawNormalized, this.getRequiredResources())
+    const previousValid = usableRemoteCount(this.relevantRecords(), this.now())
+    const nextValid = usableRemoteCount(nextRecords, this.now())
+    const suspiciousThreshold = Math.max(1, Math.floor(previousValid * 0.3))
+    if (previousValid > 0 && nextValid < previousValid && nextValid <= suspiciousThreshold) {
+      throw new Error(`价格服务有效价格异常（${previousValid} → ${nextValid}），已保留上次有效缓存`)
+    }
+    if (!nextRecords.length || nextValid === 0) throw new Error('价格服务没有返回有效价格，已保留上次有效缓存')
+    this.records = nextRecords
+    this.fetchedAt = this.now()
+    await writeFile(this.cacheFile, JSON.stringify({ fetchedAt: this.fetchedAt, records: this.records }, null, 2))
+    return this.getSnapshot()
   }
 
   async setOverride(resourceId, chaosValue) {
@@ -226,6 +277,6 @@ export class CraftingPriceService {
   }
 
   getSnapshot() {
-    return { fetchedAt: this.fetchedAt, records: convertPricesToChaos(this.relevantRecords(), this.overrides, this.now()), overrides: { ...this.overrides }, warning: '公开价格为 OCR 数据，仅供个人非商业使用；底材成本未计入。' }
+    return { fetchedAt: this.fetchedAt, records: convertPricesToChaos(this.relevantRecords(), this.overrides, this.now()), overrides: { ...this.overrides }, warning: '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。' }
   }
 }

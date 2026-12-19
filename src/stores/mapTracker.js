@@ -29,8 +29,8 @@ const initial = () => ({
   foreground: false,
   priceStatus: {
     serverId: currentServer.id,
-    provider: currentServer.id === 'international' ? 'poe.ninja' : 'cn-placeholder',
-    available: currentServer.id === 'international',
+    provider: currentServer.id === 'international' ? 'poe.ninja' : 'cn-price-db',
+    available: true,
     reason: '',
     league: '',
     updatedAt: null,
@@ -112,8 +112,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
     }
   }
 
-  async function syncDefaultInternationalLeague() {
-    if (!isInternational.value) return
+  async function syncDefaultLeague() {
     const currentLeague = valuation.value.league
     if (currentLeague) return
     try {
@@ -128,7 +127,7 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
   async function initialize() {
     listen()
     await Promise.all([refresh(), refreshClient()])
-    await syncDefaultInternationalLeague()
+    await syncDefaultLeague()
     return snapshot.value
   }
 
@@ -199,10 +198,10 @@ export const useMapTrackerStore = defineStore('mapTracker', () => {
       }
     }
     const result = await commitSettings({ enabled: value === true, ...(value ? { paused: false } : {}) })
-    if (value && isInternational.value) {
-      await syncDefaultInternationalLeague()
-      const targetLeague = snapshot.value.settings?.valuation?.league
-      if (targetLeague && !snapshot.value.priceStatus?.updatedAt) {
+    if (value) {
+      await syncDefaultLeague()
+      const targetLeague = snapshot.value.settings?.valuation?.league || ''
+      if ((targetLeague || !isInternational.value) && !snapshot.value.priceStatus?.updatedAt) {
         void refreshPrices({ league: targetLeague, force: false }).catch(() => {})
       }
     }

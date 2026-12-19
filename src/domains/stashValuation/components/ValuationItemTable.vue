@@ -124,9 +124,9 @@
                 </el-tag>
                 <el-tag v-if="row.overridden" size="small" type="success" effect="light">手动价</el-tag>
                 <el-tag v-else-if="row.effectiveConfidence === 'estimated'" size="small" type="warning" effect="plain">仅供参考</el-tag>
-                <el-tag v-else-if="row.effectiveConfidence === 'unpriced'" size="small" type="info" effect="plain">未计价</el-tag>
-                <el-tooltip v-if="row.lowConfidence && !row.overridden" content="poe.ninja 挂单量较少，报价波动可能较大" placement="top">
-                  <el-tag size="small" type="danger" effect="plain">挂单稀少</el-tag>
+                <el-tag v-else-if="row.effectiveConfidence === 'unpriced' && row.category !== 'unpriced'" size="small" type="info" effect="plain">未计价</el-tag>
+                <el-tooltip v-if="row.lowConfidence && !row.overridden" :content="`${store.priceSourceLabel}样本量较少，报价波动可能较大`" placement="top">
+                  <el-tag size="small" type="danger" effect="plain">样本稀少</el-tag>
                 </el-tooltip>
                 <el-tag v-if="row.excluded" size="small" type="info" effect="dark">已剔除</el-tag>
               </div>
@@ -197,7 +197,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="卖法建议" width="118" align="right">
+      <el-table-column v-if="store.supportsSellComparison" label="卖法建议" width="118" align="right">
         <template #default="{ row }">
           <template v-if="sellAdviceFor(row)?.comparable && !row.excluded">
             <el-button
@@ -250,9 +250,19 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="96" align="right" fixed="right">
+      <el-table-column label="操作" :width="store.isInternational ? 96 : 152" align="right" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
+            <el-button
+              v-if="canLiveQuery(row)"
+              size="small"
+              link
+              type="success"
+              :loading="Boolean(store.liveQueryingKeys[row.valuationKey])"
+              @click="onQueryLivePrice(row)"
+            >
+              查实价
+            </el-button>
             <el-popover
               trigger="click"
               placement="left"
@@ -323,7 +333,8 @@ import {
   VALUATION_CATEGORIES,
   categoryColor,
   categoryLabel,
-  formatCurrencyAmount
+  formatCurrencyAmount,
+  isLiveMarketLookupSupportedItem
 } from '../../../../shared/stashValuation.js'
 
 const store = useStashValuationStore()
@@ -451,6 +462,24 @@ async function clearOverride(row) {
     ElMessage.success(`已恢复「${row.zhName || row.name}」默认行情价`)
   } catch (caught) {
     ElMessage.error(caught?.message || '恢复单价失败')
+  }
+}
+
+function canLiveQuery(row) {
+  return !store.isInternational
+    && !row.excluded
+    && row.effectiveConfidence === 'unpriced'
+    && isLiveMarketLookupSupportedItem(row)
+}
+
+async function onQueryLivePrice(row) {
+  try {
+    const res = await store.queryItemMarketPrice(row.valuationKey)
+    if (!res) return
+    const label = row.zhName || row.name
+    ElMessage.success(`已获取「${label}」本服参考价：${res.chaosValue} C（${res.listingCount} 个独立卖家）`)
+  } catch (caught) {
+    ElMessage.error(caught?.message || '查询本服实价失败')
   }
 }
 

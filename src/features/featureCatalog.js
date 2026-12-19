@@ -134,7 +134,7 @@ export const FEATURE_CATALOG = Object.freeze([
     route: '/stash-valuation',
     icon: 'DataAnalysis',
     group: 'trade',
-    tagline: '国际服仓库资产一键盘点与估价',
+    tagline: '仓库资产一键盘点与估价',
     keywords: Object.freeze(['zichan', 'zc', '资产', '仓库估价', '估价', 'ninja', 'valuation']),
     relatedRoutes: Object.freeze(['/stash-valuation'])
   }),

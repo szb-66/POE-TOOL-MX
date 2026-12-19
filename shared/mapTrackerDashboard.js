@@ -119,14 +119,43 @@ export function resolveTrackedLootEntry(raw = {}, {
     || (baseType && normalizeKeyPart(baseType) !== normalizeKeyPart(name)
       ? `item:${normalizeKeyPart(name)}:${normalizeKeyPart(baseType)}`
       : `item:${normalizeKeyPart(name)}`)
+  // 向后兼容国服旧版占位适配器以 item:<name> / item:<name>:<base> 保存的手动覆盖与排除键
+  const legacyFallbackKeys = []
+  const pushLegacy = (candidate) => {
+    if (candidate && candidate !== valuationKey && !legacyFallbackKeys.includes(candidate)) {
+      legacyFallbackKeys.push(candidate)
+    }
+  }
+  const nName = normalizeKeyPart(name)
+  const nBase = normalizeKeyPart(baseType)
+  const nZh = normalizeKeyPart(zhName)
+  const nRawName = normalizeKeyPart(raw.name)
+  if (nName && nBase && nBase !== nName) pushLegacy(`item:${nName}:${nBase}`)
+  if (nName) pushLegacy(`item:${nName}`)
+  if (nZh && nBase && nBase !== nZh) pushLegacy(`item:${nZh}:${nBase}`)
+  if (nZh) pushLegacy(`item:${nZh}`)
+  if (nRawName && nBase && nBase !== nRawName) pushLegacy(`item:${nRawName}:${nBase}`)
+  if (nRawName) pushLegacy(`item:${nRawName}`)
+
   const qty = safeQuantity(raw)
-  const rawOverride = overrides && typeof overrides === 'object' ? overrides[valuationKey] : null
+  let rawOverride = overrides && typeof overrides === 'object' ? overrides[valuationKey] : null
+  if (rawOverride == null && overrides && typeof overrides === 'object') {
+    for (const legacyKey of legacyFallbackKeys) {
+      if (overrides[legacyKey] != null) {
+        rawOverride = overrides[legacyKey]
+        break
+      }
+    }
+  }
   const overrideChaos = positiveFinite(typeof rawOverride === 'object' ? rawOverride?.chaosValue : rawOverride)
   const baseUnitChaos = positiveFinite(raw.unitChaos)
   const effectiveUnitChaos = overrideChaos ?? baseUnitChaos ?? 0
   const hasPrice = effectiveUnitChaos > 0
   const overridden = overrideChaos !== null
-  const excluded = Boolean(valuationKey && excludedSet.has(valuationKey))
+  const excluded = Boolean(
+    (valuationKey && excludedSet.has(valuationKey)) ||
+    legacyFallbackKeys.some((legacyKey) => excludedSet.has(legacyKey))
+  )
   const confidence = overridden
     ? 'exact'
     : hasPrice

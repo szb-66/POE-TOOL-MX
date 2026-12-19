@@ -46,6 +46,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   const poeAccount = usePoeAccountStore()
 
   const isInternational = computed(() => currentServer.id === 'international')
+  const supportsSellComparison = computed(() => isInternational.value)
+  const serverLabel = computed(() => currentServer.label || (isInternational.value ? '国际服' : '国服'))
+  const priceSourceLabel = computed(() => isInternational.value ? 'poe.ninja' : '国服价格库')
   const auth = computed(() => poeAccount.status)
   const league = computed(() => poeAccount.settings.league || '')
   const leagues = computed(() => poeAccount.leagues || [])
@@ -81,6 +84,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   const comparingSell = ref(false)
   const compareProgress = ref(null)
   const singleFetchingKeys = ref({})
+  const liveQueryingKeys = ref({})
   const sellCompareWarnings = ref([])
   const sellCompareSearch = ref('')
   const sellCompareStatusFilter = ref('all')
@@ -278,7 +282,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   async function init() {
-    if (!isInternational.value) return
+    if (!supportsSellComparison.value && activeView.value === 'sell-comparison') {
+      activeView.value = 'items'
+    }
     if (!progressUnsubscribe) {
       progressUnsubscribe = electronApi.stashValuation.onProgress((payload) => {
         if (payload?.phase === 'sell-comparison' || payload?.phase === 'sell-comparison-done' || payload?.phase === 'sell-comparison-cancelled') {
@@ -344,7 +350,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   async function loadState() {
-    if (!isInternational.value || !league.value) return null
+    if (!league.value) return null
     const targetLeague = league.value
     const requestId = ++stateRequestId
     loadingState.value = true
@@ -381,7 +387,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   async function loadTabs() {
-    if (!isInternational.value || !league.value) return []
+    if (!league.value) return []
     const targetLeague = league.value
     const requestId = ++tabsRequestId
     loadingTabs.value = true
@@ -454,7 +460,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   async function scan({ forceRefreshPrices = false, snapshotLabel = '' } = {}) {
-    if (!isInternational.value || !league.value) return null
+    if (!league.value) return null
     const targetLeague = league.value
     const requestId = ++scanRequestId
     scanning.value = true
@@ -503,7 +509,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
   }
 
   async function refreshPrices() {
-    if (!isInternational.value || !league.value) return null
+    if (!league.value) return null
     const targetLeague = league.value
     const requestId = ++refreshPricesRequestId
     refreshingPrices.value = true
@@ -652,6 +658,28 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     confidenceFilter.value = 'all'
   }
 
+  async function queryItemMarketPrice(valuationKey) {
+    const key = String(valuationKey || '').trim()
+    if (!league.value || !key) return null
+    const targetLeague = league.value
+    liveQueryingKeys.value = { ...liveQueryingKeys.value, [key]: true }
+    try {
+      const data = unwrap(await electronApi.stashValuation.queryItemMarketPrice({
+        league: targetLeague,
+        valuationKey: key
+      }))
+      if (league.value !== targetLeague) return null
+      if (data?.preferences) {
+        applyPreferences(data.preferences)
+      }
+      return data
+    } finally {
+      const next = { ...liveQueryingKeys.value }
+      delete next[key]
+      liveQueryingKeys.value = next
+    }
+  }
+
   async function fetchSellComparison({ force = false, minTotalChaos = null } = {}) {
     if (!isInternational.value || !league.value) return null
     const targetLeague = league.value
@@ -761,6 +789,9 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
 
   return {
     isInternational,
+    supportsSellComparison,
+    serverLabel,
+    priceSourceLabel,
     auth,
     league,
     leagues,
@@ -779,6 +810,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     progress,
     compareProgress,
     singleFetchingKeys,
+    liveQueryingKeys,
     sellCompareWarnings,
     error,
     activeView,
@@ -833,6 +865,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
     resetFilters,
     fetchSellComparison,
     fetchSingleItemSellComparison,
+    queryItemMarketPrice,
     cancelSellComparison,
     toggleSellSelection,
     setSellSelection,

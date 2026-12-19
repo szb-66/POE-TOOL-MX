@@ -150,7 +150,7 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.deepEqual(DEFAULT_PLAYSTYLE_PACK_IDS, ['daily-farming'])
   assert.equal(PLAYSTYLE_PACKS.length, 3)
 
-  // 国服：stash-valuation 不支持，不应进入 disabledFeatureIds；puzzle 默认不在任何包中，应进入 disabledFeatureIds
+  // 国服：stash-valuation 已支持（仅选日常刷图包时应进入 disabledFeatureIds）；puzzle 默认不在任何包中，应进入 disabledFeatureIds
   const cnCapabilities = serverContext('cn').capabilities
   const cnDisabled = computeDisabledFeatureIdsForPacks(['daily-farming'], catalog, { capabilities: cnCapabilities })
   assert.equal(cnDisabled.includes('price-check'), false)
@@ -162,7 +162,7 @@ test('onboardingModel 玩法包转禁用功能计算与跨服不支持功能过�
   assert.equal(cnDisabled.includes('pob-export'), false)
   assert.equal(cnDisabled.includes('items'), true)
   assert.equal(cnDisabled.includes('puzzle'), true)
-  assert.equal(cnDisabled.includes('stash-valuation'), false, '国服不支持 stash-valuation，应自动过滤')
+  assert.equal(cnDisabled.includes('stash-valuation'), true, '国服已支持 stash-valuation，未选市集玩法包时应进入禁用列表')
 
   // 国际服：craft-planner 已支持（选装备打造包时启用，仅选日常刷图包时禁用）；puzzle 不支持应自动过滤；stash-valuation 支持但未选交易包时应禁用
   const intlCapabilities = serverContext('international').capabilities
@@ -211,8 +211,8 @@ test('quickCommandIndex 聚合功能、设置契约锚点与全局动作并正�
   assert.equal(itemsCmd?.badge, '点击添加并打开')
   assert.equal(itemsCmd?.action?.type, 'enable-and-navigate')
 
-  // 国服不展示不支持的 stash-valuation 和国际服专属 /localization
-  assert.equal(cnCommands.some(item => item.id === 'feature:stash-valuation'), false)
+  // 国服已支持 stash-valuation，但不展示国际服专属 /localization
+  assert.equal(cnCommands.some(item => item.id === 'feature:stash-valuation'), true)
   assert.equal(cnCommands.some(item => item.id === 'feature:localization'), false)
 
   // 国际服包含 /localization

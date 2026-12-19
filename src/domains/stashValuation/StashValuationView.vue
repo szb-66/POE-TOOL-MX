@@ -1,6 +1,6 @@
 <template>
   <PrimaryPageShell class="stash-valuation-page">
-    <template v-if="store.isInternational" #toolbar>
+    <template #toolbar>
       <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="rate-badge mono-num">
         1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
       </el-tag>
@@ -39,16 +39,6 @@
       </div>
     </template>
 
-        <el-alert
-          v-if="!store.isInternational"
-          type="info"
-          :closable="false"
-          show-icon
-          title="仓库资产统计仅在国际服模式下开放"
-          description="国服暂未接入全量公开行情源，请切换到国际服模式后使用。"
-        />
-
-        <template v-else>
           <el-alert
             v-if="store.error"
             type="error"
@@ -62,7 +52,7 @@
             <div class="status-bar">
               <div class="status-bar__info">
                 <el-tag :type="store.auth.authenticated ? 'success' : 'info'">
-                  {{ store.auth.authenticated ? `国际服 · ${store.auth.accountName}` : '未登录国际服账号' }}
+                  {{ store.auth.authenticated ? `${store.serverLabel} · ${store.auth.accountName}` : `未登录${store.serverLabel}账号` }}
                 </el-tag>
                 <el-tag v-if="store.auth.authenticated" :type="store.league ? 'primary' : 'warning'" effect="plain">
                   {{ store.league ? `赛季：${currentLeagueLabel}` : '未选择赛季' }}
@@ -70,8 +60,17 @@
                 <span v-if="store.latestSnapshot?.createdAt" class="muted">
                   上次盘点：{{ formatTime(store.latestSnapshot.createdAt) }}
                 </span>
-                <span v-if="store.priceStatus?.updatedAt" class="muted">
+                <span v-if="store.priceStatus?.updatedAt" class="muted status-bar__source">
                   行情更新：{{ formatTime(store.priceStatus.updatedAt) }}
+                  <el-tooltip placement="top" :content="priceSourceTooltip">
+                    <el-icon class="source-info-icon" aria-label="行情数据源说明"><InfoFilled /></el-icon>
+                  </el-tooltip>
+                </span>
+                <span v-else class="muted status-bar__source">
+                  数据源：{{ store.priceSourceLabel }}
+                  <el-tooltip placement="top" :content="priceSourceTooltip">
+                    <el-icon class="source-info-icon" aria-label="行情数据源说明"><InfoFilled /></el-icon>
+                  </el-tooltip>
                 </span>
               </div>
               <div v-if="!store.auth.authenticated || !store.league" class="status-bar__actions">
@@ -252,7 +251,7 @@
                 <el-radio-button value="items">
                   明细清单 ({{ store.summary.totalItemTypes }})
                 </el-radio-button>
-                <el-radio-button value="sell-comparison">
+                <el-radio-button v-if="store.supportsSellComparison" value="sell-comparison">
                   出售建议
                   <template v-if="store.sellComparisonSummary.actionableCount > 0">
                     ({{ store.sellComparisonSummary.actionableCount }})
@@ -286,7 +285,7 @@
 
             <template v-if="store.latestSnapshot || store.activeView === 'snapshots'">
               <ValuationItemTable v-if="store.activeView === 'items'" />
-              <ValuationSellComparisonPanel v-else-if="store.activeView === 'sell-comparison'" />
+              <ValuationSellComparisonPanel v-else-if="store.supportsSellComparison && store.activeView === 'sell-comparison'" />
               <ValuationBreakdownPanel v-else-if="store.activeView === 'breakdown'" />
               <ValuationSnapshotDiffPanel v-else />
             </template>
@@ -294,7 +293,6 @@
               <span class="muted">选好仓库页后，点击顶部「刷新仓库并估价」开始盘点。</span>
             </el-card>
           </template>
-        </template>
   </PrimaryPageShell>
 </template>
 
@@ -302,6 +300,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { InfoFilled } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import { formatCurrencyAmount } from '../../../shared/stashValuation.js'
@@ -353,10 +352,18 @@ const progressPercentage = computed(() => {
   return 0
 })
 
+const priceSourceTooltip = computed(() => {
+  const updated = store.priceStatus?.updatedAt ? `最近更新：${formatTime(store.priceStatus.updatedAt)}` : '尚未拉取远程快照'
+  if (store.isInternational) {
+    return `国际服行情来自 poe.ninja（本地缓存 15 分钟）。${updated}`
+  }
+  return `国服大宗通货来自清洗后的浮士德盘口快照，暗金/卡片/地图/宝石来自国服匿名查价聚合；未计价标准品可点击「查实价」直查本服市集。${updated}`
+})
+
 const progressText = computed(() => {
   const p = store.progress
   if (!p) return '正在准备扫描...'
-  if (p.phase === 'prices') return `正在拉取 poe.ninja 行情 (${p.current || 0}/${p.total || 1}) ${p.detail || ''}`
+  if (p.phase === 'prices') return `正在拉取${store.priceSourceLabel}行情 (${p.current || 0}/${p.total || 1}) ${p.detail || ''}`
   if (p.phase === 'fetching-tab') return `正在读取仓库页 (${p.current}/${p.total})：${p.tabName || ''}`
   if (p.phase === 'rate-limit-wait') return `已读取 ${p.current}/${p.total} 页，按官网限流策略等待中...`
   if (p.phase === 'valuating') return '正在匹配全量行情并汇总资产...'
@@ -421,7 +428,7 @@ async function onLoadTabs() {
 async function onRefreshPrices() {
   try {
     const data = await store.refreshPrices()
-    ElMessage.success(data?.priceStatus?.fromCache ? '行情缓存仍在有效期内（30 秒冷却），已沿用最新行情' : '已刷新 poe.ninja 最新行情')
+    ElMessage.success(data?.priceStatus?.fromCache ? '行情缓存仍在有效期内（30 秒冷却），已沿用最新行情' : `已刷新${store.priceSourceLabel}最新行情`)
   } catch (caught) {
     ElMessage.error(caught?.message || '刷新行情失败')
   }
@@ -479,6 +486,18 @@ async function onStartScan() {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+.status-bar__source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.source-info-icon {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
 }
 
 .scan-progress {

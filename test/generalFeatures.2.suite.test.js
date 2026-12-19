@@ -807,8 +807,8 @@ test('国际服未适配模块仅出现在未适配列表，不能启用或恢�
 
   Object.assign(currentServer, serverContext('cn'))
   const cnStore = useFeatureModulesStore(createPinia())
-  assert.deepEqual(cnStore.unsupportedFeatures.map(item => item.id), ['stash-valuation'])
-  for (const id of ['craft-planner', 'puzzle']) assert.equal(cnStore.isEnabled(id), true)
+  assert.deepEqual(cnStore.unsupportedFeatures.map(item => item.id), [])
+  for (const id of ['craft-planner', 'puzzle', 'stash-valuation']) assert.equal(cnStore.isEnabled(id), true)
 })
 })()
 

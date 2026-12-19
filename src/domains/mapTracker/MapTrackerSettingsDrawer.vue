@@ -71,73 +71,66 @@
       <section class="setting-block">
         <header>
           <h3>行情与估价</h3>
-          <el-tag :type="store.isInternational ? 'success' : 'info'" size="small" effect="plain">
-            {{ store.isInternational ? 'poe.ninja 国际服' : '国服预留接口' }}
+          <el-tag type="success" size="small" effect="plain">
+            {{ store.isInternational ? 'poe.ninja 国际服' : '国服价格库' }}
           </el-tag>
         </header>
 
-        <template v-if="store.isInternational">
-          <div class="form-row">
-            <label>行情赛季</label>
-            <div class="row-control">
-              <el-select
-                v-model="leagueInput"
-                size="small"
-                filterable
-                allow-create
-                default-first-option
-                placeholder="选择或输入赛季"
-                class="league-select"
-                @change="onLeagueChange"
-              >
-                <el-option
-                  v-for="item in store.leagues"
-                  :key="item.id"
-                  :label="item.name"
-                  :value="item.id"
-                />
-              </el-select>
-              <el-button
-                size="small"
-                type="primary"
-                plain
-                :loading="store.refreshingPrices"
-                @click="refreshPrices"
-              >
-                刷新行情
-              </el-button>
-            </div>
-          </div>
-          <p v-if="store.priceStatus.updatedAt" class="mono-num">
-            已加载 {{ store.priceStatus.itemCount }} 条行情 · 1 D ≈ {{ Math.round(store.priceStatus.chaosPerDivine || 0) }} C · 更新于 {{ formatDateTime(store.priceStatus.updatedAt) }}
-          </p>
-          <p v-else>选择当前赛季后点击「刷新行情」，无需登录官网账号即可拉取 poe.ninja 实时物价（与仓库资产共用缓存）。</p>
-        </template>
-
-        <template v-else>
-          <el-alert
-            type="info"
-            :closable="false"
-            show-icon
-            title="国服行情源接口已预留"
-            description="国服暂未接入全量公开行情 API。你可以设置下方 D:C 汇率并在物品列表中为常用通货/掉落手动改价，系统仍会自动按单图累计毛/净收益与时薪。"
-          />
-          <div class="form-row">
-            <label>手动 D:C 汇率</label>
-            <div class="row-control">
-              <el-input-number
-                v-model="manualRateInput"
-                :min="0"
-                :max="100000"
-                :precision="1"
-                :step="10"
-                size="small"
-                controls-position="right"
+        <div class="form-row">
+          <label>行情赛季</label>
+          <div class="row-control">
+            <el-select
+              v-model="leagueInput"
+              size="small"
+              filterable
+              allow-create
+              default-first-option
+              placeholder="选择或输入赛季"
+              class="league-select"
+              @change="onLeagueChange"
+            >
+              <el-option
+                v-for="item in store.leagues"
+                :key="item.id"
+                :label="item.name"
+                :value="item.id"
               />
-              <el-button size="small" :disabled="store.busy" @click="saveManualRate">保存</el-button>
-            </div>
+            </el-select>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="store.refreshingPrices"
+              @click="refreshPrices"
+            >
+              刷新行情
+            </el-button>
           </div>
-        </template>
+        </div>
+        <p v-if="store.priceStatus.updatedAt" class="mono-num">
+          已加载 {{ store.priceStatus.itemCount }} 条行情 · {{ store.priceStatus.chaosPerDivine > 0 ? `1 D ≈ ${Math.round(store.priceStatus.chaosPerDivine)} C` : '当前赛季未套用自动 D:C' }} · 更新于 {{ formatDateTime(store.priceStatus.updatedAt) }}
+        </p>
+        <p v-else>
+          {{ store.isInternational
+            ? '选择当前赛季后点击「刷新行情」，无需登录官网账号即可拉取 poe.ninja 实时物价（与仓库资产共用缓存）。'
+            : '点击「刷新行情」即可拉取国服价格库快照（与仓库资产共用缓存），永久区可下方自定义 D:C 汇率。' }}
+        </p>
+
+        <div class="form-row">
+          <label>手动 D:C 汇率</label>
+          <div class="row-control">
+            <el-input-number
+              v-model="manualRateInput"
+              :min="0"
+              :max="100000"
+              :precision="1"
+              :step="10"
+              size="small"
+              controls-position="right"
+            />
+            <el-button size="small" :disabled="store.busy" @click="saveManualRate">保存</el-button>
+          </div>
+        </div>
 
         <div class="form-row">
           <label>默认显示单位</label>
@@ -259,7 +252,7 @@ async function load() {
   await act(() => Promise.all([
     store.refresh(),
     store.refreshClient(),
-    store.isInternational ? store.loadLeagues() : Promise.resolve()
+    store.loadLeagues()
   ]))
   syncLocalInputs()
 }
@@ -300,7 +293,10 @@ async function refreshPrices() {
     ElMessage.warning('请先选择或输入国际服赛季名称')
     return
   }
-  await act(() => store.refreshPrices({ league, force: true }), '已更新 poe.ninja 行情')
+  await act(
+    () => store.refreshPrices({ league, force: true }),
+    store.isInternational ? '已更新 poe.ninja 行情' : '已更新国服价格库行情'
+  )
 }
 
 async function saveDefaultCost() {

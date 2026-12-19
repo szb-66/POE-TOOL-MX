@@ -580,9 +580,9 @@ test('国际服 poe.ninja D/C 比例服务支持新旧响应格式、缓存与�
   await assert.rejects(() => service.fetchRate({ league: '../bad' }), /赛季名称格式无效/)
   assert.throws(() => _m0_normalizeFaustusDcRateRequest({ league: 'Mirage', scriptPath: 'x' }), /不支持的浮士德请求字段/)
 
-  // 国服 manager 拒绝自动获取国际服比例。
+  // 未注入 dcRateService 的 manager 拒绝自动获取比例。
   const cnManager = new FaustusManager({ server: { id: 'cn' } })
-  await assert.rejects(() => cnManager.fetchInternationalDcRate(), /仅支持国际服/)
+  await assert.rejects(() => cnManager.fetchInternationalDcRate(), /未初始化/)
 })
 })()
 

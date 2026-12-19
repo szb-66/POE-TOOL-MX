@@ -73,6 +73,9 @@ import { StashPickupManager } from '../modules/stashPickup/manager.js'
 import { JunfengHighlightManager } from '../modules/junfeng/manager.js'
 import { FaustusManager } from '../modules/faustus/manager.js'
 import { InternationalDcRateService } from '../modules/faustus/internationalDcRate.js'
+import { CnDcRateService } from '../modules/faustus/cnDcRate.js'
+import { CnPriceDbProvider } from '../modules/cnPriceDb/cnPriceDbProvider.js'
+import { CnPriceObservationReporter } from '../modules/cnPriceDb/observationReporter.js'
 import { PoeNinjaPriceProvider } from '../modules/stashValuation/priceProvider.js'
 import { StashValuationClient } from '../modules/stashValuation/stashClient.js'
 import { StashValuationRepository } from '../modules/stashValuation/repository.js'
@@ -403,15 +406,42 @@ export async function createServices({
   })
   app.once('before-quit', () => container.feedbackEventStream?.stop())
   app.once('will-quit', () => container.feedbackEventStream?.stop())
+  const feedbackCloud = new FeedbackCloudClient({ config: FEEDBACK_CONFIG, auth: feedbackAuth })
   container.feedbackService = new FeedbackService({
     config: FEEDBACK_CONFIG,
     auth: feedbackAuth,
-    cloud: new FeedbackCloudClient({ config: FEEDBACK_CONFIG, auth: feedbackAuth }),
+    cloud: feedbackCloud,
     failureEvidence: puzzleFailureEvidence,
     eventStream: container.feedbackEventStream,
     appVersion: app.getVersion(),
     locale: app.getLocale()
   })
+  // 优先使用 Electron Chromium 网络栈（net.fetch），自动遵循 Windows 系统代理/PAC
+  const electronNetFetch = typeof net?.fetch === 'function'
+    ? (url, options) => net.fetch(url, options)
+    : fetch
+  const sharedCnPriceDbProvider = serverMode.mode === 'cn'
+    ? new CnPriceDbProvider({
+        config: FEEDBACK_CONFIG,
+        cacheDir: serverMode.dataPath('cn-price-db/price-cache'),
+        fetchImpl: electronNetFetch
+      })
+    : null
+  const sharedCnPriceObservationReporter = serverMode.mode === 'cn'
+    ? new CnPriceObservationReporter({
+        cloudClient: feedbackCloud,
+        config: FEEDBACK_CONFIG,
+        auth: feedbackAuth,
+        appVersion: applicationVersion,
+        runtimeMode: app.isPackaged ? 'packaged' : 'development'
+      })
+    : null
+  if (sharedCnPriceObservationReporter) {
+    app.once('before-quit', () => sharedCnPriceObservationReporter.stop())
+    app.once('will-quit', () => sharedCnPriceObservationReporter.stop())
+  }
+  container.cnPriceDbProvider = sharedCnPriceDbProvider
+  container.cnPriceObservationReporter = sharedCnPriceObservationReporter
   if (app.isPackaged) {
     container.dailyUsageService = new DailyUsageService({
       config: FEEDBACK_CONFIG,
@@ -521,6 +551,7 @@ export async function createServices({
   container.craftingService = new CraftingService({
     storageRoot: serverMode.dataPath('crafting'),
     server: serverMode.server,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
     localizationRuntime,
     protocol,
     net
@@ -632,8 +663,15 @@ export async function createServices({
         cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json')
       })
     : null
+  const sharedFaustusDcRateService = serverMode.mode === 'international'
+    ? sharedInternationalDcRateService
+    : new CnDcRateService({
+        server: serverMode.server,
+        cnPriceDbProvider: sharedCnPriceDbProvider,
+        getLeague: () => container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+      })
   container.faustusManager = new FaustusManager({
-    dcRateService: sharedInternationalDcRateService,
+    dcRateService: sharedFaustusDcRateService,
     server: serverMode.server,
     analysisRules: container.analysisRules,
     localizationProvider: () => container.localization?.getActiveEntries() || [],
@@ -742,6 +780,7 @@ export async function createServices({
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
     analysisRules: container.analysisRules,
+    observationReporter: sharedCnPriceObservationReporter,
     onTelemetryError: (code) => {
       container.onboardingTelemetryService?.recordError?.(code)
     },
@@ -755,8 +794,20 @@ export async function createServices({
     client: priceCheckClient,
     catalog: tradeCatalogBundle.catalog,
     catalogStatus: tradeCatalogBundle.status,
-    dcRateProvider: async () => {
+    dcRateProvider: async (league = '') => {
       if (serverMode.mode === 'international') return null
+      if (sharedCnPriceDbProvider) {
+        const summary = await sharedCnPriceDbProvider.fetchCurrencySummary({ league, force: false })
+        if (!summary.isolated && summary.divineChaosRate > 0) {
+          return {
+            valid: true,
+            chaosValue: summary.divineChaosRate,
+            observedAt: summary.cleanedAt || new Date().toISOString(),
+            source: 'cn-price-db'
+          }
+        }
+        return null
+      }
       await container.craftingService.initializePrices()
       const snapshot = await container.craftingService.prices.refresh()
       return snapshot.records.find((record) => record.resourceId === 'currency:divine') || null
@@ -831,9 +882,16 @@ export async function createServices({
   const sharedPoeNinjaPriceProvider = serverMode.mode === 'international'
     ? new PoeNinjaPriceProvider({ cacheDir: serverMode.dataPath('stash-valuation/price-cache') })
     : null
+  const sharedStashPriceProvider = serverMode.mode === 'international'
+    ? sharedPoeNinjaPriceProvider
+    : sharedCnPriceDbProvider
   const mapTrackerPriceAdapter = createMapTrackerPriceAdapter({
     server: serverMode.server,
-    priceProvider: sharedPoeNinjaPriceProvider,
+    priceProvider: sharedStashPriceProvider,
+    getLeagues: () => {
+      const league = container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+      return league ? [{ id: league, name: league }] : []
+    },
     localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
     localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''
   })
@@ -924,21 +982,22 @@ export async function createServices({
     })
   }
 
-  container.stashValuationService = serverMode.mode === 'international'
-    ? new StashValuationService({
-        server: serverMode.server,
-        auth: chaosAuth,
-        stashClient: new StashValuationClient({
-          session: poeCnSession,
-          server: serverMode.server,
-          getAuthStatus: () => chaosAuth.getStatus()
-        }),
-        priceProvider: sharedPoeNinjaPriceProvider,
-        repository: new StashValuationRepository(serverMode.dataPath('stash-valuation')),
-        localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
-        localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''
-      })
-    : null
+  container.stashValuationService = new StashValuationService({
+    server: serverMode.server,
+    auth: chaosAuth,
+    stashClient: new StashValuationClient({
+      session: poeCnSession,
+      server: serverMode.server,
+      getAuthStatus: () => chaosAuth.getStatus()
+    }),
+    priceProvider: sharedStashPriceProvider,
+    repository: new StashValuationRepository(serverMode.dataPath('stash-valuation')),
+    tradeClient: priceCheckClient,
+    priceCheckService: container.priceCheckService,
+    observationReporter: sharedCnPriceObservationReporter,
+    localizationEntriesProvider: () => container.localization?.getActiveEntries() || [],
+    localizationRevisionProvider: () => container.localization?.getActiveRevision() || ''
+  })
   if (container.stashValuationService) {
     app.once('will-quit', () => {
       container.stashValuationService.cancelScan()
@@ -947,10 +1006,7 @@ export async function createServices({
   }
 
   const valuableBasesPaths = resolveValuableBasesPaths(app.getPath('userData'))
-  // 优先使用 Electron Chromium 网络栈（net.fetch），自动遵循 Windows 系统代理/PAC，避免 Node undici 忽略系统代理导致 poe.ninja 超时或无数据
-  const valuableBasesFetch = typeof net?.fetch === 'function'
-    ? (url, options) => net.fetch(url, options)
-    : fetch
+  const valuableBasesFetch = electronNetFetch
   container.valuableBasesService = new ValuableBasesService({
     server: serverMode.server,
     cacheDir: valuableBasesPaths.cacheDir,
@@ -964,6 +1020,7 @@ export async function createServices({
       return String(container.priceCheckService?.getStatus?.()?.league || '').trim()
     },
     craftingService: container.craftingService,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
     shell,
     fetchImpl: valuableBasesFetch
   })
@@ -986,6 +1043,7 @@ export async function createServices({
     tradeClient: priceCheckClient,
     priceCheckService: container.priceCheckService,
     craftingService: container.craftingService,
+    cnPriceDbProvider: sharedCnPriceDbProvider,
     poeNinjaPriceProvider: sharedPoeNinjaPriceProvider,
     internationalDcRateService: sharedInternationalDcRateService,
     stashValuationService: container.stashValuationService,

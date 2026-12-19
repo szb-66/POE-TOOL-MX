@@ -10,18 +10,14 @@
           @change="enable"
         />
         <template v-if="store.enabled">
-          <span v-if="store.isInternational && store.chaosPerDivine > 0" class="rate-pill mono-num">
-            1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
+          <span v-if="store.chaosPerDivine > 0" class="rate-pill mono-num" :title="rateTooltip">
+            {{ store.valuation.manualChaosPerDivine > 0 ? '手动汇率 ' : '' }}1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
             <small v-if="priceUpdatedAge">· {{ priceUpdatedAge }}</small>
           </span>
-          <span v-else-if="store.isInternational" class="rate-pill is-warning">
-            {{ store.valuation.league ? '行情未拉取' : '未选赛季' }}
-          </span>
-          <span v-else class="rate-pill is-muted" :title="store.priceStatus.reason">
-            {{ store.chaosPerDivine > 0 ? `自定义汇率 1 D = ${Math.round(store.chaosPerDivine)} C` : '国服行情预留 · 支持自定义单价' }}
+          <span v-else class="rate-pill is-warning" :title="store.priceStatus.reason || rateTooltip">
+            {{ store.priceStatus.updatedAt ? (store.priceStatus.reason ? '特殊区 · 支持自定义汇率' : '汇率待更新') : (store.valuation.league || !store.isInternational ? '行情未拉取' : '未选赛季') }}
           </span>
           <el-button
-            v-if="store.isInternational"
             size="small"
             text
             :icon="Refresh"
@@ -218,6 +214,11 @@ const rangeRangeSubtitle = computed(() => {
 })
 
 const priceUpdatedAge = computed(() => formatRelativeAge(store.priceStatus.updatedAt))
+const rateTooltip = computed(() => (
+  store.isInternational
+    ? '行情来源：poe.ninja（与仓库资产共用缓存）'
+    : '行情来源：国服价格库（清洗后大宗通货快照 + 匿名查价聚合，支持手动覆盖单价与汇率）'
+))
 
 const tabOptions = computed(() => [
   { key: 'runs', label: '每张图明细', badge: panel.value.runs?.length || 0 },
@@ -274,7 +275,7 @@ async function onStartNewSession() {
 async function onRefreshPrices() {
   try {
     await store.refreshPrices({ force: true })
-    ElMessage.success('已更新 poe.ninja 行情')
+    ElMessage.success(store.isInternational ? '已更新 poe.ninja 行情' : '已更新国服价格库行情')
   } catch (error) {
     ElMessage.error(error.message)
   }

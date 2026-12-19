@@ -1,0 +1,540 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { FEEDBACK_CONFIG, feedbackBaseUrl } from '../feedback/config.js'
+import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { PriceProvider, buildPriceCatalog, normalizeNameKey } from '../stashValuation/priceProvider.js'
+import { getCnPriceNameDictionary, mapCnCurrencyCategory } from './nameDictionary.js'
+
+const CACHE_TTL_MS = 15 * 60 * 1000
+const FORCE_COOLDOWN_MS = 30 * 1000
+const REQUEST_TIMEOUT_MS = 15 * 1000
+const USER_AGENT = 'PoeHelper/2.6 (CN Price DB)'
+const SNAPSHOT_PATH = '/resources/cn-prices/v1/snapshot.json'
+
+const ISOLATED_SPECIAL_LEAGUE_RE = /(?:专家|无情|独狼|hardcore|ruthless|\bssf\b)/i
+
+function positiveFinite(value) {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function finiteNumber(value, fallback = null) {
+  const num = Number(value)
+  return Number.isFinite(num) ? num : fallback
+}
+
+export function isChallengeCurrencyIsolatedLeague(league) {
+  const text = String(league || '').trim()
+  if (!text) return false
+  return isPermanentLeagueName(text) || ISOLATED_SPECIAL_LEAGUE_RE.test(text)
+}
+
+export function cnPriceSnapshotUrl(config = FEEDBACK_CONFIG) {
+  return `${feedbackBaseUrl(config)}${SNAPSHOT_PATH}`
+}
+
+function countValidCurrencyItems(snapshot) {
+  const items = Array.isArray(snapshot?.currency?.items) ? snapshot.currency.items : []
+  let count = 0
+  for (const item of items) {
+    if (positiveFinite(item?.chaos)) count += 1
+  }
+  return count
+}
+
+function mapCrowdsourcedEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const chaosValue = positiveFinite(raw.chaos)
+  const name = String(raw.name || '').trim()
+  const baseType = String(raw.baseType || '').trim()
+  if (!chaosValue || (!name && !baseType)) return null
+
+  const kindRaw = String(raw.kind || '').trim()
+  const blightType = String(raw.blightType || '').trim().toLowerCase()
+  const lowConfidence = Boolean(raw.lowConfidence) || String(raw.confidence || '') === 'low'
+  const listingCount = finiteNumber(raw.samples ?? raw.reporters, null)
+
+  const common = {
+    name: name || baseType,
+    baseType: baseType || name,
+    chaosValue: Number(chaosValue.toFixed(4)),
+    change7d: null,
+    icon: '',
+    detailsId: String(raw.key || ''),
+    exchangeType: '',
+    links: finiteNumber(raw.links, 0) || 0,
+    variant: '',
+    gemLevel: finiteNumber(raw.gemLevel, null),
+    gemQuality: finiteNumber(raw.gemQuality, null),
+    corrupted: Boolean(raw.corrupted),
+    mapTier: finiteNumber(raw.mapTier, null),
+    levelRequired: null,
+    listingCount,
+    reporters: finiteNumber(raw.reporters, null),
+    samples: finiteNumber(raw.samples, null),
+    lowConfidence,
+    lastObservedAt: String(raw.lastObservedAt || ''),
+    source: 'cn-price-db:crowdsourced'
+  }
+
+  if (kindRaw === 'unique') {
+    return { ...common, kind: 'unique', category: 'unique', confidence: 'estimated' }
+  }
+  if (kindRaw === 'unique_map') {
+    return { ...common, kind: 'uniqueMap', category: 'map', confidence: 'estimated' }
+  }
+  if (kindRaw === 'divination_card') {
+    return { ...common, kind: 'exact', category: 'divination', confidence: 'exact' }
+  }
+  if (kindRaw === 'gem') {
+    return { ...common, kind: 'gem', category: 'gem', confidence: 'estimated' }
+  }
+  if (kindRaw === 'map') {
+    if (blightType === 'blight-ravaged') {
+      return {
+        ...common,
+        kind: 'blightedRavagedMap',
+        category: 'map',
+        confidence: 'estimated',
+        name: common.mapTier ? `Tier ${common.mapTier} ${common.baseType}` : common.name
+      }
+    }
+    if (blightType === 'blighted') {
+      return {
+        ...common,
+        kind: 'blightedMap',
+        category: 'map',
+        confidence: 'estimated',
+        name: common.mapTier ? `Tier ${common.mapTier} ${common.baseType}` : common.name
+      }
+    }
+    return { ...common, kind: 'map', category: 'map', confidence: 'estimated' }
+  }
+  return {
+    ...common,
+    kind: 'exact',
+    category: String(raw.category || 'other').trim() || 'other',
+    confidence: 'exact'
+  }
+}
+
+export function buildCnPriceCatalogFromSnapshot(snapshot, {
+  league = '',
+  fetchedAt = Date.now(),
+  warnings = [],
+  dictionary = getCnPriceNameDictionary()
+} = {}) {
+  const targetLeague = String(league || '').trim()
+  const isolated = isChallengeCurrencyIsolatedLeague(targetLeague)
+  const resolvedWarnings = [...(Array.isArray(warnings) ? warnings : [])]
+
+  const exchangeEntries = []
+  const aliasPairs = []
+  let chaosPerDivine = 0
+
+  if (!isolated) {
+    const currency = snapshot?.currency || {}
+    chaosPerDivine = positiveFinite(currency.divineChaosRate) || 0
+    if (currency.isStale) {
+      resolvedWarnings.push('国服通货行情源暂未刷新，当前展示最近一次清洗快照')
+    }
+
+    const rawItems = Array.isArray(currency.items) ? currency.items : []
+    for (const item of rawItems) {
+      const chaosValue = positiveFinite(item?.chaos)
+      if (!chaosValue) continue
+      const resolved = dictionary.resolveAliases({
+        name: item?.name,
+        engname: item?.engname
+      })
+      if (!resolved.displayName) continue
+      if (!chaosPerDivine && (normalizeNameKey(resolved.officialEn) === 'divine orb' || resolved.displayName === '神圣石')) {
+        chaosPerDivine = chaosValue
+      }
+      const depthScore = finiteNumber(item?.depthScore, null)
+      const entry = {
+        name: resolved.displayName,
+        engname: resolved.officialEn || String(item?.engname || '').trim(),
+        category: mapCnCurrencyCategory(item?.category, resolved.displayName, resolved.officialEn || item?.engname),
+        confidence: 'exact',
+        chaosValue: Number(chaosValue.toFixed(4)),
+        change7d: null,
+        icon: '',
+        detailsId: resolved.officialSlug || '',
+        exchangeType: '',
+        lowConfidence: depthScore !== null && depthScore < 2,
+        listingCount: null,
+        bidChaos: positiveFinite(item?.bidChaos),
+        askChaos: positiveFinite(item?.askChaos),
+        depthScore,
+        source: 'cn-price-db:currency'
+      }
+      exchangeEntries.push(entry)
+      aliasPairs.push({ entry, aliasKeys: resolved.aliasKeys })
+    }
+
+    // 保证非隔离挑战赛季中混沌石始终存在基准 1 C
+    const hasChaos = aliasPairs.some(({ aliasKeys }) => aliasKeys.includes('混沌石') || aliasKeys.includes('chaos orb'))
+    if (!hasChaos && exchangeEntries.length > 0) {
+      const chaosEntry = {
+        name: '混沌石',
+        engname: 'Chaos Orb',
+        category: 'currency',
+        confidence: 'exact',
+        chaosValue: 1,
+        change7d: 0,
+        icon: '',
+        detailsId: 'chaos',
+        exchangeType: '',
+        lowConfidence: false,
+        listingCount: null,
+        source: 'cn-price-db:currency'
+      }
+      exchangeEntries.push(chaosEntry)
+      aliasPairs.push({ entry: chaosEntry, aliasKeys: ['混沌石', 'chaos orb'] })
+    }
+  } else {
+    resolvedWarnings.push(`当前赛季「${targetLeague}」不套用挑战赛季通货行情，仅加载本赛季众包价格`)
+  }
+
+  const leagueBucket = targetLeague && snapshot?.itemsByLeague && typeof snapshot.itemsByLeague === 'object'
+    ? snapshot.itemsByLeague[targetLeague]
+    : null
+  const rawLeagueEntries = Array.isArray(leagueBucket?.entries) ? leagueBucket.entries : []
+  const stashEntries = []
+  for (const raw of rawLeagueEntries) {
+    const mapped = mapCrowdsourcedEntry(raw)
+    if (mapped) stashEntries.push(mapped)
+  }
+
+  const snapshotTime = Date.parse(snapshot?.generatedAt || snapshot?.currency?.cleanedAt || '')
+  const effectiveFetchedAt = Number.isFinite(fetchedAt) && fetchedAt > 0
+    ? fetchedAt
+    : (Number.isFinite(snapshotTime) ? snapshotTime : Date.now())
+
+  const catalog = buildPriceCatalog({
+    league: targetLeague,
+    provider: 'cn-price-db',
+    fetchedAt: effectiveFetchedAt,
+    chaosPerDivine: isolated ? 0 : chaosPerDivine,
+    exchangeEntries,
+    stashEntries,
+    warnings: resolvedWarnings
+  })
+
+  // 将国服官方中文名、快照原始中文名、英文 engname 三键全部写入 exactByName
+  const exactByName = catalog.indexes.exactByName
+  for (const { entry, aliasKeys } of aliasPairs) {
+    for (const key of aliasKeys) {
+      if (!exactByName[key]) exactByName[key] = entry
+    }
+  }
+  // 同步对众包 exact 条目补充官方中文/英文别名索引
+  for (const entry of stashEntries) {
+    if (entry.kind !== 'exact') continue
+    const resolved = dictionary.resolveAliases({ name: entry.name })
+    for (const key of resolved.aliasKeys) {
+      if (!exactByName[key]) exactByName[key] = entry
+    }
+  }
+
+  // 补齐 stats.totalEntries（mapTracker 与展示状态统一消费）
+  const uniqueCanonicalExact = new Set(Object.values(exactByName)).size
+  catalog.stats = {
+    ...catalog.stats,
+    exactCount: uniqueCanonicalExact,
+    totalEntries: uniqueCanonicalExact
+      + (catalog.stats?.uniqueEntryCount || 0)
+      + (catalog.stats?.gemEntryCount || 0)
+      + (catalog.stats?.mapEntryCount || 0)
+      + (catalog.stats?.clusterEntryCount || 0)
+  }
+  catalog.isolatedLeague = isolated
+  catalog.snapshotGeneratedAt = String(snapshot?.generatedAt || '')
+  catalog.currencyCleanedAt = String(snapshot?.currency?.cleanedAt || '')
+  catalog.currencyUpstreamUpdatedAt = String(snapshot?.currency?.upstreamUpdatedAt || '')
+  catalog.currencyIsStale = Boolean(snapshot?.currency?.isStale)
+  return catalog
+}
+
+export class CnPriceDbProvider extends PriceProvider {
+  constructor({
+    config = FEEDBACK_CONFIG,
+    cacheDir = '',
+    fetchImpl = fetch,
+    now = () => Date.now(),
+    cacheTtlMs = CACHE_TTL_MS,
+    forceCooldownMs = FORCE_COOLDOWN_MS,
+    requestTimeoutMs = REQUEST_TIMEOUT_MS,
+    dictionary = null
+  } = {}) {
+    super('cn-price-db')
+    this.config = config
+    this.cacheDir = String(cacheDir || '')
+    this.fetchImpl = fetchImpl
+    this.now = now
+    this.cacheTtlMs = cacheTtlMs
+    this.forceCooldownMs = forceCooldownMs
+    this.requestTimeoutMs = requestTimeoutMs
+    this.dictionary = dictionary || getCnPriceNameDictionary()
+
+    this.cachedEnvelope = null
+    this.diskLoaded = false
+    this.catalogCache = new Map()
+    this.inFlight = null
+  }
+
+  snapshotCachePath() {
+    if (!this.cacheDir) return ''
+    return path.join(this.cacheDir, 'snapshot.json')
+  }
+
+  async ensureDiskLoaded() {
+    if (this.diskLoaded) return this.cachedEnvelope
+    this.diskLoaded = true
+    const file = this.snapshotCachePath()
+    if (!file) return null
+    try {
+      const parsed = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (parsed && parsed.version === 1 && parsed.snapshot && typeof parsed.snapshot === 'object') {
+        this.cachedEnvelope = {
+          version: 1,
+          etag: String(parsed.etag || ''),
+          fetchedAt: Number(parsed.fetchedAt) || 0,
+          snapshot: parsed.snapshot
+        }
+      }
+    } catch {
+      // 忽略缺失或损坏的本地缓存
+    }
+    return this.cachedEnvelope
+  }
+
+  async persistEnvelope(envelope) {
+    this.cachedEnvelope = envelope
+    this.catalogCache.clear()
+    const file = this.snapshotCachePath()
+    if (!file) return
+    const tempPath = `${file}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(tempPath, JSON.stringify(envelope), 'utf8')
+      await fs.rename(tempPath, file)
+    } catch {
+      await fs.rm(tempPath, { force: true }).catch(() => {})
+    }
+  }
+
+  getCachedSnapshotSync() {
+    return this.cachedEnvelope?.snapshot || null
+  }
+
+  getCachedCatalogSync(league = '') {
+    const key = String(league || '').trim()
+    if (!this.cachedEnvelope?.snapshot) return null
+    if (this.catalogCache.has(key)) return this.catalogCache.get(key)
+    const catalog = buildCnPriceCatalogFromSnapshot(this.cachedEnvelope.snapshot, {
+      league: key,
+      fetchedAt: this.cachedEnvelope.fetchedAt || this.now(),
+      dictionary: this.dictionary
+    })
+    this.catalogCache.set(key, catalog)
+    return catalog
+  }
+
+  async loadCachedCatalog(league = '') {
+    await this.ensureDiskLoaded()
+    return this.getCachedCatalogSync(league)
+  }
+
+  async fetchSnapshot({ force = false, signal } = {}) {
+    await this.ensureDiskLoaded()
+    const existing = this.cachedEnvelope
+    const age = existing ? this.now() - Number(existing.fetchedAt || 0) : Infinity
+    const canReuse = Boolean(existing?.snapshot)
+      && ((!force && age < this.cacheTtlMs) || (force && age < this.forceCooldownMs))
+    if (canReuse) {
+      return {
+        snapshot: existing.snapshot,
+        etag: existing.etag,
+        fetchedAt: existing.fetchedAt,
+        fromCache: true,
+        notModified: false,
+        warnings: []
+      }
+    }
+
+    if (this.inFlight) return this.inFlight
+
+    const run = (async () => {
+      const url = cnPriceSnapshotUrl(this.config)
+      const controller = new AbortController()
+      const onAbort = () => controller.abort(signal?.reason)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      const timer = setTimeout(() => controller.abort(new Error('请求超时')), this.requestTimeoutMs)
+      timer.unref?.()
+
+      try {
+        const headers = {
+          Accept: 'application/json',
+          'User-Agent': USER_AGENT
+        }
+        if (existing?.etag) {
+          headers['If-None-Match'] = existing.etag
+        }
+
+        const response = await this.fetchImpl(url, {
+          method: 'GET',
+          redirect: 'error',
+          headers,
+          signal: controller.signal
+        })
+
+        if (response.status === 304 && existing?.snapshot) {
+          const nextEtag = String(response.headers?.get?.('etag') || existing.etag || '')
+          const refreshedAt = this.now()
+          await this.persistEnvelope({
+            version: 1,
+            etag: nextEtag,
+            fetchedAt: refreshedAt,
+            snapshot: existing.snapshot
+          })
+          return {
+            snapshot: existing.snapshot,
+            etag: nextEtag,
+            fetchedAt: refreshedAt,
+            fromCache: false,
+            notModified: true,
+            warnings: []
+          }
+        }
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`)
+        }
+
+        const payload = await response.json()
+        if (!payload || typeof payload !== 'object' || Number(payload.schemaVersion) !== 1) {
+          throw new Error('国服价格快照格式无效')
+        }
+
+        const prevCount = countValidCurrencyItems(existing?.snapshot)
+        const nextCount = countValidCurrencyItems(payload)
+        const suspiciousThreshold = Math.max(1, Math.floor(prevCount * 0.3))
+        if (prevCount > 0 && nextCount < prevCount && nextCount <= suspiciousThreshold) {
+          return {
+            snapshot: existing.snapshot,
+            etag: existing.etag,
+            fetchedAt: existing.fetchedAt,
+            fromCache: true,
+            notModified: false,
+            warnings: [`国服价格快照有效通货骤降（${prevCount} → ${nextCount}），已沿用上次有效缓存`]
+          }
+        }
+
+        const nextEtag = String(response.headers?.get?.('etag') || '')
+        const fetchedAt = this.now()
+        await this.persistEnvelope({
+          version: 1,
+          etag: nextEtag,
+          fetchedAt,
+          snapshot: payload
+        })
+        return {
+          snapshot: payload,
+          etag: nextEtag,
+          fetchedAt,
+          fromCache: false,
+          notModified: false,
+          warnings: []
+        }
+      } catch (error) {
+        if (signal?.aborted || (error?.name === 'AbortError' && signal?.aborted)) {
+          throw signal.reason || new DOMException('已取消', 'AbortError')
+        }
+        if (existing?.snapshot) {
+          return {
+            snapshot: existing.snapshot,
+            etag: existing.etag,
+            fetchedAt: existing.fetchedAt,
+            fromCache: true,
+            notModified: false,
+            warnings: [`本次拉取国服价格库失败（${error?.message || '网络异常'}），已沿用上次缓存行情`]
+          }
+        }
+        throw Object.assign(
+          new Error(`无法获取国服价格库快照（${error?.message || '网络异常'}），请检查网络或稍后重试`),
+          { code: 'PRICE_SOURCE_UNAVAILABLE' }
+        )
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener?.('abort', onAbort)
+      }
+    })().finally(() => {
+      this.inFlight = null
+    })
+
+    this.inFlight = run
+    return run
+  }
+
+  async fetchLeaguePrices({ league = '', force = false, signal, onProgress } = {}) {
+    const targetLeague = String(league || '').trim()
+    onProgress?.({ phase: 'prices', current: 0, total: 1, detail: '国服价格库' })
+    const result = await this.fetchSnapshot({ force, signal })
+    const catalog = buildCnPriceCatalogFromSnapshot(result.snapshot, {
+      league: targetLeague,
+      fetchedAt: result.fetchedAt,
+      warnings: result.warnings,
+      dictionary: this.dictionary
+    })
+    this.catalogCache.set(targetLeague, catalog)
+    onProgress?.({ phase: 'prices', current: 1, total: 1, detail: '国服价格库' })
+    return {
+      ...catalog,
+      fromCache: Boolean(result.fromCache),
+      notModified: Boolean(result.notModified)
+    }
+  }
+
+  async fetchCurrencySummary({ league = '', force = false, signal } = {}) {
+    const targetLeague = String(league || '').trim()
+    if (isChallengeCurrencyIsolatedLeague(targetLeague)) {
+      return {
+        isolated: true,
+        league: targetLeague,
+        divineChaosRate: 0,
+        cleanedAt: '',
+        upstreamUpdatedAt: '',
+        isStale: false,
+        items: [],
+        fromCache: true,
+        warnings: [`当前赛季「${targetLeague}」不套用挑战赛季通货行情`]
+      }
+    }
+    const result = await this.fetchSnapshot({ force, signal })
+    const currency = result.snapshot?.currency || {}
+    return {
+      isolated: false,
+      league: targetLeague,
+      divineChaosRate: positiveFinite(currency.divineChaosRate) || 0,
+      cleanedAt: String(currency.cleanedAt || result.snapshot?.generatedAt || ''),
+      upstreamUpdatedAt: String(currency.upstreamUpdatedAt || ''),
+      staleSeconds: finiteNumber(currency.staleSeconds, 0) || 0,
+      isStale: Boolean(currency.isStale),
+      items: Array.isArray(currency.items) ? currency.items : [],
+      fetchedAt: result.fetchedAt,
+      fromCache: Boolean(result.fromCache),
+      warnings: result.warnings || []
+    }
+  }
+
+  listSnapshotLeagues() {
+    const map = this.cachedEnvelope?.snapshot?.itemsByLeague
+    if (!map || typeof map !== 'object') return []
+    return Object.keys(map)
+      .filter((name) => Boolean(String(name || '').trim()))
+      .map((name) => ({ id: name, name }))
+  }
+}

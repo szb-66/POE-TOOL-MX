@@ -85,7 +85,18 @@ export function describeStashTabType(rawType) {
 }
 
 export function isRemoveOnlyTabName(name) {
-  return /\(\s*remove-only\s*\)\s*$/i.test(String(name || '').trim())
+  return /(?:\(\s*remove-only\s*\)|[（(]\s*仅可取出\s*[）)])\s*$/i.test(String(name || '').trim())
+}
+
+const LIVE_MARKET_LOOKUP_KINDS = new Set(['unique', 'unique_map', 'divination_card', 'map', 'gem', 'exact'])
+
+export function isLiveMarketLookupSupportedItem(item) {
+  if (!item || typeof item !== 'object') return false
+  const mq = item.marketQuery
+  if (!mq || typeof mq !== 'object') return false
+  if (!LIVE_MARKET_LOOKUP_KINDS.has(String(mq.kind || ''))) return false
+  const name = String(mq.name || mq.baseType || '').trim()
+  return Boolean(name)
 }
 
 export function recommendDefaultTabIds(tabs = []) {

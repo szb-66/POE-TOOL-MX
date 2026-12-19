@@ -16,7 +16,7 @@ import { getServer } from '../../../shared/serverMode.js'
 import { applyManualBeastcraft, applyManualBenchCraft, applyManualCurrency, applyManualEdit, applyManualEldritchCraft, applyManualEssence, applyManualFossils, applyManualHarvestCraft, applyManualInfluenceCraft, applyManualVeiledCraft, clearManualAwakenerDonor, configureManualAwakenerDonor, createManualSession, inspectManualCurrencies, listManualAwakenerDonorCandidates, listManualBeastcrafts, listManualBenchCrafts, listManualEldritchCrafts, listManualEssences, listManualFossils, listManualHarvestCrafts, listManualInfluenceCrafts, listManualVeiledCrafts, openManualVeiledUnveil, previewManualAction, previewManualCurrency, redoManualAction, resetManualSession, selectManualSplitResult, selectManualVeiledOption, switchManualMirrorSource, undoManualAction } from './manualCrafting.js'
 
 export class CraftingService {
-  constructor({ storageRoot, protocol, net, fetchImpl = fetch, server = getServer(), localizationRuntime = null }) {
+  constructor({ storageRoot, protocol, net, fetchImpl = fetch, cnPriceDbProvider = null, server = getServer(), localizationRuntime = null }) {
     this.storageRoot = storageRoot
     this.protocol = protocol
     this.net = net
@@ -24,6 +24,7 @@ export class CraftingService {
     this.prices = new CraftingPriceService({
       storageRoot: path.join(storageRoot, 'prices'),
       fetchImpl,
+      cnPriceDbProvider,
       getRequiredResources: () => this.requiredPriceResources()
     })
     this.updater = new CraftingDataUpdater({ repository: this.repository, storageRoot: path.join(storageRoot, 'datasets'), fetchImpl })

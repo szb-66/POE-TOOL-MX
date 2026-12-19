@@ -300,6 +300,7 @@ export class PriceCheckService {
     selectionHabits = null,
     sampledDcRateFile = '',
     analysisRules = null,
+    observationReporter = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
     onTelemetryError = null
@@ -307,6 +308,7 @@ export class PriceCheckService {
     this.auth = auth
     this.client = client
     this.analysisRules = analysisRules
+    this.observationReporter = observationReporter
     this.onTelemetryError = typeof onTelemetryError === 'function' ? onTelemetryError : null
     this.baseCatalog = catalog
     this.catalog = this.buildEffectiveCatalog(catalog)
@@ -972,7 +974,7 @@ export class PriceCheckService {
 
   async refreshDcRate(league = this.runtime.league) {
     const targetLeague = String(league || this.runtime.league || '').trim()
-    // poecurrency.top 仅提供国服当前挑战赛季行情，永久区跳过自动拉取避免误覆盖
+    // 国服挑战赛季自动行情仅提供当前挑战赛季区，永久区跳过自动拉取避免误覆盖
     if (isPermanentLeagueName(targetLeague)) {
       return this.currentDcRate(targetLeague)
     }
@@ -981,13 +983,13 @@ export class PriceCheckService {
     if (Date.now() - this.dcRateAttemptedAt < oneHour) return this.currentDcRate(targetLeague)
     this.dcRateAttemptedAt = Date.now()
     this.dcRatePending = Promise.resolve()
-      .then(() => this.dcRateProvider?.())
+      .then(() => this.dcRateProvider?.(targetLeague))
       .then((record) => {
         const value = Number(record?.chaosValue)
         if (record?.valid && value > 0) {
           this.dcRate = {
             value,
-            source: 'poecurrency.top',
+            source: String(record.source || 'poecurrency.top'),
             updatedAt: record.observedAt || new Date().toISOString(),
             stale: false
           }
@@ -1438,6 +1440,7 @@ export class PriceCheckService {
       throw error
     }
     let effectiveQuery = query
+    let degradedWithoutBaseType = false
     this.latest = null
     this.createOverlay({
       status: 'loading', league, model: currentModel, options,
@@ -1460,6 +1463,7 @@ export class PriceCheckService {
           )
         } else if (isUnknownBaseTypeError(error) && this.client.server?.id !== 'international' && effectiveQuery.query?.name && effectiveQuery.query?.type) {
           effectiveQuery = withoutBaseType(effectiveQuery)
+          degradedWithoutBaseType = true
           search = await this.client.search(league, effectiveQuery, { signal: controller.signal })
         } else if (isUnknownBaseTypeError(error)) {
           const baseType = String(
@@ -1488,12 +1492,14 @@ export class PriceCheckService {
         model: currentModel,
         queryImmediately,
         query: effectiveQuery,
+        degradedWithoutBaseType,
         options: structuredClone(options),
         result,
         rawEntries,
         remainingResultIds,
         updatedAt: new Date().toISOString()
       }
+      this.reportStandardObservation(this.latest)
       this.updateOverlay({ status: 'ready', ...this.latest, dcRate: this.currentDcRate(league), catalog: this.catalogStatus, auth: this.auth.getStatus() })
       void this.refreshDcRate(league)
       return structuredClone(this.latest)
@@ -1527,6 +1533,27 @@ export class PriceCheckService {
         auth: this.auth.getStatus()
       })
       throw error
+    }
+  }
+
+  reportStandardObservation(snapshot) {
+    if (!this.observationReporter || !snapshot?.result?.queryId) return
+    try {
+      this.observationReporter.recordPriceCheck({
+        serverMode: this.serverMode(),
+        league: snapshot.league,
+        queryId: snapshot.result.queryId,
+        model: snapshot.model,
+        effectiveQuery: snapshot.query,
+        options: snapshot.options,
+        rawEntries: snapshot.rawEntries,
+        total: snapshot.result.total,
+        accountName: this.auth?.getStatus?.()?.accountName || '',
+        dcRate: this.currentDcRate(snapshot.league),
+        degradedWithoutBaseType: Boolean(snapshot.degradedWithoutBaseType)
+      })
+    } catch {
+      // 匿名查价观测上报失败绝不影响主查价流程
     }
   }
 
@@ -1827,6 +1854,7 @@ export class PriceCheckService {
       this.refreshLatestResult(latest)
       latest.rateLimit = null
       latest.result.distribution.complete = true
+      this.reportStandardObservation(latest)
       this.updateOverlay({ status: 'ready', ...latest, dcRate: this.currentDcRate(latest.league) })
       return structuredClone(latest)
     })()

@@ -40,6 +40,7 @@ export function registerStashValuationHandlers(service, { getMainWindow, feature
   ipcMain.handle('stash-valuation:rename-snapshot', invoke((payload) => service.renameSnapshot(payload)))
   ipcMain.handle('stash-valuation:fetch-sell-comparison', invoke((payload) => service.fetchSellComparison(payload)))
   ipcMain.handle('stash-valuation:cancel-sell-comparison', invoke(() => service.cancelSellComparison()))
+  ipcMain.handle('stash-valuation:query-item-market-price', invoke((payload) => service.queryItemMarketPrice(payload)))
 
   service.onProgress((progress) => {
     const mainWindow = getMainWindow?.()

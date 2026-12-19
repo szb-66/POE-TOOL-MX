@@ -492,7 +492,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ['deleteSnapshot', 'stash-valuation:delete-snapshot'],
     ['renameSnapshot', 'stash-valuation:rename-snapshot'],
     ['fetchSellComparison', 'stash-valuation:fetch-sell-comparison'],
-    ['cancelSellComparison', 'stash-valuation:cancel-sell-comparison']
+    ['cancelSellComparison', 'stash-valuation:cancel-sell-comparison'],
+    ['queryItemMarketPrice', 'stash-valuation:query-item-market-price']
   ].map(([name, channel]) => [name, (payload) => ipcRenderer.invoke(channel, payload)])),
   onStashValuationProgress: (callback) => {
     const listener = (_event, payload) => callback(payload)

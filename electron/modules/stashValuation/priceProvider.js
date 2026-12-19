@@ -420,7 +420,8 @@ export function buildPriceCatalog({
       uniqueEntryCount: stashEntries.filter((e) => e.kind === 'unique').length,
       gemEntryCount: stashEntries.filter((e) => e.kind === 'gem').length,
       mapEntryCount: stashEntries.filter((e) => ['map', 'blightedMap', 'blightedRavagedMap', 'uniqueMap'].includes(e.kind)).length,
-      clusterEntryCount: stashEntries.filter((e) => e.kind === 'cluster').length
+      clusterEntryCount: stashEntries.filter((e) => e.kind === 'cluster').length,
+      totalEntries: Object.keys(exactByName).length + stashEntries.filter((e) => e.kind !== 'exact').length
     },
     indexes: {
       exactByName,

@@ -38,6 +38,7 @@ const mockApi = {
     renameSnapshot: () => Promise.resolve({ success: true, data: { snapshot: null, snapshots: [] } }),
     fetchSellComparison: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持仓库资产统计' } }),
     cancelSellComparison: () => Promise.resolve({ success: true, data: { cancelled: false } }),
+    queryItemMarketPrice: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 桌面版支持按需查实价' } }),
     onProgress: () => () => {}
   },
   valuableBases: {
@@ -1491,6 +1492,7 @@ export const electronApi = isElectron ? {
     renameSnapshot: (payload) => window.electronAPI.stashValuation?.renameSnapshot?.(craftingIpcPayload(payload)),
     fetchSellComparison: (payload) => window.electronAPI.stashValuation?.fetchSellComparison?.(craftingIpcPayload(payload)),
     cancelSellComparison: () => window.electronAPI.stashValuation?.cancelSellComparison?.(),
+    queryItemMarketPrice: (payload) => window.electronAPI.stashValuation?.queryItemMarketPrice?.(craftingIpcPayload(payload)),
     onProgress: (callback) => window.electronAPI.onStashValuationProgress?.(callback) || (() => {})
   },
 

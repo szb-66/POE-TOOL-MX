@@ -71,11 +71,12 @@ export function resolveTrackedItemBaseValuation(event = {}, { catalog = null, en
   const nameKey = normalizeNameKey(rawName)
   const baseKey = normalizeNameKey(rawBase)
 
-  // 混沌石 / 神圣石兜底（确保即使行情缓存尚未拉取完也能识别混沌石本位）
+  // 混沌石兜底（确保即使行情缓存尚未拉取完也能识别混沌石本位）
   if (nameKey === 'chaos orb' || baseKey === 'chaos orb' || rawName === '混沌石') {
+    const isCnCatalog = catalog?.provider === 'cn-price-db'
     return {
       valuationKey: 'exact:chaos orb',
-      displayName: 'Chaos Orb',
+      displayName: isCnCatalog ? '混沌石' : 'Chaos Orb',
       zhName: rawZhName || '混沌石',
       displayVariant: '',
       category: 'currency',
@@ -258,8 +259,111 @@ export class InternationalPoeNinjaPriceAdapter {
 }
 
 /**
- * 国服价格适配器预留位：保持与国际服一致的契约接口，当前支持本地自定义单价与汇率，
- * 后续接入国服行情数据源时只需替换此类实现即可。
+ * 国服价格库适配器：复用共享 CnPriceDbProvider，保持与国际服一致的 5 方法契约。
+ */
+export class CnPriceDbAdapter {
+  constructor({
+    priceProvider,
+    getLeagues = () => []
+  } = {}) {
+    this.serverId = 'cn'
+    this.provider = 'cn-price-db'
+    this.priceProvider = priceProvider
+    this.getLeagues = typeof getLeagues === 'function' ? getLeagues : () => []
+    this.league = ''
+    this.catalog = null
+    this.refreshing = false
+    this.lastError = ''
+  }
+
+  getStatus() {
+    const stats = this.catalog?.stats || {}
+    const totalEntries = Number(stats.totalEntries) || (
+      (Number(stats.exactCount) || 0) +
+      (Number(stats.uniqueEntryCount) || 0) +
+      (Number(stats.gemEntryCount) || 0) +
+      (Number(stats.mapEntryCount) || 0) +
+      (Number(stats.clusterEntryCount) || 0)
+    )
+    return {
+      serverId: this.serverId,
+      provider: this.provider,
+      available: true,
+      reason: this.catalog?.isolatedLeague
+        ? '当前为永久/特殊区，不套用挑战赛季通货行情，支持手动设置 D:C 与单价'
+        : '',
+      league: this.league || this.catalog?.league || '',
+      updatedAt: this.catalog?.updatedAt || null,
+      chaosPerDivine: positiveFinite(this.catalog?.chaosPerDivine) || 0,
+      itemCount: totalEntries,
+      warnings: Array.isArray(this.catalog?.warnings) ? [...this.catalog.warnings] : [],
+      refreshing: this.refreshing,
+      lastError: this.lastError
+    }
+  }
+
+  async loadCached(league = '') {
+    const targetLeague = String(league || this.league || '').trim()
+    if (!this.priceProvider) return null
+    if (targetLeague) this.league = targetLeague
+    const cached = await this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null)
+    if (cached) {
+      this.catalog = cached
+      this.lastError = ''
+    }
+    return cached
+  }
+
+  async refreshPrices({ league = '', force = false } = {}) {
+    const targetLeague = String(league || this.league || '').trim()
+    if (!this.priceProvider) {
+      throw new Error('国服价格库服务未初始化')
+    }
+    if (targetLeague) this.league = targetLeague
+    this.refreshing = true
+    this.lastError = ''
+    try {
+      const catalog = await this.priceProvider.fetchLeaguePrices({ league: targetLeague, force })
+      this.catalog = catalog
+      return this.getStatus()
+    } catch (error) {
+      this.lastError = String(error?.message || '拉取国服价格库行情失败')
+      throw error
+    } finally {
+      this.refreshing = false
+    }
+  }
+
+  async listLeagues() {
+    const seen = new Set()
+    const merged = []
+    const push = (item) => {
+      const id = String(typeof item === 'string' ? item : (item?.id || item?.name || '')).trim()
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      merged.push({ id, name: String(typeof item === 'string' ? item : (item?.name || id)).trim() || id })
+    }
+    for (const entry of (await Promise.resolve(this.getLeagues()).catch(() => [])) || []) push(entry)
+    for (const entry of this.priceProvider?.listSnapshotLeagues?.() || []) push(entry)
+    if (this.league) push(this.league)
+    return merged
+  }
+
+  decorateEvent(event = {}) {
+    const valuation = resolveTrackedItemBaseValuation(event, {
+      catalog: this.catalog,
+      enToZhMap: null
+    })
+    return {
+      ...event,
+      ...valuation,
+      unpricedReason: valuation.unitChaos > 0 ? '' : (valuation.unpricedReason || '国服价格库暂无报价，可手动设置单价')
+    }
+  }
+}
+
+/**
+ * 国服价格适配器预留位（无价格库注入时的降级占位实现）。
  */
 export class CnPlaceholderPriceAdapter {
   constructor() {
@@ -309,6 +413,7 @@ export class CnPlaceholderPriceAdapter {
 export function createMapTrackerPriceAdapter({
   server = getServer('cn'),
   priceProvider = null,
+  getLeagues = () => [],
   localizationEntriesProvider = () => [],
   localizationRevisionProvider = () => '',
   fetchImpl = globalThis.fetch
@@ -320,6 +425,12 @@ export function createMapTrackerPriceAdapter({
       localizationEntriesProvider,
       localizationRevisionProvider,
       fetchImpl
+    })
+  }
+  if (priceProvider) {
+    return new CnPriceDbAdapter({
+      priceProvider,
+      getLeagues
     })
   }
   return new CnPlaceholderPriceAdapter()

@@ -82,9 +82,11 @@ export function resolveDisplayDcRate({
     }
   }
 
+const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
+
   if (
     !permanentLeague &&
-    statusSource === 'poecurrency.top' &&
+    CHALLENGE_AUTO_DC_SOURCES.has(statusSource) &&
     Number.isFinite(statusVal) &&
     statusVal > 0
   ) {
@@ -111,7 +113,7 @@ export function resolveDisplayDcRate({
     statusSource &&
     statusSource !== 'unavailable' &&
     statusSource !== 'manual' &&
-    !(permanentLeague && statusSource === 'poecurrency.top') &&
+    !(permanentLeague && CHALLENGE_AUTO_DC_SOURCES.has(statusSource)) &&
     Number.isFinite(statusVal) &&
     statusVal > 0
   ) {

@@ -37,7 +37,7 @@ export function featureAvailability(serverId, feature) {
   if (feature === 'stash-valuation') {
     return serverId === 'international'
       ? { available: true, gameInputAvailable: false, state: 'ready', reason: '支持读取国际服仓库并基于 poe.ninja 估价' }
-      : { available: false, gameInputAvailable: false, state: 'unsupported', reason: '国服暂未接入全量公开行情源，仅国际服可用' }
+      : { available: true, gameInputAvailable: false, state: 'verified', reason: '支持读取国服仓库并基于国服价格库估价' }
   }
   if (serverId === 'cn') return { available: true, gameInputAvailable: true, state: 'verified', reason: '' }
   const readOnlyReasons = {

@@ -54,7 +54,12 @@ export function serverChannelFailure(context, channel, switching = false, args =
   if (channel.startsWith('stash-valuation:')) {
     if (channel === 'stash-valuation:cancel-scan' || channel === 'stash-valuation:cancel-sell-comparison') return null
     if (switching) return { code: 'SERVER_SWITCHING', message: '正在切换服务器，暂不接受仓库资产操作' }
-    return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '仓库资产统计仅支持国际服' }
+    if (channel === 'stash-valuation:fetch-sell-comparison') {
+      return context.id === 'international' ? null : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '双通货出售建议仅支持国际服' }
+    }
+    return context.capabilities?.['stash-valuation']?.available === true
+      ? null
+      : { code: 'SERVER_FEATURE_UNAVAILABLE', message: '仓库资产统计未在当前服务器开放' }
   }
   if (channel.startsWith('valuable-bases:')) {
     if (channel === 'valuable-bases:cancel-batch-check') return null

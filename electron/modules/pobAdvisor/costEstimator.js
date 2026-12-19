@@ -37,6 +37,9 @@ const CURRENCY_LOOKUP_ALIASES = Object.freeze({
   scouring: { resourceIds: ['currency:scouring'], names: ['Orb of Scouring', '重铸石'] },
   alchemy: { resourceIds: ['currency:alchemy'], names: ['Orb of Alchemy', '点金石'] },
   regal: { resourceIds: ['currency:regal'], names: ['Regal Orb', '富豪石'] },
+  alteration: { resourceIds: ['currency:alteration'], names: ['Orb of Alteration', '改造石'] },
+  augmentation: { resourceIds: ['currency:augmentation'], names: ['Orb of Augmentation', '增幅石'] },
+  annulment: { resourceIds: ['currency:annulment'], names: ['Orb of Annulment', '无效石', '剥离石'] },
   lesserEmber: { resourceIds: [], names: ['Lesser Eldritch Ember', '次级古灵余烬', '低阶古灵余烬'] },
   greaterEmber: { resourceIds: [], names: ['Greater Eldritch Ember', '高级古灵余烬', '高阶古灵余烬'] },
   grandEmber: { resourceIds: [], names: ['Grand Eldritch Ember', '宏伟古灵余烬', '特级古灵余烬'] },
@@ -234,6 +237,7 @@ export class CostEstimator {
     server = getServer(),
     priceCheckService = null,
     craftingService = null,
+    cnPriceDbProvider = null,
     poeNinjaPriceProvider = null,
     internationalDcRateService = null,
     stashValuationService = null,
@@ -243,7 +247,8 @@ export class CostEstimator {
     this.server = server && typeof server === 'object' ? server : (server ? getServer(server) : getServer())
     this.priceCheckService = priceCheckService
     this.craftingService = craftingService
-    this.poeNinjaPriceProvider = poeNinjaPriceProvider || stashValuationService?.priceProvider || null
+    this.cnPriceDbProvider = cnPriceDbProvider || (this.server?.id === 'cn' ? stashValuationService?.priceProvider || null : null)
+    this.poeNinjaPriceProvider = poeNinjaPriceProvider || (this.server?.id === 'international' ? stashValuationService?.priceProvider || null : null)
     this.internationalDcRateService = internationalDcRateService
     this.stashValuationService = stashValuationService
     this.getLeague = getLeague
@@ -290,6 +295,15 @@ export class CostEstimator {
       const intlRate = this._readInternationalDcRateCache(explicitLeague)
       if (intlRate) return intlRate
     } else {
+      const cnDbCatalog = this._readCnPriceDbCatalogSync(explicitLeague)
+      const cnDbDc = extractDcRateValue(cnDbCatalog?.chaosPerDivine)
+      if (cnDbDc) {
+        return {
+          value: cnDbDc,
+          confidence: resolveFreshnessConfidence(cnDbCatalog?.fetchedAt, nowMs),
+          source: 'cnPriceDb'
+        }
+      }
       const cnRate = this._readCnCraftingUnitPrice('divine')
       if (cnRate && cnRate.chaos >= DC_RATE_MIN && cnRate.chaos <= DC_RATE_MAX) {
         return { value: Number(cnRate.chaos.toFixed(2)), confidence: cnRate.confidence, source: cnRate.source }
@@ -403,17 +417,41 @@ export class CostEstimator {
     return null
   }
 
+  _readCnPriceDbCatalogSync(league = '') {
+    const provider = this.cnPriceDbProvider
+    if (!provider || typeof provider.getCachedCatalogSync !== 'function') return null
+    return provider.getCachedCatalogSync(this.resolveLeague(league)) || null
+  }
+
   _readCnCraftingUnitPrice(key, explicitNames = [], explicitResourceIds = []) {
-    const { records, overrides, fetchedAt } = this._readCnCraftingPriceRecords()
     const alias = CURRENCY_LOOKUP_ALIASES[key] || { resourceIds: [], names: [] }
     const resourceIds = explicitResourceIds.length ? explicitResourceIds : alias.resourceIds
     const names = explicitNames.length ? explicitNames : alias.names
     const nowMs = this.now()
 
+    const { records, overrides, fetchedAt } = this._readCnCraftingPriceRecords()
     for (const rid of resourceIds) {
       const ov = Number(overrides?.[rid])
       if (Number.isFinite(ov) && ov > 0) {
         return { chaos: Number(ov.toFixed(4)), confidence: 'live', source: 'craftingOverride' }
+      }
+    }
+
+    const cnCatalog = this._readCnPriceDbCatalogSync()
+    const exactByName = cnCatalog?.indexes?.exactByName
+    if (exactByName && typeof exactByName === 'object') {
+      for (const rawName of names) {
+        const lookup = normalizeLookupName(rawName)
+        if (!lookup) continue
+        const entry = exactByName[lookup]
+        const val = Number(entry?.chaosValue)
+        if (Number.isFinite(val) && val > 0) {
+          return {
+            chaos: Number(val.toFixed(4)),
+            confidence: resolveFreshnessConfidence(cnCatalog.fetchedAt, nowMs),
+            source: 'cnPriceDb'
+          }
+        }
       }
     }
 

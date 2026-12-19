@@ -41,16 +41,18 @@ import {
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
 import { StashValuationService } from '../electron/modules/stashValuation/service.js'
 
-test('serverMode 与 IPC 门禁：stash-valuation 仅国际服开放，国服阻断', () => {
+test('serverMode 与 IPC 门禁：stash-valuation 双服开放，双卖法仅国际服开放', () => {
   const intlCap = featureAvailability('international', 'stash-valuation')
   const cnCap = featureAvailability('cn', 'stash-valuation')
   assert.equal(intlCap.available, true)
-  assert.equal(cnCap.available, false)
+  assert.equal(cnCap.available, true)
 
   const intlCtx = serverContext('international')
   const cnCtx = serverContext('cn')
   assert.equal(serverChannelFailure(intlCtx, 'stash-valuation:scan', false, []), null)
-  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:scan', false, [])?.code, 'SERVER_FEATURE_UNAVAILABLE')
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:scan', false, []), null)
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:query-item-market-price', false, []), null)
+  assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:fetch-sell-comparison', false, [])?.code, 'SERVER_FEATURE_UNAVAILABLE')
   assert.equal(serverChannelFailure(cnCtx, 'stash-valuation:cancel-scan', false, []), null)
 })
 

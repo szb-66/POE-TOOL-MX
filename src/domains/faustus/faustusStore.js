@@ -55,7 +55,6 @@ export const useFaustusStore = defineStore('faustus', () => {
   const withdrawOverlapHint = computed(() => getFaustusWithdrawOverlapHint(config.value))
   const running = computed(() => ['preparing', 'running', 'stopping'].includes(state.value.status))
   const hasPendingAutoDcRate = computed(() => {
-    if (!isInternational.value) return false
     const latest = dcRate.value.latestValue
     if (!latest) return false
     return config.value.chaosPerDivineSource === 'manual'
@@ -115,11 +114,13 @@ export const useFaustusStore = defineStore('faustus', () => {
     }, { sortBands: false })
   }
 
-  function resolvePreferredInternationalLeague(explicitLeague = '') {
+  function resolvePreferredLeague(explicitLeague = '') {
     const direct = String(explicitLeague || '').trim()
     if (direct) return direct
-    const saved = String(config.value.dcRateLeague || '').trim()
-    if (saved) return saved
+    if (isInternational.value) {
+      const saved = String(config.value.dcRateLeague || '').trim()
+      if (saved) return saved
+    }
     try {
       const accountStore = usePoeAccountStore()
       const accountLeague = String(accountStore.settings?.league || '').trim()
@@ -129,14 +130,13 @@ export const useFaustusStore = defineStore('faustus', () => {
   }
 
   async function syncInternationalDcRate({ league = '', force = false } = {}) {
-    if (!isInternational.value) return null
     const requestId = ++dcRateRequestId
     dcRate.value = { ...dcRate.value, loading: true, error: '' }
     try {
-      const targetLeague = resolvePreferredInternationalLeague(league)
+      const targetLeague = resolvePreferredLeague(league)
       const data = unwrap(
         await electronApi.faustus.fetchDcRate({ league: targetLeague, force: Boolean(force) }),
-        '获取国际服神圣石比例失败'
+        isInternational.value ? '获取国际服神圣石比例失败' : '获取国服神圣石比例失败'
       )
       if (requestId !== dcRateRequestId) return data
       const rounded = Math.max(1, Math.round(Number(data.chaosPerDivine)))
@@ -147,7 +147,7 @@ export const useFaustusStore = defineStore('faustus', () => {
         latestValue: rounded,
         rawValue: Number(data.rawChaosPerDivine) || rounded,
         updatedAt: String(data.updatedAt || ''),
-        source: String(data.source || 'poe.ninja'),
+        source: String(data.source || (isInternational.value ? 'poe.ninja' : 'cn-price-db')),
         error: ''
       }
       const currentText = String(config.value.chaosPerDivine || '').trim()
@@ -164,14 +164,14 @@ export const useFaustusStore = defineStore('faustus', () => {
       dcRate.value = {
         ...dcRate.value,
         loading: false,
-        error: error?.message || '无法从 poe.ninja 获取比例，请手动填写'
+        error: error?.message || (isInternational.value ? '无法从 poe.ninja 获取比例，请手动填写' : '无法从国服价格库获取比例，请手动填写')
       }
       return null
     }
   }
 
   function applyFetchedDcRate() {
-    if (!isInternational.value || !dcRate.value.latestValue) return false
+    if (!dcRate.value.latestValue) return false
     updateConfig({
       chaosPerDivine: String(dcRate.value.latestValue),
       chaosPerDivineSource: 'auto'

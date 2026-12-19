@@ -257,7 +257,7 @@ const effectiveDcRateTagType = computed(() => {
   const source = effectiveDcRate.value?.source
   if (source === 'trade-sample') return 'success'
   if (source === 'manual') return 'warning'
-  if (source === 'poecurrency.top') return 'info'
+  if (source === 'cn-price-db' || source === 'poecurrency.top') return 'info'
   return 'info'
 })
 const effectiveDcRateText = computed(() => {
@@ -267,6 +267,7 @@ const effectiveDcRateText = computed(() => {
   const sourceLabel = ({
     'trade-sample': '本服采样',
     manual: '手动',
+    'cn-price-db': '国服价格库',
     'poecurrency.top': '第三方当前赛季'
   })[dc.source] || '缓存'
   const leaguePart = dc.source === 'trade-sample' && dc.league ? ` · ${dc.league}` : ''
@@ -278,9 +279,9 @@ const dcRateHintText = computed(() => {
     return '0 表示不启用；填写后勾选“优先使用手动值”可按需覆盖自动换算'
   }
   if (isPermanentLeague.value) {
-    return '当前为永久区，poecurrency.top 仅提供当前赛季区自动行情，不会覆盖永久区；可点击“按当前赛季采样 D:C”或手动填写'
+    return '当前为永久区，国服价格库仅提供当前挑战赛季自动行情，不会覆盖永久区；可点击“按当前赛季采样 D:C”或手动填写'
   }
-  return 'poecurrency.top 自动行情仅对应当前赛季区；勾选“优先使用手动值”或点击采样可覆盖，0 表示不启用手动值'
+  return '国服价格库自动行情仅对应当前挑战赛季；勾选“优先使用手动值”或点击采样可覆盖，0 表示不启用手动值'
 })
 function formatDcTime(iso) {
   const ms = Date.parse(iso)

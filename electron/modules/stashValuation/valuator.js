@@ -3,14 +3,24 @@ import { normalizeNameKey, resolveIconUrl } from './priceProvider.js'
 const CLUSTER_BASES = new Set([
   'small cluster jewel',
   'medium cluster jewel',
-  'large cluster jewel'
+  'large cluster jewel',
+  '小型星团珠宝',
+  '中型星团珠宝',
+  '大型星团珠宝'
 ])
 
-function readPropertyNumber(properties, targetName) {
+const MAP_TIER_PROP_NAMES = Object.freeze(['map tier', '地图阶级', '地圖階級'])
+const LEVEL_PROP_NAMES = Object.freeze(['level', '等级', '等級'])
+const QUALITY_PROP_NAMES = Object.freeze(['quality', '品质', '品質'])
+
+function readPropertyNumber(properties, targetNames) {
   if (!Array.isArray(properties)) return null
-  const target = targetName.toLowerCase()
+  const targets = Array.isArray(targetNames)
+    ? targetNames.map((name) => String(name || '').toLowerCase())
+    : [String(targetNames || '').toLowerCase()]
   for (const prop of properties) {
-    if (String(prop?.name || '').trim().toLowerCase() !== target) continue
+    const propName = String(prop?.name || '').trim().toLowerCase()
+    if (!targets.includes(propName)) continue
     const raw = String(prop?.values?.[0] || '')
     const match = raw.match(/-?\d+/)
     if (match) return Number(match[0])
@@ -53,12 +63,16 @@ function matchUniqueItem(item, catalog) {
 
   const nameKey = normalizeNameKey(item.name)
   const baseKey = normalizeNameKey(item.baseType || item.typeLine)
-  const isMap = baseKey.includes('map') || readPropertyNumber(item.properties, 'Map Tier') !== null
+  const mapTier = readPropertyNumber(item.properties, MAP_TIER_PROP_NAMES)
+  const isMap = baseKey.includes('map') || baseKey.includes('地图') || baseKey.includes('地圖') || mapTier !== null
 
   if (isMap) {
     const mapCandidates = catalog.indexes.uniqueMaps?.[nameKey] || []
     if (mapCandidates.length > 0) {
-      const picked = pickConservativeCandidate(mapCandidates)
+      const tierFiltered = mapTier !== null
+        ? mapCandidates.filter((entry) => entry.mapTier == null || entry.mapTier === mapTier)
+        : mapCandidates
+      const picked = pickConservativeCandidate(tierFiltered.length > 0 ? tierFiltered : mapCandidates)
       if (picked) {
         return {
           matched: true,
@@ -71,11 +85,39 @@ function matchUniqueItem(item, catalog) {
         }
       }
     }
+    return {
+      matched: false,
+      category: 'map',
+      valuationKey: `unpriced:unique-map:${nameKey}`,
+      displayName: item.name || item.baseType,
+      displayVariant: [item.baseType || '', mapTier ? `T${mapTier}` : ''].filter(Boolean).join(' · '),
+      unpricedReason: '价格库暂无该传奇地图报价',
+      marketQuery: item.name ? {
+        kind: 'unique_map',
+        category: 'map',
+        name: item.name,
+        baseType: item.baseType || item.typeLine || '',
+        mapTier,
+        corrupted: Boolean(item.corrupted)
+      } : null
+    }
   }
 
   const rawCandidates = catalog.indexes.uniques?.[`${nameKey}::${baseKey}`]
     || catalog.indexes.uniques?.[nameKey]
     || []
+
+  const links = linkBucket(item.maxLinks)
+  const uniqueMarketQuery = item.name && (item.baseType || item.typeLine)
+    ? {
+        kind: 'unique',
+        category: 'unique',
+        name: item.name,
+        baseType: item.baseType || item.typeLine,
+        links,
+        corrupted: Boolean(item.corrupted)
+      }
+    : null
 
   if (!rawCandidates.length) {
     return {
@@ -84,11 +126,11 @@ function matchUniqueItem(item, catalog) {
       valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
       displayName: item.name || item.baseType,
       displayVariant: item.baseType && item.name && item.baseType !== item.name ? item.baseType : '',
-      unpricedReason: 'poe.ninja 暂无该暗金报价'
+      unpricedReason: '价格库暂无该暗金报价',
+      marketQuery: uniqueMarketQuery
     }
   }
 
-  const links = linkBucket(item.maxLinks)
   const linkMatched = rawCandidates.filter((entry) => linkBucket(entry.links) === links)
   const effectivePool = linkMatched.length > 0
     ? linkMatched
@@ -102,7 +144,8 @@ function matchUniqueItem(item, catalog) {
       valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
       displayName: item.name || item.baseType,
       displayVariant: '',
-      unpricedReason: 'poe.ninja 暂无该暗金报价'
+      unpricedReason: '价格库暂无该暗金报价',
+      marketQuery: uniqueMarketQuery
     }
   }
 
@@ -127,8 +170,8 @@ function matchUniqueItem(item, catalog) {
 function matchSkillGem(item, catalog) {
   const gemName = item.baseType || item.typeLine || item.name
   const nameKey = normalizeNameKey(gemName)
-  const level = readPropertyNumber(item.properties, 'Level') ?? 1
-  const quality = readPropertyNumber(item.properties, 'Quality') ?? 0
+  const level = readPropertyNumber(item.properties, LEVEL_PROP_NAMES) ?? 1
+  const quality = readPropertyNumber(item.properties, QUALITY_PROP_NAMES) ?? 0
   const corrupted = Boolean(item.corrupted)
   const variantLabel = `${level}/${quality}${corrupted ? 'c' : ''}`
 
@@ -140,7 +183,16 @@ function matchSkillGem(item, catalog) {
       valuationKey: `unpriced:gem:${nameKey}:${variantLabel}`,
       displayName: gemName,
       displayVariant: variantLabel,
-      unpricedReason: 'poe.ninja 暂无该技能宝石报价'
+      unpricedReason: '价格库暂无该技能宝石报价',
+      marketQuery: gemName ? {
+        kind: 'gem',
+        category: 'gem',
+        name: gemName,
+        baseType: gemName,
+        gemLevel: level,
+        gemQuality: quality,
+        corrupted
+      } : null
     }
   }
 
@@ -196,13 +248,14 @@ function matchSkillGem(item, catalog) {
 }
 
 function matchMapItem(item, catalog) {
-  const tier = readPropertyNumber(item.properties, 'Map Tier')
+  const tier = readPropertyNumber(item.properties, MAP_TIER_PROP_NAMES)
   if (tier === null) return null
 
   const typeText = `${item.typeLine || ''} ${item.baseType || ''}`.trim()
   const lowered = typeText.toLowerCase()
-  const isBlightRavaged = lowered.includes('blight-ravaged')
-  const isBlighted = !isBlightRavaged && lowered.includes('blighted')
+  const isBlightRavaged = lowered.includes('blight-ravaged') || typeText.includes('菌潮毁灭') || typeText.includes('菌潮毀滅')
+  const isBlighted = !isBlightRavaged && (lowered.includes('blighted') || typeText.includes('菌潮'))
+  const blightType = isBlightRavaged ? 'blight-ravaged' : (isBlighted ? 'blighted' : 'normal')
 
   if (isBlightRavaged) {
     const entry = catalog.indexes.blightedRavagedMaps?.[String(tier)]
@@ -213,7 +266,7 @@ function matchMapItem(item, catalog) {
         category: 'map',
         confidence: 'estimated',
         valuationKey: `map:blight-ravaged:t${tier}`,
-        displayName: `Blight-ravaged Map (T${tier})`,
+        displayName: /[\u4e00-\u9fff]/.test(typeText) ? `菌潮毁灭地图 (T${tier})` : `Blight-ravaged Map (T${tier})`,
         displayVariant: item.baseType || ''
       }
     }
@@ -228,7 +281,7 @@ function matchMapItem(item, catalog) {
         category: 'map',
         confidence: 'estimated',
         valuationKey: `map:blighted:t${tier}`,
-        displayName: `Blighted Map (T${tier})`,
+        displayName: /[\u4e00-\u9fff]/.test(typeText) ? `菌潮地图 (T${tier})` : `Blighted Map (T${tier})`,
         displayVariant: item.baseType || ''
       }
     }
@@ -252,13 +305,23 @@ function matchMapItem(item, catalog) {
     }
   }
 
+  const mapBase = item.baseType || item.typeLine || ''
   return {
     matched: false,
     category: 'map',
-    valuationKey: `unpriced:map:${baseKey}:t${tier}`,
-    displayName: item.baseType || item.typeLine,
-    displayVariant: `T${tier}`,
-    unpricedReason: '普通异界地图在 poe.ninja 无独立底价'
+    valuationKey: `unpriced:map:${blightType === 'normal' ? '' : `${blightType}:`}${baseKey}:t${tier}`,
+    displayName: mapBase,
+    displayVariant: [isBlightRavaged ? '菌潮毁灭' : (isBlighted ? '菌潮' : ''), `T${tier}`].filter(Boolean).join(' · '),
+    unpricedReason: '价格库暂无该异界地图报价',
+    marketQuery: mapBase ? {
+      kind: 'map',
+      category: 'map',
+      name: mapBase,
+      baseType: mapBase,
+      mapTier: tier,
+      blightType,
+      corrupted: Boolean(item.corrupted)
+    } : null
   }
 }
 
@@ -270,9 +333,9 @@ function matchClusterJewel(item, catalog) {
   let passiveCount = null
   let grantText = ''
   for (const line of enchants) {
-    const passivesMatch = line.match(/Adds\s+(\d+)\s+Passive Skills/i)
+    const passivesMatch = line.match(/Adds\s+(\d+)\s+Passive Skills/i) || line.match(/增加\s*(\d+)\s*个(?:天赋技能|天賦技能)/)
     if (passivesMatch) passiveCount = Number(passivesMatch[1])
-    const grantMatch = line.match(/Added Small Passive Skills grant:\s*(.+)$/i)
+    const grantMatch = line.match(/Added Small Passive Skills grant:\s*(.+)$/i) || line.match(/增加的小天赋获得[:：]\s*(.+)$/)
     if (grantMatch) grantText = grantMatch[1].trim()
   }
 
@@ -286,7 +349,7 @@ function matchClusterJewel(item, catalog) {
       valuationKey: `unpriced:cluster:${baseKey}:${normalizeNameKey(grantText)}:${passiveCount || 0}`,
       displayName: item.baseType || item.typeLine,
       displayVariant: `${passiveCount ? `${passiveCount}天赋 · ` : ''}ilvl ${item.ilvl || '?'} · ${grantText}`,
-      unpricedReason: 'poe.ninja 暂无该星团组合报价'
+      unpricedReason: '价格库暂无该星团组合报价'
     }
   }
 
@@ -353,19 +416,52 @@ export function matchSingleItem(item, catalog) {
   const clusterResult = matchClusterJewel(item, catalog)
   if (clusterResult) return clusterResult
 
-  // 6. 未命中物品（如稀有自制装、魔法装备、特殊任务品等）
+  // 6. 未命中物品（命运卡 / 固定通货碎片可按需查实价；稀有/魔法装备不自动估价）
   const fallbackName = item.name || item.baseType || item.typeLine || 'Unknown Item'
+  const stdBase = item.baseType || item.typeLine || item.name || ''
+  let fallbackCategory = 'unpriced'
+  let marketQuery = null
+  if (item.frameType === 6 && stdBase) {
+    fallbackCategory = 'divination'
+    marketQuery = {
+      kind: 'divination_card',
+      category: 'divination',
+      name: stdBase,
+      baseType: stdBase
+    }
+  } else if (item.frameType === 5 && stdBase) {
+    fallbackCategory = 'currency'
+    marketQuery = {
+      kind: 'exact',
+      category: 'currency',
+      name: stdBase,
+      baseType: stdBase
+    }
+  } else if (item.frameType === 0 && stdBase && /(?:圣甲虫|碎片|裂隙石|邀请|徽印|星盘|丝线|圣物厅钥匙|scarab|fragment|breachstone|invitation|emblem|astrolabe|thread|reliquary key)/i.test(stdBase)) {
+    const isScarab = /圣甲虫|scarab/i.test(stdBase)
+    const isInvitation = /邀请|invitation/i.test(stdBase)
+    const cat = isScarab ? 'scarab' : (isInvitation ? 'invitation' : 'fragment')
+    fallbackCategory = cat
+    marketQuery = {
+      kind: 'exact',
+      category: cat,
+      name: stdBase,
+      baseType: stdBase
+    }
+  }
+
   const reason = (item.frameType === 1 || item.frameType === 2)
     ? '魔法/稀有装备受词缀影响大，不自动估价'
-    : 'poe.ninja 暂无该物品公开报价'
+    : '价格库暂无该物品报价'
 
   return {
     matched: false,
-    category: 'unpriced',
+    category: fallbackCategory,
     valuationKey: `unpriced:${normalizeNameKey(fallbackName)}:${normalizeNameKey(item.baseType)}`,
     displayName: fallbackName,
     displayVariant: item.baseType && item.baseType !== fallbackName ? item.baseType : '',
-    unpricedReason: reason
+    unpricedReason: reason,
+    ...(marketQuery ? { marketQuery } : {})
   }
 }
 
@@ -452,6 +548,7 @@ export function valuateStashItems({
           stackSize,
           totalChaos: Number((unitChaos * stackSize).toFixed(4)),
           source: matched.entry?.source || '',
+          ...(matched.marketQuery ? { marketQuery: matched.marketQuery } : {}),
           tabBreakdown: [
             {
               tabId: String(tab.id || rawItem.tabId || ''),

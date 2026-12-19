@@ -293,8 +293,8 @@ export class FaustusManager {
   }
 
   async fetchInternationalDcRate(options = {}) {
-    if (this.server.id !== 'international' || !this.dcRateService) {
-      throw Object.assign(new Error('自动获取 poe.ninja 比例仅支持国际服'), { code: 'SERVER_FEATURE_UNAVAILABLE' })
+    if (!this.dcRateService) {
+      throw Object.assign(new Error('自动获取神圣石比例服务未初始化'), { code: 'SERVER_FEATURE_UNAVAILABLE' })
     }
     return this.dcRateService.fetchRate(options)
   }

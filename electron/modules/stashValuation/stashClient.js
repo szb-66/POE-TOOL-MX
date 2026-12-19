@@ -217,12 +217,9 @@ export class StashValuationClient {
   }
 
   assertReady() {
-    if (this.server.id !== 'international') {
-      throw Object.assign(new Error('仓库资产统计仅支持国际服'), { code: 'SERVER_FEATURE_UNAVAILABLE' })
-    }
     const auth = this.getAuthStatus?.()
     if (!auth?.authenticated || !auth?.accountName) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, '请先在设置中登录国际服账号')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号`)
     }
     if (this.cacheAccountName && this.cacheAccountName !== auth.accountName) {
       this.clearCache()
@@ -255,7 +252,7 @@ export class StashValuationClient {
       if (signal?.aborted || error?.name === 'AbortError') {
         throw signal?.reason || new DOMException('已取消扫描', 'AbortError')
       }
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接国际服官网：${error.message}`)
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, `无法连接${this.server.label}官网：${error.message}`)
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener?.('abort', onAbort)
@@ -263,23 +260,23 @@ export class StashValuationClient {
 
     const text = await response.text()
     if (response.status === 401 || LOGIN_HTML_PATTERN.test(text)) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, '国际服登录会话已失效，请重新登录')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.SESSION_EXPIRED, `${this.server.label}登录会话已失效，请重新登录`)
     }
     if (response.status === 429) {
       const retryAfter = retryAfterSeconds(response.headers)
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.RATE_LIMITED,
-        `国际服仓库接口触发限流，请在 ${retryAfter} 秒后重试`,
+        `${this.server.label}仓库接口触发限流，请在 ${retryAfter} 秒后重试`,
         { retryAfter }
       )
     }
     if (response.status === 403) {
-      throw new ChaosRecipeError('ACCESS_DENIED', '国际服官网拒绝访问仓库接口，请重新登录或检查会话状态', { status: 403 })
+      throw new ChaosRecipeError('ACCESS_DENIED', `${this.server.label}官网拒绝访问仓库接口，请重新登录或检查会话状态`, { status: 403 })
     }
     if (!response.ok) {
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.API_INCOMPATIBLE,
-        `国际服仓库接口返回 HTTP ${response.status}`,
+        `${this.server.label}仓库接口返回 HTTP ${response.status}`,
         { status: response.status }
       )
     }
@@ -287,7 +284,7 @@ export class StashValuationClient {
     try {
       json = JSON.parse(text)
     } catch {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, '国际服仓库接口未返回合法 JSON')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.API_INCOMPATIBLE, `${this.server.label}仓库接口未返回合法 JSON`)
     }
     return { json, headers: response.headers }
   }
@@ -296,7 +293,7 @@ export class StashValuationClient {
     const auth = this.assertReady()
     const league = String(leagueInput || '').trim()
     if (!league) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '请先选择国际服赛季')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.server.label}赛季`)
     }
     const query = new URLSearchParams({
       accountName: auth.accountName,
@@ -358,7 +355,7 @@ export class StashValuationClient {
     const auth = this.assertReady()
     const league = String(leagueInput || '').trim()
     if (!league) {
-      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '请先选择国际服赛季')
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, `请先选择${this.server.label}赛季`)
     }
     const tabs = await this.listTabs(league, { signal })
     const idSet = new Set((Array.isArray(selectedTabIds) ? selectedTabIds : []).map(String))

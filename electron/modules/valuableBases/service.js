@@ -38,6 +38,7 @@ export class ValuableBasesService extends EventEmitter {
     priceCheckService = null,
     getLeague = null,
     craftingService = null,
+    cnPriceDbProvider = null,
     shell = null,
     fetchImpl = fetch,
     now = () => Date.now()
@@ -48,6 +49,7 @@ export class ValuableBasesService extends EventEmitter {
     this.priceCheckService = priceCheckService
     this.getLeague = typeof getLeague === 'function' ? getLeague : null
     this.craftingService = craftingService
+    this.cnPriceDbProvider = cnPriceDbProvider
     this.shell = shell
     this.now = now
 
@@ -134,8 +136,38 @@ export class ValuableBasesService extends EventEmitter {
     let augmentationChaos = 0
     let source = 'fallback'
 
-    // 1. 国服优先读取 craftingService 通货均价（poecurrency.top）
-    if (this.server.id === 'cn' && this.craftingService?.prices) {
+    // 1. 国服优先读取共享国服价格库（CnPriceDbProvider），再回退 craftingService 缓存
+    if (this.server.id === 'cn' && this.cnPriceDbProvider) {
+      try {
+        const league = this.resolveLeague('', 'cn')
+        let catalog = this.cnPriceDbProvider.getCachedCatalogSync?.(league) || null
+        if (!catalog && typeof this.cnPriceDbProvider.loadCachedCatalog === 'function') {
+          catalog = await this.cnPriceDbProvider.loadCachedCatalog(league)
+        }
+        if (!catalog && typeof this.cnPriceDbProvider.fetchLeaguePrices === 'function') {
+          catalog = await this.cnPriceDbProvider.fetchLeaguePrices({ league, force: false })
+        }
+        const exact = catalog?.indexes?.exactByName || {}
+        const readExact = (...keys) => {
+          for (const k of keys) {
+            const val = Number(exact[k]?.chaosValue)
+            if (Number.isFinite(val) && val > 0) return val
+          }
+          return 0
+        }
+        const div = Number(catalog?.chaosPerDivine) > 0 ? Number(catalog.chaosPerDivine) : readExact('神圣石', 'divine orb')
+        const alt = readExact('改造石', 'orb of alteration')
+        const aug = readExact('增幅石', 'orb of augmentation')
+        if (div > 0) chaosPerDivine = div
+        if (alt > 0) alterationChaos = alt
+        if (aug > 0) augmentationChaos = aug
+        if (alt > 0 || div > 0) source = 'cn-price-db'
+      } catch {
+        // 忽略国服价格库读取失败，回退 craftingService / poe.ninja / 默认值
+      }
+    }
+
+    if (this.server.id === 'cn' && !(alterationChaos > 0 && chaosPerDivine > 0) && this.craftingService?.prices) {
       try {
         await this.craftingService.initializePrices()
         const snapshot = this.craftingService.prices.getSnapshot?.()
@@ -147,10 +179,10 @@ export class ValuableBasesService extends EventEmitter {
         const div = findChaos('currency:divine')
         const alt = findChaos('currency:alteration')
         const aug = findChaos('currency:augmentation')
-        if (div > 0) chaosPerDivine = div
-        if (alt > 0) alterationChaos = alt
-        if (aug > 0) augmentationChaos = aug
-        if (alt > 0 || div > 0) source = 'cn-currency'
+        if (!(chaosPerDivine > 0) && div > 0) chaosPerDivine = div
+        if (!(alterationChaos > 0) && alt > 0) alterationChaos = alt
+        if (!(augmentationChaos > 0) && aug > 0) augmentationChaos = aug
+        if ((alt > 0 || div > 0) && source === 'fallback') source = 'cn-currency'
       } catch {
         // 忽略通货读取失败，回退 poe.ninja / 默认值
       }
