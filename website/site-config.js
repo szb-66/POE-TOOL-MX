@@ -1,9 +1,9 @@
 window.POETOOL_SITE_CONFIG = {
-  version: "v2.6.1",
+  version: "v2.6.2",
   releaseDate: "2026-12",
   cnbReleasesUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases",
   cnbDownloadBaseUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download",
-  cnbDirectDownloadUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.1/PoE-CN-Helper-2.6.1-win-x64-setup.exe",
+  cnbDirectDownloadUrl: "https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.2/PoE-CN-Helper-2.6.2-win-x64-setup.exe",
   cnbLatestYmlUrl: "/latest.yml",
   githubReleasesUrl: "https://github.com/szb-66/POE-TOOL-MX/releases/latest",
   githubRepoUrl: "https://github.com/szb-66/POE-TOOL-MX",
