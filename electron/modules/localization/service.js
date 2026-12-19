@@ -138,7 +138,7 @@ export class LocalizationService extends EventEmitter {
     if (!bundle) {
       this.clearActive()
       if (scan.mode === 'traditional') Object.assign(this.state, { mode: 'traditional', mappingState: 'none', mappingWarning: '' })
-      else Object.assign(this.state, { mappingState: 'unavailable', mappingWarning: '已应用汉化与本地可验证词库不匹配，中文手动查价暂不可用；请重新切简体' })
+      else Object.assign(this.state, { mappingState: 'unavailable', mappingWarning: '已应用汉化与本地可验证词库不匹配，中文物品查价暂不可用；请重新切简体' })
       return
     }
     this.downloader.activate(bundle.envelope)

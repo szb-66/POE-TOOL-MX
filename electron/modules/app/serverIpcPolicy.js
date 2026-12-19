@@ -5,7 +5,7 @@ const STOP = /(?:^emergency-stop-all$|^stop-|-(?:stop|close|cancel)(?:-|$)|^clos
 const READ_ONLY_CHANNELS = new Set([
   'pob-export-list-characters', 'pob-export-build',
   'chaos-recipe-list-tabs', 'chaos-recipe-refresh', 'chaos-recipe-get-snapshot', 'chaos-recipe-automation-status',
-  'price-check-status', 'price-check-text', 'price-check-catalog-retry', 'price-check-settings-update',
+  'price-check-status', 'price-check-catalog-retry', 'price-check-settings-update',
   'price-check-rerun', 'price-check-load-more', 'price-check-load-distribution', 'price-check-resolve-identity',
   'price-check-resolve-stat-candidate', 'price-check-open-official', 'price-check-overlay-state', 'price-check-report-error',
   'crafting-get-status', 'crafting-list-categories', 'crafting-search-bases', 'crafting-search-modifiers',

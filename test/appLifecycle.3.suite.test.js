@@ -1094,7 +1094,7 @@ test('国际服直接 IPC 和浮窗不能绕过门禁，切换时国服也拒绝
   }
   assert.equal(serverChannelFailure(serverContext(), 'execute-python', true).code, 'SERVER_SWITCHING')
   assert.equal(serverChannelFailure(serverContext(), 'emergency-stop-all', true), null)
-  for (const channel of ['price-check-text', 'price-check-load-more', 'pob-export-build', 'chaos-recipe-refresh']) assert.equal(serverChannelFailure(serverContext('international'), channel), null)
+  for (const channel of ['price-check-capture', 'price-check-load-more', 'pob-export-build', 'chaos-recipe-refresh']) assert.equal(serverChannelFailure(serverContext('international'), channel), null)
   assert.equal(serverChannelFailure(serverContext('international'), 'chaos-recipe-runtime-update', false, [{ enabled: false }]), null)
   for (const enabled of [true, 'true', 1]) assert.equal(serverChannelFailure(serverContext('international'), 'chaos-recipe-runtime-update', false, [{ enabled }]), null)
   const handlers = new Map()

@@ -60,7 +60,8 @@ function fixture(data = entries) {
   const service = new PriceCheckService({ auth: { getStatus: () => ({ authenticated: true }) },
     client: { server: { id: 'international', label: '国际服' }, clearCache() {},
       search: async (league, query) => { searches.push(query); return { id: 'fixture', total: 0, result: [] } },
-      fetch: async () => ({ result: [] }) }, catalog, manualInputOnly: true, localizationProvider: () => data })
+      fetch: async () => ({ result: [] }) }, catalog, localizationProvider: () => data })
+  service.runtime.enabled = true
   return { service, searches }
 }
 

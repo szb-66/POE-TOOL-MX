@@ -841,7 +841,6 @@ const mockApi = {
     preview: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持仓库页识别' })
   },
   priceCheck: {
-    checkText: (request) => Promise.reject(new Error('请在桌面开发版中手动查价')),
     getStatus: () => Promise.resolve({ success: true, data: { auth: { authenticated: false }, catalog: null } }),
     updateRuntime: (runtime) => Promise.resolve({ success: true, data: { enabled: Boolean(runtime?.enabled) } }),
     updateSettings: (patch) => Promise.resolve({ success: true, data: { options: patch || {}, settingsRevision: 1, dcRate: null } }),
@@ -1313,7 +1312,6 @@ export const electronApi = isElectron ? {
     preview: (config) => window.electronAPI.previewStashTabs?.(craftingIpcPayload(config))
   },
   priceCheck: {
-    checkText: (request) => window.electronAPI.checkItemText?.(craftingIpcPayload(request)),
     getStatus: () => window.electronAPI.getPriceCheckStatus?.(),
     updateRuntime: (runtime) => window.electronAPI.updatePriceCheckRuntime?.(craftingIpcPayload(runtime)),
     updateSettings: (patch) => window.electronAPI.updatePriceCheckSettings?.(craftingIpcPayload(patch)),

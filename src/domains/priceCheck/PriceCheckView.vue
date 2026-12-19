@@ -17,18 +17,12 @@
           placeholder="未设置"
           @change="savePriceCheckShortcut"
         />
-        <el-tooltip content="配置游戏内快捷键打开查价浮层；快捷键未设置时不会触发物品捕获。" placement="top">
+        <el-tooltip content="在游戏前台悬停物品并按查价快捷键。快捷键未设置时不会触发物品捕获。" placement="top">
           <el-icon class="page-heading__help" tabindex="0" aria-label="查看查价说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </div>
       <el-button size="small" plain @click="errorLogVisible = true">错误记录（{{ store.errorCount }}）</el-button>
     </template>
-
-    <el-collapse v-if="currentServer.id === 'international'" class="manual-query-panel">
-      <el-collapse-item title="手动粘贴物品查价" name="manual">
-        <ManualPriceCheckPanel />
-      </el-collapse-item>
-    </el-collapse>
 
     <el-row class="price-check-content app-grid" :gutter="16">
       <el-col :span="24"><el-card>
@@ -107,7 +101,7 @@
           <el-switch
             :model-value="store.settings.queryImmediately"
             :active-text="`${priceCheckShortcutText} 后立即查询`"
-            inactive-text="确认后手动查询"
+            inactive-text="在浮窗确认后搜索"
             @change="value => changeSetting('queryImmediately', value)"
           />
           <span class="inline-hint">关闭时，已设置的查价快捷键仍会读取物品并打开浮窗，点击“搜索”后才访问官方接口</span>
@@ -202,7 +196,7 @@
       <template #header><strong>使用说明与诊断</strong></template>
       <ol class="instructions">
         <li>登录{{ currentServer.label }}账号、选择全局赛季，在顶部录入查价快捷键。</li>
-        <li v-if="appSettings.globalShortcuts.priceCheck">开启查价器后，将鼠标悬停在游戏物品上，按 {{ priceCheckShortcutText }} 即可查价。</li>
+        <li v-if="appSettings.globalShortcuts.priceCheck">开启查价器后，切回游戏并将鼠标悬停在物品上，按 {{ priceCheckShortcutText }} 即可查价。</li>
         <li v-else>点击上方快捷键输入框录制顺手的查价快捷键（如 Ctrl+D），开启查价器后悬停物品按键即可使用。</li>
         <li>助手发送 Ctrl+C 读取物品详细文本；“立即查价”关闭时，请在浮窗确认条件后点击“搜索”。</li>
       </ol>
@@ -221,7 +215,6 @@
 
 <script setup>
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
-import ManualPriceCheckPanel from './ManualPriceCheckPanel.vue'
 import PriceCheckErrorLogDialog from './PriceCheckErrorLogDialog.vue'
 import PriceCheckHabitsCard from './PriceCheckHabitsCard.vue'
 import AnalysisRulesStatusCard from '@/components/common/AnalysisRulesStatusCard.vue'
@@ -444,18 +437,6 @@ onMounted(() => {
 .price-check-content > .el-col > .el-card { width: 100%; }
 .price-check-toolbar-left { display: flex; align-items: center; gap: 8px; }
 .page-heading__help { color: var(--el-text-color-secondary); cursor: help; }
-.manual-query-panel {
-  margin-bottom: 16px;
-  padding: 0 16px;
-  border: 1px solid var(--border-base);
-  border-radius: 10px;
-  background: var(--surface-1);
-  --el-collapse-header-bg-color: transparent;
-  --el-collapse-content-bg-color: transparent;
-  --el-collapse-header-height: 42px;
-  :deep(.el-collapse-item__header) { color: var(--brand-color); font-weight: 600; border: 0; }
-  :deep(.el-collapse-item__wrap) { border: 0; }
-}
 .shortcut-label { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--border-base); color: var(--text-secondary); font-size: 13px; }
 .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; overflow-wrap: anywhere; }
 

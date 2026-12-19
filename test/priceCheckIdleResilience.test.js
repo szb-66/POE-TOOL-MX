@@ -686,7 +686,6 @@ test('P1-2：net.fetch 超时抛 AbortError 及 response.text() 读体超时均�
   // 2. PriceCheckService.check() 遇到该超时错误时，浮窗必须切为 error 状态而非卡在 loading
   const overlaySnapshots = []
   const service = new PriceCheckService({
-    allowManualQueries: true,
     auth: { getStatus: () => ({ authenticated: true, accountName: 'tester' }) },
     client,
     catalog: {
@@ -705,6 +704,7 @@ test('P1-2：net.fetch 超时抛 AbortError 及 response.text() 读体超时均�
       close: () => {}
     }
   })
+  service.runtime.enabled = true
   const sampleUnique = [
     '物品类别: 腰带',
     '稀 有 度: 传奇',

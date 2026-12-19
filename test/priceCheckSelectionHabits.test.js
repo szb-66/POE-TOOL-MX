@@ -366,7 +366,6 @@ test('PriceCheckService 会话去重：同件物品连点多次搜索只计 1 �
     catalog: cnCatalog,
     catalogStatus: { provider: 'bundled', gameVersion: '3.30.0', counts: { stats: cnCatalog.stats.length } },
     selectionHabits: habitsStore,
-    allowManualQueries: true
   })
   service.updateRuntime({ enabled: true, league: 'Standard', options: { initialSelection: 'auto' } })
 

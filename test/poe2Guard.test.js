@@ -164,7 +164,7 @@ const POE1_CN_RING = [
 ].join('\n')
 
 function createPriceCheckService(serverId = 'international', localizationStatus = { mode: null, mappingState: 'none', mappingWarning: '' }) {
-  return new PriceCheckService({
+  const service = new PriceCheckService({
     client: {
       server: {
         id: serverId,
@@ -177,8 +177,9 @@ function createPriceCheckService(serverId = 'international', localizationStatus 
     localizationProvider: () => [],
     localizationRevisionProvider: () => '',
     localizationStatusProvider: () => localizationStatus,
-    allowManualQueries: true
   })
+  service.runtime.enabled = true
+  return service
 }
 
 function runPython(source) {

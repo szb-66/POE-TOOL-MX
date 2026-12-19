@@ -111,7 +111,6 @@ test('国际服查价重新生成综合数值并写入官方查询', async () =>
   })
   const service = new PriceCheckService({
     catalog,
-    manualInputOnly: true,
     auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
     client: {
       server: { id: 'international', label: '国际服' },
@@ -211,7 +210,6 @@ function fixture(currentCatalog = catalog, entries = aliasEntries) {
   const service = new PriceCheckService({
     catalog: currentCatalog,
     localizationProvider: () => entries,
-    manualInputOnly: true,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: { server: { id: 'international' }, clearCache() {},
       async search(league, query) {
@@ -220,6 +218,7 @@ function fixture(currentCatalog = catalog, entries = aliasEntries) {
       }
     }
   })
+  service.runtime.enabled = true
   return { service, searches }
 }
 
@@ -546,7 +545,8 @@ function fixture() {
     client: { server: { id: 'international', label: '国际服' }, clearCache() {},
       search: async (league, query) => { searches.push(query); return { id: 'fixture', total: 0, result: [] } },
       fetch: async () => ({ result: [] }) },
-    catalog, manualInputOnly: true, localizationProvider: () => entries })
+    catalog, localizationProvider: () => entries })
+  service.runtime.enabled = true
   return { service, searches }
 }
 
@@ -619,8 +619,9 @@ function fixture() {
     client: { server: { id: 'international' }, clearCache() {},
       search: async (league, query) => { searches.push(query); return { id: 'gem-fixture', total: 0, result: [] } },
       fetch: async () => ({ result: [] }) },
-    catalog, manualInputOnly: true, localizationProvider: () => entries
+    catalog, localizationProvider: () => entries
   })
+  service.runtime.enabled = true
   return { service, searches }
 }
 

@@ -104,6 +104,8 @@ test('查价 IPC、preload 和渲染层 API 使用同一组具名通道', async 
   for (const method of ['getStatus', 'updateRuntime', 'updateSettings', 'capture', 'rerun', 'retryCatalog', 'loadMore', 'loadDistribution', 'resolveIdentity', 'resolveStatCandidate', 'getOverlayState', 'closeOverlay', 'openOfficial', 'onSettingsChanged', 'getErrorLog', 'deleteErrorLogEntry']) {
     assert.match(api, new RegExp(`${method}:`))
   }
+  assert.doesNotMatch(preload, /checkItemText|price-check-text/)
+  assert.doesNotMatch(api, /checkItemText|checkText:/)
   assert.doesNotMatch(ipc, /['"]price-check-(?:parse|run|list-leagues)['"]/)
 })
 
@@ -123,6 +125,7 @@ test('查价复制使用动态游戏窗口名称执行原子前台门禁', async
     source('src/assets/scripts/poe_runtime_common.py')
   ])
   assert.match(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
+  assert.doesNotMatch(main, /activateGame\(\{ source: 'price-check-capture'/)
   assert.match(capture, /price_copy_helper\.py/)
   assert.match(capture, /GAME_NOT_FOREGROUND/)
   assert.match(capture, /游戏以管理员权限运行，请批准管理员授权后再执行查价/)
@@ -597,7 +600,7 @@ test('查价配置页移除手动文本入口并只保留快捷键说明', async
   const view = await source('src/domains/priceCheck/PriceCheckView.vue')
   assert.match(view, /快捷键未设置时不会触发物品捕获/)
   assert.match(view, /store\.setEnabled\(enabled\)/)
-  assert.doesNotMatch(view, /type="textarea"|store\.(?:run|parse|checkClipboard)\(/)
+  assert.doesNotMatch(view, /ManualPriceCheckPanel|手动粘贴|type="textarea"|store\.(?:run|parse|checkClipboard)\(/)
 })
 })()
 
@@ -697,7 +700,6 @@ test('中文映射停用但游戏仍显示旧汉化时，使用已下载词库�
   const searches = []
   const service = new PriceCheckService({
     catalog,
-    manualInputOnly: true,
     auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
     client: {
       server: { id: 'international', label: '国际服' },
@@ -708,6 +710,7 @@ test('中文映射停用但游戏仍显示旧汉化时，使用已下载词库�
     localizationProvider: () => entries,
     localizationRevisionProvider: () => localizer.getPriceCheckRevision()
   })
+  service.runtime.enabled = true
 
   const result = await service.check({ league: 'Covens', text: glovesText, options: { initialSelection: 'all' } })
   assert.equal(result.model.identity.type, 'Sorcerer Gloves')
@@ -772,7 +775,6 @@ test('星团珠宝小天赋附魔存在多个国际服英文候选时，结合�
 
   const service = new PriceCheckService({
     catalog,
-    manualInputOnly: true,
     auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
     client: {
       server: { id: 'international', label: '国际服' },
@@ -1656,12 +1658,13 @@ const itemClass = entries.find(entry => entry.table === 'itemclasses')
 
 function fixture(dictionary = entries) {
   const searches = []
-  const service = new PriceCheckService({ catalog, localizationProvider: () => dictionary, manualInputOnly: true,
+  const service = new PriceCheckService({ catalog, localizationProvider: () => dictionary,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: { server: { id: 'international' }, clearCache() {},
       async search(league, query) { searches.push(query); return { id: 'tincture', total: 0, result: [] } },
       async fetch() { return { result: [] } } }
   })
+  service.runtime.enabled = true
   return { service, searches }
 }
 
@@ -1766,8 +1769,10 @@ const catalog = JSON.parse(await readFile(new URL('../electron/modules/priceChec
 const entries = JSON.parse(await readFile(new URL('./fixtures/price-check-map-full-entries.json', import.meta.url), 'utf8'))
 
 function parsingService() {
-  return new PriceCheckService({ catalog, manualInputOnly: true, localizationProvider: () => entries,
+  const service = new PriceCheckService({ catalog, localizationProvider: () => entries,
     auth: { getStatus: () => ({ authenticated: true }) }, client: { server: { id: 'international' } } })
+  service.runtime.enabled = true
+  return service
 }
 
 test('当前词缀类型仅有反向官方文案时正确转换负回复值', () => {
@@ -1817,7 +1822,6 @@ test('用户完整汉化地图保留15阶、腐化状态和全部七条词缀', 
   const searches = []
   const service = new PriceCheckService({
     catalog,
-    manualInputOnly: true,
     localizationProvider: () => entries,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: {
@@ -1830,6 +1834,7 @@ test('用户完整汉化地图保留15阶、腐化状态和全部七条词缀', 
       fetch: async () => ({ result: [] })
     }
   })
+  service.runtime.enabled = true
   const { model } = await service.check({ text: userRareMap, league: 'Covens', options: { initialSelection: 'all' } })
   assert.equal(searches.length, 1)
   const query = searches[0].query
@@ -1873,11 +1878,11 @@ test('国际服汉化地图含品质（丝线）、品质（命运卡）及更�
   ]
   const service = new PriceCheckService({
     catalog,
-    manualInputOnly: true,
     localizationProvider: () => altEntries,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: { server: { id: 'international', label: '国际服' } }
   })
+  service.runtime.enabled = true
   const threadsMap = userRareMap.replace(
     '怪物群大小: +20%',
     '怪物群大小: +20%\n更多丝线: +86% (augmented)\n品质（丝线）: +20% (augmented)'

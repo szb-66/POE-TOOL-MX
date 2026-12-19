@@ -145,7 +145,7 @@ const emit = defineEmits(['update:modelValue'])
 
 const SOURCE_LABELS = {
   capture: '自动查价（快捷键捕获）',
-  manual: '手动粘贴查价',
+  manual: '历史文本查询',
   rerun: '重新查询或选择候选'
 }
 

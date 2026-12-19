@@ -24,7 +24,6 @@ import { ChaosRecipeService } from '../modules/chaosRecipe/service.js'
 import { ChaosRecipeOverlayManager } from '../modules/chaosRecipe/overlay.js'
 import { ChaosRecipeAutomationManager } from '../modules/chaosRecipe/automation.js'
 import { ChaosRecipeControlOverlay } from '../modules/chaosRecipe/controlOverlay.js'
-import { CHAOS_ERROR_CODES } from '../modules/chaosRecipe/errors.js'
 import { InterfaceDetectionCoordinator } from '../modules/interfaceDetection/coordinator.js'
 import { AutomationLock } from '../modules/automation/lock.js'
 import { createApplicationTrayController } from '../modules/lifecycle/tray.js'
@@ -758,7 +757,6 @@ export async function createServices({
       const snapshot = await container.craftingService.prices.refresh()
       return snapshot.records.find((record) => record.resourceId === 'currency:divine') || null
     },
-    allowManualQueries: serverMode.mode === 'international',
     catalogRefresher: async () => {
       if (serverMode.mode === 'international') {
         const { generateServerTradeCatalog, writeServerTradeCatalog } = await import('../modules/priceCheck/catalogGenerator.js')
@@ -790,25 +788,6 @@ export async function createServices({
     },
     disposeClipboardCapture: () => disposeWindowsClipboardHelper(),
     captureClipboard: async () => {
-      const pythonPath = pythonDetector.detectPythonPath()
-      let foregroundReady = false
-      if (process.platform === 'win32' && pythonPath) {
-        try {
-          await assertWindowsGameForeground(pythonPath)
-          foregroundReady = true
-        } catch (error) {
-          if (error?.code !== CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND) throw error
-        }
-      }
-      if (!foregroundReady) {
-        const activation = await container.windowActivation.activateGame({ source: 'price-check-capture' })
-        if (!activation.success) {
-          throw Object.assign(
-            new Error(activation.message || container.windowActivation.gameFailureMessage(activation)),
-            activation.code ? { code: activation.code } : {}
-          )
-        }
-      }
       return capturePoeItemText({
         clipboard,
         pollMs: 10,

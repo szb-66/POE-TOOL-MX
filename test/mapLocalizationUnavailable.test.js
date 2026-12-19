@@ -202,7 +202,7 @@ function createInternationalPriceCheckService({
   statusProvider = null,
   overlay = null
 } = {}) {
-  return new PriceCheckService({
+  const service = new PriceCheckService({
     auth: { getStatus: () => ({ authenticated: true }) },
     client: {
       server: { id: 'international', label: '国际服' },
@@ -211,11 +211,12 @@ function createInternationalPriceCheckService({
     catalog: { items: [], stats: [], static: [], currencyLabels: {} },
     catalogStatus: { provider: 'official', gameVersion: 'live', degraded: false, stale: false },
     overlay,
-    allowManualQueries: true,
     localizationProvider: () => entries,
     localizationRevisionProvider: () => revision,
     localizationStatusProvider: statusProvider
   })
+  service.runtime.enabled = true
+  return service
 }
 
 test('国际服查价未启用助手内置汉化时解析第三方中文物品，抛出 LOCALIZATION_UNAVAILABLE 明确引导', async () => {

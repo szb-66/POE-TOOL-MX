@@ -238,7 +238,6 @@ test('国际服雷电射手凭证保留简繁混合技能组，用本服目录�
     mercenaryReferenceCatalog: reference,
     localizationProvider: mercenaryLocalizationRows,
     auth: { getStatus: () => ({ authenticated: true }), registerCacheClearer() {} },
-    allowManualQueries: true,
     client: {
       server: { id: 'international' },
       clearCache() {},
@@ -246,6 +245,7 @@ test('国际服雷电射手凭证保留简繁混合技能组，用本服目录�
       async fetch() { return { result: [] } }
     }
   })
+  service.runtime.enabled = true
   const parsed = parseItemInfo(INTERNATIONAL_THUNDERQUIVER_WARRANT)
   const model = service.parse(INTERNATIONAL_THUNDERQUIVER_WARRANT)
   assert.equal(model.identity.displayName, '佣兵凭证（雷电射手）')
@@ -491,7 +491,6 @@ const entries = JSON.parse(await readFile(new URL('./fixtures/price-check-catego
 const searches = []
 const service = new PriceCheckService({
   catalog,
-  manualInputOnly: true,
   localizationProvider: () => entries,
   auth: { getStatus: () => ({ authenticated: true }) },
   client: {
@@ -504,6 +503,7 @@ const service = new PriceCheckService({
     fetch: async () => ({ result: [] })
   }
 })
+service.runtime.enabled = true
 
 for (const fixture of [...priceCheckCategoryCorpus, ...priceCheckUsageCorpus]) {
   test(`国际服分类语料 ${fixture.id} 保持官方物品身份`, async () => {
@@ -580,7 +580,8 @@ function fixture() {
     search: async (league, query) => { searches.push({ league, query }); return { id: 'fixture', total: 0, result: [] } },
     fetch: async () => ({ result: [] }) }
   const service = new PriceCheckService({ auth: { getStatus: () => ({ authenticated: true }) },
-    client, catalog, manualInputOnly: true, localizationProvider: () => entries })
+    client, catalog, localizationProvider: () => entries })
+  service.runtime.enabled = true
   return { service, searches }
 }
 
@@ -899,7 +900,7 @@ test('一键复制文本包含修复所需的完整物品信息与说明', () =>
   assert.match(report, /错误数量：1/)
   assert.match(report, /查询官方交易接口 · 重复 2 次/)
   assert.match(report, /QUERY_TOO_COMPLEX/)
-  assert.match(report, /手动粘贴查价/)
+  assert.match(report, /历史文本查询/)
   assert.match(report, /物品完整文本[\s\S]*物品类别: 胸甲/)
   assert.match(report, /查价模型[\s\S]*珊瑚戒指/)
   assert.match(report, /官方查询[\s\S]*龙鳞胸甲/)
@@ -982,12 +983,13 @@ const bases = { 'Life Flasks': 'Divine Life Flask', 'Mana Flasks': 'Divine Mana 
 
 function fixture(dictionary = entries, tradeCatalog = catalog) {
   const searches = []
-  const service = new PriceCheckService({ catalog: tradeCatalog, localizationProvider: () => dictionary, manualInputOnly: true,
+  const service = new PriceCheckService({ catalog: tradeCatalog, localizationProvider: () => dictionary,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: { server: { id: 'international' }, clearCache() {},
       async search(league, query) { searches.push(query); return { id: 'flask', total: 0, result: [] } },
       async fetch() { return { result: [] } } }
   })
+  service.runtime.enabled = true
   return { service, searches }
 }
 
@@ -1862,11 +1864,12 @@ test('国际服完整圣骑士链甲保留四条词缀，简繁回忆束丝进�
   for (const label of ['回忆束丝', '## 記憶絲縷', 'Memory Strands']) {
     const searches = []
     const service = new PriceCheckService({
-      catalog, manualInputOnly: true, localizationProvider: () => memoryEntries,
+      catalog, localizationProvider: () => memoryEntries,
       auth: { getStatus: () => ({ authenticated: true }) },
       client: { server: { id: 'international' }, clearCache() {},
         async search(_league, query) { searches.push(query); return { id: 'memory-strands', total: 0, result: [] } } }
     })
+    service.runtime.enabled = true
     const text = paladinHauberk.replace('回忆束丝: 23', label + ': 23')
     const { model } = await service.check({ text, league: 'Covens', options: { initialSelection: 'all' } })
     assert.equal(model.identity.type, "Paladin's Hauberk")

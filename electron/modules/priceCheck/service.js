@@ -291,8 +291,6 @@ export class PriceCheckService {
     disposeClipboardCapture = null,
     dcRateProvider = null,
     catalogRefresher = null,
-    manualInputOnly = false,
-    allowManualQueries = manualInputOnly,
     localizationProvider = () => [],
     localizationRevisionProvider = () => '',
     localizationStatusProvider = null,
@@ -320,8 +318,6 @@ export class PriceCheckService {
     this.disposeClipboardCapture = disposeClipboardCapture
     this.dcRateProvider = dcRateProvider
     this.catalogRefresher = catalogRefresher
-    this.allowManualQueries = allowManualQueries
-    this.manualInputOnly = manualInputOnly
     this.localizationProvider = localizationProvider
     this.localizationRevisionProvider = localizationRevisionProvider
     this.localizationStatusProvider = localizationStatusProvider
@@ -343,6 +339,7 @@ export class PriceCheckService {
     this.captureSessionSequence = 0
     this.activeCaptureSessionId = null
     this.hotkeyCaptureSequence = 0
+    this.pendingHotkeyAt = null
     this.pendingHotkeyCapture = null
     this.activeHotkeyCapture = null
     this.lastHotkeyCaptureAt = 0
@@ -482,6 +479,7 @@ export class PriceCheckService {
   }
 
   resetHotkeyCaptureState() {
+    this.pendingHotkeyAt = null
     this.pendingHotkeyCapture = null
     this.activeHotkeyCapture = null
     this.lastHotkeyCaptureAt = 0
@@ -502,7 +500,7 @@ export class PriceCheckService {
   }
 
   assertEnabled() {
-    if (!this.runtime.enabled && !this.allowManualQueries) {
+    if (!this.runtime.enabled) {
       throw new ChaosRecipeError('PRICE_CHECK_DISABLED', '查价器尚未启用')
     }
   }
@@ -710,7 +708,9 @@ export class PriceCheckService {
   }
 
   beginHotkeyCapture() {
-    if (this.manualInputOnly || !this.runtime.enabled || !this.captureClipboard) return false
+    // 启动恢复期间可能还未同步开关，允许本次快捷键在同步完成后再捕获。
+    this.pendingHotkeyAt = this.now()
+    if (!this.runtime.enabled || !this.captureClipboard) return false
     if (!String(this.runtime.league || '').trim() || !this.auth.getStatus().authenticated) return false
     const now = this.now()
     const hasInFlight = Boolean(
@@ -790,8 +790,17 @@ export class PriceCheckService {
     return this.getStatus()
   }
 
+  async captureFromHotkey(request) {
+    const triggeredAt = this.pendingHotkeyAt
+    this.pendingHotkeyAt = null
+    const age = this.now() - triggeredAt
+    if (triggeredAt === null || age < 0 || age > HOTKEY_CAPTURE_TTL_MS) {
+      throw new DOMException('请在游戏内按查价快捷键', 'AbortError')
+    }
+    return this.captureAndCheck(request)
+  }
+
   async captureAndCheck(request) {
-    if (this.manualInputOnly) throw new ChaosRecipeError('SERVER_FEATURE_UNAVAILABLE', '当前查价服务仅支持手动输入')
     if (!this.runtime.enabled) throw new ChaosRecipeError('PRICE_CHECK_DISABLED', '查价器尚未启用')
     const preCapture = this.consumePendingHotkeyCapture()
     if (!preCapture && this.suppressedHotkeyCaptures > 0) {

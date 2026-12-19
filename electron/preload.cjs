@@ -35,7 +35,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('localization:state-changed', listener)
     }
   },
-  checkItemText: request => ipcRenderer.invoke('price-check-text', request),
   serverContext: ipcRenderer.sendSync?.('server-mode:context'),
   switchServerMode: id => ipcRenderer.invoke('server-mode:switch', id),
   getPobLauncherState: () => ipcRenderer.invoke('pob-launcher:state'),

@@ -23,7 +23,6 @@ function createIntlFixture(dictionary, activeCatalog = catalog, queryId = 'test'
   const service = new PriceCheckService({
     catalog: activeCatalog,
     localizationProvider: () => dictionary,
-    manualInputOnly: true,
     auth: { getStatus: () => ({ authenticated: true }) },
     client: {
       server: { id: 'international', label: '国际服' },
@@ -35,6 +34,7 @@ function createIntlFixture(dictionary, activeCatalog = catalog, queryId = 'test'
       async fetch() { return { result: [] } }
     }
   })
+  service.runtime.enabled = true
   return { service, requests }
 }
 

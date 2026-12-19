@@ -106,7 +106,6 @@ function createTestPriceCheckService({ analysisRules, catalog = createBaseCnCata
     catalog,
     catalogStatus: { provider: 'poe-cn', gameVersion: '3.30.0', degraded: false, stale: false },
     catalogRefresher,
-    allowManualQueries: true,
     overlay: {
       create: (state) => { overlayState = state; overlayEvents.push(state) },
       update: (state) => { overlayState = { ...(overlayState || {}), ...state }; overlayEvents.push(overlayState) },
@@ -114,6 +113,7 @@ function createTestPriceCheckService({ analysisRules, catalog = createBaseCnCata
       close: () => {}
     }
   })
+  service.runtime.enabled = true
   return { service, overlayEvents }
 }
 
