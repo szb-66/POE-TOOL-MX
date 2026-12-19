@@ -184,7 +184,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
   }),
   getters: {
     selectedIds: state => new Set(state.selectedItems.map(item => item.id)),
-    selectedPatches: state => state.selectedItems.map(item => item.patch),
+    selectedPatches: state => state.selectedItems.flatMap(item =>
+      Array.isArray(item.patches) && item.patches.length
+        ? item.patches
+        : (item.patch ? [item.patch] : [])
+    ),
     isMinionDraftDirty: state => {
       const saved = state.report?.minionConfig || createEmptyMinionDraft()
       const draft = state.minionDraft || createEmptyMinionDraft()
@@ -636,6 +640,24 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       return false
     },
 
+    async openReferenceTrade(card, league = '') {
+      const spec = card?.tradeSearch
+      if (!spec || (!spec.queryPayload && !spec.directUrl)) return false
+      if (electronApi.pobAdvisor.openReferenceTrade) {
+        const res = await electronApi.pobAdvisor.openReferenceTrade({
+          queryPayload: spec.queryPayload || null,
+          directUrl: spec.directUrl || '',
+          league: league || this.report?.league || ''
+        })
+        if (res?.success) return true
+      }
+      if (spec.directUrl) {
+        await electronApi.pobAdvisor.openTradeUrl(spec.directUrl)
+        return true
+      }
+      return false
+    },
+
     async cancelTradeScan() {
       await electronApi.pobAdvisor.cancelTradeScan()
       this.tradeScanningSlot = ''
@@ -645,20 +667,34 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     },
 
     toggleSelectCard(card) {
-      if (!card?.id || !card?.patch) return
+      const cardPatches = Array.isArray(card?.bundlePatches) && card.bundlePatches.length
+        ? card.bundlePatches
+        : (Array.isArray(card?.bundleSwap?.patches) && card.bundleSwap.patches.length
+            ? card.bundleSwap.patches
+            : (card?.patch ? [card.patch] : []))
+      if (!card?.id || !cardPatches.length) return
       const existsIdx = this.selectedItems.findIndex(item => item.id === card.id)
       if (existsIdx >= 0) {
         this.selectedItems.splice(existsIdx, 1)
       } else {
-        // Prevent conflicting patches on the same slot, mastery, anoint, gem/support group, or overlapping passive nodes
-        this.selectedItems = this.selectedItems.filter(item => !this.patchesConflict(item.patch, card.patch))
+        // Prevent conflicting patches across single or bundled selections
+        this.selectedItems = this.selectedItems.filter(item => {
+          const existingPatches = Array.isArray(item.patches) && item.patches.length
+            ? item.patches
+            : (item.patch ? [item.patch] : [])
+          return !existingPatches.some(ep => cardPatches.some(cp => this.patchesConflict(ep, cp)))
+        })
+        const displayTitle = card.bundleSwap?.passed
+          ? `${card.title}（${card.bundleSwap.label}）`
+          : card.title
         this.selectedItems.push({
           id: card.id,
-          title: card.title,
+          title: displayTitle,
           category: card.category,
           subType: card.subType || '',
-          priceText: card.priceText || '',
-          patch: markRaw(card.patch)
+          priceText: card.costDisplayText || card.priceText || '',
+          patch: markRaw(cardPatches[0]),
+          patches: markRaw(cardPatches)
         })
       }
       this.bundleResult = null
@@ -758,7 +794,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.bundleError = ''
       try {
         const res = await electronApi.pobAdvisor.simulateBundle({
-          patches: this.selectedItems.map(i => i.patch),
+          patches: this.selectedPatches,
           includeCode: true
         })
         if (!res?.success) {

@@ -1014,10 +1014,25 @@ export function resolveUpgradeDisplayMeta(card) {
     }
   }
   if (cat === 'reference') {
+    const estCost = card.costDisplayText || card.costEstimate?.displayText || ''
+    if (card.craftRescued) {
+      return {
+        group: 'equipment',
+        categoryLabel: '装备 · 抄作业（工艺微调）',
+        costLabel: estCost ? `工艺微调 ${estCost}` : '工艺微调后可抄'
+      }
+    }
+    if (card.bundleSwap?.passed) {
+      return {
+        group: 'equipment',
+        categoryLabel: '装备 · 抄作业（捆绑联动）',
+        costLabel: card.bundleSwap.label || '捆绑换装'
+      }
+    }
     return {
       group: 'equipment',
       categoryLabel: '装备 · 参考 PoB 抄作业',
-      costLabel: '参考对比'
+      costLabel: estCost || '参考对比'
     }
   }
   return {

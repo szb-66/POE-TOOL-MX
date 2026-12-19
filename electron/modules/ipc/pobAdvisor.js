@@ -19,6 +19,15 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
       await shell.openExternal(text)
       return { opened: true, url: text, isShortLink: Boolean(resolved?.isShortLink) }
     },
+    'open-reference-trade': async input => {
+      const resolved = await service.resolveReferenceTradeUrl(input || {})
+      const text = String(resolved?.url || '').trim()
+      if (!/^https:\/\/(?:poe\.game\.qq\.com|www\.pathofexile\.com)\/trade\//i.test(text)) {
+        throw new Error('仅允许打开官方市集链接')
+      }
+      await shell.openExternal(text)
+      return { opened: true, url: text, isShortLink: Boolean(resolved?.isShortLink) }
+    },
     'cancel-trade': () => { service.cancelTradeScan(); return { cancelled: true } },
     'travel-to-hideout': input => service.travelToHideout(input),
     'simulate-bundle': input => service.simulateBundle(input),

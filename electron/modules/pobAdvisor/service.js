@@ -919,6 +919,9 @@ export class PobAdvisorService extends EventEmitter {
           minionConfig: luaMinionConfig,
           preferences,
           resistanceProfile: diagnostics.resistanceProfile,
+          server: this.server,
+          league,
+          costEstimator: this.costEstimator,
           signal,
           onProgress: info => this.emitProgress(info)
         })
@@ -1417,6 +1420,14 @@ export class PobAdvisorService extends EventEmitter {
       statIds,
       league: league || this.session?.league || '',
       preferences: mergedPrefs
+    })
+  }
+
+  async resolveReferenceTradeUrl({ queryPayload = null, directUrl = '', league = '' } = {}) {
+    return await this.tradeAdvisor.resolveReferenceTradeSearchUrl({
+      queryPayload,
+      directUrl,
+      league: league || this.session?.league || ''
     })
   }
 

@@ -377,6 +377,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   scanPobAdvisorTradeTop: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-top', input),
   scanPobAdvisorWatchersEye: (input) => ipcRenderer.invoke('pob-advisor:scan-watchers-eye', input),
   openPobAdvisorWatchersEyeTrade: (input) => ipcRenderer.invoke('pob-advisor:open-watchers-eye-trade', input),
+  openPobAdvisorReferenceTrade: (input) => ipcRenderer.invoke('pob-advisor:open-reference-trade', input),
   cancelPobAdvisorTradeScan: () => ipcRenderer.invoke('pob-advisor:cancel-trade'),
   simulatePobAdvisorBundle: (input) => ipcRenderer.invoke('pob-advisor:simulate-bundle', input),
   getPobAdvisorAiConfig: () => ipcRenderer.invoke('pob-advisor:ai-config-get'),

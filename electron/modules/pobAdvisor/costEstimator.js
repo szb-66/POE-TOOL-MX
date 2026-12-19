@@ -240,7 +240,7 @@ export class CostEstimator {
     getLeague = null,
     now = () => Date.now()
   } = {}) {
-    this.server = server && typeof server === 'object' ? server : getServer(server)
+    this.server = server && typeof server === 'object' ? server : (server ? getServer(server) : getServer())
     this.priceCheckService = priceCheckService
     this.craftingService = craftingService
     this.poeNinjaPriceProvider = poeNinjaPriceProvider || stashValuationService?.priceProvider || null

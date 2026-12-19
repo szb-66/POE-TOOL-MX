@@ -1785,52 +1785,190 @@
             </div>
           </div>
 
-          <!-- 参考 PoB 抄作业对比（仅导入参考构筑时展示） -->
-          <div v-if="referenceDiff" class="sub-block">
-            <div class="sub-block-head">
-              <span class="sub-block-title">参考 PoB 抄作业差距（{{ referenceDiff.items.length }}）</span>
-              <span class="section-sub">
-                目标：Lv.{{ referenceDiff.referenceSummary.level }} {{ referenceDiff.referenceSummary.ascendClassNameZh || referenceDiff.referenceSummary.classNameZh }} ·
-                整体差距 DPS {{ fmtPct(referenceDiff.dpsGapPct) }} · EHP {{ fmtPct(referenceDiff.ehpGapPct) }}
-              </span>
+          <!-- 参考 PoB 三步走抄作业执行路线（仅导入参考构筑时展示） -->
+          <div v-if="referenceDiff" class="sub-block ref-roadmap-section">
+            <div class="sub-block-head ref-roadmap-head">
+              <div class="ref-head-left">
+                <span class="sub-block-title">参考 PoB 分步抄作业路线（{{ referenceDiff.items.length }}）</span>
+                <span class="section-sub">
+                  目标：Lv.{{ referenceDiff.referenceSummary.level }} {{ referenceDiff.referenceSummary.ascendClassNameZh || referenceDiff.referenceSummary.classNameZh }} ·
+                  整体差距 DPS {{ fmtPct(referenceDiff.dpsGapPct) }} · EHP {{ fmtPct(referenceDiff.ehpGapPct) }}
+                </span>
+              </div>
+              <div v-if="referenceRoadmapCounts" class="ref-head-chips">
+                <span class="summary-chip ok">立即可抄 {{ referenceRoadmapCounts.quickWins }}</span>
+                <span class="summary-chip info">
+                  主力单件 {{ referenceRoadmapCounts.soloUpgrades }}
+                  <template v-if="referenceRoadmapCounts.craftRescued > 0">（含 {{ referenceRoadmapCounts.craftRescued }} 工艺自救）</template>
+                </span>
+                <span class="summary-chip warn">
+                  联动/体系 {{ referenceRoadmapCounts.bundleAndSystem }}
+                  <template v-if="referenceRoadmapCounts.bundleResolved > 0">（{{ referenceRoadmapCounts.bundleResolved }} 组已配平）</template>
+                </span>
+              </div>
             </div>
+
             <div v-if="!referenceDiff.items.length" class="empty-mini">
               当前装备、药剂、珠宝、涂油、主技能宝石与天赋和参考 PoB 基本一致。
             </div>
-            <div v-else class="card-list">
+
+            <div v-else class="ref-roadmap-steps">
               <div
-                v-for="card in referenceDiff.items"
-                :key="card.id"
-                class="compact-card"
-                :class="{ selected: store.selectedIds.has(card.id), intercepted: !card.passed }"
+                v-for="step in referenceRoadmapSteps"
+                :key="step.stepKey"
+                class="ref-step-block"
               >
-                <div class="compact-card-left">
-                  <el-checkbox
-                    v-if="card.patch"
-                    :model-value="store.selectedIds.has(card.id)"
-                    @change="() => store.toggleSelectCard(card)"
-                  />
-                  <span class="summary-chip info">{{ referenceSubTypeLabel(card) }}</span>
-                  <div class="compact-card-body">
-                    <div class="compact-card-title">{{ card.title }}</div>
-                    <div v-if="card.subtitle" class="compact-card-sub">{{ card.subtitle }}</div>
-                    <div v-if="card.violations?.length" class="violation-line">
-                      单件替换缺口：{{ card.violations.map(v => v.message).join('；') }}
-                    </div>
-                    <div v-if="card.repairabilityTips?.length" class="repair-line">
-                      可修复提示：{{ card.repairabilityTips.join('；') }}
-                    </div>
+                <div class="ref-step-head">
+                  <div class="ref-step-title-row">
+                    <span class="ref-step-num">{{ step.stepNumber }}</span>
+                    <span class="ref-step-title">{{ step.title }}</span>
+                    <span class="ref-step-count">{{ step.items.length }} 项</span>
+                    <el-tooltip :content="step.subtitle" placement="top" :show-after="200">
+                      <span class="ref-step-help cursor-help">说明</span>
+                    </el-tooltip>
                   </div>
+                  <span v-if="step.stepKey === 'solo_upgrades'" class="ref-step-sort-hint">
+                    当前按「{{ store.sortMode === 'value_per_divine' ? '每 D 性价比' : '极限提升' }}」排序
+                  </span>
                 </div>
-                <div class="compact-card-right">
-                  <div class="delta-group">
-                    <template v-if="isInfoOnlyCard(card)">
-                      <span class="delta-pill neu">差异参考</span>
-                    </template>
-                    <template v-else>
-                      <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
-                      <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
-                    </template>
+
+                <div v-if="!step.items.length" class="ref-step-empty">
+                  {{ referenceStepEmptyText(step.stepKey) }}
+                </div>
+
+                <div v-else class="card-list">
+                  <div
+                    v-for="card in step.items"
+                    :key="card.id"
+                    class="compact-card ref-roadmap-card"
+                    :class="{
+                      selected: store.selectedIds.has(card.id),
+                      intercepted: !card.passed && !card.bundleSwap?.passed,
+                      'is-bundle-resolved': Boolean(card.bundleSwap?.passed)
+                    }"
+                  >
+                    <div class="compact-card-left">
+                      <el-checkbox
+                        v-if="card.patch || card.bundleSwap?.passed"
+                        :model-value="store.selectedIds.has(card.id)"
+                        @change="() => store.toggleSelectCard(card)"
+                      />
+                      <span class="summary-chip info">{{ referenceSubTypeLabel(card) }}</span>
+                      <div class="compact-card-body">
+                        <div class="compact-card-title">
+                          <span>{{ card.title }}</span>
+                          <el-tag
+                            v-if="card.craftRescued"
+                            size="small"
+                            type="success"
+                            effect="light"
+                            disable-transitions
+                          >
+                            工艺微调后可抄
+                          </el-tag>
+                          <el-tag
+                            v-if="card.bundleSwap?.passed"
+                            size="small"
+                            type="primary"
+                            effect="light"
+                            disable-transitions
+                          >
+                            {{ card.bundleSwap.label }}
+                          </el-tag>
+                          <span v-if="cardCostLabel(card)" class="price-inline">{{ cardCostLabel(card) }}</span>
+                          <span
+                            v-if="formatValuePerDivine(card)"
+                            class="roi-badge"
+                            :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                          >
+                            {{ formatValuePerDivine(card) }}
+                          </span>
+                        </div>
+                        <div v-if="card.subtitle" class="compact-card-sub">{{ card.subtitle }}</div>
+
+                        <!-- 工艺自救微调步骤明细 -->
+                        <div v-if="card.craftRescued && card.craftingSteps?.length" class="ref-rescue-row">
+                          <span class="ref-rescue-text">微调步骤：{{ card.rescueSummary || card.craftingSteps.map(s => s.label).join(' + ') }}</span>
+                          <el-tooltip
+                            v-if="card.originalViolations?.length"
+                            :content="`原单换拦截：${card.originalViolations.map(v => v.message).join('；')}（微调后已全部通过硬约束）`"
+                            placement="top"
+                            :show-after="200"
+                          >
+                            <span class="ref-rescue-note cursor-help">原缺口已修复</span>
+                          </el-tooltip>
+                        </div>
+
+                        <!-- 捆绑配平说明 -->
+                        <div v-if="card.bundleSwap?.passed" class="ref-bundle-row">
+                          <span class="ref-bundle-note">
+                            单换受限，与 {{ card.bundleSwap.partnerLabels.join(' + ') }} 同步更换后通过全部抗性/属性硬约束（勾选即可一键联算）
+                          </span>
+                          <el-tooltip
+                            v-if="card.violations?.length"
+                            :content="`单件直接替换缺口：${card.violations.map(v => v.message).join('；')}`"
+                            placement="top"
+                            :show-after="200"
+                          >
+                            <span class="ref-step-help cursor-help">单换缺口</span>
+                          </el-tooltip>
+                        </div>
+
+                        <!-- 未配平剩余缺口明示 -->
+                        <div v-if="!card.passed && !card.bundleSwap?.passed" class="violation-line">
+                          {{ card.remainingDeficitSummary || (card.violations?.length ? `单件替换缺口：${card.violations.map(v => v.message).join('；')}` : '') }}
+                        </div>
+
+                        <div
+                          v-if="!card.passed && !card.bundleSwap?.passed && !card.isUnique && card.repairabilityTips?.length"
+                          class="repair-line"
+                        >
+                          可修复提示：{{ card.repairabilityTips.join('；') }}
+                        </div>
+
+                        <div v-if="card.warnings?.length && !card.bundleSwap?.passed" class="warn-line">
+                          {{ card.warnings.join('；') }}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="compact-card-right ref-card-right">
+                      <div class="delta-group">
+                        <template v-if="card.bundleSwap?.passed">
+                          <span class="delta-pill" :class="deltaClass(card.bundleSwap.delta?.dpsPct)">
+                            联合 DPS {{ fmtPct(card.bundleSwap.delta?.dpsPct) }}
+                          </span>
+                          <span class="delta-pill" :class="deltaClass(card.bundleSwap.delta?.ehpPct)">
+                            联合 EHP {{ fmtPct(card.bundleSwap.delta?.ehpPct) }}
+                          </span>
+                        </template>
+                        <template v-else-if="isInfoOnlyCard(card)">
+                          <span class="delta-pill neu">差异参考</span>
+                        </template>
+                        <template v-else>
+                          <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
+                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                        </template>
+                      </div>
+
+                      <el-tooltip
+                        v-if="card.tradeSearch?.queryable"
+                        :content="referenceTradeTooltip(card)"
+                        placement="top"
+                        :show-after="220"
+                      >
+                        <el-button
+                          size="small"
+                          plain
+                          :type="card.tradeSearch.kind === 'unique' ? 'primary' : 'default'"
+                          :loading="openingRefTradeId === card.id"
+                          @click="handleOpenReferenceTrade(card)"
+                        >
+                          <el-icon><Search /></el-icon>
+                          <span>{{ card.tradeSearch.buttonLabel }}</span>
+                        </el-button>
+                      </el-tooltip>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1893,6 +2031,7 @@ const expandedGroups = reactive({})
 const locatorVisible = ref(false)
 const locatorCard = ref(null)
 const travellingCardId = ref('')
+const openingRefTradeId = ref('')
 const watchersEyeTab = ref('double')
 
 const report = computed(() => store.report)
@@ -2021,6 +2160,85 @@ const referenceDiff = computed(() => {
   return {
     ...ref,
     items: filterAwakenedGemCards(ref.items || [])
+  }
+})
+
+const referenceRoadmapSteps = computed(() => {
+  const ref = referenceDiff.value
+  if (!ref) return []
+  const rawSteps = Array.isArray(ref.roadmap?.steps) && ref.roadmap.steps.length
+    ? ref.roadmap.steps
+    : (() => {
+        const quickWins = []
+        const soloUpgrades = []
+        const bundleAndSystem = []
+        for (const card of ref.items || []) {
+          if (card.roadmapStep === 'quick_wins') {
+            quickWins.push(card)
+          } else if (card.roadmapStep === 'solo_upgrades') {
+            soloUpgrades.push(card)
+          } else if (card.roadmapStep === 'bundle_and_system') {
+            bundleAndSystem.push(card)
+          } else if (!card.patch || card.subType === 'passiveDiff' || card.isCluster || !card.passed) {
+            bundleAndSystem.push(card)
+          } else if (card.subType === 'supportSet' || card.subType === 'gem' || (card.subType === 'flask' && !card.isUnique) || card.subType === 'anoint') {
+            quickWins.push(card)
+          } else {
+            soloUpgrades.push(card)
+          }
+        }
+        return [
+          {
+            stepKey: 'quick_wins',
+            stepNumber: 1,
+            title: '第一步：零 / 低成本立即可抄',
+            subtitle: '主技能辅助连法、宝石等级/品质、低成本圣油涂油与常规功能药剂调整',
+            items: quickWins
+          },
+          {
+            stepKey: 'solo_upgrades',
+            stepNumber: 2,
+            title: '第二步：主力单件独立推进',
+            subtitle: '每件均可单独更换不崩抗性/属性（含已通过庄园/工艺台微调自救的参考稀有装）',
+            items: soloUpgrades
+          },
+          {
+            stepKey: 'bundle_and_system',
+            stepNumber: 3,
+            title: '第三步：需捆绑联动 / 体系切换',
+            subtitle: '已探测配平的捆绑换装组合、仍需补齐缺口的核心大件，以及星团珠宝/基石天赋差异',
+            items: bundleAndSystem
+          }
+        ]
+      })()
+
+  return rawSteps.map(step => {
+    const cleanItems = filterAwakenedGemCards(step.items || [])
+    const sorted = step.stepKey === 'solo_upgrades'
+      ? [...cleanItems].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
+      : (step.stepKey === 'quick_wins'
+          ? [...cleanItems].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
+          : cleanItems)
+    return {
+      ...step,
+      items: sorted
+    }
+  })
+})
+
+const referenceRoadmapCounts = computed(() => {
+  if (!referenceDiff.value) return null
+  if (referenceDiff.value.roadmap?.counts) return referenceDiff.value.roadmap.counts
+  const steps = referenceRoadmapSteps.value
+  const q = steps.find(s => s.stepKey === 'quick_wins')?.items || []
+  const s = steps.find(s => s.stepKey === 'solo_upgrades')?.items || []
+  const b = steps.find(s => s.stepKey === 'bundle_and_system')?.items || []
+  return {
+    quickWins: q.length,
+    soloUpgrades: s.length,
+    bundleAndSystem: b.length,
+    craftRescued: s.filter(c => c.craftRescued).length,
+    bundleResolved: b.filter(c => c.bundleSwap?.passed).length
   }
 })
 const tradeResults = computed(() => report.value?.tradeResultsBySlot || {})
@@ -2410,6 +2628,39 @@ async function travelToHideout(card) {
     ElMessage.error(err?.message || '前往藏身处失败，请确认游戏在线并已登录官方市集')
   } finally {
     travellingCardId.value = ''
+  }
+}
+
+function referenceStepEmptyText(stepKey) {
+  if (stepKey === 'quick_wins') return '当前技能连法、宝石等级/品质、低成本涂油与普通药剂与参考构筑已基本一致。'
+  if (stepKey === 'solo_upgrades') return '暂无可直接单件独立推进的参考装备或珠宝。'
+  return '暂无需要捆绑联动换装或基石/星团体系切换的差异项。'
+}
+
+function referenceTradeTooltip(card) {
+  const spec = card?.tradeSearch
+  if (!spec) return ''
+  if (spec.kind === 'unique') {
+    return spec.summaryZh || '按当前区服精确暗金名称一键直达官方市集搜索页'
+  }
+  const modPreview = Array.isArray(spec.matchedMods) && spec.matchedMods.length
+    ? `：${spec.matchedMods.slice(0, 4).map(m => m.textZh).join(' / ')}`
+    : ''
+  return `${spec.summaryZh || '提取核心词缀并按 82% 折算下限构造平替搜索'}${modPreview}`
+}
+
+async function handleOpenReferenceTrade(card) {
+  if (!card?.tradeSearch?.queryable || openingRefTradeId.value) return
+  openingRefTradeId.value = card.id
+  try {
+    const ok = await store.openReferenceTrade(card)
+    if (!ok) {
+      ElMessage.warning('未能构造该装备的官方市集搜索链接')
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '打开官方市集搜索失败')
+  } finally {
+    openingRefTradeId.value = ''
   }
 }
 
@@ -3465,6 +3716,120 @@ async function openTrade(url) {
   border-radius: 8px;
   border: 1px solid var(--border-base);
   background: var(--surface-1, var(--bg-primary));
+}
+
+/* 参考 PoB 三步走抄作业路线 */
+.ref-roadmap-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ref-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ref-head-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ref-roadmap-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ref-step-block {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface-2, var(--bg-secondary));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ref-step-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ref-step-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ref-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand-color);
+  background: color-mix(in srgb, var(--brand-color) 14%, transparent);
+  flex-shrink: 0;
+}
+.ref-step-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ref-step-count {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.ref-step-help {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.ref-step-sort-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.ref-step-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 4px 2px;
+}
+.ref-roadmap-card {
+  background: var(--surface-1, var(--bg-primary));
+  &.is-bundle-resolved {
+    border-color: color-mix(in srgb, var(--el-color-primary) 42%, var(--border-base));
+  }
+}
+.ref-rescue-row,
+.ref-bundle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.ref-rescue-text {
+  font-size: 12px;
+  color: var(--success-color);
+  font-weight: 500;
+}
+.ref-rescue-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.ref-bundle-note {
+  font-size: 12px;
+  color: var(--el-color-primary);
+}
+.ref-card-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 @media (max-width: 1120px) {

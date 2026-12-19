@@ -12,6 +12,7 @@ import {
   loadCnTradeCatalog,
   resolveActiveRetainedMods
 } from './slotMods.js'
+import { buildReferenceDirectSearchUrl } from './referenceTrade.js'
 import { buildWatchersEyeDirectSearchUrl, buildWatchersEyeTradeQuery } from './watchersEye.js'
 
 const SLOT_COOLDOWN_MS = 2200
@@ -1508,6 +1509,44 @@ export class TradeAdvisor {
         // Fallback to direct ?q= URL if unauthenticated or rate-limited
       }
     }
+    return {
+      url: fallbackUrl,
+      queryId: '',
+      queryPayload,
+      isShortLink: false
+    }
+  }
+
+  /**
+   * Resolve an official trade URL for a Reference PoB item ("搜市集同款" / "搜市集平替"):
+   * - Attempts a single search() when authenticated & league is available to obtain a short link.
+   * - Falls back cleanly to a zero-request direct `?q=` official trade URL.
+   */
+  async resolveReferenceTradeSearchUrl({ queryPayload = null, directUrl = '', league = '', signal } = {}) {
+    const targetLeague = this.resolveLeague(league)
+    const origin = this.tradeClient?.origin || this.server?.origin || 'https://poe.game.qq.com'
+    const fallbackUrl = (queryPayload && targetLeague
+      ? buildReferenceDirectSearchUrl({ origin, league: targetLeague, queryPayload })
+      : '') ||
+      String(directUrl || '').trim() ||
+      (queryPayload ? buildReferenceDirectSearchUrl({ origin, league: 'Standard', queryPayload }) : '')
+
+    if (queryPayload && this.tradeClient && typeof this.tradeClient.search === 'function' && targetLeague) {
+      try {
+        const res = await this.tradeClient.search(targetLeague, queryPayload, { signal })
+        if (res?.id) {
+          return {
+            url: `${origin}/trade/search/${encodeURIComponent(targetLeague)}/${encodeURIComponent(res.id)}`,
+            queryId: String(res.id),
+            queryPayload,
+            isShortLink: true
+          }
+        }
+      } catch {
+        // Fallback cleanly to direct ?q= URL if unauthenticated or rate-limited
+      }
+    }
+
     return {
       url: fallbackUrl,
       queryId: '',

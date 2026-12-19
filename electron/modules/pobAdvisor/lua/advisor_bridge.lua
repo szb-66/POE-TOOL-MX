@@ -3504,6 +3504,41 @@ local function applyPatchToLoadedBuild(b, patch)
 		if b.skillsTab and b.skillsTab.ProcessSocketGroup then
 			pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, group)
 		end
+	elseif pType == "addSkillGroup" then
+		if not b.skillsTab or not b.skillsTab.socketGroupList then error("SkillsTab not initialized") end
+		local newGroup = {
+			enabled = true,
+			includeInFullDPS = false,
+			mainActiveSkill = 1,
+			mainActiveSkillCalcs = 1,
+			label = tostring(patch.label or ""),
+			slot = nil,
+			gemList = {},
+		}
+		for _, gSpec in ipairs(patch.gems or {}) do
+			local gd = findGemDataByName(b, gSpec.name or gSpec.gemName)
+			if gd and not isAwakenedGem(gd, gSpec.name or gSpec.gemName) then
+				local maxNat = gd.naturalMaxLevel or 20
+				newGroup.gemList[#newGroup.gemList + 1] = {
+					nameSpec = gd.name,
+					gemData = gd,
+					gemId = gd.id,
+					level = math.min(tonumber(gSpec.level) or maxNat, maxNat),
+					quality = math.min(tonumber(gSpec.quality) or 20, 20),
+					enabled = gSpec.enabled ~= false,
+					enableGlobal1 = gSpec.enableGlobal1 ~= false,
+					enableGlobal2 = gSpec.enableGlobal2 == true,
+					count = 1,
+				}
+			end
+		end
+		if #newGroup.gemList == 0 then
+			error("No valid gems in addSkillGroup patch")
+		end
+		b.skillsTab.socketGroupList[#b.skillsTab.socketGroupList + 1] = newGroup
+		if b.skillsTab.ProcessSocketGroup then
+			pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, newGroup)
+		end
 	elseif pType == "modifyNodes" then
 		if not b.spec then error("Passive spec not initialized") end
 		for _, nid in ipairs(patch.removeNodeIds or {}) do
@@ -7347,9 +7382,17 @@ local function runEvaluateReferenceDiffBatch(b, params)
 			if okCalc and out then
 				local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 				local delta = computeDelta(baseMetrics, after)
+				local recipeCopy = {}
+				if type(targetNode.recipe) == "table" then
+					for _, oil in ipairs(targetNode.recipe) do
+						recipeCopy[#recipeCopy + 1] = tostring(oil)
+					end
+				end
 				anointResult = {
 					ok = true,
 					nodeName = params.anointNodeName,
+					recipe = recipeCopy,
+					oilCostTier = classifyOilCostTier(recipeCopy),
 					before = baseMetrics,
 					after = after,
 					delta = delta,
@@ -7428,6 +7471,292 @@ local function runEvaluateReferenceDiffBatch(b, params)
 		mainSupportSwapResult = mainSupportSwapResult,
 		anointResult = anointResult,
 		gemUpgradeResults = gemUpgradeResults,
+	}
+end
+
+local function runEvaluateMultiPatchBundles(b, params)
+	local startTime = GetTime() or 0
+	local objective = params.objective or "balanced"
+	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
+	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
+	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
+	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
+
+	local maxExistingId = 0
+	if b.itemsTab and type(b.itemsTab.items) == "table" then
+		for id in pairs(b.itemsTab.items) do
+			if type(id) == "number" and id > maxExistingId then
+				maxExistingId = id
+			end
+		end
+	end
+	local tempIdCounter = math.max(maxExistingId + 10000, 900000)
+
+	local results = {}
+	for idx, bundle in ipairs(params.bundles or {}) do
+		local bundleId = bundle.id or idx
+		local patches = type(bundle.patches) == "table" and bundle.patches or {}
+		if #patches == 0 then
+			results[#results + 1] = { id = bundleId, ok = false, error = "Empty bundle patches" }
+		else
+			local savedSlots = {}
+			local tempItemIds = {}
+			local savedGroups = {}
+			local addedGroupCount = 0
+			local needsDefenseEval = false
+
+			local function saveSlotOnce(slotName, slot)
+				if not savedSlots[slotName] then
+					savedSlots[slotName] = {
+						slot = slot,
+						selItemId = slot.selItemId,
+						active = slot.active,
+					}
+				end
+			end
+
+			local function saveGroupOnce(gIdx, group)
+				if not savedGroups[gIdx] then
+					local gemSnap = {}
+					for i, g in ipairs(group.gemList or {}) do
+						gemSnap[i] = {
+							gem = g,
+							level = g.level,
+							quality = g.quality,
+							enabled = g.enabled,
+							enableGlobal1 = g.enableGlobal1,
+							enableGlobal2 = g.enableGlobal2,
+							gemData = g.gemData,
+							gemId = g.gemId,
+							nameSpec = g.nameSpec,
+						}
+					end
+					savedGroups[gIdx] = {
+						group = group,
+						enabled = group.enabled,
+						gemList = group.gemList,
+						gemSnap = gemSnap,
+					}
+				end
+			end
+
+			local function registerTempItem(itemObj)
+				tempIdCounter = tempIdCounter + 1
+				local tid = tempIdCounter
+				itemObj.id = tid
+				b.itemsTab.items[tid] = itemObj
+				tempItemIds[#tempItemIds + 1] = tid
+				return tid
+			end
+
+			local function restoreBundleState()
+				for _, st in pairs(savedSlots) do
+					st.slot.selItemId = st.selItemId
+					st.slot.active = st.active
+				end
+				if b.itemsTab and b.itemsTab.items then
+					for _, tid in ipairs(tempItemIds) do
+						b.itemsTab.items[tid] = nil
+					end
+				end
+				for _, sg in pairs(savedGroups) do
+					sg.group.enabled = sg.enabled
+					sg.group.gemList = sg.gemList
+					for _, gs in ipairs(sg.gemSnap) do
+						gs.gem.level = gs.level
+						gs.gem.quality = gs.quality
+						gs.gem.enabled = gs.enabled
+						gs.gem.enableGlobal1 = gs.enableGlobal1
+						gs.gem.enableGlobal2 = gs.enableGlobal2
+						gs.gem.gemData = gs.gemData
+						gs.gem.gemId = gs.gemId
+						gs.gem.nameSpec = gs.nameSpec
+					end
+					if b.skillsTab and b.skillsTab.ProcessSocketGroup then
+						pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, sg.group)
+					end
+				end
+				if addedGroupCount > 0 and b.skillsTab and b.skillsTab.socketGroupList then
+					for _ = 1, addedGroupCount do
+						table.remove(b.skillsTab.socketGroupList)
+					end
+				end
+			end
+
+			local okApply, applyErr = pcall(function()
+				for _, patch in ipairs(patches) do
+					local pType = patch.type
+					if pType == "equipItem" or pType == "equipFlask" or pType == "equipJewel" or pType == "replaceJewel" then
+						local slotName = patch.slotName
+						if (not slotName or slotName == "") and patch.nodeId then
+							slotName = "Jewel " .. tostring(patch.nodeId)
+						end
+						local slot = slotName and b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
+						if not slot then error("Unknown slot: " .. tostring(slotName)) end
+						saveSlotOnce(slotName, slot)
+						local curItem = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
+						if (hasBaseExempt and itemMayAffectDefenseExemption(curItem)) then
+							needsDefenseEval = true
+						end
+						local newItem = new("Item"):Item(patch.rawText)
+						if not newItem or not newItem.base then
+							error("Invalid item raw text for slot " .. tostring(slotName))
+						end
+						newItem:NormaliseQuality()
+						if itemMayAffectDefenseExemption(newItem) then
+							needsDefenseEval = true
+						end
+						local tid = registerTempItem(newItem)
+						slot.selItemId = tid
+						if pType == "equipFlask" and patch.activate ~= false then
+							local isUtility = newItem.type == "Flask" and not (newItem.baseName or ""):match("Life Flask") and not (newItem.baseName or ""):match("Mana Flask")
+							if isUtility or patch.activate == true then
+								slot.active = true
+							end
+						end
+					elseif pType == "setAnoint" then
+						local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots["Amulet"]
+						if not slot then error("Amulet slot not found") end
+						saveSlotOnce("Amulet", slot)
+						local curAmulet = slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
+						if not curAmulet then error("No Amulet equipped to anoint") end
+						local newItem = new("Item"):Item(curAmulet.raw)
+						local filtered = {}
+						for _, line in ipairs(newItem.enchantModLines or {}) do
+							if not StripEscapes(line.line or ""):match("^Allocates ") then
+								filtered[#filtered + 1] = line
+							end
+						end
+						filtered[#filtered + 1] = { crafted = true, line = "Allocates " .. tostring(patch.nodeName) }
+						newItem.enchantModLines = filtered
+						newItem:BuildAndParseRaw()
+						local tid = registerTempItem(newItem)
+						slot.selItemId = tid
+					elseif pType == "upgradeGem" or pType == "replaceGem" then
+						local gIdx = tonumber(patch.groupIndex) or b.mainSocketGroup
+						local group = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[gIdx]
+						if not group or not group.gemList then error("Skill group not found: " .. tostring(gIdx)) end
+						local gem = group.gemList[tonumber(patch.gemIndex)]
+						if not gem then error("Gem not found at index " .. tostring(patch.gemIndex)) end
+						saveGroupOnce(gIdx, group)
+						if patch.gemName and patch.gemName ~= "" and patch.gemName ~= gem.nameSpec then
+							local targetGem = findGemDataByName(b, patch.gemName)
+							if not targetGem then error("Unknown gem name: " .. tostring(patch.gemName)) end
+							gem.gemData = targetGem
+							gem.gemId = targetGem.id
+							gem.nameSpec = targetGem.name
+						end
+						if patch.level ~= nil then gem.level = tonumber(patch.level) end
+						if patch.quality ~= nil then gem.quality = tonumber(patch.quality) end
+						if patch.enabled ~= nil then gem.enabled = patch.enabled == true end
+					elseif pType == "replaceSupports" or pType == "replaceSupportSet" or pType == "replaceMainSupports" or pType == "replaceSkillSupports" then
+						local gIdx = tonumber(patch.groupIndex) or b.mainSocketGroup
+						local group = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[gIdx]
+						if not group or not group.gemList then error("Skill group not found: " .. tostring(gIdx)) end
+						saveGroupOnce(gIdx, group)
+						local newList = {}
+						for _, g in ipairs(group.gemList) do
+							local isSup = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support == true
+							if not isSup or g.enabled == false then
+								newList[#newList + 1] = g
+							end
+						end
+						for _, sup in ipairs(patch.supports or {}) do
+							local gd = findGemDataByName(b, sup.name or sup.gemName)
+							if gd and not isAwakenedGem(gd, sup.name or sup.gemName) then
+								newList[#newList + 1] = {
+									nameSpec = gd.name,
+									gemData = gd,
+									gemId = gd.id,
+									level = tonumber(sup.level) or gd.naturalMaxLevel or 20,
+									quality = tonumber(sup.quality) or 20,
+									enabled = true,
+									enableGlobal1 = true,
+									enableGlobal2 = false,
+									count = 1,
+								}
+							end
+						end
+						group.gemList = newList
+						if b.skillsTab and b.skillsTab.ProcessSocketGroup then
+							pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, group)
+						end
+					elseif pType == "addSkillGroup" then
+						if not b.skillsTab or not b.skillsTab.socketGroupList then error("SkillsTab not initialized") end
+						local newGroup = {
+							enabled = true,
+							includeInFullDPS = false,
+							mainActiveSkill = 1,
+							mainActiveSkillCalcs = 1,
+							label = tostring(patch.label or ""),
+							slot = nil,
+							gemList = {},
+						}
+						for _, gSpec in ipairs(patch.gems or {}) do
+							local gd = findGemDataByName(b, gSpec.name or gSpec.gemName)
+							if gd and not isAwakenedGem(gd, gSpec.name or gSpec.gemName) then
+								local maxNat = gd.naturalMaxLevel or 20
+								newGroup.gemList[#newGroup.gemList + 1] = {
+									nameSpec = gd.name,
+									gemData = gd,
+									gemId = gd.id,
+									level = math.min(tonumber(gSpec.level) or maxNat, maxNat),
+									quality = math.min(tonumber(gSpec.quality) or 20, 20),
+									enabled = gSpec.enabled ~= false,
+									enableGlobal1 = gSpec.enableGlobal1 ~= false,
+									enableGlobal2 = gSpec.enableGlobal2 == true,
+									count = 1,
+								}
+							end
+						end
+						if #newGroup.gemList == 0 then error("No valid gems in addSkillGroup") end
+						b.skillsTab.socketGroupList[#b.skillsTab.socketGroupList + 1] = newGroup
+						addedGroupCount = addedGroupCount + 1
+						if b.skillsTab.ProcessSocketGroup then
+							pcall(b.skillsTab.ProcessSocketGroup, b.skillsTab, newGroup)
+						end
+					else
+						error("Unsupported bundle patch type: " .. tostring(pType))
+					end
+				end
+			end)
+
+			local outcome = nil
+			if okApply then
+				local okCalc, out = pcall(calcFunc, {}, useFullDPS)
+				if okCalc and out then
+					local afterDM = baseLightDM
+					if needsDefenseEval then
+						afterDM = evalDefenseMechanicsForOverride(b, {}) or baseLightDM
+					end
+					local after = extractMetrics(out, b, { defenseMechanics = afterDM })
+					local delta = computeDelta(baseMetrics, after)
+					outcome = {
+						id = bundleId,
+						ok = true,
+						before = baseMetrics,
+						after = after,
+						delta = delta,
+						score = tonumber(string.format("%.2f", scoreMetricsDelta(delta, objective))),
+					}
+				else
+					outcome = { id = bundleId, ok = false, error = tostring(out) }
+				end
+			else
+				outcome = { id = bundleId, ok = false, error = tostring(applyErr) }
+			end
+
+			restoreBundleState()
+			results[#results + 1] = outcome
+		end
+	end
+
+	return {
+		before = baseMetrics,
+		results = results,
+		evaluatedCount = #(params.bundles or {}),
+		elapsedMs = math.max(0, math.floor((GetTime() or 0) - startTime)),
 	}
 end
 
@@ -7656,6 +7985,24 @@ function handlers.evaluateReferenceDiffBatch(params)
 		error("No build loaded")
 	end
 	return runEvaluateReferenceDiffBatch(b, params)
+end
+
+function handlers.evaluateMultiPatchBundles(params)
+	params = params or {}
+	local b = nil
+	if params.useCurrentBuild == true and currentBuildXml then
+		b = getBuild()
+	end
+	if not b then
+		local xml = params.xml or currentBuildXml
+		if not xml then error("No build loaded") end
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
+		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
+			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
+			flushBuild()
+		end
+	end
+	return runEvaluateMultiPatchBundles(b, params)
 end
 
 -- Ready handshake

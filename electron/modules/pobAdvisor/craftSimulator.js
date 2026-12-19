@@ -1,4 +1,5 @@
 import { pobLocalizer } from './localizer.js'
+import { resolveResistanceGuardContext } from './resistanceMechanics.js'
 import { extractEldritchImplicitsFromSlot } from './slotMods.js'
 
 const ELDRITCH_SLOTS = new Set(['Helmet', 'Body Armour', 'Gloves', 'Boots'])
@@ -1063,4 +1064,409 @@ export function analyzeReferenceRepairability({
   }
 
   return [...new Set(tips)]
+}
+
+const RESCUE_ELDRITCH_FALLBACKS = Object.freeze({
+  Helmet: {
+    manaReservation: { source: 'eater', mod: '7% increased Mana Reservation Efficiency of Skills', labelZh: '+7% 技能魔力保留效能' }
+  },
+  'Body Armour': {
+    eleRes: { source: 'eater', mod: '+6% to all Elemental Resistances', labelZh: '+6% 全元素抗性' }
+  },
+  Gloves: {
+    suppression: { source: 'eater', mod: '+5% chance to Suppress Spell Damage', labelZh: '+5% 法术压制率' }
+  },
+  Boots: {
+    chaosRes: { source: 'exarch', mod: '+7% to Chaos Resistance', labelZh: '+7% 混沌抗性' }
+  }
+})
+
+/**
+ * Compute concrete post-swap hard deficits & elemental headroom when replacing a slot
+ * with a reference item (respecting all resistance exemptions via resolveResistanceGuardContext).
+ */
+export function computeReferenceSwapDeficit(before = {}, after = {}, resistanceProfile = null) {
+  const resGuard = resolveResistanceGuardContext(before, after, resistanceProfile ? { resistanceProfile } : {})
+  const calcResState = (bVal, bMax, aVal, aMax, aOverCap, beforeExempt, afterExempt) => {
+    const safeBMax = Number(bMax) || 75
+    const safeAMax = Number(aMax) || 75
+    const safeB = Number(bVal) || 0
+    const safeA = Number(aVal) || 0
+    if (afterExempt) {
+      return { deficit: 0, headroom: 999 }
+    }
+    let deficit = 0
+    if (beforeExempt) {
+      if (safeA < safeAMax - 0.5) deficit = Math.ceil(safeAMax - safeA)
+    } else if (safeB >= safeBMax - 0.5 && safeA < safeAMax - 0.5) {
+      deficit = Math.ceil(safeAMax - safeA)
+    } else if (safeB < safeBMax - 0.5 && safeA < safeB - 3) {
+      deficit = Math.ceil(Math.max(safeB - safeA, safeAMax - safeA))
+    }
+    const headroom = safeA < safeAMax
+      ? safeA - safeAMax
+      : (aOverCap != null && Number.isFinite(Number(aOverCap)) ? Number(aOverCap) : safeA - safeAMax)
+    return { deficit, headroom }
+  }
+
+  const fireState = calcResState(
+    before.fireRes, before.fireResMax, after.fireRes, after.fireResMax, after.fireResOverCap,
+    resGuard.beforeExemptFire, resGuard.exemptFire
+  )
+  const coldState = calcResState(
+    before.coldRes, before.coldResMax, after.coldRes, after.coldResMax, after.coldResOverCap,
+    resGuard.beforeExemptCold, resGuard.exemptCold
+  )
+  const lightningState = calcResState(
+    before.lightningRes, before.lightningResMax, after.lightningRes, after.lightningResMax, after.lightningResOverCap,
+    resGuard.beforeExemptLightning, resGuard.exemptLightning
+  )
+
+  let chaosResGap = 0
+  if (!resGuard.exemptChaos && !after.chaosInoculation) {
+    const bMax = Number(before.chaosResMax) || 75
+    const aMax = Number(after.chaosResMax) || 75
+    const bVal = Number(before.chaosRes) || 0
+    const aVal = Number(after.chaosRes) || 0
+    if (resGuard.beforeExemptChaos && !before.chaosInoculation) {
+      if (aVal < 0) chaosResGap = Math.ceil(-aVal)
+      else if (resGuard.afterDivineFlesh && aVal < aMax - 0.5) chaosResGap = Math.ceil(aMax - aVal)
+    } else if (!before.chaosInoculation && bVal >= bMax - 0.5 && aVal < aMax - 0.5) {
+      chaosResGap = Math.ceil(aMax - aVal)
+    }
+  }
+
+  const attrGap = (aVal, aReq, bVal, bReq) => {
+    const av = Number(aVal) || 0
+    const ar = Number(aReq) || 0
+    const bv = Number(bVal) || 0
+    const br = Number(bReq) || 0
+    if (av < ar && (bv >= br || (ar - av) > (br - bv))) {
+      return Math.ceil(ar - av)
+    }
+    return 0
+  }
+
+  const strGap = attrGap(after.str, after.reqStr, before.str, before.reqStr)
+  const dexGap = attrGap(after.dex, after.reqDex, before.dex, before.reqDex)
+  const intGap = attrGap(after.int, after.reqInt, before.int, before.reqInt)
+
+  const hitChanceGap = (Number(before.hitChance) || 0) >= 99.5 && (Number(after.hitChance) || 0) < 99.0
+    ? Number((100 - (Number(after.hitChance) || 0)).toFixed(1))
+    : 0
+  const suppressionGap = (Number(before.spellSuppressionChance) || 0) >= 99.5 && (Number(after.spellSuppressionChance) || 0) < 99.0
+    ? Math.ceil(100 - (Number(after.spellSuppressionChance) || 0))
+    : 0
+
+  const manaReservationGap = !after.bloodMagic && (Number(after.manaUnreserved) || 0) < 0 && (Number(before.manaUnreserved) || 0) >= 0
+    ? Math.ceil(-(Number(after.manaUnreserved) || 0))
+    : 0
+  const reqAfterCost = Math.max(Number(after.manaCost) || 0, Number(after.maxActiveSkillManaCost) || 0)
+  const afterManaPool = Number(after.effectiveCastPool ?? after.manaUnreserved) || 0
+  const manaCostGap = !after.bloodMagic && reqAfterCost > 0 && afterManaPool < reqAfterCost
+    ? Math.ceil(reqAfterCost - afterManaPool)
+    : 0
+
+  const hasAny =
+    fireState.deficit > 0 ||
+    coldState.deficit > 0 ||
+    lightningState.deficit > 0 ||
+    chaosResGap > 0 ||
+    strGap > 0 ||
+    dexGap > 0 ||
+    intGap > 0 ||
+    hitChanceGap > 0 ||
+    suppressionGap > 0 ||
+    manaReservationGap > 0 ||
+    manaCostGap > 0
+
+  return {
+    fireResGap: fireState.deficit,
+    coldResGap: coldState.deficit,
+    lightningResGap: lightningState.deficit,
+    chaosResGap,
+    strGap,
+    dexGap,
+    intGap,
+    hitChanceGap,
+    suppressionGap,
+    manaReservationGap,
+    manaCostGap,
+    eleHeadroom: {
+      fire: fireState.headroom,
+      cold: coldState.headroom,
+      lightning: lightningState.headroom
+    },
+    hasAny
+  }
+}
+
+/**
+ * Format remaining post-swap deficits into a concise Chinese notice for UI display.
+ */
+export function formatDeficitSummary(deficit = null, violations = []) {
+  const parts = []
+  if (deficit && typeof deficit === 'object') {
+    if (deficit.fireResGap > 0) parts.push(`火焰抗性 ${deficit.fireResGap}%`)
+    if (deficit.coldResGap > 0) parts.push(`冰霜抗性 ${deficit.coldResGap}%`)
+    if (deficit.lightningResGap > 0) parts.push(`闪电抗性 ${deficit.lightningResGap}%`)
+    if (deficit.chaosResGap > 0) parts.push(`混沌抗性 ${deficit.chaosResGap}%`)
+    if (deficit.strGap > 0) parts.push(`力量 ${deficit.strGap}`)
+    if (deficit.dexGap > 0) parts.push(`敏捷 ${deficit.dexGap}`)
+    if (deficit.intGap > 0) parts.push(`智慧 ${deficit.intGap}`)
+    if (deficit.suppressionGap > 0) parts.push(`法术压制 ${deficit.suppressionGap}%`)
+    if (deficit.hitChanceGap > 0) parts.push(`命中率 ${deficit.hitChanceGap}%`)
+    if (deficit.manaReservationGap > 0) parts.push(`魔力保留 ${deficit.manaReservationGap}`)
+    else if (deficit.manaCostGap > 0) parts.push(`可用施法魔力 ${deficit.manaCostGap}`)
+  }
+  if (parts.length) {
+    return `换上后仍缺${parts.join('、')}，需在其他部位补足`
+  }
+  if (Array.isArray(violations) && violations.length) {
+    return `换上后存在约束缺口：${violations.map(v => v?.message).filter(Boolean).join('；')}`
+  }
+  return ''
+}
+
+function pickTargetedBenchCraftsForDeficit(workingRaw, slotName, craftability, deficit) {
+  if (!craftability?.canBenchCraft || !deficit) return []
+  const picked = []
+  const seenIds = new Set()
+
+  const tryPick = (craftId) => {
+    if (!craftId || seenIds.has(craftId)) return
+    const craft = BENCH_CRAFTS.find(c => c.id === craftId && c.slots.includes(slotName))
+    if (!craft || !canUseAffix(craftability, craft.affix)) return
+    const applied = applyBenchCraft(workingRaw, craft, craftability)
+    if (!applied) return
+    seenIds.add(craftId)
+    picked.push(applied)
+  }
+
+  const eleDeficits = [
+    { el: 'fire', deficit: Number(deficit.fireResGap) || 0 },
+    { el: 'cold', deficit: Number(deficit.coldResGap) || 0 },
+    { el: 'lightning', deficit: Number(deficit.lightningResGap) || 0 }
+  ].filter(d => d.deficit > 0).sort((a, b) => b.deficit - a.deficit)
+
+  const attrDeficits = [
+    { key: 'str', deficit: Number(deficit.strGap) || 0 },
+    { key: 'dex', deficit: Number(deficit.dexGap) || 0 },
+    { key: 'int', deficit: Number(deficit.intGap) || 0 }
+  ].filter(d => d.deficit > 0).sort((a, b) => b.deficit - a.deficit)
+
+  if (eleDeficits.length >= 3) {
+    tryPick('res_all_ele')
+  }
+  if (eleDeficits.length >= 2) {
+    const pair = [eleDeficits[0].el, eleDeficits[1].el].sort().join('_')
+    if (pair === 'cold_fire') tryPick('res_fire_cold')
+    else if (pair === 'fire_lightning') tryPick('res_fire_lightning')
+    else if (pair === 'cold_lightning') tryPick('res_cold_lightning')
+    tryPick(`res_${eleDeficits[0].el}`)
+  } else if (eleDeficits.length === 1) {
+    const singleEl = eleDeficits[0].el
+    if ((Number(deficit.chaosResGap) || 0) > 0 && eleDeficits[0].deficit <= 16) {
+      tryPick(`res_${singleEl}_chaos`)
+    }
+    tryPick(`res_${singleEl}`)
+    if (eleDeficits[0].deficit <= 20) {
+      const otherEl = ELEMENTS.find(el => el !== singleEl)
+      const pair = [singleEl, otherEl].sort().join('_')
+      if (pair === 'cold_fire') tryPick('res_fire_cold')
+      else if (pair === 'fire_lightning') tryPick('res_fire_lightning')
+      else if (pair === 'cold_lightning') tryPick('res_cold_lightning')
+    }
+  }
+
+  if (attrDeficits.length >= 2) {
+    const pair = [attrDeficits[0].key, attrDeficits[1].key].sort().join('_')
+    if (pair === 'dex_str') tryPick('attr_str_dex')
+    else if (pair === 'int_str') tryPick('attr_str_int')
+    else if (pair === 'dex_int') tryPick('attr_dex_int')
+    tryPick(`attr_${attrDeficits[0].key}`)
+  } else if (attrDeficits.length === 1) {
+    tryPick(`attr_${attrDeficits[0].key}`)
+    if (attrDeficits[0].deficit <= 20) {
+      const otherKey = ['str', 'dex', 'int'].find(k => k !== attrDeficits[0].key)
+      const pair = [attrDeficits[0].key, otherKey].sort().join('_')
+      if (pair === 'dex_str') tryPick('attr_str_dex')
+      else if (pair === 'int_str') tryPick('attr_str_int')
+      else if (pair === 'dex_int') tryPick('attr_dex_int')
+    }
+  }
+
+  if ((Number(deficit.chaosResGap) || 0) > 0) {
+    tryPick('res_fire_chaos')
+    tryPick('res_cold_chaos')
+    tryPick('res_lightning_chaos')
+  }
+
+  if ((Number(deficit.hitChanceGap) || 0) > 0) {
+    tryPick('accuracy')
+  }
+
+  if ((Number(deficit.manaCostGap) || 0) > 0) {
+    tryPick('mana_cost_minus')
+  }
+
+  return picked.slice(0, 2)
+}
+
+/**
+ * Generate targeted crafting rescue variants for a single-swap-blocked reference Rare item:
+ * 1) Harvest elemental resistance swap based on true post-swap character headroom
+ * 2) Crafting bench fill / replace `{crafted}` for remaining resist, attribute, accuracy, or mana cost gaps
+ * 3) Eldritch implicit inheritance / lesser implicit repair for non-influenced non-corrupted 4-armour slots
+ *
+ * Returns up to 5 deduplicated variants (excluding the unmodified item text).
+ */
+export function generateReferenceRescueVariants({
+  rawText = '',
+  slotName = '',
+  curSlot = null,
+  before = {},
+  after = {},
+  violations = [],
+  resistanceProfile = null
+} = {}) {
+  const baseRaw = String(rawText || '').trim()
+  if (!baseRaw || !slotName) return []
+
+  const craftability = inspectCraftability(null, { text: baseRaw }, slotName)
+  if (!craftability.canModify) return []
+
+  const deficit = computeReferenceSwapDeficit(before, after, resistanceProfile)
+  if (!deficit.hasAny) return []
+
+  const variants = []
+  const seen = new Set([baseRaw])
+  const addVariant = (variantId, nextRaw, craftingSteps) => {
+    const clean = String(nextRaw || '').trim()
+    if (!clean || seen.has(clean) || !Array.isArray(craftingSteps) || !craftingSteps.length) return
+    seen.add(clean)
+    variants.push({ variantId, rawText: clean, craftingSteps })
+  }
+
+  // Step A: Eldritch implicit inheritance / targeted lesser implicit (Helmet/Body Armour/Gloves/Boots)
+  let eldritchBaseRaw = baseRaw
+  let eldritchBaseSteps = []
+  if (craftability.canEldritch) {
+    const curEldritch = extractEldritchImplicitsFromSlot(curSlot)
+    const fallbackPool = RESCUE_ELDRITCH_FALLBACKS[slotName] || {}
+    const needsEldritchFix =
+      deficit.suppressionGap > 0 ||
+      deficit.manaReservationGap > 0 ||
+      (slotName === 'Body Armour' && (deficit.fireResGap > 0 || deficit.coldResGap > 0 || deficit.lightningResGap > 0)) ||
+      (slotName === 'Boots' && deficit.chaosResGap > 0)
+
+    if (curEldritch.length > 0 && (needsEldritchFix || violations.some(v => ['SUPPRESSION_UNCAP', 'MANA_OVER_RESERVED', 'RES_UNCAP', 'CHAOS_RES_UNCAP'].includes(v?.code)))) {
+      const eldRes = applyEldritchImplicits(baseRaw, curEldritch)
+      if (eldRes.changed) {
+        const chosen = curEldritch.slice(0, 2)
+        const zhDesc = chosen.map(m => pobLocalizer.modLine(m)).join(' / ')
+        const step = {
+          type: 'eldritch',
+          tier: 'lesser',
+          implicits: chosen,
+          sources: chosen.length >= 2 ? ['exarch', 'eater'] : ['exarch'],
+          expectedRolls: chosen.length >= 2 ? 5 : 4,
+          label: `古灵重洗：${zhDesc}`
+        }
+        eldritchBaseRaw = eldRes.rawText
+        eldritchBaseSteps = [step]
+        addVariant('rescue_eldritch', eldritchBaseRaw, eldritchBaseSteps)
+      }
+    } else if (needsEldritchFix) {
+      const pickedFallback =
+        (deficit.manaReservationGap > 0 && fallbackPool.manaReservation) ||
+        (deficit.suppressionGap > 0 && fallbackPool.suppression) ||
+        ((deficit.fireResGap > 0 || deficit.coldResGap > 0 || deficit.lightningResGap > 0) && fallbackPool.eleRes) ||
+        (deficit.chaosResGap > 0 && fallbackPool.chaosRes) ||
+        null
+      if (pickedFallback) {
+        const eldRes = applyEldritchImplicits(baseRaw, [pickedFallback.mod])
+        if (eldRes.changed) {
+          const bossZh = pickedFallback.source === 'eater' ? '蓝王次级溶液' : '红王次级余烬'
+          const step = {
+            type: 'eldritch',
+            tier: 'lesser',
+            source: pickedFallback.source,
+            sources: [pickedFallback.source],
+            expectedRolls: 4,
+            implicits: [pickedFallback.mod],
+            label: `${bossZh}：${pickedFallback.labelZh}`
+          }
+          eldritchBaseRaw = eldRes.rawText
+          eldritchBaseSteps = [step]
+          addVariant('rescue_eldritch_lesser', eldritchBaseRaw, eldritchBaseSteps)
+        }
+      }
+    }
+  }
+
+  // Step B: Harvest elemental resistance swap on base item (using exact post-swap headroom)
+  const harvestPlan = planHarvestResSwaps(baseRaw, null, null, deficit.eleHeadroom)
+  let postHarvestDeficit = { ...deficit }
+  if (harvestPlan.changed) {
+    addVariant('rescue_harvest', harvestPlan.rawText, harvestPlan.steps)
+    const updatedHeadroom = { ...deficit.eleHeadroom }
+    for (const s of harvestPlan.steps) {
+      updatedHeadroom[s.from] = (Number(updatedHeadroom[s.from]) || 0) - (Number(s.value) || 0)
+      updatedHeadroom[s.to] = (Number(updatedHeadroom[s.to]) || 0) + (Number(s.value) || 0)
+    }
+    postHarvestDeficit = {
+      ...deficit,
+      fireResGap: updatedHeadroom.fire < 0 ? Math.ceil(-updatedHeadroom.fire) : 0,
+      coldResGap: updatedHeadroom.cold < 0 ? Math.ceil(-updatedHeadroom.cold) : 0,
+      lightningResGap: updatedHeadroom.lightning < 0 ? Math.ceil(-updatedHeadroom.lightning) : 0,
+      eleHeadroom: updatedHeadroom
+    }
+  }
+
+  // Step C: Bench craft directly on base item (for single-step cheap rescue)
+  if (craftability.canBenchCraft) {
+    const directBenchList = pickTargetedBenchCraftsForDeficit(baseRaw, slotName, craftability, deficit)
+    for (let i = 0; i < directBenchList.length; i++) {
+      addVariant(`rescue_bench_${i}`, directBenchList[i].rawText, [directBenchList[i].step])
+    }
+  }
+
+  // Step D: Combined Harvest + Bench (e.g., swap Fire -> Cold AND bench +30 Strength or second res)
+  if (harvestPlan.changed && craftability.canBenchCraft) {
+    const comboBenchList = pickTargetedBenchCraftsForDeficit(harvestPlan.rawText, slotName, craftability, postHarvestDeficit)
+    for (let i = 0; i < comboBenchList.length; i++) {
+      addVariant(
+        `rescue_harvest_bench_${i}`,
+        comboBenchList[i].rawText,
+        [...harvestPlan.steps, comboBenchList[i].step]
+      )
+    }
+  }
+
+  // Step E: Combined Eldritch + Harvest + Bench (when armour needs both eldritch and res/attr repair)
+  if (eldritchBaseSteps.length > 0) {
+    let workingRaw = eldritchBaseRaw
+    let workingSteps = [...eldritchBaseSteps]
+    const eldHarvest = planHarvestResSwaps(workingRaw, null, null, deficit.eleHeadroom)
+    let remDeficit = deficit
+    if (eldHarvest.changed) {
+      workingRaw = eldHarvest.rawText
+      workingSteps = [...workingSteps, ...eldHarvest.steps]
+      addVariant('rescue_eldritch_harvest', workingRaw, workingSteps)
+      remDeficit = postHarvestDeficit
+    }
+    if (craftability.canBenchCraft) {
+      const eldBench = pickTargetedBenchCraftsForDeficit(workingRaw, slotName, craftability, remDeficit)
+      if (eldBench[0]) {
+        addVariant(
+          'rescue_eldritch_full',
+          eldBench[0].rawText,
+          [...workingSteps, eldBench[0].step]
+        )
+      }
+    }
+  }
+
+  return variants.slice(0, 5)
 }

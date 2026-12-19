@@ -1952,6 +1952,12 @@ test('shared optimizationGroupKey, runLocalOptimizers objective passthrough, and
           ]
         }
       }
+      if (method === 'evaluateCandidateItems') {
+        return { before: baseMetrics, results: [] }
+      }
+      if (method === 'evaluateMultiPatchBundles') {
+        return { before: baseMetrics, results: [] }
+      }
       throw new Error(`Unexpected referenceDiff RPC ${method}`)
     }
   }
@@ -1978,9 +1984,11 @@ test('shared optimizationGroupKey, runLocalOptimizers objective passthrough, and
     preferences: { objective: 'balanced' }
   })
 
-  assert.equal(refCalls.length, 2, '参考抄作业仅加载一次参考 PoB + 一次批量 RPC evaluateReferenceDiffBatch')
+  assert.equal(refCalls.filter(c => c.method === 'loadBuildXml').length, 1, '参考抄作业仅加载一次参考 PoB')
   assert.deepEqual(refCalls[0].params.configOverrides, { enemyIsBoss: 'Pinnacle' }, '加载参考 PoB 仅同步 Boss 场景假设，不污染其他战斗配置')
   assert.equal(refCalls[1].method, 'evaluateReferenceDiffBatch')
+  assert.equal(refCalls[2]?.method, 'evaluateCandidateItems', '单换崩抗性的参考稀有装自动触发零重载工艺自救批量实算')
+  assert.equal(refCalls[2]?.params?.useCurrentBuild, true)
   const refSlotCard = refRes.items.find(i => i.subType === 'slot')
   assert.ok(refSlotCard.repairabilityTips.some(t => /庄园换抗/.test(t)), '单件参考借装违约应附带可修复性提示')
   assert.ok(refRes.items.some(i => i.subType === 'flask' && i.patch.type === 'equipFlask'))
