@@ -18,7 +18,14 @@ import {
   configurationIssueFromFailure,
   isCorrectableConfigurationFailure
 } from '../src/domains/configurationGuide/configurationFailures.js'
-import { suspectedInventoryGridIssue } from '../src/domains/configurationGuide/configurationIssues.js'
+import { createPinia, setActivePinia } from 'pinia'
+import {
+  collectInventoryGridConfigurationIssues,
+  CONFIGURATION_ACTIONS,
+  CONFIGURATION_MODULES,
+  suspectedInventoryGridIssue
+} from '../src/domains/configurationGuide/configurationIssues.js'
+import { useConfigurationGuideStore } from '../src/domains/configurationGuide/configurationGuideStore.js'
 import { createInventoryGridPreviewController } from '../electron/modules/window/inventoryGridPreviewOverlay.js'
 import { serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
@@ -391,4 +398,99 @@ test('国服与国际服 IPC 策略均放行画面网格预览与校准预览叠
   const windowIpcSrc = readFileSync(new URL('../electron/modules/ipc/window.js', import.meta.url), 'utf8')
   assert.doesNotMatch(preloadSrc, /preview-inventory-grid|close-inventory-grid-preview/)
   assert.doesNotMatch(windowIpcSrc, /preview-inventory-grid|close-inventory-grid-preview/)
+})
+
+test('存取入库页背包网格重校准入口仅收集 inventory.grid 且支持已校准/未校准双向流程', async () => {
+  const unconfigured = collectInventoryGridConfigurationIssues({
+    moduleId: CONFIGURATION_MODULES.bag,
+    actionId: CONFIGURATION_ACTIONS.start,
+    inventory: { startPos: { x: 0, y: 0 }, slotSize: { w: 0, h: 0 } }
+  })
+  assert.equal(unconfigured.ok, false)
+  assert.deepEqual(unconfigured.issues.map(item => item.id), ['inventory.grid'])
+  assert.equal(unconfigured.issues[0].state, 'missing')
+
+  const validInventory = { startPos: { x: 1725, y: 815 }, slotSize: { w: 70, h: 70 } }
+  const configured = collectInventoryGridConfigurationIssues({
+    moduleId: CONFIGURATION_MODULES.bag,
+    actionId: CONFIGURATION_ACTIONS.start,
+    inventory: validInventory
+  })
+  assert.equal(configured.ok, true)
+  assert.equal(configured.issues.length, 0)
+
+  // 已校准状态主动点击重新校准：强制打开弹窗，仅聚焦 inventory.grid，校准后可一键完成
+  setActivePinia(createPinia())
+  const guide = useConfigurationGuideStore()
+  let completedCount = 0
+  let currentInventory = { ...validInventory }
+  const openRes = guide.open({
+    moduleId: CONFIGURATION_MODULES.bag,
+    actionId: CONFIGURATION_ACTIONS.start,
+    title: '重新校准背包网格',
+    continueLabel: '完成',
+    closeOnly: true,
+    focusIssueId: 'inventory.grid',
+    forcedIssues: [suspectedInventoryGridIssue(CONFIGURATION_MODULES.bag, CONFIGURATION_ACTIONS.start)],
+    collect: () => collectInventoryGridConfigurationIssues({
+      moduleId: CONFIGURATION_MODULES.bag,
+      actionId: CONFIGURATION_ACTIONS.start,
+      inventory: currentInventory
+    }),
+    onComplete: () => { completedCount += 1 }
+  })
+  assert.equal(openRes.configurationRequired, true)
+  assert.equal(guide.visible, true)
+  assert.equal(guide.remainingCount, 1)
+  assert.deepEqual(guide.issues.map(item => item.id), ['inventory.grid'])
+  assert.equal(guide.issues[0].state, 'suspect')
+  assert.equal(guide.canContinue, false)
+
+  // 模拟用户在弹窗内重新定位或框选保存背包网格
+  currentInventory = { startPos: { x: 1730, y: 820 }, slotSize: { w: 71, h: 71 } }
+  guide.markIssueConfigured('inventory.grid')
+  assert.equal(guide.remainingCount, 0)
+  assert.equal(guide.canContinue, true)
+  const finishRes = await guide.continueAction()
+  assert.equal(finishRes.success, true)
+  assert.equal(guide.visible, false)
+  assert.equal(completedCount, 1)
+
+  // 未校准状态点击校准网格：不需要 forcedIssues，写入新网格后即可完成
+  currentInventory = { startPos: { x: 0, y: 0 }, slotSize: { w: 0, h: 0 } }
+  guide.open({
+    moduleId: CONFIGURATION_MODULES.bag,
+    actionId: CONFIGURATION_ACTIONS.start,
+    title: '校准背包网格',
+    continueLabel: '完成',
+    closeOnly: true,
+    focusIssueId: 'inventory.grid',
+    forcedIssues: [],
+    collect: () => collectInventoryGridConfigurationIssues({
+      moduleId: CONFIGURATION_MODULES.bag,
+      actionId: CONFIGURATION_ACTIONS.start,
+      inventory: currentInventory
+    })
+  })
+  assert.equal(guide.visible, true)
+  assert.equal(guide.issues[0].state, 'missing')
+  currentInventory = { startPos: { x: 1725, y: 815 }, slotSize: { w: 70, h: 70 } }
+  guide.markIssueConfigured('inventory.grid')
+  assert.equal(guide.canContinue, true)
+  await guide.continueAction()
+  assert.equal(guide.visible, false)
+
+  // 校验 BagView.vue 与 InventoryGridConfigurationField.vue 集成约定
+  const bagViewSrc = readFileSync(new URL('../src/domains/bag/BagView.vue', import.meta.url), 'utf8')
+  assert.match(bagViewSrc, /label="本机画像"\s+class="module-summary-item"/)
+  assert.match(bagViewSrc, /背包网格[\s\S]*?openInventoryGridRecalibration/)
+  assert.match(bagViewSrc, /runWithConfigurationGuide/)
+  assert.match(bagViewSrc, /collectInventoryGridConfigurationIssues/)
+  assert.match(bagViewSrc, /isInventoryGridConfigured \? '重新校准' : '校准网格'/)
+
+  const fieldSrc = readFileSync(new URL('../src/components/configuration/InventoryGridConfigurationField.vue', import.meta.url), 'utf8')
+  assert.match(fieldSrc, /一键重新定位…/)
+  assert.match(fieldSrc, /手动重新框选/)
+  assert.match(fieldSrc, /画面网格预览/)
+  assert.doesNotMatch(fieldSrc, /游戏内闪框预览/)
 })

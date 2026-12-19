@@ -67,7 +67,7 @@
                     </el-radio-button>
                   </el-radio-group>
                 </el-form-item>
-                <el-form-item v-if="bagStore.speedMode === 'adaptive'" label="本机画像" class="module-summary-detail">
+                <el-form-item v-if="bagStore.speedMode === 'adaptive'" label="本机画像" class="module-summary-item">
                   <div class="speed-profile-row">
                     <span class="speed-profile-text">{{ speedProfileSummaryText }}</span>
                     <el-button
@@ -77,6 +77,32 @@
                       @click="handleResetSpeedProfile"
                     >
                       重置测速画像
+                    </el-button>
+                  </div>
+                </el-form-item>
+                <el-form-item class="module-summary-item">
+                  <template #label>
+                    <span class="label-with-help">
+                      背包网格
+                      <el-tooltip content="仅校准右侧原生 12×5（60 格）背包外框；更换分辨率或移动游戏窗口后可在此重新校准" placement="top">
+                        <el-icon class="help-icon" tabindex="0" aria-label="背包网格校准说明"><QuestionFilled /></el-icon>
+                      </el-tooltip>
+                    </span>
+                  </template>
+                  <div class="inventory-grid-row">
+                    <span
+                      class="inventory-grid-text"
+                      :class="{ 'is-unconfigured': !isInventoryGridConfigured }"
+                    >
+                      {{ inventoryGridSummaryText }}
+                    </span>
+                    <el-button
+                      size="small"
+                      plain
+                      :disabled="bagStore.isStashing"
+                      @click="openInventoryGridRecalibration"
+                    >
+                      {{ isInventoryGridConfigured ? '重新校准' : '校准网格' }}
                     </el-button>
                   </div>
                 </el-form-item>
@@ -433,13 +459,17 @@ import {
 } from '../../../shared/bagConfig.js'
 import {
   collectBagConfigurationIssues,
+  collectInventoryGridConfigurationIssues,
   collectJunfengConfigurationIssues,
   collectStashPickupConfigurationIssues,
   CONFIGURATION_ACTIONS,
-  CONFIGURATION_MODULES
+  CONFIGURATION_MODULES,
+  isConfiguredGrid,
+  suspectedInventoryGridIssue
 } from '@/domains/configurationGuide/configurationIssues.js'
 import { configurationIssueFromFailure } from '@/domains/configurationGuide/configurationFailures.js'
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
+import { runWithConfigurationGuide } from '@/domains/configurationGuide/configurationGuideStore.js'
 import { currentServer } from '@/utils/serverContext.js'
 
 const shellRef = ref(null)
@@ -593,6 +623,41 @@ const speedProfileSummaryText = computed(() => {
   parts.push(`已校准 ${profile.sampleRuns} 轮`)
   return parts.join(' · ')
 })
+const isInventoryGridConfigured = computed(() => isConfiguredGrid(settingsStore.inventory))
+const inventoryGridSummaryText = computed(() => {
+  if (!isInventoryGridConfigured.value) return '未校准原生 12×5 背包'
+  const { startPos, slotSize } = settingsStore.inventory
+  return `首格 (${startPos.x}, ${startPos.y}) · 单格 ${slotSize.w}×${slotSize.h}`
+})
+
+function openInventoryGridRecalibration() {
+  const configured = isInventoryGridConfigured.value
+  return runWithConfigurationGuide({
+    moduleId: CONFIGURATION_MODULES.bag,
+    actionId: CONFIGURATION_ACTIONS.start,
+    title: configured ? '重新校准背包网格' : '校准背包网格',
+    continueLabel: '完成',
+    closeOnly: true,
+    completeSubtitle: '背包网格已更新，点击下方“完成”关闭弹窗即可生效。',
+    focusIssueId: 'inventory.grid',
+    forcedIssues: configured
+      ? [suspectedInventoryGridIssue(CONFIGURATION_MODULES.bag, CONFIGURATION_ACTIONS.start)]
+      : [],
+    collect: () => collectInventoryGridConfigurationIssues({
+      moduleId: CONFIGURATION_MODULES.bag,
+      actionId: CONFIGURATION_ACTIONS.start,
+      inventory: settingsStore.inventory
+    }),
+    onComplete: () => {
+      if (bagCorrectionIssue.value?.id === 'inventory.grid') {
+        bagStore.setStopReason('')
+      }
+      if (bagStore.moduleEnabled && !bagStore.isDetecting) {
+        void retryBagDetectionAfterTemplateChange()
+      }
+    }
+  })
+}
 const stashPickupStatus = computed(() => {
   const status = stashPickupStore.state.status
   if (status === 'running') return { type: 'warning', text: '正在取件' }
@@ -821,8 +886,12 @@ async function handleStopStash() {
 .label-with-help { display: inline-flex; align-items: center; gap: 6px; }
 .help-icon { color: var(--text-secondary); cursor: help; }
 .stats-row, .rule-editor { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.speed-profile-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.speed-profile-text { color: var(--text-secondary); font-size: 13px; }
+.speed-profile-row, .inventory-grid-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.speed-profile-text, .inventory-grid-text { color: var(--text-secondary); font-size: 13px; }
+.inventory-grid-text.is-unconfigured { color: var(--warning-color, var(--el-color-warning)); }
+@media (max-width: 820px) {
+  .module-summary-grid { grid-template-columns: 1fr; }
+}
 .rule-editor { margin-top: 0; }
 .rule-editor .el-input { flex: 1; min-width: 220px; }
 .rule-table { margin-top: 16px; }

@@ -286,6 +286,15 @@ export function collectBagConfigurationIssues(context = {}) {
   return createConfigurationCheck(issues, context)
 }
 
+export function collectInventoryGridConfigurationIssues(context = {}) {
+  const moduleId = context.moduleId || CONFIGURATION_MODULES.bag
+  const actionId = context.actionId || CONFIGURATION_ACTIONS.start
+  const issues = isConfiguredGrid(context.inventory)
+    ? []
+    : [inventoryGridIssue(moduleId, actionId, context.inventory)]
+  return createConfigurationCheck(issues, context)
+}
+
 export function collectAllflameReceiverConfigurationIssues(context = {}) {
   const moduleId = CONFIGURATION_MODULES.puzzle
   const actionId = context.actionId || CONFIGURATION_ACTIONS.enable
