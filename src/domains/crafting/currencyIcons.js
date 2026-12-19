@@ -1,3 +1,5 @@
+import { MATERIAL_ICONS } from './materialIcons.js'
+
 // Currency icons, fallback SVG badges, and fixed game-style stash layout groups.
 // All PNG assets use static `new URL(..., import.meta.url).href` so Vite bundles them cleanly
 // and Node ESM tests can import this module without a custom asset loader.
@@ -60,6 +62,7 @@ function toDataUri(svg) {
 }
 
 function defineIcon(id, { src = null, shortLabel, badgeText, accent, secondary = null, bg, border, tier, shape = 'orb' }) {
+  src ??= MATERIAL_ICONS[id]
   const svg = src ? null : buildOrbSvg({ accent, secondary, glyph: badgeText, shape })
   const fallbackSrc = svg ? toDataUri(svg) : src
   return Object.freeze({
@@ -161,6 +164,36 @@ export const CURRENCY_ICON_MAP = Object.freeze(
 )
 
 const RESOURCE_ID_ALIASES = Object.freeze({
+  // The two bench datasets hash localized currency names independently.
+  'resource:5ddaf6a3dcaa559d': 'currency:chaos',
+  'resource:d92e84565dae3e23': 'currency:alteration',
+  'resource:76129213dcb5ccbc': 'currency:transmutation',
+  'resource:e5b656bc1015b2f7': 'currency:augmentation',
+  'resource:8e9f01e437cb1ad7': 'currency:alchemy',
+  'resource:d41b52e35d9b3752': 'currency:regal',
+  'resource:e6c9c6554fee1b28': 'currency:exalted',
+  'resource:64eef14ef84f46a4': 'currency:glassblowers-bauble',
+  'resource:0a9fc58dcda6292e': 'currency:vaal',
+  'resource:5c1a80e2324d9a4b': 'currency:gemcutters-prism',
+  'resource:039757cacbea4579': 'currency:armourers-scrap',
+  'resource:3cef4ef9b3fc6870': 'currency:divine',
+  'resource:5f64e2da7c137b56': 'currency:sacred',
+  'resource:d16dc1077018bedd': 'currency:blessed',
+  'resource:4fed9a606e2b5eb2': 'currency:chaos',
+  'resource:55bb851e4f2a9839': 'currency:alteration',
+  'resource:50edd63028eaeb89': 'currency:transmutation',
+  'resource:7e383e30f0b1a188': 'currency:augmentation',
+  'resource:32dfa4dc848b5811': 'currency:alchemy',
+  'resource:fe4e8d462b8e9e42': 'currency:regal',
+  'resource:f6b2ca8e7617d5f0': 'currency:exalted',
+  'resource:2f89ba771b694528': 'currency:glassblowers-bauble',
+  'resource:0bf6348df4546eeb': 'currency:vaal',
+  'resource:e3c9373238d17c9a': 'currency:gemcutters-prism',
+  'resource:dda53a2d7088d0cd': 'currency:armourers-scrap',
+  'resource:78bddec5f6bdd0d2': 'currency:divine',
+  'resource:6af068d84b523902': 'currency:sacred',
+  'resource:213329d03864c53b': 'currency:blessed',
+
   'currency:veiled-exalted-orb': 'veiled:exalted',
   'currency:veiled-chaos-orb': 'veiled:chaos',
   'currency:orb-of-conflict': 'eldritch:conflict',
@@ -288,4 +321,10 @@ export function getCurrencyIcon(actionId) {
     }))
   }
   return UNKNOWN_ICON_CACHE.get(key)
+}
+
+// Unknown costs (e.g. individual beasts) have no verified material image.
+export function materialIconSrc(resourceId) {
+  const id = RESOURCE_ID_ALIASES[resourceId] || resourceId
+  return CURRENCY_ICON_MAP[id]?.src || MATERIAL_ICONS[id] || ''
 }

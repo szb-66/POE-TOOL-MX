@@ -84,7 +84,7 @@
                 <el-tag v-else-if="record.operation === 'restore-snapshot'" size="small" type="warning">快照回档</el-tag>
               </div>
               <p class="step-summary">{{ record.summary }}</p>
-              <small v-if="record.costs?.length" class="step-cost">消耗：{{ formatCosts(record.costs) }}</small>
+              <small v-if="record.costs?.length" class="step-cost">消耗：<MaterialCosts :costs="record.costs" /></small>
               <small v-if="record.removedModifier">移除：{{ affixText(record.removedModifier) }}</small>
               <small v-if="record.addedModifier">添加：{{ affixText(record.addedModifier) }}</small>
               <small v-if="record.addedInfluenceModifier">新增势力词缀：{{ affixText(record.addedInfluenceModifier) }}</small>
@@ -112,14 +112,14 @@
 </template>
 
 <script setup>
+import MaterialCosts from './MaterialCosts.vue'
 import { computed, ref } from 'vue'
 import { useCraftingStore } from '../craftingStore.js'
-import { getCurrencyIcon } from '../currencyIcons.js'
+import { materialIconSrc } from '../currencyIcons.js'
 import {
   RESOURCE_CATEGORY_META,
   affixText,
   eldritchSourceLabel,
-  formatCosts,
   formatShortTime,
   rarityLabel,
   resourceCategoryKey
@@ -140,13 +140,7 @@ const groupedCosts = computed(() => {
   for (const entry of store.costTotals) {
     const catId = resourceCategoryKey(entry.resourceId)
     const list = buckets.get(catId) ?? []
-    const icon = entry.resourceId?.startsWith('currency:') || entry.resourceId?.startsWith('eldritch:') || entry.resourceId?.startsWith('influence:') || entry.resourceId?.startsWith('veiled:')
-      ? getCurrencyIcon(entry.resourceId)
-      : null
-    list.push({
-      ...entry,
-      iconSrc: icon?.src || icon?.fallbackSrc || ''
-    })
+    list.push({ ...entry, iconSrc: materialIconSrc(entry.resourceId) })
     buckets.set(catId, list)
   }
   return RESOURCE_CATEGORY_META
