@@ -8,7 +8,7 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     id: 'inventory.grid',
     diagram: 'inventory-grid',
     title: '原生 12×5 背包外框示意图',
-    why: '只框右侧原生 12×5（60 格）外框，助手靠总宽除 12、总高除 5 推算每格中心；框入国服左侧小背包或上方装备栏会把格子间距算歪。',
+    why: '请先在游戏中打开背包界面（默认按 I），只框右侧原生 12×5（60 格）外框，助手靠总宽除 12、总高除 5 推算每格中心；框入国服左侧小背包或上方装备栏会把格子间距算歪。',
     doLabel: '正确：仅框右侧原生 12×5 格子外框',
     dontLabel: '勿框：国服左侧扩展包与上方装备栏',
     supportsAutoLocate: true
@@ -16,26 +16,44 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
   'template.stash-title': Object.freeze({
     id: 'template.stash-title',
     diagram: 'stash-title',
-    title: '仓库顶部静态标题示意图',
-    why: '只框顶部固定不变的“仓库 / STASH”标题文字来判断面板是否打开；若框入下方物品格，东西一变就会识别失败。',
-    doLabel: '正确：仅框顶部“仓库”固定标题字',
+    title: '仓库顶部静态标题参考',
+    why: '请先在游戏中打开仓库界面，只框左侧顶部固定不变的“仓库 / STASH”标题文字来判断面板是否打开；若框入下方物品格，东西一变就会识别失败。',
+    doLabel: '正确：仅框顶部“仓库”固定标题牌',
     dontLabel: '勿框：下方页签栏与动态物品格子',
     supportsAutoLocate: true
   }),
   'template.inventory-title': Object.freeze({
     id: 'template.inventory-title',
     diagram: 'inventory-title',
-    title: '背包顶部静态标题示意图',
-    why: '只框顶部固定不变的“背包 / INVENTORY”标题文字来判断面板是否打开；若框入下方装备栏或物品格，换装后就会识别失败。',
-    doLabel: '正确：仅框顶部“背包”固定标题字',
+    title: '背包顶部静态标题参考',
+    why: '请先在游戏中打开背包界面（默认按 I），只框右侧顶部固定不变的“背包 / INVENTORY”标题文字来判断面板是否打开；若框入下方装备栏或物品格，换装后就会识别失败。',
+    doLabel: '正确：仅框顶部“背包”固定标题牌',
     dontLabel: '勿框：下方装备栏与背包物品格',
     supportsAutoLocate: true
+  }),
+  'template.junfeng-reward-title': Object.freeze({
+    id: 'template.junfeng-reward-title',
+    diagram: 'junfeng-reward-title',
+    title: '君锋镇异界冒险地图物品收获面板标题示意',
+    why: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再框选该收获面板顶部的固定标题文字，用于确认收获面板已打开。',
+    doLabel: '正确：收获面板顶部固定标题文字',
+    dontLabel: '勿框：下方 12×11 物品格或排图圆盘界面',
+    supportsAutoLocate: false
+  }),
+  'template.allflame-receiver-title': Object.freeze({
+    id: 'template.allflame-receiver-title',
+    diagram: 'allflame-receiver-title',
+    title: '永火接收舱顶部标题示意',
+    why: '请先在游戏内打开“永火接收舱”界面，再仅框选接收舱顶部的固定标题文字，不要框入下方可变化格子或背景。',
+    doLabel: '正确：永火接收舱顶部固定标题文字',
+    dontLabel: '勿框：下方物品格或普通仓库面板',
+    supportsAutoLocate: false
   }),
   'stash-grid.root': Object.freeze({
     id: 'stash-grid.root',
     diagram: 'stash-grid-root',
     title: '普通仓库页（文件夹外）网格示意图',
-    why: '文件夹外普通仓库页顶缘较高，请紧贴 12×12（或 24×24）内部格子总外框框选，确保每格点击坐标居中不偏。',
+    why: '请先在游戏中打开普通仓库页（文件夹外），紧贴 12×12（或 24×24）内部格子总外框框选，确保每格点击坐标居中不偏。',
     doLabel: '正确：紧贴普通仓库格子总外框',
     dontLabel: '勿框：上方标签栏与底部搜索框',
     supportsAutoLocate: true
@@ -44,10 +62,82 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     id: 'stash-grid.folder',
     diagram: 'stash-grid-folder',
     title: '文件夹内仓库页网格示意图',
-    why: '文件夹内仓库多了一排子页签导致网格整体下移，请按实际存放页签紧贴内部格子总外框框选。',
+    why: '请先在游戏中打开文件夹内的仓库页；文件夹内多了一排子页签导致网格整体下移，请紧贴子页签下方的格子总外框框选。',
     doLabel: '正确：子页签下方的格子总外框',
     dontLabel: '勿框：顶部文件夹主/子两排页签',
     supportsAutoLocate: true
+  }),
+  'junfeng.grid': Object.freeze({
+    id: 'junfeng.grid',
+    diagram: 'junfeng-grid',
+    title: '君锋镇异界冒险地图物品收获面板 12×11 网格示意',
+    why: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”，紧贴下方 12×11（132 格）物品收获格子总外框从左上角拖到右下角。',
+    doLabel: '正确：紧贴收获面板 12×11 物品格总外框',
+    dontLabel: '勿框：顶部标题栏、按钮区或外围边框',
+    supportsAutoLocate: false
+  }),
+  'stash-tab.currency': Object.freeze({
+    id: 'stash-tab.currency',
+    diagram: 'stash-tab-list',
+    title: '仓库根目录页签列表区域示意',
+    why: '请先在游戏内打开仓库并展开左侧仓库页签列表，仅框选根目录页签的“图标 + 名称”文字内容区，用于做装与洗图前自动切到通货页。',
+    doLabel: '正确：左侧列表内“图标 + 页签名称”内容区',
+    dontLabel: '勿框：右侧滚动条、外围装饰框与仓库物品格',
+    supportsAutoLocate: false
+  }),
+  'faustus.grid': Object.freeze({
+    id: 'faustus.grid',
+    diagram: 'faustus-grid',
+    title: '浮士德市集 12×12 网格参考',
+    why: '请先在游戏内打开浮士德市集界面（异步交易/商人页），紧贴左侧 12×12 完整市集格子总外框框选；该区域独立保存，不复用普通仓库坐标。',
+    doLabel: '正确：紧贴浮士德市集 12×12 格子总外框',
+    dontLabel: '勿框：上方页签栏与下方搜索/按钮区',
+    supportsAutoLocate: false
+  }),
+  'sanctum.map-group': Object.freeze({
+    id: 'sanctum.map-group',
+    diagram: 'sanctum-map-group',
+    title: '圣所地图识别校准区域示意',
+    why: '请先在圣所内打开禁域地图，分别框选顶部稳定标题、覆盖全部房间与连线的地图范围、单个房间内框以及连线路径颜色样本。',
+    doLabel: '正确：打开禁域地图后按项紧贴目标框选',
+    dontLabel: '勿框：地图外场景或悬浮提示遮挡区',
+    supportsAutoLocate: false
+  }),
+  'sanctum.embedded-hud': Object.freeze({
+    id: 'sanctum.embedded-hud',
+    diagram: 'sanctum-embedded-hud',
+    title: '圣所地图内状态栏校准示意',
+    why: '请保持圣所禁域地图与内嵌状态栏同时显示，分别框选右上角金币面板、坚毅/启迪完整模块、稳定装饰锚点以及状态/奖励图标范围。',
+    doLabel: '正确：地图开启状态下的内嵌状态栏对应模块',
+    dontLabel: '勿框：悬停展开后的浮层或会跳动的纯数字',
+    supportsAutoLocate: false
+  }),
+  'sanctum.standalone-hud': Object.freeze({
+    id: 'sanctum.standalone-hud',
+    diagram: 'sanctum-standalone-hud',
+    title: '圣所独立状态栏校准示意',
+    why: '请在圣所场景内关闭禁域地图，露出独立状态栏与“禁域地图”入口文字后再逐项框选。',
+    doLabel: '正确：关闭地图后的完整独立状态栏与入口文字',
+    dontLabel: '勿框：开启地图时的内嵌状态栏位置',
+    supportsAutoLocate: false
+  }),
+  'puzzle.inventory': Object.freeze({
+    id: 'puzzle.inventory',
+    diagram: 'puzzle-inventory',
+    title: '6×10 碎片仓库网格示意',
+    why: '请先打开对应的 6×10 碎片仓库界面，紧贴全部 60 格的外边框从左上角拖到右下角，再按需标定第 1/2 页页签点。',
+    doLabel: '正确：紧贴 6×10 碎片格子总外框',
+    dontLabel: '勿框：上方页签标题与外围装饰边框',
+    supportsAutoLocate: false
+  }),
+  'puzzle.atlas': Object.freeze({
+    id: 'puzzle.atlas',
+    diagram: 'puzzle-atlas',
+    title: '3×3 海图区网格示意',
+    why: '请先打开海图拼图界面，紧贴中央完整 3×3 九格的外边框从左上角拖到右下角。',
+    doLabel: '正确：紧贴完整 3×3 九格总外框',
+    dontLabel: '勿框：外围按钮区或相邻碎片格',
+    supportsAutoLocate: false
   }),
   'combat.potion.health': Object.freeze({
     id: 'combat.potion.health',
@@ -80,7 +170,7 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     id: 'item.position',
     diagram: 'item-position',
     title: '待制作装备正中心取点示意图',
-    why: '自动洗练时鼠标会右键点通货、再左键点此处的目标装备，请点在通货页中央制作槽（或装备图标）正中心，窗口移动后需重取。',
+    why: '请先在游戏中打开通货仓库页（或放有待制作装备的界面），点在中央制作槽（或装备图标）正中心，窗口移动后需重取。',
     doLabel: '正确：待制作装备图标正中心',
     dontLabel: '勿点：装备格边缘或空白通货槽',
     supportsAutoLocate: false
@@ -89,7 +179,7 @@ export const CALIBRATION_GUIDE_ITEMS = Object.freeze({
     id: 'currency.point',
     diagram: 'currency-point',
     title: '通货图标正中心取点示意图',
-    why: '自动洗练时鼠标会右键点该通货、再左键点目标装备，请点在通货图标正中心（窗口移动或切换非通货页后需核对）。',
+    why: '请先在游戏中打开通货仓库页，点在目标通货图标正中心（窗口移动或切换非通货页后需核对）。',
     doLabel: '正确：目标通货图标正中心',
     dontLabel: '勿点：堆叠数字边角或相邻通货格',
     supportsAutoLocate: false

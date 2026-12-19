@@ -179,9 +179,9 @@ export const {
 } = inventoryGridPreview
 
 /**
- * 截取指定物理像素矩形列表对应的 PNG 图像（用于基于游戏窗口客户区一键截取仓库/背包标题模板）。
+ * 截取指定物理像素矩形列表对应的 PNG 图像（用于基于游戏窗口客户区一键截取标题或网格预览）。
  */
-export async function capturePhysicalRegions(regionsByKey = {}, { activateGame = true } = {}) {
+export async function capturePhysicalRegions(regionsByKey = {}, { activateGame = true, lowVarianceMessage = '' } = {}) {
   const entries = Object.entries(regionsByKey || {}).filter(([, r]) => (
     r && Number(r.right) > Number(r.left) && Number(r.bottom) > Number(r.top)
   ))
@@ -252,7 +252,7 @@ export async function capturePhysicalRegions(regionsByKey = {}, { activateGame =
         template = template.resize({ ...crop.targetSize, quality: 'best' })
       }
       if (!hasUsefulPixelVariance(template.toBitmap())) {
-        throw new Error('截取画面信息过少，请确认游戏中已同时打开仓库与背包界面后再试')
+        throw new Error(lowVarianceMessage || '截取画面信息过少，请确认游戏中已打开对应界面且窗口未被遮挡后再试')
       }
       const actualSize = template.getSize()
       items[key] = {
@@ -269,9 +269,79 @@ export async function capturePhysicalRegions(regionsByKey = {}, { activateGame =
     return {
       success: false,
       code: error?.code || 'AUTO_CAPTURE_FAILED',
-      error: error?.message || '自动截取标题区域失败'
+      error: error?.message || '自动截取目标区域失败'
     }
   } finally {
     if (activateGame) await restoreMain()
+  }
+}
+
+/**
+ * 截取指定物理区域（自动扩展少量外边距）并返回 data URL 与目标网格相对百分比位置，供界面内叠加网格线核对。
+ */
+export async function captureRegionPreview(options = {}) {
+  const raw = options?.region
+  const left = Math.round(Number(raw?.left))
+  const top = Math.round(Number(raw?.top))
+  const right = Math.round(Number(raw?.right))
+  const bottom = Math.round(Number(raw?.bottom))
+  if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) {
+    return { success: false, error: '无效的预览区域坐标' }
+  }
+
+  const padding = Math.max(0, Math.min(120, Math.round(Number(options?.padding ?? 28) || 0)))
+  const displays = screen.getAllDisplays()
+  const displayMetas = displays.map(display => ({
+    display,
+    physicalBounds: getDisplayPhysicalBounds(display, process.platform, point => screen.dipToScreenPoint(point))
+  }))
+  const centerX = Math.round((left + right) / 2)
+  const centerY = Math.round((top + bottom) / 2)
+  const matched = displayMetas.find(meta => (
+    centerX >= meta.physicalBounds.x
+    && centerX < meta.physicalBounds.x + meta.physicalBounds.width
+    && centerY >= meta.physicalBounds.y
+    && centerY < meta.physicalBounds.y + meta.physicalBounds.height
+  )) || displayMetas[0]
+
+  const bounds = matched?.physicalBounds
+  const paddedRegion = bounds ? {
+    left: Math.max(bounds.x, left - padding),
+    top: Math.max(bounds.y, top - padding),
+    right: Math.min(bounds.x + bounds.width, right + padding),
+    bottom: Math.min(bounds.y + bounds.height, bottom + padding)
+  } : {
+    left: left - padding,
+    top: top - padding,
+    right: right + padding,
+    bottom: bottom + padding
+  }
+
+  const captured = await capturePhysicalRegions(
+    { preview: paddedRegion },
+    {
+      activateGame: options?.activateGame !== false,
+      lowVarianceMessage: String(options?.lowVarianceMessage || '').trim()
+    }
+  )
+  if (!captured?.success) return captured
+  const item = captured.items?.preview
+  if (!item?.png?.length) return { success: false, error: '未截取到游戏画面，请重试' }
+
+  const padW = Math.max(1, paddedRegion.right - paddedRegion.left)
+  const padH = Math.max(1, paddedRegion.bottom - paddedRegion.top)
+  return {
+    success: true,
+    previewUrl: `data:image/png;base64,${item.png.toString('base64')}`,
+    region: { left, top, right, bottom },
+    captureRegion: paddedRegion,
+    gridBox: {
+      leftPct: ((left - paddedRegion.left) / padW) * 100,
+      topPct: ((top - paddedRegion.top) / padH) * 100,
+      widthPct: ((right - left) / padW) * 100,
+      heightPct: ((bottom - top) / padH) * 100
+    },
+    scaleFactor: item.scaleFactor || 1,
+    capturedAt: new Date().toISOString()
   }
 }

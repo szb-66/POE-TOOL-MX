@@ -29,6 +29,8 @@
       </div>
     </div>
 
+    <p v-if="panelOpenTip" class="template-capture-field__open-tip">{{ panelOpenTip }}</p>
+
     <el-dialog v-if="supportsAutoCapture" v-model="dialogOpen" append-to-body
       :title="label" width="min(460px, 92vw)" align-center
       :close-on-click-modal="false" :close-on-press-escape="!autoCapturing"
@@ -118,7 +120,15 @@ const props = defineProps({
 const AUTO_CAPTURE_TYPES = new Set(['stashTitle', 'inventoryTitle'])
 const GUIDE_KEY_MAP = Object.freeze({
   stashTitle: 'template.stash-title',
-  inventoryTitle: 'template.inventory-title'
+  inventoryTitle: 'template.inventory-title',
+  junfengRewardTitle: 'template.junfeng-reward-title',
+  allflameReceiverTitle: 'template.allflame-receiver-title'
+})
+const PANEL_OPEN_TIPS = Object.freeze({
+  stashTitle: '请先在游戏中打开仓库界面，再截取或框选左侧顶部“仓库 / STASH”标题牌。',
+  inventoryTitle: '请先在游戏中打开背包界面（默认按 I），再截取或框选右侧顶部“背包 / INVENTORY”标题牌。',
+  junfengRewardTitle: '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”（勿停留在普通仓库、异界冒险排图圆盘或镇子界面），再手动框选该收获面板顶部的固定标题文字。',
+  allflameReceiverTitle: '请先在游戏内打开“永火接收舱”界面，再手动框选接收舱顶部的固定标题文字。'
 })
 
 const CAPTURE_KEYS = Object.freeze({
@@ -137,6 +147,7 @@ const previewLoadFailed = ref(false)
 const regionKeys = ['left', 'top', 'right', 'bottom']
 const supportsAutoCapture = computed(() => AUTO_CAPTURE_TYPES.has(props.type))
 const guideKey = computed(() => GUIDE_KEY_MAP[props.type] || '')
+const panelOpenTip = computed(() => PANEL_OPEN_TIPS[props.type] || '')
 const templatePath = computed(() => store.templates[props.type] || '')
 const region = computed(() => store.templates[props.regionKey] || {})
 const captureMetadata = computed(() => {
@@ -311,6 +322,12 @@ function updateRegion(key, value) {
 }
 .template-capture-field__guide {
   margin-bottom: 12px;
+}
+.template-capture-field__open-tip {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
 }
 .template-capture-field__header,
 .template-capture-field__actions {

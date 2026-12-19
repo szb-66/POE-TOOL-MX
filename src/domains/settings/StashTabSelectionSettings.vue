@@ -3,10 +3,11 @@
     <div class="section-header"><h3 class="section-title">仓库页识别</h3></div>
     <el-card class="section-card">
       <el-alert
-        title="首版仅支持根目录仓库页，且只用于物品制作和地图制作自动选择通货页。请框选左侧仓库列表的“图标 + 名称”内容区，排除滚动条与外围边框。"
+        title="首版仅支持根目录仓库页，且只用于物品制作和地图制作自动选择通货页。请先在游戏中打开仓库并展开左侧根目录仓库页签列表，框选“图标 + 名称”内容区，排除滚动条与外围边框。"
         type="info"
         :closable="false"
       />
+      <CalibrationVisualExample guide-key="stash-tab.currency" compact class="stash-guide" />
       <el-form label-width="140px" label-position="left" class="stash-form">
         <el-form-item label="自动选择仓库页">
           <el-switch
@@ -83,6 +84,7 @@ import { computed, ref } from 'vue'
 import { electronApi } from '@/api/electron'
 import { STASH_TAB_TYPES, normalizeStashTabSelection } from '../../../shared/stashTabSelection.js'
 import { useSettingsStore } from './settingsStore'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 
 const emit = defineEmits(['configured'])
 const store = useSettingsStore()
@@ -154,6 +156,7 @@ function mappedLabels(keys = []) {
 .section-header { margin: 0 0 var(--spacing-sm) var(--spacing-xs); }
 .section-title { margin: 0; font-size: var(--font-size-md); font-weight: 600; }
 .section-card { margin-bottom: var(--spacing-lg); box-shadow: none; border: 1px solid var(--border-base); }
+.stash-guide { margin-top: 14px; }
 .stash-form { margin-top: 16px; }
 .region-summary { margin-left: 12px; color: var(--text-secondary); font-size: 13px; }
 .mapping-title { margin: 4px 0 12px; font-weight: 600; }

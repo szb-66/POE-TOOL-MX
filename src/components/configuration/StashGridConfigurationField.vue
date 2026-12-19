@@ -1,42 +1,118 @@
 <template>
   <div class="stash-grid-field-wrap">
     <CalibrationVisualExample v-if="showGuide && guideKey" :guide-key="guideKey" />
+    <p v-if="openTip" class="stash-grid-field__open-tip">{{ openTip }}</p>
     <div class="stash-grid-field">
       <el-button
-        v-if="showAutoLocate"
+        v-if="canAutoLocate"
         type="primary"
-        :loading="autoLocating"
+        :loading="autoLocating || capturingPreview"
         :disabled="disabled || loading"
-        @click="$emit('auto-locate')"
+        @click="openAutoLocateDialog"
       >
-        按游戏窗口自动定位并预览
+        {{ configured ? '一键重新定位…' : '一键定位并预览…' }}
       </el-button>
       <el-button
-        :type="showAutoLocate ? 'default' : 'primary'"
-        :plain="showAutoLocate"
+        :type="canAutoLocate ? 'default' : 'primary'"
+        :plain="canAutoLocate"
         :loading="loading"
-        :disabled="disabled || autoLocating"
+        :disabled="disabled || autoLocating || capturingPreview"
         @click="$emit('pick')"
       >
-        {{ configured ? '重新框选' : '手动框选' }}{{ label }}
+        {{ configured ? '手动重新框选' : '手动框选' }}{{ label }}
       </el-button>
       <el-button
-        v-if="configured && showAutoLocate"
+        v-if="configured"
+        plain
+        :loading="capturingPreview"
+        :disabled="disabled || loading || autoLocating"
+        @click="captureSavedGridPreview"
+      >
+        画面网格预览
+      </el-button>
+      <el-button
+        v-if="configured && canAutoLocate"
         plain
         :loading="previewing"
-        :disabled="disabled || loading || autoLocating"
+        :disabled="disabled || loading || autoLocating || capturingPreview"
         @click="$emit('preview')"
       >
-        预览网格
+        游戏内闪框预览
       </el-button>
       <el-tag :type="configured ? 'success' : 'info'">{{ configured ? '已校准' : '未校准' }}</el-tag>
       <span v-if="configured" class="stash-grid-field__summary">{{ summary }}</span>
     </div>
+
+    <div v-if="configured && savedPreview" class="grid-inline-preview">
+      <div class="grid-inline-preview__head">
+        <span>当前 {{ gridSpec.cols }}×{{ gridSpec.rows }} {{ label }}实机画面预览</span>
+        <div class="grid-inline-preview__actions">
+          <el-button text size="small" :loading="capturingPreview" @click="captureSavedGridPreview">刷新画面</el-button>
+          <el-button text size="small" @click="savedPreview = null">收起</el-button>
+        </div>
+      </div>
+      <div class="grid-preview-stage">
+        <img :src="savedPreview.previewUrl" :alt="`已保存 ${label} 画面预览`" />
+        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+      </div>
+    </div>
+
+    <el-alert
+      v-if="inlinePreviewError"
+      type="warning"
+      :closable="true"
+      :title="inlinePreviewError"
+      @close="inlinePreviewError = ''"
+    />
+
+    <el-dialog
+      v-if="canAutoLocate"
+      v-model="dialogOpen"
+      append-to-body
+      :title="`一键定位${label}`"
+      width="min(540px, 92vw)"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="!capturingPreview"
+      :show-close="!capturingPreview"
+      @close="resetDialogState"
+    >
+      <div class="grid-review">
+        <strong>{{ openTip }}</strong>
+        <p v-if="!candidate">点击下方按钮后，助手会按当前游戏窗口推算仓库格子区域并截取真实画面叠加 12×12 绿线预览，确认对齐后再保存。</p>
+        <template v-else>
+          <div class="grid-review__capture">
+            <div class="grid-review__capture-head">
+              <span>本次实际截取 · 叠加 12×12 绿网格预览（尚未保存）</span>
+              <small>{{ candidate.estimated.width }} × {{ candidate.estimated.height }}</small>
+            </div>
+            <div class="grid-preview-stage">
+              <img :src="candidate.previewUrl" :alt="`自动定位 ${label} 画面预览`" />
+              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+            </div>
+          </div>
+          <p>请核对绿色网格线是否紧贴仓库内格子外框。若与当前仓库页偏移（例如普通页/文件夹页不匹配），请切页后重新截取，或改用手动框选调整。</p>
+        </template>
+        <el-alert v-if="dialogError" type="warning" :closable="false" :title="dialogError" />
+      </div>
+      <template #footer>
+        <el-button :disabled="capturingPreview" @click="dialogOpen = false">取消</el-button>
+        <el-button :disabled="capturingPreview" @click="switchToManualPick">改用手动框选</el-button>
+        <el-button :type="candidate ? 'default' : 'primary'" :loading="capturingPreview" @click="captureAutoLocatePreview">
+          {{ candidate || dialogError ? '重新截取' : '已打开对应仓库页，截取并预览' }}
+        </el-button>
+        <el-button v-if="candidate" type="primary" :disabled="capturingPreview" @click="confirmAutoLocate">
+          {{ configured ? '确认覆盖' : '确认保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { electronApi } from '@/api/electron'
+import { estimateStashGridRegion } from '../../../shared/poeHudGeometry.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
 
 const props = defineProps({
@@ -51,8 +127,31 @@ const props = defineProps({
   previewing: { type: Boolean, default: false }
 })
 
-defineEmits(['pick', 'auto-locate', 'preview'])
-const guideKey = computed(() => props.kind === 'folder' ? 'stash-grid.folder' : 'stash-grid.root')
+const emit = defineEmits(['pick', 'auto-locate', 'preview', 'commit-auto-locate'])
+
+const dialogOpen = ref(false)
+const capturingPreview = ref(false)
+const candidate = ref(null)
+const dialogError = ref('')
+const savedPreview = ref(null)
+const inlinePreviewError = ref('')
+
+const guideKey = computed(() => {
+  if (props.kind === 'junfeng') return 'junfeng.grid'
+  return props.kind === 'folder' ? 'stash-grid.folder' : 'stash-grid.root'
+})
+const canAutoLocate = computed(() => props.showAutoLocate && props.kind !== 'junfeng')
+const gridSpec = computed(() => props.kind === 'junfeng' ? { cols: 12, rows: 11 } : { cols: 12, rows: 12 })
+const openTip = computed(() => {
+  if (props.kind === 'junfeng') {
+    return '请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”，再框选下方完整的 12×11 物品收获网格（共 132 格）。'
+  }
+  if (props.kind === 'folder') {
+    return '请先在游戏中打开“文件夹内的仓库页”，确保两排页签下方的仓库格子完整可见。'
+  }
+  return '请先在游戏中打开“普通仓库页（文件夹外）”，确保左侧仓库格子完整可见。'
+})
+
 const configured = computed(() => Boolean(props.calibration))
 const summary = computed(() => {
   const value = props.calibration || {}
@@ -61,10 +160,177 @@ const summary = computed(() => {
   if (!(Number(width) > 0 && Number(height) > 0)) return '已保存校准区域'
   return `${Math.round(Number(width))} × ${Math.round(Number(height))}`
 })
+
+function buildGridOverlayStyle(box = {}) {
+  return {
+    left: `${box.leftPct ?? 0}%`,
+    top: `${box.topPct ?? 0}%`,
+    width: `${box.widthPct ?? 100}%`,
+    height: `${box.heightPct ?? 100}%`,
+    backgroundSize: `${100 / gridSpec.value.cols}% ${100 / gridSpec.value.rows}%`
+  }
+}
+
+function calibrationRegion(value) {
+  if (!value || typeof value !== 'object') return null
+  const r = value.region && typeof value.region === 'object' ? value.region : value
+  const left = Number(r.left ?? r.x)
+  const top = Number(r.top ?? r.y)
+  const right = r.right !== undefined ? Number(r.right) : left + Number(r.width)
+  const bottom = r.bottom !== undefined ? Number(r.bottom) : top + Number(r.height)
+  if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) return null
+  return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) }
+}
+
+function openAutoLocateDialog() {
+  dialogError.value = ''
+  candidate.value = null
+  dialogOpen.value = true
+}
+
+function resetDialogState() {
+  dialogError.value = ''
+  candidate.value = null
+}
+
+function switchToManualPick() {
+  dialogOpen.value = false
+  emit('pick')
+}
+
+async function captureAutoLocatePreview() {
+  if (capturingPreview.value) return
+  capturingPreview.value = true
+  dialogError.value = ''
+  try {
+    const bounds = await electronApi.window.getGameClientBounds?.()
+    if (!bounds?.success || !bounds.clientRect) {
+      throw new Error(bounds?.error?.message || bounds?.error || '请先启动《流放之路 1》并打开对应仓库页后再试')
+    }
+    const estimated = estimateStashGridRegion(bounds.clientRect, props.kind)
+    if (!estimated) throw new Error('游戏窗口尺寸异常，无法推算仓库网格，请改用手动框选')
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region: estimated,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开对应仓库页且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '截取仓库画面失败，请重试或改用手动框选')
+    }
+    candidate.value = {
+      estimated,
+      scaleFactor: bounds.scaleFactor || 1,
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    dialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
+  } finally {
+    capturingPreview.value = false
+  }
+}
+
+function confirmAutoLocate() {
+  if (!candidate.value) return
+  const confirmed = candidate.value
+  savedPreview.value = {
+    previewUrl: confirmed.previewUrl,
+    gridBox: confirmed.gridBox
+  }
+  dialogOpen.value = false
+  emit('commit-auto-locate', { estimated: confirmed.estimated, scaleFactor: confirmed.scaleFactor })
+  emit('auto-locate', { estimated: confirmed.estimated, scaleFactor: confirmed.scaleFactor })
+}
+
+async function captureSavedGridPreview() {
+  if (capturingPreview.value || !configured.value) return
+  capturingPreview.value = true
+  inlinePreviewError.value = ''
+  try {
+    const region = calibrationRegion(props.calibration)
+    if (!region) throw new Error('当前校准区域无效，请重新框选')
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: props.kind === 'junfeng'
+        ? '截取画面信息过少，请确认游戏中已打开君锋镇异界冒险的地图物品收获面板'
+        : '截取画面信息过少，请确认游戏中已打开对应仓库页且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '无法截取当前网格画面')
+    }
+    savedPreview.value = {
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    inlinePreviewError.value = error?.message || '画面网格预览失败'
+  } finally {
+    capturingPreview.value = false
+  }
+}
 </script>
 
-<style scoped>
-.stash-grid-field-wrap { display: grid; gap: 10px; }
+<style scoped lang="less">
+.stash-grid-field-wrap { display: grid; gap: 8px; }
+.stash-grid-field__open-tip { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
 .stash-grid-field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .stash-grid-field__summary { color: var(--text-secondary); font-size: 13px; }
+.grid-inline-preview {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 56%, var(--surface-1));
+  max-width: 460px;
+}
+.grid-inline-preview__head,
+.grid-review__capture-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  small { font-size: 11px; color: var(--text-secondary); }
+}
+.grid-inline-preview__actions { display: inline-flex; align-items: center; gap: 4px; }
+.grid-preview-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+  img { display: block; width: 100%; height: auto; max-height: 36vh; object-fit: contain; }
+}
+.grid-preview-overlay {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--success-color);
+  background-color: color-mix(in srgb, var(--success-color) 10%, transparent);
+  background-image:
+    linear-gradient(to right, rgba(34, 197, 94, 0.85) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 197, 94, 0.85) 1px, transparent 1px);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+.grid-review {
+  display: grid;
+  gap: 12px;
+  line-height: 1.6;
+  p { margin: 0; color: var(--el-text-color-regular); }
+}
+.grid-review__capture {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
 </style>

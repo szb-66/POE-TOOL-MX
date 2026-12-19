@@ -115,7 +115,7 @@ export const useJunfengStore = defineStore('junfeng', () => {
           actionId: CONFIGURATION_ACTIONS.capture,
           title: '完成君锋镇识别配置',
           continueLabel: '完成',
-          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇奖励界面后再运行检测预览。',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇异界冒险的地图物品收获面板后再运行检测预览。',
           closeOnly: true,
           collect: () => collectConfiguration(CONFIGURATION_ACTIONS.capture)
         })
@@ -152,7 +152,7 @@ export const useJunfengStore = defineStore('junfeng', () => {
           actionId: CONFIGURATION_ACTIONS.start,
           title: '完成君锋镇配置',
           continueLabel: '完成',
-          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇奖励界面后再开始拾取。',
+          completeSubtitle: '配置已完成，点击“完成”关闭弹窗，回到游戏打开君锋镇异界冒险的地图物品收获面板后再开始拾取。',
           closeOnly: true,
           collect: () => collectConfiguration(CONFIGURATION_ACTIONS.start)
         })

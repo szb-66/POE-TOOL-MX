@@ -33,6 +33,7 @@
           </div>
           <el-collapse-transition>
             <div v-show="regionExpanded[config.type]" class="configuration-body">
+              <CalibrationVisualExample :guide-key="config.type === 'atlas' ? 'puzzle.atlas' : 'puzzle.inventory'" compact />
               <div v-if="config.preview" class="preview-shell">
                 <div
                   class="preview-stage"
@@ -91,6 +92,7 @@ import { computed, reactive } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PuzzleGlyph from '../PuzzleGlyph.vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import { usePuzzleStore } from '../../../stores/puzzle.js'
 import { useSettingsStore } from '../../settings/settingsStore.js'
 import { collectPuzzleConfigurationIssues, CONFIGURATION_ACTIONS, CONFIGURATION_MODULES } from '@/domains/configurationGuide/configurationIssues.js'

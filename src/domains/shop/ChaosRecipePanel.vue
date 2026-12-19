@@ -63,9 +63,11 @@
           <StashGridConfigurationField
             v-for="entry in calibrationOptions"
             :key="entry.key"
+            :kind="entry.key"
             class="calibration-row"
             :label="`${entry.label} ${entry.size}`"
             :calibration="store.stashGridCalibration[entry.key]"
+            show-guide
             @pick="calibrateStashGrid(entry.key)"
           />
           <el-alert

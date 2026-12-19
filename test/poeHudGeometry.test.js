@@ -258,6 +258,7 @@ test('国服与国际服 IPC 策略均放行窗口客户区边界、校准预览
     'window-get-game-client-bounds',
     'window-preview-calibration',
     'window-close-calibration-preview',
+    'window-capture-region-preview',
     'capture-bag-templates-auto'
   ]) {
     assert.equal(serverChannelFailure(cn, channel, false, []), null, `国服应放行 ${channel}`)

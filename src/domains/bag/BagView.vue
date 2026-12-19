@@ -274,9 +274,14 @@
                   <StashGridConfigurationField
                     v-for="entry in calibrationOptions"
                     :key="entry.key"
+                    :kind="entry.key"
                     :label="entry.label"
                     :calibration="interfaceStore.stashGridCalibration[entry.key]"
+                    show-guide
+                    show-auto-locate
                     @pick="calibrateStashPickupGrid(entry.key)"
+                    @commit-auto-locate="payload => handleAutoLocateStashPickupGrid(entry.key, payload)"
+                    @preview="previewStashPickupGrid(entry.key)"
                   />
                 </div>
               </el-form>
@@ -342,10 +347,13 @@
                     type="junfengRewardTitle"
                     region-key="junfengRewardRegion"
                     label="君锋镇奖励标题模板"
+                    show-guide
                   />
                   <StashGridConfigurationField
+                    kind="junfeng"
                     label="12×11 奖励网格"
                     :calibration="junfengStore.settings.gridRegion"
+                    show-guide
                     @pick="calibrateJunfengGrid"
                   />
                 </div>
@@ -396,6 +404,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { QuestionFilled, VideoPause } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
+import { electronApi } from '@/api/electron'
 import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
@@ -647,6 +656,33 @@ async function calibrateJunfengGrid() {
 
 async function calibrateStashPickupGrid(key) {
   try { await stashPickupStore.calibrate(key) } catch (error) { ElMessage.error(error.message) }
+}
+
+function handleAutoLocateStashPickupGrid(key, payload) {
+  if (!payload?.estimated) return
+  interfaceStore.setStashGridCalibration(key, {
+    left: payload.estimated.left,
+    top: payload.estimated.top,
+    right: payload.estimated.right,
+    bottom: payload.estimated.bottom,
+    scaleFactor: payload.scaleFactor || 1,
+    capturedAt: new Date().toISOString()
+  })
+  ElMessage.success(`已保存${key === 'folder' ? '文件夹内' : '普通'}仓库网格校准`)
+}
+
+async function previewStashPickupGrid(key) {
+  const calibration = interfaceStore.stashGridCalibration?.[key]
+  if (!calibration) return
+  const result = await electronApi.window.previewCalibration?.({
+    mode: 'grid',
+    region: calibration,
+    cols: 12,
+    rows: 12,
+    title: key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览',
+    durationMs: 2800
+  })
+  if (!result?.success) ElMessage.warning(result?.error?.message || result?.error || '无法预览仓库网格')
 }
 
 async function previewJunfeng() {

@@ -22,8 +22,12 @@
                   :inventory="settingsStore.inventory"
                   :loading="bagGridPicking"
                   :previewing="bagGridPreviewing"
+                  :auto-locating="bagGridAutoLocating"
+                  show-guide
+                  show-auto-locate
                   @pick="handlePickBagGrid"
                   @preview="handlePreviewBagGrid"
+                  @commit-auto-locate="handleAutoLocateBagGrid"
                 />
               </el-form-item>
             </el-col>
@@ -202,6 +206,7 @@ const settingsStore = useSettingsStore()
 const coordinatePickingTarget = ref('')
 const bagGridPicking = ref(false)
 const bagGridPreviewing = ref(false)
+const bagGridAutoLocating = ref(false)
 
 const TIMING_FIELD_LABELS = {
   modifierSettleMs: '组合键稳定',
@@ -328,6 +333,29 @@ async function handlePickBagGrid() {
     ElMessage.error(error?.message || '框选背包网格失败')
   } finally {
     bagGridPicking.value = false
+  }
+}
+
+async function handleAutoLocateBagGrid(grid) {
+  if (bagGridAutoLocating.value || !grid) return
+  bagGridAutoLocating.value = true
+  try {
+    const candidate = {
+      ...settingsStore.inventory,
+      startPos: { ...grid.startPos },
+      slotSize: { ...grid.slotSize },
+      region: { ...grid.region }
+    }
+    const commitResult = await updateBagRuntimeConfig({ inventory: candidate })
+    if (!commitResult.success) {
+      ElMessage.error(commitResult.error)
+      return
+    }
+    ElMessage.success(`已保存原生 12×5 背包网格：首格 (${grid.startPos.x}, ${grid.startPos.y})，单格 ${grid.slotSize.w}×${grid.slotSize.h}`)
+  } catch (error) {
+    ElMessage.error(error?.message || '保存背包网格失败')
+  } finally {
+    bagGridAutoLocating.value = false
   }
 }
 

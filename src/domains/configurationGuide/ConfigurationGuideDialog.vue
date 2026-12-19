@@ -34,7 +34,6 @@
               'is-active': issue.id === activeIssue?.id,
               'is-completed': issue.completed
             }"
-            :disabled="issue.completed"
             @click="store.focusIssue(issue.id)"
           >
             <span class="configuration-guide__index">
@@ -51,8 +50,8 @@
         <section class="configuration-guide__editor">
           <template v-if="activeIssue">
             <header>
-              <el-tag :type="activeIssue.state === 'suspect' ? 'warning' : 'danger'" effect="plain">
-                {{ activeIssue.state === 'suspect' ? '疑似定位错误' : '阻塞配置' }}
+              <el-tag :type="activeIssue.completed ? 'success' : activeIssue.state === 'suspect' ? 'warning' : 'danger'" effect="plain">
+                {{ activeIssue.completed ? '已完成（可预览或重新调整）' : activeIssue.state === 'suspect' ? '疑似定位错误' : '阻塞配置' }}
               </el-tag>
               <h3>{{ activeIssue.title }}</h3>
               <p>{{ activeIssue.message }}</p>
@@ -132,7 +131,7 @@ watch(
   }
 )
 const activeIssue = computed(() => (
-  store.issues.find(issue => issue.id === store.focusedIssueId) || store.issues[0] || null
+  store.displayIssues.find(issue => issue.id === store.focusedIssueId) || store.issues[0] || null
 ))
 const progress = computed(() => store.totalCount
   ? Math.round((store.completedCount / store.totalCount) * 100)
@@ -237,7 +236,7 @@ onUnmounted(() => {
   text-align: left;
 }
 .configuration-guide__issue.is-active { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.configuration-guide__issue.is-completed { opacity: .62; cursor: default; }
+.configuration-guide__issue.is-completed { opacity: .82; cursor: pointer; }
 .configuration-guide__issue > span:last-child { display: grid; min-width: 0; gap: 2px; }
 .configuration-guide__issue strong,
 .configuration-guide__issue small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

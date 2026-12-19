@@ -144,19 +144,27 @@ function inventoryGridIssue(moduleId, actionId, inventory, state = 'missing') {
   return issue(moduleId, actionId, 'inventory.grid', 'region', '背包网格', message, 'inventory.grid')
 }
 
+const TEMPLATE_OPEN_PANELS = Object.freeze({
+  'stash-title': '仓库界面',
+  'inventory-title': '背包界面（默认按 I）',
+  'junfeng-reward-title': '君锋镇异界冒险的地图物品收获面板',
+  'allflame-receiver-title': '永火接收舱界面'
+})
+
 function templateIssues(moduleId, actionId, templates = {}, definitions = []) {
   const issues = []
   for (const definition of definitions) {
     const configured = Boolean(text(templates?.[definition.template]))
     const regionValid = isRegion(templates?.[definition.region])
     if (!configured || !regionValid) {
+      const panelName = TEMPLATE_OPEN_PANELS[definition.id] || '对应界面'
       issues.push(issue(
         moduleId,
         actionId,
         `template.${definition.id}`,
         'template',
         definition.label,
-        !configured ? `还未框选「${definition.label}」，请在游戏中打开对应界面后框选` : `「${definition.label}」的识别范围无效，请重新框选`,
+        !configured ? `还未配置「${definition.label}」，请先在游戏内打开${panelName}后再截取或框选` : `「${definition.label}」的识别范围无效，请打开${panelName}后重新配置`,
         `template.${definition.id}`,
         configured ? 'invalid' : 'missing'
       ))
@@ -312,7 +320,7 @@ export function collectJunfengConfigurationIssues(context = {}) {
     { id: 'junfeng-reward-title', label: '君锋镇奖励标题模板', template: 'junfengRewardTitle', region: 'junfengRewardRegion' }
   ])
   if (!context.gridRegion) {
-    issues.push(issue(moduleId, actionId, 'junfeng.grid', 'region', '君锋镇奖励网格', '还未框选君锋镇 12×11 奖励格子区域', 'junfeng.grid'))
+    issues.push(issue(moduleId, actionId, 'junfeng.grid', 'region', '君锋镇奖励网格', '请先在游戏内打开君锋镇异界冒险的地图物品收获面板，再框选下方 12×11 奖励格子区域', 'junfeng.grid'))
   }
   return createConfigurationCheck(issues, context)
 }

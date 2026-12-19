@@ -204,4 +204,8 @@ test('configurationIssues 文案玩家化且保持所有结构化标识与既有
   assert.deepEqual(shop.issues.map(item => item.id), [
     'account.poe-cn', 'account.league', 'template.stash-title', 'template.inventory-title', 'shop.stash-tabs'
   ])
+
+  assert.ok(searchSettingsItems('君锋镇').some(item => item.id === 'detection.interface-detection'))
+  assert.ok(searchSettingsItems('军锋镇').some(item => item.id === 'detection.interface-detection'))
+  assert.ok(searchSettingsItems('收获面板').some(item => item.id === 'detection.interface-detection'))
 })

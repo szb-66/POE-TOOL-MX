@@ -1,51 +1,90 @@
 <template>
   <div v-if="meta" class="calibration-visual-example" :class="{ 'is-compact': compact }">
     <div class="calibration-visual-example__figure" :aria-label="meta.title" role="img">
-      <!-- 1. 原生 12×5 背包网格 -->
-      <svg v-if="meta.diagram === 'inventory-grid'" viewBox="0 0 240 132" class="calibration-svg">
-        <rect x="4" y="4" width="232" height="124" rx="6" class="svg-panel" />
-        <!-- 顶部装备栏误框禁区 -->
-        <rect x="52" y="10" width="176" height="50" rx="3" class="svg-zone-dont" />
-        <rect x="64" y="16" width="22" height="22" rx="2" class="svg-slot-muted" />
-        <rect x="98" y="16" width="32" height="36" rx="2" class="svg-slot-muted" />
-        <rect x="142" y="16" width="26" height="36" rx="2" class="svg-slot-muted" />
-        <rect x="180" y="16" width="28" height="26" rx="2" class="svg-slot-muted" />
-        <text x="140" y="56" text-anchor="middle" class="svg-label-dont">✕ 上方装备栏</text>
-        <!-- 国服左侧额外小包误框禁区 -->
-        <rect x="10" y="66" width="36" height="54" rx="3" class="svg-zone-dont" />
-        <line x1="22" y1="66" x2="22" y2="120" class="svg-grid-muted" />
-        <line x1="34" y1="66" x2="34" y2="120" class="svg-grid-muted" />
-        <text x="28" y="96" text-anchor="middle" class="svg-label-dont">✕</text>
-        <text x="28" y="110" text-anchor="middle" class="svg-label-dont-sm">扩展包</text>
-        <!-- 右侧原生 12×5 正确框选区 -->
-        <rect x="52" y="66" width="176" height="54" rx="3" class="svg-zone-do" />
-        <g class="svg-grid-do">
-          <line v-for="c in 11" :key="`ic-${c}`" :x1="52 + (176 * c) / 12" y1="66" :x2="52 + (176 * c) / 12" y2="120" />
-          <line v-for="r in 4" :key="`ir-${r}`" x1="52" :y1="66 + (54 * r) / 5" x2="228" :y2="66 + (54 * r) / 5" />
+      <!-- 1. 统一实机参考图渲染位（支持任意已接入实图叠绿框/网格/红框禁区） -->
+      <div v-if="realVisual" class="calibration-real-title">
+        <div
+          class="calibration-real-title__frame"
+          :style="{ aspectRatio: realVisual.aspectRatio }"
+        >
+          <img :src="realVisual.src" :alt="realVisual.alt" />
+          <span
+            v-if="realVisual.dontBox"
+            class="calibration-real-title__dont"
+            :style="realVisual.dontBox"
+            :title="meta.dontLabel"
+          />
+          <span
+            v-if="realVisual.doBox"
+            class="calibration-real-title__do"
+            :class="{ 'has-grid': Boolean(realVisual.grid) }"
+            :style="doBoxStyle"
+            :title="meta.doLabel"
+          />
+        </div>
+        <span class="calibration-real-title__caption">{{ realVisual.caption }}</span>
+      </div>
+
+      <!-- 2. 君锋镇异界冒险地图物品收获面板标题 / 永火接收舱标题（待补实机图） -->
+      <svg v-else-if="meta.diagram === 'junfeng-reward-title' || meta.diagram === 'allflame-receiver-title'" viewBox="0 0 240 132" class="calibration-svg">
+        <rect x="12" y="4" width="216" height="124" rx="6" class="svg-panel" />
+        <rect x="44" y="10" width="152" height="26" rx="4" class="svg-zone-do" />
+        <text x="120" y="27" text-anchor="middle" class="svg-title-text">
+          {{ meta.diagram === 'junfeng-reward-title' ? '✓ 收获面板顶部固定标题' : '✓ 永火接收舱顶部标题' }}
+        </text>
+        <rect x="22" y="44" width="196" height="76" rx="4" class="svg-zone-dont" />
+        <g class="svg-grid-muted">
+          <line v-for="c in 7" :key="`jr-c-${c}`" :x1="28 + (184 * c) / 8" y1="50" :x2="28 + (184 * c) / 8" y2="114" />
+          <line v-for="r in 3" :key="`jr-r-${r}`" x1="28" :y1="50 + (64 * r) / 4" x2="212" :y2="50 + (64 * r) / 4" />
         </g>
-        <rect x="96" y="83" width="88" height="20" rx="10" class="svg-pill-do" />
-        <text x="140" y="96" text-anchor="middle" class="svg-pill-text">✓ 原生 12×5</text>
+        <text x="120" y="88" text-anchor="middle" class="svg-label-dont">
+          {{ meta.diagram === 'junfeng-reward-title' ? '✕ 勿框下方 12×11 物品格' : '✕ 勿框下方物品格与背景' }}
+        </text>
       </svg>
 
-      <!-- 2. 仓库标题模板（真实 POE1 游戏标题实图 + 精准选区标注） -->
-      <div v-else-if="meta.diagram === 'stash-title'" class="calibration-real-title">
-        <div class="calibration-real-title__frame">
-          <img :src="stashTitleExample" alt="流放之路 1 仓库顶部标题真实界面示例" />
-          <span class="calibration-real-title__do" title="目标标题文字区域" />
-          <span class="calibration-real-title__dont" title="勿框下方页签栏" />
-        </div>
-        <span class="calibration-real-title__caption">国际服实图 · 绿框为标题牌（国服显示「仓库」）</span>
-      </div>
+      <!-- 3. 君锋镇 12×11 收获网格 / 6×10 碎片仓 / 3×3 海图（待补实机图） -->
+      <svg v-else-if="meta.diagram === 'junfeng-grid' || meta.diagram === 'puzzle-inventory' || meta.diagram === 'puzzle-atlas'" viewBox="0 0 240 132" class="calibration-svg">
+        <rect x="20" y="4" width="200" height="124" rx="6" class="svg-panel" />
+        <rect x="28" y="10" width="184" height="18" rx="3" class="svg-zone-dont" />
+        <text x="120" y="22" text-anchor="middle" class="svg-label-dont-sm">
+          {{ meta.diagram === 'junfeng-grid' ? '✕ 收获面板顶部标题与按钮' : '✕ 顶部页签与外围装饰边框' }}
+        </text>
+        <rect x="28" y="34" width="184" height="84" rx="3" class="svg-zone-do" />
+        <g class="svg-grid-do">
+          <line v-for="c in (meta.diagram === 'puzzle-atlas' ? 2 : 5)" :key="`pg-c-${c}`" :x1="28 + (184 * c) / (meta.diagram === 'puzzle-atlas' ? 3 : 6)" y1="34" :x2="28 + (184 * c) / (meta.diagram === 'puzzle-atlas' ? 3 : 6)" y2="118" />
+          <line v-for="r in (meta.diagram === 'puzzle-atlas' ? 2 : 4)" :key="`pg-r-${r}`" x1="28" :y1="34 + (84 * r) / (meta.diagram === 'puzzle-atlas' ? 3 : 5)" x2="212" :y2="34 + (84 * r) / (meta.diagram === 'puzzle-atlas' ? 3 : 5)" />
+        </g>
+        <rect x="52" y="66" width="136" height="20" rx="10" class="svg-pill-do" />
+        <text x="120" y="79" text-anchor="middle" class="svg-pill-text">
+          {{ meta.diagram === 'junfeng-grid' ? '✓ 12×11 收获网格外框' : meta.diagram === 'puzzle-inventory' ? '✓ 6×10 碎片仓外框' : '✓ 3×3 海图九格外框' }}
+        </text>
+      </svg>
 
-      <!-- 3. 背包标题模板（真实 POE1 游戏标题实图 + 精准选区标注） -->
-      <div v-else-if="meta.diagram === 'inventory-title'" class="calibration-real-title">
-        <div class="calibration-real-title__frame">
-          <img :src="inventoryTitleExample" alt="流放之路 1 背包顶部标题真实界面示例" />
-          <span class="calibration-real-title__do" title="目标标题文字区域" />
-          <span class="calibration-real-title__dont" title="勿框下方装备栏与页签" />
-        </div>
-        <span class="calibration-real-title__caption">国际服实图 · 绿框为标题牌（国服显示「背包」）</span>
-      </div>
+      <!-- 4. 仓库根目录页签列表（待补实机图） -->
+      <svg v-else-if="meta.diagram === 'stash-tab-list'" viewBox="0 0 240 132" class="calibration-svg">
+        <rect x="10" y="4" width="220" height="124" rx="6" class="svg-panel" />
+        <rect x="18" y="12" width="76" height="108" rx="3" class="svg-zone-do" />
+        <rect x="24" y="20" width="64" height="14" rx="2" class="svg-slot-muted" />
+        <rect x="24" y="40" width="64" height="14" rx="2" class="svg-slot-muted" />
+        <rect x="24" y="60" width="64" height="14" rx="2" class="svg-slot-muted" />
+        <rect x="24" y="80" width="64" height="14" rx="2" class="svg-slot-muted" />
+        <text x="56" y="110" text-anchor="middle" class="svg-label-do">✓ 图标+名称</text>
+        <rect x="98" y="12" width="16" height="108" rx="2" class="svg-zone-dont" />
+        <rect x="120" y="12" width="102" height="108" rx="3" class="svg-zone-dont" />
+        <text x="171" y="68" text-anchor="middle" class="svg-label-dont">✕ 滚动条与物品格</text>
+      </svg>
+
+      <!-- 5. 圣所地图/状态栏校准（待补实机图） -->
+      <svg v-else-if="meta.diagram.startsWith('sanctum-')" viewBox="0 0 240 132" class="calibration-svg">
+        <rect x="8" y="4" width="224" height="124" rx="6" class="svg-panel" />
+        <rect v-if="meta.diagram === 'sanctum-map-group'" x="20" y="12" width="200" height="104" rx="4" class="svg-zone-do" />
+        <rect v-else x="20" y="14" width="200" height="44" rx="4" class="svg-zone-do" />
+        <rect v-if="meta.diagram !== 'sanctum-map-group'" x="20" y="66" width="200" height="50" rx="4" class="svg-zone-dont" />
+        <text x="120" y="40" text-anchor="middle" class="svg-title-text">
+          {{ meta.diagram === 'sanctum-map-group' ? '✓ 禁域地图标题/房间/路径' : meta.diagram === 'sanctum-embedded-hud' ? '✓ 地图内金币/坚毅启迪/图标' : '✓ 独立状态栏与禁域入口' }}
+        </text>
+        <text v-if="meta.diagram !== 'sanctum-map-group'" x="120" y="96" text-anchor="middle" class="svg-label-dont">✕ 勿框悬停浮层或错位布局</text>
+      </svg>
 
       <!-- 4. 普通仓库页网格 -->
       <svg v-else-if="meta.diagram === 'stash-grid-root'" viewBox="0 0 240 132" class="calibration-svg">
@@ -166,6 +205,45 @@ import { computed } from 'vue'
 import { resolveCalibrationGuideMeta } from './calibrationGuideMeta.js'
 import stashTitleExample from '@/assets/images/title-calibration/stash-title-example.webp'
 import inventoryTitleExample from '@/assets/images/title-calibration/inventory-title-example.webp'
+import inventoryGridExample from '@/assets/images/title-calibration/inventory-grid-example.webp'
+import faustusGridExample from '@/assets/images/title-calibration/faustus-grid-example.webp'
+
+const REAL_VISUALS = Object.freeze({
+  'stash-title': {
+    src: stashTitleExample,
+    alt: '流放之路 1 仓库顶部标题真实界面示例',
+    aspectRatio: '480 / 118',
+    doBox: { left: '32.41%', top: '40.91%', width: '35.19%', height: '22.73%' },
+    dontBox: { left: '2%', right: '2%', bottom: '2%', height: '24%' },
+    caption: '国际服实图 · 绿框为标题牌（国服显示「仓库」）'
+  },
+  'inventory-title': {
+    src: inventoryTitleExample,
+    alt: '流放之路 1 背包顶部标题真实界面示例',
+    aspectRatio: '480 / 118',
+    doBox: { left: '32.41%', top: '40.91%', width: '35.19%', height: '22.73%' },
+    dontBox: { left: '2%', right: '2%', bottom: '2%', height: '24%' },
+    caption: '国际服实图 · 绿框为标题牌（国服显示「背包」）'
+  },
+  'inventory-grid': {
+    src: inventoryGridExample,
+    alt: '流放之路 1 背包 12×5 网格真实界面示例',
+    aspectRatio: '440 / 373',
+    doBox: { left: '1.82%', top: '47.86%', width: '95.45%', height: '46.88%' },
+    dontBox: { left: '4%', top: '1.5%', width: '92%', height: '42%' },
+    grid: { cols: 12, rows: 5 },
+    caption: '国际服实图 · 绿框为原生 12×5 背包（国服请避开左侧扩展小包）'
+  },
+  'faustus-grid': {
+    src: faustusGridExample,
+    alt: '流放之路 1 浮士德市集 12×12 网格真实界面示例',
+    aspectRatio: '360 / 393',
+    doBox: { left: '2.42%', top: '8.75%', width: '95.76%', height: '87.78%' },
+    dontBox: { left: '2%', top: '0.5%', width: '96%', height: '7.5%' },
+    grid: { cols: 12, rows: 12 },
+    caption: '国际服实图 · 绿框为浮士德市集 12×12 完整网格'
+  }
+})
 
 const props = defineProps({
   guideKey: { type: String, required: true },
@@ -173,6 +251,17 @@ const props = defineProps({
 })
 
 const meta = computed(() => resolveCalibrationGuideMeta(props.guideKey))
+const realVisual = computed(() => (meta.value ? REAL_VISUALS[meta.value.diagram] || null : null))
+const doBoxStyle = computed(() => {
+  const rv = realVisual.value
+  if (!rv?.doBox) return {}
+  if (!rv.grid) return rv.doBox
+  return {
+    ...rv.doBox,
+    backgroundSize: `${100 / rv.grid.cols}% ${100 / rv.grid.rows}%`,
+    backgroundImage: 'linear-gradient(to right, rgba(34, 197, 94, 0.72) 1px, transparent 1px), linear-gradient(to bottom, rgba(34, 197, 94, 0.72) 1px, transparent 1px)'
+  }
+})
 </script>
 
 <style scoped lang="less">
@@ -230,23 +319,20 @@ const meta = computed(() => resolveCalibrationGuideMeta(props.guideKey))
 
 .calibration-real-title__do {
   position: absolute;
-  left: 32.41%;
-  top: 40.91%;
-  width: 35.19%;
-  height: 22.73%;
   box-sizing: border-box;
   border: 2px dashed var(--success-color);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  background-color: color-mix(in srgb, var(--success-color) 14%, transparent);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+
+  &.has-grid {
+    border-style: solid;
+    background-color: color-mix(in srgb, var(--success-color) 8%, transparent);
+  }
 }
 
 .calibration-real-title__dont {
   position: absolute;
-  left: 2%;
-  right: 2%;
-  bottom: 2%;
-  height: 24%;
   box-sizing: border-box;
   border: 1.5px dashed var(--danger-color);
   border-radius: 3px;

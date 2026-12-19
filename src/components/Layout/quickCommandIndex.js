@@ -76,10 +76,10 @@ export const SETTINGS_QUICK_TARGETS = Object.freeze([
   settingTarget({
     id: 'settings:interface-detection',
     title: '游戏界面识别',
-    subtitle: '校准仓库、背包等游戏界面特征识别',
+    subtitle: '校准仓库、背包与君锋镇收获面板标题识别',
     tab: 'detection',
     section: 'interface-detection',
-    keywords: Object.freeze(['jiemian', 'shibie', 'jm', '界面识别', '特征', '检测', 'detection'])
+    keywords: Object.freeze(['jiemian', 'shibie', 'jm', '界面识别', '特征', '检测', 'detection', '君锋镇', '军锋镇', '异界冒险', '收获面板', 'junfengzhen', 'jfz'])
   }),
   settingTarget({
     id: 'settings:stash-tabs',

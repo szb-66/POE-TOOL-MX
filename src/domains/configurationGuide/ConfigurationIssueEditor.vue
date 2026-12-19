@@ -68,12 +68,14 @@
     </template>
 
     <div v-else-if="issue.editorId === 'junfeng.grid'" class="configuration-issue-editor__row">
-      <el-button type="primary" :loading="picking === issue.editorId" @click="pickJunfengGrid">
-        {{ junfeng.settings.gridRegion ? '重新框选 12×11 奖励网格' : '框选 12×11 奖励网格' }}
-      </el-button>
-      <el-tag :type="junfeng.settings.gridRegion ? 'success' : 'info'">
-        {{ junfeng.settings.gridRegion ? '已配置' : '未配置' }}
-      </el-tag>
+      <StashGridConfigurationField
+        kind="junfeng"
+        label="12×11 奖励网格"
+        :calibration="junfeng.settings.gridRegion"
+        :loading="picking === issue.editorId"
+        show-guide
+        @pick="pickJunfengGrid"
+      />
     </div>
 
     <AccountLeagueConfigurationField
@@ -510,26 +512,25 @@ async function fetchGameClientRect() {
   return result
 }
 
-async function autoLocateInventoryGrid() {
+async function autoLocateInventoryGrid(confirmedGrid = null) {
   if (autoLocating.value || picking.value) return
   autoLocating.value = 'inventory.grid'
   try {
-    const bounds = await fetchGameClientRect()
-    if (!bounds) return
-    const grid = estimateNativeInventoryGrid(bounds.clientRect)
+    let grid = confirmedGrid
     if (!grid) {
-      ElMessage.warning('游戏窗口尺寸异常，无法推算原生 12×5 背包网格，请改用手动框选')
-      return
+      const bounds = await fetchGameClientRect()
+      if (!bounds) return
+      grid = estimateNativeInventoryGrid(bounds.clientRect)
+      if (!grid) {
+        ElMessage.warning('游戏窗口尺寸异常，无法推算原生 12×5 背包网格，请改用手动框选')
+        return
+      }
     }
     const response = await updateBagRuntimeConfig({
       inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region }
     })
     if (!response?.success) throw new Error(response?.error || '保存背包网格失败')
-    void electronApi.window.previewInventoryGrid?.({
-      inventory: { ...settings.inventory, startPos: grid.startPos, slotSize: grid.slotSize, region: grid.region },
-      durationMs: 2800
-    })
-    ElMessage.success(`已按游戏窗口自动定位 12×5 背包网格（单格 ${grid.slotSize.w}×${grid.slotSize.h}），请在游戏画面核对绿框`)
+    ElMessage.success(`已保存原生 12×5 背包网格（单格 ${grid.slotSize.w}×${grid.slotSize.h}），可随时点击预览或重新调整`)
     configured()
   } catch (error) {
     ElMessage.error(error?.message || '自动定位背包网格失败')
@@ -538,38 +539,34 @@ async function autoLocateInventoryGrid() {
   }
 }
 
-async function autoLocateStashGrid(key) {
+async function autoLocateStashGrid(key, payload = null) {
   if (autoLocating.value || picking.value) return
   autoLocating.value = `stash-grid.${key}`
   try {
-    const bounds = await fetchGameClientRect()
-    if (!bounds) return
-    const estimated = estimateStashGridRegion(bounds.clientRect, key)
+    let estimated = payload?.estimated || null
+    let scaleFactor = payload?.scaleFactor || 1
     if (!estimated) {
-      ElMessage.warning('游戏窗口尺寸异常，无法推算仓库网格，请改用手动框选')
-      return
+      const bounds = await fetchGameClientRect()
+      if (!bounds) return
+      estimated = estimateStashGridRegion(bounds.clientRect, key)
+      scaleFactor = bounds.scaleFactor || 1
+      if (!estimated) {
+        ElMessage.warning('游戏窗口尺寸异常，无法推算仓库网格，请改用手动框选')
+        return
+      }
     }
     interfaceStore.setStashGridCalibration(key, {
       left: estimated.left,
       top: estimated.top,
       right: estimated.right,
       bottom: estimated.bottom,
-      scaleFactor: bounds.scaleFactor || 1,
+      scaleFactor,
       capturedAt: new Date().toISOString()
     })
     if (props.issue.moduleId === 'shop' && chaos.settings.enabled) {
       await chaos.syncRuntime()
     }
-    const label = key === 'folder' ? '文件夹内仓库 12×12 网格预览' : '普通仓库 12×12 网格预览'
-    void electronApi.window.previewCalibration?.({
-      mode: 'grid',
-      region: estimated,
-      cols: 12,
-      rows: 12,
-      title: label,
-      durationMs: 2800
-    })
-    ElMessage.success(`已按游戏窗口自动定位${key === 'folder' ? '文件夹内' : '普通'}仓库网格，请在游戏画面核对绿框`)
+    ElMessage.success(`已保存${key === 'folder' ? '文件夹内' : '普通'}仓库网格，可随时点击预览或重新调整`)
     configured()
   } catch (error) {
     ElMessage.error(error?.message || '自动定位仓库网格失败')

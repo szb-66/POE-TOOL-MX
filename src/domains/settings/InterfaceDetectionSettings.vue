@@ -2,7 +2,7 @@
   <div>
     <div class="section-header"><h3 class="section-title">游戏界面检测</h3></div>
     <el-card class="section-card">
-      <el-alert title="自动入库与混沌配方共用以下仓库、背包识别配置。" type="info" :closable="false" />
+      <el-alert title="自动入库、混沌配方与君锋镇取件共用以下界面标题模板。配置君锋镇奖励标题前，请先在游戏内打开“君锋镇异界冒险的地图物品收获面板”。" type="info" :closable="false" />
       <el-form label-width="140px" label-position="left" class="detection-form">
         <el-form-item label="显示检测区域">
           <el-switch v-model="showDebugOverlay" active-text="显示" inactive-text="隐藏" />
@@ -25,6 +25,7 @@
           :type="definition.type"
           :region-key="definition.region"
           :label="definition.label"
+          show-guide
         />
       </div>
     </el-card>

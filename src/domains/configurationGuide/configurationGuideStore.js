@@ -214,7 +214,7 @@ export const useConfigurationGuideStore = defineStore('configurationGuide', () =
   }
 
   function focusIssue(id) {
-    if (issues.value.some(item => item.id === id)) focusedIssueId.value = id
+    if (displayIssues.value.some(item => item.id === id)) focusedIssueId.value = id
   }
 
   return {

@@ -57,6 +57,7 @@
           type="allflameReceiverTitle"
           region-key="allflameReceiverRegion"
           label="永火接收舱标题模板"
+          show-guide
         />
       </div>
     </el-card>

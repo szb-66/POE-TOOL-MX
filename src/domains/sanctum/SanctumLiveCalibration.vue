@@ -3,6 +3,7 @@
     <el-card v-for="group in visibleGroups" :key="group.id" shadow="never">
       <template #header><div class="group-heading"><b>{{ group.label }}</b><span>{{ group.items.filter(item => capture(item.key)).length }} / {{ group.items.length }} 已配置</span></div></template>
       <p class="group-hint">{{ group.hint }}</p>
+      <CalibrationVisualExample :guide-key="groupGuideKey(group.id)" compact class="group-guide" />
       <div class="capture-grid">
         <section v-for="item in group.items" :key="item.key" class="capture-item">
           <div class="item-heading"><b>{{ item.label }}</b><el-tag size="small" :type="capture(item.key) ? 'success' : 'info'">{{ capture(item.key) ? '已配置' : '待配置' }}</el-tag></div>
@@ -34,7 +35,9 @@
 </template>
 <script setup>
 import { computed, ref, watch } from 'vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 const props = defineProps({ profile: Object, publicTitles: Object, busy: Boolean, action: Function, section: { type: String, default: 'map' } })
+const groupGuideKey = id => id === 'map' ? 'sanctum.map-group' : id === 'embedded' ? 'sanctum.embedded-hud' : 'sanctum.standalone-hud'
 const pending = ref(false), hsv = ref([[12, 95, 42], [40, 255, 255]])
 const groups = [
   { id: 'map', label: '地图识别', hint: '打开圣所地图后框选。标题用于确认地图打开，楼层与区域等级来自游戏日志。', items: [
@@ -70,7 +73,8 @@ function pickColor(event) {
 .calibration-groups { display: grid; gap: 16px; }
 .group-heading, .item-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .group-heading span, small { color: var(--el-text-color-secondary); font-size: 12px; }
-.group-hint { margin: 0 0 16px; color: var(--el-text-color-secondary); line-height: 1.6; }
+.group-hint { margin: 0 0 12px; color: var(--el-text-color-secondary); line-height: 1.6; }
+.group-guide { margin-bottom: 16px; }
 .capture-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .capture-item { min-width: 0; border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 16px; }
 .item-hint { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; min-height: 42px; margin: 10px 0; }

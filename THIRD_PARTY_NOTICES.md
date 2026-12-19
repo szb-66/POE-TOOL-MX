@@ -147,14 +147,16 @@ PoEDB 页面和 Path of Exile 官方交易目录仅作为开发期数据/美术�
 - 识别样本由用户提供，裁剪范围与缺失的环境信息记录在 `test/fixtures/sanctum/supplied-samples.json`；首领图形模板的具体来源见 `src/assets/sanctum/README.md`。
 - 运行时解析、回放和评分不请求上述站点。已核对数据和未支持效果分别标记，不将旧赛季或 PTR 数据自动当成当前规则。
 
-## Path of Exile 标题校准参考示例图
+## Path of Exile 界面校准参考示例图
 
-以下两张离线 WebP 示例图仅用于桌面端「游戏界面检测」中指导用户核对仓库与背包顶部标题牌位置，运行时不请求外部站点；《流放之路》游戏界面与美术版权归 Grinding Gear Games 所有：
+以下离线 WebP 示例图仅用于桌面端校准引导中指导用户核对游戏内目标标题与网格位置，运行时不请求外部站点；《流放之路》游戏界面与美术版权归 Grinding Gear Games 所有：
 
 | 本地文件路径 | 原始公开来源 URL | SHA-256 | 说明 |
 | --- | --- | --- | --- |
 | `src/assets/images/title-calibration/stash-title-example.webp` | `https://web.poecdn.com/public/news/2020-11-04/AffinitySetUp.jpg` | `ad55e86123ed6d8cf2be0ce23b26293818b68192af9b7296bdd92f566983e2e3` | 官方新闻图裁切的左侧仓库顶部标题牌（英文 `STASH`） |
 | `src/assets/images/title-calibration/inventory-title-example.webp` | `https://www.poewiki.net/images/4/4a/AsyncTrade_ListItem.png` | `0921109ffcc25aa83364f611da7288baafa30cbc400a8458e13e37fe3c49b3a2` | 社区维基 `poewiki.net` 实图裁切的右侧背包顶部标题牌（英文 `INVENTORY`） |
+| `src/assets/images/title-calibration/inventory-grid-example.webp` | `https://www.poewiki.net/images/4/4a/AsyncTrade_ListItem.png` | `d91278d3fa3c84a0abab5b2a54099bf6eaf15e3357e128b69bf77444e4108474` | 社区维基 `poewiki.net` 实图裁切的右侧装备栏与原生 12×5 背包区域 |
+| `src/assets/images/title-calibration/faustus-grid-example.webp` | `https://www.poewiki.net/images/4/4a/AsyncTrade_ListItem.png` | `e59683393a669abcfe1bcb16d13860f76ef836aaea91e4956ef114e695e4ed2c` | 社区维基 `poewiki.net` 实图裁切的浮士德市集（Merchant）12×12 网格区域 |
 
 ## PoB 启动助手的 ZIP 依赖及下载来源
 

@@ -1,45 +1,150 @@
 <template>
   <div class="inventory-grid-configuration-field">
     <CalibrationVisualExample v-if="showGuide" guide-key="inventory.grid" />
+
+    <p class="inventory-grid-configuration-field__open-tip">
+      请先在游戏中打开<strong>背包界面（默认按 I）</strong>，确保右侧原生 12×5（60 格）背包完整可见且无遮挡，勿框入国服左侧扩展小背包或上方装备栏。
+    </p>
+
     <div class="inventory-grid-configuration-field__controls">
       <el-button
         v-if="showAutoLocate"
         type="primary"
-        :loading="autoLocating"
+        :loading="autoLocating || capturingPreview"
         :disabled="disabled || loading"
-        @click="$emit('auto-locate')"
+        @click="openAutoLocateDialog"
       >
-        按游戏窗口自动定位并预览
+        {{ configured ? '一键重新定位…' : '一键定位背包网格…' }}
       </el-button>
       <el-button
         :type="showAutoLocate ? 'default' : 'primary'"
         :plain="showAutoLocate"
         :loading="loading"
-        :disabled="disabled || autoLocating"
+        :disabled="disabled || autoLocating || capturingPreview"
         @click="$emit('pick')"
       >
-        {{ configured ? '重新框选背包网格' : '手动框选背包网格' }}
+        {{ configured ? '手动重新框选' : '手动框选背包网格' }}
+      </el-button>
+      <el-button
+        v-if="configured"
+        plain
+        :loading="capturingPreview"
+        :disabled="disabled || loading || autoLocating"
+        @click="captureSavedGridPreview"
+      >
+        画面网格预览
       </el-button>
       <el-button
         v-if="configured"
         plain
         :loading="previewing"
-        :disabled="disabled || loading || autoLocating"
+        :disabled="disabled || loading || autoLocating || capturingPreview"
         @click="$emit('preview')"
       >
-        预览网格
+        游戏内闪框预览
       </el-button>
       <span class="summary" :class="{ 'summary--empty': !configured }">{{ summary }}</span>
     </div>
-    <p v-if="!showGuide" class="inventory-grid-configuration-field__hint">
-      仅框选右侧原生 12×5（60 格）背包外框，请勿框入国服左侧额外小背包或上方装备栏；窗口化移动游戏窗口后需重新框选。
-    </p>
+
+    <div v-if="configured && savedPreview" class="grid-inline-preview">
+      <div class="grid-inline-preview__head">
+        <span>当前 12×5 背包网格实机画面预览</span>
+        <div class="grid-inline-preview__actions">
+          <el-button text size="small" :loading="capturingPreview" @click="captureSavedGridPreview">刷新画面</el-button>
+          <el-button text size="small" @click="savedPreview = null">收起</el-button>
+        </div>
+      </div>
+      <div class="grid-preview-stage">
+        <img :src="savedPreview.previewUrl" alt="已保存 12×5 背包网格画面预览" />
+        <span class="grid-preview-overlay" :style="buildGridOverlayStyle(savedPreview.gridBox)" aria-hidden="true" />
+      </div>
+    </div>
+
+    <el-alert
+      v-if="inlinePreviewError"
+      type="warning"
+      :closable="true"
+      :title="inlinePreviewError"
+      @close="inlinePreviewError = ''"
+    />
+
+    <el-dialog
+      v-if="showAutoLocate"
+      v-model="dialogOpen"
+      append-to-body
+      title="一键定位原生 12×5 背包网格"
+      width="min(540px, 92vw)"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="!capturingPreview"
+      :show-close="!capturingPreview"
+      @close="resetDialogState"
+    >
+      <div class="grid-review">
+        <strong>请先在游戏中打开背包界面（默认按 I），让右侧原生 12×5 背包完整可见。</strong>
+
+        <div v-if="!candidate" class="grid-review__reference">
+          <div class="grid-review__reference-head">
+            <span>目标区域参考 · 右侧原生 12×5（60 格）</span>
+            <small>国际服实图；国服请避开左侧扩展小包</small>
+          </div>
+          <div class="grid-review__reference-frame">
+            <img :src="inventoryGridExample" alt="原生 12×5 背包真实参考示例" />
+            <span class="grid-review__reference-dont" aria-hidden="true" />
+            <span class="grid-review__reference-do" aria-hidden="true" />
+          </div>
+          <p>点击下方按钮后，助手会按当前游戏窗口推算 12×5 区域并截取真实画面叠加绿线预览，确认对齐后再保存。</p>
+        </div>
+
+        <template v-else>
+          <div class="grid-review__capture">
+            <div class="grid-review__capture-head">
+              <span>本次实际截取 · 叠加 12×5 绿网格预览（尚未保存）</span>
+              <small>首格 ({{ candidate.grid.startPos.x }}, {{ candidate.grid.startPos.y }}) · 单格 {{ candidate.grid.slotSize.w }}×{{ candidate.grid.slotSize.h }}</small>
+            </div>
+            <div class="grid-preview-stage">
+              <img :src="candidate.previewUrl" alt="自动定位 12×5 背包画面预览" />
+              <span class="grid-preview-overlay" :style="buildGridOverlayStyle(candidate.gridBox)" aria-hidden="true" />
+            </div>
+          </div>
+          <p>请核对绿色 12×5 网格线是否紧贴游戏内背包每一格。若偏移或未打开背包，请重新截取，或改用手动框选调整。</p>
+        </template>
+
+        <el-alert v-if="dialogError" type="warning" :closable="false" :title="dialogError" />
+      </div>
+
+      <template #footer>
+        <el-button :disabled="capturingPreview" @click="dialogOpen = false">取消</el-button>
+        <el-button :disabled="capturingPreview" @click="switchToManualPick">
+          改用手动框选
+        </el-button>
+        <el-button
+          :type="candidate ? 'default' : 'primary'"
+          :loading="capturingPreview"
+          @click="captureAutoLocatePreview"
+        >
+          {{ candidate || dialogError ? '重新截取' : '已打开背包，截取并预览' }}
+        </el-button>
+        <el-button
+          v-if="candidate"
+          type="primary"
+          :disabled="capturingPreview"
+          @click="confirmAutoLocate"
+        >
+          {{ configured ? '确认覆盖' : '确认保存' }}
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { electronApi } from '@/api/electron'
+import { estimateNativeInventoryGrid } from '../../../shared/poeHudGeometry.js'
+import { resolveInventoryRegion } from '../../../shared/inventorySettings.js'
 import CalibrationVisualExample from './CalibrationVisualExample.vue'
+import inventoryGridExample from '@/assets/images/title-calibration/inventory-grid-example.webp'
 
 const props = defineProps({
   inventory: { type: Object, default: () => ({}) },
@@ -51,7 +156,14 @@ const props = defineProps({
   autoLocating: { type: Boolean, default: false }
 })
 
-defineEmits(['pick', 'preview', 'auto-locate'])
+const emit = defineEmits(['pick', 'preview', 'auto-locate', 'commit-auto-locate'])
+
+const dialogOpen = ref(false)
+const capturingPreview = ref(false)
+const candidate = ref(null)
+const dialogError = ref('')
+const savedPreview = ref(null)
+const inlinePreviewError = ref('')
 
 const configured = computed(() => (
   (Number(props.inventory?.startPos?.x) !== 0 || Number(props.inventory?.startPos?.y) !== 0) &&
@@ -61,28 +173,136 @@ const configured = computed(() => (
 const summary = computed(() => configured.value
   ? `首格 (${props.inventory.startPos.x}, ${props.inventory.startPos.y}) · 单格 ${props.inventory.slotSize.w}×${props.inventory.slotSize.h}`
   : '尚未框选')
+
+watch(() => [props.inventory?.startPos?.x, props.inventory?.startPos?.y, props.inventory?.slotSize?.w, props.inventory?.slotSize?.h], () => {
+  inlinePreviewError.value = ''
+})
+
+function buildGridOverlayStyle(box = {}) {
+  return {
+    left: `${box.leftPct ?? 0}%`,
+    top: `${box.topPct ?? 0}%`,
+    width: `${box.widthPct ?? 100}%`,
+    height: `${box.heightPct ?? 100}%`,
+    backgroundSize: `${100 / 12}% ${100 / 5}%`
+  }
+}
+
+function openAutoLocateDialog() {
+  dialogError.value = ''
+  candidate.value = null
+  dialogOpen.value = true
+}
+
+function resetDialogState() {
+  dialogError.value = ''
+  candidate.value = null
+}
+
+function switchToManualPick() {
+  dialogOpen.value = false
+  emit('pick')
+}
+
+async function captureAutoLocatePreview() {
+  if (capturingPreview.value) return
+  capturingPreview.value = true
+  dialogError.value = ''
+  try {
+    const bounds = await electronApi.window.getGameClientBounds?.()
+    if (!bounds?.success || !bounds.clientRect) {
+      throw new Error(bounds?.error?.message || bounds?.error || '请先启动《流放之路 1》并打开背包界面后再试')
+    }
+    const grid = estimateNativeInventoryGrid(bounds.clientRect)
+    if (!grid) {
+      throw new Error('游戏窗口尺寸异常，无法推算原生 12×5 背包网格，请改用手动框选')
+    }
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region: grid.region,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开背包界面（默认按 I）且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '截取背包画面失败，请先打开背包界面重试或改用手动框选')
+    }
+    candidate.value = {
+      grid,
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    dialogError.value = error?.message || '自动定位预览失败，请重试或改用手动框选'
+  } finally {
+    capturingPreview.value = false
+  }
+}
+
+function confirmAutoLocate() {
+  if (!candidate.value) return
+  const confirmed = candidate.value
+  savedPreview.value = {
+    previewUrl: confirmed.previewUrl,
+    gridBox: confirmed.gridBox
+  }
+  dialogOpen.value = false
+  emit('commit-auto-locate', confirmed.grid)
+  emit('auto-locate', confirmed.grid)
+}
+
+async function captureSavedGridPreview() {
+  if (capturingPreview.value || !configured.value) return
+  capturingPreview.value = true
+  inlinePreviewError.value = ''
+  try {
+    const region = resolveInventoryRegion(props.inventory)
+    if (!region) throw new Error('当前背包网格坐标无效，请重新框选')
+    const shot = await electronApi.window.captureRegionPreview?.({
+      region,
+      padding: 28,
+      activateGame: true,
+      lowVarianceMessage: '截取画面信息过少，请确认游戏中已打开背包界面（默认按 I）且未被遮挡'
+    })
+    if (!shot?.success || !shot.previewUrl) {
+      throw new Error(shot?.error?.message || shot?.error || '无法截取当前背包网格画面')
+    }
+    savedPreview.value = {
+      previewUrl: shot.previewUrl,
+      gridBox: shot.gridBox
+    }
+  } catch (error) {
+    inlinePreviewError.value = error?.message || '画面网格预览失败'
+  } finally {
+    capturingPreview.value = false
+  }
+}
 </script>
 
 <style scoped lang="less">
 .inventory-grid-configuration-field {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+.inventory-grid-configuration-field__open-tip {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+
+  strong {
+    color: var(--text-primary);
+  }
 }
 
 .inventory-grid-configuration-field__controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-}
-
-.inventory-grid-configuration-field__hint {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .summary {
@@ -92,5 +312,136 @@ const summary = computed(() => configured.value
 
 .summary--empty {
   color: var(--warning-color);
+}
+
+.grid-inline-preview {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 56%, var(--surface-1));
+  max-width: 520px;
+}
+
+.grid-inline-preview__head,
+.grid-review__reference-head,
+.grid-review__capture-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+
+  small {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+}
+
+.grid-inline-preview__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.grid-preview-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 36vh;
+    object-fit: contain;
+  }
+}
+
+.grid-preview-overlay {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--success-color);
+  background-color: color-mix(in srgb, var(--success-color) 10%, transparent);
+  background-image:
+    linear-gradient(to right, rgba(34, 197, 94, 0.85) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 197, 94, 0.85) 1px, transparent 1px);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
+.grid-review {
+  display: grid;
+  gap: 12px;
+  line-height: 1.6;
+
+  p {
+    margin: 0;
+    color: var(--el-text-color-regular);
+  }
+}
+
+.grid-review__reference,
+.grid-review__capture {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+
+.grid-review__reference-frame {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+  aspect-ratio: 440 / 373;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-base);
+  background: #0b0d10;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.grid-review__reference-dont {
+  position: absolute;
+  left: 4%;
+  top: 1.5%;
+  width: 92%;
+  height: 42%;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--danger-color);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--danger-color) 14%, transparent);
+}
+
+.grid-review__reference-do {
+  position: absolute;
+  left: 1.82%;
+  top: 47.86%;
+  width: 95.45%;
+  height: 46.88%;
+  box-sizing: border-box;
+  border: 2px solid var(--success-color);
+  border-radius: 3px;
+  background-color: color-mix(in srgb, var(--success-color) 10%, transparent);
+  background-size: calc(100% / 12) calc(100% / 5);
+  background-image:
+    linear-gradient(to right, rgba(34, 197, 94, 0.78) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(34, 197, 94, 0.78) 1px, transparent 1px);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
 }
 </style>

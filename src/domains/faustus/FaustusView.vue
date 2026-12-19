@@ -109,7 +109,8 @@
                       </div>
                       <el-tag v-if="store.config.gridCalibration" type="success" size="small">已校准</el-tag>
                     </div>
-                    <p class="muted">框选当前浮士德市集的完整网格区域。该区域独立保存，不复用普通仓库坐标。</p>
+                    <p class="muted">请先在游戏中打开浮士德市集界面，框选完整的 12×12 市集网格区域。该区域独立保存，不复用普通仓库坐标。</p>
+                    <CalibrationVisualExample guide-key="faustus.grid" compact />
                     <div class="calibration-actions">
                       <el-button :loading="store.busy" :disabled="store.running" @click="runAction(store.calibrateGrid)">选择网格区域</el-button>
                     </div>
@@ -374,6 +375,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
+import CalibrationVisualExample from '@/components/configuration/CalibrationVisualExample.vue'
 import { useFaustusStore } from './faustusStore.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'

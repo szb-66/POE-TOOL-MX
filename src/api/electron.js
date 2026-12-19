@@ -686,6 +686,7 @@ const mockApi = {
     closeInventoryGridPreview: () => Promise.resolve({ success: true }),
     previewCalibration: () => Promise.resolve({ success: false, error: '当前环境不支持校准预览' }),
     closeCalibrationPreview: () => Promise.resolve({ success: true }),
+    captureRegionPreview: () => Promise.resolve({ success: false, error: '当前环境不支持画面网格预览' }),
     getGameClientBounds: () => Promise.resolve({ success: false, code: 'ELECTRON_REQUIRED', error: '请先启动《流放之路 1》并置于桌面可见状态' }),
     moveOverlay: () => { },
   },
@@ -1155,6 +1156,9 @@ export const electronApi = isElectron ? {
     closeInventoryGridPreview: () => window.electronAPI.closeInventoryGridPreview?.(),
     previewCalibration: (options) => window.electronAPI.previewCalibration?.(craftingIpcPayload(options)),
     closeCalibrationPreview: () => window.electronAPI.closeCalibrationPreview?.(),
+    captureRegionPreview: (options) => typeof window.electronAPI.captureRegionPreview === 'function'
+      ? window.electronAPI.captureRegionPreview(craftingIpcPayload(options))
+      : Promise.resolve({ success: false, error: '当前预览窗口运行旧版主进程，请重启助手后使用画面网格预览' }),
     getGameClientBounds: () => window.electronAPI.getGameClientBounds?.(),
     moveOverlay: (drag) => window.electronAPI.moveCraftingOverlay?.(craftingIpcPayload(drag))
   },

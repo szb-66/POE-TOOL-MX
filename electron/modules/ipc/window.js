@@ -134,6 +134,10 @@ export function registerWindowHandlers(window, { windowActivation, windowClose, 
     return window.closeInventoryGridPreview?.() || { success: true }
   })
 
+  ipcMain.handle('window-capture-region-preview', (_event, options) => {
+    return window.captureRegionPreview?.(options) || { success: false, error: '区域画面预览不可用' }
+  })
+
   ipcMain.handle('window-get-game-client-bounds', async () => {
     return getGameClientPhysicalBounds({
       pythonPath: python?.detectPythonPath?.(),

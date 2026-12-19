@@ -53,8 +53,8 @@ export function registerJunfengHandlers(manager, window, { interfaceDetection, f
   ipcMain.handle('junfeng-pick-grid-region', invoke(async () => {
     const result = await window.pickScreenRegion({
       purpose: 'junfeng-grid',
-      title: '框选完整的 12×11 君锋镇奖励网格',
-      hint: '贴近君锋镇奖励网格外边框，从左上角拖到右下角，包含全部 132 格，按 Esc 取消',
+      title: '框选君锋镇异界冒险地图物品收获面板的 12×11 网格',
+      hint: '请先打开君锋镇异界冒险的地图物品收获面板，贴近下方 12×11 收获网格外边框从左上角拖到右下角（共 132 格），按 Esc 取消',
       grid: { columns: 12, rows: 11 },
       minimumSize: { width: 200, height: 200 },
       captureImage: false

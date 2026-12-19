@@ -270,6 +270,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeInventoryGridPreview: () => ipcRenderer.invoke('close-inventory-grid-preview'),
   previewCalibration: (options) => ipcRenderer.invoke('window-preview-calibration', options),
   closeCalibrationPreview: () => ipcRenderer.invoke('window-close-calibration-preview'),
+  captureRegionPreview: (options) => ipcRenderer.invoke('window-capture-region-preview', options),
   getGameClientBounds: () => ipcRenderer.invoke('window-get-game-client-bounds'),
   pickPuzzleInventoryRegion: () => ipcRenderer.invoke('puzzle-pick-inventory-region'),
   pickPuzzleAtlasRegion: () => ipcRenderer.invoke('puzzle-pick-atlas-region'),
