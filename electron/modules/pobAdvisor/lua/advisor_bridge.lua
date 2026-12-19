@@ -5206,6 +5206,71 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_770672621", line = "Minions have 30% increased maximum Life", value = 30, label = "召唤生物最大生命", scope = "minionSlot" },
 }
 
+-- Regular Jewel (jewel.base) dedicated marginal stat probes (audited against CN & INTL catalogs)
+local JEWEL_BASE_PROBE_MODS = {
+	{ id = "explicit.stat_983749596", line = "7% increased maximum Life", value = 7, label = "最大生命百分比" },
+	{ id = "explicit.stat_2482852589", line = "8% increased maximum Energy Shield", value = 8, label = "最大护盾百分比" },
+	{ id = "explicit.stat_3556824919", line = "+12% to Global Critical Strike Multiplier", value = 12, label = "全局暴击伤害" },
+	{ id = "explicit.stat_274716455", line = "+16% to Critical Strike Multiplier for Spell Damage", value = 16, label = "法术暴击伤害" },
+	{ id = "explicit.stat_1569407745", line = "+15% to Critical Strike Multiplier with Elemental Skills", value = 15, label = "元素技能暴伤" },
+	{ id = "explicit.stat_4237442815", line = "+15% to Melee Critical Strike Multiplier", value = 15, label = "近战暴击伤害" },
+	{ id = "explicit.stat_681332047", line = "6% increased Attack Speed", value = 6, label = "攻击速度" },
+	{ id = "explicit.stat_2891184298", line = "5% increased Cast Speed", value = 5, label = "施法速度" },
+	{ id = "explicit.stat_2672805335", line = "4% increased Attack and Cast Speed", value = 4, label = "攻击与施法速度" },
+	{ id = "explicit.stat_3988349707", line = "+8% to Damage over Time Multiplier", value = 8, label = "持续伤害加成" },
+	{ id = "explicit.stat_3382807662", line = "+8% to Fire Damage over Time Multiplier", value = 8, label = "火焰持续伤害加成" },
+	{ id = "explicit.stat_1950806024", line = "+8% to Cold Damage over Time Multiplier", value = 8, label = "冰霜持续伤害加成" },
+	{ id = "explicit.stat_4055307827", line = "+8% to Chaos Damage over Time Multiplier", value = 8, label = "混沌持续伤害加成" },
+	{ id = "explicit.stat_1314617696", line = "+8% to Physical Damage over Time Multiplier", value = 8, label = "物理持续伤害加成" },
+	{ id = "explicit.stat_2154246560", line = "10% increased Damage", value = 10, label = "全局伤害" },
+	{ id = "explicit.stat_2974417149", line = "12% increased Spell Damage", value = 12, label = "法术伤害" },
+	{ id = "explicit.stat_1310194496", line = "12% increased Global Physical Damage", value = 12, label = "全局物理伤害" },
+	{ id = "explicit.stat_3141070085", line = "10% increased Elemental Damage", value = 10, label = "元素伤害" },
+	{ id = "explicit.stat_1589917703", line = "Minions deal 16% increased Damage", value = 16, label = "召唤生物伤害" },
+	{ id = "explicit.stat_3091578504", line = "Minions have 6% increased Attack and Cast Speed", value = 6, label = "召唤生物攻施速" },
+	{ id = "pseudo.pseudo_total_elemental_resistance", line = "+12% to all Elemental Resistances", value = 36, label = "总元素抗性" },
+	{ id = "pseudo.pseudo_total_chaos_resistance", line = "+12% to Chaos Resistance", value = 12, label = "混沌抗性" },
+	{ id = "pseudo.pseudo_total_strength", line = "+16 to Strength", value = 16, label = "力量" },
+	{ id = "pseudo.pseudo_total_dexterity", line = "+16 to Dexterity", value = 16, label = "敏捷" },
+	{ id = "pseudo.pseudo_total_intelligence", line = "+16 to Intelligence", value = 16, label = "智慧" },
+}
+
+-- Abyss Jewel (jewel.abyss) dedicated marginal stat probes (audited against CN & INTL catalogs)
+local JEWEL_ABYSS_PROBE_MODS = {
+	{ id = "explicit.stat_3299347043", line = "+40 to maximum Life", value = 40, label = "最大生命" },
+	{ id = "explicit.stat_3489782002", line = "+40 to maximum Energy Shield", value = 40, label = "最大能量护盾" },
+	{ id = "explicit.stat_1050105434", line = "+40 to maximum Mana", value = 40, label = "最大魔力" },
+	{ id = "explicit.stat_3032590688", line = "Adds 8 to 14 Physical Damage to Attacks", value = 11, label = "攻击物理点伤" },
+	{ id = "explicit.stat_1573130764", line = "Adds 14 to 28 Fire Damage to Attacks", value = 21, label = "攻击火焰点伤" },
+	{ id = "explicit.stat_4067062424", line = "Adds 14 to 28 Cold Damage to Attacks", value = 21, label = "攻击冰霜点伤" },
+	{ id = "explicit.stat_1754445556", line = "Adds 4 to 48 Lightning Damage to Attacks", value = 26, label = "攻击闪电点伤" },
+	{ id = "explicit.stat_674553446", line = "Adds 14 to 24 Chaos Damage to Attacks", value = 19, label = "攻击混沌点伤" },
+	{ id = "explicit.stat_1133016593", line = "Adds 14 to 28 Fire Damage to Spells", value = 21, label = "法术火焰点伤" },
+	{ id = "explicit.stat_2469416729", line = "Adds 14 to 28 Cold Damage to Spells", value = 21, label = "法术冰霜点伤" },
+	{ id = "explicit.stat_2831165374", line = "Adds 4 to 48 Lightning Damage to Spells", value = 26, label = "法术闪电点伤" },
+	{ id = "explicit.stat_2300399854", line = "Adds 14 to 24 Chaos Damage to Spells", value = 19, label = "法术混沌点伤" },
+	{ id = "explicit.stat_1585344030", line = "6% increased Attack Speed if you've dealt a Critical Strike Recently", value = 6, label = "近期暴击攻速" },
+	{ id = "explicit.stat_1174076861", line = "6% increased Cast Speed if you've dealt a Critical Strike Recently", value = 6, label = "近期暴击施速" },
+	{ id = "explicit.stat_2937483991", line = "+14% to Critical Strike Multiplier if you've Killed Recently", value = 14, label = "近期击杀暴伤" },
+	{ id = "explicit.stat_3556824919", line = "+12% to Global Critical Strike Multiplier", value = 12, label = "全局暴击伤害" },
+	{ id = "explicit.stat_412745376", line = "Minions deal 20% increased Damage if you've used a Minion Skill Recently", value = 20, label = "近期召唤物增伤" },
+	{ id = "explicit.stat_4227567885", line = "Minions have 8% increased Attack and Cast Speed if you or your Minions have Killed Recently", value = 8, label = "召唤物近期攻施速" },
+	{ id = "explicit.stat_1172029298", line = "Minions deal 14 to 20 additional Physical Damage", value = 17, label = "召唤物理点伤" },
+	{ id = "explicit.stat_3351784991", line = "Minions deal 18 to 30 additional Fire Damage", value = 24, label = "召唤火焰点伤" },
+	{ id = "explicit.stat_3152982863", line = "Minions deal 18 to 30 additional Cold Damage", value = 24, label = "召唤冰霜点伤" },
+	{ id = "explicit.stat_2930653471", line = "Minions deal 6 to 48 additional Lightning Damage", value = 27, label = "召唤闪电点伤" },
+	{ id = "explicit.stat_2889601781", line = "Minions deal 18 to 28 additional Chaos Damage", value = 23, label = "召唤混沌点伤" },
+	{ id = "explicit.stat_3680664274", line = "+6% chance to Suppress Spell Damage", value = 6, label = "法术压制率" },
+	{ id = "explicit.stat_1871765599", line = "45% chance to Avoid being Shocked", value = 45, label = "避免感电" },
+	{ id = "explicit.stat_1783006896", line = "45% chance to Avoid being Ignited", value = 45, label = "避免点燃" },
+	{ id = "explicit.stat_1514829491", line = "45% chance to Avoid being Frozen", value = 45, label = "避免冰冻" },
+	{ id = "pseudo.pseudo_total_elemental_resistance", line = "+12% to all Elemental Resistances", value = 36, label = "总元素抗性" },
+	{ id = "pseudo.pseudo_total_chaos_resistance", line = "+12% to Chaos Resistance", value = 12, label = "混沌抗性" },
+	{ id = "pseudo.pseudo_total_strength", line = "+16 to Strength", value = 16, label = "力量" },
+	{ id = "pseudo.pseudo_total_dexterity", line = "+16 to Dexterity", value = 16, label = "敏捷" },
+	{ id = "pseudo.pseudo_total_intelligence", line = "+16 to Intelligence", value = 16, label = "智慧" },
+}
+
 local SLOT_BASE_TEMPLATE = {
 	["Helmet"] = "Hubris Circlet",
 	["Body Armour"] = "Vaal Regalia",
@@ -5816,9 +5881,258 @@ local function getForbiddenEmptySlots(b)
 	return forbidden
 end
 
+local function isJewelSlotName(slotName)
+	if type(slotName) ~= "string" then return false end
+	return (slotName:match("^Jewel %d+$") ~= nil) or (slotName:find("Abyssal Socket", 1, true) ~= nil)
+end
+
+local function isClusterJewelItem(item)
+	if not item then return false end
+	return (item.clusterJewel ~= nil) or (tostring(item.baseName or ""):find("Cluster Jewel", 1, true) ~= nil)
+end
+
+local function isWatchersEyeItem(item)
+	if not item then return false end
+	local titleLower = StripEscapes(item.title or item.name or ""):lower()
+	if titleLower:find("watcher's eye", 1, true) then
+		return true
+	end
+	if (item.rarity == "UNIQUE" or item.rarity == "RELIC") and StripEscapes(item.baseName or ""):lower() == "prismatic jewel" then
+		return true
+	end
+	return false
+end
+
+local function collectModLinesFromItem(item)
+	local lines = {}
+	if not item then return lines end
+	for _, list in ipairs({ item.enchantModLines, item.implicitModLines, item.explicitModLines }) do
+		if type(list) == "table" then
+			for _, line in ipairs(list) do
+				local text = StripEscapes(type(line) == "table" and (line.line or "") or tostring(line or ""))
+				if text ~= "" then lines[#lines + 1] = text end
+			end
+		end
+	end
+	return lines
+end
+
+local function collectOptimizableJewelDescriptors(b)
+	local descriptors = {}
+	if not b or not b.itemsTab or not b.itemsTab.slots then return descriptors end
+	local seen = {}
+
+	-- 1. Allocated passive tree & cluster sub-socket jewel sockets (skip Cluster Jewel parent sockets)
+	if b.spec and b.spec.allocNodes then
+		local nodeIds = {}
+		for nodeId, node in pairs(b.spec.allocNodes) do
+			if node and node.type == "Socket" then
+				nodeIds[#nodeIds + 1] = nodeId
+			end
+		end
+		table.sort(nodeIds, function(a, b2) return (tonumber(a) or 0) < (tonumber(b2) or 0) end)
+		for _, nodeId in ipairs(nodeIds) do
+			local node = b.spec.allocNodes[nodeId]
+			local slotName = "Jewel " .. tostring(nodeId)
+			local slot = b.itemsTab.slots[slotName]
+			if slot and not seen[slotName] then
+				seen[slotName] = true
+				local itemId = (slot.selItemId and slot.selItemId > 0) and slot.selItemId
+					or (b.spec.jewels and b.spec.jewels[nodeId] or 0)
+				local item = (itemId and itemId > 0 and b.itemsTab.items) and b.itemsTab.items[itemId] or nil
+				if not isClusterJewelItem(item) then
+					descriptors[#descriptors + 1] = {
+						slotName = slotName,
+						slotKind = "jewel",
+						jewelCategory = "base",
+						nodeId = nodeId,
+						isClusterSubSocket = (node.expansionJewel ~= nil),
+						parentSlot = nil,
+						parentItemName = "",
+						socketEffectPct = 100,
+						currentItem = item,
+					}
+				end
+			end
+		end
+	end
+
+	-- 2. Equipped gear Abyssal Sockets (e.g. Stygian Vise, Darkness Enthroned, Bubonic Trail, etc.)
+	local abyssalParentSlots = { "Belt", "Helmet", "Gloves", "Boots", "Body Armour", "Weapon 1", "Weapon 2" }
+	for _, parentSlotName in ipairs(abyssalParentSlots) do
+		local pSlot = b.itemsTab.slots[parentSlotName]
+		local pItem = pSlot and pSlot.selItemId and pSlot.selItemId > 0 and b.itemsTab.items[pSlot.selItemId] or nil
+		local abCount = pItem and math.floor(num(pItem.abyssalSocketCount, 0)) or 0
+		if pItem and abCount > 0 then
+			local effMod = num(pItem.socketedJewelEffectModifier, 1)
+			local effPct = math.floor(effMod * 100 + 0.5)
+			for i = 1, abCount do
+				local abSlotName = parentSlotName .. " Abyssal Socket " .. tostring(i)
+				local abSlot = b.itemsTab.slots[abSlotName]
+				if abSlot and not seen[abSlotName] then
+					seen[abSlotName] = true
+					local abItem = abSlot.selItemId and abSlot.selItemId > 0 and b.itemsTab.items[abSlot.selItemId] or nil
+					descriptors[#descriptors + 1] = {
+						slotName = abSlotName,
+						slotKind = "abyss_jewel",
+						jewelCategory = "abyss",
+						nodeId = nil,
+						isClusterSubSocket = false,
+						parentSlot = parentSlotName,
+						parentItemName = StripEscapes(pItem.title or pItem.name or pItem.baseName or ""),
+						socketEffectPct = effPct,
+						currentItem = abItem,
+					}
+				end
+			end
+		end
+	end
+
+	return descriptors
+end
+
+local function evaluateSingleJewelSlotWeight(b, desc, calcFunc, baseMetrics, baseLightDM, hasBaseExempt, useFullDPS, objective)
+	local slotName = desc.slotName
+	local currentItem = desc.currentItem
+	local isAbyss = desc.jewelCategory == "abyss"
+	local isUnique = currentItem ~= nil and (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC")
+	local isWE = isWatchersEyeItem(currentItem)
+	local defaultBase = isAbyss and "Murderous Eye Jewel" or "Crimson Jewel"
+	local baseName = (currentItem and currentItem.baseName and currentItem.baseName ~= "") and currentItem.baseName or defaultBase
+	local itemType = isAbyss and "AbyssJewel" or "BaseJewel"
+
+	-- Unique jewels are protected by default (never blindly replaced with rare jewels)
+	if isUnique then
+		local itemTitle = StripEscapes(currentItem.title or currentItem.name or baseName)
+		local reason = isWE
+			and "守望之眼（三相珠宝）已受保护，请在上方「守望之眼寻优」模块中进行词缀对比与查价"
+			or ("暗金珠宝「" .. itemTitle .. "」默认锁槽保护，防止破坏核心构筑机制")
+		return {
+			slotName = slotName,
+			slotKind = desc.slotKind,
+			jewelCategory = desc.jewelCategory,
+			nodeId = desc.nodeId,
+			isClusterSubSocket = desc.isClusterSubSocket == true,
+			parentSlot = desc.parentSlot,
+			parentItemName = desc.parentItemName or "",
+			socketEffectPct = desc.socketEffectPct or 100,
+			equipped = true,
+			isEmptySocket = false,
+			isUnique = true,
+			isWatchersEye = isWE,
+			jewelLocked = true,
+			hasUniqueMechanic = true,
+			uniqueMechanicReason = reason,
+			itemName = itemTitle,
+			baseName = baseName,
+			itemType = itemType,
+			slotGap = nil,
+			currentContribScore = 0,
+			potentialScore = 0,
+			statWeights = {},
+		}
+	end
+
+	local probeBase = isAbyss and "Murderous Eye Jewel" or "Crimson Jewel"
+	local emptyRaw = "Rarity: RARE\nAdvisor Jewel Probe\n" .. probeBase .. "\nItem Level: 84\nImplicits: 0\n"
+	local emptyItem = new("Item"):Item(emptyRaw)
+
+	local emptyMetrics = baseMetrics
+	if currentItem then
+		local emptyCtx = { defenseMechanics = baseLightDM }
+		if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
+			emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
+		end
+		local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
+		if okEmpty and emptyOut then
+			emptyMetrics = extractMetrics(emptyOut, b, emptyCtx)
+		end
+	end
+	local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
+	local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
+	local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
+	local slotGap = computeSlotGap(baseMetrics, emptyMetrics, {})
+
+	local compRaw = buildCompensatedBaseRaw(probeBase, slotGap)
+	local compItem = new("Item"):Item(compRaw)
+	local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
+	local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
+	local compDelta = computeDelta(compMetrics, baseMetrics)
+	local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
+
+	local probeList = isAbyss and JEWEL_ABYSS_PROBE_MODS or JEWEL_BASE_PROBE_MODS
+	local weights = {}
+	local bestById = {}
+	for _, probe in ipairs(probeList) do
+		local testRaw = compRaw .. probe.line .. "\n"
+		local testItem = new("Item"):Item(testRaw)
+		local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
+		if okTest and testOut then
+			local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
+			local gainOverComp = computeDelta(compMetrics, testMetrics)
+			local gainScore = scoreMetricsDelta(gainOverComp, objective)
+			if gainScore > 0.12 then
+				local entry = {
+					id = probe.id,
+					label = probe.label,
+					weight = tonumber(string.format("%.4f", gainScore / probe.value)),
+					gainScore = tonumber(string.format("%.2f", gainScore)),
+					dpsPct = tonumber(string.format("%.2f", gainOverComp.dpsPct)),
+					ehpPct = tonumber(string.format("%.2f", gainOverComp.ehpPct)),
+				}
+				local prev = bestById[probe.id]
+				if not prev or entry.gainScore > prev.gainScore then
+					bestById[probe.id] = entry
+				end
+			end
+		end
+	end
+
+	for _, entry in pairs(bestById) do
+		weights[#weights + 1] = entry
+	end
+	table.sort(weights, function(a, b2) return a.gainScore > b2.gainScore end)
+
+	local top4Potential = 0
+	for i = 1, math.min(#weights, 4) do
+		top4Potential = top4Potential + weights[i].gainScore
+	end
+	local effectiveContrib = math.max(0, marginalCurrentContrib)
+	local potentialScore = math.max(0, top4Potential - effectiveContrib * 0.5)
+	if not currentItem then
+		potentialScore = potentialScore + 25
+	end
+
+	return {
+		slotName = slotName,
+		slotKind = desc.slotKind,
+		jewelCategory = desc.jewelCategory,
+		nodeId = desc.nodeId,
+		isClusterSubSocket = desc.isClusterSubSocket == true,
+		parentSlot = desc.parentSlot,
+		parentItemName = desc.parentItemName or "",
+		socketEffectPct = desc.socketEffectPct or 100,
+		equipped = currentItem ~= nil,
+		isEmptySocket = currentItem == nil,
+		isUnique = false,
+		isWatchersEye = false,
+		jewelLocked = false,
+		hasUniqueMechanic = false,
+		uniqueMechanicReason = "",
+		itemName = currentItem and StripEscapes(currentItem.title or currentItem.name or "") or "",
+		baseName = baseName,
+		itemType = itemType,
+		slotGap = slotGap,
+		currentContribScore = tonumber(string.format("%.2f", currentContribScore)),
+		potentialScore = tonumber(string.format("%.2f", potentialScore)),
+		statWeights = weights,
+	}
+end
+
 local function runComputeSlotWeights(b, params)
 	local objective = params.objective or "balanced"
-	local slotsToScan = params.slots or {
+	local explicitSlots = type(params.slots) == "table" and #params.slots > 0
+	local slotsToScan = explicitSlots and params.slots or {
 		"Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt"
 	}
 
@@ -5831,110 +6145,124 @@ local function runComputeSlotWeights(b, params)
 	local w1SlotObj = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots["Weapon 1"]
 	local w1Equipped = w1SlotObj and w1SlotObj.selItemId and w1SlotObj.selItemId > 0 and b.itemsTab.items[w1SlotObj.selItemId] or nil
 	local results = {}
+	local jewelDescriptors = collectOptimizableJewelDescriptors(b)
+	local jewelDescByName = {}
+	for _, jd in ipairs(jewelDescriptors) do
+		jewelDescByName[jd.slotName] = jd
+	end
 
 	for _, slotName in ipairs(slotsToScan) do
-		local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
-		local currentItem = slot and slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
-		local skipForbiddenSlot = (not currentItem and forbiddenEmptySlots[slotName] == true)
-			or (slotName == "Weapon 2" and w1Equipped ~= nil and TWO_HANDED_NO_OFFHAND_TYPES[w1Equipped.type] == true)
-		if not skipForbiddenSlot then
-			local isUnique = currentItem ~= nil and (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC")
-			local defaultBase = SLOT_BASE_TEMPLATE[slotName] or "Two-Stone Ring"
-			if slotName == "Weapon 2" and not currentItem and w1Equipped and w1Equipped.type == "Bow" then
-				defaultBase = "Broadhead Arrow Quiver"
+		if isJewelSlotName(slotName) then
+			local jd = jewelDescByName[slotName]
+			if jd then
+				results[#results + 1] = evaluateSingleJewelSlotWeight(
+					b, jd, calcFunc, baseMetrics, baseLightDM, hasBaseExempt, useFullDPS, objective
+				)
 			end
-			local baseName = (currentItem and currentItem.baseName) or defaultBase
-			local itemType = (currentItem and currentItem.type) or ""
-			local eldritchImplicits = extractEldritchImplicits(currentItem, slotName)
+		else
+			local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
+			local currentItem = slot and slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
+			local skipForbiddenSlot = (not currentItem and forbiddenEmptySlots[slotName] == true)
+				or (slotName == "Weapon 2" and w1Equipped ~= nil and TWO_HANDED_NO_OFFHAND_TYPES[w1Equipped.type] == true)
+			if not skipForbiddenSlot then
+				local isUnique = currentItem ~= nil and (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC")
+				local defaultBase = SLOT_BASE_TEMPLATE[slotName] or "Two-Stone Ring"
+				if slotName == "Weapon 2" and not currentItem and w1Equipped and w1Equipped.type == "Bow" then
+					defaultBase = "Broadhead Arrow Quiver"
+				end
+				local baseName = (currentItem and currentItem.baseName) or defaultBase
+				local itemType = (currentItem and currentItem.type) or ""
+				local eldritchImplicits = extractEldritchImplicits(currentItem, slotName)
 
-			-- Stage 1: Empty-slot deficit analysis (slotGap)
-			local emptyRaw = "Rarity: RARE\nAdvisor Probe\n" .. baseName .. "\nItem Level: 84\nImplicits: 0\n"
-			local emptyItem = new("Item"):Item(emptyRaw)
-			if itemType == "" and emptyItem and emptyItem.type then
-				itemType = emptyItem.type
-			end
-			local emptyCtx = { defenseMechanics = baseLightDM }
-			if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
-				emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
-			end
-			local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
-			local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b, emptyCtx) or baseMetrics
-			local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
-			local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
-			local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
-			local slotGap = computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
-			local hasUniqueMechanic, uniqueMechanicReason = classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
+				-- Stage 1: Empty-slot deficit analysis (slotGap)
+				local emptyRaw = "Rarity: RARE\nAdvisor Probe\n" .. baseName .. "\nItem Level: 84\nImplicits: 0\n"
+				local emptyItem = new("Item"):Item(emptyRaw)
+				if itemType == "" and emptyItem and emptyItem.type then
+					itemType = emptyItem.type
+				end
+				local emptyCtx = { defenseMechanics = baseLightDM }
+				if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
+					emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
+				end
+				local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
+				local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b, emptyCtx) or baseMetrics
+				local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
+				local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
+				local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
+				local slotGap = computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
+				local hasUniqueMechanic, uniqueMechanicReason = classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 
-			-- Stage 2: Compensated base item that restores hard deficits before marginal probing
-			local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
-			local compItem = new("Item"):Item(compRaw)
-			local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
-			local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
-			local compDelta = computeDelta(compMetrics, baseMetrics)
-			local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
+				-- Stage 2: Compensated base item that restores hard deficits before marginal probing
+				local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
+				local compItem = new("Item"):Item(compRaw)
+				local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
+				local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
+				local compDelta = computeDelta(compMetrics, baseMetrics)
+				local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
 
-			-- Stage 3: Expanded PROBE_MODS marginal evaluation filtered by slotName & itemType
-			local weights = {}
-			local bestById = {}
-			for _, probe in ipairs(PROBE_MODS) do
-				if isProbeAllowedForSlot(probe, slotName, itemType) then
-					local testRaw = compRaw .. probe.line .. "\n"
-					local testItem = new("Item"):Item(testRaw)
-					local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
-					if okTest and testOut then
-						local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
-						local gainOverComp = computeDelta(compMetrics, testMetrics)
-						local gainScore = scoreMetricsDelta(gainOverComp, objective)
-						if gainScore > 0.15 then
-							local entry = {
-								id = probe.id,
-								label = probe.label,
-								weight = tonumber(string.format("%.4f", gainScore / probe.value)),
-								gainScore = tonumber(string.format("%.2f", gainScore)),
-								dpsPct = tonumber(string.format("%.2f", gainOverComp.dpsPct)),
-								ehpPct = tonumber(string.format("%.2f", gainOverComp.ehpPct)),
-							}
-							local prev = bestById[probe.id]
-							if not prev or entry.gainScore > prev.gainScore then
-								bestById[probe.id] = entry
+				-- Stage 3: Expanded PROBE_MODS marginal evaluation filtered by slotName & itemType
+				local weights = {}
+				local bestById = {}
+				for _, probe in ipairs(PROBE_MODS) do
+					if isProbeAllowedForSlot(probe, slotName, itemType) then
+						local testRaw = compRaw .. probe.line .. "\n"
+						local testItem = new("Item"):Item(testRaw)
+						local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
+						if okTest and testOut then
+							local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
+							local gainOverComp = computeDelta(compMetrics, testMetrics)
+							local gainScore = scoreMetricsDelta(gainOverComp, objective)
+							if gainScore > 0.15 then
+								local entry = {
+									id = probe.id,
+									label = probe.label,
+									weight = tonumber(string.format("%.4f", gainScore / probe.value)),
+									gainScore = tonumber(string.format("%.2f", gainScore)),
+									dpsPct = tonumber(string.format("%.2f", gainOverComp.dpsPct)),
+									ehpPct = tonumber(string.format("%.2f", gainOverComp.ehpPct)),
+								}
+								local prev = bestById[probe.id]
+								if not prev or entry.gainScore > prev.gainScore then
+									bestById[probe.id] = entry
+								end
 							end
 						end
 					end
 				end
-			end
 
-			for _, entry in pairs(bestById) do
-				weights[#weights + 1] = entry
-			end
-			table.sort(weights, function(a, b2) return a.gainScore > b2.gainScore end)
+				for _, entry in pairs(bestById) do
+					weights[#weights + 1] = entry
+				end
+				table.sort(weights, function(a, b2) return a.gainScore > b2.gainScore end)
 
-			local top4Potential = 0
-			for i = 1, math.min(#weights, 4) do
-				top4Potential = top4Potential + weights[i].gainScore
-			end
-			-- Compare achievable marginal mods against current item's marginal value above compensated baseline
-			local effectiveContrib = math.max(0, marginalCurrentContrib)
-			local potentialScore = math.max(0, top4Potential - effectiveContrib * 0.5)
-			if not currentItem then potentialScore = potentialScore + 50 end
+				local top4Potential = 0
+				for i = 1, math.min(#weights, 4) do
+					top4Potential = top4Potential + weights[i].gainScore
+				end
+				-- Compare achievable marginal mods against current item's marginal value above compensated baseline
+				local effectiveContrib = math.max(0, marginalCurrentContrib)
+				local potentialScore = math.max(0, top4Potential - effectiveContrib * 0.5)
+				if not currentItem then potentialScore = potentialScore + 50 end
 
-			results[#results + 1] = {
-				slotName = slotName,
-				equipped = currentItem ~= nil,
-				isUnique = isUnique,
-				hasUniqueMechanic = hasUniqueMechanic,
-				uniqueMechanicReason = uniqueMechanicReason,
-				itemName = currentItem and StripEscapes(currentItem.title or currentItem.name or "") or "",
-				baseName = baseName,
-				itemType = itemType,
-				searing = itemHasSearing(currentItem),
-				tangled = itemHasTangled(currentItem),
-				hasSpecialInfluence = itemHasSpecialInfluence(currentItem),
-				eldritchImplicits = eldritchImplicits,
-				slotGap = slotGap,
-				currentContribScore = tonumber(string.format("%.2f", currentContribScore)),
-				potentialScore = tonumber(string.format("%.2f", potentialScore)),
-				statWeights = weights,
-			}
+				results[#results + 1] = {
+					slotName = slotName,
+					equipped = currentItem ~= nil,
+					isUnique = isUnique,
+					hasUniqueMechanic = hasUniqueMechanic,
+					uniqueMechanicReason = uniqueMechanicReason,
+					itemName = currentItem and StripEscapes(currentItem.title or currentItem.name or "") or "",
+					baseName = baseName,
+					itemType = itemType,
+					searing = itemHasSearing(currentItem),
+					tangled = itemHasTangled(currentItem),
+					hasSpecialInfluence = itemHasSpecialInfluence(currentItem),
+					eldritchImplicits = eldritchImplicits,
+					slotGap = slotGap,
+					currentContribScore = tonumber(string.format("%.2f", currentContribScore)),
+					potentialScore = tonumber(string.format("%.2f", potentialScore)),
+					statWeights = weights,
+				}
+			end
 		end
 	end
 
@@ -5946,7 +6274,24 @@ local function runComputeSlotWeights(b, params)
 		if a.hasUniqueMechanic ~= b2.hasUniqueMechanic then return not a.hasUniqueMechanic end
 		return a.potentialScore > b2.potentialScore
 	end)
-	return { slots = results }
+
+	-- Also evaluate all regular jewel sockets & gear Abyssal Sockets when not restricted to a custom slot subset
+	local jewelSlots = {}
+	if params.includeJewels ~= false and not explicitSlots then
+		for _, jd in ipairs(jewelDescriptors) do
+			jewelSlots[#jewelSlots + 1] = evaluateSingleJewelSlotWeight(
+				b, jd, calcFunc, baseMetrics, baseLightDM, hasBaseExempt, useFullDPS, objective
+			)
+		end
+		table.sort(jewelSlots, function(a, b2)
+			if a.jewelLocked ~= b2.jewelLocked then return not a.jewelLocked end
+			if a.isEmptySocket ~= b2.isEmptySocket then return a.isEmptySocket end
+			if math.abs(a.potentialScore - b2.potentialScore) > 0.05 then return a.potentialScore > b2.potentialScore end
+			return tostring(a.slotName) < tostring(b2.slotName)
+		end)
+	end
+
+	return { slots = results, jewelSlots = jewelSlots }
 end
 
 -- ---------------------------------------------------------------------------
@@ -6123,6 +6468,638 @@ local function runScreenSlotUniques(b, params)
 		trimmed[#trimmed + 1] = candidates[i]
 	end
 	return { slotName = slotName, candidates = trimmed }
+end
+
+-- ---------------------------------------------------------------------------
+-- Watcher's Eye Local Optimizer (Active Permanent Auras + Single/Double Mods)
+-- ---------------------------------------------------------------------------
+local WATCHERS_EYE_AURAS = {
+	"Purity of Elements",
+	"Purity of Fire",
+	"Purity of Ice",
+	"Purity of Lightning",
+	"Determination",
+	"Malevolence",
+	"Discipline",
+	"Precision",
+	"Vitality",
+	"Zealotry",
+	"Clarity",
+	"Hatred",
+	"Grace",
+	"Wrath",
+	"Anger",
+	"Haste",
+	"Pride",
+}
+
+local WATCHERS_EYE_AURA_SET = {}
+for _, aName in ipairs(WATCHERS_EYE_AURAS) do
+	WATCHERS_EYE_AURA_SET[aName:lower()] = aName
+end
+
+local function normalizeWatchersEyeAuraName(rawName)
+	local clean = StripEscapes(tostring(rawName or "")):gsub("^%s+", ""):gsub("%s+$", "")
+	if clean == "" then return nil end
+	return WATCHERS_EYE_AURA_SET[clean:lower()]
+end
+
+local function detectActivePermanentWatchersEyeAuras(b)
+	local activeSet = {}
+	local vaalOnlyExcludedSet = {}
+	local mainEnv = b and b.calcsTab and b.calcsTab.mainEnv or nil
+	local player = mainEnv and mainEnv.player or nil
+	local enemy = mainEnv and mainEnv.enemy or nil
+	local playerConds = player and player.modDB and player.modDB.conditions or {}
+	local enemyConds = enemy and enemy.modDB and enemy.modDB.conditions or {}
+
+	-- Check if PoB disabled an aura (e.g. Sublime Vision / Supreme Ego)
+	local function isAuraEffectivelyActiveInEnv(auraName)
+		local key = auraName:gsub("%s+", "")
+		if auraName == "Pride" then
+			return enemyConds["AffectedByPride"] == true
+				or playerConds["AffectedByPride"] == true
+				or playerConds["UsingPride"] == true
+		end
+		return playerConds["AffectedBy" .. key] == true
+	end
+
+	-- 1. Scan enabled socket groups & gems, strictly excluding "Vaal-only" (enableGlobal2 == false)
+	if b and b.skillsTab and type(b.skillsTab.socketGroupList) == "table" then
+		for _, group in ipairs(b.skillsTab.socketGroupList) do
+			if group and group.enabled ~= false and group.slotEnabled ~= false then
+				local hasGemMatched = false
+				for _, gem in ipairs(group.gemList or {}) do
+					if gem and gem.enabled ~= false then
+						local gData = gem.gemData
+						local ge = (gData and gData.grantedEffect) or gem.grantedEffect
+						local ge2 = gData and gData.secondaryGrantedEffect
+						local gemName = gem.nameSpec or (gData and gData.name) or (ge and ge.name) or ""
+						local isVaal = (gData and gData.vaalGem == true) or (gemName:match("^Vaal ") ~= nil)
+						if isVaal then
+							-- In PoB Data/Gems.lua: enableGlobal1 = Vaal skill, enableGlobal2 = permanent regular aura
+							local secName = (ge2 and ge2.name) or gemName:gsub("^Vaal%s+", "")
+							local auraCanonical = normalizeWatchersEyeAuraName(secName)
+							if auraCanonical then
+								hasGemMatched = true
+								if gem.enableGlobal2 == true then
+									activeSet[auraCanonical] = true
+								else
+									vaalOnlyExcludedSet[auraCanonical] = true
+								end
+							end
+						else
+							local candName = (ge and ge.name) or gemName
+							local auraCanonical = normalizeWatchersEyeAuraName(candName)
+							if auraCanonical and gem.enableGlobal1 ~= false then
+								hasGemMatched = true
+								activeSet[auraCanonical] = true
+							end
+						end
+					end
+				end
+				-- Item-granted permanent aura skills (where gemList may be empty or synthesized into displaySkillList)
+				if not hasGemMatched and type(group.displaySkillList) == "table" then
+					for _, dSk in ipairs(group.displaySkillList) do
+						local ge = dSk and dSk.activeEffect and dSk.activeEffect.grantedEffect
+						local skName = ge and ge.name or ""
+						if skName ~= "" and not skName:match("^Vaal ") then
+							local auraCanonical = normalizeWatchersEyeAuraName(skName)
+							if auraCanonical then
+								activeSet[auraCanonical] = true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- 2. Include ally / Spectre permanent auras (e.g. Perfect Guardian Turtle -> Determination)
+	--    Only when condition is active in PoB env AND not solely a Vaal-only disabled gem.
+	if next(playerConds) ~= nil or next(enemyConds) ~= nil then
+		for _, auraName in ipairs(WATCHERS_EYE_AURAS) do
+			if not activeSet[auraName] and isAuraEffectivelyActiveInEnv(auraName) then
+				-- Verify it's not coming from a Vaal-only gem (Vaal Haste sets AffectedByVaalHaste, not AffectedByHaste)
+				if not vaalOnlyExcludedSet[auraName] then
+					activeSet[auraName] = true
+				end
+			end
+		end
+	end
+
+	-- 3. Remove any aura that is blocked by Sublime Vision / Supreme Ego in PoB's actual mainEnv
+	local envHasAnyCond = (next(playerConds) ~= nil) or (next(enemyConds) ~= nil)
+	if envHasAnyCond then
+		for auraName in pairs(activeSet) do
+			if not isAuraEffectivelyActiveInEnv(auraName) then
+				-- Double-check Pride: Pride applies to enemies, so if enemyDB has AffectedByPride or player has active Pride skill, keep it
+				local keepPride = false
+				if auraName == "Pride" and player and type(player.activeSkillList) == "table" then
+					for _, sk in ipairs(player.activeSkillList) do
+						local ge = sk and sk.activeEffect and sk.activeEffect.grantedEffect
+						if ge and ge.name == "Pride" and sk.skillData and sk.skillData.enable ~= false then
+							keepPride = true
+							break
+						end
+					end
+				end
+				if not keepPride then
+					activeSet[auraName] = nil
+				end
+			end
+		end
+	end
+
+	-- Clear from vaalOnlyExcluded if the same aura is also permanently active via another source
+	local excludedList = {}
+	for auraName in pairs(vaalOnlyExcludedSet) do
+		if not activeSet[auraName] then
+			excludedList[#excludedList + 1] = auraName
+		end
+	end
+	table.sort(excludedList)
+
+	local activeList = {}
+	for _, auraName in ipairs(WATCHERS_EYE_AURAS) do
+		if activeSet[auraName] then
+			activeList[#activeList + 1] = auraName
+		end
+	end
+	return activeList, activeSet, excludedList
+end
+
+local function rollMidpointWatchersEyeLine(template)
+	local out = tostring(template or ""):gsub("%(([%d%.]+)%-([%d%.]+)%)", function(aStr, bStr)
+		local a = tonumber(aStr)
+		local b = tonumber(bStr)
+		if not a or not b then return aStr end
+		local mid = (a + b) / 2
+		local hasDecimal = (aStr:find("%.", 1, true) ~= nil) or (bStr:find("%.", 1, true) ~= nil)
+		if hasDecimal then
+			local formatted = string.format("%.2f", mid):gsub("0+$", ""):gsub("%.$", "")
+			return formatted
+		end
+		return tostring(math.floor(mid + 0.5))
+	end)
+	return out
+end
+
+local function extractAuraFromWatchersEyeText(fullText)
+	for _, auraName in ipairs(WATCHERS_EYE_AURAS) do
+		if fullText:find("affected by " .. auraName, 1, true) or fullText:find("using " .. auraName, 1, true) then
+			return auraName
+		end
+	end
+	return nil
+end
+
+local function collectWatchersEyeModPool(b, activeAuraSet)
+	local rawMods = b and b.data and b.data.itemMods and b.data.itemMods.WatchersEye
+	if type(rawMods) ~= "table" then return {} end
+
+	local byText = {}
+	local order = {}
+	for modId, modDef in pairs(rawMods) do
+		if type(modId) == "string" and type(modDef) == "table"
+			and not modId:match("^SublimeVision")
+			and not modId:match("^SummonArbalist") then
+			local parts = {}
+			for _, line in ipairs(modDef) do
+				if type(line) == "string" and line ~= "" then
+					parts[#parts + 1] = line
+				end
+			end
+			local fullText = table.concat(parts, " ")
+			local aura = extractAuraFromWatchersEyeText(fullText)
+			if aura and activeAuraSet[aura] then
+				local group = tostring(modDef.group or modId)
+				local isOldGroup = group:match("Old$") ~= nil
+				local hashes = {}
+				if type(modDef.tradeHashes) == "table" then
+					for h in pairs(modDef.tradeHashes) do
+						local hNum = tonumber(h)
+						if hNum then hashes[#hashes + 1] = tostring(math.floor(hNum)) end
+					end
+					table.sort(hashes)
+				end
+				local entry = {
+					modId = modId,
+					group = group:gsub("Old$", ""),
+					isOldGroup = isOldGroup,
+					exactGroupMatch = (modId == group),
+					aura = aura,
+					template = fullText,
+					rolledLine = rollMidpointWatchersEyeLine(fullText),
+					tradeHash = hashes[1] or "",
+					tradeHashes = hashes,
+				}
+				local prev = byText[fullText]
+				if not prev then
+					byText[fullText] = entry
+					order[#order + 1] = fullText
+				else
+					-- Prefer non-Old group and canonical modId == group
+					local preferNew = (prev.isOldGroup and not entry.isOldGroup)
+						or (prev.isOldGroup == entry.isOldGroup and not prev.exactGroupMatch and entry.exactGroupMatch)
+					if preferNew then
+						byText[fullText] = entry
+					end
+				end
+			end
+		end
+	end
+
+	local pool = {}
+	for _, key in ipairs(order) do
+		pool[#pool + 1] = byText[key]
+	end
+	table.sort(pool, function(a, b2)
+		if a.aura ~= b2.aura then return a.aura < b2.aura end
+		return a.modId < b2.modId
+	end)
+	return pool
+end
+
+local function buildVirtualWatchersEyeRaw(modLines)
+	local lines = {
+		"Rarity: UNIQUE",
+		"Watcher's Eye",
+		"Prismatic Jewel",
+		"Item Level: 86",
+		"Limited to: 1",
+		"Implicits: 0",
+		"5% increased maximum Energy Shield",
+		"5% increased maximum Life",
+		"5% increased maximum Mana",
+	}
+	for _, ml in ipairs(modLines or {}) do
+		if type(ml) == "string" and ml ~= "" then
+			lines[#lines + 1] = ml
+		end
+	end
+	return table.concat(lines, "\n") .. "\n"
+end
+
+local function selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDPS, objective)
+	local _, configuredSpectres = isSpectreLimitProtected(b, baseMetrics)
+	local emptySockets = {}
+	local rareSockets = {}
+	local existingWE = nil
+
+	-- Scan ONLY allocated passive/cluster regular jewel sockets (NEVER Abyssal Sockets!)
+	if b and b.spec and b.spec.allocNodes and b.itemsTab and b.itemsTab.slots then
+		local nodeIds = {}
+		for nodeId, node in pairs(b.spec.allocNodes) do
+			if node and node.type == "Socket" then
+				nodeIds[#nodeIds + 1] = nodeId
+			end
+		end
+		table.sort(nodeIds, function(a, b2) return (tonumber(a) or 0) < (tonumber(b2) or 0) end)
+
+		for _, nodeId in ipairs(nodeIds) do
+			local node = b.spec.allocNodes[nodeId]
+			local slotName = "Jewel " .. tostring(nodeId)
+			local slot = b.itemsTab.slots[slotName]
+			if slot then
+				local itemId = (slot.selItemId and slot.selItemId > 0) and slot.selItemId
+					or (b.spec.jewels and b.spec.jewels[nodeId] or 0)
+				local item = (itemId and itemId > 0 and b.itemsTab.items) and b.itemsTab.items[itemId] or nil
+				if item then
+					if isWatchersEyeItem(item) then
+						existingWE = {
+							slotName = slotName,
+							nodeId = nodeId,
+							name = StripEscapes(item.title or item.name or "Watcher's Eye"),
+							baseName = StripEscapes(item.baseName or "Prismatic Jewel"),
+							mods = collectModLinesFromItem(item),
+						}
+					elseif not isClusterJewelItem(item) and not (item.rarity == "UNIQUE" or item.rarity == "RELIC") then
+						rareSockets[#rareSockets + 1] = {
+							slotName = slotName,
+							nodeId = nodeId,
+							isClusterSubSocket = (node.expansionJewel ~= nil),
+							item = item,
+							name = StripEscapes(item.title or item.name or item.baseName or ""),
+							baseName = StripEscapes(item.baseName or ""),
+							mods = collectModLinesFromItem(item),
+						}
+					end
+				else
+					emptySockets[#emptySockets + 1] = {
+						slotName = slotName,
+						nodeId = nodeId,
+						isClusterSubSocket = (node.expansionJewel ~= nil),
+					}
+				end
+			end
+		end
+	end
+
+	-- Priority 1: Already wearing Watcher's Eye -> MUST replace that exact slot (Limited to: 1)
+	if existingWE then
+		return {
+			targetMode = "replace_existing_we",
+			targetSlotName = existingWE.slotName,
+			targetNodeId = existingWE.nodeId,
+			virtualNode = nil,
+			currentWatchersEye = existingWE,
+			replacedJewel = existingWE,
+			constraintSkippedRareCount = 0,
+		}
+	end
+
+	-- Priority 2: Empty allocated regular/cluster-sub jewel socket
+	if #emptySockets > 0 then
+		return {
+			targetMode = "empty_socket",
+			targetSlotName = emptySockets[1].slotName,
+			targetNodeId = emptySockets[1].nodeId,
+			virtualNode = nil,
+			currentWatchersEye = nil,
+			replacedJewel = nil,
+			constraintSkippedRareCount = 0,
+		}
+	end
+
+	-- Priority 3: Allocated regular rare/magic/normal jewel with minimal removal loss & no hard-constraint break
+	if #rareSockets > 0 then
+		local blankWeItem = new("Item"):Item(buildVirtualWatchersEyeRaw({}))
+		local bestSafe = nil
+		local skippedByConstraint = 0
+		for _, rs in ipairs(rareSockets) do
+			local okCalc, out = pcall(calcFunc, { repSlotName = rs.slotName, repItem = blankWeItem }, useFullDPS)
+			if okCalc and out then
+				local afterBlank = extractMetrics(out, b)
+				local broken = isHardConstraintBroken(baseMetrics, afterBlank, configuredSpectres)
+				if not broken then
+					local delta = computeDelta(baseMetrics, afterBlank)
+					local netDeltaScore = scoreMetricsDelta(delta, objective)
+					-- Higher netDeltaScore (i.e. least negative / smallest loss) is best to replace
+					if not bestSafe or netDeltaScore > bestSafe.netDeltaScore then
+						bestSafe = {
+							rs = rs,
+							netDeltaScore = netDeltaScore,
+						}
+					end
+				else
+					skippedByConstraint = skippedByConstraint + 1
+				end
+			end
+		end
+		if bestSafe then
+			return {
+				targetMode = "replace_rare",
+				targetSlotName = bestSafe.rs.slotName,
+				targetNodeId = bestSafe.rs.nodeId,
+				virtualNode = nil,
+				currentWatchersEye = nil,
+				replacedJewel = {
+					slotName = bestSafe.rs.slotName,
+					nodeId = bestSafe.rs.nodeId,
+					name = bestSafe.rs.name,
+					baseName = bestSafe.rs.baseName,
+					mods = bestSafe.rs.mods,
+				},
+				constraintSkippedRareCount = skippedByConstraint,
+			}
+		end
+	end
+
+	-- Priority 4: Virtual extra regular jewel socket (all allocated sockets occupied by core Uniques or constraint-locked)
+	local virtualNode = nil
+	local virtualSlotName = nil
+	if b and b.spec and b.spec.nodes and b.itemsTab and b.itemsTab.slots then
+		local allocNodes = b.spec.allocNodes or {}
+		local candIds = {}
+		for nodeId, node in pairs(b.spec.nodes) do
+			if node and node.type == "Socket" and not node.expansionJewel and not allocNodes[nodeId] then
+				local sName = "Jewel " .. tostring(nodeId)
+				if b.itemsTab.slots[sName] then
+					candIds[#candIds + 1] = nodeId
+				end
+			end
+		end
+		table.sort(candIds, function(a, b2) return (tonumber(a) or 0) < (tonumber(b2) or 0) end)
+		if #candIds > 0 then
+			local pickedId = candIds[1]
+			virtualNode = b.spec.nodes[pickedId]
+			virtualSlotName = "Jewel " .. tostring(pickedId)
+		end
+	end
+
+	return {
+		targetMode = "virtual_socket",
+		targetSlotName = virtualSlotName,
+		targetNodeId = virtualNode and virtualNode.id or nil,
+		virtualNode = virtualNode,
+		currentWatchersEye = nil,
+		replacedJewel = nil,
+		constraintSkippedRareCount = #rareSockets,
+	}
+end
+
+local function runOptimizeWatchersEye(b, params)
+	local startedMs = GetTime()
+	local objective = params.objective or "balanced"
+	local singleLimit = tonumber(params.singleLimit) or 10
+	local doubleLimit = tonumber(params.doubleLimit) or 8
+	local doublePoolSize = tonumber(params.doublePoolSize) or 8
+
+	local activeAuras, activeAuraSet, excludedVaalOnly = detectActivePermanentWatchersEyeAuras(b)
+	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
+	local baseMetrics = extractMetrics(calcBase, b)
+	local baseLightDM = baseMetrics.defenseMechanics
+	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
+	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
+
+	local target = selectWatchersEyeTargetSocket(b, calcFunc, baseMetrics, useFullDPS, objective)
+	if #activeAuras == 0 or not target.targetSlotName then
+		return {
+			activeAuras = activeAuras,
+			excludedVaalOnlyAuras = excludedVaalOnly,
+			targetMode = target.targetMode,
+			targetSlotName = target.targetSlotName or "",
+			targetNodeId = target.targetNodeId,
+			currentWatchersEye = target.currentWatchersEye,
+			replacedJewel = target.replacedJewel,
+			constraintSkippedRareCount = target.constraintSkippedRareCount or 0,
+			singleMods = {},
+			doubleMods = {},
+			evaluatedCount = 0,
+			elapsedMs = math.max(0, GetTime() - startedMs),
+		}
+	end
+
+	local modPool = collectWatchersEyeModPool(b, activeAuraSet)
+	local evaluatedCount = 0
+	local existingSlotObj = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[target.targetSlotName]
+	local currentSlotItem = existingSlotObj and existingSlotObj.selItemId and existingSlotObj.selItemId > 0
+		and b.itemsTab.items[existingSlotObj.selItemId] or nil
+	local currentMayAffectDM = hasBaseExempt and itemMayAffectDefenseExemption(currentSlotItem)
+
+	local function evalVirtualWe(modLines)
+		local rawText = buildVirtualWatchersEyeRaw(modLines)
+		local okItem, newItem = pcall(function()
+			local it = new("Item"):Item(rawText)
+			if not it or not it.base then error("Failed to parse Watcher's Eye") end
+			return it
+		end)
+		if not okItem or not newItem then return nil end
+		local override = {
+			repSlotName = target.targetSlotName,
+			repItem = newItem,
+		}
+		if target.virtualNode then
+			override.addNodes = { [target.virtualNode] = true }
+		end
+		evaluatedCount = evaluatedCount + 1
+		local okCalc, out = pcall(calcFunc, override, useFullDPS)
+		if not okCalc or not out then return nil end
+		local candCtx = (currentMayAffectDM or itemMayAffectDefenseExemption(newItem))
+			and { overrideForDefense = override }
+			or { defenseMechanics = baseLightDM }
+		local after = extractMetrics(out, b, candCtx)
+		local delta = computeDelta(baseMetrics, after)
+		local score = scoreMetricsDelta(delta, objective)
+		return {
+			rawText = rawText,
+			before = baseMetrics,
+			after = after,
+			delta = delta,
+			score = tonumber(string.format("%.2f", score)),
+		}
+	end
+
+	-- Baseline blank Watcher's Eye (for measuring individual mod marginal value when replacing existing WE / rare jewel)
+	local blankEval = evalVirtualWe({})
+	local blankScore = blankEval and blankEval.score or 0
+
+	-- 1. Evaluate all single mods for active permanent auras
+	local singleAll = {}
+	for _, entry in ipairs(modPool) do
+		local ev = evalVirtualWe({ entry.rolledLine })
+		if ev then
+			local marginalGain = tonumber(string.format("%.2f", ev.score - blankScore))
+			singleAll[#singleAll + 1] = {
+				modId = entry.modId,
+				group = entry.group,
+				aura = entry.aura,
+				template = entry.template,
+				rolledLine = entry.rolledLine,
+				tradeHash = entry.tradeHash,
+				tradeHashes = entry.tradeHashes,
+				marginalScore = marginalGain,
+				score = ev.score,
+				before = ev.before,
+				after = ev.after,
+				delta = ev.delta,
+				rawText = ev.rawText,
+			}
+		end
+	end
+
+	table.sort(singleAll, function(a, b2)
+		if math.abs(a.score - b2.score) > 0.01 then return a.score > b2.score end
+		if math.abs(a.marginalScore - b2.marginalScore) > 0.01 then return a.marginalScore > b2.marginalScore end
+		return a.modId < b2.modId
+	end)
+
+	local singleTop = {}
+	for i = 1, math.min(#singleAll, singleLimit) do
+		singleTop[#singleTop + 1] = singleAll[i]
+	end
+
+	-- 2. Evaluate double-mod combinations from top effective single mods (sorted by marginalScore first so
+	--    even when replacing a strong existing WE, the best single mods form the strongest pairs)
+	local pairCandidates = {}
+	local sortedForPairs = {}
+	for _, s in ipairs(singleAll) do sortedForPairs[#sortedForPairs + 1] = s end
+	table.sort(sortedForPairs, function(a, b2)
+		if math.abs(a.marginalScore - b2.marginalScore) > 0.01 then return a.marginalScore > b2.marginalScore end
+		if math.abs(a.score - b2.score) > 0.01 then return a.score > b2.score end
+		return a.modId < b2.modId
+	end)
+
+	local seenPairGroups = {}
+	for _, s in ipairs(sortedForPairs) do
+		if #pairCandidates >= doublePoolSize then break end
+		if not seenPairGroups[s.group] and (s.marginalScore > 0.05 or #pairCandidates < 4) then
+			seenPairGroups[s.group] = true
+			pairCandidates[#pairCandidates + 1] = s
+		end
+	end
+
+	local doubleAll = {}
+	for i = 1, #pairCandidates - 1 do
+		for j = i + 1, #pairCandidates do
+			local m1 = pairCandidates[i]
+			local m2 = pairCandidates[j]
+			if m1.modId ~= m2.modId and m1.group ~= m2.group then
+				local ev = evalVirtualWe({ m1.rolledLine, m2.rolledLine })
+				if ev then
+					local hashes = {}
+					if m1.tradeHash ~= "" then hashes[#hashes + 1] = m1.tradeHash end
+					if m2.tradeHash ~= "" and m2.tradeHash ~= m1.tradeHash then hashes[#hashes + 1] = m2.tradeHash end
+					local auras = { m1.aura }
+					if m2.aura ~= m1.aura then auras[#auras + 1] = m2.aura end
+					doubleAll[#doubleAll + 1] = {
+						pairId = m1.modId .. "+" .. m2.modId,
+						mods = {
+							{
+								modId = m1.modId,
+								group = m1.group,
+								aura = m1.aura,
+								template = m1.template,
+								rolledLine = m1.rolledLine,
+								tradeHash = m1.tradeHash,
+							},
+							{
+								modId = m2.modId,
+								group = m2.group,
+								aura = m2.aura,
+								template = m2.template,
+								rolledLine = m2.rolledLine,
+								tradeHash = m2.tradeHash,
+							},
+						},
+						auras = auras,
+						tradeHashes = hashes,
+						score = ev.score,
+						before = ev.before,
+						after = ev.after,
+						delta = ev.delta,
+						rawText = ev.rawText,
+					}
+				end
+			end
+		end
+	end
+
+	table.sort(doubleAll, function(a, b2)
+		if math.abs(a.score - b2.score) > 0.01 then return a.score > b2.score end
+		return a.pairId < b2.pairId
+	end)
+
+	local doubleTop = {}
+	for i = 1, math.min(#doubleAll, doubleLimit) do
+		doubleTop[#doubleTop + 1] = doubleAll[i]
+	end
+
+	return {
+		activeAuras = activeAuras,
+		excludedVaalOnlyAuras = excludedVaalOnly,
+		targetMode = target.targetMode,
+		targetSlotName = target.targetSlotName,
+		targetNodeId = target.targetNodeId,
+		currentWatchersEye = target.currentWatchersEye,
+		replacedJewel = target.replacedJewel,
+		constraintSkippedRareCount = target.constraintSkippedRareCount or 0,
+		singleMods = singleTop,
+		doubleMods = doubleTop,
+		evaluatedCount = evaluatedCount,
+		elapsedMs = math.max(0, GetTime() - startedMs),
+	}
 end
 
 -- ---------------------------------------------------------------------------
@@ -6543,6 +7520,7 @@ function handlers.evaluateCandidateItems(params)
 	local baseLightDM = baseMetrics.defenseMechanics
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
 	local defaultSlotName = params.slotName
+	local defaultAddNodeId = tonumber(params.addNodeId)
 	local exemptionCache = {}
 
 	local function checkSlotChangesExemption(targetSlot)
@@ -6572,6 +7550,7 @@ function handlers.evaluateCandidateItems(params)
 
 	for _, cand in ipairs(params.candidates or {}) do
 		local targetSlot = cand.slotName or defaultSlotName
+		local addNodeId = tonumber(cand.addNodeId) or defaultAddNodeId
 		local okItem, newItem = pcall(function()
 			local it = new("Item"):Item(cand.rawText)
 			if not it or not it.base then error("Unrecognized item base") end
@@ -6580,6 +7559,12 @@ function handlers.evaluateCandidateItems(params)
 		end)
 		if okItem and newItem and targetSlot and targetSlot ~= "" then
 			local override = { repSlotName = targetSlot, repItem = newItem }
+			if addNodeId and b.spec and b.spec.nodes and b.spec.nodes[addNodeId] then
+				local vNode = b.spec.nodes[addNodeId]
+				if not (b.spec.allocNodes and b.spec.allocNodes[addNodeId]) then
+					override.addNodes = { [vNode] = true }
+				end
+			end
 			local okCalc, out = pcall(calcFunc, override, useFullDPS)
 			if okCalc and out then
 				local candCtx = (checkSlotChangesExemption(targetSlot) or itemMayAffectDefenseExemption(newItem))
@@ -6641,6 +7626,21 @@ function handlers.screenSlotUniques(params)
 		error("No build loaded")
 	end
 	return runScreenSlotUniques(b, params)
+end
+
+function handlers.optimizeWatchersEye(params)
+	params = params or {}
+	local b = getBuild()
+	if type(params.xml) == "string" and #params.xml >= 20 then
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
+		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
+			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
+			flushBuild()
+		end
+	elseif not b or not currentBuildXml then
+		error("No build loaded")
+	end
+	return runOptimizeWatchersEye(b, params)
 end
 
 function handlers.evaluateReferenceDiffBatch(params)

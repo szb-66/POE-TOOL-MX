@@ -497,6 +497,9 @@ export class PobAdvisorService extends EventEmitter {
           const restored = {
             ...saved,
             preferences: this.sanitizePreferences(migratedPrefs),
+            watchersEyeResultsByCombo: saved.watchersEyeResultsByCombo && typeof saved.watchersEyeResultsByCombo === 'object'
+              ? saved.watchersEyeResultsByCombo
+              : {},
             restoredFromCache: true,
             analyzedAt: saved.analyzedAt || raw.savedAt || ''
           }
@@ -897,6 +900,7 @@ export class PobAdvisorService extends EventEmitter {
       onProgress: info => this.emitProgress(info),
       resistanceProfile: diagnostics.resistanceProfile,
       serverId: this.server?.id || '',
+      server: this.server,
       costEstimator: this.costEstimator,
       league
     })
@@ -946,7 +950,8 @@ export class PobAdvisorService extends EventEmitter {
       diagnostics,
       localOptimizations,
       referenceDiff,
-      tradeResultsBySlot: {}
+      tradeResultsBySlot: {},
+      watchersEyeResultsByCombo: {}
     }
 
     this.updateCharacterProfileFromSession(this.session)
@@ -1014,7 +1019,8 @@ export class PobAdvisorService extends EventEmitter {
       overview,
       localOptimizations: s.localOptimizations,
       referenceDiff: s.referenceDiff,
-      tradeResultsBySlot: s.tradeResultsBySlot
+      tradeResultsBySlot: s.tradeResultsBySlot,
+      watchersEyeResultsByCombo: s.watchersEyeResultsByCombo || {}
     }
   }
 
@@ -1362,6 +1368,56 @@ export class PobAdvisorService extends EventEmitter {
     } finally {
       this.tradeController = null
     }
+  }
+
+  async scanWatchersEyeCombo({ comboId, statIds = [], label = '', league, maxCandidates = 12, preferences } = {}) {
+    if (!this.session) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '请先分析角色构筑')
+    }
+    if (preferences && typeof preferences === 'object') {
+      this.session.preferences = this.sanitizePreferences({
+        ...this.session.preferences,
+        ...preferences
+      })
+      this.updateCharacterProfileFromSession(this.session)
+    }
+    this.cancelTradeScan()
+    this.tradeController = new AbortController()
+    try {
+      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
+      const result = await this.tradeAdvisor.scanWatchersEyeListings({
+        runtime: this.runtime,
+        session: this.session,
+        comboId,
+        statIds,
+        label,
+        league: league || this.session.league,
+        maxCandidates,
+        signal: this.tradeController.signal,
+        onProgress: info => this.emitProgress(info)
+      })
+      if (!this.session.watchersEyeResultsByCombo || typeof this.session.watchersEyeResultsByCombo !== 'object') {
+        this.session.watchersEyeResultsByCombo = {}
+      }
+      if (comboId) {
+        this.session.watchersEyeResultsByCombo[comboId] = result
+      }
+      await this.persistSession()
+      return result
+    } finally {
+      this.tradeController = null
+    }
+  }
+
+  async resolveWatchersEyeTradeUrl({ statIds = [], league = '', preferences = null } = {}) {
+    const mergedPrefs = preferences && typeof preferences === 'object'
+      ? this.sanitizePreferences({ ...(this.session?.preferences || {}), ...preferences })
+      : (this.session?.preferences || createDefaultAdvisorPreferences())
+    return await this.tradeAdvisor.resolveWatchersEyeSearchUrl({
+      statIds,
+      league: league || this.session?.league || '',
+      preferences: mergedPrefs
+    })
   }
 
   cancelAnalysis() {

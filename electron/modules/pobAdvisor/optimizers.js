@@ -5,6 +5,7 @@ import { analyzeResistanceProfile } from './resistanceMechanics.js'
 import { pobLocalizer } from './localizer.js'
 import { runSelfCraftProbe } from './selfCraftAdvisor.js'
 import { enrichSlotWeightsWithCurrentMods } from './slotMods.js'
+import { enrichWatchersEyeReport } from './watchersEye.js'
 
 const OIL_COST_TIER_LABELS = {
   low: '低成本圣油',
@@ -74,7 +75,7 @@ function sortByPassedAndEffectiveScore(a, b) {
   return (b.score ?? 0) - (a.score ?? 0)
 }
 
-export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', costEstimator = null, league = '' } = {}) {
+export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { signal, onProgress, resistanceProfile = null, serverId = '', server = null, costEstimator = null, league = '' } = {}) {
   const objective = preferences?.objective || 'balanced'
   const resolvedResistanceProfile = resistanceProfile || (snapshot ? analyzeResistanceProfile(snapshot) : null)
   const guardOptions = resolvedResistanceProfile ? { resistanceProfile: resolvedResistanceProfile } : {}
@@ -401,8 +402,54 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     { serverId }
   )
 
+  const jewelSnapshots = (snapshot.jewels || []).map(j => ({
+    ...j,
+    equipped: true,
+    itemType: j.isAbyssal ? 'AbyssJewel' : 'BaseJewel'
+  }))
+  const localizedJewelSlots = await enrichSlotWeightsWithCurrentMods(
+    (slotWeightsRaw.jewelSlots || []).map(slot => ({
+      ...slot,
+      slotGap: slot.slotGap || null,
+      hasUniqueMechanic: Boolean(slot.hasUniqueMechanic),
+      jewelLocked: Boolean(slot.jewelLocked),
+      uniqueMechanicReason: slot.uniqueMechanicReason || '',
+      parentItemNameZh: slot.parentItemName ? pobLocalizer.itemName(slot.parentItemName) : '',
+      baseNameZh: pobLocalizer.itemName(slot.baseName),
+      itemNameZh: slot.equipped
+        ? (slot.isUnique
+            ? pobLocalizer.itemName(slot.itemName)
+            : (slot.itemName ? pobLocalizer.itemName(slot.itemName) : pobLocalizer.itemName(slot.baseName)))
+        : ''
+    })),
+    jewelSnapshots,
+    { serverId }
+  )
+
+  // 4b. Watcher's Eye local fast single/double mod optimizer (< 1.5s, zero network requests)
+  onProgress?.({ phase: 'watchersEye', percent: 90, message: '正在按当前常驻光环秒算守望之眼（三相珠宝）单/双词缀排行…' })
+  let watchersEyeReport = null
+  try {
+    const weRaw = await runtime.call('optimizeWatchersEye', { objective }, { signal })
+    if (weRaw && typeof weRaw === 'object') {
+      const effectiveServer = server || {
+        id: serverId || 'cn',
+        language: serverId === 'international' ? 'en' : 'zh-CN',
+        origin: serverId === 'international' ? 'https://www.pathofexile.com' : 'https://poe.game.qq.com'
+      }
+      watchersEyeReport = await enrichWatchersEyeReport(weRaw, {
+        server: effectiveServer,
+        league,
+        preferences,
+        resistanceProfile: resolvedResistanceProfile
+      })
+    }
+  } catch (err) {
+    if (err?.code === 'CANCELLED' || err?.name === 'AbortError') throw err
+  }
+
   // 5. Low-cost self-craft probe on currently equipped non-corrupted Rare gear
-  onProgress?.({ phase: 'selfCraft', percent: 93, message: '正在用 PoB 探测当前装备低成本工艺与古灵自改空间…' })
+  onProgress?.({ phase: 'selfCraft', percent: 94, message: '正在用 PoB 探测当前装备低成本工艺与古灵自改空间…' })
   let selfCraftResult = { items: [], bySlot: {}, intercepted: [], evaluatedCount: 0 }
   try {
     selfCraftResult = await runSelfCraftProbe(runtime, {
@@ -436,6 +483,8 @@ export async function runLocalOptimizers(runtime, snapshot, preferences = {}, { 
     },
     selfCrafts: selfCraftResult.items || [],
     selfCraftBySlot: selfCraftResult.bySlot || {},
-    slotWeights: localizedSlots
+    slotWeights: localizedSlots,
+    jewelSlotWeights: localizedJewelSlots,
+    watchersEye: watchersEyeReport
   }
 }

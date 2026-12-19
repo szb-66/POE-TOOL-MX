@@ -880,7 +880,7 @@
                   <span v-else class="summary-chip ok">属性全部达标</span>
                   <span v-if="equipmentWarnCount > 0" class="summary-chip warn">{{ equipmentWarnCount }} 项待完善</span>
                   <span class="summary-chip">
-                    {{ scannedSlotCount > 0 ? `已扫描 ${scannedSlotCount} 槽位` : `${slotWeights.length} 个槽位可寻装` }}
+                    {{ scannedSlotCount > 0 ? `已扫描 ${scannedSlotCount} 槽位` : `${slotWeights.length + jewelSlotWeights.length} 个槽位可寻装` }}
                   </span>
                 </div>
               </div>
@@ -912,6 +912,454 @@
                     角色属性全部达标（力 {{ Math.round(metrics.str || 0) }}/{{ Math.round(metrics.reqStr || 0) }} · 敏 {{ Math.round(metrics.dex || 0) }}/{{ Math.round(metrics.reqDex || 0) }} · 智 {{ Math.round(metrics.int || 0) }}/{{ Math.round(metrics.reqInt || 0) }}）
                   </strong>
                   <span class="detail">满足全部装备与技能石需求，属性达标即通过。</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 守望之眼（三相珠宝）本地秒算与按需在售查价 -->
+          <div v-if="watchersEye" class="sub-block watchers-eye-block">
+            <div class="sub-block-head">
+              <div class="we-head-left">
+                <span class="sub-block-title">守望之眼（三相珠宝）寻优</span>
+                <el-tooltip :content="watchersEye.targetHint" placement="top">
+                  <el-tag
+                    size="small"
+                    :type="watchersEye.targetMode === 'virtual_socket' ? 'warning' : (watchersEye.targetMode === 'replace_existing_we' ? 'info' : 'success')"
+                    effect="plain"
+                    class="cursor-help"
+                  >
+                    {{ watchersEye.targetModeLabel }}
+                  </el-tag>
+                </el-tooltip>
+                <span v-if="watchersEye.elapsedMs > 0" class="section-sub">
+                  本地秒算 {{ watchersEye.elapsedMs }}ms
+                </span>
+              </div>
+              <div class="we-head-right">
+                <el-radio-group
+                  v-if="watchersEye.singleMods?.length || watchersEye.doubleMods?.length"
+                  :model-value="activeWatchersEyeMode"
+                  size="small"
+                  @update:model-value="val => { watchersEyeTab = val }"
+                >
+                  <el-radio-button value="double" :disabled="!watchersEye.doubleMods?.length">
+                    双词缀组合 ({{ watchersEye.doubleMods?.length || 0 }})
+                  </el-radio-button>
+                  <el-radio-button value="single">
+                    单条词缀 ({{ watchersEye.singleMods?.length || 0 }})
+                  </el-radio-button>
+                </el-radio-group>
+              </div>
+            </div>
+
+            <div class="we-aura-bar">
+              <span class="we-aura-caption">常驻生效光环：</span>
+              <template v-if="watchersEye.activeAuras?.length">
+                <el-tag
+                  v-for="aura in watchersEye.activeAuras"
+                  :key="aura.nameEn"
+                  size="small"
+                  effect="plain"
+                >
+                  {{ aura.nameZh }}
+                </el-tag>
+              </template>
+              <span v-else class="section-sub">当前未检测到已开启的三相常驻光环</span>
+              <el-tooltip
+                v-if="watchersEye.excludedVaalOnlyAuras?.length"
+                :content="`以下光环当前处于「仅用瓦尔（常驻关闭）」状态，已自动排除：${watchersEye.excludedVaalOnlyAuras.map(a => a.nameZh).join('、')}`"
+                placement="top"
+              >
+                <el-tag size="small" type="info" effect="plain" class="cursor-help">
+                  已排除 {{ watchersEye.excludedVaalOnlyAuras.length }} 个仅瓦尔光环
+                </el-tag>
+              </el-tooltip>
+              <el-tooltip
+                v-if="watchersEye.currentWatchersEye?.modsZh?.length"
+                :content="`当前已装备守望之眼（${watchersEye.currentWatchersEye.slotLabel}）：${watchersEye.currentWatchersEye.modsZh.join('；')}`"
+                placement="top"
+              >
+                <el-tag size="small" type="info" effect="plain" class="cursor-help">
+                  已装备三相基准
+                </el-tag>
+              </el-tooltip>
+            </div>
+
+            <el-alert v-if="store.watchersEyeError" :title="store.watchersEyeError" type="error" :closable="false" show-icon />
+
+            <div v-if="!watchersEye.activeAuras?.length" class="empty-mini">
+              未检测到常驻生效的三相光环（如坚定、优雅、精准、骄傲、憎恨等）；若为瓦尔光环，请在上方「光环与战斗配置」确认常驻部分已开启。
+            </div>
+            <div v-else-if="!visibleWatchersEyeCombos.length" class="empty-mini">
+              当前常驻光环下暂无符合条件的守望之眼词缀组合。
+            </div>
+            <div v-else class="card-list">
+              <div
+                v-for="(combo, cIdx) in visibleWatchersEyeCombos"
+                :key="combo.comboId"
+                class="group-shell"
+              >
+                <div
+                  class="compact-card"
+                  :class="{
+                    selected: combo.patch && store.selectedIds.has(combo.comboId),
+                    intercepted: combo.passed === false
+                  }"
+                >
+                  <div class="compact-card-left">
+                    <el-checkbox
+                      v-if="combo.patch"
+                      :model-value="store.selectedIds.has(combo.comboId)"
+                      @change="() => store.toggleSelectCard(toWatchersEyeBundleCard(combo))"
+                    />
+                    <span class="we-rank-index">{{ cIdx + 1 }}</span>
+                    <div class="compact-card-body">
+                      <div class="we-mod-lines">
+                        <span
+                          v-for="aura in combo.auras"
+                          :key="aura.nameEn"
+                          class="summary-chip info"
+                        >
+                          {{ aura.nameZh }}
+                        </span>
+                        <span class="we-mod-text">{{ (combo.modLinesZh || [combo.textZh]).join(' ＋ ') }}</span>
+                      </div>
+                      <div v-if="combo.violations?.length" class="violation-line">
+                        约束提示：{{ combo.violations.map(v => v.message).join('；') }}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="compact-card-right">
+                    <div class="delta-group">
+                      <span
+                        v-if="Math.abs(Number(combo.delta?.dpsPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(combo.delta?.dpsPct)"
+                      >
+                        DPS {{ fmtPct(combo.delta?.dpsPct) }}
+                      </span>
+                      <span
+                        v-if="Math.abs(Number(combo.delta?.ehpPct) || 0) >= 0.05"
+                        class="delta-pill"
+                        :class="deltaClass(combo.delta?.ehpPct)"
+                      >
+                        EHP {{ fmtPct(combo.delta?.ehpPct) }}
+                      </span>
+                      <span
+                        v-if="Math.abs(Number(combo.delta?.dpsPct) || 0) < 0.05 && Math.abs(Number(combo.delta?.ehpPct) || 0) < 0.05"
+                        class="delta-pill neu"
+                      >
+                        功能/机制词缀
+                      </span>
+                    </div>
+                    <div class="we-row-actions">
+                      <el-button
+                        size="small"
+                        plain
+                        :disabled="!combo.tradeQueryable"
+                        @click="store.openWatchersEyeTrade(combo)"
+                      >
+                        打开市集
+                      </el-button>
+                      <el-button
+                        size="small"
+                        type="primary"
+                        plain
+                        :loading="store.watchersEyeScanningComboId === combo.comboId"
+                        :disabled="!combo.tradeQueryable || Boolean(store.tradeScanningSlot || store.tradeScanningTop || (store.watchersEyeScanningComboId && store.watchersEyeScanningComboId !== combo.comboId))"
+                        @click="store.scanWatchersEyeCombo(combo)"
+                      >
+                        {{ watchersEyeResults[combo.comboId] ? '重新试算在售' : '试算在售' }}
+                      </el-button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 按需拉取的在售三相挂单实算结果（真实 Roll + 附带第 3 条词缀 + 每 D 性价比） -->
+                <div v-if="watchersEyeResults[combo.comboId]" class="trade-result-box we-live-result">
+                  <div class="trade-result-meta">
+                    <span>
+                      <template v-if="watchersEyeResults[combo.comboId].budgetDivine != null">
+                        预算 ≤{{ watchersEyeResults[combo.comboId].budgetDivine }}D ·
+                      </template>
+                      在售匹配 {{ watchersEyeResults[combo.comboId].totalMatched }} 颗 · 通过 {{ watchersEyeResults[combo.comboId].recommended.length }} 颗
+                      <template v-if="watchersEyeResults[combo.comboId].intercepted?.length">
+                        · 拦截 {{ watchersEyeResults[combo.comboId].intercepted.length }} 颗
+                      </template>
+                    </span>
+                    <el-button
+                      v-if="watchersEyeResults[combo.comboId].officialSearchUrl"
+                      link
+                      size="small"
+                      type="primary"
+                      @click="openTrade(watchersEyeResults[combo.comboId].officialSearchUrl)"
+                    >
+                      打开官方市集筛选页
+                    </el-button>
+                  </div>
+
+                  <div v-if="!watchersEyeResults[combo.comboId].recommended.length" class="empty-mini">
+                    当前预算内暂未拉取到满足硬约束的在售守望之眼；可适当提高单件预算上限或直接打开官方市集浏览。
+                  </div>
+                  <template v-else>
+                    <div
+                      v-for="(card, idx) in visibleWatchersEyeLiveCards(combo.comboId)"
+                      :key="card.id"
+                      class="compact-card alt-card"
+                      :class="{ selected: card.patch && store.selectedIds.has(card.id) }"
+                    >
+                      <div class="compact-card-left">
+                        <el-checkbox
+                          v-if="card.patch"
+                          :model-value="store.selectedIds.has(card.id)"
+                          @change="() => store.toggleSelectCard(card)"
+                        />
+                        <span class="summary-chip" :class="idx === 0 ? 'ok' : ''">{{ idx === 0 ? '优选' : '备选' }}</span>
+                        <div class="compact-card-body">
+                          <div class="compact-card-title">
+                            {{ card.title }}
+                            <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
+                            <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
+                            <span
+                              v-if="formatValuePerDivine(card)"
+                              class="roi-badge"
+                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            >
+                              {{ formatValuePerDivine(card) }}
+                            </span>
+                          </div>
+                          <div class="item-mods">
+                            <span v-for="(m, mIdx) in (card.mods || []).slice(0, 6)" :key="mIdx" class="mod-chip">{{ m }}</span>
+                          </div>
+                          <div v-if="card.warnings?.length" class="warn-line">{{ card.warnings.join('；') }}</div>
+                        </div>
+                      </div>
+                      <div class="compact-card-right">
+                        <div class="delta-group">
+                          <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
+                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                        </div>
+                        <el-button
+                          v-if="canTravelToHideout(card)"
+                          size="small"
+                          type="primary"
+                          :plain="idx > 0"
+                          :loading="isTravellingCard(card)"
+                          :disabled="Boolean(travellingCardId) && !isTravellingCard(card)"
+                          @click="travelToHideout(card)"
+                        >
+                          前往藏身处
+                        </el-button>
+                      </div>
+                    </div>
+
+                    <el-button
+                      v-if="watchersEyeResults[combo.comboId].recommended.length > 2"
+                      link
+                      size="small"
+                      type="primary"
+                      class="alt-btn"
+                      @click="toggleGroup(`welive:${combo.comboId}`)"
+                    >
+                      {{ isExpanded(`welive:${combo.comboId}`)
+                        ? `收起其余 ${Math.min(watchersEyeResults[combo.comboId].recommended.length - 2, 4)} 颗在售三相`
+                        : `展开其余 ${Math.min(watchersEyeResults[combo.comboId].recommended.length - 2, 4)} 颗在售三相` }}
+                    </el-button>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 珠宝与深渊插槽市集换装 -->
+          <div v-if="jewelSlotWeights.length" class="sub-block">
+            <div class="sub-block-head">
+              <span class="sub-block-title">珠宝与深渊插槽换装（{{ jewelSlotWeights.length }}）</span>
+              <span class="section-sub">覆盖已分配普通/星团子珠宝孔与装备深渊插槽，暗金珠宝默认锁槽保护</span>
+            </div>
+            <div class="slot-grid">
+              <div
+                v-for="slot in jewelSlotWeights"
+                :key="slot.slotName"
+                class="slot-card"
+                :class="{ 'slot-card--wide': Boolean(tradeResults[slot.slotName]) || isExpanded(`slotcfg:${slot.slotName}`) }"
+              >
+                <div class="slot-card-top">
+                  <div class="slot-info">
+                    <strong>{{ jewelSlotDisplayLabel(slot) }}</strong>
+                    <span class="slot-item-name">
+                      {{ slot.isEmptySocket ? '空置插槽' : (slot.itemNameZh || slot.baseNameZh || slot.itemName || slot.baseName || '已镶嵌') }}
+                    </span>
+                    <el-tag v-if="slot.isEmptySocket" size="small" type="warning" effect="plain">空孔</el-tag>
+                    <el-tag v-if="slot.jewelCategory === 'abyss'" size="small" type="info" effect="plain">深渊珠宝</el-tag>
+                    <el-tag
+                      v-if="slot.jewelCategory === 'abyss' && Number(slot.socketEffectPct) > 100"
+                      size="small"
+                      type="success"
+                      effect="plain"
+                    >
+                      效果 ×{{ slot.socketEffectPct }}%
+                    </el-tag>
+                    <el-tooltip
+                      v-if="slot.jewelLocked"
+                      :content="slot.uniqueMechanicReason || '暗金珠宝默认锁槽保护，防止破坏核心机制'"
+                      placement="top"
+                    >
+                      <el-tag size="small" type="warning" effect="plain" class="cursor-help">暗金锁槽</el-tag>
+                    </el-tooltip>
+                  </div>
+                  <div class="slot-actions">
+                    <el-button
+                      size="small"
+                      type="primary"
+                      plain
+                      :loading="store.tradeScanningSlot === slot.slotName"
+                      :disabled="slot.jewelLocked || Boolean(store.tradeScanningSlot || store.tradeScanningTop || store.watchersEyeScanningComboId)"
+                      @click="store.scanTradeSlot(slot.slotName)"
+                    >
+                      {{ slot.jewelLocked ? '已锁槽保护' : (tradeResults[slot.slotName] ? '重新试算市集' : '市集寻装') }}
+                    </el-button>
+                  </div>
+                </div>
+
+                <div class="slot-meta-line">
+                  <span v-if="!slot.jewelLocked && resolveSlotGap(slot)">
+                    <span v-if="slotGapItems(slot).length" class="gap-warn">
+                      脱装缺口：{{ slotGapItems(slot).join(' · ') }}
+                    </span>
+                    <span v-else class="gap-ok">替换无硬缺口</span>
+                  </span>
+                  <span v-if="!slot.jewelLocked" class="slot-potential">换装潜力 {{ slot.potentialScore }}</span>
+                  <span v-else class="section-sub">{{ slot.isWatchersEye ? '请在上方守望之眼模块寻优' : '核心暗金珠宝保护中' }}</span>
+                  <el-button
+                    v-if="!slot.jewelLocked && (slot.statWeights?.length || slot.currentMods?.length)"
+                    link
+                    size="small"
+                    type="info"
+                    @click="toggleGroup(`slotcfg:${slot.slotName}`)"
+                  >
+                    {{ isExpanded(`slotcfg:${slot.slotName}`) ? '收起词缀条件' : `词缀权重与必留 (${retainedListForSlot(slot).length})` }}
+                  </el-button>
+                </div>
+
+                <div v-if="!slot.jewelLocked && isExpanded(`slotcfg:${slot.slotName}`)" class="slot-config-box">
+                  <div v-if="slot.statWeights?.length" class="weight-tags">
+                    <span class="weight-caption">PoB 最高收益词缀：</span>
+                    <el-tag v-for="w in slot.statWeights.slice(0, 5)" :key="w.id" size="small" type="info" effect="plain">
+                      {{ w.label }} (+{{ w.gainScore }})
+                    </el-tag>
+                  </div>
+                  <div v-if="slot.currentMods?.length" class="retain-box">
+                    <div class="retain-header">
+                      <div class="retain-header-left">
+                        <span class="retain-caption">保留当前珠宝词缀：</span>
+                        <el-tag size="small" :type="retainedListForSlot(slot).length ? 'warning' : 'info'" effect="plain">
+                          {{ retainedListForSlot(slot).length ? `已锁定 ${retainedListForSlot(slot).length} 条` : '不限词缀' }}
+                        </el-tag>
+                      </div>
+                      <div class="retain-header-actions">
+                        <el-button v-if="retainedListForSlot(slot).length" link size="small" @click="store.clearRetainedMods(slot)">
+                          清空锁定
+                        </el-button>
+                      </div>
+                    </div>
+                    <div class="retain-mod-list">
+                      <div
+                        v-for="mod in sortedCurrentMods(slot)"
+                        :key="mod.modKey"
+                        class="retain-mod-chip"
+                        :class="{ active: isModRetained(slot, mod.modKey), disabled: !mod.queryable }"
+                        :title="mod.queryable ? mod.textEn : `${mod.textEn}（暂不支持官方市集直接筛选）`"
+                      >
+                        <el-checkbox
+                          :model-value="isModRetained(slot, mod.modKey)"
+                          :disabled="!mod.queryable"
+                          size="small"
+                          class="retain-mod-checkbox"
+                          @change="() => mod.queryable && store.toggleRetainedMod(slot, mod)"
+                        >
+                          <span class="retain-mod-text">{{ mod.textZh }}</span>
+                        </el-checkbox>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="tradeResults[slot.slotName]" class="trade-result-box">
+                  <div class="trade-result-meta">
+                    <span>
+                      <template v-if="tradeResults[slot.slotName].budgetDivine != null">
+                        预算 ≤{{ tradeResults[slot.slotName].budgetDivine }}D ·
+                      </template>
+                      匹配 {{ tradeResults[slot.slotName].totalMatched }} 颗 · 通过 {{ tradeResults[slot.slotName].recommended.length }} 颗
+                    </span>
+                    <el-button link size="small" type="primary" @click="openTrade(tradeResults[slot.slotName].officialSearchUrl)">
+                      打开官方市集筛选页
+                    </el-button>
+                  </div>
+                  <div v-if="!tradeResults[slot.slotName].recommended.length" class="empty-mini">
+                    当前预算与硬约束下暂未找到更优的在售珠宝。
+                  </div>
+                  <template v-else>
+                    <div
+                      v-for="(card, idx) in visibleTradeCards(slot.slotName)"
+                      :key="card.id"
+                      class="compact-card"
+                      :class="{ selected: store.selectedIds.has(card.id), 'alt-card': idx > 0 }"
+                    >
+                      <div class="compact-card-left">
+                        <el-checkbox :model-value="store.selectedIds.has(card.id)" @change="() => store.toggleSelectCard(card)" />
+                        <span class="summary-chip" :class="idx === 0 ? 'ok' : ''">{{ idx === 0 ? '首选' : '备选' }}</span>
+                        <div class="compact-card-body">
+                          <div class="compact-card-title">
+                            {{ card.title }}
+                            <span class="price-inline">{{ cardCostLabel(card) || card.priceText }}</span>
+                            <span v-if="card.instantBuyout" class="instant-inline">一口价</span>
+                            <span
+                              v-if="formatValuePerDivine(card)"
+                              class="roi-badge"
+                              :class="{ 'roi-badge--hot': Boolean(card?.isHighRoiLowCost) }"
+                            >
+                              {{ formatValuePerDivine(card) }}
+                            </span>
+                          </div>
+                          <div class="item-mods">
+                            <span v-for="(m, mIdx) in (card.mods || []).slice(0, 5)" :key="mIdx" class="mod-chip">{{ m }}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="compact-card-right">
+                        <div class="delta-group">
+                          <span class="delta-pill" :class="deltaClass(card.delta?.dpsPct)">DPS {{ fmtPct(card.delta?.dpsPct) }}</span>
+                          <span class="delta-pill" :class="deltaClass(card.delta?.ehpPct)">EHP {{ fmtPct(card.delta?.ehpPct) }}</span>
+                        </div>
+                        <el-button
+                          v-if="canTravelToHideout(card)"
+                          size="small"
+                          type="primary"
+                          :plain="idx > 0"
+                          :loading="isTravellingCard(card)"
+                          :disabled="Boolean(travellingCardId) && !isTravellingCard(card)"
+                          @click="travelToHideout(card)"
+                        >
+                          前往藏身处
+                        </el-button>
+                      </div>
+                    </div>
+                    <el-button
+                      v-if="tradeResults[slot.slotName].recommended.length > 1"
+                      link
+                      size="small"
+                      type="primary"
+                      class="alt-btn"
+                      @click="toggleGroup(`trade:${slot.slotName}`)"
+                    >
+                      {{ isExpanded(`trade:${slot.slotName}`)
+                        ? `收起其余 ${Math.min(tradeResults[slot.slotName].recommended.length - 1, 5)} 颗备选珠宝`
+                        : `展开其余 ${Math.min(tradeResults[slot.slotName].recommended.length - 1, 5)} 颗备选珠宝` }}
+                    </el-button>
+                  </template>
                 </div>
               </div>
             </div>
@@ -1445,6 +1893,7 @@ const expandedGroups = reactive({})
 const locatorVisible = ref(false)
 const locatorCard = ref(null)
 const travellingCardId = ref('')
+const watchersEyeTab = ref('double')
 
 const report = computed(() => store.report)
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
@@ -1525,6 +1974,20 @@ const defenseUpgradeGroups = computed(() =>
 )
 
 const slotWeights = computed(() => report.value?.localOptimizations?.slotWeights || [])
+const jewelSlotWeights = computed(() => report.value?.localOptimizations?.jewelSlotWeights || [])
+const watchersEye = computed(() => report.value?.localOptimizations?.watchersEye || null)
+const watchersEyeResults = computed(() => report.value?.watchersEyeResultsByCombo || {})
+const activeWatchersEyeMode = computed(() => {
+  const we = watchersEye.value
+  if (!we) return 'single'
+  if (watchersEyeTab.value === 'double' && we.doubleMods?.length) return 'double'
+  return 'single'
+})
+const visibleWatchersEyeCombos = computed(() => {
+  const we = watchersEye.value
+  if (!we) return []
+  return activeWatchersEyeMode.value === 'double' ? (we.doubleMods || []) : (we.singleMods || [])
+})
 const selfCraftBySlot = computed(() => {
   const explicit = report.value?.localOptimizations?.selfCraftBySlot
   if (explicit && typeof explicit === 'object' && Object.keys(explicit).length > 0) {
@@ -1735,6 +2198,35 @@ function visibleTradeCards(slotName) {
   const raw = tradeResults.value?.[slotName]?.recommended || []
   const list = [...raw].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
   return isExpanded(`trade:${slotName}`) ? list.slice(0, 6) : list.slice(0, 1)
+}
+
+function visibleWatchersEyeLiveCards(comboId) {
+  const raw = watchersEyeResults.value?.[comboId]?.recommended || []
+  const list = [...raw].sort((a, b) => compareCardsBySortMode(a, b, store.sortMode))
+  return isExpanded(`welive:${comboId}`) ? list.slice(0, 6) : list.slice(0, 2)
+}
+
+function toWatchersEyeBundleCard(combo) {
+  return {
+    id: combo.comboId,
+    title: `守望之眼：${(combo.modLinesZh || [combo.textZh]).join(' ＋ ')}`,
+    category: 'trade',
+    subType: 'watchersEye',
+    priceText: '',
+    patch: combo.patch
+  }
+}
+
+function jewelSlotDisplayLabel(slot) {
+  if (!slot) return '珠宝孔'
+  if (slot.jewelCategory === 'abyss') {
+    const baseLabel = slotLabel(slot.slotName)
+    return slot.parentItemNameZh ? `${slot.parentItemNameZh} · ${baseLabel.replace(/^.+? · /, '')}` : baseLabel
+  }
+  if (slot.isClusterSubSocket) {
+    return `星团子珠宝孔 #${slot.nodeId || ''}`
+  }
+  return slotLabel(slot.slotName)
 }
 
 function resolveSlotGap(slot) {
@@ -2911,6 +3403,69 @@ async function openTrade(url) {
 }
 .intercepted-title { font-size: 12px; font-weight: 600; color: var(--danger-color); margin-top: 4px; }
 .cursor-help { cursor: help; }
+
+/* 守望之眼（三相珠宝）轻量嵌入样式 */
+.we-head-left, .we-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.we-aura-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2, var(--bg-secondary));
+  border: 1px solid var(--border-base);
+}
+.we-aura-caption {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+.we-rank-index {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-numeric, monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--brand-color);
+  background: color-mix(in srgb, var(--brand-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-color) 32%, transparent);
+  flex-shrink: 0;
+}
+.we-mod-lines {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.we-mod-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+.we-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.we-live-result {
+  margin-left: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background: var(--surface-1, var(--bg-primary));
+}
 
 @media (max-width: 1120px) {
   .res-matrix {

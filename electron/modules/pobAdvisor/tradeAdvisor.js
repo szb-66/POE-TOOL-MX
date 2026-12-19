@@ -1,4 +1,4 @@
-import { ADVISOR_ERROR_CODES, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
@@ -12,6 +12,7 @@ import {
   loadCnTradeCatalog,
   resolveActiveRetainedMods
 } from './slotMods.js'
+import { buildWatchersEyeDirectSearchUrl, buildWatchersEyeTradeQuery } from './watchersEye.js'
 
 const SLOT_COOLDOWN_MS = 2200
 const SEARCH_DELAY_MS = 900
@@ -76,7 +77,11 @@ const ITEM_TYPE_TO_TRADE_CATEGORY = {
   'Warstaff': 'weapon.warstaff',
   'Two Handed Sword': 'weapon.twosword',
   'Two Handed Axe': 'weapon.twoaxe',
-  'Two Handed Mace': 'weapon.twomace'
+  'Two Handed Mace': 'weapon.twomace',
+  'Jewel': 'jewel.base',
+  'BaseJewel': 'jewel.base',
+  'AbyssJewel': 'jewel.abyss',
+  'Abyss Jewel': 'jewel.abyss'
 }
 
 const DEFAULT_SLOT_CATEGORY = {
@@ -124,7 +129,13 @@ function resolveDynamicDelayMs(tradeClient, group, fallbackMs) {
   return fallbackMs
 }
 
-export function resolveTradeCategoryForSlot(slotName, itemType) {
+export function resolveTradeCategoryForSlot(slotName, itemType, slotWeightEntry = null) {
+  if (slotWeightEntry?.jewelCategory === 'abyss' || /Abyssal Socket/i.test(String(slotName || ''))) {
+    return 'jewel.abyss'
+  }
+  if (slotWeightEntry?.jewelCategory === 'base' || /^Jewel\s+\d+$/i.test(String(slotName || ''))) {
+    return 'jewel.base'
+  }
   if (itemType && ITEM_TYPE_TO_TRADE_CATEGORY[itemType]) {
     return ITEM_TYPE_TO_TRADE_CATEGORY[itemType]
   }
@@ -247,7 +258,7 @@ export function buildWeightedTradeQuery({
   boostResWeight = false,
   slotInfo = null
 }) {
-  const category = resolveTradeCategoryForSlot(slotWeightEntry.slotName, slotWeightEntry.itemType)
+  const category = resolveTradeCategoryForSlot(slotWeightEntry.slotName, slotWeightEntry.itemType, slotWeightEntry)
   const rawWeights = (slotWeightEntry.statWeights || [])
     .filter(w => w.id && Number(w.weight) > 0)
 
@@ -805,7 +816,8 @@ export class TradeAdvisor {
       }
 
       const isUniqueItem = sourceKind !== 'rare' || Number(entry.item.frameType) === 3
-      const variants = isUniqueItem
+      const isJewelSlot = isJewelSlotName(slotName) || slotWeightEntry?.slotKind === 'jewel' || slotWeightEntry?.slotKind === 'abyss_jewel'
+      const variants = (isUniqueItem || isJewelSlot)
         ? [{ variantId: 'base', rawText: translated.text, craftingSteps: [] }]
         : generateCraftedVariants({
             officialItem: entry.item,
@@ -926,12 +938,14 @@ export class TradeAdvisor {
         league: session.league || ''
       })
 
+      const isJewelSlot = isJewelSlotName(slotName) || slotWeightEntry?.slotKind === 'jewel' || slotWeightEntry?.slotKind === 'abyss_jewel'
       const card = attachValueMetrics({
         id: `trade:${slotName}:${listingId}`,
         listingId,
         queryId: String(queryId || ''),
         hideoutToken,
         category: 'trade',
+        ...(isJewelSlot ? { subType: slotWeightEntry?.jewelCategory === 'abyss' ? 'abyssJewel' : 'jewel' } : {}),
         sourceKind,
         recallRoute: routeKey,
         slotName,
@@ -957,11 +971,18 @@ export class TradeAdvisor {
         passed: check.passed,
         violations: check.violations,
         warnings,
-        patch: {
-          type: 'equipItem',
-          slotName,
-          rawText: variant.rawText
-        }
+        patch: isJewelSlot
+          ? {
+              type: 'equipJewel',
+              slotName,
+              ...(slotWeightEntry?.nodeId != null ? { nodeId: slotWeightEntry.nodeId } : {}),
+              rawText: variant.rawText
+            }
+          : {
+              type: 'equipItem',
+              slotName,
+              rawText: variant.rawText
+            }
       }, priceDivine, {
         craftCostDivine: totalCost.craftCostDivine,
         totalCostDivine: totalCost.totalCostDivine
@@ -1011,10 +1032,31 @@ export class TradeAdvisor {
     if (!targetLeague) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号并选择当前赛季`)
     }
-    const slotInfo = (session.snapshot?.slots || []).find(s => s.slotName === slotName)
-    const slotWeightEntry = (session.localOptimizations?.slotWeights || []).find(s => s.slotName === slotName)
+    const isJewelSlot = isJewelSlotName(slotName)
+    let slotInfo = (session.snapshot?.slots || []).find(s => s.slotName === slotName)
+    if (!slotInfo && isJewelSlot) {
+      const jewelSnap = (session.snapshot?.jewels || []).find(j => j.slotName === slotName)
+      if (jewelSnap) {
+        slotInfo = {
+          ...jewelSnap,
+          equipped: true,
+          itemType: jewelSnap.isAbyssal ? 'AbyssJewel' : 'BaseJewel'
+        }
+      }
+    }
+    const allSlotWeights = [
+      ...(session.localOptimizations?.slotWeights || []),
+      ...(session.localOptimizations?.jewelSlotWeights || [])
+    ]
+    const slotWeightEntry = allSlotWeights.find(s => s.slotName === slotName)
     if (!slotWeightEntry) {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, `未找到槽位 ${slotLabel(slotName)} 的权重分析数据`)
+    }
+    if (slotWeightEntry.jewelLocked) {
+      throw new PobAdvisorError(
+        ADVISOR_ERROR_CODES.XML_INVALID,
+        slotWeightEntry.uniqueMechanicReason || `${slotLabel(slotName)} 为暗金珠宝锁槽，禁止自动替换为普通稀有珠宝`
+      )
     }
     const activeServerId = this.server?.id || ''
     const needsCurrentModsResolve = (
@@ -1136,11 +1178,12 @@ export class TradeAdvisor {
       }
     }
 
-    // 3. Unique & Same-Unique High-Roll / Vaal Upgrade Channel
+    // 3. Unique & Same-Unique High-Roll / Vaal Upgrade Channel (skip for regular/abyss rare jewel slots)
     let uniqueScreenedCount = 0
     const uniqueTargets = []
 
     // 3a. Local PoB unique screening (reuse loaded build; auto-load XML if restored from cache)
+    if (!isJewelSlot) {
     try {
       let screened
       try {
@@ -1198,6 +1241,7 @@ export class TradeAdvisor {
         corrupted: true,
         sortByPriceDesc: budgetDivine != null && budgetDivine >= 2
       })
+    }
     }
 
     for (const target of uniqueTargets.slice(0, 4)) {
@@ -1431,6 +1475,271 @@ export class TradeAdvisor {
       })
     }
     return results
+  }
+
+  /**
+   * Resolve an official trade URL for a Watcher's Eye combo:
+   * - If tradeClient is available & league is set, attempts a single search() to get the exact short link.
+   * - Falls back cleanly to a zero-request direct `?q=` official trade URL.
+   */
+  async resolveWatchersEyeSearchUrl({ statIds = [], league = '', preferences = {}, signal } = {}) {
+    const targetLeague = this.resolveLeague(league)
+    const queryPayload = buildWatchersEyeTradeQuery({
+      statIds,
+      budgetDivine: preferences?.budgetDivine,
+      statusOption: preferences?.tradeOnlineStatus || 'instant',
+      language: this.server?.language || 'en'
+    })
+    const origin = this.tradeClient?.origin || this.server?.origin || 'https://poe.game.qq.com'
+    const fallbackUrl = buildWatchersEyeDirectSearchUrl({ origin, league: targetLeague || 'Standard', queryPayload })
+
+    if (this.tradeClient && typeof this.tradeClient.search === 'function' && targetLeague) {
+      try {
+        const res = await this.tradeClient.search(targetLeague, queryPayload, { signal })
+        if (res?.id) {
+          return {
+            url: `${origin}/trade/search/${encodeURIComponent(targetLeague)}/${encodeURIComponent(res.id)}`,
+            queryId: String(res.id),
+            queryPayload,
+            isShortLink: true
+          }
+        }
+      } catch {
+        // Fallback to direct ?q= URL if unauthenticated or rate-limited
+      }
+    }
+    return {
+      url: fallbackUrl,
+      queryId: '',
+      queryPayload,
+      isShortLink: false
+    }
+  }
+
+  /**
+   * On-demand live market evaluation for a specific Watcher's Eye single/double mod combo.
+   * Fetches up to `maxCandidates` priced listings within budget, evaluates full items
+   * (real Rolls + any extra 2nd/3rd aura mod!) in PoB, and attaches real Divine cost & `+X.X% / D`.
+   */
+  async scanWatchersEyeListings({
+    runtime,
+    session,
+    comboId = '',
+    statIds = [],
+    label = '',
+    league = '',
+    maxCandidates = 12,
+    signal,
+    onProgress
+  }) {
+    if (!this.tradeClient) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, '市集客户端未初始化')
+    }
+    const targetLeague = this.resolveLeague(league)
+    if (!targetLeague) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号并选择当前赛季`)
+    }
+    const cleanStatIds = [...new Set((Array.isArray(statIds) ? statIds : []).map(s => String(s || '').trim()).filter(Boolean))]
+    if (!cleanStatIds.length) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '该守望之眼词缀组合缺少可查询的市集词缀 ID')
+    }
+
+    const weReport = session.localOptimizations?.watchersEye || null
+    const targetSlotName = weReport?.targetSlotName || ''
+    const targetMode = weReport?.targetMode || 'virtual_socket'
+    const targetNodeId = weReport?.targetNodeId ?? null
+    if (!targetSlotName) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.BUILD_NOT_LOADED, '未定位到可用的守望之眼试算插槽，请先重新分析构筑')
+    }
+
+    const budgetDivine = normalizeBudget(session.preferences?.budgetDivine)
+    const statusOption = session.preferences?.tradeOnlineStatus || 'instant'
+    const dcRate = this.resolveDcRate(targetLeague)
+    const queryPayload = buildWatchersEyeTradeQuery({
+      statIds: cleanStatIds,
+      budgetDivine,
+      statusOption,
+      language: this.server?.language || 'en'
+    })
+
+    onProgress?.({
+      phase: 'trade-search',
+      slotName: targetSlotName,
+      message: `正在按需检索守望之眼在售挂单${label ? `（${label}）` : ''}…`
+    })
+
+    const seenListingIds = new Set()
+    const fetched = await this.executeSearchAndFetch({
+      league: targetLeague,
+      queryPayload,
+      maxFetch: Math.min(Math.max(1, Number(maxCandidates) || 12), 20),
+      seenListingIds,
+      signal,
+      onProgress,
+      slotName: targetSlotName,
+      routeLabel: '守望之眼在售试算',
+      hasPriorSearch: false
+    })
+
+    const candidates = []
+    const entryById = new Map()
+    let skippedCount = 0
+    const skipReasons = new Set()
+
+    for (const entry of fetched.entries) {
+      const listingId = String(entry?.id || '')
+      if (!listingId || !entry?.item) {
+        skippedCount++
+        continue
+      }
+      const translated = translateOfficialItemToPobText(entry.item, {
+        language: this.server?.language || 'en',
+        slotName: targetSlotName
+      })
+      if (!translated.ok || !translated.text) {
+        skippedCount++
+        if (translated.warnings?.[0]) skipReasons.add(translated.warnings[0])
+        continue
+      }
+      candidates.push({ id: listingId, rawText: translated.text })
+      entryById.set(listingId, { entry, translated })
+    }
+
+    let recommended = []
+    let intercepted = []
+
+    if (candidates.length > 0) {
+      onProgress?.({
+        phase: 'trade-eval',
+        slotName: targetSlotName,
+        message: `正在将 ${candidates.length} 颗在售守望之眼（真实 Roll + 附带词缀）注入 PoB 实算…`
+      })
+      const evalResponse = await runtime.call('evaluateCandidateItems', {
+        xml: session.effectiveXml,
+        configOverrides: session.smartConfig?.configOverrides,
+        activateUtilityFlasks: session.smartConfig?.activateUtilityFlasks,
+        mainSocketGroup: session.snapshot?.summary?.mainSocketGroup,
+        mainActiveSkill: session.snapshot?.summary?.mainActiveSkill,
+        skillOverrides: session.skillOverrides || [],
+        ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
+        minionConfig: buildLuaMinionConfig(session),
+        slotName: targetSlotName,
+        ...(targetMode === 'virtual_socket' && targetNodeId != null ? { addNodeId: targetNodeId } : {}),
+        candidates
+      }, { signal })
+
+      const canEquipPatch = targetMode !== 'virtual_socket'
+
+      for (const outcome of evalResponse?.results || []) {
+        const ctx = entryById.get(outcome.id)
+        if (!ctx) continue
+        if (!outcome.ok) {
+          skippedCount++
+          if (outcome.error) skipReasons.add(`PoB 试算失败：${outcome.error}`)
+          continue
+        }
+        const { entry, translated } = ctx
+        const check = evaluateConstraints({
+          before: outcome.before,
+          after: outcome.after,
+          delta: outcome.delta,
+          isTradeUpgrade: true,
+          allowUniqueReplacement: true,
+          options: { resistanceProfile: session.diagnostics?.resistanceProfile },
+          preferences: session.preferences
+        })
+
+        const price = entry?.listing?.price || {}
+        const priceDivine = normalizeListingPriceToDivine(price, dcRate)
+        const listingPriceText = formatPriceLabel(price)
+        const totalCost = this.costEstimator.estimateListingTotalCost({
+          priceDivine,
+          listingPriceText,
+          craftingSteps: [],
+          league: targetLeague
+        })
+        const hideoutToken = String(entry?.listing?.hideout_token || '')
+        const warnings = [...(check.warnings || [])]
+        if (targetMode === 'virtual_socket') {
+          warnings.push('当前角色无空置普通珠宝孔，需先点出 1 个普通珠宝插槽后方可镶嵌')
+        }
+        if (!translated.complete) {
+          warnings.push(`含未完全识别词缀（${translated.warnings.join('；')}），结果仅供参考`)
+        }
+
+        const card = attachValueMetrics({
+          id: `trade:we:${comboId || 'custom'}:${outcome.id}`,
+          comboId: String(comboId || ''),
+          listingId: outcome.id,
+          queryId: String(fetched.queryId || ''),
+          hideoutToken,
+          category: 'trade',
+          subType: 'watchersEye',
+          sourceKind: 'unique',
+          slotName: targetSlotName,
+          slotLabel: slotLabel(targetSlotName),
+          targetMode,
+          title: pobLocalizer.itemName(entry.item.name || "Watcher's Eye") || '守望之眼',
+          subtitle: `${totalCost.costDisplayText || listingPriceText}${entry?.listing?.account?.name ? ` · 卖家 ${entry.listing.account.name}` : ''}`,
+          priceText: listingPriceText,
+          costDisplayText: totalCost.costDisplayText || listingPriceText,
+          whisper: String(entry?.listing?.whisper || ''),
+          instantBuyout: Boolean(hideoutToken) || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
+          indexed: String(entry?.listing?.indexed || ''),
+          ilvl: Number(entry?.item?.ilvl) || null,
+          mods: buildDisplayMods(entry, translated),
+          completeTranslation: translated.complete,
+          delta: outcome.delta,
+          score: check.score,
+          effectiveScore: check.effectiveScore ?? check.score,
+          mechanicPenalty: check.mechanicPenalty || 0,
+          passed: check.passed,
+          violations: check.violations,
+          warnings,
+          patch: canEquipPatch
+            ? {
+                type: 'equipJewel',
+                slotName: targetSlotName,
+                ...(targetNodeId != null ? { nodeId: targetNodeId } : {}),
+                rawText: translated.text
+              }
+            : null
+        }, priceDivine, {
+          craftCostDivine: 0,
+          totalCostDivine: totalCost.totalCostDivine
+        })
+
+        if (card.passed) {
+          recommended.push(card)
+        } else {
+          intercepted.push(card)
+        }
+      }
+    }
+
+    const sortMode = normalizeSortMode(session.preferences?.sortMode)
+    recommended = sortTradeCandidates(recommended, sortMode)
+    intercepted.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+
+    return {
+      comboId: String(comboId || ''),
+      label: String(label || ''),
+      statIds: cleanStatIds,
+      targetSlotName,
+      targetSlotLabel: slotLabel(targetSlotName),
+      targetMode,
+      league: targetLeague,
+      budgetDivine,
+      dcRate,
+      totalMatched: fetched.totalMatched,
+      fetchedCount: fetched.fetchedCount,
+      officialSearchUrl: fetched.searchUrl,
+      recommended,
+      intercepted,
+      skippedCount,
+      skipReasons: [...skipReasons],
+      scannedAt: new Date().toISOString()
+    }
   }
 
   mapHideoutError(error) {

@@ -152,8 +152,25 @@ export const SLOT_LABEL_MAP = Object.freeze(
   Object.fromEntries(EQUIPMENT_SLOTS.map(slot => [slot.id, slot.label]))
 )
 
+export function isJewelSlotName(slotName) {
+  const s = String(slotName || '').trim()
+  return /^Jewel \d+$/i.test(s) || /Abyssal Socket/i.test(s)
+}
+
 export function slotLabel(slotName) {
-  return SLOT_LABEL_MAP[slotName] || slotName || '未知槽位'
+  const raw = String(slotName || '').trim()
+  if (!raw) return '未知槽位'
+  if (SLOT_LABEL_MAP[raw]) return SLOT_LABEL_MAP[raw]
+  const abyssMatch = raw.match(/^(.+?)\s+Abyssal Socket\s+(\d+)$/i)
+  if (abyssMatch) {
+    const parentZh = SLOT_LABEL_MAP[abyssMatch[1]] || abyssMatch[1]
+    return `${parentZh} · 深渊孔 ${abyssMatch[2]}`
+  }
+  const jewelMatch = raw.match(/^Jewel\s+(\d+)$/i)
+  if (jewelMatch) {
+    return `天赋珠宝孔 #${jewelMatch[1]}`
+  }
+  return raw
 }
 
 export function normalizeObjective(objective) {
@@ -955,9 +972,10 @@ export function resolveUpgradeDisplayMeta(card) {
   if (cat === 'trade') {
     const slotText = card.slotName ? slotLabel(card.slotName) : '装备'
     const priceDisplay = card.costDisplayText || card.priceText
+    const isWE = card.subType === 'watchersEye'
     return {
       group: 'equipment',
-      categoryLabel: `装备 · ${slotText}市集换装`,
+      categoryLabel: isWE ? '装备 · 守望之眼（三相）' : `装备 · ${slotText}市集换装`,
       costLabel: [priceDisplay, card.instantBuyout ? '一口价' : ''].filter(Boolean).join(' · ')
     }
   }

@@ -169,6 +169,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     tradeScanningSlot: '',
     tradeScanningTop: false,
     tradeError: '',
+    watchersEyeScanningComboId: '',
+    watchersEyeError: '',
     auraConfigOpen: false,
     activeLevelUpOptionId: '',
     aiDrawerOpen: false,
@@ -285,6 +287,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       this.blockingErrorDetails = []
       this.nonBlockingErrorDetails = []
       this.tradeError = ''
+      this.watchersEyeError = ''
       this.bundleResult = null
       this.bundleError = ''
       this.selectedItems = []
@@ -466,10 +469,14 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     },
 
     async scanTradeSlot(slotName, league = '') {
-      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop) return false
+      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop || this.watchersEyeScanningComboId) return false
       this.tradeScanningSlot = slotName
       this.tradeError = ''
-      const slot = (this.report.localOptimizations?.slotWeights || []).find(s => s.slotName === slotName)
+      const allSlots = [
+        ...(this.report.localOptimizations?.slotWeights || []),
+        ...(this.report.localOptimizations?.jewelSlotWeights || [])
+      ]
+      const slot = allSlots.find(s => s.slotName === slotName)
       const effectiveForSlot = slot ? this.getEffectiveRetainedMods(slot) : []
       const retainedModsBySlot = {
         ...(this.preferences.retainedModsBySlot || {}),
@@ -515,7 +522,7 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     },
 
     async scanTradeTop(league = '', count = 3) {
-      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop) return false
+      if (!this.report || this.tradeScanningSlot || this.tradeScanningTop || this.watchersEyeScanningComboId) return false
       this.tradeScanningTop = true
       this.tradeError = ''
       const tradePrefs = {
@@ -559,10 +566,81 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
       }
     },
 
+    async scanWatchersEyeCombo(combo, league = '') {
+      if (!this.report || !combo?.comboId || !combo?.statIds?.length) return false
+      if (this.tradeScanningSlot || this.tradeScanningTop || this.watchersEyeScanningComboId) return false
+      this.watchersEyeScanningComboId = combo.comboId
+      this.watchersEyeError = ''
+      const tradePrefs = {
+        budgetDivine: this.preferences.budgetDivine,
+        objective: this.preferences.objective,
+        sortMode: this.sortMode,
+        tradeOnlineStatus: this.preferences.tradeOnlineStatus
+      }
+      const label = (combo.modLinesZh || [combo.textZh]).filter(Boolean).join(' + ')
+      try {
+        const res = await electronApi.pobAdvisor.scanWatchersEye({
+          comboId: combo.comboId,
+          statIds: [...combo.statIds],
+          label,
+          league: league || this.report.league,
+          preferences: tradePrefs
+        })
+        if (!res?.success) {
+          if (res?.error?.code !== 'CANCELLED') {
+            this.watchersEyeError = res?.error?.message || '守望之眼在售试算失败'
+          }
+          return false
+        }
+        const nextByCombo = {
+          ...(this.report.watchersEyeResultsByCombo || {}),
+          [combo.comboId]: res.data
+        }
+        this.report = {
+          ...this.report,
+          preferences: { ...(this.report.preferences || {}), ...tradePrefs },
+          watchersEyeResultsByCombo: nextByCombo
+        }
+        return true
+      } catch (err) {
+        this.watchersEyeError = err?.message || '守望之眼在售试算异常'
+        return false
+      } finally {
+        this.watchersEyeScanningComboId = ''
+        this.progressText = ''
+      }
+    },
+
+    async openWatchersEyeTrade(combo, league = '') {
+      if (!combo) return false
+      const cachedUrl = this.report?.watchersEyeResultsByCombo?.[combo.comboId]?.officialSearchUrl
+      if (cachedUrl) {
+        await electronApi.pobAdvisor.openTradeUrl(cachedUrl)
+        return true
+      }
+      if (combo.statIds?.length && electronApi.pobAdvisor.openWatchersEyeTrade) {
+        const res = await electronApi.pobAdvisor.openWatchersEyeTrade({
+          statIds: [...combo.statIds],
+          league: league || this.report?.league || '',
+          preferences: {
+            budgetDivine: this.preferences.budgetDivine,
+            tradeOnlineStatus: this.preferences.tradeOnlineStatus
+          }
+        })
+        if (res?.success) return true
+      }
+      if (combo.tradeSearchUrl) {
+        await electronApi.pobAdvisor.openTradeUrl(combo.tradeSearchUrl)
+        return true
+      }
+      return false
+    },
+
     async cancelTradeScan() {
       await electronApi.pobAdvisor.cancelTradeScan()
       this.tradeScanningSlot = ''
       this.tradeScanningTop = false
+      this.watchersEyeScanningComboId = ''
       this.progressText = ''
     },
 
