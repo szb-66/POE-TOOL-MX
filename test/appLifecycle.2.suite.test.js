@@ -583,15 +583,18 @@ test('tool sites keep local URL conflicts and persist only new sites', () => {
   }))
   const descriptor = createSectionDescriptorRegistry(context).get('settings.toolSites')
   const plan = descriptor.planImport({ sites: [
+    { name: '作者', url: 'https://space.bilibili.com/268636758' },
     { name: 'Shared', url: 'https://example.com' },
     { name: 'New', url: 'https://new.example/' }
   ] })
-  assert.deepEqual(plan.summary, { added: 1, conflicts: 1 })
+  assert.deepEqual(plan.summary, { added: 1, conflicts: 2 })
+  assert.equal(JSON.parse(context.storage.dump().toolSiteDirectory).sites.length, 1)
   descriptor.persist(plan)
   const stored = JSON.parse(context.storage.dump().toolSiteDirectory)
-  assert.equal(stored.sites.length, 2)
-  assert.equal(stored.sites[0].name, 'Local')
-  assert.equal(stored.sites[1].id, 'imported-site')
+  assert.equal(stored.sites.length, 3)
+  assert.equal(stored.sites[0].id, 'author-bilibili')
+  assert.equal(stored.sites[1].name, 'Local')
+  assert.equal(stored.sites[2].id, 'imported-site')
 })
 })()
 

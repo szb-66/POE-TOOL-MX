@@ -1,3 +1,4 @@
+import { toolSiteUrlKey } from '../../tools/toolSites.js'
 import { requireServerId } from '../../../../shared/serverMode.js'
 import {
   CONFIG_BUNDLE_KIND,
@@ -336,7 +337,7 @@ export function normalizeToolSiteUrl(value) {
 export function mergeToolSites(localSites = [], importedSites = [], idFactory = () => createTransferRecordKey('tool-site')) {
   const local = Array.isArray(localSites) ? cloneTransferValue(localSites) : []
   const imported = Array.isArray(importedSites) ? importedSites : []
-  const urls = new Set(local.map(site => normalizeToolSiteUrl(site?.url)).filter(Boolean))
+  const urls = new Set(local.map(site => toolSiteUrlKey(normalizeToolSiteUrl(site?.url))).filter(Boolean))
   const merged = [...local]
   let conflicts = 0
   let added = 0
@@ -345,11 +346,12 @@ export function mergeToolSites(localSites = [], importedSites = [], idFactory = 
     const url = normalizeToolSiteUrl(source.url)
     const name = String(source.name || '').trim()
     if (!url || !name) continue
-    if (urls.has(url)) {
+    const key = toolSiteUrlKey(url)
+    if (urls.has(key)) {
       conflicts += 1
       continue
     }
-    urls.add(url)
+    urls.add(key)
     merged.push({
       id: idFactory(),
       name,

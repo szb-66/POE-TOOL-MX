@@ -74,5 +74,16 @@ function addWeight(group) {
 
 <style scoped lang="less">
 @import "./sanctumSection.less";
+.sanctum-collapse {
+  :deep(.el-collapse-item__header),
+  :deep(.el-collapse-item__content) {
+    box-sizing: border-box;
+    padding-inline: 16px;
+  }
+  :deep(.el-collapse-item__header) { font-weight: 600; }
+  :deep(.el-collapse-item__arrow) { margin-right: 0; }
+  :deep(.el-collapse-item__content) { padding-bottom: 0; }
+  .toolbar .el-select { max-width: 100%; }
+}
 .affliction-option { height: auto; min-height: 34px; line-height: 1.5; padding-top: 8px; padding-bottom: 8px; white-space: normal; overflow-wrap: anywhere; }
 </style>

@@ -1311,10 +1311,11 @@ function createStorage(initial = {}) {
   }
 }
 
-test('首次加载写入十个默认站点，返回值与常量互不共享', () => {
+test('首次加载写入十一个默认站点，返回值与常量互不共享', () => {
   const storage = createStorage()
   const sites = loadToolSites(storage)
-  assert.equal(sites.length, 10)
+  assert.equal(sites.length, 11)
+  assert.equal(sites[0].url, 'https://space.bilibili.com/268636758?spm_id_from=333.1007.0.0')
   assert.deepEqual(sites, DEFAULT_TOOL_SITES)
   assert.notStrictEqual(sites[0], DEFAULT_TOOL_SITES[0])
   assert.equal(JSON.parse(storage.value(TOOL_SITES_STORAGE_KEY)).version, 1)
@@ -1322,12 +1323,31 @@ test('首次加载写入十个默认站点，返回值与常量互不共享', ()
 
 test('损坏数据回退默认目录，合法空列表保持为空', () => {
   const damaged = createStorage({ [TOOL_SITES_STORAGE_KEY]: '{bad json' })
-  assert.equal(loadToolSites(damaged).length, 10)
+  assert.equal(loadToolSites(damaged).length, 11)
 
   const empty = createStorage({
     [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites: [] })
   })
+  assert.deepEqual(loadToolSites(empty), [DEFAULT_TOOL_SITES[0]])
+  saveToolSites([], empty)
   assert.deepEqual(loadToolSites(empty), [])
+})
+
+test('旧目录只补一次作者主页，保留自定义顺序、同名 ID 和已有分享链接', () => {
+  const [author, first, second] = DEFAULT_TOOL_SITES
+  const legacy = sites => createStorage({ [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites }) })
+  const custom = { ...first, id: author.id }
+  const storage = legacy([second, custom])
+  const sites = loadToolSites(storage)
+  assert.equal(sites[0].url, author.url)
+  assert.notEqual(sites[0].id, custom.id)
+  assert.deepEqual(sites.slice(1), [second, custom])
+  const reordered = moveToolSite(sites, 0, 2)
+  saveToolSites(reordered, storage)
+  assert.deepEqual(loadToolSites(storage), reordered)
+  const alias = { ...author, name: '我的收藏', url: 'https://space.bilibili.com/268636758/?from=share' }
+  assert.deepEqual(loadToolSites(legacy([first, alias])), [first, alias])
+  assert.equal(addToolSite([alias], author).success, false)
 })
 
 test('加载时规范化站点字段并拒绝非法结构', () => {
@@ -1337,14 +1357,14 @@ test('加载时规范化站点字段并拒绝非法结构', () => {
       sites: [{ id: ' custom ', name: '  Example  ', url: 'https://example.com', description: '  描述  ', imageUrl: '' }]
     })
   })
-  assert.deepEqual(loadToolSites(storage), [{
+  assert.deepEqual(loadToolSites(storage), [DEFAULT_TOOL_SITES[0], {
     id: 'custom', name: 'Example', url: 'https://example.com/', description: '描述', imageUrl: ''
   }])
 
   const invalid = createStorage({
     [TOOL_SITES_STORAGE_KEY]: JSON.stringify({ version: 1, sites: [{ id: '', name: 'bad' }] })
   })
-  assert.equal(loadToolSites(invalid).length, 10)
+  assert.equal(loadToolSites(invalid).length, 11)
 })
 
 test('站点校验限制协议、必填项和重复地址', () => {

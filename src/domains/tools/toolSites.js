@@ -2,7 +2,16 @@ import { serverStorage as localStorage } from '../../../shared/serverStorage.js'
 export const TOOL_SITES_STORAGE_KEY = 'toolSiteDirectory'
 export const TOOL_SITES_STORAGE_VERSION = 1
 
+const authorSite = Object.freeze({
+  id: 'author-bilibili',
+  name: '作者 B 站主页',
+  url: 'https://space.bilibili.com/268636758?spm_id_from=333.1007.0.0',
+  description: '查看流放助手作者在哔哩哔哩发布的视频。',
+  imageUrl: ''
+})
+
 export const DEFAULT_TOOL_SITES = Object.freeze([
+  authorSite,
   { id: 'poe-cn-official', name: '流放之路国服官网', url: 'https://poe.qq.com/', description: '国服新闻、赛季资讯与游戏下载。', imageUrl: '' },
   { id: 'poe-cn-trade', name: '国服交易市集', url: 'https://poe.game.qq.com/trade', description: '搜索国服玩家公开出售的物品。', imageUrl: '' },
   { id: 'poe-global-official', name: 'Path of Exile 官网', url: 'https://www.pathofexile.com/', description: '国际服新闻、论坛与账号服务。', imageUrl: '' },
@@ -30,6 +39,12 @@ export function normalizeWebUrl(value) {
   }
 }
 
+// 同一作者主页的分享参数、锚点和末尾斜线不影响身份，其他站点保留完整查询参数。
+export function toolSiteUrlKey(value) {
+  const url = normalizeWebUrl(value)
+  return /^https?:\/\/space\.bilibili\.com\/268636758\/?(?:[?#]|$)/.test(url) ? authorSite.url : url
+}
+
 export function validateToolSite(input = {}, sites = [], editingId = '') {
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   const url = normalizeWebUrl(input.url)
@@ -41,7 +56,7 @@ export function validateToolSite(input = {}, sites = [], editingId = '') {
   if (!name) errors.name = '请输入站点名称'
   if (!url) errors.url = '请输入有效的 HTTP 或 HTTPS 地址'
   if (rawImageUrl && !imageUrl) errors.imageUrl = '图片地址仅支持 HTTP 或 HTTPS'
-  if (url && sites.some(site => site.id !== editingId && normalizeWebUrl(site.url) === url)) {
+  if (url && sites.some(site => site.id !== editingId && toolSiteUrlKey(site.url) === toolSiteUrlKey(url))) {
     errors.url = '该站点地址已存在'
   }
 
@@ -76,6 +91,7 @@ export function saveToolSites(sites, storage = localStorage) {
   try {
     storage?.setItem(TOOL_SITES_STORAGE_KEY, JSON.stringify({
       version: TOOL_SITES_STORAGE_VERSION,
+      authorSiteMigrated: true,
       sites
     }))
     return Boolean(storage)
@@ -84,27 +100,29 @@ export function saveToolSites(sites, storage = localStorage) {
   }
 }
 
-export function loadToolSites(storage = localStorage) {
-  let stored = null
+function readDirectory(storage, persist) {
+  let value
   try {
-    const raw = storage?.getItem(TOOL_SITES_STORAGE_KEY)
-    if (raw != null) stored = parseStoredToolSites(JSON.parse(raw))
-  } catch {
-    stored = null
-  }
+    value = JSON.parse(storage?.getItem(TOOL_SITES_STORAGE_KEY) ?? 'null')
+  } catch { /* 损坏的目录使用默认值 */ }
 
-  if (stored) return stored
-  const defaults = cloneSites(DEFAULT_TOOL_SITES)
-  saveToolSites(defaults, storage)
-  return defaults
+  const sites = parseStoredToolSites(value)
+  if (sites && value.authorSiteMigrated === true) return sites
+  if (sites && !sites.some(site => toolSiteUrlKey(site.url) === authorSite.url)) {
+    const id = sites.some(site => site.id === authorSite.id) ? createToolSiteId() : authorSite.id
+    sites.unshift({ ...authorSite, id })
+  }
+  const directory = sites ?? cloneSites(DEFAULT_TOOL_SITES)
+  if (persist) saveToolSites(directory, storage)
+  return directory
+}
+
+export function loadToolSites(storage = localStorage) {
+  return readDirectory(storage, true)
 }
 
 export function readToolSites(storage = localStorage) {
-  try {
-    const raw = storage?.getItem(TOOL_SITES_STORAGE_KEY)
-    if (raw != null) return parseStoredToolSites(JSON.parse(raw)) || cloneSites(DEFAULT_TOOL_SITES)
-  } catch { /* invalid data falls back without mutating storage */ }
-  return cloneSites(DEFAULT_TOOL_SITES)
+  return readDirectory(storage, false)
 }
 
 export function createToolSiteId() {
