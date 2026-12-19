@@ -45,6 +45,13 @@
             >
               +{{ summary.extraConditionCount }}
             </span>
+            <span
+              v-if="summary.fullDpsBadgeText"
+              class="summary-pill info"
+              :title="summary.fullDpsBadgeTitle"
+            >
+              {{ summary.fullDpsBadgeText }}
+            </span>
             <span v-if="summary.needsMinionAttention" class="summary-pill warn">
               灵体/守卫待配
             </span>
@@ -87,6 +94,38 @@
           <el-button link size="small" type="primary" @click="store.auraConfigOpen = false">
             收起配置
           </el-button>
+        </div>
+      </div>
+
+      <!-- 联合输出（FullDPS）多技能合并开关（仅当可参与输出的主动技能组 >= 2 时展示） -->
+      <div v-if="fullDpsEligibleSkills.length >= 2" class="config-sub-panel">
+        <div class="sub-panel-title with-help full-dps-head">
+          <span>联合输出（FullDPS）</span>
+          <el-tag
+            size="small"
+            :type="selectedFullDpsIndices.length >= 2 ? 'primary' : 'info'"
+            effect="plain"
+          >
+            {{ selectedFullDpsIndices.length >= 2 ? `已合并 ${selectedFullDpsIndices.length} 技能` : '单技能基准' }}
+          </el-tag>
+          <el-tooltip
+            content="勾选 2 个及以上主力输出技能后，输出面板与所有宝石/天赋/换装/参考对比推荐将按 PoB 联合总 DPS（FullDPS）同步评估。"
+            placement="top"
+            :show-after="150"
+          >
+            <el-icon class="panel-help-icon" tabindex="0" aria-label="联合输出说明"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </div>
+        <div class="assumptions-chips">
+          <el-check-tag
+            v-for="grp in fullDpsEligibleSkills"
+            :key="`fulldps:${grp.index}`"
+            :checked="grp.includeInFullDPS"
+            :class="{ 'is-disabled': store.recalculating || store.analyzing }"
+            @change="checked => onToggleFullDpsGroup(grp, checked)"
+          >
+            {{ grp.displayNameZh || grp.activeSkillNameZh || grp.labelZh || grp.displayName || grp.label }}<span v-if="grp.slotZh" class="full-dps-slot"> · {{ grp.slotZh }}</span>
+          </el-check-tag>
         </div>
       </div>
 
@@ -366,6 +405,12 @@ const report = computed(() => store.report)
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
 const manaReservations = computed(() => report.value?.snapshot?.manaReservations || [])
 const toggleableSkills = computed(() => report.value?.toggleableSkills || [])
+const fullDpsEligibleSkills = computed(() =>
+  (report.value?.snapshot?.skills || []).filter(g => g?.enabled && g.canIncludeInFullDPS)
+)
+const selectedFullDpsIndices = computed(() =>
+  fullDpsEligibleSkills.value.filter(g => g.includeInFullDPS).map(g => g.index)
+)
 const summary = computed(() => buildAuraCombatSummary(report.value))
 
 const supportSpectres = SPECTRE_CATALOG.filter(s => s.role !== 'dps')
@@ -432,6 +477,20 @@ function onToggleSkill(sk, enabled) {
       enableGlobal1: Boolean(enabled),
       enableGlobal2: false
     }]
+  })
+}
+
+function onToggleFullDpsGroup(group, checked) {
+  if (store.recalculating || store.analyzing) return
+  const nextSet = new Set(
+    (report.value?.snapshot?.skills || [])
+      .filter(g => g?.enabled && g.includeInFullDPS)
+      .map(g => g.index)
+  )
+  if (checked) nextSet.add(group.index)
+  else nextSet.delete(group.index)
+  store.recalculate({
+    fullDpsGroupIndices: [...nextSet].sort((a, b) => a - b)
   })
 }
 
@@ -688,6 +747,13 @@ function onChangeNumericAssumption(item, value) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+.full-dps-head {
+  gap: 8px;
+}
+.full-dps-slot {
+  font-size: 11px;
+  opacity: 0.72;
 }
 .panel-help-icon {
   font-size: 13px;

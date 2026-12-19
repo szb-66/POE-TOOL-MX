@@ -151,7 +151,8 @@ function wrapLegacyV230Code(baseBundleCode) {
     evaluateCurrencyIdentity: true,
     evaluateEssenceIdentity: true,
     getPythonRulesSnapshot: true,
-    getPobExportPatchSnapshot: true
+    getPobExportPatchSnapshot: true,
+    getPobAdvisorPatchSnapshot: true
   };
   for (var i = 0; i < keys.length; i += 1) {
     if (!optional[keys[i]]) legacy[keys[i]] = baseEngine[keys[i]];

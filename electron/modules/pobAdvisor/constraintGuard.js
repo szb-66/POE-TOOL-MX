@@ -127,6 +127,56 @@ const DISRUPTIVE_ADD_LOOKUP = new Map(
   Object.keys(DISRUPTIVE_ADD_KEYSTONES).map(name => [name.toLowerCase(), name])
 )
 
+let activeDisruptiveAddPatchFingerprint = ''
+let activeDisruptiveAddMap = buildDisruptiveAddMap()
+
+function buildDisruptiveAddMap(patch = null) {
+  const map = new Map()
+  for (const [name, meta] of Object.entries(DISRUPTIVE_ADD_KEYSTONES)) {
+    map.set(name.toLowerCase(), { canonicalName: name, nameZh: meta.nameZh, reason: meta.reason })
+  }
+  if (patch && typeof patch === 'object') {
+    if (Array.isArray(patch.remove)) {
+      for (const raw of patch.remove) {
+        const key = String(raw || '').trim().toLowerCase()
+        if (key) map.delete(key)
+      }
+    }
+    if (patch.add && typeof patch.add === 'object') {
+      for (const [rawKey, entry] of Object.entries(patch.add)) {
+        const key = String(rawKey || '').trim().toLowerCase()
+        if (!key) continue
+        if (entry && typeof entry === 'object') {
+          const canonicalName = String(entry.name || rawKey).trim()
+          const nameZh = String(entry.nameZh || canonicalName).trim()
+          const reason = String(entry.reason || '云端规则标记的颠覆性基石，禁止自动顺路新增').trim()
+          map.set(key, { canonicalName, nameZh, reason })
+        } else if (typeof entry === 'string' && entry.trim()) {
+          const canonicalName = String(rawKey).trim()
+          map.set(key, { canonicalName, nameZh: canonicalName, reason: entry.trim() })
+        }
+      }
+    }
+  }
+  return map
+}
+
+export function applyAdvisorConstraintPatches(disruptiveAddPatch = null, fingerprint = '') {
+  if (fingerprint && fingerprint === activeDisruptiveAddPatchFingerprint) return false
+  activeDisruptiveAddPatchFingerprint = String(fingerprint || '')
+  activeDisruptiveAddMap = buildDisruptiveAddMap(disruptiveAddPatch)
+  return true
+}
+
+export function resetAdvisorConstraintPatches() {
+  activeDisruptiveAddPatchFingerprint = ''
+  activeDisruptiveAddMap = buildDisruptiveAddMap()
+}
+
+export function getActiveDisruptiveAddKeystones() {
+  return new Map(activeDisruptiveAddMap)
+}
+
 function collectKeystoneSet(metrics) {
   const set = new Set()
   if (Array.isArray(metrics?.allocatedKeystones)) {
@@ -365,13 +415,15 @@ export function evaluateConstraints({
 
   // 6b. Forbid newly allocating disruptive build-altering keystones
   if (!isReferenceReplacement && !options?.allowDisruptiveKeystoneAdd) {
-    for (const [lowerName, canonicalName] of DISRUPTIVE_ADD_LOOKUP.entries()) {
+    const disruptiveMap = options?.disruptiveAddKeystones
+      ? buildDisruptiveAddMap(options.disruptiveAddKeystones)
+      : activeDisruptiveAddMap
+    for (const [lowerName, meta] of disruptiveMap.entries()) {
       if (!beforeKeystones.has(lowerName) && afterKeystones.has(lowerName)) {
-        const meta = DISRUPTIVE_ADD_KEYSTONES[canonicalName]
         violations.push({
           code: 'DISRUPTIVE_KEYSTONE_ADDED',
-          keystone: canonicalName,
-          message: `禁止自动新增颠覆性基石「${meta.nameZh}（${canonicalName}）」：${meta.reason}`
+          keystone: meta.canonicalName,
+          message: `禁止自动新增颠覆性基石「${meta.nameZh}（${meta.canonicalName}）」：${meta.reason}`
         })
       }
     }

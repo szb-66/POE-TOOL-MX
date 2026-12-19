@@ -985,7 +985,8 @@ export async function createServices({
     priceCheckService: container.priceCheckService,
     auth: chaosAuth,
     userData: app.getPath('userData'),
-    server: serverMode.server
+    server: serverMode.server,
+    analysisRules: container.analysisRules
   })
 
   startupLog.record({ phase: 'services', outcome: 'succeeded', reasonCode: 'none' })

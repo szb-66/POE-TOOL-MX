@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "coreMechanicUniques": {
+    "add": {},
+    "remove": []
+  },
+  "uniqueMechanicPatterns": {
+    "add": [],
+    "remove": []
+  },
+  "protectedUtilitySupports": {
+    "add": [],
+    "remove": []
+  },
+  "blacklistedCandidateSupports": {
+    "add": [],
+    "remove": []
+  },
+  "disruptiveAddKeystones": {
+    "add": {},
+    "remove": []
+  },
+  "localizationOverrides": {
+    "classes": {},
+    "skills": {},
+    "passives": {},
+    "items": {},
+    "stats": {}
+  },
+  "diagnosticThresholds": {}
+}

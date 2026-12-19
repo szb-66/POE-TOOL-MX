@@ -1,5 +1,32 @@
 import { pobLocalizer } from './localizer.js'
 import { analyzeResistanceProfile } from './resistanceMechanics.js'
+import { resolveDiagnosticThresholds } from '../../../shared/pobAdvisorPatchRules.js'
+
+let activeDiagnosticThresholdsFingerprint = ''
+let activeDiagnosticThresholds = resolveDiagnosticThresholds()
+
+export function applyAdvisorDiagnosticPatches(thresholdsPatch = null, fingerprint = '') {
+  if (fingerprint && fingerprint === activeDiagnosticThresholdsFingerprint) return false
+  activeDiagnosticThresholdsFingerprint = String(fingerprint || '')
+  activeDiagnosticThresholds = resolveDiagnosticThresholds(thresholdsPatch)
+  return true
+}
+
+export function resetAdvisorDiagnosticPatches() {
+  activeDiagnosticThresholdsFingerprint = ''
+  activeDiagnosticThresholds = resolveDiagnosticThresholds()
+}
+
+export function getActiveDiagnosticThresholds() {
+  return { ...activeDiagnosticThresholds }
+}
+
+function formatCompactDpsZh(value) {
+  const n = Number(value) || 0
+  if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`
+  if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`
+  return Math.round(n).toLocaleString()
+}
 
 const CATEGORY_TO_GROUP = Object.freeze({
   defense: 'defense',
@@ -376,11 +403,14 @@ function hasSpecialSustainExemption(snapshot) {
   return false
 }
 
-export function runDiagnostics(snapshot) {
+export function runDiagnostics(snapshot, options = {}) {
   const m = snapshot?.metrics || {}
   const slots = snapshot?.slots || []
   const flasks = snapshot?.flasks || []
   const skills = snapshot?.skills || []
+  const thresholds = options?.thresholds
+    ? resolveDiagnosticThresholds({ ...activeDiagnosticThresholds, ...options.thresholds })
+    : activeDiagnosticThresholds
   const findings = []
 
   const add = (severity, category, title, detail, suggestion = '', extra = {}) => {
@@ -668,7 +698,8 @@ export function runDiagnostics(snapshot) {
   }
 
   // 7. Physical Max Hit
-  if (m.physMaxHit > 0 && m.physMaxHit < 10000) {
+  const physMaxHitThreshold = thresholds.physMaxHitLow
+  if (m.physMaxHit > 0 && m.physMaxHit < physMaxHitThreshold) {
     const physTip = flags.transcendence
       ? '超然（Transcendence）使护甲不再减免物理伤害，请通过物理转元素承伤、耐力球与防御光环补足物理承伤。'
       : '可考虑补充物理转元素承伤、护甲/耐力球或防御光环。'
@@ -676,7 +707,7 @@ export function runDiagnostics(snapshot) {
       'warning',
       'defense',
       `物理单次最大承伤偏低（${Math.round(m.physMaxHit).toLocaleString()}）`,
-      '面对高额物理猛击（如塑界者猛击/T17 物理怪）抗风险能力较弱。',
+      `面对高额物理猛击（如塑界者猛击/T17 物理怪）抗风险能力较弱（建议 ≥ ${Math.round(physMaxHitThreshold).toLocaleString()}）。`,
       physTip
     )
   }
@@ -900,24 +931,26 @@ export function runDiagnostics(snapshot) {
       { key: 'cold', label: '冰霜', val: Number(m.coldMaxHit || 0), inf: Boolean(m.coldMaxHitInfinite) },
       { key: 'lightning', label: '闪电', val: Number(m.lightningMaxHit || 0), inf: Boolean(m.lightningMaxHitInfinite) }
     ]
+    const eleMaxHitThreshold = thresholds.eleMaxHitLow
+    const chaosMaxHitThreshold = thresholds.chaosMaxHitLow
     const lowEleParts = []
     for (const spec of eleMaxHitSpecs) {
       if (elements[spec.key]?.exempt || spec.inf) continue
-      if (spec.val > 0 && spec.val < 12000) {
+      if (spec.val > 0 && spec.val < eleMaxHitThreshold) {
         hasLowEle = true
         if (spec.val < lowestMaxHit) lowestMaxHit = spec.val
         lowEleParts.push(`${spec.label} ${Math.round(spec.val).toLocaleString()}`)
       }
     }
     if (lowEleParts.length) {
-      lowMaxHitParts.push(`元素承伤偏低：${lowEleParts.join(' / ')}（建议 ≥ 12,000）`)
+      lowMaxHitParts.push(`元素承伤偏低：${lowEleParts.join(' / ')}（建议 ≥ ${Math.round(eleMaxHitThreshold).toLocaleString()}）`)
     }
 
     const chaosMaxVal = Number(m.chaosMaxHit || 0)
-    if (!flags.chaosInoculation && !elements.chaos?.exempt && !m.chaosMaxHitInfinite && chaosMaxVal > 0 && chaosMaxVal < 6000) {
+    if (!flags.chaosInoculation && !elements.chaos?.exempt && !m.chaosMaxHitInfinite && chaosMaxVal > 0 && chaosMaxVal < chaosMaxHitThreshold) {
       hasLowChaos = true
       if (chaosMaxVal < lowestMaxHit) lowestMaxHit = chaosMaxVal
-      lowMaxHitParts.push(`混沌承伤偏低：${Math.round(chaosMaxVal).toLocaleString()}（建议 ≥ 6,000）`)
+      lowMaxHitParts.push(`混沌承伤偏低：${Math.round(chaosMaxVal).toLocaleString()}（建议 ≥ ${Math.round(chaosMaxHitThreshold).toLocaleString()}）`)
     }
 
     if (lowMaxHitParts.length) {
@@ -991,6 +1024,101 @@ export function runDiagnostics(snapshot) {
         `星团珠宝存在 ${totalSaved} 个冗余过路小点可无损省下`,
         clusterDesc.join('；'),
         '经天赋图连通性校验，退回上述星团背面闭合或悬空的冗余过路小点后，所有已点亮星团大点与子珠宝插槽仍完全连通，可直接省出天赋点投入更高收益节点。'
+      )
+    }
+  }
+
+  // 16. DoT Hard Cap (35,791,394.1 DPS engine limit) stop-loss advisory
+  const dotDpsCap = Number(m.dotDpsCap) > 0 ? Number(m.dotDpsCap) : 35791394.1
+  const effectiveDotDps = Number(m.effectiveDotDps ?? m.totalDotDps ?? 0)
+  const primaryDps = Number(m.primaryDps || 0)
+  const dotShare = primaryDps > 0 ? effectiveDotDps / primaryDps : 0
+  const dotCapRatio = Number.isFinite(Number(m.dotCapRatio)) && Number(m.dotCapRatio) > 0
+    ? Number(m.dotCapRatio)
+    : (dotDpsCap > 0 ? effectiveDotDps / dotDpsCap : 0)
+  const isDotPrimary = effectiveDotDps > 0 && (primaryDps <= 0 || dotShare >= thresholds.dotPrimaryShareMin)
+
+  if (isDotPrimary) {
+    if (m.isDotCapped === true || dotCapRatio >= thresholds.dotCapRatioWarn) {
+      const shareText = primaryDps > 0 ? `，占总输出 ${Math.min(100, Math.round(dotShare * 100))}%` : ''
+      const uncapped = Number(m.uncappedDotDps || 0)
+      const overflowNote = uncapped > dotDpsCap * 1.02
+        ? `（未截断理论持续伤约 ${formatCompactDpsZh(uncapped)}/秒，溢出部分已被引擎截断）`
+        : ''
+      add(
+        'info',
+        'offense',
+        '持续伤害已触及引擎上限（3,579 万/秒）',
+        `单目标持续伤害已触及游戏引擎上限（3,579 万/秒，当前 ${formatCompactDpsZh(effectiveDotDps)}/秒${shareText}）${overflowNote}，继续堆叠纯伤害词缀实战无额外单体收益。`,
+        '建议优先提升生存一击线、移速、清图范围或伤害叠层速度，避免把预算浪费在溢出持续伤害上。'
+      )
+    } else if (dotCapRatio >= thresholds.dotCapRatioNear) {
+      const remainDps = Math.max(0, dotDpsCap - effectiveDotDps)
+      const pctText = Math.round(dotCapRatio * 100)
+      const remainPct = Math.max(1, Math.round((1 - dotCapRatio) * 100))
+      add(
+        'info',
+        'offense',
+        `持续伤害逼近引擎上限（${pctText}%）`,
+        `当前单目标持续伤害约 ${formatCompactDpsZh(effectiveDotDps)}/秒，距离游戏引擎硬上限（3,579 万/秒）仅剩约 ${formatCompactDpsZh(remainDps)}/秒（约 ${remainPct}% 提升空间）。`,
+        '后续换装与加点可提前留意封顶空间，适度向生存一击线、移速或清图范围倾斜预算。'
+      )
+    }
+  }
+
+  // 17. Trigger Build (CoC / CwC / Spellslinger / Cospri / Mjolner / Wardloop) Cooldown & Attack Speed Breakpoint Audit
+  // Zero-false-positive gate: ONLY run when triggerProfile.isApplicable === true (main/FullDPS damage skill itself is cooldown-triggered).
+  const tp = m.triggerProfile && typeof m.triggerProfile === 'object' ? m.triggerProfile : null
+  if (tp && tp.isApplicable === true) {
+    const triggerRateCap = Number(tp.triggerRateCap || 0)
+    const skillTriggerRate = Number(tp.skillTriggerRate || 0)
+    const effectiveSourceRate = Number(tp.effectiveSourceRate || 0)
+    const cdrPct = Number.isFinite(Number(tp.cdrPct)) ? Math.round(Number(tp.cdrPct)) : 0
+    const skillLabel = tp.skillNameZh || pobLocalizer.skill(tp.skillName || '') || tp.skillName || '主力触发技能'
+    const cooldownMs = Number(tp.actionCooldownTickRounded || tp.skillCooldown || 0) * 1000
+    const extraCdrNeeded = Number.isFinite(Number(tp.extraCdrNeeded)) && Number(tp.extraCdrNeeded) > 0
+      ? Math.ceil(Number(tp.extraCdrNeeded))
+      : 0
+    const nextTriggerRateCap = Number(tp.nextTriggerRateCap || 0)
+    const isOverspeed = tp.isOverspeed === true || (
+      triggerRateCap > 0 &&
+      effectiveSourceRate > triggerRateCap * 1.015 &&
+      skillTriggerRate > 0 &&
+      skillTriggerRate < triggerRateCap * thresholds.triggerOverspeedToleranceRatio
+    )
+
+    if (isOverspeed && triggerRateCap > 0) {
+      const safeMaxRate = Number(tp.targetMaxSourceRate) > 0
+        ? Number(tp.targetMaxSourceRate)
+        : Math.max(0.01, Math.floor((triggerRateCap - 0.01) * 100) / 100)
+      const lossPct = Math.max(1, Math.round((1 - Math.min(1, skillTriggerRate / triggerRateCap)) * 100))
+      const overspeedCdrNeed = Number(tp.overspeedExtraCdrNeeded || extraCdrNeeded || 0)
+      const targetCdrPct = cdrPct + overspeedCdrNeed
+      const cdrHint = overspeedCdrNeed > 0
+        ? `；或补充 +${overspeedCdrNeed}% 冷却恢复速率（总计达到 ${targetCdrPct}% 档位）以承接当前攻速`
+        : ''
+      add(
+        'warning',
+        'offense',
+        `触发源攻速超档错帧（${effectiveSourceRate.toFixed(2)} > 上限 ${triggerRateCap.toFixed(2)} 次/秒）`,
+        `主力触发技能「${skillLabel}」当前冷却恢复速率 ${cdrPct}%（冷却档位 ${cooldownMs > 0 ? `${Math.round(cooldownMs)}ms · ` : ''}上限 ${triggerRateCap.toFixed(2)} 次/秒），但触发源有效攻速/施法频率达 ${effectiveSourceRate.toFixed(2)} 次/秒，触发源攻速已超出当前冷却档位上限，导致实战丢帧掉触发（实算触发率跌至 ${skillTriggerRate.toFixed(2)} 次/秒，损失约 ${lossPct}%）。`,
+        `建议将触发源攻速/施法频率压低至 ${safeMaxRate.toFixed(2)} 次/秒以内${cdrHint}。`
+      )
+    } else if (
+      extraCdrNeeded > 0 &&
+      extraCdrNeeded <= thresholds.triggerNextBreakpointMaxExtraCdr &&
+      triggerRateCap > 0
+    ) {
+      const targetCdrPct = cdrPct + extraCdrNeeded
+      const nextCapText = nextTriggerRateCap > triggerRateCap
+        ? `（触发上限 ${triggerRateCap.toFixed(2)} → ${nextTriggerRateCap.toFixed(2)} 次/秒）`
+        : ''
+      add(
+        'info',
+        'offense',
+        `临近下一触发冷却档位（仅差 +${extraCdrNeeded}% 冷却恢复）`,
+        `主力触发技能「${skillLabel}」当前冷却恢复速率 ${cdrPct}%（档位上限 ${triggerRateCap.toFixed(2)} 次/秒），距离下一服务器帧冷却档位（${targetCdrPct}%）仅差 +${extraCdrNeeded}% 冷却恢复速率${nextCapText}。`,
+        `建议在腰带/鞋子词缀、深渊珠宝或提高冷却辅助宝石等级补足 +${extraCdrNeeded}% 冷却恢复速率即可解锁下一档触发频率上限，并同步匹配触发源攻速。`
       )
     }
   }

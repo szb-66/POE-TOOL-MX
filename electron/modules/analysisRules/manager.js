@@ -13,6 +13,10 @@ import {
   createEmptyPobExportPatchSnapshot,
   sanitizePobExportPatchSnapshot
 } from '../../../shared/pobExportPatchRules.js'
+import {
+  createEmptyPobAdvisorPatchSnapshot,
+  sanitizePobAdvisorPatchSnapshot
+} from '../../../shared/pobAdvisorPatchRules.js'
 import * as defaultBuiltinEngine from './engineEntry.js'
 import defaultBuiltinMeta from './builtinMeta.json' with { type: 'json' }
 import { loadSandboxedAnalysisEngine, runEngineSmokeCheck } from './sandbox.js'
@@ -159,6 +163,7 @@ export class AnalysisRulesManager extends EventEmitter {
     }
     this.status = 'idle'
     this._checkingPromise = null
+    this._pobAdvisorPatchCache = null
   }
 
   _loadStateFromDisk() {
@@ -214,6 +219,7 @@ export class AnalysisRulesManager extends EventEmitter {
     this.state.activeReleaseId = null
     this.state.fallbackReason = fallbackReason
     if (clearEtag) this.state.etag = null
+    this._pobAdvisorPatchCache = null
   }
 
   _activateCloudEngine(manifest, engine, catalogPatches, { status = 'updated', etag = undefined } = {}) {
@@ -226,6 +232,7 @@ export class AnalysisRulesManager extends EventEmitter {
     this.state.fallbackReason = null
     this.state.lastError = null
     if (etag !== undefined) this.state.etag = etag
+    this._pobAdvisorPatchCache = null
   }
 
   _migrateLegacyTimeoutFallback() {
@@ -565,6 +572,28 @@ export class AnalysisRulesManager extends EventEmitter {
     } catch {
       return {
         ...createEmptyPobExportPatchSnapshot(),
+        ruleVersion: 'builtin:fallback:0'
+      }
+    }
+  }
+
+  getPobAdvisorPatchSnapshot() {
+    const meta = this.getVersionSummary()
+    const cacheKey = `${meta.source}:${meta.releaseId}:${meta.ruleSeq}`
+    if (this._pobAdvisorPatchCache && this._pobAdvisorPatchCache.key === cacheKey) {
+      return this._pobAdvisorPatchCache.snapshot
+    }
+    try {
+      const snapshot = sanitizePobAdvisorPatchSnapshot(this.callOptional('getPobAdvisorPatchSnapshot'))
+      const withMeta = {
+        ...snapshot,
+        ruleVersion: cacheKey
+      }
+      this._pobAdvisorPatchCache = { key: cacheKey, snapshot: withMeta }
+      return withMeta
+    } catch {
+      return {
+        ...createEmptyPobAdvisorPatchSnapshot(),
         ruleVersion: 'builtin:fallback:0'
       }
     }

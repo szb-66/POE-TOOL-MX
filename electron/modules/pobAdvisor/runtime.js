@@ -73,6 +73,7 @@ export class HeadlessPobRuntime {
     this.requestSeq = 0
     this.idleTimer = null
     this.stderrTail = []
+    this.syncedRulePatchFingerprint = ''
   }
 
   async resolvePythonExecutable() {
@@ -147,6 +148,7 @@ export class HeadlessPobRuntime {
     const pythonExe = await this.resolvePythonExecutable()
     this.activePobDir = env.pobDir
     this.stderrTail = []
+    this.syncedRulePatchFingerprint = ''
 
     const child = spawn(pythonExe, ['-u', this.hostScriptPath, env.pobDir, this.bridgeLuaPath], {
       cwd: env.pobDir,
@@ -229,6 +231,7 @@ export class HeadlessPobRuntime {
           this.proc = null
           this.rl = null
           this.readyPromise = null
+          this.syncedRulePatchFingerprint = ''
         }
         fail(wrapped)
         this.rejectAllPending(wrapped)
@@ -305,6 +308,7 @@ export class HeadlessPobRuntime {
       const child = this.proc
       this.proc = null
       this.readyPromise = null
+      this.syncedRulePatchFingerprint = ''
       try { child.stdin?.end() } catch { /* ignore */ }
       try { child.kill() } catch { /* ignore */ }
     }

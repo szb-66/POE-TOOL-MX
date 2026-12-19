@@ -43,7 +43,8 @@ export const OPTIONAL_ENGINE_EXPORTS = Object.freeze([
   'evaluateCurrencyIdentity',
   'evaluateEssenceIdentity',
   'getPythonRulesSnapshot',
-  'getPobExportPatchSnapshot'
+  'getPobExportPatchSnapshot',
+  'getPobAdvisorPatchSnapshot'
 ])
 
 // 全量词库/目录构建方法接收数万条条目，给予独立的批处理超时上限；
@@ -558,6 +559,31 @@ export function runEngineSmokeCheck(engine) {
         Array.isArray(pobPatch.textReplacements)
       ),
       'PoB 导出增量补丁快照结构无效'
+    )
+  }
+
+  if (typeof engine.getPobAdvisorPatchSnapshot === 'function') {
+    const advisorPatch = engine.getPobAdvisorPatchSnapshot()
+    assertSmoke(
+      Boolean(
+        advisorPatch &&
+        typeof advisorPatch === 'object' &&
+        advisorPatch.schemaVersion === 1 &&
+        advisorPatch.coreMechanicUniques &&
+        typeof advisorPatch.coreMechanicUniques === 'object' &&
+        Array.isArray(advisorPatch.coreMechanicUniques.remove) &&
+        advisorPatch.protectedUtilitySupports &&
+        Array.isArray(advisorPatch.protectedUtilitySupports.add) &&
+        advisorPatch.blacklistedCandidateSupports &&
+        Array.isArray(advisorPatch.blacklistedCandidateSupports.add) &&
+        advisorPatch.disruptiveAddKeystones &&
+        typeof advisorPatch.disruptiveAddKeystones === 'object' &&
+        advisorPatch.localizationOverrides &&
+        typeof advisorPatch.localizationOverrides === 'object' &&
+        advisorPatch.diagnosticThresholds &&
+        typeof advisorPatch.diagnosticThresholds === 'object'
+      ),
+      'PoB 顾问规则字典补丁快照结构无效'
     )
   }
 

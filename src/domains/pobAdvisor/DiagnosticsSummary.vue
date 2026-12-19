@@ -77,14 +77,25 @@
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-head">
-          <span>有效输出（{{ metrics.activeDpsFieldZh || metrics.activeDpsField }}）</span>
+          <span>{{ dpsCardTitle }}</span>
           <el-tooltip :content="dpsScopeTooltip" placement="top" :show-after="150" effect="dark">
             <el-icon class="kpi-help-icon" tabindex="0" aria-label="计算口径说明"><QuestionFilled /></el-icon>
           </el-tooltip>
         </div>
         <strong class="kpi-val brand">{{ formatCompact(metrics.primaryDps) }}</strong>
         <span class="kpi-foot">
-          <template v-if="metrics.activeDpsField === 'MinionDPS'">
+          <template v-if="isMultiFullDps">
+            <el-tooltip
+              :content="fullDpsBreakdownTooltip"
+              placement="bottom"
+              :show-after="150"
+            >
+              <span class="minion-dps-breakdown full-dps-breakdown">
+                {{ fullDpsBreakdownShort }}
+              </span>
+            </el-tooltip>
+          </template>
+          <template v-else-if="metrics.activeDpsField === 'MinionDPS'">
             <el-tooltip
               v-if="minionDisplayCount > 1"
               :content="`单只召唤物 DPS：${Math.round(singleMinionDps).toLocaleString()} × ${minionDisplayCount} 只 = 总 DPS ${Math.round(metrics.primaryDps || 0).toLocaleString()}`"
@@ -230,11 +241,55 @@ const singleMinionDps = computed(() => {
   return minionDisplayCount.value > 0 ? total / minionDisplayCount.value : total
 })
 
+const fullDpsBreakdownItems = computed(() => {
+  const explicit = Array.isArray(metrics.value.fullDpsSkills)
+    ? metrics.value.fullDpsSkills.filter(item => item && Number(item.dps) > 0)
+    : []
+  if (explicit.length > 0) return explicit
+  return Array.isArray(metrics.value.skillDps)
+    ? metrics.value.skillDps.filter(item => item && Number(item.dps) > 0)
+    : []
+})
+
+const fullDpsEnabledGroupCount = computed(() => {
+  const fromSkills = (report.value?.snapshot?.skills || []).filter(g => g?.enabled && g.includeInFullDPS).length
+  return Math.max(fromSkills, Number(metrics.value.fullDpsGroupCount || 0))
+})
+
+const isMultiFullDps = computed(() =>
+  metrics.value.activeDpsField === 'FullDPS' && fullDpsEnabledGroupCount.value >= 2
+)
+
+const dpsCardTitle = computed(() => {
+  if (isMultiFullDps.value) return '有效输出（联合总 DPS）'
+  return `有效输出（${metrics.value.activeDpsFieldZh || metrics.value.activeDpsField || '综合 DPS'}）`
+})
+
+const fullDpsBreakdownShort = computed(() => {
+  const items = fullDpsBreakdownItems.value
+  if (!items.length) return `已合并 ${fullDpsEnabledGroupCount.value} 个主力技能`
+  const head = items.slice(0, 2).map(item => `${item.nameZh || item.name} ${formatCompact(item.dps)}`)
+  if (items.length > 2) {
+    return `${head.join(' + ')} + 等 ${items.length} 技能`
+  }
+  return head.join(' + ')
+})
+
+const fullDpsBreakdownTooltip = computed(() => {
+  const items = fullDpsBreakdownItems.value
+  if (!items.length) return `当前联合总 DPS（FullDPS）已合并 ${fullDpsEnabledGroupCount.value} 个技能组。`
+  const detail = items
+    .map(item => `${item.nameZh || item.name} ${formatCompact(item.dps)}${item.sharePct ? ` (${item.sharePct}%)` : ''}`)
+    .join(' + ')
+  return `联合总 DPS 构成：${detail}`
+})
+
 const dpsScopeTooltip = computed(() => {
   const enemyAssump = (report.value?.assumptions || []).find(a => a?.key === 'enemyIsBoss')
   const isPinnacle = enemyAssump ? enemyAssump.value === 'Pinnacle' : (report.value?.preferences?.scenario !== 'mapping')
   const targetLabel = isPinnacle ? '终局首领（Pinnacle Boss）' : '常规刷图'
-  return `当前按「${targetLabel}」抗性与减伤口径结合已启用战斗条件计算（可在下方战斗配置面板中切换）。poe.ninja 面板常默认刷图目标、满球或全技能 FullDPS，数值存在差异属正常现象。`
+  const base = `当前按「${targetLabel}」抗性与减伤口径结合已启用战斗条件计算（可在下方战斗配置面板中切换）。poe.ninja 面板常默认刷图目标、满球或全技能 FullDPS，数值存在差异属正常现象。`
+  return isMultiFullDps.value ? `${fullDpsBreakdownTooltip.value}。${base}` : base
 })
 
 const ringCircumference = Number((2 * Math.PI * 24).toFixed(1))
@@ -616,6 +671,14 @@ function onChangeMainSkill(selectionKey) {
 .minion-dps-breakdown {
   border-bottom: 1px dashed color-mix(in srgb, var(--text-secondary) 45%, transparent);
   cursor: help;
+}
+.full-dps-breakdown {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .kpi-val {
   font-family: var(--font-numeric, monospace);

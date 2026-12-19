@@ -17,10 +17,15 @@ import {
   sanitizeRetainedModsBySlot
 } from '../../../shared/pobAdvisor.js'
 import { getServer } from '../../../shared/serverMode.js'
+import {
+  computePobAdvisorPatchFingerprint,
+  createEmptyPobAdvisorPatchSnapshot,
+  sanitizePobAdvisorPatchSnapshot
+} from '../../../shared/pobAdvisorPatchRules.js'
 import { AiExplainerService } from './aiExplainer.js'
 import { isBuildUrlInput, resolveBuildCodeOrLink } from './buildLinkImport.js'
-import { evaluateConstraints } from './constraintGuard.js'
-import { runDiagnostics } from './diagnostics.js'
+import { applyAdvisorConstraintPatches, evaluateConstraints } from './constraintGuard.js'
+import { applyAdvisorDiagnosticPatches, runDiagnostics } from './diagnostics.js'
 import { pobLocalizer } from './localizer.js'
 import { runLocalOptimizers } from './optimizers.js'
 import { runReferenceDiff } from './referenceDiff.js'
@@ -47,7 +52,8 @@ export class PobAdvisorService extends EventEmitter {
     userData,
     server = getServer(),
     runtime = null,
-    linkFetchImpl = null
+    linkFetchImpl = null,
+    analysisRules = null
   }) {
     super()
     this.pobExport = pobExport
@@ -55,6 +61,7 @@ export class PobAdvisorService extends EventEmitter {
     this.userData = userData
     this.server = server
     this.linkFetchImpl = linkFetchImpl
+    this.analysisRules = analysisRules
     this.runtime = runtime || new HeadlessPobRuntime({
       getPobLauncherState: () => this.resolveLauncherState()
     })
@@ -70,6 +77,103 @@ export class PobAdvisorService extends EventEmitter {
     this.profilesLoaded = false
     this.tradeController = null
     this.analyzeController = null
+
+    this.advisorPatchSnapshot = createEmptyPobAdvisorPatchSnapshot()
+    this.advisorPatchFingerprint = 'builtin:empty'
+    this._onAnalysisRulesUpdated = () => {
+      this.refreshAdvisorPatchesFromRules()
+    }
+    this.refreshAdvisorPatchesFromRules()
+    if (typeof this.analysisRules?.on === 'function') {
+      this.analysisRules.on('updated', this._onAnalysisRulesUpdated)
+    }
+  }
+
+  refreshAdvisorPatchesFromRules() {
+    let rawPatch = null
+    if (typeof this.analysisRules?.getPobAdvisorPatchSnapshot === 'function') {
+      try {
+        rawPatch = this.analysisRules.getPobAdvisorPatchSnapshot()
+      } catch {
+        rawPatch = null
+      }
+    }
+    const sanitized = sanitizePobAdvisorPatchSnapshot(rawPatch)
+    const nextFingerprint = computePobAdvisorPatchFingerprint(sanitized)
+    if (nextFingerprint === this.advisorPatchFingerprint) {
+      this.advisorPatchSnapshot = sanitized
+      return false
+    }
+    this.advisorPatchSnapshot = sanitized
+    this.advisorPatchFingerprint = nextFingerprint
+    pobLocalizer.applyPatchOverrides(sanitized.localizationOverrides, nextFingerprint)
+    applyAdvisorConstraintPatches(sanitized.disruptiveAddKeystones, nextFingerprint)
+    applyAdvisorDiagnosticPatches(sanitized.diagnosticThresholds, nextFingerprint)
+    return true
+  }
+
+  async syncLuaRulePatchesIfNeeded({ signal } = {}) {
+    this.refreshAdvisorPatchesFromRules()
+    const targetFp = this.advisorPatchFingerprint || 'builtin:empty'
+    const syncedFp = this.runtime?.syncedRulePatchFingerprint || ''
+    if (syncedFp === targetFp) return false
+    if (!syncedFp && targetFp === 'builtin:empty') {
+      if (this.runtime) this.runtime.syncedRulePatchFingerprint = 'builtin:empty'
+      return false
+    }
+    if (typeof this.runtime?.call !== 'function') return false
+    await this.runtime.call('applyRulePatches', {
+      fingerprint: targetFp,
+      patch: this.advisorPatchSnapshot
+    }, { signal })
+    if (this.runtime) {
+      this.runtime.syncedRulePatchFingerprint = targetFp
+    }
+    return true
+  }
+
+  sanitizeFullDpsGroupIndices(input) {
+    if (!Array.isArray(input)) return null
+    const seen = new Set()
+    const out = []
+    for (const raw of input) {
+      const n = Math.floor(Number(raw))
+      if (Number.isFinite(n) && n >= 1 && !seen.has(n)) {
+        seen.add(n)
+        out.push(n)
+      }
+    }
+    out.sort((a, b) => a - b)
+    return out
+  }
+
+  extractFullDpsSkillNames(indices, snapshot) {
+    if (!Array.isArray(indices) || !Array.isArray(snapshot?.skills)) return null
+    const idxSet = new Set(indices)
+    const names = []
+    for (const g of snapshot.skills) {
+      if (idxSet.has(g.index)) {
+        const name = String(g.displayName || g.activeSkillName || g.label || '').trim()
+        if (name) names.push(name)
+      }
+    }
+    return names
+  }
+
+  resolveFullDpsGroupIndicesByNames(savedNames, snapshot) {
+    if (!Array.isArray(savedNames) || !Array.isArray(snapshot?.skills)) return null
+    const targets = new Set(savedNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))
+    const matched = []
+    for (const g of snapshot.skills) {
+      if (!g.enabled) continue
+      const candidates = [g.displayName, g.activeSkillName, g.label]
+        .map(s => String(s || '').trim().toLowerCase())
+        .filter(Boolean)
+      if (candidates.some(c => targets.has(c))) {
+        matched.push(g.index)
+      }
+    }
+    return matched
   }
 
   emitProgress(payload) {
@@ -232,6 +336,7 @@ export class PobAdvisorService extends EventEmitter {
     if (profile.hasCustomMinionConfig) return true
     if (Array.isArray(profile.minionConfig?.spectres) && profile.minionConfig.spectres.length > 0) return true
     if (profile.minionConfig?.animateGuardian?.enabled) return true
+    if (Array.isArray(profile.fullDpsSkillNames)) return true
     return false
   }
 
@@ -303,6 +408,12 @@ export class PobAdvisorService extends EventEmitter {
         : existing.retainedModsBySlot
     )
 
+    const fullDpsSkillNames = session.fullDpsGroupIndices !== undefined
+      ? (Array.isArray(session.fullDpsGroupIndices)
+          ? this.extractFullDpsSkillNames(session.fullDpsGroupIndices, session.snapshot)
+          : null)
+      : (Array.isArray(existing.fullDpsSkillNames) ? existing.fullDpsSkillNames : null)
+
     const nextProfile = {
       userConfigOverrides: { ...(session.userConfigOverrides || {}) },
       skillOverridesByGem,
@@ -311,6 +422,7 @@ export class PobAdvisorService extends EventEmitter {
       manualMainSkillName: session.manualMainSkillName !== undefined
         ? session.manualMainSkillName
         : (existing.manualMainSkillName || ''),
+      fullDpsSkillNames,
       unlockedUniqueSlots,
       retainedModsBySlot,
       updatedAt: new Date().toISOString()
@@ -637,6 +749,8 @@ export class PobAdvisorService extends EventEmitter {
     manualMainSkillName = '',
     skillOverrides = null,
     savedSkillRules = null,
+    fullDpsGroupIndices = null,
+    savedFullDpsSkillNames = null,
     minionConfig = null,
     hasCustomMinionConfig = false,
     preservedUserConfig = false,
@@ -644,8 +758,11 @@ export class PobAdvisorService extends EventEmitter {
   }) {
     this.emitProgress({ phase: 'loading', percent: 12, message: '正在启动本地 Headless PoB 并加载角色数据…' })
 
+    await this.syncLuaRulePatchesIfNeeded({ signal })
+
     const normalizedMinionConfig = this.sanitizeMinionConfig(minionConfig)
     const luaMinionConfig = hasCustomMinionConfig ? this.toLuaMinionConfig(normalizedMinionConfig) : null
+    const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
 
     // First load to inspect skills/flasks/mods for Smart Config & Vaal aura check
     const initialSnapshotRaw = await this.runtime.call('loadBuildXml', {
@@ -654,8 +771,15 @@ export class PobAdvisorService extends EventEmitter {
       mainSocketGroup,
       mainActiveSkill: mainSocketGroup ? mainActiveSkill : null,
       skillOverrides: Array.isArray(skillOverrides) ? skillOverrides : [],
-      minionConfig: luaMinionConfig
+      minionConfig: luaMinionConfig,
+      ...(explicitFullDpsIndices !== null ? { fullDpsGroupIndices: explicitFullDpsIndices } : {})
     }, { signal })
+
+    const resolvedFullDpsIndices = explicitFullDpsIndices !== null
+      ? explicitFullDpsIndices
+      : (Array.isArray(savedFullDpsSkillNames)
+          ? this.resolveFullDpsGroupIndicesByNames(savedFullDpsSkillNames, initialSnapshotRaw)
+          : null)
 
     const xmlHasSpectres = Array.isArray(initialSnapshotRaw.spectreList) && initialSnapshotRaw.spectreList.length > 0
     // If XML already contained spectres and user hasn't configured custom spectres yet, reflect them for display only
@@ -700,7 +824,8 @@ export class PobAdvisorService extends EventEmitter {
       mainSocketGroup: resolvedMainGroup,
       mainActiveSkill: resolvedMainActiveSkill,
       skillOverrides: effectiveSkillOverrides,
-      minionConfig: luaMinionConfig
+      minionConfig: luaMinionConfig,
+      ...(resolvedFullDpsIndices !== null ? { fullDpsGroupIndices: resolvedFullDpsIndices } : {})
     }, { signal })
 
     // Smart default: if a non-saved-config build still overflows mana because an untouched Vaal reservation gem
@@ -736,7 +861,8 @@ export class PobAdvisorService extends EventEmitter {
           mainSocketGroup: resolvedMainGroup,
           mainActiveSkill: resolvedMainActiveSkill,
           skillOverrides: effectiveSkillOverrides,
-          minionConfig: luaMinionConfig
+          minionConfig: luaMinionConfig,
+          ...(resolvedFullDpsIndices !== null ? { fullDpsGroupIndices: resolvedFullDpsIndices } : {})
         }, { signal })
       }
     }
@@ -761,6 +887,7 @@ export class PobAdvisorService extends EventEmitter {
           mainSocketGroup: snapshot.summary.mainSocketGroup,
           mainActiveSkill: snapshot.summary.mainActiveSkill,
           skillOverrides: effectiveSkillOverrides,
+          fullDpsGroupIndices: resolvedFullDpsIndices,
           minionConfig: luaMinionConfig,
           preferences,
           resistanceProfile: diagnostics.resistanceProfile,
@@ -784,6 +911,7 @@ export class PobAdvisorService extends EventEmitter {
       preferences,
       userConfigOverrides: { ...configOverrides },
       skillOverrides: effectiveSkillOverrides,
+      fullDpsGroupIndices: resolvedFullDpsIndices,
       minionConfig: normalizedMinionConfig,
       hasCustomMinionConfig: Boolean(hasCustomMinionConfig),
       xmlHasSpectres,
@@ -840,7 +968,8 @@ export class PobAdvisorService extends EventEmitter {
 
     const manualSkillOverrideCount = (s.skillOverrides || []).filter(o => !o?.auto).length
     const manualConfigOverrideCount = Object.keys(s.userConfigOverrides || {}).length
-    const customCombatOverrideCount = manualConfigOverrideCount + manualSkillOverrideCount + (s.hasCustomMinionConfig ? 1 : 0)
+    const hasManualFullDps = Array.isArray(s.fullDpsGroupIndices)
+    const customCombatOverrideCount = manualConfigOverrideCount + manualSkillOverrideCount + (s.hasCustomMinionConfig ? 1 : 0) + (hasManualFullDps ? 1 : 0)
 
     return {
       sessionId: s.id,
@@ -857,6 +986,7 @@ export class PobAdvisorService extends EventEmitter {
       preferences: s.preferences,
       assumptions: s.smartConfig.assumptions,
       toggleableSkills: s.toggleableSkills || [],
+      fullDpsGroupIndices: Array.isArray(s.fullDpsGroupIndices) ? s.fullDpsGroupIndices : null,
       minionConfig: s.minionConfig || this.sanitizeMinionConfig(),
       snapshot: s.snapshot,
       diagnostics: s.diagnostics,
@@ -959,6 +1089,10 @@ export class PobAdvisorService extends EventEmitter {
     const savedSkillRules = !Array.isArray(input.skillOverrides) && savedProfile?.skillOverridesByGem?.length
       ? savedProfile.skillOverridesByGem
       : null
+    const explicitInputFullDps = this.sanitizeFullDpsGroupIndices(input.fullDpsGroupIndices)
+    const savedFullDpsSkillNames = explicitInputFullDps === null && Array.isArray(savedProfile?.fullDpsSkillNames)
+      ? savedProfile.fullDpsSkillNames
+      : null
     const manualMainSkillName = input.mainSocketGroup
       ? ''
       : (savedProfile?.manualMainSkillName || '')
@@ -998,6 +1132,8 @@ export class PobAdvisorService extends EventEmitter {
       manualMainSkillName,
       skillOverrides: Array.isArray(input.skillOverrides) ? input.skillOverrides : null,
       savedSkillRules,
+      fullDpsGroupIndices: explicitInputFullDps,
+      savedFullDpsSkillNames,
       minionConfig: preservedMinionConfig,
       hasCustomMinionConfig,
       preservedUserConfig,
@@ -1047,6 +1183,8 @@ export class PobAdvisorService extends EventEmitter {
         manualMainSkillName: '',
         skillOverrides: null,
         savedSkillRules: null,
+        fullDpsGroupIndices: null,
+        savedFullDpsSkillNames: null,
         minionConfig: null,
         hasCustomMinionConfig: false,
         preservedUserConfig: false,
@@ -1088,6 +1226,9 @@ export class PobAdvisorService extends EventEmitter {
     const nextMinionConfig = patch.minionConfig !== undefined
       ? patch.minionConfig
       : (this.session.minionConfig || null)
+    const nextFullDpsGroupIndices = patch.fullDpsGroupIndices !== undefined
+      ? this.sanitizeFullDpsGroupIndices(patch.fullDpsGroupIndices)
+      : (Array.isArray(this.session.fullDpsGroupIndices) ? this.session.fullDpsGroupIndices : null)
 
     // Persist user's updated combat profile immediately so an abort/restart during heavy PoB optimization never loses edits
     this.updateCharacterProfileFromSession({
@@ -1096,6 +1237,7 @@ export class PobAdvisorService extends EventEmitter {
       preferences: nextPrefs,
       userConfigOverrides: nextOverrides,
       skillOverrides: nextSkillOverrides,
+      fullDpsGroupIndices: nextFullDpsGroupIndices,
       minionConfig: nextMinionConfig,
       hasCustomMinionConfig: nextHasCustomMinionConfig,
       manualMainSkillName: nextManualMainSkillName
@@ -1116,6 +1258,7 @@ export class PobAdvisorService extends EventEmitter {
       mainActiveSkill: nextMainActiveSkill,
       manualMainSkillName: nextManualMainSkillName,
       skillOverrides: nextSkillOverrides,
+      fullDpsGroupIndices: nextFullDpsGroupIndices,
       minionConfig: nextMinionConfig,
       hasCustomMinionConfig: nextHasCustomMinionConfig,
       preservedUserConfig: false,
@@ -1144,6 +1287,7 @@ export class PobAdvisorService extends EventEmitter {
     this.cancelTradeScan()
     this.tradeController = new AbortController()
     try {
+      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
       const result = await this.tradeAdvisor.scanSlot({
         runtime: this.runtime,
         session: this.session,
@@ -1182,6 +1326,7 @@ export class PobAdvisorService extends EventEmitter {
     this.cancelTradeScan()
     this.tradeController = new AbortController()
     try {
+      await this.syncLuaRulePatchesIfNeeded({ signal: this.tradeController.signal })
       const results = await this.tradeAdvisor.scanTopSlots({
         runtime: this.runtime,
         session: this.session,
@@ -1224,6 +1369,7 @@ export class PobAdvisorService extends EventEmitter {
       throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请至少勾选 1 条提升方案进行组合试算')
     }
 
+    await this.syncLuaRulePatchesIfNeeded()
     const ev = await this.runtime.call('evaluatePatches', {
       xml: this.session.effectiveXml,
       configOverrides: this.session.smartConfig.configOverrides,
@@ -1231,6 +1377,7 @@ export class PobAdvisorService extends EventEmitter {
       mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
       mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
       skillOverrides: this.session.skillOverrides || [],
+      ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
       minionConfig: this.toLuaMinionConfig(this.session.minionConfig),
       patches,
       includeXml: Boolean(includeCode)
@@ -1274,6 +1421,11 @@ export class PobAdvisorService extends EventEmitter {
     if (this.analyzeController) {
       this.analyzeController.abort()
       this.analyzeController = null
+    }
+    if (typeof this.analysisRules?.off === 'function' && this._onAnalysisRulesUpdated) {
+      this.analysisRules.off('updated', this._onAnalysisRulesUpdated)
+    } else if (typeof this.analysisRules?.removeListener === 'function' && this._onAnalysisRulesUpdated) {
+      this.analysisRules.removeListener('updated', this._onAnalysisRulesUpdated)
     }
     this.runtime.dispose()
   }

@@ -70,6 +70,7 @@ function statSkeleton(text) {
     .trim()
     .replace(/\{(\d+)\}/g, '#')
     .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/[+-]#/g, '#')
     .replace(/\s+/g, ' ')
     .toLowerCase()
 }
@@ -187,7 +188,62 @@ export class PobChineseLocalizer {
     this.charmStats = new Map()
     this.charmItems = new Map()
     this.charmSkills = new Map()
+    this.patchFingerprint = ''
+    this.patchClasses = new Map()
+    this.patchSkills = new Map()
+    this.patchPassives = new Map()
+    this.patchItems = new Map()
+    this.patchStatsExact = new Map()
+    this.patchStatTemplates = new Map()
     this.modLineCache = new Map()
+  }
+
+  applyPatchOverrides(overrides = null, fingerprint = '') {
+    if (fingerprint && fingerprint === this.patchFingerprint) return false
+    this.patchFingerprint = String(fingerprint || '')
+    this.patchClasses.clear()
+    this.patchSkills.clear()
+    this.patchPassives.clear()
+    this.patchItems.clear()
+    this.patchStatsExact.clear()
+    this.patchStatTemplates.clear()
+    this.modLineCache.clear()
+
+    if (!overrides || typeof overrides !== 'object') return true
+
+    for (const [en, zh] of Object.entries(overrides.classes || {})) {
+      const k = normalizeKey(en)
+      if (k && zh) this.patchClasses.set(k, String(zh).trim())
+    }
+    for (const [en, zh] of Object.entries(overrides.skills || {})) {
+      const rawEn = String(en || '').trim()
+      const cleanZh = String(zh || '').trim()
+      if (!rawEn || !cleanZh) continue
+      this.patchSkills.set(normalizeKey(rawEn), cleanZh)
+      const withoutSupport = rawEn.replace(/\s+Support$/i, '').trim()
+      if (withoutSupport && !this.patchSkills.has(normalizeKey(withoutSupport))) {
+        this.patchSkills.set(normalizeKey(withoutSupport), cleanZh)
+      }
+    }
+    for (const [en, zh] of Object.entries(overrides.passives || {})) {
+      const k = normalizeKey(en)
+      if (k && zh) this.patchPassives.set(k, String(zh).trim())
+    }
+    for (const [en, zh] of Object.entries(overrides.items || {})) {
+      const k = normalizeKey(en)
+      if (k && zh) this.patchItems.set(k, String(zh).trim())
+    }
+    for (const [en, zh] of Object.entries(overrides.stats || {})) {
+      const rawEn = String(en || '').trim()
+      const cleanZh = String(zh || '').trim()
+      if (!rawEn || !cleanZh) continue
+      this.patchStatsExact.set(normalizeKey(rawEn), cleanZh)
+      const skel = statSkeleton(rawEn)
+      if (skel) {
+        this.patchStatTemplates.set(skel, { en: rawEn, zh: cleanZh })
+      }
+    }
+    return true
   }
 
   attachPoeCharmDir(pobDir) {
@@ -213,7 +269,11 @@ export class PobChineseLocalizer {
   }
 
   className(en) {
-    return CLASS_ZH[en] || en || ''
+    const raw = String(en || '').trim()
+    if (!raw) return ''
+    const patched = this.patchClasses.get(normalizeKey(raw))
+    if (patched) return patched
+    return CLASS_ZH[raw] || raw
   }
 
   dpsFieldLabel(field) {
@@ -228,8 +288,10 @@ export class PobChineseLocalizer {
     const raw = String(en || '').trim()
     if (!raw) return ''
     const key = normalizeKey(raw)
-    if (this.base.skills.has(key)) return this.base.skills.get(key)
+    if (this.patchSkills.has(key)) return this.patchSkills.get(key)
     const stripped = normalizeKey(raw.replace(/\s+Support$/i, ''))
+    if (this.patchSkills.has(stripped)) return this.patchSkills.get(stripped)
+    if (this.base.skills.has(key)) return this.base.skills.get(key)
     if (this.base.skills.has(stripped)) return this.base.skills.get(stripped)
     if (this.charmSkills.has(key)) return this.charmSkills.get(key)
     if (/^Awakened\s+/i.test(raw)) {
@@ -251,13 +313,14 @@ export class PobChineseLocalizer {
     const raw = String(en || '').trim()
     if (!raw) return ''
     const key = normalizeKey(raw)
-    return this.charmPassives.get(key) || this.base.passives.get(key) || raw
+    return this.patchPassives.get(key) || this.charmPassives.get(key) || this.base.passives.get(key) || raw
   }
 
   itemName(en) {
     const raw = String(en || '').trim()
     if (!raw || PLACEHOLDER_ITEM_NAME_RE.test(raw)) return ''
     const key = normalizeKey(raw)
+    if (this.patchItems.has(key)) return this.patchItems.get(key)
     if (this.base.items.has(key)) return this.base.items.get(key)
     if (this.charmItems.has(key)) return this.charmItems.get(key)
     // Often PoB title is "UniqueName, BaseType" or placeholder "Item, BaseType"
@@ -299,7 +362,9 @@ export class PobChineseLocalizer {
     if (cached !== undefined) return cached
     const exactKey = normalizeKey(raw)
     let result = raw
-    if (this.charmStats.has(exactKey)) {
+    if (this.patchStatsExact.has(exactKey)) {
+      result = this.patchStatsExact.get(exactKey)
+    } else if (this.charmStats.has(exactKey)) {
       result = this.charmStats.get(exactKey)
     } else {
       const alloc = raw.match(/^Allocates\s+(.+)$/i)
@@ -307,7 +372,7 @@ export class PobChineseLocalizer {
         result = `配置 ${this.passive(alloc[1])}`
       } else {
         const skel = statSkeleton(raw)
-        const tmpl = this.base.statTemplates.get(skel)
+        const tmpl = this.patchStatTemplates.get(skel) || this.base.statTemplates.get(skel)
         if (tmpl) {
           const numbers = raw.match(/[+-]?\d+(?:\.\d+)?/g) || []
           let rendered = tmpl.zh
@@ -341,10 +406,35 @@ export class PobChineseLocalizer {
       localized.summary.mainSkillNameZh = this.skill(localized.summary.mainSkillName)
     }
     if (localized.metrics) {
-      localized.metrics.activeDpsFieldZh = this.dpsFieldLabel(localized.metrics.activeDpsField)
+      localized.metrics.activeDpsFieldZh = (localized.metrics.activeDpsField === 'FullDPS' && Number(localized.metrics.fullDpsGroupCount || 0) >= 2)
+        ? '联合总 DPS'
+        : this.dpsFieldLabel(localized.metrics.activeDpsField)
+      if (Array.isArray(localized.metrics.fullDpsSkills)) {
+        for (const item of localized.metrics.fullDpsSkills) {
+          if (item && item.name) {
+            item.nameZh = this.skill(item.name)
+          }
+        }
+      }
+      if (Array.isArray(localized.metrics.skillDps)) {
+        for (const item of localized.metrics.skillDps) {
+          if (item && item.name) {
+            item.nameZh = this.skill(item.name)
+          }
+        }
+      }
+      if (localized.metrics.triggerProfile && typeof localized.metrics.triggerProfile === 'object') {
+        if (localized.metrics.triggerProfile.skillName) {
+          localized.metrics.triggerProfile.skillNameZh = this.skill(localized.metrics.triggerProfile.skillName)
+        }
+        if (localized.metrics.triggerProfile.triggerSourceName) {
+          localized.metrics.triggerProfile.triggerSourceNameZh = this.skill(localized.metrics.triggerProfile.triggerSourceName)
+        }
+      }
     }
     for (const group of localized.skills || []) {
       group.labelZh = this.skill(group.label)
+      group.displayNameZh = this.skill(group.displayName || group.activeSkillName || group.label)
       group.slotZh = group.slot ? this.slotName(group.slot) : ''
       if (group.activeSkillName) {
         group.activeSkillNameZh = this.skill(group.activeSkillName)

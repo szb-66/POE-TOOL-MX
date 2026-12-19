@@ -768,7 +768,7 @@ local function isResistExemptInMetrics(metrics, key)
 	return false
 end
 
-local DISRUPTIVE_ADD_KEYSTONES = {
+local BASE_DISRUPTIVE_ADD_KEYSTONES = {
 	["crimson dance"] = true,
 	["acrobatics"] = true,
 	["unwavering stance"] = true,
@@ -808,6 +808,11 @@ local DISRUPTIVE_ADD_KEYSTONES = {
 	["mortal conviction"] = true,
 	["conduit"] = true,
 }
+
+local DISRUPTIVE_ADD_KEYSTONES = {}
+for k, v in pairs(BASE_DISRUPTIVE_ADD_KEYSTONES) do
+	DISRUPTIVE_ADD_KEYSTONES[k] = v
+end
 
 local function resolveResistMax(elem, output, modDB, maxResistCap, isMainOutput)
 	local explicit = output and output[elem .. "ResistMax"]
@@ -894,20 +899,311 @@ local function resolveEffectiveMinionCount(output, buildObj, player, activeMinio
 	return math.max(1, effective), math.max(0, limit)
 end
 
+local function countIncludedFullDpsGroups(buildObj)
+	local count = 0
+	if not buildObj or not buildObj.skillsTab or type(buildObj.skillsTab.socketGroupList) ~= "table" then
+		return 0
+	end
+	for _, group in ipairs(buildObj.skillsTab.socketGroupList) do
+		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
+		if not isSynthetic and group.enabled ~= false and group.slotEnabled ~= false and group.includeInFullDPS == true then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+local function serializeSkillDpsList(output, primaryDps)
+	local list = {}
+	if not output or type(output.SkillDPS) ~= "table" then
+		return list
+	end
+	local denom = num(primaryDps, 0)
+	if denom <= 0 then
+		for _, entry in ipairs(output.SkillDPS) do
+			if type(entry) == "table" then
+				denom = denom + num(entry.dps, 0) * math.max(1, num(entry.count, 1))
+			end
+		end
+	end
+	for _, entry in ipairs(output.SkillDPS) do
+		if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" then
+			local cnt = math.max(1, num(entry.count, 1))
+			local single = num(entry.dps, 0)
+			local total = single * cnt
+			if total > 0 then
+				list[#list + 1] = {
+					name = entry.name,
+					dps = total,
+					singleDps = single,
+					count = cnt,
+					sharePct = denom > 0 and tonumber(string.format("%.1f", (total / denom) * 100)) or 0,
+					source = entry.source or "",
+				}
+			end
+		end
+	end
+	return list
+end
+
+local function isSupportUtilityTriggeredSkill(skillObj)
+	if not skillObj then return true end
+	local ge = skillObj.activeEffect and skillObj.activeEffect.grantedEffect
+	local nameLower = tostring((ge and ge.name) or ""):lower()
+	local st = skillObj.skillTypes
+	if st and SkillType then
+		if st[SkillType.Curse] or st[SkillType.Hex] or st[SkillType.Mark]
+			or st[SkillType.Guard] or st[SkillType.Aura] or st[SkillType.Herald]
+			or st[SkillType.Banner] or st[SkillType.Warcry] or st[SkillType.Offering] then
+			return true
+		end
+	end
+	if nameLower == "steelskin" or nameLower == "molten shell" or nameLower == "immortal call"
+		or nameLower == "arcane cloak" or nameLower == "frost shield" or nameLower == "bone armour"
+		or nameLower == "blood rage" or nameLower == "withering step" or nameLower == "phase run"
+		or nameLower == "convocation" or nameLower == "portal" or nameLower == "enduring cry"
+		or nameLower == "assassin's mark" or nameLower == "sniper's mark" or nameLower == "poacher's mark"
+		or nameLower == "warlord's mark" or nameLower == "alchemist's mark"
+		or nameLower:match("offering$") then
+		return true
+	end
+	-- Exclude utility trigger supports: CWDT, Automation, Call to Arms, Hextouch, Mark on Hit, Curse on Hit
+	local trigGe = skillObj.triggeredBy and skillObj.triggeredBy.grantedEffect
+	local trigNameLower = tostring((trigGe and trigGe.name) or ""):lower()
+	if trigNameLower:find("cast when damage taken", 1, true)
+		or trigNameLower:find("automation", 1, true)
+		or trigNameLower:find("call to arms", 1, true)
+		or trigNameLower:find("hextouch", 1, true)
+		or trigNameLower:find("mark on hit", 1, true)
+		or trigNameLower:find("curse on hit", 1, true)
+		or trigNameLower:find("autoexertion", 1, true)
+		or trigNameLower:find("arcanist brand", 1, true) then
+		return true
+	end
+	local sg = skillObj.socketGroup
+	if sg and type(sg.gemList) == "table" then
+		for _, g in ipairs(sg.gemList) do
+			if g.enabled ~= false then
+				local gn = tostring(g.nameSpec or (g.gemData and g.gemData.name) or ""):lower()
+				if gn:find("cast when damage taken", 1, true)
+					or gn:find("automation", 1, true)
+					or gn:find("call to arms", 1, true)
+					or gn:find("hextouch", 1, true)
+					or gn:find("mark on hit", 1, true)
+					or gn:find("curse on hit", 1, true)
+					or gn:find("autoexertion", 1, true) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function extractTriggerProfileForEnv(buildObj, output, player, breakdown)
+	if not output or not player or not player.mainSkill then
+		return { isApplicable = false }
+	end
+	local mainSkill = player.mainSkill
+	local isTriggered = (mainSkill.skillFlags and mainSkill.skillFlags.triggered == true)
+		or (mainSkill.triggeredBy ~= nil)
+		or (mainSkill.skillData and mainSkill.skillData.triggered == true)
+	if not isTriggered then
+		return { isApplicable = false }
+	end
+	if isSupportUtilityTriggeredSkill(mainSkill) then
+		return { isApplicable = false }
+	end
+
+	local skillDps = math.max(
+		num(output.CombinedDPS, 0),
+		num(output.TotalDPS, 0),
+		num(output.TotalDotDPS, 0)
+	)
+	if skillDps <= 0 then
+		return { isApplicable = false }
+	end
+
+	local triggerRateCap = num(output.TriggerRateCap, 0)
+	local skillTriggerRate = num(output.SkillTriggerRate, num(output.SkillTriggerRate_used, 0))
+	local effectiveSourceRate = num(output.EffectiveSourceRate, 0)
+	if triggerRateCap <= 0 or triggerRateCap >= 1000 then
+		return { isApplicable = false }
+	end
+
+	local serverTickRate = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.ServerTickRate, 30.3030303)
+	local serverTickTime = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.ServerTickTime, 0.033)
+	local sml = mainSkill.skillModList
+	local scfg = mainSkill.skillCfg
+	local icdr = 1
+	local addedCooldown = 0
+	local cooldownOverride = nil
+	if sml then
+		local incCdr = num(sml:Sum("INC", scfg, "CooldownRecovery"), 0)
+		local moreCdr = num(sml:More(scfg, "CooldownRecovery"), 1)
+		icdr = math.max(0.01, (1 + incCdr / 100) * moreCdr)
+		addedCooldown = num(sml:Sum("BASE", scfg, "CooldownRecovery"), 0)
+		cooldownOverride = sml:Override(scfg, "CooldownRecovery")
+	end
+	local cdrPct = math.floor((icdr - 1) * 100 + 0.5)
+
+	local triggerCD = 0
+	if mainSkill.triggeredBy and mainSkill.triggeredBy.grantedEffect and mainSkill.triggeredBy.grantedEffect.levels then
+		local lvlTbl = mainSkill.triggeredBy.grantedEffect.levels[mainSkill.triggeredBy.level]
+		if lvlTbl and lvlTbl.cooldown then
+			triggerCD = num(lvlTbl.cooldown, 0)
+		end
+	end
+	local triggeredCD = num(mainSkill.skillData and mainSkill.skillData.cooldown, 0)
+	local addsCastTime = num(output.addsCastTime, 0)
+	local baseCooldown = cooldownOverride and num(cooldownOverride, 0)
+		or math.max(triggerCD + addsCastTime, triggeredCD + addedCooldown)
+	local ignoresTickRate = (mainSkill.skillData and mainSkill.skillData.ignoresTickRate == true)
+		or (mainSkill.triggeredBy and mainSkill.triggeredBy.ignoresTickRate == true)
+
+	local actionCooldownAdjusted = cooldownOverride and num(cooldownOverride, 0) or (baseCooldown > 0 and (baseCooldown / icdr) or (1 / triggerRateCap))
+	local actionCooldownTickRounded = 1 / triggerRateCap
+	local currentTicks = math.max(1, math.floor(actionCooldownTickRounded * serverTickRate + 0.5))
+
+	-- Exact server-tick formula aligned with PoB CalcTriggers.lua:685-696 (avoids PoB's %d truncation of 3.99999 -> 3)
+	local extraCdrNeeded = nil
+	local nextTriggerRateCap = 0
+	if not cooldownOverride and not ignoresTickRate and baseCooldown > 0 and currentTicks > 1 then
+		local nextTicks = currentTicks - 1
+		local nextTickDuration = nextTicks / serverTickRate
+		nextTriggerRateCap = 1 / nextTickDuration
+		local requiredIcdr = baseCooldown / nextTickDuration
+		local reqPct = math.ceil((requiredIcdr - 1) * 100 - 1e-6)
+		-- Verify floating-point rounding actually reaches <= nextTicks
+		while reqPct < 500 and math.ceil((baseCooldown / (1 + reqPct / 100)) * serverTickRate - 1e-6) > nextTicks do
+			reqPct = reqPct + 1
+		end
+		local diff = reqPct - cdrPct
+		if diff > 0 then
+			extraCdrNeeded = diff
+		end
+	end
+
+	-- Fallback to PoB's own CalcTriggers breakdown if formula could not determine it
+	if extraCdrNeeded == nil and breakdown and type(breakdown.TriggerRateCap) == "table" then
+		for _, line in ipairs(breakdown.TriggerRateCap) do
+			if type(line) == "string" then
+				local parsed = line:match("extra ICDR of (%d+)%% would reach next breakpoint")
+				if parsed then
+					extraCdrNeeded = tonumber(parsed)
+					break
+				end
+			end
+		end
+	end
+
+	-- Determine trigger chance & multi-spell / trigger-bots multipliers so we never false-positive overspeed
+	local triggerChanceRatio = 1.0
+	local simSpellCount = 1
+	if breakdown then
+		if type(breakdown.SkillTriggerRate) == "table" then
+			for _, line in ipairs(breakdown.SkillTriggerRate) do
+				if type(line) == "string" then
+					local pct = line:match("= ([%d%.]+)%% %^8%(Effective chance to trigger%)")
+					if pct then
+						triggerChanceRatio = math.max(0.01, math.min(1.0, (tonumber(pct) or 100) / 100))
+						break
+					end
+				end
+			end
+		end
+		if type(breakdown.SimData) == "table" and type(breakdown.SimData.rowList) == "table" and #breakdown.SimData.rowList > 1 then
+			simSpellCount = #breakdown.SimData.rowList
+		end
+	end
+	local haveTriggerBots = (player.modDB and player.modDB:Flag(nil, "HaveTriggerBots") == true)
+		and (mainSkill.skillTypes and SkillType and mainSkill.skillTypes[SkillType.Spell] == true)
+	local effectiveActualRate = skillTriggerRate
+	if haveTriggerBots then
+		effectiveActualRate = effectiveActualRate / 2
+	end
+	if simSpellCount > 1 then
+		effectiveActualRate = effectiveActualRate * simSpellCount
+	end
+
+	-- Overspeed misalignment check: source rate exceeds trigger cap AND actual trigger rate suffers frame-skip drop
+	local isGlobalTrigger = mainSkill.skillFlags and mainSkill.skillFlags.globalTrigger == true
+	local expectedNoOverspeedRate = math.min(triggerRateCap, effectiveSourceRate * triggerChanceRatio)
+	local isOverspeed = (not isGlobalTrigger)
+		and (not ignoresTickRate)
+		and (effectiveSourceRate > triggerRateCap * 1.015)
+		and (effectiveActualRate > 0)
+		and (effectiveActualRate < triggerRateCap * 0.92)
+		and (effectiveActualRate < expectedNoOverspeedRate * 0.94)
+
+	-- Calculate how much extra CDR is needed to absorb current effectiveSourceRate without reducing attack speed
+	local overspeedExtraCdrNeeded = nil
+	if isOverspeed and not cooldownOverride and baseCooldown > 0 and effectiveSourceRate > 0 then
+		local targetTicks = math.max(1, math.floor(serverTickRate / effectiveSourceRate))
+		if targetTicks < currentTicks then
+			local targetDur = targetTicks / serverTickRate
+			local reqIcdr = baseCooldown / targetDur
+			local reqPct = math.ceil((reqIcdr - 1) * 100 - 1e-6)
+			while reqPct < 500 and math.ceil((baseCooldown / (1 + reqPct / 100)) * serverTickRate - 1e-6) > targetTicks do
+				reqPct = reqPct + 1
+			end
+			if reqPct > cdrPct then
+				overspeedExtraCdrNeeded = reqPct - cdrPct
+			end
+		end
+	end
+
+	local ge = mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect
+	local skillName = (ge and ge.name) or ""
+	local trigGe = mainSkill.triggeredBy and mainSkill.triggeredBy.grantedEffect
+	local triggerSourceName = (trigGe and trigGe.name) or (mainSkill.infoMessage or "")
+	local targetMaxSourceRate = math.max(0.01, math.floor((triggerRateCap - 0.01) * 100) / 100)
+
+	return {
+		isApplicable = true,
+		skillName = skillName,
+		triggerSourceName = triggerSourceName,
+		triggerRateCap = triggerRateCap,
+		skillTriggerRate = skillTriggerRate,
+		effectiveActualRate = effectiveActualRate,
+		effectiveSourceRate = effectiveSourceRate,
+		triggerChanceRatio = triggerChanceRatio,
+		simSpellCount = simSpellCount,
+		haveTriggerBots = haveTriggerBots == true,
+		baseCooldown = baseCooldown,
+		skillCooldown = num(output.SkillCooldown, actionCooldownTickRounded),
+		actionCooldownAdjusted = actionCooldownAdjusted,
+		actionCooldownTickRounded = actionCooldownTickRounded,
+		icdr = icdr,
+		cdrPct = cdrPct,
+		serverTickRate = serverTickRate,
+		serverTickTime = serverTickTime,
+		currentTicks = currentTicks,
+		extraCdrNeeded = extraCdrNeeded,
+		nextTriggerRateCap = nextTriggerRateCap,
+		isOverspeed = isOverspeed == true,
+		targetMaxSourceRate = targetMaxSourceRate,
+		overspeedExtraCdrNeeded = overspeedExtraCdrNeeded,
+	}
+end
+
 local function extractMetrics(output, buildObj, ctx)
 	output = output or {}
 	local player = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.player or nil
 	local fullDps = num(output.FullDPS, 0)
+	local fullDotDps = num(output.FullDotDPS, 0)
 	local combinedDps = num(output.CombinedDPS, 0)
 	local totalDps = num(output.TotalDPS, 0)
 	local totalDotDps = num(output.TotalDotDPS, 0)
 	local minionCombined = output.Minion and num(output.Minion.CombinedDPS, num(output.Minion.TotalDPS, 0)) or 0
+	local minionDotDps = output.Minion and num(output.Minion.TotalDotDPS, num(output.Minion.TotalDot, 0)) or 0
 	local rawMinionLimit = num(output.ActiveMinionLimit, 0)
 	local minionCount, minionLimit = resolveEffectiveMinionCount(output, buildObj, player, rawMinionLimit)
 	local minionTotalDps = minionCombined * minionCount
 	local spectreLimit = num(output.ActiveSpectreLimit, 0)
 	local configuredSpectreCount = (buildObj and type(buildObj.spectreList) == "table") and #buildObj.spectreList or 0
 	local playerDps = combinedDps > 0 and combinedDps or (totalDps + totalDotDps)
+	local fullDpsGroupCount = countIncludedFullDpsGroups(buildObj)
 	local activeDpsField = "CombinedDPS"
 	local primaryDps = playerDps
 	if fullDps > 0 then
@@ -917,6 +1213,33 @@ local function extractMetrics(output, buildObj, ctx)
 		activeDpsField = "MinionDPS"
 		primaryDps = minionTotalDps
 	end
+	local isFullDpsMode = (activeDpsField == "FullDPS" and fullDps > 0)
+	local dotDpsCap = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.DotDpsCap, 35791394.1)
+	local effectiveDotDps = totalDotDps
+	if activeDpsField == "FullDPS" and fullDotDps > 0 then
+		effectiveDotDps = fullDotDps
+	elseif activeDpsField == "MinionDPS" and minionDotDps > 0 then
+		effectiveDotDps = math.min(minionDotDps * minionCount, dotDpsCap)
+	end
+	local dotComponentSum = num(output.TotalDot, 0)
+		+ num(output.TotalPoisonDPS, 0)
+		+ math.max(num(output.CausticGroundDPS, 0), num(output.MirageCausticGroundDPS, 0))
+		+ num(output.TotalIgniteDPS, num(output.IgniteDPS, 0))
+		+ math.max(num(output.BurningGroundDPS, 0), num(output.MirageBurningGroundDPS, 0))
+		+ num(output.BleedDPS, 0)
+		+ num(output.CorruptingBloodDPS, 0)
+		+ num(output.DecayDPS, 0)
+	local poisonUncappedEst = 0
+	if num(output.PoisonDPS, 0) > 0 and num(output.PoisonStacks, 0) > 0 then
+		poisonUncappedEst = num(output.PoisonDPS, 0) * num(output.PoisonStacks, 0)
+	end
+	local uncappedDotDps = math.max(effectiveDotDps, dotComponentSum, poisonUncappedEst)
+	local dotCapRatio = dotDpsCap > 0 and (effectiveDotDps / dotDpsCap) or 0
+	local isDotCapped = (dotDpsCap > 0) and (
+		(effectiveDotDps >= dotDpsCap * 0.999)
+		or (output.showTotalDotDPS == true and effectiveDotDps >= dotDpsCap * 0.98)
+		or (uncappedDotDps > dotDpsCap * 1.001)
+	)
 	local ehp = num(output.TotalEHP, 0)
 	if ehp == math.huge or ehp > 1e12 then
 		ehp = num(output.Life, 0) + num(output.EnergyShield, 0)
@@ -924,7 +1247,18 @@ local function extractMetrics(output, buildObj, ctx)
 
 	local isMainOutput = (buildObj and buildObj.calcsTab and output == buildObj.calcsTab.mainOutput) == true
 	local mainSkillManaCost = 0
-	local triggerRate = num(output.SkillTriggerRate_used, num(output.TriggerRateCap, 0))
+	local triggerRate = num(output.SkillTriggerRate_used, num(output.SkillTriggerRate, num(output.TriggerRateCap, 0)))
+	local triggerProfile = nil
+	if isMainOutput then
+		local calcsBreakdown = buildObj and buildObj.calcsTab and buildObj.calcsTab.calcsEnv and buildObj.calcsTab.calcsEnv.player and buildObj.calcsTab.calcsEnv.player.breakdown or nil
+		local calcsOut = (buildObj and buildObj.calcsTab and buildObj.calcsTab.calcsOutput) or output
+		local calcsPlayer = (buildObj and buildObj.calcsTab and buildObj.calcsTab.calcsEnv and buildObj.calcsTab.calcsEnv.player) or player
+		triggerProfile = extractTriggerProfileForEnv(buildObj, calcsOut, calcsPlayer, calcsBreakdown)
+		if (not triggerProfile or not triggerProfile.isApplicable) and player and player ~= calcsPlayer then
+			triggerProfile = extractTriggerProfileForEnv(buildObj, output, player, calcsBreakdown)
+		end
+	end
+	local skillDpsList = isMainOutput and serializeSkillDpsList(output, primaryDps) or nil
 	local manaEfficiency = 0
 
 	local curseLimit = num(output.EnemyCurseLimit, 0)
@@ -1213,6 +1547,11 @@ local function extractMetrics(output, buildObj, ctx)
 		activeDpsField = activeDpsField,
 		primaryDps = primaryDps,
 		fullDps = fullDps,
+		fullDotDps = fullDotDps,
+		isFullDpsMode = isFullDpsMode,
+		fullDpsGroupCount = fullDpsGroupCount,
+		fullDpsSkillCount = fullDpsGroupCount,
+		skillDps = skillDpsList,
 		combinedDps = combinedDps,
 		minionDps = minionCombined,
 		minionTotalDps = minionTotalDps,
@@ -1228,6 +1567,12 @@ local function extractMetrics(output, buildObj, ctx)
 		brandLimit = brandLimit,
 		totalDps = totalDps,
 		totalDotDps = totalDotDps,
+		effectiveDotDps = effectiveDotDps,
+		uncappedDotDps = uncappedDotDps,
+		dotDpsCap = dotDpsCap,
+		dotCapRatio = dotCapRatio,
+		isDotCapped = isDotCapped,
+		triggerProfile = triggerProfile,
 		ehp = ehp,
 		life = lifeVal,
 		lifeUnreserved = lifeUnreserved,
@@ -1793,7 +2138,25 @@ local function applyMinionConfigToBuild(b, minionConfig)
 	end
 end
 
-local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill)
+local function applyFullDpsOverridesToBuild(b, fullDpsGroupIndices)
+	if type(fullDpsGroupIndices) ~= "table" then return end
+	if not b or not b.skillsTab or type(b.skillsTab.socketGroupList) ~= "table" then return end
+	local selected = {}
+	for _, rawIdx in ipairs(fullDpsGroupIndices) do
+		local idx = tonumber(rawIdx)
+		if idx and idx >= 1 then
+			selected[math.floor(idx)] = true
+		end
+	end
+	for idx, group in ipairs(b.skillsTab.socketGroupList) do
+		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
+		if not isSynthetic then
+			group.includeInFullDPS = selected[idx] == true
+		end
+	end
+end
+
+local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices)
 	main:SetMode("BUILD", false, "AdvisorBuild", xmlText)
 	runFrames(2)
 	local b = getBuild()
@@ -1814,6 +2177,7 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 	end
 	applySkillOverridesToBuild(b, skillOverrides)
 	applyMinionConfigToBuild(b, minionConfig)
+	applyFullDpsOverridesToBuild(b, fullDpsGroupIndices)
 	if mainSocketGroup and tonumber(mainSocketGroup) then
 		local idx = tonumber(mainSocketGroup)
 		local grp = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[idx]
@@ -2150,6 +2514,106 @@ local function groupHasCwdt(group)
 	return false
 end
 
+local NON_DAMAGE_UTILITY_SKILLS = {
+	["portal"] = true,
+	["convocation"] = true,
+	["blood rage"] = true,
+	["berserk"] = true,
+	["detonate mines"] = true,
+	["desecrate"] = true,
+	["unearth"] = true,
+	["enduring cry"] = true,
+	["ancestral cry"] = true,
+	["battlemage's cry"] = true,
+	["infernal cry"] = true,
+	["intimidating cry"] = true,
+	["rallying cry"] = true,
+	["seismic cry"] = true,
+	["general's cry"] = true,
+	["vengeful cry"] = true,
+	["withering step"] = true,
+	["phase run"] = true,
+	["frost wall"] = true,
+	["frost shield"] = true,
+	["sigil of power"] = true,
+	["sniper's mark"] = true,
+	["assassin's mark"] = true,
+	["poacher's mark"] = true,
+	["warlord's mark"] = true,
+	["alchemist's mark"] = true,
+	["animate guardian"] = true,
+	["summon skitterbots"] = true,
+	["dash"] = true,
+	["flame dash"] = true,
+	["frostblink"] = true,
+	["blink arrow"] = true,
+	["shield charge"] = true,
+	["leap slam"] = true,
+	["whirling blades"] = true,
+	["smoke mine"] = true,
+	["lightning warp"] = true,
+	["quickstep"] = true,
+	["bodyswap"] = true,
+	["steelskin"] = true,
+	["molten shell"] = true,
+	["immortal call"] = true,
+	["arcane cloak"] = true,
+	["bone armour"] = true,
+	["molten strike"] = false,
+	["righteous fire"] = false,
+	["death aura"] = false,
+}
+
+local function isSkillEligibleForFullDps(ge, name, linkedSupports, hasCwdt, hasAutomation)
+	if not ge or ge.support == true then return false end
+	if hasCwdt or hasAutomation then return false end
+	local lower = tostring(name or ge.name or ""):lower():gsub("^vaal%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if lower == "" then return false end
+	-- Explicit damage-dealing skills that might carry Buff/Aura-adjacent tags
+	if lower == "righteous fire" or lower == "death aura" or lower == "herald of agony" or lower == "herald of purity" then
+		return true
+	end
+	if isGemReservation(ge, name) then return false end
+	if gemHasSkillType(ge, "Curse") or gemHasSkillType(ge, "Hex") or gemHasSkillType(ge, "Mark") then return false end
+	if gemHasSkillType(ge, "Guard") or gemHasSkillType(ge, "Offering") or gemHasSkillType(ge, "Warcry") then return false end
+	if NON_DAMAGE_UTILITY_SKILLS[lower] == true then
+		-- Allow 5L+ dedicated movement/utility damage setups (e.g. BAMA / Frostblink Ignite / Shield Charge)
+		if (linkedSupports or 0) >= 4 and (gemHasSkillType(ge, "Damage") or gemHasSkillType(ge, "Attack") or gemHasSkillType(ge, "Spell") or gemHasSkillType(ge, "Minion")) then
+			return true
+		end
+		return false
+	end
+	if gemHasSkillType(ge, "Travel") and (linkedSupports or 0) < 4 then
+		return false
+	end
+	if gemHasSkillType(ge, "Movement") and (linkedSupports or 0) < 3 and not gemHasSkillType(ge, "DamageOverTime") then
+		return false
+	end
+	if gemHasSkillType(ge, "Damage") or gemHasSkillType(ge, "DamageOverTime")
+		or gemHasSkillType(ge, "Attack") or gemHasSkillType(ge, "Spell")
+		or gemHasSkillType(ge, "Minion") or gemHasSkillType(ge, "Totem")
+		or gemHasSkillType(ge, "Trap") or gemHasSkillType(ge, "Mine")
+		or gemHasSkillType(ge, "Brand") or gemHasSkillType(ge, "Channelling") then
+		return true
+	end
+	return false
+end
+
+local function groupHasAutomationOrUtilityTrigger(group)
+	if not group or type(group.gemList) ~= "table" then return false end
+	for _, g in ipairs(group.gemList) do
+		if g.enabled ~= false then
+			local n = tostring(g.nameSpec or (g.gemData and g.gemData.name) or ""):lower()
+			if n:find("automation", 1, true) or n:find("call to arms", 1, true)
+				or n:find("autoexertion", 1, true) or n:find("hextouch", 1, true)
+				or n:find("mark on hit", 1, true) or n:find("curse on hit", 1, true) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function serializeSkills(b)
 	local groups = {}
 	if not b.skillsTab or not b.skillsTab.socketGroupList then
@@ -2159,7 +2623,19 @@ local function serializeSkills(b)
 		local gems = {}
 		local activeName = nil
 		local isSourceGroup = (type(group.source) == "string" and group.source ~= "")
+		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
 		local hasCwdt = groupHasCwdt(group)
+		local hasAutomation = groupHasAutomationOrUtilityTrigger(group)
+		local linkedSupports = 0
+		for _, g in ipairs(group.gemList or {}) do
+			if g.enabled ~= false then
+				local ge = (g.gemData and g.gemData.grantedEffect) or g.grantedEffect
+				if ge and ge.support == true then
+					linkedSupports = linkedSupports + 1
+				end
+			end
+		end
+		local canIncludeInFullDPS = false
 		for gIdx, gem in ipairs(group.gemList or {}) do
 			local gData = gem.gemData
 			local ge = (gData and gData.grantedEffect) or gem.grantedEffect
@@ -2179,6 +2655,12 @@ local function serializeSkills(b)
 			local maxLevel = resolveGemNaturalMaxLevel(gData, ge, name)
 			if not isSupport and not activeName and gem.enabled ~= false and name ~= "" then
 				activeName = name
+			end
+			if not isSynthetic and group.enabled ~= false and group.slotEnabled ~= false and gem.enabled ~= false and not isSupport then
+				if isSkillEligibleForFullDps(ge, name, linkedSupports, hasCwdt, hasAutomation)
+					or (ge2 and isSkillEligibleForFullDps(ge2, name, linkedSupports, hasCwdt, hasAutomation)) then
+					canIncludeInFullDPS = true
+				end
 			end
 			gems[#gems + 1] = {
 				gemIndex = gIdx,
@@ -2207,6 +2689,10 @@ local function serializeSkills(b)
 				local ge = dSk and dSk.activeEffect and dSk.activeEffect.grantedEffect
 				local skName = (ge and ge.name) or (dSk and dSk.activeEffect and dSk.activeEffect.srcInstance and dSk.activeEffect.srcInstance.nameSpec) or ""
 				if skName ~= "" then
+					local effSupports = (type(dSk.effectList) == "table") and math.max(linkedSupports, #dSk.effectList - 1) or linkedSupports
+					if not isSynthetic and group.enabled ~= false and group.slotEnabled ~= false and isSkillEligibleForFullDps(ge, skName, effSupports, hasCwdt, hasAutomation) then
+						canIncludeInFullDPS = true
+					end
 					activeSkills[#activeSkills + 1] = {
 						index = aIdx,
 						name = skName,
@@ -2218,9 +2704,11 @@ local function serializeSkills(b)
 		local mainActIdx = tonumber(group.mainActiveSkill) or 1
 		local selectedActive = group.displaySkillList and (group.displaySkillList[mainActIdx] or group.displaySkillList[1])
 		local selectedActiveName = selectedActive and selectedActive.activeEffect and selectedActive.activeEffect.grantedEffect and selectedActive.activeEffect.grantedEffect.name or nil
+		local displayName = selectedActiveName or activeName or (group.label and group.label ~= "" and group.label) or ("技能组 #" .. idx)
 		groups[#groups + 1] = {
 			index = idx,
 			label = (group.label and group.label ~= "" and group.label) or selectedActiveName or activeName or ("技能组 #" .. idx),
+			displayName = displayName,
 			activeSkillName = selectedActiveName or activeName or "",
 			mainActiveSkill = mainActIdx,
 			activeSkills = activeSkills,
@@ -2228,6 +2716,7 @@ local function serializeSkills(b)
 			hasCwdt = hasCwdt,
 			slot = group.slot or "",
 			enabled = group.enabled ~= false,
+			canIncludeInFullDPS = canIncludeInFullDPS,
 			includeInFullDPS = group.includeInFullDPS == true,
 			isMain = (idx == b.mainSocketGroup),
 			gems = gems,
@@ -2743,6 +3232,106 @@ local function serializeJewelAudit(b)
 	}
 end
 
+local function collectFullDpsGroupBreakdown(b, metrics, skills)
+	local fullDpsSkills = {}
+	local altTriggerProfile = nil
+	if not b or not b.skillsTab or type(b.skillsTab.socketGroupList) ~= "table" then
+		return fullDpsSkills, altTriggerProfile
+	end
+	local includedGroups = {}
+	for _, g in ipairs(skills or {}) do
+		if g.enabled and g.includeInFullDPS then
+			includedGroups[#includedGroups + 1] = g
+		end
+	end
+	if #includedGroups == 0 then
+		return fullDpsSkills, altTriggerProfile
+	end
+
+	local origMainIdx = b.mainSocketGroup
+	local totalFullDps = num(metrics and metrics.fullDps, num(metrics and metrics.primaryDps, 0))
+	local needTriggerFallback = not (metrics and metrics.triggerProfile and metrics.triggerProfile.isApplicable == true)
+	local rawItems = {}
+	local rawSum = 0
+
+	if #includedGroups >= 2 then
+		for _, g in ipairs(includedGroups) do
+			b.mainSocketGroup = g.index
+			flushBuild()
+			local gOut = b.calcsTab and b.calcsTab.mainOutput or {}
+			local gPlayer = b.calcsTab and b.calcsTab.mainEnv and b.calcsTab.mainEnv.player or nil
+			local gCombined = num(gOut.CombinedDPS, 0)
+			local gTotal = num(gOut.TotalDPS, 0)
+			local gDot = num(gOut.TotalDotDPS, 0)
+			local gPlayerDps = gCombined > 0 and gCombined or (gTotal + gDot)
+			local gMinionSingle = gOut.Minion and num(gOut.Minion.CombinedDPS, num(gOut.Minion.TotalDPS, 0)) or 0
+			local gMinionCount = 1
+			if gMinionSingle > 0 then
+				gMinionCount = resolveEffectiveMinionCount(gOut, b, gPlayer, num(gOut.ActiveMinionLimit, 0))
+			end
+			local gMinionDps = gMinionSingle * gMinionCount
+			local isMinion = gMinionDps > gPlayerDps
+			local gDps = isMinion and gMinionDps or gPlayerDps
+			local gemCount = 1
+			if not isMinion then
+				local sgObj = b.skillsTab.socketGroupList[g.index]
+				local actIdx = sgObj and tonumber(sgObj.mainActiveSkill) or 1
+				local dSk = sgObj and sgObj.displaySkillList and (sgObj.displaySkillList[actIdx] or sgObj.displaySkillList[1])
+				local srcCnt = dSk and dSk.activeEffect and dSk.activeEffect.srcInstance and tonumber(dSk.activeEffect.srcInstance.count)
+				if srcCnt and srcCnt > 1 then
+					gemCount = math.floor(srcCnt)
+					gDps = gDps * gemCount
+				end
+			else
+				gemCount = gMinionCount
+			end
+			if gDps > 0 then
+				rawSum = rawSum + gDps
+				rawItems[#rawItems + 1] = {
+					groupIndex = g.index,
+					name = g.displayName or g.activeSkillName or g.label,
+					slot = g.slot or "",
+					dps = gDps,
+					count = gemCount,
+					isMinion = isMinion,
+				}
+				if needTriggerFallback and not altTriggerProfile and totalFullDps > 0 and (gDps / totalFullDps) >= 0.15 then
+					local calcsBreakdown = b.calcsTab and b.calcsTab.calcsEnv and b.calcsTab.calcsEnv.player and b.calcsTab.calcsEnv.player.breakdown or nil
+					local calcsOut = (b.calcsTab and b.calcsTab.calcsOutput) or gOut
+					local calcsPlayer = (b.calcsTab and b.calcsTab.calcsEnv and b.calcsTab.calcsEnv.player) or gPlayer
+					local candTp = extractTriggerProfileForEnv(b, calcsOut, calcsPlayer, calcsBreakdown)
+					if candTp and candTp.isApplicable then
+						altTriggerProfile = candTp
+					end
+				end
+			end
+		end
+		b.mainSocketGroup = origMainIdx
+		flushBuild()
+	else
+		local g = includedGroups[1]
+		if totalFullDps > 0 then
+			rawSum = totalFullDps
+			rawItems[#rawItems + 1] = {
+				groupIndex = g.index,
+				name = g.displayName or g.activeSkillName or g.label,
+				slot = g.slot or "",
+				dps = totalFullDps,
+				count = 1,
+				isMinion = false,
+			}
+		end
+	end
+
+	local denom = rawSum > 0 and rawSum or totalFullDps
+	for _, item in ipairs(rawItems) do
+		item.sharePct = denom > 0 and tonumber(string.format("%.1f", (item.dps / denom) * 100)) or 0
+		fullDpsSkills[#fullDpsSkills + 1] = item
+	end
+	table.sort(fullDpsSkills, function(a, b2) return a.dps > b2.dps end)
+	return fullDpsSkills, altTriggerProfile
+end
+
 local function buildSnapshot(b)
 	local output = b.calcsTab and b.calcsTab.mainOutput or {}
 	local skills = serializeSkills(b)
@@ -2772,6 +3361,19 @@ local function buildSnapshot(b)
 	end
 	local charLevel = math.floor(num(b.characterLevel, 1))
 	local remainingLevelUpPoints = math.max(0, 100 - charLevel)
+	local metrics = extractMetrics(output, b)
+	if metrics.isFullDpsMode or (metrics.fullDpsGroupCount and metrics.fullDpsGroupCount >= 1) then
+		local fullDpsSkills, altTriggerProfile = collectFullDpsGroupBreakdown(b, metrics, skills)
+		metrics.fullDpsSkills = fullDpsSkills
+		if #fullDpsSkills > 0 then
+			metrics.fullDpsSkillCount = #fullDpsSkills
+		end
+		if altTriggerProfile and (not metrics.triggerProfile or not metrics.triggerProfile.isApplicable) then
+			metrics.triggerProfile = altTriggerProfile
+		end
+	else
+		metrics.fullDpsSkills = {}
+	end
 	return {
 		summary = {
 			className = b.spec and b.spec.curClassName or "",
@@ -2784,7 +3386,7 @@ local function buildSnapshot(b)
 			mainSkillName = mainSkillName,
 			allocatedNodeCount = allocatedCount,
 		},
-		metrics = extractMetrics(output, b),
+		metrics = metrics,
 		manaReservations = serializeManaReservations(b),
 		spectreList = b.spectreList or {},
 		skills = skills,
@@ -2983,7 +3585,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Optimizers: Gems, Anoints, Passive Nodes, Slot Stat Weights
 -- ---------------------------------------------------------------------------
-local PROTECTED_UTILITY_SUPPORTS = {
+local BASE_PROTECTED_UTILITY_SUPPORTS = {
 	["greater multiple projectiles"] = true,
 	["lesser multiple projectiles"] = true,
 	["multiple projectiles"] = true,
@@ -3086,7 +3688,12 @@ local PROTECTED_UTILITY_SUPPORTS = {
 	["slower projectiles"] = true,
 }
 
-local ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = {
+local PROTECTED_UTILITY_SUPPORTS = {}
+for k, v in pairs(BASE_PROTECTED_UTILITY_SUPPORTS) do
+	PROTECTED_UTILITY_SUPPORTS[k] = v
+end
+
+local BASE_ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = {
 	["cast on death"] = true,
 	["cast on critical strike"] = true,
 	["cast while channelling"] = true,
@@ -3136,6 +3743,11 @@ local ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = {
 	["destitution"] = true,
 	["poverty"] = true,
 }
+
+local ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = {}
+for k, v in pairs(BASE_ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS) do
+	ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS[k] = v
+end
 
 local MINE_FORM_SUPPORTS = {
 	["high-impact mine"] = true,
@@ -3442,125 +4054,148 @@ local function runOptimizeGems(b, params)
 		end
 	end
 
-	-- 2. Support gem replacement scan on weakest non-protected support slot(s) in main group
-	local mainGroup = socketGroups[mainGroupIdx]
-	local mainActIdx = (mainGroup and tonumber(mainGroup.mainActiveSkill)) or 1
-	local mainActiveSkill = mainGroup and mainGroup.displaySkillList and (mainGroup.displaySkillList[mainActIdx] or mainGroup.displaySkillList[1]) or nil
-	local mainLinkedSupports = 0
-	if mainGroup and mainGroup.gemList then
-		for _, g in ipairs(mainGroup.gemList) do
-			if g.enabled ~= false and g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support then
-				mainLinkedSupports = mainLinkedSupports + 1
+	-- 2. Support gem replacement scan on weakest non-protected support slot(s) in main group (and FullDPS groups)
+	local targetGroupIndices = {}
+	local targetSeen = {}
+	if socketGroups[mainGroupIdx] then
+		targetGroupIndices[#targetGroupIndices + 1] = mainGroupIdx
+		targetSeen[mainGroupIdx] = true
+	end
+	if useFullDPS then
+		for gGroupIdx, grp in ipairs(socketGroups) do
+			local isSynthetic = type(grp.label) == "string" and grp.label:match("^Advisor ") ~= nil
+			local isSourceGroup = type(grp.source) == "string" and grp.source ~= ""
+			if not targetSeen[gGroupIdx] and not isSynthetic and not isSourceGroup
+				and grp.enabled ~= false and grp.slotEnabled ~= false and grp.includeInFullDPS == true
+				and grp.gemList and #grp.gemList > 0 then
+				targetGroupIndices[#targetGroupIndices + 1] = gGroupIdx
+				targetSeen[gGroupIdx] = true
+				if #targetGroupIndices >= 3 then break end
 			end
 		end
 	end
-	local skipReplacementForMovement = isPureMovementSkill(mainActiveSkill, mainLinkedSupports, baseMetrics.primaryDps)
 
-	if mainGroup and mainGroup.gemList and #mainGroup.gemList > 0 and not skipReplacementForMovement then
-		local mainGroupLabel = resolveGroupLabel(mainGroup, mainGroupIdx)
-		local mainGroupForm = detectMainGroupForm(mainGroup, mainActiveSkill)
-		local existingNames = {}
-		local supportIndices = {}
-		for gIdx, gem in ipairs(mainGroup.gemList) do
-			if gem.nameSpec then existingNames[gem.nameSpec] = true end
-			if gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect and gem.gemData.grantedEffect.support then
-				if not isAwakenedGem(gem.gemData, gem.nameSpec) and not isProtectedUtilitySupport(gem.nameSpec or gem.gemData.name) then
-					supportIndices[#supportIndices + 1] = gIdx
+	for _, targetGroupIdx in ipairs(targetGroupIndices) do
+		local mainGroup = socketGroups[targetGroupIdx]
+		local isPrimaryGroup = (targetGroupIdx == mainGroupIdx)
+		local mainActIdx = (mainGroup and tonumber(mainGroup.mainActiveSkill)) or 1
+		local mainActiveSkill = mainGroup and mainGroup.displaySkillList and (mainGroup.displaySkillList[mainActIdx] or mainGroup.displaySkillList[1]) or nil
+		local mainLinkedSupports = 0
+		if mainGroup and mainGroup.gemList then
+			for _, g in ipairs(mainGroup.gemList) do
+				if g.enabled ~= false and g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support then
+					mainLinkedSupports = mainLinkedSupports + 1
 				end
 			end
 		end
+		local skipReplacementForMovement = isPureMovementSkill(mainActiveSkill, mainLinkedSupports, baseMetrics.primaryDps)
 
-		local supportImpact = {}
-		for _, gIdx in ipairs(supportIndices) do
-			local gem = mainGroup.gemList[gIdx]
-			gem.enabled = false
-			local ok, out = pcall(calcFunc, {}, useFullDPS)
-			gem.enabled = true
-			if ok and out then
-				local withoutMetrics = extractMetrics(out, b, { defenseMechanics = baseLightDM })
-				local lossDelta = computeDelta(withoutMetrics, baseMetrics)
-				local contrib = scoreMetricsDelta(lossDelta, objective)
-				supportImpact[#supportImpact + 1] = { gIdx = gIdx, contrib = contrib, name = gem.nameSpec }
+		if mainGroup and mainGroup.gemList and #mainGroup.gemList > 0 and not skipReplacementForMovement then
+			local mainGroupLabel = resolveGroupLabel(mainGroup, targetGroupIdx)
+			local mainGroupForm = detectMainGroupForm(mainGroup, mainActiveSkill)
+			local existingNames = {}
+			local supportIndices = {}
+			for gIdx, gem in ipairs(mainGroup.gemList) do
+				if gem.nameSpec then existingNames[gem.nameSpec] = true end
+				if gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffect and gem.gemData.grantedEffect.support then
+					if not isAwakenedGem(gem.gemData, gem.nameSpec) and not isProtectedUtilitySupport(gem.nameSpec or gem.gemData.name) then
+						supportIndices[#supportIndices + 1] = gIdx
+					end
+				end
 			end
-		end
-		table.sort(supportImpact, function(a, b2) return a.contrib < b2.contrib end)
 
-		local activeEffect = mainActiveSkill and mainActiveSkill.activeEffect or nil
-		local maxTargets = math.min(#supportImpact, 2)
-		for tIdx = 1, maxTargets do
-			local target = supportImpact[tIdx]
-			local gem = mainGroup.gemList[target.gIdx]
-			local origLevel, origQuality, origGemData, origGemId, origNameSpec = gem.level, gem.quality, gem.gemData, gem.gemId, gem.nameSpec
-			local slotBest = {}
-
-			local function evalReplacementCandidate(gd, lvl, qual)
-				gem.gemData = gd
-				gem.gemId = gd.id
-				gem.nameSpec = gd.name
-				gem.level = lvl
-				gem.quality = qual
+			local supportImpact = {}
+			for _, gIdx in ipairs(supportIndices) do
+				local gem = mainGroup.gemList[gIdx]
+				gem.enabled = false
 				local ok, out = pcall(calcFunc, {}, useFullDPS)
+				gem.enabled = true
 				if ok and out then
-					local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
-					local delta = computeDelta(baseMetrics, after)
-					local sc = scoreMetricsDelta(delta, objective)
-					if sc > 1.0 then
-						slotBest[#slotBest + 1] = {
-							kind = "replaceSupport",
-							title = "辅助替换：" .. origNameSpec .. " -> " .. gd.name .. " (" .. tostring(lvl) .. "/" .. tostring(qual) .. ")",
-							groupIndex = mainGroupIdx,
-							groupLabel = mainGroupLabel,
-							isMainGroup = true,
-							gemIndex = target.gIdx,
-							fromGem = origNameSpec,
-							toGem = gd.name,
-							toLevel = lvl,
-							toQuality = qual,
-							score = tonumber(string.format("%.2f", sc)),
-							before = baseMetrics,
-							after = after,
-							delta = delta,
-							patch = {
-								type = "replaceGem",
-								groupIndex = mainGroupIdx,
-								gemIndex = target.gIdx,
-								gemName = gd.name,
-								level = lvl,
-								quality = qual,
-							},
-						}
-					end
+					local withoutMetrics = extractMetrics(out, b, { defenseMechanics = baseLightDM })
+					local lossDelta = computeDelta(withoutMetrics, baseMetrics)
+					local contrib = scoreMetricsDelta(lossDelta, objective)
+					supportImpact[#supportImpact + 1] = { gIdx = gIdx, contrib = contrib, name = gem.nameSpec }
 				end
 			end
+			table.sort(supportImpact, function(a, b2) return a.contrib < b2.contrib end)
 
-			for _, gd in pairs(b.data.gems) do
-				local ge = gd.grantedEffect
-				local isAwakened = isAwakenedGem(gd, gd.name)
-				local allowGem = ge and ge.support and not (gd.tags and gd.tags.vaalgem)
-					and not existingNames[gd.name]
-					and not isAwakened
-					and not isDisallowedReplacementSupport(gd, mainGroupForm, baseMetrics)
-				if allowGem then
-					local compatible = true
-					if activeEffect and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
-						local okCompat, resCompat = pcall(calcLib.canGrantedEffectSupportActiveSkill, ge, activeEffect)
-						if okCompat and resCompat == false then compatible = false end
-					end
-					if compatible then
-						if gd.name == "Empower Support" then
-							evalReplacementCandidate(gd, 3, 20)
-							evalReplacementCandidate(gd, 4, 20)
-						else
-							evalReplacementCandidate(gd, resolveGemNaturalMaxLevel(gd, ge, gd.name), 20)
+			local activeEffect = mainActiveSkill and mainActiveSkill.activeEffect or nil
+			local maxTargets = math.min(#supportImpact, 2)
+			for tIdx = 1, maxTargets do
+				local target = supportImpact[tIdx]
+				local gem = mainGroup.gemList[target.gIdx]
+				local origLevel, origQuality, origGemData, origGemId, origNameSpec = gem.level, gem.quality, gem.gemData, gem.gemId, gem.nameSpec
+				local slotBest = {}
+
+				local function evalReplacementCandidate(gd, lvl, qual)
+					gem.gemData = gd
+					gem.gemId = gd.id
+					gem.nameSpec = gd.name
+					gem.level = lvl
+					gem.quality = qual
+					local ok, out = pcall(calcFunc, {}, useFullDPS)
+					if ok and out then
+						local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
+						local delta = computeDelta(baseMetrics, after)
+						local sc = scoreMetricsDelta(delta, objective)
+						if sc > 1.0 then
+							slotBest[#slotBest + 1] = {
+								kind = "replaceSupport",
+								title = "辅助替换：" .. origNameSpec .. " -> " .. gd.name .. " (" .. tostring(lvl) .. "/" .. tostring(qual) .. ")",
+								groupIndex = targetGroupIdx,
+								groupLabel = mainGroupLabel,
+								isMainGroup = isPrimaryGroup,
+								gemIndex = target.gIdx,
+								fromGem = origNameSpec,
+								toGem = gd.name,
+								toLevel = lvl,
+								toQuality = qual,
+								score = tonumber(string.format("%.2f", sc)),
+								before = baseMetrics,
+								after = after,
+								delta = delta,
+								patch = {
+									type = "replaceGem",
+									groupIndex = targetGroupIdx,
+									gemIndex = target.gIdx,
+									gemName = gd.name,
+									level = lvl,
+									quality = qual,
+								},
+							}
 						end
 					end
 				end
-			end
 
-			gem.level, gem.quality, gem.gemData, gem.gemId, gem.nameSpec = origLevel, origQuality, origGemData, origGemId, origNameSpec
-			table.sort(slotBest, function(a, b2) return a.score > b2.score end)
-			for i = 1, math.min(#slotBest, 5) do
-				replacements[#replacements + 1] = slotBest[i]
+				for _, gd in pairs(b.data.gems) do
+					local ge = gd.grantedEffect
+					local isAwakened = isAwakenedGem(gd, gd.name)
+					local allowGem = ge and ge.support and not (gd.tags and gd.tags.vaalgem)
+						and not existingNames[gd.name]
+						and not isAwakened
+						and not isDisallowedReplacementSupport(gd, mainGroupForm, baseMetrics)
+					if allowGem then
+						local compatible = true
+						if activeEffect and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
+							local okCompat, resCompat = pcall(calcLib.canGrantedEffectSupportActiveSkill, ge, activeEffect)
+							if okCompat and resCompat == false then compatible = false end
+						end
+						if compatible then
+							if gd.name == "Empower Support" then
+								evalReplacementCandidate(gd, 3, 20)
+								evalReplacementCandidate(gd, 4, 20)
+							else
+								evalReplacementCandidate(gd, resolveGemNaturalMaxLevel(gd, ge, gd.name), 20)
+							end
+						end
+					end
+				end
+
+				gem.level, gem.quality, gem.gemData, gem.gemId, gem.nameSpec = origLevel, origQuality, origGemData, origGemId, origNameSpec
+				table.sort(slotBest, function(a, b2) return a.score > b2.score end)
+				for i = 1, math.min(#slotBest, 5) do
+					replacements[#replacements + 1] = slotBest[i]
+				end
 			end
 		end
 	end
@@ -4669,7 +5304,7 @@ local function isProbeAllowedForSlot(probe, slotName, itemType)
 	return true
 end
 
-local CORE_MECHANIC_UNIQUES = {
+local BASE_CORE_MECHANIC_UNIQUES = {
 	["nimis"] = "投射物随机方向发射并返回，构筑核心机制戒指",
 	["kalandra's touch"] = "镜像复制另一枚戒指的全部词缀",
 	["ashes of the stars"] = "提供全技能宝石等级与品质的核心机制项链",
@@ -4724,6 +5359,11 @@ local CORE_MECHANIC_UNIQUES = {
 	["leper's alms"] = "反射异常状态并放大流血/中毒持续的核心盾牌",
 }
 
+local CORE_MECHANIC_UNIQUES = {}
+for k, v in pairs(BASE_CORE_MECHANIC_UNIQUES) do
+	CORE_MECHANIC_UNIQUES[k] = v
+end
+
 local function lookupCoreMechanicUnique(currentItem)
 	if not currentItem then return nil end
 	local candidates = {}
@@ -4745,7 +5385,7 @@ local function lookupCoreMechanicUnique(currentItem)
 	return nil
 end
 
-local UNIQUE_MECHANIC_PATTERNS = {
+local BASE_UNIQUE_MECHANIC_PATTERNS = {
 	"triggers? ",
 	"grants level %d+",
 	"socketed .*gems are supported by",
@@ -4824,6 +5464,130 @@ local UNIQUE_MECHANIC_PATTERNS = {
 	"necromantic aegis",
 }
 
+local UNIQUE_MECHANIC_PATTERNS = {}
+for i, pat in ipairs(BASE_UNIQUE_MECHANIC_PATTERNS) do
+	UNIQUE_MECHANIC_PATTERNS[i] = pat
+end
+
+local appliedRulePatchFingerprint = "builtin:empty"
+
+local function rebuildBoolMapFromBase(baseMap, patchTbl, normalizer)
+	local out = {}
+	for k, v in pairs(baseMap) do
+		out[k] = v
+	end
+	if type(patchTbl) == "table" then
+		if type(patchTbl.remove) == "table" then
+			for _, raw in ipairs(patchTbl.remove) do
+				local k = normalizer and normalizer(raw) or tostring(raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+				if k ~= "" then out[k] = nil end
+			end
+		end
+		if type(patchTbl.add) == "table" then
+			-- Support both array {"foo"} and object {["foo"] = ...}
+			if #patchTbl.add > 0 then
+				for _, raw in ipairs(patchTbl.add) do
+					local k = normalizer and normalizer(raw) or tostring(raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+					if k ~= "" then out[k] = true end
+				end
+			else
+				for rawKey, val in pairs(patchTbl.add) do
+					if val then
+						local k = normalizer and normalizer(rawKey) or tostring(rawKey or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+						if k ~= "" then out[k] = true end
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
+local function applyAdvisorRulePatches(params)
+	params = params or {}
+	local fp = tostring(params.fingerprint or "builtin:empty")
+	if fp == appliedRulePatchFingerprint and params.force ~= true then
+		return { ok = true, fingerprint = appliedRulePatchFingerprint, skipped = true }
+	end
+	local patch = type(params.patch) == "table" and params.patch or {}
+
+	-- 1. Core mechanic uniques (map<lowerName, reason>)
+	local nextCoreUniques = {}
+	for k, v in pairs(BASE_CORE_MECHANIC_UNIQUES) do
+		nextCoreUniques[k] = v
+	end
+	if type(patch.coreMechanicUniques) == "table" then
+		if type(patch.coreMechanicUniques.remove) == "table" then
+			for _, raw in ipairs(patch.coreMechanicUniques.remove) do
+				local k = tostring(raw or ""):lower():gsub("^foulborn%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+				if k ~= "" then nextCoreUniques[k] = nil end
+			end
+		end
+		if type(patch.coreMechanicUniques.add) == "table" then
+			for rawKey, reason in pairs(patch.coreMechanicUniques.add) do
+				local k = tostring(rawKey or ""):lower():gsub("^foulborn%s+", ""):gsub("^%s+", ""):gsub("%s+$", "")
+				if k ~= "" and type(reason) == "string" and reason ~= "" then
+					nextCoreUniques[k] = reason
+				end
+			end
+		end
+	end
+	CORE_MECHANIC_UNIQUES = nextCoreUniques
+
+	-- 2. Unique mechanic patterns (array of lowercase Lua patterns)
+	local removePatternSet = {}
+	if type(patch.uniqueMechanicPatterns) == "table" and type(patch.uniqueMechanicPatterns.remove) == "table" then
+		for _, raw in ipairs(patch.uniqueMechanicPatterns.remove) do
+			local p = tostring(raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+			if p ~= "" then removePatternSet[p] = true end
+		end
+	end
+	local nextPatterns = {}
+	local seenPattern = {}
+	for _, pat in ipairs(BASE_UNIQUE_MECHANIC_PATTERNS) do
+		if not removePatternSet[pat] and not seenPattern[pat] then
+			seenPattern[pat] = true
+			nextPatterns[#nextPatterns + 1] = pat
+		end
+	end
+	if type(patch.uniqueMechanicPatterns) == "table" and type(patch.uniqueMechanicPatterns.add) == "table" then
+		for _, raw in ipairs(patch.uniqueMechanicPatterns.add) do
+			local p = tostring(raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+			if p ~= "" and not seenPattern[p] then
+				seenPattern[p] = true
+				nextPatterns[#nextPatterns + 1] = p
+			end
+		end
+	end
+	UNIQUE_MECHANIC_PATTERNS = nextPatterns
+
+	-- 3. Protected utility supports & blacklisted candidate supports
+	PROTECTED_UTILITY_SUPPORTS = rebuildBoolMapFromBase(
+		BASE_PROTECTED_UTILITY_SUPPORTS,
+		patch.protectedUtilitySupports,
+		normalizeSupportGemName
+	)
+	ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = rebuildBoolMapFromBase(
+		BASE_ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS,
+		patch.blacklistedCandidateSupports,
+		normalizeSupportGemName
+	)
+
+	-- 4. Disruptive add keystones
+	DISRUPTIVE_ADD_KEYSTONES = rebuildBoolMapFromBase(
+		BASE_DISRUPTIVE_ADD_KEYSTONES,
+		patch.disruptiveAddKeystones,
+		nil
+	)
+
+	appliedRulePatchFingerprint = fp
+	return {
+		ok = true,
+		fingerprint = appliedRulePatchFingerprint,
+		skipped = false,
+	}
+end
+
 local function classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 	if not currentItem or not (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC") then
 		return false, ""
@@ -4855,7 +5619,8 @@ local function classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 		local text = StripEscapes(line.line or "")
 		local lower = text:lower()
 		for _, pat in ipairs(UNIQUE_MECHANIC_PATTERNS) do
-			if lower:match(pat) then
+			local okMatch, matched = pcall(string.match, lower, pat)
+			if okMatch and matched then
 				local shortText = #text > 72 and (text:sub(1, 69) .. "...") or text
 				return true, "含特殊暗金机制：" .. shortText
 			end
@@ -5702,11 +6467,15 @@ function handlers.ping()
 	}
 end
 
+function handlers.applyRulePatches(params)
+	return applyAdvisorRulePatches(params)
+end
+
 function handlers.loadBuildXml(params)
 	if not params or type(params.xml) ~= "string" or #params.xml < 20 then
 		error("Invalid XML payload")
 	end
-	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
+	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
 	if params.autoSelectMainSkill and not params.mainSocketGroup then
 		local bestIdx, bestActiveIdx = findBestMainSocketGroup(b)
 		local targetGroup = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[bestIdx]
@@ -5731,7 +6500,7 @@ end
 function handlers.evaluatePatches(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
 	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 		flushBuild()
@@ -5758,7 +6527,7 @@ end
 function handlers.evaluateCandidateItems(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
 	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 		flushBuild()
@@ -5846,7 +6615,7 @@ function handlers.screenSlotUniques(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
 		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 			flushBuild()
@@ -5861,7 +6630,7 @@ function handlers.evaluateReferenceDiffBatch(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
 		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 			flushBuild()

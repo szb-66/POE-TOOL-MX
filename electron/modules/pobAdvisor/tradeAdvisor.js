@@ -825,6 +825,7 @@ export class TradeAdvisor {
       mainSocketGroup: session.snapshot.summary.mainSocketGroup,
       mainActiveSkill: session.snapshot.summary.mainActiveSkill,
       skillOverrides: session.skillOverrides || [],
+      ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
       minionConfig: buildLuaMinionConfig(session),
       slotName,
       candidates
@@ -1114,6 +1115,7 @@ export class TradeAdvisor {
             mainSocketGroup: session.snapshot?.summary?.mainSocketGroup,
             mainActiveSkill: session.snapshot?.summary?.mainActiveSkill,
             skillOverrides: session.skillOverrides || [],
+            ...(Array.isArray(session.fullDpsGroupIndices) ? { fullDpsGroupIndices: session.fullDpsGroupIndices } : {}),
             minionConfig: buildLuaMinionConfig(session),
             slotName,
             objective: session.preferences?.objective || 'balanced',

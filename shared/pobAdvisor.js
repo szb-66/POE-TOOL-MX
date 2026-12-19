@@ -1087,11 +1087,25 @@ export function buildAuraCombatSummary(report) {
     ? `已调整 ${overrideCount} 项`
     : (hasCustomConfig ? '已自定义配置' : '')
 
+  const includedFullDpsGroups = skills.filter(g => g?.enabled && g.includeInFullDPS)
+  const fullDpsGroupCount = Math.max(
+    includedFullDpsGroups.length,
+    Number(metrics.fullDpsGroupCount || 0)
+  )
+  const fullDpsBadgeText = fullDpsGroupCount >= 2 ? `联合输出 ${fullDpsGroupCount} 技能` : ''
+  const fullDpsNames = Array.isArray(metrics.fullDpsSkills) && metrics.fullDpsSkills.length >= 2
+    ? metrics.fullDpsSkills.map(item => item.nameZh || item.name).filter(Boolean)
+    : includedFullDpsGroups.map(g => g.displayNameZh || g.activeSkillNameZh || g.labelZh || g.displayName || g.label).filter(Boolean)
+  const fullDpsBadgeTitle = fullDpsBadgeText && fullDpsNames.length
+    ? `联合输出（FullDPS）：${fullDpsNames.join(' + ')}`
+    : fullDpsBadgeText
+
   const hasManaOverflow = !metrics.bloodMagic && Number(metrics.manaUnreserved ?? 0) < 0
   const isEmptyFallback = enabledSkillNames.length === 0 &&
     activeExtraConditionCount === 0 &&
     spectreCount === 0 &&
-    agItemCount === 0
+    agItemCount === 0 &&
+    !fullDpsBadgeText
   const fallbackText = toggleableSkills.length > 0
     ? '当前光环已全部关闭，未启用额外战斗增益'
     : '未启用常驻光环与额外战斗增益'
@@ -1101,6 +1115,9 @@ export function buildAuraCombatSummary(report) {
     totalToggleableCount: toggleableSkills.length,
     auraText,
     auraFullText: enabledSkillNames.join(' / '),
+    fullDpsGroupCount,
+    fullDpsBadgeText,
+    fullDpsBadgeTitle,
     hasManaOverflow,
     conditionPills,
     extraConditionCount: overflowConditions.length,
