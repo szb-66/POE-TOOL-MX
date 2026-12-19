@@ -1,46 +1,41 @@
 <template>
-  <div class="items-page primary-page primary-page--column">
-    <div class="primary-page__tabs">
+  <PrimaryPageShell class="items-page" help-page-id="items">
+    <template #tabs>
       <el-tabs v-model="activeKind" class="kind-tabs">
         <el-tab-pane label="通用" name="general" />
         <el-tab-pane label="精华" name="essence" />
         <el-tab-pane label="花园工艺" name="harvest" />
       </el-tabs>
-    </div>
+    </template>
 
-    <div class="items-content primary-page__scroll primary-page__content">
-      <el-alert v-if="!canUseGameInput('items')" title="当前服务器暂未开放物品制作，可先配置预设与词缀。" type="info" :closable="false" />
-      <el-row class="app-grid" :gutter="16"><el-col :span="24">
-        <template v-if="activeKind === 'general'">
-          <el-alert v-if="showEldritchRuntime" :title="eldritchRuntimeText" :type="scriptStore.itemRuntime.eldritchImplicitMatch ? 'success' : scriptStore.itemRuntime.error ? 'error' : 'info'" :closable="false" class="eldritch-runtime" />
-          <div class="module-section"><ModuleOne /></div>
-          <div class="module-section"><ModuleBatch /></div>
-          <div class="module-section"><ModuleTwo /></div>
-          <div class="module-section"><ModuleEldritch /></div>
-          <div class="module-section"><ModuleThree /></div>
-        </template>
-        <SpecializedCraftingPanel v-else :kind="activeKind" />
-      </el-col></el-row>
-    </div>
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+    <el-alert v-if="!canUseGameInput('items')" title="当前服务器暂未开放物品制作，可先配置预设与词缀。" type="info" :closable="false" class="items-server-alert" />
+    <el-row class="app-grid" :gutter="16"><el-col :span="24">
+      <template v-if="activeKind === 'general'">
+        <el-alert v-if="showEldritchRuntime" :title="eldritchRuntimeText" :type="scriptStore.itemRuntime.eldritchImplicitMatch ? 'success' : scriptStore.itemRuntime.error ? 'error' : 'info'" :closable="false" class="eldritch-runtime" />
+        <div class="module-section"><ModuleOne /></div>
+        <div class="module-section"><ModuleBatch /></div>
+        <div class="module-section"><ModuleTwo /></div>
+        <div class="module-section"><ModuleEldritch /></div>
+        <div class="module-section"><ModuleThree /></div>
+      </template>
+      <SpecializedCraftingPanel v-else :kind="activeKind" />
+    </el-col></el-row>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import ModuleOne from './components/ModuleOne.vue'
 import ModuleBatch from './components/ModuleBatch.vue'
 import ModuleTwo from './components/ModuleTwo.vue'
 import ModuleEldritch from './components/ModuleEldritch.vue'
 import ModuleThree from './components/ModuleThree.vue'
 import SpecializedCraftingPanel from './components/SpecializedCraftingPanel.vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePresetStore } from '@/stores/preset'
 import { useScriptStore } from '@/stores/script'
 import { canUseGameInput } from '@/utils/serverContext.js'
 
-const helpTopics = moduleHelpTopicsById('items')
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
 const activeKind = computed({ get: () => presetStore.itemCraftingKind, set: value => presetStore.setItemCraftingKind(value) })
@@ -59,9 +54,8 @@ const eldritchRuntimeText = computed(() => {
 </script>
 
 <style scoped lang="less">
-.items-page { height: 100%; }
 .kind-tabs { width: 100%; }
-.items-content { overflow-y: auto; }
+.items-server-alert { margin-bottom: var(--spacing-md); }
 .eldritch-runtime { margin-bottom: var(--spacing-md); }
 .module-section { margin-bottom: var(--spacing-md); padding: var(--spacing-lg); border: 1px solid var(--border-base); border-radius: 8px; background: var(--bg-primary); box-shadow: none; }
 .module-section:last-child { margin-bottom: 0; }

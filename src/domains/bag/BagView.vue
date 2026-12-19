@@ -1,9 +1,14 @@
 <template>
-  <div class="bag-page primary-page primary-page--column">
-    <el-row class="bag-content app-grid" :gutter="16"><el-col :span="24">
+  <PrimaryPageShell class="bag-page" help-page-id="bag">
+    <template #tabs>
       <el-tabs v-model="activeTab" class="storage-tabs" @tab-change="handleStorageTabChange">
-          <el-tab-pane label="入库" name="inbound" lazy>
-            <div class="section-header"><h3 class="section-title">背包安全入库</h3></div>
+        <el-tab-pane label="入库" name="inbound" />
+        <el-tab-pane label="取件" name="pickup" />
+      </el-tabs>
+    </template>
+
+    <template v-if="activeTab === 'inbound'">
+      <div class="section-header"><h3 class="section-title">背包安全入库</h3></div>
             <el-card class="section-card module-summary-card">
               <el-form label-width="120px" label-position="left" class="module-summary-grid">
                 <el-form-item class="module-summary-item">
@@ -227,8 +232,8 @@
                 </el-card>
               </section>
             </div>
-          </el-tab-pane>
-          <el-tab-pane label="取件" name="pickup" lazy>
+    </template>
+    <template v-else>
             <el-alert v-if="pickupPending" type="warning" :closable="false" show-icon class="pickup-verification-note"
               title="当前服务器暂未开放仓库取件或君锋镇"
               description="本服标题模板、网格和高亮模型分别保存；请查看设置页的功能可用状态。" />
@@ -369,21 +374,14 @@
                 </el-card>
               </section>
             </div>
-
-
-          </el-tab-pane>
-      </el-tabs>
-    </el-col></el-row>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+    </template>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { QuestionFilled, VideoPause } from '@element-plus/icons-vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useBagStore } from '@/stores/bag'
 import { useStashPickupStore } from '@/stores/stashPickup'
 import { useJunfengStore } from '@/stores/junfeng'
@@ -430,7 +428,6 @@ const stashPickupStore = useStashPickupStore()
 const junfengStore = useJunfengStore()
 const interfaceStore = useInterfaceDetectionStore()
 const settingsStore = useSettingsStore()
-const helpTopics = moduleHelpTopicsById('bag')
 const STORAGE_TAB_STORAGE_KEY = 'storage.activeTab'
 const STORAGE_TABS = ['inbound', 'pickup']
 const activeTab = ref(readPersistentTab(STORAGE_TAB_STORAGE_KEY, STORAGE_TABS, 'inbound'))
@@ -714,12 +711,7 @@ async function handleStopStash() {
 </script>
 
 <style scoped lang="less">
-.bag-content { width: 100%; height: 100%; min-height: 0; margin: 0 !important; }
-.bag-content > .el-col { height: 100%; padding: 0 !important; }
-.storage-tabs { display: flex; height: 100%; min-height: 0; flex-direction: column; }
-.storage-tabs :deep(.el-tabs__header) { flex: 0 0 auto; margin: 0; padding: 0 20px; border-bottom: 1px solid var(--border-base); background: var(--bg-primary); }
-.storage-tabs :deep(.el-tabs__content) { min-height: 0; flex: 1; overflow-y: auto; }
-.storage-tabs :deep(.el-tab-pane) { box-sizing: border-box; width: 100%; margin: 0; padding: 20px; }
+.storage-tabs { width: 100%; }
 .section-header { margin: 0 0 var(--spacing-sm) var(--spacing-xs); }
 .section-header--actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .calibration-actions { display: flex; align-items: center; gap: 8px; }

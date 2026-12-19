@@ -141,9 +141,7 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .advisor-container {
-  max-width: 1180px;
   width: 100%;
-  margin: 0 auto;
   padding-bottom: 28px;
   display: flex;
   flex-direction: column;

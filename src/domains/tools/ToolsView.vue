@@ -1,12 +1,10 @@
 <template>
-  <div class="tools-page primary-page primary-page__scroll primary-page__content">
-    <header class="page-heading">
-      <div>
-        <h1>工具站</h1>
-        <p>集中访问常用的流放之路站点，也可以按自己的习惯添加和排序。</p>
+  <PrimaryPageShell class="tools-page" help-page-id="tools">
+    <template #toolbar>
+      <div class="tools-toolbar-actions">
+        <el-button type="primary" :icon="Plus" @click="openCreateDialog">添加站点</el-button>
       </div>
-      <el-button type="primary" :icon="Plus" @click="openCreateDialog">添加站点</el-button>
-    </header>
+    </template>
 
     <el-row v-if="sites.length" class="site-grid app-grid" :gutter="16" aria-label="工具站列表">
       <el-col
@@ -106,17 +104,14 @@
         <el-button type="primary" @click="submitForm">保存</el-button>
       </template>
     </el-dialog>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { reactive, ref } from 'vue'
 import { Delete, Edit, Plus, Rank, TopRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { recordFeatureUsage } from '@/utils/featureUsage.js'
 import {
   addToolSite,
@@ -128,7 +123,6 @@ import {
   updateToolSite
 } from './toolSites'
 
-const helpTopics = moduleHelpTopicsById('tools')
 const emptyForm = () => ({ name: '', url: '', description: '', imageUrl: '' })
 const sites = ref(loadToolSites())
 const dialogVisible = ref(false)
@@ -254,26 +248,17 @@ function clearDrag() {
 
 <style scoped lang="less">
 .tools-page {
-  height: 100%;
-  overflow-y: auto;
-  box-sizing: border-box;
-  padding: 20px;
   color: var(--text-primary);
   background:
     radial-gradient(circle at 90% 0, color-mix(in srgb, var(--el-color-primary) 8%, transparent), transparent 30%),
     var(--bg-secondary);
 }
 
-.page-heading {
+.tools-toolbar-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 20px;
+  justify-content: flex-end;
+  width: 100%;
 }
-
-h1 { margin: 0 0 5px; font-size: 25px; letter-spacing: .02em; }
-.page-heading p { margin: 0; color: var(--text-secondary); font-size: 13px; }
 
 .site-grid {
   padding-bottom: 4px;

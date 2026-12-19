@@ -1,26 +1,20 @@
 <template>
-  <div class="stash-valuation-page primary-page primary-page--column">
-    <div class="primary-page__scroll">
-      <div class="primary-page__content">
-        <div class="page-heading">
-          <div>
-            <h1>国际服仓库资产统计</h1>
-            <p>基于 poe.ninja 实时行情统计选中仓库页资产，支持精准/粗估分栏、排序筛选、占比分布与历史快照对比。</p>
-          </div>
-          <div v-if="store.isInternational" class="heading-controls">
-            <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" class="rate-badge mono-num">
-              1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
-            </el-tag>
-            <el-radio-group
-              :model-value="store.preferences.displayUnit"
-              size="small"
-              @change="onUnitChange"
-            >
-              <el-radio-button value="divine">按 D 显示</el-radio-button>
-              <el-radio-button value="chaos">按 C 显示</el-radio-button>
-            </el-radio-group>
-          </div>
-        </div>
+  <PrimaryPageShell class="stash-valuation-page">
+    <template v-if="store.isInternational" #toolbar>
+      <div class="heading-controls">
+        <el-tag v-if="store.effectiveChaosPerDivine > 0" type="warning" effect="plain" class="rate-badge mono-num">
+          1 D ≈ {{ Math.round(store.effectiveChaosPerDivine) }} C
+        </el-tag>
+        <el-radio-group
+          :model-value="store.preferences.displayUnit"
+          size="small"
+          @change="onUnitChange"
+        >
+          <el-radio-button value="divine">按 D 显示</el-radio-button>
+          <el-radio-button value="chaos">按 C 显示</el-radio-button>
+        </el-radio-group>
+      </div>
+    </template>
 
         <el-alert
           v-if="!store.isInternational"
@@ -303,15 +297,14 @@
             </el-card>
           </template>
         </template>
-      </div>
-    </div>
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import { formatCurrencyAmount } from '../../../shared/stashValuation.js'
 import ValuationItemTable from './components/ValuationItemTable.vue'
@@ -452,28 +445,11 @@ async function onStartScan() {
 </script>
 
 <style scoped lang="less">
-.page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-  h1 {
-    margin: 0 0 4px;
-    font-size: 20px;
-    color: var(--text-primary);
-  }
-  p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-secondary);
-  }
-}
-
 .heading-controls {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  width: 100%;
   gap: 10px;
 }
 

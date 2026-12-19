@@ -1,5 +1,10 @@
 <template>
-  <div class="dashboard-route primary-page" :aria-busy="loading || !mainRuntimeState.settled">
+  <PrimaryPageShell
+    ref="shellRef"
+    class="dashboard-route"
+    :aria-busy="loading || !mainRuntimeState.settled"
+    :help-topics="helpTopics"
+  >
     <div v-if="contentComponent" class="dashboard-content" :inert="!mainRuntimeState.settled">
       <component :is="contentComponent" @open-health-help="openHealthHelp" />
     </div>
@@ -7,11 +12,10 @@
     <div v-else-if="error" class="dashboard-error" role="alert">
       <strong>流放主页加载失败</strong>
       <p>{{ error }}</p>
-      <button type="button" @click="loadContent">重试</button>
+      <el-button type="primary" plain size="small" @click="loadContent">重试</el-button>
     </div>
 
     <div v-else class="dashboard-skeleton" aria-label="流放主页正在加载">
-      <header><div><span class="title-block" /><span class="text-block" /></div></header>
       <section class="summary-band-skeleton">
         <span v-for="item in 4" :key="item" />
       </section>
@@ -24,9 +28,7 @@
     <div v-if="contentComponent && !mainRuntimeState.settled" class="runtime-syncing">
       正在同步模块状态…
     </div>
-
-    <PageHelpDrawer ref="helpDrawer" :topics="helpTopics" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script>
@@ -37,7 +39,7 @@ let cachedDashboardComponent = null
 import { onMounted, shallowRef, ref } from 'vue'
 import { mainRuntimeState } from '../../startup/readiness'
 import { reportStartupEvent } from '../../utils/startupReporter'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { FAQ_TOPICS, moduleHelpTopicsById, QUICK_START_STEPS } from '@/domains/help/helpContent.js'
 
 const quickStartTopic = {
@@ -56,12 +58,12 @@ const healthHelpTopics = FAQ_TOPICS.filter(topic => dashboardHealthHelpIds.has(t
 const helpTopics = [...moduleHelpTopicsById('dashboard'), quickStartTopic, ...healthHelpTopics]
 
 const contentComponent = shallowRef(cachedDashboardComponent)
-const helpDrawer = ref(null)
+const shellRef = ref(null)
 const loading = ref(false)
 const error = ref('')
 
 function openHealthHelp(topicId) {
-  helpDrawer.value?.open(topicId)
+  shellRef.value?.openHelp(topicId)
 }
 
 async function loadContent() {
@@ -83,24 +85,19 @@ onMounted(loadContent)
 </script>
 
 <style scoped>
-.dashboard-route { position: relative; height: 100%; background: var(--bg-secondary); }
-.dashboard-content { height: 100%; }
-.dashboard-skeleton { box-sizing: border-box; height: 100%; overflow: hidden; padding: 20px; }
-.dashboard-skeleton header { height: 50px; margin-bottom: 18px; }
-.dashboard-skeleton header div { display: grid; gap: 8px; width: 360px; }
+.dashboard-route { position: relative; }
+.dashboard-content { min-width: 0; }
+.dashboard-skeleton { box-sizing: border-box; overflow: hidden; }
 .dashboard-skeleton span { display: block; border-radius: 8px; background: var(--el-fill-color); animation: startup-pulse 1.2s ease-in-out infinite; }
-.title-block { width: 120px; height: 26px; }
-.text-block { width: 340px; height: 14px; }
 .summary-band-skeleton { display: grid; grid-template-columns: repeat(4, 1fr); overflow: hidden; margin-bottom: 28px; border: 1px solid var(--border-base); border-radius: 8px; }
 .summary-band-skeleton span { height: 62px; border-radius: 0; border-right: 1px solid var(--border-base); }
 .group-skeleton { margin-bottom: 24px; }
 .group-title { width: 90px; height: 18px; margin-bottom: 12px; }
 .group-skeleton div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .group-skeleton div span { height: 150px; }
-.dashboard-error { display: grid; place-content: center; min-height: 100%; gap: 10px; padding: 24px; text-align: center; }
+.dashboard-error { display: grid; place-content: center; min-height: 280px; gap: 10px; padding: 24px; text-align: center; }
 .dashboard-error p { max-width: 560px; margin: 0; color: var(--text-secondary); }
-.dashboard-error button { justify-self: center; padding: 7px 18px; border: 1px solid var(--el-color-primary); border-radius: 6px; color: var(--el-color-primary); background: var(--bg-primary); cursor: pointer; }
-.runtime-syncing { position: absolute; right: 18px; bottom: 16px; padding: 7px 12px; border: 1px solid var(--border-base); border-radius: 8px; color: var(--text-secondary); background: var(--bg-primary); box-shadow: var(--el-box-shadow-light); font-size: 12px; pointer-events: none; }
+.runtime-syncing { position: fixed; right: 74px; bottom: 22px; z-index: 99; padding: 7px 12px; border: 1px solid var(--border-base); border-radius: 8px; color: var(--text-secondary); background: var(--bg-primary); box-shadow: var(--el-box-shadow-light); font-size: 12px; pointer-events: none; }
 @keyframes startup-pulse { 50% { opacity: .45; } }
 @media (max-width: 780px) {
   .summary-band-skeleton { grid-template-columns: repeat(2, 1fr); }

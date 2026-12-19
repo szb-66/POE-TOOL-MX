@@ -1,28 +1,27 @@
 <template>
-  <div class="valuable-bases-page primary-page primary-page--column">
-    <div class="primary-page__scroll">
-      <div class="primary-page__content">
-        <!-- 页面标题与汇率/单位切换 -->
-        <div class="page-heading">
-          <div>
-            <h1>高价底材与改造词缀</h1>
-            <p>刷图高价底材参考榜与热门改造词缀期望成本发现，双服通用，支持当前服官方市集实时核价与一键洗装。</p>
-          </div>
-          <div class="heading-controls">
-            <el-tag type="info" effect="plain">
-              当前区服：{{ serverLabel }}
-              <template v-if="authLeague"> · {{ authLeague }}</template>
-            </el-tag>
-            <el-tag v-if="effectiveChaosPerDivine > 0" type="warning" effect="plain" class="mono-num">
-              1 D ≈ {{ Math.round(effectiveChaosPerDivine) }} C
-            </el-tag>
-            <el-radio-group v-model="priceUnit" size="small">
-              <el-radio-button value="auto">智能</el-radio-button>
-              <el-radio-button value="divine">按 D</el-radio-button>
-              <el-radio-button value="chaos">按 C</el-radio-button>
-            </el-radio-group>
-          </div>
-        </div>
+  <PrimaryPageShell class="valuable-bases-page">
+    <template #tabs>
+      <el-tabs v-model="activeTab" class="vb-tabs">
+        <el-tab-pane label="高价底材榜" name="bases" />
+        <el-tab-pane label="高价改造词缀组合" name="alt-combos" />
+      </el-tabs>
+    </template>
+    <template #tabs-extra>
+      <div class="heading-controls">
+        <el-tag type="info" effect="plain" size="small">
+          当前区服：{{ serverLabel }}
+          <template v-if="authLeague"> · {{ authLeague }}</template>
+        </el-tag>
+        <el-tag v-if="effectiveChaosPerDivine > 0" type="warning" effect="plain" size="small" class="mono-num">
+          1 D ≈ {{ Math.round(effectiveChaosPerDivine) }} C
+        </el-tag>
+        <el-radio-group v-model="priceUnit" size="small">
+          <el-radio-button value="auto">智能</el-radio-button>
+          <el-radio-button value="divine">按 D</el-radio-button>
+          <el-radio-button value="chaos">按 C</el-radio-button>
+        </el-radio-group>
+      </div>
+    </template>
 
         <!-- 行情来源说明 -->
         <div class="source-notice">
@@ -49,10 +48,8 @@
           @close="pageError = ''"
         />
 
-        <!-- 双主 Tab -->
-        <el-tabs v-model="activeTab" class="vb-tabs">
-          <!-- Tab 1：高价底材榜 -->
-          <el-tab-pane label="高价底材榜" name="bases">
+        <!-- Tab 1：高价底材榜 -->
+        <template v-if="activeTab === 'bases'">
             <el-card shadow="never" class="toolbar-card">
               <div class="market-status-row">
                 <div class="market-status-row__left">
@@ -353,10 +350,10 @@
                 />
               </div>
             </el-card>
-          </el-tab-pane>
+        </template>
 
-          <!-- Tab 2：高价改造词缀组合 -->
-          <el-tab-pane label="高价改造词缀组合" name="alt-combos">
+        <!-- Tab 2：高价改造词缀组合 -->
+        <template v-else>
             <el-card shadow="never" class="toolbar-card">
               <div class="alt-toolbar">
                 <div class="alt-toolbar__left">
@@ -565,17 +562,14 @@
                 </el-table-column>
               </el-table>
             </el-card>
-          </el-tab-pane>
-        </el-tabs>
+        </template>
 
         <CustomAltComboDialog
           v-model="customDialogVisible"
           :chaos-per-divine="effectiveChaosPerDivine"
           @saved="onCustomComboSaved"
         />
-      </div>
-    </div>
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
@@ -583,6 +577,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { InfoFilled, Plus, Search, WarningFilled } from '@element-plus/icons-vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
 import { recordFeatureUsage } from '@/utils/featureUsage.js'
@@ -1154,30 +1149,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.valuable-bases-page {
-  height: 100%;
-}
-
-.page-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
-
-  h1 {
-    margin: 0 0 4px;
-    font-size: 20px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  p {
-    margin: 0;
-    font-size: 13px;
-    color: var(--text-secondary);
-  }
+.vb-tabs {
+  width: 100%;
 }
 
 .heading-controls {

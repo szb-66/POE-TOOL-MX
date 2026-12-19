@@ -1,58 +1,54 @@
 <template>
-  <div class="puzzle-page primary-page primary-page__scroll primary-page__content">
-    <div class="page-heading">
-      <div>
-        <h2>过期赛季 <el-tag size="small">S30 赛季玩法归档</el-tag></h2>
-      </div>
-    </div>
+  <PrimaryPageShell class="puzzle-page" help-page-id="puzzle">
+    <template #tabs>
+      <el-tabs v-model="activeLegacyTab" class="legacy-season-tabs" @tab-change="handleLegacyTabChange">
+        <el-tab-pane label="S30 海图" name="s30-chart" />
+        <el-tab-pane label="S30 海图制作" name="s30-chart-rolling" />
+        <el-tab-pane label="S30 永火接收舱" name="s30-allflame" />
+      </el-tabs>
+    </template>
+    <template #tabs-extra>
+      <el-tag size="small" effect="plain">S30 赛季玩法归档</el-tag>
+    </template>
 
-    <el-tabs v-model="activeLegacyTab" class="legacy-season-tabs" @tab-change="handleLegacyTabChange">
-      <el-tab-pane label="S30 海图" name="s30-chart" lazy>
-        <PuzzleRegionPanel :type-options="typeOptions" />
+    <template v-if="activeLegacyTab === 's30-chart'">
+      <PuzzleRegionPanel :type-options="typeOptions" />
 
-        <el-row class="workspace app-grid" :gutter="16">
-          <el-col :xs="24" :lg="12">
-            <PuzzleInventoryCard
-              :type-options="typeOptions"
-              :solution-feedback="solutionFeedback"
-              @open-guided-calibration="guidedCalibrationVisible = true"
-              @open-calibration-dialog="calibrationDialogVisible = true"
-            />
-          </el-col>
-          <el-col :xs="24" :lg="12">
-            <PuzzleSolutionCard
-              :type-options="typeOptions"
-              :solution-feedback="solutionFeedback"
-              @edit-border-mod="handleEditBorderMod"
-            />
-          </el-col>
-        </el-row>
+      <el-row class="workspace app-grid" :gutter="16">
+        <el-col :xs="24" :lg="12">
+          <PuzzleInventoryCard
+            :type-options="typeOptions"
+            :solution-feedback="solutionFeedback"
+            @open-guided-calibration="guidedCalibrationVisible = true"
+            @open-calibration-dialog="calibrationDialogVisible = true"
+          />
+        </el-col>
+        <el-col :xs="24" :lg="12">
+          <PuzzleSolutionCard
+            :type-options="typeOptions"
+            :solution-feedback="solutionFeedback"
+            @edit-border-mod="handleEditBorderMod"
+          />
+        </el-col>
+      </el-row>
 
-        <PuzzleDialogs
-          ref="dialogsRef"
-          :type-options="typeOptions"
-          v-model:guided-calibration-visible="guidedCalibrationVisible"
-          v-model:calibration-dialog-visible="calibrationDialogVisible"
-        />
-      </el-tab-pane>
-      <el-tab-pane label="S30 海图制作" name="s30-chart-rolling" lazy>
-        <ChartRollingTab />
-      </el-tab-pane>
-      <el-tab-pane label="S30 永火接收舱" name="s30-allflame" lazy>
-        <AllflameReceiverTab />
-      </el-tab-pane>
-    </el-tabs>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+      <PuzzleDialogs
+        ref="dialogsRef"
+        :type-options="typeOptions"
+        v-model:guided-calibration-visible="guidedCalibrationVisible"
+        v-model:calibration-dialog-visible="calibrationDialogVisible"
+      />
+    </template>
+    <ChartRollingTab v-else-if="activeLegacyTab === 's30-chart-rolling'" />
+    <AllflameReceiverTab v-else />
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 const ChartRollingTab = defineAsyncComponent(() => import('./ChartRollingTab.vue'))
 const AllflameReceiverTab = defineAsyncComponent(() => import('./AllflameReceiverTab.vue'))
 import PuzzleRegionPanel from './components/PuzzleRegionPanel.vue'
@@ -63,7 +59,6 @@ import { readPersistentTab, writePersistentTab } from '@/utils/tabPersistence'
 import { usePuzzleStore } from '../../stores/puzzle.js'
 
 const store = usePuzzleStore()
-const helpTopics = moduleHelpTopicsById('puzzle')
 const LEGACY_TAB_STORAGE_KEY = 'legacySeason.activeTab'
 const LEGACY_TABS = ['s30-chart', 's30-chart-rolling', 's30-allflame']
 const activeLegacyTab = ref(readPersistentTab(LEGACY_TAB_STORAGE_KEY, LEGACY_TABS, 's30-chart'))
@@ -124,25 +119,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.puzzle-page {
-  padding: 20px;
-  height: 100%;
-  overflow: auto;
-  box-sizing: border-box;
-}
-.page-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
-}
-.page-heading h2 { margin: 0; }
-.legacy-season-tabs { margin-top: 10px; }
+.legacy-season-tabs { width: 100%; }
 .workspace { align-items: stretch; }
 .workspace > .el-col { display: flex; }
 .workspace > .el-col > :deep(.el-card) { width: 100%; flex: 1; }
-
-@media (max-width: 720px) {
-  .page-heading { align-items: flex-start; flex-direction: column; }
-}
 </style>

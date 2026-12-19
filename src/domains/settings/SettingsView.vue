@@ -1,6 +1,35 @@
 <template>
-  <div class="settings-page primary-page primary-page--column">
-    <div class="primary-page__tabs settings-tab-bar">
+  <PrimaryPageShell
+    ref="settingsShellRef"
+    class="settings-page"
+    tabs-class="settings-tab-bar"
+    content-class="settings-content"
+    :help-topics="helpTopics"
+  >
+    <template #tabs>
+      <el-tabs v-model="activeTab" class="settings-tabs" @tab-change="handleTabChange">
+        <el-tab-pane label="通用" name="general" />
+        <el-tab-pane label="自动操作" name="automation" />
+        <el-tab-pane label="界面识别" name="detection" />
+        <el-tab-pane label="覆盖层" name="overlay" />
+        <el-tab-pane label="系统" name="system" />
+        <el-tab-pane name="feedback">
+          <template #label>
+            <span class="feedback-tab-label">
+              问题反馈
+              <span
+                v-if="feedbackRepliesStore.unreadCount > 0"
+                class="feedback-unread-dot"
+                role="img"
+                aria-label="反馈有新回复"
+              />
+            </span>
+          </template>
+        </el-tab-pane>
+        <el-tab-pane label="关于" name="about" />
+      </el-tabs>
+    </template>
+    <template #tabs-extra>
       <div class="settings-search-box">
         <el-autocomplete
           v-model="searchQuery"
@@ -25,31 +54,9 @@
           </template>
         </el-autocomplete>
       </div>
-      <el-tabs v-model="activeTab" class="settings-tabs" @tab-change="handleTabChange">
-        <el-tab-pane label="通用" name="general" />
-        <el-tab-pane label="自动操作" name="automation" />
-        <el-tab-pane label="界面识别" name="detection" />
-        <el-tab-pane label="覆盖层" name="overlay" />
-        <el-tab-pane label="系统" name="system" />
-        <el-tab-pane name="feedback">
-          <template #label>
-            <span class="feedback-tab-label">
-              问题反馈
-              <span
-                v-if="feedbackRepliesStore.unreadCount > 0"
-                class="feedback-unread-dot"
-                role="img"
-                aria-label="反馈有新回复"
-              />
-            </span>
-          </template>
-        </el-tab-pane>
-        <el-tab-pane label="关于" name="about" />
-      </el-tabs>
-    </div>
+    </template>
 
-    <el-scrollbar ref="settingsScrollbar" class="primary-page__scroll">
-      <div ref="settingsContentRef" class="settings-content primary-page__content">
+    <div ref="settingsContentRef" class="settings-content-inner">
         <GeneralSettingsPanel v-if="visitedTabs.has('general')" v-show="activeTab === 'general'" />
 
         <div v-if="visitedTabs.has('detection')" v-show="activeTab === 'detection'" class="settings-tab-panel settings-panel settings-panel--detection">
@@ -81,18 +88,15 @@
           </div>
           <HelpTopicList :topics="aboutTopics" />
         </div>
-      </div>
-    </el-scrollbar>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+    </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Search, TopRight } from '@element-plus/icons-vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import HelpTopicList from '@/domains/help/HelpTopicList.vue'
 import { FAQ_TOPICS, GENERAL_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { useTheme } from '../../theme/useTheme'
@@ -133,7 +137,7 @@ const feedbackRepliesStore = useFeedbackRepliesStore()
 const SETTINGS_TAB_STORAGE_KEY = 'settings.activeTab'
 const activeTab = ref(readPersistentTab(SETTINGS_TAB_STORAGE_KEY, SETTINGS_TABS, 'general'))
 const visitedTabs = reactive(new Set([activeTab.value]))
-const settingsScrollbar = ref(null)
+const settingsShellRef = ref(null)
 const settingsContentRef = ref(null)
 const overlayPanelRef = ref(null)
 const searchQuery = ref('')
@@ -199,7 +203,7 @@ function handleTabChange(tab) {
   if (resolveSettingsTab(route.query.tab) !== nextTab || route.query.section) {
     void router.replace({ path: route.path, query: nextQuery, hash: route.hash })
   }
-  settingsScrollbar.value?.setScrollTop(0)
+  settingsShellRef.value?.setScrollTop(0)
 }
 
 watch(() => [route.query.tab, route.query.section], ([tab, section]) => {
@@ -210,7 +214,7 @@ watch(() => [route.query.tab, route.query.section], ([tab, section]) => {
     visitedTabs.add(requestedTab)
     if (requestedTab !== activeTab.value) {
       activeTab.value = writePersistentTab(SETTINGS_TAB_STORAGE_KEY, requestedTab, SETTINGS_TABS, 'general')
-      if (!resolvedTarget) settingsScrollbar.value?.setScrollTop(0)
+      if (!resolvedTarget) settingsShellRef.value?.setScrollTop(0)
     }
   }
   if (resolvedTarget?.sectionId) {
@@ -248,18 +252,15 @@ async function handleReset() {
 
 <style scoped lang="less">
 .settings-page {
-  .settings-tab-bar {
-    .settings-search-box { order: 2; margin-left: auto; width: 220px; flex-shrink: 0; }
-    .settings-search-box :deep(.el-autocomplete) { width: 100%; }
-    .settings-tabs { order: 1; }
+  :deep(.settings-tab-bar) {
+    .settings-search-box { width: 220px; flex-shrink: 0; }
+    .settings-search-box .el-autocomplete { width: 100%; }
     .feedback-tab-label { display: inline-flex; align-items: center; }
     .feedback-unread-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--el-color-danger); }
   }
 
-  .settings-content {
-    box-sizing: border-box;
+  .settings-content-inner {
     width: 100%;
-    padding: 20px;
 
     :deep(.section-header) {
       margin-bottom: var(--spacing-sm);
@@ -278,19 +279,19 @@ async function handleReset() {
     :global(.timing-help-tooltip) { max-width: 420px; line-height: 1.6; white-space: normal; }
     :deep(.hint-text) { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
     :deep(.settings-subsection-anchor) { border-radius: 8px; padding: 6px 8px; margin: -6px -8px 6px; transition: box-shadow 0.25s ease, background-color 0.25s ease; }
-    :deep(.settings-section-anchor.is-section-highlighted .section-card),
+    :deep(.settings-section-anchor.is-section-highlighted .el-card.section-card),
     :deep(.settings-section-anchor.is-section-highlighted .about-version-card),
     :deep(.settings-section-anchor.settings-subsection-anchor.is-section-highlighted) {
-      border-color: var(--brand-color) !important;
+      border-color: var(--brand-color);
       animation: setting-section-pulse 2s ease-out;
     }
   }
 
-  :deep(.section-card) {
-    border-radius: 8px !important;
-    border: 1px solid var(--border-base) !important;
+  :deep(.el-card.section-card) {
+    border-radius: 8px;
+    border-color: var(--border-base);
     background: var(--surface-1, var(--bg-primary));
-    box-shadow: inset 0 1px rgba(255, 255, 255, .025) !important;
+    box-shadow: inset 0 1px rgba(255, 255, 255, .025);
   }
   :deep(.el-form-item) { margin-bottom: 24px; }
   :deep(.el-card__body) { padding: 24px; }

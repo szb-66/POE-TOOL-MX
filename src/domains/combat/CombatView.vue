@@ -1,6 +1,6 @@
 <template>
-  <div class="combat-page primary-page primary-page--column">
-    <div class="primary-page__tabs">
+  <PrimaryPageShell class="combat-page" help-page-id="combat">
+    <template #tabs>
       <el-tabs v-model="activeTab" class="combat-tabs">
         <el-tab-pane name="potion">
           <template #label>
@@ -20,9 +20,8 @@
           </template>
         </el-tab-pane>
       </el-tabs>
-    </div>
+    </template>
 
-    <div class="combat-content primary-page__scroll primary-page__content">
       <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
 
       <template v-if="activeTab === 'potion'">
@@ -254,10 +253,7 @@
       </template>
 
       <MapMechanicRollerTab v-else :input-enabled="combatInputEnabled" />
-    </div>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
@@ -265,8 +261,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, w
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Delete, QuestionFilled } from '@element-plus/icons-vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { useCombatStore } from '@/stores/combat'
 import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
@@ -298,7 +293,6 @@ const settingsStore = useSettingsStore()
 const combatInputEnabled = canUseGameInput('combat')
 const combatStore = useCombatStore()
 const mechanicRollerStore = useMapMechanicRollerStore()
-const helpTopics = moduleHelpTopicsById('combat')
 const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
 const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
 
@@ -543,16 +537,8 @@ async function saveShortcut(key, value) {
 </script>
 
 <style scoped lang="less">
-.combat-page {
-  height: 100%;
-}
-
 .combat-tabs {
   width: 100%;
-}
-
-.combat-content {
-  overflow-y: auto;
 }
 
 .server-alert {

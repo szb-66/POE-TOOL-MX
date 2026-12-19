@@ -1,11 +1,8 @@
 <template>
-  <div class="price-check-page primary-page primary-page--column">
-    <div class="primary-page__scroll">
-      <div class="primary-page__content">
-      <el-row class="price-check-content app-grid" :gutter="16">
-        <el-col :span="24"><div class="page-heading">
-      <div class="page-heading__title">
-        <h2>{{ currentServer.label }}查价</h2>
+  <PrimaryPageShell class="price-check-page" :help-topics="helpTopics" help-title="查价帮助">
+    <template #toolbar>
+      <div class="price-check-toolbar-left">
+        <el-tag type="info" effect="plain" size="small">{{ currentServer.label }}</el-tag>
         <el-tooltip content="配置游戏内快捷键打开查价浮层；快捷键未设置时不会触发物品捕获。" placement="top">
           <el-icon class="page-heading__help" tabindex="0" aria-label="查看查价说明"><QuestionFilled /></el-icon>
         </el-tooltip>
@@ -17,8 +14,9 @@
         inactive-text="已关闭"
         @change="toggleEnabled"
       />
-        </div></el-col>
+    </template>
 
+      <el-row class="price-check-content app-grid" :gutter="16">
         <el-col :span="24"><el-card>
       <template #header>
         <div class="card-header-row">
@@ -174,16 +172,14 @@
           <PriceCheckHabitsCard />
         </el-col>
       </el-row>
-      </div>
-    </div>
 
     <el-collapse v-if="currentServer.id === 'international'" class="manual-query-panel"><el-collapse-item title="手动粘贴物品查价" name="manual"><ManualPriceCheckPanel /></el-collapse-item></el-collapse>
-    <PageHelpDrawer :topics="helpTopics" title="查价帮助" />
     <PriceCheckErrorLogDialog v-model="errorLogVisible" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import ManualPriceCheckPanel from './ManualPriceCheckPanel.vue'
 import PriceCheckErrorLogDialog from './PriceCheckErrorLogDialog.vue'
 import PriceCheckHabitsCard from './PriceCheckHabitsCard.vue'
@@ -194,7 +190,6 @@ import { ElMessage } from 'element-plus'
 import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
 import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
 import { usePoeAccountStore } from '@/stores/poeAccount'
@@ -341,10 +336,9 @@ onMounted(() => {
 <style scoped lang="less">
 .price-check-content > .el-col { display: flex; }
 .price-check-content > .el-col > .el-card { width: 100%; }
-.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; width: 100%; }
-.page-heading__title { display: flex; align-items: center; gap: 8px; }
-.page-heading h2 { margin: 0; }
+.price-check-toolbar-left { display: flex; align-items: center; gap: 8px; }
 .page-heading__help { color: var(--el-text-color-secondary); cursor: help; }
+.manual-query-panel { margin-top: 16px; }
 .card-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .muted { color: var(--el-text-color-secondary); }
 .status-grid div { display: flex; flex-direction: column; gap: 5px; }

@@ -1,12 +1,5 @@
 <template>
-  <div class="dashboard-page primary-page primary-page__scroll primary-page__content">
-    <header class="page-heading">
-      <div>
-        <h1>流放主页</h1>
-        <p>一键启动日常刷图伴随，随时查看刷图节奏、收益与各模块状态。</p>
-      </div>
-    </header>
-
+  <div class="dashboard-page">
     <QuickSessionBar />
 
     <MapTrackerDashboard
@@ -267,15 +260,9 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
 
 <style scoped lang="less">
 .dashboard-page {
-  height: 100%;
   min-width: 0;
-  overflow-y: auto;
-  box-sizing: border-box;
-  padding: 20px;
   color: var(--text-primary);
-  background: var(--app-bg, var(--bg-secondary));
 }
-.page-heading,
 .health-panel header,
 .health-heading,
 .section-title,
@@ -283,9 +270,6 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   display: flex;
   align-items: center;
 }
-.page-heading { justify-content: space-between; gap: 20px; margin-bottom: 16px; }
-h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: .02em; }
-.page-heading p { margin: 0; color: var(--text-secondary); font-size: 13px; }
 
 .health-panel {
   margin-bottom: 20px;

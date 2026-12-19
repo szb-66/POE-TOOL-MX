@@ -1,9 +1,10 @@
 <template>
-  <div class="primary-page primary-page__scroll primary-page__content">
+  <PrimaryPageShell class="localization-page">
     <GameLocalizationSettings />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import GameLocalizationSettings from '../settings/GameLocalizationSettings.vue'
 </script>

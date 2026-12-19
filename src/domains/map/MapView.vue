@@ -1,14 +1,14 @@
 <template>
-  <div class="map-page primary-page primary-page--column">
-    <el-alert v-if="!canUseGameInput('map')" title="当前服务器暂未开放地图制作。" type="info" :closable="false" />
-    <div class="primary-page__tabs">
+  <PrimaryPageShell class="map-page" help-page-id="map">
+    <template #tabs>
       <el-tabs v-model="activeKind" class="kind-tabs">
         <el-tab-pane label="异界地图" name="atlas" />
         <el-tab-pane label="契约蓝图" name="heist" />
       </el-tabs>
-    </div>
+    </template>
 
-    <el-row class="map-content primary-page__scroll primary-page__content app-grid" :gutter="16"><el-col :span="24">
+    <el-alert v-if="!canUseGameInput('map')" title="当前服务器暂未开放地图制作。" type="info" :closable="false" class="map-server-alert" />
+    <el-row class="map-content app-grid" :gutter="16"><el-col :span="24">
       <MapRollingHeader
         :profile="activeProfile"
         :preset-type="activeKind === 'atlas' ? 'map' : 'heist'"
@@ -31,16 +31,13 @@
         @update:profile="updateActiveProfile"
       />
     </el-col></el-row>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useSettingsStore } from '../settings/settingsStore'
 import { usePresetStore } from '../../stores/preset'
 import {
@@ -60,7 +57,6 @@ import MapRollingProfilePanel from './components/MapRollingProfilePanel.vue'
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
-const helpTopics = moduleHelpTopicsById('map')
 const starting = ref(false)
 const isCurrentModeRunning = computed(() => scriptStore.isRunning && scriptStore.mode === 'map')
 const shortcuts = computed(() => settingsStore.globalShortcuts)
@@ -163,4 +159,5 @@ onBeforeUnmount(flushPresetSave)
 
 <style scoped lang="less">
 .kind-tabs { width: 100%; }
+.map-server-alert { margin-bottom: 16px; }
 </style>

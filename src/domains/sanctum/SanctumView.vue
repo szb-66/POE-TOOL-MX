@@ -1,17 +1,28 @@
 <template>
-  <section class="primary-page sanctum-page"><div class="primary-page__content">
-    <header class="section-heading"><div><h2>圣所</h2></div><div class="toolbar">
-      <el-tag>{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
-      <label for="sanctum-enabled">启用圣所</label><el-switch id="sanctum-enabled" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
-    </div></header>
+  <PrimaryPageShell class="sanctum-page">
+    <template #tabs>
+      <el-tabs v-model="tab" class="sanctum-tabs">
+        <el-tab-pane label="楼层规划" name="floor" />
+        <el-tab-pane label="路线策略" name="strategy" />
+        <el-tab-pane label="识别校准" name="calibration" />
+      </el-tabs>
+    </template>
+    <template #tabs-extra>
+      <div class="toolbar">
+        <el-tag size="small">{{ store.state.running ? '采集中' : store.state.enabled ? '已开启' : '已关闭' }}</el-tag>
+        <label for="sanctum-enabled" class="sanctum-enable-label">启用圣所</label>
+        <el-switch id="sanctum-enabled" :model-value="store.state.configuredEnabled === true" :loading="store.toggling" :disabled="store.toggling" @change="store.setEnabled" />
+      </div>
+    </template>
+
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
     <el-alert v-if="store.state.saveWarning" :title="store.state.saveWarning" type="warning" :closable="false" show-icon />
     <el-alert v-if="store.state.restoredFromSave" :title="`${sanctumSavedLabel(store.state.savedAt)}；已恢复保存结果，游戏进度变化后请再次采集更新`" type="info" :closable="false" />
     <el-alert v-if="store.state.overlayRestoreWarning" :title="store.state.overlayRestoreWarning" type="warning" :closable="false" />
     <el-alert v-if="positionUnconfirmed" title="本次识别未确定当前房间；地图已更新但不标注位置。请重新采集，或打开房间详情点击“设为当前位置”。" type="warning" :closable="false" show-icon />
     <el-alert v-if="!store.state.enabled" title="圣所已关闭，开启后可采集和编辑；已有结果仍可查看。" type="info" :closable="false" />
-    <el-tabs v-model="tab">
-      <el-tab-pane label="楼层规划" name="floor">
+
+    <template v-if="tab === 'floor'">
         <div class="summary-grid">
           <article><span>当前楼层</span><strong>{{ visibleIdentity ? `第 ${floor.floorNumber ?? '?'} 层` : '待确认' }}</strong></article>
           <article><span>区域等级</span><strong>{{ visibleIdentity ? floor.areaLevel ?? '未知' : '待确认' }}</strong></article>
@@ -47,16 +58,16 @@
         </div>
         <SanctumRunObservation :state="store.state" :disabled="store.readOnly || store.busy || !identity" :action="perform" @review="openEffectReview($event,store.state.floor)" @manage-rules="openEffectRules" />
         <el-drawer :model-value="Boolean(selectedRoom)" title="房间详情" size="min(720px, 100vw)" append-to-body @close="selectedId = ''"><SanctumRoomDetails v-if="selectedRoom" :key="`${floor.runId}:${floor.floorId}:${selectedId}`" :room="selectedRoom" :floor="floor" /></el-drawer>
-      </el-tab-pane>
-      <el-tab-pane label="路线策略" name="strategy" lazy><SanctumStrategy /></el-tab-pane>
-      <el-tab-pane label="识别校准" name="calibration" lazy><SanctumRecognitionCalibration /></el-tab-pane>
-    </el-tabs>
+    </template>
+    <SanctumStrategy v-else-if="tab === 'strategy'" />
+    <SanctumRecognitionCalibration v-else />
     <SanctumEffectReview :selection="effectSelection" @close="effectSelection=null" @manage-rules="openEffectRules" />
     <SanctumEffectRules :open="effectRulesOpen" @close="effectRulesOpen=false" />
-  </div></section>
+  </PrimaryPageShell>
 </template>
 <script setup>
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { effectEvidenceTargets, effectReadIssues, effectIssueText } from '../../../shared/sanctumEffects.js'
 import { sanctumProgressText } from '../../../shared/sanctumProgress.js'
 import { sanctumPositionUnconfirmed } from '../../../shared/sanctumDisplay.js'
@@ -105,7 +116,9 @@ onMounted(() => perform('getState'))
 </script>
 <style scoped lang="less">
 @import './sanctumSection.less';
-.sanctum-page { overflow: auto; h2 { margin: 0; } header p { margin: 6px 0 0; } }
+.sanctum-tabs { width: 100%; }
+.sanctum-enable-label { font-size: 13px; color: var(--text-regular); white-space: nowrap; }
+.sanctum-page { h2 { margin: 0; } header p { margin: 6px 0 0; } }
 .floor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 16px; margin-bottom: 16px; }
 .map-panel { min-width: 0; }.map-scroll { overflow: auto; }
 .floor-map { display: block; width: 100%; min-width: 540px; min-height: 300px; max-height: 560px; background: var(--el-fill-color-light); border-radius: 8px; }

@@ -1,6 +1,5 @@
 <template>
   <section class="game-localization">
-    <h3>Steam 国际服游戏汉化</h3>
     <el-alert title="仅支持 Steam 版国际服，国际服官网独立客户端暂不支持汉化与市集翻译" type="info" :closable="false" />
     <p>退出游戏后，点击“切简体”自动检测版本、更新所需资源并应用；点击“切繁体”直接使用游戏自带的官方繁体资源，无需联网。</p>
     <el-alert v-if="!desktop" title="请在流放助手桌面版中使用游戏汉化" type="info" :closable="false" />
@@ -110,7 +109,7 @@ onBeforeUnmount(() => { disposed = true; unsubscribe?.(); unsubscribeMarket?.() 
 </script>
 
 <style scoped lang="less">
-.game-localization { max-width: 1000px; }
+.game-localization { width: 100%; }
 p { color: var(--text-secondary); line-height: 1.7; }
 .el-alert { margin: 12px 0; }
 .directory-row { display: flex; width: 100%; gap: 12px; }

@@ -1,14 +1,11 @@
 <template>
-  <div class="craft-page primary-page primary-page__scroll primary-page__content">
-    <header class="page-heading">
-      <div>
-        <h2>POE1 装备制作模拟器</h2>
-        <p class="heading-sub">
-          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '未知赛季' }} · {{ store.status?.patch || '未知版本' }}
-          · {{ formatDate(store.status?.generatedAt) }}
-          · {{ store.status?.counts?.bases || 0 }} 底材 / {{ store.status?.counts?.modifierEntries || 0 }} 词缀
-        </p>
-      </div>
+  <PrimaryPageShell class="craft-page" :help-topics="helpTopics" help-title="做装模拟帮助">
+    <template #toolbar>
+      <p class="heading-sub">
+        {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '未知赛季' }} · {{ store.status?.patch || '未知版本' }}
+        · {{ formatDate(store.status?.generatedAt) }}
+        · {{ store.status?.counts?.bases || 0 }} 底材 / {{ store.status?.counts?.modifierEntries || 0 }} 词缀
+      </p>
       <div class="header-actions">
         <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
         <el-tag v-if="isInternational" type="info" size="small">内置离线快照（随版本更新）</el-tag>
@@ -17,7 +14,7 @@
           <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
         </template>
       </div>
-    </header>
+    </template>
 
     <el-alert v-if="pageError" :title="pageError" type="error" show-icon closable class="page-alert" @close="pageError = ''" />
     <el-progress v-if="store.updating && store.updateProgress" :percentage="updatePercent" class="page-alert" />
@@ -39,7 +36,7 @@
 
     <!-- Main Workbench -->
     <template v-if="store.session">
-      <el-row class="workbench app-grid" :gutter="14">
+      <el-row class="workbench app-grid" :gutter="16">
         <el-col tag="section" :xs="24" :lg="11" :xl="10" class="item-column">
           <CraftItemPreviewCard />
           <CraftItemEditorPanel />
@@ -54,24 +51,22 @@
     </template>
 
     <!-- Empty Welcome State before first item -->
-    <section v-else class="empty-workbench">
-      <div class="empty-workbench-card">
-        <h3>选择底材或从游戏粘贴装备开始制作</h3>
-        <p>支持新建普通 / 势力 / 破裂 / 追忆底材（含 0–30% 初始品质），或直接按 Ctrl+C 从流放之路导入现有装备后自由捏胚子、演练全流程做装。</p>
-        <div class="empty-cta">
-          <el-button type="primary" plain @click="importDialogVisible = true">从游戏 Ctrl+C 导入装备</el-button>
-        </div>
-      </div>
-    </section>
+    <el-card v-else shadow="never" class="empty-workbench">
+      <el-empty description="选择底材或从游戏粘贴装备开始制作" :image-size="72">
+        <p class="empty-workbench-desc">
+          支持新建普通 / 势力 / 破裂 / 追忆底材（含 0–30% 初始品质），或直接按 Ctrl+C 从流放之路导入现有装备后自由捏胚子、演练全流程做装。
+        </p>
+        <el-button type="primary" plain @click="importDialogVisible = true">从游戏 Ctrl+C 导入装备</el-button>
+      </el-empty>
+    </el-card>
 
     <CraftImportDialog v-model="importDialogVisible" @imported="onItemImported" />
-    <PageHelpDrawer :topics="helpTopics" title="做装模拟帮助" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { electronApi } from '@/api/electron.js'
 import { currentServer } from '@/utils/serverContext.js'
@@ -158,17 +153,7 @@ async function updateData() {
 
 <style scoped lang="less">
 .craft-page {
-  min-height: 100%;
-  padding: 16px 18px 24px;
   color: var(--text-primary);
-}
-.page-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  h2 { margin: 0 0 3px; font-size: 19px; }
 }
 .heading-sub {
   margin: 0;
@@ -184,7 +169,7 @@ async function updateData() {
   margin-top: 10px;
 }
 .workbench {
-  margin-top: 14px;
+  margin-top: 16px;
   align-items: start;
 }
 .item-column {
@@ -194,23 +179,12 @@ async function updateData() {
 .empty-workbench {
   margin-top: 16px;
 }
-.empty-workbench-card {
-  padding: 28px 22px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 8px;
-  background: var(--el-fill-color-extra-light);
-  text-align: center;
-  h3 { margin: 0 0 8px; font-size: 16px; color: var(--text-primary); }
-  p { max-width: 600px; margin: 0 auto 14px; font-size: 13px; color: var(--text-secondary); line-height: 1.6; }
-}
-.empty-cta {
-  display: flex;
-  justify-content: center;
-  gap: 10px;
-}
-
-@media (max-width: 650px) {
-  .craft-page { padding: 10px 12px 20px; }
+.empty-workbench-desc {
+  max-width: 600px;
+  margin: 0 auto 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
 }
 </style>
 

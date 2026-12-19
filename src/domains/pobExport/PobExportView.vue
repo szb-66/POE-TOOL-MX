@@ -1,6 +1,6 @@
 <template>
-  <div class="pob-page primary-page primary-page--column">
-    <div class="primary-page__tabs pob-tab-bar">
+  <PrimaryPageShell class="pob-page" tabs-class="pob-tab-bar">
+    <template #tabs>
       <el-tabs v-model="activeTab" class="pob-tabs">
         <el-tab-pane name="export">
           <template #label>
@@ -19,7 +19,8 @@
           </template>
         </el-tab-pane>
       </el-tabs>
-
+    </template>
+    <template #tabs-extra>
       <div v-if="activeTab === 'advisor' && advisorStore.status.loaded" class="tab-bar-status">
         <span
           class="engine-pill"
@@ -33,9 +34,8 @@
           </span>
         </span>
       </div>
-    </div>
+    </template>
 
-    <div class="primary-page__scroll primary-page__content">
       <div v-show="activeTab === 'export'" class="pob-export-wrap">
         <PobLauncherPanel />
         <PobExportPanel
@@ -63,13 +63,13 @@
         :preferred-league="account.settings.league"
         @go-install-pob="activeTab = 'export'"
       />
-    </div>
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { ref, watch } from 'vue'
 import { DataAnalysis, Download } from '@element-plus/icons-vue'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { currentServer } from '../../utils/serverContext.js'
 import { usePoeAccountStore } from '@/stores/poeAccount'
 import PobAdvisorView from '../pobAdvisor/PobAdvisorView.vue'
@@ -137,8 +137,7 @@ function handleDiagnose(payload) {
   background: currentColor;
 }
 .pob-export-wrap {
-  max-width: 1180px;
-  margin: 0 auto;
+  width: 100%;
 }
 .export-panel + .export-panel { margin-top: 20px; }
 .note {

@@ -1,19 +1,15 @@
 <template>
-  <div class="story-page primary-page primary-page__content">
-    <div class="page-header">
-      <div>
-        <h2>剧情攻略</h2>
-        <p>剧情路线与技能方案可独立切换，并按章节顺序组合。</p>
-      </div>
+  <PrimaryPageShell class="story-page" scroll="locked" help-page-id="story">
+    <template #toolbar>
       <div class="overlay-toggle">
         <label>上一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyPrevious" @change="saveShortcut('storyPrevious', $event)" /></label>
         <label>下一步 <KeyCaptureInput :model-value="settings.globalShortcuts.storyNext" @change="saveShortcut('storyNext', $event)" /></label>
         <label>浮窗宽度 <el-input-number :model-value="settings.storyOverlayWidth" :min="320" :max="1200" :step="20" controls-position="right" @change="settings.updateStoryOverlayWidth" /></label>
         <label>透明度 <el-input-number :model-value="settings.storyOverlayOpacity" :min="0" :max="100" :step="5" controls-position="right" @change="settings.updateStoryOverlayOpacity" />%</label>
-        <span>游戏浮窗</span>
+        <span class="overlay-toggle__switch-label">游戏浮窗</span>
         <el-switch :model-value="story.overlayVisible" :disabled="!story.overlayVisible && (!story.hasOverlayModule || !canUseGameInput('story'))" active-text="显示" inactive-text="隐藏" @change="toggleOverlay" />
       </div>
-    </div>
+    </template>
 
     <el-alert v-if="skillLocalization.error.value" :title="skillLocalization.error.value" type="warning" :closable="false" />
     <el-row class="story-workspace app-grid" :gutter="16">
@@ -278,16 +274,13 @@
         <el-table-column class-name="history-action-column" label="操作" width="88" align="center"><template #default="{ row }"><el-button text type="danger" @click="confirmDeleteHistory(row)">删除</el-button></template></el-table-column>
       </el-table>
     </el-dialog>
-
-    <PageHelpDrawer :topics="helpTopics" />
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowReactive, watch } from 'vue'
 import { CopyDocument, Delete, Edit, Plus } from '@element-plus/icons-vue'
-import PageHelpDrawer from '@/domains/help/PageHelpDrawer.vue'
-import { moduleHelpTopicsById } from '@/domains/help/helpContent.js'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useStoryStore } from '@/stores/story'
 import { useStoryTimerStore } from '@/stores/storyTimer'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
@@ -337,7 +330,6 @@ onMounted(async () => {
 })
 const timer = useStoryTimerStore()
 const settings = useSettingsStore()
-const helpTopics = moduleHelpTopicsById('story')
 let saveTimer = null
 const dragPreview = ref(null)
 const historyVisible = ref(false)
@@ -720,11 +712,9 @@ async function confirmDeleteGroup(group) {
 </script>
 
 <style scoped lang="less">
-.story-page { display: flex; height: 100%; min-height: 0; flex-direction: column; overflow: hidden; padding: 20px; background: var(--bg-secondary); box-sizing: border-box; }
-.page-header, .panel-header, .overlay-toggle, .group-header, .skill-row, .step-title, .level-toggle, .preset-bar { display: flex; align-items: center; }
-.page-header { flex: 0 0 auto; justify-content: space-between; gap: 20px; margin-bottom: 18px; h2 { margin: 0 0 6px; } p { margin: 0; color: var(--text-secondary); } }
-.overlay-toggle { gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
-.overlay-toggle label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.panel-header, .overlay-toggle, .group-header, .skill-row, .step-title, .level-toggle, .preset-bar { display: flex; align-items: center; }
+.overlay-toggle { width: 100%; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.overlay-toggle label, .overlay-toggle__switch-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-regular); }
 .overlay-toggle :deep(.el-input-number) { width: 118px; }
 .story-workspace { min-height: 0; flex: 1; align-items: stretch; overflow: hidden; }
 .story-workspace > .el-col { display: flex; min-height: 0; }
@@ -826,22 +816,21 @@ async function confirmDeleteGroup(group) {
 .add-step-row { margin-top: 10px; }
 .add-step-row :deep(.el-button) { width: 100%; }
 @media (max-width: 1100px) {
-  .story-page { overflow-y: auto; }
+  .story-page :deep(.primary-page__body) { overflow-y: auto; }
   .story-workspace { min-height: auto; flex: 0 0 auto; overflow: visible; }
-  .story-workspace > .el-col > .el-card { height: auto; }
-  .story-workspace > .el-col > .story-guide-panel { height: 560px; }
-  .skills-panel { min-height: 360px; }
+  .story-workspace > .el-col > .el-card { height: auto; overflow: visible; }
+  .story-workspace > .story-left-column > .story-guide-panel { height: auto; flex: 0 0 auto; }
+  .story-guide-panel :deep(.el-card__body),
+  .skills-panel :deep(.el-card__body) { flex: 0 0 auto; overflow: visible; }
+  .story-guide-layout { flex: 0 0 auto; grid-template-rows: auto; }
+  .chapter-directory,
+  .chapter-details-scroll { overflow: visible; }
+  .skills-panel { min-height: 0; }
   .timer-content { grid-template-columns: minmax(150px, .7fr) auto minmax(245px, 1fr); }
 }
 @media (max-width: 720px) {
-  .story-page { padding: 14px; }
-  .page-header { align-items: flex-start; flex-direction: column; }
   .overlay-toggle { justify-content: flex-start; }
-  .story-workspace > .el-col > .story-guide-panel { height: auto; }
-  .story-guide-panel :deep(.el-card__body) { flex: 0 0 auto; overflow: visible; }
-  .story-guide-layout { height: auto; grid-template-columns: 1fr; }
-  .chapter-directory { max-height: 240px; }
-  .chapter-details-scroll { max-height: 520px; }
+  .story-guide-layout { grid-template-columns: 1fr; }
   .timer-content { grid-template-columns: 1fr; }
   .timer-actions { justify-content: center; }
 }

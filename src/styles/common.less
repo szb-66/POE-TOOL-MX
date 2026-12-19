@@ -82,6 +82,14 @@ body {
   min-width: 0;
 }
 
+.primary-page__tabs-extra {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .primary-page__tabs .el-tabs__header {
   margin: 0;
 }
@@ -97,8 +105,32 @@ body {
   overflow-y: auto;
 }
 
+.primary-page__body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
 .primary-page__content {
+  box-sizing: border-box;
+  width: 100%;
   padding: 20px;
+}
+
+.primary-page__toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.primary-page--locked > .primary-page__body {
+  height: 100%;
 }
 
 /* Element Plus 24 列栅格的统一纵向 gutter。横向 gutter 由 :gutter="16" 提供。 */

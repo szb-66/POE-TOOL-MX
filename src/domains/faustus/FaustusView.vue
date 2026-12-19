@@ -1,16 +1,9 @@
 <template>
-  <div class="faustus-page primary-page primary-page--column">
-    <div class="primary-page__scroll">
-      <div class="primary-page__content">
-        <div class="page-heading">
-          <div>
-            <h1>浮士德市集分段改价</h1>
-            <p>只处理游戏内当前已打开的市集页；逐件读取完整旧价后按规则自动取出或立即改价。</p>
-          </div>
-          <el-tag :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
-        </div>
-
-        <el-alert type="warning" :closable="false" show-icon title="开始前请确认游戏已打开目标浮士德市集页。本功能不会寻找 NPC、切换页签或自动重试提交。" />
+  <PrimaryPageShell class="faustus-page">
+    <template #toolbar>
+      <el-alert class="faustus-top-alert" type="warning" :closable="false" show-icon title="开始前请确认游戏已打开目标浮士德市集页。本功能不会寻找 NPC、切换页签或自动重试提交。" />
+      <el-tag :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
+    </template>
 
         <el-row class="app-grid content-grid" :gutter="16">
           <el-col :xs="24" :lg="9">
@@ -365,15 +358,14 @@
             </el-card>
           </el-col>
         </el-row>
-      </div>
-    </div>
-  </div>
+  </PrimaryPageShell>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
 import { useFaustusStore } from './faustusStore.js'
 import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
@@ -483,10 +475,9 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="less">
-.page-heading, .card-header, .config-card-title, .config-step__heading, .run-controls { display: flex; align-items: center; }
-.page-heading { justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-h1 { margin: 0 0 6px; font-size: 25px; }
-.page-heading p, .muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.card-header, .config-card-title, .config-step__heading, .run-controls { display: flex; align-items: center; }
+.faustus-top-alert { flex: 1; min-width: 260px; }
+.muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .content-grid { margin-top: 16px; }
 .card-header, .config-card-title, .config-step__heading { justify-content: space-between; gap: 12px; }
 .card-header__sub { margin-left: 10px; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
