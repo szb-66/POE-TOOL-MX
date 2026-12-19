@@ -116,6 +116,7 @@ export class MapMechanicRollerManager {
     this.lastError = ''
     this.lastObservation = null
     this.lastDecision = null
+    this.observationSeq = 0
     this.pendingProbes = new Map()
     this.stopWaiters = []
     this.lockHeld = false
@@ -143,7 +144,8 @@ export class MapMechanicRollerManager {
       lastStopReason: this.lastStopReason,
       lastError: this.lastError,
       lastObservation: this.lastObservation,
-      lastDecision: this.lastDecision
+      lastDecision: this.lastDecision,
+      observationSeq: this.observationSeq
     }
   }
 
@@ -599,14 +601,17 @@ export class MapMechanicRollerManager {
     if (kind === 'probe_result') {
       const reqId = String(event.requestId || '')
       const waiter = this.pendingProbes.get(reqId)
-      if (event.observation) this.lastObservation = event.observation
+      if (event.observation) {
+        this.lastObservation = event.observation
+        this.observationSeq += 1
+      }
       if (event.decision) this.lastDecision = event.decision
       if (waiter) {
         this.pendingProbes.delete(reqId)
         clearTimeout(waiter.timer)
-        waiter.resolve(event)
+        waiter.resolve({ ...event, observationSeq: this.observationSeq })
       }
-      this._emitStatus({ event: 'probe_result' })
+      this._emitStatus({ event: 'probe_result', requestId: reqId })
       return
     }
     if (kind === 'started') {
@@ -637,7 +642,10 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
       if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
-      if (event.observation) this.lastObservation = event.observation
+      if (event.observation) {
+        this.lastObservation = event.observation
+        this.observationSeq += 1
+      }
       if (event.decision) this.lastDecision = event.decision
       this._emitStatus({ event: 'progress', message: event.message || '' })
       return
@@ -679,7 +687,10 @@ export class MapMechanicRollerManager {
       if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
       this.lastStopCode = String(event.stopCode || '')
       this.lastStopReason = String(event.reason || '')
-      if (event.observation) this.lastObservation = event.observation
+      if (event.observation) {
+        this.lastObservation = event.observation
+        this.observationSeq += 1
+      }
       if (event.decision) this.lastDecision = event.decision
       const stopAnchor = this.activeRollAnchor
       const stopCardRegion = this.activeRollCardRegion

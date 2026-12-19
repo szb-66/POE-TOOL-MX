@@ -534,6 +534,51 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
   assert.equal(store.deletePreset(created.id), true)
 })
 
+test('Pinia Store 识别回显最多保留最近 10 次、倒序排列且按 observationSeq 与 requestId 去重', t => {
+  const storageMap = new Map()
+  const prev = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key)
+  }
+  t.after(() => {
+    if (prev === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prev
+  })
+
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+  assert.deepEqual(store.recognitionHistory, [])
+
+  // 1. 单次识别 probe 同时触发 applyProbeResult 与 probe_result 状态广播时仅入队 1 次
+  const probeObs = { found: true, rarity: 'rare', affixLines: ['第 1 次探测词缀'] }
+  const probeDec = { action: 'click', currency: 'chaos', reason: '未达标，点混沌石' }
+  store.applyProbeResult({ success: true, requestId: 'req-1', observationSeq: 1, observation: probeObs, decision: probeDec })
+  store.applyStatus({ event: 'probe_result', requestId: 'req-1', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
+  // 非识别事件（clicked / ready）携带旧 observationSeq 不应重复入队
+  store.applyStatus({ event: 'clicked', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
+  assert.equal(store.recognitionHistory.length, 1)
+  assert.equal(store.recognitionHistory[0].source, 'probe')
+  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 1 次探测词缀')
+
+  // 2. 连续推送 11 次自动洗词识别（总计 12 次），仅保留最新 10 次且最新排在索引 0
+  for (let i = 2; i <= 12; i += 1) {
+    store.applyStatus({
+      event: 'progress',
+      observationSeq: i,
+      lastObservation: { found: true, rarity: 'rare', affixLines: [`第 ${i} 次词缀`] },
+      lastDecision: { action: i === 12 ? 'stop' : 'click', stopCode: i === 12 ? 'matched' : '', reason: `第 ${i} 次判定` }
+    })
+  }
+  assert.equal(store.recognitionHistory.length, 10)
+  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 12 次词缀')
+  assert.equal(store.recognitionHistory[0].decision.stopCode, 'matched')
+  assert.equal(store.recognitionHistory[9].observation.affixLines[0], '第 3 次词缀')
+  assert.equal(store.lastObservation.affixLines[0], '第 12 次词缀')
+  assert.equal(store.lastDecision.reason, '第 12 次判定')
+})
+
 test('Python 视觉模板、防遮挡停泊点、移鼠自动停止、PoE2 拦截、最大次数与无变化兜底全部通过', () => {
   const pythonCheck = `
 import sys, threading
@@ -3823,7 +3868,28 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
   const featureRuntimeSrc = fs.readFileSync(path.join(ROOT, 'src/features/installFeatureRuntime.js'), 'utf8')
 
   assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart[\s\S]*delete registeredShortcuts\.mechanicRollProbe/)
-  assert.match(tabSrc, /启用功能（模型常驻）/)
+  assert.match(scriptServiceSrc, /mechanicRollStart:\s*toggleMapMechanicRoller/)
+  assert.match(scriptServiceSrc, /mechanicRollProbe:\s*probeMapMechanicCard/)
+  assert.match(tabSrc, /<span class="switch-field__label">启用功能<\/span>[\s\S]*?<el-switch/)
+  assert.doesNotMatch(tabSrc, /启用功能（模型常驻）|enabled-toggle|单次识别测试|handleStart|handleProbe|预设方案与洗词策略/)
+  assert.doesNotMatch(tabSrc, /<el-button[^>]*>[\s\S]*?开始洗词[\s\S]*?<\/el-button>/)
+  assert.match(tabSrc, /data-module="mechanic-preset-bar"[\s\S]*?<strong>预设方案<\/strong>[\s\S]*?<PresetBar/)
+  assert.match(tabSrc, /<strong>洗词策略<\/strong>/)
+  assert.match(tabSrc, /补瓦尔宝珠腐化<\/span>[\s\S]*?QuestionFilled[\s\S]*?<el-switch[\s\S]*?activePreset\.applyVaalOnMatch/)
+  assert.match(tabSrc, /洗出后自动开启<\/span>[\s\S]*?QuestionFilled[\s\S]*?<el-switch[\s\S]*?activePreset\.autoTriggerOnMatch/)
+  assert.match(tabSrc, /移动鼠标自动停止<\/span>[\s\S]*?QuestionFilled[\s\S]*?<el-switch[\s\S]*?store\.config\.stopOnMouseMove/)
+  assert.match(tabSrc, /停止提示音<\/span>[\s\S]*?<el-switch[\s\S]*?store\.config\.playSoundOnStop/)
+  assert.match(tabSrc, /<strong>目标词条组合<\/strong>[\s\S]*?content="满足任一启用组合即达标"[\s\S]*?QuestionFilled[\s\S]*?class="group-count-text"[\s\S]*?\{\{\s*enabledGroupCount\s*\}\}\/\{\{\s*activePreset\.targetGroups\.length\s*\}\}/)
+  assert.doesNotMatch(tabSrc, /<el-tag[^>]*>\s*满足任一启用组合即达标\s*<\/el-tag>/)
+  assert.doesNotMatch(tabSrc, /<el-tag[^>]*>\s*已启用\s*\{\{\s*enabledGroupCount/)
+  assert.doesNotMatch(tabSrc, /条有效/)
+  assert.doesNotMatch(tabSrc, /已启用\s*\{\{\s*enabledBlacklistCount|enabledBlacklistCount/)
+  assert.match(tabSrc, /class="group-add-row"[\s\S]*?@click="handleAddGroup"[\s\S]*?新建组合/)
+  assert.doesNotMatch(tabSrc, /<strong>目标词条组合<\/strong>[\s\S]*?handleAddGroup[\s\S]*?<div class="group-list">/)
+  assert.match(tabSrc, /data-module="mechanic-recognition-echo"[\s\S]*?<strong>最近识别回显<\/strong>/)
+  assert.match(tabSrc, /v-if="idx === 0" class="echo-latest-panel"/)
+  assert.match(tabSrc, /class="echo-history-summary"[\s\S]*?@click="toggleHistoryRecord\(record\.id\)"/)
+  assert.match(tabSrc, /watch\(\s*\(\) => latestRecord\.value\?\.id,\s*\(\) => \{\s*expandedHistoryIds\.value = new Set\(\)/)
   assert.match(tabSrc, /if \(store\.enabled && props\.inputEnabled/)
   assert.doesNotMatch(tabSrc, /onMounted\(\(\) => \{\s*void prewarmMapMechanicRoller\(\{ primeOverlay: true, prewarmWorker: true \}\)/)
   assert.match(combatViewSrc, /onActivated\(\(\) => \{[\s\S]*syncActiveTabFromRoute\(\)/)

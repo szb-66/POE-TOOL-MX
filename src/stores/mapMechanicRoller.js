@@ -14,6 +14,26 @@ import { serverStorage } from '../../shared/serverStorage.js'
 import { effectiveGameLanguage } from '../utils/gameLanguageState.js'
 import { mergeMissingBuiltinPresets } from '../utils/builtinCommunityPresets.js'
 
+export const MAX_RECOGNITION_HISTORY = 10
+
+function cloneSnapshot(value) {
+  if (value === null || value === undefined) return null
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return value
+  }
+}
+
+function buildObservationSignature(observation) {
+  if (!observation || typeof observation !== 'object') return ''
+  try {
+    return JSON.stringify(observation)
+  } catch {
+    return ''
+  }
+}
+
 function loadStoredConfig(language = effectiveGameLanguage.value) {
   try {
     const raw = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
@@ -52,8 +72,10 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const lastError = ref('')
   const lastObservation = ref(null)
   const lastDecision = ref(null)
+  const recognitionHistory = ref([])
   const lastEventMessage = ref('')
   const probing = ref(false)
+  let recognitionSeqCounter = 0
 
   const enabled = computed(() => Boolean(config.value.enabled))
   const running = computed(() => status.value === 'running' || status.value === 'starting')
@@ -295,6 +317,48 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     persist()
   }
 
+  function recordRecognition({
+    observation,
+    decision = null,
+    source = 'roll',
+    timestamp = Date.now(),
+    observationSeq = 0,
+    requestId = ''
+  } = {}) {
+    if (!observation || typeof observation !== 'object') return false
+    const normalizedSeq = Number.isInteger(Number(observationSeq)) && Number(observationSeq) > 0
+      ? Number(observationSeq)
+      : 0
+    const normalizedReqId = String(requestId || '').trim()
+    if (normalizedSeq > 0) {
+      const existing = recognitionHistory.value.find(item => item.observationSeq === normalizedSeq)
+      if (existing) {
+        if (decision) existing.decision = cloneSnapshot(decision)
+        return false
+      }
+    }
+    if (normalizedReqId) {
+      const existing = recognitionHistory.value.find(item => item.requestId === normalizedReqId)
+      if (existing) {
+        if (decision) existing.decision = cloneSnapshot(decision)
+        return false
+      }
+    }
+    recognitionSeqCounter += 1
+    const entry = {
+      id: `rec-${recognitionSeqCounter}-${timestamp}`,
+      seq: recognitionSeqCounter,
+      timestamp: Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now(),
+      source: source === 'probe' ? 'probe' : 'roll',
+      observationSeq: normalizedSeq,
+      requestId: normalizedReqId,
+      observation: cloneSnapshot(observation),
+      decision: cloneSnapshot(decision)
+    }
+    recognitionHistory.value = [entry, ...recognitionHistory.value].slice(0, MAX_RECOGNITION_HISTORY)
+    return true
+  }
+
   function applyStatus(payload = {}) {
     if (!payload || typeof payload !== 'object') return false
     const incomingSeq = Number(payload.statusSeq)
@@ -333,6 +397,56 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     if (payload.lastDecision !== undefined) lastDecision.value = payload.lastDecision
     if (payload.observation !== undefined) lastObservation.value = payload.observation
     if (payload.decision !== undefined) lastDecision.value = payload.decision
+
+    const incomingObs = payload.observation ?? payload.lastObservation ?? null
+    const incomingDec = payload.decision ?? payload.lastDecision ?? null
+    const incomingObsSeq = Number(payload.observationSeq)
+    const hasObsSeq = Number.isInteger(incomingObsSeq) && incomingObsSeq > 0
+    const eventName = String(payload.event || '')
+    if (incomingObs && typeof incomingObs === 'object') {
+      if (hasObsSeq) {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: eventName === 'probe_result' ? 'probe' : 'roll',
+          observationSeq: incomingObsSeq,
+          requestId: payload.requestId
+        })
+      } else if (eventName === 'progress' || eventName === 'probe_result') {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: eventName === 'probe_result' ? 'probe' : 'roll',
+          requestId: payload.requestId
+        })
+      } else if (eventName === 'stopped') {
+        const latest = recognitionHistory.value[0]
+        const latestSig = buildObservationSignature(latest?.observation)
+        const nextSig = buildObservationSignature(incomingObs)
+        if (!latest || (nextSig && nextSig !== latestSig)) {
+          recordRecognition({
+            observation: incomingObs,
+            decision: incomingDec,
+            source: 'roll'
+          })
+        } else if (incomingDec) {
+          latest.decision = cloneSnapshot(incomingDec)
+        }
+      } else if (payload.observation && !['clicked', 'triggered', 'ready', 'warming', 'started', 'starting', 'shutdown', 'worker_exited'].includes(eventName)) {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: 'roll'
+        })
+      } else if (!eventName && recognitionHistory.value.length === 0) {
+        recordRecognition({
+          observation: incomingObs,
+          decision: incomingDec,
+          source: 'roll'
+        })
+      }
+    }
+
     if (typeof payload.message === 'string') lastEventMessage.value = payload.message
     if (payload.event === 'error' && payload.error) {
       lastError.value = String(payload.error)
@@ -348,6 +462,15 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   function applyProbeResult(result = {}) {
     if (result?.observation) lastObservation.value = result.observation
     if (result?.decision) lastDecision.value = result.decision
+    if (result?.observation) {
+      recordRecognition({
+        observation: result.observation,
+        decision: result.decision || null,
+        source: 'probe',
+        observationSeq: result.observationSeq,
+        requestId: result.requestId
+      })
+    }
     if (result?.success === false && result?.error) {
       lastError.value = String(result.error)
     } else if (result?.success) {
@@ -372,6 +495,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     lastError,
     lastObservation,
     lastDecision,
+    recognitionHistory,
     lastEventMessage,
     probing,
     activePreset,

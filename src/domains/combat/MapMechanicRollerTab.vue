@@ -18,8 +18,8 @@
             </el-tag>
           </div>
           <div class="module-action">
-            <label class="enabled-toggle" title="开启后启用全局快捷键并在后台常驻加载 RapidOCR 模型；关闭后注销热键并释放模型进程">
-              <span class="enabled-toggle__label">启用功能（模型常驻）</span>
+            <label class="switch-field" title="开启后启用全局快捷键；关闭后注销热键并释放后台进程">
+              <span class="switch-field__label">启用功能</span>
               <el-switch
                 :model-value="store.enabled"
                 :loading="togglingEnabled"
@@ -27,21 +27,6 @@
                 @change="handleToggleEnabled"
               />
             </label>
-            <el-button
-              :loading="store.probing"
-              :disabled="!inputEnabled || !store.enabled || store.running"
-              @click="handleProbe"
-            >
-              单次识别测试
-            </el-button>
-            <el-button
-              v-if="!store.running"
-              type="primary"
-              :disabled="!inputEnabled || !store.enabled"
-              @click="handleStart"
-            >
-              开始洗词
-            </el-button>
           </div>
         </div>
       </template>
@@ -122,37 +107,46 @@
       </el-form>
     </el-card>
 
-    <!-- 2. 预设方案与策略 -->
+    <!-- 2. 页面级预设方案栏（统管洗词策略、目标词条组合与黑名单） -->
+    <el-card shadow="never" class="section-card roller-card preset-bar-card" data-module="mechanic-preset-bar">
+      <div class="module-header preset-bar-header">
+        <div class="module-title">
+          <strong>预设方案</strong>
+          <el-tag size="small" effect="plain">按服务器独立保存</el-tag>
+        </div>
+        <PresetBar
+          class="preset-toolbar"
+          size="small"
+          select-width="220px"
+          :model-value="store.config.activePresetId"
+          :presets="store.config.presets"
+          :disabled="store.running"
+          show-duplicate
+          :can-duplicate="Boolean(activePreset)"
+          :can-rename="Boolean(activePreset)"
+          :can-delete="store.config.presets.length > 1"
+          @update:model-value="store.selectPreset($event)"
+          @create="handleCreatePreset"
+          @duplicate="handleDuplicatePreset"
+          @rename="handleRenamePreset"
+          @delete="handleDeletePreset"
+        >
+          <template #extra>
+            <el-button size="small" plain :disabled="store.running" @click="handleImportBuiltinPresets">
+              导入推荐预设
+            </el-button>
+          </template>
+        </PresetBar>
+      </div>
+    </el-card>
+
+    <!-- 3. 洗词策略 -->
     <el-card shadow="never" class="section-card roller-card">
       <template #header>
         <div class="module-header">
           <div class="module-title">
-            <strong>预设方案与洗词策略</strong>
-            <el-tag size="small" effect="plain">按服务器独立保存</el-tag>
+            <strong>洗词策略</strong>
           </div>
-          <PresetBar
-            class="preset-toolbar"
-            size="small"
-            select-width="200px"
-            :model-value="store.config.activePresetId"
-            :presets="store.config.presets"
-            :disabled="store.running"
-            show-duplicate
-            :can-duplicate="Boolean(activePreset)"
-            :can-rename="Boolean(activePreset)"
-            :can-delete="store.config.presets.length > 1"
-            @update:model-value="store.selectPreset($event)"
-            @create="handleCreatePreset"
-            @duplicate="handleDuplicatePreset"
-            @rename="handleRenamePreset"
-            @delete="handleDeletePreset"
-          >
-            <template #extra>
-              <el-button size="small" plain :disabled="store.running" @click="handleImportBuiltinPresets">
-                导入推荐预设
-              </el-button>
-            </template>
-          </PresetBar>
         </div>
       </template>
 
@@ -182,38 +176,38 @@
 
           <el-form-item label="达标后操作">
             <div class="post-match-grid">
-              <div v-if="activePreset.strategy === 'alteration'" class="safety-item">
+              <div v-if="activePreset.strategy === 'alteration'" class="safety-item switch-field">
+                <span class="switch-field__label">补富豪石升黄</span>
+                <el-tooltip content="可选（默认关闭）：蓝色卡片达标后自动点一次富豪石升级为稀有并立即停止；托盘无富豪石时按已达标停止并提示。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看补富豪石升黄说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
                 <el-switch
                   v-model="activePreset.applyRegalOnMatch"
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="safety-label">补富豪石升黄</span>
-                <el-tooltip content="可选（默认关闭）：蓝色卡片达标后自动点一次富豪石升级为稀有并立即停止；托盘无富豪石时按已达标停止并提示。" placement="top">
-                  <el-icon class="module-help"><QuestionFilled /></el-icon>
-                </el-tooltip>
               </div>
-              <div class="safety-item">
+              <div class="safety-item switch-field">
+                <span class="switch-field__label">补瓦尔宝珠腐化</span>
+                <el-tooltip content="可选（默认关闭）：词条达标且未腐化时自动点一次瓦尔宝珠收尾并立即停止；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看补瓦尔宝珠腐化说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
                 <el-switch
                   v-model="activePreset.applyVaalOnMatch"
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="safety-label">补瓦尔宝珠腐化</span>
-                <el-tooltip content="可选（默认关闭）：词条达标且未腐化时自动点一次瓦尔宝珠收尾并立即停止；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
-                  <el-icon class="module-help"><QuestionFilled /></el-icon>
-                </el-tooltip>
               </div>
-              <div class="safety-item">
+              <div class="safety-item switch-field">
+                <span class="switch-field__label">洗出后自动开启</span>
+                <el-tooltip content="开启后，洗出目标词缀（若同时开启补富豪/补瓦尔则先完成收尾且词缀仍达标）后自动左键点击卡片正文（Body）区域直接开启保险箱或激活玩法。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看洗出后自动开启说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
                 <el-switch
                   v-model="activePreset.autoTriggerOnMatch"
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="safety-label">洗出后自动开启</span>
-                <el-tooltip content="开启后，洗出目标词缀（若同时开启补富豪/补瓦尔则先完成收尾且词缀仍达标）后自动左键点击卡片正文（Body）区域直接开启保险箱或激活玩法。" placement="top">
-                  <el-icon class="module-help"><QuestionFilled /></el-icon>
-                </el-tooltip>
               </div>
               <span class="hint">默认关闭；收尾通货仅单次点击，开启自动开启会在最终确认达标后左键点击正文直接触发</span>
             </div>
@@ -234,16 +228,16 @@
                 />
                 <span class="unit">次</span>
               </div>
-              <div class="safety-item">
+              <div class="safety-item switch-field">
+                <span class="switch-field__label">移动鼠标自动停止</span>
+                <el-tooltip content="自动区分程序主动点击/停泊与用户手动晃动鼠标（超过灵敏度阈值即安全停止）。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看移动鼠标自动停止说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
                 <el-switch
                   v-model="store.config.stopOnMouseMove"
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="safety-label">移动鼠标自动停止</span>
-                <el-tooltip content="自动区分程序主动点击/停泊与用户手动晃动鼠标（超过灵敏度阈值即安全停止）。" placement="top">
-                  <el-icon class="module-help"><QuestionFilled /></el-icon>
-                </el-tooltip>
               </div>
               <div v-if="store.config.stopOnMouseMove" class="safety-item">
                 <span class="safety-label">移鼠阈值</span>
@@ -271,13 +265,13 @@
                 />
                 <span class="unit">毫秒</span>
               </div>
-              <div class="safety-item">
+              <div class="safety-item switch-field">
+                <span class="switch-field__label">停止提示音</span>
                 <el-switch
                   v-model="store.config.playSoundOnStop"
                   :disabled="store.running"
                   @change="store.persist()"
                 />
-                <span class="safety-label">停止提示音</span>
               </div>
             </div>
           </el-form-item>
@@ -285,7 +279,7 @@
       </div>
     </el-card>
 
-    <!-- 3. 词条匹配规则：多套目标词条组合（组合间 OR）+ 全局黑名单 -->
+    <!-- 4. 词条匹配规则：多套目标词条组合（组合间 OR）+ 全局黑名单 -->
     <el-row v-if="activePreset" :gutter="16" class="rules-grid">
       <el-col :xs="24" :lg="15">
         <el-card shadow="never" class="section-card roller-card rules-card">
@@ -293,10 +287,12 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>目标词条组合</strong>
-                <el-tag size="small" type="success" effect="plain">
-                  已启用 {{ enabledGroupCount }} / {{ activePreset.targetGroups.length }} 组
-                </el-tag>
-                <el-tag size="small" effect="plain" type="info">满足任一启用组合即达标</el-tag>
+                <el-tooltip content="满足任一启用组合即达标" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看目标词条组合说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
+                <span class="group-count-text" :aria-label="`已启用 ${enabledGroupCount} / ${activePreset.targetGroups.length} 组`">
+                  {{ enabledGroupCount }}/{{ activePreset.targetGroups.length }}
+                </span>
                 <el-tooltip
                   content="自动跟随当前游戏客户端语言（含国际服汉化开关状态实时联动）；支持简中、繁中、英文任意互搜与跨语言等效匹配。"
                   placement="top"
@@ -305,18 +301,6 @@
                     联想语言：{{ effectiveGameLanguageLabel }}
                   </el-tag>
                 </el-tooltip>
-              </div>
-              <div class="module-action">
-                <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  :icon="Plus"
-                  :disabled="store.running"
-                  @click="handleAddGroup"
-                >
-                  新建组合
-                </el-button>
               </div>
             </div>
           </template>
@@ -344,9 +328,6 @@
                     :disabled="store.running"
                     @change="store.persist()"
                   />
-                  <el-tag size="small" effect="plain" :type="enabledGroupRuleCount(group) > 0 ? 'success' : 'info'">
-                    {{ enabledGroupRuleCount(group) }} 条有效
-                  </el-tag>
                 </div>
 
                 <div class="target-group-right">
@@ -503,6 +484,19 @@
                 {{ store.validation.errors[0] }}
               </span>
             </div>
+
+            <div class="group-add-row">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :icon="Plus"
+                :disabled="store.running"
+                @click="handleAddGroup"
+              >
+                新建组合
+              </el-button>
+            </div>
           </div>
         </el-card>
       </el-col>
@@ -513,9 +507,6 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>黑名单（禁止词）</strong>
-                <el-tag size="small" type="danger" effect="plain">
-                  已启用 {{ enabledBlacklistCount }} 条
-                </el-tag>
               </div>
             </div>
           </template>
@@ -587,175 +578,310 @@
       </el-col>
     </el-row>
 
-    <!-- 4. 最近一次识别回显 -->
-    <el-card shadow="never" class="section-card roller-card">
+    <!-- 5. 最近识别回显（最多保留 10 次：默认展开最新一次，其余收起） -->
+    <el-card shadow="never" class="section-card roller-card" data-module="mechanic-recognition-echo">
       <template #header>
         <div class="module-header">
           <div class="module-title">
-            <strong>最近一次识别回显</strong>
-            <el-tag v-if="obs?.found" size="small" :type="rarityTagType">
-              {{ rarityLabel }}
-            </el-tag>
-            <el-tag v-if="obs?.unidentified" size="small" type="warning">未鉴定</el-tag>
-            <el-tag v-if="obs?.corrupted" size="small" type="danger">已腐化</el-tag>
-            <el-tag v-if="detectedLanguageLabel" size="small" effect="plain" type="info">
-              正文：{{ detectedLanguageLabel }}
-            </el-tag>
-            <span v-if="obs?.metrics?.totalMs" class="metrics-text">
-              耗时 {{ obs.metrics.totalMs }} ms（定位 {{ obs.metrics.locateMs }} / 通货 {{ obs.metrics.iconsMs }} / OCR {{ obs.metrics.ocrMs }}）
+            <strong>最近识别回显</strong>
+            <span v-if="recognitionRecords.length" class="group-count-text">
+              最近 {{ recognitionRecords.length }} 次
             </span>
           </div>
         </div>
       </template>
 
-      <div v-if="!obs" class="empty-echo">
-        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「单次识别热键」或点击上方「单次识别测试」查看 OCR 实出词条与检出的通货图标。
+      <div v-if="!recognitionRecords.length" class="empty-echo">
+        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「单次识别热键」或「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
       </div>
-      <div v-else-if="!obs.found" class="empty-echo">
-        最近一次未在游戏画面中检测到地图玩法卡片（请确认鼠标位于卡片附近、卡片未被遮挡且游戏处于前台）。
-      </div>
-      <div v-else class="echo-grid">
-        <div class="echo-block">
-          <div class="echo-label">标题与守卫信息（不计入词缀数）</div>
-          <div class="echo-tags">
-            <el-tag v-for="(line, i) in obs.titleLines" :key="`t-${i}`" effect="dark" :type="rarityTagType">
-              {{ line }}
-            </el-tag>
-            <el-tag v-for="(line, i) in obs.guardLines" :key="`g-${i}`" effect="plain" type="info">
-              {{ line }}
-            </el-tag>
-            <el-tag v-for="(line, i) in obs.statusLines" :key="`s-${i}`" effect="plain" type="danger">
-              {{ line }}
-            </el-tag>
+      <div v-else class="echo-records">
+        <template v-for="(record, idx) in recognitionRecords" :key="record.id">
+          <div v-if="idx === 1" class="echo-history-divider">
+            <span>更早记录（{{ recognitionRecords.length - 1 }} 次，点击展开详情）</span>
           </div>
-        </div>
 
-        <div class="echo-block">
-          <div class="echo-label">卡片下方可用通货</div>
-          <div v-if="obs.currencies?.length" class="echo-tags">
-            <el-tag v-for="cur in obs.currencies" :key="`${cur.key}-${cur.center?.x}`" type="warning" effect="plain">
-              {{ cur.name || MECHANIC_CURRENCY_LABELS[cur.key] || cur.key }}
-              （{{ Math.round((cur.confidence || 0) * 100) }}% · {{ cur.center?.x }}, {{ cur.center?.y }}）
-            </el-tag>
-          </div>
-          <div v-else class="echo-muted">未检测到可用通货图标（背包可能无对应通货）</div>
-        </div>
+          <!-- 最新一次：始终完整展开 -->
+          <div v-if="idx === 0" class="echo-latest-panel">
+            <div class="echo-record-meta">
+              <span class="echo-latest-badge">最新</span>
+              <span class="echo-record-time">#{{ record.seq }} · {{ formatRecordTime(record.timestamp) }}</span>
+              <el-tag v-if="record.observation?.found" size="small" :type="resolveRarityTagType(record.observation)">
+                {{ resolveRarityLabel(record.observation) }}
+              </el-tag>
+              <el-tag v-if="record.observation?.unidentified" size="small" type="warning">未鉴定</el-tag>
+              <el-tag v-if="record.observation?.corrupted" size="small" type="danger">已腐化</el-tag>
+              <el-tag v-if="resolveDetectedLanguageLabel(record.observation)" size="small" effect="plain" type="info">
+                正文：{{ resolveDetectedLanguageLabel(record.observation) }}
+              </el-tag>
+              <span v-if="record.observation?.metrics?.totalMs" class="metrics-text">
+                耗时 {{ record.observation.metrics.totalMs }} ms（定位 {{ record.observation.metrics.locateMs }} / 通货 {{ record.observation.metrics.iconsMs }} / OCR {{ record.observation.metrics.ocrMs }}）
+              </span>
+            </div>
 
-        <div class="echo-block echo-block--full">
-          <div class="echo-label-row">
-            <div class="echo-label echo-label--inline">
-              识别到的词缀正文（共 {{ obs.affixLines?.length || 0 }} 条，点击文本可复制，或一键写入规则）
+            <div v-if="!record.observation?.found" class="empty-echo">
+              最近一次未在游戏画面中检测到地图玩法卡片（请确认鼠标位于卡片附近、卡片未被遮挡且游戏处于前台）。
             </div>
-            <div v-if="activePreset && obs.affixLines?.length" class="echo-quick-fill-bar">
-              <template v-if="activePreset.targetGroups.length > 1">
-                <span class="echo-target-label">写入组合</span>
-                <el-select
-                  v-model="selectedQuickFillGroupId"
-                  size="small"
-                  class="echo-group-select"
-                  :disabled="store.running"
-                >
-                  <el-option
-                    v-for="group in activePreset.targetGroups"
-                    :key="group.id"
-                    :label="group.enabled ? group.name : `${group.name}（已禁用）`"
-                    :value="group.id"
-                  />
-                </el-select>
-              </template>
-              <span v-if="store.running" class="echo-running-lock">运行中已锁定写入</span>
-            </div>
-          </div>
-          <div v-if="obs.affixLines?.length" class="affix-echo-list">
-            <div
-              v-for="(line, i) in obs.affixLines"
-              :key="`a-${i}`"
-              class="affix-echo-row"
-              :class="{ 'affix-echo-row--locked': store.running }"
-            >
-              <button
-                type="button"
-                class="affix-echo-line"
-                title="点击复制该行词缀文本"
-                @click="copyAffixLine(line)"
-              >
-                <span class="affix-echo-text">{{ line }}</span>
-                <span class="copy-hint">复制</span>
-              </button>
-              <div class="affix-echo-actions">
-                <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  :disabled="store.running || !activePreset"
-                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键填入目标词条组合'"
-                  @click="handleQuickFillTarget(line)"
-                >
-                  + 目标
-                </el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  plain
-                  :disabled="store.running || !activePreset"
-                  :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键加入黑名单'"
-                  @click="handleQuickFillBlacklist(line)"
-                >
-                  + 黑名单
-                </el-button>
+            <div v-else class="echo-grid">
+              <div class="echo-block">
+                <div class="echo-label">标题与守卫信息（不计入词缀数）</div>
+                <div class="echo-tags">
+                  <el-tag v-for="(line, i) in record.observation.titleLines" :key="`t-${i}`" effect="dark" :type="resolveRarityTagType(record.observation)">
+                    {{ line }}
+                  </el-tag>
+                  <el-tag v-for="(line, i) in record.observation.guardLines" :key="`g-${i}`" effect="plain" type="info">
+                    {{ line }}
+                  </el-tag>
+                  <el-tag v-for="(line, i) in record.observation.statusLines" :key="`s-${i}`" effect="plain" type="danger">
+                    {{ line }}
+                  </el-tag>
+                </div>
+              </div>
+
+              <div class="echo-block">
+                <div class="echo-label">卡片下方可用通货</div>
+                <div v-if="record.observation.currencies?.length" class="echo-tags">
+                  <el-tag v-for="cur in record.observation.currencies" :key="`${cur.key}-${cur.center?.x}`" type="warning" effect="plain">
+                    {{ cur.name || MECHANIC_CURRENCY_LABELS[cur.key] || cur.key }}
+                    （{{ Math.round((cur.confidence || 0) * 100) }}% · {{ cur.center?.x }}, {{ cur.center?.y }}）
+                  </el-tag>
+                </div>
+                <div v-else class="echo-muted">未检测到可用通货图标（背包可能无对应通货）</div>
+              </div>
+
+              <div class="echo-block echo-block--full">
+                <div class="echo-label-row">
+                  <div class="echo-label echo-label--inline">
+                    识别到的词缀正文（共 {{ record.observation.affixLines?.length || 0 }} 条，点击文本可复制，或一键写入规则）
+                  </div>
+                  <div v-if="activePreset && record.observation.affixLines?.length" class="echo-quick-fill-bar">
+                    <template v-if="activePreset.targetGroups.length > 1">
+                      <span class="echo-target-label">写入组合</span>
+                      <el-select
+                        v-model="selectedQuickFillGroupId"
+                        size="small"
+                        class="echo-group-select"
+                        :disabled="store.running"
+                      >
+                        <el-option
+                          v-for="group in activePreset.targetGroups"
+                          :key="group.id"
+                          :label="group.enabled ? group.name : `${group.name}（已禁用）`"
+                          :value="group.id"
+                        />
+                      </el-select>
+                    </template>
+                    <span v-if="store.running" class="echo-running-lock">运行中已锁定写入</span>
+                  </div>
+                </div>
+                <div v-if="record.observation.affixLines?.length" class="affix-echo-list">
+                  <div
+                    v-for="(line, i) in record.observation.affixLines"
+                    :key="`a-${i}`"
+                    class="affix-echo-row"
+                    :class="{ 'affix-echo-row--locked': store.running }"
+                  >
+                    <button
+                      type="button"
+                      class="affix-echo-line"
+                      title="点击复制该行词缀文本"
+                      @click="copyAffixLine(line)"
+                    >
+                      <span class="affix-echo-text">{{ line }}</span>
+                      <span class="copy-hint">复制</span>
+                    </button>
+                    <div class="affix-echo-actions">
+                      <el-button
+                        size="small"
+                        type="primary"
+                        plain
+                        :disabled="store.running || !activePreset"
+                        :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键填入目标词条组合'"
+                        @click="handleQuickFillTarget(line)"
+                      >
+                        + 目标
+                      </el-button>
+                      <el-button
+                        size="small"
+                        type="danger"
+                        plain
+                        :disabled="store.running || !activePreset"
+                        :title="store.running ? '自动洗词运行中，禁止修改规则' : '识别为完整词条并一键加入黑名单'"
+                        @click="handleQuickFillBlacklist(line)"
+                      >
+                        + 黑名单
+                      </el-button>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="echo-muted">当前无词缀正文（普通白色或未鉴定状态）</div>
+              </div>
+
+              <div v-if="record.decision?.reason" class="echo-block echo-block--full">
+                <div class="echo-label">策略决策结果</div>
+                <div class="decision-line">
+                  <el-tag size="small" :type="resolveDecisionTagType(record.decision)">
+                    {{ resolveDecisionTagText(record.decision) }}
+                  </el-tag>
+                  <el-tag v-if="record.decision.matchedGroupName" size="small" type="success" effect="plain">
+                    命中组合：{{ record.decision.matchedGroupName }}
+                  </el-tag>
+                  <span>{{ record.decision.reason }}</span>
+                </div>
+                <div v-if="record.decision.matchedTargets?.length" class="decision-detail-tags">
+                  <span class="decision-detail-label">命中词条：</span>
+                  <el-tag
+                    v-for="(hit, hIdx) in record.decision.matchedTargets"
+                    :key="`hit-${hIdx}`"
+                    size="small"
+                    type="success"
+                    effect="plain"
+                  >
+                    {{ hit.line || hit.keyword }}
+                  </el-tag>
+                </div>
+                <div v-if="record.decision.matchedBlacklist?.length" class="decision-detail-tags">
+                  <span class="decision-detail-label">黑名单否决：</span>
+                  <el-tag
+                    v-for="(ban, bIdx) in record.decision.matchedBlacklist"
+                    :key="`ban-${bIdx}`"
+                    size="small"
+                    type="danger"
+                    effect="plain"
+                  >
+                    {{ ban.keyword }}{{ ban.line ? `（${ban.line}）` : '' }}
+                  </el-tag>
+                </div>
               </div>
             </div>
           </div>
-          <div v-else class="echo-muted">当前无词缀正文（普通白色或未鉴定状态）</div>
-        </div>
 
-        <div v-if="store.lastDecision?.reason" class="echo-block echo-block--full">
-          <div class="echo-label">策略决策结果</div>
-          <div class="decision-line">
-            <el-tag
-              size="small"
-              :type="store.lastDecision.stopCode === 'matched' || store.lastDecision.postMatchAction ? 'success' : store.lastDecision.stop ? 'warning' : 'primary'"
+          <!-- 其余最多 9 次历史记录：默认收起，支持按需展开 -->
+          <div v-else class="echo-history-item" :class="{ 'echo-history-item--expanded': isHistoryExpanded(record.id) }">
+            <button
+              type="button"
+              class="echo-history-summary"
+              :aria-expanded="isHistoryExpanded(record.id)"
+              @click="toggleHistoryRecord(record.id)"
             >
-              {{
-                store.lastDecision.postMatchAction && store.lastDecision.action === 'click'
-                  ? `达标收尾 · 点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
-                  : store.lastDecision.action === 'click'
-                    ? `点击 ${store.lastDecision.currencyName || store.lastDecision.currency}`
-                    : (store.lastDecision.stopCode === 'matched'
-                      ? (store.lastDecision.autoTriggerBody ? '达标自动开启' : '达标停止')
-                      : '停止')
-              }}
-            </el-tag>
-            <el-tag v-if="store.lastDecision.matchedGroupName" size="small" type="success" effect="plain">
-              命中组合：{{ store.lastDecision.matchedGroupName }}
-            </el-tag>
-            <span>{{ store.lastDecision.reason }}</span>
+              <span class="echo-history-summary__left">
+                <el-icon class="echo-history-arrow" :class="{ 'echo-history-arrow--open': isHistoryExpanded(record.id) }">
+                  <ArrowRight />
+                </el-icon>
+                <span class="echo-record-time">#{{ record.seq }} · {{ formatRecordTime(record.timestamp) }}</span>
+                <span class="echo-history-card-summary">{{ formatRecordCardSummary(record) }}</span>
+                <span v-if="formatRecordDecisionSummary(record)" class="echo-history-decision-summary">
+                  {{ formatRecordDecisionSummary(record) }}
+                </span>
+              </span>
+              <span class="echo-history-toggle-text">
+                {{ isHistoryExpanded(record.id) ? '收起' : '展开' }}
+              </span>
+            </button>
+
+            <div v-if="isHistoryExpanded(record.id)" class="echo-history-detail">
+              <div class="echo-record-meta echo-record-meta--compact">
+                <el-tag v-if="record.observation?.found" size="small" :type="resolveRarityTagType(record.observation)">
+                  {{ resolveRarityLabel(record.observation) }}
+                </el-tag>
+                <el-tag v-if="record.observation?.unidentified" size="small" type="warning">未鉴定</el-tag>
+                <el-tag v-if="record.observation?.corrupted" size="small" type="danger">已腐化</el-tag>
+                <el-tag v-if="resolveDetectedLanguageLabel(record.observation)" size="small" effect="plain" type="info">
+                  正文：{{ resolveDetectedLanguageLabel(record.observation) }}
+                </el-tag>
+                <span v-if="record.observation?.metrics?.totalMs" class="metrics-text">
+                  耗时 {{ record.observation.metrics.totalMs }} ms
+                </span>
+              </div>
+
+              <div v-if="!record.observation?.found" class="echo-muted">
+                本次未在游戏画面中检测到地图玩法卡片。
+              </div>
+              <div v-else class="echo-grid">
+                <div class="echo-block">
+                  <div class="echo-label">标题与守卫信息</div>
+                  <div class="echo-tags">
+                    <el-tag v-for="(line, i) in record.observation.titleLines" :key="`ht-${i}`" effect="dark" :type="resolveRarityTagType(record.observation)">
+                      {{ line }}
+                    </el-tag>
+                    <el-tag v-for="(line, i) in record.observation.guardLines" :key="`hg-${i}`" effect="plain" type="info">
+                      {{ line }}
+                    </el-tag>
+                    <el-tag v-for="(line, i) in record.observation.statusLines" :key="`hs-${i}`" effect="plain" type="danger">
+                      {{ line }}
+                    </el-tag>
+                  </div>
+                </div>
+
+                <div class="echo-block">
+                  <div class="echo-label">卡片下方可用通货</div>
+                  <div v-if="record.observation.currencies?.length" class="echo-tags">
+                    <el-tag v-for="cur in record.observation.currencies" :key="`hc-${cur.key}-${cur.center?.x}`" type="warning" effect="plain">
+                      {{ cur.name || MECHANIC_CURRENCY_LABELS[cur.key] || cur.key }}
+                      （{{ Math.round((cur.confidence || 0) * 100) }}% · {{ cur.center?.x }}, {{ cur.center?.y }}）
+                    </el-tag>
+                  </div>
+                  <div v-else class="echo-muted">未检测到可用通货图标</div>
+                </div>
+
+                <div class="echo-block echo-block--full">
+                  <div class="echo-label">识别到的词缀正文（共 {{ record.observation.affixLines?.length || 0 }} 条）</div>
+                  <div v-if="record.observation.affixLines?.length" class="affix-echo-list">
+                    <div
+                      v-for="(line, i) in record.observation.affixLines"
+                      :key="`ha-${i}`"
+                      class="affix-echo-row"
+                      :class="{ 'affix-echo-row--locked': store.running }"
+                    >
+                      <button
+                        type="button"
+                        class="affix-echo-line"
+                        title="点击复制该行词缀文本"
+                        @click="copyAffixLine(line)"
+                      >
+                        <span class="affix-echo-text">{{ line }}</span>
+                        <span class="copy-hint">复制</span>
+                      </button>
+                      <div class="affix-echo-actions">
+                        <el-button
+                          size="small"
+                          type="primary"
+                          plain
+                          :disabled="store.running || !activePreset"
+                          @click="handleQuickFillTarget(line)"
+                        >
+                          + 目标
+                        </el-button>
+                        <el-button
+                          size="small"
+                          type="danger"
+                          plain
+                          :disabled="store.running || !activePreset"
+                          @click="handleQuickFillBlacklist(line)"
+                        >
+                          + 黑名单
+                        </el-button>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-else class="echo-muted">当前无词缀正文</div>
+                </div>
+
+                <div v-if="record.decision?.reason" class="echo-block echo-block--full">
+                  <div class="echo-label">策略决策结果</div>
+                  <div class="decision-line">
+                    <el-tag size="small" :type="resolveDecisionTagType(record.decision)">
+                      {{ resolveDecisionTagText(record.decision) }}
+                    </el-tag>
+                    <el-tag v-if="record.decision.matchedGroupName" size="small" type="success" effect="plain">
+                      命中组合：{{ record.decision.matchedGroupName }}
+                    </el-tag>
+                    <span>{{ record.decision.reason }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div v-if="store.lastDecision.matchedTargets?.length" class="decision-detail-tags">
-            <span class="decision-detail-label">命中词条：</span>
-            <el-tag
-              v-for="(hit, idx) in store.lastDecision.matchedTargets"
-              :key="`hit-${idx}`"
-              size="small"
-              type="success"
-              effect="plain"
-            >
-              {{ hit.line || hit.keyword }}
-            </el-tag>
-          </div>
-          <div v-if="store.lastDecision.matchedBlacklist?.length" class="decision-detail-tags">
-            <span class="decision-detail-label">黑名单否决：</span>
-            <el-tag
-              v-for="(ban, idx) in store.lastDecision.matchedBlacklist"
-              :key="`ban-${idx}`"
-              size="small"
-              type="danger"
-              effect="plain"
-            >
-              {{ ban.keyword }}{{ ban.line ? `（${ban.line}）` : '' }}
-            </el-tag>
-          </div>
-        </div>
+        </template>
       </div>
     </el-card>
   </div>
@@ -764,7 +890,7 @@
 <script setup>
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
+import { ArrowRight, CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import PresetBar from '@/components/common/PresetBar.vue'
 import {
   MECHANIC_CURRENCY_LABELS,
@@ -779,9 +905,7 @@ import { useMapMechanicRollerStore } from '@/stores/mapMechanicRoller'
 import { commitGlobalShortcut } from '@/utils/scriptService'
 import {
   prewarmMapMechanicRoller,
-  probeMapMechanicCard,
   setMapMechanicRollerEnabled,
-  startMapMechanicRoller,
   syncMapMechanicRollerRuntime
 } from '@/utils/mapMechanicRollerService'
 import {
@@ -822,8 +946,43 @@ const { effectiveGameLanguage, effectiveGameLanguageLabel } = useGameLanguage()
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const emergencyShortcut = computed(() => settingsStore.globalShortcuts.end || 'Alt+3')
 const activePreset = computed(() => store.activePreset)
-const obs = computed(() => store.lastObservation)
+const recognitionRecords = computed(() => {
+  if (Array.isArray(store.recognitionHistory) && store.recognitionHistory.length) {
+    return store.recognitionHistory
+  }
+  if (store.lastObservation) {
+    return [{
+      id: 'rec-fallback',
+      seq: 1,
+      timestamp: Date.now(),
+      source: 'roll',
+      observation: store.lastObservation,
+      decision: store.lastDecision
+    }]
+  }
+  return []
+})
+const latestRecord = computed(() => recognitionRecords.value[0] || null)
+const expandedHistoryIds = ref(new Set())
 const selectedQuickFillGroupId = ref('')
+
+watch(
+  () => latestRecord.value?.id,
+  () => {
+    expandedHistoryIds.value = new Set()
+  }
+)
+
+function isHistoryExpanded(id) {
+  return expandedHistoryIds.value.has(id)
+}
+
+function toggleHistoryRecord(id) {
+  const next = new Set(expandedHistoryIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedHistoryIds.value = next
+}
 
 const targetInputPlaceholder = computed(() => (
   effectiveGameLanguage.value === 'en'
@@ -837,13 +996,71 @@ const blacklistInputPlaceholder = computed(() => (
     : '搜索或输入禁止词（支持简/繁/英互搜，如：尸爆、靈柩、firestorm）'
 ))
 
-const detectedLanguageLabel = computed(() => {
-  const lang = obs.value?.detectedLanguage
+function resolveDetectedLanguageLabel(observation) {
+  const lang = observation?.detectedLanguage
   if (lang === 'zh') return '中文'
   if (lang === 'en') return '英文'
   if (lang === 'mixed') return '中英混合'
   return ''
-})
+}
+
+function formatRecordTime(timestamp) {
+  const date = new Date(Number(timestamp) || Date.now())
+  const pad = n => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function resolveRarityLabel(observation) {
+  return MECHANIC_RARITY_LABELS[observation?.rarity] || observation?.rarity || '未知'
+}
+
+function resolveRarityTagType(observation) {
+  const rarity = observation?.rarity
+  if (rarity === 'rare') return 'warning'
+  if (rarity === 'magic') return 'primary'
+  if (rarity === 'unique') return 'danger'
+  return 'info'
+}
+
+function resolveDecisionTagType(decision) {
+  if (!decision) return 'info'
+  if (decision.stopCode === 'matched' || decision.postMatchAction) return 'success'
+  if (decision.stop) return 'warning'
+  return 'primary'
+}
+
+function resolveDecisionTagText(decision) {
+  if (!decision) return ''
+  if (decision.postMatchAction && decision.action === 'click') {
+    return `达标收尾 · 点击 ${decision.currencyName || decision.currency}`
+  }
+  if (decision.action === 'click') {
+    return `点击 ${decision.currencyName || decision.currency}`
+  }
+  if (decision.stopCode === 'matched') {
+    return decision.autoTriggerBody ? '达标自动开启' : '达标停止'
+  }
+  return '停止'
+}
+
+function formatRecordCardSummary(record) {
+  const observation = record?.observation
+  if (!observation?.found) return '未检测到卡片'
+  const parts = [resolveRarityLabel(observation)]
+  if (observation.unidentified) parts.push('未鉴定')
+  if (observation.corrupted) parts.push('已腐化')
+  parts.push(`${observation.affixLines?.length || 0} 条词缀`)
+  return parts.join(' · ')
+}
+
+function formatRecordDecisionSummary(record) {
+  const decision = record?.decision
+  if (!decision) return ''
+  const actionText = resolveDecisionTagText(decision)
+  if (decision.matchedGroupName) return `${actionText} · 命中 ${decision.matchedGroupName}`
+  if (decision.reason) return `${actionText} · ${decision.reason}`
+  return actionText
+}
 
 function pickDefaultQuickFillGroupId(preset) {
   const groups = preset?.targetGroups || []
@@ -944,10 +1161,6 @@ const enabledGroupCount = computed(() => (
   (activePreset.value?.targetGroups || []).filter(group => group.enabled && enabledGroupRuleCount(group) > 0).length
 ))
 
-const enabledBlacklistCount = computed(() => (
-  (activePreset.value?.blacklist || []).filter(item => item.enabled && String(item.keyword || '').trim()).length
-))
-
 const statusLabel = computed(() => {
   if (!store.enabled) return '已关闭'
   if (store.status === 'starting') return '正在初始化引擎…'
@@ -988,15 +1201,6 @@ const stopBannerTitle = computed(() => {
   return `${store.lastStopReason}${opsText}`
 })
 
-const rarityLabel = computed(() => MECHANIC_RARITY_LABELS[obs.value?.rarity] || obs.value?.rarity || '未知')
-const rarityTagType = computed(() => {
-  const rarity = obs.value?.rarity
-  if (rarity === 'rare') return 'warning'
-  if (rarity === 'magic') return 'primary'
-  if (rarity === 'unique') return 'danger'
-  return 'info'
-})
-
 async function handleToggleEnabled(nextValue) {
   if (togglingEnabled.value) return
   const enable = Boolean(nextValue)
@@ -1014,7 +1218,7 @@ async function handleToggleEnabled(nextValue) {
         closeOnly: true,
         completeSubtitle: () => {
           const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
-          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词，或点击「单次识别测试」检验 OCR 效果。`
+          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词，或按单次识别热键检验 OCR 效果。`
         },
         collect: () => collectMechanicRollerConfigurationIssues({
           actionId: CONFIGURATION_ACTIONS.enable,
@@ -1038,36 +1242,6 @@ async function handleToggleEnabled(nextValue) {
   } finally {
     togglingEnabled.value = false
   }
-}
-
-async function handleStart() {
-  const check = collectMechanicRollerConfigurationIssues({
-    actionId: CONFIGURATION_ACTIONS.start,
-    shortcut: settingsStore.globalShortcuts.mechanicRollStart
-  })
-  if (!check.ok) {
-    runWithConfigurationGuide({
-      moduleId: CONFIGURATION_MODULES.mechanicRoller,
-      actionId: CONFIGURATION_ACTIONS.start,
-      title: '完成玩法洗词快捷键配置',
-      continueLabel: '完成',
-      closeOnly: true,
-      completeSubtitle: () => {
-        const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
-        return `热键已就绪，回到游戏将鼠标移到目标卡片附近按 ${key} 即可开始自动洗词（也可先点击「单次识别测试」）。`
-      },
-      collect: () => collectMechanicRollerConfigurationIssues({
-        actionId: CONFIGURATION_ACTIONS.start,
-        shortcut: settingsStore.globalShortcuts.mechanicRollStart
-      })
-    })
-    return
-  }
-  await startMapMechanicRoller()
-}
-
-async function handleProbe() {
-  await probeMapMechanicCard()
 }
 
 async function saveShortcut(key, value, label) {
@@ -1187,7 +1361,6 @@ async function copyAffixLine(line) {
 .module-title,
 .module-action,
 .preset-toolbar,
-.match-mode-controls,
 .min-matches-box {
   display: flex;
   align-items: center;
@@ -1212,27 +1385,43 @@ async function copyAffixLine(line) {
   margin-left: auto;
 }
 
-.enabled-toggle {
+.preset-bar-card :deep(.el-card__body) {
+  padding: 11px 16px;
+}
+
+.preset-bar-header {
+  min-height: 28px;
+}
+
+.switch-field {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 10px;
-  border: 1px solid var(--border-base);
-  border-radius: 6px;
-  background: var(--surface-2, var(--el-fill-color-light));
   cursor: pointer;
 }
 
-.enabled-toggle__label {
-  font-size: 12px;
+.switch-field__label {
+  font-size: 13px;
   color: var(--text-primary);
   white-space: nowrap;
+}
+
+.group-count-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .module-help {
   color: var(--text-secondary);
   cursor: help;
   outline: none;
+}
+
+.module-help:hover,
+.module-help:focus-visible {
+  color: var(--brand-color);
 }
 
 .status-banner {
@@ -1329,10 +1518,6 @@ async function copyAffixLine(line) {
   margin-left: auto;
 }
 
-.preset-select {
-  width: 210px;
-}
-
 .strategy-picker {
   display: flex;
   flex-direction: column;
@@ -1350,13 +1535,21 @@ async function copyAffixLine(line) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 18px;
+  gap: 12px 24px;
 }
 
 .safety-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.safety-item.switch-field {
+  cursor: default;
+}
+
+.safety-item.switch-field :deep(.el-switch) {
+  margin-left: 2px;
 }
 
 .safety-label {
@@ -1468,6 +1661,12 @@ async function copyAffixLine(line) {
   padding-top: 2px;
 }
 
+.group-add-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+
 .rule-actions-row {
   display: flex;
   align-items: center;
@@ -1512,6 +1711,123 @@ async function copyAffixLine(line) {
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.5;
+}
+
+.echo-records {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.echo-latest-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.echo-record-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.echo-record-meta--compact {
+  margin-bottom: 10px;
+}
+
+.echo-latest-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand-color, var(--el-color-primary));
+}
+
+.echo-record-time {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.echo-history-divider {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-lighter, var(--border-base));
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.echo-history-item {
+  border-radius: 6px;
+  background: var(--surface-2, var(--el-fill-color-light));
+  overflow: hidden;
+}
+
+.echo-history-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+  }
+}
+
+.echo-history-summary__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.echo-history-arrow {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+
+.echo-history-arrow--open {
+  transform: rotate(90deg);
+}
+
+.echo-history-card-summary {
+  font-size: 13px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.echo-history-decision-summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.echo-history-toggle-text {
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.echo-history-detail {
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--border-lighter, var(--border-base));
+  padding-top: 10px;
 }
 
 .echo-grid {
