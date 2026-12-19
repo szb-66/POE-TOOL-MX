@@ -1,12 +1,17 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="activeTab"
     class="regex-page"
     :tabs="REGEX_TABS"
     help-page-id="regex"
   >
 
-    <el-alert v-if="international" title="国际服正则支持英文原版与当前受管汉化；已应用汉化时使用完整中英文映射。缺少映射或完整表达式超长时会提示，不省略条件。" type="info" :closable="false" class="regex-server-alert" />
+    <template #tabs-extra v-if="international">
+      <el-tooltip content="支持英文原版和受管汉化。映射缺失或超过 250 字符时会提示，保留全部条件。" placement="bottom-end">
+        <el-button text>国际服匹配说明</el-button>
+      </el-tooltip>
+    </template>
     <el-row class="app-grid" :gutter="16"><el-col :span="24">
       <VendorRegexPanel v-if="activeTab === 'vendor'" />
       <MapRegexPanel v-else-if="activeTab === 'map'" />
@@ -31,10 +36,10 @@ const REGEX_TABS = [
   { name: 'beast', label: '野兽' }
 ]
 const TABS = ['vendor', 'map', 'beast']
+const page = ref(null)
 const activeTab = ref(readPersistentTab('regexActiveTab', TABS, 'vendor'))
-watch(activeTab, value => { activeTab.value = writePersistentTab('regexActiveTab', value, TABS, 'vendor') })
+watch(activeTab, value => {
+  page.value?.setScrollTop()
+  activeTab.value = writePersistentTab('regexActiveTab', value, TABS, 'vendor')
+})
 </script>
-
-<style scoped lang="less">
-.regex-server-alert { margin-bottom: 16px; }
-</style>

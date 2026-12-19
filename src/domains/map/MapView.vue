@@ -1,10 +1,17 @@
 <template>
   <PrimaryPageShell
+    ref="page"
     v-model:active-tab="activeKind"
     class="map-page"
     :tabs="MAP_TABS"
     help-page-id="map"
   >
+
+    <template #tabs-extra>
+      <el-button text @click="page.setScrollTop()">预设与启动</el-button>
+      <el-button text @click="panel.scrollToModifiers()">词缀</el-button>
+      <ScriptStopButton mode="map" label="洗图" />
+    </template>
 
     <el-alert v-if="!canUseGameInput('map')" title="当前服务器暂未开放地图制作。" type="info" :closable="false" class="map-server-alert" />
     <el-row class="map-content app-grid" :gutter="16"><el-col :span="24">
@@ -22,6 +29,7 @@
       />
 
       <MapRollingProfilePanel
+        ref="panel"
         :profile="activeProfile"
         :stat-keys="activeStatKeys"
         :target-kind="activeKind"
@@ -34,6 +42,7 @@
 </template>
 
 <script setup>
+import ScriptStopButton from '@/components/ScriptStopButton.vue'
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
@@ -60,6 +69,7 @@ const MAP_TABS = [
 const settingsStore = useSettingsStore()
 const presetStore = usePresetStore()
 const scriptStore = useScriptStore()
+const panel = ref(null)
 const starting = ref(false)
 const isCurrentModeRunning = computed(() => scriptStore.isRunning && scriptStore.mode === 'map')
 const shortcuts = computed(() => settingsStore.globalShortcuts)
@@ -158,6 +168,8 @@ watch(
 
 onDeactivated(flushPresetSave)
 onBeforeUnmount(flushPresetSave)
+const page = ref(null)
+watch(activeKind, () => page.value?.setScrollTop())
 </script>
 
 <style scoped lang="less">

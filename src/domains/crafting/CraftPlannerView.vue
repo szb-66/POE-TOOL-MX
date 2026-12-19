@@ -1,14 +1,19 @@
 <template>
-  <PrimaryPageShell class="craft-page" :help-topics="helpTopics" help-title="做装模拟帮助">
+  <PrimaryPageShell ref="page" class="craft-page" :help-topics="helpTopics" help-title="做装模拟帮助">
     <template #toolbar>
-      <p class="heading-sub">
-        {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '未知赛季' }} · {{ store.status?.patch || '未知版本' }}
-        · {{ formatDate(store.status?.generatedAt) }}
-        · {{ store.status?.counts?.bases || 0 }} 底材 / {{ store.status?.counts?.modifierEntries || 0 }} 词缀
-      </p>
+      <el-tooltip placement="bottom-start" :content="snapshotDetails">
+        <span class="heading-sub" tabindex="0">
+          {{ isInternational ? '国际服' : '国服' }} · {{ store.status?.league || '做装模拟' }}
+          <template v-if="store.status?.patch"> · {{ store.status.patch }}</template>
+        </span>
+      </el-tooltip>
       <div class="header-actions">
+        <template v-if="store.session">
+          <el-button size="small" @click="openCreateBar">底材</el-button>
+          <el-button size="small" type="primary" plain @click="actions.$el.scrollIntoView()">制作操作</el-button>
+        </template>
         <el-tag v-if="versionUnconfirmed" type="warning" size="small">版本未确认</el-tag>
-        <el-tag v-if="isInternational" type="info" size="small">内置离线快照（随版本更新）</el-tag>
+        <el-tag v-if="isInternational" type="info" size="small">内置离线快照</el-tag>
         <template v-else>
           <el-button size="small" :loading="store.updating" @click="updateData">更新 POEDB 数据</el-button>
           <el-button v-if="store.updating" size="small" @click="store.cancelUpdate">取消</el-button>
@@ -42,7 +47,7 @@
           <CraftItemEditorPanel />
           <CraftHistoryCard />
         </el-col>
-        <el-col :xs="24" :lg="13" :xl="14">
+        <el-col ref="actions" :xs="24" :lg="13" :xl="14">
           <CraftActionPanel ref="actionPanelRef" @error="pageError = $event" />
         </el-col>
       </el-row>
@@ -50,15 +55,9 @@
       <CraftCatalogPanel />
     </template>
 
-    <!-- Empty Welcome State before first item -->
-    <el-card v-else shadow="never" class="empty-workbench">
-      <el-empty description="选择底材或从游戏粘贴装备开始制作" :image-size="72">
-        <p class="empty-workbench-desc">
-          支持新建普通 / 势力 / 破裂 / 追忆底材（含 0–30% 初始品质），或直接按 Ctrl+C 从流放之路导入现有装备后自由捏胚子、演练全流程做装。
-        </p>
-        <el-button type="primary" plain @click="importDialogVisible = true">从游戏 Ctrl+C 导入装备</el-button>
-      </el-empty>
-    </el-card>
+    <p v-else class="workbench-hint">
+      搜索底材并设置等级、品质与变体，或在游戏中按 Ctrl+C 复制装备后导入。
+    </p>
 
     <CraftImportDialog v-model="importDialogVisible" @imported="onItemImported" />
   </PrimaryPageShell>
@@ -83,6 +82,13 @@ import { formatDate } from './components/craftLabels.js'
 const store = useCraftingStore()
 const isInternational = currentServer.id === 'international'
 const helpTopics = [...moduleHelpTopicsById('crafting'), ...CRAFTING_TOPICS]
+const page = ref(null)
+const actions = ref(null)
+const snapshotDetails = computed(() => {
+  const { generatedAt, counts } = store.status || {}
+  return [formatDate(generatedAt), counts && `${counts.bases} 底材 / ${counts.modifierEntries} 词缀`,
+    isInternational && '快照随版本更新'].filter(Boolean).join(' · ')
+})
 const pageError = ref('')
 const importDialogVisible = ref(false)
 const createBarRef = ref(null)
@@ -123,6 +129,11 @@ onBeforeUnmount(() => {
   store.dispose()
 })
 
+function openCreateBar() {
+  createBarRef.value?.setCollapsed(false)
+  page.value?.setScrollTop()
+}
+
 async function onSessionReady(view) {
   pageError.value = ''
   await actionPanelRef.value?.resetForSession?.({
@@ -156,17 +167,22 @@ async function updateData() {
   color: var(--text-primary);
 }
 .heading-sub {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: help;
   margin: 0;
   font-size: 12px;
   color: var(--text-secondary);
 }
 .header-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .page-alert {
-  margin-top: 10px;
+  margin-bottom: 12px;
 }
 .workbench {
   margin-top: 16px;
@@ -176,12 +192,8 @@ async function updateData() {
   display: grid;
   gap: 12px;
 }
-.empty-workbench {
-  margin-top: 16px;
-}
-.empty-workbench-desc {
-  max-width: 600px;
-  margin: 0 auto 14px;
+.workbench-hint {
+  margin: 12px 0;
   font-size: 13px;
   color: var(--text-secondary);
   line-height: 1.6;

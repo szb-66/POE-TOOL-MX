@@ -1,5 +1,5 @@
 <template>
-  <el-card class="create-bar-card">
+  <el-card class="create-bar-card" :class="{ 'is-collapsed': collapsed && store.session }">
     <template #header>
       <div class="create-header">
         <div class="create-title">
@@ -9,7 +9,7 @@
           </span>
         </div>
         <div class="create-header-actions">
-          <el-button size="small" @click="emit('open-import')">从游戏 Ctrl+C 导入</el-button>
+          <el-button type="primary" plain @click="emit('open-import')">导入游戏装备</el-button>
           <el-button
             v-if="store.session"
             size="small"
@@ -381,6 +381,7 @@ async function createItem() {
       ...(Number.isInteger(parsedSeed) && parsedSeed > 0 ? { seed: parsedSeed } : {})
     }
     const view = await store.createSession(payload)
+    collapsed.value = true
     emit('created', view)
   } catch (error) {
     emit('error', error?.message || '无法创建装备')
@@ -394,7 +395,7 @@ defineExpose({ loadBases, setCollapsed: (val) => { collapsed.value = Boolean(val
 
 <style scoped lang="less">
 .create-bar-card {
-  margin-top: 12px;
+  &.is-collapsed :deep(.el-card__body) { display: none; }
   :deep(.el-card__header) { padding: 10px 14px; }
   :deep(.el-card__body) { padding: 12px 14px; }
 }
@@ -540,14 +541,13 @@ defineExpose({ loadBases, setCollapsed: (val) => { collapsed.value = Boolean(val
 
 @media (max-width: 1020px) {
   .create-main-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .field-submit {
-    grid-column: 1 / -1;
-    justify-self: start;
-  }
+  .field-category, .field-base { grid-column: span 2; }
+  .field-submit { grid-column: -2 / -1; }
 }
 @media (max-width: 650px) {
+  .field-category, .field-base, .field-submit { grid-column: auto; }
   .create-main-row,
   .fractured-controls {
     grid-template-columns: 1fr;

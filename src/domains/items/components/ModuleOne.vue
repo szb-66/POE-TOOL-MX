@@ -10,6 +10,8 @@
           <label class="form-label">首次识别</label>
           <el-checkbox v-model="checkInitialItem">开启</el-checkbox>
         </div>
+      </div>
+      <div class="form-row">
         <div class="form-item item-position-item">
           <label class="form-label">被制作物品位置</label>
           <CoordinateConfigurationField
@@ -24,7 +26,7 @@
         <div class="form-item">
           <label class="form-label">词缀参考</label>
           <a :href="`https://poedb.tw/${currentServer.id === 'international' ? 'us' : 'cn'}/Modifiers`" target="_blank" rel="noopener noreferrer" class="poedb-link">
-            <el-button type="primary" plain>{{ currentServer.id === 'international' ? '国际服' : '国服' }}流亡编年史·查看词缀</el-button>
+            <el-button type="primary" plain>{{ currentServer.id === 'international' ? '国际服' : '国服' }}编年史</el-button>
           </a>
         </div>
         <div class="form-item">
@@ -131,6 +133,7 @@ async function handleStart() {
 </script>
 
 <style scoped lang="less">
+.form-row + .form-row { margin-top: 10px; }
 .module-one {
   width: 100%;
 
@@ -139,7 +142,7 @@ async function handleStart() {
 
     .form-row {
       display: flex;
-      gap: var(--spacing-md);
+      gap: 10px 12px;
       align-items: flex-end;
       flex-wrap: wrap;
 
@@ -155,7 +158,7 @@ async function handleStart() {
         }
 
         .form-input {
-          width: 140px;
+          width: 130px;
         }
 
         .poedb-link {

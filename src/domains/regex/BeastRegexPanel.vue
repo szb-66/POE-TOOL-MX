@@ -1,7 +1,7 @@
 <template>
   <div class="regex-panel">
     <div class="panel-heading">
-      <div><h2>野兽正则</h2><p>组合野兽名称和批量购买价格区间。</p></div>
+      <h2 title="组合野兽名称和批量购买价格区间。">野兽正则</h2>
       <RegexPresetSelector kind="beast" />
     </div>
     <div class="workspace-grid">
@@ -114,10 +114,9 @@ async function reset() {
 
 <style scoped lang="less">
 .panel-heading, .beast-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.panel-heading { margin-bottom: 18px; flex-wrap: wrap; }
-h2 { margin: 0 0 6px; font-size: 22px; }
+.panel-heading { margin-bottom: 12px; flex-wrap: wrap; }
+h2 { margin: 0; font-size: 15px; white-space: nowrap; }
 p { color: var(--text-secondary); }
-.panel-heading p { margin: 0; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: 16px; align-items: start; }
 .filters { display: grid; gap: 16px; min-width: 0; }
 .filter-card { border: 1px solid var(--border-base); box-shadow: none; }
@@ -131,5 +130,5 @@ p { color: var(--text-secondary); }
 .actions { display: flex; flex-shrink: 0; gap: 8px; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .result-column { position: sticky; top: 0; }
-@media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { position: static; } }
+@media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { grid-row: 1; z-index: 3; } }
 </style>

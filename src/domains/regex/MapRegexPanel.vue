@@ -1,7 +1,7 @@
 <template>
   <div class="regex-panel">
     <div class="panel-heading">
-      <div><h2>地图正则</h2><p>统一配置异界地图的数值、状态与词缀。</p></div>
+      <h2 title="统一配置异界地图的数值、状态与词缀。">地图正则</h2>
       <RegexPresetSelector kind="map" />
     </div>
     <div class="workspace-grid">
@@ -183,9 +183,9 @@ async function reset() {
 <style scoped lang="less">
 .panel-heading, .card-heading, .state-heading, .affix-toolbar, .affix-row { display: flex; align-items: center; gap: 14px; }
 .panel-heading, .card-heading, .state-heading { justify-content: space-between; }
-.panel-heading { margin-bottom: 18px; }
-.panel-heading h2 { margin: 0 0 6px; font-size: 22px; }
-.panel-heading p, .affix-copy span { margin: 0; color: var(--text-secondary); }
+.panel-heading { margin-bottom: 12px; }
+.panel-heading h2 { margin: 0; font-size: 15px; white-space: nowrap; }
+.affix-copy span { margin: 0; color: var(--text-secondary); }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: 16px; align-items: start; }
 .filters { display: grid; gap: 16px; }
 .top-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -195,7 +195,7 @@ async function reset() {
 .stat-list { display: grid; gap: 10px; }
 .stat-row { display: grid; grid-template-columns: minmax(110px, 1fr) auto 120px auto; align-items: center; gap: 8px; }
 .stat-row :deep(.el-input-number) { width: 120px; }
-.state-block + .state-block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border-lighter); }
+.state-block + .state-block { margin-top: 16px; padding-top: 18px; border-top: 1px solid var(--border-lighter); }
 .inline-options { margin-top: 14px; }
 .price-filter, .price-range, .currency-options { display: flex; align-items: center; gap: 12px; }
 .price-filter { justify-content: space-between; flex-wrap: wrap; }
@@ -208,7 +208,7 @@ async function reset() {
 .affix-row { padding: 10px 12px; border: 1px solid var(--border-base); border-radius: 6px; background: var(--surface-2); }
 .affix-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .affix-copy strong, .affix-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.result-column { position: sticky; top: 20px; }
-@media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { position: static; } }
-@media (max-width: 800px) { .panel-heading { align-items: flex-start; flex-direction: column; } .top-grid { grid-template-columns: 1fr; } .price-filter, .price-range { align-items: stretch; flex-direction: column; } .price-range :deep(.el-input-number) { width: 100%; } .currency-options { align-items: flex-start; flex-direction: column; } .affix-row { align-items: flex-start; flex-wrap: wrap; } .affix-actions { width: 100%; } }
+.result-column { position: sticky; top: 0; }
+@media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { grid-row: 1; z-index: 3; } }
+@media (max-width: 800px) { .top-grid { grid-template-columns: 1fr; } .price-filter, .price-range { align-items: stretch; flex-direction: column; } .price-range :deep(.el-input-number) { width: 100%; } .currency-options { align-items: flex-start; flex-direction: column; } .affix-row { align-items: flex-start; flex-wrap: wrap; } .affix-actions { width: 100%; } }
 </style>

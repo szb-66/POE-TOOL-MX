@@ -1,7 +1,7 @@
 <template>
   <div class="regex-panel">
     <div class="panel-heading">
-      <div><h2>商城正则</h2><p>选择需要在商人物品中包括或排除的条件。</p></div>
+      <h2 title="选择需要在商人物品中包括或排除的条件。">商城正则</h2>
       <RegexPresetSelector kind="vendor" />
     </div>
     <div class="workspace-grid">
@@ -85,17 +85,17 @@ async function reset() {
 
 <style scoped lang="less">
 .panel-heading, .group-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.panel-heading { margin-bottom: 18px; }
-.panel-heading h2 { margin: 0 0 6px; font-size: 22px; }
-.panel-heading p { margin: 0; color: var(--text-secondary); }
+.panel-heading { margin-bottom: 12px; }
+.panel-heading h2 { margin: 0; font-size: 15px; white-space: nowrap; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: 16px; align-items: start; }
 .filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .filter-card { border: 1px solid var(--border-base); box-shadow: none; }
 .option-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-.option-grid :deep(.el-checkbox) { min-height: 34px; margin: 0; padding: 5px 8px; border: 1px solid var(--border-base); border-radius: 5px; background: var(--surface-2); }
+.option-grid :deep(.el-checkbox__label) { white-space: normal; line-height: 1.4; overflow-wrap: anywhere; }
+.option-grid :deep(.el-checkbox) { height: auto; min-height: 34px; margin: 0; padding: 5px 8px; border: 1px solid var(--border-base); border-radius: 5px; background: var(--surface-2); }
 .option-grid :deep(.el-checkbox:has(.is-checked)) { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 9%, var(--surface-2)); }
-.result-column { position: sticky; top: 20px; }
-@media (max-width: 1050px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { position: static; } }
-@media (max-width: 760px) { .panel-heading { align-items: flex-start; flex-direction: column; } .filter-grid { grid-template-columns: 1fr; } }
+.result-column { position: sticky; top: 0; }
+@media (max-width: 1100px) { .workspace-grid { grid-template-columns: 1fr; } .result-column { grid-row: 1; z-index: 3; } }
+@media (max-width: 760px) { .filter-grid { grid-template-columns: 1fr; } }
 @media (max-width: 480px) { .option-grid { grid-template-columns: 1fr; } }
 </style>

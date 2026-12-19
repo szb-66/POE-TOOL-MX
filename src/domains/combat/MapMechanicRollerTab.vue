@@ -35,14 +35,7 @@
               单次识别测试
             </el-button>
             <el-button
-              v-if="store.running"
-              type="danger"
-              @click="handleStop"
-            >
-              {{ store.status === 'starting' ? '取消初始化' : '停止洗词' }}
-            </el-button>
-            <el-button
-              v-else
+              v-if="!store.running"
               type="primary"
               :disabled="!inputEnabled || !store.enabled"
               @click="handleStart"
@@ -53,15 +46,7 @@
         </div>
       </template>
 
-      <div v-if="!store.enabled" class="status-banner">
-        <el-alert
-          type="info"
-          title="玩法洗词当前已关闭：已停用洗词热键并释放后台识别模型。打开右上角开关或在首页启用后即可常驻就绪。"
-          show-icon
-          :closable="false"
-        />
-      </div>
-      <div v-else-if="store.lastError" class="status-banner">
+      <div v-if="store.enabled && store.lastError" class="status-banner">
         <el-alert type="error" :title="store.lastError" show-icon :closable="false" />
       </div>
       <div v-else-if="store.status === 'starting'" class="status-banner">
@@ -72,7 +57,7 @@
           :closable="false"
         />
       </div>
-      <div v-else-if="store.lastStopReason && !store.running" class="status-banner">
+      <div v-else-if="store.enabled && store.lastStopReason && !store.running" class="status-banner">
         <el-alert
           :type="stopBannerType"
           :title="stopBannerTitle"
@@ -81,51 +66,54 @@
         />
       </div>
 
-      <div class="usage-strip">
-        <span class="usage-step">1. 进图站到保险箱 / 花园根须旁</span>
-        <span class="usage-arrow">→</span>
-        <span class="usage-step">2. 鼠标移到卡片附近</span>
-        <span class="usage-arrow">→</span>
-        <span class="usage-step">3. 按启停热键自动鉴定并洗词（每次点击自动移开防遮挡，按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
-      </div>
+      <details class="roller-help">
+        <summary>使用方法与识别设置 · {{ emergencyShortcut }} 急停</summary>
+        <div class="usage-strip">
+          <span class="usage-step">靠近保险箱或花园根须</span>
+          <span class="usage-arrow">→</span>
+          <span class="usage-step">鼠标移到卡片附近</span>
+          <span class="usage-arrow">→</span>
+          <span class="usage-step">按启停热键自动鉴定并洗词（按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
+        </div>
 
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        class="accuracy-tip-strip"
-        aria-label="识别率优化提示"
-      >
-        <template #default>
-          <div class="accuracy-tip-content">
-            <strong class="accuracy-tip-title">识别率优化提示：</strong>建议在游戏设置中关闭
-            <el-tag
-              v-for="settingName in RECOMMENDED_DISABLED_GAME_SETTINGS"
-              :key="settingName"
-              size="small"
-              effect="plain"
-              class="accuracy-tip-chip"
-            >{{ settingName }}</el-tag>，减少血条遮挡与画面抖动以提高识别准确率。
-          </div>
-        </template>
-      </el-alert>
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          class="accuracy-tip-strip"
+          aria-label="识别率优化提示"
+        >
+          <template #default>
+            <div class="accuracy-tip-content">
+              <strong class="accuracy-tip-title">识别率优化提示：</strong>建议在游戏设置中关闭
+              <el-tag
+                v-for="settingName in RECOMMENDED_DISABLED_GAME_SETTINGS"
+                :key="settingName"
+                size="small"
+                effect="plain"
+                class="accuracy-tip-chip"
+              >{{ settingName }}</el-tag>，减少血条遮挡与画面抖动以提高识别准确率。
+            </div>
+          </template>
+        </el-alert>
+      </details>
 
       <el-form label-width="110px" label-position="left" class="hotkey-form">
         <el-row :gutter="16">
-          <el-col :xs="24" :md="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="洗词启停热键">
               <KeyCaptureInput
                 :model-value="shortcuts.mechanicRollStart"
-                placeholder="建议设置如 Alt+R 或 F6"
+                placeholder="如 Alt+R 或 F6"
                 @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
               />
             </el-form-item>
           </el-col>
-          <el-col :xs="24" :md="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="单次识别热键">
               <KeyCaptureInput
                 :model-value="shortcuts.mechanicRollProbe"
-                placeholder="可选：游戏内快速测试 OCR"
+                placeholder="可选"
                 @change="saveShortcut('mechanicRollProbe', $event, '玩法单次识别热键')"
               />
             </el-form-item>
@@ -794,7 +782,6 @@ import {
   probeMapMechanicCard,
   setMapMechanicRollerEnabled,
   startMapMechanicRoller,
-  stopMapMechanicRoller,
   syncMapMechanicRollerRuntime
 } from '@/utils/mapMechanicRollerService'
 import {
@@ -1079,10 +1066,6 @@ async function handleStart() {
   await startMapMechanicRoller()
 }
 
-async function handleStop() {
-  await stopMapMechanicRoller()
-}
-
 async function handleProbe() {
   await probeMapMechanicCard()
 }
@@ -1187,6 +1170,10 @@ async function copyAffixLine(line) {
 </script>
 
 <style scoped lang="less">
+.roller-help { margin-bottom: 12px; }
+.roller-help summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+.roller-card :deep(.el-card__header) { padding: 10px 16px; }
+.roller-card :deep(.el-card__body) { padding: 14px 16px; }
 .mechanic-roller-tab {
   display: flex;
   flex-direction: column;

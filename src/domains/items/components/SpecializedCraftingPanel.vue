@@ -10,6 +10,8 @@
           <label class="form-label">首次识别</label>
           <el-checkbox v-model="checkInitialItem">开启</el-checkbox>
         </div>
+      </div>
+      <div class="form-row">
         <div class="form-item coordinate-item">
           <label class="form-label">被制作物品位置</label>
           <CoordinateConfigurationField :model-value="itemPosition" :loading="picking === 'item'" :disabled="Boolean(picking)" :pick-title="`抓取${title}被制作物品位置`" @update:model-value="updateItemPosition" @pick="pickCoordinate('item')" />
@@ -20,7 +22,7 @@
         </div>
         <div class="form-item">
           <label class="form-label">词缀参考</label>
-          <a :href="`https://poedb.tw/${currentServer.id === 'international' ? 'us' : 'cn'}/Modifiers`" target="_blank" rel="noopener noreferrer"><el-button type="primary" plain>{{ currentServer.id === 'international' ? '国际服' : '国服' }}流亡编年史·查看词缀</el-button></a>
+          <a :href="`https://poedb.tw/${currentServer.id === 'international' ? 'us' : 'cn'}/Modifiers`" target="_blank" rel="noopener noreferrer"><el-button type="primary" plain>{{ currentServer.id === 'international' ? '国际服' : '国服' }}编年史</el-button></a>
         </div>
         <div class="form-item">
           <label class="form-label">操作</label>
@@ -109,13 +111,14 @@ async function handleStart() {
 </script>
 
 <style scoped lang="less">
-.module-section { margin-bottom: var(--spacing-md); padding: var(--spacing-lg); border: 1px solid var(--border-base); border-radius: 8px; background: var(--bg-primary); }
-.form-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--spacing-md); }
+.form-row + .form-row { margin-top: 10px; }
+.module-section { margin-bottom: var(--spacing-md); padding: 14px 16px; border: 1px solid var(--border-base); border-radius: 8px; background: var(--bg-primary); }
+.form-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 12px; }
 .form-item { display: flex; flex-direction: column; gap: var(--spacing-xs); }
 .form-label { color: var(--text-regular); font-size: var(--font-size-sm); font-weight: 500; }
 .preset-coordinate-row { display: flex; align-items: center; margin-bottom: var(--spacing-md); padding-bottom: var(--spacing-md); border-bottom: 1px solid var(--border-lighter); }
 .compact-coordinate { flex-direction: row; align-items: center; gap: var(--spacing-sm); }
 .compact-coordinate .form-label { flex: 0 0 auto; white-space: nowrap; }
-.shortcut-input { width: 140px; }
+.shortcut-input { width: 130px; }
 a { display: inline-flex; text-decoration: none; }
 </style>
