@@ -124,7 +124,11 @@ export const useJunfengStore = defineStore('junfeng', () => {
     busy.value = true
     try {
       if (settings.value.enabled) await sync()
+      const previousState = state.value
       preview.value = unwrap(await electronApi.junfeng.preview())
+      if (previousState === state.value && preview.value && !preview.value.modelError && !running.value) {
+        state.value = { ...state.value, reason: '', failureCode: '', configurationIssueId: '', configurationIssues: [] }
+      }
       void reportDiagnosticRecovery('junfeng', 'detection')
       return preview.value
     } catch (error) {

@@ -2,78 +2,41 @@
   <div class="dashboard-page">
     <QuickSessionBar />
 
+    <section v-if="healthHasIssues" class="health-issue-strip" aria-label="需要处理" aria-live="polite">
+      <div v-for="item in attentionHealthItems" :key="item.id" class="health-issue-row">
+        <div class="health-issue-copy">
+          <strong>{{ item.label }}</strong>
+          <span>{{ item.text }}</span>
+        </div>
+        <el-button v-if="item.action" size="small" type="warning" plain @click="openHealthAction(item.action)">
+          {{ item.action.label }}
+        </el-button>
+        <el-button v-else size="small" :loading="refreshing" @click="refresh">重新检测</el-button>
+      </div>
+    </section>
+
     <MapTrackerDashboard
       @configure="mapTrackerSettingsVisible = true; mapTrackerDetailsVisible = false"
       @history="mapTrackerDetailsVisible = true; mapTrackerSettingsVisible = false"
     />
 
-    <section class="health-panel" :class="{ warning: healthHasIssues, compact: !healthHasIssues }">
-      <header>
-        <div class="health-heading">
-          <span class="health-indicator" :class="healthHasIssues ? 'is-warning' : 'is-ready'" />
-          <el-icon><Monitor /></el-icon>
-          <strong>{{ healthHasIssues ? '运行与系统环境' : '运行环境正常' }}</strong>
-          <el-tag v-if="healthHasIssues" size="small" type="warning" effect="plain">
-            {{ attentionHealthItems.length }} 项待关注
-          </el-tag>
-          <el-tag v-else size="small" type="success" effect="plain">全部就绪</el-tag>
-        </div>
-
-        <div v-if="!healthHasIssues" class="summary-band summary-band--compact" aria-label="模块状态汇总">
-          <button
-            v-for="item in summaryItems"
-            :key="item.state"
-            type="button"
-            class="summary-chip"
-            :class="`summary-${item.state}`"
-            aria-haspopup="dialog"
-            @click="selectedState = item.state"
-          >
-            <span class="summary-chip-label">{{ item.label }}</span>
-            <strong>{{ item.state === 'environment' ? '正常' : summary[item.state] }}</strong>
-          </button>
-        </div>
-
-        <el-button size="small" :icon="Refresh" :loading="refreshing" @click="refresh">刷新状态</el-button>
-      </header>
-
-      <template v-if="healthHasIssues">
-        <div v-if="attentionHealthItems.length" class="health-issue-strip">
-          <div v-for="item in attentionHealthItems" :key="item.id" class="health-issue-row">
-            <div class="health-issue-copy">
-              <strong>{{ item.label }}</strong>
-              <span>{{ item.text }}</span>
-            </div>
-            <el-button
-              v-if="item.action"
-              size="small"
-              type="warning"
-              plain
-              @click="openHealthAction(item.action)"
-            >
-              {{ item.action.label }}
-            </el-button>
-          </div>
-        </div>
-
-        <div class="summary-band" aria-label="模块状态汇总">
-          <button
-            v-for="item in summaryItems"
-            :key="item.state"
-            type="button"
-            :class="`summary-${item.state}`"
-            aria-haspopup="dialog"
-            @click="selectedState = item.state"
-          >
-            <span class="summary-icon"><component :is="item.icon" /></span>
-            <span class="summary-copy">
-              <strong>{{ item.state === 'environment' ? '需要关注' : summary[item.state] }}</strong>
-              <span>{{ item.label }}</span>
-            </span>
-            <el-icon class="summary-arrow"><ArrowRight /></el-icon>
-          </button>
-        </div>
-      </template>
+    <section class="health-panel" :class="{ compact: !healthHasIssues }">
+      <div class="summary-band" aria-label="模块状态汇总">
+        <button
+          v-for="item in summaryItems"
+          :key="item.state"
+          type="button"
+          class="summary-chip"
+          :class="['summary-' + item.state, { 'has-errors': item.state === 'error' && summary.error > 0 }]"
+          aria-haspopup="dialog"
+          @click="selectedState = item.state"
+        >
+          <el-icon><component :is="item.icon" /></el-icon>
+          {{ item.label }}
+          <strong v-if="item.state !== 'environment'">{{ summary[item.state] }}</strong>
+        </button>
+      </div>
+      <el-button size="small" :icon="Refresh" :loading="refreshing" @click="refresh">刷新状态</el-button>
     </section>
 
     <section class="business-sections" aria-label="业务模块">
@@ -163,7 +126,6 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ArrowDown,
-  ArrowRight,
   Box,
   Briefcase,
   Coin,
@@ -221,6 +183,7 @@ const {
   disabledModules,
   summary,
   healthItems,
+  attentionHealthItems,
   healthHasIssues,
   refreshing,
   refresh,
@@ -245,9 +208,6 @@ const finishDetailsClose = () => {
 const moduleGroups = computed(() => (
   groupDashboardModules(enabledModules.value).filter(group => group.modules.length > 0)
 ))
-const attentionHealthItems = computed(() => (
-  healthItems.value.filter(item => item.status !== 'ready')
-))
 const disabledModulePreview = computed(() => (
   disabledModules.value.map(module => module.title).join(' · ')
 ))
@@ -265,61 +225,22 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   min-width: 0;
   color: var(--text-primary);
 }
-.health-panel header,
-.health-heading,
+.health-panel,
+.summary-band,
 .section-title,
 .section-title > div {
   display: flex;
   align-items: center;
-}
-
-.health-panel {
-  margin-bottom: 20px;
-  border: 1px solid var(--border-base);
-  border-radius: 10px;
-  background: var(--surface-1, var(--bg-primary));
-  box-shadow: inset 0 1px rgba(255,255,255,.025);
-  overflow: hidden;
-
-  &.compact {
-    border-color: color-mix(in srgb, var(--el-color-success) 32%, var(--border-base));
-    background: color-mix(in srgb, var(--el-color-success) 5%, var(--surface-1, var(--bg-primary)));
-
-    header {
-      min-height: 44px;
-      padding: 6px 14px;
-    }
-  }
-
-  &.warning {
-    border-color: color-mix(in srgb, var(--el-color-warning) 55%, var(--border-base));
-  }
-}
-
-.health-panel header { justify-content: space-between; gap: 12px; min-height: 50px; padding: 0 16px; flex-wrap: wrap; }
-.health-heading { gap: 8px; flex-wrap: wrap; }
-.health-indicator {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  &.is-ready { background: var(--el-color-success); }
-  &.is-warning { background: var(--el-color-warning); }
-}
-
-.summary-band--compact {
-  display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  margin: 0 auto 0 6px;
-  border: 0;
-  background: transparent;
-  overflow: visible;
 }
+.health-panel { justify-content: space-between; margin-bottom: 16px; }
+.health-panel:not(.compact) .summary-environment { color: var(--el-color-warning); }
 .summary-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--border-base);
   border-radius: 999px;
   background: var(--surface-1, var(--bg-primary));
@@ -341,14 +262,13 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   }
 }
 .summary-chip.summary-running strong { color: var(--el-color-success); }
-.summary-chip.summary-error strong { color: var(--el-color-danger); }
-.summary-chip.summary-environment strong { font-family: inherit; color: var(--el-color-success); }
+.summary-chip.has-errors strong { color: var(--el-color-danger); }
 
 .health-issue-strip {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin: 0 16px 12px;
+  margin-bottom: 16px;
 }
 .health-issue-row {
   display: flex;
@@ -368,47 +288,8 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   flex-wrap: wrap;
 
   strong { font-size: 13px; color: var(--text-primary); }
-  span { font-size: 12px; color: var(--text-secondary); }
+  span { font-size: 12px; color: var(--text-regular); overflow-wrap: anywhere; }
 }
-
-.summary-band:not(.summary-band--compact) {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 0 16px 16px;
-  overflow: hidden;
-  border: 1px solid var(--border-base);
-  border-radius: 8px;
-  background: var(--surface-1, var(--bg-primary));
-}
-.summary-band:not(.summary-band--compact) > button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  min-height: 70px;
-  padding: 12px 16px;
-  border: 0;
-  border-right: 1px solid var(--border-base);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background .15s ease;
-}
-.summary-band:not(.summary-band--compact) > button:last-child { border-right: 0; }
-.summary-band:not(.summary-band--compact) > button:hover { background: var(--surface-2, var(--el-fill-color-light)); }
-.summary-band:not(.summary-band--compact) > button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -3px; }
-.summary-icon { display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; }
-.summary-icon svg { width: 26px; height: 26px; }
-.summary-copy { min-width: 0; }
-.summary-copy strong { display: block; font-family: var(--font-numeric); font-size: 20px; line-height: 1.3; }
-.summary-copy > span { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 12px; }
-.summary-arrow { margin-left: auto; color: var(--text-secondary); }
-.summary-running .summary-icon { color: var(--el-color-success); }
-.summary-error .summary-icon { color: var(--el-color-danger); }
-.summary-environment .summary-icon { color: var(--el-color-primary); }
-.summary-environment .summary-copy strong { font-family: inherit; font-size: 15px; }
 
 .business-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; padding-bottom: 4px; }
 .module-section { min-width: 0; }
@@ -526,13 +407,4 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   }
 }
 
-@media (max-width: 780px) {
-  .summary-band--compact { margin-left: 0; width: 100%; flex-wrap: wrap; }
-  .summary-band:not(.summary-band--compact) { grid-template-columns: 1fr; }
-  .summary-band:not(.summary-band--compact) > button { border-right: 0; border-bottom: 1px solid var(--border-base); }
-  .summary-band:not(.summary-band--compact) > button:last-child { border-bottom: 0; }
-}
-@media (max-width: 500px) {
-  .health-panel header { align-items: flex-start; padding-top: 10px; padding-bottom: 10px; }
-}
 </style>

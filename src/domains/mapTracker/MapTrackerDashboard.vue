@@ -3,6 +3,12 @@
     <header class="dashboard-header">
       <div class="header-title">
         <h2>今日刷图</h2>
+        <el-switch
+          :model-value="store.enabled"
+          :disabled="store.busy"
+          active-text="地图追踪"
+          @change="enable"
+        />
         <template v-if="store.enabled">
           <span v-if="store.isInternational && store.chaosPerDivine > 0" class="rate-pill mono-num">
             1 D ≈ {{ Math.round(store.chaosPerDivine) }} C
@@ -71,14 +77,13 @@
 
         <el-button size="small" @click="$emit('configure')">刷图设置</el-button>
         <el-button size="small" @click="$emit('history')">历史战绩</el-button>
-        <el-switch
-          :model-value="store.enabled"
-          :disabled="store.busy"
-          active-text="地图追踪"
-          @change="enable"
-        />
       </div>
     </header>
+
+    <div v-if="store.error || store.snapshot.errors?.length" class="tracker-error">
+      <el-alert :title="store.error || store.snapshot.errors.join('；')" type="error" :closable="false" show-icon />
+      <el-button size="small" plain @click="$emit('configure')">检查刷图设置</el-button>
+    </div>
 
     <template v-if="store.enabled">
       <MapTrackerLiveStrip
@@ -135,14 +140,6 @@
         />
       </div>
     </template>
-
-    <el-alert
-      v-if="store.error || store.snapshot.errors?.length"
-      class="tracker-error"
-      :title="store.error || store.snapshot.errors.join('；')"
-      type="error"
-      :closable="false"
-    />
   </section>
 </template>
 
@@ -319,12 +316,12 @@ async function toggleLootExcluded(row) {
 
 <style scoped lang="less">
 .mapping-dashboard {
-  margin-bottom: 20px;
-  padding: 20px 22px;
-  border: 1px solid var(--border-base);
-  border-radius: 12px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--brand-color) 42%, var(--border-base));
+  border-radius: 10px;
   background:
-    radial-gradient(ellipse at top right, rgba(176, 139, 76, 0.14), transparent 58%),
+    radial-gradient(ellipse at top right, color-mix(in srgb, var(--brand-color) 12%, transparent), transparent 58%),
     var(--surface-1, var(--bg-primary));
   color: var(--text-primary);
   display: grid;
@@ -333,7 +330,7 @@ async function toggleLootExcluded(row) {
   min-width: 0;
 
   &.collapsed {
-    padding: 14px 18px;
+    padding: 12px 16px;
     gap: 10px;
   }
 }
@@ -363,7 +360,7 @@ async function toggleLootExcluded(row) {
 }
 
 .collapsed .header-title h2 {
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .collapsed-hint {
@@ -468,7 +465,10 @@ async function toggleLootExcluded(row) {
 }
 
 .tracker-error {
-  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {

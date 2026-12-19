@@ -1,11 +1,27 @@
 <template>
   <PrimaryPageShell
+    ref="shellRef"
     v-model:active-tab="activeTab"
     class="bag-page"
     :tabs="BAG_TABS"
     help-page-id="bag"
     @tab-change="handleStorageTabChange"
   >
+
+    <template v-if="bagStore.isStashing || stashPickupStore.running || junfengStore.running" #tabs-extra>
+      <div class="running-tasks" role="group" aria-label="运行中的存取任务">
+        <span class="running-label">运行中</span>
+        <el-button v-if="bagStore.isStashing" size="small" type="danger" :icon="VideoPause" @click="handleStopStash">
+          停止入库
+        </el-button>
+        <el-button v-if="stashPickupStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(stashPickupStore)">
+          停止仓库取件
+        </el-button>
+        <el-button v-if="junfengStore.running" size="small" type="danger" :icon="VideoPause" @click="stopPickup(junfengStore)">
+          停止君锋镇取件
+        </el-button>
+      </div>
+    </template>
 
     <template v-if="activeTab === 'inbound'">
       <div class="section-header"><h3 class="section-title">背包安全入库</h3></div>
@@ -76,16 +92,14 @@
                     <el-tag type="danger">未识别 {{ bagStore.stashStats.unreadableSlots }}</el-tag>
                   </div>
                 </el-form-item>
-                <el-form-item v-if="bagStore.lastStopReason" label="停止原因" class="module-summary-detail">
+                <el-form-item v-if="!bagStore.isStashing && isAbnormalStop(bagStore.lastStopReason)" label="停止原因" class="module-summary-detail">
                   <div class="configuration-correction-alert">
                     <el-alert :closable="false" type="warning" :title="formatBagStopReason(bagStore.lastStopReason)" />
                     <el-button v-if="bagCorrectionIssue" type="warning" plain @click="openBagCorrection">
                       重新配置
                     </el-button>
+                    <el-button v-else plain @click="shellRef?.openHelp()">查看说明</el-button>
                   </div>
-                </el-form-item>
-                <el-form-item v-if="bagStore.isStashing" class="module-summary-detail">
-                  <el-button type="danger" :icon="VideoPause" @click="handleStopStash">停止入库</el-button>
                 </el-form-item>
               </el-form>
             </el-card>
@@ -272,19 +286,19 @@
                   :disabled="!stashPickupStore.settings.enabled"
                   @click="previewStashPickup"
                 >检测预览</el-button>
-                <el-button v-if="stashPickupStore.running" type="danger" @click="stashPickupStore.stop()">停止取件</el-button>
                 <el-tag :type="stashPickupStatus.type">{{ stashPickupStatus.text }}</el-tag>
                 <el-tag>候选格 {{ stashPickupStore.state.candidateCells }}</el-tag>
-                <el-tag type="warning">模糊格 {{ stashPickupStore.state.uncertainCells }}</el-tag>
-                <el-tag type="warning">剩余 {{ stashPickupStore.state.remainingCells }}</el-tag>
+                <el-tag :type="stashPickupStore.state.uncertainCells ? 'warning' : 'info'">模糊格 {{ stashPickupStore.state.uncertainCells }}</el-tag>
+                <el-tag type="info">剩余 {{ stashPickupStore.state.remainingCells }}</el-tag>
                 <el-tag type="success">已取 {{ stashPickupStore.state.pickedItems }}</el-tag>
                 <el-tag v-if="stashPickupStore.state.modelVersion">模型 {{ stashPickupStore.state.modelVersion }}</el-tag>
               </div>
-              <div v-if="stashPickupStore.state.reason" class="configuration-correction-alert">
+              <div v-if="!stashPickupStore.running && isAbnormalStop(stashPickupStore.state.reason)" class="configuration-correction-alert">
                 <el-alert :title="stashPickupStopReason" type="warning" :closable="false" />
                 <el-button v-if="stashPickupCorrectionIssue" type="warning" plain @click="openStashPickupCorrection">
                   重新配置
                 </el-button>
+                <el-button v-else plain @click="shellRef?.openHelp()">查看说明</el-button>
               </div>
               <div v-if="stashPickupStore.preview" class="stash-pickup-preview">
                 <div>
@@ -338,17 +352,17 @@
               </el-form>
               <div class="stash-pickup-actions">
                 <el-button :loading="junfengStore.busy" @click="previewJunfeng">检测预览</el-button>
-                <el-button v-if="junfengStore.running" type="danger" @click="junfengStore.stop()">停止取件</el-button>
                 <el-tag :type="junfengStatus.type">{{ junfengStatus.text }}</el-tag>
                 <el-tag>候选物品 {{ junfengStore.state.candidateItems }}</el-tag>
-                <el-tag type="warning">模糊格 {{ junfengStore.state.uncertainCells }}</el-tag>
+                <el-tag :type="junfengStore.state.uncertainCells ? 'warning' : 'info'">模糊格 {{ junfengStore.state.uncertainCells }}</el-tag>
                 <el-tag type="success">已取 {{ junfengStore.state.pickedItems }}</el-tag>
               </div>
-              <div v-if="junfengStore.state.reason" class="configuration-correction-alert">
+              <div v-if="!junfengStore.running && isAbnormalStop(junfengStore.state.reason)" class="configuration-correction-alert">
                 <el-alert :title="junfengStopReason" type="warning" :closable="false" />
                 <el-button v-if="junfengCorrectionIssue" type="warning" plain @click="openJunfengCorrection">
                   重新配置
                 </el-button>
+                <el-button v-else plain @click="shellRef?.openHelp()">查看说明</el-button>
               </div>
               <div v-if="junfengStore.preview" class="junfeng-preview">
                 <div class="junfeng-preview__summary">
@@ -420,6 +434,7 @@ import { configurationIssueFromFailure } from '@/domains/configurationGuide/conf
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
 import { currentServer } from '@/utils/serverContext.js'
 
+const shellRef = ref(null)
 const bagStore = useBagStore()
 const stashPickupInputAvailable = currentServer.id === 'cn' || currentServer.capabilities['stash-pickup']?.gameInputAvailable === true
 const junfengInputAvailable = currentServer.id === 'cn' || currentServer.capabilities.junfeng?.gameInputAvailable === true
@@ -478,7 +493,12 @@ function handleStorageTabChange(tab) {
 }
 
 function openStashPickupCorrection() {
+  const failedState = stashPickupStore.state
   openConfigurationCorrectionGuide({
+    onComplete: () => {
+      if (stashPickupStore.state !== failedState) return
+      stashPickupStore.state = { ...failedState, reason: '', failureCode: '', configurationIssueId: '', configurationIssues: [] }
+    },
     moduleId: CONFIGURATION_MODULES.stashPickup,
     actionId: CONFIGURATION_ACTIONS.start,
     title: '重新配置仓库取件',
@@ -496,7 +516,11 @@ function openStashPickupCorrection() {
 }
 
 function openBagCorrection() {
+  const failedState = bagStore.lastFailure
   openConfigurationCorrectionGuide({
+    onComplete: () => {
+      if (bagStore.lastFailure === failedState) bagStore.setStopReason('')
+    },
     moduleId: CONFIGURATION_MODULES.bag,
     actionId: CONFIGURATION_ACTIONS.start,
     title: '重新配置背包安全入库',
@@ -520,7 +544,12 @@ function openBagCorrection() {
 }
 
 function openJunfengCorrection() {
+  const failedState = junfengStore.state
   openConfigurationCorrectionGuide({
+    onComplete: () => {
+      if (junfengStore.state !== failedState) return
+      junfengStore.state = { ...failedState, reason: '', failureCode: '', configurationIssueId: '', configurationIssues: [] }
+    },
     moduleId: CONFIGURATION_MODULES.junfeng,
     actionId: CONFIGURATION_ACTIONS.start,
     title: '重新配置君锋镇取件',
@@ -536,6 +565,10 @@ function openJunfengCorrection() {
       gridRegion: junfengStore.settings.gridRegion
     })
   })
+}
+
+function isAbnormalStop(reason) {
+  return Boolean(reason) && !['user', 'user-stopped', 'completed', 'process-ended', 'no-candidates'].includes(reason)
 }
 
 const detectionStatus = computed(() => {
@@ -555,6 +588,7 @@ const speedProfileSummaryText = computed(() => {
 const stashPickupStatus = computed(() => {
   const status = stashPickupStore.state.status
   if (status === 'running') return { type: 'warning', text: '正在取件' }
+  if (stashPickupStore.state.reason === 'no-candidates') return { type: 'info', text: '没有高置信高亮物品' }
   if (status === 'completed') return { type: 'success', text: '已完成' }
   if (status === 'stopped') return { type: 'info', text: '已停止' }
   return { type: 'info', text: stashPickupStore.settings.enabled ? '等待启动' : '功能未启用' }
@@ -570,7 +604,9 @@ const stashPickupStopReason = computed(() => ({
 }[stashPickupStore.state.reason] || `仓库取件已停止：${stashPickupStore.state.reason}`))
 const junfengStatus = computed(() => {
   if (junfengStore.running) return { type: 'warning', text: '正在取出高亮' }
+  if (junfengStore.state.reason === 'no-candidates') return { type: 'info', text: '没有高置信高亮物品' }
   if (junfengStore.state.status === 'completed') return { type: 'success', text: '已完成' }
+  if (junfengStore.state.status === 'stopped') return { type: 'info', text: '已停止' }
   if (!junfengStore.settings.enabled) return { type: 'info', text: '功能未启用' }
   return { type: 'info', text: '等待奖励界面' }
 })
@@ -703,9 +739,18 @@ function clearExcludedSlots() {
   return applyBagRuntimePatch({ inventoryLayout: { ...bagStore.inventoryLayout, excludedSlots: [] } })
 }
 
+async function stopPickup(store) {
+  try {
+    await store.stop()
+  } catch (error) {
+    ElMessage.error(`停止取件失败：${error.message}`)
+  }
+}
+
 async function handleStopStash() {
   try {
-    await stopBagStash()
+    const result = await stopBagStash()
+    if (!result?.success) throw new Error(result?.error?.message || result?.error || '未收到停止确认')
     ElMessage.info('已停止入库')
   } catch (error) {
     ElMessage.error(`停止入库失败：${error.message}`)
@@ -715,14 +760,21 @@ async function handleStopStash() {
 </script>
 
 <style scoped lang="less">
+.running-tasks { display: flex; align-items: center; gap: 8px; }
+.running-tasks .el-button + .el-button { margin-left: 0; }
+.running-label { color: var(--text-secondary); font-size: 12px; }
+@media (max-width: 900px) {
+  .running-label { display: none; }
+}
 .section-header { margin: 0 0 var(--spacing-sm) var(--spacing-xs); }
 .section-header--actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .calibration-actions { display: flex; align-items: center; gap: 8px; }
-.configuration-correction-alert { display: flex; align-items: center; gap: 10px; }
+.configuration-correction-alert { width: 100%; display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
+.stash-pickup-actions + .configuration-correction-alert { margin-top: 12px; }
 .section-title { margin: 0; font-size: var(--font-size-md); font-weight: 600; color: var(--text-primary); }
 .section-card { margin-bottom: var(--spacing-lg); box-shadow: none; border: 1px solid var(--border-base); }
-.module-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 18px 24px; }
+.module-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
 .module-summary-grid > .el-form-item { margin-bottom: 0; }
 .module-summary-detail { grid-column: 1 / -1; }
 .inbound-feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: var(--spacing-lg); margin-bottom: var(--spacing-lg); }

@@ -142,7 +142,11 @@ export const useStashPickupStore = defineStore('stashPickup', () => {
     busy.value = true
     try {
       if (settings.value.enabled) await syncRuntime()
+      const previousState = state.value
       preview.value = unwrap(await electronApi.stashPickup.preview())
+      if (previousState === state.value && preview.value && !preview.value.modelError && !running.value) {
+        state.value = { ...state.value, reason: '', failureCode: '', configurationIssueId: '', configurationIssues: [] }
+      }
       void reportDiagnosticRecovery('stashPickup', 'detection')
       return preview.value
     } catch (error) {

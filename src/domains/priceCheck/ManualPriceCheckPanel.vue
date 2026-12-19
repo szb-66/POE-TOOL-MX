@@ -1,39 +1,37 @@
 <template>
-  <div class="manual-price primary-page primary-page__scroll primary-page__content">
-    <header class="page-heading"><h2>国际服手动查价</h2><p>粘贴英文或当前汉化资源对应的简体、繁体混合物品文本，查询国际服官网挂单。此入口无需启动游戏，关闭快捷查价后仍可使用。</p></header>
-    <el-card>
-      <AccountLeagueConfigurationField />
-      <p>交易目录：{{ catalog?.counts?.stats || 0 }} 条词缀（{{ catalog?.gameVersion === 'live' ? '官网实时快照' : catalog?.gameVersion || '尚未加载' }}）</p>
-      <el-alert v-if="catalog?.warning" :title="catalog.warning" type="warning" :closable="false" />
-      <el-form label-position="top">
-        <el-form-item label="完整物品文本"><el-input v-model="text" type="textarea" :rows="9" :disabled="busy" placeholder="粘贴包含物品类别和稀有度（或 Item Class / Rarity）的完整物品文本" /></el-form-item>
-        <el-form-item label="词缀条件"><el-select v-model="initialSelection" :disabled="busy"><el-option label="自动选择可识别词缀" value="auto" /><el-option label="不附加词缀条件" value="none" /><el-option label="选择全部可识别词缀" value="all" /></el-select></el-form-item>
-      </el-form>
-      <div class="actions">
-        <el-button type="primary" :loading="busy" :disabled="!text.trim() || !account.settings.league || !account.status.authenticated || !catalog?.counts?.stats" @click="search">查询挂单</el-button>
-        <el-button :disabled="busy" @click="text = example">填入示例物品</el-button>
-        <el-button :loading="busy" @click="refreshCatalog">刷新官方目录</el-button>
-        <el-button v-if="result?.result?.queryId" :disabled="busy" @click="openOfficial">打开官网查询</el-button>
-      </div>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <el-alert v-if="result && !result.result" :title="result.model?.identityResolution?.message || '物品身份需要进一步确认，请补充完整文本或使用官网查询'" type="warning" :closable="false" />
-      <el-form v-if="result?.model?.identityResolution?.required" label-position="top">
-        <el-form-item label="选择未鉴定传奇的实际名称">
-          <div class="actions identity-candidates">
-            <el-button v-for="candidate in result.model.identityResolution.candidates" :key="candidate.key" :disabled="busy" @click="resolveIdentity(candidate.key)">{{ gameText(candidate.name) }}{{ candidate.legacy ? `（${gameText('遗产')}）` : '' }}</el-button>
-          </div>
-        </el-form-item>
-      </el-form>
-      <el-alert v-if="result?.model?.unknownStats?.length" :title="`${result.model.unknownStats.length} 条词缀尚未唯一识别，请更新资源或补充完整文本后重新查询`" type="warning" :closable="false" />
-      <template v-if="result?.result">
-        <p>官方匹配 {{ result.result.total }} 条；当前显示 {{ result.result.listings.length }} 条去重挂单。结果不是实际成交价。</p>
-        <el-table :data="result.result.listings" empty-text="没有符合条件的公开挂单">
-          <el-table-column prop="amount" label="价格" width="100" /><el-table-column label="通货"><template #default="{ row }">{{ gameText(row.currencyLabel || row.currency) }}</template></el-table-column>
-          <el-table-column prop="seller" label="卖家" /><el-table-column label="联系"><template #default="{ row }"><el-button :disabled="!row.whisper" link @click="copyWhisper(row.whisper)">复制私聊</el-button></template></el-table-column>
-        </el-table>
-        <el-button :loading="busy" :disabled="!result.remainingResultIds?.length" @click="loadMore">加载更多</el-button>
-      </template>
-    </el-card>
+  <div class="manual-price">
+    <p class="manual-hint">无需启动游戏或启用快捷查价。支持英文及当前汉化资源对应的简繁混合文本。</p>
+    <el-form label-position="top">
+      <el-form-item label="完整物品文本"><el-input v-model="text" type="textarea" :rows="5" :disabled="busy" placeholder="粘贴包含物品类别和稀有度（或 Item Class / Rarity）的完整物品文本" /></el-form-item>
+      <el-form-item label="词缀条件"><el-select v-model="initialSelection" :disabled="busy"><el-option label="自动选择可识别词缀" value="auto" /><el-option label="不附加词缀条件" value="none" /><el-option label="选择全部可识别词缀" value="all" /></el-select></el-form-item>
+    </el-form>
+    <div class="actions">
+      <el-button type="primary" :loading="busy" :disabled="!text.trim() || !account.settings.league || !account.status.authenticated || !catalog?.counts?.stats" @click="search">查询挂单</el-button>
+      <el-button :disabled="busy" @click="text = example">填入示例物品</el-button>
+      <el-button :loading="busy" @click="refreshCatalog">刷新官方目录</el-button>
+      <el-button v-if="result?.result?.queryId" :disabled="busy" @click="openOfficial">打开官网查询</el-button>
+    </div>
+    <p>交易目录：{{ catalog?.counts?.stats || 0 }} 条词缀（{{ catalog?.gameVersion === 'live' ? '官网实时快照' : catalog?.gameVersion || '尚未加载' }}）</p>
+    <el-alert v-if="catalog?.warning" :title="catalog.warning" type="warning" :closable="false" />
+    <AccountLeagueConfigurationField />
+    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <el-alert v-if="result && !result.result" :title="result.model?.identityResolution?.message || '物品身份需要进一步确认，请补充完整文本或使用官网查询'" type="warning" :closable="false" />
+    <el-form v-if="result?.model?.identityResolution?.required" label-position="top">
+      <el-form-item label="选择未鉴定传奇的实际名称">
+        <div class="actions identity-candidates">
+          <el-button v-for="candidate in result.model.identityResolution.candidates" :key="candidate.key" :disabled="busy" @click="resolveIdentity(candidate.key)">{{ gameText(candidate.name) }}{{ candidate.legacy ? `（${gameText('遗产')}）` : '' }}</el-button>
+        </div>
+      </el-form-item>
+    </el-form>
+    <el-alert v-if="result?.model?.unknownStats?.length" :title="`${result.model.unknownStats.length} 条词缀尚未唯一识别，请更新资源或补充完整文本后重新查询`" type="warning" :closable="false" />
+    <template v-if="result?.result">
+      <p>官方匹配 {{ result.result.total }} 条；当前显示 {{ result.result.listings.length }} 条去重挂单。结果不是实际成交价。</p>
+      <el-table :data="result.result.listings" empty-text="没有符合条件的公开挂单">
+        <el-table-column prop="amount" label="价格" width="100" /><el-table-column label="通货"><template #default="{ row }">{{ gameText(row.currencyLabel || row.currency) }}</template></el-table-column>
+        <el-table-column prop="seller" label="卖家" /><el-table-column label="联系"><template #default="{ row }"><el-button :disabled="!row.whisper" link @click="copyWhisper(row.whisper)">复制私聊</el-button></template></el-table-column>
+      </el-table>
+      <el-button :loading="busy" :disabled="!result.remainingResultIds?.length" @click="loadMore">加载更多</el-button>
+    </template>
   </div>
 </template>
 
@@ -114,6 +112,8 @@ onBeforeUnmount(() => { disposed = true; generation++; unsubscribe?.(); void ele
 </script>
 
 <style scoped lang="less">
+.manual-price :deep(.account-league-field) { padding-right: 36px; }
+.manual-hint { margin: 0 0 12px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .el-alert { margin-top: 12px; }

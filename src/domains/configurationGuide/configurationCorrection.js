@@ -10,6 +10,7 @@ export function openConfigurationCorrectionGuide({
   completeSubtitle,
   collect,
   execute,
+  onComplete,
   failure
 } = {}) {
   const issues = configurationIssuesFromFailure({ moduleId, actionId, ...failure })
@@ -26,6 +27,7 @@ export function openConfigurationCorrectionGuide({
     focusIssueId: issues[0].id,
     forcedIssues: issues,
     collect,
+    onComplete,
     execute: hasExecute ? execute : undefined
   })
 }

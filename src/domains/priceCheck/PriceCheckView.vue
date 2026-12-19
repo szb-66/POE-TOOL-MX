@@ -2,30 +2,37 @@
   <PrimaryPageShell class="price-check-page" :help-topics="helpTopics" help-title="查价帮助">
     <template #toolbar>
       <div class="price-check-toolbar-left">
-        <el-tag type="info" effect="plain" size="small">{{ currentServer.label }}</el-tag>
+        <strong>快捷查价</strong>
+        <el-switch
+          :model-value="store.settings.enabled"
+          :loading="store.loading"
+          aria-label="启用快捷查价"
+          :active-text="store.settings.enabled ? '已启用' : '已关闭'"
+          @change="toggleEnabled"
+        />
+        <span class="shortcut-label">查价快捷键</span>
+        <KeyCaptureInput
+          class="status-shortcut-input"
+          :model-value="appSettings.globalShortcuts.priceCheck"
+          placeholder="未设置"
+          @change="savePriceCheckShortcut"
+        />
         <el-tooltip content="配置游戏内快捷键打开查价浮层；快捷键未设置时不会触发物品捕获。" placement="top">
           <el-icon class="page-heading__help" tabindex="0" aria-label="查看查价说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </div>
-      <el-switch
-        :model-value="store.settings.enabled"
-        :loading="store.loading"
-        active-text="已启用"
-        inactive-text="已关闭"
-        @change="toggleEnabled"
-      />
+      <el-button size="small" plain @click="errorLogVisible = true">错误记录（{{ store.errorCount }}）</el-button>
     </template>
 
-      <el-row class="price-check-content app-grid" :gutter="16">
-        <el-col :span="24"><el-card>
-      <template #header>
-        <div class="card-header-row">
-          <strong>运行状态</strong>
-          <el-button size="small" plain @click="errorLogVisible = true">错误记录（{{ store.errorCount }}）</el-button>
-        </div>
-      </template>
-      <el-row class="status-grid app-grid" :gutter="16">
-        <el-col :xs="24" :sm="12" :md="6">
+    <el-collapse v-if="currentServer.id === 'international'" class="manual-query-panel">
+      <el-collapse-item title="手动粘贴物品查价" name="manual">
+        <ManualPriceCheckPanel />
+      </el-collapse-item>
+    </el-collapse>
+
+    <el-row class="price-check-content app-grid" :gutter="16">
+      <el-col :span="24"><el-card>
+        <div class="status-grid">
           <div class="status-cell">
             <span class="status-label">账号</span>
             <div class="status-inline">
@@ -41,8 +48,6 @@
               </el-button>
             </div>
           </div>
-        </el-col>
-        <el-col :xs="24" :sm="12" :md="6">
           <div class="status-cell">
             <span class="status-label">全局赛季</span>
             <el-select
@@ -74,48 +79,25 @@
               </el-button>
             </div>
           </div>
-        </el-col>
-        <el-col :xs="24" :sm="12" :md="6">
-          <div class="status-cell">
-            <span class="status-label">查价快捷键</span>
-            <KeyCaptureInput
-              class="status-shortcut-input"
-              :model-value="appSettings.globalShortcuts.priceCheck"
-              placeholder="点击录入快捷键"
-              @change="savePriceCheckShortcut"
-            />
-          </div>
-        </el-col>
-        <el-col :xs="24" :sm="12" :md="6">
           <div class="status-cell">
             <span class="status-label">交易目录</span>
             <strong>{{ catalogText }}</strong>
           </div>
-        </el-col>
-      </el-row>
-      <div class="analysis-rules-strip">
-        <AnalysisRulesStatusCard compact />
-      </div>
-      <el-alert
-        v-if="store.catalog?.warning"
-        class="catalog-warning"
-        :title="store.catalog.warning"
-        type="warning"
-        :closable="false"
-        show-icon
-      />
-      <el-button
-        v-if="store.catalog?.degraded"
-        class="settings-link"
-        :loading="store.loading"
-        @click="retryCatalog"
-      >重试官方目录</el-button>
-      <div v-if="store.error" class="price-check-error configuration-correction-alert">
-        <el-alert :title="store.error" type="error" :closable="false" show-icon />
-        <el-button v-if="priceCorrectionIssue" type="warning" plain @click="openPriceCorrection">
-          重新配置
-        </el-button>
-      </div>
+        </div>
+        <div v-if="catalogIssue" class="configuration-correction-alert">
+          <el-alert :title="catalogIssue" type="warning" :closable="false" show-icon />
+          <el-button plain :loading="store.loading" @click="retryCatalog">重试官方目录</el-button>
+        </div>
+        <div v-if="store.error" class="price-check-error configuration-correction-alert">
+          <el-alert :title="store.error" type="error" :closable="false" show-icon />
+          <el-button v-if="priceCorrectionIssue" type="warning" plain @click="openPriceCorrection">
+            重新配置
+          </el-button>
+          <el-button v-else plain @click="errorLogVisible = true">查看错误记录</el-button>
+        </div>
+        <div class="analysis-rules-strip">
+          <AnalysisRulesStatusCard compact />
+        </div>
         </el-card></el-col>
 
         <el-col :xs="24" :md="16"><el-card>
@@ -219,12 +201,12 @@
         <el-col :xs="24" :md="8"><el-card>
       <template #header><strong>使用说明与诊断</strong></template>
       <ol class="instructions">
-        <li>在上方运行状态卡片直接登录{{ currentServer.label }}账号、选择全局赛季并录入查价快捷键。</li>
+        <li>登录{{ currentServer.label }}账号、选择全局赛季，在顶部录入查价快捷键。</li>
         <li v-if="appSettings.globalShortcuts.priceCheck">开启查价器后，将鼠标悬停在游戏物品上，按 {{ priceCheckShortcutText }} 即可查价。</li>
         <li v-else>点击上方快捷键输入框录制顺手的查价快捷键（如 Ctrl+D），开启查价器后悬停物品按键即可使用。</li>
         <li>助手发送 Ctrl+C 读取物品详细文本；“立即查价”关闭时，请在浮窗确认条件后点击“搜索”。</li>
       </ol>
-      <p class="muted">查价报错会记录在“运行状态”卡片的“错误记录”入口中，可一键复制报错信息和物品完整文本。</p>
+      <p class="muted">查价报错会记录在页顶的“错误记录”入口中，可一键复制报错信息和物品完整文本。</p>
       <el-tag :type="catalogTagType">{{ catalogStateText }}</el-tag>
         </el-card></el-col>
 
@@ -233,7 +215,6 @@
         </el-col>
       </el-row>
 
-    <el-collapse v-if="currentServer.id === 'international'" class="manual-query-panel"><el-collapse-item title="手动粘贴物品查价" name="manual"><ManualPriceCheckPanel /></el-collapse-item></el-collapse>
     <PriceCheckErrorLogDialog v-model="errorLogVisible" />
   </PrimaryPageShell>
 </template>
@@ -268,6 +249,7 @@ const store = usePriceCheckStore()
 const account = usePoeAccountStore()
 const appSettings = useSettingsStore()
 const errorLogVisible = ref(false)
+const statusReadError = ref('')
 
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
@@ -323,11 +305,18 @@ const catalogVersionLabel = computed(() => {
 })
 const catalogText = computed(() => store.catalog
   ? `${catalogVersionLabel.value} · ${store.catalog.counts?.stats || 0} 词缀`
-  : '不可用')
-const catalogTagType = computed(() => store.catalog?.degraded || store.catalog?.stale ? 'warning' : 'success')
-const catalogStateText = computed(() => store.catalog?.degraded
-  ? '当前使用内置交易目录'
-  : store.catalog?.stale ? '交易目录可能已过期' : '官方交易目录可用')
+  : store.status || statusReadError.value ? '不可用' : '读取中')
+const catalogStateText = computed(() => {
+  if (!store.catalog) return statusReadError.value || (store.status ? '交易目录不可用' : '正在读取交易目录')
+  if (store.catalog.degraded) return '当前使用内置交易目录'
+  if (store.catalog.stale) return '交易目录可能已过期'
+  return '官方交易目录可用'
+})
+const catalogIssue = computed(() => {
+  if (!store.catalog) return store.status || statusReadError.value ? catalogStateText.value : ''
+  return store.catalog.warning || (store.catalog.degraded || store.catalog.stale ? catalogStateText.value : '')
+})
+const catalogTagType = computed(() => catalogIssue.value ? 'warning' : store.catalog ? 'success' : 'info')
 const priceCorrectionIssue = computed(() => configurationIssueFromFailure({
   moduleId: CONFIGURATION_MODULES.priceCheck,
   actionId: CONFIGURATION_ACTIONS.capture,
@@ -335,11 +324,17 @@ const priceCorrectionIssue = computed(() => configurationIssueFromFailure({
 }))
 
 function openPriceCorrection() {
+  const failure = store.failure
   openConfigurationCorrectionGuide({
+    onComplete: () => {
+      if (store.failure !== failure) return
+      store.error = ''
+      store.failure = null
+    },
     moduleId: CONFIGURATION_MODULES.priceCheck,
     actionId: CONFIGURATION_ACTIONS.capture,
     title: `重新配置${currentServer.label}查价`,
-    failure: store.failure,
+    failure,
     collect: () => collectPriceCheckConfigurationIssues({
       actionId: CONFIGURATION_ACTIONS.capture,
       authenticated: store.authenticated,
@@ -382,7 +377,8 @@ async function sampleCurrentLeagueDcRate() {
 async function retryCatalog() {
   try {
     await store.retryCatalog()
-    ElMessage.success('官方交易目录已更新')
+    statusReadError.value = ''
+    if (!catalogIssue.value) ElMessage.success('官方交易目录已更新')
   } catch (error) {
     ElMessage.error(error.message)
   }
@@ -432,7 +428,9 @@ async function savePriceCheckShortcut(value) {
 }
 
 onMounted(() => {
-  store.refreshStatus().catch(() => {})
+  store.refreshStatus().catch(error => {
+    statusReadError.value = error?.message || '读取交易目录失败'
+  })
   store.refreshErrorLog().catch(() => {})
   store.refreshHabits().catch(() => {})
   if (account.status.authenticated && account.leagues.length === 0) {
@@ -446,21 +444,32 @@ onMounted(() => {
 .price-check-content > .el-col > .el-card { width: 100%; }
 .price-check-toolbar-left { display: flex; align-items: center; gap: 8px; }
 .page-heading__help { color: var(--el-text-color-secondary); cursor: help; }
-.manual-query-panel { margin-top: 16px; }
-.card-header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.manual-query-panel {
+  margin-bottom: 16px;
+  padding: 0 16px;
+  border: 1px solid var(--border-base);
+  border-radius: 10px;
+  background: var(--surface-1);
+  --el-collapse-header-bg-color: transparent;
+  --el-collapse-content-bg-color: transparent;
+  --el-collapse-header-height: 42px;
+  :deep(.el-collapse-item__header) { color: var(--brand-color); font-weight: 600; border: 0; }
+  :deep(.el-collapse-item__wrap) { border: 0; }
+}
+.shortcut-label { margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--border-base); color: var(--text-secondary); font-size: 13px; }
+.status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; overflow-wrap: anywhere; }
+
 .muted { color: var(--el-text-color-secondary); }
 .status-grid .status-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .status-grid .status-label { color: var(--el-text-color-secondary); font-size: 13px; }
 .status-grid .status-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 28px; }
 .status-league-select { width: 100%; max-width: 200px; }
-.status-shortcut-input { max-width: 200px; }
+.status-shortcut-input { width: clamp(150px, 18vw, 200px); }
 .analysis-rules-strip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter, var(--border-base)); }
-.catalog-warning, .settings-link { margin-top: 16px; }
-.price-check-error { margin-top: 16px; }
-.configuration-correction-alert { display: flex; align-items: center; gap: 10px; }
+.configuration-correction-alert { margin-top: 12px; display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }
 .price-check-content .el-form .el-select { width: 280px; }
-.inline-hint { margin-left: 10px; color: var(--el-text-color-secondary); font-size: 12px; }
+.inline-hint { display: block; flex-basis: 100%; line-height: 1.6; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
 .dc-rate-field { display: flex; flex-direction: column; gap: 8px; width: 100%; }
 .dc-rate-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
 .dc-rate-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }

@@ -333,7 +333,12 @@ function profitColorClass(value) {
   color: var(--el-color-danger);
 }
 
-@media (max-width: 1040px) {
+@media (min-width: 800px) and (max-width: 1040px) {
+  .kpi-grid { gap: 8px; }
+  .kpi-card { padding: 10px; }
+}
+
+@media (max-width: 799px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

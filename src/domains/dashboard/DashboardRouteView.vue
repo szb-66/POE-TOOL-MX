@@ -86,6 +86,8 @@ onMounted(loadContent)
 
 <style scoped>
 .dashboard-route { position: relative; }
+/* 右侧页边距与卡片内边距合计 37px，避开战绩表的末列。 */
+.dashboard-route :deep(.page-help-fab) { right: 5px; bottom: 12px; width: 30px; height: 30px; padding: 0; }
 .dashboard-content { min-width: 0; }
 .dashboard-skeleton { box-sizing: border-box; overflow: hidden; }
 .dashboard-skeleton span { display: block; border-radius: 8px; background: var(--el-fill-color); animation: startup-pulse 1.2s ease-in-out infinite; }

@@ -323,7 +323,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
           ? { status: 'ready', text: `手动倍率 ${settingsStore.dpiScale}` }
           : settingsStore.dpiDetectionStatus === 'success'
             ? { status: 'ready', text: `已识别游戏窗口 · ${settingsStore.dpiScale}` }
-            : settingsStore.dpiDetectionStatus === 'detecting'
+            : ['idle', 'detecting'].includes(settingsStore.dpiDetectionStatus)
               ? { status: 'pending', text: '正在识别游戏窗口 DPI' }
               : { status: 'attention', text: settingsStore.dpiDetectionError || `使用回退倍率 ${settingsStore.dpiScale}` }
     const shortcutStatus = evaluateShortcutHealth({
@@ -334,7 +334,9 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       gameForeground: settingsStore.gameForeground
     })
     // 与 DPI 同源：跟随主窗口 focus 触发的 DPI 检测自动更新（显示模式探测与 DPI 模式无关）
-    const displayModeStatus = settingsStore.dpiDetectionStatus === 'detecting'
+    const waitingForGame = settingsStore.dpiDetectionStatus === 'idle'
+      && !settingsStore.gameDisplayMode && !hasSpecificDiagnostic && !serverMismatchStore.mismatch
+    const displayModeStatus = settingsStore.dpiDetectionStatus === 'detecting' || waitingForGame
       ? { status: 'pending', text: '正在识别游戏窗口' }
       : describeGameDisplayMode(settingsStore.gameDisplayMode)
         || (hasSpecificDiagnostic && settingsStore.gameDiagnosticMessage
@@ -353,7 +355,8 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       ...extraHealth
     ].map(item => ({ ...item, action: healthActionForItem(item) }))
   })
-  const healthHasIssues = computed(() => healthItems.value.some(item => item.status !== 'ready'))
+  const attentionHealthItems = computed(() => healthItems.value.filter(item => item.status === 'attention' || item.status === 'error'))
+  const healthHasIssues = computed(() => attentionHealthItems.value.length > 0)
 
   watch(
     [modules, healthItems],
@@ -1157,6 +1160,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
     disabledModules,
     summary,
     healthItems,
+    attentionHealthItems,
     healthHasIssues,
     refreshing,
     refresh,
