@@ -6,7 +6,9 @@ import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { PHASES, errorMessage, diagnostic } from './errors.js'
 import { MANAGEMENT, stat, readJson, writeJson, safePath, listFiles, isUserFile, recover, commitFiles } from './files.js'
-import { resolveRelease, download, extractArchive } from './download.js'
+import { resolveRelease, download, extractArchive, createElectronNetFetch } from './download.js'
+
+export { createElectronNetFetch }
 
 export const PROGRAMS = { charm: 'PoeCharm3.exe', pob: 'PathOfBuildingCommunity-Portable/Path of Building.exe' }
 const exec = promisify(execFile)
@@ -35,13 +37,25 @@ export function launchProgram(root) {
 }
 
 export class PobLauncherService extends EventEmitter {
-  constructor({ userData, resolve = resolveRelease, fetchArchive = download, extract = extractArchive,
+  constructor({ userData, fetchImpl, resolve, fetchArchive, extract = extractArchive,
     running = isRunning, launch = launchProgram, beforeWrite } = {}) {
     super()
     this.configFile = path.join(userData, 'pob-launcher.json')
     this.logFile = path.join(userData, 'logs', 'pob-launcher.log')
     this.logPending = Promise.resolve()
-    Object.assign(this, { resolve, fetchArchive, extract, running, launch, beforeWrite })
+    const defaultResolve = (component, options = {}) =>
+      resolveRelease(component, { ...(fetchImpl ? { fetchImpl } : {}), ...options })
+    const defaultFetchArchive = (release, destination, onProgress, options = {}) =>
+      download(release, destination, onProgress, { ...(fetchImpl ? { fetchImpl } : {}), ...options })
+    Object.assign(this, {
+      fetchImpl,
+      resolve: resolve || defaultResolve,
+      fetchArchive: fetchArchive || defaultFetchArchive,
+      extract,
+      running,
+      launch,
+      beforeWrite
+    })
     this.state = { directory: '', charm: { installed: false, version: '' }, pob: { installed: false, version: '' },
       busy: false, phase: 'idle', progress: null, message: '', error: '', warning: '', operationId: '', operation: '',
       revision: 0, stopping: false, cancellable: false, supported: process.platform === 'win32' }

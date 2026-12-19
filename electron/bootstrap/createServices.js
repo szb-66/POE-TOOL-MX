@@ -17,7 +17,7 @@ import { itemFootprintRegistry } from '../modules/items/footprintRegistry.js'
 import { CraftingService } from '../modules/crafting/service.js'
 import { PoeCnAuthService } from '../modules/chaosRecipe/auth.js'
 import { PobExportService } from '../modules/pobExport/service.js'
-import { PobLauncherService } from '../modules/pobLauncher/service.js'
+import { PobLauncherService, createElectronNetFetch } from '../modules/pobLauncher/service.js'
 import { PobAdvisorService } from '../modules/pobAdvisor/service.js'
 import { PoeCnStashClient } from '../modules/chaosRecipe/stashClient.js'
 import { ChaosRecipeService } from '../modules/chaosRecipe/service.js'
@@ -989,7 +989,9 @@ export async function createServices({
   })
 
   container.pobExport = new PobExportService({ session: poeCnSession, server: serverMode.server, auth: chaosAuth })
-  container.pobLauncher = new PobLauncherService({ userData: app.getPath('userData') })
+  // 优先使用 Electron Chromium 网络栈（net.fetch + net.request 重定向追踪），自动继承 Windows 系统代理/PAC
+  const pobLauncherFetch = createElectronNetFetch(net)
+  container.pobLauncher = new PobLauncherService({ userData: app.getPath('userData'), fetchImpl: pobLauncherFetch })
   container.pobAdvisor = new PobAdvisorService({
     pobExport: container.pobExport,
     pobLauncher: container.pobLauncher,

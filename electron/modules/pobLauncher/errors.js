@@ -60,8 +60,11 @@ function classifyNetErrToken(token) {
   if (/ERR_NAME_NOT_RESOLVED|ERR_DNS_/.test(token)) return { kind: 'dns', tag: token }
   if (/ERR_(?:CONNECTION_)?TIMED_OUT/.test(token)) return { kind: 'timeout', tag: token }
   if (/ERR_SSL_|ERR_CERT_/.test(token)) return { kind: 'tls', tag: token }
-  if (/ERR_PROXY_|ERR_TUNNEL_|ERR_CONNECTION_REFUSED/.test(token)) return { kind: 'proxy', tag: token }
-  if (/ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE/.test(token)) return { kind: 'interrupted', tag: token }
+  if (/ERR_PROXY_|ERR_MANDATORY_PROXY_|ERR_TUNNEL_|ERR_SOCKS_|ERR_CONNECTION_REFUSED/.test(token)) return { kind: 'proxy', tag: token }
+  if (/ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(token)) {
+    return { kind: 'interrupted', tag: token }
+  }
+  if (/ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE|ERR_NETWORK_/.test(token)) return { kind: 'unreachable', tag: token }
   return { kind: 'generic', tag: token }
 }
 

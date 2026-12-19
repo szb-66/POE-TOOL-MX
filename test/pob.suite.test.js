@@ -41,7 +41,7 @@ import { randomUUID as _m4_randomUUID, createHash as _m4_createHash } from 'node
 import { deflateSync as _m4_deflateSync } from 'node:zlib'
 import { PobLauncherService as _m4_PobLauncherService, PROGRAMS as _m4_PROGRAMS } from '../electron/modules/pobLauncher/service.js'
 import { commitFiles as _m4_commitFiles, recover as _m4_recover, MANAGEMENT as _m4_MANAGEMENT, writeJson as _m4_writeJson, stat as _m4_stat } from '../electron/modules/pobLauncher/files.js'
-import { extractArchive as _m4_extractArchive, resolveRelease as _m4_resolveRelease, download as _m4_download } from '../electron/modules/pobLauncher/download.js'
+import { extractArchive as _m4_extractArchive, resolveRelease as _m4_resolveRelease, download as _m4_download, createElectronNetFetch as _m4_createElectronNetFetch, toNodeReadable as _m4_toNodeReadable } from '../electron/modules/pobLauncher/download.js'
 import { createZipStreamMeter as _m4_createZipStreamMeter, parseBloblessTreePack as _m4_parseBloblessTreePack, resolveGithubArchiveUncompressedTotal as _m4_resolveGithubArchiveUncompressedTotal } from '../electron/modules/pobLauncher/archiveProgress.js'
 import _m5_test from 'node:test'
 import _m5_assert from 'node:assert/strict'
@@ -1315,6 +1315,151 @@ test('网络错误准确识别并给出网络代理/加速器兜底提示，保�
   assert.equal(diskFull.success, false)
   assert.match(diskFull.error, /^下载失败：磁盘空间不足（ENOSPC）/)
   assert.doesNotMatch(diskFull.error, /网络代理 \/ 加速器/)
+})
+
+test('Electron net.fetch 注入链路贯通版本查询、流式下载与进度估算，并准确转换 Chromium 网络错误', async t => {
+  const createElectronNetFetch = _m4_createElectronNetFetch
+  const toNodeReadable = _m4_toNodeReadable
+  const { Readable } = await import('node:stream')
+  const { EventEmitter } = await import('node:events')
+
+  // 1. 非 Electron 环境无 net.fetch 时安全回退到 fallbackFetch / globalThis.fetch
+  const fallback = async () => ({ ok: true })
+  assert.equal(createElectronNetFetch(null, fallback), fallback)
+  assert.equal(createElectronNetFetch({}, fallback), fallback)
+
+  // 2. toNodeReadable 兼容 Node Readable、Web ReadableStream 与跨 realm getReader() 流
+  for (const source of [
+    Readable.from([Buffer.from('abc')]),
+    new ReadableStream({ start(c) { c.enqueue(new Uint8Array([97, 98, 99])); c.close() } }),
+    {
+      getReader() {
+        let done = false
+        return {
+          async read() { if (done) return { done: true }; done = true; return { done: false, value: new Uint8Array([97, 98, 99]) } },
+          async cancel() {},
+          releaseLock() {}
+        }
+      }
+    }
+  ]) {
+    const chunks = []
+    for await (const chunk of toNodeReadable(source)) chunks.push(Buffer.from(chunk))
+    assert.equal(Buffer.concat(chunks).toString('utf8'), 'abc')
+  }
+
+  // 3. 模拟 Electron net（net.request 追踪真实重定向 finalUrl + net.fetch 负责下载与进度）
+  const sha = 'd'.repeat(40)
+  const charmZip = zipBuffer([{ name: 'PoeCharm-test/PoeCharm3.exe', data: 'MZ-charm' }])
+  const pobZip = zipBuffer([{ name: 'Path of Building.exe', data: 'MZ-pob' }])
+  const pobDigest = `sha256:${createHash('sha256').update(pobZip).digest('hex')}`
+  const requestCalls = []
+  const fetchCalls = []
+  const fakeNet = {
+    request({ url }) {
+      requestCalls.push(url)
+      const req = new EventEmitter()
+      req.headers = {}
+      req.setHeader = (k, v) => { req.headers[k] = v }
+      req.aborted = false
+      req.abort = () => { req.aborted = true }
+      let followCalled = false
+      req.followRedirect = () => { followCalled = true }
+      req.end = () => {
+        queueMicrotask(() => {
+          if (req.aborted) return
+          if (url.endsWith('/releases/latest')) {
+            req.emit('redirect', 302, 'GET', 'https://github.com/PathOfBuildingCommunity/PathOfBuilding/releases/tag/v2.69.1')
+            if (!followCalled || req.aborted) return
+          }
+          const res = new EventEmitter()
+          res.statusCode = 200
+          req.emit('response', res)
+          let body = ''
+          if (url.endsWith('.atom')) {
+            body = `<feed><id>tag:github.com,2008:/Chuanhsing/PoeCharm/commits/main</id><entry><id>tag:github.com,2008:Grit::Commit/${sha}</id></entry></feed>`
+          } else if (url.includes('/expanded_assets/v2.69.1')) {
+            body = `<ul><li><a href="/PathOfBuildingCommunity/PathOfBuilding/releases/download/v2.69.1/PathOfBuildingCommunity-Portable.zip">Portable</a><clipboard-copy value="${pobDigest}"></clipboard-copy></li></ul>`
+          } else {
+            body = '<h1>Release</h1>'
+          }
+          res.emit('data', Buffer.from(body))
+          res.emit('end')
+        })
+      }
+      return req
+    },
+    async fetch(url, options) {
+      fetchCalls.push({ url, options })
+      assert.equal('pobTrackFinalUrl' in (options || {}), false)
+      if (url.includes('api.github.com')) {
+        return new Response(JSON.stringify({ truncated: false, tree: [{ path: 'PoeCharm3.exe', type: 'blob', size: 8 }] }), { status: 200 })
+      }
+      const payload = url.includes('codeload.github.com') ? charmZip : pobZip
+      const responseHeaders = url.includes('codeload.github.com') ? {} : { 'content-length': String(payload.length) }
+      return new Response(payload, { status: 200, headers: responseHeaders })
+    }
+  }
+
+  // 确认全局 fetch 不会被调用（全部走注入的 Electron net 链路）
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  globalThis.fetch = async () => { throw new Error('must not bypass injected net.fetch') }
+
+  const { service, root } = await fixture(t, {
+    fetchImpl: createElectronNetFetch(fakeNet),
+    resolve: undefined,
+    fetchArchive: undefined,
+    extract: extractArchive
+  })
+  await service.setDirectory(root)
+  const installed = await service.install('install')
+  assert.equal(installed.success, true, installed.error)
+  assert.equal(installed.state.charm.version, sha)
+  assert.equal(installed.state.pob.version, 'v2.69.1')
+  assert.equal(requestCalls.length, 3)
+  assert.ok(fetchCalls.some(call => call.url.includes('codeload.github.com') && call.options.redirect === 'follow'))
+  assert.ok(fetchCalls.some(call => call.url.includes('PathOfBuildingCommunity-Portable.zip') && call.options.redirect === 'follow'))
+  assert.ok(fetchCalls.some(call => call.url.includes('api.github.com')))
+
+  // 4. Chromium net::ERR_* 典型错误全部准确识别为网络失败并给出「网络代理 / 加速器」兜底提示
+  const chromiumErrors = [
+    ['net::ERR_PROXY_CONNECTION_FAILED', /连接被拒绝或代理异常.*net::ERR_PROXY_CONNECTION_FAILED/],
+    ['net::ERR_TIMED_OUT', /连接超时.*net::ERR_TIMED_OUT/],
+    ['net::ERR_CONNECTION_RESET', /连接被中断.*net::ERR_CONNECTION_RESET/],
+    ['net::ERR_NAME_NOT_RESOLVED', /域名解析失败.*net::ERR_NAME_NOT_RESOLVED/],
+    ['net::ERR_SSL_PROTOCOL_ERROR', /安全连接握手中断.*net::ERR_SSL_PROTOCOL_ERROR/],
+    ['net::ERR_ADDRESS_UNREACHABLE', /目标网络不可达.*net::ERR_ADDRESS_UNREACHABLE/],
+    ['net::ERR_HTTP2_PROTOCOL_ERROR', /连接被中断.*net::ERR_HTTP2_PROTOCOL_ERROR/]
+  ]
+  for (const [netErrMsg, pattern] of chromiumErrors) {
+    const failingNet = {
+      request() {
+        const req = new EventEmitter()
+        req.setHeader = () => {}
+        req.abort = () => {}
+        req.end = () => { queueMicrotask(() => req.emit('error', new Error(netErrMsg))) }
+        return req
+      },
+      async fetch() { throw new Error(netErrMsg) }
+    }
+    const { service: errSvc, root: errRoot } = await fixture(t, {
+      fetchImpl: createElectronNetFetch(failingNet),
+      resolve: undefined,
+      fetchArchive: undefined
+    })
+    await errSvc.setDirectory(errRoot)
+    const result = await errSvc.install('install')
+    assert.equal(result.success, false)
+    assert.match(result.error, /网络代理 \/ 加速器/, result.error)
+    assert.match(result.error, pattern, result.error)
+    assert.doesNotMatch(result.error, /文件操作失败|VPN|科学上网|梯子/i, result.error)
+  }
+
+  // 5. createServices 主进程装配确认向 PobLauncherService 注入 createElectronNetFetch(net)
+  const createServicesSource = await fs.readFile(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(createServicesSource, /createElectronNetFetch\(net\)/)
+  assert.match(createServicesSource, /new PobLauncherService\(\{[^}]*fetchImpl:\s*pobLauncherFetch/)
 })
 })()
 

@@ -333,25 +333,31 @@ async function probeSizesViaFetch({ owner, repo, sha }, files, { signal, fetchIm
 export async function resolveGithubArchiveUncompressedTotal(archiveRef, { signal, fetchImpl = globalThis.fetch, probeHeadSizes } = {}) {
   try {
     if (signal?.aborted) return 0
-    const apiTotal = await fetchGithubTreeApiTotal(archiveRef, { signal, fetchImpl }).catch(() => 0)
+    let activeFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
+    let usingElectronNetFetch = false
+    if (activeFetch === NATIVE_FETCH) {
+      const electronNetFetch = await getElectronNetFetch()
+      if (electronNetFetch) {
+        activeFetch = electronNetFetch
+        usingElectronNetFetch = true
+      }
+    }
+    const apiTotal = await fetchGithubTreeApiTotal(archiveRef, { signal, fetchImpl: activeFetch }).catch(() => 0)
     if (apiTotal > 0) return apiTotal
     if (signal?.aborted) return 0
-    const files = await fetchBloblessFiles(archiveRef, { signal, fetchImpl })
+    const files = await fetchBloblessFiles(archiveRef, { signal, fetchImpl: activeFetch })
     if (!files?.length || signal?.aborted) return 0
     if (probeHeadSizes) {
       const customTotal = await probeHeadSizes(archiveRef, files, { signal })
       return Number.isFinite(customTotal) && customTotal > 0 ? customTotal : 0
     }
-    if (fetchImpl === NATIVE_FETCH) {
-      const electronNetFetch = await getElectronNetFetch()
-      if (electronNetFetch) {
-        return await probeSizesViaFetch(archiveRef, files, { signal, fetchImpl: electronNetFetch, concurrency: 12 })
-      }
-      if (!hasProxyEnv()) {
-        return await probeSizesViaHttp2(archiveRef, files, signal)
-      }
+    if (usingElectronNetFetch) {
+      return await probeSizesViaFetch(archiveRef, files, { signal, fetchImpl: activeFetch, concurrency: 12 })
     }
-    return await probeSizesViaFetch(archiveRef, files, { signal, fetchImpl, concurrency: 6 })
+    if (activeFetch === NATIVE_FETCH && !hasProxyEnv()) {
+      return await probeSizesViaHttp2(archiveRef, files, signal)
+    }
+    return await probeSizesViaFetch(archiveRef, files, { signal, fetchImpl: activeFetch, concurrency: 6 })
   } catch {
     return 0
   }

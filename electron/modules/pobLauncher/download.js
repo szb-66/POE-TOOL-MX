@@ -59,23 +59,148 @@ const GITHUB = 'https://github.com'
 const POB_REPO = '/PathOfBuildingCommunity/PathOfBuilding'
 const CHARM_FEED = `${GITHUB}/Chuanhsing/PoeCharm/commits/main.atom`
 const headers = { 'User-Agent': 'PoE-CN-Helper-PobLauncher', Accept: 'text/html,application/atom+xml' }
+const MAX_METADATA_BYTES = 10 * 1024 * 1024
+const MAX_REDIRECTS = 10
 const isNetworkHttpStatus = status => status === 403 || status === 407 || status === 408 || status === 429 || (status >= 500 && status <= 526)
-async function metadata(url, signal) {
-  const response = await fetch(url, { headers, signal: combinedSignal(signal, 30000) })
+
+function requestTextWithFinalUrl(net, url, { headers: reqHeaders, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('用户已停止操作', 'AbortError'))
+      return
+    }
+    const req = net.request({ method: 'GET', url, redirect: 'manual' })
+    for (const [key, value] of Object.entries(reqHeaders || {})) {
+      if (value != null) req.setHeader(key, String(value))
+    }
+    let settled = false
+    let finalUrl = url
+    let redirectCount = 0
+    const cleanup = () => { signal?.removeEventListener('abort', onAbort) }
+    const fail = error => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(signal?.aborted ? (signal.reason || new DOMException('用户已停止操作', 'AbortError')) : error)
+    }
+    const succeed = value => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const onAbort = () => {
+      try { req.abort() } catch {}
+      fail(signal?.reason || new DOMException('用户已停止操作', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    req.on('redirect', (_statusCode, _method, redirectUrl) => {
+      if (settled) return
+      redirectCount += 1
+      if (redirectCount > MAX_REDIRECTS) {
+        try { req.abort() } catch {}
+        fail(new Error('官方版本页面跳转次数过多'))
+        return
+      }
+      try {
+        finalUrl = new URL(redirectUrl, finalUrl).href
+      } catch {
+        try { req.abort() } catch {}
+        fail(new Error('官方版本页面跳转地址无效'))
+        return
+      }
+      req.followRedirect()
+    })
+    req.on('response', res => {
+      const status = Number(res.statusCode) || 0
+      const ok = status >= 200 && status < 300
+      const chunks = []
+      let size = 0
+      res.on('data', chunk => {
+        if (settled) return
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        size += buf.length
+        if (size > MAX_METADATA_BYTES) {
+          try { req.abort() } catch {}
+          fail(new Error('官方版本页面响应过大'))
+          return
+        }
+        chunks.push(buf)
+      })
+      res.on('end', () => {
+        const bodyText = Buffer.concat(chunks).toString('utf8')
+        succeed({ ok, status, url: finalUrl, text: async () => bodyText })
+      })
+      res.on('aborted', () => fail(new Error('net::ERR_CONNECTION_CLOSED')))
+      res.on('error', fail)
+    })
+    req.on('error', fail)
+    req.end()
+  })
+}
+
+// 优先使用 Electron Chromium 网络栈（自动继承 Windows 系统代理/PAC）；
+// Electron net.fetch 返回的 Response.url 为空串，元数据重定向校验需通过 net.request 追踪真实 finalUrl。
+export function createElectronNetFetch(net, fallbackFetch = globalThis.fetch) {
+  if (!net || typeof net.fetch !== 'function') return fallbackFetch
+  return (url, options = {}) => {
+    const method = String(options?.method || 'GET').toUpperCase()
+    if (options?.pobTrackFinalUrl && method === 'GET' && typeof net.request === 'function') {
+      return requestTextWithFinalUrl(net, url, options)
+    }
+    const { pobTrackFinalUrl: _ignored, ...fetchOptions } = options || {}
+    return net.fetch(url, fetchOptions)
+  }
+}
+
+export function toNodeReadable(body) {
+  if (body instanceof Readable || typeof body?.pipe === 'function') return body
+  if (typeof body?.getReader === 'function') {
+    try {
+      return Readable.fromWeb(body)
+    } catch {
+      const reader = body.getReader()
+      return Readable.from((async function * () {
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (value?.length) yield value
+          }
+        } finally {
+          reader.cancel().catch(() => {})
+          reader.releaseLock?.()
+        }
+      })())
+    }
+  }
+  if (typeof body?.[Symbol.asyncIterator] === 'function') return Readable.from(body)
+  throw new Error('安装包响应流不可读')
+}
+
+async function metadata(url, signal, fetchImpl) {
+  const activeFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
+  const response = await activeFetch(url, {
+    headers,
+    redirect: 'follow',
+    signal: combinedSignal(signal, 30000),
+    pobTrackFinalUrl: true
+  })
   if (!response.ok) {
     const status = Number(response.status) || 0
     const message = status === 403 || status === 429
       ? 'GitHub 官方页面暂时限制访问，请稍后重试' : `官方版本查询失败（HTTP ${status}）`
     throw Object.assign(new Error(message), { httpStatus: status, networkError: isNetworkHttpStatus(status) })
   }
+  if (!response.url) throw new Error('官方版本页面缺少最终地址，无法校验来源')
   const finalUrl = new URL(response.url)
   if (finalUrl.origin !== GITHUB || finalUrl.search || finalUrl.hash) throw new Error('官方版本页面跳转地址无效')
   return { url: finalUrl.href, text: await response.text() }
 }
 const combinedSignal = (signal, timeout) => signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout)
-export async function resolveRelease(component, { signal } = {}) {
+export async function resolveRelease(component, { signal, fetchImpl } = {}) {
   if (component === 'charm') {
-    const [data, load] = await Promise.all([metadata(CHARM_FEED, signal), loadHtmlParser()])
+    const [data, load] = await Promise.all([metadata(CHARM_FEED, signal, fetchImpl), loadHtmlParser()])
     const $ = load(data.text, { xmlMode: true })
     const sha = $('feed > entry').first().children('id').text().match(/^tag:github\.com,2008:Grit::Commit\/([a-f0-9]{40})$/)?.[1]
     if (data.url !== CHARM_FEED || $('feed > id').text() !== 'tag:github.com,2008:/Chuanhsing/PoeCharm/commits/main' || !sha) {
@@ -84,11 +209,11 @@ export async function resolveRelease(component, { signal } = {}) {
     return { version: sha, url: `https://codeload.github.com/Chuanhsing/PoeCharm/zip/${sha}` }
   }
   if (component !== 'pob') throw new Error('不支持的 PoB 组件')
-  const latest = await metadata(`${GITHUB}${POB_REPO}/releases/latest`, signal)
+  const latest = await metadata(`${GITHUB}${POB_REPO}/releases/latest`, signal, fetchImpl)
   const version = new URL(latest.url).pathname.match(/^\/PathOfBuildingCommunity\/PathOfBuilding\/releases\/tag\/(v?\d+(?:\.\d+){1,3})$/)?.[1]
   if (!version) throw new Error('无法确认官方 PoB 最新稳定版本')
   const assetsUrl = `${GITHUB}${POB_REPO}/releases/expanded_assets/${version}`
-  const [assets, load] = await Promise.all([metadata(assetsUrl, signal), loadHtmlParser()])
+  const [assets, load] = await Promise.all([metadata(assetsUrl, signal, fetchImpl), loadHtmlParser()])
   if (assets.url !== assetsUrl) throw new Error('PoB 官方安装包列表跳转地址无效')
   const $ = load(assets.text)
   const prefix = `${POB_REPO}/releases/download/${version}/`
@@ -105,7 +230,12 @@ export async function resolveRelease(component, { signal } = {}) {
   return { version, url: `${GITHUB}${asset.attr('href')}`, digest }
 }
 
-export async function download(release, destination, onProgress = () => {}, { signal, resolveArchiveTotal = resolveGithubArchiveUncompressedTotal } = {}) {
+export async function download(release, destination, onProgress = () => {}, {
+  signal,
+  fetchImpl,
+  resolveArchiveTotal = resolveGithubArchiveUncompressedTotal
+} = {}) {
+  const activeFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
   signal = combinedSignal(signal, 15 * 60 * 1000)
   const archiveRef = parseCodeloadArchiveUrl(release.url)
   const sizeController = archiveRef ? new AbortController() : null
@@ -121,7 +251,7 @@ export async function download(release, destination, onProgress = () => {}, { si
   if (sizeController) {
     if (signal.aborted) sizeController.abort(signal.reason)
     else signal.addEventListener('abort', onParentAbort, { once: true })
-    resolveArchiveTotal(archiveRef, { signal: sizeController.signal }).then(uncompressedTotal => {
+    resolveArchiveTotal(archiveRef, { signal: sizeController.signal, fetchImpl: activeFetch }).then(uncompressedTotal => {
       if (completed || signal.aborted || total > 0 || !(uncompressedTotal > 0)) return
       resolvedUncompressedTotal = uncompressedTotal
       if (received > 0) emitProgress()
@@ -129,7 +259,11 @@ export async function download(release, destination, onProgress = () => {}, { si
   }
 
   try {
-    const response = await fetch(release.url, { signal, headers: { 'User-Agent': headers['User-Agent'] } })
+    const response = await activeFetch(release.url, {
+      signal,
+      redirect: 'follow',
+      headers: { 'User-Agent': headers['User-Agent'] }
+    })
     if (!response.ok || !response.body) {
       const status = Number(response.status) || 0
       throw Object.assign(new Error(`安装包下载失败（HTTP ${status}）`), {
@@ -176,7 +310,7 @@ export async function download(release, destination, onProgress = () => {}, { si
       emitProgress()
       callback(null, chunk)
     } })
-    await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(destination, { flags: 'wx' }), { signal })
+    await pipeline(toNodeReadable(response.body), meter, createWriteStream(destination, { flags: 'wx' }), { signal })
     if (release.digest && release.digest !== `sha256:${hash.digest('hex')}`) throw new Error('安装包校验失败')
     completed = true
     onProgress({ received, total: total || received, unit: 'bytes', percent: 100, speed: 0 })
