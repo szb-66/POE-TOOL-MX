@@ -1,12 +1,14 @@
 <template>
   <div ref="row" class="affix-condition-row" :class="{ 'is-disabled': condition.enabled === false }">
     <el-switch
+      class="condition-switch"
       :model-value="condition.enabled !== false"
       size="small"
       :aria-label="`启用词缀 ${condition.keyword || '未填写'}`"
       @update:model-value="updateEnabled"
     />
     <el-autocomplete
+      class="condition-input"
       :placement="placement"
       :popper-style="{ '--affix-list-height': listHeight }"
       @focus="trackViewport"
@@ -54,7 +56,13 @@
       />
     </el-select>
 
-    <el-button :icon="Delete" circle size="small" @click="emit('remove')" />
+    <el-button
+      class="remove-condition-btn"
+      :icon="Delete"
+      size="small"
+      :aria-label="`删除词缀 ${condition.keyword || '未填写'}`"
+      @click="emit('remove')"
+    />
   </div>
 </template>
 
@@ -140,8 +148,58 @@ function suggestionSummary(item) {
 </script>
 
 <style scoped lang="less">
+.affix-condition-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.condition-switch {
+  flex: 0 0 auto;
+}
+.affix-condition-row :deep(.condition-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+.affix-condition-row :deep(.condition-input .el-input) {
+  width: 100%;
+  min-width: 0;
+}
+.affix-condition-row :deep(.condition-input .el-input__wrapper) {
+  padding: 1px 8px;
+}
+.tier-select {
+  flex: 0 0 134px;
+  width: 134px;
+}
+.affix-condition-row :deep(.tier-select .el-select__wrapper) {
+  padding: 4px 8px;
+  gap: 4px;
+  font-size: 13px;
+}
+.affix-condition-row :deep(.remove-condition-btn.el-button) {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin-left: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.affix-condition-row :deep(.remove-condition-btn.el-button:not(.is-disabled):hover) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger-color) 13%, transparent);
+  color: var(--danger-color);
+}
+.affix-condition-row :deep(.remove-condition-btn.el-button:not(.is-disabled):active) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger-color) 20%, transparent);
+  color: var(--danger-color);
+}
 .is-disabled > :not(.el-switch) {
-  opacity: 0.5;
+  opacity: 0.48;
 }
 .suggestion-title {
   flex-wrap: wrap;

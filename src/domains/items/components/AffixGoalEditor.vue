@@ -17,14 +17,50 @@
       </header>
       <div v-if="!isGroupCollapsed(group.id)" :id="`affix-group-${group.id}`" class="affix-columns">
         <div class="affix-column">
-          <div class="column-header"><span>必选词缀</span><el-tooltip content="本组合中的必选词缀必须全部出现" placement="top"><el-icon><QuestionFilled /></el-icon></el-tooltip></div>
-          <AffixConditionRow v-for="(condition, index) in group.requiredAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入必选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'requiredAffixes', index, $event)" @select="selectSuggestion(group, 'requiredAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'requiredAffixes', index)" />
-          <el-button text :icon="Plus" @click="addCondition(group, 'requiredAffixes')">添加必选词缀</el-button>
+          <div class="column-header">
+            <div class="column-title">
+              <span>必选词缀</span>
+              <el-tooltip content="本组合中的必选词缀必须全部出现" placement="top">
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+          </div>
+          <div class="column-body">
+            <template v-if="group.requiredAffixes.length">
+              <AffixConditionRow v-for="(condition, index) in group.requiredAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入必选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'requiredAffixes', index, $event)" @select="selectSuggestion(group, 'requiredAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'requiredAffixes', index)" />
+            </template>
+            <div v-else class="column-empty">
+              {{ group.selectedAffixes.length ? '暂未添加必选词缀，仅按右侧挑选词缀判定' : '暂未添加必选词缀' }}
+            </div>
+          </div>
+          <div class="column-footer">
+            <el-button class="add-condition-btn" text :icon="Plus" @click="addCondition(group, 'requiredAffixes')">添加必选词缀</el-button>
+          </div>
         </div>
         <div class="affix-column">
-          <div class="column-header"><span>挑选词缀</span><el-tooltip content="本组合满足其中指定数量即可" placement="top"><el-icon><QuestionFilled /></el-icon></el-tooltip><div class="count-selector"><span>包含数</span><el-input-number v-model="group.selectedCount" :min="1" :max="Math.max(enabledAffixConditionCount(group.selectedAffixes), 1)" :disabled="!enabledAffixConditionCount(group.selectedAffixes)" controls-position="right" size="small" @change="commit" /></div></div>
-          <AffixConditionRow v-for="(condition, index) in group.selectedAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入挑选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'selectedAffixes', index, $event)" @select="selectSuggestion(group, 'selectedAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'selectedAffixes', index)" />
-          <el-button text :icon="Plus" @click="addCondition(group, 'selectedAffixes')">添加挑选词缀</el-button>
+          <div class="column-header">
+            <div class="column-title">
+              <span>挑选词缀</span>
+              <el-tooltip content="本组合满足其中指定数量即可" placement="top">
+                <el-icon class="tip-icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div class="count-selector">
+              <span class="count-label">包含数</span>
+              <el-input-number v-model="group.selectedCount" class="count-input" :min="1" :max="Math.max(enabledAffixConditionCount(group.selectedAffixes), 1)" :disabled="!enabledAffixConditionCount(group.selectedAffixes)" controls-position="right" size="small" @change="commit" />
+            </div>
+          </div>
+          <div class="column-body">
+            <template v-if="group.selectedAffixes.length">
+              <AffixConditionRow v-for="(condition, index) in group.selectedAffixes" :key="condition.id" :condition="condition" placeholder="搜索或输入挑选词缀" :fetch-suggestions="fetchSuggestions" @update:condition="updateCondition(group, 'selectedAffixes', index, $event)" @select="selectSuggestion(group, 'selectedAffixes', index, $event)" @change="commit" @remove="removeCondition(group, 'selectedAffixes', index)" />
+            </template>
+            <div v-else class="column-empty">
+              {{ group.requiredAffixes.length ? '暂未添加挑选词缀，仅按左侧必选词缀判定' : '暂未添加挑选词缀' }}
+            </div>
+          </div>
+          <div class="column-footer">
+            <el-button class="add-condition-btn" text :icon="Plus" @click="addCondition(group, 'selectedAffixes')">添加挑选词缀</el-button>
+          </div>
         </div>
       </div>
     </section>
@@ -169,18 +205,107 @@ function removeGroup(index) {
 </script>
 
 <style scoped lang="less">
-.affix-group { padding: var(--spacing-md); margin-bottom: var(--spacing-md); border: 1px solid var(--border-lighter); border-radius: 8px; background: var(--bg-secondary); }
+.affix-group { padding: 14px; margin-bottom: var(--spacing-md); border: 1px solid var(--border-lighter); border-radius: 8px; background: var(--bg-secondary); }
 .group-header, .group-title, .group-actions, .column-header, .count-selector { display: flex; align-items: center; gap: var(--spacing-sm); }
-.group-header { justify-content: space-between; gap: var(--spacing-md); padding-bottom: var(--spacing-md); border-bottom: 1px solid var(--border-lighter); }
+.group-header { justify-content: space-between; gap: var(--spacing-md); padding-bottom: var(--spacing-sm); border-bottom: 1px solid var(--border-lighter); }
 .is-collapsed .group-header { padding-bottom: 0; border-bottom: 0; }
 .group-name { max-width: 280px; }
 .group-name :deep(.el-input__inner) { font-weight: 600; }
 .group-item-level { flex: none; }
 .group-title :deep(.el-button + .el-button) { margin-left: 0; }
-.affix-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-lg); padding-top: var(--spacing-md); }
-.column-header { min-height: 32px; margin-bottom: var(--spacing-sm); font-weight: 600; }
-.column-header .count-selector { margin-left: auto; font-size: var(--font-size-xs); font-weight: normal; }
-:deep(.affix-condition-row) { display: grid; grid-template-columns: auto minmax(0, 1fr) 170px auto; align-items: center; gap: var(--spacing-sm); margin-bottom: var(--spacing-sm); }
+.affix-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: var(--spacing-sm); }
+.affix-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--surface-1, var(--bg-primary));
+}
+.column-header {
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-lighter);
+}
+.column-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.tip-icon {
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: help;
+  transition: color 0.15s ease;
+
+  &:hover {
+    color: var(--text-regular);
+  }
+}
+.column-header .count-selector {
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-regular);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+.count-label { white-space: nowrap; }
+.count-input { width: 74px; }
+.count-selector :deep(.count-input .el-input__wrapper) {
+  padding-left: 8px;
+  padding-right: 28px;
+}
+.column-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 44px;
+}
+.column-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  text-align: center;
+}
+.column-footer {
+  margin-top: 10px;
+}
+.affix-column .column-footer :deep(.add-condition-btn.el-button.is-text) {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-secondary) 7%, transparent);
+  color: var(--text-regular);
+  font-size: var(--font-size-xs);
+
+  &:not(.is-disabled):hover {
+    background: color-mix(in srgb, var(--brand-color) 11%, transparent);
+    color: var(--brand-color);
+  }
+
+  &:not(.is-disabled):active {
+    background: color-mix(in srgb, var(--brand-color) 16%, transparent);
+    color: var(--brand-color);
+  }
+}
 .add-group { width: 100%; }
 :global(.affix-suggestion-popper.el-popper) { width: min(620px, calc(100vw - 32px)); }
 :global(.affix-suggestion-popper .el-autocomplete-suggestion) { min-width: 0 !important; }
