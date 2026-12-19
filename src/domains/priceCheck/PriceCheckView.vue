@@ -224,6 +224,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled, Refresh } from '@element-plus/icons-vue'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { resolveDisplayDcRate } from '../../utils/priceCheckSettings.js'
 import { CRAFTING_TOPICS, moduleHelpTopicsById } from '@/domains/help/helpContent.js'
 import { usePriceCheckStore } from '@/stores/priceCheck'
@@ -247,6 +248,7 @@ const statusReadError = ref('')
 const authText = computed(() => account.status.authenticated ? account.status.accountName : '未登录')
 const leagueText = computed(() => account.leagues.find(item => item.id === account.settings.league)?.name || account.settings.league || '未设置')
 const isPermanentLeague = computed(() => isPermanentLeagueName(account.settings.league))
+const isIsolatedLeague = computed(() => isChallengeCurrencyIsolatedLeague(account.settings.league))
 const effectiveDcRate = computed(() => resolveDisplayDcRate({
   statusDcRate: store.dcRate,
   league: account.settings.league,
@@ -263,7 +265,11 @@ const effectiveDcRateTagType = computed(() => {
 const effectiveDcRateText = computed(() => {
   const dc = effectiveDcRate.value
   const val = Number(dc?.value)
-  if (!(val > 0)) return isPermanentLeague.value ? '当前永久区未设置 D:C' : ''
+  if (!(val > 0)) {
+    if (isPermanentLeague.value) return '当前永久区未设置 D:C'
+    if (isIsolatedLeague.value) return '当前特殊赛季未设置 D:C'
+    return ''
+  }
   const sourceLabel = ({
     'trade-sample': '本服采样',
     manual: '手动',
@@ -280,6 +286,9 @@ const dcRateHintText = computed(() => {
   }
   if (isPermanentLeague.value) {
     return '当前为永久区，国服价格库仅提供当前挑战赛季自动行情，不会覆盖永久区；可点击“按当前赛季采样 D:C”或手动填写'
+  }
+  if (isIsolatedLeague.value) {
+    return '当前为特殊赛季，国服价格库仅提供当前挑战赛季自动行情，不会覆盖当前赛季；可点击“按当前赛季采样 D:C”或手动填写'
   }
   return '国服价格库自动行情仅对应当前挑战赛季；勾选“优先使用手动值”或点击采样可覆盖，0 表示不启用手动值'
 })

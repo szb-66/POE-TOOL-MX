@@ -2,17 +2,17 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { FEEDBACK_CONFIG, feedbackBaseUrl } from '../feedback/config.js'
-import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { PriceProvider, buildPriceCatalog, normalizeNameKey } from '../stashValuation/priceProvider.js'
 import { getCnPriceNameDictionary, mapCnCurrencyCategory } from './nameDictionary.js'
+
+export { isChallengeCurrencyIsolatedLeague }
 
 const CACHE_TTL_MS = 15 * 60 * 1000
 const FORCE_COOLDOWN_MS = 30 * 1000
 const REQUEST_TIMEOUT_MS = 15 * 1000
 const USER_AGENT = 'PoeHelper/2.6 (CN Price DB)'
 const SNAPSHOT_PATH = '/resources/cn-prices/v1/snapshot.json'
-
-const ISOLATED_SPECIAL_LEAGUE_RE = /(?:专家|无情|独狼|hardcore|ruthless|\bssf\b)/i
 
 function positiveFinite(value) {
   const num = Number(value)
@@ -24,10 +24,9 @@ function finiteNumber(value, fallback = null) {
   return Number.isFinite(num) ? num : fallback
 }
 
-export function isChallengeCurrencyIsolatedLeague(league) {
-  const text = String(league || '').trim()
-  if (!text) return false
-  return isPermanentLeagueName(text) || ISOLATED_SPECIAL_LEAGUE_RE.test(text)
+function isSupportedChallengeCurrencyScope(currency) {
+  const scope = String(currency?.scope || '').trim()
+  return !scope || scope === 'current_challenge'
 }
 
 export function cnPriceSnapshotUrl(config = FEEDBACK_CONFIG) {
@@ -135,64 +134,68 @@ export function buildCnPriceCatalogFromSnapshot(snapshot, {
 
   if (!isolated) {
     const currency = snapshot?.currency || {}
-    chaosPerDivine = positiveFinite(currency.divineChaosRate) || 0
-    if (currency.isStale) {
-      resolvedWarnings.push('国服通货行情源暂未刷新，当前展示最近一次清洗快照')
-    }
+    if (!isSupportedChallengeCurrencyScope(currency)) {
+      resolvedWarnings.push(`国服通货快照作用域（${String(currency.scope || '').trim()}）不匹配当前挑战赛季，已跳过自动通货价格`)
+    } else {
+      chaosPerDivine = positiveFinite(currency.divineChaosRate) || 0
+      if (currency.isStale) {
+        resolvedWarnings.push('国服通货行情源暂未刷新，当前展示最近一次清洗快照')
+      }
 
-    const rawItems = Array.isArray(currency.items) ? currency.items : []
-    for (const item of rawItems) {
-      const chaosValue = positiveFinite(item?.chaos)
-      if (!chaosValue) continue
-      const resolved = dictionary.resolveAliases({
-        name: item?.name,
-        engname: item?.engname
-      })
-      if (!resolved.displayName) continue
-      if (!chaosPerDivine && (normalizeNameKey(resolved.officialEn) === 'divine orb' || resolved.displayName === '神圣石')) {
-        chaosPerDivine = chaosValue
+      const rawItems = Array.isArray(currency.items) ? currency.items : []
+      for (const item of rawItems) {
+        const chaosValue = positiveFinite(item?.chaos)
+        if (!chaosValue) continue
+        const resolved = dictionary.resolveAliases({
+          name: item?.name,
+          engname: item?.engname
+        })
+        if (!resolved.displayName) continue
+        if (!chaosPerDivine && (normalizeNameKey(resolved.officialEn) === 'divine orb' || resolved.displayName === '神圣石')) {
+          chaosPerDivine = chaosValue
+        }
+        const depthScore = finiteNumber(item?.depthScore, null)
+        const entry = {
+          name: resolved.displayName,
+          engname: resolved.officialEn || String(item?.engname || '').trim(),
+          category: mapCnCurrencyCategory(item?.category, resolved.displayName, resolved.officialEn || item?.engname),
+          confidence: 'exact',
+          chaosValue: Number(chaosValue.toFixed(4)),
+          change7d: null,
+          icon: '',
+          detailsId: resolved.officialSlug || '',
+          exchangeType: '',
+          lowConfidence: depthScore !== null && depthScore < 2,
+          listingCount: null,
+          bidChaos: positiveFinite(item?.bidChaos),
+          askChaos: positiveFinite(item?.askChaos),
+          depthScore,
+          source: 'cn-price-db:currency'
+        }
+        exchangeEntries.push(entry)
+        aliasPairs.push({ entry, aliasKeys: resolved.aliasKeys })
       }
-      const depthScore = finiteNumber(item?.depthScore, null)
-      const entry = {
-        name: resolved.displayName,
-        engname: resolved.officialEn || String(item?.engname || '').trim(),
-        category: mapCnCurrencyCategory(item?.category, resolved.displayName, resolved.officialEn || item?.engname),
-        confidence: 'exact',
-        chaosValue: Number(chaosValue.toFixed(4)),
-        change7d: null,
-        icon: '',
-        detailsId: resolved.officialSlug || '',
-        exchangeType: '',
-        lowConfidence: depthScore !== null && depthScore < 2,
-        listingCount: null,
-        bidChaos: positiveFinite(item?.bidChaos),
-        askChaos: positiveFinite(item?.askChaos),
-        depthScore,
-        source: 'cn-price-db:currency'
-      }
-      exchangeEntries.push(entry)
-      aliasPairs.push({ entry, aliasKeys: resolved.aliasKeys })
-    }
 
-    // 保证非隔离挑战赛季中混沌石始终存在基准 1 C
-    const hasChaos = aliasPairs.some(({ aliasKeys }) => aliasKeys.includes('混沌石') || aliasKeys.includes('chaos orb'))
-    if (!hasChaos && exchangeEntries.length > 0) {
-      const chaosEntry = {
-        name: '混沌石',
-        engname: 'Chaos Orb',
-        category: 'currency',
-        confidence: 'exact',
-        chaosValue: 1,
-        change7d: 0,
-        icon: '',
-        detailsId: 'chaos',
-        exchangeType: '',
-        lowConfidence: false,
-        listingCount: null,
-        source: 'cn-price-db:currency'
+      // 保证非隔离挑战赛季中混沌石始终存在基准 1 C
+      const hasChaos = aliasPairs.some(({ aliasKeys }) => aliasKeys.includes('混沌石') || aliasKeys.includes('chaos orb'))
+      if (!hasChaos && exchangeEntries.length > 0) {
+        const chaosEntry = {
+          name: '混沌石',
+          engname: 'Chaos Orb',
+          category: 'currency',
+          confidence: 'exact',
+          chaosValue: 1,
+          change7d: 0,
+          icon: '',
+          detailsId: 'chaos',
+          exchangeType: '',
+          lowConfidence: false,
+          listingCount: null,
+          source: 'cn-price-db:currency'
+        }
+        exchangeEntries.push(chaosEntry)
+        aliasPairs.push({ entry: chaosEntry, aliasKeys: ['混沌石', 'chaos orb'] })
       }
-      exchangeEntries.push(chaosEntry)
-      aliasPairs.push({ entry: chaosEntry, aliasKeys: ['混沌石', 'chaos orb'] })
     }
   } else {
     resolvedWarnings.push(`当前赛季「${targetLeague}」不套用挑战赛季通货行情，仅加载本赛季众包价格`)
@@ -515,6 +518,21 @@ export class CnPriceDbProvider extends PriceProvider {
     }
     const result = await this.fetchSnapshot({ force, signal })
     const currency = result.snapshot?.currency || {}
+    if (!isSupportedChallengeCurrencyScope(currency)) {
+      return {
+        isolated: true,
+        league: targetLeague,
+        divineChaosRate: 0,
+        cleanedAt: '',
+        upstreamUpdatedAt: '',
+        staleSeconds: 0,
+        isStale: false,
+        items: [],
+        fetchedAt: result.fetchedAt,
+        fromCache: Boolean(result.fromCache),
+        warnings: [...(result.warnings || []), `国服通货快照作用域（${String(currency.scope || '').trim()}）不匹配当前挑战赛季`]
+      }
+    }
     return {
       isolated: false,
       league: targetLeague,

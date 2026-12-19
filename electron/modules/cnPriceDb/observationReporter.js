@@ -1,6 +1,6 @@
 import { FEEDBACK_CONFIG, feedbackApiUrl, isDailyUsageConfigured } from '../feedback/config.js'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
-import { isChallengeCurrencyIsolatedLeague } from './cnPriceDbProvider.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 
 const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000
 const DEFAULT_DEBOUNCE_MS = 30 * 1000
@@ -87,7 +87,11 @@ export function isHighVarianceUnique(name = '', baseType = '') {
 export function normalizeBlightType(raw = '') {
   const text = normKey(raw)
   if (!text || text === 'normal' || text === 'none') return 'normal'
-  if (text.includes('ravaged') || text.includes('毁灭') || text.includes('毀滅')) return 'blight-ravaged'
+  if (
+    text.includes('ravaged') || text.includes('uber') ||
+    text.includes('毁灭') || text.includes('毀滅') ||
+    text.includes('灭绝') || text.includes('滅絕')
+  ) return 'blight-ravaged'
   if (text.includes('blight') || text.includes('菌潮') || text.includes('凋落')) return 'blighted'
   return 'normal'
 }
@@ -144,7 +148,7 @@ export function computeObservationPriceStats(rawEntries = [], {
   league = ''
 } = {}) {
   const entries = Array.isArray(rawEntries) ? rawEntries : []
-  const selfAccount = String(accountName || '').trim()
+  const selfAccountLower = String(accountName || '').trim().toLowerCase()
   const isolatedLeague = isChallengeCurrencyIsolatedLeague(league)
 
   const rateVal = positiveFinite(typeof dcRate === 'object' ? dcRate?.value : dcRate)
@@ -154,6 +158,7 @@ export function computeObservationPriceStats(rawEntries = [], {
   )
 
   const perSeller = new Map()
+  const seenSellers = new Set()
   let skippedDivineBecauseNoRate = 0
 
   for (const entry of entries) {
@@ -164,9 +169,11 @@ export function computeObservationPriceStats(rawEntries = [], {
 
     const account = entry?.listing?.account || {}
     const sellerAccount = String(account.name || '').trim()
-    if (selfAccount && sellerAccount && sellerAccount === selfAccount) continue
-    const sellerKey = sellerAccount || String(account.lastCharacterName || '').trim() || String(entry?.id || '')
-    if (!sellerKey || perSeller.has(sellerKey)) continue
+    if (selfAccountLower && sellerAccount && sellerAccount.toLowerCase() === selfAccountLower) continue
+    const rawSeller = sellerAccount || String(account.lastCharacterName || '').trim() || String(entry?.id || '')
+    const sellerKey = rawSeller.toLowerCase()
+    if (!sellerKey || seenSellers.has(sellerKey)) continue
+    seenSellers.add(sellerKey)
 
     if (currency === 'divine') {
       if (!canConvertDivine) {
@@ -179,8 +186,9 @@ export function computeObservationPriceStats(rawEntries = [], {
     }
   }
 
-  // 如果存在大量神圣石挂单却因永久区/无汇率被跳过，不能拿残余混沌价误导
-  if (skippedDivineBecauseNoRate > 0 && skippedDivineBecauseNoRate >= perSeller.size) {
+  // 如果无可用汇率导致神圣石标价挂单占比 >= 20% 被跳过，不能拿残余混沌价误导
+  const totalObservedSellers = perSeller.size + skippedDivineBecauseNoRate
+  if (skippedDivineBecauseNoRate > 0 && totalObservedSellers > 0 && (skippedDivineBecauseNoRate / totalObservedSellers) >= 0.2) {
     return null
   }
 
@@ -238,6 +246,8 @@ export function evaluateStandardObservationCandidate({
   const currencyOpt = String(options?.currency || 'any')
   if (currencyOpt !== 'any' && currencyOpt !== 'chaos_divine') return null
   if (String(options?.status || 'available') === 'any') return null
+  const effectiveStatus = String(effectiveQuery?.query?.status?.option || '').trim().toLowerCase()
+  if (effectiveStatus === 'any') return null
 
   if (model.identity.nameEnabled === false) return null
   if (model.identityResolution?.required === true) return null
@@ -248,8 +258,11 @@ export function evaluateStandardObservationCandidate({
   if (Array.isArray(model.stats) && model.stats.some((stat) => stat?.enabled === true)) return null
   if (Array.isArray(model.mercenarySkillGroups) && model.mercenarySkillGroups.length > 0) return null
 
+  const qFilters = effectiveQuery?.query?.filters || {}
+
   // 异常状态与烫金硬门禁
-  if (model.rarityFilter === 'uniquefoil') return null
+  const effectiveRarity = String(qFilters.type_filters?.filters?.rarity?.option || '').trim().toLowerCase()
+  if (model.rarityFilter === 'uniquefoil' || effectiveRarity === 'uniquefoil') return null
   const facts = model.facts || {}
   if (
     facts.mirrored || facts.split || facts.fractured || facts.mutated ||
@@ -274,8 +287,6 @@ export function evaluateStandardObservationCandidate({
     return null
   }
 
-  const qFilters = effectiveQuery?.query?.filters || {}
-
   // 第 2 层：标准品类白名单与属性白名单
   // 1) 唯一暗金（非地图）
   if (rarity === '传奇' && officialCategory !== 'map') {
@@ -284,8 +295,10 @@ export function evaluateStandardObservationCandidate({
     for (const id of enabledPropIds) {
       if (id !== 'socket.links') return null
     }
-    const queriedLinks = Number(qFilters.socket_filters?.filters?.links?.min) || 0
-    const bucket = linkBucket(queriedLinks)
+    const linksEnabled = enabledPropIds.has('socket.links')
+    const queriedLinks = Number(qFilters.socket_filters?.filters?.links?.min)
+    if (linksEnabled && queriedLinks !== 5 && queriedLinks !== 6) return null
+    const bucket = linksEnabled ? linkBucket(queriedLinks) : 0
     const meta = {
       kind: 'unique',
       category: 'unique',
@@ -309,9 +322,12 @@ export function evaluateStandardObservationCandidate({
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
-    const queriedTier = positiveFinite(qFilters.map_filters?.filters?.map_tier?.min)
-      || positiveFinite(model.item.mapTier)
-      || null
+    if (!enabledPropIds.has('map.tier')) return null
+    const tierFilter = qFilters.map_filters?.filters?.map_tier
+    const queriedTier = positiveFinite(tierFilter?.min)
+    const queriedMaxTier = positiveFinite(tierFilter?.max)
+    if (!queriedTier) return null
+    if (queriedMaxTier !== null && queriedMaxTier !== queriedTier) return null
     const meta = {
       kind: 'unique_map',
       category: 'map',
@@ -354,9 +370,12 @@ export function evaluateStandardObservationCandidate({
     for (const id of enabledPropIds) {
       if (id !== 'map.tier') return null
     }
-    const queriedTier = positiveFinite(qFilters.map_filters?.filters?.map_tier?.min)
-      || positiveFinite(model.item.mapTier)
+    if (!enabledPropIds.has('map.tier')) return null
+    const tierFilter = qFilters.map_filters?.filters?.map_tier
+    const queriedTier = positiveFinite(tierFilter?.min)
+    const queriedMaxTier = positiveFinite(tierFilter?.max)
     if (!queriedTier) return null
+    if (queriedMaxTier !== null && queriedMaxTier !== queriedTier) return null
     const blightType = normalizeBlightType(model.item.blightType || identityType)
     const meta = {
       kind: 'map',
@@ -387,13 +406,19 @@ export function evaluateStandardObservationCandidate({
     if (!queriedLevel && itemLevel >= 20) return null
     const effectiveLevel = queriedLevel || 1
 
-    const queriedQuality = Number.isFinite(Number(misc.quality?.min)) ? Math.max(0, Math.trunc(Number(misc.quality.min))) : null
+    const rawMinQuality = misc.quality?.min
+    const hasMinQuality = rawMinQuality !== null && rawMinQuality !== undefined && rawMinQuality !== ''
+    const parsedQuality = hasMinQuality ? Number(rawMinQuality) : NaN
+    const queriedQuality = Number.isFinite(parsedQuality) ? Math.max(0, Math.trunc(parsedQuality)) : null
     const itemQuality = Math.max(0, Math.trunc(Number(model.item.quality) || 0))
     if (queriedQuality === null && itemQuality >= 15) return null
     const effectiveQuality = queriedQuality !== null ? queriedQuality : 0
 
+    // 宝石必须显式过滤腐化态（true 或 false），严禁在 corrupted='any' 时把瓦废低价腐化宝石混报为未腐化 c0
     const corruptedFilter = stateFilters.corrupted
-    if (corruptedFilter === 'any' && facts.corrupted) return null
+    if (corruptedFilter !== 'true' && corruptedFilter !== 'false') return null
+    const queryCorrupted = misc.corrupted?.option
+    if (queryCorrupted !== undefined && String(queryCorrupted) !== corruptedFilter) return null
     const corrupted = corruptedFilter === 'true'
 
     const meta = {

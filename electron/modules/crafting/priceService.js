@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { FEEDBACK_CONFIG } from '../feedback/config.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { cnPriceSnapshotUrl } from '../cnPriceDb/cnPriceDbProvider.js'
 import { normalizePriceRecord, stableCraftingId } from './model.js'
 
@@ -187,6 +188,7 @@ export class CraftingPriceService {
     storageRoot,
     fetchImpl = fetch,
     cnPriceDbProvider = null,
+    getLeague = () => '',
     config = FEEDBACK_CONFIG,
     now = () => Date.now(),
     getRequiredResources = () => [],
@@ -195,6 +197,7 @@ export class CraftingPriceService {
     this.storageRoot = storageRoot
     this.fetchImpl = fetchImpl
     this.cnPriceDbProvider = cnPriceDbProvider
+    this.getLeague = typeof getLeague === 'function' ? getLeague : () => ''
     this.config = config
     this.now = now
     this.getRequiredResources = getRequiredResources
@@ -232,11 +235,24 @@ export class CraftingPriceService {
     return this.getSnapshot()
   }
 
-  async refresh({ force = false } = {}) {
-    if (!force && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) return this.getSnapshot()
+  resolveLeague(league = '') {
+    return String(league || this.getLeague?.() || '').trim()
+  }
+
+  async refresh({ force = false, league = '' } = {}) {
+    const targetLeague = this.resolveLeague(league)
+    if (isChallengeCurrencyIsolatedLeague(targetLeague)) {
+      return this.getSnapshot({ league: targetLeague })
+    }
+    if (!force && this.relevantRecords().length && this.now() - this.fetchedAt < CACHE_TTL_MS) {
+      return this.getSnapshot({ league: targetLeague })
+    }
     let rawNormalized
     if (this.cnPriceDbProvider && typeof this.cnPriceDbProvider.fetchCurrencySummary === 'function') {
-      const summary = await this.cnPriceDbProvider.fetchCurrencySummary({ force })
+      const summary = await this.cnPriceDbProvider.fetchCurrencySummary({ league: targetLeague, force })
+      if (summary?.isolated) {
+        return this.getSnapshot({ league: targetLeague, forceIsolated: true })
+      }
       rawNormalized = normalizeCnSnapshotPrices(summary)
     } else {
       const controller = new AbortController()
@@ -258,7 +274,7 @@ export class CraftingPriceService {
     this.records = nextRecords
     this.fetchedAt = this.now()
     await writeFile(this.cacheFile, JSON.stringify({ fetchedAt: this.fetchedAt, records: this.records }, null, 2))
-    return this.getSnapshot()
+    return this.getSnapshot({ league: targetLeague })
   }
 
   async setOverride(resourceId, chaosValue) {
@@ -276,7 +292,37 @@ export class CraftingPriceService {
     return this.getSnapshot()
   }
 
-  getSnapshot() {
-    return { fetchedAt: this.fetchedAt, records: convertPricesToChaos(this.relevantRecords(), this.overrides, this.now()), overrides: { ...this.overrides }, warning: '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。' }
+  getSnapshot({ league = '', forceIsolated = false } = {}) {
+    const targetLeague = this.resolveLeague(league)
+    const isolated = forceIsolated || isChallengeCurrencyIsolatedLeague(targetLeague)
+    if (isolated) {
+      const overrideRecords = Object.entries(this.overrides)
+        .filter(([, value]) => Number(value) > 0)
+        .map(([resourceId, value]) => ({
+          resourceId,
+          itemName: resourceId,
+          chaosValue: Number(value),
+          valid: true,
+          source: 'override',
+          reason: '',
+          warning: ''
+        }))
+      return {
+        fetchedAt: 0,
+        isolated: true,
+        league: targetLeague,
+        records: overrideRecords,
+        overrides: { ...this.overrides },
+        warning: `当前赛季「${targetLeague || '非标准挑战区'}」不套用挑战赛季浮士德通货行情，仅使用本地手动覆盖价格。`
+      }
+    }
+    return {
+      fetchedAt: this.fetchedAt,
+      isolated: false,
+      league: targetLeague,
+      records: convertPricesToChaos(this.relevantRecords(), this.overrides, this.now()),
+      overrides: { ...this.overrides },
+      warning: '国服通货价格来自清洗后的浮士德盘口快照，仅供参考；底材成本未计入。'
+    }
   }
 }

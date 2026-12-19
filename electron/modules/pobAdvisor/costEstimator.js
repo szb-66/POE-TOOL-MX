@@ -1,4 +1,5 @@
 import { getServer } from '../../../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { resolveBaselinePrices } from '../../../shared/pobAdvisorPatchRules.js'
 
 const STALE_REFRESH_MS = 24 * 60 * 60 * 1000
@@ -282,8 +283,18 @@ export class CostEstimator {
    */
   resolveDcRateInfo(explicitLeague = '') {
     const nowMs = this.now()
-    const status = this.priceCheckService?.getStatus?.()
-    const fromPriceCheck = extractDcRateValue(status?.dcRate) ?? extractDcRateValue(status?.exchangeRate?.chaosPerDivine)
+    const resolvedLeague = this.resolveLeague(explicitLeague)
+    const isolatedLeague = this.serverId !== 'international' && isChallengeCurrencyIsolatedLeague(resolvedLeague)
+
+    const directRate = resolvedLeague && typeof this.priceCheckService?.currentDcRate === 'function'
+      ? this.priceCheckService.currentDcRate(resolvedLeague)
+      : null
+    const status = directRate ? { dcRate: directRate } : this.priceCheckService?.getStatus?.()
+    const statusSource = String(status?.dcRate?.source || '')
+    const isBlockedChallengeAutoRate = isolatedLeague && (statusSource === 'cn-price-db' || statusSource === 'poecurrency.top')
+    const fromPriceCheck = isBlockedChallengeAutoRate
+      ? null
+      : (extractDcRateValue(status?.dcRate) ?? extractDcRateValue(status?.exchangeRate?.chaosPerDivine))
     if (fromPriceCheck) {
       const stale = Boolean(status?.dcRate?.stale)
       const updatedAt = status?.dcRate?.updatedAt ? Date.parse(status.dcRate.updatedAt) : 0
@@ -292,11 +303,11 @@ export class CostEstimator {
     }
 
     if (this.serverId === 'international') {
-      const intlRate = this._readInternationalDcRateCache(explicitLeague)
+      const intlRate = this._readInternationalDcRateCache(resolvedLeague)
       if (intlRate) return intlRate
     } else {
-      const cnDbCatalog = this._readCnPriceDbCatalogSync(explicitLeague)
-      const cnDbDc = extractDcRateValue(cnDbCatalog?.chaosPerDivine)
+      const cnDbCatalog = this._readCnPriceDbCatalogSync(resolvedLeague)
+      const cnDbDc = cnDbCatalog?.isolatedLeague ? null : extractDcRateValue(cnDbCatalog?.chaosPerDivine)
       if (cnDbDc) {
         return {
           value: cnDbDc,
@@ -304,7 +315,7 @@ export class CostEstimator {
           source: 'cnPriceDb'
         }
       }
-      const cnRate = this._readCnCraftingUnitPrice('divine')
+      const cnRate = this._readCnCraftingUnitPrice('divine', [], [], resolvedLeague)
       if (cnRate && cnRate.chaos >= DC_RATE_MIN && cnRate.chaos <= DC_RATE_MAX) {
         return { value: Number(cnRate.chaos.toFixed(2)), confidence: cnRate.confidence, source: cnRate.source }
       }
@@ -423,11 +434,13 @@ export class CostEstimator {
     return provider.getCachedCatalogSync(this.resolveLeague(league)) || null
   }
 
-  _readCnCraftingUnitPrice(key, explicitNames = [], explicitResourceIds = []) {
+  _readCnCraftingUnitPrice(key, explicitNames = [], explicitResourceIds = [], explicitLeague = '') {
     const alias = CURRENCY_LOOKUP_ALIASES[key] || { resourceIds: [], names: [] }
     const resourceIds = explicitResourceIds.length ? explicitResourceIds : alias.resourceIds
     const names = explicitNames.length ? explicitNames : alias.names
     const nowMs = this.now()
+    const resolvedLeague = this.resolveLeague(explicitLeague)
+    const isolatedLeague = isChallengeCurrencyIsolatedLeague(resolvedLeague)
 
     const { records, overrides, fetchedAt } = this._readCnCraftingPriceRecords()
     for (const rid of resourceIds) {
@@ -437,7 +450,7 @@ export class CostEstimator {
       }
     }
 
-    const cnCatalog = this._readCnPriceDbCatalogSync()
+    const cnCatalog = this._readCnPriceDbCatalogSync(resolvedLeague)
     const exactByName = cnCatalog?.indexes?.exactByName
     if (exactByName && typeof exactByName === 'object') {
       for (const rawName of names) {
@@ -455,6 +468,7 @@ export class CostEstimator {
       }
     }
 
+    if (isolatedLeague || cnCatalog?.isolatedLeague) return null
     if (!records.length) return null
     const divineRec = records.find(r =>
       r?.resourceId === 'currency:divine' ||
@@ -495,7 +509,7 @@ export class CostEstimator {
     if (currencyKey === 'harvestResSwap') {
       const lifeforce = this.serverId === 'international'
         ? this._readPoeNinjaItemPrice(LIFEFORCE_NAMES, league)
-        : this._readCnCraftingUnitPrice('harvestResSwap', LIFEFORCE_NAMES, [])
+        : this._readCnCraftingUnitPrice('harvestResSwap', LIFEFORCE_NAMES, [], league)
       if (lifeforce && lifeforce.chaos > 0) {
         // poe.ninja / CN records typically quote per 1 lifeforce (around 0.01~0.03C); guard if already quoted per stack
         const swapChaos = lifeforce.chaos < 0.5
@@ -515,7 +529,7 @@ export class CostEstimator {
     if (alias) {
       const hit = this.serverId === 'international'
         ? this._readPoeNinjaItemPrice(alias.names, league)
-        : this._readCnCraftingUnitPrice(currencyKey, alias.names, alias.resourceIds)
+        : this._readCnCraftingUnitPrice(currencyKey, alias.names, alias.resourceIds, league)
       if (hit) return hit
     }
 
@@ -535,7 +549,7 @@ export class CostEstimator {
       const names = [meta.en, meta.zh]
       const hit = this.serverId === 'international'
         ? this._readPoeNinjaItemPrice(names, league)
-        : this._readCnCraftingUnitPrice(`oil:${oilKey}`, names, [])
+        : this._readCnCraftingUnitPrice(`oil:${oilKey}`, names, [], league)
       if (hit) return hit
     }
 

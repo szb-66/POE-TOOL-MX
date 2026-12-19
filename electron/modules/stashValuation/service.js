@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getServer } from '../../../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import {
   computeValuationSummary,
   isLiveMarketLookupSupportedItem,
@@ -88,7 +89,11 @@ function buildLiveMarketTradeQuery(mq) {
 }
 
 function relaxedMedianChaos(entries, { accountName = '', dcRate = 0 } = {}) {
+  const selfAccountLower = String(accountName || '').trim().toLowerCase()
   const perSeller = new Map()
+  const seenSellers = new Set()
+  let skippedDivineBecauseNoRate = 0
+
   for (const entry of Array.isArray(entries) ? entries : []) {
     const price = entry?.listing?.price
     const amount = Number(price?.amount)
@@ -96,23 +101,40 @@ function relaxedMedianChaos(entries, { accountName = '', dcRate = 0 } = {}) {
     if (!Number.isFinite(amount) || amount <= 0) continue
     if (currency !== 'chaos' && currency !== 'divine') continue
     const account = entry?.listing?.account || {}
-    if (accountName && account.name === accountName) continue
-    const seller = String(account.name || account.lastCharacterName || entry?.id || '')
-    if (!seller || perSeller.has(seller)) continue
+    const sellerAccount = String(account.name || '').trim()
+    if (selfAccountLower && sellerAccount && sellerAccount.toLowerCase() === selfAccountLower) continue
+    const rawSeller = sellerAccount || String(account.lastCharacterName || '').trim() || String(entry?.id || '')
+    const seller = rawSeller.toLowerCase()
+    if (!seller || seenSellers.has(seller)) continue
+    seenSellers.add(seller)
     if (currency === 'divine') {
-      if (!(dcRate > 0)) continue
+      if (!(dcRate > 0)) {
+        skippedDivineBecauseNoRate += 1
+        continue
+      }
       perSeller.set(seller, amount * dcRate)
     } else {
       perSeller.set(seller, amount)
     }
   }
+
+  const totalObserved = perSeller.size + skippedDivineBecauseNoRate
+  if (skippedDivineBecauseNoRate > 0 && totalObserved > 0 && (skippedDivineBecauseNoRate / totalObserved) >= 0.2) {
+    return {
+      chaosValue: null,
+      listingCount: 0,
+      missingDcRateForDivine: true
+    }
+  }
+
   const sorted = [...perSeller.values()].sort((a, b) => a - b)
   if (!sorted.length) return null
   const mid = Math.floor(sorted.length / 2)
   const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
   return {
     chaosValue: median >= 1 ? Number(median.toFixed(2)) : Number(median.toFixed(4)),
-    listingCount: sorted.length
+    listingCount: sorted.length,
+    missingDcRateForDivine: false
   }
 }
 
@@ -150,6 +172,8 @@ export class StashValuationService {
     this.cachedZhRevision = null
     this.cachedZhMap = new Map()
     this.progressListeners = new Set()
+    this.liveMarketInFlight = new Map()
+    this.liveMarketQueue = Promise.resolve()
 
     this.auth?.registerCacheClearer?.(() => this.clearRuntimeCache())
   }
@@ -486,16 +510,46 @@ export class StashValuationService {
 
   /**
    * 按需查询单条未计价标准品的本服市集挂单，去极值回填本地覆盖价并顺带匿名上报纯净观测。
+   * 同 (league, valuationKey) 并发请求自动复用 inFlight Promise，不同行经单通道串行执行以避免触发官方市集 429。
    */
-  async queryItemMarketPrice({ league = '', valuationKey = '' } = {}) {
-    const resolvedLeague = String(league || '').trim()
-    const key = String(valuationKey || '').trim()
+  async queryItemMarketPrice(payload) {
+    if (!payload || typeof payload !== 'object') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少赛季或物品标识')
+    }
+    const resolvedLeague = String(payload.league || '').trim()
+    const key = String(payload.valuationKey || '').trim()
     if (!resolvedLeague || !key) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少赛季或物品标识')
     }
     if (!this.tradeClient || typeof this.tradeClient.search !== 'function' || typeof this.tradeClient.fetch !== 'function') {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持本服市集查实价')
     }
+    const authStatus = this.auth?.getStatus?.() || {}
+    if (!authStatus.authenticated) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号后再查实价`)
+    }
+
+    const flightKey = `${resolvedLeague}::${key}`
+    if (this.liveMarketInFlight.has(flightKey)) {
+      return this.liveMarketInFlight.get(flightKey)
+    }
+
+    const task = this.liveMarketQueue.then(
+      () => this._executeQueryItemMarketPrice(resolvedLeague, key),
+      () => this._executeQueryItemMarketPrice(resolvedLeague, key)
+    )
+    this.liveMarketQueue = task.then(() => {}, () => {})
+    this.liveMarketInFlight.set(flightKey, task)
+    try {
+      return await task
+    } finally {
+      if (this.liveMarketInFlight.get(flightKey) === task) {
+        this.liveMarketInFlight.delete(flightKey)
+      }
+    }
+  }
+
+  async _executeQueryItemMarketPrice(resolvedLeague, key) {
     const authStatus = this.auth?.getStatus?.() || {}
     if (!authStatus.authenticated) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先在设置中登录${this.server.label}账号后再查实价`)
@@ -531,12 +585,28 @@ export class StashValuationService {
       rawEntries.push(...(fetched?.result || []).filter(Boolean))
     }
 
+    const isolatedLeague = this.server.id === 'cn' && isChallengeCurrencyIsolatedLeague(resolvedLeague)
     const dcFromPriceCheck = this.priceCheckService?.currentDcRate?.(resolvedLeague) || null
-    const cachedCatalog = await this.priceProvider?.loadCachedCatalog?.(resolvedLeague).catch(() => null)
-    const fallbackRate = Number(snapshot?.chaosPerDivine || cachedCatalog?.chaosPerDivine || 0)
-    const effectiveDcRate = (dcFromPriceCheck?.value > 0)
-      ? dcFromPriceCheck
-      : (fallbackRate > 0 ? { value: fallbackRate, source: 'cn-price-db' } : null)
+    const dcFromPriceCheckSource = String(dcFromPriceCheck?.source || '')
+    const isPriceCheckRateAllowed = Number(dcFromPriceCheck?.value) > 0 && (
+      !isolatedLeague || dcFromPriceCheckSource === 'trade-sample' || dcFromPriceCheckSource === 'manual'
+    )
+
+    let effectiveDcRate = null
+    if (isPriceCheckRateAllowed) {
+      effectiveDcRate = dcFromPriceCheck
+    } else if (!isolatedLeague) {
+      const cachedCatalog = await this.priceProvider?.loadCachedCatalog?.(resolvedLeague).catch(() => null)
+      const fallbackRate = Number(snapshot?.chaosPerDivine || cachedCatalog?.chaosPerDivine || 0)
+      if (fallbackRate > 0) {
+        effectiveDcRate = { value: fallbackRate, source: 'cn-price-db' }
+      }
+    }
+
+    const effectiveSource = String(effectiveDcRate?.source || '')
+    const convertibleDcRate = Number(effectiveDcRate?.value) > 0 && (
+      !isolatedLeague || effectiveSource === 'trade-sample' || effectiveSource === 'manual'
+    ) ? Number(effectiveDcRate.value) : 0
 
     const accountName = String(authStatus.accountName || '')
     const strictStats = computeObservationPriceStats(rawEntries, {
@@ -544,10 +614,17 @@ export class StashValuationService {
       dcRate: effectiveDcRate,
       league: resolvedLeague
     })
-    const displayStats = strictStats || relaxedMedianChaos(rawEntries, {
+    const relaxedStats = strictStats ? null : relaxedMedianChaos(rawEntries, {
       accountName,
-      dcRate: Number(effectiveDcRate?.value || 0)
+      dcRate: convertibleDcRate
     })
+    if (!strictStats && relaxedStats?.missingDcRateForDivine) {
+      throw new ChaosRecipeError(
+        CHAOS_ERROR_CODES.INVALID_REQUEST,
+        '该物品主要以神圣石标价，请先在查价页采样或填写当前赛季的 D:C 汇率后再查实价'
+      )
+    }
+    const displayStats = strictStats || relaxedStats
 
     if (!displayStats || !(displayStats.chaosValue > 0)) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '未能从市集挂单中换算出有效的混沌石参考价（可能缺少 D:C 汇率或均为异币标价）')

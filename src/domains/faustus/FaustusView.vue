@@ -74,17 +74,17 @@
                         <el-button
                           size="small"
                           :loading="store.dcRate.loading"
-                          :disabled="store.running || (!store.isInternational && isCnPermanentLeague)"
+                          :disabled="store.running || (!store.isInternational && isCnIsolatedLeague)"
                           @click="refreshDcRate"
                         >刷新比例</el-button>
-                        <span v-if="!store.isInternational && isCnPermanentLeague" class="dc-rate-auto__meta">
-                          永久区不套用挑战赛季行情，请手动填写神圣石比例
+                        <span v-if="!store.isInternational && isCnIsolatedLeague" class="dc-rate-auto__meta">
+                          {{ cnIsolatedLeagueHint }}
                         </span>
                       </div>
-                      <div v-if="store.dcRate.error && (store.isInternational || !isCnPermanentLeague)" class="dc-rate-auto__meta dc-rate-auto__meta--error">
+                      <div v-if="store.dcRate.error && (store.isInternational || !isCnIsolatedLeague)" class="dc-rate-auto__meta dc-rate-auto__meta--error">
                         {{ store.dcRate.error }}
                       </div>
-                      <div v-else-if="store.dcRate.latestValue && (store.isInternational || !isCnPermanentLeague)" class="dc-rate-auto__meta">
+                      <div v-else-if="store.dcRate.latestValue && (store.isInternational || !isCnIsolatedLeague)" class="dc-rate-auto__meta">
                         <span>{{ dcRateSourceLabel }}（{{ store.dcRate.league || '当前赛季' }}）：1 神圣石 ≈ {{ store.dcRate.latestValue }} 混沌石{{ dcRateUpdatedText }}</span>
                         <el-button
                           v-if="store.hasPendingAutoDcRate"
@@ -379,6 +379,7 @@ import { FAUSTUS_STAGE_LABELS } from '../../../shared/faustusStages.js'
 import { useSettingsStore } from '@/domains/settings/settingsStore.js'
 import { usePoeAccountStore } from '@/stores/poeAccount.js'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import {
   FAUSTUS_CURRENCY_LABELS,
   FAUSTUS_LOG_FILTER_OPTIONS,
@@ -395,6 +396,12 @@ const store = useFaustusStore()
 const settingsStore = useSettingsStore()
 const poeAccountStore = usePoeAccountStore()
 const isCnPermanentLeague = computed(() => !store.isInternational && isPermanentLeagueName(poeAccountStore.settings?.league || ''))
+const isCnIsolatedLeague = computed(() => !store.isInternational && isChallengeCurrencyIsolatedLeague(poeAccountStore.settings?.league || ''))
+const cnIsolatedLeagueHint = computed(() => (
+  isCnPermanentLeague.value
+    ? '永久区不套用挑战赛季行情，请手动填写神圣石比例'
+    : '当前为特殊赛季，不套用挑战赛季行情，请手动填写神圣石比例'
+))
 const dcRateSourceLabel = computed(() => store.isInternational ? 'poe.ninja' : '国服价格库')
 const currencyOptions = Object.entries(FAUSTUS_CURRENCY_LABELS).map(([value, label]) => ({ value, label }))
 const withdrawItemTypeOptions = FAUSTUS_WITHDRAW_ITEM_TYPES
@@ -482,7 +489,7 @@ async function runAction(action) {
 
 onMounted(() => {
   store.connect()
-  if (store.isInternational || !isCnPermanentLeague.value) {
+  if (store.isInternational || !isCnIsolatedLeague.value) {
     void store.syncInternationalDcRate()
   }
 })

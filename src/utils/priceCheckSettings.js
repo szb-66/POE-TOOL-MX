@@ -1,4 +1,5 @@
 import { isPermanentLeagueName } from '../../shared/priceCheckMetadata.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../shared/leagueScope.js'
 
 export const DEFAULT_PRICE_CHECK_SETTINGS = Object.freeze({
   enabled: false,
@@ -50,6 +51,7 @@ export function resolveDisplayDcRate({
 } = {}) {
   const targetLeague = String(league || '').trim()
   const permanentLeague = isPermanentLeagueName(targetLeague)
+  const isolatedLeague = isChallengeCurrencyIsolatedLeague(targetLeague)
   const manual = Number(manualDcRate)
   const hasManual = Number.isFinite(manual) && manual > 0
   const override = manualDcRateOverride === true
@@ -60,6 +62,7 @@ export function resolveDisplayDcRate({
       source: 'manual',
       league: targetLeague,
       permanentLeague,
+      isolatedLeague,
       updatedAt: null,
       stale: false
     }
@@ -78,14 +81,15 @@ export function resolveDisplayDcRate({
       ...statusDcRate,
       value: statusVal,
       league: statusLeague || targetLeague,
-      permanentLeague
+      permanentLeague,
+      isolatedLeague
     }
   }
 
-const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
+  const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
 
   if (
-    !permanentLeague &&
+    !isolatedLeague &&
     CHALLENGE_AUTO_DC_SOURCES.has(statusSource) &&
     Number.isFinite(statusVal) &&
     statusVal > 0
@@ -94,7 +98,8 @@ const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
       ...statusDcRate,
       value: statusVal,
       league: targetLeague || statusLeague,
-      permanentLeague: false
+      permanentLeague: false,
+      isolatedLeague: false
     }
   }
 
@@ -104,6 +109,7 @@ const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
       source: 'manual',
       league: targetLeague,
       permanentLeague,
+      isolatedLeague,
       updatedAt: null,
       stale: false
     }
@@ -113,7 +119,7 @@ const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
     statusSource &&
     statusSource !== 'unavailable' &&
     statusSource !== 'manual' &&
-    !(permanentLeague && CHALLENGE_AUTO_DC_SOURCES.has(statusSource)) &&
+    !(isolatedLeague && CHALLENGE_AUTO_DC_SOURCES.has(statusSource)) &&
     Number.isFinite(statusVal) &&
     statusVal > 0
   ) {
@@ -121,7 +127,8 @@ const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
       ...statusDcRate,
       value: statusVal,
       league: statusLeague || targetLeague,
-      permanentLeague
+      permanentLeague,
+      isolatedLeague
     }
   }
 
@@ -130,6 +137,7 @@ const CHALLENGE_AUTO_DC_SOURCES = new Set(['cn-price-db', 'poecurrency.top'])
     source: 'unavailable',
     league: targetLeague,
     permanentLeague,
+    isolatedLeague,
     updatedAt: null,
     stale: false
   }

@@ -660,7 +660,7 @@ export const useStashValuationStore = defineStore('stashValuation', () => {
 
   async function queryItemMarketPrice(valuationKey) {
     const key = String(valuationKey || '').trim()
-    if (!league.value || !key) return null
+    if (!league.value || !key || liveQueryingKeys.value[key]) return null
     const targetLeague = league.value
     liveQueryingKeys.value = { ...liveQueryingKeys.value, [key]: true }
     try {

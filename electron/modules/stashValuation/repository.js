@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -25,6 +26,7 @@ export class StashValuationRepository {
   constructor(storageRoot) {
     this.storageRoot = String(storageRoot || '')
     this.preferencesCache = null
+    this.preferencesWriteQueue = Promise.resolve()
   }
 
   get preferencesFile() {
@@ -54,10 +56,27 @@ export class StashValuationRepository {
     return this.preferencesCache
   }
 
+  _enqueuePreferencesWrite(operation) {
+    const next = this.preferencesWriteQueue.then(
+      () => operation(),
+      () => operation()
+    )
+    this.preferencesWriteQueue = next.then(() => {}, () => {})
+    return next
+  }
+
   async persistPreferences() {
     if (!this.storageRoot || !this.preferencesCache) return
     await this.ensureRoot()
-    await fs.writeFile(this.preferencesFile, JSON.stringify(this.preferencesCache, null, 2), 'utf8')
+    const payload = JSON.stringify(this.preferencesCache, null, 2)
+    const tmpFile = `${this.preferencesFile}.${process.pid}.${randomUUID()}.tmp`
+    try {
+      await fs.writeFile(tmpFile, payload, 'utf8')
+      await fs.rename(tmpFile, this.preferencesFile)
+    } catch (error) {
+      await fs.unlink(tmpFile).catch(() => {})
+      throw error
+    }
   }
 
   async getLeaguePreferences(league) {
@@ -72,7 +91,7 @@ export class StashValuationRepository {
     }
   }
 
-  async updateLeaguePreferences(league, patch = {}) {
+  async _updateLeaguePreferencesUnlocked(league, patch = {}) {
     const key = String(league || '').trim()
     if (!key) return defaultLeaguePreferences()
     const all = await this.loadAllPreferences()
@@ -121,35 +140,47 @@ export class StashValuationRepository {
     return this.getLeaguePreferences(key)
   }
 
-  async setOverride(league, valuationKey, chaosValue) {
+  updateLeaguePreferences(league, patch = {}) {
+    return this._enqueuePreferencesWrite(() => this._updateLeaguePreferencesUnlocked(league, patch))
+  }
+
+  setOverride(league, valuationKey, chaosValue) {
     const key = String(valuationKey || '').trim()
     const value = Number(chaosValue)
     if (!key || !Number.isFinite(value) || value <= 0) {
-      throw Object.assign(new Error('覆盖单价必须为大于 0 的数字'), { code: 'INVALID_REQUEST' })
+      return Promise.reject(Object.assign(new Error('覆盖单价必须为大于 0 的数字'), { code: 'INVALID_REQUEST' }))
     }
-    const prefs = await this.getLeaguePreferences(league)
-    prefs.overrides[key] = {
-      chaosValue: Number(value.toFixed(4)),
-      updatedAt: new Date().toISOString()
-    }
-    return this.updateLeaguePreferences(league, { overrides: prefs.overrides })
+    return this._enqueuePreferencesWrite(async () => {
+      const prefs = await this.getLeaguePreferences(league)
+      prefs.overrides[key] = {
+        chaosValue: Number(value.toFixed(4)),
+        updatedAt: new Date().toISOString()
+      }
+      return this._updateLeaguePreferencesUnlocked(league, { overrides: prefs.overrides })
+    })
   }
 
-  async removeOverride(league, valuationKey) {
+  removeOverride(league, valuationKey) {
     const key = String(valuationKey || '').trim()
-    const prefs = await this.getLeaguePreferences(league)
-    delete prefs.overrides[key]
-    return this.updateLeaguePreferences(league, { overrides: prefs.overrides })
+    return this._enqueuePreferencesWrite(async () => {
+      const prefs = await this.getLeaguePreferences(league)
+      delete prefs.overrides[key]
+      return this._updateLeaguePreferencesUnlocked(league, { overrides: prefs.overrides })
+    })
   }
 
-  async setExcluded(league, valuationKey, excluded) {
+  setExcluded(league, valuationKey, excluded) {
     const key = String(valuationKey || '').trim()
-    if (!key) throw Object.assign(new Error('缺少物品标识'), { code: 'INVALID_REQUEST' })
-    const prefs = await this.getLeaguePreferences(league)
-    const set = new Set(prefs.excludedKeys)
-    if (excluded) set.add(key)
-    else set.delete(key)
-    return this.updateLeaguePreferences(league, { excludedKeys: [...set] })
+    if (!key) {
+      return Promise.reject(Object.assign(new Error('缺少物品标识'), { code: 'INVALID_REQUEST' }))
+    }
+    return this._enqueuePreferencesWrite(async () => {
+      const prefs = await this.getLeaguePreferences(league)
+      const set = new Set(prefs.excludedKeys)
+      if (excluded) set.add(key)
+      else set.delete(key)
+      return this._updateLeaguePreferencesUnlocked(league, { excludedKeys: [...set] })
+    })
   }
 
   async readSnapshotsRaw(league) {

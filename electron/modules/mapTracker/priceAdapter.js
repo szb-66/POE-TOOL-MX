@@ -302,8 +302,20 @@ export class CnPriceDbAdapter {
     }
   }
 
+  async _resolveTargetLeague(league = '') {
+    const explicit = String(league || this.league || '').trim()
+    if (explicit) return explicit
+    const list = await Promise.resolve(this.getLeagues()).catch(() => [])
+    if (Array.isArray(list) && list.length > 0) {
+      const first = list[0]
+      const id = String(typeof first === 'string' ? first : (first?.id || first?.name || '')).trim()
+      if (id) return id
+    }
+    return ''
+  }
+
   async loadCached(league = '') {
-    const targetLeague = String(league || this.league || '').trim()
+    const targetLeague = await this._resolveTargetLeague(league)
     if (!this.priceProvider) return null
     if (targetLeague) this.league = targetLeague
     const cached = await this.priceProvider.loadCachedCatalog(targetLeague).catch(() => null)
@@ -315,7 +327,7 @@ export class CnPriceDbAdapter {
   }
 
   async refreshPrices({ league = '', force = false } = {}) {
-    const targetLeague = String(league || this.league || '').trim()
+    const targetLeague = await this._resolveTargetLeague(league)
     if (!this.priceProvider) {
       throw new Error('国服价格库服务未初始化')
     }

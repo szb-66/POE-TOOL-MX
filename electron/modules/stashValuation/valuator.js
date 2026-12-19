@@ -85,12 +85,13 @@ function matchUniqueItem(item, catalog) {
         }
       }
     }
+    const corrupted = Boolean(item.corrupted)
     return {
       matched: false,
       category: 'map',
-      valuationKey: `unpriced:unique-map:${nameKey}`,
+      valuationKey: `unpriced:unique-map:${nameKey}:t${mapTier || 0}:c${corrupted ? 1 : 0}`,
       displayName: item.name || item.baseType,
-      displayVariant: [item.baseType || '', mapTier ? `T${mapTier}` : ''].filter(Boolean).join(' · '),
+      displayVariant: [item.baseType || '', mapTier ? `T${mapTier}` : '', corrupted ? '已腐化' : ''].filter(Boolean).join(' · '),
       unpricedReason: '价格库暂无该传奇地图报价',
       marketQuery: item.name ? {
         kind: 'unique_map',
@@ -98,7 +99,7 @@ function matchUniqueItem(item, catalog) {
         name: item.name,
         baseType: item.baseType || item.typeLine || '',
         mapTier,
-        corrupted: Boolean(item.corrupted)
+        corrupted
       } : null
     }
   }
@@ -108,6 +109,12 @@ function matchUniqueItem(item, catalog) {
     || []
 
   const links = linkBucket(item.maxLinks)
+  const corrupted = Boolean(item.corrupted)
+  const unpricedUniqueVariant = [
+    item.baseType && item.name && item.baseType !== item.name ? item.baseType : '',
+    links >= 5 ? `${links}L` : '',
+    corrupted ? '已腐化' : ''
+  ].filter(Boolean).join(' · ')
   const uniqueMarketQuery = item.name && (item.baseType || item.typeLine)
     ? {
         kind: 'unique',
@@ -115,7 +122,7 @@ function matchUniqueItem(item, catalog) {
         name: item.name,
         baseType: item.baseType || item.typeLine,
         links,
-        corrupted: Boolean(item.corrupted)
+        corrupted
       }
     : null
 
@@ -123,9 +130,9 @@ function matchUniqueItem(item, catalog) {
     return {
       matched: false,
       category: 'unique',
-      valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
+      valuationKey: `unpriced:unique:${nameKey}:${baseKey}:${links}l:c${corrupted ? 1 : 0}`,
       displayName: item.name || item.baseType,
-      displayVariant: item.baseType && item.name && item.baseType !== item.name ? item.baseType : '',
+      displayVariant: unpricedUniqueVariant,
       unpricedReason: '价格库暂无该暗金报价',
       marketQuery: uniqueMarketQuery
     }
@@ -141,9 +148,9 @@ function matchUniqueItem(item, catalog) {
     return {
       matched: false,
       category: 'unique',
-      valuationKey: `unpriced:unique:${nameKey}:${baseKey}`,
+      valuationKey: `unpriced:unique:${nameKey}:${baseKey}:${links}l:c${corrupted ? 1 : 0}`,
       displayName: item.name || item.baseType,
-      displayVariant: '',
+      displayVariant: unpricedUniqueVariant,
       unpricedReason: '价格库暂无该暗金报价',
       marketQuery: uniqueMarketQuery
     }
@@ -253,7 +260,12 @@ function matchMapItem(item, catalog) {
 
   const typeText = `${item.typeLine || ''} ${item.baseType || ''}`.trim()
   const lowered = typeText.toLowerCase()
-  const isBlightRavaged = lowered.includes('blight-ravaged') || typeText.includes('菌潮毁灭') || typeText.includes('菌潮毀滅')
+  const isBlightRavaged = lowered.includes('blight-ravaged')
+    || lowered.includes('uberblighted')
+    || typeText.includes('菌潮毁灭')
+    || typeText.includes('菌潮毀滅')
+    || typeText.includes('菌潮灭绝')
+    || typeText.includes('菌潮滅絕')
   const isBlighted = !isBlightRavaged && (lowered.includes('blighted') || typeText.includes('菌潮'))
   const blightType = isBlightRavaged ? 'blight-ravaged' : (isBlighted ? 'blighted' : 'normal')
 
@@ -306,12 +318,13 @@ function matchMapItem(item, catalog) {
   }
 
   const mapBase = item.baseType || item.typeLine || ''
+  const corrupted = Boolean(item.corrupted)
   return {
     matched: false,
     category: 'map',
-    valuationKey: `unpriced:map:${blightType === 'normal' ? '' : `${blightType}:`}${baseKey}:t${tier}`,
+    valuationKey: `unpriced:map:${blightType === 'normal' ? '' : `${blightType}:`}${baseKey}:t${tier}:c${corrupted ? 1 : 0}`,
     displayName: mapBase,
-    displayVariant: [isBlightRavaged ? '菌潮毁灭' : (isBlighted ? '菌潮' : ''), `T${tier}`].filter(Boolean).join(' · '),
+    displayVariant: [isBlightRavaged ? '菌潮毁灭' : (isBlighted ? '菌潮' : ''), `T${tier}`, corrupted ? '已腐化' : ''].filter(Boolean).join(' · '),
     unpricedReason: '价格库暂无该异界地图报价',
     marketQuery: mapBase ? {
       kind: 'map',
@@ -320,7 +333,7 @@ function matchMapItem(item, catalog) {
       baseType: mapBase,
       mapTier: tier,
       blightType,
-      corrupted: Boolean(item.corrupted)
+      corrupted
     } : null
   }
 }

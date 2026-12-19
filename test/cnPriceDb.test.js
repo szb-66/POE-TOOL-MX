@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { getServer, featureAvailability, serverContext } from '../shared/serverMode.js'
+import { isChallengeCurrencyIsolatedLeague as sharedIsIsolatedLeague } from '../shared/leagueScope.js'
 import { isLiveMarketLookupSupportedItem, isRemoveOnlyTabName } from '../shared/stashValuation.js'
 import { resolveTrackedLootEntry } from '../shared/mapTrackerDashboard.js'
 import { resolveDisplayDcRate } from '../src/utils/priceCheckSettings.js'
@@ -22,8 +23,10 @@ import {
   CnPriceObservationReporter,
   buildStandardItemKey,
   computeObservationPriceStats,
-  evaluateStandardObservationCandidate
+  evaluateStandardObservationCandidate,
+  normalizeBlightType
 } from '../electron/modules/cnPriceDb/observationReporter.js'
+import { PriceCheckService } from '../electron/modules/priceCheck/service.js'
 import { matchSingleItem, valuateStashItems } from '../electron/modules/stashValuation/valuator.js'
 import { StashValuationRepository } from '../electron/modules/stashValuation/repository.js'
 import { StashValuationService } from '../electron/modules/stashValuation/service.js'
@@ -796,6 +799,505 @@ test('mapTracker、crafting、faustus、valuableBases、pobAdvisor 全链路消�
     assert.equal(buildStandardItemKey({ kind: 'map', baseType: '海滩地图', mapTier: 16, blightType: 'blighted' }), 'map:blighted:海滩地图:t16')
     assert.equal(buildStandardItemKey({ kind: 'gem', name: '启蒙(辅)', gemLevel: 4, gemQuality: 0, corrupted: true }), 'gem:启蒙(辅):lv4:q0:c1')
     assert.equal(buildStandardItemKey({ kind: 'exact', category: 'scarab', name: '深渊圣甲虫' }), 'exact:scarab:深渊圣甲虫')
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('盲审回归 P0-1：非标准赛季（永久 / 专家 / 无情 / 独狼）跨模块通货与 D:C 汇率完全隔离', async () => {
+  assert.equal(sharedIsIsolatedLeague('永久'), true)
+  assert.equal(sharedIsIsolatedLeague('永久区'), true)
+  assert.equal(sharedIsIsolatedLeague('S31赛季（专家）'), true)
+  assert.equal(sharedIsIsolatedLeague('S31赛季（无情）'), true)
+  assert.equal(sharedIsIsolatedLeague('S31赛季（独狼）'), true)
+  assert.equal(sharedIsIsolatedLeague('S31赛季'), false)
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'cn-p0-isolation-'))
+  try {
+    let snapshotFetchCount = 0
+    const provider = new CnPriceDbProvider({
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      cacheDir: path.join(tmpDir, 'price-cache'),
+      fetchImpl: async () => {
+        snapshotFetchCount += 1
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers({ etag: '"e-iso"' }),
+          json: async () => SAMPLE_SNAPSHOT
+        }
+      }
+    })
+    // 先在标准挑战赛季预热缓存
+    await provider.fetchLeaguePrices({ league: 'S31赛季', force: true })
+    assert.equal(snapshotFetchCount, 1)
+
+    // 1. CraftingPriceService：先在 S31 缓存价格，再切专家区 & 永久区，不得泄漏挑战赛季远程价，但保留手动覆盖
+    let activeLeague = 'S31赛季'
+    const craftingPrices = new CraftingPriceService({
+      storageRoot: path.join(tmpDir, 'crafting'),
+      cnPriceDbProvider: provider,
+      getLeague: () => activeLeague
+    })
+    await craftingPrices.initialize()
+    const s31Snap = await craftingPrices.refresh({ force: true })
+    assert.equal(s31Snap.records.find((r) => r.resourceId === 'currency:divine')?.chaosValue, 395)
+
+    activeLeague = 'S31赛季（专家）'
+    const hcSnap = await craftingPrices.refresh({ force: true })
+    assert.equal(hcSnap.isolated, true)
+    assert.equal(hcSnap.records.length, 0, '专家区不得返回挑战赛季远程通货价')
+    assert.equal(snapshotFetchCount, 1, '专家区刷新不得再次请求挑战赛季快照')
+
+    await craftingPrices.setOverride('currency:divine', 520)
+    const hcSnapWithOverride = craftingPrices.getSnapshot()
+    assert.equal(hcSnapWithOverride.isolated, true)
+    assert.equal(hcSnapWithOverride.records.length, 1)
+    assert.equal(hcSnapWithOverride.records[0].chaosValue, 520)
+    assert.equal(hcSnapWithOverride.records[0].source, 'override')
+
+    // 2. ValuableBasesService：在专家/无情区即使 craftingService.prices 内存里仍有 S31 远程 records，绝不回退读取
+    const craftingServiceMock = {
+      prices: {
+        records: [{ resourceId: 'currency:divine', valid: true, chaosValue: 395 }, { resourceId: 'currency:alteration', valid: true, chaosValue: 0.12 }],
+        overrides: {},
+        getSnapshot: () => ({
+          records: [{ resourceId: 'currency:divine', valid: true, chaosValue: 395 }, { resourceId: 'currency:alteration', valid: true, chaosValue: 0.12 }],
+          overrides: {}
+        })
+      },
+      initializePrices: async () => {}
+    }
+    const vbHc = new ValuableBasesService({
+      server: getServer('cn'),
+      cacheDir: path.join(tmpDir, 'vb-hc'),
+      customPresetsFile: path.join(tmpDir, 'vb-hc-presets.json'),
+      getLeague: () => 'S31赛季（无情）',
+      cnPriceDbProvider: provider,
+      craftingService: craftingServiceMock
+    })
+    const vbHcPrices = await vbHc.resolveCurrencyPrices()
+    assert.equal(vbHcPrices.source, 'fallback', '无情区不得回退到挑战赛季 craftingService.prices')
+    assert.notEqual(vbHcPrices.chaosPerDivine, 395)
+    assert.notEqual(vbHcPrices.alterationChaos, 0.12)
+
+    // 3. PobAdvisor CostEstimator：全局在 S31，但显式传入「永久」或「专家」时绝不泄漏 S31 通货价与 D:C
+    const estimator = new CostEstimator({
+      server: getServer('cn'),
+      cnPriceDbProvider: provider,
+      craftingService: craftingServiceMock,
+      priceCheckService: {
+        getStatus: () => ({ dcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' } })
+      },
+      getLeague: () => 'S31赛季'
+    })
+    const permDc = estimator.resolveDcRateInfo('永久')
+    assert.equal(permDc.source, 'baseline', '显式传入永久区时不得读取 S31 的 cn-price-db 或 craftingCache')
+    const permAlt = estimator.lookupCurrencyPrice('alteration', '永久')
+    assert.equal(permAlt.source, 'baseline', '显式传入永久区时 _readCnCraftingUnitPrice 必须透传赛季且不回退 craftingCache')
+    const hcDc = estimator.resolveDcRateInfo('S31赛季（专家）')
+    assert.equal(hcDc.source, 'baseline')
+
+    // 4. PriceCheckService 与前端 resolveDisplayDcRate：专家/无情区拦截标准赛季缓存汇率且不污染 1h 刷新冷却
+    let dcProviderCalls = 0
+    const pcService = new PriceCheckService({
+      server: getServer('cn'),
+      auth: { registerCacheClearer() {}, getStatus: () => ({ authenticated: false, accountName: '' }) },
+      overlay: { update() {}, show() {}, hide() {}, destroy() {} },
+      dcRateProvider: async () => {
+        dcProviderCalls += 1
+        return { valid: true, chaosValue: 395, source: 'cn-price-db', observedAt: '2026-12-20T03:00:00.000Z' }
+      }
+    })
+    // 先在专家区尝试刷新：必须直接跳过，不得写入 dcRateAttemptedAt 污染 1h 冷却
+    const hcBefore = await pcService.refreshDcRate('S31赛季（专家）')
+    assert.equal(hcBefore.source, 'unavailable')
+    assert.equal(dcProviderCalls, 0)
+    assert.equal(pcService.dcRateAttemptedAt, 0, '隔离赛季不得污染 1h 刷新冷却时间戳')
+
+    // 切回标准挑战赛季后应立即可以刷新拿到 395
+    const s31Rate = await pcService.refreshDcRate('S31赛季')
+    assert.equal(s31Rate.value, 395)
+    assert.equal(s31Rate.source, 'cn-price-db')
+    assert.equal(dcProviderCalls, 1)
+
+    // 内存已缓存 395 后，切到专家/无情区不得泄漏 395
+    assert.equal(pcService.currentDcRate('S31赛季（专家）').source, 'unavailable')
+    assert.equal(pcService.currentDcRate('S31赛季（无情）').source, 'unavailable')
+
+    // 前端 resolveDisplayDcRate 同步拦截专家/无情区的挑战赛季自动汇率
+    const uiHcDisplay = resolveDisplayDcRate({
+      statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
+      league: 'S31赛季（专家）',
+      manualDcRate: 0,
+      manualDcRateOverride: false
+    })
+    assert.equal(uiHcDisplay.source, 'unavailable')
+    assert.equal(uiHcDisplay.value, null)
+    const uiHcManual = resolveDisplayDcRate({
+      statusDcRate: { value: 395, source: 'cn-price-db', league: 'S31赛季' },
+      league: 'S31赛季（无情）',
+      manualDcRate: 610,
+      manualDcRateOverride: false
+    })
+    assert.equal(uiHcManual.source, 'manual')
+    assert.equal(uiHcManual.value, 610)
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('盲审回归 P0-2 & P1-3 & P1-4 & P2-3：查实价防残单误覆写、并发防重串行、原子写锁与未计价变体隔离', async () => {
+  const emptyCatalog = buildCnPriceCatalogFromSnapshot({ ...SAMPLE_SNAPSHOT, itemsByLeague: {} }, { league: '永久区' })
+
+  // 1. P1-4：未计价暗金 0L / 6L / 已腐化、传奇图与普通图必须拥有独立 valuationKey 与 displayVariant
+  const u0 = matchSingleItem({ name: '魔血', baseType: '重革腰带', typeLine: '重革腰带', frameType: 3, identified: true, corrupted: false, maxLinks: 0, properties: [] }, emptyCatalog)
+  const u6 = matchSingleItem({ name: '魔血', baseType: '重革腰带', typeLine: '重革腰带', frameType: 3, identified: true, corrupted: false, maxLinks: 6, properties: [] }, emptyCatalog)
+  const uc = matchSingleItem({ name: '魔血', baseType: '重革腰带', typeLine: '重革腰带', frameType: 3, identified: true, corrupted: true, maxLinks: 0, properties: [] }, emptyCatalog)
+  assert.notEqual(u0.valuationKey, u6.valuationKey)
+  assert.notEqual(u0.valuationKey, uc.valuationKey)
+  assert.equal(u0.valuationKey, 'unpriced:unique:魔血:重革腰带:0l:c0')
+  assert.equal(u6.valuationKey, 'unpriced:unique:魔血:重革腰带:6l:c0')
+  assert.equal(uc.valuationKey, 'unpriced:unique:魔血:重革腰带:0l:c1')
+  assert.ok(u6.displayVariant.includes('6L'))
+  assert.ok(uc.displayVariant.includes('已腐化'))
+
+  const um1 = matchSingleItem({ name: '神秘之殿', baseType: '海滩地图', typeLine: '海滩地图', frameType: 3, identified: true, corrupted: false, properties: [{ name: '地图阶级', values: ['14'] }] }, emptyCatalog)
+  const um2 = matchSingleItem({ name: '神秘之殿', baseType: '海滩地图', typeLine: '海滩地图', frameType: 3, identified: true, corrupted: true, properties: [{ name: '地图阶级', values: ['16'] }] }, emptyCatalog)
+  assert.equal(um1.valuationKey, 'unpriced:unique-map:神秘之殿:t14:c0')
+  assert.equal(um2.valuationKey, 'unpriced:unique-map:神秘之殿:t16:c1')
+  assert.ok(um2.displayVariant.includes('已腐化'))
+
+  const mNormal = matchSingleItem({ name: '', baseType: '海滩地图', typeLine: '海滩地图', frameType: 0, identified: true, corrupted: false, properties: [{ name: '地图阶级', values: ['16'] }] }, emptyCatalog)
+  const mCorrupted = matchSingleItem({ name: '', baseType: '海滩地图', typeLine: '海滩地图', frameType: 0, identified: true, corrupted: true, properties: [{ name: '地图阶级', values: ['16'] }] }, emptyCatalog)
+  assert.equal(mNormal.valuationKey, 'unpriced:map:海滩地图:t16:c0')
+  assert.equal(mCorrupted.valuationKey, 'unpriced:map:海滩地图:t16:c1')
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'cn-p02-p13-'))
+  try {
+    const repo = new StashValuationRepository(tmpDir)
+
+    // 2. P0-2：永久/专家区无可靠汇率时，存在 4 条 5D + 1 条 10C 低价残单，绝不能写入 10C 覆盖价
+    const permSnap = {
+      id: 'snap-perm',
+      league: '永久区',
+      chaosPerDivine: 395, // 模拟被污染的快照汇率也必须被忽略
+      items: [
+        {
+          valuationKey: u0.valuationKey,
+          name: '魔血',
+          category: 'unique',
+          confidence: 'unpriced',
+          marketQuery: u0.marketQuery
+        },
+        {
+          valuationKey: u6.valuationKey,
+          name: '魔血',
+          category: 'unique',
+          confidence: 'unpriced',
+          marketQuery: u6.marketQuery
+        }
+      ]
+    }
+    await repo.saveSnapshot('永久区', permSnap)
+
+    const permService = new StashValuationService({
+      server: getServer('cn'),
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'CnPlayer1' }), registerCacheClearer() {} },
+      stashClient: { getCachedTabs: () => [] },
+      priceProvider: { loadCachedCatalog: async () => emptyCatalog },
+      priceCheckService: {
+        // 故意返回挑战赛季来源的自动汇率，验证隔离区严格拒绝
+        currentDcRate: () => ({ value: 395, source: 'cn-price-db', league: 'S31赛季' })
+      },
+      repository: repo,
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async () => ({ id: 'q-perm-1', total: 5, result: ['p1', 'p2', 'p3', 'p4', 'p5'] }),
+        fetch: async () => ({
+          result: [
+            makeListing('p1', 'S1', 'C1', 5, 'divine'),
+            makeListing('p2', 'S2', 'C2', 5, 'divine'),
+            makeListing('p3', 'S3', 'C3', 5, 'divine'),
+            makeListing('p4', 'S4', 'C4', 5, 'divine'),
+            makeListing('p5', 'BaitSeller', 'BaitChar', 10, 'chaos')
+          ]
+        })
+      },
+      waitImpl: async () => {}
+    })
+
+    // P2-3：IPC 传 null 抛出 INVALID_REQUEST 而非 TypeError
+    await assert.rejects(
+      () => permService.queryItemMarketPrice(null),
+      (err) => err?.code === 'INVALID_REQUEST'
+    )
+
+    await assert.rejects(
+      () => permService.queryItemMarketPrice({ league: '永久区', valuationKey: u0.valuationKey }),
+      /神圣石标价/
+    )
+    const prefsAfterReject = await repo.getLeaguePreferences('永久区')
+    assert.equal(prefsAfterReject.overrides[u0.valuationKey], undefined, '不得把 10C 残单误写入本地覆盖价')
+
+    // 3. P1-3：同 key 并发复用 inFlight、不同 key 严格串行执行 + repository 原子写无丢数据
+    const events = []
+    let searchCalls = 0
+    const serialService = new StashValuationService({
+      server: getServer('cn'),
+      auth: { getStatus: () => ({ authenticated: true, accountName: 'CnPlayer1' }), registerCacheClearer() {} },
+      stashClient: { getCachedTabs: () => [] },
+      priceProvider: { loadCachedCatalog: async () => emptyCatalog },
+      priceCheckService: {
+        currentDcRate: () => ({ value: 500, source: 'manual', league: '永久区' })
+      },
+      repository: repo,
+      tradeClient: {
+        getRecommendedDelayMs: () => 0,
+        search: async (_league, query) => {
+          searchCalls += 1
+          const tag = query?.query?.filters?.socket_filters?.filters?.links?.min === 6 ? '6L' : '0L'
+          events.push(`start:${tag}`)
+          await new Promise((r) => setTimeout(r, 25))
+          return { id: `q-${tag}`, total: 3, result: [`${tag}-1`, `${tag}-2`, `${tag}-3`] }
+        },
+        fetch: async (qid) => {
+          const tag = qid.replace('q-', '')
+          const price = tag === '6L' ? 20 : 10
+          events.push(`end:${tag}`)
+          return {
+            result: [
+              makeListing(`${tag}-1`, 'A', 'CA', price, 'chaos'),
+              makeListing(`${tag}-2`, 'B', 'CB', price, 'chaos'),
+              makeListing(`${tag}-3`, 'C', 'CC', price, 'chaos')
+            ]
+          }
+        }
+      },
+      waitImpl: async () => {}
+    })
+
+    // 同一 key 发起两次并发 + 另一个 key 同时发起：总 search 应为 2 次且 0L 完全结束后才开始 6L
+    const [r0a, r0b, r6] = await Promise.all([
+      serialService.queryItemMarketPrice({ league: '永久区', valuationKey: u0.valuationKey }),
+      serialService.queryItemMarketPrice({ league: '永久区', valuationKey: u0.valuationKey }),
+      serialService.queryItemMarketPrice({ league: '永久区', valuationKey: u6.valuationKey })
+    ])
+    assert.equal(searchCalls, 2, '同 key 并发必须复用 inFlight，不重复打官方市集')
+    assert.deepEqual(events, ['start:0L', 'end:0L', 'start:6L', 'end:6L'], '不同 key 必须按单通道串行执行')
+    assert.equal(r0a.chaosValue, 10)
+    assert.equal(r0b.chaosValue, 10)
+    assert.equal(r6.chaosValue, 20)
+
+    // 并发写 repository.setOverride：验证串行写锁 + 原子 rename 不丢覆盖价、不损坏 JSON
+    await Promise.all([
+      repo.setOverride('永久区', 'k1', 11),
+      repo.setOverride('永久区', 'k2', 22),
+      repo.setOverride('永久区', 'k3', 33),
+      repo.setOverride('永久区', 'k4', 44)
+    ])
+    const parsedPrefs = JSON.parse(await readFile(repo.preferencesFile, 'utf8'))
+    assert.equal(parsedPrefs.byLeague['永久区'].overrides.k1.chaosValue, 11)
+    assert.equal(parsedPrefs.byLeague['永久区'].overrides.k2.chaosValue, 22)
+    assert.equal(parsedPrefs.byLeague['永久区'].overrides.k3.chaosValue, 33)
+    assert.equal(parsedPrefs.byLeague['永久区'].overrides.k4.chaosValue, 44)
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('盲审回归 P1-1 & P1-2 & P2-1 & P2-2：菌潮灭绝映射、纯净度门禁漏洞封堵与边界加固', async () => {
+  // 1. P1-1：uberblighted / 菌潮灭绝映射到 blight-ravaged
+  assert.equal(normalizeBlightType('uberblighted'), 'blight-ravaged')
+  assert.equal(normalizeBlightType('菌潮灭绝海滩地图'), 'blight-ravaged')
+  assert.equal(normalizeBlightType('菌潮滅絕海灘地圖'), 'blight-ravaged')
+
+  const ravagedSnap = {
+    ...SAMPLE_SNAPSHOT,
+    itemsByLeague: {
+      S31赛季: {
+        updatedAt: '2026-12-20T03:00:00.000Z',
+        count: 1,
+        entries: [{
+          key: 'map:blight-ravaged:海滩地图:t16',
+          kind: 'map',
+          category: 'map',
+          name: '海滩地图',
+          baseType: '海滩地图',
+          mapTier: 16,
+          blightType: 'blight-ravaged',
+          chaos: 88,
+          divine: 0.22,
+          reporters: 4,
+          samples: 20,
+          confidence: 'high',
+          lowConfidence: false
+        }]
+      }
+    }
+  }
+  const ravagedCatalog = buildCnPriceCatalogFromSnapshot(ravagedSnap, { league: 'S31赛季' })
+  const matchedRavaged = matchSingleItem({
+    name: '',
+    baseType: '菌潮灭绝海滩地图',
+    typeLine: '菌潮灭绝海滩地图',
+    frameType: 0,
+    properties: [{ name: '地图阶级', values: ['16'] }]
+  }, ravagedCatalog)
+  assert.equal(matchedRavaged.matched, true)
+  assert.equal(matchedRavaged.valuationKey, 'map:blight-ravaged:t16')
+  assert.equal(matchedRavaged.entry.chaosValue, 88)
+
+  // 2. P1-2：地图未勾选 map.tier 或存在不等 max 时严禁回退 model.item.mapTier
+  const mapModel = {
+    item: { rarity: '普通', name: '', baseType: '海滩地图', mapTier: 16, blightType: 'uberblighted', unidentified: false },
+    identity: { name: '', type: '海滩地图', category: 'map', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'false' },
+    properties: [{ id: 'map.tier', enabled: false }],
+    stats: []
+  }
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: mapModel,
+    effectiveQuery: { query: { status: { option: 'available' }, filters: {} } },
+    options: { currency: 'any', status: 'available' }
+  }), null, '常规地图未勾选 map.tier 不得回退 model.item.mapTier')
+
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...mapModel, properties: [{ id: 'map.tier', enabled: true }] },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { map_filters: { filters: { map_tier: { min: 14, max: 16 } } } } } },
+    options: { currency: 'any', status: 'available' }
+  }), null, '常规地图范围查阶级不得上报')
+
+  const validRavagedMap = evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...mapModel, properties: [{ id: 'map.tier', enabled: true }] },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { map_filters: { filters: { map_tier: { min: 16, max: 16 } } } } } },
+    options: { currency: 'any', status: 'available' }
+  })
+  assert.equal(validRavagedMap?.itemKey, 'map:blight-ravaged:海滩地图:t16')
+
+  const uniqueMapModel = {
+    item: { rarity: '传奇', name: '神秘之殿', baseType: '海滩地图', mapTier: 16, unidentified: false },
+    identity: { name: '神秘之殿', type: '海滩地图', category: 'map', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'false' },
+    properties: [{ id: 'map.tier', enabled: false }],
+    stats: []
+  }
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: uniqueMapModel,
+    effectiveQuery: { query: { status: { option: 'available' }, filters: {} } },
+    options: { currency: 'any', status: 'available' }
+  }), null, '传奇地图未勾选 map.tier 不得回退 model.item.mapTier')
+
+  // 3. P1-2：技能宝石 corrupted='any' 严禁错标 c0；quality.min='' 不得被误转为 0
+  const gemBase = {
+    item: { rarity: '宝石', name: '启蒙(辅)', baseType: '启蒙(辅)', gemLevel: 20, quality: 20, unidentified: false },
+    identity: { name: '', type: '启蒙(辅)', category: 'gem.supportgem', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    properties: [{ id: 'misc.gemLevel', enabled: true }, { id: 'misc.quality', enabled: true }],
+    stats: []
+  }
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...gemBase, stateFilters: { corrupted: 'any' } },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { misc_filters: { filters: { gem_level: { min: 20 }, quality: { min: 20 } } } } } },
+    options: { currency: 'any', status: 'available' }
+  }), null, '宝石 corrupted=any 时严禁混报为 c0')
+
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...gemBase, stateFilters: { corrupted: 'false' } },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { misc_filters: { filters: { gem_level: { min: 20 }, quality: { min: '' } } } } } },
+    options: { currency: 'any', status: 'available' }
+  }), null, '20 品质宝石 quality.min 为空字符串时不得误转为 0')
+
+  const cleanGem = evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...gemBase, stateFilters: { corrupted: 'false' } },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { misc_filters: { filters: { gem_level: { min: 20 }, quality: { min: 20 }, corrupted: { option: 'false' } } } } } },
+    options: { currency: 'any', status: 'available' }
+  })
+  assert.equal(cleanGem?.itemKey, 'gem:启蒙(辅):lv20:q20:c0')
+
+  // 4. P2-1：大小写不敏感剔除本人、20% 无汇率 D 单拦截、effectiveQuery status=any / uniquefoil / 4L 拦截
+  const caseEntries = [
+    makeListing('c1', 'myaccount', 'C1', 100, 'chaos'),
+    makeListing('c2', 'SellerA', 'CA', 150, 'chaos'),
+    makeListing('c3', 'SellerB', 'CB', 160, 'chaos')
+  ]
+  assert.equal(computeObservationPriceStats(caseEntries, { accountName: 'MyAccount', league: 'S31赛季' }), null, '大小写不敏感剔除本人后仅剩 2 卖家应返回 null')
+
+  const mixed20PctDivine = [
+    makeListing('x1', 'S1', 'C1', 10, 'chaos'),
+    makeListing('x2', 'S2', 'C2', 11, 'chaos'),
+    makeListing('x3', 'S3', 'C3', 12, 'chaos'),
+    makeListing('x4', 'S4', 'C4', 13, 'chaos'),
+    makeListing('x5', 'S5', 'C5', 5, 'divine') // 1 / 5 = 20%
+  ]
+  assert.equal(computeObservationPriceStats(mixed20PctDivine, { league: '永久区', dcRate: null }), null, '无汇率跳过 D 单占比达到 20% 应拒绝返回 null')
+
+  const uniqueModel = {
+    item: { rarity: '传奇', name: '猎首', baseType: '皮革腰带', unidentified: false },
+    identity: { name: '猎首', type: '皮革腰带', category: 'accessory.belt', nameEnabled: true },
+    facts: { identified: true, corrupted: false },
+    stateFilters: { corrupted: 'false' },
+    properties: [],
+    stats: []
+  }
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: uniqueModel,
+    effectiveQuery: { query: { status: { option: 'any' }, filters: {} } },
+    options: { currency: 'any', status: 'available' }
+  }), null, 'effectiveQuery status=any 必须拦截')
+
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: uniqueModel,
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { type_filters: { filters: { rarity: { option: 'uniquefoil' } } } } } },
+    options: { currency: 'any', status: 'available' }
+  }), null, 'effectiveQuery rarity=uniquefoil 必须拦截')
+
+  assert.equal(evaluateStandardObservationCandidate({
+    serverMode: 'cn', league: 'S31赛季',
+    model: { ...uniqueModel, properties: [{ id: 'socket.links', enabled: true }] },
+    effectiveQuery: { query: { status: { option: 'available' }, filters: { socket_filters: { filters: { links: { min: 4 } } } } } },
+    options: { currency: 'any', status: 'available' }
+  }), null, 'socket.links 启用但 min=4 时不得归入 0l 上报')
+
+  // 5. P2-2：currency.scope 非 current_challenge 时跳过挑战通货；mapTracker 空赛季回退 getLeagues()[0]
+  const badScopeCatalog = buildCnPriceCatalogFromSnapshot({
+    ...SAMPLE_SNAPSHOT,
+    currency: { ...SAMPLE_SNAPSHOT.currency, scope: 'standard_archive' }
+  }, { league: 'S31赛季' })
+  assert.equal(badScopeCatalog.chaosPerDivine, 0)
+  assert.equal(badScopeCatalog.indexes.exactByName['神圣石'], undefined)
+
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'cn-p22-'))
+  try {
+    const provider = new CnPriceDbProvider({
+      config: { baseUrl: 'https://api.poetool.cn', allowLoopbackHttp: false },
+      cacheDir: path.join(tmpDir, 'price-cache'),
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        headers: new Headers({ etag: '"e-p22"' }),
+        json: async () => SAMPLE_SNAPSHOT
+      })
+    })
+    const mtAdapter = createMapTrackerPriceAdapter({
+      server: getServer('cn'),
+      priceProvider: provider,
+      getLeagues: () => [{ id: '永久区', name: '永久区' }]
+    })
+    const status = await mtAdapter.refreshPrices({ league: '', force: true })
+    assert.equal(status.league, '永久区', '空赛季应回退 getLeagues()[0]')
+    assert.equal(status.chaosPerDivine, 0, '回退到永久区后必须隔离挑战赛季通货汇率')
   } finally {
     await rm(tmpDir, { recursive: true, force: true })
   }

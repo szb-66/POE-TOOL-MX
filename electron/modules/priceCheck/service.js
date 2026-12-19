@@ -11,6 +11,7 @@ import {
   detectPoe2ItemText
 } from '../../../shared/poe2ItemDetection.js'
 import { isPermanentLeagueName } from '../../../shared/priceCheckMetadata.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 import { applyOriginalModifierText } from './displayText.js'
 import { applyGameTextPresentation } from './gameText.js'
 import { encodeTradeQueryId } from './queryId.js'
@@ -930,6 +931,7 @@ export class PriceCheckService {
   currentDcRate(league = this.runtime.league) {
     const targetLeague = String(league || this.runtime.league || '').trim()
     const permanentLeague = isPermanentLeagueName(targetLeague)
+    const isolatedLeague = isChallengeCurrencyIsolatedLeague(targetLeague)
     const manual = Number(this.runtime.options?.manualDcRate)
     const manualOverride = this.runtime.options?.manualDcRateOverride === true
     if (manualOverride && manual > 0) {
@@ -938,6 +940,7 @@ export class PriceCheckService {
         source: 'manual',
         league: targetLeague,
         permanentLeague,
+        isolatedLeague,
         updatedAt: null,
         stale: false
       }
@@ -946,11 +949,12 @@ export class PriceCheckService {
     if (sampled?.value > 0) {
       return structuredClone(sampled)
     }
-    if (!permanentLeague && this.dcRate?.value > 0) {
+    if (!isolatedLeague && this.dcRate?.value > 0) {
       return {
         ...structuredClone(this.dcRate),
         league: targetLeague,
-        permanentLeague: false
+        permanentLeague: false,
+        isolatedLeague: false
       }
     }
     return manual > 0
@@ -959,6 +963,7 @@ export class PriceCheckService {
           source: 'manual',
           league: targetLeague,
           permanentLeague,
+          isolatedLeague,
           updatedAt: null,
           stale: false
         }
@@ -967,6 +972,7 @@ export class PriceCheckService {
           source: 'unavailable',
           league: targetLeague,
           permanentLeague,
+          isolatedLeague,
           updatedAt: null,
           stale: false
         }
@@ -974,8 +980,8 @@ export class PriceCheckService {
 
   async refreshDcRate(league = this.runtime.league) {
     const targetLeague = String(league || this.runtime.league || '').trim()
-    // 国服挑战赛季自动行情仅提供当前挑战赛季区，永久区跳过自动拉取避免误覆盖
-    if (isPermanentLeagueName(targetLeague)) {
+    // 国服挑战赛季自动行情仅提供当前标准挑战赛季区，永久 / 专家 / 无情 / 独狼等特殊区跳过自动拉取避免误覆盖或污染冷却
+    if (isChallengeCurrencyIsolatedLeague(targetLeague)) {
       return this.currentDcRate(targetLeague)
     }
     if (this.dcRatePending) return this.dcRatePending

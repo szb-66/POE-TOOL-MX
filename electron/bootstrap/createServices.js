@@ -552,6 +552,7 @@ export async function createServices({
     storageRoot: serverMode.dataPath('crafting'),
     server: serverMode.server,
     cnPriceDbProvider: sharedCnPriceDbProvider,
+    getLeague: () => container.accountLeague || String(container.priceCheckService?.getStatus?.()?.league || '').trim(),
     localizationRuntime,
     protocol,
     net

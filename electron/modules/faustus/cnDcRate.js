@@ -1,5 +1,5 @@
 import { getServer } from '../../../shared/serverMode.js'
-import { isChallengeCurrencyIsolatedLeague } from '../cnPriceDb/cnPriceDbProvider.js'
+import { isChallengeCurrencyIsolatedLeague } from '../../../shared/leagueScope.js'
 
 export class CnDcRateService {
   constructor({
