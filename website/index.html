@@ -58,7 +58,7 @@
       </nav>
 
       <div class="header-actions">
-        <a class="btn btn-forged btn-sm" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.3/PoE-CN-Helper-2.6.3-win-x64-setup.exe">
+        <a class="btn btn-forged btn-sm" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.4/PoE-CN-Helper-2.6.4-win-x64-setup.exe">
           立即下载
         </a>
         <button class="nav-toggle" id="navToggle" type="button" aria-label="展开导航菜单" aria-expanded="false" aria-controls="mainNav">
@@ -125,7 +125,7 @@
             <div class="emblem-medallion" title="流放助手">
               <img id="layerEmblem" src="assets/layers-processed/emblem.webp" alt="流放助手纹章">
             </div>
-            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.6.3</span></p>
+            <p class="hero-kicker">PATH OF EXILE COMPANION · <span data-config-version>v2.6.4</span></p>
           </div>
 
           <h1 class="hero-title hero-anim hero-anim-2">
@@ -138,7 +138,7 @@
           </p>
 
           <div class="hero-actions hero-anim hero-anim-4">
-            <a class="btn btn-forged btn-lg" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.3/PoE-CN-Helper-2.6.3-win-x64-setup.exe">
+            <a class="btn btn-forged btn-lg" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.4/PoE-CN-Helper-2.6.4-win-x64-setup.exe">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                 <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
               </svg>
@@ -484,12 +484,32 @@
             <div class="timeline-card is-open">
               <button class="timeline-toggle" type="button" aria-expanded="true">
                 <span class="timeline-head-left">
-                  <span class="ver-pill ver-pill--latest">v2.6.3</span>
-                  <span class="timeline-summary">修复正式安装包开启国际服市集翻译误报错与发版冒烟校验加固</span>
+                  <span class="ver-pill ver-pill--latest">v2.6.4</span>
+                  <span class="timeline-summary">国服自动价格库与全自动 D:C 汇率、免重登内置市集窗口与全站交互精简</span>
                 </span>
                 <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
               </button>
               <div class="timeline-body">
+                <ul class="timeline-list">
+                  <li><span class="change-kind added">新增</span>接入统一国服价格库与全自动 D:C 汇率获取，打通查价、刷图收益、仓库资产、做装模拟、浮士德、高价底材与 PoB 成本估算，并为国服开放仓库资产统计与一键查实价。</li>
+                  <li><span class="change-kind fixed">修复</span>修复高价底材国服核价无挂单问题并新增共享登录态内置官方市集窗口（点击直达不再跳登录页）；修复国服地图与蓝图词缀英文残留并支持存量自动自愈；修复主窗口圆角裁剪、深浅色底色与最大化/全屏态同步。</li>
+                  <li><span class="change-kind improved">优化</span>玩法洗词升级保留最近 10 次识别回显；制作页重构必选/挑选词缀双栏面板；存取页新增快捷重校准背包网格入口；全站接入 14 处高清中文实机校准示例与灯箱大图并精简多处冗余按钮与弹窗。</li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="timeline-item">
+            <span class="timeline-node" aria-hidden="true"></span>
+            <div class="timeline-card">
+              <button class="timeline-toggle" type="button" aria-expanded="false">
+                <span class="timeline-head-left">
+                  <span class="ver-pill">v2.6.3</span>
+                  <span class="timeline-summary">修复正式安装包开启国际服市集翻译误报错与发版冒烟校验加固</span>
+                </span>
+                <svg class="timeline-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div class="timeline-body" inert>
                 <ul class="timeline-list">
                   <li><span class="change-kind fixed">修复</span>修正正式安装包下内置市集词库完整性校验逻辑，彻底解决 Steam 国际服开启「市集翻译」必报「校验期间市集组件或词库发生变化，请重新启用」且开关回退的问题。</li>
                   <li><span class="change-kind improved">加固</span>实机确认 Steam 国际服 3.30.0f 兼容匹配，并将安装版市集翻译启用校验纳入发版冒烟门禁。</li>
@@ -764,8 +784,8 @@
           <div class="vault-main">
             <div>
               <div class="vault-title-row">
-                <h3>流放助手 <span data-config-version>v2.6.3</span></h3>
-                <code id="installerFileName">PoE-CN-Helper-2.6.3-win-x64-setup.exe</code>
+                <h3>流放助手 <span data-config-version>v2.6.4</span></h3>
+                <code id="installerFileName">PoE-CN-Helper-2.6.4-win-x64-setup.exe</code>
               </div>
               <p class="vault-note">
                 首次运行若遇 Windows SmartScreen 蓝色提示，请核对校验值后点击「更多信息 → 仍要运行」。
@@ -773,7 +793,7 @@
               </p>
             </div>
             <div class="vault-actions">
-              <a class="btn btn-forged" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.3/PoE-CN-Helper-2.6.3-win-x64-setup.exe">
+              <a class="btn btn-forged" data-cnb-download-link href="https://cnb.cool/Auto-Tool-MX/POE-TOOL-MX/-/releases/download/v2.6.4/PoE-CN-Helper-2.6.4-win-x64-setup.exe">
                 国内直连下载（CNB）
               </a>
               <a class="btn btn-iron" data-github-release-link href="https://github.com/szb-66/POE-TOOL-MX/releases/latest" target="_blank" rel="noopener noreferrer">
@@ -783,8 +803,8 @@
           </div>
 
           <div class="checksum-bar">
-            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.6.3-win-x64-setup.exe -Algorithm SHA256</code></pre>
-            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.6.3-win-x64-setup.exe -Algorithm SHA256">
+            <pre><code id="checksumCode">Get-FileHash .\PoE-CN-Helper-2.6.4-win-x64-setup.exe -Algorithm SHA256</code></pre>
+            <button class="copy-cmd-btn" id="copyChecksumBtn" type="button" data-copy="Get-FileHash .\PoE-CN-Helper-2.6.4-win-x64-setup.exe -Algorithm SHA256">
               复制 SHA-256 校验命令
             </button>
           </div>
