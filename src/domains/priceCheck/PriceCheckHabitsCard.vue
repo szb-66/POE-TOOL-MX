@@ -42,30 +42,29 @@
       />
     </div>
 
-    <div v-if="!store.habits.scopes.length" class="habits-empty">
-      <p class="habits-empty__title">还没有记录到查价预选习惯</p>
+    <el-empty
+      v-if="!store.habits.scopes.length"
+      description="还没有记录到查价预选习惯"
+      :image-size="60"
+      class="habits-empty"
+    >
       <p class="habits-empty__desc">
         在查价浮窗中调整勾选并点击“搜索”时，系统会按物品大类（区分普通/稀有与传奇）自动学习你的习惯，连续 2 次同向确认后下次自动生效；你也可以在浮窗中悬停点击小图钉或右键菜单直接手动固定某条词缀、属性或整类来源（如地图下所有基底/附魔）。
       </p>
-    </div>
+    </el-empty>
 
     <div v-else class="habits-body">
       <div class="scope-bar">
-        <div class="scope-tabs" role="tablist" aria-label="物品品类分组">
-          <button
-            v-for="scope in store.habits.scopes"
-            :key="scope.scopeKey"
-            type="button"
-            class="scope-tab"
-            :class="{ active: selectedScopeKey === scope.scopeKey }"
-            role="tab"
-            :aria-selected="selectedScopeKey === scope.scopeKey"
-            @click="selectedScopeKey = scope.scopeKey"
-          >
-            <span>{{ scope.label }}</span>
-            <small>{{ scope.pinCount + scope.activeLearnedCount }}</small>
-          </button>
-        </div>
+        <el-tabs v-model="selectedScopeKey" class="scope-tabs" aria-label="物品品类分组">
+          <el-tab-pane v-for="scope in store.habits.scopes" :key="scope.scopeKey" :name="scope.scopeKey">
+            <template #label>
+              <span class="scope-tab-label">
+                <span>{{ scope.label }}</span>
+                <small>{{ scope.pinCount + scope.activeLearnedCount }}</small>
+              </span>
+            </template>
+          </el-tab-pane>
+        </el-tabs>
         <el-button
           v-if="activeScope"
           size="small"
@@ -393,13 +392,9 @@ async function handleResetAll(includePins) {
 .habits-empty {
   padding: 12px 4px;
 }
-.habits-empty__title {
-  margin: 0 0 6px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
 .habits-empty__desc {
-  margin: 0;
+  max-width: 680px;
+  margin: 0 auto;
   color: var(--el-text-color-secondary);
   font-size: 13px;
   line-height: 1.65;
@@ -410,47 +405,32 @@ async function handleResetAll(includePins) {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
-  padding-bottom: 10px;
   border-bottom: 1px solid var(--el-border-color-lighter);
 }
 .scope-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex: 1;
+  min-width: 0;
+
+  :deep(.el-tabs__header) {
+    margin: 0;
+  }
+
+  :deep(.el-tabs__nav-wrap::after) {
+    display: none;
+  }
 }
-.scope-tab {
+.scope-tab-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
-  font-size: 12px;
-  color: var(--el-text-color-regular);
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.scope-tab:hover {
-  border-color: var(--el-color-primary-light-5);
-  color: var(--el-text-color-primary);
-}
-.scope-tab.active {
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-  border-color: var(--el-color-primary);
-  font-weight: 600;
-}
-.scope-tab small {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--el-fill-color-darker);
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-}
-.scope-tab.active small {
-  background: var(--el-color-primary);
-  color: #fff;
+
+  small {
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--el-fill-color-darker);
+    color: var(--el-text-color-secondary);
+    font-size: 11px;
+  }
 }
 .scope-detail {
   display: flex;

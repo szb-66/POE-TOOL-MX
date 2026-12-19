@@ -29,18 +29,20 @@
     <p v-if="!state.floor?.effectScan?.groups?.length">效果尚未确认，请在当前位置读取。</p>
     <p v-if="!state.floor?.identityConfirmed">当前地图身份待确认，旧结果仅供查看。</p>
     <el-button :disabled="disabled" @click="action('rescanEffects')">手动重读状态栏</el-button>
-    <details><summary>读取或校正实际资源</summary>
-    <p>完整识别会自动更新当前可见布局的资源；也可在地图内或独立状态栏单独读取。</p>
-    <p v-if="state.runObservation?.key === binding && state.runObservation?.reason">{{ state.runObservation.reason }}</p>
-    <p v-if="state.runObservation?.key !== binding">当前资源尚未确认，旧资源不参与计算。</p>
-    <el-form inline label-position="top" :disabled="disabled">
-      <el-form-item v-for="(label,key) in labels" :key="key" :label="label">
-        <el-input-number v-model="resources[key]" :min="0" :max="1000000000" :precision="0" placeholder="未知" />
-      </el-form-item>
-    </el-form>
-    <el-button :disabled="disabled" @click="action('readRunPanel','resources')">读取实际资源</el-button>
-    <el-button :disabled="disabled" @click="action('correctRunResources',binding,resources)">确认实际资源</el-button>
-    </details>
+    <el-collapse class="sanctum-collapse">
+      <el-collapse-item title="读取或校正实际资源" name="resources">
+        <p>完整识别会自动更新当前可见布局的资源；也可在地图内或独立状态栏单独读取。</p>
+        <p v-if="state.runObservation?.key === binding && state.runObservation?.reason">{{ state.runObservation.reason }}</p>
+        <p v-if="state.runObservation?.key !== binding">当前资源尚未确认，旧资源不参与计算。</p>
+        <el-form inline label-position="top" :disabled="disabled">
+          <el-form-item v-for="(label,key) in labels" :key="key" :label="label">
+            <el-input-number v-model="resources[key]" :min="0" :max="1000000000" :precision="0" placeholder="未知" />
+          </el-form-item>
+        </el-form>
+        <el-button :disabled="disabled" @click="action('readRunPanel','resources')">读取实际资源</el-button>
+        <el-button :disabled="disabled" @click="action('correctRunResources',binding,resources)">确认实际资源</el-button>
+      </el-collapse-item>
+    </el-collapse>
   </el-card>
 </template>
 <script setup>

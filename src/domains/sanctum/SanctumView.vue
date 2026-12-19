@@ -36,7 +36,11 @@
         <div v-if="missingCalibration.length || !store.state.liveCaptureAvailable" class="setup-hint"><span>{{ !store.state.liveCaptureAvailable ? '采集服务未就绪，请检查应用运行状态' : `待配置：${missingCalibration.join('、')}` }}</span><el-button link type="primary" @click="openCalibration">前往校准</el-button></div>
         <div v-else-if="!visibleIdentity" class="setup-hint"><span>打开圣所地图后开始采集，楼层与等级由游戏日志确认。</span><router-link to="/settings">配置游戏日志</router-link></div>
         <div v-if="store.state.progress || store.state.reason" class="capture-progress" role="status">{{ store.state.running || store.state.captureDraining ? sanctumProgressText(store.state.progress) || '正在准备采集' : store.state.reason }}<el-progress v-if="store.state.running && progressPercent !== null" :percentage="progressPercent" :show-text="false" /></div>
-        <details v-if="store.state.floor?.captureDiagnostics?.length"><summary>本次采集记录</summary><p v-for="(entry, index) in store.state.floor.captureDiagnostics" :key="index">{{ sanctumProgressText({ stage: entry.stage }) }} · {{ { started:'开始', complete:'完成', failed:'失败', partial:'部分完成', stopped:'停止' }[entry.outcome] }}<span v-if="Number.isFinite(entry.elapsedMs)"> · {{ entry.elapsedMs }}ms</span><span v-if="Number.isFinite(entry.remainingMs)"> · 剩余 {{ entry.remainingMs }}ms</span><span v-if="entry.reason"> · {{ entry.reason }}</span></p></details>
+        <el-collapse v-if="store.state.floor?.captureDiagnostics?.length" class="sanctum-collapse">
+          <el-collapse-item title="本次采集记录" name="diagnostics">
+            <p v-for="(entry, index) in store.state.floor.captureDiagnostics" :key="index">{{ sanctumProgressText({ stage: entry.stage }) }} · {{ { started:'开始', complete:'完成', failed:'失败', partial:'部分完成', stopped:'停止' }[entry.outcome] }}<span v-if="Number.isFinite(entry.elapsedMs)"> · {{ entry.elapsedMs }}ms</span><span v-if="Number.isFinite(entry.remainingMs)"> · 剩余 {{ entry.remainingMs }}ms</span><span v-if="entry.reason"> · {{ entry.reason }}</span></p>
+          </el-collapse-item>
+        </el-collapse>
         <div class="floor-layout">
           <el-card shadow="never" class="map-panel"><template #header><div class="section-heading"><b>楼层地图</b><small>{{ rooms.length ? `${rooms.length} 个房间` : '等待采集' }}</small></div></template>
             <div v-if="rooms.length" class="map-scroll"><svg class="floor-map" :style="{ minWidth: `${display.minWidth}px` }" :viewBox="display.viewBox" role="group" aria-label="圣所楼层房间与连线"><SanctumMapGraph :rooms="display.rooms" :lines="display.lines" interactive :selected-id="selectedId" marker-id="sanctum-page-arrow" @select="selectRoom" /></svg></div>
@@ -46,14 +50,33 @@
             <el-alert v-if="historyRoute" :title="`${sanctumSavedLabel(historyRoute.savedAt)}；${historyRoute.incomplete ? '状态识别不完整，路线按当时已识别信息评估' : '再次采集可更新路线'}`" type="info" :closable="false" show-icon />
             <el-alert v-else-if="store.state.restoredFromSave" title="尚无已保存路线，再次采集可生成" type="info" :closable="false" />
             <el-alert v-else-if="!store.state.running && recommendation && floor?.effectScan?.complete !== true" title="状态识别不完整；路线按已识别信息评估" type="warning" :closable="false" show-icon />
-            <details v-if="readIssues.length" open><summary>读取失败与缺失项（{{ readIssues.length }}）</summary><p v-for="issue in readIssues" :key="effectIssueText(issue)">{{ effectIssueText(issue) }}<el-button v-if="issue.stage !== 'scan' && issue.targetId" size="small" @click="openEffectReview(issue,floor)">核对并纠正</el-button></p><el-button size="small" :disabled="store.readOnly || store.busy || !identity" @click="perform('rescanEffects')">重读状态栏</el-button></details>
+            <el-collapse v-if="readIssues.length" v-model="openReadIssues" class="sanctum-collapse">
+              <el-collapse-item :title="`读取失败与缺失项（${readIssues.length}）`" name="read-issues">
+                <p v-for="issue in readIssues" :key="effectIssueText(issue)">{{ effectIssueText(issue) }}<el-button v-if="issue.stage !== 'scan' && issue.targetId" size="small" @click="openEffectReview(issue,floor)">核对并纠正</el-button></p>
+                <el-button size="small" :disabled="store.readOnly || store.busy || !identity" @click="perform('rescanEffects')">重读状态栏</el-button>
+              </el-collapse-item>
+            </el-collapse>
             <template v-if="routes.length"><span class="eyebrow">推荐下一房</span><h2 class="next-room">{{ roomName(routes[0].nextRoomId) }}</h2><el-tag>{{ routes[0].nextRoomId }}</el-tag>
-              <p>{{ recommendation.reason }}</p><details v-if="routes[0].conditions?.length"><summary>状态影响与计算依据</summary><p v-for="condition in routes[0].conditions" :key="condition">{{ condition }}</p></details><p v-for="reason in routes[0].reasons || []" :key="reason">{{ reason }}</p><p v-for="risk in routes[0].risks || []" :key="risk" class="risk">{{ risk }}</p>
-              <div class="route-steps" aria-label="条件性路线预览"><template v-for="(id, i) in routes[0].rooms" :key="id"><span v-if="i">→</span><button @click="selectId(id)">{{ id }}</button></template></div><small>后续路线按当前可见信息预览</small>
-              <details v-if="routes.length > 1"><summary>其他路线（{{ routes.length - 1 }}）</summary><article v-for="(route, i) in routes.slice(1)" :key="i" class="alternative"><b>{{ roomName(route.nextRoomId) }} · {{ route.nextRoomId }}</b><p v-for="reason in route.reasons || []" :key="reason">{{ reason }}</p><p v-for="risk in route.risks || []" :key="risk" class="risk">{{ risk }}</p><p>{{ route.rooms.join(' → ') }}</p></article></details>
+              <p>{{ recommendation.reason }}</p>
+              <el-collapse v-if="routes[0].conditions?.length" class="sanctum-collapse">
+                <el-collapse-item title="状态影响与计算依据" name="conditions">
+                  <p v-for="condition in routes[0].conditions" :key="condition">{{ condition }}</p>
+                </el-collapse-item>
+              </el-collapse>
+              <p v-for="reason in routes[0].reasons || []" :key="reason">{{ reason }}</p><p v-for="risk in routes[0].risks || []" :key="risk" class="risk">{{ risk }}</p>
+              <div class="route-steps" aria-label="条件性路线预览"><template v-for="(id, i) in routes[0].rooms" :key="id"><span v-if="i">→</span><el-button size="small" @click="selectId(id)">{{ id }}</el-button></template></div><small>后续路线按当前可见信息预览</small>
+              <el-collapse v-if="routes.length > 1" class="sanctum-collapse">
+                <el-collapse-item :title="`其他路线（${routes.length - 1}）`" name="alternatives">
+                  <article v-for="(route, i) in routes.slice(1)" :key="i" class="alternative"><b>{{ roomName(route.nextRoomId) }} · {{ route.nextRoomId }}</b><p v-for="reason in route.reasons || []" :key="reason">{{ reason }}</p><p v-for="risk in route.risks || []" :key="risk" class="risk">{{ risk }}</p><p>{{ route.rooms.join(' → ') }}</p></article>
+                </el-collapse-item>
+              </el-collapse>
             </template>
             <el-empty v-else :image-size="64" :description="recommendation?.reason || '确认楼层与当前位置后生成路线'" />
-            <details v-if="recommendation?.unknown?.length" open><summary>待确认信息（{{ recommendation.unknown.length }}）</summary><p v-for="gap in recommendation.unknown" :key="gap">{{ gap }}</p></details>
+            <el-collapse v-if="recommendation?.unknown?.length" v-model="openUnknownInfo" class="sanctum-collapse">
+              <el-collapse-item :title="`待确认信息（${recommendation.unknown.length}）`" name="unknown">
+                <p v-for="gap in recommendation.unknown" :key="gap">{{ gap }}</p>
+              </el-collapse-item>
+            </el-collapse>
           </el-card></aside>
         </div>
         <SanctumRunObservation :state="store.state" :disabled="store.readOnly || store.busy || !identity" :action="perform" @review="openEffectReview($event,store.state.floor)" @manage-rules="openEffectRules" />
@@ -92,6 +115,8 @@ function openEffectReview(source,sourceFloor) {
   effectSelection.value=target?.previousCapture?.binding || {runId:target?.runId || sourceFloor?.runId,floorId:target?.floorId || sourceFloor?.floorId,targetId:source.targetId,evidenceId:source.evidenceId || target?.evidenceId}
 }
 const tab = ref('floor'), selectedId = ref('')
+const openReadIssues = ref(['read-issues'])
+const openUnknownInfo = ref(['unknown'])
 function openCalibration() { tab.value = 'calibration' }
 const views = computed(() => sanctumDisplayFloors(store.state))
 const floor = computed(() => views.value.floor), identity = computed(() => store.state.floor?.identityConfirmed === true)
@@ -124,7 +149,7 @@ onMounted(() => perform('getState'))
 .floor-map { display: block; width: 100%; min-width: 540px; min-height: 300px; max-height: 560px; background: var(--el-fill-color-light); border-radius: 8px; }
 .capture-progress { margin: 0 0 16px; color: var(--el-text-color-secondary); font-size: 13px; .el-progress { margin-top: 8px; } }
 .next-room { margin: 8px 0 !important; font-size: 23px; }.eyebrow { font-size: 12px; color: var(--el-color-primary); }
-.route-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 8px; button { border: 1px solid var(--el-border-color); border-radius: 5px; background: var(--el-fill-color-light); color: var(--el-text-color-primary); padding: 5px 8px; cursor: pointer; } }
+.route-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0 8px; :deep(.el-button + .el-button) { margin-left: 0; } }
 .alternative { padding-top: 12px; border-top: 1px solid var(--el-border-color-light); }.risk { color: var(--el-color-warning-dark-2); }
 @media (max-width: 1100px) { .floor-layout { grid-template-columns: minmax(0, 1fr); } }
 </style>

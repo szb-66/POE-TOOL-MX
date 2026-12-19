@@ -426,8 +426,8 @@ function transferErrorMessage(error) {
   flex-direction: column;
   gap: 6px;
 
-  strong { font-size: 15px; color: var(--app-text-primary); }
-  span { color: var(--app-text-secondary); line-height: 1.6; }
+  strong { font-size: 15px; color: var(--text-primary); }
+  span { color: var(--text-secondary); line-height: 1.6; }
 }
 
 .config-transfer-card__actions { display: flex; gap: 10px; }
@@ -440,7 +440,7 @@ function transferErrorMessage(error) {
   margin-bottom: 16px;
 }
 
-.transfer-selection-count { margin-left: auto; color: var(--app-text-secondary); }
+.transfer-selection-count { margin-left: auto; color: var(--text-secondary); }
 .transfer-content-card {
   display: grid;
   gap: 10px;
@@ -486,7 +486,7 @@ function transferErrorMessage(error) {
 
   div { padding: 10px; border-radius: 8px; background: var(--el-fill-color-extra-light); }
   span, strong { display: block; }
-  span { margin-bottom: 4px; color: var(--app-text-secondary); font-size: 12px; }
+  span { margin-bottom: 4px; color: var(--text-secondary); font-size: 12px; }
   strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
@@ -498,7 +498,7 @@ function transferErrorMessage(error) {
 
   div { text-align: center; padding: 12px; border-radius: 8px; background: var(--el-fill-color-extra-light); }
   strong { display: block; font-size: 22px; }
-  span { color: var(--app-text-secondary); }
+  span { color: var(--text-secondary); }
 }
 
 .preview-sections, .result-sections {
@@ -510,8 +510,8 @@ function transferErrorMessage(error) {
   div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-bottom: 1px solid var(--el-border-color); }
   div:last-child { border-bottom: 0; }
   div > div { display: block; padding: 0; border: 0; }
-  small { display: block; margin-top: 3px; color: var(--app-text-secondary); }
-  span { color: var(--app-text-secondary); text-align: right; }
+  small { display: block; margin-top: 3px; color: var(--text-secondary); }
+  span { color: var(--text-secondary); text-align: right; }
 }
 
 .transfer-running { padding: 64px 24px; text-align: center; }

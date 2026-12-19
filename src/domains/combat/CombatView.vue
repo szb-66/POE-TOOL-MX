@@ -130,8 +130,8 @@
                   </el-form-item>
                   <el-form-item label="回复模式">
                     <el-radio-group v-model="config.potion[resource.key].recoveryMode">
-                      <el-radio-button label="duration">持续回复</el-radio-button>
-                      <el-radio-button label="instant">立即回复</el-radio-button>
+                      <el-radio-button value="duration">持续回复</el-radio-button>
+                      <el-radio-button value="instant">立即回复</el-radio-button>
                     </el-radio-group>
                     <span class="hint">瞬回药剂建议选立即回复</span>
                   </el-form-item>

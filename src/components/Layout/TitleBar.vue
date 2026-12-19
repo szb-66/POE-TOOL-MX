@@ -123,7 +123,7 @@
 
           <div class="popover-footer">
             <span>游戏内随时按 <kbd class="inline-kbd">{{ emergencyStopShortcut }}</kbd> 停止</span>
-            <button type="button" class="popover-link" @click="goToRoute(settingsRoute('general'))">修改急停键</button>
+            <el-button link type="primary" size="small" class="popover-link" @click="goToRoute(settingsRoute('general'))">修改急停键</el-button>
           </div>
         </div>
       </el-popover>
@@ -157,35 +157,26 @@
       >
         <el-icon><Sunny v-if="resolvedTheme === 'dark'" /><Moon v-else /></el-icon>
       </button>
-      <div
+      <button
         class="control-btn"
         :class="{ active: isAlwaysOnTop }"
+        type="button"
         :title="isAlwaysOnTop ? '取消置顶' : '置顶'"
+        :aria-label="isAlwaysOnTop ? '取消置顶' : '置顶'"
+        :aria-pressed="isAlwaysOnTop"
         @click="toggleAlwaysOnTop"
       >
-        <svg
-          class="pin-icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M8 3h8l-1 2v5l3 3v2H6v-2l3-3V5L8 3Z" />
-          <path d="M12 15v6" />
-        </svg>
-      </div>
-      <div class="control-btn" title="最小化" @click="minimizeWindow">
+        <el-icon class="pin-icon"><Top /></el-icon>
+      </button>
+      <button class="control-btn" type="button" title="最小化" aria-label="最小化" @click="minimizeWindow">
         <el-icon><Minus /></el-icon>
-      </div>
-      <div class="control-btn" title="最大化" @click="maximizeWindow">
+      </button>
+      <button class="control-btn" type="button" title="最大化" aria-label="最大化" @click="maximizeWindow">
         <el-icon><FullScreen /></el-icon>
-      </div>
-      <div class="control-btn close-btn" title="关闭" @click="closeWindow">
+      </button>
+      <button class="control-btn close-btn" type="button" title="关闭" aria-label="关闭" @click="closeWindow">
         <el-icon><Close /></el-icon>
-      </div>
+      </button>
     </div>
   </div>
 </template>
@@ -195,7 +186,7 @@ import { computed, h, ref, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowRight, Close, FullScreen, Minus, Moon, Refresh, Search, Sunny } from '@element-plus/icons-vue'
+import { ArrowRight, Close, FullScreen, Minus, Moon, Refresh, Search, Sunny, Top } from '@element-plus/icons-vue'
 import { useTheme } from '../../theme/useTheme'
 import { electronApi } from '@/api/electron'
 import { currentServer } from '@/utils/serverContext.js'
@@ -396,15 +387,15 @@ onMounted(async () => {
 .title-bar {
   height: 32px;
   flex: 0 0 32px;
-  background-color: var(--nav-bg, #111419);
+  background-color: var(--nav-bg);
   display: flex;
   justify-content: space-between;
   align-items: center;
   -webkit-app-region: drag; /* Allow dragging */
   user-select: none;
-  border-bottom: 1px solid var(--border-base, #3c3f41);
-  color: var(--text-regular, #AEB4BD);
-  box-shadow: inset 0 1px rgba(255, 255, 255, .025);
+  border-bottom: 1px solid var(--border-base);
+  color: var(--text-regular);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
 
   .control-btn,
   .update-entry,
@@ -432,16 +423,16 @@ onMounted(async () => {
   .app-title {
     font-size: 12px;
     font-weight: 600;
-    color: var(--text-primary, #F2EFE8);
+    color: var(--text-primary);
     white-space: nowrap;
   }
 
   .server-badge {
     padding: 1px 7px;
     border-radius: 999px;
-    border: 1px solid var(--border-base, #3c3f41);
-    background: var(--surface-2, rgba(255, 255, 255, .06));
-    color: var(--text-secondary, #AEB4BD);
+    border: 1px solid var(--border-base);
+    background: var(--surface-2);
+    color: var(--text-secondary);
     font: inherit;
     font-size: 11px;
     line-height: 16px;
@@ -450,17 +441,17 @@ onMounted(async () => {
     transition: color .15s ease, background-color .15s ease, border-color .15s ease;
 
     &--international {
-      border-color: color-mix(in srgb, var(--brand-color, #C5A46D) 45%, transparent);
-      background: color-mix(in srgb, var(--brand-color, #C5A46D) 14%, transparent);
-      color: var(--brand-color, #C5A46D);
+      border-color: color-mix(in srgb, var(--brand-color) 45%, transparent);
+      background: color-mix(in srgb, var(--brand-color) 14%, transparent);
+      color: var(--brand-color);
     }
 
     &:hover {
-      color: var(--text-primary, #fff);
-      border-color: var(--brand-color, #C5A46D);
+      color: var(--text-primary);
+      border-color: var(--brand-color);
     }
 
-    &:focus-visible { outline: 2px solid var(--brand-color, #C5A46D); outline-offset: 1px; }
+    &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: 1px; }
   }
 
   .status-capsule {
@@ -469,10 +460,10 @@ onMounted(async () => {
     gap: 5px;
     height: 20px;
     padding: 0 8px;
-    border: 1px solid var(--border-base, #3c3f41);
+    border: 1px solid var(--border-base);
     border-radius: 999px;
-    background: var(--surface-2, rgba(255, 255, 255, .04));
-    color: var(--text-secondary, #9ea6b2);
+    background: var(--surface-2);
+    color: var(--text-secondary);
     font: inherit;
     font-size: 11px;
     line-height: 1;
@@ -481,64 +472,64 @@ onMounted(async () => {
     transition: color .15s ease, background-color .15s ease, border-color .15s ease;
 
     &:hover {
-      color: var(--text-primary, #F2EFE8);
-      border-color: var(--control-hover-border, var(--brand-color, #C5A46D));
-      background: var(--surface-hover, rgba(255, 255, 255, .08));
+      color: var(--text-primary);
+      border-color: var(--control-hover-border);
+      background: var(--surface-hover);
     }
 
-    &:focus-visible { outline: 2px solid var(--brand-color, #C5A46D); outline-offset: 1px; }
+    &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: 1px; }
   }
 
   .capsule-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-secondary, #7F8792);
+    background: var(--text-secondary);
     flex-shrink: 0;
   }
 
   .game-capsule {
     &.is-success {
-      border-color: color-mix(in srgb, var(--el-color-success, #6FAC7A) 38%, transparent);
-      background: color-mix(in srgb, var(--el-color-success, #6FAC7A) 10%, transparent);
-      color: var(--text-regular, #AEB4BD);
+      border-color: color-mix(in srgb, var(--el-color-success) 38%, transparent);
+      background: color-mix(in srgb, var(--el-color-success) 10%, transparent);
+      color: var(--text-regular);
 
-      .capsule-dot { background: var(--el-color-success, #6FAC7A); }
+      .capsule-dot { background: var(--el-color-success); }
     }
 
     &.is-warning {
-      border-color: color-mix(in srgb, var(--el-color-warning, #D29A50) 48%, transparent);
-      background: color-mix(in srgb, var(--el-color-warning, #D29A50) 12%, transparent);
-      color: var(--el-color-warning, #D29A50);
+      border-color: color-mix(in srgb, var(--el-color-warning) 48%, transparent);
+      background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
+      color: var(--el-color-warning);
 
-      .capsule-dot { background: var(--el-color-warning, #D29A50); }
+      .capsule-dot { background: var(--el-color-warning); }
     }
   }
 
   .activity-capsule {
     &.is-running {
-      border-color: color-mix(in srgb, var(--el-color-success, #6FAC7A) 45%, transparent);
-      background: color-mix(in srgb, var(--el-color-success, #6FAC7A) 12%, transparent);
-      color: var(--text-primary, #F2EFE8);
+      border-color: color-mix(in srgb, var(--el-color-success) 45%, transparent);
+      background: color-mix(in srgb, var(--el-color-success) 12%, transparent);
+      color: var(--text-primary);
 
       .capsule-dot {
-        background: var(--el-color-success, #6FAC7A);
+        background: var(--el-color-success);
       }
     }
   }
 
   .capsule-dot.is-pulse {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success, #6FAC7A) 55%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success) 55%, transparent);
     animation: titlebar-pulse 2s ease-out infinite;
   }
 
   .update-entry {
     margin-left: 2px;
     padding: 2px 8px;
-    border: 1px solid color-mix(in srgb, var(--brand-color, #C5A46D) 45%, transparent);
+    border: 1px solid color-mix(in srgb, var(--brand-color) 45%, transparent);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--brand-color, #C5A46D) 12%, transparent);
-    color: var(--brand-color, #C5A46D);
+    background: color-mix(in srgb, var(--brand-color) 12%, transparent);
+    color: var(--brand-color);
     font: inherit;
     font-size: 11px;
     line-height: 16px;
@@ -547,12 +538,12 @@ onMounted(async () => {
     transition: color .15s ease, background-color .15s ease, border-color .15s ease;
 
     &:hover:not(:disabled) {
-      color: var(--text-primary, #fff);
-      background: color-mix(in srgb, var(--brand-color, #C5A46D) 22%, transparent);
-      border-color: var(--brand-color, #C5A46D);
+      color: var(--text-primary);
+      background: color-mix(in srgb, var(--brand-color) 22%, transparent);
+      border-color: var(--brand-color);
     }
 
-    &:focus-visible { outline: 2px solid var(--brand-color, #C5A46D); outline-offset: 1px; }
+    &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: 1px; }
     &:disabled { cursor: default; opacity: .8; }
   }
 }
@@ -565,6 +556,11 @@ onMounted(async () => {
   .control-btn {
     width: 44px;
     height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -573,43 +569,31 @@ onMounted(async () => {
     font-size: 14px;
 
     &:hover {
-      background-color: var(--surface-hover, rgba(255, 255, 255, .08));
-      color: var(--text-primary, #fff);
+      background-color: var(--surface-hover);
+      color: var(--text-primary);
     }
 
-    &:active { transform: translateY(1px); background: var(--surface-2, rgba(255, 255, 255, .05)); }
+    &:active { transform: translateY(1px); background: var(--surface-2); }
     &:focus-visible { outline: 2px solid var(--brand-color); outline-offset: -2px; }
 
     &.active {
-      color: var(--brand-color, #C5A46D);
-      background-color: color-mix(in srgb, var(--brand-color, #C5A46D) 13%, transparent);
+      color: var(--brand-color);
+      background-color: color-mix(in srgb, var(--brand-color) 13%, transparent);
 
       .pin-icon {
-        transform: rotate(0);
+        transform: translateY(-1px);
       }
     }
 
     &.close-btn:hover {
-      background-color: var(--danger-color, #D56C68);
-      color: white;
+      background-color: var(--danger-color);
+      color: var(--brand-on-color);
     }
 
     .pin-icon {
-      width: 15px;
-      height: 15px;
-      transform: rotate(-35deg);
       transition: transform .15s ease;
     }
   }
-}
-
-.search-trigger,
-.theme-toggle {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  -webkit-app-region: no-drag;
 }
 
 .popover-panel {
@@ -783,18 +767,11 @@ onMounted(async () => {
 
 .popover-link {
   padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--brand-color);
-  font: inherit;
   font-size: 11px;
-  cursor: pointer;
-
-  &:hover { text-decoration: underline; }
 }
 
 @keyframes titlebar-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success, #6FAC7A) 55%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success) 55%, transparent); }
   70% { box-shadow: 0 0 0 5px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }

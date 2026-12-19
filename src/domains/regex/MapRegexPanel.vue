@@ -195,7 +195,7 @@ async function reset() {
 .stat-list { display: grid; gap: 10px; }
 .stat-row { display: grid; grid-template-columns: minmax(110px, 1fr) auto 120px auto; align-items: center; gap: 8px; }
 .stat-row :deep(.el-input-number) { width: 120px; }
-.state-block + .state-block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border-light); }
+.state-block + .state-block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--border-lighter); }
 .inline-options { margin-top: 14px; }
 .price-filter, .price-range, .currency-options { display: flex; align-items: center; gap: 12px; }
 .price-filter { justify-content: space-between; flex-wrap: wrap; }

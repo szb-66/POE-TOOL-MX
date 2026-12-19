@@ -1,5 +1,6 @@
-import { h } from 'vue'
-import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import { defineComponent, h, ref } from 'vue'
+import { ElCheckbox, ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import 'element-plus/es/components/checkbox/style/css'
 import ReleaseNotesContent from '../components/common/ReleaseNotesContent.vue'
 import { electronApi } from '../api/electron'
 import { useSettingsStore } from '../domains/settings/settingsStore'
@@ -48,22 +49,25 @@ async function startMainRuntime({ router }) {
   addDisposer(electronApi.window.onCloseChoiceRequested(async () => {
     if (closeChoiceOpen) return
     closeChoiceOpen = true
-    let rememberChoice = false
-    const content = h('div', { class: 'window-close-choice' }, [
-      h('p', '请选择关闭主窗口后的操作。'),
-      h('p', { style: 'color: var(--el-text-color-secondary);' }, '以后可以在“设置 → 系统 → 系统设置”中修改。'),
-      h('label', { style: 'display: inline-flex; align-items: center; gap: 8px; cursor: pointer;' }, [
-        h('input', {
-          type: 'checkbox',
-          onChange: event => { rememberChoice = event.target.checked === true }
-        }),
-        h('span', '不再提示')
-      ])
-    ])
+    const rememberChoice = ref(false)
+    const CloseChoiceContent = defineComponent({
+      name: 'WindowCloseChoiceContent',
+      setup() {
+        return () => h('div', { class: 'window-close-choice' }, [
+          h('p', '请选择关闭主窗口后的操作。'),
+          h('p', { style: 'color: var(--el-text-color-secondary);' }, '以后可以在“设置 → 系统 → 系统设置”中修改。'),
+          h(ElCheckbox, {
+            modelValue: rememberChoice.value,
+            'onUpdate:modelValue': value => { rememberChoice.value = value === true }
+          }, () => '不再提示')
+        ])
+      }
+    })
+    const content = h(CloseChoiceContent)
 
     const resolveChoice = async (behavior) => {
-      if (rememberChoice) settingsStore.rememberWindowCloseChoice(behavior)
-      const result = await electronApi.window.resolveCloseChoice({ behavior, remember: rememberChoice })
+      if (rememberChoice.value) settingsStore.rememberWindowCloseChoice(behavior)
+      const result = await electronApi.window.resolveCloseChoice({ behavior, remember: rememberChoice.value })
       if (!result?.success) throw new Error(result?.error || '关闭选择处理失败')
     }
 

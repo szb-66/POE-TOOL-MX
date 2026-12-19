@@ -123,7 +123,7 @@ onUnmounted(() => unsubscribe?.())
 </script>
 
 <style scoped lang="less">
-.launcher-panel { padding: 22px; margin-bottom: 24px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); }
+.launcher-panel { padding: 22px; margin-bottom: 24px; border: 1px solid var(--border-base); border-radius: 10px; background: var(--bg-primary); }
 .launcher-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; h2 { margin: 0; font-size: 18px; } span { font-size: 12px; color: var(--text-secondary); } }
 .launcher-actions { display: flex; gap: 10px; margin-bottom: 18px; .el-button { margin-left: 0; min-width: 80px; } }
 label { display: block; font-size: 13px; margin-bottom: 8px; }

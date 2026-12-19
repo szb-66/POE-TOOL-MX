@@ -171,7 +171,7 @@
                 <el-radio-button
                   v-for="item in MECHANIC_STRATEGIES"
                   :key="item.id"
-                  :label="item.id"
+                  :value="item.id"
                 >
                   {{ item.label }}
                 </el-radio-button>

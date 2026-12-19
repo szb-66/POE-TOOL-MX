@@ -11,20 +11,24 @@
             <el-button :disabled="busy || pending" @click="act('captureCalibration', item.key)">{{ capture(item.key) ? '重新框选' : '框选截图' }}</el-button>
             <el-button :disabled="busy || pending || !saved(item.key)" @click="act('clearLiveCalibration', item.key)">清除</el-button>
           </div>
-          <details v-if="capture(item.key)" class="preview">
-            <summary>查看截图{{ item.key === 'pathColor' ? ' / 点击取色' : '' }}</summary>
-            <img :src="image(capture(item.key))" :alt="`${item.label}预览`" :class="{ eyedropper: item.key === 'pathColor' }" @click="item.key === 'pathColor' && pickColor($event)" />
-            <small>{{ capture(item.key).environment.width }} × {{ capture(item.key).environment.height }} · DPI {{ capture(item.key).environment.dpi }}</small>
-          </details>
+          <el-collapse v-if="capture(item.key)" class="preview">
+            <el-collapse-item :title="`查看截图${item.key === 'pathColor' ? ' / 点击取色' : ''}`" :name="item.key">
+              <img :src="image(capture(item.key))" :alt="`${item.label}预览`" :class="{ eyedropper: item.key === 'pathColor' }" @click="item.key === 'pathColor' && pickColor($event)" />
+              <small>{{ capture(item.key).environment.width }} × {{ capture(item.key).environment.height }} · DPI {{ capture(item.key).environment.dpi }}</small>
+            </el-collapse-item>
+          </el-collapse>
           <small v-else-if="saved(item.key)">旧区域已保留，请重新框选补充截图。</small>
           <small v-if="publicTitles?.issues?.[item.key]" role="alert">{{ publicTitles.issues[item.key] }}</small>
         </section>
       </div>
-      <details v-if="group.id === 'map'" class="advanced"><summary>路径颜色高级调整（HSV）</summary>
-        <div v-for="(row, i) in hsv" :key="i" class="hsv-row"><span>{{ i ? '上限' : '下限' }}</span>
-          <el-input-number v-for="(_, j) in row" :key="j" v-model="hsv[i][j]" :min="0" :max="j === 0 ? 179 : 255" :precision="0" :disabled="busy || pending" :aria-label="`${i ? '上限' : '下限'} ${['H','S','V'][j]}`" />
-        </div><el-button :disabled="busy || pending || !profile?.captures?.pathColor" @click="act('selectPathColor', { pathHsv: hsv })">保存颜色范围</el-button>
-      </details>
+      <el-collapse v-if="group.id === 'map'" class="advanced">
+        <el-collapse-item title="路径颜色高级调整（HSV）" name="hsv">
+          <div v-for="(row, i) in hsv" :key="i" class="hsv-row"><span>{{ i ? '上限' : '下限' }}</span>
+            <el-input-number v-for="(_, j) in row" :key="j" v-model="hsv[i][j]" :min="0" :max="j === 0 ? 179 : 255" :precision="0" :disabled="busy || pending" :aria-label="`${i ? '上限' : '下限'} ${['H','S','V'][j]}`" />
+          </div>
+          <el-button :disabled="busy || pending || !profile?.captures?.pathColor" @click="act('selectPathColor', { pathHsv: hsv })">保存颜色范围</el-button>
+        </el-collapse-item>
+      </el-collapse>
     </el-card>
   </div>
 </template>
@@ -71,9 +75,9 @@ function pickColor(event) {
 .capture-item { min-width: 0; border: 1px solid var(--el-border-color-light); border-radius: 8px; padding: 16px; }
 .item-hint { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; min-height: 42px; margin: 10px 0; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; :deep(.el-button + .el-button) { margin-left: 0; } }
-summary { cursor: pointer; color: var(--el-text-color-secondary); padding: 12px 0; font-size: 13px; }
+.preview { margin-top: 12px; }
 .preview img { display: block; max-width: 100%; max-height: 200px; object-fit: contain; margin-bottom: 8px; }
 .eyedropper { cursor: crosshair; }
-.advanced { margin-top: 16px; border-top: 1px solid var(--el-border-color-light); }
+.advanced { margin-top: 16px; }
 .hsv-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 </style>

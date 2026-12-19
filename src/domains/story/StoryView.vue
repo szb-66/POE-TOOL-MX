@@ -111,7 +111,7 @@
                     <el-radio
                       class="progress-selector"
                       :model-value="story.currentStepId"
-                      :label="step.id"
+                      :value="step.id"
                       @change="story.selectStep(story.viewedChapter.id, step.id)"
                     >设为当前</el-radio>
                     <el-button text type="danger" :icon="Delete" @click="story.deleteStep(story.viewedChapter.id, step.id)" />
@@ -727,7 +727,7 @@ async function confirmDeleteGroup(group) {
 .story-guide-panel :deep(.el-card__body), .skills-panel :deep(.el-card__body) { min-height: 0; flex: 1 1 0; }
 .story-guide-panel :deep(.el-card__body) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .skills-panel :deep(.el-card__body) { overflow-y: auto; }
-.story-module-title { flex: 0 0 auto; padding: 10px 12px; border-bottom: 1px solid var(--border-color); }
+.story-module-title { flex: 0 0 auto; padding: 10px 12px; border-bottom: 1px solid var(--border-base); }
 .story-guide-layout { display: grid; height: auto; min-height: 0; flex: 1 1 0; padding: 12px; gap: 12px; box-sizing: border-box; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .chapter-directory, .chapter-details {
   min-width: 0;
@@ -740,7 +740,7 @@ async function confirmDeleteGroup(group) {
 }
 .chapter-directory { overflow-y: auto; padding: 12px; }
 .chapter-details { display: flex; flex-direction: column; }
-.chapter-details-header { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--border-color); }
+.chapter-details-header { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--border-base); }
 .chapter-details-header :deep(.el-input) { min-width: 0; flex: 1; }
 .chapter-details-scroll { min-height: 0; flex: 1; overflow-y: auto; padding: 12px; }
 .empty-details { align-items: center; justify-content: center; }
@@ -755,7 +755,7 @@ async function confirmDeleteGroup(group) {
 .timer-value { color: var(--primary-color); font-family: Consolas, monospace; font-size: 28px; font-weight: 700; letter-spacing: 1px; }
 .timer-meta { display: flex; align-items: center; gap: 8px; }
 .timer-status { color: var(--text-secondary); font-size: 12px; }
-.timer-act-split { font-family: Consolas, monospace; font-size: 12px; color: var(--el-color-primary); background: var(--primary-light-9); padding: 1px 6px; border-radius: 4px; }
+.timer-act-split { font-family: Consolas, monospace; font-size: 12px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; }
 .timer-actions { display: flex; gap: 8px; }
 .timer-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .timer-settings { display: flex; flex-direction: column; gap: 6px; }
@@ -769,7 +769,7 @@ async function confirmDeleteGroup(group) {
 .split-act { font-weight: 600; color: var(--text-primary); }
 .split-net { font-family: Consolas, monospace; color: var(--primary-color); text-align: right; }
 .split-cum { font-family: Consolas, monospace; color: var(--text-secondary); text-align: right; }
-.history-no-splits { color: var(--text-placeholder); font-size: 12px; text-align: center; padding: 6px 0; }
+.history-no-splits { color: var(--el-text-color-placeholder); font-size: 12px; text-align: center; padding: 6px 0; }
 .preset-bar { gap: 6px; min-width: 0; }
 .preset-bar strong { margin-right: auto; white-space: nowrap; }
 .preset-bar :deep(.el-select) { min-width: 0; flex: 1; }
@@ -780,19 +780,19 @@ async function confirmDeleteGroup(group) {
 .level-toggle { gap: 7px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .chapter-list, .step-list, .skill-groups, .skills-list { display: flex; flex-direction: column; gap: 10px; }
 .add-skill-group-button { width: 100%; }
-.chapter-item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+.chapter-item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border-base); border-radius: 6px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
 .chapter-item:hover { border-color: var(--control-hover-border); background: var(--surface-hover); }
-.step-item.active { border-color: var(--primary-color); background: var(--primary-light-9); }
+.step-item.active { border-color: var(--primary-color); background: var(--el-color-primary-light-9); }
 .chapter-item.active { border-color: var(--primary-color); background: var(--el-color-primary-light-8); box-shadow: inset 3px 0 0 var(--primary-color); }
 .chapter-item.active .chapter-name { font-weight: 700; }
 .chapter-item.progress:not(.active) { border-color: var(--el-color-success-light-5); }
 .progress-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-success); box-shadow: 0 0 0 3px var(--el-color-success-light-8); }
-.chapter-order { flex: 0 0 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: var(--fill-color-light); }
+.chapter-order { flex: 0 0 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: var(--el-fill-color-light); }
 .chapter-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drag-handle { flex: 0 0 auto; color: var(--text-placeholder); cursor: grab; user-select: none; font-weight: 700; letter-spacing: -3px; padding: 3px 5px 3px 1px; }
+.drag-handle { flex: 0 0 auto; color: var(--el-text-color-placeholder); cursor: grab; user-select: none; font-weight: 700; letter-spacing: -3px; padding: 3px 5px 3px 1px; }
 .drag-handle:active { cursor: grabbing; }
 .chapter-item.dragging, .step-item.dragging, .skill-group.dragging { opacity: .45; }
-.step-item, .skill-group { border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; }
+.step-item, .skill-group { border: 1px solid var(--border-base); border-radius: 8px; padding: 12px; }
 .skill-group { cursor: pointer; }
 .step-item :deep(.el-textarea__inner), .skill-group :deep(.el-input__inner) { cursor: text; }
 .step-title { justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -812,7 +812,7 @@ async function confirmDeleteGroup(group) {
 .color-dot.blue { background: #4f8fdf; }
 .color-dot.white { background: #f5f5f5; }
 .color-select { width: 92px; flex: 0 0 92px; }
-.empty-group { color: var(--text-placeholder); font-size: 13px; text-align: center; padding: 8px; }
+.empty-group { color: var(--el-text-color-placeholder); font-size: 13px; text-align: center; padding: 8px; }
 .add-step-row { margin-top: 10px; }
 .add-step-row :deep(.el-button) { width: 100%; }
 @media (max-width: 1100px) {

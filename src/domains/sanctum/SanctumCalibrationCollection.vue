@@ -56,7 +56,11 @@
         <el-button :disabled="disabled || pending" @click="discard(false)">取消本次截图</el-button>
       </div>
     </section>
-    <details v-if="!draft.id" class="advanced"><summary>高级手动校准</summary><slot /></details>
+    <el-collapse v-if="!draft.id" class="advanced">
+      <el-collapse-item title="高级手动校准" name="manual">
+        <slot />
+      </el-collapse-item>
+    </el-collapse>
     <p v-else>需要逐项截图或调整 HSV 时，请先保存或丢弃草稿，再打开高级手动校准。</p>
     <el-image-viewer v-if="example" :url-list="[example]" :teleported="true" @close="example = null" />
   </div>

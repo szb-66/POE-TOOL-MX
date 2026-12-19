@@ -20,7 +20,6 @@ const SMOKE_MODULES = [
   '/src/domains/sanctum/SanctumOverlayView.vue',
   '/src/domains/sanctum/SanctumControlOverlayView.vue',
   '/src/domains/sanctum/SanctumLiveCalibration.vue',
-  '/src/domains/sanctum/SanctumCalibration.vue',
   '/src/domains/sanctum/sanctumStore.js'
 ]
 

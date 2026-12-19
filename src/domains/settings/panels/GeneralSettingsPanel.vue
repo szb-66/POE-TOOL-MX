@@ -12,9 +12,9 @@
         <el-form label-width="120px" label-position="left">
           <el-form-item label="应用主题">
             <el-radio-group :model-value="themePreference" aria-label="应用主题" @update:model-value="setThemePreference">
-              <el-radio-button label="system">跟随系统</el-radio-button>
-              <el-radio-button label="light">亮色</el-radio-button>
-              <el-radio-button label="dark">暗色</el-radio-button>
+              <el-radio-button value="system">跟随系统</el-radio-button>
+              <el-radio-button value="light">亮色</el-radio-button>
+              <el-radio-button value="dark">暗色</el-radio-button>
             </el-radio-group>
           </el-form-item>
           <div class="hint-text">仅影响主窗口，游戏内浮窗保持深色。标题栏切换会改为手动模式。</div>

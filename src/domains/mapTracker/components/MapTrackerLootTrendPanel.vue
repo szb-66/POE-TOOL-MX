@@ -3,22 +3,10 @@
     <div class="trend-box">
       <div class="trend-header">
         <strong>时段趋势</strong>
-        <div class="chart-mode-toggle">
-          <button
-            type="button"
-            :class="{ selected: chartMetric === 'profit' }"
-            @click="chartMetric = 'profit'"
-          >
-            收益
-          </button>
-          <button
-            type="button"
-            :class="{ selected: chartMetric === 'count' }"
-            @click="chartMetric = 'count'"
-          >
-            张数
-          </button>
-        </div>
+        <el-radio-group v-model="chartMetric" size="small" class="chart-mode-toggle">
+          <el-radio-button value="profit">收益</el-radio-button>
+          <el-radio-button value="count">张数</el-radio-button>
+        </el-radio-group>
       </div>
       <div v-if="chartHasData" class="hour-chart" :aria-label="chartMetric === 'profit' ? '时段收益趋势' : '时段刷图张数趋势'">
         <div
@@ -37,9 +25,11 @@
           <small class="mono-num">{{ index % labelInterval === 0 ? formatClockTime(bucket.start) : '' }}</small>
         </div>
       </div>
-      <p v-else class="empty-state">
-        {{ chartMetric === 'profit' ? '所选时段暂无已计价收益数据' : '所选时段暂无完成地图' }}
-      </p>
+      <el-empty
+        v-else
+        :image-size="48"
+        :description="chartMetric === 'profit' ? '所选时段暂无已计价收益数据' : '所选时段暂无完成地图'"
+      />
     </div>
 
     <div class="loot-list-toolbar">
@@ -195,28 +185,6 @@ const filteredLootItems = computed(() => {
   justify-content: space-between;
   margin-bottom: 8px;
   font-size: 13px;
-}
-
-.chart-mode-toggle {
-  display: inline-flex;
-  gap: 4px;
-
-  button {
-    border: 1px solid var(--border-base);
-    background: transparent;
-    color: var(--text-secondary);
-    border-radius: 5px;
-    padding: 3px 10px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-
-    &.selected {
-      border-color: var(--brand-color, #b08b4c);
-      background: rgba(176, 139, 76, 0.18);
-      color: var(--text-primary);
-    }
-  }
 }
 
 .hour-chart {

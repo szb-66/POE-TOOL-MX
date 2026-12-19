@@ -10,9 +10,16 @@
       <p class="raw">{{ rule.rawText }}</p>
       <p>{{ rule.action === 'ignore' ? '忽略此文字' : optionLabel(rule.entrySnapshot) }}</p>
       <small>版本 {{ rule.revision }} · {{ rule.active ? '生效中' : rule.reason }}</small>
-      <details v-if="rule.source" @toggle="sourceOpen=$event.target.open ? rule.id:null"><summary>原始识别来源</summary>
-        <SanctumRecognitionImage v-if="sourceOpen === rule.id" kind="effect" :binding="rule.source" :region="rule.source.region" :texts="rule.source.texts" stage="保存纠正时的原始证据" />
-      </details>
+      <el-collapse
+        v-if="rule.source"
+        :model-value="sourceOpen === rule.id ? [rule.id] : []"
+        class="sanctum-collapse"
+        @change="active => sourceOpen = (Array.isArray(active) ? active.includes(rule.id) : active === rule.id) ? rule.id : null"
+      >
+        <el-collapse-item title="原始识别来源" :name="rule.id">
+          <SanctumRecognitionImage v-if="sourceOpen === rule.id" kind="effect" :binding="rule.source" :region="rule.source.region" :texts="rule.source.texts" stage="保存纠正时的原始证据" />
+        </el-collapse-item>
+      </el-collapse>
       <template v-if="editing === rule.id">
         <el-select v-model="selection" filterable :fit-input-width="true" :disabled="disabled" aria-label="更改纠正方式或效果">
           <el-option label="非效果文字，忽略" value="ignore" />

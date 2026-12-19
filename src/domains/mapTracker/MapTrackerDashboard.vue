@@ -30,18 +30,20 @@
 
       <div class="header-actions">
         <template v-if="store.enabled">
-          <div class="range-segmented" role="group" aria-label="统计时间范围">
-            <button
+          <el-radio-group
+            v-model="selectedRange"
+            size="small"
+            class="range-segmented"
+            aria-label="统计时间范围"
+          >
+            <el-radio-button
               v-for="option in rangeOptions"
               :key="option.key"
-              type="button"
-              :class="{ selected: selectedRange === option.key }"
-              :aria-pressed="selectedRange === option.key"
-              @click="selectedRange = option.key"
+              :value="option.key"
             >
               {{ option.label }}
-            </button>
-          </div>
+            </el-radio-button>
+          </el-radio-group>
 
           <el-radio-group
             :model-value="store.displayUnit"
@@ -97,20 +99,16 @@
       <!-- 三页签精炼工作区 -->
       <div class="workspace-tabs">
         <div class="tabs-bar">
-          <div class="tab-buttons" role="tablist" aria-label="刷图明细视图">
-            <button
-              v-for="tab in tabOptions"
-              :key="tab.key"
-              type="button"
-              role="tab"
-              :aria-selected="activeTab === tab.key"
-              :class="{ selected: activeTab === tab.key }"
-              @click="activeTab = tab.key"
-            >
-              {{ tab.label }}
-              <span v-if="tab.badge > 0" class="tab-badge mono-num">{{ tab.badge }}</span>
-            </button>
-          </div>
+          <el-tabs v-model="activeTab" class="tracker-tabs" aria-label="刷图明细视图">
+            <el-tab-pane v-for="tab in tabOptions" :key="tab.key" :name="tab.key">
+              <template #label>
+                <span class="tracker-tab-label">
+                  <span>{{ tab.label }}</span>
+                  <span v-if="tab.badge > 0" class="tab-badge mono-num">{{ tab.badge }}</span>
+                </span>
+              </template>
+            </el-tab-pane>
+          </el-tabs>
           <span class="window-caption mono-num">{{ rangeRangeSubtitle }}</span>
         </div>
 
@@ -415,37 +413,6 @@ async function toggleLootExcluded(row) {
   }
 }
 
-.range-segmented {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border-base);
-  border-radius: 7px;
-  background: var(--surface-2, var(--el-fill-color-light));
-  gap: 2px;
-
-  button {
-    border: 0;
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 5px;
-    cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
-
-    &:hover {
-      color: var(--text-primary);
-    }
-
-    &.selected {
-      background: rgba(176, 139, 76, 0.22);
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-  }
-}
-
 .workspace-tabs {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -461,43 +428,25 @@ async function toggleLootExcluded(row) {
   gap: 10px;
   min-width: 0;
   border-bottom: 1px solid var(--border-base);
-  padding-bottom: 8px;
 }
 
-.tab-buttons {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.tracker-tabs {
+  flex: 1;
   min-width: 0;
 
-  button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    border-radius: 7px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s ease;
-
-    &:hover {
-      color: var(--text-primary);
-      background: var(--surface-2, var(--el-fill-color-light));
-    }
-
-    &.selected {
-      color: var(--text-primary);
-      border-color: rgba(176, 139, 76, 0.48);
-      background: rgba(176, 139, 76, 0.15);
-      font-weight: 600;
-    }
+  :deep(.el-tabs__header) {
+    margin: 0;
   }
+
+  :deep(.el-tabs__nav-wrap::after) {
+    display: none;
+  }
+}
+
+.tracker-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .tab-badge {

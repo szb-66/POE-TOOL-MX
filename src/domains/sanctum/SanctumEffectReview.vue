@@ -29,12 +29,13 @@
         <el-button :disabled="!editable" @click="addedEntryIds.push('')">添加词条</el-button>
         <p><el-checkbox v-model="remember" :disabled="!editable">记住相同文字的纠正</el-checkbox></p>
         <small>取消勾选仅修改本次。重读、重置本轮及重启不会删除已记住的规则。</small>
-        <details v-if="review.target?.memoryHits?.length || review.target?.correctionHistory?.length || review.target?.correction">
-          <summary>纠正来源和修改详情</summary>
-          <p v-for="hit in review.target.memoryHits || []" :key="hit.id">原文：{{ hit.rawText }} → {{ hit.action === 'ignore' ? '忽略' : optionLabel(hit.entrySnapshot) }} · 规则版本 {{ hit.revision }}</p>
-          <p v-if="review.target.correction">当前人工修订 {{ review.target.correction.revision }}；额外添加 {{ review.target.correction.addedEntryIds?.length || 0 }} 项。</p>
-          <p v-for="record in review.target.correctionHistory || []" :key="record.revision">修订 {{ record.revision }} · {{ record.remember ? '记住相同文字' : '仅本次' }}：{{ record.sourceEdits.map(edit=>edit.rawText+' → '+(edit.action === 'ignore' ? '忽略' : edit.action === 'keep' ? '保留原始识别' : review.options.find(option=>option.id === edit.entryId)?.name || edit.entryId)).join('；') }}</p>
-        </details>
+        <el-collapse v-if="review.target?.memoryHits?.length || review.target?.correctionHistory?.length || review.target?.correction" class="sanctum-collapse">
+          <el-collapse-item title="纠正来源和修改详情" name="history">
+            <p v-for="hit in review.target.memoryHits || []" :key="hit.id">原文：{{ hit.rawText }} → {{ hit.action === 'ignore' ? '忽略' : optionLabel(hit.entrySnapshot) }} · 规则版本 {{ hit.revision }}</p>
+            <p v-if="review.target.correction">当前人工修订 {{ review.target.correction.revision }}；额外添加 {{ review.target.correction.addedEntryIds?.length || 0 }} 项。</p>
+            <p v-for="record in review.target.correctionHistory || []" :key="record.revision">修订 {{ record.revision }} · {{ record.remember ? '记住相同文字' : '仅本次' }}：{{ record.sourceEdits.map(edit=>edit.rawText+' → '+(edit.action === 'ignore' ? '忽略' : edit.action === 'keep' ? '保留原始识别' : review.options.find(option=>option.id === edit.entryId)?.name || edit.entryId)).join('；') }}</p>
+          </el-collapse-item>
+        </el-collapse>
         <p v-if="review.group?.entries?.some(entry=>entry.calculationStatus === 'unsupported')">未支持计算的词条仍会保留原因，手动选择不会改变计算支持情况。</p>
       </template>
     </template>

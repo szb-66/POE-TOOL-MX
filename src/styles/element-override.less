@@ -2,7 +2,7 @@
 
 /* Element Plus 样式覆盖 */
 :root {
-  --el-color-primary: @brand-color;
+  --el-color-primary: var(--brand-color);
 }
 
 .el-button {
@@ -11,27 +11,27 @@
 
 .el-card {
   border-radius: 8px;
-  border: 1px solid @border-lighter;
+  border: 1px solid var(--border-lighter);
   box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.05);
 }
 
 .el-input__wrapper,
 .el-select__wrapper,
 .el-textarea__inner {
-  box-shadow: 0 0 0 1px @border-base inset;
+  box-shadow: 0 0 0 1px var(--border-base) inset;
 }
 
 .el-input:not(.is-disabled) .el-input__wrapper:not(.is-focus):hover,
 .el-select__wrapper:not(.is-disabled):not(.is-focused):hover,
 .el-textarea:not(.is-disabled) .el-textarea__inner:not(:focus):hover {
-  box-shadow: 0 0 0 1px @text-secondary inset;
+  box-shadow: 0 0 0 1px var(--text-secondary) inset;
 }
 
 .el-input__wrapper.is-focus,
 .el-cascader .el-input.is-focus .el-input__wrapper,
 .el-select__wrapper.is-focused,
 .el-textarea__inner:focus {
-  box-shadow: 0 0 0 1px @brand-color inset !important;
+  box-shadow: 0 0 0 1px var(--brand-color) inset !important;
 }
 
 html:is(.app-dark-theme, .app-light-theme) {
@@ -182,7 +182,7 @@ html:is(.app-dark-theme, .app-light-theme) {
     --el-cascader-menu-border: solid 1px var(--border-base);
     --el-cascader-menu-shadow: var(--el-box-shadow-light);
     --el-cascader-node-background-hover: var(--surface-hover);
-    --el-cascader-node-color-disabled: var(--text-placeholder);
+    --el-cascader-node-color-disabled: var(--el-text-color-placeholder);
     color: var(--text-regular);
   }
   .el-cascader-node:not(.is-disabled):hover,

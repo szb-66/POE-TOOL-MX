@@ -2,17 +2,19 @@
 <section class="sanctum-section">
           <h3>路线策略</h3><el-form label-position="top" :disabled="store.readOnly">
             <el-form-item label="策略预设"><el-select :model-value="strategy.preset" @change="changePreset" style="width: 240px" :disabled="store.readOnly"><el-option v-for="(preset, id) in SANCTUM_PRESETS" :key="id" :label="preset.label" :value="id" /></el-select></el-form-item>
-            <details open><summary>调整策略偏好</summary>
-            <div v-for="group in practicalGroups" :key="group.key" class="weight-group"><h3>{{ group.label }}</h3>
-              <div class="weights"><el-form-item v-for="(_, key) in strategy[group.key]" :key="key" :label="weightLabel(key)"><el-input-number v-model="strategy[group.key][key]" @change="store.saveStrategyDraft()" :min="-1000000" :max="1000000" :step="1" :disabled="store.readOnly" /></el-form-item></div>
-              <div class="toolbar">
-                <el-select v-model="newKeys[group.key]" filterable clearable :placeholder="group.key === 'targetPriority' ? '选择目标奖励' : '选择房间玩法'" style="width: 240px" :disabled="store.readOnly">
-                  <el-option v-for="option in weightOptions[group.key]" :key="option.id" :label="option.label" :value="option.id" :disabled="Object.hasOwn(strategy[group.key], option.id)" />
-                </el-select>
-                <el-button @click="addWeight(group.key)" :disabled="store.readOnly || !canAddWeight(group.key)">添加权重</el-button>
-              </div>
-            </div>
-            </details>
+            <el-collapse v-model="openPreferences" class="sanctum-collapse">
+              <el-collapse-item title="调整策略偏好" name="preferences">
+                <div v-for="group in practicalGroups" :key="group.key" class="weight-group"><h3>{{ group.label }}</h3>
+                  <div class="weights"><el-form-item v-for="(_, key) in strategy[group.key]" :key="key" :label="weightLabel(key)"><el-input-number v-model="strategy[group.key][key]" @change="store.saveStrategyDraft()" :min="-1000000" :max="1000000" :step="1" :disabled="store.readOnly" /></el-form-item></div>
+                  <div class="toolbar">
+                    <el-select v-model="newKeys[group.key]" filterable clearable :placeholder="group.key === 'targetPriority' ? '选择目标奖励' : '选择房间玩法'" style="width: 240px" :disabled="store.readOnly">
+                      <el-option v-for="option in weightOptions[group.key]" :key="option.id" :label="option.label" :value="option.id" :disabled="Object.hasOwn(strategy[group.key], option.id)" />
+                    </el-select>
+                    <el-button @click="addWeight(group.key)" :disabled="store.readOnly || !canAddWeight(group.key)">添加权重</el-button>
+                  </div>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
             <el-form-item v-for="group in afflictionGroups" :key="group.key" :label="group.label">
               <el-select v-model="strategy[group.key]" @change="store.saveStrategyDraft()" multiple filterable :placeholder="`选择${group.label}`" style="width: 100%" :disabled="store.readOnly">
                 <el-option v-for="option in afflictionOptions(store.state.catalogSummary?.afflictions, strategy[group.key])" :key="option.id" :label="option.label" :value="option.id" :disabled="option.disabled" class="affliction-option">
@@ -33,7 +35,7 @@
 </section>
 </template>
 <script setup>
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSanctumActions } from './useSanctumActions.js'
 const { store } = useSanctumActions()
@@ -43,6 +45,7 @@ import currencyManifest from '../../../electron/assets/sanctum/currency/manifest
 import { afflictionOptions, canAddStrategyWeight } from './strategyOptions.js'
 const { strategyDraft: strategy } = storeToRefs(store)
 const newKeys = reactive({})
+const openPreferences = ref(['preferences'])
 const weightOptions = {
   targetPriority: [...new Set(currencyManifest.entries.map(entry => entry.name))].map(name => ({ id: name, label: name })),
   layoutPreference: Object.entries(layoutLabels).map(([id, label]) => ({ id, label }))
