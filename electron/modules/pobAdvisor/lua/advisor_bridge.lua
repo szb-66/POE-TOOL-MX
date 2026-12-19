@@ -230,12 +230,26 @@ local function num(v, fallback)
 	return n
 end
 
+local function computeEffectiveEhpPct(delta)
+	local rawEhpPct = num(delta and delta.ehpPct, 0)
+	if rawEhpPct <= 30 then
+		return rawEhpPct
+	end
+	if delta and (delta.physMaxHitPct ~= nil or delta.eleMaxHitPct ~= nil) then
+		local maxHitGain = math.max(num(delta.physMaxHitPct, 0), num(delta.eleMaxHitPct, 0), 0)
+		if rawEhpPct > 30 and maxHitGain < 8 then
+			return math.min(rawEhpPct, 15 + maxHitGain * 1.5)
+		end
+	end
+	return math.min(rawEhpPct, 80)
+end
+
 local function scoreMetricsDelta(delta, objective)
 	if not delta then return 0 end
 	local obj = objective or "balanced"
 	local dpsW = obj == "dps" and 0.9 or (obj == "ehp" and 0.25 or 0.6)
 	local ehpW = obj == "dps" and 0.1 or (obj == "ehp" and 0.75 or 0.4)
-	return num(delta.dpsPct, 0) * dpsW + num(delta.ehpPct, 0) * ehpW
+	return num(delta.dpsPct, 0) * dpsW + computeEffectiveEhpPct(delta) * ehpW
 end
 
 local function isArmourEldritchSlot(slotName)
@@ -754,6 +768,78 @@ local function isResistExemptInMetrics(metrics, key)
 	return false
 end
 
+local DISRUPTIVE_ADD_KEYSTONES = {
+	["crimson dance"] = true,
+	["acrobatics"] = true,
+	["unwavering stance"] = true,
+	["resolute technique"] = true,
+	["avatar of fire"] = true,
+	["chaos inoculation"] = true,
+	["blood magic"] = true,
+	["eldritch battery"] = true,
+	["ancestral bond"] = true,
+	["supreme ego"] = true,
+	["point blank"] = true,
+	["iron reflexes"] = true,
+	["ghost reaver"] = true,
+	["vaal pact"] = true,
+	["zealot's oath"] = true,
+	["solipsism"] = true,
+	["magebane"] = true,
+	["necromantic aegis"] = true,
+	["minion instability"] = true,
+	["elemental equilibrium"] = true,
+	["glancing blows"] = true,
+	["precise technique"] = true,
+	["arrow dancing"] = true,
+	["mind over matter"] = true,
+	["the agnostic"] = true,
+	["wicked ward"] = true,
+	["eternal youth"] = true,
+	["divine shield"] = true,
+	["ghost dance"] = true,
+	["perfect agony"] = true,
+	["versatile combatant"] = true,
+	["wind dancer"] = true,
+	["imbalanced guard"] = true,
+	["lethe shade"] = true,
+	["hex master"] = true,
+	["runebinder"] = true,
+	["mortal conviction"] = true,
+	["conduit"] = true,
+}
+
+local function resolveResistMax(elem, output, modDB, maxResistCap, isMainOutput)
+	local explicit = output and output[elem .. "ResistMax"]
+	if explicit ~= nil then
+		return math.modf(num(explicit, 75))
+	end
+	-- PoB CalcDefence.lua:627-631 writes elem.."Resist" = final = max(min(total, max), min)
+	-- and Missing..elem.."Resist" = max(0, max - final), so final + Missing == max (including
+	-- Melding of the Flesh, Loreweave override, Transcendence -15% max, OverCap > 0, and uncapped res).
+	if output and output[elem .. "Resist"] ~= nil and output["Missing" .. elem .. "Resist"] ~= nil then
+		local resVal = num(output[elem .. "Resist"], 0)
+		local missingVal = num(output["Missing" .. elem .. "Resist"], 0)
+		return math.modf(resVal + missingVal)
+	end
+	if output and output[elem .. "ResistTotal"] ~= nil and output[elem .. "ResistOverCap"] ~= nil and num(output[elem .. "ResistOverCap"], 0) > 0 then
+		return math.modf(num(output[elem .. "ResistTotal"], 75) - num(output[elem .. "ResistOverCap"], 0))
+	end
+	if isMainOutput and modDB then
+		local isEle = (elem ~= "Chaos")
+		local ov = modDB:Override(nil, elem .. "ResistMax")
+		if ov ~= nil then
+			return math.modf(num(ov, 75))
+		end
+		local cap = num(maxResistCap, 90)
+		local baseSum = modDB:Sum("BASE", nil, elem .. "ResistMax", isEle and "ElementalResistMax" or nil)
+		if baseSum ~= nil then
+			return math.modf(math.min(cap, num(baseSum, 75)))
+		end
+	end
+	return 75
+end
+
 local function extractMetrics(output, buildObj, ctx)
 	output = output or {}
 	local fullDps = num(output.FullDPS, 0)
@@ -918,14 +1004,20 @@ local function extractMetrics(output, buildObj, ctx)
 		end
 	end
 
+	local function modDBHasBloodMagic(mdb)
+		if not mdb then return false end
+		return (mdb:Flag(nil, "BloodMagic") == true)
+			or (mdb:Flag(nil, "CostLifeInsteadOfMana") == true and manaVal <= 0)
+			or (mdb:Flag(nil, "BloodMagicReserved") == true and manaVal <= 0)
+	end
 	local bloodMagic = false
 	if isMainOutput and mainModDB then
-		bloodMagic = mainModDB:Flag(nil, "BloodMagic") or false
+		bloodMagic = modDBHasBloodMagic(mainModDB) or (ksSet["Blood Magic"] == true) or (manaVal <= 0 and lifeVal > 1)
 	else
-		local mainBM = (mainModDB and mainModDB:Flag(nil, "BloodMagic")) or false
+		local mainBM = modDBHasBloodMagic(mainModDB)
 		if ksSet["Blood Magic"] then
 			bloodMagic = true
-		elseif manaVal == 0 and lifeVal > 1 and num(output.LifeCost, 0) > 0 then
+		elseif manaVal <= 0 and lifeVal > 1 then
 			bloodMagic = true
 		elseif mainBM then
 			local removedBM = false
@@ -957,6 +1049,50 @@ local function extractMetrics(output, buildObj, ctx)
 			or compactDefenseMechanics(extractDefenseMechanics(player, output, ksSet, chaosInoculation))
 	else
 		defenseMechanics = compactDefenseMechanics(extractDefenseMechanics(player, output, ksSet, chaosInoculation))
+	end
+
+	local maxResistCap = (buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.MaxResistCap) or 90
+	local fireResMax = resolveResistMax("Fire", output, mainModDB, maxResistCap, isMainOutput)
+	local coldResMax = resolveResistMax("Cold", output, mainModDB, maxResistCap, isMainOutput)
+	local lightningResMax = resolveResistMax("Lightning", output, mainModDB, maxResistCap, isMainOutput)
+	local chaosResMax = resolveResistMax("Chaos", output, mainModDB, maxResistCap, isMainOutput)
+	if chaosInoculation then
+		chaosResMax = math.max(100, chaosResMax)
+	end
+
+	local lifeRegenVal = num(output.LifeRegenRecovery, num(output.LifeRegen, 0))
+	local netLifeRegenVal = output.NetLifeRegen ~= nil and num(output.NetLifeRegen, lifeRegenVal) or lifeRegenVal
+	local esRegenVal = num(output.EnergyShieldRegenRecovery, num(output.EnergyShieldRegen, 0))
+	local netEsRegenVal = output.NetEnergyShieldRegen ~= nil and num(output.NetEnergyShieldRegen, esRegenVal) or esRegenVal
+	local manaRegenVal = num(output.ManaRegenRecovery, num(output.ManaRegen, 0))
+	local netManaRegenVal = output.NetManaRegen ~= nil and num(output.NetManaRegen, manaRegenVal) or manaRegenVal
+	local lifeLeechRateVal = num(output.LifeLeechGainRate, num(output.LifeLeechRate, 0))
+	local esLeechRateVal = num(output.EnergyShieldLeechGainRate, num(output.EnergyShieldLeechRate, 0))
+	local manaLeechRateVal = num(output.ManaLeechGainRate, num(output.ManaLeechRate, 0))
+
+	local offOut = (activeDpsField == "MinionDPS" and type(output.Minion) == "table" and output.Minion) or output
+	local coldHitAvg = num(offOut and offOut.ColdHitAverage, 0)
+	local lightningHitAvg = num(offOut and offOut.LightningHitAverage, 0)
+	local chaosHitAvg = num(offOut and offOut.ChaosHitAverage, 0)
+	local mainCanChill = nil
+	local mainCanShock = nil
+	if isMainOutput then
+		local mainSkillObj = player and player.mainSkill or nil
+		local activeFlags = (activeDpsField == "MinionDPS" and mainSkillObj and mainSkillObj.minion and mainSkillObj.minion.mainSkill and mainSkillObj.minion.mainSkill.skillFlags)
+			or (mainSkillObj and mainSkillObj.skillFlags)
+			or nil
+		local chillChance = num(offOut and offOut.ChillChanceOnHit, 0) + num(offOut and offOut.ChillChanceOnCrit, 0)
+		local shockChance = math.max(
+			num(offOut and offOut.ShockChance, 0),
+			num(offOut and offOut.ShockChanceOnHit, 0) + num(offOut and offOut.ShockChanceOnCrit, 0)
+		)
+		mainCanChill = (activeFlags ~= nil and activeFlags.chill == true)
+			or (num(offOut and offOut.ChillSourceEffect, 0) > 0)
+			or (num(offOut and offOut.ChillEffectMod, 0) > 0 and coldHitAvg > 0)
+			or (chillChance > 0 and coldHitAvg > 0)
+		mainCanShock = (activeFlags ~= nil and activeFlags.shock == true)
+			or (num(offOut and offOut.ShockEffectMod, 0) > 0 and (lightningHitAvg > 0 or shockChance > 0))
+			or (shockChance > 0 and lightningHitAvg > 0)
 	end
 
 	return {
@@ -997,10 +1133,10 @@ local function extractMetrics(output, buildObj, ctx)
 		coldRes = num(output.ColdResist, 0),
 		lightningRes = num(output.LightningResist, 0),
 		chaosRes = num(output.ChaosResist, 0),
-		fireResMax = num(output.FireResistMax, 75),
-		coldResMax = num(output.ColdResistMax, 75),
-		lightningResMax = num(output.LightningResistMax, 75),
-		chaosResMax = num(output.ChaosResistMax, 75),
+		fireResMax = fireResMax,
+		coldResMax = coldResMax,
+		lightningResMax = lightningResMax,
+		chaosResMax = chaosResMax,
 		fireResOverCap = num(output.FireResistOverCap, 0),
 		coldResOverCap = num(output.ColdResistOverCap, 0),
 		lightningResOverCap = num(output.LightningResistOverCap, 0),
@@ -1025,7 +1161,20 @@ local function extractMetrics(output, buildObj, ctx)
 		speed = num(output.Speed, 0),
 		triggerRate = triggerRate,
 		energyShieldRecharge = num(output.EnergyShieldRecharge, 0),
-		lifeRegen = num(output.LifeRegenRecovery, num(output.LifeRegen, 0)),
+		lifeRegen = lifeRegenVal,
+		netLifeRegen = netLifeRegenVal,
+		esRegen = esRegenVal,
+		netEsRegen = netEsRegenVal,
+		manaRegen = manaRegenVal,
+		netManaRegen = netManaRegenVal,
+		lifeLeechRate = lifeLeechRateVal,
+		esLeechRate = esLeechRateVal,
+		manaLeechRate = manaLeechRateVal,
+		coldHitAverage = coldHitAvg,
+		lightningHitAverage = lightningHitAvg,
+		chaosHitAverage = chaosHitAvg,
+		mainCanChill = mainCanChill,
+		mainCanShock = mainCanShock,
 		chaosInoculation = chaosInoculation,
 		eldritchBattery = eldritchBattery,
 		bloodMagic = bloodMagic,
@@ -1105,10 +1254,86 @@ local function isHardConstraintBroken(before, after, configuredSpectres, opts)
 		if bCold then return true, cCold end
 		local bLight, cLight = checkEleRes("lightning", before.lightningRes, before.lightningResMax, after.lightningRes, after.lightningResMax, "LIGHTNING_RES_UNCAP")
 		if bLight then return true, cLight end
-		if not isResistExemptInMetrics(after, "chaos") and not after.chaosInoculation
-			and isResistExemptInMetrics(before, "chaos") and not before.chaosInoculation then
-			if after.chaosRes < 0 then
+		if not isResistExemptInMetrics(after, "chaos") and not after.chaosInoculation then
+			local bChaosMax = num(before.chaosResMax, 75)
+			local aChaosMax = num(after.chaosResMax, 75)
+			if isResistExemptInMetrics(before, "chaos") and not before.chaosInoculation then
+				if after.chaosRes < 0 then
+					return true, "CHAOS_RES_UNCAP"
+				end
+			elseif not before.chaosInoculation and before.chaosRes >= bChaosMax - 0.5 and after.chaosRes < aChaosMax - 0.5 then
 				return true, "CHAOS_RES_UNCAP"
+			end
+		end
+	end
+	-- 6. Forbid newly allocating disruptive build-altering keystones
+	if not opts.allowDisruptiveKeystoneAdd then
+		local beforeKs = {}
+		for _, ks in ipairs(before.allocatedKeystones or {}) do
+			beforeKs[tostring(ks):lower()] = true
+		end
+		for _, ks in ipairs(after.allocatedKeystones or {}) do
+			local lower = tostring(ks):lower()
+			if not beforeKs[lower] and DISRUPTIVE_ADD_KEYSTONES[lower] then
+				return true, "DISRUPTIVE_KEYSTONE_ADDED"
+			end
+		end
+	end
+	-- 7. Sustain / recovery floor guard (prevent RF/BM regen cliffs or total leech loss)
+	if not opts.ignoreSustain then
+		if not after.chaosInoculation then
+			local bNetLife = num(before.netLifeRegen, num(before.lifeRegen, 0))
+			local aNetLife = num(after.netLifeRegen, num(after.lifeRegen, 0))
+			local bLifeReg = num(before.lifeRegen, 0)
+			local aLifeReg = num(after.lifeRegen, 0)
+			local netLifeDrop = bNetLife - aNetLife
+			local lifeRegDrop = bLifeReg - aLifeReg
+			if bNetLife >= 5 and aNetLife < 0 then
+				return true, "SUSTAIN_LIFE_REGEN_NEG"
+			end
+			if bNetLife >= 80 and aNetLife < bNetLife * 0.70 and netLifeDrop >= 80 then
+				return true, "SUSTAIN_LIFE_REGEN_DROP"
+			end
+			if bLifeReg >= 200 and lifeRegDrop >= 300 and (lifeRegDrop >= bLifeReg * 0.07 or (bNetLife > 0 and netLifeDrop >= bNetLife * 0.08)) then
+				return true, "SUSTAIN_LIFE_REGEN_CLIFF"
+			end
+			if before.bloodMagic and bLifeReg >= 100 and lifeRegDrop >= bLifeReg * 0.25 and lifeRegDrop >= 60 then
+				return true, "SUSTAIN_BM_REGEN_DROP"
+			end
+			local bLifeLeech = num(before.lifeLeechRate, 0)
+			local aLifeLeech = num(after.lifeLeechRate, 0)
+			if bLifeLeech >= 50 and (aLifeLeech <= 1 or (aLifeLeech < bLifeLeech * 0.50 and (bLifeLeech - aLifeLeech) >= 80)) then
+				return true, "SUSTAIN_LIFE_LEECH_DROP"
+			end
+		end
+		local bNetEs = num(before.netEsRegen, num(before.esRegen, 0))
+		local aNetEs = num(after.netEsRegen, num(after.esRegen, 0))
+		local bEsReg = num(before.esRegen, 0)
+		local aEsReg = num(after.esRegen, 0)
+		if bNetEs >= 5 and aNetEs < 0 then
+			return true, "SUSTAIN_ES_REGEN_NEG"
+		end
+		if num(before.energyShield, 0) >= 1000 and bEsReg >= 100 and (bEsReg - aEsReg) >= 80 and aEsReg < bEsReg * 0.65 then
+			return true, "SUSTAIN_ES_REGEN_DROP"
+		end
+		local bEsLeech = num(before.esLeechRate, 0)
+		local aEsLeech = num(after.esLeechRate, 0)
+		if bEsLeech >= 50 and (aEsLeech <= 1 or (aEsLeech < bEsLeech * 0.50 and (bEsLeech - aEsLeech) >= 80)) then
+			return true, "SUSTAIN_ES_LEECH_DROP"
+		end
+		if not after.bloodMagic then
+			local bNetMana = num(before.netManaRegen, num(before.manaRegen, 0))
+			local aNetMana = num(after.netManaRegen, num(after.manaRegen, 0))
+			if bNetMana >= 10 and aNetMana < 0 then
+				return true, "SUSTAIN_MANA_REGEN_NEG"
+			end
+			if num(before.mana, 0) >= 1500 and bNetMana >= 100 and (bNetMana - aNetMana) >= 80 and aNetMana < bNetMana * 0.65 then
+				return true, "SUSTAIN_MANA_REGEN_DROP"
+			end
+			local bManaLeech = num(before.manaLeechRate, 0)
+			local aManaLeech = num(after.manaLeechRate, 0)
+			if bManaLeech >= 20 and (aManaLeech <= 1 or (aManaLeech < bManaLeech * 0.45 and (bManaLeech - aManaLeech) >= 30)) then
+				return true, "SUSTAIN_MANA_LEECH_DROP"
 			end
 		end
 	end
@@ -1120,6 +1345,11 @@ local function computeDelta(before, after)
 	local dpsPct = before.primaryDps > 0 and (dpsDiff / before.primaryDps * 100) or 0
 	local ehpDiff = after.ehp - before.ehp
 	local ehpPct = before.ehp > 0 and (ehpDiff / before.ehp * 100) or 0
+	local physMaxHitDiff = after.physMaxHit - before.physMaxHit
+	local physMaxHitPct = before.physMaxHit > 0 and (physMaxHitDiff / before.physMaxHit * 100) or 0
+	local bEleMaxHit = (num(before.fireMaxHit, 0) + num(before.coldMaxHit, 0) + num(before.lightningMaxHit, 0)) / 3
+	local aEleMaxHit = (num(after.fireMaxHit, 0) + num(after.coldMaxHit, 0) + num(after.lightningMaxHit, 0)) / 3
+	local eleMaxHitPct = bEleMaxHit > 0 and ((aEleMaxHit - bEleMaxHit) / bEleMaxHit * 100) or 0
 	return {
 		dpsDiff = dpsDiff,
 		dpsPct = dpsPct,
@@ -1127,7 +1357,9 @@ local function computeDelta(before, after)
 		ehpPct = ehpPct,
 		lifeDiff = after.life - before.life,
 		esDiff = after.energyShield - before.energyShield,
-		physMaxHitDiff = after.physMaxHit - before.physMaxHit,
+		physMaxHitDiff = physMaxHitDiff,
+		physMaxHitPct = physMaxHitPct,
+		eleMaxHitPct = eleMaxHitPct,
 		chaosResDiff = after.chaosRes - before.chaosRes,
 		fireResDiff = after.fireRes - before.fireRes,
 		coldResDiff = after.coldRes - before.coldRes,
@@ -1135,6 +1367,13 @@ local function computeDelta(before, after)
 		suppressionDiff = after.spellSuppressionChance - before.spellSuppressionChance,
 		hitChanceDiff = after.hitChance - before.hitChance,
 		triggerRateDiff = after.triggerRate - before.triggerRate,
+		netLifeRegenDiff = num(after.netLifeRegen, 0) - num(before.netLifeRegen, 0),
+		lifeRegenDiff = num(after.lifeRegen, 0) - num(before.lifeRegen, 0),
+		netEsRegenDiff = num(after.netEsRegen, 0) - num(before.netEsRegen, 0),
+		esLeechRateDiff = num(after.esLeechRate, 0) - num(before.esLeechRate, 0),
+		lifeLeechRateDiff = num(after.lifeLeechRate, 0) - num(before.lifeLeechRate, 0),
+		manaLeechRateDiff = num(after.manaLeechRate, 0) - num(before.manaLeechRate, 0),
+		netManaRegenDiff = num(after.netManaRegen, 0) - num(before.netManaRegen, 0),
 	}
 end
 
@@ -1419,7 +1658,7 @@ local function applyMinionConfigToBuild(b, minionConfig)
 	end
 end
 
-local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig)
+local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill)
 	main:SetMode("BUILD", false, "AdvisorBuild", xmlText)
 	runFrames(2)
 	local b = getBuild()
@@ -1442,11 +1681,55 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 	applyMinionConfigToBuild(b, minionConfig)
 	if mainSocketGroup and tonumber(mainSocketGroup) then
 		local idx = tonumber(mainSocketGroup)
-		if b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[idx] then
+		local grp = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[idx]
+		if grp then
 			b.mainSocketGroup = idx
+			if mainActiveSkill and tonumber(mainActiveSkill) and tonumber(mainActiveSkill) >= 1 then
+				local aIdx = math.floor(tonumber(mainActiveSkill))
+				grp.mainActiveSkill = aIdx
+				grp.mainActiveSkillCalcs = aIdx
+			end
 		end
 	end
 	flushBuild()
+	-- If a caller selected a multi-active group without specifying mainActiveSkill and slot 1 has 0 DPS,
+	-- pick the highest-DPS active sub-skill inside that group automatically.
+	if mainSocketGroup and tonumber(mainSocketGroup) and not (mainActiveSkill and tonumber(mainActiveSkill)) then
+		local grp = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[b.mainSocketGroup]
+		local dList = grp and grp.displaySkillList
+		if type(dList) == "table" and #dList > 1 then
+			local curOut = b.calcsTab and b.calcsTab.mainOutput or {}
+			local curDps = math.max(
+				num(curOut.CombinedDPS, num(curOut.TotalDPS, 0)),
+				num(curOut.TotalDotDPS, 0),
+				(curOut.Minion and num(curOut.Minion.CombinedDPS, num(curOut.Minion.TotalDPS, 0)) or 0) * math.max(1, num(curOut.ActiveMinionLimit, 1))
+			)
+			if curDps <= 0 then
+				local bestAIdx = grp.mainActiveSkill or 1
+				local bestDps = curDps
+				for aIdx = 1, #dList do
+					if aIdx ~= (grp.mainActiveSkill or 1) then
+						grp.mainActiveSkill = aIdx
+						grp.mainActiveSkillCalcs = aIdx
+						flushBuild()
+						local out = b.calcsTab and b.calcsTab.mainOutput or {}
+						local dps = math.max(
+							num(out.CombinedDPS, num(out.TotalDPS, 0)),
+							num(out.TotalDotDPS, 0),
+							(out.Minion and num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, 0)) or 0) * math.max(1, num(out.ActiveMinionLimit, 1))
+						)
+						if dps > bestDps then
+							bestDps = dps
+							bestAIdx = aIdx
+						end
+					end
+				end
+				grp.mainActiveSkill = bestAIdx
+				grp.mainActiveSkillCalcs = bestAIdx
+				flushBuild()
+			end
+		end
+	end
 	currentBuildXml = xmlText
 	return b
 end
@@ -1518,6 +1801,8 @@ local function serializeFlasks(b)
 				slotName = slotName,
 				name = StripEscapes(item.title or item.name or ""),
 				baseName = StripEscapes(item.baseName or ""),
+				itemType = item.type or "",
+				isTincture = (item.type == "Tincture") or (item.base ~= nil and item.base.tincture ~= nil) or false,
 				active = slot.active == true,
 				quality = num(item.quality, 0),
 				rarity = item.rarity or "",
@@ -1652,6 +1937,66 @@ local function isGemReservation(ge, name)
 	return false
 end
 
+local KNOWN_LOW_MAX_LEVEL_GEMS = {
+	["portal"] = 1,
+	["vaal breach"] = 1,
+	["detonate mines"] = 1,
+	["convocation"] = 1,
+	["quickstep"] = 1,
+	["empower"] = 3,
+	["enhance"] = 3,
+	["enlighten"] = 3,
+	["brand recall"] = 6,
+	["blood and sand"] = 6,
+	["awakened empower"] = 4,
+	["awakened enhance"] = 4,
+	["awakened enlighten"] = 4,
+}
+
+local function resolveGemNaturalMaxLevel(gData, ge, name)
+	if gData and gData.naturalMaxLevel and num(gData.naturalMaxLevel, 0) > 0 then
+		return math.floor(num(gData.naturalMaxLevel, 20))
+	end
+	local lower = tostring(name or ""):lower():gsub("%s+support$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if KNOWN_LOW_MAX_LEVEL_GEMS[lower] then
+		return KNOWN_LOW_MAX_LEVEL_GEMS[lower]
+	end
+	if lower:match("^awakened%s+") then
+		return 5
+	end
+	if gData and gData.tags and gData.tags.exceptional == true then
+		return 3
+	end
+	if ge and type(ge.levels) == "table" then
+		local maxLvl = 0
+		for lvlKey in pairs(ge.levels) do
+			local n = tonumber(lvlKey)
+			if n and n > maxLvl then maxLvl = n end
+		end
+		if maxLvl > 0 and maxLvl < 20 then
+			return maxLvl
+		end
+	end
+	return 20
+end
+
+local function isCwdtGemName(name)
+	if type(name) ~= "string" then return false end
+	local lower = name:lower():gsub("%s+support$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return lower == "cast when damage taken"
+end
+
+local function groupHasCwdt(group)
+	if not group or type(group.gemList) ~= "table" then return false end
+	for _, g in ipairs(group.gemList) do
+		if g.enabled ~= false then
+			local n = g.nameSpec or (g.gemData and g.gemData.name) or (g.grantedEffect and g.grantedEffect.name) or ""
+			if isCwdtGemName(n) then return true end
+		end
+	end
+	return false
+end
+
 local function serializeSkills(b)
 	local groups = {}
 	if not b.skillsTab or not b.skillsTab.socketGroupList then
@@ -1660,15 +2005,20 @@ local function serializeSkills(b)
 	for idx, group in ipairs(b.skillsTab.socketGroupList) do
 		local gems = {}
 		local activeName = nil
+		local isSourceGroup = (type(group.source) == "string" and group.source ~= "")
+		local hasCwdt = groupHasCwdt(group)
 		for gIdx, gem in ipairs(group.gemList or {}) do
 			local gData = gem.gemData
-			local ge = gData and gData.grantedEffect
+			local ge = (gData and gData.grantedEffect) or gem.grantedEffect
 			local ge2 = gData and gData.secondaryGrantedEffect
 			local isSupport = ge and ge.support == true or false
-			local name = gem.nameSpec or (gData and gData.name) or ""
+			local name = gem.nameSpec or (gData and gData.name) or (ge and ge.name) or ""
 			local isVaal = (gData and gData.vaalGem == true) or (name:match("^Vaal ") ~= nil)
 			local isReservation = (not isSupport) and (isGemReservation(ge, name) or isGemReservation(ge2, name))
 			local isGuard = (not isSupport) and (gemHasSkillType(ge, "Guard") or gemHasSkillType(ge2, "Guard"))
+			local isItemGranted = isSourceGroup or (gData == nil and gem.grantedEffect ~= nil)
+			local isExceptional = (gData and gData.tags and gData.tags.exceptional == true) or false
+			local maxLevel = resolveGemNaturalMaxLevel(gData, ge, name)
 			if not isSupport and not activeName and gem.enabled ~= false and name ~= "" then
 				activeName = name
 			end
@@ -1676,7 +2026,8 @@ local function serializeSkills(b)
 				gemIndex = gIdx,
 				name = name,
 				gemId = gem.gemId or "",
-				level = num(gem.level, 20),
+				level = num(gem.level, maxLevel),
+				maxLevel = maxLevel,
 				quality = num(gem.quality, 0),
 				enabled = gem.enabled ~= false,
 				enableGlobal1 = gem.enableGlobal1 ~= false,
@@ -1685,12 +2036,21 @@ local function serializeSkills(b)
 				isVaal = isVaal,
 				isReservation = isReservation,
 				isGuard = isGuard,
+				isItemGranted = isItemGranted,
+				isExceptional = isExceptional,
 				isAwakened = (gData and gData.tags and gData.tags.awakened == true) or (name:match("^Awakened ") ~= nil),
 			}
 		end
+		local mainActIdx = tonumber(group.mainActiveSkill) or 1
+		local selectedActive = group.displaySkillList and (group.displaySkillList[mainActIdx] or group.displaySkillList[1])
+		local selectedActiveName = selectedActive and selectedActive.activeEffect and selectedActive.activeEffect.grantedEffect and selectedActive.activeEffect.grantedEffect.name or nil
 		groups[#groups + 1] = {
 			index = idx,
-			label = (group.label and group.label ~= "" and group.label) or activeName or ("技能组 #" .. idx),
+			label = (group.label and group.label ~= "" and group.label) or selectedActiveName or activeName or ("技能组 #" .. idx),
+			activeSkillName = selectedActiveName or activeName or "",
+			mainActiveSkill = mainActIdx,
+			source = group.source or "",
+			hasCwdt = hasCwdt,
 			slot = group.slot or "",
 			enabled = group.enabled ~= false,
 			includeInFullDPS = group.includeInFullDPS == true,
@@ -1721,46 +2081,124 @@ local function serializeConfig(b)
 	return snapshot
 end
 
+local CLASSIC_MOVEMENT_SKILLS = {
+	["blink arrow"] = true,
+	["shield charge"] = true,
+	["leap slam"] = true,
+	["whirling blades"] = true,
+	["frostblink"] = true,
+	["flame dash"] = true,
+	["dash"] = true,
+	["smoke mine"] = true,
+	["phase run"] = true,
+	["withering step"] = true,
+	["lightning warp"] = true,
+	["quickstep"] = true,
+	["bodyswap"] = true,
+}
+
+local function isPureMovementSkill(activeSkill, supportCount, effectiveDps)
+	local ge = activeSkill and activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect
+	if not ge then return false end
+	local nameLower = tostring(ge.name or ""):lower()
+	local isClassic = CLASSIC_MOVEMENT_SKILLS[nameLower] == true
+	local isTravel = gemHasSkillType(ge, "Travel")
+	local isMovement = gemHasSkillType(ge, "Movement")
+	if isClassic then
+		-- A 5L/6L damage setup (e.g. BAMA / Ignites / Shield Charge main) with high DPS is a real main skill
+		if (supportCount or 0) >= 4 and num(effectiveDps, 0) >= 80000 then
+			return false
+		end
+		return true
+	end
+	if isTravel and (supportCount or 0) <= 3 and num(effectiveDps, 0) < 50000 then
+		return true
+	end
+	if isMovement and (supportCount or 0) <= 2 and num(effectiveDps, 0) < 25000 then
+		return true
+	end
+	return false
+end
+
 local function findBestMainSocketGroup(b)
 	local bestIdx = b.mainSocketGroup or 1
+	local bestActiveIdx = 1
 	local bestScore = -1
 	if not b.skillsTab or not b.skillsTab.socketGroupList then
-		return bestIdx
+		return bestIdx, bestActiveIdx
 	end
 	local origIdx = b.mainSocketGroup
+	local origMainGroup = b.skillsTab.socketGroupList[origIdx]
+	local origActiveIdx = origMainGroup and origMainGroup.mainActiveSkill or 1
+
 	for idx, group in ipairs(b.skillsTab.socketGroupList) do
-		if group.enabled ~= false and group.gemList and #group.gemList >= 1 then
-			local hasActive = false
-			local supportCount = 0
-			for _, g in ipairs(group.gemList) do
-				if g.enabled ~= false and g.gemData and g.gemData.grantedEffect then
-					if g.gemData.grantedEffect.support then
-						supportCount = supportCount + 1
-					else
-						hasActive = true
+		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
+		if group.enabled ~= false and group.slotEnabled ~= false and not isSynthetic then
+			local groupSupportCount = 0
+			local hasGemActive = false
+			for _, g in ipairs(group.gemList or {}) do
+				if g.enabled ~= false then
+					local ge = (g.gemData and g.gemData.grantedEffect) or g.grantedEffect
+					if ge then
+						if ge.support then
+							groupSupportCount = groupSupportCount + 1
+						else
+							hasGemActive = true
+						end
 					end
 				end
 			end
+			local displayList = type(group.displaySkillList) == "table" and group.displaySkillList or {}
+			local hasActive = hasGemActive or (#displayList > 0)
 			if hasActive then
-				b.mainSocketGroup = idx
-				flushBuild()
-				local out = b.calcsTab and b.calcsTab.mainOutput or {}
-				local playerDps = num(out.CombinedDPS, num(out.TotalDPS, 0))
-				local minionDps = out.Minion and num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, 0)) or 0
-				local minionMult = math.max(1, num(out.ActiveMinionLimit, 1))
-				local effectiveDps = math.max(playerDps, minionDps * minionMult)
-				-- Favor linked main skills slightly when DPS is close or utility spells have minor reflect/proc DPS
-				local score = effectiveDps * (1 + supportCount * 0.15)
-				if score > bestScore then
-					bestScore = score
-					bestIdx = idx
+				local savedActive = group.mainActiveSkill
+				local savedActiveCalcs = group.mainActiveSkillCalcs
+				local subCount = math.max(1, #displayList)
+				for aIdx = 1, subCount do
+					b.mainSocketGroup = idx
+					group.mainActiveSkill = aIdx
+					group.mainActiveSkillCalcs = aIdx
+					flushBuild()
+					local out = b.calcsTab and b.calcsTab.mainOutput or {}
+					local playerDps = num(out.CombinedDPS, num(out.TotalDPS, 0))
+					local totalDot = num(out.TotalDotDPS, 0)
+					if playerDps <= 0 and totalDot > 0 then
+						playerDps = totalDot
+					end
+					local minionDps = out.Minion and num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, 0)) or 0
+					local minionMult = math.max(1, num(out.ActiveMinionLimit, 1))
+					local effectiveDps = math.max(playerDps, minionDps * minionMult)
+
+					local curDisplayList = type(group.displaySkillList) == "table" and group.displaySkillList or displayList
+					local activeSkill = curDisplayList[aIdx] or curDisplayList[1]
+					local linkedSupports = groupSupportCount
+					if activeSkill and type(activeSkill.effectList) == "table" then
+						local effectSupports = math.max(0, #activeSkill.effectList - 1)
+						if effectSupports > linkedSupports then
+							linkedSupports = effectSupports
+						end
+					end
+					local moveMult = isPureMovementSkill(activeSkill, linkedSupports, effectiveDps) and 0.05 or 1.0
+					-- Favor linked main skills slightly when DPS is close or utility spells have minor proc DPS
+					local score = effectiveDps * (1 + linkedSupports * 0.15) * moveMult
+					if score > bestScore then
+						bestScore = score
+						bestIdx = idx
+						bestActiveIdx = aIdx
+					end
 				end
+				group.mainActiveSkill = savedActive
+				group.mainActiveSkillCalcs = savedActiveCalcs
 			end
 		end
 	end
 	b.mainSocketGroup = origIdx
+	if origMainGroup then
+		origMainGroup.mainActiveSkill = origActiveIdx
+		origMainGroup.mainActiveSkillCalcs = origActiveIdx
+	end
 	flushBuild()
-	return bestIdx
+	return bestIdx, bestActiveIdx
 end
 
 local function serializeManaReservations(b)
@@ -1786,11 +2224,22 @@ end
 local function buildSnapshot(b)
 	local output = b.calcsTab and b.calcsTab.mainOutput or {}
 	local skills = serializeSkills(b)
+	local mainGroupObj = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[b.mainSocketGroup or 1] or nil
+	local mainActiveSkill = mainGroupObj and (tonumber(mainGroupObj.mainActiveSkill) or 1) or 1
 	local mainSkillName = ""
-	for _, g in ipairs(skills) do
-		if g.index == b.mainSocketGroup then
-			mainSkillName = g.label
-			break
+	if mainGroupObj and type(mainGroupObj.displaySkillList) == "table" then
+		local activeSk = mainGroupObj.displaySkillList[mainActiveSkill] or mainGroupObj.displaySkillList[1]
+		local ge = activeSk and activeSk.activeEffect and activeSk.activeEffect.grantedEffect
+		if ge and ge.name and ge.name ~= "" then
+			mainSkillName = ge.name
+		end
+	end
+	if mainSkillName == "" then
+		for _, g in ipairs(skills) do
+			if g.index == b.mainSocketGroup then
+				mainSkillName = (g.activeSkillName and g.activeSkillName ~= "" and g.activeSkillName) or g.label
+				break
+			end
 		end
 	end
 	local allocatedCount = 0
@@ -1809,6 +2258,7 @@ local function buildSnapshot(b)
 			remainingLevelUpPoints = remainingLevelUpPoints,
 			treeVersion = b.spec and b.spec.treeVersion or "",
 			mainSocketGroup = b.mainSocketGroup or 1,
+			mainActiveSkill = mainActiveSkill,
 			mainSkillName = mainSkillName,
 			allocatedNodeCount = allocatedCount,
 		},
@@ -2080,7 +2530,139 @@ local PROTECTED_UTILITY_SUPPORTS = {
 	["bonechill"] = true,
 	["power charge on critical"] = true,
 	["endurance charge on melee stun"] = true,
+	-- Core build-defining & 3.30 Greater/exceptional utility supports
+	["archmage"] = true,
+	["trinity"] = true,
+	["unholy trinity"] = true,
+	["nightblade"] = true,
+	["spellblade"] = true,
+	["energy blade"] = true,
+	["impending doom"] = true,
+	["corrupting cry"] = true,
+	["decay"] = true,
+	["spell cascade"] = true,
+	["devour"] = true,
+	["overloaded intensity"] = true,
+	["locust mine"] = true,
+	["minefield"] = true,
+	["cluster traps"] = true,
+	["multiple traps"] = true,
+	["flamewood"] = true,
+	["battlemage's cry"] = true,
+	["autoexertion"] = true,
+	["cast when stunned"] = true,
+	["cast on ward break"] = true,
+	["manaforged arrows"] = true,
+	["focused ballista"] = true,
+	["sacred wisp"] = true,
+	["trauma"] = true,
+	["pinpoint"] = true,
+	["blasphemy"] = true,
+	["eldritch blasphemy"] = true,
+	["slower projectiles"] = true,
 }
+
+local ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS = {
+	["cast on death"] = true,
+	["cast on critical strike"] = true,
+	["cast while channelling"] = true,
+	["cast when damage taken"] = true,
+	["cast when stunned"] = true,
+	["cast on melee kill"] = true,
+	["cast on ward break"] = true,
+	["automation"] = true,
+	["spellslinger"] = true,
+	["arcanist brand"] = true,
+	["battlemage's cry"] = true,
+	["general's cry"] = true,
+	["autoexertion"] = true,
+	["manaforged arrows"] = true,
+	["hextouch"] = true,
+	["mark on hit"] = true,
+	["curse on hit"] = true,
+	["blasphemy"] = true,
+	["eldritch blasphemy"] = true,
+	["arrogance"] = true,
+	["generosity"] = true,
+	["divine blessing"] = true,
+	["eternal blessing"] = true,
+	["guardian's blessing"] = true,
+	["call to arms"] = true,
+	["urgent orders"] = true,
+	["sacred wisp"] = true,
+	["impending doom"] = true,
+	["corrupting cry"] = true,
+	-- High-risk self-harm / specialized / 3.30 handicap supports
+	["sacrifice"] = true,
+	["vaal sacrifice"] = true,
+	["vaal temptation"] = true,
+	["trauma"] = true,
+	["pacifism"] = true,
+	["bloodsoaked banner"] = true,
+	["encumbrance"] = true,
+	["constriction"] = true,
+	["taxation"] = true,
+	["diminishment"] = true,
+	["disempower"] = true,
+	["lethargy"] = true,
+	["penance"] = true,
+	["nullification"] = true,
+	["mediocrity"] = true,
+	["impotence"] = true,
+	["destitution"] = true,
+	["poverty"] = true,
+}
+
+local MINE_FORM_SUPPORTS = {
+	["high-impact mine"] = true,
+	["blastchain mine"] = true,
+	["minefield"] = true,
+	["locust mine"] = true,
+	["charged mines"] = true,
+}
+
+local TRAP_FORM_SUPPORTS = {
+	["trap"] = true,
+	["cluster traps"] = true,
+	["multiple traps"] = true,
+	["charged traps"] = true,
+	["advanced traps"] = true,
+}
+
+local TOTEM_FORM_SUPPORTS = {
+	["spell totem"] = true,
+	["ballista totem"] = true,
+	["flamewood"] = true,
+	["focused ballista"] = true,
+	["multiple totems"] = true,
+	["earthbreaker"] = true,
+}
+
+local MANA_POOL_REQUIRED_SUPPORTS = {
+	["arcane surge"] = true,
+	["archmage"] = true,
+	["inspiration"] = true,
+	["mana leech"] = true,
+}
+
+local CI_FORBIDDEN_SUPPORTS = {
+	["lifetap"] = true,
+	["bloodthirst"] = true,
+	["sacrifice"] = true,
+	["vaal sacrifice"] = true,
+	["arrogance"] = true,
+}
+
+local FLAT_RESERVATION_AURAS = {
+	["precision"] = true,
+	["clarity"] = true,
+	["vitality"] = true,
+}
+
+local function normalizeSupportGemName(gemName)
+	if type(gemName) ~= "string" then return "" end
+	return gemName:lower():gsub("^awakened%s+", ""):gsub("%s+support$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
 
 local function isAwakenedGem(gemData, nameSpec)
 	if gemData and gemData.tags and gemData.tags.awakened == true then
@@ -2095,8 +2677,11 @@ end
 
 local function isProtectedUtilitySupport(gemName)
 	if type(gemName) ~= "string" or gemName == "" then return false end
-	local norm = gemName:lower():gsub("^awakened%s+", ""):gsub("%s+support$", ""):gsub("^%s+", ""):gsub("%s+$", "")
-	if PROTECTED_UTILITY_SUPPORTS[norm] then return true end
+	local norm = normalizeSupportGemName(gemName)
+	local normNoGreater = norm:gsub("^greater%s+", "")
+	if PROTECTED_UTILITY_SUPPORTS[norm] or PROTECTED_UTILITY_SUPPORTS[normNoGreater] then
+		return true
+	end
 	if norm:find("multiple projectiles", 1, true) or norm:find("cast on ", 1, true)
 		or norm:find("cast when ", 1, true) or norm:find("cast while ", 1, true)
 		or norm:find("proliferation", 1, true) or norm:find("blessing", 1, true) then
@@ -2105,12 +2690,95 @@ local function isProtectedUtilitySupport(gemName)
 	return false
 end
 
+local function detectMainGroupForm(mainGroup, activeSkill)
+	local form = { mine = false, trap = false, totem = false, brand = false }
+	local flags = activeSkill and activeSkill.skillFlags or nil
+	if flags then
+		if flags.mine then form.mine = true end
+		if flags.trap then form.trap = true end
+		if flags.totem then form.totem = true end
+		if flags.brand then form.brand = true end
+	end
+	for _, g in ipairs((mainGroup and mainGroup.gemList) or {}) do
+		if g.enabled ~= false then
+			local norm = normalizeSupportGemName(g.nameSpec or (g.gemData and g.gemData.name) or "")
+			if MINE_FORM_SUPPORTS[norm] then form.mine = true end
+			if TRAP_FORM_SUPPORTS[norm] then form.trap = true end
+			if TOTEM_FORM_SUPPORTS[norm] then form.totem = true end
+		end
+	end
+	return form
+end
+
+local function isDisallowedReplacementSupport(gd, mainGroupForm, baseMetrics)
+	local rawName = gd and gd.name or ""
+	local norm = normalizeSupportGemName(rawName)
+	local normNoGreater = norm:gsub("^greater%s+", "")
+	if norm == "" then return true end
+	if ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS[norm] or ALWAYS_BLACKLISTED_REPLACEMENT_SUPPORTS[normNoGreater] then
+		return true
+	end
+	if norm:find("cast on ", 1, true) or norm:find("cast when ", 1, true) or norm:find("cast while ", 1, true) then
+		return true
+	end
+	-- Form-changing supports: only allow when the skill group ALREADY uses that form
+	if not mainGroupForm.mine and (MINE_FORM_SUPPORTS[norm] or MINE_FORM_SUPPORTS[normNoGreater]) then
+		return true
+	end
+	if not mainGroupForm.trap and (TRAP_FORM_SUPPORTS[norm] or TRAP_FORM_SUPPORTS[normNoGreater]) then
+		return true
+	end
+	if not mainGroupForm.totem and (TOTEM_FORM_SUPPORTS[norm] or TOTEM_FORM_SUPPORTS[normNoGreater]) then
+		return true
+	end
+	if not mainGroupForm.mine and not mainGroupForm.trap and (norm == "swift assembly" or normNoGreater == "swift assembly") then
+		return true
+	end
+	-- Resource / mechanism conflict blacklist
+	local noManaPool = (baseMetrics.bloodMagic == true)
+		or (num(baseMetrics.mana, 0) <= 0)
+		or (not baseMetrics.eldritchBattery and num(baseMetrics.manaUnreserved, 0) <= 0)
+	if noManaPool and (MANA_POOL_REQUIRED_SUPPORTS[norm] or MANA_POOL_REQUIRED_SUPPORTS[normNoGreater]) then
+		return true
+	end
+	local isCI = (baseMetrics.chaosInoculation == true) or (num(baseMetrics.life, 0) <= 1)
+	if isCI and (CI_FORBIDDEN_SUPPORTS[norm] or CI_FORBIDDEN_SUPPORTS[normNoGreater]) then
+		return true
+	end
+	-- Bloodthirst only makes sense on Low Life builds
+	if (norm == "bloodthirst" or normNoGreater == "bloodthirst") then
+		local lifeTotal = num(baseMetrics.life, 0)
+		local lifeUnres = num(baseMetrics.lifeUnreserved, lifeTotal)
+		if lifeTotal <= 1 or lifeUnres > lifeTotal * 0.55 then
+			return true
+		end
+	end
+	return false
+end
+
+local function groupHasArrogance(group)
+	if not group or type(group.gemList) ~= "table" then return false end
+	for _, g in ipairs(group.gemList) do
+		if g.enabled ~= false then
+			local norm = normalizeSupportGemName(g.nameSpec or (g.gemData and g.gemData.name) or "")
+			if norm == "arrogance" then return true end
+		end
+	end
+	return false
+end
+
 local function resolveGroupLabel(group, idx)
 	if group.label and group.label ~= "" then return group.label end
+	local mainActIdx = tonumber(group.mainActiveSkill) or 1
+	local selectedActive = group.displaySkillList and (group.displaySkillList[mainActIdx] or group.displaySkillList[1])
+	local geSel = selectedActive and selectedActive.activeEffect and selectedActive.activeEffect.grantedEffect
+	if geSel and geSel.name and geSel.name ~= "" then
+		return geSel.name
+	end
 	for _, gem in ipairs(group.gemList or {}) do
-		local ge = gem.gemData and gem.gemData.grantedEffect
+		local ge = (gem.gemData and gem.gemData.grantedEffect) or gem.grantedEffect
 		if gem.enabled ~= false and (not ge or not ge.support) then
-			local n = gem.nameSpec or (gem.gemData and gem.gemData.name) or ""
+			local n = gem.nameSpec or (gem.gemData and gem.gemData.name) or (ge and ge.name) or ""
 			if n ~= "" then return n end
 		end
 	end
@@ -2135,9 +2803,12 @@ local function runOptimizeGems(b, params)
 	-- 1. Level / Quality upgrades across ALL enabled socket groups (Awakened supports removed in current league)
 	for gGroupIdx, group in ipairs(socketGroups) do
 		local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
-		if group.enabled ~= false and not isSynthetic and group.gemList and #group.gemList > 0 then
+		local isSourceGroup = type(group.source) == "string" and group.source ~= ""
+		if group.enabled ~= false and group.slotEnabled ~= false and not isSynthetic and not isSourceGroup and group.gemList and #group.gemList > 0 then
 			local groupLabel = resolveGroupLabel(group, gGroupIdx)
 			local isMainGroup = (gGroupIdx == mainGroupIdx)
+			local hasCwdt = groupHasCwdt(group)
+			local hasArrogance = groupHasArrogance(group)
 			for gIdx, gem in ipairs(group.gemList) do
 				if gem.enabled ~= false and gem.gemData then
 					local origLevel = gem.level
@@ -2145,27 +2816,49 @@ local function runOptimizeGems(b, params)
 					local origGemData = gem.gemData
 					local origGemId = gem.gemId
 					local origNameSpec = gem.nameSpec or origGemData.name or ""
+					local origGe = origGemData.grantedEffect
+					local origGe2 = origGemData.secondaryGrantedEffect
+					local isSupport = origGe and origGe.support == true or false
+					local isReservation = (not isSupport) and (isGemReservation(origGe, origNameSpec) or isGemReservation(origGe2, origNameSpec))
+					local isGuard = (not isSupport) and (gemHasSkillType(origGe, "Guard") or gemHasSkillType(origGe2, "Guard"))
+					local nameLower = origNameSpec:lower()
 					-- Legacy Standard builds may still socket removed Awakened supports: keep import/calc compatible,
 					-- but never generate upgrade recommendations targeting Awakened gems.
 					if not isAwakenedGem(origGemData, origNameSpec) then
-						local maxNatLevel = origGemData.naturalMaxLevel or 20
+						local maxNatLevel = resolveGemNaturalMaxLevel(origGemData, origGe, origNameSpec)
 						local isExceptional = (origGemData.tags and origGemData.tags.exceptional == true)
 							or origNameSpec == "Empower Support" or origNameSpec == "Enhance Support" or origNameSpec == "Enlighten Support"
+						local isQualityExpOnly = (nameLower == "empower support" or nameLower == "empower"
+							or nameLower == "enlighten support" or nameLower == "enlighten"
+							or nameLower == "enhance support" or nameLower == "enhance")
+
+						-- Protect CWDT-linked gems (raising level breaks trigger reqLevel threshold!)
+						-- and intentionally underleveled flat-reservation auras (Precision/Clarity/Vitality or Arrogance-linked)
+						local skipLevelUpgrade = hasCwdt
+							or (FLAT_RESERVATION_AURAS[nameLower] == true and origLevel < maxNatLevel)
+							or (hasArrogance and isReservation and origLevel < maxNatLevel)
+
+						-- Skip CWDT-linked Guard skills completely to prevent temporary shield EHP inflation
+						local skipGemAll = hasCwdt and (isGuard or isCwdtGemName(origNameSpec))
 
 						local candidates = {}
-						if origQuality < 20 then
-							candidates[#candidates + 1] = { kind = "quality20", label = origNameSpec .. " 品质升至 20%", level = origLevel, quality = 20, gemData = origGemData }
-						end
-						if origLevel < maxNatLevel then
-							candidates[#candidates + 1] = { kind = "levelMax", label = origNameSpec .. " 升至 " .. maxNatLevel .. "/20", level = maxNatLevel, quality = math.max(origQuality, 20), gemData = origGemData }
-						end
-						if maxNatLevel == 20 and origLevel < 21 then
-							candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 21/20", level = 21, quality = math.max(origQuality, 20), gemData = origGemData }
-						elseif isExceptional and maxNatLevel == 3 and origLevel < 4 then
-							candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 4/20", level = 4, quality = math.max(origQuality, 20), gemData = origGemData }
-						end
-						if origQuality < 23 and origLevel >= maxNatLevel then
-							candidates[#candidates + 1] = { kind = "quality23", label = origNameSpec .. " 升至 " .. origLevel .. "/23", level = origLevel, quality = 23, gemData = origGemData }
+						if not skipGemAll then
+							if origQuality < 20 and not (isQualityExpOnly and origLevel >= maxNatLevel) then
+								candidates[#candidates + 1] = { kind = "quality20", label = origNameSpec .. " 品质升至 20%", level = origLevel, quality = 20, gemData = origGemData }
+							end
+							if not skipLevelUpgrade then
+								if origLevel < maxNatLevel then
+									candidates[#candidates + 1] = { kind = "levelMax", label = origNameSpec .. " 升至 " .. maxNatLevel .. "/20", level = maxNatLevel, quality = isQualityExpOnly and origQuality or math.max(origQuality, 20), gemData = origGemData }
+								end
+								if maxNatLevel == 20 and origLevel < 21 then
+									candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 21/20", level = 21, quality = math.max(origQuality, 20), gemData = origGemData }
+								elseif isExceptional and maxNatLevel == 3 and origLevel < 4 then
+									candidates[#candidates + 1] = { kind = "level21", label = origNameSpec .. " 升至 4/20", level = 4, quality = isQualityExpOnly and origQuality or math.max(origQuality, 20), gemData = origGemData }
+								end
+							end
+							if origQuality < 23 and origLevel >= maxNatLevel and not isQualityExpOnly then
+								candidates[#candidates + 1] = { kind = "quality23", label = origNameSpec .. " 升至 " .. origLevel .. "/23", level = origLevel, quality = 23, gemData = origGemData }
+							end
 						end
 
 						for _, cand in ipairs(candidates) do
@@ -2183,6 +2876,11 @@ local function runOptimizeGems(b, params)
 							if ok and out then
 								local after = extractMetrics(out, b, { defenseMechanics = baseLightDM })
 								local delta = computeDelta(baseMetrics, after)
+								-- Guard skills (Steelskin/Molten Shell/Immortal Call) have temporary uptime (~25%);
+								-- dampen their EHP spike so temporary shields don't hijack top upgrade recommendations.
+								if isGuard and not isMainGroup and delta.ehpPct > 8 then
+									delta.ehpPct = math.min(8, delta.ehpPct * 0.2)
+								end
 								local sc = scoreMetricsDelta(delta, objective)
 								if sc > 0.25 or delta.dpsPct > 0.3 or delta.ehpPct > 0.3 then
 									upgrades[#upgrades + 1] = {
@@ -2222,8 +2920,21 @@ local function runOptimizeGems(b, params)
 
 	-- 2. Support gem replacement scan on weakest non-protected support slot(s) in main group
 	local mainGroup = socketGroups[mainGroupIdx]
-	if mainGroup and mainGroup.gemList and #mainGroup.gemList > 0 then
+	local mainActIdx = (mainGroup and tonumber(mainGroup.mainActiveSkill)) or 1
+	local mainActiveSkill = mainGroup and mainGroup.displaySkillList and (mainGroup.displaySkillList[mainActIdx] or mainGroup.displaySkillList[1]) or nil
+	local mainLinkedSupports = 0
+	if mainGroup and mainGroup.gemList then
+		for _, g in ipairs(mainGroup.gemList) do
+			if g.enabled ~= false and g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support then
+				mainLinkedSupports = mainLinkedSupports + 1
+			end
+		end
+	end
+	local skipReplacementForMovement = isPureMovementSkill(mainActiveSkill, mainLinkedSupports, baseMetrics.primaryDps)
+
+	if mainGroup and mainGroup.gemList and #mainGroup.gemList > 0 and not skipReplacementForMovement then
 		local mainGroupLabel = resolveGroupLabel(mainGroup, mainGroupIdx)
+		local mainGroupForm = detectMainGroupForm(mainGroup, mainActiveSkill)
 		local existingNames = {}
 		local supportIndices = {}
 		for gIdx, gem in ipairs(mainGroup.gemList) do
@@ -2250,7 +2961,7 @@ local function runOptimizeGems(b, params)
 		end
 		table.sort(supportImpact, function(a, b2) return a.contrib < b2.contrib end)
 
-		local activeEffect = mainGroup.displaySkillList and mainGroup.displaySkillList[1] and mainGroup.displaySkillList[1].activeEffect
+		local activeEffect = mainActiveSkill and mainActiveSkill.activeEffect or nil
 		local maxTargets = math.min(#supportImpact, 2)
 		for tIdx = 1, maxTargets do
 			local target = supportImpact[tIdx]
@@ -2304,6 +3015,7 @@ local function runOptimizeGems(b, params)
 				local allowGem = ge and ge.support and not (gd.tags and gd.tags.vaalgem)
 					and not existingNames[gd.name]
 					and not isAwakened
+					and not isDisallowedReplacementSupport(gd, mainGroupForm, baseMetrics)
 				if allowGem then
 					local compatible = true
 					if activeEffect and calcLib and calcLib.canGrantedEffectSupportActiveSkill then
@@ -2315,7 +3027,7 @@ local function runOptimizeGems(b, params)
 							evalReplacementCandidate(gd, 3, 20)
 							evalReplacementCandidate(gd, 4, 20)
 						else
-							evalReplacementCandidate(gd, gd.naturalMaxLevel or 20, 20)
+							evalReplacementCandidate(gd, resolveGemNaturalMaxLevel(gd, ge, gd.name), 20)
 						end
 					end
 				end
@@ -2662,7 +3374,18 @@ local function isSoftProtectedPassiveNode(b, node)
 			or lower:match("minimum .*charge")
 			or lower:find("gain onslaught", 1, true)
 			or lower:find("gain phasing", 1, true)
-			or lower:find("gain elusive", 1, true) then
+			or lower:find("gain elusive", 1, true)
+			or lower:find("maximum rage", 1, true)
+			or lower:match("gain %+?%d+ rage")
+			or lower:find("rage on hit", 1, true)
+			or lower:find("loss of rage", 1, true)
+			or lower:find("per %d+ rage", 1, false)
+			or lower:find("fortification", 1, true)
+			or lower:find("fortify on melee hit", 1, true)
+			or lower:find("leeched as energy shield", 1, true)
+			or lower:find("leeched as life", 1, true)
+			or lower:find("leeched as mana", 1, true)
+			or lower:match("strike skills target %d+ additional") then
 			return true
 		end
 	end
@@ -2755,9 +3478,9 @@ local function runAnalyzePassives(b, params)
 					local ok, out = pcall(calcFunc, { removeNodes = removeSet }, useFullDPS)
 					if ok and out then
 						local after = extractMetrics(out, b, buildPassiveCtx(removeSet, nil))
-						-- Check core operational breaks (allow res/attr deficit to be checked later on full swap;
+						-- Check core operational breaks (allow res/attr/sustain deficit to be checked later on full swap;
 						-- for standalone weakNodes disallow EB/mana/CI/BM/limits!)
-						local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true })
+						local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true, ignoreSustain = true })
 						if not coreBroken then
 							local delta = computeDelta(baseMetrics, after)
 							local lossScore = -scoreMetricsDelta(delta, objective)
@@ -2888,12 +3611,14 @@ local function runAnalyzePassives(b, params)
 				if linked and linked.id and not b.spec.allocNodes[linked.id]
 					and not linked.ascendancyName and not linked.isBlighted and not linked.isProxy
 					and linked.type ~= "ClassStart" then
-					if distMap[linked.id] == nil then
+					local isDisruptiveKeystone = (linked.type == "Keystone")
+						and (DISRUPTIVE_ADD_KEYSTONES[tostring(linked.dn or ""):lower()] == true)
+					if not isDisruptiveKeystone and distMap[linked.id] == nil then
 						local nextDist = curDist + 1
 						distMap[linked.id] = nextDist
 						parentMap[linked.id] = cur.id
 						anchorMap[linked.id] = anchorMap[cur.id]
-						if linked.type ~= "Mastery" and nextDist < MAX_BFS_DEPTH then
+						if linked.type ~= "Mastery" and linked.type ~= "Keystone" and nextDist < MAX_BFS_DEPTH then
 							queue[#queue + 1] = linked
 						end
 						local isTarget = (nextDist == 1)
@@ -3576,6 +4301,103 @@ local function buildCompensatedBaseRaw(baseName, slotGap)
 	return table.concat(lines, "\n") .. "\n"
 end
 
+local TWO_HANDED_NO_OFFHAND_TYPES = {
+	["Staff"] = true,
+	["Warstaff"] = true,
+	["Two Handed Sword"] = true,
+	["Two Handed Axe"] = true,
+	["Two Handed Mace"] = true,
+	["Fishing Rod"] = true,
+}
+
+local TWO_HANDED_TYPES = {
+	["Bow"] = true,
+	["Staff"] = true,
+	["Warstaff"] = true,
+	["Two Handed Sword"] = true,
+	["Two Handed Axe"] = true,
+	["Two Handed Mace"] = true,
+	["Fishing Rod"] = true,
+}
+
+local function getForbiddenEmptySlots(b)
+	local forbidden = {}
+	if not b then return forbidden end
+	local slots = b.itemsTab and b.itemsTab.slots or {}
+	local items = b.itemsTab and b.itemsTab.items or {}
+	local function getSlotItem(sName)
+		local s = slots[sName]
+		return s and s.selItemId and s.selItemId > 0 and items[s.selItemId] or nil
+	end
+
+	-- 1. Two-handed weapons (except Bow, which equips a Quiver in Weapon 2) cannot equip Weapon 2
+	local w1Item = getSlotItem("Weapon 1")
+	if w1Item and TWO_HANDED_NO_OFFHAND_TYPES[w1Item.type] then
+		forbidden["Weapon 2"] = true
+	end
+
+	-- 2. Main skill strictly requiring Unarmed (e.g. Poisonous Concoction / Explosive Concoction)
+	local player = b.calcsTab and b.calcsTab.mainEnv and b.calcsTab.mainEnv.player or nil
+	local mainSkill = player and player.mainSkill or nil
+	local mainGe = mainSkill and mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect or nil
+	local mainNameLower = tostring((mainGe and mainGe.name) or ""):lower()
+	if mainNameLower:find("concoction", 1, true) then
+		forbidden["Weapon 1"] = true
+	elseif mainGe and type(mainGe.weaponTypes) == "table" and mainGe.weaponTypes["None"] == true then
+		local onlyUnarmed = true
+		for wt, allowed in pairs(mainGe.weaponTypes) do
+			if wt ~= "None" and allowed then
+				onlyUnarmed = false
+				break
+			end
+		end
+		if onlyUnarmed then
+			forbidden["Weapon 1"] = true
+		end
+	end
+
+	-- 3. Unarmed unique gloves (Facebreaker / Doryani's Fist)
+	local glovesItem = getSlotItem("Gloves")
+	if glovesItem then
+		local gTitle = StripEscapes(glovesItem.title or glovesItem.name or ""):lower()
+		if gTitle:find("facebreaker", 1, true) or gTitle:find("doryani's fist", 1, true) then
+			forbidden["Weapon 1"] = true
+		end
+	end
+
+	-- 4. Hollow Palm Technique (One With Nothing) requires empty Weapon 1, Weapon 2, and Gloves
+	local hasHollowPalm = false
+	if player and player.modDB and player.modDB:Flag(nil, "HollowPalmTechnique") then
+		hasHollowPalm = true
+	end
+	if not hasHollowPalm and b.spec and b.spec.allocNodes then
+		for _, node in pairs(b.spec.allocNodes) do
+			if node and tostring(node.dn or ""):lower():find("hollow palm", 1, true) then
+				hasHollowPalm = true
+				break
+			end
+		end
+	end
+	if not hasHollowPalm and slots then
+		for sName, s in pairs(slots) do
+			if type(sName) == "string" and sName:find("Jewel", 1, true) then
+				local it = s.selItemId and s.selItemId > 0 and items[s.selItemId] or nil
+				if it and (itemTextMatchesPattern(it, "one with nothing") or itemTextMatchesPattern(it, "hollow palm")) then
+					hasHollowPalm = true
+					break
+				end
+			end
+		end
+	end
+	if hasHollowPalm then
+		forbidden["Weapon 1"] = true
+		forbidden["Weapon 2"] = true
+		forbidden["Gloves"] = true
+	end
+
+	return forbidden
+end
+
 local function runComputeSlotWeights(b, params)
 	local objective = params.objective or "balanced"
 	local slotsToScan = params.slots or {
@@ -3587,104 +4409,115 @@ local function runComputeSlotWeights(b, params)
 	local baseLightDM = baseMetrics.defenseMechanics
 	local hasBaseExempt = baseLightDM and type(baseLightDM.exemptResists) == "table" and #baseLightDM.exemptResists > 0
 	local useFullDPS = baseMetrics.activeDpsField == "FullDPS"
+	local forbiddenEmptySlots = getForbiddenEmptySlots(b)
+	local w1SlotObj = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots["Weapon 1"]
+	local w1Equipped = w1SlotObj and w1SlotObj.selItemId and w1SlotObj.selItemId > 0 and b.itemsTab.items[w1SlotObj.selItemId] or nil
 	local results = {}
 
 	for _, slotName in ipairs(slotsToScan) do
 		local slot = b.itemsTab and b.itemsTab.slots and b.itemsTab.slots[slotName]
 		local currentItem = slot and slot.selItemId and slot.selItemId > 0 and b.itemsTab.items[slot.selItemId] or nil
-		local isUnique = currentItem ~= nil and (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC")
-		local baseName = (currentItem and currentItem.baseName) or SLOT_BASE_TEMPLATE[slotName] or "Two-Stone Ring"
-		local itemType = (currentItem and currentItem.type) or ""
-		local eldritchImplicits = extractEldritchImplicits(currentItem, slotName)
+		local skipForbiddenSlot = (not currentItem and forbiddenEmptySlots[slotName] == true)
+			or (slotName == "Weapon 2" and w1Equipped ~= nil and TWO_HANDED_NO_OFFHAND_TYPES[w1Equipped.type] == true)
+		if not skipForbiddenSlot then
+			local isUnique = currentItem ~= nil and (currentItem.rarity == "UNIQUE" or currentItem.rarity == "RELIC")
+			local defaultBase = SLOT_BASE_TEMPLATE[slotName] or "Two-Stone Ring"
+			if slotName == "Weapon 2" and not currentItem and w1Equipped and w1Equipped.type == "Bow" then
+				defaultBase = "Broadhead Arrow Quiver"
+			end
+			local baseName = (currentItem and currentItem.baseName) or defaultBase
+			local itemType = (currentItem and currentItem.type) or ""
+			local eldritchImplicits = extractEldritchImplicits(currentItem, slotName)
 
-		-- Stage 1: Empty-slot deficit analysis (slotGap)
-		local emptyRaw = "Rarity: RARE\nAdvisor Probe\n" .. baseName .. "\nItem Level: 84\nImplicits: 0\n"
-		local emptyItem = new("Item"):Item(emptyRaw)
-		if itemType == "" and emptyItem and emptyItem.type then
-			itemType = emptyItem.type
-		end
-		local emptyCtx = { defenseMechanics = baseLightDM }
-		if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
-			emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
-		end
-		local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
-		local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b, emptyCtx) or baseMetrics
-		local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
-		local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
-		local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
-		local slotGap = computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
-		local hasUniqueMechanic, uniqueMechanicReason = classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
+			-- Stage 1: Empty-slot deficit analysis (slotGap)
+			local emptyRaw = "Rarity: RARE\nAdvisor Probe\n" .. baseName .. "\nItem Level: 84\nImplicits: 0\n"
+			local emptyItem = new("Item"):Item(emptyRaw)
+			if itemType == "" and emptyItem and emptyItem.type then
+				itemType = emptyItem.type
+			end
+			local emptyCtx = { defenseMechanics = baseLightDM }
+			if hasBaseExempt and itemMayAffectDefenseExemption(currentItem) then
+				emptyCtx = { overrideForDefense = { repSlotName = slotName, repItem = emptyItem } }
+			end
+			local okEmpty, emptyOut = pcall(calcFunc, { repSlotName = slotName, repItem = emptyItem }, useFullDPS)
+			local emptyMetrics = (okEmpty and emptyOut) and extractMetrics(emptyOut, b, emptyCtx) or baseMetrics
+			local emptyLightDM = emptyMetrics.defenseMechanics or baseLightDM
+			local emptyDelta = computeDelta(emptyMetrics, baseMetrics)
+			local currentContribScore = scoreMetricsDelta(emptyDelta, objective)
+			local slotGap = computeSlotGap(baseMetrics, emptyMetrics, eldritchImplicits)
+			local hasUniqueMechanic, uniqueMechanicReason = classifyUniqueSlot(currentItem, baseMetrics, emptyMetrics)
 
-		-- Stage 2: Compensated base item that restores hard deficits before marginal probing
-		local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
-		local compItem = new("Item"):Item(compRaw)
-		local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
-		local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
-		local compDelta = computeDelta(compMetrics, baseMetrics)
-		local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
+			-- Stage 2: Compensated base item that restores hard deficits before marginal probing
+			local compRaw = buildCompensatedBaseRaw(baseName, slotGap)
+			local compItem = new("Item"):Item(compRaw)
+			local okComp, compOut = pcall(calcFunc, { repSlotName = slotName, repItem = compItem }, useFullDPS)
+			local compMetrics = (okComp and compOut) and extractMetrics(compOut, b, { defenseMechanics = emptyLightDM }) or emptyMetrics
+			local compDelta = computeDelta(compMetrics, baseMetrics)
+			local marginalCurrentContrib = scoreMetricsDelta(compDelta, objective)
 
-		-- Stage 3: Expanded PROBE_MODS marginal evaluation filtered by slotName & itemType
-		local weights = {}
-		local bestById = {}
-		for _, probe in ipairs(PROBE_MODS) do
-			if isProbeAllowedForSlot(probe, slotName, itemType) then
-				local testRaw = compRaw .. probe.line .. "\n"
-				local testItem = new("Item"):Item(testRaw)
-				local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
-				if okTest and testOut then
-					local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
-					local gainOverComp = computeDelta(compMetrics, testMetrics)
-					local gainScore = scoreMetricsDelta(gainOverComp, objective)
-					if gainScore > 0.15 then
-						local entry = {
-							id = probe.id,
-							label = probe.label,
-							weight = tonumber(string.format("%.4f", gainScore / probe.value)),
-							gainScore = tonumber(string.format("%.2f", gainScore)),
-							dpsPct = tonumber(string.format("%.2f", gainOverComp.dpsPct)),
-							ehpPct = tonumber(string.format("%.2f", gainOverComp.ehpPct)),
-						}
-						local prev = bestById[probe.id]
-						if not prev or entry.gainScore > prev.gainScore then
-							bestById[probe.id] = entry
+			-- Stage 3: Expanded PROBE_MODS marginal evaluation filtered by slotName & itemType
+			local weights = {}
+			local bestById = {}
+			for _, probe in ipairs(PROBE_MODS) do
+				if isProbeAllowedForSlot(probe, slotName, itemType) then
+					local testRaw = compRaw .. probe.line .. "\n"
+					local testItem = new("Item"):Item(testRaw)
+					local okTest, testOut = pcall(calcFunc, { repSlotName = slotName, repItem = testItem }, useFullDPS)
+					if okTest and testOut then
+						local testMetrics = extractMetrics(testOut, b, { defenseMechanics = emptyLightDM })
+						local gainOverComp = computeDelta(compMetrics, testMetrics)
+						local gainScore = scoreMetricsDelta(gainOverComp, objective)
+						if gainScore > 0.15 then
+							local entry = {
+								id = probe.id,
+								label = probe.label,
+								weight = tonumber(string.format("%.4f", gainScore / probe.value)),
+								gainScore = tonumber(string.format("%.2f", gainScore)),
+								dpsPct = tonumber(string.format("%.2f", gainOverComp.dpsPct)),
+								ehpPct = tonumber(string.format("%.2f", gainOverComp.ehpPct)),
+							}
+							local prev = bestById[probe.id]
+							if not prev or entry.gainScore > prev.gainScore then
+								bestById[probe.id] = entry
+							end
 						end
 					end
 				end
 			end
-		end
 
-		for _, entry in pairs(bestById) do
-			weights[#weights + 1] = entry
-		end
-		table.sort(weights, function(a, b2) return a.gainScore > b2.gainScore end)
+			for _, entry in pairs(bestById) do
+				weights[#weights + 1] = entry
+			end
+			table.sort(weights, function(a, b2) return a.gainScore > b2.gainScore end)
 
-		local top4Potential = 0
-		for i = 1, math.min(#weights, 4) do
-			top4Potential = top4Potential + weights[i].gainScore
-		end
-		-- Compare achievable marginal mods against current item's marginal value above compensated baseline
-		local effectiveContrib = math.max(0, marginalCurrentContrib)
-		local potentialScore = math.max(0, top4Potential - effectiveContrib * 0.5)
-		if not currentItem then potentialScore = potentialScore + 50 end
+			local top4Potential = 0
+			for i = 1, math.min(#weights, 4) do
+				top4Potential = top4Potential + weights[i].gainScore
+			end
+			-- Compare achievable marginal mods against current item's marginal value above compensated baseline
+			local effectiveContrib = math.max(0, marginalCurrentContrib)
+			local potentialScore = math.max(0, top4Potential - effectiveContrib * 0.5)
+			if not currentItem then potentialScore = potentialScore + 50 end
 
-		results[#results + 1] = {
-			slotName = slotName,
-			equipped = currentItem ~= nil,
-			isUnique = isUnique,
-			hasUniqueMechanic = hasUniqueMechanic,
-			uniqueMechanicReason = uniqueMechanicReason,
-			itemName = currentItem and StripEscapes(currentItem.title or currentItem.name or "") or "",
-			baseName = baseName,
-			itemType = itemType,
-			searing = itemHasSearing(currentItem),
-			tangled = itemHasTangled(currentItem),
-			hasSpecialInfluence = itemHasSpecialInfluence(currentItem),
-			eldritchImplicits = eldritchImplicits,
-			slotGap = slotGap,
-			currentContribScore = tonumber(string.format("%.2f", currentContribScore)),
-			potentialScore = tonumber(string.format("%.2f", potentialScore)),
-			statWeights = weights,
-		}
+			results[#results + 1] = {
+				slotName = slotName,
+				equipped = currentItem ~= nil,
+				isUnique = isUnique,
+				hasUniqueMechanic = hasUniqueMechanic,
+				uniqueMechanicReason = uniqueMechanicReason,
+				itemName = currentItem and StripEscapes(currentItem.title or currentItem.name or "") or "",
+				baseName = baseName,
+				itemType = itemType,
+				searing = itemHasSearing(currentItem),
+				tangled = itemHasTangled(currentItem),
+				hasSpecialInfluence = itemHasSpecialInfluence(currentItem),
+				eldritchImplicits = eldritchImplicits,
+				slotGap = slotGap,
+				currentContribScore = tonumber(string.format("%.2f", currentContribScore)),
+				potentialScore = tonumber(string.format("%.2f", potentialScore)),
+				statWeights = weights,
+			}
+		end
 	end
 
 	-- Rank by real potentialScore (non-mechanic transitional uniques compete fairly; mechanic uniques get only a slight tie penalty)
@@ -3701,16 +4534,11 @@ end
 -- ---------------------------------------------------------------------------
 -- Local Unique Screening (b.data.uniques)
 -- ---------------------------------------------------------------------------
-local TWO_HANDED_TYPES = {
-	["Bow"] = true,
-	["Staff"] = true,
-	["Warstaff"] = true,
-	["Two Handed Sword"] = true,
-	["Two Handed Axe"] = true,
-	["Two Handed Mace"] = true,
-}
-
 local function resolveUniqueCategoriesForSlot(b, slotName, currentItem)
+	if not currentItem then
+		local forbidden = getForbiddenEmptySlots(b)
+		if forbidden[slotName] then return {}, nil end
+	end
 	if slotName == "Helmet" then return { "helmet" }, nil end
 	if slotName == "Body Armour" then return { "body" }, nil end
 	if slotName == "Gloves" then return { "gloves" }, nil end
@@ -3842,7 +4670,7 @@ local function runScreenSlotUniques(b, params)
 								local after = extractMetrics(out, b, candCtx)
 								-- Allow res/attr differences (player can adjust via craft/other gear),
 								-- but block CI/BM/EB-mana/limit breaks
-								local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true })
+								local coreBroken = isHardConstraintBroken(baseMetrics, after, configuredSpectres, { ignoreAttributes = true, ignoreResists = true, ignoreSustain = true })
 								if not coreBroken then
 									local delta = computeDelta(baseMetrics, after)
 									local sc = scoreMetricsDelta(delta, objective)
@@ -4225,10 +5053,17 @@ function handlers.loadBuildXml(params)
 	if not params or type(params.xml) ~= "string" or #params.xml < 20 then
 		error("Invalid XML payload")
 	end
-	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig)
+	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
 	if params.autoSelectMainSkill and not params.mainSocketGroup then
-		local bestIdx = findBestMainSocketGroup(b)
-		if bestIdx ~= b.mainSocketGroup then
+		local bestIdx, bestActiveIdx = findBestMainSocketGroup(b)
+		local targetGroup = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[bestIdx]
+		local changed = (bestIdx ~= b.mainSocketGroup)
+		if targetGroup and bestActiveIdx and bestActiveIdx ~= targetGroup.mainActiveSkill then
+			targetGroup.mainActiveSkill = bestActiveIdx
+			targetGroup.mainActiveSkillCalcs = bestActiveIdx
+			changed = true
+		end
+		if changed then
 			b.mainSocketGroup = bestIdx
 			flushBuild()
 		end
@@ -4243,7 +5078,7 @@ end
 function handlers.evaluatePatches(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig)
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
 	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 		flushBuild()
@@ -4270,7 +5105,7 @@ end
 function handlers.evaluateCandidateItems(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig)
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
 	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 		flushBuild()
@@ -4358,7 +5193,7 @@ function handlers.screenSlotUniques(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
 		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 			flushBuild()
@@ -4373,7 +5208,7 @@ function handlers.evaluateReferenceDiffBatch(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig)
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill)
 		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
 			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
 			flushBuild()

@@ -74,12 +74,57 @@ export const SOFT_SYNERGY_KEYSTONES = Object.freeze({
   }
 })
 
+export const DISRUPTIVE_ADD_KEYSTONES = Object.freeze({
+  'Crimson Dance': { nameZh: '玫红之舞', reason: '改变流血叠加与单次伤害机制，大幅削弱非堆层流血构筑' },
+  Acrobatics: { nameZh: '移形换影', reason: '将法术压制转为法术躲避，破坏稳定 100% 法压减伤' },
+  'Unwavering Stance': { nameZh: '烈士意志', reason: '完全移除闪避能力，破坏闪避/鬼舞防线' },
+  'Resolute Technique': { nameZh: '必中', reason: '完全禁止暴击，颠覆暴击与元素超载流派' },
+  'Avatar of Fire': { nameZh: '火之化身', reason: '禁止造成非火焰伤害，直接废掉冰/电/混沌/物理流派' },
+  'Chaos Inoculation': { nameZh: '混沌免疫', reason: '强制将最大生命降为 1，非纯盾构筑点亮即暴毙' },
+  'Blood Magic': { nameZh: '祭血术', reason: '移除全部魔力改为耗血施法，直接破坏魔力光环体系' },
+  'Eldritch Battery': { nameZh: '异能魔力', reason: '能量护盾不再保护生命，彻底改变生存与蓝耗模型' },
+  'Ancestral Bond': { nameZh: '先祖魂约', reason: '角色自身技能无法造成伤害，仅适用于纯图腾流派' },
+  'Supreme Ego': { nameZh: '至高自我', reason: '限制仅能开启一个永久光环，破坏多光环体系' },
+  'Point Blank': { nameZh: '零点射击', reason: '远距离投射物大幅降伤，显著改变输出距离手感' },
+  'Iron Reflexes': { nameZh: '霸体', reason: '将全部闪避转为护甲，彻底改变防御模型与鬼舞联动' },
+  'Ghost Reaver': { nameZh: '幽灵掠夺', reason: '将生命偷取转为护盾偷取并减半护盾充能率' },
+  'Vaal Pact': { nameZh: '瓦尔冥约', reason: '禁用生命秒回与药水回复，极大增加持续伤与空档风险' },
+  "Zealot's Oath": { nameZh: '狂热誓言', reason: '生命秒回改作用于护盾，导致生命失去秒回续航' },
+  Solipsism: { nameZh: '唯我论', reason: '显著降低智慧提供的能量护盾加成' },
+  Magebane: { nameZh: '法师克星', reason: '移除敏捷带来的闪避加成，改变属性收益模型' },
+  'Necromantic Aegis': { nameZh: '灵能神盾', reason: '自身失去全部盾牌防御属性，大幅降低角色坦度' },
+  'Minion Instability': { nameZh: '召唤物不稳定', reason: '召唤物低血自爆，改变常规召唤物存活机制' },
+  'Elemental Equilibrium': { nameZh: '元素之相', reason: '击中元素反而提高敌人同系抗性，易造成负收益' },
+  'Glancing Blows': { nameZh: '扫视一击', reason: '格挡时仍承受 65% 伤害，缺少格挡回复时极易猝死' },
+  'Precise Technique': { nameZh: '精确技艺', reason: '完全禁止暴击且依赖命中高于最大生命' },
+  'Arrow Dancing': { nameZh: '箭矢闪避', reason: '大幅降低近战攻击闪避率' },
+  'Mind Over Matter': { nameZh: '心灵升华', reason: '受击扣魔力，易导致卡蓝无法施放技能' },
+  'The Agnostic': { nameZh: '不可知论', reason: '强制将最大能量护盾归零并持续消耗魔力' },
+  'Wicked Ward': { nameZh: '邪恶结界', reason: '大幅降低生命与护盾的偷取/秒回回复速率' },
+  'Eternal Youth': { nameZh: '青春永驻', reason: '大幅降低生命秒回与偷取速率' },
+  'Divine Shield': { nameZh: '神威之盾', reason: '护盾上限受护甲限制，易破坏纯护盾构筑' },
+  'Ghost Dance': { nameZh: '鬼舞', reason: '护盾上限受闪避限制，易破坏低闪避高盾构筑' },
+  'Perfect Agony': { nameZh: '完美苦痛', reason: '非异常伤害归零，彻底改变输出模型' },
+  'Versatile Combatant': { nameZh: '全能斗士', reason: '降低最大攻击与法术格挡上限' },
+  'Wind Dancer': { nameZh: '风舞者', reason: '受击后承受更高攻击伤害' },
+  'Imbalanced Guard': { nameZh: '失衡护卫', reason: '降低物理伤害减免上限' },
+  'Lethe Shade': { nameZh: '遗忘之影', reason: '自身承受异常持续时间翻倍' },
+  'Hex Master': { nameZh: '魔蛊大师', reason: '显著降低诅咒效果' },
+  Runebinder: { nameZh: '符文绑定者', reason: '限制烙印与图腾协同机制' },
+  'Mortal Conviction': { nameZh: '必死信念', reason: '限制仅能开启一个非旗帜光环' },
+  Conduit: { nameZh: '导雷', reason: '组队充能球共享基石，单人无收益' }
+})
+
 const HARD_KEYSTONE_LOOKUP = new Map(
   Object.keys(HARD_MECHANIC_KEYSTONES).map(name => [name.toLowerCase(), name])
 )
 
 const SOFT_SYNERGY_LOOKUP = new Map(
   Object.keys(SOFT_SYNERGY_KEYSTONES).map(name => [name.toLowerCase(), name])
+)
+
+const DISRUPTIVE_ADD_LOOKUP = new Map(
+  Object.keys(DISRUPTIVE_ADD_KEYSTONES).map(name => [name.toLowerCase(), name])
 )
 
 function collectKeystoneSet(metrics) {
@@ -127,11 +172,30 @@ function computeEffectiveCastPool(metrics, hasEB) {
   return 0
 }
 
+export function computeEffectiveEhpPct(delta) {
+  const rawEhpPct = Number(delta?.ehpPct) || 0
+  if (rawEhpPct <= 30) return rawEhpPct
+  const hasMaxHit = delta?.physMaxHitPct != null || delta?.eleMaxHitPct != null
+  if (hasMaxHit) {
+    const maxHitGain = Math.max(
+      Number(delta?.physMaxHitPct) || 0,
+      Number(delta?.eleMaxHitPct) || 0,
+      0
+    )
+    // Cap asymptotic EHP spikes (e.g. Aegis Aurora / recovery-on-block near block cap)
+    // where TotalEHP jumps sharply while actual one-shot MaxHit barely changes.
+    if (rawEhpPct > 30 && maxHitGain < 8) {
+      return Math.min(rawEhpPct, 15 + maxHitGain * 1.5)
+    }
+  }
+  return Math.min(rawEhpPct, 80)
+}
+
 export function scoreDelta(delta, objective = 'balanced') {
   const pref = ADVISOR_OBJECTIVES[normalizeObjective(objective)]
   const dpsPct = Number(delta?.dpsPct) || 0
-  const ehpPct = Number(delta?.ehpPct) || 0
-  return Number((dpsPct * pref.dpsWeight + ehpPct * pref.ehpWeight).toFixed(2))
+  const effectiveEhpPct = computeEffectiveEhpPct(delta)
+  return Number((dpsPct * pref.dpsWeight + effectiveEhpPct * pref.ehpWeight).toFixed(2))
 }
 
 export function evaluateConstraints({
@@ -227,6 +291,7 @@ export function evaluateConstraints({
 
   // 4. Chaos resistance guard (skip only when post-change `after` remains exempted; intercept lost exemption)
   if (!resGuard.exemptChaos && !after.chaosInoculation) {
+    const beforeChaosMax = Number(before.chaosResMax) || 75
     const afterChaosMax = Number(after.chaosResMax) || 75
     if (resGuard.beforeExemptChaos && !before.chaosInoculation) {
       if (after.chaosRes < 0 || (resGuard.afterDivineFlesh && after.chaosRes < afterChaosMax - 0.5)) {
@@ -238,10 +303,10 @@ export function evaluateConstraints({
         warnings.push(`失去混沌抗性豁免机制后混沌抗性偏低（当前 ${Math.round(after.chaosRes)}%）`)
       }
     } else if (!before.chaosInoculation) {
-      if (before.chaosRes >= 74.5 && after.chaosRes < 74.5) {
+      if (before.chaosRes >= beforeChaosMax - 0.5 && after.chaosRes < afterChaosMax - 0.5) {
         violations.push({
           code: 'CHAOS_RES_UNCAP',
-          message: `混沌抗性跌破满抗（${Math.round(after.chaosRes)}%）`
+          message: `混沌抗性跌破上限（${Math.round(after.chaosRes)}% / ${Math.round(afterChaosMax)}%）`
         })
       } else if (after.chaosRes < before.chaosRes - 8) {
         warnings.push(`混沌抗性下降 ${Math.round(before.chaosRes - after.chaosRes)}%（当前 ${Math.round(after.chaosRes)}%）`)
@@ -295,6 +360,144 @@ export function evaluateConstraints({
         keystone: canonicalName,
         message: `禁止移除核心运转基石「${meta.nameZh}（${canonicalName}）」：${meta.reason}`
       })
+    }
+  }
+
+  // 6b. Forbid newly allocating disruptive build-altering keystones
+  if (!isReferenceReplacement && !options?.allowDisruptiveKeystoneAdd) {
+    for (const [lowerName, canonicalName] of DISRUPTIVE_ADD_LOOKUP.entries()) {
+      if (!beforeKeystones.has(lowerName) && afterKeystones.has(lowerName)) {
+        const meta = DISRUPTIVE_ADD_KEYSTONES[canonicalName]
+        violations.push({
+          code: 'DISRUPTIVE_KEYSTONE_ADDED',
+          keystone: canonicalName,
+          message: `禁止自动新增颠覆性基石「${meta.nameZh}（${canonicalName}）」：${meta.reason}`
+        })
+      }
+    }
+  }
+
+  // 6c. Sustain / Recovery Floor Guard (Net Life/ES/Mana Regen & Life/ES/Mana Leech)
+  if (!isReferenceReplacement && !options?.ignoreSustain) {
+    const hasNetLife = before.netLifeRegen != null && after.netLifeRegen != null
+    const hasLifeReg = before.lifeRegen != null && after.lifeRegen != null
+    if (!after.chaosInoculation && (hasNetLife || hasLifeReg)) {
+      const bNetLife = Number(hasNetLife ? before.netLifeRegen : before.lifeRegen)
+      const aNetLife = Number(hasNetLife ? after.netLifeRegen : after.lifeRegen)
+      const bLifeReg = Number(hasLifeReg ? before.lifeRegen : bNetLife)
+      const aLifeReg = Number(hasLifeReg ? after.lifeRegen : aNetLife)
+      if (Number.isFinite(bNetLife) && Number.isFinite(aNetLife)) {
+        const netDrop = bNetLife - aNetLife
+        const regDrop = bLifeReg - aLifeReg
+        if (bNetLife >= 5 && aNetLife < 0) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'netLifeRegen',
+            message: `净生命秒回由正转负（${Math.round(bNetLife)}/s → ${Math.round(aNetLife)}/s），会破坏生命续航`
+          })
+        } else if (bNetLife >= 80 && aNetLife < bNetLife * 0.70 && netDrop >= 80) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'netLifeRegen',
+            message: `净生命秒回断崖下跌（${Math.round(bNetLife)}/s → ${Math.round(aNetLife)}/s，损失 ${Math.round(netDrop)}/s）`
+          })
+        } else if (bLifeReg >= 200 && regDrop >= 300 && (regDrop >= bLifeReg * 0.07 || (bNetLife > 0 && netDrop >= bNetLife * 0.08))) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'lifeRegen',
+            message: `核心生命秒回大幅下降（${Math.round(bLifeReg)}/s → ${Math.round(aLifeReg)}/s，损失 ${Math.round(regDrop)}/s）`
+          })
+        } else if (before.bloodMagic && bLifeReg >= 100 && regDrop >= bLifeReg * 0.25 && regDrop >= 60) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'bloodMagicRegen',
+            message: `血魔法构筑生命秒回大幅下降（${Math.round(bLifeReg)}/s → ${Math.round(aLifeReg)}/s）`
+          })
+        }
+      }
+    }
+
+    if (!after.chaosInoculation && before.lifeLeechRate != null && after.lifeLeechRate != null) {
+      const bLL = Number(before.lifeLeechRate)
+      const aLL = Number(after.lifeLeechRate)
+      if (Number.isFinite(bLL) && Number.isFinite(aLL) && bLL >= 50 && (aLL <= 1 || (aLL < bLL * 0.50 && (bLL - aLL) >= 80))) {
+        violations.push({
+          code: 'SUSTAIN_REGRESSION',
+          sustainType: 'lifeLeech',
+          message: `生命偷取续航断崖下跌（${Math.round(bLL)}/s → ${Math.round(aLL)}/s）`
+        })
+      }
+    }
+
+    const hasNetEs = before.netEsRegen != null && after.netEsRegen != null
+    const hasEsReg = before.esRegen != null && after.esRegen != null
+    if (hasNetEs || hasEsReg) {
+      const bNetEs = Number(hasNetEs ? before.netEsRegen : before.esRegen)
+      const aNetEs = Number(hasNetEs ? after.netEsRegen : after.esRegen)
+      const bEsReg = Number(hasEsReg ? before.esRegen : bNetEs)
+      const aEsReg = Number(hasEsReg ? after.esRegen : aNetEs)
+      if (Number.isFinite(bNetEs) && Number.isFinite(aNetEs)) {
+        if (bNetEs >= 5 && aNetEs < 0) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'netEsRegen',
+            message: `净护盾秒回由正转负（${Math.round(bNetEs)}/s → ${Math.round(aNetEs)}/s）`
+          })
+        } else if ((Number(before.energyShield) || 0) >= 1000 && bEsReg >= 100 && (bEsReg - aEsReg) >= 80 && aEsReg < bEsReg * 0.65) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'esRegen',
+            message: `能量护盾秒回大幅下跌（${Math.round(bEsReg)}/s → ${Math.round(aEsReg)}/s）`
+          })
+        }
+      }
+    }
+
+    if (before.esLeechRate != null && after.esLeechRate != null) {
+      const bEsL = Number(before.esLeechRate)
+      const aEsL = Number(after.esLeechRate)
+      if (Number.isFinite(bEsL) && Number.isFinite(aEsL) && bEsL >= 50 && (aEsL <= 1 || (aEsL < bEsL * 0.50 && (bEsL - aEsL) >= 80))) {
+        violations.push({
+          code: 'SUSTAIN_REGRESSION',
+          sustainType: 'esLeech',
+          message: `能量护盾偷取续航断崖下跌（${Math.round(bEsL)}/s → ${Math.round(aEsL)}/s）`
+        })
+      }
+    }
+
+    if (!after.bloodMagic) {
+      const hasNetMana = before.netManaRegen != null && after.netManaRegen != null
+      const hasManaReg = before.manaRegen != null && after.manaRegen != null
+      if (hasNetMana || hasManaReg) {
+        const bNetM = Number(hasNetMana ? before.netManaRegen : before.manaRegen)
+        const aNetM = Number(hasNetMana ? after.netManaRegen : after.manaRegen)
+        if (Number.isFinite(bNetM) && Number.isFinite(aNetM)) {
+          if (bNetM >= 10 && aNetM < 0) {
+            violations.push({
+              code: 'SUSTAIN_REGRESSION',
+              sustainType: 'netManaRegen',
+              message: `净魔力回复由正转负（${Math.round(bNetM)}/s → ${Math.round(aNetM)}/s）`
+            })
+          } else if ((Number(before.mana) || 0) >= 1500 && bNetM >= 100 && (bNetM - aNetM) >= 80 && aNetM < bNetM * 0.65) {
+            violations.push({
+              code: 'SUSTAIN_REGRESSION',
+              sustainType: 'netManaRegen',
+              message: `高蓝构筑魔力回复大幅下跌（${Math.round(bNetM)}/s → ${Math.round(aNetM)}/s）`
+            })
+          }
+        }
+      }
+      if (before.manaLeechRate != null && after.manaLeechRate != null) {
+        const bML = Number(before.manaLeechRate)
+        const aML = Number(after.manaLeechRate)
+        if (Number.isFinite(bML) && Number.isFinite(aML) && bML >= 20 && (aML <= 1 || (aML < bML * 0.45 && (bML - aML) >= 30))) {
+          violations.push({
+            code: 'SUSTAIN_REGRESSION',
+            sustainType: 'manaLeech',
+            message: `魔力偷取续航断崖下跌（${Math.round(bML)}/s → ${Math.round(aML)}/s）`
+          })
+        }
+      }
     }
   }
 

@@ -614,9 +614,17 @@ export class PobAdvisorService extends EventEmitter {
 
     // Resolve mainSocketGroup by saved manualMainSkillName when refreshing the same character
     let resolvedMainGroup = mainSocketGroup || initialSnapshotRaw.summary.mainSocketGroup
+    let resolvedMainActiveSkill = (!mainSocketGroup && initialSnapshotRaw.summary?.mainActiveSkill)
+      ? initialSnapshotRaw.summary.mainActiveSkill
+      : null
     if (!mainSocketGroup && manualMainSkillName) {
       const matchedGroup = this.resolveMainSocketGroupByName(manualMainSkillName, initialSnapshotRaw)
-      if (matchedGroup) resolvedMainGroup = matchedGroup
+      if (matchedGroup) {
+        resolvedMainGroup = matchedGroup
+        if (matchedGroup !== initialSnapshotRaw.summary.mainSocketGroup) {
+          resolvedMainActiveSkill = null
+        }
+      }
     }
 
     // Resolve explicit user skillOverrides: explicit overrides > saved per-character gem rules
@@ -641,6 +649,7 @@ export class PobAdvisorService extends EventEmitter {
       configOverrides: smartConfig.configOverrides,
       activateUtilityFlasks: smartConfig.activateUtilityFlasks,
       mainSocketGroup: resolvedMainGroup,
+      mainActiveSkill: resolvedMainActiveSkill,
       skillOverrides: effectiveSkillOverrides,
       minionConfig: luaMinionConfig
     }, { signal })
@@ -676,6 +685,7 @@ export class PobAdvisorService extends EventEmitter {
           configOverrides: smartConfig.configOverrides,
           activateUtilityFlasks: smartConfig.activateUtilityFlasks,
           mainSocketGroup: resolvedMainGroup,
+          mainActiveSkill: resolvedMainActiveSkill,
           skillOverrides: effectiveSkillOverrides,
           minionConfig: luaMinionConfig
         }, { signal })
@@ -700,6 +710,7 @@ export class PobAdvisorService extends EventEmitter {
           configOverrides: smartConfig.configOverrides,
           activateUtilityFlasks: smartConfig.activateUtilityFlasks,
           mainSocketGroup: snapshot.summary.mainSocketGroup,
+          mainActiveSkill: snapshot.summary.mainActiveSkill,
           skillOverrides: effectiveSkillOverrides,
           minionConfig: luaMinionConfig,
           preferences,
@@ -1155,6 +1166,7 @@ export class PobAdvisorService extends EventEmitter {
       configOverrides: this.session.smartConfig.configOverrides,
       activateUtilityFlasks: this.session.smartConfig.activateUtilityFlasks,
       mainSocketGroup: this.session.snapshot.summary.mainSocketGroup,
+      mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
       skillOverrides: this.session.skillOverrides || [],
       minionConfig: this.toLuaMinionConfig(this.session.minionConfig),
       patches,

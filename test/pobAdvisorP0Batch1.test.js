@@ -1,0 +1,791 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import {
+  computeEffectiveEhpPct,
+  evaluateConstraints,
+  scoreDelta
+} from '../electron/modules/pobAdvisor/constraintGuard.js'
+import { runDiagnostics } from '../electron/modules/pobAdvisor/diagnostics.js'
+import { HeadlessPobRuntime, resolvePobPortableDir } from '../electron/modules/pobAdvisor/runtime.js'
+import { inferSmartConfig } from '../electron/modules/pobAdvisor/smartConfig.js'
+
+function findInstalledPobDir() {
+  try {
+    const cfgPath = path.join(process.env.APPDATA || '', '流放助手', 'pob-launcher.json')
+    if (!fs.existsSync(cfgPath)) return ''
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+    return resolvePobPortableDir(cfg)
+  } catch {
+    return ''
+  }
+}
+
+const CONNECTED_WITCH_NODES = '3452,4036,4367,5296,5935,5972,6230,6770,7444,7960,8833,8948,9408,9567,10490,11688,11689,11730,12128,12143,12246,13170,13232,15117,15167,15228,16023,16123,18033,19008,19501,19595,19732,20987,21033,21678,21974,21984,22090,22473,22618,23659,24872,25757,25831,26196,26270,26393,26740,27038,27307,27323,27415,27659,28449,28574,28859,29712,30393,30471,32210,32710,32932,33310,33479,33545,33864,33943,34171,34506,34579,35958,36412,36452,36678,36858,37114,37671,39841,40100,40609,41263,41635,43061,44184,45456,45558,46092,46842,46897,46904,47197,47306,48768,48778,49605,50029,51219,51923,52502,54279,54447,55230,55571,55906,56461,57197,57226,57283,58210,58998,60090,60170,60405,60440,60472,61259,61419,61981,63398,63425,63447,63976,64210,64583,65568,65570,65578,65888,65890,65898'
+
+function buildTestXml({
+  className = 'Witch',
+  ascendClassName = 'Elementalist',
+  classId = 3,
+  ascendClassId = 2,
+  level = 95,
+  nodes = CONNECTED_WITCH_NODES,
+  itemsXml = '',
+  slotsXml = '',
+  socketsXml = '',
+  skillsXml = '',
+  configXml = '',
+  mainSocketGroup = 1
+} = {}) {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<PathOfBuilding>',
+    `\t<Build level="${level}" targetVersion="3_0" className="${className}" ascendClassName="${ascendClassName}" mainSocketGroup="${mainSocketGroup}"/>`,
+    `\t<Tree activeSpec="1"><Spec classId="${classId}" ascendClassId="${ascendClassId}" nodes="${nodes}" treeVersion="3_30"><Sockets>${socketsXml}</Sockets></Spec></Tree>`,
+    `\t<Items activeItemSet="1">${itemsXml}<ItemSet id="1">${slotsXml}</ItemSet></Items>`,
+    `\t<Skills activeSkillSet="1"><SkillSet id="1">${skillsXml}</SkillSet></Skills>`,
+    `\t<Config>${configXml}</Config>`,
+    '</PathOfBuilding>'
+  ].join('\n')
+}
+
+// ===========================================================================
+// P0-1: Four-resistance max caps in diagnostics & constraintGuard
+// ===========================================================================
+test('P0-1: diagnostics & constraintGuard enforce true max resist caps (90% Melding, 78/90 deficit, Loreweave, Transcendence, high Chaos cap)', () => {
+  // 1. 90% capped Melding of the Flesh: zero false "共享最大抗性偏低（75%）" warning
+  const melding90 = runDiagnostics({
+    metrics: {
+      fireRes: 90, fireResMax: 90, fireResOverCap: 35,
+      coldRes: 90, coldResMax: 90, coldResOverCap: 40,
+      lightningRes: 90, lightningResMax: 90, lightningResOverCap: 30,
+      chaosRes: 100, chaosResMax: 100, chaosInoculation: true, life: 1, energyShield: 8500
+    },
+    jewels: [{ name: 'Melding of the Flesh', mods: ['Elemental Resistances are capped by your highest Maximum Elemental Resistance instead'] }],
+    slots: [], flasks: [], skills: []
+  })
+  assert.equal(melding90.findings.some(f => f.title.includes('共享最大抗性偏低')), false)
+  assert.equal(melding90.findings.some(f => f.title.includes('元素抗性未达上限')), false)
+
+  // 2. 78/90 uncapped high max-res: MUST flag critical uncapped deficit (12%)
+  const uncapped90 = runDiagnostics({
+    metrics: {
+      fireRes: 78, fireResMax: 90, fireResOverCap: 0,
+      coldRes: 90, coldResMax: 90, coldResOverCap: 25,
+      lightningRes: 90, lightningResMax: 90, lightningResOverCap: 25,
+      chaosRes: 75, chaosResMax: 75
+    },
+    slots: [], flasks: [], skills: []
+  })
+  const eleCrit = uncapped90.findings.find(f => f.severity === 'critical' && f.title.includes('元素抗性未达上限'))
+  assert.ok(eleCrit, '78/90 必须报元素抗性未达上限红线')
+  assert.match(eleCrit.detail, /78%\s*\/\s*90%/)
+
+  // 3. Transcendence 60/60 capped: MUST NOT falsely flag below 75%
+  const trans60 = runDiagnostics({
+    metrics: {
+      fireRes: 60, fireResMax: 60, fireResOverCap: 25,
+      coldRes: 60, coldResMax: 60, coldResOverCap: 25,
+      lightningRes: 60, lightningResMax: 60, lightningResOverCap: 25,
+      chaosRes: 75, chaosResMax: 75,
+      allocatedKeystones: ['Transcendence']
+    },
+    slots: [], flasks: [], skills: []
+  })
+  assert.equal(trans60.findings.some(f => f.title.includes('元素抗性未达上限')), false)
+
+  // 4. constraintGuard blocks dropping 90/90 -> 78/90 and 85/85 chaos -> 78/85 chaos
+  const guardEle = evaluateConstraints({
+    before: { fireRes: 90, fireResMax: 90, coldRes: 90, coldResMax: 90, lightningRes: 90, lightningResMax: 90, chaosRes: 85, chaosResMax: 85 },
+    after: { fireRes: 78, fireResMax: 90, coldRes: 90, coldResMax: 90, lightningRes: 90, lightningResMax: 90, chaosRes: 78, chaosResMax: 85 },
+    delta: { dpsPct: 12, ehpPct: 0 }
+  })
+  assert.equal(guardEle.passed, false)
+  assert.ok(guardEle.violations.some(v => v.code === 'RES_UNCAP' && v.message.includes('火抗')))
+  assert.ok(guardEle.violations.some(v => v.code === 'CHAOS_RES_UNCAP' && v.message.includes('85%')))
+})
+
+// ===========================================================================
+// P0-4: smartConfig does NOT mistake gear resistances for Chill/Shock/Wither
+// ===========================================================================
+test('P0-4: smartConfig strips defensive/resistance mods and only enables Chill/Shock/Wither from genuine sources', () => {
+  // Pure Fire RF / Physical CF build with Cold/Lightning/Chaos resistance & taken-as mods on gear
+  const fireBuildSnap = {
+    summary: { mainSkillName: 'Righteous Fire', ascendClassName: 'Chieftain' },
+    metrics: { primaryDps: 1_800_000, mainCanChill: false, mainCanShock: false, coldHitAverage: 0, lightningHitAverage: 0 },
+    slots: [
+      {
+        slotName: 'Ring 1',
+        name: 'Ruby Ring',
+        mods: [
+          '+42% to Cold Resistance',
+          '+38% to Lightning Resistance',
+          '+31% to Chaos Resistance',
+          '15% of Physical Damage from Hits taken as Cold Damage',
+          '10% of Physical Damage taken as Chaos Damage',
+          'Chance to Avoid being Chilled',
+          'Cannot be Shocked'
+        ]
+      }
+    ],
+    flasks: [
+      { baseName: 'Ruby Flask', active: false, mods: ['50% reduced Effect of Chill on you during Effect'] },
+      { baseName: 'The Writhing Jar', name: 'Withering Jar', active: false, mods: [] }
+    ],
+    skills: [
+      {
+        index: 1, enabled: true, isMain: true,
+        gems: [
+          { name: 'Vaal Righteous Fire', enabled: true, isSupport: false },
+          { name: 'Elemental Focus Support', enabled: true, isSupport: true },
+          { name: 'Burning Damage Support', enabled: true, isSupport: true }
+        ]
+      }
+    ],
+    config: {}
+  }
+
+  const resFire = inferSmartConfig(fireBuildSnap, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resFire.configOverrides.conditionEnemyChilled, undefined, '冰抗/承伤转冰绝不能误开敌人冰缓')
+  assert.equal(resFire.configOverrides.conditionEnemyShocked, undefined, '电抗/免感电绝不能误开敌人感电')
+  assert.equal(resFire.configOverrides.multiplierWitheredStackCount, undefined, '混抗绝不能误开 10 层枯萎')
+
+  // Genuine Cold/Lightning/Wither build (e.g. Poisonous Concoction with Withering Step + Skitterbots)
+  const witherSkitterSnap = {
+    summary: { mainSkillName: 'Poisonous Concoction of Bouncing', ascendClassName: 'Pathfinder' },
+    metrics: { primaryDps: 1_300_000, mainCanChill: false, mainCanShock: false },
+    slots: [],
+    flasks: [],
+    skills: [
+      {
+        index: 1, enabled: true, isMain: true,
+        gems: [{ name: 'Poisonous Concoction of Bouncing', enabled: true, isSupport: false }]
+      },
+      {
+        index: 2, enabled: true, isMain: false,
+        gems: [
+          { name: 'Withering Step', enabled: true, isSupport: false },
+          { name: 'Summon Skitterbots', enabled: true, isSupport: false }
+        ]
+      }
+    ],
+    config: {}
+  }
+
+  const resWither = inferSmartConfig(witherSkitterSnap, { scenario: 'pinnacle', hasSavedConfig: false })
+  assert.equal(resWither.configOverrides.conditionEnemyChilled, true, '飞掠者应开启敌人冰缓')
+  assert.equal(resWither.configOverrides.conditionEnemyShocked, true, '飞掠者应开启敌人感电')
+  assert.equal(resWither.configOverrides.multiplierWitheredStackCount, 10, '凋零步应开启 10 层枯萎')
+
+  // Pure JS snapshot (no mainCanChill) with Cold main skill vs Elemental Focus
+  const coldNoEf = inferSmartConfig({
+    summary: { mainSkillName: 'Ice Spear' },
+    slots: [], flasks: [],
+    skills: [{ index: 1, enabled: true, isMain: true, gems: [{ name: 'Ice Spear', enabled: true }] }],
+    config: {}
+  })
+  assert.equal(coldNoEf.configOverrides.conditionEnemyChilled, true)
+  assert.equal(coldNoEf.configOverrides.conditionEnemyShocked, undefined)
+
+  const coldWithEf = inferSmartConfig({
+    summary: { mainSkillName: 'Ice Spear' },
+    slots: [], flasks: [],
+    skills: [{
+      index: 1, enabled: true, isMain: true,
+      gems: [
+        { name: 'Ice Spear', enabled: true },
+        { name: 'Elemental Focus Support', enabled: true }
+      ]
+    }],
+    config: {}
+  })
+  assert.equal(coldWithEf.configOverrides.conditionEnemyChilled, undefined, '连元素集中时纯冰主技能不能自动推冰缓')
+})
+
+// ===========================================================================
+// P0-6 & P0-9: Gem naturalMaxLevel / Empower 0% quality / CWDT / Mageblood / Tincture
+// ===========================================================================
+test('P0-6 & P0-9: diagnostics respects gem maxLevel, Empower 0% qual at max, CWDT, item-granted skills, Tinctures, and Mageblood flasks', () => {
+  const diag = runDiagnostics({
+    metrics: {
+      fireRes: 75, fireResMax: 75, fireResOverCap: 30,
+      coldRes: 75, coldResMax: 75, coldResOverCap: 30,
+      lightningRes: 75, lightningResMax: 75, lightningResOverCap: 30,
+      chaosRes: 50, chaosResMax: 75
+    },
+    slots: [
+      {
+        slotName: 'Belt',
+        equipped: true,
+        name: 'Mageblood',
+        isUnique: true,
+        mods: [
+          'Magic Utility Flasks cannot be Used',
+          'Leftmost 4 Magic Utility Flasks constantly apply their Flask Effects to you'
+        ]
+      }
+    ],
+    flasks: [
+      { slotName: 'Flask 1', baseName: 'Quicksilver Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 2', baseName: 'Granite Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 3', baseName: 'Jade Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 4', baseName: 'Diamond Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 5', baseName: 'Bloodsap Tincture', itemType: 'Tincture', isTincture: true, rarity: 'MAGIC', quality: 0, mods: [] }
+    ],
+    skills: [
+      {
+        index: 1, enabled: true, isMain: true,
+        gems: [
+          { name: 'Static Strike', enabled: true, level: 20, maxLevel: 20, quality: 20 },
+          { name: 'Greater Chain Support', enabled: true, level: 3, maxLevel: 3, quality: 20, isSupport: true, isExceptional: true },
+          { name: 'Unholy Trinity Support', enabled: true, level: 3, maxLevel: 3, quality: 20, isSupport: true, isExceptional: true },
+          { name: 'Empower Support', enabled: true, level: 4, maxLevel: 3, quality: 0, isSupport: true, isExceptional: true },
+          { name: 'Animate Guardian\'s Weapon', enabled: true, level: 18, maxLevel: 20, quality: 0, isItemGranted: true }
+        ]
+      }
+    ]
+  })
+  assert.equal(diag.findings.some(f => f.category === 'flask'), false, '法血 4 瓶常驻魔法功能药 + 酊剂应 0 条药水品质误报')
+  assert.equal(diag.findings.some(f => f.category === 'gems'), false, '3/20 高阶辅助 + 4/0 赋予 + 装备自带技能应 0 条未满级误报')
+
+  // Partial Mageblood (2-flask roll) + 0% quality Unique Flask MUST still flag unexempted flasks!
+  const diag2FlaskMb = runDiagnostics({
+    metrics: {
+      fireRes: 75, fireResMax: 75, fireResOverCap: 30,
+      coldRes: 75, coldResMax: 75, coldResOverCap: 30,
+      lightningRes: 75, lightningResMax: 75, lightningResOverCap: 30,
+      chaosRes: 50, chaosResMax: 75
+    },
+    slots: [
+      {
+        slotName: 'Belt',
+        equipped: true,
+        name: 'Mageblood',
+        mods: ['Leftmost 2 Magic Utility Flasks constantly apply their Flask Effects to you']
+      }
+    ],
+    flasks: [
+      { slotName: 'Flask 1', baseName: 'Quicksilver Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 2', baseName: 'Granite Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 3', baseName: 'Jade Flask', rarity: 'MAGIC', isUnique: false, quality: 0, mods: [] },
+      { slotName: 'Flask 4', name: 'Bottled Faith', baseName: 'Sulphur Flask', rarity: 'UNIQUE', isUnique: true, quality: 0, mods: [] }
+    ],
+    skills: [
+      {
+        index: 1, enabled: true, isMain: true,
+        gems: [
+          { name: 'Empower Support', enabled: true, level: 2, maxLevel: 3, quality: 0, isSupport: true },
+          { name: 'Greater Chain Support', enabled: true, level: 3, maxLevel: 3, quality: 10, isSupport: true }
+        ]
+      }
+    ]
+  })
+  const flaskWarn = diag2FlaskMb.findings.find(f => f.category === 'flask')
+  assert.ok(flaskWarn, '2 瓶法血的第 3 瓶魔法药与暗金药 0 品质仍应正常预警')
+  assert.match(flaskWarn.title, /2 瓶药剂未打满 20% 品质/)
+  const gemWarn = diag2FlaskMb.findings.find(f => f.category === 'gems')
+  assert.ok(gemWarn, '2/3 级赋予与 3/10% 高阶连锁仍应正常预警')
+  assert.match(gemWarn.title, /2 颗宝石/)
+
+  // CWDT main group exempts low-level gems
+  const diagCwdt = runDiagnostics({
+    metrics: {
+      fireRes: 75, fireResMax: 75, fireResOverCap: 30,
+      coldRes: 75, coldResMax: 75, coldResOverCap: 30,
+      lightningRes: 75, lightningResMax: 75, lightningResOverCap: 30,
+      chaosRes: 50, chaosResMax: 75
+    },
+    slots: [], flasks: [],
+    skills: [
+      {
+        index: 1, enabled: true, isMain: true, hasCwdt: true,
+        gems: [
+          { name: 'Cast when Damage Taken Support', enabled: true, level: 1, maxLevel: 20, quality: 20, isSupport: true },
+          { name: 'Steelskin', enabled: true, level: 6, maxLevel: 20, quality: 20 }
+        ]
+      }
+    ]
+  })
+  assert.equal(diagCwdt.findings.some(f => f.category === 'gems'), false, 'CWDT 组刻意压级技能应豁免未满级警告')
+})
+
+// ===========================================================================
+// P0-8: Disruptive Keystone Add Guard + Sustain Floor Guard + TotalEHP Cap
+// ===========================================================================
+test('P0-8: constraintGuard intercepts newly added disruptive keystones, sustain/leech cliffs, and caps asymptotic TotalEHP spikes', () => {
+  const base = {
+    fireRes: 75, fireResMax: 75, coldRes: 75, coldResMax: 75, lightningRes: 75, lightningResMax: 75,
+    chaosRes: 75, chaosResMax: 75,
+    life: 6000, energyShield: 2000, mana: 1200,
+    allocatedKeystones: ['Iron Reflexes']
+  }
+
+  // 1. Newly adding Crimson Dance / Acrobatics / Blood Magic -> BLOCKED
+  for (const ks of ['Crimson Dance', 'Acrobatics', 'Unwavering Stance', 'Resolute Technique', 'Avatar of Fire', 'Magebane']) {
+    const res = evaluateConstraints({
+      before: base,
+      after: { ...base, allocatedKeystones: ['Iron Reflexes', ks] },
+      delta: { dpsPct: 12, ehpPct: 5 }
+    })
+    assert.equal(res.passed, false, `新增颠覆性基石 ${ks} 必须被拦截`)
+    assert.ok(res.violations.some(v => v.code === 'DISRUPTIVE_KEYSTONE_ADDED' && v.keystone === ks))
+  }
+
+  // Keeping an already-allocated keystone (Iron Reflexes) -> ALLOWED
+  const keepRes = evaluateConstraints({
+    before: base,
+    after: { ...base, allocatedKeystones: ['Iron Reflexes'] },
+    delta: { dpsPct: 5, ehpPct: 3 }
+  })
+  assert.equal(keepRes.passed, true)
+
+  // 2. Sustain floor guard: RF losing -512/s life regen (fire mastery swap, even on 6253/s high-regen RF) -> BLOCKED
+  const rfRes = evaluateConstraints({
+    before: { ...base, life: 16900, lifeRegen: 6253, netLifeRegen: 4860 },
+    after: { ...base, life: 16900, lifeRegen: 5741, netLifeRegen: 4348 },
+    delta: { dpsPct: 3, ehpPct: 0 }
+  })
+  assert.equal(rfRes.passed, false, '正火洗掉火抗转秒回导致 -512/s 生命秒回流失必须被拦截')
+  assert.ok(rfRes.violations.some(v => v.code === 'SUSTAIN_REGRESSION'))
+
+  // Net life regen turning negative -> BLOCKED
+  const negRegenRes = evaluateConstraints({
+    before: { ...base, lifeRegen: 450, netLifeRegen: 80 },
+    after: { ...base, lifeRegen: 300, netLifeRegen: -70 },
+    delta: { dpsPct: 8, ehpPct: 0 }
+  })
+  assert.equal(negRegenRes.passed, false)
+  assert.ok(negRegenRes.violations.some(v => v.code === 'SUSTAIN_REGRESSION'))
+
+  // Archmage losing all ES leech -> BLOCKED
+  const esLeechRes = evaluateConstraints({
+    before: { ...base, energyShield: 5000, esLeechRate: 620 },
+    after: { ...base, energyShield: 5000, esLeechRate: 0 },
+    delta: { dpsPct: 6, ehpPct: 2 }
+  })
+  assert.equal(esLeechRes.passed, false, '洗掉全部 ES 偷取必须被拦截')
+  assert.ok(esLeechRes.violations.some(v => v.code === 'SUSTAIN_REGRESSION' && v.sustainType === 'esLeech'))
+
+  // 3. TotalEHP asymptotic spike cap (Aegis Aurora +538% EHP with 0% MaxHit gain)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 18 }), 18)
+  const aegisEff = computeEffectiveEhpPct({ ehpPct: 538.16, physMaxHitPct: 0, eleMaxHitPct: 0 })
+  assert.ok(aegisEff <= 20, `Aegis 虚爆 EHP 必须被压低至 <=20%，实际 ${aegisEff}`)
+  const aegisScore = scoreDelta({ dpsPct: -8, ehpPct: 538.16, physMaxHitPct: 0, eleMaxHitPct: 0 }, 'balanced')
+  assert.ok(aegisScore < 10, `Aegis 虚爆 EHP 不得得出离谱高分，实际 ${aegisScore}`)
+  // Genuine huge EHP upgrade with MaxHit gain still gets fair credit up to 80%
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 65, physMaxHitPct: 35, eleMaxHitPct: 30 }), 65)
+  assert.equal(computeEffectiveEhpPct({ ehpPct: 140, physMaxHitPct: 50, eleMaxHitPct: 45 }), 80)
+})
+
+// ===========================================================================
+// Live Headless PoB 3.30 Integration Tests covering P0-1, P0-2, P0-3, P0-5, P0-6, P0-7
+// ===========================================================================
+test('live Headless PoB 3.30 integration: P0-1 maxRes, P0-2 support blacklist & Greater protection, P0-3 multi-active & item-granted & movement, P0-5 CWDT/Precision, P0-7 2H/Bow/Unarmed slots', { timeout: 180_000 }, async t => {
+  const pobDir = findInstalledPobDir()
+  if (!pobDir) {
+    t.skip('本地未安装 PathOfBuildingCommunity-Portable，跳过真实 Headless PoB P0 集成测试')
+    return
+  }
+
+  const runtime = new HeadlessPobRuntime({
+    getPobLauncherState: async () => ({ state: { directory: path.dirname(pobDir) } })
+  })
+
+  try {
+    // -----------------------------------------------------------------------
+    // Case A (P0-1): Melding 90% capped, 78/85 uncapped, Loreweave 78%, Transcendence 60%, CI 100%
+    // -----------------------------------------------------------------------
+    const meldingCapXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'Melding of the Flesh',
+        'Cobalt Jewel',
+        'Radius: Small',
+        '-70% to all Elemental Resistances',
+        '-4% to all maximum Elemental Resistances',
+        'Elemental Resistances are capped by your highest Maximum Elemental Resistance instead',
+        '</Item>',
+        '<Item id="2">',
+        'Rarity: RARE',
+        'Max Res Ring',
+        'Two-Stone Ring',
+        'Implicits: 0',
+        '+260% to Fire Resistance',
+        '+160% to Cold Resistance',
+        '+260% to Lightning Resistance',
+        '+19% to maximum Fire Resistance',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Ring 1" itemId="2"/><Slot name="Jewel 6230" itemId="1"/>',
+      socketsXml: '<Socket nodeId="6230" itemId="1"/>',
+      skillsXml: '<Skill enabled="true" slot="Weapon 1"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball" skillId="Fireball"/></Skill>'
+    })
+    const mSnap = await runtime.call('loadBuildXml', { xml: meldingCapXml })
+    // 75 - 4 + 19 = 90 shared max cap; Fire/Lightning capped at 90 with OverCap > 0, Cold is 160-60-70 = 30 < 90!
+    assert.equal(mSnap.metrics.fireResMax, 90, '梅尔丁 90% 火抗上限应为 90 而非 75')
+    assert.equal(mSnap.metrics.coldResMax, 90, '梅尔丁 90% 冰抗上限应为 90（即使当前冰抗未满）')
+    assert.equal(mSnap.metrics.lightningResMax, 90, '梅尔丁 90% 闪抗上限应为 90')
+    assert.ok(mSnap.metrics.fireResOverCap > 0, '溢出抗性时 fireResMax 仍应为真实上限 90')
+    assert.equal(mSnap.metrics.fireRes, 90)
+    const mDiag = runDiagnostics(mSnap)
+    assert.equal(mDiag.findings.some(f => f.title.includes('共享最大抗性偏低')), false, '90% 梅尔丁绝不可误报 75% 偏低')
+    assert.ok(mDiag.findings.some(f => f.severity === 'critical' && f.title.includes('元素抗性未达上限') && f.detail.includes('冰霜抗性')), '冰抗未满 90% 必须被识别为缺抗')
+
+    // Loreweave 78% fixed override
+    const loreweaveXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'Loreweave',
+        'Elegant Ringmail',
+        'Implicits: 0',
+        'Your Maximum Resistances are 78%',
+        '+40% to all Elemental Resistances',
+        '</Item>',
+        '<Item id="2">',
+        'Rarity: RARE',
+        'Res Ring',
+        'Two-Stone Ring',
+        'Implicits: 0',
+        '+140% to Fire Resistance',
+        '+140% to Cold Resistance',
+        '+140% to Lightning Resistance',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Body Armour" itemId="1"/><Slot name="Ring 1" itemId="2"/>',
+      skillsXml: '<Skill enabled="true" slot="Weapon 1"><Gem enabled="true" level="20" quality="20" nameSpec="Fireball" skillId="Fireball"/></Skill>'
+    })
+    const lwSnap = await runtime.call('loadBuildXml', { xml: loreweaveXml })
+    assert.equal(lwSnap.metrics.fireResMax, 78, '传道袍固定上限应读取为 78')
+    assert.equal(lwSnap.metrics.chaosResMax, 78, '传道袍混沌抗性上限也应为 78')
+
+    // -----------------------------------------------------------------------
+    // Case B (P0-2 + P0-5 + P0-6): RF DoT + Empower 3/0 + Greater Chain 3/20 + CWDT Lv.1 + Steelskin Lv.6 + Precision Lv.1
+    // -----------------------------------------------------------------------
+    const rfCwdtXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'Life Chest',
+        'Astral Plate',
+        'Implicits: 0',
+        '+120 to maximum Life',
+        '+45% to Fire Resistance',
+        '+45% to Cold Resistance',
+        '+45% to Lightning Resistance',
+        'Regenerate 200 Life per second',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Body Armour" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Righteous Fire"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Burning Damage"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Efficacy"/>',
+        '<Gem enabled="true" level="3" quality="0" nameSpec="Empower"/>',
+        '</Skill>',
+        '<Skill enabled="true" slot="Gloves">',
+        '<Gem enabled="true" level="1" quality="0" nameSpec="Cast when Damage Taken"/>',
+        '<Gem enabled="true" level="6" quality="0" nameSpec="Steelskin"/>',
+        '</Skill>',
+        '<Skill enabled="true" slot="Boots">',
+        '<Gem enabled="true" level="1" quality="0" nameSpec="Precision"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const rfSnap = await runtime.call('loadBuildXml', { xml: rfCwdtXml, autoSelectMainSkill: true })
+    assert.equal(rfSnap.summary.mainSkillName, 'Righteous Fire')
+    const empowerGem = rfSnap.skills[0].gems.find(g => g.name.includes('Empower'))
+    assert.equal(empowerGem.maxLevel, 3, 'Empower 应传出真实自然满级 maxLevel=3')
+    assert.equal(rfSnap.skills[1].hasCwdt, true, 'CWDT 技能组应标记 hasCwdt=true')
+    const rfDiag = runDiagnostics(rfSnap)
+    assert.equal(rfDiag.findings.some(f => f.category === 'gems'), false, 'RF 满级 3/0 赋予不应报未达 20/20')
+
+    const rfGems = await runtime.call('optimizeGems', { groupIndex: rfSnap.summary.mainSocketGroup, objective: 'balanced' })
+    const allRfRecs = [...(rfGems.upgrades || []), ...(rfGems.replacements || [])]
+    assert.equal(allRfRecs.some(r => /cast on death|sacrifice/i.test(r.toGem || '')), false, 'RF 严禁推荐 Cast on Death 或 Sacrifice')
+    assert.equal(allRfRecs.some(r => r.fromGem === 'Steelskin' && r.toLevel > 6), false, 'CWDT 联动 Lv.6 钢铁之肤严禁推荐升级')
+    assert.equal(allRfRecs.some(r => r.fromGem === 'Cast when Damage Taken' && r.toLevel > 1), false, 'Lv.1 CWDT 严禁推荐升级')
+    assert.equal(allRfRecs.some(r => r.fromGem === 'Precision' && r.toLevel > 1), false, '刻意压级 Lv.1 精准严禁推荐升满')
+
+    // -----------------------------------------------------------------------
+    // Case C (P0-2): Blood Magic build never recommended Arcane Surge / Archmage / Inspiration;
+    //                Greater Chain 3/20 & Archmage protected from replacement
+    // -----------------------------------------------------------------------
+    const bmXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        "Malachai's Simula",
+        'Iron Mask',
+        'Implicits: 0',
+        'Blood Magic',
+        '+100 to maximum Life',
+        'Regenerate 150 Life per second',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Helmet" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Arc"/>',
+        '<Gem enabled="true" level="3" quality="20" nameSpec="Greater Chain"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Added Lightning Damage"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Controlled Destruction"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const bmSnap = await runtime.call('loadBuildXml', { xml: bmXml, autoSelectMainSkill: true })
+    assert.equal(bmSnap.metrics.bloodMagic, true)
+    const gcGem = bmSnap.skills[0].gems.find(g => g.name.includes('Greater Chain'))
+    assert.equal(gcGem.maxLevel, 3, '3.30 Greater Chain 应传出真实自然满级 maxLevel=3')
+    const bmGems = await runtime.call('optimizeGems', { groupIndex: bmSnap.summary.mainSocketGroup, objective: 'dps' })
+    const bmReps = bmGems.replacements || []
+    assert.equal(bmReps.some(r => /greater chain/i.test(r.fromGem || '')), false, 'Greater Chain 应受保护不被替换')
+    assert.equal(bmReps.some(r => /arcane surge|archmage|inspiration|cast on death|spell totem|trap|mine|sacrifice/i.test(r.toGem || '')), false, '血魔法严禁推荐 Arcane Surge/Archmage/Inspiration 或改变施法形态/自杀辅助')
+
+    // -----------------------------------------------------------------------
+    // Case D (P0-3): Multi-active 6L (Sacred Wisps + Kinetic Blast) beats 3L Frenzy
+    // -----------------------------------------------------------------------
+    const kbWispsXml = buildTestXml({
+      nodes: '',
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'Power Wand',
+        'Imbued Wand',
+        'Implicits: 0',
+        'Adds 50 to 120 Lightning Damage',
+        'Adds 40 to 80 Fire Damage',
+        '20% increased Attack Speed',
+        '25% increased Critical Strike Chance',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Weapon 1" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Gloves">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Frenzy"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Faster Attacks"/>',
+        '</Skill>',
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Sacred Wisps"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Kinetic Blast"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Elemental Damage with Attacks"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Increased Critical Damage"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Volatility"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Returning Projectiles"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const kbSnap = await runtime.call('loadBuildXml', { xml: kbWispsXml, autoSelectMainSkill: true })
+    assert.equal(kbSnap.summary.mainSocketGroup, 2, '多主动 6 连应选中第 2 组而非 2 连 Frenzy')
+    assert.equal(kbSnap.summary.mainSkillName, 'Kinetic Blast', '组内应自动切到 Kinetic Blast 而非 DPS=0 的 Sacred Wisps')
+    assert.ok(kbSnap.metrics.primaryDps > 0, '选中 Kinetic Blast 后 DPS 应大于 0')
+
+    // -----------------------------------------------------------------------
+    // Case E (P0-3): Pure movement-only build (Blink Arrow) gets 0 support replacements
+    // -----------------------------------------------------------------------
+    const moveOnlyXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'Starter Bow',
+        'Short Bow',
+        'Implicits: 0',
+        '+10 to Dexterity',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Weapon 1" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Boots">',
+        '<Gem enabled="true" level="20" quality="0" nameSpec="Blink Arrow"/>',
+        '<Gem enabled="true" level="20" quality="0" nameSpec="Faster Attacks"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const moveSnap = await runtime.call('loadBuildXml', { xml: moveOnlyXml, autoSelectMainSkill: true })
+    const moveGems = await runtime.call('optimizeGems', { groupIndex: moveSnap.summary.mainSocketGroup, objective: 'balanced' })
+    assert.equal((moveGems.replacements || []).length, 0, '纯低连位移技能不应推荐无意义的输出辅助替换')
+
+    // -----------------------------------------------------------------------
+    // Case F (P0-7): 2H Staff skips empty Weapon 2; Bow keeps empty Weapon 2 as Quiver;
+    //                Unarmed Poisonous Concoction skips empty Weapon 1 (keeps Shield in Weapon 2)
+    // -----------------------------------------------------------------------
+    const staffXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'The Annihilating Light',
+        'Quarterstaff',
+        'Implicits: 0',
+        '60% reduced Elemental Resistances',
+        'Elemental Skills deal Triple Damage',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Weapon 1" itemId="1"/>',
+      skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Ice Spear"/></Skill>'
+    })
+    await runtime.call('loadBuildXml', { xml: staffXml, autoSelectMainSkill: true })
+    const staffWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2', 'Ring 1'], objective: 'balanced' })
+    assert.equal(staffWeights.slots.some(s => s.slotName === 'Weapon 2'), false, '双手长杖严禁对空副手 Weapon 2 打分')
+
+    const bowXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'Ele Bow',
+        'Spine Bow',
+        'Implicits: 0',
+        'Adds 60 to 120 Fire Damage',
+        '15% increased Attack Speed',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Weapon 1" itemId="1"/>',
+      skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Lightning Arrow"/></Skill>'
+    })
+    await runtime.call('loadBuildXml', { xml: bowXml, autoSelectMainSkill: true })
+    const bowWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2'], objective: 'balanced' })
+    const bowOffhand = bowWeights.slots.find(s => s.slotName === 'Weapon 2')
+    assert.ok(bowOffhand, '弓主手不得误杀 Weapon 2（箭袋）槽位')
+    assert.equal(bowOffhand.itemType, 'Quiver', '弓主手空副手应按 Quiver 箭袋探针评估')
+
+    const pconcXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'Eva Shield',
+        'Supreme Spiked Shield',
+        'Implicits: 0',
+        '+80 to maximum Life',
+        '+35% to Fire Resistance',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Weapon 2" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Poisonous Concoction of Bouncing"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Unbound Ailments"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    await runtime.call('loadBuildXml', { xml: pconcXml, autoSelectMainSkill: true })
+    const pconcWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2', 'Ring 1'], objective: 'balanced' })
+    assert.equal(pconcWeights.slots.some(s => s.slotName === 'Weapon 1'), false, '空手毒瓶严禁对空主手 Weapon 1 打分')
+    assert.equal(pconcWeights.slots.some(s => s.slotName === 'Weapon 2'), true, '空手毒瓶应保留副手盾牌 Weapon 2 评估')
+
+    // -----------------------------------------------------------------------
+    // Case G (P0-1 + P0-2): CI (chaosResMax=100, never recommend Lifetap) & Transcendence (60% max res)
+    // -----------------------------------------------------------------------
+    const ciTransXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: RARE',
+        'CI Ring',
+        'Two-Stone Ring',
+        'Implicits: 0',
+        'Maximum Life becomes 1, Immune to Chaos Damage',
+        '-15% to all maximum Elemental Resistances',
+        'Armour applies to Fire, Cold and Lightning Damage taken from Hits instead of Physical Damage',
+        '+140% to Fire Resistance',
+        '+140% to Cold Resistance',
+        '+140% to Lightning Resistance',
+        '+500 to maximum Energy Shield',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Ring 1" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Arc"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Added Lightning Damage"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const ciSnap = await runtime.call('loadBuildXml', { xml: ciTransXml, autoSelectMainSkill: true })
+    assert.equal(ciSnap.metrics.chaosInoculation, true)
+    assert.equal(ciSnap.metrics.chaosResMax, 100, 'CI 角色混沌抗性上限应为 100')
+    assert.equal(ciSnap.metrics.fireResMax, 60, '超然（Transcendence）应将最大元素抗性降为 60')
+    const ciGems = await runtime.call('optimizeGems', { groupIndex: ciSnap.summary.mainSocketGroup, objective: 'dps' })
+    assert.equal((ciGems.replacements || []).some(r => /lifetap|sacrifice/i.test(r.toGem || '')), false, 'CI 角色严禁推荐 Lifetap / Sacrifice')
+
+    // -----------------------------------------------------------------------
+    // Case H (P0-3): Item-granted skill (Chains of Command -> Animate Guardian's Weapon)
+    // -----------------------------------------------------------------------
+    const chainsXml = buildTestXml({
+      nodes: '',
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'Chains of Command',
+        'Saintly Chainmail',
+        'Implicits: 0',
+        'Trigger Level 20 Animate Guardian\'s Weapon when Animated Guardian Kills an Enemy',
+        '150% increased Armour and Energy Shield',
+        '+30% to Chaos Resistance',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Body Armour" itemId="1"/>',
+      skillsXml: [
+        '<Skill enabled="true" slot="Helmet">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Animate Guardian"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Minion Life"/>',
+        '</Skill>',
+        '<Skill enabled="true" slot="Body Armour">',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Minion Damage"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Melee Physical Damage"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Multistrike"/>',
+        '<Gem enabled="true" level="20" quality="20" nameSpec="Melee Splash"/>',
+        '</Skill>'
+      ].join('\n')
+    })
+    const chainsSnap = await runtime.call('loadBuildXml', { xml: chainsXml, autoSelectMainSkill: true })
+    assert.equal(chainsSnap.summary.mainSkillName, "Animate Guardian's Weapon", '链条衣应自动选中胸甲自带技能 Animate Guardian\'s Weapon')
+    assert.ok(chainsSnap.metrics.primaryDps > 0, '链条衣自带技能 DPS 应大于 0')
+
+    // -----------------------------------------------------------------------
+    // Case I (P0-7): Hollow Palm Technique skips empty Weapon 1, Weapon 2, and Gloves;
+    //                Facebreaker skips empty Weapon 1 while keeping Weapon 2
+    // -----------------------------------------------------------------------
+    const hollowPalmXml = buildTestXml({
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'One With Nothing',
+        'Small Cluster Jewel',
+        'Implicits: 0',
+        'Adds Hollow Palm Technique',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Jewel 21984" itemId="1"/>',
+      socketsXml: '<Socket nodeId="21984" itemId="1"/>',
+      skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Smite"/></Skill>'
+    })
+    await runtime.call('loadBuildXml', { xml: hollowPalmXml, autoSelectMainSkill: true })
+    const hpWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2', 'Gloves', 'Ring 1'], objective: 'balanced' })
+    assert.equal(hpWeights.slots.some(s => s.slotName === 'Weapon 1'), false, '空明拳应跳过 Weapon 1')
+    assert.equal(hpWeights.slots.some(s => s.slotName === 'Weapon 2'), false, '空明拳应跳过 Weapon 2')
+    assert.equal(hpWeights.slots.some(s => s.slotName === 'Gloves'), false, '空明拳应跳过 Gloves')
+    assert.equal(hpWeights.slots.some(s => s.slotName === 'Ring 1'), true, '空明拳应正常评估 Ring 1')
+
+    const facebreakerXml = buildTestXml({
+      nodes: '',
+      itemsXml: [
+        '<Item id="1">',
+        'Rarity: UNIQUE',
+        'Facebreaker',
+        'Strapped Mitts',
+        'Implicits: 0',
+        '800% more Physical Damage with Unarmed Attacks',
+        '</Item>'
+      ].join('\n'),
+      slotsXml: '<Slot name="Gloves" itemId="1"/>',
+      skillsXml: '<Skill enabled="true" slot="Body Armour"><Gem enabled="true" level="20" quality="20" nameSpec="Cyclone"/></Skill>'
+    })
+    await runtime.call('loadBuildXml', { xml: facebreakerXml, autoSelectMainSkill: true })
+    const fbWeights = await runtime.call('computeSlotStatWeights', { slots: ['Weapon 1', 'Weapon 2', 'Ring 1'], objective: 'balanced' })
+    assert.equal(fbWeights.slots.some(s => s.slotName === 'Weapon 1'), false, '毁面者空手流应跳过 Weapon 1')
+    assert.equal(fbWeights.slots.some(s => s.slotName === 'Weapon 2'), true, '毁面者空手流应允许评估盾牌 Weapon 2')
+  } finally {
+    runtime.dispose()
+  }
+})

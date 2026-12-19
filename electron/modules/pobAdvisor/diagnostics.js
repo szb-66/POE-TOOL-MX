@@ -11,6 +11,121 @@ const CATEGORY_TO_GROUP = Object.freeze({
   flask: 'equipment'
 })
 
+const KNOWN_LOW_MAX_LEVEL_GEMS = Object.freeze({
+  portal: 1,
+  'vaal breach': 1,
+  'detonate mines': 1,
+  convocation: 1,
+  quickstep: 1,
+  empower: 3,
+  enhance: 3,
+  enlighten: 3,
+  'brand recall': 6,
+  'blood and sand': 6,
+  'greater chain': 3,
+  'greater fork': 3,
+  'greater multistrike': 3,
+  'greater spell echo': 3,
+  'greater spell cascade': 3,
+  'greater unleash': 3,
+  'greater ancestral call': 3,
+  'greater devour': 3,
+  'unholy trinity': 3,
+  'invert the rules': 3,
+  'overloaded intensity': 3,
+  'vaal sacrifice': 3,
+  'cast on ward break': 3,
+  eclipse: 3,
+  pyre: 3,
+  bonespire: 3,
+  foulgrasp: 3,
+  hiveborn: 3,
+  'scornful herald': 3,
+  'cull the weak': 3,
+  fissure: 3,
+  hextoad: 3,
+  hexpass: 3,
+  'lethal dose': 3,
+  companionship: 3,
+  'divine sentinel': 3,
+  annihilation: 3,
+  invention: 3,
+  'cooldown recovery': 3,
+  voidstorm: 3,
+  'void shockwave': 3,
+  'eldritch blasphemy': 3,
+  gluttony: 3,
+  overheat: 3,
+  congregation: 3,
+  frostmage: 3,
+  pacifism: 3,
+  'bloodsoaked banner': 3,
+  communion: 3,
+  transfusion: 3,
+  'coursing current': 3,
+  crystalfall: 3
+})
+
+function isTinctureFlask(f) {
+  if (!f) return false
+  if (f.isTincture === true || String(f.itemType || '').toLowerCase() === 'tincture') return true
+  return /\btincture\b|酊剂/i.test(`${f.baseName || ''} ${f.name || ''} ${f.raw || ''}`)
+}
+
+function isUtilityFlask(f) {
+  if (!f || isTinctureFlask(f)) return false
+  const text = `${f.baseName || ''} ${f.name || ''}`
+  return !/\b(?:life|mana|hybrid)\s+flask\b|生命药剂|魔力药剂|复合药剂/i.test(text)
+}
+
+function isMagicUtilityFlask(f) {
+  if (!isUtilityFlask(f)) return false
+  if (f.isUnique) return false
+  const rarity = String(f.rarity || '').toUpperCase()
+  if (rarity === 'UNIQUE' || rarity === 'RELIC' || rarity === 'NORMAL') return false
+  return rarity === 'MAGIC' || rarity === ''
+}
+
+function getMagebloodPermanentFlaskCount(slots = []) {
+  const belt = slots.find(s => s?.slotName === 'Belt' && s?.equipped !== false)
+  if (!belt) return 0
+  const modText = [...(belt.mods || []), belt.raw || ''].join('\n')
+  const match = modText.match(/leftmost\s+(\d+)\s+magic\s+utility\s+flasks?\s+constantly\s+apply/i)
+  if (match) {
+    return Math.max(0, Math.min(4, Number(match[1]) || 0))
+  }
+  const titleText = `${belt.name || ''} ${belt.nameZh || ''} ${belt.raw || ''}`
+  if (/mageblood|法师之血/i.test(titleText)) {
+    return 4
+  }
+  return 0
+}
+
+function parseFlaskSlotOrder(slotName, fallbackIdx) {
+  const m = String(slotName || '').match(/(\d+)/)
+  return m ? Number(m[1]) : fallbackIdx + 1
+}
+
+function resolveGemMaxLevel(g) {
+  const explicit = Number(g?.maxLevel)
+  if (Number.isFinite(explicit) && explicit > 0) return Math.floor(explicit)
+  const norm = String(g?.name || '').trim().toLowerCase().replace(/\s+support$/, '')
+  if (KNOWN_LOW_MAX_LEVEL_GEMS[norm]) return KNOWN_LOW_MAX_LEVEL_GEMS[norm]
+  if (g?.isExceptional) return 3
+  return 20
+}
+
+function isQualityExpOnlyGem(g) {
+  const name = `${g?.name || ''} ${g?.nameZh || ''}`
+  return /\b(?:awakened\s+)?(?:empower|enlighten|enhance)(?:\s+support)?\b|赋予|启蒙|增幅/i.test(name)
+}
+
+function isCwdtGroup(group) {
+  if (!group) return false
+  if (group.hasCwdt === true) return true
+  return (group.gems || []).some(g => g?.enabled !== false && /cast when damage taken|受伤时施放/i.test(`${g.name || ''} ${g.nameZh || ''}`))
+}
+
 export function runDiagnostics(snapshot) {
   const m = snapshot?.metrics || {}
   const slots = snapshot?.slots || []
@@ -323,8 +438,27 @@ export function runDiagnostics(snapshot) {
     add('warning', 'gear', '项链尚未涂油（Anoint）', `当前项链「${amuletTitle}」未检测到涂油天赋。`, '可在「输出」分组中查看 PoB 全量试算的最优涂油方案。')
   }
 
-  // 9. Flask quality & duplicate mods
-  const lowQualityFlasks = flasks.filter(f => f.quality < 20)
+  // 9. Flask quality & duplicate mods (exempt Tinctures & Mageblood permanent Magic Utility Flasks)
+  const magebloodCount = getMagebloodPermanentFlaskCount(slots)
+  const orderedFlasks = flasks
+    .map((f, idx) => ({ flask: f, order: parseFlaskSlotOrder(f?.slotName, idx) }))
+    .sort((a, b) => a.order - b.order)
+  let magebloodApplied = 0
+  const lowQualityFlasks = []
+  for (const { flask: f } of orderedFlasks) {
+    if (!f) continue
+    if (isTinctureFlask(f)) continue
+    let magebloodExempt = false
+    if (magebloodCount > 0 && isMagicUtilityFlask(f)) {
+      magebloodApplied += 1
+      if (magebloodApplied <= magebloodCount) {
+        magebloodExempt = true
+      }
+    }
+    if (!magebloodExempt && Number(f.quality ?? 0) < 20) {
+      lowQualityFlasks.push(f)
+    }
+  }
   if (lowQualityFlasks.length) {
     add(
       'warning',
@@ -336,6 +470,7 @@ export function runDiagnostics(snapshot) {
   }
   const modCounts = new Map()
   for (const flask of flasks) {
+    if (isTinctureFlask(flask)) continue
     for (const mod of flask.mods || []) {
       const normalized = mod.replace(/\d+/g, '#').toLowerCase()
       if (/increased armour during effect|increased evasion rating during effect|increased movement speed during effect|increased critical strike chance during effect|additional elemental resistances during effect/.test(normalized)) {
@@ -348,18 +483,37 @@ export function runDiagnostics(snapshot) {
     add('warning', 'flask', `检测到 ${dupFlaskMods.length} 组药剂后缀效果重复`, '同类药剂百分比后缀（如移速/护甲/闪避/暴击/抗性）生效期间无法叠加，仅取最高值。', '建议洗掉重复后缀替换为免流血、减诅咒效果或其他有效词缀。')
   }
 
-  // 10. Main skill gem completeness (skip intentional low-level utility/reservation/Vaal gems)
+  // 10. Main skill gem completeness (respect real naturalMaxLevel, exempt Empower/Enlighten/Enhance 0% quality at max level, CWDT groups, and item-granted skills)
   const mainGroup = skills.find(g => g.isMain)
   if (mainGroup) {
-    const lowGems = (mainGroup.gems || []).filter(g =>
-      g.enabled && !g.isAwakened && !g.isReservation && !(g.isVaal && !g.enableGlobal2) && (g.level < 20 || g.quality < 20)
-    )
+    const groupHasCwdt = isCwdtGroup(mainGroup)
+    const lowGems = []
+    for (const g of mainGroup.gems || []) {
+      if (!g || !g.enabled || g.isAwakened || g.isReservation || g.isItemGranted || (g.isVaal && !g.enableGlobal2)) {
+        continue
+      }
+      const maxLevel = resolveGemMaxLevel(g)
+      const levelLow = !groupHasCwdt && Number(g.level ?? 0) < maxLevel
+      const qualityExempt = isQualityExpOnlyGem(g) && Number(g.level ?? 0) >= maxLevel
+      const qualityLow = !qualityExempt && Number(g.quality ?? 0) < 20
+      if (levelLow || qualityLow) {
+        lowGems.push({ ...g, maxLevel })
+      }
+    }
     if (lowGems.length) {
+      const allStandard20 = lowGems.every(g => g.maxLevel === 20)
       add(
         'warning',
         'gems',
-        `主技能组有 ${lowGems.length} 颗宝石未达 20/20`,
-        lowGems.map(g => `${g.nameZh || pobLocalizer.skill(g.name)} (${g.level}/${g.quality})`).join('、'),
+        allStandard20
+          ? `主技能组有 ${lowGems.length} 颗宝石未达 20/20`
+          : `主技能组有 ${lowGems.length} 颗宝石未达满级/20品质`,
+        lowGems.map(g => {
+          const label = g.nameZh || pobLocalizer.skill(g.name)
+          return g.maxLevel === 20
+            ? `${label} (${g.level}/${g.quality})`
+            : `${label} (${g.level}/${g.maxLevel}级, ${g.quality}%)`
+        }).join('、'),
         '优先补齐品质或等级，通常是成本最低的确定性提升。'
       )
     }
