@@ -2,9 +2,10 @@
  * 全站统一的游戏客户端实际生效语言判定真源。
  *
  * 判定优先级（与 LocalizationService / CraftingDataRepository / GameLocalizationSettings 严格对齐）：
- * 1. 若调用方显式指定了有效语言（zh-CN / zh-TW / en），直接采用；
- * 2. 国服（cn）恒为简体中文（zh-CN）；
- * 3. 国际服（international）严格依据受管游戏汉化状态实时判定：
+ * 1. 若调用方显式指定了国服（serverId === 'cn'），恒锁定简体中文（zh-CN），绝不受外部或历史英文状态污染；
+ * 2. 若调用方显式指定了有效语言（zh-CN / zh-TW / en），直接采用；
+ * 3. 默认国服（cn）恒为简体中文（zh-CN）；
+ * 4. 国际服（international）严格依据受管游戏汉化状态实时判定：
  *    - 已切换官方繁体（mode === 'traditional' 或 scan.applied && scan.mode === 'traditional'）→ 'zh-TW'
  *    - 已启用简体汉化且映射有效（mode === 'simplified' 且 mappingState !== 'unavailable'，或 resourceVersion/mappingState === 'active'）→ 'zh-CN'
  *    - 未启用汉化 / 已恢复英文原版 / 映射失效且无有效中文态 → 'en'
@@ -42,14 +43,19 @@ function unwrapLocalizationStatus(input) {
 }
 
 export function resolveEffectiveGameLanguage({
-  serverId = 'cn',
+  serverId,
   localizationStatus = null,
   explicitLanguage = ''
 } = {}) {
+  const hasExplicitServer = typeof serverId === 'string' && serverId.trim().length > 0
+  const normalizedServer = (hasExplicitServer ? serverId : 'cn').trim().toLowerCase()
+  if (hasExplicitServer && (normalizedServer === 'cn' || normalizedServer === 'zh-cn')) {
+    return 'zh-CN'
+  }
+
   const explicit = normalizeGameLanguage(explicitLanguage)
   if (explicit) return explicit
 
-  const normalizedServer = String(serverId || 'cn').trim().toLowerCase()
   if (normalizedServer === 'cn' || normalizedServer === 'zh-cn') {
     return 'zh-CN'
   }

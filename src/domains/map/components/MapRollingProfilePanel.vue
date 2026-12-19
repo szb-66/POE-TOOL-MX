@@ -220,9 +220,11 @@ import MapFeasibilityNotice from './MapFeasibilityNotice.vue'
 import MapStatProbabilityPanel from './MapStatProbabilityPanel.vue'
 import { Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
 import { searchMapAffixSuggestions, affixSuggestionsForKind } from '@/utils/mapAffixSuggestions.js'
+import { resolveMapAffixTermForLanguage } from '@/utils/crossServerMapAffix.js'
+import { restoreMapProfileAffixesForServer } from '@/utils/mapPresetMigration.js'
 import { useLocalizedCatalog } from '@/utils/localizedCatalog.js'
 import { electronApi } from '@/api/electron.js'
-import { currentServer } from '@/utils/serverContext.js'
+import { getActiveServerContext } from '@/utils/serverContext.js'
 import { createFeasibilityRunner } from '../mapFeasibilityRunner.js'
 import { defaultReferenceTierFor } from '../mapFeasibility.js'
 
@@ -237,14 +239,21 @@ const props = defineProps({
 const emit = defineEmits(['update:profile'])
 
 const statCount = computed(() => Object.keys(props.statKeys).length)
-const suggestionTexts = ['atlas', 'chart', 'heist'].flatMap(kind => affixSuggestionsForKind(kind, 'en')
-  .flatMap(entry => [entry.value, entry.pattern, entry.example, ...(entry.variants || [])]).filter(Boolean))
+const activeServerId = computed(() => getActiveServerContext().id)
+const suggestionTexts = activeServerId.value === 'international'
+  ? ['atlas', 'chart', 'heist'].flatMap(kind => affixSuggestionsForKind(kind, 'en')
+    .flatMap(entry => [entry.value, entry.pattern, entry.example, ...(entry.variants || [])]).filter(Boolean))
+  : []
 const localizedCatalog = useLocalizedCatalog([...new Set(suggestionTexts)])
 const fallbackCatalog = ref(new Map())
-const mergedSuggestionCatalog = computed(() => new Map([
-  ...fallbackCatalog.value,
-  ...localizedCatalog.aliases.value
-]))
+const mergedSuggestionCatalog = computed(() => (
+  activeServerId.value === 'international'
+    ? new Map([
+        ...fallbackCatalog.value,
+        ...localizedCatalog.aliases.value
+      ])
+    : new Map()
+))
 
 const analysisResult = ref(null)
 const manualTierSelected = ref(false)
@@ -271,15 +280,17 @@ function modifierRowKey(type, index) {
   return keys[index]
 }
 
-const blacklistList = computed(() => (
-  Array.isArray(props.profile.match?.blacklist) ? props.profile.match.blacklist : []
-))
-const requiredModsList = computed(() => (
-  Array.isArray(props.profile.match?.requiredMods) ? props.profile.match.requiredMods : []
-))
-const whitelistList = computed(() => (
-  Array.isArray(props.profile.match?.whitelist) ? props.profile.match.whitelist : []
-))
+function formatModifierForCurrentServer(list) {
+  const items = Array.isArray(list) ? list : []
+  if (activeServerId.value !== 'cn' || (props.targetKind !== 'atlas' && props.targetKind !== 'heist')) {
+    return items
+  }
+  return items.map(term => resolveMapAffixTermForLanguage(term, props.targetKind, 'zh-CN'))
+}
+
+const blacklistList = computed(() => formatModifierForCurrentServer(props.profile.match?.blacklist))
+const requiredModsList = computed(() => formatModifierForCurrentServer(props.profile.match?.requiredMods))
+const whitelistList = computed(() => formatModifierForCurrentServer(props.profile.match?.whitelist))
 
 const selectedCount = computed(() => Math.max(1, Number(props.profile.match?.selectedCount) || 1))
 const requiredMaxCount = computed(() => Math.max(1, requiredModsList.value.filter(item => typeof item === 'string' && item.trim()).length || requiredModsList.value.length || 1))
@@ -391,6 +402,12 @@ watch(
       manualTierSelected.value = false
       referenceTier.value = defaultReferenceTierFor(props.targetKind, profile) || 'top'
     }
+    if (activeServerId.value === 'cn' && profile) {
+      const restored = restoreMapProfileAffixesForServer(profile, props.targetKind, 'cn')
+      if (restored.changed) {
+        emit('update:profile', restored.profile)
+      }
+    }
   },
   { immediate: true }
 )
@@ -477,7 +494,7 @@ const activeTermAliases = computed(() => buildTermAliases(
 watch(
   () => ({
     kind: props.targetKind,
-    serverId: currentServer.id,
+    serverId: activeServerId.value,
     referenceTier: props.targetKind === 'atlas' ? referenceTier.value : null,
     termAliases: activeTermAliases.value,
     profile: { match: props.profile.match, exalted: props.profile.exalted }
@@ -492,7 +509,7 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
-  if (currentServer.id !== 'international') return
+  if (activeServerId.value !== 'international') return
   try {
     const result = await electronApi.crafting.searchAffixAliases({ texts: [...new Set(suggestionTexts)] })
     if (unmounted) return

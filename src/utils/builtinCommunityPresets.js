@@ -10,7 +10,7 @@ import { createDefaultItemPreset, normalizeItemPreset } from './itemPreset.js'
 import { cleanVendorConfig } from '../domains/regex/vendorConfig.js'
 import { cleanMapRegexConfig } from '../domains/regex/mapRegexConfig.js'
 import { cleanBeastRegexConfig } from '../domains/regex/beastRegexConfig.js'
-import { currentServer } from './serverContext.js'
+import { getActiveServerContext } from './serverContext.js'
 
 const CN_MAP_AFFIX_BY_ID = new Map(
   ATLAS_MAP_AFFIX_SUGGESTIONS.map(item => [item.canonicalId || item.value, item.value])
@@ -50,11 +50,16 @@ export const BUILTIN_BEAST_HIGH_VALUE_IDS = Object.freeze([
   'Craiceann,_First_of_the_Deep'
 ])
 
-function isEnglishLanguage(language = currentServer.language) {
+function defaultBuiltinLanguage() {
+  const activeServer = getActiveServerContext()
+  return activeServer?.id === 'international' ? (activeServer.language || 'en') : 'zh-CN'
+}
+
+function isEnglishLanguage(language = defaultBuiltinLanguage()) {
   return String(language || '').toLowerCase().startsWith('en')
 }
 
-export function resolveMapAffixTextByCanonicalId(canonicalId, language = currentServer.language) {
+export function resolveMapAffixTextByCanonicalId(canonicalId, language = defaultBuiltinLanguage()) {
   const useEn = isEnglishLanguage(language)
   if (useEn) {
     return EN_MAP_AFFIX_BY_ID.get(canonicalId) || CN_MAP_AFFIX_BY_ID.get(canonicalId) || ''
@@ -84,7 +89,7 @@ function makeCatalogCondition({ id, cn, en, affixType, language }) {
 /**
  * 地图洗词 3.30 社区通用预设（兼容国服/国际服双语）
  */
-export function createBuiltinMapPresets(language = currentServer.language) {
+export function createBuiltinMapPresets(language = defaultBuiltinLanguage()) {
   const comfortMap = createDefaultMapConfig()
   comfortMap.method = 'alchemy'
   comfortMap.match.listPriority = 'blacklist'
@@ -121,7 +126,7 @@ export function createBuiltinMapPresets(language = currentServer.language) {
 /**
  * 物品制作 3.30 社区通用预设（改造+增幅，兼容国服/国际服双语）
  */
-export function createBuiltinItemPresets(language = currentServer.language) {
+export function createBuiltinItemPresets(language = defaultBuiltinLanguage()) {
   const flaskPreset = normalizeItemPreset({
     ...createDefaultItemPreset('builtin_item_utility_flask', '功能药剂：受击充能 + 实用后缀'),
     moduleTwo: {
@@ -246,7 +251,7 @@ export function createBuiltinVendorRegexPresets() {
 /**
  * 地图正则 3.30 社区通用预设
  */
-export function createBuiltinMapRegexPresets(language = currentServer.language) {
+export function createBuiltinMapRegexPresets(language = defaultBuiltinLanguage()) {
   return [
     {
       id: 'builtin_map_regex_safe_filter',
@@ -261,7 +266,7 @@ export function createBuiltinMapRegexPresets(language = currentServer.language) 
 /**
  * 野兽正则 3.30 社区通用预设
  */
-export function createBuiltinBeastRegexPresets(language = currentServer.language) {
+export function createBuiltinBeastRegexPresets(language = defaultBuiltinLanguage()) {
   return [
     {
       id: 'builtin_beast_high_value_red',

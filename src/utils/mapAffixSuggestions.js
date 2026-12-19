@@ -2,7 +2,7 @@ import { FRAGMENT_CHART_MODS } from '../../shared/chartModsData.js'
 import { ATLAS_MAP_AFFIX_SUGGESTIONS } from '../data/mapAffixSuggestionsData.js'
 import { HEIST_AFFIX_SUGGESTIONS } from '../data/heistAffixSuggestionsData.js'
 import internationalMapData from '../data/internationalMapData.js'
-import { currentServer } from './serverContext.js'
+import { getActiveServerContext } from './serverContext.js'
 
 const CHART_REWARD_LINE = /^\u76f8\u90bb\u533a\u57df(?:\u4e2d\u627e\u5230\u7684(?:\u7269\u54c1\u6570\u91cf|\u7269\u54c1\u7a00\u6709\u5ea6|\u4ea1\u8005\u786b\u78fa)|\u7684\u602a\u7269\u7fa4\u89c4\u6a21)\u63d0\u9ad8/
 const UNVEILED_TEXT = '\u822a\u884c\u8bcd\u7f00\u5c06\u5728\u5b8c\u6210\u6d4b\u7ed8\u540e\u63ed\u793a'
@@ -94,7 +94,12 @@ export const CHART_AFFIX_SUGGESTIONS = Object.freeze(
   }))
 )
 
-export function affixSuggestionsForKind(targetKind, language = currentServer.language) {
+function defaultMapAffixLanguage() {
+  const activeServer = getActiveServerContext()
+  return activeServer?.id === 'international' ? (activeServer.language || 'en') : 'zh-CN'
+}
+
+export function affixSuggestionsForKind(targetKind, language = defaultMapAffixLanguage()) {
   if (language === 'en') return internationalMapData[targetKind] || []
   if (language !== 'zh-CN') throw new Error('不支持的客户端语言')
   if (targetKind === 'atlas') return ATLAS_MAP_AFFIX_SUGGESTIONS
@@ -103,14 +108,16 @@ export function affixSuggestionsForKind(targetKind, language = currentServer.lan
   return []
 }
 
-export function searchMapAffixSuggestions(targetKind, query, limit = 50, language = currentServer.language, localizedCatalog = new Map()) {
+export function searchMapAffixSuggestions(targetKind, query, limit = 50, language = defaultMapAffixLanguage(), localizedCatalog = new Map()) {
   try {
     const keyword = String(query || '').trim().toLocaleLowerCase('zh-CN')
     if (!keyword) return []
     const safeLimit = Number.isFinite(Number(limit)) ? Math.max(0, Math.floor(Number(limit))) : 50
+    // 国服（zh-CN）恒定使用简体中文词库，绝不被国际服受管汉化或回退词库覆盖。
+    const effectiveCatalog = language === 'zh-CN' ? new Map() : (localizedCatalog || new Map())
     return affixSuggestionsForKind(targetKind, language)
       .map(entry => {
-        const localized = localizedCatalog.get(entry.value) || localizedCatalog.get(entry.pattern)
+        const localized = effectiveCatalog.get(entry.value) || effectiveCatalog.get(entry.pattern)
         const displayText = localized?.displayText || entry.value
         return {
           ...entry,
@@ -118,8 +125,8 @@ export function searchMapAffixSuggestions(targetKind, query, limit = 50, languag
           // 联想保存用户实际看到的文本，匹配也直接使用这段文本，不再自动换算语言。
           value: displayText,
           displayText,
-          example: localizedCatalog.get(entry.example)?.displayText || entry.example,
-          aliases: [...(localized?.aliases || []), ...(localizedCatalog.get(entry.example)?.aliases || [])]
+          example: effectiveCatalog.get(entry.example)?.displayText || entry.example,
+          aliases: [...(localized?.aliases || []), ...(effectiveCatalog.get(entry.example)?.aliases || [])]
         }
       })
       .filter(entry => `${entry.canonicalValue} ${entry.value} ${entry.example} ${(entry.variants || []).join(' ')} ${entry.displayText} ${entry.aliases.join(' ')} ${(entry.tags || []).join(' ')}`.toLocaleLowerCase('zh-CN').includes(keyword))

@@ -26,7 +26,16 @@ export const effectiveGameLanguage = computed(() => resolveEffectiveGameLanguage
 
 export const effectiveGameLanguageLabel = computed(() => gameLanguageLabel(effectiveGameLanguage.value))
 
+export function getCurrentLocalizationStatus() {
+  return serverIdRef.value === 'international' ? localizationStatusRef.value : null
+}
+
 export function applyLocalizationStatusSnapshot(nextStatus) {
+  if (serverIdRef.value !== 'international') {
+    localizationStatusRef.value = null
+    initializedRef.value = true
+    return 'zh-CN'
+  }
   if (nextStatus && typeof nextStatus === 'object') {
     localizationStatusRef.value = nextStatus.data && typeof nextStatus.data === 'object'
       ? nextStatus.data
@@ -41,6 +50,9 @@ export function applyLocalizationStatusSnapshot(nextStatus) {
 export function setGameLanguageContext({ serverId, localizationStatus } = {}) {
   if (typeof serverId === 'string' && serverId.trim()) {
     serverIdRef.value = serverId.trim()
+    if (serverIdRef.value !== 'international') {
+      localizationStatusRef.value = null
+    }
   }
   if (localizationStatus !== undefined) {
     applyLocalizationStatusSnapshot(localizationStatus)
@@ -52,6 +64,7 @@ export async function refreshGameLanguageStatus({ api = electronApi.localization
   const activeServerId = globalThis.window?.electronAPI?.serverContext?.id || serverIdRef.value || currentServer.id
   serverIdRef.value = activeServerId
   if (activeServerId !== 'international') {
+    localizationStatusRef.value = null
     initializedRef.value = true
     return effectiveGameLanguage.value
   }

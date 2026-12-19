@@ -1,3 +1,5 @@
+import { translateMapAffixList } from './crossServerMapAffix.js'
+
 export const MAP_BASE_STATS = Object.freeze({
   '异界掉落': 'atlasDrops',
   '物品稀有度': 'rarity',
@@ -252,9 +254,64 @@ export function cleanMigratedChartConfig(rawChart = {}, fallbackGrid = {}) {
   return migrateChartConfig(rawChart, fallbackGrid)
 }
 
+function hasListChanged(before = [], after = []) {
+  if (before.length !== after.length) return true
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] !== after[i]) return true
+  }
+  return false
+}
+
+/**
+ * 国服模式下将存量/跨服共享地图或契约蓝图预设中已知的英文词缀自动还原为标准简体中文词条；
+ * 国际服模式保留用户实际保存的中/英文原文，不做强制改写。
+ */
+export function restoreMapProfileAffixesForServer(profile, targetKind = 'atlas', serverId = 'cn') {
+  if (!profile || typeof profile !== 'object') {
+    return { profile, changed: false }
+  }
+  if (serverId !== 'cn' || (targetKind !== 'atlas' && targetKind !== 'heist')) {
+    return { profile, changed: false }
+  }
+  const match = profile.match
+  if (!match || typeof match !== 'object') {
+    return { profile, changed: false }
+  }
+
+  const rawBlacklist = Array.isArray(match.blacklist) ? match.blacklist : []
+  const rawRequiredMods = Array.isArray(match.requiredMods) ? match.requiredMods : []
+  const rawWhitelist = Array.isArray(match.whitelist) ? match.whitelist : []
+
+  const nextBlacklist = translateMapAffixList(rawBlacklist, targetKind, 'zh-CN')
+  const nextRequiredMods = translateMapAffixList(rawRequiredMods, targetKind, 'zh-CN')
+  const nextWhitelist = translateMapAffixList(rawWhitelist, targetKind, 'zh-CN')
+
+  const changed = (
+    hasListChanged(rawBlacklist, nextBlacklist)
+    || hasListChanged(rawRequiredMods, nextRequiredMods)
+    || hasListChanged(rawWhitelist, nextWhitelist)
+  )
+  if (!changed) {
+    return { profile, changed: false }
+  }
+
+  return {
+    changed: true,
+    profile: {
+      ...profile,
+      match: {
+        ...match,
+        blacklist: nextBlacklist,
+        requiredMods: nextRequiredMods,
+        whitelist: nextWhitelist
+      }
+    }
+  }
+}
+
 export function getActiveMapRollingConfig(rawMap = {}, rawChart = null, requestedKind = null, serverId = 'cn') {
   if (requestedKind === 'heist' || rawMap.targetKind === 'heist') {
-    const cleaned = cleanMigratedHeistConfig(rawMap)
+    const cleaned = restoreMapProfileAffixesForServer(cleanMigratedHeistConfig(rawMap), 'heist', serverId).profile
     if (serverId === 'international') {
       const intlKeys = Object.values(INTERNATIONAL_HEIST_BASE_STATS)
       return {
@@ -271,11 +328,17 @@ export function getActiveMapRollingConfig(rawMap = {}, rawChart = null, requeste
     }
     return { ...cleaned, targetKind: 'heist' }
   }
-  if (rawMap.targetKind === 'chart' || rawMap.targetKind === 'atlas') return rawMap
+  if (rawMap.targetKind === 'chart' || rawMap.targetKind === 'atlas') {
+    const restored = rawMap.targetKind === 'atlas'
+      ? restoreMapProfileAffixesForServer(rawMap, 'atlas', serverId).profile
+      : rawMap
+    return restored
+  }
   const targetKind = requestedKind || rawMap.activeKind
   if (targetKind === 'chart') {
     const chartSource = rawChart || rawMap.chart || {}
     return { ...cleanMigratedChartConfig(chartSource, rawMap.grid), targetKind: 'chart' }
   }
-  return { ...cleanMigratedMapConfig(rawMap), targetKind: 'atlas' }
+  const cleanedAtlas = restoreMapProfileAffixesForServer(cleanMigratedMapConfig(rawMap), 'atlas', serverId).profile
+  return { ...cleanedAtlas, targetKind: 'atlas' }
 }

@@ -16,8 +16,12 @@ import {
   cleanMigratedChartConfig,
   cleanMigratedMapConfig,
   createDefaultChartConfig,
-  createDefaultMapConfig
+  createDefaultMapConfig,
+  restoreMapProfileAffixesForServer
 } from '../utils/mapPresetMigration.js'
+import { getActiveServerContext } from '../utils/serverContext.js'
+import { getCurrentLocalizationStatus } from '../utils/gameLanguageState.js'
+import { resolveEffectiveGameLanguage } from '../../shared/gameLanguage.js'
 import {
   createDefaultItemPreset,
   normalizeItemPreset
@@ -324,10 +328,24 @@ export const usePresetStore = defineStore('preset', () => {
   const updateCurrentEssencePreset = data => updateCurrentSpecializedPreset('essence', data)
   const updateCurrentHarvestPreset = data => updateCurrentSpecializedPreset('harvest', data)
 
+  function resolveBuiltinPresetLanguage() {
+    const activeServer = getActiveServerContext()
+    if (activeServer.id === 'cn') return 'zh-CN'
+    const lang = resolveEffectiveGameLanguage({
+      serverId: activeServer.id,
+      localizationStatus: getCurrentLocalizationStatus()
+    })
+    return lang === 'zh-CN' ? 'zh-CN' : 'en'
+  }
+
   function updateCurrentMapPreset(data) {
     const preset = currentMapPreset.value
     if (preset) {
-      Object.assign(preset, data)
+      const activeServerId = getActiveServerContext().id
+      const nextData = data?.map && activeServerId === 'cn'
+        ? { ...data, map: restoreMapProfileAffixesForServer(data.map, 'atlas', activeServerId).profile }
+        : data
+      Object.assign(preset, nextData)
       savePresets('map')
     }
   }
@@ -343,14 +361,20 @@ export const usePresetStore = defineStore('preset', () => {
   function updateCurrentHeistPreset(data) {
     const preset = currentHeistPreset.value
     if (preset) {
-      Object.assign(preset, data)
+      const activeServerId = getActiveServerContext().id
+      const nextData = data?.heist && activeServerId === 'cn'
+        ? { ...data, heist: restoreMapProfileAffixesForServer(data.heist, 'heist', activeServerId).profile }
+        : data
+      Object.assign(preset, nextData)
       savePresets('heist')
     }
   }
 
   function importBuiltinPresets(type) {
+    const builtinLanguage = resolveBuiltinPresetLanguage()
+    const activeServerId = getActiveServerContext().id
     if (type === 'item') {
-      const merged = mergeMissingBuiltinPresets(itemPresets.value, createBuiltinItemPresets())
+      const merged = mergeMissingBuiltinPresets(itemPresets.value, createBuiltinItemPresets(builtinLanguage))
       if (merged.addedCount > 0) {
         itemPresets.value = merged.presets.map(normalizeItemPreset)
         savePresets('item')
@@ -358,11 +382,15 @@ export const usePresetStore = defineStore('preset', () => {
       return merged
     }
     if (type === 'map') {
-      const merged = mergeMissingBuiltinPresets(mapPresets.value, createBuiltinMapPresets())
+      const merged = mergeMissingBuiltinPresets(mapPresets.value, createBuiltinMapPresets(builtinLanguage))
       if (merged.addedCount > 0) {
         mapPresets.value = merged.presets.map(preset => ({
           ...preset,
-          map: cleanMigratedMapConfig(preset?.map || {})
+          map: restoreMapProfileAffixesForServer(
+            cleanMigratedMapConfig(preset?.map || {}),
+            'atlas',
+            activeServerId
+          ).profile
         }))
         savePresets('map')
       }
@@ -453,6 +481,8 @@ export const usePresetStore = defineStore('preset', () => {
 
   function loadPresets() {
     const migratedDomains = new Set()
+    const activeServerId = getActiveServerContext().id
+    const builtinLanguage = resolveBuiltinPresetLanguage()
 
     const savedItemPresets = safeReadJson('itemPresets', { expectArray: true })
     const savedCurrentItemId = safeReadRaw('currentItemPresetId')
@@ -472,7 +502,7 @@ export const usePresetStore = defineStore('preset', () => {
       itemPresets.value = loaded
       migratedDomains.add('item')
     } else {
-      itemPresets.value = [createDefaultItemPreset(), ...createBuiltinItemPresets()]
+      itemPresets.value = [createDefaultItemPreset(), ...createBuiltinItemPresets(builtinLanguage)]
     }
 
     if (savedCurrentItemId) {
@@ -527,22 +557,26 @@ export const usePresetStore = defineStore('preset', () => {
     const savedMapPresets = safeReadJson('mapPresets', { expectArray: true })
     const savedCurrentMapId = safeReadRaw('currentMapPresetId')
     let loadedMapPresets = null
+    let mapAffixesRestored = false
     if (savedMapPresets.ok) {
       loadedMapPresets = savedMapPresets.value
       mapPresets.value = loadedMapPresets.map(preset => {
         const rawMap = preset?.map ? { ...preset.map } : {}
         if (rawMap.chisel) delete rawMap.chisel
         if (rawMap.binding) delete rawMap.binding
-        // 保留用户实际保存的黑白名单原文，不在加载时按服务器默认语言自动改写（避免国际服下中文词缀被自动转成英文）。
-        return { ...preset, map: cleanMigratedMapConfig(rawMap) }
+        // 国服恒定还原跨服共享或存量污染的已知英文地图词缀为标准简体中文；国际服保留用户实际保存的中/英文原文。
+        const cleaned = cleanMigratedMapConfig(rawMap)
+        const restored = restoreMapProfileAffixesForServer(cleaned, 'atlas', activeServerId)
+        if (restored.changed) mapAffixesRestored = true
+        return { ...preset, map: restored.profile }
       })
-      if (loadedMapPresets.some(preset => preset?.map?.chart || preset?.map?.activeKind)) {
+      if (mapAffixesRestored || loadedMapPresets.some(preset => preset?.map?.chart || preset?.map?.activeKind)) {
         migratedDomains.add('map')
       }
     } else {
       mapPresets.value = [
         { id: 'default', name: '默认预设', map: createDefaultMapConfig() },
-        ...createBuiltinMapPresets()
+        ...createBuiltinMapPresets(builtinLanguage)
       ]
     }
     if (!mapPresets.value.length) {
@@ -584,16 +618,25 @@ export const usePresetStore = defineStore('preset', () => {
 
     const savedHeist = safeReadJson('heistPresets', { expectArray: true })
     const loadedHeist = savedHeist.ok ? savedHeist.value : []
-    heistPresets.value = loadedHeist.map(p => ({
-      ...p,
-      heist: cleanMigratedHeistConfig(p?.heist)
-    }))
+    let heistAffixesRestored = false
+    heistPresets.value = loadedHeist.map(p => {
+      const cleaned = cleanMigratedHeistConfig(p?.heist)
+      const restored = restoreMapProfileAffixesForServer(cleaned, 'heist', activeServerId)
+      if (restored.changed) heistAffixesRestored = true
+      return {
+        ...p,
+        heist: restored.profile
+      }
+    })
     if (!heistPresets.value.some(p => p.id === 'default')) {
       heistPresets.value.unshift({ id: 'default', name: '默认预设', heist: createDefaultHeistConfig() })
     }
     const savedHeistId = safeReadRaw('currentHeistPresetId')
     currentHeistPresetId.value = heistPresets.value.some(p => p.id === savedHeistId) ? savedHeistId : 'default'
-    const heistMigrated = savedHeist.ok && loadedHeist.some(p => Number(p?.heist?.match?.affixRulesVersion || 1) < 2)
+    const heistMigrated = savedHeist.ok && (
+      heistAffixesRestored
+      || loadedHeist.some(p => Number(p?.heist?.match?.affixRulesVersion || 1) < 2)
+    )
     if (heistMigrated) migratedDomains.add('heist')
 
     // 航海海图制作已迁入“过期赛季”独立管理；地图制作页仅保留异界地图与契约蓝图，旧 chart 状态自动回退为 atlas。

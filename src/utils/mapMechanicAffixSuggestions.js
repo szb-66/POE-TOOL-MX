@@ -16,7 +16,7 @@ import {
   normalizeGameLanguage,
   resolveEffectiveGameLanguage
 } from '../../shared/gameLanguage.js'
-import { currentServer } from './serverContext.js'
+import { getActiveServerContext } from './serverContext.js'
 
 const HARVEST_HINT_RE = /花园|花園|根须|根鬚|根系|野性根须|野性根鬚|神圣动物|神聖動物|神圣植物|神聖植物|命能|鬼灵|鬼靈|荒林|原始|鲜活|鮮活|活性|荒野|harvest|sacred|fauna|flora|lifeforce|wisp|roots/i
 const STRONGBOX_HINT_RE = /保险箱|保險箱|箱子|宝箱|寶箱|强盗|強盜|预言师|預言師|秘宝|秘寶|奥术师|奧術師|制图师|製圖師|宝石匠|寶石匠|珠宝师|珠寶師|工匠|特工|侦探|偵探|药师|藥師|灵柩|靈柩|尸爆|屍爆|冰冻|冰凍|流放者|流亡者|丝缕|絲縷|命运卡|命運卡|strongbox|arcanist|diviner|cartographer|gemcutter|operative|artisan|chemist|corpse|freeze|exile|chest/i
@@ -24,10 +24,14 @@ const TIER_NUMBER_RE = /(?:\b\d+\s*[阶階]|(?<![a-z0-9])\d+\s*[阶階]|\btier\s
 const PARENTHESIZED_RANGE_RE = /\(\s*[+-]?\d+(?:\.\d+)?\s*[—–-]\s*[+-]?\d+(?:\.\d+)?\s*\)/g
 
 export function resolveMechanicSuggestionLanguage(options = {}) {
+  const explicitServer = options.serverMode || options.serverId
+  if (typeof explicitServer === 'string' && explicitServer.trim().toLowerCase() === 'cn') {
+    return 'zh-CN'
+  }
   const explicit = normalizeGameLanguage(options.language || options.gameLanguage)
   if (explicit) return explicit
 
-  const serverId = options.serverMode || options.serverId || currentServer?.id || 'cn'
+  const serverId = explicitServer || getActiveServerContext()?.id || 'cn'
   if (options.localizationStatus !== undefined) {
     return resolveEffectiveGameLanguage({
       serverId,

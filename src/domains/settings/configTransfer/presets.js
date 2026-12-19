@@ -5,7 +5,7 @@ import { createSkillPreset, createStoryPreset } from '../../../utils/storyGuide.
 import { cleanVendorConfig } from '../../regex/vendorConfig.js'
 import { cleanMapRegexConfig } from '../../regex/mapRegexConfig.js'
 import { cleanBeastRegexConfig } from '../../regex/beastRegex.js'
-import { currentServer } from '../../../utils/serverContext.js'
+import { getActiveServerContext } from '../../../utils/serverContext.js'
 import { translateMapAffixList } from '../../../utils/crossServerMapAffix.js'
 import {
   ConfigTransferError,
@@ -64,7 +64,7 @@ function importOptions(sectionId) {
     case 'preset.map': return {
       normalizeData: value => {
         const cleaned = cleanMigratedMapConfig(value)
-        if (currentServer.language === 'zh-CN') {
+        if (getActiveServerContext().id === 'cn') {
           cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'atlas', 'zh-CN')
           cleaned.match.requiredMods = translateMapAffixList(cleaned.match.requiredMods, 'atlas', 'zh-CN')
           cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'atlas', 'zh-CN')
@@ -75,7 +75,7 @@ function importOptions(sectionId) {
     case 'preset.heist': return {
       normalizeData: value => {
         const cleaned = cleanMigratedHeistConfig(value)
-        if (currentServer.language === 'zh-CN') {
+        if (getActiveServerContext().id === 'cn') {
           cleaned.match.blacklist = translateMapAffixList(cleaned.match.blacklist, 'heist', 'zh-CN')
           cleaned.match.requiredMods = translateMapAffixList(cleaned.match.requiredMods, 'heist', 'zh-CN')
           cleaned.match.whitelist = translateMapAffixList(cleaned.match.whitelist, 'heist', 'zh-CN')
@@ -86,8 +86,8 @@ function importOptions(sectionId) {
     case 'preset.story': return { transformPreset: preset => createStoryPreset(preset.name, preset) }
     case 'preset.storySkill': return { transformPreset: preset => createSkillPreset(preset.name, preset) }
     case 'preset.vendorRegex': return { normalizeData: cleanVendorConfig }
-    case 'preset.mapRegex': return { normalizeData: value => cleanMapRegexConfig(value, currentServer.language) }
-    case 'preset.beastRegex': return { normalizeData: value => cleanBeastRegexConfig(value, currentServer.language) }
+    case 'preset.mapRegex': return { normalizeData: value => cleanMapRegexConfig(value, getActiveServerContext().language) }
+    case 'preset.beastRegex': return { normalizeData: value => cleanBeastRegexConfig(value, getActiveServerContext().language) }
     default: return {}
   }
 }
