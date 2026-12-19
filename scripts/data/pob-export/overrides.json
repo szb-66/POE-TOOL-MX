@@ -228,6 +228,34 @@
       "en": "{0}% reduced Freeze Duration on you during Effect"
     },
     {
+      "zh": "生效期间，有 {0}% 几率避免被冻结",
+      "en": "{0}% chance to Avoid being Frozen during Effect"
+    },
+    {
+      "zh": "物品稀有度 +{0}%",
+      "en": "{0}% increased Rarity of Items found"
+    },
+    {
+      "zh": "物品稀有度 -{0}%",
+      "en": "{0}% reduced Rarity of Items found"
+    },
+    {
+      "zh": "生效期间物品稀有度 +{0}%",
+      "en": "{0}% increased Rarity of Items found during Effect"
+    },
+    {
+      "zh": "生效期间物品稀有度 -{0}%",
+      "en": "{0}% reduced Rarity of Items found during Effect"
+    },
+    {
+      "zh": "生效期间，物品稀有度 +{0}%",
+      "en": "{0}% increased Rarity of Items found during Effect"
+    },
+    {
+      "zh": "生效期间，物品稀有度 -{0}%",
+      "en": "{0}% reduced Rarity of Items found during Effect"
+    },
+    {
       "zh": "镶嵌的宝石被 {0} 级 {1} 辅助",
       "en": "Socketed Gems are Supported by Level {0} {1}",
       "refs": {

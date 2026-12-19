@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "445d272cdc1e0ccc694e8a7f9f05e53297ec5968be61747b339f19068fb6be40"
+      "sha256": "b828ac5f6e3bf421a4e4aa61964933719cc019a5e5aded0db753971e4e8f3080"
     }
   ],
   "categories": {
@@ -521,11 +521,11 @@
       "unsupported": 18
     },
     "stats": {
-      "total": 61506,
+      "total": 61511,
       "covered": 9845,
-      "added": 42182,
+      "added": 42189,
       "missing": 0,
-      "conflict": 7348,
+      "conflict": 7346,
       "unsupported": 2131
     },
     "strings": {
@@ -864,7 +864,7 @@
   ],
   "details": {
     "path": "coverage-details.json.gz",
-    "sha256": "0dd7161b10d29b73931cd0b92b0103c8a656f8690f924be3f60202b90e608a38",
-    "entries": 83112
+    "sha256": "c8abe8ba745a3daa504fe456b1f24ef93db595622fc594e53985c18d78b9f2e2",
+    "entries": 83117
   }
 }

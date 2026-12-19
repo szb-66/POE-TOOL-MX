@@ -633,6 +633,225 @@ test('同名圣杖按特征词缀消歧，缺少或冲突特征不能猜测', ()
   assert.ok(resolveItemIdentity({ ...ambiguous, explicitMods: ['+5% 闪电抗性上限', '15% chance to Shock'] }, basic).error)
 })
 
+test('国服 5 组同名非传奇底材按装备特征精确消歧，残缺样本保留严格歧义报错', () => {
+  const cdnIcon = path => {
+    const encoded = Buffer.from(`[25,14,{"f":"2DItems/${path}","w":1,"h":1,"scale":1}]`).toString('base64').replace(/=+$/, '')
+    return `https://poecdn.game.qq.com/gen/image/${encoded}/hash/item.png`
+  }
+
+  // 1. 召集法杖：Convoking Wand vs Convening Wand
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '奇迹 禁域', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84,
+    implicitMods: ['召唤生物的伤害提高 29%']
+  }, basic).baseType, 'Convoking Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '奇迹 禁域', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84,
+    implicitMods: ['[Minion|召唤生物]的伤害提高 22%']
+  }, basic).baseType, 'Convening Wand')
+  // 瓦基底后按品质+物理伤害反推
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '瓦尔杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 85, corrupted: true,
+    implicitMods: ['+1 镶嵌宝石等级'],
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '物理伤害', values: [['34-62', 1]] }]
+  }, basic).baseType, 'Convoking Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '瓦尔杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 85, corrupted: true,
+    implicitMods: ['+1 镶嵌宝石等级'],
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '物理伤害', values: [['30-56', 1]] }]
+  }, basic).baseType, 'Convening Wand')
+  // 旧版 1.40 基础攻速 + 局部攻速词缀
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '旧版杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84, corrupted: true,
+    properties: [{ name: '每秒攻击次数', values: [['1.61', 1]] }],
+    explicitMods: ['该装备的攻击速度提高 15%']
+  }, basic).baseType, 'Convoking Wand')
+  // 瓦基底 + 镶嵌高等级宝石抬高需求 / 减属性需求词缀
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '高需求杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84, corrupted: true,
+    requirements: [{ name: '等级', values: [['72', 0]] }, { name: '智慧', values: [['242', 0]] }],
+    socketedItems: [{ requirements: [{ name: '等级', values: [['70', 0]] }, { name: '智慧', values: [['155', 0]] }] }]
+  }, basic).baseType, 'Convoking Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '中阶杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84, corrupted: true,
+    requirements: [{ name: '等级', values: [['72', 0]] }, { name: '智慧', values: [['183', 0]] }],
+    socketedItems: [{ requirements: [{ name: '等级', values: [['72', 0]] }, { name: '智慧', values: [['183', 0]] }] }]
+  }, basic).baseType, 'Convening Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '减需求高阶杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84, corrupted: true,
+    explicitMods: ['属性需求降低 32%'],
+    requirements: [{ name: '等级', values: [['72', 0]] }, { name: '智慧', values: [['164', 1]] }],
+    socketedItems: [{ requirements: [{ name: '等级', values: [['70', 0]] }, { name: '智慧', values: [['155', 0]] }] }]
+  }, basic).baseType, 'Convoking Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低物等杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 68
+  }, basic).baseType, 'Convening Wand')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '图标杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84,
+    icon: cdnIcon('Weapons/OneHandWeapons/Wands/WandAtlas1')
+  }, basic).baseType, 'Convoking Wand')
+  assert.ok(resolveItemIdentity({
+    frameType: 2, name: '残缺杖', baseType: '召集法杖', inventoryId: 'Weapon', ilvl: 84
+  }, basic).error)
+
+  // 2. 丝绒手套：Velour Gloves vs Velvet Gloves
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '闪避手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85,
+    properties: [{ name: '闪避值', values: [['400', 0]] }]
+  }, basic).baseType, 'Velour Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '护盾手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85,
+    properties: [{ name: '能量护盾', values: [['12', 0]] }]
+  }, basic).baseType, 'Velvet Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '图标闪避手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85,
+    icon: cdnIcon('Armours/Gloves/GlovesDex4')
+  }, basic).baseType, 'Velour Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '图标护盾手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85,
+    icon: cdnIcon('Armours/Gloves/GlovesInt2')
+  }, basic).baseType, 'Velvet Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '需求闪避手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85,
+    requirements: [{ name: '等级', values: [['84', 0]] }, { name: '敏捷', values: [['144', 0]] }, { name: '智慧', values: [['155', 0]] }],
+    socketedItems: [{ requirements: [{ name: '等级', values: [['70', 0]] }, { name: '智慧', values: [['155', 0]] }] }]
+  }, basic).baseType, 'Velour Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低物等手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 50
+  }, basic).baseType, 'Velvet Gloves')
+  assert.ok(resolveItemIdentity({
+    frameType: 2, name: '残缺丝绒手', baseType: '丝绒手套', inventoryId: 'Gloves', ilvl: 85
+  }, basic).error)
+
+  // 3. 丝绸手套：Fingerless Silk Gloves vs Silk Gloves
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '图标无指手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84,
+    icon: cdnIcon('Armours/Gloves/FingerlessSilkGloves')
+  }, basic).baseType, 'Fingerless Silk Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '图标低阶手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84,
+    icon: cdnIcon('Armours/Gloves/GlovesInt3')
+  }, basic).baseType, 'Silk Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '法伤基底手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84,
+    implicitMods: ['法术伤害提高 24%']
+  }, basic).baseType, 'Fingerless Silk Gloves')
+  // 瓦基底后按局部护盾词缀 + 品质反推基础护盾
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '瓦高盾手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84, corrupted: true,
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '能量护盾', values: [['216', 1]] }],
+    explicitMods: ['+40 最大能量护盾', '该装备的能量护盾提高 100%']
+  }, basic).baseType, 'Fingerless Silk Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '瓦低盾手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84, corrupted: true,
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '能量护盾', values: [['144', 1]] }],
+    explicitMods: ['+40 最大能量护盾', '该装备的能量护盾提高 100%']
+  }, basic).baseType, 'Silk Gloves')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低物等丝绸手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 60
+  }, basic).baseType, 'Silk Gloves')
+  assert.ok(resolveItemIdentity({
+    frameType: 2, name: '残缺丝绸手', baseType: '丝绸手套', inventoryId: 'Gloves', ilvl: 84
+  }, basic).error)
+
+  // 4. 龙骨细剑：Dragonbone Rapier vs Wyrmbone Rapier
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '高阶细剑', baseType: '龙骨细剑', inventoryId: 'Weapon', ilvl: 82,
+    implicitMods: ['+25% 全域暴击伤害加成'],
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '物理伤害', values: [['70-228', 1]] }],
+    explicitMods: ['该装备附加 10 - 20 基础物理伤害', '该装备的物理伤害提高 100%']
+  }, basic).baseType, 'Dragonbone Rapier')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低阶细剑', baseType: '龙骨细剑', inventoryId: 'Weapon', ilvl: 82,
+    implicitMods: ['+25% 全域暴击伤害加成'],
+    properties: [{ name: '品质', values: [['+20%', 1]] }, { name: '物理伤害', values: [['55-170', 1]] }],
+    explicitMods: ['该装备附加 10 - 20 基础物理伤害', '该装备的物理伤害提高 100%']
+  }, basic).baseType, 'Wyrmbone Rapier')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '需求高阶细剑', baseType: '龙骨细剑', inventoryId: 'Weapon', ilvl: 82,
+    requirements: [{ name: '等级', values: [['58', 0]] }, { name: '敏捷', values: [['185', 0]] }],
+    socketedItems: [{ requirements: [{ name: '等级', values: [['70', 0]] }, { name: '敏捷', values: [['155', 0]] }] }]
+  }, basic).baseType, 'Dragonbone Rapier')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低物等细剑', baseType: '龙骨细剑', inventoryId: 'Weapon', ilvl: 50
+  }, basic).baseType, 'Wyrmbone Rapier')
+  assert.ok(resolveItemIdentity({
+    frameType: 2, name: '残缺细剑', baseType: '龙骨细剑', inventoryId: 'Weapon', ilvl: 82,
+    implicitMods: ['+25% 全域暴击伤害加成']
+  }, basic).error)
+
+  // 5. 重矢箭袋：Heavy Arrow Quiver vs Heavy Quiver
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '现代箭袋', baseType: '重矢箭袋', inventoryId: 'Offhand', ilvl: 84,
+    implicitMods: ['攻击附加 14 - 26 基础物理伤害']
+  }, basic).baseType, 'Heavy Arrow Quiver')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '旧版箭袋', baseType: '重矢箭袋', inventoryId: 'Offhand', ilvl: 84,
+    implicitMods: ['攻击附加 1 - 4 基础物理伤害']
+  }, basic).baseType, 'Heavy Quiver')
+  assert.equal(resolveItemIdentity({
+    frameType: 0, name: '', baseType: '重矢箭袋', inventoryId: 'Offhand', ilvl: 84, corrupted: true,
+    requirements: [{ name: '等级', values: [['61', 0]] }]
+  }, basic).baseType, 'Heavy Arrow Quiver')
+  assert.equal(resolveItemIdentity({
+    frameType: 2, name: '低物等箭袋', baseType: '重矢箭袋', inventoryId: 'Offhand', ilvl: 40, corrupted: true
+  }, basic).baseType, 'Heavy Quiver')
+  assert.ok(resolveItemIdentity({
+    frameType: 2, name: '残缺箭袋', baseType: '重矢箭袋', inventoryId: 'Offhand', ilvl: 84, corrupted: true
+  }, basic).error)
+})
+
+test('工单 FB-20261219-854DF004 完整导出：奇迹 禁域 召集法杖与 3.30 药剂及稀有度词条零警告转换', () => {
+  const f = buildFixture()
+  Object.assign(f.items.items[0], {
+    frameType: 2,
+    name: '奇迹 禁域',
+    baseType: '召集法杖',
+    typeLine: '召集法杖',
+    ilvl: 84,
+    properties: [
+      { name: '物理伤害', values: [['28-52', 0]] },
+      { name: '每秒攻击次数', values: [['1.50', 0]] }
+    ],
+    requirements: [
+      { name: '等级', values: [['72', 0]] },
+      { name: '智慧', values: [['242', 0]] }
+    ],
+    implicitMods: ['召唤生物的伤害提高 28%'],
+    explicitMods: [
+      '[PlayerItemRarity|物品稀有度] +13%',
+      '物品稀有度 -5%'
+    ]
+  })
+  f.items.items.push({
+    id: 'fixture-flask',
+    frameType: 1,
+    name: '',
+    baseType: '水银药剂',
+    typeLine: '水银药剂',
+    ilvl: 84,
+    inventoryId: 'Flask',
+    x: 0,
+    explicitMods: [
+      '生效期间，有 30% 几率避免被冻结',
+      '生效期间物品稀有度 +25%',
+      '生效期间，物品稀有度 +20%'
+    ]
+  })
+  const result = convertBuild(f)
+  assert.deepEqual(result.warnings, [])
+  const $ = xml(result)
+  const weaponText = $('Item').first().text()
+  const flaskText = $('Item').eq(1).text()
+  assert.match(weaponText, /Convoking Wand/)
+  assert.match(weaponText, /Minions deal 28% increased Damage/)
+  assert.match(weaponText, /13% increased Rarity of Items found/)
+  assert.match(weaponText, /5% reduced Rarity of Items found/)
+  assert.match(flaskText, /Quicksilver Flask/)
+  assert.match(flaskText, /30% chance to Avoid being Frozen during Effect/)
+  assert.match(flaskText, /25% increased Rarity of Items found during Effect/)
+  assert.match(flaskText, /20% increased Rarity of Items found during Effect/)
+})
+
 test('嵌套深渊珠宝和旧词缀不丢失，不产生空技能组', () => {
   const f = buildFixture()
   const weapon = f.items.items[0]

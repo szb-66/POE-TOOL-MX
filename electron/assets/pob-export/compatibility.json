@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/data/pob-export/overrides.json",
-      "sha256": "445d272cdc1e0ccc694e8a7f9f05e53297ec5968be61747b339f19068fb6be40"
+      "sha256": "b828ac5f6e3bf421a4e4aa61964933719cc019a5e5aded0db753971e4e8f3080"
     }
   ],
   "data": {
@@ -126999,6 +126999,14 @@
         "en": "Can have a up to 1 Implicit Modifier while Item has this Modifier"
       },
       {
+        "zh": "物品稀有度 +{0}%",
+        "en": "{0}% increased Rarity of Items found"
+      },
+      {
+        "zh": "物品稀有度 -{0}%",
+        "en": "{0}% reduced Rarity of Items found"
+      },
+      {
         "zh": "物品稀有度提高 {0}",
         "en": "{0} increased Rarity of Items found"
       },
@@ -130047,6 +130055,14 @@
         "en": "Every {1} seconds during Effect, deal {0}% of Mana spent in those seconds as Chaos Damage to Enemies within {2} metres"
       },
       {
+        "zh": "生效期间物品稀有度 +{0}%",
+        "en": "{0}% increased Rarity of Items found during Effect"
+      },
+      {
+        "zh": "生效期间物品稀有度 -{0}%",
+        "en": "{0}% reduced Rarity of Items found during Effect"
+      },
+      {
         "zh": "生效期间阻挡受到的 +{0}% 反射伤害",
         "en": "Prevent +{0}% of Reflected Damage during Effect"
       },
@@ -130131,12 +130147,24 @@
         "en": "{0}% reduced Effect of Poison from Critical Hits during Effect"
       },
       {
+        "zh": "生效期间，有 {0}% 几率避免被冻结",
+        "en": "{0}% chance to Avoid being Frozen during Effect"
+      },
+      {
         "zh": "生效期间，每秒获得 {0} 个耐力球",
         "en": "Gain {0} Endurance Charge per Second during Effect"
       },
       {
         "zh": "生效期间，法术伤害格挡几率 +{0}%",
         "en": "+{0}% Chance to Block Spell Damage during Effect"
+      },
+      {
+        "zh": "生效期间，物品稀有度 +{0}%",
+        "en": "{0}% increased Rarity of Items found during Effect"
+      },
+      {
+        "zh": "生效期间，物品稀有度 -{0}%",
+        "en": "{0}% reduced Rarity of Items found during Effect"
       },
       {
         "zh": "生效期间，物理攻击伤害的 {0}% 转化为生命偷取",
