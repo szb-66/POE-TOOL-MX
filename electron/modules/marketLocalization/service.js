@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
@@ -10,6 +11,27 @@ import { validateMarketCatalogSource, validateMarketStructureProfile } from '../
 
 const unavailable = message => Object.assign(new Error(message), { code: 'MARKET_UNAVAILABLE' })
 const REQUIRED_RUNTIME_FILES = ['MarketLocalizationHook.dll', 'market-dependencies.json', 'market-compatibility.json']
+const require = createRequire(import.meta.url)
+
+function loadOriginalFsPromises() {
+  try {
+    return require('original-fs')?.promises || null
+  } catch {
+    return null
+  }
+}
+
+const originalFsp = loadOriginalFsPromises()
+
+export function splitAsarArchivePath(file) {
+  if (typeof file !== 'string' || !file) return null
+  const match = /^((?:.*?[/\\])?[^/\\]+\.asar)[/\\]+(.+)$/i.exec(file)
+  if (!match) return null
+  const archivePath = match[1]
+  const innerPath = match[2].replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!innerPath) return null
+  return { archivePath, innerPath }
+}
 
 async function hashFileAsync(file) {
   const hash = createHash('sha256')
@@ -19,9 +41,23 @@ async function hashFileAsync(file) {
   return hash.digest('hex')
 }
 
-async function fileIdentityAsync(file) {
-  const stat = await fsp.stat(file, { bigint: true })
+export async function fileIdentityAsync(file, { statFn = fsp.stat, archiveStatFn = null } = {}) {
+  const stat = await statFn(file, { bigint: true })
   if (!stat.isFile()) throw unavailable('市集组件或词库不是有效文件')
+  const asar = splitAsarArchivePath(file)
+  if (asar) {
+    // Electron's ASAR fs shim assigns an auto-incrementing virtual inode (and undefined mtimeNs/ctimeNs)
+    // on every stat call to both archive entries and the archive path itself. Bind ASAR-resident files to
+    // the real host archive file via original-fs while still verifying the entry exists and keeps its size.
+    const resolveArchiveStat = archiveStatFn || (statFn !== fsp.stat ? statFn : (originalFsp?.stat || fsp.stat))
+    const archiveStat = await resolveArchiveStat(asar.archivePath, { bigint: true })
+    if (archiveStat.isFile()) {
+      return `${archiveStat.dev}:${archiveStat.ino}:${archiveStat.size}:${archiveStat.mtimeNs}:${archiveStat.ctimeNs}::${asar.innerPath}:${stat.size}`
+    }
+    if (stat.mtimeNs === undefined || stat.ctimeNs === undefined) {
+      throw unavailable('市集组件或词库不是有效文件')
+    }
+  }
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 }
 
@@ -141,9 +177,10 @@ export class MarketHostClient {
 export class MarketLocalizationService extends EventEmitter {
   constructor({ executable, catalogPath, sourceProfilePath = null, storageRoot, localization, serverId = 'cn', platform = process.platform,
     processProbe = probeGameProcesses, hostFactory = () => new MarketHostClient({ executable }),
+    statFn = fsp.stat, archiveStatFn = null,
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, pollMs = 1000 } = {}) {
     super()
-    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, setTimeoutFn, clearTimeoutFn, pollMs })
+    Object.assign(this, { executable, catalogPath, sourceProfilePath, storageRoot, localization, serverId, platform, processProbe, hostFactory, statFn, archiveStatFn, setTimeoutFn, clearTimeoutFn, pollMs })
     this.settingsPath = path.join(storageRoot, 'market-settings.json')
     this.state = { state: 'disabled', autoEnabled: false, enabled: false, busy: false, closing: false, mode: null, pid: null, reason: '', restartRequired: false }
     this.helperAvailable = null
@@ -199,7 +236,8 @@ export class MarketLocalizationService extends EventEmitter {
     const root = path.dirname(this.executable)
     const files = [this.catalogPath, ...REQUIRED_RUNTIME_FILES.map(name => path.join(root, name))]
     if (this.sourceProfilePath && await pathExistsAsync(this.sourceProfilePath)) files.push(this.sourceProfilePath)
-    return (await Promise.all(files.map(fileIdentityAsync))).join('|')
+    const statOptions = { statFn: this.statFn, archiveStatFn: this.archiveStatFn }
+    return (await Promise.all(files.map(file => fileIdentityAsync(file, statOptions)))).join('|')
   }
   async verifyRuntime() {
     let profile

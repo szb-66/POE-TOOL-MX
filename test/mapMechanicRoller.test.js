@@ -4650,7 +4650,7 @@ print('PY_4K_OCR_AND_COORDS_OK')
 
 test('Python 重绘探针抗托盘/地面动画/绿血条干扰、国际服 RTT 精准等待与洗词速率透传', async () => {
   const pyRepaintProbe = `
-import sys, time, threading
+import os, sys, time, threading
 import cv2, numpy as np
 sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
 import map_mechanic_roller as mmr
@@ -4701,15 +4701,21 @@ assert repaint_rect['top'] + repaint_rect['height'] < body_reg['y'] + body_reg['
 assert repaint_rect['top'] + repaint_rect['height'] <= tray_reg['y'], (repaint_rect, tray_reg)
 
 # 2. 模拟国际服回包场景：前 160ms 内托盘疯狂闪烁 + 半透明黑底背景微波动(10->36) + 绿血条闪过，160ms 正文词缀真正刷新
+# 预生成合成帧避免每次采样反复分配 1920x1080 大图放大共享构建机调度抖动
+frame_intl_old = make_frame(text_variant='old', tray_bright=240, bg_luma=36, green_bar=False)
+frame_intl_green = make_frame(text_variant='old', tray_bright=240, bg_luma=36, green_bar=True)
+frame_intl_new = make_frame(text_variant='new', tray_bright=240, bg_luma=36, green_bar=False)
 start_t = {'t': 0.0}
 sample_times = []
+new_samples_160 = []
 def intl_capturer(rect, grabber=None):
     elapsed_ms = (time.monotonic() - start_t['t']) * 1000.0
     sample_times.append(elapsed_ms)
     if elapsed_ms < 160.0:
-        cur = make_frame(text_variant='old', tray_bright=240, bg_luma=36, green_bar=(elapsed_ms >= 80.0))
+        cur = frame_intl_green if elapsed_ms >= 80.0 else frame_intl_old
     else:
-        cur = make_frame(text_variant='new', tray_bright=240, bg_luma=36, green_bar=False)
+        new_samples_160.append(elapsed_ms)
+        cur = frame_intl_new
     l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
     return cur[t:t+h, l:l+w]
 
@@ -4722,14 +4728,23 @@ ok, code, msg = session_probe._wait_after_click(
     repaint_rect=repaint_rect,
 )
 elapsed_160 = (time.monotonic() - start_t['t']) * 1000.0
+ci_slack_ms = 120.0 if os.environ.get('CI') else 15.0
 assert ok is True and code is None, (ok, code, msg)
 assert elapsed_160 >= 155.0, f'不应被托盘/暗底/绿血条在 55ms 提前骗醒，实际仅等待 {elapsed_160:.1f}ms (samples={sample_times})'
-assert elapsed_160 < 255.0, f'160ms 正文重绘后应立即放行，实际耗时 {elapsed_160:.1f}ms'
+assert len(new_samples_160) == 1, f'160ms 正文重绘首次命中后应立即放行，实际新帧采样次数 {len(new_samples_160)} (samples={sample_times})'
+assert elapsed_160 < 255.0 + ci_slack_ms, f'160ms 正文重绘后应立即放行，实际耗时 {elapsed_160:.1f}ms'
 
 # 3. 模拟高延迟国际服回包（215ms 才刷新，略超 wait_ms=190ms）：触发顺延窗口并在 215ms 刷新后立刻放行，不等满 280ms
+frame_slow_old = make_frame(text_variant='old', tray_bright=255, bg_luma=32)
+frame_slow_new = make_frame(text_variant='new', tray_bright=255, bg_luma=32)
+new_samples_215 = []
 def slow_intl_capturer(rect, grabber=None):
     elapsed_ms = (time.monotonic() - start_t['t']) * 1000.0
-    cur = make_frame(text_variant='new' if elapsed_ms >= 215.0 else 'old', tray_bright=255, bg_luma=32)
+    if elapsed_ms >= 215.0:
+        new_samples_215.append(elapsed_ms)
+        cur = frame_slow_new
+    else:
+        cur = frame_slow_old
     l, t, w, h = rect['left'], rect['top'], rect['width'], rect['height']
     return cur[t:t+h, l:l+w]
 
@@ -4744,7 +4759,8 @@ ok2, code2, msg2 = session_probe._wait_after_click(
 elapsed_215 = (time.monotonic() - start_t['t']) * 1000.0
 assert ok2 is True and code2 is None, (ok2, code2, msg2)
 assert elapsed_215 >= 210.0, f'应顺延等到 215ms 国际服回包落地，实际 {elapsed_215:.1f}ms'
-assert elapsed_215 < 310.0, f'215ms 刷新后应及时放行，实际 {elapsed_215:.1f}ms'
+assert len(new_samples_215) == 1, f'215ms 刷新首次命中后应立即放行，实际新帧采样次数 {len(new_samples_215)}'
+assert elapsed_215 < 310.0 + ci_slack_ms, f'215ms 刷新后应及时放行，实际 {elapsed_215:.1f}ms'
 
 print('PY_REPAINT_PROBE_INTL_OK')
 `

@@ -24,7 +24,12 @@ import _m3_path from 'node:path'
 import { EventEmitter as _m3_EventEmitter } from 'node:events'
 import { createHash as _m3_createHash } from 'node:crypto'
 import { PassThrough as _m3_PassThrough, Writable as _m3_Writable } from 'node:stream'
-import { MarketHostClient as _m3_MarketHostClient, MarketLocalizationService as _m3_MarketLocalizationService } from '../electron/modules/marketLocalization/service.js'
+import {
+  MarketHostClient as _m3_MarketHostClient,
+  MarketLocalizationService as _m3_MarketLocalizationService,
+  fileIdentityAsync as _m3_fileIdentityAsync,
+  splitAsarArchivePath as _m3_splitAsarArchivePath
+} from '../electron/modules/marketLocalization/service.js'
 import { registerMarketLocalizationHandlers as _m3_registerMarketLocalizationHandlers } from '../electron/modules/marketLocalization/ipc.js'
 import { serverChannelFailure as _m3_serverChannelFailure } from '../electron/modules/app/serverIpcPolicy.js'
 import { marketStructureProof as _m3_marketStructureProof } from './fixtures/marketRuntime.js'
@@ -377,6 +382,8 @@ await (async () => {
   const Writable = _m3_Writable
   const MarketHostClient = _m3_MarketHostClient
   const MarketLocalizationService = _m3_MarketLocalizationService
+  const fileIdentityAsync = _m3_fileIdentityAsync
+  const splitAsarArchivePath = _m3_splitAsarArchivePath
   const registerMarketLocalizationHandlers = _m3_registerMarketLocalizationHandlers
   const serverChannelFailure = _m3_serverChannelFailure
   const marketStructureProof = _m3_marketStructureProof
@@ -920,6 +927,124 @@ test('市集IPC只接受主窗口主frame，国际服门禁沿用localization前
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:market-enable'), null)
   assert.equal(serverChannelFailure({ id: 'cn' }, 'localization:market-enable').code, 'SERVER_FEATURE_UNAVAILABLE')
   assert.equal(serverChannelFailure({ id: 'international' }, 'localization:market-enable', true).code, 'SERVER_SWITCHING')
+})
+
+test('ASAR内置词库每次stat返回递增虚拟ino且无纳秒时间戳时，仍稳定通过启用校验', async t => {
+  const f = fixture(t)
+  const root = path.dirname(f.catalogPath)
+  const asarPath = path.join(root, 'resources', 'app.asar')
+  const asarCatalogPath = path.join(asarPath, 'electron', 'assets', 'market-localization', 'catalog.json')
+  fs.mkdirSync(path.dirname(asarCatalogPath), { recursive: true })
+  fs.copyFileSync(f.catalogPath, asarCatalogPath)
+  const catalogSize = BigInt(fs.statSync(asarCatalogPath).size)
+
+  let virtualIno = 0n
+  const hostArchiveStat = {
+    isFile: () => true,
+    dev: 852746672n,
+    ino: 6192449487823446n,
+    size: 228407597n,
+    mtimeNs: 1796038816486683200n,
+    ctimeNs: 1796038816486683200n
+  }
+  const statCalls = []
+  const statFn = async (target, opts) => {
+    statCalls.push(target)
+    if (target === asarCatalogPath) {
+      virtualIno += 1n
+      return { isFile: () => true, dev: 1n, ino: virtualIno, size: catalogSize, mtimeNs: undefined, ctimeNs: undefined }
+    }
+    if (target === asarPath) return { ...hostArchiveStat }
+    return fs.promises.stat(target, opts)
+  }
+
+  const service = new MarketLocalizationService({ ...f.options, catalogPath: asarCatalogPath, statFn })
+  t.after(() => service.shutdown())
+  const status = await service.enable()
+  assert.equal(status.state, 'waiting')
+  assert.equal(status.enabled, true)
+  assert.ok(virtualIno >= 2n, '应实际触发至少两次 ASAR 虚拟条目 stat 且虚拟 ino 递增')
+  assert.ok(statCalls.includes(asarPath), '应查询宿主 app.asar 归档文件本体身份')
+})
+
+test('校验期间宿主app.asar或外部Hook组件真实发生变化时仍准确拦截', async t => {
+  for (const scenario of ['asar-changed', 'dll-changed']) {
+    const f = fixture(t)
+    const root = path.dirname(f.catalogPath)
+    const asarPath = path.join(root, 'resources', 'app.asar')
+    const asarCatalogPath = path.join(asarPath, 'electron', 'assets', 'market-localization', 'catalog.json')
+    const dllPath = path.join(root, 'MarketLocalizationHook.dll')
+    fs.mkdirSync(path.dirname(asarCatalogPath), { recursive: true })
+    fs.copyFileSync(f.catalogPath, asarCatalogPath)
+    const catalogSize = BigInt(fs.statSync(asarCatalogPath).size)
+
+    let archiveCalls = 0
+    let dllCalls = 0
+    let virtualIno = 0n
+    const statFn = async (target, opts) => {
+      if (target === asarCatalogPath) {
+        virtualIno += 1n
+        return { isFile: () => true, dev: 1n, ino: virtualIno, size: catalogSize, mtimeNs: undefined, ctimeNs: undefined }
+      }
+      if (target === asarPath) {
+        archiveCalls += 1
+        return {
+          isFile: () => true,
+          dev: 852746672n,
+          ino: 6192449487823446n,
+          size: scenario === 'asar-changed' && archiveCalls > 1 ? 228407999n : 228407597n,
+          mtimeNs: scenario === 'asar-changed' && archiveCalls > 1 ? 1796038819999999999n : 1796038816486683200n,
+          ctimeNs: 1796038816486683200n
+        }
+      }
+      if (target === dllPath) {
+        dllCalls += 1
+        const real = await fs.promises.stat(target, opts)
+        if (scenario === 'dll-changed' && dllCalls > 1) {
+          return { isFile: () => true, dev: real.dev, ino: real.ino, size: real.size, mtimeNs: real.mtimeNs + 1n, ctimeNs: real.ctimeNs }
+        }
+        return real
+      }
+      return fs.promises.stat(target, opts)
+    }
+
+    const service = new MarketLocalizationService({ ...f.options, catalogPath: asarCatalogPath, statFn })
+    t.after(() => service.shutdown())
+    await assert.rejects(service.enable(), /校验期间市集组件或词库发生变化，请重新启用/, scenario)
+    assert.equal(service.getStatus().enabled, false)
+    assert.equal(service.getStatus().state, 'error')
+  }
+})
+
+test('splitAsarArchivePath与fileIdentityAsync正确区分app.asar与app.asar.unpacked真实磁盘路径', async () => {
+  assert.deepEqual(
+    splitAsarArchivePath('C:\\Program Files\\流放助手\\resources\\app.asar\\electron\\assets\\market-localization\\catalog.json'),
+    {
+      archivePath: 'C:\\Program Files\\流放助手\\resources\\app.asar',
+      innerPath: 'electron/assets/market-localization/catalog.json'
+    }
+  )
+  assert.deepEqual(
+    splitAsarArchivePath('/opt/app/resources/app.asar/electron/assets/catalog.json'),
+    {
+      archivePath: '/opt/app/resources/app.asar',
+      innerPath: 'electron/assets/catalog.json'
+    }
+  )
+  assert.equal(splitAsarArchivePath('C:\\Program Files\\流放助手\\resources\\app.asar.unpacked\\electron\\assets\\catalog.json'), null)
+  assert.equal(splitAsarArchivePath('C:\\Program Files\\流放助手\\resources\\app.asar'), null)
+  assert.equal(splitAsarArchivePath('C:\\Program Files\\流放助手\\resources\\localization-helper\\MarketLocalizationHook.dll'), null)
+
+  const seen = []
+  const unpackedFile = 'C:\\Program Files\\流放助手\\resources\\app.asar.unpacked\\electron\\assets\\catalog.json'
+  const id = await fileIdentityAsync(unpackedFile, {
+    statFn: async target => {
+      seen.push(target)
+      return { isFile: () => true, dev: 11n, ino: 22n, size: 33n, mtimeNs: 44n, ctimeNs: 55n }
+    }
+  })
+  assert.deepEqual(seen, [unpackedFile])
+  assert.equal(id, '11:22:33:44:55')
 })
 })()
 

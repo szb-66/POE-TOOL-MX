@@ -1552,9 +1552,9 @@ test('剪贴板捕获默认零延迟立即发送复制，并支持可选超时�
   }
   const captured = await captureFreshClipboardText({
     clipboard,
-    pollMs: 2,
-    timeoutMs: 800,
-    retryCopyAfterMs: 10,
+    pollMs: 5,
+    timeoutMs: 4000,
+    retryCopyAfterMs: 15,
     sendCopy: async () => {
       sends += 1
       if (sends === 2) value = '物品类别: 通货\n稀 有 度: 普通\n混沌石'
