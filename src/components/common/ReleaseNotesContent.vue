@@ -104,7 +104,7 @@ InlineContent.props = {
     border-radius: 4px;
     background: var(--bg-tertiary, var(--el-fill-color-light));
     color: inherit;
-    font-family: Consolas, 'Cascadia Mono', monospace;
+    font-family: var(--font-numeric);
     font-size: .92em;
   }
 

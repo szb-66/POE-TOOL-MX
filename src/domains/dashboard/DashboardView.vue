@@ -105,26 +105,22 @@
       </section>
     </section>
 
-    <section v-if="disabledModules.length" class="disabled-modules-bar" aria-label="未开启模块">
-      <button
-        type="button"
-        class="disabled-modules-toggle"
-        :aria-expanded="showDisabledModules"
-        @click="showDisabledModules = !showDisabledModules"
-      >
-        <div class="disabled-modules-summary">
-          <el-icon><Grid /></el-icon>
-          <span>还有 {{ disabledModules.length }} 个未添加到侧边栏的模块</span>
-          <small>{{ disabledModulePreview }}</small>
-        </div>
-        <span class="disabled-modules-action">
-          {{ showDisabledModules ? '收起' : '展开管理' }}
-          <el-icon :class="{ rotated: showDisabledModules }"><ArrowDown /></el-icon>
-        </span>
-      </button>
+    <el-collapse v-if="disabledModules.length" v-model="disabledModulesOpen" class="disabled-modules-bar" aria-label="未开启模块">
+      <el-collapse-item name="disabled" class="disabled-modules-item">
+        <template #title>
+          <div class="disabled-modules-toggle">
+            <div class="disabled-modules-summary">
+              <el-icon><Grid /></el-icon>
+              <span>还有 {{ disabledModules.length }} 个未添加到侧边栏的模块</span>
+              <small>{{ disabledModulePreview }}</small>
+            </div>
+            <span class="disabled-modules-action">
+              {{ showDisabledModules ? '收起' : '展开管理' }}
+            </span>
+          </div>
+        </template>
 
-      <el-collapse-transition>
-        <div v-if="showDisabledModules" class="disabled-modules-list">
+        <div class="disabled-modules-list">
           <div v-for="module in disabledModules" :key="module.id" class="disabled-module-chip">
             <span class="disabled-chip-icon"><component :is="moduleIcons[module.id]" /></span>
             <div class="disabled-chip-copy">
@@ -142,8 +138,8 @@
             </el-button>
           </div>
         </div>
-      </el-collapse-transition>
-    </section>
+      </el-collapse-item>
+    </el-collapse>
 
     <DashboardStatusDialog
       v-for="item in summaryItems"
@@ -195,6 +191,12 @@ import { reportStartupEvent } from '../../utils/startupReporter'
 const emit = defineEmits(['open-health-help'])
 const selectedState = ref('')
 const showDisabledModules = ref(false)
+const disabledModulesOpen = computed({
+  get: () => (showDisabledModules.value ? ['disabled'] : []),
+  set: (names) => {
+    showDisabledModules.value = Array.isArray(names) ? names.includes('disabled') : names === 'disabled'
+  }
+})
 const mapTrackerDetailsVisible = ref(false)
 const mapTrackerSettingsVisible = ref(false)
 const moduleIcons = {
@@ -425,26 +427,34 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
   border-radius: 10px;
   background: var(--surface-1, var(--bg-primary));
   overflow: hidden;
+
+  :deep(.el-collapse-item__header) {
+    height: auto;
+    min-height: 44px;
+    padding: 0 14px 0 0;
+    border-bottom: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    line-height: normal;
+  }
+  :deep(.el-collapse-item__wrap) {
+    border-bottom: 0;
+    background: transparent;
+  }
+  :deep(.el-collapse-item__content) {
+    padding: 0;
+  }
 }
 .disabled-modules-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: 100%;
-  padding: 11px 16px;
-  border: 0;
-  background: transparent;
+  flex: 1;
+  min-width: 0;
+  padding: 11px 10px 11px 16px;
   color: var(--text-secondary);
-  font: inherit;
   font-size: 13px;
-  cursor: pointer;
-  transition: color .15s ease, background-color .15s ease;
-
-  &:hover {
-    color: var(--text-primary);
-    background: var(--surface-2, var(--el-fill-color-light));
-  }
 }
 .disabled-modules-summary {
   display: flex;
@@ -517,8 +527,6 @@ onMounted(() => reportStartupEvent('dashboard-ready'))
 }
 
 @media (max-width: 780px) {
-  .dashboard-page { padding: 15px; }
-  .page-heading { align-items: flex-start; }
   .summary-band--compact { margin-left: 0; width: 100%; flex-wrap: wrap; }
   .summary-band:not(.summary-band--compact) { grid-template-columns: 1fr; }
   .summary-band:not(.summary-band--compact) > button { border-right: 0; border-bottom: 1px solid var(--border-base); }

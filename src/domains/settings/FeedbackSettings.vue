@@ -1949,7 +1949,7 @@ onBeforeUnmount(() => {
   .conversation-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .conversation-detail-header { flex-wrap: wrap; }
   .detail-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .detail-id-btn { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .detail-id-btn { font-family: var(--font-numeric); font-size: 12px; }
   .conversation-list { display: grid; gap: 8px; }
   .conversation-item {
     width: 100%;

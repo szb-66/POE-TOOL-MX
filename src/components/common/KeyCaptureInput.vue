@@ -11,14 +11,16 @@
     <span v-if="capturing" class="capture-prompt">请按下按键…</span>
     <span v-else-if="modelValue" class="key-value">{{ modelValue }}</span>
     <span v-else class="placeholder">{{ placeholder }}</span>
-    <button
+    <el-button
       v-if="!capturing && allowEmpty && modelValue"
-      type="button"
+      link
+      type="info"
+      size="small"
       class="clear-button"
       aria-label="清空快捷键"
       title="清空快捷键"
       @click.stop="clearValue"
-    >清空</button>
+    >清空</el-button>
     <span v-else class="edit-tip">{{ capturing ? 'Esc 取消' : '点击录入' }}</span>
   </div>
 </template>
@@ -104,10 +106,10 @@ onBeforeUnmount(() => {
 .key-capture.capturing { box-shadow: 0 0 0 2px var(--el-color-primary-light-8); }
 .key-capture.invalid:not(.capturing) { border-color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .key-capture.disabled { cursor: not-allowed; opacity: .6; }
-.key-value { color: var(--el-text-color-primary); font-family: Consolas, monospace; }
+.key-value { color: var(--el-text-color-primary); font-family: var(--font-numeric); }
 .capture-prompt { color: var(--el-color-primary); }
 .placeholder { color: var(--el-text-color-placeholder); }
 .edit-tip { flex: 0 0 auto; font-size: 11px; color: var(--el-text-color-placeholder); }
-.clear-button { flex: 0 0 auto; margin: 0; padding: 2px 4px; border: 0; background: transparent; color: var(--el-text-color-secondary); font: inherit; font-size: 11px; cursor: pointer; }
-.clear-button:hover, .clear-button:focus-visible { color: var(--el-color-danger); outline: none; }
+.clear-button { flex: 0 0 auto; padding: 0 4px; font-size: 11px; }
+.clear-button:hover, .clear-button:focus-visible { color: var(--el-color-danger); }
 </style>

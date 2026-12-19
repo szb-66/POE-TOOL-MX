@@ -42,18 +42,15 @@
           <label class="field-label">2. 最低物品等级</label>
           <div class="ilvl-controls">
             <el-input-number v-model="minItemLevel" :min="1" :max="100" controls-position="right" @change="onItemLevelChange" />
-            <div class="ilvl-presets">
-              <button
+            <el-radio-group :model-value="minItemLevel" size="small" class="ilvl-presets" @change="setQuickItemLevel">
+              <el-radio-button
                 v-for="lvl in [82, 84, 85, 86]"
                 :key="lvl"
-                type="button"
-                class="ilvl-chip"
-                :class="{ 'is-active': minItemLevel === lvl }"
-                @click="setQuickItemLevel(lvl)"
+                :value="lvl"
               >
                 {{ lvl }}
-              </button>
-            </div>
+              </el-radio-button>
+            </el-radio-group>
           </div>
         </div>
       </div>

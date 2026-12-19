@@ -89,17 +89,26 @@
         <span class="usage-step">3. 按启停热键自动鉴定并洗词（每次点击自动移开防遮挡，按 <kbd class="inline-kbd">{{ emergencyShortcut }}</kbd> 随时急停）</span>
       </div>
 
-      <div class="accuracy-tip-strip" role="note" aria-label="识别率优化提示">
-        <el-icon class="accuracy-tip-icon" aria-hidden="true"><InfoFilled /></el-icon>
-        <div class="accuracy-tip-content">
-          <strong class="accuracy-tip-title">识别率优化提示：</strong>建议在游戏设置中关闭
-          <span
-            v-for="settingName in RECOMMENDED_DISABLED_GAME_SETTINGS"
-            :key="settingName"
-            class="accuracy-tip-chip"
-          >{{ settingName }}</span>，减少血条遮挡与画面抖动以提高识别准确率。
-        </div>
-      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="accuracy-tip-strip"
+        aria-label="识别率优化提示"
+      >
+        <template #default>
+          <div class="accuracy-tip-content">
+            <strong class="accuracy-tip-title">识别率优化提示：</strong>建议在游戏设置中关闭
+            <el-tag
+              v-for="settingName in RECOMMENDED_DISABLED_GAME_SETTINGS"
+              :key="settingName"
+              size="small"
+              effect="plain"
+              class="accuracy-tip-chip"
+            >{{ settingName }}</el-tag>，减少血条遮挡与画面抖动以提高识别准确率。
+          </div>
+        </template>
+      </el-alert>
 
       <el-form label-width="110px" label-position="left" class="hotkey-form">
         <el-row :gutter="16">
@@ -133,33 +142,23 @@
             <strong>预设方案与洗词策略</strong>
             <el-tag size="small" effect="plain">按服务器独立保存</el-tag>
           </div>
-          <div class="preset-toolbar">
-            <el-select
-              :model-value="store.config.activePresetId"
-              class="preset-select"
-              :disabled="store.running"
-              @update:model-value="store.selectPreset($event)"
-            >
-              <el-option
-                v-for="item in store.config.presets"
-                :key="item.id"
-                :label="item.name"
-                :value="item.id"
-              />
-            </el-select>
-            <el-button size="small" :disabled="store.running" @click="handleCreatePreset">新建</el-button>
-            <el-button size="small" :disabled="store.running || !activePreset" @click="handleDuplicatePreset">复制</el-button>
-            <el-button size="small" :disabled="store.running || !activePreset" @click="handleRenamePreset">重命名</el-button>
-            <el-button
-              size="small"
-              type="danger"
-              plain
-              :disabled="store.running || store.config.presets.length <= 1"
-              @click="handleDeletePreset"
-            >
-              删除
-            </el-button>
-          </div>
+          <PresetBar
+            class="preset-toolbar"
+            size="small"
+            select-width="200px"
+            :model-value="store.config.activePresetId"
+            :presets="store.config.presets"
+            :disabled="store.running"
+            show-duplicate
+            :can-duplicate="Boolean(activePreset)"
+            :can-rename="Boolean(activePreset)"
+            :can-delete="store.config.presets.length > 1"
+            @update:model-value="store.selectPreset($event)"
+            @create="handleCreatePreset"
+            @duplicate="handleDuplicatePreset"
+            @rename="handleRenamePreset"
+            @delete="handleDeletePreset"
+          />
         </div>
       </template>
 
@@ -771,7 +770,8 @@
 <script setup>
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Delete, InfoFilled, Plus, QuestionFilled } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Plus, QuestionFilled } from '@element-plus/icons-vue'
+import PresetBar from '@/components/common/PresetBar.vue'
 import {
   MECHANIC_CURRENCY_LABELS,
   MECHANIC_MATCH_MODES,
@@ -1611,38 +1611,38 @@ async function copyAffixLine(line) {
   }
 }
 
-:global(.mechanic-affix-suggestion-popper) {
-  min-width: min(460px, 90vw) !important;
-  max-width: min(600px, 92vw) !important;
-  width: auto !important;
-  border: 1px solid var(--border-base) !important;
-  background: var(--surface-2, var(--el-bg-color-overlay)) !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42) !important;
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper) {
+  min-width: min(460px, 90vw);
+  max-width: min(600px, 92vw);
+  width: auto;
+  border: 1px solid var(--border-base);
+  background: var(--surface-2, var(--el-bg-color-overlay));
+  box-shadow: var(--el-box-shadow);
   overflow: hidden;
 }
 
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion) {
-  width: 100% !important;
-  min-width: min(460px, 90vw) !important;
-  max-width: min(600px, 92vw) !important;
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion) {
+  width: 100%;
+  min-width: min(460px, 90vw);
+  max-width: min(600px, 92vw);
   box-sizing: border-box;
 }
 
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__wrap) {
-  max-height: min(380px, 56vh) !important;
-  overflow-y: auto !important;
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__wrap) {
+  max-height: min(380px, 56vh);
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 4px 0;
   box-sizing: border-box;
 }
 
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__list) {
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion__list) {
   width: 100%;
   box-sizing: border-box;
 }
 
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li) {
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li) {
   height: auto;
   min-height: 54px;
   padding: 8px 12px;
@@ -1652,16 +1652,16 @@ async function copyAffixLine(line) {
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li:hover),
-:global(.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li.highlighted) {
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li:hover),
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper .el-autocomplete-suggestion li.highlighted) {
   border-left-color: var(--brand-color, var(--el-color-primary));
-  background-color: color-mix(in srgb, var(--brand-color, #C5A46D) 14%, var(--surface-2, #1C2129)) !important;
+  background-color: color-mix(in srgb, var(--brand-color, var(--el-color-primary)) 14%, var(--surface-2, var(--el-bg-color-overlay)));
 }
 
-:global(.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li:hover),
-:global(.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li.highlighted) {
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li:hover),
+:global(.el-popper.el-autocomplete__popper.mechanic-affix-suggestion-popper--blacklist .el-autocomplete-suggestion li.highlighted) {
   border-left-color: var(--el-color-danger);
-  background-color: color-mix(in srgb, var(--el-color-danger) 14%, var(--surface-2, #1C2129)) !important;
+  background-color: color-mix(in srgb, var(--el-color-danger) 14%, var(--surface-2, var(--el-bg-color-overlay)));
 }
 
 :global(.mechanic-affix-suggestion-popper .mechanic-suggestion-item) {

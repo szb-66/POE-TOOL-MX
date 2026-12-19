@@ -354,8 +354,8 @@ test('跨模块契约: TitleBar、首页快捷启动台、一键校准闭环与 
   assert.match(titleBar, /立即全部急停/)
   assert.match(titleBar, /刷新检测/)
 
-  // 契约 3: 首页标题、玩家向分组展示名、快捷启动台、一键校准、折叠未开启模块与紧凑绿条
-  assert.match(dashboardView, /<h1>流放主页<\/h1>/)
+  // 契约 3: 首页去重页内大标题、玩家向分组展示名、快捷启动台、一键校准、折叠未开启模块与紧凑绿条
+  assert.doesNotMatch(dashboardView, /<h1\b/)
   assert.match(dashboardView, /<QuickSessionBar\s*\/>/)
   assert.match(dashboardView, /disabled-modules-bar/)
   assert.match(dashboardView, /compact: !healthHasIssues/)

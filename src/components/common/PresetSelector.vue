@@ -1,48 +1,21 @@
 <template>
-  <div class="preset-selector">
-    <el-select
-      v-model="currentPresetId"
-      placeholder="选择预设"
-      style="width: 200px"
-      @change="handlePresetChange"
-    >
-      <el-option
-        v-for="preset in presets"
-        :key="preset.id"
-        :label="preset.name"
-        :value="preset.id"
-      />
-    </el-select>
-    <el-button
-      type="primary"
-      :icon="Plus"
-      @click="handleAddPreset"
-      style="margin-left: 10px"
-    >
-      新建预设
-    </el-button>
-    <el-button
-      v-if="currentPresetId !== 'default'"
-      type="danger"
-      :icon="Delete"
-      @click="handleDeletePreset"
-    >
-      删除
-    </el-button>
-    <el-button
-      type="info"
-      :icon="Edit"
-      @click="handleEditPresetName"
-      style="margin-left: 10px"
-    >
-      重命名
-    </el-button>
-  </div>
+  <PresetBar
+    v-model="currentPresetId"
+    class="preset-selector"
+    :presets="presets"
+    select-width="200px"
+    create-label="新建预设"
+    :show-delete="currentPresetId !== 'default'"
+    @change="handlePresetChange"
+    @create="handleAddPreset"
+    @rename="handleEditPresetName"
+    @delete="handleDeletePreset"
+  />
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { Plus, Delete, Edit } from '@element-plus/icons-vue'
+import PresetBar from './PresetBar.vue'
 import { usePresetStore } from '../../stores/preset'
 
 const props = defineProps({
@@ -182,16 +155,3 @@ function handleDeletePreset() {
   }).catch(() => {})
 }
 </script>
-
-<style scoped lang="less">
-.preset-selector {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-
-  :deep(.el-button) {
-    margin-left: 0 !important;
-  }
-}
-</style>

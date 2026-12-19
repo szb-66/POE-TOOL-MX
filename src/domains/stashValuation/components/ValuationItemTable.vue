@@ -88,7 +88,10 @@
           @click="toggleSort(col.key)"
         >
           {{ col.label }}
-          <span v-if="store.sortBy === col.key" class="sort-arrow">{{ store.sortOrder === 'desc' ? '↓' : '↑' }}</span>
+          <el-icon v-if="store.sortBy === col.key" class="sort-arrow">
+            <CaretBottom v-if="store.sortOrder === 'desc'" />
+            <CaretTop v-else />
+          </el-icon>
         </el-button>
       </div>
     </div>
@@ -312,7 +315,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
+import { CaretBottom, CaretTop, Search } from '@element-plus/icons-vue'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import {
   VALUATION_CATEGORIES,
@@ -547,7 +550,7 @@ async function onCheckSingleSell(row) {
 
 .sort-arrow {
   margin-left: 3px;
-  font-weight: 700;
+  font-size: 12px;
 }
 
 .item-cell {

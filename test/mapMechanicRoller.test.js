@@ -465,10 +465,13 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
 
   // 页面三 Tab 对齐项目统一页签布局且保持向后兼容
   const combatView = readRepo('src/domains/combat/CombatView.vue')
-  assert.match(combatView, /primary-page--column/)
-  assert.match(combatView, /primary-page__tabs/)
-  assert.match(combatView, /primary-page__scroll/)
-  assert.match(combatView, /primary-page__content/)
+  const pageShell = readRepo('src/components/Layout/PrimaryPageShell.vue')
+  assert.match(combatView, /<PrimaryPageShell\b/)
+  assert.match(combatView, /<template #tabs>/)
+  assert.match(pageShell, /primary-page--column/)
+  assert.match(pageShell, /primary-page__tabs/)
+  assert.match(pageShell, /primary-page__scroll/)
+  assert.match(pageShell, /primary-page__content/)
   assert.match(combatView, /<el-tabs/)
   assert.match(combatView, /name="potion"/)
   assert.match(combatView, /name="portal"/)

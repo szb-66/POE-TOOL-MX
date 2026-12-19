@@ -8,7 +8,7 @@
       </el-tabs>
     </template>
     <template #tabs-extra>
-      <el-tag size="small" effect="plain">S30 赛季玩法归档</el-tag>
+      <el-tag size="small" effect="plain">S30 过期赛季归档</el-tag>
     </template>
 
     <template v-if="activeLegacyTab === 's30-chart'">

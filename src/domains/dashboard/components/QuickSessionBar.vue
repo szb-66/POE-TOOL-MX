@@ -110,25 +110,15 @@
       </div>
     </div>
 
-    <div
+    <el-alert
       v-if="lastReport?.needsCalibration?.length"
+      type="info"
+      show-icon
+      closable
       class="calibration-banner"
-      role="status"
+      title="以下模块尚未校准，已自动跳过（其余就绪项照常运行）"
+      @close="quickSessionStore.clearReport()"
     >
-      <div class="calibration-banner-head">
-        <div class="calibration-banner-title">
-          <el-icon><InfoFilled /></el-icon>
-          <span>以下模块尚未校准，已自动跳过（其余就绪项照常运行）</span>
-        </div>
-        <button
-          type="button"
-          class="banner-close"
-          aria-label="关闭提示"
-          @click="quickSessionStore.clearReport()"
-        >
-          <el-icon><Close /></el-icon>
-        </button>
-      </div>
       <div class="calibration-items">
         <div
           v-for="item in lastReport.needsCalibration"
@@ -149,14 +139,14 @@
           </el-button>
         </div>
       </div>
-    </div>
+    </el-alert>
   </section>
 </template>
 
 <script setup>
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
-import { Close, InfoFilled, Lightning, Setting, SwitchButton, VideoPlay } from '@element-plus/icons-vue'
+import { Lightning, Setting, SwitchButton, VideoPlay } from '@element-plus/icons-vue'
 import { useQuickSessionStore } from '@/stores/quickSession'
 
 const quickSessionStore = useQuickSessionStore()

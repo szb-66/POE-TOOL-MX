@@ -256,9 +256,10 @@
             @click="toggleSort(col.key)"
           >
             {{ col.label }}
-            <span v-if="store.sellCompareSortBy === col.key" class="sort-arrow">
-              {{ store.sellCompareSortOrder === 'desc' ? '↓' : '↑' }}
-            </span>
+            <el-icon v-if="store.sellCompareSortBy === col.key" class="sort-arrow">
+              <CaretBottom v-if="store.sellCompareSortOrder === 'desc'" />
+              <CaretTop v-else />
+            </el-icon>
           </el-button>
         </div>
       </div>
@@ -462,7 +463,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
+import { CaretBottom, CaretTop, Search } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron.js'
 import { useStashValuationStore } from '@/stores/stashValuation.js'
 import {
@@ -885,7 +886,7 @@ function onIconError(event) {
 
 .sort-arrow {
   margin-left: 3px;
-  font-weight: 700;
+  font-size: 12px;
 }
 
 .item-cell {

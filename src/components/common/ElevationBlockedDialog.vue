@@ -11,11 +11,7 @@
     <template #header>
       <div class="blocked-header">
         <span class="blocked-header-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3L4.5 6.2V11.8C4.5 16.5 7.7 20.3 12 21.5C16.3 20.3 19.5 16.5 19.5 11.8V6.2L12 3Z" />
-            <path d="M12 8.5V12.8" />
-            <circle cx="12" cy="16" r="0.6" fill="currentColor" stroke="none" />
-          </svg>
+          <el-icon><WarnTriangleFilled /></el-icon>
         </span>
         <div class="blocked-header-text">
           <h3 class="blocked-title">{{ ELEVATION_BLOCKED_DIALOG_TITLE }}</h3>
@@ -109,7 +105,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Check, CopyDocument, FolderOpened, Warning } from '@element-plus/icons-vue'
+import { Check, CopyDocument, FolderOpened, WarnTriangleFilled, Warning } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import {
   ELEVATION_BLOCKED_DIALOG_TITLE,

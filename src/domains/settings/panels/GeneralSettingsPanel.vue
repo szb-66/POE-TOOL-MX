@@ -80,12 +80,14 @@
                     :data-shortcut-conflict-key="field.key"
                   >
                     <span class="shortcut-conflict-note__text">{{ conflictFor(field.key).message }}</span>
-                    <button
+                    <el-button
                       v-if="field.key !== 'end'"
-                      type="button"
+                      link
+                      type="danger"
+                      size="small"
                       class="shortcut-conflict-clear"
                       @click="handleShortcutsChange(field.key, '')"
-                    >一键清空</button>
+                    >一键清空</el-button>
                   </div>
                 </div>
               </el-form-item>

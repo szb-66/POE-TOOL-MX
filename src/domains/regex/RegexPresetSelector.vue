@@ -1,17 +1,19 @@
 <template>
-  <div class="regex-preset-selector">
-    <el-select v-model="currentId" placeholder="选择预设" class="preset-select">
-      <el-option v-for="preset in presets" :key="preset.id" :label="preset.name" :value="preset.id" />
-    </el-select>
-    <el-button :icon="Plus" @click="addPreset">新建</el-button>
-    <el-button :icon="Edit" @click="renamePreset">重命名</el-button>
-    <el-button v-if="currentId !== 'default'" type="danger" plain :icon="Delete" @click="deletePreset">删除</el-button>
-  </div>
+  <PresetBar
+    v-model="currentId"
+    class="regex-preset-selector"
+    :presets="presets"
+    select-width="180px"
+    :show-delete="currentId !== 'default'"
+    @create="addPreset"
+    @rename="renamePreset"
+    @delete="deletePreset"
+  />
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { Delete, Edit, Plus } from '@element-plus/icons-vue'
+import PresetBar from '@/components/common/PresetBar.vue'
 import { useRegexPresetStore } from './regexPresetStore.js'
 import { recordFeatureUsage } from '../../utils/featureUsage.js'
 
@@ -46,8 +48,3 @@ function deletePreset() {
     .then(() => store.remove(props.kind, currentId.value)).catch(() => {})
 }
 </script>
-
-<style scoped lang="less">
-.regex-preset-selector { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.preset-select { width: 180px; }
-</style>

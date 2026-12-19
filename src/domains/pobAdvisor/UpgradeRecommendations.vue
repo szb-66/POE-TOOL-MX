@@ -12,9 +12,12 @@
         <span class="section-sub">优先展示构筑红线，其次按 PoB 实算综合收益排序 · 勾选可组合试算</span>
       </div>
 
-      <div v-if="!resolvedTopActions.length" class="empty-tip">
-        当前构筑基础维度已非常完善，可展开下方「装备」分组执行市集换装试算，或导入「参考 PoB」进一步挖掘高阶提升。
-      </div>
+      <el-empty
+        v-if="!resolvedTopActions.length"
+        :image-size="48"
+        class="empty-tip"
+        description="当前构筑基础维度已非常完善，可展开下方「装备」分组执行市集换装试算，或导入「参考 PoB」进一步挖掘高阶提升。"
+      />
 
       <div v-else class="top3-list">
         <div
@@ -49,16 +52,17 @@
                   <span v-if="item.isMergedLevelUp" class="levelup-count-pill">
                     共 {{ item.levelUpOptions.length }} 个加点方案
                   </span>
-                  <button
+                  <el-button
                     v-if="item.isMergedLevelUp"
-                    type="button"
+                    text
+                    size="small"
                     class="levelup-toggle-btn"
                     :aria-expanded="isExpanded('top:levelUp')"
                     @click="toggleGroup('top:levelUp')"
                   >
                     <span>{{ isExpanded('top:levelUp') ? '收起备选方案' : '展开备选方案' }}</span>
                     <el-icon class="levelup-chevron" :class="{ open: isExpanded('top:levelUp') }"><ArrowDown /></el-icon>
-                  </button>
+                  </el-button>
                 </div>
                 <div class="action-title">{{ item.title }}</div>
                 <div v-if="item.desc" class="action-desc">{{ item.desc }}</div>
@@ -192,37 +196,37 @@
       </el-button>
     </div>
 
-    <section class="accordion-stack">
+    <el-collapse v-model="activeGroupNames" class="accordion-stack">
       <!-- 分组 1：防御 -->
       <div ref="defenseGroupRef" class="group-panel" :class="{ open: openGroups.defense }">
-        <button type="button" class="group-trigger" @click="toggleSection('defense')">
-          <div class="group-trigger-left">
-            <span class="group-icon-box">
-              <svg class="linear-svg" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
-            </span>
-            <div class="group-title-col">
-              <span class="group-name">防御</span>
-              <span class="group-summary-text">承伤转换机制、四抗明细与生存体检</span>
+        <el-collapse-item name="defense" class="group-collapse-item">
+          <template #title>
+            <div class="group-trigger">
+              <div class="group-trigger-left">
+                <span class="group-icon-box">
+                  <el-icon><Lock /></el-icon>
+                </span>
+                <div class="group-title-col">
+                  <span class="group-name">防御</span>
+                  <span class="group-summary-text">承伤转换机制、四抗明细与生存体检</span>
+                </div>
+              </div>
+              <div class="group-trigger-right">
+                <div class="summary-chips">
+                  <span class="summary-chip" :class="defenseCritCount > 0 ? 'danger' : 'ok'">
+                    {{ defenseCritCount > 0 ? `${defenseCritCount} 项红线` : '0 红线' }}
+                  </span>
+                  <span v-if="defenseWarnCount > 0" class="summary-chip warn">{{ defenseWarnCount }} 项待优化</span>
+                  <span v-if="activeMechanics.length > 0" class="summary-chip info">
+                    {{ activeMechanics.length }} 项抗性机制已生效
+                  </span>
+                  <span v-if="defenseOkCount > 0" class="summary-chip">{{ defenseOkCount }} 项已达标</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="group-trigger-right">
-            <div class="summary-chips">
-              <span class="summary-chip" :class="defenseCritCount > 0 ? 'danger' : 'ok'">
-                {{ defenseCritCount > 0 ? `${defenseCritCount} 项红线` : '0 红线' }}
-              </span>
-              <span v-if="defenseWarnCount > 0" class="summary-chip warn">{{ defenseWarnCount }} 项待优化</span>
-              <span v-if="activeMechanics.length > 0" class="summary-chip info">
-                {{ activeMechanics.length }} 项抗性机制已生效
-              </span>
-              <span v-if="defenseOkCount > 0" class="summary-chip">{{ defenseOkCount }} 项已达标</span>
-            </div>
-            <el-icon class="chevron-icon"><ArrowDown /></el-icon>
-          </div>
-        </button>
+          </template>
 
-        <div v-if="openGroups.defense" class="group-body">
+          <div class="group-body">
           <!-- 四抗与承伤转换明细矩阵 -->
           <div class="sub-block">
             <div class="sub-block-head">
@@ -317,16 +321,17 @@
                       <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
                         {{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
                       </div>
-                      <button
+                      <el-button
                         v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
-                        type="button"
+                        text
+                        size="small"
                         class="levelup-toggle-btn alt-inline-toggle"
                         :aria-expanded="isExpanded('def:levelUp')"
                         @click="toggleGroup('def:levelUp')"
                       >
                         <span>{{ isExpanded('def:levelUp') ? '收起备选方案' : '展开全部加点方案' }}</span>
                         <el-icon class="levelup-chevron" :class="{ open: isExpanded('def:levelUp') }"><ArrowDown /></el-icon>
-                      </button>
+                      </el-button>
                     </div>
                   </div>
                   <div class="compact-card-right">
@@ -408,35 +413,38 @@
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </el-collapse-item>
       </div>
 
       <!-- 分组 2：输出 -->
       <div ref="offenseGroupRef" class="group-panel" :class="{ open: openGroups.offense }">
-        <button type="button" class="group-trigger" @click="toggleSection('offense')">
-          <div class="group-trigger-left">
-            <span class="group-icon-box">
-              <el-icon><Lightning /></el-icon>
-            </span>
-            <div class="group-title-col">
-              <span class="group-name">输出</span>
-              <span class="group-summary-text">
-                技能宝石升级、项链涂油与天赋树优化{{ isMaxLevel ? '（Lv.100 已隐藏升级加点）' : '' }}
-              </span>
+        <el-collapse-item name="offense" class="group-collapse-item">
+          <template #title>
+            <div class="group-trigger">
+              <div class="group-trigger-left">
+                <span class="group-icon-box">
+                  <el-icon><Lightning /></el-icon>
+                </span>
+                <div class="group-title-col">
+                  <span class="group-name">输出</span>
+                  <span class="group-summary-text">
+                    技能宝石升级、项链涂油与天赋树优化{{ isMaxLevel ? '（Lv.100 已隐藏升级加点）' : '' }}
+                  </span>
+                </div>
+              </div>
+              <div class="group-trigger-right">
+                <div class="summary-chips">
+                  <span v-if="offenseCritCount > 0" class="summary-chip danger">{{ offenseCritCount }} 项红线</span>
+                  <span v-if="offenseWarnCount > 0" class="summary-chip warn">{{ offenseWarnCount }} 项待优化</span>
+                  <span class="summary-chip info">{{ offenseUpgradeCount }} 项可提升</span>
+                  <span v-if="bestOffenseDpsPct > 0.2" class="summary-chip ok">最高 DPS +{{ bestOffenseDpsPct.toFixed(1) }}%</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="group-trigger-right">
-            <div class="summary-chips">
-              <span v-if="offenseCritCount > 0" class="summary-chip danger">{{ offenseCritCount }} 项红线</span>
-              <span v-if="offenseWarnCount > 0" class="summary-chip warn">{{ offenseWarnCount }} 项待优化</span>
-              <span class="summary-chip info">{{ offenseUpgradeCount }} 项可提升</span>
-              <span v-if="bestOffenseDpsPct > 0.2" class="summary-chip ok">最高 DPS +{{ bestOffenseDpsPct.toFixed(1) }}%</span>
-            </div>
-            <el-icon class="chevron-icon"><ArrowDown /></el-icon>
-          </div>
-        </button>
+          </template>
 
-        <div v-if="openGroups.offense" class="group-body">
+          <div class="group-body">
           <!-- 输出体检 -->
           <div v-if="offenseFindings.length" class="sub-block">
             <div class="sub-block-head"><span class="sub-block-title">输出与主技能组体检</span></div>
@@ -655,16 +663,17 @@
                       <div v-if="resolveGroupActiveCard(group).violations?.length" class="violation-line">
                         约束提示：{{ resolveGroupActiveCard(group).violations.map(v => v.message).join('；') }}
                       </div>
-                      <button
+                      <el-button
                         v-if="group.isLevelUpGroup && groupOptions(group).length >= 2"
-                        type="button"
+                        text
+                        size="small"
                         class="levelup-toggle-btn alt-inline-toggle"
                         :aria-expanded="isExpanded(`pas:${group.groupKey}`)"
                         @click="toggleGroup(`pas:${group.groupKey}`)"
                       >
                         <span>{{ isExpanded(`pas:${group.groupKey}`) ? '收起备选方案' : '展开全部加点方案' }}</span>
                         <el-icon class="levelup-chevron" :class="{ open: isExpanded(`pas:${group.groupKey}`) }"><ArrowDown /></el-icon>
-                      </button>
+                      </el-button>
                       <el-button
                         v-else-if="group.alternatives.length"
                         link
@@ -781,35 +790,38 @@
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </el-collapse-item>
       </div>
 
       <!-- 分组 3：装备（装备/药剂/属性体检 + 市集换装试算 + 参考 PoB 抄作业） -->
       <div ref="equipmentGroupRef" class="group-panel" :class="{ open: openGroups.equipment }">
-        <button type="button" class="group-trigger" @click="toggleSection('equipment')">
-          <div class="group-trigger-left">
-            <span class="group-icon-box">
-              <el-icon><Box /></el-icon>
-            </span>
-            <div class="group-title-col">
-              <span class="group-name">装备</span>
-              <span class="group-summary-text">装备/药剂体检、槽位脱装缺口、市集换装试算与参考对比</span>
+        <el-collapse-item name="equipment" class="group-collapse-item">
+          <template #title>
+            <div class="group-trigger">
+              <div class="group-trigger-left">
+                <span class="group-icon-box">
+                  <el-icon><Box /></el-icon>
+                </span>
+                <div class="group-title-col">
+                  <span class="group-name">装备</span>
+                  <span class="group-summary-text">装备/药剂体检、槽位脱装缺口、市集换装试算与参考对比</span>
+                </div>
+              </div>
+              <div class="group-trigger-right">
+                <div class="summary-chips">
+                  <span v-if="equipmentCritCount > 0" class="summary-chip danger">{{ equipmentCritCount }} 项红线</span>
+                  <span v-else class="summary-chip ok">属性全部达标</span>
+                  <span v-if="equipmentWarnCount > 0" class="summary-chip warn">{{ equipmentWarnCount }} 项待完善</span>
+                  <span class="summary-chip">
+                    {{ scannedSlotCount > 0 ? `已扫描 ${scannedSlotCount} 槽位` : `${slotWeights.length} 个槽位可寻装` }}
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="group-trigger-right">
-            <div class="summary-chips">
-              <span v-if="equipmentCritCount > 0" class="summary-chip danger">{{ equipmentCritCount }} 项红线</span>
-              <span v-else class="summary-chip ok">属性全部达标</span>
-              <span v-if="equipmentWarnCount > 0" class="summary-chip warn">{{ equipmentWarnCount }} 项待完善</span>
-              <span class="summary-chip">
-                {{ scannedSlotCount > 0 ? `已扫描 ${scannedSlotCount} 槽位` : `${slotWeights.length} 个槽位可寻装` }}
-              </span>
-            </div>
-            <el-icon class="chevron-icon"><ArrowDown /></el-icon>
-          </div>
-        </button>
+          </template>
 
-        <div v-if="openGroups.equipment" class="group-body">
+          <div class="group-body">
           <!-- 装备、药剂与属性体检 -->
           <div class="sub-block">
             <div class="sub-block-head"><span class="sub-block-title">装备、药剂与属性体检</span></div>
@@ -994,24 +1006,31 @@
                           recommended: mod.recommendedRetain
                         }"
                         :title="mod.queryable ? mod.textEn : `${mod.textEn}（暂不支持官方市集直接筛选）`"
-                        @click="mod.queryable && store.toggleRetainedMod(slot, mod)"
                       >
-                        <span class="retain-check" aria-hidden="true">{{ isModRetained(slot, mod.modKey) ? '✓' : '' }}</span>
-                        <span v-if="modSourceBadge(mod)" class="retain-source-badge">{{ modSourceBadge(mod) }}</span>
-                        <span class="retain-mod-text">{{ mod.textZh }}</span>
-                        <span v-if="mod.recommendedRetain && mod.retainReason" class="retain-reason-badge">{{ mod.retainReason }}</span>
+                        <el-checkbox
+                          :model-value="isModRetained(slot, mod.modKey)"
+                          :disabled="!mod.queryable"
+                          size="small"
+                          class="retain-mod-checkbox"
+                          @change="() => mod.queryable && store.toggleRetainedMod(slot, mod)"
+                        >
+                          <span v-if="modSourceBadge(mod)" class="retain-source-badge">{{ modSourceBadge(mod) }}</span>
+                          <span class="retain-mod-text">{{ mod.textZh }}</span>
+                          <span v-if="mod.recommendedRetain && mod.retainReason" class="retain-reason-badge">{{ mod.retainReason }}</span>
+                        </el-checkbox>
                         <span
                           v-if="isModRetained(slot, mod.modKey) && mod.hasValue"
                           class="retain-min-wrap"
                           @click.stop
                         >
                           <span class="retain-min-op">≥</span>
-                          <input
-                            type="number"
+                          <el-input-number
                             class="retain-min-input"
-                            :value="getRetainedMin(slot, mod.modKey)"
+                            size="small"
+                            :controls="false"
+                            :model-value="getRetainedMin(slot, mod.modKey)"
                             placeholder="不限"
-                            @input="onRetainedMinInput(slot, mod.modKey, $event)"
+                            @update:model-value="val => onRetainedMinInput(slot, mod.modKey, val)"
                           />
                         </span>
                       </div>
@@ -1242,9 +1261,10 @@
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </el-collapse-item>
       </div>
-    </section>
+    </el-collapse>
 
     <PassiveTreeLocatorDialog
       v-model:visible="locatorVisible"
@@ -1256,7 +1276,7 @@
 
 <script setup>
 import { computed, nextTick, reactive, ref } from 'vue'
-import { Aim, ArrowDown, Box, Check, Lightning, Search, Warning } from '@element-plus/icons-vue'
+import { Aim, ArrowDown, Box, Check, Lightning, Lock, Search, Warning } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { electronApi } from '@/api/electron.js'
 import {
@@ -1283,6 +1303,15 @@ const openGroups = reactive({
   defense: false,
   offense: false,
   equipment: false
+})
+const activeGroupNames = computed({
+  get: () => ['defense', 'offense', 'equipment'].filter(key => openGroups[key]),
+  set: (names) => {
+    const list = Array.isArray(names) ? names : []
+    openGroups.defense = list.includes('defense')
+    openGroups.offense = list.includes('offense')
+    openGroups.equipment = list.includes('equipment')
+  }
 })
 const expandedGroups = reactive({})
 const locatorVisible = ref(false)
@@ -1623,11 +1652,11 @@ function isModRetained(slot, modKey) {
 
 function getRetainedMin(slot, modKey) {
   const found = retainedListForSlot(slot).find(item => item.modKey === modKey)
-  return found && found.min != null ? found.min : ''
+  return found && found.min != null && found.min !== '' ? Number(found.min) : undefined
 }
 
-function onRetainedMinInput(slot, modKey, event) {
-  const raw = event?.target?.value ?? ''
+function onRetainedMinInput(slot, modKey, value) {
+  const raw = value && typeof value === 'object' ? (value.target?.value ?? '') : (value ?? '')
   store.setRetainedModMin(slot, modKey, raw)
 }
 
@@ -2065,6 +2094,7 @@ async function openTrade(url) {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  border: 0;
 }
 .group-panel {
   border-radius: 10px;
@@ -2075,24 +2105,33 @@ async function openTrade(url) {
   &.open {
     border-color: var(--control-hover-border, var(--border-base));
   }
+  :deep(.el-collapse-item__header) {
+    height: auto;
+    min-height: 58px;
+    padding: 0 14px 0 0;
+    border-bottom: 0;
+    background: transparent;
+    color: inherit;
+    line-height: normal;
+  }
+  :deep(.el-collapse-item__wrap) {
+    border-bottom: 0;
+    background: transparent;
+  }
+  :deep(.el-collapse-item__content) {
+    padding: 0;
+  }
 }
 .group-trigger {
   width: 100%;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  padding: 14px 18px;
+  flex: 1;
+  min-width: 0;
+  padding: 14px 10px 14px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  cursor: pointer;
   text-align: left;
-  transition: background-color 0.15s ease;
-  &:hover {
-    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
-  }
 }
 .group-trigger-left {
   display: flex;

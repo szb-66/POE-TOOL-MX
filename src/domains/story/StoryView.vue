@@ -35,14 +35,21 @@
         </div>
         <div class="story-guide-layout">
           <aside class="chapter-directory">
-            <div class="preset-bar chapter-preset-bar">
-              <el-select :model-value="story.currentStoryPresetId" size="small" @change="switchPreset('story', $event)">
-                <el-option v-for="preset in story.storyPresets" :key="preset.id" :label="preset.name" :value="preset.id" />
-              </el-select>
-              <el-button size="small" :icon="Plus" circle title="新建剧情预设" @click="createPreset('story')" />
-              <el-button size="small" :icon="Edit" circle title="重命名剧情预设" @click="renamePreset('story')" />
-              <el-button size="small" :icon="Delete" circle type="danger" title="删除剧情预设" :disabled="story.currentStoryPresetId === 'default'" @click="deletePreset('story')" />
-            </div>
+            <PresetBar
+              class="chapter-preset-bar"
+              size="small"
+              compact
+              :model-value="story.currentStoryPresetId"
+              :presets="story.storyPresets"
+              :can-delete="story.currentStoryPresetId !== 'default'"
+              create-title="新建剧情预设"
+              rename-title="重命名剧情预设"
+              delete-title="删除剧情预设"
+              @change="switchPreset('story', $event)"
+              @create="createPreset('story')"
+              @rename="renamePreset('story')"
+              @delete="deletePreset('story')"
+            />
             <el-empty v-if="!story.chapters.length" description="还没有章节" :image-size="64" />
             <div v-else class="chapter-list">
               <div
@@ -58,7 +65,7 @@
                 @dragover.prevent="previewDrag($event, 'chapter', chapter.id)"
                 @drop.prevent="dropDrag('chapter')"
               >
-                <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'chapter', chapter.id)" @dragend="clearDrag">⋮⋮</span>
+                <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'chapter', chapter.id)" @dragend="clearDrag"><el-icon><Rank /></el-icon></span>
                 <span class="chapter-order">{{ index + 1 }}</span>
                 <span class="chapter-name">{{ chapter.name || '未命名章节' }}</span>
                 <span v-if="chapter.id === story.currentChapterId" class="progress-dot" title="当前进度章节"></span>
@@ -84,7 +91,7 @@
                   @drop.prevent="dropDrag('step')"
                 >
                   <div class="step-title">
-                    <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'step', step.id)" @dragend="clearDrag">⋮⋮</span>
+                    <span class="drag-handle" draggable="true" title="拖动排序" @dragstart.stop="startDrag($event, 'step', step.id)" @dragend="clearDrag"><el-icon><Rank /></el-icon></span>
                     <span class="step-index-label">步骤 {{ index + 1 }}</span>
                     <el-select
                       class="step-area-select"
@@ -174,15 +181,22 @@
       <el-col :xs="24" :lg="8"><el-card class="skills-panel" shadow="never">
           <template #header>
             <div class="preset-panel-header">
-              <div class="preset-bar">
-                <strong>技能方案</strong>
-                <el-select :model-value="story.currentSkillPresetId" size="small" @change="switchPreset('skill', $event)">
-                  <el-option v-for="preset in story.skillPresets" :key="preset.id" :label="preset.name" :value="preset.id" />
-                </el-select>
-                <el-button size="small" :icon="Plus" circle title="新建技能预设" @click="createPreset('skill')" />
-                <el-button size="small" :icon="Edit" circle title="重命名技能预设" @click="renamePreset('skill')" />
-                <el-button size="small" :icon="Delete" circle type="danger" title="删除技能预设" :disabled="story.currentSkillPresetId === 'default'" @click="deletePreset('skill')" />
-              </div>
+              <PresetBar
+                size="small"
+                compact
+                :model-value="story.currentSkillPresetId"
+                :presets="story.skillPresets"
+                :can-delete="story.currentSkillPresetId !== 'default'"
+                create-title="新建技能预设"
+                rename-title="重命名技能预设"
+                delete-title="删除技能预设"
+                @change="switchPreset('skill', $event)"
+                @create="createPreset('skill')"
+                @rename="renamePreset('skill')"
+                @delete="deletePreset('skill')"
+              >
+                <template #prefix><strong>技能方案</strong></template>
+              </PresetBar>
               <div class="panel-header">
                 <label class="module-switch">浮窗显示 <el-switch :model-value="settings.storyOverlaySkillsEnabled" @change="setOverlayModule('skills', $event)" /></label>
                 <label class="level-toggle">
@@ -205,7 +219,7 @@
               @drop.prevent="dropDrag('skill-group')"
             >
               <div class="group-header">
-                <span class="drag-handle" draggable="true" title="拖动技能组排序" @dragstart.stop="startDrag($event, 'skill-group', group.id)" @dragend="clearDrag">⋮⋮</span>
+                <span class="drag-handle" draggable="true" title="拖动技能组排序" @dragstart.stop="startDrag($event, 'skill-group', group.id)" @dragend="clearDrag"><el-icon><Rank /></el-icon></span>
                 <el-input v-model="group.name" maxlength="30" placeholder="技能组名称" />
                 <el-button :icon="Plus" circle @click="story.addSkill(story.viewedChapter.id, group.id)" />
                 <el-button :icon="Delete" circle type="danger" @click="confirmDeleteGroup(group)" />
@@ -279,8 +293,9 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, shallowReactive, watch } from 'vue'
-import { CopyDocument, Delete, Edit, Plus } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Plus, Rank } from '@element-plus/icons-vue'
 import PrimaryPageShell from '@/components/Layout/PrimaryPageShell.vue'
+import PresetBar from '@/components/common/PresetBar.vue'
 import { useStoryStore } from '@/stores/story'
 import { useStoryTimerStore } from '@/stores/storyTimer'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
@@ -726,7 +741,7 @@ async function confirmDeleteGroup(group) {
 .story-guide-panel :deep(.el-card__header), .skills-panel :deep(.el-card__header) { flex: 0 0 auto; }
 .story-guide-panel :deep(.el-card__body), .skills-panel :deep(.el-card__body) { min-height: 0; flex: 1 1 0; }
 .story-guide-panel :deep(.el-card__body) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.skills-panel :deep(.el-card__body) { overflow-y: auto; }
+.skills-panel :deep(.el-card__body) { overflow-y: auto; padding-bottom: 56px; }
 .story-module-title { flex: 0 0 auto; padding: 10px 12px; border-bottom: 1px solid var(--border-base); }
 .story-guide-layout { display: grid; height: auto; min-height: 0; flex: 1 1 0; padding: 12px; gap: 12px; box-sizing: border-box; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .chapter-directory, .chapter-details {
@@ -752,10 +767,10 @@ async function confirmDeleteGroup(group) {
 .client-log-hint-btn { padding: 0 4px; font-size: 12px; }
 .timer-content { display: grid; grid-template-columns: minmax(150px, .7fr) auto minmax(260px, 1fr); align-items: center; gap: 18px; }
 .timer-display { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-.timer-value { color: var(--primary-color); font-family: Consolas, monospace; font-size: 28px; font-weight: 700; letter-spacing: 1px; }
+.timer-value { color: var(--primary-color); font-family: var(--font-numeric); font-size: 28px; font-weight: 700; letter-spacing: 1px; }
 .timer-meta { display: flex; align-items: center; gap: 8px; }
 .timer-status { color: var(--text-secondary); font-size: 12px; }
-.timer-act-split { font-family: Consolas, monospace; font-size: 12px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; }
+.timer-act-split { font-family: var(--font-numeric); font-size: 12px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; }
 .timer-actions { display: flex; gap: 8px; }
 .timer-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .timer-settings { display: flex; flex-direction: column; gap: 6px; }
@@ -767,8 +782,8 @@ async function confirmDeleteGroup(group) {
 .history-splits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; }
 .history-split-item { display: grid; grid-template-columns: 56px 1fr 1fr; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 4px; background: color-mix(in srgb, var(--surface-1) 70%, transparent); font-size: 12px; }
 .split-act { font-weight: 600; color: var(--text-primary); }
-.split-net { font-family: Consolas, monospace; color: var(--primary-color); text-align: right; }
-.split-cum { font-family: Consolas, monospace; color: var(--text-secondary); text-align: right; }
+.split-net { font-family: var(--font-numeric); color: var(--primary-color); text-align: right; }
+.split-cum { font-family: var(--font-numeric); color: var(--text-secondary); text-align: right; }
 .history-no-splits { color: var(--el-text-color-placeholder); font-size: 12px; text-align: center; padding: 6px 0; }
 .preset-bar { gap: 6px; min-width: 0; }
 .preset-bar strong { margin-right: auto; white-space: nowrap; }
@@ -789,7 +804,7 @@ async function confirmDeleteGroup(group) {
 .progress-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-success); box-shadow: 0 0 0 3px var(--el-color-success-light-8); }
 .chapter-order { flex: 0 0 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: var(--el-fill-color-light); }
 .chapter-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drag-handle { flex: 0 0 auto; color: var(--el-text-color-placeholder); cursor: grab; user-select: none; font-weight: 700; letter-spacing: -3px; padding: 3px 5px 3px 1px; }
+.drag-handle { display: inline-flex; align-items: center; flex: 0 0 auto; color: var(--el-text-color-placeholder); cursor: grab; user-select: none; padding: 3px; }
 .drag-handle:active { cursor: grabbing; }
 .chapter-item.dragging, .step-item.dragging, .skill-group.dragging { opacity: .45; }
 .step-item, .skill-group { border: 1px solid var(--border-base); border-radius: 8px; padding: 12px; }

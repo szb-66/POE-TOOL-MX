@@ -1752,9 +1752,62 @@ function mountDashboard(store) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column', 'el-tag', 'el-radio-group', 'el-radio-button', 'el-input', 'el-checkbox']) {
+  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column', 'el-tag', 'el-input', 'el-checkbox']) {
     app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h('div', attrs, name === 'el-table-column' ? [] : slots.default?.()) })
   }
+  app.component('el-empty', {
+    props: ['description'],
+    setup: (props, { attrs, slots }) => () => Vue.h('div', attrs, [props.description || '', ...(slots.default?.() || [])])
+  })
+  const radioGroupValueKey = Symbol('radioGroupValue')
+  const radioGroupUpdateKey = Symbol('radioGroupUpdate')
+  app.component('el-radio-group', {
+    props: ['modelValue'],
+    emits: ['update:modelValue', 'change'],
+    setup(props, { attrs, slots, emit }) {
+      Vue.provide(radioGroupValueKey, Vue.computed(() => props.modelValue))
+      Vue.provide(radioGroupUpdateKey, value => { emit('update:modelValue', value); emit('change', value) })
+      return () => Vue.h('div', attrs, slots.default?.())
+    }
+  })
+  app.component('el-radio-button', {
+    props: ['value', 'label'],
+    setup(props, { attrs, slots }) {
+      const current = Vue.inject(radioGroupValueKey)
+      const update = Vue.inject(radioGroupUpdateKey)
+      const optionValue = Vue.computed(() => (props.value !== undefined ? props.value : props.label))
+      return () => Vue.h('button', {
+        ...attrs,
+        'aria-pressed': current?.value === optionValue.value,
+        onClick: () => update?.(optionValue.value)
+      }, slots.default?.())
+    }
+  })
+  const tabsValueKey = Symbol('tabsValue')
+  const tabsUpdateKey = Symbol('tabsUpdate')
+  app.component('el-tabs', {
+    props: ['modelValue'],
+    emits: ['update:modelValue', 'tab-change'],
+    setup(props, { attrs, slots, emit }) {
+      Vue.provide(tabsValueKey, Vue.computed(() => props.modelValue))
+      Vue.provide(tabsUpdateKey, value => { emit('update:modelValue', value); emit('tab-change', value) })
+      return () => Vue.h('div', attrs, slots.default?.())
+    }
+  })
+  app.component('el-tab-pane', {
+    props: ['name', 'label'],
+    setup(props, { attrs, slots }) {
+      const current = Vue.inject(tabsValueKey)
+      const update = Vue.inject(tabsUpdateKey)
+      return () => Vue.h('div', { ...attrs, 'data-tab-name': props.name }, [
+        Vue.h('button', {
+          'aria-selected': current?.value === props.name,
+          onClick: () => update?.(props.name)
+        }, slots.label ? slots.label() : (props.label || props.name)),
+        ...(current?.value === props.name ? (slots.default?.() || []) : [])
+      ])
+    }
+  })
   app.mount(root)
   const flatten = target => [target, ...target.children.flatMap(flatten)]
   const text = target => target.text + target.children.map(text).join('')

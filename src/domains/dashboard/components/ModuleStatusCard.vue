@@ -19,10 +19,10 @@
     </div>
 
     <div v-if="module.issues.length" class="issues">
-      <button v-if="module.issues.length > 1" type="button" class="issues-toggle" @click="showIssues = !showIssues">
+      <el-button v-if="module.issues.length > 1" link size="small" class="issues-toggle" @click="showIssues = !showIssues">
         {{ showIssues ? '收起待校准项' : `查看全部 ${module.issues.length} 项待校准内容` }}
         <el-icon><ArrowDown :class="{ rotated: showIssues }" /></el-icon>
-      </button>
+      </el-button>
       <el-collapse-transition>
         <ul v-if="showIssues && module.issues.length > 1">
           <li v-for="issue in module.issues" :key="issue">{{ issue }}</li>

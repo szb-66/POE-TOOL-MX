@@ -272,35 +272,39 @@
                 class="val-input-wrap"
               >
                 <span>[{{ range.min }}-{{ range.max }}]</span>
-                <input
-                  type="number"
+                <el-input-number
+                  size="small"
                   class="val-input"
+                  :controls="false"
                   :min="Math.min(range.min, range.max)"
                   :max="Math.max(range.min, range.max)"
                   :step="rangeStep(range)"
-                  :value="affix.rolledValues?.[rIdx] ?? range.min"
+                  :model-value="affix.rolledValues?.[rIdx] ?? range.min"
                   :disabled="store.applying"
-                  @change="updateAffixSingleValue('prefix', index, affix, rIdx, $event.target.value)"
+                  @change="val => updateAffixSingleValue('prefix', index, affix, rIdx, val)"
                 />
               </label>
             </template>
-            <button
+            <el-button
               v-if="!affix.veiled"
-              type="button"
+              size="small"
+              link
               class="inline-btn"
               :disabled="store.applying"
               @click="toggleAffixFractured('prefix', index)"
             >
               {{ affix.fractured ? '取消破裂' : '设为破裂' }}
-            </button>
-            <button
-              type="button"
+            </el-button>
+            <el-button
+              size="small"
+              link
+              type="danger"
               class="inline-btn danger"
               :disabled="store.applying"
               @click="removeAffix('prefix', index)"
             >
               删除
-            </button>
+            </el-button>
           </div>
         </div>
 
@@ -343,35 +347,39 @@
                 class="val-input-wrap"
               >
                 <span>[{{ range.min }}-{{ range.max }}]</span>
-                <input
-                  type="number"
+                <el-input-number
+                  size="small"
                   class="val-input"
+                  :controls="false"
                   :min="Math.min(range.min, range.max)"
                   :max="Math.max(range.min, range.max)"
                   :step="rangeStep(range)"
-                  :value="affix.rolledValues?.[rIdx] ?? range.min"
+                  :model-value="affix.rolledValues?.[rIdx] ?? range.min"
                   :disabled="store.applying"
-                  @change="updateAffixSingleValue('suffix', index, affix, rIdx, $event.target.value)"
+                  @change="val => updateAffixSingleValue('suffix', index, affix, rIdx, val)"
                 />
               </label>
             </template>
-            <button
+            <el-button
               v-if="!affix.veiled"
-              type="button"
+              size="small"
+              link
               class="inline-btn"
               :disabled="store.applying"
               @click="toggleAffixFractured('suffix', index)"
             >
               {{ affix.fractured ? '取消破裂' : '设为破裂' }}
-            </button>
-            <button
-              type="button"
+            </el-button>
+            <el-button
+              size="small"
+              link
+              type="danger"
               class="inline-btn danger"
               :disabled="store.applying"
               @click="removeAffix('suffix', index)"
             >
               删除
-            </button>
+            </el-button>
           </div>
         </div>
       </section>
@@ -1182,26 +1190,17 @@ async function chooseSplitResult(result) {
   color: #9e9a8f;
 }
 .val-input {
-  width: 68px;
-  padding: 2px 5px;
-  border: 1px solid #484640;
-  border-radius: 4px;
-  background: #17191e;
-  color: #f0ece1;
-  font-family: var(--font-numeric);
-  font-size: 11px;
+  width: 72px;
+
+  :deep(.el-input__inner) {
+    font-family: var(--font-numeric);
+    font-size: 11px;
+    text-align: left;
+  }
 }
 .inline-btn {
-  padding: 2px 7px;
-  border: 1px solid #524d43;
-  border-radius: 4px;
-  background: #1d2027;
-  color: #d6d2c8;
+  padding: 0 4px;
   font-size: 11px;
-  cursor: pointer;
-  &:hover:not(:disabled) { border-color: #c5a46d; color: #f5e2ba; }
-  &.danger { border-color: #7d3f3d; color: #f08d89; &:hover:not(:disabled) { border-color: #d95a55; background: rgba(217, 90, 85, 0.18); } }
-  &:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 .poe-footer-flags {

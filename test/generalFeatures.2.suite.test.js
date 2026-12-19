@@ -607,10 +607,13 @@ test('首页使用单一紧凑汇总带并以文字和图标表达模块状态',
   for (const label of ['异常', '运行中', '需配置', '可用']) assert.match(card, new RegExp(label))
   assert.match(card, /<el-tag[^>]*>\{\{ stateLabel \}\}<\/el-tag>/)
   assert.match(card, /<strong>\{\{ module\.statusText \}\}<\/strong>/)
+  const shell = readFileSync(new URL('../src/components/Layout/PrimaryPageShell.vue', import.meta.url), 'utf8')
   assert.match(skeleton, /class="summary-band-skeleton"/)
   assert.match(skeleton, /@open-health-help="openHealthHelp"/)
-  assert.match(skeleton, /ref="helpDrawer"/)
-  assert.match(skeleton, /helpDrawer\.value\?\.open\(topicId\)/)
+  assert.match(skeleton, /ref="shellRef"/)
+  assert.match(skeleton, /shellRef\.value\?\.openHelp\(topicId\)/)
+  assert.match(shell, /ref="helpDrawerRef"/)
+  assert.match(shell, /helpDrawerRef\.value\?\.open\(topicId\)/)
   assert.match(dashboard, /<el-row class="module-grid app-grid" :gutter="16">/)
   assert.match(dashboard, /<el-col v-for="module in group\.modules"[^>]*:xs="24" :sm="12" :md="8">/)
 })
@@ -1010,24 +1013,32 @@ test('常见问题与关于专题完整保留', () => {
 })
 
 test('帮助内容就近分配到对应一级页面', () => {
-  const expectations = [
+  const customTopicsExpectations = [
     ['src/domains/dashboard/DashboardRouteView.vue', /helpTopics = \[\.\.\.moduleHelpTopicsById\('dashboard'\), quickStartTopic, \.\.\.healthHelpTopics\]/],
-    ['src/domains/items/ItemsView.vue', /helpTopics = moduleHelpTopicsById\('items'\)/],
-    ['src/domains/bag/BagView.vue', /helpTopics = moduleHelpTopicsById\('bag'\)/],
-    ['src/domains/map/MapView.vue', /helpTopics = moduleHelpTopicsById\('map'\)/],
-    ['src/domains/combat/CombatView.vue', /helpTopics = moduleHelpTopicsById\('combat'\)/],
-    ['src/domains/story/StoryView.vue', /helpTopics = moduleHelpTopicsById\('story'\)/],
-    ['src/domains/regex/RegexView.vue', /helpTopics = moduleHelpTopicsById\('regex'\)/],
-    ['src/domains/shop/RecipeView.vue', /helpTopics = moduleHelpTopicsById\('recipe'\)/],
     ['src/domains/crafting/CraftPlannerView.vue', /helpTopics = \[\.\.\.moduleHelpTopicsById\('crafting'\), \.\.\.CRAFTING_TOPICS\]/],
     ['src/domains/priceCheck/PriceCheckView.vue', /helpTopics = \[\.\.\.moduleHelpTopicsById\('price-check'\), CRAFTING_PRICE_CHECK_TOPIC\]/],
-    ['src/domains/puzzle/PuzzleView.vue', /helpTopics = moduleHelpTopicsById\('puzzle'\)/],
-    ['src/domains/tools/ToolsView.vue', /helpTopics = moduleHelpTopicsById\('tools'\)/],
     ['src/domains/settings/SettingsView.vue', /helpTopics = \[\.\.\.moduleHelpTopicsById\('settings'\), \.\.\.FAQ_TOPICS\]/]
   ]
-  for (const [path, pattern] of expectations) {
-    assert.match(source(path), /<PageHelpDrawer[^>]*:topics="helpTopics"/)
+  const pageIdExpectations = [
+    ['src/domains/items/ItemsView.vue', 'items'],
+    ['src/domains/bag/BagView.vue', 'bag'],
+    ['src/domains/map/MapView.vue', 'map'],
+    ['src/domains/combat/CombatView.vue', 'combat'],
+    ['src/domains/story/StoryView.vue', 'story'],
+    ['src/domains/regex/RegexView.vue', 'regex'],
+    ['src/domains/shop/RecipeView.vue', 'recipe'],
+    ['src/domains/puzzle/PuzzleView.vue', 'puzzle'],
+    ['src/domains/tools/ToolsView.vue', 'tools']
+  ]
+  const shell = source('src/components/Layout/PrimaryPageShell.vue')
+  assert.match(shell, /<PageHelpDrawer[\s\S]*?:topics="resolvedHelpTopics"/)
+  assert.match(shell, /moduleHelpTopicsById\(props\.helpPageId\)/)
+  for (const [path, pattern] of customTopicsExpectations) {
+    assert.match(source(path), /<PrimaryPageShell[\s\S]*?:help-topics="helpTopics"/)
     assert.match(source(path), pattern)
+  }
+  for (const [path, pageId] of pageIdExpectations) {
+    assert.match(source(path), new RegExp(`<PrimaryPageShell[\\s\\S]*?help-page-id="${pageId}"`))
   }
 })
 

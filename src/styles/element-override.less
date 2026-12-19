@@ -87,6 +87,40 @@ html:is(.app-dark-theme, .app-light-theme) {
     &:not(.is-disabled):active { transform: translateY(1px); }
     &.is-disabled { opacity: .48; transform: none; }
 
+    &.is-text {
+      border-color: transparent;
+      background: transparent;
+
+      &:not(.is-disabled):hover {
+        border-color: transparent;
+        background: var(--surface-hover);
+        color: var(--text-primary);
+      }
+
+      &:not(.is-disabled):active {
+        border-color: transparent;
+        background: var(--surface-2);
+        color: var(--text-primary);
+      }
+    }
+
+    &.is-link {
+      border-color: transparent;
+      background: transparent;
+
+      &:not(.is-disabled):hover {
+        border-color: transparent;
+        background: transparent;
+        color: var(--brand-color);
+      }
+
+      &:not(.is-disabled):active {
+        border-color: transparent;
+        background: transparent;
+        color: var(--brand-color);
+      }
+    }
+
     &.el-button--primary { --theme-button-accent: var(--brand-color); }
     &.el-button--success { --theme-button-accent: var(--success-color); }
     &.el-button--warning { --theme-button-accent: var(--warning-color); }

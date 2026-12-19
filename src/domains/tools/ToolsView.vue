@@ -52,14 +52,10 @@
                   </button>
                 </el-tooltip>
                 <el-tooltip content="编辑" placement="top">
-                  <button class="icon-action" type="button" :aria-label="`编辑 ${site.name}`" @click="openEditDialog(site)">
-                    <el-icon><Edit /></el-icon>
-                  </button>
+                  <el-button text circle size="small" class="icon-action" :icon="Edit" :aria-label="`编辑 ${site.name}`" @click="openEditDialog(site)" />
                 </el-tooltip>
                 <el-tooltip content="删除" placement="top">
-                  <button class="icon-action danger" type="button" :aria-label="`删除 ${site.name}`" @click="confirmDelete(site)">
-                    <el-icon><Delete /></el-icon>
-                  </button>
+                  <el-button text circle size="small" type="danger" class="icon-action danger" :icon="Delete" :aria-label="`删除 ${site.name}`" @click="confirmDelete(site)" />
                 </el-tooltip>
               </div>
             </div>

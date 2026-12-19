@@ -56,9 +56,12 @@
             </div>
           </button>
         </template>
-        <div v-else class="palette-empty">
-          未找到与「{{ query }}」匹配的页面、设置或动作
-        </div>
+        <el-empty
+          v-else
+          :image-size="48"
+          class="palette-empty"
+          :description="`未找到与「${query}」匹配的页面、设置或动作`"
+        />
       </div>
 
       <div class="palette-footer">

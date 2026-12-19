@@ -1,69 +1,65 @@
 <template>
-  <section v-if="report" ref="panelRef" class="aura-config-card" :class="{ open: store.auraConfigOpen }">
-    <button
-      type="button"
-      class="aura-config-trigger"
-      :aria-expanded="store.auraConfigOpen"
-      @click="store.auraConfigOpen = !store.auraConfigOpen"
-    >
-      <div class="aura-trigger-left">
-        <span class="config-icon-box" aria-hidden="true">
-          <svg class="linear-svg" viewBox="0 0 24 24">
-            <line x1="4" y1="6" x2="20" y2="6" />
-            <circle cx="9" cy="6" r="2.2" fill="var(--surface-2, #1C2129)" />
-            <line x1="4" y1="12" x2="20" y2="12" />
-            <circle cx="15" cy="12" r="2.2" fill="var(--surface-2, #1C2129)" />
-            <line x1="4" y1="18" x2="20" y2="18" />
-            <circle cx="11" cy="18" r="2.2" fill="var(--surface-2, #1C2129)" />
-          </svg>
-        </span>
-        <span class="aura-title">光环与战斗配置</span>
-        <span v-if="summary.needsMinionAttention" class="attention-dot" title="检测到灵体或幻化守卫技能尚未配置" />
-      </div>
+  <el-collapse
+    v-if="report"
+    ref="panelRef"
+    v-model="activePanelNames"
+    class="aura-config-card"
+    :class="{ open: store.auraConfigOpen }"
+  >
+    <el-collapse-item name="aura-config" class="aura-config-item">
+      <template #title>
+        <div class="aura-config-trigger">
+          <div class="aura-trigger-left">
+            <span class="config-icon-box" aria-hidden="true">
+              <el-icon><Operation /></el-icon>
+            </span>
+            <span class="aura-title">光环与战斗配置</span>
+            <span v-if="summary.needsMinionAttention" class="attention-dot" title="检测到灵体或幻化守卫技能尚未配置" />
+          </div>
 
-      <div class="aura-summary-strip">
-        <span v-if="summary.hasManaOverflow" class="summary-pill danger">魔力保留溢出</span>
-        <span
-          v-if="summary.auraText"
-          class="summary-pill aura"
-          :title="summary.auraFullText"
-        >
-          {{ summary.auraText }}
-        </span>
-        <span v-else-if="summary.isEmptyFallback" class="aura-fallback-text">
-          {{ summary.fallbackText }}
-        </span>
+          <div class="aura-summary-strip">
+            <span v-if="summary.hasManaOverflow" class="summary-pill danger">魔力保留溢出</span>
+            <span
+              v-if="summary.auraText"
+              class="summary-pill aura"
+              :title="summary.auraFullText"
+            >
+              {{ summary.auraText }}
+            </span>
+            <span v-else-if="summary.isEmptyFallback" class="aura-fallback-text">
+              {{ summary.fallbackText }}
+            </span>
 
-        <span
-          v-for="pill in summary.conditionPills"
-          :key="pill.key"
-          class="summary-pill"
-          :class="pill.tone"
-        >
-          {{ pill.label }}
-        </span>
-        <span
-          v-if="summary.extraConditionCount > 0"
-          class="summary-pill neutral"
-          :title="summary.extraConditionLabels.join(' / ')"
-        >
-          +{{ summary.extraConditionCount }}
-        </span>
-        <span v-if="summary.needsMinionAttention" class="summary-pill warn">
-          灵体/守卫待配
-        </span>
-        <span v-if="summary.customBadgeText" class="summary-pill custom">
-          {{ summary.customBadgeText }}
-        </span>
-      </div>
+            <span
+              v-for="pill in summary.conditionPills"
+              :key="pill.key"
+              class="summary-pill"
+              :class="pill.tone"
+            >
+              {{ pill.label }}
+            </span>
+            <span
+              v-if="summary.extraConditionCount > 0"
+              class="summary-pill neutral"
+              :title="summary.extraConditionLabels.join(' / ')"
+            >
+              +{{ summary.extraConditionCount }}
+            </span>
+            <span v-if="summary.needsMinionAttention" class="summary-pill warn">
+              灵体/守卫待配
+            </span>
+            <span v-if="summary.customBadgeText" class="summary-pill custom">
+              {{ summary.customBadgeText }}
+            </span>
+          </div>
 
-      <div class="aura-trigger-right">
-        <span>{{ store.auraConfigOpen ? '收起配置' : '展开配置' }}</span>
-        <el-icon class="aura-chevron"><ArrowDown /></el-icon>
-      </div>
-    </button>
+          <div class="aura-trigger-right">
+            <span>{{ store.auraConfigOpen ? '收起配置' : '展开配置' }}</span>
+          </div>
+        </div>
+      </template>
 
-    <div v-if="store.auraConfigOpen" class="aura-config-body">
+      <div class="aura-config-body">
       <div class="config-drawer-head">
         <div class="config-drawer-meta">
           <span class="config-drawer-title">
@@ -308,13 +304,14 @@
           </el-check-tag>
         </div>
       </div>
-    </div>
-  </section>
+      </div>
+    </el-collapse-item>
+  </el-collapse>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { Operation } from '@element-plus/icons-vue'
 import {
   ANIMATE_GUARDIAN_GLOVE_VAAL_CURSES,
   ANIMATE_GUARDIAN_PRESETS,
@@ -326,6 +323,12 @@ import { usePobAdvisorStore } from './advisorStore.js'
 
 const store = usePobAdvisorStore()
 const panelRef = ref(null)
+const activePanelNames = computed({
+  get: () => (store.auraConfigOpen ? ['aura-config'] : []),
+  set: (names) => {
+    store.auraConfigOpen = Array.isArray(names) ? names.includes('aura-config') : names === 'aura-config'
+  }
+})
 
 const report = computed(() => store.report)
 const metrics = computed(() => report.value?.snapshot?.metrics || {})
@@ -450,25 +453,34 @@ function onToggleAssumption(item) {
   &.open {
     border-color: color-mix(in srgb, var(--brand-color) 42%, var(--border-base));
   }
+  :deep(.el-collapse-item__header) {
+    height: auto;
+    min-height: 54px;
+    padding: 0 14px 0 0;
+    border-bottom: 0;
+    background: transparent;
+    color: inherit;
+    line-height: normal;
+  }
+  :deep(.el-collapse-item__wrap) {
+    border-bottom: 0;
+    background: transparent;
+  }
+  :deep(.el-collapse-item__content) {
+    padding: 0;
+  }
 }
 
 .aura-config-trigger {
   width: 100%;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  padding: 12px 18px;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 10px 12px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  cursor: pointer;
   text-align: left;
-  transition: background-color 0.15s ease;
-  &:hover {
-    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
-  }
 }
 
 .aura-trigger-left {

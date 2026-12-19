@@ -15,7 +15,9 @@
           title="拖动调整窗口匹配优先级"
           @dragstart="startDrag(index)"
           @dragend="dragIndex = -1"
-        >⋮⋮</span>
+        >
+          <el-icon><Rank /></el-icon>
+        </span>
         <span class="priority">{{ index + 1 }}</span>
         <el-input
           v-model="item.value"
@@ -79,6 +81,7 @@
 
 <script setup>
 import { ref, watch } from 'vue'
+import { Rank } from '@element-plus/icons-vue'
 import { useSettingsStore } from './settingsStore'
 
 let nextDraftRowId = 1
@@ -205,7 +208,7 @@ function removeProcessName(index) {
 .title-list { display: flex; flex-direction: column; gap: 8px; }
 .title-row { display: grid; grid-template-columns: 24px 24px minmax(180px, 1fr) 42px; gap: 8px; align-items: center; }
 .process-row { display: grid; grid-template-columns: 24px minmax(180px, 1fr) 42px; gap: 8px; align-items: center; }
-.drag-handle { cursor: grab; color: var(--text-secondary); user-select: none; letter-spacing: -3px; }
+.drag-handle { display: inline-flex; align-items: center; justify-content: center; cursor: grab; color: var(--text-secondary); user-select: none; }
 .priority { color: var(--text-secondary); text-align: center; font-variant-numeric: tabular-nums; }
 .add-row { display: flex; gap: 8px; margin-top: 10px; }
 .hint-text { display: block; margin-top: 8px; }

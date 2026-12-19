@@ -26,14 +26,15 @@
                 <b>{{ group.label }}</b>
                 <small v-if="group.jewelleryOnly && !isJewellery">（当前非首饰底材）</small>
               </span>
-              <button
+              <el-button
                 v-if="group.jewelleryOnly && !isJewellery"
-                type="button"
+                link
+                size="small"
                 class="group-toggle-btn"
                 @click="showNonJewelleryCatalysts = !showNonJewelleryCatalysts"
               >
                 {{ showNonJewelleryCatalysts ? '收起' : '展开查看' }}
-              </button>
+              </el-button>
             </header>
 
             <div

@@ -52,6 +52,6 @@ function drop(index) {
 <style scoped lang="less">
 .sequence-editor { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; }
 .key-tags { display: flex; gap: 6px; flex-wrap: wrap; min-width: 120px; }
-.key-tag { cursor: grab; font-family: Consolas, monospace; }
+.key-tag { cursor: grab; font-family: var(--font-numeric); }
 .empty { color: var(--el-text-color-placeholder); font-size: 13px; }
 </style>

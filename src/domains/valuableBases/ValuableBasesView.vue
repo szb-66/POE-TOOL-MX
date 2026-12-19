@@ -24,20 +24,28 @@
     </template>
 
         <!-- 行情来源说明 -->
-        <div class="source-notice">
-          <el-icon class="source-notice__icon"><InfoFilled /></el-icon>
-          <span>参考价来自 poe.ninja 国际服实时行情，国服实价请点击「本服核价」查看。</span>
-          <el-button
-            v-if="!canMarketCheck"
-            link
-            type="primary"
-            size="small"
-            class="source-notice__action"
-            @click="goAccountSettings"
-          >
-            前往账号与赛季设置 →
-          </el-button>
-        </div>
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          class="source-notice"
+        >
+          <template #default>
+            <div class="source-notice__body">
+              <span>参考价来自 poe.ninja 国际服实时行情，国服实价请点击「本服核价」查看。</span>
+              <el-button
+                v-if="!canMarketCheck"
+                link
+                type="primary"
+                size="small"
+                class="source-notice__action"
+                @click="goAccountSettings"
+              >
+                前往账号与赛季设置 →
+              </el-button>
+            </div>
+          </template>
+        </el-alert>
 
         <el-alert
           v-if="pageError"
@@ -198,14 +206,12 @@
                 class="vb-table"
               >
                 <template #empty>
-                  <div class="table-empty-state" :class="`is-${marketEmptyState.kind}`">
-                    <el-icon v-if="marketEmptyState.kind === 'error'" class="table-empty-state__icon is-error">
-                      <WarningFilled />
-                    </el-icon>
-                    <el-icon v-else-if="marketEmptyState.kind === 'no-data'" class="table-empty-state__icon is-warning">
-                      <InfoFilled />
-                    </el-icon>
-                    <div class="table-empty-state__title">{{ marketEmptyState.title }}</div>
+                  <el-empty
+                    :image-size="48"
+                    :description="marketEmptyState.title"
+                    class="table-empty-state"
+                    :class="`is-${marketEmptyState.kind}`"
+                  >
                     <div v-if="marketEmptyState.description" class="table-empty-state__desc">
                       {{ marketEmptyState.description }}
                     </div>
@@ -230,7 +236,7 @@
                         重置筛选条件
                       </el-button>
                     </div>
-                  </div>
+                  </el-empty>
                 </template>
                 <el-table-column label="底材名称" min-width="260">
                   <template #default="{ row }">
@@ -1161,22 +1167,15 @@ onUnmounted(() => {
 }
 
 .source-notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
   margin-bottom: 12px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--brand-color) 28%, var(--border-base));
-  background: color-mix(in srgb, var(--brand-color) 8%, var(--bg-secondary));
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
-.source-notice__icon {
-  color: var(--brand-color);
-  font-size: 15px;
-  flex: 0 0 auto;
+.source-notice__body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
 }
 
 .source-notice__action {
