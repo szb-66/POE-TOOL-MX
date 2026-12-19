@@ -1063,7 +1063,7 @@ export class PriceCheckService {
         isolatedLeague: false
       }
     }
-    if (this.dcRate?.value > 0 && (!isInternational || !this.dcRate.league || !targetLeague || this.dcRate.league === targetLeague)) {
+    if (this.dcRate?.value > 0 && (!this.dcRate.league || !targetLeague || this.dcRate.league === targetLeague)) {
       return {
         ...structuredClone(this.dcRate),
         league: targetLeague || this.dcRate.league || '',

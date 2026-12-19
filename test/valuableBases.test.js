@@ -1360,3 +1360,64 @@ test('共享登录态内置市集窗口：复用已登录 session、顶栏支持
   manager.close()
   assert.equal(manager.window, null)
 })
+
+test('审查回归：国服/隔离赛季绝不串入国际服 poe.ninja 汇率，且 TradeBrowserWindowManager 连点 ERR_ABORTED 优雅降级', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-iso-dc-'))
+  try {
+    const svc = new ValuableBasesService({
+      server: { id: 'cn' },
+      cacheDir: path.join(tmpDir, 'cache'),
+      customPresetsFile: path.join(tmpDir, 'custom.json'),
+      getLeague: () => '永久区',
+      priceCheckService: {
+        currentDcRate: (league) => league === '永久区'
+          ? { value: 420, source: 'trade-sample', league: '永久区' }
+          : null
+      },
+      fetchImpl: async () => jsonResponse([])
+    })
+    // 模拟用户此前浏览过高价底材页缓存了国际服 poe.ninja 汇率
+    svc.lastNinjaSnapshot = {
+      currencyRates: { chaosPerDivine: 256, alterationChaos: 0.35, augmentationChaos: 0.08 }
+    }
+    const prices = await svc.resolveCurrencyPrices()
+    assert.equal(prices.chaosPerDivine, 420, '国服永久区应优先采信本服 trade-sample 汇率')
+    assert.equal(prices.source, 'trade-sample')
+    assert.notEqual(prices.alterationChaos, 0.35, '国服永久区绝不可串入国际服 poe.ninja 改造石汇率')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+
+  class AbortingBrowserWindow {
+    constructor() {
+      this.webContents = {
+        getURL: () => '',
+        setWindowOpenHandler: () => {},
+        on: () => {}
+      }
+    }
+    isDestroyed() { return false }
+    isMinimized() { return false }
+    show() {}
+    focus() {}
+    once() {}
+    setMenu() {}
+    async loadURL() {
+      const err = new Error('ERR_ABORTED (-3) loading')
+      err.code = 'ERR_ABORTED'
+      err.errno = -3
+      throw err
+    }
+    close() {}
+  }
+
+  const abortMgr = new TradeBrowserWindowManager({
+    BrowserWindow: AbortingBrowserWindow,
+    session: {},
+    server: { id: 'cn', label: '国服', origin: 'https://poe.game.qq.com' }
+  })
+  const res = await abortMgr.open('https://poe.game.qq.com/trade/search/S31%E8%B5%9B%E5%AD%A3/q999')
+  assert.equal(res.opened, true)
+  assert.equal(res.superseded, true)
+  abortMgr.close()
+})

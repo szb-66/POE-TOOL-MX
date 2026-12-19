@@ -203,13 +203,32 @@ export class ValuableBasesService extends EventEmitter {
             source = isolatedLeague ? 'crafting-override' : 'cn-currency'
           }
         } catch {
-          // 忽略通货读取失败，回退 poe.ninja / 默认值
+          // 忽略通货读取失败，继续尝试本服 D:C 采样 / 默认值
+        }
+      }
+
+      if (!(chaosPerDivine > 0) && this.priceCheckService?.currentDcRate) {
+        try {
+          const dcInfo = this.priceCheckService.currentDcRate(league)
+          const dcValue = Number(dcInfo?.value)
+          const dcSource = String(dcInfo?.source || '')
+          const allowedForLeague = !isolatedLeague || dcSource === 'trade-sample' || dcSource === 'manual'
+          if (allowedForLeague && Number.isFinite(dcValue) && dcValue > 0) {
+            chaosPerDivine = dcValue
+            if (source === 'fallback') {
+              source = dcSource || 'trade-sample'
+            }
+          }
+        } catch {
+          // 忽略本服 D:C 读取失败
         }
       }
     }
 
-    // 2. 国际服或国服缺失时补充 poe.ninja Currency 汇率
-    const ninjaRates = this.lastNinjaSnapshot?.currencyRates
+    // 2. 仅国际服（且非隔离赛季）补充 poe.ninja Currency 汇率，防止国服或隔离赛季串入国际服挑战汇率
+    const ninjaRates = this.server.id === 'international' && !isolatedLeague
+      ? this.lastNinjaSnapshot?.currencyRates
+      : null
     if (ninjaRates) {
       if (!(chaosPerDivine > 0) && ninjaRates.chaosPerDivine > 0) {
         chaosPerDivine = ninjaRates.chaosPerDivine

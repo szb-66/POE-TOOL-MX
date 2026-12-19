@@ -1146,7 +1146,7 @@ export const electronApi = isElectron ? {
     toggleAlwaysOnTop: () => window.electronAPI.toggleAlwaysOnTop(),
     isAlwaysOnTop: () => window.electronAPI.isAlwaysOnTop(),
     getState: () => window.electronAPI.getWindowState?.() || Promise.resolve({ isMaximized: false, isFullScreen: false }),
-    syncTheme: (payload) => window.electronAPI.syncWindowTheme?.(payload) || Promise.resolve({ success: false }),
+    syncTheme: (payload) => window.electronAPI.syncWindowTheme?.(craftingIpcPayload(payload)) || Promise.resolve({ success: false }),
     onMaximized: (callback) => window.electronAPI.onWindowMaximized?.(callback) || (() => {}),
     onStateChanged: (callback) => window.electronAPI.onWindowStateChanged?.(callback) || (() => {}),
     move: (x, y) => window.electronAPI.moveWindow(x, y),

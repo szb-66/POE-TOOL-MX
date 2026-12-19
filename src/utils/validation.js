@@ -10,6 +10,7 @@ import {
   collectSpecializedCraftingConfigurationIssues
 } from '../domains/configurationGuide/configurationIssues.js'
 import { getActiveMapRollingConfig } from './mapPresetMigration.js'
+import { getActiveServerContext } from './serverContext.js'
 
 export const validateCraftingConfig = (config = {}) => collectCraftingConfigurationIssues({
   itemPosition: config.itemPosition,
@@ -27,6 +28,6 @@ export const validateSpecializedCraftingConfig = (config = {}) => collectSpecial
 export const validateMapRollingConfig = (config = {}) => collectMapConfigurationIssues({
   inventory: config.inventory,
   currencyPositions: config.currencyPositions,
-  mapConfig: config.mapConfig ? getActiveMapRollingConfig(config.mapConfig) : null,
+  mapConfig: config.mapConfig ? getActiveMapRollingConfig(config.mapConfig, null, undefined, getActiveServerContext().id) : null,
   stashTabSelection: config.stashTabSelection
 })

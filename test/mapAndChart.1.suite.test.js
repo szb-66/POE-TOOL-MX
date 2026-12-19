@@ -1722,6 +1722,7 @@ function mountDashboard(store) {
       ElMessage: { error() {}, success() {}, warning() {} },
       ElMessageBox: { confirm: async () => {}, prompt: async () => ({ value: '' }) },
       Refresh: {},
+      QuestionFilled: {},
       mapLabel,
       MapTrackerRunLootList: StubLoot,
       ...formatters,
@@ -1752,7 +1753,7 @@ function mountDashboard(store) {
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'); const app = renderer.createApp(component)
-  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column', 'el-tag', 'el-input', 'el-checkbox']) {
+  for (const name of ['el-alert', 'el-switch', 'el-button', 'el-table', 'el-table-column', 'el-tag', 'el-input', 'el-checkbox', 'el-tooltip', 'el-icon']) {
     app.component(name, { setup: (_, { attrs, slots }) => () => Vue.h('div', attrs, name === 'el-table-column' ? [] : slots.default?.()) })
   }
   app.component('el-empty', {
@@ -2235,6 +2236,7 @@ test('历史战绩抽屉 Vue 组件用 36 条数据验证翻页、切换每页�
       }
     },
     MapTrackerRunLootList: StubPass,
+    QuestionFilled: {},
     mapLabel,
     ...formatters
   }
@@ -2263,6 +2265,8 @@ test('历史战绩抽屉 Vue 组件用 36 条数据验证翻页、切换每页�
   app.component('ElInput', StubPass)
   app.component('ElDatePicker', StubPass)
   app.component('ElButton', ElButtonStub)
+  app.component('ElTooltip', StubPass)
+  app.component('ElIcon', StubPass)
   app.component('ElAlert', StubPass)
   app.component('ElTable', ElTableStub)
   app.component('ElTableColumn', StubPass)

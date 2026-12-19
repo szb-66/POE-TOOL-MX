@@ -1316,3 +1316,33 @@ test('盲审回归 P1-1 & P1-2 & P2-1 & P2-2：菌潮灭绝映射、纯净度门
     await rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('审查回归：国服 PriceCheckService.currentDcRate 严守赛季匹配 & 仓库资产永久区回退本服采样 D:C', () => {
+  const pcService = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+    client: { origin: 'https://poe.game.qq.com', server: { id: 'cn' }, clearCache: () => {} },
+    catalog: { stats: [], items: [], staticItems: [] },
+    catalogStatus: {}
+  })
+  pcService.dcRate = { value: 395, source: 'cn-price-db', league: 'S31赛季', updatedAt: new Date().toISOString() }
+  assert.equal(pcService.currentDcRate('S31赛季').value, 395)
+  assert.equal(pcService.currentDcRate('活动赛季').value, null, '国服不同赛季不可串用另一赛季的 this.dcRate 兜底')
+
+  const stashSvc = new StashValuationService({
+    server: getServer('cn'),
+    auth: { getStatus: () => ({ authenticated: true, accountName: 'CnExile' }) },
+    stashClient: { getCachedTabs: () => [], clearCache: () => {} },
+    priceProvider: {},
+    repository: {},
+    priceCheckService: {
+      currentDcRate: (league) => {
+        if (league === '永久区') return { value: 410, source: 'trade-sample', league }
+        if (league === 'S31赛季（专家）') return { value: 395, source: 'cn-price-db', league }
+        return null
+      }
+    }
+  })
+  assert.equal(stashSvc.resolveEffectiveChaosPerDivine('永久区', 0), 410, '国服永久区应回退本服 trade-sample 汇率')
+  assert.equal(stashSvc.resolveEffectiveChaosPerDivine('S31赛季（专家）', 0), 0, '国服专家区不可采信 cn-price-db 汇率')
+  assert.equal(stashSvc.resolveEffectiveChaosPerDivine('S31赛季', 395), 395)
+})

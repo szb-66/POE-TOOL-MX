@@ -97,6 +97,7 @@ import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { usePresetStore } from '@/stores/preset'
 import { usePoeAccountStore } from '@/stores/poeAccount'
 import { getActiveMapRollingConfig } from '@/utils/mapPresetMigration'
+import { getActiveServerContext } from '@/utils/serverContext.js'
 import {
   collectCraftingConfigurationIssues,
   collectMapConfigurationIssues,
@@ -165,7 +166,12 @@ function collectOverlayConfiguration(moduleId) {
       ? preset?.heist
       : preset?.map
   const mapConfig = stored
-    ? getActiveMapRollingConfig(kind === 'chart' ? {} : stored, kind === 'chart' ? stored : null, kind)
+    ? getActiveMapRollingConfig(
+      kind === 'chart' ? {} : stored,
+      kind === 'chart' ? stored : null,
+      kind,
+      getActiveServerContext().id
+    )
     : null
   return collectMapConfigurationIssues({
     inventory: settings.inventory,

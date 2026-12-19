@@ -394,7 +394,7 @@ export class CnPlaceholderPriceAdapter {
       serverId: this.serverId,
       provider: this.provider,
       available: false,
-      reason: '国服行情源接口已预留，当前可手动设置物品单价与 D:C 汇率以统计收益',
+      reason: '国服行情源暂不可用，当前可手动设置物品单价以统计收益',
       league: this.league,
       updatedAt: null,
       chaosPerDivine: 0,

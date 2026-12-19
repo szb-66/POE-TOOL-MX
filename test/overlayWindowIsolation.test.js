@@ -177,8 +177,8 @@ test('全仓 BrowserWindow 审计：除主窗口外全部具备独立标题并�
       continue
     }
     assert.match(content, /lockWindowTitle\(/, `${rel} 必须调用 lockWindowTitle 防止前端 <title> 覆盖`)
-    if (rel === 'electron/modules/chaosRecipe/auth.js') {
-      assert.doesNotMatch(content, /createOverlayWindowOptions\(/, '网页登录窗不是工具浮窗，不应设为 toolbar')
+    if (rel === 'electron/modules/chaosRecipe/auth.js' || rel === 'electron/modules/window/tradeBrowserWindow.js') {
+      assert.doesNotMatch(content, /createOverlayWindowOptions\(/, '网页登录窗/内置市集窗不是工具浮窗，不应设为 toolbar')
     } else {
       assert.match(content, /createOverlayWindowOptions\(/, `${rel} 悬浮窗必须使用 createOverlayWindowOptions`)
     }

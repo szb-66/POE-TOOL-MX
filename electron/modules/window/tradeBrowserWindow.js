@@ -38,6 +38,7 @@ export class TradeBrowserWindowManager {
     this.server = server
     this.icon = icon
     this.window = null
+    this.childWindows = new Set()
     this.currentUrl = ''
   }
 
@@ -93,7 +94,7 @@ export class TradeBrowserWindowManager {
         label: '外部浏览器打开',
         click: () => {
           const url = this.getCurrentUrl(window)
-          if (url && /^https:\/\//i.test(url)) {
+          if (url && isPoeCnAllowedUrl(url, this.server)) {
             void this.shell?.openExternal?.(url)
           }
         }
@@ -147,6 +148,25 @@ export class TradeBrowserWindowManager {
       return { action: 'deny' }
     })
 
+    window.webContents?.on?.('did-create-window', (childWindow) => {
+      if (!childWindow || childWindow.isDestroyed?.()) return
+      this.childWindows.add(childWindow)
+      childWindow.webContents?.on?.('will-navigate', (event, url) => {
+        if (!isPoeCnAllowedUrl(url, this.server)) {
+          event.preventDefault()
+        }
+      })
+      childWindow.webContents?.setWindowOpenHandler?.(({ url }) => {
+        if (/^https:\/\//i.test(String(url || ''))) {
+          void this.shell?.openExternal?.(url)
+        }
+        return { action: 'deny' }
+      })
+      childWindow.once?.('closed', () => {
+        this.childWindows.delete(childWindow)
+      })
+    })
+
     window.webContents?.on?.('will-navigate', (event, url) => {
       if (!isPoeCnAllowedUrl(url, this.server)) {
         event.preventDefault()
@@ -192,7 +212,16 @@ export class TradeBrowserWindowManager {
       window.focus?.()
     }
 
-    await window.loadURL(raw)
+    try {
+      await window.loadURL(raw)
+    } catch (error) {
+      const code = error?.code || ''
+      const errno = Number(error?.errno)
+      if (code === 'ERR_ABORTED' || errno === -3 || /ERR_ABORTED/i.test(String(error?.message || ''))) {
+        return { opened: true, url: this.currentUrl || raw, mode: 'in-app', reused: Boolean(existing), superseded: true }
+      }
+      throw error
+    }
     if (!window.isDestroyed?.()) {
       window.show?.()
       window.focus?.()
@@ -201,6 +230,12 @@ export class TradeBrowserWindowManager {
   }
 
   close() {
+    for (const child of Array.from(this.childWindows)) {
+      this.childWindows.delete(child)
+      if (child && !child.isDestroyed?.()) {
+        child.close?.()
+      }
+    }
     const window = this.window
     this.window = null
     if (window && !window.isDestroyed?.()) {

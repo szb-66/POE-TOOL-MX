@@ -264,12 +264,25 @@ export class StashValuationService {
         ? {
             provider: cachedPrice.provider,
             updatedAt: cachedPrice.updatedAt,
-            chaosPerDivine: cachedPrice.chaosPerDivine,
+            chaosPerDivine: this.resolveEffectiveChaosPerDivine(resolvedLeague, cachedPrice.chaosPerDivine),
             stats: cachedPrice.stats,
             warnings: cachedPrice.warnings || []
           }
         : null
     }
+  }
+
+  resolveEffectiveChaosPerDivine(resolvedLeague, catalogChaosPerDivine = 0) {
+    const direct = Number(catalogChaosPerDivine)
+    if (Number.isFinite(direct) && direct > 0) return direct
+    const isolatedLeague = this.server.id === 'cn' && isChallengeCurrencyIsolatedLeague(resolvedLeague)
+    const dcRate = this.priceCheckService?.currentDcRate?.(resolvedLeague) || null
+    const value = Number(dcRate?.value)
+    const source = String(dcRate?.source || '')
+    const allowed = Number.isFinite(value) && value > 0 && (
+      !isolatedLeague || source === 'trade-sample' || source === 'manual'
+    )
+    return allowed ? value : 0
   }
 
   async listTabs({ league = '' } = {}) {
@@ -302,10 +315,11 @@ export class StashValuationService {
         priceCatalog: catalog,
         enToZhMap: this.getEnToZhMap()
       })
+      const effectiveChaosPerDivine = this.resolveEffectiveChaosPerDivine(resolvedLeague, valued.chaosPerDivine)
       const summary = computeValuationSummary(valued.items, {
         overrides: preferences.overrides,
         excludedKeys: preferences.excludedKeys,
-        chaosPerDivine: valued.chaosPerDivine,
+        chaosPerDivine: effectiveChaosPerDivine,
         excludeEstimated: preferences.excludeEstimated,
         minUnitChaos: preferences.minUnitChaos
       })
@@ -316,7 +330,7 @@ export class StashValuationService {
         league: resolvedLeague,
         createdAt: latest?.createdAt || new Date(this.now()).toISOString(),
         priceUpdatedAt: catalog.updatedAt,
-        chaosPerDivine: valued.chaosPerDivine,
+        chaosPerDivine: effectiveChaosPerDivine,
         selectedTabs: cachedRaw.selectedTabs,
         warnings: catalog.warnings || [],
         summary,
@@ -325,11 +339,12 @@ export class StashValuationService {
       await this.repository.saveSnapshot(resolvedLeague, updatedSnapshot)
     }
 
+    const effectiveStatusRate = this.resolveEffectiveChaosPerDivine(resolvedLeague, catalog.chaosPerDivine)
     return {
       priceStatus: {
         provider: catalog.provider,
         updatedAt: catalog.updatedAt,
-        chaosPerDivine: catalog.chaosPerDivine,
+        chaosPerDivine: effectiveStatusRate,
         fromCache: Boolean(catalog.fromCache),
         stats: catalog.stats,
         warnings: catalog.warnings || []
@@ -411,11 +426,12 @@ export class StashValuationService {
         priceCatalog: catalog,
         enToZhMap: this.getEnToZhMap()
       })
+      const effectiveChaosPerDivine = this.resolveEffectiveChaosPerDivine(resolvedLeague, valued.chaosPerDivine)
 
       const summary = computeValuationSummary(valued.items, {
         overrides: preferences.overrides,
         excludedKeys: preferences.excludedKeys,
-        chaosPerDivine: valued.chaosPerDivine,
+        chaosPerDivine: effectiveChaosPerDivine,
         excludeEstimated: preferences.excludeEstimated,
         minUnitChaos: preferences.minUnitChaos
       })
@@ -427,7 +443,7 @@ export class StashValuationService {
         league: resolvedLeague,
         createdAt,
         priceUpdatedAt: catalog.updatedAt,
-        chaosPerDivine: valued.chaosPerDivine,
+        chaosPerDivine: effectiveChaosPerDivine,
         selectedTabs: selectedTabs.map((tab) => ({
           id: tab.id,
           index: tab.index,
@@ -455,7 +471,7 @@ export class StashValuationService {
         priceStatus: {
           provider: catalog.provider,
           updatedAt: catalog.updatedAt,
-          chaosPerDivine: catalog.chaosPerDivine,
+          chaosPerDivine: effectiveChaosPerDivine,
           fromCache: Boolean(catalog.fromCache),
           stats: catalog.stats,
           warnings: catalog.warnings || []
@@ -621,7 +637,7 @@ export class StashValuationService {
     if (!strictStats && relaxedStats?.missingDcRateForDivine) {
       throw new ChaosRecipeError(
         CHAOS_ERROR_CODES.INVALID_REQUEST,
-        '该物品主要以神圣石标价，请先在查价页采样或填写当前赛季的 D:C 汇率后再查实价'
+        '该物品主要以神圣石标价，当前赛季暂未自动获取到 D:C 汇率，请确认已登录官网账号并稍后重试'
       )
     }
     const displayStats = strictStats || relaxedStats

@@ -218,6 +218,7 @@ test('样式与入口源码审计：常态圆角裁剪覆盖主外壳与全屏�
   assert.match(commonLess, /html\.main-window-theme \.app-root\.main-window[\s\S]*clip-path:\s*inset\(0 round var\(--window-corner-radius\)\)/)
   assert.match(commonLess, /html\.main-window-theme \.el-overlay[\s\S]*clip-path:\s*inset\(0 round var\(--window-corner-radius\)\)/)
   assert.match(indexHtml, /html\[data-startup-window="main"\] #app-loading[\s\S]*border-radius:\s*var\(--window-corner-radius,\s*8px\)/)
+  assert.match(indexHtml, /standalonePaths\s*=\s*new Set\([\s\S]*'\/mechanic-feedback-overlay'/)
 
   const stateListenerIdx = preload.indexOf('onWindowStateChanged:')
   assert.ok(stateListenerIdx >= 0)

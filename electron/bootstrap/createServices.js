@@ -1068,8 +1068,8 @@ export async function createServices({
     priceCheckService: container.priceCheckService,
     getLeague: (realm = serverMode.server.id) => {
       if (realm && realm !== serverMode.server.id) return ''
-      if (container.accountLeague !== null) return container.accountLeague
-      return String(container.priceCheckService?.getStatus?.()?.league || '').trim()
+      const league = String(container.accountLeague || '').trim()
+      return league || String(container.priceCheckService?.getStatus?.()?.league || '').trim()
     },
     craftingService: container.craftingService,
     cnPriceDbProvider: sharedCnPriceDbProvider,
