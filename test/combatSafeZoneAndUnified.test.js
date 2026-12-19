@@ -529,6 +529,17 @@ test('CombatView 与 useDashboard 已整合为单一启停按钮并包含安全�
   assert.match(combatView, /@click="startCombatAssist"/)
   assert.match(combatView, /@click="stopCombatAssist"/)
   assert.doesNotMatch(combatView, /startPotionAssist|startLoopAssist/)
+  assert.doesNotMatch(combatView, /scrollIntoView/)
+  assert.doesNotMatch(combatView, /\bref="(?:passive|loop)"/)
+  assert.doesNotMatch(combatView, /executePortalAssist|执行回城/)
+  assert.doesNotMatch(combatView, /module-action/)
+  assert.match(combatView, /data-module="passive-potion"[\s\S]*?<strong>被动喝药<\/strong>/)
+  assert.match(combatView, /data-module="active-potion"[\s\S]*?<strong>主动喝药<\/strong>/)
+  assert.match(combatView, /data-module="portal"[\s\S]*?<strong>一键回城<\/strong>/)
+  assert.match(combatView, /saveShortcut\('portal', \$event\)/)
+
+  const scriptService = readSource('src/utils/scriptService.js')
+  assert.match(scriptService, /portal:\s*executePortalAssist/)
 
   const dashboard = readSource('src/domains/dashboard/useDashboard.js')
   assert.match(dashboard, /startCombatAssist/)

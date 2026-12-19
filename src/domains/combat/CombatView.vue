@@ -28,10 +28,6 @@
                   <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </div>
-              <div class="module-action">
-                <el-button text @click="passive.$el.scrollIntoView()">被动喝药</el-button>
-                <el-button text @click="loop.$el.scrollIntoView()">主动喝药</el-button>
-              </div>
             </div>
           </template>
 
@@ -77,7 +73,7 @@
           </el-form>
         </el-card>
 
-        <el-card shadow="never" class="section-card combat-module" data-module="passive-potion" ref="passive">
+        <el-card shadow="never" class="section-card combat-module" data-module="passive-potion">
           <template #header>
             <div class="module-header">
               <div class="module-title">
@@ -179,7 +175,7 @@
           </el-row>
         </el-card>
 
-        <el-card shadow="never" class="section-card combat-module" data-module="active-potion" ref="loop">
+        <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
           <template #header>
             <div class="module-header">
               <div class="module-title">
@@ -221,12 +217,9 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>一键回城</strong>
-                <el-tooltip content="发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台时执行。" placement="top">
+                <el-tooltip content="在游戏内按全局触发快捷键发送开启传送门按键，等待指定时间后点击配置位置；仅在游戏窗口位于前台时执行。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看一键回城说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
-              </div>
-              <div class="module-action">
-                <el-button type="primary" :disabled="!combatInputEnabled" @click="executePortalAssist">执行回城</el-button>
               </div>
             </div>
           </template>
@@ -301,7 +294,6 @@ import { collectCombatConfigurationIssues, CONFIGURATION_ACTIONS, CONFIGURATION_
 import { configurationIssueFromFailure } from '@/domains/configurationGuide/configurationFailures.js'
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
 import {
-  executePortalAssist,
   sampleCombatPixel,
   startCombatAssist,
   stopCombatAssist,
@@ -317,8 +309,6 @@ const mechanicRollerStore = useMapMechanicRollerStore()
 const VALID_TABS = new Set(['potion', 'portal', 'mechanic'])
 const activeTab = ref(VALID_TABS.has(String(route.query?.tab || '')) ? String(route.query.tab) : 'potion')
 const page = ref(null)
-const passive = ref(null)
-const loop = ref(null)
 watch(activeTab, () => page.value?.setScrollTop())
 const combatTabs = computed(() => [
   { name: 'potion', label: '喝药', dot: Boolean(combatStore.active), dotTone: 'primary' },
@@ -651,7 +641,7 @@ async function saveShortcut(key, value) {
   margin-bottom: 14px;
 }
 
-.module-header, .module-title, .card-title, .module-action, .position-row, .safe-zone-row {
+.module-header, .module-title, .card-title, .position-row, .safe-zone-row {
   display: flex;
   align-items: center;
 }
@@ -666,11 +656,6 @@ async function saveShortcut(key, value) {
   min-width: 0;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.module-action {
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 .safe-zone-row {
@@ -724,6 +709,5 @@ async function saveShortcut(key, value) {
 
 @media (max-width: 640px) {
   .module-header { flex-direction: column; }
-  .module-action { align-self: flex-end; }
 }
 </style>
