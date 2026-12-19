@@ -48,7 +48,7 @@ import _m5_assert from 'node:assert/strict'
 import _m5_fs from 'node:fs/promises'
 import _m5_vm from 'node:vm'
 import { EventEmitter as _m5_EventEmitter } from 'node:events'
-import { errorMessage as _m5_errorMessage } from '../electron/modules/pobLauncher/errors.js'
+import { errorMessage as _m5_errorMessage, isNetworkError as _m5_isNetworkError, diagnostic as _m5_diagnostic } from '../electron/modules/pobLauncher/errors.js'
 import _m6_test from 'node:test'
 import _m6_assert from 'node:assert/strict'
 import { readFileSync as _m6_readFileSync } from 'node:fs'
@@ -1217,6 +1217,105 @@ test('官方页面损坏、跨站跳转、预发布标签和非目标版本资�
     await assert.rejects(resolveRelease('pob'), /未找到官方/)
   }
 })
+test('网络错误准确识别并给出网络代理/加速器兜底提示，保留摘要且不误判本地错误', async t => {
+  const errorMessage = _m5_errorMessage
+  const isNetworkError = _m5_isNetworkError
+  const diagnostic = _m5_diagnostic
+  const forbiddenWording = /VPN|科学上网|梯子/i
+
+  // 1. 各类网络连接失败均命中网络代理 / 加速器兜底提示并保留关键错误摘要
+  const networkCases = [
+    [new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND github.com'), { code: 'ENOTFOUND' }) }), /域名解析失败.*ENOTFOUND/],
+    [new TypeError('fetch failed', { cause: Object.assign(new Error('connect ETIMEDOUT'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }), /连接超时.*UND_ERR_CONNECT_TIMEOUT/],
+    [new DOMException('The operation was aborted due to timeout', 'TimeoutError'), /连接超时.*TimeoutError/],
+    [Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: new DOMException('timed out', 'TimeoutError') }), /连接超时.*TimeoutError/],
+    [new TypeError('fetch failed', { cause: new AggregateError([Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' })]) }), /连接超时.*ETIMEDOUT/],
+    [new TypeError('fetch failed', { cause: Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' }) }), /连接被中断.*ECONNRESET/],
+    [new TypeError('fetch failed', { cause: Object.assign(new Error('TLS handshake timeout'), { code: 'ERR_TLS_HANDSHAKE_TIMEOUT' }) }), /安全连接握手中断.*ERR_TLS_HANDSHAKE_TIMEOUT/],
+    [new Error('Client network socket disconnected before secure TLS connection was established'), /安全连接握手中断/],
+    [Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7890'), { code: 'ECONNREFUSED' }), /连接被拒绝或代理异常.*ECONNREFUSED/],
+    [new Error('net::ERR_PROXY_CONNECTION_FAILED'), /连接被拒绝或代理异常.*net::ERR_PROXY_CONNECTION_FAILED/],
+    [new Error('net::ERR_CONNECTION_TIMED_OUT'), /连接超时.*net::ERR_CONNECTION_TIMED_OUT/],
+    [Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) }), /连接被中断.*UND_ERR_SOCKET/],
+    [Object.assign(new Error('官方版本查询失败（HTTP 502）'), { httpStatus: 502, networkError: true }), /网关或服务异常.*HTTP 502/],
+    [Object.assign(new Error('安装包下载失败（HTTP 407）'), { httpStatus: 407, networkError: true }), /代理认证失败.*HTTP 407/],
+    [Object.assign(new Error('GitHub 官方页面暂时限制访问，请稍后重试'), { httpStatus: 403, networkError: true }), /暂时限制访问.*HTTP 403/]
+  ]
+  for (const [err, pattern] of networkCases) {
+    assert.equal(isNetworkError(err, { phase: 'downloading' }), true, String(err?.message))
+    const formatted = errorMessage(err, { phase: 'downloading' })
+    assert.match(formatted, /网络代理 \/ 加速器/, formatted)
+    assert.match(formatted, pattern, formatted)
+    assert.doesNotMatch(formatted, forbiddenWording, formatted)
+  }
+
+  // 下载阶段流提前中断（premature close / terminated）归类为网络中断，解压阶段不误判
+  const premature = Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+  assert.equal(isNetworkError(premature, { phase: 'downloading' }), true)
+  assert.match(errorMessage(premature, { phase: 'downloading' }), /网络代理 \/ 加速器.*ERR_STREAM_PREMATURE_CLOSE/)
+  assert.equal(isNetworkError(premature, { phase: 'extracting' }), false)
+  assert.doesNotMatch(errorMessage(premature, { phase: 'extracting' }), /网络代理 \/ 加速器/)
+
+  // 2. 非网络本地错误（磁盘空间不足、权限/杀软拦截、解压损坏、校验失败、404 等）严禁误报为网络问题
+  const localCases = [
+    [Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'downloading', /磁盘空间不足（ENOSPC）/],
+    [Object.assign(new Error('EACCES: permission denied, open C:\\PoB\\PoeCharm3.exe'), { code: 'EACCES' }), 'downloading', /文件操作失败（EACCES）.*安全软件拦截/],
+    [Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }), 'installing', /文件操作失败（EPERM）.*安全软件拦截/],
+    [Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }), 'installing', /文件操作失败（EBUSY）/],
+    [new Error('end of central directory record signature not found'), 'verifying', /安装包已损坏或不完整/],
+    [new Error('安装包校验失败'), 'downloading', /^安装包校验失败$/],
+    [new Error('安装包文件校验失败，请重新下载'), 'verifying', /^安装包文件校验失败，请重新下载$/],
+    [new Error('PoeCharm 安装包目录结构无效'), 'verifying', /^PoeCharm 安装包目录结构无效$/],
+    [new Error('PoB Portable 程序校验失败'), 'verifying', /^PoB Portable 程序校验失败$/],
+    [Object.assign(new Error('官方版本查询失败（HTTP 404）'), { httpStatus: 404, networkError: false }), 'checking', /HTTP 404/]
+  ]
+  for (const [err, phase, pattern] of localCases) {
+    assert.equal(isNetworkError(err, { phase }), false, `${phase}: ${err?.message}`)
+    const formatted = errorMessage(err, { phase })
+    assert.doesNotMatch(formatted, /网络代理 \/ 加速器/, formatted)
+    assert.doesNotMatch(formatted, forbiddenWording, formatted)
+    assert.match(formatted, pattern, formatted)
+  }
+
+  // 3. diagnostic 记录脱敏并保留底层 causeCode / httpStatus 供排错
+  const diagNet = diagnostic(
+    new TypeError('fetch failed', { cause: Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }) }),
+    { event: 'failure', phase: 'checking' }
+  )
+  assert.equal(diagNet.causeCode, 'ETIMEDOUT')
+  assert.match(diagNet.message, /网络代理 \/ 加速器/)
+  const diagHttp = diagnostic(Object.assign(new Error('安装包下载失败（HTTP 504）'), { httpStatus: 504, networkError: true }), { event: 'failure', phase: 'downloading' })
+  assert.equal(diagHttp.httpStatus, 504)
+
+  // 4. 端到端贯穿 PobLauncherService：查询版本和下载阶段网络失败返回精准兜底提示，本地磁盘满不误判
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const { service, root } = await fixture(t, {
+    resolve: resolveRelease,
+    fetchArchive: download
+  })
+  await service.setDirectory(root)
+
+  globalThis.fetch = async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' }) })
+  }
+  const checkFailed = await service.install('install')
+  assert.equal(checkFailed.success, false)
+  assert.match(checkFailed.error, /^查询版本失败：.*网络代理 \/ 加速器.*ECONNRESET/)
+  assert.doesNotMatch(checkFailed.error, forbiddenWording)
+
+  globalThis.fetch = async () => ({ ok: false, status: 503 })
+  const gatewayFailed = await service.install('install')
+  assert.equal(gatewayFailed.success, false)
+  assert.match(gatewayFailed.error, /^查询版本失败：.*网络代理 \/ 加速器.*HTTP 503/)
+
+  service.resolve = async component => ({ component, version: `${component}-v1`, url: 'https://example.invalid/pob.zip' })
+  service.fetchArchive = async () => { throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' }) }
+  const diskFull = await service.install('install')
+  assert.equal(diskFull.success, false)
+  assert.match(diskFull.error, /^下载失败：磁盘空间不足（ENOSPC）/)
+  assert.doesNotMatch(diskFull.error, /网络代理 \/ 加速器/)
+})
 })()
 
 // === Merged from pobLauncherIpc.test.js ===
@@ -1352,6 +1451,38 @@ test('IPC 拒绝后重新读状态，成功与业务错误不会变成连接失�
   api.getState = async () => { throw new Error('disconnected') }
   await update(); await flush()
   assert.match(view.find(node => node.props.type === 'error').props.title, /通信失败/)
+})
+
+test('正常态保持精简且不含敏感措辞，网络失败时展示精准兜底提示且不卡死', async t => {
+  const networkFallback = '下载失败：无法连接海外下载源（GitHub），请开启网络代理 / 加速器后重试（连接超时，UND_ERR_CONNECT_TIMEOUT）'
+  const api = {
+    getState: async () => ({ success: true, state: snapshot({ charm: { installed: false, version: '' }, pob: { installed: false, version: '' } }) }),
+    onState: () => () => {},
+    install: async () => ({
+      success: false,
+      error: networkFallback,
+      state: snapshot({
+        revision: 2,
+        charm: { installed: false, version: '' },
+        pob: { installed: false, version: '' },
+        phase: 'error',
+        error: networkFallback,
+        busy: false
+      })
+    })
+  }
+  const view = mountPanel(api); t.after(() => view.app.unmount()); await flush()
+  const idleText = view.text(view.root)
+  assert.doesNotMatch(idleText, /VPN|科学上网|梯子/i)
+  assert.doesNotMatch(idleText, /网络代理 \/ 加速器/)
+  assert.equal(view.find(node => node.props.type === 'error'), undefined)
+
+  const installBtn = () => view.buttons().find(node => view.text(node) === '安装')
+  await installBtn().props.onClick(); await flush()
+  const alert = view.find(node => node.props.type === 'error')
+  assert.ok(alert)
+  assert.equal(alert.props.title, networkFallback)
+  assert.equal(installBtn().props.disabled, false)
 })
 function mountPanel(api) {
   const source = readFileSync(new URL('../src/domains/pobExport/PobLauncherPanel.vue', import.meta.url), 'utf8')

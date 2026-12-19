@@ -21,7 +21,7 @@
         <small v-if="state[component.key].installed" :title="state[component.key].version">{{ versionLabel(component.key) }}</small>
       </span>
     </div>
-    <p class="hint">首次安装会下载 PoeCharm 和 PoB Portable。清空目录只解除关联，更新前请关闭 PoB。安装和更新需要科学上网，请自备梯子</p>
+    <p class="hint">首次安装会下载 PoeCharm 和 PoB Portable。清空目录只解除关联，更新前请关闭 PoB。</p>
     <p v-if="!state.supported" class="hint">安装和启动功能需要在 Windows 桌面版中使用。</p>
     <div v-if="busy" class="progress" role="status">
       <p>{{ state.message }}<span v-if="progressDetail"> · {{ progressDetail }}</span></p>
@@ -29,7 +29,7 @@
     </div>
     <p v-if="!busy && state.message && !error" class="status-message" role="status">{{ state.message }}</p>
     <el-alert v-if="state.warning" :title="state.warning" type="warning" show-icon :closable="false" />
-    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
+    <el-alert v-if="error" class="launcher-alert" :title="error" type="error" show-icon :closable="false" />
     <el-button v-if="error" class="retry" :disabled="busy" size="small" @click="perform('getState')">重新检测</el-button>
   </section>
 </template>
@@ -132,6 +132,7 @@ label { display: block; font-size: 13px; margin-bottom: 8px; }
 .hint { margin: 12px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.7; }
 .status-message { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .progress, .el-alert { margin-top: 16px; }
+.launcher-alert :deep(.el-alert__title) { line-height: 1.6; overflow-wrap: anywhere; }
 .retry { margin-top: 10px; }
 @media (max-width: 680px) { .directory-row { flex-wrap: wrap; .el-input { flex-basis: 100%; } } }
 </style>

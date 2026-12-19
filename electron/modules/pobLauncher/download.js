@@ -59,10 +59,15 @@ const GITHUB = 'https://github.com'
 const POB_REPO = '/PathOfBuildingCommunity/PathOfBuilding'
 const CHARM_FEED = `${GITHUB}/Chuanhsing/PoeCharm/commits/main.atom`
 const headers = { 'User-Agent': 'PoE-CN-Helper-PobLauncher', Accept: 'text/html,application/atom+xml' }
+const isNetworkHttpStatus = status => status === 403 || status === 407 || status === 408 || status === 429 || (status >= 500 && status <= 526)
 async function metadata(url, signal) {
   const response = await fetch(url, { headers, signal: combinedSignal(signal, 30000) })
-  if (!response.ok) throw new Error(response.status === 403 || response.status === 429
-    ? 'GitHub 官方页面暂时限制访问，请稍后重试' : `官方版本查询失败（HTTP ${response.status}）`)
+  if (!response.ok) {
+    const status = Number(response.status) || 0
+    const message = status === 403 || status === 429
+      ? 'GitHub 官方页面暂时限制访问，请稍后重试' : `官方版本查询失败（HTTP ${status}）`
+    throw Object.assign(new Error(message), { httpStatus: status, networkError: isNetworkHttpStatus(status) })
+  }
   const finalUrl = new URL(response.url)
   if (finalUrl.origin !== GITHUB || finalUrl.search || finalUrl.hash) throw new Error('官方版本页面跳转地址无效')
   return { url: finalUrl.href, text: await response.text() }
@@ -125,7 +130,13 @@ export async function download(release, destination, onProgress = () => {}, { si
 
   try {
     const response = await fetch(release.url, { signal, headers: { 'User-Agent': headers['User-Agent'] } })
-    if (!response.ok || !response.body) throw new Error(`安装包下载失败（HTTP ${response.status}）`)
+    if (!response.ok || !response.body) {
+      const status = Number(response.status) || 0
+      throw Object.assign(new Error(`安装包下载失败（HTTP ${status}）`), {
+        httpStatus: status,
+        networkError: !response.body || isNetworkHttpStatus(status)
+      })
+    }
     total = Number(response.headers.get('content-length')) || 0
     if (total > 0) sizeController?.abort()
     else if (archiveRef) zipMeter = createZipStreamMeter()

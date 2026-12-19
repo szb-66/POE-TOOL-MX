@@ -114,7 +114,8 @@ export class PobLauncherService extends EventEmitter {
     } catch (error) {
       this.report(error)
       const cancelled = signal.aborted && error?.name === 'AbortError'
-      const message = kind ? `${PHASES[this.state.phase] || '操作'}失败：${errorMessage(error)}` : errorMessage(error)
+      const formattedError = errorMessage(error, { phase: this.state.phase })
+      const message = kind ? `${PHASES[this.state.phase] || '操作'}失败：${formattedError}` : formattedError
       this.patch(cancelled ? { phase: 'cancelled', progress: null, message: '已停止，原安装和用户文件已保留', error: '' } :
         { phase: 'error', progress: null, error: message })
     } finally {
