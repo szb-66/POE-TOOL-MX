@@ -1786,7 +1786,10 @@ export class PriceCheckService {
         search = await this.client.search(league, effectiveQuery, { signal: controller.signal })
       } catch (error) {
         if (isQueryTooComplexError(error)) {
-          const hasMercenaryGroups = effectiveQuery.query?.stats?.some(({ type }) => type === 'mercenary')
+          const hasMercenaryGroups = effectiveQuery.query?.stats?.some((group) => (
+            group?.type === 'mercenary' ||
+            group?.filters?.some(({ id }) => String(id || '').startsWith('mercenary.'))
+          ))
           throw new ChaosRecipeError(
             CHAOS_ERROR_CODES.QUERY_TOO_COMPLEX,
             hasMercenaryGroups

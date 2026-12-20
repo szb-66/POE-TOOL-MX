@@ -405,7 +405,7 @@ test('查价浮窗将 LOCALIZATION_UNAVAILABLE 纳入不可上报错误码，避
   const overlayView = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
   const match = overlayView.match(/const NON_REPORTABLE_ERROR_CODES = new Set\(\[([\s\S]*?)\]\)/)
   assert.ok(match, '应定义 NON_REPORTABLE_ERROR_CODES 集合')
-  for (const code of ['RATE_LIMITED', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM', 'LOCALIZATION_UNAVAILABLE']) {
+  for (const code of ['RATE_LIMITED', 'QUERY_TOO_COMPLEX', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM', 'LOCALIZATION_UNAVAILABLE']) {
     assert.match(match[1], new RegExp(`['"]${code}['"]`), `NON_REPORTABLE_ERROR_CODES 应包含 ${code}`)
   }
 })

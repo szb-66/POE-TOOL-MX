@@ -243,7 +243,22 @@
         </section>
 
         <section v-if="state.model.mercenarySkillGroups?.length" class="panel mercenary-panel">
-          <h3>技能组</h3>
+          <div class="section-heading">
+            <h3>技能组</h3>
+            <div class="section-actions">
+              <span class="mercenary-selected-count">已选 {{ enabledMercenaryGroupCount }} 组</span>
+              <button
+                type="button"
+                class="mini-action"
+                :disabled="enabledMercenaryGroupCount === 0"
+                title="取消当前佣兵凭证全部技能组与辅助勾选"
+                @click="clearAllMercenaryGroups"
+              >清空</button>
+            </div>
+          </div>
+          <div v-if="enabledSupportedMercenaryGroupCount >= 2" class="mercenary-complexity-hint" role="note">
+            已选 {{ enabledSupportedMercenaryGroupCount }} 个含辅助技能组；官方市集限制同时筛选的带辅助技能组数量，若提示查询过于复杂请保留 1～2 个核心组。
+          </div>
           <div
             v-for="group in state.model.mercenarySkillGroups"
             :key="group.key"
@@ -368,6 +383,13 @@
       <div v-if="state.status === 'loading'" class="state-message" aria-live="polite">正在查询官方挂单…</div>
       <div v-else-if="state.status === 'error'" class="state-message error error-state-card" role="alert">
         <div class="error-state-text">{{ stateErrorText }}</div>
+        <div v-if="state.error?.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0" class="error-recovery-actions">
+          <button
+            type="button"
+            class="mini-action error-clear-mercenary-btn"
+            @click="clearAllMercenaryGroups"
+          >清空已选技能组（{{ enabledMercenaryGroupCount }}）</button>
+        </div>
         <div v-if="canReportError" class="error-report-actions">
           <button
             type="button"
@@ -910,11 +932,20 @@ function formatRateLimit(error) {
 }
 const NON_REPORTABLE_ERROR_CODES = new Set([
   'RATE_LIMITED',
+  'QUERY_TOO_COMPLEX',
   'UNAUTHENTICATED',
   'PRICE_CHECK_DISABLED',
   'UNSUPPORTED_POE2_ITEM',
   'LOCALIZATION_UNAVAILABLE'
 ])
+const enabledMercenaryGroupCount = computed(() => (
+  (state.value?.model?.mercenarySkillGroups || []).filter((group) => group?.enabled).length
+))
+const enabledSupportedMercenaryGroupCount = computed(() => (
+  (state.value?.model?.mercenarySkillGroups || []).filter((group) => (
+    group?.enabled && (group.supports || []).some((support) => support?.enabled)
+  )).length
+))
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : state.value?.error?.message || '')
@@ -1533,6 +1564,12 @@ function propertyTooltip(property) { return formatPropertyTooltip(property, game
 function statTooltip(stat) { return formatStatTooltip(stat, gameText) }
 function restoreAutoStats() { restoreAutoSelectionForStats(statRows.value) }
 function clearAllStats() { clearSelectionForStats(statRows.value) }
+function clearAllMercenaryGroups() {
+  for (const group of state.value?.model?.mercenarySkillGroups || []) {
+    group.enabled = false
+    for (const support of group.supports || []) support.enabled = false
+  }
+}
 function toggleMercenaryGroup(group) { group.enabled = !group.enabled }
 function toggleMercenarySupport(group, support) {
   support.enabled = !support.enabled
@@ -1704,6 +1741,8 @@ h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); p
 .information-grid { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-regular); }
 .information-panel small { display: block; margin-top: 5px; }
 .mercenary-panel { padding: 5px; }
+.mercenary-selected-count { color: var(--text-secondary); font-size: 11px; }
+.mercenary-complexity-hint { margin: 2px 0 6px; padding: 5px 8px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-sm); background: color-mix(in srgb, var(--warning-color) 10%, var(--surface-1)); color: color-mix(in srgb, var(--warning-color) 82%, white); font-size: 11px; line-height: 1.45; }
 .mercenary-group { margin-top: 5px; padding: var(--overlay-space-2); border: 1px dashed var(--border-base); border-radius: var(--overlay-radius-sm); background: var(--surface-1); }
 .mercenary-group:first-of-type { margin-top: 0; }
 .mercenary-group.enabled { border-style: solid; border-color: #c98922; background: #332815; }
@@ -1850,6 +1889,8 @@ button:disabled { opacity: .45; cursor: default; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-md); background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-1)); }
 .error-state-text { color: color-mix(in srgb, var(--warning-color) 82%, white); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.error-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.error-clear-mercenary-btn { min-height: 26px; padding: 3px 10px; font-size: 11px; }
 .error-report-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
 .report-error-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 16px; border-radius: var(--overlay-radius-sm); border: 1px solid var(--brand-color); background: var(--brand-color); color: var(--brand-on-color); font-size: 12px; font-weight: 700; box-shadow: 0 2px 10px color-mix(in srgb, var(--brand-color) 32%, transparent); transition: background-color .15s ease, border-color .15s ease, transform .1s ease; }
 .report-error-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--brand-color) 86%, white); border-color: color-mix(in srgb, var(--brand-color) 86%, white); color: var(--brand-on-color); }

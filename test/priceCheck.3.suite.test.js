@@ -310,6 +310,10 @@ test('佣兵凭证浮窗按组显示技能并支持严格的父子选择交互',
   const mercenaryRule = view.match(/\.mercenary-panel \{[^}]*\}/)?.[0] || ''
   assert.doesNotMatch(mercenaryRule, /max-height|overflow/)
   assert.match(view, /\.mercenary-support\.enabled/)
+  assert.match(view, /已选 \{\{ enabledMercenaryGroupCount \}\} 组/)
+  assert.match(view, /@click="clearAllMercenaryGroups"/)
+  assert.match(view, /v-if="enabledSupportedMercenaryGroupCount >= 2"/)
+  assert.match(view, /state\.error\?\.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0/)
 })
 
 test('地图和海图浮窗展示区域身份、形状选项与仅供参考字段', async () => {

@@ -181,6 +181,8 @@ test('默认仅查询 BD，等级与技能组按选择严格序列化且同名�
 
   const selected = buildOfficialTradeQuery(model)
   assert.deepEqual(selected.query.filters.misc_filters.filters.ilvl, { min: 80, max: 84 })
+  assert.equal(selected.query.stats.length, 2)
+  assert.ok(selected.query.stats.every(({ type }) => type === 'mercenary'))
   const groups = selected.query.stats.filter(({ type }) => type === 'mercenary')
   assert.equal(groups.length, 2)
   assert.deepEqual(groups.map(({ value }) => value), [{ min: 2 }, { min: 2 }])
@@ -188,6 +190,122 @@ test('默认仅查询 BD，等级与技能组按选择严格序列化且同名�
   assert.equal(groups[1].filters[0].id, vaalIceShot.skill.id)
   assert.equal(groups[0].filters[1].id, iceShot.supports.find(({ name }) => name === '急冻').id)
   assert.equal(groups[1].filters[1].id, vaalIceShot.supports.find(({ name }) => name === '急冻').id)
+})
+
+test('工单 FB-20261220-706C44A9：无辅助主动技能合并至 and 组，带辅助技能组保持独立 mercenary 组并省略空 and 组', async () => {
+  const { catalog } = await catalogPromise
+  const ticketText = `物品类别: 地图碎片
+稀 有 度: 普通
+佣兵凭证
+--------
+阿里思 里克森
+--------
+BD构建: 连珠射手
+佣兵等级: 83
+--------
+冰霜射击
+归返 (等阶：3)
+高等分叉 (等阶：3)
+急冻 (等阶：2)
+高等效果区域扩大 (等阶：3)
+武器元素伤害 (等阶：2)
+--------
+瓦尔：优雅
+--------
+瓦尔：冰霜射击
+归返 (等阶：3)
+急冻 (等阶：2)
+武器元素伤害 (等阶：2)
+高等效果区域扩大 (等阶：3)
+高等冷却回复 (等阶：3)
+--------
+镜像射击
+持续时间总增 (等阶：2)
+高等穿透 (等阶：3)
+召唤生物伤害 (等阶：2)
+连锁 (等阶：2)
+--------
+冲刺
+--------
+闪现射击
+召唤生物生命 (等阶：2)
+持续时间总增 (等阶：2)
+--------
+右键点击该物品查看佣兵详情。
+可在个人地图装置中使用该物品，开启通往验证之地的时空之门。此前交战过的佣兵将重新出现在该区域中，以进行重新决斗。查看异界图鉴时，右键点击该物品可定位其位置。`
+
+  const model = createPriceCheckModel(parseItemInfo(ticketText), catalog, { initialSelection: 'all' })
+  assert.equal(model.mercenarySkillGroups.length, 6)
+  assert.ok(model.mercenarySkillGroups.every((group) => !group.enabled))
+  assert.deepEqual(buildOfficialTradeQuery(model).query.stats, [{ type: 'and', filters: [] }])
+
+  // 场景 1：复现工单全选 6 个主动技能 + 镜像射击勾选 1 个辅助技能（持续时间总增 等阶 2）
+  for (const group of model.mercenarySkillGroups) group.enabled = true
+  model.mercenarySkillGroups[3].supports[0].enabled = true
+  const ticketQuery = buildOfficialTradeQuery(model)
+  assert.deepEqual(ticketQuery.query.stats, [
+    {
+      type: 'and',
+      filters: [
+        { id: 'mercenary.skill_11495' },
+        { id: 'mercenary.skill_58425' },
+        { id: 'mercenary.skill_16381' },
+        { id: 'mercenary.skill_60723' },
+        { id: 'mercenary.skill_10722' }
+      ]
+    },
+    {
+      type: 'mercenary',
+      value: { min: 2 },
+      filters: [
+        { id: 'mercenary.skill_65447' },
+        { id: 'mercenary.support_50222' }
+      ]
+    }
+  ])
+
+  // 场景 2：全选 6 个纯主动技能（无辅助）-> 全部合并进单一 and 组
+  model.mercenarySkillGroups[3].supports[0].enabled = false
+  const plainOnlyQuery = buildOfficialTradeQuery(model)
+  assert.deepEqual(plainOnlyQuery.query.stats, [
+    {
+      type: 'and',
+      filters: [
+        { id: 'mercenary.skill_11495' },
+        { id: 'mercenary.skill_58425' },
+        { id: 'mercenary.skill_16381' },
+        { id: 'mercenary.skill_65447' },
+        { id: 'mercenary.skill_60723' },
+        { id: 'mercenary.skill_10722' }
+      ]
+    }
+  ])
+
+  // 场景 3：仅选 2 个含辅助的技能组（无纯主动、无普通词缀）-> 省略多余空 and 组，保留 2 个独立 mercenary 组
+  for (const group of model.mercenarySkillGroups) group.enabled = false
+  model.mercenarySkillGroups[0].enabled = true
+  model.mercenarySkillGroups[0].supports[0].enabled = true
+  model.mercenarySkillGroups[3].enabled = true
+  model.mercenarySkillGroups[3].supports[0].enabled = true
+  const supportedOnlyQuery = buildOfficialTradeQuery(model)
+  assert.deepEqual(supportedOnlyQuery.query.stats, [
+    {
+      type: 'mercenary',
+      value: { min: 2 },
+      filters: [
+        { id: 'mercenary.skill_11495' },
+        { id: 'mercenary.support_5293' }
+      ]
+    },
+    {
+      type: 'mercenary',
+      value: { min: 2 },
+      filters: [
+        { id: 'mercenary.skill_65447' },
+        { id: 'mercenary.support_50222' }
+      ]
+    }
+  ])
 })
 
 test('trusted model 重建凭证身份和组关系，仅保留合法选择与等级范围', async () => {
@@ -266,7 +384,17 @@ test('国际服雷电射手凭证保留简繁混合技能组，用本服目录�
   edited.mercenarySkillGroups[5].enabled = true
   await service.rerun({ model: edited })
   assert.deepEqual(requests[0].query.type, { discriminator: 'mercenary_warrant', option: 'EleBowRangerLightning' })
-  assert.deepEqual(requests[0].query.stats.at(-1), { type: 'mercenary', value: { min: 1 }, filters: [{ id: 'mercenary.skill_38326' }] })
+  assert.deepEqual(requests[0].query.stats, [{ type: 'and', filters: [{ id: 'mercenary.skill_38326' }] }])
+
+  const editedWithSupport = structuredClone(service.latest.model)
+  editedWithSupport.mercenarySkillGroups[0].enabled = true
+  editedWithSupport.mercenarySkillGroups[0].supports[2].enabled = true
+  await service.rerun({ model: editedWithSupport })
+  assert.deepEqual(requests[1].query.stats.at(-1), {
+    type: 'mercenary',
+    value: { min: 2 },
+    filters: [{ id: 'mercenary.skill_41051' }, { id: 'mercenary.support_44886' }]
+  })
 
   for (const source of [
     `Item Class: Map Fragments\nRarity: Normal\nMercenary Warrant\n--------\nBuild: Thunderquiver\nMercenary Level: 83\n--------\nWrath\n--------\nRight-click this item to view the Mercenary.`,
