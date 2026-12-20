@@ -129,6 +129,13 @@ test('页面框架统一性: 全部 19 个一级主窗口路由页均接入 Prim
   const localizationSettings = readRepo('src/domains/settings/GameLocalizationSettings.vue')
   assert.doesNotMatch(localizationSettings, /max-width:\s*1000px/, 'GameLocalizationSettings 不应使用 1000px 截断宽度')
   assert.doesNotMatch(localizationSettings, /<h3\b/, 'GameLocalizationSettings 不应保留重复的 h3 顶标题')
+
+  const faustus = readRepo('src/domains/faustus/FaustusView.vue')
+  const faustusToolbarMatch = faustus.match(/<template #toolbar>([\s\S]*?)<\/template>/)
+  assert.ok(faustusToolbarMatch, 'FaustusView 应保留 #toolbar 顶栏插槽')
+  assert.doesNotMatch(faustusToolbarMatch[1], /基础配置|价格分段/, 'FaustusView 顶栏不应再包含冗余的「基础配置」「价格分段」跳转按钮')
+  assert.doesNotMatch(faustus, /setScrollTop|scrollIntoView|scroll-margin-top/, 'FaustusView 不应残留顶栏跳转按钮相关的滚动代码与样式')
+  assert.match(faustusToolbarMatch[1], /开始执行/, 'FaustusView 顶栏应保留「开始执行」核心按钮')
 })
 
 test('第一、二批组件与样式游离修复回归护栏', () => {

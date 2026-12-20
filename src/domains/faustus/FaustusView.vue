@@ -1,11 +1,9 @@
 <template>
-  <PrimaryPageShell ref="page" class="faustus-page">
+  <PrimaryPageShell class="faustus-page">
     <template #toolbar>
       <div class="run-controls">
         <el-tag size="small" :type="store.running ? 'warning' : 'info'">{{ statusLabel }}</el-tag>
         <span v-if="store.state.total" class="muted">进度：{{ store.state.processed || 0 }} / {{ store.state.total }}</span>
-        <el-button link type="primary" @click="page.setScrollTop()">基础配置</el-button>
-        <el-button link type="primary" @click="pricing.scrollIntoView({ block: 'start' })">价格分段</el-button>
       </div>
       <div class="run-controls">
         <span class="emergency-stop-hint">紧急停止请使用全局快捷键 <kbd>{{ emergencyStopShortcut }}</kbd></span>
@@ -229,7 +227,7 @@
           <el-col :xs="24" :lg="15">
             <el-card shadow="never">
               <template #header>
-                <div ref="pricing" class="card-header">
+                <div class="card-header">
                   <div>
                     <strong>价格分段</strong>
                     <span class="card-header__sub">连续无缝衔接 · 编辑后按起始价自动排序</span>
@@ -424,8 +422,6 @@ const logEmptyText = computed(() => (
     ? '当前筛选条件下暂无结果'
     : '本次运行暂无结果'
 ))
-const page = ref(null)
-const pricing = ref(null)
 const statusLabel = computed(() => FAUSTUS_STAGE_LABELS[store.state.stage] || ({ idle: '空闲', preparing: '正在准备改价', running: '运行中', stopping: '停止中', stopped: '已停止', completed: '已完成', failed: '失败' }[store.state.status] || store.state.status))
 const validationSummary = computed(() => store.validation.errors
   .map(item => formatFaustusValidationError(item, store.config))
@@ -511,7 +507,6 @@ onUnmounted(() => {
 <style scoped lang="less">
 .card-header, .config-card-title, .config-step__heading, .run-controls { display: flex; align-items: center; }
 .run-guide { display: grid; gap: 4px; margin-bottom: 10px; color: var(--text-secondary); font-size: 12px; }
-.card-header { scroll-margin-top: 16px; }
 .muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
 .content-grid { margin-top: 0; }
 .card-header, .config-card-title, .config-step__heading { justify-content: space-between; gap: 12px; }
@@ -576,7 +571,6 @@ onUnmounted(() => {
 .band-actions { grid-column: 5; grid-row: 1 / 3; display: flex; white-space: nowrap; }
 .validation-alert { margin-bottom: 12px; }
 .run-controls { flex-wrap: wrap; gap: 10px; }
-.run-controls .el-button { margin-left: 0; }
 .start-blocked-reason { color: var(--text-primary); font-size: 13px; }
 .emergency-stop-hint { color: var(--text-secondary); font-size: 13px; }
 .emergency-stop-hint kbd { margin-left: 4px; padding: 2px 7px; border: 1px solid var(--border-base); border-bottom-width: 2px; border-radius: 4px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
