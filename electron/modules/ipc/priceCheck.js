@@ -129,4 +129,5 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
   })
   ipcMain.handle('price-check-overlay-close', invoke(() => service.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)))
   ipcMain.handle('price-check-open-official', invoke(() => service.openOfficial()))
+  ipcMain.handle('price-check-travel-to-hideout', invoke((payload) => service.travelToHideout(payload || {})))
 }

@@ -9,10 +9,22 @@ const PREVIEW_OPTIONS = {
   initialSelection: 'auto'
 }
 
+const PREVIEW_NOW = Date.now()
+const PREVIEW_INDEXED = (minutesAgo) => new Date(PREVIEW_NOW - minutesAgo * 60_000).toISOString()
+
 const PREVIEW_STATE = {
-  status: 'ready-to-query',
+  status: 'ready',
   league: '当前赛季（预览）',
   dcRate: { value: 168, source: 'cn-price-db' },
+  itemDust: {
+    currentDust: 6825,
+    q20Dust: 9555,
+    itemLevel: 86,
+    quality: 0,
+    influencesCount: 0,
+    corruptedImplicitsCount: 0,
+    baseVal: 2.73
+  },
   model: {
     item: {
       name: '意志交锋',
@@ -76,7 +88,124 @@ const PREVIEW_STATE = {
       { id: 'preview-item-level', label: '物品等级', value: 86, suffix: '' }
     ]
   },
-  result: null,
+  result: {
+    queryId: 'preview-query',
+    total: 18,
+    listings: [
+      {
+        id: 'preview-listing-1',
+        indexed: PREVIEW_INDEXED(3),
+        accountName: 'ExileMerchant01',
+        characterName: 'ExileMerchant01',
+        online: true,
+        afk: false,
+        amount: 15,
+        currency: 'chaos',
+        currencyLabel: '混沌石',
+        priceType: '~b/o',
+        whisper: '@ExileMerchant01 你好，我想购买 意志交锋 标价 15 混沌石',
+        itemLevel: 86,
+        seller: 'ExileMerchant01',
+        instantBuyout: true,
+        hasHideoutToken: true,
+        itemPreview: {
+          frameType: 3,
+          rarity: 'unique',
+          name: '意志交锋',
+          typeLine: '黄金之面',
+          itemLevel: 86,
+          quality: 20,
+          sockets: { count: 4, maxLinks: 4, text: 'B-B-G-R' },
+          statsSummary: [
+            { key: 'ev', label: '闪避', value: '482' },
+            { key: 'es', label: '护盾', value: '126' }
+          ],
+          modGroups: [
+            {
+              type: 'explicit',
+              mods: [
+                { text: '+89 最大生命', statId: 'explicit.stat_preview_life', ranges: ['70–90'], rollPercent: 95 },
+                { text: '该装备的闪避和能量护盾提高 388%', ranges: ['350–400'], rollPercent: 76 },
+                { text: '+42% 火焰抗性', statId: 'explicit.stat_preview_resistance', ranges: ['30–45'], rollPercent: 80 }
+              ]
+            }
+          ],
+          dust: {
+            currentDust: 9555,
+            chaosEquivalent: 15,
+            dustPerChaos: 637,
+            itemLevel: 86,
+            quality: 20,
+            influencesCount: 0,
+            corruptedImplicitsCount: 0,
+            baseVal: 2.73
+          }
+        }
+      },
+      {
+        id: 'preview-listing-2',
+        indexed: PREVIEW_INDEXED(18),
+        accountName: 'KalguurTraderLongName99',
+        characterName: 'KalguurTraderLongName99',
+        online: true,
+        afk: false,
+        amount: 20,
+        currency: 'chaos',
+        currencyLabel: '混沌石',
+        priceType: '~b/o',
+        whisper: '@KalguurTraderLongName99 你好，我想购买 意志交锋 标价 20 混沌石',
+        itemLevel: 84,
+        seller: 'KalguurTraderLongName99',
+        instantBuyout: false,
+        hasHideoutToken: false,
+        itemPreview: {
+          frameType: 3,
+          rarity: 'unique',
+          name: '意志交锋',
+          typeLine: '黄金之面',
+          itemLevel: 84,
+          flags: [{ key: 'corrupted', label: '已腐化', tone: 'danger' }],
+          statsSummary: [
+            { key: 'ev', label: '闪避', value: '412' },
+            { key: 'es', label: '护盾', value: '108' }
+          ],
+          modGroups: [
+            {
+              type: 'explicit',
+              mods: [
+                { text: '+84 最大生命', statId: 'explicit.stat_preview_life', ranges: ['70–90'], rollPercent: 70 },
+                { text: '该装备的闪避和能量护盾提高 361%', ranges: ['350–400'], rollPercent: 22 }
+              ]
+            }
+          ],
+          dust: {
+            currentDust: 6825,
+            chaosEquivalent: 20,
+            dustPerChaos: 341,
+            itemLevel: 84,
+            quality: 0,
+            influencesCount: 0,
+            corruptedImplicitsCount: 0,
+            baseVal: 2.73
+          }
+        }
+      }
+    ],
+    samples: [{ currency: 'chaos', count: 2, median: null }],
+    disclaimer: '挂单参考，不代表成交价',
+    distribution: {
+      target: 100,
+      fetched: 2,
+      usable: 2,
+      complete: true,
+      converted: true,
+      groups: [
+        { key: 'chaos:15', amount: 15, currency: 'chaos', currencyLabel: '混沌石', chaosEquivalent: 15, count: 1, chaosCount: 1, divineCount: 0, percent: 50, highest: true },
+        { key: 'chaos:20', amount: 20, currency: 'chaos', currencyLabel: '混沌石', chaosEquivalent: 20, count: 1, chaosCount: 1, divineCount: 0, percent: 50, highest: true }
+      ],
+      disclaimer: '已抓取挂单样本分布，不代表全部挂单或实际成交价'
+    }
+  },
   catalog: {
     provider: 'official',
     gameVersion: '预览样例',

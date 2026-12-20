@@ -22,6 +22,8 @@ import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel } from './clipboardCapture.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
+import { computeUniqueDustForModel } from './disenchantDust.js'
+import { buildListingItemPreview } from './listingPreview.js'
 import {
   buildOfficialTradeQuery,
   createPriceCheckModel,
@@ -207,10 +209,12 @@ function errorSnapshot(error, fallbackCode = 'NETWORK_ERROR') {
   }
 }
 
-function normalizeListing(entry, currencyLabels = {}) {
+function normalizeListing(entry, currencyLabels = {}, previewOptions = null) {
   const price = entry?.listing?.price
   const account = entry?.listing?.account || {}
   const amount = Number(price?.amount)
+  const hasHideoutToken = Boolean(String(entry?.listing?.hideout_token || '').trim())
+  const itemPreview = previewOptions ? buildListingItemPreview(entry, previewOptions) : null
   return {
     id: String(entry?.id || ''),
     indexed: String(entry?.listing?.indexed || ''),
@@ -225,12 +229,16 @@ function normalizeListing(entry, currencyLabels = {}) {
     whisper: String(entry?.listing?.whisper || ''),
     itemLevel: Number(entry?.item?.ilvl) || null,
     seller: String(account.name || account.lastCharacterName || ''),
-    instantBuyout: ['psapi', 'securable'].includes(String(entry?.listing?.method || ''))
+    instantBuyout: hasHideoutToken || ['psapi', 'securable'].includes(String(entry?.listing?.method || '')),
+    hasHideoutToken,
+    ...(itemPreview ? { itemPreview } : {})
   }
 }
 
-export function summarizeListings(entries, accountName = '', currencyLabels = {}) {
-  const listings = entries.map((entry) => normalizeListing(entry, currencyLabels)).filter((entry) => entry.id)
+export function summarizeListings(entries, accountName = '', currencyLabels = {}, previewOptions = null) {
+  const listings = entries.map((entry, index) => (
+    normalizeListing(entry, currencyLabels, index < 50 ? previewOptions : null)
+  )).filter((entry) => entry.id)
   const unique = new Map()
   for (const listing of listings) {
     if (!listing.amount || !listing.currency || listing.accountName === accountName) continue
@@ -724,20 +732,25 @@ export class PriceCheckService {
   }
 
   overlaySnapshot(snapshot = {}) {
+    const { rawEntries: _ignoredRawEntries, ...rest } = snapshot || {}
     const rules = this.analysisRules?.getVersionSummary?.()
     const errorMeta = {}
-    if (snapshot.status === 'error') {
-      const errorEntryId = snapshot.errorEntryId !== undefined
-        ? String(snapshot.errorEntryId || '')
+    if (rest.status === 'error') {
+      const errorEntryId = rest.errorEntryId !== undefined
+        ? String(rest.errorEntryId || '')
         : String(this.lastRecordedErrorId || '')
       errorMeta.errorEntryId = errorEntryId
-      errorMeta.reportedFeedbackId = snapshot.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
-    } else if (snapshot.status !== undefined) {
+      errorMeta.reportedFeedbackId = rest.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
+    } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
     }
+    const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
+      ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
+      : {}
     return {
-      ...snapshot,
+      ...rest,
+      ...dustMeta,
       ...errorMeta,
       shortcut: this.runtime.shortcut,
       ...(rules ? { rules } : {})
@@ -1805,7 +1818,7 @@ export class PriceCheckService {
       if (requestSequence !== this.requestSequence) throw new DOMException('查询已取消', 'AbortError')
       const rawEntries = fetched.result.filter(Boolean)
       const remainingResultIds = allIds.slice(10)
-      const result = this.createResult(search.id, Number(search.total) || resultIds(search).length, rawEntries, league)
+      const result = this.createResult(search.id, Number(search.total) || resultIds(search).length, rawEntries, league, currentModel)
       result.distribution.complete = remainingResultIds.length === 0
       this.latest = {
         league,
@@ -1877,15 +1890,25 @@ export class PriceCheckService {
     }
   }
 
-  createResult(queryId, total, entries, league = this.latest?.league || this.runtime.league) {
+  createResult(queryId, total, entries, league = this.latest?.league || this.runtime.league, model = this.latest?.model || null) {
     const accountName = this.auth.getStatus().accountName
-    const summary = summarizeListings(entries, accountName, this.catalog.currencyLabels)
+    const dcRate = this.currentDcRate(league)
+    const serverMode = this.serverMode()
+    const language = model?.presentation?.language || (serverMode === 'international' ? 'en' : 'cn')
+    const previewOptions = {
+      serverMode,
+      language,
+      localizationResolver: serverMode === 'international' ? this.localizationResolver : null,
+      dcRate,
+      fallbackCategory: model?.identity?.category || ''
+    }
+    const summary = summarizeListings(entries, accountName, this.catalog.currencyLabels, previewOptions)
     return {
       queryId,
       total,
       ...summary,
       listings: summary.listings.slice(0, 50),
-      distribution: buildPriceDistribution(entries, accountName, this.currentDcRate(league), 100, this.catalog.currencyLabels)
+      distribution: buildPriceDistribution(entries, accountName, dcRate, 100, this.catalog.currencyLabels)
     }
   }
 
@@ -1895,7 +1918,8 @@ export class PriceCheckService {
       latest.result.queryId,
       latest.result.total,
       latest.rawEntries,
-      latest.league
+      latest.league,
+      latest.model
     )
     latest.result.distribution.complete = latest.remainingResultIds.length === 0
   }
@@ -2185,6 +2209,103 @@ export class PriceCheckService {
     } finally {
       if (this.distributionPending === pending) this.distributionPending = null
     }
+  }
+
+  async fetchLatestHideoutToken(queryId, listingId) {
+    const qId = String(queryId || '').trim()
+    const lId = String(listingId || '').trim()
+    if (!qId || !lId || typeof this.client?.fetch !== 'function') return ''
+    try {
+      const fetched = await this.client.fetch(qId, [lId])
+      const entry = Array.isArray(fetched?.result) ? fetched.result[0] : null
+      const freshToken = String(entry?.listing?.hideout_token || '').trim()
+      if (freshToken && this.latest?.rawEntries) {
+        const existing = this.latest.rawEntries.find((item) => String(item?.id || '') === lId)
+        if (existing?.listing) existing.listing.hideout_token = freshToken
+      }
+      return freshToken
+    } catch (error) {
+      if (
+        error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw error
+      }
+      return ''
+    }
+  }
+
+  async travelToHideout({ listingId = '', queryId = '' } = {}) {
+    this.assertEnabled()
+    this.syncLocalizationRevision()
+    const serverLabel = this.client?.server?.label || '国服'
+    if (!this.auth.getStatus().authenticated) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.UNAUTHENTICATED, `请先登录${serverLabel}账号后再前往藏身处`)
+    }
+    if (typeof this.client?.travelToHideout !== 'function') {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前查价客户端不支持前往藏身处')
+    }
+
+    const targetListingId = String(listingId || '').trim()
+    const targetQueryId = String(queryId || this.latest?.result?.queryId || '').trim()
+    if (!targetListingId) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '缺少有效的挂单编号')
+    }
+
+    const cachedEntry = Array.isArray(this.latest?.rawEntries)
+      ? this.latest.rawEntries.find((entry) => String(entry?.id || '') === targetListingId)
+      : null
+    let token = String(cachedEntry?.listing?.hideout_token || '').trim()
+    let refreshedToken = false
+
+    if (!token && targetQueryId) {
+      token = await this.fetchLatestHideoutToken(targetQueryId, targetListingId)
+      if (token) refreshedToken = true
+    }
+    if (!token) {
+      throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或暂不支持直接前往藏身处')
+    }
+
+    const executeTravel = async (activeToken) => {
+      try {
+        await this.client.travelToHideout(activeToken)
+        return true
+      } catch (error) {
+        if (error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED) {
+          await this.auth.expire?.()
+        }
+        throw error
+      }
+    }
+
+    try {
+      await executeTravel(token)
+    } catch (error) {
+      if (
+        error?.code === CHAOS_ERROR_CODES.RATE_LIMITED ||
+        error?.code === CHAOS_ERROR_CODES.SESSION_EXPIRED ||
+        error?.code === 'ACCESS_DENIED'
+      ) {
+        throw error
+      }
+      const status = Number(error?.details?.status ?? error?.status)
+      const isTokenRecoverable = error?.code === CHAOS_ERROR_CODES.API_INCOMPATIBLE || status === 400 || status === 404
+      if (!refreshedToken && isTokenRecoverable && targetQueryId) {
+        const freshToken = await this.fetchLatestHideoutToken(targetQueryId, targetListingId)
+        if (!freshToken) {
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '该挂单已售出或令牌已失效，请重新搜索')
+        }
+        refreshedToken = true
+        await executeTravel(freshToken)
+      } else {
+        throw error
+      }
+    }
+
+    // 传送指令发出成功后自动关闭查价浮窗并把焦点交回游戏窗口，便于直接进入卖家藏身处交易
+    this.closeOverlay(PRICE_CHECK_OVERLAY_CLOSE_REASONS.USER_DISMISS)
+    return { travelled: true, refreshedToken }
   }
 
   async openOfficial() {

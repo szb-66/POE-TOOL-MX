@@ -1,5 +1,5 @@
 <template>
-  <div class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
+  <div ref="overlayShellRef" class="overlay-shell" :class="{ preview: props.previewMode, 'game-text-english': state?.model?.presentation?.language === 'en' }" @pointerdown="handleGlobalPointerDown">
     <header class="topbar">
       <button
         type="button"
@@ -99,8 +99,15 @@
           <strong v-else class="identity-static-name">{{ gameText(state.model.identity?.displayName || state.model.item.name || state.model.item.baseType) }}</strong>
           <span class="identity-meta">{{ identityMetaText }}</span>
         </div>
-        <div v-if="activeFlags.length" class="identity-side">
-          <div class="flags">
+        <div v-if="activeFlags.length || currentItemDust" class="identity-side">
+          <div v-if="currentItemDust" class="dust-pill" :title="currentItemDustTooltip">
+            <span class="dust-pill-label">{{ currentDustLabel }}</span>
+            <strong class="dust-pill-value">{{ formatDustNumber(currentItemDust.currentDust) }}</strong>
+            <small v-if="currentItemDust.q20Dust > currentItemDust.currentDust" class="dust-pill-q20">
+              满品 {{ formatDustNumber(currentItemDust.q20Dust) }}
+            </small>
+          </div>
+          <div v-if="activeFlags.length" class="flags">
             <span v-for="flag in activeFlags" :key="flag">{{ flag }}</span>
           </div>
         </div>
@@ -401,22 +408,67 @@
         </div>
         <template v-if="resultView === 'list'">
           <div class="listing-head">
-            <span>价格</span><span>物等</span><span>状态</span><span>时间</span><span>卖家</span><span></span>
+            <span>价格</span><span>物等</span><span>状态</span><span>时间</span><span>卖家</span><span>藏身处</span><span></span>
           </div>
-          <div v-for="listing in state.result.listings || []" :key="listing.id" class="listing">
-            <strong>{{ listing.amount || '—' }} {{ currencyLabel(listing.currency, listing.currencyLabel) }}</strong>
-            <span>{{ listing.itemLevel || '—' }}</span>
-            <span :class="{ instant: listing.instantBuyout }">{{ statusLabel(listing) }}</span>
-            <span>{{ relativeTime(listing.indexed) }}</span>
-            <span class="seller">{{ listing.seller || '未知' }}</span>
-            <button
-              v-if="listing.whisper"
-              type="button"
-              class="copy"
-              :class="{ copied: copiedListingId === listing.id }"
-              :title="copiedListingId === listing.id ? '已复制私聊文本' : '复制私聊文本'"
-              @click="handleCopyWhisper(listing)"
-            >{{ copiedListingId === listing.id ? '已复制 ✓' : '复制' }}</button>
+          <div
+            v-for="listing in state.result.listings || []"
+            :key="listing.id"
+            class="listing-item"
+          >
+            <div
+              class="listing"
+              :class="{
+                'has-preview': Boolean(listing.itemPreview),
+                'is-expanded': isListingExpanded(listing.id),
+                'is-hovered': hoveredPreview.visible && hoveredPreview.listing?.id === listing.id
+              }"
+              :title="listing.itemPreview ? '悬停预览装备词缀，点击可固定展开对比' : undefined"
+              @mouseenter="scheduleHoverPreview(listing, $event)"
+              @mouseleave="cancelHoverPreview(listing.id)"
+              @click="toggleExpandedListing(listing)"
+            >
+              <strong class="listing-price">{{ listing.amount || '—' }} {{ currencyLabel(listing.currency, listing.currencyLabel) }}</strong>
+              <span class="listing-ilvl">{{ listing.itemLevel || '—' }}</span>
+              <span class="listing-status" :class="{ instant: listing.instantBuyout }">{{ statusLabel(listing) }}</span>
+              <span class="listing-time">{{ relativeTime(listing.indexed) }}</span>
+              <span class="seller" :title="listing.seller || '未知'">{{ listing.seller || '未知' }}</span>
+              <span class="hideout-cell" @mouseenter="clearHoverPreviewImmediately" @click.stop>
+                <button
+                  v-if="listing.hasHideoutToken"
+                  type="button"
+                  class="travel-btn"
+                  :class="{ travelling: travellingListingId === listing.id }"
+                  :disabled="Boolean(travellingListingId)"
+                  :title="props.previewMode ? '预览模式不会发起真实传送' : '直接前往卖家藏身处购买'"
+                  @click.stop="handleTravelToHideout(listing)"
+                >{{ travellingListingId === listing.id ? '传送中…' : '进藏身处' }}</button>
+                <span
+                  v-else
+                  class="travel-unavailable"
+                  title="普通在线挂单不支持直传藏身处，请点右侧复制私聊"
+                >-</span>
+              </span>
+              <button
+                v-if="listing.whisper"
+                type="button"
+                class="copy"
+                :class="{ copied: copiedListingId === listing.id }"
+                :title="copiedListingId === listing.id ? '已复制私聊文本' : '复制私聊文本'"
+                @mouseenter="clearHoverPreviewImmediately"
+                @click.stop="handleCopyWhisper(listing)"
+              >{{ copiedListingId === listing.id ? '已复制 ✓' : '复制' }}</button>
+              <span v-else class="copy-placeholder"></span>
+            </div>
+            <div v-if="isListingExpanded(listing.id) && listing.itemPreview" class="listing-inline-drawer" @click.stop>
+              <ListingItemPreviewCard
+                :preview="listing.itemPreview"
+                :language="overlayLanguage"
+                :matched-stat-ids="matchedStatIds"
+                :matched-mod-texts="matchedModTexts"
+                inline
+                pinned
+              />
+            </div>
           </div>
           <button
             v-if="(state.result.listings?.length || 0) < Math.min(50, state.result.total || 0)"
@@ -468,10 +520,25 @@
         <template v-if="overlayRulesText"> · {{ overlayRulesText }}</template>
       </div>
       <footer class="overlay-footer">
-        <span class="footer-hints">点击词缀开关筛选 · <kbd class="overlay-kbd">Esc</kbd> 关闭 · 拖动顶栏移动 · 右键/图钉固定习惯</span>
+        <span class="footer-hints">悬停/点击挂单看属性 · 点击词缀开关筛选 · <kbd class="overlay-kbd">Esc</kbd> 关闭 · 拖动顶栏移动</span>
         <span class="disclaimer">挂单参考，不代表成交价</span>
       </footer>
     </main>
+
+    <div
+      v-if="hoveredPreview.visible && hoveredPreview.listing?.itemPreview && !isListingExpanded(hoveredPreview.listing.id)"
+      ref="hoverPreviewRef"
+      class="listing-hover-popover"
+      :style="hoverPopoverStyle"
+      aria-live="polite"
+    >
+      <ListingItemPreviewCard
+        :preview="hoveredPreview.listing.itemPreview"
+        :language="overlayLanguage"
+        :matched-stat-ids="matchedStatIds"
+        :matched-mod-texts="matchedModTexts"
+      />
+    </div>
 
     <div
       v-if="habitMenu.visible"
@@ -510,6 +577,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
+import ListingItemPreviewCard from './ListingItemPreviewCard.vue'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
 import { createDistributionLoadController, shouldShowManualDistributionLoad } from './priceCheckDistributionUi.js'
@@ -553,12 +621,28 @@ const reportErrorFailure = ref('')
 const localReportedFeedbackId = ref('')
 const actionError = ref('')
 const copiedListingId = ref(null)
+const travellingListingId = ref(null)
+const overlayShellRef = ref(null)
+const hoverPreviewRef = ref(null)
+const expandedListingIds = ref(new Set())
+const hoveredPreview = reactive({
+  visible: false,
+  listing: null,
+  x: 12,
+  y: 12,
+  width: 380,
+  maxHeight: 420
+})
+let hoverPreviewTimer = null
 let copiedResetTimer = null
 watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message], () => {
   actionError.value = ''
   reportErrorFailure.value = ''
   localReportedFeedbackId.value = ''
   copiedListingId.value = null
+  travellingListingId.value = null
+  expandedListingIds.value = new Set()
+  clearHoverPreviewImmediately()
   clearTimeout(copiedResetTimer)
   copiedResetTimer = null
 })
@@ -599,6 +683,186 @@ const rarityFilterHabitClasses = computed(() => ({
 const rarityFilterTooltipText = computed(() => (
   formatRarityFilterTooltip(gameText('稀有度'), rarityFilterMeta.value, canPinRarityHabit.value)
 ))
+const overlayLanguage = computed(() => {
+  const lang = state.value?.model?.presentation?.language
+  if (lang === 'en' || lang === 'tw' || lang === 'cn') return lang
+  return 'cn'
+})
+const currentDustLabel = computed(() => (
+  overlayLanguage.value === 'en' ? 'Thaumaturgic Dust' : (overlayLanguage.value === 'tw' ? '奇術魔塵' : '奇术之尘')
+))
+const currentItemDust = computed(() => {
+  const dust = state.value?.itemDust
+  return dust && Number(dust.currentDust) > 0 ? dust : null
+})
+const currentItemDustTooltip = computed(() => {
+  const dust = currentItemDust.value
+  if (!dust) return ''
+  const parts = [`物等 ${dust.itemLevel}`, `品质 +${dust.quality || 0}%`]
+  if (dust.influencesCount > 0) parts.push(`${dust.influencesCount} 种影响`)
+  if (dust.corruptedImplicitsCount > 0) parts.push(`${dust.corruptedImplicitsCount} 条腐化基底`)
+  let text = `当前可分解 ${formatDustNumber(dust.currentDust)} ${currentDustLabel.value}（${parts.join(' · ')}）`
+  if (dust.q20Dust > dust.currentDust) {
+    text += `；打满 20% 品质可分解 ${formatDustNumber(dust.q20Dust)} ${currentDustLabel.value}`
+  }
+  return text
+})
+function formatDustNumber(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return '0'
+  return Math.round(num).toLocaleString('en-US')
+}
+function normalizeModMatchText(text) {
+  return String(text || '')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+}
+const matchedStatIds = computed(() => {
+  const ids = new Set()
+  for (const stat of state.value?.model?.stats || []) {
+    if (!stat?.enabled) continue
+    if (stat.id) ids.add(stat.id)
+    for (const variant of stat.queryVariants || []) {
+      if (variant?.id) ids.add(variant.id)
+    }
+    for (const src of stat.sources || []) {
+      if (src?.id) ids.add(src.id)
+    }
+  }
+  return ids
+})
+const matchedModTexts = computed(() => {
+  const texts = new Set()
+  for (const stat of state.value?.model?.stats || []) {
+    if (!stat?.enabled) continue
+    const candidates = [stat.text, stat.displayText, stat.label]
+    for (const src of stat.sources || []) {
+      candidates.push(src?.text, src?.displayText)
+    }
+    for (const value of candidates) {
+      const norm = normalizeModMatchText(value)
+      if (norm) texts.add(norm)
+    }
+  }
+  return texts
+})
+const hoverPopoverStyle = computed(() => ({
+  left: `${hoveredPreview.x}px`,
+  top: `${hoveredPreview.y}px`,
+  width: `${hoveredPreview.width}px`,
+  maxHeight: `${hoveredPreview.maxHeight}px`
+}))
+
+function isListingExpanded(listingId) {
+  return Boolean(listingId && expandedListingIds.value.has(listingId))
+}
+
+function toggleExpandedListing(listing) {
+  if (!listing?.id || !listing.itemPreview) return
+  const next = new Set(expandedListingIds.value)
+  if (next.has(listing.id)) {
+    next.delete(listing.id)
+  } else {
+    next.add(listing.id)
+    clearHoverPreviewImmediately()
+  }
+  expandedListingIds.value = next
+}
+
+function clearHoverPreviewImmediately() {
+  clearTimeout(hoverPreviewTimer)
+  hoverPreviewTimer = null
+  hoveredPreview.visible = false
+  hoveredPreview.listing = null
+}
+
+function cancelHoverPreview(listingId) {
+  clearTimeout(hoverPreviewTimer)
+  hoverPreviewTimer = null
+  if (!listingId || hoveredPreview.listing?.id === listingId) {
+    hoveredPreview.visible = false
+    hoveredPreview.listing = null
+  }
+}
+
+async function positionHoverPopover(anchorRect) {
+  if (!anchorRect || typeof window === 'undefined') return
+  const shellRect = overlayShellRef.value?.getBoundingClientRect?.() || {
+    left: 0,
+    top: 0,
+    right: window.innerWidth,
+    bottom: window.innerHeight,
+    width: window.innerWidth,
+    height: window.innerHeight
+  }
+  const margin = 8
+  const gap = 6
+  const width = Math.min(440, Math.max(280, Math.round(shellRect.width - margin * 2)))
+  const left = Math.round(shellRect.left + Math.max(margin, (shellRect.width - width) / 2))
+  const spaceAbove = Math.max(0, anchorRect.top - (shellRect.top + margin) - gap)
+  const spaceBelow = Math.max(0, (shellRect.bottom - margin) - anchorRect.bottom - gap)
+  const preferAbove = spaceAbove >= 190 || spaceAbove >= spaceBelow
+  const maxHeight = Math.max(140, Math.min(430, Math.floor(preferAbove ? spaceAbove : spaceBelow)))
+
+  hoveredPreview.width = width
+  hoveredPreview.x = left
+  hoveredPreview.maxHeight = maxHeight
+  hoveredPreview.y = Math.round(preferAbove ? Math.max(shellRect.top + margin, anchorRect.top - maxHeight - gap) : anchorRect.bottom + gap)
+
+  await nextTick()
+  const popEl = hoverPreviewRef.value
+  if (!popEl) return
+  const popRect = popEl.getBoundingClientRect()
+  if (preferAbove) {
+    hoveredPreview.y = Math.round(Math.max(shellRect.top + margin, anchorRect.top - popRect.height - gap))
+  } else {
+    hoveredPreview.y = Math.round(Math.min(shellRect.bottom - margin - popRect.height, anchorRect.bottom + gap))
+  }
+}
+
+function scheduleHoverPreview(listing, event) {
+  if (!listing?.itemPreview || isListingExpanded(listing.id)) {
+    clearHoverPreviewImmediately()
+    return
+  }
+  const rowEl = event?.currentTarget
+  if (!rowEl) return
+  const anchorRect = rowEl.getBoundingClientRect()
+  clearTimeout(hoverPreviewTimer)
+  hoverPreviewTimer = setTimeout(() => {
+    hoverPreviewTimer = null
+    if (isListingExpanded(listing.id)) return
+    hoveredPreview.listing = listing
+    hoveredPreview.visible = true
+    void positionHoverPopover(anchorRect)
+  }, 120)
+}
+
+async function handleTravelToHideout(listing) {
+  if (!listing?.id || !listing.hasHideoutToken || travellingListingId.value) return
+  clearHoverPreviewImmediately()
+  if (props.previewMode) {
+    actionError.value = '预览模式：已模拟发送前往卖家藏身处指令'
+    return
+  }
+  travellingListingId.value = listing.id
+  actionError.value = ''
+  try {
+    const response = await electronApi.priceCheck.travelToHideout({
+      listingId: listing.id,
+      queryId: state.value?.result?.queryId || ''
+    })
+    if (!response?.success) {
+      actionError.value = response?.error?.message || '前往卖家藏身处失败，请确认游戏在线并已登录官方市集'
+    }
+  } catch (error) {
+    actionError.value = error?.message || '前往卖家藏身处失败，请确认游戏在线并已登录官方市集'
+  } finally {
+    travellingListingId.value = null
+  }
+}
+
 const activeFlags = computed(() => stateDefinitions
   .filter(({ key }) => key !== 'identified' && state.value?.model?.facts?.[key])
   .map(({ label }) => gameText(label)))
@@ -886,6 +1150,12 @@ function handleKeydown(event) {
   if (habitMenu.visible) {
     event.preventDefault()
     closeHabitMenu()
+    return
+  }
+  if (expandedListingIds.value.size > 0 || hoveredPreview.visible) {
+    event.preventDefault()
+    expandedListingIds.value = new Set()
+    clearHoverPreviewImmediately()
     return
   }
   if (props.previewMode) return
@@ -1326,21 +1596,26 @@ function statusLabel(listing) {
   if (listing.afk) return '暂离'
   return listing.online ? '在线' : '离线'
 }
+function handleWindowScroll() {
+  closeHabitMenu()
+  clearHoverPreviewImmediately()
+}
+
 function relativeTime(value) {
   const timestamp = Date.parse(value)
   if (!Number.isFinite(timestamp)) return '未知'
   const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000))
   if (seconds < 60) return '刚刚'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`
-  return `${Math.floor(seconds / 86400)} 天前`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}分前`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}时前`
+  return `${Math.floor(seconds / 86400)}天前`
 }
 onMounted(() => {
   if (props.previewMode) return
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleKeydown)
     window.addEventListener('pointerdown', handleGlobalPointerDown)
-    window.addEventListener('scroll', closeHabitMenu, true)
+    window.addEventListener('scroll', handleWindowScroll, true)
   }
   removeListener = electronApi.priceCheck.onOverlayState((snapshot, presentation) => { void applySnapshot(snapshot, presentation) })
   removeSettingsListener = electronApi.priceCheck.onSettingsChanged((snapshot) => {
@@ -1360,8 +1635,9 @@ onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleKeydown)
     window.removeEventListener('pointerdown', handleGlobalPointerDown)
-    window.removeEventListener('scroll', closeHabitMenu, true)
+    window.removeEventListener('scroll', handleWindowScroll, true)
   }
+  clearHoverPreviewImmediately()
   clearTimeout(copiedResetTimer)
   copiedResetTimer = null
   distributionController.reset()
@@ -1431,8 +1707,12 @@ onUnmounted(() => {
 .identity-meta { padding-left: 6px; }
 .identity strong { color: color-mix(in srgb, var(--brand-color) 78%, white); font-size: 13px; }
 .identity span, small { color: var(--text-secondary); }
-.identity-side { display: flex; min-width: 180px; max-width: 46%; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 5px 8px; text-align: right; }
-.flags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.identity-side { display: flex; min-width: 148px; max-width: 52%; flex: 0 1 auto; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.dust-pill { display: inline-flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 6px; padding: 3px 8px; border: 1px solid rgba(176, 138, 255, 0.45); border-radius: 5px; background: linear-gradient(180deg, rgba(114, 78, 184, 0.24), rgba(68, 46, 118, 0.2)); }
+.dust-pill-label { color: #cdb6ff; font-size: 10px; font-weight: 700; }
+.dust-pill-value { color: #efe5ff; font-family: var(--font-numeric); font-size: 12px; font-weight: 700; }
+.dust-pill-q20 { color: #b8a4e3; font-family: var(--font-numeric); font-size: 10px; }
+.flags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .flags span { padding: 2px 5px; color: #ffcc85; border: 1px solid #795a2d; border-radius: 4px; font-size: 10px; }
 h3 { position: sticky; top: 0; z-index: 1; margin: 0 0 var(--overlay-space-1); padding: 2px 0; font-size: var(--overlay-font-size); color: var(--text-primary); background: var(--surface-1); }
 .section-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: var(--overlay-space-1); background: var(--surface-1); }
@@ -1571,12 +1851,29 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row .secondary:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
 .action-row button { min-height: 24px; padding: 2px var(--overlay-space-2); font-size: var(--overlay-font-size-small); }
 .result-heading { display: flex; justify-content: center; align-items: baseline; gap: 8px; padding: 5px; font-size: 14px; }
-.listing-head, .listing { display: grid; grid-template-columns: 1.1fr 38px 66px 60px minmax(72px, 1fr) 64px; gap: 5px; align-items: center; padding: 5px 6px; }
-.listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; }
-.listing { min-height: 36px; border-bottom: 1px solid var(--border-base); background: var(--surface-1); }
-.listing .instant { color: var(--text-primary); background: var(--danger-color); border-radius: 4px; padding: 3px 5px; text-align: center; }
-.seller { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.copy { padding: 4px 6px; white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
+.listing-head, .listing { display: grid; grid-template-columns: minmax(74px, 0.95fr) 32px 54px 44px minmax(64px, 1fr) 66px 52px; gap: 4px; align-items: center; padding: 5px 6px; }
+.listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; font-size: 11px; }
+.listing-item { border-bottom: 1px solid var(--border-base); background: var(--surface-1); }
+.listing { min-height: 36px; transition: background-color .12s ease; }
+.listing.has-preview { cursor: pointer; }
+.listing.has-preview:hover,
+.listing.is-hovered { background: var(--surface-hover); }
+.listing.is-expanded { background: color-mix(in srgb, var(--brand-color) 12%, var(--surface-1)); }
+.listing-price { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-numeric); font-size: 11px; }
+.listing-ilvl { font-family: var(--font-numeric); font-size: 11px; text-align: center; }
+.listing-status { font-size: 10px; text-align: center; white-space: nowrap; }
+.listing-time { font-size: 10px; color: var(--text-secondary); white-space: nowrap; }
+.listing .instant { color: var(--text-primary); background: var(--danger-color); border-radius: 4px; padding: 2px 4px; text-align: center; }
+.seller { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.hideout-cell { display: flex; align-items: center; justify-content: center; }
+.travel-btn { width: 100%; min-height: 24px; padding: 2px 5px; font-size: 10px; font-weight: 700; white-space: nowrap; color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); transition: background-color .15s ease, border-color .15s ease, opacity .15s ease; }
+.travel-btn:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
+.travel-btn.travelling { opacity: 0.72; }
+.travel-unavailable { color: var(--text-secondary); font-family: var(--font-numeric); font-size: 11px; user-select: none; }
+.copy { min-height: 24px; padding: 2px 5px; font-size: 10px; white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
+.copy-placeholder { display: block; }
+.listing-inline-drawer { padding: 0 6px 6px; }
+.listing-hover-popover { position: fixed; z-index: 9990; pointer-events: none; overflow: hidden; }
 .copy.copied { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); font-weight: 700; }
 .copy.copied:hover:not(:disabled) { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); }
 .load-more { display: block; margin: 7px auto; }

@@ -569,6 +569,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resetPriceCheckHabits: (payload) => ipcRenderer.invoke('price-check-habits-reset', payload),
   closePriceCheckOverlay: () => ipcRenderer.invoke('price-check-overlay-close'),
   openPriceCheckOfficial: () => ipcRenderer.invoke('price-check-open-official'),
+  travelPriceCheckToHideout: (payload) => ipcRenderer.invoke('price-check-travel-to-hideout', payload),
   onPriceCheckOverlayState: (callback) => {
     const listener = (_event, data, presentation) => callback(data, presentation)
     ipcRenderer.on('price-check-overlay-state', listener)
