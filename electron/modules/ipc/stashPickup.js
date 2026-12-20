@@ -35,7 +35,9 @@ export function registerStashPickupHandlers(manager, window, { interfaceDetectio
         stash_title: String(templates.stashTitle),
         inventory_title: String(templates.inventoryTitle),
         stash_region: templates.stashRegion || {},
-        inventory_region: templates.inventoryRegion || {}
+        inventory_region: templates.inventoryRegion || {},
+        ...(templates.stashCapture?.gameBounds ? { stash_capture_game_bounds: templates.stashCapture.gameBounds } : {}),
+        ...(templates.inventoryCapture?.gameBounds ? { inventory_capture_game_bounds: templates.inventoryCapture.gameBounds } : {})
       },
       match_threshold: Number(candidate.matchThreshold ?? 0.8)
     })

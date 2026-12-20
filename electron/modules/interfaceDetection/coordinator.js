@@ -17,11 +17,26 @@ import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver'])
 const TARGET_TEMPLATE_KEYS = Object.freeze({
-  inventory: ['inventory_title', 'inventory_region'],
-  stash: ['stash_title', 'stash_region'],
-  reward: ['junfeng_reward_title', 'junfeng_reward_region'],
-  allflame_receiver: ['allflame_receiver_title', 'allflame_receiver_region']
+  inventory: ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
+  stash: ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
+  reward: ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
+  allflame_receiver: ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds']
 })
+
+function normalizeOptionalGameBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null
+  const left = Number(bounds.left ?? bounds.x)
+  const top = Number(bounds.top ?? bounds.y)
+  const right = bounds.right !== undefined ? Number(bounds.right) : left + Number(bounds.width)
+  const bottom = bounds.bottom !== undefined ? Number(bounds.bottom) : top + Number(bounds.height)
+  if (![left, top, right, bottom].every(Number.isFinite)) return null
+  const width = Math.round(right - left)
+  const height = Math.round(bottom - top)
+  if (width <= 0 || height <= 0) return null
+  const normLeft = Math.round(left)
+  const normTop = Math.round(top)
+  return { left: normLeft, top: normTop, right: normLeft + width, bottom: normTop + height, width, height }
+}
 
 function stopChild(child) {
   if (!child || child.exitCode !== null || child.signalCode) return Promise.resolve()
@@ -34,6 +49,10 @@ function stopChild(child) {
 }
 
 function normalizeTemplates(templates = {}) {
+  const stashCaptureBounds = normalizeOptionalGameBounds(templates.stash_capture_game_bounds)
+  const inventoryCaptureBounds = normalizeOptionalGameBounds(templates.inventory_capture_game_bounds)
+  const junfengCaptureBounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
+  const allflameCaptureBounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
   return {
     stash_title: String(templates.stash_title || ''),
     inventory_title: String(templates.inventory_title || ''),
@@ -42,7 +61,11 @@ function normalizeTemplates(templates = {}) {
     stash_region: templates.stash_region || {},
     inventory_region: templates.inventory_region || {},
     junfeng_reward_region: templates.junfeng_reward_region || {},
-    allflame_receiver_region: templates.allflame_receiver_region || {}
+    allflame_receiver_region: templates.allflame_receiver_region || {},
+    ...(stashCaptureBounds ? { stash_capture_game_bounds: stashCaptureBounds } : {}),
+    ...(inventoryCaptureBounds ? { inventory_capture_game_bounds: inventoryCaptureBounds } : {}),
+    ...(junfengCaptureBounds ? { junfeng_reward_capture_game_bounds: junfengCaptureBounds } : {}),
+    ...(allflameCaptureBounds ? { allflame_receiver_capture_game_bounds: allflameCaptureBounds } : {})
   }
 }
 
@@ -80,7 +103,7 @@ function stableConfig(config = {}) {
     const keys = TARGET_TEMPLATE_KEYS[target]
     if (!keys) continue
     for (const key of keys) {
-      effectiveTemplates[key] = templates[key]
+      if (Object.hasOwn(templates, key)) effectiveTemplates[key] = templates[key]
     }
   }
   return JSON.stringify({
@@ -241,18 +264,26 @@ export class InterfaceDetectionCoordinator {
       if (templates.stash_title && !mergedTemplates.stash_title) {
         mergedTemplates.stash_title = String(templates.stash_title)
         mergedTemplates.stash_region = templates.stash_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.stash_capture_game_bounds)
+        if (bounds) mergedTemplates.stash_capture_game_bounds = bounds
       }
       if (templates.inventory_title && !mergedTemplates.inventory_title) {
         mergedTemplates.inventory_title = String(templates.inventory_title)
         mergedTemplates.inventory_region = templates.inventory_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.inventory_capture_game_bounds)
+        if (bounds) mergedTemplates.inventory_capture_game_bounds = bounds
       }
       if (templates.junfeng_reward_title && !mergedTemplates.junfeng_reward_title) {
         mergedTemplates.junfeng_reward_title = String(templates.junfeng_reward_title)
         mergedTemplates.junfeng_reward_region = templates.junfeng_reward_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.junfeng_reward_capture_game_bounds)
+        if (bounds) mergedTemplates.junfeng_reward_capture_game_bounds = bounds
       }
       if (templates.allflame_receiver_title && !mergedTemplates.allflame_receiver_title) {
         mergedTemplates.allflame_receiver_title = String(templates.allflame_receiver_title)
         mergedTemplates.allflame_receiver_region = templates.allflame_receiver_region || {}
+        const bounds = normalizeOptionalGameBounds(templates.allflame_receiver_capture_game_bounds)
+        if (bounds) mergedTemplates.allflame_receiver_capture_game_bounds = bounds
       }
       if (consumerId !== 'sanctum-control') {
         hasNonSanctumConsumer = true
@@ -304,17 +335,20 @@ export class InterfaceDetectionCoordinator {
   mergeLatestTemplates(incoming = {}) {
     const baseTemplates = normalizeTemplates(this.config?.templates || {})
     const nextTemplates = incoming.templates || {}
-    for (const [titleKey, regionKey] of [
-      ['stash_title', 'stash_region'],
-      ['inventory_title', 'inventory_region'],
-      ['junfeng_reward_title', 'junfeng_reward_region'],
-      ['allflame_receiver_title', 'allflame_receiver_region']
+    for (const [titleKey, regionKey, boundsKey] of [
+      ['stash_title', 'stash_region', 'stash_capture_game_bounds'],
+      ['inventory_title', 'inventory_region', 'inventory_capture_game_bounds'],
+      ['junfeng_reward_title', 'junfeng_reward_region', 'junfeng_reward_capture_game_bounds'],
+      ['allflame_receiver_title', 'allflame_receiver_region', 'allflame_receiver_capture_game_bounds']
     ]) {
       if (Object.hasOwn(nextTemplates, titleKey)) {
         const value = String(nextTemplates[titleKey] || '')
         if (value || !baseTemplates[titleKey]) {
           baseTemplates[titleKey] = value
           baseTemplates[regionKey] = nextTemplates[regionKey] || {}
+          const bounds = normalizeOptionalGameBounds(nextTemplates[boundsKey])
+          if (bounds) baseTemplates[boundsKey] = bounds
+          else if (Object.hasOwn(nextTemplates, boundsKey)) delete baseTemplates[boundsKey]
         }
       }
     }
