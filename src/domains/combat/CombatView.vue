@@ -7,13 +7,10 @@
     help-page-id="combat"
   >
 
-      <template #tabs-extra>
-        <el-button v-if="mechanicRollerStore.running" type="danger" @click="stopMapMechanicRoller()">
+      <template v-if="mechanicRollerStore.running" #tabs-extra>
+        <el-button type="danger" @click="stopMapMechanicRoller()">
           {{ mechanicRollerStore.status === 'starting' ? '取消洗词初始化' : '停止洗词' }}
         </el-button>
-        <el-tag v-if="combatStore.active" :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
-        <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止喝药</el-button>
-        <el-button v-else-if="activeTab === 'potion'" type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始喝药</el-button>
       </template>
 
       <el-alert v-if="!combatInputEnabled" title="当前服务器暂未开放刷图辅助，可先保存配置。" type="info" :closable="false" class="server-alert" />
@@ -27,6 +24,11 @@
                 <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
+                <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
+              </div>
+              <div class="module-action">
+                <el-button v-if="combatStore.active" type="danger" @click="stopCombatAssist">停止喝药</el-button>
+                <el-button v-else type="primary" :disabled="!combatInputEnabled" @click="startCombatAssist">开始喝药</el-button>
               </div>
             </div>
           </template>
@@ -641,14 +643,15 @@ async function saveShortcut(key, value) {
   margin-bottom: 14px;
 }
 
-.module-header, .module-title, .card-title, .position-row, .safe-zone-row {
+.module-header, .module-title, .card-title, .module-action, .position-row, .safe-zone-row {
   display: flex;
   align-items: center;
 }
 
 .module-header {
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px 16px;
+  flex-wrap: wrap;
   width: 100%;
 }
 
@@ -656,6 +659,12 @@ async function saveShortcut(key, value) {
   min-width: 0;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.module-action {
+  flex: 0 0 auto;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .safe-zone-row {
@@ -703,11 +712,8 @@ async function saveShortcut(key, value) {
 .short-input { max-width: 240px; }
 .hint, .unit { margin-left: 8px; color: var(--text-secondary); font-size: 12px; }
 
-@media (max-width: 900px) {
-  .module-header { align-items: flex-start; flex-wrap: wrap; }
-}
-
 @media (max-width: 640px) {
-  .module-header { flex-direction: column; }
+  .module-header { flex-direction: column; align-items: flex-start; }
+  .module-action { align-self: flex-end; }
 }
 </style>

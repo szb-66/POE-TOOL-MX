@@ -532,7 +532,22 @@ test('CombatView 与 useDashboard 已整合为单一启停按钮并包含安全�
   assert.doesNotMatch(combatView, /scrollIntoView/)
   assert.doesNotMatch(combatView, /\bref="(?:passive|loop)"/)
   assert.doesNotMatch(combatView, /executePortalAssist|执行回城/)
-  assert.doesNotMatch(combatView, /module-action/)
+
+  // 喝药运行状态标签与启停按钮归位于「喝药配置」卡片头部，不放在 PrimaryPageShell 顶栏 #tabs-extra
+  const tabsExtraMatch = combatView.match(/<template[^>]*#tabs-extra>[\s\S]*?<\/template>/)
+  assert.ok(tabsExtraMatch, 'CombatView 应保留玩法洗词运行态急停的 #tabs-extra 条件插槽')
+  assert.doesNotMatch(tabsExtraMatch[0], /combatStatusLabel|startCombatAssist|stopCombatAssist|开始喝药|停止喝药/)
+
+  const combatSettingsHeaderMatch = combatView.match(/data-module="combat-settings"[\s\S]*?<template #header>([\s\S]*?)<\/template>/)
+  assert.ok(combatSettingsHeaderMatch, 'CombatView 应包含喝药配置卡片头部')
+  assert.match(combatSettingsHeaderMatch[1], /<strong>喝药配置<\/strong>/)
+  assert.match(combatSettingsHeaderMatch[1], /combatStatusLabel/)
+  assert.match(combatSettingsHeaderMatch[1], /class="module-action"[\s\S]*?@click="stopCombatAssist"[\s\S]*?停止喝药[\s\S]*?@click="startCombatAssist"[\s\S]*?开始喝药/)
+
+  const portalSectionMatch = combatView.match(/data-module="portal"[\s\S]*?<\/el-card>/)
+  assert.ok(portalSectionMatch, 'CombatView 应包含一键回城卡片')
+  assert.doesNotMatch(portalSectionMatch[0], /module-action/)
+
   assert.match(combatView, /data-module="passive-potion"[\s\S]*?<strong>被动喝药<\/strong>/)
   assert.match(combatView, /data-module="active-potion"[\s\S]*?<strong>主动喝药<\/strong>/)
   assert.match(combatView, /data-module="portal"[\s\S]*?<strong>一键回城<\/strong>/)
