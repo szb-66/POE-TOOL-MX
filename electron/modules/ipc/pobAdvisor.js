@@ -13,6 +13,7 @@ export function registerPobAdvisorHandlers(service, getMainWindow, { featureUsag
     status: () => service.getStatus(),
     analyze: input => service.analyze(input),
     recalculate: input => service.recalculate(input),
+    'parse-mercenary': input => service.parseMercenaryInput(input),
     'cancel-analyze': () => { service.cancelAnalysis(); return { cancelled: true } },
     'scan-trade-slot': input => service.scanTradeSlot(input),
     'scan-trade-top': input => service.scanTradeTopSlots(input),

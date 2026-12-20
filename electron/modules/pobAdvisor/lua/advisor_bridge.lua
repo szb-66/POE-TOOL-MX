@@ -1187,6 +1187,528 @@ local function extractTriggerProfileForEnv(buildObj, output, player, breakdown)
 	}
 end
 
+-- ---------------------------------------------------------------------------
+-- Mercenary (3.30 Luminary Carry & Support) Calculation Engine
+-- ---------------------------------------------------------------------------
+local activeMercenaryCarryCtx = nil
+local isEvaluatingMercenaryBuild = false
+
+local function detectLuminaryNodesInEnv(env, buildObj)
+	local flags = {
+		nobleBlood = false,
+		oathOfFealty = false,
+		goldenGlory = false,
+		bestowedKnighthood = false,
+		legendaryArms = false,
+		loyalBodyguard = false,
+		mercDamageSmallCount = 0,
+	}
+	local alloc = (env and env.spec and env.spec.allocNodes) or (buildObj and buildObj.spec and buildObj.spec.allocNodes)
+	if type(alloc) ~= "table" then return flags end
+	for _, node in pairs(alloc) do
+		if type(node) == "table" then
+			local dn = tostring(node.dn or ""):lower()
+			if dn == "noble blood" then
+				flags.nobleBlood = true
+			elseif dn == "oath of fealty" then
+				flags.oathOfFealty = true
+			elseif dn == "golden glory" then
+				flags.goldenGlory = true
+			elseif dn == "bestowed knighthood" then
+				flags.bestowedKnighthood = true
+			elseif dn == "legendary arms" then
+				flags.legendaryArms = true
+			elseif dn == "loyal bodyguard" then
+				flags.loyalBodyguard = true
+			elseif dn:find("mercenary damage", 1, true) then
+				flags.mercDamageSmallCount = flags.mercDamageSmallCount + 1
+			elseif type(node.sd) == "table" then
+				for _, line in ipairs(node.sd) do
+					local ll = tostring(line or ""):lower()
+					if ll:find("your mercenary and their minions deal 15% increased damage", 1, true) then
+						flags.mercDamageSmallCount = flags.mercDamageSmallCount + 1
+						break
+					elseif ll:find("light radius also apply to effect of", 1, true) then
+						flags.goldenGlory = true
+					elseif ll:find("50% increased effect of non-curse auras", 1, true) then
+						flags.bestowedKnighthood = true
+					elseif ll:find("8% more damage for", 1, true) and ll:find("mercenary", 1, true) then
+						flags.legendaryArms = true
+					end
+				end
+			end
+		end
+	end
+	return flags
+end
+
+local function sumModListVal(modList, modName, modType, flagsReq, cfg)
+	if not modList or not modList.Sum then return 0 end
+	local ok, v = pcall(function()
+		return modList:Sum(modType or "BASE", cfg, modName)
+	end)
+	return ok and num(v, 0) or 0
+end
+
+local function extractPlayerSupportStateFromEnv(env, buildObj, mercCfg)
+	local state = {
+		life = 0,
+		lightRadiusInc = 0,
+		auraEffectInc = 0,
+		curseEffectInc = 0,
+		linkEffectMult = 1.0,
+		hasFlameLink = false,
+		hasDestructiveLink = false,
+		flameLinkMin = 0,
+		flameLinkMax = 0,
+		destructiveLinkCritChance = 0,
+		destructiveLinkCritMulti = 0,
+		fireFlatAtkMin = 0,
+		fireFlatAtkMax = 0,
+		fireFlatSpellMin = 0,
+		fireFlatSpellMax = 0,
+		coldFlatAtkMin = 0,
+		coldFlatAtkMax = 0,
+		coldFlatSpellMin = 0,
+		coldFlatSpellMax = 0,
+		lightFlatAtkMin = 0,
+		lightFlatAtkMax = 0,
+		lightFlatSpellMin = 0,
+		lightFlatSpellMax = 0,
+		physAsExtraColdPct = 0,
+		moreColdPct = 0,
+		moreSpellLightningPct = 0,
+		moreSpellPct = 0,
+		moreDotPct = 0,
+		attackSpeedPct = 0,
+		castSpeedPct = 0,
+		accuracyFlat = 0,
+		critChanceInc = 0,
+		critMultiBase = 0,
+		enemyFireRes = 0,
+		enemyColdRes = 0,
+		enemyLightRes = 0,
+		enemyChaosRes = 0,
+		enemyDamageTakenInc = 0,
+		enemyPhysTakenInc = 0,
+		enemyProjTakenInc = 0,
+		mercIncDmg = 0,
+		mercMoreDmgPct = 0,
+		luminary = detectLuminaryNodesInEnv(env, buildObj),
+	}
+	if not env or not env.player then return state end
+	local player = env.player
+	local out = player.output or {}
+	local modDB = player.modDB
+	local enemyDB = env.enemy and env.enemy.modDB or nil
+
+	state.life = num(out.Life, 0)
+	if modDB then
+		state.lightRadiusInc = num(modDB:Sum("INC", nil, "LightRadius"), 0)
+		state.auraEffectInc = num(modDB:Sum("INC", nil, "AuraEffect"), 0)
+		state.curseEffectInc = num(modDB:Sum("INC", nil, "CurseEffect"), 0)
+	else
+		state.lightRadiusInc = num(out.LightRadiusInc, 0)
+	end
+
+	local lum = state.luminary
+	local mercAuraBonusInc = lum.bestowedKnighthood and 50 or 0
+	local goldenGloryLinkInc = lum.goldenGlory and (state.lightRadiusInc * 0.5) or 0
+	state.mercIncDmg = (lum.mercDamageSmallCount or 0) * 15
+	local uniqueCount = mercCfg and num(mercCfg.uniqueItemCount, 0) or 0
+	if lum.legendaryArms and uniqueCount > 0 then
+		state.mercMoreDmgPct = uniqueCount * 8
+	end
+
+	-- Inspect active player skills for Links, Offensive Auras, and Curses
+	local activeList = player.activeSkillList or {}
+	local bestAuraSeen = {}
+	for _, sk in ipairs(activeList) do
+		local ge = sk and sk.activeEffect and sk.activeEffect.grantedEffect
+		local sMod = sk and sk.skillModList
+		local sCfg = sk and sk.skillCfg
+		if ge and sMod and sk.socketGroup and sk.socketGroup.enabled ~= false and sk.socketGroup.slotEnabled ~= false then
+			local gName = tostring(ge.name or "")
+			local gLower = gName:lower()
+			local isAdvisorSynth = type(sk.socketGroup.label) == "string" and sk.socketGroup.label:match("^Advisor ") ~= nil
+
+			if not isAdvisorSynth and type(sk.buffList) == "table" then
+				for _, buff in ipairs(sk.buffList) do
+					if buff and buff.type == "Link" and type(buff.modList) == "table" then
+						local linkInc = num(sMod:Sum("INC", sCfg, "LinkEffect", "BuffEffect"), 0) + goldenGloryLinkInc
+						local linkMore = num(sMod:More(sCfg, "LinkEffect", "BuffEffect"), 1)
+						local linkMult = math.max(0.1, (1 + linkInc / 100) * linkMore)
+						state.linkEffectMult = math.max(state.linkEffectMult, linkMult)
+
+						if gLower == "flame link" then
+							state.hasFlameLink = true
+							local baseMin = 0
+							local baseMax = 0
+							local lifePct = 3
+							for _, mod in ipairs(buff.modList) do
+								if mod and mod.type == "BASE" and (mod.name == "FireMin" or mod.name == "FireMax") then
+									local isPercentLife = false
+									for _, tag in ipairs(mod) do
+										if type(tag) == "table" and tag.type == "PercentStat" and tag.stat == "Life" then
+											isPercentLife = true
+											lifePct = num(mod.value, 3)
+											break
+										end
+									end
+									if not isPercentLife then
+										if mod.name == "FireMin" then baseMin = baseMin + num(mod.value, 0)
+										elseif mod.name == "FireMax" then baseMax = baseMax + num(mod.value, 0) end
+									end
+								end
+							end
+							local fromLife = state.life * (lifePct / 100)
+							local totalMin = (baseMin + fromLife) * linkMult
+							local totalMax = (baseMax + fromLife) * linkMult
+							if totalMax > state.flameLinkMax then
+								state.flameLinkMin = totalMin
+								state.flameLinkMax = totalMax
+							end
+						elseif gLower == "destructive link" then
+							state.hasDestructiveLink = true
+							local baseCritMult = 0
+							for _, mod in ipairs(buff.modList) do
+								if mod and mod.name == "CritMultiplier" and mod.type == "BASE" then
+									baseCritMult = baseCritMult + num(mod.value, 0)
+								end
+							end
+							state.destructiveLinkCritMulti = math.max(state.destructiveLinkCritMulti, baseCritMult * linkMult)
+							-- Player MainHand weapon crit chance (used to override merc weapon base crit)
+							local wCrit = 0
+							if player.weaponData1 and num(player.weaponData1.CritChance, 0) > 0 then
+								local baseW = num(player.weaponData1.CritChance, 5)
+								local mhCrit = out.MainHand and num(out.MainHand.CritChance, 0) or 0
+								if mhCrit <= 0 and modDB then
+									local critInc = num(modDB:Sum("INC", { flags = ModFlag.Attack }, "CritChance"), 0)
+									local critBase = num(modDB:Sum("BASE", { flags = ModFlag.Attack }, "CritChance"), 0)
+									mhCrit = math.min(100, (baseW + critBase) * (1 + critInc / 100))
+								end
+								wCrit = math.max(baseW, mhCrit)
+							end
+							state.destructiveLinkCritChance = math.max(state.destructiveLinkCritChance, wCrit)
+						end
+					elseif buff and (buff.type == "Aura" or (buff.type == "Buff" and buff.applyAllies)) and type(buff.modList) == "table" then
+						-- Check if aura affects allies (including Generosity-linked auras!)
+						local auraInc = num(sMod:Sum("INC", sCfg, "AuraEffect", "BuffEffect"), 0) + mercAuraBonusInc
+						local auraMore = num(sMod:More(sCfg, "AuraEffect", "BuffEffect"), 1)
+						local auraMult = math.max(0.1, (1 + auraInc / 100) * auraMore)
+						local auraKey = gLower:gsub("^vaal%s+", "")
+						local prevMult = bestAuraSeen[auraKey] or 0
+						if auraMult >= prevMult then
+							bestAuraSeen[auraKey] = auraMult
+							for _, mod in ipairs(buff.modList) do
+								if mod and mod.value then
+									local val = num(mod.value, 0) * auraMult
+									local flags = tonumber(mod.flags) or 0
+									local isAtk = bit.band(flags, ModFlag.Attack or 1) ~= 0
+									local isSpl = bit.band(flags, ModFlag.Spell or 2) ~= 0
+									local bothDmg = (not isAtk and not isSpl)
+									if mod.type == "BASE" then
+										if mod.name == "FireMin" then
+											if isAtk or bothDmg then state.fireFlatAtkMin = state.fireFlatAtkMin + val end
+											if isSpl or bothDmg then state.fireFlatSpellMin = state.fireFlatSpellMin + val end
+										elseif mod.name == "FireMax" then
+											if isAtk or bothDmg then state.fireFlatAtkMax = state.fireFlatAtkMax + val end
+											if isSpl or bothDmg then state.fireFlatSpellMax = state.fireFlatSpellMax + val end
+										elseif mod.name == "ColdMin" then
+											if isAtk or bothDmg then state.coldFlatAtkMin = state.coldFlatAtkMin + val end
+											if isSpl or bothDmg then state.coldFlatSpellMin = state.coldFlatSpellMin + val end
+										elseif mod.name == "ColdMax" then
+											if isAtk or bothDmg then state.coldFlatAtkMax = state.coldFlatAtkMax + val end
+											if isSpl or bothDmg then state.coldFlatSpellMax = state.coldFlatSpellMax + val end
+										elseif mod.name == "LightningMin" then
+											if isAtk or bothDmg then state.lightFlatAtkMin = state.lightFlatAtkMin + val end
+											if isSpl or bothDmg then state.lightFlatSpellMin = state.lightFlatSpellMin + val end
+										elseif mod.name == "LightningMax" then
+											if isAtk or bothDmg then state.lightFlatAtkMax = state.lightFlatAtkMax + val end
+											if isSpl or bothDmg then state.lightFlatSpellMax = state.lightFlatSpellMax + val end
+										elseif mod.name == "Accuracy" then
+											state.accuracyFlat = state.accuracyFlat + val
+										elseif mod.name == "PhysicalDamageGainAsCold" then
+											state.physAsExtraColdPct = state.physAsExtraColdPct + val
+										end
+									elseif mod.type == "INC" then
+										if mod.name == "Speed" then
+											state.attackSpeedPct = state.attackSpeedPct + val
+											state.castSpeedPct = state.castSpeedPct + val
+										elseif mod.name == "CritChance" then
+											state.critChanceInc = state.critChanceInc + val
+										end
+									elseif mod.type == "MORE" then
+										if mod.name == "ColdDamage" then
+											state.moreColdPct = state.moreColdPct + val
+										elseif mod.name == "LightningDamage" and isSpl then
+											state.moreSpellLightningPct = state.moreSpellLightningPct + val
+										elseif mod.name == "Damage" and isSpl then
+											state.moreSpellPct = state.moreSpellPct + val
+										elseif mod.name == "Damage" and (gLower == "malevolence") then
+											state.moreDotPct = state.moreDotPct + val
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Enemy debuffs applied by player (curses, exposure, shock, withered, ash, intimidate, unnerve, marks)
+	if enemyDB then
+		local baseFire = num(enemyDB:Sum("BASE", nil, "FireResist"), 0)
+		local baseCold = num(enemyDB:Sum("BASE", nil, "ColdResist"), 0)
+		local baseLight = num(enemyDB:Sum("BASE", nil, "LightningResist"), 0)
+		local baseChaos = num(enemyDB:Sum("BASE", nil, "ChaosResist"), 0)
+		-- Only count negative debuffs (enemy base boss resists are already on the mercenary's own enemyDB)
+		local eFireBase = num(env.configInput and env.configInput.enemyFireResist, 0)
+		local eColdBase = num(env.configInput and env.configInput.enemyColdResist, 0)
+		local eLightBase = num(env.configInput and env.configInput.enemyLightningResist, 0)
+		local eChaosBase = num(env.configInput and env.configInput.enemyChaosResist, 0)
+		-- Compare against PoB's baseline pinnacle/normal resists by summing only non-Base sources
+		local function sumDebuffResist(statName)
+			local total = 0
+			local list = enemyDB.mods and enemyDB.mods[statName]
+			if type(list) == "table" then
+				for _, mod in ipairs(list) do
+					if mod and mod.type == "BASE" and mod.source ~= "Base" and mod.source ~= "Config" then
+						local v = num(mod.value, 0)
+						if v < 0 then total = total + v end
+					end
+				end
+			end
+			return total
+		end
+		state.enemyFireRes = sumDebuffResist("FireResist")
+		state.enemyColdRes = sumDebuffResist("ColdResist")
+		state.enemyLightRes = sumDebuffResist("LightningResist")
+		state.enemyChaosRes = sumDebuffResist("ChaosResist")
+		-- Also capture general ElementalResist debuffs (Elemental Weakness / Scorch)
+		local eleDebuff = sumDebuffResist("ElementalResist")
+		state.enemyFireRes = state.enemyFireRes + eleDebuff
+		state.enemyColdRes = state.enemyColdRes + eleDebuff
+		state.enemyLightRes = state.enemyLightRes + eleDebuff
+
+		local takenInc = num(enemyDB:Sum("INC", nil, "DamageTaken"), 0)
+		local projTakenInc = num(enemyDB:Sum("INC", nil, "ProjectileDamageTaken"), 0)
+		state.enemyDamageTakenInc = math.max(0, takenInc)
+		state.enemyProjTakenInc = math.max(0, projTakenInc)
+	end
+
+	-- Combine Flame Link added fire into total flat fire
+	if state.hasFlameLink and state.flameLinkMax > 0 then
+		state.fireFlatAtkMin = state.fireFlatAtkMin + state.flameLinkMin
+		state.fireFlatAtkMax = state.fireFlatAtkMax + state.flameLinkMax
+		state.fireFlatSpellMin = state.fireFlatSpellMin + state.flameLinkMin
+		state.fireFlatSpellMax = state.fireFlatSpellMax + state.flameLinkMax
+	end
+
+	return state
+end
+
+local function buildPlayerSupportModLines(st)
+	local lines = {}
+	if not st then return lines end
+	if st.fireFlatAtkMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Fire Damage to Attacks", math.floor(st.fireFlatAtkMin), math.floor(st.fireFlatAtkMax))
+	end
+	if st.fireFlatSpellMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Fire Damage to Spells", math.floor(st.fireFlatSpellMin), math.floor(st.fireFlatSpellMax))
+	end
+	if st.coldFlatAtkMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Cold Damage to Attacks", math.floor(st.coldFlatAtkMin), math.floor(st.coldFlatAtkMax))
+	end
+	if st.coldFlatSpellMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Cold Damage to Spells", math.floor(st.coldFlatSpellMin), math.floor(st.coldFlatSpellMax))
+	end
+	if st.lightFlatAtkMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Lightning Damage to Attacks", math.floor(st.lightFlatAtkMin), math.floor(st.lightFlatAtkMax))
+	end
+	if st.lightFlatSpellMax >= 1 then
+		lines[#lines + 1] = string.format("Adds %d to %d Lightning Damage to Spells", math.floor(st.lightFlatSpellMin), math.floor(st.lightFlatSpellMax))
+	end
+	if st.physAsExtraColdPct >= 1 then
+		lines[#lines + 1] = string.format("Gain %d%% of Physical Damage as Extra Cold Damage", math.floor(st.physAsExtraColdPct))
+	end
+	if st.moreColdPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% more Cold Damage", math.floor(st.moreColdPct))
+	end
+	if st.moreSpellLightningPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% more Spell Lightning Damage", math.floor(st.moreSpellLightningPct))
+	end
+	if st.moreSpellPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% more Spell Damage", math.floor(st.moreSpellPct))
+	end
+	if st.moreDotPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% more Damage over Time", math.floor(st.moreDotPct))
+	end
+	if st.attackSpeedPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% increased Attack Speed", math.floor(st.attackSpeedPct))
+	end
+	if st.castSpeedPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% increased Cast Speed", math.floor(st.castSpeedPct))
+	end
+	if st.accuracyFlat >= 10 then
+		lines[#lines + 1] = string.format("+%d to Accuracy Rating", math.floor(st.accuracyFlat))
+	end
+	if st.critChanceInc >= 1 then
+		lines[#lines + 1] = string.format("%d%% increased Global Critical Strike Chance", math.floor(st.critChanceInc))
+	end
+	if st.destructiveLinkCritMulti >= 1 then
+		lines[#lines + 1] = string.format("+%d%% to Global Critical Strike Multiplier", math.floor(st.destructiveLinkCritMulti))
+	end
+	if st.hasDestructiveLink and st.destructiveLinkCritChance > 8 then
+		-- Approximate Destructive Link crit override as added base critical strike chance above typical 6% weapon base
+		local extraBaseCrit = math.max(0, math.min(25, st.destructiveLinkCritChance - 6))
+		if extraBaseCrit >= 0.5 then
+			lines[#lines + 1] = string.format("+%.2f%% to Critical Strike Chance", extraBaseCrit)
+		end
+	end
+	if st.enemyFireRes <= -1 then
+		lines[#lines + 1] = string.format("Nearby Enemies have %d%% to Fire Resistance", math.floor(st.enemyFireRes))
+	end
+	if st.enemyColdRes <= -1 then
+		lines[#lines + 1] = string.format("Nearby Enemies have %d%% to Cold Resistance", math.floor(st.enemyColdRes))
+	end
+	if st.enemyLightRes <= -1 then
+		lines[#lines + 1] = string.format("Nearby Enemies have %d%% to Lightning Resistance", math.floor(st.enemyLightRes))
+	end
+	if st.enemyChaosRes <= -1 then
+		lines[#lines + 1] = string.format("Nearby Enemies have %d%% to Chaos Resistance", math.floor(st.enemyChaosRes))
+	end
+	if st.enemyDamageTakenInc >= 1 then
+		lines[#lines + 1] = string.format("Enemies take %d%% increased Damage", math.floor(st.enemyDamageTakenInc))
+	end
+	if st.enemyProjTakenInc >= 1 then
+		lines[#lines + 1] = string.format("Enemies take %d%% increased Projectile Damage", math.floor(st.enemyProjTakenInc))
+	end
+	if st.mercIncDmg >= 1 then
+		lines[#lines + 1] = string.format("%d%% increased Damage", math.floor(st.mercIncDmg))
+	end
+	if st.mercMoreDmgPct >= 1 then
+		lines[#lines + 1] = string.format("%d%% more Damage", math.floor(st.mercMoreDmgPct))
+	end
+	return lines
+end
+
+local function evaluateMercenaryCarryDps(carryCtx, curState)
+	if not carryCtx or not carryCtx.mercBaseDps or carryCtx.mercBaseDps <= 0 then
+		return 0, carryCtx and carryCtx.mercBaseHitChance or 100
+	end
+	if not curState or not carryCtx.baseSupportState then
+		return carryCtx.mercBaseDps, carryCtx.mercBaseHitChance or 100
+	end
+	local base = carryCtx.baseSupportState
+	local sens = carryCtx.sensitivities or {}
+	local dps = carryCtx.mercBaseDps
+
+	local function avgFlat(minV, maxV) return (num(minV, 0) + num(maxV, 0)) * 0.5 end
+	local isSpell = carryCtx.mercIsSpell == true
+
+	local dFire = isSpell
+		and (avgFlat(curState.fireFlatSpellMin, curState.fireFlatSpellMax) - avgFlat(base.fireFlatSpellMin, base.fireFlatSpellMax))
+		or (avgFlat(curState.fireFlatAtkMin, curState.fireFlatAtkMax) - avgFlat(base.fireFlatAtkMin, base.fireFlatAtkMax))
+	local dCold = isSpell
+		and (avgFlat(curState.coldFlatSpellMin, curState.coldFlatSpellMax) - avgFlat(base.coldFlatSpellMin, base.coldFlatSpellMax))
+		or (avgFlat(curState.coldFlatAtkMin, curState.coldFlatAtkMax) - avgFlat(base.coldFlatAtkMin, base.coldFlatAtkMax))
+	local dLight = isSpell
+		and (avgFlat(curState.lightFlatSpellMin, curState.lightFlatSpellMax) - avgFlat(base.lightFlatSpellMin, base.lightFlatSpellMax))
+		or (avgFlat(curState.lightFlatAtkMin, curState.lightFlatAtkMax) - avgFlat(base.lightFlatAtkMin, base.lightFlatAtkMax))
+
+	-- Additive flat damage deltas
+	dps = dps + dFire * num(sens.perFireFlat, 0)
+	dps = dps + dCold * num(sens.perColdFlat, 0)
+	dps = dps + dLight * num(sens.perLightFlat, 0)
+
+	-- Speed, Crit, Accuracy, Enemy Res, Enemy Taken, Inc/More multiplicative deltas
+	local mult = 1.0
+	local dSpeed = (isSpell and (curState.castSpeedPct - base.castSpeedPct) or (curState.attackSpeedPct - base.attackSpeedPct))
+	if math.abs(dSpeed) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dSpeed * num(sens.pctPerSpeed, 0))
+	end
+	local dAcc = curState.accuracyFlat - base.accuracyFlat
+	if math.abs(dAcc) > 1 and num(sens.pctPerAcc, 0) > 0 then
+		mult = mult * math.max(0.5, 1 + dAcc * num(sens.pctPerAcc, 0))
+	end
+	local dCritInc = curState.critChanceInc - base.critChanceInc
+	if math.abs(dCritInc) > 0.01 then
+		mult = mult * math.max(0.5, 1 + dCritInc * num(sens.pctPerCritInc, 0))
+	end
+	local dBaseCrit = curState.destructiveLinkCritChance - base.destructiveLinkCritChance
+	if math.abs(dBaseCrit) > 0.01 then
+		mult = mult * math.max(0.5, 1 + dBaseCrit * num(sens.pctPerBaseCrit, 0))
+	end
+	local dCritMulti = curState.destructiveLinkCritMulti - base.destructiveLinkCritMulti
+	if math.abs(dCritMulti) > 0.01 then
+		mult = mult * math.max(0.5, 1 + dCritMulti * num(sens.pctPerCritMulti, 0))
+	end
+	local dFireRes = base.enemyFireRes - curState.enemyFireRes -- positive when enemy fire res lowered further
+	if math.abs(dFireRes) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dFireRes * num(sens.pctPerFireResPen, 0))
+	end
+	local dColdRes = base.enemyColdRes - curState.enemyColdRes
+	if math.abs(dColdRes) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dColdRes * num(sens.pctPerColdResPen, 0))
+	end
+	local dLightRes = base.enemyLightRes - curState.enemyLightRes
+	if math.abs(dLightRes) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dLightRes * num(sens.pctPerLightResPen, 0))
+	end
+	local dChaosRes = base.enemyChaosRes - curState.enemyChaosRes
+	if math.abs(dChaosRes) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dChaosRes * num(sens.pctPerChaosResPen, 0))
+	end
+	local dTaken = (curState.enemyDamageTakenInc + curState.enemyProjTakenInc) - (base.enemyDamageTakenInc + base.enemyProjTakenInc)
+	if math.abs(dTaken) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dTaken * num(sens.pctPerEnemyTaken, 0))
+	end
+	local dInc = curState.mercIncDmg - base.mercIncDmg
+	if math.abs(dInc) > 0.01 then
+		mult = mult * math.max(0.2, 1 + dInc * num(sens.pctPerIncDmg, 0))
+	end
+	local dMoreRatio = (1 + num(curState.mercMoreDmgPct, 0) / 100) / math.max(0.1, 1 + num(base.mercMoreDmgPct, 0) / 100)
+	local dSpellMore = (1 + num(curState.moreSpellPct, 0) / 100) / math.max(0.1, 1 + num(base.moreSpellPct, 0) / 100)
+	local dSpellLightMore = (1 + num(curState.moreSpellLightningPct, 0) / 100) / math.max(0.1, 1 + num(base.moreSpellLightningPct, 0) / 100)
+	local dColdMore = (1 + num(curState.moreColdPct, 0) / 100) / math.max(0.1, 1 + num(base.moreColdPct, 0) / 100)
+	mult = mult * dMoreRatio
+	if isSpell then
+		mult = mult * dSpellMore * dSpellLightMore
+	end
+	if math.abs(dColdMore - 1) > 0.0001 and num(sens.pctPerColdResPen, 0) > 0.001 then
+		mult = mult * dColdMore
+	end
+
+	local finalDps = math.max(0, dps * mult)
+	local hitChance = carryCtx.mercBaseHitChance or 100
+	if dAcc ~= 0 and hitChance < 100 then
+		hitChance = math.max(50, math.min(100, hitChance + dAcc * 0.005))
+	end
+	return finalDps, hitChance
+end
+
+local function installMercenaryPerformHook(b)
+	if not b or not b.calcsTab or not b.calcsTab.calcs then return end
+	local calcsMod = b.calcsTab.calcs
+	if calcsMod.__advisorMercPerformWrapped then return end
+	local origPerform = calcsMod.perform
+	if type(origPerform) ~= "function" then return end
+	calcsMod.__advisorMercPerformWrapped = true
+	calcsMod.perform = function(env, ...)
+		local res = origPerform(env, ...)
+		if not isEvaluatingMercenaryBuild and activeMercenaryCarryCtx and env and env.player and env.player.output then
+			local okSt, st = pcall(extractPlayerSupportStateFromEnv, env, env.build, activeMercenaryCarryCtx.cfg)
+			if okSt and st then
+				env.player.output.__mercSupportState = st
+			end
+		end
+		return res
+	end
+end
+
 local function extractMetrics(output, buildObj, ctx)
 	output = output or {}
 	local player = buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv and buildObj.calcsTab.mainEnv.player or nil
@@ -1203,6 +1725,7 @@ local function extractMetrics(output, buildObj, ctx)
 	local spectreLimit = num(output.ActiveSpectreLimit, 0)
 	local configuredSpectreCount = (buildObj and type(buildObj.spectreList) == "table") and #buildObj.spectreList or 0
 	local playerDps = combinedDps > 0 and combinedDps or (totalDps + totalDotDps)
+	local playerRawDps = playerDps
 	local fullDpsGroupCount = countIncludedFullDpsGroups(buildObj)
 	local activeDpsField = "CombinedDPS"
 	local primaryDps = playerDps
@@ -1212,6 +1735,60 @@ local function extractMetrics(output, buildObj, ctx)
 	elseif minionTotalDps > playerDps then
 		activeDpsField = "MinionDPS"
 		primaryDps = minionTotalDps
+	end
+
+	-- Mercenary Carry override: when a carry mercenary is configured, compute real-time mercenary DPS
+	-- driven by the player's current auras, links (Flame Link / Destructive Link), light radius, curses, and Luminary ascendancy.
+	local mercenaryDps = 0
+	local mercenaryHitChance = nil
+	local mercenaryCritChance = nil
+	local mercenaryCritMultiplier = nil
+	local mercenarySpeed = nil
+	local mercenarySkillName = nil
+	local mercenaryName = nil
+	local mercenaryRole = nil
+	local mercenarySupportSummary = nil
+	local lightRadiusInc = num(output.LightRadiusInc, 0)
+	local auraEffectInc = 0
+	local linkEffectMult = 1.0
+
+	if not isEvaluatingMercenaryBuild and activeMercenaryCarryCtx then
+		local supportState = output.__mercSupportState
+		if not supportState and buildObj and buildObj.calcsTab and buildObj.calcsTab.mainEnv then
+			local okSt, st = pcall(extractPlayerSupportStateFromEnv, buildObj.calcsTab.mainEnv, buildObj, activeMercenaryCarryCtx.cfg)
+			if okSt and st then supportState = st end
+		end
+		if supportState then
+			lightRadiusInc = num(supportState.lightRadiusInc, lightRadiusInc)
+			auraEffectInc = num(supportState.auraEffectInc, 0)
+			linkEffectMult = num(supportState.linkEffectMult, 1.0)
+			local mDps, mHit = evaluateMercenaryCarryDps(activeMercenaryCarryCtx, supportState)
+			mercenaryDps = mDps
+			mercenaryHitChance = mHit
+			mercenaryCritChance = activeMercenaryCarryCtx.mercBaseCritChance
+			mercenaryCritMultiplier = activeMercenaryCarryCtx.mercBaseCritMulti
+			mercenarySpeed = activeMercenaryCarryCtx.mercBaseSpeed
+			mercenarySkillName = activeMercenaryCarryCtx.mercSkillName
+			mercenaryName = activeMercenaryCarryCtx.cfg and activeMercenaryCarryCtx.cfg.name or nil
+			mercenaryRole = "carry"
+			mercenarySupportSummary = {
+				flameLinkFlatAvg = supportState.hasFlameLink and math.floor((supportState.flameLinkMin + supportState.flameLinkMax) * 0.5) or 0,
+				destructiveLinkCritChance = supportState.hasDestructiveLink and tonumber(string.format("%.1f", supportState.destructiveLinkCritChance)) or 0,
+				destructiveLinkCritMulti = supportState.hasDestructiveLink and math.floor(supportState.destructiveLinkCritMulti) or 0,
+				linkEffectPct = math.floor((supportState.linkEffectMult - 1) * 100 + 0.5),
+				lightRadiusInc = math.floor(supportState.lightRadiusInc + 0.5),
+				auraEffectInc = math.floor(supportState.auraEffectInc + 0.5),
+				mercMoreDmgPct = math.floor(supportState.mercMoreDmgPct + 0.5),
+				mercIncDmg = math.floor(supportState.mercIncDmg + 0.5),
+			}
+			if mercenaryDps > primaryDps or primaryDps < 50000 then
+				activeDpsField = "MercenaryDPS"
+				primaryDps = mercenaryDps
+			end
+		end
+	elseif player and player.modDB then
+		lightRadiusInc = num(player.modDB:Sum("INC", nil, "LightRadius"), lightRadiusInc)
+		auraEffectInc = num(player.modDB:Sum("INC", nil, "AuraEffect"), 0)
 	end
 	local isFullDpsMode = (activeDpsField == "FullDPS" and fullDps > 0)
 	local dotDpsCap = num(buildObj and buildObj.data and buildObj.data.misc and buildObj.data.misc.DotDpsCap, 35791394.1)
@@ -1546,6 +2123,19 @@ local function extractMetrics(output, buildObj, ctx)
 	return {
 		activeDpsField = activeDpsField,
 		primaryDps = primaryDps,
+		playerRawDps = playerRawDps,
+		mercenaryDps = mercenaryDps,
+		mercenaryHitChance = mercenaryHitChance,
+		mercenaryCritChance = mercenaryCritChance,
+		mercenaryCritMultiplier = mercenaryCritMultiplier,
+		mercenarySpeed = mercenarySpeed,
+		mercenarySkillName = mercenarySkillName,
+		mercenaryName = mercenaryName,
+		mercenaryRole = mercenaryRole,
+		mercenarySupportSummary = mercenarySupportSummary,
+		lightRadiusInc = lightRadiusInc,
+		auraEffectInc = auraEffectInc,
+		linkEffectMult = linkEffectMult,
 		fullDps = fullDps,
 		fullDotDps = fullDotDps,
 		isFullDpsMode = isFullDpsMode,
@@ -2138,6 +2728,314 @@ local function applyMinionConfigToBuild(b, minionConfig)
 	end
 end
 
+local function applyMercenarySupportToBuild(b, mercCfg)
+	if not b or type(mercCfg) ~= "table" or mercCfg.enabled ~= true or mercCfg.role ~= "support" then
+		return
+	end
+	local sup = mercCfg.support
+	if type(sup) ~= "table" or sup.enabled ~= true then return end
+
+	-- 1. Inject Support Mercenary Auras & Curses as synthetic Advisor socket groups
+	local function addSyntheticGemGroup(gemName, level, labelPrefix, isCurse)
+		if type(gemName) ~= "string" or gemName == "" then return end
+		if not b.data or not b.data.gems or not b.skillsTab or not b.skillsTab.socketGroupList then return end
+		local targetData = nil
+		local targetLower = gemName:lower()
+		for _, gd in pairs(b.data.gems) do
+			if gd.name and gd.name:lower() == targetLower then
+				targetData = gd
+				break
+			end
+		end
+		if not targetData then return end
+		-- Skip if player already has an enabled higher/equal version of the same aura
+		if not isCurse then
+			for _, grp in ipairs(b.skillsTab.socketGroupList) do
+				if grp.enabled ~= false and grp.slotEnabled ~= false and type(grp.gemList) == "table" then
+					for _, g in ipairs(grp.gemList) do
+						if g.enabled ~= false and g.gemData and g.gemData.name and g.gemData.name:lower() == targetLower then
+							return
+						end
+					end
+				end
+			end
+		end
+		-- Apply aura as zero-reservation synthetic group by placing into a clean group and removing reservation cost via custom mod
+		b.skillsTab.socketGroupList[#b.skillsTab.socketGroupList + 1] = {
+			label = labelPrefix .. targetData.name,
+			enabled = true,
+			includeInFullDPS = false,
+			gemList = {
+				{
+					nameSpec = targetData.name,
+					gemData = targetData,
+					gemId = targetData.id,
+					level = level or 20,
+					quality = 0,
+					enabled = true,
+					enableGlobal1 = true,
+					enableGlobal2 = targetData.vaalGem == true,
+					count = 1,
+				}
+			},
+		}
+	end
+
+	-- Note: To avoid deducting mana reservation from the player for mercenary-cast auras,
+	-- we inject mercenary auras via PoB's native PartyTab actor/editAuras when possible,
+	-- and fallback to custom ally mods + curses.
+	local auraLines = {}
+	if type(sup.auraSkills) == "table" then
+		for _, auraName in ipairs(sup.auraSkills) do
+			local clean = tostring(auraName or ""):gsub("^Vaal%s+", "")
+			if clean ~= "" then
+				-- Standard PoB PartyTab format: SkillName Level Effect
+				-- Also provide clean ally stat lines via CustomModifierBlock for guaranteed compatibility
+				local lv = math.min(24, math.max(15, math.floor((num(mercCfg.level, 83) - 63) + 1)))
+				auraLines[#auraLines + 1] = clean .. " " .. tostring(lv) .. " 0"
+			end
+		end
+	end
+	if #auraLines > 0 and b.partyTab and b.partyTab.controls and b.partyTab.controls.editAuras then
+		local existing = tostring(b.partyTab.controls.editAuras.buf or "")
+		local merged = existing ~= "" and (existing .. "\n" .. table.concat(auraLines, "\n")) or table.concat(auraLines, "\n")
+		b.partyTab.controls.editAuras:SetText(merged)
+		if b.partyTab.ParseBuffs then
+			pcall(function() b.partyTab:ParseBuffs(b.partyTab.actor.Aura, merged, "Aura", b.partyTab.controls.simpleAuras) end)
+		end
+	end
+
+	if type(sup.curseSkills) == "table" then
+		for _, curseName in ipairs(sup.curseSkills) do
+			addSyntheticGemGroup(curseName, 15, "Advisor Mercenary Curse: ", true)
+		end
+	end
+
+	-- 2. Inject Support Mercenary gear ally mods & config inputs into ConfigTab
+	local configChanged = false
+	if b.configTab and b.configTab.configSets and b.configTab.activeConfigSetId then
+		local configSet = b.configTab.configSets[b.configTab.activeConfigSetId]
+		if configSet then
+			if type(sup.allyModLines) == "table" and #sup.allyModLines > 0 then
+				if not configSet.customModsList then
+					configSet.customModsList = {}
+					if configSet.input and type(configSet.input.customMods) == "string" and #configSet.input.customMods > 0 then
+						configSet.customModsList[1] = {
+							title = "Default",
+							enabled = true,
+							text = configSet.input.customMods,
+						}
+					end
+				end
+				local mercText = table.concat(sup.allyModLines, "\n")
+				local replaced = false
+				for _, blk in ipairs(configSet.customModsList) do
+					if blk.title == "Advisor: Mercenary" then
+						blk.enabled = true
+						blk.text = mercText
+						replaced = true
+						break
+					end
+				end
+				if not replaced then
+					configSet.customModsList[#configSet.customModsList + 1] = {
+						title = "Advisor: Mercenary",
+						enabled = true,
+						text = mercText,
+					}
+				end
+				configChanged = true
+			end
+			if type(sup.configInputs) == "table" and configSet.input then
+				if sup.configInputs.buffFortification and not configSet.input.buffFortification then
+					configSet.input.buffFortification = true
+					if sup.configInputs.overrideFortification then
+						configSet.input.overrideFortification = sup.configInputs.overrideFortification
+					end
+					configChanged = true
+				end
+				if sup.configInputs.conditionEnemyScorched then
+					configSet.input.conditionEnemyScorched = true
+					local curVal = tonumber(configSet.input.conditionScorchedEffect) or 0
+					local newVal = tonumber(sup.configInputs.conditionScorchedEffect) or 15
+					if curVal < newVal then configSet.input.conditionScorchedEffect = newVal end
+					configChanged = true
+				end
+			end
+		end
+		if configChanged and b.configTab.BuildModList then
+			b.configTab:BuildModList()
+		end
+	end
+end
+
+local function computeMercenaryCarryContext(playerBuild, mercCfg, playerConfigOverrides)
+	if not playerBuild or type(mercCfg) ~= "table" or mercCfg.enabled ~= true or mercCfg.role ~= "carry" then
+		return nil
+	end
+	if type(mercCfg.companionXml) ~= "string" or #mercCfg.companionXml < 40 then
+		return nil
+	end
+
+	local mainEnv = playerBuild.calcsTab and playerBuild.calcsTab.mainEnv or nil
+	local baseSupportState = extractPlayerSupportStateFromEnv(mainEnv, playerBuild, mercCfg)
+	local supportModLines = buildPlayerSupportModLines(baseSupportState)
+
+	local enemyBoss = nil
+	if type(playerConfigOverrides) == "table" and playerConfigOverrides.enemyIsBoss ~= nil then
+		enemyBoss = playerConfigOverrides.enemyIsBoss
+	elseif playerBuild.configTab and playerBuild.configTab.input and playerBuild.configTab.input.enemyIsBoss ~= nil then
+		enemyBoss = playerBuild.configTab.input.enemyIsBoss
+	end
+
+	isEvaluatingMercenaryBuild = true
+	local okEval, ctxOrErr = pcall(function()
+		main:SetMode("BUILD", false, "AdvisorMercenary", mercCfg.companionXml)
+		runFrames(2)
+		local mb = getBuild()
+		if not mb or not mb.calcsTab then
+			error("Failed to initialize mercenary companion build")
+		end
+		if mb.configTab and mb.configTab.input then
+			if enemyBoss ~= nil then
+				mb.configTab.input.enemyIsBoss = enemyBoss
+			end
+		end
+		if #supportModLines > 0 and mb.configTab and mb.configTab.configSets and mb.configTab.activeConfigSetId then
+			local cs = mb.configTab.configSets[mb.configTab.activeConfigSetId]
+			if cs then
+				if not cs.customModsList then cs.customModsList = {} end
+				cs.customModsList[#cs.customModsList + 1] = {
+					title = "Advisor: Player Support",
+					enabled = true,
+					text = table.concat(supportModLines, "\n"),
+				}
+			end
+		end
+		if mb.configTab and mb.configTab.BuildModList then
+			mb.configTab:BuildModList()
+		end
+		flushBuild()
+
+		-- If imported mercenary PoB has multiple skill groups and group 1 has 0 DPS, select its highest-DPS group
+		local mOut = mb.calcsTab.mainOutput or {}
+		local function readMercOutDps(out)
+			if not out then return 0 end
+			local fd = num(out.FullDPS, 0)
+			local cd = num(out.CombinedDPS, 0)
+			local td = num(out.TotalDPS, 0) + num(out.TotalDotDPS, 0)
+			local md = (out.Minion and num(out.Minion.CombinedDPS, num(out.Minion.TotalDPS, 0)) or 0) * math.max(1, num(out.ActiveMinionLimit, 1))
+			return math.max(fd, cd, td, md)
+		end
+
+		if readMercOutDps(mOut) <= 0 and mb.skillsTab and mb.skillsTab.socketGroupList then
+			local bestG = mb.mainSocketGroup or 1
+			local bestVal = 0
+			for gIdx, grp in ipairs(mb.skillsTab.socketGroupList) do
+				if grp.enabled ~= false and grp.slotEnabled ~= false and grp.gemList and #grp.gemList > 0 then
+					mb.mainSocketGroup = gIdx
+					flushBuild()
+					local d = readMercOutDps(mb.calcsTab.mainOutput)
+					if d > bestVal then
+						bestVal = d
+						bestG = gIdx
+					end
+				end
+			end
+			mb.mainSocketGroup = bestG
+			flushBuild()
+			mOut = mb.calcsTab.mainOutput or {}
+		end
+
+		local overlapMult = math.max(1.0, num(mercCfg.overlapMultiplier, 1.0))
+		local rawMercDps = readMercOutDps(mOut)
+		local mercBaseDps = rawMercDps * overlapMult
+		local mainSk = mb.calcsTab.mainEnv and mb.calcsTab.mainEnv.player and mb.calcsTab.mainEnv.player.mainSkill or nil
+		local isSpell = mainSk and mainSk.skillFlags and mainSk.skillFlags.spell == true and not (mainSk.skillFlags.attack == true)
+		local mercSkillName = (mainSk and mainSk.activeEffect and mainSk.activeEffect.grantedEffect and mainSk.activeEffect.grantedEffect.name) or mercCfg.primarySkill or ""
+
+		-- Measure fast marginal sensitivities via merc's miscCalculator (pure virtual item probe on Ring 1)
+		local mCalcFunc = mb.calcsTab:GetMiscCalculator(mb)
+		local useMercFull = num(mOut.FullDPS, 0) > 0
+		local sensitivities = {
+			perFireFlat = 0,
+			perColdFlat = 0,
+			perLightFlat = 0,
+			pctPerSpeed = 0,
+			pctPerAcc = 0,
+			pctPerCritInc = 0,
+			pctPerBaseCrit = 0,
+			pctPerCritMulti = 0,
+			pctPerFireResPen = 0,
+			pctPerColdResPen = 0,
+			pctPerLightResPen = 0,
+			pctPerChaosResPen = 0,
+			pctPerEnemyTaken = 0,
+			pctPerIncDmg = 0,
+		}
+		if mCalcFunc and rawMercDps > 0 then
+			local baseSlot = mb.itemsTab and mb.itemsTab.slots and mb.itemsTab.slots["Ring 2"]
+			local curRing2 = baseSlot and baseSlot.selItemId and baseSlot.selItemId > 0 and mb.itemsTab.items[baseSlot.selItemId] or nil
+			local baseRingRaw = (curRing2 and curRing2.raw) or "Rarity: RARE\nMerc Probe Ring\nIron Ring\nItem Level: 84\nImplicits: 0\n"
+			local function probeDeltaDps(modLine)
+				local testItem = new("Item"):Item(baseRingRaw .. "\n" .. modLine .. "\n")
+				if not testItem or not testItem.base then return 0 end
+				local okP, pOut = pcall(mCalcFunc, { repSlotName = "Ring 2", repItem = testItem }, useMercFull)
+				if not okP or not pOut then return 0 end
+				return (readMercOutDps(pOut) * overlapMult) - mercBaseDps
+			end
+			local dmgScope = isSpell and "Spells" or "Attacks"
+			local dFire = probeDeltaDps("Adds 100 to 100 Fire Damage to " .. dmgScope)
+			local dCold = probeDeltaDps("Adds 100 to 100 Cold Damage to " .. dmgScope)
+			local dLight = probeDeltaDps("Adds 100 to 100 Lightning Damage to " .. dmgScope)
+			local dSpd = probeDeltaDps(isSpell and "10% increased Cast Speed" or "10% increased Attack Speed")
+			local dAcc = isSpell and 0 or probeDeltaDps("+500 to Accuracy Rating")
+			local dCritInc = probeDeltaDps("50% increased Global Critical Strike Chance")
+			local dBaseCrit = probeDeltaDps("+2% to Critical Strike Chance")
+			local dCritMult = probeDeltaDps("+30% to Global Critical Strike Multiplier")
+			local dFireRes = probeDeltaDps("Nearby Enemies have -10% to Fire Resistance")
+			local dColdRes = probeDeltaDps("Nearby Enemies have -10% to Cold Resistance")
+			local dLightRes = probeDeltaDps("Nearby Enemies have -10% to Lightning Resistance")
+			local dChaosRes = probeDeltaDps("Nearby Enemies have -10% to Chaos Resistance")
+			local dTaken = probeDeltaDps("Enemies take 10% increased Damage")
+			local dInc = probeDeltaDps("20% increased Damage")
+
+			sensitivities.perFireFlat = math.max(0, dFire / 100)
+			sensitivities.perColdFlat = math.max(0, dCold / 100)
+			sensitivities.perLightFlat = math.max(0, dLight / 100)
+			sensitivities.pctPerSpeed = math.max(0, dSpd / mercBaseDps / 10)
+			sensitivities.pctPerAcc = math.max(0, dAcc / mercBaseDps / 500)
+			sensitivities.pctPerCritInc = math.max(0, dCritInc / mercBaseDps / 50)
+			sensitivities.pctPerBaseCrit = math.max(0, dBaseCrit / mercBaseDps / 2)
+			sensitivities.pctPerCritMulti = math.max(0, dCritMult / mercBaseDps / 30)
+			sensitivities.pctPerFireResPen = math.max(0, dFireRes / mercBaseDps / 10)
+			sensitivities.pctPerColdResPen = math.max(0, dColdRes / mercBaseDps / 10)
+			sensitivities.pctPerLightResPen = math.max(0, dLightRes / mercBaseDps / 10)
+			sensitivities.pctPerChaosResPen = math.max(0, dChaosRes / mercBaseDps / 10)
+			sensitivities.pctPerEnemyTaken = math.max(0, dTaken / mercBaseDps / 10)
+			sensitivities.pctPerIncDmg = math.max(0, dInc / mercBaseDps / 20)
+		end
+
+		return {
+			cfg = mercCfg,
+			baseSupportState = baseSupportState,
+			mercBaseDps = mercBaseDps,
+			mercBaseHitChance = num(mOut.HitChance, 100),
+			mercBaseCritChance = num(mOut.CritChance, 0),
+			mercBaseCritMulti = num(mOut.CritMultiplier, 1.5),
+			mercBaseSpeed = num(mOut.Speed, 1),
+			mercSkillName = mercSkillName,
+			mercIsSpell = isSpell == true,
+			sensitivities = sensitivities,
+		}
+	end)
+	isEvaluatingMercenaryBuild = false
+	if okEval then
+		return ctxOrErr
+	end
+	return nil
+end
+
 local function applyFullDpsOverridesToBuild(b, fullDpsGroupIndices)
 	if type(fullDpsGroupIndices) ~= "table" then return end
 	if not b or not b.skillsTab or type(b.skillsTab.socketGroupList) ~= "table" then return end
@@ -2156,13 +3054,22 @@ local function applyFullDpsOverridesToBuild(b, fullDpsGroupIndices)
 	end
 end
 
-local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices)
+local function resolveMercenaryConfigParam(minionConfig, mercenaryConfig)
+	if type(mercenaryConfig) == "table" then return mercenaryConfig end
+	if type(minionConfig) == "table" and type(minionConfig.mercenary) == "table" then
+		return minionConfig.mercenary
+	end
+	return nil
+end
+
+local function loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
 	main:SetMode("BUILD", false, "AdvisorBuild", xmlText)
 	runFrames(2)
 	local b = getBuild()
 	if not b or not b.calcsTab then
 		error("PoB failed to initialize build from XML")
 	end
+	installMercenaryPerformHook(b)
 	if type(configOverrides) == "table" and b.configTab and b.configTab.input then
 		for k, v in pairs(configOverrides) do
 			if v == dkjson.null then
@@ -2177,6 +3084,8 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 	end
 	applySkillOverridesToBuild(b, skillOverrides)
 	applyMinionConfigToBuild(b, minionConfig)
+	local mercCfg = resolveMercenaryConfigParam(minionConfig, mercenaryConfig)
+	applyMercenarySupportToBuild(b, mercCfg)
 	applyFullDpsOverridesToBuild(b, fullDpsGroupIndices)
 	if mainSocketGroup and tonumber(mainSocketGroup) then
 		local idx = tonumber(mainSocketGroup)
@@ -2230,6 +3139,31 @@ local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOv
 		end
 	end
 	currentBuildXml = xmlText
+	return b
+end
+
+local applyPatchToLoadedBuild
+
+local function loadXmlIntoPoB(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig, activateUtilityFlasks)
+	activeMercenaryCarryCtx = nil
+	local b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
+	if activateUtilityFlasks == true or activateUtilityFlasks == false then
+		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = activateUtilityFlasks == true })
+		flushBuild()
+	end
+	local mercCfg = resolveMercenaryConfigParam(minionConfig, mercenaryConfig)
+	if type(mercCfg) == "table" and mercCfg.enabled == true and mercCfg.role == "carry" then
+		local carryCtx = computeMercenaryCarryContext(b, mercCfg, configOverrides)
+		if carryCtx then
+			-- Reload player build cleanly with activeMercenaryCarryCtx attached so miscCalculator & mainOutput see live support state
+			activeMercenaryCarryCtx = carryCtx
+			b = loadPlayerBuildCore(xmlText, configOverrides, mainSocketGroup, skillOverrides, minionConfig, mainActiveSkill, fullDpsGroupIndices, mercenaryConfig)
+			if activateUtilityFlasks == true or activateUtilityFlasks == false then
+				applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = activateUtilityFlasks == true })
+				flushBuild()
+			end
+		end
+	end
 	return b
 end
 
@@ -2866,6 +3800,24 @@ local function findBestMainSocketGroup(b)
 		origMainGroup.mainActiveSkillCalcs = origActiveIdx
 	end
 	flushBuild()
+	-- For Luminary / Mercenary Carry builds with negligible player DPS (< 50k), prefer an active Link skill
+	-- (Flame Link / Destructive Link) over a 100-DPS Animate Guardian or utility Shield Charge.
+	local ascendLower = tostring((b.spec and b.spec.curAscendClassName) or ""):lower()
+	if bestScore < 50000 and (ascendLower == "luminary" or activeMercenaryCarryCtx ~= nil) then
+		for idx, group in ipairs(b.skillsTab.socketGroupList) do
+			local isSynthetic = type(group.label) == "string" and group.label:match("^Advisor ") ~= nil
+			if group.enabled ~= false and group.slotEnabled ~= false and not isSynthetic then
+				local dList = type(group.displaySkillList) == "table" and group.displaySkillList or {}
+				for aIdx, sk in ipairs(dList) do
+					local ge = sk and sk.activeEffect and sk.activeEffect.grantedEffect
+					local gName = tostring(ge and ge.name or ""):lower()
+					if gName == "flame link" or gName == "destructive link" or gName == "intuitive link" then
+						return idx, aIdx
+					end
+				end
+			end
+		end
+	end
 	return bestIdx, bestActiveIdx
 end
 
@@ -3422,7 +4374,7 @@ local function findGemDataByName(b, gemName)
 	return nil
 end
 
-local function applyPatchToLoadedBuild(b, patch)
+applyPatchToLoadedBuild = function(b, patch)
 	local pType = patch.type
 	if pType == "equipItem" or pType == "equipFlask" or pType == "equipJewel" or pType == "replaceJewel" then
 		local slotName = patch.slotName
@@ -4124,6 +5076,7 @@ local function runOptimizeGems(b, params)
 			end
 		end
 		local skipReplacementForMovement = isPureMovementSkill(mainActiveSkill, mainLinkedSupports, baseMetrics.primaryDps)
+			or (activeMercenaryCarryCtx ~= nil and num(baseMetrics.playerRawDps, 0) < 50000)
 
 		if mainGroup and mainGroup.gemList and #mainGroup.gemList > 0 and not skipReplacementForMovement then
 			local mainGroupLabel = resolveGroupLabel(mainGroup, targetGroupIdx)
@@ -5233,6 +6186,12 @@ local PROBE_MODS = {
 	{ id = "explicit.stat_2843100721", line = "+1 to Level of Socketed Gems", value = 1, label = "插槽内宝石等级", scope = "socketedGemsSlot" },
 	{ id = "explicit.stat_2027269580", line = "+2 to Level of Socketed Bow Gems", value = 2, label = "插槽内弓类宝石等级", scope = "bowOnly" },
 
+	-- Mercenary Carry / Luminary Support & Aura Scaling (verified official PoE Trade Stat IDs)
+	{ id = "explicit.stat_1263695895", line = "20% increased Light Radius", value = 20, label = "照亮范围", scope = "lightRadiusSlot" },
+	{ id = "explicit.stat_1880071428", line = "15% increased effect of Non-Curse Auras from your Skills", value = 15, label = "非诅咒光环效果", scope = "auraEffectSlot" },
+	{ id = "explicit.stat_2353576063", line = "15% increased Effect of your Curses", value = 15, label = "诅咒效果", scope = "curseEffectSlot" },
+	{ id = "explicit.stat_2452998583", line = "+2 to Level of Socketed Aura Gems", value = 2, label = "插槽内光环宝石等级", scope = "auraGemSlot" },
+
 	-- Minion Specific
 	{ id = "explicit.stat_1589917703", line = "Minions deal 60% increased Damage", value = 60, label = "召唤生物伤害", scope = "minionSlot" },
 	{ id = "explicit.stat_3091578504", line = "Minions have 25% increased Attack and Cast Speed", value = 25, label = "召唤生物攻施速", scope = "minionSlot" },
@@ -5263,6 +6222,8 @@ local JEWEL_BASE_PROBE_MODS = {
 	{ id = "explicit.stat_3141070085", line = "10% increased Elemental Damage", value = 10, label = "元素伤害" },
 	{ id = "explicit.stat_1589917703", line = "Minions deal 16% increased Damage", value = 16, label = "召唤生物伤害" },
 	{ id = "explicit.stat_3091578504", line = "Minions have 6% increased Attack and Cast Speed", value = 6, label = "召唤生物攻施速" },
+	{ id = "explicit.stat_1263695895", line = "10% increased Light Radius", value = 10, label = "照亮范围" },
+	{ id = "explicit.stat_1880071428", line = "6% increased effect of Non-Curse Auras from your Skills", value = 6, label = "非诅咒光环效果" },
 	{ id = "pseudo.pseudo_total_elemental_resistance", line = "+12% to all Elemental Resistances", value = 36, label = "总元素抗性" },
 	{ id = "pseudo.pseudo_total_chaos_resistance", line = "+12% to Chaos Resistance", value = 12, label = "混沌抗性" },
 	{ id = "pseudo.pseudo_total_strength", line = "+16 to Strength", value = 16, label = "力量" },
@@ -5401,6 +6362,10 @@ local function isProbeAllowedForSlot(probe, slotName, itemType)
 	if scope == "eleDotMulti" then return isWeaponSlot or isQuiver or isAmulet end
 	if scope == "minionWeaponOrShield" then return isCasterWeapon or isShield end
 	if scope == "minionSlot" then return isCasterWeapon or isShield or slotName == "Helmet" or slotName == "Gloves" or isRing or isAmulet end
+	if scope == "lightRadiusSlot" then return slotName == "Helmet" or slotName == "Body Armour" or isRing or isAmulet or isWeaponSlot or isShield end
+	if scope == "auraEffectSlot" then return slotName == "Body Armour" or slotName == "Helmet" or isAmulet or isShield or isWeaponSlot end
+	if scope == "curseEffectSlot" then return slotName == "Helmet" or slotName == "Body Armour" or isAmulet or isRing or isWeaponSlot end
+	if scope == "auraGemSlot" then return slotName == "Helmet" or slotName == "Body Armour" or slotName == "Gloves" or slotName == "Boots" or isShield end
 	return true
 end
 
@@ -7781,7 +8746,7 @@ function handlers.loadBuildXml(params)
 	if not params or type(params.xml) ~= "string" or #params.xml < 20 then
 		error("Invalid XML payload")
 	end
-	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
+	local b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	if params.autoSelectMainSkill and not params.mainSocketGroup then
 		local bestIdx, bestActiveIdx = findBestMainSocketGroup(b)
 		local targetGroup = b.skillsTab and b.skillsTab.socketGroupList and b.skillsTab.socketGroupList[bestIdx]
@@ -7796,21 +8761,13 @@ function handlers.loadBuildXml(params)
 			flushBuild()
 		end
 	end
-	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-		flushBuild()
-	end
 	return buildSnapshot(b)
 end
 
 function handlers.evaluatePatches(params)
 	local xml = params.xml or currentBuildXml
 	if not xml then error("No build loaded") end
-	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-	if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-		applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-		flushBuild()
-	end
+	local b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	local before = extractMetrics(b.calcsTab.mainOutput, b)
 
 	local patches = params.patches or {}
@@ -7838,11 +8795,7 @@ function handlers.evaluateCandidateItems(params)
 	if not b then
 		local xml = params.xml or currentBuildXml
 		if not xml then error("No build loaded") end
-		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-			flushBuild()
-		end
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	end
 	local calcFunc, calcBase = b.calcsTab:GetMiscCalculator(b)
 	local baseMetrics = extractMetrics(calcBase, b)
@@ -7946,11 +8899,7 @@ function handlers.screenSlotUniques(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-			flushBuild()
-		end
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -7961,11 +8910,7 @@ function handlers.optimizeWatchersEye(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-			flushBuild()
-		end
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -7976,11 +8921,7 @@ function handlers.evaluateReferenceDiffBatch(params)
 	params = params or {}
 	local b = getBuild()
 	if type(params.xml) == "string" and #params.xml >= 20 then
-		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-			flushBuild()
-		end
+		b = loadXmlIntoPoB(params.xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	elseif not b or not currentBuildXml then
 		error("No build loaded")
 	end
@@ -7996,11 +8937,7 @@ function handlers.evaluateMultiPatchBundles(params)
 	if not b then
 		local xml = params.xml or currentBuildXml
 		if not xml then error("No build loaded") end
-		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices)
-		if params.activateUtilityFlasks == true or params.activateUtilityFlasks == false then
-			applyPatchToLoadedBuild(b, { type = "toggleFlasks", utilityOnly = true, active = params.activateUtilityFlasks == true })
-			flushBuild()
-		end
+		b = loadXmlIntoPoB(xml, params.configOverrides, params.mainSocketGroup, params.skillOverrides, params.minionConfig, params.mainActiveSkill, params.fullDpsGroupIndices, params.mercenaryConfig, params.activateUtilityFlasks)
 	end
 	return runEvaluateMultiPatchBundles(b, params)
 end

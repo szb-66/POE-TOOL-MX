@@ -44,6 +44,7 @@ const DPS_FIELD_ZH = {
   FullDPS: '综合总 DPS',
   CombinedDPS: '综合 DPS',
   MinionDPS: '召唤物总 DPS',
+  MercenaryDPS: '佣兵主力输出',
   TotalDPS: '击中 DPS'
 }
 
@@ -409,6 +410,9 @@ export class PobChineseLocalizer {
       localized.metrics.activeDpsFieldZh = (localized.metrics.activeDpsField === 'FullDPS' && Number(localized.metrics.fullDpsGroupCount || 0) >= 2)
         ? '联合总 DPS'
         : this.dpsFieldLabel(localized.metrics.activeDpsField)
+      if (localized.metrics.mercenarySkillName) {
+        localized.metrics.mercenarySkillNameZh = this.skill(localized.metrics.mercenarySkillName)
+      }
       if (Array.isArray(localized.metrics.fullDpsSkills)) {
         for (const item of localized.metrics.fullDpsSkills) {
           if (item && item.name) {

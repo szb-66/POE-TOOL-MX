@@ -5,8 +5,10 @@ import {
   ANIMATE_GUARDIAN_SLOTS,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
+  createEmptyMercenaryConfig,
   isLevelUpPassiveCard,
   normalizeSortMode,
+  sanitizeMercenaryConfig,
   sanitizeRetainedModsBySlot
 } from '../../../shared/pobAdvisor.js'
 
@@ -116,6 +118,29 @@ function normalizeMinionDraftFromConfig(cfg) {
   return draft
 }
 
+function normalizeMercenaryDraftFromConfig(cfg) {
+  return sanitizeMercenaryConfig(cfg)
+}
+
+function serializeMercenaryComparable(cfg) {
+  const clean = sanitizeMercenaryConfig(cfg)
+  return JSON.stringify({
+    enabled: clean.enabled,
+    role: clean.role,
+    archetypeId: clean.archetypeId,
+    name: clean.name,
+    level: clean.level,
+    primarySkill: clean.primarySkill,
+    supportGems: [...clean.supportGems].sort(),
+    auras: [...clean.auras].sort(),
+    curses: [...clean.curses].sort(),
+    gearIds: [...clean.gearIds].sort(),
+    uniqueItemCount: clean.uniqueItemCount,
+    customXmlLen: clean.customXml ? clean.customXml.length : 0,
+    embeddedCount: clean.embeddedItemRaws.length
+  })
+}
+
 function resolveExpectedSourceLabel(input = {}) {
   const mode = input?.source || 'self'
   if (mode === 'localBuild') {
@@ -180,7 +205,8 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
     prefillCode: '',
     prefillLeague: '',
     prefillCharacter: '',
-    minionDraft: createEmptyMinionDraft()
+    minionDraft: createEmptyMinionDraft(),
+    mercenaryDraft: createEmptyMercenaryConfig()
   }),
   getters: {
     selectedIds: state => new Set(state.selectedItems.map(item => item.id)),
@@ -205,6 +231,11 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
         if (a !== b) return true
       }
       return false
+    },
+    isMercenaryDraftDirty: state => {
+      const saved = state.report?.mercenaryConfig || createEmptyMercenaryConfig()
+      const draft = state.mercenaryDraft || createEmptyMercenaryConfig()
+      return serializeMercenaryComparable(saved) !== serializeMercenaryComparable(draft)
     }
   },
   actions: {
@@ -220,6 +251,18 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
 
     syncMinionDraftFromReport(report = this.report) {
       this.minionDraft = normalizeMinionDraftFromConfig(report?.minionConfig)
+      this.mercenaryDraft = normalizeMercenaryDraftFromConfig(report?.mercenaryConfig)
+    },
+
+    buildCleanMercenaryDraft() {
+      return sanitizeMercenaryConfig(this.mercenaryDraft)
+    },
+
+    async parseMercenaryInput(text, preferredRole = null) {
+      return await electronApi.pobAdvisor.parseMercenary({
+        text: String(text || '').trim(),
+        preferredRole
+      })
     },
 
     buildCleanMinionDraft() {
@@ -317,6 +360,14 @@ export const usePobAdvisorStore = defineStore('pobAdvisor', {
           targetLabel === this.report?.sourceLabel
         ) {
           payload.minionConfig = this.buildCleanMinionDraft()
+        }
+        if (
+          payload.mercenaryConfig === undefined &&
+          this.isMercenaryDraftDirty &&
+          targetLabel &&
+          targetLabel === this.report?.sourceLabel
+        ) {
+          payload.mercenaryConfig = this.buildCleanMercenaryDraft()
         }
         const res = await electronApi.pobAdvisor.analyze(payload)
         if (!res?.success) {

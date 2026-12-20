@@ -1,4 +1,4 @@
-import { ADVISOR_ERROR_CODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel } from '../../../shared/pobAdvisor.js'
+import { ADVISOR_ERROR_CODES, isJewelSlotName, normalizeBudget, normalizeSortMode, resolveAnimateGuardianEffects, slotLabel, toLuaMercenaryConfig } from '../../../shared/pobAdvisor.js'
 import { translateOfficialItemToPobText } from '../pobExport/converter.js'
 import { attachValueMetrics, evaluateConstraints } from './constraintGuard.js'
 import { CostEstimator, extractDcRateValue } from './costEstimator.js'
@@ -630,19 +630,22 @@ function buildDisplayMods(entry, translated) {
 }
 
 function buildLuaMinionConfig(session) {
-  if (!session?.minionConfig) return null
-  const agEffects = resolveAnimateGuardianEffects(session.minionConfig?.animateGuardian?.items || {}, {
-    gloveVaalCurse: session.minionConfig?.animateGuardian?.gloveVaalCurse || ''
+  const hasMinion = Boolean(session?.minionConfig)
+  const luaMerc = session?.mercenaryConfig?.enabled ? toLuaMercenaryConfig(session.mercenaryConfig) : null
+  if (!hasMinion && !luaMerc) return null
+  const agEffects = resolveAnimateGuardianEffects(session?.minionConfig?.animateGuardian?.items || {}, {
+    gloveVaalCurse: session?.minionConfig?.animateGuardian?.gloveVaalCurse || ''
   })
   return {
-    spectres: session.minionConfig.spectres || [],
+    spectres: session?.minionConfig?.spectres || [],
     animateGuardian: {
-      enabled: Boolean(session.minionConfig.animateGuardian?.enabled) && Object.keys(agEffects.rawItems).length > 0,
+      enabled: Boolean(session?.minionConfig?.animateGuardian?.enabled) && Object.keys(agEffects.rawItems).length > 0,
       rawItems: agEffects.rawItems,
       allyModLines: agEffects.allyModLines,
       curseSkills: agEffects.curseSkills,
       configInputs: agEffects.configInputs
-    }
+    },
+    ...(luaMerc ? { mercenary: luaMerc } : {})
   }
 }
 

@@ -7,6 +7,8 @@ import {
   ADVISOR_SCENARIOS,
   compareCardsBySortMode,
   createDefaultAdvisorPreferences,
+  createEmptyMercenaryConfig,
+  extractEmbeddedMercenaryFromXml,
   filterAwakenedGemCards,
   filterPassiveCardsForLevel,
   getRemainingLevelUpPoints,
@@ -14,10 +16,14 @@ import {
   normalizeObjective,
   normalizeScenario,
   normalizeSortMode,
+  parseMercenaryPobXml,
+  parseMercenaryWarrantText,
   parsePriceTextToDivine,
   resolveAnimateGuardianEffects,
   resolveAnimateGuardianRawItems,
-  sanitizeRetainedModsBySlot
+  sanitizeMercenaryConfig,
+  sanitizeRetainedModsBySlot,
+  toLuaMercenaryConfig
 } from '../../../shared/pobAdvisor.js'
 import { getServer } from '../../../shared/serverMode.js'
 import {
@@ -357,6 +363,8 @@ export class PobAdvisorService extends EventEmitter {
     if (profile.hasCustomMinionConfig) return true
     if (Array.isArray(profile.minionConfig?.spectres) && profile.minionConfig.spectres.length > 0) return true
     if (profile.minionConfig?.animateGuardian?.enabled) return true
+    if (profile.hasCustomMercenaryConfig) return true
+    if (profile.mercenaryConfig?.enabled) return true
     if (Array.isArray(profile.fullDpsSkillNames)) return true
     return false
   }
@@ -420,6 +428,11 @@ export class PobAdvisorService extends EventEmitter {
       ? Boolean(session.hasCustomMinionConfig)
       : hasMinionData
     const persistMinion = isCustomMinion && (hasMinionData || Boolean(session.xmlHasSpectres))
+    const sanitizedMerc = sanitizeMercenaryConfig(session.mercenaryConfig)
+    const isCustomMerc = session.hasCustomMercenaryConfig !== undefined
+      ? Boolean(session.hasCustomMercenaryConfig)
+      : Boolean(sanitizedMerc.enabled)
+    const persistMerc = isCustomMerc
     const unlockedUniqueSlots = Array.isArray(session.preferences?.unlockedUniqueSlots)
       ? [...new Set(session.preferences.unlockedUniqueSlots.map(String))]
       : []
@@ -440,6 +453,8 @@ export class PobAdvisorService extends EventEmitter {
       skillOverridesByGem,
       hasCustomMinionConfig: persistMinion,
       minionConfig: persistMinion ? sanitizedMinion : null,
+      hasCustomMercenaryConfig: persistMerc,
+      mercenaryConfig: persistMerc ? sanitizedMerc : null,
       manualMainSkillName: session.manualMainSkillName !== undefined
         ? session.manualMainSkillName
         : (existing.manualMainSkillName || ''),
@@ -524,7 +539,9 @@ export class PobAdvisorService extends EventEmitter {
           // Re-run latest diagnostics on cached snapshot so special-mechanic exemptions,
           // attribute-sufficiency rules, health score, and findings are always up to date.
           if (restored.snapshot && typeof restored.snapshot === 'object') {
-            restored.diagnostics = runDiagnostics(restored.snapshot)
+            restored.diagnostics = runDiagnostics(restored.snapshot, {
+              mercenaryConfig: restored.mercenaryConfig || null
+            })
           }
           const restoredLevel = restored.snapshot?.summary?.level
           const restoredRemPoints = getRemainingLevelUpPoints(restoredLevel)
@@ -800,20 +817,58 @@ export class PobAdvisorService extends EventEmitter {
     }
   }
 
-  toLuaMinionConfig(minionConfig) {
-    if (!minionConfig) return null
-    const agEffects = resolveAnimateGuardianEffects(minionConfig.animateGuardian?.items || {}, {
-      gloveVaalCurse: minionConfig.animateGuardian?.gloveVaalCurse || ''
+  toLuaMinionConfig(minionConfig, mercenaryConfig = null) {
+    const luaMerc = mercenaryConfig?.enabled ? toLuaMercenaryConfig(mercenaryConfig) : null
+    if (!minionConfig && !luaMerc) return null
+    const agEffects = resolveAnimateGuardianEffects(minionConfig?.animateGuardian?.items || {}, {
+      gloveVaalCurse: minionConfig?.animateGuardian?.gloveVaalCurse || ''
     })
     return {
-      spectres: minionConfig.spectres || [],
+      spectres: minionConfig?.spectres || [],
       animateGuardian: {
-        enabled: Boolean(minionConfig.animateGuardian?.enabled) && Object.keys(agEffects.rawItems).length > 0,
+        enabled: Boolean(minionConfig?.animateGuardian?.enabled) && Object.keys(agEffects.rawItems).length > 0,
         rawItems: agEffects.rawItems,
         allyModLines: agEffects.allyModLines,
         curseSkills: agEffects.curseSkills,
         configInputs: agEffects.configInputs
+      },
+      ...(luaMerc ? { mercenary: luaMerc } : {})
+    }
+  }
+
+  async parseMercenaryInput({ text = '', preferredRole = null } = {}) {
+    const raw = String(text || '').trim()
+    if (!raw) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '请粘贴游戏内佣兵凭证文本、佣兵技能清单，或佣兵 PoB 构筑码 / pobb.in 链接')
+    }
+    // 1. Try in-game Mercenary Warrant or Notes "Merc Skills" text first
+    if (!isBuildUrlInput(raw) && !raw.startsWith('<')) {
+      const warrantParsed = parseMercenaryWarrantText(raw, { preferredRole })
+      if (warrantParsed) {
+        return {
+          kind: 'warrant',
+          mercenaryConfig: warrantParsed
+        }
       }
+    }
+    // 2. Otherwise try PoB code / XML / pobb.in / poe.ninja link
+    const pobExportPatch = typeof this.pobExport?.analysisRules?.getPobExportPatchSnapshot === 'function'
+      ? this.pobExport.analysisRules.getPobExportPatchSnapshot()
+      : null
+    const resolved = await resolveBuildCodeOrLink(raw, {
+      pobExportPatch,
+      ...(typeof this.linkFetchImpl === 'function' ? { fetchImpl: this.linkFetchImpl } : {})
+    })
+    const parsed = parseMercenaryPobXml(resolved.xml, {
+      sourceLabel: resolved.label || '导入的佣兵 PoB',
+      preferredRole: preferredRole || 'carry'
+    })
+    if (!parsed) {
+      throw new PobAdvisorError(ADVISOR_ERROR_CODES.XML_INVALID, '未能识别该佣兵构筑内容，请确认文本或 PoB 链接完整有效')
+    }
+    return {
+      kind: 'pob',
+      mercenaryConfig: parsed
     }
   }
 
@@ -836,6 +891,9 @@ export class PobAdvisorService extends EventEmitter {
     savedFullDpsSkillNames = null,
     minionConfig = null,
     hasCustomMinionConfig = false,
+    mercenaryConfig = null,
+    hasCustomMercenaryConfig = false,
+    detectedMercenarySource = null,
     preservedUserConfig = false,
     signal
   }) {
@@ -847,7 +905,13 @@ export class PobAdvisorService extends EventEmitter {
     await this.syncLuaRulePatchesIfNeeded({ signal })
 
     const normalizedMinionConfig = this.sanitizeMinionConfig(minionConfig)
-    const luaMinionConfig = hasCustomMinionConfig ? this.toLuaMinionConfig(normalizedMinionConfig) : null
+    const normalizedMercenaryConfig = sanitizeMercenaryConfig(mercenaryConfig)
+    const luaMercenaryConfig = normalizedMercenaryConfig.enabled
+      ? toLuaMercenaryConfig(normalizedMercenaryConfig)
+      : null
+    const luaMinionConfig = (hasCustomMinionConfig || luaMercenaryConfig)
+      ? this.toLuaMinionConfig(hasCustomMinionConfig ? normalizedMinionConfig : null, normalizedMercenaryConfig)
+      : null
     const explicitFullDpsIndices = this.sanitizeFullDpsGroupIndices(fullDpsGroupIndices)
 
     // First load to inspect skills/flasks/mods for Smart Config & Vaal aura check
@@ -858,6 +922,7 @@ export class PobAdvisorService extends EventEmitter {
       mainActiveSkill: mainSocketGroup ? mainActiveSkill : null,
       skillOverrides: Array.isArray(skillOverrides) ? skillOverrides : [],
       minionConfig: luaMinionConfig,
+      mercenaryConfig: luaMercenaryConfig,
       ...(explicitFullDpsIndices !== null ? { fullDpsGroupIndices: explicitFullDpsIndices } : {})
     }, { signal })
 
@@ -901,8 +966,14 @@ export class PobAdvisorService extends EventEmitter {
       userOverrides: configOverrides
     })
 
-    // Re-load with resolved smartConfig & skillOverrides & minionConfig so baseline metrics reflect all active assumptions
-    this.emitProgress({ phase: 'applying-config', percent: 24, message: '正在应用战斗配置、光环与灵体/守卫加成…' })
+    // Re-load with resolved smartConfig & skillOverrides & minionConfig & mercenaryConfig so baseline metrics reflect all active assumptions
+    this.emitProgress({
+      phase: 'applying-config',
+      percent: 24,
+      message: luaMercenaryConfig?.role === 'carry'
+        ? '正在用 PoB 联动计算佣兵主力输出、光环与连接传导…'
+        : '正在应用战斗配置、光环与灵体/守卫/佣兵加成…'
+    })
     let snapshotRaw = await this.runtime.call('loadBuildXml', {
       xml: effectiveXml,
       configOverrides: smartConfig.configOverrides,
@@ -911,6 +982,7 @@ export class PobAdvisorService extends EventEmitter {
       mainActiveSkill: resolvedMainActiveSkill,
       skillOverrides: effectiveSkillOverrides,
       minionConfig: luaMinionConfig,
+      mercenaryConfig: luaMercenaryConfig,
       ...(resolvedFullDpsIndices !== null ? { fullDpsGroupIndices: resolvedFullDpsIndices } : {})
     }, { signal })
 
@@ -948,6 +1020,7 @@ export class PobAdvisorService extends EventEmitter {
           mainActiveSkill: resolvedMainActiveSkill,
           skillOverrides: effectiveSkillOverrides,
           minionConfig: luaMinionConfig,
+          mercenaryConfig: luaMercenaryConfig,
           ...(resolvedFullDpsIndices !== null ? { fullDpsGroupIndices: resolvedFullDpsIndices } : {})
         }, { signal })
       }
@@ -955,7 +1028,7 @@ export class PobAdvisorService extends EventEmitter {
 
     const snapshot = pobLocalizer.localizeSnapshot(snapshotRaw)
     const toggleableSkills = this.extractToggleableSkills(snapshot)
-    const diagnostics = runDiagnostics(snapshot)
+    const diagnostics = runDiagnostics(snapshot, { mercenaryConfig: normalizedMercenaryConfig })
     const localOptimizations = await runLocalOptimizers(this.runtime, snapshot, preferences, {
       signal,
       onProgress: info => this.emitProgress(info),
@@ -1006,6 +1079,9 @@ export class PobAdvisorService extends EventEmitter {
       fullDpsGroupIndices: resolvedFullDpsIndices,
       minionConfig: normalizedMinionConfig,
       hasCustomMinionConfig: Boolean(hasCustomMinionConfig),
+      mercenaryConfig: normalizedMercenaryConfig,
+      hasCustomMercenaryConfig: Boolean(hasCustomMercenaryConfig),
+      detectedMercenarySource: detectedMercenarySource || null,
       xmlHasSpectres,
       manualMainSkillName: manualMainSkillName || '',
       smartConfig,
@@ -1059,7 +1135,7 @@ export class PobAdvisorService extends EventEmitter {
     const manualSkillOverrideCount = (s.skillOverrides || []).filter(o => !o?.auto).length
     const manualConfigOverrideCount = Object.keys(s.userConfigOverrides || {}).length
     const hasManualFullDps = Array.isArray(s.fullDpsGroupIndices)
-    const customCombatOverrideCount = manualConfigOverrideCount + manualSkillOverrideCount + (s.hasCustomMinionConfig ? 1 : 0) + (hasManualFullDps ? 1 : 0)
+    const customCombatOverrideCount = manualConfigOverrideCount + manualSkillOverrideCount + (s.hasCustomMinionConfig ? 1 : 0) + (s.hasCustomMercenaryConfig ? 1 : 0) + (hasManualFullDps ? 1 : 0)
 
     return {
       sessionId: s.id,
@@ -1078,6 +1154,8 @@ export class PobAdvisorService extends EventEmitter {
       toggleableSkills: s.toggleableSkills || [],
       fullDpsGroupIndices: Array.isArray(s.fullDpsGroupIndices) ? s.fullDpsGroupIndices : null,
       minionConfig: s.minionConfig || this.sanitizeMinionConfig(),
+      mercenaryConfig: s.mercenaryConfig || createEmptyMercenaryConfig(),
+      detectedMercenarySource: s.detectedMercenarySource || null,
       snapshot: s.snapshot,
       diagnostics: s.diagnostics,
       overview,
@@ -1177,6 +1255,26 @@ export class PobAdvisorService extends EventEmitter {
     const preservedMinionConfig = input.minionConfig !== undefined
       ? input.minionConfig
       : (savedHasCustomMinion ? (savedProfile?.minionConfig || null) : null)
+
+    const embeddedMerc = extractEmbeddedMercenaryFromXml(effectiveXml)
+    const detectedMercenarySource = embeddedMerc
+      ? {
+          mercBuildUrl: embeddedMerc.mercBuildUrl || '',
+          hasEmbeddedGear: Boolean(embeddedMerc.hasEmbeddedGear),
+          hasNotesSkills: Boolean(embeddedMerc.hasNotesSkills),
+          itemSetTitle: embeddedMerc.itemSetTitle || ''
+        }
+      : null
+    const savedHasCustomMerc = Boolean(savedProfile?.hasCustomMercenaryConfig || savedProfile?.mercenaryConfig?.enabled)
+    const hasCustomMercenaryConfig = input.mercenaryConfig !== undefined ? true : savedHasCustomMerc
+    let preservedMercenaryConfig = null
+    if (input.mercenaryConfig !== undefined) {
+      preservedMercenaryConfig = input.mercenaryConfig
+    } else if (savedHasCustomMerc) {
+      preservedMercenaryConfig = savedProfile?.mercenaryConfig || null
+    } else if (embeddedMerc?.config?.enabled) {
+      preservedMercenaryConfig = embeddedMerc.config
+    }
     const savedSkillRules = !Array.isArray(input.skillOverrides) && savedProfile?.skillOverridesByGem?.length
       ? savedProfile.skillOverridesByGem
       : null
@@ -1190,7 +1288,7 @@ export class PobAdvisorService extends EventEmitter {
     const preservedUserConfig = this.hasSavedCharacterProfile(savedProfile)
 
     // Eagerly save explicit combat config changes passed into analyze() before long-running PoB optimization
-    if (profileKey && (input.minionConfig !== undefined || input.configOverrides !== undefined)) {
+    if (profileKey && (input.minionConfig !== undefined || input.mercenaryConfig !== undefined || input.configOverrides !== undefined)) {
       this.updateCharacterProfileFromSession({
         ...(isSameAsActive ? (this.session || {}) : {}),
         sourceLabel: primary.label,
@@ -1203,6 +1301,8 @@ export class PobAdvisorService extends EventEmitter {
         snapshot: isSameAsActive ? this.session?.snapshot : null,
         minionConfig: preservedMinionConfig,
         hasCustomMinionConfig,
+        mercenaryConfig: preservedMercenaryConfig,
+        hasCustomMercenaryConfig,
         manualMainSkillName
       })
       await this.persistSession()
@@ -1227,6 +1327,9 @@ export class PobAdvisorService extends EventEmitter {
       savedFullDpsSkillNames,
       minionConfig: preservedMinionConfig,
       hasCustomMinionConfig,
+      mercenaryConfig: preservedMercenaryConfig,
+      hasCustomMercenaryConfig,
+      detectedMercenarySource,
       preservedUserConfig,
       signal
     })
@@ -1251,6 +1354,8 @@ export class PobAdvisorService extends EventEmitter {
             skillOverridesByGem: [],
             hasCustomMinionConfig: false,
             minionConfig: null,
+            hasCustomMercenaryConfig: false,
+            mercenaryConfig: null,
             manualMainSkillName: '',
             unlockedUniqueSlots,
             retainedModsBySlot,
@@ -1278,6 +1383,9 @@ export class PobAdvisorService extends EventEmitter {
         savedFullDpsSkillNames: null,
         minionConfig: null,
         hasCustomMinionConfig: false,
+        mercenaryConfig: null,
+        hasCustomMercenaryConfig: false,
+        detectedMercenarySource: this.session.detectedMercenarySource || null,
         preservedUserConfig: false,
         signal
       })
@@ -1317,6 +1425,12 @@ export class PobAdvisorService extends EventEmitter {
     const nextMinionConfig = patch.minionConfig !== undefined
       ? patch.minionConfig
       : (this.session.minionConfig || null)
+    const nextHasCustomMercenaryConfig = patch.mercenaryConfig !== undefined
+      ? true
+      : Boolean(this.session.hasCustomMercenaryConfig)
+    const nextMercenaryConfig = patch.mercenaryConfig !== undefined
+      ? patch.mercenaryConfig
+      : (this.session.mercenaryConfig || null)
     const nextFullDpsGroupIndices = patch.fullDpsGroupIndices !== undefined
       ? this.sanitizeFullDpsGroupIndices(patch.fullDpsGroupIndices)
       : (Array.isArray(this.session.fullDpsGroupIndices) ? this.session.fullDpsGroupIndices : null)
@@ -1331,6 +1445,8 @@ export class PobAdvisorService extends EventEmitter {
       fullDpsGroupIndices: nextFullDpsGroupIndices,
       minionConfig: nextMinionConfig,
       hasCustomMinionConfig: nextHasCustomMinionConfig,
+      mercenaryConfig: nextMercenaryConfig,
+      hasCustomMercenaryConfig: nextHasCustomMercenaryConfig,
       manualMainSkillName: nextManualMainSkillName
     })
     await this.persistSession()
@@ -1352,6 +1468,9 @@ export class PobAdvisorService extends EventEmitter {
       fullDpsGroupIndices: nextFullDpsGroupIndices,
       minionConfig: nextMinionConfig,
       hasCustomMinionConfig: nextHasCustomMinionConfig,
+      mercenaryConfig: nextMercenaryConfig,
+      hasCustomMercenaryConfig: nextHasCustomMercenaryConfig,
+      detectedMercenarySource: this.session.detectedMercenarySource || null,
       preservedUserConfig: false,
       signal
     })
@@ -1527,7 +1646,8 @@ export class PobAdvisorService extends EventEmitter {
       mainActiveSkill: this.session.snapshot.summary.mainActiveSkill,
       skillOverrides: this.session.skillOverrides || [],
       ...(Array.isArray(this.session.fullDpsGroupIndices) ? { fullDpsGroupIndices: this.session.fullDpsGroupIndices } : {}),
-      minionConfig: this.toLuaMinionConfig(this.session.minionConfig),
+      minionConfig: this.toLuaMinionConfig(this.session.minionConfig, this.session.mercenaryConfig),
+      mercenaryConfig: this.session.mercenaryConfig?.enabled ? toLuaMercenaryConfig(this.session.mercenaryConfig) : null,
       patches,
       includeXml: Boolean(includeCode)
     })

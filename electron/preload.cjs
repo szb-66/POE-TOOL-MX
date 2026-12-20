@@ -384,6 +384,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPobAdvisorStatus: () => ipcRenderer.invoke('pob-advisor:status'),
   analyzePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:analyze', input),
   recalculatePobAdvisor: (input) => ipcRenderer.invoke('pob-advisor:recalculate', input),
+  parsePobAdvisorMercenary: (input) => ipcRenderer.invoke('pob-advisor:parse-mercenary', input),
   cancelPobAdvisorAnalysis: () => ipcRenderer.invoke('pob-advisor:cancel-analyze'),
   scanPobAdvisorTradeSlot: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-slot', input),
   scanPobAdvisorTradeTop: (input) => ipcRenderer.invoke('pob-advisor:scan-trade-top', input),

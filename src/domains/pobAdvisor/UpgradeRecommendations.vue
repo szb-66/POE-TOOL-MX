@@ -2417,6 +2417,7 @@ function toggleAllGroups() {
 
 function criticalActionLabel(item) {
   if (item?.actionType === 'auraConfig') return '调整光环'
+  if (item?.actionType === 'mercenaryConfig') return '配置佣兵'
   const target = item?.actionTargetGroup || 'defense'
   if (target === 'offense') return '查看输出明细'
   if (target === 'equipment') return '查看装备明细'
@@ -2424,7 +2425,7 @@ function criticalActionLabel(item) {
 }
 
 function handleCriticalAction(item) {
-  if (item.actionType === 'auraConfig') {
+  if (item.actionType === 'auraConfig' || item.actionType === 'mercenaryConfig') {
     store.auraConfigOpen = true
     return
   }

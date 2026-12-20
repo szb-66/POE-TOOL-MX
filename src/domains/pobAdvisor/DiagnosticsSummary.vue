@@ -24,7 +24,7 @@
         <div class="hero-title-wrap">
           <div class="hero-title-row">
             <h2 class="hero-title">
-              Lv.{{ summary.level }} {{ summary.ascendClassNameZh || summary.classNameZh || summary.ascendClassName || summary.className }} · {{ summary.mainSkillNameZh || summary.mainSkillName }}
+              Lv.{{ summary.level }} {{ summary.ascendClassNameZh || summary.classNameZh || summary.ascendClassName || summary.className }} · {{ heroMainSkillLabel }}
             </h2>
             <span class="verdict-pill" :class="healthTone">{{ verdictTag }}</span>
             <span v-if="report.hasReferenceBuild" class="meta-pill">已载入参考 PoB</span>
@@ -84,7 +84,18 @@
         </div>
         <strong class="kpi-val brand">{{ formatCompact(metrics.primaryDps) }}</strong>
         <span class="kpi-foot">
-          <template v-if="isMultiFullDps">
+          <template v-if="isMercenaryCarryDps">
+            <el-tooltip
+              :content="mercenaryDpsBreakdownTooltip"
+              placement="bottom"
+              :show-after="150"
+            >
+              <span class="minion-dps-breakdown full-dps-breakdown">
+                {{ mercenaryDpsBreakdownShort }}
+              </span>
+            </el-tooltip>
+          </template>
+          <template v-else-if="isMultiFullDps">
             <el-tooltip
               :content="fullDpsBreakdownTooltip"
               placement="bottom"
@@ -260,7 +271,48 @@ const isMultiFullDps = computed(() =>
   metrics.value.activeDpsField === 'FullDPS' && fullDpsEnabledGroupCount.value >= 2
 )
 
+const isMercenaryCarryDps = computed(() =>
+  metrics.value.activeDpsField === 'MercenaryDPS' && Number(metrics.value.mercenaryDps || 0) > 0
+)
+
+const heroMainSkillLabel = computed(() => {
+  if (isMercenaryCarryDps.value) {
+    const mercSkill = metrics.value.mercenarySkillNameZh || metrics.value.mercenarySkillName || ''
+    return mercSkill ? `佣兵主 C · ${mercSkill}` : '佣兵主 C'
+  }
+  return summary.value.mainSkillNameZh || summary.value.mainSkillName
+})
+
+const mercenaryDpsBreakdownShort = computed(() => {
+  const parts = []
+  const mercSkill = metrics.value.mercenarySkillNameZh || metrics.value.mercenarySkillName || ''
+  if (mercSkill) parts.push(mercSkill)
+  const sup = metrics.value.mercenarySupportSummary || {}
+  if (sup.flameLinkFlatAvg > 0) parts.push(`烈焰连接 +${formatCompact(sup.flameLinkFlatAvg)} 火伤`)
+  else if (sup.destructiveLinkCritChance > 0) parts.push(`破坏连接 ${sup.destructiveLinkCritChance}% 暴击`)
+  const crit = Number(metrics.value.mercenaryCritChance || 0)
+  const hit = Number(metrics.value.mercenaryHitChance ?? 100)
+  parts.push(`暴击 ${crit.toFixed(1)}% · 命中 ${hit.toFixed(1)}%`)
+  return parts.join(' · ')
+})
+
+const mercenaryDpsBreakdownTooltip = computed(() => {
+  const parts = []
+  const mercName = metrics.value.mercenaryName || '佣兵'
+  const mercSkill = metrics.value.mercenarySkillNameZh || metrics.value.mercenarySkillName || ''
+  parts.push(`主力输出源：${mercName}${mercSkill ? `（${mercSkill}）` : ''}`)
+  const sup = metrics.value.mercenarySupportSummary || {}
+  if (sup.flameLinkFlatAvg > 0) parts.push(`烈焰连接附加平均火焰点伤 +${Math.round(sup.flameLinkFlatAvg).toLocaleString()}`)
+  if (sup.destructiveLinkCritChance > 0) parts.push(`破坏连接传导主手暴击率 ${sup.destructiveLinkCritChance}% / 暴伤 +${sup.destructiveLinkCritMulti || 0}%`)
+  if (sup.linkEffectPct > 0) parts.push(`连接技能效果 +${sup.linkEffectPct}%`)
+  if (sup.lightRadiusInc > 0) parts.push(`照亮范围 +${sup.lightRadiusInc}%`)
+  if (sup.auraEffectInc > 0) parts.push(`玩家光环效果 +${sup.auraEffectInc}%`)
+  if (sup.mercMoreDmgPct > 0) parts.push(`传奇武装更多伤害 +${sup.mercMoreDmgPct}%`)
+  return parts.join(' · ')
+})
+
 const dpsCardTitle = computed(() => {
+  if (isMercenaryCarryDps.value) return '有效输出（佣兵主力输出）'
   if (isMultiFullDps.value) return '有效输出（联合总 DPS）'
   return `有效输出（${metrics.value.activeDpsFieldZh || metrics.value.activeDpsField || '综合 DPS'}）`
 })
@@ -289,6 +341,9 @@ const dpsScopeTooltip = computed(() => {
   const isPinnacle = enemyAssump ? enemyAssump.value === 'Pinnacle' : (report.value?.preferences?.scenario !== 'mapping')
   const targetLabel = isPinnacle ? '终局首领（Pinnacle Boss）' : '常规刷图'
   const base = `当前按「${targetLabel}」抗性与减伤口径结合已启用战斗条件计算（可在下方战斗配置面板中切换）。poe.ninja 面板常默认刷图目标、满球或全技能 FullDPS，数值存在差异属正常现象。`
+  if (isMercenaryCarryDps.value) {
+    return `${mercenaryDpsBreakdownTooltip.value}。所有宝石、天赋、涂油与市集换装试算均按此佣兵有效输出联动评估。${base}`
+  }
   return isMultiFullDps.value ? `${fullDpsBreakdownTooltip.value}。${base}` : base
 })
 

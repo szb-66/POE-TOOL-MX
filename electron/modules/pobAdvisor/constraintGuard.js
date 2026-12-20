@@ -554,7 +554,17 @@ export function evaluateConstraints({
   }
 
   // 7. Accuracy / Spell Suppression cap guard
-  if (before.hitChance >= 99.5 && after.hitChance < 99.0) {
+  const isMercCarry = before.activeDpsField === 'MercenaryDPS' || after.activeDpsField === 'MercenaryDPS'
+  if (isMercCarry) {
+    const bMercHit = Number(before.mercenaryHitChance)
+    const aMercHit = Number(after.mercenaryHitChance)
+    if (Number.isFinite(bMercHit) && Number.isFinite(aMercHit) && bMercHit >= 99.5 && aMercHit < 99.0) {
+      violations.push({
+        code: 'HIT_UNCAP',
+        message: `佣兵命中率跌破 100%（降至 ${aMercHit.toFixed(1)}%）`
+      })
+    }
+  } else if (before.hitChance >= 99.5 && after.hitChance < 99.0) {
     violations.push({
       code: 'HIT_UNCAP',
       message: `命中率跌破 100%（降至 ${after.hitChance.toFixed(1)}%）`
