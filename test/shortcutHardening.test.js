@@ -512,6 +512,7 @@ test('加固 3：非抢焦游戏内轻提示严格遵守 setIgnoreMouseEvents(tr
 
   overlay.markRendererReady(win.webContents)
   assert.equal(win.showInactiveCalls, 1)
+  assert.equal(overlay.isCaptureProtected(), false, '空闲态游戏内轻提示展示时应关闭内容保护以支持 OBS 显示器采集')
   assert.equal(win.sent.at(-1)?.payload?.title, '无法执行一键回城')
   assert.equal(win.sent.at(-1)?.payload?.detail, '当前正在执行自动入库，请稍候或按 Alt+3 急停')
 

@@ -169,6 +169,33 @@ export class MapMechanicRollerManager {
     }
   }
 
+  _setFeedbackCaptureActiveLock(active) {
+    if (!this.feedbackOverlay) return
+    const next = Boolean(active)
+    try {
+      this.feedbackOverlay.setCaptureActiveLock?.(next)
+    } catch {
+      // 忽略浮窗防捕获锁同步异常
+    }
+    if (next) {
+      try {
+        this.feedbackOverlay.setCaptureProtected?.(true)
+      } catch {
+        // 忽略浮窗防捕获状态同步异常
+      }
+    }
+  }
+
+  _prepareFeedbackOverlayForRollCapture() {
+    if (!this.feedbackOverlay) return
+    try {
+      this.feedbackOverlay.clearHighlights?.()
+    } catch {
+      // 忽略清理残留高亮框异常
+    }
+    this._setFeedbackCaptureActiveLock(true)
+  }
+
   _notifyFeedbackOverlay(payload = {}) {
     if (!this.feedbackOverlay || typeof this.feedbackOverlay.showForStatus !== 'function') return
     if (payload.event === 'stopped' && this.suppressNextStopFeedback) {
@@ -722,6 +749,7 @@ export class MapMechanicRollerManager {
       }
       this._releaseLock()
       this._resolveStopWaiters()
+      this._setFeedbackCaptureActiveLock(false)
       this._emitStatus({
         event: 'stopped',
         windowBounds: event.windowBounds || null,
@@ -754,6 +782,7 @@ export class MapMechanicRollerManager {
     this.activeRollCardRegion = null
     this._releaseLock()
     this._resolveStopWaiters()
+    this._setFeedbackCaptureActiveLock(false)
     if (wasRunning) {
       if (!this.lastStopReason) {
         this.lastStopCode = errorMessage ? 'runtime_error' : 'process_exited'
@@ -993,13 +1022,6 @@ export class MapMechanicRollerManager {
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
-    if (!isColdStart) {
-      try {
-        this.feedbackOverlay?.clearHighlights?.()
-      } catch {
-        // 忽略清理残留高亮框异常
-      }
-    }
     this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
@@ -1007,9 +1029,12 @@ export class MapMechanicRollerManager {
       if (myGeneration !== this.runGeneration || this.status !== 'starting') {
         if (this.status !== 'running' && this.status !== 'starting') {
           this._releaseLock()
+          this._setFeedbackCaptureActiveLock(false)
         }
         return { success: false, cancelled: true, error: '启动前已被停止' }
       }
+      // 下发新一轮 roll 截屏指令前同步清空残留高亮并加锁开启 DWM 防捕获保护，杜绝快速连洗拍入绿框或横幅
+      this._prepareFeedbackOverlayForRollCapture()
       this.rollCommandSent = true
       this._writeCommand({
         cmd: 'roll',
@@ -1022,6 +1047,7 @@ export class MapMechanicRollerManager {
       if (myGeneration !== this.runGeneration) {
         if (this.status !== 'running' && this.status !== 'starting') {
           this._releaseLock()
+          this._setFeedbackCaptureActiveLock(false)
         }
         return { success: false, cancelled: true, error: '启动前已被停止' }
       }
@@ -1033,6 +1059,7 @@ export class MapMechanicRollerManager {
       this.lastStopReason = this.lastError
       const errorCode = String(error?.code || 'START_FAILED')
       this._releaseLock()
+      this._setFeedbackCaptureActiveLock(false)
       this._emitStatus({ event: 'error', error: this.lastError, errorCode, stopCode: 'start_failed' })
       return { success: false, error: this.lastError, errorCode }
     }
@@ -1042,6 +1069,7 @@ export class MapMechanicRollerManager {
     const wasActive = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     if (!wasActive) {
       this._releaseLock()
+      this._setFeedbackCaptureActiveLock(false)
       try {
         this.feedbackOverlay?.clearHighlights?.()
       } catch {
@@ -1065,6 +1093,7 @@ export class MapMechanicRollerManager {
       }
       this._releaseLock()
       this._resolveStopWaiters()
+      this._setFeedbackCaptureActiveLock(false)
       this._emitStatus({ event: 'stopped' })
       this.suppressNextStopFeedback = false
       return { success: true, stopped: true }
@@ -1113,6 +1142,7 @@ export class MapMechanicRollerManager {
       }
       this._releaseLock()
       this._resolveStopWaiters()
+      this._setFeedbackCaptureActiveLock(false)
       this._emitStatus({ event: 'stopped' })
     }
     this.suppressNextStopFeedback = false

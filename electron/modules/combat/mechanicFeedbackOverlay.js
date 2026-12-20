@@ -436,6 +436,36 @@ export class MechanicFeedbackOverlayManager {
     this.cursorPollTimer = null
     this.cursorAnchorPoint = null
     this.cursorAnchorSettled = false
+    this.captureProtected = true
+    this.captureActiveLock = false
+  }
+
+  isCaptureProtected() {
+    return this.captureProtected
+  }
+
+  _shouldProtectCapture(tone = '') {
+    return Boolean(this.captureActiveLock || tone === 'started')
+  }
+
+  setCaptureProtected(enabled, { force = false } = {}) {
+    const next = this.captureActiveLock ? true : Boolean(enabled)
+    const changed = next !== this.captureProtected
+    this.captureProtected = next
+    const window = this.window
+    if (window && !window.isDestroyed() && (force || changed)) {
+      window.setContentProtection?.(next)
+    }
+    return this.captureProtected
+  }
+
+  setCaptureActiveLock(active) {
+    const nextLock = Boolean(active)
+    this.captureActiveLock = nextLock
+    if (nextLock) {
+      this.setCaptureProtected(true)
+    }
+    return this.captureActiveLock
   }
 
   prime() {
@@ -472,9 +502,11 @@ export class MechanicFeedbackOverlayManager {
     window.setFocusable(false)
     // 纯展示浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子造成鼠标卡顿。
     window.setIgnoreMouseEvents(true, { forward: false })
-    window.setContentProtection?.(true)
     this.window = window
     this.rendererReady = false
+    // 窗口新建默认开启内容保护作为安全底线，具体展示前再按洗词截屏锁与横幅阶段动态切换。
+    this.captureProtected = true
+    window.setContentProtection?.(true)
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
       void window.loadURL(`${devServerUrl}#/mechanic-feedback-overlay`)
@@ -490,6 +522,7 @@ export class MechanicFeedbackOverlayManager {
         this.cancelHideTimer()
         this.window = null
         this.rendererReady = false
+        this.captureProtected = true
       }
     })
     return window
@@ -665,6 +698,7 @@ export class MechanicFeedbackOverlayManager {
     ) {
       return false
     }
+    this.setCaptureProtected(this._shouldProtectCapture(snapshot.tone))
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
     window.showInactive()
@@ -772,6 +806,7 @@ export class MechanicFeedbackOverlayManager {
     this.targetDipArea = null
     const window = this.window
     if (window && !window.isDestroyed()) window.hide()
+    this.setCaptureProtected(true)
     return true
   }
 
@@ -783,6 +818,8 @@ export class MechanicFeedbackOverlayManager {
     this.bannerBounds = null
     this.targetDipArea = null
     this.rendererReady = false
+    this.captureProtected = true
+    this.captureActiveLock = false
     const window = this.window
     this.window = null
     if (window && !window.isDestroyed()) window.close()

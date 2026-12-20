@@ -6920,3 +6920,205 @@ test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 aw
   await mgr.cleanup()
   try { fs.unlinkSync(diagLogPath) } catch { /* ignore */ }
 })
+
+test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setContentProtection 且洗词截屏期/快速连洗/外部轻提示保持硬隔离', async () => {
+  const createdWindows = []
+  const timers = []
+  const intervals = []
+
+  class TrackingBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height }
+      this.closed = false
+      this.visible = false
+      this.events = []
+      this.contentProtectionCalls = []
+      this.ignoreMouseCalls = []
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => {
+        this.sentMessages.push({ channel, payload })
+        this.events.push(['send', payload?.tone || ''])
+      }
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
+    setContentProtection(flag) {
+      this.contentProtectionCalls.push(Boolean(flag))
+      this.events.push(['contentProtection', Boolean(flag)])
+    }
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) { this.bounds = b }
+    showInactive() {
+      this.visible = true
+      this.events.push(['showInactive'])
+    }
+    hide() {
+      this.visible = false
+      this.events.push(['hide'])
+    }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true; this.visible = false; this.emit('closed') }
+  }
+
+  const fakeScreen = {
+    screenToDipRect: (_win, rect) => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    getCursorScreenPoint: () => ({ x: 500, y: 500 })
+  }
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: TrackingBrowserWindow,
+    screenApi: fakeScreen,
+    resolveGameBounds: () => ({ left: 0, top: 0, right: 1920, bottom: 1080 }),
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      timers.push(handle)
+      return handle
+    },
+    clearTimeoutFn: handle => { if (handle) handle.cleared = true },
+    setIntervalFn: (fn, ms) => {
+      const handle = { fn, ms, cleared: false, unref() {} }
+      intervals.push(handle)
+      return handle
+    },
+    clearIntervalFn: handle => { if (handle) handle.cleared = true }
+  })
+
+  // 1. prime() 初始默认保持 setContentProtection(true) 与无鼠标转发
+  const win = overlay.prime()
+  assert.equal(overlay.isCaptureProtected(), true)
+  assert.deepEqual(win.contentProtectionCalls, [true])
+  assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]])
+  overlay.markRendererReady(win.webContents)
+
+  // 2. 联动 MapMechanicRollerManager：冷启动 starting -> 下发 roll 前加锁 -> started -> 运行中外部轻提示 -> matched 绿框 -> 快速连洗 -> hide 恢复
+  const child = new EventEmitter()
+  child.pid = 9901
+  child.killed = false
+  child.exitCode = null
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = () => { child.killed = true }
+  const writtenTimeline = []
+  child.stdin.on('data', chunk => {
+    for (const line of String(chunk).split('\n').filter(Boolean)) {
+      const cmd = JSON.parse(line)
+      writtenTimeline.push({
+        cmd: cmd.cmd,
+        captureProtectedAtWrite: overlay.isCaptureProtected(),
+        highlightsVisibleAtWrite: Boolean(overlay.snapshot?.highlightsVisible)
+      })
+    }
+  })
+
+  let triggerReady = null
+  let resolveSpawned = null
+  const spawnedPromise = new Promise(resolve => { resolveSpawned = resolve })
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    automationLock: new AutomationLock(),
+    feedbackOverlay: overlay,
+    resolveScriptPath: () => path.join(ROOT, 'src/assets/scripts/map_mechanic_roller.py'),
+    spawnOperation: () => {
+      triggerReady = () => child.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      resolveSpawned?.()
+      return child
+    },
+    stopProcess: async () => { child.killed = true; child.exitCode = 0; return true }
+  })
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  const coldStartPromise = manager.start({ config: cfg })
+  // 冷启动 starting 横幅阶段尚未截屏，OBS 可录到（setContentProtection(false) 须在 showInactive 之前生效）
+  assert.equal(overlay.snapshot?.tone, 'starting')
+  assert.equal(overlay.isCaptureProtected(), false)
+  const startingProtectIdx = win.events.findLastIndex(e => e[0] === 'contentProtection' && e[1] === false)
+  const startingShowIdx = win.events.findLastIndex(e => e[0] === 'showInactive')
+  assert.ok(startingProtectIdx >= 0 && startingProtectIdx < startingShowIdx, '必须在 showInactive() 之前关闭内容保护')
+
+  // 等待 spawnOperation 拉起 Worker 并发送 ready，正式下发第一轮 roll
+  await spawnedPromise
+  triggerReady()
+  const firstStart = await coldStartPromise
+  assert.equal(firstStart.success, true)
+  assert.equal(writtenTimeline.length, 1)
+  assert.equal(writtenTimeline[0].cmd, 'roll')
+  assert.equal(writtenTimeline[0].captureProtectedAtWrite, true, '下发 roll 指令前必须同步切回 setContentProtection(true)')
+
+  // 收到 started 进入洗词截屏运行期：保持 setContentProtection(true)
+  child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'started')
+  assert.equal(overlay.isCaptureProtected(), true)
+  assert.equal(win.contentProtectionCalls.at(-1), true)
+
+  // 洗词运行期间外部模块弹出游戏内快捷键轻提示：受 captureActiveLock 约束，绝不解除 setContentProtection(true)
+  overlay.showGameNotice({
+    tone: 'warning',
+    badge: '任务繁忙',
+    title: '无法执行一键回城',
+    detail: '当前正在执行玩法洗词，请稍候或按 Alt+3 急停'
+  })
+  assert.equal(overlay.isCaptureProtected(), true)
+  assert.equal(win.contentProtectionCalls.at(-1), true)
+  // 即使直接尝试调用 setCaptureProtected(false) 也会被截屏锁强制拦截
+  assert.equal(overlay.setCaptureProtected(false), true)
+  assert.equal(win.contentProtectionCalls.at(-1), true)
+
+  // 洗词达标停机（matched + 命中绿框）：先释放锁，在 showInactive 前切为 setContentProtection(false) 供 OBS 显示器采集录制
+  const eventsBeforeMatched = win.events.length
+  child.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'matched',
+    reason: '已洗出目标词条',
+    operations: 5,
+    windowBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
+    matchedScreenRegions: [
+      { left: 760, top: 420, width: 220, height: 28, text: '神圣动物生成率提高 92%', keyword: '神圣动物生成率提高' }
+    ],
+    decision: { matchedGroupName: '高生成率单核' }
+  })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'matched')
+  assert.equal(overlay.snapshot?.highlightsVisible, true)
+  assert.equal(overlay.isCaptureProtected(), false)
+  const matchedSlice = win.events.slice(eventsBeforeMatched)
+  const matchedOffIdx = matchedSlice.findIndex(e => e[0] === 'contentProtection' && e[1] === false)
+  const matchedShowIdx = matchedSlice.findIndex(e => e[0] === 'showInactive')
+  assert.ok(matchedOffIdx >= 0 && matchedOffIdx < matchedShowIdx, 'matched 命中绿框必须在 showInactive() 前切换为 setContentProtection(false)')
+
+  // 快速连洗：在上一轮 matched 绿框尚未消失时立刻再次 start()，下发新一轮 roll 前必须清空绿框并切回 setContentProtection(true)
+  const secondStart = await manager.start({ config: cfg })
+  assert.equal(secondStart.success, true)
+  assert.equal(writtenTimeline.length, 2)
+  assert.equal(writtenTimeline[1].cmd, 'roll')
+  assert.equal(writtenTimeline[1].captureProtectedAtWrite, true, '快速连洗下发新一轮 roll 前必须立即切回 setContentProtection(true)')
+  assert.equal(writtenTimeline[1].highlightsVisibleAtWrite, false, '快速连洗下发新一轮 roll 前必须清空上一轮命中绿框')
+  assert.equal(win.contentProtectionCalls.at(-1), true)
+
+  // 第二轮停机（alert 缺通货）-> 自动切回 setContentProtection(false) 供 OBS 录到 -> hide() 后恢复 setContentProtection(true)
+  child.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'missing_currency',
+    reason: '缺少混沌石',
+    operations: 2
+  })}\n`)
+  assert.equal(overlay.snapshot?.tone, 'alert')
+  assert.equal(overlay.isCaptureProtected(), false)
+
+  overlay.hide()
+  assert.equal(overlay.isCaptureProtected(), true, 'hide() 隐藏窗口后应恢复 setContentProtection(true)')
+  assert.equal(win.contentProtectionCalls.at(-1), true)
+  assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]], '全程保持 setIgnoreMouseEvents(true, { forward: false }) 不变')
+
+  await manager.cleanup()
+})
