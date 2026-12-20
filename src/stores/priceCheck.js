@@ -555,7 +555,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     authenticated, catalog, dcRate, league, options,
     saveSettings, clearResults, refreshStatus, refreshErrorLog, deleteErrorLogEntry,
     refreshHabits, setHabitLearningEnabled, setHabitPin, removeHabitEntry, resetHabits,
-    syncRuntime, setEnabled,
+    syncRuntime, collectConfiguration, setEnabled,
     updateSetting, sampleDcRate, retryCatalog, checkHoveredItem, rerun, loadMore, loadDistribution, listenOverlay
   }
 })

@@ -27,7 +27,6 @@ import {
   collectCombatConfigurationIssues,
   collectCraftingConfigurationIssues,
   collectMapConfigurationIssues,
-  collectPriceCheckConfigurationIssues,
   collectSpecializedCraftingConfigurationIssues,
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES,
@@ -790,25 +789,17 @@ export function useDashboard({ openHelp = () => {} } = {}) {
       return router.push('/recipe')
     }
     if (moduleId === 'priceCheck') {
-      const collect = () => collectPriceCheckConfigurationIssues({
-        actionId: CONFIGURATION_ACTIONS.enable,
-        authenticated: accountStore.status.authenticated,
-        league: accountStore.settings.league
-      })
+      const collect = () => priceCheckStore.collectConfiguration(CONFIGURATION_ACTIONS.enable)
       const check = collect()
       if (!check.ok) {
         return configurationGuideStore.open({
           moduleId: CONFIGURATION_MODULES.priceCheck,
           actionId: CONFIGURATION_ACTIONS.enable,
-          title: '完成查价账号与赛季配置',
+          title: '完成查价配置',
           actionLabel: '启用查价',
           collect,
           execute: () => priceCheckStore.setEnabled(true, { configurationGuideBypass: true })
         })
-      }
-      if (!settingsStore.globalShortcuts.priceCheck) {
-        ElMessage.info('请先在通用设置中绑定查价快捷键')
-        return router.push(settingsRoute('general'))
       }
       return router.push('/price-check')
     }
@@ -892,18 +883,7 @@ export function useDashboard({ openHelp = () => {} } = {}) {
         if (!settingsStore.globalShortcuts.priceCheck) return '请先设置查价快捷键'
         return ''
       },
-      validate: () => {
-        const check = collectPriceCheckConfigurationIssues({
-          actionId: CONFIGURATION_ACTIONS.enable,
-          authenticated: accountStore.status.authenticated,
-          league: accountStore.settings.league
-        })
-        if (!check.ok) return check
-        if (!settingsStore.globalShortcuts.priceCheck) {
-          return { ok: false, isValid: false, issues: [], errors: ['请先设置查价快捷键'] }
-        }
-        return check
-      },
+      validate: () => priceCheckStore.collectConfiguration(CONFIGURATION_ACTIONS.enable),
       start: () => priceCheckStore.setEnabled(true, { configurationGuideBypass: true }),
       stop: () => priceCheckStore.setEnabled(false),
       calibrate: () => openModuleCalibration('priceCheck')
