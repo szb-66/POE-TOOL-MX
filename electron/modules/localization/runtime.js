@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createLocalizationDictionary, localizationStructureAliases, visibleText } from './text.js'
+import { toSimplifiedChinese } from './opencc.js'
 import { parseItemInfo } from '../item/parser.js'
 import { applyCraftingDisplay } from '../item/craftingDisplay.js'
 import { DEFAULT_VISCERA_NAME_TEMPLATES, visceraNameTemplates } from './viscera.js'
@@ -11,6 +12,54 @@ import { resolveCatalogStat } from '../priceCheck/catalog.js'
 
 const validEntry = entry => entry?.en && (!entry.sourceHash || entry.sourceHash === createHash('sha256').update(entry.en).digest('hex'))
 const stripRangeAnnotation = value => String(value || '').replace(/(-?\d+(?:\.\d+)?)[（(](-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)[）)]/g, '$1')
+const SPECIAL_VISIBLE_TEXT_RE = /[\\\[<\r\n\t\v\f\u00a0\u3000\u200b-\u200d\ufeff]|^\s|\s$| {2,}/u
+const BASE_ITEM_TYPES_TABLE_RE = /(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i
+const CLIENT_STRINGS_TABLE_RE = /^clientstrings(?:\.datc?64)?$/i
+const CJK_RE = /[\u3400-\u9fff]/u
+const ESSENCE_NAME_RE = /^(?:(?:Whispering|Muttering|Weeping|Wailing|Screaming|Shrieking|Deafening) )?Essence of .+$/i
+const SNAPSHOT_STRUCTURE_FILTER_THRESHOLD = 2000
+const STRUCTURE_CLIENT_STRING_IDS = new Set([
+  'ItemDisplayHeistContractLevel',
+  'ItemDisplayHeistLockdownTimeIncrease',
+  'ItemDisplayHeistBlueprintWings',
+  'ItemDisplayHeistBlueprintRewardRooms',
+  'ItemDisplayHeistBlueprintEscapeRooms',
+  'ItemDisplayHeistMaxReinforcements',
+  'ItemDisplayHeistAlertLevelReduction',
+  'ItemDisplayHeistClient',
+  'ZanaInfluencedItem',
+  'ItemDisplayHeistContractObjective',
+  'ItemDisplayHeistContractObjectiveWithValue',
+  'ItemDisplayHeistContractJob',
+  'ItemDisplayHeistJobRequirement',
+  'ItemDisplayHeistContractNPC',
+  'ItemPopupUnmodifiable',
+  'ItemPopupUnmodifiableExceptChaosOrbs',
+  'ItemPopupCannotTradeOrModify',
+  'ItemPopupLockedToAccount',
+  'ItemPopupStolen',
+  'ItemPopupDredged',
+  'ItemPopupHellscaped',
+  'ItemPopupHinekorasLockItem',
+  'ItemPopupImbued',
+  'ItemPopupSplit',
+  'ItemPopupCorrupted',
+  'ItemPopupDoubleCorrupted',
+  'ItemPopupMirrored',
+  'ItemPopupUnidentified',
+  'ItemPopupFoilUnique',
+  'ItemPopupAlternateGemItem',
+  'ItemPopupFracturedItem',
+  'ItemPopupSynthesisedItem',
+  'ItemPopupShaperItem',
+  'ItemPopupElderItem',
+  'ItemPopupCrusaderItem',
+  'ItemPopupRedeemerItem',
+  'ItemPopupHunterItem',
+  'ItemPopupWarlordItem',
+  'ItemPopupSearingExarchItem',
+  'ItemPopupEaterofWorldsItem'
+])
 const BUILTIN_RULES = {
   createLocalizationDictionary,
   localizationStructureAliases,
@@ -49,8 +98,15 @@ export class LocalizationRuntime {
   constructor({ serverId = 'cn', entries = () => [], revision = () => '', status = () => null, baseNames = () => [], catalog = () => null, analysisRules = null } = {}) {
     Object.assign(this, { serverId, entriesProvider: entries, revisionProvider: revision, statusProvider: status, baseNames, catalogProvider: catalog, analysisRules })
     this.cachedRevision = null
+    this.snapshotRevision = null
+    this.snapshotValue = null
+    this.value = null
+    this.dictionary = null
     this.onAnalysisRulesUpdated = () => {
       this.cachedRevision = null
+      this.snapshotRevision = null
+      this.snapshotValue = null
+      this.value = null
       this.dictionary = null
     }
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
@@ -87,54 +143,217 @@ export class LocalizationRuntime {
     return BUILTIN_RULES[methodName](...args)
   }
 
+  _buildBaseNameMappings(entries, { validateEntries = false } = {}) {
+    const names = new Map()
+    const essenceNames = new Set()
+    const canonicalEssenceNames = new Set(this.baseNames().filter(name => ESSENCE_NAME_RE.test(String(name))))
+    // 针对纯文本底材名做首条探针：若规则引擎 visibleText 对纯文本保持恒等，避免数万次跨 VM 上下文调用；
+    // 若规则引擎改写了纯文本或条目含特殊格式符，仍严格走 callRule('visibleText')。
+    let plainVisibleTextIdentity = null
+    const resolveVisibleText = (raw) => {
+      if (raw === null || raw === undefined || raw === '') return ''
+      const text = String(raw)
+      if (!text) return ''
+      if (SPECIAL_VISIBLE_TEXT_RE.test(text)) {
+        return this.callRule('visibleText', text)
+      }
+      if (plainVisibleTextIdentity === null) {
+        const probed = this.callRule('visibleText', text)
+        plainVisibleTextIdentity = probed === text
+        return probed
+      }
+      return plainVisibleTextIdentity ? text : this.callRule('visibleText', text)
+    }
+
+    for (const entry of entries) {
+      if (entry?.kind !== 'dat' || entry.field !== 'Name' || /^\[DO NOT USE\]/i.test(entry.en) ||
+          !BASE_ITEM_TYPES_TABLE_RE.test(entry.table)) continue
+      if (validateEntries && !validEntry(entry)) continue
+      const canonical = resolveVisibleText(entry.en)
+      if (!canonical) continue
+      const isEssence = ESSENCE_NAME_RE.test(canonical)
+      if (isEssence) canonicalEssenceNames.add(canonical)
+      // The same localized text can also name a category or an achievement.
+      // Only base-item rows can establish an alias for a copied base name.
+      for (const alias of [canonical, resolveVisibleText(entry.cn), resolveVisibleText(entry.tw)].filter(Boolean)) {
+        if (!names.has(alias)) names.set(alias, new Set())
+        names.get(alias).add(canonical)
+        if (isEssence) essenceNames.add(alias)
+      }
+    }
+
+    return {
+      nameAliases: Object.fromEntries([...names].filter(([, candidates]) => candidates.size === 1).map(([alias, candidates]) => [alias, [...candidates][0]])),
+      canonicalEssenceNames: [...canonicalEssenceNames],
+      // 同一译名对应多个精华时不能作为身份依据，否则预检会放行错误精华。
+      essenceNames: [...essenceNames].filter(alias => names.get(alias)?.size === 1)
+    }
+  }
+
+  _collectStructureSubset(rawEntries) {
+    let baseAliases
+    try {
+      const probed = this.callRule('localizationStructureAliases', null)
+      baseAliases = probed && typeof probed === 'object' ? probed : BUILTIN_RULES.localizationStructureAliases(null)
+    } catch {
+      baseAliases = BUILTIN_RULES.localizationStructureAliases(null)
+    }
+    const canonicalTargets = new Set(Object.values(baseAliases || {}))
+    const directSet = new Set()
+    const candidateValues = new Set()
+
+    const fastVisible = (raw) => {
+      if (raw === null || raw === undefined || raw === '') return ''
+      const text = String(raw)
+      if (!text) return ''
+      return SPECIAL_VISIBLE_TEXT_RE.test(text) ? visibleText(text) : text
+    }
+    const recordCandidate = (raw) => {
+      const value = fastVisible(raw)
+      if (!value) return
+      candidateValues.add(value)
+      if (value.includes('\n')) {
+        for (const line of value.split('\n')) {
+          if (line) candidateValues.add(line)
+        }
+      }
+    }
+
+    // 第一遍：收集所有能直接命中结构规范词与 ClientStrings 结构项的条目，并记录其所有译名候选。
+    for (const entry of rawEntries) {
+      if (!entry?.table || !entry.id || !entry.field) continue
+      if (entry.kind !== 'dat' && entry.kind !== 'stat') continue
+      let hit = false
+      if (entry.kind === 'dat' && CLIENT_STRINGS_TABLE_RE.test(entry.table) && STRUCTURE_CLIENT_STRING_IDS.has(entry.id)) {
+        hit = true
+      } else {
+        const en = fastVisible(entry.en)
+        if (!en) continue
+        if (canonicalTargets.has(en) || (en.includes('\n') && en.split('\n').some(line => canonicalTargets.has(line)))) {
+          hit = true
+        }
+      }
+      if (!hit || !validEntry(entry)) continue
+      directSet.add(entry)
+      recordCandidate(entry.cn)
+      recordCandidate(entry.tw)
+      if (!entry.cn && entry.tw && CJK_RE.test(entry.tw) && (entry.kind === 'stat' || CLIENT_STRINGS_TABLE_RE.test(entry.table))) {
+        recordCandidate(toSimplifiedChinese(entry.tw, { from: 'tw', to: 'cn' }))
+      }
+    }
+
+    // 第二遍：把任何译名与上述候选发生冲突的其他条目一并保留，确保多义过滤结果与全量词典零差异。
+    const matchesCandidate = (raw) => {
+      if (!raw) return false
+      if (candidateValues.has(raw)) return true
+      if (!SPECIAL_VISIBLE_TEXT_RE.test(raw)) return false
+      const value = visibleText(raw)
+      if (!value) return false
+      if (candidateValues.has(value)) return true
+      return value.includes('\n') && value.split('\n').some(line => candidateValues.has(line))
+    }
+
+    const subset = []
+    for (const entry of rawEntries) {
+      if (directSet.has(entry)) {
+        subset.push(entry)
+        continue
+      }
+      if (!entry?.table || !entry.id || !entry.field) continue
+      if (entry.kind !== 'dat' && entry.kind !== 'stat') continue
+      let collide = matchesCandidate(entry.cn) || matchesCandidate(entry.tw)
+      if (!collide && !entry.cn && entry.tw && CJK_RE.test(entry.tw) && (entry.kind === 'stat' || CLIENT_STRINGS_TABLE_RE.test(entry.table))) {
+        collide = matchesCandidate(toSimplifiedChinese(entry.tw, { from: 'tw', to: 'cn' }))
+      }
+      if (collide && validEntry(entry)) subset.push(entry)
+    }
+    return subset
+  }
+
+  _buildPythonRulesSnapshot() {
+    return this.analysisRules && typeof this.analysisRules.getPythonRulesSnapshot === 'function'
+      ? this.analysisRules.getPythonRulesSnapshot()
+      : sanitizePythonRulesSnapshot(this.callOptionalRule('getPythonRulesSnapshot'))
+  }
+
+  _buildSnapshotValue(revision, rawEntries, { dictionary = null, alreadyValidated = false } = {}) {
+    const isIntl = this.serverId === 'international'
+    let structureAliases
+    let templateEntries = rawEntries
+    if (dictionary) {
+      structureAliases = this.callRule('localizationStructureAliases', dictionary)
+    } else if (isIntl && revision && rawEntries.length > SNAPSHOT_STRUCTURE_FILTER_THRESHOLD) {
+      const structureSubset = this._collectStructureSubset(rawEntries)
+      const miniDictionary = this.callRule('createLocalizationDictionary', structureSubset)
+      structureAliases = this.callRule('localizationStructureAliases', miniDictionary)
+      templateEntries = rawEntries.filter(entry =>
+        entry?.kind === 'dat' && entry.field === 'Text' && CLIENT_STRINGS_TABLE_RE.test(entry.table) &&
+        (alreadyValidated || validEntry(entry))
+      )
+    } else {
+      const validated = alreadyValidated ? rawEntries : rawEntries.filter(validEntry)
+      const miniDictionary = this.callRule('createLocalizationDictionary', validated)
+      structureAliases = this.callRule('localizationStructureAliases', miniDictionary)
+      templateEntries = validated
+    }
+
+    const baseMappings = this._buildBaseNameMappings(rawEntries, { validateEntries: !alreadyValidated })
+    return {
+      serverId: this.serverId,
+      revision,
+      structureAliases,
+      ...baseMappings,
+      visceraNameTemplates: isIntl
+        ? [...DEFAULT_VISCERA_NAME_TEMPLATES.map(({ grade, en }) => ({ grade, en })), ...this.callRule('visceraNameTemplates', templateEntries)]
+        : DEFAULT_VISCERA_NAME_TEMPLATES,
+      itemNamePrefixTemplates: isIntl
+        ? this.callRule('itemNamePrefixTemplates', templateEntries)
+        : DEFAULT_ITEM_NAME_PREFIX_TEMPLATES,
+      pythonRules: this._buildPythonRulesSnapshot()
+    }
+  }
+
+  snapshotCurrent() {
+    const revision = this.serverId === 'international' ? String(this.revisionProvider() || '') : ''
+    if (this.snapshotRevision === revision && this.snapshotValue) return this.snapshotValue
+    if (this.cachedRevision === revision && this.value) {
+      this.snapshotRevision = revision
+      this.snapshotValue = this.value
+      return this.snapshotValue
+    }
+    const rawEntries = this.serverId === 'international' && revision ? (this.entriesProvider() || []) : []
+    this.snapshotValue = this._buildSnapshotValue(revision, rawEntries, { dictionary: null, alreadyValidated: false })
+    this.snapshotRevision = revision
+    return this.snapshotValue
+  }
+
+  warmSnapshot() {
+    this.snapshotCurrent()
+    return true
+  }
+
   current() {
     const revision = this.serverId === 'international' ? String(this.revisionProvider() || '') : ''
     if (this.cachedRevision !== revision) {
-      const entries = this.serverId === 'international' && revision ? this.entriesProvider().filter(validEntry) : []
+      const entries = this.serverId === 'international' && revision ? (this.entriesProvider() || []).filter(validEntry) : []
       this.dictionary = this.callRule('createLocalizationDictionary', entries)
-      const names = new Map()
-      const essenceNames = new Set()
-      const essencePattern = /^(?:(?:Whispering|Muttering|Weeping|Wailing|Screaming|Shrieking|Deafening) )?Essence of .+$/i
-      const canonicalEssenceNames = new Set(this.baseNames().filter(name => essencePattern.test(String(name))))
-      for (const entry of entries) {
-        if (entry.kind !== 'dat' || entry.field !== 'Name' || /^\[DO NOT USE\]/i.test(entry.en) ||
-            !/(?:^|[/\\])baseitemtypes(?:\.[a-z0-9]+)?$/i.test(entry.table)) continue
-        const canonical = this.callRule('visibleText', entry.en)
-        if (!canonical) continue
-        const isEssence = essencePattern.test(canonical)
-        if (isEssence) canonicalEssenceNames.add(canonical)
-        // The same localized text can also name a category or an achievement.
-        // Only base-item rows can establish an alias for a copied base name.
-        for (const alias of [canonical, this.callRule('visibleText', entry.cn), this.callRule('visibleText', entry.tw)].filter(Boolean)) {
-          if (!names.has(alias)) names.set(alias, new Set())
-          names.get(alias).add(canonical)
-          if (isEssence) essenceNames.add(alias)
+      if (this.snapshotRevision === revision && this.snapshotValue) {
+        this.value = {
+          ...this.snapshotValue,
+          structureAliases: this.callRule('localizationStructureAliases', this.dictionary),
+          pythonRules: this._buildPythonRulesSnapshot()
         }
-      }
-      this.value = {
-        serverId: this.serverId,
-        revision,
-        structureAliases: this.callRule('localizationStructureAliases', this.dictionary),
-        nameAliases: Object.fromEntries([...names].filter(([, candidates]) => candidates.size === 1).map(([alias, candidates]) => [alias, [...candidates][0]])),
-        visceraNameTemplates: this.serverId === 'international'
-          ? [...DEFAULT_VISCERA_NAME_TEMPLATES.map(({ grade, en }) => ({ grade, en })), ...this.callRule('visceraNameTemplates', entries)]
-          : DEFAULT_VISCERA_NAME_TEMPLATES,
-        itemNamePrefixTemplates: this.serverId === 'international'
-          ? this.callRule('itemNamePrefixTemplates', entries)
-          : DEFAULT_ITEM_NAME_PREFIX_TEMPLATES,
-        canonicalEssenceNames: [...canonicalEssenceNames],
-        // 同一译名对应多个精华时不能作为身份依据，否则预检会放行错误精华。
-        essenceNames: [...essenceNames].filter(alias => names.get(alias)?.size === 1),
-        pythonRules: this.analysisRules && typeof this.analysisRules.getPythonRulesSnapshot === 'function'
-          ? this.analysisRules.getPythonRulesSnapshot()
-          : sanitizePythonRulesSnapshot(this.callOptionalRule('getPythonRulesSnapshot'))
+      } else {
+        this.value = this._buildSnapshotValue(revision, entries, { dictionary: this.dictionary, alreadyValidated: true })
       }
       this.cachedRevision = revision
+      this.snapshotRevision = revision
+      this.snapshotValue = this.value
     }
     return this.value
   }
 
-  snapshot() { return structuredClone(this.current()) }
+  snapshot() { return structuredClone(this.snapshotCurrent()) }
 
   assertRevision(revision) {
     const current = this.current()

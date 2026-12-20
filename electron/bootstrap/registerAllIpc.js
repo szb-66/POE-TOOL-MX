@@ -343,6 +343,25 @@ export function schedulePostWindowServices({
         services.analysisRules.checkForUpdates({ manual: false })
       ).catch(error => {
         startupLog.warn('analysis-rules', '启动静默检查分析规则更新失败', error)
+      }).finally(() => {
+        if (isShuttingDown()) return
+        setImmediate(() => {
+          if (isShuttingDown()) return
+          try {
+            services.localizationRuntime?.warmSnapshot?.()
+          } catch {
+            // 后台预热汉化快照失败不影响主流程，首次业务调用时仍会兜底构建
+          }
+        })
+      })
+    } else if (services.localizationRuntime?.warmSnapshot) {
+      setImmediate(() => {
+        if (isShuttingDown()) return
+        try {
+          services.localizationRuntime.warmSnapshot()
+        } catch {
+          // 后台预热汉化快照失败不影响主流程
+        }
       })
     }
   })

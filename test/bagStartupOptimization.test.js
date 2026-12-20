@@ -7,6 +7,10 @@ import { EventEmitter } from 'node:events'
 import vm from 'node:vm'
 import { BagRuntimeController } from '../electron/modules/bag/sessionController.js'
 import { BagStashWorkerManager } from '../electron/modules/bag/stashWorker.js'
+import { LocalizationRuntime } from '../electron/modules/localization/runtime.js'
+import * as localizationText from '../electron/modules/localization/text.js'
+import { visceraNameTemplates } from '../electron/modules/localization/viscera.js'
+import { itemNamePrefixTemplates } from '../electron/modules/localization/itemNamePrefixes.js'
 import {
   createEventLineParser,
   describeDetectionExit,
@@ -721,4 +725,180 @@ test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升�
   assert.equal(broker.listenerCount('connected'), 1)
   await mgr.cleanup()
   assert.equal(broker.listenerCount('connected'), 0, 'cleanup() 必须移除 connected 监听器防泄漏')
+})
+
+test('LocalizationRuntime: 大词库 snapshot() 与全量 current() 零差异且避免全量词典构建与逐条 visibleText 跨 VM 风暴', () => {
+  const emitter = new EventEmitter()
+  const callStats = { createDictSizes: [], visibleTextCalls: 0, structureCalls: 0 }
+  const fakeRules = {
+    on: (...args) => emitter.on(...args),
+    off: (...args) => emitter.off(...args),
+    call(name, ...args) {
+      if (name === 'createLocalizationDictionary') {
+        callStats.createDictSizes.push(Array.isArray(args[0]) ? args[0].length : -1)
+        return localizationText.createLocalizationDictionary(...args)
+      }
+      if (name === 'localizationStructureAliases') {
+        callStats.structureCalls += 1
+        return localizationText.localizationStructureAliases(...args)
+      }
+      if (name === 'visibleText') {
+        callStats.visibleTextCalls += 1
+        return localizationText.visibleText(...args)
+      }
+      if (name === 'visceraNameTemplates') return visceraNameTemplates(...args)
+      if (name === 'itemNamePrefixTemplates') return itemNamePrefixTemplates(...args)
+      throw new Error(`unexpected rule call: ${name}`)
+    }
+  }
+
+  // 构造 > 2000 条大词库：含无关 stat 行、纯文本 BaseItemTypes、含标记 BaseItemTypes、唯一结构别名、以及会制造多义冲突的碰撞行
+  const entries = [
+    { kind: 'dat', table: 'ClientStrings', id: 'UniqueStructureAlias', field: 'Text', en: 'Rings', cn: '指环类', tw: '指環類' },
+    { kind: 'dat', table: 'ClientStrings', id: 'AmbiguousStructureA', field: 'Text', en: 'Normal', cn: '一般', tw: '一般' },
+    { kind: 'dat', table: 'ClientStrings', id: 'AmbiguousStructureB', field: 'Text', en: 'Some Other Unrelated Label', cn: '一般', tw: '一般' },
+    { kind: 'dat', table: 'BaseItemTypes', id: 'Metadata/Items/Currency/Chaos', field: 'Name', en: 'Chaos Orb', cn: '混沌石', tw: '混沌石' },
+    { kind: 'dat', table: 'BaseItemTypes', id: 'Metadata/Items/Rings/Marked', field: 'Name', en: '[Ring|Ruby Ring]', cn: '<tag>{红玉戒指}', tw: '紅玉戒指' }
+  ]
+  for (let i = 0; i < 600; i += 1) {
+    entries.push({
+      kind: 'dat',
+      table: 'BaseItemTypes',
+      id: `Metadata/Items/Test/Base${i}`,
+      field: 'Name',
+      en: `Test Base ${i}`,
+      cn: `测试底材 ${i}`,
+      tw: `測試底材 ${i}`
+    })
+  }
+  for (let i = 0; i < 2200; i += 1) {
+    entries.push({
+      kind: 'stat',
+      table: 'stat_descriptions',
+      id: `stat_${i}`,
+      field: 'Text',
+      en: `+{0} to Synthetic Stat ${i}`,
+      cn: `+{0} 合成属性 ${i}`,
+      tw: `+{0} 合成屬性 ${i}`
+    })
+  }
+
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => entries,
+    revision: () => 'rev-large-1',
+    analysisRules: fakeRules
+  })
+
+  const snap = runtime.snapshot()
+  assert.equal(runtime.dictionary, null, '仅调用 snapshot() 不得触发重量级全量 dictionary 构建')
+  assert.equal(callStats.createDictSizes.length, 1)
+  assert.ok(callStats.createDictSizes[0] < 50, `snapshot() 仅应向 createLocalizationDictionary 传入结构子集，实际传入 ${callStats.createDictSizes[0]}`)
+  assert.ok(callStats.visibleTextCalls < 20, `纯文本 BaseItemTypes 应命中首条恒等探针而非逐条跨 VM，实际调用 ${callStats.visibleTextCalls} 次`)
+  assert.equal(snap.structureAliases['指环类'], 'Rings')
+  assert.equal(snap.structureAliases['一般'], undefined, '两遍冲突感知子集必须保留多义碰撞，防止误放行歧义结构别名')
+  assert.equal(snap.nameAliases['混沌石'], 'Chaos Orb')
+  assert.equal(snap.nameAliases['红玉戒指'], 'Ruby Ring')
+
+  // 二次 snapshot() 直接命中缓存，零规则调用
+  const beforeSecond = callStats.createDictSizes.length
+  const snapCached = runtime.snapshot()
+  assert.equal(callStats.createDictSizes.length, beforeSecond)
+  assert.deepEqual(snapCached, snap)
+
+  // 随后调用全量 current()（供 parseItem/做装使用）：产出与轻量 snapshot() 100% 深度相等
+  const full = runtime.current()
+  assert.ok(runtime.dictionary, 'current() 必须填充完整 dictionary')
+  assert.equal(callStats.createDictSizes.at(-1), entries.length)
+  assert.deepEqual(snap, full)
+
+  // 规则热更事件必须同步失效 snapshot 缓存与全量缓存
+  emitter.emit('updated', { source: 'cloud', releaseId: 'r2' })
+  assert.equal(runtime.cachedRevision, null)
+  assert.equal(runtime.snapshotRevision, null)
+  assert.equal(runtime.snapshotValue, null)
+  const rebuiltSnap = runtime.snapshot()
+  assert.deepEqual(rebuiltSnap, snap)
+})
+
+test('LocalizationRuntime: 自定义 visibleText 改写纯文本时探针自动关闭快路径', () => {
+  let calls = 0
+  const customRules = {
+    call(name, ...args) {
+      if (name === 'createLocalizationDictionary') return localizationText.createLocalizationDictionary(...args)
+      if (name === 'localizationStructureAliases') return localizationText.localizationStructureAliases(...args)
+      if (name === 'visibleText') {
+        calls += 1
+        return `CUSTOM:${String(args[0] || '')}`
+      }
+      if (name === 'visceraNameTemplates') return []
+      if (name === 'itemNamePrefixTemplates') return []
+      throw new Error(`unexpected: ${name}`)
+    }
+  }
+  const runtime = new LocalizationRuntime({
+    serverId: 'international',
+    entries: () => [
+      { kind: 'dat', table: 'BaseItemTypes', id: 'b1', field: 'Name', en: 'Chaos Orb', cn: '混沌石' },
+      { kind: 'dat', table: 'BaseItemTypes', id: 'b2', field: 'Name', en: 'Divine Orb', cn: '神圣石' }
+    ],
+    revision: () => 'rev-custom',
+    analysisRules: customRules
+  })
+  const snap = runtime.snapshot()
+  assert.equal(calls, 4, '自定义 visibleText 改写纯文本时应对全部非空文本逐条透传')
+  assert.equal(snap.nameAliases['CUSTOM:混沌石'], 'CUSTOM:Chaos Orb')
+  assert.equal(snap.nameAliases['CUSTOM:神圣石'], 'CUSTOM:Divine Orb')
+})
+
+test('BagRuntimeController: 启动检测与开仓就绪自动非阻塞预热 localizationRuntime.warmSnapshot，停用取消待执行定时器', async (t) => {
+  let warmCount = 0
+  const broker = new EventEmitter()
+  broker.currentElevatedCache = true
+  broker.hasActiveConnection = () => false
+  broker.hasStandardGameElevationCache = () => false
+  broker.shouldUseElevatedHost = async () => false
+
+  const { controller, config, detectionSubscribers } = createBagControllerHarness(t, {
+    broker,
+    spawnWorker: async () => {
+      const child = createFakeWorkerChild()
+      setImmediate(() => child.stdout.emit('data', 'EVENT {"event":"worker-ready","modelPreloaded":true}\n'))
+      return child
+    }
+  })
+  const emitDetection = (state) => {
+    for (const listener of detectionSubscribers) listener(state)
+  }
+  controller.localizationRuntime = {
+    warmSnapshot: () => { warmCount += 1; return true },
+    snapshot: () => ({ serverId: 'international' })
+  }
+
+  const fakePython = {
+    detectPythonPath: () => 'fake-python.exe',
+    resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' })
+  }
+
+  // 启动检测时异步预约预热，不阻塞 startDetection 返回
+  const startRes = await controller.startDetection(fakePython, config)
+  assert.equal(startRes.success, true)
+  assert.equal(warmCount, 0, 'startDetection 返回前不应同步阻塞执行汉化快照预热')
+
+  // 立即停用应取消挂起的预热定时器
+  await controller.stopDetection()
+  await new Promise(resolve => setTimeout(resolve, 160))
+  assert.equal(warmCount, 0, 'stopDetection 必须取消挂起的汉化快照预热定时器')
+
+  // 重新启动后等待后台预热触发
+  await controller.startDetection(fakePython, config)
+  await new Promise(resolve => setTimeout(resolve, 180))
+  assert.equal(warmCount, 1, 'startDetection 完成后应在后台自动执行一次 warmSnapshot()')
+
+  // 首次检测到仓库+背包打开时补一次非阻塞预热（应对期间云端规则刚热更）
+  emitDetection({ running: true, ready: true, stashReady: true, foreground: true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(warmCount, 2, '首次进入 ready+foreground 时应顺手触发后台 warmSnapshot()')
+
+  await controller.cleanupBagProcesses()
 })

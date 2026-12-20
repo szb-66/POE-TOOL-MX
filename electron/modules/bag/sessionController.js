@@ -223,6 +223,7 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.localizationWarmupTimer = null
     this.pendingElevatedUpgrade = false
     this.elevatedAutomation = null
     this.boundElevatedBroker = null
@@ -523,6 +524,36 @@ export class BagRuntimeController {
     }
   }
 
+  clearLocalizationSnapshotWarmup() {
+    if (this.localizationWarmupTimer) {
+      clearTimeout(this.localizationWarmupTimer)
+      this.localizationWarmupTimer = null
+    }
+  }
+
+  scheduleLocalizationSnapshotWarmup({ delayMs = 120 } = {}) {
+    if (!this.moduleRunning) return false
+    const runtime = this.localizationRuntime
+    if (!runtime || (typeof runtime.warmSnapshot !== 'function' && typeof runtime.snapshot !== 'function')) {
+      return false
+    }
+    if (this.localizationWarmupTimer) return true
+    const waitMs = Math.max(0, Number(delayMs) || 0)
+    const timer = setTimeout(() => {
+      if (this.localizationWarmupTimer === timer) this.localizationWarmupTimer = null
+      if (!this.moduleRunning) return
+      try {
+        if (typeof runtime.warmSnapshot === 'function') runtime.warmSnapshot()
+        else runtime.snapshot()
+      } catch {
+        // 后台预热国际服汉化快照失败不阻断检测主流程，真实入库时仍会兜底按需构建
+      }
+    }, waitMs)
+    timer.unref?.()
+    this.localizationWarmupTimer = timer
+    return true
+  }
+
   disposeStashWorker({ gracefulMs = 0 } = {}) {
     this.stashWorkerRunActive = false
     if (this.stashWorker) {
@@ -551,6 +582,10 @@ export class BagRuntimeController {
       } else if (!wasReady) {
         // 首次打开仓库+背包时顺手静默刷新权限缓存，保证随后的入库点击命中免激活快路径（零 UAC）。
         void this.canWarmupStashWorkerSilentlyAsync(this.activePython).catch(() => {})
+      }
+      if (!wasReady) {
+        // 若云端规则刚热更清空了汉化快照缓存，在打开仓库+背包的瞬间提前后台预热，点击按钮时零阻塞。
+        this.scheduleLocalizationSnapshotWarmup({ delayMs: 0 })
       }
     }
   }
@@ -1082,6 +1117,7 @@ export class BagRuntimeController {
       this.applyDetectionState(state)
       this.prewarmBagOverlay()
       void this.scheduleStashWorkerWarmup(python)
+      this.scheduleLocalizationSnapshotWarmup({ delayMs: 120 })
       return { success: true, shared: true, warnings: captureValidation.warnings }
     } catch (error) {
       this.latestConfig = previousConfig
@@ -1119,6 +1155,7 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.clearLocalizationSnapshotWarmup()
     this.pendingElevatedUpgrade = false
     this.moduleRunning = false
     this.latestDetectionState = emptyDetectionState()
@@ -1423,6 +1460,7 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.clearLocalizationSnapshotWarmup()
     this.pendingElevatedUpgrade = false
     this.disposeElevatedConnected?.()
     this.disposeElevatedConnected = null

@@ -283,14 +283,15 @@ export async function createServices({
     getFastForegroundContext: () => {
       const scope = shortcutManager.getScopeState?.() || {}
       const detectState = container.interfaceDetection?.getState?.() || {}
-      const detectionFresh = Boolean(
+      // 界面检测进程仅在状态变化时上报，失焦会在 200ms 内立即发 foreground=false；
+      // 因此运行中且未重载、收到过首帧且仍为 foreground=true 时直接视为游戏前台，避免开仓停留超过 2 秒误退回慢路径。
+      const detectionForeground = Boolean(
         detectState.running
         && !detectState.reloading
         && detectState.foreground === true
         && Number(detectState.receivedAt) > 0
-        && (Date.now() - Number(detectState.receivedAt)) <= 2000
       )
-      const foreground = detectionFresh || Boolean(scope.gameForeground)
+      const foreground = detectionForeground || Boolean(scope.gameForeground)
       const broker = container.elevatedAutomation
       const elevationVerified = Boolean(
         broker?.currentElevatedCache === true
