@@ -55,12 +55,69 @@ function resolveFallbackDipArea(screenApi) {
   return null
 }
 
+function resolveFallbackScaleFactor(screenApi, physicalRect = null) {
+  if (!screenApi) return 1
+  try {
+    if (typeof screenApi.getAllDisplays === 'function' && physicalRect) {
+      const displays = screenApi.getAllDisplays()
+      if (Array.isArray(displays) && displays.length > 0) {
+        const cx = Number(physicalRect.x || 0) + Number(physicalRect.width || 0) / 2
+        const cy = Number(physicalRect.y || 0) + Number(physicalRect.height || 0) / 2
+        for (const display of displays) {
+          const sf = Number(display?.scaleFactor || 1)
+          const b = display?.bounds
+          if (!b || !Number.isFinite(sf) || sf <= 0) continue
+          const physLeft = Number(b.x || 0) * sf
+          const physTop = Number(b.y || 0) * sf
+          const physRight = physLeft + Number(b.width || 0) * sf
+          const physBottom = physTop + Number(b.height || 0) * sf
+          if (cx >= physLeft && cx <= physRight && cy >= physTop && cy <= physBottom) {
+            return sf
+          }
+        }
+      }
+    }
+    if (typeof screenApi.getPrimaryDisplay === 'function') {
+      const sf = Number(screenApi.getPrimaryDisplay()?.scaleFactor || 1)
+      if (Number.isFinite(sf) && sf > 0) return sf
+    }
+  } catch {
+    return 1
+  }
+  return 1
+}
+
+function createSafeScreenToDipConverter(screenApi) {
+  return rectangle => {
+    if (typeof screenApi?.screenToDipRect === 'function') {
+      try {
+        const dip = screenApi.screenToDipRect(null, rectangle)
+        if (dip && Number(dip.width) > 0 && Number(dip.height) > 0) {
+          return dip
+        }
+      } catch {
+        // 降级按显示器 scaleFactor 换算，避免把 4K 物理像素直接当作 DIP 坐标导致浮窗飞出屏幕
+      }
+    }
+    const sf = resolveFallbackScaleFactor(screenApi, rectangle)
+    if (sf > 0 && sf !== 1) {
+      return {
+        x: Math.round(Number(rectangle.x || 0) / sf),
+        y: Math.round(Number(rectangle.y || 0) / sf),
+        width: Math.max(1, Math.round(Number(rectangle.width || 0) / sf)),
+        height: Math.max(1, Math.round(Number(rectangle.height || 0) / sf))
+      }
+    }
+    return rectangle
+  }
+}
+
 function resolveTargetDipArea(gameBounds, screenApi, platform = process.platform) {
-  if (gameBounds && typeof screenApi?.screenToDipRect === 'function') {
+  if (gameBounds && (typeof screenApi?.screenToDipRect === 'function' || platform !== 'win32' || screenApi?.getPrimaryDisplay)) {
     const dip = physicalRectangleToDipBounds(
       gameBounds,
       platform,
-      rectangle => screenApi.screenToDipRect(null, rectangle)
+      createSafeScreenToDipConverter(screenApi)
     )
     if (dip && Number(dip.width) > 0 && Number(dip.height) > 0) {
       return dip
@@ -85,9 +142,7 @@ export function mechanicFeedbackBounds(gameBounds, screenApi, platform = process
 
 export function convertMatchedScreenRegionsToDip(regions, screenApi, platform = process.platform) {
   if (!Array.isArray(regions) || regions.length === 0) return []
-  const screenToDip = typeof screenApi?.screenToDipRect === 'function'
-    ? rectangle => screenApi.screenToDipRect(null, rectangle)
-    : rectangle => rectangle
+  const screenToDip = createSafeScreenToDipConverter(screenApi)
   const converted = []
   for (const item of regions) {
     if (!item || typeof item !== 'object') continue
@@ -468,8 +523,42 @@ export class MechanicFeedbackOverlayManager {
     return this.captureActiveLock
   }
 
+  _isWindowHealthy(window = this.window) {
+    if (!window || window.isDestroyed?.()) return false
+    const webContents = window.webContents
+    if (!webContents || webContents.isDestroyed?.() || webContents.isCrashed?.()) return false
+    return true
+  }
+
+  _resetBrokenWindow(target) {
+    if (!target) return
+    if (this.window === target) {
+      this.cancelCursorMonitor()
+      this.cancelHideTimer()
+      this.window = null
+      this.rendererReady = false
+      this.captureProtected = true
+    }
+    try {
+      if (!target.isDestroyed?.()) {
+        if (typeof target.destroy === 'function') target.destroy()
+        else target.close?.()
+      }
+    } catch {
+      // 忽略异常窗口清理失败
+    }
+  }
+
+  _assertTopmost(window) {
+    if (!this._isWindowHealthy(window)) return
+    window.setAlwaysOnTop?.(true, 'screen-saver')
+  }
+
   prime() {
-    if (this.window && !this.window.isDestroyed()) return this.window
+    if (this._isWindowHealthy(this.window)) return this.window
+    if (this.window) {
+      this._resetBrokenWindow(this.window)
+    }
     if (!this.BrowserWindowClass || !this.screenApi) {
       throw new Error('玩法洗词状态浮窗缺少 Electron 窗口依赖')
     }
@@ -515,6 +604,17 @@ export class MechanicFeedbackOverlayManager {
     }
     window.webContents.on('did-start-loading', () => {
       if (this.window === window) this.rendererReady = false
+    })
+    window.webContents.on?.('render-process-gone', () => {
+      this._resetBrokenWindow(window)
+    })
+    window.webContents.on?.('did-fail-load', (_event, errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame !== false && errorCode !== -3) {
+        this._resetBrokenWindow(window)
+      }
+    })
+    window.on?.('unresponsive', () => {
+      this._resetBrokenWindow(window)
     })
     window.on('closed', () => {
       if (this.window === window) {
@@ -625,9 +725,11 @@ export class MechanicFeedbackOverlayManager {
       highlightBoxes: nextHighlightBoxes
     }
     const window = this.window
-    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
       if (tightBounds) window.setBounds(tightBounds, false)
+      this._assertTopmost(window)
+      window.moveTop?.()
     }
   }
 
@@ -658,9 +760,11 @@ export class MechanicFeedbackOverlayManager {
       }
     }
     const window = this.window
-    if (window && !window.isDestroyed() && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
       if (compactBounds) window.setBounds(compactBounds, false)
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
+      this._assertTopmost(window)
+      window.moveTop?.()
     }
     return true
   }
@@ -690,18 +794,22 @@ export class MechanicFeedbackOverlayManager {
     const window = this.window
     const snapshot = this.snapshot
     if (
-      !window
-      || window.isDestroyed()
+      !this._isWindowHealthy(window)
       || !snapshot
       || !this.rendererReady
       || window.webContents.isLoadingMainFrame()
     ) {
       return false
     }
-    this.setCaptureProtected(this._shouldProtectCapture(snapshot.tone))
+    const protectCapture = this._shouldProtectCapture(snapshot.tone)
+    // Windows 隐藏窗上的 SetWindowDisplayAffinity 可能在首次展示前未生效，展示前强制同步当前保护态
+    this.setCaptureProtected(protectCapture, { force: true })
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
+    // 每次展示前重申 screen-saver 置顶并在 showInactive 后提至 Z 序顶端，防止在无边框全屏游戏（High IL）后掉层
+    this._assertTopmost(window)
     window.showInactive()
+    window.moveTop?.()
     this.cancelHideTimer()
     const sessionId = snapshot.id
     if (snapshot.highlightsVisible && Array.isArray(snapshot.highlightBoxes) && snapshot.highlightBoxes.length > 0) {
@@ -805,6 +913,13 @@ export class MechanicFeedbackOverlayManager {
     this.bannerBounds = null
     this.targetDipArea = null
     const window = this.window
+    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+      try {
+        window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, { visible: false })
+      } catch {
+        // 忽略隐藏前重置渲染层异常
+      }
+    }
     if (window && !window.isDestroyed()) window.hide()
     this.setCaptureProtected(true)
     return true

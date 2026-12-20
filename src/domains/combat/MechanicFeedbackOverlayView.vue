@@ -19,6 +19,7 @@
     <!-- 1. 顶部状态反馈横幅 -->
     <main
       v-if="showBanner"
+      :key="overlayState.id"
       class="mechanic-feedback-banner"
       :class="[`tone-${overlayState.tone || 'info'}`, { 'is-fading': isFading, 'is-positioned': hasCustomBannerRect }]"
       :style="bannerStyle"

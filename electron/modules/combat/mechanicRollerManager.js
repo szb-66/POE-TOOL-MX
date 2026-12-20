@@ -25,6 +25,8 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const LOCK_OWNER = 'map-mechanic-roller'
 const WORKER_READY_TIMEOUT_MS = 25000
 const STOP_GRACE_MS = 1800
+const DEFAULT_AUTO_REWARM_DELAY_MS = 600
+const MAX_CONSECUTIVE_AUTO_REWARMS = 3
 const DIAGNOSTIC_STOP_CODES = new Set(['card_lost', 'missing_currency', 'ocr_failed', 'runtime_error', 'start_failed'])
 const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
 export const MECHANIC_ROLLER_PYTHON_MODULES = Object.freeze([
@@ -77,6 +79,7 @@ export class MapMechanicRollerManager {
     fallbackSpawn = defaultSpawn,
     stopProcess = defaultStopPythonProcess,
     diagnosticLogPath = '',
+    autoRewarmDelayMs = DEFAULT_AUTO_REWARM_DELAY_MS,
     appInfo = () => ({ isPackaged: false, resourcesPath: '', appPath: '' })
   } = {}) {
     this.python = python
@@ -90,6 +93,7 @@ export class MapMechanicRollerManager {
     this.fallbackSpawn = fallbackSpawn
     this.stopProcess = stopProcess
     this.diagnosticLogPath = typeof diagnosticLogPath === 'string' ? diagnosticLogPath.trim() : ''
+    this.autoRewarmDelayMs = Math.max(0, Number(autoRewarmDelayMs ?? DEFAULT_AUTO_REWARM_DELAY_MS))
     this.appInfo = appInfo
 
     this.worker = null
@@ -100,6 +104,12 @@ export class MapMechanicRollerManager {
     this.workerReadyPromise = null
     this.resolveWorkerReady = null
     this.rejectWorkerReady = null
+    this._ensureSeq = 0
+    this._shuttingDown = false
+    this._cleanedUp = false
+    this._pendingElevatedUpgrade = false
+    this._autoRewarmTimer = null
+    this._consecutiveAutoRewarms = 0
 
     this.status = 'idle' // idle | starting | running | stopping
     this.statusSeq = 0
@@ -245,6 +255,48 @@ export class MapMechanicRollerManager {
     return this.elevatedAutomation || null
   }
 
+  _cancelAutoRewarm() {
+    if (this._autoRewarmTimer !== null) {
+      clearTimeout(this._autoRewarmTimer)
+      this._autoRewarmTimer = null
+    }
+  }
+
+  _scheduleBackgroundRewarm() {
+    this._cancelAutoRewarm()
+    if (this._cleanedUp || this._shuttingDown) return
+    if (this.runtimeConfig?.enabled !== true) return
+    if (this.status !== 'idle') return
+    if (isAlive(this.worker) || this.workerReadyPromise) return
+    if (this._consecutiveAutoRewarms >= MAX_CONSECUTIVE_AUTO_REWARMS) return
+
+    this._consecutiveAutoRewarms += 1
+    const delayMs = this.autoRewarmDelayMs
+    this._autoRewarmTimer = setTimeout(() => {
+      this._autoRewarmTimer = null
+      if (this._cleanedUp || this._shuttingDown) return
+      if (this.runtimeConfig?.enabled !== true || this.status !== 'idle') return
+      if (isAlive(this.worker) || this.workerReadyPromise) return
+      void this.prewarm({ primeOverlay: false, prewarmWorker: true }).catch(() => {})
+    }, delayMs)
+    this._autoRewarmTimer?.unref?.()
+  }
+
+  _flushPendingElevatedUpgrade() {
+    if (!this._pendingElevatedUpgrade) return
+    if (this._cleanedUp || this._shuttingDown || this.status !== 'idle') return
+    this._pendingElevatedUpgrade = false
+    const broker = this._resolveElevatedBroker()
+    if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) return
+    if (!broker.hasActiveConnection?.()) return
+    const hasAlive = isAlive(this.worker)
+    if (hasAlive && !this._isWorkerElevated(this.worker)) {
+      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+    } else if (!hasAlive && !this.workerReadyPromise && this.runtimeConfig?.enabled === true) {
+      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+    }
+  }
+
   _bindBrokerConnectedListener() {
     const broker = this._resolveElevatedBroker()
     if (broker === this._boundBroker) return
@@ -253,10 +305,21 @@ export class MapMechanicRollerManager {
     this._boundBroker = broker || null
     if (!broker || typeof broker.on !== 'function') return
     const onConnected = () => {
-      if (this.platform !== 'win32' || this.status !== 'idle') return
+      if (this.platform !== 'win32' || this._cleanedUp || this._shuttingDown) return
       if (broker.currentElevatedCache === true) return
-      if (!isAlive(this.worker) || this._isWorkerElevated(this.worker)) return
-      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+      if (this.status !== 'idle') {
+        this._pendingElevatedUpgrade = true
+        return
+      }
+      if (isAlive(this.worker)) {
+        if (this._isWorkerElevated(this.worker)) return
+        void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+        return
+      }
+      if (!this.workerReadyPromise && this.runtimeConfig?.enabled === true) {
+        this._cancelAutoRewarm()
+        void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+      }
     }
     broker.on('connected', onConnected)
     this._disposeBrokerListener = () => {
@@ -364,6 +427,10 @@ export class MapMechanicRollerManager {
     if (prewarmWorker === false) {
       return { success: true, prewarmed: false, overlayPrimed }
     }
+    if (this._cleanedUp || this._shuttingDown) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
+    }
+    this._cancelAutoRewarm()
     if (isAlive(this.worker) && this.workerReady) {
       return { success: true, prewarmed: true, alreadyReady: true }
     }
@@ -381,6 +448,16 @@ export class MapMechanicRollerManager {
         ...(pythonError ? { error: pythonError } : {})
       }
     }
+    if (this._cleanedUp || this._shuttingDown) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
+    }
+    // await Python 运行时探测期间可能已由并发调用或 broker.on('connected') 完成预热，直接复用避免双拉进程
+    if (isAlive(this.worker) && this.workerReady) {
+      return { success: true, prewarmed: true, alreadyReady: true }
+    }
+    if (this.workerReadyPromise) {
+      return { success: true, prewarmed: true, inProgress: true }
+    }
 
     let readOnlyFallback = false
     this._bindBrokerConnectedListener()
@@ -397,15 +474,28 @@ export class MapMechanicRollerManager {
           } catch {
             needElevated = true
           }
-          if (needElevated !== false) {
+          // 探测期间若提权宿主已连上，直接走提权通道而不再降级只读预热，消除 prewarm vs connected 竞态
+          if (broker.hasActiveConnection?.()) {
+            readOnlyFallback = false
+          } else if (needElevated !== false) {
             readOnlyFallback = true
           }
         }
       }
     }
 
+    if (this._cleanedUp || this._shuttingDown) {
+      return { success: false, prewarmed: false, skipped: true, reason: 'shutting_down' }
+    }
+    if (isAlive(this.worker) && this.workerReady) {
+      return { success: true, prewarmed: true, alreadyReady: true }
+    }
+    if (this.workerReadyPromise) {
+      return { success: true, prewarmed: true, inProgress: true }
+    }
+
     try {
-      await this.ensureWorker({ readOnlyFallback })
+      await this.ensureWorker({ readOnlyFallback, pythonPath })
       return {
         success: true,
         prewarmed: true,
@@ -439,13 +529,70 @@ export class MapMechanicRollerManager {
     this.worker.stdin.write(line, 'utf8')
   }
 
-  async ensureWorker({ requireInputAccess = false, readOnlyFallback = false } = {}) {
-    const { path: pythonPath, error: pythonError } = await this._resolvePythonRuntime()
-    if (!pythonPath) throw new Error(pythonError || '未找到 Python 可执行文件')
-
+  async ensureWorker({ requireInputAccess = false, readOnlyFallback = false, pythonPath: preResolvedPythonPath = '' } = {}) {
+    this._cancelAutoRewarm()
     this._bindBrokerConnectedListener()
     const broker = this._resolveElevatedBroker()
+
+    // 零毫秒热路径：常驻 Worker 已就绪且满足权限要求时直接复用，不重复探测 Python 与权限
+    if (isAlive(this.worker) && this.workerReady) {
+      const elevationSatisfied = (
+        !requireInputAccess
+        || this.platform !== 'win32'
+        || !broker
+        || this._isWorkerElevated(this.worker)
+        || broker.currentElevatedCache === true
+      )
+      if (elevationSatisfied) {
+        return this.worker
+      }
+    }
+
+    let pythonPath = typeof preResolvedPythonPath === 'string' && preResolvedPythonPath.trim()
+      ? preResolvedPythonPath.trim()
+      : ''
+    if (!pythonPath) {
+      const resolved = await this._resolvePythonRuntime()
+      if (!resolved.path) throw new Error(resolved.error || '未找到 Python 可执行文件')
+      pythonPath = resolved.path
+    }
+
+    // await 结束后若并发调用已就绪且满足权限，直接复用
+    if (isAlive(this.worker) && this.workerReady) {
+      const elevationSatisfied = (
+        !requireInputAccess
+        || this.platform !== 'win32'
+        || !broker
+        || this._isWorkerElevated(this.worker)
+        || broker.currentElevatedCache === true
+      )
+      if (elevationSatisfied) {
+        return this.worker
+      }
+    }
+
     let forceElevated = false
+    let cachedNeedElevated = null
+    const checkNeedElevated = async () => {
+      if (cachedNeedElevated !== null) return cachedNeedElevated
+      if (this.platform !== 'win32' || !broker || broker.currentElevatedCache === true) {
+        cachedNeedElevated = false
+        return false
+      }
+      let needed = Boolean(broker.hasActiveConnection?.())
+      if (!needed && typeof broker.shouldUseElevatedHost === 'function') {
+        try {
+          needed = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
+        } catch {
+          needed = false
+        }
+      }
+      if (!needed && broker.hasActiveConnection?.()) {
+        needed = true
+      }
+      cachedNeedElevated = needed
+      return needed
+    }
 
     // 若当前已有普通权限 Worker（无论已就绪或仍在后台预热）且本次需要高权限输入，直接判定是否升权，避免白等普通预热再销毁
     if (
@@ -455,15 +602,7 @@ export class MapMechanicRollerManager {
       && isAlive(this.worker)
       && !this._isWorkerElevated(this.worker)
     ) {
-      let needElevated = Boolean(broker.hasActiveConnection?.())
-      if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
-        try {
-          needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
-        } catch {
-          needElevated = false
-        }
-      }
-      if (needElevated) {
+      if (await checkNeedElevated()) {
         forceElevated = true
         // 升级到高权限 Worker 需重拉进程并可能触发 UAC，主动弹出初始化反馈避免游戏内看似无响应
         if (this.status === 'starting') {
@@ -486,15 +625,7 @@ export class MapMechanicRollerManager {
 
     if (isAlive(this.worker) && this.workerReady) {
       if (requireInputAccess && this.platform === 'win32' && broker && !this._isWorkerElevated(this.worker)) {
-        let needElevated = Boolean(broker.hasActiveConnection?.())
-        if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
-          try {
-            needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
-          } catch {
-            needElevated = false
-          }
-        }
-        if (!needElevated) {
+        if (!(await checkNeedElevated())) {
           return this.worker
         }
         forceElevated = true
@@ -507,8 +638,21 @@ export class MapMechanicRollerManager {
       }
     }
 
+    // 二次检查：如果刚才 await 期间另一个并发 ensureWorker 已开始启动同类/更高权限 Worker，复用其 promise
+    if (this.workerReadyPromise) {
+      const canReuse = !requireInputAccess || !isAlive(this.worker) || this._isWorkerElevated(this.worker)
+      if (canReuse) {
+        await this.workerReadyPromise
+        if (isAlive(this.worker) && this.workerReady) return this.worker
+      }
+    }
+
+    // 若为后台只读降级预热，但此时提权宿主已经建立活跃连接，直接走高权限通道
+    const effectiveReadOnlyFallback = Boolean(readOnlyFallback && !broker?.hasActiveConnection?.())
+
     const scriptPath = this.resolveScriptPath(this.appInfo())
 
+    this._ensureSeq += 1
     this.workerReady = false
     this.workerWarming = true
     this.workerReadyPromise = new Promise((resolve, reject) => {
@@ -520,11 +664,13 @@ export class MapMechanicRollerManager {
       ...process.env,
       PYTHONIOENCODING: 'utf-8',
       PYTHONUNBUFFERED: '1',
-      OC_DISABLE_DOT_ACCESS_WARNING: '1'
+      OC_DISABLE_DOT_ACCESS_WARNING: '1',
+      OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || '1',
+      OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '1'
     }
 
     let child
-    if (readOnlyFallback) {
+    if (effectiveReadOnlyFallback) {
       child = this.fallbackSpawn(pythonPath, [scriptPath, '--mode', 'worker'], {
         shell: false,
         windowsHide: true,
@@ -543,6 +689,7 @@ export class MapMechanicRollerManager {
         cwd: path.dirname(scriptPath),
         env: spawnEnv,
         stdin: 'pipe',
+        resident: true,
         ...(forceElevated ? { forceElevated: true } : {}),
         fallbackSpawn: this.fallbackSpawn
       })
@@ -641,6 +788,11 @@ export class MapMechanicRollerManager {
       emergencyStopShortcut: String(payload.emergencyStopShortcut || this.emergencyStopShortcut || '').trim(),
       automationTiming: normalizedTiming || null
     }
+    if (!enabled) {
+      this._cancelAutoRewarm()
+    } else {
+      this._consecutiveAutoRewarms = 0
+    }
     return {
       success: true,
       enabled
@@ -675,6 +827,7 @@ export class MapMechanicRollerManager {
       this.workerReady = true
       this.workerWarming = false
       this.lastError = ''
+      this._consecutiveAutoRewarms = 0
       if (typeof child.isRemoteElevated === 'boolean') {
         this.workerElevated = child.isRemoteElevated
       }
@@ -705,7 +858,10 @@ export class MapMechanicRollerManager {
           y: Math.round(Number(event.anchor.y))
         }
       }
-      this._emitStatus({ event: 'started' })
+      this._emitStatus({
+        event: 'started',
+        ...(event.windowBounds ? { windowBounds: event.windowBounds } : {})
+      })
       return
     }
     if (kind === 'progress') {
@@ -787,6 +943,7 @@ export class MapMechanicRollerManager {
         matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : [],
         autoTriggered: Boolean(event.autoTriggered)
       })
+      this._flushPendingElevatedUpgrade()
     }
   }
 
@@ -821,6 +978,10 @@ export class MapMechanicRollerManager {
       this._emitStatus({ event: 'stopped', code })
     } else if (wasReady || wasWarming) {
       this._emitStatus({ event: 'worker_exited', code })
+    }
+    // 模块仍处于启用态且非主动关闭时，后台自动补预热常驻 Worker，避免下次按快捷键退回冷启动
+    if (wasReady) {
+      this._scheduleBackgroundRewarm()
     }
   }
 
@@ -1176,6 +1337,7 @@ export class MapMechanicRollerManager {
       this._emitStatus({ event: 'stopped' })
     }
     this.suppressNextStopFeedback = false
+    this._flushPendingElevatedUpgrade()
     return { success: true, stopped: true }
   }
 
@@ -1221,22 +1383,33 @@ export class MapMechanicRollerManager {
 
   /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */
   async shutdown() {
+    this._shuttingDown = true
+    this._pendingElevatedUpgrade = false
+    this._cancelAutoRewarm()
     if (this.runtimeConfig) {
       this.runtimeConfig = { ...this.runtimeConfig, enabled: false }
     }
-    await this.stop('shutdown')
-    await this._terminateWorker()
     try {
-      this.feedbackOverlay?.hide?.()
-    } catch {
-      // ignore
+      await this.stop('shutdown')
+      await this._terminateWorker()
+      try {
+        this.feedbackOverlay?.hide?.()
+      } catch {
+        // ignore
+      }
+      this._releaseLock()
+      this._emitStatus({ event: 'shutdown' })
+      return { success: true, status: this.getStatus() }
+    } finally {
+      this._shuttingDown = false
     }
-    this._releaseLock()
-    this._emitStatus({ event: 'shutdown' })
-    return { success: true, status: this.getStatus() }
   }
 
   async cleanup() {
+    this._cleanedUp = true
+    this._shuttingDown = true
+    this._pendingElevatedUpgrade = false
+    this._cancelAutoRewarm()
     this._disposeBrokerListener?.()
     this._disposeBrokerListener = null
     this._boundBroker = null

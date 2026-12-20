@@ -7122,3 +7122,500 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
 
   await manager.cleanup()
 })
+
+test('命中浮窗置顶重申、hide 渲染层重置、崩溃自愈、showGameNotice 与 4K DPI 降级坐标换算', () => {
+  const createdWindows = []
+  const timers = []
+  const intervals = []
+
+  class InspectableBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.title = options.title || ''
+      this.bounds = { x: 0, y: 0, width: options.width, height: options.height }
+      this.closed = false
+      this.visible = false
+      this.events = []
+      this.alwaysOnTopCalls = []
+      this.moveTopCalls = 0
+      this.ignoreMouseCalls = []
+      this.contentProtectionCalls = []
+      this.sentMessages = []
+      this.webContents = new EventEmitter()
+      this.webContents.destroyed = false
+      this.webContents.crashed = false
+      this.webContents.isDestroyed = () => this.webContents.destroyed
+      this.webContents.isCrashed = () => this.webContents.crashed
+      this.webContents.isLoadingMainFrame = () => false
+      this.webContents.send = (channel, payload) => {
+        this.sentMessages.push({ channel, payload })
+        this.events.push(['send', payload?.visible === false ? 'hide-reset' : (payload?.tone || '')])
+      }
+      createdWindows.push(this)
+    }
+    setTitle(t) { this.title = t }
+    setAlwaysOnTop(flag, level) {
+      this.alwaysOnTopCalls.push([flag, level])
+      this.events.push(['alwaysOnTop', flag, level])
+    }
+    moveTop() {
+      this.moveTopCalls += 1
+      this.events.push(['moveTop'])
+    }
+    setFocusable() {}
+    setIgnoreMouseEvents(ignore, opts) { this.ignoreMouseCalls.push([ignore, opts]) }
+    setContentProtection(flag) {
+      this.contentProtectionCalls.push(Boolean(flag))
+      this.events.push(['contentProtection', Boolean(flag)])
+    }
+    loadURL() {}
+    loadFile() {}
+    setBounds(b) {
+      this.bounds = b
+      this.events.push(['setBounds', b])
+    }
+    showInactive() {
+      this.visible = true
+      this.events.push(['showInactive'])
+    }
+    hide() {
+      this.visible = false
+      this.events.push(['hide'])
+    }
+    isDestroyed() { return this.closed }
+    destroy() { this.closed = true; this.visible = false; this.emit('closed') }
+    close() { this.closed = true; this.visible = false; this.emit('closed') }
+  }
+
+  // 1. 4K (3840x2160 @ 175% DPI)：即使 screenToDipRect 异常，也必须按 scaleFactor=1.75 正确换算而非飞出屏幕
+  const screenWithBrokenDipApi = {
+    screenToDipRect: () => { throw new Error('screenToDipRect unavailable') },
+    getPrimaryDisplay: () => ({
+      scaleFactor: 1.75,
+      bounds: { x: 0, y: 0, width: 2194, height: 1234 },
+      workArea: { x: 0, y: 0, width: 2194, height: 1186 }
+    }),
+    getAllDisplays: () => ([{
+      scaleFactor: 1.75,
+      bounds: { x: 0, y: 0, width: 2194, height: 1234 },
+      workArea: { x: 0, y: 0, width: 2194, height: 1186 }
+    }]),
+    getCursorScreenPoint: () => ({ x: 900, y: 500 })
+  }
+
+  const gameBounds4K = { left: 0, top: 0, right: 3840, bottom: 2160 }
+  const matchedRegions4K = [
+    { left: 1575, top: 875, width: 525, height: 42, text: '神圣动物生成率提高 92%', keyword: '神圣动物生成率提高' }
+  ]
+  const dipBoxes = convertMatchedScreenRegionsToDip(matchedRegions4K, screenWithBrokenDipApi, 'win32')
+  assert.equal(dipBoxes.length, 1)
+  assert.equal(dipBoxes[0].x, Math.round(1575 / 1.75) - 8)
+  assert.equal(dipBoxes[0].y, Math.round(875 / 1.75) - 4)
+  assert.ok(dipBoxes[0].x < 2194 && dipBoxes[0].y < 1234, '4K 物理坐标降级换算后必须落在 DIP 可视屏幕内')
+
+  const layout4K = computeMechanicOverlayLayout(gameBounds4K, matchedRegions4K, screenWithBrokenDipApi, 'win32')
+  assert.ok(layout4K.bounds.x >= 0 && layout4K.bounds.x + layout4K.bounds.width <= 2195, `4K 浮窗 X 越界: ${JSON.stringify(layout4K.bounds)}`)
+  assert.ok(layout4K.bounds.y >= 0 && layout4K.bounds.y + layout4K.bounds.height <= 1235, `4K 浮窗 Y 越界: ${JSON.stringify(layout4K.bounds)}`)
+  assert.equal(layout4K.bannerBounds.x, Math.round((2194 - 540) / 2))
+
+  // 2. publishCurrent / showGameNotice 每次展示前必须重申 screen-saver 置顶并在 showInactive 后 moveTop()
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: InspectableBrowserWindow,
+    screenApi: screenWithBrokenDipApi,
+    resolveGameBounds: () => gameBounds4K,
+    platform: 'win32',
+    setTimeoutFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      timers.push(h)
+      return h
+    },
+    clearTimeoutFn: h => { if (h) h.cleared = true },
+    setIntervalFn: (fn, ms) => {
+      const h = { fn, ms, cleared: false, unref() {} }
+      intervals.push(h)
+      return h
+    },
+    clearIntervalFn: h => { if (h) h.cleared = true }
+  })
+
+  const win1 = overlay.prime()
+  overlay.markRendererReady(win1.webContents)
+
+  // started -> hide（发送 { visible: false } 重置渲染层，清除隐藏态动画/is-fading）-> matched
+  overlay.showForStatus({ event: 'started', windowBounds: gameBounds4K })
+  overlay.hide()
+  assert.deepEqual(win1.sentMessages.at(-1).payload, { visible: false }, 'hide() 前应重置渲染层状态避免隐藏态动画与 is-fading 残留')
+
+  const idxBeforeMatch = win1.events.length
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已命中目标词条',
+    operations: 4,
+    windowBounds: gameBounds4K,
+    matchedScreenRegions: matchedRegions4K
+  })
+  const matchEvents = win1.events.slice(idxBeforeMatch)
+  const protectOffIdx = matchEvents.findIndex(e => e[0] === 'contentProtection' && e[1] === false)
+  const topmostIdx = matchEvents.findIndex(e => e[0] === 'alwaysOnTop' && e[1] === true && e[2] === 'screen-saver')
+  const showIdx = matchEvents.findIndex(e => e[0] === 'showInactive')
+  const moveTopIdx = matchEvents.findIndex(e => e[0] === 'moveTop')
+  assert.ok(protectOffIdx >= 0 && protectOffIdx < showIdx, 'matched 须在 showInactive 前关闭内容保护')
+  assert.ok(topmostIdx >= 0 && topmostIdx < showIdx, 'matched 须在 showInactive 前重申 screen-saver 置顶')
+  assert.ok(moveTopIdx > showIdx, 'matched 须在 showInactive 后调用 moveTop 提至 Z 序顶端')
+
+  // 横幅到期缩窗保留高亮框时也重申置顶与 moveTop
+  const topCountBeforeShrink = win1.alwaysOnTopCalls.length
+  const moveCountBeforeShrink = win1.moveTopCalls
+  timers.find(t => !t.cleared && t.ms === 4500).fn()
+  assert.equal(win1.visible, true, '命中高亮框仍在显示时，横幅到期不得隐藏窗口')
+  assert.ok(win1.alwaysOnTopCalls.length > topCountBeforeShrink, '缩窗保留高亮框后须重申 screen-saver 置顶')
+  assert.ok(win1.moveTopCalls > moveCountBeforeShrink, '缩窗保留高亮框后须调用 moveTop')
+
+  // showGameNotice 同样重申置顶
+  const idxBeforeNotice = win1.events.length
+  overlay.showGameNotice({ tone: 'warning', badge: '提示', title: '测试提示', detail: '内容' })
+  const noticeEvents = win1.events.slice(idxBeforeNotice)
+  assert.ok(noticeEvents.some(e => e[0] === 'alwaysOnTop' && e[1] === true && e[2] === 'screen-saver'))
+  assert.ok(noticeEvents.some(e => e[0] === 'moveTop'))
+
+  // 3. 渲染进程崩溃（render-process-gone）后自动销毁坏窗并在下次展示时重建恢复
+  win1.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  assert.equal(win1.closed, true)
+  assert.equal(overlay.window, null)
+
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '崩溃后恢复命中展示',
+    operations: 2,
+    windowBounds: gameBounds4K
+  })
+  assert.equal(createdWindows.length, 2, '崩溃后再次展示应自动重建浮窗')
+  const win2 = createdWindows[1]
+  overlay.markRendererReady(win2.webContents)
+  assert.equal(win2.visible, true)
+  assert.equal(win2.sentMessages.at(-1).payload.tone, 'matched')
+
+  // 4. Vue 浮窗源码确认 banner 节点具备 :key="overlayState.id"，防止复用上一轮淡出态 DOM
+  const viewSource = readRepo('src/domains/combat/MechanicFeedbackOverlayView.vue')
+  assert.match(viewSource, /<main[\s\S]*?:key="overlayState\.id"[\s\S]*?class="mechanic-feedback-banner"/)
+
+  overlay.close()
+})
+
+test('MapMechanicRollerManager 注入 BLAS/OMP 单线程、消除 prewarm/connected 竞态、意外退出自动补预热与 0ms 热路径', async () => {
+  class MockWorker extends EventEmitter {
+    constructor({ elevated = false, env = {} } = {}) {
+      super()
+      this.pid = Math.floor(20000 + Math.random() * 10000)
+      this.killed = false
+      this.exitCode = null
+      this.isRemoteElevated = elevated
+      this.env = env
+      this.commands = []
+      this.stdout = new PassThrough()
+      this.stderr = new PassThrough()
+      this.stdin = {
+        destroyed: false,
+        write: line => {
+          const msg = JSON.parse(String(line).trim())
+          this.commands.push(msg)
+          if (msg.cmd === 'roll') {
+            queueMicrotask(() => {
+              this.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100, windowBounds: { left: 0, top: 0, right: 3840, bottom: 2160 } })}\n`)
+            })
+          } else if (msg.cmd === 'shutdown') {
+            queueMicrotask(() => {
+              this.exitCode = 0
+              this.emit('close', 0)
+            })
+          }
+          return true
+        }
+      }
+      queueMicrotask(() => {
+        this.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      })
+    }
+    crash() {
+      this.exitCode = 1
+      this.emit('close', 1)
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+    }
+  }
+
+  // 1. prewarm() 在 await shouldUseElevatedHost 期间 broker 连上 -> 直接拉起高权限 Worker（不降级只读），且注入 OPENBLAS/OMP=1
+  const broker = new EventEmitter()
+  let hostConnected = false
+  let resolveShouldUse = null
+  broker.hasActiveConnection = () => hostConnected
+  broker.shouldUseElevatedHost = () => new Promise(resolve => {
+    resolveShouldUse = resolve
+  })
+
+  let fallbackSpawns = 0
+  const spawnedOps = []
+  let resolvePythonCount = 0
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  cfg.enabled = true
+
+  const mgr = new MapMechanicRollerManager({
+    python: {
+      resolvePythonRuntimeAsync: async () => {
+        resolvePythonCount += 1
+        return { ready: true, path: 'fake-python.exe' }
+      }
+    },
+    platform: 'win32',
+    elevatedAutomation: () => broker,
+    resolveScriptPath: () => 'fake_script.py',
+    autoRewarmDelayMs: 25,
+    fallbackSpawn: (_py, _args, opts) => {
+      fallbackSpawns += 1
+      return new MockWorker({ elevated: false, env: opts?.env })
+    },
+    spawnOperation: opts => {
+      const w = new MockWorker({ elevated: true, env: opts?.env })
+      spawnedOps.push({ opts, worker: w })
+      return w
+    }
+  })
+
+  mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+
+  const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  // 模拟探测期间提权宿主刚好连上（触发 connected 事件并置 hasActiveConnection=true）
+  hostConnected = true
+  resolveShouldUse(true)
+  const prewarmRes = await prewarmPromise
+  assert.equal(prewarmRes.success, true)
+  assert.equal(prewarmRes.readOnlyWatch, undefined, '探测期间提权宿主已连上，不应降级只读预热')
+  assert.equal(fallbackSpawns, 0, '不得误拉普通只读 Worker')
+  assert.equal(spawnedOps.length, 1)
+  assert.equal(spawnedOps[0].opts.env.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawnedOps[0].opts.env.OMP_NUM_THREADS, '1')
+
+  // 2. 热启动 0ms 快速路径：已就绪高权限 Worker 触发热键时，不重复调用 resolvePythonRuntimeAsync 且毫秒级下发 roll
+  const resolveBeforeHotStart = resolvePythonCount
+  const t0 = performance.now()
+  const hotTrig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(hotTrig.handled, true)
+  assert.equal(hotTrig.action, 'start')
+  const hotRes = await hotTrig.promise
+  const hotElapsedMs = performance.now() - t0
+  assert.equal(hotRes.success, true)
+  assert.equal(resolvePythonCount, resolveBeforeHotStart, '热路径不应重复探测 Python 运行时')
+  assert.equal(spawnedOps.length, 1, '热路径必须直接复用已就绪高权限 Worker')
+  assert.ok(hotElapsedMs < 50, `热路径启动耗时应 < 50ms，实测 ${hotElapsedMs.toFixed(1)}ms`)
+
+  // 3. 运行期间收到 broker connected -> 记录待升权不中断运行，停机后自动消化
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mgr.status, 'running')
+  spawnedOps[0].worker.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'matched', reason: '命中', operations: 1 })}\n`)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(mgr.status, 'idle')
+
+  // 4. 启用态下常驻 Worker 意外退出（例如外部强杀）-> 后台自动补预热新 Worker
+  spawnedOps[0].worker.crash()
+  assert.equal(mgr.getStatus().workerReady, false)
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(spawnedOps.length, 2, '启用态下常驻 Worker 意外退出后应自动后台补预热')
+  assert.equal(mgr.getStatus().workerReady, true)
+
+  // 5. shutdown() 关闭功能后绝不再自动补预热
+  await mgr.shutdown()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(spawnedOps.length, 2, 'shutdown 关闭功能后不得自动重启 Worker')
+
+  // 6. 重新启用且当前无 Worker 时，broker.on('connected') 应自动触发后台提权预热
+  mgr.syncRuntimeConfig({ enabled: true, config: cfg, preset: cfg.presets[0], emergencyStopShortcut: 'Alt+3' })
+  broker.emit('connected')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(spawnedOps.length, 3, '启用态无 Worker 时收到 broker connected 应主动预热高权限 Worker')
+  assert.equal(mgr.getStatus().workerReady, true)
+
+  await mgr.cleanup()
+})
+
+test('Python 侧 4K 首帧光标锚点 ROI 截取+全图无缝回退、持久 grabber 复用与 0ms 修饰键释放检查', () => {
+  const pythonSpeedCheck = `
+import io, json, sys, threading, time
+from unittest.mock import patch
+import numpy as np
+
+sys.path.insert(0, r"${path.join(ROOT, 'src/assets/scripts')}")
+import map_mechanic_roller as mmr
+
+# 1. 4K 光标锚点初始 ROI 尺寸验证（面积约为全屏 20%~30%，4 像素对齐）
+roi_4k = mmr._compute_initial_anchor_roi((1920, 1080), 3840, 2160)
+assert roi_4k is not None, roi_4k
+ox, oy, rw, rh = roi_4k
+assert ox % 4 == 0 and oy % 4 == 0 and rw % 4 == 0 and rh % 4 == 0, roi_4k
+area_ratio = (rw * rh) / float(3840 * 2160)
+assert 0.15 <= area_ratio <= 0.40, f"unexpected 4K initial ROI area ratio: {area_ratio:.3f}"
+assert mmr._compute_initial_anchor_roi((-10, 500), 3840, 2160) is None
+
+# 2. run_roll 首帧优先截取光标锚点 ROI；当 ROI 内无卡时无缝回退全窗口定位并成功命中
+capture_rects = []
+full_4k = np.zeros((2160, 3840, 3), dtype=np.uint8)
+def fake_capture(rect, grabber=None):
+    capture_rects.append(dict(rect))
+    return np.zeros((int(rect["height"]), int(rect["width"]), 3), dtype=np.uint8)
+
+analyze_calls = []
+def fake_analyze(frame, **kwargs):
+    analyze_calls.append({"shape": frame.shape[:2], "roi_offset": kwargs.get("roi_offset"), "full_frame_size": kwargs.get("full_frame_size")})
+    if kwargs.get("full_frame_size") is not None:
+        return {"found": False, "metrics": {"locateMs": 8.0}}
+    return {
+        "found": True,
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "affixLines": ["神圣动物生成率提高 92%"],
+        "affixLineItems": [{"text": "神圣动物生成率提高 92%", "region": {"x": 1500, "y": 800, "width": 320, "height": 30}}],
+        "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.96, "center": {"x": 1600, "y": 950}, "region": {"x": 1580, "y": 930, "width": 40, "height": 40}}],
+        "currencyKeys": ["chaos"],
+        "cardRegion": {"x": 1460, "y": 720, "width": 420, "height": 180},
+        "bodyRegion": {"x": 1470, "y": 770, "width": 400, "height": 120},
+        "trayRegion": {"x": 1470, "y": 900, "width": 400, "height": 80},
+        "metrics": {"locateMs": 22.0},
+    }
+
+win_4k = {"left": 0, "top": 0, "right": 3840, "bottom": 2160}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{"id": "g1", "name": "高生成率", "enabled": True, "matchMode": "all", "rules": [{"enabled": True, "keyword": "神圣动物生成率提高 #%", "operator": ">=", "value": 80}]}],
+    "blacklist": [],
+}
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze):
+    sess = mmr.MapMechanicRollerSession(
+        {"preset": preset, "triggerSource": "hotkey", "playSoundOnStop": False},
+        stop_event=threading.Event(),
+        engine=object(),
+        emit_fn=lambda *_a, **_kw: None,
+        foreground_reader=lambda: (True, "Path of Exile", "fg", "PathOfExile.exe", win_4k),
+        poe2_checker=lambda: (False, ""),
+        cursor_getter=lambda: (1920, 1080),
+        frame_capturer=fake_capture,
+        modifier_state_reader=lambda: False,
+    )
+    res = sess.run_roll()
+
+assert res["stopCode"] == "matched", res
+assert len(capture_rects) == 2, capture_rects
+assert capture_rects[0]["width"] < 2200 and capture_rects[0]["height"] < 1500, f"首帧应优先截取局部锚点 ROI: {capture_rects[0]}"
+assert capture_rects[1]["width"] == 3840 and capture_rects[1]["height"] == 2160, f"未命中后应自动回退全窗口: {capture_rects[1]}"
+
+# 3. 修饰键释放检查：未按下时 0ms 瞬间放行，按下时毫秒级等待松开
+t0 = time.perf_counter()
+ok0, _, _ = sess._wait_modifiers_released(0.15)
+assert ok0 is True and (time.perf_counter() - t0) < 0.02
+
+mod_polls = {"n": 0}
+def releasing_mod():
+    mod_polls["n"] += 1
+    return mod_polls["n"] < 3
+
+sess_mod = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False},
+    stop_event=threading.Event(),
+    modifier_state_reader=releasing_mod,
+)
+t1 = time.perf_counter()
+ok1, _, _ = sess_mod._wait_modifiers_released(0.15)
+elapsed1 = time.perf_counter() - t1
+assert ok1 is True and mod_polls["n"] == 3 and elapsed1 < 0.10, (ok1, mod_polls, elapsed1)
+
+# 4. run_worker_loop 创建并复用持久 grabber，退出时安全 close()
+class DummyGrabber:
+    def __init__(self):
+        self.closed = False
+    def close(self):
+        self.closed = True
+
+dummy_grabber = DummyGrabber()
+seen_grabbers = []
+class CaptureGrabberSession:
+    def __init__(self, config, stop_event=None, engine=None):
+        self.grabber = None
+    def run_roll(self):
+        seen_grabbers.append(self.grabber)
+        mmr.emit("stopped", stopCode="matched", reason="ok", operations=0)
+        return {"success": True}
+
+stdin_data = "\\n".join([
+    json.dumps({"cmd": "roll", "requestId": "r1", "config": {}}),
+    json.dumps({"cmd": "shutdown"}),
+]) + "\\n"
+
+with patch.object(mmr, "get_ocr_engine", return_value=object()), \
+     patch.object(mmr, "warmup_ocr_engine", return_value=None), \
+     patch.object(mmr, "load_currency_templates", return_value=[]), \
+     patch.object(mmr, "create_screen_capturer", return_value=dummy_grabber), \
+     patch.object(mmr, "MapMechanicRollerSession", CaptureGrabberSession), \
+     patch.object(mmr, "emit", lambda *_a, **_kw: None), \
+     patch.object(sys, "stdin", io.StringIO(stdin_data)):
+    rc = mmr.run_worker_loop()
+
+assert rc == 0, rc
+assert len(seen_grabbers) == 1 and seen_grabbers[0] is dummy_grabber, seen_grabbers
+assert dummy_grabber.closed is True, "worker 退出时必须关闭持久 grabber 归还 GDI 句柄"
+
+print("PY_SPEED_AND_ROI_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pythonSpeedCheck], { encoding: 'utf8', timeout: 20000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SPEED_AND_ROI_OK')
+})
+
+test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: true，确保 Alt+3 急停不被 stopNonResident 误杀', async () => {
+  const spawnCalls = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    platform: 'win32',
+    elevatedAutomation: () => ({
+      currentElevatedCache: false,
+      hasActiveConnection: () => true,
+      shouldUseElevatedHost: async () => true,
+      on: () => {},
+      off: () => {},
+      removeListener: () => {}
+    }),
+    resolveScriptPath: () => '/mock/map_mechanic_roller.py',
+    spawnOperation: options => {
+      spawnCalls.push(options)
+      const child = new EventEmitter()
+      child.pid = 42420
+      child.killed = false
+      child.exitCode = null
+      child.isRemoteElevated = true
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new PassThrough()
+      child.kill = () => {
+        child.killed = true
+        child.exitCode = 0
+        child.emit('close', 0)
+        return true
+      }
+      setImmediate(() => {
+        child.stdout.write('EVENT {"event":"ready"}\n')
+      })
+      return child
+    }
+  })
+
+  await manager.ensureWorker({ requireInputAccess: true })
+  assert.equal(spawnCalls.length, 1)
+  assert.equal(spawnCalls[0].operationId, 'combat.mechanic-roll')
+  assert.equal(spawnCalls[0].stdin, 'pipe')
+  assert.equal(spawnCalls[0].resident, true)
+  await manager.cleanup()
+})

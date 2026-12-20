@@ -37,6 +37,7 @@ import numpy as np  # noqa: E402
 from poe_runtime_common import (  # noqa: E402
     ParentWatchdog,
     capture_region_bgr,
+    create_screen_capturer,
     emit,
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
@@ -71,8 +72,26 @@ _POE2_PROCESS_MARKERS = ("pathofexile2", "poe2")
 
 _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
+_VK_SHIFT = 0x10
+_VK_CONTROL = 0x11
+_VK_MENU = 0x12
+_MODIFIER_VKS = (_VK_MENU, _VK_CONTROL, _VK_SHIFT)
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _NORMAL_PRIORITY_CLASS = 0x00000020
+
+
+def _any_modifier_key_pressed() -> bool:
+    """检查 Windows 下 Alt/Ctrl/Shift 修饰键是否仍处于按下状态（0ms 瞬时查询）。"""
+    api = get_win32_api()
+    if api is None:
+        return False
+    try:
+        for vk in _MODIFIER_VKS:
+            if int(api.user32.GetAsyncKeyState(vk)) & 0x8000:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _set_windows_process_priority(priority_class: int) -> bool:
@@ -271,6 +290,41 @@ def _compute_body_repaint_thumb(patch_bgr: np.ndarray) -> np.ndarray | None:
     green_bar = (g >= 85) & ((g - r) >= 18)
     fg = np.where((gray >= 52) & (~green_bar), gray, 0).astype(np.uint8)
     return cv2.resize(fg, (32, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _compute_initial_anchor_roi(
+    anchor: tuple[float, float] | None,
+    win_w: int,
+    win_h: int,
+) -> tuple[int, int, int, int] | None:
+    """首帧无追踪卡片时，基于光标锚点计算高分屏局部初始 ROI（4K 下仅截取约 24% 像素，显著压低首帧 BitBlt 耗时）。"""
+    if anchor is None or win_w < 960 or win_h < 600:
+        return None
+    try:
+        ax = float(anchor[0])
+        ay = float(anchor[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(ax) and math.isfinite(ay)):
+        return None
+    if ax < 0.0 or ax > float(win_w) or ay < 0.0 or ay > float(win_h):
+        return None
+
+    half_w = max(260, int(round(win_w * 0.22)))
+    up_h = max(240, int(round(win_h * 0.22)))
+    dn_h = max(340, int(round(win_h * 0.34)))
+
+    rx1 = (max(0, int(round(ax - half_w))) // 4) * 4
+    ry1 = (max(0, int(round(ay - up_h))) // 4) * 4
+    rx2 = min(win_w, ((int(round(ax + half_w)) + 3) // 4) * 4)
+    ry2 = min(win_h, ((int(round(ay + dn_h)) + 3) // 4) * 4)
+    rw = rx2 - rx1
+    rh = ry2 - ry1
+    if rw < 320 or rh < 260:
+        return None
+    if rw * rh >= int(win_w * win_h * 0.72):
+        return None
+    return rx1, ry1, rw, rh
 
 
 def _compute_tracking_roi(
@@ -565,6 +619,8 @@ class MapMechanicRollerSession:
         cursor_setter=set_cursor_pos,
         click_sender=_send_left_click,
         frame_capturer=capture_region_bgr,
+        grabber=None,
+        modifier_state_reader=_any_modifier_key_pressed,
     ):
         self.config = config or {}
         self.stop_event = stop_event
@@ -576,6 +632,8 @@ class MapMechanicRollerSession:
         self.cursor_setter = cursor_setter
         self.click_sender = click_sender
         self.frame_capturer = frame_capturer
+        self.grabber = grabber
+        self.modifier_state_reader = modifier_state_reader
 
         preset = self.config.get("preset") or {}
         self.preset = preset
@@ -749,17 +807,47 @@ class MapMechanicRollerSession:
         }
         return self.frame_capturer(rect, grabber=grabber)
 
+    def _wait_modifiers_released(self, max_wait_sec: float = 0.15) -> tuple[bool, str | None, str | None]:
+        """首击前毫秒级检查热键修饰键（Alt/Ctrl/Shift）是否已抬起；未按下时 0ms 直接放行，避免组合键点击失效。"""
+        reader = self.modifier_state_reader
+        if not callable(reader):
+            return True, None, None
+        try:
+            if not reader():
+                return True, None, None
+        except Exception:
+            return True, None, None
+        deadline = time.monotonic() + max(0.0, float(max_wait_sec))
+        while time.monotonic() < deadline:
+            if self.stop_event.is_set():
+                return False, "user_stopped", "已手动停止"
+            if self._user_moved_mouse():
+                return False, "mouse_moved", "检测到手动移动鼠标，已自动停止"
+            try:
+                if not reader():
+                    return True, None, None
+            except Exception:
+                return True, None, None
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.008, remaining))
+        return True, None, None
+
     def _capture_tracked_or_full(
         self,
         bounds: dict[str, int],
         tracked_card_region: dict[str, int] | None,
         grabber=None,
+        *,
+        initial_anchor: tuple[float, float] | None = None,
     ) -> tuple[np.ndarray, tuple[int, int], tuple[int, int] | None, bool]:
         win_l = int(bounds["left"])
         win_t = int(bounds["top"])
         win_w = max(1, int(bounds["right"]) - win_l)
         win_h = max(1, int(bounds["bottom"]) - win_t)
         roi = _compute_tracking_roi(tracked_card_region, win_w, win_h)
+        if roi is None and tracked_card_region is None and initial_anchor is not None:
+            roi = _compute_initial_anchor_roi(initial_anchor, win_w, win_h)
         if roi is not None:
             ox, oy, rw, rh = roi
             rect = {"left": win_l + ox, "top": win_t + oy, "width": rw, "height": rh}
@@ -1285,7 +1373,7 @@ class MapMechanicRollerSession:
                     engine = get_ocr_engine()
                 except Exception as error:
                     raise MechanicOcrError(f"OCR 引擎初始化失败：{error}") from error
-            with mss_capture_context() as grabber:
+            with mss_capture_context(self.grabber) as grabber:
                 while not self.stop_event.is_set():
                     if self._user_moved_mouse():
                         stop_code, stop_reason = "mouse_moved", "检测到手动移动鼠标，已自动停止"
@@ -1310,8 +1398,16 @@ class MapMechanicRollerSession:
                         frame, roi_offset, full_frame_size = prefetched
                         used_tracking_roi = True
                     else:
+                        first_round_anchor = (
+                            anchor
+                            if (self.operations == 0 and tracked_card_region is None and not_found_streak == 0)
+                            else None
+                        )
                         frame, roi_offset, full_frame_size, used_tracking_roi = self._capture_tracked_or_full(
-                            bounds, tracked_card_region, grabber=grabber
+                            bounds,
+                            tracked_card_region,
+                            grabber=grabber,
+                            initial_anchor=first_round_anchor,
                         )
                     obs = _call_analyze_frame(
                         frame,
@@ -1803,7 +1899,12 @@ class MapMechanicRollerSession:
                         stop_code, stop_reason = code or "focus_lost", msg or "游戏窗口失去焦点，已自动停止"
                         break
 
-                    # 1. 移动到通货图标中心并点击
+                    # 1. 首击前快速确认热键修饰键已松开（未按下时 0ms 瞬过），再移动到通货图标中心并点击
+                    if self.operations == 0 and self.trigger_source == "hotkey":
+                        mod_ok, mod_code, mod_msg = self._wait_modifiers_released(0.15)
+                        if not mod_ok:
+                            stop_code, stop_reason = mod_code or "user_stopped", mod_msg or "已停止"
+                            break
                     self._move_cursor_programmatically(click_abs_x, click_abs_y)
                     time.sleep(self.operation_delay_sec)
                     if self.stop_event.is_set():
@@ -2130,6 +2231,7 @@ def run_worker_loop() -> int:
         watch_stdin=False,
     ).start()
 
+    worker_grabber = None
     try:
         # 预加载通货模板和 RapidOCR 模型，并执行首帧推理预热以完成 ONNX Runtime 图编译。
         # Windows 下预热期间临时降为 BELOW_NORMAL_PRIORITY_CLASS，避免抢占前台游戏帧率与输入响应，
@@ -2139,6 +2241,10 @@ def run_worker_loop() -> int:
             load_currency_templates()
             engine = get_ocr_engine()
             warmup_ocr_engine(engine)
+            try:
+                worker_grabber = create_screen_capturer()
+            except Exception:
+                worker_grabber = None
         finally:
             if lowered_priority:
                 _set_windows_process_priority(_NORMAL_PRIORITY_CLASS)
@@ -2179,7 +2285,13 @@ def run_worker_loop() -> int:
 
                     def _runner():
                         try:
-                            session = MapMechanicRollerSession(cfg, stop_event=local_stop, engine=engine)
+                            session = MapMechanicRollerSession(
+                                cfg,
+                                stop_event=local_stop,
+                                engine=engine,
+                            )
+                            if worker_grabber is not None and hasattr(session, "grabber") and session.grabber is None:
+                                session.grabber = worker_grabber
                             session.run_roll()
                         except Exception as exc:
                             emit(
@@ -2196,6 +2308,12 @@ def run_worker_loop() -> int:
         current_stop_event.set()
         if active_thread is not None and active_thread.is_alive():
             active_thread.join(timeout=2.0)
+        if worker_grabber is not None:
+            try:
+                worker_grabber.close()
+            except Exception:
+                pass
+            worker_grabber = None
         watchdog.stop()
     return 0
 
