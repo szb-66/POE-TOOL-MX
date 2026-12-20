@@ -103,12 +103,11 @@
       <div class="module-header preset-bar-header">
         <div class="module-title">
           <strong>预设方案</strong>
-          <el-tag size="small" effect="plain">按服务器独立保存</el-tag>
         </div>
         <PresetBar
           class="preset-toolbar"
           size="small"
-          select-width="220px"
+          select-width="240px"
           :model-value="store.config.activePresetId"
           :presets="store.config.presets"
           :disabled="store.running"

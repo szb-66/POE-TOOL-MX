@@ -7,7 +7,14 @@ import {
 } from './gameLanguage.js'
 
 export const MAP_MECHANIC_ROLLER_STORAGE_KEY = 'mapMechanicRoller:v1'
+export const MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY = 'mapMechanicRoller:presets:v1'
 export const MAP_MECHANIC_ROLLER_SCHEMA_VERSION = 2
+export const UNIVERSAL_MECHANIC_PRESET_ID = 'preset-universal-harvest-strongbox'
+export const LEGACY_BUILTIN_MECHANIC_PRESET_IDS = Object.freeze([
+  'preset-harvest-roots',
+  'preset-strongbox',
+  'preset-strongbox-currency-diviner'
+])
 
 export const MECHANIC_STRATEGIES = Object.freeze([
   Object.freeze({
@@ -204,13 +211,51 @@ function pickLocalizedPresetPattern(entryId, language, fallback) {
   return entry.patternCn || entry.keywordCn || fallback
 }
 
+const UNIVERSAL_PRESET_NAMES = Object.freeze({
+  'zh-CN': '庄园根须 + 保险箱（通用）',
+  'zh-TW': '莊園根鬚 + 保險箱（通用）',
+  en: 'Sacred Flora + Strongbox (Universal)'
+})
+
+const UNIVERSAL_PRESET_NAME_SET = new Set(Object.values(UNIVERSAL_PRESET_NAMES))
+
+const UNIVERSAL_GROUP_NAMES = Object.freeze({
+  'group-harvest-jackpot': Object.freeze({
+    'zh-CN': '庄园·稀缺大奖',
+    'zh-TW': '莊園·稀缺大獎',
+    en: 'Harvest · Jackpot'
+  }),
+  'group-harvest-lifeforce': Object.freeze({
+    'zh-CN': '庄园·命能高产',
+    'zh-TW': '莊園·命能高產',
+    en: 'Harvest · High Lifeforce'
+  }),
+  'group-box-combo': Object.freeze({
+    'zh-CN': '保险箱·双词达标',
+    'zh-TW': '保險箱·雙詞達標',
+    en: 'Strongbox · Quant + Extra'
+  }),
+  'group-box-single-or-card': Object.freeze({
+    'zh-CN': '保险箱·高单核/命运卡',
+    'zh-TW': '保險箱·高單核/命運卡',
+    en: 'Strongbox · High Roll / Cards'
+  })
+})
+
+function pickLocalizedLabel(table, language) {
+  if (!table) return ''
+  if (language === 'en') return table.en || table['zh-CN'] || ''
+  if (language === 'zh-TW') return table['zh-TW'] || table['zh-CN'] || ''
+  return table['zh-CN'] || ''
+}
+
 export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = 'cn') {
   const language = resolvePresetLanguage(languageOrServerOrOptions)
   const pat = (entryId, fallback) => pickLocalizedPresetPattern(entryId, language, fallback)
   return [
     {
-      id: 'preset-harvest-roots',
-      name: '庄园根须（高生成率/规模稀有度）',
+      id: UNIVERSAL_MECHANIC_PRESET_ID,
+      name: pickLocalizedLabel(UNIVERSAL_PRESET_NAMES, language),
       strategy: 'chaos',
       smartAugment: true,
       applyRegalOnMatch: false,
@@ -218,157 +263,132 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
       autoTriggerOnMatch: false,
       targetGroups: [
         {
-          id: 'group-harvest-high-spawn',
-          name: '高生成率单核',
-          enabled: true,
-          matchMode: 'all',
-          minMatches: 1,
-          rules: [
-            {
-              id: 'rule-harvest-spawn',
-              enabled: true,
-              keyword: pat('hr-spawn-rate', language === 'en' ? '#% increased Sacred Fauna spawn rate' : '神圣动物生成率提高 #%'),
-              operator: '>=',
-              value: 80
-            }
-          ]
-        },
-        {
-          id: 'group-harvest-pack-rarity',
-          name: '规模 + 稀有度双高',
-          enabled: true,
-          matchMode: 'all',
-          minMatches: 2,
-          rules: [
-            {
-              id: 'rule-harvest-pack',
-              enabled: true,
-              keyword: pat('hr-pack-size', language === 'en' ? 'Sacred Fauna have #% increased Pack Size' : '神圣动物怪物群规模提高 #%'),
-              operator: '>=',
-              value: 35
-            },
-            {
-              id: 'rule-harvest-rarity',
-              enabled: true,
-              keyword: pat('hr-item-rarity', language === 'en' ? 'Sacred Fauna have #% increased Item Rarity' : '神圣动物的物品稀有度提高 #%'),
-              operator: '>=',
-              value: 110
-            }
-          ]
-        }
-      ],
-      blacklist: []
-    },
-    {
-      id: 'preset-strongbox',
-      name: '通用保险箱（额外物品/高数量）',
-      strategy: 'scour_alch',
-      smartAugment: true,
-      applyRegalOnMatch: false,
-      applyVaalOnMatch: false,
-      autoTriggerOnMatch: false,
-      targetGroups: [
-        {
-          id: 'group-box-extra',
-          name: '高额外物品',
-          enabled: true,
-          matchMode: 'all',
-          minMatches: 1,
-          rules: [
-            {
-              id: 'rule-box-extra-items',
-              enabled: true,
-              keyword: pat('sb-additional-items', language === 'en' ? 'Contains # additional Items' : '内含 # 个额外物品'),
-              operator: '>=',
-              value: 5
-            }
-          ]
-        },
-        {
-          id: 'group-box-quant-currency',
-          name: '高数量或通货命运卡',
+          id: 'group-harvest-jackpot',
+          name: pickLocalizedLabel(UNIVERSAL_GROUP_NAMES['group-harvest-jackpot'], language),
           enabled: true,
           matchMode: 'any',
           minMatches: 1,
           rules: [
             {
-              id: 'rule-box-quant',
+              id: 'rule-harvest-duplicated',
               enabled: true,
-              keyword: pat('sb-quantity', language === 'en' ? '#% increased Quantity of Contained Items' : '内含物品的数量提高 #%'),
-              operator: '>=',
-              value: 50
+              keyword: pat('hr-items-duplicated', language === 'en' ? 'Items dropped by Sacred Fauna are Duplicated' : '神圣动物掉落的物品被复制'),
+              operator: 'none',
+              value: 0
             },
             {
-              id: 'rule-box-currency',
+              id: 'rule-harvest-stacked-decks',
               enabled: true,
-              keyword: pat('sb-diviner-currency', language === 'en' ? 'Contains additional Divination Cards that give Currency' : '内含可以兑换通货的命运卡'),
+              keyword: pat('hr-t3-stacked-decks', language === 'en' ? 'Tier 3 Sacred Fauna drop # additional Stacked Decks' : '3 阶神圣动物额外掉落 # 叠未知命运卡'),
+              operator: 'none',
+              value: 0
+            },
+            {
+              id: 'rule-harvest-threads',
+              enabled: true,
+              keyword: pat('hr-t3-threads', language === 'en' ? 'Tier 3 Sacred Fauna drop # additional Threads' : '3 阶神圣动物掉落 # 个额外丝线'),
+              operator: 'none',
+              value: 0
+            },
+            {
+              id: 'rule-harvest-currency',
+              enabled: true,
+              keyword: pat('hr-t3-currency', language === 'en' ? 'Tier 3 Sacred Fauna drop # additional Currency Items' : '3 阶神圣动物掉落 # 个额外通货物品'),
               operator: 'none',
               value: 0
             }
           ]
-        }
-      ],
-      blacklist: [
-        {
-          id: 'ban-detonate-dead',
-          enabled: true,
-          keyword: pat('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
         },
         {
-          id: 'ban-freeze',
+          id: 'group-harvest-lifeforce',
+          name: pickLocalizedLabel(UNIVERSAL_GROUP_NAMES['group-harvest-lifeforce'], language),
           enabled: true,
-          keyword: pat('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
-        }
-      ]
-    },
-    {
-      id: 'preset-strongbox-currency-diviner',
-      name: '通货/命运卡保险箱（复制+额外物品）',
-      strategy: 'scour_alch',
-      smartAugment: true,
-      applyRegalOnMatch: false,
-      applyVaalOnMatch: false,
-      autoTriggerOnMatch: false,
-      targetGroups: [
+          matchMode: 'at_least',
+          minMatches: 2,
+          rules: [
+            {
+              id: 'rule-harvest-lifeforce',
+              enabled: true,
+              keyword: pat('hr-lifeforce-quantity', language === 'en' ? 'Sacred Fauna drop #% increased Quantity of Lifeforce' : '神圣动物掉落的命能数量提高 #%'),
+              operator: '>=',
+              value: 75
+            },
+            {
+              id: 'rule-harvest-t3-rare',
+              enabled: true,
+              keyword: pat('hr-extra-t3-rare', language === 'en' ? 'Spawns # additional Rare Tier 3 Sacred Fauna' : '额外生成 # 只稀有 3 阶神圣动物'),
+              operator: '>=',
+              value: 3
+            },
+            {
+              id: 'rule-harvest-pack-size',
+              enabled: true,
+              keyword: pat('hr-pack-size', language === 'en' ? 'Sacred Fauna have #% increased Pack Size' : '神圣动物怪物群规模提高 #%'),
+              operator: '>=',
+              value: 30
+            },
+            {
+              id: 'rule-harvest-spawned-count',
+              enabled: true,
+              keyword: pat('hr-spawned-count', language === 'en' ? '#% increased Sacred Fauna spawned' : '生成的神圣动物数量提高 #%'),
+              operator: '>=',
+              value: 30
+            }
+          ]
+        },
         {
-          id: 'group-diviner-extra-quant',
-          name: '额外物品 + 高数量',
+          id: 'group-box-combo',
+          name: pickLocalizedLabel(UNIVERSAL_GROUP_NAMES['group-box-combo'], language),
           enabled: true,
           matchMode: 'all',
           minMatches: 2,
           rules: [
             {
-              id: 'rule-diviner-extra-items',
+              id: 'rule-box-combo-extra',
               enabled: true,
               keyword: pat('sb-additional-items', language === 'en' ? 'Contains # additional Items' : '内含 # 个额外物品'),
               operator: '>=',
               value: 4
             },
             {
-              id: 'rule-diviner-quantity',
+              id: 'rule-box-combo-quant',
               enabled: true,
               keyword: pat('sb-quantity', language === 'en' ? '#% increased Quantity of Contained Items' : '内含物品的数量提高 #%'),
               operator: '>=',
-              value: 45
+              value: 40
             }
           ]
         },
         {
-          id: 'group-diviner-cards',
-          name: '通货或传奇命运卡',
+          id: 'group-box-single-or-card',
+          name: pickLocalizedLabel(UNIVERSAL_GROUP_NAMES['group-box-single-or-card'], language),
           enabled: true,
           matchMode: 'any',
           minMatches: 1,
           rules: [
             {
-              id: 'rule-diviner-currency-card',
+              id: 'rule-box-high-extra',
+              enabled: true,
+              keyword: pat('sb-additional-items', language === 'en' ? 'Contains # additional Items' : '内含 # 个额外物品'),
+              operator: '>=',
+              value: 6
+            },
+            {
+              id: 'rule-box-high-quant',
+              enabled: true,
+              keyword: pat('sb-quantity', language === 'en' ? '#% increased Quantity of Contained Items' : '内含物品的数量提高 #%'),
+              operator: '>=',
+              value: 50
+            },
+            {
+              id: 'rule-box-diviner-currency',
               enabled: true,
               keyword: pat('sb-diviner-currency', language === 'en' ? 'Contains additional Divination Cards that give Currency' : '内含可以兑换通货的命运卡'),
               operator: 'none',
               value: 0
             },
             {
-              id: 'rule-diviner-unique-card',
+              id: 'rule-box-diviner-unique',
               enabled: true,
               keyword: pat('sb-diviner-unique', language === 'en' ? 'Contains additional Divination Cards that give Unique Items' : '内含可以兑换传奇物品的命运卡'),
               operator: 'none',
@@ -377,18 +397,7 @@ export function createDefaultMechanicRollerPresets(languageOrServerOrOptions = '
           ]
         }
       ],
-      blacklist: [
-        {
-          id: 'ban-diviner-detonate-dead',
-          enabled: true,
-          keyword: pat('sb-detonate-corpses', language === 'en' ? 'Detonates nearby corpses' : '引爆附近的灵柩')
-        },
-        {
-          id: 'ban-diviner-freeze',
-          enabled: true,
-          keyword: pat('sb-freeze', language === 'en' ? 'Freezes you when activated' : '开启后将你冰冻')
-        }
-      ]
+      blacklist: []
     }
   ]
 }
@@ -1050,6 +1059,311 @@ export function resolveMechanicEquivalentKeywords(keyword) {
     return [...out]
   }
   return [normKw]
+}
+
+/**
+ * 将唯一命中词库的规则关键词本地化为当前生效语言（zh-CN / zh-TW / en）的标准模板；
+ * 未命中词库或存在多条歧义的用户自定义词条原样保留。
+ */
+export function localizeMechanicRuleKeyword(keyword, languageOrServerOrOptions = 'cn') {
+  const raw = String(keyword || '').trim()
+  if (!raw) return ''
+  const language = resolvePresetLanguage(languageOrServerOrOptions)
+  const records = resolveCatalogEntriesForMechanicKeyword(raw)
+  if (records.length !== 1) return raw
+  return pickLocalizedPresetPattern(records[0].id, language, raw)
+}
+
+/**
+ * 将单个玩法洗词预设内的已知词库词条（及未改名的内置通用预设名/组合名）本地化为当前生效语言。
+ * 用户自建或手动输入的非词库关键词与自定义命名 100% 原样保留。
+ */
+export function localizeMechanicPresetForLanguage(preset, languageOrServerOrOptions = 'cn') {
+  if (!preset || typeof preset !== 'object') return preset
+  const language = resolvePresetLanguage(languageOrServerOrOptions)
+  const nextName = (
+    preset.id === UNIVERSAL_MECHANIC_PRESET_ID
+    && UNIVERSAL_PRESET_NAME_SET.has(String(preset.name || '').trim())
+  )
+    ? pickLocalizedLabel(UNIVERSAL_PRESET_NAMES, language)
+    : preset.name
+
+  const rawGroups = Array.isArray(preset.targetGroups)
+    ? preset.targetGroups
+    : extractPresetTargetGroups(preset)
+  const targetGroups = rawGroups.map(group => {
+    const groupNameTable = preset.id === UNIVERSAL_MECHANIC_PRESET_ID
+      ? UNIVERSAL_GROUP_NAMES[group?.id]
+      : null
+    const nextGroupName = (
+      groupNameTable
+      && Object.values(groupNameTable).includes(String(group?.name || '').trim())
+    )
+      ? pickLocalizedLabel(groupNameTable, language)
+      : group?.name
+    const rules = (Array.isArray(group?.rules) ? group.rules : []).map(rule => ({
+      ...rule,
+      keyword: localizeMechanicRuleKeyword(rule?.keyword, language)
+    }))
+    return {
+      ...group,
+      name: nextGroupName,
+      rules
+    }
+  })
+
+  const blacklist = (Array.isArray(preset.blacklist) ? preset.blacklist : []).map(item => ({
+    ...item,
+    keyword: localizeMechanicRuleKeyword(item?.keyword, language)
+  }))
+
+  return {
+    ...preset,
+    name: nextName,
+    targetGroups,
+    blacklist
+  }
+}
+
+export function localizeMechanicPresetsForLanguage(presets = [], languageOrServerOrOptions = 'cn') {
+  const language = resolvePresetLanguage(languageOrServerOrOptions)
+  if (!Array.isArray(presets)) return []
+  return presets.map(preset => localizeMechanicPresetForLanguage(preset, language))
+}
+
+function canonicalMechanicKeywordKey(keyword) {
+  const raw = String(keyword || '').trim()
+  if (!raw) return ''
+  const records = resolveCatalogEntriesForMechanicKeyword(raw)
+  if (records.length === 1) return `entry:${records[0].id}`
+  return `text:${normalizeMechanicText(raw.replace(PARENTHESIZED_RANGE_RE, '').replace(/#/g, ''))}`
+}
+
+function stableMechanicStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableMechanicStringify).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableMechanicStringify(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+/**
+ * 构建跨语言等价语义签名（将已知词库词条归一为 entry:<id>，忽略方案/组合/规则 ID 与名称），
+ * 用于双服合并去重与旧版未改动内置预设精准识别。
+ */
+export function buildMechanicPresetSemanticSignature(preset) {
+  const normalized = normalizeMechanicPreset(preset || {})
+  return stableMechanicStringify({
+    strategy: normalized.strategy,
+    smartAugment: normalized.smartAugment,
+    applyRegalOnMatch: normalized.applyRegalOnMatch,
+    applyVaalOnMatch: normalized.applyVaalOnMatch,
+    autoTriggerOnMatch: normalized.autoTriggerOnMatch,
+    targetGroups: normalized.targetGroups.map(group => ({
+      enabled: group.enabled,
+      matchMode: group.matchMode,
+      minMatches: group.matchMode === 'at_least' ? group.minMatches : 1,
+      rules: group.rules.map(rule => ({
+        enabled: rule.enabled,
+        key: canonicalMechanicKeywordKey(rule.keyword),
+        operator: rule.operator,
+        value: rule.operator === 'none' ? 0 : rule.value
+      }))
+    })),
+    blacklist: normalized.blacklist.map(item => ({
+      enabled: item.enabled,
+      key: canonicalMechanicKeywordKey(item.keyword)
+    }))
+  })
+}
+
+const LEGACY_BUILTIN_PRESET_SPECS = Object.freeze([
+  {
+    id: 'preset-harvest-roots',
+    names: new Set(['庄园根须（高生成率/规模稀有度）', '莊園根鬚（高生成率/規模稀有度）']),
+    preset: {
+      id: 'preset-harvest-roots',
+      name: '庄园根须（高生成率/规模稀有度）',
+      strategy: 'chaos',
+      smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
+      targetGroups: [
+        {
+          id: 'group-harvest-high-spawn',
+          name: '高生成率单核',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 1,
+          rules: [{ id: 'rule-harvest-spawn', enabled: true, keyword: '神圣动物生成率提高 #%', operator: '>=', value: 80 }]
+        },
+        {
+          id: 'group-harvest-pack-rarity',
+          name: '规模 + 稀有度双高',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 2,
+          rules: [
+            { id: 'rule-harvest-pack', enabled: true, keyword: '神圣动物怪物群规模提高 #%', operator: '>=', value: 35 },
+            { id: 'rule-harvest-rarity', enabled: true, keyword: '神圣动物的物品稀有度提高 #%', operator: '>=', value: 110 }
+          ]
+        }
+      ],
+      blacklist: []
+    }
+  },
+  {
+    id: 'preset-strongbox',
+    names: new Set(['通用保险箱（额外物品/高数量）', '通用保險箱（額外物品/高數量）']),
+    preset: {
+      id: 'preset-strongbox',
+      name: '通用保险箱（额外物品/高数量）',
+      strategy: 'scour_alch',
+      smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
+      targetGroups: [
+        {
+          id: 'group-box-extra',
+          name: '高额外物品',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 1,
+          rules: [{ id: 'rule-box-extra-items', enabled: true, keyword: '内含 # 个额外物品', operator: '>=', value: 5 }]
+        },
+        {
+          id: 'group-box-quant-currency',
+          name: '高数量或通货命运卡',
+          enabled: true,
+          matchMode: 'any',
+          minMatches: 1,
+          rules: [
+            { id: 'rule-box-quant', enabled: true, keyword: '内含物品的数量提高 #%', operator: '>=', value: 50 },
+            { id: 'rule-box-currency', enabled: true, keyword: '内含可以兑换通货的命运卡', operator: 'none', value: 0 }
+          ]
+        }
+      ],
+      blacklist: [
+        { id: 'ban-detonate-dead', enabled: true, keyword: '引爆附近的灵柩' },
+        { id: 'ban-freeze', enabled: true, keyword: '开启后将你冰冻' }
+      ]
+    }
+  },
+  {
+    id: 'preset-strongbox-currency-diviner',
+    names: new Set(['通货/命运卡保险箱（复制+额外物品）', '通貨/命運卡保險箱（複制+額外物品）']),
+    preset: {
+      id: 'preset-strongbox-currency-diviner',
+      name: '通货/命运卡保险箱（复制+额外物品）',
+      strategy: 'scour_alch',
+      smartAugment: true,
+      applyRegalOnMatch: false,
+      applyVaalOnMatch: false,
+      autoTriggerOnMatch: false,
+      targetGroups: [
+        {
+          id: 'group-diviner-extra-quant',
+          name: '额外物品 + 高数量',
+          enabled: true,
+          matchMode: 'all',
+          minMatches: 2,
+          rules: [
+            { id: 'rule-diviner-extra-items', enabled: true, keyword: '内含 # 个额外物品', operator: '>=', value: 4 },
+            { id: 'rule-diviner-quantity', enabled: true, keyword: '内含物品的数量提高 #%', operator: '>=', value: 45 }
+          ]
+        },
+        {
+          id: 'group-diviner-cards',
+          name: '通货或传奇命运卡',
+          enabled: true,
+          matchMode: 'any',
+          minMatches: 1,
+          rules: [
+            { id: 'rule-diviner-currency-card', enabled: true, keyword: '内含可以兑换通货的命运卡', operator: 'none', value: 0 },
+            { id: 'rule-diviner-unique-card', enabled: true, keyword: '内含可以兑换传奇物品的命运卡', operator: 'none', value: 0 }
+          ]
+        }
+      ],
+      blacklist: [
+        { id: 'ban-diviner-detonate-dead', enabled: true, keyword: '引爆附近的灵柩' },
+        { id: 'ban-diviner-freeze', enabled: true, keyword: '开启后将你冰冻' }
+      ]
+    }
+  }
+])
+
+let cachedLegacyBuiltinSignatures = null
+
+function getLegacyBuiltinSignatures() {
+  if (!cachedLegacyBuiltinSignatures) {
+    cachedLegacyBuiltinSignatures = new Map(
+      LEGACY_BUILTIN_PRESET_SPECS.map(spec => [
+        spec.id,
+        {
+          names: spec.names,
+          signature: buildMechanicPresetSemanticSignature(spec.preset)
+        }
+      ])
+    )
+  }
+  return cachedLegacyBuiltinSignatures
+}
+
+/**
+ * 判定一条预设是否为「完全未被用户改动过的旧版 3 套内置预设」（兼容中/繁/英三语文本）。
+ * 只要用户改过名称、策略、阈值、规则或黑名单，均返回 false 以 100% 保护用户定制。
+ */
+export function isUntouchedLegacyBuiltinMechanicPreset(preset) {
+  if (!preset || typeof preset !== 'object') return false
+  const id = String(preset.id || '').trim()
+  const entry = getLegacyBuiltinSignatures().get(id)
+  if (!entry) return false
+  const name = String(preset.name || '').trim()
+  if (name && !entry.names.has(name)) return false
+  return buildMechanicPresetSemanticSignature(preset) === entry.signature
+}
+
+/**
+ * 将一份玩法预设列表中的「未改动旧版 3 套内置预设」平滑替换为新版 1 套通用预设，
+ * 同时 100% 保留任何用户自建或改过的预设。
+ */
+export function upgradeLegacyBuiltinMechanicPresets(presets = [], languageOrServerOrOptions = 'cn') {
+  const list = Array.isArray(presets) ? presets.filter(item => item && typeof item === 'object') : []
+  const language = resolvePresetLanguage(languageOrServerOrOptions)
+  const kept = []
+  const replacedIds = new Set()
+
+  for (const preset of list) {
+    if (isUntouchedLegacyBuiltinMechanicPreset(preset)) {
+      replacedIds.add(String(preset.id || '').trim())
+      continue
+    }
+    kept.push(normalizeMechanicPreset(preset, kept.length))
+  }
+
+  if (replacedIds.size === 0) {
+    return {
+      changed: false,
+      presets: kept,
+      replacedIds
+    }
+  }
+
+  const universalPreset = createDefaultMechanicRollerPresets(language)[0]
+  const universalSig = buildMechanicPresetSemanticSignature(universalPreset)
+  const hasUniversal = kept.some(item => (
+    item.id === UNIVERSAL_MECHANIC_PRESET_ID
+    || buildMechanicPresetSemanticSignature(item) === universalSig
+  ))
+  const nextPresets = hasUniversal ? kept : [universalPreset, ...kept]
+
+  return {
+    changed: true,
+    presets: nextPresets,
+    replacedIds
+  }
 }
 
 export function extractNumericValues(text) {

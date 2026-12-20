@@ -1,13 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import {
+  MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY,
+  MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
+  UNIVERSAL_MECHANIC_PRESET_ID,
   createDefaultMechanicRollerConfig,
   createDefaultMechanicRollerPresets,
   getActiveMechanicPreset,
+  localizeMechanicPresetsForLanguage,
   normalizeMechanicRollerConfig,
   normalizeMechanicPreset,
   normalizeMechanicTargetGroup,
+  upgradeLegacyBuiltinMechanicPresets,
   validateMechanicRollerConfig
 } from '../../shared/mapMechanicRoller.js'
 import { serverStorage } from '../../shared/serverStorage.js'
@@ -34,17 +39,86 @@ function buildObservationSignature(observation) {
   }
 }
 
+function parseJsonSafe(raw) {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function extractStoredPresetsList(parsed) {
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.presets)) return parsed.presets
+  return null
+}
+
+function buildRuntimePayload(normalized) {
+  const { presets: _presets, ...runtimeOnly } = normalized
+  return {
+    ...runtimeOnly,
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION
+  }
+}
+
+function buildSharedPresetsPayload(normalized) {
+  return {
+    schemaVersion: MAP_MECHANIC_ROLLER_SCHEMA_VERSION,
+    presets: normalized.presets
+  }
+}
+
 function loadStoredConfig(language = effectiveGameLanguage.value) {
   try {
-    const raw = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
-    if (!raw) {
+    const rawPresets = serverStorage.getItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY)
+    const rawRuntime = serverStorage.getItem(MAP_MECHANIC_ROLLER_STORAGE_KEY)
+    const parsedPresets = extractStoredPresetsList(parseJsonSafe(rawPresets))
+    const parsedRuntime = parseJsonSafe(rawRuntime)
+
+    if (!parsedPresets && !parsedRuntime) {
       return {
         config: createDefaultMechanicRollerConfig(language),
         fromStorage: false
       }
     }
+
+    let resolvedPresets = parsedPresets
+    let resolvedActiveId = typeof parsedRuntime?.activePresetId === 'string' ? parsedRuntime.activePresetId : ''
+    let migratedLegacyRuntime = false
+
+    // 兜底：若共享预设键尚无数据但单服旧键仍携带 presets，按跨服规则平滑替换未改动旧内置预设并保留自定义预设
+    if (!resolvedPresets && Array.isArray(parsedRuntime?.presets)) {
+      const upgraded = upgradeLegacyBuiltinMechanicPresets(parsedRuntime.presets, language)
+      resolvedPresets = upgraded.presets
+      if (upgraded.replacedIds.has(String(resolvedActiveId || '').trim())) {
+        resolvedActiveId = UNIVERSAL_MECHANIC_PRESET_ID
+      }
+      migratedLegacyRuntime = true
+    }
+
+    const baseRuntime = parsedRuntime && typeof parsedRuntime === 'object' && !Array.isArray(parsedRuntime)
+      ? parsedRuntime
+      : {}
+    const normalized = normalizeMechanicRollerConfig({
+      ...baseRuntime,
+      ...(resolvedPresets ? { presets: resolvedPresets } : {}),
+      ...(resolvedActiveId ? { activePresetId: resolvedActiveId } : {})
+    }, language)
+
+    normalized.presets = localizeMechanicPresetsForLanguage(normalized.presets, language)
+
+    if (migratedLegacyRuntime) {
+      try {
+        serverStorage.setItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY, JSON.stringify(buildSharedPresetsPayload(normalized)))
+        serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(buildRuntimePayload(normalized)))
+      } catch {
+        // 兜底回写失败不影响正常加载
+      }
+    }
+
     return {
-      config: normalizeMechanicRollerConfig(JSON.parse(raw), language),
+      config: normalized,
       fromStorage: true
     }
   } catch {
@@ -82,13 +156,16 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const validation = computed(() => validateMechanicRollerConfig(config.value))
 
   watch(effectiveGameLanguage, nextLanguage => {
-    if (!usingUntouchedDefaults) return
     const activeId = config.value.activePresetId
-    const defaults = createDefaultMechanicRollerPresets(nextLanguage)
-    config.value.presets = defaults
-    config.value.activePresetId = defaults.some(item => item.id === activeId)
-      ? activeId
-      : defaults[0].id
+    if (usingUntouchedDefaults) {
+      const defaults = createDefaultMechanicRollerPresets(nextLanguage)
+      config.value.presets = defaults
+      config.value.activePresetId = defaults.some(item => item.id === activeId)
+        ? activeId
+        : defaults[0].id
+      return
+    }
+    config.value.presets = localizeMechanicPresetsForLanguage(config.value.presets, nextLanguage)
   })
 
   function persist() {
@@ -96,7 +173,8 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       usingUntouchedDefaults = false
       const normalized = normalizeMechanicRollerConfig(config.value, effectiveGameLanguage.value)
       config.value = normalized
-      serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(normalized))
+      serverStorage.setItem(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY, JSON.stringify(buildSharedPresetsPayload(normalized)))
+      serverStorage.setItem(MAP_MECHANIC_ROLLER_STORAGE_KEY, JSON.stringify(buildRuntimePayload(normalized)))
     } catch (error) {
       console.error('保存玩法洗词配置失败:', error)
     }
@@ -159,7 +237,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value.presets.push(created)
     config.value.activePresetId = created.id
     persist()
-    return created
+    return config.value.presets.find(item => item.id === created.id) || created
   }
 
   function duplicatePreset(presetId) {
@@ -173,7 +251,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     config.value.presets.push(copy)
     config.value.activePresetId = copy.id
     persist()
-    return copy
+    return config.value.presets.find(item => item.id === copy.id) || copy
   }
 
   function renamePreset(presetId, nextName) {

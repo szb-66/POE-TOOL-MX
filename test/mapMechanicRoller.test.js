@@ -10,7 +10,9 @@ import { execFileSync } from 'node:child_process'
 import { createPinia, setActivePinia } from 'pinia'
 
 import {
+  MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY,
   MAP_MECHANIC_ROLLER_STORAGE_KEY,
+  UNIVERSAL_MECHANIC_PRESET_ID,
   createDefaultMechanicRollerConfig,
   createDefaultMechanicRollerPresets,
   decideMechanicNextAction,
@@ -18,6 +20,8 @@ import {
   detectMechanicTextLanguage,
   evaluateMechanicAffixes,
   extractNumericValues,
+  localizeMechanicPresetsForLanguage,
+  localizeMechanicRuleKeyword,
   matchMechanicRule,
   normalizeChineseQuantifierNumbers,
   normalizeMechanicRollerConfig,
@@ -94,15 +98,16 @@ function makeCurrencies(...keys) {
   }))
 }
 
-test('默认配置内置两套多组合示例方案且校验规则边界与旧版迁移正确', () => {
+test('默认配置内置唯一 4 组合通用方案且校验规则边界与旧版迁移正确', () => {
   const cfg = createDefaultMechanicRollerConfig('cn')
-  assert.ok(cfg.presets.length >= 2)
+  assert.equal(cfg.presets.length, 1)
+  assert.equal(cfg.presets[0].id, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(cfg.presets[0].strategy, 'chaos')
+  assert.deepEqual(cfg.presets[0].blacklist, [])
   assert.equal(cfg.maxOperations, 100)
   assert.equal(cfg.stopOnMouseMove, true)
-  assert.ok(cfg.presets[0].targetGroups.length >= 2)
-  assert.ok(cfg.presets[1].targetGroups.length >= 2)
+  assert.equal(cfg.presets[0].targetGroups.length, 4)
   assert.equal(validateMechanicPreset(cfg.presets[0]).isValid, true)
-  assert.equal(validateMechanicPreset(cfg.presets[1]).isValid, true)
 
   const invalidEmpty = validateMechanicPreset({
     strategy: 'chaos',
@@ -183,7 +188,8 @@ test('默认配置内置两套多组合示例方案且校验规则边界与旧�
   assert.equal(migrated.presets[1].targetGroups[0].rules[0].keyword, '额外')
 
   const fallbackDefaults = normalizeMechanicRollerConfig({ presets: [] })
-  assert.ok(fallbackDefaults.presets.length >= 2)
+  assert.equal(fallbackDefaults.presets.length, 1)
+  assert.equal(fallbackDefaults.presets[0].id, UNIVERSAL_MECHANIC_PRESET_ID)
 })
 
 test('多组合 OR、组合内 AND/OR/至少N条、禁用组合跳过、黑名单一票否决与旧格式兼容', () => {
@@ -514,7 +520,7 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
 
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
-  assert.ok(store.config.presets.length >= 2)
+  assert.equal(store.config.presets.length, 1)
 
   const created = store.createPreset('测试强盗箱')
   assert.equal(store.activePreset.id, created.id)
@@ -538,6 +544,11 @@ test('Pinia Store 预设方案增删改查与按服持久化正确', t => {
 
   store.addBlacklistRule(created.id)
   assert.ok(storageMap.has(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  assert.ok(storageMap.has(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
+  const savedRuntime = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  const savedPresets = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
+  assert.equal(savedRuntime.presets, undefined, '单服运行态键不应重复写入 presets')
+  assert.ok(savedPresets.presets.some(item => item.id === created.id))
   assert.equal(store.deletePreset(created.id), true)
 })
 
@@ -733,27 +744,48 @@ test('离线双语玩法词库完整性、无数值/百分号残留与官方预�
     )
   }
 
-  // 校对默认国服/国际服示例预设能精准命中官方实机词缀文本
+  // 校对默认国服/国际服唯一通用预设能精准命中庄园与保险箱官方实机词缀文本
   const cnDefaults = createDefaultMechanicRollerConfig('cn')
-  const cnBoxPreset = cnDefaults.presets.find(p => p.id === 'preset-strongbox')
-  const cnBoxBanHit = evaluateMechanicAffixes(['引爆附近的灵柩', '内含物品的数量提高 55%'], cnBoxPreset)
-  assert.equal(cnBoxBanHit.reason, 'blacklist_hit')
-  assert.equal(cnBoxBanHit.matchedBlacklist[0].keyword, '引爆附近的灵柩')
-
-  const cnBoxQuantHit = evaluateMechanicAffixes(['内含物品的数量提高 55%'], cnBoxPreset)
-  assert.equal(cnBoxQuantHit.satisfied, true)
+  const cnUniversal = cnDefaults.presets[0]
+  assert.equal(cnUniversal.id, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(evaluateMechanicAffixes(['内含物品的数量提高 55%'], cnUniversal).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(['内含 4 个额外物品', '内含物品的数量提高 42%'], cnUniversal).satisfied, true)
+  assert.equal(evaluateMechanicAffixes(['3 阶神圣动物额外掉落 1 叠未知命运卡'], cnUniversal).satisfied, true)
+  assert.equal(
+    evaluateMechanicAffixes(['神圣动物掉落的命能数量提高 78%', '额外生成 3 只稀有 3 阶神圣动物'], cnUniversal).satisfied,
+    true
+  )
+  // 单条命能高产词缀不满足至少 2 条
+  assert.equal(
+    evaluateMechanicAffixes(['神圣动物掉落的命能数量提高 78%'], cnUniversal).satisfied,
+    false
+  )
 
   const intlDefaults = createDefaultMechanicRollerConfig('international')
-  const intlHarvestPreset = intlDefaults.presets.find(p => p.id === 'preset-harvest-roots')
+  const intlUniversal = intlDefaults.presets[0]
   assert.equal(
-    evaluateMechanicAffixes(['85% increased Sacred Fauna spawn rate'], intlHarvestPreset).satisfied,
+    evaluateMechanicAffixes(['Items dropped by Sacred Fauna are Duplicated'], intlUniversal).satisfied,
+    true
+  )
+  assert.equal(
+    evaluateMechanicAffixes(['Contains 6 additional Items'], intlUniversal).satisfied,
     true
   )
 })
 
 test('自动填充搜索排序：多词拆词、中英互搜、aliases 命中、黑名单危险词置顶与方案上下文排序', () => {
-  const harvestPreset = createDefaultMechanicRollerConfig('cn').presets[0]
-  const strongboxPreset = createDefaultMechanicRollerConfig('cn').presets[1]
+  const harvestPreset = {
+    id: 'ctx-harvest',
+    name: '庄园根须测试方案',
+    targetGroups: [{ id: 'g1', name: '庄园', enabled: true, matchMode: 'any', rules: [{ id: 'r1', enabled: true, keyword: '神圣动物掉落的命能数量提高 #%', operator: '>=', value: 75 }] }],
+    blacklist: []
+  }
+  const strongboxPreset = {
+    id: 'ctx-strongbox',
+    name: '保险箱测试方案',
+    targetGroups: [{ id: 'g1', name: '保险箱', enabled: true, matchMode: 'any', rules: [{ id: 'r1', enabled: true, keyword: '内含 # 个额外物品', operator: '>=', value: 5 }] }],
+    blacklist: []
+  }
 
   assert.equal(inferPresetMechanicCategory(harvestPreset), 'harvest_roots')
   assert.equal(inferPresetMechanicCategory(strongboxPreset), 'strongbox')
@@ -982,22 +1014,26 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.ok(intlEnHuo.some(item => item.id === 'sb-explodes' && item.value === 'Explodes' && item.crossLanguageMatched === true))
   assert.ok(intlEnHuo.some(item => item.id === 'sb-firestorm' && item.value === 'Casts Firestorm' && item.secondaryExample.includes('烈炎风暴')))
 
-  // 8. 默认预设跟随生效语言（写入完整带 # 词条）
+  // 8. 默认唯一通用预设跟随生效语言（写入完整带 # 词条）
   const intlCnPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'simplified', mappingState: 'active', resourceVersion: 'r1' }
   })
-  assert.equal(intlCnPresets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
-  assert.equal(intlCnPresets[1].blacklist[0].keyword, '引爆附近的灵柩')
+  assert.equal(intlCnPresets.length, 1)
+  assert.equal(intlCnPresets[0].name, '庄园根须 + 保险箱（通用）')
+  assert.equal(intlCnPresets[0].targetGroups[1].rules[0].keyword, '神圣动物掉落的命能数量提高 #%')
+  assert.equal(intlCnPresets[0].targetGroups[2].rules[0].keyword, '内含 # 个额外物品')
 
   const intlTwPresets = createDefaultMechanicRollerPresets({
     serverId: 'international',
     localizationStatus: { mode: 'traditional', mappingState: 'none' }
   })
-  assert.equal(intlTwPresets[0].targetGroups[0].rules[0].keyword, '神聖動物生成率提高 #%')
-  assert.equal(intlTwPresets[1].blacklist[0].keyword, '引爆附近的靈柩')
+  assert.equal(intlTwPresets.length, 1)
+  assert.equal(intlTwPresets[0].name, '莊園根鬚 + 保險箱（通用）')
+  assert.equal(intlTwPresets[0].targetGroups[1].rules[0].keyword, '神聖動物掉落的命能數量提高 #%')
+  assert.equal(intlTwPresets[0].targetGroups[2].rules[0].keyword, '內含 # 個額外物品')
 
-  // 9. 响应式全局语言状态切换（无需重启）
+  // 9. 响应式全局语言状态切换（无需重启；未保存默认预设与已持久化预设均实时跟随，自定义非词库词条原样保留）
   const storageMap = new Map()
   const prevStorage = globalThis.localStorage
   globalThis.localStorage = {
@@ -1015,16 +1051,34 @@ test('全站游戏生效语言判定：区服 × 国际服汉化状态实时联�
   assert.equal(effectiveGameLanguage.value, 'en')
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
-  assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '#% increased Sacred Fauna spawn rate')
+  assert.equal(store.config.presets[0].name, 'Sacred Flora + Strongbox (Universal)')
+  assert.equal(store.config.presets[0].targetGroups[1].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
 
   // 动态切到国际服简体汉化，未修改的默认预设与生效语言实时响应
   applyLocalizationStatusSnapshot({ mode: 'simplified', mappingState: 'active', resourceVersion: 'r2' })
   assert.equal(effectiveGameLanguage.value, 'zh-CN')
-  return Promise.resolve().then(() => {
-    assert.equal(store.config.presets[0].targetGroups[0].rules[0].keyword, '神圣动物生成率提高 #%')
-    // 动态恢复原版
+  return Promise.resolve().then(async () => {
+    assert.equal(store.config.presets[0].name, '庄园根须 + 保险箱（通用）')
+    assert.equal(store.config.presets[0].targetGroups[1].rules[0].keyword, '神圣动物掉落的命能数量提高 #%')
+
+    // 持久化并添加自定义词条后，再次切换语言：词库词条自动跟随语言，手输自定义词与自定义方案名 100% 保留
+    const custom = store.createPreset('我的专属方案')
+    custom.targetGroups[0].rules[0].keyword = '神圣动物掉落的命能数量提高 #%'
+    custom.targetGroups[0].rules.push({ id: 'r-custom', enabled: true, keyword: '完全自定义的私密关键词', operator: 'none', value: 0 })
+    custom.blacklist.push({ id: 'b-known', enabled: true, keyword: '引爆附近的灵柩' })
+    store.persist()
+
     applyLocalizationStatusSnapshot({ mode: null, mappingState: 'none', resourceVersion: '', scan: { applied: false } })
     assert.equal(effectiveGameLanguage.value, 'en')
+    await Promise.resolve()
+    const localizedUniversal = store.config.presets.find(p => p.id === UNIVERSAL_MECHANIC_PRESET_ID)
+    const localizedCustom = store.config.presets.find(p => p.id === custom.id)
+    assert.equal(localizedUniversal.name, 'Sacred Flora + Strongbox (Universal)')
+    assert.equal(localizedUniversal.targetGroups[1].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+    assert.equal(localizedCustom.name, '我的专属方案')
+    assert.equal(localizedCustom.targetGroups[0].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+    assert.equal(localizedCustom.targetGroups[0].rules[1].keyword, '完全自定义的私密关键词')
+    assert.equal(localizedCustom.blacklist[0].keyword, 'Detonates nearby corpses')
   })
 })
 
@@ -1152,7 +1206,10 @@ test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数�
   )
 
   // 4. 黑名单跨语言一票否决（中文禁词否决英文卡、英文禁词否决繁体卡）
-  const cnPreset = createDefaultMechanicRollerPresets('zh-CN')[1] // 保险箱示例（含中文黑名单 引爆附近的灵柩）
+  const cnPreset = {
+    ...createDefaultMechanicRollerPresets('zh-CN')[0],
+    blacklist: [{ id: 'ban-dd-cn', enabled: true, keyword: '引爆附近的灵柩' }]
+  }
   const banEnCard = evaluateMechanicAffixes(
     ['Contains 6 additional Items', 'Detonates nearby Corpses'],
     cnPreset
@@ -1161,7 +1218,10 @@ test('JS 侧多语言检测、繁简归一、跨语言语义等价匹配、数�
   assert.equal(banEnCard.reason, 'blacklist_hit')
   assert.equal(banEnCard.matchedBlacklist[0].keyword, '引爆附近的灵柩')
 
-  const enPreset = createDefaultMechanicRollerPresets('en')[1] // 英文保险箱示例（含英文黑名单 Detonates nearby corpses）
+  const enPreset = {
+    ...createDefaultMechanicRollerPresets('en')[0],
+    blacklist: [{ id: 'ban-dd-en', enabled: true, keyword: 'Detonates nearby corpses' }]
+  }
   const banTwCard = evaluateMechanicAffixes(
     ['內含 6 個額外物品', '引爆附近的靈柩'],
     enPreset
@@ -3931,7 +3991,7 @@ test('洗出后自动开启（autoTriggerOnMatch）：配置默认值、持久�
   assert.equal(created.autoTriggerOnMatch, false)
   store.activePreset.autoTriggerOnMatch = true
   store.persist()
-  const persisted = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_STORAGE_KEY))
+  const persisted = JSON.parse(storageMap.get(MAP_MECHANIC_ROLLER_PRESETS_STORAGE_KEY))
   const savedPreset = persisted.presets.find(item => item.id === created.id)
   assert.equal(savedPreset.autoTriggerOnMatch, true)
 
@@ -6464,4 +6524,61 @@ test('真实内置 python-runtime 端到端验证：解析到含 cv2 运行时�
   } finally {
     await mgr.shutdown()
   }
+})
+
+test('玩法洗词双服统一预设读写、63 条词库三语互转无损与页面移除「按服务器独立保存」徽章', t => {
+  // 1. 全部 63 条词库标准模板均可唯一反查并实现 zh-CN / zh-TW / en 三语无损互转
+  for (const item of MAP_MECHANIC_AFFIX_SUGGESTIONS) {
+    assert.equal(localizeMechanicRuleKeyword(item.patternCn, 'en'), item.patternEn, `CN->EN 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternEn, 'zh-CN'), item.patternCn, `EN->CN 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternEn, 'zh-TW'), item.patternTw, `EN->TW 失败: ${item.id}`)
+    assert.equal(localizeMechanicRuleKeyword(item.patternTw, 'zh-CN'), item.patternCn, `TW->CN 失败: ${item.id}`)
+  }
+  // 自定义非词库词条原样保留
+  assert.equal(localizeMechanicRuleKeyword('自定义未知词缀 #%', 'en'), '自定义未知词缀 #%')
+
+  // 2. 国服与国际服共享同一预设库本体，但单服启用状态与选中预设 ID 各自独立
+  const storageMap = new Map()
+  const prevStorage = globalThis.localStorage
+  const prevWindow = globalThis.window
+  globalThis.localStorage = {
+    getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+    setItem: (key, value) => storageMap.set(key, String(value)),
+    removeItem: key => storageMap.delete(key)
+  }
+  t.after(() => {
+    setGameLanguageContext({ serverId: 'cn', localizationStatus: null })
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  })
+
+  globalThis.window = { electronAPI: { serverContext: { id: 'cn' } } }
+  setGameLanguageContext({ serverId: 'cn', localizationStatus: null })
+  setActivePinia(createPinia())
+  const cnStore = useMapMechanicRollerStore()
+  cnStore.setEnabled(true)
+  const cnCustom = cnStore.createPreset('双服共享自建方案')
+  cnCustom.targetGroups[0].rules[0].keyword = '神圣动物掉落的命能数量提高 #%'
+  cnCustom.targetGroups[0].rules[0].operator = '>='
+  cnCustom.targetGroups[0].rules[0].value = 80
+  cnStore.persist()
+
+  // 切到国际服英文原版：立即看到国服新建的方案且词库词条自动切为英文，国际服启用状态保持关闭、选中项独立
+  globalThis.window = { electronAPI: { serverContext: { id: 'international' } } }
+  setGameLanguageContext({ serverId: 'international', localizationStatus: null })
+  setActivePinia(createPinia())
+  const intlStore = useMapMechanicRollerStore()
+  assert.equal(intlStore.enabled, false)
+  assert.equal(intlStore.config.activePresetId, UNIVERSAL_MECHANIC_PRESET_ID)
+  assert.equal(intlStore.config.presets.length, 2)
+  const sharedInIntl = intlStore.config.presets.find(item => item.id === cnCustom.id)
+  assert.ok(sharedInIntl)
+  assert.equal(sharedInIntl.name, '双服共享自建方案')
+  assert.equal(sharedInIntl.targetGroups[0].rules[0].keyword, 'Sacred Fauna drop #% increased Quantity of Lifeforce')
+
+  // 3. 页面已移除「按服务器独立保存」冗余徽章
+  const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
+  assert.doesNotMatch(tabSource, /按服务器独立保存/)
 })

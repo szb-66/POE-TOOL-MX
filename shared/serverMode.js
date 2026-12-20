@@ -66,7 +66,7 @@ export const SHARED_SETTINGS_FIELDS = Object.freeze([
   'combatAssist'
 ])
 
-// 五大模块（制作物品、地图制作、剧情、正则）的预设库本体跨服共享；当前选中预设 ID 与剧情进度仍按服独立。
+// 五大模块（制作物品、地图制作、剧情、正则）及玩法洗词的预设库本体跨服共享；当前选中预设 ID、玩法运行态与剧情进度仍按服独立。
 export const SHARED_PRESET_STORAGE_KEYS = Object.freeze([
   'itemPresets',
   'essencePresets',
@@ -77,7 +77,8 @@ export const SHARED_PRESET_STORAGE_KEYS = Object.freeze([
   'storyGuide:v1',
   'vendorRegexPresets',
   'mapRegexPresets',
-  'beastRegexPresets'
+  'beastRegexPresets',
+  'mapMechanicRoller:presets:v1'
 ])
 
 const SHARED_PRESET_KEY_SET = new Set(SHARED_PRESET_STORAGE_KEYS)
