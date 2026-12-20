@@ -376,10 +376,12 @@ test('serverIpcPolicy 双服均放行 price-check-travel-to-hideout 且前端布
   assert.equal(serverChannelFailure({ id: 'international', capabilities: {} }, 'price-check-travel-to-hideout', false, []), null)
 
   const overlayVue = source('src/domains/priceCheck/PriceCheckOverlayView.vue')
-  // 「卖家」列紧邻后面为独立「藏身处」列
-  assert.match(overlayVue, /<span>卖家<\/span><span>藏身处<\/span><span><\/span>/)
+  // 挂单列表仅保留 6 列：价格 | 物等 | 状态 | 时间 | 卖家 | 藏身处（移除最右侧复制私聊列）
+  assert.match(overlayVue, /<div class="listing-head">\s*<span>价格<\/span><span[^>]*>物等<\/span><span[^>]*>状态<\/span><span[^>]*>时间<\/span><span>卖家<\/span><span[^>]*>藏身处<\/span>\s*<\/div>/)
   assert.match(overlayVue, /进藏身处/)
   assert.match(overlayVue, /travel-unavailable/)
+  assert.match(overlayVue, /普通在线挂单暂不支持直传藏身处/)
+  assert.doesNotMatch(overlayVue, /复制私聊|handleCopyWhisper|copyWhisper|copiedListingId|copy-placeholder/)
   // 严禁在查价浮窗中使用 forward 穿透
   assert.doesNotMatch(overlayVue, /setIgnoreMouseEvents/)
 })

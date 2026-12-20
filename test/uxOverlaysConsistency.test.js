@@ -58,18 +58,17 @@ test('制作与洗图浮窗使用统一边框阴影、语义令牌并透传动�
   assert.doesNotMatch(overlayFailureBanner, /#F6D3D1|#f0d7a1/i)
 })
 
-test('查价浮窗具备复制私聊反馈、Esc 快捷关闭、规范设置图标与语义化配色', () => {
+test('查价浮窗保留 6 列挂单结构（无复制私聊残留）、Esc 快捷关闭、规范设置图标与语义化配色', () => {
   const view = readSource('../src/domains/priceCheck/PriceCheckOverlayView.vue')
 
   assert.doesNotMatch(view, />⚙</)
   assert.match(view, /<svg class="settings-icon"/)
   assert.doesNotMatch(view, /import \{[^}]*Setting[^}]*\} from '@element-plus\/icons-vue'/)
 
-  assert.match(view, /const copiedListingId = ref\(null\)/)
-  assert.match(view, /handleCopyWhisper\(listing\)/)
-  assert.match(view, /已复制 ✓/)
-  assert.match(view, /1800/)
-  assert.match(view, /onUnmounted\(\(\) => \{[\s\S]*clearTimeout\(copiedResetTimer\)/)
+  assert.doesNotMatch(view, /copiedListingId|handleCopyWhisper|copyWhisper|copiedResetTimer|复制私聊|已复制 ✓/)
+  assert.match(view, /<span>价格<\/span><span[^>]*>物等<\/span><span[^>]*>状态<\/span><span[^>]*>时间<\/span><span>卖家<\/span><span[^>]*>藏身处<\/span>/)
+  assert.match(view, /handleTravelToHideout\(listing\)/)
+  assert.match(view, /普通在线挂单暂不支持直传藏身处/)
 
   assert.match(view, /function handleKeydown\(event\)/)
   assert.match(view, /event\.key !== 'Escape'/)
@@ -159,7 +158,7 @@ test('三大浮窗 SSR 渲染验证动态急停提示、查价底栏提示及背
   assert.equal(mapDone('.status-footer .match-success').text().trim(), '已完成')
   assert.equal(mapDone('.status-footer .match-pending').length, 0)
 
-  // 4. 查价浮窗预览态渲染复制按钮、规范图标与底部快捷提示
+  // 4. 查价浮窗预览态渲染 6 列挂单（含藏身处列、无复制私聊按钮）、规范图标与底部快捷提示
   const priceApp = createSSRApp(PriceCheckOverlayView, {
     previewMode: true,
     previewState: {
@@ -174,8 +173,11 @@ test('三大浮窗 SSR 渲染验证动态急停提示、查价底栏提示及背
         stats: []
       },
       result: {
-        total: 1,
-        listings: [{ id: 'listing-1', amount: 80, currency: 'divine', itemLevel: 84, online: true, seller: 'Exile', whisper: '@Exile hi' }]
+        total: 2,
+        listings: [
+          { id: 'listing-1', amount: 80, currency: 'divine', itemLevel: 84, online: true, instantBuyout: true, hasHideoutToken: true, seller: 'Exile' },
+          { id: 'listing-2', amount: 85, currency: 'divine', itemLevel: 85, online: true, instantBuyout: false, hasHideoutToken: false, seller: 'NormalSeller' }
+        ]
       }
     }
   }).use(createPinia())
@@ -183,7 +185,12 @@ test('三大浮窗 SSR 渲染验证动态急停提示、查价底栏提示及背
     priceApp.component(name, { render() { return h('div', this.$slots.default?.()) } })
   }
   const priceHtml = load(await renderToString(priceApp))
-  assert.equal(priceHtml('.listing .copy').text().trim(), '复制')
+  const headLabels = priceHtml('.listing-head > span').map((_, el) => priceHtml(el).text().trim()).get()
+  assert.deepEqual(headLabels, ['价格', '物等', '状态', '时间', '卖家', '藏身处'])
+  assert.equal(priceHtml('.listing .copy').length, 0)
+  assert.equal(priceHtml('.listing .travel-btn').text().trim(), '进藏身处')
+  assert.equal(priceHtml('.listing .travel-unavailable').text().trim(), '-')
+  assert.equal(priceHtml('.listing .travel-unavailable').attr('title'), '普通在线挂单暂不支持直传藏身处')
   assert.equal(priceHtml('.overlay-footer .overlay-kbd').text().trim(), 'Esc')
   assert.match(priceHtml('.overlay-footer .footer-hints').text(), /点击词缀开关筛选 · Esc 关闭 · 拖动顶栏移动/)
   assert.match(priceHtml('.overlay-footer .disclaimer').text(), /挂单参考，不代表成交价/)

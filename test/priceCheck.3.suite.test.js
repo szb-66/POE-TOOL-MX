@@ -861,7 +861,8 @@ test('查价组件预览模式隔离生命周期与外部操作', () => {
   assert.match(view, /async function retryCatalog\(\) \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /async function resolveIdentity\(candidateKey\) \{\s*if \(props\.previewMode\) return/)
   assert.match(view, /async function selectStatCandidate\(unknown, candidate\) \{\s*if \(props\.previewMode\) return/)
-  assert.match(view, /function copyWhisper\(text\) \{\s*if \(props\.previewMode\) return/)
+  assert.match(view, /async function handleTravelToHideout\(listing\) \{[\s\S]*if \(props\.previewMode\) \{/)
+  assert.doesNotMatch(view, /function copyWhisper\b|handleCopyWhisper/)
 })
 
 test('查价预览保留本地交互并禁用搜索、网页市集和关闭', () => {

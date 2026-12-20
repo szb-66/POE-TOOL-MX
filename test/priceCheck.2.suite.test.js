@@ -420,6 +420,13 @@ async function mountOverlay(openOfficial, initialSnapshot = null) {
       parent.children.splice(index < 0 ? parent.children.length : index, 0, target)
     },
     remove(target) { if (target.parent) target.parent.children.splice(target.parent.children.indexOf(target), 1) },
+    insertStaticContent(content, parent, anchor) {
+      const staticNode = node('static', content)
+      staticNode.parent = parent
+      const index = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(index < 0 ? parent.children.length : index, 0, staticNode)
+      return [staticNode, staticNode]
+    },
     parentNode: target => target.parent, nextSibling: target => target.parent?.children[target.parent.children.indexOf(target) + 1]
   })
   const root = node('root'), app = renderer.createApp(component)

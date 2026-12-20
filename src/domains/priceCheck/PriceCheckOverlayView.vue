@@ -408,7 +408,7 @@
         </div>
         <template v-if="resultView === 'list'">
           <div class="listing-head">
-            <span>价格</span><span>物等</span><span>状态</span><span>时间</span><span>卖家</span><span>藏身处</span><span></span>
+            <span>价格</span><span>物等</span><span>状态</span><span>时间</span><span>卖家</span><span>藏身处</span>
           </div>
           <div
             v-for="listing in state.result.listings || []"
@@ -445,19 +445,9 @@
                 <span
                   v-else
                   class="travel-unavailable"
-                  title="普通在线挂单不支持直传藏身处，请点右侧复制私聊"
+                  title="普通在线挂单暂不支持直传藏身处"
                 >-</span>
               </span>
-              <button
-                v-if="listing.whisper"
-                type="button"
-                class="copy"
-                :class="{ copied: copiedListingId === listing.id }"
-                :title="copiedListingId === listing.id ? '已复制私聊文本' : '复制私聊文本'"
-                @mouseenter="clearHoverPreviewImmediately"
-                @click.stop="handleCopyWhisper(listing)"
-              >{{ copiedListingId === listing.id ? '已复制 ✓' : '复制' }}</button>
-              <span v-else class="copy-placeholder"></span>
             </div>
             <div v-if="isListingExpanded(listing.id) && listing.itemPreview" class="listing-inline-drawer" @click.stop>
               <ListingItemPreviewCard
@@ -620,7 +610,6 @@ const reportingError = ref(false)
 const reportErrorFailure = ref('')
 const localReportedFeedbackId = ref('')
 const actionError = ref('')
-const copiedListingId = ref(null)
 const travellingListingId = ref(null)
 const overlayShellRef = ref(null)
 const hoverPreviewRef = ref(null)
@@ -634,17 +623,13 @@ const hoveredPreview = reactive({
   maxHeight: 420
 })
 let hoverPreviewTimer = null
-let copiedResetTimer = null
 watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message], () => {
   actionError.value = ''
   reportErrorFailure.value = ''
   localReportedFeedbackId.value = ''
-  copiedListingId.value = null
   travellingListingId.value = null
   expandedListingIds.value = new Set()
   clearHoverPreviewImmediately()
-  clearTimeout(copiedResetTimer)
-  copiedResetTimer = null
 })
 const filtersCollapsed = ref(false)
 const stateFiltersCollapsed = ref(false)
@@ -1106,19 +1091,6 @@ async function openOfficial() {
   } finally {
     openingOfficial.value = false
   }
-}
-function copyWhisper(text) {
-  if (props.previewMode) return
-  void electronApi.clipboard.writeText(text)
-}
-function handleCopyWhisper(listing) {
-  if (!listing?.whisper) return
-  copyWhisper(listing.whisper)
-  copiedListingId.value = listing.id
-  clearTimeout(copiedResetTimer)
-  copiedResetTimer = setTimeout(() => {
-    if (copiedListingId.value === listing.id) copiedListingId.value = null
-  }, 1800)
 }
 const habitMenuRef = ref(null)
 const habitMenu = reactive({
@@ -1638,8 +1610,6 @@ onUnmounted(() => {
     window.removeEventListener('scroll', handleWindowScroll, true)
   }
   clearHoverPreviewImmediately()
-  clearTimeout(copiedResetTimer)
-  copiedResetTimer = null
   distributionController.reset()
   removeListener?.()
   removeSettingsListener?.()
@@ -1851,8 +1821,12 @@ button:disabled { opacity: .45; cursor: default; }
 .action-row .secondary:hover:not(:disabled) { color: var(--text-primary); background: var(--surface-hover); border-color: var(--control-hover-border); }
 .action-row button { min-height: 24px; padding: 2px var(--overlay-space-2); font-size: var(--overlay-font-size-small); }
 .result-heading { display: flex; justify-content: center; align-items: baseline; gap: 8px; padding: 5px; font-size: 14px; }
-.listing-head, .listing { display: grid; grid-template-columns: minmax(74px, 0.95fr) 32px 54px 44px minmax(64px, 1fr) 66px 52px; gap: 4px; align-items: center; padding: 5px 6px; }
+.listing-head, .listing { display: grid; grid-template-columns: minmax(86px, 0.85fr) 36px 58px 48px minmax(110px, 1.45fr) 72px; gap: 6px; align-items: center; padding: 5px 8px; }
 .listing-head { color: var(--text-secondary); background: var(--app-bg); font-weight: 700; font-size: 11px; }
+.listing-head > span:nth-child(2),
+.listing-head > span:nth-child(3),
+.listing-head > span:nth-child(4),
+.listing-head > span:nth-child(6) { text-align: center; }
 .listing-item { border-bottom: 1px solid var(--border-base); background: var(--surface-1); }
 .listing { min-height: 36px; transition: background-color .12s ease; }
 .listing.has-preview { cursor: pointer; }
@@ -1862,20 +1836,16 @@ button:disabled { opacity: .45; cursor: default; }
 .listing-price { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-numeric); font-size: 11px; }
 .listing-ilvl { font-family: var(--font-numeric); font-size: 11px; text-align: center; }
 .listing-status { font-size: 10px; text-align: center; white-space: nowrap; }
-.listing-time { font-size: 10px; color: var(--text-secondary); white-space: nowrap; }
+.listing-time { font-size: 10px; color: var(--text-secondary); text-align: center; white-space: nowrap; }
 .listing .instant { color: var(--text-primary); background: var(--danger-color); border-radius: 4px; padding: 2px 4px; text-align: center; }
 .seller { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .hideout-cell { display: flex; align-items: center; justify-content: center; }
-.travel-btn { width: 100%; min-height: 24px; padding: 2px 5px; font-size: 10px; font-weight: 700; white-space: nowrap; color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); transition: background-color .15s ease, border-color .15s ease, opacity .15s ease; }
+.travel-btn { width: 100%; min-height: 24px; padding: 2px 6px; font-size: 10px; font-weight: 700; white-space: nowrap; color: var(--brand-on-color); background: var(--brand-color); border-color: var(--brand-color); transition: background-color .15s ease, border-color .15s ease, opacity .15s ease; }
 .travel-btn:hover:not(:disabled) { color: var(--brand-on-color); background: color-mix(in srgb, var(--brand-color) 84%, white); border-color: color-mix(in srgb, var(--brand-color) 84%, white); }
 .travel-btn.travelling { opacity: 0.72; }
 .travel-unavailable { color: var(--text-secondary); font-family: var(--font-numeric); font-size: 11px; user-select: none; }
-.copy { min-height: 24px; padding: 2px 5px; font-size: 10px; white-space: nowrap; color: color-mix(in srgb, var(--brand-color) 78%, white); transition: color .15s ease, background-color .15s ease, border-color .15s ease; }
-.copy-placeholder { display: block; }
 .listing-inline-drawer { padding: 0 6px 6px; }
 .listing-hover-popover { position: fixed; z-index: 9990; pointer-events: none; overflow: hidden; }
-.copy.copied { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); font-weight: 700; }
-.copy.copied:hover:not(:disabled) { color: var(--brand-on-color); background: var(--success-color); border-color: var(--success-color); }
 .load-more { display: block; margin: 7px auto; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
 .error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-md); background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-1)); }
