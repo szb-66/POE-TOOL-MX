@@ -703,10 +703,16 @@ function pickBetterVariantOutcome(currentBest, candidate) {
     if (nextSteps !== curSteps) return nextSteps < curSteps ? candidate : currentBest
     return nextEff > curEff ? candidate : currentBest
   }
-  // Both intercepted: fewer violations first, then higher score
+  // Both intercepted: fewer violations first, then higher score (fewer crafting steps wins ties)
   const curViols = currentBest.check.violations?.length || 0
   const nextViols = candidate.check.violations?.length || 0
   if (nextViols !== curViols) return nextViols < curViols ? candidate : currentBest
+  if (Math.abs(nextEff - curEff) > 0.15) {
+    return nextEff > curEff ? candidate : currentBest
+  }
+  const curSteps = currentBest.variant.craftingSteps?.length || 0
+  const nextSteps = candidate.variant.craftingSteps?.length || 0
+  if (nextSteps !== curSteps) return nextSteps < curSteps ? candidate : currentBest
   return nextEff > curEff ? candidate : currentBest
 }
 
@@ -870,7 +876,8 @@ export class TradeAdvisor {
         continue
       }
 
-      const isUniqueItem = sourceKind !== 'rare' || Number(entry.item.frameType) === 3
+      const frameType = Number(entry.item.frameType)
+      const isUniqueItem = sourceKind !== 'rare' || frameType === 3 || frameType === 9
       const isJewelSlot = isJewelSlotName(slotName) || slotWeightEntry?.slotKind === 'jewel' || slotWeightEntry?.slotKind === 'abyss_jewel'
       const variants = (isUniqueItem || isJewelSlot)
         ? [{ variantId: 'base', rawText: translated.text, craftingSteps: [] }]
