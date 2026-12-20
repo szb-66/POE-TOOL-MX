@@ -4,6 +4,9 @@ import net from 'node:net'
 const PIPE_PATTERN = /^\\\\\.\\pipe\\PoECNHelper\.ElevatedAutomation\.[A-Za-z0-9._-]{8,128}$/u
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 const RETRYABLE = new Set(['ENOENT', 'EPIPE', 'ECONNREFUSED', 'EAGAIN', 'EBUSY'])
+const ALLOWED_HELLO_KEYS = new Set(['type', 'protocolVersion', 'hostProcessId', 'capabilities'])
+const MAX_HELLO_CAPABILITIES = 32
+const MAX_HELLO_CAPABILITY_LENGTH = 64
 
 export class ElevatedPipeError extends Error {
   constructor(code, message) {
@@ -19,6 +22,7 @@ export class NamedPipeHostConnection extends EventEmitter {
     this.socket = socket
     this.buffer = ''
     this.hello = null
+    this.capabilities = []
     this.lastError = null
     this.closed = false
     socket.setEncoding?.('utf8')
@@ -89,13 +93,34 @@ export class NamedPipeHostConnection extends EventEmitter {
   }
 
   _validateHello(expectedHostProcessId, value = this.hello) {
-    const keys = value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.keys(value).sort().join(',')
-      : ''
-    if (keys !== 'hostProcessId,protocolVersion,type' || value.type !== 'hello' || value.protocolVersion !== 1 || value.hostProcessId !== expectedHostProcessId) {
+    const isPlainObject = Boolean(value && typeof value === 'object' && !Array.isArray(value))
+    const keys = isPlainObject ? Object.keys(value) : []
+    const keysAllowed = isPlainObject
+      && keys.includes('type')
+      && keys.includes('protocolVersion')
+      && keys.includes('hostProcessId')
+      && keys.every(key => ALLOWED_HELLO_KEYS.has(key))
+    const hasCapabilities = isPlainObject && Object.prototype.hasOwnProperty.call(value, 'capabilities')
+    const capabilitiesValid = !hasCapabilities || (
+      Array.isArray(value.capabilities)
+      && value.capabilities.length <= MAX_HELLO_CAPABILITIES
+      && value.capabilities.every(item => (
+        typeof item === 'string'
+        && item.trim().length > 0
+        && item.length <= MAX_HELLO_CAPABILITY_LENGTH
+      ))
+    )
+    if (
+      !keysAllowed
+      || !capabilitiesValid
+      || value.type !== 'hello'
+      || value.protocolVersion !== 1
+      || value.hostProcessId !== expectedHostProcessId
+    ) {
       this.close()
       throw new ElevatedPipeError('HOST_IDENTITY_MISMATCH', '命名管道 Host 身份不匹配')
     }
+    this.capabilities = hasCapabilities ? [...value.capabilities] : []
     return this
   }
 

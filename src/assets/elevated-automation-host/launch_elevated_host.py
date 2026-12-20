@@ -99,6 +99,7 @@ def launch_elevated_host(
     host_path,
     descriptor_b64,
     *,
+    verb="runas",
     is_file=os.path.isfile,
     shell32=None,
     kernel32=None,
@@ -128,7 +129,7 @@ def launch_elevated_host(
     sei = SHELLEXECUTEINFOW()
     sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
-    sei.lpVerb = "runas"
+    sei.lpVerb = verb
     sei.lpFile = target_exe
     sei.lpParameters = build_host_parameters(host_path, descriptor_b64)
     sei.lpDirectory = os.path.dirname(host_path)

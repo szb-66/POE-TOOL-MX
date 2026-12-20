@@ -219,15 +219,49 @@ test('RunAs 启动参数直调明文 launch_elevated_host.py，彻底移除 Powe
   )
 })
 
-test('命名管道握手校验 Host PID 且拒绝身份不匹配', async () => {
-  const socket = new EventEmitter()
-  socket.write = (_body, _enc, cb) => cb?.(null)
-  socket.end = () => {}
-  socket.destroy = () => {}
-  const connection = new NamedPipeHostConnection(socket)
-  const waiting = connection.waitForHello(5555, 2000)
-  socket.emit('data', `${JSON.stringify({ type: 'hello', protocolVersion: 1, hostProcessId: 9999 })}\n`)
-  await assert.rejects(waiting, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+test('命名管道握手校验 Host PID 与可选 capabilities，并拒绝身份不匹配或非法字段', async () => {
+  const makeSocket = () => {
+    const socket = new EventEmitter()
+    socket.write = (_body, _enc, cb) => cb?.(null)
+    socket.end = () => {}
+    socket.destroy = () => {}
+    return socket
+  }
+
+  // 1. 携带合法 capabilities（含 hotkey-bridge）的 hello 必须握手通过并透出能力列表
+  const okSocket = makeSocket()
+  const okConn = new NamedPipeHostConnection(okSocket)
+  const okWait = okConn.waitForHello(5555, 2000)
+  okSocket.emit('data', `${JSON.stringify({
+    type: 'hello',
+    protocolVersion: 1,
+    hostProcessId: 5555,
+    capabilities: ['hotkey-bridge']
+  })}\n`)
+  await okWait
+  assert.deepEqual(okConn.capabilities, ['hotkey-bridge'])
+  okConn.close()
+
+  // 2. PID 不匹配必须拒绝
+  const mismatchSocket = makeSocket()
+  const mismatchConn = new NamedPipeHostConnection(mismatchSocket)
+  const mismatchWait = mismatchConn.waitForHello(5555, 2000)
+  mismatchSocket.emit('data', `${JSON.stringify({ type: 'hello', protocolVersion: 1, hostProcessId: 9999 })}\n`)
+  await assert.rejects(mismatchWait, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+
+  // 3. 未知额外字段或非法 capabilities 类型必须拒绝
+  for (const badHello of [
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, extra: true },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: 'hotkey-bridge' },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: [''] },
+    { type: 'hello', protocolVersion: 1, hostProcessId: 5555, capabilities: [123] }
+  ]) {
+    const badSocket = makeSocket()
+    const badConn = new NamedPipeHostConnection(badSocket)
+    const badWait = badConn.waitForHello(5555, 2000)
+    badSocket.emit('data', `${JSON.stringify(badHello)}\n`)
+    await assert.rejects(badWait, error => error instanceof ElevatedPipeError && error.code === 'HOST_IDENTITY_MISMATCH')
+  }
 })
 
 test('智能按需代理：游戏为普通权限时本地执行且零 UAC', async () => {
@@ -1015,6 +1049,126 @@ print(json.dumps({"ok": True}))
 `
       const out = execFileSync(pythonPath, ['-c', pyScript], { encoding: 'utf8', timeout: 10000 })
       assert.match(out, /"ok":\s*true/)
+    }
+  }
+})
+
+test('Windows 真实进程集成：launch_elevated_host -> pythonw host.py -> connectNamedPipeHost 握手、热键同步与受管子进程代理全链路通过', async () => {
+  if (process.platform !== 'win32') return
+  const { execFileSync } = await import('node:child_process')
+  const { detectPythonPath } = await import('../electron/modules/python/detector.js')
+  const {
+    resolveElevatedHostPath,
+    resolveElevatedResourceRoot
+  } = await import('../electron/modules/elevatedAutomation/index.js')
+
+  const pythonPath = detectPythonPath()
+  if (!pythonPath) return
+
+  const hostPath = resolveElevatedHostPath({ isPackaged: false })
+  const hostDir = path.dirname(hostPath)
+  const resourceRoot = resolveElevatedResourceRoot({ isPackaged: false })
+  const priceCopyScript = path.join(resourceRoot, 'price_copy_helper.py')
+  let launchedPid = null
+
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath, hostPath, resourceRoot }),
+    launchHost: async ({ pythonPath: py, hostPath: host, resourceRoot: resRoot, pipeName, parentProcessId }) => {
+      const descriptor = Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        pipeName,
+        parentProcessId,
+        resourceRoot: resRoot
+      }), 'utf8').toString('base64')
+      // 直接调用 launch_elevated_host.launch_elevated_host（仅将 verb 切换为 open 以避免自动化测试弹出 UAC），
+      // 真实验证 pythonw.exe 选取、ShellExecuteExW 启动、GetProcessId 与 80ms 探活全链路。
+      const launcherScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(hostDir)})
+import launch_elevated_host
+res = launch_elevated_host.launch_elevated_host(
+    ${JSON.stringify(py)},
+    ${JSON.stringify(host)},
+    ${JSON.stringify(descriptor)},
+    verb="open",
+)
+print(json.dumps(res, ensure_ascii=False))
+`
+      const out = execFileSync(py, ['-I', '-c', launcherScript], { encoding: 'utf8', timeout: 10000 })
+      const payload = JSON.parse(out.trim().split(/\r?\n/).pop())
+      assert.equal(payload.ok, true, `真实启动器拉起 host.py 失败：${out}`)
+      launchedPid = payload.processId
+      return { processId: payload.processId }
+    },
+    connectHost: options => connectNamedPipeHost({ ...options, timeoutMs: 8000 }),
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+
+  try {
+    // 1. 真实命名管道连接与 hello 身份/能力校验（绝不能报 HOST_IDENTITY_MISMATCH）
+    const connection = await broker.ensureConnected()
+    assert.equal(connection.hello?.hostProcessId, launchedPid)
+    assert.ok(connection.capabilities.includes('hotkey-bridge'))
+
+    // 2. 真实 Win32 RegisterHotKey 同步（使用高编号功能键避免与本机常规键冲突）
+    const syncRes = await broker.syncHotkeys([
+      { key: 'mechanicRollStart', accelerator: 'F23' },
+      { key: 'end', accelerator: 'Alt+Shift+F24' }
+    ])
+    assert.equal(syncRes.supported, true)
+    assert.equal(syncRes.connected, true)
+    assert.deepEqual(syncRes.registered.sort(), ['Alt+Shift+F24', 'F23'])
+    assert.deepEqual(syncRes.failed, [])
+
+    // 3. 真实经由 pythonw host.py 代理启动受管常驻子进程并验证双向 stdin/stdout 通信
+    const child = await broker.spawnSmart({
+      operationId: 'price.copy-item',
+      pythonPath,
+      localScriptPath: priceCopyScript,
+      args: ['resident'],
+      stdin: 'pipe',
+      forceElevated: true
+    })
+    assert.equal(child.isRemoteElevated, true)
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('受管子进程响应超时')), 10000)
+      let buffer = ''
+      child.stdout.on('data', chunk => {
+        buffer += chunk.toString('utf8')
+        const idx = buffer.indexOf('\n')
+        if (idx >= 0) {
+          clearTimeout(timer)
+          resolve(JSON.parse(buffer.slice(0, idx).trim()))
+        }
+      })
+      child.once('error', error => { clearTimeout(timer); reject(error) })
+      child.once('close', code => { clearTimeout(timer); reject(new Error(`受管子进程提前退出 code=${code}`)) })
+      child.stdin.write(`${JSON.stringify({ id: 'real-pipe-1', action: 'check' })}\n`)
+    })
+    assert.equal(reply.id, 'real-pipe-1')
+    assert.equal(typeof reply.ok, 'boolean')
+    child.stdin.write(`${JSON.stringify({ action: 'quit' })}\n`)
+    await new Promise(resolve => child.once('close', resolve))
+
+    // 4. 优雅 shutdown 后宿主进程应彻底退出，不残留孤儿进程
+    await broker.shutdown()
+    let stillAlive = true
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        process.kill(launchedPid, 0)
+        await new Promise(resolve => setTimeout(resolve, 100))
+      } catch {
+        stillAlive = false
+        break
+      }
+    }
+    assert.equal(stillAlive, false, `host.py (PID=${launchedPid}) 在 shutdown 后未退出`)
+  } finally {
+    await broker.shutdown().catch(() => {})
+    if (launchedPid) {
+      try { process.kill(launchedPid, 'SIGKILL') } catch {}
     }
   }
 })
