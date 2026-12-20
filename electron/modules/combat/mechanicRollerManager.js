@@ -129,6 +129,7 @@ export class MapMechanicRollerManager {
     this.stopWaiters = []
     this.lockHeld = false
     this.suppressNextStopFeedback = false
+    this._matchPreviewActive = false
 
     this.runtimeConfig = null
     this.latestAutomationTiming = null
@@ -224,8 +225,9 @@ export class MapMechanicRollerManager {
 
   _emitStatus(extra = {}) {
     this.statusSeq += 1
-    const payload = { ...this.getStatus(), ...extra }
-    const shouldNotifyOverlay = (
+    const { skipOverlayNotify = false, ...restExtra } = extra || {}
+    const payload = { ...this.getStatus(), ...restExtra }
+    const shouldNotifyOverlay = !skipOverlayNotify && (
       (payload.event === 'starting' && payload.coldStart === true)
       || payload.event === 'started'
       || payload.event === 'stopped'
@@ -845,6 +847,7 @@ export class MapMechanicRollerManager {
     if (kind === 'started') {
       if (this.status === 'stopping' || !this.rollCommandSent) return
       this.status = 'running'
+      this._matchPreviewActive = false
       this.operations = 0
       this.rollsPerSecond = 0
       this.avgRoundMs = 0
@@ -910,6 +913,68 @@ export class MapMechanicRollerManager {
       })
       return
     }
+    if (kind === 'match_preview') {
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
+      if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      this.lastStopCode = String(event.stopCode || 'matched')
+      this.lastStopReason = String(event.reason || '')
+      if (event.observation) {
+        this.lastObservation = event.observation
+        this.observationSeq += 1
+      }
+      if (event.decision) this.lastDecision = event.decision
+      this._matchPreviewActive = true
+      // 命中预览期间保持 DWM 防捕获保护锁，确保 220ms 稳态复核截屏绝不拍入绿框与横幅，同时瞬间向人眼弹出命中浮窗
+      this._setFeedbackCaptureActiveLock(true)
+      const matchedRegions = Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : []
+      this._notifyFeedbackOverlay({
+        ...this.getStatus(),
+        event: 'stopped',
+        lastStopCode: this.lastStopCode,
+        lastStopReason: this.lastStopReason,
+        windowBounds: event.windowBounds || null,
+        cardScreenRegion: event.cardScreenRegion || null,
+        matchedScreenRegions: matchedRegions,
+        ...(this.emergencyStopShortcut ? { emergencyStopShortcut: this.emergencyStopShortcut } : {})
+      })
+      this._emitStatus({
+        event: 'match_preview',
+        skipOverlayNotify: true,
+        ...(event.observation ? { observation: event.observation } : {}),
+        ...(event.decision ? { decision: event.decision } : {}),
+        windowBounds: event.windowBounds || null,
+        cardScreenRegion: event.cardScreenRegion || null,
+        matchedScreenRegions: matchedRegions
+      })
+      return
+    }
+    if (kind === 'match_reverted') {
+      this._matchPreviewActive = false
+      this.lastStopCode = ''
+      this.lastStopReason = ''
+      if (Number.isFinite(Number(event.operations))) this.operations = Number(event.operations)
+      if (Number.isFinite(Number(event.rollsPerSecond))) this.rollsPerSecond = Number(event.rollsPerSecond)
+      if (Number.isFinite(Number(event.avgRoundMs))) this.avgRoundMs = Number(event.avgRoundMs)
+      if (event.observation) {
+        this.lastObservation = event.observation
+        this.observationSeq += 1
+      }
+      if (event.decision) this.lastDecision = event.decision
+      try {
+        this.feedbackOverlay?.hide?.()
+      } catch {
+        // 忽略撤回误命中浮窗异常
+      }
+      this._setFeedbackCaptureActiveLock(true)
+      this._emitStatus({
+        event: 'progress',
+        ...(event.observation ? { observation: event.observation } : {}),
+        ...(event.decision ? { decision: event.decision } : {}),
+        message: event.message || '检测到滞后回包覆盖，正在继续洗词…'
+      })
+      return
+    }
     if (kind === 'stopped') {
       this.rollCommandSent = false
       this.status = 'idle'
@@ -923,6 +988,13 @@ export class MapMechanicRollerManager {
         this.observationSeq += 1
       }
       if (event.decision) this.lastDecision = event.decision
+      const alreadyPreviewed = Boolean(
+        event.alreadyPreviewed
+        && this._matchPreviewActive
+        && this.lastStopCode === 'matched'
+        && !this.suppressNextStopFeedback
+      )
+      this._matchPreviewActive = false
       const stopAnchor = this.activeRollAnchor
       const stopCardRegion = this.activeRollCardRegion
       this.activeRollAnchor = null
@@ -941,8 +1013,19 @@ export class MapMechanicRollerManager {
       this._releaseLock()
       this._resolveStopWaiters()
       this._setFeedbackCaptureActiveLock(false)
+      if (alreadyPreviewed) {
+        // 稳态复核确认未发生词条变化：解除截屏保护锁并保留已秒弹的命中浮窗，避免 220ms 后闪烁重播入场动画
+        try {
+          this.feedbackOverlay?.setCaptureProtected?.(false)
+        } catch {
+          // 忽略浮窗保护态恢复异常
+        }
+      }
       this._emitStatus({
         event: 'stopped',
+        skipOverlayNotify: alreadyPreviewed,
+        ...(event.observation ? { observation: event.observation } : {}),
+        ...(event.decision ? { decision: event.decision } : {}),
         windowBounds: event.windowBounds || null,
         cardScreenRegion: event.cardScreenRegion || null,
         matchedScreenRegions: Array.isArray(event.matchedScreenRegions) ? event.matchedScreenRegions : [],
@@ -970,6 +1053,7 @@ export class MapMechanicRollerManager {
 
     const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
     this.status = 'idle'
+    this._matchPreviewActive = false
     this.activeRollAnchor = null
     this.activeRollCardRegion = null
     this._releaseLock()
@@ -1211,6 +1295,7 @@ export class MapMechanicRollerManager {
     this.activeRollCardRegion = pythonConfig.cardRegion || null
     this.status = 'starting'
     this.suppressNextStopFeedback = false
+    this._matchPreviewActive = false
     this.operations = 0
     this.maxOperations = pythonConfig.maxOperations
     this.rollsPerSecond = 0

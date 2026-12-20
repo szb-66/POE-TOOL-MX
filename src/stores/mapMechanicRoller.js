@@ -400,25 +400,50 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     source = 'roll',
     timestamp = Date.now(),
     observationSeq = 0,
-    requestId = ''
+    requestId = '',
+    promoteToLatest = false,
+    allowUpdateObservation = false
   } = {}) {
     if (!observation || typeof observation !== 'object') return false
     const normalizedSeq = Number.isInteger(Number(observationSeq)) && Number(observationSeq) > 0
       ? Number(observationSeq)
       : 0
     const normalizedReqId = String(requestId || '').trim()
+    const nextSig = buildObservationSignature(observation)
+
+    const updateOrPromoteExisting = existingIndex => {
+      const existing = recognitionHistory.value[existingIndex]
+      const prevSig = buildObservationSignature(existing.observation)
+      const obsChanged = Boolean(nextSig && nextSig !== prevSig)
+      if (obsChanged && !allowUpdateObservation) {
+        return null
+      }
+      if (obsChanged) {
+        existing.observation = cloneSnapshot(observation)
+        existing.timestamp = Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now()
+      }
+      if (decision) existing.decision = cloneSnapshot(decision)
+      if (promoteToLatest && existingIndex > 0) {
+        const nextList = [...recognitionHistory.value]
+        const [moved] = nextList.splice(existingIndex, 1)
+        nextList.unshift(moved)
+        recognitionHistory.value = nextList
+      }
+      return false
+    }
+
     if (normalizedSeq > 0) {
-      const existing = recognitionHistory.value.find(item => item.observationSeq === normalizedSeq)
-      if (existing) {
-        if (decision) existing.decision = cloneSnapshot(decision)
-        return false
+      const existingIndex = recognitionHistory.value.findIndex(item => item.observationSeq === normalizedSeq)
+      if (existingIndex >= 0) {
+        const res = updateOrPromoteExisting(existingIndex)
+        if (res !== null) return res
       }
     }
     if (normalizedReqId) {
-      const existing = recognitionHistory.value.find(item => item.requestId === normalizedReqId)
-      if (existing) {
-        if (decision) existing.decision = cloneSnapshot(decision)
-        return false
+      const existingIndex = recognitionHistory.value.findIndex(item => item.requestId === normalizedReqId)
+      if (existingIndex >= 0) {
+        const res = updateOrPromoteExisting(existingIndex)
+        if (res !== null) return res
       }
     }
     recognitionSeqCounter += 1
@@ -480,8 +505,27 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     const incomingObsSeq = Number(payload.observationSeq)
     const hasObsSeq = Number.isInteger(incomingObsSeq) && incomingObsSeq > 0
     const eventName = String(payload.event || '')
+    const isTerminalOrPreview = eventName === 'stopped' || eventName === 'match_preview'
     if (incomingObs && typeof incomingObs === 'object') {
-      if (hasObsSeq) {
+      if (isTerminalOrPreview) {
+        const latest = recognitionHistory.value[0]
+        const latestSig = buildObservationSignature(latest?.observation)
+        const nextSig = buildObservationSignature(incomingObs)
+        if (latest && nextSig && nextSig === latestSig) {
+          if (incomingDec) latest.decision = cloneSnapshot(incomingDec)
+          if (hasObsSeq && !latest.observationSeq) latest.observationSeq = incomingObsSeq
+        } else {
+          recordRecognition({
+            observation: incomingObs,
+            decision: incomingDec,
+            source: 'roll',
+            observationSeq: hasObsSeq ? incomingObsSeq : 0,
+            requestId: payload.requestId,
+            promoteToLatest: true,
+            allowUpdateObservation: true
+          })
+        }
+      } else if (hasObsSeq) {
         recordRecognition({
           observation: incomingObs,
           decision: incomingDec,
@@ -496,19 +540,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
           source: 'roll',
           requestId: payload.requestId
         })
-      } else if (eventName === 'stopped') {
-        const latest = recognitionHistory.value[0]
-        const latestSig = buildObservationSignature(latest?.observation)
-        const nextSig = buildObservationSignature(incomingObs)
-        if (!latest || (nextSig && nextSig !== latestSig)) {
-          recordRecognition({
-            observation: incomingObs,
-            decision: incomingDec,
-            source: 'roll'
-          })
-        } else if (incomingDec) {
-          latest.decision = cloneSnapshot(incomingDec)
-        }
       } else if (payload.observation && !['clicked', 'triggered', 'ready', 'warming', 'started', 'starting', 'shutdown', 'worker_exited'].includes(eventName)) {
         recordRecognition({
           observation: incomingObs,

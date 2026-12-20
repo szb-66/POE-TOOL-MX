@@ -7758,15 +7758,21 @@ import map_mechanic_roller as mmr
 W, H = 3840, 2160
 templates = {k: art for k, _n, art in v.load_currency_templates()}
 
-def build_4k_card(affix_specs, currencies=("chaos", "scouring")):
+def build_4k_card(affix_specs, currencies=("chaos", "scouring"), *, fixed_bottom_y=None):
     img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
-    cx, cy = 1280, 680
+    cx = 1280
     cw, hdr_h = 560, 108
+    total_h = hdr_h + 98 + len(affix_specs) * 44 + 12
+    if fixed_bottom_y is not None:
+        by2 = int(fixed_bottom_y)
+        cy = by2 - total_h
+    else:
+        cy = 680
+        by2 = cy + total_h
     by1 = cy + hdr_h
     guard_y = by1 + 22
     div_y_draw = by1 + 74
     line_ys = [by1 + 98 + i * 44 for i in range(len(affix_specs))]
-    by2 = by1 + 98 + len(affix_specs) * 44 + 12
     cv2.rectangle(img, (cx, cy), (cx + cw, by1), (24, 30, 36), -1)
     cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 4)
     cv2.rectangle(img, (cx + 8, cy + 8), (cx + 68, by1 - 8), (66, 152, 198), -1)
@@ -7800,11 +7806,15 @@ def build_4k_card(affix_specs, currencies=("chaos", "scouring")):
         icon_centers[key] = (ix + iw // 2, ty + icon_h // 2)
     return img, {"x": cx, "y": cy, "width": cw, "height": by2 - cy}, icon_centers
 
-# 1. 短卡(2行) -> 满词长卡(6行)：追踪 ROI 底部预留必须完整容纳长卡 + 通货栏无裁切
+# 1. 真实物理模型：底边与通货固定不动，2 行短卡洗成 6 行长卡（顶部大幅上移）时追踪 ROI 顶部与底部均零裁切
 img2, cr2, centers2 = build_4k_card([
     ("神圣动物生成率提高 20%", (136, 136, 255), 1356),
     ("物品数量提高 12%", (136, 136, 255), 1420),
 ])
+img2_anchored, cr2_anchored, centers2_anchored = build_4k_card([
+    ("神圣动物生成率提高 20%", (136, 136, 255), 1356),
+    ("物品数量提高 12%", (136, 136, 255), 1420),
+], fixed_bottom_y=1162)
 img6, cr6, centers6 = build_4k_card([
     ("神圣动物生成率提高 102%", (136, 136, 255), 1356),
     ("额外生成 6 只稀有 3 阶神圣动物", (136, 136, 255), 1306),
@@ -7812,9 +7822,12 @@ img6, cr6, centers6 = build_4k_card([
     ("物品数量提高 48%", (136, 136, 255), 1420),
     ("额外包含 5 个通货物品", (136, 136, 255), 1390),
     ("3 阶神圣动物掉落一个额外丝线", (178, 141, 76), 1314),
-])
-ox, oy, rw, rh = mmr._compute_tracking_roi(cr2, W, H)
-assert oy + rh >= cr6["y"] + cr6["height"] + 140, f"短卡追踪 ROI 底部余量不足以容纳 6 行展开长卡与通货栏: {(oy + rh, cr6)}"
+], fixed_bottom_y=1162)
+assert cr2_anchored["y"] + cr2_anchored["height"] == cr6["y"] + cr6["height"] == 1162
+assert centers2_anchored["chaos"] == centers6["chaos"], "底边固定时通货坐标恒定不变"
+ox, oy, rw, rh = mmr._compute_tracking_roi(cr2_anchored, W, H)
+assert oy <= cr6["y"] - 80, f"2行短卡洗成6行长卡向上长高时追踪 ROI 顶部必须留足伸展空间无裁切: {(oy, cr6)}"
+assert oy + rh >= cr6["y"] + cr6["height"] + 220, f"追踪 ROI 底部必须稳稳包住固定通货栏: {(oy + rh, cr6)}"
 
 # 2. _validate_currency_click_target 严厉拦截所有误开地图玩法的危险坐标
 card_b = cr6["y"] + cr6["height"]
@@ -7998,4 +8011,472 @@ print("PY_DELAY_AND_ANTI_MISCLICK_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_DELAY_AND_ANTI_MISCLICK_OK')
+})
+
+test('底部与通货固定不动、顶部向上长高追踪零裁切 + 通货坐标锁定零漂移 + 国际服180ms RTT抗闪电不抢发与稳态复核', () => {
+  const pySuite = `
+import sys, time, threading
+from unittest.mock import patch
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 1920, 1080
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def build_bottom_anchored_card(affix_specs, *, fixed_bottom_y=420, currencies=("chaos", "scouring"), lightning_fx=False):
+    img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
+    cx = 1040
+    cw, hdr_h = 350, 56
+    total_h = hdr_h + 52 + len(affix_specs) * 22 + 12
+    by2 = int(fixed_bottom_y)
+    cy = by2 - total_h
+    by1 = cy + hdr_h
+    guard_y = by1 + 10
+    div_y_draw = by1 + 36
+    line_ys = [by1 + 46 + i * 22 for i in range(len(affix_specs))]
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (22, 26, 30), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 2)
+    cv2.rectangle(img, (cx + 4, cy + 4), (cx + 40, by1 - 4), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx + cw - 40, cy + 4), (cx + cw - 4, by1 - 4), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (12, 12, 14), -1)
+    cv2.rectangle(img, (cx + 42, div_y_draw), (cx + cw - 42, div_y_draw + 2), (72, 128, 168), -1)
+    cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 2), (76, 128, 158), -1)
+    if lightning_fx:
+        # 模拟半透明黑底后方穿过极亮青白闪电与亮绿球（文字绘制在顶层保持不变！）
+        fx = np.zeros_like(img, dtype=np.int16)
+        cv2.line(fx, (cx + 15, by1 + 6), (cx + cw - 15, by2 - 6), (86, 80, 74), 14)
+        cv2.circle(fx, (cx + cw // 2, (by1 + by2) // 2), 26, (30, 88, 36), -1)
+        img[by1:by2, cx:cx+cw] = np.clip(img[by1:by2, cx:cx+cw].astype(np.int16) + fx[by1:by2, cx:cx+cw], 0, 255).astype(np.uint8)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 17)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 15)
+    draw.text((cx + 125, cy + 4), '肥沃 灌木丛', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 140, cy + 28), '野性根须', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 112, guard_y), '由神圣动物守卫', font=font_body, fill=(196, 196, 196))
+    for idx, (txt, rgb) in enumerate(affix_specs):
+        draw.text((cx + 16, line_ys[idx]), txt, font=font_body, fill=rgb)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    icon_h = 36
+    ty = by2 + 12
+    start_x = cx + (cw - len(currencies) * 56) // 2
+    icon_centers = {}
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 56
+        cv2.rectangle(img, (ix - 6, ty - 6), (ix + iw + 6, ty + icon_h + 6), (14, 14, 16), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi_icon = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi_icon * (1.0 - alpha))
+        icon_centers[key] = (ix + iw // 2, ty + icon_h // 2)
+    return img, {"x": cx, "y": cy, "width": cw, "height": by2 - cy}, {"x": cx, "y": by1, "width": cw, "height": by2 - by1}, icon_centers
+
+# 1. 底部与通货固定不动：1 行短卡 -> 6 行长卡（顶部大幅上移）追踪 ROI 零裁切 + 同通货点击坐标被闪电伪峰值拉偏时强制锁死原坐标！
+img_1line, cr_1, br_1, centers_1 = build_bottom_anchored_card([("神圣动物生成率提高 18%", (136, 136, 255))])
+img_6line, cr_6, br_6, centers_6 = build_bottom_anchored_card([
+    ("神圣动物生成率提高 55%", (136, 136, 255)),
+    ("额外生成 4 只魔法 2 阶神圣动物", (136, 136, 255)),
+    ("遭遇战完成时释放的荒林鬼灵提高 52%", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 81%", (136, 136, 255)),
+    ("神圣动物提供的经验值提高 213%", (136, 136, 255)),
+    ("神圣动物为稀有的几率提高 40%", (136, 136, 255)),
+])
+assert cr_1["y"] + cr_1["height"] == cr_6["y"] + cr_6["height"] == 420
+assert centers_1["chaos"] == centers_6["chaos"]
+assert cr_6["y"] < cr_1["y"] - 100
+roi_1 = mmr._compute_tracking_roi(cr_1, W, H)
+assert roi_1 is not None and roi_1[1] <= cr_6["y"] - 40, f"1行短卡洗成6行长卡时顶部冲出 ROI: {roi_1} vs {cr_6}"
+assert roi_1[1] + roi_1[3] >= centers_6["chaos"][1] + 50, f"追踪 ROI 底部未包住固定通货栏: {roi_1} vs {centers_6}"
+
+# 验证 _validate_currency_click_target 拦截偏离固定通货栏水平带 (locked_tray_y) 的误点
+ok_y_jump, reason_y = mmr._validate_currency_click_target(
+    {"center": {"x": centers_6["chaos"][0], "y": centers_6["chaos"][1] + 34}, "iconSize": 36},
+    cr_6, win_w=W, win_h=H, currency_key="chaos", tray_count=2,
+    locked_card_bottom=420.0, locked_tray_y=float(centers_6["chaos"][1]),
+)
+assert not ok_y_jump and reason_y == "tray_y_jump", (ok_y_jump, reason_y)
+
+# 验证第 2 下视觉结果被旁边闪电伪峰值拉偏 (x+95, y+22)，但原位微块复验通过 -> 强制锁死原固定通货坐标零漂移！
+bounds = {"left": 0, "top": 0, "right": W, "bottom": H}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{
+        "id": "g1", "name": "命能高Roll", "enabled": True, "matchMode": "all",
+        "rules": [{"enabled": True, "keyword": "命能数量提高", "operator": ">=", "value": 100}]
+    }],
+    "blacklist": [],
+}
+clicks_lock = []
+cur_pt = [1200, 360]
+seq_lock = {"n": 0}
+def lock_capturer(rect, grabber=None):
+    src = img_1line if seq_lock["n"] <= 1 else img_6line
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+def lock_analyze(frame, **kw):
+    seq_lock["n"] += 1
+    n = seq_lock["n"]
+    if n == 1:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 18%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                 "center": {"x": centers_1["chaos"][0], "y": centers_1["chaos"][1]},
+                 "region": {"x": centers_1["chaos"][0]-18, "y": centers_1["chaos"][1]-18, "width": 36, "height": 36}},
+                {"key": "scouring", "name": "重铸石", "confidence": 0.96, "iconSize": 36,
+                 "center": {"x": centers_1["scouring"][0], "y": centers_1["scouring"][1]},
+                 "region": {"x": centers_1["scouring"][0]-18, "y": centers_1["scouring"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos", "scouring"],
+            "cardRegion": dict(cr_1), "bodyRegion": dict(br_1),
+            "trayRegion": {"x": cr_1["x"]-20, "y": 416, "width": cr_1["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    if n == 2:
+        # 卡片长高到 6 行（底边不动），且视觉误报混沌石被闪电拉偏了 (x+95, y+22)！
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 81%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.81, "fxMatched": True, "iconSize": 36,
+                 "center": {"x": centers_6["chaos"][0] + 95, "y": centers_6["chaos"][1] + 22},
+                 "region": {"x": centers_6["chaos"][0] + 77, "y": centers_6["chaos"][1] + 4, "width": 36, "height": 36}},
+                {"key": "scouring", "name": "重铸石", "confidence": 0.96, "iconSize": 36,
+                 "center": {"x": centers_6["scouring"][0], "y": centers_6["scouring"][1]},
+                 "region": {"x": centers_6["scouring"][0]-18, "y": centers_6["scouring"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos", "scouring"],
+            "cardRegion": dict(cr_6), "bodyRegion": dict(br_6),
+            "trayRegion": {"x": cr_6["x"]-20, "y": 416, "width": cr_6["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["神圣动物掉落的命能数量提高 112%"], "affixLineItems": [],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr_6), "bodyRegion": dict(br_6),
+        "trayRegion": {"x": cr_6["x"]-20, "y": 416, "width": cr_6["width"]+40, "height": 90},
+        "metrics": {},
+    }
+
+sess_lock = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "matchSteadyVerifyMs": 0},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: tuple(cur_pt),
+    cursor_setter=lambda x, y: (cur_pt.__setitem__(0, x), cur_pt.__setitem__(1, y), True)[2],
+    click_sender=lambda h, r: (clicks_lock.append(tuple(cur_pt)), True)[1],
+    frame_capturer=lock_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=lock_analyze):
+    res_lock = sess_lock.run_roll()
+assert res_lock["stopCode"] == "matched", res_lock
+assert clicks_lock == [centers_1["chaos"], centers_1["chaos"]], f"第 2 下必须锁死固定通货坐标零漂移: {clicks_lock} vs {centers_1['chaos']}"
+
+# 2. 国际服 180ms RTT + 半透明闪电干扰下，绝不在途抢发第 2 击洗过头，且命中瞬间 <30ms 发 match_preview！
+img_old, cr_old, br_old, centers_old = build_bottom_anchored_card([("神圣动物掉落的命能数量提高 60%", (136, 136, 255))], lightning_fx=False)
+img_old_lit, _, _, _ = build_bottom_anchored_card([("神圣动物掉落的命能数量提高 60%", (136, 136, 255))], lightning_fx=True)
+img_hit, cr_hit, br_hit, _ = build_bottom_anchored_card([
+    ("额外生成 3 只稀有 3 阶神圣动物", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 112%", (136, 136, 255)),
+])
+img_overrolled, cr_ov, br_ov, _ = build_bottom_anchored_card([
+    ("额外生成 12 只魔法 2 阶神圣动物", (136, 136, 255)),
+    ("神圣动物掉落的命能数量提高 81%", (136, 136, 255)),
+])
+
+# 2a. 验证抗闪电重绘探针对半透明闪电穿透免疫，对真实换词敏感
+t_old = mmr._compute_body_repaint_thumb(img_old[br_old["y"]+4:br_old["y"]+br_old["height"]-4, br_old["x"]+16:br_old["x"]+br_old["width"]-16])
+t_lit = mmr._compute_body_repaint_thumb(img_old_lit[br_old["y"]+4:br_old["y"]+br_old["height"]-4, br_old["x"]+16:br_old["x"]+br_old["width"]-16])
+d_lit = np.abs(t_lit - t_old)
+assert float(d_lit.mean()) < 3.8 and float(d_lit.mean(axis=1).max()) < 11.5, f"闪电穿透误触发重绘探针: mean={d_lit.mean():.2f}, row_max={d_lit.mean(axis=1).max():.2f}"
+
+# 2b. 国际服 180ms RTT：点击第 1 击后，即使第 1 次重读仍为旧词条（模拟提前唤醒），RTT 同文防重击铁律严禁发出第 2 击，
+#     等到 180ms 回包落地命中后，立即 <30ms 发 match_preview，220ms 稳态确认后发 stopped(alreadyPreviewed=True)！
+rtt_state = {"click_at": 0.0, "clicks": 0, "events": [], "hit_seen_at": 0.0}
+def rtt_capturer(rect, grabber=None):
+    if rtt_state["clicks"] == 0:
+        src = img_old
+    elif (time.monotonic() - rtt_state["click_at"]) * 1000.0 < 180.0:
+        src = img_old_lit
+    else:
+        src = img_hit
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+
+def rtt_analyze(frame, **kw):
+    landed = rtt_state["clicks"] >= 1 and (time.monotonic() - rtt_state["click_at"]) * 1000.0 >= 180.0
+    if not landed:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 60%"], "affixLineItems": [],
+            "currencies": [
+                {"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                 "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                 "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}},
+            ],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr_old), "bodyRegion": dict(br_old),
+            "trayRegion": {"x": cr_old["x"]-20, "y": 416, "width": cr_old["width"]+40, "height": 90},
+            "metrics": {},
+        }
+    if rtt_state["hit_seen_at"] == 0.0:
+        rtt_state["hit_seen_at"] = time.monotonic()
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["额外生成 3 只稀有 3 阶神圣动物", "神圣动物掉落的命能数量提高 112%"],
+        "affixLineItems": [{"text": "神圣动物掉落的命能数量提高 112%", "region": {"x": cr_hit["x"]+16, "y": br_hit["y"]+68, "width": 260, "height": 20}}],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr_hit), "bodyRegion": dict(br_hit),
+        "trayRegion": {"x": cr_hit["x"]-20, "y": 416, "width": cr_hit["width"]+40, "height": 90},
+        "metrics": {},
+    }
+
+def rtt_emit(ev, **kw):
+    rtt_state["events"].append((ev, time.monotonic(), kw))
+
+def rtt_click(h, r):
+    rtt_state["clicks"] += 1
+    rtt_state["click_at"] = time.monotonic()
+    return True
+
+sess_rtt = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "inFlightRttGuardMs": 600, "matchSteadyVerifyMs": 140},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=rtt_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1200, 360),
+    cursor_setter=lambda x, y: True,
+    click_sender=rtt_click,
+    frame_capturer=rtt_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=rtt_analyze):
+    res_rtt = sess_rtt.run_roll()
+
+assert res_rtt["stopCode"] == "matched", res_rtt
+assert rtt_state["clicks"] == 1, f"国际服 180ms RTT + 闪电干扰下严禁抢发第 2 击洗过头！实际点击={rtt_state['clicks']}"
+preview_evs = [item for item in rtt_state["events"] if item[0] == "match_preview"]
+stopped_evs = [item for item in rtt_state["events"] if item[0] == "stopped"]
+assert len(preview_evs) == 1 and len(stopped_evs) == 1, [e[0] for e in rtt_state["events"]]
+preview_latency_ms = (preview_evs[0][1] - rtt_state["hit_seen_at"]) * 1000.0
+assert preview_latency_ms < 30.0, f"命中瞬间 match_preview 必须 <30ms 极速发出: {preview_latency_ms:.1f}ms"
+assert stopped_evs[0][2].get("alreadyPreviewed") is True, stopped_evs[0][2]
+assert stopped_evs[0][2]["observation"]["affixLines"] == ["额外生成 3 只稀有 3 阶神圣动物", "神圣动物掉落的命能数量提高 112%"]
+
+# 3. 命中后稳态复核期间发生极端滞后回包覆盖成未命中词条 -> 撤回误命中(match_reverted)、继续洗到真正稳定命中！
+rev_state = {"clicks": 0, "preview_at": 0.0, "events": [], "stage": 0}
+def rev_capturer(rect, grabber=None):
+    # stage 0: old; stage 1 (click 1): hit -> 50ms after preview becomes overrolled!; stage 2 (click 2): stable hit!
+    if rev_state["clicks"] == 0:
+        src = img_old
+    elif rev_state["clicks"] == 1:
+        if rev_state["preview_at"] > 0.0 and (time.monotonic() - rev_state["preview_at"]) * 1000.0 >= 50.0:
+            src = img_overrolled
+        else:
+            src = img_hit
+    else:
+        src = img_hit
+    return src[rect["top"]:rect["top"]+rect["height"], rect["left"]:rect["left"]+rect["width"]].copy()
+
+def rev_analyze(frame, **kw):
+    if rev_state["clicks"] == 0:
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物掉落的命能数量提高 60%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                            "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                            "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}}],
+            "currencyKeys": ["chaos"], "cardRegion": dict(cr_old), "bodyRegion": dict(br_old),
+            "trayRegion": {"x": cr_old["x"]-20, "y": 416, "width": cr_old["width"]+40, "height": 90}, "metrics": {},
+        }
+    if rev_state["clicks"] == 1 and rev_state["preview_at"] > 0.0:
+        # 稳态复核阶段读到滞后覆盖后的未命中词条
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["额外生成 12 只魔法 2 阶神圣动物", "神圣动物掉落的命能数量提高 81%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.95, "iconSize": 36,
+                            "center": {"x": centers_old["chaos"][0], "y": centers_old["chaos"][1]},
+                            "region": {"x": centers_old["chaos"][0]-18, "y": centers_old["chaos"][1]-18, "width": 36, "height": 36}}],
+            "currencyKeys": ["chaos"], "cardRegion": dict(cr_ov), "bodyRegion": dict(br_ov),
+            "trayRegion": {"x": cr_ov["x"]-20, "y": 416, "width": cr_ov["width"]+40, "height": 90}, "metrics": {},
+        }
+    affix_final = ["神圣动物掉落的命能数量提高 138%"] if rev_state["clicks"] >= 2 else ["神圣动物掉落的命能数量提高 112%"]
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": affix_final, "affixLineItems": [],
+        "currencies": [], "currencyKeys": [], "cardRegion": dict(cr_hit), "bodyRegion": dict(br_hit),
+        "trayRegion": {"x": cr_hit["x"]-20, "y": 416, "width": cr_hit["width"]+40, "height": 90}, "metrics": {},
+    }
+
+def rev_emit(ev, **kw):
+    rev_state["events"].append((ev, kw))
+    if ev == "match_preview" and rev_state["preview_at"] == 0.0:
+        rev_state["preview_at"] = time.monotonic()
+
+sess_rev = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15, "inFlightRttGuardMs": 0, "matchSteadyVerifyMs": 120},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=rev_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1200, 360),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: (rev_state.__setitem__("clicks", rev_state["clicks"] + 1), True)[1],
+    frame_capturer=rev_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=rev_analyze):
+    res_rev = sess_rev.run_roll()
+
+ev_names = [e[0] for e in rev_state["events"]]
+assert res_rev["stopCode"] == "matched", res_rev
+assert "match_reverted" in ev_names, f"滞后回包覆盖成未命中词条时必须发出 match_reverted 并继续洗: {ev_names}"
+assert rev_state["clicks"] == 2, f"撤回误命中后应继续洗并点击第 2 下直到真正稳定命中: {rev_state['clicks']}"
+assert res_rev["observation"]["affixLines"] == ["神圣动物掉落的命能数量提高 138%"], res_rev["observation"]
+
+# 4. 视觉回归：双行稀有标题第 2 行「野性根须」即使强光/无分隔线也绝不混入 affixLines，且紧贴边缘零首尾削边！
+eng = v.get_ocr_engine()
+obs_card = v.analyze_mechanic_frame(img_6line, engine=eng)
+assert obs_card.get("found"), obs_card
+assert "野性根须" not in obs_card.get("affixLines", []), obs_card
+assert len(obs_card["affixLines"]) == 6, obs_card["affixLines"]
+cls_swallowed = v.classify_body_lines([
+    {"text": "野性根须", "color": "gold", "region": {"x": 120, "y": 2, "width": 80, "height": 18}},
+    {"text": "由神圣动物守卫", "color": "blue", "region": {"x": 100, "y": 36, "width": 120, "height": 18}},
+    {"text": "神圣动物掉落的命能数量提高 112%", "color": "blue", "region": {"x": 16, "y": 72, "width": 260, "height": 18}},
+], divider_y=None)
+assert cls_swallowed["affixLines"] == ["神圣动物掉落的命能数量提高 112%"], cls_swallowed
+
+print("PY_BOTTOM_ANCHOR_RTT_STEADY_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_BOTTOM_ANCHOR_RTT_STEADY_OK')
+})
+
+test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、match_reverted 撤回、stopped 100% 同步识别正文', async () => {
+  setActivePinia(createPinia())
+  const store = useMapMechanicRollerStore()
+
+  const overlayCalls = []
+  const fakeOverlay = {
+    prime: () => overlayCalls.push({ type: 'prime' }),
+    clearHighlights: () => overlayCalls.push({ type: 'clearHighlights' }),
+    setCaptureActiveLock: val => overlayCalls.push({ type: 'captureLock', val }),
+    setCaptureProtected: val => overlayCalls.push({ type: 'protect', val }),
+    showForStatus: payload => overlayCalls.push({
+      type: 'showForStatus',
+      event: payload.event,
+      stopCode: payload.lastStopCode,
+      affixes: payload.lastObservation?.affixLines || []
+    }),
+    hide: () => overlayCalls.push({ type: 'hide' })
+  }
+
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    killed: false,
+    exitCode: null,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() { this.killed = true; this.exitCode = 0 }
+  })
+
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    feedbackOverlay: fakeOverlay,
+    elevatedAutomation: null,
+    spawnOperation: () => {
+      setTimeout(() => {
+        fakeChild.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+      }, 5)
+      return fakeChild
+    },
+    stopProcess: async () => { fakeChild.killed = true; fakeChild.exitCode = 0; return true },
+    onStatus: payload => {
+      store.applyStatus(payload)
+    }
+  })
+
+  await mgr.ensureWorker()
+
+  const cfg = createDefaultMechanicRollerConfig('cn')
+  await mgr.start({ config: { ...cfg, enabled: true }, preset: cfg.presets[0] })
+
+  // 1. 命中瞬间收到 match_preview：立即弹出浮窗且保持 captureActiveLock=true，同时主界面正文立刻同步
+  const previewObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 112%'] }
+  const previewDec = { stop: true, stopCode: 'matched', reason: '命中命能 112%' }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_preview',
+    stopCode: 'matched',
+    reason: '命中命能 112%',
+    operations: 3,
+    observation: previewObs,
+    decision: previewDec,
+    matchedScreenRegions: [{ left: 1100, top: 200, width: 280, height: 20, text: '神圣动物掉落的命能数量提高 112%' }]
+  })}\n`)
+  assert.equal(overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length, 1)
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock').at(-1)?.val, true, '预览期间必须保持 DWM 截屏保护锁')
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 112%'])
+
+  // 2. 若稳态复核发现被滞后回包洗掉了：收到 match_reverted -> 立即 hide() 撤回误命中浮窗并同步最新词条
+  const revertedObs = { found: true, rarity: 'rare', affixLines: ['额外生成 12 只魔法 2 阶神圣动物', '神圣动物掉落的命能数量提高 81%'] }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_reverted',
+    operations: 3,
+    observation: revertedObs,
+    decision: { action: 'click', stop: false, currency: 'chaos', reason: '继续洗' }
+  })}\n`)
+  assert.equal(overlayCalls.at(-2)?.type === 'hide' || overlayCalls.some(c => c.type === 'hide'), true, '撤回误命中必须立即隐藏浮窗')
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['额外生成 12 只魔法 2 阶神圣动物', '神圣动物掉落的命能数量提高 81%'])
+
+  // 3. 再次命中并稳态确认（alreadyPreviewed=true）：stopped 不重复闪烁浮窗，但解锁保护态并保持正文 100% 同步
+  const finalObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 138%'] }
+  const finalDec = { stop: true, stopCode: 'matched', reason: '命中命能 138%' }
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'match_preview',
+    stopCode: 'matched',
+    reason: '命中命能 138%',
+    operations: 4,
+    observation: finalObs,
+    decision: finalDec
+  })}\n`)
+  const showCountBeforeStop = overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length
+  fakeChild.stdout.write(`EVENT ${JSON.stringify({
+    event: 'stopped',
+    stopCode: 'matched',
+    reason: '命中命能 138%',
+    operations: 4,
+    alreadyPreviewed: true,
+    observation: finalObs,
+    decision: finalDec
+  })}\n`)
+  const showCountAfterStop = overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length
+  assert.equal(showCountAfterStop, showCountBeforeStop, 'alreadyPreviewed=true 收口时不应重复重播浮窗入场动画')
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock').at(-1)?.val, false)
+  assert.deepEqual(store.lastObservation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
+
+  // 4. 验证即使发生 observationSeq 复用碰撞，stopped 事件也绝不静默丢弃最新停手词条
+  store.applyStatus({
+    status: 'idle',
+    event: 'stopped',
+    observationSeq: store.recognitionHistory[0].observationSeq,
+    lastStopCode: 'matched',
+    lastStopReason: '复核刷新',
+    observation: { found: true, rarity: 'rare', affixLines: ['复核后最新词条 150%'] },
+    decision: { stop: true, stopCode: 'matched', reason: '复核刷新' }
+  })
+  assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['复核后最新词条 150%'])
+
+  await mgr.cleanup()
 })
