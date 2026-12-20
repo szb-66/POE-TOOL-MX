@@ -602,8 +602,13 @@ export class MechanicFeedbackOverlayManager {
     } else {
       void window.loadFile(path.resolve(moduleDir, '../../../dist/index.html'), { hash: '/mechanic-feedback-overlay' })
     }
-    window.webContents.on('did-start-loading', () => {
-      if (this.window === window) this.rendererReady = false
+    // 仅在主框架发生非页内（整页重载/跳转）导航时才重置 rendererReady；
+    // Electron 43 下 Vue Router 的 history.replaceState / hash 同页导航会触发 did-start-loading（isInPlace=true），
+    // 若监听 did-start-loading 会将已就绪的 rendererReady 误清为 false 导致命中浮窗偶发延迟或无法弹出！
+    window.webContents.on?.('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (this.window === window && isMainFrame !== false && isInPlace !== true) {
+        this.rendererReady = false
+      }
     })
     window.webContents.on?.('render-process-gone', () => {
       this._resetBrokenWindow(window)
@@ -801,11 +806,12 @@ export class MechanicFeedbackOverlayManager {
     ) {
       return false
     }
+    // 优先推送渲染快照，让 Vue DOM 更新与主进程 Win32 置顶/重定位并行推进，消除展示首帧空白延迟
+    window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
     const protectCapture = this._shouldProtectCapture(snapshot.tone)
     // Windows 隐藏窗上的 SetWindowDisplayAffinity 可能在首次展示前未生效，展示前强制同步当前保护态
     this.setCaptureProtected(protectCapture, { force: true })
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
-    window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
     // 每次展示前重申 screen-saver 置顶并在 showInactive 后提至 Z 序顶端，防止在无边框全屏游戏（High IL）后掉层
     this._assertTopmost(window)
     window.showInactive()

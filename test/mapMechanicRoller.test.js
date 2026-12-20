@@ -7619,3 +7619,383 @@ test('MapMechanicRollerManager 启动常驻 Worker 时显式传入 resident: tru
   assert.equal(spawnCalls[0].resident, true)
   await manager.cleanup()
 })
+
+test('消除命中浮窗偶发慢尾：页内导航不误清 rendererReady、did-finish-load 兜底就绪、先推快照再显窗与提前 prime 热备', async () => {
+  const createdWindows = []
+  const scheduled = []
+  let nextTimerId = 1
+  const fakeSetTimeout = (fn, ms) => {
+    const id = nextTimerId++
+    scheduled.push({ id, fn, ms, cleared: false })
+    return id
+  }
+  const fakeClearTimeout = id => {
+    const entry = scheduled.find(item => item.id === id)
+    if (entry) entry.cleared = true
+  }
+
+  class FakeOverlayWindow {
+    constructor(opts) {
+      this.opts = opts
+      this.destroyed = false
+      this.visible = false
+      this.events = []
+      this.handlers = new Map()
+      const wcHandlers = new Map()
+      this.webContents = {
+        isDestroyed: () => this.destroyed,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => false,
+        on: (name, fn) => {
+          const list = wcHandlers.get(name) || []
+          list.push(fn)
+          wcHandlers.set(name, list)
+        },
+        emit: (name, ...args) => {
+          for (const fn of wcHandlers.get(name) || []) fn(...args)
+        },
+        send: (channel, payload) => {
+          this.events.push({ type: 'send', channel, tone: payload?.tone, visible: payload?.visible })
+        }
+      }
+      createdWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    setTitle() {}
+    setAlwaysOnTop() { this.events.push({ type: 'topmost' }) }
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection(val) { this.events.push({ type: 'protect', val }) }
+    loadURL() { return Promise.resolve() }
+    loadFile() { return Promise.resolve() }
+    setBounds(b) { this.events.push({ type: 'bounds', b }) }
+    showInactive() {
+      this.visible = true
+      this.events.push({ type: 'showInactive' })
+    }
+    moveTop() { this.events.push({ type: 'moveTop' }) }
+    hide() { this.visible = false }
+    close() { this.destroyed = true }
+    on(name, fn) {
+      const list = this.handlers.get(name) || []
+      list.push(fn)
+      this.handlers.set(name, list)
+    }
+  }
+
+  const screenApi = {
+    getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 }),
+    screenToDipRect: (_w, rect) => ({
+      x: Math.round(rect.x / 1.75),
+      y: Math.round(rect.y / 1.75),
+      width: Math.max(1, Math.round(rect.width / 1.75)),
+      height: Math.max(1, Math.round(rect.height / 1.75))
+    }),
+    getCursorScreenPoint: () => ({ x: 100, y: 100 })
+  }
+
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: FakeOverlayWindow,
+    screenApi,
+    setTimeoutFn: fakeSetTimeout,
+    clearTimeoutFn: fakeClearTimeout
+  })
+
+  // 1. prime() 必须关闭 backgroundThrottling 并容忍页内导航（isInPlace=true）绝不误清 rendererReady
+  const win = overlay.prime()
+  assert.equal(win.opts.webPreferences.backgroundThrottling, false)
+  overlay.markRendererReady(win.webContents)
+  assert.equal(overlay.rendererReady, true)
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/mechanic-feedback-overlay', true, true)
+  assert.equal(overlay.rendererReady, true, 'Vue Router 同页导航绝不可误清空 rendererReady')
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/other', false, false)
+  assert.equal(overlay.rendererReady, true, '子框架导航绝不可误清空 rendererReady')
+
+  // 2. publishCurrent() 必须先 send 再 showInactive，让 Vue DOM 更新与 Win32 置顶并行推进
+  win.events.length = 0
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '已洗出目标词条',
+    operations: 5,
+    windowBounds: { left: 0, top: 0, right: 3840, bottom: 2160 },
+    matchedScreenRegions: [{ left: 1400, top: 900, width: 400, height: 40, text: 'test', keyword: 'test' }]
+  })
+  const sendIdx = win.events.findIndex(e => e.type === 'send' && e.tone === 'matched')
+  const showIdx = win.events.findIndex(e => e.type === 'showInactive')
+  assert.ok(sendIdx >= 0 && showIdx > sendIdx, `应先发送渲染快照再 showInactive: ${JSON.stringify(win.events)}`)
+
+  // 3. 非同页整页重载触发 did-start-navigation(isInPlace=false, isMainFrame=true) 才重置，重新握手后立刻恢复投递
+  win.webContents.emit('did-start-navigation', {}, 'file:///dist/index.html#/mechanic-feedback-overlay', false, true)
+  assert.equal(overlay.rendererReady, false)
+  overlay.markRendererReady(win.webContents)
+  assert.equal(overlay.rendererReady, true, '整页重载完成重新握手后应立刻恢复 rendererReady')
+
+  // 4. MapMechanicRollerManager 在 syncRuntimeConfig(enabled=true) 时第一时间 prime 浮窗
+  let primeCount = 0
+  const fakeOverlay = { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {}, setCaptureActiveLock: () => {}, setCaptureProtected: () => {} }
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'python' },
+    feedbackOverlay: fakeOverlay,
+    elevatedAutomation: null
+  })
+  mgr.syncRuntimeConfig({ enabled: true, config: { enabled: true } })
+  assert.equal(primeCount, 1, '开启玩法洗词同步运行时配置时必须立即预热浮窗')
+  overlay.close()
+  await mgr.cleanup()
+})
+
+test('Python 侧消除命中慢尾与第 2+ 下点歪误开：命中免全图回退、先发 stopped 再响铃、2→6 行 ROI 不裁切与跨帧防点歪拦截', () => {
+  const pySuite = `
+import sys, time, threading
+from unittest.mock import patch
+import cv2, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+
+W, H = 3840, 2160
+templates = {k: art for k, _n, art in v.load_currency_templates()}
+
+def build_4k_card(affix_specs, currencies=("chaos", "scouring")):
+    img = np.full((H, W, 3), (38, 42, 48), dtype=np.uint8)
+    cx, cy = 1280, 680
+    cw, hdr_h = 560, 108
+    by1 = cy + hdr_h
+    guard_y = by1 + 22
+    div_y_draw = by1 + 74
+    line_ys = [by1 + 98 + i * 44 for i in range(len(affix_specs))]
+    by2 = by1 + 98 + len(affix_specs) * 44 + 12
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (24, 30, 36), -1)
+    cv2.rectangle(img, (cx, cy), (cx + cw, by1), (72, 162, 210), 4)
+    cv2.rectangle(img, (cx + 8, cy + 8), (cx + 68, by1 - 8), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx + cw - 68, cy + 8), (cx + cw - 8, by1 - 8), (66, 152, 198), -1)
+    cv2.rectangle(img, (cx, by1), (cx + cw, by2), (10, 10, 10), -1)
+    cv2.rectangle(img, (cx + 84, div_y_draw), (cx + cw - 84, div_y_draw + 4), (72, 128, 168), -1)
+    cv2.rectangle(img, (cx, by2), (cx + cw, by2 + 4), (76, 128, 158), -1)
+    pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+    font_title = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 34)
+    font_body = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 30)
+    draw.text((cx + 190, cy + 12), '多节 植株', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 200, cy + 56), '野性根须', font=font_title, fill=(255, 255, 119))
+    draw.text((cx + 160, guard_y), '由神圣动物守卫', font=font_body, fill=(196, 196, 196))
+    for idx, (txt, rgb, lx) in enumerate(affix_specs):
+        draw.text((lx, line_ys[idx]), txt, font=font_body, fill=rgb)
+    img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    icon_h = 74
+    ty = by2 + 18
+    start_x = cx + (cw - len(currencies) * 100) // 2
+    icon_centers = {}
+    for idx, key in enumerate(currencies):
+        art = templates[key]
+        iw = int(round(icon_h * art.shape[1] / art.shape[0]))
+        scaled = cv2.resize(art, (iw, icon_h), interpolation=cv2.INTER_AREA)
+        ix = start_x + idx * 100
+        cv2.rectangle(img, (ix - 10, ty - 10), (ix + iw + 10, ty + icon_h + 10), (16, 16, 18), -1)
+        alpha = scaled[:, :, 3:4].astype(np.float32) / 255.0
+        roi_icon = img[ty:ty+icon_h, ix:ix+iw].astype(np.float32)
+        img[ty:ty+icon_h, ix:ix+iw] = np.uint8(scaled[:, :, :3] * alpha + roi_icon * (1.0 - alpha))
+        icon_centers[key] = (ix + iw // 2, ty + icon_h // 2)
+    return img, {"x": cx, "y": cy, "width": cw, "height": by2 - cy}, icon_centers
+
+# 1. 短卡(2行) -> 满词长卡(6行)：追踪 ROI 底部预留必须完整容纳长卡 + 通货栏无裁切
+img2, cr2, centers2 = build_4k_card([
+    ("神圣动物生成率提高 20%", (136, 136, 255), 1356),
+    ("物品数量提高 12%", (136, 136, 255), 1420),
+])
+img6, cr6, centers6 = build_4k_card([
+    ("神圣动物生成率提高 102%", (136, 136, 255), 1356),
+    ("额外生成 6 只稀有 3 阶神圣动物", (136, 136, 255), 1306),
+    ("神圣动物为稀有的几率提高 87%", (136, 136, 255), 1312),
+    ("物品数量提高 48%", (136, 136, 255), 1420),
+    ("额外包含 5 个通货物品", (136, 136, 255), 1390),
+    ("3 阶神圣动物掉落一个额外丝线", (178, 141, 76), 1314),
+])
+ox, oy, rw, rh = mmr._compute_tracking_roi(cr2, W, H)
+assert oy + rh >= cr6["y"] + cr6["height"] + 140, f"短卡追踪 ROI 底部余量不足以容纳 6 行展开长卡与通货栏: {(oy + rh, cr6)}"
+
+# 2. _validate_currency_click_target 严厉拦截所有误开地图玩法的危险坐标
+card_b = cr6["y"] + cr6["height"]
+card_cx = cr6["x"] + cr6["width"] / 2.0
+valid_ok, r_ok = mmr._validate_currency_click_target(
+    {"center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]}, "region": {"x": centers6["chaos"][0]-37, "y": card_b+18, "width": 74, "height": 74}, "iconSize": 74, "confidence": 0.94},
+    cr6, win_w=W, win_h=H, currency_key="chaos", tray_count=2, locked_icon_size=74, locked_card_cx=card_cx
+)
+assert valid_ok and r_ok == "ok", (valid_ok, r_ok)
+
+# 2a. 落入卡片正文（直接触发开启玩法！）必须拦截
+bad_in_body, r_body = mmr._validate_currency_click_target(
+    {"center": {"x": int(card_cx), "y": card_b - 40}, "iconSize": 74},
+    cr6, win_w=W, win_h=H
+)
+assert not bad_in_body and r_body == "click_inside_card_body", (bad_in_body, r_body)
+
+# 2b. 掉到卡片下方 3D 玩法实体（超过合法托盘带）必须拦截
+bad_below, r_below = mmr._validate_currency_click_target(
+    {"center": {"x": int(card_cx), "y": card_b + 320}, "iconSize": 74},
+    cr6, win_w=W, win_h=H
+)
+assert not bad_below and r_below == "click_below_tray_band", (bad_below, r_below)
+
+# 2c. 跨帧同通货横向异常漂移必须拦截
+bad_dx, r_dx = mmr._validate_currency_click_target(
+    {"center": {"x": centers6["chaos"][0] + 180, "y": centers6["chaos"][1]}, "iconSize": 74},
+    cr6, win_w=W, win_h=H, currency_key="chaos", tray_count=2, locked_icon_size=74, locked_card_cx=card_cx,
+    locked_currency_dx={("chaos", 2): centers6["chaos"][0] - card_cx}
+)
+assert not bad_dx and r_dx == "currency_dx_jump", (bad_dx, r_dx)
+
+# 3. verify_currency_icon_at 精确区分原位通货 vs 卡片骤缩移位后的空白地面（杜绝 OCR 期间卡片变形误开玩法）
+half = 78
+cx6, cy6 = centers6["chaos"]
+ok_same, sc_same, _ = v.verify_currency_icon_at(img6[cy6-half:cy6+half, cx6-half:cx6+half], "chaos", frame_height=H, expected_icon_size=74)
+ok_shifted, sc_shifted, _ = v.verify_currency_icon_at(img2[cy6-half:cy6+half, cx6-half:cx6+half], "chaos", frame_height=H, expected_icon_size=74)
+assert ok_same is True and sc_same >= 0.85, (ok_same, sc_same)
+assert ok_shifted is False, (ok_shifted, sc_shifted)
+
+# 4. 命中帧免全图大回退 + 先发 stopped 事件再响铃（零延迟直达浮窗）
+order_log = []
+full_captures = []
+bounds = {"left": 0, "top": 0, "right": W, "bottom": H}
+preset = {
+    "strategy": "chaos",
+    "targetGroups": [{
+        "id": "g1", "name": "单核", "enabled": True, "matchMode": "any",
+        "rules": [{"enabled": True, "keyword": "3 阶神圣动物掉落一个额外丝线", "operator": "none", "value": 0}]
+    }],
+    "blacklist": [],
+}
+
+def fake_capturer(rect, grabber=None):
+    if rect["width"] == W and rect["height"] == H:
+        full_captures.append(rect)
+    x1, y1 = rect["left"], rect["top"]
+    return img6[y1:y1+rect["height"], x1:x1+rect["width"]].copy()
+
+def fake_analyze(frame, **kw):
+    # 模拟局部 ROI 命中但通货栏偶发被遮挡（currencyKeys=[]）且卡片正文未被裁切
+    return {
+        "found": True,
+        "rarity": "rare",
+        "unidentified": False,
+        "corrupted": False,
+        "affixLines": ["3 阶神圣动物掉落一个额外丝线"],
+        "affixLineItems": [{"text": "3 阶神圣动物掉落一个额外丝线", "region": {"x": 1314, "y": 1000, "width": 380, "height": 32}}],
+        "currencies": [],
+        "currencyKeys": [],
+        "cardRegion": {"x": 1280, "y": 680, "width": 560, "height": 420},
+        "bodyRegion": {"x": 1280, "y": 788, "width": 560, "height": 312},
+        "trayRegion": {"x": 1240, "y": 1100, "width": 640, "height": 180},
+        "metrics": {"locateMs": 15.0, "iconsMs": 0.0, "ocrMs": 60.0, "totalMs": 75.0},
+    }
+
+def fake_emit(ev, **kw):
+    order_log.append(f"emit:{ev}:{kw.get('stopCode', '')}")
+
+def fake_beep(kind="ok"):
+    order_log.append(f"beep:{kind}")
+
+sess = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": True, "stopOnMouseMove": False},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=fake_emit,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: (1560, 880),
+    cursor_setter=lambda x, y: True,
+    click_sender=lambda h, r: True,
+    frame_capturer=fake_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=fake_analyze), \
+     patch.object(mmr, "play_windows_beep", side_effect=fake_beep):
+    res = sess.run_roll()
+
+assert res["stopCode"] == "matched", res
+assert len(full_captures) == 0, f"正文完整且已命中目标时绝不可回退全 4K 截屏重算: {full_captures}"
+assert "emit:stopped:matched" in order_log and "beep:ok" in order_log, order_log
+assert order_log.index("emit:stopped:matched") < order_log.index("beep:ok"), f"必须先发 stopped 事件再响铃: {order_log}"
+assert not any(item.startswith("emit:progress:") for item in order_log), f"首帧直接命中时应跳过多余 progress 直出 stopped: {order_log}"
+
+# 5. 第 2 下 OCR 期间卡片从 6 行骤缩为 2 行 -> 点击前瞬时在位复验拦截误点并重截最新帧！
+clicks = []
+call_seq = {"analyze": 0, "live_img": img6}
+def race_capturer(rect, grabber=None):
+    src = call_seq["live_img"]
+    x1, y1 = rect["left"], rect["top"]
+    return src[y1:y1+rect["height"], x1:x1+rect["width"]].copy()
+
+def race_analyze(frame, **kw):
+    call_seq["analyze"] += 1
+    step = call_seq["analyze"]
+    if step == 1:
+        # 第 1 下正常返回 6 行未命中，点通货
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 20%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.94, "iconSize": 74,
+                            "center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]},
+                            "region": {"x": centers6["chaos"][0]-37, "y": cr6["y"]+cr6["height"]+18, "width": 74, "height": 74}}],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr6), "bodyRegion": {"x": cr6["x"], "y": cr6["y"]+108, "width": cr6["width"], "height": cr6["height"]-108},
+            "trayRegion": {"x": cr6["x"]-40, "y": cr6["y"]+cr6["height"], "width": cr6["width"]+80, "height": 180},
+            "metrics": {},
+        }
+    if step == 2:
+        # 第 2 下模拟 OCR 耗时 >60ms，且在 OCR 期间卡片骤缩成 2 行（live_img 切为 img2）！
+        time.sleep(0.075)
+        call_seq["live_img"] = img2
+        return {
+            "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+            "affixLines": ["神圣动物生成率提高 22%"], "affixLineItems": [],
+            "currencies": [{"key": "chaos", "name": "混沌石", "confidence": 0.94, "iconSize": 74,
+                            "center": {"x": centers6["chaos"][0], "y": centers6["chaos"][1]},
+                            "region": {"x": centers6["chaos"][0]-37, "y": cr6["y"]+cr6["height"]+18, "width": 74, "height": 74}}],
+            "currencyKeys": ["chaos"],
+            "cardRegion": dict(cr6), "bodyRegion": {"x": cr6["x"], "y": cr6["y"]+108, "width": cr6["width"], "height": cr6["height"]-108},
+            "trayRegion": {"x": cr6["x"]-40, "y": cr6["y"]+cr6["height"], "width": cr6["width"]+80, "height": 180},
+            "metrics": {},
+        }
+    # 第 3 次重截直接返回已命中停机
+    return {
+        "found": True, "rarity": "rare", "unidentified": False, "corrupted": False,
+        "affixLines": ["3 阶神圣动物掉落一个额外丝线"], "affixLineItems": [],
+        "currencies": [], "currencyKeys": [],
+        "cardRegion": dict(cr2), "bodyRegion": {"x": cr2["x"], "y": cr2["y"]+108, "width": cr2["width"], "height": cr2["height"]-108},
+        "trayRegion": {"x": cr2["x"]-40, "y": cr2["y"]+cr2["height"], "width": cr2["width"]+80, "height": 180},
+        "metrics": {},
+    }
+
+cursor_pos = [1560, 880]
+def rec_set_cursor(x, y):
+    cursor_pos[0], cursor_pos[1] = x, y
+    return True
+def rec_click(h, r):
+    clicks.append(tuple(cursor_pos))
+    return True
+
+sess2 = mmr.MapMechanicRollerSession(
+    {"preset": preset, "playSoundOnStop": False, "stopOnMouseMove": False, "afterClickDelayMs": 80, "operation_delay_ms": 15},
+    stop_event=threading.Event(),
+    engine=object(),
+    emit_fn=lambda *_a, **_kw: None,
+    foreground_reader=lambda: (True, "Path of Exile", "title", "PathOfExile_x64.exe", bounds),
+    poe2_checker=lambda: (False, ""),
+    cursor_getter=lambda: tuple(cursor_pos),
+    cursor_setter=rec_set_cursor,
+    click_sender=rec_click,
+    frame_capturer=race_capturer,
+)
+with patch.object(mmr, "analyze_mechanic_frame", side_effect=race_analyze):
+    res2 = sess2.run_roll()
+
+assert res2["stopCode"] == "matched", res2
+assert len(clicks) == 1, f"第 2 下卡片在 OCR 期间骤缩移位，瞬时在位复验必须中止盲点防止误开玩法！实际点击={clicks}"
+
+print("PY_DELAY_AND_ANTI_MISCLICK_OK")
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_DELAY_AND_ANTI_MISCLICK_OK')
+})

@@ -476,12 +476,15 @@ export function schedulePostWindowServices({
   })
   services.applicationUpdate?.attachPowerMonitor?.(powerMonitor)
 
-  // 等待窗口加载完成后再通知渲染进程初始化快捷键，避免渲染端尚未准备好
+  // 等待窗口加载完成后再通知渲染进程初始化快捷键，并第一时间静默预挂载状态浮窗（不等待网络目录刷新）
   const mainWindow = getMainWindow()
   if (mainWindow) {
     mainWindow.webContents.once('did-finish-load', () => {
       if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
       mainWindow.webContents.send('init-shortcuts')
+      if (!isShuttingDown()) {
+        void prewarmMechanicRollerAutomation({ primeOverlay: true, prewarmWorker: false }).catch(() => {})
+      }
     })
   }
 

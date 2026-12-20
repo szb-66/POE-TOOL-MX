@@ -649,8 +649,8 @@ html, body, #app {
 
 @keyframes banner-in {
   from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.985);
+    opacity: 0.72;
+    transform: translateY(-4px) scale(0.992);
   }
   to {
     opacity: 1;
@@ -675,8 +675,8 @@ html, body, #app {
 
 @keyframes highlight-pop {
   from {
-    opacity: 0;
-    transform: scale(0.975);
+    opacity: 0.72;
+    transform: scale(0.985);
   }
   to {
     opacity: 1;

@@ -792,6 +792,11 @@ export class MapMechanicRollerManager {
       this._cancelAutoRewarm()
     } else {
       this._consecutiveAutoRewarms = 0
+      try {
+        this.feedbackOverlay?.prime?.()
+      } catch {
+        // 浮窗预挂载异常不阻断运行时配置同步
+      }
     }
     return {
       success: true,
@@ -1213,6 +1218,12 @@ export class MapMechanicRollerManager {
     this.lastStopCode = ''
     this.lastStopReason = ''
     this.lastError = ''
+    // 每次开洗第一时间确保反馈浮窗已预加载热备，杜绝首次命中时才冷加载浏览器窗口带来 0.2~2s 延迟
+    try {
+      this.feedbackOverlay?.prime?.()
+    } catch {
+      // 浮窗预挂载异常不阻断启动洗词
+    }
     this._emitStatus({ event: 'starting', coldStart: isColdStart })
 
     try {
