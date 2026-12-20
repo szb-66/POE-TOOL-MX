@@ -49,6 +49,7 @@ import {
   MECHANIC_FEEDBACK_CHANNEL,
   MechanicFeedbackOverlayManager,
   buildMechanicFeedbackBanner,
+  computeCompactHighlightsLayout,
   computeMechanicOverlayLayout,
   convertMatchedScreenRegionsToDip,
   mechanicFeedbackBounds
@@ -6091,51 +6092,79 @@ for hint_sz in (66, 70, 76, 78):
     keys = {ic['key'] for ic in icons}
     assert keys >= {'chaos', 'scouring'}, f'hint_icon_size={hint_sz} 不得漏检混沌石/重铸石: {icons}'
 
-# 4. 端到端多轮洗词：验证 _wait_after_click 预取的 ROI 帧直接复用（3 轮操作总共只抓 3 帧，零多余二次抓帧）
-#    同时验证：若首轮因局部 ROI 裁切或陈旧 locked_icon_size 仅扫到 scouring，missing_currency 会立刻回退全屏+全尺度复核拿到 chaos 而不误报！
-state = {'round': 0, 'caps': 0, 'clicked': 0}
-def _capturer(rect, grabber=None):
-    state['caps'] += 1
-    src = frame_a if (state['clicked'] % 2 == 0) else frame_b
-    lx = max(0, int(rect['left']) - bounds['left'])
-    ly = max(0, int(rect['top']) - bounds['top'])
-    rw, rh = int(rect['width']), int(rect['height'])
-    return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+# 4. 首帧 + 三次重绘预取。只替换洗词模块时钟，保留实际识别、复验和抓帧，避免机器负载随机跨过 60ms。
+from unittest.mock import patch
 
-class _StubOcr:
-    def __call__(self, img, **kw):
-        return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '额外 10 群神圣动物', 0.99]], 0.0)
+class RollClock:
+    now = 100.0
 
-stop_ev = threading.Event()
-session = r.MapMechanicRollerSession(
-    {
-        'preset': {
-            'strategy': 'chaos',
-            'autoIdentify': True,
-            'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
-            'blacklist': [],
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+analyze = r._call_analyze_frame
+for analysis_ms in (30, 75):
+    clock = RollClock()
+
+    def timed_analyze(*args, **kwargs):
+        clock.sleep(analysis_ms / 1000)
+        return analyze(*args, **kwargs)
+
+    state = {'caps': 0, 'clicked': 0, 'guards': []}
+    def _capturer(rect, grabber=None):
+        state['caps'] += 1
+        src = frame_a if (state['clicked'] % 2 == 0) else frame_b
+        lx = max(0, int(rect['left']) - bounds['left'])
+        ly = max(0, int(rect['top']) - bounds['top'])
+        rw, rh = int(rect['width']), int(rect['height'])
+        if rw < rcw and rh < rbh:
+            # 复验小块必须对准合成图中第一格混沌石，不能把正文重抓算作安全复验。
+            assert abs(lx + rw / 2 - (rcx - 88 + 35)) <= 4
+            assert abs(ly + rh / 2 - (rby2 + 20 + 35)) <= 4
+            state['guards'].append(state['clicked'])
+        return np.ascontiguousarray(src[ly:min(H, ly + rh), lx:min(W, lx + rw)])
+
+    class _StubOcr:
+        def __call__(self, img, **kw):
+            return ([[[[0, 0], [100, 0], [100, 20], [0, 20]], '额外 10 群神圣动物', 0.99]], 0.0)
+
+    stop_ev = threading.Event()
+    session = r.MapMechanicRollerSession(
+        {
+            'preset': {
+                'strategy': 'chaos',
+                'autoIdentify': True,
+                'targetGroups': [{'id': 'g1', 'name': 't', 'minMatchCount': 1, 'rules': [{'keyword': '不会命中的词缀', 'minValue': None}]}],
+                'blacklist': [],
+            },
+            'maxOperations': 3,
+            'stopOnMouseMove': False,
+            'afterClickDelayMs': 90,
+            'maxNotFoundRounds': 3,
+            'playSoundOnStop': False,
+            'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
         },
-        'maxOperations': 3,
-        'stopOnMouseMove': False,
-        'afterClickDelayMs': 90,
-        'maxNotFoundRounds': 3,
-        'playSoundOnStop': False,
-        'anchor': {'x': bounds['left'] + rcx, 'y': bounds['top'] + anchor_local[1]},
-    },
-    stop_event=stop_ev,
-    engine=_StubOcr(),
-    emit_fn=lambda ev, **kw: None,
-    foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
-    poe2_checker=lambda: (False, ''),
-    cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
-    cursor_setter=lambda x, y: True,
-    click_sender=lambda hold, settle: state.__setitem__('clicked', state['clicked'] + 1),
-    frame_capturer=_capturer,
-)
-res = session.run_roll()
-assert res['stopCode'] == 'max_operations' and res['operations'] == 3, res
-# 3 轮洗词每轮结束后预取的 ROI 帧供下一轮直接复用（含最后一次终态校验），总抓帧数应远少于旧方案（旧方案每轮 >=3 帧）
-assert state['caps'] <= 5, f'ROI 帧复用未生效，总抓帧过多: {state}'
+        stop_event=stop_ev,
+        engine=_StubOcr(),
+        emit_fn=lambda ev, **kw: None,
+        foreground_reader=lambda: (True, 'Path of Exile', 'game-foreground', 'pathofexilesteam.exe', bounds),
+        poe2_checker=lambda: (False, ''),
+        cursor_getter=lambda: (bounds['left'] + rcx, bounds['top'] + anchor_local[1]),
+        cursor_setter=lambda x, y: True,
+        click_sender=lambda hold, settle: state.__setitem__('clicked', state['clicked'] + 1),
+        frame_capturer=_capturer,
+    )
+    with patch.object(r, 'time', clock), patch.object(r, '_call_analyze_frame', timed_analyze):
+        res = session.run_roll()
+    assert res['stopCode'] == 'max_operations' and res['operations'] == state['clicked'] == 3, res
+    if analysis_ms == 30:
+        assert state['caps'] <= 5, f'ROI 帧复用未生效，总抓帧过多: {state}'
+        assert not state['guards'], state
+    else:
+        assert state['guards'] == [1, 2], f'慢帧第 2、3 击前必须各复验一次通货: {state}'
+    assert state['caps'] - len(state['guards']) == 4, f'首帧及每次重绘各抓一次: {state}'
 
 # 5. 验证局部 ROI 过浅裁切通货格导致缺 chaos 时，missing_currency 自动全屏全尺度复核并成功点中 chaos
 cropped_calls = {'full_rescans': 0, 'clicked': 0}
@@ -8588,4 +8617,36 @@ print('PY_LIVE_REGRESSION_OK')
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_LIVE_REGRESSION_OK')
+})
+
+test('玩法命中框在混合 DPI 副屏按本屏原点还原，紧凑态保留四边和徽标', () => {
+  const displays = [
+    { bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 },
+    { bounds: { x: 2195, y: 0, width: 2560, height: 1440 }, scaleFactor: 1.5 }
+  ]
+  const screen = {
+    getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
+    getDisplayMatching: () => displays[1],
+    dipToScreenPoint: p => ({ x: p.x === 2195 ? 3840 : 0, y: 0 }),
+    screenToDipRect: (_, r) => {
+      if (r.width !== 3840) throw Error('rectangle conversion unavailable')
+      return displays[1].bounds
+    }
+  }
+  const game = { left: 3840, top: 0, right: 7680, bottom: 2160 }
+  for (const left of [3840, 5535, 6580]) {
+    const layout = computeMechanicOverlayLayout(game, [{ left, top: 840, width: 1100, height: 45 }], screen, 'win32')
+    const compact = computeCompactHighlightsLayout(layout.bounds, layout.highlightBoxes, layout.targetArea)
+    for (const { bounds, highlightBoxes: [box] } of [layout, compact]) {
+      const x = 3840 + (bounds.x + box.x - 2195) * 1.5
+      const y = (bounds.y + box.y) * 1.5
+      assert.ok(Math.abs(x - Math.max(3840, left - 12)) <= 2, String(x))
+      assert.ok(Math.abs(x + box.width * 1.5 - Math.min(7680, left + 1112)) <= 2)
+      assert.equal(y, 834)
+      assert.equal(y + box.height * 1.5, 891)
+      assert.ok(box.x >= 0 && box.x + box.width <= bounds.width)
+      assert.ok(box.badgeSide === 'left' ? box.x >= 60 : bounds.width - box.x - box.width >= 60)
+    }
+  }
 })

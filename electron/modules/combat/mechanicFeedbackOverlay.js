@@ -17,7 +17,7 @@ const OVERLAY_TOP_MARGIN = 26
 const HIGHLIGHT_PAD_X = 8
 const HIGHLIGHT_PAD_Y = 4
 const HIGHLIGHT_OUTER_MARGIN = 24
-const HIGHLIGHT_RIGHT_BADGE_MARGIN = 72
+const HIGHLIGHT_BADGE_MARGIN = 72
 const DEFAULT_CURSOR_MOVE_THRESHOLD_DIP = 14
 const DEFAULT_CURSOR_POLL_INTERVAL_MS = 50
 const DEFAULT_CURSOR_ANCHOR_SETTLE_MS = 80
@@ -55,36 +55,43 @@ function resolveFallbackDipArea(screenApi) {
   return null
 }
 
-function resolveFallbackScaleFactor(screenApi, physicalRect = null) {
-  if (!screenApi) return 1
+function fallbackScreenToDip(rect, screenApi) {
+  // 不同缩放的屏幕共用虚拟桌面，只有相对本屏原点的距离能直接除以比例。
+  const cx = rect.x + rect.width / 2
+  const cy = rect.y + rect.height / 2
+  let primary
   try {
-    if (typeof screenApi.getAllDisplays === 'function' && physicalRect) {
-      const displays = screenApi.getAllDisplays()
-      if (Array.isArray(displays) && displays.length > 0) {
-        const cx = Number(physicalRect.x || 0) + Number(physicalRect.width || 0) / 2
-        const cy = Number(physicalRect.y || 0) + Number(physicalRect.height || 0) / 2
-        for (const display of displays) {
-          const sf = Number(display?.scaleFactor || 1)
-          const b = display?.bounds
-          if (!b || !Number.isFinite(sf) || sf <= 0) continue
-          const physLeft = Number(b.x || 0) * sf
-          const physTop = Number(b.y || 0) * sf
-          const physRight = physLeft + Number(b.width || 0) * sf
-          const physBottom = physTop + Number(b.height || 0) * sf
-          if (cx >= physLeft && cx <= physRight && cy >= physTop && cy <= physBottom) {
-            return sf
-          }
-        }
+    primary = screenApi?.getPrimaryDisplay?.()
+    const displays = screenApi?.getAllDisplays?.() || [primary]
+    for (const display of displays) {
+      const b = display?.bounds
+      const scale = Number(display?.scaleFactor)
+      if (!b || !Number.isFinite(scale) || scale <= 0) continue
+      let origin
+      try {
+        origin = screenApi.dipToScreenPoint?.({ x: b.x, y: b.y })
+      } catch {
+        // Electron 43 的 nativeOrigin 以该显示器自己的比例表示。
+      }
+      if (!origin && display.nativeOrigin) {
+        origin = { x: Math.round(display.nativeOrigin.x * scale), y: Math.round(display.nativeOrigin.y * scale) }
+      }
+      if (!origin && b.x === 0 && b.y === 0) origin = { x: 0, y: 0 }
+      if (!origin) continue
+      if (displays.length > 1 && (cx < origin.x || cy < origin.y ||
+          cx >= origin.x + b.width * scale || cy >= origin.y + b.height * scale)) continue
+      return {
+        x: b.x + (rect.x - origin.x) / scale,
+        y: b.y + (rect.y - origin.y) / scale,
+        width: rect.width / scale,
+        height: rect.height / scale
       }
     }
-    if (typeof screenApi.getPrimaryDisplay === 'function') {
-      const sf = Number(screenApi.getPrimaryDisplay()?.scaleFactor || 1)
-      if (Number.isFinite(sf) && sf > 0) return sf
-    }
   } catch {
-    return 1
+    // 显示器拓扑正在变化，尝试下方主屏比例。
   }
-  return 1
+  const scale = Number(primary?.scaleFactor) || 1
+  return { x: rect.x / scale, y: rect.y / scale, width: rect.width / scale, height: rect.height / scale }
 }
 
 function createSafeScreenToDipConverter(screenApi) {
@@ -92,23 +99,14 @@ function createSafeScreenToDipConverter(screenApi) {
     if (typeof screenApi?.screenToDipRect === 'function') {
       try {
         const dip = screenApi.screenToDipRect(null, rectangle)
-        if (dip && Number(dip.width) > 0 && Number(dip.height) > 0) {
+        if (dip && Number.isFinite(dip.x) && Number.isFinite(dip.y) && dip.width > 0 && dip.height > 0) {
           return dip
         }
       } catch {
         // 降级按显示器 scaleFactor 换算，避免把 4K 物理像素直接当作 DIP 坐标导致浮窗飞出屏幕
       }
     }
-    const sf = resolveFallbackScaleFactor(screenApi, rectangle)
-    if (sf > 0 && sf !== 1) {
-      return {
-        x: Math.round(Number(rectangle.x || 0) / sf),
-        y: Math.round(Number(rectangle.y || 0) / sf),
-        width: Math.max(1, Math.round(Number(rectangle.width || 0) / sf)),
-        height: Math.max(1, Math.round(Number(rectangle.height || 0) / sf))
-      }
-    }
-    return rectangle
+    return fallbackScreenToDip(rectangle, screenApi)
   }
 }
 
@@ -199,9 +197,9 @@ export function computeCompactHighlightsLayout(currentBounds, highlightBoxes, ta
     contentMaxX = Math.max(contentMaxX, item.absX + item.width)
     contentMaxY = Math.max(contentMaxY, item.absY + item.height)
 
-    minX = Math.min(minX, item.absX - HIGHLIGHT_OUTER_MARGIN)
+    minX = Math.min(minX, item.absX - (item.box.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, item.absY - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, item.absX + item.width + HIGHLIGHT_BADGE_MARGIN)
     maxY = Math.max(maxY, item.absY + item.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
@@ -242,7 +240,30 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   if (!bannerBounds) return null
   const targetArea = resolveTargetDipArea(gameBounds, screenApi, platform)
 
-  const highlightDipRects = convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)
+  const highlightDipRects = []
+  // 先在绝对 DIP 中限制外扩，再用同一份框计算联合窗与紧凑窗，避免只裁窗口留下半个框。
+  for (const rect of convertMatchedScreenRegionsToDip(matchedScreenRegions, screenApi, platform)) {
+    const display = screenApi?.getDisplayMatching?.({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+    const area = display?.bounds || targetArea
+    if (!area || !targetArea) continue
+    const left = Math.max(area.x, targetArea.x)
+    const top = Math.max(area.y, targetArea.y)
+    // Windows 的显示器 DIP 尺寸向上取整，边界向内取最后一个完整 DIP。
+    const inset = display?.scaleFactor % 1 ? 1 : 0
+    const right = Math.min(area.x + area.width - inset, targetArea.x + targetArea.width)
+    const bottom = Math.min(area.y + area.height - inset, targetArea.y + targetArea.height)
+    const x2 = Math.min(right, rect.x + rect.width)
+    const y2 = Math.min(bottom, rect.y + rect.height)
+    rect.x = Math.max(left, rect.x)
+    rect.y = Math.max(top, rect.y)
+    rect.width = x2 - rect.x
+    rect.height = y2 - rect.y
+    if (rect.width < 12 || rect.height < 12) continue
+    highlightDipRects.push(rect)
+    if (right - x2 < HIGHLIGHT_BADGE_MARGIN) {
+      rect.badgeSide = rect.x - left >= HIGHLIGHT_BADGE_MARGIN ? 'left' : 'hidden'
+    }
+  }
   if (highlightDipRects.length === 0) {
     return {
       bounds: bannerBounds,
@@ -259,9 +280,9 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
   let maxY = bannerBounds.y + bannerBounds.height
 
   for (const rect of highlightDipRects) {
-    minX = Math.min(minX, rect.x - HIGHLIGHT_OUTER_MARGIN)
+    minX = Math.min(minX, rect.x - (rect.badgeSide === 'left' ? HIGHLIGHT_BADGE_MARGIN : HIGHLIGHT_OUTER_MARGIN))
     minY = Math.min(minY, rect.y - HIGHLIGHT_OUTER_MARGIN)
-    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_RIGHT_BADGE_MARGIN)
+    maxX = Math.max(maxX, rect.x + rect.width + HIGHLIGHT_BADGE_MARGIN)
     maxY = Math.max(maxY, rect.y + rect.height + HIGHLIGHT_OUTER_MARGIN)
   }
 
@@ -297,6 +318,7 @@ export function computeMechanicOverlayLayout(gameBounds, matchedScreenRegions, s
     width: rect.width,
     height: rect.height,
     text: rect.text,
+    badgeSide: rect.badgeSide,
     keyword: rect.keyword
   }))
 

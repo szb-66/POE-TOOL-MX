@@ -87,7 +87,7 @@
         <span class="hl-corner hl-tr" />
         <span class="hl-corner hl-bl" />
         <span class="hl-corner hl-br" />
-        <span class="hl-badge">
+        <span v-if="box.badgeSide !== 'hidden'" class="hl-badge" :class="{ 'is-left': box.badgeSide === 'left' }">
           <svg viewBox="0 0 16 16" fill="none">
             <path d="M3.2 8.4l3 3.1L12.8 4.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
@@ -617,6 +617,11 @@ html, body, #app {
   right: -2px;
   border-width: 0 2px 2px 0;
   border-bottom-right-radius: 4px;
+}
+
+.hl-badge.is-left {
+  left: auto;
+  right: calc(100% + 7px);
 }
 
 .hl-badge {
