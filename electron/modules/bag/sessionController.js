@@ -195,6 +195,11 @@ export class BagRuntimeController {
     this.stashRunToken = 0
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.pendingElevatedUpgrade = false
+    this.elevatedAutomation = null
+    this.boundElevatedBroker = null
+    this.disposeElevatedConnected = null
     this.speedProfileStore = null
     this.batchScanProcess = null
     this.batchScanPreparationToken = null
@@ -228,7 +233,9 @@ export class BagRuntimeController {
     this.mapTracker = shared.mapTracker
     this.featureUsage = shared.featureUsage || null
     this.localizationRuntime = shared.localizationRuntime || null
+    this.elevatedAutomation = shared.elevatedAutomation || null
     this.activeTemplateDir = shared.templateDir || ''
+    this.bindElevatedBrokerListener(this.resolveElevatedBroker())
     this.disposeDetectionState?.()
     this.disposeDetectionState = this.interfaceDetection?.subscribe((state) => {
       if (!this.moduleRunning) return
@@ -341,12 +348,64 @@ export class BagRuntimeController {
     return buildBagEnvironmentKey({ display, gameBounds: this.latestDetectionState?.gameBounds || null })
   }
 
+  resolveElevatedBroker() {
+    return this.elevatedAutomation || getElevatedAutomation?.() || null
+  }
+
+  bindElevatedBrokerListener(broker = this.resolveElevatedBroker()) {
+    if (broker === this.boundElevatedBroker) return
+    this.disposeElevatedConnected?.()
+    this.disposeElevatedConnected = null
+    this.boundElevatedBroker = broker || null
+    if (!broker || typeof broker.on !== 'function') return
+    const onConnected = () => {
+      this.handleElevatedHostConnected()
+    }
+    broker.on('connected', onConnected)
+    this.disposeElevatedConnected = () => {
+      broker.removeListener?.('connected', onConnected)
+      broker.off?.('connected', onConnected)
+    }
+  }
+
+  isStashInProgress() {
+    return Boolean(this.stashProcess || this.stashWorkerRunActive || this.stashWorker?.hasActiveRun?.())
+  }
+
+  handleElevatedHostConnected() {
+    if (process.platform !== 'win32') return
+    if (!this.moduleRunning || !this.activePython) return
+    const broker = this.resolveElevatedBroker()
+    if (broker?.currentElevatedCache === true) return
+    if (this.isStashInProgress()) {
+      this.pendingElevatedUpgrade = true
+      return
+    }
+    this.pendingElevatedUpgrade = false
+    const worker = this.stashWorker
+    if (worker && (worker.isAlive() || worker.isWarming)) {
+      if (worker.isElevated === true || worker.intendedElevated === true) {
+        return
+      }
+      this.disposeStashWorker()
+      this.stashWarmupPending = null
+      this.stashWarmupTargetElevated = null
+    }
+    void this.scheduleStashWorkerWarmup(this.activePython, { forceElevated: true })
+  }
+
+  flushPendingElevatedUpgrade() {
+    if (!this.pendingElevatedUpgrade) return
+    this.pendingElevatedUpgrade = false
+    this.handleElevatedHostConnected()
+  }
+
   canWarmupStashWorkerSilently() {
     if (process.platform !== 'win32') return true
-    const broker = getElevatedAutomation?.()
+    const broker = this.resolveElevatedBroker()
     if (!broker) return true
     if (broker.currentElevatedCache === true) return true
-    if (broker.hasActiveConnection?.()) return true
+    if (broker.hasActiveConnection?.() || broker.isConnected?.()) return true
     if (broker.hasStandardGameElevationCache?.()) return true
     return false
   }
@@ -359,7 +418,7 @@ export class BagRuntimeController {
   async canWarmupStashWorkerSilentlyAsync(python) {
     if (this.canWarmupStashWorkerSilently()) return true
     if (process.platform !== 'win32') return true
-    const broker = getElevatedAutomation?.()
+    const broker = this.resolveElevatedBroker()
     if (!broker) return true
     if (typeof broker.shouldUseElevatedHost !== 'function') return false
     let pythonPath = ''
@@ -373,23 +432,55 @@ export class BagRuntimeController {
     if (!pythonPath) return false
     try {
       const needElevated = await broker.shouldUseElevatedHost({ pythonPath })
-      return needElevated === false || Boolean(broker.hasActiveConnection?.())
+      return needElevated === false || Boolean(broker.hasActiveConnection?.() || broker.isConnected?.())
     } catch {
       return false
     }
   }
 
-  scheduleStashWorkerWarmup(python = this.activePython) {
+  scheduleStashWorkerWarmup(python = this.activePython, { forceElevated = false } = {}) {
     if (!python || !this.moduleRunning) return Promise.resolve(false)
-    if (this.stashWorker?.isReady?.()) return Promise.resolve(true)
-    if (this.stashWarmupPending) return this.stashWarmupPending
+    const broker = this.resolveElevatedBroker()
+    const selfElevated = broker?.currentElevatedCache === true
+    const hostConnected = Boolean(broker?.hasActiveConnection?.() || broker?.isConnected?.())
+    const wantElevated = process.platform === 'win32' && !selfElevated && Boolean(forceElevated || hostConnected)
+
+    if (this.stashWorker?.isReady?.()) {
+      if (wantElevated && this.stashWorker.isElevated === false) {
+        this.disposeStashWorker()
+      } else {
+        return Promise.resolve(true)
+      }
+    }
+    if (this.stashWarmupPending) {
+      if (wantElevated && this.stashWarmupTargetElevated === false) {
+        this.disposeStashWorker()
+        this.stashWarmupPending = null
+        this.stashWarmupTargetElevated = null
+      } else {
+        return this.stashWarmupPending
+      }
+    }
+
+    this.stashWarmupTargetElevated = wantElevated
     const task = (async () => {
       const allowed = await this.canWarmupStashWorkerSilentlyAsync(python)
       if (!allowed || !this.moduleRunning) return false
-      await this.ensureStashWorker(python).warmup()
+      const latestBroker = this.resolveElevatedBroker()
+      const latestConnected = Boolean(latestBroker?.hasActiveConnection?.() || latestBroker?.isConnected?.())
+      const latestSelfElevated = latestBroker?.currentElevatedCache === true
+      const effectiveElevated = process.platform === 'win32' && !latestSelfElevated && latestConnected
+      if (effectiveElevated && this.stashWorker && (this.stashWorker.isAlive() || this.stashWorker.isWarming)
+        && this.stashWorker.isElevated === false && this.stashWorker.intendedElevated !== true) {
+        this.disposeStashWorker()
+      }
+      await this.ensureStashWorker(python).warmup({ intendedElevated: effectiveElevated })
       return Boolean(this.stashWorker?.isReady?.())
     })().catch(() => false).finally(() => {
-      if (this.stashWarmupPending === task) this.stashWarmupPending = null
+      if (this.stashWarmupPending === task) {
+        this.stashWarmupPending = null
+        this.stashWarmupTargetElevated = null
+      }
     })
     this.stashWarmupPending = task
     return task
@@ -551,7 +642,7 @@ export class BagRuntimeController {
     return python.detectPythonPathWithModules?.(modules) || null
   }
 
-  async spawnPython(python, mode, configPath) {
+  async spawnPython(python, mode, configPath, { forceElevated = false } = {}) {
     const requiredModules = mode === 'stash'
       ? ['pyperclip', 'pynput']
       : (mode === 'scan' || mode === 'worker')
@@ -564,13 +655,20 @@ export class BagRuntimeController {
     const args = mode === 'worker'
       ? ['--mode', 'worker', ...(configPath ? ['--weights', configPath] : [])]
       : ['--mode', mode, '--config', configPath]
+    const env = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+      ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+    }
     return spawnOperationProcess({
       operationId: 'bag.auto-stash',
       pythonPath,
       scriptPath,
       args,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      env,
       stdin: mode === 'worker' ? 'pipe' : 'ignore',
+      ...(forceElevated ? { forceElevated: true } : {}),
       fallbackSpawn: spawn
     })
   }
@@ -713,13 +811,23 @@ export class BagRuntimeController {
       }
     }
 
-    // 若游戏重启并切换了提权状态（例如高权限 Host 新建连接但现有 Worker 仍是普通权限），先重建 Worker。
-    const broker = getElevatedAutomation?.()
-    if (this.stashWorker && this.stashWorker.isAlive() && broker?.hasActiveConnection?.() && this.stashWorker.isElevated === false) {
+    // 若高权限 Host 已在线且现有 Worker 明确为普通权限（绝不误杀仍在异步 attach 中的同权限提权 Worker），先重建 Worker。
+    const broker = this.resolveElevatedBroker()
+    const hostConnected = Boolean(broker?.hasActiveConnection?.() || broker?.isConnected?.())
+    const selfElevated = broker?.currentElevatedCache === true
+    const needsElevatedWorker = process.platform === 'win32' && hostConnected && !selfElevated
+    if (
+      this.stashWorker
+      && (this.stashWorker.isAlive() || this.stashWorker.isWarming)
+      && needsElevatedWorker
+      && this.stashWorker.isElevated === false
+      && this.stashWorker.intendedElevated !== true
+    ) {
       this.disposeStashWorker()
     }
 
-    // 优先使用按需常驻预热 Worker，消除解释器与空格模型冷启动；失败时无缝降级为一次性子进程。
+    // 优先使用按需常驻预热 Worker（若同权限 warmup 正在后台进行则直接 await 复用），消除解释器与空格模型冷启动；
+    // 仅在进程真正异常退出或确定僵死时才降级一次性子进程，提权取消/杀软拦截直接返回避免二次触发 UAC。
     try {
       const worker = this.ensureStashWorker(python)
       this.stashWorkerRunActive = true
@@ -730,6 +838,7 @@ export class BagRuntimeController {
       })
       const started = await worker.startRun({
         config: frozenConfig,
+        intendedElevated: needsElevatedWorker ? true : null,
         onEvent: handleStashEvent,
         onClose: ({ code, unexpected } = {}) => {
           const wasCurrent = this.stashWorkerRunActive && isRunCurrent()
@@ -744,6 +853,7 @@ export class BagRuntimeController {
                 code
               })
             }
+            this.flushPendingElevatedUpgrade()
           }
         }
       })
@@ -754,10 +864,17 @@ export class BagRuntimeController {
       this.recordStashFeatureUsage()
       return { success: true, processId: started.pid, worker: true }
     } catch (workerError) {
-      console.warn('[自动入库] 常驻 Worker 启动失败，降级一次性子进程:', workerError?.message || workerError)
+      console.warn('[自动入库] 常驻 Worker 启动失败:', workerError?.message || workerError)
       if (isRunCurrent()) this.stashWorkerRunActive = false
       if (!isRunCurrent() || !this.moduleRunning) {
         return abortBeforeLaunch({ success: false, canceled: true, error: '自动入库已取消' })
+      }
+      if (['ELEVATION_CANCELLED', 'ELEVATION_BLOCKED_BY_AV', 'ELEVATED_BROKER_CLOSED'].includes(workerError?.code)) {
+        return abortBeforeLaunch({
+          success: false,
+          error: workerError.message || '高权限入库启动失败',
+          errorCode: workerError.code
+        })
       }
     }
 
@@ -788,6 +905,7 @@ export class BagRuntimeController {
         if (!terminalEventSent) {
           sendTerminal('bag-stash-stopped', { reason: code === 0 ? 'process-ended' : 'process-exited', code })
         }
+        this.flushPendingElevatedUpgrade()
       }
     })
     this.recordStashFeatureUsage()
@@ -932,6 +1050,8 @@ export class BagRuntimeController {
       }
       this.activePython = python
       this.moduleRunning = true
+      this.pendingElevatedUpgrade = false
+      this.bindElevatedBrokerListener(this.resolveElevatedBroker())
       this.applyDetectionState(state)
       this.prewarmBagOverlay()
       void this.scheduleStashWorkerWarmup(python)
@@ -971,6 +1091,8 @@ export class BagRuntimeController {
     this.stashProcess = null
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.pendingElevatedUpgrade = false
     this.moduleRunning = false
     this.latestDetectionState = emptyDetectionState()
     this.interfaceDetection?.unregisterConsumer('bag')
@@ -1272,6 +1394,13 @@ export class BagRuntimeController {
     this.batchScanProcess = null
     this.activePython = null
     this.stashWarmupPending = null
+    this.stashWarmupTargetElevated = null
+    this.pendingElevatedUpgrade = false
+    this.disposeElevatedConnected?.()
+    this.disposeElevatedConnected = null
+    this.boundElevatedBroker = null
+    this.disposeDetectionState?.()
+    this.disposeDetectionState = null
     if (this.batchScanPreparationToken) this.loadingFeedback?.finish(this.batchScanPreparationToken)
     this.batchScanPreparationToken = null
     this.moduleRunning = false

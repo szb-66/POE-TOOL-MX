@@ -124,6 +124,9 @@ export class MapMechanicRollerManager {
     this.latestAutomationTiming = null
     this.activeRollAnchor = null
     this.activeRollCardRegion = null
+    this._boundBroker = null
+    this._disposeBrokerListener = null
+    this._bindBrokerConnectedListener()
   }
 
   getStatus() {
@@ -242,6 +245,26 @@ export class MapMechanicRollerManager {
     return this.elevatedAutomation || null
   }
 
+  _bindBrokerConnectedListener() {
+    const broker = this._resolveElevatedBroker()
+    if (broker === this._boundBroker) return
+    this._disposeBrokerListener?.()
+    this._disposeBrokerListener = null
+    this._boundBroker = broker || null
+    if (!broker || typeof broker.on !== 'function') return
+    const onConnected = () => {
+      if (this.platform !== 'win32' || this.status !== 'idle') return
+      if (broker.currentElevatedCache === true) return
+      if (!isAlive(this.worker) || this._isWorkerElevated(this.worker)) return
+      void this.ensureWorker({ requireInputAccess: true }).catch(() => {})
+    }
+    broker.on('connected', onConnected)
+    this._disposeBrokerListener = () => {
+      broker.removeListener?.('connected', onConnected)
+      broker.off?.('connected', onConnected)
+    }
+  }
+
   _retireWorker(child) {
     if (!child) return
     this.retiredWorkers.add(child)
@@ -257,7 +280,12 @@ export class MapMechanicRollerManager {
 
   _isWorkerElevated(child = this.worker) {
     if (!child) return false
+    if (child.isAttachPending === true) {
+      if (typeof child.intendedElevated === 'boolean') return child.intendedElevated
+      return Boolean(this.workerElevated)
+    }
     if (typeof child.isRemoteElevated === 'boolean') return child.isRemoteElevated
+    if (typeof child.intendedElevated === 'boolean') return child.intendedElevated
     if (typeof child.elevated === 'boolean') return child.elevated
     return Boolean(this.workerElevated)
   }
@@ -355,6 +383,7 @@ export class MapMechanicRollerManager {
     }
 
     let readOnlyFallback = false
+    this._bindBrokerConnectedListener()
     const broker = this._resolveElevatedBroker()
     if (this.platform === 'win32' && broker) {
       const hasActiveHost = Boolean(broker.hasActiveConnection?.())
@@ -414,6 +443,7 @@ export class MapMechanicRollerManager {
     const { path: pythonPath, error: pythonError } = await this._resolvePythonRuntime()
     if (!pythonPath) throw new Error(pythonError || '未找到 Python 可执行文件')
 
+    this._bindBrokerConnectedListener()
     const broker = this._resolveElevatedBroker()
     let forceElevated = false
 
@@ -1207,6 +1237,9 @@ export class MapMechanicRollerManager {
   }
 
   async cleanup() {
+    this._disposeBrokerListener?.()
+    this._disposeBrokerListener = null
+    this._boundBroker = null
     await this.stop('shutdown')
     await this._terminateWorker()
     try {

@@ -47,6 +47,8 @@ const ALLOWED_FORWARDED_ENV_KEYS = new Set([
   'POE_PARSE_TRANSPORT',
   'FAUSTUS_TIMING',
   'OC_DISABLE_DOT_ACCESS_WARNING',
+  'OPENBLAS_NUM_THREADS',
+  'OMP_NUM_THREADS',
   'PYTHONUNBUFFERED',
   'PYTHONIOENCODING',
   'PYTHONUTF8'
@@ -133,6 +135,10 @@ export class ElevatedAutomationBroker extends EventEmitter {
     return usable(this.connection)
   }
 
+  isConnected() {
+    return this.hasActiveConnection()
+  }
+
   hasStandardGameElevationCache() {
     return this.platform === 'win32'
       && !usable(this.connection)
@@ -164,6 +170,8 @@ export class ElevatedAutomationBroker extends EventEmitter {
   /**
    * 智能按需判断是否需要通过高权限 Host 执行。
    * 返回 false 表示可直接本地运行（零 UAC）；返回 true 表示应走提权 Host。
+   * 会话粘性：一旦本轮会话高权限 Host 在线（且主进程自身非管理员），统一复用提权 Host，
+   * 不再因游戏短暂切后台/重启空窗或缓存过期退回普通子进程；断开连接后自动恢复按需判定。
    */
   async shouldUseElevatedHost({ pythonPath = '', env = process.env, forceElevated = false } = {}) {
     if (this.platform !== 'win32') return false
@@ -172,7 +180,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
       this.standardGameElevationExpiresAt = 0
       return true
     }
-    if (usable(this.connection)) {
+    if (this.hasActiveConnection()) {
       this.standardGameElevationExpiresAt = 0
       return true
     }
@@ -183,7 +191,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
       const pending = (async () => {
         const resolvedPython = pythonPath || (await this.resolveRuntime?.())?.pythonPath || ''
         const gameLevel = await this.probeGameElevation({ platform: this.platform, pythonPath: resolvedPython, env })
-        if (gameLevel === 'standard' && this.standardElevationCacheTtlMs > 0) {
+        if (gameLevel === 'standard' && this.standardElevationCacheTtlMs > 0 && !this.hasActiveConnection()) {
           this.standardGameElevationExpiresAt = this.now() + this.standardElevationCacheTtlMs
         } else {
           this.standardGameElevationExpiresAt = 0
@@ -195,6 +203,10 @@ export class ElevatedAutomationBroker extends EventEmitter {
       this.gameElevationPending = pending
     }
     const gameLevel = await this.gameElevationPending
+    if (this.hasActiveConnection()) {
+      this.standardGameElevationExpiresAt = 0
+      return true
+    }
     return gameLevel !== 'standard' && gameLevel !== 'not_running'
   }
 
@@ -310,6 +322,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
       return
     }
     this.connection = connection
+    this.standardGameElevationExpiresAt = 0
     connection.on('message', message => {
       if (message?.type === 'hotkey-triggered') {
         this.emit('hotkey-triggered', {
@@ -634,9 +647,14 @@ export function createWindowsElevatedAutomation({
   createRequestId = randomUUID,
   parentProcessId = process.pid,
   platform = process.platform,
+  spawnLocal = defaultSpawn,
+  probeCurrentElevated = probeCurrentProcessElevated,
+  probeGameElevation = probeTargetGameElevation,
   onElevationBlocked = null,
   detectAntivirus = detectRunningAntivirus,
-  elevationBlockedCooldownMs = 4000
+  elevationBlockedCooldownMs = 4000,
+  standardElevationCacheTtlMs = 3000,
+  now = () => Date.now()
 } = {}) {
   return new ElevatedAutomationBroker({
     platform,
@@ -644,9 +662,14 @@ export function createWindowsElevatedAutomation({
     createPipeName,
     createRequestId,
     parentProcessId,
+    spawnLocal,
+    probeCurrentElevated,
+    probeGameElevation,
     onElevationBlocked,
     detectAntivirus,
     elevationBlockedCooldownMs,
+    standardElevationCacheTtlMs,
+    now,
     launchHost: async descriptor => {
       const invocation = buildRunAsInvocation(descriptor)
       return launchElevatedHost(invocation, { execFileImpl })

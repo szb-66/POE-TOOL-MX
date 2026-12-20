@@ -98,6 +98,7 @@ export function registerIpcHandlers(dependencies) {
     automationLock,
     loadingFeedback,
     mapTracker,
+    elevatedAutomation: dependencies.diagnosticProviders?.elevatedAutomation || null,
     localizationRuntime: dependencies.localizationRuntime,
     templateDir: dependencies.templateDir,
     featureUsage,

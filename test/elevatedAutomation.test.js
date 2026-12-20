@@ -21,6 +21,7 @@ import {
   configureElevatedAutomation,
   connectNamedPipeHost,
   createSessionPipeName,
+  createWindowsElevatedAutomation,
   detectRunningAntivirus,
   launchElevatedHost,
   mapProcessNamesToAvNames,
@@ -1175,4 +1176,175 @@ print(json.dumps(res, ensure_ascii=False))
       try { process.kill(launchedPid, 'SIGKILL') } catch {}
     }
   }
+})
+
+test('createWindowsElevatedAutomation 透传 standardElevationCacheTtlMs 且 30 秒缓存真实生效', async () => {
+  let now = 100_000
+  let probeCalls = 0
+  const broker = createWindowsElevatedAutomation({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => {
+      probeCalls += 1
+      return 'standard'
+    },
+    standardElevationCacheTtlMs: 30_000,
+    now: () => now
+  })
+
+  assert.equal(broker.standardElevationCacheTtlMs, 30_000)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 1)
+
+  // 25 秒内仍在 30 秒 TTL 内，直接命中缓存零探测（此前漏透传导致 3 秒就失效）
+  now += 25_000
+  assert.equal(broker.hasStandardGameElevationCache(), true)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 1)
+
+  // 超过 30 秒后重新探测
+  now += 6_000
+  assert.equal(broker.hasStandardGameElevationCache(), false)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 2)
+
+  // 校验 createServices.js 生产配置仍为 30000
+  const servicesSrc = readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(servicesSrc, /createWindowsElevatedAutomation\(\{[\s\S]*?standardElevationCacheTtlMs:\s*30000/)
+})
+
+test('会话级统一提权宿主粘性：未连接时零无故 UAC，已连接期间固定走提权宿主，断开后恢复按需判断', async () => {
+  let probeCalls = 0
+  let launchCalls = 0
+  let nextLevel = 'standard'
+  const connection = new FakeConnection(6677)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => { launchCalls += 1; return { processId: 6677 } },
+    connectHost: async () => connection,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => {
+      probeCalls += 1
+      return nextLevel
+    },
+    standardElevationCacheTtlMs: 30_000
+  })
+
+  // 1. 未连接提权宿主时：普通权限与未运行游戏均返回 false，零 UAC
+  assert.equal(broker.isConnected(), false)
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(launchCalls, 0)
+  assert.equal(probeCalls, 1)
+
+  // 2. 一旦连上提权宿主：清零 standard 缓存并保持会话粘性，始终返回 true 且不再探测游戏权限
+  await broker.ensureConnected()
+  assert.equal(broker.isConnected(), true)
+  assert.equal(broker.hasStandardGameElevationCache(), false)
+  nextLevel = 'not_running'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
+  nextLevel = 'standard'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), true)
+  assert.equal(probeCalls, 1, '提权宿主在线时不应再调用 probeGameElevation 导致模式横跳')
+
+  // 3. 提权宿主断开后：状态自然复位，恢复按实际游戏权限按需判断（普通权限零 UAC）
+  connection.close()
+  assert.equal(broker.isConnected(), false)
+  nextLevel = 'standard'
+  assert.equal(await broker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+  assert.equal(probeCalls, 2)
+  assert.equal(launchCalls, 1)
+
+  // 4. 在途探测竞态：probeGameElevation 尚未返回时提权宿主恰好连上，必须返回 true 且不误写 standard 缓存
+  let resolveInFlightProbe
+  const conn2 = new FakeConnection(6688)
+  const raceBroker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 6688 }),
+    connectHost: async () => conn2,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: () => new Promise(resolve => { resolveInFlightProbe = resolve }),
+    standardElevationCacheTtlMs: 30_000
+  })
+  const pendingDecision = raceBroker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' })
+  await new Promise(resolve => setImmediate(resolve))
+  raceBroker._attachConnection(conn2)
+  resolveInFlightProbe('standard')
+  assert.equal(await pendingDecision, true)
+  assert.equal(raceBroker.hasStandardGameElevationCache(), false)
+  conn2.close()
+
+  // 5. 自身已是管理员（selfElevated）：始终返回 false 走本地直连
+  const selfAdminBroker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 7000 }),
+    connectHost: async () => new FakeConnection(7000),
+    probeCurrentElevated: async () => true,
+    probeGameElevation: async () => 'elevated'
+  })
+  assert.equal(await selfAdminBroker.shouldUseElevatedHost({ pythonPath: 'C:\\python.exe' }), false)
+})
+
+test('SmartChildProxy 在 _attach() 完成前准确暴露 intendedElevated，且 broker/host.py 透传 OpenBLAS/OMP 单线程环境变量', async () => {
+  let resolveRemote
+  const connection = new FakeConnection(9101)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => ({ processId: 9101 }),
+    connectHost: async () => connection,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+  broker._attachConnection(connection)
+
+  // 1. 模拟异步 spawnSmart 尚未 resolve 时 SmartChildProxy 的预期提权态
+  const origSpawnSmart = broker.spawnSmart.bind(broker)
+  broker.spawnSmart = () => new Promise(resolve => { resolveRemote = resolve })
+  const proxy = spawnOperationProcess({
+    operationId: 'bag.auto-stash',
+    pythonPath: 'C:\\python.exe',
+    scriptPath: 'C:\\res\\bag_auto_stash_template.py',
+    args: ['--mode', 'worker'],
+    stdin: 'pipe',
+    broker
+  })
+  assert.equal(proxy.isAttachPending, true)
+  assert.equal(proxy.intendedElevated, true)
+  assert.equal(proxy.isRemoteElevated, true)
+
+  const remoteChild = new RemoteElevatedChild({ requestId: 'req-1', operationId: 'bag.auto-stash' })
+  resolveRemote(remoteChild)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(proxy.isAttachPending, false)
+  assert.equal(proxy.isRemoteElevated, true)
+  remoteChild.accept({ type: 'exited', requestId: 'req-1', exitCode: 0 })
+
+  // 2. broker 转发 OPENBLAS_NUM_THREADS 与 OMP_NUM_THREADS，且 host.py 白名单同步放行
+  broker.spawnSmart = origSpawnSmart
+  const spawned = await broker.spawnSmart({
+    operationId: 'bag.auto-stash',
+    pythonPath: 'C:\\python.exe',
+    localScriptPath: 'C:\\res\\bag_auto_stash_template.py',
+    args: ['--mode', 'worker'],
+    env: {
+      PYTHONIOENCODING: 'utf-8',
+      OPENBLAS_NUM_THREADS: '1',
+      OMP_NUM_THREADS: '1',
+      UNRELATED_SECRET: 'blocked'
+    },
+    stdin: 'pipe'
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const spawnMsg = connection.sent.find(msg => msg.type === 'spawn' && msg.requestId === spawned.requestId)
+  assert.equal(spawnMsg?.env?.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawnMsg?.env?.OMP_NUM_THREADS, '1')
+  assert.equal(spawnMsg?.env?.UNRELATED_SECRET, undefined)
+  const hostSrc = readFileSync(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url), 'utf8')
+  assert.match(hostSrc, /"OPENBLAS_NUM_THREADS"/)
+  assert.match(hostSrc, /"OMP_NUM_THREADS"/)
+  connection.close()
 })

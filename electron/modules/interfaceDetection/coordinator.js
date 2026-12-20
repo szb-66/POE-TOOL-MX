@@ -16,6 +16,12 @@ import { writeTempJsonSync } from '../watcher/tempJsonFile.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const KNOWN_TARGETS = Object.freeze(['inventory', 'stash', 'reward', 'allflame_receiver'])
+const TARGET_TEMPLATE_KEYS = Object.freeze({
+  inventory: ['inventory_title', 'inventory_region'],
+  stash: ['stash_title', 'stash_region'],
+  reward: ['junfeng_reward_title', 'junfeng_reward_region'],
+  allflame_receiver: ['allflame_receiver_title', 'allflame_receiver_region']
+})
 
 function stopChild(child) {
   if (!child || child.exitCode !== null || child.signalCode) return Promise.resolve()
@@ -67,21 +73,32 @@ function inferConsumerTargets(consumerId, config = {}) {
 }
 
 function stableConfig(config = {}) {
+  const templates = normalizeTemplates(config.templates || {})
+  const activeTargets = Array.isArray(config.active_targets) ? [...new Set(config.active_targets)].sort() : []
+  const effectiveTemplates = {}
+  for (const target of activeTargets) {
+    const keys = TARGET_TEMPLATE_KEYS[target]
+    if (!keys) continue
+    for (const key of keys) {
+      effectiveTemplates[key] = templates[key]
+    }
+  }
   return JSON.stringify({
-    templates: normalizeTemplates(config.templates || {}),
+    templates: effectiveTemplates,
     match_threshold: Number(config.match_threshold ?? config.matchThreshold ?? 0.8),
     inventory_only: config.inventory_only === true,
-    active_targets: Array.isArray(config.active_targets) ? [...new Set(config.active_targets)].sort() : [],
+    active_targets: activeTargets,
     interface_titles: config.interface_titles || {}
   })
 }
 
 export class InterfaceDetectionCoordinator {
-  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null } = {}) {
+  constructor({ python, fileWatcher, logger = console, titleRegistryPath = '', pythonLogBuffer = null, initialReconcileDelayMs = 0 } = {}) {
     this.python = python
     this.fileWatcher = fileWatcher
     this.logger = logger
     this.pythonLogBuffer = pythonLogBuffer
+    this.initialReconcileDelayMs = Math.max(0, Number(initialReconcileDelayMs) || 0)
     this.childDiagnostics = new WeakMap()
     this.child = null
     this.consumers = new Set()
@@ -93,6 +110,8 @@ export class InterfaceDetectionCoordinator {
     this.lifecycle = Promise.resolve()
     this.draining = Promise.resolve()
     this.pendingReconcile = null
+    this.pendingReconcileTimer = null
+    this.pendingReconcileResolve = null
     this.state = {
       running: false,
       reloading: false,
@@ -180,13 +199,30 @@ export class InterfaceDetectionCoordinator {
     return task
   }
 
+  _clearPendingReconcileTimer() {
+    if (this.pendingReconcileTimer) {
+      clearTimeout(this.pendingReconcileTimer)
+      this.pendingReconcileTimer = null
+    }
+  }
+
   scheduleReconcile() {
     if (!this.pendingReconcile) {
       this.pendingReconcile = new Promise((resolve, reject) => {
-        setImmediate(() => {
+        this.pendingReconcileResolve = resolve
+        const flush = () => {
+          this.pendingReconcileTimer = null
           this.pendingReconcile = null
+          this.pendingReconcileResolve = null
           this.enqueue(() => this.reconcile()).then(resolve, reject)
-        })
+        }
+        const delayMs = !this.child ? this.initialReconcileDelayMs : 0
+        if (delayMs > 0) {
+          this.pendingReconcileTimer = setTimeout(flush, delayMs)
+          this.pendingReconcileTimer.unref?.()
+        } else {
+          setImmediate(flush)
+        }
       })
     }
     return this.pendingReconcile
@@ -355,7 +391,14 @@ export class InterfaceDetectionCoordinator {
       ], {
         shell: false,
         windowsHide: true,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', PYTHONFAULTHANDLER: '1' }
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUNBUFFERED: '1',
+          PYTHONFAULTHANDLER: '1',
+          ...(process.env.OPENBLAS_NUM_THREADS ? {} : { OPENBLAS_NUM_THREADS: '1' }),
+          ...(process.env.OMP_NUM_THREADS ? {} : { OMP_NUM_THREADS: '1' })
+        }
       })
     } catch (error) {
       diagnostic.record({ phase: 'interface-detection-error', outcome: 'failed', reasonCode: 'spawn_failed', error })
@@ -504,6 +547,13 @@ export class InterfaceDetectionCoordinator {
   }
 
   stop(reason = 'explicit_stop') {
+    if (this.consumers.size === 0 && this.pendingReconcileTimer) {
+      this._clearPendingReconcileTimer()
+      const resolvePending = this.pendingReconcileResolve
+      this.pendingReconcile = null
+      this.pendingReconcileResolve = null
+      resolvePending?.(this.getState())
+    }
     const child = this.child
     this.child = null
     if (child) this.childDiagnostics.get(child)?.stop(reason)

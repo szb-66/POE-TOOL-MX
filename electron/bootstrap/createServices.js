@@ -604,7 +604,8 @@ export async function createServices({
     python: { ...pythonManager, ...pythonDetector },
     fileWatcher,
     logger: startupLog,
-    titleRegistryPath: serverMode.dataPath('interface-titles.json')
+    titleRegistryPath: serverMode.dataPath('interface-titles.json'),
+    initialReconcileDelayMs: 40
   })
 
   const chaosAuth = new PoeCnAuthService({

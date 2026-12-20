@@ -85,13 +85,14 @@ export function resolveElevatedResourceRoot({ isPackaged = false, resourcesPath 
  * 本地子进程或远程高权限 Host 子进程，避免同步调用点出现竞态或重写。
  */
 export class SmartChildProxy extends EventEmitter {
-  constructor(promise, { stdinMode = 'ignore' } = {}) {
+  constructor(promise, { stdinMode = 'ignore', intendedElevated = null } = {}) {
     super()
     this.stdout = new PassThrough()
     this.stderr = new PassThrough()
     this.stdin = new PassThrough()
     this.stdin.on('error', () => {})
     this._stdinMode = stdinMode
+    this._intendedElevated = typeof intendedElevated === 'boolean' ? intendedElevated : null
     this._child = null
     this._killRequested = null
     this._terminated = false
@@ -116,8 +117,22 @@ export class SmartChildProxy extends EventEmitter {
     return this._signalCode
   }
 
+  get isAttachPending() {
+    return !this._child && !this._terminated
+  }
+
+  get intendedElevated() {
+    if (this._child) {
+      return Boolean(this._child.isRemoteElevated)
+    }
+    return this._intendedElevated
+  }
+
   get isRemoteElevated() {
-    return Boolean(this._child?.isRemoteElevated)
+    if (this._child) {
+      return Boolean(this._child.isRemoteElevated)
+    }
+    return this._intendedElevated === true
   }
 
   kill(signal = 'SIGTERM') {
@@ -152,6 +167,7 @@ export class SmartChildProxy extends EventEmitter {
       return
     }
     this._child = child
+    this._intendedElevated = Boolean(child?.isRemoteElevated)
     if (this._killRequested) {
       try { child.kill(this._killRequested) } catch {}
     }
@@ -208,6 +224,16 @@ export class SmartChildProxy extends EventEmitter {
   }
 }
 
+function predictIntendedElevation(broker, { forceElevated = false } = {}) {
+  if (!broker) return false
+  if (broker.platform && broker.platform !== 'win32') return false
+  if (broker.currentElevatedCache === true) return false
+  if (forceElevated) return true
+  if (broker.hasActiveConnection?.() || broker.isConnected?.()) return true
+  if (broker.hasStandardGameElevationCache?.()) return false
+  return null
+}
+
 /**
  * 同步入口：已配置 broker 且属于高权限操作时经智能代理执行；未配置（如单测）时直连 fallbackSpawn。
  */
@@ -226,6 +252,7 @@ export function spawnOperationProcess({
   broker = activeBroker
 } = {}) {
   if (broker && broker.isElevatedOperation?.(operationId)) {
+    const intendedElevated = predictIntendedElevation(broker, { forceElevated })
     return new SmartChildProxy(
       broker.spawnSmart({
         operationId,
@@ -239,7 +266,7 @@ export function spawnOperationProcess({
         copyStashTabSelector,
         forceElevated
       }),
-      { stdinMode: stdin }
+      { stdinMode: stdin, intendedElevated }
     )
   }
   return fallbackSpawn(pythonPath, [scriptPath, ...args], {

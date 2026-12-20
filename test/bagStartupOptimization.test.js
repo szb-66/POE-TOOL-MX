@@ -4,8 +4,24 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
+import vm from 'node:vm'
 import { BagRuntimeController } from '../electron/modules/bag/sessionController.js'
-import { configureElevatedAutomation, getElevatedAutomation } from '../electron/modules/elevatedAutomation/index.js'
+import { BagStashWorkerManager } from '../electron/modules/bag/stashWorker.js'
+import {
+  createEventLineParser,
+  describeDetectionExit,
+  waitForDetectionStartup
+} from '../electron/modules/bag/orchestrator.js'
+import { MapMechanicRollerManager } from '../electron/modules/combat/mechanicRollerManager.js'
+import {
+  RemoteElevatedChild,
+  SmartChildProxy,
+  configureElevatedAutomation,
+  getElevatedAutomation
+} from '../electron/modules/elevatedAutomation/index.js'
+import { createDetectionProcessDiagnostics } from '../electron/modules/interfaceDetection/processDiagnostics.js'
+import { InterfaceTitleRegistry } from '../electron/modules/interfaceDetection/titleRegistry.js'
+import { writeTempJsonSync } from '../electron/modules/watcher/tempJsonFile.js'
 import { WINDOW_ACTIVATION_CODES, WindowActivationService } from '../electron/modules/window/activation.js'
 import {
   configurePythonRuntime,
@@ -273,4 +289,436 @@ test('Python detector: 模块超集缓存与 runtime-manifest 核验复用同一
   const missing = resolvePythonRuntime(['__poe_nonexistent_module_9999__'])
   assert.equal(missing.ready, false)
   assert.equal(missing.path, null)
+})
+
+test('BagRuntimeController: 监听提权宿主 connected 自动补预热、平滑替换普通 Worker、入库中延迟切换且清理无泄漏', async (t) => {
+  if (process.platform !== 'win32') return
+
+  // 场景 A：初始管理员游戏未连 Host 跳过预热；随后连上 Host 触发 connected 立即静默预热提权 Worker
+  {
+    const broker = new EventEmitter()
+    let connected = false
+    broker.currentElevatedCache = false
+    broker.hasActiveConnection = () => connected
+    broker.isConnected = () => connected
+    broker.hasStandardGameElevationCache = () => false
+    broker.shouldUseElevatedHost = async () => true
+
+    let spawnCalls = 0
+    const { controller, config } = createBagControllerHarness(t, {
+      broker,
+      spawnWorker: async () => {
+        spawnCalls += 1
+        const child = createFakeWorkerChild()
+        child.isRemoteElevated = connected
+        setImmediate(() => {
+          child.stdout.emit('data', 'EVENT {"event":"worker-ready","modelPreloaded":true}\n')
+        })
+        return child
+      }
+    })
+    const python = {
+      resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }),
+      detectPythonPath: () => 'fake-python.exe'
+    }
+
+    await controller.startDetection(python, config)
+    assert.equal(await controller.stashWarmupPending, false)
+    assert.equal(spawnCalls, 0)
+
+    connected = true
+    broker.emit('connected')
+    assert.equal(await controller.stashWarmupPending, true)
+    assert.equal(spawnCalls, 1)
+    assert.equal(controller.stashWorker?.isReady(), true)
+    assert.equal(controller.stashWorker?.isElevated, true)
+
+    assert.equal(broker.listenerCount('connected'), 1)
+    await controller.cleanupBagProcesses()
+    assert.equal(broker.listenerCount('connected'), 0, 'cleanupBagProcesses 必须清理 connected 监听器防泄漏')
+  }
+
+  // 场景 B + C：先预热普通 Worker，若入库进行中收到 connected 不中途打断，入库完成后再自动替换为提权 Worker
+  {
+    const broker = new EventEmitter()
+    let connected = false
+    broker.currentElevatedCache = false
+    broker.hasActiveConnection = () => connected
+    broker.isConnected = () => connected
+    broker.hasStandardGameElevationCache = () => false
+    broker.shouldUseElevatedHost = async () => connected
+
+    const spawnedChildren = []
+    const { controller, config } = createBagControllerHarness(t, {
+      broker,
+      spawnWorker: async () => {
+        const child = createFakeWorkerChild()
+        child.pid = 51000 + spawnedChildren.length
+        child.isRemoteElevated = connected
+        child.written = []
+        child.stdin.write = (line, cb) => {
+          child.written.push(String(line))
+          cb?.(null)
+          return true
+        }
+        spawnedChildren.push(child)
+        setImmediate(() => {
+          child.stdout.emit('data', 'EVENT {"event":"worker-ready","modelPreloaded":true}\n')
+        })
+        return child
+      }
+    })
+    const python = {
+      resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }),
+      detectPythonPath: () => 'fake-python.exe'
+    }
+
+    await controller.startDetection(python, config)
+    assert.equal(await controller.stashWarmupPending, true)
+    assert.equal(spawnedChildren.length, 1)
+    assert.equal(controller.stashWorker?.isElevated, false)
+
+    // 模拟正在执行入库时连上提权宿主：绝不能中途打断普通 Worker
+    controller.applyDetectionState({ ready: true, stashReady: true, foreground: true })
+    const startRes = await controller.startStashProcess(python, null)
+    assert.equal(startRes.success, true)
+    assert.equal(controller.isStashInProgress(), true)
+
+    connected = true
+    broker.emit('connected')
+    assert.equal(spawnedChildren[0].killed, false, '入库进行中绝不能中途打断当前 Worker')
+    assert.equal(spawnedChildren.length, 1)
+
+    // 入库完成后自动触发平滑替换，销毁普通 Worker 并后台预热提权 Worker
+    const runCmd = JSON.parse(spawnedChildren[0].written.find(line => line.includes('run-stash')))
+    spawnedChildren[0].stdout.emit('data', `EVENT {"event":"stash-completed","runId":"${runCmd.runId}","stashedSlots":1,"progress":100}\n`)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(spawnedChildren[0].killed, true, '入库结束后应平滑销毁旧普通权限 Worker')
+    assert.equal(await controller.stashWarmupPending, true)
+    assert.equal(spawnedChildren.length, 2)
+    assert.equal(controller.stashWorker?.isElevated, true)
+
+    await controller.cleanupBagProcesses()
+  }
+})
+
+test('BagRuntimeController: 同权限提权 SmartChildProxy 未 attach 完成前点击入库直接复用在途 warmup，绝不误杀重建', async (t) => {
+  if (process.platform !== 'win32') return
+
+  const broker = new EventEmitter()
+  broker.currentElevatedCache = false
+  broker.hasActiveConnection = () => true
+  broker.isConnected = () => true
+  broker.hasStandardGameElevationCache = () => false
+  broker.shouldUseElevatedHost = async () => true
+
+  let spawnCalls = 0
+  let resolveAttach
+  let killedBeforeReady = false
+  const remoteChild = new RemoteElevatedChild({ requestId: 'req-bag-1', operationId: 'bag.auto-stash' })
+  const originalKill = remoteChild.kill.bind(remoteChild)
+  remoteChild.kill = (...args) => {
+    killedBeforeReady = true
+    return originalKill(...args)
+  }
+
+  const { controller, config } = createBagControllerHarness(t, {
+    broker,
+    spawnWorker: async () => {
+      spawnCalls += 1
+      return new SmartChildProxy(
+        new Promise(resolve => { resolveAttach = resolve }),
+        { stdinMode: 'pipe', intendedElevated: true }
+      )
+    }
+  })
+  const python = {
+    resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }),
+    detectPythonPath: () => 'fake-python.exe'
+  }
+
+  await controller.startDetection(python, config)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(spawnCalls, 1)
+  assert.equal(controller.stashWorker?.isWarming, true)
+  assert.equal(controller.stashWorker?.intendedElevated, true)
+  assert.equal(controller.stashWorker?.isElevated, true)
+
+  // SmartChildProxy 尚未 _attach() 完成时用户立刻点击自动入库
+  controller.applyDetectionState({ ready: true, stashReady: true, foreground: true })
+  const stashPromise = controller.startStashProcess(python, null)
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(spawnCalls, 1, '绝不能误判在途提权 Worker 为普通权限并强杀重拉')
+  assert.equal(killedBeforeReady, false)
+
+  // 完成 _attach() 与 worker-ready，在途 startStashProcess 直接复用完成启动
+  resolveAttach(remoteChild)
+  await new Promise(resolve => setImmediate(resolve))
+  remoteChild.accept({ type: 'started', requestId: 'req-bag-1', processId: 88123 })
+  remoteChild.accept({
+    type: 'stdout',
+    requestId: 'req-bag-1',
+    data: 'EVENT {"event":"worker-ready","modelPreloaded":true}\n'
+  })
+
+  const started = await stashPromise
+  assert.equal(started.success, true)
+  assert.equal(started.worker, true)
+  assert.equal(spawnCalls, 1)
+  await controller.cleanupBagProcesses()
+})
+
+test('BagStashWorkerManager 拆分 spawn 等待与初始化计时，且提权取消时不静默降级二次冷启', async (t) => {
+  // 1. 等待 spawn 与 Worker 初始化分阶段独立计时
+  const child = new EventEmitter()
+  child.pid = null
+  child.killed = false
+  child.exitCode = null
+  child.isAttachPending = true
+  child.intendedElevated = true
+  child.stdout = new EventEmitter()
+  child.stdout.setEncoding = () => {}
+  child.stderr = new EventEmitter()
+  child.stderr.setEncoding = () => {}
+  child.stdin = { destroyed: false, write: (_l, cb) => { cb?.(null); return true }, end: () => {} }
+  child.kill = () => { child.killed = true; child.exitCode = 0; child.emit('close', 0) }
+
+  const manager = new BagStashWorkerManager({
+    spawnTimeoutMs: 650,
+    readyTimeoutMs: 650,
+    spawnWorker: () => child
+  })
+  const warmupPromise = manager.warmup({ intendedElevated: true })
+  // 400ms 后完成 spawn（重置进入 ready 阶段 650ms），再 400ms 后就绪（总耗时 800ms > 单阶段 650ms 仍应成功）
+  setTimeout(() => {
+    child.isAttachPending = false
+    child.isRemoteElevated = true
+    child.pid = 77701
+    child.emit('spawn')
+  }, 400)
+  setTimeout(() => {
+    child.stdout.emit('data', 'EVENT {"event":"worker-ready","modelPreloaded":true}\n')
+  }, 800)
+
+  const ready = await warmupPromise
+  assert.equal(ready.ready, true)
+  assert.equal(ready.pid, 77701)
+  manager.dispose()
+
+  // 2. 提权取消（ELEVATION_CANCELLED）直接失败返回，绝不静默降级再拉一次一次性 stash 触发二次 UAC
+  const modes = []
+  const { controller, config } = createBagControllerHarness(t, {
+    broker: null,
+    spawnWorker: async (_py, mode) => {
+      modes.push(mode)
+      const err = Object.assign(new Error('用户取消了管理员授权'), { code: 'ELEVATION_CANCELLED' })
+      throw err
+    }
+  })
+  const python = {
+    resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }),
+    detectPythonPath: () => 'fake-python.exe'
+  }
+  await controller.startDetection(python, config)
+  await controller.stashWarmupPending
+  modes.length = 0
+
+  controller.applyDetectionState({ ready: true, stashReady: true, foreground: true })
+  const res = await controller.startStashProcess(python, null)
+  assert.equal(res.success, false)
+  assert.equal(res.errorCode, 'ELEVATION_CANCELLED')
+  assert.deepEqual(modes, ['worker'], 'ELEVATION_CANCELLED 后不得静默降级二次启动 stash')
+  await controller.cleanupBagProcesses()
+})
+
+test('BagRuntimeController.spawnPython 默认注入 OPENBLAS_NUM_THREADS=1 与 OMP_NUM_THREADS=1', async (t) => {
+  const prevOpenBlas = process.env.OPENBLAS_NUM_THREADS
+  const prevOmp = process.env.OMP_NUM_THREADS
+  delete process.env.OPENBLAS_NUM_THREADS
+  delete process.env.OMP_NUM_THREADS
+  t.after(() => {
+    if (prevOpenBlas === undefined) delete process.env.OPENBLAS_NUM_THREADS
+    else process.env.OPENBLAS_NUM_THREADS = prevOpenBlas
+    if (prevOmp === undefined) delete process.env.OMP_NUM_THREADS
+    else process.env.OMP_NUM_THREADS = prevOmp
+  })
+
+  const capturedEnvs = []
+  const fakeBroker = {
+    platform: 'win32',
+    isElevatedOperation: () => true,
+    hasActiveConnection: () => false,
+    hasStandardGameElevationCache: () => true,
+    spawnSmart: async ({ env }) => {
+      capturedEnvs.push({ ...env })
+      return createFakeWorkerChild()
+    }
+  }
+  const { controller } = createBagControllerHarness(t, { broker: fakeBroker })
+  const python = {
+    resolvePythonRuntimeAsync: async () => ({ ready: true, path: 'fake-python.exe' }),
+    detectPythonPath: () => 'fake-python.exe'
+  }
+  const child = await controller.spawnPython(python, 'worker', '')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(capturedEnvs.length, 1)
+  assert.equal(capturedEnvs[0].OPENBLAS_NUM_THREADS, '1')
+  assert.equal(capturedEnvs[0].OMP_NUM_THREADS, '1')
+  child.kill()
+})
+
+test('InterfaceDetectionCoordinator: 启动恢复期多消费者跨 tick 注册微批合并只启动 1 次，且同目标集不重启并注入单线程 OpenBLAS', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-detect-batch-'))
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
+
+  // 用源码校验 createServices.js 生产配置开启了首次冷启微批合并窗口
+  const servicesSrc = fs.readFileSync(new URL('../electron/bootstrap/createServices.js', import.meta.url), 'utf8')
+  assert.match(servicesSrc, /new InterfaceDetectionCoordinator\(\{[\s\S]*?initialReconcileDelayMs:\s*40/)
+
+  const coordSrc = fs.readFileSync(new URL('../electron/modules/interfaceDetection/coordinator.js', import.meta.url), 'utf8')
+    .replace(/^import [\s\S]*? from ['"][^'"]+['"]\r?\n/gm, '')
+    .replace('const moduleDir = path.dirname(fileURLToPath(import.meta.url))', "const moduleDir = '.'")
+    .replace('export class InterfaceDetectionCoordinator', 'class InterfaceDetectionCoordinator')
+
+  const spawned = []
+  const writes = []
+  const Coordinator = vm.runInNewContext(`${coordSrc}\nInterfaceDetectionCoordinator`, {
+    app: { getPath: () => tmpDir, getAppPath: () => tmpDir, isPackaged: false },
+    path,
+    fs: { ...fs, existsSync: () => true },
+    InterfaceTitleRegistry,
+    createDetectionProcessDiagnostics,
+    createEventLineParser,
+    waitForDetectionStartup,
+    describeDetectionExit,
+    getSharedPythonLogBuffer: () => null,
+    writeTempJsonSync: (fw, name, data) => {
+      writes.push(structuredClone(data))
+      return writeTempJsonSync(fw, name, data)
+    },
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    setImmediate,
+    process: { env: {} },
+    console: { log() {}, error() {} },
+    spawn: (_exe, args, options) => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 9000 + spawned.length,
+        exitCode: null,
+        signalCode: null,
+        killed: false,
+        args,
+        options
+      })
+      child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} })
+      child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} })
+      child.kill = () => {
+        child.killed = true
+        child.exitCode = 0
+        setImmediate(() => child.emit('close', 0, 'SIGTERM'))
+        return true
+      }
+      spawned.push(child)
+      setImmediate(() => {
+        child.emit('spawn')
+        child.stdout.emit('data', 'EVENT {"event":"detection-state","foreground":true,"ready":false}\n')
+      })
+      return child
+    }
+  })
+
+  const coordinator = new Coordinator({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    fileWatcher: { getFilePaths: () => ({ tempDir: tmpDir }) },
+    logger: { record() {} },
+    titleRegistryPath: path.join(tmpDir, 'titles.json'),
+    initialReconcileDelayMs: 40
+  })
+
+  // 模拟启动恢复期 3 个消费者在不同 tick（间隔 6ms）到达主进程
+  const p1 = coordinator.registerConsumer('bag', {
+    module_enabled: true,
+    templates: { stash_title: 'stash.png', inventory_title: 'inv.png' }
+  })
+  await new Promise(resolve => setTimeout(resolve, 6))
+  const p2 = coordinator.registerConsumer('stash-pickup', {
+    templates: { stash_title: 'stash.png', inventory_title: 'inv.png' }
+  })
+  await new Promise(resolve => setTimeout(resolve, 6))
+  const p3 = coordinator.registerConsumer('junfeng-highlight', {
+    templates: { inventory_title: 'inv.png', junfeng_reward_title: 'reward.png' }
+  })
+
+  await Promise.all([p1, p2, p3])
+  assert.equal(spawned.length, 1, '启动恢复期 3 个消费者跨 tick 注册应合并为单次冷启，零 SIGTERM 重启')
+  assert.deepEqual(writes[0].active_targets, ['inventory', 'reward', 'stash'])
+  assert.equal(spawned[0].options.env.OPENBLAS_NUM_THREADS, '1')
+  assert.equal(spawned[0].options.env.OMP_NUM_THREADS, '1')
+
+  // 已经运行后再注册同目标集的消费者且仅带未激活目标模板字段，不应触发重启
+  await coordinator.registerConsumer('chaos-recipe', {
+    templates: { stash_title: 'stash.png', inventory_title: 'inv.png', allflame_receiver_title: 'unused.png' }
+  })
+  assert.equal(spawned.length, 1, '同目标集注册或未激活目标模板字段变化不应重启检测进程')
+  coordinator.cleanup()
+  await coordinator.draining
+})
+
+test('MapMechanicRollerManager: 收到提权宿主 connected 事件时平滑升权已预热的普通空闲 Worker，未预热不擅自拉起且清理释放监听', async () => {
+  if (process.platform !== 'win32') return
+  const broker = new EventEmitter()
+  let connected = false
+  broker.currentElevatedCache = false
+  broker.hasActiveConnection = () => connected
+  broker.shouldUseElevatedHost = async () => true
+
+  let elevatedSpawns = 0
+  let fallbackSpawns = 0
+  const makeChild = (elevated) => {
+    const c = createFakeWorkerChild()
+    c.isRemoteElevated = elevated
+    c.stdin.write = (line) => {
+      if (String(line).includes('"shutdown"')) {
+        setImmediate(() => c.kill())
+      }
+      return true
+    }
+    setImmediate(() => c.stdout.emit('data', 'EVENT {"event":"ready"}\n'))
+    return c
+  }
+
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    elevatedAutomation: broker,
+    platform: 'win32',
+    resolveScriptPath: () => 'fake_mechanic.py',
+    spawnOperation: () => { elevatedSpawns += 1; return makeChild(true) },
+    fallbackSpawn: () => { fallbackSpawns += 1; return makeChild(false) },
+    stopProcess: async child => { child.kill(); return true }
+  })
+
+  // 未预热时收到 connected 不应擅自拉起 RapidOCR Worker
+  connected = true
+  broker.emit('connected')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(elevatedSpawns, 0)
+  assert.equal(fallbackSpawns, 0)
+
+  // 先在未连接时以普通权限只读预热，随后连上提权宿主 -> 自动平滑升权为提权 Worker
+  connected = false
+  await mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  assert.equal(fallbackSpawns, 1)
+  assert.equal(mgr.worker.isRemoteElevated, false)
+
+  connected = true
+  broker.emit('connected')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(elevatedSpawns, 1, '已预热的普通空闲 Worker 应在提权宿主连上后自动平滑升权')
+  assert.equal(mgr.worker.isRemoteElevated, true)
+
+  assert.equal(broker.listenerCount('connected'), 1)
+  await mgr.cleanup()
+  assert.equal(broker.listenerCount('connected'), 0, 'cleanup() 必须移除 connected 监听器防泄漏')
 })
