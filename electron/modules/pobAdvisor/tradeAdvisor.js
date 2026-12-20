@@ -13,6 +13,7 @@ import {
   resolveActiveRetainedMods
 } from './slotMods.js'
 import { buildReferenceDirectSearchUrl } from './referenceTrade.js'
+import { createPobTradeRequester, mapTradeRequestError } from './tradeRequest.js'
 import { buildWatchersEyeDirectSearchUrl, buildWatchersEyeTradeQuery } from './watchersEye.js'
 
 const SLOT_COOLDOWN_MS = 2200
@@ -609,7 +610,40 @@ export function formatPriceLabel(price) {
   return `${amount} ${labelMap[currency] || currency}`
 }
 
-function buildDisplayMods(entry, translated) {
+function extractOfficialModEntry(rawMod, defaultTag = '') {
+  if (typeof rawMod === 'string') {
+    const text = rawMod.trim()
+    return text ? { text, tag: defaultTag } : null
+  }
+  if (rawMod && typeof rawMod === 'object' && typeof rawMod.description === 'string') {
+    const text = rawMod.description.trim()
+    if (!text) return null
+    if (defaultTag) return { text, tag: defaultTag }
+    const flags = rawMod.flags && typeof rawMod.flags === 'object' ? rawMod.flags : rawMod
+    const domain = String(rawMod.domain || '').toLowerCase()
+    if (flags.fractured === true || domain === 'fractured') return { text, tag: '[分裂]' }
+    if (flags.mutated === true || domain === 'mutated') return { text, tag: '[变异]' }
+    if (flags.crafted === true || domain === 'crafted') return { text, tag: '[工艺]' }
+    if (flags.crucible === true || domain === 'crucible') return { text, tag: '[熔炉]' }
+    return { text, tag: '' }
+  }
+  return null
+}
+
+function formatFallbackOfficialMods(list, defaultTag = '') {
+  if (!Array.isArray(list) || !list.length) return []
+  const out = []
+  for (const rawMod of list) {
+    const parsed = extractOfficialModEntry(rawMod, defaultTag)
+    if (!parsed) continue
+    const localized = pobLocalizer.modLine(parsed.text)
+    if (!localized) continue
+    out.push(parsed.tag ? `${parsed.tag} ${localized}` : localized)
+  }
+  return out
+}
+
+export function buildDisplayMods(entry, translated) {
   const parsedMods = translated?.mods || null
   const lines = parsedMods
     ? [
@@ -621,10 +655,12 @@ function buildDisplayMods(entry, translated) {
         ...(parsedMods.crafted || []).map(m => `[工艺] ${pobLocalizer.modLine(m)}`)
       ]
     : [
-        ...(entry?.item?.implicitMods || []).map(m => pobLocalizer.modLine(m)),
-        ...(entry?.item?.fracturedMods || []).map(m => `[分裂] ${pobLocalizer.modLine(m)}`),
-        ...(entry?.item?.explicitMods || []).map(m => pobLocalizer.modLine(m)),
-        ...(entry?.item?.craftedMods || []).map(m => `[工艺] ${pobLocalizer.modLine(m)}`)
+        ...formatFallbackOfficialMods(entry?.item?.enchantMods, '[附魔]'),
+        ...formatFallbackOfficialMods(entry?.item?.implicitMods),
+        ...formatFallbackOfficialMods(entry?.item?.fracturedMods, '[分裂]'),
+        ...formatFallbackOfficialMods(entry?.item?.explicitMods),
+        ...formatFallbackOfficialMods(entry?.item?.mutatedMods, '[变异]'),
+        ...formatFallbackOfficialMods(entry?.item?.craftedMods, '[工艺]')
       ]
   return lines.filter(Boolean)
 }
@@ -675,11 +711,14 @@ function pickBetterVariantOutcome(currentBest, candidate) {
 }
 
 export class TradeAdvisor {
-  constructor({ tradeClient, priceCheckService, auth, server, costEstimator = null }) {
+  constructor({ tradeClient, priceCheckService, auth, server, costEstimator = null, retryDelaysMs } = {}) {
     this.tradeClient = tradeClient
     this.priceCheckService = priceCheckService
     this.auth = auth
     this.server = server
+    this.tradeRequester = tradeClient
+      ? createPobTradeRequester({ tradeClient, server, retryDelaysMs })
+      : null
     this.costEstimator = costEstimator || new CostEstimator({
       server,
       priceCheckService
@@ -724,18 +763,17 @@ export class TradeAdvisor {
 
     let searchResponse
     try {
-      searchResponse = await this.tradeClient.search(league, queryPayload, { signal })
+      searchResponse = await this.tradeRequester.search(league, queryPayload, {
+        signal,
+        onProgress,
+        slotName
+      })
     } catch (error) {
-      if (error?.name === 'AbortError' || error?.code === ADVISOR_ERROR_CODES.CANCELLED) {
-        throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集扫描已取消')
-      }
-      if (error?.code === 'RATE_LIMITED') {
-        throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
-      }
-      if (error?.code === 'SESSION_EXPIRED') {
-        throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED, error.message, error.details)
-      }
-      throw new PobAdvisorError(ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE, error?.message || '市集搜索失败', error?.details)
+      throw mapTradeRequestError(error, {
+        server: this.server,
+        cancelMessage: '市集扫描已取消',
+        fallbackMessage: '市集搜索失败'
+      })
     }
 
     const queryId = searchResponse.id
@@ -765,16 +803,19 @@ export class TradeAdvisor {
       })
       const batch = freshIds.slice(offset, offset + 10)
       try {
-        const fetched = await this.tradeClient.fetch(queryId, batch, { signal })
+        const fetched = await this.tradeRequester.fetch(queryId, batch, {
+          signal,
+          onProgress,
+          slotName,
+          league
+        })
         if (Array.isArray(fetched?.result)) entries.push(...fetched.result)
       } catch (error) {
-        if (error?.name === 'AbortError' || error?.code === ADVISOR_ERROR_CODES.CANCELLED) {
-          throw new PobAdvisorError(ADVISOR_ERROR_CODES.CANCELLED, '市集扫描已取消')
-        }
-        if (error?.code === 'RATE_LIMITED') {
-          throw new PobAdvisorError(ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED, error.message, error.details)
-        }
-        throw error
+        throw mapTradeRequestError(error, {
+          server: this.server,
+          cancelMessage: '市集扫描已取消',
+          fallbackMessage: '拉取市集挂单详情失败'
+        })
       }
     }
 
@@ -1508,9 +1549,9 @@ export class TradeAdvisor {
     const origin = this.tradeClient?.origin || this.server?.origin || 'https://poe.game.qq.com'
     const fallbackUrl = buildWatchersEyeDirectSearchUrl({ origin, league: targetLeague || 'Standard', queryPayload })
 
-    if (this.tradeClient && typeof this.tradeClient.search === 'function' && targetLeague) {
+    if (this.tradeRequester && typeof this.tradeClient?.search === 'function' && targetLeague) {
       try {
-        const res = await this.tradeClient.search(targetLeague, queryPayload, { signal })
+        const res = await this.tradeRequester.search(targetLeague, queryPayload, { signal, maxRetries: 1 })
         if (res?.id) {
           return {
             url: `${origin}/trade/search/${encodeURIComponent(targetLeague)}/${encodeURIComponent(res.id)}`,
@@ -1545,9 +1586,9 @@ export class TradeAdvisor {
       String(directUrl || '').trim() ||
       (queryPayload ? buildReferenceDirectSearchUrl({ origin, league: 'Standard', queryPayload }) : '')
 
-    if (queryPayload && this.tradeClient && typeof this.tradeClient.search === 'function' && targetLeague) {
+    if (queryPayload && this.tradeRequester && typeof this.tradeClient?.search === 'function' && targetLeague) {
       try {
-        const res = await this.tradeClient.search(targetLeague, queryPayload, { signal })
+        const res = await this.tradeRequester.search(targetLeague, queryPayload, { signal, maxRetries: 1 })
         if (res?.id) {
           return {
             url: `${origin}/trade/search/${encodeURIComponent(targetLeague)}/${encodeURIComponent(res.id)}`,
@@ -1811,19 +1852,20 @@ export class TradeAdvisor {
         error.details
       )
     }
-    return new PobAdvisorError(
-      ADVISOR_ERROR_CODES.ENGINE_UNAVAILABLE,
-      error?.message || '前往卖家藏身处失败，请确认游戏在线并已登录官方市集',
-      error?.details
-    )
+    return mapTradeRequestError(error, {
+      server: this.server,
+      cancelMessage: '前往藏身处操作已取消',
+      fallbackMessage: '前往卖家藏身处失败，请确认游戏在线并已登录官方市集',
+      operationLabel: '前往藏身处'
+    })
   }
 
   async fetchLatestHideoutToken(queryId, listingId, { signal } = {}) {
     const qId = String(queryId || '').trim()
     const lId = String(listingId || '').trim()
-    if (!qId || !lId || typeof this.tradeClient?.fetch !== 'function') return ''
+    if (!qId || !lId || !this.tradeRequester || typeof this.tradeClient?.fetch !== 'function') return ''
     try {
-      const fetched = await this.tradeClient.fetch(qId, [lId], { signal })
+      const fetched = await this.tradeRequester.fetch(qId, [lId], { signal, maxRetries: 1 })
       const entry = Array.isArray(fetched?.result) ? fetched.result[0] : null
       return String(entry?.listing?.hideout_token || '').trim()
     } catch (error) {
@@ -1831,7 +1873,9 @@ export class TradeAdvisor {
         error?.name === 'AbortError' ||
         error?.code === ADVISOR_ERROR_CODES.CANCELLED ||
         error?.code === 'RATE_LIMITED' ||
+        error?.code === ADVISOR_ERROR_CODES.TRADE_RATE_LIMITED ||
         error?.code === 'SESSION_EXPIRED' ||
+        error?.code === ADVISOR_ERROR_CODES.TRADE_UNAUTHENTICATED ||
         error?.code === 'ACCESS_DENIED'
       ) {
         throw this.mapHideoutError(error)
