@@ -123,9 +123,29 @@ const PREVIEW_STATE = {
             {
               type: 'explicit',
               mods: [
-                { text: '+89 最大生命', statId: 'explicit.stat_preview_life', ranges: ['70–90'], rollPercent: 95 },
-                { text: '该装备的闪避和能量护盾提高 388%', ranges: ['350–400'], rollPercent: 76 },
-                { text: '+42% 火焰抗性', statId: 'explicit.stat_preview_resistance', ranges: ['30–45'], rollPercent: 80 }
+                {
+                  text: '+89 最大生命',
+                  inlineText: '+89(70-90) 最大生命',
+                  segments: [{ text: '+89' }, { text: '(70-90)', isRange: true, rollPercent: 95 }, { text: ' 最大生命' }],
+                  statId: 'explicit.stat_preview_life',
+                  ranges: ['70-90'],
+                  rollPercent: 95
+                },
+                {
+                  text: '该装备的闪避和能量护盾提高 388%',
+                  inlineText: '该装备的闪避和能量护盾提高 388(350-400)%',
+                  segments: [{ text: '该装备的闪避和能量护盾提高 388' }, { text: '(350-400)', isRange: true, rollPercent: 76 }, { text: '%' }],
+                  ranges: ['350-400'],
+                  rollPercent: 76
+                },
+                {
+                  text: '+42% 火焰抗性',
+                  inlineText: '+42(30-45)% 火焰抗性',
+                  segments: [{ text: '+42' }, { text: '(30-45)', isRange: true, rollPercent: 80 }, { text: '% 火焰抗性' }],
+                  statId: 'explicit.stat_preview_resistance',
+                  ranges: ['30-45'],
+                  rollPercent: 80
+                }
               ]
             }
           ],
@@ -171,8 +191,21 @@ const PREVIEW_STATE = {
             {
               type: 'explicit',
               mods: [
-                { text: '+84 最大生命', statId: 'explicit.stat_preview_life', ranges: ['70–90'], rollPercent: 70 },
-                { text: '该装备的闪避和能量护盾提高 361%', ranges: ['350–400'], rollPercent: 22 }
+                {
+                  text: '+84 最大生命',
+                  inlineText: '+84(70-90) 最大生命',
+                  segments: [{ text: '+84' }, { text: '(70-90)', isRange: true, rollPercent: 70 }, { text: ' 最大生命' }],
+                  statId: 'explicit.stat_preview_life',
+                  ranges: ['70-90'],
+                  rollPercent: 70
+                },
+                {
+                  text: '该装备的闪避和能量护盾提高 361%',
+                  inlineText: '该装备的闪避和能量护盾提高 361(350-400)%',
+                  segments: [{ text: '该装备的闪避和能量护盾提高 361' }, { text: '(350-400)', isRange: true, rollPercent: 22 }, { text: '%' }],
+                  ranges: ['350-400'],
+                  rollPercent: 22
+                }
               ]
             }
           ],

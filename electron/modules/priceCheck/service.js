@@ -1899,6 +1899,7 @@ export class PriceCheckService {
       serverMode,
       language,
       localizationResolver: serverMode === 'international' ? this.localizationResolver : null,
+      catalog: this.catalog,
       dcRate,
       fallbackCategory: model?.identity?.category || ''
     }

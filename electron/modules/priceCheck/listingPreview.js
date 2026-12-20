@@ -41,6 +41,12 @@ const STAT_LABELS = Object.freeze({
   percentile: { cn: '基底防御', tw: '基底防禦', en: 'Base %' }
 })
 
+const AFFIX_LABELS = Object.freeze({
+  prefix: { cn: '前缀', tw: '前綴', en: 'P' },
+  suffix: { cn: '后缀', tw: '後綴', en: 'S' },
+  crafted: { cn: '工艺', tw: '工藝', en: 'Craft' }
+})
+
 const CLASSIC_INFLUENCE_KEYS = ['shaper', 'elder', 'crusader', 'redeemer', 'hunter', 'warlord']
 
 const MOD_GROUP_SPECS = Object.freeze([
@@ -53,6 +59,10 @@ const MOD_GROUP_SPECS = Object.freeze([
   { type: 'scourge', itemField: 'scourgeMods', extKey: 'scourge' },
   { type: 'crucible', itemField: 'crucibleMods', extKey: 'crucible' }
 ])
+
+const CJK_PATTERN = /[\u3400-\u9fff]/u
+const REDUCED_SIGN_PATTERN = /(?:\breduced\b|\bless\b|降低|减少|減少|总降|總降)/i
+const NUMBER_TOKEN_PATTERN = /[+-]?\d+(?:\.\d+)?/g
 
 function resolveLang(language) {
   if (language === 'en' || language === 'tw' || language === 'cn') return language
@@ -74,6 +84,12 @@ export function cleanTradeDisplayText(value) {
     .trim()
 }
 
+export function normalizeTradeStatId(hash) {
+  const raw = String(hash || '').trim()
+  if (!raw) return ''
+  return raw.startsWith('stat.') ? raw.slice(5) : raw
+}
+
 function round1(value) {
   const num = Number(value)
   if (!Number.isFinite(num) || num <= 0) return null
@@ -84,6 +100,10 @@ function round0(value) {
   const num = Number(value)
   if (!Number.isFinite(num) || num <= 0) return null
   return Math.round(num)
+}
+
+function formatNumericValue(num) {
+  return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(2)))
 }
 
 function extractQualityInfo(properties = []) {
@@ -216,124 +236,406 @@ function normalizeRawModEntries(item) {
   for (const spec of MOD_GROUP_SPECS) {
     const rawList = item?.[spec.itemField]
     if (!Array.isArray(rawList)) continue
-    for (const entry of rawList) {
+    for (let sourceIndex = 0; sourceIndex < rawList.length; sourceIndex += 1) {
+      const entry = rawList[sourceIndex]
       if (typeof entry === 'string') {
-        const text = cleanTradeDisplayText(entry)
-        if (text) buckets[spec.type].push(text)
+        const rawText = cleanTradeDisplayText(entry)
+        if (rawText) {
+          buckets[spec.type].push({
+            rawText,
+            statId: '',
+            mods: null,
+            flags: null,
+            domain: spec.type,
+            sourceIndex
+          })
+        }
       } else if (entry && typeof entry.description === 'string') {
-        const text = cleanTradeDisplayText(entry.description)
-        if (!text) continue
+        const rawText = cleanTradeDisplayText(entry.description)
+        if (!rawText) continue
+        const flags = entry.flags && typeof entry.flags === 'object' ? entry.flags : entry
+        const domain = String(entry.domain || '').toLowerCase()
         let targetType = spec.type
         if (spec.type === 'explicit') {
-          const flags = entry.flags && typeof entry.flags === 'object' ? entry.flags : entry
-          const domain = String(entry.domain || '').toLowerCase()
           if (flags.mutated === true || domain === 'mutated') targetType = 'mutated'
           else if (flags.fractured === true || domain === 'fractured') targetType = 'fractured'
           else if (flags.crafted === true || domain === 'crafted') targetType = 'crafted'
           else if (flags.crucible === true || domain === 'crucible') targetType = 'crucible'
+          else if (flags.scourge === true || domain === 'scourge') targetType = 'scourge'
         }
-        buckets[targetType].push(text)
+        buckets[targetType].push({
+          rawText,
+          statId: normalizeTradeStatId(entry.hash),
+          mods: Array.isArray(entry.mods) ? entry.mods : null,
+          flags,
+          domain: domain || targetType,
+          sourceIndex
+        })
       }
     }
   }
   return buckets
 }
 
-function formatRangePair(min, max) {
+function formatRangeText(low, high) {
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return ''
+  if (Math.abs(high - low) < 1e-9) return ''
+  const sep = (low < 0 || high < 0) ? '~' : '-'
+  return `${formatNumericValue(low)}${sep}${formatNumericValue(high)}`
+}
+
+function buildMagnitudeSlot(min, max) {
   const minNum = Number(min)
   const maxNum = Number(max)
   if (!Number.isFinite(minNum) || !Number.isFinite(maxNum)) return null
-  if (Math.abs(minNum - maxNum) < 1e-9) return null
   const low = Math.min(minNum, maxNum)
   const high = Math.max(minNum, maxNum)
-  const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
-  return { min: low, max: high, text: `${fmt(low)}–${fmt(high)}` }
-}
-
-function extractTierLabel(modObjects = []) {
-  const tiers = []
-  for (const mod of modObjects) {
-    const raw = String(mod?.tier || '').trim()
-    if (!raw) continue
-    // 常规装备词缀 tier 为 P1/S2/C1 等；传奇词缀多为空或单个 R，只保留有阶级意义的值
-    if (/^[PSC]\d+$/i.test(raw)) {
-      tiers.push(raw.toUpperCase())
-    }
+  const fixed = Math.abs(high - low) < 1e-9
+  return {
+    min: low,
+    max: high,
+    fixed,
+    text: fixed ? '' : formatRangeText(low, high)
   }
-  return [...new Set(tiers)].join('+')
 }
 
-function extractMagnitudesForHash(modObjects = [], statHash = '') {
-  const matched = []
+function extractMagnitudeSlots(modObjects = [], statId = '') {
+  const normalizedTarget = normalizeTradeStatId(statId)
+  const perModSlots = []
+
   for (const mod of modObjects) {
     const mags = Array.isArray(mod?.magnitudes) ? mod.magnitudes : []
+    const slots = []
     for (const mag of mags) {
-      if (!mag || (statHash && mag.hash && mag.hash !== statHash)) continue
-      matched.push(mag)
+      if (!mag) continue
+      const magHash = normalizeTradeStatId(mag.hash)
+      if (normalizedTarget && magHash && magHash !== normalizedTarget) continue
+      const slot = buildMagnitudeSlot(mag.min, mag.max)
+      if (slot) slots.push(slot)
     }
+    if (slots.length) perModSlots.push(slots)
   }
-  if (!matched.length) return []
 
-  // 若同一条复合词缀由多个 mod 叠加同一 hash（例如混合物理% + 纯物理%），累加其最小/最大边界
-  if (modObjects.length > 1 && statHash && matched.length === modObjects.length) {
-    let minSum = 0
-    let maxSum = 0
-    let valid = true
-    for (const mag of matched) {
-      const lo = Number(mag.min)
-      const hi = Number(mag.max)
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-        valid = false
-        break
+  if (!perModSlots.length) return []
+
+  // 若一条词缀由多个 mod 叠加同一属性（如纯物理% + 混合物理%），按槽位累加上下界
+  if (perModSlots.length > 1) {
+    const slotCount = perModSlots[0].length
+    const sameShape = slotCount > 0 && perModSlots.every((slots) => slots.length === slotCount)
+    if (sameShape) {
+      const merged = []
+      for (let i = 0; i < slotCount; i += 1) {
+        let minSum = 0
+        let maxSum = 0
+        for (const slots of perModSlots) {
+          minSum += slots[i].min
+          maxSum += slots[i].max
+        }
+        const combined = buildMagnitudeSlot(minSum, maxSum)
+        if (combined) merged.push(combined)
       }
-      minSum += Math.min(lo, hi)
-      maxSum += Math.max(lo, hi)
-    }
-    if (valid) {
-      const merged = formatRangePair(minSum, maxSum)
-      return merged ? [merged] : []
+      return merged
     }
   }
 
-  const ranges = []
-  for (const mag of matched) {
-    const pair = formatRangePair(mag.min, mag.max)
-    if (pair) ranges.push(pair)
-  }
-  return ranges
+  return perModSlots.flat()
 }
 
-function computeRollPercent(text, ranges = []) {
-  if (!ranges.length) return null
-  const numbers = [...String(text || '').matchAll(/[+-]?\d+(?:\.\d+)?/g)]
-    .map((m) => Number(m[0]))
-    .filter((n) => Number.isFinite(n))
-  if (!numbers.length) return null
-
-  const ratios = []
-  for (let i = 0; i < ranges.length; i += 1) {
-    const range = ranges[i]
-    const val = numbers[i]
-    if (val == null || range.max <= range.min) continue
-    // 兼容官方“减少 X%”文案中数值取正而 magnitude 为负数的情况
-    const candidateVal = (val > range.max && -val >= range.min && -val <= range.max) ? -val : val
-    if (candidateVal < range.min - 1e-6 || candidateVal > range.max + 1e-6) continue
-    const ratio = (candidateVal - range.min) / (range.max - range.min)
-    ratios.push(Math.max(0, Math.min(1, ratio)))
+function inferCraftedAffix(modObjects = []) {
+  for (const mod of modObjects) {
+    const rawTier = String(mod?.tier || '').trim().toUpperCase()
+    if (rawTier.startsWith('P')) return 'prefix'
+    if (rawTier.startsWith('S')) return 'suffix'
   }
-  if (!ratios.length) return null
-  const avg = ratios.reduce((sum, r) => sum + r, 0) / ratios.length
-  return Math.round(avg * 100)
+  for (const mod of modObjects) {
+    const name = String(mod?.name || '').trim()
+    if (!name) continue
+    if (/^of\s+/i.test(name)) return 'suffix'
+    return 'prefix'
+  }
+  return null
 }
 
-function localizeTextLine(text, { localize = false, language = 'cn', resolver = null, tables = null } = {}) {
+function extractTierMeta(modObjects = [], groupType = 'explicit', lang = 'cn') {
+  const parsed = []
+  for (const mod of modObjects) {
+    const raw = String(mod?.tier || '').trim().toUpperCase()
+    const match = raw.match(/^([PS])(\d+)$/)
+    if (!match) continue
+    parsed.push({
+      affix: match[1] === 'P' ? 'prefix' : 'suffix',
+      letter: match[1],
+      rank: Number(match[2]),
+      code: `${match[1]}${Number(match[2])}`
+    })
+  }
+
+  if (groupType === 'crafted') {
+    const craftedAffix = parsed[0]?.affix || inferCraftedAffix(modObjects)
+    const craftWord = AFFIX_LABELS.crafted[lang] || AFFIX_LABELS.crafted.cn
+    let badgeLabel = craftWord
+    if (craftedAffix) {
+      if (lang === 'en') {
+        badgeLabel = craftedAffix === 'prefix' ? 'Prefix Craft' : 'Suffix Craft'
+      } else {
+        const affixWord = AFFIX_LABELS[craftedAffix][lang] || AFFIX_LABELS[craftedAffix].cn
+        badgeLabel = `${affixWord}·${craftWord}`
+      }
+    }
+    return {
+      craftedAffix: craftedAffix || null,
+      craftedBadgeLabel: badgeLabel
+    }
+  }
+
+  if (!parsed.length) return null
+
+  const prefixes = parsed.filter((item) => item.affix === 'prefix').sort((a, b) => a.rank - b.rank)
+  const suffixes = parsed.filter((item) => item.affix === 'suffix').sort((a, b) => a.rank - b.rank)
+  const bestRank = Math.min(...parsed.map((item) => item.rank))
+
+  const formatSingleSide = (list, affix) => {
+    const tierCodes = list.map((item) => `T${item.rank}`).join('+')
+    if (lang === 'en') {
+      return list.map((item) => item.code).join('+')
+    }
+    const word = AFFIX_LABELS[affix][lang] || AFFIX_LABELS[affix].cn
+    return `${word} ${tierCodes}`
+  }
+
+  let affixType = 'mixed'
+  let tier = ''
+  let tierLabel = ''
+  if (prefixes.length && !suffixes.length) {
+    affixType = 'prefix'
+    tier = prefixes.map((item) => item.code).join('+')
+    tierLabel = formatSingleSide(prefixes, 'prefix')
+  } else if (suffixes.length && !prefixes.length) {
+    affixType = 'suffix'
+    tier = suffixes.map((item) => item.code).join('+')
+    tierLabel = formatSingleSide(suffixes, 'suffix')
+  } else {
+    affixType = 'mixed'
+    tier = [...prefixes, ...suffixes].map((item) => item.code).join('+')
+    tierLabel = `${formatSingleSide(prefixes, 'prefix')} / ${formatSingleSide(suffixes, 'suffix')}`
+  }
+
+  return {
+    tier,
+    tierLabel,
+    tierRank: bestRank,
+    affixType
+  }
+}
+
+function computeSlotRollPercent(val, slot, textForSign = '') {
+  if (!slot || slot.fixed || slot.max <= slot.min || !Number.isFinite(val)) return null
+  const isReducedText = REDUCED_SIGN_PATTERN.test(textForSign)
+  let candidate = val
+  if (isReducedText && val > 0 && -val >= slot.min - 1e-6 && -val <= slot.max + 1e-6) {
+    candidate = -val
+  } else if (val > slot.max + 1e-6 && -val >= slot.min - 1e-6 && -val <= slot.max + 1e-6) {
+    candidate = -val
+  }
+  if (candidate < slot.min - 1e-6 || candidate > slot.max + 1e-6) return null
+  const ratio = (candidate - slot.min) / (slot.max - slot.min)
+  return Math.round(Math.max(0, Math.min(1, ratio)) * 100)
+}
+
+function numberFitsSlot(num, slot, isReducedText) {
+  if (!Number.isFinite(num) || !slot) return false
+  const tol = Math.max(0.15, (slot.max - slot.min) * 0.25)
+  if (num >= slot.min - tol && num <= slot.max + tol) return true
+  if (isReducedText && -num >= slot.min - tol && -num <= slot.max + tol) return true
+  if (slot.min < 0 && -num >= slot.min - tol && -num <= slot.max + tol) return true
+  return false
+}
+
+function buildInlineRangeSegments(displayText, slots = [], rawText = '') {
+  const text = String(displayText || '')
+  if (!text || !slots.length) {
+    return {
+      segments: text ? [{ text }] : [],
+      inlineText: text,
+      rollPercent: null
+    }
+  }
+
+  const matches = []
+  for (const match of text.matchAll(NUMBER_TOKEN_PATTERN)) {
+    const raw = match[0]
+    const num = Number(raw)
+    if (!Number.isFinite(num)) continue
+    matches.push({
+      index: match.index,
+      end: match.index + raw.length,
+      raw,
+      num
+    })
+  }
+
+  if (!matches.length) {
+    return {
+      segments: [{ text }],
+      inlineText: text,
+      rollPercent: null
+    }
+  }
+
+  const signContext = `${rawText} ${text}`
+  const isReducedText = REDUCED_SIGN_PATTERN.test(signContext)
+  const bindings = new Map() // matchIndex -> slot
+
+  if (matches.length === slots.length) {
+    for (let i = 0; i < slots.length; i += 1) {
+      bindings.set(i, slots[i])
+    }
+  } else if (matches.length > slots.length) {
+    // 文本含固定描述数字（如“每 10 点力量提高 2%”）：按顺序优先绑定落在区间内的数值
+    let searchStart = 0
+    for (let s = 0; s < slots.length; s += 1) {
+      const slot = slots[s]
+      const remainingSlots = slots.length - 1 - s
+      const maxCandidateIdx = matches.length - 1 - remainingSlots
+      let chosen = -1
+      for (let m = searchStart; m <= maxCandidateIdx; m += 1) {
+        if (numberFitsSlot(matches[m].num, slot, isReducedText)) {
+          chosen = m
+          break
+        }
+      }
+      if (chosen >= 0) {
+        bindings.set(chosen, slot)
+        searchStart = chosen + 1
+      }
+    }
+  } else {
+    // 数值数量少于槽位数量时，仅尝试按非固定槽位匹配
+    const dynamicSlots = slots.filter((slot) => !slot.fixed && slot.text)
+    if (dynamicSlots.length === matches.length) {
+      for (let i = 0; i < matches.length; i += 1) {
+        bindings.set(i, dynamicSlots[i])
+      }
+    } else {
+      let searchStart = 0
+      for (const slot of dynamicSlots) {
+        let chosen = -1
+        for (let m = searchStart; m < matches.length; m += 1) {
+          if (numberFitsSlot(matches[m].num, slot, isReducedText)) {
+            chosen = m
+            break
+          }
+        }
+        if (chosen >= 0) {
+          bindings.set(chosen, slot)
+          searchStart = chosen + 1
+        }
+      }
+    }
+  }
+
+  const segments = []
+  const rollPercents = []
+  let cursor = 0
+
+  for (let mIdx = 0; mIdx < matches.length; mIdx += 1) {
+    const slot = bindings.get(mIdx)
+    if (!slot || slot.fixed || !slot.text) continue
+    const match = matches[mIdx]
+    const slotRoll = computeSlotRollPercent(match.num, slot, signContext)
+    if (slotRoll != null) rollPercents.push(slotRoll)
+
+    if (match.end > cursor) {
+      segments.push({ text: text.slice(cursor, match.end) })
+    }
+    segments.push({
+      text: `(${slot.text})`,
+      isRange: true,
+      ...(slotRoll != null ? { rollPercent: slotRoll } : {})
+    })
+    cursor = match.end
+  }
+
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor) })
+  }
+  if (!segments.length) {
+    segments.push({ text })
+  }
+
+  const avgRoll = rollPercents.length
+    ? Math.round(rollPercents.reduce((sum, r) => sum + r, 0) / rollPercents.length)
+    : null
+
+  return {
+    segments,
+    inlineText: segments.map((seg) => seg.text).join(''),
+    rollPercent: avgRoll
+  }
+}
+
+function escapeRegExp(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function buildCatalogStatMatcherMap(catalog) {
+  const map = new Map()
+  const stats = Array.isArray(catalog?.stats) ? catalog.stats : []
+  for (const stat of stats) {
+    const id = normalizeTradeStatId(stat?.id)
+    const template = cleanTradeDisplayText(stat?.text)
+    if (!id || !template) continue
+    const regexStr = `^${escapeRegExp(template).replace(/\\#/g, '[+-]?\\d+(?:\\.\\d+)?')}$`
+    try {
+      const regex = new RegExp(regexStr, 'i')
+      if (!map.has(id)) map.set(id, [])
+      map.get(id).push(regex)
+    } catch { /* 忽略异常模板 */ }
+  }
+  return map
+}
+
+function alignLegacyHashesForLines(entries, groupHashes, catalogMatcherMap) {
+  if (!Array.isArray(groupHashes) || !groupHashes.length) return new Array(entries.length).fill(null)
+  if (groupHashes.length === entries.length) return groupHashes
+
+  const aligned = new Array(entries.length).fill(null)
+  const usedHashIndices = new Set()
+
+  // 先用 catalog 模板精准匹配每行对应的 hashEntry
+  if (catalogMatcherMap?.size) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const rawText = entries[i].rawText
+      for (let h = 0; h < groupHashes.length; h += 1) {
+        if (usedHashIndices.has(h)) continue
+        const hashEntry = groupHashes[h]
+        const statId = normalizeTradeStatId(hashEntry?.[0])
+        const patterns = catalogMatcherMap.get(statId)
+        if (!patterns?.length) continue
+        if (patterns.some((re) => re.test(rawText))) {
+          aligned[i] = hashEntry
+          usedHashIndices.add(h)
+          break
+        }
+      }
+    }
+  }
+  return aligned
+}
+
+function localizeTextLine(text, { localize = false, language = 'cn', resolver = null, tables = null, ids = null } = {}) {
   if (!localize || !resolver || !text || language === 'en') return text
   try {
-    const direct = resolver.localize(text, { locale: language, ...(tables ? { tables } : {}) })
+    const opts = {
+      locale: language,
+      ...(tables ? { tables } : {}),
+      ...(ids ? { ids } : {})
+    }
+    const direct = resolver.localize(text, opts)
     if (direct && direct !== text) return direct
     if (text.includes('\n')) {
       const parts = text.split('\n').map((part) => {
-        const translated = resolver.localize(part, { locale: language, ...(tables ? { tables } : {}) })
+        const translated = resolver.localize(part, opts)
         return translated || part
       })
       return parts.join('\n')
@@ -344,40 +646,141 @@ function localizeTextLine(text, { localize = false, language = 'cn', resolver = 
   return text
 }
 
-function buildModGroups(item, { localize = false, language = 'cn', resolver = null } = {}) {
+function detectTwoTonedBootsMetadataId(item) {
+  const ext = item?.extended && typeof item.extended === 'object' ? item.extended : {}
+  const props = Array.isArray(item?.properties) ? item.properties : []
+  const ar = round0(ext.ar ?? extractPropertyNumber(props, [16], /^(?:Armour|护甲|護甲)$/i)) || 0
+  const ev = round0(ext.ev ?? extractPropertyNumber(props, [17], /^(?:Evasion Rating|闪避值|閃避值)$/i)) || 0
+  const es = round0(ext.es ?? extractPropertyNumber(props, [18], /^(?:Energy Shield|能量护盾|能量護盾)$/i)) || 0
+
+  if (ev > 0 && es > 0 && ar === 0) return 'Metadata/Items/Armours/Boots/BootsAtlas1'
+  if (ar > 0 && ev > 0 && es === 0) return 'Metadata/Items/Armours/Boots/BootsAtlas2'
+  if (ar > 0 && es > 0 && ev === 0) return 'Metadata/Items/Armours/Boots/BootsAtlas3'
+
+  const implicits = Array.isArray(item?.implicitMods) ? item.implicitMods : []
+  const implicitText = implicits
+    .map((m) => cleanTradeDisplayText(typeof m === 'string' ? m : m?.description))
+    .join(' ')
+  if (/Cold\s+and\s+Lightning|冰霜[与與和]闪电|冰霜[与與和]閃電/i.test(implicitText)) {
+    return 'Metadata/Items/Armours/Boots/BootsAtlas1'
+  }
+  if (/Fire\s+and\s+Cold|火焰[与與和]冰霜/i.test(implicitText)) {
+    return 'Metadata/Items/Armours/Boots/BootsAtlas2'
+  }
+  if (/Fire\s+and\s+Lightning|火焰[与與和]闪电|火焰[与與和]閃電/i.test(implicitText)) {
+    return 'Metadata/Items/Armours/Boots/BootsAtlas3'
+  }
+
+  const icon = String(item?.icon || '')
+  if (/TwoTonedBoots3B\.png/i.test(icon)) return 'Metadata/Items/Armours/Boots/BootsAtlas3'
+  if (/TwoTonedBoots2B\.png/i.test(icon)) return 'Metadata/Items/Armours/Boots/BootsAtlas2'
+  if (/TwoTonedBoots\.png/i.test(icon)) return 'Metadata/Items/Armours/Boots/BootsAtlas1'
+  return null
+}
+
+function localizeBaseType(rawText, item, { localize = false, language = 'cn', resolver = null } = {}) {
+  if (!localize || !resolver || !rawText || language === 'en') return rawText
+
+  // 1. 常规精确查表
+  const direct = localizeTextLine(rawText, { localize, language, resolver, tables: ['baseitemtypes'] })
+  if (direct && direct !== rawText) return direct
+
+  // 2. 异色鞋 (Two-Toned Boots) 三种底材变体精确消歧
+  if (/^Two-Toned Boots$/i.test(rawText)) {
+    const metadataId = detectTwoTonedBootsMetadataId(item)
+    if (metadataId) {
+      const exact = localizeTextLine(rawText, {
+        localize,
+        language,
+        resolver,
+        tables: ['baseitemtypes'],
+        ids: [metadataId]
+      })
+      if (exact && exact !== rawText) {
+        return exact.replace(/\s*\(/g, '（').replace(/\)/g, '）')
+      }
+    }
+    const generic = localizeTextLine(rawText, { localize, language, resolver, tables: ['achievementitems'] })
+    if (generic && generic !== rawText) return generic
+  }
+
+  // 3. 通用多候选底材回退（例如带尾空格重复项或同主干多括号变体）
+  if (typeof resolver.aliasesFor === 'function') {
+    try {
+      const aliases = resolver.aliasesFor(rawText)
+        .map((a) => String(a || '').trim())
+        .filter((a) => a && a !== rawText && CJK_PATTERN.test(a))
+      const unique = [...new Set(aliases)]
+      if (unique.length === 1) return unique[0]
+      if (unique.length > 1) {
+        const stripped = [...new Set(unique.map((a) => a.replace(/\s*[（(][^()（）]+[）)]$/u, '').trim()).filter(Boolean))]
+        if (stripped.length === 1) return stripped[0]
+        // 同时存在简/繁共同主干时按目标语言优先选择（例如“异色鞋”与“異色鞋”）
+        const exactBase = stripped.find((s) => unique.includes(s))
+        if (exactBase && language === 'cn') return exactBase
+      }
+    } catch { /* 安全回退原文 */ }
+  }
+
+  return rawText
+}
+
+function buildModGroups(item, { localize = false, language = 'cn', resolver = null, catalog = null } = {}) {
   const buckets = normalizeRawModEntries(item)
   const extMods = item?.extended?.mods && typeof item.extended.mods === 'object' ? item.extended.mods : {}
   const extHashes = item?.extended?.hashes && typeof item.extended.hashes === 'object' ? item.extended.hashes : {}
+  let catalogMatcherMap = null
 
   const groups = []
   for (const spec of MOD_GROUP_SPECS) {
-    const lines = buckets[spec.type]
-    if (!lines.length) continue
+    const entries = buckets[spec.type]
+    if (!entries.length) continue
 
     const groupExtMods = Array.isArray(extMods[spec.extKey]) ? extMods[spec.extKey] : []
     const groupHashes = Array.isArray(extHashes[spec.extKey]) ? extHashes[spec.extKey] : []
-    const canAlignHashes = groupHashes.length === lines.length
+    const needsLegacyAlign = entries.some((entry) => !entry.mods && !entry.statId) && groupHashes.length > 0
+    if (needsLegacyAlign && groupHashes.length !== entries.length && catalogMatcherMap === null) {
+      catalogMatcherMap = buildCatalogStatMatcherMap(catalog)
+    }
+    const alignedHashes = needsLegacyAlign
+      ? alignLegacyHashesForLines(entries, groupHashes, catalogMatcherMap)
+      : []
 
-    const mods = lines.map((rawText, index) => {
-      const hashEntry = canAlignHashes && Array.isArray(groupHashes[index]) ? groupHashes[index] : null
-      const statId = typeof hashEntry?.[0] === 'string' ? hashEntry[0] : ''
-      const modIndices = Array.isArray(hashEntry?.[1]) ? hashEntry[1] : []
-      const modObjects = modIndices
-        .map((idx) => (Number.isInteger(idx) && idx >= 0 ? groupExtMods[idx] : null))
-        .filter(Boolean)
+    const mods = entries.map((entry, index) => {
+      const hashEntry = alignedHashes[index]
+      const statId = entry.statId || normalizeTradeStatId(hashEntry?.[0])
 
-      const tier = extractTierLabel(modObjects)
-      const ranges = extractMagnitudesForHash(modObjects, statId)
-      const rollPercent = computeRollPercent(rawText, ranges)
-      const displayText = localizeTextLine(rawText, { localize, language, resolver })
+      // 优先使用新版官方 API 对象自带的 entry.mods；否则回退到旧版 extended.mods + extended.hashes
+      let modObjects = []
+      if (Array.isArray(entry.mods) && entry.mods.length) {
+        modObjects = entry.mods
+      } else {
+        const modIndices = Array.isArray(hashEntry?.[1]) ? hashEntry[1] : []
+        modObjects = modIndices
+          .map((idx) => (Number.isInteger(idx) && idx >= 0 ? groupExtMods[idx] : null))
+          .filter(Boolean)
+      }
+
+      const tierMeta = extractTierMeta(modObjects, spec.type, language)
+      const slots = extractMagnitudeSlots(modObjects, statId)
+      const displayText = localizeTextLine(entry.rawText, { localize, language, resolver })
+      const inline = buildInlineRangeSegments(displayText, slots, entry.rawText)
+      const dynamicRanges = slots.filter((s) => !s.fixed && s.text).map((s) => s.text)
 
       return {
         text: displayText,
-        ...(displayText !== rawText ? { rawText } : {}),
+        inlineText: inline.inlineText,
+        segments: inline.segments,
+        ...(displayText !== entry.rawText ? { rawText: entry.rawText } : {}),
         ...(statId ? { statId } : {}),
-        ...(tier ? { tier } : {}),
-        ...(ranges.length ? { ranges: ranges.map((r) => r.text) } : {}),
-        ...(rollPercent != null ? { rollPercent } : {})
+        ...(tierMeta?.tier ? { tier: tierMeta.tier } : {}),
+        ...(tierMeta?.tierLabel ? { tierLabel: tierMeta.tierLabel } : {}),
+        ...(tierMeta?.tierRank != null ? { tierRank: tierMeta.tierRank } : {}),
+        ...(tierMeta?.affixType ? { affixType: tierMeta.affixType } : {}),
+        ...(tierMeta?.craftedAffix ? { craftedAffix: tierMeta.craftedAffix } : {}),
+        ...(tierMeta?.craftedBadgeLabel ? { craftedBadgeLabel: tierMeta.craftedBadgeLabel } : {}),
+        ...(dynamicRanges.length ? { ranges: dynamicRanges } : {}),
+        ...(inline.rollPercent != null ? { rollPercent: inline.rollPercent } : {})
       }
     })
 
@@ -393,6 +796,7 @@ export function buildListingItemPreview(entry, {
   serverMode = 'cn',
   language = 'cn',
   localizationResolver = null,
+  catalog = null,
   dcRate = null,
   fallbackCategory = ''
 } = {}) {
@@ -410,10 +814,10 @@ export function buildListingItemPreview(entry, {
     ? localizeTextLine(rawName, { localize: shouldLocalize, language: lang, resolver: localizationResolver, tables: ['words'] })
     : ''
   const typeLine = rawTypeLine
-    ? localizeTextLine(rawTypeLine, { localize: shouldLocalize, language: lang, resolver: localizationResolver, tables: ['baseitemtypes'] })
+    ? localizeBaseType(rawTypeLine, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver })
     : ''
   const baseType = rawBaseType
-    ? localizeTextLine(rawBaseType, { localize: shouldLocalize, language: lang, resolver: localizationResolver, tables: ['baseitemtypes'] })
+    ? localizeBaseType(rawBaseType, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver })
     : ''
 
   const frameType = Number.isInteger(Number(item.frameType)) ? Number(item.frameType) : 0
@@ -425,7 +829,8 @@ export function buildListingItemPreview(entry, {
   const modGroups = buildModGroups(item, {
     localize: shouldLocalize,
     language: lang,
-    resolver: localizationResolver
+    resolver: localizationResolver,
+    catalog
   })
 
   const price = entry?.listing?.price || {}

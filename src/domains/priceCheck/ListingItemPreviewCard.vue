@@ -49,18 +49,30 @@
           class="lpc-mod-row"
           :class="{ 'is-matched': isMatchedMod(mod) }"
         >
-          <span v-if="showGroupBadge(group.type)" class="lpc-mod-badge" :class="`badge-${group.type}`">
-            {{ groupBadgeLabel(group.type) }}
-          </span>
-          <span v-if="mod.tier" class="lpc-mod-tier">{{ mod.tier }}</span>
-          <span class="lpc-mod-text">{{ mod.text }}</span>
           <span
-            v-if="mod.ranges?.length"
-            class="lpc-mod-range"
-            :class="rollToneClass(mod.rollPercent)"
-            :title="mod.rollPercent != null ? `词条数值强度约 ${mod.rollPercent}%` : '词条浮动区间'"
+            v-if="showGroupBadge(group.type)"
+            class="lpc-mod-badge"
+            :class="`badge-${group.type}`"
           >
-            [{{ mod.ranges.join(' / ') }}]
+            {{ groupBadgeLabel(group.type, mod) }}
+          </span>
+          <span
+            v-if="resolveTierText(mod)"
+            class="lpc-mod-tier"
+            :class="[tierToneClass(mod), mod.affixType ? `affix-${mod.affixType}` : '']"
+          >
+            {{ resolveTierText(mod) }}
+          </span>
+          <span class="lpc-mod-text">
+            <template v-for="(seg, sIdx) in modSegments(mod)" :key="sIdx">
+              <span
+                v-if="seg.isRange"
+                class="lpc-inline-range"
+                :class="rollToneClass(seg.rollPercent ?? mod.rollPercent)"
+                :title="seg.rollPercent != null ? `该数值在当前阶位区间约 ${seg.rollPercent}%` : '词条浮动区间'"
+              >{{ seg.text }}</span>
+              <template v-else>{{ seg.text }}</template>
+            </template>
           </span>
         </div>
       </section>
@@ -112,8 +124,49 @@ function showGroupBadge(type) {
   return type !== 'explicit' && Boolean(GROUP_BADGES[type])
 }
 
-function groupBadgeLabel(type) {
+function groupBadgeLabel(type, mod) {
+  if (type === 'crafted' && mod?.craftedBadgeLabel) {
+    return mod.craftedBadgeLabel
+  }
   return GROUP_BADGES[type]?.[lang.value] || GROUP_BADGES[type]?.cn || type
+}
+
+function resolveTierText(mod) {
+  if (!mod) return ''
+  if (mod.tierLabel) return mod.tierLabel
+  const raw = String(mod.tier || '').trim().toUpperCase()
+  if (!raw) return ''
+  const match = raw.match(/^([PS])(\d+)$/)
+  if (!match) return raw
+  if (lang.value === 'en') return raw
+  const affixWord = match[1] === 'P'
+    ? (lang.value === 'tw' ? '前綴' : '前缀')
+    : (lang.value === 'tw' ? '後綴' : '后缀')
+  return `${affixWord} T${Number(match[2])}`
+}
+
+function resolveTierRank(mod) {
+  if (Number.isInteger(mod?.tierRank) && mod.tierRank >= 0) return mod.tierRank
+  const raw = String(mod?.tier || '').trim().toUpperCase()
+  const matches = [...raw.matchAll(/[PS](\d+)/g)].map((m) => Number(m[1]))
+  if (matches.length) return Math.min(...matches)
+  return null
+}
+
+function tierToneClass(mod) {
+  const rank = resolveTierRank(mod)
+  if (rank == null) return 'tier-low'
+  if (rank <= 1) return 'tier-t1'
+  if (rank <= 3) return 'tier-t23'
+  return 'tier-low'
+}
+
+function modSegments(mod) {
+  if (Array.isArray(mod?.segments) && mod.segments.length) {
+    return mod.segments
+  }
+  const fallback = String(mod?.inlineText || mod?.text || '')
+  return fallback ? [{ text: fallback }] : []
 }
 
 function normalizeForMatch(text) {
@@ -141,8 +194,8 @@ function isMatchedMod(mod) {
 
 function rollToneClass(rollPercent) {
   if (rollPercent == null) return ''
-  if (rollPercent >= 80) return 'roll-high'
-  if (rollPercent <= 25) return 'roll-low'
+  if (rollPercent >= 85) return 'roll-high'
+  if (rollPercent <= 20) return 'roll-low'
   return 'roll-mid'
 }
 
@@ -165,7 +218,7 @@ function formatNumber(value) {
   border-top-width: 2px;
   border-radius: var(--overlay-radius-md);
   font-size: 11px;
-  line-height: 1.38;
+  line-height: 1.42;
 }
 
 .listing-preview-card.is-popover {
@@ -366,23 +419,48 @@ function formatNumber(value) {
   flex: 0 0 auto;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 700;
   border: 1px solid currentColor;
   line-height: 15px;
+  white-space: nowrap;
 }
 
 .lpc-mod-tier {
   flex: 0 0 auto;
-  padding: 0 4px;
-  border: 1px solid color-mix(in srgb, var(--success-color) 55%, var(--border-base));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--success-color) 14%, var(--surface-1));
-  color: var(--success-color);
+  border: 1px solid var(--border-base);
   font-family: var(--font-numeric);
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 700;
   line-height: 15px;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+/* T1 / T0：暖金琥珀高辨识度微标 */
+.lpc-mod-tier.tier-t1 {
+  color: #f7cf72;
+  background: rgba(214, 148, 36, 0.2);
+  border-color: rgba(235, 178, 66, 0.62);
+}
+
+/* T2 ~ T3：次级高亮翡翠绿，与查价顶部词缀列表 T 级徽标统一 */
+.lpc-mod-tier.tier-t23 {
+  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--success-color) 58%, var(--border-base));
+}
+
+/* T4+：克制中性次级色 */
+.lpc-mod-tier.tier-low {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--surface-2) 76%, transparent);
+  border-color: color-mix(in srgb, var(--border-base) 92%, transparent);
 }
 
 .lpc-mod-text {
@@ -392,28 +470,27 @@ function formatNumber(value) {
   word-break: break-word;
 }
 
-.lpc-mod-range {
-  flex: 0 0 auto;
-  margin-left: auto;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--surface-2) 85%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border-base) 80%, transparent);
-  color: var(--text-secondary);
+.lpc-inline-range {
+  display: inline;
+  margin: 0 0.5px;
   font-family: var(--font-numeric);
-  font-size: 10px;
-  white-space: nowrap;
+  font-size: 0.91em;
+  font-weight: 400;
+  color: rgba(168, 186, 210, 0.72);
+  letter-spacing: -0.01em;
 }
 
-.lpc-mod-range.roll-high {
-  color: #7ee3a8;
-  border-color: rgba(88, 198, 134, 0.5);
-  background: rgba(45, 132, 82, 0.2);
+.lpc-mod-row.is-matched .lpc-inline-range {
+  color: rgba(196, 214, 238, 0.74);
+  font-weight: 400;
 }
 
-.lpc-mod-range.roll-low {
-  color: #e6a37a;
-  border-color: rgba(212, 128, 76, 0.42);
+.lpc-inline-range.roll-high {
+  color: rgba(134, 224, 174, 0.84);
+}
+
+.lpc-inline-range.roll-low {
+  color: rgba(188, 166, 152, 0.72);
 }
 
 .lpc-empty-mods {
