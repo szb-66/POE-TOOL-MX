@@ -75,7 +75,8 @@ export function registerIpcHandlers(dependencies) {
         return
       }
       if (key === 'mechanicRollStart') {
-        return toggleMechanicRollerFromHotkey()
+        const shortcutBackend = String(shortcut?.getScopeState?.()?.backend || 'electron')
+        return toggleMechanicRollerFromHotkey({ shortcutBackend })
       }
     }
   })

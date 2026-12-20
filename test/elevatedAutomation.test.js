@@ -887,3 +887,134 @@ test('高权限 Host Python 解析优先选择完整视觉/OCR/输入依赖运�
     rmSync(tmpBase, { recursive: true, force: true })
   }
 })
+
+test('高权限 Host 原生 RegisterHotKey 热键桥接：Broker 事件流转、零 UAC 降级与 host.py Win32 消息循环实测', async () => {
+  // 1. host.py 静态安全约束：仅允许原生 RegisterHotKey，严禁 WH_KEYBOARD_LL / SetWindowsHookEx
+  const hostSrc = readFileSync(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url), 'utf8')
+  assert.match(hostSrc, /RegisterHotKey/)
+  assert.doesNotMatch(hostSrc, /WH_KEYBOARD_LL|SetWindowsHookEx/, '严禁引入低级键盘钩子 WH_KEYBOARD_LL')
+
+  // 2. Broker 未连接时 syncHotkeys 零 UAC 直接返回 supported=false
+  let launchCount = 0
+  const conn = new FakeConnection(7788)
+  const broker = new ElevatedAutomationBroker({
+    platform: 'win32',
+    resolveRuntime: async () => ({ pythonPath: 'C:\\python.exe', hostPath: 'C:\\host.py', resourceRoot: 'C:\\res' }),
+    launchHost: async () => {
+      launchCount += 1
+      return { processId: 7788 }
+    },
+    connectHost: async () => conn,
+    probeCurrentElevated: async () => false,
+    probeGameElevation: async () => 'elevated'
+  })
+
+  const disconnectedSync = await broker.syncHotkeys([{ key: 'mechanicRollStart', accelerator: 'F1' }])
+  assert.equal(disconnectedSync.supported, false)
+  assert.equal(disconnectedSync.connected, false)
+  assert.equal(launchCount, 0, '未连接时同步热键绝不触发 UAC 拉起 Host')
+
+  // 3. 建立连接后触发 connected 事件，支持 hotkey-sync 往返与 hotkey-triggered 回传，断开触发 disconnected
+  const lifecycleEvents = []
+  const triggeredEvents = []
+  broker.on('connected', () => lifecycleEvents.push('connected'))
+  broker.on('disconnected', () => lifecycleEvents.push('disconnected'))
+  broker.on('hotkey-triggered', payload => triggeredEvents.push(payload))
+
+  await broker.ensureConnected()
+  assert.deepEqual(lifecycleEvents, ['connected'])
+
+  const syncPromise = broker.syncHotkeys([
+    { key: 'mechanicRollStart', accelerator: 'F1' },
+    { key: 'end', accelerator: 'Alt+3' }
+  ])
+  const sentSync = conn.sent.find(msg => msg.type === 'hotkey-sync')
+  assert.ok(sentSync?.requestId)
+  assert.deepEqual(sentSync.shortcuts, [
+    { key: 'mechanicRollStart', accelerator: 'F1' },
+    { key: 'end', accelerator: 'Alt+3' }
+  ])
+  conn.emit('message', {
+    type: 'hotkey-sync-result',
+    requestId: sentSync.requestId,
+    registered: ['F1', 'Alt+3'],
+    failed: [],
+    failedDetails: []
+  })
+  const syncResult = await syncPromise
+  assert.equal(syncResult.supported, true)
+  assert.deepEqual(syncResult.registered, ['F1', 'Alt+3'])
+  assert.deepEqual(syncResult.failed, [])
+
+  conn.emit('message', { type: 'hotkey-triggered', key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.deepEqual(triggeredEvents, [{ key: 'mechanicRollStart', accelerator: 'F1' }])
+
+  // 断开连接时在途 syncHotkeys 安全收敛并触发 disconnected
+  const inFlightSync = broker.syncHotkeys([{ key: 'mechanicRollStart', accelerator: 'F1' }])
+  conn.close()
+  const aborted = await inFlightSync
+  assert.equal(aborted.supported, false)
+  assert.deepEqual(lifecycleEvents, ['connected', 'disconnected'])
+
+  // 4. 在 Windows 上实跑 Python host.py 的 parse_accelerator_to_win32、AutomationHostSession 与真实 Win32 RegisterHotKey
+  if (process.platform === 'win32') {
+    const { execFileSync } = await import('node:child_process')
+    const { fileURLToPath } = await import('node:url')
+    const { detectPythonPath } = await import('../electron/modules/python/detector.js')
+    const pythonPath = detectPythonPath()
+    if (pythonPath) {
+      const hostDir = path.dirname(fileURLToPath(new URL('../src/assets/elevated-automation-host/host.py', import.meta.url)))
+      const pyScript = `
+import json, sys, threading, uuid
+sys.path.insert(0, ${JSON.stringify(hostDir)})
+import host
+
+assert host.parse_accelerator_to_win32("F1") == (host.MOD_NOREPEAT, 0x70)
+assert host.parse_accelerator_to_win32("num2") == (host.MOD_NOREPEAT, 0x62)
+assert host.parse_accelerator_to_win32("Numpad9") == (host.MOD_NOREPEAT, 0x69)
+assert host.parse_accelerator_to_win32("Ctrl+D") == (host.MOD_CONTROL | host.MOD_NOREPEAT, ord("D"))
+assert host.parse_accelerator_to_win32("Alt+3") == (host.MOD_ALT | host.MOD_NOREPEAT, ord("3"))
+assert host.parse_accelerator_to_win32("Mouse4") is None
+
+sent = []
+ev = threading.Event()
+class FakeChannel:
+    def send(self, payload):
+        sent.append(payload)
+        if payload.get("type") == "hotkey-triggered":
+            ev.set()
+
+session = host.AutomationHostSession(${JSON.stringify(hostDir)})
+session.channel = FakeChannel()
+try:
+    req_id = str(uuid.uuid4())
+    session._handle_hotkey_sync({
+        "type": "hotkey-sync",
+        "requestId": req_id,
+        "shortcuts": [
+            {"key": "mechanicRollStart", "accelerator": "F1"},
+            {"key": "end", "accelerator": "Alt+3"},
+        ],
+    })
+    res = [m for m in sent if m.get("type") == "hotkey-sync-result"][-1]
+    assert set(res["registered"]) == {"F1", "Alt+3"}, res
+    assert res["failed"] == [], res
+
+    # stop_all() 不得注销活动热键（急停后快捷键仍应保持可用）
+    session.stop_all()
+    f1_id = session.hotkey_controller._registered_by_acc["F1"]["id"]
+    session.hotkey_controller._api.post_thread_message(
+        session.hotkey_controller._thread_id, host.WM_HOTKEY, f1_id, 0
+    )
+    assert ev.wait(2.0), "WM_HOTKEY did not fire after stop_all"
+    trigs = [m for m in sent if m.get("type") == "hotkey-triggered"]
+    assert trigs == [{"type": "hotkey-triggered", "key": "mechanicRollStart", "accelerator": "F1"}], trigs
+finally:
+    session.close_hotkeys()
+print(json.dumps({"ok": True}))
+`
+      const out = execFileSync(pythonPath, ['-c', pyScript], { encoding: 'utf8', timeout: 10000 })
+      assert.match(out, /"ok":\s*true/)
+    }
+  }
+})

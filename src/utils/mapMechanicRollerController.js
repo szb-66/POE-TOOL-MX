@@ -170,12 +170,12 @@ export function createMapMechanicRollerController({
       }
     }
     if (enabled) {
-      void syncMapMechanicRollerRuntime()
+      await syncMapMechanicRollerRuntime()
       void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: true })
       if (!silent) overrideNotifier?.success?.('玩法洗词已开启，正在后台常驻加载识别模型')
       return true
     }
-    void syncMapMechanicRollerRuntime()
+    await syncMapMechanicRollerRuntime()
     await shutdownMapMechanicRoller()
     if (!silent) overrideNotifier?.info?.('玩法洗词已关闭，已释放识别模型并停用热键')
     return true
@@ -215,7 +215,7 @@ export function createMapMechanicRollerController({
     } catch {
       // 非 Electron 或初始化阶段忽略
     }
-    void syncMapMechanicRollerRuntime()
+    await syncMapMechanicRollerRuntime()
     const shouldPrewarmWorker = Boolean(store?.config?.enabled) && canUseGameInput('combat')
     void prewarmMapMechanicRoller({ primeOverlay: true, prewarmWorker: shouldPrewarmWorker })
   }

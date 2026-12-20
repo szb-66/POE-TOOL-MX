@@ -16,8 +16,15 @@ export function setServerInputPolicy(policy) { serverInputAllowed = policy }
 
 // 当前已实际注册的快捷键：normalized accelerator -> callback
 const registeredShortcuts = new Map()
+// 当前在本地 Electron globalShortcut 注册的快捷键集合（用于高权限 Host 接管前精准清理）
+const localRegisteredKeys = new Set()
 // 用户配置的意图快捷键：normalized accelerator -> { key, callback }
 const intendedShortcuts = new Map()
+// 可选高权限热键桥接器（由主进程在 ElevatedAutomationBroker 可用时注入）
+let elevatedHotkeyBridge = null
+let elevatedBridgeDisposers = []
+let elevatedSyncSeq = 0
+let elevatedRegisteredKeys = new Set()
 
 // 门禁开关（默认开启）与游戏窗口前台状态（默认未在前台，首个报告前不注册）
 let scopeEnabled = true
@@ -102,12 +109,184 @@ function shouldRegister() {
   return !captureSuspended && (!scopeEnabled || !scopeAvailable || scopeActive)
 }
 
+function isElevatedBackendActive() {
+  return Boolean(elevatedHotkeyBridge && typeof elevatedHotkeyBridge.isAvailable === 'function' && elevatedHotkeyBridge.isAvailable())
+}
+
+function clearLocalElectronShortcuts() {
+  for (const accelerator of [...localRegisteredKeys]) {
+    safeUnregister(accelerator)
+    localRegisteredKeys.delete(accelerator)
+  }
+}
+
+function collectAllowedIntendedEntries() {
+  const allowed = new Map()
+  for (const [accelerator, entry] of intendedShortcuts) {
+    if (serverInputAllowed(entry?.key) || entry?.key === 'end') {
+      allowed.set(accelerator, entry)
+    }
+  }
+  return allowed
+}
+
+function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, preservedInvalidDetails = [] } = {}) {
+  // 切入高权限托管前先同步注销本地 Medium-IL 注册，杜绝自身互斥报错 ERROR_HOTKEY_ALREADY_REGISTERED
+  clearLocalElectronShortcuts()
+  registeredShortcuts.clear()
+  for (const [accelerator, entry] of desiredMap) {
+    registeredShortcuts.set(accelerator, entry.callback)
+  }
+  if (desiredMap.size === 0 && preservedInvalidDetails.length === 0) {
+    elevatedRegisteredKeys.clear()
+  }
+
+  const seq = ++elevatedSyncSeq
+  const bridge = elevatedHotkeyBridge
+  const payload = [...desiredMap.entries()].map(([accelerator, entry]) => ({
+    key: String(entry?.key || ''),
+    accelerator
+  }))
+
+  if (!bridge || typeof bridge.syncHotkeys !== 'function') {
+    return
+  }
+
+  Promise.resolve(bridge.syncHotkeys(payload))
+    .then(result => {
+      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) return
+      if (!result || result.supported === false || result.connected === false) {
+        elevatedRegisteredKeys.clear()
+        if (!isElevatedBackendActive()) {
+          registeredShortcuts.clear()
+          const fallbackResult = applyScope()
+          bridge.onAsyncStateChange?.(getScopeState(), {
+            ...fallbackResult,
+            success: fallbackResult.failed.length === 0,
+            fallback: true
+          })
+        }
+        return
+      }
+      const confirmedSet = new Set(Array.isArray(result.registered) ? result.registered : [])
+      elevatedRegisteredKeys = confirmedSet
+      registeredShortcuts.clear()
+      for (const [accelerator, entry] of desiredMap) {
+        if (confirmedSet.has(accelerator)) {
+          registeredShortcuts.set(accelerator, entry.callback)
+        }
+      }
+      const failedDetails = [
+        ...cloneFailedDetails(preservedInvalidDetails),
+        ...cloneFailedDetails(Array.isArray(result.failedDetails) ? result.failedDetails : [])
+      ]
+      if (desiredMap.size > 0 || failedDetails.length > 0) {
+        updateScopeRegistrationResult(failedDetails)
+      }
+      bridge.onAsyncStateChange?.(getScopeState(), {
+        success: failedDetails.length === 0,
+        failed: failedDetails.map(item => item.accelerator),
+        failedDetails: cloneFailedDetails(failedDetails),
+        backend: 'elevated-host'
+      })
+    })
+    .catch(() => {
+      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) return
+      elevatedRegisteredKeys.clear()
+      if (!isElevatedBackendActive()) {
+        registeredShortcuts.clear()
+        const fallbackResult = applyScope()
+        bridge.onAsyncStateChange?.(getScopeState(), {
+          ...fallbackResult,
+          success: fallbackResult.failed.length === 0,
+          fallback: true
+        })
+      }
+    })
+}
+
+function handleElevatedTriggered(payload = {}) {
+  if (captureSuspended || !shouldRegister()) return
+  const rawAcc = typeof payload?.accelerator === 'string' ? payload.accelerator.trim() : ''
+  const normalizedAcc = normalizeAccelerator(rawAcc) || rawAcc
+  const rawKey = typeof payload?.key === 'string' ? payload.key.trim() : ''
+  let current = normalizedAcc ? intendedShortcuts.get(normalizedAcc) : null
+  if (!current && rawKey) {
+    for (const entry of intendedShortcuts.values()) {
+      if (entry?.key === rawKey) {
+        current = entry
+        break
+      }
+    }
+  }
+  if (!current || typeof current.callback !== 'function') return
+  if (serverInputAllowed(current.key) || current.key === 'end') {
+    current.callback()
+  }
+}
+
+export function setElevatedHotkeyBridge(bridge = null) {
+  for (const dispose of elevatedBridgeDisposers.splice(0)) {
+    try { dispose() } catch { /* ignore */ }
+  }
+  elevatedHotkeyBridge = bridge || null
+  elevatedSyncSeq += 1
+
+  if (!elevatedHotkeyBridge) {
+    if (elevatedRegisteredKeys.size > 0) {
+      elevatedRegisteredKeys.clear()
+      registeredShortcuts.clear()
+      stateRevision += 1
+      applyScope()
+    }
+    return
+  }
+
+  if (typeof elevatedHotkeyBridge.onTriggered === 'function') {
+    const offTriggered = elevatedHotkeyBridge.onTriggered(payload => handleElevatedTriggered(payload))
+    if (typeof offTriggered === 'function') elevatedBridgeDisposers.push(offTriggered)
+  }
+
+  if (typeof elevatedHotkeyBridge.onAvailabilityChange === 'function') {
+    const offAvailability = elevatedHotkeyBridge.onAvailabilityChange(available => {
+      stateRevision += 1
+      if (available) {
+        clearLocalElectronShortcuts()
+        const res = applyScope()
+        elevatedHotkeyBridge?.onAsyncStateChange?.(getScopeState(), {
+          ...res,
+          success: res.failed.length === 0,
+          backend: 'elevated-host'
+        })
+      } else {
+        elevatedRegisteredKeys.clear()
+        registeredShortcuts.clear()
+        const res = applyScope()
+        elevatedHotkeyBridge?.onAsyncStateChange?.(getScopeState(), {
+          ...res,
+          success: res.failed.length === 0,
+          backend: 'electron',
+          fallback: true
+        })
+      }
+    })
+    if (typeof offAvailability === 'function') elevatedBridgeDisposers.push(offAvailability)
+  }
+
+  if (isElevatedBackendActive()) {
+    stateRevision += 1
+    clearLocalElectronShortcuts()
+    applyScope()
+  }
+}
+
 function tryRegister(accelerator, callback) {
   try {
     const entry = intendedShortcuts.get(accelerator)
     if (!serverInputAllowed(entry?.key) && entry?.key !== 'end') return true
-    if (registeredShortcuts.has(accelerator)) {
+    if (registeredShortcuts.has(accelerator) || localRegisteredKeys.has(accelerator)) {
       safeUnregister(accelerator)
+      localRegisteredKeys.delete(accelerator)
     }
     const success = globalShortcut.register(accelerator, () => {
       const current = intendedShortcuts.get(accelerator)
@@ -115,18 +294,22 @@ function tryRegister(accelerator, callback) {
     })
     if (success) {
       registeredShortcuts.set(accelerator, callback)
+      localRegisteredKeys.add(accelerator)
     } else {
       registeredShortcuts.delete(accelerator)
+      localRegisteredKeys.delete(accelerator)
     }
     return Boolean(success)
   } catch {
     registeredShortcuts.delete(accelerator)
+    localRegisteredKeys.delete(accelerator)
     return false
   }
 }
 
 function unregisterActive(accelerator) {
   safeUnregister(accelerator)
+  localRegisteredKeys.delete(accelerator)
   registeredShortcuts.delete(accelerator)
 }
 
@@ -155,10 +338,20 @@ function removeFailureForAccelerator(accelerator) {
 
 function applyScope() {
   const failedDetails = []
+  if (isElevatedBackendActive()) {
+    if (!shouldRegister()) {
+      syncElevatedBackend(new Map(), { expectedRevision: stateRevision })
+      return { failed: [], failedDetails }
+    }
+    syncElevatedBackend(collectAllowedIntendedEntries(), { expectedRevision: stateRevision })
+    return { failed: [], failedDetails }
+  }
+
   if (!shouldRegister()) {
     registeredShortcuts.forEach((_callback, accelerator) => {
       safeUnregister(accelerator)
     })
+    localRegisteredKeys.clear()
     registeredShortcuts.clear()
     return { failed: [], failedDetails }
   }
@@ -218,7 +411,15 @@ export function registerConfiguredShortcut(accelerator, key, callback) {
   })
   if (!shouldRegister()) {
     removeFailureForAccelerator(normalized)
+    if (isElevatedBackendActive()) {
+      syncElevatedBackend(new Map(), { expectedRevision: stateRevision })
+    }
     return { success: true, deferred: true, accelerator: normalized }
+  }
+  if (isElevatedBackendActive()) {
+    removeFailureForAccelerator(normalized)
+    syncElevatedBackend(collectAllowedIntendedEntries(), { expectedRevision: stateRevision })
+    return { success: true, deferred: false, accelerator: normalized }
   }
   const success = tryRegister(normalized, intendedShortcuts.get(normalized).callback)
   if (!success) {
@@ -245,7 +446,11 @@ export function unregisterConfiguredShortcut(accelerator) {
   stateRevision += 1
   if (!normalized) return { success: true }
   intendedShortcuts.delete(normalized)
-  if (registeredShortcuts.has(normalized)) {
+  if (isElevatedBackendActive()) {
+    syncElevatedBackend(shouldRegister() ? collectAllowedIntendedEntries() : new Map(), {
+      expectedRevision: stateRevision
+    })
+  } else if (registeredShortcuts.has(normalized)) {
     unregisterActive(normalized)
   }
   removeFailureForAccelerator(normalized)
@@ -267,6 +472,7 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
   registeredShortcuts.forEach((_callback, accelerator) => {
     safeUnregister(accelerator)
   })
+  localRegisteredKeys.clear()
   registeredShortcuts.clear()
   intendedShortcuts.clear()
 
@@ -290,7 +496,8 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
 
   const failedDetails = [...invalidDetails]
   const registrationAttempted = shouldRegister()
-  if (registrationAttempted) {
+  const useElevated = isElevatedBackendActive()
+  if (registrationAttempted && !useElevated) {
     for (const { key, normalized, callback } of candidates) {
       if (!tryRegister(normalized, callback)) {
         failedDetails.push({ key, accelerator: normalized, reason: 'occupied' })
@@ -308,17 +515,30 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
     registeredShortcuts.forEach((_callback, accelerator) => {
       safeUnregister(accelerator)
     })
+    localRegisteredKeys.clear()
     registeredShortcuts.clear()
     intendedShortcuts.clear()
     previousIntended.forEach((entry, accelerator) => {
       intendedShortcuts.set(accelerator, entry)
     })
-    previousRegistered.forEach((callback, accelerator) => {
-      tryRegister(accelerator, callback)
-    })
+    if (useElevated) {
+      syncElevatedBackend(shouldRegister() ? collectAllowedIntendedEntries() : new Map(), {
+        expectedRevision: stateRevision
+      })
+    } else {
+      previousRegistered.forEach((callback, accelerator) => {
+        tryRegister(accelerator, callback)
+      })
+    }
     lastScopeFailures = previousFailures
     lastScopeFailedDetails = previousFailedDetails
     lastScopePartialFailure = previousPartialFailure
+  } else if (useElevated) {
+    updateScopeRegistrationResult(invalidDetails)
+    syncElevatedBackend(registrationAttempted ? collectAllowedIntendedEntries() : new Map(), {
+      expectedRevision: stateRevision,
+      preservedInvalidDetails: invalidDetails
+    })
   } else if (registrationAttempted || invalidDetails.length > 0) {
     updateScopeRegistrationResult(failedDetails)
   } else {
@@ -409,14 +629,30 @@ export function retryFailedShortcuts() {
     }
   }
 
+  const preservedInvalidDetails = lastScopeFailedDetails
+    .filter(item => item.reason === 'invalid')
+    .map(item => ({ ...item }))
+
+  if (isElevatedBackendActive()) {
+    const allowed = collectAllowedIntendedEntries()
+    const retried = [...allowed.keys()].filter(acc => !elevatedRegisteredKeys.has(acc))
+    syncElevatedBackend(allowed, {
+      expectedRevision: stateRevision,
+      preservedInvalidDetails
+    })
+    return {
+      success: preservedInvalidDetails.length === 0,
+      skipped: false,
+      retried,
+      recovered: [],
+      failed: preservedInvalidDetails.map(item => item.accelerator),
+      failedDetails: cloneFailedDetails(preservedInvalidDetails)
+    }
+  }
+
   const retried = []
   const recovered = []
-  const failedDetails = []
-
-  // 保留此前因格式非法记录的失败项
-  for (const item of lastScopeFailedDetails) {
-    if (item.reason === 'invalid') failedDetails.push({ ...item })
-  }
+  const failedDetails = [...preservedInvalidDetails]
 
   for (const [accelerator, entry] of intendedShortcuts) {
     if (registeredShortcuts.has(accelerator)) continue
@@ -448,11 +684,15 @@ export function retryFailedShortcuts() {
  */
 export function reregisterActive() {
   stateRevision += 1
+  clearLocalElectronShortcuts()
   registeredShortcuts.forEach((_callback, accelerator) => {
     safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   if (captureSuspended) {
+    if (isElevatedBackendActive()) {
+      syncElevatedBackend(new Map(), { expectedRevision: stateRevision })
+    }
     return { success: true, failed: [], failedDetails: [], suspended: true }
   }
   const { failed, failedDetails } = applyScope()
@@ -460,11 +700,14 @@ export function reregisterActive() {
 }
 
 export function getScopeState() {
+  const elevatedActive = isElevatedBackendActive()
   return {
     enabled: scopeEnabled,
     available: scopeAvailable,
     gameForeground: scopeActive,
     captureSuspended,
+    backend: elevatedActive ? 'elevated-host' : 'electron',
+    elevatedHostActive: elevatedActive,
     reason: scopeReason,
     windowTitle: scopeWindowTitle,
     processName: scopeProcessName,
@@ -493,11 +736,16 @@ export function unregisterGlobalShortcut(accelerator) {
 export function unregisterAll() {
   captureSuspended = false
   stateRevision += 1
+  clearLocalElectronShortcuts()
   registeredShortcuts.forEach((_callback, accelerator) => {
     safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   intendedShortcuts.clear()
+  elevatedRegisteredKeys.clear()
+  if (isElevatedBackendActive()) {
+    syncElevatedBackend(new Map(), { expectedRevision: stateRevision })
+  }
   updateScopeRegistrationResult([])
 }
 

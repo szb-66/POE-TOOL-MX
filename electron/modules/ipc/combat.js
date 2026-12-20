@@ -242,11 +242,12 @@ export function shutdownMechanicRollerAutomation() {
   return mechanicRollerManager.shutdown()
 }
 
-export function toggleMechanicRollerFromHotkey() {
+export function toggleMechanicRollerFromHotkey({ shortcutBackend = '' } = {}) {
   if (!mechanicRollerManager || typeof mechanicRollerManager.toggleFromHotkey !== 'function') {
     return { handled: false }
   }
   return mechanicRollerManager.toggleFromHotkey({
+    shortcutBackend,
     onStarted: () => {
       try { combatFeatureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
     }

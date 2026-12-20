@@ -150,6 +150,7 @@ export function createApplicationLifecycle({
       cleanupBagProcesses,
       () => services?.foregroundWatcher?.stop(),
       () => services?.shortcutRetryController?.cancelPendingRetry?.(),
+      () => shortcutManager.setElevatedHotkeyBridge?.(null),
       () => services?.systemRecovery?.dispose?.(),
       () => services?.loadingFeedback?.close(),
       pythonManager.cleanup,

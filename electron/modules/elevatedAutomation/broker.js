@@ -1,5 +1,6 @@
 import { spawn as defaultSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 
 import { detectRunningAntivirus } from './avDetector.js'
 import { connectNamedPipeHost } from './pipeClient.js'
@@ -78,7 +79,7 @@ function filterForwardedEnv(env = {}) {
  * - 非 Windows、当前主进程已提权、或明确确认目标游戏为普通权限时：直接本地普通权限执行（零 UAC）；
  * - 主进程为普通权限且游戏为管理员（或无法确认）时：按需通过 RunAs 拉起单会话薄 Python Host 并复用。
  */
-export class ElevatedAutomationBroker {
+export class ElevatedAutomationBroker extends EventEmitter {
   constructor({
     platform = process.platform,
     resolveRuntime,
@@ -96,6 +97,7 @@ export class ElevatedAutomationBroker {
     standardElevationCacheTtlMs = 3000,
     now = () => Date.now()
   } = {}) {
+    super()
     this.platform = platform
     this.resolveRuntime = resolveRuntime
     this.launchHost = launchHost
@@ -115,6 +117,7 @@ export class ElevatedAutomationBroker {
     this.connection = null
     this.startupPromise = null
     this.active = new Map()
+    this.pendingHotkeySyncs = new Map()
     this.accepting = true
     this.currentElevatedCache = null
     this.standardGameElevationExpiresAt = 0
@@ -304,21 +307,127 @@ export class ElevatedAutomationBroker {
     }
     this.connection = connection
     connection.on('message', message => {
+      if (message?.type === 'hotkey-triggered') {
+        this.emit('hotkey-triggered', {
+          key: String(message.key || ''),
+          accelerator: String(message.accelerator || '')
+        })
+        return
+      }
+      if (message?.type === 'hotkey-sync-result') {
+        const pending = this.pendingHotkeySyncs.get(message.requestId)
+        if (pending) {
+          this.pendingHotkeySyncs.delete(message.requestId)
+          clearTimeout(pending.timer)
+          pending.resolve({
+            supported: true,
+            connected: true,
+            registered: Array.isArray(message.registered) ? message.registered.map(String) : [],
+            failed: Array.isArray(message.failed) ? message.failed.map(String) : [],
+            failedDetails: Array.isArray(message.failedDetails) ? message.failedDetails : [],
+            ...(message.error ? { error: String(message.error) } : {})
+          })
+        }
+        return
+      }
       const child = this.active.get(message?.requestId)
       if (child) child.accept(message)
     })
     connection.on('error', error => this._handleConnectionLost(connection, error))
     connection.on('close', () => this._handleConnectionLost(connection))
+    this.emit('connected', connection)
+  }
+
+  _settlePendingHotkeySyncs(reason = 'HOST_DISCONNECTED') {
+    const entries = [...this.pendingHotkeySyncs.values()]
+    this.pendingHotkeySyncs.clear()
+    for (const pending of entries) {
+      clearTimeout(pending.timer)
+      pending.resolve({
+        supported: false,
+        connected: false,
+        registered: [],
+        failed: [],
+        failedDetails: [],
+        error: reason
+      })
+    }
   }
 
   _handleConnectionLost(connection, error = null) {
-    if (this.connection === connection) this.connection = null
+    const wasCurrent = this.connection === connection
+    if (wasCurrent) this.connection = null
+    this._settlePendingHotkeySyncs(error?.message || 'HOST_DISCONNECTED')
     const pending = [...this.active.values()]
     this.active.clear()
     const message = error?.message || '高权限自动化 Host 连接已断开'
     for (const child of pending) {
       child.fail('HOST_DISCONNECTED', message)
     }
+    if (wasCurrent) this.emit('disconnected', error || null)
+  }
+
+  /**
+   * 通过已连接的高权限 Host 同步原生 Win32 RegisterHotKey 列表（零 UAC：未连接时不主动拉起 Host）。
+   */
+  async syncHotkeys(shortcuts = [], { timeoutMs = 3000 } = {}) {
+    const connection = this.connection
+    if (!usable(connection)) {
+      return {
+        supported: false,
+        connected: false,
+        registered: [],
+        failed: [],
+        failedDetails: []
+      }
+    }
+    const requestId = this.createRequestId()
+    const normalized = Array.isArray(shortcuts)
+      ? shortcuts
+          .filter(item => item && typeof item.accelerator === 'string' && item.accelerator.trim())
+          .map(item => ({
+            key: String(item.key || '').trim(),
+            accelerator: item.accelerator.trim()
+          }))
+      : []
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingHotkeySyncs.delete(requestId)) return
+        resolve({
+          supported: true,
+          connected: usable(this.connection),
+          registered: [],
+          failed: normalized.map(item => item.accelerator),
+          failedDetails: normalized.map(item => ({
+            key: item.key,
+            accelerator: item.accelerator,
+            reason: 'timeout'
+          })),
+          error: 'HOTKEY_SYNC_TIMEOUT'
+        })
+      }, Math.max(500, Number(timeoutMs) || 3000))
+      timer.unref?.()
+
+      this.pendingHotkeySyncs.set(requestId, { resolve, timer })
+      Promise.resolve(connection.send({
+        type: 'hotkey-sync',
+        requestId,
+        shortcuts: normalized
+      })).catch(error => {
+        if (!this.pendingHotkeySyncs.delete(requestId)) return
+        clearTimeout(timer)
+        this._handleConnectionLost(connection, error)
+        resolve({
+          supported: false,
+          connected: false,
+          registered: [],
+          failed: [],
+          failedDetails: [],
+          error: error?.message || 'HOST_DISCONNECTED'
+        })
+      })
+    })
   }
 
   /**
@@ -491,6 +600,8 @@ export class ElevatedAutomationBroker {
     this.standardGameElevationExpiresAt = 0
     this.gameElevationPending = null
     const connection = this.connection || await this.startupPromise?.catch(() => null)
+    const hadActive = usable(this.connection)
+    this._settlePendingHotkeySyncs('HOST_SHUTDOWN')
     if (usable(connection)) {
       try {
         await connection.send({ type: 'shutdown' })
@@ -505,6 +616,7 @@ export class ElevatedAutomationBroker {
     for (const child of pending) {
       child.fail('HOST_SHUTDOWN', '应用正在退出')
     }
+    if (hadActive) this.emit('disconnected', null)
     return true
   }
 }

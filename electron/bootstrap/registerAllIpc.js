@@ -349,6 +349,39 @@ export function schedulePostWindowServices({
     defaultRetryDelayMs: 800
   })
   services.shortcutRetryController = shortcutRetryController
+  if (services.elevatedAutomation && typeof shortcutManager.setElevatedHotkeyBridge === 'function') {
+    const broker = services.elevatedAutomation
+    shortcutManager.setElevatedHotkeyBridge({
+      isAvailable: () => Boolean(broker.hasActiveConnection?.()),
+      syncHotkeys: entries => broker.syncHotkeys(entries),
+      onTriggered: handler => {
+        const listener = payload => handler(payload)
+        broker.on('hotkey-triggered', listener)
+        return () => broker.removeListener('hotkey-triggered', listener)
+      },
+      onAvailabilityChange: handler => {
+        const onConnected = () => handler(true)
+        const onDisconnected = () => handler(false)
+        broker.on('connected', onConnected)
+        broker.on('disconnected', onDisconnected)
+        return () => {
+          broker.removeListener('connected', onConnected)
+          broker.removeListener('disconnected', onDisconnected)
+        }
+      },
+      onAsyncStateChange: (scopeState, result) => {
+        if (isShuttingDown()) return
+        if (result?.success === false && Array.isArray(result.failedDetails) && result.failedDetails.length > 0) {
+          shortcutRetryController.handleScopeAttemptResult(result, {
+            operation: 'shortcut_scope',
+            allowRetry: Boolean(scopeState?.gameForeground)
+          })
+          return
+        }
+        shortcutRetryController.broadcastScopeState({ retrying: false })
+      }
+    })
+  }
   let lastMismatchProbeAt = 0
   setImmediate(() => {
     services.foregroundWatcher = startForegroundWatcher({

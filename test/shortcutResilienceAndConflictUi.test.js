@@ -63,6 +63,7 @@ function loadShortcutManager(globalShortcutMock) {
     `${transformed}
 globalThis.__mgr = {
   setServerInputPolicy,
+  setElevatedHotkeyBridge,
   registerConfiguredShortcut,
   unregisterConfiguredShortcut,
   setConfiguredShortcuts,
@@ -557,4 +558,97 @@ test('快捷键录制防死锁：页面重载/HMR/崩溃与重新初始化均自
   assert.equal(reinitRes.captureSuspended, false)
   assert.equal(mgr.getScopeState().captureSuspended, false)
   assert.equal(mock.registered.has('F1'), true)
+})
+
+test('高权限热键桥接无缝接管与降级：Host 连接前先释放本地 Electron 热键避免冲突，UIPI 下由高权限 Host 触发并随失焦/录制/断连自愈', async () => {
+  const mock = createGlobalShortcutMock()
+  const mgr = loadShortcutManager(mock)
+
+  let hostAvailable = false
+  let triggerListener = null
+  let availabilityListener = null
+  const hostSyncCalls = []
+  const asyncUpdates = []
+  let f1Triggered = 0
+  let alt3Triggered = 0
+
+  mgr.setConfiguredShortcuts([
+    { key: 'mechanicRollStart', accelerator: 'F1', callback: () => { f1Triggered += 1 } },
+    { key: 'end', accelerator: 'Alt+3', callback: () => { alt3Triggered += 1 } }
+  ])
+  mgr.setScopeActive(true)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mgr.getScopeState().backend, 'electron')
+
+  mgr.setElevatedHotkeyBridge({
+    isAvailable: () => hostAvailable,
+    syncHotkeys: async entries => {
+      hostSyncCalls.push(entries.map(item => `${item.key}:${item.accelerator}`))
+      return {
+        supported: true,
+        connected: true,
+        registered: entries.map(item => item.accelerator),
+        failed: [],
+        failedDetails: []
+      }
+    },
+    onTriggered: handler => {
+      triggerListener = handler
+      return () => { triggerListener = null }
+    },
+    onAvailabilityChange: handler => {
+      availabilityListener = handler
+      return () => { availabilityListener = null }
+    },
+    onAsyncStateChange: (scopeState, result) => {
+      asyncUpdates.push({ scopeState, result })
+    }
+  })
+
+  // 1. 喝药等高权限任务拉起 Host 连接成功 -> 立即同步注销 Medium-IL Electron 注册并迁移至高权限 Host
+  hostAvailable = true
+  availabilityListener(true)
+  assert.equal(mock.registered.size, 0, '切入高权限 Host 前必须先释放本地 Electron 注册，避免 ERROR_HOTKEY_ALREADY_REGISTERED')
+  assert.equal(mgr.getScopeState().backend, 'elevated-host')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], ['mechanicRollStart:F1', 'end:Alt+3'])
+
+  // 2. 高权限 Host 收到管理员游戏窗口前台的 WM_HOTKEY(F1) -> 正常触发玩法洗词回调
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  // 3. 切出游戏窗口（失焦）-> 高权限 Host 清空注册，且滞后触发事件被门禁拦截
+  mgr.setScopeActive(false)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], [])
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  // 4. 切回游戏后进入录制态 -> 高权限 Host 清空注册且拦截触发；退出录制态自动恢复
+  mgr.setScopeActive(true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  mgr.setCaptureSuspended(true)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], [])
+  triggerListener({ key: 'mechanicRollStart', accelerator: 'F1' })
+  assert.equal(f1Triggered, 1)
+
+  mgr.setCaptureSuspended(false)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual([...hostSyncCalls.at(-1)], ['mechanicRollStart:F1', 'end:Alt+3'])
+  triggerListener({ key: 'end', accelerator: 'Alt+3' })
+  assert.equal(alt3Triggered, 1)
+
+  // 5. 高权限 Host 意外断开 -> 自动无感回落至本地 Electron globalShortcut
+  hostAvailable = false
+  availabilityListener(false)
+  assert.equal(mgr.getScopeState().backend, 'electron')
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+
+  // 6. 主进程入口接线契约：registerAllIpc.js 绑定桥接器，lifecycle.js 退出时清理
+  const regSrc = readRepoFile('electron/bootstrap/registerAllIpc.js')
+  const lifecycleSrc = readRepoFile('electron/bootstrap/lifecycle.js')
+  assert.match(regSrc, /shortcutManager\.setElevatedHotkeyBridge/)
+  assert.match(lifecycleSrc, /shortcutManager\.setElevatedHotkeyBridge\?\.\(null\)/)
 })

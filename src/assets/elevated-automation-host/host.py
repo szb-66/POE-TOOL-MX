@@ -609,10 +609,391 @@ class PipeChannel:
             return True
 
 
-class AutomationHostSession:
-    """管理单个 UI 命名管道会话内的受管高权限进程。"""
+MAX_HOTKEY_ENTRIES = 64
+WM_QUIT = 0x0012
+WM_HOTKEY = 0x0312
+WM_APP_HOTKEY_SYNC = 0x8001
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
 
-    def __init__(self, resource_root, *, worker_factory=spawn_managed_worker):
+_MODIFIER_MAP = {
+    "ctrl": ("ctrl", MOD_CONTROL),
+    "control": ("ctrl", MOD_CONTROL),
+    "commandorcontrol": ("ctrl", MOD_CONTROL),
+    "cmdorctrl": ("ctrl", MOD_CONTROL),
+    "alt": ("alt", MOD_ALT),
+    "shift": ("shift", MOD_SHIFT),
+    "super": ("meta", MOD_WIN),
+    "meta": ("meta", MOD_WIN),
+}
+
+_SPECIAL_VK_MAP = {
+    "space": 0x20,
+    "spacebar": 0x20,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "tab": 0x09,
+    "up": 0x26,
+    "arrowup": 0x26,
+    "down": 0x28,
+    "arrowdown": 0x28,
+    "left": 0x25,
+    "arrowleft": 0x25,
+    "right": 0x27,
+    "arrowright": 0x27,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "home": 0x24,
+    "end": 0x23,
+    "insert": 0x2D,
+}
+
+
+def parse_accelerator_to_win32(accelerator):
+    """将 Electron 规范化快捷键解析为 Win32 RegisterHotKey 所需的 (fsModifiers, vk)。"""
+    if type(accelerator) is not str:
+        return None
+    text = accelerator.strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split("+")]
+    if not parts or any(not part for part in parts):
+        return None
+    modifiers = 0
+    seen_groups = set()
+    vk = None
+    for index, part in enumerate(parts):
+        lower = part.lower()
+        is_last = index == len(parts) - 1
+        if lower in _MODIFIER_MAP:
+            if is_last:
+                return None
+            group, flag = _MODIFIER_MAP[lower]
+            if group in seen_groups:
+                return None
+            seen_groups.add(group)
+            modifiers |= flag
+            continue
+        if not is_last:
+            return None
+        if len(lower) == 1 and ("a" <= lower <= "z" or "0" <= lower <= "9"):
+            vk = ord(lower.upper())
+        elif re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", lower):
+            vk = 0x70 + (int(lower[1:]) - 1)
+        elif re.fullmatch(r"num(?:pad)?[0-9]", lower):
+            vk = 0x60 + int(lower[-1])
+        elif lower in _SPECIAL_VK_MAP:
+            vk = _SPECIAL_VK_MAP[lower]
+        else:
+            return None
+    if vk is None:
+        return None
+    return (modifiers | MOD_NOREPEAT, vk)
+
+
+def validate_hotkey_sync_message(message):
+    if not _plain_object(message) or message.get("type") != "hotkey-sync":
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息无效")
+    if not set(message).issubset({"type", "requestId", "shortcuts"}):
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息包含未授权字段")
+    request_id = _validate_uuid4(message.get("requestId"))
+    shortcuts = message.get("shortcuts", [])
+    if type(shortcuts) is not list or len(shortcuts) > MAX_HOTKEY_ENTRIES:
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键列表无效或超限")
+    entries = []
+    for item in shortcuts:
+        if not _plain_object(item):
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目必须是对象")
+        if not set(item).issubset({"key", "accelerator"}):
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目包含未授权字段")
+        key = item.get("key", "")
+        accelerator = item.get("accelerator", "")
+        if type(key) is not str or type(accelerator) is not str or "\0" in key or "\0" in accelerator:
+            raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键条目字段无效")
+        acc_clean = accelerator.strip()
+        if not acc_clean:
+            continue
+        entries.append({"key": key.strip(), "accelerator": acc_clean})
+    return {"requestId": request_id, "shortcuts": entries}
+
+
+class _Win32Msg(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
+class Win32HotkeyApi:
+    """最小 Win32 原生 RegisterHotKey 消息泵封装（纯注册热键消息循环，不使用低级键盘钩子）。"""
+
+    def __init__(self):
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+        self.user32.RegisterHotKey.restype = wintypes.BOOL
+        self.user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.UnregisterHotKey.restype = wintypes.BOOL
+        self.user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(_Win32Msg), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT,
+        ]
+        self.user32.PeekMessageW.restype = wintypes.BOOL
+        self.user32.GetMessageW.argtypes = [
+            ctypes.POINTER(_Win32Msg), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+        ]
+        self.user32.GetMessageW.restype = ctypes.c_int
+        self.user32.PostThreadMessageW.argtypes = [
+            wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        self.user32.PostThreadMessageW.restype = wintypes.BOOL
+        self.kernel32.GetCurrentThreadId.argtypes = []
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    def init_thread_queue(self):
+        msg = _Win32Msg()
+        self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        return int(self.kernel32.GetCurrentThreadId())
+
+    def register_hotkey(self, hotkey_id, modifiers, vk):
+        ctypes.set_last_error(0)
+        ok = bool(self.user32.RegisterHotKey(None, int(hotkey_id), int(modifiers), int(vk)))
+        if ok:
+            return True, 0
+        err = int(ctypes.get_last_error())
+        if err == 87 and (modifiers & MOD_NOREPEAT):
+            ctypes.set_last_error(0)
+            ok2 = bool(self.user32.RegisterHotKey(None, int(hotkey_id), int(modifiers & ~MOD_NOREPEAT), int(vk)))
+            return ok2, 0 if ok2 else int(ctypes.get_last_error())
+        return False, err
+
+    def unregister_hotkey(self, hotkey_id):
+        try:
+            return bool(self.user32.UnregisterHotKey(None, int(hotkey_id)))
+        except Exception:
+            return False
+
+    def get_message(self):
+        msg = _Win32Msg()
+        ret = int(self.user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+        if ret <= 0:
+            return None
+        return int(msg.message), int(msg.wParam)
+
+    def post_thread_message(self, thread_id, message, wparam=0, lparam=0):
+        return bool(self.user32.PostThreadMessageW(int(thread_id), int(message), int(wparam), int(lparam)))
+
+
+class ElevatedHotkeyController:
+    """在高权限 Host 专属线程中托管原生 Win32 RegisterHotKey，绕过普通权限 UIPI 拦截。"""
+
+    def __init__(self, on_triggered, *, api=None):
+        self._on_triggered = on_triggered
+        self._api = api
+        self._lock = threading.RLock()
+        self._thread = None
+        self._thread_id = None
+        self._ready = threading.Event()
+        self._pending = []
+        self._closed = False
+        self._next_id = 1
+        self._registered_by_acc = {}
+        self._id_to_entry = {}
+
+    def _ensure_api(self):
+        if self._api is None:
+            if os.name != "nt":
+                return None
+            self._api = Win32HotkeyApi()
+        return self._api
+
+    def _ensure_started(self):
+        with self._lock:
+            if self._closed:
+                return False
+            api = self._ensure_api()
+            if api is None:
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            self._ready.clear()
+            self._thread_id = None
+            self._thread = threading.Thread(target=self._run_loop, name="elevated-hotkey-loop", daemon=True)
+            self._thread.start()
+        return self._ready.wait(timeout=3.0) and self._thread_id is not None
+
+    def _apply_entries_on_loop_thread(self, entries):
+        api = self._api
+        desired = {}
+        failed_details = []
+        for item in entries:
+            acc = item["accelerator"]
+            key = item["key"]
+            if acc in desired:
+                continue
+            parsed = parse_accelerator_to_win32(acc)
+            if parsed is None:
+                failed_details.append({"key": key, "accelerator": acc, "reason": "invalid"})
+                continue
+            modifiers, vk = parsed
+            desired[acc] = {"key": key, "accelerator": acc, "modifiers": modifiers, "vk": vk}
+
+        for acc in list(self._registered_by_acc.keys()):
+            current = self._registered_by_acc[acc]
+            target = desired.get(acc)
+            if target is None or target["modifiers"] != current["modifiers"] or target["vk"] != current["vk"]:
+                api.unregister_hotkey(current["id"])
+                self._registered_by_acc.pop(acc, None)
+                self._id_to_entry.pop(current["id"], None)
+
+        for acc, target in desired.items():
+            existing = self._registered_by_acc.get(acc)
+            if existing is not None:
+                existing["key"] = target["key"]
+                continue
+            hotkey_id = self._next_id
+            self._next_id += 1
+            if self._next_id >= 0xBFF0:
+                self._next_id = 1
+            ok, win_err = api.register_hotkey(hotkey_id, target["modifiers"], target["vk"])
+            if ok:
+                record = {
+                    "id": hotkey_id,
+                    "key": target["key"],
+                    "accelerator": acc,
+                    "modifiers": target["modifiers"],
+                    "vk": target["vk"],
+                }
+                self._registered_by_acc[acc] = record
+                self._id_to_entry[hotkey_id] = record
+            else:
+                failed_details.append({
+                    "key": target["key"],
+                    "accelerator": acc,
+                    "reason": "occupied",
+                    "winError": win_err,
+                })
+
+        return {
+            "registered": list(self._registered_by_acc.keys()),
+            "failed": [item["accelerator"] for item in failed_details],
+            "failedDetails": failed_details,
+        }
+
+    def _drain_pending_on_loop_thread(self):
+        with self._lock:
+            batch = self._pending[:]
+            self._pending.clear()
+        if not batch:
+            return
+        latest = batch[-1]
+        result = self._apply_entries_on_loop_thread(latest["entries"])
+        for req in batch:
+            req["result"] = result
+            req["done"].set()
+
+    def _run_loop(self):
+        api = self._api
+        try:
+            self._thread_id = api.init_thread_queue()
+            self._ready.set()
+            self._drain_pending_on_loop_thread()
+            while True:
+                item = api.get_message()
+                if item is None:
+                    break
+                msg_id, wparam = item
+                if msg_id == WM_APP_HOTKEY_SYNC:
+                    self._drain_pending_on_loop_thread()
+                elif msg_id == WM_HOTKEY:
+                    entry = self._id_to_entry.get(wparam)
+                    if entry is not None:
+                        try:
+                            self._on_triggered(entry["key"], entry["accelerator"])
+                        except Exception:
+                            pass
+        finally:
+            for record in list(self._registered_by_acc.values()):
+                try:
+                    api.unregister_hotkey(record["id"])
+                except Exception:
+                    pass
+            self._registered_by_acc.clear()
+            self._id_to_entry.clear()
+            with self._lock:
+                batch = self._pending[:]
+                self._pending.clear()
+            for req in batch:
+                if req["result"] is None:
+                    req["result"] = {"registered": [], "failed": [], "failedDetails": []}
+                req["done"].set()
+            self._ready.set()
+
+    def sync_hotkeys(self, entries, timeout_seconds=3.0):
+        with self._lock:
+            if self._closed:
+                return {"registered": [], "failed": [], "failedDetails": []}
+            if not entries and (self._thread is None or not self._thread.is_alive()):
+                return {"registered": [], "failed": [], "failedDetails": []}
+        if not self._ensure_started():
+            failed_details = [
+                {"key": item["key"], "accelerator": item["accelerator"], "reason": "unavailable"}
+                for item in entries
+            ]
+            return {
+                "registered": [],
+                "failed": [item["accelerator"] for item in failed_details],
+                "failedDetails": failed_details,
+            }
+        done = threading.Event()
+        req = {"entries": list(entries), "done": done, "result": None}
+        with self._lock:
+            if self._closed:
+                return {"registered": [], "failed": [], "failedDetails": []}
+            self._pending.append(req)
+            thread_id = self._thread_id
+        if thread_id is not None:
+            self._api.post_thread_message(thread_id, WM_APP_HOTKEY_SYNC, 0, 0)
+        if not done.wait(timeout=max(0.5, float(timeout_seconds))):
+            return {
+                "registered": list(self._registered_by_acc.keys()),
+                "failed": [item["accelerator"] for item in entries if item["accelerator"] not in self._registered_by_acc],
+                "failedDetails": [
+                    {"key": item["key"], "accelerator": item["accelerator"], "reason": "timeout"}
+                    for item in entries if item["accelerator"] not in self._registered_by_acc
+                ],
+            }
+        return req["result"] or {"registered": [], "failed": [], "failedDetails": []}
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
+            thread_id = self._thread_id
+            api = self._api
+        if thread is not None and thread.is_alive():
+            if api is not None and thread_id is not None:
+                try:
+                    api.post_thread_message(thread_id, WM_QUIT, 0, 0)
+                except Exception:
+                    pass
+            thread.join(timeout=1.5)
+
+
+class AutomationHostSession:
+    """管理单个 UI 命名管道会话内的受管高权限进程与原生热键监听。"""
+
+    def __init__(self, resource_root, *, worker_factory=spawn_managed_worker, hotkey_api=None):
         self.resource_root = Path(resource_root)
         self.worker_factory = worker_factory
         self.channel = None
@@ -620,6 +1001,7 @@ class AutomationHostSession:
         self.active = {}
         self.used_request_ids = set()
         self.closed = False
+        self.hotkey_controller = ElevatedHotkeyController(self._on_hotkey_triggered, api=hotkey_api)
 
     def serve(self, channel):
         self.channel = channel
@@ -627,6 +1009,7 @@ class AutomationHostSession:
             "type": "hello",
             "protocolVersion": 1,
             "hostProcessId": os.getpid(),
+            "capabilities": ["hotkey-bridge"],
         })
         shutdown_requested = False
         try:
@@ -645,6 +1028,8 @@ class AutomationHostSession:
                     self.stop(message.get("requestId"))
                 elif kind == "stop-all":
                     self.stop_all()
+                elif kind == "hotkey-sync":
+                    self._handle_hotkey_sync(message)
                 elif kind == "shutdown":
                     shutdown_requested = True
                 else:
@@ -653,8 +1038,58 @@ class AutomationHostSession:
         finally:
             with self.condition:
                 self.closed = True
+            self.close_hotkeys()
             self.stop_all()
             self.wait_for_idle(5.0)
+
+    def _on_hotkey_triggered(self, key, accelerator):
+        self._safe_send({
+            "type": "hotkey-triggered",
+            "key": str(key or ""),
+            "accelerator": str(accelerator or ""),
+        })
+
+    def _handle_hotkey_sync(self, message):
+        request_id = message.get("requestId") if _plain_object(message) else None
+        try:
+            request = validate_hotkey_sync_message(message)
+            request_id = request["requestId"]
+            result = self.hotkey_controller.sync_hotkeys(request["shortcuts"])
+            self._safe_send({
+                "type": "hotkey-sync-result",
+                "requestId": request_id,
+                "registered": result.get("registered", []),
+                "failed": result.get("failed", []),
+                "failedDetails": result.get("failedDetails", []),
+            })
+        except HostBoundaryError as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "hotkey-sync-result",
+                    "requestId": request_id,
+                    "registered": [],
+                    "failed": [],
+                    "failedDetails": [],
+                    "error": error.message,
+                    "code": error.code,
+                })
+        except Exception as error:
+            if type(request_id) is str:
+                self._safe_send({
+                    "type": "hotkey-sync-result",
+                    "requestId": request_id,
+                    "registered": [],
+                    "failed": [],
+                    "failedDetails": [],
+                    "error": str(error)[:240] or "高权限热键同步失败",
+                    "code": "HOTKEY_SYNC_FAILED",
+                })
+
+    def close_hotkeys(self):
+        try:
+            self.hotkey_controller.close()
+        except Exception:
+            pass
 
     def _safe_send(self, payload):
         try:
@@ -983,7 +1418,10 @@ def run_host(encoded_descriptor, *, api=None):
 
     threading.Thread(target=expire_unconnected_host, name="elevated-host-connect-timeout", daemon=True).start()
     if hasattr(pipe_api, "watch_parent_exit"):
-        pipe_api.watch_parent_exit(descriptor["parentProcessId"], lambda: (session.stop_all(), os._exit(0)))
+        pipe_api.watch_parent_exit(
+            descriptor["parentProcessId"],
+            lambda: (session.close_hotkeys(), session.stop_all(), os._exit(0)),
+        )
 
     try:
         pipe_api.connect(handle)

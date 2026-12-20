@@ -384,15 +384,48 @@ export class MapMechanicRollerManager {
   }
 
   async ensureWorker({ requireInputAccess = false, readOnlyFallback = false } = {}) {
-    if (this.workerReadyPromise) {
-      await this.workerReadyPromise
-    }
-
     const { path: pythonPath, error: pythonError } = await this._resolvePythonRuntime()
     if (!pythonPath) throw new Error(pythonError || '未找到 Python 可执行文件')
 
     const broker = this._resolveElevatedBroker()
     let forceElevated = false
+
+    // 若当前已有普通权限 Worker（无论已就绪或仍在后台预热）且本次需要高权限输入，直接判定是否升权，避免白等普通预热再销毁
+    if (
+      requireInputAccess
+      && this.platform === 'win32'
+      && broker
+      && isAlive(this.worker)
+      && !this._isWorkerElevated(this.worker)
+    ) {
+      let needElevated = Boolean(broker.hasActiveConnection?.())
+      if (!needElevated && typeof broker.shouldUseElevatedHost === 'function') {
+        try {
+          needElevated = Boolean(await broker.shouldUseElevatedHost({ pythonPath }))
+        } catch {
+          needElevated = false
+        }
+      }
+      if (needElevated) {
+        forceElevated = true
+        // 升级到高权限 Worker 需重拉进程并可能触发 UAC，主动弹出初始化反馈避免游戏内看似无响应
+        if (this.status === 'starting') {
+          this._emitStatus({ event: 'starting', coldStart: true })
+        }
+        // 干净退役普通权限旧 Worker，同时保留本次 start() 的 runGeneration / status / lockHeld
+        const staleResolve = this.resolveWorkerReady
+        await this._terminateWorker()
+        staleResolve?.(false)
+      }
+    }
+
+    if (this.workerReadyPromise) {
+      try {
+        await this.workerReadyPromise
+      } catch {
+        // 先前后台预热失败不应阻断本次重新拉起工作进程
+      }
+    }
 
     if (isAlive(this.worker) && this.workerReady) {
       if (requireInputAccess && this.platform === 'win32' && broker && !this._isWorkerElevated(this.worker)) {
@@ -408,11 +441,9 @@ export class MapMechanicRollerManager {
           return this.worker
         }
         forceElevated = true
-        // 升级到高权限 Worker 需重拉进程并可能触发 UAC，主动弹出初始化反馈避免游戏内看似无响应
         if (this.status === 'starting') {
           this._emitStatus({ event: 'starting', coldStart: true })
         }
-        // 干净退役普通权限旧 Worker，同时保留本次 start() 的 runGeneration / status / lockHeld
         await this._terminateWorker()
       } else {
         return this.worker
@@ -814,12 +845,14 @@ export class MapMechanicRollerManager {
    * 供全局热键在主进程直接启停玩法洗词（绕过后台渲染进程节流与切页生命周期影响）。
    * 同步返回 { handled, action, promise }：若 runtimeConfig 尚未同步，返回 handled=false 交由渲染层兜底。
    */
-  toggleFromHotkey({ onStarted = null } = {}) {
+  toggleFromHotkey({ onStarted = null, shortcutBackend = '' } = {}) {
+    const backend = String(shortcutBackend || '').trim()
     if (this.status === 'running' || this.status === 'starting') {
       this._appendDiagnosticRecord({
         event: 'hotkey_toggle',
         action: 'stop',
-        status: this.status
+        status: this.status,
+        ...(backend ? { shortcutBackend: backend } : {})
       })
       return {
         handled: true,
@@ -842,6 +875,12 @@ export class MapMechanicRollerManager {
       }
     }
     if (!this.runtimeConfig) {
+      this._appendDiagnosticRecord({
+        event: 'hotkey_toggle',
+        action: 'fallback_no_runtime_config',
+        status: this.status,
+        ...(backend ? { shortcutBackend: backend } : {})
+      })
       return { handled: false, action: 'fallback' }
     }
     if (!this.runtimeConfig.enabled) {
@@ -862,7 +901,8 @@ export class MapMechanicRollerManager {
     this._appendDiagnosticRecord({
       event: 'hotkey_toggle',
       action: 'start',
-      status: this.status
+      status: this.status,
+      ...(backend ? { shortcutBackend: backend } : {})
     })
     const promise = this.start({
       config: this.runtimeConfig.config,

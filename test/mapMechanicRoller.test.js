@@ -6772,5 +6772,151 @@ test('玩法洗词热键主进程直连启停、前置失败游戏内横幅与�
   const serviceSrc = readRepo('src/utils/mapMechanicRollerService.js')
   const ipcIndexSrc = readRepo('electron/modules/ipc/index.js')
   assert.match(serviceSrc, /updateShortcuts\(null,\s*\{\s*targetKey:\s*'mechanicRollStart'\s*\}\)/)
-  assert.match(ipcIndexSrc, /if\s*\(key\s*===\s*'mechanicRollStart'\)\s*\{[\s\S]*toggleMechanicRollerFromHotkey\(\)/)
+  assert.match(ipcIndexSrc, /if\s*\(key\s*===\s*'mechanicRollStart'\)\s*\{[\s\S]*toggleMechanicRollerFromHotkey\(/)
+})
+
+test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 await 就绪、高权限预热升权不卡死、且诊断日志记录触发通道', async () => {
+  // 1. initMapMechanicRoller 必须 await syncMapMechanicRollerRuntime，避免启动后未点进玩法洗词 Tab 时 runtimeConfig 竞态为空
+  const events = []
+  let resolveSync
+  const cfg = createDefaultMechanicRollerConfig()
+  cfg.enabled = true
+  const store = {
+    config: cfg,
+    running: false,
+    workerReady: false,
+    applyStatus: () => true,
+    setWorkerWarming: () => {},
+    $subscribe: () => () => {}
+  }
+  const controller = createMapMechanicRollerController({
+    combatApi: {
+      getMechanicRollerStatus: async () => ({ status: 'idle', running: false }),
+      syncMechanicRollerRuntime: payload => new Promise(resolve => {
+        events.push(['sync-start', payload.enabled])
+        resolveSync = () => {
+          events.push(['sync-done', payload.enabled])
+          resolve({ success: true })
+        }
+      }),
+      prewarmMechanicRoller: async options => {
+        events.push(['prewarm', options])
+        return { success: true, prewarmed: true }
+      },
+      onMechanicRollerStatus: () => () => {}
+    },
+    getStore: () => store,
+    getSettings: () => ({ globalShortcuts: { end: 'Alt+3', mechanicRollStart: 'F1' } }),
+    canUseGameInput: () => true
+  })
+
+  const initPromise = controller.initMapMechanicRoller()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(events, [['sync-start', true]], 'sync 未完成前 init 不应提前进入 prewarm')
+  resolveSync()
+  await initPromise
+  assert.equal(events[1][0], 'sync-done')
+  assert.equal(events[2][0], 'prewarm')
+
+  // 2. 启动期零 UAC 预热的普通权限 Worker 仍在加载中，喝药拉起高权限 Host 后按 F1 立即淘汰旧普通 Worker 并直拉高权限 Worker（不白等普通预热）
+  class SlowOrElevatedWorker extends EventEmitter {
+    constructor(elevated, autoReady) {
+      super()
+      this.pid = elevated ? 99002 : 99001
+      this.killed = false
+      this.exitCode = null
+      this.isRemoteElevated = elevated
+      this.commands = []
+      this.stdout = new PassThrough()
+      this.stderr = new PassThrough()
+      this.stdin = {
+        destroyed: false,
+        write: line => {
+          const parsed = JSON.parse(String(line).trim())
+          this.commands.push(parsed)
+          if (parsed.cmd === 'roll') {
+            queueMicrotask(() => {
+              this.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
+            })
+          } else if (parsed.cmd === 'shutdown') {
+            queueMicrotask(() => {
+              this.exitCode = 0
+              this.emit('close', 0)
+            })
+          }
+          return true
+        }
+      }
+      if (autoReady) {
+        queueMicrotask(() => {
+          this.stdout.write(`EVENT ${JSON.stringify({ event: 'ready' })}\n`)
+        })
+      }
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+      return true
+    }
+  }
+
+  let hostConnected = false
+  let fallbackWorker = null
+  let elevatedWorker = null
+  const diagLogPath = path.join(os.tmpdir(), `mechanic-v2-diag-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`)
+  const mgr = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    platform: 'win32',
+    elevatedAutomation: () => ({
+      hasActiveConnection: () => hostConnected,
+      shouldUseElevatedHost: async () => true
+    }),
+    resolveScriptPath: () => 'fake_script.py',
+    fallbackSpawn: () => {
+      // 模拟普通权限 RapidOCR 预热尚未完成（永不发 ready）
+      fallbackWorker = new SlowOrElevatedWorker(false, false)
+      return fallbackWorker
+    },
+    spawnOperation: opts => {
+      assert.equal(opts.forceElevated, true)
+      elevatedWorker = new SlowOrElevatedWorker(true, true)
+      return elevatedWorker
+    },
+    diagnosticLogPath: diagLogPath
+  })
+
+  // 未同步 runtimeConfig 时按热键也会落盘 fallback_no_runtime_config 诊断记录
+  const preSync = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(preSync.handled, false)
+
+  mgr.syncRuntimeConfig({
+    enabled: true,
+    config: cfg,
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+
+  // 后台发起零 UAC 普通预热（仍在 warming 中，未就绪）
+  const prewarmPromise = mgr.prewarm({ primeOverlay: false, prewarmWorker: true })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.ok(fallbackWorker && mgr.workerWarming === true)
+
+  // 此时喝药已建立高权限 Host 连接，用户在管理员游戏前台按 F1（经由 elevated-host 桥接回传）
+  hostConnected = true
+  const trig = mgr.toggleFromHotkey({ shortcutBackend: 'elevated-host' })
+  assert.equal(trig.handled, true)
+  assert.equal(trig.action, 'start')
+  const startRes = await trig.promise
+  assert.equal(startRes.success, true)
+  assert.ok(elevatedWorker && elevatedWorker.commands.some(c => c.cmd === 'roll'))
+  assert.equal(fallbackWorker.exitCode, 0, '普通权限慢预热 Worker 应立即被淘汰，不阻塞高权限启动')
+  await prewarmPromise
+
+  const lines = fs.readFileSync(diagLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(lines.some(r => r.event === 'hotkey_toggle' && r.action === 'fallback_no_runtime_config' && r.shortcutBackend === 'elevated-host'))
+  assert.ok(lines.some(r => r.event === 'hotkey_toggle' && r.action === 'start' && r.shortcutBackend === 'elevated-host'))
+
+  await mgr.cleanup()
+  try { fs.unlinkSync(diagLogPath) } catch { /* ignore */ }
 })
