@@ -21,7 +21,7 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>喝药配置</strong>
-                <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停与频率保护（生命与魔力各自独立限流，互不阻塞）。" placement="top">
+                <el-tooltip content="统一启停已打开的被动喝药与主动喝药子项，并配置安全区自动暂停。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看喝药配置说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-tag :type="combatStatusTagType">{{ combatStatusLabel }}</el-tag>
@@ -57,22 +57,6 @@
               {{ areaGateBadgeText }}
             </el-tag>
           </div>
-
-          <div class="subsection-title">频率保护</div>
-          <el-form inline class="frequency-form">
-            <el-form-item label="检测间隔">
-              <el-input-number v-model="config.potion.scanIntervalMs" :min="10" :step="10" />
-              <span class="unit">毫秒</span>
-            </el-form-item>
-            <el-form-item label="每秒最多触发">
-              <el-input-number v-model="config.potion.maxTriggersPerSecond" :min="1" :max="20" />
-              <span class="unit">次</span>
-            </el-form-item>
-            <el-form-item label="保护冷却">
-              <el-input-number v-model="config.potion.protectionCooldownMs" :min="1" :step="100" />
-              <span class="unit">毫秒</span>
-            </el-form-item>
-          </el-form>
         </el-card>
 
         <el-card shadow="never" class="section-card combat-module" data-module="passive-potion">
@@ -80,7 +64,7 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>被动喝药</strong>
-                <el-tooltip content="通过生命与魔力球像素颜色自动触发药剂；开启对应药剂开关并启动上方喝药配置后生效，仅在游戏窗口位于前台时检测，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
+                <el-tooltip content="通过生命与魔力球像素颜色自动触发药剂（生命与魔力各自独立限流，互不阻塞）；开启对应药剂开关并启动上方喝药配置后生效，仅在游戏窗口位于前台时检测，按住 Alt/Ctrl/Win 时自动暂缓发键以避免误触组合快捷键。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看被动喝药说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
               </div>
@@ -118,7 +102,12 @@
                     </div>
                   </el-form-item>
                   <el-form-item :label="`${resource.channelLabel}阈值`">
-                    <el-input-number v-model="config.potion[resource.key].threshold" :min="0" :max="255" />
+                    <el-input-number
+                      :model-value="config.potion[resource.key].threshold"
+                      :min="0"
+                      :max="255"
+                      @change="value => updateNumericField(config.potion[resource.key], 'threshold', value, 0, 255)"
+                    />
                     <span class="hint">检测分量低于该值时触发</span>
                   </el-form-item>
                   <el-form-item label="触发按键">
@@ -136,15 +125,17 @@
                   >
                     <el-input-number
                       v-if="config.potion[resource.key].recoveryMode === 'instant'"
-                      v-model="config.potion[resource.key].instantIntervalMs"
+                      :model-value="config.potion[resource.key].instantIntervalMs"
                       :min="10"
                       :step="10"
+                      @change="value => updateNumericField(config.potion[resource.key], 'instantIntervalMs', value, 10)"
                     />
                     <el-input-number
                       v-else
-                      v-model="config.potion[resource.key].recoveryCooldownMs"
+                      :model-value="config.potion[resource.key].recoveryCooldownMs"
                       :min="1"
                       :step="50"
+                      @change="value => updateNumericField(config.potion[resource.key], 'recoveryCooldownMs', value, 1)"
                     />
                     <span class="unit">毫秒</span>
                   </el-form-item>
@@ -175,6 +166,46 @@
               </el-card>
             </el-col>
           </el-row>
+
+          <el-collapse v-model="passiveAdvancedPanels" class="passive-protection-collapse" data-module="passive-frequency-protection">
+            <el-collapse-item name="frequency-protection">
+              <template #title>
+                <div class="passive-protection-header">
+                  <span class="passive-protection-title">被动喝药频率保护</span>
+                  <span class="passive-protection-summary">{{ passiveFrequencySummary }}</span>
+                </div>
+              </template>
+              <el-form inline class="frequency-form">
+                <el-form-item label="检测间隔">
+                  <el-input-number
+                    :model-value="config.potion.scanIntervalMs"
+                    :min="10"
+                    :step="10"
+                    @change="value => updateNumericField(config.potion, 'scanIntervalMs', value, 10)"
+                  />
+                  <span class="unit">毫秒</span>
+                </el-form-item>
+                <el-form-item label="每秒最多触发">
+                  <el-input-number
+                    :model-value="config.potion.maxTriggersPerSecond"
+                    :min="1"
+                    :max="20"
+                    @change="value => updateNumericField(config.potion, 'maxTriggersPerSecond', value, 1, 20)"
+                  />
+                  <span class="unit">次</span>
+                </el-form-item>
+                <el-form-item label="保护冷却">
+                  <el-input-number
+                    :model-value="config.potion.protectionCooldownMs"
+                    :min="1"
+                    :step="100"
+                    @change="value => updateNumericField(config.potion, 'protectionCooldownMs', value, 1)"
+                  />
+                  <span class="unit">毫秒</span>
+                </el-form-item>
+              </el-form>
+            </el-collapse-item>
+          </el-collapse>
         </el-card>
 
         <el-card shadow="never" class="section-card combat-module" data-module="active-potion">
@@ -194,8 +225,14 @@
               <el-switch v-model="item.enabled" />
               <KeyCaptureInput v-model="item.key" mode="action" placeholder="选择按键" class="loop-key" />
               <span class="unit">间隔</span>
-              <el-input-number v-model="item.intervalMs" :min="100" :step="100" />
+              <el-input-number
+                :model-value="item.intervalMs"
+                :min="100"
+                :step="100"
+                @change="value => updateNumericField(item, 'intervalMs', value, 100)"
+              />
               <span class="unit">毫秒</span>
+              <span class="interval-seconds">约 {{ formatIntervalSeconds(item.intervalMs) }}</span>
               <el-button :icon="Delete" circle size="small" @click="removeLoopItem(index)" />
             </div>
             <div class="loop-add-row">
@@ -257,7 +294,12 @@
               </div>
             </el-form-item>
             <el-form-item label="开启后等待">
-              <el-input-number v-model="config.portal.waitMs" :min="0" :step="100" />
+              <el-input-number
+                :model-value="config.portal.waitMs"
+                :min="0"
+                :step="100"
+                @change="value => updateNumericField(config.portal, 'waitMs', value, 0)"
+              />
               <span class="unit">毫秒后点击传送门</span>
             </el-form-item>
           </el-form>
@@ -297,7 +339,7 @@ import { configurationIssueFromFailure } from '@/domains/configurationGuide/conf
 import { openConfigurationCorrectionGuide } from '@/domains/configurationGuide/configurationCorrection.js'
 import {
   sampleCombatPixel,
-  startCombatAssist,
+  startCombatAssist as startCombatAssistService,
   stopCombatAssist,
   syncRunningCombatAssist
 } from '@/utils/combatService'
@@ -332,6 +374,10 @@ onActivated(() => {
 })
 
 const config = reactive(JSON.parse(JSON.stringify(settingsStore.combatAssist)))
+const passiveAdvancedPanels = ref([])
+const passiveFrequencySummary = computed(() => (
+  `${config.potion.scanIntervalMs}ms · ${config.potion.maxTriggersPerSecond}次/秒 · 冷却${config.potion.protectionCooldownMs}ms`
+))
 const shortcuts = computed(() => settingsStore.globalShortcuts)
 const pickingTarget = ref('')
 const autoLocatingTarget = ref('')
@@ -413,6 +459,25 @@ const resources = [
 
 let saveTimer = null
 let suppressConfigWatch = false
+let inFlightSaves = 0
+let activeSavePromise = null
+
+function updateNumericField(target, key, value, min = -Infinity, max = Infinity) {
+  if (!target || value === null || value === undefined || value === '') return
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return
+  const clamped = Math.min(max, Math.max(min, Math.round(parsed)))
+  if (target[key] !== clamped) {
+    target[key] = clamped
+  }
+}
+
+function formatIntervalSeconds(ms) {
+  const numeric = Number(ms)
+  if (!Number.isFinite(numeric) || numeric <= 0) return '0 秒'
+  const seconds = parseFloat((numeric / 1000).toFixed(2))
+  return `${seconds} 秒`
+}
 
 function replaceLocalConfig(source) {
   suppressConfigWatch = true
@@ -421,7 +486,8 @@ function replaceLocalConfig(source) {
 }
 
 watch(() => settingsStore.combatAssist, (next) => {
-  if (suppressConfigWatch) return
+  // 本地存在待落盘防抖或保存中的编辑时，禁止用异步回包反向覆写正在编辑的表单
+  if (suppressConfigWatch || saveTimer != null || inFlightSaves > 0) return
   // 保留本地尚未填按键的临时循环行，同时同步来自仪表盘或配置向导的变更
   const emptyRows = (config.loop?.items || []).filter(item => !String(item?.key || '').trim())
   const merged = JSON.parse(JSON.stringify(next))
@@ -442,16 +508,25 @@ watch(config, () => {
   }, 150)
 }, { deep: true, flush: 'sync' })
 
-function flushCombatSave() {
-  if (saveTimer != null) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-    void saveCombatConfig()
+async function flushCombatSave() {
+  while (saveTimer != null || activeSavePromise) {
+    if (saveTimer != null) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+      await saveCombatConfig()
+      continue
+    }
+    await activeSavePromise
   }
 }
 
-onDeactivated(flushCombatSave)
-onBeforeUnmount(flushCombatSave)
+onDeactivated(() => { void flushCombatSave() })
+onBeforeUnmount(() => { void flushCombatSave() })
+
+async function startCombatAssist() {
+  await flushCombatSave()
+  return startCombatAssistService()
+}
 
 function validateHotToggleCandidate(candidate) {
   if (hasEnabledPotionResource(candidate)) {
@@ -463,26 +538,36 @@ function validateHotToggleCandidate(candidate) {
   return ''
 }
 
-async function saveCombatConfig() {
-  const candidate = JSON.parse(JSON.stringify(config))
-  if (combatStore.active) {
-    const hotError = validateHotToggleCandidate(candidate)
-    if (hotError) {
-      replaceLocalConfig(settingsStore.combatAssist)
-      ElMessage.warning(`${hotError}，请先完成配置后再开启`)
-      return false
+function saveCombatConfig() {
+  const run = (async () => {
+    inFlightSaves += 1
+    try {
+      const candidate = JSON.parse(JSON.stringify(config))
+      if (combatStore.active) {
+        const hotError = validateHotToggleCandidate(candidate)
+        if (hotError) {
+          replaceLocalConfig(settingsStore.combatAssist)
+          ElMessage.warning(`${hotError}，请先完成配置后再开启`)
+          return false
+        }
+      }
+      const result = await settingsStore.updateCombatAssist(candidate)
+      if (!result.success) {
+        replaceLocalConfig(settingsStore.combatAssist)
+        ElMessage.error(result.error)
+        return false
+      }
+      if (combatStore.active) {
+        await syncRunningCombatAssist()
+      }
+      return true
+    } finally {
+      inFlightSaves -= 1
+      if (activeSavePromise === run) activeSavePromise = null
     }
-  }
-  const result = await settingsStore.updateCombatAssist(candidate)
-  if (!result.success) {
-    replaceLocalConfig(settingsStore.combatAssist)
-    ElMessage.error(result.error)
-    return false
-  }
-  if (combatStore.active) {
-    await syncRunningCombatAssist()
-  }
-  return true
+  })()
+  activeSavePromise = run
+  return run
 }
 
 async function pickCoordinate(target) {
@@ -670,7 +755,6 @@ async function saveShortcut(key, value) {
 .safe-zone-row {
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 16px;
 }
 
 .safe-zone-label {
@@ -696,7 +780,49 @@ async function saveShortcut(key, value) {
 .section-card { margin-bottom: 12px; }
 .section-card :deep(.el-card__header) { padding: 10px 16px; }
 .section-card :deep(.el-card__body) { padding: 14px 16px; }
-.subsection-title { margin-bottom: 12px; font-weight: 600; }
+.passive-protection-collapse {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-lighter);
+  border-bottom: none;
+
+  :deep(.el-collapse-item__header) {
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    border-bottom: none;
+    height: 38px;
+  }
+
+  :deep(.el-collapse-item__wrap) {
+    background: transparent;
+    border-bottom: none;
+  }
+
+  :deep(.el-collapse-item__content) {
+    padding-top: 6px;
+    padding-bottom: 2px;
+  }
+}
+
+.passive-protection-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.passive-protection-title {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.passive-protection-summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .frequency-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .frequency-form :deep(.el-form-item) { margin: 0; display: block; }
 .frequency-form :deep(.el-form-item__label) { height: auto; line-height: 1.5; margin-bottom: 4px; }
@@ -705,7 +831,8 @@ async function saveShortcut(key, value) {
 .loop-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .loop-add-row { display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 8px; }
 .loop-key { min-width: 110px; }
-.loop-row :deep(.el-input-number) { width: 130px; }
+.loop-row :deep(.el-input-number) { width: 148px; }
+.interval-seconds { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .module-error { margin-bottom: 12px; }
 .configuration-correction-alert { display: flex; align-items: center; gap: 10px; }
 .configuration-correction-alert :deep(.el-alert) { min-width: 0; flex: 1; }

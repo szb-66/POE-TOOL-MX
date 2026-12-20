@@ -4,10 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
+import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import {
   createDefaultCombatAssist,
+  createDefaultCombatAreaGate,
   evaluateCombatAreaGate,
   formatCombatAreaGateStatus,
   hasEnabledLoopItem,
@@ -17,8 +19,12 @@ import {
   normalizeCombatAssist,
   validateCombatAssist,
   validateLoopAssist,
+  validatePortalAssist,
   validatePotionAssist
 } from '../shared/combatAssist.js'
+import { normalizeAutomationTiming, pythonAutomationTiming } from '../shared/operationDelay.js'
+import { createEventLineParser, createTailBuffer } from '../electron/modules/python/pythonEventProcess.js'
+import { writeJsonFileSyncSafe } from '../electron/modules/watcher/tempJsonFile.js'
 import {
   collectCombatConfigurationIssues,
   CONFIGURATION_ACTIONS
@@ -554,7 +560,7 @@ test('CombatView 与 useDashboard 已整合为单一启停按钮并包含安全�
   assert.match(combatView, /saveShortcut\('portal', \$event\)/)
 
   const scriptService = readSource('src/utils/scriptService.js')
-  assert.match(scriptService, /portal:\s*executePortalAssist/)
+  assert.match(scriptService, /portal:\s*(?:\(\)\s*=>\s*)?executePortalAssist/)
 
   const dashboard = readSource('src/domains/dashboard/useDashboard.js')
   assert.match(dashboard, /startCombatAssist/)
@@ -722,6 +728,241 @@ finally:
     mod.time.sleep = orig_sleep
 assert sleep_calls == [], f"超时轮次不应再额外 sleep: {sleep_calls}"
 assert elapsed_ms < 50, f"超时轮次耗时异常: {elapsed_ms:.2f}ms"
+print("OK")
+`
+    const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })
+    assert.equal(output.trim(), 'OK')
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('CombatView 数字输入提交态、防覆写竞态、启动前 flush 与被动频率保护默认折叠', () => {
+  const combatView = readSource('src/domains/combat/CombatView.vue')
+
+  // 1. 喝药页所有 el-input-number 均使用提交态 :model-value + @change，避免逐键 v-model 触发半截值保存与强钳制
+  assert.doesNotMatch(combatView, /<el-input-number[^>]*\bv-model=/)
+  assert.match(combatView, /:model-value="item\.intervalMs"[\s\S]*?@change="value => updateNumericField\(item, 'intervalMs', value, 100\)"/)
+  assert.match(combatView, /formatIntervalSeconds\(item\.intervalMs\)/)
+
+  // 2. watch(settingsStore.combatAssist) 具备待保存/保存中保护，点击开始喝药前先 await flushCombatSave()
+  assert.match(combatView, /if\s*\(suppressConfigWatch \|\| saveTimer != null \|\| inFlightSaves > 0\)\s*return/)
+  assert.match(combatView, /async function flushCombatSave\(\)/)
+  assert.match(combatView, /async function startCombatAssist\(\)\s*\{\s*await flushCombatSave\(\)\s*return startCombatAssistService\(\)\s*\}/)
+
+  // 3. 被动喝药频率保护默认折叠收起，归属于 passive-potion 卡片且带当前值摘要
+  assert.match(combatView, /const passiveAdvancedPanels = ref\(\[\]\)/)
+  const passiveCardMatch = combatView.match(/data-module="passive-potion"[\s\S]*?data-module="active-potion"/)
+  assert.ok(passiveCardMatch, '应存在 passive-potion 卡片')
+  assert.match(passiveCardMatch[0], /data-module="passive-frequency-protection"/)
+  assert.match(passiveCardMatch[0], /被动喝药频率保护/)
+  assert.match(passiveCardMatch[0], /passiveFrequencySummary/)
+  const settingsCardMatch = combatView.match(/data-module="combat-settings"[\s\S]*?data-module="passive-potion"/)
+  assert.ok(settingsCardMatch, '应存在 combat-settings 卡片')
+  assert.doesNotMatch(settingsCardMatch[0], /frequency-form/)
+
+  // 4. 新手帮助文案不再误称主动喝药受公共频率保护约束
+  const beginnerHelp = readSource('src/domains/help/moduleBeginnerHelp.js')
+  assert.doesNotMatch(beginnerHelp, /两个功能都受公共频率保护和前台策略约束/)
+  assert.match(beginnerHelp, /不受被动喝药频率保护影响/)
+})
+
+test('combat-start-loop 异步等待期间并发更新不被旧配置反写，同长度连续写盘推进 mtime 与 _revision', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'combat-loop-race-'))
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const handlers = new Map()
+  const launches = []
+  let releaseClientEvents = null
+  const clientEventsReady = new Promise(resolve => { releaseClientEvents = resolve })
+  const moduleUrl = new URL('../electron/modules/ipc/combat.js', import.meta.url)
+
+  const sandbox = {
+    fs, path, URL, Buffer, Date, Math, Map, WeakSet, Set, setTimeout, clearTimeout, structuredClone, process, console,
+    app: { isPackaged: false },
+    fileURLToPath,
+    createEventLineParser,
+    createTailBuffer,
+    writeJsonFileSyncSafe,
+    createDefaultCombatAreaGate,
+    evaluateCombatAreaGate,
+    normalizeCombatAssist,
+    validateLoopAssist,
+    validatePortalAssist,
+    validatePotionAssist,
+    normalizeAutomationTiming,
+    pythonAutomationTiming,
+    getElevatedAutomation: () => null,
+    shouldRecordMechanicOcrFailure: () => false,
+    MapMechanicRollerManager: null,
+    ipcMain: { handle: (name, cb) => handlers.set(name, cb) },
+    spawnOperationProcess: ({ pythonPath, scriptPath, args = [], fallbackSpawn }) => fallbackSpawn(pythonPath, [scriptPath, ...args]),
+    stopPythonProcess: async () => true,
+    spawn: (_python, args) => {
+      const config = JSON.parse(fs.readFileSync(args[4], 'utf8'))
+      const child = new EventEmitter()
+      child.stdout = new EventEmitter()
+      child.stderr = new EventEmitter()
+      child.pid = launches.length + 100
+      child.exitCode = null
+      child.killed = false
+      launches.push({ args, config, child })
+      return child
+    }
+  }
+  const source = fs.readFileSync(moduleUrl, 'utf8')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\r?\n/gm, '')
+    .replace(/\bexport\s+(?=(?:async\s+)?function)/g, '')
+    .replaceAll('import.meta.url', JSON.stringify(moduleUrl.href))
+  vm.runInNewContext(`${source}\nglobalThis.register = registerCombatHandlers`, sandbox)
+  sandbox.register(
+    { detectPythonPath: () => 'fake-python', killPythonProcessTree: async () => true },
+    { activateGameWindow: async () => ({ success: true }), describeGameActivationFailure: () => '', getMainWindow: () => null },
+    { getFilePaths: () => ({ tempDir }) },
+    {
+      clientEvents: {
+        snapshot: () => ({ enabled: false, state: 'stopped', gameState: 'unknown' }),
+        currentContext: () => ({ areaId: '' }),
+        ensureStarted: () => clientEventsReady,
+        onSnapshot: () => () => {}
+      }
+    }
+  )
+
+  const staleConfig = normalizeCombatAssist({
+    autoPauseInSafeZone: true,
+    loop: { tickMs: 50, items: [{ id: 'flask-2', key: '2', intervalMs: 10000, enabled: true }] }
+  })
+  const freshConfig = normalizeCombatAssist({
+    autoPauseInSafeZone: true,
+    loop: { tickMs: 50, items: [{ id: 'flask-2', key: '2', intervalMs: 4500, enabled: true }] }
+  })
+
+  // 1. 以旧配置 10000ms 发起启动，进入 ensureClientEventsForAutoPause 等待
+  const startPromise = handlers.get('combat-start-loop')({}, { config: staleConfig })
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // 2. 等待期间并发落盘新配置 4500ms
+  const updateResult = await handlers.get('combat-update-loop-config')({}, freshConfig)
+  assert.equal(updateResult.success, true)
+  const loopPath = path.join(tempDir, 'combat_loop_config.json')
+  const afterUpdate = JSON.parse(fs.readFileSync(loopPath, 'utf8'))
+  assert.equal(afterUpdate.loop.items[0].intervalMs, 4500)
+
+  // 3. 放行等待，验证 combat-start-loop 采用新配置 4500ms 而非反写旧配置 10000ms
+  releaseClientEvents()
+  const startResult = await startPromise
+  assert.equal(startResult.success, true)
+  assert.equal(startResult.config.loop.items[0].intervalMs, 4500)
+  assert.equal(launches.length, 1)
+  assert.equal(launches[0].config.loop.items[0].intervalMs, 4500)
+  const persistedAfterStart = JSON.parse(fs.readFileSync(loopPath, 'utf8'))
+  assert.equal(persistedAfterStart.loop.items[0].intervalMs, 4500)
+  assert.ok(persistedAfterStart._revision > afterUpdate._revision)
+
+  // 4. 同长度、同毫秒连续写盘（10000 -> 20000）：验证 _revision 与 mtime 均严格递增
+  const sameLenA = normalizeCombatAssist({
+    autoPauseInSafeZone: true,
+    loop: { tickMs: 50, items: [{ id: 'flask-2', key: '2', intervalMs: 10000, enabled: true }] }
+  })
+  const sameLenB = normalizeCombatAssist({
+    autoPauseInSafeZone: true,
+    loop: { tickMs: 50, items: [{ id: 'flask-2', key: '2', intervalMs: 20000, enabled: true }] }
+  })
+  await handlers.get('combat-update-loop-config')({}, sameLenA)
+  const statA = fs.statSync(loopPath)
+  const jsonA = JSON.parse(fs.readFileSync(loopPath, 'utf8'))
+  await handlers.get('combat-update-loop-config')({}, sameLenB)
+  const statB = fs.statSync(loopPath)
+  const jsonB = JSON.parse(fs.readFileSync(loopPath, 'utf8'))
+  assert.equal(jsonA.loop.items[0].intervalMs, 10000)
+  assert.equal(jsonB.loop.items[0].intervalMs, 20000)
+  assert.ok(jsonB._revision > jsonA._revision, '_revision 应严格递增')
+  assert.ok(statB.mtimeMs > statA.mtimeMs, `连续写盘 mtimeMs 应严格递增: ${statA.mtimeMs} -> ${statB.mtimeMs}`)
+})
+
+test('Python run_loop 运行中热更新 intervalMs（含同长度替换、_revision 校验与瞬时坏文件容错）立即生效', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'combat-loop-hot-interval-'))
+  const configPath = path.join(tempDir, 'combat_loop_config.json')
+  try {
+    const pythonCheck = `
+import copy, importlib.util, json, os, threading, time
+spec = importlib.util.spec_from_file_location("combat_assist", r"${path.join(ROOT, 'src/assets/scripts/combat_assist_template.py')}")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def wait_until(predicate, timeout=3.0, step=0.01, desc="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(step)
+    assert predicate(), f"等待超时 ({timeout}s): {desc}"
+
+def write_json(path, data, bump_mtime=True):
+    prev_ns = os.stat(path).st_mtime_ns if os.path.exists(path) else 0
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+    if bump_mtime:
+        cur_ns = os.stat(path).st_mtime_ns
+        if cur_ns <= prev_ns:
+            bumped = prev_ns + 20_000_000
+            os.utime(path, ns=(bumped, bumped))
+
+cfg_path = r"${configPath}"
+
+# 1. RuntimeConfig: 瞬时半截坏 JSON 不锁死缓存，修复后立即生效；旧 _revision 不回退新配置
+init_cfg = {"paused_by_area": False, "_revision": 2, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 10000, "enabled": True}]}}
+write_json(cfg_path, init_cfg)
+rc = mod.RuntimeConfig(cfg_path, copy.deepcopy(init_cfg))
+with open(cfg_path, "w", encoding="utf-8") as f:
+    f.write("{broken")
+os.utime(cfg_path, ns=(rc.mtime_ns + 20_000_000, rc.mtime_ns + 20_000_000))
+assert rc.load()["loop"]["items"][0]["intervalMs"] == 10000, "坏 JSON 时保留旧缓存且不锁死签名"
+
+# 同刻度、不同长度写入应凭 st_size 变化重载
+same_tick_cfg = {"paused_by_area": False, "_revision": 3, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 200, "enabled": True}]}}
+write_json(cfg_path, same_tick_cfg, bump_mtime=False)
+os.utime(cfg_path, ns=(rc.mtime_ns, rc.mtime_ns))
+assert rc.load()["loop"]["items"][0]["intervalMs"] == 200, "同 mtime 不同 size 应触发重载"
+
+# 更小 _revision 不得回退
+older_rev_cfg = {"paused_by_area": False, "_revision": 1, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 10000, "enabled": True}]}}
+write_json(cfg_path, older_rev_cfg)
+assert rc.load()["loop"]["items"][0]["intervalMs"] == 200, "旧 _revision 不应回退已生效配置"
+
+# 2. run_loop 实战热更新：10000ms -> 150ms 无需等旧 10 秒冷却即刻连续触发；再改回 5000ms 立即静默
+sent = []
+events = []
+mod.signal.signal = lambda *a, **k: None
+mod.is_game_foreground = lambda: True
+mod.is_blocking_modifier_pressed = lambda reader=None: False
+mod.send_sequence = lambda keys, **kwargs: (sent.extend(keys), len(keys))[1]
+mod.emit = lambda event, **payload: events.append((event, payload))
+
+start_cfg = {"paused_by_area": False, "_revision": 10, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 10000, "enabled": True}]}}
+write_json(cfg_path, start_cfg)
+t = threading.Thread(target=mod.run_loop, args=(copy.deepcopy(start_cfg), cfg_path), daemon=True)
+t.start()
+wait_until(lambda: len(sent) == 1, desc="首次 10000ms 立即触发一次")
+time.sleep(0.18)
+assert len(sent) == 1, f"10000ms 冷却期内不应重复触发: {sent}"
+
+fast_cfg = {"paused_by_area": False, "_revision": 11, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 150, "enabled": True}]}}
+write_json(cfg_path, fast_cfg)
+wait_until(lambda: len(sent) >= 3, timeout=1.5, desc="热更新为 150ms 后应无需等 10 秒立即连续触发")
+
+slow_cfg = {"paused_by_area": False, "_revision": 12, "loop": {"tickMs": 15, "items": [{"id": "f2", "key": "2", "intervalMs": 5000, "enabled": True}]}}
+write_json(cfg_path, slow_cfg)
+time.sleep(0.06)
+count_after_slow = len(sent)
+time.sleep(0.32)
+assert len(sent) == count_after_slow, f"热更新为 5000ms 后不应继续高频触发: {count_after_slow} -> {len(sent)}"
+
+mod.stop_running()
+t.join(timeout=3)
 print("OK")
 `
     const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 20000 })

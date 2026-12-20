@@ -43,6 +43,8 @@ let latestPotionConfig = null
 let loopConfigPath = ''
 let loopConfigRevision = 0
 let latestLoopConfig = null
+let runtimeWriteSequence = 0
+const lastWrittenMtimeMs = new Map()
 let latestAutomationTiming = pythonAutomationTiming()
 let latestNormalizedAutomationTiming = normalizeAutomationTiming()
 let autoPauseInSafeZone = true
@@ -115,15 +117,41 @@ async function ensureClientEventsForAutoPause({ waitMs = 0 } = {}) {
   }
 }
 
+function ensureMonotonicMtime(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    const prevMs = lastWrittenMtimeMs.get(filePath) || 0
+    let nextMs = Math.ceil(stat.mtimeMs)
+    if (nextMs <= prevMs) {
+      nextMs = prevMs + 20
+      const nextDate = new Date(nextMs)
+      fs.utimesSync(filePath, nextDate, nextDate)
+      try {
+        const updated = fs.statSync(filePath)
+        nextMs = Math.max(nextMs, Math.ceil(updated.mtimeMs))
+      } catch {
+        // 忽略二次 stat 失败
+      }
+    }
+    lastWrittenMtimeMs.set(filePath, nextMs)
+  } catch {
+    // 兼容轻量 mock 文件系统或文件被瞬时移除
+  }
+}
+
 function writeJsonAtomically(filePath, value) {
-  return writeJsonFileSyncSafe(filePath, value)
+  const writtenPath = writeJsonFileSyncSafe(filePath, value)
+  ensureMonotonicMtime(writtenPath)
+  return writtenPath
 }
 
 function combatRuntimeConfig(config, timing = latestAutomationTiming, areaGate = latestAreaGate) {
+  runtimeWriteSequence += 1
   return {
     ...config,
     ...timing,
-    paused_by_area: Boolean(areaGate?.paused)
+    paused_by_area: Boolean(areaGate?.paused),
+    _revision: runtimeWriteSequence
   }
 }
 
@@ -221,11 +249,12 @@ async function hotUpgradeCombatProcess({
     })
     // 若热升级期间用户已主动停止，则不再拉起新进程
     if (getProcess() !== current) return false
+    const effectiveConfig = getLatestConfig() || config
     const areaGate = syncAreaGate({ rewriteConfigs: false })
     const window = processTools.window
     const handle = spawnCombatProcess({
       mode,
-      config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
+      config: combatRuntimeConfig(effectiveConfig, latestAutomationTiming, areaGate),
       suffix,
       origin,
       forceElevated: true,
@@ -268,7 +297,7 @@ async function hotUpgradeCombatProcess({
 function bindElevatedBrokerHotUpgrade(broker) {
   disposeElevatedConnected?.()
   disposeElevatedConnected = null
-  const targetBroker = broker || getElevatedAutomation?.() || null
+  const targetBroker = broker || (typeof getElevatedAutomation === 'function' ? getElevatedAutomation() : null)
   if (!targetBroker || typeof targetBroker.on !== 'function') return
   const onConnected = () => {
     if (process.platform !== 'win32') return
@@ -543,13 +572,19 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
     startingPotion = true
     try {
-      const config = normalizeValidPotionConfig(payload.config)
+      const initialConfig = normalizeValidPotionConfig(payload.config)
+      const startRevision = potionConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
-      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
+      autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
       if (isAlive(potionProcess)) {
         return { success: true, alreadyRunning: true, processId: potionProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      // 等待期间若并发收到 combat-update-potion-config，优先采用最新配置，避免旧启动参数反写覆盖
+      const config = potionConfigRevision > startRevision && latestPotionConfig
+        ? normalizeValidPotionConfig(latestPotionConfig)
+        : initialConfig
+      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'potion',
@@ -639,15 +674,23 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
     startingLoop = true
     try {
-      const config = normalizeValidLoopConfig(payload.config)
+      const initialConfig = normalizeValidLoopConfig(payload.config)
+      const startRevision = loopConfigRevision
       latestAutomationTiming = pythonAutomationTiming(payload.automationTiming)
-      const validation = validateLoopAssist(config)
-      if (!validation.isValid) throw new Error(validation.errors[0] || '循环按键配置无效')
-      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
+      const initialValidation = validateLoopAssist(initialConfig)
+      if (!initialValidation.isValid) throw new Error(initialValidation.errors[0] || '循环按键配置无效')
+      autoPauseInSafeZone = initialConfig.autoPauseInSafeZone !== false
       await ensureClientEventsForAutoPause({ waitMs: AUTO_PAUSE_START_WAIT_MS })
       if (isAlive(loopProcess)) {
         return { success: true, alreadyRunning: true, processId: loopProcess.pid, areaGate: syncAreaGate({ rewriteConfigs: false }) }
       }
+      // 等待期间若并发收到 combat-update-loop-config，优先采用最新配置，避免旧启动参数反写覆盖
+      const config = loopConfigRevision > startRevision && latestLoopConfig
+        ? normalizeValidLoopConfig(latestLoopConfig)
+        : initialConfig
+      const validation = validateLoopAssist(config)
+      if (!validation.isValid) throw new Error(validation.errors[0] || '循环按键配置无效')
+      autoPauseInSafeZone = config.autoPauseInSafeZone !== false
       const areaGate = syncAreaGate({ forceEmit: true, rewriteConfigs: false })
       const handle = spawnCombatProcess({
         mode: 'loop',

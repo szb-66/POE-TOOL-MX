@@ -510,26 +510,54 @@ class RuntimeConfig:
         self.path = path
         self.cached = initial
         self.mtime_ns = None
+        self.size = None
+        self.revision = self._extract_revision(initial)
         if path:
             try:
-                self.mtime_ns = os.stat(path).st_mtime_ns
+                stat_result = os.stat(path)
+                self.mtime_ns = stat_result.st_mtime_ns
+                self.size = stat_result.st_size
             except OSError:
                 pass
+
+    @staticmethod
+    def _extract_revision(data):
+        if not isinstance(data, dict):
+            return None
+        raw = data.get("_revision")
+        try:
+            return int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def load(self):
         if not self.path:
             return self.cached
         try:
-            mtime_ns = os.stat(self.path).st_mtime_ns
-            if mtime_ns == self.mtime_ns:
+            stat_result = os.stat(self.path)
+            mtime_ns = stat_result.st_mtime_ns
+            size = stat_result.st_size
+            if mtime_ns == self.mtime_ns and size == self.size:
                 return self.cached
             candidate = load_config(self.path)
             if not isinstance(candidate, dict):
                 raise ValueError("invalid combat runtime config")
             if not (isinstance(candidate.get("potion"), dict) or isinstance(candidate.get("loop"), dict)):
                 raise ValueError("invalid combat runtime config")
+            candidate_revision = self._extract_revision(candidate)
+            if (
+                self.revision is not None
+                and candidate_revision is not None
+                and candidate_revision < self.revision
+            ):
+                self.mtime_ns = mtime_ns
+                self.size = size
+                return self.cached
             self.cached = candidate
             self.mtime_ns = mtime_ns
+            self.size = size
+            if candidate_revision is not None:
+                self.revision = candidate_revision
         except Exception:
             return self.cached
         return self.cached
