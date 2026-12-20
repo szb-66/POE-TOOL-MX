@@ -1469,9 +1469,16 @@
                 </el-radio-group>
                 <el-checkbox v-model="showIntercepted" size="small">显示被硬约束拦截的潜在好胚子</el-checkbox>
               </div>
-              <span v-if="store.progressText && (store.tradeScanningSlot || store.tradeScanningTop)" class="scan-status">
-                {{ store.progressText }}
-              </span>
+              <div
+                v-if="store.progressText && (store.tradeScanningSlot || store.tradeScanningTop)"
+                class="trade-toolbar-status"
+                role="status"
+                aria-live="polite"
+              >
+                <span class="scan-status" :title="store.progressText">
+                  {{ store.progressText }}
+                </span>
+              </div>
             </div>
 
             <el-alert v-if="store.tradeError" :title="store.tradeError" type="error" :closable="false" show-icon />
@@ -3552,20 +3559,41 @@ async function openTrade(url) {
 /* 装备组：市集工作台 */
 .trade-toolbar {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--surface-2, var(--bg-secondary));
   border: 1px solid var(--border-base);
 }
-.trade-toolbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trade-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .trade-budget-control { display: inline-flex; align-items: center; gap: 6px; }
 .trade-budget-label { font-size: 12px; color: var(--text-secondary); }
 .trade-budget-input { width: 106px; }
-.scan-status { font-size: 12px; color: var(--brand-color); }
+.trade-toolbar-status {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+}
+.scan-status {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--brand-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .slot-grid {
   display: grid;

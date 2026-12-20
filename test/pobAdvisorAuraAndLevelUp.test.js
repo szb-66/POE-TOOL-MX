@@ -382,6 +382,23 @@ test('pobAdvisor SFC layout enforces standalone AuraCombatConfigPanel placement,
   assert.doesNotMatch(recSrc, /强辅/)
   assert.doesNotMatch(aiSrc, /强辅/)
 
+  // Market scan toolbar pins status text to a dedicated single-line row below controls (no right/next-line bouncing)
+  assert.match(
+    recSrc,
+    /<div[\s\S]*?class="trade-toolbar-status"[\s\S]*?<span class="scan-status" :title="store\.progressText">/,
+    '扫描进度状态文案应位于独立的 .trade-toolbar-status 专属行并绑定 :title'
+  )
+  assert.match(
+    recSrc,
+    /\.trade-toolbar\s*\{[^}]*flex-direction:\s*column;/,
+    '.trade-toolbar 必须纵向排列，防止扫描文案在第一行右侧与第二行之间来回跳动'
+  )
+  assert.match(
+    recSrc,
+    /\.scan-status\s*\{[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/,
+    '.scan-status 必须具备单行防折行省略保护'
+  )
+
   // All 5 SFC templates compile cleanly with @vue/compiler-sfc
   for (const [name, src] of [
     ['PobAdvisorView.vue', viewSrc],
