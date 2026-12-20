@@ -223,6 +223,8 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.stashWorkerRecoveryTimer = null
+    this.stashWorkerRecoveryAttempts = 0
     this.localizationWarmupTimer = null
     this.pendingElevatedUpgrade = false
     this.elevatedAutomation = null
@@ -410,6 +412,7 @@ export class BagRuntimeController {
       return
     }
     this.pendingElevatedUpgrade = false
+    this.clearStashWorkerRecovery({ resetAttempts: true })
     const worker = this.stashWorker
     if (worker && (worker.isAlive() || worker.isWarming)) {
       if (worker.isElevated === true || worker.intendedElevated === true) {
@@ -503,7 +506,9 @@ export class BagRuntimeController {
         this.disposeStashWorker()
       }
       await this.ensureStashWorker(python).warmup({ intendedElevated: effectiveElevated })
-      return Boolean(this.stashWorker?.isReady?.())
+      const ready = Boolean(this.stashWorker?.isReady?.())
+      if (ready) this.clearStashWorkerRecovery({ resetAttempts: true })
+      return ready
     })().catch(() => false).finally(() => {
       if (this.stashWarmupPending === task) {
         this.stashWarmupPending = null
@@ -512,6 +517,32 @@ export class BagRuntimeController {
     })
     this.stashWarmupPending = task
     return task
+  }
+
+  clearStashWorkerRecovery({ resetAttempts = false } = {}) {
+    if (this.stashWorkerRecoveryTimer) {
+      clearTimeout(this.stashWorkerRecoveryTimer)
+      this.stashWorkerRecoveryTimer = null
+    }
+    if (resetAttempts) this.stashWorkerRecoveryAttempts = 0
+  }
+
+  scheduleStashWorkerRecovery({ baseDelayMs = 1000, maxAttempts = 3 } = {}) {
+    if (!this.moduleRunning || !this.activePython) return false
+    if (this.isStashInProgress()) return false
+    if (this.stashWorkerRecoveryTimer) return true
+    if (this.stashWorkerRecoveryAttempts >= maxAttempts) return false
+    if (!this.canWarmupStashWorkerSilently()) return false
+    const delayMs = Math.max(0, Number(baseDelayMs) || 1000) * (2 ** this.stashWorkerRecoveryAttempts)
+    this.stashWorkerRecoveryAttempts += 1
+    const timer = setTimeout(() => {
+      if (this.stashWorkerRecoveryTimer === timer) this.stashWorkerRecoveryTimer = null
+      if (!this.moduleRunning || !this.activePython || this.isStashInProgress()) return
+      void this.scheduleStashWorkerWarmup(this.activePython)
+    }, delayMs)
+    timer.unref?.()
+    this.stashWorkerRecoveryTimer = timer
+    return true
   }
 
   prewarmBagOverlay() {
@@ -730,6 +761,7 @@ export class BagRuntimeController {
       args,
       env,
       stdin: mode === 'worker' ? 'pipe' : 'ignore',
+      ...(mode === 'worker' ? { resident: true } : {}),
       ...(forceElevated ? { forceElevated: true } : {}),
       fallbackSpawn: spawn
     })
@@ -740,7 +772,10 @@ export class BagRuntimeController {
       this.stashWorker = new BagStashWorkerManager({
         spawnWorker: () => this.spawnPython(python, 'worker', this.resolveEmptySlotWeightsPath()),
         onLog: (line) => console.log('[自动入库]', line),
-        onStderr: (data) => console.error('[自动入库]', String(data).trim())
+        onStderr: (data) => console.error('[自动入库]', String(data).trim()),
+        onUnexpectedExit: () => {
+          this.scheduleStashWorkerRecovery()
+        }
       })
     }
     return this.stashWorker
@@ -1113,6 +1148,7 @@ export class BagRuntimeController {
       this.activePython = python
       this.moduleRunning = true
       this.pendingElevatedUpgrade = false
+      this.clearStashWorkerRecovery({ resetAttempts: true })
       this.bindElevatedBrokerListener(this.resolveElevatedBroker())
       this.applyDetectionState(state)
       this.prewarmBagOverlay()
@@ -1155,6 +1191,7 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.clearStashWorkerRecovery({ resetAttempts: true })
     this.clearLocalizationSnapshotWarmup()
     this.pendingElevatedUpgrade = false
     this.moduleRunning = false
@@ -1460,6 +1497,7 @@ export class BagRuntimeController {
     this.activePython = null
     this.stashWarmupPending = null
     this.stashWarmupTargetElevated = null
+    this.clearStashWorkerRecovery({ resetAttempts: true })
     this.clearLocalizationSnapshotWarmup()
     this.pendingElevatedUpgrade = false
     this.disposeElevatedConnected?.()

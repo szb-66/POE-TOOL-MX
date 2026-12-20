@@ -1393,8 +1393,7 @@ class InterfaceMatcher:
 
         now = time.monotonic()
         bounds_changed = last_fallback_bounds.get(name) != bounds
-        region_outside = not _rect_within_bounds(primary_region, bounds)
-        if not bounds_changed and not region_outside and (now - last_fallback_at.get(name, -1e9)) < self.FALLBACK_SEARCH_INTERVAL_SECONDS:
+        if not bounds_changed and (now - last_fallback_at.get(name, -1e9)) < self.FALLBACK_SEARCH_INTERVAL_SECONDS:
             return False, best_score
 
         last_fallback_at[name] = now

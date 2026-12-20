@@ -116,6 +116,7 @@ export class RecognitionFeedbackOverlayManager {
     if (!window || window.isDestroyed() || !snapshot || window.webContents.isLoadingMainFrame()) return false
     window.setBounds(snapshot.bounds, false)
     window.webContents.send(RECOGNITION_FEEDBACK_CHANNEL, structuredClone(snapshot))
+    window.setAlwaysOnTop?.(true, 'screen-saver')
     window.showInactive()
     if (this.visibleCallback?.sessionId === snapshot.sessionId) {
       const callback = this.visibleCallback.callback

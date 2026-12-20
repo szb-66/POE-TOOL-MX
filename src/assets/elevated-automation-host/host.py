@@ -3,6 +3,7 @@
 """薄高权限自动化 Host：仅接受固定操作白名单并通过单连接命名管道受控执行。"""
 
 import base64
+import codecs
 import ctypes
 import json
 import os
@@ -174,10 +175,13 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
     if "scriptContent" in message or "copyStashTabSelector" in message:
         raise HostBoundaryError("FORBIDDEN_SCRIPT_CONTENT", "高权限 Host 禁止执行任意动态脚本内容")
     allowed_keys = {
-        "type", "requestId", "operationId", "args", "env", "stdin", "config",
+        "type", "requestId", "operationId", "args", "env", "stdin", "config", "resident",
     }
     if not set(message).issubset(allowed_keys):
         raise HostBoundaryError("INVALID_SPAWN", "启动消息包含未授权字段")
+    resident = message.get("resident", False)
+    if type(resident) is not bool:
+        raise HostBoundaryError("INVALID_SPAWN", "resident 标识必须是布尔值")
     operation_id = message.get("operationId")
     if type(operation_id) is not str or operation_id not in specs:
         raise HostBoundaryError("UNKNOWN_OPERATION", "请求不在固定高权限操作白名单中")
@@ -223,6 +227,7 @@ def validate_spawn_message(message, specs=OPERATION_SPECS):
         "env": filtered_env,
         "stdin": stdin_mode,
         "config": config,
+        "resident": resident,
     }
 
 
@@ -364,17 +369,19 @@ class WindowsJob:
 class ManagedWorker:
     """运行单个受管 Python 子进程并双向桥接 stdin/stdout/stderr。"""
 
-    def __init__(self, request_id, process, job, temp_dir, on_event, on_done):
+    def __init__(self, request_id, process, job, temp_dir, on_event, on_done, *, resident=False):
         self.request_id = request_id
         self.process = process
         self.job = job
         self.temp_dir = temp_dir
         self.on_event = on_event
         self.on_done = on_done
+        self.resident = bool(resident)
         self.stdin_lock = threading.Lock()
         self.lock = threading.RLock()
         self.cleaned = False
         self.stopped = False
+        self._stop_reaper_started = False
         self.stdout_thread = threading.Thread(target=self._pump_stream, args=(process.stdout, "stdout"), daemon=True)
         self.stderr_thread = threading.Thread(target=self._pump_stream, args=(process.stderr, "stderr"), daemon=True)
         self.wait_thread = threading.Thread(target=self._wait_exit, daemon=True)
@@ -407,9 +414,24 @@ class ManagedWorker:
                 except OSError:
                     pass
 
+    def _reap_after_stop(self):
+        try:
+            self.process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                self.process.kill()
+            except OSError:
+                pass
+        except Exception:
+            pass
+
     def stop(self):
+        should_spawn_reaper = False
         with self.lock:
             self.stopped = True
+            if not self._stop_reaper_started:
+                self._stop_reaper_started = True
+                should_spawn_reaper = True
         self.close_stdin()
         try:
             self.job.terminate()
@@ -420,27 +442,36 @@ class ManagedWorker:
                 self.process.terminate()
             except OSError:
                 pass
-            try:
-                self.process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                try:
-                    self.process.kill()
-                except OSError:
-                    pass
+            if should_spawn_reaper and self.process.poll() is None:
+                threading.Thread(
+                    target=self._reap_after_stop,
+                    name=f"elevated-worker-reap-{self.request_id[:8]}",
+                    daemon=True,
+                ).start()
         return True
 
     def _pump_stream(self, stream, kind):
         if stream is None:
             return
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             while True:
                 chunk = stream.read1(MAX_STDOUT_CHUNK) if hasattr(stream, "read1") else stream.read(MAX_STDOUT_CHUNK)
                 if not chunk:
                     break
+                text = decoder.decode(chunk, final=False)
+                if text:
+                    self.on_event({
+                        "type": kind,
+                        "requestId": self.request_id,
+                        "data": text,
+                    })
+            tail = decoder.decode(b"", final=True)
+            if tail:
                 self.on_event({
                     "type": kind,
                     "requestId": self.request_id,
-                    "data": chunk.decode("utf-8", "replace"),
+                    "data": tail,
                 })
         except Exception:
             pass
@@ -544,7 +575,15 @@ def spawn_managed_worker(resource_root, request, on_event, on_done):
             shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
-    return ManagedWorker(request["requestId"], process, job, temp_dir, on_event, on_done)
+    return ManagedWorker(
+        request["requestId"],
+        process,
+        job,
+        temp_dir,
+        on_event,
+        on_done,
+        resident=bool(request.get("resident", False)),
+    )
 
 
 class PipeChannel:
@@ -701,9 +740,12 @@ def parse_accelerator_to_win32(accelerator):
 def validate_hotkey_sync_message(message):
     if not _plain_object(message) or message.get("type") != "hotkey-sync":
         raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息无效")
-    if not set(message).issubset({"type", "requestId", "shortcuts"}):
+    if not set(message).issubset({"type", "requestId", "shortcuts", "forceReregister"}):
         raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键同步消息包含未授权字段")
     request_id = _validate_uuid4(message.get("requestId"))
+    force_reregister = message.get("forceReregister", False)
+    if type(force_reregister) is not bool:
+        raise HostBoundaryError("INVALID_HOTKEY_SYNC", "forceReregister 字段无效")
     shortcuts = message.get("shortcuts", [])
     if type(shortcuts) is not list or len(shortcuts) > MAX_HOTKEY_ENTRIES:
         raise HostBoundaryError("INVALID_HOTKEY_SYNC", "热键列表无效或超限")
@@ -721,7 +763,7 @@ def validate_hotkey_sync_message(message):
         if not acc_clean:
             continue
         entries.append({"key": key.strip(), "accelerator": acc_clean})
-    return {"requestId": request_id, "shortcuts": entries}
+    return {"requestId": request_id, "shortcuts": entries, "forceReregister": force_reregister}
 
 
 class _Win32Msg(ctypes.Structure):
@@ -832,7 +874,7 @@ class ElevatedHotkeyController:
             self._thread.start()
         return self._ready.wait(timeout=3.0) and self._thread_id is not None
 
-    def _apply_entries_on_loop_thread(self, entries):
+    def _apply_entries_on_loop_thread(self, entries, *, force_reregister=False):
         api = self._api
         desired = {}
         failed_details = []
@@ -851,7 +893,12 @@ class ElevatedHotkeyController:
         for acc in list(self._registered_by_acc.keys()):
             current = self._registered_by_acc[acc]
             target = desired.get(acc)
-            if target is None or target["modifiers"] != current["modifiers"] or target["vk"] != current["vk"]:
+            if (
+                force_reregister
+                or target is None
+                or target["modifiers"] != current["modifiers"]
+                or target["vk"] != current["vk"]
+            ):
                 api.unregister_hotkey(current["id"])
                 self._registered_by_acc.pop(acc, None)
                 self._id_to_entry.pop(current["id"], None)
@@ -897,7 +944,11 @@ class ElevatedHotkeyController:
         if not batch:
             return
         latest = batch[-1]
-        result = self._apply_entries_on_loop_thread(latest["entries"])
+        force_reregister = any(bool(req.get("force_reregister")) for req in batch)
+        result = self._apply_entries_on_loop_thread(
+            latest["entries"],
+            force_reregister=force_reregister,
+        )
         for req in batch:
             req["result"] = result
             req["done"].set()
@@ -939,7 +990,7 @@ class ElevatedHotkeyController:
                 req["done"].set()
             self._ready.set()
 
-    def sync_hotkeys(self, entries, timeout_seconds=3.0):
+    def sync_hotkeys(self, entries, timeout_seconds=3.0, *, force_reregister=False):
         with self._lock:
             if self._closed:
                 return {"registered": [], "failed": [], "failedDetails": []}
@@ -956,7 +1007,12 @@ class ElevatedHotkeyController:
                 "failedDetails": failed_details,
             }
         done = threading.Event()
-        req = {"entries": list(entries), "done": done, "result": None}
+        req = {
+            "entries": list(entries),
+            "force_reregister": bool(force_reregister),
+            "done": done,
+            "result": None,
+        }
         with self._lock:
             if self._closed:
                 return {"registered": [], "failed": [], "failedDetails": []}
@@ -1029,7 +1085,8 @@ class AutomationHostSession:
                 elif kind == "stop":
                     self.stop(message.get("requestId"))
                 elif kind == "stop-all":
-                    self.stop_all()
+                    include_resident = message.get("includeResident", True)
+                    self.stop_all(include_resident=True if include_resident is None else bool(include_resident))
                 elif kind == "hotkey-sync":
                     self._handle_hotkey_sync(message)
                 elif kind == "shutdown":
@@ -1056,7 +1113,10 @@ class AutomationHostSession:
         try:
             request = validate_hotkey_sync_message(message)
             request_id = request["requestId"]
-            result = self.hotkey_controller.sync_hotkeys(request["shortcuts"])
+            result = self.hotkey_controller.sync_hotkeys(
+                request["shortcuts"],
+                force_reregister=request["forceReregister"],
+            )
             self._safe_send({
                 "type": "hotkey-sync-result",
                 "requestId": request_id,
@@ -1177,9 +1237,12 @@ class AutomationHostSession:
             return False
         return bool(worker.stop())
 
-    def stop_all(self):
+    def stop_all(self, *, include_resident=True):
         with self.condition:
-            workers = list(self.active.values())
+            workers = [
+                worker for worker in self.active.values()
+                if include_resident or not getattr(worker, "resident", False)
+            ]
         ok = True
         for worker in workers:
             try:

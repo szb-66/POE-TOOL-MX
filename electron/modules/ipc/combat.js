@@ -13,7 +13,7 @@ import {
   validatePotionAssist
 } from '../../../shared/combatAssist.js'
 import { normalizeAutomationTiming, pythonAutomationTiming } from '../../../shared/operationDelay.js'
-import { spawnOperationProcess } from '../elevatedAutomation/index.js'
+import { getElevatedAutomation, spawnOperationProcess } from '../elevatedAutomation/index.js'
 import { stopPythonProcess } from '../python/process.js'
 import { createEventLineParser, createTailBuffer } from '../python/pythonEventProcess.js'
 import { shouldRecordMechanicOcrFailure } from '../onboardingTelemetry/ocrFailure.js'
@@ -30,9 +30,13 @@ let portalProcess = null
 let startingPotion = false
 let startingLoop = false
 let startingPortal = false
+let upgradingPotion = false
+let upgradingLoop = false
 let processTools = null
 let clientEventsService = null
 let unsubscribeClientEvents = null
+let disposeElevatedConnected = null
+const retiredCombatProcesses = new WeakSet()
 let potionConfigPath = ''
 let potionConfigRevision = 0
 let latestPotionConfig = null
@@ -150,7 +154,7 @@ function syncAreaGate({ forceEmit = false, rewriteConfigs = true } = {}) {
   return nextGate
 }
 
-function spawnCombatProcess({ mode, config, suffix, origin, onStatus, onFailed, onClosed }) {
+function spawnCombatProcess({ mode, config, suffix, origin, forceElevated = false, onStatus, onFailed, onClosed }) {
   const pythonPath = processTools.python.detectPythonPath()
   if (!pythonPath) throw new Error('未找到Python可执行文件')
   const { scriptPath, configPath } = prepareFiles(processTools.fileWatcher, config, suffix)
@@ -161,24 +165,144 @@ function spawnCombatProcess({ mode, config, suffix, origin, onStatus, onFailed, 
     args: ['--mode', mode, '--config', configPath],
     env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
     stdin: 'ignore',
+    ...(forceElevated ? { forceElevated: true } : {}),
     fallbackSpawn: spawn
   })
   const send = payload => onStatus(origin ? { ...payload, origin } : payload)
   const parseOutput = createEventLineParser(
-    event => send({ running: true, ...event }),
+    event => {
+      if (retiredCombatProcesses.has(child)) return
+      send({ running: true, ...event })
+    },
     () => {}
   )
   child.stdout?.on('data', parseOutput)
   child.stderr?.on('data', data => {
+    if (retiredCombatProcesses.has(child)) return
     const message = String(data).trim()
     if (message) send({ running: true, event: 'error', error: message })
   })
-  child.on('error', error => onFailed(error))
+  child.on('error', error => {
+    if (retiredCombatProcesses.has(child)) return
+    onFailed(error, child)
+  })
   child.on('close', code => {
     parseOutput.flush()
-    onClosed(code)
+    if (retiredCombatProcesses.has(child)) return
+    onClosed(code, child)
   })
   return { child, configPath }
+}
+
+async function hotUpgradeCombatProcess({
+  mode,
+  suffix,
+  origin,
+  getProcess,
+  setProcess,
+  getLatestConfig,
+  setConfigPath,
+  isStarting,
+  isUpgrading,
+  setUpgrading
+}) {
+  if (process.platform !== 'win32' || !processTools) return false
+  if (isStarting() || isUpgrading()) return false
+  const current = getProcess()
+  const config = getLatestConfig()
+  if (!isAlive(current) || !config || current.isRemoteElevated === true || current.intendedElevated === true) {
+    return false
+  }
+  setUpgrading(true)
+  retiredCombatProcesses.add(current)
+  try {
+    await stopPythonProcess(current, {
+      killTree: pid => processTools?.python?.killPythonProcessTree?.(pid)
+    })
+    // 若热升级期间用户已主动停止，则不再拉起新进程
+    if (getProcess() !== current) return false
+    const areaGate = syncAreaGate({ rewriteConfigs: false })
+    const window = processTools.window
+    const handle = spawnCombatProcess({
+      mode,
+      config: combatRuntimeConfig(config, latestAutomationTiming, areaGate),
+      suffix,
+      origin,
+      forceElevated: true,
+      onStatus: status => sendStatus(window, status),
+      onFailed: (error, proc) => {
+        if (getProcess() === proc) setProcess(null)
+        sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'error', error: error.message })
+      },
+      onClosed: (code, proc) => {
+        if (getProcess() === proc) setProcess(null)
+        sendStatus(window, { running: false, ...(origin ? { origin } : {}), event: 'stopped', code })
+      }
+    })
+    setProcess(handle.child)
+    setConfigPath(handle.configPath)
+    sendStatus(window, {
+      running: true,
+      ...(origin ? { origin } : {}),
+      event: 'starting',
+      processId: handle.child.pid,
+      areaGate
+    })
+    return true
+  } catch (error) {
+    if (getProcess() === current) {
+      setProcess(null)
+      sendStatus(processTools?.window, {
+        running: false,
+        ...(origin ? { origin } : {}),
+        event: 'error',
+        error: error?.message || '高权限战斗辅助热升级失败'
+      })
+    }
+    return false
+  } finally {
+    setUpgrading(false)
+  }
+}
+
+function bindElevatedBrokerHotUpgrade(broker) {
+  disposeElevatedConnected?.()
+  disposeElevatedConnected = null
+  const targetBroker = broker || getElevatedAutomation?.() || null
+  if (!targetBroker || typeof targetBroker.on !== 'function') return
+  const onConnected = () => {
+    if (process.platform !== 'win32') return
+    if (targetBroker.currentElevatedCache === true) return
+    void hotUpgradeCombatProcess({
+      mode: 'potion',
+      suffix: 'potion',
+      origin: '',
+      getProcess: () => potionProcess,
+      setProcess: next => { potionProcess = next },
+      getLatestConfig: () => latestPotionConfig,
+      setConfigPath: next => { potionConfigPath = next },
+      isStarting: () => startingPotion,
+      isUpgrading: () => upgradingPotion,
+      setUpgrading: next => { upgradingPotion = next }
+    })
+    void hotUpgradeCombatProcess({
+      mode: 'loop',
+      suffix: 'loop',
+      origin: 'loop',
+      getProcess: () => loopProcess,
+      setProcess: next => { loopProcess = next },
+      getLatestConfig: () => latestLoopConfig,
+      setConfigPath: next => { loopConfigPath = next },
+      isStarting: () => startingLoop,
+      isUpgrading: () => upgradingLoop,
+      setUpgrading: next => { upgradingLoop = next }
+    })
+  }
+  targetBroker.on('connected', onConnected)
+  disposeElevatedConnected = () => {
+    targetBroker.removeListener?.('connected', onConnected)
+    targetBroker.off?.('connected', onConnected)
+  }
 }
 
 async function stopCombatProcess(processRef, clear, statusPayload, errorMessage) {
@@ -378,6 +502,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
   unsubscribeClientEvents = clientEventsService?.onSnapshot?.(() => {
     syncAreaGate()
   }) || null
+  bindElevatedBrokerHotUpgrade(elevatedAutomation)
   latestAreaGate = readAreaGate(autoPauseInSafeZone)
   mechanicRollerManager = typeof MapMechanicRollerManager === 'function'
     ? new MapMechanicRollerManager({
@@ -707,6 +832,8 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 export async function cleanupCombatProcesses() {
   unsubscribeClientEvents?.()
   unsubscribeClientEvents = null
+  disposeElevatedConnected?.()
+  disposeElevatedConnected = null
   combatFeatureUsage = null
   const tasks = []
   if (mechanicRollerManager) {

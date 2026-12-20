@@ -248,6 +248,7 @@ export function spawnOperationProcess({
   scriptContent = undefined,
   copyStashTabSelector = false,
   forceElevated = false,
+  resident = undefined,
   fallbackSpawn = defaultSpawn,
   broker = activeBroker
 } = {}) {
@@ -264,7 +265,8 @@ export function spawnOperationProcess({
         stdin,
         scriptContent,
         copyStashTabSelector,
-        forceElevated
+        forceElevated,
+        resident
       }),
       { stdinMode: stdin, intendedElevated }
     )

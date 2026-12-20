@@ -16,7 +16,8 @@ export class BagStashWorkerManager {
     spawnTimeoutMs = null,
     cancelGraceMs = 600,
     onLog = () => {},
-    onStderr = () => {}
+    onStderr = () => {},
+    onUnexpectedExit = () => {}
   } = {}) {
     this._spawnWorker = spawnWorker
     this._readyTimeoutMs = Math.max(500, Number(readyTimeoutMs) || 15000)
@@ -33,6 +34,7 @@ export class BagStashWorkerManager {
     this._cancelGraceMs = Math.max(20, Number(cancelGraceMs) || 600)
     this._onLog = onLog
     this._onStderr = onStderr
+    this._onUnexpectedExit = onUnexpectedExit
     this._child = null
     this._ready = false
     this._warmingPromise = null
@@ -108,6 +110,7 @@ export class BagStashWorkerManager {
 
   _detachChild(child, { code = null, error = null } = {}) {
     if (this._child !== child) return
+    const wasReady = this._ready
     this._clearCancelTimer()
     this._child = null
     this._ready = false
@@ -121,6 +124,20 @@ export class BagStashWorkerManager {
         unexpected: true,
         error: error ? String(error.message || error) : ''
       })
+    }
+    const skipRecoveryCodes = new Set([
+      'ELEVATION_CANCELLED',
+      'ELEVATION_BLOCKED_BY_AV',
+      'ELEVATED_BROKER_CLOSED',
+      'HOST_DISCONNECTED',
+      'HOST_SHUTDOWN'
+    ])
+    if (!this._disposed && !skipRecoveryCodes.has(error?.code) && (wasReady || (code !== null && code !== 0))) {
+      try {
+        this._onUnexpectedExit?.({ code, error, wasReady })
+      } catch {
+        // 忽略异常退出回调错误
+      }
     }
   }
 

@@ -80,7 +80,11 @@ export class ChaosRecipeOverlayManager {
       createdWindow.webContents.on('render-process-gone', () => {
         console.log('[商城配方高亮]', JSON.stringify({ event: 'renderer-crashed' }))
       })
-      this.window.once('ready-to-show', () => this.window?.showInactive())
+      this.window.once('ready-to-show', () => {
+        if (!this.window || this.window.isDestroyed()) return
+        this.window.setAlwaysOnTop?.(true, 'screen-saver')
+        this.window.showInactive()
+      })
       const devServerUrl = process.env.VITE_DEV_SERVER_URL
       if (process.env.NODE_ENV === 'development' && devServerUrl) {
         void this.window.loadURL(`${devServerUrl}#/chaos-recipe-overlay`)
@@ -89,6 +93,7 @@ export class ChaosRecipeOverlayManager {
       }
     } else {
       this.window.setBounds(bounds)
+      this.window.setAlwaysOnTop?.(true, 'screen-saver')
       this.window.showInactive()
     }
     console.log('[商城配方高亮]', JSON.stringify({

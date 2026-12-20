@@ -4,8 +4,10 @@ export function setWindowVisibilityImmediately(window, visible, commandLine) {
   const temporary = commandLine && !commandLine.hasSwitch(key)
   if (temporary) commandLine.appendSwitch(key)
   try {
-    if (visible) window.showInactive()
-    else window.hide()
+    if (visible) {
+      window.setAlwaysOnTop?.(true, 'screen-saver')
+      window.showInactive()
+    } else window.hide()
   } finally {
     if (temporary) commandLine.removeSwitch(key)
   }

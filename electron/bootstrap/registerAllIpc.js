@@ -54,7 +54,8 @@ export function registerAllIpc({ BrowserWindow, ipcMain, lifecycle, services }) 
     faustus: services.faustusManager,
     puzzle: services.puzzleService,
     mapTracker: services.mapTrackerService,
-    sanctum: services.sanctumService
+    sanctum: services.sanctumService,
+    includeResidentElevated: true
   })
   const syncOnboardingGameLanguage = () => {
     try {
@@ -380,7 +381,7 @@ export function schedulePostWindowServices({
     const broker = services.elevatedAutomation
     shortcutManager.setElevatedHotkeyBridge({
       isAvailable: () => Boolean(broker.hasActiveConnection?.()),
-      syncHotkeys: entries => broker.syncHotkeys(entries),
+      syncHotkeys: (entries, options) => broker.syncHotkeys(entries, options),
       onTriggered: handler => {
         const listener = payload => handler(payload)
         broker.on('hotkey-triggered', listener)

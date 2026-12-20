@@ -204,7 +204,8 @@ export function registerShortcutHandlers(
   ipcMain.handle('register-global-shortcut', async (_event, accelerator, callbackId) => {
     const key = callbackId || accelerator
     if (['itemContextMenu', 'mapTrackerKills', 'mechanicRollProbe'].includes(key)) return { success: false, error: '该快捷键功能已移除' }
-    const result = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
+    const rawResult = registerConfiguredShortcut(accelerator, key, () => sendTriggered(key))
+    const result = rawResult?.pendingSync ? await rawResult.pendingSync : rawResult
     if (!result.success) {
       recordShortcutFailure({
         failed: result.failed || [result.accelerator || accelerator],
@@ -243,9 +244,10 @@ export function registerShortcutHandlers(
       .map(([key, accelerator]) => ({ key, accelerator, callback: () => sendTriggered(key) }))
     const rollbackOnFailure = options?.rollbackOnFailure !== false
     const targetKey = typeof options?.targetKey === 'string' ? options.targetKey.trim() : ''
-    const result = targetKey
+    const rawResult = targetKey
       ? setConfiguredShortcuts(entries, { rollbackOnFailure, targetKey })
       : setConfiguredShortcuts(entries, { rollbackOnFailure })
+    const result = rawResult?.pendingSync ? await rawResult.pendingSync : rawResult
     if (!result.success) {
       recordShortcutFailure(result)
     }

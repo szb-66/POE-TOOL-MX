@@ -725,7 +725,7 @@ export function registerPythonHandlers(python, window, fileWatcher, { server, lo
         if (getCurrentScriptProcess() === pythonProcess) {
           intentionallyStopped.add(pythonProcess)
           try {
-            await killPythonProcessTree(pythonProcess.pid)
+            await stopPythonProcess(pythonProcess, { killTree: killPythonProcessTree })
           } catch {
             try { pythonProcess.kill('SIGKILL') } catch { /* 进程可能已先一步退出 */ }
           }

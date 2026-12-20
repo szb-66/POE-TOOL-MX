@@ -131,7 +131,26 @@ function collectAllowedIntendedEntries() {
   return allowed
 }
 
-function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, preservedInvalidDetails = [] } = {}) {
+function attachPendingSync(result, pendingSync) {
+  if (pendingSync && typeof pendingSync.then === 'function') {
+    Object.defineProperty(result, 'pendingSync', {
+      value: pendingSync,
+      enumerable: false,
+      configurable: true
+    })
+  }
+  return result
+}
+
+function syncElevatedBackend(
+  desiredMap,
+  {
+    expectedRevision = stateRevision,
+    preservedInvalidDetails = [],
+    forceReregister = false,
+    rollbackContext = null
+  } = {}
+) {
   // 切入高权限托管前先同步注销本地 Medium-IL 注册，杜绝自身互斥报错 ERROR_HOTKEY_ALREADY_REGISTERED
   clearLocalElectronShortcuts()
   registeredShortcuts.clear()
@@ -150,12 +169,25 @@ function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, pre
   }))
 
   if (!bridge || typeof bridge.syncHotkeys !== 'function') {
-    return
+    return null
   }
 
-  Promise.resolve(bridge.syncHotkeys(payload))
+  const syncCall = forceReregister
+    ? bridge.syncHotkeys(payload, { forceReregister: true })
+    : bridge.syncHotkeys(payload)
+
+  return Promise.resolve(syncCall)
     .then(result => {
-      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) return
+      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) {
+        return {
+          success: true,
+          superseded: true,
+          failed: [],
+          failedDetails: [],
+          rolledBack: false,
+          deferred: []
+        }
+      }
       if (!result || result.supported === false || result.connected === false) {
         elevatedRegisteredKeys.clear()
         if (!isElevatedBackendActive()) {
@@ -166,10 +198,90 @@ function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, pre
             success: fallbackResult.failed.length === 0,
             fallback: true
           })
+          return {
+            success: fallbackResult.failed.length === 0,
+            failed: fallbackResult.failed,
+            failedDetails: cloneFailedDetails(fallbackResult.failedDetails),
+            rolledBack: false,
+            deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+          }
         }
-        return
+        return {
+          success: true,
+          failed: [],
+          failedDetails: [],
+          rolledBack: false,
+          deferred: []
+        }
       }
       const confirmedSet = new Set(Array.isArray(result.registered) ? result.registered : [])
+      const failedDetails = [
+        ...cloneFailedDetails(preservedInvalidDetails),
+        ...cloneFailedDetails(Array.isArray(result.failedDetails) ? result.failedDetails : [])
+      ]
+      const failed = failedDetails.map(item => item.accelerator)
+
+      if (rollbackContext?.mode === 'batch' && rollbackContext.rollbackOnFailure) {
+        const targetKey = rollbackContext.targetKey || ''
+        const targetFailed = targetKey
+          ? failedDetails.some(item => item.key === targetKey)
+          : failed.length > 0
+        if (targetFailed) {
+          intendedShortcuts.clear()
+          rollbackContext.previousIntended.forEach((entry, accelerator) => {
+            intendedShortcuts.set(accelerator, entry)
+          })
+          lastScopeFailures = [...rollbackContext.previousFailures]
+          lastScopeFailedDetails = cloneFailedDetails(rollbackContext.previousFailedDetails)
+          lastScopePartialFailure = Boolean(rollbackContext.previousPartialFailure)
+          syncElevatedBackend(shouldRegister() ? collectAllowedIntendedEntries() : new Map(), {
+            expectedRevision: stateRevision
+          })
+          bridge.onAsyncStateChange?.(getScopeState(), {
+            success: false,
+            rolledBack: true,
+            failed,
+            failedDetails: cloneFailedDetails(failedDetails),
+            backend: 'elevated-host'
+          })
+          return {
+            success: false,
+            failed,
+            failedDetails: cloneFailedDetails(failedDetails),
+            rolledBack: true,
+            deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+          }
+        }
+      }
+
+      if (rollbackContext?.mode === 'single') {
+        const targetAcc = rollbackContext.targetAccelerator
+        const targetFailure = failedDetails.find(item => item.accelerator === targetAcc)
+        if (targetFailure) {
+          intendedShortcuts.delete(targetAcc)
+          for (const [prevAcc, prevEntry] of rollbackContext.replacedBindings || []) {
+            intendedShortcuts.set(prevAcc, prevEntry)
+          }
+          syncElevatedBackend(shouldRegister() ? collectAllowedIntendedEntries() : new Map(), {
+            expectedRevision: stateRevision
+          })
+          bridge.onAsyncStateChange?.(getScopeState(), {
+            success: false,
+            failed: [targetAcc],
+            failedDetails: [cloneFailedDetails([targetFailure])[0]],
+            backend: 'elevated-host'
+          })
+          return {
+            success: false,
+            deferred: false,
+            accelerator: targetAcc,
+            reason: targetFailure.reason || 'occupied',
+            failed: [targetAcc],
+            failedDetails: [cloneFailedDetails([targetFailure])[0]]
+          }
+        }
+      }
+
       elevatedRegisteredKeys = confirmedSet
       registeredShortcuts.clear()
       for (const [accelerator, entry] of desiredMap) {
@@ -177,22 +289,43 @@ function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, pre
           registeredShortcuts.set(accelerator, entry.callback)
         }
       }
-      const failedDetails = [
-        ...cloneFailedDetails(preservedInvalidDetails),
-        ...cloneFailedDetails(Array.isArray(result.failedDetails) ? result.failedDetails : [])
-      ]
       if (desiredMap.size > 0 || failedDetails.length > 0) {
         updateScopeRegistrationResult(failedDetails)
       }
       bridge.onAsyncStateChange?.(getScopeState(), {
         success: failedDetails.length === 0,
-        failed: failedDetails.map(item => item.accelerator),
+        failed,
         failedDetails: cloneFailedDetails(failedDetails),
         backend: 'elevated-host'
       })
+      if (rollbackContext?.mode === 'single') {
+        return {
+          success: true,
+          deferred: false,
+          accelerator: rollbackContext.targetAccelerator,
+          failed: [],
+          failedDetails: []
+        }
+      }
+      return {
+        success: failed.length === 0,
+        failed,
+        failedDetails: cloneFailedDetails(failedDetails),
+        rolledBack: false,
+        deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+      }
     })
     .catch(() => {
-      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) return
+      if (seq !== elevatedSyncSeq || expectedRevision !== stateRevision) {
+        return {
+          success: true,
+          superseded: true,
+          failed: [],
+          failedDetails: [],
+          rolledBack: false,
+          deferred: []
+        }
+      }
       elevatedRegisteredKeys.clear()
       if (!isElevatedBackendActive()) {
         registeredShortcuts.clear()
@@ -202,6 +335,20 @@ function syncElevatedBackend(desiredMap, { expectedRevision = stateRevision, pre
           success: fallbackResult.failed.length === 0,
           fallback: true
         })
+        return {
+          success: fallbackResult.failed.length === 0,
+          failed: fallbackResult.failed,
+          failedDetails: cloneFailedDetails(fallbackResult.failedDetails),
+          rolledBack: false,
+          deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
+        }
+      }
+      return {
+        success: false,
+        failed: [],
+        failedDetails: [],
+        rolledBack: false,
+        deferred: []
       }
     })
 }
@@ -337,14 +484,17 @@ function removeFailureForAccelerator(accelerator) {
   }
 }
 
-function applyScope() {
+function applyScope({ forceReregister = false } = {}) {
   const failedDetails = []
   if (isElevatedBackendActive()) {
     if (!shouldRegister()) {
       syncElevatedBackend(new Map(), { expectedRevision: stateRevision })
       return { failed: [], failedDetails }
     }
-    syncElevatedBackend(collectAllowedIntendedEntries(), { expectedRevision: stateRevision })
+    syncElevatedBackend(collectAllowedIntendedEntries(), {
+      expectedRevision: stateRevision,
+      forceReregister
+    })
     return { failed: [], failedDetails }
   }
 
@@ -396,14 +546,20 @@ export function registerConfiguredShortcut(accelerator, key, callback) {
   }
 
   // 若同一功能 key 此前绑定了不同快捷键，先清理旧绑定避免同功能残留双键
+  const replacedBindings = []
   if (normalizedKey) {
     for (const [existingAcc, existingEntry] of [...intendedShortcuts.entries()]) {
       if (existingEntry?.key === normalizedKey && existingAcc !== normalized) {
+        replacedBindings.push([existingAcc, existingEntry])
         intendedShortcuts.delete(existingAcc)
         if (registeredShortcuts.has(existingAcc)) unregisterActive(existingAcc)
         removeFailureForAccelerator(existingAcc)
       }
     }
+  }
+  const previousSameAcc = intendedShortcuts.get(normalized)
+  if (previousSameAcc) {
+    replacedBindings.push([normalized, previousSameAcc])
   }
 
   intendedShortcuts.set(normalized, {
@@ -419,8 +575,15 @@ export function registerConfiguredShortcut(accelerator, key, callback) {
   }
   if (isElevatedBackendActive()) {
     removeFailureForAccelerator(normalized)
-    syncElevatedBackend(collectAllowedIntendedEntries(), { expectedRevision: stateRevision })
-    return { success: true, deferred: false, accelerator: normalized }
+    const pendingSync = syncElevatedBackend(collectAllowedIntendedEntries(), {
+      expectedRevision: stateRevision,
+      rollbackContext: {
+        mode: 'single',
+        targetAccelerator: normalized,
+        replacedBindings
+      }
+    })
+    return attachPendingSync({ success: true, deferred: false, accelerator: normalized }, pendingSync)
   }
   const success = tryRegister(normalized, intendedShortcuts.get(normalized).callback)
   if (!success) {
@@ -512,6 +675,7 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
     ? failedDetails.some(item => item.key === normalizedTargetKey)
     : failed.length > 0
   const rolledBack = rollbackOnFailure && targetFailed
+  let pendingSync = null
   if (rolledBack) {
     registeredShortcuts.forEach((_callback, accelerator) => {
       safeUnregister(accelerator)
@@ -536,9 +700,20 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
     lastScopePartialFailure = previousPartialFailure
   } else if (useElevated) {
     updateScopeRegistrationResult(invalidDetails)
-    syncElevatedBackend(registrationAttempted ? collectAllowedIntendedEntries() : new Map(), {
+    pendingSync = syncElevatedBackend(registrationAttempted ? collectAllowedIntendedEntries() : new Map(), {
       expectedRevision: stateRevision,
-      preservedInvalidDetails: invalidDetails
+      preservedInvalidDetails: invalidDetails,
+      rollbackContext: registrationAttempted
+        ? {
+            mode: 'batch',
+            rollbackOnFailure,
+            targetKey: normalizedTargetKey,
+            previousIntended,
+            previousFailures,
+            previousFailedDetails,
+            previousPartialFailure
+          }
+        : null
     })
   } else if (registrationAttempted || invalidDetails.length > 0) {
     updateScopeRegistrationResult(failedDetails)
@@ -547,13 +722,13 @@ export function setConfiguredShortcuts(entries = [], { rollbackOnFailure = true,
     updateScopeRegistrationResult([])
   }
 
-  return {
+  return attachPendingSync({
     success: failed.length === 0,
     failed,
     failedDetails: cloneFailedDetails(failedDetails),
     rolledBack,
     deferred: shouldRegister() ? [] : [...intendedShortcuts.keys()]
-  }
+  }, pendingSync)
 }
 
 /**
@@ -704,7 +879,7 @@ export function reregisterActive() {
     }
     return { success: true, failed: [], failedDetails: [], suspended: true }
   }
-  const { failed, failedDetails } = applyScope()
+  const { failed, failedDetails } = applyScope({ forceReregister: true })
   return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
 }
 

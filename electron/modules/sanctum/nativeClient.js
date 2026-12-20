@@ -37,6 +37,7 @@ export class SanctumNativeClient {
               scriptPath,
               args: [],
               stdin,
+              resident: true,
               env
             })
             const procStarted = new Promise((resolve, reject) => {

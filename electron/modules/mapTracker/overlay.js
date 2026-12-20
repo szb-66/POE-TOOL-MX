@@ -42,7 +42,10 @@ export class MapTrackerOverlayManager {
     this.send()
     if (this.shouldShow()) {
       const win = this.ensureWindow()
-      if (!win.isVisible()) win.showInactive()
+      if (!win.isVisible()) {
+        win.setAlwaysOnTop?.(true, 'screen-saver')
+        win.showInactive()
+      }
     } else {
       this.window?.hide()
     }

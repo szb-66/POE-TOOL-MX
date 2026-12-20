@@ -76,6 +76,17 @@ function filterForwardedEnv(env = {}) {
   return result
 }
 
+function resolveResidentFlag({ operationId = '', args = [], stdin = 'ignore', resident = undefined } = {}) {
+  if (typeof resident === 'boolean') return resident
+  if (stdin !== 'pipe') return false
+  if (operationId === 'sanctum.native') return true
+  const list = Array.isArray(args) ? args.map(String) : []
+  if (list.includes('resident')) return true
+  const modeIndex = list.indexOf('--mode')
+  if (modeIndex >= 0 && list[modeIndex + 1] === 'worker') return true
+  return false
+}
+
 /**
  * 统一的高权限自动化代理：
  * - 非 Windows、当前主进程已提权、或明确确认目标游戏为普通权限时：直接本地普通权限执行（零 UAC）；
@@ -387,7 +398,7 @@ export class ElevatedAutomationBroker extends EventEmitter {
   /**
    * 通过已连接的高权限 Host 同步原生 Win32 RegisterHotKey 列表（零 UAC：未连接时不主动拉起 Host）。
    */
-  async syncHotkeys(shortcuts = [], { timeoutMs = 3000 } = {}) {
+  async syncHotkeys(shortcuts = [], { timeoutMs = 3000, forceReregister = false } = {}) {
     const connection = this.connection
     if (!usable(connection)) {
       return {
@@ -430,7 +441,8 @@ export class ElevatedAutomationBroker extends EventEmitter {
       Promise.resolve(connection.send({
         type: 'hotkey-sync',
         requestId,
-        shortcuts: normalized
+        shortcuts: normalized,
+        ...(forceReregister ? { forceReregister: true } : {})
       })).catch(error => {
         if (!this.pendingHotkeySyncs.delete(requestId)) return
         clearTimeout(timer)
@@ -456,7 +468,8 @@ export class ElevatedAutomationBroker extends EventEmitter {
     args = [],
     env = process.env,
     stdin = 'ignore',
-    config = undefined
+    config = undefined,
+    resident = undefined
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
@@ -468,21 +481,57 @@ export class ElevatedAutomationBroker extends EventEmitter {
       throw new ElevatedAutomationError('INVALID_CONFIG', '高权限模板配置必须是对象')
     }
     const requestId = this.createRequestId()
+    const normalizedArgs = args.map(String)
+    const normalizedStdin = stdin === 'pipe' ? 'pipe' : 'ignore'
+    const isResident = resolveResidentFlag({
+      operationId,
+      args: normalizedArgs,
+      stdin: normalizedStdin,
+      resident
+    })
+
+    let spawnDispatched = false
+    let cancelledBeforeSpawn = false
+    let spawnGateResolved = false
+    let resolveSpawnGate = () => {}
+    const spawnSentPromise = new Promise(resolve => {
+      resolveSpawnGate = value => {
+        if (spawnGateResolved) return
+        spawnGateResolved = true
+        resolve(value)
+      }
+    })
+
     const child = new RemoteElevatedChild({
       requestId,
       operationId,
+      resident: isResident,
       writeStdin: async (id, data) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated || child.killed) {
+          throw new ElevatedAutomationError('HOST_DISCONNECTED', '高权限进程未启动或已结束')
+        }
+        const connection = this.connection
         if (!usable(connection)) throw new ElevatedAutomationError('HOST_DISCONNECTED', '高权限 Host 未连接')
         await connection.send({ type: 'stdin', requestId: id, data })
       },
       endStdin: async (id) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated) return
+        const connection = this.connection
         if (!usable(connection)) return
         await connection.send({ type: 'stdin-end', requestId: id }).catch(() => {})
       },
       stop: async (id) => {
-        const connection = this.connection || await this.startupPromise?.catch(() => null)
+        if (!spawnDispatched) {
+          cancelledBeforeSpawn = true
+          resolveSpawnGate(false)
+          child.cancelBeforeSpawn()
+          return true
+        }
+        const ready = await spawnSentPromise
+        if (!ready || child.terminated) return true
+        const connection = this.connection
         if (!usable(connection)) return false
         try {
           await connection.send({ type: 'stop', requestId: id })
@@ -502,20 +551,49 @@ export class ElevatedAutomationBroker extends EventEmitter {
       type: 'spawn',
       requestId,
       operationId,
-      args: args.map(String),
+      args: normalizedArgs,
       env: filterForwardedEnv(env),
-      stdin: stdin === 'pipe' ? 'pipe' : 'ignore',
-      ...(config !== undefined ? { config } : {})
+      stdin: normalizedStdin,
+      ...(config !== undefined ? { config } : {}),
+      ...(isResident ? { resident: true } : {})
     }
 
-    void this.ensureConnected()
-      .then(connection => {
-        if (child.terminated) return
-        return connection.send(payload)
+    const sendSpawnOnConnection = connection => {
+      if (cancelledBeforeSpawn || child.terminated || child.killed) {
+        resolveSpawnGate(false)
+        if (!child.terminated) child.cancelBeforeSpawn()
+        return
+      }
+      if (!usable(connection)) {
+        resolveSpawnGate(false)
+        child.fail('HOST_DISCONNECTED', '高权限 Host 未连接')
+        return
+      }
+      spawnDispatched = true
+      return Promise.resolve(connection.send(payload))
+        .then(() => {
+          resolveSpawnGate(true)
+        })
+        .catch(error => {
+          resolveSpawnGate(false)
+          child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
+        })
+    }
+
+    if (usable(this.connection)) {
+      const currentConnection = this.connection
+      queueMicrotask(() => {
+        void sendSpawnOnConnection(currentConnection)
       })
-      .catch(error => {
-        child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
-      })
+    } else {
+      void this.ensureConnected()
+        .then(connection => sendSpawnOnConnection(connection))
+        .catch(error => {
+          resolveSpawnGate(false)
+          if (cancelledBeforeSpawn || child.terminated) return
+          child.fail(error?.code || 'ELEVATION_FAILED', error?.message || '无法启动高权限自动化操作')
+        })
+    }
 
     return child
   }
@@ -532,14 +610,15 @@ export class ElevatedAutomationBroker extends EventEmitter {
     cwd = undefined,
     stdin = 'ignore',
     config = undefined,
-    forceElevated = false
+    forceElevated = false,
+    resident = undefined
   } = {}) {
     if (!this.isElevatedOperation(operationId)) {
       throw new ElevatedAutomationError('UNKNOWN_OPERATION', `未注册的高权限操作：${operationId}`)
     }
     const useElevated = await this.shouldUseElevatedHost({ pythonPath, env, forceElevated })
     if (useElevated) {
-      return this.spawnElevated({ operationId, args, env, stdin, config })
+      return this.spawnElevated({ operationId, args, env, stdin, config, resident })
     }
     return this.spawnLocal(pythonPath, [localScriptPath, ...args], {
       shell: false,
@@ -600,16 +679,29 @@ export class ElevatedAutomationBroker extends EventEmitter {
     })
   }
 
-  async stopAll() {
+  async stopAll({ includeResident = true } = {}) {
     const connection = this.connection || await this.startupPromise?.catch(() => null)
     if (!usable(connection)) return { success: true, stopped: false }
+    const targets = [...this.active.values()].filter(child => (
+      child && !child.terminated && (includeResident || !child.isResident)
+    ))
+    if (targets.length === 0) {
+      return { success: true, stopped: false }
+    }
     try {
-      await connection.send({ type: 'stop-all' })
+      const payload = includeResident
+        ? { type: 'stop-all' }
+        : { type: 'stop-all', includeResident: false }
+      await connection.send(payload)
       return { success: true, stopped: true }
     } catch (error) {
       this._handleConnectionLost(connection, error)
       return { success: false, stopped: false, error: error?.message || '停止高权限自动化失败' }
     }
+  }
+
+  async stopNonResident() {
+    return this.stopAll({ includeResident: false })
   }
 
   async shutdown() {

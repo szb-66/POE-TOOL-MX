@@ -21,7 +21,27 @@ function managerAction(id, label, manager, activeStatuses = ['running']) {
   }
 }
 
-export function createEmergencyStopCoordinator({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum }) {
+export function createEmergencyStopCoordinator({
+  chaosRecipe,
+  stashPickup,
+  junfeng,
+  faustus,
+  puzzle,
+  mapTracker,
+  sanctum,
+  includeResidentElevated = false
+}) {
+  const stopElevatedHost = () => {
+    const broker = getElevatedAutomation()
+    if (!broker) return { success: true, stopped: false }
+    if (includeResidentElevated) {
+      return broker.stopAll?.({ includeResident: true }) || { success: true, stopped: false }
+    }
+    if (typeof broker.stopNonResident === 'function') {
+      return broker.stopNonResident()
+    }
+    return broker.stopAll?.({ includeResident: false }) || { success: true, stopped: false }
+  }
   return new EmergencyStopCoordinator([
     { id: 'script', label: '制作/地图', stop: stopCurrentScript },
     { id: 'bag-stash', label: '自动入库', stop: stopBagStashAutomation },
@@ -36,8 +56,9 @@ export function createEmergencyStopCoordinator({ chaosRecipe, stashPickup, junfe
     { id: 'mechanic-roller', label: '玩法洗词', stop: stopMechanicRollerAutomation },
     { id: 'puzzle', label: '海图自动化', stop: reason => puzzle?.emergencyStop?.(reason) || { success: true, stopped: false } },
     { id: 'map-tracker', label: '地图跟踪增强采集', stop: () => mapTracker?.emergencyStop?.() || { success: true, stopped: false } },
-    { id: 'sanctum', label: '圣所', stop: () => sanctum?.emergencyStop?.() || { success: true, stopped: false } },
-    { id: 'elevated-host', label: '高权限自动化 Host', stop: () => getElevatedAutomation()?.stopAll?.() || { success: true, stopped: false } }
+    { id: 'sanctum', label: '圣所', stop: () => sanctum?.emergencyStop?.() || { success: true, stopped: false } }
+  ], [
+    { id: 'elevated-host', label: '高权限自动化 Host', stop: stopElevatedHost }
   ])
 }
 
