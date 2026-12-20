@@ -4,8 +4,7 @@
 
 支持：
 - --mode worker : 常驻 NDJSON 守护进程，预热 RapidOCR 引擎避免冷启动卡顿
-- --mode roll   : 单次执行自动洗词循环（--config <json>）
-- --mode probe  : 单次识别当前卡片并回显 OCR/稀有度/通货（不点击）
+- --mode roll   : 执行自动洗词循环（--config <json>）
 - --offline-image <path> : 离线单图分析与决策输出（用于回归验证与调试）
 """
 
@@ -551,7 +550,7 @@ def _compact_observation_for_event(obs: dict[str, Any]) -> dict[str, Any]:
 
 
 class MapMechanicRollerSession:
-    """单次自动洗词或单次识别会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
+    """自动洗词会话，具备完整安全守卫（前台/PoE2/鼠标移动/次数上限/无变化兜底）。"""
 
     def __init__(
         self,
@@ -1189,36 +1188,6 @@ class MapMechanicRollerSession:
             retry_on_not_found=False,
         )
         return state["regions"], state["cardScreen"], state["bounds"], state["compactObs"]
-
-    def run_probe(self) -> dict[str, Any]:
-        """单次识别当前鼠标附近卡片并回显结果（绝不产生鼠标点击）。"""
-        ok, bounds, code, msg = self._check_environment()
-        if not ok or not bounds:
-            return {"success": False, "stopCode": code, "error": msg}
-
-        cursor = self.cursor_getter()
-        anchor = None
-        if cursor is not None:
-            anchor = (cursor[0] - int(bounds["left"]), cursor[1] - int(bounds["top"]))
-
-        with mss_capture_context() as grabber:
-            frame = self._capture_window_frame(bounds, grabber=grabber)
-
-        try:
-            engine = self.engine if self.engine is not None else get_ocr_engine()
-            obs = _call_analyze_frame(frame, anchor=anchor, engine=engine)
-            if not obs.get("found") and anchor is not None:
-                # 局部锚点未命中时回退一次全画面搜索，方便用户测试
-                obs = _call_analyze_frame(frame, anchor=None, engine=engine)
-        except Exception as error:
-            return {"success": False, "errorCode": "OCR_FAILED", "error": str(error) or "文字识别失败"}
-        decision = decide_next_action(obs, self.preset)
-        compact = _compact_observation_for_event(obs)
-        return {
-            "success": True,
-            "observation": compact,
-            "decision": _compact_decision_for_event(decision),
-        }
 
     def run_roll(self) -> dict[str, Any]:
         """执行地图内特殊玩法自动洗词条主循环。"""
@@ -2142,7 +2111,7 @@ class MapMechanicRollerSession:
 
 
 def run_worker_loop() -> int:
-    """常驻 worker：预热 RapidOCR 与通货模板，按 stdin NDJSON 指令响应 roll / probe / stop / shutdown（不再后台常驻截屏监控）。"""
+    """常驻 worker：预热 RapidOCR 与通货模板，按 stdin NDJSON 指令响应 roll / stop / shutdown（不再后台常驻截屏监控）。"""
     shutdown_event = threading.Event()
     current_stop_event = threading.Event()
     worker_lock = threading.Lock()
@@ -2199,21 +2168,6 @@ def run_worker_loop() -> int:
                 current_stop_event.set()
                 emit("stop_ack", requestId=req_id)
                 continue
-            if cmd == "probe":
-                with worker_lock:
-                    if active_thread is not None and active_thread.is_alive():
-                        emit("probe_result", requestId=req_id, success=False, error="自动洗词正在运行中，请先停止后再调试")
-                        continue
-                try:
-                    session = MapMechanicRollerSession(cmd_msg.get("config") or {}, stop_event=threading.Event(), engine=engine)
-                    result = session.run_probe()
-                    if isinstance(result, dict):
-                        emit("probe_result", requestId=req_id, **result)
-                    else:
-                        emit("probe_result", requestId=req_id, success=False, error="单次识别返回结果格式无效")
-                except Exception as exc:
-                    emit("probe_result", requestId=req_id, success=False, error=str(exc) or exc.__class__.__name__)
-                continue
             if cmd == "roll":
                 with worker_lock:
                     if active_thread is not None and active_thread.is_alive():
@@ -2267,7 +2221,7 @@ def run_offline_image(image_path: str, config_path: str | None = None, anchor_st
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("worker", "roll", "probe", "offline"), default="worker")
+    parser.add_argument("--mode", choices=("worker", "roll", "offline"), default="worker")
     parser.add_argument("--config", default="")
     parser.add_argument("--offline-image", default="")
     parser.add_argument("--anchor", default="")
@@ -2287,10 +2241,6 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _on_signal)
     signal.signal(signal.SIGINT, _on_signal)
     session = MapMechanicRollerSession(cfg, stop_event=stop_event)
-    if args.mode == "probe":
-        result = session.run_probe()
-        print(json.dumps(result, ensure_ascii=False), flush=True)
-        return 0 if result.get("success") else 2
     result = session.run_roll()
     return 0 if result.get("success") else 0
 

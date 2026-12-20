@@ -321,46 +321,6 @@ export function createMapMechanicRollerController({
     return startMapMechanicRoller()
   }
 
-  async function probeMapMechanicCard({ silent = false, notifier: overrideNotifier = notifier } = {}) {
-    if (!canUseGameInput('combat')) {
-      if (!silent) overrideNotifier?.warning?.('当前服务器暂未开放玩法洗词')
-      return false
-    }
-    const store = getStore()
-    if (!store?.config?.enabled) {
-      if (!silent) overrideNotifier?.warning?.('请先开启玩法洗词功能')
-      return false
-    }
-    if (store.probing) return false
-    store.probing = true
-    try {
-      const preset = getActiveMechanicPreset(store.config)
-      const result = await combatApi.probeMechanicRoller({
-        config: JSON.parse(JSON.stringify(store.config)),
-        preset: JSON.parse(JSON.stringify(preset || {}))
-      })
-      store.applyProbeResult(result)
-      if (!result?.success) {
-        const msg = result?.error?.message || result?.error || '单次识别失败'
-        if (!silent) overrideNotifier?.warning?.(msg)
-        return false
-      }
-      if (!silent) {
-        if (result.observation?.found) {
-          overrideNotifier?.success?.('已完成单次识别，结果已更新到下方回显区')
-        } else {
-          overrideNotifier?.warning?.('未在当前画面检测到地图玩法卡片')
-        }
-      }
-      return true
-    } catch (error) {
-      if (!silent) overrideNotifier?.error?.(`单次识别异常：${error?.message || error}`)
-      return false
-    } finally {
-      store.probing = false
-    }
-  }
-
   return {
     initMapMechanicRoller,
     prewarmMapMechanicRoller,
@@ -370,7 +330,6 @@ export function createMapMechanicRollerController({
     disposeMapMechanicRoller,
     startMapMechanicRoller,
     stopMapMechanicRoller,
-    toggleMapMechanicRoller,
-    probeMapMechanicCard
+    toggleMapMechanicRoller
   }
 }

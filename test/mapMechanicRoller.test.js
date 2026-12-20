@@ -59,7 +59,7 @@ import { ELEVATED_OPERATION_IDS } from '../electron/modules/elevatedAutomation/b
 import { serverChannelFailure, serverShortcutAllowed } from '../electron/modules/app/serverIpcPolicy.js'
 import { serverContext } from '../shared/serverMode.js'
 import { featureById, shortcutFeatureId } from '../src/features/featureCatalog.js'
-import { DEFAULT_GLOBAL_SHORTCUTS } from '../src/utils/shortcutConfig.js'
+import { DEFAULT_GLOBAL_SHORTCUTS, mergeGlobalShortcutSettings, normalizeGlobalShortcutSettings } from '../src/utils/shortcutConfig.js'
 import { useMapMechanicRollerStore } from '../src/stores/mapMechanicRoller.js'
 import {
   MAP_MECHANIC_AFFIX_CATALOG_META,
@@ -350,7 +350,7 @@ test('全 3 种策略流转、未鉴定优先、智能增幅、已腐化/传奇�
   assert.match(noCur.reason, /点金石/)
 })
 
-test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、单次识别与急停释放锁', async () => {
+test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用与急停释放锁', async () => {
   class FakeWorker extends EventEmitter {
     constructor() {
       super()
@@ -366,9 +366,7 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、�
         for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
           const msg = JSON.parse(line)
           this.commands.push(msg)
-          if (msg.cmd === 'probe') {
-            this.emitEvent({ event: 'probe_result', requestId: msg.requestId, success: true, observation: { found: true, rarity: 'rare', affixLines: ['神圣动物生成率提高85%'] }, decision: { action: 'stop', stop: true, stopCode: 'matched', reason: '已洗出目标词条' } })
-          } else if (msg.cmd === 'roll') {
+          if (msg.cmd === 'roll') {
             this.emitEvent({ event: 'started', maxOperations: msg.config.maxOperations })
             this.emitEvent({ event: 'clicked', operations: 1, maxOperations: msg.config.maxOperations, currency: 'chaos', currencyName: '混沌石' })
           } else if (msg.cmd === 'stop') {
@@ -412,10 +410,10 @@ test('MapMechanicRollerManager 接入全局互斥锁、常驻 worker 复用、�
   assert.equal(blocked.busy, true)
   lock.release('bag-stash')
 
-  // 2. 单次识别启动并复用常驻 worker
-  const probed = await manager.probe({ config: createDefaultMechanicRollerConfig() })
-  assert.equal(probed.success, true)
-  assert.equal(probed.observation.rarity, 'rare')
+  // 2. 预热常驻 worker（无独立单次识别 probe 入口）
+  assert.equal(typeof manager.probe, 'undefined')
+  const warmed = await manager.prewarm({ prewarmWorker: true })
+  assert.equal(warmed.success, true)
   assert.equal(spawnCount, 1)
 
   // 3. 启动洗词直接复用已预热 worker（spawnCount 仍为 1），并持有互斥锁
@@ -444,9 +442,14 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.equal(combatFeature.label, '刷图')
   assert.equal(combatFeature.route, '/combat')
   assert.equal(shortcutFeatureId('mechanicRollStart'), 'combat')
-  assert.equal(shortcutFeatureId('mechanicRollProbe'), 'combat')
+  assert.equal(shortcutFeatureId('mechanicRollProbe'), null)
   assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollStart, '')
-  assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollProbe, '')
+  assert.equal(DEFAULT_GLOBAL_SHORTCUTS.mechanicRollProbe, undefined)
+  // 老用户本地配置残留 mechanicRollProbe 时静默剥离，不报错且保留启停热键
+  const migratedShortcuts = mergeGlobalShortcutSettings({ end: 'Alt+3', mechanicRollStart: 'F1', mechanicRollProbe: 'F2' })
+  assert.equal(migratedShortcuts.mechanicRollStart, 'F1')
+  assert.equal(Object.hasOwn(migratedShortcuts, 'mechanicRollProbe'), false)
+  assert.equal(Object.hasOwn(normalizeGlobalShortcutSettings({ mechanicRollProbe: 'F2' }), 'mechanicRollProbe'), false)
 
   // 双服 IPC 与热键策略
   const cnCtx = serverContext('cn')
@@ -456,7 +459,11 @@ test('刷图模块导航改造、三 Tab 兼容、热键策略、提权清单与
   assert.equal(serverChannelFailure(cnCtx, 'combat-mechanic-roll-start'), null)
   assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-start'), null)
   assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-status'), null)
-  assert.equal(serverChannelFailure(intlCtx, 'combat-mechanic-roll-probe'), null)
+  // 已移除单次识别热键、设置项与 IPC 桥接
+  assert.doesNotMatch(readRepo('src/domains/settings/panels/GeneralSettingsPanel.vue'), /mechanicRollProbe|玩法单次识别/)
+  assert.doesNotMatch(readRepo('electron/preload.cjs'), /probeMechanicRoller|combat-mechanic-roll-probe/)
+  assert.doesNotMatch(readRepo('electron/modules/ipc/combat.js'), /combat-mechanic-roll-probe/)
+  assert.match(readRepo('electron/modules/ipc/shortcut.js'), /mechanicRollProbe/)
 
   // 高权限操作白名单与 Host 映射
   assert.ok(ELEVATED_OPERATION_IDS.includes('combat.mechanic-roll'))
@@ -551,16 +558,15 @@ test('Pinia Store 识别回显最多保留最近 10 次、倒序排列且按 obs
   const store = useMapMechanicRollerStore()
   assert.deepEqual(store.recognitionHistory, [])
 
-  // 1. 单次识别 probe 同时触发 applyProbeResult 与 probe_result 状态广播时仅入队 1 次
-  const probeObs = { found: true, rarity: 'rare', affixLines: ['第 1 次探测词缀'] }
-  const probeDec = { action: 'click', currency: 'chaos', reason: '未达标，点混沌石' }
-  store.applyProbeResult({ success: true, requestId: 'req-1', observationSeq: 1, observation: probeObs, decision: probeDec })
-  store.applyStatus({ event: 'probe_result', requestId: 'req-1', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
-  // 非识别事件（clicked / ready）携带旧 observationSeq 不应重复入队
-  store.applyStatus({ event: 'clicked', observationSeq: 1, lastObservation: probeObs, lastDecision: probeDec })
+  // 1. 同一 observationSeq 多次推送与非识别事件（clicked / ready）携带旧 observationSeq 均仅入队 1 次
+  const firstObs = { found: true, rarity: 'rare', affixLines: ['第 1 次洗词词缀'] }
+  const firstDec = { action: 'click', currency: 'chaos', reason: '未达标，点混沌石' }
+  store.applyStatus({ event: 'progress', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
+  store.applyStatus({ event: 'progress', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
+  store.applyStatus({ event: 'clicked', observationSeq: 1, lastObservation: firstObs, lastDecision: firstDec })
   assert.equal(store.recognitionHistory.length, 1)
-  assert.equal(store.recognitionHistory[0].source, 'probe')
-  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 1 次探测词缀')
+  assert.equal(store.recognitionHistory[0].source, 'roll')
+  assert.equal(store.recognitionHistory[0].observation.affixLines[0], '第 1 次洗词词缀')
 
   // 2. 连续推送 11 次自动洗词识别（总计 12 次），仅保留最新 10 次且最新排在索引 0
   for (let i = 2; i <= 12; i += 1) {
@@ -2485,7 +2491,7 @@ test('mapMechanicRollerService 收到 stopped 弹对应提示且启动响应不�
   controller.disposeMapMechanicRoller()
 })
 
-test('P0 #2 & P2 #7: 浅层安装路径解析不越界抛 IndexError，且常驻 worker probe 异常捕获后保持存活', () => {
+test('P0 #2 & P2 #7: 浅层安装路径解析不越界抛 IndexError，且常驻 worker roll 异常捕获后保持存活', () => {
   const pythonCheck = `
 import io, json, sys, tempfile
 from pathlib import Path
@@ -2540,22 +2546,23 @@ with tempfile.TemporaryDirectory() as tmp:
     # sanctum_rewards 在浅层路径下也不得抛 IndexError
     assert sr._resolve_currency_root().is_dir()
 
-# 2. P2 #7: 常驻 worker 处理 cmd=probe 抛出未预期异常时，返回 probe_result(success=False) 并保持 worker 存活处理后续指令
+# 2. 常驻 worker 处理异常 cmd=roll 抛出未预期异常时，返回 stopped(stopCode=runtime_error) 并保持 worker 存活处理后续指令
 emitted = []
-probe_calls = {"n": 0}
+roll_calls = {"n": 0}
 
 class FakeSession:
     def __init__(self, config, stop_event=None, engine=None):
         self.config = config
-    def run_probe(self):
-        probe_calls["n"] += 1
-        if probe_calls["n"] == 1:
+    def run_roll(self):
+        roll_calls["n"] += 1
+        if roll_calls["n"] == 1:
             raise RuntimeError("simulated rapidocr crash")
-        return {"success": True, "observation": {"found": True, "rarity": "rare"}, "decision": {"action": "stop"}}
+        mmr.emit("stopped", stopCode="matched", reason="ok", operations=1)
+        return {"success": True}
 
 stdin_lines = "\\n".join([
-    json.dumps({"cmd": "probe", "requestId": "req-err", "config": {}}),
-    json.dumps({"cmd": "probe", "requestId": "req-ok", "config": {}}),
+    json.dumps({"cmd": "roll", "requestId": "req-err", "config": {}}),
+    json.dumps({"cmd": "stop", "requestId": "req-stop"}),
     json.dumps({"cmd": "shutdown"}),
 ]) + "\\n"
 
@@ -2566,22 +2573,19 @@ with patch.object(mmr, "get_ocr_engine", return_value=object()), \\
     rc = mmr.run_worker_loop()
 
 assert rc == 0, rc
-probe_results = [e for e in emitted if e.get("event") == "probe_result"]
-assert len(probe_results) == 2, emitted
-assert probe_results[0]["requestId"] == "req-err"
-assert probe_results[0]["success"] is False
-assert "simulated rapidocr crash" in probe_results[0]["error"]
-assert probe_results[1]["requestId"] == "req-ok"
-assert probe_results[1]["success"] is True
-assert probe_results[1]["observation"]["rarity"] == "rare"
+stopped_events = [e for e in emitted if e.get("event") == "stopped"]
+assert len(stopped_events) >= 1, emitted
+assert stopped_events[0]["stopCode"] == "runtime_error"
+assert "simulated rapidocr crash" in stopped_events[0]["reason"]
+assert any(e.get("event") == "stop_ack" and e.get("requestId") == "req-stop" for e in emitted), emitted
 
-print("PY_SHALLOW_AND_PROBE_RESILIENCE_OK")
+print("PY_SHALLOW_AND_WORKER_RESILIENCE_OK")
 `
   const output = execFileSync(PYTHON_EXE, ['-c', pythonCheck], { encoding: 'utf8', timeout: 30000 })
-  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SHALLOW_AND_PROBE_RESILIENCE_OK')
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_SHALLOW_AND_WORKER_RESILIENCE_OK')
 })
 
-test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放锁，stopping 宽限期拒绝 start/probe 重入', async () => {
+test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放锁，stopping 宽限期拒绝 start 重入', async () => {
   // 场景 A：冷启动等待 worker ready 期间调用 stop()
   {
     const child = new EventEmitter()
@@ -2629,7 +2633,7 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
     await manager.cleanup()
   }
 
-  // 场景 B：stopping 宽限期内同步拦截并发 start() 与 probe()
+  // 场景 B：stopping 宽限期内同步拦截并发 start()
   {
     const child = new EventEmitter()
     child.pid = 7702
@@ -2675,11 +2679,6 @@ test('P1 #3: 冷启动 ensureWorker 期间触发 stop() 不下发 roll 且释放
     assert.equal(reenterStart.success, false)
     assert.equal(reenterStart.busy, true)
     assert.match(reenterStart.error, /正在停止/)
-
-    const reenterProbe = await manager.probe({ config: createDefaultMechanicRollerConfig('cn') })
-    assert.equal(reenterProbe.success, false)
-    assert.equal(reenterProbe.busy, true)
-    assert.match(reenterProbe.error, /正在停止/)
 
     // 放行 worker stopped 完成停机
     child.stdout.write(`EVENT ${JSON.stringify({ event: 'stopped', stopCode: 'user_stopped', reason: '已手动停止', operations: 0 })}\n`)
@@ -3808,10 +3807,6 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
           calls.push(['start'])
           return { success: true }
         },
-        probeMechanicRoller: async () => {
-          calls.push(['probe'])
-          return { success: true }
-        },
         stopMechanicRoller: async () => ({ success: true, stopped: true })
       },
       getStore: () => store,
@@ -3830,11 +3825,11 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
     await controller.initMapMechanicRoller()
     assert.deepEqual(calls[0], ['prewarm', { primeOverlay: true, prewarmWorker: false }])
 
-    // 关闭态拦截全部触发入口
+    // 关闭态拦截全部触发入口（且已移除单次识别入口）
     assert.equal(await controller.startMapMechanicRoller(), false)
     assert.equal(await controller.toggleMapMechanicRoller(), false)
-    assert.equal(await controller.probeMapMechanicCard(), false)
-    assert.equal(calls.some(entry => entry[0] === 'start' || entry[0] === 'probe'), false)
+    assert.equal(typeof controller.probeMapMechanicCard, 'undefined')
+    assert.equal(calls.some(entry => entry[0] === 'start'), false)
     assert.ok(toasts.some(([, msg]) => msg.includes('请先开启玩法洗词功能')))
 
     // 开启：持久化 enabled=true、同步快捷键、后台预热 worker
@@ -3867,11 +3862,11 @@ test('玩法洗词 enabled 默认关闭与向后兼容、常驻开启/关闭销�
   const combatViewSrc = fs.readFileSync(path.join(ROOT, 'src/domains/combat/CombatView.vue'), 'utf8')
   const featureRuntimeSrc = fs.readFileSync(path.join(ROOT, 'src/features/installFeatureRuntime.js'), 'utf8')
 
-  assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart[\s\S]*delete registeredShortcuts\.mechanicRollProbe/)
+  assert.match(scriptServiceSrc, /if \(!useMapMechanicRollerStore\(\)\.config\.enabled\)[\s\S]*delete registeredShortcuts\.mechanicRollStart/)
   assert.match(scriptServiceSrc, /mechanicRollStart:\s*toggleMapMechanicRoller/)
-  assert.match(scriptServiceSrc, /mechanicRollProbe:\s*probeMapMechanicCard/)
+  assert.doesNotMatch(scriptServiceSrc, /mechanicRollProbe|probeMapMechanicCard/)
   assert.match(tabSrc, /<span class="switch-field__label">启用功能<\/span>[\s\S]*?<el-switch/)
-  assert.doesNotMatch(tabSrc, /启用功能（模型常驻）|enabled-toggle|单次识别测试|handleStart|handleProbe|预设方案与洗词策略/)
+  assert.doesNotMatch(tabSrc, /启用功能（模型常驻）|enabled-toggle|单次识别|mechanicRollProbe|handleStart|handleProbe|预设方案与洗词策略/)
   assert.doesNotMatch(tabSrc, /<el-button[^>]*>[\s\S]*?开始洗词[\s\S]*?<\/el-button>/)
   assert.match(tabSrc, /data-module="mechanic-preset-bar"[\s\S]*?<strong>预设方案<\/strong>[\s\S]*?<PresetBar/)
   assert.match(tabSrc, /<strong>洗词策略<\/strong>/)
@@ -4875,17 +4870,20 @@ bounds = {'left': 0, 'top': 0, 'right': 1920, 'bottom': 1080}
 dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
 preset = {'strategy': 'chaos', 'targetGroups': [], 'blacklist': []}
 
-# 1. probe 游戏未在前台 -> focus_lost，不带 OCR_FAILED
+# 1. run_roll 游戏未在前台 -> focus_lost，不带 OCR_FAILED
+focus_events = []
 focus_sess = mmr.MapMechanicRollerSession(
     {'preset': preset, 'playSoundOnStop': False},
     stop_event=threading.Event(),
     engine=object(),
+    emit_fn=lambda ev, **kw: focus_events.append((ev, kw)),
     foreground_reader=lambda: (False, '', 'not-foreground', '', None),
     poe2_checker=lambda: (False, ''),
 )
-focus_res = focus_sess.run_probe()
+focus_res = focus_sess.run_roll()
 assert focus_res['success'] is False and focus_res['stopCode'] == 'focus_lost'
 assert focus_res.get('errorCode') is None
+assert not any(ev == 'error' for ev, _ in focus_events)
 
 orig_analyze = mmr.analyze_mechanic_frame
 try:
@@ -4893,20 +4891,7 @@ try:
         raise RuntimeError('onnxruntime inference failed')
     mmr.analyze_mechanic_frame = boom_ocr
 
-    # 2. probe OCR 识别异常 -> errorCode == OCR_FAILED
-    probe_ocr_sess = mmr.MapMechanicRollerSession(
-        {'preset': preset, 'playSoundOnStop': False},
-        stop_event=threading.Event(),
-        engine=object(),
-        foreground_reader=lambda: (True, 'Path of Exile', 'ok', 'PathOfExile.exe', bounds),
-        poe2_checker=lambda: (False, ''),
-        cursor_getter=lambda: (500, 500),
-        frame_capturer=lambda rect, grabber=None: dummy,
-    )
-    probe_ocr_res = probe_ocr_sess.run_probe()
-    assert probe_ocr_res['success'] is False and probe_ocr_res.get('errorCode') == 'OCR_FAILED', probe_ocr_res
-
-    # 3. run_roll OCR 识别异常 -> emit error 带 errorCode == OCR_FAILED / stopCode == ocr_failed
+    # 2. run_roll OCR 识别异常 -> emit error 带 errorCode == OCR_FAILED / stopCode == ocr_failed
     roll_events = []
     roll_ocr_sess = mmr.MapMechanicRollerSession(
         {'preset': preset, 'playSoundOnStop': False},

@@ -883,9 +883,10 @@ test('普通快捷键保留空值且历史空紧急停止恢复默认值', () =>
 })
 
 test('历史物品捕获快捷键使用 Ctrl+C 时迁移为空值', () => {
-  const merged = mergeGlobalShortcutSettings({ end: 'Alt+3', itemContextMenu: 'Ctrl+C', mapTrackerKills: 'F8', priceCheck: 'Control+C' })
+  const merged = mergeGlobalShortcutSettings({ end: 'Alt+3', itemContextMenu: 'Ctrl+C', mapTrackerKills: 'F8', mechanicRollProbe: 'F2', priceCheck: 'Control+C' })
   assert.equal(merged.itemContextMenu, undefined)
   assert.equal(merged.mapTrackerKills, undefined)
+  assert.equal(merged.mechanicRollProbe, undefined)
   assert.equal(merged.priceCheck, '')
 })
 

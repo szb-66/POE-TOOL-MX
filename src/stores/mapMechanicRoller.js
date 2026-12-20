@@ -74,7 +74,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
   const lastDecision = ref(null)
   const recognitionHistory = ref([])
   const lastEventMessage = ref('')
-  const probing = ref(false)
   let recognitionSeqCounter = 0
 
   const enabled = computed(() => Boolean(config.value.enabled))
@@ -349,7 +348,7 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
       id: `rec-${recognitionSeqCounter}-${timestamp}`,
       seq: recognitionSeqCounter,
       timestamp: Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now(),
-      source: source === 'probe' ? 'probe' : 'roll',
+      source: 'roll',
       observationSeq: normalizedSeq,
       requestId: normalizedReqId,
       observation: cloneSnapshot(observation),
@@ -408,15 +407,15 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
         recordRecognition({
           observation: incomingObs,
           decision: incomingDec,
-          source: eventName === 'probe_result' ? 'probe' : 'roll',
+          source: 'roll',
           observationSeq: incomingObsSeq,
           requestId: payload.requestId
         })
-      } else if (eventName === 'progress' || eventName === 'probe_result') {
+      } else if (eventName === 'progress') {
         recordRecognition({
           observation: incomingObs,
           decision: incomingDec,
-          source: eventName === 'probe_result' ? 'probe' : 'roll',
+          source: 'roll',
           requestId: payload.requestId
         })
       } else if (eventName === 'stopped') {
@@ -459,25 +458,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     return true
   }
 
-  function applyProbeResult(result = {}) {
-    if (result?.observation) lastObservation.value = result.observation
-    if (result?.decision) lastDecision.value = result.decision
-    if (result?.observation) {
-      recordRecognition({
-        observation: result.observation,
-        decision: result.decision || null,
-        source: 'probe',
-        observationSeq: result.observationSeq,
-        requestId: result.requestId
-      })
-    }
-    if (result?.success === false && result?.error) {
-      lastError.value = String(result.error)
-    } else if (result?.success) {
-      lastError.value = ''
-    }
-  }
-
   return {
     config,
     enabled,
@@ -497,7 +477,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     lastDecision,
     recognitionHistory,
     lastEventMessage,
-    probing,
     activePreset,
     validation,
     persist,
@@ -518,7 +497,6 @@ export const useMapMechanicRollerStore = defineStore('mapMechanicRoller', () => 
     removeRuleFromGroup,
     addBlacklistRule,
     removeBlacklistRule,
-    applyStatus,
-    applyProbeResult
+    applyStatus
   }
 })

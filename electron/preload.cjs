@@ -646,7 +646,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopPortalAssist: () => ipcRenderer.invoke('combat-stop-portal'),
   startMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-start', payload),
   stopMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-stop'),
-  probeMechanicRoller: (payload) => ipcRenderer.invoke('combat-mechanic-roll-probe', payload),
   getMechanicRollerStatus: () => ipcRenderer.invoke('combat-mechanic-roll-status'),
   prewarmMechanicRoller: (options) => ipcRenderer.invoke('combat-prewarm-mechanic-roller', options),
   shutdownMechanicRoller: () => ipcRenderer.invoke('combat-mechanic-roll-shutdown'),

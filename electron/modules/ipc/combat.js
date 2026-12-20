@@ -652,15 +652,6 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     return mechanicRollerManager.stop('user')
   })
 
-  ipcMain.handle('combat-mechanic-roll-probe', async (_event, payload) => {
-    if (!mechanicRollerManager) return { success: false, error: '玩法洗词服务未初始化' }
-    const result = await mechanicRollerManager.probe(payload)
-    if (result?.success === false && shouldRecordMechanicOcrFailure(result)) {
-      try { onboardingTelemetry?.recordError?.('OCR_FAILED') } catch { /* ignore telemetry failure */ }
-    }
-    return result
-  })
-
   ipcMain.handle('combat-mechanic-roll-status', async () => {
     if (!mechanicRollerManager) return { status: 'idle', running: false, operations: 0, maxOperations: 100 }
     return mechanicRollerManager.getStatus()

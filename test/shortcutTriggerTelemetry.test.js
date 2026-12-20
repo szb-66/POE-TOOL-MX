@@ -68,7 +68,7 @@ function wire(service) {
     shortcutFeatureId: () => 'items', useFeatureModulesStore: () => ({ isEnabled: () => state.enabled }),
     canUseGameInput: () => true, dispatchShortcutAction, startCrafting: action, startMapRolling: action,
     emergencyStopAll: action, executePortalAssist: action, toggleMapMechanicRoller: action,
-    probeMapMechanicCard: action, startPriceCheck: action
+    startPriceCheck: action
   })
   return { invoke, state, registered }
 }

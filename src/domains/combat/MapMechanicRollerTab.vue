@@ -84,26 +84,17 @@
       </details>
 
       <el-form label-width="110px" label-position="left" class="hotkey-form">
-        <el-row :gutter="16">
-          <el-col :xs="24" :sm="12">
-            <el-form-item label="洗词启停热键">
-              <KeyCaptureInput
-                :model-value="shortcuts.mechanicRollStart"
-                placeholder="如 Alt+R 或 F6"
-                @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="12">
-            <el-form-item label="单次识别热键">
-              <KeyCaptureInput
-                :model-value="shortcuts.mechanicRollProbe"
-                placeholder="可选"
-                @change="saveShortcut('mechanicRollProbe', $event, '玩法单次识别热键')"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item label="洗词启停热键">
+          <div class="hotkey-row">
+            <KeyCaptureInput
+              class="hotkey-input"
+              :model-value="shortcuts.mechanicRollStart"
+              placeholder="如 Alt+R 或 F6"
+              @change="saveShortcut('mechanicRollStart', $event, '玩法洗词启停热键')"
+            />
+            <span class="hint">游戏内将鼠标移到玩法卡片附近按此键开始或停止洗词，按 {{ emergencyShortcut }} 可随时急停</span>
+          </div>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -592,7 +583,7 @@
       </template>
 
       <div v-if="!recognitionRecords.length" class="empty-echo">
-        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「单次识别热键」或「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
+        尚未执行识别。可在游戏内将鼠标移到目标卡片附近，按「洗词启停热键」查看 OCR 实出词条与检出的通货图标。
       </div>
       <div v-else class="echo-records">
         <template v-for="(record, idx) in recognitionRecords" :key="record.id">
@@ -1218,7 +1209,7 @@ async function handleToggleEnabled(nextValue) {
         closeOnly: true,
         completeSubtitle: () => {
           const key = settingsStore.globalShortcuts.mechanicRollStart || '启停热键'
-          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词，或按单次识别热键检验 OCR 效果。`
+          return `配置已完成，启用后可在游戏内鼠标悬停玩法卡片按 ${key} 开始洗词。`
         },
         collect: () => collectMechanicRollerConfigurationIssues({
           actionId: CONFIGURATION_ACTIONS.enable,
@@ -1509,7 +1500,22 @@ async function copyAffixLine(line) {
 }
 
 .hotkey-form :deep(.el-form-item) {
-  margin-bottom: 6px;
+  margin-bottom: 0;
+}
+
+.hotkey-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.hotkey-input {
+  width: 220px;
+}
+
+.hotkey-row .hint {
+  margin-left: 0;
 }
 
 .preset-toolbar {

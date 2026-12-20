@@ -1,7 +1,7 @@
 /**
  * Purpose: 收窄玩法洗词与仓库页预览的 OCR_FAILED 埋点判定，排除启动/环境/取消/杀软拦截等非 OCR 故障，
  *          防止与 ELEVATION_BLOCKED 重复计数。
- * Inputs: 玩法洗词事件/probe 结果对象，或仓库页预览结果/异常对象。
+ * Inputs: 玩法洗词事件对象，或仓库页预览结果/异常对象。
  * Outputs: 布尔值，仅在明确的 OCR 识别阶段失败或识别超时时返回 true。
  */
 

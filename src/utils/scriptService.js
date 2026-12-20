@@ -14,7 +14,7 @@ import { useSettingsStore } from '../domains/settings/settingsStore'
 import { useScriptStore } from '../stores/script'
 import { ElMessage } from 'element-plus'
 import { executePortalAssist } from './combatService.js'
-import { probeMapMechanicCard, toggleMapMechanicRoller } from './mapMechanicRollerService.js'
+import { toggleMapMechanicRoller } from './mapMechanicRollerService.js'
 import { useStoryStore } from '../stores/story'
 import { useStoryTimerStore } from '../stores/storyTimer'
 import { validateShortcuts } from './shortcutValidator.js'
@@ -129,7 +129,6 @@ export async function initShortcuts() {
   if (!usePriceCheckStore().settings.enabled) delete registeredShortcuts.priceCheck
   if (!useMapMechanicRollerStore().config.enabled) {
     delete registeredShortcuts.mechanicRollStart
-    delete registeredShortcuts.mechanicRollProbe
   }
 
   // 从设置中初始化快捷键
@@ -169,7 +168,6 @@ export async function initShortcuts() {
         end: emergencyStopAll,
         portal: executePortalAssist,
         mechanicRollStart: toggleMapMechanicRoller,
-        mechanicRollProbe: probeMapMechanicCard,
         storyPrevious: () => useStoryStore().previous(),
         storyNext: () => useStoryStore().next(),
         storyTimerToggle: () => {
@@ -767,7 +765,6 @@ export async function updateShortcuts(candidateShortcuts = null, { targetKey = '
   if (!usePriceCheckStore().settings.enabled) delete registeredShortcuts.priceCheck
   if (!useMapMechanicRollerStore().config.enabled) {
     delete registeredShortcuts.mechanicRollStart
-    delete registeredShortcuts.mechanicRollProbe
   }
   const initOptions = targetKey ? { targetKey } : undefined
   const result = initOptions

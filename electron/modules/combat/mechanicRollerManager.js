@@ -24,7 +24,6 @@ import { createEventLineParser } from '../python/pythonEventProcess.js'
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const LOCK_OWNER = 'map-mechanic-roller'
 const WORKER_READY_TIMEOUT_MS = 25000
-const PROBE_TIMEOUT_MS = 18000
 const STOP_GRACE_MS = 1800
 const DIAGNOSTIC_STOP_CODES = new Set(['card_lost', 'missing_currency', 'ocr_failed', 'runtime_error', 'start_failed'])
 const MAX_DIAGNOSTIC_LOG_BYTES = 256 * 1024
@@ -117,7 +116,6 @@ export class MapMechanicRollerManager {
     this.lastObservation = null
     this.lastDecision = null
     this.observationSeq = 0
-    this.pendingProbes = new Map()
     this.stopWaiters = []
     this.lockHeld = false
     this.suppressNextStopFeedback = false
@@ -598,22 +596,6 @@ export class MapMechanicRollerManager {
       this._emitStatus({ event: 'ready' })
       return
     }
-    if (kind === 'probe_result') {
-      const reqId = String(event.requestId || '')
-      const waiter = this.pendingProbes.get(reqId)
-      if (event.observation) {
-        this.lastObservation = event.observation
-        this.observationSeq += 1
-      }
-      if (event.decision) this.lastDecision = event.decision
-      if (waiter) {
-        this.pendingProbes.delete(reqId)
-        clearTimeout(waiter.timer)
-        waiter.resolve({ ...event, observationSeq: this.observationSeq })
-      }
-      this._emitStatus({ event: 'probe_result', requestId: reqId })
-      return
-    }
     if (kind === 'started') {
       if (this.status === 'stopping' || !this.rollCommandSent) return
       this.status = 'running'
@@ -733,16 +715,6 @@ export class MapMechanicRollerManager {
       const readyError = new Error(errorMessage || this.lastError || `玩法洗词工作进程异常退出（code=${code}）`)
       if (errorCode) readyError.code = errorCode
       rejectReady(readyError)
-    }
-
-    for (const [reqId, waiter] of this.pendingProbes.entries()) {
-      clearTimeout(waiter.timer)
-      waiter.resolve({
-        success: false,
-        errorCode: errorCode || 'WORKER_EXITED',
-        error: errorMessage || '工作进程已退出'
-      })
-      this.pendingProbes.delete(reqId)
     }
 
     const wasRunning = this.status === 'running' || this.status === 'starting' || this.status === 'stopping'
@@ -883,56 +855,6 @@ export class MapMechanicRollerManager {
       this._releaseLock()
       this._emitStatus({ event: 'error', error: this.lastError, errorCode, stopCode: 'start_failed' })
       return { success: false, error: this.lastError, errorCode }
-    }
-  }
-
-  async probe(payload = {}) {
-    if (this.status === 'running' || this.status === 'starting') {
-      return { success: false, busy: true, error: '玩法洗词正在运行中，请先停止后再单次识别' }
-    }
-    if (this.status === 'stopping') {
-      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候再单次识别' }
-    }
-    const normalized = normalizeMechanicRollerConfig(payload?.config || {})
-    const preset = payload?.preset || getActiveMechanicPreset(normalized) || {}
-    const generationBeforeProbe = this.runGeneration
-    try {
-      await this.ensureWorker()
-      if (generationBeforeProbe !== this.runGeneration || this.status !== 'idle') {
-        return {
-          success: false,
-          busy: this.status !== 'idle',
-          cancelled: true,
-          errorCode: 'CANCELLED',
-          error: this.status === 'stopping' ? '玩法洗词正在停止中，已取消本次识别' : '玩法洗词状态已变更，已取消本次识别'
-        }
-      }
-      const requestId = randomUUID()
-      return await new Promise(resolve => {
-        const timer = setTimeout(() => {
-          this.pendingProbes.delete(requestId)
-          resolve({ success: false, errorCode: 'OCR_TIMEOUT', error: '单次识别超时' })
-        }, PROBE_TIMEOUT_MS)
-        timer.unref?.()
-        this.pendingProbes.set(requestId, { resolve, timer })
-        try {
-          this._writeCommand({
-            cmd: 'probe',
-            requestId,
-            config: { preset }
-          })
-        } catch (writeErr) {
-          clearTimeout(timer)
-          this.pendingProbes.delete(requestId)
-          resolve({ success: false, errorCode: 'WORKER_WRITE_FAILED', error: writeErr.message })
-        }
-      })
-    } catch (error) {
-      return {
-        success: false,
-        errorCode: String(error?.code || 'START_FAILED'),
-        error: error.message || '单次识别失败'
-      }
     }
   }
 
