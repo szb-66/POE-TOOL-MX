@@ -17,7 +17,7 @@ const defaultController = createMapMechanicRollerController({
   canUseGameInput,
   syncShortcuts: async () => {
     const { updateShortcuts } = await import('./scriptService.js')
-    return updateShortcuts()
+    return updateShortcuts(null, { targetKey: 'mechanicRollStart' })
   },
   notifier: ElMessage,
   ensureLanguage: ensureGameLanguageSubscription

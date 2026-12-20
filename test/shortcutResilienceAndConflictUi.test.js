@@ -490,6 +490,71 @@ test('前端冲突详情解析、格式化修复与会话级提示去重及设�
   assert.match(generalPanel, /storyTimerToggle/)
   assert.match(keyCapture, /invalid:\s*\{\s*type:\s*Boolean,\s*default:\s*false\s*\}/)
   assert.match(keyCapture, /\.key-capture\.invalid:not\(\.capturing\)/)
+  assert.match(keyCapture, /window\.addEventListener\('blur',\s*handleWindowBlur,\s*true\)/)
+  assert.match(keyCapture, /document\.addEventListener\('visibilitychange',\s*handleVisibilityChange,\s*true\)/)
+  assert.match(keyCapture, /await stopCapture\(\{\s*blur:\s*true\s*\}\)/)
   assert.match(scriptService, /formatShortcutFailureSummary/)
   assert.match(scriptService, /notifyConfirmedShortcutConflicts/)
+})
+
+test('快捷键录制防死锁：页面重载/HMR/崩溃与重新初始化均自动释放 captureSuspended，避免 F1 等全局热键永久失灵', async () => {
+  const mock = createGlobalShortcutMock()
+  const mgr = loadShortcutManager(mock)
+
+  const ipcSource = readRepoFile('electron/modules/ipc/shortcut.js')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function)/g, '')
+  const handlers = new Map()
+  const broadcasts = []
+  const fakeMainWindow = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (channel, payload) => broadcasts.push({ channel, payload })
+    }
+  }
+  const ipcSandbox = {
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+    Map, Array, Object, Boolean, String, Promise
+  }
+  vm.runInNewContext(`${ipcSource}\nglobalThis.reg = registerShortcutHandlers`, ipcSandbox)
+  ipcSandbox.reg(mgr, { getMainWindow: () => fakeMainWindow })
+
+  // 先注册单功能键 F1 与急停 Alt+3，游戏窗口前台生效
+  await handlers.get('init-shortcuts-from-settings')({}, { end: 'Alt+3', mechanicRollStart: 'F1' })
+  mgr.setScopeActive(true)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+
+  // 场景 1：进入录制态后模拟渲染进程重载 / Vite HMR（did-start-loading）-> 自动释放 captureSuspended 并恢复 F1
+  const sender1 = new EventEmitter()
+  handlers.get('begin-shortcut-capture')({ sender: sender1 })
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  assert.equal(mock.registered.size, 0)
+
+  sender1.emit('did-start-loading')
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
+  assert.equal(mock.registered.has('Alt+3'), true)
+  assert.ok(broadcasts.some(item => item.channel === 'shortcut-scope-changed' && item.payload.captureSuspended === false))
+
+  // 场景 2：进入录制态后渲染进程崩溃（render-process-gone）-> 自动释放
+  const sender2 = new EventEmitter()
+  handlers.get('begin-shortcut-capture')({ sender: sender2 })
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  sender2.emit('render-process-gone')
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
+
+  // 场景 3：即使残留 captureSuspended=true，重新调用 init-shortcuts-from-settings 也会自动清除并成功注册 F1
+  handlers.get('begin-shortcut-capture')({})
+  assert.equal(mgr.getScopeState().captureSuspended, true)
+  const reinitRes = await handlers.get('init-shortcuts-from-settings')(
+    {},
+    { end: 'Alt+3', mechanicRollStart: 'F1' },
+    { targetKey: 'mechanicRollStart' }
+  )
+  assert.equal(reinitRes.success, true)
+  assert.equal(reinitRes.captureSuspended, false)
+  assert.equal(mgr.getScopeState().captureSuspended, false)
+  assert.equal(mock.registered.has('F1'), true)
 })

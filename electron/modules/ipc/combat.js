@@ -44,6 +44,7 @@ let latestNormalizedAutomationTiming = normalizeAutomationTiming()
 let autoPauseInSafeZone = true
 let latestAreaGate = createDefaultCombatAreaGate()
 let mechanicRollerManager = null
+let combatFeatureUsage = null
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -241,6 +242,17 @@ export function shutdownMechanicRollerAutomation() {
   return mechanicRollerManager.shutdown()
 }
 
+export function toggleMechanicRollerFromHotkey() {
+  if (!mechanicRollerManager || typeof mechanicRollerManager.toggleFromHotkey !== 'function') {
+    return { handled: false }
+  }
+  return mechanicRollerManager.toggleFromHotkey({
+    onStarted: () => {
+      try { combatFeatureUsage?.record?.({ featureId: 'mechanic_roller' }) } catch { /* ignore telemetry failure */ }
+    }
+  })
+}
+
 export function updateCombatAutomationTiming(value = {}) {
   const normalized = normalizeAutomationTiming(value)
   const candidate = pythonAutomationTiming(normalized)
@@ -359,6 +371,7 @@ function runOnce(pythonPath, scriptPath, mode, configPath, { timeoutMs = RUN_ONC
 
 export function registerCombatHandlers(python, window, fileWatcher, { clientEvents = null, automationLock = null, mechanicFeedbackOverlay = null, elevatedAutomation = null, featureUsage = null, onboardingTelemetry = null } = {}) {
   processTools = { python, window, fileWatcher }
+  combatFeatureUsage = featureUsage || null
   unsubscribeClientEvents?.()
   clientEventsService = clientEvents || null
   unsubscribeClientEvents = clientEventsService?.onSnapshot?.(() => {
@@ -680,6 +693,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
 export async function cleanupCombatProcesses() {
   unsubscribeClientEvents?.()
   unsubscribeClientEvents = null
+  combatFeatureUsage = null
   const tasks = []
   if (mechanicRollerManager) {
     const target = mechanicRollerManager

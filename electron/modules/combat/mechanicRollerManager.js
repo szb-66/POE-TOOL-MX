@@ -772,28 +772,168 @@ export class MapMechanicRollerManager {
     }
   }
 
+  _reportStartRejection({
+    reasonCode = 'start_failed',
+    error = '启动玩法洗词失败',
+    triggerSource = '',
+    emergencyStopShortcut = '',
+    emitStatus = false
+  } = {}) {
+    const message = String(error || '启动玩法洗词失败')
+    const code = String(reasonCode || 'start_failed')
+    const resolvedStopShortcut = this._resolveEmergencyStopShortcut(emergencyStopShortcut)
+    this._appendDiagnosticRecord({
+      event: 'start_rejected',
+      triggerSource: String(triggerSource || ''),
+      reasonCode: code,
+      error: message,
+      status: this.status
+    })
+    if (emitStatus && this.status === 'idle') {
+      this.lastError = message
+      this.lastStopCode = code
+      this.lastStopReason = message
+      this._emitStatus({
+        event: 'error',
+        error: message,
+        stopCode: code,
+        ...(resolvedStopShortcut ? { emergencyStopShortcut: resolvedStopShortcut } : {})
+      })
+      return
+    }
+    this._notifyFeedbackOverlay({
+      event: 'error',
+      status: 'idle',
+      stopCode: code,
+      error: message,
+      ...(resolvedStopShortcut ? { emergencyStopShortcut: resolvedStopShortcut } : {})
+    })
+  }
+
+  /**
+   * 供全局热键在主进程直接启停玩法洗词（绕过后台渲染进程节流与切页生命周期影响）。
+   * 同步返回 { handled, action, promise }：若 runtimeConfig 尚未同步，返回 handled=false 交由渲染层兜底。
+   */
+  toggleFromHotkey({ onStarted = null } = {}) {
+    if (this.status === 'running' || this.status === 'starting') {
+      this._appendDiagnosticRecord({
+        event: 'hotkey_toggle',
+        action: 'stop',
+        status: this.status
+      })
+      return {
+        handled: true,
+        action: 'stop',
+        promise: this.stop('user')
+      }
+    }
+    if (this.status === 'stopping') {
+      const message = '玩法洗词正在停止中，请稍候重试'
+      this._reportStartRejection({
+        reasonCode: 'stopping',
+        error: message,
+        triggerSource: 'hotkey',
+        emitStatus: false
+      })
+      return {
+        handled: true,
+        action: 'rejected',
+        promise: Promise.resolve({ success: false, busy: true, error: message })
+      }
+    }
+    if (!this.runtimeConfig) {
+      return { handled: false, action: 'fallback' }
+    }
+    if (!this.runtimeConfig.enabled) {
+      const message = '请先开启玩法洗词功能'
+      this._reportStartRejection({
+        reasonCode: 'disabled',
+        error: message,
+        triggerSource: 'hotkey',
+        emergencyStopShortcut: this.runtimeConfig.emergencyStopShortcut,
+        emitStatus: true
+      })
+      return {
+        handled: true,
+        action: 'rejected',
+        promise: Promise.resolve({ success: false, error: message })
+      }
+    }
+    this._appendDiagnosticRecord({
+      event: 'hotkey_toggle',
+      action: 'start',
+      status: this.status
+    })
+    const promise = this.start({
+      config: this.runtimeConfig.config,
+      preset: this.runtimeConfig.preset,
+      emergencyStopShortcut: this.runtimeConfig.emergencyStopShortcut,
+      automationTiming: this.runtimeConfig.automationTiming,
+      triggerSource: 'hotkey'
+    }).then(result => {
+      if (result?.success && typeof onStarted === 'function') {
+        try { onStarted(result) } catch { /* ignore callback failure */ }
+      }
+      return result
+    })
+    return {
+      handled: true,
+      action: 'start',
+      promise
+    }
+  }
+
   async start(payload = {}) {
     if (!isPlainObject(payload)) {
-      return { success: false, error: '玩法洗词参数无效' }
+      const message = '玩法洗词参数无效'
+      this._reportStartRejection({
+        reasonCode: 'invalid_payload',
+        error: message,
+        emitStatus: this.status === 'idle'
+      })
+      return { success: false, error: message }
     }
     if (this.status === 'running' || this.status === 'starting') {
       return { success: false, busy: true, error: '玩法洗词已在运行中' }
     }
     if (this.status === 'stopping') {
-      return { success: false, busy: true, error: '玩法洗词正在停止中，请稍候重试' }
+      const message = '玩法洗词正在停止中，请稍候重试'
+      this._reportStartRejection({
+        reasonCode: 'stopping',
+        error: message,
+        triggerSource: payload.triggerSource,
+        emergencyStopShortcut: payload.emergencyStopShortcut,
+        emitStatus: false
+      })
+      return { success: false, busy: true, error: message }
     }
 
     let pythonConfig
     try {
       pythonConfig = this._buildPythonConfig(payload)
     } catch (error) {
+      this._reportStartRejection({
+        reasonCode: 'invalid_config',
+        error: error.message,
+        triggerSource: payload.triggerSource,
+        emergencyStopShortcut: payload.emergencyStopShortcut,
+        emitStatus: true
+      })
       return { success: false, error: error.message }
     }
 
     if (this.automationLock) {
       const lock = this.automationLock.acquire(LOCK_OWNER)
       if (!lock.success) {
-        return { success: false, busy: true, error: lock.error || '另一项自动化正在运行' }
+        const message = lock.error || '另一项自动化正在运行'
+        this._reportStartRejection({
+          reasonCode: 'lock_busy',
+          error: message,
+          triggerSource: payload.triggerSource,
+          emergencyStopShortcut: payload.emergencyStopShortcut,
+          emitStatus: true
+        })
+        return { success: false, busy: true, error: message }
       }
       this.lockHeld = true
     }
@@ -981,6 +1121,9 @@ export class MapMechanicRollerManager {
 
   /** 关闭玩法洗词功能时停止运行、隐藏浮窗并彻底终止常驻 RapidOCR worker 进程。 */
   async shutdown() {
+    if (this.runtimeConfig) {
+      this.runtimeConfig = { ...this.runtimeConfig, enabled: false }
+    }
     await this.stop('shutdown')
     await this._terminateWorker()
     try {

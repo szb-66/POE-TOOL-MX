@@ -309,7 +309,7 @@ export function createMapMechanicRollerController({
     return true
   }
 
-  async function toggleMapMechanicRoller() {
+  async function toggleMapMechanicRoller(options = {}) {
     const store = getStore()
     if (store.running) {
       return stopMapMechanicRoller()
@@ -318,7 +318,8 @@ export function createMapMechanicRollerController({
       notifier?.warning?.('请先开启玩法洗词功能')
       return false
     }
-    return startMapMechanicRoller()
+    const triggerSource = String(options?.triggerSource || '').trim() || 'hotkey'
+    return startMapMechanicRoller({ ...options, triggerSource })
   }
 
   return {

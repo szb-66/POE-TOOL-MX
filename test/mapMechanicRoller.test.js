@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -6581,4 +6582,195 @@ test('玩法洗词双服统一预设读写、63 条词库三语互转无损与�
   // 3. 页面已移除「按服务器独立保存」冗余徽章
   const tabSource = readRepo('src/domains/combat/MapMechanicRollerTab.vue')
   assert.doesNotMatch(tabSource, /按服务器独立保存/)
+})
+
+test('玩法洗词热键主进程直连启停、前置失败游戏内横幅与诊断留痕、局部同步防回滚', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poe-mech-hotkey-'))
+  t.after(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  })
+  const diagLogPath = path.join(tmpDir, 'mechanic-roller-diagnostics.jsonl')
+
+  class HotkeyFakeWorker extends EventEmitter {
+    constructor() {
+      super()
+      this.pid = 77889
+      this.killed = false
+      this.exitCode = null
+      this.stdout = new EventEmitter()
+      this.stderr = new EventEmitter()
+      this.commands = []
+      this.stdin = {
+        destroyed: false,
+        write: chunk => {
+          const cmd = JSON.parse(String(chunk).trim())
+          this.commands.push(cmd)
+          if (cmd.cmd === 'roll') {
+            setImmediate(() => {
+              this.stdout.emit('data', `EVENT ${JSON.stringify({ event: 'started', requestId: cmd.requestId })}\n`)
+            })
+          } else if (cmd.cmd === 'stop') {
+            setImmediate(() => {
+              this.stdout.emit('data', `EVENT ${JSON.stringify({
+                event: 'stopped',
+                stopCode: 'user_stopped',
+                reason: '已手动停止',
+                operations: 0
+              })}\n`)
+            })
+          }
+        }
+      }
+      setImmediate(() => {
+        this.stdout.emit('data', `EVENT ${JSON.stringify({ event: 'ready', ready: true })}\n`)
+      })
+    }
+    kill() {
+      this.killed = true
+      this.exitCode = 0
+      this.emit('close', 0)
+    }
+  }
+
+  let activeWorker = null
+  const lock = new AutomationLock()
+  const overlayEvents = []
+  const statusEvents = []
+  const manager = new MapMechanicRollerManager({
+    python: { detectPythonPath: () => 'fake-python.exe' },
+    automationLock: lock,
+    feedbackOverlay: {
+      showForStatus: payload => overlayEvents.push(payload),
+      clearHighlights: () => {},
+      hide: () => {},
+      close: () => {}
+    },
+    onStatus: payload => statusEvents.push(payload),
+    resolveScriptPath: () => 'fake_script.py',
+    spawnOperation: () => {
+      activeWorker = new HotkeyFakeWorker()
+      return activeWorker
+    },
+    diagnosticLogPath: diagLogPath
+  })
+
+  // 1. 尚无 runtimeConfig 时返回 handled=false，交由渲染进程兜底
+  const fallbackRes = manager.toggleFromHotkey()
+  assert.equal(fallbackRes.handled, false)
+  assert.equal(fallbackRes.action, 'fallback')
+
+  // 2. runtimeConfig 已同步但未开启 -> 明确游戏内提示并写入诊断日志
+  const cfg = createDefaultMechanicRollerConfig()
+  manager.syncRuntimeConfig({
+    enabled: false,
+    config: { ...cfg, enabled: false },
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+  const disabledToggle = manager.toggleFromHotkey()
+  assert.equal(disabledToggle.handled, true)
+  assert.equal(disabledToggle.action, 'rejected')
+  const disabledRes = await disabledToggle.promise
+  assert.equal(disabledRes.success, false)
+  assert.match(disabledRes.error, /开启玩法洗词/)
+  assert.ok(overlayEvents.some(e => e.event === 'error' && /开启玩法洗词/.test(e.error)))
+
+  // 3. 已开启但互斥锁被其他模块占用 -> 弹出游戏内错误横幅且写入诊断日志
+  overlayEvents.length = 0
+  manager.syncRuntimeConfig({
+    enabled: true,
+    config: { ...cfg, enabled: true },
+    preset: cfg.presets[0],
+    emergencyStopShortcut: 'Alt+3'
+  })
+  lock.acquire('bag-stash')
+  const lockedToggle = manager.toggleFromHotkey()
+  assert.equal(lockedToggle.handled, true)
+  assert.equal(lockedToggle.action, 'start')
+  const lockedRes = await lockedToggle.promise
+  assert.equal(lockedRes.success, false)
+  assert.equal(lockedRes.busy, true)
+  assert.ok(overlayEvents.some(e => e.event === 'error' && e.stopCode === 'lock_busy'))
+  lock.release('bag-stash')
+
+  // 4. 接入主进程 shortcut IPC 触发链路：即使主窗口不可用（null/最小化到托盘），按 F1 仍直接在主进程启停，不重复发往渲染层
+  const shortcutIpcSource = readRepo('electron/modules/ipc/shortcut.js')
+    .replace(/\r\n/g, '\n')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function)/g, '')
+  const shortcutMgrSource = readRepo('electron/modules/shortcuts/manager.js')
+    .replace(/\r\n/g, '\n')
+    .replace(/^import\s+[\s\S]*?\sfrom\s+['"][^'"]+['"]\n/gm, '')
+    .replace(/\bexport\s+(?=function|const)/g, '')
+  const { toElectronAccelerator } = await import('../shared/electronAccelerator.js')
+  const registeredHotkeys = new Map()
+  const shortcutHandlers = new Map()
+  const rendererMessages = []
+  let startedCount = 0
+
+  const mgrSandbox = {
+    console,
+    globalShortcut: {
+      register: (acc, cb) => { registeredHotkeys.set(acc, cb); return true },
+      unregister: acc => registeredHotkeys.delete(acc)
+    },
+    toElectronAccelerator,
+    Map, Set, Object, Boolean, String, Array, JSON, Error, Number, RegExp
+  }
+  vm.runInNewContext(`${shortcutMgrSource}\nglobalThis.__m = { registerConfiguredShortcut, unregisterConfiguredShortcut, setConfiguredShortcuts, setScopeEnabled, setScopeActive, setCaptureSuspended, getScopeState, registerGlobalShortcut, unregisterGlobalShortcut }`, mgrSandbox)
+  const ipcSandbox = {
+    ipcMain: { handle: (ch, fn) => shortcutHandlers.set(ch, fn) },
+    Map, Array, Object, Boolean, String, Promise
+  }
+  vm.runInNewContext(`${shortcutIpcSource}\nglobalThis.__reg = registerShortcutHandlers`, ipcSandbox)
+  ipcSandbox.__reg(
+    mgrSandbox.__m,
+    {
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        webContents: { send: (ch, ...args) => rendererMessages.push({ ch, args }) }
+      })
+    },
+    {
+      onTriggered: (key) => {
+        if (key === 'mechanicRollStart') {
+          return manager.toggleFromHotkey({ onStarted: () => { startedCount += 1 } })
+        }
+      }
+    }
+  )
+
+  await shortcutHandlers.get('init-shortcuts-from-settings')({}, { end: 'Alt+3', mechanicRollStart: 'F1' })
+  mgrSandbox.__m.setScopeActive(true)
+  assert.equal(registeredHotkeys.has('F1'), true)
+
+  // 第一次按 F1：主进程直接启动，不向渲染层重复发 shortcut-triggered
+  registeredHotkeys.get('F1')()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(manager.getStatus().running, true)
+  assert.equal(startedCount, 1)
+  assert.equal(activeWorker.commands.some(c => c.cmd === 'roll' && c.config?.triggerSource === 'hotkey'), true)
+  assert.equal(rendererMessages.some(m => m.ch === 'shortcut-triggered' && m.args[0] === 'mechanicRollStart'), false)
+
+  // 第二次按 F1：主进程直接停止
+  registeredHotkeys.get('F1')()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(manager.getStatus().running, false)
+
+  // shutdown 后 runtimeConfig.enabled 自动置为 false，防止关闭后误触发
+  await manager.shutdown()
+  assert.equal(manager.runtimeConfig.enabled, false)
+
+  // 诊断日志已记录拒绝与热键触发
+  const diagLines = fs.readFileSync(diagLogPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(diagLines.some(r => r.event === 'start_rejected' && r.reasonCode === 'disabled'))
+  assert.ok(diagLines.some(r => r.event === 'start_rejected' && r.reasonCode === 'lock_busy'))
+  assert.ok(diagLines.some(r => r.event === 'hotkey_toggle' && r.action === 'start'))
+  assert.ok(diagLines.some(r => r.event === 'hotkey_toggle' && r.action === 'stop'))
+
+  // 5. 开启玩法洗词刷新快捷键时传准 targetKey 避免被无关热键整表回滚，且 ipc/index.js 接入主进程热键直连
+  const serviceSrc = readRepo('src/utils/mapMechanicRollerService.js')
+  const ipcIndexSrc = readRepo('electron/modules/ipc/index.js')
+  assert.match(serviceSrc, /updateShortcuts\(null,\s*\{\s*targetKey:\s*'mechanicRollStart'\s*\}\)/)
+  assert.match(ipcIndexSrc, /if\s*\(key\s*===\s*'mechanicRollStart'\)\s*\{[\s\S]*toggleMechanicRollerFromHotkey\(\)/)
 })

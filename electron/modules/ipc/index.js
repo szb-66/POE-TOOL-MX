@@ -12,7 +12,7 @@ import { registerPythonHandlers } from './python.js'
 import { registerFileHandlers } from './file.js'
 import { registerShortcutHandlers } from './shortcut.js'
 import { registerBagHandlers } from './bag.js'
-import { registerCombatHandlers, updateCombatAutomationTiming } from './combat.js'
+import { registerCombatHandlers, toggleMechanicRollerFromHotkey, updateCombatAutomationTiming } from './combat.js'
 import { registerClipboardHandlers } from './clipboard.js'
 import { registerCraftingHandlers } from './crafting.js'
 import { registerSystemHandlers } from './system.js'
@@ -70,7 +70,13 @@ export function registerIpcHandlers(dependencies) {
     onboardingTelemetry,
     shortcutFailureTracker: dependencies.shortcutFailureTracker || null,
     onTriggered: (key) => {
-      if (key === 'priceCheck') priceCheck?.beginHotkeyCapture?.()
+      if (key === 'priceCheck') {
+        priceCheck?.beginHotkeyCapture?.()
+        return
+      }
+      if (key === 'mechanicRollStart') {
+        return toggleMechanicRollerFromHotkey()
+      }
     }
   })
   registerBagHandlers(python, window, fileWatcher, {
