@@ -91,10 +91,35 @@ export function formatChange7d(change) {
   return `${prefix}${num.toFixed(1)}%`
 }
 
+export function resolveMarketQuoteChaos(marketQuote, chaosPerDivine = 0) {
+  if (!marketQuote || typeof marketQuote !== 'object') return null
+  if (marketQuote.sampleCount !== undefined && !(Number(marketQuote.sampleCount) > 0)) {
+    return null
+  }
+  const medianChaos = Number(marketQuote.medianChaos)
+  if (Number.isFinite(medianChaos) && medianChaos > 0) return medianChaos
+
+  const rate = Number(chaosPerDivine)
+  const medianDivine = Number(marketQuote.medianDivine)
+  if (Number.isFinite(medianDivine) && medianDivine > 0 && Number.isFinite(rate) && rate > 0) {
+    return Number((medianDivine * rate).toFixed(2))
+  }
+
+  const dominantMedian = Number(marketQuote.dominantMedian)
+  const dominantCurrency = String(marketQuote.dominantCurrency || '').trim().toLowerCase()
+  if (Number.isFinite(dominantMedian) && dominantMedian > 0) {
+    if (dominantCurrency === 'chaos') return dominantMedian
+    if (dominantCurrency === 'divine' && Number.isFinite(rate) && rate > 0) {
+      return Number((dominantMedian * rate).toFixed(2))
+    }
+  }
+  return null
+}
+
 export function computeEstimatedMargin(marketQuote, estimate, chaosPerDivine = 0) {
-  const sellChaos = Number(marketQuote?.medianChaos)
+  const sellChaos = resolveMarketQuoteChaos(marketQuote, chaosPerDivine)
   const costChaos = Number(estimate?.estimatedChaos)
-  if (!Number.isFinite(sellChaos) || sellChaos <= 0 || !Number.isFinite(costChaos) || costChaos <= 0) {
+  if (sellChaos === null || !Number.isFinite(costChaos) || costChaos <= 0) {
     return null
   }
   const diffChaos = Number((sellChaos - costChaos).toFixed(1))
@@ -106,6 +131,45 @@ export function computeEstimatedMargin(marketQuote, estimate, chaosPerDivine = 0
     roiPct,
     profitable: diffChaos > 0
   }
+}
+
+export function resolveAltComboSortValue(combo, prop, { quotes = {}, chaosPerDivine = 0 } = {}) {
+  if (!combo || typeof combo !== 'object') return null
+  if (prop === 'estimatedCost') {
+    const cost = Number(combo.estimate?.estimatedChaos)
+    return Number.isFinite(cost) && cost > 0 ? cost : null
+  }
+  const quote = quotes?.[combo.id]
+  if (prop === 'marketPrice') {
+    return resolveMarketQuoteChaos(quote, chaosPerDivine)
+  }
+  if (prop === 'estimatedMargin') {
+    const margin = computeEstimatedMargin(quote, combo.estimate, chaosPerDivine)
+    return margin && Number.isFinite(margin.diffChaos) ? margin.diffChaos : null
+  }
+  return null
+}
+
+export function sortAltComboRows(combos = [], { sortProp = '', sortOrder = '', quotes = {}, chaosPerDivine = 0 } = {}) {
+  const list = Array.isArray(combos) ? [...combos] : []
+  if (!sortProp || (sortOrder !== 'ascending' && sortOrder !== 'descending')) {
+    return list
+  }
+  const decorated = list.map((item, index) => ({
+    item,
+    index,
+    value: resolveAltComboSortValue(item, sortProp, { quotes, chaosPerDivine })
+  }))
+  decorated.sort((a, b) => {
+    const aNull = a.value === null
+    const bNull = b.value === null
+    if (aNull && bNull) return a.index - b.index
+    if (aNull) return 1
+    if (bNull) return -1
+    const diff = sortOrder === 'ascending' ? a.value - b.value : b.value - a.value
+    return diff !== 0 ? diff : a.index - b.index
+  })
+  return decorated.map((entry) => entry.item)
 }
 
 export function filterBaseMarketItems(items = [], filters = {}) {

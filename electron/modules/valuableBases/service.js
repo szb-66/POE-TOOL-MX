@@ -362,10 +362,10 @@ export class ValuableBasesService extends EventEmitter {
         ...target,
         groupId: resolved?.groupId || target.groupId,
         affixType: resolved?.affixType || target.affixType,
-        cnEffectKey: this.server.id === 'cn' ? (resolved?.effectKey || target.cnEffectKey) : (target.cnEffectKey || resolved?.effectKey),
-        enEffectKey: this.server.id === 'international' ? (resolved?.effectKey || target.enEffectKey) : (target.enEffectKey || resolved?.effectKey),
-        labelCn: target.labelCn || resolved?.effectKey || target.groupId,
-        labelEn: target.labelEn || resolved?.effectKey || target.groupId
+        cnEffectKey: resolved?.cnEffectKey || target.cnEffectKey || resolved?.effectKey,
+        enEffectKey: resolved?.enEffectKey || target.enEffectKey || resolved?.effectKey,
+        labelCn: resolved?.labelCn || resolved?.bestTierTextCn || target.labelCn || resolved?.cnEffectKey || target.groupId,
+        labelEn: target.labelEn || resolved?.enEffectKey || resolved?.effectKey || target.groupId
       }
     })
     const saved = await this.customPresets.save({

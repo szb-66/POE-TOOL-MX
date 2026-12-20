@@ -82,7 +82,7 @@
                 :class="{ 'is-selected': selectedPrefix?.modifierId === mod.modifierId }"
                 @click="selectModifier('prefix', mod)"
               >
-                <div class="mod-item__text">{{ mod.bestTierText || mod.effectKey }}</div>
+                <div class="mod-item__text">{{ mod.bestTierTextCn || mod.bestTierText || mod.cnEffectKey || mod.effectKey }}</div>
                 <div class="mod-item__meta">
                   <span>共 {{ mod.tiers.length }} 阶</span>
                   <span>T1 占比 {{ formatProbabilityPercent(mod.bestTierProbability) }}</span>
@@ -105,7 +105,7 @@
                 :class="{ 'is-selected': selectedSuffix?.modifierId === mod.modifierId }"
                 @click="selectModifier('suffix', mod)"
               >
-                <div class="mod-item__text">{{ mod.bestTierText || mod.effectKey }}</div>
+                <div class="mod-item__text">{{ mod.bestTierTextCn || mod.bestTierText || mod.cnEffectKey || mod.effectKey }}</div>
                 <div class="mod-item__meta">
                   <span>共 {{ mod.tiers.length }} 阶</span>
                   <span>T1 占比 {{ formatProbabilityPercent(mod.bestTierProbability) }}</span>
@@ -122,7 +122,7 @@
               <el-tag size="small" :type="entry.side === 'prefix' ? 'primary' : 'success'" effect="plain">
                 {{ entry.side === 'prefix' ? '前缀' : '后缀' }}
               </el-tag>
-              <span class="selected-target-row__text">{{ entry.mod.effectKey }}</span>
+              <span class="selected-target-row__text">{{ entry.mod.cnEffectKey || entry.mod.bestTierTextCn || entry.mod.effectKey }}</span>
               <el-select
                 :model-value="entry.minTier"
                 size="small"
@@ -133,7 +133,7 @@
                   v-for="tier in entry.mod.tiers"
                   :key="tier.tier"
                   :value="tier.tier"
-                  :label="`最低 T${tier.tier} (物等 ${tier.requiredLevel}) · ${tier.text}`"
+                  :label="`最低 T${tier.tier} (物等 ${tier.requiredLevel}) · ${tier.textCn || tier.text}`"
                 />
               </el-select>
             </div>
@@ -224,24 +224,27 @@ const errorMessage = ref('')
 
 const selectedBase = computed(() => baseOptions.value.find((item) => item.baseId === selectedBaseId.value) || null)
 
+function matchesModSearch(mod, needle) {
+  return [
+    mod.cnEffectKey,
+    mod.enEffectKey,
+    mod.effectKey,
+    mod.bestTierTextCn,
+    mod.bestTierText,
+    mod.groupId
+  ].some((text) => String(text || '').toLowerCase().includes(needle))
+}
+
 const filteredPrefixes = computed(() => {
   const q = modSearch.value.trim().toLowerCase()
   if (!q) return prefixes.value
-  return prefixes.value.filter((m) =>
-    String(m.effectKey || '').toLowerCase().includes(q)
-    || String(m.bestTierText || '').toLowerCase().includes(q)
-    || String(m.groupId || '').toLowerCase().includes(q)
-  )
+  return prefixes.value.filter((m) => matchesModSearch(m, q))
 })
 
 const filteredSuffixes = computed(() => {
   const q = modSearch.value.trim().toLowerCase()
   if (!q) return suffixes.value
-  return suffixes.value.filter((m) =>
-    String(m.effectKey || '').toLowerCase().includes(q)
-    || String(m.bestTierText || '').toLowerCase().includes(q)
-    || String(m.groupId || '').toLowerCase().includes(q)
-  )
+  return suffixes.value.filter((m) => matchesModSearch(m, q))
 })
 
 const selectedTargets = computed(() => {
@@ -305,11 +308,11 @@ function buildTargetsPayload() {
     groupId: entry.mod.groupId,
     affixType: entry.side,
     effectKey: entry.mod.effectKey,
-    cnEffectKey: entry.mod.effectKey,
-    enEffectKey: entry.mod.effectKey,
+    cnEffectKey: entry.mod.cnEffectKey || entry.mod.effectKey,
+    enEffectKey: entry.mod.enEffectKey || entry.mod.effectKey,
     minTier: entry.minTier,
-    labelCn: entry.mod.effectKey,
-    labelEn: entry.mod.effectKey
+    labelCn: entry.mod.bestTierTextCn || entry.mod.cnEffectKey || entry.mod.effectKey,
+    labelEn: entry.mod.bestTierText || entry.mod.enEffectKey || entry.mod.effectKey
   }))
 }
 

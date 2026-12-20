@@ -226,7 +226,7 @@
                     </div>
                   </el-empty>
                 </template>
-                <el-table-column label="底材名称" min-width="220">
+                <el-table-column label="底材名称" min-width="136">
                   <template #default="{ row }">
                     <div class="base-name-cell">
                       <img v-if="row.icon" :src="row.icon" alt="" class="base-icon" loading="lazy" />
@@ -242,7 +242,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="poe.ninja 参考价" width="136" align="right">
+                <el-table-column label="poe.ninja 参考价" width="110" align="right">
                   <template #default="{ row }">
                     <div class="price-cell mono-num">
                       <strong class="price-cell__primary">
@@ -255,13 +255,13 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="物等" width="68" align="center">
+                <el-table-column label="物等" width="50" align="center">
                   <template #default="{ row }">
                     <span class="ilvl-badge mono-num">{{ row.itemLevel || '--' }}</span>
                   </template>
                 </el-table-column>
 
-                <el-table-column label="类别 / 势力" width="165">
+                <el-table-column label="类别 / 势力" min-width="110">
                   <template #default="{ row }">
                     <div class="tag-stack">
                       <el-tag size="small" effect="plain" type="info">{{ row.categoryLabel }}</el-tag>
@@ -278,7 +278,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="7日涨跌 / 挂单" width="130" align="right">
+                <el-table-column label="7日涨跌 / 挂单" width="92" align="right">
                   <template #default="{ row }">
                     <div class="trend-cell mono-num">
                       <span :class="changeClass(row.change7d)">{{ formatChange7d(row.change7d) }}</span>
@@ -287,7 +287,7 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="本服实价核价" min-width="196">
+                <el-table-column label="本服实价核价" min-width="100">
                   <template #default="{ row }">
                     <div v-if="baseQuotes[row.id]" class="market-quote-cell">
                       <template v-if="baseQuotes[row.id].sampleCount > 0">
@@ -353,11 +353,12 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="104" align="right" fixed="right">
+                <el-table-column label="操作" width="78" align="right">
                   <template #default="{ row }">
                     <el-button
                       size="small"
                       plain
+                      class="compact-action-btn"
                       :loading="checkingBaseIds.has(row.id)"
                       @click="checkSingleBase(row)"
                     >
@@ -462,17 +463,18 @@
             <el-card shadow="never" class="table-card">
               <el-table
                 v-loading="loadingAltCombos"
-                :data="filteredAltCombos"
+                :data="sortedAltCombos"
                 row-key="id"
                 stripe
                 size="small"
-                class="vb-table"
+                class="vb-table vb-table--alt"
                 empty-text="暂无匹配的改造词缀组合"
                 @selection-change="onAltSelectionChange"
+                @sort-change="onAltSortChange"
               >
-                <el-table-column type="selection" width="40" />
+                <el-table-column type="selection" width="32" align="center" />
 
-                <el-table-column label="底材与组合说明" min-width="230">
+                <el-table-column label="底材与组合说明" min-width="116">
                   <template #default="{ row }">
                     <div class="combo-title-cell">
                       <div class="combo-title-cell__head">
@@ -488,20 +490,27 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="目标改造词缀" min-width="220">
+                <el-table-column label="目标改造词缀" min-width="112">
                   <template #default="{ row }">
                     <div class="target-list">
                       <div v-for="(t, idx) in row.resolvedTargets" :key="idx" class="target-chip">
                         <el-tag size="small" :type="t.affixType === 'prefix' ? 'primary' : 'success'" effect="plain">
                           {{ t.affixType === 'prefix' ? '前' : '后' }} T{{ t.minTier }}
                         </el-tag>
-                        <span class="target-chip__text">{{ t.bestTierText || t.labelCn }}</span>
+                        <span class="target-chip__text">{{ t.bestTierTextCn || t.labelCn || t.bestTierText }}</span>
                       </div>
                     </div>
                   </template>
                 </el-table-column>
 
-                <el-table-column label="改造期望成本" width="185" align="right">
+                <el-table-column
+                  prop="estimatedCost"
+                  label="改造期望成本"
+                  width="116"
+                  align="right"
+                  sortable="custom"
+                  :sort-orders="['ascending', 'descending', null]"
+                >
                   <template #default="{ row }">
                     <el-tooltip
                       v-if="row.estimate"
@@ -519,7 +528,13 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="本服实价" min-width="185">
+                <el-table-column
+                  prop="marketPrice"
+                  label="本服实价"
+                  width="96"
+                  sortable="custom"
+                  :sort-orders="['ascending', 'descending', null]"
+                >
                   <template #default="{ row }">
                     <div v-if="altQuotes[row.id]" class="market-quote-cell">
                       <template v-if="altQuotes[row.id].sampleCount > 0">
@@ -578,7 +593,14 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="预估差价" width="120" align="right">
+                <el-table-column
+                  prop="estimatedMargin"
+                  label="预估差价"
+                  width="90"
+                  align="right"
+                  sortable="custom"
+                  :sort-orders="['ascending', 'descending', null]"
+                >
                   <template #default="{ row }">
                     <template v-if="marginFor(row)">
                       <div class="margin-cell mono-num" :class="marginFor(row).profitable ? 'is-profit' : 'is-loss'">
@@ -590,12 +612,13 @@
                   </template>
                 </el-table-column>
 
-                <el-table-column label="操作" width="196" align="right" fixed="right">
+                <el-table-column label="操作" width="122" align="right">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button
                         size="small"
                         plain
+                        class="compact-action-btn"
                         :loading="checkingAltIds.has(row.id)"
                         :disabled="batchProgress.running"
                         @click="checkSingleAltCombo(row)"
@@ -606,6 +629,7 @@
                         size="small"
                         type="primary"
                         plain
+                        class="compact-action-btn"
                         @click="goCraftAltCombo(row)"
                       >
                         去洗装
@@ -661,7 +685,9 @@ import {
   formatSignedPriceDiff,
   formatValuableBasesError,
   resolveMarketEmptyState,
-  shouldRefreshAltCombosAfterMarket
+  resolveMarketQuoteChaos,
+  shouldRefreshAltCombosAfterMarket,
+  sortAltComboRows
 } from './formatting.js'
 
 const router = useRouter()
@@ -728,6 +754,10 @@ const altCurrencyPrices = ref({ chaosPerDivine: 0, alterationChaos: 0, augmentat
 const altQuery = ref('')
 const altCategory = ref('all')
 const altRarityMode = ref('magic')
+const altSort = reactive({
+  prop: '',
+  order: ''
+})
 const selectedAltComboIds = ref([])
 const checkingAltIds = ref(new Set())
 const openingAltTradeIds = ref(new Set())
@@ -793,11 +823,31 @@ const filteredAltCombos = computed(() => {
       item.note,
       item.baseNameCn,
       item.baseNameEn,
-      ...(item.resolvedTargets || []).flatMap((t) => [t.labelCn, t.labelEn, t.bestTierText, t.effectKey])
+      ...(item.resolvedTargets || []).flatMap((t) => [
+        t.bestTierTextCn,
+        t.cnEffectKey,
+        t.labelCn,
+        t.labelEn,
+        t.bestTierText,
+        t.enEffectKey,
+        t.effectKey
+      ])
     ].filter(Boolean).join(' ').toLowerCase()
     return q.split(/\s+/).filter(Boolean).every((tok) => hay.includes(tok))
   })
 })
+
+const sortedAltCombos = computed(() => sortAltComboRows(filteredAltCombos.value, {
+  sortProp: altSort.prop,
+  sortOrder: altSort.order,
+  quotes: altQuotes,
+  chaosPerDivine: effectiveChaosPerDivine.value
+}))
+
+function onAltSortChange({ prop, order } = {}) {
+  altSort.prop = order ? String(prop || '') : ''
+  altSort.order = order || ''
+}
 
 watch(filters, () => {
   currentPage.value = 1
@@ -850,8 +900,9 @@ function formatTime(iso) {
 
 function formatQuotePrice(quote) {
   if (!quote) return '--'
-  if (quote.medianChaos > 0) {
-    return formatPrimaryPrice(quote.medianChaos, effectiveChaosPerDivine.value, priceUnit.value)
+  const chaos = resolveMarketQuoteChaos(quote, effectiveChaosPerDivine.value)
+  if (chaos !== null && chaos > 0) {
+    return formatPrimaryPrice(chaos, effectiveChaosPerDivine.value, priceUnit.value)
   }
   if (quote.dominantMedian > 0 && quote.dominantCurrency) {
     return `${quote.dominantMedian} ${quote.dominantCurrency}`
@@ -1147,7 +1198,7 @@ function onAltSelectionChange(rows) {
 async function startBatchCheck() {
   const targetIds = selectedAltComboIds.value.length
     ? [...selectedAltComboIds.value]
-    : filteredAltCombos.value.map((item) => item.id)
+    : sortedAltCombos.value.map((item) => item.id)
   if (!targetIds.length) return
   markValuableBasesInteraction()
 
@@ -1390,6 +1441,81 @@ onUnmounted(() => {
 
 .vb-table {
   width: 100%;
+
+  :deep(.el-table__cell) {
+    padding: 8px 0;
+  }
+
+  :deep(.cell) {
+    padding-left: 8px;
+    padding-right: 8px;
+    word-break: break-word;
+  }
+
+  :deep(.el-table-column--selection .cell) {
+    padding-left: 6px;
+    padding-right: 4px;
+  }
+
+  :deep(th.is-sortable .cell) {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+    line-height: 1.25;
+  }
+
+  :deep(th.is-sortable.is-right .cell) {
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  :deep(th.is-sortable .caret-wrapper) {
+    width: 14px;
+    height: 20px;
+    flex: 0 0 auto;
+    margin-left: 1px;
+  }
+
+  :deep(th.is-sortable .sort-caret.ascending) {
+    top: 0;
+    left: 2px;
+  }
+
+  :deep(th.is-sortable .sort-caret.descending) {
+    bottom: 0;
+    left: 2px;
+  }
+}
+
+.compact-action-btn {
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+@media (max-width: 1120px) {
+  .valuable-bases-page {
+    :deep(.primary-page__content) {
+      padding: 12px 14px;
+    }
+  }
+
+  .vb-table {
+    :deep(.cell) {
+      padding-left: 6px;
+      padding-right: 6px;
+    }
+
+    :deep(.el-table-column--selection .cell) {
+      padding-left: 4px;
+      padding-right: 2px;
+    }
+  }
+
+  .compact-action-btn {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
 }
 
 .table-empty-state {
@@ -1472,6 +1598,15 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+
+  :deep(.el-tag) {
+    max-width: 100%;
+    height: auto;
+    min-height: 20px;
+    white-space: normal;
+    line-height: 1.25;
+    padding: 2px 6px;
+  }
 }
 
 .ilvl-badge {
@@ -1479,6 +1614,8 @@ onUnmounted(() => {
   padding: 1px 6px;
   border-radius: 4px;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--surface-2, var(--bg-secondary));
   border: 1px solid var(--border-base);
   color: var(--text-primary);
@@ -1580,7 +1717,8 @@ onUnmounted(() => {
 .combo-title-cell__base {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -1601,6 +1739,11 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 6px;
+
+  :deep(.el-tag) {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
 }
 
 .target-chip__text {
@@ -1608,6 +1751,7 @@ onUnmounted(() => {
   color: var(--text-primary);
   white-space: pre-line;
   line-height: 1.35;
+  min-width: 0;
 }
 
 .margin-cell.is-profit {
@@ -1621,8 +1765,13 @@ onUnmounted(() => {
 .row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   justify-content: flex-end;
+
+  :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
 }
 
 .currency-ref {
