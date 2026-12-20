@@ -144,20 +144,26 @@
       <div v-if="activePreset" class="strategy-section">
         <el-form label-width="110px" label-position="left">
           <el-form-item label="洗词策略">
-            <div class="strategy-picker">
-              <el-radio-group v-model="activePreset.strategy" :disabled="store.running" @change="store.persist()">
-                <el-radio-button
-                  v-for="item in MECHANIC_STRATEGIES"
-                  :key="item.id"
-                  :value="item.id"
+            <template #label="{ label }">
+              <span class="module-title">
+                {{ label }}
+                <el-tooltip
+                  :content="`未鉴定自动先点知识卷轴；${activeStrategyDescription}；缺通货或已腐化立即停止。`"
+                  placement="top"
                 >
-                  {{ item.label }}
-                </el-radio-button>
-              </el-radio-group>
-              <span class="strategy-desc">
-                未鉴定自动先点知识卷轴；{{ activeStrategyDescription }}；缺通货或已腐化立即停止。
+                  <el-icon class="module-help" tabindex="0" aria-label="查看洗词策略说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
               </span>
-            </div>
+            </template>
+            <el-radio-group v-model="activePreset.strategy" :disabled="store.running" @change="store.persist()">
+              <el-radio-button
+                v-for="item in MECHANIC_STRATEGIES"
+                :key="item.id"
+                :value="item.id"
+              >
+                {{ item.label }}
+              </el-radio-button>
+            </el-radio-group>
           </el-form-item>
 
           <el-form-item v-if="activePreset.strategy === 'alteration'" label="智能增幅">
@@ -180,7 +186,7 @@
               </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">补瓦尔宝珠腐化</span>
-                <el-tooltip content="可选（默认关闭）：词条达标且未腐化时自动点一次瓦尔宝珠收尾并立即停止；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
+                <el-tooltip content="可选（默认关闭）：收尾通货仅点击一次。词条达标且未腐化时，自动点击瓦尔宝珠腐化并停止洗词；托盘无瓦尔宝珠时按已达标停止并提示。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看补瓦尔宝珠腐化说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-switch
@@ -191,7 +197,7 @@
               </div>
               <div class="safety-item switch-field">
                 <span class="switch-field__label">洗出后自动开启</span>
-                <el-tooltip content="开启后，洗出目标词缀（若同时开启补富豪/补瓦尔则先完成收尾且词缀仍达标）后自动左键点击卡片正文（Body）区域直接开启保险箱或激活玩法。" placement="top">
+                <el-tooltip content="默认关闭。开启后，最终确认词缀达标时，自动左键点击卡片正文（Body）区域，直接开启保险箱或激活玩法。若同时开启补富豪或补瓦尔，须先完成收尾且词缀仍达标。" placement="top">
                   <el-icon class="module-help" tabindex="0" aria-label="查看洗出后自动开启说明"><QuestionFilled /></el-icon>
                 </el-tooltip>
                 <el-switch
@@ -200,7 +206,6 @@
                   @change="store.persist()"
                 />
               </div>
-              <span class="hint">默认关闭；收尾通货仅单次点击，开启自动开启会在最终确认达标后左键点击正文直接触发</span>
             </div>
           </el-form-item>
 
@@ -498,11 +503,12 @@
             <div class="module-header">
               <div class="module-title">
                 <strong>黑名单（禁止词）</strong>
+                <el-tooltip content="全局一票否决：即使命中了某套目标组合，只要出现任意一条已启用的禁止词仍会判不达标并继续重洗。" placement="top">
+                  <el-icon class="module-help" tabindex="0" aria-label="查看黑名单（禁止词）说明"><QuestionFilled /></el-icon>
+                </el-tooltip>
               </div>
             </div>
           </template>
-
-          <p class="blacklist-tip">全局一票否决：即使命中了某套目标组合，只要出现任意一条已启用的禁止词仍会判不达标并继续重洗。</p>
 
           <div class="rule-list">
             <div v-for="(item, index) in activePreset.blacklist" :key="item.id" class="rule-row">
@@ -1524,18 +1530,6 @@ async function copyAffixLine(line) {
   margin-left: auto;
 }
 
-.strategy-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.strategy-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-
 .safety-grid,
 .post-match-grid {
   display: flex;
@@ -1697,12 +1691,6 @@ async function copyAffixLine(line) {
 .validation-hint {
   font-size: 12px;
   color: var(--el-color-warning);
-}
-
-.blacklist-tip {
-  margin: 0 0 12px;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 
 .metrics-text {
