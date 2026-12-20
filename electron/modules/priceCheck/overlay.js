@@ -75,6 +75,7 @@ export class PriceCheckOverlayManager {
     this.pendingShowCursor = null
     this.hotkeyCursor = null
     this.displayGeneration = 0
+    this.snapshotVersion = 0
     this.presentation = null
     this.restoreGameFocus = restoreGameFocus
     this.focusSession = focusSession || new PriceCheckOverlayFocusSession()
@@ -308,10 +309,20 @@ export class PriceCheckOverlayManager {
     this.startCursorMonitor(cursor)
   }
 
+  isActiveSession() {
+    if (!this.snapshot || !this.snapshot.status || this.snapshot.status === 'idle') return false
+    return Boolean(
+      this.pendingShowCursor
+      || this.presentation?.isVisible?.()
+      || this.presentation?.isInteractive?.()
+    )
+  }
+
   create(snapshot, { reposition = true, immediateReveal = false } = {}) {
     if (!this.recoveringRender) this.renderRecoveryAttempts = 0
     this.clearRenderWatchdog()
     this.snapshot = structuredClone(snapshot)
+    this.snapshotVersion += 1
     if (typeof snapshot?.shortcut === 'string') this.lastShortcut = snapshot.shortcut
     const cursor = screen.getCursorScreenPoint()
     const positionCursor = (reposition && this.consumeHotkeyCursor()) || cursor
@@ -402,7 +413,26 @@ export class PriceCheckOverlayManager {
   }
 
   update(snapshot) {
-    this.snapshot = { ...(this.snapshot || {}), ...structuredClone(snapshot || {}) }
+    if (!snapshot || typeof snapshot !== 'object') return
+    if (typeof snapshot.shortcut === 'string') this.lastShortcut = snapshot.shortcut
+    const next = structuredClone(snapshot)
+    if (!this.snapshot || !this.snapshot.status || this.snapshot.status === 'idle') {
+      // 浮窗未处于活动会话态时，忽略仅更新 catalog/dcRate/shortcut 等背景元数据的局部刷新，
+      // 防止在重启冷态或停泊态拼装出无 status 的半成品快照污染首帧。
+      if (next.status && next.status !== 'idle') {
+        this.snapshot = next
+        this.snapshotVersion += 1
+        this.publish()
+      }
+      return
+    }
+    if (next.status === 'idle') {
+      // 活动可见会话绝不允许被直接覆写成 status: 'idle' 导致仅剩顶栏的黑屏空窗，统一走安全停泊。
+      this.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM)
+      return
+    }
+    this.snapshot = { ...this.snapshot, ...next }
+    this.snapshotVersion += 1
     this.publish()
   }
 
@@ -411,9 +441,10 @@ export class PriceCheckOverlayManager {
     const window = this.window
     const snapshot = structuredClone(this.snapshot)
     const generation = this.displayGeneration
+    const version = this.snapshotVersion
     this.statePublisher.publish(window.webContents, () => {
       if (this.window === window && this.isWindowHealthy(window)) {
-        window.webContents.send('price-check-overlay-state', snapshot, { generation })
+        window.webContents.send('price-check-overlay-state', snapshot, { generation, version })
       }
     })
   }
@@ -421,7 +452,7 @@ export class PriceCheckOverlayManager {
   getState() { return this.snapshot ? structuredClone(this.snapshot) : null }
   getPresentation() {
     return this.snapshot && Number.isSafeInteger(this.displayGeneration)
-      ? { generation: this.displayGeneration }
+      ? { generation: this.displayGeneration, version: this.snapshotVersion }
       : null
   }
   preserveForExternalAction() {
@@ -453,12 +484,13 @@ export class PriceCheckOverlayManager {
       // 隐藏停泊后立即清空为干净轻量骨架帧，杜绝下次弹窗残留上一件物品旧残影。
       this.presentation?.park()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
+      this.snapshotVersion += 1
       if (this.rendererMounted) {
         try {
           this.window.webContents.send(
             'price-check-overlay-state',
             { status: 'idle', shortcut: this.lastShortcut || '' },
-            { generation: null }
+            { generation: null, version: this.snapshotVersion, reset: true }
           )
         } catch { /* 渲染进程已销毁时忽略重置帧发送 */ }
       }

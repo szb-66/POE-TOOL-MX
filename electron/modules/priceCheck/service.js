@@ -23,6 +23,7 @@ import { isClipboardCaptureSentinel } from './clipboardCapture.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
+import { createListingLocalizer } from './listingLocalizer.js'
 import { buildListingItemPreview } from './listingPreview.js'
 import {
   buildOfficialTradeQuery,
@@ -426,6 +427,7 @@ export class PriceCheckService {
     this.hotkeyResultListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
+    this.listingLocalizer = null
     this.localizedCurrencyCache = new Map()
     this.now = now
     this.distributionWait = distributionWait
@@ -607,6 +609,7 @@ export class PriceCheckService {
 
   applyAnalysisRulesUpdate() {
     this.localizationResolver = null
+    this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
     if (this.baseCatalog) {
@@ -629,6 +632,15 @@ export class PriceCheckService {
     this.lastSuppressedHotkeyAt = 0
   }
 
+  hasActiveOverlaySession() {
+    if (!this.overlay) return false
+    if (typeof this.overlay.isActiveSession === 'function') {
+      return Boolean(this.overlay.isActiveSession())
+    }
+    const state = this.overlay.getState?.()
+    return Boolean(state && state.status && state.status !== 'idle')
+  }
+
   clear() {
     this.requestSequence += 1
     this.captureSequence += 1
@@ -638,7 +650,13 @@ export class PriceCheckService {
     this.client.clearCache()
     this.latest = null
     this.lastItemText = ''
-    this.updateOverlay({ status: 'idle', model: null, query: null, result: null })
+    if (this.hasActiveOverlaySession()) {
+      if (typeof this.overlay?.close === 'function') {
+        this.overlay.close(PRICE_CHECK_OVERLAY_CLOSE_REASONS.SYSTEM)
+      } else {
+        this.updateOverlay({ status: 'idle', model: null, query: null, result: null })
+      }
+    }
   }
 
   assertEnabled() {
@@ -843,13 +861,20 @@ export class PriceCheckService {
       try {
         this.callRule('warmTradeCatalogIndexes', this.catalog)
       } catch { /* 目录未就绪时不阻断预热 */ }
-      if (this.client?.server?.id === 'international' && !this.localizationResolver) {
+      if (this.client?.server?.id === 'international' && (!this.localizationResolver || !this.listingLocalizer)) {
         const dictTimer = setTimeout(() => {
-          if (!this.runtime.enabled || this.localizationResolver) return
+          if (!this.runtime.enabled) return
           try {
             this.syncLocalizationRevision()
             const entries = this.localizationProvider?.() || []
-            if (entries.length) this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+            if (entries.length) {
+              if (!this.localizationResolver) {
+                this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+              }
+              if (!this.listingLocalizer) {
+                this.listingLocalizer = createListingLocalizer(entries)
+              }
+            }
           } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
         }, 120)
         dictTimer.unref?.()
@@ -1119,7 +1144,15 @@ export class PriceCheckService {
     this.catalogRefreshPending = Promise.resolve()
       .then(() => this.catalogRefresher())
       .then((bundle) => {
-        if (this.client.server?.id === 'international') this.clear()
+        if (this.client.server?.id === 'international') {
+          if (this.hasActiveOverlaySession()) {
+            // 启动后台目录刷新恰好在用户首次查价期间完成时，不得中止或清空正在展示的浮窗，
+            // 仅清缓存并平滑切换底层目录，避免浮窗加载完成后突然变空。
+            this.client.clearCache()
+          } else {
+            this.clear()
+          }
+        }
         this.baseCatalog = bundle.catalog
         this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
         this.catalogStatus = { ...bundle.status, loading: false, warning: '' }
@@ -1769,9 +1802,23 @@ export class PriceCheckService {
     if (revision === this.localizationRevision) return
     this.localizationRevision = revision
     this.localizationResolver = null
+    this.listingLocalizer = null
     this.mercenaryResolver = null
     this.localizedCurrencyCache.clear()
     this.clear()
+  }
+
+  getListingLocalizer() {
+    if (this.serverMode() !== 'international') return null
+    if (this.listingLocalizer) return this.listingLocalizer
+    try {
+      const entries = this.localizationProvider?.() || []
+      if (!entries.length) return null
+      this.listingLocalizer = createListingLocalizer(entries)
+      return this.listingLocalizer
+    } catch {
+      return null
+    }
   }
 
   assertLocalizationRevision(revision) {
@@ -2120,6 +2167,7 @@ export class PriceCheckService {
       serverMode,
       language,
       localizationResolver: serverMode === 'international' ? this.localizationResolver : null,
+      listingLocalizer: serverMode === 'international' && language !== 'en' ? this.getListingLocalizer() : null,
       catalog: this.catalog,
       dcRate,
       fallbackCategory: model?.identity?.category || ''

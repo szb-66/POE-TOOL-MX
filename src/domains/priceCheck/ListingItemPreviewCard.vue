@@ -109,7 +109,9 @@ const props = defineProps({
 const GROUP_BADGES = {
   enchant: { cn: '附魔', tw: '附魔', en: 'Ench' },
   implicit: { cn: '基底', tw: '固定', en: 'Imp' },
+  utility: { cn: '功能', tw: '功能', en: 'Util' },
   fractured: { cn: '破裂', tw: '破裂', en: 'Frac' },
+  veiled: { cn: '隐匿', tw: '隱匿', en: 'Veil' },
   crafted: { cn: '工艺', tw: '工藝', en: 'Craft' },
   mutated: { cn: '变异', tw: '變異', en: 'Mut' },
   scourge: { cn: '天灾', tw: '災魘', en: 'Scrg' },
@@ -402,8 +404,10 @@ function formatNumber(value) {
 }
 
 .mod-type-implicit .lpc-mod-row { color: #e8cf86; }
+.mod-type-utility .lpc-mod-row { color: #9ad9d4; }
 .mod-type-enchant .lpc-mod-row { color: #7be0d9; }
 .mod-type-fractured .lpc-mod-row { color: #f5b96b; }
+.mod-type-veiled .lpc-mod-row { color: #cba6f7; }
 .mod-type-crafted .lpc-mod-row { color: #a7d982; }
 .mod-type-mutated .lpc-mod-row { color: #d5a6ff; }
 .mod-type-scourge .lpc-mod-row { color: #e891ad; }

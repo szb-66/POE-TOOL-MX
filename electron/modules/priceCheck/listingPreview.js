@@ -38,7 +38,13 @@ const STAT_LABELS = Object.freeze({
   ev: { cn: '闪避', tw: '閃避', en: 'Evasion' },
   es: { cn: '护盾', tw: '護盾', en: 'ES' },
   ward: { cn: '结界', tw: '保護', en: 'Ward' },
-  percentile: { cn: '基底防御', tw: '基底防禦', en: 'Base %' }
+  percentile: { cn: '基底防御', tw: '基底防禦', en: 'Base %' },
+  mapTier: { cn: '地图阶级', tw: '地圖階級', en: 'Tier' },
+  iiq: { cn: '数量', tw: '數量', en: 'IIQ' },
+  iir: { cn: '稀有度', tw: '稀有度', en: 'IIR' },
+  packSize: { cn: '怪群', tw: '怪群', en: 'Pack' },
+  gemLevel: { cn: '宝石等级', tw: '寶石等級', en: 'Level' },
+  stackSize: { cn: '堆叠', tw: '堆疊', en: 'Stack' }
 })
 
 const AFFIX_LABELS = Object.freeze({
@@ -52,8 +58,10 @@ const CLASSIC_INFLUENCE_KEYS = ['shaper', 'elder', 'crusader', 'redeemer', 'hunt
 const MOD_GROUP_SPECS = Object.freeze([
   { type: 'enchant', itemField: 'enchantMods', extKey: 'enchant' },
   { type: 'implicit', itemField: 'implicitMods', extKey: 'implicit' },
+  { type: 'utility', itemField: 'utilityMods', extKey: 'utility' },
   { type: 'fractured', itemField: 'fracturedMods', extKey: 'fractured' },
   { type: 'explicit', itemField: 'explicitMods', extKey: 'explicit' },
+  { type: 'veiled', itemField: 'veiledMods', extKey: 'veiled' },
   { type: 'mutated', itemField: 'mutatedMods', extKey: 'mutated' },
   { type: 'crafted', itemField: 'craftedMods', extKey: 'crafted' },
   { type: 'scourge', itemField: 'scourgeMods', extKey: 'scourge' },
@@ -200,6 +208,29 @@ function extractStatsSummary(item, lang) {
     const percentile = round0(ext.base_defence_percentile)
     if (percentile != null && (ar || ev || es || ward)) {
       push('percentile', percentile, '%')
+    }
+    if (!rows.length) {
+      const mapTier = round0(extractPropertyNumber(props, [1], /^(?:Map Tier|地图阶级|地圖階級)$/i))
+      if (mapTier) {
+        push('mapTier', mapTier)
+        const iiq = round0(extractPropertyNumber(props, [2], /^(?:Item Quantity|物品数量|物品數量)$/i))
+        const iir = round0(extractPropertyNumber(props, [3], /^(?:Item Rarity|物品稀有度|物品稀有度)$/i))
+        const pack = round0(extractPropertyNumber(props, [4], /^(?:Monster Pack Size|怪群数量|怪群大小|怪物群大小)$/i))
+        if (iiq) push('iiq', `+${iiq}`, '%')
+        if (iir) push('iir', `+${iir}`, '%')
+        if (pack) push('packSize', `+${pack}`, '%')
+      } else if (Number(item?.frameType) === 4) {
+        const gemLevel = round0(extractPropertyNumber(props, [5], /^(?:Level|等级|等級)$/i))
+        if (gemLevel) push('gemLevel', gemLevel)
+      }
+      if (!rows.length && Number(item?.stackSize) > 1) {
+        const maxStack = Number(item?.maxStackSize) > 0 ? `/${Math.floor(item.maxStackSize)}` : ''
+        rows.push({
+          key: 'stackSize',
+          label: STAT_LABELS.stackSize[lang] || STAT_LABELS.stackSize.cn,
+          value: `${Math.floor(item.stackSize)}${maxStack}`
+        })
+      }
     }
   }
   return rows
@@ -581,16 +612,29 @@ function escapeRegExp(value) {
 function buildCatalogStatMatcherMap(catalog) {
   const map = new Map()
   const stats = Array.isArray(catalog?.stats) ? catalog.stats : []
-  for (const stat of stats) {
-    const id = normalizeTradeStatId(stat?.id)
-    const template = cleanTradeDisplayText(stat?.text)
-    if (!id || !template) continue
-    const regexStr = `^${escapeRegExp(template).replace(/\\#/g, '[+-]?\\d+(?:\\.\\d+)?')}$`
+  const register = (id, template) => {
+    const cleanId = normalizeTradeStatId(id)
+    const cleanTemplate = cleanTradeDisplayText(template)
+    if (!cleanId || !cleanTemplate) return
+    const regexStr = `^${escapeRegExp(cleanTemplate).replace(/\\#/g, '[+-]?\\d+(?:\\.\\d+)?')}$`
     try {
       const regex = new RegExp(regexStr, 'i')
-      if (!map.has(id)) map.set(id, [])
-      map.get(id).push(regex)
+      if (!map.has(cleanId)) map.set(cleanId, [])
+      map.get(cleanId).push(regex)
     } catch { /* 忽略异常模板 */ }
+  }
+  for (const stat of stats) {
+    if (stat?.id && stat?.text) {
+      register(stat.id, stat.text)
+    }
+    if (stat?.ids && typeof stat.ids === 'object' && Array.isArray(stat.matchers)) {
+      for (const rawId of Object.values(stat.ids)) {
+        const id = String(rawId || '').split('|')[0]
+        for (const matcher of stat.matchers) {
+          register(id, matcher)
+        }
+      }
+    }
   }
   return map
 }
@@ -623,8 +667,19 @@ function alignLegacyHashesForLines(entries, groupHashes, catalogMatcherMap) {
   return aligned
 }
 
-function localizeTextLine(text, { localize = false, language = 'cn', resolver = null, tables = null, ids = null } = {}) {
-  if (!localize || !resolver || !text || language === 'en') return text
+function localizeTextLine(text, { localize = false, language = 'cn', resolver = null, listingLocalizer = null, tables = null, ids = null } = {}) {
+  if (!localize || !text || language === 'en') return text
+  if (listingLocalizer) {
+    try {
+      const translated = listingLocalizer.localizeMod(text, {
+        locale: language,
+        ...(tables ? { tables } : {}),
+        ...(ids ? { ids } : {})
+      })
+      if (translated && translated !== text) return translated
+    } catch { /* 安全回退 resolver */ }
+  }
+  if (!resolver || typeof resolver.localize !== 'function') return text
   try {
     const opts = {
       locale: language,
@@ -678,34 +733,44 @@ function detectTwoTonedBootsMetadataId(item) {
   return null
 }
 
-function localizeBaseType(rawText, item, { localize = false, language = 'cn', resolver = null } = {}) {
-  if (!localize || !resolver || !rawText || language === 'en') return rawText
+function localizeBaseType(rawText, item, { localize = false, language = 'cn', resolver = null, listingLocalizer = null } = {}) {
+  if (!localize || !rawText || language === 'en') return rawText
+  if (!listingLocalizer && !resolver) return rawText
 
-  // 1. 常规精确查表
-  const direct = localizeTextLine(rawText, { localize, language, resolver, tables: ['baseitemtypes'] })
-  if (direct && direct !== rawText) return direct
-
-  // 2. 异色鞋 (Two-Toned Boots) 三种底材变体精确消歧
+  // 1. 异色鞋 (Two-Toned Boots) 三种底材变体精确消歧优先于泛化主干
   if (/^Two-Toned Boots$/i.test(rawText)) {
     const metadataId = detectTwoTonedBootsMetadataId(item)
     if (metadataId) {
-      const exact = localizeTextLine(rawText, {
-        localize,
-        language,
-        resolver,
-        tables: ['baseitemtypes'],
-        ids: [metadataId]
-      })
+      const exact = listingLocalizer?.localizeBaseType?.(rawText, { locale: language, ids: [metadataId] })
+        || localizeTextLine(rawText, {
+          localize,
+          language,
+          resolver,
+          tables: ['baseitemtypes'],
+          ids: [metadataId]
+        })
       if (exact && exact !== rawText) {
         return exact.replace(/\s*\(/g, '（').replace(/\)/g, '）')
       }
     }
-    const generic = localizeTextLine(rawText, { localize, language, resolver, tables: ['achievementitems'] })
+    const generic = localizeTextLine(rawText, { localize, language, resolver, listingLocalizer, tables: ['achievementitems'] })
     if (generic && generic !== rawText) return generic
   }
 
-  // 3. 通用多候选底材回退（例如带尾空格重复项或同主干多括号变体）
-  if (typeof resolver.aliasesFor === 'function') {
+  // 2. 宿主侧高性能底材查表（支持前缀/阶数拆解，且兼容旧云端规则包）
+  if (listingLocalizer) {
+    try {
+      const hostBase = listingLocalizer.localizeBaseType(rawText, { locale: language })
+      if (hostBase && hostBase !== rawText) return hostBase
+    } catch { /* 安全回退 */ }
+  }
+
+  // 3. 常规精确查表
+  const direct = localizeTextLine(rawText, { localize, language, resolver, tables: ['baseitemtypes'] })
+  if (direct && direct !== rawText) return direct
+
+  // 4. 通用多候选底材回退（例如带尾空格重复项或同主干多括号变体）
+  if (typeof resolver?.aliasesFor === 'function') {
     try {
       const aliases = resolver.aliasesFor(rawText)
         .map((a) => String(a || '').trim())
@@ -725,7 +790,7 @@ function localizeBaseType(rawText, item, { localize = false, language = 'cn', re
   return rawText
 }
 
-function buildModGroups(item, { localize = false, language = 'cn', resolver = null, catalog = null } = {}) {
+function buildModGroups(item, { localize = false, language = 'cn', resolver = null, listingLocalizer = null, catalog = null } = {}) {
   const buckets = normalizeRawModEntries(item)
   const extMods = item?.extended?.mods && typeof item.extended.mods === 'object' ? item.extended.mods : {}
   const extHashes = item?.extended?.hashes && typeof item.extended.hashes === 'object' ? item.extended.hashes : {}
@@ -763,7 +828,7 @@ function buildModGroups(item, { localize = false, language = 'cn', resolver = nu
 
       const tierMeta = extractTierMeta(modObjects, spec.type, language)
       const slots = extractMagnitudeSlots(modObjects, statId)
-      const displayText = localizeTextLine(entry.rawText, { localize, language, resolver })
+      const displayText = localizeTextLine(entry.rawText, { localize, language, resolver, listingLocalizer })
       const inline = buildInlineRangeSegments(displayText, slots, entry.rawText)
       const dynamicRanges = slots.filter((s) => !s.fixed && s.text).map((s) => s.text)
 
@@ -796,6 +861,7 @@ export function buildListingItemPreview(entry, {
   serverMode = 'cn',
   language = 'cn',
   localizationResolver = null,
+  listingLocalizer = null,
   catalog = null,
   dcRate = null,
   fallbackCategory = ''
@@ -804,20 +870,31 @@ export function buildListingItemPreview(entry, {
   if (!item || typeof item !== 'object') return null
 
   const lang = resolveLang(language)
-  const shouldLocalize = serverMode === 'international' && lang !== 'en' && typeof localizationResolver?.localize === 'function'
+  const shouldLocalize = serverMode === 'international'
+    && lang !== 'en'
+    && (Boolean(listingLocalizer) || typeof localizationResolver?.localize === 'function')
 
   const rawName = cleanTradeDisplayText(item.name)
   const rawTypeLine = cleanTradeDisplayText(item.typeLine)
   const rawBaseType = cleanTradeDisplayText(item.baseType) || rawTypeLine
 
-  const name = rawName
-    ? localizeTextLine(rawName, { localize: shouldLocalize, language: lang, resolver: localizationResolver, tables: ['words'] })
-    : ''
+  const localizeItemName = (value) => {
+    if (!value || !shouldLocalize) return value
+    if (listingLocalizer) {
+      try {
+        const hit = listingLocalizer.localizeName(value, { locale: lang })
+        if (hit && hit !== value) return hit
+      } catch { /* 安全回退 */ }
+    }
+    return localizeTextLine(value, { localize: shouldLocalize, language: lang, resolver: localizationResolver, tables: ['words'] })
+  }
+
+  const name = rawName ? localizeItemName(rawName) : ''
   const typeLine = rawTypeLine
-    ? localizeBaseType(rawTypeLine, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver })
+    ? localizeBaseType(rawTypeLine, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver, listingLocalizer })
     : ''
   const baseType = rawBaseType
-    ? localizeBaseType(rawBaseType, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver })
+    ? localizeBaseType(rawBaseType, item, { localize: shouldLocalize, language: lang, resolver: localizationResolver, listingLocalizer })
     : ''
 
   const frameType = Number.isInteger(Number(item.frameType)) ? Number(item.frameType) : 0
@@ -830,6 +907,7 @@ export function buildListingItemPreview(entry, {
     localize: shouldLocalize,
     language: lang,
     resolver: localizationResolver,
+    listingLocalizer,
     catalog
   })
 

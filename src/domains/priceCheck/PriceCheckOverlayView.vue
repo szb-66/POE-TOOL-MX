@@ -36,6 +36,17 @@
           <div class="parsing-bar parsing-bar-sm"></div>
         </div>
       </section>
+      <section
+        v-else-if="!state.model && state.status !== 'error' && !state.result"
+        class="panel parsing-skeleton"
+        aria-live="polite"
+      >
+        <div class="parsing-header">
+          <strong class="parsing-title">{{ state.preview?.title || '正在加载查价内容…' }}</strong>
+          <span v-if="state.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
+        </div>
+        <div class="parsing-status">若未自动刷新，请回到游戏重新按查价快捷键重试。</div>
+      </section>
       <section v-if="!settingsCollapsed" class="panel settings-grid">
         <label>在线状态
           <el-select v-model="queryOptions.status" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('status')">
@@ -686,6 +697,8 @@ let removeSettingsListener
 let settingsRevision = 0
 let renderGeneration = 0
 let activeDisplayGeneration = null
+let latestSnapshotVersion = 0
+let receivedOverlayPush = false
 
 const stateDefinitions = PRICE_CHECK_STATE_FILTERS
 const rarityOptions = PRICE_CHECK_RARITY_OPTIONS
@@ -1015,9 +1028,36 @@ function setNumericField(target, key, value) {
   target[key] = value == null ? undefined : value
 }
 
-async function applySnapshot(snapshot, presentation = null) {
+async function applySnapshot(snapshot, presentation = null, { fromLoad = false } = {}) {
   if (props.previewMode) return
+  const snapshotVersion = Number(presentation?.version)
   const displayGeneration = Number(presentation?.generation)
+  const isExplicitReset = presentation?.reset === true || (snapshot?.status === 'idle' && presentation?.generation === null)
+
+  // 防止冷启动首次 load() 异步回包晚于实时 onOverlayState 推送时用旧快照覆盖新状态。
+  if (Number.isSafeInteger(snapshotVersion) && snapshotVersion > 0) {
+    if (snapshotVersion < latestSnapshotVersion) return
+  } else if (fromLoad && receivedOverlayPush && state.value && state.value.status !== 'idle') {
+    return
+  }
+
+  if (
+    !isExplicitReset
+    && Number.isSafeInteger(displayGeneration)
+    && Number.isSafeInteger(activeDisplayGeneration)
+    && displayGeneration < activeDisplayGeneration
+  ) {
+    return
+  }
+
+  // 非显式关闭停泊帧（reset）不得将可见活动会话覆写成 idle 导致主体变空。
+  if (snapshot?.status === 'idle' && !isExplicitReset && state.value && state.value.status !== 'idle') {
+    return
+  }
+
+  if (Number.isSafeInteger(snapshotVersion) && snapshotVersion > latestSnapshotVersion) {
+    latestSnapshotVersion = snapshotVersion
+  }
   if (Number.isSafeInteger(displayGeneration) && displayGeneration !== activeDisplayGeneration) {
     distributionController.reset()
   }
@@ -1057,7 +1097,7 @@ async function load() {
   if (props.previewMode) return
   const response = await electronApi.priceCheck.getOverlayState()
   if (response?.success && response.data) {
-    await applySnapshot(response.data, response.presentation)
+    await applySnapshot(response.data, response.presentation, { fromLoad: true })
   } else {
     electronApi.priceCheck.rendered(null)
   }
@@ -1659,7 +1699,10 @@ onMounted(() => {
     window.addEventListener('pointerdown', handleGlobalPointerDown)
     window.addEventListener('scroll', handleWindowScroll, true)
   }
-  removeListener = electronApi.priceCheck.onOverlayState((snapshot, presentation) => { void applySnapshot(snapshot, presentation) })
+  removeListener = electronApi.priceCheck.onOverlayState((snapshot, presentation) => {
+    receivedOverlayPush = true
+    void applySnapshot(snapshot, presentation)
+  })
   removeSettingsListener = electronApi.priceCheck.onSettingsChanged((snapshot) => {
     const revision = Number(snapshot?.settingsRevision) || 0
     if (revision < settingsRevision || !snapshot?.options) return
