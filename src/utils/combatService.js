@@ -19,6 +19,11 @@ import {
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from '@/domains/configurationGuide/configurationIssues.js'
+import {
+  formatAutomationLockBusyDetail,
+  isAutomationLockBusyResult,
+  notifyGameShortcutFeedback
+} from './gameShortcutFeedback.js'
 
 const COMBAT_RUNTIME_STORAGE_KEY = 'combatAssistRuntime'
 let removeStatusListener = null
@@ -342,13 +347,34 @@ export async function sampleCombatPixel(point) {
   })
 }
 
-export async function executePortalAssist({ configurationGuideBypass = false } = {}) {
-  if (!combatInputAllowed()) return false
+export async function executePortalAssist({ configurationGuideBypass = false, triggeredByHotkey = false } = {}) {
+  if (!combatInputAllowed()) {
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '暂未开放',
+        title: '一键回城暂不可用',
+        detail: '当前服务器暂未开放战斗辅助',
+        durationMs: 2600
+      })
+    }
+    return false
+  }
   const settings = useSettingsStore()
   const store = useCombatStore()
+  const endShortcut = settings.globalShortcuts?.end || 'Alt+3'
   if (!configurationGuideBypass) {
     const check = collectCombatConfiguration(CONFIGURATION_ACTIONS.portal)
     if (!check.ok) {
+      if (triggeredByHotkey) {
+        void notifyGameShortcutFeedback({
+          tone: 'warning',
+          badge: '缺少配置',
+          title: '一键回城尚未完成配置',
+          detail: '请切回流放助手完成传送门坐标或按键配置',
+          durationMs: 2800
+        })
+      }
       return runWithConfigurationGuide({
         moduleId: CONFIGURATION_MODULES.combat,
         actionId: CONFIGURATION_ACTIONS.portal,
@@ -370,6 +396,25 @@ export async function executePortalAssist({ configurationGuideBypass = false } =
   if (!result?.success) {
     store.applyPortalFailure(result)
     ElMessage.error(result?.error || '一键回城执行失败')
+    if (triggeredByHotkey) {
+      if (isAutomationLockBusyResult(result)) {
+        void notifyGameShortcutFeedback({
+          tone: 'warning',
+          badge: '任务繁忙',
+          title: '无法执行一键回城',
+          detail: formatAutomationLockBusyDetail(result, endShortcut),
+          durationMs: 2800
+        })
+      } else {
+        void notifyGameShortcutFeedback({
+          tone: 'error',
+          badge: '执行失败',
+          title: '一键回城执行失败',
+          detail: result?.error || '一键回城执行失败',
+          durationMs: 2800
+        })
+      }
+    }
     void reportDiagnosticFailure('combat', 'automation', result, 'automation_failed')
     return false
   }

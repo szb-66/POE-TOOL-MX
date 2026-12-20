@@ -50,12 +50,18 @@ import {
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from '../domains/configurationGuide/configurationIssues.js'
+import {
+  formatAutomationLockBusyDetail,
+  isAutomationLockBusyResult,
+  notifyGameShortcutFeedback
+} from './gameShortcutFeedback.js'
 
 // 监听器清理句柄
 let disposeShortcutListener = null
 let disposeShortcutScopeListener = null
 let disposeScriptStatusListener = null
 let disposeItemResultListener = null
+let disposeEmergencyStopListener = null
 let emergencyStopPromise = null
 const shortcutConflictNotifier = createShortcutConflictNotifier()
 
@@ -68,6 +74,8 @@ export function disposeShortcuts() {
   disposeScriptStatusListener = null
   disposeItemResultListener?.()
   disposeItemResultListener = null
+  disposeEmergencyStopListener?.()
+  disposeEmergencyStopListener = null
   shortcutConflictNotifier.reset()
 }
 
@@ -163,20 +171,38 @@ export async function initShortcuts() {
       const featureId = shortcutFeatureId(accelerator)
       if (featureId && (!useFeatureModulesStore().isEnabled(featureId) || !canUseGameInput(featureId))) return
       dispatchShortcutAction(accelerator, {
-        itemStart: startCrafting,
-        mapStart: startMapRolling,
+        itemStart: () => startCrafting({ triggeredByHotkey: true }),
+        mapStart: () => startMapRolling({ triggeredByHotkey: true }),
         end: emergencyStopAll,
-        portal: executePortalAssist,
+        portal: () => executePortalAssist({ triggeredByHotkey: true }),
         mechanicRollStart: toggleMapMechanicRoller,
         storyPrevious: () => useStoryStore().previous(),
         storyNext: () => useStoryStore().next(),
         storyTimerToggle: () => {
           const story = useStoryStore()
           const result = useStoryTimerStore().toggle(story.currentStoryPreset)
-          if (result?.reason === 'game-background') ElMessage.warning('请切换到游戏前台后开始或继续计时')
-          if (result?.reason === 'feature-disabled') ElMessage.warning('请先开启计时浮窗模块')
+          if (result?.reason === 'game-background') {
+            ElMessage.warning('请切换到游戏前台后开始或继续计时')
+            void notifyGameShortcutFeedback({
+              tone: 'warning',
+              badge: '未在前台',
+              title: '剧情计时已拦截',
+              detail: '请切换到游戏前台后开始或继续计时',
+              durationMs: 2600
+            })
+          }
+          if (result?.reason === 'feature-disabled') {
+            ElMessage.warning('请先开启计时浮窗模块')
+            void notifyGameShortcutFeedback({
+              tone: 'warning',
+              badge: '未启用',
+              title: '剧情计时尚未开启',
+              detail: '请切回流放助手开启「计时浮窗模块」后再使用计时快捷键',
+              durationMs: 2800
+            })
+          }
         },
-        priceCheck: startPriceCheck,
+        priceCheck: () => startPriceCheck({ triggeredByHotkey: true }),
       }, reportFailure)
     }) || (() => {})
   }
@@ -189,17 +215,45 @@ export async function initShortcuts() {
     disposeItemResultListener = electronApi.events.onUpdateOverlay((result) => useScriptStore().applyItemResult(result)) || (() => {})
   }
 
+  if (!disposeEmergencyStopListener) {
+    disposeEmergencyStopListener = electronApi.onEmergencyStopResult?.((result) => {
+      if (!result || result.source !== 'shortcut') return
+      const failed = Array.isArray(result.failed) ? result.failed : []
+      const stopped = Array.isArray(result.stopped) ? result.stopped : []
+      if (stopped.some(item => item?.id === 'script')) {
+        useScriptStore().reset()
+      }
+      if (failed.length) {
+        ElMessage.error(`紧急停止部分失败：${failed.map(item => item.label || item.id).join('、')}`)
+      } else if (stopped.length) {
+        ElMessage.success(`已紧急停止：${stopped.map(item => item.label || item.id).join('、')}`)
+      } else {
+        ElMessage.info('当前没有运行中的自动化')
+      }
+    }) || (() => {})
+  }
+
   const currentStatus = await electronApi.script.getStatus()
   useScriptStore().applyStatus(currentStatus)
 
   // 注意：快捷键更新应该在设置页面手动触发，避免频繁注册
 }
 
-export async function startPriceCheck() {
+export async function startPriceCheck({ triggeredByHotkey = false } = {}) {
   try {
-    await usePriceCheckStore().checkHoveredItem()
+    await usePriceCheckStore().checkHoveredItem({ triggeredByHotkey })
   } catch (error) {
+    if (error?.code === 'CANCELED') return
     ElMessage.error(error.message || '国服查价失败')
+    if (triggeredByHotkey && (error?.code === 'PRICE_CHECK_DISABLED' || /尚未添加|尚未启用/.test(String(error?.message || '')))) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '未启用',
+        title: '查价功能未启用',
+        detail: `${error.message || '查价器尚未启用'}，请切回流放助手查看`,
+        durationMs: 2800
+      })
+    }
   }
 }
 
@@ -241,9 +295,19 @@ export function emergencyStopAll() {
  * 开始制作
  */
 export async function startCrafting(options = {}) {
+  const triggeredByHotkey = Boolean(options?.triggeredByHotkey)
   if (!canUseGameInput('items')) {
     const error = '当前服务器暂未开放物品制作'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '暂未开放',
+        title: '物品制作暂不可用',
+        detail: error,
+        durationMs: 2600
+      })
+    }
     return { success: false, error }
   }
   const presetStore = usePresetStore()
@@ -256,11 +320,13 @@ export async function startCrafting(options = {}) {
 async function startSpecializedCrafting(craftingKind, {
   forceInitialCheck = false,
   usageSessionId = null,
-  continueCurrencyUsage = false
+  continueCurrencyUsage = false,
+  triggeredByHotkey = false
 } = {}) {
   const scriptStore = useScriptStore()
   const presetStore = usePresetStore()
   const settingsStore = useSettingsStore()
+  const endShortcut = settingsStore.globalShortcuts?.end || 'Alt+3'
   scriptStore.resetItemRuntime()
 
   const status = await electronApi.script.getStatus()
@@ -268,6 +334,15 @@ async function startSpecializedCrafting(craftingKind, {
   if (status.isRunning) {
     const error = '脚本已在运行中'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '运行中',
+        title: '制作脚本已在运行中',
+        detail: `请稍候或按 ${endShortcut} 急停`,
+        durationMs: 2600
+      })
+    }
     return { success: false, error }
   }
 
@@ -278,6 +353,15 @@ async function startSpecializedCrafting(craftingKind, {
   if (!validation.isValid) {
     const error = validation.errors[0]
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '缺少配置',
+        title: '物品制作尚未完成前置配置',
+        detail: `${error}，请切回流放助手查看`,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -312,6 +396,25 @@ async function startSpecializedCrafting(craftingKind, {
     if (!isSuccessfulScriptStart(result)) {
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)
+      if (triggeredByHotkey) {
+        if (isAutomationLockBusyResult(result)) {
+          void notifyGameShortcutFeedback({
+            tone: 'warning',
+            badge: '任务繁忙',
+            title: '无法启动物品制作',
+            detail: formatAutomationLockBusyDetail(result, endShortcut),
+            durationMs: 2800
+          })
+        } else {
+          void notifyGameShortcutFeedback({
+            tone: 'error',
+            badge: '启动失败',
+            title: '物品制作启动失败',
+            detail: error,
+            durationMs: 3000
+          })
+        }
+      }
       return { ...(result || {}), success: false, error }
     }
     scriptStore.applyStatus({ status: 'running', ...result, craftingKind })
@@ -320,6 +423,15 @@ async function startSpecializedCrafting(craftingKind, {
     return { ...result, success: true, craftingKind }
   } catch (error) {
     ElMessage.error('启动制作失败: ' + error.message)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'error',
+        badge: '启动失败',
+        title: '物品制作启动失败',
+        detail: error.message || String(error),
+        durationMs: 3000
+      })
+    }
     return { success: false, error: error.message || String(error) }
   }
 }
@@ -331,12 +443,14 @@ async function startGeneralCrafting({
   continueCurrencyUsage = false,
   configurationGuideBypass = false,
   singleItemOnly = false,
-  batchRecovery = null
+  batchRecovery = null,
+  triggeredByHotkey = false
 } = {}) {
   const scriptStore = useScriptStore()
   const presetStore = usePresetStore()
   const settingsStore = useSettingsStore()
   const batchStore = useBatchCraftingStore()
+  const endShortcut = settingsStore.globalShortcuts?.end || 'Alt+3'
   scriptStore.resetItemRuntime()
 
   // 检查是否已有脚本在运行
@@ -345,6 +459,15 @@ async function startGeneralCrafting({
   if (status.isRunning) {
     const error = '脚本已在运行中'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '运行中',
+        title: '制作脚本已在运行中',
+        detail: `请稍候或按 ${endShortcut} 急停`,
+        durationMs: 2600
+      })
+    }
     return { success: false, error }
   }
 
@@ -376,6 +499,15 @@ async function startGeneralCrafting({
   if (!batchRecovery && effectivePreset.batchCrafting?.enabled && !configurationGuideBypass) {
     const prerequisites = collectBatchPrerequisites()
     if (!prerequisites.ok) {
+      if (triggeredByHotkey) {
+        void notifyGameShortcutFeedback({
+          tone: 'warning',
+          badge: '缺少配置',
+          title: '背包批量制作尚未完成配置',
+          detail: '请切回流放助手完成背包或通货校准后再按快捷键',
+          durationMs: 3000
+        })
+      }
       return runWithConfigurationGuide({
         moduleId: CONFIGURATION_MODULES.items,
         actionId: CONFIGURATION_ACTIONS.start,
@@ -418,6 +550,15 @@ async function startGeneralCrafting({
     } catch (caught) {
       const error = caught?.message || '批量制作启动检查失败'
       ElMessage.error(error)
+      if (triggeredByHotkey) {
+        void notifyGameShortcutFeedback({
+          tone: 'warning',
+          badge: '启动拦截',
+          title: '批量制作无法启动',
+          detail: error,
+          durationMs: 2800
+        })
+      }
       return { success: false, error }
     }
   }
@@ -444,6 +585,15 @@ async function startGeneralCrafting({
   }
   const configurationCheck = collectConfiguration()
   if (!configurationGuideBypass && !configurationCheck.ok) {
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '缺少配置',
+        title: '物品制作尚未完成前置配置',
+        detail: '请切回流放助手完成装备或通货配置后再按快捷键',
+        durationMs: 3000
+      })
+    }
     return runWithConfigurationGuide({
       moduleId: CONFIGURATION_MODULES.items,
       actionId: CONFIGURATION_ACTIONS.start,
@@ -472,6 +622,15 @@ async function startGeneralCrafting({
   if (!validation.isValid) {
     const error = validation.errors[0]
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '物品制作无法启动',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -479,6 +638,15 @@ async function startGeneralCrafting({
   if (!stashValidation.valid) {
     const error = stashValidation.error
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '物品制作无法启动',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -528,11 +696,39 @@ async function startGeneralCrafting({
     } else {
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)
+      if (triggeredByHotkey) {
+        if (isAutomationLockBusyResult(result)) {
+          void notifyGameShortcutFeedback({
+            tone: 'warning',
+            badge: '任务繁忙',
+            title: '无法启动物品制作',
+            detail: formatAutomationLockBusyDetail(result, endShortcut),
+            durationMs: 2800
+          })
+        } else {
+          void notifyGameShortcutFeedback({
+            tone: 'error',
+            badge: '启动失败',
+            title: '物品制作启动失败',
+            detail: error,
+            durationMs: 3000
+          })
+        }
+      }
       void reportDiagnosticFailure('items', 'script_start', result, 'process_start_failed')
       return { ...(result || {}), success: false, error }
     }
   } catch (error) {
     ElMessage.error('启动制作失败: ' + error.message)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'error',
+        badge: '启动失败',
+        title: '物品制作启动失败',
+        detail: error.message || String(error),
+        durationMs: 3000
+      })
+    }
     void reportDiagnosticFailure('items', 'script_start', error, 'process_start_failed')
     return { success: false, error: error.message || String(error) }
   }
@@ -546,16 +742,27 @@ export async function startMapRolling({
   recovery = null,
   usageSessionId = null,
   continueCurrencyUsage = false,
-  configurationGuideBypass = false
+  configurationGuideBypass = false,
+  triggeredByHotkey = false
 } = {}) {
   if (!canUseGameInput('map')) {
     const error = '当前服务器暂未开放地图制作'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '暂未开放',
+        title: '地图制作暂不可用',
+        detail: error,
+        durationMs: 2600
+      })
+    }
     return { success: false, error }
   }
   const scriptStore = useScriptStore()
   const presetStore = usePresetStore()
   const settingsStore = useSettingsStore()
+  const endShortcut = settingsStore.globalShortcuts?.end || 'Alt+3'
 
   // 检查是否已有脚本在运行
   const status = await electronApi.script.getStatus()
@@ -563,6 +770,15 @@ export async function startMapRolling({
   if (status.isRunning) {
     const error = '脚本已在运行中'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '运行中',
+        title: '制作脚本已在运行中',
+        detail: `请稍候或按 ${endShortcut} 急停`,
+        durationMs: 2600
+      })
+    }
     return { success: false, error }
   }
 
@@ -576,6 +792,15 @@ export async function startMapRolling({
   if (currentServer.id === 'international' && targetKind === 'chart') {
     const error = '国际服本赛季不适配海图制作，请选择异界地图或契约蓝图；已有预设保留'
     ElMessage.warning(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '暂未开放',
+        title: '地图制作暂不可用',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
   const currentPreset = targetKind === 'heist' ? presetStore.currentHeistPreset : targetKind === 'chart'
@@ -619,6 +844,15 @@ export async function startMapRolling({
   }
   const configurationCheck = collectConfiguration()
   if (!configurationGuideBypass && !configurationCheck.ok) {
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '缺少配置',
+        title: '地图制作尚未完成前置配置',
+        detail: '请切回流放助手完成背包或通货配置后再按快捷键',
+        durationMs: 3000
+      })
+    }
     return runWithConfigurationGuide({
       moduleId: CONFIGURATION_MODULES.map,
       actionId: CONFIGURATION_ACTIONS.start,
@@ -632,6 +866,15 @@ export async function startMapRolling({
   if (!mapConfig) {
     const error = '当前预设未包含地图配置'
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '地图制作无法启动',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -645,6 +888,15 @@ export async function startMapRolling({
   if (!validation.isValid) {
     const error = validation.errors[0]
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '地图制作无法启动',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -652,6 +904,15 @@ export async function startMapRolling({
   if (!stashValidation.valid) {
     const error = stashValidation.error
     ElMessage.error(error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '地图制作无法启动',
+        detail: error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error }
   }
 
@@ -662,6 +923,15 @@ export async function startMapRolling({
   })
   if (!recoveryValidation.valid) {
     ElMessage.error(recoveryValidation.error)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'warning',
+        badge: '配置无效',
+        title: '地图制作无法启动',
+        detail: recoveryValidation.error,
+        durationMs: 2800
+      })
+    }
     return { success: false, error: recoveryValidation.error }
   }
 
@@ -717,11 +987,39 @@ export async function startMapRolling({
     } else {
       const error = result?.error || '后台进程未返回有效进程标识'
       ElMessage.error('脚本执行失败: ' + error)
+      if (triggeredByHotkey) {
+        if (isAutomationLockBusyResult(result)) {
+          void notifyGameShortcutFeedback({
+            tone: 'warning',
+            badge: '任务繁忙',
+            title: '无法启动地图制作',
+            detail: formatAutomationLockBusyDetail(result, endShortcut),
+            durationMs: 2800
+          })
+        } else {
+          void notifyGameShortcutFeedback({
+            tone: 'error',
+            badge: '启动失败',
+            title: '地图制作启动失败',
+            detail: error,
+            durationMs: 3000
+          })
+        }
+      }
       void reportDiagnosticFailure('map', 'script_start', result, 'process_start_failed')
       return { ...(result || {}), success: false, error }
     }
   } catch (error) {
     ElMessage.error('启动制作失败: ' + error.message)
+    if (triggeredByHotkey) {
+      void notifyGameShortcutFeedback({
+        tone: 'error',
+        badge: '启动失败',
+        title: '地图制作启动失败',
+        detail: error.message || String(error),
+        durationMs: 3000
+      })
+    }
     void reportDiagnosticFailure('map', 'script_start', error, 'process_start_failed')
     return { success: false, error: error.message || String(error) }
   }
@@ -752,7 +1050,7 @@ export async function stopCrafting() {
 /**
  * 更新快捷键注册
  */
-export async function updateShortcuts(candidateShortcuts = null, { targetKey = '' } = {}) {
+export async function updateShortcuts(candidateShortcuts = null, { targetKey = '', rollbackOnFailure = true } = {}) {
   const settingsStore = useSettingsStore()
   const shortcuts = normalizeGlobalShortcutSettings(candidateShortcuts || settingsStore.globalShortcuts)
 
@@ -766,13 +1064,16 @@ export async function updateShortcuts(candidateShortcuts = null, { targetKey = '
   if (!useMapMechanicRollerStore().config.enabled) {
     delete registeredShortcuts.mechanicRollStart
   }
-  const initOptions = targetKey ? { targetKey } : undefined
-  const result = initOptions
+  const initOptions = {}
+  if (targetKey) initOptions.targetKey = targetKey
+  if (rollbackOnFailure === false) initOptions.rollbackOnFailure = false
+  const hasInitOptions = Object.keys(initOptions).length > 0
+  const result = hasInitOptions
     ? await electronApi.shortcut.initFromSettings(registeredShortcuts, initOptions)
     : await electronApi.shortcut.initFromSettings(registeredShortcuts)
   if (!result?.success) {
     const names = formatShortcutError(result, shortcuts)
-    if (targetKey && result?.rolledBack === false) {
+    if ((targetKey && result?.rolledBack === false) || (rollbackOnFailure === false && result?.rolledBack !== true)) {
       settingsStore.applyShortcutScopeState(result)
       return result
     }
@@ -796,7 +1097,7 @@ export async function commitGlobalShortcut(key, value) {
   } catch (error) {
     settingsStore.updateGlobalShortcuts({ [key]: previous[key] })
     try {
-      await updateShortcuts(previous)
+      await updateShortcuts(previous, { rollbackOnFailure: false })
       if (useFeatureModulesStore().isEnabled('price-check')) {
         await usePriceCheckStore().syncRuntime({ shortcut: previous[key] })
       }

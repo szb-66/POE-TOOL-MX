@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('loading-feedback-state', listener)
   },
   emergencyStopAll: () => ipcRenderer.invoke('emergency-stop-all'),
+  onEmergencyStopResult: (callback) => {
+    const listener = (_event, result) => callback(result)
+    ipcRenderer.on('emergency-stop-result', listener)
+    return () => ipcRenderer.removeListener('emergency-stop-result', listener)
+  },
   scanBatchCraftingInventory: (config) => ipcRenderer.invoke('batch-crafting-scan-inventory', config),
   stopBatchCraftingInventoryScan: () => ipcRenderer.invoke('batch-crafting-stop-scan'),
   onBatchCraftingScanProgress: (callback) => {
@@ -192,6 +197,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('shortcut-scope-changed', listener)
     return () => ipcRenderer.removeListener('shortcut-scope-changed', listener)
   },
+  showShortcutGameFeedback: (payload) => ipcRenderer.invoke('shortcut-show-game-feedback', payload),
   generateAndExecuteScript: (config) => {
     return ipcRenderer.invoke('generate-and-execute-script', config)
   },

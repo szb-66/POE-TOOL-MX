@@ -148,6 +148,10 @@ export class ElevatedAutomationBroker extends EventEmitter {
     }
   }
 
+  clearStandardGameElevationCache() {
+    this.standardGameElevationExpiresAt = 0
+  }
+
   async isCurrentProcessElevated(pythonPath = '') {
     if (this.platform !== 'win32') return false
     if (this.currentElevatedCache !== null) return this.currentElevatedCache

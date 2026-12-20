@@ -618,20 +618,32 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
     }
   })
 
+  const PORTAL_LOCK_OWNER = '一键回城'
+
   ipcMain.handle('combat-execute-portal', async (_event, payload) => {
     if (!isPlainObject(payload) || !isPlainObject(payload.config)) {
       return { success: false, error: '回城配置参数无效' }
     }
     if (isAlive(portalProcess) || startingPortal) {
-      return { success: false, busy: true, error: '回城流程正在执行' }
+      return { success: false, busy: true, code: 'AUTOMATION_LOCK_BUSY', lockOwner: PORTAL_LOCK_OWNER, error: '回城流程正在执行' }
+    }
+    const config = normalizeCombatAssist(payload.config)
+    const validation = validatePortalAssist(config)
+    if (!validation.isValid) return { success: false, error: validation.errors[0] || '回城配置无效' }
+    const pythonPath = python.detectPythonPath()
+    if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
+    const lockGate = automationLock?.acquire?.(PORTAL_LOCK_OWNER) || { success: true }
+    if (!lockGate.success) {
+      return {
+        success: false,
+        busy: true,
+        code: 'AUTOMATION_LOCK_BUSY',
+        lockOwner: lockGate.owner || '',
+        error: lockGate.error || `另一项自动化正在运行：${lockGate.owner || '其他任务'}`
+      }
     }
     startingPortal = true
     try {
-      const config = normalizeCombatAssist(payload.config)
-      const validation = validatePortalAssist(config)
-      if (!validation.isValid) return { success: false, error: validation.errors[0] || '回城配置无效' }
-      const pythonPath = python.detectPythonPath()
-      if (!pythonPath) return { success: false, error: '未找到Python可执行文件' }
       const activation = await window.activateGameWindow('combat-portal')
       if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
       const portalTiming = pythonAutomationTiming(payload.automationTiming)
@@ -647,6 +659,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       return { success: false, error: error.message }
     } finally {
       startingPortal = false
+      automationLock?.release?.(PORTAL_LOCK_OWNER)
     }
   })
 

@@ -735,6 +735,34 @@ export class MechanicFeedbackOverlayManager {
     })
   }
 
+  showGameNotice({
+    tone = 'warning',
+    badge = '提示',
+    title = '',
+    detail = '',
+    durationMs = 2800,
+    gameBounds = undefined
+  } = {}) {
+    const normalizedTitle = String(title || '').trim()
+    const normalizedDetail = String(detail || '').trim()
+    if (!normalizedTitle && !normalizedDetail) return null
+    const allowedTones = new Set(['info', 'warning', 'error', 'alert', 'started', 'matched'])
+    const normalizedTone = allowedTones.has(tone) ? tone : 'warning'
+    const normalizedDuration = Math.min(6000, Math.max(1200, Number(durationMs) || 2800))
+    return this.showBanner({
+      tone: normalizedTone,
+      badge: String(badge || '').trim(),
+      title: normalizedTitle || normalizedDetail,
+      detail: normalizedDetail,
+      stopCode: '',
+      operations: 0,
+      durationMs: normalizedDuration
+    }, {
+      ...(gameBounds !== undefined ? { gameBounds } : {}),
+      matchedScreenRegions: []
+    })
+  }
+
   hide(sessionId) {
     if (sessionId && sessionId !== this.generation) return false
     this.cancelHideTimer()

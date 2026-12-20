@@ -606,7 +606,11 @@ test('查价复制助手在未连接高权限 Host 时优先走本地常驻进�
     try {
       await assertWindowsGameForeground('python')
     } catch (error) {
-      assert.equal(error?.code, 'GAME_NOT_FOREGROUND')
+      assert.ok(
+        error?.code === 'GAME_NOT_FOREGROUND'
+          || (error?.code === 'INVALID_REQUEST' && error?.details?.exitCode === 24),
+        `预期 GAME_NOT_FOREGROUND 或管理员游戏前台 exitCode=24，实际：${error?.code}`
+      )
     }
     assert.equal(probeGameCalls, 0, '本地常驻检查不应触发冷启动 probeGameElevation')
     assert.equal(execCalls, 0, '本地常驻检查不应回退一次性 execSmart')
@@ -1026,23 +1030,23 @@ try:
         "type": "hotkey-sync",
         "requestId": req_id,
         "shortcuts": [
-            {"key": "mechanicRollStart", "accelerator": "F1"},
-            {"key": "end", "accelerator": "Alt+3"},
+            {"key": "mechanicRollStart", "accelerator": "F23"},
+            {"key": "end", "accelerator": "Alt+Shift+F24"},
         ],
     })
     res = [m for m in sent if m.get("type") == "hotkey-sync-result"][-1]
-    assert set(res["registered"]) == {"F1", "Alt+3"}, res
+    assert set(res["registered"]) == {"F23", "Alt+Shift+F24"}, res
     assert res["failed"] == [], res
 
     # stop_all() 不得注销活动热键（急停后快捷键仍应保持可用）
     session.stop_all()
-    f1_id = session.hotkey_controller._registered_by_acc["F1"]["id"]
+    f23_id = session.hotkey_controller._registered_by_acc["F23"]["id"]
     session.hotkey_controller._api.post_thread_message(
-        session.hotkey_controller._thread_id, host.WM_HOTKEY, f1_id, 0
+        session.hotkey_controller._thread_id, host.WM_HOTKEY, f23_id, 0
     )
     assert ev.wait(2.0), "WM_HOTKEY did not fire after stop_all"
     trigs = [m for m in sent if m.get("type") == "hotkey-triggered"]
-    assert trigs == [{"type": "hotkey-triggered", "key": "mechanicRollStart", "accelerator": "F1"}], trigs
+    assert trigs == [{"type": "hotkey-triggered", "key": "mechanicRollStart", "accelerator": "F23"}], trigs
 finally:
     session.close_hotkeys()
 print(json.dumps({"ok": True}))

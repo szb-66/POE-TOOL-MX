@@ -21,6 +21,10 @@ import {
   CONFIGURATION_ACTIONS,
   CONFIGURATION_MODULES
 } from '../domains/configurationGuide/configurationIssues.js'
+import {
+  buildPriceCheckConfigMissingDetail,
+  notifyGameShortcutFeedback
+} from '../utils/gameShortcutFeedback.js'
 
 const STORAGE_KEY = 'priceCheckSettings'
 
@@ -409,7 +413,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     return settingsCommitQueue
   }
 
-  async function checkHoveredItem({ configurationGuideBypass = false } = {}) {
+  async function checkHoveredItem({ configurationGuideBypass = false, triggeredByHotkey = false } = {}) {
     if (!useFeatureModulesStore().isEnabled('price-check')) {
       throw new Error('查价功能尚未添加，请先从侧边栏“更多”中添加')
     }
@@ -417,6 +421,15 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     if (!configurationGuideBypass) {
       const check = collectConfiguration(CONFIGURATION_ACTIONS.capture)
       if (!check.ok) {
+        if (triggeredByHotkey) {
+          void notifyGameShortcutFeedback({
+            tone: 'warning',
+            badge: '缺少配置',
+            title: '查价尚未完成前置配置',
+            detail: buildPriceCheckConfigMissingDetail(check.issues),
+            durationMs: 3000
+          })
+        }
         return runWithConfigurationGuide({
           moduleId: CONFIGURATION_MODULES.priceCheck,
           actionId: CONFIGURATION_ACTIONS.capture,

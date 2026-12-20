@@ -29,7 +29,7 @@ import { registerApplicationUpdateHandlers } from './update.js'
 import { registerJunfengHandlers } from './junfeng.js'
 import { registerAutomationTimingHandlers } from './automationTiming.js'
 import { registerFeedbackHandlers } from './feedback.js'
-import { registerEmergencyStopHandlers } from './emergencyStop.js'
+import { registerEmergencyStopHandlers, triggerEmergencyStopFromShortcut } from './emergencyStop.js'
 import { registerConfigTransferHandlers } from './configTransfer.js'
 import { registerConfigurationGuideHandlers } from './configurationGuide.js'
 import { registerFaustusHandlers } from './faustus.js'
@@ -62,14 +62,27 @@ export function registerIpcHandlers(dependencies) {
     localizationRuntime: dependencies.localizationRuntime,
     crafting,
     shortcut,
-    analysisRules
+    analysisRules,
+    automationLock
   })
   registerStashTabHandlers(python, window, fileWatcher, { onboardingTelemetry })
   registerFileHandlers(fileWatcher, itemParser, itemMatcher, window, crafting, dependencies.localizationRuntime, analysisRules, onboardingTelemetry)
+  const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum, getMainWindow })
   registerShortcutHandlers(shortcut, window, {
     onboardingTelemetry,
     shortcutFailureTracker: dependencies.shortcutFailureTracker || null,
+    elevatedHotkeyEnsurer: dependencies.elevatedHotkeyEnsurer || null,
+    mechanicFeedbackOverlay,
     onTriggered: (key) => {
+      if (key === 'end') {
+        return triggerEmergencyStopFromShortcut({
+          emergencyStop,
+          shortcut,
+          getMainWindow,
+          mechanicFeedbackOverlay,
+          reason: 'shortcut'
+        })
+      }
       if (key === 'priceCheck') {
         priceCheck?.beginHotkeyCapture?.()
         return
@@ -100,7 +113,6 @@ export function registerIpcHandlers(dependencies) {
     featureUsage,
     onboardingTelemetry
   })
-  const emergencyStop = registerEmergencyStopHandlers({ chaosRecipe, stashPickup, junfeng, faustus, puzzle, mapTracker, sanctum, getMainWindow })
   if (sanctum) registerSanctumHandlers(sanctum, { getMainWindow, emergencyStop, featureUsage, onboardingTelemetry })
   if (faustus && featureUsage) faustus.featureUsage = featureUsage
   if (faustus) registerFaustusHandlers(faustus, window, getMainWindow)

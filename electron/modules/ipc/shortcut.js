@@ -12,7 +12,13 @@ import { ipcMain } from 'electron'
 export function registerShortcutHandlers(
   shortcut,
   window,
-  { onTriggered = null, onboardingTelemetry = null, shortcutFailureTracker = null } = {}
+  {
+    onTriggered = null,
+    onboardingTelemetry = null,
+    shortcutFailureTracker = null,
+    elevatedHotkeyEnsurer = null,
+    mechanicFeedbackOverlay = null
+  } = {}
 ) {
   const {
     registerConfiguredShortcut,
@@ -106,6 +112,23 @@ export function registerShortcutHandlers(
     }
   }
 
+  const maybeEnsureElevatedHotkeys = (source) => {
+    if (!elevatedHotkeyEnsurer || typeof elevatedHotkeyEnsurer.ensureForForeground !== 'function') return
+    const scope = getScopeState?.() || {}
+    if (
+      scope.gameForeground === true
+      && !scope.captureSuspended
+      && Array.isArray(scope.intended)
+      && scope.intended.length > 0
+    ) {
+      void elevatedHotkeyEnsurer.ensureForForeground({
+        gameForeground: true,
+        gamePid: scope.processId,
+        source
+      })
+    }
+  }
+
   const recordShortcutFailure = (result, operation = 'shortcut_registration') => {
     if (shortcutFailureTracker && typeof shortcutFailureTracker.recordConfirmedFailure === 'function') {
       shortcutFailureTracker.recordConfirmedFailure(result, { operation, recordDiagnostics: false })
@@ -189,6 +212,7 @@ export function registerShortcutHandlers(
       })
     }
     broadcastScopeState()
+    if (result.success) maybeEnsureElevatedHotkeys('register-shortcut')
     return {
       success: result.success,
       deferred: Boolean(result.deferred),
@@ -203,6 +227,7 @@ export function registerShortcutHandlers(
   ipcMain.handle('unregister-global-shortcut', async (_event, accelerator) => {
     const result = unregisterConfiguredShortcut(accelerator)
     broadcastScopeState()
+    if (result.success) maybeEnsureElevatedHotkeys('register-shortcut')
     return { success: result.success }
   })
 
@@ -224,6 +249,7 @@ export function registerShortcutHandlers(
     if (!result.success) {
       recordShortcutFailure(result)
     }
+    if (entries.length > 0) maybeEnsureElevatedHotkeys('init-shortcuts')
     return {
       ...getScopeState(),
       success: result.success,
@@ -267,5 +293,31 @@ export function registerShortcutHandlers(
 
   ipcMain.handle('end-shortcut-capture', () => {
     return releaseCaptureSuspension({ broadcast: false })
+  })
+
+  // IPC: 游戏前台热键拦截/报错的非抢焦游戏内轻提示（纯展示浮窗，绝不抢占游戏焦点）
+  ipcMain.handle('shortcut-show-game-feedback', (_event, payload = {}) => {
+    if (!mechanicFeedbackOverlay || typeof mechanicFeedbackOverlay.showGameNotice !== 'function') {
+      return { shown: false, reason: 'overlay_unavailable' }
+    }
+    const scope = getScopeState?.() || {}
+    const mainWindow = getMainWindow?.()
+    const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.isFocused?.())
+    const shouldShow = Boolean(
+      payload?.force === true
+      || scope.gameForeground === true
+      || (scope.available === false && !mainFocused)
+    )
+    if (!shouldShow) {
+      return { shown: false, reason: 'not_foreground' }
+    }
+    const sessionId = mechanicFeedbackOverlay.showGameNotice({
+      tone: payload?.tone || 'warning',
+      badge: payload?.badge ?? '提示',
+      title: payload?.title || '',
+      detail: payload?.detail || '',
+      durationMs: payload?.durationMs || 2800
+    })
+    return { shown: Boolean(sessionId), sessionId: sessionId || null }
   })
 }

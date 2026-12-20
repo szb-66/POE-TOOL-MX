@@ -33,6 +33,7 @@ let scopeAvailable = true
 let scopeReason = ''
 let scopeWindowTitle = ''
 let scopeProcessName = ''
+let scopeProcessId = 0
 // 快捷键录制暂挂标记：录制期间跳过所有全局注册（包括休眠/解锁后的 reregisterActive 与作用域变更）
 let captureSuspended = false
 // 最近一次实际注册尝试的结果。失焦只注销活动快捷键，不清除用户尚未看到的冲突结论。
@@ -571,10 +572,17 @@ export function setScopeEnabled(enabled) {
 export function setScopeActive(active, details = {}) {
   scopeActive = Boolean(active)
   stateRevision += 1
+  if (!scopeActive) {
+    scopeProcessId = 0
+  }
   if (details && typeof details === 'object') {
     if (typeof details.reason === 'string') scopeReason = details.reason
     if (typeof details.title === 'string') scopeWindowTitle = details.title
     if (typeof details.processName === 'string') scopeProcessName = details.processName
+    if (scopeActive && details.pid !== undefined) {
+      const parsedPid = Number(details.pid)
+      scopeProcessId = Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : 0
+    }
   }
   const { failed, failedDetails } = applyScope()
   return { success: failed.length === 0, failed, failedDetails: cloneFailedDetails(failedDetails) }
@@ -684,9 +692,10 @@ export function retryFailedShortcuts() {
  */
 export function reregisterActive() {
   stateRevision += 1
+  const alreadyCleared = new Set(localRegisteredKeys)
   clearLocalElectronShortcuts()
   registeredShortcuts.forEach((_callback, accelerator) => {
-    safeUnregister(accelerator)
+    if (!alreadyCleared.has(accelerator)) safeUnregister(accelerator)
   })
   registeredShortcuts.clear()
   if (captureSuspended) {
@@ -711,6 +720,7 @@ export function getScopeState() {
     reason: scopeReason,
     windowTitle: scopeWindowTitle,
     processName: scopeProcessName,
+    processId: scopeProcessId,
     registered: [...registeredShortcuts.keys()],
     intended: [...intendedShortcuts.keys()],
     failed: [...lastScopeFailures],

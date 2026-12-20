@@ -721,6 +721,25 @@ def foreground_game_state():
     return matched, title, reason, process_name, window_bounds(hwnd) if matched else None
 
 
+def foreground_game_state_with_pid():
+    """读取当前前台游戏状态并附带前台游戏进程 PID（非游戏前台时 PID 为 0）。"""
+    api = get_win32_api()
+    if api is None:
+        return False, "", "unsupported-platform", "", None, 0
+    hwnd = api.user32.GetForegroundWindow()
+    if not hwnd:
+        return False, "", "no-foreground-window", "", None, 0
+    matched, title, reason, process_name, pid = inspect_window_match(hwnd)
+    return (
+        matched,
+        title,
+        reason,
+        process_name,
+        window_bounds(hwnd) if matched else None,
+        int(pid or 0) if matched else 0,
+    )
+
+
 def is_game_foreground():
     api = get_win32_api()
     if api is None:

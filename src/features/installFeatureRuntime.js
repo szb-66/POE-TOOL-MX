@@ -222,7 +222,7 @@ export function installFeatureRuntime({ router }) {
   }
 
   for (const [id, adapter] of Object.entries(adapters)) adapterDisposers.push(registerFeatureRuntimeAdapter(id, adapter))
-  setFeatureShortcutSynchronizer(() => updateShortcuts())
+  setFeatureShortcutSynchronizer(() => updateShortcuts(null, { rollbackOnFailure: false }))
 
   async function initialize({ waitForBackground = null, waitForAccount = null } = {}) {
     const warnings = []

@@ -19,6 +19,7 @@ from poe_runtime_common import (  # noqa: E402
     enable_per_monitor_dpi_awareness,
     ensure_utf8_stdio,
     foreground_game_state,
+    foreground_game_state_with_pid,
     game_window_process_names,
     game_window_title_priority,
     game_window_titles,
@@ -32,6 +33,7 @@ POLL_INTERVAL_SECONDS = 0.25
 
 is_running = True
 _last_foreground_state = None
+_DEFAULT_FOREGROUND_GAME_STATE = foreground_game_state
 
 ensure_utf8_stdio()
 enable_per_monitor_dpi_awareness()
@@ -60,11 +62,20 @@ def main():
 
     def _poll_once():
         global _last_foreground_state
-        game, title, reason, process_name, bounds = foreground_game_state()
-        foreground_state = (game, reason, process_name, bounds)
+        if foreground_game_state is _DEFAULT_FOREGROUND_GAME_STATE:
+            game, title, reason, process_name, bounds, pid = foreground_game_state_with_pid()
+        else:
+            raw = foreground_game_state()
+            if len(raw) >= 6:
+                game, title, reason, process_name, bounds, pid = raw[:6]
+            else:
+                game, title, reason, process_name, bounds = raw
+                pid = 0
+        pid = int(pid or 0) if game else 0
+        foreground_state = (game, reason, process_name, bounds, pid)
         if foreground_state != _last_foreground_state:
             _last_foreground_state = foreground_state
-            emit("foreground", game=game, title=title, reason=reason, processName=process_name, bounds=bounds)
+            emit("foreground", game=game, title=title, reason=reason, processName=process_name, bounds=bounds, pid=pid)
 
     watchdog = ParentWatchdog(on_exit=_stop, watch_parent_pid=True, watch_stdin=True).start()
     try:

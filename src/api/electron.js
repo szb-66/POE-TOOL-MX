@@ -518,6 +518,7 @@ const mockApi = {
     onState: () => () => {}
   },
   emergencyStopAll: () => Promise.resolve({ success: true, stopped: [], failed: [] }),
+  onEmergencyStopResult: () => () => {},
   batchCrafting: {
     scanInventory: () => Promise.resolve({ success: false, error: '仅 Electron 客户端支持背包扫描' }),
     stopScan: () => Promise.resolve({ success: true, stopped: false }),
@@ -664,6 +665,7 @@ const mockApi = {
     onTriggered: () => () => { },
     onInit: () => () => { },
     onScopeChanged: () => () => { },
+    showGameFeedback: () => Promise.resolve({ shown: false }),
   },
   window: {
     minimize: () => { },
@@ -1028,6 +1030,7 @@ export const electronApi = isElectron ? {
     onState: (callback) => window.electronAPI.onLoadingFeedbackState?.(callback) || (() => {})
   },
   emergencyStopAll: () => window.electronAPI.emergencyStopAll?.(),
+  onEmergencyStopResult: (callback) => window.electronAPI.onEmergencyStopResult?.(callback) || (() => {}),
   batchCrafting: {
     scanInventory: (config) => window.electronAPI.scanBatchCraftingInventory?.(craftingIpcPayload(config)),
     stopScan: () => window.electronAPI.stopBatchCraftingInventoryScan?.(),
@@ -1129,6 +1132,7 @@ export const electronApi = isElectron ? {
     onTriggered: (callback) => window.electronAPI.onShortcutTriggered?.(callback) || (() => {}),
     onInit: (callback) => window.electronAPI.onInitShortcuts?.(callback) || (() => {}),
     onScopeChanged: (callback) => window.electronAPI.onShortcutScopeChanged?.(callback) || (() => {}),
+    showGameFeedback: (payload) => window.electronAPI.showShortcutGameFeedback?.(craftingIpcPayload(payload)) ?? Promise.resolve({ shown: false }),
   },
 
   window: {
