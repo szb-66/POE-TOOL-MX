@@ -39,6 +39,15 @@ const HOTKEY_CAPTURE_TTL_MS = 3000
 const HOTKEY_CAPTURE_DEBOUNCE_MS = 150
 const DC_RATE_SUCCESS_TTL_MS = 15 * 60 * 1000
 const DC_RATE_FAILURE_COOLDOWN_MS = 60 * 1000
+const SLOW_QUERY_THRESHOLD_MS = 5000
+const SLOW_QUERY_HINT_GENERIC = '官方市集当前响应较慢，可能处于高峰拥堵或受网络代理 / 加速器节点影响'
+
+function formatSlowSearchHint(searchDurationMs) {
+  if (Number.isFinite(searchDurationMs) && searchDurationMs >= 100) {
+    return `官方市集响应较慢（搜索耗时 ${(searchDurationMs / 1000).toFixed(1)} 秒），也可尝试切换网络代理 / 加速器节点`
+  }
+  return SLOW_QUERY_HINT_GENERIC
+}
 
 function createSentinelCaptureError() {
   const error = new ChaosRecipeError(
@@ -395,6 +404,7 @@ export class PriceCheckService {
     observationReporter = null,
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
+    slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
     onTelemetryError = null
   }) {
     this.auth = auth
@@ -431,6 +441,10 @@ export class PriceCheckService {
     this.localizedCurrencyCache = new Map()
     this.now = now
     this.distributionWait = distributionWait
+    this.slowQueryThresholdMs = Number.isFinite(Number(slowQueryThresholdMs)) && Number(slowQueryThresholdMs) > 0
+      ? Number(slowQueryThresholdMs)
+      : SLOW_QUERY_THRESHOLD_MS
+    this.loadingSlowTimer = null
     this.catalogRefreshPending = null
     this.controller = null
     this.requestSequence = 0
@@ -641,10 +655,23 @@ export class PriceCheckService {
     return Boolean(state && state.status && state.status !== 'idle')
   }
 
+  clearLoadingSlowTimer(targetTimer = null) {
+    if (targetTimer) {
+      clearTimeout(targetTimer)
+      if (this.loadingSlowTimer === targetTimer) this.loadingSlowTimer = null
+      return
+    }
+    if (this.loadingSlowTimer) {
+      clearTimeout(this.loadingSlowTimer)
+      this.loadingSlowTimer = null
+    }
+  }
+
   clear() {
     this.requestSequence += 1
     this.captureSequence += 1
     this.resetHotkeyCaptureState()
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     this.controller = null
     this.client.clearCache()
@@ -832,10 +859,16 @@ export class PriceCheckService {
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
       ? { itemDust: rest.model ? computeUniqueDustForModel(rest.model) : null }
       : {}
+    const progressMeta = rest.status !== undefined
+      && rest.status !== 'loading'
+      && !Object.prototype.hasOwnProperty.call(rest, 'loadingProgress')
+      ? { loadingProgress: null }
+      : {}
     return {
       ...rest,
       ...dustMeta,
       ...errorMeta,
+      ...progressMeta,
       shortcut: this.runtime.shortcut,
       ...(rules ? { rules } : {})
     }
@@ -1049,6 +1082,7 @@ export class PriceCheckService {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境不支持从游戏捕获物品')
     }
     this.requestSequence += 1
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     this.controller = null
     this.latest = null
@@ -1865,6 +1899,7 @@ export class PriceCheckService {
       this.activeCaptureSessionId = `session-${++this.captureSessionSequence}`
     }
     const itemText = rawItemText || (model ? this.lastItemText : '')
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     const controller = new AbortController()
     this.controller = controller
@@ -2001,12 +2036,53 @@ export class PriceCheckService {
     let effectiveQuery = query
     let degradedWithoutBaseType = false
     this.latest = null
+    let sessionSlowTimer = null
+    const clearSessionSlowTimer = () => {
+      if (!sessionSlowTimer) return
+      this.clearLoadingSlowTimer(sessionSlowTimer)
+      sessionSlowTimer = null
+    }
+    const armSessionSlowTimer = (onSlow) => {
+      clearSessionSlowTimer()
+      const timer = setTimeout(() => {
+        if (sessionSlowTimer === timer) sessionSlowTimer = null
+        if (this.loadingSlowTimer === timer) this.loadingSlowTimer = null
+        if (requestSequence !== this.requestSequence || controller.signal.aborted) return
+        onSlow()
+      }, this.slowQueryThresholdMs)
+      timer.unref?.()
+      sessionSlowTimer = timer
+      this.loadingSlowTimer = timer
+    }
+    const stage1Progress = {
+      stage: 'searching',
+      message: '正在搜索官方市集挂单…',
+      matchedTotal: null,
+      fetchingCount: 0,
+      searchDurationMs: null,
+      slow: false,
+      slowHint: ''
+    }
     this.createOverlay({
       status: 'loading', league, model: currentModel, options,
       settingsRevision: this.settingsRevision, dcRate: this.currentDcRate(league),
-      catalog: this.catalogStatus, auth: this.auth.getStatus(), query
+      catalog: this.catalogStatus, auth: this.auth.getStatus(), query,
+      loadingProgress: stage1Progress
     }, { reposition })
     try {
+      const searchStartedAt = this.now()
+      let stage1SlowTriggered = false
+      armSessionSlowTimer(() => {
+        stage1SlowTriggered = true
+        this.updateOverlay({
+          status: 'loading',
+          loadingProgress: {
+            ...stage1Progress,
+            slow: true,
+            slowHint: SLOW_QUERY_HINT_GENERIC
+          }
+        })
+      })
       let search
       try {
         search = await this.client.search(league, effectiveQuery, { signal: controller.signal })
@@ -2040,9 +2116,45 @@ export class PriceCheckService {
           throw error
         }
       }
+      clearSessionSlowTimer()
+      const searchDurationMs = Math.max(0, this.now() - searchStartedAt)
       const allIds = resultIds(search).slice(0, 100)
       const ids = allIds.slice(0, 10)
-      const fetched = ids.length ? await this.client.fetch(search.id, ids, { signal: controller.signal }) : { result: [] }
+      let fetched = { result: [] }
+      if (ids.length) {
+        if (requestSequence !== this.requestSequence || controller.signal.aborted) {
+          throw new DOMException('查询已取消', 'AbortError')
+        }
+        const matchedTotal = Number(search.total) || resultIds(search).length
+        const searchWasSlow = stage1SlowTriggered || searchDurationMs >= this.slowQueryThresholdMs
+        const stage2Progress = {
+          stage: 'fetching',
+          message: `已找到 ${matchedTotal} 个挂单，正在拉取前 ${ids.length} 条详情…`,
+          matchedTotal,
+          fetchingCount: ids.length,
+          searchDurationMs,
+          slow: searchWasSlow,
+          slowHint: searchWasSlow ? formatSlowSearchHint(searchDurationMs) : ''
+        }
+        this.updateOverlay({
+          status: 'loading',
+          loadingProgress: stage2Progress
+        })
+        if (!searchWasSlow) {
+          armSessionSlowTimer(() => {
+            this.updateOverlay({
+              status: 'loading',
+              loadingProgress: {
+                ...stage2Progress,
+                slow: true,
+                slowHint: SLOW_QUERY_HINT_GENERIC
+              }
+            })
+          })
+        }
+        fetched = await this.client.fetch(search.id, ids, { signal: controller.signal, league })
+        clearSessionSlowTimer()
+      }
       this.assertLocalizationRevision(localizationRevision)
       if (requestSequence !== this.requestSequence) throw new DOMException('查询已取消', 'AbortError')
       const rawEntries = fetched.result.filter(Boolean)
@@ -2062,7 +2174,14 @@ export class PriceCheckService {
         updatedAt: new Date().toISOString()
       }
       this.reportStandardObservation(this.latest)
-      this.updateOverlay({ status: 'ready', ...this.latest, dcRate: this.currentDcRate(league), catalog: this.catalogStatus, auth: this.auth.getStatus() })
+      this.updateOverlay({
+        status: 'ready',
+        ...this.latest,
+        loadingProgress: null,
+        dcRate: this.currentDcRate(league),
+        catalog: this.catalogStatus,
+        auth: this.auth.getStatus()
+      })
       void this.refreshDcRate(league, { allowTradeSampleFallback: false })
       return structuredClone(this.latest)
     } catch (error) {
@@ -2090,11 +2209,14 @@ export class PriceCheckService {
       }
       this.updateOverlay({
         status: 'error',
+        loadingProgress: null,
         error: errorSnapshot(error),
         errorEntryId: error?.priceCheckErrorEntryId || '',
         auth: this.auth.getStatus()
       })
       throw error
+    } finally {
+      clearSessionSlowTimer()
     }
   }
 
@@ -2205,6 +2327,7 @@ export class PriceCheckService {
     this.requestSequence += 1
     this.captureSequence += 1
     this.resetHotkeyCaptureState()
+    this.clearLoadingSlowTimer()
     this.controller?.abort()
     this.controller = null
   }
@@ -2387,7 +2510,7 @@ export class PriceCheckService {
     )
     if (!ids.length) return structuredClone(latest)
     let fetched
-    try { fetched = await this.client.fetch(latest.result.queryId, ids, { signal }) }
+    try { fetched = await this.client.fetch(latest.result.queryId, ids, { signal, league: latest.league }) }
     catch (error) {
       latest.remainingResultIds.unshift(...ids)
       assertCurrent()
@@ -2443,7 +2566,7 @@ export class PriceCheckService {
         const ids = latest.remainingResultIds.splice(0, 10)
         let fetched
         try {
-          fetched = await this.client.fetch(latest.result.queryId, ids, { signal })
+          fetched = await this.client.fetch(latest.result.queryId, ids, { signal, league: latest.league })
         } catch (error) {
           latest.remainingResultIds.unshift(...ids)
           assertCurrent()

@@ -677,7 +677,8 @@ export async function createServices({
   const sharedInternationalDcRateService = serverMode.mode === 'international'
     ? new InternationalDcRateService({
         server: serverMode.server,
-        cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json')
+        cacheFile: serverMode.dataPath('faustus-dc-rate-cache.json'),
+        fetchImpl: electronNetFetch
       })
     : null
   const sharedFaustusDcRateService = serverMode.mode === 'international'

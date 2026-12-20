@@ -742,7 +742,8 @@ test('P1-2：net.fetch 超时抛 AbortError 及 response.text() 读体超时均�
     requestPoeCnJson(hangingBodySession, 'https://poe.game.qq.com/api/profile', { timeoutMs: 35 }),
     (err) => err?.code === CHAOS_ERROR_CODES.NETWORK_ERROR && /超时/.test(err.message)
   )
-  assert.equal(bodyCancelledCount, 2)
+  // PoeCnTradeClient 对只读搜索超时会清理连接池后轻量重试 1 次（2 次取消）+ requestPoeCnJson 1 次取消 = 3
+  assert.equal(bodyCancelledCount, 3)
 
   // 4. response.text() 读体阶段主动取消仍原样透传 AbortError
   const cancelBodyController = new AbortController()

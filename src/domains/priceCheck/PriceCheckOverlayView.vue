@@ -405,7 +405,10 @@
         <button class="secondary" :disabled="props.previewMode || state.status !== 'ready' || openingOfficial" :title="props.previewMode ? '预览模式不会打开网页' : '打开官方网页市集'" @click="openOfficial">网页市集</button>
       </section>
 
-      <div v-if="state.status === 'loading'" class="state-message" aria-live="polite">正在查询官方挂单…</div>
+      <div v-if="state.status === 'loading'" class="state-message" aria-live="polite">
+        <div class="loading-progress-primary">{{ loadingProgressText }}</div>
+        <div v-if="loadingSlowHint" class="loading-slow-hint">{{ loadingSlowHint }}</div>
+      </div>
       <div v-else-if="state.status === 'error'" class="state-message error error-state-card" role="alert">
         <div class="error-state-text">{{ stateErrorText }}</div>
         <div v-if="state.error?.code === 'QUERY_TOO_COMPLEX' && enabledMercenaryGroupCount > 0" class="error-recovery-actions">
@@ -973,6 +976,24 @@ const enabledSupportedMercenaryGroupCount = computed(() => (
     group?.enabled && (group.supports || []).some((support) => support?.enabled)
   )).length
 ))
+const loadingProgressText = computed(() => {
+  const progress = state.value?.loadingProgress
+  if (!progress || typeof progress !== 'object') return '正在查询官方挂单…'
+  if (typeof progress.message === 'string' && progress.message.trim()) return progress.message.trim()
+  if (progress.stage === 'fetching' && Number.isFinite(Number(progress.matchedTotal))) {
+    const total = Math.max(0, Number(progress.matchedTotal))
+    const count = Math.max(0, Number(progress.fetchingCount) || 0)
+    return count > 0
+      ? `已找到 ${total} 个挂单，正在拉取前 ${count} 条详情…`
+      : `已找到 ${total} 个挂单，正在整理结果…`
+  }
+  return '正在搜索官方市集挂单…'
+})
+const loadingSlowHint = computed(() => {
+  const progress = state.value?.loadingProgress
+  if (!progress || typeof progress !== 'object') return ''
+  return typeof progress.slowHint === 'string' ? progress.slowHint.trim() : ''
+})
 const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED'
   ? formatRateLimit(state.value.error)
   : state.value?.error?.message || '')
@@ -1973,6 +1994,8 @@ button:disabled { opacity: .45; cursor: default; }
 .listing-hover-popover { position: fixed; z-index: 9990; pointer-events: none; overflow: hidden; }
 .load-more { display: block; margin: 7px auto; }
 .state-message { padding: 10px; text-align: center; color: color-mix(in srgb, var(--brand-color) 78%, white); }
+.loading-progress-primary { line-height: 1.45; }
+.loading-slow-hint { margin-top: 5px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
 .error-state-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-base)); border-radius: var(--overlay-radius-md); background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-1)); }
 .error-state-text { color: color-mix(in srgb, var(--warning-color) 82%, white); font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .error-recovery-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }

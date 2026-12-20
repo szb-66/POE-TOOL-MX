@@ -121,13 +121,27 @@ export function extractDivineChaosValue(payload) {
   return null
 }
 
+/**
+ * 解析 poe.ninja 请求所用的 fetch 实现：
+ * 优先使用注入的 fetchImpl / Electron session.fetch / Electron net.fetch（自动继承系统代理与 PAC），
+ * 纯 Node 单测环境下平滑回退至 globalThis.fetch。
+ */
+export function resolveDcRateFetchImpl({ fetchImpl = null, session = null, net = null } = {}) {
+  if (typeof fetchImpl === 'function') return fetchImpl
+  if (typeof session?.fetch === 'function') return (url, options) => session.fetch(url, options)
+  if (typeof net?.fetch === 'function') return (url, options) => net.fetch(url, options)
+  return globalThis.fetch
+}
+
 async function fetchJson(fetchImpl, url) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   timer.unref?.()
   try {
+    // 兼容 Electron 43 net.fetch / session.fetch：不传 redirect:'manual'，也不依赖 Response.url。
     const response = await fetchImpl(url, {
       method: 'GET',
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
         'User-Agent': USER_AGENT
@@ -144,10 +158,10 @@ async function fetchJson(fetchImpl, url) {
 }
 
 export class InternationalDcRateService {
-  constructor({ server = getServer('international'), cacheFile = '', fetchImpl = fetch, now = () => Date.now() } = {}) {
+  constructor({ server = getServer('international'), cacheFile = '', fetchImpl = null, session = null, net = null, now = () => Date.now() } = {}) {
     this.server = getServer(server.id)
     this.cacheFile = String(cacheFile || '')
-    this.fetchImpl = fetchImpl
+    this.fetchImpl = resolveDcRateFetchImpl({ fetchImpl, session, net })
     this.now = now
     this.initialized = false
     this.leaguesCache = { items: [], fetchedAt: 0 }
