@@ -1129,6 +1129,40 @@ class Win32SrcCopyCapturer:
                 raise OSError(f"BitBlt(SRCCOPY) 失败: ({left},{top},{width}x{height})")
         raise OSError("BitBlt(SRCCOPY) 失败")
 
+    def grab_bgr(self, rect):
+        """零冗余拷贝直接输出连续 BGR numpy 数组（跳过 33MB bytearray 复制与慢速切片复制）。"""
+        import cv2
+        import numpy as np
+
+        if not isinstance(rect, dict):
+            raise TypeError("rect 必须为字典")
+        left = int(rect.get("left", 0))
+        top = int(rect.get("top", 0))
+        if "width" in rect and "height" in rect:
+            width = int(rect["width"])
+            height = int(rect["height"])
+        else:
+            width = int(rect.get("right", 0)) - left
+            height = int(rect.get("bottom", 0)) - top
+        if width <= 0 or height <= 0:
+            raise ValueError(f"无效截屏区域: {width}x{height}")
+
+        for attempt in range(2):
+            self._ensure_dc()
+            self._ensure_dib(width, height)
+            ok = self._gdi32.BitBlt(
+                self._memdc, 0, 0, width, height,
+                self._srcdc, left, top, self.ROP,
+            )
+            if ok:
+                self._gdi32.GdiFlush()
+                bgra_view = np.frombuffer(self._dib_array, dtype=np.uint8).reshape(height, width, 4)
+                return cv2.cvtColor(bgra_view, cv2.COLOR_BGRA2BGR)
+            self.close()
+            if attempt == 1:
+                raise OSError(f"BitBlt(SRCCOPY) 失败: ({left},{top},{width}x{height})")
+        raise OSError("BitBlt(SRCCOPY) 失败")
+
     def close(self):
         self._release_dib()
         if self._memdc:
@@ -1180,6 +1214,9 @@ def capture_region_bgr(rect, grabber=None):
     """截取指定区域并返回连续 BGR numpy 数组，未传 grabber 时自动释放 GDI 句柄。"""
     import numpy as np
     with mss_capture_context(grabber) as source:
+        grab_bgr_fn = getattr(source, "grab_bgr", None)
+        if callable(grab_bgr_fn):
+            return grab_bgr_fn(rect)
         shot = source.grab(rect)
         if hasattr(shot, "bgra") and hasattr(shot, "height") and hasattr(shot, "width"):
             frame = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)

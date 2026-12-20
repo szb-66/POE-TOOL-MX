@@ -156,6 +156,7 @@ class FakeOverlayBrowserWindow extends EventEmitter {
     this.ignoreMouseCalls = []
     this.focusableCalls = []
     this.alwaysOnTopCalls = []
+    this.contentProtectionCalls = []
     this.showInactiveCalls = 0
     this.showCalls = 0
     this.focusCalls = 0
@@ -175,7 +176,7 @@ class FakeOverlayBrowserWindow extends EventEmitter {
   setAlwaysOnTop(...args) { this.alwaysOnTopCalls.push(args) }
   setFocusable(val) { this.focusableCalls.push(val) }
   setIgnoreMouseEvents(...args) { this.ignoreMouseCalls.push(args) }
-  setContentProtection() {}
+  setContentProtection(flag) { this.contentProtectionCalls.push(Boolean(flag)) }
   setBounds(bounds) { this.bounds = bounds }
   getBounds() { return this.bounds }
   loadURL() { return Promise.resolve() }
@@ -512,7 +513,7 @@ test('加固 3：非抢焦游戏内轻提示严格遵守 setIgnoreMouseEvents(tr
 
   overlay.markRendererReady(win.webContents)
   assert.equal(win.showInactiveCalls, 1)
-  assert.equal(overlay.isCaptureProtected(), false, '空闲态游戏内轻提示展示时应关闭内容保护以支持 OBS 显示器采集')
+  assert.deepEqual(win.contentProtectionCalls, [true], '游戏内轻提示浮窗应保持创建时一次性常驻 setContentProtection(true)，运行期绝不动态翻转')
   assert.equal(win.sent.at(-1)?.payload?.title, '无法执行一键回城')
   assert.equal(win.sent.at(-1)?.payload?.detail, '当前正在执行自动入库，请稍候或按 Alt+3 急停')
 

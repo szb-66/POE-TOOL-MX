@@ -6921,7 +6921,7 @@ test('第二轮实机复现回归：未点进玩法洗词 Tab 时启动同步 aw
   try { fs.unlinkSync(diagLogPath) } catch { /* ignore */ }
 })
 
-test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setContentProtection 且洗词截屏期/快速连洗/外部轻提示保持硬隔离', async () => {
+test('常驻防截屏稳定性：玩法洗词浮窗创建时一次性开启 setContentProtection(true)，全生命周期运行期绝不动态翻转切换', async () => {
   const createdWindows = []
   const timers = []
   const intervals = []
@@ -6994,14 +6994,17 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
     clearIntervalFn: handle => { if (handle) handle.cleared = true }
   })
 
-  // 1. prime() 初始默认保持 setContentProtection(true) 与无鼠标转发
+  // 1. prime() 创建窗口时一次性开启 setContentProtection(true) 且无动态切换方法
   const win = overlay.prime()
-  assert.equal(overlay.isCaptureProtected(), true)
   assert.deepEqual(win.contentProtectionCalls, [true])
   assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]])
+  assert.equal(typeof overlay.setCaptureProtected, 'undefined')
+  assert.equal(typeof overlay.setCaptureActiveLock, 'undefined')
+  // 窗口创建时即锚定在游戏显示器坐标上，避免双屏异构 DPI 搬迁抖动
+  assert.ok(Number.isFinite(win.options.x) && Number.isFinite(win.options.y))
   overlay.markRendererReady(win.webContents)
 
-  // 2. 联动 MapMechanicRollerManager：冷启动 starting -> 下发 roll 前加锁 -> started -> 运行中外部轻提示 -> matched 绿框 -> 快速连洗 -> hide 恢复
+  // 2. 联动 MapMechanicRollerManager：冷启动 starting -> roll -> started -> 外部轻提示 -> matched 绿框 -> 快速连洗 -> alert -> hide 全程零翻转
   const child = new EventEmitter()
   child.pid = 9901
   child.killed = false
@@ -7016,7 +7019,6 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
       const cmd = JSON.parse(line)
       writtenTimeline.push({
         cmd: cmd.cmd,
-        captureProtectedAtWrite: overlay.isCaptureProtected(),
         highlightsVisibleAtWrite: Boolean(overlay.snapshot?.highlightsVisible)
       })
     }
@@ -7040,43 +7042,29 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
 
   const cfg = createDefaultMechanicRollerConfig('cn')
   const coldStartPromise = manager.start({ config: cfg })
-  // 冷启动 starting 横幅阶段尚未截屏，OBS 可录到（setContentProtection(false) 须在 showInactive 之前生效）
   assert.equal(overlay.snapshot?.tone, 'starting')
-  assert.equal(overlay.isCaptureProtected(), false)
-  const startingProtectIdx = win.events.findLastIndex(e => e[0] === 'contentProtection' && e[1] === false)
-  const startingShowIdx = win.events.findLastIndex(e => e[0] === 'showInactive')
-  assert.ok(startingProtectIdx >= 0 && startingProtectIdx < startingShowIdx, '必须在 showInactive() 之前关闭内容保护')
+  assert.deepEqual(win.contentProtectionCalls, [true], 'starting 阶段严禁动态翻转 setContentProtection')
 
-  // 等待 spawnOperation 拉起 Worker 并发送 ready，正式下发第一轮 roll
   await spawnedPromise
   triggerReady()
   const firstStart = await coldStartPromise
   assert.equal(firstStart.success, true)
   assert.equal(writtenTimeline.length, 1)
   assert.equal(writtenTimeline[0].cmd, 'roll')
-  assert.equal(writtenTimeline[0].captureProtectedAtWrite, true, '下发 roll 指令前必须同步切回 setContentProtection(true)')
+  assert.deepEqual(win.contentProtectionCalls, [true], '下发 roll 指令前严禁重复调用 setContentProtection')
 
-  // 收到 started 进入洗词截屏运行期：保持 setContentProtection(true)
   child.stdout.write(`EVENT ${JSON.stringify({ event: 'started', maxOperations: 100 })}\n`)
   assert.equal(overlay.snapshot?.tone, 'started')
-  assert.equal(overlay.isCaptureProtected(), true)
-  assert.equal(win.contentProtectionCalls.at(-1), true)
+  assert.deepEqual(win.contentProtectionCalls, [true])
 
-  // 洗词运行期间外部模块弹出游戏内快捷键轻提示：受 captureActiveLock 约束，绝不解除 setContentProtection(true)
   overlay.showGameNotice({
     tone: 'warning',
     badge: '任务繁忙',
     title: '无法执行一键回城',
     detail: '当前正在执行玩法洗词，请稍候或按 Alt+3 急停'
   })
-  assert.equal(overlay.isCaptureProtected(), true)
-  assert.equal(win.contentProtectionCalls.at(-1), true)
-  // 即使直接尝试调用 setCaptureProtected(false) 也会被截屏锁强制拦截
-  assert.equal(overlay.setCaptureProtected(false), true)
-  assert.equal(win.contentProtectionCalls.at(-1), true)
+  assert.deepEqual(win.contentProtectionCalls, [true])
 
-  // 洗词达标停机（matched + 命中绿框）：先释放锁，在 showInactive 前切为 setContentProtection(false) 供 OBS 显示器采集录制
-  const eventsBeforeMatched = win.events.length
   child.stdout.write(`EVENT ${JSON.stringify({
     event: 'stopped',
     stopCode: 'matched',
@@ -7090,22 +7078,16 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
   })}\n`)
   assert.equal(overlay.snapshot?.tone, 'matched')
   assert.equal(overlay.snapshot?.highlightsVisible, true)
-  assert.equal(overlay.isCaptureProtected(), false)
-  const matchedSlice = win.events.slice(eventsBeforeMatched)
-  const matchedOffIdx = matchedSlice.findIndex(e => e[0] === 'contentProtection' && e[1] === false)
-  const matchedShowIdx = matchedSlice.findIndex(e => e[0] === 'showInactive')
-  assert.ok(matchedOffIdx >= 0 && matchedOffIdx < matchedShowIdx, 'matched 命中绿框必须在 showInactive() 前切换为 setContentProtection(false)')
+  assert.deepEqual(win.contentProtectionCalls, [true], 'matched 命中绿框展示期间严禁动态关闭 setContentProtection')
 
-  // 快速连洗：在上一轮 matched 绿框尚未消失时立刻再次 start()，下发新一轮 roll 前必须清空绿框并切回 setContentProtection(true)
+  // 快速连洗：在上一轮 matched 绿框尚未消失时立刻再次 start()，下发新一轮 roll 前必须清空绿框
   const secondStart = await manager.start({ config: cfg })
   assert.equal(secondStart.success, true)
   assert.equal(writtenTimeline.length, 2)
   assert.equal(writtenTimeline[1].cmd, 'roll')
-  assert.equal(writtenTimeline[1].captureProtectedAtWrite, true, '快速连洗下发新一轮 roll 前必须立即切回 setContentProtection(true)')
   assert.equal(writtenTimeline[1].highlightsVisibleAtWrite, false, '快速连洗下发新一轮 roll 前必须清空上一轮命中绿框')
-  assert.equal(win.contentProtectionCalls.at(-1), true)
+  assert.deepEqual(win.contentProtectionCalls, [true])
 
-  // 第二轮停机（alert 缺通货）-> 自动切回 setContentProtection(false) 供 OBS 录到 -> hide() 后恢复 setContentProtection(true)
   child.stdout.write(`EVENT ${JSON.stringify({
     event: 'stopped',
     stopCode: 'missing_currency',
@@ -7113,11 +7095,10 @@ test('OBS 显示器采集兼容：玩法洗词浮窗按阶段动态切换 setCon
     operations: 2
   })}\n`)
   assert.equal(overlay.snapshot?.tone, 'alert')
-  assert.equal(overlay.isCaptureProtected(), false)
+  assert.deepEqual(win.contentProtectionCalls, [true])
 
   overlay.hide()
-  assert.equal(overlay.isCaptureProtected(), true, 'hide() 隐藏窗口后应恢复 setContentProtection(true)')
-  assert.equal(win.contentProtectionCalls.at(-1), true)
+  assert.deepEqual(win.contentProtectionCalls, [true], '全生命周期仅在窗口创建时调用一次 setContentProtection(true)，绝不动态翻转')
   assert.deepEqual(win.ignoreMouseCalls, [[true, { forward: false }]], '全程保持 setIgnoreMouseEvents(true, { forward: false }) 不变')
 
   await manager.cleanup()
@@ -7257,11 +7238,12 @@ test('命中浮窗置顶重申、hide 渲染层重置、崩溃自愈、showGameN
     matchedScreenRegions: matchedRegions4K
   })
   const matchEvents = win1.events.slice(idxBeforeMatch)
-  const protectOffIdx = matchEvents.findIndex(e => e[0] === 'contentProtection' && e[1] === false)
+  const protectCallsInMatch = matchEvents.filter(e => e[0] === 'contentProtection')
   const topmostIdx = matchEvents.findIndex(e => e[0] === 'alwaysOnTop' && e[1] === true && e[2] === 'screen-saver')
   const showIdx = matchEvents.findIndex(e => e[0] === 'showInactive')
   const moveTopIdx = matchEvents.findIndex(e => e[0] === 'moveTop')
-  assert.ok(protectOffIdx >= 0 && protectOffIdx < showIdx, 'matched 须在 showInactive 前关闭内容保护')
+  assert.deepEqual(protectCallsInMatch, [], 'matched 展示期间严禁动态切换 setContentProtection')
+  assert.deepEqual(win1.contentProtectionCalls, [true], '浮窗全生命周期仅在创建时一次性开启 setContentProtection(true)')
   assert.ok(topmostIdx >= 0 && topmostIdx < showIdx, 'matched 须在 showInactive 前重申 screen-saver 置顶')
   assert.ok(moveTopIdx > showIdx, 'matched 须在 showInactive 后调用 moveTop 提至 Z 序顶端')
 
@@ -7733,7 +7715,7 @@ test('消除命中浮窗偶发慢尾：页内导航不误清 rendererReady、did
 
   // 4. MapMechanicRollerManager 在 syncRuntimeConfig(enabled=true) 时第一时间 prime 浮窗
   let primeCount = 0
-  const fakeOverlay = { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {}, setCaptureActiveLock: () => {}, setCaptureProtected: () => {} }
+  const fakeOverlay = { prime: () => { primeCount += 1 }, showForStatus: () => {}, clearHighlights: () => {} }
   const mgr = new MapMechanicRollerManager({
     python: { detectPythonPath: () => 'python' },
     feedbackOverlay: fakeOverlay,
@@ -8362,7 +8344,7 @@ print("PY_BOTTOM_ANCHOR_RTT_STEADY_OK")
   assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_BOTTOM_ANCHOR_RTT_STEADY_OK')
 })
 
-test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、match_reverted 撤回、stopped 100% 同步识别正文', async () => {
+test('主进程与前端 Store 联测：match_preview 秒弹浮窗且零动态翻转防截屏、match_reverted 撤回、stopped 100% 同步识别正文', async () => {
   setActivePinia(createPinia())
   const store = useMapMechanicRollerStore()
 
@@ -8412,7 +8394,7 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、
   const cfg = createDefaultMechanicRollerConfig('cn')
   await mgr.start({ config: { ...cfg, enabled: true }, preset: cfg.presets[0] })
 
-  // 1. 命中瞬间收到 match_preview：立即弹出浮窗且保持 captureActiveLock=true，同时主界面正文立刻同步
+  // 1. 命中瞬间收到 match_preview：立即弹出浮窗且不触发任何动态 setContentProtection / captureLock 翻转，同时主界面正文立刻同步
   const previewObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 112%'] }
   const previewDec = { stop: true, stopCode: 'matched', reason: '命中命能 112%' }
   fakeChild.stdout.write(`EVENT ${JSON.stringify({
@@ -8425,7 +8407,7 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、
     matchedScreenRegions: [{ left: 1100, top: 200, width: 280, height: 20, text: '神圣动物掉落的命能数量提高 112%' }]
   })}\n`)
   assert.equal(overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length, 1)
-  assert.equal(overlayCalls.filter(c => c.type === 'captureLock').at(-1)?.val, true, '预览期间必须保持 DWM 截屏保护锁')
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock' || c.type === 'protect').length, 0, '常驻防截屏模式下运行期严禁触发动态防截屏切换')
   assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 112%'])
 
   // 2. 若稳态复核发现被滞后回包洗掉了：收到 match_reverted -> 立即 hide() 撤回误命中浮窗并同步最新词条
@@ -8439,7 +8421,7 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、
   assert.equal(overlayCalls.at(-2)?.type === 'hide' || overlayCalls.some(c => c.type === 'hide'), true, '撤回误命中必须立即隐藏浮窗')
   assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['额外生成 12 只魔法 2 阶神圣动物', '神圣动物掉落的命能数量提高 81%'])
 
-  // 3. 再次命中并稳态确认（alreadyPreviewed=true）：stopped 不重复闪烁浮窗，但解锁保护态并保持正文 100% 同步
+  // 3. 再次命中并稳态确认（alreadyPreviewed=true）：stopped 不重复闪烁浮窗，且零动态翻转防截屏，保持正文 100% 同步
   const finalObs = { found: true, rarity: 'rare', affixLines: ['神圣动物掉落的命能数量提高 138%'] }
   const finalDec = { stop: true, stopCode: 'matched', reason: '命中命能 138%' }
   fakeChild.stdout.write(`EVENT ${JSON.stringify({
@@ -8462,7 +8444,7 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、
   })}\n`)
   const showCountAfterStop = overlayCalls.filter(c => c.type === 'showForStatus' && c.stopCode === 'matched').length
   assert.equal(showCountAfterStop, showCountBeforeStop, 'alreadyPreviewed=true 收口时不应重复重播浮窗入场动画')
-  assert.equal(overlayCalls.filter(c => c.type === 'captureLock').at(-1)?.val, false)
+  assert.equal(overlayCalls.filter(c => c.type === 'captureLock' || c.type === 'protect').length, 0, 'alreadyPreviewed=true 收口时严禁动态关闭 setContentProtection')
   assert.deepEqual(store.lastObservation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
   assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['神圣动物掉落的命能数量提高 138%'])
 
@@ -8479,4 +8461,131 @@ test('主进程与前端 Store 联测：match_preview 秒弹浮窗保 DWM 锁、
   assert.deepEqual(store.recognitionHistory[0]?.observation?.affixLines, ['复核后最新词条 150%'])
 
   await mgr.cleanup()
+})
+
+test('回归：浮窗 markRendererReady 早于 did-finish-load 仍立刻弹窗 + 4K 向量化定位与通货栏光标首帧 ROI 不裁顶', () => {
+  // 1. 验证 Vite 开发态下 onMounted 早于 did-finish-load（isLoadingMainFrame() 仍为 true）时，命中遮罩不被静默丢弃
+  let loadingMainFrame = true
+  let winInstance = null
+  class EarlyReadyWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.closed = false
+      this.visible = false
+      this.showCalls = 0
+      this.sent = []
+      this.webContents = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        isCrashed: () => false,
+        isLoadingMainFrame: () => loadingMainFrame,
+        send: (ch, payload) => this.sent.push({ ch, payload })
+      })
+      winInstance = this
+    }
+    setTitle() {}
+    setAlwaysOnTop() {}
+    setFocusable() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    loadURL() {}
+    loadFile() {}
+    setBounds() {}
+    showInactive() { this.visible = true; this.showCalls += 1 }
+    moveTop() {}
+    isVisible() { return this.visible }
+    hide() { this.visible = false }
+    isDestroyed() { return this.closed }
+    close() { this.closed = true }
+  }
+  const overlay = new MechanicFeedbackOverlayManager({
+    BrowserWindowClass: EarlyReadyWindow,
+    screenApi: {
+      screenToDipRect: (_w, r) => ({ x: Math.round(r.x / 1.75), y: Math.round(r.y / 1.75), width: Math.round(r.width / 1.75), height: Math.round(r.height / 1.75) }),
+      getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 2195, height: 1235 }, scaleFactor: 1.75 }),
+      getCursorScreenPoint: () => ({ x: 500, y: 500 })
+    },
+    resolveGameBounds: () => ({ left: -12, top: -12, right: 3852, bottom: 2088 }),
+    platform: 'win32'
+  })
+  overlay.showForStatus({
+    event: 'stopped',
+    lastStopCode: 'matched',
+    lastStopReason: '命中测试',
+    operations: 2,
+    windowBounds: { left: -12, top: -12, right: 3852, bottom: 2088 },
+    matchedScreenRegions: [{ left: 1900, top: 450, width: 520, height: 42, text: '额外包含 5 个通货物品', keyword: '额外包含' }]
+  })
+  overlay.markRendererReady(winInstance.webContents)
+  assert.equal(winInstance.showCalls, 1, 'markRendererReady 握手成功后即使 isLoadingMainFrame() 仍为 true 也必须立刻弹出命中遮罩')
+  assert.equal(winInstance.sent.at(-1)?.payload?.highlightsVisible, true)
+  loadingMainFrame = false
+  overlay.close()
+
+  // 2. 验证 Python 侧 2D 向量化游程提取等价性、4K 光标停通货栏不裁顶初始 ROI、以及 grab_bgr 优先零冗余拷贝
+  const pySuite = `
+import sys
+import numpy as np
+sys.path.insert(0, r'${path.join(ROOT, 'src/assets/scripts').replace(/\\/g, '\\\\')}')
+import map_mechanic_vision as v
+import map_mechanic_roller as mmr
+import poe_runtime_common as prc
+
+# A. _find_longest_true_runs_per_row 与原逐行算法 100% 数值等价
+rng = np.random.default_rng(2026)
+mask = rng.random((80, 320)) > 0.45
+mask[5, :] = True        # 超出 max_len 的满行必须被过滤
+mask[10, :] = False      # 全空行
+mask[20, 40:160] = True  # 合法游程 120
+mask[20, 180:210] = True # 同行较短游程 30
+
+def ref_runs(m, lo, hi, max_r=None):
+    out = []
+    limit = m.shape[0] if max_r is None else min(m.shape[0], max_r)
+    for r_i in range(limit):
+        row = m[r_i]
+        if not np.any(row):
+            continue
+        padded = np.concatenate(([False], row, [False]))
+        diffs = np.diff(padded.astype(np.int8))
+        starts = np.flatnonzero(diffs == 1)
+        ends = np.flatnonzero(diffs == -1)
+        lengths = ends - starts
+        best_i = int(np.argmax(lengths))
+        ln = int(lengths[best_i])
+        if lo <= ln <= hi:
+            out.append((r_i, int(starts[best_i]), int(ends[best_i]), ln))
+    return out
+
+assert v._find_longest_true_runs_per_row(mask, 20, 150) == ref_runs(mask, 20, 150), 'full rows mismatch'
+assert v._find_longest_true_runs_per_row(mask, 20, 150, max_rows=30) == ref_runs(mask, 20, 150, max_r=30), 'max_rows mismatch'
+
+# B. 4K 下光标停在通货栏下方 (y=720) 时，_compute_initial_anchor_roi 必须向上覆盖至顶边 y=0 不裁切 6 词满词长卡
+roi = mmr._compute_initial_anchor_roi((2100.0, 720.0), 3840, 2160)
+assert roi is not None
+ox, oy, rw, rh = roi
+assert oy == 0, f'expected oy=0 to avoid clipping tall 6-affix card, got {oy}'
+assert oy + rh >= 1200, f'expected bottom >= 1200 to cover currency tray, got {oy + rh}'
+
+# C. capture_region_bgr 优先调用 grab_bgr（零冗余拷贝）并向后兼容仅提供 grab() 的测试替身
+called = []
+class FastGrabber:
+    def grab_bgr(self, rect):
+        called.append('grab_bgr')
+        return np.zeros((rect['height'], rect['width'], 3), dtype=np.uint8)
+    def grab(self, rect):
+        called.append('grab')
+        raise AssertionError('should prefer grab_bgr')
+out_fast = prc.capture_region_bgr({'left': 0, 'top': 0, 'width': 16, 'height': 12}, grabber=FastGrabber())
+assert called == ['grab_bgr'] and out_fast.shape == (12, 16, 3)
+
+class LegacyGrabber:
+    def grab(self, rect):
+        return np.zeros((rect['height'], rect['width'], 4), dtype=np.uint8)
+out_legacy = prc.capture_region_bgr({'left': 0, 'top': 0, 'width': 16, 'height': 12}, grabber=LegacyGrabber())
+assert out_legacy.shape == (12, 16, 3)
+print('PY_LIVE_REGRESSION_OK')
+`
+  const output = execFileSync(PYTHON_EXE, ['-c', pySuite], { encoding: 'utf8', timeout: 60000 })
+  assert.equal(output.trim().split(/\r?\n/).at(-1), 'PY_LIVE_REGRESSION_OK')
 })

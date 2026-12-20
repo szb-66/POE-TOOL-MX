@@ -597,8 +597,8 @@ class PipeChannel:
         self.closed = False
 
     def receive(self):
-        idle_sleep = 0.005
-        max_idle_sleep = 0.05
+        idle_sleep = 0.002
+        max_idle_sleep = 0.01
         while True:
             newline = self.buffer.find(b"\n")
             if newline >= 0:
@@ -626,7 +626,7 @@ class PipeChannel:
                 continue
             if not chunk:
                 return None
-            idle_sleep = 0.005
+            idle_sleep = 0.002
             self.buffer.extend(chunk)
 
     def send(self, message):

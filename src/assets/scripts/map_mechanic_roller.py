@@ -354,9 +354,11 @@ def _compute_initial_anchor_roi(
     if ax < 0.0 or ax > float(win_w) or ay < 0.0 or ay > float(win_h):
         return None
 
-    half_w = max(260, int(round(win_w * 0.22)))
-    up_h = max(240, int(round(win_h * 0.22)))
-    dn_h = max(340, int(round(win_h * 0.34)))
+    # 玩家按热键时鼠标常停在卡片下半部、底边或下方通货栏附近；
+    # 4K 下 5~6 词满词长卡高度可达 0.26~0.32H，up_h=0.38H 确保鼠标在通货栏也能完整包住整张卡片不裁顶回退全图！
+    half_w = max(280, int(round(win_w * 0.23)))
+    up_h = max(320, int(round(win_h * 0.38)))
+    dn_h = max(280, int(round(win_h * 0.26)))
 
     rx1 = (max(0, int(round(ax - half_w))) // 4) * 4
     ry1 = (max(0, int(round(ay - up_h))) // 4) * 4
@@ -1772,30 +1774,56 @@ class MapMechanicRollerSession:
 
                     fallback_full_frame: np.ndarray | None = None if used_tracking_roi else frame
                     fallback_stage = "tracking_roi" if used_tracking_roi else "full_direct"
+                    prefilter_tried_on_full = False
                     if (not obs.get("found") or roi_clipped_or_incomplete) and used_tracking_roi:
-                        # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退一次全窗口定位
+                        # 局部 ROI 未检出卡片、卡片展开触边被裁切或未检出通货时，立即回退全窗口定位；
+                        # 高分屏（>=720p）优先用 540p 极速粗筛 (~9ms) 精准直击候选 ROI，未命中再回退整图扫描，避免 4K 全图空耗！
                         tracked_card_region = None
                         full_frame = self._capture_window_frame(bounds, grabber=grabber)
                         frame_captured_at = time.monotonic()
                         fallback_full_frame = full_frame
-                        full_obs = _call_analyze_frame(
-                            full_frame,
-                            anchor=anchor,
-                            engine=engine,
-                            include_title_ocr=False,
-                            fast_skip_body_ocr=True,
-                            roi_offset=(0, 0),
-                            full_frame_size=None,
-                            hint_icon_size=locked_icon_size,
-                        )
-                        if full_obs.get("found") or not obs.get("found"):
-                            frame = full_frame
-                            roi_offset = (0, 0)
-                            full_frame_size = None
-                            obs = full_obs
-                            fallback_stage = "full_after_roi"
+                        full_obs: dict[str, Any] = {"found": False}
+                        if full_frame is not None and full_frame.size > 0 and full_frame.shape[0] >= 720 and full_frame.shape[1] >= 1280:
+                            prefilter_tried_on_full = True
+                            pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
+                                full_frame,
+                                anchor=anchor,
+                                engine=engine,
+                                include_title_ocr=False,
+                                fast_skip_body_ocr=True,
+                                hint_icon_size=locked_icon_size,
+                            )
+                            if pf_obs is not None and pf_obs.get("found") and pf_sub is not None:
+                                frame = pf_sub
+                                roi_offset = pf_offset
+                                full_frame_size = pf_full_size
+                                obs = pf_obs
+                                full_obs = pf_obs
+                                fallback_stage = "prefilter_after_roi"
+                        if not full_obs.get("found"):
+                            full_obs = _call_analyze_frame(
+                                full_frame,
+                                anchor=anchor,
+                                engine=engine,
+                                include_title_ocr=False,
+                                fast_skip_body_ocr=True,
+                                roi_offset=(0, 0),
+                                full_frame_size=None,
+                                hint_icon_size=locked_icon_size,
+                            )
+                            if full_obs.get("found") or not obs.get("found"):
+                                frame = full_frame
+                                roi_offset = (0, 0)
+                                full_frame_size = None
+                                obs = full_obs
+                                fallback_stage = "full_after_roi"
 
-                    if not obs.get("found") and fallback_full_frame is not None and fallback_full_frame.size > 0:
+                    if (
+                        not obs.get("found")
+                        and not prefilter_tried_on_full
+                        and fallback_full_frame is not None
+                        and fallback_full_frame.size > 0
+                    ):
                         # 全窗口直检未命中时，复用 Watcher 同款预筛候选 ROI 做局部精准定位，消除启动与监控路径差异
                         pf_obs, pf_sub, pf_offset, pf_full_size = self._analyze_via_prefilter_rois(
                             fallback_full_frame,

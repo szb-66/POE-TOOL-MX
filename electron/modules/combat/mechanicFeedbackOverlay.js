@@ -491,36 +491,6 @@ export class MechanicFeedbackOverlayManager {
     this.cursorPollTimer = null
     this.cursorAnchorPoint = null
     this.cursorAnchorSettled = false
-    this.captureProtected = true
-    this.captureActiveLock = false
-  }
-
-  isCaptureProtected() {
-    return this.captureProtected
-  }
-
-  _shouldProtectCapture(tone = '') {
-    return Boolean(this.captureActiveLock || tone === 'started')
-  }
-
-  setCaptureProtected(enabled, { force = false } = {}) {
-    const next = this.captureActiveLock ? true : Boolean(enabled)
-    const changed = next !== this.captureProtected
-    this.captureProtected = next
-    const window = this.window
-    if (window && !window.isDestroyed() && (force || changed)) {
-      window.setContentProtection?.(next)
-    }
-    return this.captureProtected
-  }
-
-  setCaptureActiveLock(active) {
-    const nextLock = Boolean(active)
-    this.captureActiveLock = nextLock
-    if (nextLock) {
-      this.setCaptureProtected(true)
-    }
-    return this.captureActiveLock
   }
 
   _isWindowHealthy(window = this.window) {
@@ -537,7 +507,6 @@ export class MechanicFeedbackOverlayManager {
       this.cancelHideTimer()
       this.window = null
       this.rendererReady = false
-      this.captureProtected = true
     }
     try {
       if (!target.isDestroyed?.()) {
@@ -562,7 +531,11 @@ export class MechanicFeedbackOverlayManager {
     if (!this.BrowserWindowClass || !this.screenApi) {
       throw new Error('玩法洗词状态浮窗缺少 Electron 窗口依赖')
     }
+    const initialBounds = this.snapshot?.bounds || mechanicFeedbackBounds(this.resolveGameBounds?.(), this.screenApi, this.platform)
     const window = new this.BrowserWindowClass(createOverlayWindowOptions({
+      ...(initialBounds && Number.isFinite(Number(initialBounds.x)) && Number.isFinite(Number(initialBounds.y))
+        ? { x: Math.round(Number(initialBounds.x)), y: Math.round(Number(initialBounds.y)) }
+        : {}),
       width: OVERLAY_WIDTH,
       height: OVERLAY_HEIGHT,
       frame: false,
@@ -591,11 +564,10 @@ export class MechanicFeedbackOverlayManager {
     window.setFocusable(false)
     // 纯展示浮窗不需要鼠标移动转发，关闭 forward 避免 Windows 常驻 WH_MOUSE_LL 全局钩子造成鼠标卡顿。
     window.setIgnoreMouseEvents(true, { forward: false })
+    // 窗口创建时一次性常驻开启内容保护（WDA_EXCLUDEFROMCAPTURE），确保游戏截屏天然 100% 穿透浮窗且运行期绝不动态翻转触发 DWM 重排。
+    window.setContentProtection?.(true)
     this.window = window
     this.rendererReady = false
-    // 窗口新建默认开启内容保护作为安全底线，具体展示前再按洗词截屏锁与横幅阶段动态切换。
-    this.captureProtected = true
-    window.setContentProtection?.(true)
     const devServerUrl = process.env.VITE_DEV_SERVER_URL
     if (process.env.NODE_ENV === 'development' && devServerUrl) {
       void window.loadURL(`${devServerUrl}#/mechanic-feedback-overlay`)
@@ -608,6 +580,11 @@ export class MechanicFeedbackOverlayManager {
     window.webContents.on?.('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (this.window === window && isMainFrame !== false && isInPlace !== true) {
         this.rendererReady = false
+      }
+    })
+    window.webContents.on?.('did-finish-load', () => {
+      if (this.window === window && this.rendererReady && this.snapshot && !window.isVisible?.()) {
+        this.publishCurrent()
       }
     })
     window.webContents.on?.('render-process-gone', () => {
@@ -627,7 +604,6 @@ export class MechanicFeedbackOverlayManager {
         this.cancelHideTimer()
         this.window = null
         this.rendererReady = false
-        this.captureProtected = true
       }
     })
     return window
@@ -730,7 +706,7 @@ export class MechanicFeedbackOverlayManager {
       highlightBoxes: nextHighlightBoxes
     }
     const window = this.window
-    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady) {
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
       if (tightBounds) window.setBounds(tightBounds, false)
       this._assertTopmost(window)
@@ -765,7 +741,7 @@ export class MechanicFeedbackOverlayManager {
       }
     }
     const window = this.window
-    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady) {
       if (compactBounds) window.setBounds(compactBounds, false)
       window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(this.snapshot))
       this._assertTopmost(window)
@@ -802,15 +778,11 @@ export class MechanicFeedbackOverlayManager {
       !this._isWindowHealthy(window)
       || !snapshot
       || !this.rendererReady
-      || window.webContents.isLoadingMainFrame()
     ) {
       return false
     }
     // 优先推送渲染快照，让 Vue DOM 更新与主进程 Win32 置顶/重定位并行推进，消除展示首帧空白延迟
     window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, structuredClone(snapshot))
-    const protectCapture = this._shouldProtectCapture(snapshot.tone)
-    // Windows 隐藏窗上的 SetWindowDisplayAffinity 可能在首次展示前未生效，展示前强制同步当前保护态
-    this.setCaptureProtected(protectCapture, { force: true })
     if (snapshot.bounds) window.setBounds(snapshot.bounds, false)
     // 每次展示前重申 screen-saver 置顶并在 showInactive 后提至 Z 序顶端，防止在无边框全屏游戏（High IL）后掉层
     this._assertTopmost(window)
@@ -919,7 +891,7 @@ export class MechanicFeedbackOverlayManager {
     this.bannerBounds = null
     this.targetDipArea = null
     const window = this.window
-    if (this._isWindowHealthy(window) && this.rendererReady && !window.webContents.isLoadingMainFrame()) {
+    if (this._isWindowHealthy(window) && this.rendererReady) {
       try {
         window.webContents.send(MECHANIC_FEEDBACK_CHANNEL, { visible: false })
       } catch {
@@ -927,7 +899,6 @@ export class MechanicFeedbackOverlayManager {
       }
     }
     if (window && !window.isDestroyed()) window.hide()
-    this.setCaptureProtected(true)
     return true
   }
 
@@ -939,8 +910,6 @@ export class MechanicFeedbackOverlayManager {
     this.bannerBounds = null
     this.targetDipArea = null
     this.rendererReady = false
-    this.captureProtected = true
-    this.captureActiveLock = false
     const window = this.window
     this.window = null
     if (window && !window.isDestroyed()) window.close()
