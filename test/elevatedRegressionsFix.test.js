@@ -28,6 +28,14 @@ const hostPyPath = path.join(repoRoot, 'src/assets/elevated-automation-host/host
 const bagScriptPath = path.join(repoRoot, 'src/assets/scripts/bag_auto_stash_template.py')
 const hasCv2 = spawnSync(pythonPath, ['-c', 'import cv2, numpy'], { encoding: 'utf8' }).status === 0
 
+test('提权宿主同步热键和写入常驻子进程受阻时，回城激活和急停仍能分发', () => {
+  const checks = path.join(repoRoot, 'test/python/elevated_automation_host_checks.py')
+  const result = spawnSync(pythonPath, ['-B', '-c',
+    "import runpy, sys; runpy.run_path(sys.argv[1])['test_blocked_sync_and_stdin_do_not_block_portal_or_stop']()", checks
+  ], { encoding: 'utf8', timeout: 15000, windowsHide: true })
+  assert.equal(result.status, 0, result.stderr || result.error?.message)
+})
+
 class FakeConnection extends EventEmitter {
   constructor(hostProcessId = 7777) {
     super()
@@ -560,6 +568,15 @@ while True:
     bagResident.stdin.write('still-alive\n')
     const bagReply = await waitForLine(bagResident.stdout, l => l.includes('still-alive'), 3000)
     assert.ok(bagReply.includes('still-alive'))
+
+    const replies = []
+    bagResident.stdout.on('data', chunk => replies.push(String(chunk)))
+    const finished = new Promise(resolve => bagResident.once('close', resolve))
+    bagResident.stdin.write('first\nsec')
+    bagResident.stdin.end('ond\nthird\n')
+    assert.equal(await finished, 0)
+    assert.deepEqual(replies.join('').trim().split(/\r?\n/).map(line => JSON.parse(line.slice(6)).raw),
+      ['first', 'second', 'third'])
 
     // 5. P1-2: host.py 真实测试 forceReregister: true（使用伪 Win32 Hotkey API 统计 unregister+register 次数）
     const pyHotkeyCheck = spawnSync(pythonPath, ['-c', `

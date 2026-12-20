@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -366,6 +367,52 @@ class WindowsJob:
             self.handle = None
 
 
+class _SerialInbox:
+    """单消费者有界队列。主管道只入队，绝不等待子进程读取或热键线程回执。"""
+
+    def __init__(self, name, consume, on_close=None):
+        self.condition = threading.Condition()
+        self.pending = deque()
+        self.size = 0
+        self.closed = False
+        self.consume = consume
+        self.on_close = on_close
+        threading.Thread(target=self._run, name=name, daemon=True).start()
+
+    def submit(self, item, size):
+        with self.condition:
+            if self.closed or len(self.pending) >= 1024 or self.size + size > MAX_MESSAGE_BYTES:
+                return False
+            self.pending.append((item, size))
+            self.size += size
+            self.condition.notify()
+            return True
+
+    def close(self, *, discard=False):
+        with self.condition:
+            self.closed = True
+            if discard:
+                self.pending.clear()
+                self.size = 0
+            self.condition.notify()
+
+    def _run(self):
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.pending or self.closed)
+                    if not self.pending:
+                        return
+                    item, size = self.pending.popleft()
+                    self.size -= size
+                self.consume(item)
+                del item  # 常驻线程空闲时不持有上次的大块输入
+        finally:
+            self.close(discard=True)
+            if self.on_close:
+                self.on_close()
+
+
 class ManagedWorker:
     """运行单个受管 Python 子进程并双向桥接 stdin/stdout/stderr。"""
 
@@ -377,7 +424,9 @@ class ManagedWorker:
         self.on_event = on_event
         self.on_done = on_done
         self.resident = bool(resident)
-        self.stdin_lock = threading.Lock()
+        self.stdin_inbox = _SerialInbox(
+            "elevated-stdin-" + request_id[:8], self._write_input, self._close_input
+        ) if process.stdin is not None else None
         self.lock = threading.RLock()
         self.cleaned = False
         self.stopped = False
@@ -393,26 +442,33 @@ class ManagedWorker:
     def process_id(self):
         return int(self.process.pid)
 
-    def write_stdin(self, text):
-        with self.stdin_lock:
-            stream = self.process.stdin
-            if stream is None or stream.closed:
-                return False
-            try:
-                stream.write(text.encode("utf-8"))
-                stream.flush()
-                return True
-            except OSError:
-                return False
+    def _write_input(self, data):
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            self.stdin_inbox.close(discard=True)
 
-    def close_stdin(self):
-        with self.stdin_lock:
-            stream = self.process.stdin
-            if stream is not None and not stream.closed:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+    def _close_input(self):
+        try:
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def write_stdin(self, text):
+        if not self.stdin_inbox or self.stdin_inbox.closed:
+            return False
+        data = text.encode("utf-8")
+        if self.stdin_inbox.submit(data, len(data)):
+            return True
+        # 不允许丢弃部分自动化命令后继续运行。
+        if not self.stdin_inbox.closed:
+            self.stop()
+        return False
+
+    def close_stdin(self, *, discard=False):
+        if self.stdin_inbox:
+            self.stdin_inbox.close(discard=discard)
 
     def _reap_after_stop(self):
         try:
@@ -432,7 +488,7 @@ class ManagedWorker:
             if not self._stop_reaper_started:
                 self._stop_reaper_started = True
                 should_spawn_reaper = True
-        self.close_stdin()
+        self.close_stdin(discard=True)
         try:
             self.job.terminate()
         except Exception:
@@ -505,7 +561,7 @@ class ManagedWorker:
             if self.cleaned:
                 return
             self.cleaned = True
-        self.close_stdin()
+        self.close_stdin(discard=True)
         for stream in (self.process.stdout, self.process.stderr):
             if stream is not None and not stream.closed:
                 try:
@@ -1070,6 +1126,7 @@ class AutomationHostSession:
             "capabilities": ["hotkey-bridge"],
         })
         shutdown_requested = False
+        sync_inbox = _SerialInbox("elevated-hotkey-sync", self._handle_hotkey_sync)
         try:
             while not shutdown_requested:
                 message = channel.receive()
@@ -1088,13 +1145,25 @@ class AutomationHostSession:
                     include_resident = message.get("includeResident", True)
                     self.stop_all(include_resident=True if include_resident is None else bool(include_resident))
                 elif kind == "hotkey-sync":
-                    self._handle_hotkey_sync(message)
+                    size = len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                    if not sync_inbox.submit(message, size):
+                        shortcuts = message.get("shortcuts")
+                        failed = [
+                            item["accelerator"] for item in shortcuts[:MAX_HOTKEY_ENTRIES]
+                            if _plain_object(item) and type(item.get("accelerator")) is str
+                        ] if type(shortcuts) is list else []
+                        self._safe_send({
+                            "type": "hotkey-sync-result", "requestId": message.get("requestId"),
+                            "registered": [], "failed": failed, "failedDetails": [],
+                            "error": "HOTKEY_SYNC_QUEUE_FULL",
+                        })
                 elif kind == "shutdown":
                     shutdown_requested = True
                 else:
                     raise HostBoundaryError("INVALID_CONTROL", "未知控制消息")
             return shutdown_requested
         finally:
+            sync_inbox.close(discard=True)
             with self.condition:
                 self.closed = True
             self.close_hotkeys()

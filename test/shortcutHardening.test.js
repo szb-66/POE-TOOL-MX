@@ -608,7 +608,7 @@ test('加固 3：共享 automationLock 接入 ipc/python.js 与 ipc/combat.js �
   assert.match(pythonIpcSrc, /finally \{[\s\S]*if \(myLockToken !== null && !lockHandedOffToProcess\)[\s\S]*releaseScriptLock\(myLockToken\)/)
   assert.match(combatIpcSrc, /const PORTAL_LOCK_OWNER = '一键回城'/)
   assert.match(combatIpcSrc, /automationLock\?\.acquire\?\.\(PORTAL_LOCK_OWNER\)/)
-  assert.match(combatIpcSrc, /finally \{[\s\S]*startingPortal = false[\s\S]*automationLock\?\.release\?\.\(PORTAL_LOCK_OWNER\)/)
+  assert.match(combatIpcSrc, /finally \{[\s\S]*startingPortal = null[\s\S]*automationLock\?\.release\?\.\(PORTAL_LOCK_OWNER\)/)
 
   // 3. 5 大热键前置失败/锁繁忙游戏内轻提示接线校验
   const scriptServiceSrc = readRepoFile('src/utils/scriptService.js')

@@ -29,7 +29,7 @@ let loopProcess = null
 let portalProcess = null
 let startingPotion = false
 let startingLoop = false
-let startingPortal = false
+let startingPortal = null
 let upgradingPotion = false
 let upgradingLoop = false
 let processTools = null
@@ -372,6 +372,10 @@ export function stopLoopAutomation() {
 }
 
 export function stopPortalAutomation() {
+  if (startingPortal && !portalProcess) {
+    startingPortal.cancelled = true
+    return Promise.resolve({ success: true, stopped: true })
+  }
   return stopCombatProcess(
     portalProcess,
     () => { portalProcess = null },
@@ -810,9 +814,11 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
         error: lockGate.error || `另一项自动化正在运行：${lockGate.owner || '其他任务'}`
       }
     }
-    startingPortal = true
+    const request = { cancelled: false }
+    startingPortal = request
     try {
       const activation = await window.activateGameWindow('combat-portal')
+      if (request.cancelled) return { success: false, code: 'EMERGENCY_STOPPED', error: '回城已停止' }
       if (!activation.success) return { success: false, error: activation.message || window.describeGameActivationFailure(activation), errorCode: activation.code }
       const portalTiming = pythonAutomationTiming(payload.automationTiming)
       const { scriptPath, configPath } = prepareFiles(fileWatcher, combatRuntimeConfig(config, portalTiming, createDefaultCombatAreaGate()), 'portal')
@@ -826,7 +832,7 @@ export function registerCombatHandlers(python, window, fileWatcher, { clientEven
       portalProcess = null
       return { success: false, error: error.message }
     } finally {
-      startingPortal = false
+      startingPortal = null
       automationLock?.release?.(PORTAL_LOCK_OWNER)
     }
   })
@@ -885,7 +891,7 @@ export async function cleanupCombatProcesses() {
     tasks.push(target.cleanup())
   }
   const processes = [potionProcess, loopProcess, portalProcess].filter(isAlive)
-  if (processes.length) {
+  if (processes.length || startingPortal) {
     tasks.push(
       stopPotionAutomation(),
       stopLoopAutomation(),
