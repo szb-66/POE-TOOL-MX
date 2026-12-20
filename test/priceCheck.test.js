@@ -2724,9 +2724,15 @@ test('快捷键触发立即开始预捕获且只复制一次，并直接打开�
   assert.equal(captures, 1, 'captureAndCheck 应复用快捷键即时捕获，不重复发送 Ctrl+C')
   completeCapture('物品类别: 通货\n稀 有 度: 普通\n混沌石\n--------')
   await pending
-  assert.deepEqual(states.map(state => state.status), ['ready-to-query'])
+  assert.deepEqual(states.map(state => state.status), ['parsing', 'ready-to-query'])
+  assert.equal(states[0].preview?.title, '混沌石')
   assert.equal(states[0].shortcut, 'Ctrl+D')
-  assert.deepEqual(overlayOptions, ['captured-cursor', { reposition: true }])
+  assert.equal(states[1].shortcut, 'Ctrl+D')
+  assert.deepEqual(overlayOptions, [
+    'captured-cursor',
+    { reposition: true, immediateReveal: true },
+    { reposition: false }
+  ])
 })
 
 test('捕获物品期间关闭浮窗后迟到的物品文本不得重开浮窗或查询', async () => {

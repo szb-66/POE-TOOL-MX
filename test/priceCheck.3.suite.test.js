@@ -125,7 +125,8 @@ test('查价复制使用动态游戏窗口名称执行原子前台门禁', async
     source('src/assets/scripts/price_copy_helper.py'),
     source('src/assets/scripts/poe_runtime_common.py')
   ])
-  assert.match(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
+  assert.match(main, /sendCopy:\s*\(\) => sendWindowsCopy/)
+  assert.doesNotMatch(main, /assertForeground:\s*\(\) => assertWindowsGameForeground/)
   assert.doesNotMatch(main, /activateGame\(\{ source: 'price-check-capture'/)
   assert.match(capture, /price_copy_helper\.py/)
   assert.match(capture, /GAME_NOT_FOREGROUND/)
@@ -460,7 +461,7 @@ test('浮窗内部重新查询不改变浮窗位置，仅外部捕获才重新�
     source('electron/modules/priceCheck/overlay.js'),
     source('electron/modules/priceCheck/service.js')
   ])
-  assert.match(overlay, /create\(snapshot, \{ reposition = true \} = \{\}\)/)
+  assert.match(overlay, /create\(snapshot, \{ reposition = true, immediateReveal = false \} = \{\}\)/)
   assert.match(overlay, /if \(!created && reposition\) \{[\s\S]*setBounds/)
   assert.match(service, /async check\(\{ text, league, model, options = \{\}, reposition = true, execute = true, queryImmediately = true, source = 'capture' \}\)/)
   assert.match(service, /this\.createOverlay\(state, \{ reposition \}\)/)
@@ -494,10 +495,10 @@ test('查价浮窗首个状态完成渲染后才显示以避免空壳闪烁', as
   const createBody = overlay.match(/create\(snapshot,[\s\S]*?\n  \}/)?.[0] || ''
 
   assert.match(createBody, /this\.pendingShowCursor = display\.needsReveal \? \{ \.\.\.cursor \} : null[\s\S]*this\.publish\(\)/)
-  assert.match(createBody, /if \(this\.loadingRendered && this\.pendingShowCursor\) this\.showPreparedWindow/)
+  assert.match(createBody, /if \(\(this\.loadingRendered \|\| \(this\.immediateRevealPending && this\.rendererMounted\)\) && this\.pendingShowCursor\) \{[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*this\.window\.webContents !== contents[\s\S]*generation !== this\.displayGeneration[\s\S]*this\.showPreparedWindow/)
   assert.match(overlay, /contentRendered = false[\s\S]*setBackgroundThrottling\(false\)[\s\S]*this\.publish\(\)/)
-  assert.match(overlay, /markRendered\(contents, generation\)[\s\S]*setBackgroundThrottling\(true\)/)
+  assert.doesNotMatch(overlay, /setBackgroundThrottling\(true\)/)
   assert.match(overlay, /webContents\.send\('price-check-overlay-state', snapshot, \{ generation \}\)/)
   assert.match(ipc, /ipcMain\.on\('price-check-overlay-rendered', \(event, generation\)[\s\S]*service\.markOverlayRendered\(event\.sender, generation\)/)
   assert.match(ipc, /price-check-overlay-state[\s\S]*presentation: service\.getOverlayPresentation\(\)/)
@@ -505,7 +506,7 @@ test('查价浮窗首个状态完成渲染后才显示以避免空壳闪烁', as
   assert.match(preload, /const listener = \(_event, data, presentation\) => callback\(data, presentation\)/)
   assert.match(api, /rendered: \(generation\) => window\.electronAPI\.notifyPriceCheckOverlayRendered\?\.\(generation\)/)
   assert.match(view, /import \{[^}]*nextTick[^}]*\} from 'vue'/)
-  assert.match(view, /applySnapshot\(snapshot, presentation = null\)[\s\S]*presentation\?\.generation[\s\S]*await nextTick\(\)[\s\S]*requestAnimationFrame[\s\S]*priceCheck\.rendered\(displayGeneration\)/)
+  assert.match(view, /applySnapshot\(snapshot, presentation = null\)[\s\S]*presentation\?\.generation[\s\S]*await nextTick\(\)[\s\S]*document\.hidden[\s\S]*setTimeout\(finish[\s\S]*priceCheck\.rendered\(displayGeneration\)/)
   assert.match(view, /getOverlayState\(\)[\s\S]*applySnapshot\(response\.data, response\.presentation\)/)
   assert.match(view, /\.overlay-shell \{[^}]*animation: none;[^}]*transition: none;/)
 })
@@ -1648,7 +1649,7 @@ test('独立浮窗入口延迟加载主窗口外壳且非预览查价浮窗不�
   assert.match(appVue, /const TitleBar = defineAsyncComponent\(\(\) => import\('\.\/components\/Layout\/TitleBar\.vue'\)\)/)
   assert.match(overlayView, /const appSettings = props\.previewMode \? useSettingsStore\(\) : null/)
   assert.doesNotMatch(overlayView, /查价器已启动，请稍候/)
-  assert.match(ipcIndex, /if \(key === 'priceCheck'\)\s*\{?\s*priceCheck\?\.beginHotkeyCapture\?\.\(\)/)
+  assert.match(ipcIndex, /if \(key === 'priceCheck'\)[\s\S]*priceCheck\.triggerHotkeyCapture\([\s\S]*priceCheck\?\.beginHotkeyCapture\?\.\(\)/)
 })
 })()
 

@@ -76,7 +76,66 @@ function inferLanguage(source, pairs, resolver, previous) {
   return /物品種類|物品類別|物品等級|未鑑定|已汙染/.test(source) ? 'tw' : 'cn'
 }
 
-export function applyGameTextPresentation(model, { source = '', lineMappings = [], resolver, catalog, texts: extraTexts = [] } = {}) {
+const COMMON_CURRENCY_KEYS = [
+  'chaos', 'divine', 'exalted', 'mirror', 'alch', 'vaal', 'regal', 'gcp',
+  'chisel', 'scour', 'regret', 'alt', 'fuse', 'jewellers', 'chrome',
+  'chance', 'annul', 'ancient', 'blessed', 'transmute', 'aug'
+]
+
+const termPresentationCache = new WeakMap()
+const currencyPresentationCache = new WeakMap()
+
+function getCachedTerms(resolver, language) {
+  if (!resolver || typeof resolver !== 'object') return null
+  let byLang = termPresentationCache.get(resolver)
+  if (!byLang) {
+    byLang = new Map()
+    termPresentationCache.set(resolver, byLang)
+  }
+  let cached = byLang.get(language)
+  if (cached) return cached
+  cached = new Map()
+  for (const [en, cn, tw, id] of terms) {
+    const localized = id === false
+      ? en
+      : resolver.localize(en, { locale: language, tables: ['baseitemtypes', ...structureTables], ...(id ? { ids: [id] } : {}) })
+    cached.set(en, localized !== en ? localized : language === 'en' ? en : language === 'tw' ? tw : cn)
+  }
+  byLang.set(language, cached)
+  return cached
+}
+
+function getCachedCurrencyLabels(resolver, currencyLabels, language) {
+  if (!resolver || typeof resolver !== 'object' || !currencyLabels || typeof currencyLabels !== 'object') return null
+  let byCatalog = currencyPresentationCache.get(resolver)
+  if (!byCatalog) {
+    byCatalog = new WeakMap()
+    currencyPresentationCache.set(resolver, byCatalog)
+  }
+  let byLang = byCatalog.get(currencyLabels)
+  if (!byLang) {
+    byLang = new Map()
+    byCatalog.set(currencyLabels, byLang)
+  }
+  let cached = byLang.get(language)
+  if (cached) return cached
+  cached = {}
+  for (const text of Object.values(currencyLabels)) {
+    if (!text || typeof text !== 'string' || Object.hasOwn(cached, text)) continue
+    cached[text] = resolver.localize(text, { locale: language, tables: itemTables })
+  }
+  byLang.set(language, cached)
+  return cached
+}
+
+export function applyGameTextPresentation(model, {
+  source = '',
+  lineMappings = [],
+  resolver,
+  catalog,
+  texts: extraTexts = [],
+  includeAllCurrencies = true
+} = {}) {
   if (!model || !resolver) return model
   if (source && !lineMappings.length) lineMappings = String(source).split(/\r?\n/).map(line => ({ canonical: line, original: line }))
   const pairs = sourcePairs(lineMappings)
@@ -91,10 +150,13 @@ export function applyGameTextPresentation(model, { source = '', lineMappings = [
     if (!text || typeof text !== 'string') return
     texts[text] = raw.get(text) || (!source && texts[text]) || translate(text, tables)
   }
+  const cachedTerms = getCachedTerms(resolver, language)
   for (const [en, cn, tw, id] of terms) {
     const original = raw.get(en) || (!source && texts[en])
-    const localized = id === false ? en : translate(en, ['baseitemtypes', ...structureTables], id ? [id] : undefined)
-    const display = original || (localized !== en ? localized : language === 'en' ? en : language === 'tw' ? tw : cn)
+    const display = original || (cachedTerms ? cachedTerms.get(en) : (() => {
+      const localized = id === false ? en : translate(en, ['baseitemtypes', ...structureTables], id ? [id] : undefined)
+      return localized !== en ? localized : language === 'en' ? en : language === 'tw' ? tw : cn
+    })())
     for (const key of [en, cn, tw]) texts[key] = display
   }
   texts.Fractured = texts['Fractured Item']
@@ -154,7 +216,25 @@ export function applyGameTextPresentation(model, { source = '', lineMappings = [
     for (const text of [group.skill?.text, group.skill?.name]) remember(text)
     for (const support of group.supports || []) for (const text of [support.name, support.text]) remember(text)
   }
-  for (const text of [...Object.values(catalog?.currencyLabels || {}), ...extraTexts]) remember(text, itemTables)
+  const currencyLabels = catalog?.currencyLabels
+  if (currencyLabels && typeof currencyLabels === 'object') {
+    if (includeAllCurrencies) {
+      const cachedCurrencies = getCachedCurrencyLabels(resolver, currencyLabels, language)
+      if (cachedCurrencies) {
+        for (const [key, localized] of Object.entries(cachedCurrencies)) {
+          texts[key] = raw.get(key) || (!source && texts[key]) || localized
+        }
+      } else {
+        for (const text of Object.values(currencyLabels)) remember(text, itemTables)
+      }
+    } else {
+      for (const key of COMMON_CURRENCY_KEYS) {
+        const label = currencyLabels[key]
+        if (label) remember(label, itemTables)
+      }
+    }
+  }
+  for (const text of extraTexts) remember(text, itemTables)
   model.presentation = { language, texts }
   return model
 }

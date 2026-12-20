@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isMercenaryWarrantText, parseItemInfo } from '../item/parser.js'
-import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { CHAOS_ERROR_CODES, ChaosRecipeError, serializeChaosError } from '../chaosRecipe/errors.js'
 import { PRICE_CHECK_OVERLAY_CLOSE_REASONS } from './overlayFocus.js'
 import { createLocalizationTextResolver } from './localizationText.js'
 import { formatMissingLocalizationError } from '../localization/runtime.js'
@@ -46,6 +46,57 @@ function createSentinelCaptureError() {
   )
   error.priceCheckErrorLogged = true
   return error
+}
+
+const QUICK_PREVIEW_CLASS_RE = /^(?:物品类别|物品種類|物品种类|物品類別|Item Class)\s*[:：]\s*(.+)$/i
+const QUICK_PREVIEW_RARITY_RE = /^(?:稀\s*有\s*度|Rarity)\s*[:：]\s*(.+)$/i
+const QUICK_PREVIEW_FIELD_RE = /^[^:：]{1,24}[:：]/
+
+export function extractQuickItemPreview(rawText) {
+  const text = String(rawText || '').trim()
+  if (!text || isClipboardCaptureSentinel(text)) return null
+  const lines = text.split(/\r?\n/)
+  const headerLines = []
+  let hasSeparator = false
+  for (let i = 0; i < lines.length && i < 12; i += 1) {
+    const trimmed = lines[i].trim()
+    if (/^-{3,}$/.test(trimmed)) {
+      hasSeparator = true
+      break
+    }
+    if (trimmed) headerLines.push(trimmed)
+  }
+  if (!headerLines.length) return null
+  let itemClass = ''
+  let rarity = ''
+  const nameLines = []
+  for (const line of headerLines) {
+    const classMatch = line.match(QUICK_PREVIEW_CLASS_RE)
+    if (classMatch) {
+      itemClass = classMatch[1].trim()
+      continue
+    }
+    const rarityMatch = line.match(QUICK_PREVIEW_RARITY_RE)
+    if (rarityMatch) {
+      rarity = rarityMatch[1].trim()
+      continue
+    }
+    if (!QUICK_PREVIEW_FIELD_RE.test(line)) {
+      nameLines.push(line)
+    }
+  }
+  if (!itemClass && !rarity && !hasSeparator) return null
+  const title = nameLines[0] || itemClass || ''
+  if (!title) return null
+  const subtitle = nameLines.length > 1
+    ? nameLines.slice(1).join(' · ')
+    : [rarity, itemClass].filter(Boolean).join(' · ')
+  return {
+    title: title.slice(0, 120),
+    subtitle: subtitle.slice(0, 160),
+    rarity: rarity.slice(0, 40),
+    itemClass: itemClass.slice(0, 80)
+  }
 }
 
 const BUILTIN_ANALYSIS_RULES = Object.freeze({
@@ -372,8 +423,10 @@ export class PriceCheckService {
     this.sampledDcRateFile = String(sampledDcRateFile || '').trim()
     this.habitsListeners = new Set()
     this.dcRateListeners = new Set()
+    this.hotkeyResultListeners = new Set()
     this.localizationRevision = String(localizationRevisionProvider() || '')
     this.localizationResolver = null
+    this.localizedCurrencyCache = new Map()
     this.now = now
     this.distributionWait = distributionWait
     this.catalogRefreshPending = null
@@ -405,7 +458,7 @@ export class PriceCheckService {
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
     this.distributionPending = null
-    this.runtime = { enabled: false, league: '', shortcut: '', options: this.sanitizeOptions() }
+    this.runtime = { enabled: false, league: '', shortcut: '', queryImmediately: true, options: this.sanitizeOptions() }
     this.onAnalysisRulesUpdated = () => this.applyAnalysisRulesUpdate()
     if (this.analysisRules && typeof this.analysisRules.on === 'function') {
       this.analysisRules.on('updated', this.onAnalysisRulesUpdated)
@@ -435,6 +488,18 @@ export class PriceCheckService {
   notifyDcRateChanged(snapshot) {
     for (const listener of this.dcRateListeners) {
       try { listener(snapshot) } catch { /* 广播回调异常不影响主流程 */ }
+    }
+  }
+
+  onHotkeyResult(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.hotkeyResultListeners.add(listener)
+    return () => this.hotkeyResultListeners.delete(listener)
+  }
+
+  emitHotkeyResult(payload) {
+    for (const listener of this.hotkeyResultListeners) {
+      try { listener(payload) } catch { /* 广播回调异常不影响主流程 */ }
     }
   }
 
@@ -543,6 +608,7 @@ export class PriceCheckService {
   applyAnalysisRulesUpdate() {
     this.localizationResolver = null
     this.mercenaryResolver = null
+    this.localizedCurrencyCache.clear()
     if (this.baseCatalog) {
       this.catalog = this.buildEffectiveCatalog(this.baseCatalog)
       try {
@@ -772,20 +838,85 @@ export class PriceCheckService {
       this.warmUpScheduled = false
       if (!this.runtime.enabled) return
       try {
-        this.callRule('warmTradeCatalogIndexes', this.catalog)
-      } catch { /* 目录未就绪时不阻断预热 */ }
-      try {
         this.warmClipboardCapture?.()
       } catch { /* 复制助手预热失败时在查价阶段自动回退 */ }
+      try {
+        this.callRule('warmTradeCatalogIndexes', this.catalog)
+      } catch { /* 目录未就绪时不阻断预热 */ }
       if (this.client?.server?.id === 'international' && !this.localizationResolver) {
-        try {
-          this.syncLocalizationRevision()
-          const entries = this.localizationProvider?.() || []
-          if (entries.length) this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
-        } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
+        const dictTimer = setTimeout(() => {
+          if (!this.runtime.enabled || this.localizationResolver) return
+          try {
+            this.syncLocalizationRevision()
+            const entries = this.localizationProvider?.() || []
+            if (entries.length) this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+          } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
+        }, 120)
+        dictTimer.unref?.()
       }
     })
     timer.unref?.()
+  }
+
+  canHandleHotkeyDirectly() {
+    return Boolean(
+      this.runtime.enabled
+      && String(this.runtime.league || '').trim()
+      && this.auth?.getStatus?.()?.authenticated
+      && this.captureClipboard
+    )
+  }
+
+  triggerHotkeyCapture({ onSuccess = null } = {}) {
+    if (!this.canHandleHotkeyDirectly()) {
+      return { handled: false }
+    }
+    const now = this.now()
+    const hasInFlight = Boolean(
+      this.activeHotkeyCapture
+      && !this.activeHotkeyCapture.settled
+      && now - this.activeHotkeyCapture.createdAt >= 0
+      && now - this.activeHotkeyCapture.createdAt <= HOTKEY_CAPTURE_TTL_MS
+    )
+    const inDebounceWindow = this.lastHotkeyCaptureAt > 0
+      && now - this.lastHotkeyCaptureAt >= 0
+      && now - this.lastHotkeyCaptureAt < HOTKEY_CAPTURE_DEBOUNCE_MS
+    if (hasInFlight || inDebounceWindow) {
+      return { handled: true, promise: Promise.resolve({ canceled: true }) }
+    }
+    this.overlay?.captureHotkeyCursor?.()
+    const id = ++this.hotkeyCaptureSequence
+    const request = {
+      league: this.runtime.league,
+      queryImmediately: this.runtime.queryImmediately === true,
+      options: structuredClone(this.runtime.options)
+    }
+    const capture = { id, promise: null, createdAt: now, settled: false }
+    this.activeHotkeyCapture = capture
+    this.pendingHotkeyCapture = null
+    this.lastHotkeyCaptureAt = now
+    this.suppressedHotkeyCaptures = 0
+    this.lastSuppressedHotkeyAt = 0
+
+    const run = this.captureAndCheck(request).then(
+      (data) => {
+        capture.settled = true
+        try { onSuccess?.(data) } catch { /* 埋点异常不影响查价结果 */ }
+        this.emitHotkeyResult({ ok: true, data })
+        return data
+      },
+      (error) => {
+        capture.settled = true
+        if (error?.name === 'AbortError' || error?.code === 'CANCELED') {
+          this.emitHotkeyResult({ ok: false, canceled: true })
+          return { canceled: true }
+        }
+        this.emitHotkeyResult({ ok: false, error: serializeChaosError(error) })
+        return { failed: true }
+      }
+    )
+    capture.promise = run
+    return { handled: true, promise: run }
   }
 
   beginHotkeyCapture() {
@@ -841,10 +972,12 @@ export class PriceCheckService {
     const enabled = Boolean(runtime.enabled)
     const hasOptions = runtime.options && typeof runtime.options === 'object'
     const hasShortcut = Object.prototype.hasOwnProperty.call(runtime, 'shortcut')
+    const hasQueryImmediately = Object.prototype.hasOwnProperty.call(runtime, 'queryImmediately')
     this.runtime = {
       enabled,
       league: String(runtime.league || '').slice(0, 120),
       shortcut: hasShortcut ? String(runtime.shortcut || '').trim().slice(0, 120) : this.runtime.shortcut,
+      queryImmediately: hasQueryImmediately ? Boolean(runtime.queryImmediately) : this.runtime.queryImmediately,
       options: hasOptions ? this.sanitizeOptions(runtime.options) : this.runtime.options
     }
     if (hasOptions) this.settingsRevision += 1
@@ -901,9 +1034,35 @@ export class PriceCheckService {
       if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
       if (isClipboardCaptureSentinel(capturedText)) throw createSentinelCaptureError()
       const queryImmediately = request?.queryImmediately === true
+      let skeletonShown = false
+      const preview = extractQuickItemPreview(capturedText)
+      const effectiveLeague = String(request?.league || this.runtime.league || '').trim()
+      if (preview && effectiveLeague && this.auth?.getStatus?.()?.authenticated && !detectPoe2ItemText(capturedText)) {
+        const sanitizedOptions = this.sanitizeOptions(request?.options || this.runtime.options)
+        this.createOverlay({
+          status: 'parsing',
+          league: effectiveLeague,
+          preview,
+          options: sanitizedOptions,
+          settingsRevision: this.settingsRevision,
+          dcRate: this.currentDcRate(effectiveLeague),
+          catalog: this.catalogStatus,
+          auth: this.auth.getStatus(),
+          dictionaryWarming: this.client?.server?.id === 'international' && !this.localizationResolver
+        }, { reposition: true, immediateReveal: true })
+        skeletonShown = true
+        // 让出一个事件循环 tick，确保主进程立刻完成窗口呈现后再进入解析与查价。
+        await new Promise((resolve) => setImmediate(resolve))
+        if (captureSequence !== this.captureSequence) throw new DOMException('查询已取消', 'AbortError')
+      }
       return await this.check({
-        ...request, text: capturedText, model: undefined, reposition: true,
-        execute: queryImmediately, queryImmediately, source: 'capture'
+        ...request,
+        text: capturedText,
+        model: undefined,
+        reposition: !skeletonShown,
+        execute: queryImmediately,
+        queryImmediately,
+        source: 'capture'
       })
     } catch (error) {
       if (!error?.priceCheckErrorLogged && captureSequence === this.captureSequence) {
@@ -936,6 +1095,7 @@ export class PriceCheckService {
       enabled: this.runtime.enabled,
       league: this.runtime.league,
       shortcut: this.runtime.shortcut,
+      queryImmediately: this.runtime.queryImmediately,
       options: structuredClone(this.runtime.options),
       settingsRevision: this.settingsRevision,
       dcRate: this.currentDcRate(),
@@ -984,6 +1144,9 @@ export class PriceCheckService {
   }
 
   updateSettings(patch = {}) {
+    if (patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'queryImmediately')) {
+      this.runtime.queryImmediately = Boolean(patch.queryImmediately)
+    }
     this.runtime.options = this.sanitizeOptions({ ...this.runtime.options, ...patch })
     this.settingsRevision += 1
     if (this.latest) this.refreshLatestResult()
@@ -997,6 +1160,7 @@ export class PriceCheckService {
     })
     return {
       options: structuredClone(this.runtime.options),
+      queryImmediately: this.runtime.queryImmediately,
       settingsRevision: this.settingsRevision,
       dcRate
     }
@@ -1463,7 +1627,7 @@ export class PriceCheckService {
     return task
   }
 
-  parse(text, options = {}) {
+  parse(text, options = {}, { extraTexts = [] } = {}) {
     this.syncLocalizationRevision()
     this.lastUnresolvedLines = []
     let input = String(text || '')
@@ -1557,7 +1721,14 @@ export class PriceCheckService {
       this.callRule('applyOriginalModifierText', model, lineMappings)
       if (ambiguousLines.length) this.attachAmbiguousCandidates(model, ambiguousLines)
       return this.client.server?.id === 'international'
-        ? this.callRule('applyGameTextPresentation', model, { source: text, lineMappings, resolver: this.localizationResolver, catalog: this.catalog })
+        ? this.callRule('applyGameTextPresentation', model, {
+            source: text,
+            lineMappings,
+            resolver: this.localizationResolver,
+            catalog: this.catalog,
+            texts: extraTexts,
+            includeAllCurrencies: false
+          })
         : model
     } catch (error) {
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message || '剪贴板物品无法用于查价')
@@ -1599,6 +1770,7 @@ export class PriceCheckService {
     this.localizationRevision = revision
     this.localizationResolver = null
     this.mercenaryResolver = null
+    this.localizedCurrencyCache.clear()
     this.clear()
   }
 
@@ -1663,10 +1835,17 @@ export class PriceCheckService {
     }
     let currentModel
     try {
-      currentModel = model ? this.callRule('sanitizePriceCheckModel', model, this.catalog) : this.parse(text, options)
-      if (this.client.server?.id === 'international') {
+      currentModel = model
+        ? this.callRule('sanitizePriceCheckModel', model, this.catalog)
+        : this.parse(text, options, { extraTexts: league ? [league] : [] })
+      if (model && this.client.server?.id === 'international') {
         this.localizationResolver ||= this.callRule('createLocalizationDictionary', this.localizationProvider())
-        this.callRule('applyGameTextPresentation', currentModel, { resolver: this.localizationResolver, catalog: this.catalog, texts: [league] })
+        this.callRule('applyGameTextPresentation', currentModel, {
+          resolver: this.localizationResolver,
+          catalog: this.catalog,
+          texts: league ? [league] : [],
+          includeAllCurrencies: false
+        })
       }
     } catch (error) {
       if (!error?.priceCheckErrorLogged) {
@@ -1893,6 +2072,45 @@ export class PriceCheckService {
     }
   }
 
+  localizeCurrencyLabel(rawLabel, language) {
+    const label = String(rawLabel || '').trim()
+    if (!label || !language || language === 'en' || !this.localizationResolver) return label
+    const cacheKey = `${this.localizationRevision}:${language}`
+    let byLabel = this.localizedCurrencyCache.get(cacheKey)
+    if (!byLabel) {
+      byLabel = new Map()
+      this.localizedCurrencyCache.set(cacheKey, byLabel)
+    }
+    if (byLabel.has(label)) return byLabel.get(label)
+    let localized = label
+    try {
+      localized = this.localizationResolver.localize(label, { locale: language, tables: ['baseitemtypes', 'words'] }) || label
+    } catch {
+      localized = label
+    }
+    byLabel.set(label, localized)
+    return localized
+  }
+
+  ensureResultCurrenciesLocalized(model, listings = [], distributionGroups = [], language = 'en') {
+    if (this.serverMode() !== 'international' || !this.localizationResolver || !language) return
+    const texts = model?.presentation?.texts
+    const rawLabels = new Set()
+    for (const listing of listings) {
+      if (listing?.currencyLabel) rawLabels.add(listing.currencyLabel)
+    }
+    for (const group of distributionGroups) {
+      if (group?.currencyLabel) rawLabels.add(group.currencyLabel)
+    }
+    if (!rawLabels.size) return
+    for (const label of rawLabels) {
+      const localized = this.localizeCurrencyLabel(label, language)
+      if (texts && !Object.hasOwn(texts, label)) {
+        texts[label] = localized
+      }
+    }
+  }
+
   createResult(queryId, total, entries, league = this.latest?.league || this.runtime.league, model = this.latest?.model || null) {
     const accountName = this.auth.getStatus().accountName
     const dcRate = this.currentDcRate(league)
@@ -1907,12 +2125,15 @@ export class PriceCheckService {
       fallbackCategory: model?.identity?.category || ''
     }
     const summary = summarizeListings(entries, accountName, this.catalog.currencyLabels, previewOptions)
+    const distribution = buildPriceDistribution(entries, accountName, dcRate, 100, this.catalog.currencyLabels)
+    const listings = summary.listings.slice(0, 50)
+    this.ensureResultCurrenciesLocalized(model, listings, distribution.groups, language)
     return {
       queryId,
       total,
       ...summary,
-      listings: summary.listings.slice(0, 50),
-      distribution: buildPriceDistribution(entries, accountName, dcRate, 100, this.catalog.currencyLabels)
+      listings,
+      distribution
     }
   }
 

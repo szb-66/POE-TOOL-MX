@@ -21,7 +21,21 @@
       <button class="close-button" aria-label="关闭" :disabled="props.previewMode" :title="props.previewMode ? '预览模式不会关闭真实浮窗' : '关闭'" @click="close">×</button>
     </header>
 
-    <main v-if="state" class="content">
+    <main v-if="state && state.status !== 'idle'" class="content">
+      <section v-if="state.status === 'parsing' && !state.model" class="panel parsing-skeleton" aria-live="polite">
+        <div class="parsing-header">
+          <strong class="parsing-title">{{ state.preview?.title || '正在读取物品…' }}</strong>
+          <span v-if="state.preview?.subtitle" class="parsing-subtitle">{{ state.preview.subtitle }}</span>
+        </div>
+        <div class="parsing-status">
+          {{ state.dictionaryWarming ? '正在加载汉化词库并识别物品…' : '正在识别物品与词缀…' }}
+        </div>
+        <div class="parsing-bars" aria-hidden="true">
+          <div class="parsing-bar parsing-bar-lg"></div>
+          <div class="parsing-bar parsing-bar-md"></div>
+          <div class="parsing-bar parsing-bar-sm"></div>
+        </div>
+      </section>
       <section v-if="!settingsCollapsed" class="panel settings-grid">
         <label>在线状态
           <el-select v-model="queryOptions.status" popper-class="price-check-select-popper business-overlay-theme" @change="syncSetting('status')">
@@ -374,7 +388,7 @@
         </section>
       </template>
 
-      <section class="action-row">
+      <section v-if="state.status !== 'parsing' || state.model" class="action-row">
         <button class="primary" :disabled="props.previewMode || busy || !state.model || state.status === 'identity-required' || (state.model?.identityPrecision?.requiresConsent && !state.model.identityPrecision.allowNameOnly)" :title="props.previewMode ? '预览模式不会发起查询' : '按当前条件搜索'" @click="rerun">搜索</button>
         <button class="secondary" @click="filtersCollapsed = !filtersCollapsed">{{ filtersCollapsed ? '展开过滤器' : '折叠过滤器' }}</button>
         <button class="secondary" :disabled="props.previewMode || state.status !== 'ready' || openingOfficial" :title="props.previewMode ? '预览模式不会打开网页' : '打开官方网页市集'" @click="openOfficial">网页市集</button>
@@ -1008,7 +1022,11 @@ async function applySnapshot(snapshot, presentation = null) {
     distributionController.reset()
   }
   state.value = snapshot
-  if (!snapshot) return
+  if (!snapshot || snapshot.status === 'idle') {
+    expandedListingIds.value = new Set()
+    clearHoverPreviewImmediately()
+    return
+  }
   if (!Number.isSafeInteger(displayGeneration)) return
   if (displayGeneration !== activeDisplayGeneration) {
     activeDisplayGeneration = displayGeneration
@@ -1016,7 +1034,22 @@ async function applySnapshot(snapshot, presentation = null) {
   }
   const renderId = ++renderGeneration
   await nextTick()
-  await new Promise((resolve) => requestAnimationFrame(resolve))
+  await new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(fallbackTimer)
+      resolve()
+    }
+    // 隐藏窗口下 Chromium 可能挂起 requestAnimationFrame；不可见时直接 0ms 宏任务回执，
+    // 可见时优先下一帧且 16ms 兜底，彻底消除隐藏态 rAF 死锁与 1500ms 看门狗误杀重建。
+    const hidden = typeof document !== 'undefined' && document.hidden
+    const fallbackTimer = setTimeout(finish, hidden ? 0 : 16)
+    if (!hidden && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(finish)
+    }
+  })
   if (renderId === renderGeneration) electronApi.priceCheck.rendered(displayGeneration)
 }
 
@@ -1673,6 +1706,16 @@ onUnmounted(() => {
 .close-button { margin-left: 6px; padding: 0 5px; border: 0; background: transparent; font-size: 21px; }
 .content { height: calc(100vh - 38px); overflow: auto; padding: var(--overlay-space-2); }
 .panel { margin-bottom: var(--overlay-space-1); padding: var(--overlay-space-2); background: var(--surface-1); border: 1px solid var(--border-base); border-radius: var(--overlay-radius-md); }
+.parsing-skeleton { display: flex; flex-direction: column; gap: 8px; padding: 12px 10px; }
+.parsing-header { display: flex; flex-direction: column; gap: 3px; }
+.parsing-title { color: color-mix(in srgb, var(--brand-color) 80%, white); font-size: 13px; }
+.parsing-subtitle { color: var(--text-secondary); font-size: 11px; }
+.parsing-status { color: var(--text-regular); font-size: 11px; }
+.parsing-bars { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.parsing-bar { height: 10px; border-radius: 3px; background: var(--surface-2); opacity: 0.72; }
+.parsing-bar-lg { width: 88%; }
+.parsing-bar-md { width: 68%; }
+.parsing-bar-sm { width: 52%; }
 .settings-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 10px; }
 .settings-grid label { display: grid; grid-template-columns: 66px 1fr; align-items: center; color: var(--text-regular); }
 .settings-grid .check-label { display: flex; gap: 8px; }

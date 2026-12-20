@@ -1206,16 +1206,35 @@ def verify_pipe_client(api, pipe_handle, expected_process_id):
     return True
 
 
+class _Overlapped(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
+
+
 class WindowsPipeApi:
-    """最小 Win32 命名管道服务端，DACL 仅授权当前登录用户。"""
+    """最小 Win32 命名管道服务端（Overlapped 全双工阻塞等待，DACL 仅授权当前登录用户）。"""
 
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _ERROR_BROKEN_PIPE = 109
+    _ERROR_NO_DATA = 232
+    _ERROR_PIPE_CONNECTED = 535
+    _ERROR_OPERATION_ABORTED = 995
+    _ERROR_IO_PENDING = 997
+    _WAIT_OBJECT_0 = 0
+    _INFINITE = 0xFFFFFFFF
 
     def __init__(self):
         if os.name != "nt":
             raise HostBoundaryError("WINDOWS_REQUIRED", "高权限 Host 仅支持 Windows")
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._pipe_states = {}
+        self._state_lock = threading.Lock()
         self._configure_signatures()
 
     def _configure_signatures(self):
@@ -1225,6 +1244,24 @@ class WindowsPipeApi:
         self.kernel32.OpenProcess.restype = wintypes.HANDLE
         self.kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         self.kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        self.kernel32.WaitForMultipleObjects.argtypes = [
+            wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD,
+        ]
+        self.kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+        self.kernel32.CreateEventW.argtypes = [
+            ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR,
+        ]
+        self.kernel32.CreateEventW.restype = wintypes.HANDLE
+        self.kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+        self.kernel32.SetEvent.restype = wintypes.BOOL
+        self.kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+        self.kernel32.ResetEvent.restype = wintypes.BOOL
+        self.kernel32.GetOverlappedResult.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+        ]
+        self.kernel32.GetOverlappedResult.restype = wintypes.BOOL
+        self.kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        self.kernel32.CancelIoEx.restype = wintypes.BOOL
         self.kernel32.CreateNamedPipeW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
             wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -1277,6 +1314,27 @@ class WindowsPipeApi:
         ]
         self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
+    def _create_manual_event(self):
+        event = self.kernel32.CreateEventW(None, True, False, None)
+        if not event:
+            self._raise_last("PIPE_EVENT_FAILED", "无法创建命名管道同步事件")
+        return event
+
+    def _get_pipe_state(self, handle):
+        with self._state_lock:
+            return self._pipe_states.get(handle)
+
+    def _wait_overlapped(self, handle, overlapped, io_event, close_event, transferred):
+        handles = (wintypes.HANDLE * 2)(io_event, close_event)
+        wait_result = self.kernel32.WaitForMultipleObjects(2, handles, False, self._INFINITE)
+        if wait_result == self._WAIT_OBJECT_0:
+            ok = self.kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), False)
+            return ok, 0 if ok else ctypes.get_last_error()
+        # 关闭信号触发：取消挂起 IO 并等待内核释放缓冲区引用
+        self.kernel32.CancelIoEx(handle, ctypes.byref(overlapped))
+        self.kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), True)
+        return False, self._ERROR_OPERATION_ABORTED
+
     def _raise_last(self, code, message):
         raise HostBoundaryError(code, f"{message}（Win32 {ctypes.get_last_error()}）")
 
@@ -1328,7 +1386,7 @@ class WindowsPipeApi:
         try:
             handle = self.kernel32.CreateNamedPipeW(
                 pipe_name,
-                0x00000003 | 0x00080000,  # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+                0x00000003 | 0x00080000 | 0x40000000,  # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED
                 0x00000000 | 0x00000008,  # PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS
                 1,
                 64 * 1024,
@@ -1340,13 +1398,49 @@ class WindowsPipeApi:
             self.kernel32.LocalFree(descriptor)
         if handle in (None, 0, self._INVALID_HANDLE):
             self._raise_last("PIPE_CREATE_FAILED", "无法创建命名管道")
+        read_event = None
+        write_event = None
+        close_event = None
+        try:
+            read_event = self._create_manual_event()
+            write_event = self._create_manual_event()
+            close_event = self._create_manual_event()
+        except Exception:
+            for ev in (read_event, write_event, close_event):
+                if ev:
+                    self.kernel32.CloseHandle(ev)
+            self.kernel32.CloseHandle(handle)
+            raise
+        with self._state_lock:
+            self._pipe_states[handle] = {
+                "read_event": read_event,
+                "write_event": write_event,
+                "close_event": close_event,
+                "closed": False,
+            }
         return handle
 
     def connect(self, handle):
-        if self.kernel32.ConnectNamedPipe(handle, None):
+        state = self._get_pipe_state(handle)
+        if state is None:
+            if self.kernel32.ConnectNamedPipe(handle, None):
+                return True
+            if ctypes.get_last_error() == self._ERROR_PIPE_CONNECTED:
+                return True
+            self._raise_last("PIPE_CONNECT_FAILED", "命名管道连接失败")
+        self.kernel32.ResetEvent(state["read_event"])
+        ov = _Overlapped(hEvent=state["read_event"])
+        if self.kernel32.ConnectNamedPipe(handle, ctypes.byref(ov)):
             return True
-        if ctypes.get_last_error() == 535:  # ERROR_PIPE_CONNECTED
+        error = ctypes.get_last_error()
+        if error == self._ERROR_PIPE_CONNECTED:
             return True
+        if error == self._ERROR_IO_PENDING:
+            transferred = wintypes.DWORD()
+            ok, wait_error = self._wait_overlapped(handle, ov, state["read_event"], state["close_event"], transferred)
+            if ok:
+                return True
+            raise HostBoundaryError("PIPE_CONNECT_FAILED", f"命名管道连接失败（Win32 {wait_error}）")
         self._raise_last("PIPE_CONNECT_FAILED", "命名管道连接失败")
 
     def get_client_process_id(self, handle):
@@ -1356,40 +1450,75 @@ class WindowsPipeApi:
         return int(process_id.value)
 
     def read_pipe(self, handle, maximum):
-        available = wintypes.DWORD()
-        if not self.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
-            error = ctypes.get_last_error()
-            if error in (109, 232):  # ERROR_BROKEN_PIPE / ERROR_NO_DATA
-                return b""
-            self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
-        if available.value == 0:
-            return None
+        state = self._get_pipe_state(handle)
+        if state is None or state["closed"]:
+            return b""
+        self.kernel32.ResetEvent(state["read_event"])
+        ov = _Overlapped(hEvent=state["read_event"])
         buffer = ctypes.create_string_buffer(maximum)
         read = wintypes.DWORD()
-        if not self.kernel32.ReadFile(handle, buffer, min(maximum, available.value), ctypes.byref(read), None):
-            error = ctypes.get_last_error()
-            if error in (109, 232):
+        if self.kernel32.ReadFile(handle, buffer, maximum, ctypes.byref(read), ctypes.byref(ov)):
+            return bytes(buffer.raw[:read.value])
+        error = ctypes.get_last_error()
+        if error in (self._ERROR_BROKEN_PIPE, self._ERROR_NO_DATA, self._ERROR_OPERATION_ABORTED):
+            return b""
+        if error == self._ERROR_IO_PENDING:
+            ok, wait_error = self._wait_overlapped(handle, ov, state["read_event"], state["close_event"], read)
+            if ok:
+                return bytes(buffer.raw[:read.value])
+            if wait_error in (self._ERROR_BROKEN_PIPE, self._ERROR_NO_DATA, self._ERROR_OPERATION_ABORTED):
                 return b""
-            self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
-        return bytes(buffer.raw[:read.value])
+            raise HostBoundaryError("PIPE_READ_FAILED", f"命名管道读取失败（Win32 {wait_error}）")
+        self._raise_last("PIPE_READ_FAILED", "命名管道读取失败")
 
     def write_pipe(self, handle, body):
+        state = self._get_pipe_state(handle)
+        if state is None or state["closed"]:
+            raise HostBoundaryError("PIPE_WRITE_FAILED", "命名管道已关闭")
         offset = 0
         while offset < len(body):
             chunk = body[offset:offset + 64 * 1024]
             buffer = ctypes.create_string_buffer(chunk, len(chunk))
             written = wintypes.DWORD()
-            if not self.kernel32.WriteFile(handle, buffer, len(chunk), ctypes.byref(written), None) or written.value <= 0:
+            self.kernel32.ResetEvent(state["write_event"])
+            ov = _Overlapped(hEvent=state["write_event"])
+            ok = self.kernel32.WriteFile(handle, buffer, len(chunk), ctypes.byref(written), ctypes.byref(ov))
+            if not ok:
+                error = ctypes.get_last_error()
+                if error == self._ERROR_IO_PENDING:
+                    ok, wait_error = self._wait_overlapped(
+                        handle, ov, state["write_event"], state["close_event"], written
+                    )
+                    if not ok:
+                        raise HostBoundaryError("PIPE_WRITE_FAILED", f"命名管道写入失败（Win32 {wait_error}）")
+                else:
+                    self._raise_last("PIPE_WRITE_FAILED", "命名管道写入失败")
+            if written.value <= 0:
                 self._raise_last("PIPE_WRITE_FAILED", "命名管道写入失败")
             offset += written.value
         return offset
 
     def close_pipe(self, handle):
-        if handle not in (None, 0, self._INVALID_HANDLE):
+        if handle in (None, 0, self._INVALID_HANDLE):
+            return
+        with self._state_lock:
+            state = self._pipe_states.pop(handle, None)
+        if state is not None:
+            state["closed"] = True
+            self.kernel32.SetEvent(state["close_event"])
             try:
-                self.kernel32.DisconnectNamedPipe(handle)
-            finally:
-                self.kernel32.CloseHandle(handle)
+                self.kernel32.CancelIoEx(handle, None)
+            except Exception:
+                pass
+        try:
+            self.kernel32.DisconnectNamedPipe(handle)
+        finally:
+            self.kernel32.CloseHandle(handle)
+            if state is not None:
+                for key in ("read_event", "write_event", "close_event"):
+                    ev = state.get(key)
+                    if ev:
+                        self.kernel32.CloseHandle(ev)
 
     def watch_parent_exit(self, parent_pid, on_exit):
         handle = self.kernel32.OpenProcess(0x00100000, False, parent_pid)  # SYNCHRONIZE

@@ -88,21 +88,34 @@ def main():
     def check_foreground():
         return check_foreground_status(current_elevated=current_elevated)
 
+    def _scan_code(vk):
+        try:
+            return int(user32.MapVirtualKeyW(vk, 0)) & 0xFF
+        except Exception:
+            return 0
+
     def release_conflicting_modifiers():
-        for vk in (0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C):
+        released = False
+        for vk in (0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C, 0x43):
             if user32.GetAsyncKeyState(vk) & 0x8000:
-                user32.keybd_event(vk, 0, 2, 0)
+                user32.keybd_event(vk, _scan_code(vk), 2, 0)
+                released = True
+        return released
 
     def send_copy():
         code = check_foreground()
         if code:
             return code
-        release_conflicting_modifiers()
-        user32.keybd_event(0x11, 0, 0, 0)
-        user32.keybd_event(0x43, 0, 0, 0)
-        time.sleep(0.01)
-        user32.keybd_event(0x43, 0, 2, 0)
-        user32.keybd_event(0x11, 0, 2, 0)
+        released_conflict = release_conflicting_modifiers()
+        if released_conflict:
+            time.sleep(0.002)
+        scan_ctrl = _scan_code(0x11)
+        scan_c = _scan_code(0x43)
+        user32.keybd_event(0x11, scan_ctrl, 0, 0)
+        user32.keybd_event(0x43, scan_c, 0, 0)
+        time.sleep(0.005)
+        user32.keybd_event(0x43, scan_c, 2, 0)
+        user32.keybd_event(0x11, scan_ctrl, 2, 0)
         return 0
 
     if mode == "check":

@@ -42,7 +42,6 @@ import { PriceCheckService } from '../modules/priceCheck/service.js'
 import { PriceCheckSelectionHabitStore } from '../modules/priceCheck/selectionHabits.js'
 import { PriceCheckOverlayManager } from '../modules/priceCheck/overlay.js'
 import {
-  assertWindowsGameForeground,
   capturePoeItemText,
   disposeWindowsClipboardHelper,
   sendWindowsCopy,
@@ -893,10 +892,11 @@ export async function createServices({
     captureClipboard: async () => {
       return capturePoeItemText({
         clipboard,
-        pollMs: 10,
+        pollMs: 5,
         releaseDelayMs: 0,
-        retryCopyAfterMs: 180,
-        assertForeground: () => assertWindowsGameForeground(pythonDetector.detectPythonPath()),
+        retryCopyAfterMs: 80,
+        // price_copy_helper.py 的 copy 动作在发送 Ctrl+C 前原子校验游戏前台与权限边界（返回 23/24），
+        // 合并 check+copy 两次跨进程往返为单次调用，失败时立即还原原剪贴板。
         sendCopy: () => sendWindowsCopy(pythonDetector.detectPythonPath())
       })
     }

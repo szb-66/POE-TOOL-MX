@@ -639,6 +639,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('price-check-habits-changed', listener)
     return () => ipcRenderer.removeListener('price-check-habits-changed', listener)
   },
+  onPriceCheckHotkeyResult: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('price-check-hotkey-result', listener)
+    return () => ipcRenderer.removeListener('price-check-hotkey-result', listener)
+  },
   // 战斗辅助
   startPotionAssist: (payload) => ipcRenderer.invoke('combat-start-potion', payload),
   stopPotionAssist: () => ipcRenderer.invoke('combat-stop-potion'),

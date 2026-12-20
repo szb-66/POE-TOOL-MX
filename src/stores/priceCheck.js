@@ -148,6 +148,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
   let removeSettingsListener = null
   let removeCatalogListener = null
   let removeHabitsListener = null
+  let removeHotkeyResultListener = null
   let disposeOverlayListeners = null
   let settingsRevision = 0
   let settingsCommitQueue = Promise.resolve()
@@ -295,6 +296,7 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     const requested = {
       enabled: settings.value.enabled,
       league: league.value,
+      queryImmediately: settings.value.queryImmediately,
       options: options.value,
       shortcut: appSettings.globalShortcuts.priceCheck,
       ...overrides
@@ -387,6 +389,12 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
           saveSettings()
           error.value = ''
           failure.value = null
+          try {
+            const snapshot = unwrap(await electronApi.priceCheck.updateSettings({ queryImmediately: candidate.queryImmediately }))
+            if (snapshot?.settingsRevision) {
+              settingsRevision = Math.max(settingsRevision, Number(snapshot.settingsRevision) || settingsRevision)
+            }
+          } catch { /* 主进程未连接时保留本地设置，下次 syncRuntime 同步 */ }
           return { success: true, revision: settingsRevision }
         }
         const snapshot = unwrap(await electronApi.priceCheck.updateSettings({ [key]: candidate[key] }))
@@ -533,6 +541,42 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
     removeHabitsListener = electronApi.priceCheck.onHabitsChanged((snapshot) => {
       applyHabitsSnapshot(snapshot)
     })
+    removeHotkeyResultListener = electronApi.priceCheck.onHotkeyResult?.((payload) => {
+      if (!payload || typeof payload !== 'object') return
+      if (payload.canceled) return
+      if (payload.ok && payload.data) {
+        model.value = payload.data.model ?? model.value
+        result.value = payload.data.result ?? null
+        error.value = ''
+        failure.value = null
+        if (payload.data.result) void reportDiagnosticRecovery('priceCheck', 'query')
+        return
+      }
+      if (payload.ok === false && payload.error) {
+        const reason = Object.assign(new Error(payload.error.message || '查价失败'), {
+          code: payload.error.code,
+          details: payload.error.details,
+          failureCode: payload.error.failureCode || payload.error.code || '',
+          configurationIssueId: payload.error.configurationIssueId || ''
+        })
+        error.value = reason.message
+        failure.value = {
+          failureCode: reason.failureCode || '',
+          configurationIssueId: reason.configurationIssueId || '',
+          message: reason.message
+        }
+        const diagnostic = classifyPriceCheckDiagnosticFailure(reason)
+        void reportDiagnosticEvent({
+          area: 'priceCheck',
+          operation: 'query',
+          outcome: 'failed',
+          reasonCode: diagnostic.reasonCode,
+          stageCode: diagnostic.stageCode,
+          ...(diagnostic.metadata ? { metadata: diagnostic.metadata } : {})
+        })
+        void refreshErrorLog().catch(() => {})
+      }
+    }) || null
     void electronApi.priceCheck.getOverlayState().then((response) => {
       if (response?.success) overlayState.value = response.data
     })
@@ -545,6 +589,8 @@ export const usePriceCheckStore = defineStore('priceCheck', () => {
       removeCatalogListener = null
       removeHabitsListener?.()
       removeHabitsListener = null
+      removeHotkeyResultListener?.()
+      removeHotkeyResultListener = null
       disposeOverlayListeners = null
     }
     return disposeOverlayListeners

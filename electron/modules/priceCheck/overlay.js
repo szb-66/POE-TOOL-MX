@@ -70,6 +70,8 @@ export class PriceCheckOverlayManager {
     this.contentRendered = false
     this.loadingRendered = false
     this.rendererMounted = false
+    this.immediateRevealPending = false
+    this.lastShortcut = ''
     this.pendingShowCursor = null
     this.hotkeyCursor = null
     this.displayGeneration = 0
@@ -108,6 +110,7 @@ export class PriceCheckOverlayManager {
     this.contentRendered = false
     this.loadingRendered = false
     this.rendererMounted = false
+    this.immediateRevealPending = false
     this.pendingShowCursor = null
     if (clearSnapshot) this.snapshot = null
     try {
@@ -218,6 +221,7 @@ export class PriceCheckOverlayManager {
       this.contentRendered = false
       this.loadingRendered = false
       this.rendererMounted = false
+      this.immediateRevealPending = false
       this.pendingShowCursor = null
     })
     window.on('hide', () => {
@@ -253,7 +257,7 @@ export class PriceCheckOverlayManager {
       const finishPrime = setTimeout(() => {
         if (this.window !== window || window.isDestroyed()) return
         this.ready = true
-        if ((this.contentRendered || this.loadingRendered) && this.pendingShowCursor) {
+        if ((this.contentRendered || this.loadingRendered || (this.immediateRevealPending && this.rendererMounted)) && this.pendingShowCursor) {
           this.showPreparedWindow(this.pendingShowCursor)
         } else {
           this.presentation?.finishPrime?.()
@@ -290,22 +294,25 @@ export class PriceCheckOverlayManager {
   }
 
   showPreparedWindow(cursor) {
-    if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered)) return
+    const canRevealImmediately = this.immediateRevealPending && this.rendererMounted
+    if (!this.isWindowHealthy(this.window) || !this.ready || (!this.contentRendered && !this.loadingRendered && !canRevealImmediately)) return
     const round = this.focusSession.round
     if (!this.presentation?.reveal(this.displayGeneration, { focus: this.contentRendered })) return
     if (round !== this.focusSession.round || round?.closed || !this.presentation?.isVisible()) return
     this.focusSession.markShown()
     if (this.contentRendered) {
       this.pendingShowCursor = null
+      this.immediateRevealPending = false
       this.clearRenderWatchdog()
     }
     this.startCursorMonitor(cursor)
   }
 
-  create(snapshot, { reposition = true } = {}) {
+  create(snapshot, { reposition = true, immediateReveal = false } = {}) {
     if (!this.recoveringRender) this.renderRecoveryAttempts = 0
     this.clearRenderWatchdog()
     this.snapshot = structuredClone(snapshot)
+    if (typeof snapshot?.shortcut === 'string') this.lastShortcut = snapshot.shortcut
     const cursor = screen.getCursorScreenPoint()
     const positionCursor = (reposition && this.consumeHotkeyCursor()) || cursor
     const area = screen.getDisplayNearestPoint(positionCursor).workArea
@@ -326,11 +333,14 @@ export class PriceCheckOverlayManager {
     if (!display.needsReveal) this.focusSession.markShown()
     this.displayGeneration = display.generation
     this.contentRendered = false
+    this.immediateRevealPending = Boolean(immediateReveal)
     this.window.webContents.setBackgroundThrottling(false)
     this.pendingShowCursor = display.needsReveal ? { ...cursor } : null
     if (!display.needsReveal) this.startCursorMonitor(cursor)
     this.publish()
-    if (this.loadingRendered && this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
+    if ((this.loadingRendered || (this.immediateRevealPending && this.rendererMounted)) && this.pendingShowCursor) {
+      this.showPreparedWindow(this.pendingShowCursor)
+    }
     if (this.pendingShowCursor) this.scheduleRenderWatchdog(this.displayGeneration, { reposition })
     return true
   }
@@ -381,13 +391,12 @@ export class PriceCheckOverlayManager {
     this.rendererMounted = true
     this.loadingRendered = false
     if (!Number.isSafeInteger(generation) || generation !== this.displayGeneration) {
-      if (!this.pendingShowCursor) contents.setBackgroundThrottling(true)
       return false
     }
     this.contentRendered = true
+    this.immediateRevealPending = false
     this.renderRecoveryAttempts = 0
     this.clearRenderWatchdog()
-    contents.setBackgroundThrottling(true)
     if (this.pendingShowCursor) this.showPreparedWindow(this.pendingShowCursor)
     return true
   }
@@ -436,12 +445,23 @@ export class PriceCheckOverlayManager {
     this.statePublisher.dispose()
     this.sizeController.flush()
     this.contentRendered = false
+    this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
     if (this.isWindowHealthy(this.window)) {
-      this.window.webContents.setBackgroundThrottling(true)
+      // 保持 backgroundThrottling: false（隐藏态前端零动画/零定时器，0 CPU 占用），
+      // 隐藏停泊后立即清空为干净轻量骨架帧，杜绝下次弹窗残留上一件物品旧残影。
       this.presentation?.park()
       this.displayGeneration = this.presentation?.generation || this.displayGeneration + 1
+      if (this.rendererMounted) {
+        try {
+          this.window.webContents.send(
+            'price-check-overlay-state',
+            { status: 'idle', shortcut: this.lastShortcut || '' },
+            { generation: null }
+          )
+        } catch { /* 渲染进程已销毁时忽略重置帧发送 */ }
+      }
     } else if (this.window) {
       this.resetWindow(this.window, { clearSnapshot: false })
     }
@@ -463,6 +483,7 @@ export class PriceCheckOverlayManager {
     this.sizeController.flush()
     this.snapshot = null
     this.contentRendered = false
+    this.immediateRevealPending = false
     this.pendingShowCursor = null
     this.hotkeyCursor = null
     this.ready = false

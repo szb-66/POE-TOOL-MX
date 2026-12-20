@@ -118,7 +118,49 @@ function isHostRealmPlainObject(value) {
   return proto === Object.prototype || proto === null
 }
 
-function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
+function unwrapSandboxArgument(value, hostToSandbox, depth = 0) {
+  if (!value || (typeof value !== 'object' && typeof value !== 'function')) return value
+  const raw = hostToSandbox.get(value)
+  if (raw !== undefined) return raw
+  if (depth >= 2) return value
+
+  if (Array.isArray(value)) {
+    if (value.length > 16) return value
+    let changed = false
+    const mapped = new Array(value.length)
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i]
+      const next = unwrapSandboxArgument(item, hostToSandbox, depth + 1)
+      if (next !== item) changed = true
+      mapped[i] = next
+    }
+    return changed ? mapped : value
+  }
+
+  if (typeof value === 'object' && isHostRealmPlainObject(value)) {
+    const keys = Object.keys(value)
+    if (keys.length > 32) return value
+    let changed = false
+    let copy = null
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]
+      const member = value[key]
+      const next = unwrapSandboxArgument(member, hostToSandbox, depth + 1)
+      if (next !== member) {
+        if (!changed) {
+          changed = true
+          copy = { ...value }
+        }
+        copy[key] = next
+      }
+    }
+    return changed ? copy : value
+  }
+
+  return value
+}
+
+function normalizeCrossRealmValue(value, context, timeoutMs, seen, hostToSandbox) {
   if (!value || typeof value !== 'object') return value
   if (seen.has(value)) return seen.get(value)
 
@@ -131,7 +173,7 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
       for (let i = 0; i < value.length; i += 1) {
         const item = value[i]
         const next = (item && typeof item === 'object')
-          ? normalizeCrossRealmValue(item, context, timeoutMs, seen)
+          ? normalizeCrossRealmValue(item, context, timeoutMs, seen, hostToSandbox)
           : item
         if (next !== item) changed = true
         mapped[i] = next
@@ -141,7 +183,7 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
     const out = new Array(value.length)
     seen.set(value, out)
     for (let i = 0; i < value.length; i += 1) {
-      out[i] = normalizeCrossRealmValue(value[i], context, timeoutMs, seen)
+      out[i] = normalizeCrossRealmValue(value[i], context, timeoutMs, seen, hostToSandbox)
     }
     return out
   }
@@ -155,8 +197,8 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
     seen.set(value, out)
     for (const [k, v] of value.entries()) {
       out.set(
-        normalizeCrossRealmValue(k, context, timeoutMs, seen),
-        normalizeCrossRealmValue(v, context, timeoutMs, seen)
+        normalizeCrossRealmValue(k, context, timeoutMs, seen, hostToSandbox),
+        normalizeCrossRealmValue(v, context, timeoutMs, seen, hostToSandbox)
       )
     }
     return out
@@ -166,7 +208,7 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
     const out = new Set()
     seen.set(value, out)
     for (const item of value.values()) {
-      out.add(normalizeCrossRealmValue(item, context, timeoutMs, seen))
+      out.add(normalizeCrossRealmValue(item, context, timeoutMs, seen, hostToSandbox))
     }
     return out
   }
@@ -181,7 +223,7 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
     for (const key of keys) {
       const member = value[key]
       const next = (member && typeof member === 'object')
-        ? normalizeCrossRealmValue(member, context, timeoutMs, seen)
+        ? normalizeCrossRealmValue(member, context, timeoutMs, seen, hostToSandbox)
         : member
       if (next !== member) changed = true
       copy[key] = next
@@ -194,23 +236,32 @@ function normalizeCrossRealmValue(value, context, timeoutMs, seen) {
   for (const key of keys) {
     const member = value[key]
     out[key] = typeof member === 'function'
-      ? wrapSandboxedFunction(member, context, timeoutMs)
-      : normalizeCrossRealmValue(member, context, timeoutMs, seen)
+      ? wrapSandboxedFunction(member, context, timeoutMs, timeoutMs, hostToSandbox)
+      : normalizeCrossRealmValue(member, context, timeoutMs, seen, hostToSandbox)
+  }
+  if (hasFn && hostToSandbox) {
+    hostToSandbox.set(out, value)
   }
   return out
 }
 
-function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeoutMs) {
+function wrapSandboxedFunction(fn, context, timeoutMs, memberTimeoutMs = timeoutMs, hostToSandbox = null) {
   if (typeof fn !== 'function') return fn
   const invoke = (...args) => {
     const prevFrame = context.__ANALYSIS_INVOKE_FRAME__
-    context.__ANALYSIS_INVOKE_FRAME__ = { fn, args }
+    const unwrappedArgs = hostToSandbox && args.length > 0
+      ? args.map((arg) => unwrapSandboxArgument(arg, hostToSandbox, 0))
+      : args
+    context.__ANALYSIS_INVOKE_FRAME__ = { fn, args: unwrappedArgs }
     try {
       const result = INVOKE_SCRIPT.runInContext(context, { timeout: timeoutMs })
-      return normalizeCrossRealmValue(result, context, memberTimeoutMs, new WeakMap())
+      return normalizeCrossRealmValue(result, context, memberTimeoutMs, new WeakMap(), hostToSandbox)
     } finally {
       context.__ANALYSIS_INVOKE_FRAME__ = prevFrame
     }
+  }
+  if (hostToSandbox) {
+    hostToSandbox.set(invoke, fn)
   }
   return invoke
 }
@@ -298,16 +349,17 @@ export function loadSandboxedAnalysisEngine({
     ENGINE_API_VERSION: apiVersion,
     DEFAULT_CATALOG_PATCHES: Object.freeze(structuredClone(patches))
   }
+  const hostToSandbox = new WeakMap()
 
   for (const name of REQUIRED_ENGINE_EXPORTS) {
     const callTimeout = HEAVY_ENGINE_EXPORTS.has(name) ? effectiveHeavyTimeout : effectiveTimeout
-    engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout)
+    engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout, hostToSandbox)
   }
 
   for (const name of OPTIONAL_ENGINE_EXPORTS) {
     if (typeof rawExports[name] === 'function') {
       const callTimeout = HEAVY_ENGINE_EXPORTS.has(name) ? effectiveHeavyTimeout : effectiveTimeout
-      engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout)
+      engine[name] = wrapSandboxedFunction(rawExports[name], context, callTimeout, effectiveTimeout, hostToSandbox)
     }
   }
 

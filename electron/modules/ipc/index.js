@@ -84,6 +84,14 @@ export function registerIpcHandlers(dependencies) {
         })
       }
       if (key === 'priceCheck') {
+        if (priceCheck?.canHandleHotkeyDirectly?.()) {
+          const direct = priceCheck.triggerHotkeyCapture({
+            onSuccess: () => {
+              try { featureUsage?.record?.({ featureId: 'price_check' }) } catch { /* ignore telemetry failure */ }
+            }
+          })
+          if (direct?.handled) return { handled: true, promise: direct.promise }
+        }
         priceCheck?.beginHotkeyCapture?.()
         return
       }

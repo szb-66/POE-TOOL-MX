@@ -873,6 +873,7 @@ const mockApi = {
     openOfficial: () => Promise.reject(new Error('仅 Electron 客户端支持国服查价')),
     travelToHideout: () => Promise.resolve({ success: false, error: { code: 'ELECTRON_REQUIRED', message: '仅 Electron 客户端支持前往卖家藏身处' } }),
     rendered: (_generation) => {},
+    onHotkeyResult: () => () => {},
     onOverlayState: () => () => {},
     onSettingsChanged: () => () => {},
     onCatalogUpdated: () => () => {},
@@ -1360,7 +1361,8 @@ export const electronApi = isElectron ? {
     onOverlayState: (callback) => window.electronAPI.onPriceCheckOverlayState?.(callback) || (() => {}),
     onSettingsChanged: (callback) => window.electronAPI.onPriceCheckSettingsChanged?.(callback) || (() => {}),
     onCatalogUpdated: (callback) => window.electronAPI.onPriceCheckCatalogUpdated?.(callback) || (() => {}),
-    onHabitsChanged: (callback) => window.electronAPI.onPriceCheckHabitsChanged?.(callback) || (() => {})
+    onHabitsChanged: (callback) => window.electronAPI.onPriceCheckHabitsChanged?.(callback) || (() => {}),
+    onHotkeyResult: (callback) => window.electronAPI.onPriceCheckHotkeyResult?.(callback) || (() => {})
   },
   clientEvents: {
     getStatus: () => window.electronAPI.getClientEventsStatus?.(),

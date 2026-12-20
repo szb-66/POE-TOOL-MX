@@ -24,7 +24,14 @@ export function registerPriceCheckHandlers(service, { feedback = null, buildDiag
     }
     return snapshot
   }
+  const broadcastHotkeyResult = (payload) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send('price-check-hotkey-result', payload)
+    }
+    return payload
+  }
   service.onHabitsChanged?.((snapshot) => broadcastHabits(snapshot))
+  service.onHotkeyResult?.((payload) => broadcastHotkeyResult(payload))
   service.onDcRateChanged?.((dcRate) => {
     const status = service.getStatus()
     broadcastSettings({
