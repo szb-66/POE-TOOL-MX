@@ -16,7 +16,7 @@
       <el-button v-if="canResumeBatch" type="primary" size="small" :loading="isRestarting" @click="$emit('resume-batch')">
         继续批量制作
       </el-button>
-      <el-button v-if="canRescan" size="small" :disabled="isRestarting" @click="$emit('rescan')">
+      <el-button v-if="canRescan && !canRetry" size="small" :disabled="isRestarting" @click="$emit('rescan')">
         返回重新扫描
       </el-button>
       <el-button type="danger" size="small" :disabled="isRestarting" @click="$emit('close')">
@@ -45,6 +45,8 @@ defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
 .failure-reason {
   position: relative;
   z-index: 95;
+  box-sizing: border-box;
+  max-width: 100%;
   margin: 18px 0 var(--overlay-space-3);
   padding: var(--overlay-space-3);
   border: 1px solid var(--danger-color);
@@ -73,14 +75,25 @@ defineEmits(['relocate', 'retry', 'resume-batch', 'rescan', 'close'])
     color: color-mix(in srgb, var(--warning-color) 72%, var(--text-primary));
     font-family: var(--font-numeric);
     font-size: var(--overlay-font-size-small);
+    word-break: break-word;
   }
 
   .failure-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
+    align-items: center;
     gap: var(--overlay-space-2);
+    max-width: 100%;
+    box-sizing: border-box;
     margin-top: var(--overlay-space-2);
     pointer-events: auto;
+
+    :deep(.el-button) {
+      margin-left: 0;
+      max-width: 100%;
+      padding: 5px 10px;
+    }
   }
 }
 </style>

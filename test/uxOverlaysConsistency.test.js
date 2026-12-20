@@ -56,6 +56,9 @@ test('制作与洗图浮窗使用统一边框阴影、语义令牌并透传动�
   assert.match(overlayFailureBanner, /var\(--overlay-shadow\)/)
   assert.match(overlayFailureBanner, /var\(--font-numeric\)/)
   assert.doesNotMatch(overlayFailureBanner, /#F6D3D1|#f0d7a1/i)
+  assert.match(overlayFailureBanner, /v-if="canRescan && !canRetry"/)
+  assert.match(overlayFailureBanner, /\.failure-actions\s*\{[\s\S]*flex-wrap:\s*wrap;[\s\S]*max-width:\s*100%;[\s\S]*box-sizing:\s*border-box;/)
+  assert.match(overlayFailureBanner, /:deep\(\.el-button\)\s*\{[\s\S]*margin-left:\s*0;/)
 })
 
 test('查价浮窗保留 6 列挂单结构（无复制私聊残留）、Esc 快捷关闭、规范设置图标与语义化配色', () => {
@@ -157,6 +160,22 @@ test('三大浮窗 SSR 渲染验证动态急停提示、查价底栏提示及背
   })
   assert.equal(mapDone('.status-footer .match-success').text().trim(), '已完成')
   assert.equal(mapDone('.status-footer .match-pending').length, 0)
+
+  // 3b. 制作异常停止态下按钮栏防重复（重试与返回重新扫描互斥）
+  const craftingStopped = await renderOverlay({
+    stopReason: '无法复制重铸石位置的物品信息',
+    failureDetail: {
+      configurationIssueId: 'currency.scour',
+      expected: '重铸石（Orb of Scouring / 重鑄石）',
+      actual: '未检测到物品'
+    },
+    isStopped: true,
+    canRelocate: true,
+    canRetry: true,
+    canRescan: true
+  })
+  const failureButtons = craftingStopped('.failure-actions > div').map((_, el) => craftingStopped(el).text().trim()).get()
+  assert.deepEqual(failureButtons, ['重新定位', '重试', '关闭'])
 
   // 4. 查价浮窗预览态渲染 6 列挂单（含藏身处列、无复制私聊按钮）、规范图标与底部快捷提示
   const priceApp = createSSRApp(PriceCheckOverlayView, {
