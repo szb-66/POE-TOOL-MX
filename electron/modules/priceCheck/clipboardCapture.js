@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { CHAOS_ERROR_CODES, ChaosRecipeError } from '../chaosRecipe/errors.js'
+import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import {
   execOperationProcess,
   getElevatedAutomation,
@@ -28,10 +29,38 @@ export function isClipboardCaptureSentinel(text) {
   return typeof text === 'string' && CLIPBOARD_CAPTURE_SENTINEL_PATTERN.test(text.trim())
 }
 
-function mapGuardExitCode(code, message = '') {
+function parseGuardDiagnosticStdout(stdout = '') {
+  const lines = String(stdout || '').split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim()
+    if (!line || !line.startsWith('{')) continue
+    try {
+      const parsed = JSON.parse(line)
+      if (parsed && typeof parsed === 'object') {
+        return {
+          foregroundBranch: parsed.foregroundBranch,
+          foregroundWindowKind: parsed.foregroundWindowKind
+        }
+      }
+    } catch {
+      continue
+    }
+  }
+  return {}
+}
+
+function defaultStageForAction(action) {
+  return action === 'check' ? 'check' : (action === 'copy' ? 'copy' : 'unknown')
+}
+
+function mapGuardExitCode(code, message = '', diagnostic = null) {
   const numericCode = Number(code)
   if (numericCode === 23) {
-    return new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', { exitCode: 23 })
+    const safeDiag = sanitizeForegroundDiagnostic(diagnostic)
+    return new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', {
+      exitCode: 23,
+      ...safeDiag
+    })
   }
   if (numericCode === 24) {
     return new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '游戏以管理员权限运行，请批准管理员授权后再执行查价', { exitCode: 24 })
@@ -41,6 +70,22 @@ function mapGuardExitCode(code, message = '') {
   })
 }
 
+function attachForegroundStage(error, stage) {
+  if (!error || error?.code !== CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND) return error
+  const safeDiag = sanitizeForegroundDiagnostic(error.details, { fallbackStage: stage })
+  if (safeDiag.foregroundStage === 'unknown' && stage) {
+    safeDiag.foregroundStage = stage
+  }
+  try {
+    error.details = {
+      ...(error.details && typeof error.details === 'object' ? error.details : {}),
+      exitCode: Number(error?.details?.exitCode) || 23,
+      ...safeDiag
+    }
+  } catch { /* 冻结错误对象不影响抛出 */ }
+  return error
+}
+
 export function priceCopyScriptPath() {
   return resolveBundledScriptPath('price_copy_helper.py', {
     isPackaged: Boolean(process.resourcesPath && !process.defaultApp),
@@ -48,7 +93,7 @@ export function priceCopyScriptPath() {
   })
 }
 
-function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScriptPath, execFileImpl = execFile, holdMs } = {}) {
+function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScriptPath, execFileImpl = execFile, holdMs, stage } = {}) {
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
@@ -57,9 +102,14 @@ function runWindowsInputScript(pythonPath, action, { scriptPath = priceCopyScrip
     ? [scriptPath(), action, String(normalizedHoldMs)]
     : [scriptPath(), action]
   return new Promise((resolve, reject) => {
-    execFileImpl(pythonPath, args, { windowsHide: true, timeout: 3000 }, (error) => {
+    execFileImpl(pythonPath, args, { windowsHide: true, timeout: 3000 }, (error, stdout = '') => {
       if (!error) return resolve()
-      reject(mapGuardExitCode(error.code, error.message))
+      const parsed = parseGuardDiagnosticStdout(stdout)
+      reject(mapGuardExitCode(error.code, error.message, {
+        ...parsed,
+        foregroundStage: stage || defaultStageForAction(action),
+        copyChannel: 'local-oneshot'
+      }))
     })
   })
 }
@@ -130,7 +180,14 @@ export class WindowsClipboardInputHelper {
       this.pending.delete(message.id)
       clearTimeout(entry.timer)
       if (message.ok) entry.resolve()
-      else entry.reject(mapGuardExitCode(message.code, message.message))
+      else {
+        entry.reject(mapGuardExitCode(message.code, message.message, {
+          foregroundBranch: message.foregroundBranch,
+          foregroundStage: entry.stage || defaultStageForAction(entry.action),
+          foregroundWindowKind: message.foregroundWindowKind,
+          copyChannel: entry.channel
+        }))
+      }
     }
   }
 
@@ -142,7 +199,7 @@ export class WindowsClipboardInputHelper {
     this.pending.clear()
   }
 
-  request(pythonPath, action, { timeoutMs = 2000, holdMs } = {}) {
+  request(pythonPath, action, { timeoutMs = 2000, holdMs, stage, channel } = {}) {
     if (this.platform !== 'win32' || !pythonPath) {
       return Promise.reject(new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键'))
     }
@@ -166,7 +223,14 @@ export class WindowsClipboardInputHelper {
         reject(new Error('常驻复制助手响应超时'))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        action,
+        stage: stage || defaultStageForAction(action),
+        channel: channel || ''
+      })
       try {
         child.stdin.write(`${JSON.stringify(requestPayload)}\n`)
       } catch (error) {
@@ -225,7 +289,7 @@ function getSharedElevatedHelper(broker) {
   return sharedElevatedHelper
 }
 
-async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false, holdMs } = {}) {
+async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false, holdMs, stage } = {}) {
   const normalizedHoldMs = mode === 'copy' ? normalizeCopyHoldMs(holdMs) : null
   const args = normalizedHoldMs !== null ? [mode, String(normalizedHoldMs)] : [mode]
   const result = await execOperationProcess({
@@ -239,16 +303,22 @@ async function runViaElevatedPriceCopy(pythonPath, mode, { forceElevated = false
   if (!result) return null
   if (result.exitCode === 0) return true
   if (Number(result.exitCode) === 24 && !forceElevated) {
-    return runViaElevatedPriceCopy(pythonPath, mode, { forceElevated: true, holdMs })
+    return runViaElevatedPriceCopy(pythonPath, mode, { forceElevated: true, holdMs, stage })
   }
-  throw mapGuardExitCode(result.exitCode, result.stderr)
+  const parsed = parseGuardDiagnosticStdout(result.stdout)
+  throw mapGuardExitCode(result.exitCode, result.stderr, {
+    ...parsed,
+    foregroundStage: stage || defaultStageForAction(mode),
+    copyChannel: 'elevated-oneshot'
+  })
 }
 
-async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { holdMs } = {}) {
+async function requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { holdMs, stage } = {}) {
   const helper = getSharedElevatedHelper(broker)
   const timeoutMs = broker.hasActiveConnection() ? 3000 : 65_000
+  const effectiveStage = stage || defaultStageForAction(action)
   try {
-    await helper.request(pythonPath, action, { timeoutMs, holdMs })
+    await helper.request(pythonPath, action, { timeoutMs, holdMs, stage: effectiveStage, channel: 'elevated-resident' })
     return { channel: 'elevated-resident' }
   } catch (error) {
     if (error instanceof ChaosRecipeError) throw error
@@ -256,7 +326,7 @@ async function requestElevatedClipboardAction(broker, pythonPath, action, fallba
       throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, error.message)
     }
     try {
-      const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true, holdMs })
+      const handled = await runViaElevatedPriceCopy(pythonPath, action, { forceElevated: true, holdMs, stage: effectiveStage })
       if (handled) return { channel: 'elevated-oneshot' }
     } catch (fallbackError) {
       if (fallbackError instanceof ChaosRecipeError) throw fallbackError
@@ -273,24 +343,29 @@ async function requestWindowsClipboardAction(pythonPath, action, fallbackMessage
   if (process.platform !== 'win32' || !pythonPath) {
     throw new ChaosRecipeError(CHAOS_ERROR_CODES.INVALID_REQUEST, '当前环境无法向游戏发送复制按键')
   }
+  const effectiveStage = options?.stage || defaultStageForAction(action)
   const broker = getElevatedAutomation()
   if (broker?.hasActiveConnection()) {
-    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
+    return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
   }
   try {
-    await sharedWindowsHelper.request(pythonPath, action, { holdMs: options?.holdMs })
+    await sharedWindowsHelper.request(pythonPath, action, {
+      holdMs: options?.holdMs,
+      stage: effectiveStage,
+      channel: 'local-resident'
+    })
     return { channel: 'local-resident' }
   } catch (error) {
     if (broker && isElevationRequiredError(error)) {
-      return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
+      return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
     }
     if (error instanceof ChaosRecipeError) throw error
     try {
-      await runWindowsInputScript(pythonPath, action, { holdMs: options?.holdMs })
+      await runWindowsInputScript(pythonPath, action, { holdMs: options?.holdMs, stage: effectiveStage })
       return { channel: 'local-oneshot' }
     } catch (fallbackError) {
       if (broker && isElevationRequiredError(fallbackError)) {
-        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, options)
+        return requestElevatedClipboardAction(broker, pythonPath, action, fallbackMessage, { ...options, stage: effectiveStage })
       }
       throw fallbackError
     }
@@ -389,7 +464,12 @@ export async function captureFreshClipboardText({
       await wait(releaseDelayMs)
       assertActive()
     }
-    const firstCopyResult = await sendCopy({ attempt: 1, retry: false, holdMs: copyHoldMs })
+    let firstCopyResult
+    try {
+      firstCopyResult = await sendCopy({ attempt: 1, retry: false, holdMs: copyHoldMs })
+    } catch (error) {
+      throw attachForegroundStage(error, 'copy')
+    }
     assertActive()
     let copyChannel = readCopyChannel(firstCopyResult)
     const startedAt = Date.now()
@@ -404,7 +484,12 @@ export async function captureFreshClipboardText({
       }
       if (!retried && retryCopyAfterMs > 0 && Date.now() - startedAt >= retryCopyAfterMs && Date.now() < deadline) {
         retried = true
-        const retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
+        let retryCopyResult
+        try {
+          retryCopyResult = await sendCopy({ attempt: 2, retry: true, holdMs: retryCopyHoldMs })
+        } catch (error) {
+          throw attachForegroundStage(error, 'copy_retry')
+        }
         assertActive()
         const retryChannel = readCopyChannel(retryCopyResult)
         if (retryChannel) copyChannel = retryChannel
@@ -445,7 +530,11 @@ export async function captureFreshClipboardText({
 }
 
 export async function capturePoeItemText(options) {
-  await options.assertForeground?.()
+  try {
+    await options.assertForeground?.()
+  } catch (error) {
+    throw attachForegroundStage(error, 'check')
+  }
   return captureFreshClipboardText({
     ...options,
     sendCopy: (meta) => options.sendCopy(meta)

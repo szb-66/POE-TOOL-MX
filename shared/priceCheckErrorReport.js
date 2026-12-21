@@ -1,3 +1,5 @@
+import { extractForegroundDiagnosticFields } from './foregroundDiagnostic.js'
+
 const SOURCE_LABELS = Object.freeze({
   capture: '自动查价（快捷键捕获）',
   manual: '历史文本查询',
@@ -259,11 +261,19 @@ export function buildPriceCheckFeedbackDraft(entry = {}, fallbackRules = null, c
   const queriedStatIds = Array.isArray(safeEntry.details?.queriedStatIds)
     ? safeEntry.details.queriedStatIds.filter(Boolean).slice(0, 16)
     : []
+  const fgDiag = extractForegroundDiagnosticFields(safeEntry.details)
+  const fgParts = [
+    fgDiag.foregroundStage ? `阶段 ${fgDiag.foregroundStage}` : '',
+    fgDiag.foregroundBranch ? `分支 ${fgDiag.foregroundBranch}` : '',
+    fgDiag.foregroundWindowKind ? `窗口类别 ${fgDiag.foregroundWindowKind}` : '',
+    fgDiag.copyChannel ? `通道 ${fgDiag.copyChannel}` : ''
+  ].filter(Boolean)
   const fullHeaderLines = [
     rulesLine,
     envLine,
     stageLine,
     `错误信息：${truncateWithEllipsis(rawMessage, 300)}`,
+    ...(fgParts.length ? [`前台诊断：${fgParts.join(' · ')}`] : []),
     ...(headline ? [`物品信息：${headline}`] : []),
     ...(queriedStatIds.length ? [`请求词缀 ID：${queriedStatIds.join(', ')}`] : [])
   ]

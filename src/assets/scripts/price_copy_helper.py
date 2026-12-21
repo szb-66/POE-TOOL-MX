@@ -33,6 +33,47 @@ DEFAULT_KEY_HOLD_MS = 10
 MIN_KEY_HOLD_MS = 5
 MAX_KEY_HOLD_MS = 100
 
+HELPER_OVERLAY_TITLES = frozenset({
+    "流放助手 - 查价悬浮窗",
+    "流放助手 - 剧情悬浮窗",
+    "流放助手 - 制作悬浮窗",
+    "流放助手 - 背包入库悬浮窗",
+    "流放助手 - 调试悬浮窗",
+    "流放助手 - 屏幕选取",
+    "流放助手 - 背包网格预览悬浮窗",
+    "流放助手 - 地图追踪悬浮窗",
+    "流放助手 - 商城配方高亮悬浮窗",
+    "流放助手 - 仓库控制悬浮窗",
+    "流放助手 - 加载提示悬浮窗",
+    "流放助手 - 海图拼图悬浮窗",
+    "流放助手 - 拼图仓库悬浮窗",
+    "流放助手 - 拼图海图悬浮窗",
+    "流放助手 - 识别反馈悬浮窗",
+    "流放助手 - 浮士德识别反馈悬浮窗",
+    "流放助手 - 玩法洗词状态悬浮窗",
+    "流放助手 - 圣所路线悬浮窗",
+    "流放助手 - 圣所控制悬浮窗",
+})
+
+
+def _is_helper_overlay_title(title):
+    raw = str(title or "").strip()
+    if not raw:
+        return False
+    if raw in HELPER_OVERLAY_TITLES:
+        return True
+    return raw.startswith("流放助手 - ") and (raw.endswith("悬浮窗") or raw == "流放助手 - 屏幕选取")
+
+
+def _classify_title_mismatch_window_kind(title):
+    """仅根据内存中的标题分类窗口类别（不输出任何标题、路径或进程名）。"""
+    raw = str(title or "").strip()
+    if not raw:
+        return "unknown"
+    if _is_helper_overlay_title(raw):
+        return "helper_overlay"
+    return "other"
+
 
 def normalize_hold_ms(value, default=DEFAULT_KEY_HOLD_MS):
     """规范化 Ctrl+C 按下保持时长（毫秒），缺省或非法时回退默认值。"""
@@ -47,6 +88,62 @@ def normalize_hold_ms(value, default=DEFAULT_KEY_HOLD_MS):
     return max(MIN_KEY_HOLD_MS, min(MAX_KEY_HOLD_MS, numeric))
 
 
+def inspect_foreground_status(
+    *,
+    current_elevated=None,
+    get_foreground_hwnd=None,
+    get_title=None,
+    get_pid=None,
+    get_process_name=None,
+    check_elevated=None,
+    get_targets=None,
+):
+    """校验前台窗口是否匹配游戏及权限边界，并返回 (code, 最小脱敏诊断)。
+
+    code: 0=通过，23=非游戏前台，24=需提权。
+    诊断仅包含受控枚举 branch 与 windowKind（game/helper_overlay/other/unknown），
+    绝不返回窗口标题、路径、进程名、PID 或截图。
+    """
+    api = get_win32_api()
+    if get_foreground_hwnd is None:
+        if api is None:
+            return 0, {"branch": "matched", "windowKind": "game"}
+        get_foreground_hwnd = api.user32.GetForegroundWindow
+    hwnd = get_foreground_hwnd()
+    if not hwnd:
+        return 23, {"branch": "no_foreground_window", "windowKind": "unknown"}
+
+    titles, process_names = (get_targets or load_game_window_targets)()
+    normalized_pnames = {str(name).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold() for name in process_names if str(name).strip()}
+
+    title = (get_title or window_title)(hwnd)
+    if game_window_title_priority(title, titles) < 0:
+        return 23, {"branch": "title_mismatch", "windowKind": _classify_title_mismatch_window_kind(title)}
+
+    pid = (get_pid or window_process_id)(hwnd)
+    if not pid:
+        return 23, {"branch": "no_pid", "windowKind": "unknown"}
+
+    proc_name = (get_process_name or query_process_image_name)(pid)
+    if proc_name:
+        if is_excluded_poe2_process_name(proc_name):
+            return 23, {"branch": "poe2_process_excluded", "windowKind": "other"}
+        if proc_name.casefold() not in normalized_pnames:
+            return 23, {"branch": "process_name_mismatch", "windowKind": "other"}
+
+    target_elevated = (check_elevated or is_process_elevated)(pid)
+    if current_elevated is False and target_elevated is True:
+        return 24, {"branch": "elevation_required", "windowKind": "game" if proc_name else "unknown"}
+
+    if not proc_name:
+        return 23, {"branch": "process_name_empty", "windowKind": "unknown"}
+    if is_excluded_poe2_process_name(proc_name):
+        return 23, {"branch": "poe2_process_excluded", "windowKind": "other"}
+    if proc_name.casefold() not in normalized_pnames:
+        return 23, {"branch": "process_name_mismatch", "windowKind": "other"}
+    return 0, {"branch": "matched", "windowKind": "game"}
+
+
 def check_foreground_status(
     *,
     current_elevated=None,
@@ -58,37 +155,16 @@ def check_foreground_status(
     get_targets=None,
 ):
     """校验前台窗口是否匹配游戏及权限边界：0=通过，23=非游戏前台，24=需提权。"""
-    api = get_win32_api()
-    if get_foreground_hwnd is None:
-        if api is None:
-            return 0
-        get_foreground_hwnd = api.user32.GetForegroundWindow
-    hwnd = get_foreground_hwnd()
-    if not hwnd:
-        return 23
-
-    titles, process_names = (get_targets or load_game_window_targets)()
-    normalized_pnames = {str(name).strip().rsplit("\\", 1)[-1].rsplit("/", 1)[-1].casefold() for name in process_names if str(name).strip()}
-
-    title = (get_title or window_title)(hwnd)
-    if game_window_title_priority(title, titles) < 0:
-        return 23
-
-    pid = (get_pid or window_process_id)(hwnd)
-    if not pid:
-        return 23
-
-    proc_name = (get_process_name or query_process_image_name)(pid)
-    if proc_name and (is_excluded_poe2_process_name(proc_name) or proc_name.casefold() not in normalized_pnames):
-        return 23
-
-    target_elevated = (check_elevated or is_process_elevated)(pid)
-    if current_elevated is False and target_elevated is True:
-        return 24
-
-    if not proc_name or is_excluded_poe2_process_name(proc_name) or proc_name.casefold() not in normalized_pnames:
-        return 23
-    return 0
+    code, _ = inspect_foreground_status(
+        current_elevated=current_elevated,
+        get_foreground_hwnd=get_foreground_hwnd,
+        get_title=get_title,
+        get_pid=get_pid,
+        get_process_name=get_process_name,
+        check_elevated=check_elevated,
+        get_targets=get_targets,
+    )
+    return code
 
 
 def main():
@@ -102,20 +178,32 @@ def main():
     current_elevated = is_process_elevated(os.getpid())
 
     def check_foreground():
-        return check_foreground_status(current_elevated=current_elevated)
+        return inspect_foreground_status(current_elevated=current_elevated)
 
     def send_copy(hold_ms=None):
-        code = check_foreground()
+        code, diag = check_foreground()
         if code:
-            return code
+            return code, diag
         send_copy_keys(user32, hold_ms=hold_ms)
-        return 0
+        return 0, diag
+
+    def emit_oneshot_diag(code, diag):
+        if code == 23 and isinstance(diag, dict):
+            print(json.dumps({
+                "code": code,
+                "foregroundBranch": diag.get("branch", "unknown"),
+                "foregroundWindowKind": diag.get("windowKind", "unknown"),
+            }), flush=True)
 
     if mode == "check":
-        return check_foreground()
+        code, diag = check_foreground()
+        emit_oneshot_diag(code, diag)
+        return code
     if mode == "copy":
         cli_hold_ms = sys.argv[2] if len(sys.argv) > 2 else None
-        return send_copy(hold_ms=cli_hold_ms)
+        code, diag = send_copy(hold_ms=cli_hold_ms)
+        emit_oneshot_diag(code, diag)
+        return code
 
     watchdog = ParentWatchdog(watch_parent_pid=True, watch_stdin=False).start()
     try:
@@ -131,13 +219,18 @@ def main():
             action = payload.get("action")
             if action == "quit":
                 break
+            diag = None
             if action == "check":
-                code = check_foreground()
+                code, diag = check_foreground()
             elif action == "copy":
-                code = send_copy(hold_ms=payload.get("holdMs"))
+                code, diag = send_copy(hold_ms=payload.get("holdMs"))
             else:
                 code = 1
-            print(json.dumps({"id": req_id, "ok": code == 0, "code": code}), flush=True)
+            response = {"id": req_id, "ok": code == 0, "code": code}
+            if code == 23 and isinstance(diag, dict):
+                response["foregroundBranch"] = diag.get("branch", "unknown")
+                response["foregroundWindowKind"] = diag.get("windowKind", "unknown")
+            print(json.dumps(response), flush=True)
     finally:
         watchdog.stop()
     return 0

@@ -55,6 +55,7 @@
               <el-tag v-if="entry.repeatCount > 1" size="small" type="warning">×{{ entry.repeatCount }}</el-tag>
               <span class="error-log-meta">{{ formatTime(entry.timestamp) }}</span>
               <el-button
+                v-if="canFeedbackEntry(entry)"
                 class="error-log-feedback-btn"
                 type="primary"
                 link
@@ -139,6 +140,7 @@ import {
   normalizeAnalysisRulesInfo,
   selectPriceCheckErrorEntries
 } from './priceCheckErrorReport.js'
+import { shouldShowErrorFeedbackButton } from '../../../shared/errorFeedbackPolicy.js'
 
 defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue'])
@@ -216,8 +218,26 @@ function entryRulesTagType(entry) {
   return 'info'
 }
 
+function canFeedbackEntry(entry) {
+  if (!entry) return false
+  const code = String(entry.code || '').trim().toUpperCase()
+  const tracked = Number(snapshot.value?.errorFeedbackCounts?.[code])
+  const detailCount = Number(entry?.details?.feedbackOccurrenceCount)
+  const repeatCount = Number(entry?.repeatCount)
+  const occurrenceCount = Math.max(
+    Number.isFinite(tracked) && tracked > 0 ? Math.floor(tracked) : 0,
+    Number.isFinite(detailCount) && detailCount > 0 ? Math.floor(detailCount) : 0,
+    Number.isFinite(repeatCount) && repeatCount > 0 ? Math.floor(repeatCount) : 1
+  )
+  return shouldShowErrorFeedbackButton({
+    feature: 'priceCheck',
+    errorCode: code,
+    occurrenceCount
+  })
+}
+
 function feedbackEntry(entry) {
-  if (!entry) return
+  if (!entry || !canFeedbackEntry(entry)) return
   feedbackDraftStore.setDraftFromPriceCheckError(entry, analysisRulesStore.status, {
     appVersion: snapshot.value?.appVersion || '',
     server: snapshot.value?.server || currentServer.label || ''

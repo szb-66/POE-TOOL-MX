@@ -420,10 +420,133 @@ def test_price_copy_helper_hold_ms_and_scan_codes():
     assert sleeps == [0.002, 0.016]
 
 
+def test_price_copy_helper_foreground_diagnostics_sanitized():
+    # 1. 无前台窗口
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 0,
+    )
+    assert code == 23
+    assert diag == {"branch": "no_foreground_window", "windowKind": "unknown"}
+
+    # 2. 助手浮窗占据前台 -> helper_overlay，不暴露标题
+    for overlay_title in ("流放助手 - 查价悬浮窗", "流放助手 - 屏幕选取", "流放助手 - 圣所路线悬浮窗"):
+        code, diag = price_copy_helper.inspect_foreground_status(
+            current_elevated=False,
+            get_foreground_hwnd=lambda: 1001,
+            get_title=lambda _hwnd, t=overlay_title: t,
+            get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+        )
+        assert code == 23
+        assert diag == {"branch": "title_mismatch", "windowKind": "helper_overlay"}
+        assert "流放助手" not in json.dumps(diag, ensure_ascii=False)
+
+    # 3. 标题为空 -> unknown
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1002,
+        get_title=lambda _hwnd: "   ",
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "title_mismatch", "windowKind": "unknown"}
+
+    # 4. 其他外部窗口 -> other，绝不泄露窗口标题或路径
+    secret_title = "绝密文档 - C:\\Users\\Alice\\secret.docx"
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1003,
+        get_title=lambda _hwnd: secret_title,
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "title_mismatch", "windowKind": "other"}
+    assert "Alice" not in json.dumps(diag, ensure_ascii=False)
+    assert "secret" not in json.dumps(diag, ensure_ascii=False)
+
+    # 5. 标题匹配但无 PID -> no_pid / unknown
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1004,
+        get_title=lambda _hwnd: "流放之路",
+        get_pid=lambda _hwnd: 0,
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "no_pid", "windowKind": "unknown"}
+
+    # 6. POE2 进程被排除 -> poe2_process_excluded / other，不泄露进程名
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1005,
+        get_title=lambda _hwnd: "流放之路",
+        get_pid=lambda _hwnd: 4001,
+        get_process_name=lambda _pid: "PathOfExile2_x64.exe",
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "poe2_process_excluded", "windowKind": "other"}
+    assert "PathOfExile2" not in json.dumps(diag)
+
+    # 7. 同标题其他进程（例如浏览器页面）-> process_name_mismatch / other，不泄露进程名
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1006,
+        get_title=lambda _hwnd: "流放之路官网",
+        get_pid=lambda _hwnd: 4002,
+        get_process_name=lambda _pid: "chrome.exe",
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "process_name_mismatch", "windowKind": "other"}
+    assert "chrome" not in json.dumps(diag)
+
+    # 8. 进程名查询为空 -> process_name_empty / unknown
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=True,
+        get_foreground_hwnd=lambda: 1007,
+        get_title=lambda _hwnd: "流放之路",
+        get_pid=lambda _hwnd: 4003,
+        get_process_name=lambda _pid: "",
+        check_elevated=lambda _pid: False,
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 23
+    assert diag == {"branch": "process_name_empty", "windowKind": "unknown"}
+
+    # 9. 需提权 -> 24 / elevation_required / game
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=False,
+        get_foreground_hwnd=lambda: 1008,
+        get_title=lambda _hwnd: "流放之路",
+        get_pid=lambda _hwnd: 4004,
+        get_process_name=lambda _pid: "PathOfExile_x64Tencent.exe",
+        check_elevated=lambda _pid: True,
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 24
+    assert diag == {"branch": "elevation_required", "windowKind": "game"}
+
+    # 10. 正常匹配 -> 0 / matched / game
+    code, diag = price_copy_helper.inspect_foreground_status(
+        current_elevated=True,
+        get_foreground_hwnd=lambda: 1009,
+        get_title=lambda _hwnd: "流放之路",
+        get_pid=lambda _hwnd: 4005,
+        get_process_name=lambda _pid: "PathOfExile_x64Tencent.exe",
+        check_elevated=lambda _pid: True,
+        get_targets=lambda: (("流放之路",), ("PathOfExile_x64Tencent.exe",)),
+    )
+    assert code == 0
+    assert diag == {"branch": "matched", "windowKind": "game"}
+    assert set(diag.keys()) == {"branch", "windowKind"}
+
+
 def main():
     test_win32_ctypes_signatures()
     test_price_copy_helper_access_denied_returns_24()
     test_price_copy_helper_hold_ms_and_scan_codes()
+    test_price_copy_helper_foreground_diagnostics_sanitized()
     test_combat_vk_key_scan_rejects_unmappable()
     test_foreground_watcher_reads_title_once_per_poll()
     test_stash_pickup_mss_context_closes()

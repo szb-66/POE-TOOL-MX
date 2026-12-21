@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { extractForegroundDiagnosticFields } from '../../../shared/foregroundDiagnostic.js'
 import { redactDiagnosticText, sanitizeDiagnosticValue } from './diagnostics.js'
 
 const DEFAULT_MAX_LOG_READ_BYTES = 512 * 1024
@@ -456,7 +457,16 @@ export async function collectSubsystemStatuses(providers = {}, { homeDirectory =
         : Boolean(priceCheckRaw.catalog?.loading),
       catalogWarning: priceCheckRaw.catalogWarning || priceCheckRaw.catalog?.warning || null,
       localizationRevision: priceCheckRaw.localizationRevision || null,
-      errorCount: Number(priceCheckRaw.errorCount) || 0
+      errorCount: Number(priceCheckRaw.errorCount) || 0,
+      ...(priceCheckRaw.lastForegroundFailure && typeof priceCheckRaw.lastForegroundFailure === 'object' ? (() => {
+        const safeFields = extractForegroundDiagnosticFields(priceCheckRaw.lastForegroundFailure)
+        const ts = typeof priceCheckRaw.lastForegroundFailure.timestamp === 'string'
+          ? priceCheckRaw.lastForegroundFailure.timestamp
+          : null
+        return Object.keys(safeFields).length
+          ? { lastForegroundFailure: { ...safeFields, ...(ts ? { timestamp: ts } : {}) } }
+          : {}
+      })() : {})
     } : null,
     shortcuts: shortcutsRaw ? {
       enabled: typeof shortcutsRaw.enabled === 'boolean' ? shortcutsRaw.enabled : null,
@@ -582,6 +592,19 @@ export async function collectRecentPriceCheckErrors(priceCheckService, {
       itemText: typeof entry?.itemText === 'string' ? entry.itemText.slice(0, 4000) : null,
       catalog: entry?.catalog || null,
       rules: entry?.rules || null,
+      ...(entry?.details && typeof entry.details === 'object' ? (() => {
+        const safeDetails = extractForegroundDiagnosticFields(entry.details)
+        for (const k of ['exitCode', 'status', 'elapsedMs', 'timeoutMs', 'retryCount', 'consecutiveCount', 'feedbackOccurrenceCount']) {
+          const val = Number(entry.details[k])
+          if (entry.details[k] !== null && entry.details[k] !== undefined && entry.details[k] !== '' && typeof entry.details[k] !== 'boolean' && Number.isFinite(val)) {
+            safeDetails[k] = val
+          }
+        }
+        if (entry.details.clipboardState === 'sentinel' || entry.details.clipboardState === 'empty') {
+          safeDetails.clipboardState = entry.details.clipboardState
+        }
+        return Object.keys(safeDetails).length ? { details: safeDetails } : {}
+      })() : {}),
       query: entry?.query || null
     }, homeDirectory))
   } catch {

@@ -3,6 +3,13 @@ import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import {
+  FOREGROUND_COPY_CHANNELS,
+  FOREGROUND_FAILURE_BRANCHES,
+  FOREGROUND_FAILURE_STAGES,
+  FOREGROUND_WINDOW_KINDS,
+  extractForegroundDiagnosticFields
+} from '../../../shared/foregroundDiagnostic.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -74,8 +81,16 @@ const EVENT_OUTCOMES = new Set(['failed', 'recovered'])
 const EVENT_METADATA_KEYS = new Set([
   'count', 'durationMs', 'exitCode', 'httpStatus', 'activeCount',
   'displayCount', 'sourceCount', 'usableSourceCount', 'matchedDisplayCount',
-  'failed', 'errorCode', 'retryCount', 'timeoutMs', 'statusCode', 'latencyMs', 'ruleSeq'
+  'failed', 'errorCode', 'retryCount', 'timeoutMs', 'statusCode', 'latencyMs', 'ruleSeq',
+  'foregroundBranch', 'foregroundStage', 'foregroundWindowKind', 'copyChannel'
 ])
+const EVENT_METADATA_ENUMS = Object.freeze({
+  foregroundBranch: FOREGROUND_FAILURE_BRANCHES,
+  foregroundStage: FOREGROUND_FAILURE_STAGES,
+  foregroundWindowKind: FOREGROUND_WINDOW_KINDS,
+  copyChannel: FOREGROUND_COPY_CHANNELS
+})
+const VALID_CLIPBOARD_STATES = new Set(['sentinel', 'empty'])
 const RUNTIME_SOURCES = new Set(['bundled', 'prepared', 'override', 'system', 'unavailable'])
 const RUNTIME_MODULES = new Set(['cv2', 'mss', 'numpy', 'pynput', 'pyperclip'])
 const VALID_DISPLAY_MODES = new Set(['windowed', 'borderless', 'fullscreen', 'exclusive', 'unknown'])
@@ -286,6 +301,12 @@ function sanitizeEventMetadata(rawMetadata) {
       } else {
         const num = safeFiniteNumber(item)
         if (num !== null) result[key] = num
+      }
+      continue
+    }
+    if (EVENT_METADATA_ENUMS[key]) {
+      if (typeof item === 'string' && EVENT_METADATA_ENUMS[key].has(item.trim())) {
+        result[key] = item.trim()
       }
       continue
     }
@@ -651,7 +672,14 @@ function sanitizeSubsystems(subsystems = {}) {
         ? redactDiagnosticText(String(priceCheck.catalogWarning || priceCheck.catalog?.warning)).slice(0, 240)
         : null,
       localizationRevision: safeShortString(priceCheck.localizationRevision, 120),
-      errorCount: safeNonNegativeInt(priceCheck.errorCount) ?? 0
+      errorCount: safeNonNegativeInt(priceCheck.errorCount) ?? 0,
+      ...(priceCheck.lastForegroundFailure && typeof priceCheck.lastForegroundFailure === 'object' ? (() => {
+        const safeFields = extractForegroundDiagnosticFields(priceCheck.lastForegroundFailure)
+        const ts = safeIsoTimestamp(priceCheck.lastForegroundFailure.timestamp)
+        return Object.keys(safeFields).length
+          ? { lastForegroundFailure: { ...safeFields, ...(ts ? { timestamp: ts } : {}) } }
+          : {}
+      })() : {})
     } : null,
     shortcuts: shortcuts ? {
       enabled: typeof shortcuts.enabled === 'boolean' ? shortcuts.enabled : null,
@@ -800,6 +828,18 @@ function sanitizePriceCheckErrors(errors = []) {
         ruleSeq: safeFiniteNumber(entry.rules.ruleSeq),
         gameVersion: safeShortString(entry.rules.gameVersion, 60)
       } : null,
+      ...(entry.details && typeof entry.details === 'object' ? (() => {
+        const safeDetails = extractForegroundDiagnosticFields(entry.details)
+        const numericKeys = ['exitCode', 'status', 'elapsedMs', 'timeoutMs', 'retryCount', 'consecutiveCount', 'feedbackOccurrenceCount']
+        for (const k of numericKeys) {
+          const val = safeFiniteNumber(entry.details[k])
+          if (val !== null) safeDetails[k] = val
+        }
+        if (typeof entry.details.clipboardState === 'string' && VALID_CLIPBOARD_STATES.has(entry.details.clipboardState.trim())) {
+          safeDetails.clipboardState = entry.details.clipboardState.trim()
+        }
+        return Object.keys(safeDetails).length ? { details: safeDetails } : {}
+      })() : {}),
       query: entry.query && typeof entry.query === 'object' ? sanitizeDiagnosticValue(entry.query) : null
     }))
 }

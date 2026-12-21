@@ -495,3 +495,243 @@ test('PriceCheckService 追踪连续 CLIPBOARD_CAPTURE_EMPTY 次数并在成功�
   )
   assert.equal(overlays.at(-1)?.consecutiveCaptureEmptyCount, 1)
 })
+
+test('WindowsClipboardInputHelper 透传前台校验失败最小脱敏诊断并拒绝敏感自由文本', async () => {
+  const replies = [
+    {
+      code: 23,
+      foregroundBranch: 'title_mismatch',
+      foregroundWindowKind: 'helper_overlay',
+      windowTitle: '绝密标题',
+      processName: 'secret.exe',
+      path: 'C:\\Users\\Alice\\secret.exe'
+    },
+    {
+      code: 23,
+      foregroundBranch: 'not_an_allowed_branch',
+      foregroundWindowKind: 'C:\\Users\\Alice\\Window'
+    }
+  ]
+  const helper = new WindowsClipboardInputHelper({
+    platform: 'win32',
+    spawnImpl: () => {
+      const child = new EventEmitter()
+      child.killed = false
+      child.stdout = new EventEmitter()
+      child.stdin = {
+        destroyed: false,
+        write(chunk) {
+          for (const line of String(chunk).split(/\r?\n/).filter(Boolean)) {
+            const payload = JSON.parse(line)
+            if (payload.action === 'quit') return
+            const reply = replies.shift()
+            queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ id: payload.id, ok: false, ...reply })}\n`))
+          }
+        },
+        end() { this.destroyed = true }
+      }
+      child.kill = () => { child.killed = true }
+      return child
+    }
+  })
+
+  let firstErr = null
+  try {
+    await helper.request('python.exe', 'copy', { stage: 'copy', channel: 'elevated-resident' })
+  } catch (error) {
+    firstErr = error
+  }
+  assert.equal(firstErr?.code, CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND)
+  assert.deepEqual(firstErr?.details, {
+    exitCode: 23,
+    foregroundBranch: 'title_mismatch',
+    foregroundStage: 'copy',
+    foregroundWindowKind: 'helper_overlay',
+    copyChannel: 'elevated-resident'
+  })
+  assert.doesNotMatch(JSON.stringify(firstErr?.details), /绝密标题|secret\.exe|Alice/)
+
+  let secondErr = null
+  try {
+    await helper.request('python.exe', 'copy', { stage: 'copy_retry', channel: 'local-resident' })
+  } catch (error) {
+    secondErr = error
+  }
+  helper.dispose()
+  assert.equal(secondErr?.code, CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND)
+  assert.deepEqual(secondErr?.details, {
+    exitCode: 23,
+    foregroundBranch: 'unknown',
+    foregroundStage: 'copy_retry',
+    foregroundWindowKind: 'unknown',
+    copyChannel: 'local-resident'
+  })
+})
+
+test('captureFreshClipboardText 内部重试遇到 GAME_NOT_FOREGROUND 标记 copy_retry 且只计 1 次独立触发', async () => {
+  const { ChaosRecipeError } = await import('../electron/modules/chaosRecipe/errors.js')
+  const { catalog, status } = await loadTradeCatalog()
+  const overlays = []
+  let value = 'orig'
+  const clipboard = { readText: () => value, writeText: (next) => { value = next } }
+
+  let copyAttempts = 0
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    captureClipboard: () => captureFreshClipboardText({
+      clipboard,
+      pollMs: 2,
+      timeoutMs: 200,
+      retryCopyAfterMs: 10,
+      sendCopy: async (meta) => {
+        copyAttempts += 1
+        if (meta.retry) {
+          throw new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', {
+            exitCode: 23,
+            foregroundBranch: 'title_mismatch',
+            foregroundWindowKind: 'other'
+          })
+        }
+        return { channel: 'local-resident' }
+      }
+    }),
+    overlay: {
+      create: (snapshot) => overlays.push(structuredClone(snapshot)),
+      update: (snapshot) => overlays.push(structuredClone(snapshot))
+    }
+  })
+
+  service.updateRuntime({ enabled: true, league: 'S31赛季' })
+
+  // 第 1 次独立触发：内部执行了 2 次 sendCopy，但仅应记为 1 次独立触发，且首次即写入诊断记录
+  let err1 = null
+  try {
+    await service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+  } catch (error) {
+    err1 = error
+  }
+  assert.equal(copyAttempts, 2)
+  assert.equal(err1?.code, CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND)
+  assert.equal(err1?.details?.foregroundStage, 'copy_retry')
+  assert.equal(err1?.details?.foregroundBranch, 'title_mismatch')
+  assert.equal(err1?.details?.foregroundWindowKind, 'other')
+  assert.equal(overlays.at(-1)?.errorFeedbackCount, 1)
+  assert.equal(service.getErrorLog().count, 1)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 1)
+  assert.equal(service.getStatus().lastForegroundFailure?.foregroundStage, 'copy_retry')
+  assert.equal(service.getStatus().lastForegroundFailure?.foregroundBranch, 'title_mismatch')
+  assert.equal(service.getStatus().lastForegroundFailure?.foregroundWindowKind, 'other')
+
+  // 重绘（updateOverlay）与 clear() 不重复计数、不丢计数
+  service.updateOverlay({ catalog: status })
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 1)
+  service.clear()
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 1)
+
+  // 第 2 次独立触发：计数升至 2
+  await assert.rejects(
+    service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }),
+    { code: CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND }
+  )
+  assert.equal(overlays.at(-1)?.errorFeedbackCount, 2)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 2)
+})
+
+test('PriceCheckService 不同错误码隔离计数且浮窗销毁重建不重复计数也不丢计数', async () => {
+  const { ChaosRecipeError } = await import('../electron/modules/chaosRecipe/errors.js')
+  const { catalog, status } = await loadTradeCatalog()
+  let currentOverlaySnapshot = null
+  let overlayInstanceId = 1
+  const overlays = []
+  let mode = 'fg'
+
+  const service = new PriceCheckService({
+    auth: { getStatus: () => ({ authenticated: true }) },
+    client: { clearCache() {} },
+    catalog,
+    catalogStatus: status,
+    captureClipboard: async () => {
+      if (mode === 'fg') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND, '游戏窗口当前不在前台', {
+          exitCode: 23,
+          foregroundBranch: 'title_mismatch',
+          foregroundStage: 'copy',
+          foregroundWindowKind: 'helper_overlay'
+        })
+      }
+      if (mode === 'empty') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY, '没有从游戏捕获到物品，请确认鼠标正悬停在物品上', {
+          elapsedMs: 800,
+          timeoutMs: 800,
+          retryCount: 1,
+          clipboardState: 'sentinel'
+        })
+      }
+      if (mode === 'net') {
+        throw new ChaosRecipeError(CHAOS_ERROR_CODES.NETWORK_ERROR, '连接国服交易接口超时，请稍后重试', { timeout: true })
+      }
+      return SAMPLE_CHAOS_ITEM
+    },
+    overlay: {
+      create: (snapshot) => {
+        currentOverlaySnapshot = structuredClone(snapshot)
+        overlays.push({ instanceId: overlayInstanceId, snapshot: structuredClone(snapshot) })
+      },
+      update: (snapshot) => {
+        currentOverlaySnapshot = { ...(currentOverlaySnapshot || {}), ...structuredClone(snapshot) }
+        overlays.push({ instanceId: overlayInstanceId, snapshot: structuredClone(currentOverlaySnapshot) })
+      },
+      getState: () => (currentOverlaySnapshot ? structuredClone(currentOverlaySnapshot) : null),
+      destroy: () => {
+        currentOverlaySnapshot = null
+        overlayInstanceId += 1
+      }
+    }
+  })
+
+  service.updateRuntime({ enabled: true, league: 'S31赛季' })
+
+  // 1. 不同错误各独立触发 1 次：彼此完全隔离，各自为 1
+  mode = 'fg'
+  await assert.rejects(service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }), { code: 'GAME_NOT_FOREGROUND' })
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 1)
+
+  // 模拟浮窗渲染异常销毁重建（重绘同快照）：计数保持为 1，不增加也不归零
+  const savedBeforeRebuild = service.overlay.getState()
+  service.destroyOverlay()
+  assert.equal(overlayInstanceId, 2)
+  service.createOverlay(savedBeforeRebuild)
+  assert.equal(overlays.at(-1).instanceId, 2)
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 1)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 1)
+
+  mode = 'empty'
+  await assert.rejects(service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }), { code: 'CLIPBOARD_CAPTURE_EMPTY' })
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 1)
+
+  mode = 'net'
+  await assert.rejects(service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }), { code: 'NETWORK_ERROR' })
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 1)
+
+  // 2. 中间即使有成功查价与再次浮窗重建，同运行内再次触发同一错误码仍从 1 升至 2
+  mode = 'item'
+  await service.captureAndCheck({ league: 'S31赛季', queryImmediately: false })
+  service.destroyOverlay()
+
+  mode = 'fg'
+  await assert.rejects(service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }), { code: 'GAME_NOT_FOREGROUND' })
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 2)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.GAME_NOT_FOREGROUND, 2)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.CLIPBOARD_CAPTURE_EMPTY, 1)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.NETWORK_ERROR, 1)
+
+  // 3. 再次触发 CLIPBOARD_CAPTURE_EMPTY：仅该错误码升至 2，NETWORK_ERROR 仍为 1
+  mode = 'empty'
+  await assert.rejects(service.captureAndCheck({ league: 'S31赛季', queryImmediately: false }), { code: 'CLIPBOARD_CAPTURE_EMPTY' })
+  assert.equal(overlays.at(-1).snapshot.errorFeedbackCount, 2)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.CLIPBOARD_CAPTURE_EMPTY, 2)
+  assert.equal(service.getErrorLog().errorFeedbackCounts.NETWORK_ERROR, 1)
+})

@@ -19,6 +19,14 @@ import { searchSettingsItems } from '../src/domains/settings/settingsSearchIndex
 import { createPriceCheckErrorLog } from '../electron/modules/priceCheck/errorLog.js'
 import { reportPriceCheckError } from '../electron/modules/priceCheck/errorReport.js'
 import { createDiagnosticsSnapshot, sanitizeDiagnosticEvent } from '../electron/modules/system/diagnostics.js'
+import { collectRecentPriceCheckErrors, collectSubsystemStatuses } from '../electron/modules/system/diagnosticCollectors.js'
+import {
+  ERROR_FEEDBACK_MIN_OCCURRENCES,
+  NON_REPORTABLE_ERROR_CODES,
+  SECOND_TRIGGER_FEEDBACK_ERROR_CODES,
+  createRuntimeErrorFeedbackCounter,
+  shouldShowErrorFeedbackButton
+} from '../shared/errorFeedbackPolicy.js'
 
 const source = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
@@ -401,16 +409,240 @@ test('reportPriceCheckError 支持从查价报错直接一键提交并防止重�
   assert.equal(unavailable.error.code, 'FEEDBACK_SERVICE_UNAVAILABLE')
 })
 
-test('查价浮窗将 LOCALIZATION_UNAVAILABLE 纳入不可上报错误码，并对 CLIPBOARD_CAPTURE_EMPTY 按连续 2 次阈值收敛上报按钮', () => {
+test('错误反馈共享策略保持禁止反馈集合，并对明确原因错误按同运行同功能同错误码第 2 次独立触发收敛', async (t) => {
   const overlayView = source('../src/domains/priceCheck/PriceCheckOverlayView.vue')
+  const errorDialog = source('../src/domains/priceCheck/PriceCheckErrorLogDialog.vue')
   const match = overlayView.match(/const NON_REPORTABLE_ERROR_CODES = new Set\(\[([\s\S]*?)\]\)/)
   assert.ok(match, '应定义 NON_REPORTABLE_ERROR_CODES 集合')
   for (const code of ['RATE_LIMITED', 'QUERY_TOO_COMPLEX', 'UNAUTHENTICATED', 'PRICE_CHECK_DISABLED', 'UNSUPPORTED_POE2_ITEM', 'LOCALIZATION_UNAVAILABLE']) {
     assert.match(match[1], new RegExp(`['"]${code}['"]`), `NON_REPORTABLE_ERROR_CODES 应包含 ${code}`)
+    assert.equal(NON_REPORTABLE_ERROR_CODES.has(code), true)
+    assert.equal(shouldShowErrorFeedbackButton({ feature: 'priceCheck', errorCode: code, occurrenceCount: 1 }), false)
+    assert.equal(shouldShowErrorFeedbackButton({ feature: 'priceCheck', errorCode: code, occurrenceCount: 5 }), false)
   }
-  assert.match(overlayView, /CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD\s*=\s*2/)
-  assert.match(overlayView, /code === 'CLIPBOARD_CAPTURE_EMPTY'/)
-  assert.match(overlayView, /consecutiveCaptureEmptyCount/)
+  assert.equal(ERROR_FEEDBACK_MIN_OCCURRENCES, 2)
+  assert.match(overlayView, /shouldShowErrorFeedbackButton/)
+  assert.match(overlayView, /errorFeedbackCount/)
+  assert.match(errorDialog, /shouldShowErrorFeedbackButton/)
+  assert.match(errorDialog, /canFeedbackEntry/)
+
+  // 明确原因且有操作提示的错误：第 1 次隐藏、第 2 次独立触发起显示
+  for (const code of SECOND_TRIGGER_FEEDBACK_ERROR_CODES) {
+    assert.equal(shouldShowErrorFeedbackButton({ feature: 'priceCheck', errorCode: code, occurrenceCount: 1 }), false, `${code} 首次应隐藏`)
+    assert.equal(shouldShowErrorFeedbackButton({ feature: 'priceCheck', errorCode: code, occurrenceCount: 2 }), true, `${code} 第二次应显示`)
+  }
+  assert.equal(SECOND_TRIGGER_FEEDBACK_ERROR_CODES.has('GAME_NOT_FOREGROUND'), true)
+  assert.equal(SECOND_TRIGGER_FEEDBACK_ERROR_CODES.has('CLIPBOARD_CAPTURE_EMPTY'), true)
+
+  // 未知或原因不明报错：沿用原策略，第 1 次即显示
+  for (const code of ['API_INCOMPATIBLE', 'ACCESS_DENIED', 'INVALID_REQUEST', 'LOCALIZATION_UNRESOLVED', 'IDENTITY_UNRESOLVED', 'PARSE_FAILED', 'SOME_UNKNOWN_ERROR']) {
+    assert.equal(shouldShowErrorFeedbackButton({ feature: 'priceCheck', errorCode: code, occurrenceCount: 1 }), true, `${code} 首次应显示`)
+  }
+
+  // 同一次运行中按「功能 + 错误码」严格隔离，不同错误互不影响
+  const counter = createRuntimeErrorFeedbackCounter()
+  assert.equal(counter.recordTrigger('priceCheck', 'GAME_NOT_FOREGROUND'), 1)
+  assert.equal(counter.recordTrigger('priceCheck', 'CLIPBOARD_CAPTURE_EMPTY'), 1)
+  assert.equal(counter.recordTrigger('otherFeature', 'GAME_NOT_FOREGROUND'), 1)
+  assert.equal(counter.getCount('priceCheck', 'GAME_NOT_FOREGROUND'), 1)
+  assert.equal(counter.getCount('priceCheck', 'CLIPBOARD_CAPTURE_EMPTY'), 1)
+  assert.equal(counter.recordTrigger('priceCheck', 'GAME_NOT_FOREGROUND'), 2)
+  assert.equal(counter.getCount('priceCheck', 'GAME_NOT_FOREGROUND'), 2)
+  assert.equal(counter.getCount('priceCheck', 'CLIPBOARD_CAPTURE_EMPTY'), 1)
+
+  // 实际渲染查价浮窗验证按钮显隐与重绘/浮窗重建不丢状态
+  const [{ fileURLToPath }, { createSSRApp, h }, { renderToString }, { load }, vuePlugin] = await Promise.all([
+    import('node:url'),
+    import('vue'),
+    import('vue/server-renderer'),
+    import('cheerio'),
+    import('@vitejs/plugin-vue')
+  ])
+  const server = await createServer({
+    configFile: false,
+    plugins: [vuePlugin.default()],
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent'
+  })
+  t.after(async () => { await server.close() })
+  const { default: PriceCheckOverlayView } = await server.ssrLoadModule('/src/domains/priceCheck/PriceCheckOverlayView.vue')
+
+  const renderErrorOverlay = async (previewState) => {
+    const app = createSSRApp({
+      render: () => h(PriceCheckOverlayView, { previewMode: true, previewState })
+    })
+    app.use(createPinia())
+    for (const name of ['el-icon', 'el-select', 'el-option', 'el-input-number']) {
+      app.component(name, { render() { return h('div', this.$slots.default?.()) } })
+    }
+    return load(await renderToString(app))
+  }
+
+  const fgFirst = await renderErrorOverlay({
+    status: 'error',
+    error: { code: 'GAME_NOT_FOREGROUND', message: '游戏窗口当前不在前台', details: { exitCode: 23, foregroundBranch: 'title_mismatch', foregroundStage: 'copy', foregroundWindowKind: 'helper_overlay' } },
+    errorFeedbackCount: 1
+  })
+  assert.match(fgFirst('.error-state-text').text(), /游戏窗口当前不在前台/)
+  assert.equal(fgFirst('.report-error-btn').length, 0, 'GAME_NOT_FOREGROUND 首次应照常提示并隐藏反馈按钮')
+
+  const fgSecond = await renderErrorOverlay({
+    status: 'error',
+    error: { code: 'GAME_NOT_FOREGROUND', message: '游戏窗口当前不在前台', details: { exitCode: 23 } },
+    errorFeedbackCount: 2
+  })
+  assert.equal(fgSecond('.report-error-btn').length, 1, 'GAME_NOT_FOREGROUND 第二次独立触发应显示反馈按钮')
+
+  const unknownFirst = await renderErrorOverlay({
+    status: 'error',
+    error: { code: 'API_INCOMPATIBLE', message: '交易接口响应异常' },
+    errorFeedbackCount: 1
+  })
+  assert.equal(unknownFirst('.report-error-btn').length, 1, '原因不明错误首次应沿用原策略显示反馈按钮')
+
+  const forbiddenSecond = await renderErrorOverlay({
+    status: 'error',
+    error: { code: 'RATE_LIMITED', message: '请求频率受限' },
+    errorFeedbackCount: 3
+  })
+  assert.equal(forbiddenSecond('.report-error-btn').length, 0, '原本禁止反馈的错误即使多次触发也保持隐藏')
+})
+
+test('前台校验失败最小脱敏诊断贯通 recentEvents、basic/detailed 诊断快照与错误草稿且首次即记录', async () => {
+  const fgError = {
+    code: 'GAME_NOT_FOREGROUND',
+    message: '游戏窗口当前不在前台',
+    details: {
+      exitCode: 23,
+      foregroundBranch: 'title_mismatch',
+      foregroundStage: 'copy',
+      foregroundWindowKind: 'helper_overlay',
+      copyChannel: 'elevated-resident',
+      windowTitle: '敏感标题-不应出现',
+      processName: 'secret.exe',
+      path: 'C:\\Users\\Alice\\secret.exe'
+    }
+  }
+
+  const sanitizedEvent = sanitizeDiagnosticEvent({
+    timestamp: '2026-12-21T13:38:36.008Z',
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    appVersion: '2.6.5',
+    area: 'priceCheck',
+    operation: 'query',
+    outcome: 'failed',
+    reasonCode: 'foreground_lost',
+    stageCode: 'capture',
+    metadata: {
+      errorCode: 'GAME_NOT_FOREGROUND',
+      exitCode: 23,
+      foregroundBranch: 'title_mismatch',
+      foregroundStage: 'copy',
+      foregroundWindowKind: 'helper_overlay',
+      copyChannel: 'elevated-resident',
+      windowTitle: '敏感标题-不应出现'
+    }
+  })
+  assert.deepEqual(sanitizedEvent?.metadata, {
+    errorCode: 'GAME_NOT_FOREGROUND',
+    exitCode: 23,
+    foregroundBranch: 'title_mismatch',
+    foregroundStage: 'copy',
+    foregroundWindowKind: 'helper_overlay',
+    copyChannel: 'elevated-resident'
+  })
+
+  // 非白名单枚举值应被丢弃，防止自由文本或路径混入
+  const rejectedEvent = sanitizeDiagnosticEvent({
+    timestamp: '2026-12-21T13:38:36.008Z',
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    appVersion: '2.6.5',
+    area: 'priceCheck',
+    operation: 'query',
+    outcome: 'failed',
+    reasonCode: 'foreground_lost',
+    stageCode: 'capture',
+    metadata: {
+      errorCode: 'GAME_NOT_FOREGROUND',
+      foregroundBranch: 'C:\\Users\\Alice\\leak',
+      foregroundStage: 'raw-title',
+      foregroundWindowKind: 'chrome.exe',
+      copyChannel: 'unknown-channel'
+    }
+  })
+  assert.deepEqual(rejectedEvent?.metadata, { errorCode: 'GAME_NOT_FOREGROUND' })
+
+  const mockPriceCheck = {
+    getStatus: () => ({
+      enabled: true,
+      league: 'S31赛季',
+      authenticated: true,
+      errorCount: 1,
+      lastForegroundFailure: {
+        foregroundBranch: 'title_mismatch',
+        foregroundStage: 'copy',
+        foregroundWindowKind: 'helper_overlay',
+        copyChannel: 'elevated-resident',
+        windowTitle: '敏感标题-不应出现',
+        timestamp: '2026-12-21T13:38:35.944Z'
+      }
+    }),
+    getErrorLog: () => ({
+      entries: [{
+        id: 'price-check-error-1',
+        timestamp: '2026-12-21T13:38:35.944Z',
+        stage: 'capture',
+        stageLabel: '读取游戏物品',
+        code: 'GAME_NOT_FOREGROUND',
+        message: '游戏窗口当前不在前台',
+        details: fgError.details
+      }]
+    })
+  }
+
+  const subsystems = await collectSubsystemStatuses({ priceCheck: mockPriceCheck })
+  const collectedErrors = await collectRecentPriceCheckErrors(mockPriceCheck)
+
+  const basicSnap = createDiagnosticsSnapshot({
+    tier: 'basic',
+    subsystems,
+    recentEvents: [sanitizedEvent]
+  })
+  assert.deepEqual(basicSnap.subsystems.priceCheck.lastForegroundFailure, {
+    foregroundBranch: 'title_mismatch',
+    foregroundStage: 'copy',
+    foregroundWindowKind: 'helper_overlay',
+    copyChannel: 'elevated-resident',
+    timestamp: '2026-12-21T13:38:35.944Z'
+  })
+  assert.doesNotMatch(JSON.stringify(basicSnap), /敏感标题|secret\.exe|Alice/)
+
+  const detailedSnap = createDiagnosticsSnapshot({
+    tier: 'detailed',
+    subsystems,
+    recentEvents: [sanitizedEvent],
+    priceCheckErrors: collectedErrors
+  })
+  assert.deepEqual(detailedSnap.priceCheckErrors[0]?.details, {
+    exitCode: 23,
+    foregroundBranch: 'title_mismatch',
+    foregroundStage: 'copy',
+    foregroundWindowKind: 'helper_overlay',
+    copyChannel: 'elevated-resident'
+  })
+  assert.doesNotMatch(JSON.stringify(detailedSnap), /敏感标题|secret\.exe|Alice/)
+
+  const draft = buildPriceCheckFeedbackDraft({
+    stageLabel: '读取游戏物品',
+    code: 'GAME_NOT_FOREGROUND',
+    message: '游戏窗口当前不在前台',
+    details: fgError.details
+  })
+  assert.match(draft.description, /前台诊断：阶段 copy · 分支 title_mismatch · 窗口类别 helper_overlay · 通道 elevated-resident/)
+  assert.doesNotMatch(draft.description, /敏感标题|secret\.exe|Alice/)
 })
 
 test('priceCheck store 按错误码区分本地配置/解析拦截与网络失败，避免 LOCALIZATION_UNAVAILABLE 误标为 request_failed/network', async (t) => {

@@ -25,6 +25,7 @@ import {
   buildPriceCheckConfigMissingDetail,
   notifyGameShortcutFeedback
 } from '../utils/gameShortcutFeedback.js'
+import { extractForegroundDiagnosticFields } from '../../shared/foregroundDiagnostic.js'
 
 const STORAGE_KEY = 'priceCheckSettings'
 
@@ -69,10 +70,17 @@ export function classifyPriceCheckDiagnosticFailure(error) {
     }
   }
   if (code === 'GAME_NOT_FOREGROUND') {
+    const fgFields = extractForegroundDiagnosticFields(error?.details)
+    const exitCode = Number(error?.details?.exitCode)
+    const fgMetadata = {
+      ...metadata,
+      ...(Number.isFinite(exitCode) && exitCode > 0 ? { exitCode: Math.floor(exitCode) } : {}),
+      ...fgFields
+    }
     return {
       reasonCode: 'foreground_lost',
       stageCode: 'capture',
-      metadata: optionalMetadata
+      metadata: Object.keys(fgMetadata).length ? fgMetadata : undefined
     }
   }
   if (code === 'CLIPBOARD_CAPTURE_EMPTY') {

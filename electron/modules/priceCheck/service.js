@@ -20,6 +20,8 @@ import { resolveCatalogStat, warmTradeCatalogIndexes } from './catalog.js'
 import { createMercenaryWarrantResolver } from './mercenary.js'
 import { createPriceCheckErrorLog } from './errorLog.js'
 import { isClipboardCaptureSentinel } from './clipboardCapture.js'
+import { createRuntimeErrorFeedbackCounter } from '../../../shared/errorFeedbackPolicy.js'
+import { sanitizeForegroundDiagnostic } from '../../../shared/foregroundDiagnostic.js'
 import { syncModelHabitMetadata } from './autoSelect.js'
 import { PriceCheckSelectionHabitStore } from './selectionHabits.js'
 import { computeUniqueDustForModel } from './disenchantDust.js'
@@ -482,6 +484,8 @@ export class PriceCheckService {
     this.dcSamplePending = new Map()
     this.lastRecordedErrorId = ''
     this.reportedErrorFeedbackIds = new Map()
+    this.errorFeedbackCounter = createRuntimeErrorFeedbackCounter()
+    this.lastForegroundFailure = null
     this.consecutiveClipboardCaptureEmptyCount = 0
     this.distributionPending = null
     this.runtime = { enabled: false, league: '', shortcut: '', queryImmediately: true, options: this.sanitizeOptions() }
@@ -712,8 +716,34 @@ export class PriceCheckService {
     }
   }
 
+  recordErrorFeedbackTrigger(error) {
+    if (!error || error?.name === 'AbortError') return 0
+    const code = String(error?.code || error?.error?.code || '').trim().toUpperCase()
+    if (!code || code === 'CANCELED') return 0
+    if (error && typeof error === 'object' && error.priceCheckFeedbackCounted) {
+      const existing = Number(error.priceCheckFeedbackCount)
+      return Number.isFinite(existing) && existing > 0
+        ? Math.floor(existing)
+        : this.errorFeedbackCounter.getCount('priceCheck', code)
+    }
+    const count = this.errorFeedbackCounter.recordTrigger('priceCheck', code)
+    try {
+      if (error && typeof error === 'object') {
+        error.priceCheckFeedbackCounted = true
+        error.priceCheckFeedbackCount = count
+        if (error.details && typeof error.details === 'object') {
+          error.details = { ...error.details, feedbackOccurrenceCount: count }
+        } else {
+          error.details = { feedbackOccurrenceCount: count }
+        }
+      }
+    } catch { /* 冻结的错误对象不影响独立触发计数 */ }
+    return count
+  }
+
   recordFailure(stage, error, context = {}) {
     if (!error || error?.name === 'AbortError') return null
+    this.recordErrorFeedbackTrigger(error)
     const entry = this.errorLog?.record?.({
       stage,
       error,
@@ -727,6 +757,12 @@ export class PriceCheckService {
       catalog: this.catalogStatus,
       rules: context.rules ?? this.analysisRules?.getVersionSummary?.() ?? null
     })
+    if (String(error?.code || '').trim().toUpperCase() === CHAOS_ERROR_CODES.GAME_NOT_FOREGROUND) {
+      this.lastForegroundFailure = {
+        ...sanitizeForegroundDiagnostic(error?.details),
+        timestamp: entry?.timestamp || new Date(this.now()).toISOString()
+      }
+    }
     if (entry?.id) this.lastRecordedErrorId = entry.id
     try {
       if (error && typeof error === 'object') {
@@ -759,11 +795,14 @@ export class PriceCheckService {
   }
 
   getErrorLog() {
-    return this.errorLog.snapshot({
-      appVersion: this.appVersion,
-      server: this.client?.server?.label || '',
-      rules: this.analysisRules?.getVersionSummary?.() || null
-    })
+    return {
+      ...this.errorLog.snapshot({
+        appVersion: this.appVersion,
+        server: this.client?.server?.label || '',
+        rules: this.analysisRules?.getVersionSummary?.() || null
+      }),
+      errorFeedbackCounts: this.errorFeedbackCounter.snapshotForFeature('priceCheck')
+    }
   }
 
   getErrorLogEntry(id = '') {
@@ -872,6 +911,12 @@ export class PriceCheckService {
         : String(this.lastRecordedErrorId || '')
       errorMeta.errorEntryId = errorEntryId
       errorMeta.reportedFeedbackId = rest.reportedFeedbackId || this.getReportedFeedbackId(errorEntryId) || ''
+      const errorCode = String(rest.error?.code || '').trim().toUpperCase()
+      const explicitFeedbackCount = Number(rest.errorFeedbackCount ?? rest.error?.details?.feedbackOccurrenceCount)
+      const trackedFeedbackCount = errorCode ? this.errorFeedbackCounter.getCount('priceCheck', errorCode) : 0
+      errorMeta.errorFeedbackCount = Number.isFinite(explicitFeedbackCount) && explicitFeedbackCount > 0
+        ? Math.floor(explicitFeedbackCount)
+        : (trackedFeedbackCount > 0 ? trackedFeedbackCount : 0)
       if (rest.error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY) {
         const streak = Number(rest.consecutiveCaptureEmptyCount ?? rest.error?.details?.consecutiveCount ?? this.consecutiveClipboardCaptureEmptyCount)
         errorMeta.consecutiveCaptureEmptyCount = Number.isFinite(streak) && streak > 0 ? Math.floor(streak) : 0
@@ -881,6 +926,7 @@ export class PriceCheckService {
     } else if (rest.status !== undefined) {
       errorMeta.errorEntryId = ''
       errorMeta.reportedFeedbackId = ''
+      errorMeta.errorFeedbackCount = 0
       errorMeta.consecutiveCaptureEmptyCount = 0
     }
     const dustMeta = Object.prototype.hasOwnProperty.call(rest, 'model')
@@ -1175,7 +1221,9 @@ export class PriceCheckService {
       })
     } catch (error) {
       let consecutiveCaptureEmptyCount = 0
+      let errorFeedbackCount = 0
       if (captureSequence === this.captureSequence && error?.name !== 'AbortError') {
+        errorFeedbackCount = this.recordErrorFeedbackTrigger(error)
         if (error?.code === CHAOS_ERROR_CODES.CLIPBOARD_CAPTURE_EMPTY) {
           this.consecutiveClipboardCaptureEmptyCount += 1
           consecutiveCaptureEmptyCount = this.consecutiveClipboardCaptureEmptyCount
@@ -1201,6 +1249,7 @@ export class PriceCheckService {
         status: 'error',
         error: errorSnapshot(error, CHAOS_ERROR_CODES.INVALID_REQUEST),
         errorEntryId: error?.priceCheckErrorEntryId || '',
+        errorFeedbackCount,
         consecutiveCaptureEmptyCount,
         catalog: this.catalogStatus,
         auth: this.auth.getStatus(),
@@ -1227,6 +1276,7 @@ export class PriceCheckService {
       catalog: this.catalogStatus,
       localizationRevision: this.localizationRevision,
       errorCount: this.errorLog.count(),
+      ...(this.lastForegroundFailure ? { lastForegroundFailure: structuredClone(this.lastForegroundFailure) } : {}),
       latest: this.latest ? { league: this.latest.league, updatedAt: this.latest.updatedAt } : null
     }
   }

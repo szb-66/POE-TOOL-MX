@@ -617,6 +617,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import { electronApi } from '@/api/electron'
 import { useSettingsStore } from '@/domains/settings/settingsStore'
 import { PRICE_CHECK_RARITY_OPTIONS, PRICE_CHECK_STATE_FILTERS, PRICE_CHECK_STAT_TYPES } from '../../../shared/priceCheckMetadata.js'
+import { shouldShowErrorFeedbackButton } from '../../../shared/errorFeedbackPolicy.js'
 import ListingItemPreviewCard from './ListingItemPreviewCard.vue'
 import { formatAnalysisRulesTag, normalizeAnalysisRulesInfo } from './priceCheckErrorReport.js'
 import { clearSelectionForStats, formatPropertyTooltip, formatStatTooltip, priceCheckHabitUi, restoreAutoSelectionForStats } from './priceCheckAutoSelectionUi.js'
@@ -673,7 +674,7 @@ const hoveredPreview = reactive({
   maxHeight: 420
 })
 let hoverPreviewTimer = null
-watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message, state.value?.consecutiveCaptureEmptyCount], () => {
+watch(() => [state.value?.status, state.value?.result?.queryId, state.value?.errorEntryId, state.value?.error?.message, state.value?.errorFeedbackCount, state.value?.consecutiveCaptureEmptyCount], () => {
   actionError.value = ''
   reportErrorFailure.value = ''
   localReportedFeedbackId.value = ''
@@ -968,7 +969,6 @@ const NON_REPORTABLE_ERROR_CODES = new Set([
   'UNSUPPORTED_POE2_ITEM',
   'LOCALIZATION_UNAVAILABLE'
 ])
-const CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD = 2
 const enabledMercenaryGroupCount = computed(() => (
   (state.value?.model?.mercenarySkillGroups || []).filter((group) => group?.enabled).length
 ))
@@ -1000,13 +1000,19 @@ const stateErrorText = computed(() => state.value?.error?.code === 'RATE_LIMITED
   : state.value?.error?.message || '')
 const canReportError = computed(() => {
   if (state.value?.status !== 'error') return false
-  const code = String(state.value?.error?.code || '')
+  const code = String(state.value?.error?.code || '').trim().toUpperCase()
   if (NON_REPORTABLE_ERROR_CODES.has(code)) return false
-  if (code === 'CLIPBOARD_CAPTURE_EMPTY') {
-    const streak = Number(state.value?.consecutiveCaptureEmptyCount ?? state.value?.error?.details?.consecutiveCount ?? 0)
-    return Number.isFinite(streak) && streak >= CLIPBOARD_CAPTURE_EMPTY_REPORT_THRESHOLD
-  }
-  return true
+  const rawCount = state.value?.errorFeedbackCount
+    ?? state.value?.error?.details?.feedbackOccurrenceCount
+    ?? (code === 'CLIPBOARD_CAPTURE_EMPTY'
+      ? (state.value?.consecutiveCaptureEmptyCount ?? state.value?.error?.details?.consecutiveCount)
+      : undefined)
+  const occurrenceCount = Number(rawCount)
+  return shouldShowErrorFeedbackButton({
+    feature: 'priceCheck',
+    errorCode: code,
+    occurrenceCount: Number.isFinite(occurrenceCount) && occurrenceCount > 0 ? Math.floor(occurrenceCount) : 1
+  })
 })
 const reportedFeedbackId = computed(() => (
   String(localReportedFeedbackId.value || state.value?.reportedFeedbackId || '')
