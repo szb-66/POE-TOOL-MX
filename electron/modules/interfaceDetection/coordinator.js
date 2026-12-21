@@ -124,8 +124,11 @@ export class InterfaceDetectionCoordinator {
     this.initialReconcileDelayMs = Math.max(0, Number(initialReconcileDelayMs) || 0)
     this.childDiagnostics = new WeakMap()
     this.child = null
+    this.startingChild = null
     this.consumers = new Set()
     this.consumerConfigs = new Map()
+    this.consumerRevisions = new Map()
+    this.rollbackRecoveryScheduled = false
     this.listeners = new Set()
     this.titleRegistry = new InterfaceTitleRegistry(titleRegistryPath || path.join(app.getPath('userData'), 'interface-titles.json'))
     this.config = null
@@ -201,6 +204,10 @@ export class InterfaceDetectionCoordinator {
 
   getState() {
     return structuredClone({ ...this.state, consumers: [...this.consumers] })
+  }
+
+  isStarting() {
+    return Boolean(this.pendingReconcile || this.pendingReconcileTimer || this.startingChild)
   }
 
   getTitleConfig() {
@@ -360,18 +367,54 @@ export class InterfaceDetectionCoordinator {
     }
   }
 
+  _scheduleRollbackRecovery() {
+    if (this.rollbackRecoveryScheduled) return
+    this.rollbackRecoveryScheduled = true
+    setImmediate(() => {
+      this.rollbackRecoveryScheduled = false
+      if (this.consumers.size === 0) return
+      if (!this.child && !this.pendingReconcile) {
+        void this.scheduleReconcile().catch(error => {
+          this.publish({ reason: error.message })
+        })
+      }
+    })
+  }
+
   async registerConsumer(consumer, config = this.config || {}) {
     const id = String(consumer || '')
     if (!id) throw new Error('检测消费者不能为空')
+    const hadConsumer = this.consumers.has(id)
+    const previousConfig = hadConsumer ? structuredClone(this.consumerConfigs.get(id) || {}) : null
+    const revision = (this.consumerRevisions.get(id) || 0) + 1
+    this.consumerRevisions.set(id, revision)
     this.consumers.add(id)
     const cloned = structuredClone(config || {})
     this.consumerConfigs.set(id, cloned)
     this.mergeLatestTemplates(cloned)
-    return this.scheduleReconcile()
+    try {
+      return await this.scheduleReconcile()
+    } catch (error) {
+      if (this.consumerRevisions.get(id) === revision) {
+        if (hadConsumer) {
+          this.consumerConfigs.set(id, previousConfig)
+        } else {
+          this.consumers.delete(id)
+          this.consumerConfigs.delete(id)
+        }
+        if (this.consumers.size === 0) {
+          this.stop('startup_rollback')
+        } else {
+          this._scheduleRollbackRecovery()
+        }
+      }
+      throw error
+    }
   }
 
   unregisterConsumer(consumer) {
     const id = String(consumer || '')
+    if (id) this.consumerRevisions.set(id, (this.consumerRevisions.get(id) || 0) + 1)
     this.consumers.delete(id)
     this.consumerConfigs.delete(id)
     if (this.consumers.size === 0) this.stop('no_consumers')
@@ -387,7 +430,9 @@ export class InterfaceDetectionCoordinator {
   async updateConfig(config, consumer = '') {
     const cloned = structuredClone(config || {})
     if (consumer) {
-      this.consumerConfigs.set(String(consumer), cloned)
+      const id = String(consumer)
+      this.consumerRevisions.set(id, (this.consumerRevisions.get(id) || 0) + 1)
+      this.consumerConfigs.set(id, cloned)
       this.mergeLatestTemplates(cloned)
     } else {
       // 全局更新（如用户修改了模板或阈值）时保留各消费者自身声明的 active_targets，同时更新共享模板与阈值。
@@ -551,6 +596,7 @@ export class InterfaceDetectionCoordinator {
         configurationIssueId: ''
       })
     })
+    this.startingChild = child
     try {
       await waitForDetectionStartup(child, {
         getFailureReason: (code) => describeDetectionExit({ code, terminalReason, stderr, spawnError })
@@ -567,6 +613,8 @@ export class InterfaceDetectionCoordinator {
       await this.draining
       this.publish({ running: false, reloading: false, ready: false, inventoryReady: false, stashReady: false, allflameReceiverReady: false, rewardDetected: false, junfengReady: false, foreground: false, reason: error.message })
       throw error
+    } finally {
+      if (this.startingChild === child) this.startingChild = null
     }
   }
 
@@ -598,6 +646,8 @@ export class InterfaceDetectionCoordinator {
   cleanup() {
     this.consumers.clear()
     this.consumerConfigs.clear()
+    this.consumerRevisions.clear()
+    this.startingChild = null
     this.stop('application_cleanup')
     this.listeners.clear()
   }

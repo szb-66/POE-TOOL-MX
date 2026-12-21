@@ -115,7 +115,7 @@ export function installFeatureRuntime({ router }) {
       useBagListener('bag')
     }
     const results = await Promise.all([
-      initBagAutomation({ restoreEnabled: true }).then(() => ({ success: true })),
+      initBagAutomation({ restoreEnabled: true }),
       stashStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true }),
       junfengStore.initializeRuntime({ preserveEnabledOnFailure: true, restoreEnabled: true })
     ])

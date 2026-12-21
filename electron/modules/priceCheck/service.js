@@ -405,7 +405,10 @@ export class PriceCheckService {
     now = () => Date.now(),
     distributionWait = waitForDistributionBatch,
     slowQueryThresholdMs = SLOW_QUERY_THRESHOLD_MS,
-    onTelemetryError = null
+    onTelemetryError = null,
+    isHeavyWarmUpDeferred = null,
+    localizationWarmUpDelayMs = 1500,
+    localizationWarmUpRetryMs = 500
   }) {
     this.auth = auth
     this.client = client
@@ -459,6 +462,11 @@ export class PriceCheckService {
     this.suppressedHotkeyCaptures = 0
     this.lastSuppressedHotkeyAt = 0
     this.warmUpScheduled = false
+    this.dictWarmUpTimer = null
+    this.dictWarmUpDeferrals = 0
+    this.isHeavyWarmUpDeferred = typeof isHeavyWarmUpDeferred === 'function' ? isHeavyWarmUpDeferred : null
+    this.localizationWarmUpDelayMs = Math.max(0, Number(localizationWarmUpDelayMs) || 0)
+    this.localizationWarmUpRetryMs = Math.max(20, Number(localizationWarmUpRetryMs) || 500)
     this.latest = null
     this.lastItemText = ''
     this.settingsRevision = 0
@@ -667,11 +675,20 @@ export class PriceCheckService {
     }
   }
 
+  clearDictWarmUpTimer() {
+    if (this.dictWarmUpTimer) {
+      clearTimeout(this.dictWarmUpTimer)
+      this.dictWarmUpTimer = null
+    }
+    this.dictWarmUpDeferrals = 0
+  }
+
   clear() {
     this.requestSequence += 1
     this.captureSequence += 1
     this.resetHotkeyCaptureState()
     this.clearLoadingSlowTimer()
+    this.clearDictWarmUpTimer()
     this.controller?.abort()
     this.controller = null
     this.client.clearCache()
@@ -882,6 +899,43 @@ export class PriceCheckService {
     this.overlay?.update?.(this.overlaySnapshot(snapshot))
   }
 
+  scheduleLocalizationWarmUp(delayMs = this.localizationWarmUpDelayMs) {
+    if (!this.runtime.enabled || this.client?.server?.id !== 'international') return
+    if (this.localizationResolver && this.listingLocalizer) return
+    if (this.dictWarmUpTimer) return
+    const waitMs = Math.max(0, Number(delayMs) || 0)
+    const timer = setTimeout(() => {
+      if (this.dictWarmUpTimer === timer) this.dictWarmUpTimer = null
+      if (!this.runtime.enabled || this.client?.server?.id !== 'international') return
+      if (this.localizationResolver && this.listingLocalizer) return
+      // 避免在界面检测等关键启动窗口期内同步构建 177k 词库阻塞主进程事件循环（最多避让 20 轮）。
+      if (this.isHeavyWarmUpDeferred?.() && this.dictWarmUpDeferrals < 20) {
+        this.dictWarmUpDeferrals += 1
+        this.scheduleLocalizationWarmUp(this.localizationWarmUpRetryMs)
+        return
+      }
+      this.dictWarmUpDeferrals = 0
+      try {
+        this.syncLocalizationRevision()
+        const entries = this.localizationProvider?.() || []
+        if (!entries.length) return
+        if (!this.listingLocalizer) {
+          this.listingLocalizer = createListingLocalizer(entries)
+          if (!this.localizationResolver) {
+            // 将 listingLocalizer 与重型 createLocalizationDictionary 拆分到相邻事件循环，避免单次连续长阻塞。
+            this.scheduleLocalizationWarmUp(50)
+            return
+          }
+        }
+        if (!this.localizationResolver) {
+          this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
+        }
+      } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
+    }, waitMs)
+    timer.unref?.()
+    this.dictWarmUpTimer = timer
+  }
+
   scheduleWarmUp() {
     if (!this.runtime.enabled || this.warmUpScheduled) return
     this.warmUpScheduled = true
@@ -895,22 +949,7 @@ export class PriceCheckService {
         this.callRule('warmTradeCatalogIndexes', this.catalog)
       } catch { /* 目录未就绪时不阻断预热 */ }
       if (this.client?.server?.id === 'international' && (!this.localizationResolver || !this.listingLocalizer)) {
-        const dictTimer = setTimeout(() => {
-          if (!this.runtime.enabled) return
-          try {
-            this.syncLocalizationRevision()
-            const entries = this.localizationProvider?.() || []
-            if (entries.length) {
-              if (!this.localizationResolver) {
-                this.localizationResolver = this.callRule('createLocalizationDictionary', entries)
-              }
-              if (!this.listingLocalizer) {
-                this.listingLocalizer = createListingLocalizer(entries)
-              }
-            }
-          } catch { /* 汉化索引预热失败不影响后续按需构建 */ }
-        }, 120)
-        dictTimer.unref?.()
+        this.scheduleLocalizationWarmUp(this.localizationWarmUpDelayMs)
       }
     })
     timer.unref?.()

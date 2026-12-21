@@ -3378,6 +3378,8 @@ def main():
     if not args.config:
         emit(error_event(args.mode), reason="缺少 --config 参数")
         return 2
+    if args.mode == "detect":
+        emit("detection-starting", stage="loading-vision")
     deps_ok = (
         ensure_vision_dependencies() if args.mode == "detect"
         else ensure_input_dependencies() if args.mode == "stash"

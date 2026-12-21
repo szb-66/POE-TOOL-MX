@@ -798,6 +798,7 @@ export async function createServices({
   container.priceCheckService = new PriceCheckService({
     appVersion: applicationVersion,
     analysisRules: container.analysisRules,
+    isHeavyWarmUpDeferred: () => Boolean(container.interfaceDetection?.isStarting?.()),
     observationReporter: sharedCnPriceObservationReporter,
     onTelemetryError: (code) => {
       container.onboardingTelemetryService?.recordError?.(code)
